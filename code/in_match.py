@@ -62,6 +62,7 @@ class InMatchWatcher:
         self._reset(saw_start=False)
 
     def _reset(self, saw_start):
+        self.own_view = False  # 当前截图有没有本人界面，供录像区分击杀回放
         self.saw_start = saw_start  # 这一局看到了开局画面（靶场没有开局画面）
         self.started = None  # 这一局第一次看到自己界面的时间
         self.state = None  # 存活 / 倒地 / 成盒
@@ -91,6 +92,7 @@ class InMatchWatcher:
 
     def update(self, screen, frame, now):
         self.saw_game = False
+        self.own_view = False
         if screen == "match_start":
             # 新的一局：上一局已经交完；或者手上的数据不是这一局的（靶场里的、自己已经成盒、看到自己的界面已经很久）。
             # 刚看到自己的界面、横幅又闪回来（同一局的跳伞阶段）不算
@@ -133,6 +135,7 @@ class InMatchWatcher:
             self._hand_over(now)
             self._reset(saw_start=False)
             self.post.on_legend(None, now)
+        self.own_view = True
         if self.started is None:
             self.started = now
             self.log(f"[{now:%H:%M:%S}] 对局中：看到自己的界面，开始记录右上角")

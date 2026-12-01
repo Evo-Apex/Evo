@@ -962,6 +962,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 if detector.lang != lang:
                     lang = detector.lang
                     use_language(lang)
+                opening = None
+                if screen in (None, "match_start") and (not in_match.active or recording.waiting_for_results):
+                    opening = recording.opening_mode(frame, hud)
                 on_summary, on_xp = screen == "summary", screen == "xp"
                 speed.update(screen, in_match.active)  # 读结算画面、大厅时不让 Windows 降频
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
@@ -969,7 +972,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 if screen in ("match_start", "lobby"):
                     summary.catch_up()  # 存总结页时先留着的队友、名字：回到大厅、下一局开局时读，在交对局中的数据之前
                 in_match.update(screen, frame, now)  # 一局结束时先记下；回到大厅、下一局开局时交对局中的数据（先交才收尾）
-                recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
+                recording.update(screen, in_match, frame, can_read=not summary.waiting, opening=opening,
+                                 match_mode=post.info.get("mode") if in_match.saw_start else None)
                 other.update(None if on_summary else screen, frame, now)  # 总结页还没存下时，经验值页先不读
                 lobby.update(screen, frame, now)
                 seasons.update(screen, frame, now, in_match.active)  # 录入模式里：游戏里的数据页
@@ -995,7 +999,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 status["saved"] = total()
             if (on_summary and summary.waiting) or on_xp or seasons.showing:
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
-            elif in_match.active:
+            elif in_match.active or recording.waiting_for_mixtape:
                 wait = match_interval
             else:
                 wait = interval

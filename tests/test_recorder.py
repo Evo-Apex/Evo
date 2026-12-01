@@ -180,6 +180,7 @@ class FakeInMatch:
     def __init__(self):
         self.started, self.active, self.done, self.state, self.tops, self.legend = None, False, False, None, [], None
         self.saw_start = False  # 这一局看到了开局画面（InMatchWatcher 看到开局画面就设上；step 里照着做）
+        self.own_view = False
         self.hud = type("H", (), {"legends": type("L", (), {"name": staticmethod(lambda k: {7: "恶灵"}.get(k))})()})()
 
     @property
@@ -311,7 +312,7 @@ def match_checks(tmp):
     step(m, None, im)
     im.done, im.active = True, False
     step(m, "squad_out", im)
-    step(m, "squad_out", im, seconds=3.5)
+    step(m, "squad_out", im, seconds=recorder.load_rules()["tail_seconds"] + 0.5)
     joined = FakeRecording.made[0] if FakeRecording.made else None
     out["中途才开始录（没看到开局画面）、打到了结算画面：是正式的一局，照常拼 MP4"] = (
         joined is not None and joined.finished is not None and not joined.aborted)
@@ -630,6 +631,344 @@ def highlight_record_checks(ffmpeg, tmp, video, codec="h264"):
     return out
 
 
+def recording_end_checks(tmp):
+    """普通对局维持作者原有尾巴；下一局开录等待 OBS 确认停止采集。"""
+    from threading import Event
+    import match_recording
+
+    tick = [0]
+    FakeRecording.made, FakeRecording.fail = [], None
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+                                      data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
+                                      find_pid=lambda: 1, engine=QUIET_ENGINE)
+    im = FakeInMatch()
+    im.saw_start = True
+    m.update("match_start", im)
+    old = m.rec
+    old.capture_stopped = Event()
+    im.started = 1
+    im.done, im.active = True, False
+    tick[0] = 10
+    m.update("champion", im)
+    tick[0] = 12.9
+    m.update("summary", im, can_read=True)
+    still_recording = m.rec is old
+    tick[0] = 13
+    m.update("summary", im, can_read=True)
+    stopped = m.rec is None
+    m.update(None, im, opening=("控制", "control"))
+    blocked = m.rec is None and len(FakeRecording.made) == 1
+    old.capture_stopped.set()
+    m.update(None, im)
+    next_match = m.rec is not None and m.rec is not old and m.mix_mode == "control"
+    m.update(None, im)
+    previous_result_ignored = not m.waiting_for_results
+    m.close()
+    return {
+        "排位或三人赛保留三秒尾巴": still_recording and stopped,
+        "采集尚未停时保留混合模式横幅，采集一停即可开下一局": blocked and next_match,
+        "战绩观察器还留着上一局时，新开录的混合模式不会立刻进入结算": previous_result_ignored,
+    }
+
+
+def mixtape_recording_checks(tmp):
+    """用录屏参照图拼最小画面，检查模式门槛、助攻去重与结算记分板。"""
+    import cv2
+    import match_recording
+    from mixtape_recording import MixtapeHud, stable_counts
+
+    rules = recorder.load_rules()
+    detector = MixtapeHud(rules["mixtape"])
+    blank = np.zeros((1080, 1920, 3), np.uint8)
+    hud_frame = blank.copy()
+
+    def paste(frame, template, x, y):
+        height, width = template.shape
+        frame[y:y + height, x:x + width, :] = template[:, :, None]
+
+    paste(hud_frame, detector.skull, 1749, 55)
+    paste(hud_frame, detector.damage, 1801, 55)
+    cv2.putText(hud_frame, "1", (1778, 73), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (255, 255, 255), 1)
+    paste(hud_frame, detector.templates["timer"], 1659, 96)
+    assist = hud_frame.copy()
+    paste(assist, detector.templates["assist"], 796, 765)
+    board = blank.copy()
+    paste(board, detector.templates["board"], 328, 337)
+    hold = blank.copy()
+    paste(hold, detector.templates["game_over"], 697, 425)
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0]
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+                                      data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
+                                      find_pid=lambda: 1)
+    im = FakeInMatch()
+    im.hud.cfg = {}
+    im.hud.knock = lambda frame: None
+    im.started, im.active, im.state, im.own_view = 1, True, "存活", True
+    m.update(None, im, hud_frame)
+    rec = m.rec
+    for tick[0], screen, frame in [(1, None, hud_frame), (2, None, assist), (2.3, None, assist),
+                                   (3.5, None, assist), (5, None, assist), (8, None, hold),
+                                   (22, "squad_out", board)]:
+        im.own_view = tick[0] != 3.5
+        m.update(screen, im, frame)
+    waiting, genuine = m.waiting_for_results, m.genuine
+    tick[0] = 37.9
+    m.update(None, im, blank)
+    still_waiting = m.rec is rec
+    tick[0] = 38
+    m.update("squad_out", im, board)
+    stopped = m.rec is None
+    m.close()
+
+    tick[0] = 0
+    im.started += 1
+    m.update(None, im, hud_frame)
+    m.update(None, im, hud_frame)
+    rec_with_summary = m.rec
+    m.mixture.summary_numbers = lambda frame: frame[0, 0] if frame[0, 0].any() else None
+    stats = blank.copy()
+    stats[0, 0] = (1, 1, 1)
+    final_stats = stats.copy()
+    final_stats[0, 0] = (1, 2, 1)
+    states = []
+    for tick[0], screen, frame in [(8, None, hold), (22, "squad_out", board),
+                                   (33, "summary", blank), (34, "summary", stats),
+                                   (35, "summary", final_stats), (37, "summary", final_stats),
+                                   (38, "summary", final_stats)]:
+        m.update(screen, im, frame)
+        states.append(m.rec is rec_with_summary)
+    m.close()
+    return {
+        "混合模式头像开录：认到计数栏和计时器，确认整局有效": genuine,
+        "简中助攻只认本人视角，同一提示只记一次": [event["kind"] for event in rec.events] == ["assist", "assist"],
+        "终局先等，记分板出现不会缩短终局等待，仍允许手动切页": (
+            waiting and still_waiting and stopped and not rec.aborted),
+        "最后一秒切总结仍继续录，等击杀和伤害数字连续 3 秒稳定才停": (
+            states == [True, True, True, True, True, True, False]),
+        "子弹时间中途开录：已有 15 杀是基准，记下第 16 杀": (
+            match_recording.count_events(stable_counts([(0, 15), (1, 15), (2, 16), (2.05, 16), (2.1, 17)], 0.025),
+                                         baseline=None) == [(2, 16, 1)]),
+    }
+
+
+def mixtape_opening_checks(tmp):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import match_recording
+    import mixtape_recording
+
+    settings, logs = {"recording_enabled": True}, []
+    modes = {"团队死斗": "counter", "子弹时间": "counter", "控制": "control"}
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    hud = SimpleNamespace(lang="zh-CN", engine=None)
+    mix = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"])
+    logo = mix.templates["opening_banner"]
+    h, w = logo.shape
+    frame[201:201 + h, 66:66 + w, :] = logo[:, :, None]
+    checks = {}
+    FakeRecording.made, FakeRecording.fail = [], None
+
+    for title, route in modes.items():
+        recording = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp,
+                                                  factory=FakeRecording, clock=lambda: 1, find_pid=lambda: 1)
+        view = FakeInMatch()
+        with patch.object(mixtape_recording, "read_lines", return_value=[(title, 0.98)]):
+            opening = recording.opening_mode(frame, hud)
+        recording.update("match_start", view, frame, opening=opening)
+        checks[f"没有本人界面时已按{title}横幅分流并开录"] = (
+            opening == (title, route) and recording.rec is not None and recording.genuine
+            and recording.mix_mode == route and f"录像：开局横幅认出{title}" in logs)
+        recording.close()
+
+    with patch.object(mixtape_recording, "read_lines", return_value=[("排位赛", 0.99)]) as read:
+        ordinary = mix.opening(frame, hud)
+        blank = mix.opening(np.zeros_like(frame), hud)
+        foreign = mix.opening(frame, SimpleNamespace(lang="en", engine=None))
+    checks["普通开局标签交给原有路径，找不到横幅图标时不读文字"] = (
+        ordinary is None and blank is None and read.call_count == 1)
+    checks["英文游戏画面继续用原识别规则"] = foreign is None
+
+    settings_reads = []
+    disabled = match_recording.MatchRecorder(
+        logs.append, settings=lambda: settings_reads.append(True) or {}, clock=lambda: 0)
+    for _ in range(20):
+        disabled.opening_mode(frame, hud)
+    checks["关掉录像时不加载模板、开局探测不逐帧读设置"] = len(settings_reads) == 1 and disabled.mixture is None
+    return checks
+
+
+def control_recording_checks(tmp):
+    """紧凑据点图标用于确认模式，之后以当前帧的本人界面为准。"""
+    import match_recording
+
+    tick = [0]
+    FakeRecording.made, FakeRecording.fail = [], None
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+                                      data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
+                                      find_pid=lambda: 1)
+    im = FakeInMatch()
+    im.hud.cfg = {}
+    im.hud.knock = lambda frame: None
+    im.started, im.active, im.state, im.own_view = 1, True, "存活", True
+    blank = np.zeros((1080, 1920, 3), np.uint8)
+    m.update(None, im, blank)
+    rec = m.rec
+    compact = blank.copy()
+    flags = m.mixture.objectives[0]
+    for (x, y, _, _), (icon, _) in flags[:2]:
+        h, w = icon.shape
+        compact[y:y+h, x:x+w, :] = icon[:, :, None]
+    m.update(None, im, compact)
+    genuine = m.genuine and m.mix_mode == "control"
+    hit = blank.copy()
+    icon = m.mixture.templates["control_kill"]
+    h, w = icon.shape
+    hit[767:767+h, 800:800+w, :] = icon[:, :, None]
+    assist = blank.copy()
+    icon = m.mixture.templates["control_assist"]
+    h, w = icon.shape
+    assist[767:767+h, 800:800+w, :] = icon[:, :, None]
+    im.own_view = False  # 仍处于同一局，但当前画面是击杀回放
+    tick[0] = 2
+    m.update(None, im, hit)
+    m.update(None, im, assist)
+    ignored_replay = not rec.events
+    im.own_view = True
+    tick[0] = 4
+    m.update(None, im, hit)
+    m.update(None, im, hit)
+    tick[0] = 4.25
+    m.update(None, im, assist)
+    m.update(None, im, assist)
+    m.close()
+    return {
+        "紧凑据点图标能确认控制模式": genuine,
+        "控制回放中的击杀不记；本人据点图标暂时被横幅挤开仍记一次": (
+            ignored_replay and [event["kind"] for event in rec.events].count("kill") == 1),
+        "控制模式的协助击杀用独立提示与冷却，不受上一条击杀影响": (
+            [event["kind"] for event in rec.events] == ["kill", "assist"]),
+    }
+
+
+def control_feed_checks():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import cv2
+
+    import control_killfeed
+
+    # 同屏可以先击杀对手、再被对手击杀，只有名字在左侧的一行用于校时。
+    def word(x, y, width):
+        return np.array([[x, y], [x + width, y], [x + width, y + 22], [x, y + 22]])
+
+    names = SimpleNamespace(txts=["对手名字", "本人", "本人", "对手名字"], scores=[0.99] * 4,
+                            boxes=[word(420, 10, 120), word(615, 10, 120),
+                                   word(420, 56, 120), word(615, 56, 120)])
+    piece = np.zeros((250, 540), np.uint8)
+    piece[39:50, :] = 200
+    cfg = recorder.load_rules()["mixtape"]
+    feed_cfg = cfg["control_feed"]
+    row = control_killfeed._row(lambda _: names, piece, "本人", "对手名字", feed_cfg)
+    feed = control_killfeed.ControlKillFeed(cfg["control_feed"], (1920, 1080), cfg["control_kill"]["roi"])
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    feed.watch(frame, 0, own_view=True)
+    frame.fill(255)
+    feed.watch(frame, 0.5, own_view=False)
+    feed.watch(frame, 1, own_view=False)
+    transition_ok = ([tick for tick, _ in feed.frames] == [0, 0.5] and not feed.names
+                     and len(feed.losses) == 1)
+    feed.names.append(piece)
+    event = {"kind": "kill", "t": 10}
+    feed.notices.append((event, [piece], ((0.75, b"empty"), (1, b"hit"), (10, b"empty"))))
+    with patch.object(feed, "_own", return_value="本人"), \
+         patch.object(control_killfeed, "_victim", return_value=("对手名字", 0.99)), \
+         patch.object(control_killfeed, "_decode", side_effect=lambda blob, flags=None: piece if blob == b"hit" else None):
+        count, added = feed.align([event], engine=lambda _: names)
+
+    color = np.zeros((250, 540, 3), np.uint8)
+    color[40:49, 366:400] = 240
+    color[40:49, 412:489] = (20, 105, 205)
+    own_name = SimpleNamespace(txts=["本人"], scores=[0.99])
+    longer_name = SimpleNamespace(txts=["本人队友"], scores=[0.99])
+
+    def recognize(image):
+        return names if image.shape[1] > 300 else own_name
+
+    verified = list(control_killfeed._find_kills(recognize, color, "本人", feed_cfg))
+    mistaken = list(control_killfeed._find_kills(
+        lambda image: names if image.shape[1] > 300 else longer_name, color, "本人", feed_cfg))
+    blob = cv2.imencode(".jpg", color)[1].tobytes()
+    feed.losses.clear()
+    feed.losses.append(((6, blob),))
+    events = []
+    one = feed._recover(events, recognize, "本人", 0)
+    feed.losses.append(((6, blob), (6.25, blob), (6.5, blob)))
+    recovered = feed._recover(events, recognize, "本人", 0)
+    duplicate = feed._recover(events, recognize, "本人", 0)
+    nearby = {"t": 5.7, "kind": "kill"}
+    close_kills = [nearby]
+    different = feed._recover(close_kills, recognize, "本人", 0, {id(nearby): "另一名玩家"})
+    return {
+        "同屏互相击杀，只用本人在左侧的播报": row is not None and row[1].mean() == 200,
+        "本人头像刚消失时仍留播报，随后停止缓存": transition_ok,
+        "进入回放前的最后一帧也能把评分提示的标记提前": (
+            count == 1 and added == 0 and event == {"kind": "kill", "t": 1}),
+        "白色击杀图标左侧须是完整本人名字": (
+            len(verified) == 1 and verified[0][0] == "对手名字" and not mistaken),
+        "同一秒内有两个不同对手，补记不会吞掉第二杀": different == 1 and len(close_kills) == 2,
+        "两帧核对能补记死亡前后的漏杀，单张截图不记，已有标记不重复": (
+            one == 0 and recovered == 1 and duplicate == 0 and events == [{"t": 6, "kind": "kill"}]),
+    }
+
+
+def mixtape_publish_checks(tmp):
+    import match_recording
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0]
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+                                      data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
+                                      find_pid=lambda: 1)
+    im = FakeInMatch()
+    im.saw_start = True
+    m.update("match_start", im)
+    rec = m.rec
+    video = tmp / "mix-publish.mp4"
+    sidecar = video.with_suffix(".json")
+    first_events = []
+
+    def finish(info):
+        first_events.extend(rec.events)
+        sidecar.write_text(json.dumps({"events": first_events}), encoding="utf-8")
+        return video
+
+    rec.finish = finish
+    m.mix_mode = "counter"
+    m.mix_snips = [(1, 3), (2, 3), (3, 4), (4, 4)]
+    m.mixture.read_counter = lambda hud, cell: cell
+    m.mixture.tail_cells = lambda *args: [(4.5, 4), (5, 5), (5.1, 5)]
+    m.update(None, im, can_read=True)
+    no_live_reads = not m.mix_values
+    tick[0] = 6
+    m.update("summary", im, can_read=False)
+    waits_for_summary = not m.mix_values
+    tick[0] = 7
+    m.update("summary", im, can_read=True)
+    tick[0] = 9
+    m.update("summary", im, can_read=True)
+    m.close()
+    events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+    return {
+        "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
+        "中途开录，录像首次保存已包含从 3 到 4 的击杀": [e["kills"] for e in first_events] == [4],
+        "终局补读只追加第 5 杀，不重复写第 4 杀": [e["kills"] for e in events] == [4, 5],
+    }
+
+
 def match_highlight_checks(tmp):
     """录制模式"只录高光"接进记录程序：什么时候剪（击杀读完以后）、整局录像时不剪、停止记录时也剪完。"""
     import highlights
@@ -800,6 +1139,12 @@ def main():
         checks = pure_checks(tmp)
         checks.update(highlight_checks())
         checks.update(match_checks(tmp))
+        checks.update(recording_end_checks(tmp))
+        checks.update(mixtape_recording_checks(tmp))
+        checks.update(mixtape_opening_checks(tmp))
+        checks.update(control_recording_checks(tmp))
+        checks.update(control_feed_checks())
+        checks.update(mixtape_publish_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(knock_checks())
         ffmpeg = recorder.find_ffmpeg()

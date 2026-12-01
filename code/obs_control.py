@@ -19,6 +19,7 @@ import os
 import socket
 import struct
 import subprocess
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -507,6 +508,7 @@ class ObsRecording:
         self.conf = saved_conf(settings)
         self.connector = connector or connect
         self.clock = clock
+        self.capture_stopped = threading.Event()
         self.client = None
         self.events, self.hud_changes = [], []
         self.encoder = None
@@ -630,10 +632,10 @@ class ObsRecording:
             client.close()
         return Path(path) if path else None
 
-    def finish(self, info=None):
+    def finish(self, info=None, *, align_events=None):
         """让 OBS 停下，把它录的文件原样转成 MP4 存进 Evo 的保存位置、写 .json，删掉 OBS 那边的原文件。
-        返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。"""
-        source = self._stop()
+        返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。校准标记时，OBS 的视频起点是 0。"""
+        source = self._stop_capture()
         if source is None or not source.is_file():
             self.log("录像：OBS 没有交出录好的文件" + (f"（{source}）" if source else ""))
             return None
@@ -658,6 +660,8 @@ class ObsRecording:
             last = (err or "").strip().splitlines()[-1:] or [code]
             self.log(f"录像：OBS 录的文件转不成 MP4（{last[0]}），原文件留在 {source}")
             return None
+        if align_events is not None:
+            align_events(0)
         size_mb = out.stat().st_size / 2 ** 20
         meta = {
             "version": 1, "video": out.name, "started": self.started.isoformat(timespec="seconds"),
@@ -688,9 +692,15 @@ class ObsRecording:
 
     def abort(self):
         """不要这一段了（靶场，见 match_recording）：让 OBS 停下，删掉它录的文件（Evo 让它录的，和收进 Evo 以后删原文件一样）。"""
-        source = self._stop()
+        source = self._stop_capture()
         if source is not None:
             try:
                 source.unlink(missing_ok=True)
             except OSError as e:
                 self.log(f"录像：OBS 那边的文件删不掉（{e.strerror or e}），还在 {source}")
+
+    def _stop_capture(self):
+        try:
+            return self._stop()
+        finally:
+            self.capture_stopped.set()  # MP4 转封装和高光校准无需占住下一局的采集

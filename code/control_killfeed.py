@@ -1,0 +1,263 @@
+"""用实况击杀播报校准控制模式的标记时间，并补记死亡前后漏掉的击杀。"""
+
+from collections import deque
+from difflib import SequenceMatcher
+
+import cv2
+import numpy as np
+
+from hud import best_match
+from ocr import LazyEngine, SMALL_CROP_PARAMS, crop, load_config
+from screens import gray_crop
+from storage import name_key
+
+
+def _key(text):
+    return name_key(text).casefold()
+
+
+def _read(engine, gray, cfg):
+    scale = cfg["ocr_scale"]
+    piece = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    return engine(cv2.cvtColor(piece, cv2.COLOR_GRAY2BGR))
+
+
+def _victim(engine, notice, cfg):
+    result = _read(engine, notice, cfg)
+    text, confidence = "", 1
+    for value, score in zip(reversed(result.txts or ()), reversed(result.scores or ())):
+        if score < cfg["notice_score"]:
+            break
+        text = _key(value) + text
+        confidence = min(confidence, score)
+        _, marker, target = text.partition(cfg["notice_text"])
+        if marker and target:
+            return target, confidence
+    return "", 0
+
+
+def _target_match(tail, target, cfg):
+    # 文字识别有时会把中间的枪形图标读成一两个字符；自己名字仍要求完全相符。
+    for skip in range(min(3, len(tail))):
+        part = tail[skip:]
+        if part == target or (len(target) >= 5 and abs(len(target) - len(part)) <= 2
+                              and SequenceMatcher(None, part, target).ratio() >= cfg["victim_similarity"]):
+            return True
+    return False
+
+
+def _lines(engine, image, cfg):
+    result = _read(engine, image, cfg)
+    words = []
+    for box, text, score in zip(result.boxes if result.boxes is not None else (), result.txts or (), result.scores or ()):
+        if score < cfg["row_score"]:
+            continue
+        x, y = np.asarray(box).T / cfg["ocr_scale"]
+        words.append((float(y.mean()), int(x.min()), int(x.max()), int(y.min()), int(y.max()), _key(text)))
+    lines = []
+    for word in sorted(words):
+        if lines and word[0] - lines[-1][0][0] <= cfg["row_spacing"]:
+            lines[-1].append(word)
+        else:
+            lines.append([word])
+    for line in lines:
+        label = "".join(w[-1] for w in sorted(line, key=lambda w: w[1]))
+        x0, x1 = min(w[1] for w in line), max(w[2] for w in line)
+        if x1 < cfg["row_right"] * image.shape[1] or x1 - x0 < cfg["row_width"]:
+            continue
+        y0, y1 = min(w[3] for w in line) + 2, max(w[4] for w in line) - 2
+        if y1 > y0:
+            yield label, x0, x1, y0, y1
+
+
+def _row(engine, image, own, victim, cfg):
+    for label, x0, x1, y0, y1 in _lines(engine, image, cfg):
+        if label.startswith(own) and _target_match(label[len(own):], victim, cfg):
+            return x0, image[y0:y1, x0:x1]
+    return None
+
+
+def _decode(blob, flags=cv2.IMREAD_GRAYSCALE):
+    return cv2.imdecode(np.frombuffer(blob, np.uint8), flags)
+
+
+def _column_groups(mask):
+    columns = np.flatnonzero(np.count_nonzero(mask, axis=0) >= 2)
+    return [cols for cols in np.split(columns, np.flatnonzero(np.diff(columns) > 6) + 1) if cols.size]
+
+
+def _weapon_x(band, cfg):
+    """击杀播报从左到右为本人名字、白色击杀图标、橙色对手名字。"""
+    blue, green, red = band.astype(np.int16).transpose(2, 0, 1)
+    red_floor, red_gap, green_gap = cfg["victim_color"]
+    target = _column_groups((red >= red_floor) & (red - green >= red_gap) & (green - blue >= green_gap))
+    if not target or target[-1][-1] < band.shape[1] - 14 or target[-1].size < 10:
+        return None
+    victim_x = target[-1][0]
+    start = max(0, victim_x - 75)
+    zone = band[:, start:victim_x]
+    level, spread = cfg["weapon_color"]
+    white = (zone.min(axis=2) >= level) & (np.ptp(zone, axis=2) < spread)
+    return next((start + cols[0] for cols in _column_groups(white)
+                 if 18 <= cols[-1] - cols[0] <= 64 and 3 <= zone.shape[1] - cols[-1] <= 24
+                 and start + cols[0] >= 26 and np.count_nonzero(white[:, cols]) >= 48), None)
+
+
+def _find_kills(engine, color, own, cfg):
+    gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+    for label, x0, x1, y0, y1 in _lines(engine, gray, cfg):
+        if not label.startswith(own):
+            continue
+        victim = label[len(own):]
+        if len(victim) < 2 or any(phrase in victim for phrase in cfg["ignored_phrases"]):
+            continue
+        weapon = _weapon_x(color[y0:y1, x0:x1], cfg)
+        if weapon is None:
+            continue
+        left = _read(engine, gray[y0:y1, x0:x0 + weapon - 3], cfg)
+        if any(_key(text) == own and score >= cfg["weapon_own_score"]
+               for text, score in zip(left.txts or (), left.scores or ())):
+            yield victim, x0, gray[y0:y1, x0:x1]
+
+
+class ControlKillFeed:
+    """本人视角只缓存最近一小段播报；终局后结合击杀者和被击杀者核对。"""
+
+    def __init__(self, cfg, base, notice_roi):
+        self.cfg, self.base, self.notice_roi = cfg, base, notice_roi
+        self.hud_name = load_config("player_name.json")["places"]["hud"]
+        self.frames = deque()
+        self.names, self.notices = [], []
+        self.losses = deque(maxlen=cfg["max_notices"])
+        self.last_name = self.last_own = float("-inf")
+        self.last_loss = None
+
+    def watch(self, frame, t, own_view):
+        if own_view:
+            self.last_own = t
+        elif t - self.last_own > self.cfg["loss_grace_seconds"]:
+            if self.frames and self.last_loss != self.last_own:
+                self.losses.append(tuple(self.frames))
+                self.last_loss = self.last_own
+            return
+        # 连续交战后死亡时，击杀播报可能比本人头像晚一帧出现。
+        if (own_view and len(self.names) < self.cfg["name_max_samples"]
+                and t - self.last_name >= self.cfg["name_interval"]):
+            piece = gray_crop(frame, self.hud_name["roi"], self.base, self.hud_name["anchor"])
+            if piece.max() >= self.cfg["name_level"]:
+                self.names.append(piece)
+                self.last_name = t
+        region = crop(frame, self.cfg["roi"], {"base_resolution": self.base, "upscale": 1}, "top")
+        ok, jpeg = cv2.imencode(".jpg", region, [cv2.IMWRITE_JPEG_QUALITY, self.cfg["jpeg_quality"]])
+        while self.frames and t - self.frames[0][0] > self.cfg["lookback_seconds"]:
+            self.frames.popleft()
+        if ok:
+            self.frames.append((t, jpeg.tobytes()))
+
+    def notice(self, frame, event=None):
+        if not self.frames:
+            return
+        if event is not None:
+            if "t" not in event or len(self.notices) >= self.cfg["max_notices"]:
+                return
+            self.notices.append((event, [], tuple(self.frames)))
+        if self.notices:
+            marked, crops, _ = self.notices[-1]
+            if (len(crops) < self.cfg["notice_max_samples"]
+                    and self.frames[-1][0] - marked["t"] <= self.cfg["notice_window"]):
+                crops.append(gray_crop(frame, self.notice_roi, self.base, "center"))
+
+    def _own(self, engine):
+        for piece in self.names:
+            result = _read(engine, piece, self.cfg)
+            if result.txts and result.scores[0] >= self.cfg["own_score"] and len(_key(result.txts[0])) >= 2:
+                return _key(result.txts[0])
+        return ""
+
+    def _matches(self, blob, x, template):
+        image = _decode(blob)
+        if image is None:
+            return False
+        region = image[:, max(0, x - 8):x + template.shape[1] + 8]
+        return best_match(region, template)[0] >= self.cfg["similarity"]
+
+    def _onset(self, frames, index, x, template, floor):
+        earliest = frames[index][0]
+        for t, previous in reversed(frames[:index]):
+            if t < floor or earliest - t > self.cfg["match_gap"]:
+                break
+            if self._matches(previous, x, template):
+                earliest = t
+        return earliest
+
+    def _earliest(self, engine, frames, own, victim, floor):
+        last_read = float("-inf")
+        for index, (tick, blob) in enumerate(frames):
+            last_before_gap = index == len(frames) - 1 or frames[index + 1][0] - tick > 0.6
+            if tick < floor or (tick - last_read < self.cfg["ocr_interval"] and not last_before_gap):
+                continue
+            last_read = tick
+            image = _decode(blob)
+            if image is None or (row := _row(engine, image, own, victim, self.cfg)) is None:
+                continue
+            x, template = row
+            return self._onset(frames, index, x, template, floor)
+        return None
+
+    def _recover(self, events, engine, own, start, identified=None):
+        """只复查本人界面消失前后；至少两帧能对上同一条击杀播报才补记。"""
+        added = 0
+        seen = {}
+        identified = identified or {}
+        recorded = [(event["t"], identified.get(id(event))) for event in events if event["kind"] == "kill"]
+        for frames in self.losses:
+            last_read = float("-inf")
+            for i, (tick, blob) in enumerate(frames):
+                if tick < start or (tick - last_read < self.cfg["ocr_interval"] and i < len(frames) - 2):
+                    continue
+                last_read = tick
+                image = _decode(blob, cv2.IMREAD_COLOR)
+                if image is None:
+                    continue
+                for victim, x, template in _find_kills(engine, image, own, self.cfg):
+                    at = self._onset(frames, i, x, template, start)
+                    if at == tick and not any(t - tick <= 0.7 and self._matches(b, x, template)
+                                              for t, b in frames[i + 1:i + 4]):
+                        continue
+                    if abs(at - seen.get(victim, float("-inf"))) <= self.cfg["row_lifetime"]:
+                        continue
+                    seen[victim] = at
+                    if any(abs(t - at) <= self.cfg["dedup_seconds"]
+                           and (name is None or _target_match(victim, name, self.cfg))
+                           for t, name in recorded):
+                        continue
+                    events.append({"t": round(at, 3), "kind": "kill"})
+                    added += 1
+        return added
+
+    def align(self, events, start=0, engine=None):
+        """校准已确认的击杀，并补记死亡过渡中核实的击杀。"""
+        if not (self.notices or self.losses) or not self.names:
+            return 0, 0
+        engine = engine or LazyEngine(SMALL_CROP_PARAMS)
+        own = self._own(engine)
+        if not own:
+            return 0, 0
+        used_victims = {}
+        identified = {}
+        changed = 0
+        for event, notices, frames in self.notices:
+            victim, _ = max((_victim(engine, crop, self.cfg) for crop in notices), key=lambda item: item[1],
+                            default=("", 0))
+            if not victim:
+                continue
+            identified[id(event)] = victim
+            floor = max(start, used_victims.get(victim, float("-inf")))
+            earliest = self._earliest(engine, frames, own, victim, floor)
+            if earliest is None:
+                continue
+            used_victims[victim] = earliest + self.cfg["row_lifetime"]
+            if event["t"] - earliest >= self.cfg["min_shift_seconds"]:
+                event["t"] = round(earliest, 3)
+                changed += 1
+        return changed, self._recover(events, engine, own, start, identified)

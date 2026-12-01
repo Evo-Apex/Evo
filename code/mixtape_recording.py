@@ -1,0 +1,153 @@
+"""给录像识别混合模式的个人计数、中央事件提示和结算画面。"""
+
+import re
+import tempfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+import game_lang
+import recorder
+from hud import best_match, load_hud_template
+from ocr import load_image, read_lines
+from screens import gray_crop
+
+
+class MixtapeHud:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.base = cfg["base_resolution"]
+        self.skull = load_hud_template("kp_icon")
+        self.damage = load_hud_template("damage_icon")
+        names = ("timer", "assist", "control_kill", "control_assist", "game_over", "board", "opening_banner")
+        self.templates = {name: load_hud_template(f"mixtape_{name}") for name in names}
+        self.objectives = [
+            [(roi, [load_hud_template(f"mixtape_{name}"), load_hud_template(f"mixtape_{name}_alt")])
+             for name, roi in cfg[layout].items()]
+            for layout in ("compact_objectives", "objectives")
+        ]
+
+    def opening(self, frame, hud):
+        """先找开局横幅下的地图图标，再用左上的完整模式名确认录像规则。"""
+        lang = getattr(hud, "lang", None) or game_lang.DEFAULT
+        if self.match("opening_banner", frame, lang, "top") is None:
+            return None
+        cfg = {"base_resolution": self.base, "upscale": 1, "grayscale": True}
+        modes = self.cfg["opening_modes"]
+        for text, score in read_lines(hud.engine, frame, self.cfg["opening_title"], cfg, "top"):
+            title = "".join(text.split())
+            if score >= self.cfg["opening_title_score"] and title in modes:
+                return title, modes[title]
+        return None
+
+    def counter(self, frame):
+        return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, "top"))
+
+    def counter_cell(self, gray):
+        """只能在较靠上那一行同时看到骷髅和伤害图标时，才裁出个人击杀数字。"""
+        score, x, y = best_match(gray[:, :self.cfg["skull_search_width"]], self.skull)
+        if score < self.cfg["counter_similarity"]:
+            return None
+        left = x + self.skull.shape[1] + 1
+        value, damage_x, damage_y = best_match(gray[:, left + 12:], self.damage)
+        right = left + 12 + damage_x - self.cfg["counter_gap"]
+        if value < self.cfg["counter_similarity"] or abs(y - damage_y) > 4 or not 7 <= right - left <= 34:
+            return None
+        return gray[max(0, y - 2):y + self.skull.shape[0] + 2, left:right].copy()
+
+    def control(self, frame):
+        """同一个布局的不同位置认出两面据点旗，才确认是控制模式。"""
+        score = self.cfg["objective_similarity"]
+        for layout in self.objectives:
+            hits = 0
+            for roi, templates in layout:
+                region = gray_crop(frame, roi, self.base, "top")
+                if any(best_match(region, template)[0] >= score for template in templates):
+                    hits += 1
+                    if hits == 2:
+                        return True
+        return False
+
+    def match(self, name, frame, lang, anchor="center"):
+        if lang != game_lang.DEFAULT:
+            return None
+        rule = self.cfg[name]
+        region = gray_crop(frame, rule["roi"], self.base, anchor)
+        score, x, _ = best_match(region, self.templates[name])
+        return x if score >= rule["similarity"] else None
+
+    def summary_numbers(self, frame):
+        """只比较结算个人卡的击杀和伤害数字，避开有动画的旗帜背景。"""
+        masks = [gray_crop(frame, roi, self.base, "center") >= self.cfg["summary_level"]
+                 for roi in self.cfg["summary_numbers"]]
+        if all(mask.mean() >= self.cfg["summary_min_ink"] for mask in masks):
+            return np.concatenate([mask.ravel() for mask in masks])
+        return None
+
+    def changed_cell(self, cell, previous):
+        if previous is None or cell.shape != previous.shape:
+            return True
+        level = self.cfg["counter_mask_level"]
+        return float(np.mean((cell > level) != (previous > level))) >= self.cfg["counter_change"]
+
+    def read_counter(self, hud, cell):
+        """赛后用同一个识别引擎读两位以内的个人击杀数。"""
+        if cell is None or not cell.size:
+            return None
+        cell = cv2.resize(cell, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        cell = cv2.copyMakeBorder(cell, 8, 8, 8, 8, cv2.BORDER_REPLICATE)
+        value, _ = hud._number(cv2.cvtColor(cell, cv2.COLOR_GRAY2BGR), r"^(\d{1,2})/?$",
+                               (0, 99), hud.cfg["top_right"])
+        return value
+
+    def tail_cells(self, ffmpeg, video, meta, match_end, aspect):
+        """从成片的终局前后取一小段原速帧，补上截图间隔内一闪而过的计数。"""
+        if not ffmpeg or match_end is None:
+            return []
+        first = meta.get("first_frame") or 0
+        seconds = self.cfg["tail_scan_seconds"]
+        start = max(0, match_end - first - seconds)
+        duration = min(seconds * 2, (meta.get("duration") or start + seconds * 2) - start)
+        if duration <= 0:
+            return []
+        x, y, w, h = self.cfg["counter"]
+        bw, bh = self.base
+        canvas_h = max(bh, bw / aspect) if aspect else bh
+        crop = f"crop=iw*{w}/{bw}:ih*{h}/{canvas_h}:iw*{x}/{bw}:ih*{y}/{canvas_h},scale={w}:{h},showinfo"
+        with tempfile.TemporaryDirectory(prefix="evo-mix-tail-") as folder:
+            # 沿用滤镜的时间基准，避免间隔不均的相邻帧被舍入到同一时刻，导致 MJPEG 导出中止。
+            args = ["-y", "-loglevel", "info", "-ss", str(start), "-i", str(video.resolve()), "-t", str(duration),
+                    "-an", "-vf", crop, "-c:v", "mjpeg", "-enc_time_base", "1:1000",
+                    "-fps_mode", "passthrough", "-f", "image2", "frame-%04d.jpg"]
+            code, log = recorder.run_ffmpeg(ffmpeg, args, timeout=18, cwd=folder)
+            if code != 0:
+                return []
+            timestamps = re.findall(r"\bn:\s*\d+.*?\bpts_time:([\d.]+)", log)
+            samples = []
+            previous = None
+            confirm = 0
+            for filename, timestamp in zip(sorted(Path(folder).glob("frame-*.jpg")), timestamps):
+                gray = cv2.cvtColor(load_image(filename), cv2.COLOR_BGR2GRAY)
+                cell = self.counter_cell(gray)
+                if cell is None:
+                    continue
+                changed = self.changed_cell(cell, previous)
+                if changed or confirm:
+                    samples.append((start + float(timestamp) + first, cell))
+                    previous = cell
+                    confirm = 2 if changed else confirm - 1
+            return samples
+
+
+def stable_counts(values, confirm_seconds):
+    """至少两个有时间间隔的读数支持同一个数，才保留最早时刻。"""
+    current, first, confirmed = None, None, False
+    for tick, number in values:
+        if number is None:
+            continue
+        if number != current:
+            current, first, confirmed = number, tick, False
+        elif not confirmed and tick - first >= confirm_seconds:
+            confirmed = True
+            yield first, number
