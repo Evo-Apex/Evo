@@ -119,12 +119,13 @@ class MixtapeHud:
         shape, aspect, bars = geometry
         _, _, width, height = self.cfg["counter"]
         mapping = layout.Mapping(shape, self.base, self.cfg["counter_anchor"], aspect=aspect, bars=bars)
-        left, top, right, bottom = mapping.box(self.cfg["counter"])
+        left, top, _, _ = mapping.box(self.cfg["counter"])
         sh, sw = shape
         # 先按实况截图的锚点、黑边定位，再按 OBS 的等比居中画布换算成片坐标。
         fit = f"min(iw/{sw},ih/{sh})"
-        crop = (f"crop=w='{right - left}*{fit}':h='{bottom - top}*{fit}':"
-                f"x='(iw-{sw}*{fit})/2+{left}*{fit}':y='(ih-{sh}*{fit})/2+{top}*{fit}':exact=1,"
+        # 保留换算后的原始尺寸，让 FFmpeg 按视频的色度采样对齐，避免数字边缘错一像素。
+        crop = (f"crop=w='{width * mapping.sx}*{fit}':h='{height * mapping.sy}*{fit}':"
+                f"x='(iw-{sw}*{fit})/2+{left}*{fit}':y='(ih-{sh}*{fit})/2+{top}*{fit}',"
                 f"scale={width}:{height},showinfo")
         with tempfile.TemporaryDirectory(prefix="evo-mix-tail-") as folder:
             # 沿用滤镜的时间基准，避免间隔不均的相邻帧被舍入到同一时刻，导致 MJPEG 导出中止。
