@@ -345,6 +345,7 @@ class MatchRecorder:
 
     def _reset_highlight_tracking(self):
         self.mix_mode = self.mix_end = self.mix_cell = None
+        self.mix_geometry = None
         self.mix_seen = {}
         self.mix_confirm = False
         self.mix_snips, self.mix_values = [], []
@@ -403,10 +404,13 @@ class MatchRecorder:
         if lang != game_lang.DEFAULT:
             return
         cell = self.mixture.counter(frame) if in_match.own_view and self.mix_mode != "control" else None
-        if cell is not None and self.mix_mode is None and self.mixture.match("timer", frame, lang, "top") is None:
+        if cell is not None and self.mix_mode is None and self.mixture.match("timer", frame, lang) is None:
             cell = None
         if cell is not None:
             self.mix_mode, self.genuine = "counter", True
+            height, width = frame.shape[:2]
+            self.mix_geometry = ((height, width), layout.game_aspect() or width / height,
+                                 layout.bars() or (0, 0, 0, 0))
             changed = self.mixture.changed_cell(cell, self.mix_cell)
             if changed or self.mix_confirm:
                 self.mix_cell = cell
@@ -559,7 +563,7 @@ class MatchRecorder:
         mixed = self.mix_end if mix_counter else None
         if mix_counter and mixed is None and self.mix_snips:
             mixed = rec.since_t0()  # 回大厅或开下一局时也能补查成片尾段
-        aspect = layout.game_aspect()
+        geometry = self.mix_geometry
         snips = self.mix_snips if mix_counter else self.kp_snips if self.mix_mode is None else []
         job = {"snips": snips,
                "values": self.mix_values if mix_counter else [], "path": None,
@@ -594,7 +598,7 @@ class MatchRecorder:
                     if mixed is not None:
                         try:
                             meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-                            job["snips"].extend(self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, aspect))
+                            job["snips"].extend(self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, geometry))
                         except (OSError, ValueError, cv2.error):
                             self.log("录像：没能补读终局附近的计数，继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:

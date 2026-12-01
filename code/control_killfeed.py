@@ -150,7 +150,7 @@ class ControlKillFeed:
             if piece.max() >= self.cfg["name_level"]:
                 self.names.append(piece)
                 self.last_name = t
-        region = crop(frame, self.cfg["roi"], {"base_resolution": self.base, "upscale": 1}, "top")
+        region = crop(frame, self.cfg["roi"], {"base_resolution": self.base, "upscale": 1}, self.cfg["anchor"])
         ok, jpeg = cv2.imencode(".jpg", region, [cv2.IMWRITE_JPEG_QUALITY, self.cfg["jpeg_quality"]])
         while self.frames and t - self.frames[0][0] > self.cfg["lookback_seconds"]:
             self.frames.popleft()

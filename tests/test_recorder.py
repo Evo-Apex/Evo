@@ -674,6 +674,7 @@ def recording_end_checks(tmp):
 def mixtape_recording_checks(tmp):
     """用录屏参照图拼最小画面，检查模式门槛、助攻去重与结算记分板。"""
     import cv2
+    from unittest.mock import patch
     import match_recording
     from mixtape_recording import MixtapeHud, stable_counts
 
@@ -690,6 +691,10 @@ def mixtape_recording_checks(tmp):
     paste(hud_frame, detector.damage, 1801, 55)
     cv2.putText(hud_frame, "1", (1778, 73), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (255, 255, 255), 1)
     paste(hud_frame, detector.templates["timer"], 1659, 96)
+    wide = np.pad(hud_frame, ((0, 0), (640, 0), (0, 0)))
+    with patch("layout._game_aspect", 2560 / 1080), patch("layout._bars", None):
+        wide_counter = (detector.counter(wide) is not None
+                        and detector.match("timer", wide, "zh-CN") is not None)
     assist = hud_frame.copy()
     paste(assist, detector.templates["assist"], 796, 765)
     board = blank.copy()
@@ -741,6 +746,7 @@ def mixtape_recording_checks(tmp):
         states.append(m.rec is rec_with_summary)
     m.close()
     return {
+        "21:9 的个人计数和计时器贴右边识别": wide_counter,
         "混合模式头像开录：认到计数栏和计时器，确认整局有效": genuine,
         "简中助攻只认本人视角，同一提示只记一次": [event["kind"] for event in rec.events] == ["assist", "assist"],
         "终局先等，记分板出现不会缩短终局等待，仍允许手动切页": (
@@ -873,6 +879,11 @@ def mixtape_opening_checks(tmp):
     checks["普通开局标签交给原有路径，找不到横幅图标时不读文字"] = (
         ordinary is None and blank is None and read.call_count == 1)
     checks["英文游戏画面继续用原识别规则"] = foreign is None
+    wide = np.pad(frame, ((0, 0), (0, 640), (0, 0)))
+    with patch("layout._game_aspect", 2560 / 1080), patch("layout._bars", None), \
+         patch.object(mixtape_recording, "read_lines", return_value=[("子弹时间", 0.98)]) as read:
+        checks["21:9 的模式横幅和标题贴左边识别"] = (
+            mix.opening(wide, hud) == ("子弹时间", "counter") and read.call_args.args[-1] == ["top", "left"])
 
     settings_reads = []
     disabled = match_recording.MatchRecorder(
@@ -1061,6 +1072,29 @@ def mixtape_publish_checks(tmp):
             [(e["t"], e["kills"], e["count"]) for e in events] == [(4.5, 4, 2), (5.5, 5, 1)]
             and clipped == events),
     }
+
+
+def mixtape_tail_layout_checks(ffmpeg, video):
+    """带游戏黑边的 4:3 截图等比居中到 16:9 成片，片尾按实际像素补查。"""
+    import cv2
+    from mixtape_recording import MixtapeHud
+
+    detector = MixtapeHud(recorder.load_rules()["mixtape"])
+    detector.counter_cell = lambda gray: gray  # 保留实际解出来的裁片，以便和整帧对照
+    geometry = ((1440, 1920), 4 / 3, (0, 120 / 1440, 0, 120 / 1440))
+    samples = detector.tail_cells(ffmpeg, video, {"duration": 1}, 0, geometry)
+    reader = cv2.VideoCapture(str(video))
+    try:
+        ok, frame = reader.read()
+    finally:
+        reader.release()
+    if not ok or not samples:
+        return {"混合模式片尾补查能解出带黑边的正确区域": False}
+    # 640×360 成片中，两侧各留 80 像素。游戏黑边还会把计数栏下移 30 像素。
+    expected = cv2.resize(cv2.cvtColor(frame[41:51, 497:551], cv2.COLOR_BGR2GRAY), (217, 40))
+    stamp, result = samples[0]
+    error = np.abs(result.astype(float) - expected).mean()
+    return {"混合模式片尾补查能解出带黑边的正确区域": abs(stamp) < 0.05 and error < 12}
 
 
 def match_highlight_checks(tmp):
@@ -1254,6 +1288,7 @@ def main():
             print("  （这台电脑上没有能用的显卡硬件编码器：合成不了测试录像，跳过剪高光的那些）")
             return report(checks)
         checks.update(highlight_record_checks(ffmpeg, tmp, video))
+        checks.update(mixtape_tail_layout_checks(ffmpeg, video))
         video = make_test_video(ffmpeg, tmp / "hl-av1", "av1")
         if video is not None:
             checks.update(highlight_record_checks(ffmpeg, tmp, video, "av1"))

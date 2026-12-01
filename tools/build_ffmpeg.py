@@ -78,6 +78,7 @@ ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后�
         "hwdownload", "hwmap", "format",  # 显卡里的画面拿到内存（量大小）、Intel 编码前换格式、换像素格式
         "settb", "setpts", "showinfo",  # 时间戳 = 抓到的时刻；读第一帧的时刻、画面大小
         "scale", "null", "anull", "aresample", "aformat",  # 缩略图缩小；ffmpeg 自己插的格式转换
+        "crop",  # 混合模式片尾补查只解出右上角个人计数栏
         "color", "testsrc2", "realtime",  # 测试画面（检测编码器、tests/test_recorder.py）
         "loop",  # 检测编码器：抓一张真的画面，重复成几十帧交给编码器（画面不变时 Windows 不出新帧，2026-11-28）
         "amix", "volume",  # 开了麦克风时把两路声音混成第 1 条音轨（2026-11-21）

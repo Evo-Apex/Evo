@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 import game_lang
+import layout
 import recorder
 from hud import best_match, load_hud_template
 from ocr import load_image, read_lines
@@ -31,18 +32,19 @@ class MixtapeHud:
     def opening(self, frame, hud):
         """先找开局横幅下的地图图标，再用左上的完整模式名确认录像规则。"""
         lang = getattr(hud, "lang", None) or game_lang.DEFAULT
-        if self.match("opening_banner", frame, lang, "top") is None:
+        if self.match("opening_banner", frame, lang) is None:
             return None
         cfg = {"base_resolution": self.base, "upscale": 1, "grayscale": True}
         modes = self.cfg["opening_modes"]
-        for text, score in read_lines(hud.engine, frame, self.cfg["opening_title"], cfg, "top"):
+        anchor = self.cfg["opening_banner"]["anchor"]
+        for text, score in read_lines(hud.engine, frame, self.cfg["opening_title"], cfg, anchor):
             title = "".join(text.split())
             if score >= self.cfg["opening_title_score"] and title in modes:
                 return title, modes[title]
         return None
 
     def counter(self, frame):
-        return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, "top"))
+        return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, self.cfg["counter_anchor"]))
 
     def counter_cell(self, gray):
         """只能在较靠上那一行同时看到骷髅和伤害图标时，才裁出个人击杀数字。"""
@@ -72,11 +74,11 @@ class MixtapeHud:
                         return True
         return False
 
-    def match(self, name, frame, lang, anchor="center"):
+    def match(self, name, frame, lang):
         if lang != game_lang.DEFAULT:
             return None
         rule = self.cfg[name]
-        region = gray_crop(frame, rule["roi"], self.base, anchor)
+        region = gray_crop(frame, rule["roi"], self.base, rule.get("anchor", "center"))
         score, x, _ = best_match(region, self.templates[name])
         return x if score >= rule["similarity"] else None
 
@@ -104,9 +106,9 @@ class MixtapeHud:
                                (0, 99), hud.cfg["top_right"])
         return value
 
-    def tail_cells(self, ffmpeg, video, meta, match_end, aspect):
+    def tail_cells(self, ffmpeg, video, meta, match_end, geometry):
         """从成片的终局前后取一小段原速帧，补上截图间隔内一闪而过的计数。"""
-        if not ffmpeg or match_end is None:
+        if not ffmpeg or match_end is None or geometry is None:
             return []
         first = meta.get("first_frame") or 0
         seconds = self.cfg["tail_scan_seconds"]
@@ -114,16 +116,24 @@ class MixtapeHud:
         duration = min(seconds * 2, (meta.get("duration") or start + seconds * 2) - start)
         if duration <= 0:
             return []
-        x, y, w, h = self.cfg["counter"]
-        bw, bh = self.base
-        canvas_h = max(bh, bw / aspect) if aspect else bh
-        crop = f"crop=iw*{w}/{bw}:ih*{h}/{canvas_h}:iw*{x}/{bw}:ih*{y}/{canvas_h},scale={w}:{h},showinfo"
+        shape, aspect, bars = geometry
+        _, _, width, height = self.cfg["counter"]
+        mapping = layout.Mapping(shape, self.base, self.cfg["counter_anchor"], aspect=aspect, bars=bars)
+        left, top, right, bottom = mapping.box(self.cfg["counter"])
+        sh, sw = shape
+        # 先按实况截图的锚点、黑边定位，再按 OBS 的等比居中画布换算成片坐标。
+        fit = f"min(iw/{sw},ih/{sh})"
+        crop = (f"crop=w='{right - left}*{fit}':h='{bottom - top}*{fit}':"
+                f"x='(iw-{sw}*{fit})/2+{left}*{fit}':y='(ih-{sh}*{fit})/2+{top}*{fit}':exact=1,"
+                f"scale={width}:{height},showinfo")
         with tempfile.TemporaryDirectory(prefix="evo-mix-tail-") as folder:
             # 沿用滤镜的时间基准，避免间隔不均的相邻帧被舍入到同一时刻，导致 MJPEG 导出中止。
             args = ["-y", "-loglevel", "info", "-ss", str(start), "-i", str(video.resolve()), "-t", str(duration),
-                    "-an", "-vf", crop, "-c:v", "mjpeg", "-enc_time_base", "1:1000",
-                    "-fps_mode", "passthrough", "-f", "image2", "frame-%04d.jpg"]
-            code, log = recorder.run_ffmpeg(ffmpeg, args, timeout=18, cwd=folder)
+                    "-an", "-vf", crop, "-c:v", "mjpeg", "-enc_time_base", "1:1000"]
+            output = ["-f", "image2", "frame-%04d.jpg"]
+            code, log = recorder.run_ffmpeg(ffmpeg, [*args, "-fps_mode", "passthrough", *output], timeout=18, cwd=folder)
+            if code != 0 and "Unrecognized option 'fps_mode'" in log:  # 仍兼容玩家自己指定的旧版 FFmpeg
+                code, log = recorder.run_ffmpeg(ffmpeg, [*args, "-vsync", "0", *output], timeout=18, cwd=folder)
             if code != 0:
                 return []
             timestamps = re.findall(r"\bn:\s*\d+.*?\bpts_time:([\d.]+)", log)
