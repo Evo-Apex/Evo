@@ -16,7 +16,7 @@
   握手图标）有一格变了，存下这一行（hud.kp_snip）和时刻（只比外观）；回到大厅后每截一张读几块（hud.read_kp，用识别引擎），
   比前一块大就是一次（count_events：读错的不标），写进那一局的 .json。停止记录时还没读完的一次读完。
   不解码录像，时刻精确到截图的间隔（0.3 秒）
-- 混合模式个人击杀栏：进入终局等待结算时分批读数，首次写 .json 就带上已确认的击杀。录像拼好后补读最后几帧。
+- 混合模式个人击杀栏：进入终局等待结算时分批读数。成片补读后一起确定击杀标记，再剪高光。
 - 停：普通对局保留原有尾巴。混合模式先等记分板和总结页，总结数字稳定后停；回大厅或进下一局时直接收尾。
   拼 MP4 在后台线程里做，不耽误读结算画面。
 - 录制模式"只录高光"（highlights.py，2026-11-21）：照样录整局；击杀、助攻读完（没有要读的就是 MP4 拼好）以后在后台
@@ -511,7 +511,7 @@ class MatchRecorder:
                 value = {}
             values.append((t, value))
 
-    def _counter_events(self, values, mix_counter, published_kills=0):
+    def _counter_events(self, values, mix_counter):
         events, said = [], []
         values = sorted(values, key=lambda item: item[0])
         for key, (kind, label) in COUNTERS.items():
@@ -521,8 +521,6 @@ class MatchRecorder:
             if mix_counter:
                 series = mixtape_recording.stable_counts(series, self.mixture.cfg["counter_confirm_seconds"])
             found = count_events(series, self.rules["kills"]["max_jump"], baseline)
-            if mix_counter:
-                found = [(t, k, min(n, k - published_kills)) for t, k, n in found if k > published_kills]
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
@@ -537,7 +535,7 @@ class MatchRecorder:
         self.pending.pop(0)
         if job["path"] is None:
             return
-        events, said = self._counter_events(job["values"], job["mix_counter"], job["published_kills"])
+        events, said = self._counter_events(job["values"], job["mix_counter"])
         if events and add_events(job["path"], events):
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
@@ -559,22 +557,17 @@ class MatchRecorder:
             return
         mix_counter = self.mix_mode == "counter"
         mixed = self.mix_end if mix_counter else None
+        if mix_counter and mixed is None and self.mix_snips:
+            mixed = rec.since_t0()  # 回大厅或开下一局时也能补查成片尾段
         aspect = layout.game_aspect()
-        confirmed = []
-        if mix_counter:
-            confirmed, _ = self._counter_events(self.mix_values, mix_counter)
-        if confirmed:
-            rec.events.extend(confirmed)
-            rec.events.sort(key=lambda e: e["t"])
         snips = self.mix_snips if mix_counter else self.kp_snips if self.mix_mode is None else []
         job = {"snips": snips,
                "values": self.mix_values if mix_counter else [], "path": None,
-               "published_kills": confirmed[-1]["kills"] if confirmed else 0,
                "mix_counter": mix_counter, "finished": threading.Event(),
                "keep_only": self.keep_only, "ffmpeg": getattr(rec, "ffmpeg", None), "out_dir": rec.out_dir,
                "limit": self.limit}
         self.kp_snips, self.kp_last = [], {}
-        needs_read = len(job["values"]) < len(job["snips"]) or mixed is not None
+        needs_read = bool(job["snips"]) or mixed is not None
         if needs_read:
             self.pending.append(job)
         feed = self.control_feed

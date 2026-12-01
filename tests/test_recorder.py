@@ -1014,6 +1014,7 @@ def control_feed_checks():
 
 def mixtape_publish_checks(tmp):
     import match_recording
+    from unittest.mock import patch
 
     FakeRecording.made, FakeRecording.fail = [], None
     tick = [0]
@@ -1035,9 +1036,10 @@ def mixtape_publish_checks(tmp):
 
     rec.finish = finish
     m.mix_mode = "counter"
-    m.mix_snips = [(1, 3), (2, 3), (3, 4), (4, 4)]
+    m.mix_snips = [(1, 2), (2, 2), (3, 5), (4, 5)]
+    m.keep_only = {}
     m.mixture.read_counter = lambda hud, cell: cell
-    m.mixture.tail_cells = lambda *args: [(4.5, 4), (5, 5), (5.1, 5)]
+    m.mixture.tail_cells = lambda *args: [(4.5, 4), (5, 4), (5.5, 5), (6, 5)]
     m.update(None, im, can_read=True)
     no_live_reads = not m.mix_values
     tick[0] = 6
@@ -1047,12 +1049,17 @@ def mixtape_publish_checks(tmp):
     m.update("summary", im, can_read=True)
     tick[0] = 9
     m.update("summary", im, can_read=True)
-    m.close()
+    clipped = []
+    with patch.object(match_recording.highlights, "keep_only", side_effect=lambda *a, **kw:
+                      clipped.extend(json.loads(sidecar.read_text(encoding="utf-8"))["events"])):
+        m.close()
     events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
     return {
         "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
-        "中途开录，录像首次保存已包含从 3 到 4 的击杀": [e["kills"] for e in first_events] == [4],
-        "终局补读只追加第 5 杀，不重复写第 4 杀": [e["kills"] for e in events] == [4, 5],
+        "成片补读前不发布暂定的击杀数字": not first_events,
+        "终局补查能纠正误标，自动裁切使用最终的标记": (
+            [(e["t"], e["kills"], e["count"]) for e in events] == [(4.5, 4, 2), (5.5, 5, 1)]
+            and clipped == events),
     }
 
 
