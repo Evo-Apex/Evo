@@ -170,8 +170,8 @@ class MatchRecorder:
         return self.rec is not None and self.stop_at is not None
 
     @property
-    def waiting_for_mixtape(self):
-        return self.waiting_for_results and self.mix_mode is not None
+    def mixtape_active(self):
+        return self.rec is not None and self.mix_mode is not None
 
     def opening_mode(self, frame, hud):
         """只由开局探测调用，录像关闭时无需准备混合模式的参照图。"""
@@ -236,7 +236,7 @@ class MatchRecorder:
             self._watch_knock_frame(frame, tick)
         finished = self._results_finished(screen, in_match.done and not previous_match, tick,
                                           frame if has_image else None)
-        if self.waiting_for_mixtape and self.mix_mode == "counter" and screen != "lobby" and can_read:
+        if self.waiting_for_results and self.mix_mode == "counter" and screen != "lobby" and can_read:
             self._read_counter_snips(self.mix_snips, self.mix_values, self.mixture.cfg["postgame_reads_per_frame"], True)
         if finished:
             self._finish()
@@ -568,6 +568,8 @@ class MatchRecorder:
         if needs_read:
             self.pending.append(job)
         feed = self.control_feed
+        if feed is not None:
+            feed.keep_transition()
 
         def align_events(start):
             try:
@@ -583,7 +585,8 @@ class MatchRecorder:
         def work():
             try:
                 job["path"] = path = (rec.finish(info, align_events=align_events)
-                                      if feed is not None and (feed.notices or feed.losses) else rec.finish(info))
+                                      if feed is not None and feed.names and (feed.notices or feed.losses)
+                                      else rec.finish(info))
                 if path is not None:
                     if mixed is not None:
                         try:

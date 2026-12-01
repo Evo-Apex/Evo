@@ -131,6 +131,7 @@ class InMatchWatcher:
         self.saw_game = True
         if self.done:  # 结算之后又看到了自己的界面：过了一会儿才算新的一局（没认出开局画面）
             if (now - self.done_at).total_seconds() <= AFTER_END_SECONDS:
+                self.own_view = True  # 录像可能已从混合模式横幅开了下一局
                 return
             self._hand_over(now)
             self._reset(saw_start=False)

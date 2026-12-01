@@ -91,16 +91,21 @@ def _weapon_x(band, cfg):
     blue, green, red = band.astype(np.int16).transpose(2, 0, 1)
     red_floor, red_gap, green_gap = cfg["victim_color"]
     target = _column_groups((red >= red_floor) & (red - green >= red_gap) & (green - blue >= green_gap))
-    if not target or target[-1][-1] < band.shape[1] - 14 or target[-1].size < 10:
+    if (not target or target[-1][-1] < band.shape[1] - cfg["victim_edge_gap"]
+            or target[-1].size < cfg["victim_min_columns"]):
         return None
     victim_x = target[-1][0]
-    start = max(0, victim_x - 75)
+    start = max(0, victim_x - cfg["weapon_search_width"])
     zone = band[:, start:victim_x]
     level, spread = cfg["weapon_color"]
     white = (zone.min(axis=2) >= level) & (np.ptp(zone, axis=2) < spread)
+    min_width, max_width = cfg["weapon_width"]
+    min_gap, max_gap = cfg["weapon_victim_gap"]
     return next((start + cols[0] for cols in _column_groups(white)
-                 if 18 <= cols[-1] - cols[0] <= 64 and 3 <= zone.shape[1] - cols[-1] <= 24
-                 and start + cols[0] >= 26 and np.count_nonzero(white[:, cols]) >= 48), None)
+                 if min_width <= cols[-1] - cols[0] <= max_width
+                 and min_gap <= zone.shape[1] - cols[-1] <= max_gap
+                 and start + cols[0] >= cfg["weapon_min_x"]
+                 and np.count_nonzero(white[:, cols]) >= cfg["weapon_min_pixels"]), None)
 
 
 def _find_kills(engine, color, own, cfg):
@@ -136,9 +141,7 @@ class ControlKillFeed:
         if own_view:
             self.last_own = t
         elif t - self.last_own > self.cfg["loss_grace_seconds"]:
-            if self.frames and self.last_loss != self.last_own:
-                self.losses.append(tuple(self.frames))
-                self.last_loss = self.last_own
+            self.keep_transition()
             return
         # 连续交战后死亡时，击杀播报可能比本人头像晚一帧出现。
         if (own_view and len(self.names) < self.cfg["name_max_samples"]
@@ -153,6 +156,12 @@ class ControlKillFeed:
             self.frames.popleft()
         if ok:
             self.frames.append((t, jpeg.tobytes()))
+
+    def keep_transition(self):
+        """保留退出本人界面前的播报，包括直接进结算、没经过死亡回放的末杀。"""
+        if self.frames and self.last_loss != self.last_own:
+            self.losses.append(tuple(self.frames))
+            self.last_loss = self.last_own
 
     def notice(self, frame, event=None):
         if not self.frames:

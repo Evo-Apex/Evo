@@ -753,6 +753,40 @@ def mixtape_recording_checks(tmp):
     }
 
 
+def consecutive_mixtape_checks(tmp):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    import match_recording
+    from in_match import InMatchWatcher
+
+    tick = [0]
+    FakeRecording.made, FakeRecording.fail = [], None
+    recording = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True}, data_dir=tmp,
+        factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+    hud = SimpleNamespace(cfg={"top_right": {"keep": 3}}, own_legend=lambda frame: 1)
+    watcher = InMatchWatcher(hud, SimpleNamespace(on_hud_end=lambda _: None), lambda _: None,
+                             {"places": {"hud": {}}, "max_hud_reads": 1})
+    now = datetime(2026, 12, 1, 20)
+    watcher.started = now - timedelta(minutes=5)
+    watcher.update("champion", None, now)
+    previous = watcher.started
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    recording.update(None, watcher, frame, opening=("控制", "control"))
+    rec = recording.rec
+    icon = recording.mixture.templates["control_kill"]
+    h, w = icon.shape
+    frame[767:767 + h, 800:800 + w, :] = icon[:, :, None]
+    tick[0] = 10
+    watcher.update(None, frame, now + timedelta(seconds=10))
+    recording.update(None, watcher, frame)
+    events = [event["kind"] for event in rec.events]
+    recording.close()
+    return {"连打控制时上一局的结算防抖不会漏掉开局击杀，战绩观察器仍保留上一局": (
+        watcher.done and watcher.started == previous and events == ["kill"])}
+
+
 def mixtape_opening_checks(tmp):
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -843,6 +877,8 @@ def control_recording_checks(tmp):
     tick[0] = 4.25
     m.update(None, im, assist)
     m.update(None, im, assist)
+    feed = m.control_feed
+    before_end = len(feed.losses)
     m.close()
     return {
         "紧凑据点图标能确认控制模式": genuine,
@@ -850,6 +886,8 @@ def control_recording_checks(tmp):
             ignored_replay and [event["kind"] for event in rec.events].count("kill") == 1),
         "控制模式的协助击杀用独立提示与冷却，不受上一条击杀影响": (
             [event["kind"] for event in rec.events] == ["kill", "assist"]),
+        "控制直接收尾时也把退出本人界面前的播报交给漏杀核对": (
+            len(feed.losses) == before_end + 1 and feed.losses[-1][-1] == feed.frames[-1]),
     }
 
 
@@ -1141,6 +1179,7 @@ def main():
         checks.update(match_checks(tmp))
         checks.update(recording_end_checks(tmp))
         checks.update(mixtape_recording_checks(tmp))
+        checks.update(consecutive_mixtape_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_feed_checks())

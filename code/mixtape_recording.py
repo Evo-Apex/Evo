@@ -50,9 +50,12 @@ class MixtapeHud:
         if score < self.cfg["counter_similarity"]:
             return None
         left = x + self.skull.shape[1] + 1
-        value, damage_x, damage_y = best_match(gray[:, left + 12:], self.damage)
-        right = left + 12 + damage_x - self.cfg["counter_gap"]
-        if value < self.cfg["counter_similarity"] or abs(y - damage_y) > 4 or not 7 <= right - left <= 34:
+        search = left + self.cfg["counter_damage_search_offset"]
+        value, damage_x, damage_y = best_match(gray[:, search:], self.damage)
+        right = search + damage_x - self.cfg["counter_gap"]
+        min_width, max_width = self.cfg["counter_digit_width"]
+        if (value < self.cfg["counter_similarity"] or abs(y - damage_y) > self.cfg["counter_icon_y_tolerance"]
+                or not min_width <= right - left <= max_width):
             return None
         return gray[max(0, y - 2):y + self.skull.shape[0] + 2, left:right].copy()
 

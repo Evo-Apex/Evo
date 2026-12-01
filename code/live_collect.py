@@ -999,7 +999,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 status["saved"] = total()
             if (on_summary and summary.waiting) or on_xp or seasons.showing:
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
-            elif in_match.active or recording.waiting_for_mixtape:
+            elif in_match.active or recording.mixtape_active:
                 wait = match_interval
             else:
                 wait = interval
