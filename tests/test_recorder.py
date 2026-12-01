@@ -787,6 +787,55 @@ def consecutive_mixtape_checks(tmp):
         watcher.done and watcher.started == previous and events == ["kill"])}
 
 
+def mixtape_exit_checks(tmp):
+    from threading import Event
+    from unittest.mock import patch
+
+    import match_recording
+
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    checks = {}
+    for exit_kind in ("lobby", "timeout", "next"):
+        FakeRecording.made, FakeRecording.fail = [], None
+        tick = [0]
+        recording = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True}, data_dir=tmp,
+            factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+        view = FakeInMatch()
+        recording.update(None, view, frame, opening=("控制", "control"))
+        first = recording.rec
+        recording.update(None, view, frame, opening=("控制", "control"))
+        checks["一张开局横幅连续出现只开录一次"] = recording.rec is first and len(FakeRecording.made) == 1
+        view.started, view.active, view.own_view = 1, True, True
+        recording.update(None, view, frame)
+        view.own_view = False
+        tick[0] = 15
+        if exit_kind == "lobby":
+            view.active = False
+            recording.update("lobby", view)
+            checks["未看到终局或总结数据，回大厅立即停止旧录像"] = recording.rec is None
+        elif exit_kind == "timeout":
+            with patch.object(recording.mixture, "match", side_effect=lambda name, *args: 1 if name == "game_over" else None):
+                recording.update(None, view, frame)
+                tick[0] = 46
+                recording.update(None, view, frame)
+            checks["混合模式自己的终局超时可停止，战绩观察器仍认为在对局"] = recording.rec is None and view.active
+        else:
+            first.capture_stopped = Event()
+        with patch.object(recording.mixture, "opening", return_value=("团队死斗", "counter")):
+            opening = recording.opening_mode(frame, view.hud)
+            recording.update(None, view, frame, opening=opening)
+        if exit_kind == "next":
+            checks["没有结算直接进下一局时停止旧录像，并等待 OBS 停止采集"] = (
+                recording.rec is None and len(FakeRecording.made) == 1)
+            first.capture_stopped.set()
+            recording.update(None, view, frame)
+        checks[f"{exit_kind} 后能开启下一局录像"] = (
+            recording.rec is not None and recording.rec is not first and recording.mix_mode == "counter")
+        recording.close()
+    return checks
+
+
 def mixtape_opening_checks(tmp):
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -1180,6 +1229,7 @@ def main():
         checks.update(recording_end_checks(tmp))
         checks.update(mixtape_recording_checks(tmp))
         checks.update(consecutive_mixtape_checks(tmp))
+        checks.update(mixtape_exit_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_feed_checks())

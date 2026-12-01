@@ -152,6 +152,7 @@ class MatchRecorder:
         self.deferred_banner = False
         self.deferred_opening = None
         self.previous_start = None  # 混合横幅已开录时，战绩观察器可能还留着上一局
+        self.opening_latched = False  # 同一张横幅连续几帧，只处理一次
         self.keep_only = None  # 这一局的录制模式是"只录高光"时：勾了哪些事件、前后几秒（highlights.choices）
         self.genuine = False  # 正在录的这一段看到过开局画面或结算画面（是正式的一局）；都没看到的多半是靶场，录完不留
         settings = self.settings()
@@ -175,8 +176,7 @@ class MatchRecorder:
 
     def opening_mode(self, frame, hud):
         """只由开局探测调用，录像关闭时无需准备混合模式的参照图。"""
-        if (getattr(hud, "lang", game_lang.DEFAULT) != game_lang.DEFAULT
-                or self.rec is not None and self.mix_mode is not None and not self.waiting_for_results):
+        if getattr(hud, "lang", game_lang.DEFAULT) != game_lang.DEFAULT or self.opening_latched:
             return None
         tick = self.clock()
         if tick >= self.next_opening_settings:
@@ -191,10 +191,16 @@ class MatchRecorder:
         """can_read 为真时，总结已读完，可以趁玩家还在结算页补读录像计数。"""
         tick = self.clock()
         self.hud = in_match.hud
+        if screen == "lobby" or screen in END_SCREENS or in_match.own_view:
+            self.opening_latched = False
+        if opening and self.opening_latched:
+            opening = None
         if opening:
+            self.opening_latched = True
             screen = "match_start"  # 只用于录像，战绩统计继续用原来的画面分类
         if self.rec is not None:
-            if screen == "match_start" and (not self.genuine or self.waiting_for_results):
+            if screen == "match_start" and (opening or not self.genuine or self.waiting_for_results
+                                             or self.mix_mode is not None and self.covered is not BANNER):
                 self._finish()
                 self.covered = None
             else:
@@ -239,6 +245,9 @@ class MatchRecorder:
         if self.waiting_for_results and self.mix_mode == "counter" and screen != "lobby" and can_read:
             self._read_counter_snips(self.mix_snips, self.mix_values, self.mixture.cfg["postgame_reads_per_frame"], True)
         if finished:
+            if self.mix_mode is not None:
+                self.covered = in_match.started
+                self.opening_latched = False
             self._finish()
             return
         if tick >= self.next_poll:
@@ -321,7 +330,7 @@ class MatchRecorder:
             self._say_once(f"录像：录不了（{e}）")
             return
         self.rec, self.state, self.top = rec, in_match.state, None
-        self.previous_start = in_match.started if mixtape_banner and in_match.done else None
+        self.previous_start = in_match.started if mixtape_banner else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
         self._reset_highlight_tracking()
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
@@ -419,6 +428,7 @@ class MatchRecorder:
         if self.mix_mode is None:
             return
         if cell is None and not control and self.mixture.match("game_over", frame, lang) is not None:
+            self.opening_latched = False
             self.stop_at = tick + self.mixture.cfg["result_wait_seconds"]
             self.mix_end = self.rec.since_t0()
             return
