@@ -1,0 +1,9 @@
+*.log
+install-state.json
+event-filter.xml
+audit-policy-before-install.csv
+process-audit-before-install.txt
+task-before-update.xml
+task-before-background.xml
+Install.before-generic.ps1
+.test/
