@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0d0f" />
+    <meta
+      name="description"
+      content="Apex 英雄启动项生成器，逐项选择设置并生成启动命令。"
+    />
+    <title>Apex 启动项生成器</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#top" aria-label="返回页面顶部">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 3v4M12 17v4M3 12h4M17 12h4"></path>
+              <circle cx="12" cy="12" r="2.5"></circle>
+            </svg>
+          </span>
+          <span>APEX // LAUNCH CONTROL</span>
+        </a>
+        <button class="icon-button" id="resetButton" type="button" aria-label="重置所有设置" title="重置所有设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero" aria-labelledby="pageTitle">
+        <div class="hero-grid" aria-hidden="true"></div>
+        <div class="hero-shade" aria-hidden="true"></div>
+        <div class="hero-content">
+          <p class="eyebrow">TACTICAL LAUNCH CONFIGURATOR</p>
+          <h1 id="pageTitle">APEX 启动项生成器</h1>
+          <p class="hero-intro">把常用参数拆开选择，清楚地组合出一条属于你的启动命令。</p>
+          <div class="hero-meta" aria-label="工具特性">
+            <span>单项选择</span>
+            <span>自动保存</span>
+            <span>一键复制</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="quick-access" aria-labelledby="quickAccessTitle">
+        <div class="content-shell">
+          <div class="section-kicker">COMMUNITY ACCESS</div>
+          <div class="quick-heading">
+            <div>
+              <h2 id="quickAccessTitle">玩家入口</h2>
+              <p>复制号码，加入 Apex 玩家社区。</p>
+            </div>
+            <span class="quick-heading-line" aria-hidden="true"></span>
+          </div>
+
+          <div class="community-grid">
+            <article class="community-card">
+              <span class="community-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="9" cy="7" r="4"></circle>
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"></path>
+                </svg>
+              </span>
+              <div class="community-card-copy">
+                <p class="card-kicker">QQ COMMUNITY</p>
+                <h3>Apex 玩家交流群</h3>
+                <div class="number-row">
+                  <code>1001349459</code>
+                  <button class="copy-small-button" id="copyGroupButton" type="button" aria-label="复制 QQ 群号" title="复制 QQ 群号">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2"></rect>
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 0 2 2"></path>
+                    </svg>
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+
+            <article class="community-card community-card-oopz">
+              <span class="community-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M5 5.5A3.5 3.5 0 0 1 8.5 2H19v16.5a3.5 3.5 0 0 0-3.5-3.5H5Z"></path>
+                  <path d="M5 5.5v13A3.5 3.5 0 0 0 8.5 22H19"></path>
+                  <path d="M9 7h6M9 10h4"></path>
+                </svg>
+              </span>
+              <div class="community-card-copy">
+                <p class="card-kicker">OOPZ COMMUNITY</p>
+                <h3>OOPZ 开黑入口</h3>
+                <div class="number-row">
+                  <code>542871502</code>
+                  <button class="copy-small-button" id="copyOopzButton" type="button" aria-label="复制 OOPZ 号码" title="复制 OOPZ 号码">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2"></rect>
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 0 2 2"></path>
+                    </svg>
+                    <span>复制</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <div class="workspace-shell">
+        <form class="config-form" id="configForm" novalidate>
+          <div class="form-intro">
+            <div>
+              <p class="section-kicker">COMMAND MODULES</p>
+              <h2>逐项配置</h2>
+            </div>
+            <p class="form-intro-note">同一组选项只能选择一项，独立开关不会自动绑定其他参数。</p>
+          </div>
+
+          <section class="config-section" aria-labelledby="performanceTitle">
+            <div class="section-heading">
+              <span class="section-index">01</span>
+              <div>
+                <p class="section-kicker">PERFORMANCE</p>
+                <h2 id="performanceTitle">性能与监控</h2>
+              </div>
+            </div>
+            <p class="section-description">最高帧率与显示器刷新率分别设置；需要锁帧时，再同时开启并填写对应数值。</p>
+
+            <div class="performance-core-grid">
+              <fieldset class="option-group">
+                <legend>最高帧率 <span>选择一种</span></legend>
+                <div class="option-grid option-grid-three">
+                  <label class="option-card option-card-choice">
+                    <input type="radio" name="fpsMode" value="none" checked />
+                    <span class="option-card-body">
+                      <span class="option-label">不设置</span>
+                      <code>默认</code>
+                    </span>
+                    <span class="option-indicator" aria-hidden="true"></span>
+                  </label>
+                  <label class="option-card option-card-choice">
+                    <input type="radio" name="fpsMode" value="uncapped" />
+                    <span class="option-card-body">
+                      <span class="option-label">不限制最高帧率</span>
+                      <code>+fps_max 0</code>
+                    </span>
+                    <span class="option-indicator" aria-hidden="true"></span>
+                  </label>
+                  <label class="option-card option-card-choice">
+                    <input type="radio" name="fpsMode" value="custom" />
+                    <span class="option-card-body">
+                      <span class="option-label">限定最高帧率为 X</span>
+                      <code>+fps_max X</code>
+                    </span>
+                    <span class="option-indicator" aria-hidden="true"></span>
+                  </label>
+                </div>
+                <div class="conditional-field" id="fpsCustomField" hidden>
+                  <label for="fpsCap">最高帧率（FPS）</label>
+                  <div class="number-input-wrap">
+                    <input id="fpsCap" name="fpsCap" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 240" disabled />
+                    <span>FPS</span>
+                  </div>
+                  <p class="field-hint">填写目标值，例如 240。</p>
+                  <p class="field-error" id="fpsError" role="alert"></p>
+                </div>
+              </fieldset>
+
+              <div class="frequency-block">
+                <div class="setting-label">显示器刷新率 <span>可单独开启</span></div>
+                <label class="option-card option-card-toggle">
+                  <input id="freqEnabled" type="checkbox" />
+                  <span class="option-card-body">
+                    <span class="option-label">启动刷新率为 X</span>
+                    <code>-freq X</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <div class="conditional-field" id="freqFields" hidden aria-disabled="true">
+                  <label for="freqRate">启动刷新率（Hz）</label>
+                  <div class="number-input-wrap">
+                    <input id="freqRate" name="freqRate" type="number" min="1" step="1" inputmode="numeric" value="240" disabled />
+                    <span>Hz</span>
+                  </div>
+                  <p class="field-hint">默认 240，可按显示器刷新率修改。</p>
+                  <p class="field-error" id="freqError" role="alert"></p>
+                </div>
+              </div>
+            </div>
+
+            <div class="option-grid option-grid-three">
+              <label class="option-card option-card-toggle">
+                <input id="fov" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">强制 120 FOV</span>
+                  <code>+cl_fovScale "1.7"</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="showPos" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">显示速度、位置等信息</span>
+                  <code>+cl_showpos 1</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="showFps" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">显示 FPS / 网络参数</span>
+                  <code>+cl_showfps 1</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="option-grid option-grid-three option-grid-followup">
+              <label class="option-card option-card-toggle">
+                <input id="inputThread" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">降低高回报率外设输入延迟</span>
+                  <code>-no_render_on_input_thread</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="drawParticles" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">减少粒子渲染特效</span>
+                  <code>+r_drawparticles 0</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-section" aria-labelledby="displayTitle">
+            <div class="section-heading">
+              <span class="section-index">02</span>
+              <div>
+                <p class="section-kicker">DISPLAY</p>
+                <h2 id="displayTitle">画面与窗口</h2>
+              </div>
+            </div>
+
+            <fieldset class="option-group">
+              <legend>启动窗口模式 <span>选择一种</span></legend>
+              <div class="option-grid option-grid-three">
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="displayMode" value="none" checked />
+                  <span class="option-card-body">
+                    <span class="option-label">默认</span>
+                    <code>—</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="displayMode" value="fullscreen" />
+                  <span class="option-card-body">
+                    <span class="option-label">全屏启动</span>
+                    <code>-fullscreen</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="displayMode" value="window" />
+                  <span class="option-card-body">
+                    <span class="option-label">窗口模式</span>
+                    <code>-window</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="displayMode" value="noborder" />
+                  <span class="option-card-body">
+                    <span class="option-label">无边框模式</span>
+                    <code>-noborder</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="displayMode" value="windowBorderless" />
+                  <span class="option-card-body">
+                    <span class="option-label">无边框窗口</span>
+                    <code>-window -noborder</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="resolution-block">
+              <label class="option-card option-card-toggle option-card-wide">
+                <input id="resolutionEnabled" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">自定义游戏分辨率</span>
+                  <code>-resX=X -resY=Y</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <div class="resolution-fields" id="resolutionFields" aria-disabled="true">
+                <label for="resX">
+                  <span>宽度</span>
+                  <input id="resX" type="number" min="1" step="1" inputmode="numeric" value="1920" disabled />
+                </label>
+                <span class="resolution-times" aria-hidden="true">×</span>
+                <label for="resY">
+                  <span>高度</span>
+                  <input id="resY" type="number" min="1" step="1" inputmode="numeric" value="1080" disabled />
+                </label>
+              </div>
+              <p class="field-error" id="resolutionError" role="alert"></p>
+            </div>
+
+            <div class="option-grid option-grid-three">
+              <label class="option-card option-card-toggle">
+                <input id="resolution43" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">4:3 超分辨率</span>
+                  <code>-w 2560 -h 1920</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="noVsync" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">强制禁用垂直同步</span>
+                  <code>-forcenovsync</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="redFlash" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">击杀对手时显示红色闪光</span>
+                  <code>+cl_is_softened_locale 1</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="option-grid option-grid-three option-grid-followup">
+              <label class="option-card option-card-toggle">
+                <input id="noLetterbox" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">拉伸画面并尝试去黑边</span>
+                  <code>+mat_letterbox_aspect_min 1.0</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="ragdoll" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">禁用布娃娃碰撞</span>
+                  <code>+cl_ragdoll_collide 0</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="letterboxAspect" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">4:3 画面去黑边</span>
+                  <code>+mat_letterbox_aspect_goal 0 +mat_letterbox_aspect_threshold 0</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-section" aria-labelledby="startupTitle">
+            <div class="section-heading">
+              <span class="section-index">03</span>
+              <div>
+                <p class="section-kicker">STARTUP</p>
+                <h2 id="startupTitle">启动行为</h2>
+              </div>
+            </div>
+
+            <fieldset class="option-group">
+              <legend>跳过开场动画 <span>选择一种写法</span></legend>
+              <div class="option-grid option-grid-three">
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="introMode" value="none" checked />
+                  <span class="option-card-body">
+                    <span class="option-label">不设置</span>
+                    <code>默认</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="introMode" value="dev" />
+                  <span class="option-card-body">
+                    <span class="option-label">兼容写法 A</span>
+                    <code>-dev</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="introMode" value="novid" />
+                  <span class="option-card-body">
+                    <span class="option-label">常用写法 B</span>
+                    <code>-novid</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+              </div>
+              <p class="inline-note">两种写法独立可选，不会同时生成；参数效果可能随游戏版本变化。</p>
+            </fieldset>
+
+            <div class="option-grid option-grid-two">
+              <label class="option-card option-card-toggle">
+                <input id="dx12" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">强制以 DirectX 12 启动</span>
+                  <code>-eac_launcher_settings SettingsDX12.json</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="highPriority" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">强制以高优先级启动</span>
+                  <code>-high</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-section" aria-labelledby="audioTitle">
+            <div class="section-heading">
+              <span class="section-index">04</span>
+              <div>
+                <p class="section-kicker">AUDIO</p>
+                <h2 id="audioTitle">音频与配音</h2>
+              </div>
+            </div>
+
+            <fieldset class="option-group">
+              <legend>配音语言 <span>选择一种</span></legend>
+              <div class="option-grid option-grid-three">
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="language" value="none" checked />
+                  <span class="option-card-body">
+                    <span class="option-label">默认</span>
+                    <code>—</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="language" value="english" />
+                  <span class="option-card-body">
+                    <span class="option-label">英文配音</span>
+                    <code>+miles_language english</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="language" value="mandarin" />
+                  <span class="option-card-body">
+                    <span class="option-label">简中配音</span>
+                    <code>+miles_language mandarin</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+                <label class="option-card option-card-choice">
+                  <input type="radio" name="language" value="japanese" />
+                  <span class="option-card-body">
+                    <span class="option-label">日语配音</span>
+                    <code>+miles_language japanese</code>
+                  </span>
+                  <span class="option-indicator" aria-hidden="true"></span>
+                </label>
+              </div>
+              <p class="inline-note" id="japaneseNote" hidden>日语配音需要额外下载对应语音包才能使用。</p>
+            </fieldset>
+
+            <div class="option-grid option-grid-two">
+              <label class="option-card option-card-toggle">
+                <input id="stereo" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">游戏以双声道模式启动</span>
+                  <code>+miles_channels 2</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-section" aria-labelledby="mouseTitle">
+            <div class="section-heading">
+              <span class="section-index">05</span>
+              <div>
+                <p class="section-kicker">INPUT</p>
+                <h2 id="mouseTitle">鼠标设置</h2>
+              </div>
+            </div>
+
+            <div class="option-grid option-grid-three">
+              <label class="option-card option-card-toggle">
+                <input id="mouseAccel" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">恢复桌面鼠标加速度</span>
+                  <code>-noforcemaccel</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="mouseParams" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">恢复桌面鼠标按键设置</span>
+                  <code>-noforcemparms</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+              <label class="option-card option-card-toggle">
+                <input id="mouseSpeed" type="checkbox" />
+                <span class="option-card-body">
+                  <span class="option-label">使用桌面鼠标速度设置</span>
+                  <code>-noforcemspd</code>
+                </span>
+                <span class="option-indicator" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="config-section config-section-custom" aria-labelledby="customTitle">
+            <div class="section-heading">
+              <span class="section-index">06</span>
+              <div>
+                <p class="section-kicker">MANUAL</p>
+                <h2 id="customTitle">额外启动项</h2>
+              </div>
+            </div>
+            <label class="custom-command-label" for="customCommand">自定义命令</label>
+            <textarea id="customCommand" rows="3" spellcheck="false" placeholder="例如：+exec autoexec.cfg"></textarea>
+            <p class="field-hint">自定义内容只会整理多余空格，不会替你修改参数。</p>
+          </section>
+        </form>
+
+        <aside class="output-panel" aria-labelledby="outputTitle">
+          <div class="output-panel-topline">
+            <span>LIVE OUTPUT</span>
+            <span class="output-pulse" aria-hidden="true"></span>
+          </div>
+          <div class="output-header">
+            <div>
+              <p class="panel-kicker">COMMAND OUTPUT</p>
+              <h2 id="outputTitle">启动命令</h2>
+            </div>
+            <span class="selection-count" id="selectionCount">0 项</span>
+          </div>
+
+          <div class="output-status" id="outputStatus" data-state="idle">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="outputStatusMessage">等待生成</span>
+          </div>
+
+          <textarea class="command-output" id="commandOutput" rows="9" readonly spellcheck="false" aria-label="生成的启动命令" placeholder="生成后的启动命令将显示在这里"></textarea>
+
+          <button class="primary-button" id="generateButton" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="m13 2-9 12h8l-1 8 9-12h-8l1-8Z"></path>
+            </svg>
+            <span>生成启动项</span>
+          </button>
+          <button class="secondary-button" id="copyButton" type="button" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect width="14" height="14" x="8" y="8" rx="2"></rect>
+              <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 0 2 2"></path>
+            </svg>
+            <span>复制命令</span>
+          </button>
+
+          <div class="output-note">
+            <span class="output-note-mark" aria-hidden="true">!</span>
+            <p>修改任意选项后，旧命令会自动清空，需要重新生成。</p>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>
