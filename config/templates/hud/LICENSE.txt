@@ -1,0 +1,9 @@
+简体中文混合模式界面参照图
+
+文件范围：本目录下的 mixtape_*.png。
+素材来源：贡献者于 2026 年 11 月录制的 Apex Legends 简体中文实战画面。
+截取内容：游戏界面中的模式图标、文字提示和据点标志，用于模板比对。
+
+这些游戏界面元素的相关权利由 EA、Respawn 或其许可方保留。
+EA 内容政策：https://help.ea.com/zh/articles/security-and-rules/ea-content-policy/
+Evo 未得到 EA 的认可，也与 EA 或其许可方无任何附属关系。
