@@ -183,21 +183,30 @@ class ControlKillFeed:
                 return _key(result.txts[0])
         return ""
 
-    def _matches(self, blob, x, template):
+    def _matching_row(self, blob, x, template):
         image = _decode(blob)
         if image is None:
-            return False
+            return None
         region = image[:, max(0, x - 8):x + template.shape[1] + 8]
-        return best_match(region, template)[0] >= self.cfg["similarity"]
+        score, _, y = best_match(region, template)
+        return y if score >= self.cfg["similarity"] else None
 
     def _onset(self, frames, index, x, template, floor):
-        earliest = frames[index][0]
+        earliest, blob = frames[index]
+        row = self._matching_row(blob, x, template)
         for t, previous in reversed(frames[:index]):
             if t < floor or earliest - t > self.cfg["match_gap"]:
                 break
-            if self._matches(previous, x, template):
-                earliest = t
-        return earliest
+            matched = self._matching_row(previous, x, template)
+            if matched is not None:
+                earliest, row = t, matched
+        return earliest, row
+
+    def _same_broadcast(self, broadcasts, tick, row):
+        if row is None:
+            return False
+        return any(previous == tick and abs(old_row - row) <= self.cfg["same_row_tolerance"]
+                   for previous, old_row in broadcasts if old_row is not None)
 
     def _earliest(self, engine, frames, own, victim, floor):
         last_read = float("-inf")
@@ -213,11 +222,12 @@ class ControlKillFeed:
             return self._onset(frames, index, x, template, floor)
         return None
 
-    def _recover(self, events, engine, own, start, identified=None):
+    def _recover(self, events, engine, own, start, identified=None, broadcasts=None):
         """只复查本人界面消失前后；至少两帧能对上同一条击杀播报才补记。"""
         added = 0
         seen = {}
         identified = identified or {}
+        broadcasts = [] if broadcasts is None else broadcasts
         recorded = [(event["t"], identified.get(id(event))) for event in events if event["kind"] == "kill"]
         for frames in self.losses:
             last_read = float("-inf")
@@ -229,18 +239,21 @@ class ControlKillFeed:
                 if image is None:
                     continue
                 for victim, x, template in _find_kills(engine, image, own, self.cfg):
-                    at = self._onset(frames, i, x, template, start)
-                    if at == tick and not any(t - tick <= 0.7 and self._matches(b, x, template)
+                    at, row = self._onset(frames, i, x, template, start)
+                    if at == tick and not any(t - tick <= 0.7 and self._matching_row(b, x, template) is not None
                                               for t, b in frames[i + 1:i + 4]):
                         continue
                     if abs(at - seen.get(victim, float("-inf"))) <= self.cfg["row_lifetime"]:
                         continue
                     seen[victim] = at
+                    if self._same_broadcast(broadcasts, at, row):
+                        continue
                     if any(abs(t - at) <= self.cfg["dedup_seconds"]
                            and (name is None or _target_match(victim, name, self.cfg))
                            for t, name in recorded):
                         continue
                     events.append({"t": round(at, 3), "kind": "kill"})
+                    broadcasts.append((at, row))
                     added += 1
         return added
 
@@ -254,6 +267,8 @@ class ControlKillFeed:
             return 0, 0
         used_victims = {}
         identified = {}
+        broadcasts = []
+        duplicates = set()
         changed = 0
         for event, notices, frames in self.notices:
             victim, _ = max((_victim(engine, crop, self.cfg) for crop in notices), key=lambda item: item[1],
@@ -262,11 +277,18 @@ class ControlKillFeed:
                 continue
             identified[id(event)] = victim
             floor = max(start, used_victims.get(victim, float("-inf")))
-            earliest = self._earliest(engine, frames, own, victim, floor)
-            if earliest is None:
+            onset = self._earliest(engine, frames, own, victim, floor)
+            if onset is None:
                 continue
+            earliest, row = onset
+            if self._same_broadcast(broadcasts, earliest, row):
+                duplicates.add(id(event))
+                continue
+            broadcasts.append((earliest, row))
             used_victims[victim] = earliest + self.cfg["row_lifetime"]
             if event["t"] - earliest >= self.cfg["min_shift_seconds"]:
                 event["t"] = round(earliest, 3)
                 changed += 1
-        return changed, self._recover(events, engine, own, start, identified)
+        if duplicates:
+            events[:] = [event for event in events if id(event) not in duplicates]
+        return changed, self._recover(events, engine, own, start, identified, broadcasts)

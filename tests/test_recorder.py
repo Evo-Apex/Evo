@@ -1089,6 +1089,23 @@ def control_feed_checks():
     nearby = {"t": 5.7, "kind": "kill"}
     close_kills = [nearby]
     different = feed._recover(close_kills, recognize, "本人", 0, {id(nearby): "另一名玩家"})
+    repeats = []
+    _, x, same_row = verified[0]
+    with patch.object(control_killfeed, "_find_kills",
+                      return_value=[("甲乙", x, same_row), ("甲己", x, same_row)]):
+        feed._recover(repeats, recognize, "本人", 0)
+    two_rows = np.zeros((250, 540), np.uint8)
+    rng = np.random.default_rng(42)
+    top_row, bottom_row = rng.integers(30, 220, (2, 12, 44), dtype=np.uint8)
+    two_rows[30:42, 350:394] = top_row
+    two_rows[65:77, 350:394] = bottom_row
+    two_blob = cv2.imencode(".jpg", two_rows)[1].tobytes()
+    feed.losses.clear()
+    feed.losses.append(((6, two_blob), (6.25, two_blob), (6.5, two_blob)))
+    simultaneous = []
+    with patch.object(control_killfeed, "_find_kills",
+                      return_value=[("甲乙", 350, top_row), ("甲己", 350, bottom_row)]):
+        feed._recover(simultaneous, recognize, "本人", 0)
     return {
         "同屏互相击杀，只用本人在左侧的播报": row is not None and row[1].mean() == 200,
         "本人头像刚消失时仍留播报，随后停止缓存": transition_ok,
@@ -1097,6 +1114,8 @@ def control_feed_checks():
         "白色击杀图标左侧须是完整本人名字": (
             len(verified) == 1 and verified[0][0] == "对手名字" and not mistaken),
         "同一秒内有两个不同对手，补记不会吞掉第二杀": different == 1 and len(close_kills) == 2,
+        "同一条播报被文字识别成两个名字，仍只补记一次": repeats == [{"t": 6, "kind": "kill"}],
+        "同一帧两条不同的击杀播报仍各记一次": simultaneous == [{"t": 6, "kind": "kill"}] * 2,
         "两帧核对能补记死亡前后的漏杀，单张截图不记，已有标记不重复": (
             one == 0 and recovered == 1 and duplicate == 0 and events == [{"t": 6, "kind": "kill"}]),
     }

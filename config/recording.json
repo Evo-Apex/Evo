@@ -35,6 +35,7 @@
     "control_feed": {"roi": [1300, 175, 540, 250], "anchor": ["top", "right"],
                      "lookback_seconds": 14, "ocr_interval": 0.9,
                      "match_gap": 0.95, "similarity": 0.64, "row_lifetime": 8, "max_notices": 24,
+                     "same_row_tolerance": 3,
                      "loss_grace_seconds": 0.75, "dedup_seconds": 1.25, "min_shift_seconds": 0.25,
                      "name_interval": 1, "name_max_samples": 4, "name_level": 160, "jpeg_quality": 85,
                      "notice_max_samples": 5, "notice_window": 1.25,
