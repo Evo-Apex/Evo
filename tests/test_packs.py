@@ -551,6 +551,7 @@ def late_heirloom_checks(out, folder):
 
 def pack_log_rotation_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)
+    later = datetime(2026, 12, 2, 20, 0, 0, 345678)
     log_path = folder / "locked-packs.log"
     log_path.write_text("原日志\n", encoding="utf-8")
     for idx in (1, 2, 3):
@@ -565,10 +566,10 @@ def pack_log_rotation_checks(out, folder):
     with patch.object(pack_counter, "PACK_LOG_MAX_BYTES", 1), \
          patch.object(Path, "replace", lock_active):
         pack_counter._append_pack_log(log_path, now, "当前消息1")
-        pack_counter._append_pack_log(log_path, now, "当前消息2")
-    out["Windows 锁住活动日志轮转时仍追加当前消息且不误删旧归档"] = (
+        pack_counter._append_pack_log(log_path, later, "当前消息2")
+    out["Windows 锁住活动日志轮转时仍追加当前消息且不误删旧归档（含毫秒时间戳）"] = (
         log_path.read_text(encoding="utf-8").splitlines() == [
-            "原日志", "2026-12-02 20:00:00 当前消息1", "2026-12-02 20:00:00 当前消息2",
+            "原日志", "2026-12-02 20:00:00.000 当前消息1", "2026-12-02 20:00:00.345 当前消息2",
         ]
         and all(log_path.with_name(f"{log_path.name}.{idx}").read_text(encoding="utf-8") == f"旧归档{idx}\n"
                 for idx in (1, 2, 3)))

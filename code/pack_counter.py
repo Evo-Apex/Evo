@@ -40,7 +40,7 @@ def _append_pack_log(path, now, message):
                 # Windows 上跟读日志的程序可能拦住改名，继续追加到当前文件。
                 pass
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{now:%Y-%m-%d %H:%M:%S} {message}\n")
+                handle.write(f"{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d} {message}\n")
         except OSError:
             pass
 
