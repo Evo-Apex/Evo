@@ -71,6 +71,10 @@ def checks():
     out["清单：核实下来没用、有风险的不在里面（DX12 那条、-resX、-freq……）"] = not any(bad in every for bad in GONE)
     out["清单：分辨率用 -w / -h，中文配音是 mandarin（游戏文件夹里有 general_mandarin.mstr）"] = (
         "-w {w} -h {h}" in every and "+miles_language mandarin" in every)
+    voice_set = next(s for g in launch_options.GROUPS for s in g["sets"] if s["id"] == "voice")
+    out["清单：配音语言提醒 Steam 切回语言会删语音包，需先备份 audio\\ship 的 .mstr 文件"] = (
+        "Steam" in voice_set["note"] and "audio\\ship" in voice_set["note"]
+        and "general_japanese.mstr" in voice_set["note"] and "备份" in voice_set["note"])
 
     out["页面：每一项都在、写着参数（要填数字的先填默认值）"] = all(
         f'data-id="{item["id"]}"' in html and item["preview"] in html for _, _, item in launch_options.entries())
