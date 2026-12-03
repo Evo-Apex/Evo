@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -52,6 +53,21 @@ SAMPLE_LOG = """20:10:47.879: ---------------------------------
 20:10:47.879: ==== Startup complete ===============================================
 """
 
+# 驱动太旧的电脑上探编码器时 OBS 33.0.1 日志里的样子（obs-nvenc.dll 的"[NVENC] Test process failed: %s"，
+# 原因是 obs-nvenc-test.exe 回的 reason=outdated_driver；编码器是反馈版 #28 那份 evo.log 里 OBS 列出的）
+OLD_DRIVER_LOG = """20:10:47.512: [NVENC] Test process failed: outdated_driver
+20:10:47.512: NVENC not supported
+20:10:47.513: Failed to initialize module 'obs-nvenc.dll'
+20:10:47.879: Available Encoders:
+20:10:47.879:   Video Encoders:
+20:10:47.879: 	- ffmpeg_svt_av1 (SVT-AV1)
+20:10:47.879: 	- ffmpeg_aom_av1 (AOM AV1)
+20:10:47.879: 	- obs_x264 (x264)
+20:10:47.879:   Audio Encoders:
+20:10:47.879: 	- ffmpeg_aac (FFmpeg AAC)
+20:10:47.879: ==== Startup complete ===============================================
+"""
+
 
 def unit_checks(tmp):
     out = {}
@@ -65,6 +81,17 @@ def unit_checks(tmp):
     out["N 卡驱动太旧：从 OBS 日志里认出来，按它编译用的 NVENC 13.0 换算成要 570 以上；没说太旧是 None"] = (
         obs_engine.nvenc_driver_needed(old) == "570.0" and obs_engine.nvenc_driver_needed(SAMPLE_LOG) is None
         and obs_engine.nvenc_driver_needed("NVENC version: 14.0 (compiled)\nOutdatedDriver") == "新版")
+    # 反馈版 #28（GTX 1650 Ti 笔记本，0.7.6 用 ffmpeg 还能录）：探编码器时驱动太旧，N 卡插件的测试程序只回"outdated_driver"，
+    # 日志里没有"NVENC version: … (compiled)"那一行，OBS 也不列 N 卡的编码器（他那份 evo.log 里 OBS 列的就是下面这三个）
+    outdated = OLD_DRIVER_LOG
+    out["探编码器时驱动太旧（测试程序回 outdated_driver）：认出来，按内置 OBS 的 NVENC 13.0 换算成要 570 以上"] = (
+        obs_engine.nvenc_driver_needed(outdated) == "570.0" and obs_engine.nvenc_failure(outdated) == "outdated_driver"
+        and obs_engine.parse_encoders(outdated) == ["ffmpeg_svt_av1", "ffmpeg_aom_av1", "obs_x264"])
+    no_nv = OLD_DRIVER_LOG.replace("outdated_driver", "no_devices")
+    out["N 卡插件别的原因（如没有 N 卡 no_devices）：不说驱动太旧，原因照样认出来写日志；测试程序崩了也认得；正常的日志没有原因"] = (
+        obs_engine.nvenc_driver_needed(no_nv) is None and obs_engine.nvenc_failure(no_nv) == "no_devices"
+        and obs_engine.nvenc_failure("[NVENC] Seems the NVENC test subprocess crashed. Better there than here I guess.")
+        == "test_crashed" and obs_engine.nvenc_failure(SAMPLE_LOG) is None)
     found = obs_engine.parse_encoders(SAMPLE_LOG)
     out[f"从 OBS 日志里读能用的视频编码器，音频编码器不算（{found}）"] = found == [
         "ffmpeg_svt_av1", "h264_texture_amf", "obs_nvenc_h264_tex", "obs_x264"]
@@ -98,12 +125,52 @@ def unit_checks(tmp):
     out["原画面：画布是窗口的大小（凑成双数）；电脑上所有的声音用桌面音频，一条音轨"] = (
         native["canvas"] == (2560, 1440) and native["audio_tracks"] == ["system"] and native["tracks"] == 1
         and [s["kind"] for s in native["sources"]][-1] == "wasapi_output_capture" and native["sources"][-1]["mixers"] == 1)
+    # 游戏不是 16:9（反馈版 #6、#23，2026-12-01 用户定的）：画布按这一档的高度、宽度跟着游戏的比例，没有黑边
+    shapes = {(2560, 1600): (1728, 1080), (1440, 1080): (1440, 1080), (3440, 1440): (2580, 1080), (1920, 1079): (1920, 1080)}
+    got = {s: obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", {**window, "size": s}, tmp / "rec")["canvas"] for s in shapes}
+    narrow = obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", {**window, "size": (1440, 1080)}, tmp / "rec")
+    out[f"画布跟着游戏的比例（1080p 档）：16:10 → 1728×1080、4:3 → 1440×1080、21:9 → 2580×1080，差一点点的照旧 1920×1080（{got}）；"
+        f"码率按画布算"] = (got == shapes and narrow["bitrate"] == recorder.bitrate(rules, 1440, 1080, 60, "h264", "standard"))
+    # 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的：NGENUITY 把语音分到别的设备，默认那个录不到队友）
+    picked = obs_engine.make_plan(rules, recorder.Options(audio=True, audio_source="system", audio_device="{dev-headset}"),
+                                  "obs_nvenc_h264_tex", window, tmp / "rec")
+    dev_of = lambda plan: [s["settings"]["device_id"] for s in plan["sources"] if s["kind"] == "wasapi_output_capture"]
+    chosen = recorder.options_from({"recording_audio_device": {"id": "{dev-headset}", "name": "耳机 (HyperX Cloud III)"}}, rules)
+    junk = [recorder.options_from({"recording_audio_device": v}, rules).audio_device for v in ("耳机", {"id": 3}, {"name": "x"}, None)]
+    out[f"电脑上所有的声音：录设置里选的播放设备（{dev_of(picked)}），没选录默认（{dev_of(native)}）；设置读得对，乱的当没选（{junk}）"] = (
+        dev_of(picked) == ["{dev-headset}"] and dev_of(native) == ["default"]
+        and (chosen.audio_device, chosen.audio_device_name) == ("{dev-headset}", "耳机 (HyperX Cloud III)") and junk == ["", "", "", ""])
+    logs = []
+    rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(audio=True, audio_source="system", audio_device="{dev-headset}",
+                                                                    audio_device_name="耳机 (HyperX Cloud III)"),
+                                       tmp / "rec", log=logs.append, rules=rules, obs_dir=fake)
+    real_devices = obs_engine.playback_devices
+    try:
+        obs_engine.playback_devices = lambda: [{"id": "{dev-headset}", "name": "耳机 (HyperX Cloud III)", "default": False}]
+        rec._check_device(rec.options)
+        kept = rec.options.audio_device
+        obs_engine.playback_devices = lambda: []  # 读不出设备列表：照设置的录
+        rec._check_device(rec.options)
+        unknown = rec.options.audio_device
+        obs_engine.playback_devices = lambda: [{"id": "{dev-spatial}", "name": "NGENUITY - 8 Channel Spatial", "default": True}]
+        rec._check_device(rec.options)  # 耳机拔了
+    finally:
+        obs_engine.playback_devices = real_devices
+    out[f"开录时选的播放设备还在：照它录；读不出列表：照设置；没连着（耳机拔了）：这一局录默认，日志说一句（{logs}）"] = (
+        kept == "{dev-headset}" and unknown == "{dev-headset}" and rec.options.audio_device == ""
+        and len(logs) == 1 and "耳机 (HyperX Cloud III)" in logs[0] and "没连着" in logs[0])
     silent = obs_engine.make_plan(rules, recorder.Options(audio=False), "obs_nvenc_h264_tex",
                                   {"mode": "monitor", "spec": None, "size": (1920, 1200), "monitor_id": "MON"}, tmp / "rec")
     out["不录声音、录整个屏幕：只有显示器采集（亮着），没有声音源"] = (
         [s["kind"] for s in silent["sources"]] == ["monitor_capture"] and silent["sources"][0].get("visible", True)
         and silent["audio_tracks"] == [] and silent["tracks"] == 1)
 
+    obs_engine.write_config(fake, {**plan, "adapter": 2})
+    with_gpu = (obs_engine.config_dir(fake) / "user.ini").read_text(encoding="utf-8")
+    found = [(0, "核显", [111]), (1, "N 卡", [222, 333])]
+    out["用哪块显卡（#4、#10）：找接着游戏那块显示器的显卡，写进 user.ini 的 [Video] AdapterIdx；找不到不写（让 OBS 自己定）"] = (
+        obs_engine.adapter_for(333, found) == (1, "N 卡") and obs_engine.adapter_for(999, found) == (None, None)
+        and obs_engine.adapter_for(None, found) == (None, None) and "[Video]\nAdapterIdx=2" in with_gpu)
     obs_engine.write_config(fake, plan)
     conf = obs_engine.config_dir(fake)
     ini = (conf / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
@@ -116,7 +183,7 @@ def unit_checks(tmp):
         "BaseCX=1920" in ini and "OutputCY=1080" in ini and "FPSInt=60" in ini and "RecEncoder=obs_nvenc_h264_tex" in ini
         and f"RecFilePath={rec_dir}" in ini and "RecFormat2=hybrid_mp4" in ini and "RecTracks=7" in ini
         and "Track3Name=麦克风" in ini and enc["bf"] == 3 and items[0]["bounds_type"] == 2 and items[0]["bounds"] == {"x": 1920.0, "y": 1080.0}
-        and items[1]["visible"] is False and "SysTrayEnabled=false" in user and "FirstRun=true" in user
+        and items[1]["visible"] is False and "SysTrayEnabled=false" in user and "FirstRun=true" in user and "AdapterIdx" not in user
         and not (conf / "plugin_config" / "obs-websocket").exists())
 
     env = obs_engine.launch_env("evo-obs-test", {"PATH": "x", "HTTPS_PROXY": "http://corp:8080", "EVO_OBS_PIPE": "old"})
@@ -124,6 +191,16 @@ def unit_checks(tmp):
         env["https_proxy"] == env["http_proxy"] == env["all_proxy"] == obs_engine.NO_NETWORK_PROXY
         and "HTTPS_PROXY" not in env and env["EVO_OBS_PIPE"] == "evo-obs-test" and env["PATH"] == "x"
         and "EVO_OBS_PIPE" not in obs_engine.launch_env(None, {"EVO_OBS_PIPE": "old"}))
+    game = obs_engine.launch_env("p", {"EVO_OBS_GAME_WINDOW": "1"}, game_window=0x1A2B)
+    out["启动 OBS 时把游戏窗口告诉控制插件（前台被拿走时 OBS 自己还给它）；没有游戏窗口就不带，旧的不带进去"] = (
+        game["EVO_OBS_GAME_WINDOW"] == str(0x1A2B)
+        and "EVO_OBS_GAME_WINDOW" not in obs_engine.launch_env("p", {"EVO_OBS_GAME_WINDOW": "1"}))
+    said = [obs_engine.focus_text(s) for s in (
+        {"fg_taken": 0}, {"fg_taken": 1, "fg_returned": 1}, {"fg_taken": 2, "fg_returned": 1, "fg_failed": 3},
+        {"fg_taken": 1, "fg_failed": 4}, {})]
+    out[f"日志：控制插件说前台被 OBS 拿走了才写，写清楚还回去没有（{said}）"] = (
+        said[0] is None and said[4] is None and "还给了游戏（1 次）" in said[1] and "拿走了前台（1 次）" in said[1]
+        and "还给了游戏 1 次，还有 3 次没还成" in said[2] and "没还成（4 次）" in said[3])
     return out
 
 
@@ -176,6 +253,88 @@ class FakeEngineRec:
         pass
 
 
+# 反馈版 #71 那台电脑（RTX 4060 Ti）在 Apex 刚启动时探编码器的 OBS 日志：N 卡插件的检测程序 2.5 秒超时，不写原因
+TIMEOUT_LOG = OLD_DRIVER_LOG.replace("outdated_driver", "unknown")
+
+
+def probe_checks(tmp):
+    """探编码器（obs_engine.probe）：结果靠不住（N 卡插件检测超时）时不记住、要用时再探，最多 PROBE_TRIES 次；
+    确定的结果（探到了、驱动太旧）记住，不再启动 OBS。用假的 launch：每启动一次写一份 OBS 日志。"""
+    out = {}
+    real = (obs_engine.launch, obs_engine.quit_obs, obs_engine.write_config)
+    launched = []
+
+    def run(name, texts, calls, fresh=False):
+        """在一个新的 OBS 文件夹里探 calls 次（每次启动 OBS 依次写 texts 里的日志），返回 (每次的结果, 日志, 启动了几次)。"""
+        obs_dir = tmp / f"probe_{name}"
+        logs_dir = obs_engine.config_dir(obs_dir) / "logs"
+        queue, lines, start = list(texts), [], len(launched)
+
+        def fake_launch(folder, pipe=None, game_window=None):
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            n = len(launched)
+            launched.append(n)
+            (logs_dir / f"2026-12-02 13-59-{n:02d}.txt").write_text(queue.pop(0) if queue else texts[-1], encoding="utf-8")
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        obs_engine.launch, obs_engine.quit_obs = fake_launch, lambda proc, wait=None: None
+        obs_engine.write_config = lambda folder, plan: None
+        results = [obs_engine.probe(obs_dir, log=lines.append, timeout=5, fresh=fresh) for _ in range(calls)]
+        return results, lines, len(launched) - start
+
+    try:
+        got, lines, n = run("timeout_then_ok", [TIMEOUT_LOG, SAMPLE_LOG], 3)
+        text = "\n".join(lines)
+        out[f"探编码器：第一次 N 卡检测超时（只有 x264）不记住、说开局时再探，第二次探到 N 卡就记住，第三次不再启动 OBS"
+            f"（启动 {n} 次；{lines}）"] = (
+            n == 2 and got[0]["retry"] and got[0]["nvenc"] == "unknown" and "obs_nvenc_h264_tex" not in got[0]["encoders"]
+            and "检测程序超时了" in text and "开局时再探一次" in text
+            and "obs_nvenc_h264_tex" in got[1]["encoders"] and not got[1]["retry"] and got[2] is got[1]
+            and "又探了一次编码器（第 2 次）" in text)
+
+        got, lines, n = run("always_timeout", [TIMEOUT_LOG], 5)
+        out[f"探编码器：一直超时时一次记录最多探 {obs_engine.PROBE_TRIES} 次，之后照最后一次的记住、不再启动 OBS（启动 {n} 次）"] = (
+            n == obs_engine.PROBE_TRIES and [r["retry"] for r in got[:3]] == [True, True, False] and got[4] is got[2]
+            and any(f"已经探了 {obs_engine.PROBE_TRIES} 次" in line for line in lines))
+
+        got, lines, n = run("old_driver", [OLD_DRIVER_LOG], 3)
+        old_text = obs_engine.no_encoder_text(got[0])
+        out[f"探编码器：驱动太旧是确定的，探一次就记住（启动 {n} 次）；录不了的原因写驱动要 570、N 卡插件的原因，不说再探（{old_text}）"] = (
+            n == 1 and not got[0]["retry"] and not obs_engine.unsure(got[0]) and "570.0" in old_text
+            and "N 卡插件：outdated_driver" in old_text and "再探" not in old_text)
+
+        got, lines, n = run("fresh", [TIMEOUT_LOG], 2, fresh=True)
+        out[f"探编码器：设置页重新检测（fresh）每次都探（启动 {n} 次），不说开局时再探（日志它自己写）"] = (
+            n == 2 and not any("开局时再探" in line for line in lines))
+
+        timeout_result = run("unsure_text", [TIMEOUT_LOG], 1)[0][0]
+        unsure_text = obs_engine.no_encoder_text(timeout_result)
+        out[f"录不了的原因：检测超时时写上 N 卡插件的原因和下一局再探（{unsure_text}）"] = (
+            "N 卡插件：unknown，检测程序超时了" in unsure_text and unsure_text.endswith("下一局开局时再探一次")
+            and "obs_x264" in unsure_text)
+        out["结果靠不住的判断：探到显卡编码器的不算；OBS 没启动好、N 卡检测超时 / 崩了算；没有 N 卡、驱动太旧不算"] = (
+            not obs_engine.unsure({"encoders": ["obs_nvenc_h264_tex"], "started": True, "nvenc": "unknown"})
+            and obs_engine.unsure({"encoders": [], "started": False, "nvenc": None})
+            and obs_engine.unsure({"encoders": ["obs_x264"], "started": True, "nvenc": "test_crashed"})
+            and not obs_engine.unsure({"encoders": ["obs_x264"], "started": True, "nvenc": "no_devices"})
+            and not obs_engine.unsure({"encoders": ["obs_x264"], "started": True, "nvenc": "outdated_driver"}))
+
+        rec_dir = tmp / "probe_start_rec"
+        run("start", [TIMEOUT_LOG], 0)  # 只为装好假的 launch（写到 probe_start 的日志文件夹）
+        rec = obs_engine.EmbeddedRecording("ffmpeg.exe", match_recording.options_from({}), rec_dir, log=lambda s: None,
+                                           obs_dir=tmp / "probe_start")
+        try:
+            rec.start()
+            why = "没报错"
+        except recorder.RecordingUnavailable as e:
+            why = str(e)
+        out[f"开录时探到的只有 x264（N 卡检测超时）：录不了，原因里写着 N 卡插件超时、下一局再探（{why}）"] = (
+            "N 卡插件：unknown" in why and "下一局开局时再探一次" in why)
+    finally:
+        obs_engine.launch, obs_engine.quit_obs, obs_engine.write_config = real
+    return out
+
+
 def match_checks(tmp):
     out = {}
     warmed, recovered = [], []
@@ -185,18 +344,46 @@ def match_checks(tmp):
     settings = {"recording_enabled": True}
     real_find = recorder.find_ffmpeg
     recorder.find_ffmpeg = lambda *a, **k: "ffmpeg.exe"
+    now = [1000.0]
+    clock = lambda: now[0]  # noqa: E731
     try:
         t0 = time.time()
         mr = match_recording.MatchRecorder(lambda s: None, settings=lambda: settings, data_dir=tmp, factory=FakeEngineRec,
-                                           engine=engine, find_pid=lambda: 1)
+                                           engine=engine, find_pid=lambda: 1, clock=clock)
+        time.sleep(0.1)
+        mr._warm_up(None, now[0])  # 刚开始记录（看到 Apex 启动）、还没认出大厅：不探
+        early = list(warmed)
+        mr._warm_up("lobby", now[0])  # 第一次认出大厅：在后台探
+        mr._warm_up("lobby", now[0])  # 只探一次
         time.sleep(0.2)
         mr._start(SimpleNamespace(started=1, state="alive", saw_start=True))
         mr._start(SimpleNamespace(started=2, state="alive", saw_start=True))
         for w in mr.workers:
             w.join(5)
+        late_warmed = []
+        late = match_recording.MatchRecorder(lambda s: None, settings=lambda: settings, data_dir=tmp, factory=FakeEngineRec,
+                                             engine=SimpleNamespace(warm_up=lambda log=print: late_warmed.append(now[0])),
+                                             find_pid=lambda: 1, clock=clock)
+        start_at = now[0]
+        now[0] = start_at + match_recording.WARM_UP_SECONDS - 1
+        late._warm_up(None, now[0])  # 一直没认出大厅：开始记录 WARM_UP_SECONDS 秒以后才探
+        now[0] = start_at + match_recording.WARM_UP_SECONDS + 1
+        late._warm_up(None, now[0])
+        time.sleep(0.2)
+        first_warmed = []
+        first = match_recording.MatchRecorder(lambda s: None, settings=lambda: settings, data_dir=tmp, factory=FakeEngineRec,
+                                              engine=SimpleNamespace(warm_up=lambda log=print: first_warmed.append("不该探"),
+                                                                     recover_leftovers=lambda *a, **k: []),
+                                              find_pid=lambda: 1, clock=clock)
+        first._start(SimpleNamespace(started=3, state="alive", saw_start=True))  # 先开录了（开录时自己会探）：后台不再探
+        first._warm_up("lobby", now[0] + 999)
+        for w in first.workers:
+            w.join(5)
+        time.sleep(0.1)
         off = match_recording.MatchRecorder(lambda s: None, settings=lambda: {}, data_dir=tmp, factory=FakeEngineRec,
                                             engine=SimpleNamespace(warm_up=lambda log=print: warmed.append("不该探")),
                                             find_pid=lambda: 1)
+        off._warm_up("lobby", time.monotonic() + 999)
         obs_settings = {"recording_enabled": True, "recording_strategy": "obs"}
         fake_obs = SimpleNamespace(running=lambda: True, find_exe=lambda *a: None, launch=lambda exe: False)
         picked = []
@@ -212,12 +399,17 @@ def match_checks(tmp):
                                                                    recover_leftovers=lambda *a, **k: []))
         mr3._ensure_obs = lambda settings=None: "running"
         mr3._start(SimpleNamespace(started=1, state="alive", saw_start=True))
+        mr3._warm_up("lobby", time.monotonic() + 999)
+        time.sleep(0.1)
     finally:
         recorder.find_ffmpeg = real_find
-    out[f"记录程序：录制策略'Evo'用内置 OBS 录；录像开着时一开始在后台先探编码器（{warmed}），关着不探；第一次开录后收拾上次没录完的、"
-        f"只收拾这一局开录前的（{len(recovered)} 次）；录制策略 OBS 照旧用玩家的 OBS"] = (
-        warmed == [True] and len(FakeEngineRec.made) == 3 and picked == ["obs"] and off.rec is None
+    out[f"记录程序：录制策略'Evo'用内置 OBS 录；录像开着时第一次认出大厅才在后台先探编码器、只探一次（{early} → {warmed}），"
+        f"关着不探；第一次开录后收拾上次没录完的、只收拾这一局开录前的（{len(recovered)} 次）；录制策略 OBS 照旧用玩家的 OBS"] = (
+        early == [] and warmed == [True] and len(FakeEngineRec.made) == 4 and picked == ["obs"] and off.rec is None
         and len(recovered) == 1 and recovered[0] is not None and t0 <= recovered[0] <= time.time())
+    out[f"记录程序：一直没认出大厅时，开始记录 {match_recording.WARM_UP_SECONDS} 秒以后才在后台探（{late_warmed}）；"
+        f"先开录了就不再在后台探（{first_warmed}）（反馈版 #71：不在 Apex 刚启动、显卡正忙时探）"] = (
+        late_warmed == [start_at + match_recording.WARM_UP_SECONDS + 1] and first_warmed == [])
     return out
 
 
@@ -357,6 +549,72 @@ def outside_connections(pid):
     return [a for a in addrs if not a.startswith(("127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*"))]
 
 
+HIDDEN_WINDOWS = r"""
+import ctypes, ctypes.wintypes as wt, sys, time
+u = ctypes.windll.user32
+u.CreateWindowExW.restype = wt.HWND
+u.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                              ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+a = u.CreateWindowExW(0x40000, "STATIC", "OBS 33.0.1 - 便携模式 - 配置文件: Evo - 场景: Evo", 0x00CF0000, 0, 0, 300, 200,
+                      None, None, None, None)
+b = u.CreateWindowExW(0x40000, "STATIC", "别的窗口", 0x00CF0000, 0, 0, 300, 200, None, None, None, None)
+print(a, b, flush=True)
+msg = wt.MSG()
+end = time.monotonic() + 20
+while time.monotonic() < end:  # 像 OBS（Qt）一样处理窗口消息；argv[1] 是 busy 时不处理（像 OBS 加载时主线程忙）
+    while sys.argv[1] != "busy" and u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+        u.DispatchMessageW(ctypes.byref(msg))
+    time.sleep(0.01)
+"""
+
+
+def calm_checks():
+    """内置 OBS 启动收尾时让它藏着的主窗口要前台（反馈版 #26）：玩家在打游戏时 Windows 改成在任务栏上闪它，任务栏一直盖在
+    无边框全屏的游戏上。calm_obs_windows 把它的主窗口设成工具窗口（任务栏上没有它）、让它别闪。用一个进程开两个藏着的窗口
+    （一个标题像 OBS 的主窗口）试：只动像 OBS 主窗口的那个。"""
+    base = getattr(sys, "_base_executable", sys.executable)
+    child = subprocess.Popen([base, "-c", HIDDEN_WINDOWS, "pump"], stdout=subprocess.PIPE, text=True)
+    busy = subprocess.Popen([base, "-c", HIDDEN_WINDOWS, "busy"], stdout=subprocess.PIPE, text=True)
+    try:
+        main_win, other = (int(v) for v in child.stdout.readline().split())
+        busy.stdout.readline()
+        result = obs_engine.calm_obs_windows(child.pid, None, seconds=1.2)
+        time.sleep(0.2)
+        ex_main = obs_engine._user32.GetWindowLongPtrW(main_win, obs_engine.GWL_EXSTYLE)
+        ex_other = obs_engine._user32.GetWindowLongPtrW(other, obs_engine.GWL_EXSTYLE)
+        quick = time.monotonic()
+        obs_engine.calm_obs_windows(child.pid, None, seconds=5, alive=lambda: False)
+        quick = time.monotonic() - quick
+        stuck = time.monotonic()
+        on_busy = obs_engine.calm_obs_windows(busy.pid, None, seconds=1.2)
+        stuck = time.monotonic() - stuck
+    finally:
+        child.kill()
+        busy.kill()
+    tool = obs_engine.WS_EX_TOOLWINDOW
+    return {f"任务栏别闪（#26）：像 OBS 主窗口的那个设成工具窗口、去掉'放上任务栏'，每秒让它别闪（{result}）；别的窗口不动；"
+            f"OBS 退出了马上不看（{quick:.2f} 秒）；OBS 主线程忙着不处理消息时也不卡住（{stuck:.2f} 秒，{on_busy}）": (
+                result["tool"] == 1 and 1 <= result["stopped"] <= 2 and result["restored"] == 0
+                and ex_main & tool and not ex_main & obs_engine.WS_EX_APPWINDOW
+                and not ex_other & tool and ex_other & obs_engine.WS_EX_APPWINDOW and quick < 0.5
+                and stuck < 2.5 and on_busy["tool"] == 1)}
+
+
+def hook_free_checks():
+    """精简版 OBS 里没有"游戏采集"（注入游戏）用的文件（2026-12-01 用户定的，R-01 审核；tools/obs_lite.py 的 DROP_HOOK）：
+    graphics-hook、inject-helper、get-graphics-offsets、Vulkan 层的清单。BUILD.txt 里写着去掉了。没有 dist/obs 就跳过。"""
+    obs_dir = obs_engine.find_dir()
+    if obs_dir is None:
+        return {}
+    patterns = ("graphics-hook*", "inject-helper*", "get-graphics-offsets*", "obs-vulkan*")
+    found = sorted(str(p.relative_to(obs_dir)) for pattern in patterns for p in obs_dir.rglob(pattern)
+                   if "config" not in p.relative_to(obs_dir).parts)
+    build = (obs_dir / "BUILD.txt").read_text(encoding="utf-8") if (obs_dir / "BUILD.txt").is_file() else ""
+    return {f"精简版 OBS 里没有游戏采集（注入游戏）用的文件（{found or '没有'}），BUILD.txt 写着去掉了，win-capture 本身还在": (
+        found == [] and "游戏采集" in build and "graphics-hook64.dll" in build
+        and (obs_dir / "core" / "win-capture" / "win-capture.dll").is_file())}
+
+
 def real_checks(tmp):
     out = {}
     obs_dir = obs_engine.find_dir()
@@ -379,6 +637,11 @@ def real_checks(tmp):
     rec.start(None)
     proc = rec.proc
     windows = obs_engine.windows_of(proc.pid, visible_only=True)
+    mains = [h for h in obs_engine.windows_of(proc.pid) if obs_engine._title(h).startswith("OBS ")]
+    tool = [bool(obs_engine._user32.GetWindowLongPtrW(h, obs_engine.GWL_EXSTYLE) & obs_engine.WS_EX_TOOLWINDOW) for h in mains]
+    focus = rec._ask("status")
+    calm = [(bool(obs_engine._user32.GetWindowLongPtrW(h, obs_engine.GWL_EXSTYLE) & 0x08000000),  # WS_EX_NOACTIVATE
+             bool(obs_engine._user32.IsWindowEnabled(h))) for h in mains]
     time.sleep(0.5)
     rec.mark("knocked")
     away = outside_connections(proc.pid)
@@ -394,6 +657,8 @@ def real_checks(tmp):
         mp4 is not None and mp4.parent.parent == out_dir and video is not None and video.group(1) == "h264"
         and video.group(2) == "1920x1080" and float(video.group(3)) == 60 and 1.5 < (meta.get("duration") or 0) < 3.5
         and any("内置 OBS" in line and "开始" in line for line in logs))
+    out["录好的 MP4 旁边的 .json、.jpg 是隐藏文件（反馈版 #12）"] = (
+        mp4 is not None and recorder.is_hidden(mp4.with_suffix(".json")) and recorder.is_hidden(mp4.with_suffix(".jpg")))
     out[f".json：写着内置 OBS、编码器、码率、整个屏幕、三条音轨；倒地在 {t} 秒（应约 0.5）"] = (
         meta.get("options", {}).get("engine") == "obs" and meta.get("obs", {}).get("embedded") is True
         and meta.get("encoder") in rules["obs_encoders"]["h264"] and meta.get("bitrate") and t is not None and 0.3 < t < 1.2
@@ -403,6 +668,14 @@ def real_checks(tmp):
     out[f"MP4 里三条音轨写着名字（{titles}），只有第 1 条是默认（{['default' in a for a in audio]}；OBS 录的原来每条都叫"
         f" OBS Audio Handler、都是默认）"] = (
         titles == ["混音", "电脑上所有的声音", "麦克风"] and ["(default)" in a for a in audio] == [True, False, False])
+    out[f"开始录时内置 OBS 藏着的主窗口已经设成工具窗口（任务栏上没有它、不会一直闪，#26；{tool}）"] = tool == [True]
+    out[f"控制插件在 OBS 加载完时把主窗口设成不接受激活、禁用（要不到前台，2026-12-01 用户碰到 Apex 被切到后台；"
+        f"{calm}），status 里报着拿走前台的次数（{ {k: focus.get(k) for k in ('fg_taken', 'fg_returned', 'noactivate')} }）"] = (
+        calm == [(True, False)] and focus.get("noactivate") is True and "fg_taken" in focus and "fg_returned" in focus)
+    want = obs_engine.adapter_for(obs_engine.monitor_of(None))
+    out[f"内置 OBS 用的是接着主显示器的那块显卡（Evo 挑的 {want}，OBS 日志里 {rec.gpu}），开录日志、.json 里写着"] = (
+        want[1] is not None and rec.gpu == want[1].strip() and any(f"显卡 {rec.gpu}" in line for line in logs)
+        and meta.get("obs", {}).get("gpu") == rec.gpu)
     out[f"全程看不到 OBS（窗口 {windows}）；内置 OBS 不连外网（{away or '没有'}）；录完 OBS 关了、临时文件夹清空、没有崩溃报告"] = (
         windows == [] and away == [] and proc.poll() is not None
         and not list((out_dir / obs_engine.TEMP_DIR_NAME).glob("*"))
@@ -435,8 +708,11 @@ def main():
         tmp = Path(folder).resolve()
         checks = unit_checks(tmp)
         checks.update(pipe_checks())
+        checks.update(probe_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(lock_checks(tmp))
+        checks.update(calm_checks())
+        checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))
         checks.update(real_checks(tmp))
         shutil.rmtree(tmp, ignore_errors=True)

@@ -32,6 +32,7 @@ import autostart
 import calibration
 import data_move
 import evo_usage
+import finance_data
 import game_aspect
 import game_lang
 import game_window
@@ -42,12 +43,18 @@ import map_rotation
 import mirrorchyan
 import modes
 import notice_check
+import old_data
+import panel_account
 import panel_esports
 import panel_feedback
+import panel_pool
 import panel_recordings
 import panel_seasons
+import panel_tools
+import predator_line
 import radar
 import ranks
+import recorder  # game_window 本来就带上了它（找窗口），不多占内存
 import screenshots
 import seasons
 import send_logs
@@ -57,12 +64,12 @@ import telemetry
 import update_check
 import updater
 import paths
-try:  # 设置页"微信小程序"一栏。小程序的文件只在开发者电脑上，不上传 GitHub、小程序上线前不打进安装包
-    import panel_cloud  # （2026-10-24 用户决定）：没有就不显示这一栏
+try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。打包时可以去掉它（tools/evo.spec 的 WITH_CLOUD，小程序上线前的 0.4.x 就是这样）
+    import panel_cloud  # ：没有就不显示这一块
 except ImportError:
     panel_cloud = None
 from paths import CAPTURES_DIR, CONFIG_DIR, PANEL_DIR, data_absolute
-from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES
+from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES, in_stats
 
 # 面板文件的类型写死：Flask 按 Windows 注册表判断文件类型，有的软件会把 .css 改成 text/plain，
 # WebView2 和浏览器就不用这个样式表，面板只剩一堆没排好的文字
@@ -73,7 +80,7 @@ for _type, _ext in (("text/css", ".css"), ("text/javascript", ".js"), ("font/wof
 PER_PAGE = 20
 # 顶部导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"), ("seasons.page", "赛季"),
-       ("esports.page", "电竞"), ("feedback.page", "反馈"), ("settings", "设置"))
+       ("esports.page", "电竞"), ("tools.page", "工具"), ("feedback.page", "反馈"), ("settings", "设置"))
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
 # "你是从哪儿知道 Evo 的"的选项（2026-11-30 用户定的；值见 telemetry.SOURCES，顺序就是页面上的顺序）
 SOURCE_LABELS = (("bilibili", "B站"), ("douyin", "抖音"), ("xiaoheihe", "小黑盒"), ("qq", "QQ群"), ("friend", "朋友"),
@@ -229,6 +236,9 @@ FOLLOW_LINKS = (
 # （电脑上没有能直接打开小程序的链接）。图片是从微信公众平台"小程序码及线下物料下载"下载的；没有这张图时不显示按钮
 PARTNER_QR = "partner/paiquan.png"
 PARTNER_ICON = "partner/paiquan-icon.png"  # 按钮前面的派圈助手图标（用户给的 2048 像素原图裁掉空边、缩成 64 像素）
+# 鸣谢卡片"官方合作"里派圈助手后面的 APEX DATA TOOLBOX · 薄荷佬（2026-12-02 用户要的；合作时他同意的做法里写了
+# "设置页鸣谢也加上他"）：点了用浏览器打开他的网站，地址和电竞页「训练赛积分」最底下的署名是同一个。叶子图标是 Evo 自己画的，没用他的 logo
+DATA_PARTNER = {"name": "APEX DATA TOOLBOX", "author": "薄荷佬", "url": panel_esports.SCRIMS_POWERED_URL}
 
 
 def partner_qr():
@@ -245,11 +255,14 @@ app.secret_key = secrets.token_hex(16)  # 每次启动随机生成，用于页�
 app.config["TOKEN"] = secrets.token_urlsafe(16)  # 修改、删除时要带上的口令
 app.config["DB"] = storage.DB_PATH
 if panel_cloud is not None:
-    app.register_blueprint(panel_cloud.bp)  # 设置页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
+    app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
 app.register_blueprint(panel_seasons.bp)  # "赛季"页面：录入历史赛季数据（panel_seasons.py）
+app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
+app.register_blueprint(panel_pool.bp)  # 侧边栏常驻的「帮 Evo 变得更准」（素材池）：卡片、开关（panel_pool.py；传在托盘里，pool_upload.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）
 app.register_blueprint(panel_feedback.bp)  # "反馈"页面：反馈版，玩家发反馈、顶、举报（panel_feedback.py）
 app.register_blueprint(panel_recordings.bp)  # "录像"页面：整局录像的列表和播放（panel_recordings.py；内测中）
+app.register_blueprint(panel_tools.bp)  # "工具"页面：一页卡片，点进各个小工具（第一个是启动项；panel_tools.py）
 
 
 # ---------- 数据库连接：每次网页请求打开一次，请求结束时关闭 ----------
@@ -308,16 +321,19 @@ def security_checks():
 
 
 def nav_items():
-    """侧边栏的导航：录像页只在设置里打开了录像、或者已经有录像时显示（panel_recordings.visible；内测中，没打开的玩家看不到）。"""
-    return tuple(item for item in NAV if item[0] != "recordings.page" or panel_recordings.visible())
+    """侧边栏的导航。录像页常驻（2026-12-01 用户要的；以前只在设置里打开了录像、或者已经有录像时才显示）：
+    没开过录像的玩家点进去看到试验阶段的提示（recordings.html）。"""
+    return NAV
 
 
 @app.context_processor
 def template_globals():
     offer = update_check.available()
-    ask_update = app_settings.get("update_auto") is None
-    ask_start = not ask_update and ask_autostart()
-    ask_desk = not ask_update and not ask_start and installed.ask_desktop()
+    # 找到了以前的战绩（old_data.py）：比别的提问都先问，别的等它回答了再问（改用以后 Evo 重新打开，读的是那份里的设置）
+    ask_old = old_data.offer()
+    ask_update = not ask_old and app_settings.get("update_auto") is None
+    ask_start = not ask_old and not ask_update and ask_autostart()
+    ask_desk = not ask_old and not ask_update and not ask_start and installed.ask_desktop()
     return {
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
@@ -328,17 +344,20 @@ def template_globals():
         "nav": nav_items(),
         "switch": page_switch(),
         "default_range": DEFAULT_RANGE,  # 范围按钮：默认的那个不写进网址（_range.html）
+        # 新的 Evo 用的是还没有战绩的数据文件夹、这台电脑上找到了以前的战绩：顶部问要不要接着用（2026-12-02 反馈版 #63）
+        "ask_old_data": ask_old,
         # 检查更新：还没问过要不要自动检查 → 页面顶部问一次；已知有新版本 → 顶部提示条（一键更新的各个阶段见 updater.state）
         "ask_update": ask_update,
-        # 开机自启：回答了上面那个以后再问（一次只问一件事）
-        "ask_autostart": ask_start,
+        # 开机自启：没开着时在首页（总览）问（2026-12-02 用户定的）；回答了上面那个以后才问，后面几个提问等它回答了再问
+        "ask_autostart": ask_start if request.endpoint == "overview" else None,
         # 压缩包版一键更新以后原地变成了安装版：问一次要不要桌面快捷方式（2026-11-30 用户定的；见 installed.py）
         "ask_desktop": ask_desk,
         # 匿名统计：前面的都回答了以后再问（默认不发；见 telemetry.py）
-        "ask_telemetry": not ask_update and not ask_start and not ask_desk and telemetry.consent() is None,
+        "ask_telemetry": (not ask_old and not ask_update and not ask_start and not ask_desk
+                          and telemetry.consent() is None),
         # "你是从哪儿知道 Evo 的"（2026-11-30）：开了匿名统计、还没答过的，在总览页顶部问一次（前面的提问都答完了才问）
-        "ask_source": (request.endpoint == "overview" and not ask_update and not ask_start and not ask_desk
-                       and telemetry.ask_source()),
+        "ask_source": (request.endpoint == "overview" and not ask_old and not ask_update and not ask_start
+                       and not ask_desk and telemetry.ask_source()),
         "source_options": SOURCE_LABELS,
         # 匿名统计开着、在 Evo 窗口里：页面在后台报这一页在前台的秒数（base.html 的脚本；telemetry.add_activity）
         "activity_page": activity_page(),
@@ -354,6 +373,9 @@ def template_globals():
         # 多账号：认出了新的玩家名 → 弹窗问"是不是同一个人"；有 2 个以上账号时，右上角切换账号
         "name_question": name_question(),
         "account_view": account_view(),
+        # 侧边栏的账户块和菜单（_side.html）：登录了的 Evo 账户和头像（panel_account.me_view；不联网）
+        "me": panel_account.me_view(),
+        "login_prompt": panel_account.login_prompt(),  # 没登录时提示登录（账户菜单里能关，设置页"常规"里能开）
         # 侧边栏下面的「Evo 占用」（_usage.html）和「赛季倒计时」（_season_countdown.html），每一页都有：用到时才算
         "usage_card": usage_card,
         "season_countdown": seasons.countdown_card,
@@ -374,9 +396,9 @@ def activity_page():
 
 
 def ask_autostart():
-    """第一次打开时要不要问"开机自动启动"：能设置（打包好的 Evo）、没问过、现在没开着。"""
-    return (autostart.unavailable() is None and not app_settings.get(autostart.ASKED_KEY)
-            and not autostart.status()["on"])
+    """首页要不要问"开机自动启动"（2026-12-02 用户定的）：没开着、没推迟、没点过"永远不再提醒我"（见 autostart.remind_state）。
+    不问返回 None；要问返回 {"snoozed": 推迟过没有}。"""
+    return autostart.remind_state()
 
 
 def account_view():
@@ -391,6 +413,8 @@ def account_view():
     view = {"accounts": everyone, "current": None, "all": False, "names": None}
     if len(everyone) >= 2:
         choice = session.get("account")
+        if choice is None:  # 这个窗口里还没选过：账户页"打开 Evo 时先看"（没设就是最近玩过的）
+            choice = panel_account.default_view_for(db_path().name)
         if choice == "all":
             view["all"] = True
         else:
@@ -444,6 +468,18 @@ def set_account_display_name(account_id, name):
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+
+
+def game_account_rows():
+    """账户页"游戏账号"一块：每个游戏账号加上"最近一局"的说法（原来设置页"账号"一栏用的，2026-12-01 挪到账户页）。"""
+    return [{**a, "last_text": time_text(a["last"]),
+             "name_stats": [{**one, "last_text": time_text(one["last"])} for one in a["name_stats"]]}
+            for a in account_view()["accounts"]]
+
+
+panel_account.game_accounts = game_account_rows
+panel_account.db_name = lambda: db_path().name
+panel_account.match_total = lambda: storage.query_matches(db(), limit=1)[1]
 
 
 def name_question():
@@ -643,9 +679,10 @@ def rank_card(rows, lobby=()):
     }
 
 
-def rp_chart(rows, lobby=()):
+def rp_chart(rows, lobby=(), extra=None):
     """RP 走势图：每局结束后的段位换算成分数，连成折线；范围内的段位分界线画成虚线。
-    最后一次大厅读数比最后一局晚、分数又不一样时，接在最后（总分以大厅为准）。有段位的局少于 2 局时返回 None。"""
+    最后一次大厅读数比最后一局晚、分数又不一样时，接在最后（总分以大厅为准）。有段位的局少于 2 局时返回 None。
+    extra：再画一条线 (分数, 名字)，如总览页的猎杀线（predator_line.chart_line）：和段位分界线一样，快到了才画"""
     scored = [r for r in rows if rank_score(r) is not None]
     points = [rank_score(r) for r in scored]
     if len(points) < 2:
@@ -655,7 +692,7 @@ def rp_chart(rows, lobby=()):
             and lobby[-1]["score"] != points[-1]:
         points.append(lobby[-1]["score"])
     low, high = min(points), max(points)
-    bounds = ranks.boundaries()
+    bounds = sorted(ranks.boundaries() + ([extra] if extra else []))
     target = next((b for b, _ in bounds if b > points[-1]), None)  # 下一段的起点（已经是最高段时没有）
     if target is not None and target - high <= max(200, high - low):  # 快升段了：把下一段的分数线也画进来；离得远就不画，免得折线被压扁
         high = max(high, target)
@@ -681,7 +718,9 @@ def rp_chart(rows, lobby=()):
 
 
 def group_numbers(rows):
-    """一组对局的场均数字（总览页的统计数字、数据页的表格共用）。读不到的项不算进去；一局都没有时写"—"。"""
+    """一组对局的场均数字（总览页的统计数字、数据页的表格共用）。读不到的项不算进去；一局都没有时写"—"。
+    开局就退出、什么数据都没有的局不算（post_match.in_stats，2026-12-02 用户定的）。"""
+    rows = [r for r in rows if in_stats(r)]
     placements = [r["placement"] for r in rows if r["placement"] is not None]
     # 击杀来自经验值页的局（没有总结页，也没读到对局中右上角），击杀是"计分次数"（可能比实际少），不算进场均击杀
     kills = [r["kills"] for r in rows if r["kills"] is not None
@@ -727,10 +766,10 @@ def rp_sum(rows):
 
 
 def legend_bars(rows, top=3):
-    """传奇表现：用得最多的几个传奇，每个一条横条，按名次分段上色。没有传奇数据返回 None。"""
+    """传奇表现：用得最多的几个传奇，每个一条横条，按名次分段上色。没有传奇数据返回 None。开局就退出的局不算（in_stats）。"""
     groups = {}
     for r in rows:
-        if r["legend"]:
+        if r["legend"] and in_stats(r):
             groups.setdefault(r["legend"], []).append(r)
     if not groups:
         return None
@@ -1091,8 +1130,8 @@ def share_match_card(row, mates, player):
 
 
 def share_today_card(rows, lobby, player):
-    """今日战绩卡片：今天打了几局、每局的名次、加起来的击杀和伤害、RP 一共涨了多少、现在的段位。"""
-    today = today_matches(rows)
+    """今日战绩卡片：今天打了几局、每局的名次、加起来的击杀和伤害、RP 一共涨了多少、现在的段位。开局就退出的局不算（in_stats）。"""
+    today = [r for r in today_matches(rows) if in_stats(r)]
     start = day_start(datetime.now())
     places = [r["placement"] for r in today if r["placement"] is not None]
     kills = [r["kills"] for r in today if r["kills"] is not None]
@@ -1178,6 +1217,7 @@ def overview():
     # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
     in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
     today = today_matches(rows)
+    predator = predator_line.card(*predator_inputs(rows, lobby))  # 猎杀线：钻石以上的账号默认出现（先问一句再联网）
     # 分享：今日战绩、概况（近 30 局 / 全部，页面是赛季时用近 30 局）。"全部账号"时不能分享（几个账号的段位混在一起）
     # review：其中有几局待确认（对话框里提醒：确认后图上的数字更准）
     share = None
@@ -1198,10 +1238,11 @@ def overview():
         range_titles=range_titles(),
         season_label=seasons.label(range_season(range_key)) if range_season(range_key) else None,
         rank=rank_card(rank_rows, rank_lobby),
-        chart=rp_chart(in_range, rank_lobby),
+        # 上赛季的走势图不画现在的猎杀线
+        chart=rp_chart(in_range, rank_lobby, None if range_key == "last" else predator_line.chart_line(predator)),
         range_rp=rp_sum(in_range),
         today_rp=rp_sum(today),
-        today_games=len(today),
+        today_games=sum(1 for r in today if in_stats(r)),  # 开局就退出的局不算局数（2026-12-02）
         stats=stat_cards(in_range),
         recent=[view(r) for r in reversed(in_range[-5:])],
         legends=legend_bars(in_range),
@@ -1212,9 +1253,25 @@ def overview():
         share=share,
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
+        predator=predator,
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )
+
+
+def predator_inputs(rows, lobby):
+    """猎杀线卡片（predator_line.card）要的：(这个账号最近读到的段位, 算"还差多少"用的 (段位, 段, 段内进度, 时间))。
+    看的是现在的段位，不跟着范围按钮变。"全部账号"时看几个账号里最高的段位（有一个到了钻石就出现），不算还差多少"""
+    view = account_view()
+    if view["all"]:
+        tiers = []
+        for a in view["accounts"]:
+            found = latest_rank(storage.all_matches(db(), a["raw"]), storage.lobby_readings(db(), a["raw"]))
+            if found and found[0] in ranks.TIERS:
+                tiers.append(found[0])
+        return max(tiers, key=ranks.TIERS.index, default=None), {"all": True}
+    found = latest_rank(rows, lobby)
+    return (found[0], found[:4]) if found else (None, None)
 
 
 _program_dir_check = []  # 第一次打开总览页时试一次：Evo 开着时程序文件夹搬不动，结果不会变（测试时直接换掉里面的值）
@@ -1374,7 +1431,7 @@ def stats(part=None):
     range_key = choose_range(request.args)
     mode_key = choose_mode(request.args)
     names = account_view()["names"]
-    rows = storage.all_matches(db(), names)
+    rows = [r for r in storage.all_matches(db(), names) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
     in_range, rank_rows = mode_scope(rows, range_key, mode_key)
     rank_lobby = range_scope(rows, storage.lobby_readings(db(), names), range_key)[2] \
         if mode_key in (None, "ranked") else []
@@ -1476,6 +1533,18 @@ def refresh_maps():
     result = map_rotation.fetch()
     maps = map_rotation.view(map_rotation.cached())
     html = render_template("_maps.html", maps=maps, error=None if result["ok"] else result["error"])
+    return jsonify({**result, "html": html})
+
+
+@app.post("/predator/refresh")
+def refresh_predator():
+    """总览页的猎杀线（predator_line.py）：页面打开时没下载过、离上次超过 30 分钟时下载一次。
+    回 {"ok", "error", "html": 重新画好的猎杀线卡片}（下载不成时也画：用存着的，下面写原因）。"""
+    result = predator_line.fetch()
+    names = account_view()["names"]
+    _tier, rank = predator_inputs(storage.all_matches(db(), names), storage.lobby_readings(db(), names))
+    html = render_template("_predator.html", predator=predator_line.view(predator_line.cached(), rank),
+                           error=None if result["ok"] else result["error"])
     return jsonify({**result, "html": html})
 
 
@@ -1630,13 +1699,13 @@ def autosave():
     return request.headers.get("X-Evo-Fetch") == "1"
 
 
-def setting_saved(text, error=False, anchor="", reload=False, **extra):
+def setting_saved(text, error=False, anchor="", reload=False, page="settings", **extra):
     """一项设置存完（或没存上）：自动保存时回 {ok, text, reload}（reload：页面上别处也要跟着变，脚本重新打开这一页，
-    结果照样写在那一行下面）；不然照旧把 text 放在页面最上面，跳回设置页的 anchor。"""
+    结果照样写在那一行下面）；不然照旧把 text 放在页面最上面，跳回 page（默认设置页）的 anchor。"""
     if autosave():
         return jsonify({"ok": not error, "text": text, "reload": reload, **extra}), (400 if error else 200)
     flash(text, "error" if error else "ok")
-    return redirect(url_for("settings") + anchor)
+    return redirect(url_for(page) + anchor)
 
 
 @app.post("/settings/sidebar")
@@ -1663,12 +1732,14 @@ def settings():
         "settings.html",
         resolution=f"{size[0]} × {size[1]}" if size else None,
         aspect=aspect_view(),
+        capture=capture_view(),
         language=language_view(),
         move=move_view(),
         autostart={**autostart.status(), "blocked": autostart.unavailable(),
                    "failed": session.pop("autostart_failed", None)},
         sounds_on=sounds.enabled(),
         maps_on=map_rotation.enabled(),
+        predator_on=predator_line.enabled(),
         sound=sound_view(),
         data_dir=db_path().parent,
         db_file=db_path().name,
@@ -1684,6 +1755,7 @@ def settings():
         feedback_group=FEEDBACK_GROUP,
         thanks=THANKS,
         developers=DEVELOPERS,
+        data_partner=DATA_PARTNER,
         update_auto=app_settings.get("update_auto") is True,
         stats_on=telemetry.consent() is True,
         last_check=app_settings.get("update_last_check"),
@@ -1694,9 +1766,6 @@ def settings():
         cdk_check=app_settings.get(mirrorchyan.CHECK_KEY),
         mirror_page=mirrorchyan.PAGE,
         mirror_notice_off=app_settings.get(mirrorchyan.NOTICE_KEY) is True,  # 点国内渠道时的说明点过"不再提示"
-        accounts=[{**a, "last_text": time_text(a["last"]),
-                   "name_stats": [{**one, "last_text": time_text(one["last"])} for one in a["name_stats"]]}
-                  for a in account_view()["accounts"]],
     )
 
 
@@ -1708,6 +1777,18 @@ def aspect_view():
         why = f"{why}，{game_aspect.GUESS_HINT}（对局中左下角的传奇、大厅等画面）"
     return {"choice": game_aspect.choice(), "auto": game_aspect.AUTO, "options": list(game_aspect.CHOICES),
             "detected": game_aspect.name(found) if found else None, "why": why}
+
+
+CAPTURE_NAMES = {game_window.CAPTURE_SCREEN: "截整个屏幕", game_window.CAPTURE_WINDOW: "只抓 Apex 的窗口"}
+
+
+def capture_view():
+    """设置页"截屏方式"（2026-12-02 用户定的，见 wgc_capture.GameCamera）：选了哪种；Windows 10 上只抓窗口有关不掉的黄框，
+    不能选（recorder.window_capture_has_border，和录像一样），记录程序那时照样截整个屏幕，页面上也显示截整个屏幕。"""
+    window_ok = not recorder.window_capture_has_border()
+    choice = game_window.capture_choice() if window_ok else game_window.CAPTURE_SCREEN
+    return {"choice": choice, "screen": game_window.CAPTURE_SCREEN, "window": game_window.CAPTURE_WINDOW,
+            "window_ok": window_ok}
 
 
 def language_view():
@@ -1771,6 +1852,22 @@ def game_aspect_setting():
     return redirect(url_for("settings"))
 
 
+@app.post("/settings/capture-method")
+def capture_method_setting():
+    """"截屏方式"：截整个屏幕 / 只抓 Apex 的窗口（game_window.CAPTURE_CHOICES）。记录程序每隔几秒看一眼设置，几秒内换过去。
+    Windows 10 上只抓窗口不能选（页面上也是灰的）。"""
+    value = request.form.get("method")
+    if value not in game_window.CAPTURE_CHOICES:
+        abort(400)
+    if value == game_window.CAPTURE_WINDOW and recorder.window_capture_has_border():
+        return setting_saved("没改：Windows 10 上只抓窗口时屏幕上会有一圈黄框（系统画的，关不掉）", error=True)
+    app_settings.set_value(game_window.CAPTURE_KEY, value)
+    if autosave():
+        return setting_saved("已保存：正在记录的话，几秒内就换过去")
+    flash(f"截屏方式已改成\"{CAPTURE_NAMES[value]}\"：正在记录的话，几秒内就换过去。", "ok")
+    return redirect(url_for("settings"))
+
+
 @app.post("/settings/game-language")
 def game_language_setting():
     """"游戏语言"：自动识别 / 某一种做好了的语言。记录程序每隔几秒看一眼设置，所以几秒内生效。"""
@@ -1787,13 +1884,15 @@ def game_language_setting():
 
 @app.post("/settings/autostart")
 def autostart_setting():
-    """"开机自动启动"：设置页的开关，和第一次打开时页面顶部的提问（next 回到原来的页面）。
-    没开成 / 没关成：从设置页的开关点的，写在开关下面（inline）；从顶部提问点的，写在页面顶部。"""
+    """"开机自动启动"：设置页的开关，和首页顶部提问的"开启"（next 回到原来的页面）。
+    没开成 / 没关成：从设置页的开关点的，写在开关下面（inline）；从顶部提问点的，写在页面顶部。
+    在设置页关掉也算推迟一次：15 天以内首页不来问。"""
     if autostart.unavailable():
         abort(400)
     on = request.form.get("on") == "1"
-    app_settings.set_value(autostart.ASKED_KEY, True)
     ok = autostart.enable() if on else autostart.disable()
+    if not on:
+        autostart.snooze()
     if not ok:
         problem = autostart.FAILED_ON if on else autostart.FAILED_OFF
         if request.form.get("inline") == "1":
@@ -1804,6 +1903,23 @@ def autostart_setting():
         flash("已开启开机自动启动：开机后 Evo 会在托盘里运行（不弹出窗口），打游戏时自动记录。", "ok")
     else:
         flash("开机时不会自动启动 Evo。需要时可以在\"设置\"里打开。", "ok")
+    return back_to_page()
+
+
+@app.post("/settings/autostart/remind")
+def autostart_remind():
+    """首页提问的"15天之后提醒我"（when=later）和"永远不再提醒我"（when=never）。"""
+    if autostart.unavailable():
+        abort(400)
+    when = request.form.get("when")
+    if when == "later":
+        autostart.snooze()
+        flash(f"好的，{autostart.REMIND_DAYS} 天之后再提醒你。也可以随时在\"设置\"里打开开机自动启动。", "ok")
+    elif when == "never":
+        autostart.never_ask()
+        flash("以后不再提醒。需要时可以在\"设置\"里打开开机自动启动。", "ok")
+    else:
+        abort(400)
     return back_to_page()
 
 
@@ -1818,6 +1934,23 @@ def desktop_shortcut():
             flash("已在桌面加上 Evo 的快捷方式。", "ok")
     else:
         flash("没加上桌面快捷方式，可能被杀毒软件拦住了。可以从开始菜单打开 Evo。", "error")
+    return back_to_page()
+
+
+@app.post("/old-data")
+def old_data_answer():
+    """页面顶部"找到了你以前的战绩"的回答（old_data.py）：接着用（和设置页"改用那份数据"一样，Evo 会重新打开）/ 不用了。"""
+    import logging
+
+    log = logging.getLogger("evo").info
+    if request.form.get("use") != "1":
+        old_data.decline(log)
+        flash("好的，接着用现在这个数据文件夹。以后想换，可以在\"设置\"→\"数据与隐私\"里改。", "ok")
+        return back_to_page()
+    try:
+        old_data.use(log)
+    except data_move.MoveError as e:
+        flash(f"没改成：{e}", "error")
     return back_to_page()
 
 
@@ -1947,6 +2080,15 @@ def shots_usage():
         "clean_count": clean.deleted, "clean_convert": clean.converted, "clean_size": size_text(clean.freed)})
 
 
+@app.get("/settings/finance")
+def finance_card():
+    """设置页的「收支公示」卡片和明细弹窗（_finance.html，finance_data.py）：设置页先打开、卡片写着"正在读取…"，
+    页面上的脚本再来取，按 id 换掉。开着"自动检查新版本"时读线上的；关着时只给存着的，?load=1（玩家点了"读取"）才联网。"""
+    load = request.args.get("load") == "1"
+    return render_template("_finance.html", finance=finance_data.view(
+        finance_data.get(allowed=load or finance_data.enabled(), force=load)))
+
+
 @app.post("/settings/keep-shots")
 def keep_shots_setting():
     """"保留全部截图"开关。记录程序每局结束时看一眼，所以从下一局开始生效（live_collect.collect 里的 round_end）。"""
@@ -2064,6 +2206,16 @@ def maps_setting():
     on = request.form.get("on") == "1"
     app_settings.set_value(map_rotation.SETTING_KEY, on)
     flash("总览页会显示各模式现在的地图。" if on else "好的，总览页不显示地图，也不下载地图轮换。以后可以在\"设置\"里打开。", "ok")
+    return back_to_page()
+
+
+@app.post("/settings/predator")
+def predator_setting():
+    """总览页的"猎杀线"：卡片上问的那一次（"显示" / "不用了"，next 回到总览页），和设置页"常规"里的开关。
+    打开以后才联网下载猎杀线，所有账号都显示（没问过时只有钻石以上的账号出现卡片，见 predator_line.py）。"""
+    on = request.form.get("on") == "1"
+    app_settings.set_value(predator_line.SETTING_KEY, on)
+    flash("总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。", "ok")
     return back_to_page()
 
 
@@ -2234,7 +2386,7 @@ def select_account():
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
-    if base not in [url_for(endpoint) for endpoint, _ in NAV]:
+    if base not in [url_for(endpoint) for endpoint, _ in NAV] + [url_for("account.page")]:
         base = url_for("overview")
     args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend")}
     return redirect(base + ("?" + urlencode(args) if args else ""))
@@ -2242,7 +2394,7 @@ def select_account():
 
 @app.post("/accounts/move")
 def move_name():
-    """设置页"账号"一栏：把一个名字改到别的账号下（account = 账号编号），或拆成单独一个账号（account = "new"）。
+    """账户页"游戏账号"（原来设置页的"账号"一栏）：把一个名字改到别的账号下（account = 账号编号），或拆成单独一个账号（account = "new"）。
     弹窗里选错了，在这里改回来。还没回答的待确认账号：几种写法一起处理，同弹窗（storage.answer_account）。"""
     name, choice = request.form.get("name", ""), request.form.get("account", "")
     everyone = display_accounts(storage.accounts(db()))
@@ -2260,7 +2412,7 @@ def move_name():
         else:
             storage.answer_name(db(), name)
             flash(f"已把 {name} 拆成单独一个账号", "ok")
-        return redirect(url_for("settings"))
+        return redirect(url_for("account.page"))
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)  # 只能并到已确认的账号
     if target is None:
         flash("没有保存：要并到的账号不存在", "error")
@@ -2274,7 +2426,7 @@ def move_name():
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
             set_account_display_name(owner["id"], None)
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
-    return redirect(url_for("settings"))
+    return redirect(url_for("account.page"))
 
 
 @app.post("/accounts/display-name")
@@ -2284,28 +2436,28 @@ def rename_account():
     target = next((a for a in storage.accounts(db())
                    if a["confirmed"] and str(a["id"]) == request.form.get("account", "")), None)
     if target is None:
-        return setting_saved("没有保存：账号不存在", error=True)
+        return setting_saved("没有保存：账号不存在", error=True, page="account.page")
     name = " ".join(request.form.get("display_name", "").split())
     if len(name) > ACCOUNT_DISPLAY_NAME_MAX:
-        return setting_saved(f"没有保存：展示名最多 {ACCOUNT_DISPLAY_NAME_MAX} 个字符", error=True)
+        return setting_saved(f"没有保存：展示名最多 {ACCOUNT_DISPLAY_NAME_MAX} 个字符", error=True, page="account.page")
     # 改了就存：页面重新打开（账号标题、侧边栏切换账号的下拉框都换成新的名字）
     if not name or name == target["name"]:
         set_account_display_name(target["id"], None)
-        return setting_saved(f"已恢复使用识别名 {target['name']}", reload=True)
+        return setting_saved(f"已恢复使用识别名 {target['name']}", reload=True, page="account.page")
     set_account_display_name(target["id"], name)
-    return setting_saved(f"账号展示名已改为 {name}；识别和战绩匹配仍使用游戏里的名字", reload=True)
+    return setting_saved(f"账号展示名已改为 {name}；识别和战绩匹配仍使用游戏里的名字", reload=True, page="account.page")
 
 
 @app.post("/accounts/delete")
 def delete_account():
-    """设置页"账号"一栏的"删除一个账号"（2026-11-05 用户要的，比如不想要的小号）：account = 账号编号。
+    """账户页"游戏账号"的"删除一个游戏账号"（2026-11-05 用户要的，比如不想要的小号）：account = 账号编号。
     删这个账号的所有记录（见 storage.delete_account），删前先把数据库备份一份（同"清空所有战绩"），
     这些局的截图也删（同战绩页删一局，用户决定）。只有 2 个以上账号时才有这一行（只有一个时用"清空所有战绩"）。"""
     everyone = display_accounts(storage.accounts(db()))
     target = next((a for a in everyone if str(a["id"]) == request.form.get("account", "")), None)
     if target is None or len(everyone) < 2:
         flash("没有删除：请选一个账号", "error")
-        return redirect(url_for("settings"))
+        return redirect(url_for("account.page"))
     backup = db_path().with_name(f"{db_path().name}.bak-account-{datetime.now():%Y%m%d-%H%M%S}")
     storage.backup_db(db(), backup)
     rows, counts = storage.delete_account(db(), target["id"])
@@ -2316,7 +2468,7 @@ def delete_account():
     also = "".join(f"、{n} {what}" for n, what in ((counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据")) if n)
     flash(f"已删除账号 {target['display_name']} 的 {counts['matches']} 局战绩{also}" + ("和这些局的截图" if shots else "")
           + f"。删除前的数据备份在 {backup}", "ok")
-    return redirect(url_for("settings"))
+    return redirect(url_for("account.page"))
 
 
 @app.post("/accounts/later")

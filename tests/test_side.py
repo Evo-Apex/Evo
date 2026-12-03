@@ -1,12 +1,12 @@
 """Evo 窗口左边的侧边栏（_side.html、base.html，2026-11-19 用户要求，代替原来顶部那一行）。不用截图，不开浏览器（Flask 自带的测试客户端）。
 
-- 每一页都有侧边栏：EVO 标志、导航（总览、战绩、数据、赛季、赛事、反馈、设置，"反馈""设置"推到最下面）、「Evo 占用」、展开 / 收起按钮
+- 每一页都有侧边栏：EVO 标志、导航（总览、战绩、录像（2026-12-01 起常驻）、数据、赛季、赛事、反馈、设置，"反馈""设置"推到最下面）、「Evo 占用」、展开 / 收起按钮
 - 导航每一项有图标和文字；这一页的那一项写着 aria-current，垫着底色（nav-pill）
 - 从别的页面点过来：底色带着"从第几项过来"，脚本按实际位置量出滑多远；同一页里的操作不滑
 - 主题按钮两个（展开时在标志右边、收起时在最下面），都能切换；展开 / 收起按钮控制侧边栏
 - 收没收起：画页面之前就按 localStorage 的 evo-side 加上 side-collapsed（换页不闪）
 - 收起时只有图标、不写文字（2026-11-19 用户要求）：名字留给读屏软件，每个只有图标的地方都有 data-tip（指上去在右边显示）
-- 有两个账号时：切换账号的下拉框和收起时的人像按钮都在侧边栏里；只有一个账号时都没有
+- 账户块（2026-12-01）一直在侧边栏里；有两个游戏账号时下面一行写正在看的，菜单里能切换
 - 看直播页没有侧边栏
 - 样式：内容区"变成一列"按内容区自己的宽度算（@container page），不按整个窗口算
 
@@ -25,7 +25,7 @@ import storage
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-side-", dir=storage.DB_PATH.parent.parent))
-PAGES = {"/": "总览", "/matches": "战绩", "/stats": "数据", "/seasons": "赛季", "/esports": "电竞", "/feedback": "反馈",
+PAGES = {"/": "总览", "/matches": "战绩", "/recordings": "录像", "/stats": "数据", "/seasons": "赛季", "/esports": "电竞", "/tools": "工具", "/feedback": "反馈",
          "/settings": "设置"}
 
 
@@ -39,7 +39,7 @@ def text(html):
 
 
 def main():
-    print("侧边栏（导航、展开 / 收起、主题、切换账号）")
+    print("侧边栏（导航、展开 / 收起、主题、账户块）")
     out = {}
     db = FOLDER / "evo.db"
     conn = storage.connect(db)
@@ -55,7 +55,7 @@ def main():
         for s in sides.values())
     nav = re.findall(r'<nav class="nav".*?</nav>', sides["/"], re.S)[0]
     links = re.findall(r"<a .*?</a>", nav, re.S)
-    out["导航：总览、战绩、数据、赛季、赛事、反馈、设置，每一项一个图标"] = (
+    out["导航：总览、战绩、录像（常驻）、数据、赛季、电竞、工具、反馈、设置，每一项一个图标（工具 2026-12-02 加的）"] = (
         text(nav).split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
     out["\"反馈\"\"设置\"推到最下面：\"反馈\"上有 nav-end，只有它（2026-11-30 加的反馈）"] = (
         [text(a) for a in links if "nav-end" in a] == ["反馈"])
@@ -67,8 +67,8 @@ def main():
 
     came = client.get("/", headers={"Referer": "http://localhost/settings"}).get_data(as_text=True)
     same = client.get("/", headers={"Referer": "http://localhost/"}).get_data(as_text=True)
-    out["从设置页点过来：底色从下面第 6 项滑过来（脚本量距离）；同一页里不滑"] = (
-        re.search(r'class="nav-pill slide" data-shift="6"', came) is not None
+    out["从设置页点过来：底色从下面第 8 项滑过来（脚本量距离；录像常驻、加了工具以后）；同一页里不滑"] = (
+        re.search(r'class="nav-pill slide" data-shift="8"', came) is not None
         and "nav-pill slide" not in same and "offsetTop" in came)
 
     home = pages["/"]
@@ -91,18 +91,23 @@ def main():
         and 'id="side-tip"' in sides["/"] and "toggle.dataset.tip = label" in home
         and re.search(r"\.side-collapsed \.nav-label, \.side-collapsed \.pill-text \{\s*position: absolute; width: 1px",
                       (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")) is not None)
-    out["只有一个账号：没有切换账号、没有人像按钮"] = (
-        'id="account-select"' not in home and 'id="side-account"' not in home)
+    one = sides["/"]
+    out["账户块一直都在（导航上面）；只有一个游戏账号：没有下面那行小字、菜单里没有切换游戏账号"] = (
+        'id="acct-chip"' in one and one.find('id="acct-chip"') < one.find('<nav class="nav"')
+        and 'class="acct-chip-sub' not in one and 'id="acct-menu-games"' not in one
+        and 'href="/account"' in one and 'id="account-select"' not in one)
+    out["没登录：账户块写\"未登录\"，菜单里有\"用邮箱登录\""] = ("未登录" in one and "用邮箱登录" in one)
 
     conn = storage.connect(db)
     storage.insert_match(conn, {"player_name": "AltAccount", "ended_at": "2026-11-16 20:00:00", "mode": "ranked"})
     storage.answer_name(conn, "AltAccount")
     conn.close()
     two = side_of(client.get("/matches").get_data(as_text=True))
-    out["两个账号：下拉框和人像按钮都在侧边栏里，人像按钮写着现在看的是哪个"] = (
-        'id="account-select"' in two and 'id="side-account"' in two
-        and re.search(r'id="side-account" aria-label="切换账号（现在看的是 AltAccount）" data-tip="账号：AltAccount"', two) is not None
-        and two.find('id="account-select"') < two.find('<nav class="nav"'))
+    out["两个游戏账号：账户块下面一行写正在看的游戏账号，菜单里能切换（打勾的是正在看的）"] = (
+        re.search(r'class="acct-chip-sub num">AltAccount<', two) is not None
+        and 'id="acct-menu-games"' in two and two.count('role="menuitemradio"') == 3
+        and re.search(r'value="all" class="acct-menu-item" role="menuitemradio" aria-checked="false"', two) is not None
+        and 'aria-label="账户：未登录，正在看 AltAccount"' in two)
 
     css = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
     media = re.findall(r"@media \(max-width: (\d+)px\)", css)

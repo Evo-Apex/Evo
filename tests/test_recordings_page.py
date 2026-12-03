@@ -1,7 +1,7 @@
 """录像页（panel_recordings.py、recordings.html、recordings_watch.html）和战绩页的"看录像"按钮。
 
 不用 ffmpeg：录像文件用几 KB 的假数据，时长写在 .json 里，缩略图用现成的 .jpg。
-- 导航：没打开录像、也没有录像时没有"录像"；打开了、或者已经有录像时有，在"战绩"后面
+- 导航："录像"常驻，在"战绩"后面（2026-12-01 起；以前没打开录像、也没有录像时没有）；没开过录像时录像页写试验阶段的提示
 - 列表：从新到旧，每张卡片有缩略图、时长、传奇、模式和地图（对上的战绩里的）、名次、击杀、伤害、事件数；
   没 .json 的（上次崩了拼回来的）标"未完成"；上面写共多大、上限；没有录像时的说明
 - 播放页：播放器不自动播放；时间轴上事件标在对应位置（时长 120 秒、60 秒处的倒地在 50%），每个是按钮、念得出名字和时刻；
@@ -242,6 +242,8 @@ def clip_checks(client, token, base, conn):
                                          "placement": 12, "legend": "恶灵"})
     try:
         raw = client.get("/recordings").get_data(as_text=True)
+        out["打开录像页：以前录的旁边的 .json、.jpg 设成隐藏（反馈版 #12），列表照样读得出来"] = (
+            all(recorder.is_hidden(p.with_suffix(s)) for p in (full, c1) for s in (".json", ".jpg")) and "rec-card" in raw)
         cards = [text(c) for c in re.findall(r'<article class="rec-card".*?</article>', raw, re.S)]
         mine = [c for c in cards if "排名" not in c and "#2" in c]
         out[f"列表：整局和它的高光片段是一张卡片，写着'高光 2 段'（{mine}）"] = (
@@ -404,8 +406,9 @@ def main():
         shutil.rmtree(panel_recordings.folder(), ignore_errors=True)
         for key in ("recording_enabled", panel_recordings.CHECK_KEY, "recording_size", "recording_fps",
                     "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "recording_audio_source", "recording_mic",
-                    "recording_mic_volume", "recording_mode", "recording_highlights"):
+                    "recording_mic_volume", "recording_mode", "recording_highlights", "recording_audio_device"):
             app_settings.set_value(key, None)
+        panel_recordings.PLAYBACK_DEVICES = None
 
 
 def section(raw):
@@ -518,6 +521,30 @@ def highlight_form(box):
     return (mode[0] if mode else None), on, {k: tuple(v) for k, v in seconds.items()}, form
 
 
+def start_point_checks(client, token):
+    """设置页"从哪里开始录"（2026-12-01 用户要的）：默认跳伞时，下面写着说明；改成选传奇时存得上、说明跟着换；
+    不认得的值不存；改了就存（X-Evo-Fetch）回 JSON。"""
+    out = {}
+    app_settings.set_value("recording_start", None)
+    box = section(client.get("/settings").get_data(as_text=True))
+    form = re.findall(r'<form[^>]*id="rec-start-form".*?</form>', box, re.S)
+    form = form[0] if form else ""
+    picked = re.findall(r'<option value="(\w+)" selected>', form)
+    out[f"录像开着时有'从哪里开始录'：跳伞时 / 选传奇时，默认跳伞时（{picked}），说明写着认出左下角才开录、认不出 2 分钟后照样录；改了就存"] = (
+        "从哪里开始录" in form and ">跳伞时<" in form and ">选传奇时<" in form and picked == ["drop"]
+        and "认出左下角你的传奇时开始录" in form and "2 分钟后照样开始录" in form and "data-autosave" in form)
+    box, said = note(client, "/settings/recording/start", {"start": "select"}, token)
+    out[f"改成选传奇时：存上了，写'从下一局开始生效'，说明换成看到开局画面就录（{said}）"] = (
+        app_settings.get("recording_start") == "select" and said == "status:已保存，从下一局开始生效"
+        and "看到开局画面就开始录" in box)
+    box, said = note(client, "/settings/recording/start", {"start": "lobby"}, token)
+    fetched = client.post("/settings/recording/start", data={"start": "drop", "token": token},
+                          headers={"X-Evo-Fetch": "1"}).get_json() or {}
+    out[f"不认得的值不存（{said}）；改了就存时回 JSON、存上跳伞时（{fetched}）"] = (
+        said.startswith("alert:没保存") and fetched.get("ok") is True and app_settings.get("recording_start") == "drop")
+    return out
+
+
 def highlight_settings_checks(client, token):
     """设置页的剪高光：录制模式、高光包括哪些事件、每种事件前后录几秒（滑块）。"""
     out = {}
@@ -592,6 +619,8 @@ def settings_checks(client, token, base):
 
     def fake_probe(obs_dir, log=print, timeout=None, fresh=False):
         tried.append(fresh)
+        if Path(obs_dir) != FAKE_OBS:  # 问的不是内置 OBS 的文件夹（0.7.7 保存画质时传成了 ffmpeg 的路径）：OBS 启动不了
+            return {"encoders": [], "driver": None, "started": False}
         return {"encoders": list(machine["encoders"]), "driver": None, "started": True}
     obs_engine.probe = fake_probe
     try:
@@ -691,10 +720,41 @@ def settings_checks(client, token, base):
             and len(mic_switch) == 1 and 'aria-checked="false"' in mic_switch[0]
             and 'id="rec-mic-volume" name="volume" min="0" max="200"' in box and 'value="100"' in box
             and 'id="rec-mic-test"' in box)
+        # 录哪个播放设备（2026-12-02 用户要的）：假装这台电脑上有三个（NGENUITY 把游戏、语音分开，最后混好的是耳机本身）
+        devices = [{"id": "{dev-spatial}", "name": "NGENUITY - 8 Channel Spatial", "default": True},
+                   {"id": "{dev-chat}", "name": "NGENUITY - Chat", "default": False},
+                   {"id": "{dev-headset}", "name": "耳机 (HyperX Cloud III)", "default": False}]
+        panel_recordings.PLAYBACK_DEVICES = lambda: list(devices)
+        game_box = section(client.get("/settings").get_data(as_text=True))  # 只录 Apex 的声音时这一行藏着
         box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system"}, token)
         out[f"选电脑上所有的声音：存下，页面上选着（{said}）"] = (
             said.startswith("status:保存了") and app_settings.get("recording_audio_source") == "system"
             and '<option value="system" selected>电脑上所有的声音' in box)
+        row = re.findall(r'<div class="setting" id="rec-device-row"[^>]*>.*?</select>', box, re.S)
+        row = row[0] if row else ""
+        names = re.findall(r'<option value="[^"]*"[^>]*>([^<]*)</option>', row)
+        out[f"电脑上所有的声音：下面有'录哪个播放设备'（没藏），默认 Windows 默认、写着现在是哪个，列出正在用的（{names}），"
+            f"下面写着建议选和游戏、语音软件一样的输出设备"] = (
+            bool(row) and 'id="rec-device-row" hidden' not in box
+            and names == ["Windows 默认（现在是：NGENUITY - 8 Channel Spatial）", "NGENUITY - 8 Channel Spatial",
+                          "NGENUITY - Chat", "耳机 (HyperX Cloud III)"]
+            and '<option value="" selected>' in row and "建议选择和你的游戏、语音软件一样的输出设备" in row
+            and 'id="rec-device-row" hidden' in game_box)
+        box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{dev-headset}"}, token)
+        out[f"选耳机本身：存下设备 ID 和名字，页面上选着（{said}）"] = (
+            said.startswith("status:保存了")
+            and app_settings.get("recording_audio_device") == {"id": "{dev-headset}", "name": "耳机 (HyperX Cloud III)"}
+            and '<option value="{dev-headset}" selected>耳机 (HyperX Cloud III)</option>' in box)
+        _, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{nope}"}, token)
+        out[f"列表里没有的设备不保存（{said}）"] = (
+            said.startswith("alert:没保存") and app_settings.get("recording_audio_device", {}).get("id") == "{dev-headset}")
+        devices.pop()  # 耳机拔了
+        box = section(client.get("/settings").get_data(as_text=True))
+        out["选过的设备没连着：照样列出来、选着，写着录的时候用 Windows 默认（设置没丢）"] = (
+            '<option value="{dev-headset}" selected>耳机 (HyperX Cloud III)（没连着，录的时候用 Windows 默认）</option>' in box)
+        _, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": ""}, token)
+        out[f"改回 Windows 默认：设置里不再记设备（{said}）"] = (
+            said.startswith("status:保存了") and app_settings.get("recording_audio_device") is None)
         _, said = note(client, "/settings/recording/quality", {**good, "audio_source": "everything"}, token)
         out["声音乱填的不保存"] = said.startswith("alert:没保存") and app_settings.get("recording_audio_source") == "system"
         box, said = note(client, "/settings/recording/mic", {"on": "1"}, token)
@@ -811,6 +871,7 @@ def settings_checks(client, token, base):
         shutil.rmtree(elsewhere, ignore_errors=True)
 
         out.update(highlight_settings_checks(client, token))
+        out.update(start_point_checks(client, token))
 
         box, said = note(client, "/settings/recording", {"on": "0"}, token)
         out[f"关掉：只剩开关，下面写'已关闭'（2026-11-29 用户改的说法，{said}）"] = (
@@ -840,7 +901,8 @@ def encoder_check_checks(client, token):
         if machine["driver_ok"]:
             return {"encoders": ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex", "h264_texture_amf", "obs_x264"],
                     "driver": None, "started": True}
-        return {"encoders": ["obs_x264"], "driver": "570.0", "started": True}  # 驱动太旧：OBS 不列 N 卡的编码器
+        return {"encoders": ["obs_x264"], "driver": "570.0", "started": True,  # 驱动太旧：OBS 不列 N 卡的编码器
+                "nvenc": "outdated_driver"}
     obs_engine.probe = fake_probe
     evo_log, lines = logging.getLogger("evo"), []
     catcher = logging.Handler()
@@ -861,8 +923,9 @@ def encoder_check_checks(client, token):
             said == "alert:无法开启：NVIDIA 显卡驱动太旧，请更新至 570.0 以上，更新以后请点击重新检测"
             and app_settings.get("recording_enabled") is not True and check.get("h264") is None and asked == [True])
         said_log = lines[-1] if lines else ("", "")
-        out[f"检测不过：evo.log 里写一行，原因和 OBS 列出的编码器（{said_log}）"] = (
-            said_log[0] == "WARNING" and "内置 OBS" in said_log[1] and "570.0" in said_log[1] and "obs_x264" in said_log[1])
+        out[f"检测不过：evo.log 里写一行，原因、OBS 列出的编码器、N 卡插件说的原因（{said_log}）"] = (
+            said_log[0] == "WARNING" and "内置 OBS" in said_log[1] and "570.0" in said_log[1] and "obs_x264" in said_log[1]
+            and "N 卡插件：outdated_driver" in said_log[1])
         blocked = re.findall(r'id="rec-blocked">([^<]*)<', box)
         switch = re.findall(r'<button type="submit" class="switch"[^>]*aria-labelledby="rec-name"[^>]*>', box)
         out[f"开关下面写原因（{blocked}），开关不能点，下面有\"重新检测\"按钮（点了显示\"正在检测…\"）"] = (
@@ -917,16 +980,24 @@ def checks(extra=None):
     token = panel_app.app.config["TOKEN"]
     base = panel_recordings.folder()
 
-    # 没打开录像、也没有录像：导航里没有
+    # 没打开录像、也没有录像：导航里照样有"录像"（2026-12-01 用户要的：常驻侧边栏），录像页写试验阶段的提示
     app_settings.set_value("recording_enabled", False)
     raw = client.get("/matches").get_data(as_text=True)
-    out["没打开录像、也没有录像：导航里没有\"录像\"，战绩页不扫录像文件夹"] = (
-        "录像" not in nav_labels(raw) and panel_recordings.match_links([]) == {})
+    out["没打开录像、也没有录像：导航里照样有\"录像\"（常驻，在\"战绩\"后面），战绩页不扫录像文件夹"] = (
+        nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and panel_recordings.match_links([]) == {})
+    raw = client.get("/recordings").get_data(as_text=True)
+    intro = text(re.findall(r'<div class="rec-intro">.*?</div>', raw, re.S)[0]) if 'class="rec-intro"' in raw else ""
+    want = ("录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后在设置里选用OBS方案录制、"
+            "如果事件识别有问题，请点击反馈页进行反馈！")
+    out[f"没开过录像：录像页写试验阶段的提示（用户的原文），'在设置里选用OBS方案'链到录制策略、'反馈页'链到反馈页，"
+        f"下面'去设置里打开录像'链到录像那一栏（{intro}）"] = (
+        want in intro.replace(" ", "") and '/settings#rec-strategy-form">在设置里选用OBS方案</a>' in raw
+        and 'href="/feedback">反馈页</a>' in raw and 'href="/settings#h-video">去设置里打开录像</a>' in raw)
     app_settings.set_value("recording_enabled", True)
     raw = client.get("/recordings").get_data(as_text=True)
     out["打开了录像：导航里\"录像\"在\"战绩\"后面，选中；还没有录像时写说明"] = (
         nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and 'aria-current="page"' in re.findall(
-            r'<a href="/recordings"[^>]*>', raw)[0] and "还没有录像" in raw)
+            r'<a href="/recordings"[^>]*>', raw)[0] and "还没有录像" in raw and 'class="rec-intro"' not in raw)
 
     # 两局录像：新的那局对得上战绩，旧的那局是上次崩了拼回来的（没有 .json）
     first = NOW - timedelta(hours=3)

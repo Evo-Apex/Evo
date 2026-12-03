@@ -2,7 +2,10 @@
 
 记录程序每截一张调用一次 update(画面, in_match, 时刻)，停止记录时调用 close()。
 设置（settings.json）的 recording_enabled 默认关：只在可能是新的一局开始时看一眼，关着时什么都不做，记录程序和以前一样。
-- 开始：看到开局画面，或第一次看到自己的界面（Evo 中途才打开、开局画面没认出来的也录上；靶场没有开局画面，也先录着）
+- 开始：看到开局画面，或第一次看到自己的界面（Evo 中途才打开、开局画面没认出来的也录上；靶场没有开局画面，也先录着）。
+  设置页"从哪里开始录"（recorder.start_point，2026-12-01 用户要的）：跳伞时（默认）看到开局画面不开录、记下时刻，认出左下角
+  你的传奇才开录（不录选传奇那一段）；开局画面以后 drop_fallback_seconds 秒（2 分钟）还没认出来就照样开录，日志里说一句；
+  选传奇时就是以前那样，看到开局画面就开录
 - 靶场不留（2026-11-30 用户定的，玩家反馈"不要录靶场"）：这一段既没看到开局画面、也没看到结算画面（和战绩一样的规则，
   见 in_match._hand_over）就当作靶场，录完不拼 MP4、直接删掉（用 OBS 录的连 OBS 那边的文件一起删）。
   靶场里直接排进了一局（没回大厅，看到开局画面）：靶场那段到此为止（删掉），这一局重新开录
@@ -14,22 +17,27 @@
 - 击杀 kill、助攻 assist（.json 里还带 kills / assists = 这一下之后的数、count = 一下多了几个；助攻 2026-11-20 加的）：
   和 Evo 一贯的"对局中只存、赛后才读"一样。对局中右上角击杀 / 助攻那一行里击杀数、助攻数那两格（hud.kp_cells：先找骷髅、
   握手图标）有一格变了，存下这一行（hud.kp_snip）和时刻（只比外观）；回到大厅后每截一张读几块（hud.read_kp，用识别引擎），
-  比前一块大就是一次（count_events：读错的不标），写进那一局的 .json。停止记录时还没读完的一次读完。
-  不解码录像，时刻精确到截图的间隔（0.3 秒）
+  比前一块大就是一次（count_events：读错的不标），写进那一局的 .json。不解码录像，时刻精确到截图的间隔（0.3 秒）。
+  大厅里每截一张读 read_seconds 秒（至少一块），一局读完接着读下一局。停止记录时（游戏关了）不让 Windows 降频、
+  最多读 close_seconds 秒，还没读完的几局存到数据文件夹的 recording_pending 里，下次记录时回到大厅接着读、接着剪高光
+  （2026-12-01 反馈版 #35、#43：一局打完不回大厅、直接排下一局的玩家，以前每张大厅截图只读 2 块，读不完的越攒越多；
+  关游戏时要一口气读完，托盘等 60 秒就强制结束记录程序，最后几局的高光没剪、整局留着）
+- 停：这一局结束（结算画面、回到大厅、停止记录）以后再录 tail_seconds 秒，拼 MP4 在后台线程里做，不耽误读结算画面
 - 混合模式个人击杀栏：进入终局等待结算时分批读数。成片补读后一起确定击杀标记，再剪高光。
-- 停：普通对局保留原有尾巴。混合模式先等记分板和总结页，总结数字稳定后停；回大厅或进下一局时直接收尾。
-  拼 MP4 在后台线程里做，不耽误读结算画面。
+  混合模式先等记分板和总结页，总结数字稳定后停；回大厅或进下一局时直接收尾。
 - 录制模式"只录高光"（highlights.py，2026-11-21）：照样录整局；击杀、助攻读完（没有要读的就是 MP4 拼好）以后在后台
-  切出高光、删掉整局（一个勾了的事件都没有、切不成：整局留着）。和画质一样，每局开录时读设置
+  切出高光、删掉整局（一个勾了的事件都没有也删，2026-12-01 用户改的；切不成：整局留着）。和画质一样，每局开录时读设置
 - 设置里录不了（找不到 ffmpeg、没有硬件编码器、抓不到画面）：日志里说一次，每局开始时再试
 - 录制策略"OBS"（obs_control.py，2026-11-29）：用玩家自己的 OBS 录（obs_control.ObsRecording，用法和内置 OBS 的
   一样，事件照样记）。记录程序一开始（看到 Apex 启动）OBS 没开着就帮玩家打开（缩在托盘里），开局时就准备好了
 - 录制策略"Evo"用 Evo 带的精简 OBS 录（obs_engine.py，2026-11-30 用户定的；以前 Evo 自己用 ffmpeg 抓画面、编码）：
-  obs_engine.EmbeddedRecording，用法一样。记录程序一开始在后台先探一遍这台电脑的 OBS 能用哪些编码器；
+  obs_engine.EmbeddedRecording，用法一样。第一次认出大厅时（或开始记录 WARM_UP_SECONDS 秒后）在后台先探一遍这台电脑的
+  OBS 能用哪些编码器（不在 Apex 刚启动、显卡正忙时探；探的结果靠不住时开录时再探，见 obs_engine.unsure）；
   第一次开录前在后台把上次 Evo 崩了时 OBS 录到一半的文件转成 MP4（obs_engine.recover_leftovers）
 """
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -45,14 +53,22 @@ import layout
 import mixtape_recording
 import obs_control
 import obs_engine
+import process_info
 import recorder
+from hud import Snip
 from control_killfeed import ControlKillFeed
 from in_match import END_SCREENS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
+from layout import Mapping
 from paths import DATA_DIR
 
 SETTING = "recording_enabled"
 DEFAULT_LIMIT_GB = 30
+PENDING_DIR = "recording_pending"  # 数据文件夹里：停止记录时还没读完击杀的几局（下次记录时接着读，见 _save_pending）
+CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 60 秒就强制结束它）
 POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
+# 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
+# 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
+WARM_UP_SECONDS = 60
 BANNER = object()  # 在开局画面试过开录、还不知道是哪一局（见 _new_match）
 TRANSITIONS = {  # (之前的状态, 现在的状态) → 事件
     (STATE_ALIVE, STATE_KNOCKED): "knocked",
@@ -106,8 +122,27 @@ def add_events(video, events):
         if not added:
             return False
     meta["events"] = sorted(meta.get("events", []) + added, key=lambda e: e["t"])
-    sidecar.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    recorder.write_sidecar(video, meta)  # 设成隐藏（#12）；已经隐藏的照样写得进
     return True
+
+
+def snip_state(snip):
+    """一块 hud.Snip（存下的击杀那一行）存到硬盘上要记的（图另外存，见 MatchRecorder._save_pending）；不是 Snip 的返回 None。
+    换算（layout.Mapping）存的是算好的几个数：读的时候不再按当时游戏的画面比例重算。"""
+    if not isinstance(snip, Snip):
+        return None
+    return {"box": [float(v) for v in snip.box], "base": [float(v) for v in snip.base], "x0": int(snip.x0),
+            "y0": int(snip.y0), "map": {k: float(v) for k, v in vars(snip.map).items()}}
+
+
+def snip_from(state, img):
+    """snip_state 记的 + 图 → 和原来一样能读的 hud.Snip。"""
+    mapping = Mapping.__new__(Mapping)
+    mapping.__dict__.update(state["map"])
+    snip = Snip.__new__(Snip)
+    snip.map, snip.sx, snip.box, snip.base = mapping, mapping.sx, state["box"], state["base"]
+    snip.x0, snip.y0, snip.img = state["x0"], state["y0"], img
+    return snip
 
 
 def apex_pid():
@@ -145,24 +180,28 @@ class MatchRecorder:
         self.legend_name = None
         self.recovered = False  # 上次没拼完的已经拼过了（每次记录只做一次）
         self.kp_snips, self.kp_last = [], {}  # 这一局击杀 / 助攻那一行变了的时候存下的 (时刻, 小块)；{项: 上一块存下时那一格的白字}
-        self.pending = []  # 录完了、还没读击杀数的几局（回到大厅后读，见 _read_kills）
+        self.pending = []  # 录完了、还没读击杀数的几局（回到大厅后读，见 _read_kills；上次没读完的先读，见 _load_pending）
         self.hud = None  # 读击杀数用（InMatchWatcher 的 hud，停止记录时还要用）
         self.mixture = None
         self.capture_stopped = None
         self.deferred_banner = False
-        self.deferred_opening = None
+        self.opening_hint = None
+        self.opening_previous = None
         self.previous_start = None  # 混合横幅已开录时，战绩观察器可能还留着上一局
         self.opening_latched = False  # 同一张横幅连续几帧，只处理一次
         self.keep_only = None  # 这一局的录制模式是"只录高光"时：勾了哪些事件、前后几秒（highlights.choices）
         self.genuine = False  # 正在录的这一段看到过开局画面或结算画面（是正式的一局）；都没看到的多半是靶场，录完不留
+        self.banner_at = None  # 录制起点是"跳伞时"：这一局看到开局画面的时刻（等认出左下角再开录，到时候没认出就兜底开录）
+        self.fallback = False  # 这一次开录是兜底的（开局画面以后很久没认出左下角）
+        self.warm_at = None  # 内置 OBS：到这个时刻（或第一次认出大厅）在后台先探编码器（_warm_up）；None = 不用探了
+        self._load_pending()
         settings = self.settings()
         self.opening_enabled = settings.get(SETTING, False)
         self.next_opening_settings = self.clock() + game_lang.CHECK_SECONDS
         if settings.get(SETTING, False) and obs_control.strategy(settings) == "obs":
             self._ensure_obs(settings)  # 记录程序是看到 Apex 启动才开的：这时打开 OBS，开局时就准备好了
-        elif settings.get(SETTING, False):  # 内置 OBS：先探编码器（约 1–6 秒），开局时就不用等
-            threading.Thread(target=self.engine.warm_up, kwargs={"log": self.log}, name="内置 OBS 探编码器",
-                             daemon=True).start()
+        elif settings.get(SETTING, False):  # 内置 OBS：先探编码器（约 1–6 秒），开局时就不用等；等到大厅再探（_warm_up）
+            self.warm_at = self.clock() + WARM_UP_SECONDS
 
     # ---------- 记录程序调用的 ----------
 
@@ -191,12 +230,14 @@ class MatchRecorder:
         """can_read 为真时，总结已读完，可以趁玩家还在结算页补读录像计数。"""
         tick = self.clock()
         self.hud = in_match.hud
+        self._warm_up(screen, tick)
         if screen == "lobby" or screen in END_SCREENS or in_match.own_view:
             self.opening_latched = False
         if opening and self.opening_latched:
             opening = None
         if opening:
             self.opening_latched = True
+            self.opening_hint, self.opening_previous = opening, in_match.started
             screen = "match_start"  # 只用于录像，战绩统计继续用原来的画面分类
         if self.rec is not None:
             if screen == "match_start" and (opening or not self.genuine or self.waiting_for_results
@@ -206,28 +247,19 @@ class MatchRecorder:
             else:
                 self.genuine = self.genuine or in_match.saw_start or screen in END_SCREENS
         if self.rec is None:
+            if screen in END_SCREENS or screen == "lobby":
+                self.deferred_banner = False
+                self.opening_hint = None
+            new_match = self._new_match(screen, in_match)
             if self.capture_stopped is not None and not self.capture_stopped.is_set():
-                if screen == "match_start":
-                    self.deferred_banner = True
-                    self.deferred_opening = opening or self.deferred_opening
-                elif screen == "lobby" or screen in END_SCREENS:
-                    self.deferred_banner, self.deferred_opening = False, None
+                self.deferred_banner |= new_match
                 return
-            if self.pending and (screen == "lobby" or
-                                 can_read and screen in END_SCREENS and self.pending[0]["mix_counter"]):
-                self._read_kills(self.rules["kills"]["reads_per_frame"])
-            deferred = self.deferred_banner and screen != "lobby" and screen not in END_SCREENS
-            if deferred and opening is None:
-                opening = self.deferred_opening
-            self.deferred_banner, self.deferred_opening = False, None
-            new_match = self.covered is not BANNER if opening else self._new_match(screen, in_match)
-            if deferred or new_match:
-                self._start(in_match, mixtape_banner=opening is not None)
-                if self.rec is not None and (opening or deferred):
-                    self.genuine = True
-                    if opening:
-                        title, self.mix_mode = opening
-                        self.log(f"录像：开局横幅认出{title}")
+            if self.deferred_banner or new_match:
+                self.deferred_banner = False
+                self._start(in_match)
+            elif self.pending and (screen == "lobby" or
+                                   can_read and screen in END_SCREENS and self.pending[0].get("mix_counter")):
+                self._read_for(self.rules["kills"].get("read_seconds", 0.3))
             return
         has_image = isinstance(frame, np.ndarray)
         previous_match = self.previous_start is not None and in_match.started == self.previous_start
@@ -255,16 +287,26 @@ class MatchRecorder:
             self.rec.poll()
 
     def close(self, wait=300):
-        """停止记录时：还在录的这一局拼完；等后台拼 MP4 的线程做完（最多 wait 秒）。"""
+        """停止记录时：还在录的这一局拼完；等后台拼 MP4 的线程做完（最多 wait 秒）。还没读的击杀那一行现在读
+        （游戏关了，不让 Windows 降频），最多读到 close_seconds 秒；读不完的存到硬盘上，下次记录时接着读（_save_pending）。"""
+        kills = (self.rules or {}).get("kills", {})
+        deadline = time.monotonic() + kills.get("close_seconds", CLOSE_SECONDS)
         if self.rec is not None:
             self._finish()
         for worker in self.workers:
             worker.join(wait)
-        while self.pending and self.hud is not None:  # 还没读的击杀那一行：现在读完（之后就没有截图了）
-            before = len(self.pending)
-            self._read_kills(10 ** 6)
-            if len(self.pending) == before:  # 那一局的 MP4 没拼成：不读了
-                self.pending.pop(0)
+        if self.pending and self.hud is not None:
+            full = process_info.set_full_speed(True)  # 笔记本上降了频读得慢十几倍（反馈版 #35 那台约 0.3 秒一块）
+            try:
+                while self.pending and time.monotonic() < deadline:
+                    job = self.pending[0]
+                    self._read_for(deadline - time.monotonic())
+                    if self.pending and self.pending[0] is job and job["next"] >= len(job["snips"]):
+                        self.pending.pop(0)  # 那一局的 MP4 没拼成（拼的线程还没做完）：不读了
+            finally:
+                if full:
+                    process_info.set_full_speed(False)
+        self._save_pending()
         for worker in self.workers:  # 读完以后开的（只录高光时剪高光）
             worker.join(wait)
 
@@ -272,12 +314,45 @@ class MatchRecorder:
 
     def _new_match(self, screen, in_match):
         """可能是新的一局开始：开局画面（这一局的横幅还没试过），或看到了自己的界面、而这一局还没录过。
-        一局最多试两次（横幅一次、看到自己的界面一次）：录不了的电脑上每试一次要跑一下 ffmpeg，不能每截一张都试。"""
-        if self.covered is BANNER and (screen == "lobby" or in_match.done):
-            self.covered = None  # 横幅试过、这一局没看到自己的界面就结束了：下一局的横幅再试
+        一局最多试两次（横幅一次、看到自己的界面一次）：录不了的电脑上每试一次要启动一次内置 OBS，不能每截一张都试。"""
+        if self.covered is BANNER and (screen == "lobby" or screen in END_SCREENS
+                                       or in_match.done and self.opening_hint is None):
+            # 横幅试过、这一局没看到自己的界面就结束了：下一局的横幅再试。结算画面也算（反馈版 #15：一直认不出自己界面的
+            # 玩家 in_match.done 不会变，打完不回大厅直接排下一局，以前只认大厅，第二局起一局都不录）
+            self.covered, self.banner_at = None, None
         if screen == "match_start":
-            return self.covered is not BANNER and (in_match.started is None or in_match.started != self.covered)
+            fresh = self.covered is not BANNER and (self.opening_hint is not None or in_match.started is None
+                                                   or in_match.started != self.covered)
+            if fresh and recorder.start_point(self.settings()) == "drop":
+                # 跳伞时才开录：记下这一局的开局画面（covered 记成 BANNER，横幅还在屏幕上的那几秒不再看设置），
+                # 等认出左下角你的传奇（下面最后一行），或者到时候兜底
+                self.covered, self.banner_at = BANNER, self.clock()
+                return False
+            return fresh
+        if (self.banner_at is not None and screen is None and (not in_match.done or self.opening_hint is not None)
+                and self.clock() - self.banner_at >= self._fallback_seconds()):
+            self.banner_at, self.fallback = None, True  # 开局画面以后很久没认出左下角：照样开录（只试这一次）
+            return True
+        if self.opening_hint is not None and self.banner_at is not None:
+            return screen is None and in_match.own_view
         return in_match.pending and in_match.active and in_match.started != self.covered
+
+    def _fallback_seconds(self):
+        self.rules = self.rules or recorder.load_rules()
+        return float(self.rules.get("drop_fallback_seconds", 120))
+
+    def _warm_up(self, screen, tick):
+        """内置 OBS：在后台先探编码器（约 1–6 秒），开局时就不用等。等第一次认出大厅、或开始记录 WARM_UP_SECONDS 秒以后才探，
+        不在看到 Apex 启动那一刻探（2026-12-02 反馈版 #71：那几秒显卡正忙，N 卡插件的检测程序超时，只探出 x264）。
+        只探一次；已经试过开录（开录时自己会探）、或者录像关了、换成了录制策略 OBS，就不探了。"""
+        if self.warm_at is None or (screen != "lobby" and tick < self.warm_at):
+            return
+        self.warm_at = None
+        settings = self.settings()
+        if not settings.get(SETTING, False) or obs_control.strategy(settings) == "obs":
+            return
+        threading.Thread(target=self.engine.warm_up, kwargs={"log": self.log}, name="内置 OBS 探编码器",
+                         daemon=True).start()
 
     def _say_once(self, text):
         if text not in self.said:
@@ -304,11 +379,15 @@ class MatchRecorder:
         if self.mixture is None and self.rules.get("mixtape"):
             self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"])
 
-    def _start(self, in_match, mixtape_banner=False):
+    def _start(self, in_match):
         settings = self.settings()
+        self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
+        fallback, self.fallback, self.banner_at = self.fallback, False, None
         self.opening_enabled = settings.get(SETTING, False)
+        opening, self.opening_hint = self.opening_hint, None
         # 这一局试过了：开局画面时还不知道是哪一局（BANNER），看到自己的界面以后在 _follow 里换成 InMatchWatcher.started
-        self.covered = BANNER if mixtape_banner or in_match.started is None else in_match.started
+        old_match = opening and self.opening_previous == in_match.started
+        self.covered = BANNER if old_match or in_match.started is None else in_match.started
         if not settings.get(SETTING, False):
             return
         self._prepare_mixture()
@@ -330,14 +409,19 @@ class MatchRecorder:
             self._say_once(f"录像：录不了（{e}）")
             return
         self.rec, self.state, self.top = rec, in_match.state, None
-        self.previous_start = in_match.started if mixtape_banner else None
+        self.previous_start = in_match.started if old_match else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
         self._reset_highlight_tracking()
-        self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
+        self.genuine = bool(in_match.saw_start or opening)
+        if opening:
+            title, self.mix_mode = opening
+            self.log(f"录像：开局横幅认出{title}")
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
         self.keep_only = highlights.choices(settings, self.rules) if highlights.mode(settings) == "highlights" else None
         self.next_poll = self.clock() + POLL_SECONDS
+        if fallback:
+            self.log(f"录像：开局画面以后 {self._fallback_seconds():.0f} 秒还没认出左下角你的传奇，先开始录了（设置里选的是跳伞时开始录）")
         if not self.recovered and ffmpeg:  # 上次 Evo 崩了没拼完的：这次第一次开录时在后台拼好
             self.recovered = True
             self._background(lambda: self.engine.recover_leftovers(ffmpeg, out_dir, log=self.log, before=cutoff),
@@ -508,12 +592,16 @@ class MatchRecorder:
     def _read_counter_snips(self, snips, values, budget, mix_counter):
         """从上次读到的位置接着读，最多读取 budget 块。"""
         for t, snip in snips[len(values):len(values) + budget]:
-            try:
-                value = ({"kills": self.mixture.read_counter(self.hud, snip)} if mix_counter
-                         else self.hud.read_kp(snip))
-            except Exception:  # noqa: BLE001 读一块出错不影响别的（也不影响记录）
-                value = {}
-            values.append((t, value))
+            values.append((t, self._read_snip(snip, mix_counter)))
+
+    def _read_snip(self, snip, mix_counter):
+        try:
+            if mix_counter:
+                self._prepare_mixture()
+                return {"kills": self.mixture.read_counter(self.hud, snip)}
+            return self.hud.read_kp(snip)
+        except Exception:  # noqa: BLE001 读一块出错不影响别的（也不影响记录）
+            return {}
 
     def _counter_events(self, values, mix_counter):
         events, said = [], []
@@ -530,20 +618,107 @@ class MatchRecorder:
                 said.append(f"{len(found)} 次{label}")
         return events, said
 
-    def _read_kills(self, budget):
-        """读最早一局尚未读的计数，合成 MP4 之后补写事件。"""
+    def _read_for(self, seconds):
+        """读存下的击杀那一行，读 seconds 秒（至少一块）：一局读完接着读下一局。"""
+        until = time.monotonic() + seconds
+        while self.pending:
+            job = self.pending[0]
+            self._read_kills(until)
+            if (self.pending and self.pending[0] is job) or time.monotonic() >= until:
+                return  # 这一局没读完（没时间了），或者 MP4 还没拼好
+
+    def _read_kills(self, until):
         job = self.pending[0]
-        self._read_counter_snips(job["snips"], job["values"], budget, job["mix_counter"])
-        if not job["finished"].is_set() or len(job["values"]) < len(job["snips"]):
+        mix_counter = job.get("mix_counter", False)
+        first = True
+        while job["next"] < len(job["snips"]) and (first or time.monotonic() < until):
+            first = False
+            t, snip = job["snips"][job["next"]]
+            job["values"].append((t, self._read_snip(snip, mix_counter)))
+            job["next"] += 1
+        if job["next"] < len(job["snips"]) or not job["finished"].is_set():
             return
         self.pending.pop(0)
-        if job["path"] is None:
+        self._drop_saved(job)
+        if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
             return
-        events, said = self._counter_events(job["values"], job["mix_counter"])
+        events, said = self._counter_events(job["values"], mix_counter)
         if events and add_events(job["path"], events):
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
             self._background(lambda: self._keep_only(job), "录像剪高光")
+
+    # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
+
+    def _pending_dir(self):
+        return self.data_dir / PENDING_DIR
+
+    def _save_pending(self):
+        """还没读完击杀的几局存到 recording_pending（每局一个 .npz：没读的那几块图、已经读出来的、剪高光要的设置），
+        下次记录时 _load_pending 读回来，回到大厅接着读、接着剪。MP4 没拼成的、不是 Snip 的（测试）不存。"""
+        saved = 0
+        for job in self.pending:
+            if job["path"] is None or not job["finished"].is_set() or not Path(job["path"]).exists():
+                self._drop_saved(job)
+                continue
+            rest = job["snips"][job["next"]:]
+            mix_counter = job.get("mix_counter", False)
+            states = [{} if isinstance(snip, np.ndarray) else None for _, snip in rest] if mix_counter else [
+                snip_state(snip) for _, snip in rest]
+            if any(s is None for s in states):
+                continue
+            meta = {"version": 1, "path": str(job["path"]), "keep_only": job["keep_only"],
+                    "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
+                    "limit": job["limit"], "mix_counter": mix_counter, "values": [[t, v] for t, v in job["values"]],
+                    "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
+            target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                part = target.with_name(target.name + ".part")
+                with open(part, "wb") as f:  # 给文件对象：np.savez 不会自己在名字后面加 .npz
+                    np.savez_compressed(f, meta=np.array(json.dumps(meta, ensure_ascii=False)),
+                                        **{f"img{i}": snip if mix_counter else snip.img for i, (_, snip) in enumerate(rest)})
+                os.replace(part, target)
+                saved += 1
+            except OSError as e:
+                self.log(f"录像：没读完的击杀存不下（{e}），这一局的高光不剪了")
+        if saved:
+            self.log(f"录像：还有 {saved} 局的击杀没读完，下次打开游戏回到大厅时接着读"
+                     + ("（只录高光的到时再剪）" if any(j["keep_only"] is not None for j in self.pending) else ""))
+
+    def _load_pending(self):
+        """上次停止记录时没读完的几局（_save_pending 存的）放回 pending 最前面。录像已经删了的、读不了的文件删掉。"""
+        folder = self._pending_dir()
+        files = sorted(folder.glob("*.npz")) if folder.is_dir() else []
+        for f in files:
+            try:
+                with np.load(f, allow_pickle=False) as data:
+                    meta = json.loads(data["meta"].item())
+                    mix_counter = meta.get("mix_counter", False)
+                    snips = [(s["t"], data[f"img{i}"] if mix_counter else snip_from(s, data[f"img{i}"]))
+                             for i, s in enumerate(meta["snips"])]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                self.log(f"录像：上次没读完的击杀读不回来（{f.name}：{e}），删掉")
+                f.unlink(missing_ok=True)
+                continue
+            path = Path(meta["path"])
+            if not path.exists():  # 玩家在录像页删了
+                f.unlink(missing_ok=True)
+                continue
+            finished = threading.Event()
+            finished.set()
+            self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
+                                 "finished": finished, "keep_only": meta["keep_only"], "ffmpeg": meta["ffmpeg"],
+                                 "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f,
+                                 "mix_counter": mix_counter})
+        if self.pending:
+            self.rules = self.rules or recorder.load_rules()
+            self.log(f"录像：上次还有 {len(self.pending)} 局的击杀没读完，回到大厅时接着读")
+
+    def _drop_saved(self, job):
+        if job.get("saved"):
+            Path(job["saved"]).unlink(missing_ok=True)
+            job["saved"] = None
 
     def _keep_only(self, job):
         highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
@@ -551,6 +726,8 @@ class MatchRecorder:
 
     def _finish(self):
         rec, self.rec = self.rec, None
+        if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
+            self.covered = None
         self.capture_stopped = getattr(rec, "capture_stopped", None)
         info = {"legend": self.legend_name} if self.legend_name else {}
         self.legend_name = self.stop_at = self.board_until = self.result_since = self.result_numbers = None
@@ -565,8 +742,9 @@ class MatchRecorder:
             mixed = rec.since_t0()  # 回大厅或开下一局时也能补查成片尾段
         geometry = self.mix_geometry
         snips = self.mix_snips if mix_counter else self.kp_snips if self.mix_mode is None else []
+        values = self.mix_values if mix_counter else []
         job = {"snips": snips,
-               "values": self.mix_values if mix_counter else [], "path": None,
+               "values": values, "next": len(values), "path": None,
                "mix_counter": mix_counter, "finished": threading.Event(),
                "keep_only": self.keep_only, "ffmpeg": getattr(rec, "ffmpeg", None), "out_dir": rec.out_dir,
                "limit": self.limit}

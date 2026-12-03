@@ -1,0 +1,77 @@
+# Evo 账户服务器（Cloudflare Worker），说明见 worker.js。部署：cd server/account && wrangler deploy
+# 第一次部署前（都要先问用户）：
+#   1. wrangler d1 create evo-account --location apac，把 database_id 填到下面；
+#      再 wrangler d1 execute evo-account --remote --file schema.sql
+#   2. wrangler r2 bucket create evo-sync --location apac
+#   3. 用户在 Cloudflare 后台 Compute > Email Service > Email Sending 里给 evotracker.cn 开通发信（Onboard Domain，
+#      DNS 记录它自己加在 cf-bounce 子域名上）
+name = "evo-account"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = false  # 只用自己的域名（国内连不上 workers.dev）
+preview_urls = false
+
+routes = [
+  { pattern = "account.evotracker.cn", custom_domain = true },
+]
+
+[triggers]
+crons = ["13 3 * * *"]  # 每天一次：删掉一天以前的发信记录和过期的验证码
+
+[[d1_databases]]
+binding = "DB"
+database_name = "evo-account"
+database_id = "c1467720-16fe-4059-95e8-7e5f9568b30d"  # 2026-12-01 建的，在亚太地区（APAC）
+
+# 云备份：不公开的存储桶，每个账户、每台电脑留最近 7 天（worker.js 自己删旧的）
+[[r2_buckets]]
+binding = "SYNC"
+bucket_name = "evo-sync"
+
+# 发验证码（Cloudflare Email Service，Workers 付费版每月含 3000 封）
+[[send_email]]
+name = "EMAIL"
+allowed_sender_addresses = ["noreply@evotracker.cn"]
+
+# 第二条发信通道：腾讯云邮件推送（Cloudflare 回"今天的额度用完了"时才用，2026-12-03 用户定的，见 worker.js"腾讯云邮件推送"）。
+# 发件地址用子域名 mail.evotracker.cn（只发信、不建 A 记录，腾讯云说这样不用备案）。TENCENT_SES_TEMPLATE 是控制台里审核通过的
+# 模板编号（模板内容见 tencent_template.html），还是 0 就当没有这条通道。密钥不写在这里：用户自己
+#   wrangler secret put TENCENT_SECRET_ID
+#   wrangler secret put TENCENT_SECRET_KEY
+[vars]
+TENCENT_SES_REGION = "ap-hongkong"  # 用户在腾讯云香港地域开通的（12-03；广州地域里没有）
+TENCENT_SES_FROM = "Evo <noreply@mail.evotracker.cn>"
+TENCENT_SES_TEMPLATE = "239358"  # 12-03 审核通过；用户用 tencent_check.mjs 真发过一封，QQ 邮箱收到了
+
+# 素材池（server/pool，Worker evo-pool）：注销时调它的 AccountHooks.deleteAccount(账户编号)，把这个账户贡献的素材一起删（2026-12-02）。
+# evo-pool 没部署之前部署这里会报找不到 evo-pool：先部署 evo-pool（急着修别的、素材池又还没上线时，先把下面四行注释掉）
+[[services]]
+binding = "POOL"
+service = "evo-pool"
+entrypoint = "AccountHooks"
+
+# 方案分享（server/community，Worker evo-community，12-03 部署）：注销时调它的 AccountHooks.deleteAccount，分享的启动项方案和赞踩一起删（2026-12-03）。
+# evo-community 不在线上时部署这里会报找不到它（要临时去掉就把下面四行注释掉，但那样注销就不删方案了）
+[[services]]
+binding = "COMMUNITY"
+service = "evo-community"
+entrypoint = "AccountHooks"
+
+# 限速（只在 Cloudflare 那边按 IP 短时间计数，不存 IP）：发验证码一分钟 5 次、登录一分钟 20 次、其余接口一分钟 60 次
+[[ratelimits]]
+name = "CODE_LIMITER"
+namespace_id = "2001"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "LOGIN_LIMITER"
+namespace_id = "2002"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "API_LIMITER"
+namespace_id = "2003"
+simple = { limit = 60, period = 60 }
+
+[observability]
+enabled = false  # 不记请求日志（里面会有 IP 地址和邮箱）

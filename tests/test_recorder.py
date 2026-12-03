@@ -251,7 +251,7 @@ def match_checks(tmp):
     out["开关关着（默认）：一局开始、对局中都不录"] = FakeRecording.made == []
 
     # 开着：一整局
-    settings.update({"recording_enabled": True, "recording_size": "1080p"})
+    settings.update({"recording_enabled": True, "recording_size": "1080p", "recording_start": "select"})
     m, im = make(), FakeInMatch()
     step(m, "match_start", im)
     step(m, "match_start", im)  # 开局横幅还在
@@ -435,6 +435,72 @@ def match_checks(tmp):
     said = [line for line in logs if "录不了" in line]
     out[f"录不了：一局最多试两次（横幅一次、看到自己的界面一次，试了 {first_match} 次），日志里说一次原因，下一局开始时再试"] = (
         first_match == 2 and len(said) == 1 and len(FakeRecording.made) == 3)
+
+    # 一直认不出自己界面的玩家（反馈版 #15：InMatchWatcher 的 started 一直是 None、done 不会变），打完不回大厅直接排下一局：
+    # 以前录完第一局，"这一局的横幅试过了"只在大厅里清掉，第二局起一局都不录
+    m = make()
+    im = FakeInMatch()
+    for n in range(3):
+        im.saw_start = False
+        for _ in range(3):
+            step(m, "match_start", im)  # 横幅在屏幕上好几秒
+        for _ in range(5):
+            step(m, None, im)  # 对局中：自己的界面认不出
+        step(m, "eliminated", im)
+        if n == 0:
+            step(m, "eliminated", im, seconds=3.5)  # 收尾的几秒都在淘汰画面上：录完以后下一张就是下一局的横幅
+        else:
+            step(m, "summary", im, seconds=3.5)
+            step(m, "summary", im)
+    made = [rec.finished is not None for rec in FakeRecording.made]
+    out[f"认不出自己界面、打完直接排下一局（不回大厅）：每一局的横幅都开录、都录完（{made}）"] = made == [True, True, True]
+    m.close()
+
+    # 从哪里开始录：跳伞时（默认，2026-12-01 用户要的）——开局画面不开录，认出左下角你的传奇才开录
+    settings.pop("recording_start")
+    m, im = make(), FakeInMatch()
+    for _ in range(4):
+        step(m, "match_start", im)  # 开局画面在屏幕上好几秒（选传奇……）
+    on_banner = len(FakeRecording.made)
+    for _ in range(3):
+        step(m, None, im)  # 运输船上：左下角还没认出来
+    before_hud = len(FakeRecording.made)
+    im.started, im.active, im.state = 21, True, "存活"
+    step(m, None, im)  # 认出左下角你的传奇
+    out["跳伞时（默认）：开局画面那几秒不开录，左下角认出来之前也不开录，认出来马上开录"] = (
+        on_banner == 0 and before_hud == 0 and len(FakeRecording.made) == 1 and m.rec is FakeRecording.made[0])
+    im.done, im.active = True, False
+    step(m, "summary", im)
+    step(m, "summary", im, seconds=3.5)
+    m.close()
+
+    # 跳伞时、左下角一直认不出（像 #15 那位）：开局画面以后 2 分钟照样开录，日志里说一句；只兜底一次
+    logs.clear()
+    m, im = make(), FakeInMatch()
+    step(m, "match_start", im)
+    step(m, None, im, seconds=60)
+    early = len(FakeRecording.made)
+    step(m, None, im, seconds=61)  # 开局画面以后 121 秒
+    late = len(FakeRecording.made)
+    said = [line for line in logs if "还没认出左下角" in line]
+    out[f"跳伞时、左下角一直认不出：开局画面以后 1 分钟还不录，过了 2 分钟照样开录，日志里说一句（{said}）"] = (
+        early == 0 and late == 1 and len(said) == 1 and "120 秒" in said[0])
+    step(m, "eliminated", im)  # 认不出左下角的玩家 InMatchWatcher 的 done 不会变，只看得到淘汰画面
+    step(m, "eliminated", im, seconds=3.5)
+    step(m, "match_start", im)  # 下一局（没回大厅）：照样等左下角、到时候兜底
+    step(m, None, im, seconds=125)
+    out["兜底录完一局以后，下一局（没回大厅）照样等左下角、到时候兜底开录"] = len(FakeRecording.made) == 2
+    m.close()
+
+    # 跳伞时、录像关着：开局画面、兜底都不开录
+    settings["recording_enabled"] = False
+    m, im = make(), FakeInMatch()
+    step(m, "match_start", im)
+    step(m, None, im, seconds=130)
+    im.started, im.active = 22, True
+    step(m, None, im)
+    out["跳伞时、录像关着：开局画面、2 分钟兜底、认出左下角都不开录"] = FakeRecording.made == []
+    settings["recording_enabled"] = True
     return out
 
 
@@ -602,7 +668,7 @@ def highlight_record_checks(ffmpeg, tmp, video, codec="h264"):
     if codec != "h264":
         return out
 
-    # 只录高光：切好再删整局；一个勾了的事件都没有、切不成：整局留着
+    # 只录高光：切好再删整局；一个勾了的事件都没有：整局也删（2026-12-01 用户改的，#43）；切不成：整局留着
     def copy_to(name):
         folder = tmp / name / video.parent.name
         folder.mkdir(parents=True)
@@ -615,9 +681,9 @@ def highlight_record_checks(ffmpeg, tmp, video, codec="h264"):
         len(kept) == 2 and not only.exists() and not only.with_suffix(".json").exists() and all(c.exists() for c in kept))
     none = copy_to("hl-none")
     nothing = {k: {**c, "on": False} for k, c in picked.items()}
-    out["只录高光、一个勾了的事件都没有：整局留着，日志里说一句"] = (
-        highlights.keep_only(ffmpeg, none, nothing, log=said.append) == [] and none.exists()
-        and any("整局留着" in line for line in said))
+    out["只录高光、一个勾了的事件都没有：整局也删了（MP4、.json 都删，#43），日志里说一句"] = (
+        highlights.keep_only(ffmpeg, none, nothing, log=said.append) == [] and not none.exists()
+        and not none.with_suffix(".json").exists() and any("没有勾了的事件" in line and "整局删了" in line for line in said))
     broken = copy_to("hl-broken")
     real_run = recorder.run_ffmpeg
     recorder.run_ffmpeg = lambda *a, **k: (1, "假装切的时候出错")
@@ -638,7 +704,7 @@ def recording_end_checks(tmp):
 
     tick = [0]
     FakeRecording.made, FakeRecording.fail = [], None
-    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
                                       data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
                                       find_pid=lambda: 1, engine=QUIET_ENGINE)
     im = FakeInMatch()
@@ -704,7 +770,7 @@ def mixtape_recording_checks(tmp):
 
     FakeRecording.made, FakeRecording.fail = [], None
     tick = [0]
-    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
                                       data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
                                       find_pid=lambda: 1)
     im = FakeInMatch()
@@ -769,7 +835,7 @@ def consecutive_mixtape_checks(tmp):
     tick = [0]
     FakeRecording.made, FakeRecording.fail = [], None
     recording = match_recording.MatchRecorder(
-        lambda _: None, settings=lambda: {"recording_enabled": True}, data_dir=tmp,
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
         factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
     hud = SimpleNamespace(cfg={"top_right": {"keep": 3}}, own_legend=lambda frame: 1)
     watcher = InMatchWatcher(hud, SimpleNamespace(on_hud_end=lambda _: None), lambda _: None,
@@ -805,7 +871,7 @@ def mixtape_exit_checks(tmp):
         FakeRecording.made, FakeRecording.fail = [], None
         tick = [0]
         recording = match_recording.MatchRecorder(
-            lambda _: None, settings=lambda: {"recording_enabled": True}, data_dir=tmp,
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
             factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
         view = FakeInMatch()
         recording.update(None, view, frame, opening=("控制", "control"))
@@ -849,7 +915,7 @@ def mixtape_opening_checks(tmp):
     import match_recording
     import mixtape_recording
 
-    settings, logs = {"recording_enabled": True}, []
+    settings, logs = {"recording_enabled": True, "recording_start": "select"}, []
     modes = {"团队死斗": "counter", "子弹时间": "counter", "控制": "control"}
     frame = np.zeros((1080, 1920, 3), np.uint8)
     hud = SimpleNamespace(lang="zh-CN", engine=None)
@@ -891,6 +957,19 @@ def mixtape_opening_checks(tmp):
     for _ in range(20):
         disabled.opening_mode(frame, hud)
     checks["关掉录像时不加载模板、开局探测不逐帧读设置"] = len(settings_reads) == 1 and disabled.mixture is None
+    settings["recording_start"] = "drop"
+    recording = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp,
+                                              factory=FakeRecording, clock=lambda: 1, find_pid=lambda: 1,
+                                              engine=QUIET_ENGINE)
+    view = FakeInMatch()
+    view.started, view.done = 42, True  # 上一局的战绩还没切换
+    recording.update(None, view, frame, opening=("团队死斗", "counter"))
+    waits_for_own_view = recording.rec is None
+    view.own_view = True
+    recording.update(None, view, np.zeros_like(frame))
+    checks["混合开局尊重跳伞时开录，看到本人后保留横幅读到的模式"] = (
+        waits_for_own_view and recording.rec is not None and recording.mix_mode == "counter")
+    recording.close()
     return checks
 
 
@@ -900,7 +979,7 @@ def control_recording_checks(tmp):
 
     tick = [0]
     FakeRecording.made, FakeRecording.fail = [], None
-    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
                                       data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
                                       find_pid=lambda: 1)
     im = FakeInMatch()
@@ -1025,11 +1104,12 @@ def control_feed_checks():
 
 def mixtape_publish_checks(tmp):
     import match_recording
+    from threading import Event
     from unittest.mock import patch
 
     FakeRecording.made, FakeRecording.fail = [], None
     tick = [0]
-    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True},
+    m = match_recording.MatchRecorder(lambda msg: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
                                       data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0],
                                       find_pid=lambda: 1)
     im = FakeInMatch()
@@ -1041,6 +1121,7 @@ def mixtape_publish_checks(tmp):
     first_events = []
 
     def finish(info):
+        video.touch()
         first_events.extend(rec.events)
         sidecar.write_text(json.dumps({"events": first_events}), encoding="utf-8")
         return video
@@ -1065,12 +1146,32 @@ def mixtape_publish_checks(tmp):
                       clipped.extend(json.loads(sidecar.read_text(encoding="utf-8"))["events"])):
         m.close()
     events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+
+    # 混合模式的小图是数组，排位的存档则是带坐标的 Snip，两种都要能跨重启读。
+    pending_video = tmp / "mix-pending.mp4"
+    pending_video.touch()
+    pending_video.with_suffix(".json").write_text('{"events": []}', encoding="utf-8")
+    m.pending = [{
+        "snips": [(4, np.array([[4]], dtype=np.uint8)), (5, np.array([[4]], dtype=np.uint8))],
+        "values": [(1, {"kills": 2}), (2, {"kills": 2})], "next": 0, "mix_counter": True,
+        "path": pending_video, "finished": Event(),
+        "keep_only": None, "ffmpeg": None, "out_dir": tmp, "limit": 10 ** 9,
+    }]
+    m.pending[0]["finished"].set()
+    m._save_pending()
+    resumed = match_recording.MatchRecorder(lambda _: None, settings=dict, data_dir=tmp)
+    resumed._prepare_mixture()
+    resumed.mixture.read_counter = lambda hud, cell: int(cell[0, 0])
+    resumed._read_for(2)
+    restored_events = json.loads(pending_video.with_suffix(".json").read_text(encoding="utf-8"))["events"]
     return {
         "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
         "成片补读前不发布暂定的击杀数字": not first_events,
         "终局补查能纠正误标，自动裁切使用最终的标记": (
             [(e["t"], e["kills"], e["count"]) for e in events] == [(4.5, 4, 2), (5.5, 5, 1)]
             and clipped == events),
+        "关掉再打开后，混合模式也能沿用上游机制接着补标": (
+            not resumed.pending and restored_events == [{"t": 4, "kind": "kill", "kills": 4, "count": 2}]),
     }
 
 
@@ -1102,7 +1203,7 @@ def match_highlight_checks(tmp):
     import highlights
     import match_recording
     out, logs, clock = {}, [], [0.0]
-    settings = {"recording_enabled": True, "recording_mode": "highlights"}
+    settings = {"recording_enabled": True, "recording_mode": "highlights", "recording_start": "select"}
     calls = []
 
     def fake_keep_only(ffmpeg, video, picked, log=print):
@@ -1172,6 +1273,189 @@ def match_highlight_checks(tmp):
         play(snips=True)
         play(snips=False)
         out["整局录像（默认）：不剪"] = calls == []
+    finally:
+        highlights.keep_only = real
+    return out
+
+
+def sidecar_checks(tmp, ffmpeg=None, video=None):
+    """反馈版 #12（2026-12-01 用户定的）：录像旁边的 .json、.jpg 设成隐藏文件（录像页要用，不能删）。Windows 上覆盖写一个
+    隐藏文件会被拒绝，所以写 .json 都走 recorder.write_sidecar；以前录的在清理时藏起来；隐藏的照样删得掉。
+    有 ffmpeg 和测试录像时再试缩略图：截好是隐藏的，再截一张（覆盖）照样成。"""
+    import match_recording
+    out = {}
+    base = tmp / "sidecar"
+    month = base / "2026-12"
+    month.mkdir(parents=True, exist_ok=True)
+    if ffmpeg and video:
+        thumb_video = month / "thumb.mp4"
+        shutil.copy(video, thumb_video)
+        first = recorder.make_thumbnail(ffmpeg, thumb_video, 1.0)
+        hidden_first = first is not None and recorder.is_hidden(first)
+        second = recorder.make_thumbnail(ffmpeg, thumb_video, 2.0)
+        out["缩略图（.jpg）截好是隐藏的；已经有一张隐藏的，再截一张照样成（还是隐藏）"] = (
+            hidden_first and second is not None and recorder.is_hidden(second))
+        return out
+    clip = month / "2026-12-01_120000_排位_恶灵.mp4"
+    clip.write_bytes(b"0")
+    sidecar = recorder.write_sidecar(clip, {"first_frame": 0.0, "events": []})
+    hidden = recorder.is_hidden(sidecar)
+    recorder.write_sidecar(clip, {"first_frame": 0.0, "events": [], "again": 1})
+    again = json.loads(sidecar.read_text(encoding="utf-8")).get("again") == 1 and recorder.is_hidden(sidecar)
+    added = match_recording.add_events(clip, [{"t": 2.0, "kind": "kill", "kills": 1, "count": 1}])
+    events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+    out[f"写 .json 以后是隐藏的；已经隐藏的再写照样写得进；回大厅读完击杀往里加事件也行（{events}），还是隐藏"] = (
+        hidden and again and added and [e["kind"] for e in events] == ["kill"] and recorder.is_hidden(sidecar))
+    old = month / "2026-11-30_120000_匹配_恶灵.mp4"
+    old.write_bytes(b"0")
+    old.with_suffix(".json").write_text("{}", encoding="utf-8")
+    old.with_suffix(".jpg").write_bytes(b"\xff\xd8")
+    before = recorder.is_hidden(old.with_suffix(".json"))
+    removed = recorder.enforce_limit(base, 10 ** 9, log=lambda s: None)
+    after = recorder.is_hidden(old.with_suffix(".json")) and recorder.is_hidden(old.with_suffix(".jpg"))
+    gone = recorder.enforce_limit(base, 0, log=lambda s: None)
+    left = sorted(p.name for p in month.glob("*"))
+    out[f"以前录的（没隐藏）：录完一局清理时藏起来；超过上限删最旧的时，隐藏的 .json、.jpg 照样一起删掉（剩 {left}）"] = (
+        not before and removed == [] and after and len(gone) == 2 and left == [])
+    return out
+
+
+def backlog_checks(tmp):
+    """只录高光、一局打完不回大厅直接排下一局（反馈版 #35、#43，2026-12-01）：读不完的击杀越攒越多。
+    大厅里每截一张读一会儿（不是只读 2 块）；停止记录时读不完的存到硬盘上，下次记录时回到大厅接着读、接着剪。
+    存下的击杀那一行用真的 hud.Snip（存到硬盘上再读回来，裁出来的图要一模一样）。"""
+    import highlights
+    import hud
+    import match_recording
+    out, logs, clock, calls = {}, [], [0.0], []
+    data = tmp / "backlog"
+    settings = {"recording_enabled": True, "recording_mode": "highlights", "recording_start": "select"}
+    base = [1920, 1080]
+    roi = [1500, 60, 120, 30]  # 击杀那一行里的一小块（基准坐标）
+
+    def frame_with(kills):  # 截图：击杀那一行的左上角那个像素写着击杀数（假的 read_kp 读它）
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[60:200, 1400:1900] = (np.arange(140 * 500 * 3).reshape(140, 500, 3) % 251).astype(np.uint8)
+        frame[60, 1400] = kills
+        return frame
+
+    def fake_keep_only(ffmpeg, video, picked, log=print):
+        kinds = [e["kind"] for e in json.loads(Path(video).with_suffix(".json").read_text(encoding="utf-8"))["events"]]
+        calls.append({"video": Path(video).name, "kinds": kinds})
+        return []
+
+    def make():
+        FakeRecording.made, FakeRecording.fail = [], None
+        return match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=data,
+                                             factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
+                                             engine=QUIET_ENGINE)
+
+    def fake_hud(im):
+        im.hud.kp_snip = lambda frame: hud.Snip(frame, [1400, 60, 500, 140], base)
+        im.hud.kp_cells = lambda snip: {"kills": np.full((28, 26), 255 if snip.img[0, 0, 0] % 2 else 0, np.uint8),
+                                        "assists": None}  # 击杀数单双交替：每涨一次那一格都算变了
+        im.hud.read_kp = lambda snip: {"kills": int(snip.img[0, 0, 0]) if isinstance(snip, hud.Snip) else None,
+                                       "assists": None}
+        im.hud.knock, im.hud.cfg = (lambda frame: None), {}
+
+    def play(m, name, kills, im=None):
+        """打一局（不回大厅）：对局中击杀数从 0 一个个涨到 kills，每涨一次存一块。"""
+        im = im or FakeInMatch()
+        fake_hud(im)
+        im.started, im.tops = None, []  # 和 InMatchWatcher 一样：开局画面时还不知道是哪一局
+        clock[0] += 0.3
+        im.saw_start = True
+        m.update("match_start", im)
+        im.started, im.active, im.state, im.done = name, True, "存活", False
+        rec = FakeRecording.made[-1]
+        video = data / "recordings" / f"{name}.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"0")
+        video.with_suffix(".json").write_text(json.dumps({"first_frame": 0.0, "events": []}), encoding="utf-8")
+        rec.finish = lambda info: video
+        for k in range(kills + 1):
+            im.tops = list(im.tops) + [k]
+            clock[0] += 0.3
+            m.update(None, im, frame=frame_with(k))
+        im.done, im.active = True, False
+        for seconds in (0.3, 3.5):
+            clock[0] += seconds
+            m.update("summary", im)
+        for w in m.workers:
+            w.join(5)
+        return im, video
+
+    real = highlights.keep_only
+    highlights.keep_only = fake_keep_only
+    try:
+        # 1) 大厅里一张截图就读完：两局各存了 12 块（以前每张读 2 块要 12 张），一张大厅截图读完两局、剪完两局
+        m = make()
+        im, _ = play(m, "第1局", 11)
+        play(m, "第2局", 11, im)
+        stored = [len(j["snips"]) for j in m.pending]
+        clock[0] += 0.3
+        m.update("lobby", im)
+        for w in m.workers:
+            w.join(5)
+        out[f"大厅里每截一张读一会儿：两局各存了 {stored} 块，一张大厅截图就读完两局、剪完两局（{[c['video'] for c in calls]}）"] = (
+            stored == [12, 12] and not m.pending and [c["video"] for c in calls] == ["第1局.mp4", "第2局.mp4"]
+            and all(c["kinds"].count("kill") == 11 for c in calls))
+        m.close()
+        calls.clear()
+
+        # 2) 三局都没回大厅就关游戏，停止记录时只来得及读（这里设成 0 秒）：存到硬盘上，录像先整局留着
+        m = make()
+        im, _ = play(m, "第3局", 3)
+        _, deleted = play(m, "第4局", 2, im)
+        play(m, "第5局", 1, im)
+        m.rules = {**m.rules, "kills": {**m.rules["kills"], "close_seconds": 0}}
+        m.close()
+        saved = sorted(f.name for f in (data / match_recording.PENDING_DIR).glob("*"))
+        out[f"停止记录时读不完：存到 recording_pending（{saved}），日志里说下次接着读，这时还没剪"] = (
+            saved == ["第3局.npz", "第4局.npz", "第5局.npz"] and calls == []
+            and any("还有 3 局的击杀没读完" in line for line in logs))
+
+        # 3) 下次记录：读回来，玩家在录像页删了的那局不要；回到大厅接着读、标上击杀、剪完，存的文件删掉
+        deleted.unlink()
+        logs.clear()
+        m = make()
+        loaded = [Path(j["path"]).name for j in m.pending]
+        im = FakeInMatch()
+        fake_hud(im)
+        m.hud = im.hud
+        clock[0] += 0.3
+        m.update("lobby", im)
+        for w in m.workers:
+            w.join(5)
+        left = sorted(f.name for f in (data / match_recording.PENDING_DIR).glob("*"))
+        events = json.loads((data / "recordings" / "第3局.json").read_text(encoding="utf-8"))["events"]
+        out[f"下次记录：读回来（{loaded}，删了的那局不要），回到大厅接着读、标上击杀（{[e.get('kills') for e in events]}）、"
+            f"剪完（{[c['video'] for c in calls]}），存的文件删掉（剩 {left}）"] = (
+            loaded == ["第3局.mp4", "第5局.mp4"] and [e.get("kills") for e in events] == [1, 2, 3]
+            and [c["video"] for c in calls] == ["第3局.mp4", "第5局.mp4"] and left == [] and not m.pending
+            and any("上次还有 2 局的击杀没读完" in line for line in logs))
+        m.close()
+
+        # 4) 存到硬盘上再读回来的那一块：裁出来的图和原来的一模一样（换算存的是算好的数）
+        snip = hud.Snip(frame_with(7), [1400, 60, 500, 140], base)
+        back = match_recording.snip_from(json.loads(json.dumps(match_recording.snip_state(snip))), snip.img.copy())
+        out["存到硬盘上的那一块读回来，按基准坐标裁出来的图和原来一模一样"] = (
+            np.array_equal(back.crop(roi), snip.crop(roi)) and np.array_equal(back.gray(roi), snip.gray(roi)))
+
+        # 5) 还没读完时玩家在录像页删了那一局：不剪、不说"没有 .json"
+        calls.clear()
+        logs.clear()
+        m = make()
+        im, video = play(m, "第6局", 2)
+        video.unlink()
+        video.with_suffix(".json").unlink()
+        clock[0] += 0.3
+        m.update("lobby", im)
+        for w in m.workers:
+            w.join(5)
+        out["还没读完击杀时那一局在录像页删了：读完不剪，日志里不说'没有 .json，切不了'"] = (
+            calls == [] and not m.pending and not any(".json" in line for line in logs))
+        m.close()
     finally:
         highlights.keep_only = real
     return out
@@ -1276,6 +1560,8 @@ def main():
         checks.update(control_feed_checks())
         checks.update(mixtape_publish_checks(tmp))
         checks.update(match_highlight_checks(tmp))
+        checks.update(backlog_checks(tmp))
+        checks.update(sidecar_checks(tmp))
         checks.update(knock_checks())
         ffmpeg = recorder.find_ffmpeg()
         if not ffmpeg:
@@ -1289,6 +1575,7 @@ def main():
             return report(checks)
         checks.update(highlight_record_checks(ffmpeg, tmp, video))
         checks.update(mixtape_tail_layout_checks(ffmpeg, video))
+        checks.update(sidecar_checks(tmp, ffmpeg, video))
         video = make_test_video(ffmpeg, tmp / "hl-av1", "av1")
         if video is not None:
             checks.update(highlight_record_checks(ffmpeg, tmp, video, "av1"))

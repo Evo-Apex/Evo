@@ -12,7 +12,7 @@ python tools/code_map.py --check   只检查地图是不是最新的、每个文
 
 怎么分组写在下面的 SECTIONS 里。code/ 和 tools/ 的新文件要自己加进去（没加的检查不通过，地图里列在"还没分组"）；
 tests/、config/、panel/templates/ 按文件夹自动列出。只列 git 记着的文件和还没提交的新文件
-（.gitignore 里的不列：小程序的文件、截图、数据）。
+（.gitignore 里的不列：miniprogram/、截图、数据）。
 """
 
 import ast
@@ -40,6 +40,7 @@ SECTIONS = [
         "code/screens.py", "code/summary_page.py", "code/teammates.py", "code/xp_page.py",
         "code/eliminated.py", "code/match_start.py", "code/lobby.py", "code/player_name.py"]),
     ("模型", "对局中", ["code/in_match.py", "code/hud.py", "code/legends.py", "code/weapons.py"]),
+    ("模型", "素材池：对局中存的图（帮 Evo 变得更准开着时）", ["code/pool_capture.py"]),
     ("模型", "合并、校准、段位、赛季、留截图", [
         "code/post_match.py", "code/calibration.py", "code/ranks.py", "code/seasons.py", "code/screenshots.py"]),
     ("模型", "模式（排位、匹配、外卡……的名字和口径）", ["code/modes.py"]),
@@ -52,19 +53,23 @@ SECTIONS = [
     ("引擎", None, ["code/ocr.py"]),
     ("页面", "程序", [
         "code/panel_app.py", "code/panel_seasons.py", "code/app_window.py", "code/splash.py", "code/radar.py",
-        "code/global_stats.py", "code/map_rotation.py"]),
-    ("页面", "赛事、看直播", ["code/panel_esports.py", "code/esports_data.py", "code/follows.py", "code/follow_alerts.py", "code/live_status.py", "code/abogus.py",
+        "code/global_stats.py", "code/map_rotation.py", "code/predator_line.py", "code/finance_data.py"]),
+    ("页面", "赛事、看直播", ["code/panel_esports.py", "code/esports_data.py", "code/scrims_data.py", "code/follows.py", "code/follow_alerts.py", "code/live_status.py", "code/abogus.py",
                               "code/watch_douyu.py", "code/flv_relay.py", "code/watch_douyin.py", "code/watch_bilibili.py", "code/watch_twitch.py", "code/hls_relay.py", "code/danmaku.py", "code/douyin_chat.py", "code/bili_login.py", "code/douyu_login.py", "code/login_window.py",
                               "code/secret_store.py", "code/qr.py"]),
     ("页面", "反馈版", ["code/panel_feedback.py", "code/feedback.py"]),
+    ("页面", "工具（百宝箱）", ["code/panel_tools.py", "code/launch_options.py", "code/community.py", "tools/community_options.py"]),
+    ("页面", "Evo 账户和云备份", ["code/panel_account.py", "code/account.py", "code/cloud_backup.py"]),
+    ("页面", "素材池（帮 Evo 变得更准）", ["code/panel_pool.py", "code/pool_upload.py"]),
     ("页面", "模板（panel/templates/）", ["panel/templates/*.html", "panel/templates/share/*.svg"]),
     ("页面", "图片、字体", [
-        ("panel/static/", "样式表 style.css、字体，图标（legends/ 传奇头像由 tools/legend_icons.py 生成、ranks/ 段位、"
+        ("panel/static/", "样式表 style.css、字体、finance_water.js（设置页收支公示卡片里的水池），图标（legends/ 传奇头像由 tools/legend_icons.py 生成、ranks/ 段位、"
                           "brands/ 关注我、partner/ 派圈助手、support/ 收款码），vendor/ 别人写的脚本（mpegts.js，看直播页的播放器，许可证在旁边）"),
         ("panel/prototype/", "最早的界面设计稿（只作参考，程序不用）")]),
     ("底座", None, [
         "code/evo_app.py", "code/paths.py", "code/source_run.py", "code/storage.py", "code/app_settings.py",
-        "code/data_move.py", "code/autostart.py", "code/process_info.py", "code/evo_usage.py", "code/icons.py",
+        "code/data_move.py", "code/old_data.py", "code/autostart.py", "code/process_info.py", "code/evo_usage.py",
+        "code/icons.py",
         "code/sounds.py",
         "code/webview2.py", "code/update_check.py", "code/update_patch.py", "code/updater.py", "code/mirrorchyan.py",
         "code/telemetry.py", "code/pc_info.py", "code/notice_check.py", "code/net_route.py", "code/send_logs.py",
@@ -72,34 +77,48 @@ SECTIONS = [
         ("server/stats/", "匿名统计的服务器（Cloudflare Worker + D1）：worker.js 收数据、给汇总（按天增量算），schema.sql 建表，"
                           "test.mjs 汇总的测试（node server/stats/test.mjs），logs.js 收设置页「发送日志」发来的压缩包（存进不公开的 R2，"
                           "测试 node server/stats/test_logs.mjs），feedback.js 反馈版（发帖、顶、举报，列表有缓存；表在 feedback.sql，"
-                          "测试 node server/stats/test_feedback.mjs），wrangler.toml 部署配置"),
+                          "测试 node server/stats/test_feedback.mjs），predator.js 猎杀线（定时去 Apex Legends Status 取、存每天的变化，"
+                          "测试 node server/stats/test_predator.mjs），wrangler.toml 部署配置"),
         ("server/team/", "Evo 后台 team.evotracker.cn（原来叫赛事数据的协作网页；Cloudflare Worker + 不公开的 R2）：worker.js 路由，"
                          "auth.js 成员、邀请链接、登录，store.js 读写存储桶里的 JSON，data.js 选手库、赛程、改动记录（换队、并队、批量修改、主舞台记下的直播间），teams.js 战队的赛区（ALGS 四个大区）、整队删、一次删几位，"
                          "esports.js 检查和生成 esports.json（照 tools/esports.py），publish.js 发布、平台开关、有改动还没发布的提醒，"
                          "liquipedia.js 问 Liquipedia、整理数据，lpsync.js 定时抓（额度、失败重试）和待确认，"
-                         "overrides.js 手动修正 Liquipedia 的资料，manualpros.js Liquipedia 上没有页面的选手手动建资料，lpimport.js 从 Liquipedia 一键加进选手库，logos.js 战队队徽（队标库、挑选、上传、一键配队徽），statsroll.js 从匿名统计的数据库增量算「数据」页的数，feedback.js「反馈」页的数据（回复、改状态、藏、删、下载附带的日志），"
-                         "pages.js / pages_esports.js / pages_teams.js / pages_lp.js / pages_pros.js / pages_logos.js / pages_stats.js / pages_feedback.js 页面，test.mjs 测试（node server/team/test.mjs；"
-                         "testkit、test_members、test_esports、test_lp、test_pros、test_logos、test_main、test_nostream、test_lpimport、test_tidy、test_manualpros、test_stats、test_observers、test_teams、test_feedback），wrangler.toml 部署配置")]),
+                         "overrides.js 手动修正 Liquipedia 的资料，manualpros.js Liquipedia 上没有页面的选手手动建资料，lpimport.js 从 Liquipedia 一键加进选手库，logos.js 战队队徽（队标库、挑选、上传、一键配队徽），statsroll.js 从匿名统计的数据库增量算「数据」页的数，feedback.js「反馈」页的数据（回复、改状态、藏、删、下载附带的日志），presets.js「方案」页的数据（玩家分享的启动项方案：审名字、藏、删、拉黑，直接用 server/community/community.js），"
+                         "pages.js / pages_esports.js / pages_teams.js / pages_lp.js / pages_pros.js / pages_logos.js / pages_stats.js / pages_feedback.js / pages_presets.js 页面，test.mjs 测试（node server/team/test.mjs；"
+                         "testkit、test_members、test_esports、test_lp、test_pros、test_logos、test_main、test_nostream、test_lpimport、test_tidy、test_manualpros、test_stats、test_observers、test_teams、test_feedback、test_presets），wrangler.toml 部署配置"),
+        ("server/account/", "Evo 账户的服务器 account.evotracker.cn（Cloudflare Worker + D1 + 不公开的 R2，2026-12-01）：worker.js 邮箱验证码登录、"
+                            "昵称、换邮箱、注销、云备份（每台电脑每天一份、留 7 份），Cloudflare 发信额度用完时换腾讯云邮件推送发验证码，"
+                            "schema.sql 建表，test.mjs 测试（node server/account/test.mjs），tencent_template.html 腾讯云的验证码模板，"
+                            "tencent_check.mjs 检查腾讯云配好没有（用户拿自己的密钥跑），wrangler.toml 部署配置"),
+        ("server/pool/", "素材池的服务器 pool.evotracker.cn（Cloudflare Worker + D1 + 不公开的 R2，2026-12-02 部署）：玩家贡献的截图、"
+                         "录像片段，pool.js 上传、征集清单、贡献榜、我的、网站登录（转给账户服务器）、注销时全删、后台用的函数，"
+                         "worker.js 外壳和只能经 service binding 调的 AccountHooks、Admin，schema.sql 建表（migrations/ 给已有的库加列），"
+                         "test.mjs 测试（node server/pool/test.mjs），web/ 素材池网站（index.html、app.css、app.js，和官网同一套样子），"
+                         "wrangler.toml 部署配置"),
+        ("server/community/", "启动项方案分享的服务器 community.evotracker.cn（Cloudflare Worker + D1，2026-12-02 写的，还没部署）：community.js 分享、"
+                              "列表、赞踩、我的、注销时全删、后台用的函数，worker.js 外壳和只能经 service binding 调的 AccountHooks，"
+                              "options.js 白名单（tools/community_options.py 从 launch_options.py 生成），schema.sql 建表，"
+                              "test.mjs 测试（node server/community/test.mjs），wrangler.toml 部署配置")]),
     ("录像", None, ["code/recorder.py", "code/match_recording.py", "code/highlights.py",
                   "code/mixtape_recording.py", "code/control_killfeed.py",
                   "code/obs_control.py", "code/obs_engine.py", "code/panel_recordings.py"]),
     ("测试工具（给玩家的 Evo测试工具.exe）", None, [
         "code/evo_tester.py", "code/tester_window.py", "code/tester_capture.py", "code/tester_info.py",
         "code/tester_projects.py", "code/tester_answers.py"]),
+    ("小程序", "Evo 里的云同步（页面 `_cloud.html` 在上面的模板里，测试在下面的测试里）", [
+        "code/cloud_sync.py", "code/panel_cloud.py", "code/cloud_relay.py"]),
     # 只在本机、不进 git 的文件（.gitignore 里）扫不到，固定写一段
-    ("小程序", None, "只在本机、不进 git（见 docs/小程序.md）：`miniprogram/`，和 Evo 里绑定、上传战绩的 "
-                     "`code/cloud_sync.py`、`code/panel_cloud.py`、`panel/templates/_cloud.html`、"
-                     "`tests/test_cloud_sync.py`、`tools/cloud_ping.py`；国内备用线路 `code/cloud_relay.py`、`tests/test_cloud_relay.py`"
-                     "（evotracker.cn 连不上时经派圈助手的云环境取公开文件）"),
+    ("小程序", "只在本机", "小程序本身在公开仓库 Evo-Apex/paiquan-miniprogram。这里只在本机、不进 git（见 docs/小程序.md）："
+                       "`miniprogram/`（本机的副本、预览工具）、`docs/小程序.md`、`tools/cloud_ping.py`"),
     ("开发用的脚本（tools/）", "打包、安装、发布", [
         "tools/build.py", "tools/evo.spec", "tools/build_ffmpeg.py", "tools/obs_lite.py", "tools/obs_stub.c", "tools/obs_evo_control.c", "tools/install.py", "tools/release.py", "tools/publish.py",
         "tools/installer.py", "tools/evo.iss",
-        "tools/cos.py", "tools/notice.py", "tools/esports.py", "tools/team.py", "tools/team_logos.py", "tools/build_tester.py", "tools/tester.spec", "tools/code_path.py", "tools/mpegts_patch.py",
+        "tools/cos.py", "tools/notice.py", "tools/esports.py", "tools/finance.py", "tools/team.py", "tools/team_logos.py", "tools/build_tester.py", "tools/tester.spec", "tools/code_path.py", "tools/mpegts_patch.py",
         (".github/workflows/", "GitHub Actions（Mirror酱 提的 PR #4）：发 GitHub Release 时把压缩包和更新日志传给 Mirror酱"
                                "（国内渠道）；读的是 tag 指向的那个提交里的这两个文件")]),
     ("开发用的脚本（tools/）", "做素材", [
         "tools/make_icon.py", "tools/make_sounds.py", "tools/splash_fonts.py", "tools/legend_icons.py", "tools/weapon_templates.py",
-        "tools/feature_cards.py", "tools/release_card.py", "tools/window_shots.py"]),
+        "tools/feature_cards.py", "tools/release_card.py", "tools/window_shots.py", "tools/pool_examples.py"]),
     ("开发用的脚本（tools/）", "查问题、看数据", [
         "tools/ocr_probe.py", "tools/frame_capture.py", "tools/legend_capture.py", "tools/log_speed.py",
         "tools/diag_report.py", "tools/fetch_logs.py", "tools/tester_preview.py", "tools/stats_report.py", "tools/audience_report.py", "tools/d1_usage.py", "tools/summary_check.py", "tools/demo_data.py", "tools/demo_seasons.py",

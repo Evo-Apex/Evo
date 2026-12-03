@@ -77,11 +77,26 @@ class Options:
     kbps: int = 12000  # 画质选 custom 时的码率（config 的 custom_kbps 里的一项，2026-11-28）
     audio: bool = True
     audio_source: str = "game"  # 声音：game = 只录 Apex；system = 电脑上所有的声音（系统内录，2026-11-21 用户要的两档）
+    # 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的：NGENUITY、Sonar 这类耳机软件把游戏和语音分成几个设备，
+    # 只录 Windows 默认的那个录不到队友语音）：设备 ID（obs_engine.playback_devices），"" = Windows 默认；名字写日志用
+    audio_device: str = ""
+    audio_device_name: str = ""
     mic: bool = False  # 同时录麦克风（默认关）：开了以后第 1 条音轨是混好的，原声各自另存一条
     mic_volume: int = 100  # 麦克风的音量（%，设置页的滑块，0–200）
 
 
 AUDIO_SOURCES = ("game", "system")
+# 从哪里开始录（设置页，2026-12-01 用户要的）：drop = 跳伞时（默认）：认出左下角你的传奇才开录，不录选传奇那一段；
+# select = 选传奇时：看到开局画面就开录（以前一直是这样）。记录程序（match_recording）照这个开录，设置页（panel_recordings）显示、保存
+START_KEY = "recording_start"
+START_POINTS = ("drop", "select")
+
+
+def start_point(settings):
+    """设置里的录制起点（drop / select），没设过、不认得的是 drop。"""
+    value = settings.get(START_KEY)
+    return value if value in START_POINTS else START_POINTS[0]
+
 MIC_VOLUME = (0, 200, 5)  # 麦克风音量滑块：最小、最大、一格（%）
 TRACK_TITLES = {"mix": "混音", "game": "游戏", "system": "电脑上所有的声音", "mic": "麦克风"}  # MP4 里每条音轨的名字
 
@@ -94,6 +109,17 @@ def track_title_args(tracks):
         name = TRACK_TITLES.get(title, title)
         args += [f"-metadata:s:a:{i}", f"title={name}", f"-metadata:s:a:{i}", f"handler_name={name}"]
     return args
+
+
+AUDIO_DEVICE_KEY = "recording_audio_device"  # {"id": 设备 ID, "name": 名字}；没有 = Windows 默认（2026-12-02）
+
+
+def device_choice(settings):
+    """设置里选的播放设备 (ID, 名字)，没选（Windows 默认）、不对的是 ("", "")。"""
+    value = settings.get(AUDIO_DEVICE_KEY)
+    if isinstance(value, dict) and isinstance(value.get("id"), str) and value["id"]:
+        return value["id"], str(value.get("name") or "")
+    return "", ""
 
 
 def options_from(settings, rules=None):
@@ -115,6 +141,7 @@ def options_from(settings, rules=None):
                    kbps=pick("recording_kbps", rules["custom_kbps"], rules["custom_kbps_default"], int),
                    audio=bool(settings.get("recording_audio", default.audio)),
                    audio_source=pick("recording_audio_source", AUDIO_SOURCES, default.audio_source),
+                   audio_device=device_choice(settings)[0], audio_device_name=device_choice(settings)[1],
                    mic=settings.get("recording_mic") is True,
                    mic_volume=pick("recording_mic_volume", range(MIC_VOLUME[0], MIC_VOLUME[1] + 1), default.mic_volume, int))
 
@@ -195,12 +222,64 @@ def mp4_duration(path):
         return None
 
 
+FILE_ATTRIBUTE_HIDDEN = 0x2
+INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+try:  # 自己加载一份：ctypes.windll.kernel32 是大家共用的，别的库可能改过函数的参数类型
+    _k32 = ctypes.WinDLL("kernel32")
+    _k32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    _k32.GetFileAttributesW.restype = wintypes.DWORD
+    _k32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    _k32.SetFileAttributesW.restype = wintypes.BOOL
+except (AttributeError, OSError):
+    _k32 = None
+
+
+def set_hidden(path, hidden=True):
+    """把文件设成隐藏（hidden=False 去掉隐藏）。录像旁边的 .json、.jpg 用（2026-12-01 用户定的，反馈版 #12："每个视频
+    都会额外生成一个图片和 .json，太影响找素材"；录像页要用，不能删，设成隐藏以后资源管理器默认看不到）。
+    文件不在、设不了返回 False。"""
+    if _k32 is None:
+        return False
+    attrs = _k32.GetFileAttributesW(str(path))
+    if attrs == INVALID_FILE_ATTRIBUTES:
+        return False
+    want = attrs | FILE_ATTRIBUTE_HIDDEN if hidden else attrs & ~FILE_ATTRIBUTE_HIDDEN
+    return want == attrs or bool(_k32.SetFileAttributesW(str(path), want))
+
+
+def is_hidden(path):
+    """文件在、而且是隐藏的。"""
+    attrs = _k32.GetFileAttributesW(str(path)) if _k32 is not None else INVALID_FILE_ATTRIBUTES
+    return attrs != INVALID_FILE_ATTRIBUTES and bool(attrs & FILE_ATTRIBUTE_HIDDEN)
+
+
+def write_sidecar(video, meta):
+    """写录像旁边同名的 .json（事件、选项……），写完设成隐藏（#12）。已经是隐藏的先去掉隐藏再写：Windows 上覆盖写
+    一个隐藏文件会被拒绝（PermissionError）。返回 .json 的路径。"""
+    path = Path(video).with_suffix(".json")
+    set_hidden(path, False)
+    path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    set_hidden(path, True)
+    return path
+
+
+def hide_sidecars(videos):
+    """以前的录像旁边还没隐藏的 .json、.jpg 设成隐藏（#12：0.7.7 以前录的；录像页打开、录完一局清理时做）。"""
+    for video in videos:
+        for extra in (Path(video).with_suffix(".json"), Path(video).with_suffix(".jpg")):
+            set_hidden(extra, True)
+
+
 def make_thumbnail(ffmpeg, video, at, out=None, width=480):
-    """在录像的 at 秒处截一张小图（JPG，宽 width），存在录像旁边同名的 .jpg。成功返回路径。"""
+    """在录像的 at 秒处截一张小图（JPG，宽 width），存在录像旁边同名的 .jpg（设成隐藏，#12）。成功返回路径。"""
     out = Path(out or Path(video).with_suffix(".jpg"))
+    set_hidden(out, False)  # 已经有一张隐藏的：ffmpeg 覆盖写会被拒绝
     code, _ = run_ffmpeg(ffmpeg, ["-y", "-loglevel", "error", "-ss", f"{max(0.0, at):.2f}", "-i", str(video),
                                   "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", str(out)], timeout=60)
-    return out if code == 0 and out.exists() else None
+    if code == 0 and out.exists():
+        set_hidden(out, True)
+        return out
+    return None
 
 
 def thumbnail_time(events, duration):
@@ -237,6 +316,7 @@ def enforce_limit(out_dir, max_bytes, log=print):
     """录像文件夹超过上限时，从最旧的录像删起（MP4 和同名的 .json、.jpg 一起删），直到不超过。返回删掉的 MP4。
     玩家自己剪的（快速剪辑，kept）算进已用的空间，但不删（2026-11-26 用户定的：很可能要留着分享），只删整局和自动剪的高光。"""
     videos = sorted(video_files(out_dir), key=lambda p: p.stat().st_mtime)
+    hide_sidecars(videos)  # 以前录的旁边的 .json、.jpg 也藏起来（#12）
     total = sum(p.stat().st_size for p in videos)
     removed = []
     for video in videos:

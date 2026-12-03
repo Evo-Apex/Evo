@@ -104,6 +104,9 @@ QUALITY_NAMES = {"best": "很高", "high": "高", "standard": "标准（推荐�
 CODEC_NAMES = {"h264": "H.264", "av1": "AV1"}
 CODEC_NEEDS = {"av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）"}  # 显卡编不了时写在原因后面
 AUDIO_SOURCE_NAMES = {"game": "只录 Apex 的声音", "system": "电脑上所有的声音"}  # 2026-11-21 用户定的两档
+# 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的）：下面那句是用户改定的说法
+DEVICE_HINT = "建议选择和你的游戏、语音软件一样的输出设备"
+PLAYBACK_DEVICES = None  # 测试用：换掉列播放设备（默认 obs_engine.playback_devices）
 MIC_TEST_SECONDS = 5  # 测试麦克风录几秒（2026-11-21 用户要的，像 Zoom 那样：录一段、按滑块的音量放给自己听）
 MIC_TEST_DIR = Path(tempfile.gettempdir())  # 测试录音只放临时文件夹：每次一个新文件（上一段可能还被播放占着，Windows 删不掉），
 # 旧的能删就删，面板关掉时再删一遍
@@ -111,6 +114,9 @@ MIC_CHECK = None  # 测试用：换掉测试麦克风（默认 obs_engine.MicChe
 FAMILY_NAMES = {"nvenc": "NVIDIA", "amf": "AMD", "qsv": "Intel"}
 MATCH_MINUTES = 20  # 估一局多大时按多少分钟算（打满一局约 20 分钟）
 LIMIT_RANGE = (1, 10000)  # 硬盘上限能填多少（GB）
+START_NAMES = {"drop": "跳伞时", "select": "选传奇时"}  # 从哪里开始录（2026-12-01 用户要的，默认跳伞时；recorder.START_POINTS）
+START_DESCS = {"drop": "认出左下角你的传奇时开始录，不录选传奇那一段；认不出时，开局 2 分钟后照样开始录",
+               "select": "看到开局画面就开始录，选传奇那一段也录进去"}
 MODE_NAMES = {"full": "整局录像", "highlights": "只录高光"}  # 录制模式（2026-11-21 用户定的，默认整局）
 STRATEGY_NAMES = {"evo": "Evo", "obs": "OBS"}  # 录制策略（2026-11-29 用户定的）：Evo 自己录 / 用玩家自己的 OBS 录
 HIGHLIGHT_NAMES = {"knocked": "自己倒地"}  # 设置页"高光包括"里和事件名不一样的（倒地 → 自己倒地，免得以为是击倒对手）
@@ -123,7 +129,8 @@ def folder():
 
 
 def visible():
-    """导航上显示"录像"吗：设置里打开了录像，或者文件夹里已经有录像。"""
+    """用过录像吗：设置里打开了录像，或者文件夹里已经有录像。没用过时战绩页不扫录像文件夹（match_links）。
+    以前导航上的"录像"也看它，2026-12-01 起录像页常驻侧边栏（panel_app.nav_items）。"""
     return bool(app_settings.get("recording_enabled")) or any(_videos(folder()))
 
 
@@ -259,8 +266,10 @@ def group_marks(events, duration):
 
 
 def entries():
-    """全部录像，从新到旧。"""
-    return sorted((load(v) for v in _videos(folder())), key=lambda r: r["started"], reverse=True)
+    """全部录像，从新到旧。以前录的旁边还没隐藏的 .json、.jpg 顺便藏起来（反馈版 #12，2026-12-01 用户定的）。"""
+    videos = _videos(folder())
+    recorder.hide_sidecars(videos)
+    return sorted((load(v) for v in videos), key=lambda r: r["started"], reverse=True)
 
 
 def _db():
@@ -591,6 +600,8 @@ def check_encoders(obs_dir):
     rules = recorder.load_rules()
     result = obs_engine.probe(obs_dir, log=log.warning, fresh=True)
     found = {"obs": str(obs_dir), "version": CHECK_VERSION, "encoders": result["encoders"], "why": None}
+    if result.get("nvenc"):  # N 卡插件探显卡失败的原因（只写进 evo.log 帮着排查）
+        found["nvenc"] = result["nvenc"]
     for codec in rules["encoders"]:
         picked = obs_engine.pick_encoder(rules, codec, result["encoders"])
         found[codec] = picked[1] if picked[0] == codec else None
@@ -605,12 +616,16 @@ def check_encoders(obs_dir):
 
 
 def check_log_text(found, rules):
-    """检测完记进 evo.log 的一行：每种编码格式用哪个编码器；都不能用时写上原因和 OBS 列出来的。"""
+    """检测完记进 evo.log 的一行：每种编码格式用哪个编码器；都不能用时写上原因和 OBS 列出来的。
+    OBS 的 N 卡插件探显卡失败时把它说的原因也写上（"N 卡插件：outdated_driver"）：反馈版 #28 那份日志里只看得到
+    "没有能用的"，看不出 N 卡为什么不行。"""
     head = "录像：检测显卡硬件编码器（内置 OBS）："
+    nvenc = f"（N 卡插件：{found['nvenc']}）" if found.get("nvenc") else ""
     picked = "、".join(f"{CODEC_NAMES.get(c, c)} 用 {found.get(c) or '不能用'}" for c in rules["encoders"])
     if found.get(recorder.FALLBACK_CODEC):
-        return head + picked
-    return head + (found.get("why") or NO_ENCODER) + "（OBS 列出的：" + (", ".join(found["encoders"]) or "一个都没有") + "）"
+        return head + picked + nvenc
+    return (head + (found.get("why") or NO_ENCODER) + "（OBS 列出的：" + (", ".join(found["encoders"]) or "一个都没有") + "）"
+            + nvenc)
 
 
 def encoders(obs_dir, run=False):
@@ -738,6 +753,8 @@ def settings_view():
         "enabled": enabled, "blocked": blocked,
         # 录制策略（2026-11-29）：选 OBS 时画质、声音、麦克风那几项不显示（OBS 里设置），下面写 OBS 连没连上
         "strategy": strategy, "strategies": [{"value": k, "name": STRATEGY_NAMES.get(k, k)} for k in obs_control.STRATEGIES],
+        "start": recorder.start_point(settings), "start_desc": START_DESCS[recorder.start_point(settings)],
+        "starts": [{"value": k, "name": START_NAMES.get(k, k)} for k in recorder.START_POINTS],
         "obs": obs_control.describe(obs_conf, settings=settings) if strategy == "obs" else None,
         "obs_read": obs_conf is not None,
         "encoder": f"{family_name(encoder)} 显卡" if encoder else None,
@@ -751,6 +768,7 @@ def settings_view():
                     "why": f"这台电脑的显卡编不了 {CODEC_NAMES.get(k, k)}{CODEC_NEEDS.get(k, '')}"}
                    for k in rules["encoders"]],
         "audio_sources": [{"value": k, "name": AUDIO_SOURCE_NAMES.get(k, k)} for k in recorder.AUDIO_SOURCES],
+        "devices": device_options(settings) if enabled and strategy == "evo" else [], "device_hint": DEVICE_HINT,
         "mic_volume_range": recorder.MIC_VOLUME, "mic_test_seconds": MIC_TEST_SECONDS,
         "current": opts, "estimates": estimates,
         "estimate": estimates.get(f"{recorder.CUSTOM}|{opts['kbps']}" if custom
@@ -760,6 +778,23 @@ def settings_view():
         "folder": str(base), "custom_folder": bool(app_settings.get("recording_dir")),
         "note": note if isinstance(note, dict) else None,
     }
+
+
+def _playback_devices():
+    return (PLAYBACK_DEVICES or obs_engine.playback_devices)()
+
+
+def device_options(settings, found=None):
+    """设置页"录哪个播放设备"的下拉框：第一项 Windows 默认（写着现在默认的是哪个），后面是正在用的播放设备；
+    选过的设备现在没连着时也列出来（写"没连着"），免得玩家以为设置丢了。[{"value": 设备 ID 或 "", "name", "selected"}]。"""
+    found = _playback_devices() if found is None else found
+    chosen, chosen_name = recorder.device_choice(settings)
+    default = next((d["name"] for d in found if d.get("default")), None)
+    out = [{"value": "", "name": f"Windows 默认（现在是：{default}）" if default else "Windows 默认", "selected": not chosen}]
+    out += [{"value": d["id"], "name": d["name"], "selected": d["id"] == chosen} for d in found]
+    if chosen and not any(d["id"] == chosen for d in found):
+        out.append({"value": chosen, "name": f"{chosen_name or chosen}（没连着，录的时候用 Windows 默认）", "selected": True})
+    return out
 
 
 class MicTest:
@@ -863,6 +898,16 @@ def save_strategy():
     return _done("strategy", "已保存", reload=True)
 
 
+@bp.post("/settings/recording/start")
+def save_start():
+    """从哪里开始录：跳伞时（默认）/ 选传奇时（2026-12-01 用户要的）。设置页改了就存，从下一局开始生效；下面那行说明跟着换。"""
+    value = request.form.get("start")
+    if value not in recorder.START_POINTS:
+        return _done("start", "没保存：选项不对，刷新一下页面再试", error=True)
+    app_settings.set_value(recorder.START_KEY, value)
+    return _done("start", "已保存，从下一局开始生效", reload=True)
+
+
 @bp.post("/settings/recording/obs/read")
 def read_obs():
     """"从 OBS 读取"（2026-11-29 用户要的按钮）：读 OBS 自己存的控制接口设置（端口、密码），存进设置；OBS 开着就试着连。
@@ -900,12 +945,22 @@ def save_quality():
         return _done("quality", "没保存：选项不对，刷新一下页面再试", error=True)
     if kbps in rules["custom_kbps"]:  # 没选自定义时也记下码率框里的数：下次选自定义时还是它
         app_settings.set_value("recording_kbps", kbps)
-    found = encoders(_ffmpeg(), run=True)
+    # 问内置 OBS 的检测结果（0.7.7 这里漏改、还传着 ffmpeg 的路径：拿它当 OBS 的文件夹建设置文件夹出错，
+    # 画质、声音一项都存不上，页面上只写"没保存"；反馈版 #5、#13，2026-12-01）
+    found = encoders(_obs_dir(), run=True)
     if found and not found.get(codec):
         return _done("quality", f"没保存：这台电脑的显卡编不了 {CODEC_NAMES.get(codec, codec)}", error=True)
+    device = form.get("audio_device")
+    if device is not None:  # 录哪个播放设备（2026-12-02）：""= Windows 默认；只认列出来的（或原来选的、现在没连着的）
+        names = {o["value"]: o["name"] for o in device_options(app_settings.load())}
+        if device not in names:
+            return _done("quality", "没保存：这个播放设备现在没有了，刷新一下页面再选", error=True)
     for key, value in (("recording_size", size), ("recording_fps", fps), ("recording_quality", quality),
                        ("recording_codec", codec), ("recording_audio_source", audio_source)):
         app_settings.set_value(key, value)
+    if device is not None and device != recorder.device_choice(app_settings.load())[0]:
+        found = {d["id"]: d["name"] for d in _playback_devices()}
+        app_settings.set_value(recorder.AUDIO_DEVICE_KEY, {"id": device, "name": found.get(device, "")} if device else None)
     return _done("quality", "保存了：从下一局开始按这个录")
 
 

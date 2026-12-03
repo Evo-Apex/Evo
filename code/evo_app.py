@@ -734,6 +734,9 @@ def main():
     if INSTALLED_DATA is not None:
         backup_before_source_run(log)
     data_move.after_start(log)  # 刚搬过数据文件夹：删掉旧位置里搬走的东西，窗口顶部说一次
+    import old_data
+
+    old_data.scan(log)  # 数据文件夹里还没有战绩：找这台电脑上以前的战绩，窗口顶部问要不要接着用（要在写指路文件之前）
     data_move.remember_location(log)  # 数据文件夹记进 C 盘的指路文件：装了安装版、换了程序文件夹也找得到
     import installed
     import updater
@@ -824,12 +827,18 @@ def main():
                                  FOLLOW_FIRST_DELAY_BACKGROUND if args.background else FOLLOW_FIRST_DELAY)
             start_telemetry(log, stop_update_checker,  # 用户同意了才发匿名统计
                             STATS_FIRST_DELAY_BACKGROUND if args.background else STATS_FIRST_DELAY)
-            try:  # 绑定了微信小程序才联网，定时上传战绩（cloud_sync.py）。小程序的文件只在开发者电脑上，
-                import cloud_sync  # 不上传 GitHub、小程序上线前不打进安装包（2026-10-24 用户决定）：没有就不同步
+            try:  # 绑定了微信小程序才联网，定时上传战绩（cloud_sync.py）。打包时可以去掉它
+                import cloud_sync  # （tools/evo.spec 的 WITH_CLOUD，小程序上线前的 0.4.x 就是这样）：没有就不同步
             except ImportError:
                 cloud_sync = None
             if cloud_sync is not None:
                 cloud_sync.start(log, stop_update_checker, background=args.background)
+            import cloud_backup  # 登录了 Evo 账户才联网：Apex 没开时隔几个小时把数据库备份到云端（cloud_backup.py）
+
+            cloud_backup.start(log, stop_update_checker, background=args.background)
+            import pool_upload  # 侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才联网：Apex 没开时把截图和答案传到素材池
+
+            pool_upload.start(log, stop_update_checker, background=args.background)
             data_move.watch_auto_move(log, stop_update_checker)  # 数据还在 C 盘旧的默认位置：Apex 没开时自动搬到程序旁边
             if not args.background:
                 panel.open(window=not args.no_window)  # 一打开 Evo 就弹出窗口，而不是只在托盘里
