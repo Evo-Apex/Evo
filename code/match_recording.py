@@ -657,7 +657,8 @@ class MatchRecorder:
             t, snip = job["snips"][job["next"]]
             job["values"].append((t, self._read_snip(snip, mix_counter)))
             job["next"] += 1
-        if job["next"] < len(job["snips"]) or not job["finished"].is_set():
+        # 先确认后台已交付片尾样本，再读取最终队列长度。
+        if not job["finished"].is_set() or job["next"] < len(job["snips"]):
             return False
         self.pending.pop(index)
         self._drop_saved(job)

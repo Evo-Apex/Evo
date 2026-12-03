@@ -1237,6 +1237,34 @@ def mixtape_publish_checks(tmp):
     }
 
 
+def mixtape_tail_handoff_checks(tmp):
+    import match_recording
+
+    video = tmp / "mix-tail-handoff.mp4"
+    video.touch()
+    sidecar = video.with_suffix(".json")
+    sidecar.write_text('{"events": []}', encoding="utf-8")
+    m = match_recording.MatchRecorder(lambda _: None, settings=dict, data_dir=tmp)
+    m._prepare_mixture()
+    m.mixture.read_counter = lambda hud, cell: cell
+    samples = [(1.0, 0), (1.3, 0)]
+
+    class TailFinishesDuringRead:
+        def is_set(self):
+            if len(samples) == 2:
+                samples.extend([(2.0, 1), (2.3, 1)])
+            return True
+
+    m.pending.append({"snips": samples, "values": [], "next": 0, "path": video, "mix_counter": True,
+                      "finished": TailFinishesDuringRead(), "keep_only": None})
+    m._read_for(1)
+    still_pending = bool(m.pending)
+    m._read_for(1)
+    events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+    return {"读完局内样本时后台恰好交付片尾样本，也读完末杀再出队": (
+        still_pending and not m.pending and events == [{"t": 2.0, "kind": "kill", "kills": 1, "count": 1}])}
+
+
 def mixtape_uncertain_checks(tmp):
     from unittest.mock import patch
 
@@ -1670,6 +1698,7 @@ def main():
         checks.update(control_recording_checks(tmp))
         checks.update(control_feed_checks())
         checks.update(mixtape_publish_checks(tmp))
+        checks.update(mixtape_tail_handoff_checks(tmp))
         checks.update(mixtape_uncertain_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(backlog_checks(tmp))
