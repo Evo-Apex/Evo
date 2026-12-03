@@ -1208,6 +1208,55 @@ def mixtape_publish_checks(tmp):
     }
 
 
+def mixtape_uncertain_checks(tmp):
+    from unittest.mock import patch
+
+    import match_recording
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    checks = {}
+    cases = [
+        ("tail-error", 0, None, True, True, []),
+        ("ocr-unreadable", None, None, False, True, []),
+        ("unknown-baseline", 1, None, False, True, []),
+        ("known-zero", 0, None, False, False, []),
+        ("first-kill", 1, ("子弹时间", "counter"), False, True, [1]),
+    ]
+    for name, count, opening, tail_error, stays, kills in cases:
+        logs = []
+        settings = {"recording_enabled": True, "recording_start": "select"}
+        with patch.object(recorder, "find_ffmpeg", return_value=None):
+            m = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp,
+                                              factory=FakeRecording, find_pid=lambda: 1, engine=QUIET_ENGINE)
+            im = FakeInMatch()
+            im.saw_start = True
+            m.update("match_start", im, opening=opening)
+        video = tmp / f"{name}.mp4"
+        sidecar = video.with_suffix(".json")
+
+        def finish(info):
+            video.touch()
+            sidecar.write_text('{"duration": 12, "events": []}', encoding="utf-8")
+            return video
+
+        m.rec.finish = finish
+        m.rec.ffmpeg = "unused-for-empty-events"
+        m.mix_mode = "counter"
+        m.mix_snips = [(1.0, count), (1.3, count)]
+        m.mixture.read_counter = lambda hud, cell: cell
+        if tail_error:
+            m.mix_end = 5
+            m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
+        m.keep_only = None if kills else {"kill": {"on": True, "before": 1, "after": 1}}
+        with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")):
+            m.close()
+        events = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
+        checks[f"混合击杀核对后按证据保留成片和标记（{name}）"] = (
+            video.exists() == stays and [e["kills"] for e in events] == kills
+            and (not tail_error or any("超时" in msg for msg in logs)))
+    return checks
+
+
 def mixtape_tail_layout_checks(ffmpeg, video):
     """带游戏黑边的 4:3 截图等比居中到 16:9 成片，片尾按实际像素补查。"""
     import cv2
@@ -1592,6 +1641,7 @@ def main():
         checks.update(control_recording_checks(tmp))
         checks.update(control_feed_checks())
         checks.update(mixtape_publish_checks(tmp))
+        checks.update(mixtape_uncertain_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(backlog_checks(tmp))
         checks.update(sidecar_checks(tmp))

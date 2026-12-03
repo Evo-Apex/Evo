@@ -358,16 +358,18 @@ def save(ffmpeg, video, picked, log=print):
     return clips
 
 
-def keep_only(ffmpeg, video, picked, log=print):
+def keep_only(ffmpeg, video, picked, log=print, *, keep_original=False):
     """录制模式"只录高光"：切出高光以后删掉整局（MP4 和旁边的 .json、.jpg）。一个勾了的事件都没有：整局也删掉
     （2026-12-01 用户改的，反馈版 #43"选了只录高光，还是有几百 MB 的整局录像"；2026-11-21 定的是整局留着）；
-    切不成留着。返回片段的路径。"""
+    切不成或识别结果不能确认时留着。返回片段的路径。"""
     video = Path(video)
     try:
         clips = save(ffmpeg, video, picked, log)
     except HighlightError as e:
         log(f"录像：剪高光没成（{e}），整局留着")
         return []
+    if keep_original:
+        return clips
     if not clips:
         try:
             _remove(video)

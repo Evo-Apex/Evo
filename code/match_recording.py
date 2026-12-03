@@ -420,6 +420,7 @@ class MatchRecorder:
         self.genuine = bool(in_match.saw_start or opening)
         if opening:
             title, self.mix_mode = opening
+            self.mix_from_opening = not fallback
             self.log(f"录像：开局横幅认出{title}")
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
@@ -434,6 +435,7 @@ class MatchRecorder:
 
     def _reset_highlight_tracking(self):
         self.mix_mode = self.mix_end = self.mix_cell = None
+        self.mix_from_opening = False
         self.mix_geometry = None
         self.mix_seen = {}
         self.mix_confirm = False
@@ -605,23 +607,29 @@ class MatchRecorder:
                 self._prepare_mixture()
                 return {"kills": self.mixture.read_counter(self.hud, snip)}
             return self.hud.read_kp(snip)
-        except Exception:  # noqa: BLE001 读一块出错不影响别的（也不影响记录）
+        except Exception as e:  # noqa: BLE001 读一块出错不影响别的（也不影响记录）
+            if mix_counter:
+                self._say_once(f"录像：混合模式击杀计数读取失败（{type(e).__name__}）")
             return {}
 
-    def _counter_events(self, values, mix_counter):
+    def _counter_events(self, values, mix_counter, mix_from_opening=False):
         events, said = [], []
+        first_count = None
         values = sorted(values, key=lambda item: item[0])
         for key, (kind, label) in COUNTERS.items():
-            # 混合模式始终显示个人计数，中途开录时，第一笔是基准而不是新击杀。
-            baseline = None if mix_counter else 0
             series = [(t, value.get(key)) for t, value in values]
             if mix_counter:
-                series = mixtape_recording.stable_counts(series, self.mixture.cfg["counter_confirm_seconds"])
+                if key != "kills":  # 混合模式的助攻由局内提示标记。
+                    continue
+                series = list(mixtape_recording.stable_counts(series, self.mixture.cfg["counter_confirm_seconds"]))
+                first_count = series[0][1] if series else None
+            # 已认出开局横幅时，第一笔读到的非零数字也可能包含本段的首杀。
+            baseline = None if mix_counter and not mix_from_opening else 0
             found = count_events(series, self.rules["kills"]["max_jump"], baseline)
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
-        return events, said
+        return events, said, first_count
 
     def _read_for(self, seconds):
         """读存下的击杀那一行，读 seconds 秒（至少一块）：一局读完接着读下一局。"""
@@ -647,11 +655,21 @@ class MatchRecorder:
         self._drop_saved(job)
         if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
             return
-        events, said = self._counter_events(job["values"], mix_counter)
-        if events and add_events(job["path"], events):
+        from_opening = job.get("mix_from_opening", False)
+        events, said, first_count = self._counter_events(job["values"], mix_counter, from_opening)
+        written = not events or add_events(job["path"], events)
+        if events and written:
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
-            self._background(lambda: self._keep_only(job), "录像剪高光")
+            keep_original = False
+            if mix_counter and job["keep_only"].get("kill", {}).get("on"):
+                keep_original = (not written or job.get("tail_failed", False) or first_count is None
+                                 or first_count > self.rules["kills"]["max_jump"]
+                                 or (first_count > 0 and not from_opening)
+                                 or any(not value for _, value in job["values"]))
+            if keep_original:
+                self.log("录像：混合模式的击杀未能全部确认，只剪已识别的高光，保留整局")
+            self._background(lambda: self._keep_only(job, keep_original), "录像剪高光")
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 
@@ -675,6 +693,7 @@ class MatchRecorder:
             meta = {"version": 1, "path": str(job["path"]), "keep_only": job["keep_only"],
                     "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
                     "limit": job["limit"], "mix_counter": mix_counter, "values": [[t, v] for t, v in job["values"]],
+                    "mix_from_opening": job.get("mix_from_opening", False), "tail_failed": job.get("tail_failed", False),
                     "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
             target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
             try:
@@ -715,7 +734,8 @@ class MatchRecorder:
             self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
                                  "finished": finished, "keep_only": meta["keep_only"], "ffmpeg": meta["ffmpeg"],
                                  "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f,
-                                 "mix_counter": mix_counter})
+                                 "mix_counter": mix_counter, "mix_from_opening": meta.get("mix_from_opening", False),
+                                 "tail_failed": meta.get("tail_failed", False)})
         if self.pending:
             self.rules = self.rules or recorder.load_rules()
             self.log(f"录像：上次还有 {len(self.pending)} 局的击杀没读完，回到大厅时接着读")
@@ -725,8 +745,11 @@ class MatchRecorder:
             Path(job["saved"]).unlink(missing_ok=True)
             job["saved"] = None
 
-    def _keep_only(self, job):
-        highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
+    def _keep_only(self, job, keep_original=False):
+        if keep_original:
+            highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log, keep_original=True)
+        else:
+            highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
@@ -751,10 +774,11 @@ class MatchRecorder:
         job = {"snips": snips,
                "values": values, "next": len(values), "path": None,
                "mix_counter": mix_counter, "finished": threading.Event(),
+               "mix_from_opening": self.mix_from_opening,
                "keep_only": self.keep_only, "ffmpeg": getattr(rec, "ffmpeg", None), "out_dir": rec.out_dir,
                "limit": self.limit}
         self.kp_snips, self.kp_last = [], {}
-        needs_read = bool(job["snips"]) or mixed is not None
+        needs_read = mix_counter or bool(job["snips"])
         if needs_read:
             self.pending.append(job)
         feed = self.control_feed
@@ -782,8 +806,9 @@ class MatchRecorder:
                         try:
                             meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
                             job["snips"].extend(self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, geometry))
-                        except (OSError, ValueError, cv2.error):
-                            self.log("录像：没能补读终局附近的计数，继续用已捕获的事件")
+                        except (OSError, ValueError, cv2.error) as e:
+                            job["tail_failed"] = True
+                            self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:
                         highlights.keep_only(job["ffmpeg"], path, job["keep_only"], log=self.log)
                     recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)

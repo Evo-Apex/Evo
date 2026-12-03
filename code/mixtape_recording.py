@@ -108,8 +108,10 @@ class MixtapeHud:
 
     def tail_cells(self, ffmpeg, video, meta, match_end, geometry):
         """从成片的终局前后取一小段原速帧，补上截图间隔内一闪而过的计数。"""
-        if not ffmpeg or match_end is None or geometry is None:
+        if match_end is None or geometry is None:
             return []
+        if not ffmpeg:
+            raise OSError("找不到 FFmpeg")
         first = meta.get("first_frame") or 0
         seconds = self.cfg["tail_scan_seconds"]
         start = max(0, match_end - first - seconds)
@@ -136,12 +138,16 @@ class MixtapeHud:
             if code != 0 and "Unrecognized option 'fps_mode'" in log:  # 仍兼容玩家自己指定的旧版 FFmpeg
                 code, log = recorder.run_ffmpeg(ffmpeg, [*args, "-vsync", "0", *output], timeout=18, cwd=folder)
             if code != 0:
-                return []
+                details = (log or "").strip().splitlines()
+                raise OSError(details[-1] if details else f"FFmpeg 退出码 {code}")
             timestamps = re.findall(r"\bn:\s*\d+.*?\bpts_time:([\d.]+)", log)
+            frames = sorted(Path(folder).glob("frame-*.jpg"))
+            if not frames or len(timestamps) < len(frames):
+                raise ValueError("片尾没有可用的录像帧或时间戳")
             samples = []
             previous = None
             confirm = 0
-            for filename, timestamp in zip(sorted(Path(folder).glob("frame-*.jpg")), timestamps):
+            for filename, timestamp in zip(frames, timestamps):
                 gray = cv2.cvtColor(load_image(filename), cv2.COLOR_BGR2GRAY)
                 cell = self.counter_cell(gray)
                 if cell is None:
