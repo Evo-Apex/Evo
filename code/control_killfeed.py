@@ -38,9 +38,10 @@ def _victim(engine, notice, cfg):
 
 def _target_match(tail, target, cfg):
     # 文字识别有时会把中间的枪形图标读成一两个字符；自己名字仍要求完全相符。
-    for skip in range(min(3, len(tail))):
+    for skip in range(min(cfg["victim_prefix_noise"] + 1, len(tail))):
         part = tail[skip:]
-        if part == target or (len(target) >= 5 and abs(len(target) - len(part)) <= 2
+        if part == target or (len(target) >= cfg["victim_fuzzy_min_length"]
+                              and abs(len(target) - len(part)) <= cfg["victim_fuzzy_max_length_delta"]
                               and SequenceMatcher(None, part, target).ratio() >= cfg["victim_similarity"]):
             return True
     return False
@@ -65,7 +66,8 @@ def _lines(engine, image, cfg):
         x0, x1 = min(w[1] for w in line), max(w[2] for w in line)
         if x1 < cfg["row_right"] * image.shape[1] or x1 - x0 < cfg["row_width"]:
             continue
-        y0, y1 = min(w[3] for w in line) + 2, max(w[4] for w in line) - 2
+        inset = cfg["row_vertical_inset"]
+        y0, y1 = min(w[3] for w in line) + inset, max(w[4] for w in line) - inset
         if y1 > y0:
             yield label, x0, x1, y0, y1
 
@@ -81,16 +83,17 @@ def _decode(blob, flags=cv2.IMREAD_GRAYSCALE):
     return cv2.imdecode(np.frombuffer(blob, np.uint8), flags)
 
 
-def _column_groups(mask):
-    columns = np.flatnonzero(np.count_nonzero(mask, axis=0) >= 2)
-    return [cols for cols in np.split(columns, np.flatnonzero(np.diff(columns) > 6) + 1) if cols.size]
+def _column_groups(mask, cfg):
+    columns = np.flatnonzero(np.count_nonzero(mask, axis=0) >= cfg["column_min_pixels"])
+    stops = np.flatnonzero(np.diff(columns) > cfg["column_max_gap"]) + 1
+    return [cols for cols in np.split(columns, stops) if cols.size]
 
 
 def _weapon_x(band, cfg):
     """击杀播报从左到右为本人名字、白色击杀图标、橙色对手名字。"""
     blue, green, red = band.astype(np.int16).transpose(2, 0, 1)
     red_floor, red_gap, green_gap = cfg["victim_color"]
-    target = _column_groups((red >= red_floor) & (red - green >= red_gap) & (green - blue >= green_gap))
+    target = _column_groups((red >= red_floor) & (red - green >= red_gap) & (green - blue >= green_gap), cfg)
     if (not target or target[-1][-1] < band.shape[1] - cfg["victim_edge_gap"]
             or target[-1].size < cfg["victim_min_columns"]):
         return None
@@ -101,7 +104,7 @@ def _weapon_x(band, cfg):
     white = (zone.min(axis=2) >= level) & (np.ptp(zone, axis=2) < spread)
     min_width, max_width = cfg["weapon_width"]
     min_gap, max_gap = cfg["weapon_victim_gap"]
-    return next((start + cols[0] for cols in _column_groups(white)
+    return next((start + cols[0] for cols in _column_groups(white, cfg)
                  if min_width <= cols[-1] - cols[0] <= max_width
                  and min_gap <= zone.shape[1] - cols[-1] <= max_gap
                  and start + cols[0] >= cfg["weapon_min_x"]
@@ -114,12 +117,12 @@ def _find_kills(engine, color, own, cfg):
         if not label.startswith(own):
             continue
         victim = label[len(own):]
-        if len(victim) < 2 or any(phrase in victim for phrase in cfg["ignored_phrases"]):
+        if len(victim) < cfg["name_min_length"] or any(phrase in victim for phrase in cfg["ignored_phrases"]):
             continue
         weapon = _weapon_x(color[y0:y1, x0:x1], cfg)
         if weapon is None:
             continue
-        left = _read(engine, gray[y0:y1, x0:x0 + weapon - 3], cfg)
+        left = _read(engine, gray[y0:y1, x0:x0 + weapon - cfg["weapon_name_gap"]], cfg)
         if any(_key(text) == own and score >= cfg["weapon_own_score"]
                for text, score in zip(left.txts or (), left.scores or ())):
             yield victim, x0, gray[y0:y1, x0:x1]
@@ -179,7 +182,8 @@ class ControlKillFeed:
     def _own(self, engine):
         for piece in self.names:
             result = _read(engine, piece, self.cfg)
-            if result.txts and result.scores[0] >= self.cfg["own_score"] and len(_key(result.txts[0])) >= 2:
+            if (result.txts and result.scores[0] >= self.cfg["own_score"]
+                    and len(_key(result.txts[0])) >= self.cfg["name_min_length"]):
                 return _key(result.txts[0])
         return ""
 
@@ -187,7 +191,8 @@ class ControlKillFeed:
         image = _decode(blob)
         if image is None:
             return None
-        region = image[:, max(0, x - 8):x + template.shape[1] + 8]
+        margin = self.cfg["row_x_margin"]
+        region = image[:, max(0, x - margin):x + template.shape[1] + margin]
         score, _, y = best_match(region, template)
         return y if score >= self.cfg["similarity"] else None
 
@@ -211,7 +216,7 @@ class ControlKillFeed:
     def _earliest(self, engine, frames, own, victim, floor):
         last_read = float("-inf")
         for index, (tick, blob) in enumerate(frames):
-            last_before_gap = index == len(frames) - 1 or frames[index + 1][0] - tick > 0.6
+            last_before_gap = index == len(frames) - 1 or frames[index + 1][0] - tick > self.cfg["ocr_frame_gap"]
             if tick < floor or (tick - last_read < self.cfg["ocr_interval"] and not last_before_gap):
                 continue
             last_read = tick
@@ -232,7 +237,8 @@ class ControlKillFeed:
         for frames in self.losses:
             last_read = float("-inf")
             for i, (tick, blob) in enumerate(frames):
-                if tick < start or (tick - last_read < self.cfg["ocr_interval"] and i < len(frames) - 2):
+                if tick < start or (tick - last_read < self.cfg["ocr_interval"]
+                                    and i < len(frames) - self.cfg["recovery_final_frames"]):
                     continue
                 last_read = tick
                 image = _decode(blob, cv2.IMREAD_COLOR)
@@ -240,8 +246,9 @@ class ControlKillFeed:
                     continue
                 for victim, x, template in _find_kills(engine, image, own, self.cfg):
                     at, row = self._onset(frames, i, x, template, start)
-                    if at == tick and not any(t - tick <= 0.7 and self._matching_row(b, x, template) is not None
-                                              for t, b in frames[i + 1:i + 4]):
+                    followups = frames[i + 1:i + 1 + self.cfg["recovery_confirm_frames"]]
+                    if at == tick and not any(t - tick <= self.cfg["recovery_confirm_seconds"]
+                                              and self._matching_row(b, x, template) is not None for t, b in followups):
                         continue
                     if abs(at - seen.get(victim, float("-inf"))) <= self.cfg["row_lifetime"]:
                         continue

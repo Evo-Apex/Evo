@@ -51,7 +51,7 @@ class MixtapeHud:
         score, x, y = best_match(gray[:, :self.cfg["skull_search_width"]], self.skull)
         if score < self.cfg["counter_similarity"]:
             return None
-        left = x + self.skull.shape[1] + 1
+        left = x + self.skull.shape[1] + self.cfg["counter_left_gap"]
         search = left + self.cfg["counter_damage_search_offset"]
         value, damage_x, damage_y = best_match(gray[:, search:], self.damage)
         right = search + damage_x - self.cfg["counter_gap"]
@@ -59,7 +59,8 @@ class MixtapeHud:
         if (value < self.cfg["counter_similarity"] or abs(y - damage_y) > self.cfg["counter_icon_y_tolerance"]
                 or not min_width <= right - left <= max_width):
             return None
-        return gray[max(0, y - 2):y + self.skull.shape[0] + 2, left:right].copy()
+        pad = self.cfg["counter_vertical_pad"]
+        return gray[max(0, y - pad):y + self.skull.shape[0] + pad, left:right].copy()
 
     def control(self, frame):
         """同一个布局的不同位置认出两面据点旗，才确认是控制模式。"""
@@ -95,6 +96,12 @@ class MixtapeHud:
             return True
         level = self.cfg["counter_mask_level"]
         return float(np.mean((cell > level) != (previous > level))) >= self.cfg["counter_change"]
+
+    def sample_counter(self, cell, previous, remaining, followups):
+        """数字变化后多存几帧，赛后才能用相隔一段时间的读数核对。"""
+        if self.changed_cell(cell, previous):
+            return True, followups
+        return remaining > 0, max(0, remaining - 1)
 
     def read_counter(self, hud, cell):
         """赛后用同一个识别引擎读两位以内的个人击杀数。"""
@@ -147,16 +154,16 @@ class MixtapeHud:
             samples = []
             previous = None
             confirm = 0
+            followups = self.cfg["tail_counter_followups"]  # 原速录像相邻帧比实时截图靠得更近。
             for filename, timestamp in zip(frames, timestamps):
                 gray = cv2.cvtColor(load_image(filename), cv2.COLOR_BGR2GRAY)
                 cell = self.counter_cell(gray)
                 if cell is None:
                     continue
-                changed = self.changed_cell(cell, previous)
-                if changed or confirm:
+                keep, confirm = self.sample_counter(cell, previous, confirm, followups)
+                if keep:
                     samples.append((start + float(timestamp) + first, cell))
                     previous = cell
-                    confirm = 2 if changed else confirm - 1
             return samples
 
 

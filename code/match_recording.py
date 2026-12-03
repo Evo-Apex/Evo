@@ -446,7 +446,7 @@ class MatchRecorder:
         self.mix_from_opening = False
         self.mix_geometry = None
         self.mix_seen = {}
-        self.mix_confirm = False
+        self.mix_confirm = 0
         self.mix_snips, self.mix_values = [], []
         self.control_feed = None
         self.knock_seen, self.knock_x, self.knock_event = None, None, None
@@ -510,15 +510,15 @@ class MatchRecorder:
             height, width = frame.shape[:2]
             self.mix_geometry = ((height, width), layout.game_aspect() or width / height,
                                  layout.bars() or (0, 0, 0, 0))
-            changed = self.mixture.changed_cell(cell, self.mix_cell)
-            if changed or self.mix_confirm:
+            keep, self.mix_confirm = self.mixture.sample_counter(
+                cell, self.mix_cell, self.mix_confirm, self.mixture.cfg["live_counter_followups"])
+            if keep:
                 self.mix_cell = cell
                 entry = (self.rec.since_t0(), cell)
                 if len(self.mix_snips) < self.rules["kills"]["max_snips"]:
                     self.mix_snips.append(entry)
                 else:
                     self.mix_snips[-1] = entry
-                self.mix_confirm = changed
         control = (in_match.own_view and (self.mix_mode == "control"
                    or self.mix_mode is None and self.mixture.control(frame)))
         if control:
