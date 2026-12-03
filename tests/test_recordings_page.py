@@ -958,7 +958,8 @@ def encoder_check_checks(client, token):
         box = section(client.get("/settings").get_data(as_text=True))
         app_settings.set_value("recording_enabled", False)
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
-        out[f"找不到内置 OBS：开着时写原因、没有重新检测（{re.findall(r'id="rec-blocked">([^<]*)<', box)}），打不开（{said}）"] = (
+        blocked_text = re.findall(r'id="rec-blocked">([^<]*)<', box)
+        out[f"找不到内置 OBS：开着时写原因、没有重新检测（{blocked_text}），打不开（{said}）"] = (
             panel_recordings.NO_OBS in box and ">重新检测</button>" not in box and said == "alert:无法开启"
             and app_settings.get("recording_enabled") is not True)
     finally:

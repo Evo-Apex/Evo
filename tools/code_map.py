@@ -46,13 +46,14 @@ SECTIONS = [
     ("模型", "模式（排位、匹配、外卡……的名字和口径）", ["code/modes.py"]),
     ("模型", "游戏里的数据页（录入历史赛季数据）", [
         "code/season_stats.py", "code/season_rules.py", "code/season_import.py"]),
+    ("模型", "开箱识别与计数", ["code/pack_vision.py", "code/pack_counter.py"]),
     ("模型", "规则（config/）", [
         "config/*.json", "config/lang/*.json",
         ("config/templates/", "参照图（外观检查用）：按画面放；legends/ 传奇头像、weapons/ 武器、hud/ 对局中，"
                               "en/、zh-TW/ 是英文、繁体游戏和简体不一样的那些")]),
     ("引擎", None, ["code/ocr.py"]),
     ("页面", "程序", [
-        "code/panel_app.py", "code/panel_seasons.py", "code/app_window.py", "code/splash.py", "code/radar.py",
+        "code/panel_app.py", "code/panel_seasons.py", "code/panel_packs.py", "code/app_window.py", "code/splash.py", "code/radar.py",
         "code/global_stats.py", "code/map_rotation.py", "code/predator_line.py", "code/finance_data.py"]),
     ("页面", "赛事、看直播", ["code/panel_esports.py", "code/esports_data.py", "code/scrims_data.py", "code/follows.py", "code/follow_alerts.py", "code/live_status.py", "code/abogus.py",
                               "code/watch_douyu.py", "code/flv_relay.py", "code/watch_douyin.py", "code/watch_bilibili.py", "code/watch_twitch.py", "code/hls_relay.py", "code/danmaku.py", "code/douyin_chat.py", "code/bili_login.py", "code/douyu_login.py", "code/login_window.py",

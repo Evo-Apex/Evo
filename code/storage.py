@@ -12,16 +12,20 @@
 
 import argparse
 import csv
+import json
 import re
 import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
 from difflib import SequenceMatcher
+from functools import cache
 from pathlib import Path
 
 import modes
-from paths import DB_PATH
+from paths import CONFIG_DIR, DB_PATH
 
 APP_VERSION = "0.8.1"
-SCHEMA_VERSION = 9  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
+SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -155,6 +159,34 @@ SEASON_TABLE = """CREATE TABLE IF NOT EXISTS season_stats (
   edited TEXT  -- 核对时改过哪几项（列名，逗号分隔）
 )"""
 
+# 开箱流水：一次打开一个或多个包都记一批。待确认的批次保留截图和原因，不计入汇总。
+PACK_BATCH_TABLE = """CREATE TABLE IF NOT EXISTS pack_batches (
+  batch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recorded_at TEXT NOT NULL,
+  player_name TEXT,
+  quantity INTEGER,
+  pack_type TEXT NOT NULL DEFAULT '未识别类型',
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  source TEXT NOT NULL DEFAULT 'auto',
+  reason TEXT,
+  qty_shot TEXT,
+  reward_shot TEXT,
+  edited INTEGER NOT NULL DEFAULT 0,
+  app_version TEXT,
+  heirloom INTEGER NOT NULL DEFAULT 0
+)"""
+
+PACK_COUNT_TABLE = """CREATE TABLE IF NOT EXISTS pack_type_counts (
+  pack_type TEXT PRIMARY KEY,
+  total INTEGER NOT NULL DEFAULT 0,
+  counts_for_spark INTEGER NOT NULL DEFAULT 0
+)"""
+
+SPARK_TYPES = ("稀有", "史诗", "传说")
+SPARK_TARGET = 500
+UNKNOWN_PACK_TYPE = "未识别类型"
+_PACK_HEIRLOOM_COLUMN = ("加列", "pack_batches", "heirloom", "INTEGER NOT NULL DEFAULT 0")
+
 # 旧数据库怎么升级：版本号 → 升到这个版本要做的事（SQL，或者 ("加列", 表, 列, 类型)）。只加列、加表，已有的数据不动
 # （Stata 类比：给已有的 .dta 文件 generate 一个空的新变量）。加列时已经有这一列就跳过
 MIGRATIONS = {
@@ -168,6 +200,7 @@ MIGRATIONS = {
     7: [("加列", "matches", "edited", "TEXT")],  # 2026-10-22 0.3.7：用户改过哪几项（匿名统计里的"识别情况"用）
     8: [WEAPON_TABLE],  # 2026-10-24 武器：每一段拿在手上的武器（数据页"最常用武器"）
     9: [SEASON_TABLE],  # 2026-11-01 历史赛季：游戏里数据页上每个赛季的合计
+    10: [PACK_BATCH_TABLE, PACK_COUNT_TABLE, _PACK_HEIRLOOM_COLUMN],
 }
 
 
@@ -199,8 +232,12 @@ def _upgrade(conn):
             conn.execute(LOBBY_TABLE)
             conn.execute(WEAPON_TABLE)
             conn.execute(SEASON_TABLE)
+            conn.execute(PACK_BATCH_TABLE)
+            conn.execute(PACK_COUNT_TABLE)
         else:
-            for v in range(version + 1, SCHEMA_VERSION + 1):
+            # PR 早期的 v10 已建开箱表，但还没有传家宝标记列。
+            start = 10 if version == 10 else version + 1
+            for v in range(start, SCHEMA_VERSION + 1):
                 for step in MIGRATIONS[v]:
                     _migrate(conn, step)
         if version < SCHEMA_VERSION:
@@ -217,9 +254,211 @@ def connect(db_path=DB_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
-    if _version(conn) < SCHEMA_VERSION:
+    version = _version(conn)
+    if version < SCHEMA_VERSION or (version == 10 and not any(
+            row[1] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)"))):
         _upgrade(conn)
     return conn
+
+
+# ---------- 开箱流水 ----------
+
+
+@cache
+def _pack_type_aliases():
+    return json.loads((CONFIG_DIR / "packs.json").read_text(encoding="utf-8"))["type_aliases"]
+
+
+def normalize_pack_type(pack_type):
+    """统一三语和旧版包名，活动包保留自己的名字。"""
+    name = (pack_type or "").strip()
+    key = "".join(name.split()).upper()
+    return _pack_type_aliases().get(key, name or UNKNOWN_PACK_TYPE)
+
+
+def is_spark_pack(pack_type):
+    return normalize_pack_type(pack_type) in SPARK_TYPES
+
+
+@contextmanager
+def pack_transaction(conn):
+    """先锁住写入，流水和汇总同时更新。云备份合并可以在已有事务里调用。"""
+    if not conn.in_transaction:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
+        return
+    conn.execute("SAVEPOINT pack_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO pack_write")
+        raise
+    finally:
+        conn.execute("RELEASE pack_write")
+
+
+def _add_pack_count(conn, pack_type, delta):
+    conn.execute("""
+        INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES (?, ?, ?)
+        ON CONFLICT(pack_type) DO UPDATE SET total = total + excluded.total,
+            counts_for_spark = excluded.counts_for_spark
+    """, (pack_type, delta, int(is_spark_pack(pack_type))))
+    if delta < 0:
+        conn.execute("DELETE FROM pack_type_counts WHERE pack_type = ? AND total = 0", (pack_type,))
+
+
+def rebuild_pack_counts(conn):
+    """用所有已确认的开箱流水重算各类型数量。"""
+    with pack_transaction(conn):
+        conn.execute("DELETE FROM pack_type_counts")
+        rows = conn.execute("""
+            SELECT pack_type, SUM(quantity) FROM pack_batches
+            WHERE status = 'confirmed' AND quantity IS NOT NULL GROUP BY pack_type
+        """)
+        for pack_type, total in rows:
+            _add_pack_count(conn, normalize_pack_type(pack_type), total)
+
+
+def _validate_pack_quantity(quantity):
+    if type(quantity) is not int or quantity < 1:
+        raise ValueError("开箱数量必须是正整数。")
+
+
+def insert_pack_batch(conn, quantity, pack_type=UNKNOWN_PACK_TYPE, *, status="confirmed", source="auto", reason=None,
+                      qty_shot=None, reward_shot=None, recorded_at=None, player_name=None, heirloom=False):
+    """存下一批开箱流水，返回批次编号。待确认时数量可以留空。"""
+    if status not in ("confirmed", "pending"):
+        raise ValueError("无效的开箱状态。")
+    if source not in ("auto", "manual"):
+        raise ValueError("无效的开箱记录来源。")
+    if status == "confirmed" or quantity is not None:
+        _validate_pack_quantity(quantity)
+    pack_type = normalize_pack_type(pack_type)
+    if recorded_at is None:
+        recorded_at = datetime.now()
+    elif isinstance(recorded_at, str):
+        recorded_at = datetime.fromisoformat(recorded_at)
+    recorded_at = recorded_at.strftime("%Y-%m-%d %H:%M:%S")
+    with pack_transaction(conn):
+        cur = conn.execute("""
+            INSERT INTO pack_batches (recorded_at, player_name, quantity, pack_type, status, source,
+                                      reason, qty_shot, reward_shot, app_version, heirloom)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (recorded_at, player_name, quantity, pack_type, status, source, reason,
+              qty_shot, reward_shot, APP_VERSION, int(bool(heirloom))))
+        if status == "confirmed":
+            _add_pack_count(conn, pack_type, quantity)
+        return cur.lastrowid
+
+
+def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None):
+    """确认或编辑一批开箱流水，同步重算受影响的类型。"""
+    _validate_pack_quantity(quantity)
+    pack_type = normalize_pack_type(pack_type)
+    with pack_transaction(conn):
+        row = get_pack_batch(conn, batch_id)
+        if row is None:
+            return False
+        conn.execute("""
+            UPDATE pack_batches SET quantity = ?, pack_type = ?, status = 'confirmed', edited = 1,
+                heirloom = COALESCE(?, heirloom) WHERE batch_id = ?
+        """, (quantity, pack_type, None if heirloom is None else int(bool(heirloom)), batch_id))
+        if row["status"] == "confirmed" and row["quantity"] is not None:
+            _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
+        _add_pack_count(conn, pack_type, quantity)
+        return True
+
+
+def delete_pack_batch(conn, batch_id):
+    """删除一批开箱流水，返回已经没有其他批次引用的截图路径。"""
+    with pack_transaction(conn):
+        row = get_pack_batch(conn, batch_id)
+        if row is None:
+            return []
+        conn.execute("DELETE FROM pack_batches WHERE batch_id = ?", (batch_id,))
+        if row["status"] == "confirmed" and row["quantity"] is not None:
+            _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
+        return [
+            path for path in dict.fromkeys((row["qty_shot"], row["reward_shot"]))
+            if path and not pack_shot_in_use(conn, path)
+        ]
+
+
+def pack_shot_in_use(conn, path):
+    return conn.execute("SELECT 1 FROM pack_batches WHERE qty_shot = ? OR reward_shot = ? LIMIT 1",
+                        (path, path)).fetchone() is not None
+
+
+def get_pack_batch(conn, batch_id):
+    if not 1 <= batch_id <= 2 ** 63 - 1:
+        return None
+    return conn.execute("SELECT * FROM pack_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+
+
+def query_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=False, limit=50, offset=0):
+    """查询开箱流水，返回当前页和符合条件的总批数。"""
+    clauses, params = [], []
+    if pack_type is not None:
+        clauses.append("pack_type = ?")
+        params.append(normalize_pack_type(pack_type))
+    if only_pending:
+        clauses.append("status = 'pending'")
+    if only_heirloom:
+        clauses.append("heirloom = 1")
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    rows = conn.execute(f"SELECT * FROM pack_batches{where} ORDER BY recorded_at DESC, batch_id DESC LIMIT ? OFFSET ?",
+                        [*params, limit, offset]).fetchall()
+    total = conn.execute(f"SELECT COUNT(*) FROM pack_batches{where}", params).fetchone()[0]
+    return rows, total
+
+
+def pack_summary(conn):
+    """汇总已确认的包数、火花进度和需要核对的批次。"""
+    type_counts = [dict(row) for row in conn.execute("""
+        SELECT pack_type, total, counts_for_spark FROM pack_type_counts
+        ORDER BY CASE pack_type WHEN ? THEN 0 WHEN ? THEN 1 WHEN ? THEN 2 WHEN ? THEN 4 ELSE 3 END,
+                 total DESC, pack_type
+    """, (*SPARK_TYPES, UNKNOWN_PACK_TYPE))]
+    total = sum(row["total"] for row in type_counts)
+    spark_total = sum(row["total"] for row in type_counts if row["counts_for_spark"])
+    batch_count, pending_count, heirloom_count = conn.execute("""
+        SELECT COUNT(*), COUNT(CASE WHEN status = 'pending' THEN 1 END),
+               COUNT(CASE WHEN status = 'confirmed' AND heirloom = 1 THEN 1 END)
+        FROM pack_batches
+    """).fetchone()
+    last_heirloom = conn.execute("""
+        SELECT recorded_at, batch_id FROM pack_batches WHERE status = 'confirmed' AND heirloom = 1
+        ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
+    """).fetchone()
+    last_heirloom_at = None
+    spark_count = spark_total
+    if last_heirloom is not None:
+        last_heirloom_at, batch_id = last_heirloom
+        spark_count = conn.execute("""
+            SELECT COALESCE(SUM(quantity), 0) FROM pack_batches
+            WHERE status = 'confirmed' AND pack_type IN (?, ?, ?)
+              AND (recorded_at > ? OR (recorded_at = ? AND batch_id > ?))
+        """, (*SPARK_TYPES, last_heirloom_at, last_heirloom_at, batch_id)).fetchone()[0]
+    recent = conn.execute("""
+        SELECT pack_type FROM pack_batches WHERE status = 'confirmed'
+        ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
+    """).fetchone()
+    return {
+        "total": total, "spark_count": spark_count, "spark_target": SPARK_TARGET,
+        "spark_remaining": max(0, SPARK_TARGET - spark_count),
+        "spark_percent": round(min(100.0, spark_count * 100.0 / SPARK_TARGET), 1),
+        "spark_total": spark_total, "heirloom_count": heirloom_count, "last_heirloom_at": last_heirloom_at,
+        "batch_count": batch_count, "pending_count": pending_count, "type_counts": type_counts,
+        "recent_type": normalize_pack_type(recent["pack_type"]) if recent is not None else None,
+    }
+
+
+def pack_type_options(conn):
+    """标准包固定放在前面，再列出流水和汇总里出现过的活动包。"""
+    rows = conn.execute("SELECT pack_type FROM pack_type_counts UNION SELECT pack_type FROM pack_batches")
+    custom = {normalize_pack_type(row[0]) for row in rows}.difference(SPARK_TYPES, [UNKNOWN_PACK_TYPE])
+    return [*SPARK_TYPES, *sorted(custom)]
 
 
 def insert_match(conn, match):
