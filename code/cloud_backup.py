@@ -12,8 +12,8 @@
   另存一份（evo.db.bak-restore-时间）→ 用 SQLite 的备份功能把下载的那份整个写进现在的数据库（不换文件，托盘和窗口开着的连接照样能用）
   → 放回展示名。Apex 开着时不能恢复（记录程序可能正在写）
 - 合并（2026-12-01 用户要的，账户页恢复弹窗的"合并进来"）：那一份里这台电脑没有的局加进来（开始、结束时间和玩家名一样算
-  同一局），这台电脑已有的不动，同一局两边不一样时以这台电脑为准；回大厅读到的段位、赛季数据也加没有的；游戏名归账号
-  合在一起。合并前另存 evo.db.bak-merge-时间，合完重新跑一遍大厅校准。见 merge()
+  同一局），这台电脑已有的不动，同一局两边不一样时以这台电脑为准；回大厅读到的段位、赛季数据、开箱流水也加没有的；
+  游戏名归账号合在一起。合并前另存 evo.db.bak-merge-时间，合完重新跑一遍大厅校准。见 merge()
 
 用法：python code/cloud_backup.py   → 打印这时候备份会传什么（不联网）
 """
@@ -289,9 +289,94 @@ def _merge_names(conn):
     return mapping
 
 
+def _pack_match_rank(main_row, src_row):
+    """判断两份数据库的开箱批次是否为同一笔开箱（0=不是，越高越精确）。"""
+    exact = ("recorded_at", "player_name", "quantity", "pack_type", "status", "source",
+             "reason", "qty_shot", "reward_shot", "heirloom")
+    if all(main_row[k] == src_row[k] for k in exact):
+        return 3
+    if (main_row["recorded_at"] != src_row["recorded_at"]
+            or main_row["player_name"] != src_row["player_name"]
+            or main_row["source"] != src_row["source"]):
+        return 0
+    # 同一物理开箱（如本地已核对或补记碎片，旧备份里仍是待核对/无碎片）：按截图凭证核对。
+    same_qty = bool(main_row["qty_shot"] and main_row["qty_shot"] == src_row["qty_shot"])
+    same_reward = bool(main_row["reward_shot"] and main_row["reward_shot"] == src_row["reward_shot"])
+    qty_conflict = bool(main_row["qty_shot"] and src_row["qty_shot"] and main_row["qty_shot"] != src_row["qty_shot"])
+    reward_conflict = bool(main_row["reward_shot"] and src_row["reward_shot"]
+                           and main_row["reward_shot"] != src_row["reward_shot"])
+    if (same_qty or same_reward) and not qty_conflict and not reward_conflict:
+        return 2
+    # 无凭证或补记碎片后换了奖励图的同一笔：同秒、同账号、同来源且数量和箱型一致。
+    if (main_row["quantity"] is not None and main_row["quantity"] == src_row["quantity"]
+            and main_row["pack_type"] == src_row["pack_type"] and not qty_conflict):
+        return 1
+    return 0
+
+
+def _merge_pack_batches(conn, pack_cols):
+    """合并开箱流水：同秒多批不丢、旧备份不重复插入已核对/已标碎片的批次，且保留同秒先后顺序。"""
+    src_rows = conn.execute("SELECT * FROM src.pack_batches ORDER BY recorded_at, batch_id").fetchall()
+    if not src_rows:
+        return 0
+    by_time = {}
+    for row in src_rows:
+        by_time.setdefault(row["recorded_at"], []).append(row)
+    added = 0
+    main_cols = [c for c in _columns(conn, "main", "pack_batches") if c != "batch_id"]
+    for recorded_at, group in by_time.items():
+        main_rows = conn.execute(
+            "SELECT * FROM main.pack_batches WHERE recorded_at = ? ORDER BY batch_id", (recorded_at,)
+        ).fetchall()
+        if not main_rows:
+            for row in group:
+                _copy_row(conn, "main.pack_batches", row, pack_cols)
+                added += 1
+            continue
+        used_main = set()
+        src_to_main = {}
+        for rank in (3, 2, 1):
+            for si, srow in enumerate(group):
+                if si in src_to_main:
+                    continue
+                for mi, mrow in enumerate(main_rows):
+                    if mi in used_main:
+                        continue
+                    if _pack_match_rank(mrow, srow) == rank:
+                        src_to_main[si] = mi
+                        used_main.add(mi)
+                        break
+        unmatched_src = [si for si in range(len(group)) if si not in src_to_main]
+        if not unmatched_src:
+            continue
+        matched_positions = [si for si in range(len(group)) if si in src_to_main]
+        needs_reorder = bool(matched_positions) and min(unmatched_src) < max(matched_positions)
+        if not needs_reorder:
+            for si in unmatched_src:
+                _copy_row(conn, "main.pack_batches", group[si], pack_cols)
+                added += 1
+            continue
+        # 同秒部分重叠且备份补入了更早的批次：按源序重排该秒，避免较早批次拿到更大的 batch_id 破坏保底顺序。
+        merged = []
+        for si, srow in enumerate(group):
+            if si in src_to_main:
+                merged.append(("main", main_rows[src_to_main[si]]))
+            else:
+                merged.append(("src", srow))
+        for mi, mrow in enumerate(main_rows):
+            if mi not in used_main:
+                merged.append(("main", mrow))
+        ids = [mrow["batch_id"] for mrow in main_rows]
+        conn.execute(f"DELETE FROM main.pack_batches WHERE batch_id IN ({','.join('?' * len(ids))})", ids)
+        for origin, row in merged:
+            _copy_row(conn, "main.pack_batches", row, main_cols if origin == "main" else pack_cols)
+        added += len(unmatched_src)
+    return added
+
+
 def _merge_tables(conn):
-    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据加进 main。返回各加了几条。"""
-    counts = {"matches": 0, "lobby": 0, "seasons": 0}
+    """把 src 里新增的对局、大厅读数、赛季数据和开箱流水加进 main，返回各加了几条。"""
+    counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
     have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
     children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
@@ -324,6 +409,13 @@ def _merge_tables(conn):
                 seen.add(key)
                 _copy_row(conn, "main.season_stats", row, season_cols)
                 counts["seasons"] += 1
+    src_pack_cols = _columns(conn, "src", "pack_batches")
+    if src_pack_cols:
+        main_pack_cols = _columns(conn, "main", "pack_batches")
+        pack_cols = [c for c in src_pack_cols if c in main_pack_cols and c != "batch_id"]
+        counts["packs"] = _merge_pack_batches(conn, pack_cols)
+        if counts["packs"]:
+            storage.rebuild_pack_counts(conn)
     return counts
 
 
@@ -345,9 +437,9 @@ def _merge_display_names(extras, mapping, db_path):
 
 def merge(device, day, db_path=DB_PATH):
     """把云端的一份备份合并进这台电脑（用户 12-01 定的）：那一份里这台电脑没有的局加进来（连同队友、读数、武器），
-    回大厅读到的段位、赛季数据也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
+    回大厅读到的段位、赛季数据、开箱流水也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
     （_merge_names），展示名只补这台电脑没有的。合并前先另存这台电脑的数据库（evo.db.bak-merge-时间）。
-    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons": 各加了几条, "saved"}。出错抛 AccountError，
+    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons", "packs": 各加了几条, "saved"}。出错抛 AccountError，
     这台电脑的数据库不动（合并在一个事务里，出错整个撤回）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能合并，关掉游戏再试")

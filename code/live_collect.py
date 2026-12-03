@@ -76,6 +76,7 @@ from in_match import InMatchWatcher
 from lobby import LobbyReader, LobbyWatcher
 from match_start import read_match_start
 from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
+from pack_counter import PackWatcher
 from paths import CAPTURES_DIR
 from player_name import PlayerNameReader
 from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
@@ -991,6 +992,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                               keep_all=lambda: other.keep_all, before_hand_over=summary.catch_up)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
     seasons = SeasonWatcher(engine, conn, post, log, lang=lang)  # 录入历史赛季数据（设置页的按钮）
+    packs = PackWatcher(engine, conn, log)
     recording = match_recording.MatchRecorder(log)  # 录像（设置里打开才录，默认关；见 match_recording.py）
     # 素材池（侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才存，默认关）：对局中每分钟随机一张、击杀数变了、"击倒"那一刻，
     # 存进 pool_queue/，托盘关了游戏以后传（见 pool_capture.py）
@@ -1093,8 +1095,12 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 lobby.update(screen, frame, now)
                 slow.lap("大厅")
                 seasons.update(screen, frame, now, in_match.active)  # 录入模式里：游戏里的数据页
+                # 开箱核对需要两张新帧，沿用的缓存画面不能再当成一张奖励图。
+                if feed.fresh:
+                    packs.update(frame, now, player_name=post.player_name, tick=tick, in_match=in_match.active,
+                                 screen=screen, seasons_showing=seasons.showing)
                 aspect.verify(frame, screen, in_match.active)  # 进入画面时拿游戏画面看一眼比例，对不上才核对（读完这一张才看，不耽误读数）
-                slow.lap("数据页和画面比例")
+                slow.lap("数据页、开箱和画面比例")
                 if screen is not None:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60 and not in_match.active:
@@ -1119,6 +1125,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
             elif in_match.active:
                 wait = match_interval
+            elif not on_summary and packs.active:
+                wait = packs.wait
             else:
                 wait = interval
             time.sleep(max(0, wait - (time.monotonic() - tick)))
@@ -1139,6 +1147,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         speed.stop()
         camera.release()
         dx_warnings.detach()
+        packs.finish(now)
         conn.close()
         left = sum(1 for p in run_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".jpg"))
         screenshots.prune(run_dir)  # 删掉空的分类文件夹；一张截图都没留下时，这次记录的文件夹也删掉
@@ -1160,7 +1169,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons  # 释放识别模型和截屏，交还内存
+        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs  # 释放识别模型和截屏，交还内存
         gc.collect()
     if status is not None:
         status["saved"] = saved
