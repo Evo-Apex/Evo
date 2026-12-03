@@ -269,9 +269,9 @@ class MatchRecorder:
                 idle = screen is None and not (in_match.active or in_match.own_view)
                 if screen == "lobby":
                     self._read_for(budget)
-                elif can_read and (screen in END_SCREENS or idle) and self.pending[0].get("mix_counter"):
+                elif can_read and (screen in END_SCREENS or idle):
                     # 成片合成期间玩家可能已离开结算或切出游戏，空闲时也继续补写本局击杀。
-                    self._read_kills(time.monotonic() + budget)
+                    self._read_for(budget, mix_only=True)
             return
         has_image = isinstance(frame, np.ndarray)
         previous_match = self.previous_start is not None and in_match.started == self.previous_start
@@ -640,17 +640,16 @@ class MatchRecorder:
                 said.append(f"{len(found)} 次{label}")
         return events, said, first_count
 
-    def _read_for(self, seconds):
-        """读存下的击杀那一行，读 seconds 秒（至少一块）：一局读完接着读下一局。"""
+    def _read_for(self, seconds, *, mix_only=False):
+        """读存下的击杀那一行，读 seconds 秒（至少一块）。允许在大厅之外只处理混合局。"""
         until = time.monotonic() + seconds
         while self.pending:
-            job = self.pending[0]
-            self._read_kills(until)
-            if (self.pending and self.pending[0] is job) or time.monotonic() >= until:
+            index = next((i for i, job in enumerate(self.pending) if job.get("mix_counter")), None) if mix_only else 0
+            if index is None or not self._read_kills(index, until) or time.monotonic() >= until:
                 return  # 这一局没读完（没时间了），或者 MP4 还没拼好
 
-    def _read_kills(self, until):
-        job = self.pending[0]
+    def _read_kills(self, index, until):
+        job = self.pending[index]
         mix_counter = job.get("mix_counter", False)
         first = True
         while job["next"] < len(job["snips"]) and (first or time.monotonic() < until):
@@ -659,11 +658,11 @@ class MatchRecorder:
             job["values"].append((t, self._read_snip(snip, mix_counter)))
             job["next"] += 1
         if job["next"] < len(job["snips"]) or not job["finished"].is_set():
-            return
-        self.pending.pop(0)
+            return False
+        self.pending.pop(index)
         self._drop_saved(job)
         if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
-            return
+            return True
         from_opening = job.get("mix_from_opening", False)
         events, said, first_count = self._counter_events(job["values"], mix_counter, from_opening)
         written = not events or add_events(job["path"], events)
@@ -679,6 +678,7 @@ class MatchRecorder:
             if keep_original:
                 self.log("录像：混合模式的击杀未能全部确认，只剪已识别的高光，保留整局")
             self._background(lambda: self._keep_only(job, keep_original), "录像剪高光")
+        return True
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 

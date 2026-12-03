@@ -1197,8 +1197,12 @@ def mixtape_publish_checks(tmp):
         im.active = False
         m.update(None, im, can_read=False)
         no_reads_during_summary = not json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+        ordinary = {"snips": [(1, 0)], "values": [], "next": 0, "finished": Event(), "path": None}
+        ordinary["finished"].set()
+        m.pending.insert(0, ordinary)
         m.update(None, im, can_read=True)
         idle_events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+        ordinary_waits_for_lobby = bool(m.pending) and m.pending[0] is ordinary and ordinary["next"] == 0
         m.close()
     events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
 
@@ -1222,8 +1226,9 @@ def mixtape_publish_checks(tmp):
     return {
         "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
         "成片补读前不发布暂定的击杀数字": not first_events,
-        "离开结算后即使没有识别到大厅，也在空闲时补写击杀": (
-            no_reads_during_match and no_reads_during_summary and bool(idle_events) and idle_events == events),
+        "离开结算后空闲时跳过普通局补写混合击杀": (
+            no_reads_during_match and no_reads_during_summary and ordinary_waits_for_lobby
+            and bool(idle_events) and idle_events == events),
         "终局补查能纠正误标，自动裁切使用最终的标记": (
             [(e["t"], e["kills"], e["count"]) for e in events] == [(4.5, 4, 2), (5.5, 5, 1)]
             and clipped == events),
