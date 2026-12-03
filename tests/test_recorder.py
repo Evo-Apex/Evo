@@ -1241,6 +1241,17 @@ def mixtape_publish_checks(tmp):
     resumed.mixture.read_counter = lambda hud, cell: int(cell[0, 0])
     resumed._read_for(2)
     restored_events = json.loads(pending_video.with_suffix(".json").read_text(encoding="utf-8"))["events"]
+    ready_video = tmp / "mix-ready.mp4"
+    ready_video.touch()
+    ready_video.with_suffix(".json").write_text('{"events": []}', encoding="utf-8")
+    m.pending = [{"snips": [], "values": [(1, {"kills": 1}), (2, {"kills": 1})], "next": 0,
+                  "mix_counter": True, "mix_from_opening": True, "path": ready_video, "finished": Event(),
+                  "keep_only": None, "ffmpeg": None, "out_dir": tmp, "limit": 10 ** 9}]
+    m.pending[0]["finished"].set()
+    m._save_pending()
+    ready = match_recording.MatchRecorder(lambda _: None, settings=dict, data_dir=tmp)
+    ready._read_for(2)
+    ready_events = json.loads(ready_video.with_suffix(".json").read_text(encoding="utf-8"))["events"]
     return {
         "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
         "成片补读前不发布暂定的击杀数字": not first_events,
@@ -1252,6 +1263,8 @@ def mixtape_publish_checks(tmp):
             and clipped == events),
         "关掉再打开后，混合模式也能沿用上游机制接着补标": (
             not resumed.pending and restored_events == [{"t": 4, "kind": "kill", "kills": 4, "count": 2}]),
+        "重启后已经读完的击杀也能直接补写，并保留开局基准": (
+            not ready.pending and ready_events == [{"t": 1, "kind": "kill", "kills": 1, "count": 1}]),
     }
 
 

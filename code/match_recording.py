@@ -651,6 +651,8 @@ class MatchRecorder:
     def _read_kills(self, index, until):
         job = self.pending[index]
         mix_counter = job.get("mix_counter", False)
+        if mix_counter:
+            self._prepare_mixture()  # 待补写的存档可能已经读完所有截图，只差生成标记。
         first = True
         while job["next"] < len(job["snips"]) and (first or time.monotonic() < until):
             first = False
@@ -666,7 +668,11 @@ class MatchRecorder:
             return True
         from_opening = job.get("mix_from_opening", False)
         events, said, first_count = self._counter_events(job["values"], mix_counter, from_opening)
-        written = not events or add_events(job["path"], events)
+        try:
+            written = not events or add_events(job["path"], events)
+        except OSError as e:
+            self.log(f"录像：高光标记写不进去（{e}），保留整局")
+            return True
         if events and written:
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
