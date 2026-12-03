@@ -257,9 +257,14 @@ class MatchRecorder:
             if self.deferred_banner or new_match:
                 self.deferred_banner = False
                 self._start(in_match)
-            elif self.pending and (screen == "lobby" or
-                                   can_read and screen in END_SCREENS and self.pending[0].get("mix_counter")):
-                self._read_for(self.rules["kills"].get("read_seconds", 0.3))
+            elif self.pending:
+                budget = self.rules["kills"].get("read_seconds", 0.3)
+                idle = screen is None and not (in_match.active or in_match.own_view)
+                if screen == "lobby":
+                    self._read_for(budget)
+                elif can_read and (screen in END_SCREENS or idle) and self.pending[0].get("mix_counter"):
+                    # 成片合成期间玩家可能已离开结算或切出游戏，空闲时也继续补写本局击杀。
+                    self._read_kills(time.monotonic() + budget)
             return
         has_image = isinstance(frame, np.ndarray)
         previous_match = self.previous_start is not None and in_match.started == self.previous_start

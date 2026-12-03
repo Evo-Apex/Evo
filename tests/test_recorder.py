@@ -1163,6 +1163,18 @@ def mixtape_publish_checks(tmp):
     clipped = []
     with patch.object(match_recording.highlights, "keep_only", side_effect=lambda *a, **kw:
                       clipped.extend(json.loads(sidecar.read_text(encoding="utf-8"))["events"])):
+        m._finish()
+        for worker in m.workers:
+            worker.join()
+        # 录像已存好，但玩家已切出游戏，后续截图认不出大厅或结算画面。
+        im.active = True
+        m.update(None, im, can_read=True)
+        no_reads_during_match = not json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+        im.active = False
+        m.update(None, im, can_read=False)
+        no_reads_during_summary = not json.loads(sidecar.read_text(encoding="utf-8"))["events"]
+        m.update(None, im, can_read=True)
+        idle_events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
         m.close()
     events = json.loads(sidecar.read_text(encoding="utf-8"))["events"]
 
@@ -1186,6 +1198,8 @@ def mixtape_publish_checks(tmp):
     return {
         "混合计数不在对局中读，总结读数优先": no_live_reads and waits_for_summary,
         "成片补读前不发布暂定的击杀数字": not first_events,
+        "离开结算后即使没有识别到大厅，也在空闲时补写击杀": (
+            no_reads_during_match and no_reads_during_summary and bool(idle_events) and idle_events == events),
         "终局补查能纠正误标，自动裁切使用最终的标记": (
             [(e["t"], e["kills"], e["count"]) for e in events] == [(4.5, 4, 2), (5.5, 5, 1)]
             and clipped == events),
