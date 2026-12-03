@@ -57,7 +57,7 @@ import process_info
 import recorder
 from hud import Snip
 from control_killfeed import ControlKillFeed
-from in_match import END_SCREENS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
+from in_match import END_SCREENS, SAME_MATCH_SECONDS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
 from layout import Mapping
 from paths import DATA_DIR
 
@@ -185,6 +185,7 @@ class MatchRecorder:
         self.mixture = None
         self.capture_stopped = None
         self.deferred_banner = False
+        self.recorded_opening, self.covered_at = None, 0.0
         self.opening_hint = None
         self.opening_previous = None
         self.previous_start = None  # 混合横幅已开录时，战绩观察器可能还留着上一局
@@ -233,6 +234,11 @@ class MatchRecorder:
         self._warm_up(screen, tick)
         if screen == "lobby" or screen in END_SCREENS or in_match.own_view:
             self.opening_latched = False
+        same_match = (self.rec is not None and self.genuine and not self.waiting_for_results and not in_match.done
+                      and in_match.started is not None and in_match.started == self.covered)
+        if same_match and opening and opening == self.recorded_opening:
+            if screen == "match_start" or tick - self.covered_at <= SAME_MATCH_SECONDS:
+                opening = None  # 用与战绩观察器一致的容错窗口处理同一局闪回的混合横幅。
         if opening and self.opening_latched:
             opening = None
         if opening:
@@ -241,7 +247,8 @@ class MatchRecorder:
             screen = "match_start"  # 只用于录像，战绩统计继续用原来的画面分类
         if self.rec is not None:
             if screen == "match_start" and (opening or not self.genuine or self.waiting_for_results
-                                             or self.mix_mode is not None and self.covered is not BANNER):
+                                             or self.mix_mode is not None and self.covered is not BANNER
+                                             and not same_match):
                 self._finish()
                 self.covered = None
             else:
@@ -414,6 +421,7 @@ class MatchRecorder:
             self._say_once(f"录像：录不了（{e}）")
             return
         self.rec, self.state, self.top = rec, in_match.state, None
+        self.recorded_opening, self.covered_at = opening, self.clock()
         self.previous_start = in_match.started if old_match else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
         self._reset_highlight_tracking()
@@ -544,6 +552,7 @@ class MatchRecorder:
         """对局中：从 InMatchWatcher 记下的状态里看出事件。"""
         if self.covered in (None, BANNER) and in_match.started is not None:
             self.covered = in_match.started
+            self.covered_at = self.clock()
         if in_match.state != self.state:
             event = TRANSITIONS.get((self.state, in_match.state))
             if event:

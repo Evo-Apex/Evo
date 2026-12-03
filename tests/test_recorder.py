@@ -867,6 +867,30 @@ def mixtape_exit_checks(tmp):
 
     frame = np.zeros((1080, 1920, 3), np.uint8)
     checks = {}
+    for screen, repeated, delay in [("match_start", None, 1), (None, ("控制", "control"), 1),
+                                    ("match_start", ("控制", "control"), 1),
+                                    (None, ("控制", "control"), match_recording.SAME_MATCH_SECONDS + 1)]:
+        FakeRecording.made, FakeRecording.fail = [], None
+        now = [0]
+        recording = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
+            factory=FakeRecording, clock=lambda: now[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+        view = FakeInMatch()
+        recording.update(None, view, frame, opening=("控制", "control"))
+        first = recording.rec
+        view.started, view.active, view.own_view = 1, True, True
+        recording.update(None, view, frame)
+        view.own_view = False
+        now[0] = delay
+        recording.update(screen, view, frame, opening=repeated)
+        if delay <= match_recording.SAME_MATCH_SECONDS:
+            checks[f"同一局的横幅闪回不分割录像（{screen}, {repeated}）"] = (
+                recording.rec is first and len(FakeRecording.made) == 1)
+        else:
+            checks["超过同局判断窗口后，同一模式的新横幅仍可开新录像"] = (
+                recording.rec is not first and len(FakeRecording.made) == 2)
+        recording.close()
+
     for exit_kind in ("lobby", "timeout", "next"):
         FakeRecording.made, FakeRecording.fail = [], None
         tick = [0]
