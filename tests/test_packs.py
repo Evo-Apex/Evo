@@ -308,6 +308,16 @@ def watcher_checks(out, folder):
             pend is not None and pend["status"] == "pending" and pend["quantity"] is None
             and len(p_shots) == 2 and p_shots[0] != p_shots[1]
             and all(p.is_file() and p.read_bytes()[8:12] == b"WEBP" for p in p_shots))
+        pack_log_text = watcher.log_path.read_text(encoding="utf-8") if watcher.log_path.is_file() else ""
+        out["开箱日志单独写入 logs/packs.log，记录关键状态与入库且不污染主日志"] = (
+            watcher.log_path == paths.LOG_DIR / "packs.log"
+            and "开箱计数器已启动" in pack_log_text
+            and "选择页 1 × 稀有" in pack_log_text
+            and "识别到单包奖励页" in pack_log_text
+            and "已记账：+1 稀有（单包，已确认，凭证：数量图+奖励图）" in pack_log_text
+            and "待核对：" in pack_log_text
+            and "开箱前的数量没有稳定读到" in pack_log_text
+            and not any("选择页 1 × 稀有" in line for line in logs))
 
     screens = {"选择": Screen("chooser", 1, "稀有"), "动画": Screen("other"), "奖励": Screen("single")}
     with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]):

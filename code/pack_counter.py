@@ -2,10 +2,33 @@
 
 import sqlite3
 from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
 
 import storage
 from pack_vision import UNKNOWN, PackScreenDetector, load_packs_config, save_receipt_webp
-from paths import CAPTURES_DIR
+from paths import CAPTURES_DIR, LOG_DIR
+
+PACK_LOG_MAX_BYTES = 1_000_000
+PACK_LOG_BACKUPS = 3
+
+
+def _append_pack_log(path, now, message):
+    """把开箱日志单独追加写入 logs/packs.log，按 1 MB 轮转且不长期占着文件句柄。"""
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size >= PACK_LOG_MAX_BYTES:
+            for i in range(PACK_LOG_BACKUPS - 1, 0, -1):
+                src = path.with_name(f"{path.name}.{i}")
+                dst = path.with_name(f"{path.name}.{i + 1}")
+                if src.is_file():
+                    src.replace(dst)
+            path.replace(path.with_name(f"{path.name}.1"))
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{now:%Y-%m-%d %H:%M:%S} {message}\n")
+    except OSError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -236,13 +259,16 @@ class PackCounter:
 class PackWatcher:
     """实战采集的开箱观察器，和对局记录共用引擎与数据库。"""
 
-    def __init__(self, engine, conn, log, *, folder=None):
+    def __init__(self, engine, conn, log, *, folder=None, log_path=None):
         self.detector = PackScreenDetector(engine)
         self.counter = PackCounter(self._save)
         self.conn, self.log = conn, log
         self.folder = CAPTURES_DIR / "packs" if folder is None else folder
+        self.log_path = LOG_DIR / "packs.log" if log_path is None else Path(log_path)
         self.saved = 0
         self.receipt_info = None
+        self._last_trace = None
+        self._pack_log(datetime.now(), "开箱计数器已启动，等待进入开箱页面")
 
     @property
     def active(self):
@@ -252,10 +278,52 @@ class PackWatcher:
     def wait(self):
         return self.counter.interval
 
+    def _pack_log(self, now, message):
+        _append_pack_log(self.log_path, now, message)
+
+    def _trace(self, now, screen, was_chooser, had_transition):
+        """只在开箱关键状态变化时写入独立的 logs/packs.log，避免刷屏也不混进 evo.log。"""
+        if screen.page == "chooser":
+            selected = self.counter.locked if screen.holding else self.counter.selected
+            qty = selected.quantity if selected is not None else screen.quantity
+            pack_type = selected.pack_type if selected is not None else screen.pack_type
+            key = ("chooser", bool(screen.holding), qty, pack_type)
+            if key == self._last_trace:
+                return
+            self._last_trace = key
+            if screen.holding:
+                desc = f"{qty} × {pack_type}" if qty is not None else f"暂未读到数量（{pack_type}）"
+                self._pack_log(now, f"长按开启 {desc}")
+            elif qty is not None:
+                self._pack_log(now, f"选择页 {qty} × {pack_type}")
+            elif not was_chooser:
+                self._pack_log(now, "进入选择页（暂未读到数量）")
+            return
+        if was_chooser:
+            if screen.page == "outside":
+                self._last_trace = ("outside",)
+                self._pack_log(now, "离开选择页，已取消本次选择")
+                return
+            if self.counter.transition is not None:
+                sel = self.counter.transition.selection
+                desc = f"已锁定 {sel.quantity} × {sel.pack_type}" if sel is not None else "未锁定数量"
+                self._last_trace = ("transition", desc)
+                self._pack_log(now, f"离开选择页进入动画（{desc}）")
+                return
+        if screen.page in ("batch", "single"):
+            key = ("reward", screen.page)
+            if key != self._last_trace:
+                self._last_trace = key
+                kind = "批量" if screen.page == "batch" else "单包"
+                self._pack_log(now, f"识别到{kind}奖励页")
+        elif screen.page == "other" and not had_transition and self._last_trace not in (None, ("other",)):
+            self._last_trace = ("other",)
+
     def update(self, frame, now, player_name=None, *, tick=None, in_match=False, screen=None, seasons_showing=False):
         if in_match or screen not in (None, "lobby") or seasons_showing:
             if self.active:
                 self.counter.interrupt(defer_save=True)
+                self._last_trace = None
             return
         if screen == "lobby":
             # 大厅由实战采集认定，直接结束开箱选择。
@@ -263,17 +331,23 @@ class PackWatcher:
                 self.finish(now)
             return
         try:
+            was_chooser = self.counter.chooser
+            had_transition = self.counter.transition is not None
             detected = self.detector.read(frame)
             if self.counter.observe(detected, now.timestamp() if tick is None else tick, frame) is not None:
                 # 奖励稳定后再写，沿用确认这批时认到的账号。
                 self.receipt_info = now, player_name
+            self._trace(now, detected, was_chooser, had_transition)
         except (OSError, sqlite3.Error) as err:
+            self._pack_log(now, f"保存开箱记录失败：{err}")
             self.log(f"[{now:%H:%M:%S}] 保存开箱记录失败：{err}")
 
     def finish(self, now):
         try:
             self.counter.finish()
+            self._last_trace = None
         except (OSError, sqlite3.Error) as err:
+            self._pack_log(now, f"保存开箱记录失败：{err}")
             self.log(f"[{now:%H:%M:%S}] 保存开箱记录失败：{err}")
 
     def _save(self, batch, reward_frame, quantity_frame):
@@ -285,6 +359,13 @@ class PackWatcher:
                                       reason=batch.reason, qty_shot=qty_shot, reward_shot=reward_shot,
                                       recorded_at=recorded_at, player_name=player_name, heirloom=batch.heirloom)
         self.saved += 1
+        kind = "批量" if batch.kind == "batch" else "单包"
+        shots = "+".join(name for name, ok in (("数量图", bool(qty_shot)), ("奖励图", bool(reward_shot))) if ok) or "无截图"
+        if batch.status == "confirmed":
+            self._pack_log(recorded_at, f"已记账：+{batch.quantity} {batch.pack_type}（{kind}，已确认，凭证：{shots}）")
+        else:
+            self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）")
         if batch.heirloom:
             message = "保底进度已重置" if batch.status == "confirmed" else "确认这批记录后将重置保底进度"
+            self._pack_log(recorded_at, f"开出传家宝碎片，{message}")
             self.log(f"[{recorded_at:%H:%M:%S}] 开出传家宝碎片，{message}")
