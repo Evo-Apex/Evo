@@ -276,16 +276,22 @@ class ControlKillFeed:
             if not victim:
                 continue
             identified[id(event)] = victim
-            floor = max(start, used_victims.get(victim, float("-inf")))
+            floor, previous_notice = used_victims.get(victim, (start, float("-inf")))
             onset = self._earliest(engine, frames, own, victim, floor)
             if onset is None:
+                # 同一提示紧接着被标了两次时，新播报的搜索范围会排除其原始行。
+                # 只在重新确认同一条物理播报后去重，不用名字单独判定。
+                if floor > start and event["t"] - previous_notice <= self.cfg["dedup_seconds"]:
+                    original = self._earliest(engine, frames, own, victim, start)
+                    if original is not None and self._same_broadcast(broadcasts, *original):
+                        duplicates.add(id(event))
                 continue
             earliest, row = onset
             if self._same_broadcast(broadcasts, earliest, row):
                 duplicates.add(id(event))
                 continue
             broadcasts.append((earliest, row))
-            used_victims[victim] = earliest + self.cfg["row_lifetime"]
+            used_victims[victim] = earliest + self.cfg["row_lifetime"], event["t"]
             if event["t"] - earliest >= self.cfg["min_shift_seconds"]:
                 event["t"] = round(earliest, 3)
                 changed += 1

@@ -1130,6 +1130,22 @@ def control_feed_checks():
     with patch.object(control_killfeed, "_find_kills",
                       return_value=[("甲乙", 350, top_row), ("甲己", 350, bottom_row)]):
         feed._recover(simultaneous, recognize, "本人", 0)
+
+    first_notice, duplicate_notice, fresh_notice, later_notice = [{"kind": "kill", "t": t}
+                                                                  for t in (11.0, 12.0, 15.0, 22.0)]
+    same_target = [first_notice, duplicate_notice, fresh_notice, later_notice]
+    shared_frames = ((10.0, b"hit"), (10.3, b"hit"))
+    textured = np.zeros_like(piece)
+    textured[39:50, 280:490] = rng.integers(30, 220, (11, 210), dtype=np.uint8)
+    feed.losses.clear()
+    feed.notices = [(first_notice, [piece], shared_frames + ((11.0, b"empty"),)),
+                    (duplicate_notice, [piece], shared_frames + ((12.0, b"empty"),)),
+                    (fresh_notice, [piece], shared_frames + ((14.4, b"hit"), (15.0, b"empty"))),
+                    (later_notice, [piece], ((21.0, b"hit"), (21.3, b"hit"), (22.0, b"empty")))]
+    with patch.object(feed, "_own", return_value="本人"), \
+         patch.object(control_killfeed, "_victim", return_value=("对手名字", 0.99)), \
+         patch.object(control_killfeed, "_decode", side_effect=lambda blob, flags=None: textured if blob == b"hit" else None):
+        feed.align(same_target, engine=lambda _: names)
     return {
         "同屏互相击杀，只用本人在左侧的播报": row is not None and row[1].mean() == 200,
         "本人头像刚消失时仍留播报，随后停止缓存": transition_ok,
@@ -1140,6 +1156,8 @@ def control_feed_checks():
         "同一秒内有两个不同对手，补记不会吞掉第二杀": different == 1 and len(close_kills) == 2,
         "同一条播报被文字识别成两个名字，仍只补记一次": repeats == [{"t": 6, "kind": "kill"}],
         "同一帧两条不同的击杀播报仍各记一次": simultaneous == [{"t": 6, "kind": "kill"}] * 2,
+        f"两次评分都认出同一对手时，按原始播报去重并保留后来的真实击杀（{same_target}）": (
+            same_target == [{"t": t, "kind": "kill"} for t in (10.0, 15.0, 21.0)]),
         "两帧核对能补记死亡前后的漏杀，单张截图不记，已有标记不重复": (
             one == 0 and recovered == 1 and duplicate == 0 and events == [{"t": 6, "kind": "kill"}]),
     }
