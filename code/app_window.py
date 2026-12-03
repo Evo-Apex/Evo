@@ -29,12 +29,31 @@ from paths import DATA_DIR
 USER_AGENT = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               f"EvoApp/{storage.APP_VERSION}")  # 面板网页看到 EvoApp，就显示自定义标题栏
 WM_NCLBUTTONDOWN = 0x00A1
+GWL_STYLE = -16
+WS_SYSMENU = 0x00080000
+WS_MINIMIZEBOX = 0x00020000
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+SW_RESTORE = 9
 HIT = {"caption": 2, "left": 10, "right": 11, "top": 12, "topleft": 13, "topright": 14,
        "bottom": 15, "bottomleft": 16, "bottomright": 17}
 
 _user32 = ctypes.WinDLL("user32")
 _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.SendMessageW.restype = ctypes.c_ssize_t
+_user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.GetWindowLongW.restype = ctypes.c_long
+_user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+_user32.SetWindowLongW.restype = ctypes.c_long
+_user32.SetWindowPos.argtypes = [
+    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+]
+_user32.SetWindowPos.restype = wintypes.BOOL
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.ShowWindow.restype = wintypes.BOOL
 _dwmapi = ctypes.WinDLL("dwmapi")
 
 
@@ -205,7 +224,7 @@ class WindowApi:
             from System.Windows.Forms import FormWindowState
 
             if form.WindowState == FormWindowState.Minimized:
-                form.WindowState = FormWindowState.Normal
+                _user32.ShowWindow(wintypes.HWND(form.Handle.ToInt64()), SW_RESTORE)
             form.Show()
             form.TopMost = True  # 先置顶再取消，才能从别的程序后面跳到最前
             form.TopMost = False
@@ -228,6 +247,21 @@ def _png_bytes(data_url):
     return data
 
 
+def _enable_taskbar_minimize(form):
+    """无边框窗口（FormBorderStyle.None）会被 WinForms 去掉 WS_MINIMIZEBOX / WS_SYSMENU，
+    导致在任务栏点击 Evo 图标无法最小化。补回这两个样式位（不加 WS_CAPTION / WS_THICKFRAME，
+    所以不会出现系统标题栏或边框），让任务栏单击最小化 / 还原生效。"""
+    hwnd = wintypes.HWND(form.Handle.ToInt64())
+    style = _user32.GetWindowLongW(hwnd, GWL_STYLE)
+    wanted = style | WS_MINIMIZEBOX | WS_SYSMENU
+    if wanted != style:
+        _user32.SetWindowLongW(hwnd, GWL_STYLE, wanted)
+        _user32.SetWindowPos(
+            hwnd, 0, 0, 0, 0, 0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+
+
 def _set_corners(form, preference):
     """Windows 11 的窗口四角：2 = 圆角（DWMWCP_ROUND），1 = 直角（DWMWCP_DONOTROUND）。旧版 Windows 不支持就算了。"""
     hwnd = wintypes.HWND(form.Handle.ToInt64())
@@ -236,7 +270,8 @@ def _set_corners(form, preference):
 
 
 def _style_window(window):
-    """Windows 11：窗口四角改成圆角（没有边框的窗口默认是直角）。"""
+    """Windows 11：窗口四角改成圆角（没有边框的窗口默认是直角），并确保任务栏点击能最小化。"""
+    _enable_taskbar_minimize(window.native)
     _set_corners(window.native, 2)
 
 
@@ -269,7 +304,11 @@ def run(url, focus=None):
     )
     api._window = window
 
-    def before_show():  # 在窗口线程里、窗口显示之前：先盖上启动画面，窗口一出来就有
+    def before_show():  # 在窗口线程里、窗口显示之前：先补回任务栏最小化样式，再盖上启动画面
+        try:
+            _enable_taskbar_minimize(window.native)
+        except Exception:  # noqa: BLE001 补样式失败时不影响打开窗口
+            pass
         try:
             api._splash = splash.Splash(window.native, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色
