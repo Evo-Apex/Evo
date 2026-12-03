@@ -7,6 +7,7 @@ import json
 import math
 import re
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import cache
@@ -49,7 +50,9 @@ class Button:
 
 
 def compact_text(text):
-    return "".join(text.split()).upper()
+    # 去掉左上角 cl_showpos 等叠加点导致的拉丁字母变音附标（如 Ä -> A），不改动中文与全角标点。
+    clean = "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
+    return "".join(clean.split()).upper()
 
 
 def matches_hold_label(label):

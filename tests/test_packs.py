@@ -21,7 +21,7 @@ import panel_app
 import paths
 import storage
 from pack_counter import PackCounter, PackWatcher
-from pack_vision import UNKNOWN, LineReader, PackScreenDetector, Screen, find_button, save_receipt_webp
+from pack_vision import UNKNOWN, LineReader, PackScreenDetector, Screen, compact_text, find_button, save_receipt_webp
 
 SAMPLE = fake_game.SHOTS / "packs" / "chooser-4x3.webp"
 REWARD_SAMPLES = Path(os.environ.get("EVO_PACK_REWARD_SAMPLES", SAMPLE.parent))
@@ -47,6 +47,9 @@ def vision_checks(out):
     engine.return_value = SimpleNamespace(txts=("SS", "PACK REWARDS"), scores=(0.51, 0.96))
     out["标题左侧黏入低置信 cl_showpos 杂字时仍能提取高置信标题后缀"] = (
         reader.read_suffixes("cl-title", line, minimum=0.82) == ["PACKREWARDS"])
+    out["标题字母受 cl_showpos 叠加产生变音符时折叠回基础字母且保留中文全角标点"] = (
+        compact_text("PÄCK REWÄRDS") == "PACKREWARDS"
+        and compact_text("普通（蓝色）") == "普通（蓝色）")
     lazy = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
     out["空白画面通过外观排除，不加载识别引擎"] = (
         PackScreenDetector(lazy).read(BLACK).page == "other" and lazy.loads == 0 and lazy.calls == 0)
