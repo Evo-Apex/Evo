@@ -460,12 +460,19 @@ def packaging_checks(tmp):
         old = pack()
         (fake / obs_lite.FINGERPRINT_NAME).write_text(json.dumps({"files": obs_lite.fingerprint()}), encoding="utf-8")
         redone = pack()  # 重做以后（指纹又对上了）照常打
+        hook = fake / "core/win-capture/data/graphics-hook64.dll"
+        hook.parent.mkdir(parents=True)
+        hook.write_bytes(b"unexpected game capture file")
+        unexpected_hook = pack()
+        hook.unlink()
         (fake / "core/obs-websocket/obs-websocket.dll").write_bytes(b"x" * 1_200_000)  # OBS 原来的控制接口
         original = pack()
     finally:
         build.OBS_BUILD, build.DIST, obs_lite.FINGERPRINT_FILES = real
     out[f"打包：内置 OBS 放进 Evo\\obs，不带 config；许可证说明写上 OBS 33.0.1、GPL、源码地址（{first or '打成了'}）"] = (
         first is None and copied and "OBS Studio 33.0.1" in note and "GPL" in note and "github.com/obsproject/obs-studio" in note)
+    out["打包：指纹正确的 OBS 里混入游戏采集文件也停下"] = (
+        unexpected_hook is not None and "graphics-hook64.dll" in unexpected_hook)
     out[f"打包：小插件的源码改过了、dist/obs 没重做就停下（{edited}）；没有指纹的旧精简版也停下（{old}）；"
         f"重做以后照常打；控制接口是 OBS 原来的就不打包（{original[:30] if original else original}…）"] = (
         edited is not None and "obs_evo_control.c" in edited and "python tools/obs_lite.py" in edited

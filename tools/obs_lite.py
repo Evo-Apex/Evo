@@ -136,6 +136,12 @@ def folder_size(path):
     return sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
 
 
+def game_capture_files(folder):
+    """列出打包范围内游戏采集专用的文件；运行产生的 config 不打包。"""
+    relative = (p.relative_to(folder) for pattern in HOOK_PATTERNS for p in folder.rglob(pattern) if p.is_file())
+    return sorted(str(p) for p in relative if p.parts[0] != "config")
+
+
 def make(src, out=OUT):
     src, out = Path(src), Path(out)
     exe = src / "bin" / "64bit" / "obs64.exe"
@@ -182,7 +188,7 @@ def make(src, out=OUT):
     absent = [n for n in KEEP if not (out / "core" / n / f"{n}.dll").is_file()]
     if fake or absent:
         raise SystemExit(f"录像要的插件不对：没有 {absent}，是空壳 {fake}")
-    hooks = sorted(str(p.relative_to(out)) for pattern in HOOK_PATTERNS for p in out.rglob(pattern))
+    hooks = game_capture_files(out)
     if hooks:
         raise SystemExit(f"精简版里还有游戏采集（注入游戏）用的文件：{hooks}（OBS 换了版本、挪了位置？加进 DROP_HOOK）")
     unknown = sorted(set(names) - DROP_PLUGINS - set(KEEP))

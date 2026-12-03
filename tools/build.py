@@ -143,6 +143,9 @@ def add_obs():
     why = obs_lite.stale(OBS_BUILD)
     if why:
         raise SystemExit(f"内置 OBS 的小插件的源码改过了、dist/obs 还是旧的（{why}）：先运行 python tools/obs_lite.py")
+    hooks = obs_lite.game_capture_files(OBS_BUILD)
+    if hooks:
+        raise SystemExit(f"精简版 OBS 还有游戏采集文件（{'、'.join(hooks)}）：重新运行 python tools/obs_lite.py")
     shutil.copytree(OBS_BUILD, DIST / "obs", ignore=lambda folder, names: {"config"} if Path(folder) == OBS_BUILD else set())
     build_txt = (OBS_BUILD / "BUILD.txt").read_text(encoding="utf-8")
     found = re.search(r"OBS Studio (\d+\.\d+\.\d+)", build_txt)
