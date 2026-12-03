@@ -374,9 +374,11 @@ class PackScreenDetector:
                     and _within(wh, rules["upper_height_range"], height)):
                 continue
             remaining = compact_text(self.reader.read("remaining", trim_line(lower, mask), minimum=rules["min_ocr"]))
-            if any(word in remaining for word in self.cfg["remaining_words"]):
+            # 库存文字的首字偶尔读错。通过上下两行的布局后，仍须核对上方的完整包名。
+            if (any(word in remaining for word in self.cfg["remaining_words"])
+                    or remaining.endswith(tuple(self.cfg["remaining_suffixes"]))):
                 caption = compact_text(self.reader.read("apex", trim_line(upper, white), minimum=rules["min_ocr"]))
-                if rules["caption_prefix"] in caption and any(word in caption for word in self.cfg["pack_words"]):
+                if caption.startswith(rules["caption_prefix"]) and any(word in caption for word in self.cfg["pack_words"]):
                     return True
         return False
 
@@ -455,8 +457,10 @@ class PackScreenDetector:
             if upgrade:
                 amount, held = upgrade, True
         quantity = int(next(group for group in amount.groups() if group)) if amount else None
+        # 白边仍在但一帧没有读到文字时，沿用尚未过期的数量。
+        selection_changed = not button.orange and bool(label) and amount is None and not held
         return Screen("chooser", quantity, self._pack_type(frame, button), held,
-                      selection_changed=not button.orange and amount is None)
+                      selection_changed=selection_changed)
 
     def _has_heirloom(self, frame, page):
         rules = self.cfg["heirloom"]

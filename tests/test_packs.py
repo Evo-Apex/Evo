@@ -16,11 +16,12 @@ from fake_game import BLACK, FakeCamera, load, report, run_collect
 
 import cloud_backup
 import ocr
+import pack_counter
 import panel_app
 import paths
 import storage
 from pack_counter import PackCounter, PackWatcher
-from pack_vision import UNKNOWN, LineReader, PackScreenDetector, Screen, save_receipt_webp
+from pack_vision import UNKNOWN, LineReader, PackScreenDetector, Screen, find_button, save_receipt_webp
 
 SAMPLE = fake_game.SHOTS / "packs" / "chooser-4x3.webp"
 REWARD_SAMPLES = Path(os.environ.get("EVO_PACK_REWARD_SAMPLES", SAMPLE.parent))
@@ -49,6 +50,37 @@ def vision_checks(out):
     lazy = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
     out["空白画面通过外观排除，不加载识别引擎"] = (
         PackScreenDetector(lazy).read(BLACK).page == "other" and lazy.loads == 0 and lazy.calls == 0)
+
+    button_frame = cv2.copyMakeBorder(BLACK, 0, 0, 440, 440, cv2.BORDER_CONSTANT)
+    button_frame[1200:1204, 1712:2180] = (225, 225, 225)
+    button_frame[1316:1320, 1740:2152] = (138, 136, 152)
+    button = find_button(button_frame)
+    out["3440×1440 白边按钮能配对 BGR 138、136、152 的暗底边"] = (
+        button is not None and not button.orange and abs(button.top - 1200) <= 2 and abs(button.bottom - 1316) <= 2)
+    button_frame[1200:1204, 1712:2180] = (65, 120, 215)
+    hovered = find_button(button_frame)
+    out["悬停橙边也能配对同样的暗底边"] = hovered is not None and hovered.orange
+    detector = PackScreenDetector(Mock())
+    with patch.object(detector.reader, "read", return_value=""):
+        out["白边按钮仍在但少读一帧文字时保留选择"] = detector._chooser(button_frame, button) == Screen("chooser")
+    with patch.object(detector.reader, "read", return_value="RESET"):
+        out["白边按钮读到另一种操作时标记选择已变"] = detector._chooser(
+            button_frame, button).selection_changed
+
+    stacked = BLACK.copy()
+    for start, y, count, color in ((1270, 1240, 9, (240, 240, 240)), (1270, 1265, 7, (40, 100, 220))):
+        for x in range(start, start + count * 18, 18):
+            stacked[y:y + 15, x:x + 11] = color
+    for remaining, caption, expected in (
+        ("刺余数", "APEX组合包", True), ("刺餘數", "APEX組合包", True), ("剩餘", "APEX組合包", True),
+        ("REMAINING", "APEX PACK", True), ("刺余数", "商店", False), ("刺余数", "组合包", False),
+        ("刺余数", "APEX", False), ("刺余数", "GET APEX PACKS", False), ("购买", "APEX组合包", False),
+    ):
+        labels = {"remaining": remaining, "apex": caption}
+        with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: labels[name]) as read:
+            passed = detector._single(stacked) == expected
+            out[f"单包库存行 {remaining}、标题 {caption}：{expected}"] = (
+                passed and not detector._single(BLACK) and read.call_count == (1 if remaining == "购买" else 2))
 
     single = BLACK.copy()
     h, w = single.shape[:2]
@@ -110,6 +142,48 @@ def real_sample_checks(out):
         and engine._engine.use_rec)
 
 
+def real_video_checks(out, folder):
+    video = os.environ.get("EVO_PACK_REPLAY_VIDEO")
+    if not video:
+        return
+    origin = datetime(2026, 12, 3, 12)
+    for name, mode in (("INTER_LINEAR", cv2.INTER_LINEAR), ("INTER_AREA", cv2.INTER_AREA)):
+        cap = cv2.VideoCapture(video)
+        try:
+            if not cap.isOpened():
+                raise ValueError(f"打不开开箱录像：{video}")
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            root = folder / name
+            engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+            logs = []
+            with closing(storage.connect(root / "evo.db")) as conn:
+                watcher = PackWatcher(engine, conn, logs.append, folder=root / "receipts",
+                                      log_path=root / "packs.log")
+                frame_number, due = 0, 0.0
+                while cap.grab():
+                    at = frame_number / fps
+                    frame_number += 1
+                    if at + 1e-9 < due:
+                        continue
+                    ok, frame = cap.retrieve()
+                    if not ok:
+                        raise ValueError(f"开箱录像第 {frame_number} 帧解码失败")
+                    frame = cv2.resize(frame, (3142, 2160), interpolation=mode)
+                    watcher.update(frame, origin + timedelta(seconds=at), tick=at)
+                    due = at + watcher.wait
+                watcher.finish(origin + timedelta(seconds=frame_number / fps))
+                rows = [tuple(row) for row in conn.execute(
+                    "SELECT quantity, pack_type, status, heirloom FROM pack_batches ORDER BY batch_id")]
+            log = watcher.log_path.read_text(encoding="utf-8")
+            det_rec = bool(engine.calls and engine._engine.use_det and engine._engine.text_det is not None
+                           and engine._engine.use_rec)
+            print(f"  {name} 3142×2160：{rows}，Det + Rec={det_rec}（{engine.calls} 次），evo.log {len(logs)} 行")
+            out[f"真实 16:11 录像 {name} 写入一批 +1 稀有"] = (
+                rows == [(1, "稀有", "confirmed", 0)] and log.count("已记账：+1 稀有") == 1 and det_rec and not logs)
+        finally:
+            cap.release()
+
+
 def counter_checks(out):
     def replay(*screens):
         counter = PackCounter()
@@ -129,6 +203,33 @@ def counter_checks(out):
                     animation, batch, batch)
     out["活动箱长按时数量暂时被遮挡，沿用近期选择和活动名"] = (
         [(b.quantity, b.pack_type) for b in result] == [(2, event)])
+    hidden_hold = Screen("chooser", holding=True)
+    quiet = Screen("chooser")
+    counter = PackCounter()
+    counter.observe(start, 0, "数量图")
+    counter.observe(quiet, .30)
+    counter.observe(quiet, .60)
+    counter.observe(hidden_hold, .80)
+    selected_at_hold = counter.locked
+    counter.observe(quiet, 1.05)
+    counter.observe(hidden_hold, 1.40)
+    counter.observe(hidden_hold, 2.10)
+    counter.observe(animation, 2.20)
+    counter.observe(batch, 3.00)
+    result = counter.observe(batch, 3.16)
+    out["愿望清单无升级数量时，两次短暂漏读后仍锁住近期数量与凭证"] = (
+        selected_at_hold is not None and selected_at_hold.frame == "数量图"
+        and result is not None and (result.quantity, result.pack_type) == (5, "史诗")
+        and counter.quantity_frame == "数量图")
+    for label, interrupt, hold_at in (
+        ("选择改变", Screen("chooser", selection_changed=True), .80),
+        ("返回大厅或商店", outside, .80), ("离开选择页", animation, .80), ("数量过期", quiet, .90),
+    ):
+        counter = PackCounter()
+        counter.observe(start, 0)
+        counter.observe(interrupt, .40)
+        counter.observe(hidden_hold, hold_at)
+        out[f"愿望清单在{label}后不沿用数字"] = counter.locked is None
     out["Esc 返回大厅丢弃选择，只有动画时没有流水"] = not replay(start, hold, outside, animation)
     result = replay(start, hold, outside, animation, batch, batch)
     out["返回大厅后再看到奖励，不挪用已取消的数量"] = (
@@ -204,6 +305,38 @@ def storage_checks(out, folder):
                             headers={"X-Requested-With": "XMLHttpRequest"}).get_json()
         out["只合并开箱记录时，账户页也显示实际加进来的批数"] = (
             reply["ok"] and "1 批开箱记录" in reply["text"])
+
+    same_second = folder / "same-second.db"
+    with closing(storage.connect(same_second)) as conn:
+        storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号一", qty_shot=shared)
+        storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号二", heirloom=True)
+    archive, _ = cloud_backup.make_archive(same_second)
+    merged = folder / "merged.db"
+    with closing(storage.connect(merged)):
+        pass
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        first = cloud_backup.merge("test-device", "2026-11-02", merged)
+        repeated = cloud_backup.merge("test-device", "2026-11-02", merged)
+    with closing(storage.connect(merged)) as conn:
+        rows = conn.execute("SELECT player_name, heirloom FROM pack_batches ORDER BY batch_id").fetchall()
+        summary = storage.pack_summary(conn)
+        out["同秒、同数量、同箱型的两批都写进空库，保留碎片，重复合并加零批"] = (
+            (first["packs"], repeated["packs"]) == (2, 0)
+            and [tuple(row) for row in rows] == [("同秒账号一", 0), ("同秒账号二", 1)]
+            and (summary["total"], summary["spark_count"], summary["heirloom_count"]) == (4, 0, 1))
+
+    with closing(storage.connect(same_second)) as conn:
+        storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号一", qty_shot=shared)
+    archive, _ = cloud_backup.make_archive(same_second)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        first = cloud_backup.merge("test-device", "2026-11-02", merged)
+        repeated = cloud_backup.merge("test-device", "2026-11-02", merged)
+    with closing(storage.connect(merged)) as conn:
+        out["全字段相同的流水按出现次数补齐，已有一次、备份两次只增一批"] = (
+            (first["packs"], repeated["packs"]) == (1, 0)
+            and storage.pack_summary(conn)["batch_count"] == 3)
 
 
 def pity_checks(out, folder):
@@ -292,8 +425,7 @@ def watcher_checks(out, folder):
             and all(p.parent == paths.CAPTURES_DIR / "packs" and p.read_bytes()[8:12] == b"WEBP" for p in shots))
         out["单包在奖励稳定期间识别到碎片，入库、保留可见帧并记录重置日志"] = (
             row["heirloom"] == 1 and storage.pack_summary(conn)["spark_count"] == 0
-            and row["reward_shot"] == save_receipt_webp(frame + 128, watcher.folder)
-            and any("开出传家宝碎片，保底进度已重置" in line for line in logs))
+            and row["reward_shot"] == save_receipt_webp(frame + 128, watcher.folder))
 
         # 待核对场景：进入过开箱页但未稳读数字，仍应保留开箱前完整画面作为数量截图，并与奖励截图区分
         chooser_f = frame + 24
@@ -320,23 +452,175 @@ def watcher_checks(out, folder):
             and "已记账：+1 稀有（单包，已确认，凭证：数量图+奖励图）" in pack_log_text
             and "待核对：" in pack_log_text
             and "开箱前的数量没有稳定读到" in pack_log_text
-            and not any("选择页 1 × 稀有" in line for line in logs))
+            and pack_log_text.count("开出传家宝碎片，保底进度已重置") == 1
+            and not logs)
 
     screens = {"选择": Screen("chooser", 1, "稀有"), "动画": Screen("other"), "奖励": Screen("single")}
-    with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]):
-        _, sleeps, log = run_collect(["选择", "动画", "奖励", "奖励"], lambda _: BLACK)
-    with closing(storage.connect(fake_game.last_db)) as conn:
-        row = storage.get_pack_batch(conn, 1)
-        out["采集主循环按开箱画面切换截屏间隔，停止时入库并报告批数"] = (
+    for heirloom in (False, True):
+        screens["奖励"] = Screen("single", heirloom=heirloom)
+        log_path = paths.LOG_DIR / "packs.log"
+        log_path.unlink(missing_ok=True)
+        with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]):
+            _, sleeps, log = run_collect(["选择", "动画", "奖励", "奖励"], lambda _: BLACK)
+        with closing(storage.connect(fake_game.last_db)) as conn:
+            row = storage.get_pack_batch(conn, 1)
+        pack_log = log_path.read_text(encoding="utf-8")
+        out[f"采集主循环回放（碎片={heirloom}）按画面切换间隔，开箱日志只写 packs.log"] = (
             sleeps == [("选择", 0.067), ("动画", 0.16), ("奖励", 0.16), ("奖励", 0.16)]
-            and row is not None and row["quantity"] == 1
-            and any(line.startswith("本次记录") and "开箱 1 批" in line for line in log))
+            and row is not None and (row["quantity"], row["heirloom"]) == (1, int(heirloom))
+            and pack_log.count("已记账：+1 稀有") == 1
+            and pack_log.count("开出传家宝碎片，保底进度已重置") == int(heirloom)
+            and not any(word in line for line in log for word in ("开箱", "传家宝", "已记账", "奖励页")))
 
     with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]) as read:
         run_collect(["选择", "动画", "奖励", "缓存"], lambda name: None if name == "缓存" else BLACK)
     with closing(storage.connect(fake_game.last_db)) as conn:
         out["沿用一次缓存奖励图不会满足两张新帧的核对条件"] = (
             read.call_count == 3 and storage.get_pack_batch(conn, 1) is None)
+
+
+def late_heirloom_checks(out, folder):
+    now = datetime(2026, 12, 2, 20, 0)
+    frame = BLACK[::16, ::16].copy()
+    chooser = Screen("chooser", 1, "稀有")
+    animation = Screen("other")
+    reward = Screen("single")
+    shiny = Screen("single", heirloom=True)
+    reset = "开出传家宝碎片，保底进度已重置"
+    logs = []
+
+    def observe(watcher, at, page, level=0):
+        with patch.object(watcher.detector, "read", return_value=page):
+            watcher.update(frame + level, now + timedelta(seconds=at), tick=at)
+
+    def save_normal_reward(watcher, start=0):
+        for at, page in ((0, chooser), (.16, animation), (1.00, reward), (1.20, reward), (1.80, reward)):
+            observe(watcher, start + at, page, 32)
+
+    log_path = folder / "late-packs.log"
+    with closing(storage.connect(folder / "late-heirloom.db")) as conn:
+        watcher = PackWatcher(None, conn, logs.append, log_path=log_path)
+        earlier = storage.insert_pack_batch(conn, 7, "稀有", recorded_at=now)
+        save_normal_reward(watcher)
+        batch_id = earlier + 1
+        before = storage.get_pack_batch(conn, batch_id)
+        previous_pity = storage.pack_summary(conn)["spark_count"]
+        observe(watcher, 2.00, shiny, 96)
+        observe(watcher, 2.20, shiny, 192)
+        after = storage.get_pack_batch(conn, batch_id)
+        shot = paths.data_absolute(after["reward_shot"])
+        summary = storage.pack_summary(conn)
+        out["1.80 秒已入库，2.00 秒只补记这一批并换成首张碎片 WebP，2.20 秒不重复写"] = (
+            before["heirloom"] == 0 and previous_pity == 8
+            and after["heirloom"] == 1 and after["reward_shot"] != before["reward_shot"]
+            and after["reward_shot"] == save_receipt_webp(frame + 96, watcher.folder)
+            and shot.read_bytes()[8:12] == b"WEBP" and storage.get_pack_batch(conn, earlier)["heirloom"] == 0
+            and (summary["batch_count"], summary["spark_count"], summary["total"], summary["heirloom_count"])
+            == (2, 0, 8, 1) and log_path.read_text(encoding="utf-8").count(reset) == 1 and not logs)
+
+        save_normal_reward(watcher, start=10)
+        stale_batch_id = batch_id + 1
+        observe(watcher, 12.00, chooser)
+        observe(watcher, 12.16, animation)
+        observe(watcher, 13.00, shiny, 128)
+        observe(watcher, 13.20, shiny, 128)
+        observe(watcher, 13.80, shiny, 128)
+        out["下一批的碎片只写到下一批"] = (
+            storage.get_pack_batch(conn, stale_batch_id)["heirloom"] == 0
+            and storage.get_pack_batch(conn, stale_batch_id + 1)["heirloom"] == 1)
+
+    for label, leave in (
+        ("进入选择页", lambda watcher: observe(watcher, 1.90, chooser)),
+        ("进入其他画面", lambda watcher: observe(watcher, 1.90, animation)),
+        ("返回大厅或商店", lambda watcher: observe(watcher, 1.90, Screen("outside"))),
+        ("取消新选择", lambda watcher: (
+            observe(watcher, 1.85, chooser), observe(watcher, 1.90, Screen("outside")))),
+        ("中断采集", lambda watcher: watcher.update(frame, now, in_match=True)),
+        ("结束采集", lambda watcher: watcher.finish(now)),
+    ):
+        with closing(storage.connect(":memory:")) as conn:
+            watcher = PackWatcher(None, conn, logs.append, log_path=log_path)
+            save_normal_reward(watcher)
+            before = storage.get_pack_batch(conn, 1)
+            leave(watcher)
+            observe(watcher, 2.00, shiny, 224)
+            observe(watcher, 2.20, shiny, 224)
+            out[f"{label}后再见碎片，不修改上一批"] = (
+                before is not None and storage.get_pack_batch(conn, 1) == before and not logs)
+
+
+def pack_log_rotation_checks(out, folder):
+    now = datetime(2026, 12, 2, 20, 0)
+    log_path = folder / "locked-packs.log"
+    log_path.write_text("原日志\n", encoding="utf-8")
+    for idx in (1, 2, 3):
+        log_path.with_name(f"{log_path.name}.{idx}").write_text(f"旧归档{idx}\n", encoding="utf-8")
+    real_replace = Path.replace
+
+    def lock_active(self, target):
+        if self == log_path:
+            raise PermissionError("日志正在被跟读")
+        return real_replace(self, target)
+
+    with patch.object(pack_counter, "PACK_LOG_MAX_BYTES", 1), \
+         patch.object(Path, "replace", lock_active):
+        pack_counter._append_pack_log(log_path, now, "当前消息1")
+        pack_counter._append_pack_log(log_path, now, "当前消息2")
+    out["Windows 锁住活动日志轮转时仍追加当前消息且不误删旧归档"] = (
+        log_path.read_text(encoding="utf-8").splitlines() == [
+            "原日志", "2026-12-02 20:00:00 当前消息1", "2026-12-02 20:00:00 当前消息2",
+        ]
+        and all(log_path.with_name(f"{log_path.name}.{idx}").read_text(encoding="utf-8") == f"旧归档{idx}\n"
+                for idx in (1, 2, 3)))
+
+    # 换箱型时不能沿用上一箱型的数量
+    counter = PackCounter()
+    seq = [
+        (0.0, Screen("chooser", 5, "稀有")),
+        (0.1, Screen("chooser", None, "史诗")),
+        (0.2, Screen("chooser", None, "史诗", holding=True)),
+        (0.3, Screen("other")),
+        (0.4, Screen("batch")),
+        (0.5, Screen("batch")),
+    ]
+    found = [b for t, s in seq if (b := counter.observe(s, t)) is not None]
+    out["换箱型时按钮数字漏读会清掉旧数量，落为待核对史诗而非沿用 5 稀有"] = (
+        len(found) == 1 and found[0].status == "pending"
+        and found[0].quantity is None and found[0].pack_type == "史诗")
+
+    # 云合并：补记碎片/确认后合入旧备份不重复；同秒部分重叠保底顺序不乱
+    old_bak = folder / "old-pack-bak.db"
+    cur_db = folder / "cur-pack.db"
+    t_same = "2026-12-02 21:00:00"
+    with closing(storage.connect(old_bak)) as src:
+        storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q1.webp", reward_shot="r1.webp")
+        storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q2.webp", reward_shot="r2.webp")
+        storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q3.webp", reward_shot="r3.webp", heirloom=False)
+        storage.insert_pack_batch(src, None, "稀有", status="pending", recorded_at="2026-12-02 21:01:00", player_name="A", qty_shot="q4.webp", reward_shot="r4.webp")
+    with closing(storage.connect(cur_db)) as dst:
+        # 本地已有同秒最后一批（且本地已补记碎片），以及已确认的 q4
+        storage.insert_pack_batch(dst, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q3.webp", reward_shot="r3-heirloom.webp", heirloom=True)
+        storage.insert_pack_batch(dst, 2, "稀有", status="confirmed", recorded_at="2026-12-02 21:01:00", player_name="A", qty_shot="q4.webp", reward_shot="r4.webp")
+    archive, _ = cloud_backup.make_archive(old_bak)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        merged = cloud_backup.merge("test-device", "2026-12-02", cur_db)
+        merged_again = cloud_backup.merge("test-device", "2026-12-02", cur_db)
+    with closing(storage.connect(cur_db)) as dst:
+        s = storage.pack_summary(dst)
+    out["云合并跳过旧备份的已核对/已标碎片批次，同秒补入较早批次仍保持保底顺序"] = (
+        merged["packs"] == 2 and merged_again["packs"] == 0
+        and (s["batch_count"], s["total"], s["pending_count"], s["heirloom_count"], s["spark_count"]) == (4, 77, 0, 1, 2))
+
+    # 保存异常时也只写 packs.log，不污染主日志
+    err_log = folder / "err-packs.log"
+    main_logs = []
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(None, conn, main_logs.append, log_path=err_log)
+        with patch.object(watcher.counter, "finish", side_effect=OSError("磁盘只读")):
+            watcher.finish(now)
+    out["保存开箱记录异常也只写 packs.log，不向主日志发送开箱行"] = (
+        "保存开箱记录失败：磁盘只读" in err_log.read_text(encoding="utf-8") and not main_logs)
 
 
 def panel_checks(out, folder):
@@ -445,9 +729,12 @@ def main():
     storage_checks(out, folder)
     pity_checks(out, folder)
     watcher_checks(out, folder)
+    late_heirloom_checks(out, folder)
+    pack_log_rotation_checks(out, folder)
     panel_checks(out, folder)
     real_sample_checks(out)
     real_reward_checks(out)
+    real_video_checks(out, folder)
     return report(out)
 
 

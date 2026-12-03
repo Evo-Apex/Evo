@@ -1158,13 +1158,12 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             notes.append(f"新画面里全黑 {feed.black} 张")
         no_new = f"（{'；'.join(notes)}）" if notes else ""
         dx_note = f"，dxcam 警告 {dx_warnings.count} 次" if dx_warnings.count else ""
-        pack_note = f"开箱 {packs.saved} 批；" if packs.saved else ""
         log(f"本次记录：截屏 {frames} 次{no_new}{dx_note}，{camera.summary()}，其中外观像的 {detector.looked_alike + detector.unchanged} 次"
             f"（{detector.unchanged} 次画面没变，没再读关键字）；识别 {engine.calls} 次{per_call}，"
             f"加载识别模型 {engine.loads} 次；认传奇 {in_match.checks} 次，读右上角 {in_match.top_reads} 块；"
             f"读玩家名 {summary.name_reads + in_match.name_reads} 次（对局中 {in_match.name_reads} 次），"
             f"玩家名 {post.player_name or '没认出'}；总结页读了 {summary.fields_read} 项（没变沿用 {summary.fields_reused} 项）；"
-            f"大厅读数 {lobby.saved} 次（读了 {lobby.reads} 次）；{pack_note}"
+            f"大厅读数 {lobby.saved} 次（读了 {lobby.reads} 次）；"
             f"{usage.total()}，内存峰值 {memory_mb()[1]:.0f} MB")
         kinds = "保留全部" if keep else "总结页截图、待确认的局要用的" + ("、关掉开关之前存下的" if protect else "")
         log(f"截图：留下 {left} 张（{kinds}）"

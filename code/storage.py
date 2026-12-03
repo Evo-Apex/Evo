@@ -370,6 +370,16 @@ def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None):
         return True
 
 
+def mark_pack_heirloom(conn, batch_id, reward_shot=None):
+    """将碎片补记到指定批次，可同时换成看得见碎片的奖励凭证。"""
+    with pack_transaction(conn):
+        cursor = conn.execute("""
+            UPDATE pack_batches SET heirloom = 1, reward_shot = COALESCE(?, reward_shot)
+            WHERE batch_id = ? AND heirloom = 0
+        """, (reward_shot, batch_id))
+        return cursor.rowcount > 0
+
+
 def delete_pack_batch(conn, batch_id):
     """删除一批开箱流水，返回已经没有其他批次引用的截图路径。"""
     with pack_transaction(conn):

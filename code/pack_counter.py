@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 import storage
 from pack_vision import UNKNOWN, PackScreenDetector, load_packs_config, save_receipt_webp
@@ -11,24 +12,37 @@ from paths import CAPTURES_DIR, LOG_DIR
 
 PACK_LOG_MAX_BYTES = 1_000_000
 PACK_LOG_BACKUPS = 3
+_PACK_LOG_LOCK = Lock()
 
 
 def _append_pack_log(path, now, message):
     """把开箱日志单独追加写入 logs/packs.log，按 1 MB 轮转且不长期占着文件句柄。"""
-    try:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_file() and path.stat().st_size >= PACK_LOG_MAX_BYTES:
-            for i in range(PACK_LOG_BACKUPS - 1, 0, -1):
-                src = path.with_name(f"{path.name}.{i}")
-                dst = path.with_name(f"{path.name}.{i + 1}")
-                if src.is_file():
-                    src.replace(dst)
-            path.replace(path.with_name(f"{path.name}.1"))
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{now:%Y-%m-%d %H:%M:%S} {message}\n")
-    except OSError:
-        pass
+    path = Path(path)
+    with _PACK_LOG_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if path.is_file() and path.stat().st_size >= PACK_LOG_MAX_BYTES:
+                    # 先移走活动日志：若它正被跟读占用则直接跳过，绝不误删旧归档。
+                    staging = path.with_name(f"{path.name}.rotating")
+                    path.replace(staging)
+                    try:
+                        for i in range(PACK_LOG_BACKUPS - 1, 0, -1):
+                            src = path.with_name(f"{path.name}.{i}")
+                            dst = path.with_name(f"{path.name}.{i + 1}")
+                            if src.is_file():
+                                src.replace(dst)
+                        staging.replace(path.with_name(f"{path.name}.1"))
+                    except OSError:
+                        if staging.is_file() and not path.exists():
+                            staging.replace(path)
+            except OSError:
+                # Windows 上跟读日志的程序可能拦住改名，继续追加到当前文件。
+                pass
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{now:%Y-%m-%d %H:%M:%S} {message}\n")
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True)
@@ -92,8 +106,13 @@ class PackCounter:
         self.last_hold_at = None
         self.hold_count = None
         self.transition = None
-        self.result = None
+        self._leave_reward()
         self._reset_reward()
+
+    def _leave_reward(self):
+        # latched 继续用于奖励页去重，只有连续的同一奖励页才能补记碎片。
+        self.result = None
+        self.saved_batch_id = None
 
     def _reset_reward(self):
         self.reward_heirloom = False
@@ -101,10 +120,10 @@ class PackCounter:
 
     def interrupt(self, *, defer_save=False):
         """离开或取消开箱选择时清掉读数，已经看到奖励的批次照常保存。"""
-        if not defer_save:
-            self.flush()
         self._reset_selection()
         self.interval = self.cfg["probe_interval"]
+        if not defer_save:
+            self.flush()
 
     def finish(self):
         """结束采集时保存已经确认过奖励画面的批次。"""
@@ -114,17 +133,21 @@ class PackCounter:
         """交给保存函数，成功后才清掉待保存的批次。"""
         if self.pending is not None:
             pending = self.pending
-            self.save(pending.batch, pending.reward_frame, pending.quantity_frame)
+            batch_id = self.save(pending.batch, pending.reward_frame, pending.quantity_frame)
             self.pending = None
+            if self.result is not None and not pending.batch.heirloom:
+                self.saved_batch_id = batch_id
 
-    def observe(self, screen, at, frame=None):
+    def observe(self, screen, at, frame=None, *, mark_heirloom=None):
         """接收画面识别结果和采集时间，有新批次时返回 Batch。"""
         if screen.page == "outside":
             self.interrupt()
             return None
+        if self.result is not None and screen.page != self.result[0]:
+            self._leave_reward()
         if self.pending is not None:
             pending = self.pending
-            if screen.page == pending.batch.kind:
+            if self.result is not None:
                 if screen.heirloom and not pending.batch.heirloom:
                     pending = replace(pending, batch=replace(pending.batch, heirloom=True))
                 if frame is not None and (screen.heirloom or not pending.batch.heirloom or pending.reward_frame is None):
@@ -134,6 +157,10 @@ class PackCounter:
                     self.flush()
             else:
                 self.flush()
+        if (screen.page == self.latched and self.saved_batch_id is not None
+                and screen.heirloom and mark_heirloom is not None):
+            mark_heirloom(self.saved_batch_id)
+            self.saved_batch_id = None
 
         active = self.chooser or self.transition is not None
         batch = self._observe(screen, at, frame)
@@ -203,14 +230,20 @@ class PackCounter:
         return self.selected is not None and at - self.selected.at <= self.rules["number_freshness"]
 
     def _choose(self, screen, at, frame):
+        prior = self.locked or self.selected
+        type_changed = (
+            prior is not None
+            and screen.pack_type != UNKNOWN
+            and prior.pack_type != UNKNOWN
+            and screen.pack_type != prior.pack_type
+        )
+        if screen.selection_changed or type_changed:
+            self.selected = self.locked = self.last_hold_at = self.hold_count = None
         if not screen.holding:
-            if screen.quantity is None and not screen.selection_changed:
-                # 长按到动画之间可能碰上短暂的识别遗漏。
+            if screen.quantity is None:
+                # 选择和长按之间可能碰上短暂的识别遗漏。
                 return
             self.locked = self.last_hold_at = self.hold_count = None
-            if screen.quantity is None:
-                self.selected = None
-                return
             pack_type = screen.pack_type
             if pack_type == UNKNOWN and self._fresh(at) and screen.quantity == self.selected.quantity:
                 pack_type = self.selected.pack_type
@@ -340,13 +373,14 @@ class PackWatcher:
             was_chooser = self.counter.chooser
             had_transition = self.counter.transition is not None
             detected = self.detector.read(frame)
-            if self.counter.observe(detected, now.timestamp() if tick is None else tick, frame) is not None:
+            batch = self.counter.observe(detected, now.timestamp() if tick is None else tick, frame,
+                                         mark_heirloom=lambda batch_id: self._mark_heirloom(batch_id, frame, now))
+            if batch is not None:
                 # 奖励稳定后再写，沿用确认这批时认到的账号。
                 self.receipt_info = now, player_name
             self._trace(now, detected, was_chooser, had_transition)
         except (OSError, sqlite3.Error) as err:
             self._pack_log(now, f"保存开箱记录失败：{err}")
-            self.log(f"[{now:%H:%M:%S}] 保存开箱记录失败：{err}")
 
     def finish(self, now):
         try:
@@ -354,16 +388,15 @@ class PackWatcher:
             self._last_trace = None
         except (OSError, sqlite3.Error) as err:
             self._pack_log(now, f"保存开箱记录失败：{err}")
-            self.log(f"[{now:%H:%M:%S}] 保存开箱记录失败：{err}")
 
     def _save(self, batch, reward_frame, quantity_frame):
         recorded_at, player_name = self.receipt_info
         with storage.pack_transaction(self.conn):
             qty_shot = save_receipt_webp(quantity_frame, self.folder)
             reward_shot = save_receipt_webp(reward_frame, self.folder)
-            storage.insert_pack_batch(self.conn, batch.quantity, batch.pack_type, status=batch.status,
-                                      reason=batch.reason, qty_shot=qty_shot, reward_shot=reward_shot,
-                                      recorded_at=recorded_at, player_name=player_name, heirloom=batch.heirloom)
+            batch_id = storage.insert_pack_batch(self.conn, batch.quantity, batch.pack_type, status=batch.status,
+                                                 reason=batch.reason, qty_shot=qty_shot, reward_shot=reward_shot,
+                                                 recorded_at=recorded_at, player_name=player_name, heirloom=batch.heirloom)
         self.saved += 1
         kind = "批量" if batch.kind == "batch" else "单包"
         shots = "+".join(name for name, ok in (("数量图", bool(qty_shot)), ("奖励图", bool(reward_shot))) if ok) or "无截图"
@@ -372,6 +405,17 @@ class PackWatcher:
         else:
             self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）")
         if batch.heirloom:
-            message = "保底进度已重置" if batch.status == "confirmed" else "确认这批记录后将重置保底进度"
-            self._pack_log(recorded_at, f"开出传家宝碎片，{message}")
-            self.log(f"[{recorded_at:%H:%M:%S}] 开出传家宝碎片，{message}")
+            self._log_heirloom(recorded_at, batch.status)
+        return batch_id
+
+    def _mark_heirloom(self, batch_id, frame, now):
+        with storage.pack_transaction(self.conn):
+            reward_shot = save_receipt_webp(frame, self.folder)
+            if not storage.mark_pack_heirloom(self.conn, batch_id, reward_shot):
+                return
+            status = storage.get_pack_batch(self.conn, batch_id)["status"]
+        self._log_heirloom(now, status)
+
+    def _log_heirloom(self, now, status):
+        message = "保底进度已重置" if status == "confirmed" else "确认这批记录后将重置保底进度"
+        self._pack_log(now, f"开出传家宝碎片，{message}")
