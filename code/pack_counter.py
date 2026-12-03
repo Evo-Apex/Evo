@@ -68,6 +68,7 @@ class Transition:
     selection: Selection | None
     animation_seen: bool
     fallback_frame: object = None
+    fallback_type: str = UNKNOWN
 
 
 class PackCounter:
@@ -85,6 +86,7 @@ class PackCounter:
         self.chooser = False
         self.quantity_frame = None
         self.last_chooser_frame = None
+        self.last_chooser_type = UNKNOWN
         self.selected = None
         self.locked = None
         self.last_hold_at = None
@@ -158,6 +160,8 @@ class PackCounter:
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame
+            if screen.pack_type != UNKNOWN:
+                self.last_chooser_type = screen.pack_type
             self._choose(screen, at, frame)
             return None
         if self.chooser:
@@ -170,8 +174,10 @@ class PackCounter:
                 # 单包奖励页可以核对刚读到的一个包。
                 selection = self.selected
                 self.latched = None
-            self.transition = Transition(at, selection, screen.page == "other", self.last_chooser_frame)
+            self.transition = Transition(at, selection, screen.page == "other",
+                                         self.last_chooser_frame, self.last_chooser_type)
             self.selected = self.locked = self.last_chooser_frame = None
+            self.last_chooser_type = UNKNOWN
         if screen.page == "other":
             self.result = None
             self._reset_reward()
@@ -246,7 +252,7 @@ class PackCounter:
         selected = self.transition.selection
         if selected is None:
             self.quantity_frame = self.transition.fallback_frame
-            return Batch(at, None, UNKNOWN, "开箱前的数量没有稳定读到。", page)
+            return Batch(at, None, self.transition.fallback_type, "开箱前的数量没有稳定读到。", page)
         self.quantity_frame = selected.frame
         valid_size = selected.quantity == 1 if page == "single" else selected.quantity > 1
         if not valid_size:

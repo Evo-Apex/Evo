@@ -43,6 +43,9 @@ def vision_checks(out):
     engine.return_value = result
     out["缺少检测框位置或个别置信度时仍能保留活动箱完整名称"] = (
         reader.read("activity", line, keep_spaces=True) == "《Apex Legends》 | 哥斯拉")
+    engine.return_value = SimpleNamespace(txts=("SS", "PACK REWARDS"), scores=(0.51, 0.96))
+    out["标题左侧黏入低置信 cl_showpos 杂字时仍能提取高置信标题后缀"] = (
+        reader.read_suffixes("cl-title", line, minimum=0.82) == ["PACKREWARDS"])
     lazy = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
     out["空白画面通过外观排除，不加载识别引擎"] = (
         PackScreenDetector(lazy).read(BLACK).page == "other" and lazy.loads == 0 and lazy.calls == 0)

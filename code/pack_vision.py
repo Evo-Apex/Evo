@@ -185,10 +185,9 @@ class LineReader:
         self.read("warmup", np.zeros((32, 160, 3), dtype=np.uint8))
         self.cache.pop("warmup", None)
 
-    def read(self, name, image, *, minimum=None, keep_spaces=False):
+    def _recognize(self, name, image):
         if not image.size:
-            return ""
-        minimum = self.min_ocr if minimum is None else minimum
+            return []
         height, width = image.shape[:2]
         target = self.rules["height"]
         scale = target / height
@@ -200,37 +199,57 @@ class LineReader:
         previous = self.cache.get(name)
         if (previous is not None and gray.shape == previous[0].shape
                 and cv2.mean(cv2.absdiff(gray, previous[0]))[0] < self.rules["cache_diff"]):
-            _, label, score = previous
-        else:
-            if self.engine is None:
-                self.engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
-            recognized = self.engine(prepared)
-            label, score = self._join(recognized)
-            self.cache[name] = (gray, label, score)
-        if score >= minimum:
+            return previous[1]
+        if self.engine is None:
+            self.engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+        parts = self._parts(self.engine(prepared))
+        self.cache[name] = (gray, parts)
+        return parts
+
+    def read(self, name, image, *, minimum=None, keep_spaces=False):
+        parts = self._recognize(name, image)
+        if not parts:
+            return ""
+        minimum = self.min_ocr if minimum is None else minimum
+        scores = [score for _, score in parts if score is not None]
+        if min(scores, default=0.0) >= minimum:
+            label = " ".join(text for text, _ in parts)
             return label if keep_spaces else "".join(label.split())
         return ""
 
+    def read_suffixes(self, name, image, *, minimum=None):
+        """返回整行及去掉左侧低置信杂字（如 cl_showpos）后达到置信度门槛的紧凑文本。"""
+        parts = self._recognize(name, image)
+        if not parts:
+            return []
+        minimum = self.min_ocr if minimum is None else minimum
+        found = []
+        for start in range(len(parts)):
+            tail = parts[start:]
+            scores = [score for _, score in tail if score is not None]
+            if min(scores, default=0.0) >= minimum:
+                found.append("".join("".join(text.split()) for text, _ in tail))
+        return found
+
     @staticmethod
-    def _join(recognized):
-        """合并 Det 框内的文字，用最低有效置信度判断整行能否采用。"""
+    def _parts(recognized):
+        """提取按横坐标排序的 Det 框文本和有效置信度。"""
         if recognized is None or recognized.txts is None:
-            return "", 0.0
+            return []
         texts, scores = recognized.txts, recognized.scores
         boxes = getattr(recognized, "boxes", None)
         order = range(len(texts))
         if boxes is not None and len(boxes) == len(texts):
             order = sorted(order, key=lambda i: float(np.min(np.asarray(boxes[i])[:, 0])))
-        labels, valid_scores = [], []
+        parts = []
         for i in order:
             label = (texts[i] or "").strip()
             if not label:
                 continue
-            labels.append(label)
             score = scores[i] if scores is not None and i < len(scores) else None
-            if score is not None and math.isfinite(score) and 0 <= score <= 1:
-                valid_scores.append(float(score))
-        return " ".join(labels), min(valid_scores, default=0.0)
+            valid = float(score) if score is not None and math.isfinite(score) and 0 <= score <= 1 else None
+            parts.append((label, valid))
+        return parts
 
 
 class PackScreenDetector:
@@ -316,12 +335,12 @@ class PackScreenDetector:
                 line = _scaled_crop(area, (x, y, x + w, y + h), 0, 0, 1 / scale, 1 / scale)
                 line_mask = white_pixels(line, rules["ocr_white"])
                 line = cv2.cvtColor(line_mask, cv2.COLOR_GRAY2BGR)
-                label = self.reader.read(("title", offset, spacing), trim_line(line, line_mask),
-                                         minimum=rules["min_ocr"])
-                label = compact_text(label).lstrip(rules["leading_noise"])
-                for page, captions in self.cfg["titles"].items():
-                    if label in captions:
-                        return page
+                for raw in self.reader.read_suffixes(("title", offset, spacing), trim_line(line, line_mask),
+                                                     minimum=rules["min_ocr"]):
+                    label = compact_text(raw).lstrip(rules["leading_noise"])
+                    for page, captions in self.cfg["titles"].items():
+                        if label in captions:
+                            return page
         return "other"
 
     def _single(self, frame):
