@@ -1,0 +1,122 @@
+# Claude 自动审查 PR（2026-12-04 加的，改用 Claude Agent SDK）
+#
+# 开 PR、草稿转成可审、重新打开、有新提交时（或维护者在 Actions 页手动 Run workflow 填 PR 编号），
+# 用官方 Claude Agent SDK（Python，Sonnet 5.5）读改动，在 PR 里留中文评论：
+# 一条总结评论 + 最多 10 条具体到行的行内评论。只是参考，不批准、不拦合并，合不合照旧由维护者决定。
+#
+# 花的是 Anthropic 组织每月赠送的 API 额度（官方规定该额度仅适用于 Claude API / Agent SDK /
+# Playground，不能用于 Claude Code Action）：仓库 Settings → Secrets and variables → Actions 里
+# 要有 ANTHROPIC_API_KEY。还没加时这里只打一条提示、不审，不会让 PR 变红。
+#
+# 为什么用 pull_request_target，而不是 pull_request：
+#   本仓库的 PR 几乎都是网友从 fork 提的，pull_request 事件在 fork 的 PR 上拿不到 Secrets。
+#   pull_request_target 跑的是目标分支上的这份文件、能读 Secrets，所以下面只检出目标分支的代码，
+#   PR 的提交只 git fetch 成对象、不检出、不运行；Agent 只有只读工具，发评论由审查脚本统一完成。
+#   GITHUB_TOKEN 只给 contents: read + pull-requests: write，任务结束就失效。
+#
+# 想暂停：GitHub 上 Actions → 「Claude 审查 PR」→ 右上角 ··· → Disable workflow。
+# 想换模型、调预算上限：改下面的 CLAUDE_MODEL / CLAUDE_MAX_BUDGET_USD（要合进目标分支才生效）。
+name: Claude 审查 PR
+
+on:
+  pull_request_target:
+    branches: [main, beta]
+    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "要手动审查的 PR 编号（例如 41）"
+        required: true
+        type: string
+
+permissions: {}
+
+# 同一个 PR 连着推几次，只审最后一次
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Claude 审查
+    # 自动触发时：草稿不审（转成可审时再审），机器人提的不审；手动触发直接审
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - name: 还没加 ANTHROPIC_API_KEY 时只提示
+        if: env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "::notice title=Claude 审查::仓库 Secrets 里还没有 ANTHROPIC_API_KEY，这次不审。"
+
+      - name: 解析目标 PR 信息
+        id: pr
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER_IN: ${{ github.event.pull_request.number || inputs.pr_number }}
+          BASE_REF_IN: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA_IN: ${{ github.event.pull_request.head.sha }}
+          EVENT_ACTION_IN: ${{ github.event.action }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            BASE_REF=$(gh pr view "$PR_NUMBER_IN" --repo "${{ github.repository }}" --json baseRefName -q .baseRefName)
+            HEAD_SHA=$(gh pr view "$PR_NUMBER_IN" --repo "${{ github.repository }}" --json headRefOid -q .headRefOid)
+            ACTION="manual"
+          else
+            BASE_REF="$BASE_REF_IN"
+            HEAD_SHA="$HEAD_SHA_IN"
+            ACTION="$EVENT_ACTION_IN"
+          fi
+          {
+            echo "number=$PR_NUMBER_IN"
+            echo "base_ref=$BASE_REF"
+            echo "head_sha=$HEAD_SHA"
+            echo "action=$ACTION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 检出目标分支（不是 PR 的代码）
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 取 PR 的提交与目标分支（只取对象，不检出、不运行）
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+
+      - name: 安装 Python
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+
+      - name: 安装 Claude Agent SDK
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        run: python -m pip install --no-cache-dir claude-agent-sdk
+
+      - name: 运行 Claude Agent SDK 审查
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          EVENT_ACTION: ${{ steps.pr.outputs.action }}
+          CLAUDE_MODEL: claude-sonnet-5-5
+          CLAUDE_MAX_TURNS: "30"
+          CLAUDE_MAX_BUDGET_USD: "2.0"
+        run: python .github/scripts/claude_review.py

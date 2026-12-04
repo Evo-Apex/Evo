@@ -275,7 +275,7 @@ class MatchRecorder:
                 self._start(in_match)
             elif self.pending:
                 budget = self.rules["kills"].get("read_seconds", 0.3)
-                stale_match = self.mixed_finished and in_match.started == self.covered
+                stale_match = self.mixed_finished and self.covered is not None and in_match.started == self.covered
                 idle = screen is None and not in_match.own_view and (not in_match.active or stale_match)
                 if screen == "lobby":
                     self._read_for(budget)
@@ -423,7 +423,7 @@ class MatchRecorder:
         settings = self.settings()
         self.allow_mixed_hud_start = self.mixed_finished = False
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
-        from_banner = self.banner_at is None and not self.fallback and not in_match.own_view
+        from_banner = self.opening_hint is not None and self.banner_at is None and not self.fallback and not in_match.own_view
         fallback, self.fallback, self.banner_at = self.fallback, False, None
         self.opening_enabled = settings.get(SETTING, False)
         opening, self.opening_hint = self.opening_hint, None
@@ -452,7 +452,7 @@ class MatchRecorder:
             return
         self.rec, self.state, self.top = rec, in_match.state, None
         self.recorded_opening = opening if opening and opening[0] else None
-        self.first_own_at = self.clock() if in_match.own_view else None
+        self.first_own_at = None
         self.previous_start = in_match.started if old_match else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
         self._reset_highlight_tracking()

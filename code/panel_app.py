@@ -48,6 +48,7 @@ import panel_account
 import panel_esports
 import panel_feedback
 import panel_pool
+import panel_promo
 import panel_recordings
 import panel_seasons
 import panel_tools
@@ -78,9 +79,12 @@ for _type, _ext in (("text/css", ".css"), ("text/javascript", ".js"), ("font/wof
     mimetypes.add_type(_type, _ext)
 
 PER_PAGE = 20
-# 顶部导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来
-NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"), ("seasons.page", "赛季"),
+# 侧边栏的导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来。
+# 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
+NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
        ("esports.page", "电竞"), ("tools.page", "工具"), ("feedback.page", "反馈"), ("settings", "设置"))
+# 页面上的按钮点完以后可以跳回去的页面：导航里的，加上不在导航里的赛季页
+BACK_PAGES = tuple(endpoint for endpoint, _ in NAV) + ("seasons.page",)
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
 # "你是从哪儿知道 Evo 的"的选项（2026-11-30 用户定的；值见 telemetry.SOURCES，顺序就是页面上的顺序）
 SOURCE_LABELS = (("bilibili", "B站"), ("douyin", "抖音"), ("xiaoheihe", "小黑盒"), ("qq", "QQ群"), ("friend", "朋友"),
@@ -370,9 +374,10 @@ app.config["TOKEN"] = secrets.token_urlsafe(16)  # 修改、删除时要带上�
 app.config["DB"] = storage.DB_PATH
 if panel_cloud is not None:
     app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
-app.register_blueprint(panel_seasons.bp)  # "赛季"页面：录入历史赛季数据（panel_seasons.py）
+app.register_blueprint(panel_seasons.bp)  # 数据页的「赛季」标签：录入历史赛季数据（panel_seasons.py）
 app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
 app.register_blueprint(panel_pool.bp)  # 侧边栏常驻的「帮 Evo 变得更准」（素材池）：卡片、开关（panel_pool.py；传在托盘里，pool_upload.py）
+app.register_blueprint(panel_promo.bp)  # 赞助位：侧边栏小卡、总览页卡片（panel_promo.py；清单空着时不显示，promo_data.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）
 app.register_blueprint(panel_feedback.bp)  # "反馈"页面：反馈版，玩家发反馈、顶、举报（panel_feedback.py）
 app.register_blueprint(panel_recordings.bp)  # "录像"页面：整局录像的列表和播放（panel_recordings.py；内测中）
@@ -431,8 +436,8 @@ def security_checks():
     ):
         abort(403)
     # 正在搬数据文件夹（data_move.py）：这时改的东西会留在旧位置、被删掉，所以先不让改。
-    # 页面在后台报的使用时长（匿名统计）不提示，悄悄丢掉
-    if request.method == "POST" and data_move.busy() and request.endpoint == "telemetry_activity":
+    # 页面在后台报的使用时长（匿名统计）、读赞助位清单不提示，悄悄丢掉
+    if request.method == "POST" and data_move.busy() and request.endpoint in ("telemetry_activity", "promo.refresh"):
         return "", 204
     if request.method == "POST" and data_move.busy():
         text = "正在搬数据文件夹，搬完 Evo 会重新打开，到时候再改。"
@@ -498,9 +503,9 @@ def template_globals():
         # 侧边栏的账户块和菜单（_side.html）：登录了的 Evo 账户和头像（panel_account.me_view；不联网）
         "me": panel_account.me_view(),
         "login_prompt": panel_account.login_prompt(),  # 没登录时提示登录（账户菜单里能关，设置页"常规"里能开）
-        # 侧边栏下面的「Evo 占用」（_usage.html）和「赛季倒计时」（_season_countdown.html），每一页都有：用到时才算
+        # 侧边栏下面的「Evo 占用」（_usage.html，每一页都有）、总览页的「赛季倒计时」（_season_countdown.html）：用到时才算
         "usage_card": usage_card,
-        "season_countdown": seasons.countdown_card,
+        "season_countdown": season_countdown,
         # "Evo 官方合作小程序：派圈助手"（总览页"关注我"那一栏、设置页鸣谢卡片）：没有小程序码图片时是 None，不显示
         "partner": partner_qr(),
         "partner_icon": PARTNER_ICON,
@@ -1915,6 +1920,7 @@ def settings():
         sounds_on=sounds.enabled(),
         maps_on=map_rotation.enabled(),
         predator_on=predator_line.enabled(),
+        season_cd_on=season_countdown_on(),
         sound=sound_view(),
         data_dir=db_path().parent,
         db_file=db_path().name,
@@ -2343,7 +2349,8 @@ def telemetry_source():
 @app.post("/telemetry/activity")
 def telemetry_activity():
     """Evo 窗口里的页面在后台报的（base.html、看直播页的脚本，每分钟一次、离开页面时一次）：这一页在前台的秒数、
-    是不是刚打开、看直播各平台播了几秒、跳到浏览器去哪个平台看了几次。累加进本机，跟日活一起发（telemetry.add_activity）。
+    是不是刚打开、看直播各平台播了几秒、跳到浏览器去哪个平台看了几次、赞助位的展示 / 点击 / 关掉次数。
+    累加进本机，跟日活一起发（telemetry.add_activity）。
     没开匿名统计时什么都不记。"""
     def numbers(field):  # {平台: 数字}，只留看直播页认识的平台（config/watch.json）
         try:
@@ -2356,8 +2363,12 @@ def telemetry_activity():
         seconds = int(request.form.get("seconds") or 0)
     except ValueError:
         seconds = 0
+    try:  # 赞助位每一条的 [侧边栏展示, 侧边栏点击, 总览页展示, 总览页点击, 关掉]（_promo.html；telemetry 查写法和范围）
+        promo_counts = json.loads(request.form.get("promo") or "{}")
+    except ValueError:
+        promo_counts = None
     telemetry.add_activity(page=request.form.get("page"), seconds=seconds, opened=request.form.get("open") == "1",
-                           live=numbers("live"), jump=numbers("jump"))
+                           live=numbers("live"), jump=numbers("jump"), promo=promo_counts)
     return "", 204
 
 
@@ -2386,6 +2397,28 @@ def maps_setting():
     return back_to_page()
 
 
+SEASON_CD_KEY = "show_season_countdown"  # 总览页的赛季倒计时：没有 / True = 显示（默认），False = 不显示（2026-12-03 用户要的开关）
+
+
+def season_countdown_on():
+    """总览页显示不显示赛季倒计时：默认显示（纯离线，不用先问），设置页"常规"里关了才不显示。"""
+    return app_settings.get(SEASON_CD_KEY) is not False
+
+
+def season_countdown():
+    """_season_countdown.html 用：开着时是 seasons.countdown_card() 的结果（当前赛季没配结束时间时也是 None），关着时 None。"""
+    return seasons.countdown_card() if season_countdown_on() else None
+
+
+@app.post("/settings/season-countdown")
+def season_countdown_setting():
+    """设置页"常规"里的"总览页显示赛季倒计时"（2026-12-03 用户要的，和猎杀线一样的开关；纯离线，默认开）。"""
+    on = request.form.get("on") == "1"
+    app_settings.set_value(SEASON_CD_KEY, on)
+    flash("总览页会显示赛季倒计时。" if on else "好的，总览页不显示赛季倒计时。以后可以在\"设置\"里打开。", "ok")
+    return back_to_page()
+
+
 @app.post("/settings/predator")
 def predator_setting():
     """总览页的"猎杀线"：卡片上问的那一次（"显示" / "不用了"，next 回到总览页），和设置页"常规"里的开关。
@@ -2401,7 +2434,7 @@ def predator_setting():
 def back_to_page():
     """页面顶部的提问、提示条上的按钮点完后，回到原来的页面。只允许跳回本面板的几个页面。"""
     base, _, query = request.form.get("next", "").partition("?")
-    if base not in [url_for(endpoint) for endpoint, _ in NAV]:
+    if base not in [url_for(endpoint) for endpoint in BACK_PAGES]:
         return redirect(url_for("overview"))
     return redirect(base + ("?" + query if query else ""))
 
@@ -2563,7 +2596,7 @@ def select_account():
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
-    if base not in [url_for(endpoint) for endpoint, _ in NAV] + [url_for("account.page")]:
+    if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
         base = url_for("overview")
     args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend")}
     return redirect(base + ("?" + urlencode(args) if args else ""))
