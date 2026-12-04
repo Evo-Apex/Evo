@@ -833,12 +833,10 @@ class MatchRecorder:
             self.pending.append(job)
         control = self.mix_mode == "control"
         feed = self.control_feed
-        control_failed = False
         if feed is not None:
             feed.keep_transition()
 
         def align_events(start):
-            nonlocal control_failed
             try:
                 moved, added = feed.align(rec.events, start=start)
                 if moved:
@@ -846,7 +844,6 @@ class MatchRecorder:
                 if added:
                     self.log(f"录像：按控制击杀播报补记了 {added} 个击杀")
             except Exception as e:  # 校时失败时仍保存原录像和评分标记
-                control_failed = True
                 self.log(f"录像：控制击杀时间校准未完成（{e}）")
             rec.events.sort(key=lambda event: event["t"])
 
@@ -859,13 +856,16 @@ class MatchRecorder:
                     if mixed is not None:
                         try:
                             meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-                            job["snips"].extend(self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, geometry))
+                            tail = self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, geometry)
+                            if not tail:
+                                raise ValueError("片尾没有读到个人击杀栏")
+                            job["snips"].extend(tail)
                         except (OSError, ValueError, cv2.error) as e:
                             job["tail_failed"] = True
                             self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:
-                        keep_original = (control and job["keep_only"].get("kill", {}).get("on")
-                                         and (control_failed or not any(e["kind"] == "kill" for e in rec.events)))
+                        # 播报只能核实个别击杀，控制没有可校验整局的个人计数。
+                        keep_original = control and job["keep_only"].get("kill", {}).get("on", False)
                         if keep_original:
                             self.log("录像：控制模式的击杀未能确认，只剪已识别的高光，保留整局")
                         self._keep_only(job, keep_original)

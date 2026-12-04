@@ -1352,15 +1352,18 @@ def mixtape_tail_handoff_checks(tmp):
 
 
 def mixtape_uncertain_checks(tmp):
+    from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import patch
 
+    import highlights
     import match_recording
 
     FakeRecording.made, FakeRecording.fail = [], None
     checks = {}
     cases = [
         ("tail-error", [0, 0], None, True, True, []),
+        ("tail-without-counter", [0, 0], None, False, True, []),
         ("ocr-unreadable", [None, None], None, False, True, []),
         ("partial-ocr", [0, 0, None, None], None, False, True, []),
         ("unexplained-count", [0, 0, 7, 7], None, False, True, []),
@@ -1389,19 +1392,23 @@ def mixtape_uncertain_checks(tmp):
 
         def finish(info):
             video.touch()
-            sidecar.write_text('{"duration": 12, "events": []}', encoding="utf-8")
+            sidecar.write_text(json.dumps({"duration": 12, "events": active.events}), encoding="utf-8")
             return video
 
-        m.rec.finish = finish
+        active = m.rec
+        active.finish = finish
         m.rec.ffmpeg = "unused-for-empty-events"
         m.mix_mode = "counter"
         m.mix_snips = [(1 + i * 0.3, count) for i, count in enumerate(counts)]
         m.mixture.read_counter = lambda hud, cell: cell
-        if tail_error:
+        if tail_error or name in ("tail-without-counter", "known-zero"):
             m.mix_end = 5
             m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
         m.keep_only = None if kills else {"kill": {"on": True, "before": 1, "after": 1}}
-        with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")):
+        tail_samples = {"tail-without-counter": [], "known-zero": [(4, 0), (4.3, 0)]}
+        tail = (patch.object(m.mixture, "tail_cells", return_value=tail_samples[name])
+                if name in tail_samples else nullcontext())
+        with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")), tail:
             m.close()
         events = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
         checks[f"混合击杀核对后按证据保留成片和标记（{name}）"] = (
@@ -1414,6 +1421,7 @@ def mixtape_uncertain_checks(tmp):
     with patch.object(recorder, "find_ffmpeg", return_value=None):
         m.update("match_start", FakeInMatch(), opening=("控制", "control"))
     video, sidecar = tmp / "control-ocr-error.mp4", tmp / "control-ocr-error.json"
+    active = m.rec
 
     def fail_align(*args, **kwargs):
         raise RuntimeError("模拟播报校时故障")
@@ -1428,6 +1436,21 @@ def mixtape_uncertain_checks(tmp):
     m.control_feed = SimpleNamespace(names=[1], notices=[1], losses=[], keep_transition=lambda: None, align=fail_align)
     m.close()
     checks["控制播报校时出错时保留整局"] = video.exists() and any("模拟播报校时故障" in msg for msg in logs)
+
+    m = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp, factory=FakeRecording,
+                                      engine=QUIET_ENGINE)
+    with patch.object(recorder, "find_ffmpeg", return_value=None):
+        m.update("match_start", FakeInMatch(), opening=("控制", "control"))
+    video, sidecar = tmp / "control-partial.mp4", tmp / "control-partial.json"
+    clip = tmp / "control-partial-clip.mp4"
+    active = m.rec
+    active.mark("kill")
+    active.finish = finish
+    m.rec.ffmpeg = "unused-for-mock-clips"
+    m.keep_only = {"kill": {"on": True, "before": 1, "after": 1}}
+    with patch.object(highlights, "save", return_value=[clip]) as save:
+        m.close()
+    checks["控制只确认到部分击杀时仍剪高光并保留整局"] = save.called and video.exists()
     return checks
 
 
