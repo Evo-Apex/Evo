@@ -1013,11 +1013,19 @@ def mixtape_opening_checks(tmp):
     checks = {}
     FakeRecording.made, FakeRecording.fail = [], None
 
+    def complete(mixture):
+        mixture.opening_task[1].result(timeout=5)
+
+    def mock_result(title=None):
+        return SimpleNamespace(txts=[title] if title else [], scores=[0.98] if title else [])
+
     for title, route in modes.items():
         recording = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp,
                                                   factory=FakeRecording, clock=lambda: 1, find_pid=lambda: 1)
         view = FakeInMatch()
-        with patch.object(mixtape_recording, "read_lines", return_value=[(title, 0.98)]):
+        with patch.object(mixtape_recording, "LazyEngine", return_value=lambda img: mock_result(title)):
+            recording.opening_mode(frame, hud)
+            complete(recording.mixture)
             opening = recording.opening_mode(frame, hud)
         recording.update("match_start", view, frame, opening=opening)
         checks[f"没有本人界面时已按{title}横幅分流并开录"] = (
@@ -1025,33 +1033,67 @@ def mixtape_opening_checks(tmp):
             and recording.mix_mode == route and f"录像：开局横幅认出{title}" in logs)
         recording.close()
 
-    with patch.object(mixtape_recording, "read_lines", return_value=[("排位赛", 0.99)]) as read:
-        ordinary = mix.opening(frame, hud)
-        blank = mix.opening(np.zeros_like(frame), hud)
-        foreign = mix.opening(frame, SimpleNamespace(lang="en", engine=None))
+    with patch.object(mixtape_recording, "LazyEngine", return_value=lambda img: mock_result("排位赛")) as read:
+        mix.opening(frame, hud.lang)
+        complete(mix)
+        ordinary = mix.opening(frame, hud.lang)
+        blank = mix.opening(np.zeros_like(frame), hud.lang)
+        foreign = mix.opening(frame, "en")
     checks["普通开局标签交给原有路径，找不到横幅图标时不读文字"] = (
         ordinary is None and blank is None and read.call_count == 1)
     checks["英文游戏画面继续用原识别规则"] = foreign is None
     wide = np.pad(frame, ((0, 0), (0, 640), (0, 0)))
     opening_tick[0] = 2
     with patch("layout._game_aspect", 2560 / 1080), patch("layout._bars", None), \
-         patch.object(mixtape_recording, "read_lines", return_value=[("子弹时间", 0.98)]) as read:
+         patch.object(mixtape_recording, "gray_crop", wraps=mixtape_recording.gray_crop) as crop, \
+         patch.object(mixtape_recording, "LazyEngine", return_value=lambda img: mock_result("子弹时间")):
+        mix.opening(wide, hud.lang)
+        complete(mix)
         checks["21:9 的模式横幅和标题贴左边识别"] = (
-            mix.opening(wide, hud) == ("子弹时间", "counter") and read.call_args.args[-1] == ["top", "left"])
+            mix.opening(wide, hud.lang) == ("子弹时间", "counter") and any(
+                call.args[1] == mix.cfg["opening_title"] and call.args[-1] == ["top", "left"]
+                for call in crop.call_args_list))
 
     opening_tick[0] = 0
     cached = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"], clock=lambda: opening_tick[0])
-    with patch.object(mixtape_recording, "read_lines", return_value=[]) as read:
+    with patch.object(mixtape_recording, "LazyEngine", return_value=lambda img: mock_result()) as read:
+        cached.opening(frame, hud.lang)
+        complete(cached)
         for tick in (0, 0.3, 0.6, 0.9, 1.2):
             opening_tick[0] = tick
-            cached.opening(frame, hud)
+            cached.opening(frame, hud.lang)
         static_reads = read.call_count
         updated = frame.copy()
         updated[100:120, 160:190] = 200
-        read.return_value = [("控制", 0.98)]
-        fresh = cached.opening(updated, hud)
+        read.return_value = lambda img: mock_result("控制")
+        cached.opening(updated, hud.lang)
+        complete(cached)
+        fresh = cached.opening(updated, hud.lang)
     checks["同一横幅读不出标题时缓存结果，画面变化后再确认新标题"] = (
         static_reads == 1 and read.call_count == 2 and fresh == ("控制", "control"))
+
+    slow = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"], clock=lambda: opening_tick[0])
+    worker_started, worker_continue = threading.Event(), threading.Event()
+
+    def read_slowly(img):
+        worker_started.set()
+        worker_continue.wait(timeout=5)
+        return mock_result("控制")
+
+    with patch.object(mixtape_recording, "LazyEngine", return_value=read_slowly) as read:
+        first = slow.opening(frame, hud.lang)
+        running = worker_started.wait(timeout=2) and not slow.opening_task[1].done()
+        opening_tick[0] += 2
+        while_running = slow.opening(updated, hud.lang)
+        slow.opening(np.zeros_like(frame), hud.lang)
+        worker_continue.set()
+        complete(slow)
+        before_new_result = slow.opening(updated, hud.lang)
+        complete(slow)
+        new_result = slow.opening(updated, hud.lang)
+    checks["开局标题在后台读，慢识别不阻塞采集或堆积任务"] = running and first is None and while_running is None
+    checks["横幅消失后后台旧结果不会分流下一张横幅"] = (
+        before_new_result is None and new_result == ("控制", "control") and read.call_count == 2)
 
     settings_reads = []
     disabled = match_recording.MatchRecorder(

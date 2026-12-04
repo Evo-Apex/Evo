@@ -2,7 +2,9 @@
 
 import re
 import tempfile
+import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 
 import cv2
@@ -12,15 +14,17 @@ import game_lang
 import layout
 import recorder
 from hud import best_match, load_hud_template
-from ocr import load_image, read_lines
+from ocr import LazyEngine, SMALL_CROP_PARAMS, load_image
 from screens import gray_crop
 
 
 class MixtapeHud:
-    def __init__(self, cfg, clock=time.monotonic):
+    def __init__(self, cfg, clock=time.monotonic, log=print):
         self.cfg = cfg
         self.clock = clock
+        self.log = log
         self.opening_image = self.opening_result = None
+        self.opening_task = None
         self.opening_next_read = 0.0
         self.base = cfg["base_resolution"]
         self.skull = load_hud_template("kp_icon")
@@ -33,30 +37,54 @@ class MixtapeHud:
             for layout in ("compact_objectives", "objectives")
         ]
 
-    def opening(self, frame, hud):
-        """先找开局横幅下的地图图标，再用左上的完整模式名确认录像规则。"""
-        lang = getattr(hud, "lang", None) or game_lang.DEFAULT
-        if self.match("opening_banner", frame, lang) is None:
-            self.opening_image = self.opening_result = None
+    def clear_opening(self):
+        self.opening_image = self.opening_result = None
+
+    def opening(self, frame, lang):
+        """先比横幅图标，最多交一张标题小图给后台，截图线程只取已完成的结果。"""
+        if lang != game_lang.DEFAULT or self.match("opening_banner", frame, lang) is None:
+            self.clear_opening()
             return None
-        anchor = self.cfg["opening_banner"]["anchor"]
-        region = self.cfg["opening_title"]
-        title_image = gray_crop(frame, region, self.base, anchor)
-        if self.opening_image is not None and np.array_equal(title_image, self.opening_image):
+        if self.opening_task is not None:
+            image, task = self.opening_task
+            if not task.done():
+                return None
+            self.opening_task = None
+            try:
+                result = task.result()
+            except Exception as e:
+                self.log(f"录像：开局标题识别失败（{e}）")
+            else:
+                if image is self.opening_image:
+                    self.opening_result = result
+        if self.opening_result is not None:
             return self.opening_result
+        title_image = gray_crop(frame, self.cfg["opening_title"], self.base, self.cfg["opening_banner"]["anchor"])
+        if self.opening_image is not None and np.array_equal(title_image, self.opening_image):
+            return None
         tick = self.clock()
         if tick < self.opening_next_read:
             return None
         self.opening_next_read = tick + self.cfg["opening_retry_seconds"]
-        self.opening_image, self.opening_result = title_image, None
-        cfg = {"base_resolution": self.base, "upscale": 1, "grayscale": True}
-        modes = self.cfg["opening_modes"]
-        for text, score in read_lines(hud.engine, frame, region, cfg, anchor):
-            title = "".join(text.split())
-            if score >= self.cfg["opening_title_score"] and title in modes:
-                self.opening_result = title, modes[title]
-                break
-        return self.opening_result
+        self.opening_image = title_image
+        task = Future()
+        self.opening_task = (title_image, task)
+        threading.Thread(target=self._read_opening, args=(title_image, task), name="录像认开局标题", daemon=True).start()
+        return None
+
+    def _read_opening(self, image, task):
+        try:
+            engine = LazyEngine(SMALL_CROP_PARAMS)
+            result = engine(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+            modes = self.cfg["opening_modes"]
+            for text, score in zip(result.txts or (), result.scores or ()):
+                title = "".join(text.split())
+                if score >= self.cfg["opening_title_score"] and title in modes:
+                    task.set_result((title, modes[title]))
+                    return
+            task.set_result(None)
+        except Exception as e:
+            task.set_exception(RuntimeError(str(e)))  # 不把后台引擎的堆栈留在任务里
 
     def counter(self, frame):
         return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, self.cfg["counter_anchor"]))

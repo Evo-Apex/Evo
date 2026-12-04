@@ -219,16 +219,21 @@ class MatchRecorder:
 
     def opening_mode(self, frame, hud):
         """只由开局探测调用，录像关闭时无需准备混合模式的参照图。"""
-        if getattr(hud, "lang", game_lang.DEFAULT) != game_lang.DEFAULT or self.opening_latched:
+        lang = getattr(hud, "lang", None) or game_lang.DEFAULT
+        if lang != game_lang.DEFAULT or self.opening_latched:
+            if self.mixture is not None:
+                self.mixture.clear_opening()
             return None
         tick = self.clock()
         if tick >= self.next_opening_settings:
             self.opening_enabled = self.settings().get(SETTING, False)
             self.next_opening_settings = tick + game_lang.CHECK_SECONDS
         if not self.opening_enabled:
+            if self.mixture is not None:
+                self.mixture.clear_opening()
             return None
         self._prepare_mixture()
-        return self.mixture.opening(frame, hud) if self.mixture is not None else None
+        return self.mixture.opening(frame, lang) if self.mixture is not None else None
 
     def update(self, screen, in_match, frame=None, can_read=False, opening=None, match_mode=None):
         """can_read 为真时，总结已读完，可以趁玩家还在结算页补读录像计数。"""
@@ -237,8 +242,11 @@ class MatchRecorder:
         self._warm_up(screen, tick)
         if screen in ("lobby", "summary", "xp"):
             self.allow_mixed_hud_start = True
-        if screen == "lobby" or screen in END_SCREENS or in_match.own_view:
+        opening_ended = screen in ("lobby", "xp") or screen in END_SCREENS
+        if opening_ended or in_match.own_view:
             self.opening_latched = False
+            if self.mixture is not None and (opening_ended or not self.waiting_for_results):
+                self.mixture.clear_opening()
         if self.rec is not None and in_match.own_view and self.first_own_at is None:
             self.first_own_at = tick
         same_match = (self.rec is not None and self.genuine and not self.waiting_for_results and not in_match.done
@@ -426,7 +434,7 @@ class MatchRecorder:
     def _prepare_mixture(self):
         self.rules = self.rules or recorder.load_rules()
         if self.mixture is None and self.rules.get("mixtape"):
-            self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"], clock=self.clock)
+            self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"], clock=self.clock, log=self._say_once)
 
     def _start(self, in_match, generic_banner_at=None):
         settings = self.settings()
