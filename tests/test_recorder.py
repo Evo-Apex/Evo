@@ -1297,6 +1297,7 @@ def mixtape_tail_handoff_checks(tmp):
 
 
 def mixtape_uncertain_checks(tmp):
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     import match_recording
@@ -1304,21 +1305,30 @@ def mixtape_uncertain_checks(tmp):
     FakeRecording.made, FakeRecording.fail = [], None
     checks = {}
     cases = [
-        ("tail-error", 0, None, True, True, []),
-        ("ocr-unreadable", None, None, False, True, []),
-        ("unknown-baseline", 1, None, False, True, []),
-        ("known-zero", 0, None, False, False, []),
-        ("first-kill", 1, ("子弹时间", "counter"), False, True, [1]),
+        ("tail-error", [0, 0], None, True, True, []),
+        ("ocr-unreadable", [None, None], None, False, True, []),
+        ("partial-ocr", [0, 0, None, None], None, False, True, []),
+        ("unexplained-count", [0, 0, 7, 7], None, False, True, []),
+        ("unknown-baseline", [1, 1], None, False, True, []),
+        ("known-zero", [0, 0], None, False, False, []),
+        ("first-kill", [1, 1], ("子弹时间", "counter"), False, True, [1]),
+        ("delayed-drop", [3, 3], ("子弹时间", "counter"), False, True, []),
     ]
-    for name, count, opening, tail_error, stays, kills in cases:
+    for name, counts, opening, tail_error, stays, kills in cases:
         logs = []
-        settings = {"recording_enabled": True, "recording_start": "select"}
+        tick = [0]
+        settings = {"recording_enabled": True, "recording_start": "drop" if name == "delayed-drop" else "select"}
         with patch.object(recorder, "find_ffmpeg", return_value=None):
             m = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp,
-                                              factory=FakeRecording, find_pid=lambda: 1, engine=QUIET_ENGINE)
+                                              factory=FakeRecording, find_pid=lambda: 1, clock=lambda: tick[0],
+                                              engine=QUIET_ENGINE)
             im = FakeInMatch()
             im.saw_start = True
             m.update("match_start", im, opening=opening)
+            if name == "delayed-drop":
+                tick[0] = 90
+                im.own_view, im.active, im.started = True, True, 90
+                m.update(None, im)
         video = tmp / f"{name}.mp4"
         sidecar = video.with_suffix(".json")
 
@@ -1330,7 +1340,7 @@ def mixtape_uncertain_checks(tmp):
         m.rec.finish = finish
         m.rec.ffmpeg = "unused-for-empty-events"
         m.mix_mode = "counter"
-        m.mix_snips = [(1.0, count), (1.3, count)]
+        m.mix_snips = [(1 + i * 0.3, count) for i, count in enumerate(counts)]
         m.mixture.read_counter = lambda hud, cell: cell
         if tail_error:
             m.mix_end = 5
@@ -1342,6 +1352,27 @@ def mixtape_uncertain_checks(tmp):
         checks[f"混合击杀核对后按证据保留成片和标记（{name}）"] = (
             video.exists() == stays and [e["kills"] for e in events] == kills
             and (not tail_error or any("超时" in msg for msg in logs)))
+
+    settings["recording_start"] = "select"
+    m = match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=tmp, factory=FakeRecording,
+                                      engine=QUIET_ENGINE)
+    with patch.object(recorder, "find_ffmpeg", return_value=None):
+        m.update("match_start", FakeInMatch(), opening=("控制", "control"))
+    video, sidecar = tmp / "control-ocr-error.mp4", tmp / "control-ocr-error.json"
+
+    def fail_align(*args, **kwargs):
+        raise RuntimeError("模拟播报校时故障")
+
+    def finish_control(info, *, align_events):
+        align_events(0)
+        return finish(info)
+
+    m.rec.finish = finish_control
+    m.rec.ffmpeg = "unused-for-empty-events"
+    m.keep_only = {"kill": {"on": True, "before": 1, "after": 1}}
+    m.control_feed = SimpleNamespace(names=[1], notices=[1], losses=[], keep_transition=lambda: None, align=fail_align)
+    m.close()
+    checks["控制播报校时出错时保留整局"] = video.exists() and any("模拟播报校时故障" in msg for msg in logs)
     return checks
 
 

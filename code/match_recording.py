@@ -394,6 +394,7 @@ class MatchRecorder:
     def _start(self, in_match):
         settings = self.settings()
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
+        from_banner = self.banner_at is None and not self.fallback and not in_match.own_view
         fallback, self.fallback, self.banner_at = self.fallback, False, None
         self.opening_enabled = settings.get(SETTING, False)
         opening, self.opening_hint = self.opening_hint, None
@@ -428,7 +429,7 @@ class MatchRecorder:
         self.genuine = bool(in_match.saw_start or opening)
         if opening:
             title, self.mix_mode = opening
-            self.mix_from_opening = not fallback
+            self.mix_from_opening = from_banner
             self.log(f"录像：开局横幅认出{title}")
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
@@ -623,22 +624,28 @@ class MatchRecorder:
 
     def _counter_events(self, values, mix_counter, mix_from_opening=False):
         events, said = [], []
-        first_count = None
+        complete = True
         values = sorted(values, key=lambda item: item[0])
         for key, (kind, label) in COUNTERS.items():
             series = [(t, value.get(key)) for t, value in values]
             if mix_counter:
                 if key != "kills":  # 混合模式的助攻由局内提示标记。
                     continue
+                last_read = series[-1][1] if series else None
                 series = list(mixtape_recording.stable_counts(series, self.mixture.cfg["counter_confirm_seconds"]))
-                first_count = series[0][1] if series else None
-            # 已认出开局横幅时，第一笔读到的非零数字也可能包含本段的首杀。
+            # 从横幅直接开录才可将首笔非零计数视为录像中的击杀。
             baseline = None if mix_counter and not mix_from_opening else 0
             found = count_events(series, self.rules["kills"]["max_jump"], baseline)
+            if mix_counter:
+                final_count = found[-1][1] if found else 0
+                complete = (bool(series) and last_read == final_count and series[-1][1] == final_count
+                            and max(number for _, number in series) == final_count
+                            and (baseline == 0 or series[0][1] == 0)
+                            and all(value for _, value in values))
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
-        return events, said, first_count
+        return events, said, complete
 
     def _read_for(self, seconds, *, mix_only=False):
         """读存下的击杀那一行，读 seconds 秒（至少一块）。允许在大厅之外只处理混合局。"""
@@ -667,7 +674,7 @@ class MatchRecorder:
         if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
             return True
         from_opening = job.get("mix_from_opening", False)
-        events, said, first_count = self._counter_events(job["values"], mix_counter, from_opening)
+        events, said, complete = self._counter_events(job["values"], mix_counter, from_opening)
         try:
             written = not events or add_events(job["path"], events)
         except OSError as e:
@@ -678,10 +685,7 @@ class MatchRecorder:
         if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
             keep_original = False
             if mix_counter and job["keep_only"].get("kill", {}).get("on"):
-                keep_original = (not written or job.get("tail_failed", False) or first_count is None
-                                 or first_count > self.rules["kills"]["max_jump"]
-                                 or (first_count > 0 and not from_opening)
-                                 or any(not value for _, value in job["values"]))
+                keep_original = not written or job.get("tail_failed", False) or not complete
             if keep_original:
                 self.log("录像：混合模式的击杀未能全部确认，只剪已识别的高光，保留整局")
             self._background(lambda: self._keep_only(job, keep_original), "录像剪高光")
@@ -797,11 +801,14 @@ class MatchRecorder:
         needs_read = mix_counter or bool(job["snips"])
         if needs_read:
             self.pending.append(job)
+        control = self.mix_mode == "control"
         feed = self.control_feed
+        control_failed = False
         if feed is not None:
             feed.keep_transition()
 
         def align_events(start):
+            nonlocal control_failed
             try:
                 moved, added = feed.align(rec.events, start=start)
                 if moved:
@@ -809,6 +816,7 @@ class MatchRecorder:
                 if added:
                     self.log(f"录像：按控制击杀播报补记了 {added} 个击杀")
             except Exception as e:  # 校时失败时仍保存原录像和评分标记
+                control_failed = True
                 self.log(f"录像：控制击杀时间校准未完成（{e}）")
             rec.events.sort(key=lambda event: event["t"])
 
@@ -826,8 +834,13 @@ class MatchRecorder:
                             job["tail_failed"] = True
                             self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:
-                        highlights.keep_only(job["ffmpeg"], path, job["keep_only"], log=self.log)
-                    recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+                        keep_original = (control and job["keep_only"].get("kill", {}).get("on")
+                                         and (control_failed or not any(e["kind"] == "kill" for e in rec.events)))
+                        if keep_original:
+                            self.log("录像：控制模式的击杀未能确认，只剪已识别的高光，保留整局")
+                        self._keep_only(job, keep_original)
+                    else:
+                        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
             finally:
                 job["finished"].set()
 
