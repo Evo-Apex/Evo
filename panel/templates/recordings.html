@@ -64,7 +64,11 @@
           <div class="rec-stats">
             {% if r.match %}
             <span class="badge {{ r.badge }}" aria-label="第 {{ r.match.placement }} 名">{{ '#' ~ r.match.placement if r.match.placement else '—' }}</span>
-            <span>击杀 <span class="num">{{ r.match.kills if r.match.kills is not none else '—' }}</span></span>
+            {% endif %}
+            {% if r.match or r.kill_count is not none %}
+            <span>{{ r.kill_label }} <span class="num">{{ r.kill_count if r.kill_count is not none else '—' }}</span></span>
+            {% endif %}
+            {% if r.match %}
             <span>伤害 <span class="num">{{ '{:,}'.format(r.match.damage) if r.match.damage is not none else '—' }}</span></span>
             {% else %}
             <span class="muted">没对上战绩</span>

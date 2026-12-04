@@ -183,11 +183,16 @@ def load(video):
     started = _started(video, meta)
     duration = meta.get("duration") or recorder.mp4_duration(video) or 0
     events = []
+    marked_kills = 0
     for e in sorted(meta.get("events", []), key=lambda e: e.get("t") or 0):  # 击杀是赛后才补进去的，按时间排
         if e.get("kind") in EVENTS and isinstance(e.get("t"), (int, float)):
             label, css = EVENTS[e["kind"]]
-            if e["kind"] in ("kill", "assist") and (e.get("count") or 1) > 1:  # 一下子多了几个（两次截图之间连着两个）
-                label = f"{label} ×{e['count']}"
+            count = e.get("count")
+            count = count if type(count) is int and count > 0 else 1
+            if e["kind"] == "kill":
+                marked_kills += count
+            if e["kind"] in ("kill", "assist") and count > 1:  # 一下子多了几个（两次截图之间连着两个）
+                label = f"{label} ×{count}"
             events.append({"t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
                            "left": min(100.0, max(0.0, e["t"] / duration * 100)) if duration else 0})
     marks = group_marks(events, duration)
@@ -212,7 +217,7 @@ def load(video):
         "when": when_text(started), "duration": duration, "clock": clock(duration),
         "size": video.stat().st_size, "size_text": size_text(video.stat().st_size),
         "legend": legend, "title": legend or "录像", "unfinished": "_未完成" in video.stem,
-        "events": events, "marks": marks, "outages": outages, "match": None,
+        "events": events, "marks": marks, "outages": outages, "match": None, "marked_kills": marked_kills,
         "clip": clip, "group": group,
     }
 
@@ -357,6 +362,10 @@ def _decorate(r):
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
     r["subtitle"] = " · ".join(x for x in ((m or {}).get("mode"), (m or {}).get("map"), r["when"]) if x)
+    r["kill_count"], r["kill_label"] = (m or {}).get("kills"), "击杀"
+    if r["kill_count"] is None and r["marked_kills"]:
+        r["kill_count"] = r["marked_kills"]
+        r["kill_label"] = "片段已标击杀" if r["clip"] else "已标击杀"
     return r
 
 

@@ -970,6 +970,37 @@ def encoder_check_checks(client, token):
     return out
 
 
+def kill_summary_checks(client, base, conn):
+    base = base / "kill-summary"
+    paired_at = NOW - timedelta(days=6)
+    zero_at = NOW - timedelta(days=5)
+    events = [{"t": 10, "kind": "kill", "kills": 8, "count": 2}, {"t": 20, "kind": "kill"},
+              {"t": 30, "kind": "assist"}, {"t": 40, "kind": "knock"}]
+    paired = make_recording(base, paired_at, "击杀缺项", 60, events=events)
+    zero = make_recording(base, zero_at, "战绩零杀", 60, events=events)
+    unknown = make_recording(base, NOW - timedelta(days=4), "离线录像", 60, events=events)
+    clip = make_clip(unknown, "击杀1", 1, 1, 5, 15, events=[{"t": 5, "kind": "kill"}],
+                     of_duration=60, started=NOW - timedelta(days=4))
+    for started, kills in ((paired_at, None), (zero_at, 0)):
+        storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{started + timedelta(seconds=58):%Y-%m-%d %H:%M:%S}",
+                                    "kills": kills, "damage": 2042})
+
+    def preview(video):
+        raw = client.get("/recordings/watch", query_string={"v": f"{video.parent.name}/{video.stem}"}).get_data(as_text=True)
+        return text((re.findall(r'<div class="rec-watch-side">.*?</div>', raw, re.S) or [""])[0])
+
+    with mock.patch.object(panel_recordings, "folder", return_value=base):
+        listing = text(client.get("/recordings").get_data(as_text=True))
+        paired_text, zero_text, unlinked_text, clip_text = (preview(p) for p in (paired, zero, unknown, clip))
+    return {
+        "缺战绩击杀时，录像列表与预览按整局标记计数，保留战绩伤害": (
+            "已标击杀 3 伤害 2,042" in listing and "已标击杀 3 伤害 2,042" in paired_text),
+        "已有战绩零杀时优先显示战绩，即使录像有标记": "击杀 0 伤害 2,042" in zero_text,
+        "未关联战绩的录像也可显示击杀，片段明确只显示片段内的标记": (
+            "已标击杀 3" in unlinked_text and "片段已标击杀 1" in clip_text),
+    }
+
+
 def checks(extra=None):
     out = dict(extra or {})
     folder = Path(tempfile.mkdtemp(prefix="evo-recordings-"))
@@ -1098,6 +1129,7 @@ def checks(extra=None):
     out.update(edit_page_checks(client, token, base))
     out.update(show_checks(client, token, base))
     out.update(bulk_delete_checks(client, token, base))
+    out.update(kill_summary_checks(client, base, conn))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()

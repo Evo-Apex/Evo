@@ -18,15 +18,17 @@
       <h2 id="h-watch"><span class="legend-label">{{ legend_icon(item.legend_icon) }}{{ item.title }}</span>{% if item.clip %}<span class="rec-watch-clip"> · {{ item.clip.name }}</span>{% endif %}{% if item.unfinished %} <span class="rec-tag inline">未完成</span>{% endif %}</h2>
       <p class="note">{{ item.subtitle }}{% if item.clip %} · 整局的 <span class="num">{{ item.clip.range }}</span>{% endif %} · <span class="num">{{ item.clock }}</span> · <span class="num">{{ item.size_text }}</span></p>
     </div>
-    {% if item.match or edit %}
+    {% if item.match or item.kill_count is not none or edit %}
     <div class="rec-watch-side">
       {% if item.match %}
       <a class="rec-match" href="{{ url_for('matches', open=item.match.id) }}">
         <span class="badge {{ item.badge }}">{{ '#' ~ item.match.placement if item.match.placement else '—' }}</span>
-        <span>击杀 <span class="num">{{ item.match.kills if item.match.kills is not none else '—' }}</span></span>
+        <span>{{ item.kill_label }} <span class="num">{{ item.kill_count if item.kill_count is not none else '—' }}</span></span>
         <span>伤害 <span class="num">{{ '{:,}'.format(item.match.damage) if item.match.damage is not none else '—' }}</span></span>
         <span class="rec-match-go">在战绩里看</span>
       </a>
+      {% elif item.kill_count is not none %}
+      <span class="rec-match">{{ item.kill_label }} <span class="num">{{ item.kill_count }}</span></span>
       {% endif %}
       {% if edit %}
       <button type="button" class="btn rec-edit-toggle" id="rec-edit-toggle" aria-expanded="false" aria-controls="rec-edit" hidden>
