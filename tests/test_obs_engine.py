@@ -182,6 +182,10 @@ def unit_checks(tmp):
     out["不录声音、录整个屏幕：只有显示器采集（亮着），没有声音源"] = (
         [s["kind"] for s in silent["sources"]] == ["monitor_capture"] and silent["sources"][0].get("visible", True)
         and silent["audio_tracks"] == [] and silent["tracks"] == 1)
+    # Windows 开了 HDR / 自动 HDR 时录出来发灰：窗口采集、显示器采集（藏着的、亮着的）都勾上 OBS 的"强制 SDR"
+    sdr = {(s["kind"], s["settings"].get("force_sdr")) for p in (plan, silent) for s in p["sources"] if s.get("video")}
+    out[f"开了 HDR 不发灰：窗口采集、显示器采集都强制 SDR（{sorted(sdr)}）"] = (
+        sdr == {("window_capture", True), ("monitor_capture", True)})
 
     obs_engine.write_config(fake, {**plan, "adapter": 2})
     with_gpu = (obs_engine.config_dir(fake) / "user.ini").read_text(encoding="utf-8")
