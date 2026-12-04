@@ -218,16 +218,20 @@ class MixtapeHud:
             samples = []
             previous = None
             confirm = 0
+            latest = None
             followups = self.cfg["tail_counter_followups"]  # 原速录像相邻帧比实时截图靠得更近。
             for filename, timestamp in zip(frames, timestamps):
                 gray = cv2.cvtColor(load_image(filename), cv2.COLOR_BGR2GRAY)
                 cell = self.counter_cell(gray)
                 if cell is None:
                     continue
+                latest = start + float(timestamp) + first, cell
                 keep, confirm = self.sample_counter(cell, previous, confirm, followups)
                 if keep:
-                    samples.append((start + float(timestamp) + first, cell))
+                    samples.append(latest)
                     previous = cell
+            if latest is not None and (not samples or samples[-1] is not latest):
+                samples.append(latest)  # 计数即使没变化，也要确认最后一块离终局多近。
             return samples
 
 

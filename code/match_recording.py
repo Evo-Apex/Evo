@@ -707,10 +707,12 @@ class MatchRecorder:
             found = count_events(series, self.rules["kills"]["max_jump"], baseline)
             if mix_counter:
                 final_count = found[-1][1] if found else 0
+                confirmed = [number for _, number in series]
+                known = set(confirmed)
                 complete = (bool(series) and last_read == final_count and series[-1][1] == final_count
-                            and max(number for _, number in series) == final_count
+                            and confirmed == sorted(confirmed)
                             and (baseline == 0 or series[0][1] == 0)
-                            and all(value for _, value in values))
+                            and all(value.get("kills") in known for _, value in values))
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
@@ -900,6 +902,9 @@ class MatchRecorder:
                             if not tail:
                                 raise ValueError("片尾没有读到个人击杀栏")
                             job["snips"].extend(tail)
+                            if tail[-1][0] < mixed - self.mixture.cfg["tail_confirm_seconds"]:
+                                job["tail_failed"] = True
+                                self.log("录像：最后可读的个人击杀栏离终局太远，保留整局")
                         except (OSError, ValueError, cv2.error) as e:
                             job["tail_failed"] = True
                             self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")

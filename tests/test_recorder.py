@@ -1443,6 +1443,7 @@ def mixtape_uncertain_checks(tmp):
     cases = [
         ("tail-error", [0, 0], None, True, True, []),
         ("tail-without-counter", [0, 0], None, False, True, []),
+        ("tail-before-terminal", [0, 0], None, False, True, []),
         ("ocr-unreadable", [None, None], None, False, True, []),
         ("partial-ocr", [0, 0, None, None], None, False, True, []),
         ("unexplained-count", [0, 0, 7, 7], None, False, True, []),
@@ -1450,6 +1451,9 @@ def mixtape_uncertain_checks(tmp):
         ("known-zero", [0, 0], None, False, False, []),
         ("first-kill", [1, 1], ("子弹时间", "counter"), False, True, [1]),
         ("delayed-drop", [3, 3], ("子弹时间", "counter"), False, True, []),
+        ("interrupted-counts", [0, 0, 1, None, 2, 2], None, False, True, [2]),
+        ("unconfirmed-intermediate", [0, 0, 1, 2, 2], None, False, True, [2]),
+        ("decreasing-confirmed-counts", [0, 0, 2, 2, 1, 1, 3, 3], None, False, True, [1, 3]),
     ]
     for name, counts, opening, tail_error, stays, kills in cases:
         logs = []
@@ -1480,14 +1484,19 @@ def mixtape_uncertain_checks(tmp):
         m.mix_mode = "counter"
         m.mix_snips = [(1 + i * 0.3, count) for i, count in enumerate(counts)]
         m.mixture.read_counter = lambda hud, cell: cell
-        if tail_error or name in ("tail-without-counter", "known-zero"):
+        partial = name in ("interrupted-counts", "unconfirmed-intermediate", "decreasing-confirmed-counts")
+        if tail_error or partial or name in ("tail-without-counter", "tail-before-terminal", "known-zero"):
             m.mix_end = 5
             m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
-        m.keep_only = None if kills else {"kill": {"on": True, "before": 1, "after": 1}}
-        tail_samples = {"tail-without-counter": [], "known-zero": [(4, 0), (4.3, 0)]}
+        m.keep_only = None if kills and not partial else {"kill": {"on": True, "before": 1, "after": 1}}
+        tail_samples = {"tail-without-counter": [], "tail-before-terminal": [(3, 0), (3.3, 0)],
+                        "known-zero": [(4, 0), (4.3, 0)]}
+        if partial:
+            tail_samples[name] = [(4, counts[-1]), (4.3, counts[-1])]
         tail = (patch.object(m.mixture, "tail_cells", return_value=tail_samples[name])
                 if name in tail_samples else nullcontext())
-        with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")), tail:
+        save = patch.object(highlights, "save", return_value=[tmp / f"{name}-clip.mp4"]) if partial else nullcontext()
+        with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")), tail, save:
             m.close()
         events = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
         checks[f"混合击杀核对后按证据保留成片和标记（{name}）"] = (

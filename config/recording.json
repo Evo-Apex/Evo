@@ -74,7 +74,8 @@
     "summary_change": 0.04,
     "rearm_seconds": 0.75,
     "postgame_reads_per_frame": 4,
-    "tail_scan_seconds": 2
+    "tail_scan_seconds": 2,
+    "tail_confirm_seconds": 1.0
   },
   "_说明_mixtape": "团队死斗和子弹时间共用靠上的个人击杀栏。控制用 A/B/C 据点区和简体的 +20 评分已击杀、+5 评分协助击杀提示。中央文字参照图只裁了关键词，来自 2026-11 的简中实战录像。赛后取终局附近少量原速帧，补会在一两张截图间错过的最后数字。",
 
