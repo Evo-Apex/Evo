@@ -914,6 +914,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.plan = None
         self.capture_mode = None
         self.rec_dir = self.out_dir / TEMP_DIR_NAME
+        self.previous_sources = set()
         self.find_pid_name = find_pid_name or _process_name
         self.calm, self.calmed = None, {}  # 看着内置 OBS 别闪任务栏、别抢前台的线程和它的结果（calm_obs_windows）
         self.focus_said = 0  # 控制插件说的前台被拿走的次数，日志里已经说到第几次（_note_focus）
@@ -947,6 +948,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         with config_lock(self.obs_dir):  # 写设置到 OBS 开始录（读完了设置）之间不让设置页同时启动它
             write_config(self.obs_dir, self.plan)
             before = set(logs.glob("*.txt")) if logs.exists() else set()
+            self.previous_sources = {path.resolve() for path in self.rec_dir.glob("*") if path.is_file()}
             try:
                 self.proc = launch(self.obs_dir, self.pipe, game_window=game)
             except OSError as e:
@@ -1107,12 +1109,29 @@ class EmbeddedRecording(obs_control.ObsRecording):
             self._note_focus(status)
         if not status.get("active"):
             self.lost = True
-            self.lost_path = Path(status["path"]) if status.get("path") else self._newest_file()
+            source = Path(status["path"]) if status.get("path") else None
+            self.lost_path = self._own_source(source) or self._newest_file()
             self.log(f"录像：OBS 不录了（{why}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
 
+    def _own_source(self, path):
+        if path is not None:
+            path = path.resolve()
+            if path.parent == self.rec_dir.resolve() and path not in self.previous_sources and path.is_file():
+                return path
+        return None
+
     def _newest_file(self):
-        files = [p for p in self.rec_dir.glob("*") if p.is_file()] if self.rec_dir.exists() else []
-        return max(files, key=lambda p: p.stat().st_mtime) if files else None
+        files = (self._own_source(path) for path in self.rec_dir.glob("*"))
+        current = []
+        for path in files:
+            if path is None:
+                continue
+            try:
+                current.append((path.stat().st_mtime, path))
+            except FileNotFoundError:
+                continue
+        latest = max(current, key=lambda item: item[0], default=None)
+        return latest[1] if latest else None
 
     def _stop(self):
         """让 OBS 停下、等它写完文件（控制插件说停了、文件大小不再变），关掉 OBS，返回录好的文件。"""
@@ -1133,7 +1152,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     self.log(f"录像：内置 OBS {STOP_SECONDS} 秒还没停下")
             except PipeError as e:
                 self.log(f"录像：让内置 OBS 停下时出错（{e}）")
-        path = path or self._newest_file()
+        # 上一局可以仍在转封装：它的源和崩溃残留都不归本次采集。
+        path = self._own_source(path) or self._newest_file()
         if path is not None:
             last, steady = -1, 0
             for _ in range(30):

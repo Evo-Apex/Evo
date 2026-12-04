@@ -225,6 +225,23 @@ def unit_checks(tmp):
     out[f"日志：控制插件说前台被 OBS 拿走了才写，写清楚还回去没有（{said}）"] = (
         said[0] is None and said[4] is None and "还给了游戏（1 次）" in said[1] and "拿走了前台（1 次）" in said[1]
         and "还给了游戏 1 次，还有 3 次没还成" in said[2] and "没还成（4 次）" in said[3])
+    from unittest.mock import patch
+
+    rec = obs_engine.EmbeddedRecording(None, recorder.Options(), tmp / "连续录制", log=lambda _: None)
+    rec.rec_dir.mkdir(parents=True)
+    old = rec.rec_dir / "上一局仍在转封装.mp4"
+    old.write_bytes(b"previous recording")
+    rec.previous_sources = {old.resolve()}
+    with patch.object(obs_engine, "quit_obs"), patch.object(obs_engine.time, "sleep"):
+        rec.proc = object()
+        rec._ask = lambda command: {"active": False, "stopped_at": 1, "path": str(old)}
+        out["内置 OBS 新局没录出文件，不接管上一局仍在转封装的源"] = rec._stop() is None and old.is_file()
+        current = rec.rec_dir / "本局.mp4"
+        current.write_bytes(b"new recording")
+        os.utime(old, (time.time() + 5, time.time() + 5))
+        rec.proc = object()
+        rec._ask = lambda command: {"active": False, "stopped_at": 1}
+        out["内置 OBS 无路径时只从本局新出的源文件恢复"] = rec._stop() == current.resolve() and old.is_file()
     return out
 
 
