@@ -269,9 +269,13 @@ class MatchRecorder:
             self.opening_hint, self.opening_previous = opening, in_match.started
             screen = "match_start"  # 只用于录像，战绩统计继续用原来的画面分类
         if self.rec is not None:
-            if screen == "match_start" and (opening or not self.genuine or self.waiting_for_results
-                                             or self.mix_mode is not None and self.covered is not BANNER
-                                             and not same_match):
+            if (not opening and self.waiting_for_results and self.mix_terminal
+                    and self._start_from_mixed_hud(screen, in_match, frame, confirm=True)):
+                self._finish()
+                self.deferred_banner = True  # 先让旧采集结束，再用已经确认的本人界面开录。
+            elif screen == "match_start" and (opening or not self.genuine or self.waiting_for_results
+                                               or self.mix_mode is not None and self.covered is not BANNER
+                                               and not same_match):
                 self._finish()
                 self.covered = None
             else:
@@ -281,7 +285,7 @@ class MatchRecorder:
                 self.deferred_banner = False
                 self.opening_hint = None
             new_match = self._new_match(screen, in_match)
-            if not new_match and not self.deferred_banner and not self.opening_hint:
+            if not new_match and not self.deferred_banner and not self.opening_hint and self.allow_mixed_hud_start:
                 new_match = self._start_from_mixed_hud(screen, in_match, frame)
             if self.capture_stopped is not None and not self.capture_stopped.is_set():
                 self.deferred_banner |= new_match
@@ -318,7 +322,7 @@ class MatchRecorder:
             if self.mix_mode is not None:
                 self.covered = in_match.started
                 self.opening_latched = False
-                self.allow_mixed_hud_start |= not in_match.own_view
+                self.allow_mixed_hud_start |= not in_match.own_view or self.mix_hud_candidate is not None
             self._finish()
             return
         if tick >= self.next_poll:
@@ -376,10 +380,11 @@ class MatchRecorder:
             return screen is None and in_match.own_view
         return in_match.pending and in_match.active and in_match.started != self.covered
 
-    def _start_from_mixed_hud(self, screen, in_match, frame):
-        """已见过大厅或最终页时，战绩模块仍保留旧局也能靠新版面开录。"""
-        if (screen is not None or not self.allow_mixed_hud_start or not self.opening_enabled
+    def _start_from_mixed_hud(self, screen, in_match, frame, *, confirm=False):
+        """有对局边界时，战绩模块仍保留旧局也能靠新版面开录。"""
+        if (screen is not None or not self.opening_enabled
                 or not in_match.own_view or not isinstance(frame, np.ndarray) or self._language() != game_lang.DEFAULT):
+            self.mix_hud_candidate = None
             return False
         self._prepare_mixture()
         if self.mixture is None:
@@ -389,7 +394,11 @@ class MatchRecorder:
         elif self.mixture.control(frame):
             mode = "control"
         else:
+            self.mix_hud_candidate = None
             return False
+        if confirm and mode != self.mix_hud_candidate:
+            self.mix_hud_candidate = mode
+            return False  # 旧片还在录，连续两帧确认新局本人界面再切。
         self.opening_hint, self.opening_previous = (None, mode), in_match.started
         self.allow_mixed_hud_start = False
         return True
@@ -492,6 +501,7 @@ class MatchRecorder:
 
     def _reset_highlight_tracking(self):
         self.mix_mode = self.mix_end = self.mix_cell = None
+        self.mix_terminal, self.mix_hud_candidate = False, None
         self.mix_from_opening = False
         self.mix_geometry = None
         self.mix_seen = {}
@@ -516,6 +526,8 @@ class MatchRecorder:
         if screen == "lobby":
             return True
         cfg = self.mixture.cfg
+        if screen in ("champion", "xp"):
+            self.mix_terminal = True
         if self.stop_at is None and (done or screen in END_SCREENS):
             self.stop_at = tick + cfg["result_wait_seconds"]
         if not self.waiting_for_results:
@@ -582,6 +594,7 @@ class MatchRecorder:
             return
         if cell is None and not control and self.mixture.match("game_over", frame, lang) is not None:
             self.opening_latched = False
+            self.mix_terminal = True
             self.stop_at = tick + self.mixture.cfg["result_wait_seconds"]
             self.mix_end = self.rec.since_t0()
             return

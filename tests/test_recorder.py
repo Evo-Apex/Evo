@@ -998,6 +998,42 @@ def mixtape_exit_checks(tmp):
     checks["录像独立收尾后漏大厅和新横幅，旧战绩仍活跃时下一局本人界面可开录"] = (
         stopped and recording.rec is not None and recording.rec is not first and recording.mix_mode == "control")
     recording.close()
+
+    for saw_terminal, new_hud_at in ((True, 112), (True, 130), (False, 112)):
+        FakeRecording.made, FakeRecording.fail = [], None
+        tick[0] = 0
+        recording = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
+            factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+        view = FakeInMatch()
+        recording.update(None, view, frame, opening=("控制", "control"))
+        first = recording.rec
+        first.capture_stopped = Event()
+        view.active, view.started, view.own_view = True, 1, True
+        recording.update(None, view, frame)
+        view.own_view = False
+        tick[0] = 100
+        with patch.object(recording.mixture, "match", side_effect=lambda name, *args: 1 if name == "game_over" else None):
+            recording.update(None if saw_terminal else "squad_out", view, frame)
+        tick[0] = new_hud_at  # 旧录像仍在等结算，战绩仍保留旧局。
+        view.own_view = True
+        with patch.object(recording.mixture, "control", return_value=True):
+            recording.update(None, view, frame)
+            single_frame_kept = recording.rec is first
+            tick[0] += 0.3
+            recording.update(None, view, frame)
+        stopped = recording.rec is None and len(FakeRecording.made) == 1
+        first.capture_stopped.set()
+        with patch.object(recording.mixture, "control", return_value=True):
+            recording.update(None, view, frame)
+        if saw_terminal:
+            checks[f"控制终局后直排，新本人界面在 {new_hud_at} 秒出现时分成两局"] = (
+                (single_frame_kept == (new_hud_at < 130)) and stopped and recording.rec is not None
+                and recording.rec is not first and recording.mix_mode == "control")
+        else:
+            checks["只有返回大厅按钮而本人界面回来时，保留当前录像"] = (
+                recording.rec is first and len(FakeRecording.made) == 1)
+        recording.close()
     return checks
 
 
