@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 {# 所有页面共用的外框（各页 extends 它）：自己的标题栏、左边的侧边栏（导航、切换账号、Evo 占用、主题，_side.html）、顶部的提示条（更新、搬数据、公告、新玩家名……）、共用的脚本 -#}
-<html lang="zh-CN"{% if in_app %} class="in-app"{% endif %}>
+<html lang="{{ ui_lang }}"{% if in_app %} class="in-app"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -445,7 +445,7 @@
     var root = document.documentElement;
     function collapsed() { return root.classList.contains("side-collapsed"); }
     function sync() {
-      var label = collapsed() ? "展开侧边栏" : "收起侧边栏";
+      var label = collapsed() ? {{ t("展开侧边栏")|tojson }} : {{ t("收起侧边栏")|tojson }};
       toggle.setAttribute("aria-expanded", collapsed() ? "false" : "true");
       toggle.setAttribute("aria-label", label);
       toggle.dataset.tip = label;
@@ -594,10 +594,10 @@
             });
             document.querySelectorAll("[data-progress-text]").forEach(function (el) {
               // 刚开始先重新查最新版本；国内渠道接着问 Mirror酱 要下载地址（还不知道多大）
-              el.textContent = s.checking ? "正在查最新版本…" : (s.asking ? "正在向 Mirror酱 要下载地址…" : s.percent + "% · " + s.done_mb + " / " + s.total_mb + " MB");
+              el.textContent = s.checking ? {{ t("正在查最新版本…")|tojson }} : (s.asking ? {{ t("正在向 Mirror酱 要下载地址…")|tojson }} : s.percent + "% · " + s.done_mb + " / " + s.total_mb + " MB");
             });
             document.querySelectorAll("[data-progress-line]").forEach(function (el) {
-              var line = s.mirror ? "备用线路" : "";  // 换了线路才改，读屏软件只念一次
+              var line = s.mirror ? {{ t("备用线路")|tojson }} : "";  // 换了线路才改，读屏软件只念一次
               if (el.textContent !== line) el.textContent = line;
             });
           }

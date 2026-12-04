@@ -62,6 +62,7 @@ import send_logs
 import sounds
 import storage
 import telemetry
+import ui_lang
 import update_check
 import updater
 import paths
@@ -421,6 +422,12 @@ def cache_fonts(response):
     return response
 
 
+@app.after_request
+def apply_ui_language(response):
+    """按设置里的软件语言翻译面板 HTML / JSON 响应；简体中文默认原样返回。"""
+    return ui_lang.translate_response(response)
+
+
 # ---------- 安全检查 ----------
 
 @app.before_request
@@ -465,6 +472,9 @@ def template_globals():
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
         "token": app.config["TOKEN"],
+        "ui_lang": ui_lang.current(),
+        "ui_langs": ui_lang.options(),
+        "t": ui_lang.t,
         "sidebar_auto_seconds": sidebar_auto_seconds(),
         "is_demo": Path(app.config["DB"]).name != storage.DB_PATH.name,
         "db_name": Path(app.config["DB"]).name,
@@ -1886,6 +1896,19 @@ def setting_saved(text, error=False, anchor="", reload=False, page="settings", *
         return jsonify({"ok": not error, "text": text, "reload": reload, **extra}), (400 if error else 200)
     flash(text, "error" if error else "ok")
     return redirect(url_for(page) + anchor)
+
+
+@app.post("/settings/ui-lang")
+def ui_language_setting():
+    """"软件语言"：简体中文 / 繁體中文 / English / 日本語（ui_lang.py）。保存后刷新页面切到新语言，托盘菜单和提示也跟着更新。"""
+    value = request.form.get("lang")
+    if value not in ui_lang.LANGS:
+        abort(400)
+    ui_lang.set_language(value)
+    if autosave():
+        return setting_saved("已保存", reload=True)
+    flash(f'软件语言已改成"{ui_lang.NAMES[value]}"。', "ok")
+    return redirect(url_for("settings"))
 
 
 @app.post("/settings/sidebar")
