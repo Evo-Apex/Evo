@@ -763,6 +763,10 @@ def mixtape_recording_checks(tmp):
                         and detector.match("timer", wide, "zh-CN") is not None)
     assist = hud_frame.copy()
     paste(assist, detector.templates["assist"], 796, 765)
+    cv2.putText(assist, "MOSS", (923, 787), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (255, 255, 255), 2)
+    other_assist = hud_frame.copy()
+    paste(other_assist, detector.templates["assist"], 796, 765)
+    cv2.putText(other_assist, "LUNA", (923, 787), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (255, 255, 255), 2)
     board = blank.copy()
     paste(board, detector.templates["board"], 328, 337)
     hold = blank.copy()
@@ -779,11 +783,13 @@ def mixtape_recording_checks(tmp):
     im.started, im.active, im.state, im.own_view = 1, True, "存活", True
     m.update(None, im, hud_frame)
     rec = m.rec
+    marks = {}
     for tick[0], screen, frame in [(1, None, hud_frame), (2, None, assist), (2.3, None, assist),
-                                   (3.5, None, assist), (5, None, assist), (8, None, hold),
-                                   (22, "squad_out", board)]:
+                                   (3.5, None, assist), (5, None, assist), (5.3, None, other_assist),
+                                   (5.6, None, other_assist), (8, None, hold), (22, "squad_out", board)]:
         im.own_view = tick[0] != 3.5
         m.update(screen, im, frame)
+        marks[tick[0]] = sum(event["kind"] == "assist" for event in rec.events)
     waiting, genuine = m.waiting_for_results, m.genuine
     tick[0] = 37.9
     m.update(None, im, blank)
@@ -814,7 +820,8 @@ def mixtape_recording_checks(tmp):
     return {
         "21:9 的个人计数和计时器贴右边识别": wide_counter,
         "混合模式头像开录：认到计数栏和计时器，确认整局有效": genuine,
-        "简中助攻只认本人视角，同一提示只记一次": [event["kind"] for event in rec.events] == ["assist", "assist"],
+        "简中助攻只认本人视角，同一提示间隔数帧再认到仍只记一次": marks[3.5] == marks[5] == 1,
+        "同位置同长度的两条助攻挨在一起，仍按名字外观各记一次": marks[5.3] == 1 and marks[5.6] == 2,
         "终局先等，记分板出现不会缩短终局等待，仍允许手动切页": (
             waiting and still_waiting and stopped and not rec.aborted),
         "最后一秒切总结仍继续录，等击杀和伤害数字连续 3 秒稳定才停": (

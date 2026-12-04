@@ -15,7 +15,7 @@ import layout
 import recorder
 from hud import best_match, load_hud_template
 from ocr import LazyEngine, SMALL_CROP_PARAMS, load_image
-from screens import gray_crop
+from screens import gray_crop, outline
 
 
 class MixtapeHud:
@@ -125,6 +125,27 @@ class MixtapeHud:
         region = gray_crop(frame, rule["roi"], self.base, rule.get("anchor", "center"))
         score, x, _ = best_match(region, self.templates[name])
         return x if score >= rule["similarity"] else None
+
+    def assist_notice(self, frame):
+        """对齐助攻提示的前缀，只保留右侧名字的亮笔画，不在对局中读文字。"""
+        rule = self.cfg["assist"]
+        area = gray_crop(frame, rule["roi"], self.base, "center")
+        template = self.templates["assist"]
+        score, x, y = best_match(area, template)
+        if score < rule["similarity"]:
+            return None
+        height, width = template.shape
+        left = x + width
+        name = area[y:y + height, left:left + rule["name_width"]]
+        strokes = np.zeros((height, rule["name_width"]), np.float32)
+        if name.size:
+            strokes[:, :name.shape[1]] = np.maximum(outline(name), 0)
+        return strokes
+
+    def same_assist(self, first, second):
+        if np.array_equal(first, second):
+            return True
+        return cv2.matchTemplate(first, second, cv2.TM_CCORR_NORMED)[0, 0] >= self.cfg["assist"]["name_similarity"]
 
     def summary_numbers(self, frame):
         """只比较结算个人卡的击杀和伤害数字，避开有动画的旗帜背景。"""
