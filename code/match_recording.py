@@ -57,7 +57,7 @@ import process_info
 import recorder
 from hud import Snip
 from control_killfeed import ControlKillFeed
-from in_match import END_SCREENS, SAME_MATCH_SECONDS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
+from in_match import END_SCREENS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
 from layout import Mapping
 from paths import DATA_DIR
 
@@ -185,7 +185,9 @@ class MatchRecorder:
         self.mixture = None
         self.capture_stopped = None
         self.deferred_banner = False
-        self.recorded_opening, self.covered_at = None, 0.0
+        self.recorded_opening, self.first_own_at = None, None
+        self.allow_mixed_hud_start = False  # 看到大厅或最终页后，下一局可用本人 HUD 兜底开录
+        self.mixed_finished = False
         self.opening_hint = None
         self.opening_previous = None
         self.previous_start = None  # 混合横幅已开录时，战绩观察器可能还留着上一局
@@ -232,13 +234,18 @@ class MatchRecorder:
         tick = self.clock()
         self.hud = in_match.hud
         self._warm_up(screen, tick)
+        if screen in ("lobby", "summary", "xp"):
+            self.allow_mixed_hud_start = True
         if screen == "lobby" or screen in END_SCREENS or in_match.own_view:
             self.opening_latched = False
+        if self.rec is not None and in_match.own_view and self.first_own_at is None:
+            self.first_own_at = tick
         same_match = (self.rec is not None and self.genuine and not self.waiting_for_results and not in_match.done
                       and in_match.started is not None and in_match.started == self.covered)
-        if same_match and opening and opening == self.recorded_opening:
-            if screen == "match_start" or tick - self.covered_at <= SAME_MATCH_SECONDS:
-                opening = None  # 用与战绩观察器一致的容错窗口处理同一局闪回的混合横幅。
+        if (opening and opening == self.recorded_opening and self.rec is not None and not self.waiting_for_results
+                and (same_match or self.covered is BANNER)):
+            if self.first_own_at is None or tick - self.first_own_at <= self.mixture.cfg["opening_repeat_seconds"]:
+                opening = None  # 本人界面刚出现时，开局横幅仍可能闪回。
         if opening and self.opening_latched:
             opening = None
         if opening:
@@ -258,6 +265,8 @@ class MatchRecorder:
                 self.deferred_banner = False
                 self.opening_hint = None
             new_match = self._new_match(screen, in_match)
+            if not new_match and not self.deferred_banner and not self.opening_hint:
+                new_match = self._start_from_mixed_hud(screen, in_match, frame)
             if self.capture_stopped is not None and not self.capture_stopped.is_set():
                 self.deferred_banner |= new_match
                 return
@@ -266,7 +275,8 @@ class MatchRecorder:
                 self._start(in_match)
             elif self.pending:
                 budget = self.rules["kills"].get("read_seconds", 0.3)
-                idle = screen is None and not (in_match.active or in_match.own_view)
+                stale_match = self.mixed_finished and in_match.started == self.covered
+                idle = screen is None and not in_match.own_view and (not in_match.active or stale_match)
                 if screen == "lobby":
                     self._read_for(budget)
                 elif can_read and (screen in END_SCREENS or idle):
@@ -349,6 +359,24 @@ class MatchRecorder:
             return screen is None and in_match.own_view
         return in_match.pending and in_match.active and in_match.started != self.covered
 
+    def _start_from_mixed_hud(self, screen, in_match, frame):
+        """已见过大厅或最终页时，战绩模块仍保留旧局也能靠新版面开录。"""
+        if (screen is not None or not self.allow_mixed_hud_start or not self.opening_enabled
+                or not in_match.own_view or not isinstance(frame, np.ndarray) or self._language() != game_lang.DEFAULT):
+            return False
+        self._prepare_mixture()
+        if self.mixture is None:
+            return False
+        if self.mixture.match("timer", frame, self._language()) is not None and self.mixture.counter(frame) is not None:
+            mode = "counter"
+        elif self.mixture.control(frame):
+            mode = "control"
+        else:
+            return False
+        self.opening_hint, self.opening_previous = (None, mode), in_match.started
+        self.allow_mixed_hud_start = False
+        return True
+
     def _fallback_seconds(self):
         self.rules = self.rules or recorder.load_rules()
         return float(self.rules.get("drop_fallback_seconds", 120))
@@ -393,6 +421,7 @@ class MatchRecorder:
 
     def _start(self, in_match):
         settings = self.settings()
+        self.allow_mixed_hud_start = self.mixed_finished = False
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
         from_banner = self.banner_at is None and not self.fallback and not in_match.own_view
         fallback, self.fallback, self.banner_at = self.fallback, False, None
@@ -422,15 +451,16 @@ class MatchRecorder:
             self._say_once(f"录像：录不了（{e}）")
             return
         self.rec, self.state, self.top = rec, in_match.state, None
-        self.recorded_opening, self.covered_at = opening, self.clock()
+        self.recorded_opening = opening if opening and opening[0] else None
+        self.first_own_at = self.clock() if in_match.own_view else None
         self.previous_start = in_match.started if old_match else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
         self._reset_highlight_tracking()
         self.genuine = bool(in_match.saw_start or opening)
         if opening:
             title, self.mix_mode = opening
-            self.mix_from_opening = from_banner
-            self.log(f"录像：开局横幅认出{title}")
+            self.mix_from_opening = bool(title) and from_banner
+            self.log(f"录像：开局横幅认出{title}" if title else "录像：由本人界面确认混合模式并开始录像")
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
         self.keep_only = highlights.choices(settings, self.rules) if highlights.mode(settings) == "highlights" else None
@@ -553,7 +583,6 @@ class MatchRecorder:
         """对局中：从 InMatchWatcher 记下的状态里看出事件。"""
         if self.covered in (None, BANNER) and in_match.started is not None:
             self.covered = in_match.started
-            self.covered_at = self.clock()
         if in_match.state != self.state:
             event = TRANSITIONS.get((self.state, in_match.state))
             if event:
@@ -774,6 +803,7 @@ class MatchRecorder:
 
     def _finish(self):
         rec, self.rec = self.rec, None
+        self.mixed_finished = self.mix_mode is not None
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
         self.capture_stopped = getattr(rec, "capture_stopped", None)

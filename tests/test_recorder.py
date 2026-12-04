@@ -868,8 +868,8 @@ def mixtape_exit_checks(tmp):
     frame = np.zeros((1080, 1920, 3), np.uint8)
     checks = {}
     for screen, repeated, delay in [("match_start", None, 1), (None, ("控制", "control"), 1),
-                                    ("match_start", ("控制", "control"), 1),
-                                    (None, ("控制", "control"), match_recording.SAME_MATCH_SECONDS + 1)]:
+                                    ("match_start", ("控制", "control"), 1), (None, ("控制", "control"), 90),
+                                    ("match_start", ("控制", "control"), 90)]:
         FakeRecording.made, FakeRecording.fail = [], None
         now = [0]
         recording = match_recording.MatchRecorder(
@@ -883,11 +883,11 @@ def mixtape_exit_checks(tmp):
         view.own_view = False
         now[0] = delay
         recording.update(screen, view, frame, opening=repeated)
-        if delay <= match_recording.SAME_MATCH_SECONDS:
+        if delay == 1:
             checks[f"同一局的横幅闪回不分割录像（{screen}, {repeated}）"] = (
                 recording.rec is first and len(FakeRecording.made) == 1)
         else:
-            checks["超过同局判断窗口后，同一模式的新横幅仍可开新录像"] = (
+            checks[f"漏大厅后在 180 秒内收到同模式的新横幅仍开新录像（{screen}）"] = (
                 recording.rec is not first and len(FakeRecording.made) == 2)
         recording.close()
 
@@ -929,6 +929,38 @@ def mixtape_exit_checks(tmp):
         checks[f"{exit_kind} 后能开启下一局录像"] = (
             recording.rec is not None and recording.rec is not first and recording.mix_mode == "counter")
         recording.close()
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0]
+    recording = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
+        factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+    view = FakeInMatch()
+    recording.update(None, view, opening=("子弹时间", "counter"))
+    first = recording.rec
+    view.started, view.active, view.own_view = 1, True, True
+    recording.update(None, view)
+    view.own_view = False
+    recording.stop_at = 20
+    tick[0] = 21
+    recording.update(None, view, can_read=True)
+    for worker in recording.workers:
+        worker.join()
+    with patch.object(recording, "_read_for") as read:
+        recording.update(None, view, can_read=True)
+        view.own_view = True
+        recording.update(None, view, can_read=True)
+    checks["录像超时收尾后，战绩仍活跃也会空闲补写；看见本人时先让出"] = (
+        recording.rec is None and view.active and read.call_count == 1 and read.call_args.kwargs == {"mix_only": True})
+    view.own_view, view.active, view.done = False, False, True
+    recording.update("lobby", view)
+    view.own_view = True
+    with patch.object(recording.mixture, "control", return_value=True):
+        recording.update(None, view, frame)
+    checks["回大厅后漏下一局横幅，看见本人和控制据点仍能开录"] = (
+        view.done and recording.rec is not None and recording.rec is not first and recording.mix_mode == "control"
+        and not recording.mix_from_opening)
+    recording.close()
     return checks
 
 

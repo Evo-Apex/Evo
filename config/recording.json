@@ -59,6 +59,7 @@
     "opening_banner": {"roi": [53, 187, 55, 53], "similarity": 0.76, "anchor": ["top", "left"]},
     "opening_title": [128, 79, 331, 94],
     "opening_title_score": 0.85,
+    "opening_repeat_seconds": 12,
     "opening_modes": {"团队死斗": "counter", "子弹时间": "counter", "控制": "control"},
     "game_over": {"roi": [625, 370, 675, 252], "similarity": 0.68},
     "board": {"roi": [300, 313, 1310, 220], "similarity": 0.62},
