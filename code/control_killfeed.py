@@ -62,20 +62,34 @@ def _lines(engine, image, cfg):
         else:
             lines.append([word])
     for line in lines:
-        label = "".join(w[-1] for w in sorted(line, key=lambda w: w[1]))
+        texts = [w[-1] for w in sorted(line, key=lambda w: w[1])]
         x0, x1 = min(w[1] for w in line), max(w[2] for w in line)
         if x1 < cfg["row_right"] * image.shape[1] or x1 - x0 < cfg["row_width"]:
             continue
         inset = cfg["row_vertical_inset"]
         y0, y1 = min(w[3] for w in line) + inset, max(w[4] for w in line) - inset
         if y1 > y0:
-            yield label, x0, x1, y0, y1
+            yield texts, x0, x1, y0, y1
 
 
 def _row(engine, image, own, victim, cfg):
-    for label, x0, x1, y0, y1 in _lines(engine, image, cfg):
-        if label.startswith(own) and _target_match(label[len(own):], victim, cfg):
-            return x0, image[y0:y1, x0:x1]
+    color = image if image.ndim == 3 else None
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if color is not None else image
+    for texts, x0, x1, y0, y1 in _lines(engine, gray, cfg):
+        band = gray[y0:y1, x0:x1]
+        label = "".join(texts)
+        if not label.startswith(own) or not _target_match(label[len(own):], victim, cfg):
+            continue
+        prefix = ""
+        for text in texts:
+            prefix += text
+            if prefix == own:
+                return x0, band
+            if not own.startswith(prefix):
+                break
+        # 两个名字被 OCR 合到一框时，从击杀图标左侧独立读完整名字。
+        if color is not None and _verify_attacker(engine, color[y0:y1, x0:x1], band, own, cfg):
+            return x0, band
     return None
 
 
@@ -111,21 +125,27 @@ def _weapon_x(band, cfg):
                  and np.count_nonzero(white[:, cols]) >= cfg["weapon_min_pixels"]), None)
 
 
+def _verify_attacker(engine, color, gray, own, cfg):
+    weapon = _weapon_x(color, cfg)
+    if weapon is None:
+        return False
+    left = _read(engine, gray[:, :weapon - cfg["weapon_name_gap"]], cfg)
+    return any(_key(text) == own and score >= cfg["weapon_own_score"]
+               for text, score in zip(left.txts or (), left.scores or ()))
+
+
 def _find_kills(engine, color, own, cfg):
     gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
-    for label, x0, x1, y0, y1 in _lines(engine, gray, cfg):
+    for texts, x0, x1, y0, y1 in _lines(engine, gray, cfg):
+        label = "".join(texts)
         if not label.startswith(own):
             continue
         victim = label[len(own):]
         if len(victim) < cfg["name_min_length"] or any(phrase in victim for phrase in cfg["ignored_phrases"]):
             continue
-        weapon = _weapon_x(color[y0:y1, x0:x1], cfg)
-        if weapon is None:
-            continue
-        left = _read(engine, gray[y0:y1, x0:x0 + weapon - cfg["weapon_name_gap"]], cfg)
-        if any(_key(text) == own and score >= cfg["weapon_own_score"]
-               for text, score in zip(left.txts or (), left.scores or ())):
-            yield victim, x0, gray[y0:y1, x0:x1]
+        band = gray[y0:y1, x0:x1]
+        if _verify_attacker(engine, color[y0:y1, x0:x1], band, own, cfg):
+            yield victim, x0, band
 
 
 class ControlKillFeed:
@@ -213,19 +233,25 @@ class ControlKillFeed:
         return any(previous == tick and abs(old_row - row) <= self.cfg["same_row_tolerance"]
                    for previous, old_row in broadcasts if old_row is not None)
 
-    def _earliest(self, engine, frames, own, victim, floor):
+    def _earliest(self, engine, frames, own, victim, start, expiry, broadcasts):
         last_read = float("-inf")
+        repeated = False
         for index, (tick, blob) in enumerate(frames):
             last_before_gap = index == len(frames) - 1 or frames[index + 1][0] - tick > self.cfg["ocr_frame_gap"]
-            if tick < floor or (tick - last_read < self.cfg["ocr_interval"] and not last_before_gap):
+            if tick < start or (tick - last_read < self.cfg["ocr_interval"] and not last_before_gap):
                 continue
             last_read = tick
-            image = _decode(blob)
+            image = _decode(blob, cv2.IMREAD_COLOR)
             if image is None or (row := _row(engine, image, own, victim, self.cfg)) is None:
                 continue
             x, template = row
-            return self._onset(frames, index, x, template, floor)
-        return None
+            onset = self._onset(frames, index, x, template, start)
+            if self._same_broadcast(broadcasts, *onset):
+                repeated = True
+            elif onset[0] >= expiry or onset[0] > frames[0][0]:
+                # 截图窗口开始时已有播报，无法确认它是同一对手的又一次击杀。
+                return onset, False
+        return None, repeated
 
     def _recover(self, events, engine, own, start, identified=None, broadcasts=None):
         """只复查本人界面消失前后；至少两帧能对上同一条击杀播报才补记。"""
@@ -283,22 +309,15 @@ class ControlKillFeed:
             if not victim:
                 continue
             identified[id(event)] = victim
-            floor, previous_notice = used_victims.get(victim, (start, float("-inf")))
-            onset = self._earliest(engine, frames, own, victim, floor)
+            expiry = used_victims.get(victim, start)
+            onset, repeated = self._earliest(engine, frames, own, victim, start, expiry, broadcasts)
             if onset is None:
-                # 同一提示紧接着被标了两次时，新播报的搜索范围会排除其原始行。
-                # 只在重新确认同一条物理播报后去重，不用名字单独判定。
-                if floor > start and event["t"] - previous_notice <= self.cfg["dedup_seconds"]:
-                    original = self._earliest(engine, frames, own, victim, start)
-                    if original is not None and self._same_broadcast(broadcasts, *original):
-                        duplicates.add(id(event))
+                if repeated:
+                    duplicates.add(id(event))
                 continue
             earliest, row = onset
-            if self._same_broadcast(broadcasts, earliest, row):
-                duplicates.add(id(event))
-                continue
             broadcasts.append((earliest, row))
-            used_victims[victim] = earliest + self.cfg["row_lifetime"], event["t"]
+            used_victims[victim] = earliest + self.cfg["row_lifetime"]
             if event["t"] - earliest >= self.cfg["min_shift_seconds"]:
                 event["t"] = round(earliest, 3)
                 changed += 1
