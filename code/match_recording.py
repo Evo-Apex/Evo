@@ -526,7 +526,8 @@ class MatchRecorder:
         if screen == "lobby":
             return True
         cfg = self.mixture.cfg
-        if screen in ("champion", "xp"):
+        # 冠军提示出现后还可能在本局里跑动；总结页或经验值页才确认本人视角已结束。
+        if screen in ("summary", "xp"):
             self.mix_terminal = True
         if self.stop_at is None and (done or screen in END_SCREENS):
             self.stop_at = tick + cfg["result_wait_seconds"]

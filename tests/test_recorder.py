@@ -999,7 +999,8 @@ def mixtape_exit_checks(tmp):
         stopped and recording.rec is not None and recording.rec is not first and recording.mix_mode == "control")
     recording.close()
 
-    for saw_terminal, new_hud_at in ((True, 112), (True, 130), (False, 112)):
+    for terminal, new_hud_at in (("game_over", 112), ("game_over", 130), ("summary", 112),
+                                 ("champion", 112), ("squad_out", 112)):
         FakeRecording.made, FakeRecording.fail = [], None
         tick[0] = 0
         recording = match_recording.MatchRecorder(
@@ -1014,7 +1015,7 @@ def mixtape_exit_checks(tmp):
         view.own_view = False
         tick[0] = 100
         with patch.object(recording.mixture, "match", side_effect=lambda name, *args: 1 if name == "game_over" else None):
-            recording.update(None if saw_terminal else "squad_out", view, frame)
+            recording.update(None if terminal == "game_over" else terminal, view, frame)
         tick[0] = new_hud_at  # 旧录像仍在等结算，战绩仍保留旧局。
         view.own_view = True
         with patch.object(recording.mixture, "control", return_value=True):
@@ -1026,12 +1027,12 @@ def mixtape_exit_checks(tmp):
         first.capture_stopped.set()
         with patch.object(recording.mixture, "control", return_value=True):
             recording.update(None, view, frame)
-        if saw_terminal:
-            checks[f"控制终局后直排，新本人界面在 {new_hud_at} 秒出现时分成两局"] = (
+        if terminal in ("game_over", "summary"):
+            checks[f"控制终局后直排，新本人界面在 {new_hud_at} 秒出现时分成两局（{terminal}）"] = (
                 (single_frame_kept == (new_hud_at < 130)) and stopped and recording.rec is not None
                 and recording.rec is not first and recording.mix_mode == "control")
         else:
-            checks["只有返回大厅按钮而本人界面回来时，保留当前录像"] = (
+            checks[f"只有冠军或返回大厅提示而本人界面回来时，保留当前录像（{terminal}）"] = (
                 recording.rec is first and len(FakeRecording.made) == 1)
         recording.close()
     return checks
