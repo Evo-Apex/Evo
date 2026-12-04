@@ -417,7 +417,7 @@ class MatchRecorder:
     def _prepare_mixture(self):
         self.rules = self.rules or recorder.load_rules()
         if self.mixture is None and self.rules.get("mixtape"):
-            self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"])
+            self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"], clock=self.clock)
 
     def _start(self, in_match):
         settings = self.settings()

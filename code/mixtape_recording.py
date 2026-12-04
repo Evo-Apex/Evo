@@ -2,6 +2,7 @@
 
 import re
 import tempfile
+import time
 from pathlib import Path
 
 import cv2
@@ -16,8 +17,11 @@ from screens import gray_crop
 
 
 class MixtapeHud:
-    def __init__(self, cfg):
+    def __init__(self, cfg, clock=time.monotonic):
         self.cfg = cfg
+        self.clock = clock
+        self.opening_image = self.opening_result = None
+        self.opening_next_read = 0.0
         self.base = cfg["base_resolution"]
         self.skull = load_hud_template("kp_icon")
         self.damage = load_hud_template("damage_icon")
@@ -33,15 +37,26 @@ class MixtapeHud:
         """先找开局横幅下的地图图标，再用左上的完整模式名确认录像规则。"""
         lang = getattr(hud, "lang", None) or game_lang.DEFAULT
         if self.match("opening_banner", frame, lang) is None:
+            self.opening_image = self.opening_result = None
             return None
+        anchor = self.cfg["opening_banner"]["anchor"]
+        region = self.cfg["opening_title"]
+        title_image = gray_crop(frame, region, self.base, anchor)
+        if self.opening_image is not None and np.array_equal(title_image, self.opening_image):
+            return self.opening_result
+        tick = self.clock()
+        if tick < self.opening_next_read:
+            return None
+        self.opening_next_read = tick + self.cfg["opening_retry_seconds"]
+        self.opening_image, self.opening_result = title_image, None
         cfg = {"base_resolution": self.base, "upscale": 1, "grayscale": True}
         modes = self.cfg["opening_modes"]
-        anchor = self.cfg["opening_banner"]["anchor"]
-        for text, score in read_lines(hud.engine, frame, self.cfg["opening_title"], cfg, anchor):
+        for text, score in read_lines(hud.engine, frame, region, cfg, anchor):
             title = "".join(text.split())
             if score >= self.cfg["opening_title_score"] and title in modes:
-                return title, modes[title]
-        return None
+                self.opening_result = title, modes[title]
+                break
+        return self.opening_result
 
     def counter(self, frame):
         return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, self.cfg["counter_anchor"]))

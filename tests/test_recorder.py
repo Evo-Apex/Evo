@@ -975,7 +975,8 @@ def mixtape_opening_checks(tmp):
     modes = {"团队死斗": "counter", "子弹时间": "counter", "控制": "control"}
     frame = np.zeros((1080, 1920, 3), np.uint8)
     hud = SimpleNamespace(lang="zh-CN", engine=None)
-    mix = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"])
+    opening_tick = [0]
+    mix = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"], clock=lambda: opening_tick[0])
     logo = mix.templates["opening_banner"]
     h, w = logo.shape
     frame[201:201 + h, 66:66 + w, :] = logo[:, :, None]
@@ -1002,10 +1003,25 @@ def mixtape_opening_checks(tmp):
         ordinary is None and blank is None and read.call_count == 1)
     checks["英文游戏画面继续用原识别规则"] = foreign is None
     wide = np.pad(frame, ((0, 0), (0, 640), (0, 0)))
+    opening_tick[0] = 2
     with patch("layout._game_aspect", 2560 / 1080), patch("layout._bars", None), \
          patch.object(mixtape_recording, "read_lines", return_value=[("子弹时间", 0.98)]) as read:
         checks["21:9 的模式横幅和标题贴左边识别"] = (
             mix.opening(wide, hud) == ("子弹时间", "counter") and read.call_args.args[-1] == ["top", "left"])
+
+    opening_tick[0] = 0
+    cached = mixtape_recording.MixtapeHud(recorder.load_rules()["mixtape"], clock=lambda: opening_tick[0])
+    with patch.object(mixtape_recording, "read_lines", return_value=[]) as read:
+        for tick in (0, 0.3, 0.6, 0.9, 1.2):
+            opening_tick[0] = tick
+            cached.opening(frame, hud)
+        static_reads = read.call_count
+        updated = frame.copy()
+        updated[100:120, 160:190] = 200
+        read.return_value = [("控制", 0.98)]
+        fresh = cached.opening(updated, hud)
+    checks["同一横幅读不出标题时缓存结果，画面变化后再确认新标题"] = (
+        static_reads == 1 and read.call_count == 2 and fresh == ("控制", "control"))
 
     settings_reads = []
     disabled = match_recording.MatchRecorder(
