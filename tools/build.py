@@ -122,8 +122,16 @@ def with_ffmpeg():
 
 def add_ffmpeg():
     """放进录像用的精简版 ffmpeg（和它的许可证、BUILD.txt）。"""
-    if not (FFMPEG_BUILD / "ffmpeg.exe").exists():
+    exe = FFMPEG_BUILD / "ffmpeg.exe"
+    if not exe.exists():
         raise SystemExit(f"{APP_VERSION} 要带录像用的 ffmpeg，但 {FFMPEG_BUILD} 里没有：先 python tools/build_ffmpeg.py")
+    try:
+        filters = subprocess.run([str(exe), "-hide_banner", "-filters"], check=True, timeout=10,
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SystemExit(f"无法核验录像用的 ffmpeg（{e}）：先运行 python tools/build_ffmpeg.py") from None
+    if not re.search(r"(?m)^\s*[TSC.]{2,3}\s+crop\s+V->V\b", filters):
+        raise SystemExit("现有 ffmpeg 缺少混合模式片尾补查用的 crop 滤镜：先运行 python tools/build_ffmpeg.py")
     shutil.copytree(FFMPEG_BUILD, DIST / "ffmpeg")
     with open(DIST / "licenses" / "README.txt", "a", encoding="utf-8") as f:
         f.write(FFMPEG_NOTE)

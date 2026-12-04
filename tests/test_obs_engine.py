@@ -491,6 +491,7 @@ def packaging_checks(tmp):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     import build
     import obs_lite
+    from unittest.mock import patch
     out = {}
     sources = tmp / "fake_sources"
     sources.mkdir()
@@ -540,6 +541,23 @@ def packaging_checks(tmp):
         original = pack()
     finally:
         build.OBS_BUILD, build.DIST, obs_lite.FINGERPRINT_FILES = real
+    ffmpeg = tmp / "fake_ffmpeg"
+    ffmpeg.mkdir()
+    (ffmpeg / "ffmpeg.exe").write_bytes(b"ffmpeg")
+    for name, filters in (("旧缓存", " ... scale V->V\n"), ("支持裁图", " .. crop V->V\n")):
+        dest = tmp / name
+        (dest / "licenses").mkdir(parents=True)
+        with patch.object(build, "FFMPEG_BUILD", ffmpeg), patch.object(build, "DIST", dest), patch.object(
+                build.subprocess, "run", return_value=SimpleNamespace(stdout=filters)):
+            try:
+                build.add_ffmpeg()
+                problem = ""
+            except SystemExit as e:
+                problem = str(e)
+        if name == "旧缓存":
+            out["打包：精简 FFmpeg 没有 crop 时停下"] = "crop" in problem and not (dest / "ffmpeg").exists()
+        else:
+            out["打包：精简 FFmpeg 有 crop 时正常复制"] = not problem and (dest / "ffmpeg" / "ffmpeg.exe").exists()
     out[f"打包：内置 OBS 放进 Evo\\obs，不带 config；许可证说明写上 OBS 33.0.1、GPL、源码地址（{first or '打成了'}）"] = (
         first is None and copied and "OBS Studio 33.0.1" in note and "GPL" in note and "github.com/obsproject/obs-studio" in note)
     out["打包：指纹正确的 OBS 里混入游戏采集文件也停下"] = (
