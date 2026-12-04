@@ -961,6 +961,36 @@ def mixtape_exit_checks(tmp):
         view.done and recording.rec is not None and recording.rec is not first and recording.mix_mode == "control"
         and not recording.mix_from_opening)
     recording.close()
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick[0] = 0
+    recording = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"}, data_dir=tmp,
+        factory=FakeRecording, clock=lambda: tick[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+    view = FakeInMatch()
+    view.saw_start = True
+    recording.update("match_start", view, frame)
+    first = recording.rec
+    tick[0] = 1.1
+    recording.update(None, view, frame, opening=("团队死斗", "counter"))
+    checks["同一开局先按通用横幅开录，迟读到混合标题时沿用原录像"] = (
+        recording.rec is first and len(FakeRecording.made) == 1 and recording.mix_mode == "counter"
+        and recording.mix_from_opening)
+    view.active, view.started, view.own_view = True, 2, True
+    recording.update(None, view, frame)
+    view.own_view = False
+    tick[0] = 90
+    with patch.object(recording.mixture, "match", side_effect=lambda name, *args: 1 if name == "game_over" else None):
+        recording.update(None, view, frame)
+        tick[0] += recording.mixture.cfg["result_wait_seconds"] + 1
+        recording.update(None, view, frame)
+    stopped = recording.rec is None
+    view.own_view = True
+    with patch.object(recording.mixture, "control", return_value=True):
+        recording.update(None, view, frame)
+    checks["录像独立收尾后漏大厅和新横幅，旧战绩仍活跃时下一局本人界面可开录"] = (
+        stopped and recording.rec is not None and recording.rec is not first and recording.mix_mode == "control")
+    recording.close()
     return checks
 
 
