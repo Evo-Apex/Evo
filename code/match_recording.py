@@ -767,13 +767,26 @@ class MatchRecorder:
             return True
         if events and written:
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
-        if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
-            keep_original = False
-            if mix_counter and job["keep_only"].get("kill", {}).get("on"):
-                keep_original = not written or job.get("tail_failed", False) or not complete
+        picked = job["keep_only"]
+        if picked is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
+            keep_original = mix_counter and picked.get("assist", {}).get("on", False)
+            if mix_counter and picked.get("kill", {}).get("on"):
+                keep_original |= (not written or job.get("tail_failed", False) or not complete
+                                  or not self._clips_cover_counter_changes(events, job["values"], picked["kill"]["before"]))
             if keep_original:
-                self.log("录像：混合模式的击杀未能全部确认，只剪已识别的高光，保留整局")
+                self.log("录像：混合模式的高光范围未能全部核实，只剪已识别的高光，保留整局")
             self._background(lambda: self._keep_only(job, keep_original), "录像剪高光")
+        return True
+
+    @staticmethod
+    def _clips_cover_counter_changes(events, values, before):
+        """只有片段能覆盖上次看到旧计数以来的整段时间，才可以删原片。"""
+        for event in events:
+            tick = event["t"]
+            prior = event["kills"] - event["count"]
+            seen = max((t for t, reading in values if t <= tick and reading.get("kills") == prior), default=0)
+            if tick - seen > before:
+                return False
         return True
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
@@ -923,10 +936,11 @@ class MatchRecorder:
                             job["tail_failed"] = True
                             self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:
-                        # 播报只能核实个别击杀，控制没有可校验整局的个人计数。
-                        keep_original = control and job["keep_only"].get("kill", {}).get("on", False)
+                        # 控制的个人击杀和助攻都没有可核验整局的计数。
+                        keep_original = control and any(job["keep_only"].get(kind, {}).get("on")
+                                                        for kind in ("kill", "assist"))
                         if keep_original:
-                            self.log("录像：控制模式的击杀未能确认，只剪已识别的高光，保留整局")
+                            self.log("录像：控制模式的高光范围未能全部核实，只剪已识别的高光，保留整局")
                         self._keep_only(job, keep_original)
                     else:
                         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)

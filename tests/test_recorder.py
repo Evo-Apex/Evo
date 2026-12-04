@@ -1491,6 +1491,9 @@ def mixtape_uncertain_checks(tmp):
         ("interrupted-counts", [0, 0, 1, None, 2, 2], None, False, True, [2]),
         ("unconfirmed-intermediate", [0, 0, 1, 2, 2], None, False, True, [2]),
         ("decreasing-confirmed-counts", [0, 0, 2, 2, 1, 1, 3, 3], None, False, True, [1, 3]),
+        ("clip-cannot-cover-gap", [0, 0, 2, 2], None, False, True, [2]),
+        ("clip-covers-counter-change", [0, 0, 2, 2], None, False, False, []),
+        ("assist-only-unverified", [0, 0], None, False, True, []),
     ]
     for name, counts, opening, tail_error, stays, kills in cases:
         logs = []
@@ -1519,20 +1522,23 @@ def mixtape_uncertain_checks(tmp):
         active.finish = finish
         m.rec.ffmpeg = "unused-for-empty-events"
         m.mix_mode = "counter"
-        m.mix_snips = [(1 + i * 0.3, count) for i, count in enumerate(counts)]
+        ticks = (1, 1.3, 40, 40.3) if name == "clip-cannot-cover-gap" else [1 + i * 0.3 for i in range(len(counts))]
+        m.mix_snips = list(zip(ticks, counts))
         m.mixture.read_counter = lambda hud, cell: cell
-        partial = name in ("interrupted-counts", "unconfirmed-intermediate", "decreasing-confirmed-counts")
-        if tail_error or partial or name in ("tail-without-counter", "tail-before-terminal", "known-zero"):
-            m.mix_end = 5
+        clipped = name in ("interrupted-counts", "unconfirmed-intermediate", "decreasing-confirmed-counts",
+                           "clip-cannot-cover-gap", "clip-covers-counter-change")
+        if tail_error or clipped or name in ("tail-without-counter", "tail-before-terminal", "known-zero", "assist-only-unverified"):
+            m.mix_end = 41 if name == "clip-cannot-cover-gap" else 5
             m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
-        m.keep_only = None if kills and not partial else {"kill": {"on": True, "before": 1, "after": 1}}
+        kind = "assist" if name == "assist-only-unverified" else "kill"
+        m.keep_only = None if kills and not clipped else {kind: {"on": True, "before": 1, "after": 1}}
         tail_samples = {"tail-without-counter": [], "tail-before-terminal": [(3, 0), (3.3, 0)],
-                        "known-zero": [(4, 0), (4.3, 0)]}
-        if partial:
-            tail_samples[name] = [(4, counts[-1]), (4.3, counts[-1])]
+                        "assist-only-unverified": [], "known-zero": [(4, 0), (4.3, 0)]}
+        if clipped:
+            tail_samples[name] = [(m.mix_end, counts[-1]), (m.mix_end + 0.3, counts[-1])]
         tail = (patch.object(m.mixture, "tail_cells", return_value=tail_samples[name])
                 if name in tail_samples else nullcontext())
-        save = patch.object(highlights, "save", return_value=[tmp / f"{name}-clip.mp4"]) if partial else nullcontext()
+        save = patch.object(highlights, "save", return_value=[tmp / f"{name}-clip.mp4"]) if clipped else nullcontext()
         with patch.object(recorder, "run_ffmpeg", return_value=(None, "超时")), tail, save:
             m.close()
         events = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
