@@ -879,7 +879,7 @@ class MatchRecorder:
         info = {"legend": self.legend_name} if self.legend_name else {}
         self.legend_name = self.stop_at = self.board_until = self.result_since = self.result_numbers = None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
-            self.kp_snips, self.kp_last = [], {}
+            self._reset_highlight_tracking()
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
             self._background(rec.abort, "录像删掉靶场")
             return
@@ -896,12 +896,12 @@ class MatchRecorder:
                "mix_from_opening": self.mix_from_opening,
                "keep_only": self.keep_only, "ffmpeg": getattr(rec, "ffmpeg", None), "out_dir": rec.out_dir,
                "limit": self.limit}
-        self.kp_snips, self.kp_last = [], {}
         needs_read = mix_counter or bool(job["snips"])
         if needs_read:
             self.pending.append(job)
         control = self.mix_mode == "control"
         feed = self.control_feed
+        self._reset_highlight_tracking()  # 本局的截图只由对应的收尾任务继续持有。
         if feed is not None:
             feed.keep_transition()
 

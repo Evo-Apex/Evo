@@ -1215,6 +1215,8 @@ def control_recording_checks(tmp):
             [event["kind"] for event in rec.events] == ["kill", "assist"]),
         "控制直接收尾时也把退出本人界面前的播报交给漏杀核对": (
             len(feed.losses) == before_end + 1 and feed.losses[-1][-1] == feed.frames[-1]),
+        "控制录像收尾后记录程序不再持有本局播报和提示缓存": (
+            m.control_feed is None and m.mix_assist is None and not m.mix_snips),
     }
 
 
