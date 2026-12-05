@@ -582,7 +582,7 @@ class MatchRecorder:
                              "录像拼回上次的")
 
     def _reset_highlight_tracking(self):
-        self.mix_mode = self.mix_end = self.mix_cell = None
+        self.mix_mode = self.mix_end = self.mix_cell = self.mix_last_counter_at = None
         self.mix_terminal, self.mix_hud_candidate = False, None
         self.mix_from_opening = False
         self.mix_geometry = None
@@ -654,6 +654,7 @@ class MatchRecorder:
             cell = None
         if cell is not None:
             self.mix_mode, self.genuine = "counter", True
+            self.mix_last_counter_at = self.rec.since_t0()
             height, width = frame.shape[:2]
             self.mix_geometry = ((height, width), layout.game_aspect() or width / height,
                                  layout.bars() or (0, 0, 0, 0))
@@ -661,7 +662,7 @@ class MatchRecorder:
                 cell, self.mix_cell, self.mix_confirm, self.mixture.cfg["live_counter_followups"])
             if keep:
                 self.mix_cell = cell
-                entry = (self.rec.since_t0(), cell)
+                entry = (self.mix_last_counter_at, cell)
                 if len(self.mix_snips) < self.rules["kills"]["max_snips"]:
                     self.mix_snips.append(entry)
                 else:
@@ -1005,9 +1006,11 @@ class MatchRecorder:
             self._background(rec.abort, "录像删掉靶场")
             return
         mix_counter = self.mix_mode == "counter"
-        mixed = self.mix_end if mix_counter else None
-        if mix_counter and mixed is None and self.mix_snips:
-            mixed = rec.since_t0()  # 回大厅或开下一局时也能补查成片尾段
+        end_at = self.mix_end if mix_counter else None
+        if mix_counter and end_at is None and self.mix_snips:
+            end_at = rec.since_t0()  # 没看到终局时，不把片尾未覆盖的时段当成已核实。
+        # 结果页可能晚二十多秒才出现。补查最后的本人界面，终局时刻仍用来核实原片是否可删。
+        tail_at = self.mix_last_counter_at if self.mix_last_counter_at is not None else end_at
         geometry = self.mix_geometry
         snips = self.mix_snips if mix_counter else self.kp_snips if self.mix_mode is None else []
         values = self.mix_values if mix_counter else []
@@ -1044,19 +1047,19 @@ class MatchRecorder:
                                       if feed is not None and feed.names and (feed.notices or feed.losses)
                                       else rec.finish(info))
                 if path is not None:
-                    if mixed is not None:
+                    if tail_at is not None:
                         try:
                             meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-                            tail = self.mixture.tail_cells(job["ffmpeg"], path, meta, mixed, geometry)
+                            tail = self.mixture.tail_cells(job["ffmpeg"], path, meta, tail_at, geometry)
                             if not tail:
                                 raise ValueError("片尾没有读到个人击杀栏")
                             job["snips"].extend(tail)
-                            if tail[-1][0] < mixed:
+                            if end_at is None or tail[-1][0] < end_at:
                                 job["tail_failed"] = True
                                 self.log("录像：个人击杀栏未核实到终局时刻，保留整局")
                         except (OSError, ValueError, cv2.error) as e:
                             job["tail_failed"] = True
-                            self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")
+                            self.log(f"录像：没能补读最后本人界面附近的计数（{e}），继续用已捕获的事件")
                     if job["keep_only"] is not None and not needs_read:
                         # 控制的个人击杀和助攻都没有可核验整局的计数。
                         keep_original = control and any(job["keep_only"].get(kind, {}).get("on")

@@ -1278,7 +1278,7 @@ def mixtape_resume_checks(tmp):
         with patch.object(match_recording.highlights, "save", side_effect=save):
             m.close()
         results[f"{hint} 后同局继续采样，按真实总结收尾并把击杀交给裁切"] = (
-            resumed and tails == [45]
+            resumed and tails == [41]
             and [e["kills"] for e in clips if e["kind"] == "kill"] == [1])
     return results
 
@@ -1476,6 +1476,65 @@ def late_opening_after_own_hud_checks(tmp):
             and all(old[1] is new[1] for old, new in zip(samples, m.mix_snips)))
     m.close()
     return {"本人击杀已采样后同一横幅闪回，迟到的标题补到同一段录像": kept and len(FakeRecording.made) == 1}
+
+
+def mixtape_last_playable_tail_checks(tmp):
+    """总结来得晚时仍能补到只在 HUD 消失前短暂出现的一次击杀。"""
+    from unittest.mock import patch
+
+    import match_recording
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0.0]
+    m = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    view = FakeInMatch()
+    m.update(None, view, frame, opening=("子弹时间", "counter"))
+    first = m.rec
+    first.since_t0 = lambda: tick[0]
+    video = tmp / "late-summary-tail.mp4"
+
+    def finish(_info):
+        video.touch()
+        recorder.write_sidecar(video, {"duration": 40, "events": [{"t": 11, "kind": "champion"}]})
+        return video
+
+    first.finish = finish
+    first.ffmpeg = "模拟 FFmpeg"
+    m.keep_only = {"kill": {"on": True, "before": 30, "after": 5}}
+    zero, one = (np.full((2, 2), val, np.uint8) for val in (0, 255))
+    m.mixture.counter = lambda _frame: zero
+    m.mixture.read_counter = lambda _hud, cell: int(cell[0, 0] > 0)
+    scans = []
+
+    def tail_cells(_ffmpeg, _path, _meta, anchor, _geometry):
+        scans.append(anchor)
+        return [(10.95, one), (10.99, one)] if abs(anchor - 10.8) < 0.001 else []
+
+    m.mixture.tail_cells = tail_cells
+    view.started, view.active, view.own_view = 1, True, True
+    for tick[0] in (1.0, 1.3, 10.8):
+        m.update(None, view, frame, can_read=True)
+    view.done, view.active, view.own_view = True, False, False
+    tick[0] = 11
+    m.update("champion", view, frame)
+    tick[0] = 34
+    m.update("summary", view, frame, can_read=True)
+    summary_recorded = m.rec is first
+    clipped = []
+
+    def save(_ffmpeg, _path, _picked, _log):
+        clipped.extend(json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))["events"])
+        return [video.with_stem("last-playable-highlight")]
+
+    with patch.object(match_recording.highlights, "save", side_effect=save):
+        m.update("lobby", view, frame)
+        m.close()
+    return {"总结迟到按最后本人计数栏补查末杀，保留未核实到终局的原片": (
+        summary_recorded and scans == [10.8] and video.exists()
+        and [e["t"] for e in clipped if e["kind"] == "kill"] == [10.95])}
 
 
 def mixture_opening_without_hud_checks(tmp):
@@ -2588,6 +2647,7 @@ def main():
         checks.update(mixture_opening_without_hud_checks(tmp))
         checks.update(delayed_obs_opening_checks(tmp))
         checks.update(late_opening_after_own_hud_checks(tmp))
+        checks.update(mixtape_last_playable_tail_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())
