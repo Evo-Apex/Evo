@@ -1705,6 +1705,48 @@ def mixtape_tail_handoff_checks(tmp):
         still_pending and not m.pending and events == [{"t": 2.0, "kind": "kill", "kills": 1, "count": 1}])}
 
 
+def partial_marks_checks(tmp):
+    """录制提前停下时，只写成片内的标记，两个自动清理入口都要留下原片。"""
+    from threading import Event
+    from unittest.mock import patch
+
+    import match_recording
+
+    checks = {}
+    for mode in ("highlights", "filtered"):
+        name = f"partial-marks-{mode}"
+        video = tmp / f"{name}.mp4"
+        video.touch()
+        sidecar = video.with_suffix(".json")
+        recorder.write_sidecar(video, {"duration": 10.0, "obs": {"stopped_early": True}, "events": []})
+        logs = []
+        m = match_recording.MatchRecorder(logs.append, settings=dict, data_dir=tmp, engine=QUIET_ENGINE)
+        finished = Event()
+        finished.set()
+        values = [(t, {"kills": k}) for t, k in ((0, 0), (0.3, 0), (2, 1), (2.3, 1), (9.9, 1), (10.1, 2), (10.4, 2))]
+        m.pending.append({
+            "path": video, "finished": finished, "next": 0, "snips": [], "values": values, "mix_counter": True,
+            "mix_from_opening": True, "ffmpeg": "模拟 FFmpeg", "out_dir": tmp, "limit": 10 ** 9,
+            "keep_only": {"kill": {"on": True, "before": 30, "after": 10}} if mode == "highlights" else None,
+            "keep_rules": {"enabled": True, "events": ["kill"], "min_kills": 2} if mode == "filtered" else None,
+        })
+        clipped = []
+
+        def save(_ffmpeg, _path, _picked, _log):
+            clipped.extend(json.loads(sidecar.read_text(encoding="utf-8"))["events"])
+            return [video.with_name(f"{name}-clip.mp4")]
+
+        with patch.object(match_recording.highlights, "save", side_effect=save):
+            m._read_for(1)
+            m.close()
+        persisted = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
+        checks[f"标记部分在成片之外时，保留整局并报告实际标记数（{mode}）"] = (
+            video.exists() and [event["kills"] for event in persisted] == [1]
+            and ("标上了 1 次" in " ".join(logs) or "写入了 1/2" in " ".join(logs))
+            and (mode != "highlights" or clipped == persisted))
+    return checks
+
+
 def mixtape_uncertain_checks(tmp):
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -2377,6 +2419,7 @@ def main():
         checks.update(mixtape_publish_checks(tmp))
         checks.update(mixtape_tail_handoff_checks(tmp))
         checks.update(mixtape_uncertain_checks(tmp))
+        checks.update(partial_marks_checks(tmp))
         checks.update(mode_filter_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(keep_filter_checks(tmp))

@@ -116,22 +116,20 @@ kill_events = count_events  # 以前的名字
 
 
 def add_events(video, events):
-    """往录像旁边的 .json 里加事件（时刻是从开始录算起的秒数，换成 MP4 里的位置），按时间排好。成功返回 True。"""
+    """追加录像时间轴标记，返回实际写入的条数。读不到侧车文件时返回 None。"""
     sidecar = Path(video).with_suffix(".json")
     try:
         meta = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return None
     first = meta.get("first_frame") or 0
     added = [{**e, "t": round(e["t"] - first, 3)} for e in events]
-    if (meta.get("obs") or {}).get("stopped_early") and meta.get("duration"):  # OBS 中途被停了：文件只到那一刻，后面的不要
-        added = [e for e in added if e["t"] <= meta["duration"]]
-        if not added:
-            return False
-    meta["events"] = sorted(meta.get("events", []) + added, key=lambda e: e["t"])
-    recorder.write_sidecar(video, meta)  # 设成隐藏（#12）；已经隐藏的照样写得进
-    return True
-
+    if (meta.get("obs") or {}).get("stopped_early") and meta.get("duration"):
+        added = [e for e in added if 0 <= e["t"] <= meta["duration"]]
+    if added:
+        meta["events"] = sorted(meta.get("events", []) + added, key=lambda e: e["t"])
+        recorder.write_sidecar(video, meta)  # 设成隐藏（#12）；已经隐藏的照样写得进
+    return len(added)
 
 def snip_state(snip):
     """一块 hud.Snip（存下的击杀那一行）存到硬盘上要记的（图另外存，见 MatchRecorder._save_pending）；不是 Snip 的返回 None。
@@ -830,17 +828,23 @@ class MatchRecorder:
         from_opening = job.get("mix_from_opening", False)
         events, said, complete = self._counter_events(job["values"], mix_counter, from_opening)
         try:
-            written = not events or add_events(job["path"], events)
+            written = add_events(job["path"], events) if events else 0
         except OSError as e:
             self.log(f"录像：高光标记写不进去（{e}），保留整局")
             return True
-        if events and written:
+        if written is None:
+            self.log("录像：没有可写入的录像标记文件，保留整局")
+            return True
+        fully_written = written == len(events)
+        if not fully_written:
+            self.log(f"录像：部分标记落在成片之外，写入了 {written}/{len(events)} 条")
+        elif written:
             self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
         picked = job["keep_only"]
         if picked is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
-            keep_original = mix_counter and picked.get("assist", {}).get("on", False)
+            keep_original = mix_counter and (not fully_written or picked.get("assist", {}).get("on", False))
             if mix_counter and picked.get("kill", {}).get("on"):
-                keep_original |= (not written or job.get("tail_failed", False) or not complete
+                keep_original |= (job.get("tail_failed", False) or not complete
                                   or not self._clips_cover_counter_changes(events, job["values"], picked["kill"]["before"]))
             if keep_original:
                 self.log("录像：混合模式的高光范围未能全部核实，只剪已识别的高光，保留整局")
@@ -851,7 +855,7 @@ class MatchRecorder:
             # 一件都没满足、又有块读不出来时才判断不了，整局留着（原则 4：读不出来不当作 0）
             rules = job["keep_rules"]
             unsure = mix_counter and (
-                not written or job.get("tail_failed", False) or not complete or set(rules["events"]) != {"kill"}
+                not fully_written or job.get("tail_failed", False) or not complete or set(rules["events"]) != {"kill"}
             )
             if not mix_counter and not highlights.matches_keep(events, rules):
                 wanted = set(rules.get("events") or ()) & {"kill", "assist"}
