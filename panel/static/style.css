@@ -471,42 +471,40 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .christmas-banner {
   --christmas-bg: #102F2A;
   --christmas-glow: #205349;
+  --christmas-warm: #695031;
   --christmas-border: #316055;
   --christmas-ink: #F9F1E3;
   --christmas-copy: #CAE3D8;
-  --christmas-tree: #3B8069;
   --christmas-snow: #E2F5ED;
-  --christmas-star: #FFCF84;
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  padding: 14px 24px 16px;
+  min-height: 168px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 20px 47% 20px 28px;
   color: var(--christmas-ink);
-  background: radial-gradient(ellipse at 85% 100%, var(--christmas-glow), transparent 75%), var(--christmas-bg);
+  background: radial-gradient(ellipse 310px 145px at 84% 82%, var(--christmas-warm), transparent),
+              radial-gradient(ellipse at 85% 100%, var(--christmas-glow), transparent 75%), var(--christmas-bg);
   border: 1px solid var(--christmas-border);
   border-radius: 12px;
 }
 [data-theme="light"] .christmas-banner {
   --christmas-bg: #E4F3EA;
   --christmas-glow: #BDDCCD;
+  --christmas-warm: #FBE5B7;
   --christmas-border: #B4D0C1;
   --christmas-ink: #143D33;
   --christmas-copy: #315A4E;
-  --christmas-tree: #52937E;
   --christmas-snow: #327D6B;
-  --christmas-star: #A96319;
 }
-.christmas-banner h2 { margin: 0 0 2px; font-size: 26px; }
+.christmas-banner h2 { margin: 0 0 4px; font-size: 32px; line-height: 1.15; }
 .christmas-banner p { margin: 0; color: var(--christmas-copy); }
-.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(56%, 490px); pointer-events: none;
-  mask-image: linear-gradient(to right, transparent, black 40%); }
-.christmas-tree { position: absolute; right: 24%; bottom: -10px; width: 136px; height: 82px;
-  background: var(--christmas-tree); opacity: .32;
-  clip-path: polygon(50% 0, 74% 34%, 63% 34%, 88% 66%, 72% 66%, 100% 100%, 0 100%, 28% 66%, 12% 66%, 37% 34%, 26% 34%); }
-.christmas-tree-near { right: 8%; bottom: -22px; width: 150px; height: 96px; opacity: .62; }
-.christmas-star { position: absolute; right: calc(8% + 68px); bottom: 73px; width: 14px; height: 14px;
-  background: var(--christmas-star); }
-.christmas-star, .christmas-snow-near span {
+.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(47%, 490px); pointer-events: none; }
+.christmas-scene { position: absolute; right: 3%; bottom: 2px; width: min(94%, 350px); height: auto;
+  max-height: calc(100% - 8px); object-fit: contain; object-position: right bottom; }
+.christmas-snow-near span {
   clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
 }
 .christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .35; }

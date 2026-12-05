@@ -104,9 +104,8 @@
 
 <section class="christmas-banner" aria-labelledby="h-christmas">
   <div class="christmas-art" aria-hidden="true">
-    <span class="christmas-tree"></span>
-    <span class="christmas-tree christmas-tree-near"></span>
-    <span class="christmas-star"></span>
+    {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
+    <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
     {% for flakes in [
       [(12, 31), (19, 66), (24, 14), (29, 52), (35, 80), (39, 26), (43, 62), (49, 13), (53, 38),
        (58, 76), (63, 24), (66, 54), (71, 15), (74, 86), (80, 48), (86, 66), (91, 30), (96, 71)],
