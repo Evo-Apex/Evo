@@ -326,6 +326,9 @@ class MatchRecorder:
         if not previous_match:
             self.previous_start = None
         standard = self.mix_mode is None and match_mode in ("ranked", "pubs", "wildcard")
+        if self.mix_mode is not None and self.waiting_for_results and not self.mix_terminal and screen is None and in_match.own_view:
+            # 冠军或返回大厅提示后回到同一局：撤销临时收尾，恢复采样。
+            self.stop_at = self.board_until = None
         if has_image and self.mixture and screen is None and not self.waiting_for_results and not standard:
             self._watch_mixtape(frame, in_match, tick)
         if not previous_match:
@@ -334,7 +337,7 @@ class MatchRecorder:
             self._watch_knock_frame(frame, tick)
         finished = self._results_finished(screen, in_match.done and not previous_match, tick,
                                           frame if has_image else None)
-        if self.waiting_for_results and self.mix_mode == "counter" and screen != "lobby" and can_read:
+        if self.mix_terminal and self.mix_mode == "counter" and screen != "lobby" and can_read and not in_match.own_view:
             self._read_counter_snips(self.mix_snips, self.mix_values, self.mixture.cfg["postgame_reads_per_frame"], True)
         if finished:
             if self.mix_mode is not None:
@@ -591,15 +594,16 @@ class MatchRecorder:
         if screen == "lobby":
             return True
         cfg = self.mixture.cfg
-        # 冠军提示出现后还可能在本局里跑动；总结页或经验值页才确认本人视角已结束。
-        if screen in ("summary", "xp"):
+        # 战绩观察器可能仍保留旧局结束状态。录像只根据当前画面确认混合模式收尾。
+        if screen in ("summary", "xp") and not self.mix_terminal:
             self.mix_terminal = True
-        if self.stop_at is None and (done or screen in END_SCREENS):
+            self.mix_end = self.rec.since_t0()
+            if self.stop_at is not None:
+                self.stop_at = max(self.stop_at, tick + tail)
+        if self.stop_at is None and screen in END_SCREENS:
             self.stop_at = tick + cfg["result_wait_seconds"]
         if not self.waiting_for_results:
             return False
-        if self.mix_end is None:
-            self.mix_end = self.rec.since_t0()
         if (self.board_until is None and screen in (None, "squad_out") and frame is not None
                 and self.mixture.match("board", frame, self._language()) is not None):
             self.board_until = tick + cfg["board_wait_seconds"]

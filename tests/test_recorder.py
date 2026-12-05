@@ -1205,6 +1205,75 @@ def mixtape_exit_checks(tmp):
     return checks
 
 
+def mixtape_resume_checks(tmp):
+    """经过模糊提示后继续同局，采样、停录、成片剪辑走同一条路径。"""
+    from unittest.mock import patch
+
+    import match_recording
+
+    results = {}
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    for hint in ("champion", "squad_out"):
+        FakeRecording.made, FakeRecording.fail = [], None
+        tick, reads, tails = [0], [], []
+        m = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+        view = FakeInMatch()
+        m.update(None, view, frame, opening=("团队死斗", "counter"))
+        first = m.rec
+        first.since_t0 = lambda: tick[0]
+        video = tmp / f"resume-{hint}.mp4"
+
+        def finish(_info):
+            video.touch()
+            recorder.write_sidecar(video, {"duration": 50, "events": [{"t": 10, **e} for e in first.events]})
+            return video
+
+        first.finish = finish
+        first.ffmpeg = "模拟 FFmpeg"
+        m.keep_only = {"kill": {"on": True, "before": 60, "after": 5}}
+        zero, one = (np.full((2, 2), val, np.uint8) for val in (0, 255))
+        m.mixture.counter = lambda _frame: zero if tick[0] < 16 else one
+
+        def read_counter(_hud, cell):
+            reads.append(tick[0])
+            return int(cell[0, 0] > 0)
+
+        def tail_cells(_ffmpeg, _path, _meta, end, _geometry):
+            tails.append(end)
+            cell = zero if end < 16 else one
+            return [(end - 0.5, cell), (end, cell)]
+
+        m.mixture.read_counter = read_counter
+        m.mixture.tail_cells = tail_cells
+        view.started, view.active, view.own_view = 1, True, True
+        for tick[0] in (2, 2.3):
+            m.update(None, view, frame, can_read=True)
+        view.done, view.active, view.own_view = True, False, False
+        tick[0] = 10
+        m.update(hint, view, frame, can_read=True)
+        view.own_view = True  # 战绩观察器仍标记旧状态，但本人已回到原对局。
+        for tick[0] in (16, 16.3, 41):
+            m.update(None, view, frame, can_read=True)
+        resumed = m.rec is first and not m.waiting_for_results and not reads
+        view.own_view = False
+        tick[0] = 45
+        m.update("summary", view, frame, can_read=True)
+        clips = []
+
+        def save(_ffmpeg, _path, _picked, _log):
+            clips.extend(json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))["events"])
+            return [video.with_name(f"resume-{hint}-clip.mp4")]
+
+        with patch.object(match_recording.highlights, "save", side_effect=save):
+            m.close()
+        results[f"{hint} 后同局继续采样，按真实总结收尾并把击杀交给裁切"] = (
+            resumed and tails == [45]
+            and [e["kills"] for e in clips if e["kind"] == "kill"] == [1])
+    return results
+
+
 def mixtape_opening_checks(tmp):
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -2301,6 +2370,7 @@ def main():
         checks.update(mixtape_recording_checks(tmp))
         checks.update(consecutive_mixtape_checks(tmp))
         checks.update(mixtape_exit_checks(tmp))
+        checks.update(mixtape_resume_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_feed_checks())
