@@ -26,6 +26,9 @@ class MixtapeHud:
         self.opening_image = self.opening_result = None
         self.opening_task = None
         self.opening_next_read = 0.0
+        self.opening_engine = LazyEngine(SMALL_CROP_PARAMS, clock=clock)
+        self.opening_lock = threading.Lock()
+        self.opening_idle_timer = None
         self.base = cfg["base_resolution"]
         self.skull = load_hud_template("kp_icon")
         self.damage = load_hud_template("damage_icon")
@@ -74,8 +77,16 @@ class MixtapeHud:
 
     def _read_opening(self, image, task):
         try:
-            engine = LazyEngine(SMALL_CROP_PARAMS)
-            result = engine(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+            with self.opening_lock:  # 识别和释放都在后台，截图线程不用等锁或回收内存。
+                if self.opening_idle_timer is not None:
+                    self.opening_idle_timer.cancel()
+                try:
+                    result = self.opening_engine(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+                finally:
+                    timer = threading.Timer(self.opening_engine.idle_seconds, self._release_opening_engine)
+                    timer.daemon = True
+                    self.opening_idle_timer = timer
+                    timer.start()
             modes = self.cfg["opening_modes"]
             for text, score in zip(result.txts or (), result.scores or ()):
                 title = "".join(text.split())
@@ -85,6 +96,10 @@ class MixtapeHud:
             task.set_result(None)
         except Exception as e:
             task.set_exception(RuntimeError(str(e)))  # 不把后台引擎的堆栈留在任务里
+
+    def _release_opening_engine(self):
+        with self.opening_lock:
+            self.opening_engine.release_if_idle()
 
     def counter(self, frame):
         return self.counter_cell(gray_crop(frame, self.cfg["counter"], self.base, self.cfg["counter_anchor"]))
