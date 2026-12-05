@@ -477,46 +477,48 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 
 /* ---------- 总览页 ---------- */
 
-.christmas-banner {
-  --christmas-bg: #102F2A;
-  --christmas-glow: #205349;
-  --christmas-warm: #695031;
-  --christmas-border: #316055;
+.christmas-greeting {
+  --christmas-warm: rgb(224 158 69 / .19);
   --christmas-ink: #F9F1E3;
   --christmas-snow: #E2F5ED;
   position: relative;
   isolation: isolate;
-  overflow: hidden;
-  min-height: 168px;
+  min-height: 110px;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 20px 47% 20px 28px;
+  align-items: center;
+  padding-right: 45%;
   color: var(--christmas-ink);
-  background: radial-gradient(ellipse 310px 145px at 84% 82%, var(--christmas-warm), transparent),
-              radial-gradient(ellipse at 85% 100%, var(--christmas-glow), transparent 75%), var(--christmas-bg);
-  border: 1px solid var(--christmas-border);
-  border-radius: 12px;
 }
-[data-theme="light"] .christmas-banner {
-  --christmas-bg: #E4F3EA;
-  --christmas-glow: #BDDCCD;
-  --christmas-warm: #FBE5B7;
-  --christmas-border: #B4D0C1;
+[data-theme="light"] .christmas-greeting {
+  --christmas-warm: rgb(229 163 67 / .23);
   --christmas-ink: #143D33;
   --christmas-snow: #327D6B;
 }
-.christmas-banner h2 { margin: 0; font-size: 32px; line-height: 1.15; }
-.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(47%, 490px); pointer-events: none; }
-.christmas-scene { position: absolute; right: 3%; bottom: 2px; width: min(94%, 350px); height: auto;
-  max-height: calc(100% - 8px); object-fit: contain; object-position: right bottom; }
+.christmas-greeting h1 { margin: 0; font-size: clamp(27px, 3vw, 38px); line-height: 1.15; }
+.christmas-greeting h1::after { content: ""; display: block; width: 34px; height: 2px; margin-top: 10px;
+  background: linear-gradient(to right, var(--warn-text), transparent); }
+.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(72%, 1400px); pointer-events: none;
+  overflow: clip; background: radial-gradient(ellipse 105px 55px at calc(100% - 109px) 50%, var(--christmas-warm), transparent); }
+.christmas-scene { position: absolute; right: 0; bottom: 0; width: min(70%, 290px); height: auto;
+  max-height: 100%; object-fit: contain; object-position: right bottom; }
 .christmas-snow-near span {
   clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
 }
-.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .35; }
+.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .35;
+  mask-image: linear-gradient(to right, transparent, black 38%); }
 .christmas-snow span { position: absolute; left: var(--x); top: var(--y); width: 3px; height: 3px; background: currentColor; }
 .christmas-snow-near { opacity: .55; }
 .christmas-snow-near span { width: 9px; height: 9px; }
+.christmas-rp-title { position: relative; }
+.christmas-holly { position: absolute; top: -11px; right: -5px; isolation: isolate; width: 24px; height: 14px;
+  background: radial-gradient(circle at 10px 8px, var(--accent) 2px, transparent 2.5px),
+              radial-gradient(circle at 15px 9px, var(--accent) 2px, transparent 2.5px); }
+.christmas-holly::before, .christmas-holly::after { content: ""; position: absolute; z-index: -1; top: 4px;
+  width: 12px; height: 6px; border-radius: 90% 12%; background: var(--good); }
+.christmas-holly::before { left: 0; transform: rotate(30deg); }
+.christmas-holly::after { right: 0; transform: rotate(-30deg); }
+.christmas-spark { display: inline-block; width: 10px; height: 10px; margin-left: 8px; vertical-align: middle;
+  background: var(--warn-text); clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%); }
 /* 雪花飘落一次，随后停在静态构图，面板打开时也不必持续重绘。 */
 @media (prefers-reduced-motion: no-preference) {
   .christmas-snow { animation: christmas-fall 4.8s ease-out; --snow-start: translate(-10px, -24px); }

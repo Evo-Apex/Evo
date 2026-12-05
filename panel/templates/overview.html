@@ -102,7 +102,8 @@
 </section>
 {% endif %}
 
-<section class="christmas-banner" aria-labelledby="h-christmas">
+<header class="christmas-greeting">
+  <h1>圣诞快乐</h1>
   <div class="christmas-art" aria-hidden="true">
     {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
     <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
@@ -116,8 +117,7 @@
     </div>
     {% endfor %}
   </div>
-  <h2 id="h-christmas">圣诞快乐</h2>
-</section>
+</header>
 
 {% if not total %}
 <div class="card empty-card">
@@ -173,7 +173,7 @@
 
   <section class="card chart-card" aria-label="RP 走势">
     <div class="card-head">
-      <h2>RP 走势</h2>
+      <h2 class="christmas-rp-title">RP 走势<span class="christmas-holly" aria-hidden="true"></span></h2>
       {{ range_seg('overview') }}
     </div>
     {% if account_view.all %}
@@ -231,7 +231,7 @@
 
   <section class="card list-card" aria-label="最近对局">
     <div class="card-head">
-      <h2>最近对局</h2>
+      <h2>最近对局<span class="christmas-spark" aria-hidden="true"></span></h2>
       {# 战绩页没有"近 30 局"、自选日期：近 30 局、自选日期、全部都去全部赛季 #}
       <a class="muted small" href="{{ url_for('matches', range={'last': 'last', '30': 'all', 'all': 'all'}.get(range_key, 'all' if custom else none)) }}">查看全部 →</a>
     </div>
