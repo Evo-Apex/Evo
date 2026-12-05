@@ -1,0 +1,8 @@
+{#- 数据页的卡片和完整表格共用的标题行：一张卡片（/stats、"全体玩家"）和它的完整表格（/stats/<part>）标题一样，
+   只有 id 和文字不同；两张数据页加起来有十几处，所以拆出来。两个字之间是"· 范围"的写法，调用时连在一起传。
+   用 {% from "_stats_card.html" import card_head %} 导入，调用 card_head(heading_id, title, extra)；
+   extra 是标题行里额外的内容（"大家常用的武器"那张卡片右上角记下了几局武器），不用时不给。
+   两头带减号是为了不往页面里多塞换行：拆分前后渲染出来的 HTML 要逐字节一样。 -#}
+{% macro card_head(heading_id, title, extra=none) -%}
+<div class="card-head"><h2 id="{{ heading_id }}">{{ title }}</h2>{{ extra or '' }}</div>
+{%- endmacro %}

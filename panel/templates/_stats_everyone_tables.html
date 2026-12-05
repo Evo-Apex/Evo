@@ -1,0 +1,116 @@
+{#- 数据页"全体玩家"的完整表格（点卡片打开那张，还是同一页的骨架，不是新页面）：传奇热度、热门组合、
+   大家常用的武器。比卡片多几列（出场、胜率、前五率、场均击杀/伤害、拿过的局），筛选跟着带过去。
+   小件（表头、"你"那一格、横条）在 _stats_everyone.html。用 {% from "_stats_everyone_tables.html" import ... %} 导入；
+   表格里没有链接，筛选按钮和"← 全体玩家"在 stats_all.html 上。 -#}
+{% from "_stats_card.html" import card_head %}
+{% from "_stats_cells.html" import legend_cell, combo_cell %}
+{% from "_stats_everyone.html" import pick_head, legend_you_head, combo_rate_head, combo_you_head, pick_cell, you_cell %}
+{% from "_stats_everyone.html" import weapon_share_head, weapon_you_head, weapon_games %}
+
+{% macro legends_table(view) -%}
+<section class="card stats-card" aria-labelledby="h-hot">
+  {{ card_head('h-hot', '传奇热度') }}
+  {% if view.legends %}
+  <div class="table-wrap">
+    <table class="stats-table everyone-table">
+      <thead>
+        <tr>
+          <th scope="col">传奇</th>
+          <th scope="col" class="right" title="这个传奇出场了几次（每队三个人都算）">出场</th>
+          {{ pick_head() }}
+          <th scope="col" class="right">胜率</th>
+          <th scope="col" class="right">前五率</th>
+          <th scope="col" class="right">场均名次</th>
+          <th scope="col" class="right">场均击杀</th>
+          <th scope="col" class="right">场均伤害</th>
+          {{ legend_you_head() }}
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in view.legends %}
+        <tr>
+          {{ legend_cell(l.icon, l.name) }}
+          <td class="right num">{{ '{:,}'.format(l.games) }}</td>
+          {{ pick_cell(l.pick_width, l.pick) }}
+          <td class="right num">{{ l.win }}</td>
+          <td class="right num">{{ l.top5 }}</td>
+          <td class="right num">{{ l.place }}</td>
+          <td class="right num">{{ l.kills }}</td>
+          <td class="right num">{{ l.damage }}</td>
+          {{ you_cell(l) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有数据</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro combos_table(view) -%}
+<section class="card stats-card" aria-labelledby="h-combos">
+  {{ card_head('h-combos', '热门组合') }}
+  {% if view.combos %}
+  <div class="table-wrap">
+    <table class="stats-table combos-table everyone-combos">
+      <thead>
+        <tr>
+          <th scope="col">组合</th>
+          <th scope="col" class="right">局数</th>
+          {{ combo_rate_head() }}
+          <th scope="col" class="right">场均名次</th>
+          {{ combo_you_head() }}
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in view.combos %}
+        <tr>
+          {{ combo_cell(c.legends) }}
+          <td class="right num">{{ c.games }}</td>
+          <td class="right num">{{ c.rate }}</td>
+          <td class="right num">{{ c.place }}</td>
+          {{ you_cell(c) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出全队传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro weapons_table(view) -%}
+<section class="card stats-card" aria-labelledby="h-weapons">
+  {{ card_head('h-weapons', '大家常用的武器', weapon_games(view)) }}
+  {% if view.weapons %}
+  <div class="table-wrap">
+    <table class="stats-table everyone-weapons">
+      <thead>
+        <tr>
+          <th scope="col">武器</th>
+          {{ weapon_share_head() }}
+          <th scope="col" class="right" title="多少比例的对局里拿过这把武器">拿过的局</th>
+          {{ weapon_you_head() }}
+        </tr>
+      </thead>
+      <tbody>
+        {% for w in view.weapons %}
+        <tr>
+          <th scope="row">{{ w.name }}</th>
+          {{ pick_cell(w.share_width, w.share) }}
+          <td class="right num">{{ w.rate }}</td>
+          {{ you_cell(w, w.you_share) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有记下武器的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
