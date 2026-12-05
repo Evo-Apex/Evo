@@ -5,6 +5,7 @@
 {% from "_range.html" import range_seg, range_empty_text with context %}
 {% from "_promo.html" import card_promo with context %}
 {% block title %}总览 · Evo{% endblock %}
+{% block wrap_class %} overview-wrap{% endblock %}
 
 {# 总览页（/）：段位卡片和 RP 走势、统计数字、地图轮换、最近对局、猎杀线、关注我、六维图、传奇表现 #}
 
@@ -102,21 +103,22 @@
 </section>
 {% endif %}
 
+<div class="christmas-background" aria-hidden="true">
+  {% for flakes in [
+    [(0.4, 16), (0.2, 35), (0.6, 68), (0.2, 86), (14, 15), (21, 8), (30, 25), (37, 17), (42, 30),
+     (48, 23), (52, 12), (58, 28), (63, 17), (67, 22), (72, 12), (76, 26), (84, 16), (93, 23),
+     (99.5, 16), (99.2, 43), (99.6, 60), (99.4, 86)],
+    [(0.1, 50), (0.3, 77), (25, 21), (44, 12), (56, 26), (70, 27), (82, 11), (95, 19), (99.2, 34), (99.4, 71)]
+  ] %}
+  <div class="christmas-snow{{ ' christmas-snow-near' if loop.last }}">
+    {% for x, y in flakes %}<span style="--x: {{ x }}%; --y: {{ y }}%"></span>{% endfor %}
+  </div>
+  {% endfor %}
+</div>
 <header class="christmas-greeting">
   <h1>圣诞快乐</h1>
-  <div class="christmas-art" aria-hidden="true">
-    {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
-    <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
-    {% for flakes in [
-      [(12, 31), (19, 66), (24, 14), (29, 52), (35, 80), (39, 26), (43, 62), (49, 13), (53, 38),
-       (58, 76), (63, 24), (66, 54), (71, 15), (74, 86), (80, 48), (86, 66), (91, 30), (96, 71)],
-      [(20, 40), (31, 73), (41, 17), (52, 57), (62, 40), (72, 65), (84, 23), (94, 50)]
-    ] %}
-    <div class="christmas-snow{{ ' christmas-snow-near' if loop.last }}">
-      {% for x, y in flakes %}<span style="--x: {{ x }}%; --y: {{ y }}%"></span>{% endfor %}
-    </div>
-    {% endfor %}
-  </div>
+  {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
+  <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
 </header>
 
 {% if not total %}

@@ -477,37 +477,43 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 
 /* ---------- 总览页 ---------- */
 
-.christmas-greeting {
-  --christmas-warm: rgb(224 158 69 / .19);
-  --christmas-ink: #F9F1E3;
+.overview-wrap > .page { position: relative; isolation: isolate; }
+.christmas-background {
+  --christmas-warm: rgb(224 158 69 / .17);
   --christmas-snow: #E2F5ED;
+  position: absolute;
+  z-index: -1;
+  inset: 0 -12px;
+  max-height: min(78vh, 560px);
+  pointer-events: none;
+  overflow: clip;
+  background: radial-gradient(ellipse 150px 125px at calc(100% - 155px) 135px, var(--christmas-warm), transparent),
+              radial-gradient(ellipse 40% 145px at 55% 150px, color-mix(in srgb, var(--good) 9%, transparent), transparent);
+}
+[data-theme="light"] .christmas-background { --christmas-warm: rgb(229 163 67 / .19); --christmas-snow: #327D6B; }
+.christmas-greeting {
   position: relative;
-  isolation: isolate;
   min-height: 110px;
   display: flex;
   align-items: center;
   padding-right: 45%;
-  color: var(--christmas-ink);
+  color: #F9F1E3;
 }
-[data-theme="light"] .christmas-greeting {
-  --christmas-warm: rgb(229 163 67 / .23);
-  --christmas-ink: #143D33;
-  --christmas-snow: #327D6B;
-}
+[data-theme="light"] .christmas-greeting { color: #143D33; }
 .christmas-greeting h1 { margin: 0; font-size: clamp(27px, 3vw, 38px); line-height: 1.15; }
 .christmas-greeting h1::after { content: ""; display: block; width: 34px; height: 2px; margin-top: 10px;
   background: linear-gradient(to right, var(--warn-text), transparent); }
-.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(72%, 1400px); pointer-events: none;
-  overflow: clip; background: radial-gradient(ellipse 105px 55px at calc(100% - 109px) 50%, var(--christmas-warm), transparent); }
-.christmas-scene { position: absolute; right: 0; bottom: 0; width: min(70%, 290px); height: auto;
-  max-height: 100%; object-fit: contain; object-position: right bottom; }
+.christmas-scene { position: absolute; z-index: -1; top: -12px; right: 0; width: min(53%, 430px); height: auto;
+  max-height: 148px; object-fit: contain; object-position: right top; pointer-events: none;
+  opacity: .64; mask-image: linear-gradient(black 67%, transparent); }
+[data-theme="light"] .christmas-scene { opacity: .54; }
 .christmas-snow-near span {
   clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
 }
-.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .35;
-  mask-image: linear-gradient(to right, transparent, black 38%); }
+.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .31;
+  mask-image: linear-gradient(black 50%, transparent); }
 .christmas-snow span { position: absolute; left: var(--x); top: var(--y); width: 3px; height: 3px; background: currentColor; }
-.christmas-snow-near { opacity: .55; }
+.christmas-snow-near { opacity: .49; }
 .christmas-snow-near span { width: 9px; height: 9px; }
 .christmas-rp-title { position: relative; }
 .christmas-holly { position: absolute; top: -11px; right: -5px; isolation: isolate; width: 24px; height: 14px;
