@@ -58,7 +58,14 @@ SECTIONS = [
                               "code/watch_douyu.py", "code/flv_relay.py", "code/watch_douyin.py", "code/watch_bilibili.py", "code/watch_twitch.py", "code/hls_relay.py", "code/danmaku.py", "code/douyin_chat.py", "code/bili_login.py", "code/douyu_login.py", "code/login_window.py",
                               "code/secret_store.py", "code/qr.py"]),
     ("页面", "反馈版", ["code/panel_feedback.py", "code/feedback.py"]),
-    ("页面", "工具（百宝箱）", ["code/panel_tools.py", "code/launch_options.py", "code/community.py", "tools/community_options.py"]),
+    ("页面", "工具（百宝箱）", ["code/panel_tools.py", "code/launch_options.py", "code/community.py", "code/steam_nicknames.py",
+                               "code/apex_config_edit.py", "code/apex_config_files.py", "code/steam_apex_options.py", "tools/community_options.py"]),
+    ("页面", "组队大厅和消息中心", [
+        "code/panel_squad.py", "code/squad.py", "code/squad_card.py", "code/squad_watch.py", "code/messages.py", "code/panel_messages.py",
+        ("server/squad/", "组队大厅的服务器 squad.evotracker.cn（Cloudflare Worker + D1，12-05 部署了）：squad.js 建车、上车 / 申请、发车、"
+                          "自动取消、鸽子、评分、消息（托盘来取），worker.js 外壳、定时任务和只能经 service binding 调的 AccountHooks，"
+                          "legends.js 认得的传奇编号，schema.sql 建表，test.mjs 测试（node server/squad/test.mjs，假的 D1 等在 fakes.mjs），"
+                          "dev.mjs 本机试用的服务器（带几个假玩家和车，node server/squad/dev.mjs），wrangler.toml 部署配置")]),
     ("页面", "Evo 账户和云备份", ["code/panel_account.py", "code/account.py", "code/cloud_backup.py"]),
     ("页面", "素材池（帮 Evo 变得更准）", ["code/panel_pool.py", "code/pool_upload.py"]),
     ("页面", "赞助位", ["code/panel_promo.py", "code/promo_data.py", "tools/promo.py"]),
@@ -134,7 +141,7 @@ SECTIONS = [
         "tools/replay_recordings.py",
         "tools/code_map.py"]),
     ("开发用的脚本（tools/）", "训练小模型", [
-        "tools/train_data.py", "tools/train_digits.py", "tools/train_web.py", "tools/pool_sync.py"]),
+        "tools/train_data.py", "tools/train_digits.py", "tools/train_web.py", "tools/pool_sync.py", "tools/pool_backfill.py"]),
     ("测试（tests/）", None, [
         "tests/run_all.py", "tests/fake_game.py", "tests/live_aspects.py", "tests/test_*.py",
         ("tests/*.csv", "正确答案（整晚重放、数据页、武器）；队友名字的答案只在本机")]),
