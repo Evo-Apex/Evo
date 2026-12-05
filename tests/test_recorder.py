@@ -1591,6 +1591,59 @@ def mixture_opening_without_hud_checks(tmp):
     return checks
 
 
+def counter_replay_assist_checks(tmp):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import match_recording
+
+    checks = {}
+    for mode in ("团队死斗", "子弹时间"):
+        tick = [0.0]
+        FakeRecording.fail = None
+        m = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+        im = FakeInMatch()
+        m.update("match_start", im, opening=(mode, "counter"))
+        rec = m.rec
+        rec.since_t0 = lambda: tick[0]
+        mark = rec.mark
+        rec.mark = lambda kind, **info: mark(kind, t=tick[0], **info)
+        notice = np.zeros((1080, 1920, 3), np.uint8)
+        assist = m.mixture.templates["assist"]
+        h, w = assist.shape
+        notice[765:765+h, 850:850+w] = assist[:, :, None]
+        replay = notice.copy()
+        killcam = m.mixture.templates["killcam"]
+        h, w = killcam.shape
+        replay[98:98+h, 900:900+w] = killcam[:, :, None]
+        sample = [np.full((35, 60, 3), n, np.uint8) for n in (20, 30, 40)]
+        m.mixture.replay_assist_cells = lambda _frame: (sample[0], sample[1 if tick[0] < 19 else 2])
+        m.mixture.counter = lambda _frame: None
+        for tick[0], image, im.own_view in ((1, notice, True), (5, notice, False),
+                                            (12, replay, False), (12.3, replay, False), (19, replay, True)):
+            m._watch_mixtape(image, im, tick[0])
+        checks[f"{mode}本人界面漏读击杀栏时仍记助攻，普通观战提示不记"] = len(rec.events) == 1
+
+        words = {20: "助攻，消灭 对手", 30: "对手", 40: "其他玩家"}
+
+        def engine(image):
+            return SimpleNamespace(txts=[words[int(image[0, 0, 0])]], scores=[.99])
+
+        def finish(info, *, align_events):
+            align_events(0)
+            rec.finished = info
+
+        rec.finish = finish
+        with patch("mixtape_recording.LazyEngine", return_value=engine):
+            m._finish()
+            m.close()
+        checks[f"{mode}成片前只补记回放中助攻消灭击杀者的事件，重复帧只记一次"] = (
+            rec.finished is not None and rec.events == [{"kind": "assist", "t": 1}, {"kind": "assist", "t": 12}])
+    return checks
+
+
 def control_consecutive_notice_checks(tmp):
     """同位置的控制提示连续显示时，区分逐帧抖动和真实换目标。"""
     import match_recording
@@ -2698,6 +2751,7 @@ def main():
         checks.update(late_opening_after_own_hud_checks(tmp))
         checks.update(mixtape_last_playable_tail_checks(tmp))
         checks.update(control_recording_checks(tmp))
+        checks.update(counter_replay_assist_checks(tmp))
         checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())
         checks.update(mixtape_publish_checks(tmp))

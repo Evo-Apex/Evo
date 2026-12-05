@@ -598,6 +598,7 @@ class MatchRecorder:
         self.mix_from_opening = False
         self.mix_geometry = None
         self.mix_notices, self.mix_candidates = {}, {}
+        self.mix_replay_assists, self.mix_replay_current = [], None
         self.mix_confirm = 0
         self.mix_snips, self.mix_values = [], []
         self.control_feed = None
@@ -692,9 +693,10 @@ class MatchRecorder:
         if cell is None and not control and self._watch_mixed_end(frame, tick, lang):
             return
         if not control:
-            self._watch_notice(frame if cell is not None else None, tick, "assist", "assist")
             if self.mix_mode == "control":
                 self.mix_candidates.clear()
+            else:
+                self._watch_counter_assist(frame, in_match.own_view, tick)
             return
         confirmed, marked = self._watch_notice(frame, tick, "control_kill", "kill")
         if confirmed:
@@ -711,9 +713,39 @@ class MatchRecorder:
         self.mix_end = self.rec.since_t0()
         return True
 
-    def _watch_notice(self, frame, tick, prompt, kind):
+    def _watch_counter_assist(self, frame, own_view, tick):
+        notice = self.mixture.event_notice(frame, "assist")
+        if notice is None:
+            self.mix_candidates.pop("assist", None)
+            return
+        replay = self.mixture.match("killcam", frame, self._language()) is not None
+        if own_view and not replay:
+            _, marked = self._watch_notice(frame, tick, "assist", "assist", notice=notice)
+            if marked is not None:
+                self.mix_replay_current = None
+            return
+        if not replay:
+            self.mix_candidates.pop("assist", None)
+            return
+        rule = self.mixture.cfg["replay_assist"]
+
+        def remember(_kind):
+            self.mix_replay_current = None
+            if len(self.mix_replay_assists) < rule["max_candidates"]:
+                self.mix_replay_current = {"t": round(self.rec.since_t0(), 3), "samples": []}
+                self.mix_replay_assists.append(self.mix_replay_current)
+
+        confirmed, _ = self._watch_notice(frame, tick, "assist", "assist", notice=notice, mark=remember)
+        candidate = self.mix_replay_current
+        if confirmed and candidate is not None and len(candidate["samples"]) < rule["max_samples"]:
+            cells = self.mixture.replay_assist_cells(frame)
+            if cells is not None:
+                candidate["samples"].append(cells)
+
+    def _watch_notice(self, frame, tick, prompt, kind, *, notice=None, mark=None):
         """返回提示是否已确认，以及新生成的标记（重复帧没有新标记）。"""
-        notice = self.mixture.event_notice(frame, prompt) if frame is not None else None
+        if notice is None and frame is not None:
+            notice = self.mixture.event_notice(frame, prompt)
         if notice is None:
             self.mix_candidates.pop(kind, None)
             return False, None
@@ -754,7 +786,7 @@ class MatchRecorder:
                 self.mix_candidates[kind] = notice
             notice = mixtape_recording.EventNotice(None)
         self.mix_notices[kind] = tick, notice
-        return True, self.rec.mark(kind)
+        return True, (mark or self.rec.mark)(kind)
 
     def _follow(self, screen, in_match, frame=None):
         """对局中：从 InMatchWatcher 记下的状态里看出事件。"""
@@ -1060,25 +1092,36 @@ class MatchRecorder:
             self.pending.append(job)
         control = self.mix_mode == "control"
         feed = self.control_feed
+        replay_assists = self.mix_replay_assists
+        mixture = self.mixture
         self._reset_highlight_tracking()  # 本局的截图只由对应的收尾任务继续持有。
         if feed is not None:
             feed.keep_transition()
+        has_feed = feed is not None and feed.names and (feed.notices or feed.losses)
 
         def align_events(start):
-            try:
-                moved, added = feed.align(rec.events, start=start)
-                if moved:
-                    self.log(f"录像：按控制击杀播报校准了 {moved} 个标记")
-                if added:
-                    self.log(f"录像：按控制击杀播报补记了 {added} 个击杀")
-            except Exception as e:  # 校时失败时仍保存原录像和评分标记
-                self.log(f"录像：控制击杀时间校准未完成（{e}）")
+            if has_feed:
+                try:
+                    moved, added = feed.align(rec.events, start=start)
+                    if moved:
+                        self.log(f"录像：按控制击杀播报校准了 {moved} 个标记")
+                    if added:
+                        self.log(f"录像：按控制击杀播报补记了 {added} 个击杀")
+                except Exception as e:  # 校时失败时仍保存原录像和评分标记
+                    self.log(f"录像：控制击杀时间校准未完成（{e}）")
+            if replay_assists:
+                try:
+                    added = mixture.add_replay_assists(rec.events, replay_assists, start)
+                    if added:
+                        self.log(f"录像：按击杀回放补记了 {added} 个助攻")
+                except Exception as e:  # 读不到名字时仍保存录像和已确认标记
+                    self.log(f"录像：击杀回放中的助攻核对未完成（{e}）")
             rec.events.sort(key=lambda event: event["t"])
 
         def work():
             try:
                 job["path"] = path = (rec.finish(info, align_events=align_events)
-                                      if feed is not None and feed.names and (feed.notices or feed.losses)
+                                      if has_feed or replay_assists
                                       else rec.finish(info))
                 if path is not None:
                     if tail_at is not None:

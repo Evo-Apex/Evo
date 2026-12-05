@@ -17,6 +17,7 @@ import recorder
 from hud import best_match, load_hud_template
 from ocr import LazyEngine, SMALL_CROP_PARAMS, crop, load_image
 from screens import gray_crop, outline
+from storage import name_key
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ class MixtapeHud:
         self.base = cfg["base_resolution"]
         self.skull = load_hud_template("kp_icon")
         self.damage = load_hud_template("damage_icon")
-        names = ("timer", "assist", "control_kill", "control_assist", "game_over", "board", "opening_banner")
+        names = ("timer", "assist", "killcam", "control_kill", "control_assist", "game_over", "board", "opening_banner")
         self.templates = {name: load_hud_template(f"mixtape_{name}") for name in names}
         self.objectives = [
             [(roi, [load_hud_template(f"mixtape_{name}"), load_hud_template(f"mixtape_{name}_alt")])
@@ -191,6 +192,47 @@ class MixtapeHud:
             a = cv2.copyMakeBorder(a, y, y, x, x, cv2.BORDER_CONSTANT)
             return cv2.matchTemplate(a, b, cv2.TM_CCORR_NORMED).max() >= rule["similarity"]
         return cv2.matchTemplate(a, b, cv2.TM_CCORR_NORMED)[0, 0] >= self.cfg["assist"]["name_similarity"]
+
+    def replay_assist_cells(self, frame):
+        """留助攻提示后的对手和击杀回放卡上的击杀者，赛后才读名字。"""
+        rule = self.cfg["assist"]
+        area = crop(frame, rule["roi"], {"base_resolution": self.base, "upscale": 1}, "center")
+        icon = self.templates["assist"]
+        score, x, y = best_match(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), icon)
+        if score < rule["similarity"]:
+            return None
+        height, _ = icon.shape
+        left, top, bottom = self.cfg["replay_assist"]["target_padding"]
+        opponent = area[max(0, y - top):y + height + bottom, max(0, x - left):].copy()
+        killer = crop(frame, self.cfg["replay_assist"]["killer_roi"],
+                      {"base_resolution": self.base, "upscale": 1}, ("top", "right"))
+        return (opponent, killer) if opponent.size else None
+
+    def add_replay_assists(self, events, candidates, start, engine=None):
+        """回放中消灭击杀者的助攻提示来自本机玩家，不能是击杀者自己的助攻。"""
+        rule = self.cfg["replay_assist"]
+        engine = engine or LazyEngine(SMALL_CROP_PARAMS)
+
+        def read(piece, scale):
+            gray = cv2.cvtColor(piece, cv2.COLOR_BGR2GRAY)
+            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            result = engine(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
+            return [name_key(text).casefold() for text, score in zip(result.txts or (), result.scores or ())
+                    if score >= rule["ocr_score"]]
+
+        count = 0
+        for candidate in candidates:
+            if candidate["t"] < start:
+                continue
+            for opponent, killer in candidate["samples"]:
+                notice = "".join(read(opponent, rule["ocr_scale"]))
+                prefix, _, target = notice.partition(rule["notice_text"])
+                if (prefix.startswith(rule["notice_prefix"]) and target
+                        and any(read(killer, scale) == [target] for scale in rule["killer_scales"])):
+                    events.append({"kind": "assist", "t": candidate["t"]})
+                    count += 1
+                    break
+        return count
 
     def summary_numbers(self, frame):
         """只比较结算个人卡的击杀和伤害数字，避开有动画的旗帜背景。"""
