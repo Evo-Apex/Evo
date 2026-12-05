@@ -267,14 +267,16 @@ class MatchRecorder:
             self.first_own_at = tick
         same_match = (self.rec is not None and self.genuine and not self.waiting_for_results and not in_match.done
                       and in_match.started is not None and in_match.started == self.covered)
-        if (opening and self.rec is not None and self.mix_mode is None and not self.waiting_for_results
-                and self.generic_banner_at is not None and self.first_own_at is None
-                and tick - self.generic_banner_at <= self.mixture.cfg["opening_repeat_seconds"]):
-            title, self.mix_mode = self.recorded_opening = opening
-            self.recorded_opening_at = self.generic_banner_at
-            self.mix_from_opening = self.opening_latched = self.genuine = True
-            self.log(f"录像：当前开局横幅补确认{title}")
-            opening = None  # 录像已从同一横幅开始，补上玩法即可。
+        if (opening and self.rec is not None and self.recorded_opening is None and not self.waiting_for_results
+                and self.generic_banner_at is not None and self.mix_mode in (None, opening[1])):
+            anchor = self.generic_banner_at if self.first_own_at is None else self.first_own_at
+            if ((self.first_own_at is None or same_match)
+                    and tick - anchor <= self.mixture.cfg["opening_repeat_seconds"]):
+                title, self.mix_mode = self.recorded_opening = opening
+                self.recorded_opening_at = self.generic_banner_at
+                self.mix_from_opening = self.opening_latched = self.genuine = True
+                self.log(f"录像：当前开局横幅补确认{title}")
+                opening = None  # 录像已从同一横幅开始，补上玩法即可。
         if (opening and opening == self.recorded_opening and self.rec is not None and not self.waiting_for_results
                 and (same_match or self.covered is BANNER)):
             anchor = self.first_own_at if self.first_own_at is not None else self.recorded_opening_at

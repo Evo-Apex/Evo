@@ -1447,6 +1447,37 @@ def delayed_obs_opening_checks(tmp):
     return {"OBS 慢启动，同一横幅的混合模式直接补到原录像": kept and len(FakeRecording.made) == 1}
 
 
+def late_opening_after_own_hud_checks(tmp):
+    """通用开局已开录、本人的首杀已经采样，随后同一横幅第一次读到玩法。"""
+    import match_recording
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0]
+    m = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    view = FakeInMatch()
+    view.saw_start = view.active = True
+    m.update("match_start", view, frame)
+    first = m.rec
+    first.since_t0 = lambda: tick[0]
+    view.started, view.own_view = 1, True
+    m.mixture.match = lambda name, *_args: 1 if name == "timer" else None
+    m.mixture.counter = lambda _frame: np.full((2, 2), 255 if tick[0] >= 2 else 0, np.uint8)
+    for tick[0] in (1.0, 1.3, 2.0, 2.3):
+        m.update(None, view, frame)
+    samples = list(m.mix_snips)
+    view.own_view = False
+    tick[0] = 3
+    m.update("match_start", view, frame, opening=("团队死斗", "counter"))
+    kept = (m.rec is first and m.recorded_opening == ("团队死斗", "counter")
+            and len(m.mix_snips) == 4 and m.mix_snips[2][0] == 2.0
+            and all(old[1] is new[1] for old, new in zip(samples, m.mix_snips)))
+    m.close()
+    return {"本人击杀已采样后同一横幅闪回，迟到的标题补到同一段录像": kept and len(FakeRecording.made) == 1}
+
+
 def mixture_opening_without_hud_checks(tmp):
     """漏掉本人、终局、大厅与通用横幅时，录像仍能区分两个混合模式横幅。"""
     from types import SimpleNamespace
@@ -2556,6 +2587,7 @@ def main():
         checks.update(mixtape_opening_checks(tmp))
         checks.update(mixture_opening_without_hud_checks(tmp))
         checks.update(delayed_obs_opening_checks(tmp))
+        checks.update(late_opening_after_own_hud_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())
