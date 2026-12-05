@@ -2555,6 +2555,14 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-chip:hover { border-color: var(--muted); }
 .acct-chip:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .acct-chip[aria-expanded="true"] { border-color: var(--muted); background: var(--side-on-bg); }
+.acct-chip-avatar { position: relative; display: flex; flex: none; }
+.acct-chip-hat { position: absolute; top: -6px; left: 5px; width: 21px; height: 13px; pointer-events: none;
+  transform: rotate(-12deg); filter: drop-shadow(0 1px 1px #73303B80);
+  background: radial-gradient(circle at 18px 7px, #FFF1DB 2.4px, transparent 2.8px); }
+.acct-chip-hat::before, .acct-chip-hat::after { content: ""; position: absolute; left: 0; }
+.acct-chip-hat::before { top: 0; width: 18px; height: 11px; background: #F45161;
+  clip-path: polygon(4% 100%, 22% 39%, 48% 5%, 69% 0, 93% 34%, 100% 56%, 81% 65%, 67% 43%, 72% 100%); }
+.acct-chip-hat::after { bottom: 0; width: 15px; height: 4px; border-radius: 4px; background: #FFF1DB; }
 .acct-chip-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
 .acct-chip-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-chip-name.is-out { color: var(--muted); font-weight: 400; }

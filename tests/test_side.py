@@ -115,6 +115,10 @@ def main():
         and 'class="acct-chip-sub' not in one and 'id="acct-menu-games"' not in one
         and 'href="/account"' in one and 'id="account-select"' not in one)
     out["没登录：账户块写\"未登录\"，菜单里有\"用邮箱登录\""] = ("未登录" in one and "用邮箱登录" in one)
+    out["圣诞帽只放在账户按钮的头像旁边，对读屏软件隐藏"] = all(
+        s.count('class="acct-chip-hat"') == 1
+        and re.search(r'id="acct-chip"[^>]*>\s*<span class="acct-chip-avatar" aria-hidden="true">', s)
+        for s in sides.values())
 
     conn = storage.connect(db)
     storage.insert_match(conn, {"player_name": "AltAccount", "ended_at": "2026-11-16 20:00:00", "mode": "ranked"})

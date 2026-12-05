@@ -66,7 +66,10 @@
     <button type="button" class="acct-chip" id="acct-chip" aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu"
             aria-label="账户：{{ chip_name }}{{ '，正在看 ' ~ current_name if chip_sub }}"
             data-tip="{{ chip_name }}{{ '：' ~ current_name if chip_sub }}">
-      {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
+      <span class="acct-chip-avatar" aria-hidden="true">
+        {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
+        <span class="acct-chip-hat"></span>
+      </span>
       <span class="acct-chip-text">
         <span class="acct-chip-name{{ ' is-out' if not me and not quiet }}">{{ chip_name }}</span>
         {% if chip_sub %}<span class="acct-chip-sub num">{{ current_name }}</span>{% endif %}
