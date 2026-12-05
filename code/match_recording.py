@@ -570,8 +570,7 @@ class MatchRecorder:
         self.mix_terminal, self.mix_hud_candidate = False, None
         self.mix_from_opening = False
         self.mix_geometry = None
-        self.mix_seen = {}
-        self.mix_assist = self.mix_assist_candidate = None
+        self.mix_notices, self.mix_candidates = {}, {}
         self.mix_confirm = 0
         self.mix_snips, self.mix_values = [], []
         self.control_feed = None
@@ -667,38 +666,36 @@ class MatchRecorder:
             self.mix_end = self.rec.since_t0()
             return
         if not control:
-            self._watch_assist(frame if cell is not None else None, tick)
+            self._watch_notice(frame if cell is not None else None, tick, "assist", "assist")
+            if self.mix_mode == "control":
+                self.mix_candidates.clear()
             return
-        for prompt, event in (("control_kill", "kill"), ("control_assist", "assist")):
-            if self.mixture.match(prompt, frame, lang) is None:
-                continue
-            last = self.mix_seen.get(event)
-            marked = None
-            if last is None or tick - last > self.mixture.cfg["rearm_seconds"]:
-                marked = self.rec.mark(event)
-            if event == "kill":
-                self.control_feed.notice(frame, marked)
-            self.mix_seen[event] = tick
+        confirmed, marked = self._watch_notice(frame, tick, "control_kill", "kill")
+        if confirmed:
+            self.control_feed.notice(frame, marked)
+        self._watch_notice(frame, tick, "control_assist", "assist")
 
-    def _watch_assist(self, frame, tick):
-        notice = self.mixture.assist_notice(frame) if frame is not None else None
+    def _watch_notice(self, frame, tick, prompt, kind):
+        """返回提示是否已确认，以及新生成的标记（重复帧没有新标记）。"""
+        notice = self.mixture.event_notice(frame, prompt) if frame is not None else None
         if notice is None:
-            self.mix_assist_candidate = None
-            return
-        if self.mix_assist is not None:
-            seen_at, previous = self.mix_assist
+            self.mix_candidates.pop(kind, None)
+            return False, None
+        if kind in self.mix_notices:
+            seen_at, previous = self.mix_notices[kind]
             gap = tick - seen_at
-            if gap <= self.mixture.cfg["assist"]["same_notice_seconds"] and self.mixture.same_assist(notice, previous):
-                self.mix_assist = tick, previous
-                self.mix_assist_candidate = None
-                return
+            if gap <= self.mixture.cfg["assist"]["same_notice_seconds"] and self.mixture.same_notice(notice, previous):
+                self.mix_notices[kind] = tick, previous
+                self.mix_candidates.pop(kind, None)
+                return True, None
             if gap <= self.mixture.cfg["rearm_seconds"]:
-                candidate, self.mix_assist_candidate = self.mix_assist_candidate, notice
-                if candidate is None or not self.mixture.same_assist(notice, candidate):
-                    return  # 提示还没消失就换了名字：两帧都看到新名字才再记。
-        self.rec.mark("assist")
-        self.mix_assist = tick, notice
-        self.mix_assist_candidate = None
+                candidate = self.mix_candidates.get(kind)
+                self.mix_candidates[kind] = notice
+                if candidate is None or not self.mixture.same_notice(notice, candidate):
+                    return False, None  # 提示还没消失就换了名字：两帧都看到新名字才再记。
+        self.mix_notices[kind] = tick, notice
+        self.mix_candidates.pop(kind, None)
+        return True, self.rec.mark(kind)
 
     def _follow(self, screen, in_match, frame=None):
         """对局中：从 InMatchWatcher 记下的状态里看出事件。"""

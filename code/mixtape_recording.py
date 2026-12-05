@@ -126,23 +126,24 @@ class MixtapeHud:
         score, x, _ = best_match(region, self.templates[name])
         return x if score >= rule["similarity"] else None
 
-    def assist_notice(self, frame):
-        """对齐助攻提示的前缀，只保留右侧名字的亮笔画，不在对局中读文字。"""
-        rule = self.cfg["assist"]
-        area = gray_crop(frame, rule["roi"], self.base, "center")
-        template = self.templates["assist"]
+    def event_notice(self, frame, prompt):
+        """对齐事件提示的前缀，只保留右侧名字的亮笔画，不在对局中读文字。"""
+        rule = self.cfg[prompt]
+        area = gray_crop(frame, rule["roi"], self.base, rule.get("anchor", "center"))
+        template = self.templates[prompt]
         score, x, y = best_match(area, template)
         if score < rule["similarity"]:
             return None
         height, width = template.shape
         left = x + width
-        name = area[y:y + height, left:left + rule["name_width"]]
-        strokes = np.zeros((height, rule["name_width"]), np.float32)
+        name_width = self.cfg["assist"]["name_width"]
+        name = area[y:y + height, left:left + name_width]
+        strokes = np.zeros((height, name_width), np.float32)
         if name.size:
             strokes[:, :name.shape[1]] = np.maximum(outline(name), 0)
         return strokes
 
-    def same_assist(self, first, second):
+    def same_notice(self, first, second):
         if np.array_equal(first, second):
             return True
         return cv2.matchTemplate(first, second, cv2.TM_CCORR_NORMED)[0, 0] >= self.cfg["assist"]["name_similarity"]

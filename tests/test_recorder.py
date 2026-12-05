@@ -1397,6 +1397,37 @@ def mixtape_opening_checks(tmp):
     return checks
 
 
+def control_consecutive_notice_checks(tmp):
+    """同位置的控制提示连续显示时，区分逐帧抖动和真实换目标。"""
+    import match_recording
+
+    checks = {}
+    for prompt, kind in (("control_assist", "assist"), ("control_kill", "kill")):
+        tick = [0]
+        FakeRecording.made, FakeRecording.fail = [], None
+        m = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+        im = FakeInMatch()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        m.update(None, im, frame, opening=("控制", "control"))
+        rec = m.rec
+        im.started, im.active, im.own_view = 1, True, True
+        icon = m.mixture.templates[prompt]
+        h, w = icon.shape
+        x, y = 800, 767
+        frame[y:y + h, x:x + w] = icon[:, :, None]
+        first, second = frame.copy(), frame.copy()
+        first[y + 3:y + h - 3, x + w + 7:x + w + 13] = 255
+        second[y + 3:y + h - 3, x + w + 37:x + w + 43] = 255
+        for tick[0], image in ((5.0, first), (5.3, first), (5.6, second), (5.9, second), (6.2, second)):
+            m.update(None, im, image)
+        m.close()
+        checks[f"控制连续两条{kind}换目标时分别标记，同一个目标逐帧不重复"] = (
+            [event["kind"] for event in rec.events] == [kind, kind])
+    return checks
+
+
 def control_recording_checks(tmp):
     """紧凑据点图标用于确认模式，之后以当前帧的本人界面为准。"""
     import match_recording
@@ -1452,7 +1483,7 @@ def control_recording_checks(tmp):
         "控制直接收尾时也把退出本人界面前的播报交给漏杀核对": (
             len(feed.losses) == before_end + 1 and feed.losses[-1][-1] == feed.frames[-1]),
         "控制录像收尾后记录程序不再持有本局播报和提示缓存": (
-            m.control_feed is None and m.mix_assist is None and not m.mix_snips),
+            m.control_feed is None and not m.mix_notices and not m.mix_snips),
     }
 
 
@@ -2415,6 +2446,7 @@ def main():
         checks.update(mixtape_resume_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
         checks.update(control_recording_checks(tmp))
+        checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())
         checks.update(mixtape_publish_checks(tmp))
         checks.update(mixtape_tail_handoff_checks(tmp))
