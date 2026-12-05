@@ -146,10 +146,43 @@ class TestUiLangUnit(unittest.TestCase):
         # 路径和 data-no-i18n 不动
         self.assertIn('<span class="move-path">C:\\战绩\\设置</span>', out)
         self.assertIn('<option value="zh-CN" data-no-i18n>简体中文</option>', out)
+        # 用户数据 SKIP_CLASSES 不翻，旁边界面词照常翻
+        user_html = (
+            '<span class="stats-name">设置大师</span>'
+            '<span class="es-row-name">设置杯</span>'
+            '<span class="es-st-name">总览选手</span>'
+            '<span class="es-st-team">战绩队</span>'
+            '<span class="watch-p-name">数据君</span>'
+            '<span class="name-new">设置新号</span>'
+            '<span>设置</span>'
+        )
+        user_out = ui_lang.translate_html(user_html, "en")
+        for kept in ("设置大师", "设置杯", "总览选手", "战绩队", "数据君", "设置新号"):
+            self.assertIn(kept, user_out)
+        self.assertIn("<span>Settings</span>", user_out)
         # textarea 翻译 placeholder 但不改正文
         self.assertIn('<textarea placeholder="Details">用户写的总览文字</textarea>', out)
         # script 保持原样且不被 HTML 转义
         self.assertIn('<script>if (a < b && c > 0) { var s = "总览"; }</script>', out)
+
+    def test_set_language_hook_error_logged(self):
+        def broken():
+            raise RuntimeError("tray boom")
+
+        ui_lang.on_change(broken)
+        with self.assertLogs("evo", level="ERROR") as cm:
+            ui_lang.set_language("en")
+        self.assertEqual(ui_lang.current(), "en")
+        self.assertTrue(any("tray boom" in msg for msg in cm.output))
+
+    def test_t_cache_populated_and_cleared(self):
+        ui_lang.clear_cache()
+        self.assertEqual(ui_lang._T_CACHE, {})
+        self.assertEqual(ui_lang.t("设置", "en"), "Settings")
+        self.assertIn(("en", "设置"), ui_lang._T_CACHE)
+        self.assertEqual(ui_lang.t("设置", "en"), "Settings")
+        ui_lang.clear_cache()
+        self.assertEqual(ui_lang._T_CACHE, {})
 
     def test_translate_json(self):
         payload = {"ok": True, "text": "已保存", "reload": True, "path": "C:\\设置\\总览"}
@@ -265,6 +298,38 @@ class TestUiLangPanel(unittest.TestCase):
                 self.assertEqual(resp.status_code, 200, (code, route))
                 html = resp.get_data(as_text=True)
                 self.assertIn(f'<html lang="{code}"', html)
+
+    def test_user_names_preserved_across_languages(self):
+        conn = storage.connect(Path(panel_app.app.config["DB"]))
+        try:
+            mid = storage.insert_match(conn, {
+                "mode": "ranked", "map": "残月", "legend": "恶灵", "placement": 2,
+                "kills": 3, "assists": 1, "knocks": 3, "damage": 980, "survival_seconds": 700,
+                "rp_delta": 80, "rank_tier": "白金", "rank_division": "II", "rank_progress": 500,
+                "player_name": "设置大师", "started_at": "2026-12-04 19:00:00", "ended_at": "2026-12-04 19:12:00",
+            })
+            storage.save_teammates(conn, mid, [{
+                "slot": "left", "name": "设置大师", "legend": "寻血猎犬", "kills": 2, "assists": 1,
+                "knockdowns": 2, "damage": 650, "revives": 0, "respawns": 0, "survival_time": 700,
+                "player_id": "123456",
+            }])
+            storage.insert_match(conn, {
+                "mode": "ranked", "map": "残月", "legend": "恶灵", "placement": 5,
+                "kills": 1, "assists": 0, "knocks": 1, "damage": 400, "survival_seconds": 500,
+                "rp_delta": 20, "rank_tier": "白金", "rank_division": "II", "rank_progress": 520,
+                "player_name": "总览选手", "started_at": "2026-12-04 19:20:00", "ended_at": "2026-12-04 19:28:00",
+            })
+            storage.sync_names(conn)
+        finally:
+            conn.close()
+
+        for code in ("en", "zh-TW", "ja"):
+            ui_lang.set_language(code)
+            matches_html = self.client.get(f"/matches?open={mid}&detail=1").get_data(as_text=True)
+            self.assertIn("设置大师", matches_html, (code, "matches"))
+            account_html = self.client.get("/account").get_data(as_text=True)
+            self.assertIn("设置大师", account_html, (code, "account"))
+            self.assertIn("总览选手", account_html, (code, "account"))
 
 
 if __name__ == "__main__":

@@ -122,7 +122,7 @@ def main():
     conn.close()
     two = side_of(client.get("/matches").get_data(as_text=True))
     out["两个游戏账号：账户块下面一行写正在看的游戏账号，菜单里能切换（打勾的是正在看的）"] = (
-        re.search(r'class="acct-chip-sub num">AltAccount<', two) is not None
+        re.search(r'class="acct-chip-sub num"[^>]*>AltAccount<', two) is not None
         and 'id="acct-menu-games"' in two and two.count('role="menuitemradio"') == 3
         and re.search(r'value="all" class="acct-menu-item" role="menuitemradio" aria-checked="false"', two) is not None
         and 'aria-label="账户：未登录，正在看 AltAccount"' in two)

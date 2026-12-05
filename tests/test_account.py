@@ -343,7 +343,7 @@ def panel_checks():
     home = client.get("/").get_data(as_text=True)
     out["侧边栏账户块：头像（昵称第一个字）和昵称"] = (
         re.search(r'class="avatar" data-avcolor="red" aria-hidden="true">测</span>', home) is not None
-        and 'class="acct-chip-name">测试玩家甲<' in home)
+        and re.search(r'class="acct-chip-name"[^>]*>测试玩家甲<', home) is not None)
 
     bad = client.post("/account/avatar", data={"token": token, "kind": "legend", "value": "nobody"}, headers=fetch)
     legend = panel_account.LEGENDS[0][0]
@@ -377,7 +377,7 @@ def panel_checks():
     fresh = panel_app.app.test_client().get("/").get_data(as_text=True)
     out["打开 Evo 时先看：存了，新开的窗口看的就是它；不存在的游戏账号不收"] = (
         saved_view.get_json()["ok"] and nobody.status_code == 400
-        and re.search(r'class="acct-chip-sub num">测试玩家甲<', fresh) is not None)
+        and re.search(r'class="acct-chip-sub num"[^>]*>测试玩家甲<', fresh) is not None)
     client.post("/account/default-view", data={"token": token, "view": "recent"}, headers=fetch)
 
     with mock.patch.object(game_detect, "game_running", return_value=False):
@@ -547,7 +547,7 @@ def login_prompt_checks():
         off.status_code == 302 and off.headers["Location"].endswith("/matches?mode=ranked")
         and app_settings.get(panel_account.LOGIN_PROMPT_KEY) is False
         and "未登录" not in side and "用邮箱登录" not in side and "关闭登录提示" not in side
-        and 'class="acct-chip-name">' in side and 'href="/account"' in side)
+        and re.search(r'class="acct-chip-name"[^>]*>', side) is not None and 'href="/account"' in side)
     settings = client.get("/settings").get_data(as_text=True)
     out["设置页\"常规\"里有\"没登录时提示登录\"，现在是关着的"] = (
         'id="login-prompt-name">没登录时提示登录<' in settings

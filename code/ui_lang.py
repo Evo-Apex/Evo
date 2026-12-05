@@ -7,10 +7,14 @@
 from html import escape
 from html.parser import HTMLParser
 import json
+import logging
 import re
+import time
 
 import app_settings
 import paths
+
+log = logging.getLogger("evo")
 
 SETTING_KEY = "ui_lang"
 DEFAULT = "zh-CN"
@@ -39,6 +43,12 @@ SKIP_CLASSES = frozenset({
     "acct-menu-mail",
     "sound-file-name",
     "partner-author",
+    "stats-name",
+    "name-new",
+    "es-row-name",
+    "es-st-name",
+    "es-st-team",
+    "watch-p-name",
 })
 TRANSLATABLE_ATTRS = frozenset({
     "title",
@@ -52,6 +62,7 @@ TRANSLATABLE_ATTRS = frozenset({
     "data-autosave-busy",
     "alt",
 })
+# 这几个键只能放界面文案；玩家写的内容（名字、备注、帖子）不要放在这些键里返回
 JSON_TEXT_KEYS = frozenset({
     "text",
     "error",
@@ -67,6 +78,10 @@ _PLACEHOLDER_RE = re.compile(r"\{(\d+)(:t)?\}")
 _CJK_OR_FULLWIDTH_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 
 _PACK_CACHE = {}
+_PACK_CHECKED = {}
+_PACK_STAT_INTERVAL = 2.0
+_T_CACHE = {}
+_T_CACHE_LIMIT = 5000
 _CHANGE_HOOKS = []
 
 
@@ -96,25 +111,32 @@ def set_language(lang):
         try:
             hook()
         except Exception:  # noqa: BLE001  单个监听者出错不影响保存语言设置
-            pass
+            log.exception("切换软件语言后刷新界面出错：%r", hook)
     return lang
 
 
 def clear_cache():
-    """清空语言包缓存（测试用）。"""
+    """清空语言包和翻译结果缓存（测试用）。"""
     _PACK_CACHE.clear()
+    _PACK_CHECKED.clear()
+    _T_CACHE.clear()
 
 
 def load_pack(lang):
     """读取并缓存 config/ui_lang/<lang>.json；简体中文或缺少文件时返回 None。"""
     if lang == DEFAULT or lang not in LANGS:
         return None
+    now = time.monotonic()
+    cached = _PACK_CACHE.get(lang)
+    if cached and (now - _PACK_CHECKED.get(lang, 0.0)) < _PACK_STAT_INTERVAL:
+        return cached[1]
     path = CONFIG_DIR / f"{lang}.json"
     try:
         mtime = path.stat().st_mtime_ns
     except OSError:
+        _PACK_CHECKED.pop(lang, None)
         return None
-    cached = _PACK_CACHE.get(lang)
+    _PACK_CHECKED[lang] = now
     if cached and cached[0] == mtime:
         return cached[1]
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -130,6 +152,7 @@ def load_pack(lang):
         "char_table": char_table,
     }
     _PACK_CACHE[lang] = (mtime, pack)
+    _T_CACHE.clear()
     return pack
 
 
@@ -202,7 +225,14 @@ def t(text, lang=None):
         return text
     lead = text[:len(text) - len(text.lstrip())]
     trail = text[len(text.rstrip()):]
-    return lead + _translate_core(stripped, pack, target) + trail
+    cache_key = (target, stripped)
+    translated = _T_CACHE.get(cache_key)
+    if translated is None:
+        translated = _translate_core(stripped, pack, target)
+        if len(_T_CACHE) > _T_CACHE_LIMIT:
+            _T_CACHE.clear()
+        _T_CACHE[cache_key] = translated
+    return lead + translated + trail
 
 
 class _HtmlTranslator(HTMLParser):
@@ -294,7 +324,7 @@ class _HtmlTranslator(HTMLParser):
 
 def translate_html(html_text, lang=None):
     """翻译一段 HTML 里的可见文本和界面属性（跳过脚本、样式、data-no-i18n 和文件路径/人名）。"""
-    if not html_text:
+    if not html_text or not _CJK_OR_FULLWIDTH_RE.search(html_text):
         return html_text
     target = current() if lang is None else lang
     if target == DEFAULT or target not in LANGS:

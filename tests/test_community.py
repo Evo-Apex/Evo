@@ -192,7 +192,7 @@ def checks(base):
     out["页面：分享的弹窗（方案名最多 12 字、先审后发、署名 / 匿名、自己加的不分享）"] = (
         'id="lo-share-dialog"' in html and 'maxlength="12"' in html and "审核过才公开" in html
         and 'name="lo-signed" value="0" checked' in html and "不会分享出去，只分享正式清单里的启动项" in html)
-    out["页面：署名那一项写着自己的昵称"] = "显示你的 Evo 账户昵称「黄指导」" in html
+    out["页面：署名那一项写着自己的昵称"] = "显示你的 Evo 账户昵称「<span data-no-i18n>黄指导</span>」" in html
     out["页面：\"自己加\"下面提示没有的启动项到「非官方」投稿（点了打开投稿弹窗）"] = re.search(
         r'有这里没有展示的启动项？欢迎在「非官方」里<button type="button" class="lo-link-btn" data-tip-open', html) is not None
     own = (ROOT / "panel" / "templates" / "tools_launch.html").read_text(encoding="utf-8")
