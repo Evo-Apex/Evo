@@ -131,6 +131,10 @@ def main():
     media = re.findall(r"@media \(max-width: (\d+)px\)", css)
     out["内容区按自己的宽度变成一列（@container page）；按窗口宽度的只剩外框留白和看直播页"] = (
         "container: page / inline-size" in css and css.count("@container page") >= 10 and sorted(media) == ["560", "900"])
+    out["客户端外框跟随窗口宽度，浏览器面板保留 1200 像素上限"] = (
+        'class="in-app"' in client.get("/", headers={"User-Agent": "EvoApp/test"}).get_data(as_text=True)
+        and re.search(r"^\.in-app \.wrap\s*\{\s*max-width:\s*none", css, re.M)
+        and re.search(r"^\.wrap\s*\{\s*max-width:\s*1200px", css, re.M))
     endpoint = "/settings/sidebar"
     token = panel_app.app.config["TOKEN"]
     out["自动收起默认关闭，提交必须带正确 token"] = (

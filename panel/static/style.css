@@ -116,6 +116,7 @@ a { color: inherit; text-decoration: none; }
 .push-right { margin-left: auto; }
 
 .wrap { max-width: 1200px; margin: 0 auto; padding: 24px 40px 48px; display: flex; flex-direction: column; gap: 20px; }
+.in-app .wrap { max-width: none; }
 /* 侧边栏右边的内容。container：内容区窄了就变成一列这类规则按内容区自己的宽度算（@container page），
    不按整个窗口算：侧边栏展开、收起，内容区的宽度不一样（2026-11-19 改成侧边栏时从 @media 换过来，数字 = 原来的窗口宽度 - 两边留白 80） */
 .page { display: flex; flex-direction: column; gap: 20px; min-width: 0; container: page / inline-size; }
