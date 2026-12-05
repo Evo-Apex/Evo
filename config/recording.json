@@ -37,6 +37,8 @@
                "name_width": 90, "name_similarity": 0.73, "same_notice_seconds": 3.0},
     "control_kill": {"roi": [675, 745, 540, 72], "similarity": 0.72},
     "control_assist": {"roi": [675, 745, 540, 72], "similarity": 0.72},
+    "control_target": {"red": [95, 245, 28], "min_pixels": 20, "max_fraction": 0.45,
+                       "align_pixels": [2, 1], "similarity": 0.62},
     "control_feed": {"roi": [1300, 175, 540, 250], "anchor": ["top", "right"],
                      "lookback_seconds": 14, "ocr_interval": 0.9,
                      "match_gap": 0.95, "ocr_frame_gap": 0.6, "row_x_margin": 8,

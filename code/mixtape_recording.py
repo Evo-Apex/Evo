@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -14,8 +15,14 @@ import game_lang
 import layout
 import recorder
 from hud import best_match, load_hud_template
-from ocr import LazyEngine, SMALL_CROP_PARAMS, load_image
+from ocr import LazyEngine, SMALL_CROP_PARAMS, crop, load_image
 from screens import gray_crop, outline
+
+
+@dataclass(frozen=True)
+class EventNotice:
+    # 提示确实可见，但闪光盖住名字时没有可用的笔画。
+    target: np.ndarray | None
 
 
 class MixtapeHud:
@@ -147,9 +154,10 @@ class MixtapeHud:
         return x if score >= rule["similarity"] else None
 
     def event_notice(self, frame, prompt):
-        """对齐事件提示的前缀，只保留右侧名字的亮笔画，不在对局中读文字。"""
+        """对齐事件提示的前缀，只保留右侧名字的笔画，不在对局中读文字。"""
         rule = self.cfg[prompt]
-        area = gray_crop(frame, rule["roi"], self.base, rule.get("anchor", "center"))
+        color = crop(frame, rule["roi"], {"base_resolution": self.base, "upscale": 1}, rule.get("anchor", "center"))
+        area = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
         template = self.templates[prompt]
         score, x, y = best_match(area, template)
         if score < rule["similarity"]:
@@ -157,16 +165,32 @@ class MixtapeHud:
         height, width = template.shape
         left = x + width
         name_width = self.cfg["assist"]["name_width"]
-        name = area[y:y + height, left:left + name_width]
         strokes = np.zeros((height, name_width), np.float32)
-        if name.size:
-            strokes[:, :name.shape[1]] = np.maximum(outline(name), 0)
-        return strokes
+        if prompt in ("control_kill", "control_assist"):
+            rule = self.cfg["control_target"]
+            name = color[y:y + height, left:left + name_width]
+            blue, green, red = name.transpose(2, 0, 1)
+            low, high, delta = rule["red"]
+            mask = (red >= low) & (red <= high) & (red.astype(np.int16) - np.maximum(blue, green) >= delta)
+            if mask.sum() < rule["min_pixels"] or mask.mean() > rule["max_fraction"]:
+                return EventNotice(None)
+            strokes[:, :mask.shape[1]] = mask
+        else:
+            name = area[y:y + height, left:left + name_width]
+            if name.size:
+                strokes[:, :name.shape[1]] = np.maximum(outline(name), 0)
+        return EventNotice(strokes)
 
-    def same_notice(self, first, second):
-        if np.array_equal(first, second):
+    def same_notice(self, first, second, *, control=False):
+        a, b = first.target, second.target
+        if a is None or b is None or np.array_equal(a, b):
             return True
-        return cv2.matchTemplate(first, second, cv2.TM_CCORR_NORMED)[0, 0] >= self.cfg["assist"]["name_similarity"]
+        if control:
+            rule = self.cfg["control_target"]
+            x, y = rule["align_pixels"]
+            a = cv2.copyMakeBorder(a, y, y, x, x, cv2.BORDER_CONSTANT)
+            return cv2.matchTemplate(a, b, cv2.TM_CCORR_NORMED).max() >= rule["similarity"]
+        return cv2.matchTemplate(a, b, cv2.TM_CCORR_NORMED)[0, 0] >= self.cfg["assist"]["name_similarity"]
 
     def summary_numbers(self, frame):
         """只比较结算个人卡的击杀和伤害数字，避开有动画的旗帜背景。"""

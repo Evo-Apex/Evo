@@ -1611,10 +1611,14 @@ def control_consecutive_notice_checks(tmp):
         h, w = icon.shape
         x, y = 800, 767
         frame[y:y + h, x:x + w] = icon[:, :, None]
-        first, second = frame.copy(), frame.copy()
-        first[y + 3:y + h - 3, x + w + 7:x + w + 13] = 255
-        second[y + 3:y + h - 3, x + w + 37:x + w + 43] = 255
-        for tick[0], image in ((5.0, first), (5.3, first), (5.6, second), (5.9, second), (6.2, second)):
+        first, flash, second = frame.copy(), frame.copy(), frame.copy()
+        first[y + 3:y + h - 3, x + w + 7:x + w + 13] = (35, 45, 180)
+        flash[y:y + h, x + w + 4:x + w + 88] = (15, 110, 255)
+        second[y + 3:y + h - 3, x + w + 37:x + w + 43] = (35, 45, 180)
+        for tick[0], image in ((5.0, first), (5.3, flash), (5.6, flash), (5.9, first), (6.2, first)):
+            m.update(None, im, image)
+        checks[f"控制的{kind}提示持续闪光并恢复时只标一次"] = [event["kind"] for event in rec.events] == [kind]
+        for tick[0], image in ((6.5, second), (6.8, second), (7.1, second)):
             m.update(None, im, image)
         m.close()
         checks[f"控制连续两条{kind}换目标时分别标记，同一个目标逐帧不重复"] = (
@@ -1741,6 +1745,7 @@ def control_feed_checks():
     events = []
     one = feed._recover(events, recognize, "本人", 0)
     feed.losses.append(((6, blob), (6.25, blob), (6.5, blob)))
+    unique_prior = feed._unique_prior(recognize, feed.losses[-1], "本人", 0, [])
     recovered = feed._recover(events, recognize, "本人", 0)
     duplicate = feed._recover(events, recognize, "本人", 0)
     nearby = {"t": 5.7, "kind": "kill"}
@@ -1763,6 +1768,7 @@ def control_feed_checks():
     with patch.object(control_killfeed, "_find_kills",
                       return_value=[("甲乙", 350, top_row), ("甲己", 350, bottom_row)]):
         feed._recover(simultaneous, recognize, "本人", 0)
+        ambiguous_prior = feed._unique_prior(recognize, feed.losses[-1], "本人", 0, [])
 
     first_notice, duplicate_notice, fresh_notice, later_notice = [{"kind": "kill", "t": t}
                                                                   for t in (11.0, 12.5, 15.0, 22.0)]
@@ -1790,6 +1796,8 @@ def control_feed_checks():
         "同一秒内有两个不同对手，补记不会吞掉第二杀": different == 1 and len(close_kills) == 2,
         "同一条播报被文字识别成两个名字，仍只补记一次": repeats == [{"t": 6, "kind": "kill"}],
         "同一帧两条不同的击杀播报仍各记一次": simultaneous == [{"t": 6, "kind": "kill"}] * 2,
+        "评分提示看不清对手时，只有唯一核实的本人播报才能校时": (
+            unique_prior is not None and unique_prior[1][0] == 6 and ambiguous_prior is None),
         f"两次评分都认出同一对手时，按原始播报去重并保留后来的真实击杀（{same_target}）": (
             same_target == [{"t": t, "kind": "kill"} for t in (10.0, 14.4, 21.0)]),
         "两帧核对能补记死亡前后的漏杀，单张截图不记，已有标记不重复": (

@@ -31,7 +31,7 @@ def _victim(engine, notice, cfg):
         text = _key(value) + text
         confidence = min(confidence, score)
         _, marker, target = text.partition(cfg["notice_text"])
-        if marker and target:
+        if marker and len(target) >= cfg["name_min_length"]:
             return target, confidence
     return "", 0
 
@@ -253,6 +253,36 @@ class ControlKillFeed:
                 return onset, False
         return None, repeated
 
+    def _confirmed_onset(self, frames, index, x, template, start):
+        tick, _ = frames[index]
+        at, row = self._onset(frames, index, x, template, start)
+        followups = frames[index + 1:index + 1 + self.cfg["recovery_confirm_frames"]]
+        if at < tick or any(t - tick <= self.cfg["recovery_confirm_seconds"]
+                            and self._matching_row(blob, x, template) is not None for t, blob in followups):
+            return at, row
+        return None
+
+    def _unique_prior(self, engine, frames, own, start, broadcasts):
+        """提示里的名字读不出时，只用上一条提示之后唯一能核实的本人播报校时。"""
+        found = None
+        last_read = float("-inf")
+        for i, (tick, blob) in enumerate(frames):
+            if tick < start or tick - last_read < self.cfg["ocr_frame_gap"]:
+                continue
+            last_read = tick
+            image = _decode(blob, cv2.IMREAD_COLOR)
+            if image is None:
+                continue
+            for victim, x, template in _find_kills(engine, image, own, self.cfg):
+                onset = self._confirmed_onset(frames, i, x, template, start)
+                if onset is None or self._same_broadcast(broadcasts, *onset):
+                    continue
+                if found is None:
+                    found = victim, onset
+                elif not self._same_broadcast([found[1]], *onset):
+                    return None
+        return found
+
     def _recover(self, events, engine, own, start, identified=None, broadcasts=None):
         """只复查本人界面消失前后；至少两帧能对上同一条击杀播报才补记。"""
         added = 0
@@ -271,11 +301,10 @@ class ControlKillFeed:
                 if image is None:
                     continue
                 for victim, x, template in _find_kills(engine, image, own, self.cfg):
-                    at, row = self._onset(frames, i, x, template, start)
-                    followups = frames[i + 1:i + 1 + self.cfg["recovery_confirm_frames"]]
-                    if at == tick and not any(t - tick <= self.cfg["recovery_confirm_seconds"]
-                                              and self._matching_row(b, x, template) is not None for t, b in followups):
+                    onset = self._confirmed_onset(frames, i, x, template, start)
+                    if onset is None:
                         continue
+                    at, row = onset
                     if abs(at - seen.get(victim, float("-inf"))) <= self.cfg["row_lifetime"]:
                         continue
                     seen[victim] = at
@@ -302,19 +331,25 @@ class ControlKillFeed:
         identified = {}
         broadcasts = []
         duplicates = set()
-        changed = 0
+        changed, last_notice_at = 0, start
         for event, notices, frames in self.notices:
+            previous_notice_at, last_notice_at = last_notice_at, event["t"]
             victim, _ = max((_victim(engine, crop, self.cfg) for crop in notices), key=lambda item: item[1],
                             default=("", 0))
-            if not victim:
-                continue
-            identified[id(event)] = victim
-            expiry = used_victims.get(victim, start)
-            onset, repeated = self._earliest(engine, frames, own, victim, start, expiry, broadcasts)
-            if onset is None:
-                if repeated:
-                    duplicates.add(id(event))
-                continue
+            if victim:
+                identified[id(event)] = victim
+                expiry = used_victims.get(victim, start)
+                onset, repeated = self._earliest(engine, frames, own, victim, start, expiry, broadcasts)
+                if onset is None:
+                    if repeated:
+                        duplicates.add(id(event))
+                    continue
+            else:
+                prior = self._unique_prior(engine, frames, own, previous_notice_at, broadcasts)
+                if prior is None:
+                    continue
+                victim, onset = prior
+                identified[id(event)] = victim
             earliest, row = onset
             broadcasts.append((earliest, row))
             used_victims[victim] = earliest + self.cfg["row_lifetime"]

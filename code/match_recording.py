@@ -717,20 +717,43 @@ class MatchRecorder:
         if notice is None:
             self.mix_candidates.pop(kind, None)
             return False, None
-        if kind in self.mix_notices:
-            seen_at, previous = self.mix_notices[kind]
+        control = prompt in ("control_kill", "control_assist")
+        rearm = self.mixture.cfg["rearm_seconds"]
+        seen = self.mix_notices.get(kind)
+        if seen is not None:
+            seen_at, previous = seen
             gap = tick - seen_at
-            if gap <= self.mixture.cfg["assist"]["same_notice_seconds"] and self.mixture.same_notice(notice, previous):
+            if control and previous.target is None and gap <= rearm:
+                candidate = self.mix_candidates.pop(kind, None)
+                if notice.target is not None:
+                    if candidate is not None and self.mixture.same_notice(notice, candidate, control=True):
+                        previous = notice
+                    else:
+                        self.mix_candidates[kind] = notice
+                self.mix_notices[kind] = tick, previous
+                return True, None
+            same_window = (rearm if control and (previous.target is None or notice.target is None)
+                           else self.mixture.cfg["assist"]["same_notice_seconds"])
+            if (gap <= same_window
+                    and self.mixture.same_notice(notice, previous, control=control)):
                 self.mix_notices[kind] = tick, previous
                 self.mix_candidates.pop(kind, None)
                 return True, None
-            if gap <= self.mixture.cfg["rearm_seconds"]:
+            if gap <= rearm:
+                if control:
+                    # 提示仍可见，等新名字稳定期间也要续上这一条的可见时刻。
+                    self.mix_notices[kind] = tick, previous
                 candidate = self.mix_candidates.get(kind)
                 self.mix_candidates[kind] = notice
-                if candidate is None or not self.mixture.same_notice(notice, candidate):
+                if candidate is None or not self.mixture.same_notice(notice, candidate, control=control):
                     return False, None  # 提示还没消失就换了名字：两帧都看到新名字才再记。
-        self.mix_notices[kind] = tick, notice
         self.mix_candidates.pop(kind, None)
+        if control and (seen is None or gap > rearm):
+            # 先记出现时刻，名字要连续两帧一致后才用来判断换目标。
+            if notice.target is not None:
+                self.mix_candidates[kind] = notice
+            notice = mixtape_recording.EventNotice(None)
+        self.mix_notices[kind] = tick, notice
         return True, self.rec.mark(kind)
 
     def _follow(self, screen, in_match, frame=None):
