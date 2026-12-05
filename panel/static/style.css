@@ -156,9 +156,10 @@ a { color: inherit; text-decoration: none; }
 .side-collapsed { --side-w: 70px; --side-pad: 6px; }
 .side { position: fixed; top: 0; bottom: 0; left: 0; z-index: 20; width: var(--side-w); display: flex; flex-direction: column; gap: 12px;
   padding: 14px var(--side-pad) 12px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none;
-  background: var(--side-bg); border-right: 1px solid var(--border); }
+  background: linear-gradient(var(--cal-bg), var(--side-bg) 150px); border-right: 1px solid var(--border); }
 .in-app .side { top: 34px; }
-body:has(.side) { padding-left: var(--side-w); }
+body:has(.side) { padding-left: var(--side-w);
+  background: radial-gradient(ellipse 760px 360px at 80% 0, var(--cal-bg), transparent), var(--bg); }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 2px 0 6px; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--accent); }
 .brand img { flex: none; }
@@ -466,6 +467,58 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .pager-buttons { display: flex; gap: 4px; }
 
 /* ---------- 总览页 ---------- */
+
+.christmas-banner {
+  --christmas-bg: #102F2A;
+  --christmas-glow: #205349;
+  --christmas-border: #316055;
+  --christmas-ink: #F9F1E3;
+  --christmas-copy: #CAE3D8;
+  --christmas-tree: #3B8069;
+  --christmas-snow: #E2F5ED;
+  --christmas-star: #FFCF84;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 14px 24px 16px;
+  color: var(--christmas-ink);
+  background: radial-gradient(ellipse at 85% 100%, var(--christmas-glow), transparent 75%), var(--christmas-bg);
+  border: 1px solid var(--christmas-border);
+  border-radius: 12px;
+}
+[data-theme="light"] .christmas-banner {
+  --christmas-bg: #E4F3EA;
+  --christmas-glow: #BDDCCD;
+  --christmas-border: #B4D0C1;
+  --christmas-ink: #143D33;
+  --christmas-copy: #315A4E;
+  --christmas-tree: #52937E;
+  --christmas-snow: #327D6B;
+  --christmas-star: #A96319;
+}
+.christmas-banner h2 { margin: 0 0 2px; font-size: 26px; }
+.christmas-banner p { margin: 0; color: var(--christmas-copy); }
+.christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(56%, 490px); pointer-events: none;
+  mask-image: linear-gradient(to right, transparent, black 40%); }
+.christmas-tree { position: absolute; right: 24%; bottom: -10px; width: 136px; height: 82px;
+  background: var(--christmas-tree); opacity: .32;
+  clip-path: polygon(50% 0, 74% 34%, 63% 34%, 88% 66%, 72% 66%, 100% 100%, 0 100%, 28% 66%, 12% 66%, 37% 34%, 26% 34%); }
+.christmas-tree-near { right: 8%; bottom: -22px; width: 150px; height: 96px; opacity: .62; }
+.christmas-star { position: absolute; right: calc(8% + 68px); bottom: 73px; width: 14px; height: 14px;
+  background: var(--christmas-star); }
+.christmas-star, .christmas-snow-near span {
+  clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
+}
+.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .35; }
+.christmas-snow span { position: absolute; left: var(--x); top: var(--y); width: 3px; height: 3px; background: currentColor; }
+.christmas-snow-near { opacity: .55; }
+.christmas-snow-near span { width: 9px; height: 9px; }
+/* 雪花飘落一次，随后停在静态构图，面板打开时也不必持续重绘。 */
+@media (prefers-reduced-motion: no-preference) {
+  .christmas-snow { animation: christmas-fall 4.8s ease-out; --snow-start: translate(-10px, -24px); }
+  .christmas-snow-near { animation-duration: 4s; --snow-start: translate(-22px, -56px); }
+  @keyframes christmas-fall { from { transform: var(--snow-start); } }
+}
 .small { font-size: 13px; }
 code { font-family: Consolas, monospace; font-size: 13px; padding: 1px 6px; border-radius: 4px; background: var(--inset); border: 1px solid var(--border); }
 .empty-card { padding: 40px; text-align: center; color: var(--muted); }
