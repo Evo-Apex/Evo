@@ -269,12 +269,20 @@ def is_hidden(path):
     return attrs != INVALID_FILE_ATTRIBUTES and bool(attrs & FILE_ATTRIBUTE_HIDDEN)
 
 
-def write_sidecar(video, meta):
-    """写录像旁边同名的 .json（事件、选项……），写完设成隐藏（#12）。已经是隐藏的先去掉隐藏再写：Windows 上覆盖写
-    一个隐藏文件会被拒绝（PermissionError）。返回 .json 的路径。"""
+def write_sidecar(video, meta, *, exclusive=False):
+    """写录像的 .json，写完设为隐藏；新发布时用 exclusive 防止覆盖已有侧车。"""
     path = Path(video).with_suffix(".json")
-    set_hidden(path, False)
-    path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    data = json.dumps(meta, ensure_ascii=False, indent=1)
+    if not exclusive:
+        set_hidden(path, False)  # Windows 拒绝覆盖隐藏的文件。
+    stream = path.open("x" if exclusive else "w", encoding="utf-8")
+    try:
+        with stream:
+            stream.write(data)
+    except OSError:
+        if exclusive:
+            path.unlink(missing_ok=True)
+        raise
     set_hidden(path, True)
     return path
 

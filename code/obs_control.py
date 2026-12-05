@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 
 import recorder
@@ -491,6 +492,20 @@ def describe(conf, timeout=1.5, settings=None):
 
 # ---------- 录一局 ----------
 
+def _reserve_recording_output(preferred):
+    """用临时 MP4 独占这组文件名，避开已有录像、侧车及正在发布的任务。"""
+    for number in count(1):
+        out = preferred if number == 1 else preferred.with_stem(f"{preferred.stem}_{number}")
+        part = out.with_suffix(".mp4.part")
+        try:
+            part.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        if not any(path.exists() for path in (out, out.with_suffix(".json"), out.with_suffix(".jpg"))):
+            return out, part
+        part.unlink()
+
+
 class ObsRecording:
     """录一局，录的是玩家的 OBS（内置 OBS 的 obs_engine.EmbeddedRecording 在这上面改）。settings：settings.json 的内容（取端口、密码）；
     connector：连 OBS 的函数（测试换成连假的 OBS）；clock：time.time（事件的时刻和 OBS 开始录的时刻都用它）。"""
@@ -651,14 +666,16 @@ class ObsRecording:
         if out.resolve() == source.resolve():  # OBS 本来就存在这里、名字也一样（几乎不会）：换个名字
             out = out.with_name(out.stem + "_evo.mp4")
         # 成片与标记都准备好后才把 MP4 放进录像库。
-        part = out.with_suffix(".mp4.part")
+        part = sidecar = None
+        published = False
         try:
+            out, part = _reserve_recording_output(out)
             # 只换封装（-c copy）：画面、声音原样搬过去，不重新压缩；所有画面、声音轨都留（-map），字幕、数据轨 MP4 装不下，不要
             code, err = recorder.run_ffmpeg(self.ffmpeg, ["-y", "-loglevel", "error", "-i", str(source), "-map", "0:v",
                                                           "-map", "0:a?", "-c", "copy", *self.remux_extra(),
                                                           "-movflags", "+faststart", "-f", "mp4", str(part)],
                                             timeout=1800)
-            if code != 0 or not part.is_file():
+            if code != 0 or not part.is_file() or not part.stat().st_size:
                 last = (err or "").strip().splitlines()[-1:] or [code]
                 self.log(f"录像：OBS 录的文件转不成 MP4（{last[0]}），原文件留在 {source}")
                 return None
@@ -682,10 +699,20 @@ class ObsRecording:
                 meta["events"] = [e for e in meta["events"] if e["t"] <= meta["duration"]]
                 meta["hud_changes"] = [t for t in meta["hud_changes"] if t <= meta["duration"]]
                 meta["obs"]["stopped_early"] = True
-            recorder.write_sidecar(out, meta)
-            part.replace(out)
+            sidecar = recorder.write_sidecar(out, meta, exclusive=True)
+            part.rename(out)  # Windows 上目标突然出现时拒绝覆盖。
+            published = True
+        except OSError as e:
+            self.log(f"录像：OBS 成片没能发布（{e}），原文件留在 {source}")
+            return None
         finally:
-            part.unlink(missing_ok=True)
+            if not published:
+                for path in (part, sidecar):
+                    if path is not None:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError as e:
+                            self.log(f"录像：发布失败后没能清理 {path}（{e}）")
         recorder.make_thumbnail(self.ffmpeg, out, recorder.thumbnail_time(meta["events"], meta["duration"]))
         try:
             source.unlink()

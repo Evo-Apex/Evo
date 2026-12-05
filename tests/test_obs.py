@@ -478,6 +478,52 @@ def recording_checks(tmp, ffmpeg):
     return out
 
 
+def publish_collision_checks(tmp, ffmpeg):
+    """录到同名时用成套的新名字；改名被拒时只清理当前任务的文件。"""
+    from datetime import datetime
+    from unittest.mock import patch
+
+    folder = tmp / "同名验收"
+    raw = make_obs_file(ffmpeg, tmp / "同名原始录像.mkv")
+    if raw is None:
+        return {}
+    contender = obs_control.ObsRecording(ffmpeg, recorder.Options(), folder, log=lambda _: None)
+    contender.started = datetime(2026, 12, 5, 19, 0, 3)
+    old = folder / "2026-12" / "2026-12-05_190003.mp4"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"old video")
+    old_meta = {"events": [{"kind": "kill", "t": 3}]}
+    recorder.write_sidecar(old, old_meta)
+    busy = old.with_stem(old.stem + "_2").with_suffix(".mp4.part")
+    busy.write_bytes(b"another reservation")
+    with patch.object(contender, "_stop", return_value=raw), old.open("rb"):
+        try:
+            new = contender.finish()
+        except PermissionError:
+            new = None
+    old_kept = (old.read_bytes() == b"old video" and busy.read_bytes() == b"another reservation"
+                and json.loads(old.with_suffix(".json").read_text(encoding="utf-8")) == old_meta)
+    separate = new is not None and new != old and new.is_file() and new.with_suffix(".json").is_file()
+    checks = {"旧录像被打开且下一编号由别的任务使用时，新录像另找文件名并保留旧标记": old_kept and separate}
+
+    raw = make_obs_file(ffmpeg, tmp / "发布失败原始录像.mkv")
+    assert raw is not None
+    logs = []
+    failed = obs_control.ObsRecording(ffmpeg, recorder.Options(), folder, log=logs.append)
+    failed.started = datetime(2026, 12, 5, 19, 0, 5)
+    with (patch.object(failed, "_stop", return_value=raw),
+          patch.object(Path, "rename", side_effect=PermissionError("模拟目标目录被占用")),
+          patch.object(Path, "replace", side_effect=PermissionError("模拟目标目录被占用"))):
+        try:
+            result = failed.finish()
+        except PermissionError:
+            result = "异常"
+    checks["OBS 发布失败时保留源文件并删除当前任务的临时文件和侧车"] = (
+        result is None and raw.is_file() and not list(old.parent.glob("2026-12-05_190005*"))
+        and any("原文件" in msg for msg in logs))
+    return checks
+
+
 def edge_checks(tmp):
     out = {}
     busy = FakeObs(recording=True)
@@ -754,6 +800,7 @@ def main():
         ffmpeg = recorder.find_ffmpeg()
         if ffmpeg:
             checks.update(recording_checks(tmp, ffmpeg))
+            checks.update(publish_collision_checks(tmp, ffmpeg))
         else:
             print("  （电脑上没有 ffmpeg：跳过真的转 MP4 的那些）")
         shutil.rmtree(tmp, ignore_errors=True)
