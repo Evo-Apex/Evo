@@ -2,6 +2,8 @@
 // 11-19 起也是 Evo 的数据中心：「数据」页显示日活、对局等趋势（statsroll.js 每 3 小时从匿名统计的数据库增量算好，pages_stats.js）。
 // 11-30 起「反馈」页：回复、管理玩家在 Evo 反馈版发的反馈（feedback.js、pages_feedback.js）。
 // 12-02 起「方案」页：玩家在 Evo 工具页「启动项」分享的方案，审方案名、藏、删、拉黑（presets.js、pages_presets.js）。
+// 12-04 起「网友启动项」页：启动项页「非官方」栏里网友投稿的启动项，审核、转正、藏、删（tips.js、pages_tips.js）。
+// 12-04 起「素材」页（只有管理员）：给训练识别的人发素材池的下载钥匙，对方用 tools/pool_sync.py 批量下载（poolkeys.js、pages_pool.js）。
 // 几个人一起管选手库、赛程和从 Liquipedia 抓来的选手资料，管好了发布成 Evo 赛事页读的 esports.json。
 // 计划和用户定的做法见 claude/todo.md「赛事数据管理网页」；部署、怎么用见 docs/底座.md"协作网页"。
 //
@@ -44,6 +46,10 @@ import { VIEWS, deleteFeedback, feedbackCounts, feedbackList, hideFeedback, logF
 import { feedbackPage } from "./pages_feedback.js";
 import { VIEWS as PRESET_VIEWS, authorAction, presetAction, presetCounts, presetList } from "./presets.js";
 import { presetsPage } from "./pages_presets.js";
+import { VIEWS as TIP_VIEWS, tipAction, tipCounts, tipList } from "./tips.js";
+import { tipsPage } from "./pages_tips.js";
+import { createPoolKey, poolApi, poolKeys, revokePoolKey } from "./poolkeys.js";
+import { poolPage } from "./pages_pool.js";
 import { daily, isoDay, rollup } from "./statsroll.js";
 import { createPro, deletePro, manualPros, onLiquipedia, savePro, visible } from "./manualpros.js";
 import { merged, overrides, removeOverride, resolveConflict, setOverride } from "./overrides.js";
@@ -172,6 +178,8 @@ export async function handle(request, env, now = Date.now()) {
   if (path === "/robots.txt") return respond("User-agent: *\nDisallow: /\n", { type: "text/plain; charset=utf-8" });
   if (path === "/app.js") return respond(APP_JS, { type: "text/javascript; charset=utf-8" });
   if (path === "/favicon.ico") return new Response(null, { status: 204, headers: SECURITY });
+  // 素材下载接口（12-04）：拿「素材」页发的下载钥匙调（不认 Cookie），只能 GET，见 poolkeys.js
+  if (path.startsWith("/api/pool/")) return poolApi(request, env, url, now);
   if (method !== "GET" && method !== "POST") return respond("", { status: 405 });
   if (method === "POST" && !sameOrigin(request)) {
     return respond(messagePage("没有保存", "这次提交不是从本站的页面发出的，没有保存。请回到页面重新点一次。"), { status: 403 });
@@ -300,6 +308,39 @@ export async function handle(request, env, now = Date.now()) {
       else await authorAction(env, author[1], author[2]);
       const action = one ? one[2] : author[2];
       return redirect(`/presets?view=${view}&ok=${action}${one && action !== "delete" ? `#p${one[1]}` : ""}`);
+    } catch (error) {
+      if (!(error instanceof Refuse)) throw error;
+      return show(view, { error: error.message }, 400);
+    }
+  }
+
+  // ---------- 网友启动项（12-04；启动项页「非官方」栏的投稿，数据在方案分享服务器的数据库里，见 tips.js） ----------
+  if (path === "/tips" || path.startsWith("/tips/")) {
+    const viewOf = (value) => (Object.hasOwn(TIP_VIEWS, value) ? value : "pending");
+    const show = async (view, options = {}, status = 200) => {
+      const [rows, counts] = await Promise.all([tipList(env, view), tipCounts(env)]);
+      return respond(tipsPage(me, { rows, counts, view, now, ...options }), { status });
+    };
+    if (path === "/tips" && method === "GET") {
+      try {
+        return await show(viewOf(url.searchParams.get("view")), { ok: url.searchParams.get("ok") ?? "" });
+      } catch (error) {
+        if (!(error instanceof Refuse)) throw error;
+        return respond(messagePage("打不开", error.message, me), { status: 400 });
+      }
+    }
+    const one = path.match(/^\/tips\/(\d{1,9})\/(approve|reject|promote|unpromote|hide|unhide|show|unshow|delete)$/);
+    const author = path.match(/^\/tips\/author\/([0-9a-f]{32})\/(ban|unban)$/);
+    if (!one && !author) return notFound();
+    if (method !== "POST") return notFound();
+    if (!can(me, "edit")) return readOnly();
+    const form = await readFields(request);
+    const view = viewOf(form.back);
+    try {
+      if (one) await tipAction(env, Number(one[1]), one[2]);
+      else await authorAction(env, author[1], author[2]);
+      const action = one ? one[2] : author[2];
+      return redirect(`/tips?view=${view}&ok=${action}${one && action !== "delete" ? `#t${one[1]}` : ""}`);
     } catch (error) {
       if (!(error instanceof Refuse)) throw error;
       return show(view, { error: error.message }, 400);
@@ -749,6 +790,34 @@ export async function handle(request, env, now = Date.now()) {
     } catch (error) {
       if (!(error instanceof Refuse)) throw error;
       return show({ error: error.message }, 400);
+    }
+  }
+
+  // ---------- 素材（12-04，只有管理员）：给训练识别的人发下载钥匙，见 poolkeys.js、pages_pool.js ----------
+  if (path === "/pool" || path.startsWith("/pool/")) {
+    if (!can(me, "members")) return respond(messagePage("只有管理员能看", "素材页只有管理员能打开。", me), { status: 403 });
+    const view = async (options = {}, status = 200) => {
+      let overview = null;
+      try {
+        overview = env.POOL ? await env.POOL.overview() : null;
+      } catch {
+        overview = null;  // 素材池出错了也照样能管钥匙
+      }
+      return respond(poolPage(me, { overview, keys: await poolKeys(bucket), now, ...options }), { status });
+    };
+    if (path === "/pool" && method === "GET") return view({ ok: url.searchParams.get("ok") ?? "" });
+    if (method !== "POST") return notFound();
+    try {
+      if (path === "/pool/keys") return view({ created: await createPoolKey(bucket, me, (await readForm(request)).name, now) });
+      const revoke = path.match(/^\/pool\/keys\/([^/]+)\/revoke$/);
+      if (revoke) {
+        await revokePoolKey(bucket, revoke[1]);
+        return redirect("/pool?ok=revoked");
+      }
+      return notFound();
+    } catch (error) {
+      if (!(error instanceof Refuse)) throw error;
+      return view({ error: error.message }, 400);
     }
   }
 

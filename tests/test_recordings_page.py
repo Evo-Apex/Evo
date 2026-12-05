@@ -406,7 +406,8 @@ def main():
         shutil.rmtree(panel_recordings.folder(), ignore_errors=True)
         for key in ("recording_enabled", panel_recordings.CHECK_KEY, "recording_size", "recording_fps",
                     "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "recording_audio_source", "recording_mic",
-                    "recording_mic_volume", "recording_mode", "recording_highlights", "recording_audio_device"):
+                    "recording_mic_volume", "recording_mode", "recording_highlights", "recording_keep_rules",
+                    "recording_audio_device"):
             app_settings.set_value(key, None)
         panel_recordings.PLAYBACK_DEVICES = None
 
@@ -521,6 +522,53 @@ def highlight_form(box):
     return (mode[0] if mode else None), on, {k: tuple(v) for k, v in seconds.items()}, form
 
 
+def keep_settings_checks(client, token):
+    """设置页"整局保留条件"（2026-12-04）：整局模式下显示、只录高光时隐藏；默认全部保留；切到按条件保留可存、
+    至少勾一项、最少击杀数 1–20；切回全部保留恢复。"""
+    import highlights
+    out = {}
+    app_settings.set_value(highlights.MODE_KEY, "full")
+    app_settings.set_value(highlights.KEEP_RULES_KEY, None)
+    box = section(client.get("/settings").get_data(as_text=True))
+    form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    out["设置页整局保留条件：默认全部保留、条件区藏着；切到只录高光时整块藏着"] = (
+        "整局保留条件" in form and '<option value="all" selected>全部保留</option>' in form
+        and re.search(r'id="rec-keep-options"[^>]*hidden', form) is not None
+        and re.search(r'id="rec-keep-form"[^>]*hidden', form) is None)
+    # 勾选区的 class 有 .rec-hl-pick { display: block }，会盖过 hidden：样式表里要有 [hidden] 那一条，不然选"全部保留"时照样露着
+    css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    out["整局保留条件的勾选区藏着时真的看不见（样式表 .rec-hl-pick[hidden] 是 display: none）"] = (
+        'class="setting rec-hl-pick" id="rec-keep-options"' in form
+        and re.search(r"\.rec-hl-pick\[hidden\]\s*\{\s*display:\s*none", css) is not None)
+    r = client.post("/settings/recording/keep",
+                    data={"keep_mode": "filtered", "keep_champion": "1", "keep_kill": "1", "min_kills": "3", "token": token},
+                    headers={"X-Evo-Fetch": "1"})
+    data = r.get_json() or {}
+    box = section(client.get("/settings").get_data(as_text=True))
+    out[f"设置页保存按条件保留（吃鸡 / 击杀 ≥ 3）：存上了并显示条件勾选（{data}）"] = (
+        r.status_code == 200 and data.get("ok") is True and "击杀 ≥ 3" in data.get("text", "")
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": True, "events": ["champion", "kill"], "min_kills": 3}
+        and '<option value="filtered" selected>只保留满足条件的局</option>' in box
+        and 'id="rec-keep-min-kills"' in box and 'value="3"' in box)
+    bad_empty = client.post("/settings/recording/keep", data={"keep_mode": "filtered", "min_kills": "1", "token": token},
+                            headers={"X-Evo-Fetch": "1"})
+    bad_num = client.post("/settings/recording/keep",
+                          data={"keep_mode": "filtered", "keep_kill": "1", "min_kills": "99", "token": token},
+                          headers={"X-Evo-Fetch": "1"})
+    out["设置页按条件保留校验：一个都不勾、最少击杀数越界都存不上"] = (
+        bad_empty.status_code == 400 and bad_num.status_code == 400
+        and app_settings.get(highlights.KEEP_RULES_KEY)["min_kills"] == 3)
+    back = client.post("/settings/recording/keep", data={"keep_mode": "all", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    app_settings.set_value(highlights.MODE_KEY, "highlights")
+    hl_box = section(client.get("/settings").get_data(as_text=True))
+    app_settings.set_value(highlights.MODE_KEY, "full")
+    out["设置页切回全部保留存得上；只录高光模式下整局保留条件藏着"] = (
+        back.status_code == 200 and app_settings.get(highlights.KEEP_RULES_KEY)["enabled"] is False
+        and re.search(r'<form[^>]*id="rec-keep-form"[^>]*hidden', hl_box) is not None)
+    return out
+
+
 def start_point_checks(client, token):
     """设置页"从哪里开始录"（2026-12-01 用户要的）：默认跳伞时，下面写着说明；改成选传奇时存得上、说明跟着换；
     不认得的值不存；改了就存（X-Evo-Fetch）回 JSON。"""
@@ -542,6 +590,43 @@ def start_point_checks(client, token):
                           headers={"X-Evo-Fetch": "1"}).get_json() or {}
     out[f"不认得的值不存（{said}）；改了就存时回 JSON、存上跳伞时（{fetched}）"] = (
         said.startswith("alert:没保存") and fetched.get("ok") is True and app_settings.get("recording_start") == "drop")
+    return out
+
+
+def mode_filter_page_checks(client, token):
+    """设置页"录哪些模式"（2026-12-04 网友 PR #39 加的，比如只录排位）：排位 / 匹配 / 外卡三个勾默认全勾、改了就存；只勾排位存得上；
+    全勾上时不记（和没设过一样）；一个都不勾、不认得的值（含"其他"：认不出的照常录，2026-12-05 维护者定的）不存。"""
+    out = {}
+    app_settings.set_value("recording_modes", None)
+
+    def picked():
+        box = section(client.get("/settings").get_data(as_text=True))
+        form = (re.findall(r'<form[^>]*id="rec-modes-form".*?</form>', box, re.S) or [""])[0]
+        boxes = re.findall(r'name="modes" value="(\w+)" ?(checked)?', form)
+        return form, [v for v, on in boxes if on], [v for v, _ in boxes]
+
+    form, on, all_ = picked()
+    out[f"录像开着时有'录哪些模式'：排位 / 匹配 / 外卡三个勾（没有其他），默认全勾（{on}），写着认不出的照样录；改了就存"] = (
+        "录哪些模式" in form and all_ == ["ranked", "pubs", "wildcard"] and on == all_
+        and all(f"<span>{n}</span>" in form for n in ("排位", "匹配", "外卡")) and "<span>其他</span>" not in form
+        and "认不出" in form and "照样录" in form and "data-autosave" in form)
+    box, said = note(client, "/settings/recording/modes", {"modes": ["ranked"]}, token)
+    _, on, _ = picked()
+    out[f"只勾排位：存上了，写'从下一局开始生效'，页面上只有排位勾着（{said}，{on}）"] = (
+        app_settings.get("recording_modes") == ["ranked"] and said == "status:已保存，从下一局开始生效" and on == ["ranked"])
+    box, said = note(client, "/settings/recording/modes", {}, token)
+    out[f"一个都不勾：存不上，写至少要勾一种，还是只录排位（{said}）"] = (
+        said.startswith("alert:没保存") and "至少" in said and app_settings.get("recording_modes") == ["ranked"])
+    box, said = note(client, "/settings/recording/modes", {"modes": ["ranked", "人机"]}, token)
+    _, other_said = note(client, "/settings/recording/modes", {"modes": ["ranked", "other"]}, token)
+    out[f"不认得的值不存，'其他'也不收（{said}；{other_said}）"] = (
+        said.startswith("alert:没保存") and other_said.startswith("alert:没保存")
+        and app_settings.get("recording_modes") == ["ranked"])
+    fetched = client.post("/settings/recording/modes", data={"modes": ["ranked", "pubs", "wildcard"], "token": token},
+                          headers={"X-Evo-Fetch": "1"}).get_json() or {}
+    _, on, _ = picked()
+    out[f"改了就存时回 JSON；全勾上不记（和没设过一样：以后加了新模式也录），页面上全勾着（{fetched}）"] = (
+        fetched.get("ok") is True and app_settings.get("recording_modes") is None and len(on) == 3)
     return out
 
 
@@ -701,6 +786,14 @@ def settings_checks(client, token, base):
             and app_settings.get("recording_fps") == 30 and app_settings.get("recording_quality") == "small"
             and '<option value="720p" selected>' in box and '<option value="30" selected>' in box
             and '<option value="small" selected>省空间 · 0.8 Mbps</option>' in box)
+        box, said = note(client, "/settings/recording/quality",
+                         {"size": "1080p", "fps": "120", "quality": "standard", "codec": "h264"}, token)
+        out[f"帧数支持 120 帧：可保存并在页面选中，码率按 120 帧算（1080p 标准 11.2 Mbps，{said}）"] = (
+            said.startswith("status:保存了") and app_settings.get("recording_fps") == 120
+            and '<option value="120" selected>120 帧</option>' in box
+            and '<option value="standard" selected>标准（推荐）· 11.2 Mbps</option>' in box
+            and "1080p|120|standard|h264" in table)
+        box, said = note(client, "/settings/recording/quality", good, token)
         box, said = note(client, "/settings/recording/quality", {**good, "quality": "custom", "kbps": "50000"}, token)
         out[f"选自定义、50000 kbps：存下（{said}），码率那一行露出来、选着 50000，估算按 50000 kbps 算"] = (
             said.startswith("status:保存了") and app_settings.get("recording_quality") == "custom"
@@ -871,7 +964,9 @@ def settings_checks(client, token, base):
         shutil.rmtree(elsewhere, ignore_errors=True)
 
         out.update(highlight_settings_checks(client, token))
+        out.update(keep_settings_checks(client, token))
         out.update(start_point_checks(client, token))
+        out.update(mode_filter_page_checks(client, token))
 
         box, said = note(client, "/settings/recording", {"on": "0"}, token)
         out[f"关掉：只剩开关，下面写'已关闭'（2026-11-29 用户改的说法，{said}）"] = (
@@ -889,8 +984,10 @@ def encoder_check_checks(client, token):
     N 卡驱动太旧时（OBS 的日志里写着）写原因、放"重新检测"；重新检测通过了能打开；没有内置 OBS、OBS 启动不了时说清楚。"""
     out = {}
     real_find, real_probe, real_dir = recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir
+    real_gpu_for = obs_engine.gpu_for
     recorder.find_ffmpeg = lambda *_, **__: "ffmpeg.exe"
     panel_recordings._obs_dir = lambda: FAKE_OBS
+    obs_engine.gpu_for = lambda monitor, found=None: (0, "N 卡", "nvenc")  # 主显示器接在 N 卡上（OBS 用 N 卡）
     machine = {"driver_ok": False, "started": True}
     asked = []
 
@@ -901,7 +998,8 @@ def encoder_check_checks(client, token):
         if machine["driver_ok"]:
             return {"encoders": ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex", "h264_texture_amf", "obs_x264"],
                     "driver": None, "started": True}
-        return {"encoders": ["obs_x264"], "driver": "570.0", "started": True,  # 驱动太旧：OBS 不列 N 卡的编码器
+        # 驱动太旧：OBS 不列 N 卡的编码器，只列核显的 AMF（反馈版 #102 那台：RTX 4070 笔记本 + AMD 610M）
+        return {"encoders": ["h264_texture_amf", "h265_texture_amf", "obs_x264"], "driver": "570.0", "started": True,
                 "nvenc": "outdated_driver"}
     obs_engine.probe = fake_probe
     evo_log, lines = logging.getLogger("evo"), []
@@ -919,13 +1017,16 @@ def encoder_check_checks(client, token):
             "AMD" not in box and asked == [] and "rec-blocked" not in box)
         box, said = note(client, "/settings/recording", {"on": "1"}, token)
         check = app_settings.get(panel_recordings.CHECK_KEY) or {}
-        out[f"打开：问内置 OBS，N 卡驱动太旧（OBS 要 570 以上）→ 打不开，说要更新驱动（{said}）"] = (
+        out[f"打开：问内置 OBS，N 卡驱动太旧（OBS 要 570 以上）、只列出核显的 AMF → 不用 AMF（#102：OBS 在 N 卡上，"
+            f"交给核显编码游戏会卡），打不开，说要更新驱动（{said}）"] = (
             said == "alert:无法开启：NVIDIA 显卡驱动太旧，请更新至 570.0 以上，更新以后请点击重新检测"
-            and app_settings.get("recording_enabled") is not True and check.get("h264") is None and asked == [True])
+            and app_settings.get("recording_enabled") is not True and check.get("h264") is None and asked == [True]
+            and check.get("skipped") == ["h264_texture_amf", "h265_texture_amf"] and "AMD" not in section(
+                client.get("/settings").get_data(as_text=True)))
         said_log = lines[-1] if lines else ("", "")
-        out[f"检测不过：evo.log 里写一行，原因、OBS 列出的编码器、N 卡插件说的原因（{said_log}）"] = (
+        out[f"检测不过：evo.log 里写一行，原因、OBS 列出的编码器、N 卡插件说的原因、没用核显的 AMF（{said_log}）"] = (
             said_log[0] == "WARNING" and "内置 OBS" in said_log[1] and "570.0" in said_log[1] and "obs_x264" in said_log[1]
-            and "N 卡插件：outdated_driver" in said_log[1])
+            and "N 卡插件：outdated_driver" in said_log[1] and "没用 h264_texture_amf, h265_texture_amf" in said_log[1])
         blocked = re.findall(r'id="rec-blocked">([^<]*)<', box)
         switch = re.findall(r'<button type="submit" class="switch"[^>]*aria-labelledby="rec-name"[^>]*>', box)
         out[f"开关下面写原因（{blocked}），开关不能点，下面有\"重新检测\"按钮（点了显示\"正在检测…\"）"] = (
@@ -965,6 +1066,7 @@ def encoder_check_checks(client, token):
         evo_log.removeHandler(catcher)
         evo_log.setLevel(old_level)
         recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir = real_find, real_probe, real_dir
+        obs_engine.gpu_for = real_gpu_for
         app_settings.set_value(panel_recordings.CHECK_KEY, None)
         app_settings.set_value("recording_enabled", False)
     return out
@@ -1042,6 +1144,12 @@ def checks(extra=None):
     out["对上的战绩：名次、击杀、伤害，点了去战绩页展开那一局"] = (
         f'href="/matches?open={linked}"' in raw and "在战绩里看" in raw)
     out["删除要先确认（写着文件名、多大、不能恢复）"] = "data-confirm" in raw and new.name in raw and "不能恢复" in raw
+    watched = re.findall(r'sessionStorage\.setItem\("evo-rec-watched", ("[^"]*")\)', raw)
+    listed = client.get("/recordings").get_data(as_text=True)
+    out["从播放页回录像列表停在原来的地方（2026-12-04）：播放页记下这一局的 id，列表每张卡片带着 id、刚从播放页回来时滚回原位置"] = (
+        len(watched) == 1 and json.loads(watched[0]) == rid and f'<li data-group="{html.escape(rid)}">' in listed
+        and 'sessionStorage.getItem("evo-rec-watched")' in listed and '"evo-rec-top"' in listed
+        and '"/recordings/watch?"' in listed)
 
     # 挨得很近的事件合成一个标记（11-21 那局：6:21.8 倒地、6:22.1 助攻击倒；2:50.3 击杀、2:50.6 助攻）
     close = make_recording(base, NOW - timedelta(minutes=50), "挨得近", 617, events=[
@@ -1105,6 +1213,26 @@ def checks(extra=None):
     out["删除：没有口令不让删；有口令时 MP4、.json、.jpg 一起删，回到列表"] = (
         still and r.status_code == 302 and r.headers["Location"].endswith("/recordings") and not new.exists()
         and not new.with_suffix(".json").exists() and not new.with_suffix(".jpg").exists() and old.exists())
+
+    # 战绩页翻到后面几页看录像再切回（2026-12-04）：补足超过一页的对局，让三天前的那一局落到第 2 页
+    older = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{NOW - timedelta(days=3):%Y-%m-%d %H:%M:%S}",
+                                        "placement": 5, "kills": 3, "damage": 900, "mode": "ranked", "legend": "恶灵"})
+    for i in range(panel_app.PER_PAGE + 2):
+        stamp = NOW - timedelta(minutes=1 + i)
+        storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{stamp:%Y-%m-%d %H:%M:%S}",
+                                    "placement": 10, "mode": "ranked", "legend": "班加罗尔"})
+    idx = storage.match_index(conn, older)
+    want_page = (idx // panel_app.PER_PAGE + 1) if idx is not None else 0
+    opened_old = client.get("/matches", query_string={"open": str(older)}).get_data(as_text=True)
+    explicit_p1 = client.get("/matches", query_string={"open": str(older), "page": "1"}).get_data(as_text=True)
+    out[f"战绩页：/matches?open= 指向后面页的对局时自动跳到第 {want_page} 页并展开、保留页码（不再跳回第一页）"] = (
+        want_page >= 2 and storage.match_index(conn, 999999) is None
+        and storage.match_index(conn, older, legend="班加罗尔") is None
+        and f'id="m{older}"' in opened_old and f'aria-expanded="true" aria-label="收起第 {older} 号对局的队友"' in opened_old
+        and f"当前显示 {(want_page - 1) * panel_app.PER_PAGE + 1}–" in opened_old
+        and f"page={want_page}" in opened_old and f"page={want_page - 1}" in opened_old
+        and f'id="m{older}"' not in explicit_p1 and "当前显示 1–20" in explicit_p1
+        and '"evo-matches-back"' in opened_old and '"/recordings/watch?"' in opened_old)
     conn.close()
     return report(out)
 

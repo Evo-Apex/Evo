@@ -1,7 +1,20 @@
-"""运行测试：python tests/run_all.py 跑全部（约 4 分钟）；改了模型时 python tests/run_all.py --model 只跑用到的几组
+"""运行测试：平时 python tests/run_all.py --quick 只跑和改动有关的组；python tests/run_all.py 跑全部（约 4 分钟，发版时）；--model 跑所有整局重放
 
 什么时候跑哪一档、什么时候只跑相关的一组（python tests/test_xxx.py）、什么时候不用跑：见 docs/测试SOP.md。
-全部 ✅ 才说明没改坏。结果表里每一组后面写着用了几秒。
+全部 ✅ 才说明没改坏。结果表里每一组后面写着用了几秒。tests/ 里的 test_*.py 都会跑：TESTS 里写了名字的按 TESTS 的顺序，
+没写的排在后面、名字取文件开头说明的第一句（2026-12-05：有 4 组忘了登记，发版跑全部时一直没跑）。
+
+--quick（2026-12-05 用户定的："不发版、攒着更新的时候不用全量测试"）：平时改完用。全部的八成时间花在整局重放上
+（用 fake_game 喂截图、把整个模型从头跑一遍的 26 组），所以平时不跑整局重放，留给发版（release.py 跑全部）。看 git 里还没提交的改动：
+- 改了 code/ 里的程序（tests/ 里的帮手如 fake_game 也算）：跑顺着 import 能走到它的组（间接 import 的也算）
+- 改了 config/ 里的 xxx.json：算作改了读它的程序（同 --model）；参照图这些认不出是谁读的，当作模型全改了
+- 改了别的文件（tools/ 的脚本、panel/ 的页面……）：跑测试文件里写着这个文件名的组
+- 改了某个 test_*.py、tests/ 里的正确答案（CSV、JSON）：跑这一组、读这份答案的组（是整局重放也跑）
+- 改了 .py 或加、删了文件：加上代码地图那一组（几秒）
+- 整局重放只跑最短的一组（SMOKE_REPLAY，约 20 秒），而且只在它用到了改到的程序时跑（页面、电竞、更新这些它用不到，不跑）
+- 没有组管到的改动、改了服务器（server/，要跑 node 的测试）：最后单独列出来
+- 没有还没提交的改动、读不到 git：跑所有不是整局重放的组，加上最短的一组整局重放（约 1 分钟）
+只改文档（.md、docs/、claude/、release/、.github/）不用跑。
 
 几组同时跑（2026-11-21 用户要的：以前一组接一组，全部要 15 分钟）：每组单独一个进程（各自的临时数据文件夹，互不干扰），
 默认同时跑 CPU 线程数的一半（-j N 改；-j 1 就是一组接一组）。上次用时久的先跑（记在 build/test_times.json，不进 git），
@@ -64,6 +77,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "数据页\"全体玩家\"（开了匿名统计才能看、下载汇总、和自己比、筛选、连不上）": "test_global_stats",
          "六维图（和同分段的玩家比、没开匿名统计时锁住、后台下载）": "test_radar",
          "总览页\"关注我\"（B 站、小黑盒、Evo 官网）、右上角派圈助手、设置页支持我和鸣谢卡片": "test_follow",
+         "鸣谢卡片的贡献者名单和头像（按合并的 PR 数排前五、头像统一成 PNG、变了才改文件、面板读文件）": "test_contributors",
          "总览页的地图轮换（下载、中文名、倒计时、过了点、连不上、设置页的开关）": "test_map_rotation",
          "开发者公告（和检查新版本共用开关、读公告、显示规则、托盘提醒、提示条）": "test_notice",
          "赛事数据（赛事文件的格式和下载、查开播状态、抖音签名、发赛事数据的脚本）": "test_esports",
@@ -91,6 +105,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "\"赛季\"页面（录入按钮、待核对、保存、历史赛季表、设置页那一行）": "test_seasons_page",
          "代码地图（docs/代码地图.md 是最新的、每个文件都分了组）": "test_code_map",
          "联网出错的原因、国内备用线路的入口（GitHub 上没有备用线路时照旧；测试地址不走）": "test_net_route",
+         "香港备用线路（直连不通换香港、记 30 分钟、4xx 不换、安装包不走、远程开关、第一次直连只等 5 秒、队徽地址）": "test_hk_route",
          "测试员 11-04 的截图（第 31 赛季 16:9、4:3：新地图、大厅分数、队友名字、经验值页段位）": "test_testers_1104",
          "网友 11-26 征集的截图（16:9 简体、繁体，16:10：外卡横幅、繁体'擊倒'、繁体剩余小队数，每张认对画面）": "test_adapt_1126",
          "训练小模型的素材和网页（分堆、考卷、训练用哪些答案、小模型读数、核对和成绩网页）": "test_train_data",
@@ -110,6 +125,14 @@ TESTS["国内备用线路（经派圈助手的云环境取公开文件、记住�
 TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块）"] = "test_account"
 TESTS["素材池（没开不发请求、传证据截图和答案、待确认的等确认、不重复传、只传开启以后的、Apex 开了停、429 停 415 跳过、队列、侧边栏卡片）"] = "test_pool_upload"
 TESTS["素材池的对局中存图（开关没开不存、每分钟随机一张、击杀数变了、击倒、不在对局中不存、上限、队列满、一局结束记编号）"] = "test_pool_capture"
+TESTS["素材池的同步脚本（给训练的人批量下载：钥匙、只下截图、一样的只存一份、服务器上没了本机也删、对不上跳过、429 重试、中途停了接着下）"] = "test_pool_sync"
+TESTS["更新日志（提交分类、草稿生成、幂等同步 CHANGELOG.md 与发版校验）"] = "test_changelog"
+TESTS["赞助位（清单格式、下载和核对图片、挑哪一条、关掉、页面、接口、计数、上传工具）"] = "test_promo"
+# 2026-12-01、12-02 加的 4 组忘了登记，0.8.2 发版跑全部时没跑（12-05 发现；现在没登记的也会跑，见开头的说明）
+TESTS["电竞页的训练赛积分（下载、60 秒内不重下、子页）"] = "test_scrims"
+TESTS["总览页的猎杀线（谁能看到、先问一句、下载、卡片）"] = "test_predator_line"
+TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py）"] = "test_finance"
+TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 
 
 MODEL_SECTIONS = ("模型", "引擎", "录像")  # 代码地图里这几节的程序算"模型"
@@ -151,17 +174,26 @@ def config_readers(path):
     return readers or None
 
 
+def git_changes(*folders):
+    """git 里还没提交的改动（含新文件）→ [(状态, 路径)]，状态如 "M"、"??"、"D"、"R"；读不到 git 返回 None。"""
+    try:
+        out = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all",
+                              "--", *folders], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return [(line[:2].strip(), line[3:].strip().split(" -> ")[-1].strip('"'))
+            for line in out.stdout.splitlines() if line.strip()]
+
+
 def changed_modules(model):
     """git 里还没提交的改动（含新文件）改到的程序 → (模块名的集合, 说明)。
     改到的 code/ 文件只算模型的；改了 config/ 算读它的程序（不管是不是模型）。当作模型全改了的情况见开头的说明。"""
-    try:
-        out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", "code", "config"],
-                             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
-    except (OSError, subprocess.SubprocessError):
+    changes = git_changes("code", "config")
+    if changes is None:
         return set(model), "读不到 git，当作模型全改了"
-    if out.returncode != 0:
-        return set(model), "读不到 git，当作模型全改了"
-    paths = [line[3:].strip().strip('"').split(" -> ")[-1] for line in out.stdout.splitlines() if line.strip()]
+    paths = [path for _, path in changes]
     if not paths:
         return set(model), "没有还没提交的改动，当作模型全改了"
     changed = set()
@@ -210,6 +242,119 @@ def model_tests(tests):
 
 def model_modules():
     return section_modules(MODEL_SECTIONS)
+
+
+QUIET = ("docs/", "claude/", "release/", ".github/")  # --quick：只改了这些（和 .md）不用跑 Python 测试
+
+
+def all_tests():
+    """要跑的全部组：TESTS 在前，tests/ 里没登记的 test_*.py 排在后面，名字取文件开头说明的第一句。"""
+    tests, known = dict(TESTS), set(TESTS.values())
+    for path in sorted(HERE.glob("test_*.py")):
+        if path.stem not in known:
+            doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
+            name = doc.splitlines()[0].split("：")[0] if doc else path.stem
+            tests[name if name not in tests else f"{name}（{path.stem}）"] = path.stem
+    return tests
+
+
+def module_files():
+    """code/ 的程序和 tests/ 里的帮手（fake_game 这些，不含 test_*.py 和本文件）→ {模块名: 路径}。"""
+    files = {path.stem: path for path in (ROOT / "code").glob("*.py")}
+    files.update({path.stem: path for path in HERE.glob("*.py")
+                  if not path.stem.startswith("test_") and path.stem != "run_all"})
+    return files
+
+
+def imported(path):
+    """一个文件里 import 的模块名（写在函数里面的也算）。"""
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def reach(starts, graph):
+    """从这几个模块出发，顺着 import 能走到的模块（含它们自己）。"""
+    seen, todo = set(), list(starts)
+    while todo:
+        module = todo.pop()
+        if module not in seen:
+            seen.add(module)
+            todo.extend(graph.get(module, ()))
+    return seen
+
+
+def quick_tests(tests, changes=None):
+    """--quick：要跑的组和说明（几行）。changes 是 git_changes() 的结果，测这个函数时可以直接给。规则见开头的说明。"""
+    changes = git_changes() if changes is None else changes
+    files = module_files()
+    graph = {module: imported(path) & files.keys() for module, path in files.items()}
+    uses = {module: test_uses(module) for module in tests.values()}
+    # 不是整局重放的组 import fake_game 只为了临时数据文件夹，用不到它带进来的记录程序：到 fake_game 就不往下找
+    light = {**graph, "fake_game": set()}
+    covers = {module: reach(imports & files.keys(), graph if replay else light)
+              for module, (imports, replay) in uses.items()}
+    smoke_covers = covers.get(SMOKE_REPLAY, set())
+    if not changes:
+        picked = {name: module for name, module in tests.items() if not uses[module][1] or module == SMOKE_REPLAY}
+        why = "读不到 git" if changes is None else "没有还没提交的改动"
+        return picked, (f"{why}：跑所有不是整局重放的组，加上最短的一组整局重放，共 {len(picked)} 组"
+                        f"（共 {len(tests)} 组；跑全部去掉 --quick）")
+    changed, forced, words, answers, servers, notes = set(), set(), {}, {}, set(), []
+    code_map = False
+    for status, path in changes:
+        parts = Path(path).parts
+        if not parts or path.endswith(".md") or path.startswith(QUIET):
+            continue
+        name, top = parts[-1], parts[0]
+        code_map = code_map or name.endswith(".py") or any(c in status for c in "?ADR")
+        if top == "server":
+            servers.add("/".join(parts[:2]))
+        elif top == "code" and name.endswith(".py"):
+            changed.add(Path(name).stem)
+        elif top == "tests" and name.startswith("test_") and name.endswith(".py"):
+            forced.add(Path(name).stem)
+        elif top == "tests" and Path(name).stem in files:
+            changed.add(Path(name).stem)
+        elif top == "tests" and not name.endswith(".py"):
+            answers[name] = path  # 正确答案（CSV、JSON）：读它的组都跑，是整局重放也跑
+        elif top == "config":
+            readers = config_readers(path)
+            if readers is None:
+                notes.append(f"改了 {path}（认不出是哪个程序读的），当作模型全改了")
+                readers = model_modules()
+            changed |= readers
+        else:
+            words[name] = path  # tools/ 的脚本、panel/ 的页面、tests/ 里的答案……：测试文件里写着这个文件名的组
+    texts = {module: (HERE / f"{module}.py").read_text(encoding="utf-8") for module in tests.values()}
+    smoke = bool(changed & smoke_covers)
+    picked = {}
+    for name, module in tests.items():
+        replay = uses[module][1]
+        if module in forced or (code_map and module == "test_code_map") or any(a in texts[module] for a in answers):
+            picked[name] = module
+        elif replay:
+            if smoke and module == SMOKE_REPLAY:
+                picked[name] = module
+        elif changed & covers[module] or any(word in texts[module] for word in words):
+            picked[name] = module
+    reached = set().union(*(covers[module] for module in picked.values()))
+    loose = sorted(m for m in changed if m not in reached)
+    loose += sorted(path for word, path in {**words, **answers}.items()
+                    if not any(word in texts[m] for m in picked.values()))
+    shown = "、".join(sorted(changed | forced | set(words) | set(answers))) or "没有要测的文件"
+    lines = [f"--quick：只跑和改动有关的 {len(picked)} 组（共 {len(tests)} 组；改到的：{shown}；"
+             f"{'加跑最短的一组整局重放' if smoke else '不加跑整局重放'}；全部的整局重放留给发版，跑全部去掉 --quick）"]
+    lines += notes
+    if loose:
+        lines.append("这些改动没有组测到（写清楚是怎么验证的）：" + "、".join(loose))
+    if servers:
+        lines.append("改了服务器，另外跑：" + "、".join(f"node {s}/test*.mjs" for s in sorted(servers)))
+    return picked, "\n".join(lines)
 
 
 def run_one(module):
@@ -269,10 +414,16 @@ def main(argv=None):
     if one:
         return run_one(one)
     jobs = max(1, int(option(argv, ("-j", "--jobs"), max(1, (os.cpu_count() or 2) // 2))))
-    tests = TESTS
-    if "--model" in argv:
-        tests, note = model_tests(TESTS)
+    tests = all_tests()
+    if "--quick" in argv:
+        tests, note = quick_tests(tests)
         print(note + "\n", flush=True)
+    elif "--model" in argv:
+        tests, note = model_tests(tests)
+        print(note + "\n", flush=True)
+    if not tests:
+        print("没有要跑的组")
+        return True
     names = {module: name for name, module in tests.items()}
     last = load_times()
     order = sorted(tests.values(), key=lambda module: -last.get(module, 10 ** 6))  # 没跑过的、上次久的先跑
