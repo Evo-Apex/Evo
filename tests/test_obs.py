@@ -412,9 +412,17 @@ def recording_checks(tmp, ffmpeg):
         rec.mark("knocked")
         rec.hud_change()
         rec.poll()
-        mp4 = rec.finish({"mode": "排位", "legend": "恶灵"})
+        during_alignment = []
+
+        def inspect_alignment(start):
+            during_alignment.append((start, rec.capture_stopped.is_set(), list(evo_dir.glob("*/*.mp4"))))
+
+        mp4 = rec.finish({"mode": "排位", "legend": "恶灵"}, align_events=inspect_alignment)
     finally:
         obs.close()
+    out["OBS 采集先释放，校准事件期间录像尚未出现在库中"] = (
+        during_alignment == [(0, True, [])] and mp4 is not None
+        and mp4.with_suffix(".json").exists() and not list(evo_dir.glob("*/*.part")))
     meta = json.loads(mp4.with_suffix(".json").read_text(encoding="utf-8")) if mp4 else {}
     after = stream_info(ffmpeg, mp4) if mp4 else None
     t = (meta.get("events") or [{}])[0].get("t")

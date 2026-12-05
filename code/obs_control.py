@@ -650,38 +650,43 @@ class ObsRecording:
         out = folder / f"{self.started:%Y-%m-%d_%H%M%S}{'_' + label if label else ''}.mp4"
         if out.resolve() == source.resolve():  # OBS 本来就存在这里、名字也一样（几乎不会）：换个名字
             out = out.with_name(out.stem + "_evo.mp4")
-        # 只换封装（-c copy）：画面、声音原样搬过去，不重新压缩；所有画面、声音轨都留（-map），字幕、数据轨 MP4 装不下，不要
-        code, err = recorder.run_ffmpeg(self.ffmpeg, ["-y", "-loglevel", "error", "-i", str(source), "-map", "0:v",
-                                                      "-map", "0:a?", "-c", "copy", *self.remux_extra(),
-                                                      "-movflags", "+faststart", str(out)],
-                                        timeout=1800)
-        if code != 0 or not out.exists():
-            out.unlink(missing_ok=True)
-            last = (err or "").strip().splitlines()[-1:] or [code]
-            self.log(f"录像：OBS 录的文件转不成 MP4（{last[0]}），原文件留在 {source}")
-            return None
-        if align_events is not None:
-            align_events(0)
-        size_mb = out.stat().st_size / 2 ** 20
-        meta = {
-            "version": 1, "video": out.name, "started": self.started.isoformat(timespec="seconds"),
-            "ended": datetime.now().isoformat(timespec="seconds"), "match": info,
-            "first_frame": 0.0,  # 事件的时刻从 OBS 开始录算起，就是 MP4 里的位置
-            "events": list(self.events), "outages": [], "hud_changes": list(self.hud_changes),
-            "options": {"source": "obs"}, "encoder": None, "b_frames": None,
-            "size": list(self.size) if self.size and all(self.size) else None, "bitrate": None, "parts": 1, "audio": None,
-            "obs": {"version": self.version, "file": source.name},
-        }
-        extra = dict(self.meta_extra())
-        meta["obs"].update(extra.pop("obs", {}))
-        meta.update(extra)
-        meta["duration"] = round(recorder.mp4_duration(out) or 0, 2)
-        if self.lost and meta["duration"]:  # OBS 中途停了：文件只到那一刻，后面的事件、界面变化不要
-            meta["events"] = [e for e in meta["events"] if e["t"] <= meta["duration"]]
-            meta["hud_changes"] = [t for t in meta["hud_changes"] if t <= meta["duration"]]
-            meta["obs"]["stopped_early"] = True
+        # 成片与标记都准备好后才把 MP4 放进录像库。
+        part = out.with_suffix(".mp4.part")
+        try:
+            # 只换封装（-c copy）：画面、声音原样搬过去，不重新压缩；所有画面、声音轨都留（-map），字幕、数据轨 MP4 装不下，不要
+            code, err = recorder.run_ffmpeg(self.ffmpeg, ["-y", "-loglevel", "error", "-i", str(source), "-map", "0:v",
+                                                          "-map", "0:a?", "-c", "copy", *self.remux_extra(),
+                                                          "-movflags", "+faststart", "-f", "mp4", str(part)],
+                                            timeout=1800)
+            if code != 0 or not part.is_file():
+                last = (err or "").strip().splitlines()[-1:] or [code]
+                self.log(f"录像：OBS 录的文件转不成 MP4（{last[0]}），原文件留在 {source}")
+                return None
+            if align_events is not None:
+                align_events(0)
+            size_mb = part.stat().st_size / 2 ** 20
+            meta = {
+                "version": 1, "video": out.name, "started": self.started.isoformat(timespec="seconds"),
+                "ended": datetime.now().isoformat(timespec="seconds"), "match": info,
+                "first_frame": 0.0,  # 事件的时刻从 OBS 开始录算起，就是 MP4 里的位置
+                "events": list(self.events), "outages": [], "hud_changes": list(self.hud_changes),
+                "options": {"source": "obs"}, "encoder": None, "b_frames": None,
+                "size": list(self.size) if self.size and all(self.size) else None, "bitrate": None, "parts": 1, "audio": None,
+                "obs": {"version": self.version, "file": source.name},
+            }
+            extra = dict(self.meta_extra())
+            meta["obs"].update(extra.pop("obs", {}))
+            meta.update(extra)
+            meta["duration"] = round(recorder.mp4_duration(part) or 0, 2)
+            if self.lost and meta["duration"]:  # OBS 中途停了：文件只到那一刻，后面的事件、界面变化不要
+                meta["events"] = [e for e in meta["events"] if e["t"] <= meta["duration"]]
+                meta["hud_changes"] = [t for t in meta["hud_changes"] if t <= meta["duration"]]
+                meta["obs"]["stopped_early"] = True
+            recorder.write_sidecar(out, meta)
+            part.replace(out)
+        finally:
+            part.unlink(missing_ok=True)
         recorder.make_thumbnail(self.ffmpeg, out, recorder.thumbnail_time(meta["events"], meta["duration"]))
-        recorder.write_sidecar(out, meta)
         try:
             source.unlink()
         except OSError as e:
