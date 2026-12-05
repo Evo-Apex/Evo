@@ -161,7 +161,14 @@ a { color: inherit; text-decoration: none; }
 .in-app .side { top: 34px; }
 body:has(.side) { padding-left: var(--side-w);
   background: radial-gradient(ellipse 760px 360px at 80% 0, var(--cal-bg), transparent), var(--bg); }
-.side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 2px 0 6px; }
+.side-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 2px 0 6px; }
+.side-holiday-lights { --light-wire: #78724F; color: #FFD288; position: absolute; inset: -14px 4px auto; height: 13px;
+  display: flex; justify-content: space-evenly; pointer-events: none; }
+[data-theme="light"] .side-holiday-lights { --light-wire: #AB9671; color: #B96C16; }
+.side-holiday-lights::before { content: ""; position: absolute; inset: -8px 0 5px; border-bottom: 1px solid var(--light-wire); border-radius: 50%; }
+.side-holiday-lights span { position: relative; top: 7px; width: 5px; height: 6px; border-radius: 2px 2px 3px 3px;
+  background: currentColor; box-shadow: 0 0 5px currentColor; }
+.side-holiday-lights span:first-child, .side-holiday-lights span:last-child { top: 5px; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--accent); }
 .brand img { flex: none; }
 .brand-name { color: var(--text); font-weight: 700; font-size: 22px; letter-spacing: 3px; }
@@ -209,6 +216,7 @@ body:has(.side) { padding-left: var(--side-w);
    主题按钮挪到最下面，切换账号变成人像按钮，"演示数据"只剩一个点 */
 .side-collapsed .side { gap: 10px; }
 .side-collapsed .side-head { justify-content: center; padding: 0; }
+.side-collapsed .side-holiday-lights span:nth-child(even) { display: none; }
 .side-collapsed .brand-name, .side-collapsed .side-theme-top, .side-collapsed .side-label { display: none; }
 .side-collapsed .side-theme-bottom { display: flex; }
 .side-collapsed .side-head-btns { display: none; }
