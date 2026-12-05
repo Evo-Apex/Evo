@@ -1188,6 +1188,10 @@ def mixtape_exit_checks(tmp):
         with patch.object(recording.mixture, "control", return_value=True):
             recording.update(None, view, frame)
             single_frame_kept = recording.rec is first
+            if terminal == "game_over" and new_hud_at == 112:
+                tick[0] += 0.1
+                recording.update(None, view, frame, fresh=False)
+                checks["缓存的同一张本人界面不能充当第二帧确认开录"] = recording.rec is first
             tick[0] += 0.3
             recording.update(None, view, frame)
         stopped = recording.rec is None and len(FakeRecording.made) == 1
@@ -1409,6 +1413,59 @@ def mixtape_opening_checks(tmp):
     checks["混合开局尊重跳伞时开录，看到本人后保留横幅读到的模式"] = (
         waits_for_own_view and recording.rec is not None and recording.mix_mode == "counter")
     recording.close()
+    return checks
+
+
+def mixture_opening_without_hud_checks(tmp):
+    """漏掉本人、终局、大厅与通用横幅时，录像仍能区分两个混合模式横幅。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    import match_recording
+    import ocr
+
+    checks = {}
+    for following in ("控制", "团队死斗"):
+        FakeRecording.made, FakeRecording.fail = [], None
+        tick = [0]
+        m = match_recording.MatchRecorder(
+            lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp, factory=FakeRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+        im = FakeInMatch()
+        m._prepare_mixture()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        icon = m.mixture.templates["opening_banner"]
+        h, w = icon.shape
+        frame[201:201 + h, 66:66 + w] = icon[:, :, None]
+        first_title, second_title = frame.copy(), frame.copy()
+        first_title[100:125, 160:230] = 230
+        second_title[100:125, 245:325] = 230
+        decode = Mock(side_effect=[
+            SimpleNamespace(txts=["控制"], scores=[0.98]),
+            SimpleNamespace(txts=[following], scores=[0.98]),
+        ])
+
+        def offer(image):
+            opening = m.opening_mode(image, im.hud)
+            if opening is None and m.mixture.opening_task is not None:
+                m.mixture.opening_task[1].result(timeout=5)
+                opening = m.opening_mode(image, im.hud)
+            m.update(None, im, image, opening=opening)
+
+        with patch.object(ocr, "create_engine", return_value=decode):
+            offer(first_title)
+            first = m.rec
+            tick[0] = 1
+            offer(first_title)
+            latch_kept = m.rec is first
+            tick[0] = 2
+            offer(np.zeros_like(frame))
+            tick[0] = 120
+            offer(second_title)
+            next_opened = m.rec is not None and m.rec is not first
+        m.close()
+        checks[f"本人界面始终漏读，开局为{following}的下一局仍另存一段"] = (
+            latch_kept and next_opened and len(FakeRecording.made) == 2 and decode.call_count == 2)
     return checks
 
 
@@ -1759,12 +1816,12 @@ def partial_marks_checks(tmp):
     import match_recording
 
     checks = {}
-    for mode in ("highlights", "filtered"):
-        name = f"partial-marks-{mode}"
+    for mode, stopped_early in (("highlights", True), ("filtered", True), ("highlights", False), ("filtered", False)):
+        name = f"partial-marks-{mode}-{stopped_early}"
         video = tmp / f"{name}.mp4"
         video.touch()
         sidecar = video.with_suffix(".json")
-        recorder.write_sidecar(video, {"duration": 10.0, "obs": {"stopped_early": True}, "events": []})
+        recorder.write_sidecar(video, {"duration": 10.0, "obs": {"stopped_early": stopped_early}, "events": []})
         logs = []
         m = match_recording.MatchRecorder(logs.append, settings=dict, data_dir=tmp, engine=QUIET_ENGINE)
         finished = Event()
@@ -1786,7 +1843,7 @@ def partial_marks_checks(tmp):
             m._read_for(1)
             m.close()
         persisted = json.loads(sidecar.read_text(encoding="utf-8"))["events"] if sidecar.exists() else []
-        checks[f"标记部分在成片之外时，保留整局并报告实际标记数（{mode}）"] = (
+        checks[f"标记部分在成片之外时，保留整局并报告实际标记数（{mode}, {stopped_early}）"] = (
             video.exists() and [event["kills"] for event in persisted] == [1]
             and ("标上了 1 次" in " ".join(logs) or "写入了 1/2" in " ".join(logs))
             and (mode != "highlights" or clipped == persisted))
@@ -1818,6 +1875,7 @@ def mixtape_uncertain_checks(tmp):
         ("unconfirmed-intermediate", [0, 0, 1, 2, 2], None, False, True, [2]),
         ("decreasing-confirmed-counts", [0, 0, 2, 2, 1, 1, 3, 3], None, False, True, [1, 3]),
         ("clip-cannot-cover-gap", [0, 0, 2, 2], None, False, True, [2]),
+        ("unconfirmed-early-increase", [0, 0, 1, 0, 1, 1], None, False, True, [1]),
         ("clip-covers-counter-change", [0, 0, 2, 2], None, False, False, []),
         ("assist-only-unverified", [0, 0], None, False, True, []),
         ("keep-filter-unknown-tail", [0, 0], None, False, True, []),
@@ -1844,21 +1902,24 @@ def mixtape_uncertain_checks(tmp):
 
         def finish(info):
             video.touch()
-            sidecar.write_text(json.dumps({"duration": 12, "events": active.events}), encoding="utf-8")
+            sidecar.write_text(json.dumps({"duration": 60, "events": active.events}), encoding="utf-8")
             return video
 
         active = m.rec
         active.finish = finish
         m.rec.ffmpeg = "unused-for-empty-events"
         m.mix_mode = "counter"
-        ticks = (1, 1.3, 40, 40.3) if name == "clip-cannot-cover-gap" else [1 + i * 0.3 for i in range(len(counts))]
+        ticks = {
+            "clip-cannot-cover-gap": (1, 1.3, 40, 40.3),
+            "unconfirmed-early-increase": (1, 1.3, 2, 40, 41, 41.3),
+        }.get(name, [1 + i * 0.3 for i in range(len(counts))])
         m.mix_snips = list(zip(ticks, counts))
         m.mixture.read_counter = lambda hud, cell: cell
         clipped = name in ("interrupted-counts", "unconfirmed-intermediate", "decreasing-confirmed-counts",
-                           "clip-cannot-cover-gap", "clip-covers-counter-change")
+                           "clip-cannot-cover-gap", "clip-covers-counter-change", "unconfirmed-early-increase")
         if (tail_error or clipped or name.startswith("keep-filter-")
                 or name in ("tail-without-counter", "tail-before-terminal", "known-zero", "assist-only-unverified")):
-            m.mix_end = 41 if name == "clip-cannot-cover-gap" else 5
+            m.mix_end = 42 if ticks[-1] >= 40 else 5
             m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
         kind = "assist" if name == "assist-only-unverified" else "kill"
         m.keep_only = None if kills and not clipped else {kind: {"on": True, "before": 1, "after": 1}}
@@ -2460,6 +2521,7 @@ def main():
         checks.update(mixtape_exit_checks(tmp))
         checks.update(mixtape_resume_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
+        checks.update(mixture_opening_without_hud_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())

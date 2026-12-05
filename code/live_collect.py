@@ -1094,7 +1094,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 if screen in (None, "match_start") and (not in_match.own_view or recording.waiting_for_results):
                     opening = recording.opening_mode(frame, hud)
                 recording.update(screen, in_match, frame, can_read=not summary.waiting, opening=opening,
-                                 match_mode=post.info.get("mode") if in_match.saw_start else None)
+                                 match_mode=post.info.get("mode") if in_match.saw_start else None, fresh=feed.fresh)
                 pool.update(screen, frame, in_match, now)  # 素材池：开关开着时对局中多存几张（压缩、写盘在后台线程）
                 slow.lap("录像和素材池")
                 other.update(None if on_summary else screen, frame, now)  # 总结页还没存下时，经验值页先不读

@@ -60,6 +60,8 @@
     "opening_banner": {"roi": [53, 187, 55, 53], "similarity": 0.76, "anchor": ["top", "left"]},
     "opening_title": [128, 79, 331, 94],
     "opening_title_score": 0.85,
+    "opening_title_level": 155,
+    "opening_title_change": 0.015,
     "opening_repeat_seconds": 12,
     "opening_retry_seconds": 1.0,
     "opening_modes": {"团队死斗": "counter", "子弹时间": "counter", "控制": "control"},

@@ -48,6 +48,12 @@ class MixtapeHud:
         if lang != game_lang.DEFAULT or self.match("opening_banner", frame, lang) is None:
             self.clear_opening()
             return None
+        title_image = gray_crop(frame, self.cfg["opening_title"], self.base, self.cfg["opening_banner"]["anchor"])
+        if self.opening_image is not None:
+            level = self.cfg["opening_title_level"]
+            different = np.mean((title_image >= level) != (self.opening_image >= level))
+            if different >= self.cfg["opening_title_change"]:
+                self.clear_opening()
         if self.opening_task is not None:
             image, task = self.opening_task
             if not task.done():
@@ -62,8 +68,7 @@ class MixtapeHud:
                     self.opening_result = result
         if self.opening_result is not None:
             return self.opening_result
-        title_image = gray_crop(frame, self.cfg["opening_title"], self.base, self.cfg["opening_banner"]["anchor"])
-        if self.opening_image is not None and np.array_equal(title_image, self.opening_image):
+        if self.opening_image is not None:
             return None
         tick = self.clock()
         if tick < self.opening_next_read:
