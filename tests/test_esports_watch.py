@@ -173,7 +173,7 @@ def main():
         and text(apex).endswith("继续看 关闭直播"))
 
     boxes = re.findall(r'<details class="watch-team-box".*?</details>', raw, re.S)
-    names = [text(re.findall(r'<span class="watch-team-name[^"]*">(.*?)</span>', box, re.S)[0]) for box in boxes]
+    names = [text(re.findall(r'<span class="watch-team-name[^"]*"[^>]*>(.*?)</span>', box, re.S)[0]) for box in boxes]
     logos = [text(re.findall(r'<span class="watch-team-logo"[^>]*>(.*?)</span>', box, re.S)[0]) for box in boxes]
     buttons = re.findall(r'<button type="button" class="watch-p"[^>]*>', raw)
     side = re.findall(r'<aside class="watch-side".*?</aside>', raw, re.S)[0]
@@ -320,7 +320,7 @@ def main():
     seen = client.get("/esports/live/watch?p=bilibili-1").get_data(as_text=True)
     seen_data = page_data(seen)
     seen_side = seen[seen.find('<aside class="watch-side"'):seen.find("</aside>")]
-    boxes = {re.search(r'class="watch-team-name es-ell">(.*?)</span>', box, re.S).group(1): box
+    boxes = {re.search(r'class="watch-team-name es-ell"[^>]*>(.*?)</span>', box, re.S).group(1): box
              for box in re.findall(r"<details.*?</details>", seen_side, re.S)}
     order = [(p["id"], p["team"]) for p in seen_data["players"]]
     out["\"观战\"去掉了（2026-11-21）：老赛程里写了观战的人也不读，每位都在自己的队里，页面上没有\"观战\"的标签"] = (

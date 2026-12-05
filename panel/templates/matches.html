@@ -112,7 +112,7 @@
       <td class="first"><span class="branch {{ 'end' if loop.last }}" aria-hidden="true"></span></td>
       <td colspan="3" class="mate-name">
         <span class="sr-only">队友</span>
-        {% if m.name %}<span class="name"{% if m.player_id %} title="ID {{ m.player_id }}"{% endif %}>{{ m.name }}</span>
+        {% if m.name %}<span class="name" data-no-i18n{% if m.player_id %} title="ID {{ m.player_id }}"{% endif %}>{{ m.name }}</span>
         {% else %}<span class="muted"{% if m.player_id %} title="ID {{ m.player_id }}"{% endif %}>名字没读到</span>{% endif %}
         <span class="mate-extra">急救 {{ m.revives }} · 重生 {{ m.respawns }}</span>
       </td>
@@ -156,7 +156,7 @@
             <div class="evidence-empty">没有截图：这一局没进总结页（识别完、确认过就不留截图），或者截图在以前的版本里识别完删掉了</div>
             {% endif %}
             {% if r.review_note %}<div class="note">{{ r.review_note }}</div>{% endif %}
-            <div class="note">玩家名 {{ r.player_name }} · 老板分 {{ r.participation }} · 小队总击杀 {{ r.squad_kills }} · 急救 {{ r.revives }} · 重生 {{ r.respawns }}{% if r.rp_source %} · RP 来自{{ r.rp_source }}{% endif %}</div>
+            <div class="note">玩家名 <span data-no-i18n>{{ r.player_name }}</span> · 老板分 {{ r.participation }} · 小队总击杀 {{ r.squad_kills }} · 急救 {{ r.revives }} · 重生 {{ r.respawns }}{% if r.rp_source %} · RP 来自{{ r.rp_source }}{% endif %}</div>
           </div>
 
           <div class="edit">
