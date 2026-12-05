@@ -248,6 +248,14 @@ def panel_checks(folder):
     out["有局：最近 3 局对局中的平均 CPU、内存，内存最高"] = (
         "最近 3 局对局中（平均）" in box and "0.9%" in box and "210 MB" in box and "内存最高 232 MB" in box)
     out["不显示整台电脑的 CPU（2026-11-15 用户删掉）"] = "整台电脑" not in box
+    # 2026-12-06 玩家要的「新增 CPU、内存统计」：数据页"我的"总览里那张表（panel/templates/_stats_usage.html）
+    stats_page = client.get("/stats").get_data(as_text=True)
+    out["数据页有「Evo 占用」统计：最近 3 局的 CPU、内存、时长"] = (
+        'id="h-stats-usage"' in stats_page and "最近 3 局" in stats_page
+        and "0.9%" in stats_page and "210 MB" in stats_page and "232 MB" in stats_page
+        and "15 分钟" in stats_page)
+    out["「全体玩家」那一页不摆 Evo 占用（那是别人电脑，没有数据）"] = \
+        'id="h-stats-usage"' not in client.get("/stats?view=all").get_data(as_text=True)
     out["现在那一格：页面所在的进程（托盘）有内存"] = "托盘" in box and "没在记录" in box
     others = [top(url)[0] for url in ("/matches", "/stats", "/seasons", "/settings")]
     out["每一页都有（战绩、数据、赛季、设置）"] = all('id="usage-open"' in b and "最近 3 局对局中" in b for b in others)
