@@ -680,12 +680,17 @@ def make_plan(rules, options, encoder, capture, rec_dir):
     返回 write_config 用的 plan（还带着给 .json 用的码率、音轨）。"""
     canvas = canvas_size(rules["sizes"].get(options.size), capture["size"])
     bps = recorder.bitrate(rules, *canvas, options.fps, options.codec, options.quality, options.kbps)
+    # 两种采集都勾上 OBS 的"强制 SDR"（force_sdr）：Windows 开了 HDR / 自动 HDR 时，不勾的话 OBS 按 HDR（FP16）抓，
+    # 再按它自己的"SDR 白电平"（默认 300 尼特）压回 SDR 画布并做色调映射，和 Windows 的"SDR 内容亮度"对不上，录出来整体发灰、
+    # 发白。勾上以后窗口采集直接要 8 位 SDR 画面（Windows 自己转），显示器采集按这块显示器的 SDR 白电平换算，和屏幕上看到的一样；
+    # 没开 HDR 时本来就是 SDR，不受影响（OBS 33.0.1 源码 winrt-capture.cpp 的 get_pixel_format、duplicator-monitor-capture.c）
     display = {"kind": "monitor_capture", "name": FALLBACK, "video": True,
-               "settings": {"monitor_id": capture.get("monitor_id") or "", "method": 1, "capture_cursor": False}}
+               "settings": {"monitor_id": capture.get("monitor_id") or "", "method": 1, "capture_cursor": False,
+                            "force_sdr": True}}
     if capture["mode"] == "window":  # 窗口采集为主，显示器采集先藏着：窗口抓不到画面时换过去
         sources = [{"kind": "window_capture", "name": VIDEO, "video": True,
                     "settings": {"window": capture["spec"], "method": 2, "priority": 2, "cursor": False,
-                                 "client_area": True}},
+                                 "client_area": True, "force_sdr": True}},
                    {**display, "visible": False}]
     else:
         sources = [display]
