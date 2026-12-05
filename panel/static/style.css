@@ -475,7 +475,6 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
   --christmas-warm: #695031;
   --christmas-border: #316055;
   --christmas-ink: #F9F1E3;
-  --christmas-copy: #CAE3D8;
   --christmas-snow: #E2F5ED;
   position: relative;
   isolation: isolate;
@@ -497,11 +496,9 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
   --christmas-warm: #FBE5B7;
   --christmas-border: #B4D0C1;
   --christmas-ink: #143D33;
-  --christmas-copy: #315A4E;
   --christmas-snow: #327D6B;
 }
-.christmas-banner h2 { margin: 0 0 4px; font-size: 32px; line-height: 1.15; }
-.christmas-banner p { margin: 0; color: var(--christmas-copy); }
+.christmas-banner h2 { margin: 0; font-size: 32px; line-height: 1.15; }
 .christmas-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: min(47%, 490px); pointer-events: none; }
 .christmas-scene { position: absolute; right: 3%; bottom: 2px; width: min(94%, 350px); height: auto;
   max-height: calc(100% - 8px); object-fit: contain; object-position: right bottom; }
