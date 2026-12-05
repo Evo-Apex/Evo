@@ -93,5 +93,10 @@
 {{ combos_table(combos, combo_all, min_combo_games, ranges[range_key]) }}
 {% endif %}
 
+{# Evo 占用（最近几局对局中的 CPU、内存，2026-12-06 玩家要的「新增 CPU、内存统计」）：看的是这一台电脑上的 Evo 自己，
+   和上面的赛季范围、模式筛选无关（它就是最近 10 局），所以放在那套筛选的分支外面；只在"我的"总览里出现，
+   完整表格页（part = weapons / mates / …）不重复摆。片段见 _stats_usage.html #}
+{% if not part %}{% include "_stats_usage.html" %}{% endif %}
+
 {% endif %}
 {% endblock %}
