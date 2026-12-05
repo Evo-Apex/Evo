@@ -315,7 +315,7 @@ class MatchRecorder:
                 return
             if self.deferred_banner or new_match:
                 self.deferred_banner = False
-                self._start(in_match, generic_banner_at=tick if screen == "match_start" else None)
+                self._start(in_match, at_banner=screen == "match_start")
             elif self.pending:
                 budget = self.rules["kills"].get("read_seconds", 0.3)
                 stale_match = self.mixed_finished and self.covered is not None and in_match.started == self.covered
@@ -335,14 +335,17 @@ class MatchRecorder:
                 and screen is None and in_match.own_view):
             # 冠军或返回大厅提示后回到同一局：撤销临时收尾，恢复采样。
             self.stop_at = self.board_until = None
-        if fresh and has_image and self.mixture and screen is None and not self.waiting_for_results and not standard:
-            self._watch_mixtape(frame, in_match, tick)
+        if fresh and has_image and self.mixture and screen is None and not standard:
+            if not self.waiting_for_results:
+                self._watch_mixtape(frame, in_match, tick)
+            elif not self.mix_terminal and not in_match.own_view:
+                self._watch_mixed_end(frame, tick, self._language())
         if not previous_match:
             self._follow(screen, in_match, frame)
         if frame is not None and screen is None and self.mix_mode is None:
             self._watch_knock_frame(frame, tick)
         finished = self._results_finished(screen, in_match.done and not previous_match, tick,
-                                          frame if fresh and has_image else None)
+                                          frame if has_image else None, fresh=fresh)
         if self.mix_terminal and self.mix_mode == "counter" and screen != "lobby" and can_read and not in_match.own_view:
             self._read_counter_snips(self.mix_snips, self.mix_values, self.mixture.cfg["postgame_reads_per_frame"], True)
         if finished:
@@ -507,7 +510,7 @@ class MatchRecorder:
         if self.mixture is None and self.rules.get("mixtape"):
             self.mixture = mixtape_recording.MixtapeHud(self.rules["mixtape"], clock=self.clock, log=self._say_once)
 
-    def _start(self, in_match, *, generic_banner_at=None):
+    def _start(self, in_match, *, at_banner=False):
         settings = self.settings()
         self.allow_mixed_hud_start = self.mixed_finished = False
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
@@ -524,7 +527,7 @@ class MatchRecorder:
         self.mode_ok = opening is not None
         # 录哪些模式：已经认出是没勾的就不开录。在开局画面上开录（选传奇时）的那一张不看：横幅还没读（下一张才读），
         # 手上的可能还是上一局的模式；开录以后每张再看（update → _check_mode）
-        if generic_banner_at is None and not self.mode_ok and self._check_mode(in_match) is False:
+        if not at_banner and not self.mode_ok and self._check_mode(in_match) is False:
             return
         self._prepare_mixture()
         ffmpeg = recorder.find_ffmpeg(settings.get("recording_ffmpeg"), self.data_dir)
@@ -546,8 +549,10 @@ class MatchRecorder:
             return
         self.rec, self.state, self.top = rec, in_match.state, None
         self.recorded_opening = opening if opening and opening[0] else None
-        self.recorded_opening_at = self.clock() if self.recorded_opening else None
-        self.generic_banner_at = generic_banner_at if opening is None else None
+        ready_at = self.clock()
+        self.recorded_opening_at = ready_at if self.recorded_opening else None
+        # OBS 开录期间没有取到新帧，横幅补确认的窗口从采集就绪后开始算。
+        self.generic_banner_at = ready_at if opening is None and at_banner else None
         self.first_own_at = None
         self.previous_start = in_match.started if old_match else None
         self.stop_at = self.board_until = self.summary_until = self.result_since = self.result_numbers = None
@@ -591,7 +596,7 @@ class MatchRecorder:
         worker.start()
         self.workers = [w for w in self.workers if w.is_alive()] + [worker]
 
-    def _results_finished(self, screen, done, tick, frame):
+    def _results_finished(self, screen, done, tick, frame, *, fresh=True):
         tail = self.rules.get("tail_seconds", 3)
         if self.mix_mode is None:
             if self.stop_at is None and (done or screen in END_SCREENS or screen == "lobby"):
@@ -610,19 +615,21 @@ class MatchRecorder:
             self.stop_at = tick + cfg["result_wait_seconds"]
         if not self.waiting_for_results:
             return False
-        if (self.board_until is None and screen in (None, "squad_out") and frame is not None
+        if (fresh and self.board_until is None and screen in (None, "squad_out") and frame is not None
                 and self.mixture.match("board", frame, self._language()) is not None):
             self.board_until = tick + cfg["board_wait_seconds"]
         deadline = max(self.stop_at, self.board_until or self.stop_at)
-        numbers = self.mixture.summary_numbers(frame) if screen == "summary" and frame is not None else None
-        if numbers is not None:
-            changed = (self.result_numbers is not None
-                       and np.mean(numbers != self.result_numbers) >= cfg["summary_change"])
-            if self.result_since is None or changed:
-                self.result_since = tick
-                self.result_numbers = numbers
-        else:
-            self.result_since = self.result_numbers = None
+        if fresh or screen != "summary":
+            # 缓存帧不给新证据，但静态总结页的数据已经从真实截图确认过。
+            numbers = self.mixture.summary_numbers(frame) if screen == "summary" and frame is not None else None
+            if numbers is None:
+                self.result_since = self.result_numbers = None
+            else:
+                changed = (self.result_numbers is not None
+                           and np.mean(numbers != self.result_numbers) >= cfg["summary_change"])
+                if self.result_since is None or changed:
+                    self.result_since = tick
+                    self.result_numbers = numbers
         # 已认出总结页但数字还在出现，给它留出同样的一段尾巴。
         if screen == "summary":
             if self.result_since is not None and tick - self.result_since >= tail:
@@ -668,11 +675,7 @@ class MatchRecorder:
             self.control_feed.watch(frame, self.rec.since_t0(), own_view=control)
         if self.mix_mode is None:
             return
-        if cell is None and not control and self.mixture.match("game_over", frame, lang) is not None:
-            self.opening_latched = False
-            self.mix_terminal = True
-            self.stop_at = tick + self.mixture.cfg["result_wait_seconds"]
-            self.mix_end = self.rec.since_t0()
+        if cell is None and not control and self._watch_mixed_end(frame, tick, lang):
             return
         if not control:
             self._watch_notice(frame if cell is not None else None, tick, "assist", "assist")
@@ -683,6 +686,16 @@ class MatchRecorder:
         if confirmed:
             self.control_feed.notice(frame, marked)
         self._watch_notice(frame, tick, "control_assist", "assist")
+
+    def _watch_mixed_end(self, frame, tick, lang):
+        """等待期间也继续确认混合模式自己的终局画面。"""
+        if self.mixture.match("game_over", frame, lang) is None:
+            return False
+        self.opening_latched = False
+        self.mix_terminal = True
+        self.stop_at = tick + self.mixture.cfg["result_wait_seconds"]
+        self.mix_end = self.rec.since_t0()
+        return True
 
     def _watch_notice(self, frame, tick, prompt, kind):
         """返回提示是否已确认，以及新生成的标记（重复帧没有新标记）。"""
@@ -1036,9 +1049,9 @@ class MatchRecorder:
                             if not tail:
                                 raise ValueError("片尾没有读到个人击杀栏")
                             job["snips"].extend(tail)
-                            if tail[-1][0] < mixed - self.mixture.cfg["tail_confirm_seconds"]:
+                            if tail[-1][0] < mixed:
                                 job["tail_failed"] = True
-                                self.log("录像：最后可读的个人击杀栏离终局太远，保留整局")
+                                self.log("录像：个人击杀栏未核实到终局时刻，保留整局")
                         except (OSError, ValueError, cv2.error) as e:
                             job["tail_failed"] = True
                             self.log(f"录像：没能补读终局附近的计数（{e}），继续用已捕获的事件")

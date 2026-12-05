@@ -981,7 +981,7 @@ def mixtape_recording_checks(tmp):
                                    (33, "summary", blank), (34, "summary", stats),
                                    (35, "summary", final_stats), (37, "summary", final_stats),
                                    (38, "summary", final_stats)]:
-        m.update(screen, im, frame)
+        m.update(screen, im, frame, fresh=tick[0] < 37)
         states.append(m.rec is rec_with_summary)
     m.close()
     return {
@@ -991,7 +991,7 @@ def mixtape_recording_checks(tmp):
         "同位置同长度的两条助攻挨在一起，仍按名字外观各记一次": marks[5.3] == 1 and marks[5.6] == 2,
         "终局先等，记分板出现不会缩短终局等待，仍允许手动切页": (
             waiting and still_waiting and stopped and not rec.aborted),
-        "最后一秒切总结仍继续录，等击杀和伤害数字连续 3 秒稳定才停": (
+        "最后一秒切总结仍继续录；已确认的静态数字即使只有缓存帧也在稳定 3 秒后停": (
             states == [True, True, True, True, True, True, False]),
         "子弹时间中途开录：已有 15 杀是基准，记下第 16 杀": (
             match_recording.count_events(stable_counts([(0, 15), (1, 15), (2, 16), (2.05, 16), (2.1, 17)], 0.025),
@@ -1167,7 +1167,7 @@ def mixtape_exit_checks(tmp):
     recording.close()
 
     for terminal, new_hud_at in (("game_over", 112), ("game_over", 130), ("summary", 112),
-                                 ("champion", 112), ("squad_out", 112)):
+                                 ("champion", 112), ("squad_out", 112), ("squad_then_game_over", 112)):
         FakeRecording.made, FakeRecording.fail = [], None
         tick[0] = 0
         recording = match_recording.MatchRecorder(
@@ -1182,7 +1182,12 @@ def mixtape_exit_checks(tmp):
         view.own_view = False
         tick[0] = 100
         with patch.object(recording.mixture, "match", side_effect=lambda name, *args: 1 if name == "game_over" else None):
-            recording.update(None if terminal == "game_over" else terminal, view, frame)
+            if terminal == "squad_then_game_over":
+                recording.update("squad_out", view, frame)
+                tick[0] += 1
+                recording.update(None, view, frame)
+            else:
+                recording.update(None if terminal == "game_over" else terminal, view, frame)
         tick[0] = new_hud_at  # 旧录像仍在等结算，战绩仍保留旧局。
         view.own_view = True
         with patch.object(recording.mixture, "control", return_value=True):
@@ -1198,7 +1203,7 @@ def mixtape_exit_checks(tmp):
         first.capture_stopped.set()
         with patch.object(recording.mixture, "control", return_value=True):
             recording.update(None, view, frame)
-        if terminal in ("game_over", "summary"):
+        if terminal in ("game_over", "summary", "squad_then_game_over"):
             checks[f"控制终局后直排，新本人界面在 {new_hud_at} 秒出现时分成两局（{terminal}）"] = (
                 (single_frame_kept == (new_hud_at < 130)) and stopped and recording.rec is not None
                 and recording.rec is not first and recording.mix_mode == "control")
@@ -1414,6 +1419,32 @@ def mixtape_opening_checks(tmp):
         waits_for_own_view and recording.rec is not None and recording.mix_mode == "counter")
     recording.close()
     return checks
+
+
+def delayed_obs_opening_checks(tmp):
+    """内置 OBS 开录耗时超过横幅防抖窗口时，仍可补确认同一局。"""
+    import match_recording
+
+    FakeRecording.made, FakeRecording.fail = [], None
+    tick = [0]
+
+    class SlowRecording(FakeRecording):
+        def start(self, pid):
+            tick[0] += 16
+            return super().start(pid)
+
+    m = match_recording.MatchRecorder(
+        lambda _: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp, factory=SlowRecording, clock=lambda: tick[0], engine=QUIET_ENGINE)
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    view = FakeInMatch()
+    view.saw_start = view.active = True
+    m.update("match_start", view, frame)
+    first = m.rec
+    m.update("match_start", view, frame, opening=("控制", "control"))
+    kept = m.rec is first and m.mix_mode == "control"
+    m.close()
+    return {"OBS 慢启动，同一横幅的混合模式直接补到原录像": kept and len(FakeRecording.made) == 1}
 
 
 def mixture_opening_without_hud_checks(tmp):
@@ -1864,6 +1895,7 @@ def mixtape_uncertain_checks(tmp):
         ("tail-error", [0, 0], None, True, True, []),
         ("tail-without-counter", [0, 0], None, False, True, []),
         ("tail-before-terminal", [0, 0], None, False, True, []),
+        ("tail-just-before-terminal", [0, 0], None, False, True, []),
         ("ocr-unreadable", [None, None], None, False, True, []),
         ("partial-ocr", [0, 0, None, None], None, False, True, []),
         ("unexplained-count", [0, 0, 7, 7], None, False, True, []),
@@ -1918,13 +1950,14 @@ def mixtape_uncertain_checks(tmp):
         clipped = name in ("interrupted-counts", "unconfirmed-intermediate", "decreasing-confirmed-counts",
                            "clip-cannot-cover-gap", "clip-covers-counter-change", "unconfirmed-early-increase")
         if (tail_error or clipped or name.startswith("keep-filter-")
-                or name in ("tail-without-counter", "tail-before-terminal", "known-zero", "assist-only-unverified")):
+                or name in ("tail-without-counter", "tail-before-terminal", "tail-just-before-terminal", "known-zero", "assist-only-unverified")):
             m.mix_end = 42 if ticks[-1] >= 40 else 5
             m.mix_geometry = ((1080, 1920), 16 / 9, (0, 0, 0, 0))
         kind = "assist" if name == "assist-only-unverified" else "kill"
         m.keep_only = None if kills and not clipped else {kind: {"on": True, "before": 1, "after": 1}}
         tail_samples = {"tail-without-counter": [], "tail-before-terminal": [(3, 0), (3.3, 0)],
-                        "assist-only-unverified": [], "known-zero": [(4, 0), (4.3, 0)]}
+                        "tail-just-before-terminal": [(4.5, 0), (4.9, 0)],
+                        "assist-only-unverified": [], "known-zero": [(5, 0), (5.3, 0)]}
         if name.startswith("keep-filter-"):
             m.keep_only = None
             keep_kind = "assist" if name.endswith("assists") else "kill"
@@ -2522,6 +2555,7 @@ def main():
         checks.update(mixtape_resume_checks(tmp))
         checks.update(mixtape_opening_checks(tmp))
         checks.update(mixture_opening_without_hud_checks(tmp))
+        checks.update(delayed_obs_opening_checks(tmp))
         checks.update(control_recording_checks(tmp))
         checks.update(control_consecutive_notice_checks(tmp))
         checks.update(control_feed_checks())
