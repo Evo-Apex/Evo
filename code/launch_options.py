@@ -59,10 +59,18 @@ GROUPS = (
     )},
     {"id": "audio", "title": "配音", "sets": (
         {"id": "voice", "title": "配音语言",
-         "note": "只换配音，界面文字不变；电脑上要有这种语言的语音文件，没有的先把游戏语言切过去下载一次", "options": (
-            {"id": "voice_zh", "label": "中文配音", "args": "+miles_language mandarin", "note": "传奇们说中文"},
-            {"id": "voice_en", "label": "英文配音", "args": "+miles_language english", "note": "传奇们说英文"},
-            {"id": "voice_ja", "label": "日语配音", "args": "+miles_language japanese", "note": "传奇们说日语"},
+         "note": "只换配音，界面文字不变，需要游戏目录 audio\\ship 里有对应的 .mstr 语音文件。"
+                 "Steam 玩家注意：切回中文等界面语言时，Steam 会把刚才下好的其他语言语音包删掉，直接加启动项会报错进不了游戏——"
+                 "先切语言下完，把 audio\\ship 里对应的 general_<语言>*.mstr"
+                 "（如日语 general_japanese.mstr、general_japanese_patch_1.mstr）复制到别处备份，"
+                 "切回界面语言后再放回 audio\\ship"
+                 "（大更新或验证文件完整性后若打不开游戏，需重新备份或先删掉这项启动项）", "options": (
+            {"id": "voice_zh", "label": "中文配音", "args": "+miles_language mandarin",
+             "note": "传奇们说中文（需 audio\\ship\\general_mandarin*.mstr）"},
+            {"id": "voice_en", "label": "英文配音", "args": "+miles_language english",
+             "note": "传奇们说英文（需 audio\\ship\\general_english*.mstr）"},
+            {"id": "voice_ja", "label": "日语配音", "args": "+miles_language japanese",
+             "note": "传奇们说日语（需 audio\\ship\\general_japanese*.mstr）"},
         )},
     ), "items": ()},
 )
