@@ -407,9 +407,9 @@ def main():
         for key in ("recording_enabled", panel_recordings.CHECK_KEY, "recording_size", "recording_fps",
                     "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "recording_audio_source", "recording_mic",
                     "recording_mic_volume", "recording_mode", "recording_highlights", "recording_keep_rules",
-                    "recording_audio_device"):
+                    "recording_audio_device", "recording_mic_device"):
             app_settings.set_value(key, None)
-        panel_recordings.PLAYBACK_DEVICES = None
+        panel_recordings.PLAYBACK_DEVICES = panel_recordings.MICROPHONES = None
 
 
 def section(raw):
@@ -430,12 +430,14 @@ def note(client, path, data, token):
 
 class FakeMicCheck(threading.Thread):
     """假的内置 OBS 测试麦克风（obs_engine.MicCheck 的样子）：先 starting 0.15 秒（OBS 在启动），再 recording（音量 0.5），
-    录完写一个小文件当录好的 MP4；error_next 不为空就在启动时出错。"""
+    录完写一个小文件当录好的 MP4；error_next 不为空就在启动时出错。devices 记下每次录的是哪个麦克风（反馈版 #19）。"""
     error_next = None
+    devices = []
 
-    def __init__(self, obs_dir, folder, seconds):
+    def __init__(self, obs_dir, folder, seconds, device=""):
         super().__init__(daemon=True)
         self.folder, self.seconds = Path(folder), seconds
+        FakeMicCheck.devices.append(device)
         self.state, self.error, self.path, self.until = "starting", None, None, None
 
     def status(self):
@@ -508,6 +510,67 @@ def mic_test_checks(client, token):
     finally:
         FakeMicCheck.error_next = None
         panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = real
+    return out
+
+
+def mic_device_checks(client, token):
+    """设置页"麦克风设备"（反馈版 #19，2026-12-05 用户定的：一直显示、不写说明）：假装有两个麦克风（耳机上的、
+    NGENUITY 的虚拟麦克风，默认通信设备是虚拟的那个）。录麦克风的开关关着时调用。"""
+    out = {}
+    mics = [{"id": "{mic-headset}", "name": "麦克风 (HyperX Cloud III)", "default": False},
+            {"id": "{mic-ngenuity}", "name": "NGENUITY - Microphone", "default": True}]
+    real = panel_recordings.MICROPHONES, panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS
+    panel_recordings.MICROPHONES = lambda: list(mics)
+    panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = FakeMicCheck, 0.05
+    fetch = {"X-Evo-Fetch": "1"}
+
+    def row():
+        box = section(client.get("/settings").get_data(as_text=True))
+        group = (re.findall(r'<div class="rec-group" id="rec-mic"[^>]*>.*?id="rec-mic-form"', box, re.S) or [""])[0]
+        return (re.findall(r'<form[^>]*id="rec-mic-device-row".*?</form>', group, re.S) or [""])[0]
+
+    def test_mic(data):  # 点"测试"、等它录完，返回录的是哪个麦克风
+        FakeMicCheck.devices.clear()
+        client.post("/settings/recording/mic-test", data={**data, "token": token})
+        t0 = time.monotonic()
+        while client.get("/settings/recording/mic-test").get_json().get("state") in ("starting", "recording") \
+                and time.monotonic() - t0 < 3:
+            time.sleep(0.05)
+        return FakeMicCheck.devices[:1]
+    try:
+        shown = row()
+        names = re.findall(r'<option value="[^"]*"[^>]*>([^<]*)</option>', shown)
+        desc = re.sub(r"<[^>]+>", "", " ".join(re.findall(r'<div class="setting-desc[^"]*"[^>]*>.*?</div>', shown, re.S))).strip()
+        out[f"录麦克风关着也显示'设备'（在开关和音量中间），默认 Windows 默认、写着现在的默认通信设备，"
+            f"列出麦克风（{names}），没有说明（{desc or '空'}）"] = (
+            app_settings.get("recording_mic") is False and bool(shown) and 'data-autosave' in shown
+            and '<label class="setting-name" for="rec-mic-device">设备</label>' in shown
+            and names == ["Windows 默认（现在是：NGENUITY - Microphone）", "麦克风 (HyperX Cloud III)", "NGENUITY - Microphone"]
+            and '<option value="" selected>' in shown and desc == "")
+        saved = client.post("/settings/recording/mic-device", data={"device": "{mic-headset}", "token": token}, headers=fetch)
+        out[f"选耳机上的麦克风：改了就存（{saved.get_json()}），存下 ID 和名字，页面上选着"] = (
+            saved.status_code == 200 and saved.get_json().get("ok") is True and "保存了" in saved.get_json().get("text", "")
+            and app_settings.get("recording_mic_device") == {"id": "{mic-headset}", "name": "麦克风 (HyperX Cloud III)"}
+            and '<option value="{mic-headset}" selected>麦克风 (HyperX Cloud III)</option>' in row())
+        wrong = client.post("/settings/recording/mic-device", data={"device": "{nope}", "token": token}, headers=fetch)
+        nobody = client.post("/settings/recording/mic-device", data={"device": "{mic-ngenuity}"}).status_code
+        out[f"列表里没有的麦克风不存（{wrong.status_code}），没有口令不存（{nobody}）"] = (
+            wrong.status_code == 400 and "没保存" in wrong.get_json().get("text", "") and nobody != 302
+            and app_settings.get("recording_mic_device", {}).get("id") == "{mic-headset}")
+        picked, saved_one = test_mic({"device": "{mic-ngenuity}"}), test_mic({})
+        out[f"测试：录下拉框里现在选的（{picked}），页面没带时录设置里存的（{saved_one}）"] = (
+            picked == ["{mic-ngenuity}"] and saved_one == ["{mic-headset}"])
+        mics.pop(0)  # 耳机拔了
+        unplugged, odd = row(), test_mic({"device": "{mic-headset}"})
+        out[f"选过的麦克风没连着：照样列出来、选着，写着录的时候用 Windows 默认；这时测试录 Windows 默认（{odd}）"] = (
+            '<option value="{mic-headset}" selected>麦克风 (HyperX Cloud III)（没连着，录的时候用 Windows 默认）</option>' in unplugged
+            and odd == [""])
+        back = client.post("/settings/recording/mic-device", data={"device": "", "token": token}, headers=fetch)
+        out[f"改回 Windows 默认：设置里不再记麦克风（{back.get_json()}）"] = (
+            back.get_json().get("ok") is True and app_settings.get("recording_mic_device") is None)
+    finally:
+        panel_recordings.MICROPHONES, panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = real
+        FakeMicCheck.devices.clear()
     return out
 
 
@@ -813,6 +876,12 @@ def settings_checks(client, token, base):
             and len(mic_switch) == 1 and 'aria-checked="false"' in mic_switch[0]
             and 'id="rec-mic-volume" name="volume" min="0" max="200"' in box and 'value="100"' in box
             and 'id="rec-mic-test"' in box)
+        mic_group = re.findall(r'<div class="rec-group" id="rec-mic"([^>]*)>\s*<h3 class="rec-subhead" id="(\w[\w-]*)">([^<]*)</h3>', box)
+        out[f"麦克风那一组上面有小标题'麦克风'（2026-12-05 用户要的），整组是一个 group、用小标题当名字（{mic_group}）；"
+            f"下面几行改短成'录制 / 音量'（设备那一行在后面查）"] = (
+            len(mic_group) == 1 and mic_group[0][2] == "麦克风"
+            and f'role="group" aria-labelledby="{mic_group[0][1]}"' in mic_group[0][0]
+            and 'id="rec-mic-name">录制</div>' in box and '<label class="setting-name" for="rec-mic-volume">音量</label>' in box)
         # 录哪个播放设备（2026-12-02 用户要的）：假装这台电脑上有三个（NGENUITY 把游戏、语音分开，最后混好的是耳机本身）
         devices = [{"id": "{dev-spatial}", "name": "NGENUITY - 8 Channel Spatial", "default": True},
                    {"id": "{dev-chat}", "name": "NGENUITY - Chat", "default": False},
@@ -833,6 +902,10 @@ def settings_checks(client, token, base):
                           "NGENUITY - Chat", "耳机 (HyperX Cloud III)"]
             and '<option value="" selected>' in row and "建议选择和你的游戏、语音软件一样的输出设备" in row
             and 'id="rec-device-row" hidden' in game_box)
+        # .setting 是 display: flex，会盖过 hidden：样式表里要有 [hidden] 那一条（2026-12-02 起漏了，只录 Apex 时照样露着）
+        css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+        out["只录 Apex 的声音时'录哪个播放设备'真的看不见（样式表 #rec-device-row[hidden] 是 display: none）"] = (
+            re.search(r"#rec-device-row\[hidden\]\s*\{\s*display:\s*none", css) is not None)
         box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{dev-headset}"}, token)
         out[f"选耳机本身：存下设备 ID 和名字，页面上选着（{said}）"] = (
             said.startswith("status:保存了")
@@ -864,6 +937,7 @@ def settings_checks(client, token, base):
             and app_settings.get("recording_mic_volume") == 150 and ">150%</output>" in box)
         out.update(mic_test_checks(client, token))
         note(client, "/settings/recording/mic", {"on": "0"}, token)
+        out.update(mic_device_checks(client, token))
         note(client, "/settings/recording/quality", good, token)  # 改回默认，后面的检查照旧
         _, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         out[f"显卡编不了 AV1：提交了也不保存（{said}）"] = (
