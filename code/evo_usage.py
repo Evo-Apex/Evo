@@ -288,13 +288,23 @@ def now_view(reading):
     return {"cpu": cpu_text(reading["cpu"]), "memory": mb_text(reading["memory"]), "parts": " · ".join(shown)}
 
 
+def match_view(row):
+    """一局的占用，数据页那块表格用：时间和时长照原样（时长去掉多余的小数 0），CPU / 内存带上单位。"""
+    return {"at": row["at"], "minutes": f"{row['minutes']:g}", "cpu": cpu_text(row["cpu"]),
+            "memory": mb_text(row["memory"]), "peak": mb_text(row["memory_peak"])}
+
+
 def card(db_path=storage.DB_PATH, meter=None):
-    """右上角「Evo 占用」要的东西：现在的（第一次打开时 CPU 是 "—"，页面一秒后再问）和最近几局的平均（没有局时 None）。
-    整台电脑的 CPU 照样记在 usage.json 和日志里，页面上不显示（2026-11-15 用户觉得看不懂，删掉了）。"""
-    avg = average(recent(usage_path(db_path)))
+    """「Evo 占用」要的东西：现在的、最近几局的平均、以及**每局的明细**（2026-12-06 玩家要的「CPU、内存统计」，
+    数据页的那块表格用，见 panel/templates/_stats_usage.html）。
+    整台电脑的 CPU 照样记在 usage.json 和日志里；侧边栏那张小卡不显示（2026-11-15 用户觉得看不懂，删掉了），
+    数据页的表格里显示——那一列的表头写明了"整台电脑"，不会再看不懂。"""
+    rows = recent(usage_path(db_path))
+    avg = average(rows)
     return {"now": now_view((meter or live()).read()), "recent": None if avg is None else {
         "n": avg["n"], "cpu": cpu_text(avg["cpu"]), "memory": mb_text(avg["memory"]),
-        "peak": mb_text(avg["memory_peak"])}}
+        "peak": mb_text(avg["memory_peak"])},
+        "matches": [match_view(r) for r in rows]}
 
 
 if __name__ == "__main__":

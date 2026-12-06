@@ -1,0 +1,37 @@
+{# 数据页的「Evo 占用」统计（evo_usage.py，2026-12-06 玩家要的「新增 CPU、内存统计」）：
+   最近几局对局中 Evo 自己占多少 CPU、内存。数字来自数据文件夹里的 usage.json（不进数据库、不改表结构），
+   和侧边栏那张小卡同一份数据——小卡是"现在"，这块是"这几局"。
+   CPU 按整台电脑算（算法和任务管理器一样，见 process_info.py），内存是专用工作集。
+   只看自己这台电脑，所以「全体玩家」那一页不摆这块（那边没有别人的占用数据）。
+   id 用 h-stats-usage，不能和侧边栏 _usage.html 的 h-usage 重名（两个 id 一样，读屏和 aria-labelledby 会指错）。 #}
+{% set usage = usage_card() %}
+{% if usage and usage.matches %}
+<section class="card stats-card" aria-labelledby="h-stats-usage">
+  <div class="card-head"><h2 id="h-stats-usage">Evo 占用 · 最近 {{ usage.matches|length }} 局</h2></div>
+  <div class="table-wrap">
+    <table class="stats-table">
+      <thead>
+        <tr>
+          <th scope="col">局</th>
+          <th scope="col" class="right">时长</th>
+          <th scope="col" class="right" title="Evo 全部进程合计，按整台电脑算（和任务管理器一样）">CPU</th>
+          <th scope="col" class="right">内存平均</th>
+          <th scope="col" class="right">内存最高</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in usage.matches %}
+        <tr>
+          <th scope="row">{{ m.at }}</th>
+          <td class="right num">{{ m.minutes }} 分钟</td>
+          <td class="right num">{{ m.cpu }}</td>
+          <td class="right num">{{ m.memory }}</td>
+          <td class="right num">{{ m.peak }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="setting-desc">只算认出自己的界面到这一局结束，不到 1 分钟的一段不算；靶场里的不算。</div>
+</section>
+{% endif %}
