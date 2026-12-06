@@ -510,10 +510,10 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .christmas-snow-near span {
   clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
 }
-.christmas-snow { position: absolute; inset: 0; color: var(--christmas-snow); opacity: .31;
+.christmas-snow { --snow-opacity: .31; position: absolute; inset: 0; color: var(--christmas-snow); opacity: var(--snow-opacity);
   mask-image: linear-gradient(black 50%, transparent); }
 .christmas-snow span { position: absolute; left: var(--x); top: var(--y); width: 3px; height: 3px; background: currentColor; }
-.christmas-snow-near { opacity: .49; }
+.christmas-snow-near { --snow-opacity: .49; }
 .christmas-snow-near span { width: 9px; height: 9px; }
 .christmas-rp-title { position: relative; }
 .christmas-holly { position: absolute; top: -11px; right: -5px; isolation: isolate; width: 24px; height: 14px;
@@ -525,11 +525,17 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .christmas-holly::after { right: 0; transform: rotate(-30deg); }
 .christmas-spark { display: inline-block; width: 10px; height: 10px; margin-left: 8px; vertical-align: middle;
   background: var(--warn-text); clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%); }
-/* 雪花飘落一次，随后停在静态构图，面板打开时也不必持续重绘。 */
+/* 两层雪错开淡入淡出，循环交接时雪花不会跳回去。 */
 @media (prefers-reduced-motion: no-preference) {
-  .christmas-snow { animation: christmas-fall 4.8s ease-out; --snow-start: translate(-10px, -24px); }
-  .christmas-snow-near { animation-duration: 4s; --snow-start: translate(-22px, -56px); }
-  @keyframes christmas-fall { from { transform: var(--snow-start); } }
+  .christmas-background.is-snowing .christmas-snow { animation: christmas-fall 8s linear infinite;
+    --snow-start: translate(-10px, -24px); --snow-end: translate(10px, 24px); }
+  .christmas-background.is-snowing .christmas-snow-near { animation-duration: 6s; animation-delay: -3s;
+    --snow-start: translate(-18px, -42px); --snow-end: translate(18px, 42px); }
+  @keyframes christmas-fall {
+    from { opacity: 0; transform: var(--snow-start); }
+    15%, 85% { opacity: var(--snow-opacity); }
+    to { opacity: 0; transform: var(--snow-end); }
+  }
 }
 .small { font-size: 13px; }
 code { font-family: Consolas, monospace; font-size: 13px; padding: 1px 6px; border-radius: 4px; background: var(--inset); border: 1px solid var(--border); }

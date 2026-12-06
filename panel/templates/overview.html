@@ -322,6 +322,35 @@
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
   })();
+
+  // 和看直播页共用进程检测，游戏关了、页面看得见、系统允许动效时才飘雪。
+  (function () {
+    const snow = document.querySelector('.christmas-background');
+    const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    let checking = false;
+    function canSnow() { return document.visibilityState === 'visible' && motion.matches; }
+    async function check() {
+      if (!canSnow()) {
+        snow.classList.remove('is-snowing');
+        return;
+      }
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await fetch('{{ url_for("esports.game") }}', {cache: 'no-store'});
+        const running = response.ok ? (await response.json()).running : null;
+        snow.classList.toggle('is-snowing', running === false && canSnow());
+      } catch (e) {
+        snow.classList.remove('is-snowing');
+      } finally {
+        checking = false;
+      }
+    }
+    check();
+    setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    motion.addEventListener('change', check);
+  })();
 </script>
 {% if squad_rate %}
 <script>
