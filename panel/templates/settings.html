@@ -7,8 +7,8 @@
    （"账号""微信小程序"两栏 2026-12-01 挪到了账户页） #}
 
 {% block content %}
-{# 左边一列分类（2026-11-21 用户要的）：还是一整页，点分类平滑滚到那一栏，滚动时高亮正在看的那一栏；点分类时把侧边栏收起
-   （离开设置页展开回来，见 base.html 的 evoAutoCollapseSide）。只列这一页上真有的栏：录像有时没有（游戏账号、微信小程序 2026-12-01 挪到了账户页）。
+{# 左边一列分类（2026-11-21 用户要的）：还是一整页，点分类平滑滚到那一栏，滚动时高亮正在看的那一栏；
+   点分类不动侧边栏（2026-12-06 用户改的：原来点分类会自动收起侧边栏、离开设置页再展开回来，他说那样不对）。只列这一页上真有的栏：录像有时没有（游戏账号、微信小程序 2026-12-01 挪到了账户页）。
    录像那一栏要不要显示在 recording_settings() 里算，它会取走只显示一次的提示，所以只调一次，下面的 _settings_recording.html 接着用 #}
 {% set rec_view = recording_settings() %}
 {% set categories = [("h-general", "常规", true), ("h-sounds", "提示音", true),
@@ -830,7 +830,7 @@
           it.title.focus({ preventScroll: true });
           history.replaceState(null, "", "#" + it.title.id);
         };
-        (window.evoAutoCollapseSide ? window.evoAutoCollapseSide() : Promise.resolve()).then(go, go);
+        go();  // 直接滚过去，不动侧边栏（2026-12-06 用户改的：原来点分类会自动收起侧边栏，他说那样不对）
       });
     });
     spy();
