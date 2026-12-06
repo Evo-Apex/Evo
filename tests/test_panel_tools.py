@@ -118,6 +118,10 @@ def checks():
     out["清单：核实下来没用、有风险的不在里面（DX12 那条、-resX、-freq……）"] = not any(bad in every for bad in GONE)
     out["清单：分辨率用 -w / -h，中文配音是 mandarin（游戏文件夹里有 general_mandarin.mstr）"] = (
         "-w {w} -h {h}" in every and "+miles_language mandarin" in every)
+    voice_set = next(s for g in launch_options.GROUPS for s in g["sets"] if s["id"] == "voice")
+    out["清单：配音语言提醒 Steam 切回语言会删语音包，需先备份 audio\\ship 的 .mstr 文件"] = (
+        "Steam" in voice_set["note"] and "audio\\ship" in voice_set["note"]
+        and "general_japanese.mstr" in voice_set["note"] and "备份" in voice_set["note"])
     out["清单：N 卡低延迟写对了（gfx_nvnUseLowLatency 中间是下划线，反馈版 #94 写成了空格）"] = (
         "+gfx_nvnUseLowLatency 1" in every and "+gfx nvn" not in every)
     out["清单：视野是\"选一个\"，约 120 是 1.7、约 116 是 1.6325（12-04 用户同意加）"] = (
