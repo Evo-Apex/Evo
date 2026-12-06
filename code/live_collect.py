@@ -87,6 +87,8 @@ from teammates import describe, read_teammates
 from xp_page import numbers_moved, numbers_snapshot, read_rp, read_xp
 
 LATE_FIELDS = ("placement", "squad_kills")  # 总结页上晚 1–2 秒才滑进来的项
+STUCK_SAMPLES = 6   # 总结页连续这么多张没有"新读到一项"就当读不动了（每张 0.3 秒，约 1.8 秒）
+STUCK_MIN_FILLED = 5  # 提前收尾至少要读到这么多项（现在是 7 项 + 晚来的 2 项，读不到一半就别急着收）
 MODEL_IDLE_SECONDS = 120  # 识别模型闲置这么久就释放
 NO_SCREEN_WARNING_MINUTES = 45  # 这么久一个画面都没认出来，在日志里提醒（可能是游戏更新了界面，参照图过时了）
 STALE_WARNING_MINUTES = 2  # 这么久一张新画面都没截到，在日志里写一行（截屏卡住了，或者切出去了、屏幕没动；见 StaleWatch）
@@ -167,7 +169,8 @@ class SummaryWatcher:
         if self.done:
             return
         if self.visit is None:
-            self.visit = {"start": time.monotonic(), "last": None, "best": None, "core_stable": False, "memo": {}}
+            self.visit = {"start": time.monotonic(), "last": None, "best": None, "core_stable": False, "memo": {},
+                          "seen": {}, "stuck": 0, "filled_best": -1}
         visit = self.visit
         results, problems = read_summary(self.engine, frame, self.cfg, memo=visit["memo"])
         reused = sum(bool(r.get("reused")) for r in results.values())
@@ -178,23 +181,42 @@ class SummaryWatcher:
         if visit["best"] is None or filled >= visit["best"][0]:
             visit["best"] = (filled, results, problems, frame.copy(), now)
         complete = all(values[k] is not None for k in KEY_FIELDS)
-        # 除名次、小队总击杀以外的数字都读到了，且和上一次相同
-        core = {k: v for k, v in values.items() if k not in LATE_FIELDS}
-        if visit["last"] is not None and all(v is not None for v in core.values()) \
-                and core == {k: v for k, v in visit["last"].items() if k not in LATE_FIELDS}:
+        # 逐项确认（2026-12-06）：某一项连续两次读到同一个值就算确认。以前要求"整帧的 values 和上一张一模一样"——
+        # 玩家在结算页的几个子页之间来回翻时，只要有一项数变了整帧就不相等，于是一直读到 summary_timeout（10 秒），
+        # 这期间循环一直在 OCR、截不了图，翻到的经验值页就整段丢了（docs/识别经验.md:87）。
+        seen = visit["seen"]
+        for k, v in values.items():
+            before = seen.get(k)
+            seen[k] = (v, before[1] + 1) if (before and v is not None and before[0] == v) else (v, 1)
+        def ok(name, late_too=True):
+            value, times = seen.get(name, (None, 0))
+            return value is not None and times >= 2
+        stable = all(ok(name) for name in seen if name in KEY_FIELDS)
+        core_stable = all(ok(name) for name in seen if name not in LATE_FIELDS)
+        if core_stable:
             visit["core_stable"] = True
+        filled = sum(v is not None for v in values.values())
+        if filled > visit["filled_best"]:
+            visit["filled_best"], visit["stuck"] = filled, 0
+        else:
+            visit["stuck"] += 1
 
         # 冠军的总结页顶部是"捍卫者"、没有"第 X 名"，名次永远读不到：其他数字稳定了就算读完（第 1 名由冠军横幅补上，
         # 和以前离开时才存一样，只是存得早，"总结页读完了"的提示音也能响）
         champion = (not complete and visit["core_stable"] and values["placement"] is None and "banner" in self.cfg
                     and is_champion(self.engine, frame, self.cfg, visit["memo"]))
-        if (complete and values == visit["last"]) or champion:  # 关键项都读到了，且连续两次相同
+        if (complete and stable) or (champion and core_stable):  # 关键项都读到了，且每一项都连续两次一样
             # 轮换玩法只在要存下时认（两行标签要识别两次）：认出来模式记成它，配置里的末几项不写进普通字段
             self._record(results, problems, frame, now, champion=champion,
                          summary_mode=detect_mode(self.engine, frame, self.cfg, visit["memo"]))
             self.done = True
             if self.on_read is not None:
                 self.on_read(now)
+        elif visit["stuck"] >= STUCK_SAMPLES and filled >= STUCK_MIN_FILLED:
+            # 连续几张都没有"新读到一项"，而且常见的那几项已经逐项确认：用最全的一次存下（照旧按 core_stable 决定标不标待确认），
+            # 别死等到 summary_timeout——每多等 0.3 秒，就少截一张玩家正在看的别的页
+            self._record_best("总结页有几项一直在跳、没等到全部确认，先按读到的存下，请核对")
+            self.done = True
         elif time.monotonic() - visit["start"] > self.timeout:
             self._record_best(f"在总结页等了 {self.timeout:g} 秒，数字仍没读全或不稳定，请核对")
             self.done = True
