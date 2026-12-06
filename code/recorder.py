@@ -41,11 +41,50 @@ def load_rules():
     return game_lang.load(CONFIG_NAME)
 
 
-def find_ffmpeg(preferred=None, data_dir=None):
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    import logging
+
+    return logging.getLogger("evo").info
+
+
+def _trusted_ffmpeg(path, data_dir=None):
+    """设置里记的 ffmpeg 能不能用（2026-12-06）：文件名是 ffmpeg.exe（不区分大小写），或者它就在 Evo 信任的
+    几个文件夹里（程序文件夹、数据文件夹、%LOCALAPPDATA%：自带的、便携版、自己装的都放这儿）。
+    settings.json 会跟着数据文件夹一起换（设置页"改用那份数据"只查 evo.db 打得开），不能让别人塞一份数据就决定跑哪个程序。"""
+    try:
+        exe = Path(path)
+        if not exe.is_file():
+            return False
+        if exe.name.lower() == "ffmpeg.exe":
+            return True
+        roots = [paths.EXE_DIR]
+        if data_dir:
+            roots.append(data_dir)
+        if os.environ.get("LOCALAPPDATA"):
+            roots.append(os.environ["LOCALAPPDATA"])
+        return any(paths.inside(exe, root) for root in roots)
+    except (OSError, ValueError):
+        return False
+
+
+def find_ffmpeg(preferred=None, data_dir=None, log=None):
     """ffmpeg.exe 的路径，找不到返回 None。依次看：preferred（设置里记的）、Evo 自带的（安装包里
     Evo\\ffmpeg\\ffmpeg.exe，tools/build_ffmpeg.py 编的精简版，0.7.0 起正式版也带）、数据文件夹里的 ffmpeg\\ffmpeg.exe、
-    环境变量 EVO_FFMPEG、PATH、winget 装的（Gyan.FFmpeg，开发时用）。GitHub 上的源码没有编好的：一般都找不到。"""
-    candidates = [preferred, str(paths.EXE_DIR / "ffmpeg" / "ffmpeg.exe")]
+    环境变量 EVO_FFMPEG、PATH、winget 装的（Gyan.FFmpeg，开发时用）。GitHub 上的源码没有编好的：一般都找不到。
+    preferred 不像 ffmpeg（见 _trusted_ffmpeg）时忽略它、记一行日志；文件本来就不在了的话照旧只是跳过。
+    其它候选的顺序不变。"""
+    candidates = []
+    if preferred:
+        try:
+            exists = Path(preferred).is_file()
+        except (OSError, ValueError, TypeError):
+            exists = False
+        if exists and _trusted_ffmpeg(preferred, data_dir):
+            candidates.append(preferred)
+        elif exists:
+            (log or _log())(f"设置里记的 ffmpeg（{preferred}）不像 ffmpeg，不用它；接着找 Evo 自带的、数据文件夹里的")
+    candidates.append(str(paths.EXE_DIR / "ffmpeg" / "ffmpeg.exe"))
     if data_dir:
         candidates.append(str(Path(data_dir) / "ffmpeg" / "ffmpeg.exe"))
     candidates += [os.environ.get("EVO_FFMPEG"), shutil.which("ffmpeg")]
