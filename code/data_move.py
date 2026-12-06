@@ -12,7 +12,10 @@
    %LOCALAPPDATA%\\Evo 里的 data_location.txt，见 paths.py）→ 打开新的 Evo（--wait-pid 等这个退出）→ 托盘程序退出。
    任何一步出错：删掉复制了一半的东西，指路文件不改，接着用原来的位置
 3. 新位置的 Evo 打开后（after_start）：数据库读得出来，就删掉旧位置里搬走的那些（只删搬走的和窗口缓存，别的不动；
-   文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）
+   文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）。`_moved_from.json` 先校验结构
+   （2026-12-06：`from` 要是本机的绝对路径、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认
+   它就在旧文件夹里——数据文件夹可能来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、
+   记一行日志、照常启动
 改用那里已有的数据（use_existing）：不复制，只改指路文件、重新打开；现在的数据留在原处，不删。
 只有打包好的 Evo 能搬（用源码运行时数据在安装版的数据文件夹，见 source_run.py）。
 """
@@ -127,12 +130,9 @@ def target_for(chosen):
 
 
 def _inside(a, b):
-    """a 在 b 里面（或就是 b）。"""
-    try:
-        Path(a).resolve().relative_to(Path(b).resolve())
-        return True
-    except ValueError:
-        return False
+    """a 在 b 里面（或就是 b）。交给 paths.inside：先把 `\\\\?\\` / `\\\\.\\` 前缀去掉、normcase 再比，
+    `\\\\?\\C:\\…` 和 `C:\\…` 是同一个位置时"不能在程序文件夹里"照样拦得住（2026-12-06）。"""
+    return paths.inside(a, b)
 
 
 def _files(src):
@@ -187,6 +187,9 @@ def check(chosen, current=None, exe_dir=None):
     out["target"] = str(target)
     if not target.is_absolute() or not target.drive:
         out["problem"] = "请写完整的路径，比如 D:\\Games"
+        return out
+    if not paths.local_absolute(target):
+        out["problem"] = "请选本机的文件夹（比如 D:\\Games），网上邻居、\\\\?\\ 开头的路径不行"
         return out
     _, size = _files(current)
     out["size_mb"] = round(size / 2**20)
@@ -450,10 +453,7 @@ def remember_location(log, data_dir=None, source=None, local_dir=None, frozen=No
 
 
 def _same_path(a, b):
-    try:
-        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
-    except OSError:
-        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+    return paths.same_path(a, b)
 
 
 def relaunch(auto=False):
@@ -482,13 +482,19 @@ def relaunch_args(argv, keep_background):
 # ---------- 新的 Evo 打开后 ----------
 
 def after_start(log, data_dir=None):
-    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。"""
+    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。
+    标记文件不对（2026-12-06：数据文件夹可能来自别人的电脑——设置页"改用那份数据"，只要 evo.db 打得开就通过；
+    `from:null`、`items:[".."]`、绝对路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     marker = data_dir / MARKER
-    info = _read_json(marker)
-    if info is None:
+    if not marker.exists():
         return
-    old = Path(info.get("from", ""))
+    info = _read_json(marker)
+    problem = "读不出来（不是 JSON）" if info is None else _marker_problem(info, info.get("from") if isinstance(info, dict) else None)
+    if problem:
+        _reject_marker(marker, log, problem)
+        return
+    old = Path(info["from"])
     message = {"ok": True, "to": str(data_dir), "from": str(old), "kept": bool(info.get("keep_old")), "left": []}
     try:
         games = _games(data_dir / "data" / "evo.db") if (data_dir / "data" / "evo.db").is_file() else 0
@@ -498,8 +504,8 @@ def after_start(log, data_dir=None):
         app_settings.set_value(RESULT_KEY, message)
         marker.unlink(missing_ok=True)
         return
-    if not info.get("keep_old") and str(old) and old.resolve() != data_dir.resolve():
-        left = delete_old(old, info.get("items", []))
+    if not info.get("keep_old") and not paths.same_path(old, data_dir):
+        left = delete_old(old, info.get("items", []), log=log)
         message["left"] = left
         log(f"数据文件夹：已经搬到 {data_dir}（{games} 局），删掉了旧位置 {old} 里的数据"
             + (f"；这些没删掉：{'、'.join(left)}" if left else ""))
@@ -511,12 +517,67 @@ def after_start(log, data_dir=None):
     marker.unlink(missing_ok=True)
 
 
-def delete_old(old, items, retry=DELETE_RETRY):
-    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。"""
+def _marker_problem(info, old):
+    """_moved_from.json 的结构对不对（2026-12-06）：不是 dict、from 不是本机的绝对路径、文件夹不在、
+    里面没有 data\\evo.db（老的数据文件夹的样子）、items 不是已知的那几个名字，都不算。对返回 None。"""
+    if not isinstance(info, dict):
+        return "不是 JSON 对象"
+    if old is None or not isinstance(old, str) or not paths.local_absolute(old):
+        return f"from 不是本机的完整路径（{old!r}）"
+    folder = Path(old)
+    try:
+        if not folder.is_dir():
+            return f"from 指的文件夹不在了（{folder}）"
+        if not (folder / "data" / "evo.db").is_file():
+            return f"from 指的文件夹里没有 data\\evo.db（{folder}）"
+    except OSError as e:
+        return f"读不了 from 指的文件夹（{e}）"
+    items = info.get("items", [])
+    if not isinstance(items, list):
+        return "items 不是列表"
+    for item in items:
+        if not isinstance(item, str) or item not in ITEMS:
+            return f"items 里有不认得的名字（{item!r}）"
+        if item in (".", "..") or Path(item).is_absolute() or os.sep in item or (os.altsep and os.altsep in item):
+            return f"items 里有一项不是文件夹里的名字（{item!r}）"
+    return None
+
+
+def _reject_marker(marker, log, reason):
+    """标记文件不对：改名成 `.bad`（留着以后查），写一行日志，照常启动。"""
+    try:
+        bad = marker.with_name(marker.name + ".bad")
+        marker.replace(bad)
+        where = f"（改名为 {bad.name}）"
+    except OSError as e:
+        where = f"（改名没成功：{e}）"
+    log(f"数据文件夹：{marker} 里记的搬家信息不对（{reason}），不删任何东西{where}")
+
+
+def delete_old(old, items, retry=DELETE_RETRY, log=None):
+    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。
+    每一项都要能对回 old 里的一项才删（2026-12-06：items 可能是别人写的 `..`、绝对路径，
+    `(old / item).resolve().parent` 不等于 `old.resolve()` 就跳过、记一行日志）。"""
     old = Path(old)
-    left = []
+    log = log or _log()
+    try:
+        base = old.resolve()
+    except OSError:
+        return list(items)
+    left, skip = [], []
     for name in [*items, "webview"]:
+        if not isinstance(name, str) or not name or name in (".", "..") or Path(name).is_absolute() \
+                or os.sep in name or (os.altsep and os.altsep in name):
+            skip.append(str(name))
+            continue
         path = old / name
+        try:
+            same_parent = path.resolve().parent == base
+        except OSError:
+            same_parent = False
+        if not same_parent:
+            skip.append(name)
+            continue
         if not path.exists():
             continue
         deadline = time.monotonic() + retry
@@ -529,6 +590,8 @@ def delete_old(old, items, retry=DELETE_RETRY):
                     left.append(name)
                     break
                 time.sleep(0.5)
+    if skip:
+        log(f"数据文件夹：旧位置 {old} 里记的 {skip} 不是它里面的一项，不删")
     try:
         old.rmdir()  # 空了才删得掉（C 盘默认位置里留着指路文件，就不会空）
     except OSError:

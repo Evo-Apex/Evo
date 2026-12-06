@@ -1,0 +1,109 @@
+"""数据文件夹的位置（paths.py，2026-12-06 的加固）：本机路径以外的写法都不认。
+
+- `norm_path` / `same_path` / `inside`：`\\\\?\\C:\\…` 和 `C:\\…` 算同一个位置（以前直接比 `resolve()`，
+  盘符串是 `\\\\?\\C:` 比不出来，"不许放进程序文件夹"的检查就是这么被绕过的）；`\\\\.\\` 前缀、`..`、大小写也统一
+- `local_absolute`：只认有盘符的绝对本地路径。D:、E: 这些别的盘放行；UNC（`\\\\server\\share`）、`\\\\?\\C:\\…`、
+  `\\\\.\\…`、相对路径、含 `..` 的段不算
+- `read_pointer`：data_location.txt 里写的不是本机绝对路径时当没写（走默认位置）并记一行日志；
+  `resolve_data_dir` 跟着走默认位置，不会去连网上邻居
+- `in_captures`：`\\\\?\\C:\\…` 开头的截图也算得出在不在截图文件夹里
+
+运行：python tests/test_paths.py
+"""
+
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from fake_game import _TEMP, report  # 要在项目代码之前导入（设置临时数据文件夹）
+
+import paths
+
+ROOT = Path(tempfile.mkdtemp(prefix="evo-paths-", dir=_TEMP))
+
+
+def norm_checks():
+    out = {}
+    out["`\\\\?\\C:\\…` 和 `C:\\…` 是同一个位置（盘符串不一样，normcase 以后一样）"] = (
+        paths.norm_path("\\\\?\\C:\\Windows") == paths.norm_path("C:\\Windows") == "c:\\windows"
+        and paths.same_path("\\\\?\\C:\\Windows", "c:/windows"))
+    out["`\\\\.\\C:\\…` 也去掉前缀；`..` 解开；大小写不分"] = (
+        paths.norm_path("\\\\.\\C:\\Windows") == "c:\\windows"
+        and paths.norm_path("C:\\Games\\..\\Windows") == "c:\\windows")
+    out["`\\\\?\\UNC\\server\\share` 换成普通的 UNC 写法"] = paths.norm_path("\\\\?\\UNC\\server\\share") == "\\\\server\\share"
+    out["inside：里面、它自己算；`\\\\?\\` 开头的照样看得出来在不在程序文件夹里；隔壁不算"] = (
+        paths.inside("\\\\?\\C:\\Program Files\\Evo\\Evo Tracker Data", "C:\\Program Files\\Evo")
+        and paths.inside("C:\\Program Files\\Evo", "C:\\Program Files\\Evo")
+        and not paths.inside("C:\\Program Files\\别的", "C:\\Program Files\\Evo")
+        and not paths.inside("C:\\Program Files\\Evo2", "C:\\Program Files\\Evo"))
+    return out
+
+
+def local_checks():
+    out = {}
+    out["有盘符的绝对本地路径：放行（D 盘、E 盘这些别的盘是合法用法）"] = (
+        paths.local_absolute("D:\\Games") and paths.local_absolute("e:/evo data")
+        and paths.local_absolute('  "D:\\Evo Tracker Data"  '))
+    bad = [text for text in ("\\\\server\\share", "//server/share", "\\\\?\\C:\\Evo", "\\\\.\\C:\\Evo", "Games",
+                             "C:Games", "D:\\a\\..\\b", "", "   ", None) if paths.local_absolute(text)]
+    out[f"UNC、`\\\\?\\`、`\\\\.\\`、相对路径、含 .. 的段、空的：不算（{bad}）"] = bad == []
+    return out
+
+
+def pointer_checks():
+    out = {}
+    folder = ROOT / "pointer"
+    folder.mkdir(parents=True)
+    pointer = folder / paths.POINTER_NAME
+    real = ROOT / "数据"
+    real.mkdir()
+    pointer.write_text(str(real), encoding="utf-8")
+    out["写的本机绝对路径：用它"] = paths.read_pointer(pointer) == real
+    pointer.write_text(f'  "{real}"  \n', encoding="utf-8")
+    out["前后空白、引号去掉"] = paths.read_pointer(pointer) == real
+    pointer.write_text("", encoding="utf-8")
+    out["空的：当没写"] = paths.read_pointer(pointer) is None
+    pointer.unlink()
+    out["没有这个文件：None"] = paths.read_pointer(pointer) is None
+
+    logs, wrong = [], []
+    for text in ("\\\\attacker\\share", "//attacker/share", "\\\\?\\C:\\Evo", "\\\\.\\C:\\Evo",
+                 "Evo Tracker Data", "D:\\a\\..\\b"):
+        pointer.write_text(text, encoding="utf-8")
+        logs.clear()
+        if paths.read_pointer(pointer, logs.append) is not None or not (logs and "不是本机的完整路径" in logs[0]):
+            wrong.append((text, logs))
+    out[f"写的不是本机绝对路径（UNC、\\\\?\\、\\\\.\\、相对路径、含 ..）：当没写、记一行日志（{wrong}）"] = wrong == []
+
+    exe, local = ROOT / "p" / "apps" / "Evo", ROOT / "p" / "local" / "Evo"
+    exe.mkdir(parents=True)
+    local.mkdir(parents=True)
+    (local / paths.POINTER_NAME).write_text("\\\\attacker\\share", encoding="utf-8")
+    with mock.patch.object(paths, "_in_temp", lambda p: False):
+        found = paths.resolve_data_dir({}, True, exe, local)
+    out["指路文件不对：走默认位置（程序旁边的 Evo Tracker Data），不会去连网上邻居"] = found == (
+        exe.parent / paths.DATA_NAME, "default")
+    return out
+
+
+def captures_checks():
+    out = {}
+    in_data = Path(paths.DATA_DIR) / "captures" / "live" / "01.png"
+    out["截图在截图文件夹里：算（`\\\\?\\C:\\…` 开头的写法也算）"] = (
+        paths.in_captures(in_data) and paths.in_captures(f"\\\\?\\{in_data}"))
+    out["截图不在里面、截图文件夹本身：不算"] = (
+        not paths.in_captures(Path(paths.DATA_DIR).parent / "别的" / "01.png")
+        and not paths.in_captures(Path(paths.DATA_DIR) / "captures"))
+    return out
+
+
+def main():
+    print("数据文件夹的位置（本机路径以外的写法都不认）")
+    checks = {}
+    for part in (norm_checks, local_checks, pointer_checks, captures_checks):
+        checks.update(part())
+    return report(checks)
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)

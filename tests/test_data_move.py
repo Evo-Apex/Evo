@@ -10,6 +10,10 @@
 - 整个流程（假装是打包好的 Evo，托盘程序的几个动作换成记录）：Apex 开着不搬；搬的时候按住记录；搬完打开新的 Evo、退出
 - 老玩家：数据还在 C 盘旧的默认位置时自动搬到程序旁边；自动搬失败过、程序旁边已有数据时不自动搬
 - 用源码运行：安装版搬过家后，跟着 C 盘的指路文件找到新位置
+- 只认本机的绝对路径（2026-12-06）：UNC、`\\\\?\\C:\\…` 不能当新位置；`\\\\?\\C:\\…\\Evo` 也算得出在程序文件夹里
+- `_moved_from.json` 先校验结构再删（2026-12-06）：`from` 要是本机的绝对路径、里面有 data\\evo.db，
+  `items` 只能是 ITEMS 里那几个名字；不对就改名成 `.bad`、记日志、照常启动（不能每次打开都崩）；
+  每一项删之前再确认它就在旧文件夹里（`items:[".."]`、绝对路径都删不到外面去）
 - 设置页：用源码运行时不能改（写出原因）；"下一步"检查后显示结果；搬的时候不让改别的
 - 程序文件夹写不进去（如解压到 Program Files，2026-12-01）：真的去掉一个临时文件夹的写入权限试；总览页最上面醒目地提示、
   写出那个文件夹，没有"知道了"；能写、用源码运行时不提示
@@ -210,6 +214,71 @@ def after_start_checks():
     data_move._write_json(new / data_move.MARKER, {"from": str(old), "items": [], "keep_old": True})
     data_move.after_start(lambda _: None, new)
     out["改用那里已有的数据：原来的一样都不删"] = games_in(old) == 3 and data_move.take_result()["kept"]
+    return out
+
+
+def path_checks():
+    """2026-12-06：新位置只认本机的绝对路径；`\\\\?\\C:\\…` 算得出在不在程序文件夹里。"""
+    out = {}
+    current, exe = make_data(fresh("x/E/Evo Tracker Data")), fresh("x/E/Evo Tracker")
+    problem = lambda chosen: data_move.check(chosen, current, exe)["problem"]  # noqa: E731
+    out["网上邻居（UNC）：不搬（会让 Windows 去连、泄露 NTLM 凭据）"] = "本机" in problem("\\\\attacker\\share")
+    out["`\\\\?\\C:\\…` 开头的：不搬（norm_path 以后照样看得出在程序文件夹里）"] = "本机" in problem(f"\\\\?\\{exe}")
+    out["`\\\\.\\C:\\…` 开头的：也不搬"] = "本机" in problem(f"\\\\.\\{exe}")
+    other = Path(Path(__file__).resolve().drive + "\\")
+    if other.exists() and other.drive.upper() != Path(tempfile.gettempdir()).drive.upper():
+        folder = Path(tempfile.mkdtemp(prefix="evo-other-drive-", dir=other))
+        try:
+            out[f"放在别的盘（{other}）上的文件夹照旧能搬（合法用法）"] = data_move.check(folder, current, exe)["problem"] is None
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    else:
+        print("  （测试所在的盘就是系统临时文件夹的盘：跳过\"放在别的盘\"那一条）")
+    return out
+
+
+def bad_marker_checks():
+    """2026-12-06：_moved_from.json 来自别人的数据文件夹（设置页"改用那份数据"只要 evo.db 打得开就通过），
+    不能让它删数据文件夹以外的目录，也不能让它一抛异常就崩（标记又不会被删，下次打开还崩）。"""
+    out = {}
+    new = make_data(fresh("b/new/Evo Tracker Data"))
+    victim = make_data(fresh("b/victim"))
+    (victim / "我的笔记.txt").write_text("别删", encoding="utf-8")
+    marker, bad = new / data_move.MARKER, new / (data_move.MARKER + ".bad")
+    logs = []
+    cases = (
+        ("from 写成 null", {"from": None, "items": []}),
+        ("from 是相对路径", {"from": "..\\..\\victim", "items": []}),
+        ("from 是 UNC", {"from": "\\\\attacker\\share", "items": []}),
+        ("from 是 \\\\?\\ 开头", {"from": f"\\\\?\\{victim}", "items": []}),
+        ("from 指的文件夹不在了", {"from": str(ROOT / "b" / "不在"), "items": []}),
+        ("from 里没有 data\\evo.db", {"from": str(ROOT / "b"), "items": []}),
+        ("items 不是列表", {"from": str(victim), "items": "data"}),
+        ("items 里有 ..", {"from": str(victim), "items": [".."]}),
+        ("items 里有绝对路径", {"from": str(victim), "items": [str(victim / "data")]}),
+        ("items 里有不认得的名字", {"from": str(victim), "items": ["我的笔记.txt"]}),
+        ("不是 JSON 对象", ["from"]),
+    )
+    for name, info in cases:
+        data_move._write_json(marker, info)
+        logs.clear()
+        try:
+            data_move.after_start(logs.append, new)
+            survived = True
+        except Exception:  # noqa: BLE001  标记不对时不能抛（Evo 每次启动都会崩）
+            survived = False
+        out[f"标记不对（{name}）：不删任何东西、改名成 .bad、记一行日志、照常启动"] = (
+            survived and games_in(victim) == 3 and (victim / "我的笔记.txt").exists() and bad.is_file()
+            and not marker.exists() and data_move.take_result() is None
+            and any("记的搬家信息不对" in line for line in logs))
+
+    old = make_data(fresh("b/old"))
+    outside = make_data(fresh("b/outside"))
+    logs.clear()
+    data_move.delete_old(old, ["data", "..\\outside"], log=logs.append)
+    out["删旧位置：每一项都要是旧文件夹里的一项（带 .. 的跳过、记日志），正常的那几项照删"] = (
+        not (old / "data").exists() and not (old / "webview").exists() and outside.exists()
+        and (outside / "data").exists() and any("不是它里面的一项" in line for line in logs))
     return out
 
 
@@ -449,8 +518,9 @@ def program_dir_checks():
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (resolve_checks, pointer_checks, check_checks, move_checks, after_start_checks, flow_checks, auto_checks,
-                 relaunch_checks, source_run_checks, panel_checks, program_dir_checks):
+    for part in (resolve_checks, pointer_checks, check_checks, path_checks, move_checks, after_start_checks,
+                 bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
+                 program_dir_checks):
         checks.update(part())
     return report(checks)
 

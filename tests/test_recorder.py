@@ -3,6 +3,8 @@
 录一局本身在 test_obs_engine（内置 OBS）、test_obs（玩家自己的 OBS）。0.7.6 以前 Evo 自己用 ffmpeg 录（录 3 秒、断了重开、
 声音对齐、B 帧、检测编码器、AV1 分段）的那几组，2026-11-30 换成内置 OBS 时和代码一起删了。
 - 算码率、设置（画质、声音、自定义码率）、起文件名、超过上限删最旧的（快速剪辑的不删；_ 开头的临时文件夹不算录像）：不用 ffmpeg
+- 找 ffmpeg（2026-12-06）：设置里记的只在"看起来真是 ffmpeg"（文件名是 ffmpeg.exe，或者就在 Evo 的程序文件夹、
+  数据文件夹、%LOCALAPPDATA% 下面）时才用，否则忽略、记一行日志；Evo 自带的照旧找得到
 - 接进记录程序（match_recording.py）：开关默认关；一局开始开录、事件（倒地、被扶起、成盒、被复活、冠军、击倒对手、击杀）、
   右上角变了的时刻、结束再录 3 秒、同一局不重开、靶场不留、录不了只说一次
 - 剪高光（highlights.py）：默认勾哪些、前后几秒，算片段（重叠的合成一段、开头挪到关键帧），按事件起名；
@@ -29,11 +31,13 @@ import threading
 import time
 import wave
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+import paths
 import process_info
 import recorder
 
@@ -159,6 +163,50 @@ def pure_checks(tmp):
     out[f"好几个删不掉时日志只写一行（{len(stuck_lines)} 行，删了 {[p.name for p in locked_removed]}）"] = (
         [p.name for p in locked_removed] == ["new2.mp4"] and len(stuck_lines) == 1
         and "2 个删不掉" in stuck_lines[0] and "old.mp4" in stuck_lines[0] and "old2.mp4" in stuck_lines[0])
+    return out
+
+
+def ffmpeg_checks(tmp):
+    """2026-12-06：设置里记的 ffmpeg（recording_ffmpeg）只在"看起来真是 ffmpeg"时才用。
+    settings.json 会跟着数据文件夹一起换（设置页"改用那份数据"只查 evo.db 打得开），
+    不能让别人塞一份数据就决定跑哪个程序。"""
+    out = {}
+    exe_dir = tmp / "ffmpeg" / "程序" / "Evo"
+    data_dir = tmp / "ffmpeg" / "Evo Tracker Data"
+    local = tmp / "ffmpeg" / "local"
+    for folder in (exe_dir / "ffmpeg", data_dir / "ffmpeg",
+                   local / "Microsoft" / "WinGet" / "Packages" / "Gyan.FFmpeg_1" / "bin"):
+        folder.mkdir(parents=True)
+    bundled = exe_dir / "ffmpeg" / "ffmpeg.exe"
+    bundled.write_bytes(b"")
+    by_name = tmp / "ffmpeg" / "别处" / "FFmpeg.EXE"
+    by_name.parent.mkdir()
+    by_name.write_bytes(b"")
+    in_data = data_dir / "ffmpeg" / "ffmpeg-portable.exe"
+    in_data.write_bytes(b"")
+    in_local = local / "Microsoft" / "WinGet" / "Packages" / "Gyan.FFmpeg_1" / "bin" / "ffmpeg-7.1.exe"
+    in_local.write_bytes(b"")
+    evil = tmp / "ffmpeg" / "别人的" / "notepad.exe"
+    evil.parent.mkdir()
+    evil.write_bytes(b"")
+    logs = []
+    with mock.patch.object(paths, "EXE_DIR", exe_dir), \
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local), "EVO_FFMPEG": ""}), \
+            mock.patch.object(recorder.shutil, "which", lambda name: None):
+        out["名字就是 ffmpeg.exe（不区分大小写）：用"] = (
+            recorder.find_ffmpeg(str(by_name), data_dir, logs.append) == str(by_name) and logs == [])
+        out["名字不是 ffmpeg.exe，但在数据文件夹里：用（便携版放这儿）"] = (
+            recorder.find_ffmpeg(str(in_data), data_dir) == str(in_data))
+        out["名字不是 ffmpeg.exe，但在 %LOCALAPPDATA% 下面：用（winget 装的）"] = (
+            recorder.find_ffmpeg(str(in_local), data_dir) == str(in_local))
+        out["记的是别的程序（不在那几个文件夹里）：不用它，接着找 Evo 自带的，记一行日志"] = (
+            recorder.find_ffmpeg(str(evil), data_dir, logs.append) == str(bundled)
+            and len(logs) == 1 and "不像 ffmpeg" in logs[0])
+        out["没记过：Evo 自带的照旧找得到（正常用法回归）"] = recorder.find_ffmpeg(None, data_dir) == str(bundled)
+        logs.clear()
+        out["记的 ffmpeg 文件不在了：照旧跳过、不记日志（正常用法回归）"] = (
+            recorder.find_ffmpeg(str(tmp / "ffmpeg" / "没有" / "ffmpeg.exe"), data_dir, logs.append) == str(bundled)
+            and logs == [])
     return out
 
 
@@ -1417,6 +1465,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
+        checks.update(ffmpeg_checks(tmp))
         checks.update(highlight_checks())
         checks.update(match_checks(tmp))
         checks.update(mode_filter_checks(tmp))
