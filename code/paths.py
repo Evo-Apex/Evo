@@ -13,7 +13,9 @@
        各自用程序旁边的数据时，不会被指路文件拉到别的那份上）
     3. "指路文件" %LOCALAPPDATA%\\Evo\\data_location.txt 里写的文件夹（要存在）：数据不在 C 盘默认位置时都写一份
        （搬家时写；2026-11-30 起每次打开也写，见 data_move.remember_location）。玩家照使用说明"删掉旧程序文件夹、
-       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据
+       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据。里面写的不是本机的绝对路径（UNC、
+       \\\\?\\C:\\…、相对路径、含 .. 的段）时当没写、走默认位置并记一行日志（2026-12-06：这份文件跟着数据文件夹走，
+       可能来自别人的电脑）
     4. %LOCALAPPDATA%\\Evo 里有数据库：0.3.4 及以前的默认位置，先接着用，Evo 会自动搬到程序旁边（见 data_move.py）
     5. 程序旁边的 Evo Tracker Data（2026-10-20 用户决定的默认位置，如程序在 D:\\Evo，数据在 D:\\Evo Tracker Data），没有就建。
        程序在临时文件夹里（在压缩包里直接双击打开）或这里写不进去（如 C:\\Program Files）：用 %LOCALAPPDATA%\\Evo
@@ -22,6 +24,7 @@
 数据库里记的截图路径是相对于 DATA_DIR 的，整个数据文件夹搬家后照样能找到（不在数据文件夹里的截图记完整路径）。
 """
 
+import logging
 import os
 import sys
 import tempfile
@@ -37,13 +40,62 @@ POINTER_NAME = "data_location.txt"
 LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Evo"  # 0.3.4 及以前的默认位置；现在放"指路文件"
 
 
-def read_pointer(path):
-    """读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。"""
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    return logging.getLogger("evo").info
+
+
+def norm_path(path):
+    """把一个路径统一成能互相比的样子：先去掉 `\\\\?\\` / `\\\\.\\` 前缀（`\\\\?\\UNC\\` 换成 `\\\\`），
+    再 `realpath`（解开 `..`、短的 8.3 名字、链接）和 `normcase`（Windows 上不分大小写）。
+    2026-12-06：以前直接比 `resolve()`，`\\\\?\\C:\\…` 和 `C:\\…` 比不出来（盘符串是 `\\\\?\\C:`），
+    "不许放进程序文件夹"的检查就被这么绕过了。"""
+    text = str(path)
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[len("\\\\?\\UNC\\"):]
+    elif text.startswith(("\\\\?\\", "\\\\.\\")):
+        text = text[4:]
+    return os.path.normcase(os.path.realpath(text))
+
+
+def same_path(a, b):
+    """两个路径是不是同一个位置（`\\\\?\\C:\\…` 和 `C:\\…` 算同一个）。"""
+    return norm_path(a) == norm_path(b)
+
+
+def inside(a, b):
+    """a 在 b 里面（或就是 b）。用 norm_path 比，`\\\\?\\` 开头的路径照样看得出来在不在里面。"""
+    a, b = norm_path(a), norm_path(b).rstrip("\\/")
+    return bool(b) and (a == b or a.startswith(b + os.sep))
+
+
+def local_absolute(text):
+    """是不是"有盘符的绝对本地路径"：UNC（`\\\\server\\share`，会让 Windows 去连网上邻居、泄露 NTLM 凭据）、
+    `\\\\?\\C:\\…`、`\\\\.\\…`、相对路径、含 `..` 的段都不算。数据位置来自数据文件夹里的文件（可能来自别人的电脑），
+    只认这种（2026-12-06）；放在 D:、E: 这些别的盘照样可以。"""
+    text = str(text or "").strip().strip('"')
+    if not text or text.startswith(("\\\\", "//")):
+        return False
+    path = Path(text)
+    return path.is_absolute() and len(path.drive) == 2 and ".." not in path.parts
+
+
+def read_pointer(path, log=None):
+    """读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。
+    写的不是本机的绝对路径时当没写（2026-12-06）：这份文件跟着数据文件夹走、可能来自别人的电脑，
+    `\\\\attacker\\share` 会让 Windows 去连网上邻居（泄露 NTLM），相对路径又按当前目录走。
+    这时记一行日志，走默认位置。"""
     try:
         text = Path(path).read_text(encoding="utf-8-sig").strip()
     except OSError:
         return None
-    return Path(text) if text else None
+    text = text.strip().strip('"')
+    if not text:
+        return None
+    if not local_absolute(text):
+        (log or _log())(f"数据文件夹：{Path(path)} 里写的不是本机的完整路径（{text[:200]}），当没写，用默认位置")
+        return None
+    return Path(text)
 
 
 def has_data(folder):
@@ -174,10 +226,10 @@ def data_absolute(path):
 def in_captures(path):
     """显示、上传识别截图前查：这个文件在不在截图文件夹里（数据库里的路径被改成别的文件，也不会被发出去）。
     两个地方都算：CAPTURES_DIR 和数据文件夹里的 captures（源码运行时 CAPTURES_DIR 是项目里的 captures/，
-    用安装版打的那些局，截图在数据文件夹里）。"""
+    用安装版打的那些局，截图在数据文件夹里）。用 norm_path 比，`\\\\?\\C:\\…` 这种也算得出来。"""
     try:
-        resolved = Path(path).resolve()
-        roots = {CAPTURES_DIR.resolve(), (DATA_DIR / "captures").resolve()}
+        resolved = norm_path(path)
+        roots = {norm_path(CAPTURES_DIR), norm_path(DATA_DIR / "captures")}
     except OSError:
         return False
-    return any(root in resolved.parents for root in roots)
+    return any(resolved.startswith(root.rstrip("\\/") + os.sep) for root in roots if root)
