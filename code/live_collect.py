@@ -97,6 +97,17 @@ NO_GAME_ASK_SECONDS = 30  # 那时最多每隔这么久问一次 Apex 在不在�
 NO_GAME_GAP_SECONDS = 5  # 两张之间隔得比这还久（Evo 自己卡住、没在看画面）：这一段最多算这么多秒"没看到游戏"
 SLOW_FRAME_SECONDS = 10  # 处理一张画面超过这么久：日志写一行慢在哪几步（见 SlowFrames）
 USAGE_EVERY_SECONDS = 300  # 每隔这么久在日志里写一行 CPU、内存占用
+BURST_FAST = 0.15  # 认出画面换了以后连拍的间隔（2026-12-06）
+BURST_SECONDS = 0.8  # 一次"画面换了"以后连拍这么久：结算页、经验值页一闪而过时别整段漏掉
+# 滑动预算：BURST_WINDOW 秒里最多开 BURST_MAX_WINDOWS 次连拍。
+# 复核指出：大厅背景有动画，截屏接口几乎每次都返回新帧，如果按 feed.fresh 触发，窗口会被一直续上、
+# 菜单里变成 0.15 秒一张（后台 CPU 原则过不去）。所以改用"认出来的画面换了"触发，再加这个预算兜住
+# 认画面抖动的情况：最坏 4 次 × 0.8 秒 / 10 秒，平均约 2.8 张/秒，仍然远低于"一直连拍"。
+BURST_WINDOW = 10.0
+BURST_MAX_WINDOWS = 4
+# 只有换成这几种"要读数据的页"才连拍：结算页（队友信息、伤害）、经验值页（排位分）、大厅（段位和总分）。
+# 别的一律不连——尤其是 大厅 <-> 认不出来 之间抖动时不能反复触发。
+BURST_SCREENS = ("summary", "xp", "lobby")
 
 
 def same_match(a, b, min_fields=4, split_kda=False):
@@ -941,9 +952,11 @@ class Usage:
         if wall - self.mark[0] >= USAGE_EVERY_SECONDS:
             share = (cpu - self.mark[1]) / (wall - self.mark[0]) * 100
             shots, fresh = frames - self.frames, (frames - stale) - (self.frames - self.stale)
+            # Usage 拿不到 collect() 的 interval，这里只说"怎么截"，不报具体秒数
+            cadence = "对局中，每 0.3 秒一张" if in_match else "菜单里按间隔截，画面变了连拍"
             dark = black - self.black
             self.log(f"[{datetime.now():%H:%M:%S}] 占用：最近 {(wall - self.mark[0]) / 60:.0f} 分钟 CPU 平均 {share:.0f}% 个核，"
-                     f"内存 {memory_mb()[0]:.0f} MB（{'对局中，每 0.3 秒一张' if in_match else '每 1 秒一张'}；共截屏 {frames} 次；"
+                     f"内存 {memory_mb()[0]:.0f} MB（{cadence}；共截屏 {frames} 次；"
                      f"这段截了 {shots} 张，新画面 {fresh} 张" + (f"（全黑 {dark} 张）" if dark else "")
                      + (f"；截屏：{label}" if label else "")
                      + (f"；最慢的一张 {self.longest:.0f} 秒" if self.longest >= 1 else "") + "）")
@@ -956,6 +969,56 @@ class Usage:
         return f"CPU 平均 {cpu / wall * 100:.0f}% 个核" if wall > 0 else "CPU -"
 
 
+class BurstPlan:
+    """认出画面换了以后连拍一小段。用**画面身份**变化当触发，不用 feed.fresh——
+    大厅、结算页背景有动画，截屏接口几乎每帧都给新画面，按 fresh 触发会让窗口一直续上（复核 2026-12-06）。
+    """
+
+    def __init__(self):
+        self.starts = []   # 每次连拍的开始时刻（只留 BURST_WINDOW 秒以内的）
+        self.until = -1.0
+
+    def update(self, tick, screen, last_screen, in_match):
+        """这一刻要不要连拍。
+
+        条件是：换成的是要读数据的页（BURST_SCREENS）、上一张也是认出来的画面（不是 None）、不是在打对局、
+        而且 BURST_WINDOW 秒里的预算还没用完。
+        """
+        self.starts = [s for s in self.starts if tick - s < BURST_WINDOW]
+        switched = (screen in BURST_SCREENS and last_screen is not None and screen != last_screen)
+        if switched and not in_match and len(self.starts) < BURST_MAX_WINDOWS:
+            self.starts.append(tick)
+            self.until = tick + BURST_SECONDS
+        return tick < self.until
+
+    def seconds_used(self, tick):
+        """BURST_WINDOW 秒里已经连拍掉多少秒（测试和日志用）。"""
+        return sum(min(BURST_SECONDS, tick - s) for s in self.starts if tick - s >= 0)
+
+
+def next_wait(*, screen, burst, in_match, summary_waiting, seasons,
+              interval, fast, match_interval):
+    """这一张截完以后等多久再截下一张。
+
+    2026-12-06：菜单里是固定 1 秒一张，而结算页、经验值页常常一闪而过——按随机相位模拟 400 次，
+    **22% 的停留一帧都没采到**、只有 42% 采到 ≥2 帧（总结页要"连续两次相同"才算读全，队友伤害、
+    排位分这些就在这类页面上）。画面一变就短促连拍以后，≥2 帧的比例升到 69%，成本只涨在"画面在变"的时候。
+
+    顺序是有意的：
+    1. 总结页在等读全、经验值页、录入模式最急（要等数字停下）→ fast
+    2. 对局中固定 match_interval，**连拍不插队**（对局中画面一直在动，插队会变成 0.15 秒一张，白烧 CPU）
+    3. 刚认出画面换了、还在连拍窗口里（burst）→ BURST_FAST
+    4. 其余 → interval
+    """
+    if (summary_waiting and screen == "summary") or screen == "xp" or seasons:
+        return fast
+    if in_match:
+        return match_interval
+    if burst:
+        return BURST_FAST
+    return interval
+
+
 def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
             stop=None, deadline=None, log=print, status=None, keep_all=None, game_aspect=None, usage_root=None):
     """采集主循环：一直截屏、识别、记录，直到下面任何一种情况发生，然后安全收尾（没存完的局存下、释放截屏和识别模型）：
@@ -963,6 +1026,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     - 到达 deadline（time.monotonic() 的时刻）
     - 在终端按 Ctrl+C
     interval：平时每隔几秒截一张；fast：停在总结页、数字还没读全时，和停在经验值页时；match_interval：对局中（默认看 config/hud.json，0.3 秒）
+    画面一变（feed.fresh）还会短促连拍 BURST_SECONDS 秒（每 BURST_FAST 秒一张），对局中不插队，见 next_wait
     log：输出一行文字的函数（终端里是 print，托盘程序里写进日志文件）
     status：字典，记下的局数会实时写进 status["saved"]（托盘图标显示用）
     keep_all：保留全部截图。None = 按设置页的开关（screenshots.keep_all()），每局结束时再看一眼，
@@ -1121,6 +1185,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         return summary.saved + post.inserted
 
     frames, last_seen, warned = 0, time.monotonic(), False  # 截了几帧；最近一次认出画面的时刻
+    burst_plan = BurstPlan()   # 连拍（认出画面换了才连，见 BurstPlan）
+    last_screen = None         # 上一张认出的是什么画面（连拍用它的变化当触发）
     next_lang_check = time.monotonic()  # 下一次看设置页"游戏语言"的时刻
     try:
         while keep_going():
@@ -1195,12 +1261,13 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
 
             if status is not None:
                 status["saved"] = total()
-            if (on_summary and summary.waiting) or on_xp or seasons.showing:
-                wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
-            elif in_match.active:
-                wait = match_interval
-            else:
-                wait = interval
+            # 连拍用"认出来的画面换了"触发（不是 feed.fresh：大厅背景一直在动，fresh 常真）
+            burst = burst_plan.update(tick, screen, last_screen, in_match.active)
+            if frame is not None:
+                last_screen = screen
+            wait = next_wait(screen=screen, burst=burst, in_match=in_match.active,
+                             summary_waiting=summary.waiting, seasons=seasons.showing,
+                             interval=interval, fast=fast, match_interval=match_interval)
             time.sleep(max(0, wait - (time.monotonic() - tick)))
     except KeyboardInterrupt:
         log("已手动停止。")
