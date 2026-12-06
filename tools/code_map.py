@@ -34,6 +34,7 @@ MAX_LEN = 90  # 每行说明最多多少个字，再长就截短
 SECTIONS = [
     ("模型", "记录的主循环、截屏、画面比例和语言", [
         "code/live_collect.py", "code/game_detect.py", "code/game_window.py", "code/wgc_capture.py", "code/capture.py",
+        "code/frame_buffer.py",
         "code/layout.py",
         "code/game_aspect.py", "code/game_lang.py"]),
     ("模型", "认出画面，读结算画面和大厅", [

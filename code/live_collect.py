@@ -67,6 +67,7 @@ import ranks
 import screenshots
 import season_import
 import sounds
+import frame_buffer
 import storage
 import wgc_capture
 from eliminated import read_eliminated
@@ -1120,12 +1121,23 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     def total():
         return summary.saved + post.inserted
 
+    # 采集缓冲（2026-12-06，默认关闭）：识别在慢慢跑的时候，另开一条线程按固定频率截图、留"画面变了"的那几张。
+    # 为什么：主循环"读的时候不截图"，读一次 0.3–3 秒（读队友时 5–7 秒），这期间玩家翻过的页一帧都不留
+    # （docs/识别经验.md:87 的 0010 那局）。开关：环境变量 EVO_FRAME_BUFFER=1。
+    buffer = None
+    if frame_buffer.enabled():
+        buffer = frame_buffer.FrameBuffer(camera, log=log)
+        buffer.start()
+        log(f"采集缓冲：开着（{frame_buffer.ENV}=1），每秒最多截 {frame_buffer.BUFFER_FPS} 张、留 {frame_buffer.BUFFER_FRAMES} 张半尺寸")
+    missed_pages, missed_warned = {}, [0.0]
     frames, last_seen, warned = 0, time.monotonic(), False  # 截了几帧；最近一次认出画面的时刻
     next_lang_check = time.monotonic()  # 下一次看设置页"游戏语言"的时刻
     try:
         while keep_going():
             tick = time.monotonic()
             slow.start()
+            buf_mark = buffer.mark() if buffer is not None else 0
+
             on_summary = on_xp = False
             try:
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
@@ -1193,6 +1205,25 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
             meter.tick(in_match.active, total())
 
+            if buffer is not None:
+                missed = buffer.take(buf_mark)
+                if missed:
+                    kinds = []
+                    for _when, shot in missed:
+                        try:
+                            kind = detector.detect(shot)
+                        except Exception:  # noqa: BLE001 认不出来就算了，不能影响记录
+                            kind = None
+                        if kind in ("summary", "xp"):
+                            kinds.append(kind)
+                    if kinds:
+                        for kind in kinds:
+                            missed_pages[kind] = missed_pages.get(kind, 0) + 1
+                        if tick - missed_warned[0] > 60:  # 一分钟最多写一行，别刷屏
+                            missed_warned[0] = tick
+                            log(f"采集缓冲：刚才读的时候画面又变过，漏掉了 {len(kinds)} 张有用的画面"
+                                f"（{'、'.join(sorted(set(kinds)))}）；本次记录累计 "
+                                + "、".join(f"{k} {v} 次" for k, v in sorted(missed_pages.items())))
             if status is not None:
                 status["saved"] = total()
             if (on_summary and summary.waiting) or on_xp or seasons.showing:
@@ -1205,6 +1236,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     except KeyboardInterrupt:
         log("已手动停止。")
     finally:
+        if buffer is not None:
+            buffer.stop()
         now = datetime.now()
         summary.finish()
         summary.catch_up()
