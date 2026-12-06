@@ -141,6 +141,7 @@ def snip_from(state, img):
     snip = Snip.__new__(Snip)
     snip.map, snip.sx, snip.box, snip.base = mapping, mapping.sx, state["box"], state["base"]
     snip.x0, snip.y0, snip.img = state["x0"], state["y0"], img
+    snip._thumb = None  # 不走 __init__，缓存的缩略图也要补上，不然调 thumb() 会报错
     return snip
 
 
@@ -464,7 +465,7 @@ class MatchRecorder:
                 continue
             mask = cell >= cfg["level"]
             last = self.kp_last.get(name)
-            if last is None or mask.shape != last.shape or float(np.mean(mask != last)) >= cfg["change"]:
+            if last is None or mask.shape != last.shape or np.count_nonzero(mask != last) / mask.size >= cfg["change"]:
                 self.kp_last[name] = mask
                 changed = True
         if changed and len(self.kp_snips) < cfg["max_snips"]:
