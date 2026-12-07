@@ -3207,3 +3207,32 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .sq-rate-card-row { flex-wrap: wrap; }
   .sq-rate-card-text { flex-basis: 100%; }
 }
+
+/* ---- 数据页「排位 / 匹配分开看」：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2） ---- */
+.stats-kd { margin-bottom: 16px; }
+.stats-kd-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+/* 窄了就变成一列（和别的卡片一致：按内容区宽度算，不按窗口） */
+@container page (max-width: 820px) { .stats-kd-row { grid-template-columns: 1fr; } }
+.stats-kd-col { min-width: 0; }
+.stats-kd-mode { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.stats-kd-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stats-kd .stat-card { padding: 10px 12px; border-radius: 8px; background: var(--card-2, rgba(127,127,127,.08)); }
+.stats-kd .stat-label { color: var(--muted); font-size: 12px; }
+.stats-kd .stat-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.stats-kd .stat-sub { margin-top: 2px; color: var(--muted); font-size: 11px; }
+.stats-kd-chart { margin-top: 14px; }
+.stats-kd-chart + .stats-kd-chart { margin-top: 20px; }
+.stats-kd-chart svg + .chart-tick { pointer-events: none; }
+.stats-kd-chart .chart-title { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+/* 曲线框：和总览的 RP 走势同一套做法（SVG 用 viewBox 拉伸，刻度和终点圆点是 HTML，不跟着变形） */
+.stats-kd-chart .chart-box { position: relative; height: 140px; }
+.stats-kd-chart .chart-box svg { width: calc(100% - 44px); height: 100%; display: block; overflow: visible; }
+.stats-kd-chart .chart-area { fill: var(--chart-fill, rgba(90, 160, 255, .14)); stroke: none; }
+.stats-kd-chart .chart-line { fill: none; stroke: var(--p3-bg, #4a9eff); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.stats-kd-chart .chart-tick { position: absolute; right: 0; width: 40px; text-align: right; transform: translateY(-50%); color: var(--muted);
+  font-size: 11px; font-variant-numeric: tabular-nums; padding-left: 2px; pointer-events: none; }
+.stats-kd-chart .chart-end { position: absolute; right: 41px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--p3-bg, #4a9eff); transform: translateY(-50%); }
+.stats-kd-chart .chart-empty { color: var(--muted); font-size: 12px; padding: 24px 0; text-align: center; }
+.stats-kd .card-note { margin: 4px 0 0; color: var(--muted); font-size: 12px; }

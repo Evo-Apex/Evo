@@ -1,4 +1,4 @@
-"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
+﻿"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
 不用截图，不开浏览器（用 Flask 自带的测试客户端）。
 
 - 导航里有"数据"，在"战绩"和"赛季"之间（"赛季"2026-11-01 加的）；没有对局时显示空白提示
@@ -223,6 +223,67 @@ def mode_parity_checks(path):
     return {"内存筛选和战绩页的 SQL 筛选逐档一样（认不出的模式值算进其他）": same and weird_in_other}
 
 
+def kd_checks():
+    """排位 / 匹配分开看 KD、场均伤害和两条曲线（2026-12-07 需求 2）。
+
+    口径（和 panel_app._kd_numbers 一致）：storage 没有 deaths 列，也不加列；照 code/squad_card.py 的做法，
+    阵亡 = 局数 − 冠军局数，KD = 击杀总数 ÷ 阵亡数，封顶 99、两位小数。
+    手算：排位 3+2+5+1+4+0 = 15 杀、6 局 1 次吃鸡 → 阵亡 5 → KD 3.00，
+          场均伤害 (1200+800+1500+600+2100+250)/6 = 1,075；
+          匹配 1+4+2+6+0+3 = 16 杀、6 局 1 次吃鸡 → 阵亡 5 → KD 3.20，
+          场均 (400+900+1100+2400+120+1000)/6 = 987。
+    """
+    out = {}
+    path = new_db("stats-kd")
+    panel_app.app.config.update(DB=path)
+    db = storage.connect(path)
+    rows = (("ranked", 1, 3, 1200), ("ranked", 5, 2, 800), ("ranked", 9, 5, 1500),
+            ("ranked", 4, 1, 600), ("ranked", 2, 4, 2100), ("ranked", 11, 0, 250),
+            ("pubs", 3, 1, 400), ("pubs", 7, 4, 900), ("pubs", 2, 2, 1100),
+            ("pubs", 1, 6, 2400), ("pubs", 15, 0, 120), ("pubs", 8, 3, 1000))
+    for i, (mode, place, kills, damage) in enumerate(rows):
+        storage.insert_match(db, {"ended_at": f"2026-11-{20 + i // 6:02d} {10 + i % 6:02d}:00:00",
+                                  "mode": mode, "placement": place, "kills": kills, "damage": damage,
+                                  "player_name": "测试玩家", "needs_review": 0})
+    data = panel_app.mode_kd(storage.all_matches(db, ["测试玩家"]))
+    out[f"排位 KD {data['ranked']['numbers']['kd']}（15 杀 / 5 死，手算 3.00）"] = (
+        data["ranked"]["numbers"]["kd"] == "3.00")
+    out[f"匹配 KD {data['pubs']['numbers']['kd']}（16 杀 / 5 死，手算 3.20）"] = (
+        data["pubs"]["numbers"]["kd"] == "3.20")
+    out["排位 6 局、匹配 6 局（分开统计，不混）"] = (
+        data["ranked"]["numbers"]["games"] == 6 and data["pubs"]["numbers"]["games"] == 6)
+    out[f"场均伤害带千分位（排位 {data['ranked']['avg_damage']}，匹配 {data['pubs']['avg_damage']}）"] = (
+        data["ranked"]["avg_damage"] == "1,075" and data["pubs"]["avg_damage"] == "987")
+    out["两条曲线都在（伤害、KD），KD 是累计值"] = (
+        bool(data["ranked"]["damage"]) and bool(data["ranked"]["kd"])
+        and [p[2] for p in data["ranked"]["kd"]["points"]][:2] == ["3", "5"])
+    curve = data["ranked"]["damage"]
+    coords = [tuple(float(n) for n in pair.split(",")) for pair in curve["line"].split()]
+    out["曲线坐标都在画布里、刻度不超过 3 个"] = (
+        all(0 <= x <= curve["w"] and 0 <= y <= curve["h"] for x, y in coords) and len(curve["y_ticks"]) <= 3)
+    empty = panel_app.mode_kd([])
+    out["没有对局时 KD 写「—」、不画曲线（不写 0）"] = (
+        empty["all"]["numbers"]["kd"] == "—" and empty["all"]["damage"] is None)
+    wins = panel_app.mode_kd([{"mode": "ranked", "placement": 1, "kills": 4, "damage": 100,
+                              "ended_at": "2026-11-20 10:00:00", "review_note": None}])
+    out[f"全是冠军（阵亡 0）不除零：KD {wins['ranked']['numbers']['kd']}"] = (
+        wins["ranked"]["numbers"]["kd"] == "4.00")
+    # 页面：这个库就是我上面造的那 12 局（app 的 DB 还是它），用 test_client 渲染
+    # 注意 session["account"] 存的是账号 **id**（数字），不是名字——存名字会退回"最近玩过的那个账号"
+    panel_app.app.config.update(DB=path)
+    mine = next(a["id"] for a in storage.accounts(db) if "测试玩家" in a["raw"])
+    client = panel_app.app.test_client()
+    with client.session_transaction() as s:
+        s["account"] = mine
+    page = client.get("/stats?range=all").get_data(as_text=True)
+    out["数据页有这块、两颗 KD 都对"] = ("排位 / 匹配分开看" in page and "3.00" in page and "3.20" in page)
+    out["这块在筛选按钮下面（不挡着筛选）"] = page.index("排位 / 匹配分开看") > page.index("统计范围")
+    out["完整表格页不重复摆这一块"] = (
+        "排位 / 匹配分开看" not in client.get("/stats/weapons?range=all").get_data(as_text=True))
+    db.close()
+    return out
+
+
 def main():
     print("数据页：常一起玩的队友、传奇表现、传奇组合、和队友一起的 RP 走势")
     path = new_db("stats")
@@ -378,9 +439,11 @@ def main():
         **mode_parity_checks(path),
         **combos,
         **curve_checks(everything, cards, recent_mates, ref),
+        **kd_checks(),
     }
     return report(checks)
 
 
 if __name__ == "__main__":
     raise SystemExit(0 if main() else 1)
+

@@ -894,6 +894,102 @@ def group_numbers(rows):
     }
 
 
+KD_MODES = ("ranked", "pubs")  # 需求 2（2026-12-07 用户要的）：数据页能单独看排位、匹配
+SERIES_W, SERIES_H = 600, 200  # 这两条曲线（伤害、KD）的坐标范围，网页上按卡片宽度拉伸
+
+
+def _kd_numbers(rows):
+    """这一组对局的 KD（2026-12-07）。storage 没有 deaths 列，也不加列：
+    照 code/squad_card.py 的做法，用「局数 − 冠军局数」当阵亡数（吃鸡那一局没死），
+    KD = 击杀总和 / 阵亡数，阵亡 0 时按击杀数算（不给无穷大），封顶 99，保留两位小数。
+    读不到击杀的局（开局就退、只有经验值页的计计数）照 group_numbers 的规矩不算进去。"""
+    rows = [r for r in rows if in_stats(r)]
+    kills = [r["kills"] for r in rows if r["kills"] is not None
+             and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
+    placements = [r["placement"] for r in rows if r["placement"] is not None]
+    wins = sum(1 for p in placements if p == 1)
+    deaths = max(0, len(kills) - wins)
+    total = sum(kills)
+    if not kills:
+        return {"kd": "—", "kills": "—", "deaths": "—", "games": len(rows)}
+    value = min(99.0, total / deaths if deaths else float(total))
+    return {"kd": f"{value:.2f}", "kills": str(total), "deaths": str(deaths), "games": len(rows)}
+
+
+def _series(rows, key, normalizer=None):
+    """一条曲线：按对局先后取 key 这一列（读不到的局跳过），照 curve_chart 那套算坐标。
+    normalizer: 每局的值 → 画哪个数（KD 曲线用"累计击杀 / 累计阵亡"而不是每局的比值，避免 0 除和抖动）。"""
+    points = []
+    for r in rows:
+        value = r[key]
+        if value is None:
+            continue
+        points.append((r["ended_at"] or "", value))
+    if not points:
+        return None
+    values = [normalizer(i) if normalizer else v for i, (_, v) in enumerate(points, 1)]
+    low, high = min(values), max(values)
+    if high == low:  # 一条平的线：上下各留一点，否则算出来除以 0
+        low, high = low - 1, high + 1
+    pad = (high - low) * 0.08
+    low, high = low - pad, high + pad
+
+    def x(i):
+        return i / max(1, len(values) - 1) * SERIES_W
+
+    def y(v):
+        return SERIES_H - (v - low) / (high - low) * SERIES_H
+
+    step = nice_step(high - low, 3)  # 最多 3 个刻度：两列并排时地方窄，多了会挤在一起
+    ticks = list(range(math.ceil(low / step) * step, math.floor(high / step) * step + 1, step))
+    return {
+        "w": SERIES_W,
+        "h": SERIES_H,
+        "n": len(values),
+        "line": " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values)),
+        "area": f"0,{SERIES_H} " + " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values))
+                + f" {SERIES_W},{SERIES_H}",
+        "end": {"left": 100.0, "top": round(y(values[-1]) / SERIES_H * 100, 2)},
+        "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
+        "points": [[round(x(i) / SERIES_W * 100, 2), round(y(v) / SERIES_H * 100, 2), f"{v:g}", when]
+                   for i, ((when, _), v) in enumerate(zip(points, values))],
+    }
+
+
+def mode_kd(rows):
+    """三种看法各算一份（全部 / 排位 / 匹配），给数据页的数字卡和曲线用（2026-12-07 需求 2）。"""
+    out = {}
+    for key in ("all",) + KD_MODES:
+        picked = rows if key == "all" else mode_rows(rows, key)
+        numbers = _kd_numbers(picked)
+        # KD 曲线：累计击杀 / 累计阵亡（和 _kd_numbers 同一个口径，逐局累加）
+        running_kills = running_deaths = 0
+        kd_values = []
+        ordered = [r for r in picked if in_stats(r) and r["kills"] is not None
+                   and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
+        for r in ordered:
+            running_kills += r["kills"]
+            if r["placement"] != 1:
+                running_deaths += 1
+            raw = running_kills / running_deaths if running_deaths else running_kills
+            # 和数字卡一样保留两位：图上的标签不会一会儿 2.5、一会儿 2.33333
+            kd_values.append(round(min(99.0, raw), 2))
+        kd_curve = None
+        if kd_values:
+            kd_curve = _series([{"ended_at": r["ended_at"], "kd": v} for r, v in zip(ordered, kd_values)],
+                               "kd")
+        damages = [r["damage"] for r in picked if r["damage"] is not None]
+        out[key] = {
+            "name": {"all": "全部", "ranked": "排位", "pubs": "匹配"}[key],
+            "numbers": numbers,
+            # 场均伤害在这里算好、带千分位（模板里算会打出 986.6666666666666）
+            "avg_damage": f"{sum(damages) / len(damages):,.0f}" if damages else "—",
+            "damage": _series(picked, "damage"),
+            "kd": kd_curve,
+        }
+    return out
+
+
 def stat_cards(rows):
     n = group_numbers(rows)
     return [
@@ -1643,6 +1739,8 @@ def stats(part=None):
         total=len(rows),
         in_range_count=len(in_range),
         everyone=group_numbers(in_range),  # 参照：这个范围里的所有对局
+        # 排位 / 匹配分开看（2026-12-07 需求 2）：数字卡和两条曲线；只在卡片那页摆，完整表格页不重复
+        kd=None if part else mode_kd(in_range),
         mates=mates,
         min_mate_games=MIN_MATE_GAMES,
         curves=curves,
