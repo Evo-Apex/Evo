@@ -385,7 +385,7 @@ class MatchRecorder:
         if screen != "match_start" and self._check_mode(in_match) is False:
             return
         self.rules = self.rules or recorder.load_rules()
-        ffmpeg = recorder.find_ffmpeg(settings.get("recording_ffmpeg"), self.data_dir)
+        ffmpeg = recorder.find_ffmpeg(self.data_dir)
         out_dir = Path(settings.get("recording_dir") or self.data_dir / "recordings")
         if obs_control.strategy(settings) == "obs":
             ready = self._ensure_obs(settings)
