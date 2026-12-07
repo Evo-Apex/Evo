@@ -898,25 +898,37 @@ KD_MODES = ("ranked", "pubs")  # 需求 2（2026-12-07 用户要的）：数据�
 SERIES_W, SERIES_H = 600, 200  # 这两条曲线（伤害、KD）的坐标范围，网页上按卡片宽度拉伸
 
 
+def kd_rows(rows):
+    """能拿来算 KD 的局（2026-12-07）：读到了击杀、不是"计分次数"那种、**而且名次读得出来**。
+
+    名次读不出来的局排除掉——不然"不知道有没有吃鸡"会被当成阵亡算进分母（原则 4：读不到的不硬算）。
+    按 ended_at 排序（KD 曲线是累计值，顺序会影响形状）。
+    """
+    picked = [r for r in rows
+              if in_stats(r) and r["kills"] is not None and r["placement"] is not None
+              and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
+    return sorted(picked, key=lambda r: r["ended_at"] or "")  # 稳定排序：同一时刻保持进来的顺序
+
+
 def _kd_numbers(rows):
     """这一组对局的 KD（2026-12-07）。storage 没有 deaths 列，也不加列：
     照 code/squad_card.py 的做法，用「局数 − 冠军局数」当阵亡数（吃鸡那一局没死），
     KD = 击杀总和 / 阵亡数，阵亡 0 时按击杀数算（不给无穷大），封顶 99，保留两位小数。
-    读不到击杀的局（开局就退、只有经验值页的计计数）照 group_numbers 的规矩不算进去。"""
-    rows = [r for r in rows if in_stats(r)]
-    kills = [r["kills"] for r in rows if r["kills"] is not None
-             and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
-    placements = [r["placement"] for r in rows if r["placement"] is not None]
-    wins = sum(1 for p in placements if p == 1)
-    deaths = max(0, len(kills) - wins)
-    total = sum(kills)
-    if not kills:
-        return {"kd": "—", "kills": "—", "deaths": "—", "games": len(rows)}
+
+    分子分母都只从 kd_rows() 里出——和 mode_kd 的曲线共用同一份清单，两处不会对不上。
+    """
+    picked = kd_rows(rows)
+    total = sum(r["kills"] for r in picked)
+    wins = sum(1 for r in picked if r["placement"] == 1)
+    deaths = len(picked) - wins
+    if not picked:
+        return {"kd": "—", "kills": "—", "deaths": "—", "games": len([r for r in rows if in_stats(r)])}
     value = min(99.0, total / deaths if deaths else float(total))
-    return {"kd": f"{value:.2f}", "kills": str(total), "deaths": str(deaths), "games": len(rows)}
+    return {"kd": f"{value:.2f}", "kills": str(total), "deaths": str(deaths),
+            "games": len([r for r in rows if in_stats(r)])}
 
 
-def _series(rows, key, normalizer=None):
+def _series(rows, key, normalizer=None, fmt=None):
     """一条曲线：按对局先后取 key 这一列（读不到的局跳过），照 curve_chart 那套算坐标。
     normalizer: 每局的值 → 画哪个数（KD 曲线用"累计击杀 / 累计阵亡"而不是每局的比值，避免 0 除和抖动）。"""
     points = []
@@ -951,7 +963,8 @@ def _series(rows, key, normalizer=None):
                 + f" {SERIES_W},{SERIES_H}",
         "end": {"left": 100.0, "top": round(y(values[-1]) / SERIES_H * 100, 2)},
         "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
-        "points": [[round(x(i) / SERIES_W * 100, 2), round(y(v) / SERIES_H * 100, 2), f"{v:g}", when]
+        "points": [[round(x(i) / SERIES_W * 100, 2), round(y(v) / SERIES_H * 100, 2),
+                    (fmt or (lambda n: f"{n:g}"))(v), when]
                    for i, ((when, _), v) in enumerate(zip(points, values))],
     }
 
@@ -965,8 +978,7 @@ def mode_kd(rows):
         # KD 曲线：累计击杀 / 累计阵亡（和 _kd_numbers 同一个口径，逐局累加）
         running_kills = running_deaths = 0
         kd_values = []
-        ordered = [r for r in picked if in_stats(r) and r["kills"] is not None
-                   and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
+        ordered = kd_rows(picked)  # 和数字卡共用同一份清单、同一套排序
         for r in ordered:
             running_kills += r["kills"]
             if r["placement"] != 1:
@@ -977,7 +989,7 @@ def mode_kd(rows):
         kd_curve = None
         if kd_values:
             kd_curve = _series([{"ended_at": r["ended_at"], "kd": v} for r, v in zip(ordered, kd_values)],
-                               "kd")
+                               "kd", fmt=lambda n: f"{n:.2f}")  # 和数字卡一样两位，图上不会一会儿 2.5
         damages = [r["damage"] for r in picked if r["damage"] is not None]
         out[key] = {
             "name": {"all": "全部", "ranked": "排位", "pubs": "匹配"}[key],

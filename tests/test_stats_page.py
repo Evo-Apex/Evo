@@ -1,4 +1,4 @@
-﻿"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
+"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
 不用截图，不开浏览器（用 Flask 自带的测试客户端）。
 
 - 导航里有"数据"，在"战绩"和"赛季"之间（"赛季"2026-11-01 加的）；没有对局时显示空白提示
@@ -256,7 +256,7 @@ def kd_checks():
         data["ranked"]["avg_damage"] == "1,075" and data["pubs"]["avg_damage"] == "987")
     out["两条曲线都在（伤害、KD），KD 是累计值"] = (
         bool(data["ranked"]["damage"]) and bool(data["ranked"]["kd"])
-        and [p[2] for p in data["ranked"]["kd"]["points"]][:2] == ["3", "5"])
+        and [p[2] for p in data["ranked"]["kd"]["points"]][:2] == ["3.00", "5.00"])
     curve = data["ranked"]["damage"]
     coords = [tuple(float(n) for n in pair.split(",")) for pair in curve["line"].split()]
     out["曲线坐标都在画布里、刻度不超过 3 个"] = (
@@ -268,6 +268,31 @@ def kd_checks():
                               "ended_at": "2026-11-20 10:00:00", "review_note": None}])
     out[f"全是冠军（阵亡 0）不除零：KD {wins['ranked']['numbers']['kd']}"] = (
         wins["ranked"]["numbers"]["kd"] == "4.00")
+    # 口径一致性（2026-12-07 自动审查）：卡片和曲线必须用同一份"能算 KD 的局"
+    mixed = [
+        # 冠军但没读到击杀：整局排除（不能少算一个冠军、也不能算一次阵亡）
+        {"mode": "ranked", "placement": 1, "kills": None, "damage": 900, "ended_at": "2026-11-01 10:00:00",
+         "review_note": None},
+        # 名次读不出：排除（不能当成阵亡）
+        {"mode": "ranked", "placement": None, "kills": 9, "damage": 2000, "ended_at": "2026-11-01 10:10:00",
+         "review_note": None},
+        {"mode": "ranked", "placement": 5, "kills": 2, "damage": 500, "ended_at": "2026-11-01 10:20:00",
+         "review_note": None},
+        {"mode": "ranked", "placement": 9, "kills": 3, "damage": 700, "ended_at": "2026-11-01 10:30:00",
+         "review_note": None},
+    ]
+    data2 = panel_app.mode_kd(mixed)
+    # 只剩两局能算：2 + 3 = 5 杀，没有冠军 → 阵亡 2 → 2.50
+    out[f"冠军局没读到击杀不算阵亡（KD {data2['ranked']['numbers']['kd']}，应为 2.50）"] = (
+        data2["ranked"]["numbers"]["kd"] == "2.50")
+    out[f"名次读不出的局不参与 KD（杀 {data2['ranked']['numbers']['kills']}，应为 5）"] = (
+        data2["ranked"]["numbers"]["kills"] == "5")
+    points = data2["ranked"]["kd"]["points"]
+    out[f"卡片 KD 和曲线终点一致（{points[-1][2] if points else None}）"] = (
+        bool(points) and points[-1][2] == data2["ranked"]["numbers"]["kd"])
+    out[f"曲线只画能算 KD 的局（{data2['ranked']['kd']['n']} 个点，应为 2）"] = (
+        data2["ranked"]["kd"]["n"] == 2)
+
     # 页面：这个库就是我上面造的那 12 局（app 的 DB 还是它），用 test_client 渲染
     # 注意 session["account"] 存的是账号 **id**（数字），不是名字——存名字会退回"最近玩过的那个账号"
     panel_app.app.config.update(DB=path)
