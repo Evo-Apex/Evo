@@ -39,6 +39,7 @@
 
 import atexit
 import ctypes
+import export_jobs
 import json
 import logging
 import os
@@ -1204,3 +1205,23 @@ def save_folder():
     if left:
         text += f"。原来的 {left} 个录像没有搬，还在 {old}；想在录像页里看，把里面按月份分的文件夹搬到新位置"
     return _done("folder", text, reload=True)
+
+
+@bp.route("/recordings/export", methods=["POST"])
+def export():
+    """一键出片：只排任务，真正的活在后台线程里（2026-12-08）。"""
+    body = request.get_json(silent=True) or {}
+    group = str(body.get("group") or "").strip()
+    if not group or "/" in group or "\\" in group:
+        return jsonify({"ok": False, "error": "录像不对"})
+    video = folder() / f"{group}.mp4"
+    if not video.is_file():
+        return jsonify({"ok": False, "error": "找不到这个录像"})
+    ok, message = export_jobs.start(group, body.get("platform"), bool(body.get("subtitles")))
+    return jsonify({"ok": ok, "message": message})
+
+
+@bp.route("/recordings/export/status")
+def export_status():
+    """页面轮询出片进度。"""
+    return jsonify(export_jobs.status(request.args.get("group") or ""))
