@@ -1026,6 +1026,20 @@ class Usage:
         return f"CPU 平均 {cpu / wall * 100:.0f}% 个核" if wall > 0 else "CPU -"
 
 
+CHAMPION_EVERY = 3  # 对局中每 3 张查一次"冠军横幅"（2026-12-08：它占 detect 的 3.4 ms，横幅会停留几秒）
+
+
+def champion_skip(active, last_screen, frames):
+    """这次要不要跳过"冠军横幅"的比对（2026-12-08）。返回要跳过的画面名元组。
+
+    只在**对局中**、并且不是每 CHAMPION_EVERY 张时才跳；上一张刚认出冠军、或者刚看到淘汰画面时不跳
+    （冠军横幅可能紧接着出现，别晚认）。
+    """
+    if not active or last_screen in ("champion", "eliminated"):
+        return ()
+    return ("champion",) if frames % CHAMPION_EVERY else ()
+
+
 def classify(feed, have_screen, last_screen, detect, frame):
     """这次画面属于哪一种（2026-12-07）：画面没变（截屏沿用上一张，内容逐字节相同）就复用上一次的结论，
     不重跑认画面（2560×1440 上一张 7.7 ms）；有新画面、或者还没认过一次，才真的认。
@@ -1231,7 +1245,10 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             if frame is not None:
                 frames += 1
                 aspect.check(frame)  # 游戏画面比例（16:10、4:3 时界面摆法不一样，见 layout.py）
-                screen, have_screen = classify(feed, have_screen, last_screen, detector.detect, frame)
+                skip = champion_skip(in_match.active, last_screen, frames)
+                screen, have_screen = classify(
+                    feed, have_screen, last_screen,
+                    lambda f: detector.detect(f, skip), frame)
                 last_screen = screen
                 if detector.lang != lang:
                     lang = detector.lang

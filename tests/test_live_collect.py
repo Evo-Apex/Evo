@@ -220,10 +220,77 @@ def classify_checks():
     return out
 
 
+def champion_skip_checks():
+    """冠军横幅降频的规则（2026-12-08）：只在弹（对局中）跳过；刚认出冠军、刚看到淘汰画面时不跳。"""
+    out = {}
+    out["对局中、不是每第 3 张：跳过冠军横幅"] = live_collect.champion_skip(True, None, 1) == ("champion",)
+    out["对局中、正好第 3 张：不跳（整张查一遍）"] = live_collect.champion_skip(True, None, 3) == ()
+    out["不在对局中（大厅、菜单）：永远不跳"] = all(
+        live_collect.champion_skip(False, last, n) == ()
+        for last in (None, "lobby", "champion") for n in (1, 2, 3))
+    out["上一张刚认出冠军：不跳（别把横幅漏掉）"] = live_collect.champion_skip(True, "champion", 1) == ()
+    out["刚看到淘汰画面：不跳"] = live_collect.champion_skip(True, "eliminated", 2) == ()
+    return out
+
+
+def detect_skip_checks():
+    """detect(skip=...) 真的跳过那个画面（2026-12-08，对局中给冠军横幅降频用）。"""
+    out = {}
+    import json
+    from pathlib import Path as _Path
+
+    import screens
+
+    cfg = json.loads((_Path(__file__).resolve().parent.parent / "config" / "screens.json")
+                     .read_text(encoding="utf-8"))
+    det = screens.ScreenDetector.__new__(screens.ScreenDetector)
+    det.cfg = cfg
+    called = []
+
+    def check(frame, name):
+        called.append(name)
+        return name == "summary"  # 只有 summary 命中
+
+    det.check = check
+    got = det.detect(None)
+    out[f"不跳过时能认出 summary（{got}）"] = got == screens.screen_of(cfg, "summary")
+    called.clear()
+    got = det.detect(None, ("champion",))
+    out[f"跳过 champion 时照样认出 summary（{got}）"] = got == screens.screen_of(cfg, "summary")
+    out[f"跳过 champion 时没查它（查到：{called[:3]}）"] = "champion" not in called
+    # 什么都不命中时会把所有画面扫一遍：这时才看得出"跳过 champion"有没有真的生效
+    def nothing(frame, name):
+        called.append(name)
+        return False
+
+    det.check = nothing
+    called.clear()
+    det.detect(None)
+    out[f"不跳过时整轮扫一遍、会查 champion（{called[:4]}…）"] = "champion" in called
+    called.clear()
+    det.detect(None, ("champion",))
+    out[f"跳过时整轮扫一遍、没查 champion（{called[:4]}…）"] = "champion" not in called and called
+
+    class Fake:
+        def __init__(self):
+            self.seen = []
+
+        def detect(self, frame, skip=()):
+            self.seen.append(skip)
+            return None
+
+    fake = Fake()
+    games = screens.GameScreens.__new__(screens.GameScreens)
+    games.locked, games.lang, games.detectors, games.log = True, "zh", {"zh": fake}, lambda *a: None
+    games.detect(None, ("champion",))
+    out[f"锁定语言时 skip 也传得下去（{fake.seen}）"] = fake.seen == [("champion",)]
+    return out
+
+
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
-                   **classify_checks()})
+                   **classify_checks(), **champion_skip_checks(), **detect_skip_checks()})
 
 
 if __name__ == "__main__":

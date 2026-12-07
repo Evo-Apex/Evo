@@ -170,8 +170,11 @@ class ScreenDetector:
             return True
         return False
 
-    def detect(self, frame):
+    def detect(self, frame, skip=()):
+        """认这是哪个画面。skip：这次不查的画面名（2026-12-08，对局中给 champion 降频用）。"""
         for name in self.cfg["screens"]:
+            if name in skip:
+                continue
             if self.check(frame, name):
                 return screen_of(self.cfg, name)
         return None
@@ -227,12 +230,15 @@ class GameScreens:
         return [name if lang == game_lang.DEFAULT else f"{lang}:{name}"
                 for lang, d in self.detectors.items() for name in d.missing]
 
-    def detect(self, frame):
+    def detect(self, frame, skip=()):
+        """认这是哪个画面。skip：这次不查的画面名（2026-12-08，对局中给 champion 降频用）。"""
         if self.locked:
-            return self.detectors[self.lang].detect(frame)
+            return self.detectors[self.lang].detect(frame, skip)
         order = [self.lang] + [lang for lang in self.detectors if lang != self.lang]
         names = dict.fromkeys(name for lang in order for name in self.detectors[lang].cfg["screens"])  # 有的语言多几项
         for name in names:
+            if name in skip:
+                continue
             matched = [lang for lang in order if name in self.detectors[lang].cfg["screens"]
                        and self.detectors[lang].check(frame, name)]
             if not matched:
