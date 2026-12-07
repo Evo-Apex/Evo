@@ -108,5 +108,12 @@ def checks():
     return {**plan_checks(), **state_checks(), **route_checks(), **page_checks()}
 
 
+def main():
+    # run_all.py 用 --one 模块名 在单独的进程里跑一组，调的就是 main()：必须返回 True/False/None（跳过）。
+    # 只写 __main__ 那一段的话，单独跑能过，用 run_all 跑会 AttributeError 挂掉（2026-12-08）。
+    print("一键出片：计划切片、任务状态机、路由、页面有按钮")
+    return report(checks())
+
+
 if __name__ == "__main__":
-    report(checks())
+    raise SystemExit(0 if main() is not False else 1)
