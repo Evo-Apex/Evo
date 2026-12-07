@@ -1,7 +1,8 @@
 """进程的内存、CPU 占用，本程序的优先级和省电限速，用 Windows 自带的功能（ctypes），不需要安装别的包。
 
 记录程序用它把自己设成低优先级（CPU 紧张时让游戏优先），读结算画面时不让 Windows 降频（set_full_speed），
-并在日志里报告内存。总览页的「Evo 占用」用 snapshot、system_times 量 Evo 全部进程（见 evo_usage.py）。
+给 Evo 自己起的子进程（ffmpeg）开省电限速（throttle），并在日志里报告内存。总览页的「Evo 占用」用 snapshot、
+system_times 量 Evo 全部进程（见 evo_usage.py）。
 
 snapshot 和任务管理器一样，向 Windows 要一份所有进程的列表（NtQuerySystemInformation；game_detect.py 用的
 Toolhelp32 也是从这里取的），里面就有每个进程的 CPU 时间和"专用工作集"（任务管理器默认显示的"内存"）。
@@ -14,6 +15,7 @@ from collections import namedtuple
 from ctypes import wintypes
 
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+PROCESS_SET_INFORMATION = 0x0200
 PROCESS_POWER_THROTTLING = 4  # SetProcessInformation 的 ProcessPowerThrottling
 POWER_THROTTLING_EXECUTION_SPEED = 0x1
 
@@ -41,6 +43,10 @@ class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
 _kernel32 = ctypes.WinDLL("kernel32")
 _psapi = ctypes.WinDLL("psapi")
 _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_kernel32.OpenProcess.restype = wintypes.HANDLE
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_kernel32.CloseHandle.restype = wintypes.BOOL
 _kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
 _kernel32.SetProcessInformation.restype = wintypes.BOOL
@@ -200,3 +206,25 @@ def set_full_speed(on):
     state = PROCESS_POWER_THROTTLING_STATE(1, POWER_THROTTLING_EXECUTION_SPEED if on else 0, 0)
     return bool(_kernel32.SetProcessInformation(_kernel32.GetCurrentProcess(), PROCESS_POWER_THROTTLING,
                                                 ctypes.byref(state), ctypes.sizeof(state)))
+
+
+def throttle(pid):
+    """给 Evo 自己起的子进程（ffmpeg）开省电限速（EcoQoS），让 Windows 压低它的执行速度，不跟游戏抢满所有核。
+    只传 Evo 自己起的子进程号，玩家自己的 OBS、游戏进程不要传。失败（权限不够、Windows 10 1709 以前没有这个功能）
+    返回 False，不抛异常，不影响录像。"""
+    handle = None
+    try:
+        handle = _kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        state = PROCESS_POWER_THROTTLING_STATE(1, POWER_THROTTLING_EXECUTION_SPEED, POWER_THROTTLING_EXECUTION_SPEED)
+        return bool(_kernel32.SetProcessInformation(handle, PROCESS_POWER_THROTTLING, ctypes.byref(state),
+                                                    ctypes.sizeof(state)))
+    except Exception:
+        return False
+    finally:
+        if handle:
+            try:
+                _kernel32.CloseHandle(handle)
+            except Exception:
+                pass

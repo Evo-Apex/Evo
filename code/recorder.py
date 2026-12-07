@@ -23,6 +23,7 @@ from pathlib import Path
 import game_lang
 import modes
 import paths
+import process_info
 
 CONFIG_NAME = "recording.json"
 FALLBACK_CODEC = "h264"  # 选的编码格式这台电脑编不了时改用它（哪里都能放）
@@ -60,13 +61,20 @@ def find_ffmpeg(preferred=None, data_dir=None):
 
 
 def run_ffmpeg(ffmpeg, args, timeout=30, cwd=None):
-    """跑一条 ffmpeg 命令（不弹窗口），返回 (退出码, 标准错误的文字)。超时返回 (None, "超时")。"""
+    """跑一条 ffmpeg 命令（不弹窗口），返回 (退出码, 标准错误的文字)。超时返回 (None, "超时")。
+    只给 Evo 自己起的 ffmpeg 限视频线程、开省电限速，不碰玩家的 OBS、游戏。"""
+    # -c copy 时 ffmpeg 用不到这两个，会忽略；要滤镜、缩略图时才起作用，别让一局结束时的几次 ffmpeg 吃满所有核
+    command = [ffmpeg, "-hide_banner", "-threads", "2", "-filter_threads", "1", *args]
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                            creationflags=CREATE_NO_WINDOW)
+    process_info.throttle(proc.pid)  # 失败就算了（旧系统、权限），不影响这次 ffmpeg
     try:
-        r = subprocess.run([ffmpeg, "-hide_banner", *args], capture_output=True, timeout=timeout, cwd=cwd,
-                           creationflags=CREATE_NO_WINDOW)
+        _, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
         return None, "超时"
-    return r.returncode, r.stderr.decode("utf-8", "replace")
+    return proc.returncode, stderr.decode("utf-8", "replace")
 
 
 @dataclass
