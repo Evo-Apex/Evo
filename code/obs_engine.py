@@ -354,16 +354,28 @@ def warm_up(log=print, check_gpu=False):
 def _window_spec_of(pid, exe):
     """pid 这个进程的一个能用 OBS 抓音频的顶层窗口 → window_spec 写法；没有返回 None。
 
-    跳过标题和类名都是空的窗口（隐藏的消息窗口，OBS 抓不到音频）。
+    挑窗口的顺序（2026-12-07 实测 OOPZ / KOOK 之后定的）：
+    1. **可见、有标题**的主窗口 —— 最稳，玩家关掉主界面才会消失
+    2. 有类名没有标题的窗口
+    3. 什么都没有 → None（隐藏的消息窗口，OBS 抓不到）
+
+    实测踩过的坑：OOPZ 的第一个窗口是 `Notify_Window`、KOOK 是 `RegistRawInputWinClass`，
+    这类辅助窗口会被程序自己重建，拿它当锚点容易抓丢。
     """
+    found = []
     for hwnd in windows_of(pid):
         title, cls = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
         _user32.GetWindowTextW(hwnd, title, 256)
         _user32.GetClassNameW(hwnd, cls, 256)
         if not title.value and not cls.value:
             continue
-        return window_spec(title.value, cls.value, exe)
-    return None
+        visible = bool(_user32.IsWindowVisible(hwnd))
+        found.append((visible and bool(title.value), bool(title.value), visible, title.value, cls.value))
+    if not found:
+        return None
+    found.sort(key=lambda one: (one[0], one[1], one[2]), reverse=True)
+    _, _, _, title, cls = found[0]
+    return window_spec(title, cls, exe)
 
 
 def voice_source(voice):
