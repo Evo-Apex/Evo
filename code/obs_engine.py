@@ -193,9 +193,19 @@ def pick_encoder(rules, codec, available, gpu=None, prefer=None):
 
 def encoder_settings(rules, encoder, kbps):
     """recordEncoder.json 的内容：照 0.7.6 以前 Evo 自己录时给 ffmpeg 的（平均码率、最高 1.5 倍、每 2 秒一个
-    关键帧、B 帧按厂家），再加上 config 的 obs_encoder_settings（码率控制方式、预设）。"""
+    关键帧、B 帧按厂家），再加上 config 的 obs_encoder_settings（码率控制方式、预设、前瞻、自适应量化）。"""
     kind = family(encoder)
-    out = dict(rules.get("obs_encoder_settings", {}).get(kind, {}))
+    configured = rules.get("obs_encoder_settings", {}).get(kind, {})
+    out = dict(configured)
+    if kind == "nvenc":
+        # OBS 33 的 N 卡插件（obs_nvenc_*_tex）读 preset，不读 preset2；preset2 是旧插件（jim_nvenc）的键，
+        # 老玩家的 config 里还有，照样读，但 preset 优先。lookahead / psycho_aq 只有 N 卡插件有这两个键。
+        preset = configured.get("preset") or configured.get("preset2")
+        if preset:
+            out["preset"] = preset
+        for key in ("lookahead", "psycho_aq"):
+            if isinstance(configured.get(key), bool):
+                out[key] = configured[key]
     out.update({"bitrate": int(kbps), "max_bitrate": int(kbps * 1.5), "keyint_sec": int(rules.get("keyframe_seconds", 2)),
                 "bf": int(rules.get("b_frames", {}).get(kind, 0))})
     return out

@@ -122,9 +122,18 @@ def unit_checks(tmp):
     nv = obs_engine.encoder_settings(rules, "obs_nvenc_h264_tex", 5600)
     amd = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600)
     intel = obs_engine.encoder_settings(rules, "obs_qsv11_v2", 5600)
-    out[f"编码器的设置照 Evo 给 ffmpeg 的：N 卡 VBR p4、最高 1.5 倍、每 2 秒一个关键帧、B 帧 3；A 卡 B 帧 2；Intel 不开（{nv}）"] = (
-        nv["rate_control"] == "VBR" and nv["preset2"] == "p4" and nv["bitrate"] == 5600 and nv["max_bitrate"] == 8400
+    out[f"编码器的设置照 Evo 给 ffmpeg 的：N 卡 VBR preset p4（OBS 33 读 preset 不读 preset2）、前瞻关、最高 1.5 倍、"
+        f"每 2 秒一个关键帧、B 帧 3；A 卡 B 帧 2；Intel 不开（{nv}）"] = (
+        nv["rate_control"] == "VBR" and nv["preset"] == "p4" and nv["preset2"] == "p4" and nv["lookahead"] is False
+        and "psycho_aq" not in nv and nv["bitrate"] == 5600 and nv["max_bitrate"] == 8400
         and nv["keyint_sec"] == 2 and nv["bf"] == 3 and amd["bf"] == 2 and amd["preset"] == "balanced" and intel["bf"] == 0)
+    # 老玩家的 config 里只有 preset2（旧插件的键）：照样读出来，preset 也写成 p4；两个都有时 preset 优先
+    legacy = obs_engine.encoder_settings({"obs_encoder_settings": {"nvenc": {"rate_control": "VBR", "preset2": "p4"}}},
+                                         "obs_nvenc_h264_tex", 5600)
+    prefer = obs_engine.encoder_settings({"obs_encoder_settings": {"nvenc": {"preset": "p4", "preset2": "p6"}}},
+                                         "obs_nvenc_h264_tex", 5600)
+    out[f"老配置只有 preset2 也能读（{legacy.get('preset')}）；preset 和 preset2 都有时 preset 优先（{prefer.get('preset')}）"] = (
+        legacy["preset"] == "p4" and prefer["preset"] == "p4")
     out["窗口名里的 # 和 : 照 OBS 的规矩换成 #22、#3A"] = (
         obs_engine.window_spec("Apex: #1", "Respawn001", "r5apex_dx12.exe") == "Apex#3A #221:Respawn001:r5apex_dx12.exe")
 
@@ -137,6 +146,7 @@ def unit_checks(tmp):
         and plan["tracks"] == 7 and kinds == [("window_capture", True, None), ("monitor_capture", False, None),
                                               ("wasapi_process_output_capture", True, 3), ("wasapi_input_capture", True, 5)]
         and plan["sources"][3]["volume"] == 0.5 and plan["track_names"] == {1: "混音", 2: "游戏", 3: "麦克风"}
+        and plan["encoder_settings"]["preset"] == "p4" and plan["encoder_settings"]["lookahead"] is False
         and plan["bitrate"] == recorder.bitrate(rules, 1920, 1080, 60, "h264", "standard"))
     native = obs_engine.make_plan(rules, recorder.Options(size="native", audio=True, audio_source="system"), "obs_nvenc_h264_tex",
                                   {**window, "size": (2561, 1441)}, tmp / "rec")
