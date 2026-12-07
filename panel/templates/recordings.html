@@ -61,6 +61,17 @@
             <a href="{{ url_for('recordings.watch', v=r.id) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}{{ '，画面是黑的' if r.black }}</span></a>
           </h3>
           <p class="rec-sub">{{ r.subtitle }}</p>
+          <p class="rec-meta">
+            <span>占用 <span class="num">{{ r.group_size_text }}</span></span>
+            <span aria-hidden="true">·</span>
+            <span>时长 <span class="num">{{ r.clock }}</span></span>
+            <span aria-hidden="true">·</span>
+            <span>{{ r.audio_text }}</span>
+            {% if r.memory_peak_text %}
+            <span aria-hidden="true">·</span>
+            <span>内存 <span class="num">{{ r.memory_peak_text }}</span></span>
+            {% endif %}
+          </p>
           <div class="rec-stats">
             {% if r.match %}
             <span class="badge {{ r.badge }}" aria-label="第 {{ r.match.placement }} 名">{{ '#' ~ r.match.placement if r.match.placement else '—' }}</span>

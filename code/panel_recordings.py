@@ -55,6 +55,7 @@ from flask import (Blueprint, abort, current_app, flash, g, jsonify, redirect, r
 
 import app_settings
 import data_move
+import evo_usage
 import highlights
 import modes
 import obs_control
@@ -202,6 +203,10 @@ def load(video):
     outages = [{"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a}
                for a, b in meta.get("outages", []) if duration and b > a]
     legend = (meta.get("match") or {}).get("legend")
+    # 音轨数：.json 的 audio.tracks（内置 OBS 写的 ["mix", "game", "mic"] 这样；老录像、玩家自己的 OBS 没记就是 None）
+    audio = meta.get("audio")
+    tracks = audio.get("tracks") if isinstance(audio, dict) else None
+    audio_count = len(tracks) if isinstance(tracks, list) else None
     # 高光片段：开始时刻、"哪一局"都按整局算（和战绩对上、和整局归成一组）
     hl = meta["highlight"] if highlights.is_clip(meta) else None
     span = (hl.get("of_duration") if hl else None) or duration
@@ -224,6 +229,8 @@ def load(video):
         "end": started + timedelta(seconds=(meta.get("first_frame") or 0) + span),
         "when": when_text(started), "duration": duration, "clock": clock(duration),
         "size": video.stat().st_size, "size_text": size_text(video.stat().st_size),
+        "audio_count": audio_count, "audio_text": f"{audio_count} 条音轨" if audio_count is not None else "音轨 —",
+        "memory_peak_text": None,
         "legend": legend, "title": legend or "录像", "unfinished": "_未完成" in video.stem,
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
         "embedded": bool((meta.get("obs") or {}).get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
@@ -320,6 +327,27 @@ def attach_matches(items):
     return items
 
 
+def attach_usage(items):
+    """给录像找录制时 Evo 的内存峰值（usage.json 的 memory_peak）。
+    只认结束时刻（at）落在这一局录像时间段里的那一条：对不上、对上不止一条都不显示，不猜。"""
+    if not items:
+        return items
+    rows = []
+    for row in evo_usage.recent(evo_usage.usage_path(current_app.config["DB"])):
+        try:
+            at = datetime.strptime(row["at"], "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            continue
+        peak = row.get("memory_peak")
+        if isinstance(peak, (int, float)) and not isinstance(peak, bool):
+            rows.append((at, peak))
+    for r in items:
+        found = [peak for at, peak in rows if r["started"] <= at <= r["end"]]
+        if len(found) == 1:
+            r["memory_peak_text"] = evo_usage.mb_text(found[0])
+    return items
+
+
 def match_links(rows):
     """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。"""
     if not visible():
@@ -378,7 +406,7 @@ def _decorate(r):
 
 @bp.route("/recordings")
 def page():
-    items = attach_matches(entries())
+    items = attach_usage(attach_matches(entries()))
     cards = [_decorate(r) for r in groups(items)]
     total = sum(r["size"] for r in items)
     limit = float(app_settings.get("recording_limit_gb", DEFAULT_LIMIT_GB))
@@ -688,7 +716,8 @@ def estimate(rules, native, size, fps, quality, codec, limit, kbps=None):
     per_match = rate / 8 * MATCH_MINUTES * 60
     keep = int(limit * 2 ** 30 // per_match)
     head = f"按 {rate // 1000} kbps 算" if quality == recorder.CUSTOM else f"按 {width} × {height} 算约 {rate / 1e6:.1f} Mbps"
-    return f"{head}，一局（{MATCH_MINUTES} 分钟）约 {size_text(per_match)}，{limit:g} GB 能存约 {keep} 局"
+    return (f"{head}，一局（{MATCH_MINUTES} 分钟）约 {size_text(per_match)}；"
+            f"你现在的硬盘上限 {limit:g} GB，按当前画质约能存 {keep} 局")
 
 
 def quality_labels(rules, native, size, fps, codec):

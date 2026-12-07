@@ -2,8 +2,8 @@
 
 不用 ffmpeg：录像文件用几 KB 的假数据，时长写在 .json 里，缩略图用现成的 .jpg。
 - 导航："录像"常驻，在"战绩"后面（2026-12-01 起；以前没打开录像、也没有录像时没有）；没开过录像时录像页写试验阶段的提示
-- 列表：从新到旧，每张卡片有缩略图、时长、传奇、模式和地图（对上的战绩里的）、名次、击杀、伤害、事件数；
-  没 .json 的（上次崩了拼回来的）标"未完成"；上面写共多大、上限；没有录像时的说明
+- 列表：从新到旧，每张卡片有缩略图、时长、占用大小、音轨数、录制时 Evo 的内存峰值（对不上不写）、传奇、模式和地图（对上的战绩里的）、
+  名次、击杀、伤害、事件数；没 .json 的（上次崩了拼回来的）标"未完成"；上面写共多大、上限；没有录像时的说明
 - 播放页：播放器不自动播放；时间轴上事件标在对应位置（时长 120 秒、60 秒处的倒地在 50%），每个是按钮、念得出名字和时刻；
   挨得很近的几个合成一个标记（几段颜色、个数、悬停写出全部），下面的列表照样一条一条列；
   断掉的那段画出来；下面的事件列表；对上的战绩能点过去；网址带 t= 从那一刻开始；删除要先确认
@@ -61,21 +61,24 @@ def nav_labels(raw):
     return text(nav).split()
 
 
-def make_recording(base, started, name, duration, events=(), outages=(), legend="班加罗尔", sidecar=True):
+def make_recording(base, started, name, duration, events=(), outages=(), legend="班加罗尔", sidecar=True,
+                   audio=("game",), size=4096):
     month = base / started.strftime("%Y-%m")
     month.mkdir(parents=True, exist_ok=True)
     video = month / f"{started:%Y-%m-%d_%H%M%S}_{name}.mp4"
-    video.write_bytes(bytes(range(256)) * 16)  # 4 KB 的假录像
+    video.write_bytes((bytes(range(256)) * ((size + 255) // 256))[:size])  # 假录像（默认 4 KB）
     video.with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
     if sidecar:
         video.with_suffix(".json").write_text(json.dumps({
             "version": 1, "video": video.name, "started": started.isoformat(timespec="seconds"),
             "first_frame": 0.4, "duration": duration, "match": {"legend": legend} if legend else {},
-            "events": list(events), "outages": list(outages), "hud_changes": []}, ensure_ascii=False), encoding="utf-8")
+            "events": list(events), "outages": list(outages), "hud_changes": [],
+            "audio": {"tracks": list(audio)} if audio is not None else None}, ensure_ascii=False), encoding="utf-8")
     return video
 
 
-def make_clip(full, name, index, count, start, end, events=(), of_duration=600, started=None, legend="恶灵", folder=None):
+def make_clip(full, name, index, count, start, end, events=(), of_duration=600, started=None, legend="恶灵", folder=None,
+              audio=("game",)):
     """一段假的高光片段（highlights.save 存的样子），名字是整局的名字 + "_击杀1" 这样。默认放在整局旁边
     （2026-12-06 以前的存法，.json 里没有 of_dir）；folder 给「highlights」文件夹时是现在的存法，.json 里多一个
     of_dir（整局在哪个月份文件夹）。full 可以不存在（只录高光）。"""
@@ -88,7 +91,8 @@ def make_clip(full, name, index, count, start, end, events=(), of_duration=600, 
         "highlight": {"of": full.name, **({"of_dir": full.parent.name} if clip.parent != full.parent else {}),
                       "name": name, "kind": "kill", "index": index, "count": count, "from": start, "to": end,
                       "of_duration": of_duration, "hits": ["kill"]},
-        "duration": end - start, "match": {"legend": legend}, "events": list(events), "outages": []}, ensure_ascii=False),
+        "duration": end - start, "match": {"legend": legend}, "events": list(events), "outages": [],
+        "audio": {"tracks": list(audio)} if audio is not None else None}, ensure_ascii=False),
         encoding="utf-8")
     return clip
 
@@ -917,11 +921,13 @@ def settings_checks(client, token, base):
 
         rules = recorder.load_rules()
         line = panel_recordings.estimate(rules, (2560, 1440), "1080p", 60, "best", "h264", 30)
-        out[f"估一局多大：1080p 60 帧很高约 12 Mbps、一局 1.7 GB、30 GB 存 17 局（{line}）"] = (
-            "1920 × 1080" in line and "约 12.4 Mbps" in line and "约 1.7 GB" in line and "约 17 局" in line)
+        out[f"估一局多大：1080p 60 帧很高约 12 Mbps、一局 1.7 GB、30 GB 存 17 局；写着现在的硬盘上限和按当前画质能存几局（{line}）"] = (
+            "1920 × 1080" in line and "约 12.4 Mbps" in line and "约 1.7 GB" in line
+            and "你现在的硬盘上限 30 GB" in line and "按当前画质约能存 17 局" in line)
         line = panel_recordings.estimate(rules, (2560, 1440), "1080p", 60, "standard", "h264", 30)
         out[f"默认那一档（1080p 60 帧标准）约 5.6 Mbps、一局约 800 MB、30 GB 存 38 局（{line}）"] = (
-            "约 5.6 Mbps" in line and "约 801 MB" in line and "约 38 局" in line)
+            "约 5.6 Mbps" in line and "约 801 MB" in line
+            and "你现在的硬盘上限 30 GB" in line and "按当前画质约能存 38 局" in line)
         table = json.loads(re.findall(r"data-estimates='([^']*)'", box)[0].replace("&#34;", '"')) if "data-estimates" in box else {}
         out[f"每种组合都先算好了（{len(table)} 种，加上自定义的每种码率），页面上改选项时换那一行"] = (
             len(table) == len(rules["sizes"]) * len(rules["fps"]) * len(rules["bits_per_pixel"]) * len(rules["encoders"])
@@ -1074,9 +1080,10 @@ def settings_checks(client, token, base):
         out[f"硬盘上限：不到 1、不是数、太大都不保存（{results['0.5']}）"] = (
             all(r.startswith("alert:没保存") for r in results.values()) and app_settings.get("recording_limit_gb") is None)
         box, said = note(client, "/settings/recording/limit", {"gb": "50"}, token)
-        out[f"硬盘上限填 50：存成 50（{said}），框里是 50，写着现在几个录像、多大"] = (
+        want_limit_line = panel_recordings.estimate(recorder.load_rules(), (1920, 1080), "720p", 30, "small", "h264", 50)
+        out[f"硬盘上限填 50：存成 50（{said}），框里是 50，写着现在几个录像、多大，估算跟着写 50 GB 能存几局"] = (
             app_settings.get("recording_limit_gb") == 50 and said == "status:保存了" and 'value="50"' in box
-            and "2</span> 个录像" in box)
+            and "2</span> 个录像" in box and "你现在的硬盘上限 50 GB" in box and want_limit_line in box)
 
         box, said = note(client, "/settings/recording/folder", {"folder": "录像"}, token)
         out[f"保存位置不是完整路径：不保存，\"更改保存位置\"展开着，填的留在框里，原因写在框下面（{said}）"] = (
@@ -1274,24 +1281,40 @@ def checks(extra=None):
                          events=[{"t": 60, "kind": "knocked"}, {"t": 90, "kind": "dead"}, {"t": 100, "kind": "unknown"},
                                  {"t": 30, "kind": "kill", "kills": 2, "count": 2},
                                  {"t": 45, "kind": "assist", "assists": 1, "count": 1}],
-                         outages=[[30, 36]])
+                         outages=[[30, 36]], audio=("game", "mic"), size=2 * 2 ** 20)
     linked = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{second + timedelta(seconds=118):%Y-%m-%d %H:%M:%S}",
                                          "placement": 3, "kills": 4, "damage": 1234, "mode": "pubs", "map": "残月",
                                          "legend": "班加罗尔"})
     other = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{NOW - timedelta(days=2):%Y-%m-%d %H:%M:%S}",
                                         "placement": 9, "legend": "恶灵"})
+    usage_file = Path(panel_app.app.config["DB"]).parent / "usage.json"
+    usage_file.write_text(json.dumps({"matches": [{
+        "at": f"{second + timedelta(seconds=119):%Y-%m-%d %H:%M:%S}", "minutes": 2, "cpu": 1.0, "cpu_core": 10.0,
+        "memory": 280, "memory_peak": 320, "system_cpu": 30}]}, ensure_ascii=False), encoding="utf-8")
     app_settings.set_value("recording_enabled", False)
     raw = client.get("/recordings").get_data(as_text=True)
     cards = re.findall(r'<article class="rec-card".*?</article>', raw, re.S)
     out["没打开录像但已经有录像：导航里照样有\"录像\""] = "录像" in nav_labels(raw)
     newest = text(cards[0]) if cards else ""
-    out[f"列表：从新到旧两张卡片；新的这张有时长 2:00、传奇、对上的战绩（匹配 · 残月、#3、击杀 4、伤害 1,234）、4 个事件（{newest}）"] = (
-        len(cards) == 2 and "2:00" in newest and "班加罗尔" in newest and "匹配 · 残月" in newest and "#3" in newest
+    out[f"列表：从新到旧两张卡片；新的这张有占用 2 MB、时长 2:00、2 条音轨、内存 320 MB、传奇、对上的战绩"
+        f"（匹配 · 残月、#3、击杀 4、伤害 1,234）、4 个事件（{newest}）"] = (
+        len(cards) == 2 and "占用 2 MB" in newest and "时长 2:00" in newest and "2 条音轨" in newest
+        and "内存 320 MB" in newest and "班加罗尔" in newest and "匹配 · 残月" in newest and "#3" in newest
         and "击杀 4" in newest and "伤害 1,234" in newest and "4 个事件" in newest)
     oldest = text(cards[1]) if len(cards) > 1 else ""
-    out["列表：没有 .json 的（上次崩了拼回来的）标\"未完成\"、写\"没对上战绩\""] = "未完成" in oldest and "没对上战绩" in oldest
+    out["列表：没有 .json 的（上次崩了拼回来的）标\"未完成\"、写\"没对上战绩\"，不瞎猜内存"] = (
+        "未完成" in oldest and "没对上战绩" in oldest and "内存" not in oldest and "音轨 —" in oldest)
     out["列表：缩略图按需加载、先占好位置；上面写共多大、上限 30 GB"] = (
         'loading="lazy"' in cards[0] and 'width="480" height="270"' in cards[0] and "上限" in raw and "30 GB" in raw)
+    # 内存峰值只认 at 落在这一局录像时间段里的那一条；对不上就不写，不拿别的局的数字凑
+    usage_file.write_text(json.dumps({"matches": [{
+        "at": f"{second + timedelta(minutes=5):%Y-%m-%d %H:%M:%S}", "minutes": 2, "cpu": 1.0, "cpu_core": 10.0,
+        "memory": 280, "memory_peak": 320, "system_cpu": 30}]}, ensure_ascii=False), encoding="utf-8")
+    unmatched = [text(c) for c in re.findall(r'<article class="rec-card".*?</article>',
+                                             client.get("/recordings").get_data(as_text=True), re.S)]
+    out["列表：usage.json 的时间对不上任何一局时，卡片不显示内存峰值"] = (
+        len(unmatched) == 2 and not any("内存" in c for c in unmatched))
+    usage_file.unlink(missing_ok=True)
 
     rid = f"{new.parent.name}/{new.stem}"
     raw = client.get("/recordings/watch", query_string={"v": rid, "t": "61.5"}).get_data(as_text=True)
