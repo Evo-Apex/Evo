@@ -120,5 +120,11 @@ def checks():
             **srt_checks(), **long_cue_checks(), **merge_checks()}
 
 
+def main():
+    """run_all.py 通过 main() 调这一组（返回 False 算没通过）。"""
+    print("字幕（时间写法、换行、双列分栏、SRT、超长句拆分、双轨合并）")
+    return report(checks())
+
+
 if __name__ == "__main__":
-    report(checks())
+    raise SystemExit(0 if main() is not False else 1)
