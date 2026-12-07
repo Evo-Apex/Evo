@@ -63,8 +63,12 @@ def find_ffmpeg(preferred=None, data_dir=None):
 def run_ffmpeg(ffmpeg, args, timeout=30, cwd=None):
     """跑一条 ffmpeg 命令（不弹窗口），返回 (退出码, 标准错误的文字)。超时返回 (None, "超时")。
     只给 Evo 自己起的 ffmpeg 限视频线程、开省电限速，不碰玩家的 OBS、游戏。"""
-    # -c copy 时 ffmpeg 用不到这两个，会忽略；要滤镜、缩略图时才起作用，别让一局结束时的几次 ffmpeg 吃满所有核
-    command = [ffmpeg, "-hide_banner", "-threads", "2", "-filter_threads", "1", *args]
+    # 只限**滤镜线程**（-filter_threads 是全局选项，放哪都一样，不影响解码）。
+    # 为什么不加 `-threads 2`：它放在 `-i` 前面限的是**解码器**，而缩略图那条命令（-ss 12 + 抽一帧）
+    # 瓶颈正好是解码 —— 实测 2560×1440 源上墙钟 206 → 412 ms（翻倍），CPU 只从 875 降到 703 ms。
+    # 要限编码器得把 -threads 放到**输出文件前面**，而 run_ffmpeg 是通用函数、不知道哪个参数是输出，
+    # 所以这里不硬塞；压局末负载交给 EcoQoS（throttle）和"少起几个 ffmpeg"。
+    command = [ffmpeg, "-hide_banner", "-filter_threads", "1", *args]
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
                             creationflags=CREATE_NO_WINDOW)
     process_info.throttle(proc.pid)  # 失败就算了（旧系统、权限），不影响这次 ffmpeg

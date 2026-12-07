@@ -216,15 +216,18 @@ def ffmpeg_checks():
         code, err = recorder.run_ffmpeg("ffmpeg.exe", ["-i", "in.mp4", "-c", "copy", "out.mp4"],
                                         timeout=7, cwd="工作目录")
     proc = made[0] if made else None
-    out["run_ffmpeg：-hide_banner 后面加 -threads 2 -filter_threads 1，用 Popen 起、拿到 pid 就限速，"
-        "CREATE_NO_WINDOW 不弹窗，返回码和错误文本照旧"] = (
+    out["run_ffmpeg：-hide_banner 后面加 -filter_threads 1（不加 -threads，见下一条），用 Popen 起、"
+        "拿到 pid 就限速，CREATE_NO_WINDOW 不弹窗，返回码和错误文本照旧"] = (
         proc is not None
-        and proc.command == ["ffmpeg.exe", "-hide_banner", "-threads", "2", "-filter_threads", "1",
+        and proc.command == ["ffmpeg.exe", "-hide_banner", "-filter_threads", "1",
                              "-i", "in.mp4", "-c", "copy", "out.mp4"]
         and proc.kwargs["creationflags"] == recorder.CREATE_NO_WINDOW
         and proc.kwargs["stdout"] == subprocess.PIPE and proc.kwargs["stderr"] == subprocess.PIPE
         and proc.kwargs["cwd"] == "工作目录" and proc.timeout == 7
         and throttled == [4321] and code == 1 and err == "ffmpeg error �")
+
+    out["命令行里没有 -threads：它放在 -i 前会限解码器、把缩略图拖慢一倍（2026-12-07 实测）"] = (
+        proc is not None and "-threads" not in proc.command)
 
     class TimeoutProcess(FakeProcess):
         def communicate(self, timeout=None):
