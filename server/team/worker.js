@@ -31,7 +31,7 @@ import { APP_JS, homePage, invitePage, layout, loginPage, membersPage, messagePa
 import { eventsPage, fillStreamsPage, logPage, playersPage, publishPage, roomsPage } from "./pages_esports.js";
 import { confirmPage, teamAnchor, teamsPage } from "./pages_teams.js";
 import { NONE, REGIONS, deletePlayers, deleteTeams, saveRegions, teamOverview, teamRegions } from "./teams.js";
-import { importEvents, importPlayers } from "./esports.js";
+import { importEvents, importPlayers, settingsPlayerId } from "./esports.js";
 import {
   addEvent, addPlayer, deleteEvent, deletePlayer, events, forgetRooms, importEventRows, importPlayerRows, mergeTeam, movePlayer, players, published, recentLog,
   saveRooms, savedRooms, renameTeam, saveEvent, savePlayer, teamsOf,
@@ -49,6 +49,8 @@ import { VIEWS as PRESET_VIEWS, authorAction, presetAction, presetCounts, preset
 import { presetsPage } from "./pages_presets.js";
 import { VIEWS as TIP_VIEWS, tipAction, tipCounts, tipList } from "./tips.js";
 import { tipsPage } from "./pages_tips.js";
+import { ADMIN_PAGE_SIZE, adminGet, adminList, adminReview, sourceUrl } from "../community/player_settings.js";
+import { VIEWS as SETTINGS_VIEWS, playerSettingsPage } from "./pages_player_settings.js";
 import { createPoolKey, poolApi, poolKeys, revokePoolKey } from "./poolkeys.js";
 import { poolPage } from "./pages_pool.js";
 import { MAX_NOTICES, fromForm as noticeForm, live as liveNotices, publishNotice, withdrawNotice } from "./notices.js";
@@ -348,6 +350,44 @@ export async function handle(request, env, now = Date.now()) {
       if (!(error instanceof Refuse)) throw error;
       return show(view, { error: error.message }, 400);
     }
+  }
+
+  // ---------- 选手设置投稿 ----------
+  if (path === "/player-settings" || path.startsWith("/player-settings/")) {
+    const action = path.match(/^\/player-settings\/([1-9]\d{0,8})\/(approve|reject|hide)$/);
+    const list = path === "/player-settings" && method === "GET";
+    if (!list && (!action || method !== "POST")) return notFound();
+    if (action && !can(me, "edit")) return readOnly();
+    if (!env.COMMUNITY) return respond(messagePage("打不开", "后台没有连上方案分享的数据库（COMMUNITY）。", me), { status: 400 });
+
+    const settingsEnv = { DB: env.COMMUNITY };
+    const form = list ? null : await readFields(request);
+    const requestedView = list ? url.searchParams.get("view") : form.back;
+    const view = Object.hasOwn(SETTINGS_VIEWS, requestedView) ? requestedView : "pending";
+    const maxPage = 999999;
+    const requestedPage = Number(list ? url.searchParams.get("page") : form.page);
+    const page = Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= maxPage ? requestedPage : 1;
+    const show = async (options, status = 200) => {
+      const [rows, roster] = await Promise.all([adminList(settingsEnv, view, page), players(bucket)]);
+      const hasNext = rows.length > ADMIN_PAGE_SIZE && page < maxPage;
+      return respond(playerSettingsPage(me, { rows: rows.slice(0, ADMIN_PAGE_SIZE), players: roster, view, page, hasNext, ...options }), { status });
+    };
+    if (list) return show({ ok: url.searchParams.get("ok") });
+
+    const id = Number(action[1]);
+    const type = action[2];
+    if (type === "approve") {
+      const row = await adminGet(settingsEnv, id);
+      if (row?.review !== "pending") return show({ error: "这条投稿已不在待审队列。" }, 400);
+      if (!(await players(bucket)).some((player) => settingsPlayerId(player) === row.player_id)) {
+        return show({ error: "这位选手当前不在国内平台的选手名单中。" }, 400);
+      }
+      if (!sourceUrl(row.source_url)) return show({ error: "这条投稿的来源链接无效。" }, 400);
+    }
+    if (!(await adminReview(settingsEnv, id, type, type === "reject" ? form.reason ?? "" : ""))) {
+      return show({ error: "这次审核未保存。请确认投稿状态和退回原因。" }, 400);
+    }
+    return redirect(`/player-settings?view=${view}&page=${page}&ok=${type}`);
   }
 
   // ---------- 从 Liquipedia 补直播间（11-25；规矩在 lpimport.js） ----------

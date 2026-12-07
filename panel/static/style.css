@@ -1681,6 +1681,27 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .es-layout { display: grid; grid-template-columns: 132px minmax(0, 1fr); grid-template-areas: "nav main"; gap: 20px; align-items: start; }
 .es-main { grid-area: main; display: flex; flex-direction: column; gap: 20px; min-width: 0; }  /* 和 .page 一样的间距：原来的内容照旧 */
 @container page (max-width: 679px) { .es-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "main"; } }
+.es-settings { display: grid; gap: 14px; }
+.es-settings :is(h1, p, dl, dd, ul) { margin: 0; }
+.es-settings-head, .es-settings-row, .es-settings-actions, .es-settings-search {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+}
+.es-settings-head, .es-settings-row { justify-content: space-between; }
+.es-settings-search { align-items: end; }
+.es-settings-search label:first-child { flex: 1 1 12rem; }
+.es-settings-card { padding: 14px; overflow-wrap: anywhere; }
+.es-settings-list { list-style: none; }
+.es-settings-row { padding: 8px 0; }
+.es-settings-row + .es-settings-row { border-top: 1px solid var(--border); }
+.es-settings-form { display: grid; gap: 12px; margin-top: 12px; }
+.es-settings-form > .btn { justify-self: start; }
+.es-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px 14px; min-width: 0; }
+.es-settings-fields legend { margin-bottom: 6px; }
+.es-settings-group .es-settings-fields { margin-top: 8px; }
+.es-settings input:not([type="hidden"]) { font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+.es-settings :is(input, select, button, summary) { min-height: 36px; }
+.es-settings summary { cursor: pointer; font-weight: 600; }
+.es-settings :is(a, input, select, button, summary):focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 
 /* 训练赛积分（esports_scrims.html，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作；样子图用户看过） */
 .sc-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; }
@@ -1861,7 +1882,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 
 .watch-apex { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 8px; font-size: 13px;
   border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }
-.watch-apex[hidden], .watch-info[hidden], .watch-mates[hidden], .watch-chips[hidden] { display: none; }
+.watch-apex[hidden], .watch-info[hidden], .watch-mates[hidden], .watch-chips[hidden], #watch-player-settings[hidden] { display: none; }
 .watch-apex svg { flex: none; }
 .watch-apex .btn { padding: 6px 14px; font-size: 13px; }
 

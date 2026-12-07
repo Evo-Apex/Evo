@@ -100,6 +100,8 @@ if (args[0] === "--build") {
   await import("./test_presets.mjs");
   console.log(String.fromCharCode(10) + "网友启动项（12-04）");
   await import("./test_tips.mjs");
+  console.log("\n选手设置投稿");
+  await import("./test_player_settings.mjs");
   console.log(String.fromCharCode(10) + "素材下载钥匙（12-04）");
   await import("./test_pool.mjs");
   console.log(String.fromCharCode(10) + "公告（12-07）");

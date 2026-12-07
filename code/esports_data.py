@@ -75,6 +75,8 @@ FRESH_SECONDS = 60     # 这么久以内下载过就不重下
 RECENT_DAYS = 7        # "最近结束"只留这么多天
 TYPES = ("联赛", "训练赛", "杯赛")
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+SETTINGS_ID_RE = re.compile(r"[0-9a-f]{8}")
+SETTINGS_PLATFORMS = {"bilibili", "douyin", "douyu", "huya"}
 NO_STREAM = "none"     # 选手的 platform 写这个：这位选手不开直播（room 是空的）
 NO_STREAM_NAME = "不直播"
 MAIN_MAX = 24          # 一场赛事的主舞台最多几路（2026-11-21 起，原来 8）
@@ -129,8 +131,12 @@ def clean_player(raw):
         return None
     if platform == "twitch":  # 登录名不分大小写：存成小写（id 不变）
         room = room.lower()
-    return {"id": pid, "name": name, "team": team, "platform": platform, "room": room,
-            "liquipedia": _text(raw.get("liquipedia"), 100, required=False) or ""}
+    player = {"id": pid, "name": name, "team": team, "platform": platform, "room": room,
+              "liquipedia": _text(raw.get("liquipedia"), 100, required=False) or ""}
+    settings_id = raw.get("settings_id")
+    if platform in SETTINGS_PLATFORMS and isinstance(settings_id, str) and SETTINGS_ID_RE.fullmatch(settings_id):
+        player["settings_id"] = settings_id
+    return player
 
 
 def clean_stream(raw):

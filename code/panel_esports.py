@@ -38,15 +38,19 @@
 
 import json
 import logging
+import math
 import re
 import secrets
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 from flask import Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 
+import account
 import bili_login
+import community
 import danmaku
 import douyu_login
 import douyin_chat
@@ -144,6 +148,7 @@ def member(player, team, main=False):
     embed 是平台官方嵌入播放器的地址，play 是用 Evo 自己的播放器时问清晰度和播放地址的接口（都没有就是不能在窗口里播）。"""
     embed = EMBED.get(player["platform"])
     off = player["platform"] == esports_data.NO_STREAM  # 不开直播的选手：照样列在队里，标"不直播"，点不开
+    settings_id = player.get("settings_id")
     return {"id": player["id"], "name": player["name"], "initial": player["name"][:1].upper(),
             "team": team, "main": main, "off": off, "platform": player["platform"],
             "platform_name": esports_data.NO_STREAM_NAME if off else live_status.NAMES[player["platform"]],
@@ -153,7 +158,8 @@ def member(player, team, main=False):
             "play": url_for("esports.play", player_id=player["id"]) if player["platform"] in PLAYERS else None,
             # 弹幕（只有用 Evo 自己的播放器时才有；平台官方的嵌入播放器里本来就有它自己的弹幕）
             "danmaku": url_for("esports.danmaku_info", player_id=player["id"])
-            if player["platform"] in PLAYERS and danmaku.supported(player["platform"]) else None}
+            if player["platform"] in PLAYERS and danmaku.supported(player["platform"]) else None,
+            **({"settings_url": url_for("esports.player_settings_detail", player_id=settings_id)} if settings_id and not main else {})}
 
 
 def roster(data, event):
@@ -299,6 +305,176 @@ def page():
         streamers=[{**member(s, s.get("team", "")), "watch": url_for("esports.streamers", p=s["id"])}
                    for s in esports_data.streamers(data)],
         follow=follow_config(data))
+
+
+# ---------- 选手设置 ----------
+
+SETTINGS_INPUTS = {"mnk": "键鼠", "controller": "手柄"}
+SETTINGS_SOURCE_HOSTS = ("bilibili.com", "b23.tv", "douyin.com", "douyu.com", "huya.com")
+SETTINGS_REVIEWS = {"pending": "待审核", "approved": "已通过", "rejected": "未通过", "hidden": "已下架"}
+
+
+def settings_source_url(value):
+    if not isinstance(value, str) or len(value) > 1200 or any(
+        c.isspace() or ord(c) < 32 or 127 <= ord(c) < 160 or c == "\\" for c in value
+    ):
+        return ""
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+    except ValueError:
+        return ""
+    if (url.scheme == "https" and url.netloc.lower() == host and re.fullmatch(r"[a-z0-9.-]+", host)
+            and any(host == domain or host.endswith("." + domain) for domain in SETTINGS_SOURCE_HOSTS)):
+        return value
+    return ""
+
+
+def settings_roster():
+    data = esports_data.get()["data"] or {}
+    return {p["settings_id"]: p for p in data.get("players", []) if p.get("settings_id")}
+
+
+@bp.get("/esports/player-settings")
+def player_settings_page():
+    summaries = None
+    error = ""
+    roster = settings_roster()
+    if roster:
+        try:
+            summaries = community.player_settings().get("players")
+        except community.CommunityError:
+            pass
+        if not isinstance(summaries, dict):
+            error = "暂时无法读取已审核设置。"
+    query = request.args.get("q", "").strip()[:80]
+    mode = request.args.get("input", "")
+    rows = []
+    for key, player in sorted(roster.items(), key=lambda item: item[1]["name"].casefold()):
+        if query.casefold() not in player["name"].casefold():
+            continue
+        modes = summaries.get(key, []) if isinstance(summaries, dict) else []
+        if not isinstance(modes, list):
+            modes = []
+        if mode in SETTINGS_INPUTS and isinstance(summaries, dict) and mode not in modes:
+            continue
+        rows.append({"player": player, "modes": [label for value, label in SETTINGS_INPUTS.items() if value in modes]})
+    return render_template("esports_player_settings.html", rows=rows, query=query, mode=mode, error=error,
+                           inputs=SETTINGS_INPUTS, signed_in=bool(account.token()), source_url=settings_source_url)
+
+
+def settings_submission(player_id, mode, fields):
+    values = {}
+    for field in fields:
+        key = field["key"]
+        value = request.form.get("v_" + key, "").strip()
+        if not value:
+            continue
+        kind = field["kind"]
+        try:
+            if kind == "choice":
+                if value not in field["options"]:
+                    raise ValueError
+            else:
+                value = int(value) if kind == "integer" else float(value)
+                if not math.isfinite(value) or value < field.get("min", -math.inf) or value > field.get("max", math.inf):
+                    raise ValueError
+        except (ValueError, OverflowError):
+            raise ValueError(f"请检查「{field['label']}」的数值或选项。") from None
+        values[key] = value
+    if not values:
+        raise ValueError("请至少填一项能从来源核实的设置。")
+
+    source = settings_source_url(request.form.get("source_url", "").strip())
+    if not source:
+        raise ValueError("请填写支持的平台上的 HTTPS 原始来源链接。")
+    source_date = request.form.get("source_date", "").strip()
+    try:
+        if date.fromisoformat(source_date).isoformat() != source_date:
+            raise ValueError
+    except ValueError:
+        raise ValueError("请填写来源日期。") from None
+    source_time = request.form.get("source_time", "").strip()
+    if source_time and not re.fullmatch(r"(?:[0-9]{2}:[0-5][0-9]|[0-9]{1,3}):[0-5][0-9]", source_time):
+        raise ValueError("请按 1:23 或 01:02:03 填写视频时间点。")
+    return {"player_id": player_id, "input": mode, "values": values, "source_url": source,
+            "source_date": source_date, "source_time": source_time}
+
+
+@bp.route("/esports/player-settings/<player_id>", methods=["GET", "POST"])
+def player_settings_detail(player_id):
+    player = settings_roster().get(player_id)
+    if player is None:
+        abort(404)
+    signed_in = bool(account.token())
+    posted = request.method == "POST"
+    mode = (request.form if posted else request.args).get("input")
+    if posted and not signed_in:
+        flash("登录 Evo 账户后可以投稿。", "error")
+        return redirect(url_for("esports.player_settings_detail", player_id=player_id, input=mode))
+    reply = {}
+    error = ""
+    try:
+        reply = community.player_settings(player_id)
+    except community.CommunityError:
+        error = "暂时无法读取这位选手的设置。"
+    settings, descriptors = reply.get("settings"), reply.get("fields")
+    if not isinstance(settings, dict) or not isinstance(descriptors, dict):
+        settings, descriptors = {}, {}
+        error = "暂时无法读取这位选手的设置。"
+    if mode not in SETTINGS_INPUTS:
+        if posted:
+            abort(400)
+        mode = next((key for key in SETTINGS_INPUTS if settings.get(key)), "mnk")
+    fields, approved = descriptors.get(mode, []), settings.get(mode, {})
+    if not isinstance(fields, list) or not isinstance(approved, dict):
+        fields, approved = [], {}
+        error = "暂时无法读取这位选手的设置。"
+    if posted and fields:
+        try:
+            community.submit_player_settings(settings_submission(player_id, mode, fields))
+        except (ValueError, community.CommunityError) as exc:
+            error = str(exc)
+        else:
+            flash("已提交，审核通过后会公开。", "ok")
+            return redirect(url_for("esports.player_settings_mine", t=current_app.config["TOKEN"]))
+    return render_template("esports_player_settings.html", player=player, mode=mode, error=error, inputs=SETTINGS_INPUTS,
+                           fields=fields, approved=approved, signed_in=signed_in,
+                           form=request.form, source_url=settings_source_url), (400 if posted else 200)
+
+
+@bp.get("/esports/player-settings/mine")
+def player_settings_mine():
+    if not _valid_token():
+        abort(403)
+    submissions = []
+    error = ""
+    signed_in = bool(account.token())
+    if signed_in:
+        try:
+            submissions = community.my_player_settings().get("submissions", [])
+        except community.CommunityError as exc:
+            error = str(exc)
+        if not isinstance(submissions, list):
+            submissions = []
+            error = "暂时无法读取投稿记录。"
+    return render_template("esports_player_settings.html", mine=True, error=error, inputs=SETTINGS_INPUTS,
+                           reviews=SETTINGS_REVIEWS, submissions=submissions, roster=settings_roster() if submissions else {},
+                           signed_in=signed_in, source_url=settings_source_url)
+
+
+@bp.post("/esports/player-settings/mine/<int:submission_id>/withdraw")
+def player_settings_withdraw(submission_id):
+    if not account.token():
+        flash("登录 Evo 账户后可以撤回投稿。", "error")
+    else:
+        try:
+            community.withdraw_player_settings(submission_id)
+        except community.CommunityError as exc:
+            flash(str(exc), "error")
+        else:
+            flash("投稿已撤回。", "ok")
+    return redirect(url_for("esports.player_settings_mine", t=current_app.config["TOKEN"]))
 
 
 # ---------- 训练赛积分（电竞页的子页，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作）----------

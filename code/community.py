@@ -100,6 +100,8 @@ def name_blocked_text(reason):
 
 def _explain(reply, status, tip=False):
     code = reply.get("error")
+    if code == "too_many_pending":
+        return f"最多有 {reply.get('max', 20)} 条待审核投稿，可以撤回一条或等审核结果。", code
     if code == "blocked":
         if tip:
             return TIP_BLOCKED.get(reply.get("reason"), "里面有不允许的内容"), code
@@ -141,6 +143,46 @@ def _call(method, path, body=None, signed=False, tip=False):
     if not isinstance(reply, dict) or not reply.get("ok"):
         raise CommunityError("服务器的回答格式不对")
     return reply
+
+
+PLAYER_SETTINGS_PATH = "/v1/player-settings"
+PLAYER_SETTINGS_ERRORS = {
+    "bad_player": "没有找到这位选手，请返回名单再试。",
+    "bad_input": "请重新选择键鼠或手柄。",
+    "bad_values": "请检查投稿数值，并至少填写一项。",
+    "bad_source_url": "请填写支持的平台上的 HTTPS 原始来源链接。",
+    "bad_source_date": "请填写有效的来源日期，日期不能在未来。",
+    "bad_source_time": "请按 1:23 或 01:02:03 填写视频时间点。",
+    "not_found": "这份投稿已经不存在。",
+    "not_pending": "这份投稿已审核，不能撤回。",
+    "not_yours": "只能撤回自己的投稿。",
+}
+
+
+def _player_settings_call(method, path, body=None, *, signed=False):
+    try:
+        return _call(method, path, body, signed=signed)
+    except CommunityError as exc:
+        if exc.code in PLAYER_SETTINGS_ERRORS:
+            raise CommunityError(PLAYER_SETTINGS_ERRORS[exc.code], code=exc.code) from exc
+        raise
+
+
+def player_settings(player_id=None):
+    path = PLAYER_SETTINGS_PATH + (f"?player_id={player_id}" if player_id else "")
+    return _player_settings_call("GET", path)
+
+
+def submit_player_settings(body):
+    return _player_settings_call("POST", PLAYER_SETTINGS_PATH, body, signed=True)
+
+
+def my_player_settings():
+    return _player_settings_call("GET", PLAYER_SETTINGS_PATH + "/mine", signed=True)
+
+
+def withdraw_player_settings(submission_id):
+    return _player_settings_call("DELETE", f"{PLAYER_SETTINGS_PATH}/{submission_id}", signed=True)
 
 
 def presets(sort="hot", force=False, now=None):

@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% from "_esports_nav.html" import esports_nav %}
+{% block title %}选手设置 · 电竞 · Evo{% endblock %}
+
+{% macro evidence(item, safe_url) %}
+  <span><time datetime="{{ item.source_date }}">{{ item.source_date }}</time>
+    {% if item.source_time %} · {{ item.source_time }}{% endif %}
+    {% set link = safe_url(item.source_url) %}
+    {% if link %} · <a class="text-link" href="{{ link }}" target="_blank" rel="noopener noreferrer">查看原始来源</a>{% endif %}
+  </span>
+{% endmacro %}
+
+{% macro setting_input(field, form) %}
+  {% set name = 'v_' ~ field.key %}
+  {% set current = form.get(name, '') %}
+  <label class="field">{{ field.label }}
+    {% if field.kind == 'choice' %}
+    <select name="{{ name }}">
+      <option value="">留空</option>
+      {% for value, label in field.options.items() %}
+      <option value="{{ value }}"{{ ' selected' if current == value }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    {% else %}
+    <input name="{{ name }}" type="number" step="{{ '1' if field.kind == 'integer' else 'any' }}" value="{{ current }}"
+           {% if field.min is defined %}min="{{ field.min }}"{% endif %}{% if field.max is defined %} max="{{ field.max }}"{% endif %}>
+    {% endif %}
+  </label>
+{% endmacro %}
+
+{% block content %}
+<div class="es-layout">
+  {{ esports_nav('player_settings') }}
+  <div class="es-main es-settings">
+    <header class="es-settings-head">
+      <div>
+        {% if mine or player %}<a class="text-link" href="{{ url_for('esports.player_settings_page') }}">‹ 选手设置</a>{% endif %}
+        <h1>{{ '我的投稿' if mine else player.name if player else '选手设置' }}</h1>
+        {% if player and player.team %}<p class="small muted">{{ player.team }}</p>{% endif %}
+      </div>
+      {% if signed_in and not mine %}<a class="btn" href="{{ url_for('esports.player_settings_mine', t=token) }}">我的投稿</a>{% endif %}
+    </header>
+
+    {% if error %}<p class="banner-warn" role="alert">{{ error }}</p>{% endif %}
+
+    {% if mine %}
+      {% if not signed_in %}
+      <p class="card es-settings-card"><a class="text-link" href="{{ url_for('account.page') }}">登录 Evo 账户</a>后可查看自己的投稿。</p>
+      {% elif submissions %}
+      <ul class="card es-settings-card es-settings-list">
+        {% for submission in submissions %}
+        {% set submitted_player = roster.get(submission.player_id) %}
+        <li class="es-settings-row">
+          <div>
+            {% if submitted_player %}
+            <a class="text-link" href="{{ url_for('esports.player_settings_detail', player_id=submission.player_id, input=submission.input) }}">{{ submitted_player.name }}</a>
+            {% else %}<strong>选手已移出名单</strong>{% endif %}
+            <span class="small muted"> · {{ inputs.get(submission.input, '') }} · {{ submission.get('values', {})|length }} 项</span>
+            <div class="small muted">{{ evidence(submission, source_url) }}</div>
+            {% if submission.review_reason %}<p class="small muted">{{ submission.review_reason }}</p>{% endif %}
+          </div>
+          <div class="es-settings-actions">
+            <strong>{{ reviews.get(submission.review, '状态未知') }}</strong>
+            {% if submission.review == 'pending' %}
+            <form method="post" action="{{ url_for('esports.player_settings_withdraw', submission_id=submission.id) }}">
+              <input type="hidden" name="token" value="{{ token }}">
+              <button class="btn" type="submit">撤回</button>
+            </form>
+            {% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% elif not error %}<p class="card es-settings-card" role="status">还没有投稿。</p>{% endif %}
+
+    {% elif player %}
+      <nav class="es-settings-actions" aria-label="输入方式">
+        {% for value, label in inputs.items() %}
+        <a class="btn{{ ' btn-primary' if mode == value }}" href="{{ url_for('esports.player_settings_detail', player_id=player.settings_id, input=value) }}"{{ ' aria-current="page"'|safe if mode == value }}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      {% if approved %}
+      <dl class="card es-settings-card es-settings-list">
+        {% for field in fields if field.key in approved %}
+        {% set entry = approved[field.key] %}
+        <div class="es-settings-row">
+          <dt>{% if field.group %}{{ '普通逐倍镜' if mode == 'controller' and field.group == '逐倍镜' else field.group }} · {% endif %}{{ field.label }}</dt>
+          <dd><strong>{{ field.options.get(entry.value|string, entry.value) if field.kind == 'choice' else entry.value }}</strong>
+            <div class="small muted">{{ evidence(entry, source_url) }}</div>
+          </dd>
+        </div>
+        {% endfor %}
+      </dl>
+      {% elif not error %}<p class="card es-settings-card" role="status">暂无通过审核的{{ inputs[mode] }}设置。</p>{% endif %}
+
+      {% if signed_in and fields %}
+      <details class="card es-settings-card"{% if form %} open{% endif %}>
+        <summary>投稿{{ inputs[mode] }}设置</summary>
+        <form class="es-settings-form" method="post" action="{{ url_for('esports.player_settings_detail', player_id=player.settings_id) }}">
+          <input type="hidden" name="token" value="{{ token }}">
+          <input type="hidden" name="input" value="{{ mode }}">
+          <p class="small muted">填写来源能核实的设置，其他项留空。审核通过后会公开设置和来源链接。</p>
+          <label class="field">原始来源链接
+            <input type="url" name="source_url" value="{{ form.get('source_url', '') }}" aria-describedby="es-settings-sources" maxlength="1200" required>
+            <span id="es-settings-sources" class="small muted">支持 B 站、抖音、斗鱼和虎牙的 HTTPS 链接。</span>
+          </label>
+          <div class="es-settings-fields">
+            <label class="field">来源日期
+              <input type="date" name="source_date" value="{{ form.get('source_date', '') }}" required>
+            </label>
+            <label class="field">视频时间点（选填）
+              <input type="text" name="source_time" value="{{ form.get('source_time', '') }}" placeholder="例如 1:23" maxlength="12">
+            </label>
+          </div>
+          {% for group in fields|groupby('group', default='基础设置') %}
+          {% if group.grouper == '基础设置' %}
+          <fieldset class="es-settings-fields">
+            <legend>{{ group.grouper }}</legend>
+            {% for field in group.list %}{{ setting_input(field, form) }}{% endfor %}
+          </fieldset>
+          {% else %}
+          <details class="es-settings-group"{% if form %} open{% endif %}>
+            <summary>{{ '普通逐倍镜' if mode == 'controller' and group.grouper == '逐倍镜' else group.grouper }}</summary>
+            <div class="es-settings-fields">
+              {% for field in group.list %}{{ setting_input(field, form) }}{% endfor %}
+            </div>
+          </details>
+          {% endif %}
+          {% endfor %}
+          <button class="btn btn-primary" type="submit">提交审核</button>
+        </form>
+      </details>
+      {% elif not signed_in %}
+      <p class="card es-settings-card"><a class="text-link" href="{{ url_for('account.page') }}">登录 Evo 账户</a>后可投稿设置。</p>
+      {% endif %}
+
+    {% else %}
+      <form class="es-settings-search" action="{{ url_for('esports.player_settings_page') }}" method="get" role="search">
+        <label class="field">选手名<input name="q" type="search" maxlength="80" value="{{ query }}"></label>
+        <label class="field">输入方式
+          <select name="input">
+            <option value="">全部</option>
+            {% for value, label in inputs.items() %}
+            <option value="{{ value }}"{{ ' selected' if mode == value }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit">搜索</button>
+      </form>
+      {% if rows %}
+      <ul class="card es-settings-card es-settings-list">
+        {% for row in rows %}
+        <li class="es-settings-row">
+          <div><a class="text-link" href="{{ url_for('esports.player_settings_detail', player_id=row.player.settings_id, input=mode or none) }}">{{ row.player.name }}</a>
+            <span class="small muted"> · {{ row.player.team }}</span></div>
+          {% if not error %}<span class="small muted">{{ row.modes|join('、') or '待收录' }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="card es-settings-card" role="status">{{ '没有找到匹配的选手设置。' if query or mode else '暂无选手设置名单。' }}</p>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

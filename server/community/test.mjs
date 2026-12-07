@@ -5,6 +5,7 @@
 // 删自己的、拉黑、注销时全删（能重复调、别人的票数跟着改）、后台的分页和数；
 // 「非官方」网友启动项（格式、正式清单里有的、重复、先审后发、赞踩、踩多自动藏、转正、藏、拉黑、每人几条、删、迁移、注销）。
 
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
@@ -374,6 +375,104 @@ check(again.ok && again.presets === 0, "注销能重复调，一份都没有也�
 let threw = false;
 try { await c.deleteAccount(env, "not-an-id"); } catch { threw = true; }
 check(threw, "编号不对：抛异常（账户服务器那边整个注销回错）");
+
+// ---------- 选手设置 ----------
+const equipment = "/v1/player-settings";
+const playerId = "a1b2c3d4";
+const originalSource = "https://www.bilibili.com/video/BV1test12345";
+const updatedSource = "https://www.douyin.com/video/123456789";
+const evidence = { player_id: playerId, input: "mnk", values: { dpi: 800, hipfire: 1.5 },
+  source_url: originalSource, source_date: "2020-12-01", source_time: "2:14" };
+const settings = () => call(`${equipment}?player_id=${playerId}`);
+const playerPost = (token, body, environment) => call(equipment, { method: "POST", token, body, environment });
+const withdraw = (token, id) => call(`${equipment}/${id}`, { method: "DELETE", token });
+
+assert.equal((await call(equipment)).status, 200, "未登录也能查询已发布选手设置");
+const playerSettings = await import("./player_settings.js");
+assert.deepEqual((await call(equipment)).json.players, {});
+assert.equal((await settings()).json.fields.mnk.some((field) => field.key === "dpi"), true);
+assert.equal((await call(`${equipment}?player_id=`)).status, 400, "空选手编号不是目录查询");
+assert.equal((await call(`${equipment}/mine`)).status, 401);
+assert.equal((await playerPost(undefined, evidence)).status, 401);
+assert.equal((await playerPost(alice.token, evidence, tight)).status, 429);
+await c.setBanned(env, carol.id, true);
+assert.equal((await playerPost(carol.token, evidence)).status, 403, "已拉黑的作者不能投稿");
+for (const [field, value] of [
+  ["player_id", "ABCDEF12"], ["input", "gamepad"], ["values", { dpi: "800" }],
+  ["values", { dpi: 0 }], ["values", { alc: "on" }], ["values", {}],
+  ["source_url", "https://bilibili.com.evil.test/video/a"], ["source_url", "https://bilibili.com:443/a"],
+  ["source_url", "https://foo@bilibili.com/a"], ["source_url", "http://b23.tv/a"],
+  ["source_url", "https://www.bilibili.com\\@evil.test/a"],
+  ["source_date", "9999-12-31"], ["source_date", "2020-02-30"], ["source_time", "02:89"],
+]) {
+  assert.equal((await playerPost(alice.token, { ...evidence, [field]: value })).status, 400, `拒绝无效投稿字段 ${field}`);
+}
+
+const firstSettings = (await playerPost(alice.token, evidence)).json.submission;
+assert.equal(firstSettings.review, "pending");
+const replay = { ...evidence, values: Object.fromEntries(Object.entries(evidence.values).reverse()) };
+assert.equal((await playerPost(alice.token, replay)).json.submission.id, firstSettings.id, "重复请求复用同一条待审稿");
+assert.equal(Object.hasOwn(firstSettings, "account_id"), false);
+assert.deepEqual((await call(equipment)).json.players, {});
+assert.deepEqual((await settings()).json.settings, { mnk: {}, controller: {} });
+assert.equal((await playerSettings.adminList(env, "pending"))[0].id, firstSettings.id);
+assert.equal((await withdraw(bob.token, firstSettings.id)).status, 403);
+assert.equal(await playerSettings.adminReview(env, firstSettings.id, "approve"), true);
+assert.equal((await playerPost(alice.token, replay)).json.submission.id, firstSettings.id, "通过审核后重试也不会创建待审副本");
+assert.equal(await playerSettings.adminReview(env, firstSettings.id, "approve"), false);
+assert.equal((await withdraw(alice.token, firstSettings.id)).status, 409);
+assert.deepEqual((await call(equipment)).json.players, { [playerId]: ["mnk"] });
+
+const newer = (await playerPost(bob.token, { ...evidence, values: { hipfire: 1.7 },
+  source_url: updatedSource, source_time: "01:00:00", source_date: "2020-12-02" })).json.submission;
+const older = (await playerPost(bob.token, { ...evidence, values: { hipfire: 2.5 }, source_date: "2020-11-30" })).json.submission;
+assert.equal(await playerSettings.adminReview(env, newer.id, "approve"), true);
+assert.equal(await playerSettings.adminReview(env, older.id, "approve"), true);
+const publicMnk = (await settings()).json.settings.mnk;
+assert.deepEqual(publicMnk.dpi, { value: 800, source_url: originalSource, source_date: "2020-12-01", source_time: "2:14" });
+assert.deepEqual(publicMnk.hipfire, { value: 1.7, source_url: updatedSource, source_date: "2020-12-02", source_time: "01:00:00" });
+
+const controller = (await playerPost(bob.token, { ...evidence, input: "controller",
+  values: { look: 4, ads: "3", curve: "linear", deadzone: "none", alc: "off",
+    per_optic: "on", optic_2x: 4, alc_per_optic: "off", alc_optic_2x: 1.2 },
+  source_time: undefined })).json.submission;
+assert.equal(await playerSettings.adminReview(env, controller.id, "approve"), true);
+assert.deepEqual((await call(equipment)).json.players, { [playerId]: ["mnk", "controller"] });
+assert.equal((await settings()).json.settings.controller.curve.value, "linear");
+assert.equal((await settings()).json.settings.controller.curve.source_time, "");
+assert.equal((await settings()).json.settings.controller.optic_2x.value, 4);
+assert.equal((await settings()).json.settings.controller.alc_optic_2x.value, 1.2);
+
+const correction = { ...evidence, source_time: "3:20" };
+const rejected = (await playerPost(alice.token, correction)).json.submission;
+assert.equal(await playerSettings.adminReview(env, rejected.id, "reject", "日期无法核对"), true);
+const own = (await call(`${equipment}/mine`, { token: alice.token })).json.submissions;
+assert.equal(own.find((row) => row.id === rejected.id).review_reason, "日期无法核对");
+assert.equal(own.some((row) => row.id === newer.id), false);
+assert.equal(await playerSettings.adminReview(env, newer.id, "hide"), true);
+assert.equal((await settings()).json.settings.mnk.hipfire.value, 1.5, "下架最新证据后可回到上次已核实的值");
+
+const withdrawn = (await playerPost(alice.token, correction)).json.submission;
+assert.equal((await withdraw(alice.token, withdrawn.id)).status, 200);
+assert.equal(await playerSettings.adminReview(env, withdrawn.id, "approve"), false);
+assert.equal((await c.deleteAccount(env, bob.id)).ok, true);
+assert.deepEqual((await call(equipment)).json.players, { [playerId]: ["mnk"] });
+assert.equal((await call(`${equipment}/mine`, { token: bob.token })).json.submissions.length, 0);
+
+const dave = ACCOUNT.add("dave@example.com", "小戴");
+const queue = await Promise.all(Array.from({ length: 21 }, (_, n) => playerPost(dave.token, { ...evidence, values: { dpi: 1000 + n } })));
+assert.equal(queue.filter((reply) => reply.status === 200).length, 20, "并发投稿不能超过待审上限");
+assert.deepEqual(queue.find((reply) => reply.status === 409).json, { ok: false, error: "too_many_pending", max: 20 });
+const queuedId = queue.find((reply) => reply.status === 200).json.submission.id;
+assert.equal(await playerSettings.adminReview(env, queuedId, "reject"), true);
+assert.equal((await playerPost(dave.token, { ...evidence, values: { dpi: 2000 } })).status, 200, "已审记录不占待审名额");
+
+const settingsMigration = new DatabaseSync(":memory:");
+const migration = readFileSync(new URL("./migrate_player_settings.sql", import.meta.url), "utf-8");
+settingsMigration.exec(migration);
+settingsMigration.exec(migration);
+assert.equal(settingsMigration.prepare("SELECT COUNT(*) AS n FROM player_settings").get().n, 0);
+console.log("✓ 选手设置：投稿、逐字段证据与审核、撤回、注销和迁移");
 
 console.log(failed ? `\n${failed} 项没通过` : "\n全部通过");
 process.exit(failed ? 1 : 0);
