@@ -5,6 +5,7 @@
 {% from "_range.html" import range_seg, range_empty_text with context %}
 {% from "_promo.html" import card_promo with context %}
 {% block title %}总览 · Evo{% endblock %}
+{% block wrap_class %} overview-wrap{% endblock %}
 
 {# 总览页（/）：段位卡片和 RP 走势、统计数字、地图轮换、最近对局、猎杀线、关注我、六维图、传奇表现 #}
 
@@ -102,6 +103,24 @@
 </section>
 {% endif %}
 
+<div class="christmas-background" aria-hidden="true">
+  {% for flakes in [
+    [(0.4, 16), (0.2, 35), (0.6, 68), (0.2, 86), (14, 15), (21, 8), (30, 25), (37, 17), (42, 30),
+     (48, 23), (52, 12), (58, 28), (63, 17), (67, 22), (72, 12), (76, 26), (84, 16), (93, 23),
+     (99.5, 16), (99.2, 43), (99.6, 60), (99.4, 86)],
+    [(0.1, 50), (0.3, 77), (25, 21), (44, 12), (56, 26), (70, 27), (82, 11), (95, 19), (99.2, 34), (99.4, 71)]
+  ] %}
+  <div class="christmas-snow{{ ' christmas-snow-near' if loop.last }}">
+    {% for x, y in flakes %}<span style="--x: {{ x }}%; --y: {{ y }}%"></span>{% endfor %}
+  </div>
+  {% endfor %}
+</div>
+<header class="christmas-greeting">
+  <h1>圣诞快乐</h1>
+  {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
+  <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
+</header>
+
 {% if not total %}
 <div class="card empty-card">
   Evo 当前还没有任何对局记录。
@@ -156,7 +175,7 @@
 
   <section class="card chart-card" aria-label="RP 走势">
     <div class="card-head">
-      <h2>RP 走势</h2>
+      <h2 class="christmas-rp-title">RP 走势<span class="christmas-holly" aria-hidden="true"></span></h2>
       {{ range_seg('overview') }}
     </div>
     {% if account_view.all %}
@@ -214,7 +233,7 @@
 
   <section class="card list-card" aria-label="最近对局">
     <div class="card-head">
-      <h2>最近对局</h2>
+      <h2>最近对局<span class="christmas-spark" aria-hidden="true"></span></h2>
       {# 战绩页没有"近 30 局"、自选日期：近 30 局、自选日期、全部都去全部赛季 #}
       <a class="muted small" href="{{ url_for('matches', range={'last': 'last', '30': 'all', 'all': 'all'}.get(range_key, 'all' if custom else none)) }}">查看全部 →</a>
     </div>
@@ -302,6 +321,35 @@
     }
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
+  })();
+
+  // 和看直播页共用进程检测，游戏关了、页面看得见、系统允许动效时才飘雪。
+  (function () {
+    const snow = document.querySelector('.christmas-background');
+    const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    let checking = false;
+    function canSnow() { return document.visibilityState === 'visible' && motion.matches; }
+    async function check() {
+      if (!canSnow()) {
+        snow.classList.remove('is-snowing');
+        return;
+      }
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await fetch('{{ url_for("esports.game") }}', {cache: 'no-store'});
+        const running = response.ok ? (await response.json()).running : null;
+        snow.classList.toggle('is-snowing', running === false && canSnow());
+      } catch (e) {
+        snow.classList.remove('is-snowing');
+      } finally {
+        checking = false;
+      }
+    }
+    check();
+    setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    motion.addEventListener('change', check);
   })();
 </script>
 {% if squad_rate %}
