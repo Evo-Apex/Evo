@@ -90,11 +90,13 @@ class Options:
     # 设备 ID（obs_engine.microphones），"" = Windows 默认；名字写日志用
     mic_device: str = ""
     mic_device_name: str = ""
-    # 语音软件（OOPZ、Discord 这类）单独一条音轨（2026-12-07 玩家要的：录像里没有队友语音，复盘很难受）：
-    # 这类软件一般走耳机的 CHAT 那个播放设备（GAME 给游戏），所以按**设备**抓，混进第 1 条"混音"、另外单独一条。
-    # voice_device：设备 ID（obs_engine.playback_devices），"" = 不开这一路
-    voice_device: str = ""
-    voice_device_name: str = ""
+    # 语音软件（OOPZ、Discord、KOOK 这类）单独一条音轨（2026-12-07 玩家要的：录像里没有队友语音，复盘很难受）。
+    # 两种抓法（照 OBS）：
+    #   "app:<进程名>"（推荐，OBS 的"应用程序音频采集"）：只抓这个进程的声音，和游戏声音在哪一个设备无关
+    #   "dev:<设备 ID>"：耳机把 GAME / CHAT 分成两个设备时用（只抓那个设备）
+    # 可以同时选多个（2026-12-07 追加需求：OOPZ 和 Discord 都要录）。每条混进第 1 条"混音"、另外各占一条。
+    voices: tuple = ()
+    voice_names: tuple = ()
 
 
 AUDIO_SOURCES = ("game", "system")
@@ -140,7 +142,7 @@ def track_title_args(tracks):
 
 
 AUDIO_DEVICE_KEY = "recording_audio_device"  # {"id": 设备 ID, "name": 名字}；没有 = Windows 默认（2026-12-02）
-VOICE_DEVICE_KEY = "recording_voice_device"  # 语音软件走哪个播放设备（2026-12-07）；没有 = 不录语音那一路
+VOICE_KEY = "recording_voice"  # 语音那一路（2026-12-07）：{"kind": "app"|"device", "value", "name"}；没有 = 不录
 MIC_DEVICE_KEY = "recording_mic_device"  # 录哪个麦克风，写法同上（反馈版 #19，2026-12-05）
 
 
@@ -157,7 +159,12 @@ def options_from(settings, rules=None):
     rules = rules or load_rules()
     default = Options()
     mic_device, mic_device_name = device_choice(settings, MIC_DEVICE_KEY)
-    voice_device, voice_device_name = device_choice(settings, VOICE_DEVICE_KEY)
+    chosen = settings.get(VOICE_KEY)
+    chosen = chosen if isinstance(chosen, list) else []
+    voices = tuple(f"{c['kind']}:{c['value']}" for c in chosen
+                   if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value"))
+    voice_names = tuple(str(c.get("name") or "") for c in chosen
+                        if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value"))
 
     def pick(key, allowed, fallback, cast=str):
         try:

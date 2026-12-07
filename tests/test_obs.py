@@ -1,4 +1,4 @@
-﻿"""用玩家自己的 OBS 录（code/obs_control.py，录制策略"OBS"，2026-11-29）。
+"""用玩家自己的 OBS 录（code/obs_control.py，录制策略"OBS"，2026-11-29）。
 
 不用真的 OBS：起一个假的 OBS 控制接口（本机 WebSocket，照 obs-websocket 5 的协议回答）。
 - 连接：要密码时没给 / 给错 / 给对；OBS 没开（连不上）；对方发 ping 要回 pong；超过 64 KB 的消息读得全
@@ -777,13 +777,17 @@ def panel_checks(tmp):
 
 
 def voice_checks():
-    """语音软件单独一条音轨（2026-12-07 玩家要的：OOPZ、Discord 这类走耳机的 CHAT 设备，
-    录像时和游戏声音分开抓；混进第 1 条"混音"、另外单独一条，复盘能单独听队友）。
+    """语音软件单独的音轨（2026-12-07 玩家要的）：OOPZ、Discord 这类**可以多选**，
+    每条混进第 1 条"混音"、另外各占一条音轨（复盘能单独听队友）。
 
-    OBS 的 Mixers 是位掩码：第 1 条音轨 = 1、第 2 条 = 2、第 3 条 = 4、第 4 条 = 8。
+    OBS 的 Mixers 是位掩码：第 1 条 = 1、第 2 条 = 2、第 3 条 = 4、第 4 条 = 8、第 5 条 = 16。
+    按软件抓用 wasapi_process_output_capture（OBS 的"应用程序音频采集"），按设备用 wasapi_output_capture。
     """
     out = {}
     import json
+    from unittest import mock
+
+    import voice_apps
     rules = json.loads((Path(__file__).resolve().parent.parent / "config" / "recording.json")
                        .read_text(encoding="utf-8"))
     capture = {"mode": "monitor", "spec": None, "size": (2560, 1440)}
@@ -795,31 +799,62 @@ def voice_checks():
     def sources_of(one):
         return {s["name"]: s for s in one["sources"] if s.get("mixers")}
 
+    def voices_of(one):
+        return [s for s in one["sources"] if s["name"] == obs_engine.VOICE]
+
+    # 不勾：和改动前一模一样
     one = plan()
     out[f"不开语音：还是 1 条音轨（{one['audio_tracks']}）"] = one["audio_tracks"] == ["system"]
     out["不开语音：源的 mixers 是 1"] = sources_of(one)["游戏声音"]["mixers"] == 1
 
-    one = plan(voice_device="dev-voice")
-    voice = sources_of(one).get(obs_engine.VOICE)
-    out[f"游戏 + 语音：音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice"]
-    out[f"语音混进第 1 条、也单独占第 3 条（mixers={voice and voice['mixers']}，应为 5）"] = (
+    # 只开一个（按软件）
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: 4321 if exe == "oopz.exe" else None), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"OOPZ:C:{exe}"):
+        one = plan(voices=("app:oopz.exe",))
+    voice = voices_of(one)[0] if voices_of(one) else None
+    out[f"按软件：音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice"]
+    out[f"按软件用 wasapi_process_output_capture（{voice and voice['kind']}）"] = (
+        voice is not None and voice["kind"] == "wasapi_process_output_capture")
+    out[f"语音进混音 + 自己那条（mixers={voice and voice['mixers']}，应为 5）"] = (
         voice is not None and voice["mixers"] == 5)
-    out["语音用的是设置里选的那个设备"] = voice is not None and voice["settings"]["device_id"] == "dev-voice"
-    # 只有游戏 + 语音时，音轨是 mix / 游戏 / 语音：游戏那一路进第 1 条（混音）+ 第 2 条 → 1|2 = 3
-    out[f"游戏那一路进第 1 条（混音）和第 2 条（mixers={sources_of(one)['游戏声音']['mixers']}，应为 3）"] = (
-        sources_of(one)["游戏声音"]["mixers"] == 3)
 
-    one = plan(voice_device="dev-voice", mic=True)
-    voice = sources_of(one).get(obs_engine.VOICE)
-    out[f"游戏 + 麦 + 语音：音轨 {one['audio_tracks']}"] = (
-        one["audio_tracks"] == ["mix", "system", "mic", "voice"])
-    out[f"语音进第 1 条 + 第 4 条（mixers={voice and voice['mixers']}，应为 9）"] = (
-        voice is not None and voice["mixers"] == 9)
-    out[f"音轨掩码 {one['tracks']}（4 条 = 15）"] = one["tracks"] == 15
-    out["音轨名字里有「语音」"] = any("语音" in str(v) for v in one["track_names"].values())
+    # 多选：OOPZ + Discord 两条
+    with mock.patch.object(voice_apps, "pid_of",
+                           lambda exe: {"oopz.exe": 111, "discord.exe": 222}.get(exe)), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+        one = plan(voices=("app:oopz.exe", "app:discord.exe"))
+    got = voices_of(one)
+    out[f"多选两个：音轨 {one['audio_tracks']}（混音 + 游戏 + 语音×2）"] = (
+        one["audio_tracks"] == ["mix", "system", "voice", "voice"])
+    out[f"两条语音各进混音 + 自己那条（{[v['mixers'] for v in got]}，应为 5 和 9）"] = (
+        sorted(v["mixers"] for v in got) == [5, 9])
+    out[f"4 条音轨的掩码是 15（{one['tracks']}）"] = one["tracks"] == 15
+    out["两条语音认的是各自的进程窗口"] = len({v["settings"]["window"] for v in got}) == 2
 
-    one = plan(audio=False, voice_device="dev-voice")
-    out["关掉录声音：语音那一路也不加"] = obs_engine.VOICE not in sources_of(one)
+    # 多选 + 麦：4 条音轨（混音/游戏/麦/语音×2 = 5 条）
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: 111), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+        one = plan(voices=("app:oopz.exe", "app:discord.exe"), mic=True)
+    out[f"游戏 + 麦 + 两路语音：音轨 {one['audio_tracks']}"] = (
+        one["audio_tracks"] == ["mix", "system", "mic", "voice", "voice"])
+    out[f"5 条音轨的掩码是 31（{one['tracks']}）"] = one["tracks"] == 31
+
+    # 软件没在运行：不加那一路，录像照常
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: None):
+        one = plan(voices=("app:oopz.exe",))
+    out["软件没开：不加语音那一路，录像照常"] = obs_engine.VOICE not in sources_of(one)
+
+    # 按设备
+    one = plan(voices=("dev:{abc}",))
+    voice = voices_of(one)[0] if voices_of(one) else None
+    out[f"按设备用 wasapi_output_capture（{voice and voice['kind']}）"] = (
+        voice is not None and voice["kind"] == "wasapi_output_capture")
+    out["按设备：device_id 是选的那个"] = voice is not None and voice["settings"]["device_id"] == "{abc}"
+
+    # 封顶
+    many = tuple(f"dev:{{{i}}}" for i in range(5))
+    one = plan(voices=many)
+    out[f"最多只留 {obs_engine.MAX_VOICES} 路（选了 5 个）"] = len(voices_of(one)) == obs_engine.MAX_VOICES
     return out
 
 

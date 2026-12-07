@@ -3207,3 +3207,10 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .sq-rate-card-row { flex-wrap: wrap; }
   .sq-rate-card-text { flex-basis: 100%; }
 }
+
+/* ---- 设置页「录哪些语音软件」的复选框列表（2026-12-07，多选） ---- */
+.rec-voice-picks { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rec-voice-group { display: flex; flex-direction: column; gap: 4px; }
+.rec-voice-head { color: var(--muted); font-size: 12px; }
+.rec-voice-item { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.9; cursor: pointer; }
+.rec-voice-item input[type=checkbox] { margin: 0; accent-color: var(--p3-bg, #4a9eff); }

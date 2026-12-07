@@ -1,4 +1,4 @@
-﻿"""Evo 窗口的"录像"页（2026-11-20 用户要求；录像怎么录见 recorder.py、match_recording.py、docs/录像.md）：整局录像的列表和播放。
+"""Evo 窗口的"录像"页（2026-11-20 用户要求；录像怎么录见 recorder.py、match_recording.py、docs/录像.md）：整局录像的列表和播放。
 
 列表 /recordings（recordings.html）
 - 每局一张卡片：缩略图（录完时截的；没有的话第一次打开时用 ffmpeg 截，存在录像旁边）、时长、传奇、模式和地图、时间，
@@ -60,6 +60,7 @@ import modes
 import obs_control
 import obs_engine
 import recorder
+import voice_apps
 import storage
 from paths import DATA_DIR, EXE_DIR
 
@@ -809,7 +810,8 @@ def settings_view():
         "mics": mic_options(settings) if enabled and strategy == "evo" else [],  # 录哪个麦克风（反馈版 #19）
         # 语音软件走哪个播放设备（2026-12-07 玩家要的）：空 = 不录这一路
         "voices": voice_options(settings) if enabled and strategy == "evo" else [],
-        "voice_on": bool(recorder.device_choice(settings, recorder.VOICE_DEVICE_KEY)[0]),
+        "voice_on": bool(settings.get(recorder.VOICE_KEY)),
+        "voice_max": obs_engine.MAX_VOICES,
         "voice_hint": VOICE_HINT,
         "mic_volume_range": recorder.MIC_VOLUME, "mic_test_seconds": MIC_TEST_SECONDS,
         "current": opts, "estimates": estimates,
@@ -837,19 +839,40 @@ def device_options(settings, found=None):
     return _device_list(found, *recorder.device_choice(settings))
 
 
-VOICE_HINT = "选你语音软件用的那个播放设备（比如耳机的 CHAT 那一路）；不选就不录语音"
+VOICE_HINT = ("勾上你打游戏时开着的语音软件（可以多选，最多 {n} 个）；大多数电脑只有一个输出设备，"
+              "靠这个才能把语音和游戏声分开").replace("{n}", str(obs_engine.MAX_VOICES))
 
 
 def voice_options(settings):
-    """设置页"语音软件的声音"的下拉框（2026-12-07）：第一项"不录语音"，后面是正在用的播放设备。
+    """设置页「语音软件」的复选框列表（2026-12-07，**多选**：OOPZ 和 Discord 可以同时录）。
 
-    和"录哪个播放设备"不一样：**没有"Windows 默认"这一项**——语音软件本来就要指定到 CHAT 那个设备，
-    选默认等于没选（默认那个通常是游戏声音那一路，会和"录哪个播放设备"重复录同一份声音）。
-    选过的设备现在没连着时也列出来（device_options 会写"没连着"），免得玩家以为设置丢了。"""
-    current = recorder.device_choice(settings, recorder.VOICE_DEVICE_KEY)
-    options = [{"value": "", "name": "不录语音", "selected": not current[0]}]
-    options += [one for one in device_options(settings) if one["value"]]  # 去掉"Windows 默认"那一项
-    return options
+    两组：按软件抓（推荐，照 OBS 的"应用程序音频采集"）、按播放设备抓（耳机把 GAME/CHAT 分成两个设备时用）。
+    返回 [{"group", "note", "items": [{"value", "name", "checked"}]}]；value 是 "app:<进程名>" / "dev:<设备 ID>"。
+    选了但软件没开/设备没连着时也列出来（写"没在运行"/"没连着"），免得玩家以为设置丢了。
+    """
+    chosen = settings.get(recorder.VOICE_KEY)
+    chosen = chosen if isinstance(chosen, list) else []
+    picked = {f"{c['kind']}:{c['value']}" for c in chosen
+              if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value")}
+    apps = voice_apps.options()
+    ids = {one["value"] for one in apps}
+    for value in sorted(picked):
+        if value.startswith("app:") and value not in ids:
+            apps.append({"value": value, "name": f"{voice_apps.label_of(value[4:])}（现在没在运行）"})
+    for one in apps:
+        one["checked"] = one["value"] in picked
+    devices = [{"value": f"dev:{one['value']}", "name": one["name"], "checked": f"dev:{one['value']}" in picked}
+               for one in device_options(settings) if one["value"]]
+    known = {one["value"] for one in devices}
+    for value in sorted(picked):
+        if value.startswith("dev:") and value not in known:
+            name = next((str(c.get("name") or "") for c in chosen
+                         if isinstance(c, dict) and f"{c.get('kind')}:{c.get('value')}" == value), "")
+            devices.append({"value": value, "name": f"{name or '选过的设备'}（现在没连着）", "checked": True})
+    return [{"group": "按软件抓（推荐）", "note": "只抓这些软件的声音，和游戏声音在哪个设备无关；可以多选",
+             "items": apps},
+            {"group": "按播放设备抓", "note": "耳机把 GAME / CHAT 分成两个设备时用（比如 CHAT 那一路）",
+             "items": devices}]
 
 
 def mic_options(settings, found=None):
@@ -1163,15 +1186,22 @@ def save_mic_device():
 
 @bp.route("/settings/recording/voice", methods=["POST"])
 def save_voice():
-    """语音软件走哪个播放设备（2026-12-07 玩家要的）：改了就存（data-autosave）。空 = 不录这一路。
-    只认下拉框里列出来的（正在用的播放设备，或原来选的、现在没连着的）——和麦克风那个一样，免得存进一个不存在的设备。"""
-    device = request.form.get("device", "")
-    if device and device not in {o["value"] for o in voice_options(app_settings.load())}:
-        return _done("voice", "没保存：这个设备现在没有了，刷新一下页面再选", error=True)
-    if device != recorder.device_choice(app_settings.load(), recorder.VOICE_DEVICE_KEY)[0]:
-        found = {d["id"]: d["name"] for d in _playback_devices()}
-        app_settings.set_value(recorder.VOICE_DEVICE_KEY, {"id": device, "name": found.get(device, "")} if device else None)
-    return _done("voice", "保存了：从下一局开始把语音也录进去" if device else "保存了：不录语音这一路")
+    """语音那一路（2026-12-07，多选）：勾上的才录。空 = 不录。
+    只认复选框里列出来的（免得存进一个不存在的东西）。"""
+    picked = [v for v in request.form.getlist("voice") if v]
+    allowed = {one["value"]: one["name"] for group in voice_options(app_settings.load()) for one in group["items"]}
+    unknown = [v for v in picked if v not in allowed]
+    if unknown:
+        return _done("voice", "没保存：有选项现在没有了，刷新一下页面再选", error=True)
+    stored = []
+    for value in picked:
+        kind, _, rest = value.partition(":")
+        stored.append({"kind": kind, "value": rest, "name": allowed[value].split("（")[0]})
+    app_settings.set_value(recorder.VOICE_KEY, stored or None)
+    if not stored:
+        return _done("voice", "保存了：不录语音")
+    names = "、".join(one["name"] for one in stored)
+    return _done("voice", f"保存了：录 {names}（先确认它们在运行）")
 
 
 
