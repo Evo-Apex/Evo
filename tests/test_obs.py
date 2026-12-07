@@ -1,4 +1,4 @@
-"""用玩家自己的 OBS 录（code/obs_control.py，录制策略"OBS"，2026-11-29）。
+﻿"""用玩家自己的 OBS 录（code/obs_control.py，录制策略"OBS"，2026-11-29）。
 
 不用真的 OBS：起一个假的 OBS 控制接口（本机 WebSocket，照 obs-websocket 5 的协议回答）。
 - 连接：要密码时没给 / 给错 / 给对；OBS 没开（连不上）；对方发 ping 要回 pong；超过 64 KB 的消息读得全
@@ -38,6 +38,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import app_settings
 import match_recording
 import obs_control
+import obs_engine
 import panel_app
 import panel_recordings
 import recorder
@@ -775,6 +776,53 @@ def panel_checks(tmp):
     return out
 
 
+def voice_checks():
+    """语音软件单独一条音轨（2026-12-07 玩家要的：OOPZ、Discord 这类走耳机的 CHAT 设备，
+    录像时和游戏声音分开抓；混进第 1 条"混音"、另外单独一条，复盘能单独听队友）。
+
+    OBS 的 Mixers 是位掩码：第 1 条音轨 = 1、第 2 条 = 2、第 3 条 = 4、第 4 条 = 8。
+    """
+    out = {}
+    import json
+    rules = json.loads((Path(__file__).resolve().parent.parent / "config" / "recording.json")
+                       .read_text(encoding="utf-8"))
+    capture = {"mode": "monitor", "spec": None, "size": (2560, 1440)}
+    base = dict(fps=60, quality="standard", codec="h264", audio=True, audio_source="system")
+
+    def plan(**kw):
+        return obs_engine.make_plan(rules, recorder.Options(**{**base, **kw}), "h264", capture, "C:/rec")
+
+    def sources_of(one):
+        return {s["name"]: s for s in one["sources"] if s.get("mixers")}
+
+    one = plan()
+    out[f"不开语音：还是 1 条音轨（{one['audio_tracks']}）"] = one["audio_tracks"] == ["system"]
+    out["不开语音：源的 mixers 是 1"] = sources_of(one)["游戏声音"]["mixers"] == 1
+
+    one = plan(voice_device="dev-voice")
+    voice = sources_of(one).get(obs_engine.VOICE)
+    out[f"游戏 + 语音：音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice"]
+    out[f"语音混进第 1 条、也单独占第 3 条（mixers={voice and voice['mixers']}，应为 5）"] = (
+        voice is not None and voice["mixers"] == 5)
+    out["语音用的是设置里选的那个设备"] = voice is not None and voice["settings"]["device_id"] == "dev-voice"
+    # 只有游戏 + 语音时，音轨是 mix / 游戏 / 语音：游戏那一路进第 1 条（混音）+ 第 2 条 → 1|2 = 3
+    out[f"游戏那一路进第 1 条（混音）和第 2 条（mixers={sources_of(one)['游戏声音']['mixers']}，应为 3）"] = (
+        sources_of(one)["游戏声音"]["mixers"] == 3)
+
+    one = plan(voice_device="dev-voice", mic=True)
+    voice = sources_of(one).get(obs_engine.VOICE)
+    out[f"游戏 + 麦 + 语音：音轨 {one['audio_tracks']}"] = (
+        one["audio_tracks"] == ["mix", "system", "mic", "voice"])
+    out[f"语音进第 1 条 + 第 4 条（mixers={voice and voice['mixers']}，应为 9）"] = (
+        voice is not None and voice["mixers"] == 9)
+    out[f"音轨掩码 {one['tracks']}（4 条 = 15）"] = one["tracks"] == 15
+    out["音轨名字里有「语音」"] = any("语音" in str(v) for v in one["track_names"].values())
+
+    one = plan(audio=False, voice_device="dev-voice")
+    out["关掉录声音：语音那一路也不加"] = obs_engine.VOICE not in sources_of(one)
+    return out
+
+
 def main():
     print("用玩家自己的 OBS 录（录制策略 OBS）")
     with tempfile.TemporaryDirectory() as folder:
@@ -785,6 +833,7 @@ def main():
         checks.update(edge_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(panel_checks(tmp))
+        checks.update(voice_checks())
         ffmpeg = recorder.find_ffmpeg()
         if ffmpeg:
             checks.update(recording_checks(tmp, ffmpeg))

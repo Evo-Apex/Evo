@@ -90,6 +90,11 @@ class Options:
     # 设备 ID（obs_engine.microphones），"" = Windows 默认；名字写日志用
     mic_device: str = ""
     mic_device_name: str = ""
+    # 语音软件（OOPZ、Discord 这类）单独一条音轨（2026-12-07 玩家要的：录像里没有队友语音，复盘很难受）：
+    # 这类软件一般走耳机的 CHAT 那个播放设备（GAME 给游戏），所以按**设备**抓，混进第 1 条"混音"、另外单独一条。
+    # voice_device：设备 ID（obs_engine.playback_devices），"" = 不开这一路
+    voice_device: str = ""
+    voice_device_name: str = ""
 
 
 AUDIO_SOURCES = ("game", "system")
@@ -120,7 +125,8 @@ def wanted_modes(settings):
     return {m for m in value if m in CHOOSABLE_MODES} | {modes.OTHER}
 
 MIC_VOLUME = (0, 200, 5)  # 麦克风音量滑块：最小、最大、一格（%）
-TRACK_TITLES = {"mix": "混音", "game": "游戏", "system": "电脑上所有的声音", "mic": "麦克风"}  # MP4 里每条音轨的名字
+TRACK_TITLES = {"mix": "混音", "game": "游戏", "system": "电脑上所有的声音", "mic": "麦克风",
+                "voice": "语音（OOPZ、Discord 这类）"}  # MP4 里每条音轨的名字
 
 
 def track_title_args(tracks):
@@ -134,6 +140,7 @@ def track_title_args(tracks):
 
 
 AUDIO_DEVICE_KEY = "recording_audio_device"  # {"id": 设备 ID, "name": 名字}；没有 = Windows 默认（2026-12-02）
+VOICE_DEVICE_KEY = "recording_voice_device"  # 语音软件走哪个播放设备（2026-12-07）；没有 = 不录语音那一路
 MIC_DEVICE_KEY = "recording_mic_device"  # 录哪个麦克风，写法同上（反馈版 #19，2026-12-05）
 
 
@@ -150,6 +157,7 @@ def options_from(settings, rules=None):
     rules = rules or load_rules()
     default = Options()
     mic_device, mic_device_name = device_choice(settings, MIC_DEVICE_KEY)
+    voice_device, voice_device_name = device_choice(settings, VOICE_DEVICE_KEY)
 
     def pick(key, allowed, fallback, cast=str):
         try:

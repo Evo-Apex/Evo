@@ -1,4 +1,4 @@
-"""Evo 窗口的"录像"页（2026-11-20 用户要求；录像怎么录见 recorder.py、match_recording.py、docs/录像.md）：整局录像的列表和播放。
+﻿"""Evo 窗口的"录像"页（2026-11-20 用户要求；录像怎么录见 recorder.py、match_recording.py、docs/录像.md）：整局录像的列表和播放。
 
 列表 /recordings（recordings.html）
 - 每局一张卡片：缩略图（录完时截的；没有的话第一次打开时用 ffmpeg 截，存在录像旁边）、时长、传奇、模式和地图、时间，
@@ -807,6 +807,10 @@ def settings_view():
         "audio_sources": [{"value": k, "name": AUDIO_SOURCE_NAMES.get(k, k)} for k in recorder.AUDIO_SOURCES],
         "devices": device_options(settings) if enabled and strategy == "evo" else [], "device_hint": DEVICE_HINT,
         "mics": mic_options(settings) if enabled and strategy == "evo" else [],  # 录哪个麦克风（反馈版 #19）
+        # 语音软件走哪个播放设备（2026-12-07 玩家要的）：空 = 不录这一路
+        "voices": voice_options(settings) if enabled and strategy == "evo" else [],
+        "voice_on": bool(recorder.device_choice(settings, recorder.VOICE_DEVICE_KEY)[0]),
+        "voice_hint": VOICE_HINT,
         "mic_volume_range": recorder.MIC_VOLUME, "mic_test_seconds": MIC_TEST_SECONDS,
         "current": opts, "estimates": estimates,
         "estimate": estimates.get(f"{recorder.CUSTOM}|{opts['kbps']}" if custom
@@ -831,6 +835,21 @@ def device_options(settings, found=None):
     选过的设备现在没连着时也列出来（写"没连着"），免得玩家以为设置丢了。[{"value": 设备 ID 或 "", "name", "selected"}]。"""
     found = _playback_devices() if found is None else found
     return _device_list(found, *recorder.device_choice(settings))
+
+
+VOICE_HINT = "选你语音软件用的那个播放设备（比如耳机的 CHAT 那一路）；不选就不录语音"
+
+
+def voice_options(settings):
+    """设置页"语音软件的声音"的下拉框（2026-12-07）：第一项"不录语音"，后面是正在用的播放设备。
+
+    和"录哪个播放设备"不一样：**没有"Windows 默认"这一项**——语音软件本来就要指定到 CHAT 那个设备，
+    选默认等于没选（默认那个通常是游戏声音那一路，会和"录哪个播放设备"重复录同一份声音）。
+    选过的设备现在没连着时也列出来（device_options 会写"没连着"），免得玩家以为设置丢了。"""
+    current = recorder.device_choice(settings, recorder.VOICE_DEVICE_KEY)
+    options = [{"value": "", "name": "不录语音", "selected": not current[0]}]
+    options += [one for one in device_options(settings) if one["value"]]  # 去掉"Windows 默认"那一项
+    return options
 
 
 def mic_options(settings, found=None):
@@ -1142,6 +1161,19 @@ def save_mic_device():
         app_settings.set_value(recorder.MIC_DEVICE_KEY, {"id": device, "name": found.get(device, "")} if device else None)
     return _done("mic", "保存了：从下一局开始录这个麦克风")
 
+@bp.route("/settings/recording/voice", methods=["POST"])
+def save_voice():
+    """语音软件走哪个播放设备（2026-12-07 玩家要的）：改了就存（data-autosave）。空 = 不录这一路。
+    只认下拉框里列出来的（正在用的播放设备，或原来选的、现在没连着的）——和麦克风那个一样，免得存进一个不存在的设备。"""
+    device = request.form.get("device", "")
+    if device and device not in {o["value"] for o in voice_options(app_settings.load())}:
+        return _done("voice", "没保存：这个设备现在没有了，刷新一下页面再选", error=True)
+    if device != recorder.device_choice(app_settings.load(), recorder.VOICE_DEVICE_KEY)[0]:
+        found = {d["id"]: d["name"] for d in _playback_devices()}
+        app_settings.set_value(recorder.VOICE_DEVICE_KEY, {"id": device, "name": found.get(device, "")} if device else None)
+    return _done("voice", "保存了：从下一局开始把语音也录进去" if device else "保存了：不录语音这一路")
+
+
 
 @bp.post("/settings/recording/mic-test")
 def start_mic_test():
@@ -1204,3 +1236,4 @@ def save_folder():
     if left:
         text += f"。原来的 {left} 个录像没有搬，还在 {old}；想在录像页里看，把里面按月份分的文件夹搬到新位置"
     return _done("folder", text, reload=True)
+

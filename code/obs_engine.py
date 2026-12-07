@@ -49,6 +49,7 @@ DIR_ENV = "EVO_OBS_DIR"  # 精简版 OBS 的文件夹（不设时找 Evo\obs、d
 PROFILE = COLLECTION = "Evo"
 TEMP_DIR_NAME = "_recording_obs"  # OBS 录的时候文件放在录像文件夹里的这个子文件夹（转成 MP4 以后删掉）
 VIDEO, FALLBACK, GAME_AUDIO, MIC = "游戏画面", "整个屏幕", "游戏声音", "麦克风"  # OBS 里源的名字（日志里看得到）
+VOICE = "语音"  # 语音软件（OOPZ、Discord 这类）那一路（2026-12-07）
 START_SECONDS = 20  # 启动 OBS 到开始录最多等多久
 STOP_SECONDS = 30  # 让 OBS 停下、写完文件最多等多久
 STATUS_SECONDS = 5  # 对局中多久问一次 OBS 还在不在录
@@ -1014,6 +1015,12 @@ def make_plan(rules, options, encoder, capture, rec_dir):
                               "settings": {"window": capture["spec"], "priority": 2}})
     mic = {"kind": "wasapi_input_capture", "name": MIC, "settings": {"device_id": options.mic_device or "default"},  # 选的麦克风（反馈版 #19）
            "volume": options.mic_volume / 100} if options.audio and options.mic else None
+    # 语音软件（2026-12-07 玩家要的）：OOPZ、Discord 这类走耳机的 CHAT 设备，和游戏声音分开抓。
+    # 它进第 1 条"混音"（普通播放器只放第一条，不混进去就等于没录），另外单独一条音轨，复盘时能单独听队友。
+    voice = None
+    if options.audio and options.voice_device:
+        voice = {"kind": "wasapi_output_capture", "name": VOICE,
+                 "settings": {"device_id": options.voice_device}}
     tracks, names = [], {}
     if sound and mic:  # 第 1 条混好的，后面原声各一条（和 Evo 自己录一样）
         tracks = ["mix", sound[0], "mic"]
@@ -1022,6 +1029,20 @@ def make_plan(rules, options, encoder, capture, rec_dir):
         one = sound or ("mic", mic)
         tracks = [one[0]]
         sources.append({**one[1], "mixers": 1})
+    if voice is not None:
+        # 语音（2026-12-07）：混进第 1 条"混音"，再单独占一条（复盘时能单独听队友）。
+        # 之前只有一路声音时，先把它升成"混音 + 原声"，语音接在后面。
+        if len(tracks) <= 1:
+            existing = tracks[0] if tracks else None
+            for src in sources:
+                if src.get("mixers"):
+                    src["mixers"] = 1 | 2   # 原来那条 → 第 2 条（第 1 条留给混音）
+            tracks = (["mix", existing] if existing else ["mix"])
+            slot = len(tracks) + 1
+        else:
+            slot = len(tracks) + 1
+        tracks.append("voice")
+        sources.append({**voice, "mixers": 1 | (1 << (slot - 1))})
     names = {i: TRACK_NAMES.get(t, t) for i, t in enumerate(tracks, 1)}
     return {"canvas": canvas, "output": canvas, "fps": options.fps, "encoder": encoder, "adapter": capture.get("adapter"),
             "encoder_settings": encoder_settings(rules, encoder, bps / 1000), "rec_dir": rec_dir,
