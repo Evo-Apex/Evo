@@ -1,0 +1,140 @@
+{#- 数据页"全体玩家"卡片那页的四张卡片和收起来的"段位分布"（2026-10-28/11-08 的样子）：
+   传奇热度、热门组合、大家常用的武器、你在 Evo 玩家中；段位分布收在下面的"更多"里，点开看。
+   卡片上的小件（颁奖台、"你"那一格、横条、表头）在 _stats_everyone.html，这里只管每张卡片怎么摆。
+   用 {% from "_stats_everyone_cards.html" import ... %} 导入；view 是 global_stats.page 算好的，
+   filters 是 dict(range=range_key, mode=mode, tier=tier)（打开完整表格时跟着带过去）。 -#}
+{% from "_stats_card.html" import card_head %}
+{% from "_stats_cells.html" import legend_cell %}
+{% from "_stats_everyone.html" import podium, rest_rank_head, pick_head, legend_you_head, pick_cell, you_cell %}
+{% from "_stats_everyone.html" import combo_rate_head, combo_you_head, weapon_share_head, weapon_you_head, weapon_games %}
+{% from "_legend.html" import combo_icons %}
+{% from "_peek.html" import peek_foot with context %}
+
+{# 1. 传奇热度：全队三个人都算（队友多半是随机匹配到的）。卡片上：选用率、场均名次、你 #}
+{% macro legends_card(view, peek, filters) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-hot">
+  {{ card_head('h-hot', '传奇热度') }}
+  {% if view.legends %}
+  {{ podium(view.legends, 'legend') }}
+  {% if view.legends|length > 3 %}
+  <div class="table-wrap">
+    <table class="stats-table peek-table podium-rest">
+      <thead><tr>{{ rest_rank_head() }}<th scope="col">传奇</th>{{ pick_head() }}<th scope="col" class="right">场均名次</th>{{ legend_you_head() }}</tr></thead>
+      <tbody>
+        {% for l in view.legends[3:peek] %}
+        <tr>
+          <td class="rest-rank num">{{ loop.index + 3 }}</td>
+          {{ legend_cell(l.icon, l.name) }}
+          {{ pick_cell(l.pick_width, l.pick) }}
+          <td class="right num">{{ l.place }}</td>
+          {{ you_cell(l) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {{ peek_foot(url_for('stats', part='legends', view='all', **filters), '传奇热度', view.legends|length, '个传奇') }}
+  {% else %}
+  <div class="stats-empty">这个范围里还没有数据</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{# 2. 热门组合：全队三个传奇（不管谁用的哪个）。卡片上只放三个头像 #}
+{% macro combos_card(view, peek, filters) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-combos">
+  {{ card_head('h-combos', '热门组合') }}
+  {% if view.combos %}
+  {{ podium(view.combos, 'combo') }}
+  {% if view.combos|length > 3 %}
+  <div class="table-wrap">
+    <table class="stats-table peek-table podium-rest">
+      <thead><tr>{{ rest_rank_head() }}<th scope="col">组合</th>{{ combo_rate_head() }}<th scope="col" class="right">场均名次</th>{{ combo_you_head() }}</tr></thead>
+      <tbody>
+        {% for c in view.combos[3:peek] %}
+        <tr>
+          <td class="rest-rank num">{{ loop.index + 3 }}</td>
+          <th scope="row">{{ combo_icons(c.legends) }}</th>
+          <td class="right num">{{ c.rate }}</td>
+          <td class="right num">{{ c.place }}</td>
+          {{ you_cell(c) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {{ peek_foot(url_for('stats', part='combos', view='all', **filters), '热门组合', view.combos|length, '个组合') }}
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出全队传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{# 3. 大家常用的武器（2026-10-28 用户决定）：只有每名玩家自己的（队友的武器认不出），占比按拿在手上的时间算
+   （和"我的"里的最常用武器一样，只算每局第一次拿到武器 1 分钟以后的；页面上不写这条规则）。"你"只是对照，不分好坏 #}
+{% macro weapons_card(view, peek, filters) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-weapons">
+  {{ card_head('h-weapons', '大家常用的武器', weapon_games(view)) }}
+  {% if view.weapons %}
+  <div class="table-wrap">
+    <table class="stats-table peek-table">
+      <thead><tr><th scope="col">武器</th>{{ weapon_share_head() }}{{ weapon_you_head() }}</tr></thead>
+      <tbody>
+        {% for w in view.weapons[:peek] %}
+        <tr>
+          <th scope="row">{{ w.name }}</th>
+          {{ pick_cell(w.share_width, w.share) }}
+          {{ you_cell(w, w.you_share) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ peek_foot(url_for('stats', part='weapons', view='all', **filters), '大家常用的武器', view.weapons|length, '把武器') }}
+  {% else %}
+  <div class="stats-empty">这个范围里还没有记下武器的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{# 4. 你在 Evo 玩家中：你的场均数字，超过了多少玩家（打了 3 局以上的玩家，按每人的场均比）。四格排成 2×2，没有完整的表格 #}
+{% macro you_card(view) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-you">
+  {{ card_head('h-you', '你在 Evo 玩家中') }}
+  <div class="beat-row">
+    {% for t in view.tiles %}
+    <div class="beat-tile">
+      <div class="label">{{ t.label }}</div>
+      <div class="beat-value num">{{ t.value }}</div>
+      {% if t.beat is not none %}
+      <div class="beat-track" role="img" aria-label="超过 {{ t.beat }}% 的玩家"><span style="width: {{ t.beat }}%"></span></div>
+      <div class="beat-text">超过 <span class="num">{{ t.beat }}%</span> 的玩家</div>
+      {% else %}
+      <div class="beat-track" aria-hidden="true"></div>
+      <div class="beat-text">{{ '这个范围里你还没有对局' if not view.you_games else '还没有可以比的数据' }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{%- endmacro %}
+
+{# 5. 段位分布（收起来，点开看）：每名玩家按最近一局排位的段位算 #}
+{% macro tiers_card(view) -%}
+{% if view.tiers %}
+<details class="card stats-card more-card">
+  <summary><h2>更多：段位分布</h2><svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+  <ul class="tier-list">
+    {% for t in view.tiers %}
+    <li class="{{ 'you' if t.you }}">
+      <span class="tier-name">{{ t.name }}{% if t.you %}<span class="you-tag">你</span>{% endif %}</span>
+      <span class="bar tier-bar"><span style="width: {{ t.width }}%"></span></span>
+      <span class="tier-count"><span class="num">{{ t.count }}</span> 人<span class="stats-rate num">{{ t.share }}</span></span>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{%- endmacro %}

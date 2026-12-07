@@ -1,0 +1,95 @@
+{#- 数据页"我的"的传奇表现：卡片（局数、名次分布、场均名次 + 图例）和完整表格（胜率、前五率、场均击杀/伤害/RP，
+   第一行是"所有对局"参照）两种写法，拆成一个文件；数字是 panel_app.legend_table 算的，buckets 是名次分布那几段的图例。
+   用 {% from "_stats_legends.html" import legends_card, legends_table %} 导入；
+   legends 每一行有 name / icon / games / spread / segments / avg_place / win_rate / top5 / avg_kills / avg_damage / avg_rp / rp_class。 -#}
+{% from "_stats_card.html" import card_head %}
+{% from "_stats_cells.html" import legend_cell, spread_bar %}
+{% from "_legend.html" import legend_icon %}
+{% from "_peek.html" import peek_foot with context %}
+
+{% macro legends_card(legends, peek, buckets, range_label, range_arg) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-legends">
+  {{ card_head('h-legends', '传奇表现 · ' ~ range_label) }}
+  {% if legends %}
+  <div class="table-wrap">
+    <table class="stats-table peek-table">
+      <thead><tr><th scope="col">传奇</th><th scope="col" class="right">局数</th><th scope="col" class="dist-col">名次分布</th><th scope="col" class="right">场均名次</th></tr></thead>
+      <tbody>
+        {% for l in legends[:peek] %}
+        <tr>
+          {{ legend_cell(l.icon, l.name) }}
+          <td class="right num">{{ l.games }}</td>
+          {{ spread_bar(l.spread, l.segments) }}
+          <td class="right num">{{ l.avg_place }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="legend-key peek-key">
+    {% for css, label, _ in buckets %}<span><i class="seg-{{ css }}"></i>{{ label }}</span>{% endfor %}
+  </div>
+  {{ peek_foot(url_for('stats', part='legends', range=range_arg), '传奇表现', legends|length, '个传奇') }}
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro legends_table(legends, everyone, buckets, no_legend, range_label) -%}
+<section class="card stats-card" aria-labelledby="h-legends">
+  {{ card_head('h-legends', '传奇表现 · ' ~ range_label) }}
+  {% if legends %}
+  <div class="table-wrap">
+    <table class="stats-table legends-table">
+      <thead>
+        <tr>
+          <th scope="col">传奇</th>
+          <th scope="col" class="right">局数</th>
+          <th scope="col" class="dist-col">名次分布</th>
+          <th scope="col" class="right">胜率</th>
+          <th scope="col" class="right">前五率</th>
+          <th scope="col" class="right">场均名次</th>
+          <th scope="col" class="right">场均击杀</th>
+          <th scope="col" class="right">场均伤害</th>
+          <th scope="col" class="right">场均 RP</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="ref-row">
+          <th scope="row"><span class="legend-label">{{ legend_icon(None) }}所有对局</span><span class="stats-sub indent">参照</span></th>
+          <td class="right num">{{ everyone.games }}</td>
+          <td></td>
+          <td class="right num">{{ everyone.win_rate }}</td>
+          <td class="right num">{{ everyone.top5 }}</td>
+          <td class="right num">{{ everyone.avg_place }}</td>
+          <td class="right num">{{ everyone.avg_kills }}</td>
+          <td class="right num">{{ everyone.avg_damage }}</td>
+          <td class="right num rp-{{ everyone.rp_class }}">{{ everyone.avg_rp }}</td>
+        </tr>
+        {% for l in legends %}
+        <tr>
+          {{ legend_cell(l.icon, l.name) }}
+          <td class="right num">{{ l.games }}</td>
+          {{ spread_bar(l.spread, l.segments) }}
+          <td class="right num">{{ l.win_rate }}</td>
+          <td class="right num">{{ l.top5 }}</td>
+          <td class="right num">{{ l.avg_place }}</td>
+          <td class="right num">{{ l.avg_kills }}</td>
+          <td class="right num">{{ l.avg_damage }}</td>
+          <td class="right num rp-{{ l.rp_class }}">{{ l.avg_rp }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="legend-key">
+    <span class="label">名次分布：</span>
+    {% for css, label, _ in buckets %}<span><i class="seg-{{ css }}"></i>{{ label }}</span>{% endfor %}
+    {% if no_legend %}<span class="push-right">另有 {{ no_legend }} 局没认出传奇，没有算进来</span>{% endif %}
+  </div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
