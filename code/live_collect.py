@@ -1026,6 +1026,17 @@ class Usage:
         return f"CPU 平均 {cpu / wall * 100:.0f}% 个核" if wall > 0 else "CPU -"
 
 
+def classify(feed, have_screen, last_screen, detect, frame):
+    """这次画面属于哪一种（2026-12-07）：画面没变（截屏沿用上一张，内容逐字节相同）就复用上一次的结论，
+    不重跑认画面（2560×1440 上一张 7.7 ms）；有新画面、或者还没认过一次，才真的认。
+
+    返回 (结论, 现在算不算"已经有结论")。
+    """
+    if have_screen and not feed.fresh:
+        return last_screen, True
+    return detect(frame), True
+
+
 def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
             stop=None, deadline=None, log=print, status=None, keep_all=None, game_aspect=None, usage_root=None):
     """采集主循环：一直截屏、识别、记录，直到下面任何一种情况发生，然后安全收尾（没存完的局存下、释放截屏和识别模型）：
@@ -1192,6 +1203,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     frames, last_seen, warned = 0, time.monotonic(), False  # 截了几帧；最近一次认出画面的时刻
     next_lang_check = time.monotonic()  # 下一次看设置页"游戏语言"的时刻
     try:
+        last_screen, have_screen = None, False  # 画面没变时复用上一次的结论（2026-12-07）
+
         while keep_going():
             tick = time.monotonic()
             slow.start()
@@ -1218,7 +1231,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             if frame is not None:
                 frames += 1
                 aspect.check(frame)  # 游戏画面比例（16:10、4:3 时界面摆法不一样，见 layout.py）
-                screen = detector.detect(frame)
+                screen, have_screen = classify(feed, have_screen, last_screen, detector.detect, frame)
+                last_screen = screen
                 if detector.lang != lang:
                     lang = detector.lang
                     use_language(lang)

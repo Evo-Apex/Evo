@@ -197,9 +197,33 @@ def catch_up_checks():
     return out
 
 
+def classify_checks():
+    """画面没变（截屏沿用上一张）时不重新认画面（2026-12-07：2560×1440 上一张 7.7 ms）。"""
+    out = {}
+
+    class Feed:
+        def __init__(self, fresh):
+            self.fresh = fresh
+
+    calls = []
+
+    def detect(frame):
+        calls.append(frame)
+        return "lobby"
+
+    first, have = live_collect.classify(Feed(False), False, None, detect, "第一帧")
+    out[f"还没有结论时：即使不是新画面也认一次（{first}）"] = first == "lobby" and have and len(calls) == 1
+    again, _ = live_collect.classify(Feed(False), True, "lobby", detect, "同一帧")
+    out["画面没变：复用上一次的结论、不重新认"] = again == "lobby" and len(calls) == 1
+    fresh, _ = live_collect.classify(Feed(True), True, "lobby", detect, "新帧")
+    out["有新画面：重新认"] = fresh == "lobby" and len(calls) == 2
+    return out
+
+
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
-    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks()})
+    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
+                   **classify_checks()})
 
 
 if __name__ == "__main__":
