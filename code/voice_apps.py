@@ -109,9 +109,9 @@ INSTALL_HINTS = {
 }
 
 UNINSTALL_ROOTS = (
-    (r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "HKEY_LOCAL_MACHINE"),
-    (r"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "HKEY_LOCAL_MACHINE"),
-    (r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "HKEY_CURRENT_USER"),
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_LOCAL_MACHINE"),
+    (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_LOCAL_MACHINE"),
+    (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKEY_CURRENT_USER"),
 )
 # 注册表里的显示名 → 我们的进程名（DisplayName 里常带版本号/后缀，所以用"包含"）
 DISPLAY_HINTS = {

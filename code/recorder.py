@@ -183,7 +183,8 @@ def options_from(settings, rules=None):
                    audio_device=device_choice(settings)[0], audio_device_name=device_choice(settings)[1],
                    mic=settings.get("recording_mic") is True,
                    mic_volume=pick("recording_mic_volume", range(MIC_VOLUME[0], MIC_VOLUME[1] + 1), default.mic_volume, int),
-                   mic_device=mic_device, mic_device_name=mic_device_name)
+                   mic_device=mic_device, mic_device_name=mic_device_name,
+                   voices=voices, voice_names=voice_names)  # 2026-12-07：以前这里忘了传，语音设置根本到不了 make_plan
 
 
 _user32 = ctypes.WinDLL("user32")

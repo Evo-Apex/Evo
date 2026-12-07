@@ -852,7 +852,9 @@ def voice_options(settings):
     """
     chosen = settings.get(recorder.VOICE_KEY)
     chosen = chosen if isinstance(chosen, list) else []
-    picked = {f"{c['kind']}:{c['value']}" for c in chosen
+    # 页面上的 value 按短名字来（app:xxx / dev:xxx），设置里存的是 app / device —— 这里统一成页面写法，
+    # 不然勾选状态永远对不上（2026-12-07 自动审查抓到的）
+    picked = {f"{'app' if c['kind'] == 'app' else 'dev'}:{c['value']}" for c in chosen
               if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value")}
     apps = voice_apps.options()
     ids = {one["value"] for one in apps}
@@ -1195,7 +1197,10 @@ def save_voice():
         return _done("voice", "没保存：有选项现在没有了，刷新一下页面再选", error=True)
     stored = []
     for value in picked:
+        # 存 "app" / "device"（不是 "dev"）：options_from 和 voice_options 都只认这两个写法，
+        # 以前存成 "dev" 的话按设备抓的选项存了读不回来（录制时被丢掉，勾选状态也不显示）
         kind, _, rest = value.partition(":")
+        kind = "device" if kind in ("dev", "device") else "app"
         stored.append({"kind": kind, "value": rest, "name": allowed[value].split("（")[0]})
     app_settings.set_value(recorder.VOICE_KEY, stored or None)
     if not stored:

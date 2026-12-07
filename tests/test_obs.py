@@ -858,6 +858,80 @@ def voice_checks():
     return out
 
 
+def voice_setting_checks(tmp):
+    """设置页勾的语音 → settings.json → recorder.options_from → obs_engine.make_plan（2026-12-07）。
+
+    自动审查指出：原来只测了 make_plan（直接塞 Options），**没测"设置能不能传到 Options"**，
+    所以 `options_from` 忘了传 voices 这种致命 bug 测不出来。这里补上整条链路。
+    """
+    out = {}
+    from unittest import mock
+
+    import app_settings
+    import panel_app
+    import voice_apps
+
+    rules = json.loads((Path(__file__).resolve().parent.parent / "config" / "recording.json")
+                       .read_text(encoding="utf-8"))
+    capture = {"mode": "monitor", "spec": None, "size": (2560, 1440)}
+    app_settings.set_value("recording_enabled", True)
+    app_settings.set_value("recording_audio_source", "system")
+    panel_app.app.config.update(TESTING=True, DB=tmp / "voice.db")
+    client = panel_app.app.test_client()
+    token = panel_app.app.config.get("TOKEN", "")
+
+    def plan_now():
+        options = recorder.options_from(app_settings.load())
+        with mock.patch.object(voice_apps, "pid_of", lambda exe: {"oopz.exe": 111, "discord.exe": 222}.get(exe)), \
+                mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+            return obs_engine.make_plan(rules, options, "h264", capture, "C:/rec")
+
+    def voices_of(one):
+        return [s for s in one["sources"] if s["name"] == obs_engine.VOICE]
+
+    # 勾两个软件：整条链路都要通
+    client.post("/settings/recording/voice",
+                data={"token": token, "voice": ["app:oopz.exe", "app:discord.exe"]})
+    options = recorder.options_from(app_settings.load())
+    out[f"设置读进 Options.voices（{options.voices}）"] = options.voices == ("app:oopz.exe", "app:discord.exe")
+    one = plan_now()
+    got = voices_of(one)
+    out[f"整条链路：OBS 配置里两条语音源（{len(got)} 条）"] = len(got) == 2
+    out[f"音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice", "voice"]
+    out[f"两条各进混音 + 自己那条（{[v['mixers'] for v in got]}，应为 5、9）"] = (
+        sorted(v["mixers"] for v in got) == [5, 9])
+    page = client.get("/settings").get_data(as_text=True)
+    out["勾选状态显示得回来（两个都打勾）"] = page.count('name="voice" value="app:') >= 2 and "checked" in page
+
+    # 按设备抓：存 device（不是 dev），读得回来，也进得了 OBS 配置
+    devices = [d for d in obs_engine.playback_devices() if d.get("id")]
+    if devices:
+        real = devices[0]["id"]
+        client.post("/settings/recording/voice", data={"token": token, "voice": [f"dev:{real}"]})
+        stored = app_settings.get(recorder.VOICE_KEY)
+        out[f"按设备抓存成 kind=device（{stored and stored[0]['kind']}）"] = (
+            isinstance(stored, list) and stored[0]["kind"] == "device")
+        options = recorder.options_from(app_settings.load())
+        out[f"按设备抓读得回来（{options.voices}）"] = options.voices == (f"device:{real}",)
+        got = voices_of(plan_now())
+        out[f"按设备抓进了 OBS 配置（{got and got[0]['kind']}）"] = (
+            bool(got) and got[0]["kind"] == "wasapi_output_capture")
+        out[f"按设备抓的勾选状态显示得回来"] = f'value="dev:{real}" checked' in client.get("/settings").get_data(as_text=True)
+
+        # 混合：一个软件 + 一个设备
+        client.post("/settings/recording/voice", data={"token": token, "voice": ["app:oopz.exe", f"dev:{real}"]})
+        one = plan_now()
+        kinds = sorted(v["kind"] for v in voices_of(one))
+        out[f"混合选法：一路按软件、一路按设备（{kinds}）"] = (
+            kinds == ["wasapi_output_capture", "wasapi_process_output_capture"])
+
+    # 不存在的设备被拒绝，设置不变
+    before = app_settings.get(recorder.VOICE_KEY)
+    client.post("/settings/recording/voice", data={"token": token, "voice": ["dev:{不存在的设备}"]})
+    out["不存在的设备被拒绝、设置没被改"] = app_settings.get(recorder.VOICE_KEY) == before
+    return out
+
+
 def main():
     print("用玩家自己的 OBS 录（录制策略 OBS）")
     with tempfile.TemporaryDirectory() as folder:
@@ -869,6 +943,7 @@ def main():
         checks.update(match_checks(tmp))
         checks.update(panel_checks(tmp))
         checks.update(voice_checks())
+        checks.update(voice_setting_checks(tmp))
         ffmpeg = recorder.find_ffmpeg()
         if ffmpeg:
             checks.update(recording_checks(tmp, ffmpeg))

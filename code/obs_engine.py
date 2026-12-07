@@ -375,7 +375,7 @@ def voice_source(voice):
     软件没开、或者还没有窗口时返回 None，调用方就当"不录语音"（不会让整趟录像失败）。
     """
     kind, _, value = (voice or "").partition(":")
-    if kind == "dev" and value:
+    if kind in ("dev", "device") and value:  # 存的是 device，老代码里写过 dev，两个都认
         return {"kind": "wasapi_output_capture", "name": VOICE, "settings": {"device_id": value}}
     if kind != "app" or not value:
         return None
