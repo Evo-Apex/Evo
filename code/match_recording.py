@@ -38,6 +38,10 @@
   obs_engine.EmbeddedRecording，用法一样。第一次认出大厅时（或开始记录 WARM_UP_SECONDS 秒后）在后台先探一遍这台电脑的
   OBS 能用哪些编码器（不在 Apex 刚启动、显卡正忙时探；探的结果靠不住时开录时再探，见 obs_engine.unsure）；
   第一次开录前在后台把上次 Evo 崩了时 OBS 录到一半的文件转成 MP4（obs_engine.recover_leftovers）
+- 录制策略"Evo 自己录"（self_record.SelfRecording，2026-12-09，可选实验项，默认不开）：画面用自带 ffmpeg 的 gfxcapture
+  （Windows Graphics Capture）+ 显卡编码（h264_amf → nvenc → qsv），声音用 wasapi_capture 采 WASAPI（系统声、麦克风）。
+  用法和上面两个一样（start / poll / mark / hud_change / finish / abort）。这个策略录不到"按软件分轨"（OOPZ、Discord
+  单独一条音轨要内置 OBS），也录不到"只录 Apex 的声音"；兼容性由玩家自负，OBS 起不来时拿它兜底（见 docs/录像.md）
 """
 
 import json
@@ -56,6 +60,7 @@ import obs_control
 import obs_engine
 import process_info
 import recorder
+import self_record
 from hud import Snip
 from in_match import END_SCREENS, STATE_ALIVE, STATE_DEAD, STATE_KNOCKED
 from layout import Mapping
@@ -163,15 +168,17 @@ def apex_pid():
 class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
-    factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）；
+    factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；self_factory：录制策略"Evo 自己录"时建的
+    （self_record.SelfRecording，实验项）；engine：探编码器、收拾上次没录完的（obs_engine）；
     mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）。"""
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None):
+                 engine=obs_engine, mode=None, self_factory=self_record.SelfRecording):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
+        self.self_factory = self_factory
         self.engine = engine
         self.mode = mode
         self.rec = None
@@ -200,9 +207,10 @@ class MatchRecorder:
         self.mode_said = False  # 这一局"没勾这种模式、不录"已经在日志里说过了（看到新的开局画面、回到大厅时清掉）
         self._load_pending()
         settings = self.settings()
-        if settings.get(SETTING, False) and obs_control.strategy(settings) == "obs":
+        strategy = obs_control.strategy(settings)
+        if settings.get(SETTING, False) and strategy == "obs":
             self._ensure_obs(settings)  # 记录程序是看到 Apex 启动才开的：这时打开 OBS，开局时就准备好了
-        elif settings.get(SETTING, False):  # 内置 OBS：先探编码器（约 1–6 秒），开局时就不用等；等到大厅再探（_warm_up）
+        elif settings.get(SETTING, False) and strategy == "evo":  # 内置 OBS：先探编码器（约 1–6 秒），开局时就不用等；等到大厅再探（_warm_up）
             self.warm_at = self.clock() + WARM_UP_SECONDS
             # 查内置 OBS 用的显卡分三步、不堆在一起（obs_engine「内置 OBS 跑在哪块显卡上」）：现在只问 Windows（不开 OBS）
             whole = options_from(settings).source != "window" or recorder.window_capture_has_border()
@@ -340,7 +348,7 @@ class MatchRecorder:
             return
         self.warm_at = None
         settings = self.settings()
-        if not settings.get(SETTING, False) or obs_control.strategy(settings) == "obs":
+        if not settings.get(SETTING, False) or obs_control.strategy(settings) in ("obs", "self"):
             return
         threading.Thread(target=self.engine.warm_up, kwargs={"log": self.log, "check_gpu": self.check_gpu},
                          name="内置 OBS 探编码器", daemon=True).start()
@@ -394,6 +402,9 @@ class MatchRecorder:
                     self.log("录像：OBS 刚打开，这一局来不及录，下一局开始用 OBS 录")
                 return
             rec = self.obs_factory(ffmpeg, options_from(settings), out_dir, log=self.log, rules=self.rules, settings=settings)
+        elif obs_control.strategy(settings) == "self":  # 录制策略"Evo 自己录"（实验，2026-12-09）：ffmpeg + WASAPI
+            rec = self.self_factory(ffmpeg, options_from(settings), out_dir, log=self.log, rules=self.rules,
+                                    settings=settings)
         else:  # 录制策略"Evo"：内置 OBS 录
             rec = self.factory(ffmpeg, options_from(settings), out_dir, log=self.log, rules=self.rules)
         cutoff = time.time()  # 这以后还在写的是这一局：收拾上次没录完的时候不动它
