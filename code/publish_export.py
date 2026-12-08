@@ -12,12 +12,22 @@
 要重新编码（转竖版要裁切/缩放），所以必须挑一个这台电脑能用的编码器：优先硬件（N 卡/A 卡/Intel），
 没有就 libx264；一个都没有就明确告诉玩家"这台电脑的 ffmpeg 编不了"，别给个坏文件。
 
+**两种导出方式**（2026-12-09 加的）：
+- `exact`（默认，原来的做法）：缩放 + 重编码，可选烧字幕。竖版必须走这条。
+- `fast`（快速、无损）：`-c copy` 直接拼，不重编码，所以逐帧无损、1 秒内出片。**只给横版、按原分辨率输出**
+  （16:9 的片段本来就够发 B站/YouTube，横版不需要裁切缩放，重编码纯属白费画质和时间）。
+  前提是所有片段的编码参数一致（`fast_compatible` 从文件里读回来比），不一致 / 拼不成 / 成片不合格一律
+  回退 `exact` 并在日志里写原因；**竖版 + fast 直接拒绝**（竖版要裁切 + 模糊铺底，非重编码不可）。
+  代价：`-c copy` 的切点只能落在关键帧上，开头最多早 2 秒（Evo 每 2 秒一个关键帧），实测见 `docs/录像.md`。
+
 用法：
     python code/publish_export.py <片段或整局.mp4> --platform douyin
+    python code/publish_export.py <片段或整局.mp4> --platform bilibili --fast
 """
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +47,16 @@ PLATFORMS = {
 
 SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
 VERTICAL_ZOOM = 1.35  # 竖版把游戏画面放大多少倍（1.0 = 原尺寸居中，填不满；2.7 = 撑满但切掉两侧 HUD）
+
+# 导出方式（2026-12-09）：exact = 缩放 + 重编码（竖版必须）；fast = 直接复制（-c copy）、不重编码，只给横版原分辨率
+METHODS = ("exact", "fast")
+FAST_ASPECTS = ("16:9",)  # 能直接发的比例：横版原样就行；竖版要裁切 + 模糊铺底，非重编码不可
+FAST_RATIO_TOLERANCE = 0.01  # 原录像得是 16:9（±1%）才直接复制：16:10、4:3 的成片要补黑边，补不了
+# 直接复制能不能拼成一条，就看这几项完全一致（fast_compatible 从文件里读回来比）
+SIG_LABELS = {"video": "视频编码", "pix_fmt": "像素格式", "size": "分辨率", "fps": "帧率",
+              "sar": "像素宽高比", "audio": "音频参数"}
+PIX_FMTS = ("yuv420p", "yuvj420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le",
+            "nv12", "nv16", "p010le", "p016le", "bgr24", "rgb24")
 
 # 编码器候选（按顺序试）：硬件先，软编垫底。key 是 ffmpeg 的 -encoders 里出现的名字。
 ENCODERS = (
@@ -104,9 +124,13 @@ def filter_graph(aspect):
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v]")
 
 
-def output_name(source, platform):
-    """成片的名字：原片段名 + 平台（平台之间不会互相覆盖）。"""
-    return f"{Path(source).stem}_{platform}.mp4"
+def output_name(source, platform, method="exact"):
+    """成片的名字：原片段名 + 平台（平台之间不会互相覆盖）+ 导出方式（快速导出带 `_fast`。
+
+    2026-12-09：两种方式都出同名文件时，后出的会悄悄盖掉前一个，玩家以为"快速这么糊"其实是被重的编码盖了。
+    """
+    suffix = "_fast" if method == "fast" else ""
+    return f"{Path(source).stem}_{platform}{suffix}.mp4"
 
 
 def duration_of(path):
@@ -139,10 +163,77 @@ def audio_plan(source):
     return None, "-map", "0:a:0?"
 
 
+SIG_TIMEOUT = 60  # 读一个文件的编码参数最多等几秒（只读文件头，323 MB 的整局实测 0.2 秒）
+
+
+def stream_signature(ffmpeg, path):
+    """用 ffmpeg 读回来这个文件的编码参数（只读文件头、不解码）。读不出来返回 None。
+
+    fast 导出是 `-c copy` 直接拼：两段的视频编码 / 分辨率 / 帧率 / 第 1 条音轨的参数只要差一样，拼出来
+    就会花屏、音画不同步，或者 ffmpeg 干脆拼不上。**必须从文件里读回来比**——名字像不像、设置页写什么都不算。
+    """
+    try:
+        done = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=SIG_TIMEOUT,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = done.stderr.splitlines()
+    video = next((ln for ln in lines if "Stream #" in ln and "Video:" in ln), "")
+    size = re.search(r"\b(\d{2,5})x(\d{2,5})\b", video) if video else None
+    if not size:  # 没有视频轨、文件坏了
+        return None
+    codec = re.search(r"Video:\s*(\w+)", video)
+    profile = re.search(r"Video:\s*\w+\s*\(([^)]+)\)", video)
+    pix = next((p for p in PIX_FMTS if re.search(rf"(?<![\w.]){p}(?![\w])", video)), "")
+    fps = re.search(r"([\d.]+)\s*fps", video)
+    sar = re.search(r"SAR (\d+):(\d+)", video)
+    audio = next((ln for ln in lines if "Stream #" in ln and "Audio:" in ln), "")
+    a_codec = re.search(r"Audio:\s*(\w+)", audio)
+    a_rate = re.search(r"(\d+)\s*Hz", audio)
+    a_channels = re.search(r"Hz,\s*([\w. ]+?),", audio)
+    return {
+        "video": f"{codec.group(1) if codec else '?'} ({profile.group(1) if profile else '?'})",
+        "pix_fmt": pix or "?",
+        "size": f"{int(size.group(1))}x{int(size.group(2))}",
+        "fps": fps.group(1) if fps else "?",
+        "sar": f"{sar.group(1)}:{sar.group(2)}" if sar else "1:1",
+        "audio": (f"{a_codec.group(1) if a_codec else '?'} {a_rate.group(1) if a_rate else '?'} Hz "
+                  f"{a_channels.group(1).strip() if a_channels else '?'}") if audio else "没有声音",
+        # 读回来的分辨率（fast 的输出就是它，verify 按它核对，不用猜）
+        "_width": int(size.group(1)), "_height": int(size.group(2)),
+    }
+
+
+def signature_diff(first, second):
+    """两份编码参数哪里不一样（中文）；完全一样返回 ""。"""
+    for key, label in SIG_LABELS.items():
+        if first.get(key) != second.get(key):
+            return f"{label}（{first.get(key)} vs {second.get(key)}）"
+    return ""
+
+
+def fast_compatible(ffmpeg, sources):
+    """这些片段能不能直接复制拼起来：(能?, 不能的原因, 第一份编码参数)。
+
+    2026-12-09 实测：Evo 自己录的整局和它切出来的高光都是同一套参数（h264 High / 1920x1080 / 60 fps /
+    aac 48000 stereo），所以"同一局切出来的几段"永远对得上；对不上的是拿别的软件录的、或者中途改过画质设置。
+    """
+    signatures = []
+    for source in sources:
+        signature = stream_signature(ffmpeg, source)
+        if signature is None:
+            return False, f"读不出 {Path(source).name} 的编码参数", None
+        signatures.append(signature)
+    for source, signature in zip(sources[1:], signatures[1:]):
+        diff = signature_diff(signatures[0], signature)
+        if diff:
+            return False, f"{Path(source).name} 和第一段的{diff}不一样", None
+    return True, "", signatures[0]
+
+
 def inspect(ffmpeg, path):
     """读回成片的实际情况：{"width", "height", "sar", "audio", "decodes"}。读不出来返回 None。"""
-    import re
-
     try:
         done = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=30,
@@ -169,9 +260,12 @@ def inspect(ffmpeg, path):
             "audio": audio, "decodes": decodes}
 
 
-def verify(ffmpeg, path, platform):
-    """成片合格吗：(合格?, 说明)。要：分辨率对、SAR 1:1、只有一条音轨、能解出帧。"""
-    want = SIZES[PLATFORMS[platform]["aspect"]]
+def verify(ffmpeg, path, platform, fast_size=None):
+    """成片合格吗：(合格?, 说明)。要：分辨率对、SAR 1:1、只有一条音轨、能解出帧。
+
+    fast_size：快速导出的成片是**原始录像的分辨率**（不缩放），按它核对；不给就按平台预设的尺寸。
+    """
+    want = fast_size or SIZES[PLATFORMS[platform]["aspect"]]
     info = inspect(ffmpeg, path)
     if info is None:
         return False, "读不出成片信息（文件可能坏了）"
@@ -186,27 +280,47 @@ def verify(ffmpeg, path, platform):
     return True, f"{info['width']}x{info['height']}、SAR 1:1、{info['audio']} 条音轨"
 
 
-def render(ffmpeg, sources, out, platform, log=print, subtitles=None):
+def _inputs(sources, out):
+    """ffmpeg 的输入参数 +（多段时要用的）拼接列表文件。exact / fast 共用：几段都靠 concat 列表接起来。"""
+    if len(sources) == 1:
+        return None, ["-i", str(sources[0])]
+    list_file = Path(out).with_suffix(".concat.txt")
+    list_file.write_text("".join(f"file '{Path(s).as_posix()}'\n" for s in sources), encoding="utf-8")
+    return list_file, ["-f", "concat", "-safe", "0", "-i", str(list_file)]
+
+
+def _done(cfg, out, encoder, log=print):
+    """出好片的那一行：名字、时长、用的编码器；平台有时长上限时提醒一句（以前这段写在不执行的 return 后面）。"""
+    seconds = duration_of(out)
+    took = f"{seconds:.0f} 秒" if seconds else "时长未知"
+    if cfg["max_seconds"] and seconds and seconds > cfg["max_seconds"]:
+        log(f"⚠ {cfg['label']} 一般只收 {cfg['max_seconds']} 秒以内的，这条 {seconds:.0f} 秒，可能要再剪短")
+    return True, f"{cfg['label']}：{Path(out).name}（{took}，{encoder}）"
+
+
+def render(ffmpeg, sources, out, platform, log=print, subtitles=None, method="exact"):
     """把 sources（一个或多个片段）做成 out（成片）。返回 (成功?, 说明)。
 
-    多个片段时先用 concat 列表拼起来（要重新编码，所以不能 -c copy）。
+    method="exact"（默认，原来的做法）：按平台缩放 + 重编码，竖版必须走这条；subtitles 给了就同一次编码烧进去。
+    method="fast"：`-c copy` 直接拼、不重编码，逐帧无损、1 秒内出片，只给横版、原分辨率输出。
+        前置检查不过（编码参数不一致 / 读不出来 / 拼不成 / 成片不合格）就回退 exact，日志里写原因。
+        竖版 + fast 不退回、直接拒绝：竖版要裁切 + 模糊铺底，非重编码不可。
+
     subtitles: 已经生成好的 .ass 路径（时间轴必须已经是**成片**的时间轴）；给了就同一次编码烧进去。
     """
     cfg = PLATFORMS.get(platform)
     if cfg is None:
         return False, f"不认识的平台：{platform}"
+    if method not in METHODS:
+        return False, f"不认识的导出方式：{method}（只有 {'、'.join(METHODS)}）"
+    if method == "fast":
+        return _render_fast(ffmpeg, sources, out, platform, log=log, subtitles=subtitles)
     encoder, args = pick_encoder(ffmpeg)
     if encoder is None:
         return False, "这台电脑的 ffmpeg 没有能用的 H.264 编码器（N 卡/A 卡/Intel/libx264 都没有），出不了片"
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    list_file = None
-    if len(sources) == 1:
-        cmd = ["-i", str(sources[0])]
-    else:
-        list_file = out.with_suffix(".concat.txt")
-        list_file.write_text("".join(f"file '{Path(s).as_posix()}'\n" for s in sources), encoding="utf-8")
-        cmd = ["-f", "concat", "-safe", "0", "-i", str(list_file)]
+    list_file, cmd = _inputs(sources, out)
     audio_filter, map_flag, audio_target = audio_plan(sources[0])
     graph = filter_graph(cfg["aspect"])
     if subtitles:
@@ -230,9 +344,7 @@ def render(ffmpeg, sources, out, platform, log=print, subtitles=None):
         return False, (err.strip().splitlines()[-1] if err.strip() else f"ffmpeg 退出码 {code}")
     good, why = verify(ffmpeg, out, platform)
     if good:
-        seconds = duration_of(out)
-        took = f"{seconds:.0f} 秒" if seconds else "时长未知"
-        return True, f"{cfg['label']}：{out.name}（{took}，{encoder}）"
+        return _done(cfg, out, encoder, log)
     # 编码器写出了不合格的东西（分辨率/SAR/音轨数不对）：换下一个编码器、用它自己的参数重编一次
     for name, extra in ENCODERS:
         if name == encoder:
@@ -243,17 +355,59 @@ def render(ffmpeg, sources, out, platform, log=print, subtitles=None):
         good2, why2 = verify(ffmpeg, out, platform)
         if good2:
             log(f"⚠ {encoder} 出的成片不合格（{why}），换成 {name} 重编通过")
-            seconds = duration_of(out)
-            took = f"{seconds:.0f} 秒" if seconds else "时长未知"
-            return True, f"{cfg['label']}：{out.name}（{took}，{name}）"
+            return _done(cfg, out, name, log)
         why = why2
     Path(out).unlink(missing_ok=True)  # 都不行：把不合格的文件删掉，别留在玩家的导出目录里
     return False, f"出片不合格（{why}），换编码器也没成功"
-    seconds = duration_of(out)
-    if cfg["max_seconds"] and seconds and seconds > cfg["max_seconds"]:
-        log(f"⚠ {cfg['label']} 一般只收 {cfg['max_seconds']} 秒以内的，这条 {seconds:.0f} 秒，可能要再剪短")
-    return True, f"{cfg['label']}：{out.name}（{seconds and f'{seconds:.0f} 秒' or '时长未知'}，{encoder}）"
 
+
+def _render_fast(ffmpeg, sources, out, platform, log=print, subtitles=None):
+    """快速导出：`-c copy` 把片段直接拼成成片，**不重编码**，所以逐帧无损、1 秒内出片。
+
+    只支持横版、按原分辨率输出：16:9 的录像本来就够发 B站/YouTube，横版不需要裁切缩放。
+    前置检查不过就回退 exact（日志写原因），绝不产出拼坏的文件；竖版 + fast 直接拒绝。
+    """
+    cfg = PLATFORMS[platform]
+    label = cfg["label"]
+    if cfg["aspect"] not in FAST_ASPECTS:
+        return False, (f"{label}是竖版：竖版要裁切 + 模糊铺底，必须重新编码，快速导出（不重编码）做不了；"
+                       f"用精确导出（--method exact）")
+    if subtitles:
+        return False, "快速导出是直接复制、不重新编码，烧不了字幕；要字幕请用精确导出（--method exact）"
+    ok, reason, signature = fast_compatible(ffmpeg, sources)
+    if not ok:
+        log(f"⚠ 快速导出用不了（{reason}），回退精确导出（要重新编码，慢一些但一定成）")
+        return render(ffmpeg, sources, out, platform, log=log, method="exact")
+    width, height = signature["_width"], signature["_height"]
+    if abs(width / height - 16 / 9) > FAST_RATIO_TOLERANCE:
+        # 16:10、4:3 的录像（`recorder.Options` 的画布跟着游戏画面的比例）：成片要补黑边才凑成 16:9，
+        # 直接复制补不了，出来的文件比例不对，横版平台预设就不算数了
+        log(f"⚠ 原始录像是 {width}x{height}（不是 16:9），横版成片要保持 16:9（两边补黑边），直接复制补不了，"
+            f"回退精确导出")
+        return render(ffmpeg, sources, out, platform, log=log, method="exact")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    list_file, cmd = _inputs(sources, out)
+    # 成片只要一条音轨（和精确导出一致）：-c copy 没法 amix，就取第 1 条，名字照 .json 里记的
+    titles = recorder.track_title_args(track_names(sources[0])[:1])
+    try:
+        code, err = recorder.run_ffmpeg(ffmpeg, [
+            *cmd, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", *titles,
+            "-movflags", "+faststart", "-metadata:s:v:0", "rotate=0", "-f", "mp4", "-y", str(out)], timeout=300)
+    finally:
+        if list_file is not None:
+            list_file.unlink(missing_ok=True)
+    if code != 0:
+        lines = [x for x in (err or "").strip().splitlines() if x.strip()]
+        Path(out).unlink(missing_ok=True)  # 拼了一半的别留
+        log(f"⚠ 直接复制没成功（{lines[-1] if lines else code}），回退精确导出")
+        return render(ffmpeg, sources, out, platform, log=log, method="exact")
+    good, why = verify(ffmpeg, out, platform, (signature["_width"], signature["_height"]))
+    if not good:
+        Path(out).unlink(missing_ok=True)  # 坏文件删掉，别留在导出目录里
+        log(f"⚠ 快速导出的成片不合格（{why}），回退精确导出")
+        return render(ffmpeg, sources, out, platform, log=log, method="exact")
+    return _done(cfg, out, "直接复制、没重编码", log)
 
 
 def _font(size):
@@ -269,20 +423,25 @@ def _font(size):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="一键出片：片段 → 竖版/横版成片 + 封面")
+    parser = argparse.ArgumentParser(description="一键出片：片段 → 竖版/横版成片")
     parser.add_argument("sources", nargs="+", help="片段或整局录像（可以给多个）")
     parser.add_argument("--platform", default="douyin", choices=sorted(PLATFORMS), help="发到哪里")
     parser.add_argument("--out", help="输出文件（默认和第一个片段同目录）")
     parser.add_argument("--subtitles", metavar="ASS",
                         help="把这条 .ass 字幕烧进成片（默认不烧；字幕是可选功能）")
+    parser.add_argument("--method", default="exact", choices=METHODS,
+                        help="exact = 缩放重编码（竖版必须，默认）；fast = 直接复制（只给横版，1 秒出片、零损失）")
+    parser.add_argument("--fast", action="store_true", help="等于 --method fast（横版原画质直出）")
     args = parser.parse_args(argv)
+    method = "fast" if (args.fast or args.method == "fast") else "exact"
     ffmpeg = recorder.find_ffmpeg()
     if not ffmpeg:
         print("找不到 ffmpeg")
         return 1
     out = Path(args.out) if args.out else Path(args.sources[0]).with_name(
-        output_name(args.sources[0], args.platform))
-    ok, message = render(ffmpeg, args.sources, out, args.platform, subtitles=args.subtitles)
+        output_name(args.sources[0], args.platform, method))
+    ok, message = render(ffmpeg, args.sources, out, args.platform,
+                         subtitles=args.subtitles, method=method)
     print(("✅ " if ok else "❌ ") + message)
     return 0 if ok else 1
 
