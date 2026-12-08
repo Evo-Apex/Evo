@@ -39,6 +39,14 @@ CUSTOM = "custom"  # 画质"自定义"：按玩家选的码率（kbps）录（20
 TEMP_PREFIX = "_"
 KEEP_KIND = "edit"  # 旁边 .json 的 highlight.kind 是它的录像（快速剪辑，highlights.save_edit）超过上限时不自动删（kept）
 HIGHLIGHT_DIR = "highlights"
+# 录像占用分两本账（2026-12-09，docs/录像.md「两本账」）：整局录像一本、高光（自动剪的片段和快速剪辑）一本。
+# 两本账各自设上限、各自从最旧的删起，互不影响。
+FULL, HIGHLIGHT = "full", "highlight"
+ACCOUNT_NAMES = {FULL: "整局", HIGHLIGHT: "高光"}
+DEFAULT_LIMIT_GB = 30  # 整局上限的默认（定下来的第 8 条）
+DEFAULT_HIGHLIGHT_GB = 0  # 高光上限默认不限（0 = 不限）；老设置只有 recording_limit_gb，升级不删任何已有高光
+LIMIT_KEY = "recording_limit_gb"  # 设置项：只管整局
+HIGHLIGHT_LIMIT_KEY = "highlight_limit_gb"  # 设置项：只管高光，0 = 不限
 MONTH_DIR = re.compile(r"[0-9]{4}-[0-9]{2}")
 PATH_COMPONENT = re.compile(r'[^\\/:*?"<>|\x00-\x1f]+')
 CLIP_NAMES = {  # 生成片段的文件名；.json 损坏时也用这些名称找回所属的整局。
@@ -201,6 +209,19 @@ def options_from(settings, rules=None):
                    mic=settings.get("recording_mic") is True,
                    mic_volume=pick("recording_mic_volume", range(MIC_VOLUME[0], MIC_VOLUME[1] + 1), default.mic_volume, int),
                    mic_device=mic_device, mic_device_name=mic_device_name)
+
+
+def limit_bytes(settings):
+    """两本账的上限（字节）：{"full": 整局, "highlight": 高光}（2026-12-09）。
+    整局用 recording_limit_gb（默认 30 GB）；高光用 highlight_limit_gb，**没设过（老设置）或填 0 都是 0，表示不限**：
+    升级上来的玩家不会因为这次改动突然删掉已有的高光。乱填、负数当作不限（设置页存不进去，这里只是兜底）。"""
+    def gb(key, default):
+        try:
+            return max(0.0, float(settings.get(key, default)))
+        except (TypeError, ValueError):
+            return float(default)
+    return {FULL: gb(LIMIT_KEY, DEFAULT_LIMIT_GB) * 2 ** 30,
+            HIGHLIGHT: gb(HIGHLIGHT_LIMIT_KEY, DEFAULT_HIGHLIGHT_GB) * 2 ** 30}
 
 
 _user32 = ctypes.WinDLL("user32")
@@ -470,6 +491,27 @@ def filename_group(video):
     return (parent / (stem + ".mp4") if parent is not None else video), suffix[1]
 
 
+def is_highlight_file(video):
+    """这个 MP4 算不算高光。**「highlights」文件夹里的一律算**（2026-12-06 起自动剪的片段都在那儿）；
+    不在那儿、但旁边 .json 写着是片段（`highlight`：整局旁边的旧片段、玩家自己剪的「剪辑N」）或者文件名就是
+    Evo 生成片段的名字（.json 坏了、读不到）的，也算。其余是整局录像（在 `年-月` 文件夹里）。"""
+    video = Path(video)
+    if video.parent.name.lower() == HIGHLIGHT_DIR:
+        return True
+    try:
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = None
+    if isinstance(meta, dict) and isinstance(meta.get("highlight"), dict):
+        return True
+    return filename_group(video)[1] is not None
+
+
+def account(video):
+    """这个录像算哪本账：FULL（整局）或 HIGHLIGHT（高光），见 is_highlight_file、docs/录像.md「两本账」。"""
+    return HIGHLIGHT if is_highlight_file(video) else FULL
+
+
 def is_favorite(full):
     """整局旁边的收藏标记也保护它的片段，只有高光时也能收藏。"""
     try:
@@ -537,32 +579,65 @@ def _protection(video):
     return is_favorite(video) or (group != video and is_favorite(group)), edit, bad
 
 
-def protected_usage(videos):
-    """收藏和免清理所占的字节数；同一个 MP4 既收藏又是快速剪辑时只计一次。"""
-    favorites = protected = 0
+def _size(path):
+    """文件多大；读不到（刚被删了、没权限）当 0：清理不因为一个读不到的文件抛异常。"""
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def _mtime(path):
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def account_usage(videos):
+    """按两本账算占用（docs/录像.md「两本账」）：
+    {"full": {"used", "protected", "favorites", "count"}, "highlight": {同上}, "total": 字节}。
+    used 是这一本账所有 MP4 的大小；protected 是收藏和快速剪辑（自动清理不删、但算进上限）的大小；
+    favorites 只算收藏。同一个 MP4 既收藏又是快速剪辑时只计一次。"""
+    out = {FULL: {"used": 0, "protected": 0, "favorites": 0, "count": 0},
+           HIGHLIGHT: {"used": 0, "protected": 0, "favorites": 0, "count": 0}}
     for video in videos:
         video = Path(video)
         try:
             favorite, edit, _ = _protection(video)
-            if not (favorite or edit):
-                continue
-            size = video.stat().st_size
         except OSError:
             continue
-        protected += size
+        size = _size(video)
+        book = out[account(video)]
+        book["used"] += size
+        book["count"] += 1
+        if favorite or edit:
+            book["protected"] += size
         if favorite:
-            favorites += size
-    return favorites, protected
+            book["favorites"] += size
+    out["total"] = out[FULL]["used"] + out[HIGHLIGHT]["used"]
+    return out
 
 
-def enforce_limit(out_dir, max_bytes, log=print):
-    """录像文件夹超过上限时，从最旧的录像删起（MP4 和同名的 .json、.jpg 一起删），直到不超过。返回删掉的 MP4。
-    快速剪辑与收藏的整局及片段算进已用的空间，清理时跳过。"""
-    videos = sorted(video_files(out_dir), key=lambda p: p.stat().st_mtime)
-    hide_sidecars(videos)  # 以前录的旁边的 .json、.jpg 也藏起来（#12）
-    total = sum(p.stat().st_size for p in videos)
-    protected = 0
-    removed, stuck, unreadable = [], [], []
+def protected_usage(videos):
+    """收藏和免清理所占的字节数（两本账加起来）；同一个 MP4 既收藏又是快速剪辑时只计一次。"""
+    usage = account_usage(videos)
+    return (usage[FULL]["favorites"] + usage[HIGHLIGHT]["favorites"],
+            usage[FULL]["protected"] + usage[HIGHLIGHT]["protected"])
+
+
+def _gb_text(size):
+    return f"{size / 2 ** 30:.0f} GB" if size >= 2 ** 30 else f"{size / 2 ** 20:.0f} MB"
+
+
+def _sweep(videos, max_bytes, book, log, state):
+    """清理一本账：从最旧的删起（MP4 和同名的 .json、.jpg 一起删），删到不超过 max_bytes。videos 只属于这一本账。
+    收藏和快速剪辑算进这一本账的已用空间，清理时跳过；整本账全是它们时一个都不删、写一句日志，只走一遍，不反复扫盘。
+    state 收集两本账合起来的日志（删不掉的、.json 读不到的），由 enforce_limit 一次写完。返回删掉的 MP4。"""
+    videos = sorted(videos, key=_mtime)
+    total = sum(_size(p) for p in videos)
+    name = ACCOUNT_NAMES[book]
+    protected, removed = 0, []
     for video in videos:
         if total < max_bytes:
             break
@@ -570,13 +645,13 @@ def enforce_limit(out_dir, max_bytes, log=print):
             with library_lock(video):
                 favorite, edit, bad = _protection(video)
                 if bad:
-                    unreadable.append(video.name)
-                if favorite or edit:
-                    protected += video.stat().st_size
+                    state["unreadable"].append(video.name)
+                if favorite or edit:  # 收藏、快速剪辑：算进已用空间，但不删
+                    protected += _size(video)
                     continue
                 if total == max_bytes:
                     continue
-                size = video.stat().st_size
+                size = _size(video)
                 video.unlink()
                 for path in (video.with_suffix(".json"), video.with_suffix(".jpg")):  # 事件、缩略图
                     try:
@@ -586,23 +661,47 @@ def enforce_limit(out_dir, max_bytes, log=print):
         except OSError as e:
             # 录像目录锁或 MP4 被占用时跳过，等下一次清理。
             # 以前这里没包 try，一次删不掉就把后台线程带走（日志里什么都没有），录像上限形同虚设（2026-12-06）
-            stuck.append(f"{video.name}（{e}）")
+            state["stuck"].append(f"{video.name}（{e}）")
             continue
         total -= size
         removed.append(video)
-    if stuck:  # 合成一行：整个文件夹都删不掉时（比如没有权限）不至于每局刷几十行
-        more = " 等" if len(stuck) > 2 else ""
-        log(f"录像：{len(stuck)} 个删不掉（录像目录可能正忙，或文件正在播放），跳过、下次再删：{'；'.join(stuck[:2])}{more}")
     # 清理在每局录完后跑：最新的那个就是刚录完的这一局（或它的高光）。收藏和剪辑快占满上限时连它也删，日志要说清楚，
     # 不能写成"删掉最旧的"（2026-12-08 审 #84：收藏没到上限、差不到一局时，新录的照样被删，玩家看不出来）
     newest_gone = bool(removed) and videos[-1] in removed
     if removed:
-        log(f"录像：超过上限 {max_bytes / 2 ** 30:.0f} GB，" + (
-            f"删掉 {len(removed)} 个，连最新录的 {videos[-1].name} 也删了" if newest_gone else f"删掉最旧的 {len(removed)} 个"))
-    if unreadable:
-        log(f"录像：{len(unreadable)} 个录像的 .json 读不到或归属不正确，按文件名检查收藏和剪辑：{'；'.join(unreadable[:2])}")
+        log(f"录像：{name}超过上限 {_gb_text(max_bytes)}，" + (
+            f"删掉 {len(removed)} 个，连最新录的 {videos[-1].name} 也删了" if newest_gone
+            else f"删掉最旧的 {len(removed)} 个"))
     if protected and (protected >= max_bytes or newest_gone):
-        log(f"录像：收藏和快速剪辑共 {protected / 2 ** 30:.1f} GB，"
+        log(f"录像：{name}的收藏和快速剪辑共 {protected / 2 ** 30:.1f} GB，"
             + ("已达到硬盘上限" if protected >= max_bytes else "加上新录的一局就超过硬盘上限")
             + "，新录的未收藏录像可能被清理。可调大上限或取消部分收藏。")
+    # 整本账全是收藏和快速剪辑（2026-12-09，两本账分开以后会出现：高光账里全是收藏的高光）：没有能删的，
+    # 账就一直超着。只说一句，不重试、不抛异常，也不把日志刷成每一局一行。
+    if not removed and total >= max_bytes and protected >= total:
+        log(f"录像：{name}里全是收藏和快速剪辑（{protected / 2 ** 30:.1f} GB），超过{name}上限 {_gb_text(max_bytes)}"
+            f"也没有能自动删的：不会再删，要腾地方得取消收藏或调大{name}上限")
+    return removed
+
+
+def enforce_limit(out_dir, max_bytes, highlight_bytes=None, log=print):
+    """两本账各自清理到各自的上限（2026-12-09，见 docs/录像.md「两本账」）：整局账按 max_bytes，高光账按
+    highlight_bytes（**None 或 0 = 不限**，一个高光都不删）。同一本账里从最旧的删起（MP4 和同名的 .json、.jpg 一起删），
+    两本账互不影响。收藏和快速剪辑算进各自那本账的已用空间、清理时跳过。
+    返回 {"full": [删掉的整局], "highlight": [删掉的高光]}。"""
+    videos = video_files(out_dir)
+    hide_sidecars(videos)  # 以前录的旁边的 .json、.jpg 也藏起来（#12）
+    books = {FULL: [], HIGHLIGHT: []}
+    for video in videos:
+        books[account(video)].append(video)
+    state = {"stuck": [], "unreadable": []}
+    removed = {FULL: _sweep(books[FULL], max_bytes, FULL, log, state),
+               HIGHLIGHT: [] if not highlight_bytes else _sweep(books[HIGHLIGHT], highlight_bytes, HIGHLIGHT, log, state)}
+    if state["stuck"]:  # 合成一行：整个文件夹都删不掉时（比如没有权限）不至于每局刷几十行
+        more = " 等" if len(state["stuck"]) > 2 else ""
+        log(f"录像：{len(state['stuck'])} 个删不掉（录像目录可能正忙，或文件正在播放），跳过、下次再删："
+            f"{'；'.join(state['stuck'][:2])}{more}")
+    if state["unreadable"]:
+        log(f"录像：{len(state['unreadable'])} 个录像的 .json 读不到或归属不正确，按文件名检查收藏和剪辑："
+            f"{'；'.join(state['unreadable'][:2])}")
     return removed
