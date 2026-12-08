@@ -90,6 +90,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "弹幕（斗鱼、B站：要连哪里、面板的接口、页面上的开关）": "test_danmaku",
          "抖音的弹幕（签名、protobuf、WebSocket、转给页面）": "test_douyin_chat",
          "电竞页的关注和开播通知（谁刚开播、名单、接口、页面、托盘里的线程）": "test_follow_alerts",
+         "推荐主播（认地址、本机先查、发出去的、服务器挡回来的、连不上、页面和入口）": "test_recommend",
          "最常用武器（认武器、计时、记进数据库、数据页）": "test_weapons",
          "匿名统计（同意了才发、只发说好的几项、日活、重发改过的局、Evo 的占用、连不上、面板）": "test_telemetry",
          "Evo 占用（读进程、现在的、对局中最近 10 局、侧边栏）": "test_usage",
@@ -124,8 +125,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
 TESTS["云同步（二维码、绑定、上传、重传、删除、连不上、手机上解绑、账户页）"] = "test_cloud_sync"
 TESTS["国内备用线路（经派圈助手的云环境取公开文件、记住连不上、两边都不行时说两边的原因）"] = "test_cloud_relay"
 TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块）"] = "test_account"
-TESTS["素材池（没开不发请求、传证据截图和答案、待确认的等确认、不重复传、只传开启以后的、Apex 开了停、429 停 415 跳过、队列、侧边栏卡片）"] = "test_pool_upload"
-TESTS["素材池的对局中存图（开关没开不存、每分钟随机一张、击杀数变了、击倒、不在对局中不存、上限、队列满、一局结束记编号）"] = "test_pool_capture"
+TESTS["素材池的侧边栏卡片和清理（卡片只剩去网站的入口、旧接口没了、删掉以前没传的截图和设置）"] = "test_pool_card"
 TESTS["素材池的同步脚本（给训练的人批量下载：钥匙、只下截图、一样的只存一份、服务器上没了本机也删、对不上跳过、429 重试、中途停了接着下）"] = "test_pool_sync"
 TESTS["更新日志（提交分类、草稿生成、幂等同步 CHANGELOG.md 与发版校验）"] = "test_changelog"
 TESTS["赞助位（清单格式、下载和核对图片、挑哪一条、关掉、页面、接口、计数、上传工具）"] = "test_promo"
@@ -139,7 +139,7 @@ TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑�
 CORE_MODEL_MODULES = frozenset({
     "live_collect", "game_detect", "game_window", "wgc_capture", "capture", "layout", "game_aspect",
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
-    "lobby", "player_name", "in_match", "hud", "legends", "weapons", "pool_capture", "post_match",
+    "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
     "season_import", "ocr",
 })
