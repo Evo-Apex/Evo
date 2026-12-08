@@ -133,16 +133,19 @@ except (OSError, ValueError):
 DAY_START_HOUR = 5  # "今日"从早上 5 点算起：打到凌晨的局仍算前一天
 # 总览页、数据页的范围（2026-11-03 用户决定：新赛季从 0 开始算，默认本赛季，能切到上赛季；赛季见 seasons.py）
 RANGES = {"season": "本赛季", "last": "上赛季", "30": "近 30 局", "all": "全部"}
+# 总览页多一个"今天"（2026-12-08 用户要的）：早上 5 点到现在（和"今日"一套口径）。数据页、战绩页没有这个按钮（RANGES 里没有它）
+TODAY_RANGE = {"today": "今天"}
 DEFAULT_RANGE = "season"
 SHARE_RANGES = ("30", "all")  # 分享的概况卡片照旧只有近 30 局 / 全部（用户没要求按赛季）
 CHART_W, CHART_H = 600, 200  # 走势图的坐标范围（网页上会按卡片宽度拉伸）
 
 
-def choose_range(args):
+def choose_range(args, today=False):
     """网址里的范围 → 范围的键；没写、不认识、配置里没有上赛季时用默认（本赛季）。
-    自选日期写成 range=2026-11-01~2026-12-03（见 custom_dates）；日期框提交上来的 from / to 也认。"""
+    自选日期写成 range=2026-11-01~2026-12-03（见 custom_dates）；日期框提交上来的 from / to 也认。
+    today：这个页面认不认"今天"（只有总览页认；别的页面网址里写了 today 也当作默认的本赛季）。"""
     key = args.get("range")
-    if key in ranges_now():
+    if key in ranges_now(today):
         return key
     picked = custom_dates(key) or custom_dates(f"{args.get('from', '')}{CUSTOM_SEP}{args.get('to', '')}")
     return custom_key(*picked) if picked else DEFAULT_RANGE
@@ -153,14 +156,15 @@ def range_season(range_key):
     return {"season": seasons.current, "last": seasons.previous}.get(range_key, lambda: None)()
 
 
-def ranges_now():
-    """这时候能选的范围（配置里没有上一个赛季时没有"上赛季"）。"""
-    return {k: v for k, v in RANGES.items() if k != "last" or seasons.previous() is not None}
+def ranges_now(today=False):
+    """这时候能选的范围（配置里没有上一个赛季时没有"上赛季"）。today：再加上总览页的"今天"（排在最前）。"""
+    out = {k: v for k, v in RANGES.items() if k != "last" or seasons.previous() is not None}
+    return {**TODAY_RANGE, **out} if today else out
 
 
 def range_titles(range_key=None):
     """范围按钮悬停时的说明：本赛季、上赛季是第几赛季、从哪天起；选了自选日期时也写上是哪几天。"""
-    out = {}
+    out = {"today": f"{DAY_START_HOUR} 点到现在"}  # 总览页的"今天"（别的页面没有这个按钮，多这一项不影响）
     for key in ("season", "last"):
         number = range_season(key)
         if number is not None:
@@ -225,9 +229,10 @@ def range_label(range_key):
     return f"{first:{fmt}}" if first == last else f"{first:{fmt}}–{last:{fmt}}"
 
 
-def ranges_shown(range_key):
-    """模板里的 ranges：能选的范围，选了自选日期时再加上它（模板用 ranges[range_key] 写标题；按钮那一排跳过它）。"""
-    out = ranges_now()
+def ranges_shown(range_key, today=False):
+    """模板里的 ranges：能选的范围，选了自选日期时再加上它（模板用 ranges[range_key] 写标题；按钮那一排跳过它）。
+    today：加上"今天"（只有总览页）。"""
+    out = ranges_now(today)
     if custom_dates(range_key):
         out[range_key] = range_label(range_key)
     return out
@@ -249,15 +254,26 @@ def range_ended(range_key):
     return picked is not None and picked[1] < day_start(datetime.now()).date()
 
 
+def today_start(now=None):
+    """总览页"今天"范围从哪一刻算起：就是"今日"那一套，直接复用 day_start（2026-12-08 用户定的口径：
+    早上 5 点 [DAY_START_HOUR] 到现在，和"今日 RP / 今日局数"、自选日期一样；凌晨 0–5 点那段算前一天）。
+    时间都是电脑上的本地时间，和 ended_at、read_at 一样写成不带时区的那种。"""
+    return day_start(now or datetime.now())
+
+
 def range_scope(rows, lobby, range_key):
     """一个范围里的局，和段位卡片、走势图、六维图分段用的局和大厅读数：
     赛季（本赛季 / 上赛季）只用这个赛季的（上赛季的段位卡片就是上赛季结束时的段位）；近 30 局、全部用全部的；
-    自选日期只用这几天的（段位卡片是这段时间最后读到的段位）。
+    自选日期只用这几天的（段位卡片是这段时间最后读到的段位）；今天只用"今日"（早上 5 点起）的。
     返回 (范围里的局, 段位用的局, 段位用的大厅读数)。"""
     if range_key == "30":
         return rows[-30:], rows, lobby
     if range_key == "all":
         return rows, rows, lobby
+    if range_key in TODAY_RANGE:
+        since = f"{today_start():%Y-%m-%d %H:%M:%S}"
+        played = [r for r in rows if (r["ended_at"] or "") >= since]
+        return played, played, [r for r in lobby if (r["read_at"] or "") >= since]
     picked = custom_dates(range_key)
     if picked:
         start, end = custom_bounds(*picked)
@@ -1352,7 +1368,7 @@ def radar_card(rows, in_range, lobby):
 def radar_fragment():
     """只有六维图那张卡片：页面在后台下载好全体玩家的数据后，用它换掉旧的卡片。size：small（总览页）/ big（数据页）。"""
     size = "small" if request.args.get("size") == "small" else "big"
-    range_key = choose_range(request.args)
+    range_key = choose_range(request.args, today=True)  # 总览页选"今天"时换卡片也只算今天
     names = account_view()["names"]
     in_range, rank_rows, rank_lobby = range_scope(storage.all_matches(db(), names), storage.lobby_readings(db(), names),
                                                   range_key)
@@ -1379,7 +1395,7 @@ def overview():
     moved = picked_dates_redirect("overview")
     if moved:
         return moved
-    range_key = choose_range(request.args)
+    range_key = choose_range(request.args, today=True)  # 总览页多一个"今天"（2026-12-08）
     account = account_view()
     names = account["names"]
     rows = storage.all_matches(db(), names)
@@ -1404,14 +1420,15 @@ def overview():
     # 上赛季（自选日期整段都过去了）的走势图不画现在的猎杀线
     chart = rp_chart(in_range, rank_lobby,
                      None if range_key == "last" or range_ended(range_key) else predator_line.chart_line(predator))
-    if chart and custom:  # 自选日期：图下面两头写第一局、最后一局是什么时候打的（不写"N 局前"）
+    # 自选日期、今天：图下面两头写第一局、最后一局是什么时候打的（不写"N 局前"）
+    if chart and (custom or range_key in TODAY_RANGE):
         scored = [r for r in in_range if rank_score(r) is not None]
         chart.update(first_at=time_text(scored[0]["ended_at"]), last_at=time_text(scored[-1]["ended_at"]))
 
     return render_template(
         "overview.html",
         range_key=range_key,
-        ranges=ranges_shown(range_key),
+        ranges=ranges_shown(range_key, today=True),
         range_titles=range_titles(range_key),
         range_pick=range_pick(range_key, rows),  # 范围按钮旁边的"自选日期"
         custom=custom,

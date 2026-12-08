@@ -134,6 +134,7 @@ TESTS["电竞页的训练赛积分和每周总结（下载、60 秒内不重下�
 TESTS["总览页的猎杀线（谁能看到、先问一句、下载、卡片）"] = "test_predator_line"
 TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py）"] = "test_finance"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
+TESTS["总览页的「今天」范围（今天 5 点起、只算今天、昨天不算、没打时的空状态）"] = "test_overview_today"
 
 
 CORE_MODEL_MODULES = frozenset({
