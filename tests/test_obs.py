@@ -1034,6 +1034,22 @@ def panel_checks(tmp):
         out[f"改回 Evo：只写'已保存'（'Evo 自研方案'那句 2026-11-30 用户去掉了，{to_evo}）；画质那几项回来，OBS 的状态和按钮不见了"] = (
             to_evo == {"ok": True, "text": "已保存", "reload": True}
             and 'id="rec-size"' in back and "从 OBS 读取" not in back and "画质、声音和其他参数请直接在 OBS 里设置" not in back)
+        # 第三个录制策略“Evo 自己录”（实验，2026-12-09）：下拉框多一项、能存，页面写清它录不到什么
+        to_self = client.post("/settings/recording/strategy", data={"token": token, "strategy": "self"},
+                              headers=fetch).get_json()
+        self_box = section(client.get("/settings").get_data(as_text=True))
+        out[f"录制策略第三项“Evo 自己录（实验，只推荐在 OBS 打不开时用）”：能选中、能存（{to_self}）"] = (
+            to_self.get("ok") is True and to_self.get("reload") is True
+            and app_settings.get("recording_strategy") == "self"
+            and ">Evo 自己录（实验，只推荐在 OBS 打不开时用）</option>" in self_box
+            and '<option value="self" selected>' in self_box)
+        out["选“Evo 自己录”：写明录不到按软件分轨（OOPZ、Discord 要内置 OBS）、兼容性自负、OBS 起不来能兜底；"
+            "画质那几项还在，录制画面（只抓窗口）不显示"] = (
+            'id="rec-self-desc"' in self_box and 'id="rec-self-limits"' in self_box
+            and "按软件分轨" in self_box and "OOPZ、Discord 单独一条音轨要内置 OBS" in self_box
+            and "兼容性由玩家自负" in self_box and "OBS 起不来时它能兜底" in self_box
+            and 'id="rec-size"' in self_box and 'id="rec-source"' not in self_box)
+        client.post("/settings/recording/strategy", data={"token": token, "strategy": "evo"}, headers=fetch)
     finally:
         (recorder.find_ffmpeg, obs_control.find_exe, obs_control.running, obs_control.config_path,
          panel_recordings.check_encoders, obs_control.running_exe) = real
