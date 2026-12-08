@@ -3,7 +3,9 @@
 按顺序做下面几件事，任何一步出问题就停下：
 1. 重新数设置页的贡献者名单、重新下载头像（tools/contributors.py：GitHub 上合并 PR 最多的前五名，2026-12-03 用户要的），
    有变化就停下，提交了再来；数不了（没装 gh、没联网）只提醒，用现在的名单和头像。
-   再检查代码都已提交：压缩包要对应一个确定的提交，没提交的改动不会被悄悄打进去
+   再检查代码都已提交：压缩包要对应一个确定的提交，没提交的改动不会被悄悄打进去。
+   录像用的 ffmpeg 要是 evo-ffmpeg 发布的那份（tools/get_ffmpeg.py：dist/ffmpeg 没有就下载；是本机编的就停下，
+   2026-12-08 维护者定的：发给玩家的只用公开、谁都能核对的那份。--allow-dirty 试流程时只提醒）
 2. 跑全部测试（tests/run_all.py）
 3. 打包（build.py），再编"只登记"的小安装程序放进 Evo\\_internal\\setup\\（tools/installer.py；2026-11-30 起：
    压缩包版一键更新以后用它原地变成安装版，code/installed.py）
@@ -45,6 +47,7 @@ from pathlib import Path
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import changelog
 import contributors  # tools/contributors.py：设置页鸣谢卡片的贡献者名单
+import get_ffmpeg  # tools/get_ffmpeg.py：录像用的 ffmpeg（evo-ffmpeg 的 Release）
 import installer  # tools/installer.py：exe 安装程序和登记用的小安装程序
 import update_check
 import update_patch
@@ -289,6 +292,11 @@ def main():
             if not (dirty or testing):
                 raise Stop("没装 Inno Setup 7，做不了安装程序：winget install JRSoftware.InnoSetup.7 --scope user")
             print("    ⚠ 没装 Inno Setup 7：这次不做安装程序、不带登记用的小安装程序（测试版、试流程才允许）")
+        ffmpeg_problem = get_ffmpeg.check_release()
+        if ffmpeg_problem:
+            if not args.allow_dirty:
+                raise Stop(ffmpeg_problem)
+            print(f"    ⚠ {ffmpeg_problem}（试流程才允许）")
 
         step(2, "跑全部测试")
         run_tests()

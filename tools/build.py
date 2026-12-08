@@ -5,8 +5,10 @@
    build/webview2 里没有就从微软下载，每次都核对是微软签名的
 3. 用 PyInstaller 按 evo.spec 打包（文件夹模式：一个很小的 Evo.exe + _internal 文件夹）
 4. 放入许可证：Evo 自己的 AGPL-3.0 许可证；pystray 的 LGPL 许可证（以及它引用的 GPL 全文）
-5. 放进录像用的精简版 ffmpeg（WITH_FFMPEG；先 python tools/build_ffmpeg.py 编好，在 dist/ffmpeg）：
-   Evo\\ffmpeg\\ 里是 ffmpeg.exe、它的许可证、BUILD.txt（源码地址、怎么编的）。0.7.0 起正式版也带（2026-11-21 用户定的：
+5. 放进录像用的精简版 ffmpeg（WITH_FFMPEG；dist/ffmpeg 里没有时 tools/get_ffmpeg.py 从 evo-ffmpeg 的 Release 下载、核对）：
+   Evo\\ffmpeg\\ 里是 ffmpeg.exe、它的许可证、BUILD.txt（源码地址、怎么编的）。dist/ffmpeg 是本机编的（get_ffmpeg.py --local）
+   时照样打包、提醒一句（只能自己试）；release.py 发版时只认和 Release 一模一样的（get_ffmpeg.check_release）。
+   0.7.0 起正式版也带（2026-11-21 用户定的：
    录像直接做正式版，设置页照旧标"实验"、默认关）；不带时设置页找不到 ffmpeg 就不显示"录像"一栏
 6. 放进录像用的精简版 OBS（2026-11-30 用户定的：录制策略"Evo"用内置 OBS 录，见 docs/录像.md"内置 OBS"；
    先 python tools/obs_lite.py 做好，在 dist/obs）：Evo\\obs\\ 里是精简版 OBS（约 99 MB，压缩以后约 40 MB）。
@@ -28,6 +30,7 @@ import urllib.request
 from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
+import get_ffmpeg
 import update_check
 from storage import APP_VERSION
 from webview2 import SETUP as WEBVIEW2_SETUP  # 用源码运行时在 build/webview2 里，evo.spec 从这里打包
@@ -39,13 +42,13 @@ ICON_SIZES = [(s, s) for s in (16, 24, 32, 48, 64, 128, 256)]
 # 录像用的 ffmpeg 放进哪些版本："test" 只有测试版（版本号带 b）；"all" 每个版本都放；"none" 都不放。
 # 0.7.0b 只有测试版带，2026-11-21 用户定了录像直接做正式版 0.7.0，改成 "all"
 WITH_FFMPEG = "all"
-FFMPEG_BUILD = ROOT / "dist" / "ffmpeg"  # tools/build_ffmpeg.py 编好的
-# 写进安装包许可证说明的一段。"改过两处源码"是 tools/build_ffmpeg.py 的 PATCHES，改了 PATCHES 这里跟着改
-# （2026-11-29：以前写着"只在测试版里""没有改过源码"，0.7.0 起正式版也带、11-28 起改了源码，都过时了）
+FFMPEG_BUILD = get_ffmpeg.OUT  # tools/get_ffmpeg.py 下载、解压的（dist/ffmpeg）
+# 写进安装包许可证说明的一段（2026-12-08：编译脚本和对源码的改动搬到公开仓库 Evo-Apex/evo-ffmpeg，用的哪一版、
+# 改了什么都写在 ffmpeg\BUILD.txt 里，这里不再列）
 FFMPEG_NOTE = """
 - ffmpeg\\ffmpeg.exe（录像用）：FFmpeg（https://ffmpeg.org），GNU LGPL 2.1 或更新版本，按 LGPL 的要求单独一个程序；
-  是 Evo 的 tools/build_ffmpeg.py 编的精简版，改过两处源码（改了什么见 ffmpeg\\BUILD.txt，改过的地方写着 "Evo 2026-11-28"），
-  源码地址和编译参数也见 ffmpeg\\BUILD.txt，它和静态链进去的库（libvpl 等）的许可证见 ffmpeg\\licenses
+  是 https://github.com/Evo-Apex/evo-ffmpeg 编的精简版（编译脚本、对源码的改动都公开在那里），用的哪一版、
+  源码地址、改了什么、编译参数见 ffmpeg\\BUILD.txt，它和静态链进去的库（libvpl 等）的许可证见 ffmpeg\\licenses
 """
 OBS_BUILD = ROOT / "dist" / "obs"  # tools/obs_lite.py 做好的
 OBS_CONTROL_MAX = 200 * 1024  # 控制接口那个位置放的必须是 Evo 自己的小插件（约 15 KB）：OBS 原来的 obs-websocket 约 1.2 MB，会监听网络
@@ -122,14 +125,21 @@ def with_ffmpeg():
 
 
 def add_ffmpeg():
-    """放进录像用的精简版 ffmpeg（和它的许可证、BUILD.txt）。"""
+    """放进录像用的精简版 ffmpeg（和它的许可证、BUILD.txt）。dist/ffmpeg 里没有就下载写死的那一版（get_ffmpeg）；
+    是本机编的照样打包、提醒一句（发版时 release.py 另外查，不收）。"""
     if not (FFMPEG_BUILD / "ffmpeg.exe").exists():
-        raise SystemExit(f"{APP_VERSION} 要带录像用的 ffmpeg，但 {FFMPEG_BUILD} 里没有：先 python tools/build_ffmpeg.py")
+        get_ffmpeg.install()
+    try:
+        kind, detail = get_ffmpeg.status(FFMPEG_BUILD)
+    except SystemExit as e:  # 连不上 GitHub、没下过压缩包：核对不了，照样打包（发版时 release.py 会核对）
+        kind, detail = get_ffmpeg.LOCAL, f"没法核对是不是 evo-ffmpeg {get_ffmpeg.RELEASE}（{e}）"
+    if kind != get_ffmpeg.OFFICIAL:
+        print(f"⚠ 录像用的 ffmpeg：{detail}。这样的包只能自己试，不要发出去")
     shutil.copytree(FFMPEG_BUILD, DIST / "ffmpeg")
     with open(DIST / "licenses" / "README.txt", "a", encoding="utf-8") as f:
         f.write(FFMPEG_NOTE)
     size = (DIST / "ffmpeg" / "ffmpeg.exe").stat().st_size
-    print(f"录像用的 ffmpeg：{size / 1024 ** 2:.1f} MB（WITH_FFMPEG = {WITH_FFMPEG!r}，版本 {APP_VERSION}）")
+    print(f"录像用的 ffmpeg：{size / 1024 ** 2:.1f} MB，{detail}（WITH_FFMPEG = {WITH_FFMPEG!r}，版本 {APP_VERSION}）")
 
 
 def add_obs():

@@ -80,6 +80,7 @@ Evo/
   python -m pip install -r requirements-dev.txt
   ```
   `code/` 内模块之间采用同目录直接 `import`（运行时以 `code/` 或通过 `tests/fake_game.py` 加入 `sys.path`）。
+- **录像用的 ffmpeg**：改录像、跑录像的测试前运行 `python tools/get_ffmpeg.py`，从 [Evo-Apex/evo-ffmpeg](https://github.com/Evo-Apex/evo-ffmpeg) 的 Release 下载 Evo 用的精简版（约 4 MB，核对 SHA-256）到 `dist/ffmpeg/`，和玩家安装包里的是同一个（官方版、gyan.dev 的完整版没有 A 卡补丁，N 卡驱动要求也不一样）。要给 ffmpeg 加功能，去 evo-ffmpeg 仓库改。
 - **编辑器**：仓库根目录有 [.editorconfig](.editorconfig)（UTF-8、Python 4 格缩进、网页和配置 2 格），VS Code 装 EditorConfig 扩展即可自动套用。
 - **服务端**：**Node.js >= 24**（使用内置 `node:sqlite`，零第三方 npm 依赖）。
 

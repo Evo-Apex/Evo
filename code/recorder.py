@@ -4,7 +4,7 @@
 录一局的不在这里：录制策略"Evo"用 Evo 带的精简 OBS 录（obs_engine.EmbeddedRecording，2026-11-30 起），"OBS"用玩家自己的 OBS 录
 （obs_control.ObsRecording）。0.7.0–0.7.6 Evo 自己用 ffmpeg 抓画面（Windows Graphics Capture / 桌面复制）、显卡编码、分段写、
 拼 MP4（recorder.Recording），2026-11-30 用户定了换成内置 OBS 以后删掉了（A 卡、驱动版本、5060 这些兼容性问题交给 OBS），
-做法和踩过的坑在 git 历史里。ffmpeg.exe 照旧带着（tools/build_ffmpeg.py 编的精简版）：转 MP4、剪高光、截缩略图。
+做法和踩过的坑在 git 历史里。ffmpeg.exe 照旧带着（Evo-Apex/evo-ffmpeg 编的精简版，tools/get_ffmpeg.py 下载）：转 MP4、剪高光、截缩略图。
 """
 
 import ctypes
@@ -48,9 +48,13 @@ def load_rules():
 
 def find_ffmpeg(preferred=None, data_dir=None):
     """ffmpeg.exe 的路径，找不到返回 None。依次看：preferred（设置里记的）、Evo 自带的（安装包里
-    Evo\\ffmpeg\\ffmpeg.exe，tools/build_ffmpeg.py 编的精简版，0.7.0 起正式版也带）、数据文件夹里的 ffmpeg\\ffmpeg.exe、
-    环境变量 EVO_FFMPEG、PATH、winget 装的（Gyan.FFmpeg，开发时用）。GitHub 上的源码没有编好的：一般都找不到。"""
+    Evo\\ffmpeg\\ffmpeg.exe，Evo-Apex/evo-ffmpeg 编的精简版，0.7.0 起正式版也带）、用源码运行时项目文件夹里的
+    dist\\ffmpeg\\ffmpeg.exe（python tools/get_ffmpeg.py 下载的，和安装包里的是同一个；2026-12-08 起，以前源码版
+    找不到它，用的是电脑上另装的完整版）、数据文件夹里的 ffmpeg\\ffmpeg.exe、环境变量 EVO_FFMPEG、PATH、
+    winget 装的（Gyan.FFmpeg）。"""
     candidates = [preferred, str(paths.EXE_DIR / "ffmpeg" / "ffmpeg.exe")]
+    if not paths.FROZEN:
+        candidates.append(str(paths.APP_DIR / "dist" / "ffmpeg" / "ffmpeg.exe"))
     if data_dir:
         candidates.append(str(Path(data_dir) / "ffmpeg" / "ffmpeg.exe"))
     candidates += [os.environ.get("EVO_FFMPEG"), shutil.which("ffmpeg")]

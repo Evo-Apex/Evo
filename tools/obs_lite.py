@@ -109,7 +109,8 @@ def build_dll(source):
         return dll
     gcc = MSYS2 / "ucrt64" / "bin" / "gcc.exe"
     if not gcc.exists():
-        raise SystemExit(f"找不到 MSYS2 的 gcc（{gcc}）：先装 MSYS2 和 mingw-w64-ucrt-x86_64-gcc（见 tools/build_ffmpeg.py）")
+        raise SystemExit(f"找不到 MSYS2 的 gcc（{gcc}）：先装 MSYS2（winget install MSYS2.MSYS2 --location E:\\msys64），"
+                         "再在 MSYS2 里 pacman -S mingw-w64-ucrt-x86_64-gcc")
     env = {**os.environ, "PATH": f"{gcc.parent};{os.environ.get('PATH', '')}"}
     subprocess.run([str(gcc), "-shared", "-O2", "-s", "-static", "-Wall", "-o", str(dll), str(source)], check=True, env=env)
     return dll
