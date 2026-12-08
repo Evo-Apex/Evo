@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
 {% from "_esports_follow.html" import star_icon %}
+{% from "_refresh.html" import refresh_control %}
 {% block title %}录像 · Evo{% endblock %}
 
 {# "录像"页（panel_recordings.py，2026-11-20 用户要求）：整局录像的列表，点开在 recordings_watch.html 里放。
@@ -29,6 +30,8 @@
         {% if favorites_only %}<input type="hidden" name="next" value="{{ url_for('recordings.page', favorites='1') }}">{% endif %}
         <button type="submit" class="btn">打开文件夹</button>
       </form>
+      {# 刷新（2026-12-09 用户要的）：刚录完一局不用切页面；"全部 / 只看收藏"在网址里，重新打开照样是它；旁边是"自动刷新"的勾 #}
+      {{ refresh_control(auto=True) }}
     </div>
   </div>
 

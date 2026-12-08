@@ -2,9 +2,12 @@
 {% from "_legend.html" import legend_icon %}
 {% from "_share.html" import share_button, share_dialog with context %}
 {% from "_range.html" import range_empty_text with context %}
+{% from "_refresh.html" import refresh_control %}
 {% block title %}战绩 · Evo{% endblock %}
 
-{# 战绩页（/matches）：每局一行，点开看队友和详情，改正、确认、删除，看截图，导出 CSV #}
+{# 战绩页（/matches）：每局一行，点开看队友和详情，改正、确认、删除，看截图，导出 CSV。
+   标题行（筛选那一排）最后是"刷新"（2026-12-09 用户要的：停在这一页时不用切到别的页再切回来）：
+   网址里的参数不动，赛季、模式、传奇、只看待确认、页码都保住；旁边还有"自动刷新"的勾（默认关，见 refresh.js） #}
 
 {% block content %}
 
@@ -62,6 +65,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
   </a>
+  {{ refresh_control(auto=True) }}
 </div>
 
 <div class="card table-wrap">

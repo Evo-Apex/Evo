@@ -1,0 +1,22 @@
+{# 刷新控件（2026-12-09 用户要的：停在战绩页，非要切到别的页再切回来才刷新）：
+   图标 + "刷新"，点了重新打开这一页。脚本在 panel/static/refresh.js（base.html 里引一次）：
+   网址里的参数不动，所以筛选、赛季、页码、range 都保住；滚动位置重新打开前后用 sessionStorage 记/还，按 pathname+search 分开记；
+   点下去按钮先变"刷新中…"、禁用，并置 aria-busy（防连点）。按钮是真的 <button>，Enter、空格本来就能点。
+
+   auto=True 时旁边多一个"自动刷新"的勾（只有战绩页、录像页有）：默认关，只记在这一页的会话里（不进设置），
+   每 60 秒刷一次，但要页面在前台、没有打开的弹窗、光标不在输入框里、30 秒没人动、也没有改了还没提交的输入框。
+   各页只要放一行 {{ refresh_control() }} / {{ refresh_control(auto=True) }} 就行，逻辑不用抄一遍 #}
+{% macro refresh_control(auto=False) %}
+<span class="refresh-box" data-refresh="{{ 'auto' if auto else 'manual' }}">
+  <button type="button" class="btn refresh-btn" data-refresh-run aria-busy="false">
+    <svg class="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"></path><path d="M21 3v5.5h-5.5"></path></svg>
+    <span data-refresh-label>刷新</span>
+  </button>
+  {% if auto %}
+  <label class="check refresh-auto">
+    <input type="checkbox" data-refresh-auto>
+    <span>自动刷新</span>
+  </label>
+  {% endif %}
+</span>
+{% endmacro %}
