@@ -46,6 +46,12 @@ KEEP_EVENTS = ("champion", "kill", "knock", "assist")
 KEEP_LABELS = {"champion": "吃鸡（冠军）", "kill": "有击杀", "knock": "有击倒", "assist": "有助攻"}
 KEEP_MIN_KILLS_RANGE = (1, 20)
 KEEP_DEFAULT_EVENTS = ("champion", "kill")
+# 直白的预设（2026-12-08）：设置页第三个选项「只保留吃鸡局」。以前玩家想只留吃鸡，得先选「只保留满足条件的局」
+# 再把默认勾着的"有击杀"取消掉——太绕，而且默认是 champion + kill（一开就变成"吃鸡或至少 1 杀"）。
+# 预设存的还是普通规则（enabled / events / min_kills），只多一个 preset 字段记来源，不另起一套配置。
+KEEP_PRESETS = ("wins",)
+KEEP_PRESET_EVENTS = {"wins": ("champion",)}
+KEEP_FAVORITE_LOG = "这一局是收藏的，没有按保留条件删"  # #84 的 favorite（beta 上还没有，读不到当 False）
 NAMES = {  # 片段的名字、日志里写的
     "kill": "击杀", "knock": "击倒", "assist_knock": "助攻击倒", "assist": "助攻", "champion": "冠军",
     "knocked": "倒地", "revived": "被扶起", "respawned": "被复活", "dead": "成盒",
@@ -98,28 +104,37 @@ def choices(settings, rules=None):
 
 
 def keep_rules(settings):
-    """整局录像的保留条件：{"enabled": bool, "events": [KEEP_EVENTS 里的几项], "min_kills": 1..20}。
+    """整局录像的保留条件：{"enabled": bool, "events": [KEEP_EVENTS 里的几项], "min_kills": 1..20}；
+    选的是预设（「只保留吃鸡局」）时多一项 "preset": "wins"（2026-12-08）。
     默认关闭（全部保留）；配置损坏或没勾任何一项时当作关闭（绝不误删全部录像）。"""
     raw = (settings or {}).get(KEEP_RULES_KEY)
     raw = raw if isinstance(raw, dict) else {}
     lo, hi = KEEP_MIN_KILLS_RANGE
     mk = raw.get("min_kills", lo)
     min_kills = mk if (not isinstance(mk, bool) and isinstance(mk, int) and lo <= mk <= hi) else lo
+    preset = raw.get("preset") if raw.get("preset") in KEEP_PRESETS else None
     picked = raw.get("events")
-    if isinstance(picked, list):
+    if preset is not None:  # 预设的勾选是固定的（吃鸡）：存下来的 events 只作参考，不跟着玩家上次的勾走
+        events = list(KEEP_PRESET_EVENTS[preset])
+    elif isinstance(picked, list):
         events = [k for k in KEEP_EVENTS if k in picked]
     else:
         events = list(KEEP_DEFAULT_EVENTS)
     enabled = raw.get("enabled") is True and bool(events)
     if not events:
         events = list(KEEP_DEFAULT_EVENTS)
-    return {"enabled": enabled, "events": events, "min_kills": min_kills}
+    rules = {"enabled": enabled, "events": events, "min_kills": min_kills}
+    if preset is not None:  # 只有选了预设才带这个字段：老设置、按条件保留存下来的样子不变
+        rules["preset"] = preset
+    return rules
 
 
 def describe_keep(rules):
-    """把保留条件写成给玩家看的简短说明（"吃鸡（冠军） / 击杀 ≥ 1"）。"""
+    """把保留条件写成给玩家看的简短说明（"吃鸡（冠军） / 击杀 ≥ 1"）；选了预设时就是预设的名字。"""
     if not rules or not rules.get("enabled"):
         return "全部保留"
+    if rules.get("preset") == "wins":  # 预设：只保留吃鸡局（2026-12-08）
+        return KEEP_LABELS["champion"]
     parts = []
     for k in rules.get("events") or ():
         if k == "kill":

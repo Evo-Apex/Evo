@@ -1541,6 +1541,16 @@ def keep_filter_checks(tmp):
         and bad["enabled"] is False and bad["min_kills"] == 1
         and custom == {"enabled": True, "events": ["champion", "kill"], "min_kills": 3})
 
+    # 预设「只保留吃鸡局」（2026-12-08）：存的是普通规则（enabled / events / min_kills）+ preset 记来源，
+    # 勾选固定只有吃鸡——以前玩家想只留吃鸡得先选"满足条件的局"再手动取消勾"有击杀"（默认是吃鸡+击杀）
+    wins = highlights.keep_rules({"recording_keep_rules": {"enabled": True, "events": ["champion", "kill"],
+                                                          "min_kills": 3, "preset": "wins"}})
+    out["保留条件预设「只保留吃鸡局」：勾选固定只有吃鸡（不跟上次勾的走），说明写「吃鸡（冠军）」，只有击杀不算满足"] = (
+        wins == {"enabled": True, "events": ["champion"], "min_kills": 3, "preset": "wins"}
+        and highlights.describe_keep(wins) == "吃鸡（冠军）"
+        and highlights.matches_keep([{"kind": "kill", "count": 5}], wins) is False
+        and highlights.matches_keep([{"kind": "champion"}], wins) is True)
+
     out["事件匹配：吃鸡 / 击杀（按 count 累加达到 min_kills）/ 击倒 / 助攻，满足任一项即保留，落地成盒不留"] = (
         highlights.matches_keep([], default) is True
         and highlights.matches_keep([{"kind": "dead"}], custom) is False
