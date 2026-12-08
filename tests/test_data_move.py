@@ -10,8 +10,10 @@
 - 整个流程（假装是打包好的 Evo，托盘程序的几个动作换成记录）：Apex 开着不搬；搬的时候按住记录；搬完打开新的 Evo、退出
 - 老玩家：数据还在 C 盘旧的默认位置时自动搬到程序旁边；自动搬失败过、程序旁边已有数据时不自动搬
 - 用源码运行：安装版搬过家后，跟着 C 盘的指路文件找到新位置
-- 新位置要绝对路径（2026-12-06）：网络路径（NAS）**可以**；`\\\\?\\C:\\…` 不能当新位置；`\\\\?\\C:\\…\\Evo` 也算得出在程序文件夹里。要删的旧目录（`_moved_from.json` 的 `from`）仍拒网络路径
-- `_moved_from.json` 先校验结构再删（2026-12-06）：`from` 要是本机的绝对路径、里面有 data\\evo.db，
+- 新位置要完整路径（2026-12-06）：网络盘（NAS）**可以**；`\\\\?\\C:\\…` 不能当新位置；`\\\\?\\C:\\…\\Evo` 也算得出在程序文件夹里。
+  要删的旧目录（`_moved_from.json` 的 `from`）再严一档，只认有盘符的本机路径（`paths.local_drive_absolute`）：
+  从 NAS 搬回本机时 NAS 上的旧数据留着不删，也就不去连记录里写的网络地址
+- `_moved_from.json` 先校验结构再删（2026-12-06）：`from` 要是有盘符的本机路径、里面有 data\\evo.db，
   `items` 只能是 ITEMS 里那几个名字；不对就改名成 `.bad`、记日志、照常启动（不能每次打开都崩）；
   每一项删之前再确认它就在旧文件夹里（`items:[".."]`、绝对路径都删不到外面去）
 - 设置页：用源码运行时不能改（写出原因）；"下一步"检查后显示结果；搬的时候不让改别的
@@ -218,15 +220,22 @@ def after_start_checks():
 
 
 def path_checks():
-    """2026-12-06：新位置只认本机的绝对路径；`\\\\?\\C:\\…` 算得出在不在程序文件夹里。"""
+    """2026-12-06：新位置写成完整路径就行（网络盘也认）；`\\\\?\\C:\\…` 算得出在不在程序文件夹里。"""
     out = {}
     current, exe = make_data(fresh("x/E/Evo Tracker Data")), fresh("x/E/Evo Tracker")
     problem = lambda chosen: data_move.check(chosen, current, exe)["problem"]  # noqa: E731
-    # 2026-12-06 维护者 #75 意见 4：数据放 NAS 的玩家现在就有，新位置允许网络路径
-    out["网络路径（NAS）：允许当作新的数据位置（这次会真去连它）"] = (
-        not any(w in (problem("\\\\attacker\\share") or "") for w in ("本机", "相对")))
-    out["`\\\\?\\C:\\…` 开头的：不搬（norm_path 以后照样看得出在程序文件夹里）"] = "本机" in problem(f"\\\\?\\{exe}")
-    out["`\\\\.\\C:\\…` 开头的：也不搬"] = "本机" in problem(f"\\\\.\\{exe}")
+    # 2026-12-06 维护者 #75 意见 4：数据放 NAS 的玩家现在就有，新位置允许网络路径。
+    # 不拿真 UNC 跑 check：resolve / exists / is_dir 都会去问那台机器（Windows 上要等好几秒才超时），
+    # 这里把那几处换成假的，只看路径判断过不过得去。
+    with (mock.patch.multiple(Path, resolve=lambda self, strict=False: self, exists=lambda self: False,
+                              is_dir=lambda self: False, is_file=lambda self: False),
+          mock.patch.object(data_move, "_inside", lambda a, b: False),
+          mock.patch.object(data_move, "_writable", lambda p: None),
+          mock.patch.object(shutil, "disk_usage", lambda p: mock.Mock(free=1 << 40))):
+        nas = problem("\\\\NAS\\Evo Tracker Data")
+    out[f"网络路径（NAS）：允许当作新的数据位置，不拦（{nas}）"] = nas is None
+    out["`\\\\?\\C:\\…` 开头的：不搬（完整路径那道关口就拦下）"] = "完整的路径" in problem(f"\\\\?\\{exe}")
+    out["`\\\\.\\C:\\…` 开头的：也不搬"] = "完整的路径" in problem(f"\\\\.\\{exe}")
     other = Path(Path(__file__).resolve().drive + "\\")
     if other.exists() and other.drive.upper() != Path(tempfile.gettempdir()).drive.upper():
         folder = Path(tempfile.mkdtemp(prefix="evo-other-drive-", dir=other))
@@ -251,7 +260,7 @@ def bad_marker_checks():
     cases = (
         ("from 写成 null", {"from": None, "items": []}),
         ("from 是相对路径", {"from": "..\\..\\victim", "items": []}),
-        ("from 是网络路径（要删的旧目录不跨网络）", {"from": "\\\\attacker\\share", "items": []}),
+        ("from 是网络路径（要删的旧目录不跨网络）", {"from": "\\\\NAS\\Evo Tracker Data", "items": []}),
         ("from 是 \\\\?\\ 开头", {"from": f"\\\\?\\{victim}", "items": []}),
         ("from 指的文件夹不在了", {"from": str(ROOT / "b" / "不在"), "items": []}),
         ("from 里没有 data\\evo.db", {"from": str(ROOT / "b"), "items": []}),
@@ -273,6 +282,15 @@ def bad_marker_checks():
             survived and games_in(victim) == 3 and (victim / "我的笔记.txt").exists() and bad.is_file()
             and not marker.exists() and data_move.take_result() is None
             and any("记的搬家信息不对" in line for line in logs))
+
+    def _no_fs(*_a, **_k):
+        raise AssertionError("不该去问文件系统：网络路径一问就连那台机器，Windows 上要等好几秒才超时")
+
+    with mock.patch.object(Path, "is_dir", _no_fs), mock.patch.object(Path, "is_file", _no_fs):
+        said = data_move._marker_problem({"from": "\\\\NAS\\Evo Tracker Data", "items": []},
+                                         "\\\\NAS\\Evo Tracker Data")
+    out[f"from 是网络路径：光看字符串就拒了，不碰文件系统、不连 NAS（{said}）"] = (
+        said is not None and "本机盘符路径" in said)
 
     old = make_data(fresh("b/old"))
     outside = make_data(fresh("b/outside"))

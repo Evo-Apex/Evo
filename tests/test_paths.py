@@ -1,11 +1,12 @@
-"""数据文件夹的位置（paths.py，2026-12-06 的加固）：本机路径以外的写法都不认。
+"""数据文件夹的位置（paths.py，2026-12-06 的加固）：写成 `D:\\Games` 这样的完整路径就认，网络盘也认。
 
 - `norm_path` / `same_path` / `inside`：`\\\\?\\C:\\…` 和 `C:\\…` 算同一个位置（以前直接比 `resolve()`，
   盘符串是 `\\\\?\\C:` 比不出来，"不许放进程序文件夹"的检查就是这么被绕过的）；`\\\\.\\` 前缀、`..`、大小写也统一
-- `local_absolute`：只认有盘符的绝对本地路径。D:、E: 这些别的盘放行；UNC（`\\\\server\\share`）、`\\\\?\\C:\\…`、
-  `\\\\.\\…`、相对路径、含 `..` 的段不算
-- `read_pointer`：data_location.txt 里写的不是本机绝对路径时当没写（走默认位置）并记一行日志；
-  `resolve_data_dir` 跟着走默认位置，不会去连网上邻居
+- `local_absolute`：写成完整路径就算——别的盘（D:、E:）放行，网络盘（`\\\\NAS\\Evo`）也放行；只拒 `\\\\?\\C:\\…`、
+  `\\\\.\\…`、相对路径、含 `..` 的段
+- `local_drive_absolute`：再严一档，只认有盘符的本机路径（删旧数据时用：NAS 上的旧数据留着，不跳网络去删）
+- `read_pointer`：data_location.txt 里写的不是完整路径（`\\\\?\\`、`\\\\.\\`、相对路径、含 `..`）时当没写
+  （走默认位置）并记一行日志；`resolve_data_dir` 跟着走默认位置
 - `in_captures`：`\\\\?\\C:\\…` 开头的截图也算得出在不在截图文件夹里
 
 运行：python tests/test_paths.py
@@ -49,6 +50,12 @@ def local_checks():
     bad = [text for text in ("\\\\?\\C:\\Evo", "\\\\.\\C:\\Evo", "Games",
                              "C:Games", "D:\\a\\..\\b", "", "   ", None) if paths.local_absolute(text)]
     out[f"`\\\\?\\`、`\\\\.\\`、相对路径、含 .. 的段、空的：不算（{bad}）"] = bad == []
+    out["local_drive_absolute：有盘符的本机路径照收（删旧数据用这一档）"] = (
+        paths.local_drive_absolute("D:\\Games") and paths.local_drive_absolute("e:/evo data"))
+    bad_drive = [text for text in ("\\\\NAS\\Evo Tracker Data", "\\\\?\\C:\\Evo", "\\\\.\\C:\\Evo", "Games",
+                                   "C:Games", "D:\\a\\..\\b", "", None)
+                 if paths.local_drive_absolute(text)]
+    out[f"local_drive_absolute：网络路径（NAS）、`\\\\?\\`、相对路径、含 .. 的段都不算（{bad_drive}）"] = bad_drive == []
     return out
 
 
@@ -72,7 +79,7 @@ def pointer_checks():
     for text in ("\\\\?\\C:\\Evo", "\\\\.\\C:\\Evo", "Evo Tracker Data", "D:\\a\\..\\b"):
         pointer.write_text(text, encoding="utf-8")
         logs.clear()
-        if paths.read_pointer(pointer, logs.append) is not None or not (logs and "不是本机的完整路径" in logs[0]):
+        if paths.read_pointer(pointer, logs.append) is not None or not (logs and "不是完整的路径" in logs[0]):
             wrong.append((text, logs))
     out[f"写的不是绝对路径（\\\\?\\、\\\\.\\、相对路径、含 ..）：当没写、记一行日志（{wrong}）"] = wrong == []
     # 网络路径放行以后，指路文件写 NAS 也认得（数据放 NAS 的玩家）
@@ -85,10 +92,12 @@ def pointer_checks():
     exe, local = ROOT / "p" / "apps" / "Evo", ROOT / "p" / "local" / "Evo"
     exe.mkdir(parents=True)
     local.mkdir(parents=True)
-    (local / paths.POINTER_NAME).write_text("\\\\attacker\\share", encoding="utf-8")
+    # 样本用 `\\?\C:\…`：本地当场就拒，不会去问文件系统（写 `\\attacker\share` 的话 Windows 真的会去连它，
+    # 要等好几秒才超时，还可能把凭据交出去——2026-12-06 维护者 #75 意见 4）
+    (local / paths.POINTER_NAME).write_text("\\\\?\\C:\\Evo", encoding="utf-8")
     with mock.patch.object(paths, "_in_temp", lambda p: False):
         found = paths.resolve_data_dir({}, True, exe, local)
-    out["指路文件不对：走默认位置（程序旁边的 Evo Tracker Data），不会去连网上邻居"] = found == (
+    out["指路文件写的不是完整路径：走默认位置（程序旁边的 Evo Tracker Data），不拿它去找数据"] = found == (
         exe.parent / paths.DATA_NAME, "default")
     return out
 
@@ -105,7 +114,7 @@ def captures_checks():
 
 
 def main():
-    print("数据文件夹的位置（本机路径以外的写法都不认）")
+    print("数据文件夹的位置（写成完整路径就认，设备路径、相对路径不认）")
     checks = {}
     for part in (norm_checks, local_checks, pointer_checks, captures_checks):
         checks.update(part())

@@ -13,9 +13,9 @@
    任何一步出错：删掉复制了一半的东西，指路文件不改，接着用原来的位置
 3. 新位置的 Evo 打开后（after_start）：数据库读得出来，就删掉旧位置里搬走的那些（只删搬走的和窗口缓存，别的不动；
    文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）。`_moved_from.json` 先校验结构
-   （2026-12-06：`from` 要是本机的绝对路径、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认
-   它就在旧文件夹里——数据文件夹可能来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、
-   记一行日志、照常启动
+   （2026-12-06：`from` 只能是**有盘符**的本机路径（`paths.local_drive_absolute`：从 NAS 搬回本机时 NAS 上的旧数据
+   留着不删，删除不跨网络）、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认它就在旧文件夹里
+   ——数据文件夹可能整个来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、记一行日志、照常启动
 改用那里已有的数据（use_existing）：不复制，只改指路文件、重新打开；现在的数据留在原处，不删。
 只有打包好的 Evo 能搬（用源码运行时数据在安装版的数据文件夹，见 source_run.py）。
 """
@@ -189,7 +189,7 @@ def check(chosen, current=None, exe_dir=None):
         out["problem"] = "请写完整的路径，比如 D:\\Games"
         return out
     if not paths.local_absolute(target):
-        out["problem"] = "请选本机的文件夹（比如 D:\\Games），网上邻居、\\\\?\\ 开头的路径不行"
+        out["problem"] = "请写成完整的路径，比如 D:\\Games（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
         return out
     _, size = _files(current)
     out["size_mb"] = round(size / 2**20)
@@ -483,8 +483,8 @@ def relaunch_args(argv, keep_background):
 
 def after_start(log, data_dir=None):
     """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。
-    标记文件不对（2026-12-06：数据文件夹可能来自别人的电脑——设置页"改用那份数据"，只要 evo.db 打得开就通过；
-    `from:null`、`items:[".."]`、绝对路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。"""
+    标记文件不对（2026-12-06：数据文件夹可能整个来自别人的电脑，这个文件里写什么就不能照什么做；
+    `from:null`、`items:[".."]`、绝对路径、网络路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     marker = data_dir / MARKER
     if not marker.exists():
@@ -518,12 +518,13 @@ def after_start(log, data_dir=None):
 
 
 def _marker_problem(info, old):
-    """_moved_from.json 的结构对不对（2026-12-06）：不是 dict、from 不是本机的绝对路径、文件夹不在、
-    里面没有 data\\evo.db（老的数据文件夹的样子）、items 不是已知的那几个名字，都不算。对返回 None。"""
+    """_moved_from.json 的结构对不对（2026-12-06）：不是 dict、from 不是本机盘符路径（`paths.local_drive_absolute`：
+    网络盘上的旧数据留着不删，删除不跨网络）、文件夹不在、里面没有 data\\evo.db（老的数据文件夹的样子）、
+    items 不是已知的那几个名字，都不算。对返回 None。"""
     if not isinstance(info, dict):
         return "不是 JSON 对象"
-    if old is None or not isinstance(old, str) or not paths.local_absolute(old):
-        return f"from 不是本机的完整路径（{old!r}）"
+    if old is None or not isinstance(old, str) or not paths.local_drive_absolute(old):
+        return f"from 不是本机盘符路径（{old!r}）"
     folder = Path(old)
     try:
         if not folder.is_dir():

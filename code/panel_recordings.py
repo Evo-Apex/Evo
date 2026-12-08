@@ -803,15 +803,16 @@ def quality_labels(rules, native, size, fps, codec):
 
 
 def folder_problem(raw):
-    """选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。
-    2026-12-06：UNC、`\\\\?\\C:\\…`、相对路径不算（`data_move._inside` 比较前先 norm_path，程序文件夹检查绕不过去）。"""
+    r"""选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。
+    2026-12-06：写成 `D:\Evo 录像` 这样的完整路径就行，网络盘也认；只拒 `\\?\` / `\\.\` 开头的设备路径和相对路径
+    （`data_move._inside` 比较前先 norm_path，程序文件夹检查绕不过去）。"""
     if not raw:
         return "请先选一个文件夹"
     target = Path(raw)
     if not target.is_absolute() or not target.drive:
         return "请写完整的路径，比如 D:\\Evo 录像"
     if not local_absolute(raw):
-        return "请选本机的文件夹（比如 D:\\Evo 录像），网上邻居、\\\\?\\ 开头的路径不行"
+        return "请写完整的路径，比如 D:\\Evo 录像（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
     if data_move._inside(target, EXE_DIR):
         return "这里在 Evo 的程序文件夹里，换新版本时会被一起删掉，请选程序文件夹外面的地方"
     return data_move._writable(target)

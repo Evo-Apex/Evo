@@ -13,9 +13,9 @@
        各自用程序旁边的数据时，不会被指路文件拉到别的那份上）
     3. "指路文件" %LOCALAPPDATA%\\Evo\\data_location.txt 里写的文件夹（要存在）：数据不在 C 盘默认位置时都写一份
        （搬家时写；2026-11-30 起每次打开也写，见 data_move.remember_location）。玩家照使用说明"删掉旧程序文件夹、
-       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据。里面写的不是本机的绝对路径（UNC、
-       \\\\?\\C:\\…、相对路径、含 .. 的段）时当没写、走默认位置并记一行日志（2026-12-06：这份文件跟着数据文件夹走，
-       可能来自别人的电脑）
+       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据。写成 `D:\\Games` 这样的完整路径就认，
+       网络盘（`\\\\NAS\\Evo`）也认；只拒 `\\\\?\\`、`\\\\.\\` 开头的设备路径、相对路径和带 `..` 的段，那时当没写、
+       走默认位置并记一行日志（2026-12-06：这份文件跟着数据文件夹走，可能来自别人的电脑）
     4. %LOCALAPPDATA%\\Evo 里有数据库：0.3.4 及以前的默认位置，先接着用，Evo 会自动搬到程序旁边（见 data_move.py）
     5. 程序旁边的 Evo Tracker Data（2026-10-20 用户决定的默认位置，如程序在 D:\\Evo，数据在 D:\\Evo Tracker Data），没有就建。
        程序在临时文件夹里（在压缩包里直接双击打开）或这里写不进去（如 C:\\Program Files）：用 %LOCALAPPDATA%\\Evo
@@ -70,11 +70,10 @@ def inside(a, b):
 
 
 def local_absolute(text):
-    """能不能当数据文件夹的绝对路径：`\\?\C:\…`、`\\.\…`、相对路径、含 `..` 的段都不算。
-
-    2026-12-06：**网络路径（\\NAS\Evo）要放行**（维护者 #75 的意见）——数据放 NAS 的玩家现在就有，
-    拒掉以后他们更新完会看到一个空的 Evo，设置页也选不回去。指路文件在数据文件夹里，别人改不到；
-    要防的是"相对路径按当前目录走"和 `\\?\` 前缀绕过比较，不是网络盘。
+    r"""能不能当数据文件夹的绝对路径：写成 `D:\Games` 这样的完整路径就算。
+    只拒 `\\?\`（扩展长度路径）、`\\.\`（设备）、相对路径和带 `..` 的段——那几种会绕过后面对"是不是在程序
+    文件夹里"的比较，或者按当前目录乱走。网络盘（`\\NAS\Evo`）**算**：2026-12-06 维护者 #75 的意见——数据放
+    NAS 的玩家现在就有，拒掉以后他们更新完会看到一个空的 Evo，设置页也选不回去。
     """
     text = str(text or "").strip().strip('"')
     if not text:
@@ -88,11 +87,23 @@ def local_absolute(text):
     return bool(path.drive)
 
 
+def local_drive_absolute(text):
+    r"""只认有盘符的本机路径（`D:\Games`、`E:\Evo Tracker Data`）：网络盘（`\\NAS\Evo`）**不算**。
+
+    2026-12-06：删旧数据（`_moved_from.json` 里的 `from`，见 data_move._marker_problem）用这一版——从 NAS 搬
+    回本机时 NAS 上的旧数据留着不删，也就不该照记录里写的网络地址去连它（删除不跨网络）。搬家的**目标**照旧
+    用 local_absolute，NAS 可以。
+    """
+    if not local_absolute(text):
+        return False
+    return len(Path(str(text).strip().strip('"')).drive) == 2
+
+
 def read_pointer(path, log=None):
-    """读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。
-    写的不是本机的绝对路径时当没写（2026-12-06）：这份文件跟着数据文件夹走、可能来自别人的电脑，
-    `\\\\attacker\\share` 会让 Windows 去连网上邻居（泄露 NTLM），相对路径又按当前目录走。
-    这时记一行日志，走默认位置。"""
+    r"""读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。
+    写成 `D:\Games` 这样的完整路径就认，网络盘（`\\NAS\Evo`）也认（2026-12-06）——这份文件跟着数据文件夹走、
+    可能来自别人的电脑，别拦掉本来就在用的位置。只有 `\\?\`、`\\.\` 开头的设备路径、相对路径和带 `..` 的段
+    当没写（那几种会按当前目录乱走，或者绕过后面对"是不是在程序文件夹里"的比较）：记一行日志，走默认位置。"""
     try:
         text = Path(path).read_text(encoding="utf-8-sig").strip()
     except OSError:
@@ -101,7 +112,7 @@ def read_pointer(path, log=None):
     if not text:
         return None
     if not local_absolute(text):
-        (log or _log())(f"数据文件夹：{Path(path)} 里写的不是本机的完整路径（{text[:200]}），当没写，用默认位置")
+        (log or _log())(f"数据文件夹：{Path(path)} 里写的不是完整的路径（要 D:\\Games 这样，{text[:200]}），当没写，用默认位置")
         return None
     return Path(text)
 
