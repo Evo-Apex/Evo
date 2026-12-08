@@ -975,7 +975,45 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .switch[aria-checked="true"] .switch-track { background: var(--p3-bg); border-color: var(--p3-bg); }
 .switch[aria-checked="true"] .switch-knob { transform: translateX(18px); background: #FFFFFF; }
 .switch:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
-.switch[disabled] { opacity: 0.45; cursor: default; }  /* 用源码运行时"保留全部截图"锁定为开 */
+.switch[disabled]:not([aria-busy="true"]) { opacity: 0.45; cursor: default; }  /* 用源码运行时"保留全部截图"锁定为开 */
+.switch[aria-busy="true"] { opacity: 0.92; cursor: progress; }
+.switch[aria-busy="true"] .switch-track { border-color: var(--p3-bg); }
+.switch[aria-busy="true"][aria-checked="true"] .switch-track { opacity: 0.78; }
+.switch[aria-busy="true"] .switch-knob { background: transparent; }
+progress.switch-spinner[hidden] { display: none; }
+progress.switch-spinner:indeterminate:not([hidden]) {
+  --thickness: 2px;
+  --spinner-color: var(--p3-bg);
+  --track-color: color-mix(in srgb, var(--muted) 30%, transparent);
+  --spinner-duration: 0.85s;
+  --_used-spinner-duration: var(--spinner-duration);
+  display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; appearance: none;
+  background: conic-gradient(from 90deg, var(--spinner-color) 160deg, transparent 0) var(--track-color);
+  animation: logs-spin var(--_used-spinner-duration) linear infinite;
+}
+.switch[aria-checked="true"] progress.switch-spinner:indeterminate {
+  --spinner-color: #FFFFFF;
+  --track-color: color-mix(in srgb, #FFFFFF 28%, transparent);
+}
+progress.switch-spinner:indeterminate::-webkit-progress-bar,
+progress.switch-spinner:indeterminate::-webkit-progress-value { display: none; background: none; }
+progress.switch-spinner:indeterminate::-moz-progress-bar { display: none; background: none; }
+progress.switch-spinner:indeterminate::slider-fill { display: none; background: none; }
+@supports (background-clip: border-area) {
+  progress.switch-spinner:indeterminate:not([hidden]) {
+    background-clip: border-area; border: var(--thickness) solid transparent; background-origin: border-box;
+  }
+}
+@supports not (background-clip: border-area) {
+  progress.switch-spinner:indeterminate:not([hidden]) {
+    border: 0;
+    mask-image: radial-gradient(farthest-side, transparent calc(100% - var(--thickness)), #000 calc(100% - var(--thickness)));
+  }
+}
+@media (forced-colors: active) {
+  progress.switch-spinner:indeterminate:not([hidden]) { forced-color-adjust: none; --spinner-color: CanvasText; --track-color: Canvas; }
+  .switch[aria-checked="true"] progress.switch-spinner:indeterminate:not([hidden]) { --spinner-color: HighlightText; --track-color: Highlight; }
+}
 /* 提示音：音量滑块和开关打开时同一种蓝；自己的文件的文件名可能很长，可以在任意处换行 */
 .sound-volume { align-items: center; gap: 12px; }
 .sound-volume input[type="range"] { width: 180px; min-height: 38px; margin: 0; accent-color: var(--p3-bg); cursor: pointer; }
@@ -1640,6 +1678,11 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 }
 .es-section-head > h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .es-admin { margin-left: auto; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); font-size: 12px; color: var(--muted); }
+/* "正在进行"标题那行右边，"赛事管理员"左边：推荐主播（2026-12-08）。这一行三样字号不一样（16、14、12），
+   按文字底线对齐时看着高低不齐（用户说的），改成上下居中 */
+.es-live-head { align-items: center; }
+.es-rec-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--info-text); }
+.es-rec-btn + .es-admin { margin-left: 0; }
 .es-st-refresh { margin-left: auto; }
 .es-st-refresh:disabled { opacity: .5; cursor: default; }
 .es-st-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
@@ -1909,14 +1952,14 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-side-toggle .i-open, .watch.side-off .watch-side-toggle .i-close { display: none; }
 .watch.side-off .watch-side-toggle .i-open { display: block; }
 /* 右边一栏收起了：左边占满，播放器那一块跟着变大，但不高过窗口（减去标题栏和顶上那一行，下面的名字那一行往下滚才看得到），居中。
-   单屏平时给下面那几行留了 300 像素，收起了就不留（想看大的画面才收起）。全屏时不管这些 */
+   单屏平时给下面那几行留了 300 像素，收起了就不留（想看大的画面才收起）。全屏时不管这些（多屏全屏时右边一栏照样能从屏幕右边拉出来） */
 .watch.side-off { grid-template-columns: minmax(0, 1fr); }
-.watch.side-off .watch-side { display: none; }
-.watch.side-off .watch-stage-box:not(:fullscreen) { align-self: center; --stage-h: max(270px, calc(100vh - 110px)); }
-.watch.side-off .watch-stage-box.n1:not(:fullscreen), .watch.side-off .watch-stage-box.n4.grid:not(:fullscreen) { max-width: calc(var(--stage-h) * 16 / 9); }
-.watch.side-off .watch-stage-box.n2:not(:fullscreen) { max-width: calc(var(--stage-h) * 32 / 9); }
-.watch.side-off .watch-stage-box.n3:not(:fullscreen) { max-width: calc(var(--stage-h) * 8 / 3); }
-.watch.side-off .watch-stage-box.n4:not(.grid):not(:fullscreen) { max-width: calc(var(--stage-h) * 64 / 27); }
+.watch.side-off:not(:fullscreen) .watch-side { display: none; }
+.watch.side-off:not(:fullscreen) .watch-stage-box:not(:fullscreen) { align-self: center; --stage-h: max(270px, calc(100vh - 110px)); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n1:not(:fullscreen), .watch.side-off:not(:fullscreen) .watch-stage-box.n4.grid:not(:fullscreen) { max-width: calc(var(--stage-h) * 16 / 9); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n2:not(:fullscreen) { max-width: calc(var(--stage-h) * 32 / 9); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n3:not(:fullscreen) { max-width: calc(var(--stage-h) * 8 / 3); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n4:not(.grid):not(:fullscreen) { max-width: calc(var(--stage-h) * 64 / 27); }
 .watch-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .watch-chips { position: absolute; top: 12px; left: 12px; z-index: 1; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .watch-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 4px; font-size: 12px; background: rgb(8 9 12 / 0.72); color: #ECEEF2;
@@ -1984,16 +2027,13 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-quality-item.on { background: rgb(236 238 242 / 0.16); font-weight: 600; }
 .watch-quality-item.on::after { content: "✓"; margin-left: auto; padding-left: 12px; }
 .watch-quality-note { margin: 4px 4px 2px; font-size: 12px; line-height: 1.5; color: #B4BAC6; white-space: normal; }
-/* 全屏（播放器那一块占满窗口）。2026-11-17 用户在 Evo 窗口里试：全屏以后控制条和左上角的标记看不见、但点得到。
+/* 全屏为什么这样画（2026-11-17 用户在 Evo 窗口里试：全屏以后控制条和左上角的标记看不见、但点得到）：
    画面上下有黑边，控制条和标记正好都在黑边里：Windows 上的浏览器内核会把"全屏、带黑边的视频"连黑边一起直接交给显卡画，
    盖住了黑边位置上别的东西（推断的，Claude 这边没重现出来）。所以全屏时：
    - 播放器缩成居中的 16:9 一块，控制条和标记都压在画面上，不放在黑边里
-   - 黑边不用纯黑（#050506，看起来一样）、视频不完全不透明（0.999）：都是为了不让它走"直接交给显卡"那条路 */
-.watch-stage-box:fullscreen { max-width: none; width: 100vw; height: 100vh; aspect-ratio: auto; border-radius: 0; background: #050506; }
-.watch-stage-box.n1:fullscreen .watch-cell-screen { display: flex; align-items: center; justify-content: center; }
-.watch-stage-box.n1:fullscreen .watch-player { position: relative; inset: auto; flex: none; width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16)); }
-.watch-stage-box:fullscreen .watch-video { opacity: 0.999; }
-.watch-stage-box.n1:fullscreen .watch-chips { top: calc((100vh - min(100vh, 100vw * 9 / 16)) / 2 + 12px); left: calc((100vw - min(100vw, 100vh * 16 / 9)) / 2 + 12px); }
+   - 黑边不用纯黑（#050506，看起来一样）、视频不完全不透明（0.999）：都是为了不让它走"直接交给显卡"那条路
+   单屏的全屏原来是播放器那一块（.watch-stage-box:fullscreen），2026-12-08 起和多屏全屏一样是整个看直播区（下面的 .watch:fullscreen），
+   为了能从屏幕右边拉出名单换人 */
 /* 多屏时点某一格的全屏：只这一格占满屏幕（2026-11-22 用户要的，原来是几格一起全屏）。和单屏全屏一样：
    画面缩成居中的 16:9 一块，控制条和标记压在画面上，黑边不用纯黑、视频不完全不透明（原因见上面）。
    这一格右上角的两个小按钮、选中的红框不显示 */
@@ -2003,6 +2043,39 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-cell:fullscreen .watch-video { opacity: 0.999; }
 .watch-cell:fullscreen .watch-chips { top: calc((100vh - min(100vh, 100vw * 9 / 16)) / 2 + 12px); left: calc((100vw - min(100vw, 100vh * 16 / 9)) / 2 + 12px); }
 .watch-cell:fullscreen .watch-cell-tools, .watch-stage-box.multi .watch-cell:fullscreen::after { display: none; }
+/* 多屏全屏（2026-12-08 用户要的，播放器下面的"多屏全屏"；单屏点控制条上的全屏也走这里）：全屏的是整个看直播区（#watch），屏幕上只有多屏那一块，
+   格子的摆法、选中的红框、右上角的按钮都和平时一样。整块照原来的比例（双屏 32:9、三屏 24:9、四屏 64:27、四宫格 16:9）
+   尽量放大、居中，每格还是 16:9，控制条压在画面上、不在黑边里（原因见上面单屏全屏）。
+   右边一栏（主播 / 队伍名单）藏在屏幕右边外面：鼠标移到屏幕最右边（.watch-edge）滑出来盖在画面上，点人换直播和平时一样，
+   鼠标离开就收回去（用户要的；脚本加减 .open） */
+.watch:fullscreen { display: block; overflow: hidden; background: #050506; }  /* 藏在右边外面的那一栏不撑出滚动条 */
+.watch:fullscreen .watch-main { position: absolute; inset: 0; padding: 0; overflow: hidden; }
+.watch:fullscreen .watch-main > :not(.watch-stage-box) { display: none; }
+.watch:fullscreen .watch-stage-box { position: absolute; inset: 0; max-width: none; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; background: #050506;
+  --wall-w: 16; --wall-h: 9; }
+.watch:fullscreen .watch-stage-box.n2 { --wall-w: 32; }
+.watch:fullscreen .watch-stage-box.n3 { --wall-w: 24; }
+.watch:fullscreen .watch-stage-box.n4:not(.grid) { --wall-w: 64; --wall-h: 27; }
+.watch:fullscreen .watch-screen { margin: auto; width: min(100vw, calc(100vh * var(--wall-w) / var(--wall-h))); height: min(100vh, calc(100vw * var(--wall-h) / var(--wall-w))); }
+.watch:fullscreen .watch-video { opacity: 0.999; }
+.watch-edge { display: none; }
+.watch:fullscreen .watch-edge { display: block; position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: 8px; }
+.watch:fullscreen .watch-side { position: absolute; top: 0; right: 0; bottom: 0; z-index: 6; width: 320px; max-width: 85vw; transform: translateX(100%); transition: transform 0.2s ease; }
+.watch:fullscreen .watch-side.open { transform: none; box-shadow: -12px 0 32px rgb(0 0 0 / 0.45); }
+@media (prefers-reduced-motion: reduce) { .watch:fullscreen .watch-side { transition: none; } }
+/* 拉出来的这一栏顶上的单屏 / 双屏 / 三屏 / 四屏 / 四宫格（用户要的）：只在多屏全屏时有，五个平分一行。
+   全屏时下面的名字那一行看不到，切到单屏时画面左上角照样标着名字和平台（不藏平台） */
+.watch-seg.watch-side-layout { display: none; }
+/* 全屏时拉出来的这一栏最下面：Evo 的标志和 evotracker.cn（2026-12-08 用户要的；和 .watch-brand 同一个标志、同样的字体） */
+.watch-side-brand { display: none; }
+.watch:fullscreen .watch-side-brand { display: flex; align-items: center; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--border); color: var(--text); }
+.watch-side-brand svg { flex: none; border-radius: 5px; box-shadow: 0 0 0 1px var(--border); }
+.watch-side-brand-site { margin-left: 2px; font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: 13px; color: var(--muted); }
+.watch:fullscreen .watch-seg.watch-side-layout { display: flex; }
+.watch:fullscreen .watch-side-layout button { padding: 0 6px; white-space: nowrap; }
+.watch:fullscreen .watch-stage-box.n1 .watch-chips:not([hidden]) { display: flex; }
+.watch-wall-row { display: flex; justify-content: flex-end; }
+.watch-wall-row[hidden] { display: none; }
 
 .watch-info { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .watch-avatar { width: 44px; height: 44px; font-size: 17px; }
@@ -2110,7 +2183,13 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .watch-p-time { flex: none; min-width: 42px; text-align: right; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .watch-empty { margin: 0; padding: 8px 10px; font-size: 12px; color: var(--muted); }
 .watch-empty[hidden] { display: none; }
-.watch-side-foot { margin: 0; padding: 12px 16px 14px; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.6; color: var(--muted); }
+/* 主播名单最下面一行"没找到你的爱播？点击这里推荐主播"（2026-12-08） */
+.watch-suggest { font: inherit; flex: none; width: 100%; margin-top: 8px; padding: 10px; border: 1px dashed var(--dashed); border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: center; cursor: pointer; transition: border-color .15s, color .15s; }
+.watch-suggest span { color: var(--info-text); text-decoration: underline; text-underline-offset: 2px; }
+.watch-suggest:hover { border-color: var(--muted); color: var(--text); }
+.watch-suggest:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .watch-suggest { transition: none; } }
 @media (prefers-reduced-motion: reduce) { .watch-chev, .watch-more-chev { transition: none; } }
 /* 窗口窄：两栏叠起来，整页滚动 */
 @media (max-width: 900px) {
@@ -2157,18 +2236,26 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-black-note svg { flex: none; margin-top: 2px; }
 .rec-black-note p { margin: 0; line-height: 1.6; }
 .rec-black-note .banner-link { padding: 0 2px; }
+/* 收藏和快速剪辑快占满硬盘上限的提醒（录像页列表上面、设置页"硬盘上限"下面）：也只是说明，同上不描边，句中的链接不留大内边距 */
+.rec-limit-note:hover { border-color: var(--warn-border); }
+.rec-limit-note .banner-link { padding: 0 2px; }
 .rec-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; }
 .rec-title { margin: 0; font-size: 15px; font-weight: 600; }
 .rec-title a { color: var(--text); text-decoration: none; }
 .rec-title a:hover { text-decoration: underline; }
 .rec-title a:focus-visible { outline: none; }  /* 整张卡片有一圈（:focus-within） */
 .rec-sub { margin: 0; color: var(--muted); font-size: 13px; }
+.rec-size { white-space: nowrap; }
 .rec-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
 .rec-events-count { margin-left: auto; color: var(--muted); }
 /* 批量删除（2026-11-29，recordings.html）：点"批量删除"进入多选（.rec-list.selecting）：每张卡片盖一层 label，点卡片就是勾选；
    左上角一个勾选框（原来左上角的"未完成""只有高光"往右让），勾上的卡片描一圈强调色。底下一条停在窗口底部，写已选几局、共多大 */
 #rec-select-btn[hidden] { display: none; }  /* .btn 的 display 会盖过 hidden */
 .rec-card { position: relative; }
+.rec-favorite { position: absolute; top: 8px; right: 8px; z-index: 1; }
+.rec-favorite .fav-star { width: 44px; height: 44px; background: var(--card); border: 1px solid var(--border); }
+.rec-favorite .fav-star:hover:not(:disabled) { background: var(--inset); }
+.rec-list.selecting .rec-favorite { display: none; }
 .rec-select { display: none; }
 .rec-list.selecting .rec-select { display: block; position: absolute; inset: 0; z-index: 2; cursor: pointer; }
 .rec-list.selecting .rec-grid { user-select: none; }  /* 按住 Shift 点不选中文字（选中了文字，点 label 不会勾上） */
@@ -2271,10 +2358,10 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-clip-thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: var(--inset); overflow: hidden; }
 .rec-clip-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .rec-clip-thumb img.missing { visibility: hidden; }
-.rec-clip-body { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 8px 10px 10px; }
+.rec-clip-body { display: grid; gap: 2px; padding: 8px 10px 10px; }
 .rec-clip-name { font-size: 14px; font-weight: 600; }
 .rec-clip-range { font-size: 12px; color: var(--muted); font-weight: 500; }
-.rec-clip-icons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.rec-clip-icons { display: flex; flex-wrap: wrap; gap: 6px; }
 .rec-clip-icons .ev-icon { display: block; color: var(--ev-ink, var(--ev)); }
 [data-theme="light"] .rec-clip-icons > span { --ev-ink: color-mix(in srgb, var(--ev) 72%, #000); }  /* 要写在带 .ev-* 的那一层 */
 @media (prefers-reduced-motion: reduce) { .rec-clip { transition: none; } }
@@ -2631,6 +2718,13 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .fb-public { margin: 0; font-size: 13px; color: var(--muted); }
 .fb-err-text { color: var(--bad); }
 
+/* 推荐主播的弹窗（_esports_recommend.html，2026-12-08，反馈版 #136）：和发反馈的弹窗一样的格子、报错；平台五个一行 */
+.rec-dialog [data-rec-step] { display: flex; flex-direction: column; gap: 14px; }
+.rec-plats { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
+.rec-plats .fb-type { min-height: 40px; justify-content: center; padding: 8px 10px; }
+.rec-plats .fb-type-name { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.rec-plats .es-dot { width: 8px; height: 8px; }
+
 /* ---------- 账户（2026-12-01 账户系统第一版，照用户点过头的样子图）：侧边栏的账户块和菜单（_side.html）、账户页（account.html）、
    头像（_avatar.html）、换头像的弹窗。沿用上面的颜色变量和卡片、设置行写法 ---------- */
 
@@ -2643,7 +2737,6 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-chip[aria-expanded="true"] { border-color: var(--muted); background: var(--side-on-bg); }
 .acct-chip-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
 .acct-chip-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acct-chip-name.is-out { color: var(--muted); font-weight: 400; }
 .acct-chip-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-chip-caret { flex: none; color: var(--muted); transition: transform 0.15s; }
 .acct-chip[aria-expanded="true"] .acct-chip-caret { transform: rotate(180deg); }
@@ -2702,14 +2795,6 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-menu-who { min-width: 0; }
 .acct-menu-name { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-menu-mail { margin-top: 2px; color: var(--muted); font-size: 13px; }
-.acct-menu-cta { padding: 0 10px 10px; }
-.acct-menu-cta .btn { width: 100%; justify-content: center; }
-/* 没登录时菜单里那一行小字"不想看到这个窗口？关闭登录提示（你可以随时在设置里开启）"（2026-12-01 用户要的） */
-.acct-menu-quiet { margin: 0; padding: 0 10px 10px; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.acct-menu-quiet button { padding: 0; border: 0; background: none; color: var(--info-text); font: inherit; text-decoration: underline;
-  text-underline-offset: 2px; cursor: pointer; }
-.acct-menu-quiet button:hover { text-decoration-thickness: 2px; }
-.acct-menu-quiet button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; border-radius: 2px; }
 .acct-menu-sep { height: 1px; margin: 4px 6px; background: var(--row-border); }
 .acct-menu-label { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; }
 .acct-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px;
@@ -2735,6 +2820,9 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-hero + .setting { border-top: 1px solid var(--row-border); }
 .acct-hero-mail { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 .acct-hero-mail .btn-text { padding: 4px 8px; font-size: 13px; color: var(--info-text); }
+/* 没登录时头像下面那段开发者的话（2026-12-08 用户写的，登录不是强制的）：和「帮 Evo 变得更准」里开发者的话（.pool-desc）同一套字号、颜色；
+   占满卡片宽度（一行三十来个字），不挤在头像右边 */
+.acct-intro { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.75; }
 .acct-nick input[type="text"] { width: 200px; max-width: 30vw; }
 .tag-soft { margin-left: 6px; font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
 .acct-login { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--row-border); }
@@ -2795,8 +2883,8 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .av-photo-row { display: flex; align-items: center; gap: 14px; }
 .av-scroll { max-height: min(62vh, 520px); overflow-y: auto; margin: 0 -24px; padding: 2px 24px; display: flex; flex-direction: column; gap: 14px; }
 
-/* 侧边栏常驻的「帮 Evo 变得更准」（素材池，_pool.html，2026-12-02 用户定的样子）：和「赛季倒计时」「Evo 占用」一样的小卡片，
-   多一点蓝色底，标题旁边一个「常驻」标签；点了在右边弹出浮层（和 .usage-panel 同一套位置、圆角、阴影） */
+/* 侧边栏常驻的「帮 Evo 变得更准」（素材池，_pool.html，2026-12-02 用户定的样子；2026-12-08 起只是去素材池网站的入口）：
+   和「Evo 占用」一样的小卡片，多一点蓝色底，标题旁边一个「常驻」标签；点了在右边弹出浮层（和 .usage-panel 同一套位置、圆角、阴影） */
 .pool-top { position: relative; }
 .pool-btn { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--p3-bg) 35%, var(--border)); border-radius: 8px;
@@ -2810,20 +2898,15 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .pool-tag { margin-left: auto; flex: none; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.5; font-weight: 600;
   color: var(--info-text); background: color-mix(in srgb, var(--p3-bg) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--p3-bg) 45%, transparent); }
-.pool-btn-body { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; white-space: nowrap; }
-.pool-key { color: var(--muted); }
-.pool-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.pool-btn-body { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
 .pool-cta { color: var(--info-text); }
-.pool-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.pool-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dashed); }
-/* 收起：图标、「常驻」、一个数，上下排；"帮 Evo 变得更准"等字只留给读屏软件 */
+/* 收起：图标、「常驻」、"上传 →"，上下排；"帮 Evo 变得更准"等字只留给读屏软件 */
 .side-collapsed .pool-btn { align-items: center; gap: 3px; padding: 9px 2px 7px; font-size: 12px; line-height: 1.3; text-align: center; }
-.side-collapsed .pool-btn-label, .side-collapsed .pool-key, .side-collapsed .pool-state-text {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.side-collapsed .pool-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side-collapsed .pool-btn-head { flex-direction: column; gap: 3px; }
 .side-collapsed .pool-tag { margin: 0; padding: 0 4px; font-size: 10px; }
 .side-collapsed .pool-btn-body { flex-direction: column; align-items: center; gap: 0; }
-.side-collapsed .pool-rank, .side-collapsed .pool-cta-long, .side-collapsed .pool-state { display: none; }
+.side-collapsed .pool-cta-long { display: none; }
 .pool-panel { position: fixed; left: calc(var(--side-w) + 8px); bottom: 12px; z-index: 30; display: flex; flex-direction: column; gap: 12px;
   max-height: calc(100vh - 24px); overflow-y: auto;
   width: min(360px, calc(100vw - var(--side-w) - 24px)); padding: 16px; border: 1px solid var(--border); border-radius: 8px;
@@ -2833,37 +2916,9 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .pool-panel-head { display: flex; align-items: center; gap: 8px; }
 .pool-panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .pool-panel-head .pool-tag { margin-left: 0; }
-.pool-panel-head .switch { margin-left: auto; }
 .pool-desc { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
-.pool-points { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
-.pool-points li { display: flex; align-items: center; gap: 6px; }
-.pool-points svg { flex: none; color: var(--good); }
 .pool-actions { display: flex; align-items: center; gap: 10px; }
 .pool-actions .btn { min-height: 36px; }
-.pool-slot { display: flex; gap: 28px; padding: 12px 14px; border: 1px solid var(--row-border); border-radius: 6px; background: var(--inset); }
-.pool-slot .label { margin-bottom: 2px; }
-.pool-big { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.pool-big small { margin-left: 3px; font-size: 13px; font-weight: 400; color: var(--muted); }
-.pool-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
-.pool-seg { display: inline-flex; border: 1px solid var(--input-border); border-radius: 4px; overflow: hidden; }
-.pool-seg button { font: inherit; font-size: 12px; min-height: 28px; padding: 0 12px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
-.pool-seg button:hover { color: var(--text); }
-.pool-seg button[aria-checked="true"] { background: var(--nav-on-bg); color: var(--text); }
-.pool-seg button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
-.pool-foot { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.pool-error { margin: 0; color: var(--bad); font-size: 12px; line-height: 1.6; }
-.pool-error[hidden] { display: none; }
-/* 第一次开启的说明框 */
-.pool-dialog { width: min(560px, calc(100vw - 32px)); }
-.pool-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.pool-list li { display: flex; gap: 10px; line-height: 1.6; }
-.pool-list li svg { flex: none; margin-top: 6px; color: var(--info-text); }
-.pool-list b { font-weight: 600; }
-.pool-list .sub { color: var(--muted); }
-.pool-notice { margin: 0; padding: 10px 12px; border: 1px solid var(--info-border); border-radius: 6px; background: var(--info-bg);
-  color: var(--text); font-size: 13px; line-height: 1.7; }
-.pool-small { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.pool-small a { white-space: nowrap; }
 
 /* ---------- 工具页（panel_tools.py、tools.html，2026-12-02 用户定的：一个长期的百宝箱，一页卡片，点了进那个工具）---------- */
 .tools-head { display: flex; flex-direction: column; gap: 6px; padding: 20px 24px; }
