@@ -1565,7 +1565,8 @@ def keep_filter_checks(tmp):
     v_drop.parent.mkdir(parents=True, exist_ok=True)
     v_drop.write_bytes(b"mp4")
     v_drop.with_suffix(".jpg").write_bytes(b"jpg")
-    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}]})
+    # 新录的 .json 里 match 带着名次（2026-12-08 起 MatchRecorder 拼好 MP4 时写进去）；名次 5 = 确定没吃鸡
+    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}], "match": {"legend": "恶灵", "place": 5}})
     v_win = tmp / "keep-win" / "match.mp4"
     v_win.parent.mkdir(parents=True, exist_ok=True)
     v_win.write_bytes(b"mp4")
@@ -1581,15 +1582,59 @@ def keep_filter_checks(tmp):
         and not v_drop.with_suffix(".jpg").exists() and any("没满足保留条件" in x and "整局删了" in x for x in logs)
         and r_win is True and v_win.exists() and r_unfin is True and v_unfinished.exists())
 
+    # 误删保护（2026-12-08）：不能只看 .json 里的 champion 事件——对局中认冠军横幅有盲区（降频后最大 0.6 秒），
+    # 录像也可能在横幅出现前就结束；真吃鸡却被删掉是玩家不能接受的。删之前再核对名次（match.place）：
+    # 名次 = 1 不删；名次读不出来（没这项 / 老 .json / 不是数字）当作"判断不了"也留着；只有读到名次 > 1 才删。
+    one = tmp / "keep-verdict"
+    one.mkdir(parents=True, exist_ok=True)
+
+    def sidecar(name, meta):
+        video = one / name
+        video.write_bytes(b"mp4")
+        recorder.write_sidecar(video, meta)
+        return video
+
+    dead = [{"t": 30, "kind": "dead"}]
+    v_place1 = sidecar("place1.mp4", {"events": dead, "match": {"legend": "恶灵", "place": 1}})  # 吃鸡横幅没认出来
+    v_noplace = sidecar("noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})  # 名次没记上
+    v_old = sidecar("old.mp4", {"events": dead})  # 2026-12-08 以前的 .json：连 match 都没有
+    v_text = sidecar("text.mp4", {"events": dead, "match": {"place": "读不出来"}})
+    v_place5 = sidecar("place5.mp4", {"events": dead, "match": {"place": 5}})
+    v_fav = sidecar("fav.mp4", {"events": dead, "match": {"place": 9}, "favorite": True})  # #84 的收藏
+    kept = [highlights.prune_unmatched(v, wins, log=logs.append) for v in (v_place1, v_noplace, v_old, v_text, v_fav)]
+    dropped = highlights.prune_unmatched(v_place5, wins, log=logs.append)
+    out["误删保护：名次=1（吃鸡横幅没认出来）、名次读不出来（老 .json）、收藏的都不删；名次>1 才删"] = (
+        kept == [True] * 5 and all(v.exists() for v in (v_place1, v_noplace, v_old, v_text, v_fav))
+        and dropped is False and not v_place5.exists()
+        and any("读不出名次" in x for x in logs) and any("这一局是收藏的，没有按保留条件删" in x for x in logs))
+    out["误删保护的判定函数（keep_verdict / sidecar_place）：三态说清楚，读不出来不当作 0"] = (
+        highlights.sidecar_place({"match": {"place": 1}}) == 1
+        and highlights.sidecar_place({"match": {"place": 1.0}}) == 1
+        and highlights.sidecar_place({"match": {"place": 0}}) is None
+        and highlights.sidecar_place({"match": {"place": True}}) is None
+        and highlights.sidecar_place({"match": None}) is None
+        and highlights.sidecar_place({}) is None
+        and highlights.keep_verdict({"events": dead, "match": {"place": 1}}, wins) == (True, None)
+        and highlights.keep_verdict({"events": dead}, wins)[0] is True
+        and highlights.keep_verdict({"events": dead, "match": {"place": 5}}, wins) == (False, None)
+        and highlights.keep_verdict({"events": dead, "match": {"place": 5}, "favorite": True}, wins)[0] is True
+        # 收藏的当 False 取：字段是假的、空的时候照常按名次判
+        and highlights.keep_verdict({"events": dead, "match": {"place": 5}, "favorite": False}, wins) == (False, None)
+        and highlights.keep_verdict({"events": dead, "match": {"place": 5}, "favorite": None}, wins) == (False, None))
+
     # 接进 MatchRecorder：整局模式 + 只留吃鸡或击杀≥2；一局 0 杀没 snips 拼好就删，一局 2 杀读完 snips 后保留
     clock = [0.0]
     settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
                 "recording_keep_rules": {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}}
 
-    def run_one(kills_seq):
+    def run_one(kills_seq, place=8, place_of=None):
+        """打一局。place：这一局 .json 里记的名次；place_of：MatchRecorder 的 place=（PostMatch.place()），
+        不给就返回 place。"""
+        place_of = (lambda: place) if place_of is None else place_of
         FakeRecording.made, FakeRecording.fail = [], None
         m = match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=tmp / "keep-mr",
-                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
+                                          engine=QUIET_ENGINE, place=place_of)
         im = FakeInMatch()
         cells = {0: np.zeros((28, 26), np.uint8), 1: np.full((28, 26), 255, np.uint8)}
         current = [None]
@@ -1605,8 +1650,9 @@ def keep_filter_checks(tmp):
         video = tmp / "keep-mr" / f"m-{clock[0]:.0f}" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
-        rec.finish = lambda info: video
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": place}})
+        told = []
+        rec.finish = lambda info: (told.append(dict(info)), video)[1]
         for i, k in enumerate(kills_seq):
             current[0] = (i, k)
             im.tops = list(im.tops) + [current[0]]
@@ -1622,13 +1668,20 @@ def keep_filter_checks(tmp):
             clock[0] += 0.3
             m.update("lobby", im)
         m.close()
-        return video
+        return video, told
 
-    hot_drop = run_one([])  # 落地成盒，无击杀变化
-    one_kill = run_one([0, 1])  # 1 杀 < min_kills=2，读完后删
-    two_kills = run_one([0, 2])  # 2 杀 >= min_kills=2，保留
+    hot_drop, _ = run_one([], place=12)  # 落地成盒，无击杀变化（名次 12：确定没吃鸡，删）
+    one_kill, _ = run_one([0, 1], place=10)  # 1 杀 < min_kills=2，读完后删
+    two_kills, told = run_one([0, 2], place=7)  # 2 杀 >= min_kills=2，保留
     out["接进记录程序：整局按条件保留时，落地成盒拼好即删、1 杀不够门槛读完击杀后删、达到 2 杀保留整局"] = (
         not hot_drop.exists() and not one_kill.exists() and two_kills.exists())
+    # 名次进 .json：拼 MP4 时把 PostMatch.place() 的值写进 finish 的 info（录像那边写进 match.place），
+    # 没读到就不写这个键（按条件删之前当作"判断不了"）
+    none_place, told_none = run_one([0, 2], place=None, place_of=lambda: None)
+    one_place, told_one = run_one([0, 2], place=None, place_of=lambda: 1)
+    out["拼 MP4 时把这一局的名次交给录像（place=1 时 info 带 place=1，读不到时不带这个键）"] = (
+        told[0].get("place") == 7 and "place" not in told_none[0] and told_one[0].get("place") == 1
+        and two_kills.exists() and none_place.exists() and one_place.exists())
 
     # 读一块出错（read_kp 抛异常）不能当作 0 杀：属于"读不出来"，整局留着（原则 4）
     def run_unreadable():
@@ -1654,7 +1707,7 @@ def keep_filter_checks(tmp):
         video = tmp / "keep-mr" / f"m-boom" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": 12}})
         rec.finish = lambda info: video
         for i, k in enumerate([0, 1]):  # 有击杀变化（会截 snips），但每次读都出错
             current[0] = (i, k)

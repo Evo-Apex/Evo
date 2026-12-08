@@ -166,16 +166,57 @@ def matches_keep(events, rules):
     return False
 
 
+def sidecar_place(meta):
+    """整局录像 .json 的 match 里记的名次（1 = 吃鸡）；没记、不是数字、小于 1 都返回 None（读不出来）。
+
+    2026-12-08 加的核对用：match_recording 拼好 MP4 时把当时知道的名次写进 match.place
+    （MatchRecorder 的 place()，接的是 PostMatch.place()：冠军横幅 / 淘汰画面 / 总结页）。"""
+    match = (meta or {}).get("match")
+    place = match.get("place") if isinstance(match, dict) else None
+    if isinstance(place, bool) or place is None:
+        return None
+    if isinstance(place, float) and place.is_integer():
+        place = int(place)
+    return place if isinstance(place, int) and place >= 1 else None
+
+
+def keep_verdict(meta, rules):
+    """这一局留不留：(留不留, 写日志的原因)。原因是 None 时不用写日志。
+
+    删整局之前的两道核对（2026-12-08，误删吃鸡局是玩家不能接受的）：
+    1. 事件（matches_keep）：吃鸡横幅、击杀数、击倒、助攻现在这套
+    2. 名次（.json 的 match.place）：**吃鸡横幅可能没认出来**——对局中认冠军横幅有盲区（降频以后最大 0.6 秒），
+       录像也可能在横幅出现前就结束——真吃鸡了却被当成"没吃鸡"删掉，所以名次是 1 也算吃鸡
+    名次读不出来（.json 里没这项、不是数字）：判断不了吃没吃鸡，当作留（和击杀读不出来一个思路，原则 4）。
+    收藏的录像不按保留条件删（#84 的 favorite 字段；beta 上还没有，读不到当 False，合并以后自动生效）。
+    只有"读到名次 > 1、而且没有满足任何保留事件"才删。"""
+    if meta.get("favorite"):  # #84：收藏的（读得到且是真值），一律留着
+        return True, KEEP_FAVORITE_LOG
+    if matches_keep(meta.get("events") or [], rules):
+        return True, None
+    place = sidecar_place(meta)
+    if place == 1:
+        return True, None
+    if place is None:
+        return True, "这一局的 .json 里读不出名次，判断不了吃没吃鸡，整局留着"
+    return False, None
+
+
 def prune_unmatched(video, rules, log=print):
     """整局模式开启了保留条件时：读 .json 里的事件，满足任一条件保留（返回 True），否则删掉整局 MP4 及旁边的 .json、.jpg
-    （返回 False）。读不到 .json（如未完成录像）时不删。"""
+    （返回 False）。读不到 .json（如未完成录像）时不删。
+
+    删之前还要过 keep_verdict 的两道核对：名次是 1（吃鸡横幅没认出来）、名次读不出来、收藏的，都不删。"""
     if not rules or not rules.get("enabled"):
         return True
     video = Path(video)
     meta = read_meta(video)
     if meta is None or is_clip(meta):
         return True
-    if matches_keep(meta.get("events") or [], rules):
+    keep, said = keep_verdict(meta, rules)
+    if keep:
+        if said:
+            log(f"录像：{said}（{video.name}）")
         return True
     try:
         _remove(video)

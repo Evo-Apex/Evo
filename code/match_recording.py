@@ -164,16 +164,18 @@ class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
     factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）；
-    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）。"""
+    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）；
+    place()：这一局的名次（1 = 吃鸡，PostMatch.place，没读到是 None），拼 MP4 时写进 .json 的 match.place，
+    按条件删整局之前和 champion 事件互相核对（highlights.keep_verdict）。"""
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None):
+                 engine=obs_engine, mode=None, place=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
-        self.mode = mode
+        self.mode, self.place = mode, place
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
@@ -626,6 +628,9 @@ class MatchRecorder:
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
         info = {"legend": self.legend_name} if self.legend_name else {}
+        place = self.place() if self.place is not None else None
+        if isinstance(place, int) and not isinstance(place, bool) and place >= 1:
+            info["place"] = place  # 名次（1 = 吃鸡）：按条件删整局之前拿它和 champion 事件互相核对（highlights.keep_verdict）
         self.legend_name, self.stop_at = None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
             self.kp_snips, self.kp_last = [], {}

@@ -469,6 +469,21 @@ class PostMatch:
     def info_complete(self):
         return "mode" in self.info and "map" in self.info
 
+    def place(self):
+        """这一局的名次（1 = 吃鸡）；还没读到返回 None。
+
+        2026-12-08：录像拼好 MP4 时把它写进 .json 的 match.place（match_recording 的 place= 接的就是这里），
+        按条件删整局之前拿它和 champion 事件互相核对（highlights.keep_verdict）——吃鸡横幅可能没认出来，
+        只靠事件会把真吃鸡的录像删掉。第一手是冠军（横幅、总结页顶部标题都算），其次是淘汰画面读到的"排名第 N"，
+        最后是总结页上的名次。"""
+        if self.champion is not None:
+            return 1
+        if self.elim is not None:
+            return self.elim[0]
+        values = self.summary[0] if self.summary else None
+        placement = values.get("placement") if isinstance(values, dict) else None
+        return placement if isinstance(placement, int) and not isinstance(placement, bool) else None
+
     def _pages_time(self):
         """这一局总结页、经验值页最晚出现的时间；都还没有为 None。"""
         pages = [t for t in (self.summary and self.summary[1], self.xp and self.xp[3]) if t]
