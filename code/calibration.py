@@ -598,6 +598,11 @@ def _apply(conn, m, rank, why, when):
     """把推出来的段位补进这一局的空项。返回 (编号, 补全了没有, 日志)；什么都没补返回 None。"""
     if rank is None:
         return None
+    # 多账号下 player_name 为空的局会被每个账号的区间看到，写入前重查最新行防后一个账号覆写
+    latest = storage.get_match(conn, m["match_id"])
+    if latest is None:
+        return None
+    m = latest
     have = [m[k] for k in RANK_FIELDS]
     if any(old is not None and new is not None and old != new for old, new in zip(have, rank)):
         return None  # 经验值页读到的段和推出来的不一样：不改
