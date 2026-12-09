@@ -167,6 +167,13 @@ def unit_checks(tmp):
         and "profile_tier=main" in amf_best["ffmpeg_opts"] and amf_best["pre_analysis"] is False
         and "HevcEnablePreAnalysis" not in amf_best_h264["ffmpeg_opts"]
         and amf_h265["pre_analysis"] is False and "vbaq=true" in amf_h265["ffmpeg_opts"])
+    av1_amf_by_q = {q: obs_engine.encoder_settings(rules, "av1_texture_amf", 5600, quality=q)
+                    for q in ("small", "standard", "high", "best", "custom")}
+    out[f"AMF AV1 全 5 档仅传 usage/enforce_hrd，不传 AVC/HEVC 专用键且不泄漏内部键（{av1_amf_by_q['best']}）"] = all(
+        s.get("ffmpeg_opts") == "usage=transcoding enforce_hrd=true"
+        and not any(bad in s["ffmpeg_opts"] for bad in ("vbaq", "filler_data", "me_quarter_pel", "profile_tier", "HevcEnablePreAnalysis"))
+        and "ffmpeg_opts_av1" not in s and "ffmpeg_opts_hevc" not in s
+        for s in av1_amf_by_q.values())
     aq_by_q = {q: obs_engine.encoder_settings(rules, "obs_nvenc_h264_tex", 5600, quality=q)["adaptive_quantization"]
                for q in ("small", "standard", "high", "best", "custom")}
     out[f"N 卡 adaptive_quantization 按画质预设覆盖：标准/省空间/自定义关，高/很高开（{aq_by_q}）"] = (

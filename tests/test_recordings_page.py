@@ -1237,6 +1237,22 @@ def settings_checks(client, token, base):
             said.startswith("status:保存了") and app_settings.get("recording_codec") == "av1"
             and '<option value="av1" selected>AV1' in box and want in box)
         note(client, "/settings/recording/quality", good, token)  # 改回 H.264
+        machine["encoders"] = ["obs_nvenc_hevc_tex", "obs_nvenc_h264_tex", "obs_x264"]
+        app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
+                                                            "encoders": machine["encoders"], "why": None,
+                                                            "h264": "obs_nvenc_h264_tex", "hevc": "obs_nvenc_hevc_tex", "av1": None})
+        full_h264 = client.get("/settings").get_data(as_text=True)
+        box_h264 = section(full_h264)
+        box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
+        out[f"默认 H.264 时 H.265 降级提示 hidden，切到 hevc 保存后显示且脚本绑定切换（{said_hevc}）"] = (
+            'id="rec-codec-hevc-note" hidden' in box_h264
+            and said_hevc.startswith("status:保存了")
+            and app_settings.get("recording_codec") == "hevc"
+            and 'id="rec-codec-hevc-note">' in box_hevc
+            and 'id="rec-codec-hevc-note" hidden' not in box_hevc
+            and 'getElementById("rec-codec-hevc-note")' in full_h264
+            and 'hevcNote.hidden = f.codec.value !== "hevc"' in full_h264)
+        note(client, "/settings/recording/quality", good, token)  # 改回 H.264
         machine["encoders"] = ["obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
                                                             "encoders": machine["encoders"], "why": None,

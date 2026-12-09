@@ -159,6 +159,12 @@ def is_hevc(encoder):
     return "h265" in name or "hevc" in name
 
 
+def is_av1(encoder):
+    """这个编码器编的是不是 AV1（av1_texture_amf、av1_amf、obs_nvenc_av1_tex …）。
+    OBS 33 的 AMF 插件中 filler_data / vbaq / me_quarter_pel 仅适用于 AVC/HEVC，AV1 仅传 usage / enforce_hrd。"""
+    return "av1" in encoder.lower()
+
+
 def parse_encoders(log_text):
     """OBS 日志里 Available Encoders 下面列的视频编码器（["obs_nvenc_h264_tex", ...]）。"""
     found, inside = [], False
@@ -226,11 +232,16 @@ def encoder_settings(rules, encoder, kbps, quality=None):
         # keyint_sec / pre_analysis / profile / bf，别的 AMF 参数走 ffmpeg_opts 字符串（日志里叫 params:），
         # 键名是全小写下划线（见 texture-amf-opts.hpp 的 amf_apply_opt，比如 usage=transcoding vbaq=true）。
         # 写成驼峰顶层键会被当 AMF 原生属性透传，回 AMF_INVALID_ARG（以前日志里那六条就是这么来的，2026-12-09 核实）。
-        # ffmpeg_opts_hevc 只有 H.265 认（profile_tier 等），H.264 传了会透传报错，所以按编码器拼。
-        common = str(out.get("ffmpeg_opts") or "").strip()
+        # ffmpeg_opts_hevc 只有 H.265 认（profile_tier 等），H.264 传了会透传报错；
+        # ffmpeg_opts_av1 只有 AV1 认（usage/enforce_hrd，不传 filler_data/vbaq/me_quarter_pel），所以按编码器挑。
         hevc_only = str(out.pop("ffmpeg_opts_hevc", "") or "").strip()
-        if is_hevc(encoder) and hevc_only:
-            common = " ".join(part for part in (common, hevc_only) if part)
+        av1_only = str(out.pop("ffmpeg_opts_av1", "") or "").strip()
+        if is_av1(encoder):
+            common = av1_only
+        else:
+            common = str(out.get("ffmpeg_opts") or "").strip()
+            if is_hevc(encoder) and hevc_only:
+                common = " ".join(part for part in (common, hevc_only) if part)
         if common:
             out["ffmpeg_opts"] = common
         else:
