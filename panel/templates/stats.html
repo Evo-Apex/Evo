@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon, combo_icons %}
+{% from "_page_refresh.html" import page_refresh %}
 {% from "_peek.html" import peek_foot, back_link with context %}
 {% from "_radar.html" import radar_card, radar_script with context %}
 {% from "_curves.html" import spark_cell, spark_head, curve_card, curve_script %}
@@ -26,6 +27,7 @@
   {% else %}
   {% with everyone=False %}{% include "_stats_tabs.html" %}{% endwith %}
   {% endif %}
+  {{ page_refresh('刷新我的数据') }}
 </div>
 
 {% if not total %}

@@ -14,6 +14,7 @@
 - 高光片段存在哪（2026-12-06）：新的片段在录像根目录的「highlights」文件夹里（和月份文件夹同级），老的还在整局旁边；
   两处都列、和整局是一张卡片，个数、占用大小、播放、缩略图、删除、批量删除都覆盖新文件夹；只录高光（整局删了）的照样列
 - 战绩页：有录像的局多一个"看录像"按钮，指到那个录像；没录像的局没有
+- 手动刷新（matches.html、_page_refresh.html）：战绩页、录像列表为空时也能刷新
 - 设置页"录像"一栏（假的 ffmpeg 和编码器检测）：没有 ffmpeg 时整栏不显示、打不开（正式版）；配置里只有一种格式时不显示编码格式；
   H.264、AV1 两种（2026-11-26 加回 AV1）：显卡编不了的 AV1 不能选、不保存，编得了的能选、保存；页面脚本问 WebView2 放不放得了 AV1；
   加回 AV1 以前检测的结果里没有 AV1：重新检测；
@@ -1443,7 +1444,9 @@ def checks(extra=None):
     raw = client.get("/matches").get_data(as_text=True)
     out["没打开录像、也没有录像：导航里照样有\"录像\"（常驻，在\"战绩\"后面），战绩页不扫录像文件夹"] = (
         nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and panel_recordings.match_links([]) == {})
+    out["战绩页为空时也能手动刷新"] = 'aria-label="刷新战绩"' in raw
     raw = client.get("/recordings").get_data(as_text=True)
+    out["录像关着、列表为空时也能手动刷新"] = 'aria-label="刷新录像"' in raw
     intro = text(re.findall(r'<div class="rec-intro">.*?</div>', raw, re.S)[0]) if 'class="rec-intro"' in raw else ""
     want = ("录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后在设置里选用OBS方案录制、"
             "如果事件识别有问题，请点击反馈页进行反馈！")
