@@ -216,7 +216,9 @@ def recommend_post():
 
 @bp.app_context_processor
 def _follow_context():
-    """设置页的"开播通知"和"直播独立代理"要的（每个页面都能用）。"""
+    """设置页的"开播通知"和"直播独立代理"要的：仅设置页注入，避免其它页面每次渲染重复读配置。"""
+    if request.endpoint != "settings":
+        return {}
     return {
         "esports_follow": {"notify": follows.notify() is True, "count": len(follows.ids())},
         "esports_proxy": watch_proxy.view(),

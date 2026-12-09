@@ -294,6 +294,66 @@ def _db():
     return g.db
 
 
+_LINK_CACHE = {}  # str(video) → (sig, {"id", "started", "end", "rank"})：供战绩页 match_links 按需匹配，避免翻页全量解析
+_LINK_CACHE_LOCK = threading.Lock()
+_LINK_CACHE_MAX = 4096
+
+
+def _light_entry(video):
+    """只读匹配战绩所需的轻量字段（不解析事件时间轴、不调 hide_sidecars），按视频和 .json 的 mtime/size 缓存。"""
+    try:
+        vst = video.stat()
+    except OSError:
+        return None
+    meta_path = video.with_suffix(".json")
+    try:
+        mst = meta_path.stat()
+        msig = (mst.st_mtime_ns, mst.st_size)
+    except OSError:
+        msig = None
+    sig = (vst.st_mtime_ns, vst.st_size, msig)
+    key = str(video)
+    with _LINK_CACHE_LOCK:
+        cached = _LINK_CACHE.get(key)
+        if cached and cached[0] == sig:
+            return cached[1]
+    meta = highlights.read_meta(video)
+    if not isinstance(meta, dict):
+        meta = {}
+    started = _started(video, meta)
+    duration = meta.get("duration") or recorder.mp4_duration(video) or 0
+    hl = meta["highlight"] if highlights.is_clip(meta) else None
+    span = (hl.get("of_duration") if hl else None) or duration
+    rank = (1, highlights._sort_number(hl.get("from"))) if hl else (0, 0)
+    info = {
+        "id": f"{video.parent.name}/{video.stem}",
+        "started": started,
+        "end": started + timedelta(seconds=(meta.get("first_frame") or 0) + span),
+        "rank": rank,
+    }
+    with _LINK_CACHE_LOCK:
+        if len(_LINK_CACHE) >= _LINK_CACHE_MAX:
+            _LINK_CACHE.clear()
+        _LINK_CACHE[key] = (sig, info)
+    return info
+
+
+def _videos_for_months(base, months):
+    """只扫描覆盖指定 YYYY-MM 月份（以及 highlights 等非月份目录）的录像文件，跳过无关历史月份。"""
+    if not base.is_dir():
+        return []
+    root = base.resolve()
+    out = []
+    for parent in base.glob("*"):
+        name = parent.name
+        if name.startswith(recorder.TEMP_PREFIX) or parent.resolve() != root / name:
+            continue
+        if recorder.MONTH_DIR.fullmatch(name) and name not in months:
+            continue
+        out.extend(parent.glob("*.mp4"))
+    return out
+
+
 def attach_matches(items):
     """给每个录像找战绩里的那一局（结束时刻落在录像里，往后留 MATCH_SLACK），找到的放进 item["match"]。"""
     if not items:
@@ -304,11 +364,17 @@ def attach_matches(items):
         "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
+    parsed = []
+    for m in rows:
+        try:
+            parsed.append((datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S"), m))
+        except (TypeError, ValueError):
+            continue
     for r in items:
         best = None
-        for m in rows:
-            ended = datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S")
-            if r["started"] <= ended <= r["end"] + MATCH_SLACK:
+        end_limit = r["end"] + MATCH_SLACK
+        for ended, m in parsed:
+            if r["started"] <= ended <= end_limit:
                 gap = abs((ended - r["end"]).total_seconds())
                 if best is None or gap < best[0]:
                     best = (gap, m)
@@ -322,16 +388,42 @@ def attach_matches(items):
 
 
 def match_links(rows):
-    """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。"""
-    if not visible():
+    """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。
+    只扫描当前页对局覆盖的月份目录（含跨月前 2 小时）和 highlights，避免翻页时全盘解析录像与事件。"""
+    if not rows or not visible():
+        return {}
+    parsed = []
+    months = set()
+    for row in rows:
+        stamp = row["ended_at"]
+        if not stamp:
+            continue
+        try:
+            ended = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        parsed.append((ended, row["match_id"]))
+        months.add(ended.strftime("%Y-%m"))
+        months.add((ended - timedelta(hours=2)).strftime("%Y-%m"))
+    if not parsed:
         return {}
     links = {}  # 战绩编号 → (整局排在片段前面、片段按先后, 录像的 id)：有整局去整局，只有高光去第一段
-    for r in attach_matches(entries()):
-        if r["match"]:
-            rank = (1, r["clip"]["from"]) if r["clip"] else (0, 0)
-            if r["match"]["id"] not in links or rank < links[r["match"]["id"]][0]:
-                links[r["match"]["id"]] = (rank, r["id"])
-    return {row["match_id"]: links[row["match_id"]][1] for row in rows if row["match_id"] in links}
+    for video in _videos_for_months(folder(), months):
+        r = _light_entry(video)
+        if r is None:
+            continue
+        best = None
+        end_limit = r["end"] + MATCH_SLACK
+        for ended, mid in parsed:
+            if r["started"] <= ended <= end_limit:
+                gap = abs((ended - r["end"]).total_seconds())
+                if best is None or gap < best[0]:
+                    best = (gap, mid)
+        if best is not None:
+            mid = best[1]
+            if mid not in links or r["rank"] < links[mid][0]:
+                links[mid] = (r["rank"], r["id"])
+    return {mid: rid for mid, (_, rid) in links.items()}
 
 
 def _inside(rid):

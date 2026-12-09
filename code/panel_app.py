@@ -630,7 +630,7 @@ def name_question():
     新名字的局在回答之前先单独算一个账号，不会丢。"""
     if session.get("names_later"):
         return None
-    everyone = display_accounts(storage.accounts(db()))
+    everyone = account_view()["accounts"]
     pending = [a for a in everyone if not a["confirmed"]]
     known = [a for a in everyone if a["confirmed"]]
     if not pending:
@@ -1445,7 +1445,11 @@ def predator_inputs(rows, lobby):
     if view["all"]:
         tiers = []
         for a in view["accounts"]:
-            found = latest_rank(storage.all_matches(db(), a["raw"]), storage.lobby_readings(db(), a["raw"]))
+            raw_names = set(a["raw"])
+            keys = {storage.name_key(n) for n in a["raw"]}
+            a_rows = [r for r in rows if r["player_name"] in raw_names]
+            a_lobby = [r for r in lobby if r["player_name"] and storage.name_key(r["player_name"]) in keys]
+            found = latest_rank(a_rows, a_lobby)
             if found and found[0] in ranks.TIERS:
                 tiers.append(found[0])
         return max(tiers, key=ranks.TIERS.index, default=None), {"all": True}
@@ -1635,16 +1639,17 @@ def stats(part=None):
     rows = [r for r in storage.all_matches(db(), names) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
     in_range, rank_rows = mode_scope(rows, range_key, mode_key)
     rank_lobby = range_scope(rows, storage.lobby_readings(db(), names), range_key)[2] \
-        if mode_key in (None, "ranked") else []
-    all_mates = storage.all_teammates(db(), names)
-    mates = teammate_table(in_range, all_mates)
+        if part is None and mode_key in (None, "ranked") else []
+    need_mates = part in (None, "mates", "combos")
+    all_mates = storage.all_teammates(db(), names) if need_mates else {}
+    mates = teammate_table(in_range, all_mates) if part in (None, "mates") else []
     curves = None
     if part == "mates":  # 和队友一起的 RP 走势（大图）只在完整的表格页；颜色按所有对局里的顺序，换范围不变色
         stable = mates if in_range is rows else teammate_table(rows, all_mates)
         curves = curve_chart(mates, in_range, [m["key"] for m in stable if m["spark"]])
-    legends, no_legend = legend_table(in_range)
-    combos, combo_known = combo_table(in_range, all_mates)
-    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names))
+    legends, no_legend = legend_table(in_range) if part in (None, "legends") else ([], 0)
+    combos, combo_known = combo_table(in_range, all_mates) if part in (None, "combos") else ([], [])
+    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names)) if part in (None, "weapons") else ([], None)
     return render_template(
         "stats.html",
         part=part,
