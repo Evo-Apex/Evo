@@ -151,6 +151,14 @@ def family(encoder):
     return None
 
 
+def is_hevc(encoder):
+    """这个编码器编的是不是 H.265（h265_texture_amf、hevc_amf、obs_nvenc_hevc_tex …）。
+    AMF 的参数名跟着编码格式变前缀（EnableVBAQ / HevcEnableVBAQ、EnablePreAnalysis / HevcEnablePreAnalysis），
+    传错前缀 AMF 会回 AMF_INVALID_ARG，所以要按这个挑。"""
+    name = encoder.lower()
+    return "h265" in name or "hevc" in name
+
+
 def parse_encoders(log_text):
     """OBS 日志里 Available Encoders 下面列的视频编码器（["obs_nvenc_h264_tex", ...]）。"""
     found, inside = [], False
@@ -213,6 +221,20 @@ def encoder_settings(rules, encoder, kbps, quality=None):
             aq = configured.get("psycho_aq")
         if isinstance(aq, bool):
             out["adaptive_quantization"] = aq
+    elif kind == "amf":
+        # OBS 33 的 AMF 插件（texture-amf.cpp）：顶层只读 rate_control / bitrate / cqp / preset /
+        # keyint_sec / pre_analysis / profile / bf，别的 AMF 参数走 ffmpeg_opts 字符串（日志里叫 params:），
+        # 键名是全小写下划线（见 texture-amf-opts.hpp 的 amf_apply_opt，比如 usage=transcoding vbaq=true）。
+        # 写成驼峰顶层键会被当 AMF 原生属性透传，回 AMF_INVALID_ARG（以前日志里那六条就是这么来的，2026-12-09 核实）。
+        # ffmpeg_opts_hevc 只有 H.265 认（profile_tier 等），H.264 传了会透传报错，所以按编码器拼。
+        common = str(out.get("ffmpeg_opts") or "").strip()
+        hevc_only = str(out.pop("ffmpeg_opts_hevc", "") or "").strip()
+        if is_hevc(encoder) and hevc_only:
+            common = " ".join(part for part in (common, hevc_only) if part)
+        if common:
+            out["ffmpeg_opts"] = common
+        else:
+            out.pop("ffmpeg_opts", None)
     out.update({"bitrate": int(kbps), "max_bitrate": int(kbps * 1.5), "keyint_sec": int(rules.get("keyframe_seconds", 2)),
                 "bf": int(rules.get("b_frames", {}).get(kind, 0))})
     return out

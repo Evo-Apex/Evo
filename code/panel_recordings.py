@@ -95,8 +95,9 @@ CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHE
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
 # 内置 OBS 换了、检测的做法变了（version）重新检测
-CHECK_VERSION = 5  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
-# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）
+CHECK_VERSION = 6  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
+# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）；
+# 6: 2026-12-09 加了 H.265（检测结果按编码格式各存一项，老结果里没有 hevc，要重新检测）
 NOTE_KEY = "recording_note"  # 刚保存的结果 {"where": 哪一项, "text": …, "error": 是不是出错}，显示在那一项下面一次
 NO_OBS = "找不到内置的 OBS（Evo 文件夹里的 obs），请重新安装 Evo"
 DRIVER_TOO_OLD = "NVIDIA 显卡驱动太旧，请更新至 {} 以上，更新以后请点击重新检测"  # 2026-11-28 用户定的说法
@@ -105,8 +106,11 @@ WIN10_NOTE = "你当前的系统为 Windows 10，使用游戏窗口录制会导�
 NO_ENCODER = "这台电脑上没有能用的显卡硬件编码器（NVIDIA、AMD、Intel），暂时无法录制"  # 2026-11-29 用户改的说法
 SIZE_NAMES = {"native": "原画面", "1080p": "1080p（推荐）", "720p": "720p"}
 QUALITY_NAMES = {"best": "很高", "high": "高", "standard": "标准（推荐）", "small": "省空间", recorder.CUSTOM: "自定义"}
-CODEC_NAMES = {"h264": "H.264", "av1": "AV1"}
-CODEC_NEEDS = {"av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）"}  # 显卡编不了时写在原因后面
+CODEC_NAMES = {"h264": "H.264", "hevc": "H.265", "av1": "AV1"}
+CODEC_NEEDS = {
+    "hevc": "（要 GTX 900、RX 400、Intel 6 代酷睿核显及以后的显卡）",
+    "av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）",
+}  # 显卡编不了时写在原因后面
 AUDIO_SOURCE_NAMES = {"game": "只录 Apex 的声音", "system": "电脑上所有的声音"}  # 2026-11-21 用户定的两档
 SOURCE_NAMES = {"window": "只录 Apex 的窗口", "desktop": "录整个屏幕"}  # 录制画面（说法对齐识别的"截屏方式"）
 # 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的）：下面那句是用户改定的说法

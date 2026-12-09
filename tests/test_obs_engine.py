@@ -101,6 +101,24 @@ def unit_checks(tmp):
         and obs_engine.pick_encoder(rules, "av1", found) == ("h264", "obs_nvenc_h264_tex")
         and obs_engine.pick_encoder(rules, "av1", ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex"]) == ("av1", "obs_nvenc_av1_tex")
         and obs_engine.pick_encoder(rules, "h264", ["obs_x264", "ffmpeg_svt_av1"])[1] is None)
+    # H.265（2026-12-09 加的）：三家都能挑到；显卡编不了时和 AV1 一样改回 H.264，不要整局不录
+    out["挑编码器：H.265 三家都能挑到（N 卡 / A 卡 / Intel），显卡编不了时改回 H.264"] = (
+        obs_engine.pick_encoder(rules, "hevc", ["obs_nvenc_hevc_tex", "h264_texture_amf"]) == ("hevc", "obs_nvenc_hevc_tex")
+        and obs_engine.pick_encoder(rules, "hevc", ["h265_texture_amf", "obs_x264"]) == ("hevc", "h265_texture_amf")
+        and obs_engine.pick_encoder(rules, "hevc", ["obs_qsv11_hevc"]) == ("hevc", "obs_qsv11_hevc")
+        and obs_engine.pick_encoder(rules, "hevc", found) == ("h264", "obs_nvenc_h264_tex")
+        and obs_engine.pick_encoder(rules, "hevc", ["obs_x264"])[1] is None)
+    hevc_nv = obs_engine.encoder_settings(rules, "obs_nvenc_hevc_tex", 4200)
+    hevc_amd = obs_engine.encoder_settings(rules, "h265_texture_amf", 4200)
+    hevc_intel = obs_engine.encoder_settings(rules, "obs_qsv11_hevc", 4200)
+    out["H.265 的编码器设置按编码器名找厂家（不按编码格式）：和同厂 H.264 那套一样"] = (
+        hevc_nv["preset"] == "p4" and hevc_nv["bf"] == 3 and hevc_nv["max_bitrate"] == 6300
+        and hevc_amd["preset"] == "balanced" and hevc_amd["bf"] == 2
+        and hevc_intel["bf"] == 0)
+    h264_rate = recorder.bitrate(rules, 1920, 1080, 60, "h264", "standard")
+    hevc_rate = recorder.bitrate(rules, 1920, 1080, 60, "hevc", "standard")
+    out[f"H.265 的码率系数 0.75：同样画质 {hevc_rate / 1e6:.1f} Mbps，是 H.264 {h264_rate / 1e6:.1f} Mbps 的四分之三"] = (
+        hevc_rate == int(1920 * 1080 * 60 * 0.045 * 0.75) and abs(hevc_rate / h264_rate - 0.75) < 1e-9)
     amd_only = ["h264_texture_amf", "h265_texture_amf", "obs_x264"]  # 反馈版 #102：N 卡驱动太旧，OBS 只列出核显的 AMF
     out["挑编码器跟着 OBS 用的显卡（#102）：OBS 在 N 卡上时不用核显的 AMD、Intel 编码器；OBS 在 A 卡 / Intel 上照用；"
         "N 卡编码器哪种都用；不知道 OBS 用哪块时照旧"] = (
@@ -128,6 +146,27 @@ def unit_checks(tmp):
         and nv["adaptive_quantization"] is False and "psycho_aq" not in nv
         and nv["bitrate"] == 5600 and nv["max_bitrate"] == 8400
         and nv["keyint_sec"] == 2 and nv["bf"] == 3 and amd["bf"] == 2 and amd["preset"] == "balanced" and intel["bf"] == 0)
+    # AMF 的额外参数走 ffmpeg_opts 字符串（2026-12-09，照 OBS 33 的 texture-amf.cpp 和 amf-options wiki）：
+    # 顶层只认 rate_control / bitrate / cqp / preset / keyint_sec / pre_analysis / profile / bf；
+    # 其余参数放进 ffmpeg_opts，键名是全小写下划线（usage=transcoding vbaq=true）；驼峰顶层键会被当 AMF
+    # 原生属性透传、回 AMF_INVALID_ARG（以前日志里那六条）。profile_tier 只有 H.265 认。
+    amf_h264 = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600, quality="high")
+    amf_h265 = obs_engine.encoder_settings(rules, "h265_texture_amf", 5600, quality="high")
+    out["AMF 参数走 ffmpeg_opts（小写下划线）：H.265 多拼 profile_tier，H.264 不传；不再有驼峰顶层键"] = (
+        "usage=transcoding" in amf_h264["ffmpeg_opts"] and "vbaq=true" in amf_h264["ffmpeg_opts"]
+        and "profile_tier" not in amf_h264["ffmpeg_opts"]
+        and "profile_tier=main" in amf_h265["ffmpeg_opts"] and "usage=transcoding" in amf_h265["ffmpeg_opts"]
+        and "ffmpeg_opts_hevc" not in amf_h265 and "ffmpeg_opts_hevc" not in amf_h264
+        and not any(k in amf_h265 for k in ("EnableVBAQ", "HevcEnableVBAQ", "Tier"))
+        and amf_h265["preset"] == "quality")
+    amf_best = obs_engine.encoder_settings(rules, "h265_texture_amf", 5600, quality="best")
+    amf_best_h264 = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600, quality="best")
+    out["AMF 很高档试 Pre-Analysis 只给 H.265：走 ffmpeg_opts 的 HevcEnablePreAnalysis（顶层 pre_analysis 会让编码器 "
+        "AMF_NOT_INITIALIZED、整段 0 帧），H.264 不串这个键；PA 和 VBAQ 互斥，所以那档 vbaq=false"] = (
+        "HevcEnablePreAnalysis=true" in amf_best["ffmpeg_opts"] and "vbaq=false" in amf_best["ffmpeg_opts"]
+        and "profile_tier=main" in amf_best["ffmpeg_opts"] and amf_best["pre_analysis"] is False
+        and "HevcEnablePreAnalysis" not in amf_best_h264["ffmpeg_opts"]
+        and amf_h265["pre_analysis"] is False and "vbaq=true" in amf_h265["ffmpeg_opts"])
     aq_by_q = {q: obs_engine.encoder_settings(rules, "obs_nvenc_h264_tex", 5600, quality=q)["adaptive_quantization"]
                for q in ("small", "standard", "high", "best", "custom")}
     out[f"N 卡 adaptive_quantization 按画质预设覆盖：标准/省空间/自定义关，高/很高开（{aq_by_q}）"] = (

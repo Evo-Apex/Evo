@@ -549,21 +549,29 @@
         if (text) out.textContent = text;
       });
     })();
-    // AV1：显卡编得了，Evo 窗口（WebView2）也要放得了才能选（2026-11-26）。开发电脑装着 Windows 的"AV1 视频扩展"，
-    // WebView2 用显卡解码放得了；没装的电脑放不放得了没核实（Edge 以前要靠这个扩展），所以按这台电脑的 WebView2 自己说的算。
-    // 放不了：和显卡编不了一样变灰、标"不能选"，原因写在左边说明下面；本来选着 AV1 的换回第一种能选的
+    // AV1 / H.265：显卡编得了，Evo 窗口（WebView2）也要放得了才能选（AV1 2026-11-26、H.265 2026-12-09）。
+    // 两种都靠 Windows 的解码扩展：AV1 要"AV1 视频扩展"、H.265 要"HEVC 视频扩展"（Edge 走 MediaFoundation，
+    // 和 Chrome 自己调 D3D11VA 不一样），所以按这台电脑的 WebView2 自己说的算。
+    // 放不了：和显卡编不了一样变灰、标"不能选"，原因写在左边说明下面；本来选着它的换回第一种能选的
     (function () {
       var select = document.getElementById("rec-codec");
-      if (!select || document.createElement("video").canPlayType('video/mp4; codecs="av01.0.08M.08"')) return;
-      var av1 = select.querySelector('option[value="av1"]');
-      if (!av1 || av1.disabled) return;
-      av1.disabled = true;
-      av1.textContent = av1.textContent + "（不能选）";
-      document.getElementById("rec-codec-why").textContent = "Evo 窗口放不了 AV1，可以装微软的“AV1 视频扩展”试试";
-      if (select.value === "av1") {
-        var first = select.querySelector("option:not([disabled])");
-        if (first) { select.value = first.value; select.dispatchEvent(new Event("change", {bubbles: true})); }
-      }
+      if (!select) return;
+      var video = document.createElement("video"), why = document.getElementById("rec-codec-why");
+      // codec 串要写到 profile / level：只写 "hvc1" 时 Chromium 一律回 "no"，会把放得了的电脑判成放不了（2026-12-09 实测）
+      [["av1", 'video/mp4; codecs="av01.0.08M.08"', "Evo 窗口放不了 AV1，可以装微软的“AV1 视频扩展”试试"],
+       ["hevc", 'video/mp4; codecs="hvc1.1.6.L153.B0"', "Evo 窗口放不了 H.265，可以装微软的“HEVC 视频扩展”试试"]
+      ].forEach(function (one) {
+        if (video.canPlayType(one[1])) return;
+        var option = select.querySelector('option[value="' + one[0] + '"]');
+        if (!option || option.disabled) return;
+        option.disabled = true;
+        option.textContent = option.textContent + "（不能选）";
+        if (why) why.textContent = [why.textContent, one[2]].filter(Boolean).join("；");
+        if (select.value === one[0]) {
+          var first = select.querySelector("option:not([disabled])");
+          if (first) { select.value = first.value; select.dispatchEvent(new Event("change", {bubbles: true})); }
+        }
+      });
     })();
     // 麦克风音量：拖动时数字跟着变，松手 0.3 秒后保存（不刷新页面）；正在放测试录音时音量马上跟着变。
     // "测试"：录几秒（音量条跟着跳），录完取回来按滑块的音量放（Web Audio 增益，200% 能放大；放的时候音量条也跟着跳，

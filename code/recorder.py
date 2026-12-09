@@ -107,7 +107,7 @@ class Options:
     source: str = "window"  # window = 只抓游戏窗口（默认，2026-11-20 用户定的；找不到、Windows 10 时录整个屏幕）；desktop = 录整个屏幕（游戏所在的那块）
     size: str = "1080p"  # config 里 sizes 的一项：native / 1080p / 720p（默认 1080p 60 帧标准：2026-11-20 用户看样片选的）
     fps: int = 60
-    codec: str = "h264"  # config 里 encoders 的一项：h264（默认，2026-11-26 用户定的：先在游戏里试过 AV1 再说）/ av1
+    codec: str = "h264"  # config 里 encoders 的一项：h264（默认）/ hevc（2026-12-09 加的）/ av1（2026-11-26：先在游戏里试过 AV1 再说）
     quality: str = "standard"  # config 里 bits_per_pixel 的一项：best / high / standard / small；或 custom（按 kbps 录）
     kbps: int = 12000  # 画质选 custom 时的码率（config 的 custom_kbps 里的一项，2026-11-28）
     audio: bool = True
