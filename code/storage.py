@@ -18,10 +18,11 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import modes
+import pack_storage
 from paths import DB_PATH
 
 APP_VERSION = "0.8.5"
-SCHEMA_VERSION = 9  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
+SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -168,6 +169,7 @@ MIGRATIONS = {
     7: [("加列", "matches", "edited", "TEXT")],  # 2026-10-22 0.3.7：用户改过哪几项（匿名统计里的"识别情况"用）
     8: [WEAPON_TABLE],  # 2026-10-24 武器：每一段拿在手上的武器（数据页"最常用武器"）
     9: [SEASON_TABLE],  # 2026-11-01 历史赛季：游戏里数据页上每个赛季的合计
+    10: [pack_storage.migrate_to_v10],  # 开箱流水和各箱型汇总
 }
 
 
@@ -176,6 +178,9 @@ def _version(conn):
 
 
 def _migrate(conn, step):
+    if callable(step):
+        step(conn)
+        return
     if isinstance(step, str):
         conn.execute(step)
         return
@@ -199,6 +204,9 @@ def _upgrade(conn):
             conn.execute(LOBBY_TABLE)
             conn.execute(WEAPON_TABLE)
             conn.execute(SEASON_TABLE)
+            pack_storage.init_pack_tables(conn)
+        elif version == 10:
+            pack_storage.migrate_to_v10(conn)
         else:
             for v in range(version + 1, SCHEMA_VERSION + 1):
                 for step in MIGRATIONS[v]:
@@ -217,7 +225,8 @@ def connect(db_path=DB_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
-    if _version(conn) < SCHEMA_VERSION:
+    version = _version(conn)
+    if version < SCHEMA_VERSION or (version == 10 and pack_storage.needs_pack_columns(conn)):
         _upgrade(conn)
     return conn
 

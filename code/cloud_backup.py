@@ -35,6 +35,7 @@ from pathlib import Path
 import account
 import app_settings
 import game_detect
+import pack_storage
 import storage
 from account import AccountError
 from paths import DB_PATH
@@ -291,8 +292,8 @@ def _merge_names(conn):
 
 
 def _merge_tables(conn):
-    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据加进 main。返回各加了几条。"""
-    counts = {"matches": 0, "lobby": 0, "seasons": 0}
+    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据和开箱流水加进 main。返回各加了几条。"""
+    counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
     have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
     children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
@@ -325,6 +326,7 @@ def _merge_tables(conn):
                 seen.add(key)
                 _copy_row(conn, "main.season_stats", row, season_cols)
                 counts["seasons"] += 1
+    counts["packs"] = pack_storage.merge_pack_batches(conn)
     return counts
 
 
@@ -346,9 +348,9 @@ def _merge_display_names(extras, mapping, db_path):
 
 def merge(device, day, db_path=DB_PATH):
     """把云端的一份备份合并进这台电脑（用户 12-01 定的）：那一份里这台电脑没有的局加进来（连同队友、读数、武器），
-    回大厅读到的段位、赛季数据也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
+    回大厅读到的段位、赛季数据和开箱流水也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
     （_merge_names），展示名只补这台电脑没有的。合并前先另存这台电脑的数据库（evo.db.bak-merge-时间）。
-    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons": 各加了几条, "saved"}。出错抛 AccountError，
+    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons", "packs": 各加了几条, "saved"}。出错抛 AccountError，
     这台电脑的数据库不动（合并在一个事务里，出错整个撤回）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能合并，关掉游戏再试")

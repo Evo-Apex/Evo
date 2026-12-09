@@ -56,6 +56,7 @@ import panel_promo
 import panel_recordings
 import panel_seasons
 import panel_messages
+import panel_packs
 import panel_squad
 import panel_tools
 import phone_transfer
@@ -89,7 +90,8 @@ PER_PAGE = 20
 # 侧边栏的导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来。
 # 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
-       ("esports.page", "电竞"), ("tools.page", "工具"), ("squad.page", "组队"), ("feedback.page", "反馈"), ("settings", "设置"))
+       ("packs.page", "开箱"), ("esports.page", "电竞"), ("tools.page", "工具"), ("squad.page", "组队"),
+       ("feedback.page", "反馈"), ("settings", "设置"))
 # 「组队」（组队大厅，2026-12-05 用户定的：侧边栏加一项；放在工具下面是 Claude 定的，不打乱原来的顺序，验收时可以挪）
 # 页面上的按钮点完以后可以跳回去的页面：导航里的，加上不在导航里的赛季页
 BACK_PAGES = tuple(endpoint for endpoint, _ in NAV) + ("seasons.page",)
@@ -383,6 +385,7 @@ app.config["DB"] = storage.DB_PATH
 if panel_cloud is not None:
     app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
 app.register_blueprint(panel_seasons.bp)  # 数据页的「赛季」标签：录入历史赛季数据（panel_seasons.py）
+app.register_blueprint(panel_packs.bp)  # 开箱流水、凭证和火花保底进度
 app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
 app.register_blueprint(panel_promo.bp)  # 赞助位：侧边栏小卡、总览页卡片（panel_promo.py；清单空着时不显示，promo_data.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）

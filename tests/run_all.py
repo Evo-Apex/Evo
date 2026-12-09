@@ -125,6 +125,12 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
 TESTS["云同步（二维码、绑定、上传、重传、删除、连不上、手机上解绑、账户页）"] = "test_cloud_sync"
 TESTS["国内备用线路（经派圈助手的云环境取公开文件、记住连不上、两边都不行时说两边的原因）"] = "test_cloud_relay"
 TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块）"] = "test_account"
+PACK_TESTS = {
+    "开箱视觉（OCR、按钮、奖励页、传家宝）": "test_pack_vision",
+    "开箱计数（状态机、采集、凭证和独立日志）": "test_pack_counter",
+    "开箱流水（数据库升级、保底、备份合并和面板安全）": "test_pack_panel",
+}
+TESTS.update(PACK_TESTS)
 TESTS["素材池的侧边栏卡片和清理（卡片只剩去网站的入口、旧接口没了、删掉以前没传的截图和设置）"] = "test_pool_card"
 TESTS["素材池的同步脚本（给训练的人批量下载：钥匙、只下截图、一样的只存一份、服务器上没了本机也删、对不上跳过、429 重试、中途停了接着下）"] = "test_pool_sync"
 TESTS["更新日志（提交分类、草稿生成、幂等同步 CHANGELOG.md 与发版校验）"] = "test_changelog"
@@ -142,6 +148,7 @@ CORE_MODEL_MODULES = frozenset({
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
     "season_import", "ocr",
+    "pack_ocr", "pack_heirloom", "pack_vision", "pack_counter", "pack_watcher",
 })
 RECORDING_MODULES = frozenset({
     "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings",
@@ -216,7 +223,8 @@ def test_uses(module):
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "fake_game" \
                 and node.attr in FAKE_GAME_MODEL:
             replay = True
-    return imports, replay
+    # 开箱测试用几张合成帧，真实样本可选，和普通单元测试一起跑。
+    return imports, replay and module not in PACK_TESTS.values()
 
 
 def model_tests(tests):
@@ -245,7 +253,8 @@ def all_tests():
     """要跑的全部组：TESTS 在前，tests/ 里没登记的 test_*.py 排在后面，名字取文件开头说明的第一句。"""
     tests, known = dict(TESTS), set(TESTS.values())
     for path in sorted(HERE.glob("test_*.py")):
-        if path.stem not in known:
+        # test_packs.py 是三组开箱测试的手动入口，三组各自纳入筛选。
+        if path.stem not in known and path.stem != "test_packs":
             doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
             name = doc.splitlines()[0].split("：")[0] if doc else path.stem
             tests[name if name not in tests else f"{name}（{path.stem}）"] = path.stem

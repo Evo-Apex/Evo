@@ -351,9 +351,10 @@ def merge():
         return _fail(AccountError(f"没合并成（{e}）"))
     finally:
         _restoring.release()
-    also = "".join(f"、{n} {what}" for n, what in ((done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据")) if n)
+    also = "".join(f"、{n} {what}" for n, what in (
+        (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "批开箱记录")) if n)
     text = (f"已合并：加进来 {done['matches']} 局{also}；这台电脑原来有的没动。合并前的数据库另存在 {done['saved']}"
-            if done["matches"] or done["lobby"] or done["seasons"] else "这份备份里的局这台电脑都有了，没有要加的")
+            if done["matches"] or also else "这份备份里的记录这台电脑都有了，没有要加的")
     flash(text, "ok")
     return _ok(text)
 
