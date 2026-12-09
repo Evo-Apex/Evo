@@ -231,7 +231,7 @@ def switch_checks():
     renamed_page = renamed.get_data(as_text=True)
     main_match = storage.query_matches(conn, names=["Main"])[0][0]["match_id"]
     out["display_name"] = ("账号展示名已改为 我的主号" in renamed_page and
-                           'value="我的主号"' in renamed_page and "游戏里的名字：Main" in renamed_page and
+                           'value="我的主号"' in renamed_page and "游戏里的名字：<span data-no-i18n>Main</span>" in renamed_page and
                            "我的主号" in client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
                            summary(conn) == [("Main", 3, True), ("Alt", 2, True)])
 
@@ -247,7 +247,7 @@ def switch_checks():
     page = client.get("/matches").get_data(as_text=True)
     out["main"] = (total(page), legends(page), "有 1 局识别结果不确定" in page)
     first = storage.query_matches(conn, names=["Main"])[0][0]["match_id"]
-    out["detail"] = "玩家名 Main" in client.get(f"/matches?open={first}&detail=1").get_data(as_text=True)
+    out["detail"] = "玩家名 <span data-no-i18n>Main</span>" in client.get(f"/matches?open={first}&detail=1").get_data(as_text=True)
     overview = client.get("/").get_data(as_text=True)
     out["main_overview"] = 'class="rank-name"' in overview and "段位按账号分开" not in overview
     client.post("/account", data={"token": token, "account": "all", "next": "/"})
@@ -263,7 +263,7 @@ def switch_checks():
     client.post("/accounts/move", data={"token": token, "name": "Alt", "account": str(ids["Main"])})
     out["moved"] = summary(conn)
     settings = client.get("/account").get_data(as_text=True)  # 并过的名字不再各占一块：一个账号一块，下面列出用过的名字
-    out["grouped"] = (settings.count('class="account-block"') == 1 and "游戏里的名字：Alt、Main" in settings and
+    out["grouped"] = (settings.count('class="account-block"') == 1 and "游戏里的名字：<span data-no-i18n>Alt、Main</span>" in settings and
                       settings.count('action="/accounts/move"') == 2)
     client.post("/accounts/move", data={"token": token, "name": "Alt", "account": "new"})
     out["split"] = summary(conn)

@@ -37,6 +37,22 @@
           <option value="light">白天</option>
         </select>
       </div>
+      {# 软件语言（ui_lang.py）：简体中文 / 繁體中文 / English / 日本語；选项保留各语言原名（data-no-i18n），方便随时切回。改了就存并刷新整页 #}
+      <form method="post" action="{{ url_for('ui_language_setting') }}" class="setting" id="ui-lang-form" data-autosave>
+        <input type="hidden" name="token" value="{{ token }}">
+        <div class="setting-text">
+          <label class="setting-name" for="ui-lang-select">软件语言</label>
+          <div class="setting-desc autosave-status" id="ui-lang-status" data-autosave-status role="status" aria-live="polite"></div>
+        </div>
+        <div class="setting-actions inline">
+          <select id="ui-lang-select" name="lang" aria-describedby="ui-lang-status">
+            {% for one in ui_langs %}
+            <option value="{{ one.value }}" {{ 'selected' if one.value == ui_lang }} data-no-i18n>{{ one.name }}</option>
+            {% endfor %}
+          </select>
+          <noscript><button type="submit" class="btn">保存</button></noscript>
+        </div>
+      </form>
       <form method="post" action="{{ url_for('sidebar_setting') }}" class="setting" id="sidebar-auto-form" data-autosave>
         <input type="hidden" name="token" value="{{ token }}">
         <div class="setting-text">

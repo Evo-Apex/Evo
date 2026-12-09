@@ -68,8 +68,8 @@
             data-tip="{{ chip_name }}{{ '：' ~ current_name if chip_sub }}">
       {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
       <span class="acct-chip-text">
-        <span class="acct-chip-name">{{ chip_name }}</span>
-        {% if chip_sub %}<span class="acct-chip-sub num">{{ current_name }}</span>{% endif %}
+        <span class="acct-chip-name"{% if me or (account_view.current if multi else account_view.accounts|length == 1) %} data-no-i18n{% endif %}>{{ chip_name }}</span>
+        {% if chip_sub %}<span class="acct-chip-sub num"{% if account_view.current %} data-no-i18n{% endif %}>{{ current_name }}</span>{% endif %}
       </span>
       <svg class="acct-chip-caret" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
     </button>
@@ -78,7 +78,7 @@
     {% if me %}
     <div class="acct-menu-head">
       {{ avatar(me, "md") }}
-      <div class="acct-menu-who"><div class="acct-menu-name">{{ me.nickname }}</div><div class="acct-menu-mail">{{ me.masked }}</div></div>
+      <div class="acct-menu-who"><div class="acct-menu-name" data-no-i18n>{{ me.nickname }}</div><div class="acct-menu-mail">{{ me.masked }}</div></div>
     </div>
     {% endif %}
     {% if multi %}
@@ -91,7 +91,7 @@
       {% for a in account_view.accounts %}
       <button type="submit" name="account" value="{{ a.id }}" class="acct-menu-item" role="menuitemradio"
               aria-checked="{{ 'true' if account_view.current and account_view.current.id == a.id else 'false' }}">
-        {{ tick|safe }}<span class="acct-item-name">{{ a.display_name }}{% if not a.confirmed %}（待确认）{% endif %}</span>
+        {{ tick|safe }}<span class="acct-item-name"><span data-no-i18n>{{ a.display_name }}</span>{% if not a.confirmed %}（待确认）{% endif %}</span>
         <span class="acct-item-meta"><span class="num">{{ a.games }}</span> 局</span>
       </button>
       {% endfor %}

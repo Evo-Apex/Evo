@@ -65,7 +65,7 @@
   <div class="card sc-board">
     <div class="sc-board-head">
       <div>
-        <h3 id="h-sc-board">{{ board.name }}</h3>
+        <h3 id="h-sc-board" data-no-i18n>{{ board.name }}</h3>
         <span class="sc-board-sub"><span class="num">{{ board.day }}</span> {{ board.weekday }} · <span class="num">{{ rows|length }}</span> 支队伍</span>
       </div>
       <div class="sc-status">
@@ -100,7 +100,7 @@
               {# 队徽和看直播页的一样（.watch-team-logo：深色方块、图整张放进去，不裁成圆的） #}
               {% if r.logo %}<span class="watch-team-logo has-img" aria-hidden="true"><img src="{{ r.logo }}" alt="" width="28" height="28" loading="lazy" referrerpolicy="no-referrer"></span>
               {%- else %}<span class="watch-team-logo" aria-hidden="true">{{ r.initial }}</span>{% endif %}
-              <span class="es-ell">{{ r.name }}</span>
+              <span class="es-ell" data-no-i18n>{{ r.name }}</span>
               {% if r.players %}<span class="sr-only">，展开选手</span><svg class="sc-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></button>
               {%- else %}</span>{% endif %}</th>
             <td class="sc-num sc-pts sc-pts-col num">{{ r.points if r.points is not none else '—' }}</td>

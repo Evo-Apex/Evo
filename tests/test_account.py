@@ -452,8 +452,8 @@ def panel_checks():
     home = client.get("/").get_data(as_text=True)
     out["侧边栏账户块：头像（昵称第一个字）和昵称；菜单里是昵称和打码的邮箱"] = (
         re.search(r'class="avatar" data-avcolor="red" aria-hidden="true">测</span>', home) is not None
-        and 'class="acct-chip-name">测试玩家甲<' in home
-        and '<div class="acct-menu-name">测试玩家甲</div><div class="acct-menu-mail">m***@qq.com</div>' in home)
+        and re.search(r'class="acct-chip-name"[^>]*>测试玩家甲<', home) is not None
+        and re.search(r'<div class="acct-menu-name"[^>]*>测试玩家甲</div><div class="acct-menu-mail">m\*\*\*@qq\.com</div>', home) is not None)
 
     bad = client.post("/account/avatar", data={"token": token, "kind": "legend", "value": "nobody"}, headers=fetch)
     legend = panel_account.LEGENDS[0][0]
@@ -487,7 +487,7 @@ def panel_checks():
     fresh = panel_app.app.test_client().get("/").get_data(as_text=True)
     out["打开 Evo 时先看：存了，新开的窗口看的就是它；不存在的游戏账号不收"] = (
         saved_view.get_json()["ok"] and nobody.status_code == 400
-        and re.search(r'class="acct-chip-sub num">测试玩家甲<', fresh) is not None)
+        and re.search(r'class="acct-chip-sub num"[^>]*>测试玩家甲<', fresh) is not None)
     client.post("/account/default-view", data={"token": token, "view": "recent"}, headers=fetch)
 
     with mock.patch.object(game_detect, "game_running", return_value=False):
@@ -664,7 +664,6 @@ def login_prompt_checks():
     panel_app.app.config.update(DB=storage.DB_PATH, TESTING=True)
     token = panel_app.app.config["TOKEN"]
     client = panel_app.app.test_client()
-
     def side_of(path):
         page = client.get(path)
         found = re.search(r'<header class="side" id="side">.*?</header>', page.get_data(as_text=True), re.S)

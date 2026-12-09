@@ -33,18 +33,18 @@
         if (!submitter && key === sent) return;  // 按回车存过、接着点到别处：不再存一遍
         var id = ++seq, el = statusOf(form);
         sent = key;
-        var busy = setTimeout(function () { if (id === seq) say(el, form.dataset.autosaveBusy || "正在保存…", "busy"); }, 400);
+        var busy = setTimeout(function () { if (id === seq) say(el, form.dataset.autosaveBusy || {{ t("正在保存…")|tojson }}, "busy"); }, 400);
         fetch(form.action, { method: "POST", body: data, headers: { "X-Evo-Fetch": "1" } })
           .then(function (r) {
             return r.json().then(function (d) { return { ok: r.ok && d.ok !== false, data: d }; }, function () {
               // 口令对不上（Evo 重新打开过，这一页是旧的）：403 的网页不是 JSON
-              return { ok: false, data: { text: r.status === 403 ? "没保存：Evo 重新打开过，请刷新这一页再改" : "没保存" } };
+              return { ok: false, data: { text: r.status === 403 ? {{ t("没保存：Evo 重新打开过，请刷新这一页再改")|tojson }} : {{ t("没保存")|tojson }} } };
             });
           })
           .then(function (res) {
             clearTimeout(busy);
             if (id !== seq) return;
-            var text = res.data.text || res.data.error || (res.ok ? "已保存" : "没保存");
+            var text = res.data.text || res.data.error || (res.ok ? {{ t("已保存")|tojson }} : {{ t("没保存")|tojson }});
             if (res.ok) form.dispatchEvent(new CustomEvent("evo-autosaved", { detail: res.data }));
             else sent = null;  // 没存上：同样的再改一次照样提交
             if (res.data.reload) {
@@ -57,7 +57,7 @@
           })
           .catch(function () {
             clearTimeout(busy);
-            if (id === seq) { sent = null; say(el, "没保存：Evo 没有回答", "error"); }
+            if (id === seq) { sent = null; say(el, {{ t("没保存：Evo 没有回答")|tojson }}, "error"); }
           });
       }
       form.addEventListener("change", function (e) {

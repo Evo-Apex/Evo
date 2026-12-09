@@ -25,7 +25,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>电竞
       </a>
       <span class="watch-sep" aria-hidden="true"></span>
-      <h1 class="watch-title es-ell">{{ event.name }}</h1>
+      <h1 class="watch-title es-ell" data-no-i18n>{{ event.name }}</h1>
       {% if event.stage %}<span class="watch-stage">{{ event.stage }}</span>{% endif %}
       {# 没开始的赛事也能进来看选手赛前的直播：这里写什么时候开始，不写"进行中" #}
       {% if event.state == 'live' %}
@@ -209,7 +209,7 @@
           {% else %}
           <span class="watch-team-logo" aria-hidden="true">{{ team.initial }}</span>
           {% endif %}
-          <span class="watch-team-name es-ell">{{ team.name }}</span>
+          <span class="watch-team-name es-ell" data-no-i18n>{{ team.name }}</span>
           <span class="watch-team-live" data-team-live>…</span>
         </summary>
         <div class="watch-players">

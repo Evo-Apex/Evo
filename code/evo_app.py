@@ -55,6 +55,7 @@ import data_move  # noqa: E402
 import evo_usage  # noqa: E402
 import game_window  # noqa: E402
 import storage  # noqa: E402
+import ui_lang  # noqa: E402
 import webview2  # noqa: E402
 from game_detect import GAME_PROCESSES, game_running  # noqa: E402
 from icons import base_icon  # noqa: E402
@@ -163,7 +164,7 @@ def start_update_checker(log, notify, stop, first_delay=UPDATE_FIRST_DELAY):
                     log(f"检查新版本：发现 {version}" + (f"（{result['note']}）" if result.get("note") else ""))
                     # 点过"以后再说"的版本、已经提醒过的版本都不再弹通知
                     if update_check.available() and app_settings.get("update_notified") != version:
-                        notify(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。", "Evo 有新版本")
+                        notify(ui_lang.t(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。"), ui_lang.t("Evo 有新版本"))
                         import messages  # 消息中心也记一条（2026-12-05，组队大厅二期）
 
                         messages.add("update", f"Evo 新版本 {version}", "打开 Evo 查看更新内容、一键更新。", link="/settings",
@@ -229,7 +230,7 @@ def start_notice_checker(log, notify, stop, game_running, first_delay=NOTICE_FIR
                 if pending and not game_running():
                     for notice in pending:
                         shown.add(notice["id"])  # 先记下再弹：后面记"已提醒"失败了也不会再弹
-                        notify(notice["text"], "Evo 公告")
+                        notify(notice["text"], ui_lang.t("Evo 公告"))
                         notice_check.mark_notified(notice["id"])
                         log(f"公告：用托盘通知提醒了 {notice['id']}")
                     pending = []
@@ -827,12 +828,12 @@ def main():
 
     icons = load_icons()
     tips = {"waiting": "等待 Apex 启动", "recording": "正在记录", "paused": "已暂停记录"}
-    icon = pystray.Icon(APP_NAME, icons["waiting"], f"{APP_NAME} · {tips['waiting']}")
+    icon = pystray.Icon(APP_NAME, icons["waiting"], f"{APP_NAME} · {ui_lang.t(tips['waiting'])}")
 
     def window_closed():
         """第一次关掉窗口时提示一下：Evo 没有退出，还在托盘里。只提示这一次。"""
         if not app_settings.get("tray_tip_shown"):
-            icon.notify("Evo 还在后台运行，打游戏时会自动记录。右键托盘图标可以退出。", APP_NAME)
+            icon.notify(ui_lang.t("Evo 还在后台运行，打游戏时会自动记录。右键托盘图标可以退出。"), APP_NAME)
             app_settings.set_value("tray_tip_shown", True)
             log("第一次关掉窗口：已提示 Evo 还在后台运行")
 
@@ -840,12 +841,13 @@ def main():
 
     def refresh():
         state = recorder.state
-        text = tips[state] + (f"（已记 {recorder.saved} 局）" if recorder.saved else "")
+        text = ui_lang.t(tips[state]) + (ui_lang.t(f"（已记 {recorder.saved} 局）") if recorder.saved else "")
         icon.icon = icons[state]
         icon.title = f"{APP_NAME} · {text}"
         icon.update_menu()
 
     recorder = Recorder(log, game_names=set(args.game), check_seconds=args.check_seconds, on_change=refresh)
+    ui_lang.on_change(refresh)
 
     def toggle_pause(_icon, _item):
         recorder.toggle_pause()
@@ -877,10 +879,10 @@ def main():
                       relaunch=data_move.relaunch)
 
     icon.menu = pystray.Menu(
-        pystray.MenuItem("打开 Evo", lambda _i, _m: show_window(), default=True),
-        pystray.MenuItem(lambda _m: "继续记录" if recorder.paused else "暂停记录", toggle_pause),
+        pystray.MenuItem(lambda _m: ui_lang.t("打开 Evo"), lambda _i, _m: show_window(), default=True),
+        pystray.MenuItem(lambda _m: ui_lang.t("继续记录" if recorder.paused else "暂停记录"), toggle_pause),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("退出", quit_app),
+        pystray.MenuItem(lambda _m: ui_lang.t("退出"), quit_app),
     )
 
     def setup(ic):
