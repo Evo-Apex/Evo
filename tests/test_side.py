@@ -1,6 +1,6 @@
 """Evo 窗口左边的侧边栏（_side.html、base.html，2026-11-19 用户要求，代替原来顶部那一行）。不用截图，不开浏览器（Flask 自带的测试客户端）。
 
-- 每一页都有侧边栏：EVO 标志、导航（总览、战绩、录像（2026-12-01 起常驻）、数据、电竞、工具、反馈、设置，"反馈""设置"推到最下面）、「Evo 占用」、展开 / 收起按钮
+- 每一页都有侧边栏：EVO 标志、导航（总览、战绩、录像（2026-12-01 起常驻）、数据、电竞、工具、组队（2026-12-05）、反馈、设置，"反馈""设置"推到最下面）、「Evo 占用」、展开 / 收起按钮
 - 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签）：侧边栏里没有「赛季」，在赛季页时「数据」算选中（"当前一组"）；
   赛季倒计时同一天从侧边栏挪到总览页（给侧边栏的赞助位腾地方）
 - 导航每一项有图标和文字；这一页的那一项写着 aria-current，垫着底色（nav-pill）
@@ -27,8 +27,8 @@ import storage
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-side-", dir=storage.DB_PATH.parent.parent))
-PAGES = {"/": "总览", "/matches": "战绩", "/recordings": "录像", "/stats": "数据", "/esports": "电竞", "/tools": "工具", "/feedback": "反馈",
-         "/settings": "设置"}
+PAGES = {"/": "总览", "/matches": "战绩", "/recordings": "录像", "/stats": "数据", "/esports": "电竞", "/tools": "工具", "/squad": "组队",
+         "/feedback": "反馈", "/settings": "设置"}
 
 
 def side_of(html):
@@ -57,7 +57,7 @@ def main():
         for s in sides.values())
     nav = re.findall(r'<nav class="nav".*?</nav>', sides["/"], re.S)[0]
     links = re.findall(r"<a .*?</a>", nav, re.S)
-    out["导航：总览、战绩、录像（常驻）、数据、电竞、工具、反馈、设置，每一项一个图标（工具 2026-12-02 加的，赛季 2026-12-03 并进数据页）"] = (
+    out["导航：总览、战绩、录像（常驻）、数据、电竞、工具、组队、反馈、设置，每一项一个图标（工具 2026-12-02 加的，赛季 2026-12-03 并进数据页，组队 2026-12-05 加的）"] = (
         text(nav).split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
     out["\"反馈\"\"设置\"推到最下面：\"反馈\"上有 nav-end，只有它（2026-11-30 加的反馈）"] = (
         [text(a) for a in links if "nav-end" in a] == ["反馈"])
@@ -85,8 +85,8 @@ def main():
 
     came = client.get("/", headers={"Referer": "http://localhost/settings"}).get_data(as_text=True)
     same = client.get("/", headers={"Referer": "http://localhost/"}).get_data(as_text=True)
-    out["从设置页点过来：底色从下面第 7 项滑过来（脚本量距离；录像常驻、加了工具、赛季并进数据页以后）；同一页里不滑"] = (
-        re.search(r'class="nav-pill slide" data-shift="7"', came) is not None
+    out["从设置页点过来：底色从下面第 8 项滑过来（脚本量距离；录像常驻、加了工具、赛季并进数据页、加了组队以后）；同一页里不滑"] = (
+        re.search(r'class="nav-pill slide" data-shift="8"', came) is not None
         and "nav-pill slide" not in same and "offsetTop" in came)
 
     home = pages["/"]
@@ -114,18 +114,20 @@ def main():
         'id="acct-chip"' in one and one.find('id="acct-chip"') < one.find('<nav class="nav"')
         and 'class="acct-chip-sub' not in one and 'id="acct-menu-games"' not in one
         and 'href="/account"' in one and 'id="account-select"' not in one)
-    out["没登录：账户块写\"未登录\"，菜单里有\"用邮箱登录\""] = ("未登录" in one and "用邮箱登录" in one)
+    out["没登录（2026-12-08 用户定的：左上角不放登录）：账户块写游戏账号名、不写\"未登录\"，菜单里没有登录那一块"] = (
+        'class="acct-chip-name">ImperialHzd<' in one and "未登录" not in one and "用邮箱登录" not in one
+        and 'class="acct-menu-head"' not in one and "关闭登录提示" not in one and 'aria-label="账户：ImperialHzd"' in one)
 
     conn = storage.connect(db)
     storage.insert_match(conn, {"player_name": "AltAccount", "ended_at": "2026-11-16 20:00:00", "mode": "ranked"})
     storage.answer_name(conn, "AltAccount")
     conn.close()
     two = side_of(client.get("/matches").get_data(as_text=True))
-    out["两个游戏账号：账户块下面一行写正在看的游戏账号，菜单里能切换（打勾的是正在看的）"] = (
-        re.search(r'class="acct-chip-sub num">AltAccount<', two) is not None
+    out["两个游戏账号、没登录：账户块写正在看的游戏账号（下面那行小字不再重复），菜单里能切换（打勾的是正在看的）"] = (
+        'class="acct-chip-name">AltAccount<' in two and 'class="acct-chip-sub' not in two
         and 'id="acct-menu-games"' in two and two.count('role="menuitemradio"') == 3
         and re.search(r'value="all" class="acct-menu-item" role="menuitemradio" aria-checked="false"', two) is not None
-        and 'aria-label="账户：未登录，正在看 AltAccount"' in two)
+        and 'aria-label="账户：AltAccount"' in two and "未登录" not in two and "用邮箱登录" not in two)
 
     css = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
     media = re.findall(r"@media \(max-width: (\d+)px\)", css)

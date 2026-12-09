@@ -73,6 +73,35 @@
 </a>
 {% endif %}
 
+{# 给队友评分（组队大厅三期，2026-12-05 用户定的：不弹窗，发车以后总览页挂一张卡片，评完、点"不评了"或 3 天后消失；可以不评）。
+   读本机的 squad_rate.json（panel_squad.rate_cards，不联网），没有对局时也显示。"去评分"到组队页的评分区（squad.js 打开时滚过去），
+   "不评了"告诉组队大厅（POST /squad/skip/车）以后收起这一行；组队页打开时按服务器说的重记一遍（评完的拿掉） #}
+{% if squad_rate %}
+<section class="card sq-rate-card" aria-labelledby="h-sq-rate-card" data-sq-rate-card>
+  <div class="sq-rate-card-head">
+    <span class="sq-rate-card-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z"></path></svg>
+    </span>
+    <div>
+      <h2 id="h-sq-rate-card">给刚才的队友评个分</h2>
+    </div>
+  </div>
+  <ul class="sq-rate-card-list">
+    {% for c in squad_rate %}
+    <li class="sq-rate-card-row" data-sq-rate-row>
+      <div class="sq-rate-card-text">
+        <span class="strong">{{ c.text }}</span>
+        <span class="muted small"><span class="num">{{ c.until }}</span> 以前能评</span>
+      </div>
+      <button type="button" class="btn" data-sq-skip="{{ c.id }}">不评了</button>
+      <a class="btn btn-primary" href="{{ url_for('squad.page') }}#sq-rate">去评分</a>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="sq-rate-card-status small" role="status" aria-live="polite"></p>
+</section>
+{% endif %}
+
 {% if not total %}
 <div class="card empty-card">
   Evo 当前还没有任何对局记录。
@@ -120,8 +149,8 @@
     {% endif %}
     <div class="mini-stats">
       <div><div class="label">{{ ranges[range_key] }} RP</div><div class="mini num {{ 'rp-good' if range_rp.good else ('rp-bad' if range_rp.good is false else 'rp-none') }}" data-count>{{ range_rp.text }}</div></div>
-      <div title="从早上 5 点算起，打到凌晨的局仍算前一天"><div class="label">今日 RP</div><div class="mini num {{ 'rp-good' if today_rp.good else ('rp-bad' if today_rp.good is false else 'rp-none') }}" data-count>{{ today_rp.text }}</div></div>
-      <div title="从早上 5 点算起，打到凌晨的局仍算前一天"><div class="label">今日局数</div><div class="mini num" data-count>{{ today_games }}</div></div>
+      <div title="从早上 5 点算起，打到凌晨的局仍算前一天"><div class="label">今日 RP</div><div class="mini num {{ 'rp-good' if today.rp.good else ('rp-bad' if today.rp.good is false else 'rp-none') }}" data-count>{{ today.rp.text }}</div></div>
+      <div title="从早上 5 点算起，打到凌晨的局仍算前一天"><div class="label">今日局数</div><div class="mini num" data-count>{{ today.games }}</div></div>
     </div>
   </section>
 
@@ -275,6 +304,44 @@
     document.addEventListener('visibilitychange', check);
   })();
 </script>
+{% if squad_rate %}
+<script>
+  // 给队友评分的卡片："不评了"告诉组队大厅（POST /squad/skip/车，要口令），成功了收起这一行，都收完了整张卡片收起；
+  // 没成功（连不上等）写在卡片里，按钮还能再点
+  (function () {
+    var card = document.querySelector("[data-sq-rate-card]");
+    var status = card.querySelector(".sq-rate-card-status");
+    var skipUrl = "{{ url_for('squad.skip', car_id=0) }}".replace(/0$/, "");
+    card.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-sq-skip]");
+      if (!b || b.disabled) return;
+      b.disabled = true;
+      b.setAttribute("aria-busy", "true");
+      status.classList.remove("is-error");
+      var body = new FormData();
+      body.append("token", "{{ token }}");
+      fetch(skipUrl + b.dataset.sqSkip, { method: "POST", body: body })
+        .then(function (r) { return r.json(); })
+        .catch(function () { return { ok: false, error: "连不上 Evo 的面板" }; })
+        .then(function (r) {
+          b.removeAttribute("aria-busy");
+          if (!r.ok) {
+            b.disabled = false;
+            status.classList.add("is-error");
+            status.textContent = "没成功：" + (r.error || "连不上组队大厅") + "，可以再点一次";
+            return;
+          }
+          b.closest("[data-sq-rate-row]").remove();
+          status.textContent = "好的，这辆车不评了";
+          if (!card.querySelector("[data-sq-rate-row]")) {
+            card.querySelector(".sq-rate-card-list").remove();
+            setTimeout(function () { card.remove(); }, 2500);
+          }
+        });
+    });
+  })();
+</script>
+{% endif %}
 {% if predator and not predator.ask %}
 <script>
   // 猎杀线（_predator.html）：页面打开时还没下载过、或者离上次超过 30 分钟（data-fetch）马上下载（POST /predator/refresh），
@@ -308,6 +375,46 @@
   })();
 </script>
 {% endif %}
+<script>
+  (function () {
+    const shown = {{ today | tojson }};
+    let busy = false;
+
+    // 玩家正在用页面上的东西时先不刷新，等关了、下一次检查再刷（整页刷新会把它们关掉，填了一半的日期也会丢）：
+    // 弹窗、展开的"自选日期"（details）、打开的菜单和小面板（aria-expanded，如侧边栏的账号菜单、Evo 占用）、光标在输入框里。
+    // 侧边栏的"收起侧边栏"按钮（#side-toggle）展开着时一直是 aria-expanded="true"，不是弹出来的东西，不算
+    function canRefresh() {
+      if (document.visibilityState !== "visible") return false;
+      if (document.querySelector("dialog[open], details[open], [aria-expanded='true']:not(#side-toggle)")) return false;
+      const focused = document.activeElement;
+      return !(focused && focused.matches("input, select, textarea"));
+    }
+
+    async function checkToday() {
+      if (busy || !canRefresh()) return;
+      busy = true;
+      try {
+        const response = await fetch("{{ url_for('overview_today') }}", { cache: "no-store" });
+        if (!response.ok) return;
+        const latest = await response.json();
+        // 今日统计变动时一起更新最近对局、段位和分享入口。
+        if (canRefresh() && (latest.records !== shown.records || latest.games !== shown.games ||
+            latest.rp.text !== shown.rp.text ||
+            latest.review !== shown.review || latest.account !== shown.account)) {
+          location.reload();
+        }
+      } catch (error) {
+        // 面板还在重启等情况，等下次检查。
+      } finally {
+        busy = false;
+      }
+    }
+
+    setInterval(checkToday, 10000);
+    window.addEventListener("focus", checkToday);
+    document.addEventListener("visibilitychange", checkToday);
+  })();
+</script>
 {% if maps and not maps.ask %}
 <script>
   // 地图轮换（_maps.html）：倒计时每秒走。到点了先把下一张挪上来，再下载一次（POST /maps/refresh），用服务器重画的卡片换掉；

@@ -18,7 +18,7 @@ ssh -i $HOME\.ssh\evo_hk root@47.242.57.106
 | 子域名 | 转给 |
 |---|---|
 | `account.cnevo.cn` | `account.evotracker.cn`（登录、云备份） |
-| `pool.cnevo.cn` | `pool.evotracker.cn`（素材池） |
+| `pool.cnevo.cn` | `pool.evotracker.cn`（素材池）；传图（`POST /v1/items`）不转、回 503（2026-12-05：这台的公网带宽只有约 1 Mbit/s，被传图挤满了，见 `docs/底座.md`「香港备用线路」"12-05 被挤满"） |
 | `community.cnevo.cn` | `community.evotracker.cn`（方案分享） |
 | `stats.cnevo.cn` | `stats.evotracker.cn`（地图轮换、全体玩家、猎杀线、训练赛积分、反馈版、发送日志、匿名统计） |
 | `dl.cnevo.cn` | `dl.evotracker.cn` 上的 `notice.json`、`latest.json`、`esports.json`、`esports_test.json`、`finance.json`、`esports/logos/*`、`promo/*`（赞助位的清单和图片，2026-12-03 加的）；别的（安装包、补丁包）回 404 |
@@ -29,7 +29,7 @@ ssh -i $HOME\.ssh\evo_hk root@47.242.57.106
 
 ## Worker 那边（第 2 步，2026-12-04 部署）
 
-按 IP 限速的 Worker 不能直接用 `CF-Connecting-IP`：经香港来的都是这台服务器的 IP，会互相挡住。它们都 import 这里的 `client_ip.js`：口令和 Worker 的 secret `RELAY_SECRET` 对上时用 `X-Evo-Client-IP`，否则（直连、口令不对、没设口令）照旧用 `CF-Connecting-IP`。用它的：`evo-account`（发验证码、登录、其余接口的限速）、`evo-pool`、`evo-community`（转给账户服务器时带上玩家的 IP，素材池的人机验证）、`evo-stats`（反馈版、发送日志的限速）。**以后新的 Worker 要按 IP 限速，也用它、也存 `RELAY_SECRET`**。测试 `node server/relay/test.mjs`。
+按 IP 限速的 Worker 不能直接用 `CF-Connecting-IP`：经香港来的都是这台服务器的 IP，会互相挡住。它们都 import 这里的 `client_ip.js`：口令和 Worker 的 secret `RELAY_SECRET` 对上时用 `X-Evo-Client-IP`，否则（直连、口令不对、没设口令）照旧用 `CF-Connecting-IP`。用它的：`evo-account`（发验证码、登录、其余接口的限速）、`evo-pool`、`evo-community`（转给账户服务器时带上玩家的 IP，素材池的人机验证）、`evo-stats`（反馈版、发送日志的限速）、`evo-squad`（组队大厅，还没部署：建车按 IP 限速、转给账户服务器时带上玩家的 IP）。**以后新的 Worker 要按 IP 限速，也用它、也存 `RELAY_SECRET`**。测试 `node server/relay/test.mjs`。
 
 四个 Worker 的 `RELAY_SECRET` 是直接从服务器读出来存进去的（不经过屏幕），在 `server\<名字>` 里：
 
@@ -66,7 +66,8 @@ ssh -i $HOME\.ssh\evo_hk root@47.242.57.106 "caddy validate --config /etc/caddy/
 
 - 在不在跑：`systemctl status caddy`
 - 出错记录（只记出错，不记每个请求）：`journalctl -u caddy -n 50 --no-pager`
-- 从外面试：`curl -s https://account.cnevo.cn/v1/me` 回 `{"ok":false,"error":"signed_out"}`；`curl -sI https://dl.cnevo.cn/notice.json` 回 200；`curl -sI https://dl.cnevo.cn/Evo-0.8.1-win64.zip` 回 404
+- 从外面试：`curl -s https://account.cnevo.cn/v1/me` 回 `{"ok":false,"error":"signed_out"}`；`curl -sI https://dl.cnevo.cn/notice.json` 回 200；`curl -sI https://dl.cnevo.cn/Evo-0.8.1-win64.zip` 回 404；`curl -s -X POST --data-binary x https://pool.cnevo.cn/v1/items` 回 503 `relay_no_upload`（传图不转）
+- 带宽（这台的公网只有约 1 Mbit/s，2026-12-05 测的）：每秒采一次网卡 `awk '/eth0/{print $2, $10}' /proc/net/dev`（收、发的字节数，前后相减）；玩家连接数 `ss -tn state established "( sport = :443 )" | wc -l`
 
 ## 换口令
 

@@ -19,11 +19,15 @@
 //   和匿名统计无关、不进 D1。见 logs.js
 // - GET /v1/feedback、POST /v1/feedback（/vote、/report、/delete）：反馈版（2026-11-30 用户决定），玩家发、顶、举报，公开显示；
 //   和匿名统计无关（没开匿名统计的人也能用），表在 feedback.sql。见 feedback.js
+// - POST /v1/recommend：推荐主播（2026-12-08，反馈版 #136）：玩家推荐的直播间（地址、选手还是主播、平台、理由），不公开，
+//   赛管在 Evo 后台审核；和匿名统计无关，表在 recommend.sql。见 recommend.js
 // - GET /v1/predator：猎杀线（Evo 总览页，2026-12-01 用户决定）：PC 排位第 750 名的分数和最近每天的变化。
 //   和地图轮换一样由定时任务去 Apex Legends Status 取（每 30 分钟），存进 summary 表（name = predator_v1）。见 predator.js
 // - GET /v1/scrims：训练赛积分（Evo 电竞页的子页，2026-12-01 用户决定，和 APEX DATA TOOLBOX · 薄荷佬合作）：
 //   定时任务每 3 分钟去他网站问一次 Eternal 职业训练赛积分的文件（没变不重下），存进 summary 表（name = scrims_v1）。
 //   wrangler.toml 的 SCRIMS 不是 "on" 时不取、回 {off: true}。见 scrims.js
+//   12-05 起回答里还顺带他的赛事通知（积分页写进行中 / 已结束和"下一场"）；GET /v1/scrims/weekly 是他的 Eternal 每周总结
+//   （电竞页「每周总结」子页），同一个开关。见 scrims_extra.js
 // /v1/report、/v1/delete 同一个 IP（IPv6 按 /64 算）一分钟最多 30 次（REPORT_LIMITER，2026-12-04 安全修复：原来谁都能一直发，
 // 刷爆整个账号共用的 D1 写入额度）；超了回 429，Evo 留着没发出去的下次再发，不丢。
 // 只收认识的项，格式不对的那一局不存（整份格式不对就回 400）。不存 IP 地址、不写日志、不放 Cookie；
@@ -35,11 +39,14 @@
 // 看统计：python tools/stats_report.py
 
 import { LOGS_PATH, receiveLogs } from "./logs.js";
-import { handleFeedback, isFeedbackPath } from "./feedback.js";
+import { INVISIBLE, handleFeedback, isFeedbackPath } from "./feedback.js";
+import { handleRecommend, isRecommendPath } from "./recommend.js";
 import { MAPS_PATH, maps, refreshMaps } from "./maps.js";
 import { PREDATOR_PATH, predator, refreshPredator } from "./predator.js";
 import { SCRIMS_PATH, refreshScrims, scrims } from "./scrims.js";
+import { WEEKLY_PATH, refreshExtra, weekly } from "./scrims_extra.js";
 import { rateKey } from "../relay/client_ip.js";
+import LEGEND_CONFIG from "../../config/legends.json" with { type: "json" };  // 全体玩家汇总的传奇名单（见 KNOWN_LEGENDS）
 
 const MAX_BODY = 256 * 1024;
 const MAX_MATCHES = 100;
@@ -99,10 +106,18 @@ function reply(body, status = 200) {
 }
 
 // 可以为空的短文字（传奇、地图……）；太长、不是文字就当作格式不对
+// 玩家上报的字符串最后会被 tools/stats_report.py 打到维护者的终端里：一个 ESC 序列就能清屏、改标题，
+// 甚至用 OSC52 往剪贴板里写东西；双向控制符还能把表格里的字反过来显示（2026-12-06）。
+// 先把整段转义序列去掉（只去 ESC 会留下 "[2J]0;PWNED" 这种可见残渣），再去掉看不见的字符：和反馈版用同一份清单
+// （feedback.js 的 INVISIBLE：控制字符、C1 控制符、零宽、改文字方向的……，2026-12-07 统一的），这里都是单行的字，换行也去掉。
+const ESCAPE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g;
+
 function text(value, max = 40) {
   if (value === null || value === undefined) return null;
-  if (typeof value !== "string" || value.length > max) throw new Bad();
-  return value;
+  if (typeof value !== "string") throw new Bad();
+  const clean = value.replace(ESCAPE, "").replace(INVISIBLE, "").replace(/\n/g, "").trim();
+  if (clean.length > max) throw new Bad();
+  return clean;
 }
 
 function pattern(value, re) {
@@ -349,10 +364,10 @@ async function remove(body, env) {
 // 没认出模式的局（mode 是空的）、认出是别的玩法的（other；0.7.4、0.7.5b 把外卡也记成 other），和不认识的值。
 // 以前是"不是排位就算匹配"（连没认出模式的局一起），2026-11-28 改的。每份里：
 // - players、matches：多少个编号、多少局
-// - legends：每个传奇一行，按出场次数从多到少。全队三个人都算（队友多半是随机匹配到的；名次全队一样）：
+// - legends：每个传奇一行（只列名单里的，见 KNOWN_LEGENDS，2026-12-07），按出场次数从多到少。全队三个人都算（队友多半是随机匹配到的；名次全队一样）：
 //   n 出场次数、pick 选用率（n ÷ 所有出场次数）、win 胜率、top5 前五率、place 场均名次、kills 场均击杀、
 //   damage 场均伤害。表现只算不是待确认的局；击杀、伤害只算读到了的（队友的要 0.3.8 之后的 Evo 才发）
-// - combos：全队三个传奇（不管谁用的哪个）每种一行，局数最多的 TOP_COMBOS 种：legends（按名字排好）、
+// - combos：全队三个传奇（不管谁用的哪个，三个都在名单里）每种一行，局数最多的 TOP_COMBOS 种：legends（按名字排好）、
 //   n 局数、rate 选取率（n ÷ 全队传奇都认出的局数）、place 场均名次。同一局两个一样的传奇（认错了）不算
 // - people：每个编号（自己的局，打了 MIN_PLAYER_GAMES 局以上）的场均名次 place、胜率 win、场均击杀 kills、
 //   场均伤害 damage，各自从小到大排好；人多时只留 MAX_POINTS 个等间隔的点。Evo 拿自己的数字和它比，算"超过 X% 的玩家"。
@@ -363,7 +378,7 @@ async function remove(body, env) {
 //   拿到武器 60 秒以后的（Evo 那边算好发来）：key 武器编号、n 拿过它的局数、share 占所有武器拿在手上时间的多少、
 //   rate 在多少比例的对局里拿过（n ÷ weapon_games）。weapon_games：记下了武器的局数（0.4.1 以前的 Evo 不发武器）。
 //   待确认的局也算（和传奇的出场次数一样，武器和名次、RP 读得准不准无关）
-// tiers（只分范围）：每个编号最近一局排位的段位，各段位多少人
+// tiers（只分范围）：每个编号最近一局排位的段位，各段位多少人（名单外的段位当作没读到）
 // "近 7 天"按用户电脑上的日期，从 UTC 的今天往前数 6 天算起（recent_from）
 // "本赛季"（2026-11-03 加的）也按用户电脑上的日期（Evo 只发日期，不发几点、不发赛季），从开赛后第一个整天算起（SEASON.from）：
 // 开赛那天一半是上赛季的局（开赛在太平洋时间上午 10 点，国内是第二天凌晨 2 点），所以那天不算
@@ -401,6 +416,16 @@ const MIN_PLAYER_GAMES = 3;
 const MAX_POINTS = 201;
 const POOL_SHARE = 0.05;  // 英雄池：局数占这么多以上的传奇才算（和 Evo 的 radar.POOL_SHARE 一样）
 const TIER_ORDER = ["菜鸟", "青铜", "白银", "黄金", "白金", "钻石", "大师", "Apex 猎杀者"];
+// 汇总里只列认识的传奇（2026-12-07 用户定的）：/v1/report 不用登录、匿名编号谁都能编，原来谁发一局假的传奇名（比如一句广告），
+// 它就出现在每个玩家「全体玩家」的传奇表里（线上真有过 "wraith"、"1"）。段位分布同理，只列 TIER_ORDER 里的 8 个段位。
+// 名单外的照样存进 matches、summary_pairs、summary_days，只是出汇总（assemble）时不列：名单补上、部署以后下一份汇总就有，
+// 以前的局一局不少，不用重建（不用改 DAYS_VERSION）。
+// 名单就是 Evo 的 config/legends.json 里的中文名：Evo 认传奇是比头像，认出来发的都是这个名字，和游戏语言、Evo 版本无关
+// （2026-12-07 线上 8000 多名玩家只有这些名字）。出新传奇：legends.json 加好那一行以后重新 wrangler deploy
+// （和新赛季改 SEASON 一起，见 docs/底座.md「新赛季要做的」；忘了的话新传奇只是暂时不列，数据不丢）。
+// 官方改了某个传奇的中文译名、legends.json 换成新名字时，旧名字加进 OLD_LEGEND_NAMES：老版本的 Evo 还发旧名字，以前的局里也是旧名字
+const OLD_LEGEND_NAMES = [];
+const KNOWN_LEGENDS = new Set([...Object.values(LEGEND_CONFIG.legends).map((l) => l.zh), ...OLD_LEGEND_NAMES]);
 const LOW_TIERS = new Set(["菜鸟", "青铜", "白银", "黄金", "白金"]);
 // 段位组："low" 白金及以下、"diamond"、"master" 大师以上，没有段位或认不出是 ""（原来 SQL 里的 NULL）
 function tierGroup(tier) {
@@ -630,7 +655,10 @@ function assemble(days, now) {
       for (const [mg, P] of Object.entries(groups)) mergePerson((C.p[mg] ??= {}), id, P);
     }
     if (day !== "") {
-      for (const [id, list] of Object.entries(body.t)) if (!latestTier[id] || day > latestTier[id][0]) latestTier[id] = [day, list];
+      for (const [id, all] of Object.entries(body.t)) {
+        const list = all.filter((tier) => TIER_ORDER.includes(tier));  // 名单外的段位当作没读到（见 KNOWN_LEGENDS 上面的说明）
+        if (list.length && (!latestTier[id] || day > latestTier[id][0])) latestTier[id] = [day, list];
+      }
     }
   }
   // 每份汇总的和（数组，各位见 LEGEND_FIELDS 等）；组合多记一个 order：原来 SQL 出来的先后（见 G_ORDER）
@@ -670,6 +698,11 @@ function assemble(days, now) {
   // 下面每一项的算法和原来一样（原来是带名字的一行，现在是数组：n = v[0]……见 LEGEND_FIELDS 等）
   const slices = {};
   for (const key of Object.keys(legends)) {
+    // 名单外的传奇、带名单外传奇的组合不列（见 KNOWN_LEGENDS）；选用率、选取率的分母也不算它们，真传奇的数字不受影响
+    for (const name of Object.keys(legends[key])) if (!KNOWN_LEGENDS.has(name)) delete legends[key][name];
+    for (const names of Object.keys(combos[key])) {
+      if (!names.split("|").every((name) => KNOWN_LEGENDS.has(name))) delete combos[key][names];
+    }
     const picks = Object.values(legends[key]).reduce((sum, l) => sum + l[0], 0);
     const squads = Object.values(combos[key]).reduce((sum, c) => sum + c[0], 0);
     const ids = Object.values(people[key]).map((p) => p.s);
@@ -724,7 +757,7 @@ function assemble(days, now) {
       const [day, list] = latestTier[id];
       if (day < from) continue;
       let best = null;
-      for (const tier of list) if (best === null || rank(tier) > rank(best)) best = tier;  // 一样高（认不出的段位）取排在前面的
+      for (const tier of list) if (best === null || rank(tier) > rank(best)) best = tier;  // 名单外的段位上面已经去掉了
       players += 1;
       counts[best] = (counts[best] ?? 0) + 1;
     }
@@ -974,6 +1007,13 @@ export default {
         return reply({ ok: false, error: "server error" }, 500);
       }
     }
+    if (request.method === "GET" && pathname === WEEKLY_PATH) {
+      try {
+        return await weekly(env);
+      } catch (e) {
+        return reply({ ok: false, error: "server error" }, 500);
+      }
+    }
     if (pathname === LOGS_PATH) {
       try {
         return await receiveLogs(request, env);
@@ -984,6 +1024,13 @@ export default {
     if (isFeedbackPath(pathname)) {
       try {
         return await handleFeedback(request, env, ctx);
+      } catch (e) {
+        return reply({ ok: false, error: "server_error" }, 500);
+      }
+    }
+    if (isRecommendPath(pathname)) {
+      try {
+        return await handleRecommend(request, env);
       } catch (e) {
         return reply({ ok: false, error: "server_error" }, 500);
       }
@@ -1004,9 +1051,10 @@ export default {
   },
 
   // 定时任务（wrangler.toml 的 crons）：每小时第 7 分钟增量更新全体玩家的汇总（见 refreshSummary）；每分钟看一眼地图轮换、
-  // 猎杀线、训练赛积分要不要重新取（predator.js、scrims.js；一个出错不耽误别的）
+  // 猎杀线、训练赛积分和薄荷佬的另外两份文件要不要重新取（predator.js、scrims.js、scrims_extra.js；一个出错不耽误别的）
   async scheduled(event, env, ctx) {
     ctx.waitUntil(event.cron === SUMMARY_CRON ? refreshSummary(env, false)
-      : Promise.allSettled([refreshMaps(env), refreshPredator(env), refreshScrims(env)]));
+      : Promise.allSettled([refreshMaps(env), refreshPredator(env), refreshScrims(env),
+                            refreshExtra(env, "notices"), refreshExtra(env, "weekly")]));
   },
 };

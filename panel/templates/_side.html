@@ -4,6 +4,8 @@
      收没收起记在 localStorage 的 evo-side（base.html 开头的脚本在画页面之前就加上 side-collapsed，换页不闪）
    - 「反馈」「设置」在导航最下面（同一个 nav，「反馈」靠 margin-top: auto 推下去，「设置」跟在它下面；反馈是 2026-11-30 加的）
    - 账户块（2026-12-01）：一直都在，点了弹出账户菜单（切换看哪个游戏账号、账户设置）；收起时只剩头像
+   - 消息的铃铛（2026-12-05，消息中心，panel_messages.py）：展开时在主题按钮左边，收起时在最下面主题按钮上面；右上角是没读的条数
+     （unread_messages，页面开着时每 30 秒问一次 /messages/unread，只读本机文件）
    看直播页（esports_watch.html）把 base.html 的 top 块换成空的，整个侧边栏都没有 #}
 {% from "_promo.html" import side_promo with context %}
 {% set nav_icons = {
@@ -12,10 +14,19 @@
   'recordings.page': '<rect x="3" y="6" width="13" height="12" rx="2"></rect><path d="M16 10.5 21 7.5v9l-5-3"></path>',
   'stats': '<path d="M4 20h16"></path><path d="M7.5 16v-4"></path><path d="M12 16V6"></path><path d="M16.5 16V9.5"></path>',
   'esports.page': '<path d="M7.5 4h9v5.5a4.5 4.5 0 0 1 -9 0Z"></path><path d="M7.5 6H4.5v1a3.5 3.5 0 0 0 3.3 3.5"></path><path d="M16.5 6h3v1a3.5 3.5 0 0 1 -3.3 3.5"></path><path d="M12 14v3.5"></path><path d="M8 20.5h8"></path><path d="M9.5 17.5h5v3h-5Z"></path>',
+  'squad.page': '<circle cx="9" cy="8" r="3"></circle><path d="M3.5 19a5.5 5.5 0 0 1 11 0"></path><circle cx="17" cy="9" r="2.5"></circle><path d="M15.5 14.2A4.5 4.5 0 0 1 21 18.5"></path>',
   'tools.page': '<rect x="3" y="7.5" width="18" height="12.5" rx="2"></rect><path d="M8.5 7.5V5.5A1.5 1.5 0 0 1 10 4h4a1.5 1.5 0 0 1 1.5 1.5v2"></path><path d="M3 12.5h18"></path><path d="M10.5 12.5v2h3v-2"></path>',
   'feedback.page': '<path d="M20 15.5a2 2 0 0 1 -2 2H8.5L4 21V6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2Z"></path><path d="M8.5 9h7"></path><path d="M8.5 12.5h4.5"></path>',
   'settings': '<path d="M4 7h9"></path><path d="M17 7h3"></path><path d="M4 17h3"></path><path d="M11 17h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle>',
 } %}
+{% macro bell_link(extra) -%}
+{% set n = unread_messages %}
+<a class="side-btn side-bell {{ extra }}" href="{{ url_for('messages.page') }}" data-bell
+   aria-label="消息{{ '，' ~ n ~ ' 条没读' if n }}" data-tip="消息{{ '（' ~ n ~ ' 条没读）' if n }}"{{ ' data-tip-always'|safe if extra == 'side-bell-top' }}{{ ' aria-current="page"'|safe if request.blueprint == 'messages' }}>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"></path><path d="M10 20.5a2 2 0 0 0 4 0"></path></svg>
+  <span class="side-badge num" data-bell-n aria-hidden="true"{{ ' hidden' if not n }}>{{ n if n < 100 else '99+' }}</span>
+</a>
+{%- endmacro %}
 {% macro theme_button(extra) -%}
 <button type="button" class="side-btn {{ extra }}" data-theme-toggle aria-label="切换白天/黑夜" data-tip="切换白天/黑夜"{{ ' id="theme-toggle" data-tip-always'|safe if extra == 'side-theme-top' }}>
   <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2 L12 4"></path><path d="M12 20 L12 22"></path><path d="M2 12 L4 12"></path><path d="M20 12 L22 12"></path><path d="M4.9 4.9 L6.3 6.3"></path><path d="M17.7 17.7 L19.1 19.1"></path><path d="M4.9 19.1 L6.3 17.7"></path><path d="M17.7 6.3 L19.1 4.9"></path></svg>
@@ -28,7 +39,10 @@
       <img src="{{ url_for('app_icon') }}" alt="" width="30" height="30">
       <span class="brand-name">EVO</span>
     </div>
-    {{ theme_button('side-theme-top') }}
+    <div class="side-head-btns">
+      {{ bell_link('side-bell-top') }}
+      {{ theme_button('side-theme-top') }}
+    </div>
   </div>
   {% if is_demo %}
   <div class="pill pill-warn" title="当前读取的是 {{ db_name }}，不是正式数据库">
@@ -36,25 +50,25 @@
   </div>
   {% endif %}
   {# 账户块（2026-12-01 账户系统，照用户点过头的样子图；代替原来要两个以上游戏账号才有的"切换账号"下拉框）：一直都在。
-     头像 + 昵称（没登录写"未登录"）；有两个以上游戏账号时下面一行小字写正在看的游戏账号（用户定的：只写名字，不加"在看"）。
-     点了弹出菜单 #acct-menu：昵称和邮箱（没登录是"用邮箱登录"）、看哪个游戏账号（两个以上才有，总览、战绩跟着变）、"账户设置"。
+     登录了：头像 + 昵称；有两个以上游戏账号时下面一行小字写正在看的游戏账号（用户定的：只写名字，不加"在看"）。
+     没登录：不写"未登录"，写游戏账号（一个写它的名字，两个以上写正在看的那个，一个都没有写"账户"）。
+     点了弹出菜单 #acct-menu：登录了是昵称和邮箱；看哪个游戏账号（两个以上才有，总览、战绩跟着变）；"账户设置"。
      收起时只剩头像，菜单往右边弹。下面的脚本管开关和位置。
-     没登录时菜单里有一行"不想看到这个窗口？关闭登录提示"（2026-12-01 用户要的）：关了以后（login_prompt 为假）账户块不写"未登录"、
-     改写正在看的游戏账号，菜单里不再有登录那一块；设置页"常规"里能再打开 #}
+     2026-12-08 用户定的：去掉左上角的登录（原来没登录时菜单里有"还没登录"、"用邮箱登录"和"关闭登录提示"），登录只在账户页，
+     账户页没登录时写清登录不是强制的（见 account.html、docs/面板.md"账户页和侧边栏的账户块"） #}
   {% from "_avatar.html" import avatar, empty_avatar %}
   {% set multi = account_view.accounts|length >= 2 %}
   {% set current_name = account_view.current.display_name if account_view.current else '全部游戏账号' %}
-  {% set quiet = not me and not login_prompt %}
   {% set solo = account_view.accounts[0].display_name if account_view.accounts|length == 1 else '账户' %}
-  {% set chip_name = me.nickname if me else (current_name if quiet and multi else (solo if quiet else '未登录')) %}
-  {% set chip_sub = multi and not quiet %}
+  {% set chip_name = me.nickname if me else (current_name if multi else solo) %}
+  {% set chip_sub = multi and me %}
   <div class="acct-anchor">
     <button type="button" class="acct-chip" id="acct-chip" aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu"
             aria-label="账户：{{ chip_name }}{{ '，正在看 ' ~ current_name if chip_sub }}"
             data-tip="{{ chip_name }}{{ '：' ~ current_name if chip_sub }}">
       {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
       <span class="acct-chip-text">
-        <span class="acct-chip-name{{ ' is-out' if not me and not quiet }}">{{ chip_name }}</span>
+        <span class="acct-chip-name">{{ chip_name }}</span>
         {% if chip_sub %}<span class="acct-chip-sub num">{{ current_name }}</span>{% endif %}
       </span>
       <svg class="acct-chip-caret" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
@@ -66,21 +80,9 @@
       {{ avatar(me, "md") }}
       <div class="acct-menu-who"><div class="acct-menu-name">{{ me.nickname }}</div><div class="acct-menu-mail">{{ me.masked }}</div></div>
     </div>
-    {% elif login_prompt %}
-    <div class="acct-menu-head">
-      {{ empty_avatar("md") }}
-      <div class="acct-menu-who"><div class="acct-menu-name">还没登录</div><div class="acct-menu-mail">登录后战绩自动备份到云端</div></div>
-    </div>
-    <div class="acct-menu-cta"><a class="btn btn-primary" href="{{ url_for('account.page') }}" role="menuitem">用邮箱登录</a></div>
-    <form method="post" action="{{ url_for('account.login_prompt_setting') }}" class="acct-menu-quiet">
-      <input type="hidden" name="token" value="{{ token }}">
-      <input type="hidden" name="next" value="{{ request.full_path }}">
-      <input type="hidden" name="on" value="0">
-      不想看到这个窗口？<button type="submit" role="menuitem">关闭登录提示</button>（你可以随时在设置里开启）
-    </form>
     {% endif %}
     {% if multi %}
-    {% if me or login_prompt %}<div class="acct-menu-sep" role="separator"></div>{% endif %}
+    {% if me %}<div class="acct-menu-sep" role="separator"></div>{% endif %}
     <div class="acct-menu-label" id="acct-menu-games">看哪个游戏账号</div>
     <form method="post" action="{{ url_for('select_account') }}" role="group" aria-labelledby="acct-menu-games">
       <input type="hidden" name="token" value="{{ token }}">
@@ -99,7 +101,7 @@
       </button>
     </form>
     {% endif %}
-    {% if me or login_prompt or multi %}<div class="acct-menu-sep" role="separator"></div>{% endif %}
+    {% if me or multi %}<div class="acct-menu-sep" role="separator"></div>{% endif %}
     <a class="acct-menu-item acct-menu-link" href="{{ url_for('account.page') }}" role="menuitem">
       <svg class="lead" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"></path></svg>
       <span class="acct-item-name">账户设置</span>
@@ -159,10 +161,10 @@
   <nav class="nav" aria-label="主导航">
     {% for endpoint, label in nav %}
     {# 选中那一项的底色是单独的一块（nav-pill，左边的红色竖条也在它上面）：从别的页面切过来时，它从上一页的那一项滑过来（下面的脚本量出距离，见 style.css 的"动效"）。
-       电竞页的子页（训练赛积分，2026-12-01）、工具页里的各个工具（启动项，2026-12-02）、数据页的「赛季」标签（2026-12-03 从侧边栏并进去的）
+       电竞页的子页（训练赛积分 2026-12-01、每周总结 2026-12-05）、工具页里的各个工具（启动项，2026-12-02）、数据页的「赛季」标签（2026-12-03 从侧边栏并进去的）
        也算在"电竞""工具""数据"上：选中、但读屏念的是"当前一组"，不是"当前页" #}
     {% set exact = request.endpoint == endpoint %}
-    {% set here = exact or (endpoint == 'esports.page' and request.endpoint == 'esports.scrims')
+    {% set here = exact or (endpoint == 'esports.page' and request.endpoint in ('esports.scrims', 'esports.weekly'))
                         or (endpoint == 'tools.page' and request.blueprint == 'tools')
                         or (endpoint == 'stats' and request.blueprint == 'seasons') %}
     <a href="{{ url_for(endpoint) }}" class="{{ 'active' if here }}{{ ' nav-end' if endpoint == 'feedback.page' }}" data-tip="{{ label }}"{{ (' aria-current="page"' if exact else ' aria-current="true"' if here else '')|safe }}>
@@ -189,6 +191,7 @@
     {% include "_usage.html" %}
     {# 赞助位（2026-12-03 用户定的：「Evo 占用」下面；清单空着时不画，promo_data.py） #}
     {{ side_promo() }}
+    {{ bell_link('side-bell-bottom') }}
     {{ theme_button('side-theme-bottom') }}
     <button type="button" class="side-btn side-toggle" id="side-toggle" aria-controls="side">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 17 6.5 12 11.5 7"></path><path d="M17.5 17 12.5 12 17.5 7"></path></svg>
@@ -196,4 +199,27 @@
     </button>
   </div>
   <div class="side-tip" id="side-tip" aria-hidden="true" hidden></div>
+  <script>
+    // 铃铛上的数：页面开着、窗口在前面时每 30 秒问一次（托盘在后台记了新消息时跟着变；只读本机文件，不联网）
+    (function () {
+      var bells = document.querySelectorAll("[data-bell]");
+      if (!bells.length) return;
+      function show(n) {
+        Array.prototype.forEach.call(bells, function (a) {
+          var badge = a.querySelector("[data-bell-n]");
+          badge.hidden = !n;
+          badge.textContent = n > 99 ? "99+" : String(n);
+          a.setAttribute("aria-label", n ? "消息，" + n + " 条没读" : "消息");
+          a.setAttribute("data-tip", n ? "消息（" + n + " 条没读）" : "消息");
+        });
+      }
+      function check() {
+        if (document.hidden) return;
+        fetch("{{ url_for('messages.unread') }}").then(function (r) { return r.json(); })
+          .then(function (d) { if (typeof d.unread === "number") show(d.unread); }).catch(function () {});
+      }
+      setInterval(check, 30000);
+      document.addEventListener("visibilitychange", check);
+    })();
+  </script>
 </header>

@@ -1,4 +1,4 @@
-"""实战采集（模型的主循环）：打游戏时在后台运行，按画面识别、记录每一局。流程图见 docs/模型流程.drawio，
+"""实战采集（模型的主循环）：打游戏时在后台运行，按画面识别、记录每一局。流程和
 规则见 docs/对局全流程图.md。
 
 只截屏，不碰游戏（唯一的例外：读 Apex 自己的视频设置文件，知道游戏画面是 16:9、16:10、4:3 还是 5:4；文件里的只当初值，
@@ -6,7 +6,7 @@
 截屏见 wgc_capture.py（2026-12-02 起：默认截整个主显示器，见 capture.py：dxcam，双显卡的笔记本上先把 Evo 设成「节能」，
 还不行改用 mss；设置页"截屏方式"可以改成只抓 Apex 的窗口，记录中途改了几秒内换过去）。拿不到新画面时沿用上一张，
 连续 2 分钟没有新画面在日志里写一行（截屏卡住了？见 StaleWatch），截到的新画面连续 1 分钟全黑也写一行（见 BlackWatch）；
-dxcam 自己的警告也写进日志；
+dxcam 自己的警告也写进日志；截屏出错时同一种错 1 分钟只写一次（见 GrabErrors）；
 对局中很久没看到游戏、Apex 却在前台时写一行并重建截屏对象（截到的不是游戏画面？见 NoGameWatch；Evo 自己卡住的时间不算）；
 处理一张画面特别慢时写一行慢在哪几步（见 SlowFrames）。
 每截一张，先判断是哪个画面（见 screens.py：先比外观，几毫秒；像了才用识别引擎读关键字确认，
@@ -39,7 +39,8 @@ dxcam 自己的警告也写进日志；
 - 保留全部截图（攒测试集用；用源码运行时永远保留全部）：经验值页、开局画面、大厅、淘汰画面、冠军横幅也存，
   进入时一张、离开前最后一帧一张；每局结束时还存最后一张自己的界面（hud_时间_last.png，校准对局中的区域用）
 - 设置页的"保留全部截图"开关：每局结束时看一眼，改了从下一局开始生效（见 collect 里的 round_end）
-每 5 分钟和记录结束时，日志里写一行 CPU、内存占用（方便实测对局中每 0.3 秒一张对 CPU 的影响）。
+每 5 分钟和记录结束时，日志里写一行 CPU、内存占用（方便实测对局中每 0.3 秒一张对 CPU 的影响）；每 5 分钟那一行下面
+再写一行"电脑："：可用内存、显存、各块显卡忙不忙、Apex 和内置 OBS 的 CPU、内存（system_load.py，查"开录像卡"用）。
 每局对局中 Evo 全部进程的 CPU、内存记进最近 10 局（总览页的「Evo 占用」、匿名统计用，见 evo_usage.py）。
 
 运行：python code/live_collect.py
@@ -49,6 +50,7 @@ dxcam 自己的警告也写进日志；
 import argparse
 import gc
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter, process_time  # 单独导入：测试会把本文件的 time 换成假时钟，这两个仍是真的
@@ -60,7 +62,6 @@ import capture
 import evo_usage
 import game_window
 import match_recording
-import pool_capture
 import modes
 import game_lang
 import ranks
@@ -68,6 +69,7 @@ import screenshots
 import season_import
 import sounds
 import storage
+import system_load
 import wgc_capture
 from eliminated import read_eliminated
 from game_aspect import MEMORY_NAME as ASPECT_MEMORY, AspectGuess, AspectWatcher
@@ -91,6 +93,7 @@ MODEL_IDLE_SECONDS = 120  # 识别模型闲置这么久就释放
 NO_SCREEN_WARNING_MINUTES = 45  # 这么久一个画面都没认出来，在日志里提醒（可能是游戏更新了界面，参照图过时了）
 STALE_WARNING_MINUTES = 2  # 这么久一张新画面都没截到，在日志里写一行（截屏卡住了，或者切出去了、屏幕没动；见 StaleWatch）
 BLACK_WARNING_SECONDS = 60  # 截到的新画面这么久都是全黑，在日志里写一行（截到的多半不是游戏；见 BlackWatch）
+GRAB_ERROR_REPEAT_SECONDS = 60  # 同一种截屏错误这么久只写一次（见 GrabErrors）
 NO_GAME_MINUTES = 3  # 对局中这么久没看到游戏、Apex 却在前台：截到的多半不是游戏画面（见 NoGameWatch）
 NO_GAME_ASK_SECONDS = 30  # 那时最多每隔这么久问一次 Apex 在不在前台（问一次要列一遍进程）
 NO_GAME_GAP_SECONDS = 5  # 两张之间隔得比这还久（Evo 自己卡住、没在看画面）：这一段最多算这么多秒"没看到游戏"
@@ -117,8 +120,39 @@ def same_match(a, b, min_fields=4, split_kda=False):
     return len(both) >= min_fields and all(a[k] == b[k] for k in both)
 
 
-def save_png(path, frame):
-    cv2.imencode(".png", frame)[1].tofile(path)
+def save_png(path, frame, log=None):
+    """存一张 PNG，返回存下了没有。
+
+    存不下（磁盘满、被杀软或网盘独占着、目录没权限）只记一行日志、返回 False，不把异常抛出去：
+    记录程序的主循环只接 KeyboardInterrupt，任何一处截图存不下都会把整个记录进程带走（2026-12-06）。
+    复核指出：只在总结页那两处包 try 不够，进入/离开画面、经验值页、对局中的 HUD 一样会崩，所以在这里统一收口。"""
+    try:
+        cv2.imencode(".png", frame)[1].tofile(path)
+        return True
+    except (OSError, cv2.error) as e:
+        if log:
+            log(f"截图没存下（{e}），跳过这一张")
+        return False
+
+
+def _shot(path, frame, log):
+    """建目录 + 存一张截图，返回存下了没有。任何存不下的情况（目录没权限、磁盘满、被独占）都只记一行日志——
+    记录程序的主循环只接 KeyboardInterrupt，一处截图失败就把整个过程带走（2026-12-06）。
+    save_png 自己已经收口，这里再兜住 mkdir 和别的意外。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return save_png(path, frame, log)
+    except OSError as e:
+        log(f"截图没存下（{e}），跳过这一张")
+        return False
+
+
+def drop_shot(path):
+    """截图没存下时把这个（可能写了一半的）文件删掉：留着只会变成战绩页上的一个坏图标（2026-12-06）。"""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class SummaryWatcher:
@@ -130,7 +164,8 @@ class SummaryWatcher:
     数字停住了，第二张几乎不用读，名次滑进来时只重读名次那几项。
     存下时只读自己的数据（2026-11-01 用户同意）：两名队友、自己的名字、顶部是不是"捍卫者"先把截图留在内存里，
     回到大厅、下一局开局时再读（catch_up）。笔记本上读这些要 5–7 秒，读的时候不截图，玩家翻到经验值页、
-    离开都截不到（经验值页最后一帧还在动画里，RP 明细读不全，见 docs/识别经验.md）。"""
+    离开都截不到（经验值页最后一帧还在动画里，RP 明细读不全，见 docs/识别经验.md）。
+    补全过的局，留在内存里的换成补全时那一帧，先前那一帧也留着：没读准的队友项、名字再拿它补（_use_newer_frame）。"""
 
     def __init__(self, engine, cfg, conn, post, run_dir, log, timeout, names=None, on_read=None):
         """on_read(时间)：关键项读全、连续两次相同时调用（总结页读完了的提示音）；没读全就离开、等太久都不调用。"""
@@ -149,7 +184,9 @@ class SummaryWatcher:
         self.last_saved_image = None  # 这一局总结页截图的位置（补全时换成新读到的这一张，位置和名字不变）
         self.last_saved_partial = False  # 这一局存下时读数有问题（待确认），很快又读到同一张时要补全
         self.last_saved_mode = None  # 这一局存下时认出的轮换玩法（补全时它的末几项照旧不写，见 modes.is_rotational）
-        self.later = []  # 存下了、还没读队友和名字的总结页（编号、截图、时间、每一项上次读的那一小块、要不要看"捍卫者"）
+        # 存下了、还没读队友和名字的总结页（编号、截图、时间、每一项上次读的那一小块、要不要看"捍卫者"；
+        # 补全过的还有 fallback：先前那一帧）
+        self.later = []
 
     @property
     def waiting(self):
@@ -210,17 +247,22 @@ class SummaryWatcher:
         回到大厅、下一局开局、对局中认出了新的一局、停止记录时调用，要在对局中的数据交给 PostMatch 之前（队友要和它对上）。"""
         while self.later:
             job = self.later.pop(0)
-            frame, when = job["frame"], job["when"]
+            frame, when, fallback = job["frame"], job["when"], job.get("fallback")
             row = storage.get_match(self.conn, job["match_id"])
             if row is None:
                 continue
-            mates = read_teammates(self.engine, frame, self.cfg, row["mode"])  # 读不准的项留空，不因为队友标待确认
+            # 读不准的项留空，不因为队友标待确认；补全过的局先读补全时那一帧，没读准的项再拿先前那一帧补
+            mates = read_teammates(self.engine, frame, self.cfg, row["mode"], fallback=fallback)
             for mate in mates:
                 self.log(f"           队友 {describe(mate)}")
             name = None
             if self.names is not None:
-                self.name_reads += 1
-                found = self.names.read(frame, "summary")
+                found = None
+                for shot in (frame, fallback):
+                    if shot is None or found:
+                        continue
+                    self.name_reads += 1
+                    found = self.names.read(shot, "summary")
                 name = found[0] if found else None
             champion = job["banner"] and is_champion(self.engine, frame, self.cfg, job["memo"])
             self.post.on_summary_later(job["match_id"], when, mates, name, champion)
@@ -248,11 +290,18 @@ class SummaryWatcher:
             problems = problems + [note]
         name = f"{self.saved + 1:02d}_{when:%H%M%S}.png"
         image_path = screenshots.path_for(self.run_dir, name)
-        image_path.parent.mkdir(parents=True, exist_ok=True)
-        save_png(image_path, frame)
         skip = skip_fields(self.cfg, mode)
         match = summary_to_match(results, problems, f"{when:%Y-%m-%d %H:%M:%S}", image_path, mode, skip)
+        # 先入库、再存截图（2026-12-06）：截图存不下（磁盘满、被杀毒软件锁住、目录没权限）时，
+        # 以前是这一步的异常把整局一起带走——战绩页看不到这一局，异常还会冲出主循环把记录进程干掉
         match_id = storage.insert_match(self.conn, match)
+        saved = _shot(image_path, frame, self.log)
+        if not saved:
+            # 截图没存下时把这一局的截图位置清空（2026-12-06）：不然战绩页按这个位置去找一个不存在的文件，
+            # 显示的是个坏图标。之后又读到同一页、补全数字时如果这次存下了，位置会照原路径写回去
+            self.log("           ⚠ 这一局照样记着，截图位置先清空")
+            drop_shot(image_path)
+            storage.update_match(self.conn, match_id, {"evidence_path": None})
         readings, scores = summary_readings(results, skip)
         storage.save_readings(self.conn, match_id, SOURCE_SUMMARY, readings, f"{when:%Y-%m-%d %H:%M:%S}", scores)
         self.saved += 1
@@ -309,10 +358,18 @@ class SummaryWatcher:
         skip = skip_fields(self.cfg, mode)
         if numbers_changed:
             problems = summary_problems(merged)
-            save_png(self.last_saved_image, frame)
-            fields = summary_to_match(merged, problems, None, self.last_saved_image, mode, skip)
+            # 补的那张截图也可能存不下（磁盘满、被杀毒软件锁住、目录没权限）。以前这里没包 try：一个 OSError 冲出
+            # 主循环，记录进程整个被带走，连这次补上的项也一起丢了（2026-12-06）。现在失败只记日志，项照样写进库；
+            # 截图位置清空（tofile 已经把这一格截断了，留着就是坏图标）。位置照旧记在 self.last_saved_image 里，
+            # 以后某一页存下了会照原路径写回去
+            shot_kept = _shot(self.last_saved_image, frame, self.log)
+            if not shot_kept:
+                self.log("           ⚠ 补全时总结页的截图没存下，补上的项照常写进库，截图位置清空")
+                drop_shot(self.last_saved_image)
+            fields = summary_to_match(merged, problems, None, self.last_saved_image if shot_kept else None, mode, skip)
             del fields["ended_at"]
             fields.pop("mode", None)
+            self._use_newer_frame(frame)
         else:
             merged, values = self.last_saved_results, self.last_saved
             fields = dict.fromkeys(skip)
@@ -334,6 +391,18 @@ class SummaryWatcher:
                 self.log(f"           ⚠ {p}")
             self.post.on_summary_upgraded(self.last_saved_id, values, when)
         return True
+
+    def _use_newer_frame(self, frame):
+        """补全了同一局（_upgrade_if_same_page）：还没读的队友、名字改用补全时这一帧，先前那一帧留着补没读准的项。
+        起因（2026-12-06，一位玩家 12-05 的日志）：没读全就切走时存下的那一帧上，左边队友的击杀/助攻/击倒没读准
+        （切页的动画，或者卡片背景上飘动的彩带挡着）；4 秒后切回来补全了名次、截图也换了，队友却照旧从先前那一帧读，
+        这一栏留空。
+        只留两帧（这一帧和上一帧，2560×1440 的一帧约 11 MB），读完队友就丢；已经读过队友的局（回过大厅等）不再重读。"""
+        for job in self.later:
+            if job["match_id"] == self.last_saved_id:
+                job["fallback"], job["frame"] = job["frame"], frame.copy()
+                if self.visit is not None:  # "捍卫者"那一块也按这一帧看：沿用这一次停留里读过的小块
+                    job["memo"] = self.visit["memo"]
 
     def _record_best(self, note):
         """数字没等到读全：用这次停留里读得最全的一次存下（会标记待确认）。
@@ -502,6 +571,43 @@ class BlackWatch:
         self.log(f"[{now:%H:%M:%S}] ⚠ 已经 {BLACK_WARNING_SECONDS // 60} 分钟截到的都是全黑的画面{how}：{why}")
 
 
+class GrabErrors:
+    """截屏出错（截屏对象抛异常，这一张跳过）时写日志：同一种错 GRAB_ERROR_REPEAT_SECONDS 秒内只写一次，下次写时带上
+    中间又出了几次；有没写进日志的错、后来又截到了，写一行从几点起连着出错几次（2026-12-05 群友日志：dxcam 坏了以后每张都出错，
+    每秒一行"截屏出错，跳过"，4 个多小时 1.4 万行；日志只留 3 个文件，前几天的都被挤掉了）。
+    count：这次记录一共出错几次（"本次记录"那一行写）。"""
+
+    def __init__(self, log):
+        self.log = log
+        self.count = 0
+        self.seen = {}  # 一种错（类型和说明）→ [上次写进日志的时刻（time.monotonic()）, 之后又出了几次]
+        self.streak = 0  # 连着出错几次（截到一张就从头算）
+        self.hidden = 0  # 其中几次没写进日志
+        self.since = None  # 这一串错从几点开始（datetime）
+
+    def error(self, e, tick, now):
+        """截屏抛了异常时调用。e：异常；tick：time.monotonic()；now：datetime。"""
+        self.count += 1
+        self.streak += 1
+        if self.since is None:
+            self.since = now
+        key = f"{type(e).__name__}: {e}"
+        last = self.seen.get(key)
+        if last is not None and tick - last[0] < GRAB_ERROR_REPEAT_SECONDS:
+            last[1] += 1
+            self.hidden += 1
+            return
+        more = f"（上次写到现在又出现 {last[1]} 次）" if last and last[1] else ""
+        self.seen[key] = [tick, 0]
+        self.log(f"[{now:%H:%M:%S}] 截屏出错，跳过：{e}{more}")
+
+    def ok(self, now):
+        """截到了（没抛异常）时调用。每次的错都写进日志了就不用再写（下面的日志照常接着）。"""
+        if self.hidden:
+            self.log(f"[{now:%H:%M:%S}] 截屏又截到了：从 {self.since:%H:%M:%S} 起连着出错 {self.streak} 次以后")
+        self.streak, self.hidden, self.since = 0, 0, None
+
+
 class NoGameWatch:
     """对局中很久没看到游戏（没认出自己的界面、观战，也没认出任何画面），Apex 却在前台：截到的多半不是游戏画面
     （2026-11-30 日志 2FEPU3：dxcam 一次访问丢失以后，新画面照样有、却再也不是能认的游戏画面，Evo 卡在"对局中"82 分钟，
@@ -642,9 +748,11 @@ class ScreenWatcher:
             if screen is not None and self.keep_all:
                 name = f"{screen}_{now:%H%M%S}_enter.png"
                 self.enter_path = screenshots.path_for(self.run_dir, name)
-                self.enter_path.parent.mkdir(parents=True, exist_ok=True)
-                save_png(self.enter_path, frame)
-                self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}，已存截图")
+                if _shot(self.enter_path, frame, self.log):
+                    self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}，已存截图")
+                else:
+                    self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}，截图没存下")
+                    self.enter_path = None  # 没存下：离开时别把一个不存在的位置交出去当证据
             elif screen is not None:
                 self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}")
             self.current, self.frames, self.placement = screen, 0, None
@@ -669,9 +777,11 @@ class ScreenWatcher:
             if (self.frames > 1) if self.keep_all else read_last:
                 name = f"{self.current}_{last_time:%H%M%S}_leave.png"
                 path = screenshots.path_for(self.run_dir, name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                save_png(path, last_frame)
-                self.log(f"[{last_time:%H:%M:%S}] 离开{self._label(self.current)}，已存最后一帧")
+                if _shot(path, last_frame, self.log):
+                    self.log(f"[{last_time:%H:%M:%S}] 离开{self._label(self.current)}，已存最后一帧")
+                else:
+                    self.log(f"[{last_time:%H:%M:%S}] 离开{self._label(self.current)}，截图没存下")
+                    path = None
             if read_last:
                 self.held = (last_frame, path, last_time)
         self._read_held()
@@ -698,10 +808,9 @@ class ScreenWatcher:
         if self.on_read is not None and self.post.xp_pending():
             self.on_read(now)
         path = screenshots.path_for(self.run_dir, f"xp_{now:%H%M%S}_still.png")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        save_png(path, frame)
+        saved = _shot(path, frame, self.log)
         reading, problems = read_xp(self.engine, frame, self.xp_cfg, known=known)
-        first_full = self.post.on_xp(reading, problems, path, now)
+        first_full = self.post.on_xp(reading, problems, path if saved else None, now)
         self.xp_full = not problems
         if self.xp_full and self.xp_cfg["fields"]["progress"].get("layout_from_next_rank"):
             best = self.post.xp[0] if self.post.xp is not None else reading
@@ -744,72 +853,93 @@ class SeasonWatcher:
 
     OWNER_SECONDS = 30  # 读过一次页面上的名字，这么久之内回到数据页（比如下拉菜单收起来）不再读
 
-    def __init__(self, engine, conn, post, log, play=None, page=None, lang=None):
-        """page：season_stats.SeasonPage（不给就在第一次用到时新建：读规则、参照图）；lang：游戏语言（None 是简体）。"""
+    def __init__(self, engine, conn, post, log, play=None):
         self.engine, self.conn, self.post, self.log = engine, conn, post, log
         self.play = play or sounds.play
-        self.page = page
-        self.lang = lang
-        self.on = False
+        self.pages = {}  # 语言 → 数据页识别器，首次用到时才加载规则和参照图
+        self.until = None
         self.saved = 0  # 这一次录入存了几项
         self._reset()
 
     def _reset(self):
-        self.memo = {}  # 每一块上次读的（没变就不再识别，见 season_stats.SeasonPage.read）
-        self.last = {}  # 每一栏上一张读到的：栏 → (哪一项, 读数)，连续两张一样才存
+        self.memo = {}  # 每种语言各自缓存上次读过的区域
+        self.last = {}  # 每一栏上一张读到的语言、哪一项和读数，连续两张一样才存
         self.stored = {}  # 这一次录入存过的：哪一项 → 读数（数字没变就不再存）
         self.said = set()  # 已经在日志里说过的（被挡住、0 局、不是自己的），每项只说一次
         self.owner = None  # 页面上的名字和它是不是自己：(名字, 是不是自己, 读的时刻)
         self.showing = False  # 上一张是数据页（截图加快）
 
-    def use_language(self, lang):
-        """认定的游戏语言变了：数据页换成这种语言的规则（下次用到时新建）。2026-11-13 以前一直按简体认，繁体认不出。"""
-        if lang != self.lang:
-            self.lang, self.page = lang, None
-            self._reset()
+    @property
+    def on(self):
+        return self.until is not None
 
-    def check_mode(self, now):
-        """看一眼设置里录入模式开没开（记录程序每隔几秒调用一次，和"游戏语言"一样）。"""
-        on = season_import.active(now)
-        if on and not self.on:
-            self.log(f"[{now:%H:%M:%S}] 录入历史赛季数据：开始（{season_import.until():%H:%M} 结束）。"
+    def check_mode(self, now, refresh):
+        """设置每隔几秒刷新一次，每轮截图都检查是否已经到期。"""
+        until = season_import.until() if refresh else self.until
+        if until is None or now >= until:
+            if self.on:
+                self.stop(now)
+            return
+        if not self.on:
+            self.log(f"[{now:%H:%M:%S}] 录入历史赛季数据：开始（{until:%H:%M} 结束）。"
                      "在游戏里打开数据页，一个一个点下拉菜单里的赛季")
             self.saved = 0
             self._reset()
-        elif self.on and not on:
-            self.stop(now)
-        self.on = on
+        self.until = until
 
     def stop(self, now):
         """录入模式结束了（到时间、点了"结束"、停止记录）。"""
         if self.on:
             self.log(f"[{now:%H:%M:%S}] 录入历史赛季数据：结束，这次存了 {self.saved} 项待核对"
                      + ("，到 Evo 窗口的\"赛季\"页面核对、保存" if self.saved else ""))
-        self.on = False
+        self.until = None
         self._reset()
 
-    def update(self, screen, frame, now, in_match):
-        """每截一帧调用一次。screen：认出的画面（数据页不在里面，是 None）；in_match：正在对局中。"""
+    def skip_frame(self):
         self.showing = False
-        if not self.on or screen is not None or in_match:
+        self.last.clear()
+
+    def _find_page(self, frame, languages):
+        """自动语言尚未确定时，也让数据页参与识别。两个语言都认出角标时，以能读出赛季标题的为准。"""
+        from season_stats import SeasonPage
+        first = None
+        for lang in languages:
+            if lang not in self.pages:
+                self.pages[lang] = SeasonPage(self.engine, lang=lang)
+            page = self.pages[lang]
+            if not page.on_page(frame):
+                continue
+            label = page.label(frame, self.memo.setdefault(lang, {}))
+            if label[0] is not None:
+                return lang, label
+            if first is None:  # 赛季标题读不出时，仍可读中间的生涯合计
+                first = lang, label
+        return first
+
+    def update(self, screen, frame, now, in_match, languages):
+        """screen 为 None 且不在对局中时，才尝试识别录入模式的数据页。"""
+        if screen is not None or in_match:
+            self.skip_frame()
             return
-        if self.page is None:
-            from season_stats import SeasonPage
-            self.page = SeasonPage(self.engine, lang=self.lang)
-        if not self.page.on_page(frame):
+        found = self._find_page(frame, languages)
+        if found is None:
+            self.skip_frame()
             return
         self.showing = True
-        if not self._own(frame, now):
+        lang, (season, kind, season_name, _) = found
+        if not self._own(self.pages[lang], frame, now):
+            self.last.clear()
             return
-        season, kind, season_name, raw = self.page.label(frame, self.memo)
         if season is not None:
-            self._panel("season", (season, kind), season_name, frame, now)
-        self._panel("career", (None, "career"), "大逃杀", frame, now)
+            self._panel("season", (season, kind), season_name, frame, now, lang)
+        else:
+            self.last.pop("season", None)
+        self._panel("career", (None, "career"), "大逃杀", frame, now, lang)
 
-    def _own(self, frame, now):
+    def _own(self, page, frame, now):
         """页面上的名字是不是自己（结果留 OWNER_SECONDS 秒）。"""
         if self.owner is None or (now - self.owner[2]).total_seconds() > self.OWNER_SECONDS:
-            name = self.page.name(frame)
+            name = page.name(frame)
             mine = {storage.untagged_key(k) for k in storage.known_names(self.conn)} | (
                 {storage.untagged_key(self.post.player_name)} if self.post.player_name else set())
             own = name is not None and (not mine or any(
@@ -822,17 +952,22 @@ class SeasonWatcher:
             self.owner = (*self.owner[:2], now)
         return self.owner[1]
 
-    def _panel(self, panel, key, season_name, frame, now):
+    def _panel(self, panel, key, season_name, frame, now, lang):
         from season_stats import check, empty, show
-        reading = self.page.read(frame, panel, self.memo)
+        reading = self.pages[lang].read(frame, panel, self.memo[lang])
         what = "生涯合计" if key[0] is None else f"第 {key[0]} 赛季 {'排位' if key[1] == 'ranked' else '全部'}"
         if reading["obscured"]:
             self.last.pop(panel, None)
             self._say(("obscured", key), now, f"数据页（{what}）被鼠标弹出的说明框挡住了，把鼠标移开一点")
             return
         values = reading["values"]
-        stable = self.last.get(panel) == (key, values)
-        self.last[panel] = (key, values)
+        if not values:
+            self.last.pop(panel, None)
+            self._say(("blank", key), now, f"数据页（{what}）没读到数字，继续等待读取")
+            return
+        current = (lang, key, values)
+        stable = self.last.get(panel) == current
+        self.last[panel] = current
         if not stable or self.stored.get(key) == values:
             return
         values, approx, problems = check(values, reading["approx"])
@@ -861,8 +996,12 @@ class SeasonWatcher:
 class Usage:
     """CPU、内存占用：每 USAGE_EVERY_SECONDS 秒在日志里写一行，记录结束时写整段的平均。"""
 
-    def __init__(self, log):
+    def __init__(self, log, watch=None, alert=None):
         self.log = log
+        self.watch = watch  # system_load.Watch：占用那一行下面再写一行"电脑："（内存、显存、显卡、Apex 和内置 OBS 的占用）
+        self.alert = alert  # system_load.FullAlert：对局中内存、显存连着两次快满时在消息中心记一条（要和 watch 一起给）
+        if watch is not None:
+            watch.start()
         self.start = self.mark = (perf_counter(), process_time())
         self.frames = self.stale = self.black = 0  # 上次写的时候截了几张、其中几次没有新画面、新画面里几张全黑
         self.longest = 0.0  # 这一段处理得最慢的一张用了几秒（SlowFrames）
@@ -886,6 +1025,13 @@ class Usage:
             self.mark = (wall, cpu)
             self.frames, self.stale, self.black = frames, stale, black
             self.longest = 0.0
+            pc = self.watch.text() if self.watch is not None else ""
+            if pc:
+                self.log(f"           {pc}")
+                sent = self.alert.check(self.watch.full, in_match, self.watch.recording) if self.alert is not None else []
+                if sent:
+                    names = {"memory": "内存", "vram": "显存"}
+                    self.log(f"           已在消息中心提醒玩家：对局中{'、'.join(names[k] for k in sent)}快用完了")
 
     def total(self):
         wall, cpu = perf_counter() - self.start[0], process_time() - self.start[1]
@@ -923,9 +1069,10 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     feed = capture.FreshFrames(camera)  # 拿不到新画面时沿用上一张，但记下来（StaleWatch 写日志）
     stale = StaleWatch(log)
     black = BlackWatch(log)
+    grab_errors = GrabErrors(log)  # 截屏出错：同一种 1 分钟只写一次
     no_game = NoGameWatch(log)
     slow = SlowFrames(log)  # 处理一张特别慢时写日志：慢在哪几步
-    usage = Usage(log)
+    usage = Usage(log, watch=system_load.Watch(), alert=system_load.FullAlert())
     meter = evo_usage.MatchMeter(usage_root, log, evo_usage.usage_path(db_path))  # 用真的时钟：CPU 占用要按真的时间算
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -950,9 +1097,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
 
     def round_end():
         """一局彻底结束（下一局开局、回到大厅，或停止记录）：先看一眼"保留全部截图"开关（设置页改了，从下一局开始生效），
-        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。素材池记下这一局的编号、存右上角最后一块。"""
+        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。"""
         nonlocal keep
-        pool.round_end()
         if keep_now() != keep:
             keep = other.keep_all = not keep
             if keep:
@@ -988,24 +1134,26 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                           busy=lambda: summary.waiting, on_read=cues.xp_read)
     def save_hud(frame, name):
         path = screenshots.path_for(run_dir, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        save_png(path, frame)
+        _shot(path, frame, log)
 
     in_match = InMatchWatcher(hud, post, log, name_cfg, save=save_hud,
                               keep_all=lambda: other.keep_all, before_hand_over=summary.catch_up)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
-    seasons = SeasonWatcher(engine, conn, post, log, lang=lang)  # 录入历史赛季数据（设置页的按钮）
+    seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
     recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"))
-    # 素材池（侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才存，默认关）：对局中每分钟随机一张、击杀数变了、"击倒"那一刻，
-    # 存进 pool_queue/，托盘关了游戏以后传（见 pool_capture.py）
-    pool = pool_capture.PoolCapture(log, conn, rules=load_config("recording.json")["kills"], lang=lambda: detector.lang)
+
+    def season_languages():
+        preferred = detector.lang
+        if detector.locked:
+            return (preferred,)
+        return (preferred, *(lang for lang in detector.detectors if lang != preferred))
 
     def aspect_sources():
         """看游戏画面认比例时比哪些画面：认定了游戏语言就只比这种语言的；录入模式里加上数据页。"""
         found = [detector.detectors[detector.lang]] if detector.locked else list(detector.detectors.values())
-        if seasons.on and seasons.page is not None:
-            found.append(seasons.page.detector)
+        if seasons.on:
+            found.extend(seasons.pages[lang].detector for lang in season_languages() if lang in seasons.pages)
         return found
 
     # 游戏画面比例：视频设置文件里没有能用的全屏分辨率时看游戏画面认（左下角的传奇、各种画面），有也拿游戏画面核对
@@ -1026,7 +1174,6 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         hud.use_language(lang)
         in_match.name_place = names["places"]["hud"]
         lobby.reader.cfg = load_config("lobby.json", lang)
-        seasons.use_language(lang)
 
     log(f"{'游戏窗口' if camera.method == 'wgc' else '屏幕'}: {camera.width}x{camera.height}（截屏：{camera.label}）")
     if len(detector.detectors) > 1:
@@ -1060,21 +1207,25 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             try:
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
             except Exception as e:  # 切换分辨率、切出游戏等情况，跳过这一次
-                log(f"[{datetime.now():%H:%M:%S}] 截屏出错，跳过：{e}")
+                grab_errors.error(e, tick, datetime.now())  # 同一种错 1 分钟只写一次
                 frame = None
             else:
+                grab_errors.ok(datetime.now())
                 stale.update(feed.fresh, tick, datetime.now())  # 很久没截到新画面：写进日志（截屏卡住了？）
                 black.update(feed.fresh, feed.dark, tick, datetime.now(), camera.label)  # 截到的一直是全黑：写进日志
             slow.lap("截屏")
 
+            now = datetime.now()
+            refresh = tick >= next_lang_check
+            if refresh:  # 游戏语言和录入模式：即使暂时拿不到画面，也继续看设置
+                next_lang_check = tick + game_lang.CHECK_SECONDS
+                detector.use_choice(game_lang.choice())
+            seasons.check_mode(now, refresh)
+            if frame is None or not feed.fresh:
+                seasons.skip_frame()
             if frame is not None:
                 frames += 1
-                now = datetime.now()
                 aspect.check(frame)  # 游戏画面比例（16:10、4:3 时界面摆法不一样，见 layout.py）
-                if tick >= next_lang_check:  # 设置页的"游戏语言"：每隔几秒看一眼，改了几秒内生效
-                    next_lang_check = tick + game_lang.CHECK_SECONDS
-                    detector.use_choice(game_lang.choice())
-                    seasons.check_mode(now)  # 录入历史赛季数据开没开（设置页的按钮），同样每隔几秒看一眼
                 screen = detector.detect(frame)
                 if detector.lang != lang:
                     lang = detector.lang
@@ -1091,13 +1242,13 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 in_match.update(screen, frame, now)  # 一局结束时先记下；回到大厅、下一局开局时交对局中的数据（先交才收尾）
                 slow.lap("对局中的数据")
                 recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
-                pool.update(screen, frame, in_match, now)  # 素材池：开关开着时对局中多存几张（压缩、写盘在后台线程）
-                slow.lap("录像和素材池")
+                slow.lap("录像")
                 other.update(None if on_summary else screen, frame, now)  # 总结页还没存下时，经验值页先不读
                 slow.lap("经验值页、开局和上一局收尾")
                 lobby.update(screen, frame, now)
                 slow.lap("大厅")
-                seasons.update(screen, frame, now, in_match.active)  # 录入模式里：游戏里的数据页
+                if seasons.on and feed.fresh:
+                    seasons.update(screen, frame, now, in_match.active, season_languages())
                 aspect.verify(frame, screen, in_match.active)  # 进入画面时拿游戏画面看一眼比例，对不上才核对（读完这一张才看，不耽误读数）
                 slow.lap("数据页和画面比例")
                 if screen is not None:
@@ -1131,22 +1282,37 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         log("已手动停止。")
     finally:
         now = datetime.now()
-        summary.finish()
-        summary.catch_up()
-        in_match.stop(now)
-        recording.close()  # 还在录的拼完，等后台拼 MP4 做完
-        other.leave()
-        post.finish()
-        pool.close()  # 素材池：等后台把对局中的截图写完
-        meter.finish(total())
-        aspect.reset()
-        seasons.stop(now)
-        speed.stop()
-        camera.release()
-        dx_warnings.detach()
-        conn.close()
+
+        def step(what, action):
+            """收尾时一步出错不能把后面全跳过（2026-12-06）：以前是一条线串下来的，`summary.finish()` 一抛，
+            后面的停录像、交数据、关数据库全被跳过——内置 OBS 停不下来、这一局的右上角数据也没交出去。
+            日志里带上 traceback（维护者的要求）：只知道"哪个名字出错"看不出是哪一行。"""
+            try:
+                return action()
+            except Exception as e:  # noqa: BLE001
+                log(f"收尾：{what}出错（{e!r}），接着收别的\n{traceback.format_exc().rstrip()}")
+                return None
+
+        # 收尾的顺序（2026-12-06 维护者定的）：先把这一局的战绩存下来，最后才停录像、拼 MP4。
+        # 存战绩的几步都很快（读总结页、交一局的数据）；停录像最慢——等后台拼 MP4、剪高光，还要把没读完的击杀那一行
+        # 读出来（最多 close_seconds 秒）。托盘到点就强杀记录程序（evo_app.Recorder._stop_collect 等 100 秒），
+        # 录像放最前面的话，最后一局的战绩还没交出去就被砍掉了。维护者模拟过一次：录像在前存下 0 局，改到这个顺序
+        # 以后和 main 一样存下 1 局。录像多录这零点几秒不影响什么（多录的尾巴本来就会被剪掉）
+        step("收总结页", summary.finish)
+        step("补读总结页", summary.catch_up)
+        step("收对局中那一局", lambda: in_match.stop(now))
+        step("收大厅、经验值页", other.leave)
+        step("交这一局的数据", post.finish)
+        step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
+        step("收占用统计", lambda: meter.finish(total()))
+        step("收游戏画面比例", aspect.reset)
+        step("收赛季", lambda: seasons.stop(now))
+        step("收速度", speed.stop)
+        step("关截屏", camera.release)
+        step("摘掉 dxcam 的日志", dx_warnings.detach)
+        step("关数据库", conn.close)
         left = sum(1 for p in run_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".png", ".jpg"))
-        screenshots.prune(run_dir)  # 删掉空的分类文件夹；一张截图都没留下时，这次记录的文件夹也删掉
+        step("删空的分类文件夹", lambda: screenshots.prune(run_dir))  # 删掉空的分类文件夹；一张截图都没留下时，这次记录的文件夹也删掉
         saved = total()
         per_call = f"（平均每次 {engine.busy / engine.calls:.2f} 秒）" if engine.calls else ""
         notes = [f"{feed.stale} 次没有新画面，沿用上一张"] if feed.stale else []
@@ -1154,7 +1320,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             notes.append(f"新画面里全黑 {feed.black} 张")
         no_new = f"（{'；'.join(notes)}）" if notes else ""
         dx_note = f"，dxcam 警告 {dx_warnings.count} 次" if dx_warnings.count else ""
-        log(f"本次记录：截屏 {frames} 次{no_new}{dx_note}，{camera.summary()}，其中外观像的 {detector.looked_alike + detector.unchanged} 次"
+        error_note = f"，另有 {grab_errors.count} 次截屏出错（跳过）" if grab_errors.count else ""
+        log(f"本次记录：截屏 {frames} 次{no_new}{error_note}{dx_note}，{camera.summary()}，其中外观像的 {detector.looked_alike + detector.unchanged} 次"
             f"（{detector.unchanged} 次画面没变，没再读关键字）；识别 {engine.calls} 次{per_call}，"
             f"加载识别模型 {engine.loads} 次；认传奇 {in_match.checks} 次，读右上角 {in_match.top_reads} 块；"
             f"读玩家名 {summary.name_reads + in_match.name_reads} 次（对局中 {in_match.name_reads} 次），"

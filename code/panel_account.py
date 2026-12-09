@@ -1,4 +1,4 @@
-"""账户页（/account，2026-12-01 账户系统第一版，界面照用户点过头的样子图，见 claude/todo.md"账户系统（Evo 账户）"）。
+"""账户页（/account，2026-12-01 账户系统第一版，界面照用户点过头的样子图）。
 从侧边栏的账户块进来（_side.html 的菜单里"账户设置"）。三块：账户（邮箱验证码登录、昵称、换邮箱、退出、注销）、
 云备份（立即备份、从云端恢复）、游戏账号（原来设置页的"账号"一栏挪过来，加"打开 Evo 时先看"）；加换头像的弹窗。
 
@@ -19,6 +19,7 @@ from flask import Blueprint, abort, flash, jsonify, redirect, render_template, r
 import account
 import app_settings
 import cloud_backup
+import match_sync
 import screenshots
 from account import AccountError
 from paths import CONFIG_DIR, DB_PATH, PANEL_DIR
@@ -26,7 +27,6 @@ from paths import CONFIG_DIR, DB_PATH, PANEL_DIR
 bp = Blueprint("account", __name__)
 
 AVATAR_KEY = "avatar"
-LOGIN_PROMPT_KEY = "account_login_prompt"  # 没登录时侧边栏的账户菜单里提示登录（默认开；用户 12-01 要的：可以在菜单里关掉，设置页再打开）
 PHOTO_PATH = DB_PATH.parent / "avatar.png"
 PHOTO_SIZE = 256
 MAX_PHOTO = 8 * 1024 * 1024
@@ -118,14 +118,30 @@ def page():
     view = default_view_for(db_name())
     backup = cloud_backup.last()
     me = me_view()
+    wait = account.nick_next() if me else None  # 昵称 30 天只能改一次（2026-12-05）：还没到时间时写哪天能再改
     return render_template("account.html", me=me, accounts=game_accounts(), backup=backup,
+                           nick_wait=account.nick_time_text(wait) if wait else None,
                            backup_text=_when(backup.get("at")) if backup else None,
+                           match_sync_enabled=bool(me and match_sync.enabled(me["id"])),
+                           match_sync_text=_when(match_sync.status(me["id"])) if me else None,
                            default_view=str(view) if view is not None else "recent",
                            legends=LEGENDS, ranks=RANKS, colors=AVATAR_COLORS,
                            has_photo=PHOTO_PATH.is_file(),
                            photo_version=int(PHOTO_PATH.stat().st_mtime) if PHOTO_PATH.is_file() else 0,
                            total=match_total() if me else 0,
                            keep_shots=screenshots.keep_all() or screenshots.in_project())
+
+
+@bp.post("/account/match-sync")
+def phone_sync():
+    me = account.state()
+    if not me:
+        return _fail(AccountError("请先登录 Evo 账户", code="signed_out"), 401)
+    value = request.form.get("enabled")
+    if value not in ("1", "0"):
+        abort(400)
+    app_settings.set_value(match_sync.SETTING, me["id"] if value == "1" else None)
+    return _ok("已开启手机战绩同步" if value == "1" else "已暂停这台电脑上传战绩")
 
 
 # ---------- 登录 ----------
@@ -151,9 +167,9 @@ def login():
 @bp.post("/account/refresh")
 def refresh():
     """账户页打开以后在后台核对一次：在别的电脑上改过昵称、邮箱，或者在别处注销了，页面重新打开。"""
-    before = account.state()
+    before = (account.state(), account.nick_next())
     after = account.refresh()
-    return _ok(changed=before != after)
+    return _ok(changed=before != (after, account.nick_next()))
 
 
 @bp.post("/account/logout")
@@ -181,7 +197,7 @@ def delete():
 
 @bp.post("/account/nickname")
 def nickname():
-    """改昵称（账户页的输入框，改了就存：settings.html 那套脚本 _autosave_js.html）。"""
+    """改昵称（账户页：2026-12-05 起 30 天只能改一次，所以不再改了就存，点"保存"、确认以后才发；没到时间服务器回 nickname_wait）。"""
     try:
         me = account.set_nickname(request.form.get("nickname", ""))
     except AccountError as e:
@@ -365,22 +381,3 @@ def default_view_for(db):
     """panel_app.account_view 用：这个数据库"打开 Evo 时先看"哪个（"all"、账号编号；None = 最近玩过的）。"""
     everything = app_settings.get(cloud_backup.DEFAULT_VIEW_KEY, {})
     return everything.get(db) if isinstance(everything, dict) else None
-
-
-# ---------- 登录提示 ----------
-
-def login_prompt():
-    """没登录时侧边栏的账户块写"未登录"、菜单里提示登录（默认开）。关了以后账户块写正在看的游戏账号，菜单里不再提示。"""
-    return app_settings.get(LOGIN_PROMPT_KEY, True) is not False
-
-
-@bp.post("/account/login-prompt")
-def login_prompt_setting():
-    """"关闭登录提示"（账户菜单里那一行，next 回到原来的页面）和设置页"常规"里的开关（on = 1 / 0）。"""
-    on = request.form.get("on") == "1"
-    app_settings.set_value(LOGIN_PROMPT_KEY, on)
-    flash("没登录时会在侧边栏提示登录。" if on else "好的，不再提示登录。以后可以在\"设置\"→\"常规\"里打开；登录还是在账户页（点左上角的头像）。", "ok")
-    target = request.form.get("next", "")
-    if not target.startswith("/") or target.startswith("//"):  # 只跳回本面板的页面
-        target = url_for("overview")
-    return redirect(target)

@@ -196,6 +196,14 @@ def client_checks(base):
             plain["version"] == NEW and plain["download"] is None
             and plain["notes"] == ["新增：战绩页可以改地图", "改进：页面不再跳动", "修复：修了一个问题"])
 
+        # 2026-12-06：认哪些写法跟 update_check.version_tuple 一致（那边认测试版号），以前这里另写一份正则不认
+        Mirror.answer = ok_answer(version="v0.7.0b")
+        out["测试版号（v0.7.0b）也认，去掉 v 原样返回"] = mirrorchyan.latest()["version"] == "0.7.0b"
+        Mirror.answer = ok_answer(version="v0.7.0b2")
+        out["测试版号带序号（v0.7.0b2）也认"] = mirrorchyan.latest()["version"] == "0.7.0b2"
+        Mirror.answer = ok_answer(version="0.7.0")
+        out["不带 v 的写法也认"] = mirrorchyan.latest()["version"] == "0.7.0"
+
         good = offer(base, "/pkg.zip", b"x" * 100, "incremental")
         Mirror.answer = ok_answer(download=good)
         withkey = mirrorchyan.latest(CDK)
@@ -243,10 +251,11 @@ def client_checks(base):
             down = str(e)
     out["连不上：给出原因"] = "连不上 Mirror酱" in down
     out["出错信息里没有 CDK、没有请求地址"] = all(CDK not in t and "http" not in t for t in [*texts, down])
-    out["CDK 格式：去掉前后空格；有空格、中文、太长的不收"] = (
+    out["CDK 格式：去掉前后空格；有空格、中文、太长的不收；不是字符串（bytes、数字）也不收"] = (
         mirrorchyan.clean_cdk(f"  {CDK} ") == CDK and mirrorchyan.clean_cdk("a b") is None
         and mirrorchyan.clean_cdk("中文") is None and mirrorchyan.clean_cdk("x" * 129) is None
-        and mirrorchyan.clean_cdk("") is None)
+        and mirrorchyan.clean_cdk("") is None and mirrorchyan.clean_cdk(b"abc") is None
+        and mirrorchyan.clean_cdk(123) is None and mirrorchyan.clean_cdk(None) is None)
     with mock.patch.object(mirrorchyan, "API", api):
         Mirror.answer = ok_answer(download=good)
         valid = mirrorchyan.check_cdk(CDK)

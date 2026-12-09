@@ -70,23 +70,34 @@ def gpu_preference(exe):
     return dict(_parts(value)).get(GPU_PREF)
 
 
-def with_power_saving(value):
-    """一个程序的图形设置改成「节能」，别的设置照旧："AppStatus=4096;" → "AppStatus=4096;GpuPreference=1;"。"""
-    parts = [(n, POWER_SAVING if n == GPU_PREF else v) for n, v in _parts(value)]
+def with_preference(value, pref):
+    """一个程序的图形设置改成 pref（"1" 节能 / "2" 高性能），别的设置照旧：
+    "AppStatus=4096;" → "AppStatus=4096;GpuPreference=1;"。"""
+    parts = [(n, pref if n == GPU_PREF else v) for n, v in _parts(value)]
     if GPU_PREF not in dict(parts):
-        parts.append((GPU_PREF, POWER_SAVING))
+        parts.append((GPU_PREF, pref))
     return "".join(f"{n}={v};" for n, v in parts)
 
 
-def set_power_saving(exe):
-    """在 Windows 图形设置里把 exe 设成「节能」（只影响当前 Windows 用户，不用管理员权限）。写不进去抛出 OSError。"""
+def with_power_saving(value):
+    return with_preference(value, POWER_SAVING)
+
+
+def set_preference(exe, pref):
+    """在 Windows 图形设置里给 exe 选显卡（pref："1" 节能 / "2" 高性能；只影响当前 Windows 用户，不用管理员权限）。
+    写不进去抛出 OSError。内置 OBS 跑在没接屏幕的显卡上时也用它（obs_engine.fix_adapter）。"""
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, GPU_PREFS_KEY, 0,
                             winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
         try:
             old = winreg.QueryValueEx(key, str(exe))[0]
         except FileNotFoundError:
             old = ""
-        winreg.SetValueEx(key, str(exe), 0, winreg.REG_SZ, with_power_saving(old))
+        winreg.SetValueEx(key, str(exe), 0, winreg.REG_SZ, with_preference(old, pref))
+
+
+def set_power_saving(exe):
+    """在 Windows 图形设置里把 exe 设成「节能」。写不进去抛出 OSError。"""
+    set_preference(exe, POWER_SAVING)
 
 
 def _use_power_saving(exe, log, restart):
@@ -191,7 +202,10 @@ class FreshFrames:
         frame = self.camera.grab(new_frame_only=True)
         if frame is not None:
             self.last, self.fresh = frame, True
-            self.dark = is_black(frame)
+            # 截屏对象自己算过就沿用：只抓窗口时（wgc_capture.GameCamera）为了判断"Apex 一直在前台却没有画面"
+            # 已经对这张图算过一遍，这里再算一遍是同一张图扫两次（2560×1440 约 46 µs）
+            known = getattr(self.camera, "dark", None)
+            self.dark = is_black(frame) if known is None else bool(known)
             self.black += self.dark
             return frame
         self.fresh = False

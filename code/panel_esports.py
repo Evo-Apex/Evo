@@ -33,6 +33,8 @@
 - 关注（2026-11-20 用户要的；follows.py，名单存在 settings.json）：POST /esports/follow/<选手> 关注 / 取消，
   POST /esports/follow-notify 开 / 关开播通知（托盘里的 Evo 在后台查，follow_alerts.py）；电竞页最上面"我关注的"一块、
   两页上的星星按钮都用它们（_esports_follow.html）
+- 推荐主播（2026-12-08，反馈版 #136）：电竞页「正在进行」标题那行（"赛事管理员"左边）的"推荐主播"、主播的看直播页名单最下面一行，点了是同一个弹窗
+  （_esports_recommend.html），POST /esports/recommend 交给 recommend.py 发到统计服务器；赛管在后台审，玩家看不到结果
 这个文件不加载识别用的库。规则见 docs/面板.md"赛事页""看直播页"。
 """
 
@@ -42,7 +44,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 
@@ -58,11 +60,15 @@ import game_detect
 import live_status
 import map_rotation
 import qr
+import recommend
 import scrims_data
+import twitch_chat
 import watch_bilibili
 import watch_douyin
 import watch_douyu
+import watch_proxy
 import watch_twitch
+from paths import CONFIG_DIR, PANEL_DIR
 
 bp = Blueprint("esports", __name__)
 WEEKDAYS = "一二三四五六日"
@@ -87,9 +93,10 @@ _playing = {}  # 格子 → 正在中转的那一路（每格一次只播一路�
 _chats = {}    # 格子 → 正在转的那一路抖音弹幕（同上，每格一次只转一路）
 _playing_lock = threading.Lock()
 # 训练赛积分（/esports/scrims，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作）
-SCRIMS_LIVE = 75 * 60  # 秒：最新的一场最后一局开始以后这么久以内算"进行中"（他的文件里没有状态这一项，先按时间猜，见 todo.md）
-SCRIMS_STALE = 3600  # 秒：统计服务器这么久没从他网站上问成功，写"更新异常"
-SCRIMS_POWERED_URL = "https://bohedata.site"  # 页面最底下的署名点了打开的（他要求至少一个能点到官网的入口）
+SCRIMS_LIVE = 75 * 60  # 秒：赛事通知里没有这一场时，最新的一场最后一局开始以后这么久以内算"进行中"（按时间猜）
+SCRIMS_STALE = 3600  # 秒：统计服务器这么久没从他网站上问成功，写"更新异常"（赛事通知这么久没更新就不用它的状态）
+SCRIMS_NEXT_GRACE = 2 * 3600  # 秒："下一场"：赛程上的开始时间过了这么久、还没有比分的也还算（他写"等待比赛比分"）
+SCRIMS_POWERED_URL = "https://www.bohedata.site/"  # 页面最底下的署名点了打开的（他要求至少一个能点到官网的入口；12-05 换成带 www 的，不带的已经解析不到）
 EVENT_CODE_RE = re.compile(r"\s+[0-9a-f]{6}$")  # "INTL LAN cb8203" 末尾的编号（好读的名字等他给）
 log = logging.getLogger("evo")
 _status = {"at": 0.0, "found": {}}  # 上次查到的：{选手 id: live_status 的结果}
@@ -192,10 +199,73 @@ def follow_config(data):
             "notify_url": url_for("esports.follow_notify"), "token": current_app.config["TOKEN"], "max": follows.MAX}
 
 
+def recommend_config():
+    """推荐主播的弹窗要的（_esports_recommend.html）：提交的地址、面板的口令、平台和认哪些网站（和服务器一样）、理由最多几个字。"""
+    return {"url": url_for("esports.recommend_post"), "token": current_app.config["TOKEN"], "hosts": recommend.HOSTS,
+            "platforms": [[key, recommend.platform_name(key)] for key in recommend.HOSTS],
+            "kinds": [["player", "职业选手", "在职业战队打比赛"], ["streamer", "主播", "不在职业战队"]],
+            "reason_max": recommend.REASON_MAX, "url_max": recommend.URL_MAX}
+
+
+@bp.post("/esports/recommend")
+def recommend_post():
+    """推荐主播：表单里 url、kind、platform、reason，回 recommend.create 的结果（{"ok"} 或 {"ok": False, "error", "field"}）。"""
+    form = request.form
+    return jsonify(recommend.create(form.get("url", ""), form.get("kind", ""), form.get("platform", ""), form.get("reason", "")))
+
+
 @bp.app_context_processor
 def _follow_context():
-    """设置页的"开播通知"开关要的（每个页面都能用）：开没开、关注了几位。"""
-    return {"esports_follow": {"notify": follows.notify() is True, "count": len(follows.ids())}}
+    """设置页的"开播通知"和"直播独立代理"要的（每个页面都能用）。"""
+    return {
+        "esports_follow": {"notify": follows.notify() is True, "count": len(follows.ids())},
+        "esports_proxy": watch_proxy.view(),
+    }
+
+
+@bp.post("/esports/proxy")
+def proxy_setting():
+    """设置页"直播独立代理"（Issue #17）：保存开关与 HTTP 代理地址，只影响 Evo 的境外直播平台请求，不改系统代理。
+    开关照旧提交、跳回这一栏；代理地址改了就存（页面脚本带 X-Evo-Fetch: 1，回 {ok, text}，结果写在那一行下面，
+    同 panel_app.setting_saved；docs/面板.md"改了就存"）。话越短越好（2026-12-05"文字说明越少越好"）。"""
+    on = (request.form.get("on") == "1") if "on" in request.form else None
+    address = request.form.get("url") if "url" in request.form else None
+    is_fetch = request.headers.get("X-Evo-Fetch") == "1"
+    try:
+        state = watch_proxy.save(enabled_flag=on, address=address)
+    except watch_proxy.ProxyConfigError as e:
+        if is_fetch:
+            return jsonify(ok=False, text=f"没保存：{e}"), 400
+        flash(str(e), "error")
+        return redirect(url_for("settings") + "#h-follow")
+    live_status.retry_twitch()
+    with _status_lock:
+        _status["at"] = 0.0
+    follow_alerts.wake.set()
+    if on is True:
+        msg = "已开启直播独立代理" if state["valid"] else "已开启直播独立代理，还要填代理地址"
+        log.info("直播代理：已开启（%s），仅境外直播平台走代理", state["display"] or "还没填地址")
+    elif on is False:
+        msg = "已关闭直播独立代理"
+        log.info("直播代理：已关闭")
+    else:
+        if not state["valid"]:
+            msg = "已清空"
+        else:
+            msg = "已保存" if state["enabled"] else "已保存，打开上面的开关才生效"
+        log.info("直播代理：更新地址为 %s", state["display"] or "（空）")
+    if is_fetch:
+        return jsonify(ok=True, text=msg, proxy={k: state[k] for k in ("enabled", "valid", "display")})
+    flash(msg, "ok")
+    return redirect(url_for("settings") + "#h-follow")
+
+
+@bp.post("/esports/proxy/test")
+def proxy_test():
+    """测试直播独立代理能否经 CONNECT 隧道连上 Twitch（只测试代理连通性，不修改设置或系统代理）。"""
+    address = request.form.get("url") if "url" in request.form else None
+    result = watch_proxy.test_proxy(address)
+    return jsonify(**result)
 
 
 @bp.post("/esports/follow/<player_id>")
@@ -246,7 +316,7 @@ def page():
         # 主播名单（赛程文件里有才有这一块）：先照名单的顺序画出来，谁在播由页面里的脚本问 /esports/live
         streamers=[{**member(s, s.get("team", "")), "watch": url_for("esports.streamers", p=s["id"])}
                    for s in esports_data.streamers(data)],
-        follow=follow_config(data))
+        follow=follow_config(data), rec=recommend_config())
 
 
 # ---------- 训练赛积分（电竞页的子页，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作）----------
@@ -270,6 +340,101 @@ def span_text(seconds):
     return f"{hours} 小时" if hours < 48 else f"{hours // 24} 天"
 
 
+def load_legends():
+    """他文件里的英雄编号 → {"zh": 中文名, "icon": static 里的图标（没有是 None）}，按 config/legends.json。
+    键只留字母和数字（他写 "madmaggie"，我们的编号是 "mad_maggie"）。"""
+    try:
+        legends = json.loads((CONFIG_DIR / "legends.json").read_text(encoding="utf-8"))["legends"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    folder = PANEL_DIR / "static" / "legends"
+    return {re.sub(r"[^0-9a-z]", "", key): {"zh": info.get("zh") or key,
+                                            "icon": f"legends/{key}.svg" if (folder / f"{key}.svg").is_file() else None}
+            for key, info in legends.items()}
+
+
+LEGENDS = load_legends()
+
+
+def legend(key):
+    """英雄编号（"wraith"）→ {"zh", "icon"}；认不出的照原样写编号、没有图标；没有编号返回 None。"""
+    if not key:
+        return None
+    return LEGENDS.get(re.sub(r"[^0-9a-z]", "", key.casefold())) or {"zh": key, "icon": None}
+
+
+def survival_text(seconds):
+    """存活时间："18 分 03 秒"。"""
+    return f"{seconds // 60} 分 {seconds % 60:02d} 秒"
+
+
+def _player_tip(n, map_name, player):
+    """选手一局的格子上写的（鼠标停上去、读屏念的）："第 1 局 · 世界尽头：艾许，7 杀，1130 伤害，2 助攻，7 击倒，存活 18 分 03 秒"。"""
+    found = legend(player["legend"])
+    parts = [found["zh"]] if found else []
+    for key, unit in (("kills", "杀"), ("damage", "伤害"), ("assists", "助攻"), ("knocks", "击倒")):
+        if player[key] is not None:
+            parts.append(f"{player[key]} {unit}")
+    if player["survival"] is not None:
+        parts.append("存活 " + survival_text(player["survival"]))
+    return f"第 {n} 局" + (f" · {map_name}" if map_name else "") + "：" + "，".join(parts)
+
+
+def team_players(cols, games):
+    """一支队这一场的选手（12-05 起他的文件里有）：按第一次出场的顺序，每人 {"name", "legend": 用得最多的英雄（legend()）,
+    "line": 合计（"伤害 7230 · 助攻 12 · 击倒 20"）, "kills": 合计击杀, "cells": 每一局一格 {"kills", "damage", "icon", "tip"}
+    或 None（这局没上）}。games：{第几局: (地图, 这队这局的成绩)}。没有选手数据返回 []。"""
+    roster = {}
+    for col in cols:
+        got = games.get(col["n"])
+        for player in (got[1].get("players") or []) if got else []:
+            mine = roster.setdefault(player["id"] or player["name"], {"name": player["name"], "games": {}})
+            mine["name"] = player["name"]
+            mine["games"][col["n"]] = (got[0], player)
+    out = []
+    for mine in roster.values():
+        played = [player for _, player in mine["games"].values()]
+        total = {key: sum(p[key] for p in played if p[key] is not None) if any(p[key] is not None for p in played) else None
+                 for key in ("kills", "damage", "assists", "knocks")}
+        picks = [p["legend"] for p in played if p["legend"]]
+        line = " · ".join(f"{label} {total[key]}" for key, label in (("damage", "伤害"), ("assists", "助攻"), ("knocks", "击倒"))
+                          if total[key] is not None)
+        cells = []
+        for col in cols:
+            got = mine["games"].get(col["n"])
+            if not got:
+                cells.append(None)
+                continue
+            found = legend(got[1]["legend"])
+            cells.append({"kills": got[1]["kills"], "damage": got[1]["damage"], "icon": found["icon"] if found else None,
+                          "tip": _player_tip(col["n"], got[0], got[1])})
+        out.append({"name": mine["name"], "legend": legend(max(set(picks), key=picks.count)) if picks else None,
+                    "line": line, "kills": total["kills"], "cells": cells})
+    return out
+
+
+def notice_states(got):
+    """赛事通知里每一场训练赛的状态：{积分里那一场的 id: "live" / "ended" / ...}。他通知里的 id 是 "eternal-lobby-" + 那一场的 id。
+    通知太久没更新（SCRIMS_STALE）就不用（回 {}，照旧按时间猜）。"""
+    notices = got.get("notices")
+    if not notices or got.get("notices_lag") is not None and got["notices_lag"] > SCRIMS_STALE:
+        return {}
+    return {n["id"].rsplit("-", 1)[-1]: n["status"] for n in notices["events"] if n["type"] == "scrim" and "-lobby-" in n["id"]}
+
+
+def next_scrim(got, now):
+    """赛事通知里接下来的第一场训练赛：{"day": "明天", "weekday": "周一", "time": "23:00", "name": 他写的名字（"AvB (+CvD)"）}；
+    没有返回 None。开始时间过了还没比分的，SCRIMS_NEXT_GRACE 以内也算（他还写着"即将开始"）。"""
+    notices = got.get("notices")
+    soon = [n for n in (notices or {}).get("events") or []
+            if n["type"] == "scrim" and n["status"] == "upcoming" and n["start"] >= now.timestamp() - SCRIMS_NEXT_GRACE]
+    if not soon:
+        return None
+    first = min(soon, key=lambda n: n["start"])
+    start = datetime.fromtimestamp(first["start"]).astimezone()
+    return {"day": day_text(start, now), "weekday": f"周{WEEKDAYS[start.weekday()]}", "time": f"{start:%H:%M}", "name": first["name"]}
+
+
 def _place_tip(n, map_name, result):
     """鼠标停在一局的名次上写的（读屏软件也念它）："第 2 局 · 世界尽头：第 1 名，13 杀，25 分"。"""
     parts = [f"第 {result['placement']} 名"]
@@ -285,9 +450,11 @@ def scrims_view(got, logos, selected, now):
     selected：选的是哪一场（网址里的 e，没有、找不到就看最新的一场）；now：电脑现在的时间（带时区）。
     返回 {"off", "error", "fresh": 是不是这次下载的, "fetched_text": 下载的时间, "stale_for": 服务器多久没更新（不到一小时是 None）,
     "events": 上面一排卡片, "board": 选的那一场, "cols": 每一局（第几局、地图、开始时间）, "rows": 积分榜每一行, "updated": 他更新的时间}。
-    进行中 / 已结束：文件里没有状态，最新的一场最后一局开始后 SCRIMS_LIVE 以内算进行中；服务器太久没更新时最新的那一场写"更新异常"。"""
+    进行中 / 已结束：照赛事通知（他的规则是两小时没有新比分算结束）；通知里没有这一场、通知太久没更新时，最新的一场最后一局
+    开始后 SCRIMS_LIVE 以内算进行中。服务器太久没更新积分时最新的那一场写"更新异常"。
+    "next"：赛程上的下一场训练赛（next_scrim）；积分榜每一行的 "players"：team_players()，点队名展开看。"""
     out = {"off": got["off"], "error": got["error"], "fresh": got["ok"], "fetched_text": None, "stale_for": None,
-           "events": [], "board": None, "cols": [], "rows": [], "updated": None, "powered_url": SCRIMS_POWERED_URL}
+           "events": [], "board": None, "cols": [], "rows": [], "updated": None, "next": None, "powered_url": SCRIMS_POWERED_URL}
     feed = got["feed"]
     if got["off"] or not feed:
         return out
@@ -299,9 +466,14 @@ def scrims_view(got, logos, selected, now):
         out["stale_for"] = span_text(got["lag"])
     newest = feed["events"][0]
     chosen = next((e for e in feed["events"] if e["id"] == selected), newest)
+    states = notice_states(got)
+    out["next"] = next_scrim(got, now)
     for e in feed["events"]:
         last = datetime.fromtimestamp(e["last"]).astimezone() if e["last"] else None
-        live = e is newest and not stale and last is not None and 0 <= now.timestamp() - e["last"] < SCRIMS_LIVE
+        if states.get(e["id"]) in ("live", "ended"):
+            live = states[e["id"]] == "live" and not (stale and e is newest)
+        else:
+            live = e is newest and not stale and last is not None and 0 <= now.timestamp() - e["last"] < SCRIMS_LIVE
         out["events"].append({
             "id": e["id"], "name": EVENT_CODE_RE.sub("", e["name"]) or e["name"],
             "day": day_text(last, now) if last else "", "weekday": f"周{WEEKDAYS[last.weekday()]}" if last else "",
@@ -324,7 +496,7 @@ def scrims_view(got, logos, selected, now):
                           "tip": _place_tip(col["n"], got_game[0], got_game[1])} if got_game else None)
         out["rows"].append({"rank": s["rank"], "name": s["name"], "initial": next((ch for ch in s["name"] if ch.isalnum()), "?").upper(),
                             "logo": logos.get(team_key(s["name"])), "points": s["total_points"], "kills": s["total_kills"],
-                            "cells": cells})
+                            "cells": cells, "players": team_players(out["cols"], games)})
     if feed["generated"]:
         made = datetime.fromtimestamp(feed["generated"]).astimezone()
         out["updated"] = f"{made:%H:%M}" if made.date() == now.date() else f"{day_text(made, now)} {made:%H:%M}"
@@ -339,6 +511,11 @@ def scrims():
     got = scrims_data.get()
     if got["error"]:
         log.info("训练赛积分：没下载到（%s）%s", got["error"], "，先用上次存下的" if got["feed"] else "")
+    return render_template("esports_scrims.html", **scrims_view(got, team_logos(), request.args.get("e", ""), now))
+
+
+def team_logos():
+    """{team_key(队名): 队徽地址}：电竞页赛程文件里存着的队徽（不为它另外下载）。训练赛积分、每周总结用。"""
     saved = esports_data.cached()
     data = saved["data"] if saved else None
     logos = {}
@@ -346,7 +523,127 @@ def scrims():
         url = esports_data.logo_url(data, name)
         if url:
             logos[team_key(name)] = url
-    return render_template("esports_scrims.html", **scrims_view(got, logos, request.args.get("e", ""), now))
+    return logos
+
+
+# ---------- 每周总结（电竞页的子页，2026-12-05，和 APEX DATA TOOLBOX · 薄荷佬合作）----------
+# 三张榜各自的列：(键, 列头, 格式, 越小越好)。格式：rate 百分数、avg1 / avg2 一位 / 两位小数、int 整数
+WEEKLY_BOARDS = {
+    "teams": {"label": "队伍", "sort": "avg_points", "cols": [
+        ("games", "局数", "int", False), ("avg_points", "场均积分", "avg1", False), ("avg_kills", "场均击杀", "avg1", False),
+        ("avg_placement", "平均名次", "avg1", True), ("top10_rate", "前十率", "rate", False), ("top5_rate", "前五率", "rate", False),
+        ("top3_rate", "前三率", "rate", False), ("wins_count", "吃鸡", "int", False), ("total_points", "总积分", "int", False)]},
+    "players": {"label": "选手", "sort": "avg_damage", "cols": [
+        ("games", "局数", "int", False), ("avg_damage", "场均伤害", "int", False), ("avg_kills", "场均击杀", "avg2", False),
+        ("avg_assists", "场均助攻", "avg2", False), ("avg_knocks", "场均击倒", "avg2", False),
+        ("total_damage", "总伤害", "int", False), ("total_kills", "总击杀", "int", False)]},
+    "legends": {"label": "英雄", "sort": "pick_rate", "cols": [
+        ("pick_rate", "出场率", "rate", False), ("picks", "使用次数", "int", False), ("player_count", "选手数", "int", False),
+        ("team_count", "队伍数", "int", False)]},
+}
+
+
+def number_text(value, kind):
+    """榜上的数：0.6136 → "61.4%"（rate）、9.86 → "9.9"（avg1）、1282.29 → "1282"（int）；没有写 "—"。"""
+    if value is None:
+        return "—"
+    if kind == "rate":
+        return f"{value * 100:.1f}%"
+    if kind in ("avg1", "avg2"):
+        return f"{value:.{kind[-1]}f}"
+    return f"{round(value)}"
+
+
+def weekly_view(got, logos, args, now):
+    """每周总结页要显示的。got：scrims_data.get(kind="weekly") 的；args：网址里的 w（哪一周，周一的日期）、r（赛区）、
+    m（地图，all 是全部）、b（榜：teams / players / legends）、s（按哪一列排）、o（asc / desc）；选的不在就用第一个、默认的。
+    队伍和选手榜只列够局数的（他定的：全部地图至少 minimum.all 局、单张图至少 minimum.map 局）。"""
+    out = {"off": got["off"], "error": got["error"], "fresh": got["ok"], "fetched_text": None, "stale_for": None,
+           "weeks": [], "week": None, "regions": [], "maps": [], "boards": [], "board": None, "cols": [], "rows": [],
+           "hidden": 0, "minimum": 0, "scope_games": None, "updated": None, "powered_url": SCRIMS_POWERED_URL}
+    feed = got["feed"]
+    if got["off"] or not feed:
+        return out
+    if got["fetched"]:
+        fetched = datetime.fromtimestamp(got["fetched"]).astimezone()
+        out["fetched_text"] = f"{day_text(fetched, now)} {fetched:%H:%M}"
+    if got["lag"] is not None and got["lag"] > SCRIMS_STALE:
+        out["stale_for"] = span_text(got["lag"])
+    if feed["generated"]:
+        made = datetime.fromtimestamp(feed["generated"]).astimezone()
+        out["updated"] = f"{made:%H:%M}" if made.date() == now.date() else f"{day_text(made, now)} {made:%H:%M}"
+
+    week = next((w for w in feed["weeks"] if w["start"] == args.get("w")), feed["weeks"][0])
+    region = next((r for r in week["regions"] if r["name"] == args.get("r")), week["regions"][0])
+    scope = next((s for s in region["scopes"] if s["map"] == args.get("m")), region["scopes"][0])
+    board_key = args.get("b") if args.get("b") in WEEKLY_BOARDS else "teams"
+    board = WEEKLY_BOARDS[board_key]
+    cols = {key: (label, kind, low) for key, label, kind, low in board["cols"]}
+    sort = args.get("s") if args.get("s") in cols else board["sort"]
+    order = args.get("o") if args.get("o") in ("asc", "desc") else ("asc" if cols[sort][2] else "desc")
+    here = {"w": week["start"], "r": region["name"], "m": scope["map"], "b": board_key}
+
+    def link(anchor=True, **change):
+        return url_for("esports.weekly", **{**here, **change}, **({"_anchor": "wk-board"} if anchor else {}))
+
+    for w in feed["weeks"]:
+        start = datetime.strptime(w["start"], "%Y-%m-%d")
+        end = start + timedelta(days=6)
+        first = w["regions"][0]["scopes"][0]
+        out["weeks"].append({"start": w["start"], "label": f"{start:%m-%d} – {end:%m-%d}", "live": w["live"],
+                             "games": first["games"] if first["map"] == "all" else None, "on": w is week,
+                             "url": url_for("esports.weekly", w=w["start"], b=board_key)})
+    if len(week["regions"]) > 1:
+        out["regions"] = [{"name": r["name"], "on": r is region, "url": link(r=r["name"], m="all")} for r in week["regions"]]
+    out["maps"] = [{"name": "全部地图" if s["map"] == "all" else map_rotation.zh_map(s["map"]), "games": s["games"],
+                    "on": s is scope, "url": link(m=s["map"])} for s in region["scopes"]]
+    out["boards"] = [{"key": key, "label": b["label"], "on": key == board_key, "url": link(b=key)} for key, b in WEEKLY_BOARDS.items()]
+    out["board"] = {"key": board_key, "label": board["label"], "week": out["weeks"][feed["weeks"].index(week)]["label"],
+                    "map": next(m["name"] for m in out["maps"] if m["on"]), "live": week["live"]}
+    out["scope_games"] = scope["games"]
+
+    rows = list(scope[board_key])
+    if board_key != "legends":
+        out["minimum"] = feed["minimum"]["all" if scope["map"] == "all" else "map"]
+        kept = [r for r in rows if (r.get("games") or 0) >= out["minimum"]]
+        out["hidden"] = len(rows) - len(kept)
+        rows = kept
+    present = [r for r in rows if r.get(sort) is not None]
+    present.sort(key=lambda r: (r[sort], -(r.get("games") or r.get("picks") or 0)), reverse=(order == "desc"))
+    rows = present + [r for r in rows if r.get(sort) is None]
+    top = max((r[sort] for r in present), default=0) or 0
+    for key, label, kind, low in board["cols"]:
+        on = key == sort
+        flip = "asc" if order == "desc" else "desc"
+        out["cols"].append({"key": key, "label": label, "on": on, "aria": ("ascending" if order == "asc" else "descending") if on else None,
+                            "arrow": order if on else None, "url": link(s=key, o=flip if on else ("asc" if low else "desc"))})
+    for i, r in enumerate(rows, 1):
+        cells = []
+        for key, label, kind, low in board["cols"]:
+            value = r.get(key)
+            bar = round(value / top * 100) if key == sort and not low and top and value is not None else None
+            cells.append({"text": number_text(value, kind), "on": key == sort, "bar": bar})
+        row = {"rank": i, "name": r["name"], "cells": cells}
+        if board_key == "teams":
+            row.update(logo=logos.get(team_key(r["name"])), initial=next((ch for ch in r["name"] if ch.isalnum()), "?").upper())
+        elif board_key == "players":
+            row["team"] = r.get("team_name") or ""
+        else:
+            found = legend(r["name"])
+            row.update(name=found["zh"], icon=found["icon"])
+        out["rows"].append(row)
+    return out
+
+
+@bp.route("/esports/weekly")
+def weekly():
+    """电竞页的子页「每周总结」（esports_weekly.html）：Eternal 职业训练赛每周的队伍、选手、英雄榜。打开时下载一次
+    （scrims_data.get(kind="weekly")，60 秒内不重下），不在后台下载。选周、地图、榜和排序都写在网址里（weekly_view）。"""
+    now = datetime.now().astimezone()
+    got = scrims_data.get(kind="weekly")
+    if got["error"]:
+        log.info("每周总结：没下载到（%s）%s", got["error"], "，先用上次存下的" if got["feed"] else "")
+    return render_template("esports_weekly.html", **weekly_view(got, team_logos(), request.args, now))
 
 
 @bp.get("/esports/live")
@@ -379,11 +676,14 @@ def status_view(got):
 
 def watch_page_data(data, members, selected, status_url):
     """看直播页里的脚本要的东西（赛事的和主播的一样）。"""
+    proxy = watch_proxy.view()
     return {"players": members, "platforms": data["platforms"], "selected": selected,
             "status_url": status_url, "game_url": url_for("esports.game"),
             "mpegts_url": url_for("static", filename="vendor/mpegts.js"), "token": current_app.config["TOKEN"],
             "failed_url": url_for("esports.play_failed", player_id="_").rsplit("/", 1)[0] + "/",  # 后面接选手 id
             "follow": follow_config(data),  # 关注（星星按钮、名单最上面"我关注的"一组）
+            "proxy": {"enabled": proxy["enabled"], "valid": proxy["valid"], "display": proxy["display"],
+                      "settings_url": url_for("settings") + "#h-follow"},
             # 要登录才能看高画质的平台：现在登录着没有（打开页面时隔 6 小时向平台核对一次）、登录用的三个接口
             "accounts": {key: module.account(check=True) for key, module in {**LOGINS, **WINDOW_LOGINS}.items()},
             # window：登录是可选的、在另开的小窗口里登录（斗鱼）；没有这一项的是扫码登录、登录了才用 Evo 自己的播放器（B站）
@@ -406,7 +706,7 @@ def streamers():
     selected = wanted if wanted in ids else None
     return render_template(
         "esports_watch.html", solo=True, noun="主播", teams=[], team_count=len(members), total=len(members), selected=selected,
-        event={"name": "主播", "stage": "", "state": None, "mark": None}, members=members,
+        event={"name": "主播", "stage": "", "state": None, "mark": None}, members=members, rec=recommend_config(),
         page_data={**watch_page_data(data, members, selected, url_for("esports.streamers_status")), "solo": True, "noun": "主播"})
 
 
@@ -540,25 +840,35 @@ def danmaku_info(player_id):
         return jsonify(ok=False, reason="upstream", detail=str(e))
     if found is None:
         return jsonify(ok=False, reason="unsupported"), 404
-    if found["platform"] == "douyin":  # 抖音：页面连不了，连面板的这个地址，由 Evo 的后台去连抖音再转过来
+    if found["platform"] == "douyin" or (found["platform"] == "twitch" and watch_proxy.uses_proxy("twitch")):
+        # 抖音（页面带不了 Cookie/来源页）或开启独立代理时的 Twitch（不改系统代理）：由 Evo 后台连弹幕再转给页面
         found = {**found, "feed": url_for("esports.danmaku_feed", player_id=player_id, s=_slot(), t=current_app.config["TOKEN"])}
     return jsonify(ok=True, **found)
 
 
 @bp.get("/esports/danmaku-feed/<player_id>")
 def danmaku_feed(player_id):
-    """抖音的弹幕（douyin_chat.py）：Evo 的后台连抖音的弹幕服务器，把弹幕一条条转给页面（text/event-stream，每条是 {"text": 内容}）。
-    要带面板的口令（别的网页不能让 Evo 去连平台）；每一格一次只转一路。页面断开就跟着断开抖音。连不上回 502 和原因。"""
+    """后台转发弹幕（抖音 douyin_chat.py，或开启直播独立代理时的 Twitch twitch_chat.py）：
+    把弹幕一条条转给页面（text/event-stream，每条是 {"text": 内容}，可选带 "color"）。
+    要带面板的口令（别的网页不能让 Evo 去连平台）；每一格一次只转一路。页面断开就跟着断开平台。连不上回 502 和原因。"""
     if not _valid_token():
         abort(403)
     player = _player(player_id)
-    if player is None or player["platform"] != "douyin" or not danmaku.supported("douyin"):
+    if player is None:
+        abort(404)
+    platform = player["platform"]
+    if platform == "douyin" and danmaku.supported("douyin"):
+        opener_cls = douyin_chat.Feed
+    elif platform == "twitch" and watch_proxy.uses_proxy("twitch") and danmaku.supported("twitch"):
+        opener_cls = twitch_chat.Feed
+    else:
         abort(404)
     try:
-        feed = douyin_chat.Feed(player["room"])
-    except Exception as e:  # noqa: BLE001  没开播、连不上、被拒绝：页面就不显示弹幕
-        log.info("看直播：douyin 房间 %s 的弹幕没连上：%s", player["room"], e)
-        return jsonify(ok=False, reason="upstream", detail=str(e)), 502
+        feed = opener_cls(player["room"])
+    except Exception as e:  # noqa: BLE001  没开播、代理不可用、连不上、被拒绝：页面就不显示弹幕
+        log.info("看直播：%s 房间 %s 的弹幕没连上：%s", platform, player["room"], e)
+        reason = "unreachable" if platform == "twitch" and watch_proxy.uses_proxy("twitch") else "upstream"
+        return jsonify(ok=False, reason=reason, detail=str(e)), 502
     slot = _slot()
     with _playing_lock:
         old, _chats[slot] = _chats.get(slot), feed
@@ -571,17 +881,18 @@ def danmaku_feed(player_id):
         quiet = time.monotonic()
         try:
             for batch in feed.texts():
-                for text in batch[:20]:  # 一次最多转 20 条：再多页面也显示不下
-                    yield "data: " + json.dumps({"text": text}, ensure_ascii=False) + "\n\n"
+                for item in batch[:20]:  # 一次最多转 20 条：再多页面也显示不下
+                    payload = item if isinstance(item, dict) else {"text": item}
+                    yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
                 if batch:
                     quiet = time.monotonic()
                 elif time.monotonic() - quiet > 15:  # 没有弹幕时隔一会儿发一行空的：页面走了这里才发现得了
                     quiet = time.monotonic()
                     yield ": keep\n\n"
-        except douyin_chat.ChatError as e:
-            log.info("看直播：douyin 房间 %s 的弹幕断了：%s", room, e)
+        except (douyin_chat.ChatError, twitch_chat.ChatError) as e:
+            log.info("看直播：%s 房间 %s 的弹幕断了：%s", platform, room, e)
 
-    log.info("看直播：开始转 douyin 房间 %s 的弹幕", room)
+    log.info("看直播：开始转 %s 房间 %s 的弹幕", platform, room)
     return Response(events(), mimetype="text/event-stream", headers={"Cache-Control": "no-store"})
 
 
@@ -634,7 +945,8 @@ def stream(player_id):
         relay.start()
     except flv_relay.RelayError as e:
         log.info("看直播：%s 房间 %s 播不了：%s", player["platform"], player["room"], e)
-        return jsonify(ok=False, reason=e.code, detail=str(e)), 502
+        reason = "unreachable" if (player["platform"] == "twitch" and watch_proxy.uses_proxy("twitch") and "代理" in str(e)) else e.code
+        return jsonify(ok=False, reason=reason, detail=str(e)), 502
     mimetype = getattr(relay, "mimetype", "video/x-flv")
     mimetype = getattr(relay, "mimetype", mimetype)  # B站：接上以后才知道是 FLV 还是 TS
     log.info("看直播：开始中转 %s 房间 %s（清晰度 %s，%s%s）", player["platform"], player["room"], rate, mimetype,

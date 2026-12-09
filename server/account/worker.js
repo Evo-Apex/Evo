@@ -12,8 +12,9 @@
 // - POST /v1/login {email, code, device, label, nickname?}：核对验证码，对了回 {ok, token, account}；邮箱还没有账户就新建一个
 //   （nickname 是 Evo 建议的昵称：最常打的游戏账号的名字；没有就用邮箱 @ 前面那段）。一个验证码输错 MAX_TRIES 次就作废，
 //   同时来的请求也一样（见 checkCode）；一个邮箱 24 小时里一共输错 FAILS_PER_DAY 次就先锁着（发验证码、登录都回 too_often）
-// - GET  /v1/me：{ok, account: {id, email, nickname, created}}
-// - POST /v1/me {nickname}：改昵称（1–16 个字；现在只有自己看得到，不审核）
+// - GET  /v1/me：{ok, account: {id, email, nickname, created, nick_next}}（nick_next：下次能改昵称的时刻，毫秒；现在就能改是 null）
+// - POST /v1/me {nickname}：改昵称（1–16 个字，不审核）。2026-12-05 起 NICK_WAIT_MS（30 天）只能改一次（用户定的：组队大厅会公开昵称；
+//   注册时那个不算一次，改成和现在一样的不算）；没到时间回 409 nickname_wait {until}
 // - POST /v1/email/code {email}：换邮箱第一步，给新邮箱发验证码（别人用着的邮箱也照发，核对以后才回 email_taken）；
 //   POST /v1/email {email, code}：核对以后换成新邮箱
 // - POST /v1/logout：这把钥匙作废（这台电脑退出登录；云端的备份还在）
@@ -23,9 +24,11 @@
 // - PUT  /v1/backup：上传一份数据库备份（请求体是 gzip 压缩的 SQLite 数据库，最多 MAX_BACKUP）。头里写 X-Evo-Device（这台电脑的编号）、
 //   X-Evo-Label（电脑的名字）、X-Evo-Matches（几局）、X-Evo-Last（最后一局结束的时间）、X-Evo-Version、X-Evo-Schema（表结构版本）。
 //   每台电脑每天（UTC）一份，同一天再传就盖掉；每台电脑只留最近 KEEP_DAYS 份（上传了一份坏的，还能退回前几天的）。
-//   X-Evo-Device 要是这把登录钥匙登录时的那台电脑；一个账户所有电脑的备份加起来最多 MAX_BACKUP_TOTAL
+//   X-Evo-Device 要是这把登录钥匙登录时的那台电脑（对不上回 401 device_mismatch，客户端不会因此退出登录）；一个账户所有电脑的备份加起来最多 MAX_BACKUP_TOTAL
 // - GET  /v1/backups：这个账户所有电脑的备份，新的在前 {ok, backups: [{device, label, day, at, size, matches, last, version, schema}]}
 // - GET  /v1/backup?device=…&day=…：下载一份备份（原样的 gzip）
+// 组队邮件（2026-12-05，docs/组队大厅.md）：组队服务器（server/squad）经 service binding 调 entry.js 的 SquadHooks.mail(账户编号, 种类, 内容)，
+// 这里查出邮箱、用固定的几句话发（squadMail；只走 Cloudflare，腾讯云只能用审核过的验证码模板）。组队服务器不存邮箱。
 // 发验证码：先用 Cloudflare Email Service（env.EMAIL）；它回"今天的额度用完了"时换腾讯云邮件推送再发一次（第二条通道，
 // 2026-12-03 用户定的：上线第一天晚上额度用完，705 个邮箱没登录上。见下面"腾讯云邮件推送"和 docs/底座.md）。
 // 不存 IP 地址、不写日志、不放 Cookie；不回 CORS 头（网页里的脚本没法调）。
@@ -34,6 +37,8 @@
 // 部署见 wrangler.toml 开头；测试：node server/account/test.mjs（不用 wrangler、不联网）
 
 import { rateKey } from "../relay/client_ip.js";
+import { readCappedBytes, readCappedText } from "../relay/body.js";  // 请求体带上限地流式读（2026-12-06）
+import { MAX_SYNC_BODY, readMatches, writeMatches } from "./match_sync.js";
 
 export const CODE_MINUTES = 10;
 export const MAX_TRIES = 5;
@@ -50,6 +55,7 @@ export const MAX_BACKUP = 50 * 1024 * 1024;
 export const MAX_BACKUP_TOTAL = 1024 * 1024 * 1024;  // 一个账户所有电脑的备份加起来最多 1 GB（2026-12-04）
 export const MAX_SESSIONS = 20;      // 一个账户最多同时在几台电脑上登录，多了挤掉最久没用的
 export const NICK_MAX = 16;
+export const NICK_WAIT_MS = 30 * 24 * 3600 * 1000;  // 昵称 30 天只能改一次（2026-12-05 用户定的）
 export const SENDER = { email: "noreply@evotracker.cn", name: "Evo" };
 const MAX_JSON = 4096;
 const TOUCH_MS = 12 * 3600 * 1000;   // 登录钥匙最多 12 小时记一次"最后用过"（每个请求都写太浪费）
@@ -145,8 +151,10 @@ async function limited(limiter, request, env) {
 }
 
 async function readJson(request) {
-  const raw = await request.text();
-  if (raw.length > MAX_JSON) return null;
+  // 带上限地流式读（server/relay/body.js）：以前是 `await request.text()` 再比长度，
+  // 一个 100 MB 的 body 会先被整个读进内存才被拒（2026-12-06）
+  const raw = await readCappedText(request, MAX_JSON);
+  if (raw === null) return null;
   try {
     const body = JSON.parse(raw);
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
@@ -155,33 +163,19 @@ async function readJson(request) {
   }
 }
 
-// 一边读一边数，超过 max 就停（不先把整个请求读进内存）；超了返回 null
-async function readCapped(request, max) {
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
+// 2026-12-06 返工（PR #68 维护者意见第 3 条）：这里原来自己抄了一份 readCapped，
+// 和 server/relay/body.js 是同一段逻辑，改成直接用那里的按字节版本（readCappedBytes），
+// 行为不变：按字节上限、超限返回 null、空 body 返回长度 0 的 Uint8Array。
+
+// nickAt：上次改昵称的时刻（nick_changes 表；没改过是 null）
+function accountView(row, nickAt = null) {
+  const next = nickAt ? nickAt + NICK_WAIT_MS : null;
+  return { id: row.id, email: row.email, nickname: row.nickname, created: row.created_at, nick_next: next && next > Date.now() ? next : null };
 }
 
-function accountView(row) {
-  return { id: row.id, email: row.email, nickname: row.nickname, created: row.created_at };
+async function nickChangedAt(env, accountId) {
+  const row = await env.DB.prepare("SELECT at FROM nick_changes WHERE account_id = ?").bind(accountId).first();
+  return row ? row.at : null;
 }
 
 // ---------- 验证码 ----------
@@ -202,6 +196,62 @@ function mailBody(code, purpose) {
     + `<p>${CODE_MINUTES} 分钟内有效。如果不是你本人在${who}，不用理会这封邮件。</p>`
     + `<p style="color:#5F6670;font-size:13px">— Evo · ${SLOGAN}（evotracker.cn）</p></div>`;
   return { subject: `Evo ${what}验证码：${code}`, text, html };
+}
+
+// ---------- 组队邮件（组队服务器经 entry.js 的 SquadHooks 调） ----------
+
+// 北京时间"12月6日 21:00"
+export function beijingTime(ms) {
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+// 和 server/squad/squad.js 的 MODES、SERVERS 的名字一样
+const SQUAD_MODES = ["排位", "匹配", "双人赛", "外卡", "娱乐"];
+const SQUAD_SERVERS = ["港服", "新加坡服", "日服", "欧服", "美东服", "美西服"];
+
+const SQUAD_TEXT = {
+  applied: (car, info) => ["有人申请上你的车",
+    `${car}有人申请上车${info.pending > 1 ? `（现在有 ${info.pending} 个在等）` : ""}。打开 Evo 的「组队」页同意或拒绝，30 分钟没处理会自动作废。`],
+  soon: (car, info) => ["15 分钟后开打",
+    `${car}15 分钟后开打${info.missing ? `，还差 ${info.missing} 个人，人不齐到点会自动取消` : "，人已经齐了"}。打开 Evo 的「组队」页看队友的 Oopz ID。`],
+  departed: (car) => ["发车了", `${car}人齐了，发车！打开 Evo 的「组队」页看队友的 Oopz ID，去 Oopz 碰头。`],
+};
+
+// 组队邮件的标题和正文（只有固定的几句话，info 里只有模式、服务器的名字和数字，没有玩家写的字）
+export function squadMailBody(kind, info) {
+  const make = SQUAD_TEXT[kind];
+  if (!make || !info || typeof info !== "object") return null;
+  const mode = SQUAD_MODES.includes(info.mode) ? info.mode : "组队";      // 只收认得的名字：邮件里不会出现别的字
+  // 一辆车可以选几个服务器（2026-12-05）：组队服务器传名字的列表；以前传一个名字的也认
+  const server = (Array.isArray(info.server) ? info.server : [info.server]).filter((s) => SQUAD_SERVERS.includes(s)).join("、");
+  const when = Number.isSafeInteger(info.start) ? `${beijingTime(info.start)} 的` : "现在就打的";
+  const car = `${when}${mode}车${server ? `（${server}）` : ""}`;
+  const [title, line] = make(car, { pending: Number(info.pending) || 0, missing: Number(info.missing) || 0 });
+  const text = `Evo · ${SLOGAN}\n\n${line}\n\n不想再收到这种邮件：建车、上车时不勾"也发到我的邮箱"。\n\n— Evo · ${SLOGAN}（evotracker.cn）`;
+  const html = `<div style="font-family:'Microsoft YaHei',sans-serif;font-size:15px;line-height:1.7;color:#17191E">`
+    + `<p style="margin:0 0 20px;font-size:18px;font-weight:700;letter-spacing:2px">EVO`
+    + `<span style="margin-left:10px;color:#0F47C4;letter-spacing:1px">${SLOGAN}</span></p>`
+    + `<p>${line}</p>`
+    + `<p style="color:#5F6670;font-size:13px">不想再收到这种邮件：建车、上车时不勾"也发到我的邮箱"。</p>`
+    + `<p style="color:#5F6670;font-size:13px">— Evo · ${SLOGAN}（evotracker.cn）</p></div>`;
+  return { subject: `Evo 组队：${title}`, text, html };
+}
+
+// 发一封组队邮件：发出去回 true；账户不在了、种类不认识、发不出去回 false（组队服务器那边不管结果）
+export async function squadMail(env, accountId, kind, info) {
+  if (typeof accountId !== "string" || !ACCOUNT.test(accountId) || !env.EMAIL) return false;
+  const body = squadMailBody(kind, info);
+  if (!body) return false;
+  const row = await env.DB.prepare("SELECT email FROM accounts WHERE id = ?").bind(accountId).first();
+  if (!row) return false;
+  try {
+    await env.EMAIL.send({ to: row.email, from: SENDER, ...body });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------- 腾讯云邮件推送（第二条发信通道） ----------
@@ -408,6 +458,7 @@ async function login(env, request) {
   const email = cleanEmail(body?.email);
   if (!email) return fail("bad_email");
   const device = typeof body.device === "string" && DEVICE.test(body.device) ? body.device : null;
+  const scope = body.scope === "android" ? "android" : "desktop";
   if (!device) return fail("bad_request");
   const wrong = await checkCode(env, email, "login", typeof body.code === "string" ? body.code.trim() : "");
   if (wrong) return wrong;
@@ -425,15 +476,16 @@ async function login(env, request) {
   const token = newToken();
   const label = cleanText(body.label, 40) || "电脑";
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO sessions (h, account_id, device, label, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(await sha256(token), account.id, device, label, now, now),
+    env.DB.prepare("INSERT INTO sessions (h, account_id, device, label, created_at, seen_at, scope) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(await sha256(token), account.id, device, label, now, now, scope),
     // 同一台电脑以前登录过的钥匙作废（重新登录就换一把新的）
-    env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND device = ? AND created_at < ?").bind(account.id, device, now),
+    env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND device = ? AND scope = ? AND created_at < ?")
+      .bind(account.id, device, scope, now),
     env.DB.prepare(`DELETE FROM sessions WHERE account_id = ? AND h NOT IN (SELECT h FROM sessions WHERE account_id = ?
       ORDER BY seen_at DESC LIMIT ${MAX_SESSIONS})`).bind(account.id, account.id),
     env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE id = ?").bind(now, account.id),
   ]);
-  return reply({ ok: true, token, account: accountView(account) });
+  return reply({ ok: true, token, account: accountView(account), scope });
 }
 
 // 请求里的登录钥匙 → {account, session}；没带、不对、作废了都是 null
@@ -442,7 +494,7 @@ async function signedIn(env, request) {
   if (!match || !TOKEN.test(match[1])) return null;
   const h = await sha256(match[1]);
   const row = await env.DB.prepare(
-    "SELECT s.h, s.device, s.label, s.seen_at AS s_seen, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.h = ?",
+    "SELECT s.h, s.device, s.label, s.scope, s.seen_at AS s_seen, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.h = ?",
   ).bind(h).first();
   if (!row) return null;
   const now = Date.now();
@@ -452,7 +504,25 @@ async function signedIn(env, request) {
       env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE id = ?").bind(now, row.id),
     ]);
   }
-  return { account: row, session: { h, device: row.device, label: row.label } };
+  return { account: row, session: { h, device: row.device, label: row.label, scope: row.scope } };
+}
+
+async function matchSync(env, request, url, me) {
+  let result;
+  if (request.method === "GET") {
+    result = await readMatches(env.DB, me.account.id, url.searchParams.get("after") ?? "0");
+  } else {
+    const bytes = await readCappedBytes(request, MAX_SYNC_BODY);
+    if (!bytes) return fail("too_big", 413);
+    let payload;
+    try {
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      return fail("bad_request");
+    }
+    result = await writeMatches(env.DB, me, payload);
+  }
+  return result.ok ? reply(result) : fail(result.error, result.status ?? 400);
 }
 
 // ---------- 云备份 ----------
@@ -484,14 +554,16 @@ function headerInt(request, name, [low, high]) {
   return Number.isInteger(value) && value >= low && value <= high ? value : null;
 }
 
-// 2026-12-04：只能传登录时那台电脑（X-Evo-Device 要和这把登录钥匙的设备编号一样；Evo 两处用的是同一个编号，
-// 对不上多半是设备编号丢了，回 signed_out 让玩家重新登录就好）——原来随便写一个设备编号就能多占 7 份；
+// 2026-12-04：只能传登录时那台电脑（X-Evo-Device 要和这把登录钥匙的设备编号一样）——原来随便写一个设备编号就能多占 7 份；
+// 2026-12-06：对不上回 401 device_mismatch，不再回 signed_out。回 signed_out 时 Evo 收到 401 会把还好的登录钥匙删掉，
+// 玩家被登出、还得重新收验证码，真正的原因也被掩盖成"还没登录"；现在钥匙留着，Evo 只说"在账户页点「退出登录」，
+// 再用邮箱验证码登录一次"。Evo 登录时把设备编号一起存进 account_login.bin，云备份用它，settings.json 丢了也对得上。
 // 一个账户所有电脑的备份加起来最多 MAX_BACKUP_TOTAL（超了回 too_big，Evo 显示"备份太大，传不上去"）
 async function putBackup(env, request, me) {
   const device = request.headers.get("X-Evo-Device") || "";
   if (!DEVICE.test(device)) return fail("bad_request");
-  if (device !== me.session.device) return fail("signed_out", 401);
-  const body = await readCapped(request, MAX_BACKUP);
+  if (device !== me.session.device) return fail("device_mismatch", 401);
+  const body = await readCappedBytes(request, MAX_BACKUP);
   if (body === null) return fail("too_big", 413);
   if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return fail("bad_request");  // 不是 gzip
   const version = request.headers.get("X-Evo-Version") || "";
@@ -555,8 +627,16 @@ async function changeNickname(env, request, me) {
   const nickname = cleanText(body?.nickname, NICK_MAX + 1);
   if (!nickname) return fail("bad_nickname");
   if ([...nickname].length > NICK_MAX) return fail("nickname_too_long");
-  await env.DB.prepare("UPDATE accounts SET nickname = ? WHERE id = ?").bind(nickname, me.account.id).run();
-  return reply({ ok: true, account: accountView({ ...me.account, nickname }) });
+  const last = await nickChangedAt(env, me.account.id);
+  if (nickname === me.account.nickname) return reply({ ok: true, account: accountView(me.account, last) });
+  const now = Date.now();
+  if (last && now - last < NICK_WAIT_MS) return fail("nickname_wait", 409, { until: last + NICK_WAIT_MS });
+  await env.DB.batch([
+    env.DB.prepare("UPDATE accounts SET nickname = ? WHERE id = ?").bind(nickname, me.account.id),
+    env.DB.prepare("INSERT INTO nick_changes (account_id, at) VALUES (?, ?) ON CONFLICT (account_id) DO UPDATE SET at = excluded.at")
+      .bind(me.account.id, now),
+  ]);
+  return reply({ ok: true, account: accountView({ ...me.account, nickname }, now) });
 }
 
 // 换邮箱第一步：别的账户用着的邮箱也照常发验证码（2026-12-04：原来直接回 email_taken，登录了的人能一个一个试出
@@ -594,12 +674,13 @@ async function changeEmail(env, request, me) {
 const ACCOUNT_HOOKS = [
   { binding: "POOL", count: (r) => ({ contributions: Number(r?.deleted) || 0 }) },
   { binding: "COMMUNITY", count: (r) => ({ presets: Number(r?.presets) || 0 }) },
+  { binding: "SQUAD", count: (r) => ({ squad_cars: Number(r?.cars) || 0 }) },  // 组队大厅（server/squad，2026-12-05）
 ];
 
 async function deleteAccount(env, me) {
   // 先删别的服务里的：哪一个删不掉就整个注销回错、账户原样不动，玩家重试（前面已经删掉的再删一次也没事），
   // 不会出现账户没了、素材和方案还挂在网上
-  const counts = { contributions: 0, presets: 0 };
+  const counts = { contributions: 0, presets: 0, squad_cars: 0 };
   for (const hook of ACCOUNT_HOOKS) {
     if (!env[hook.binding]) continue;
     try {
@@ -613,6 +694,7 @@ async function deleteAccount(env, me) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE account_id = ?").bind(me.account.id),
     env.DB.prepare("DELETE FROM codes WHERE email = ? OR account_id = ?").bind(me.account.email, me.account.id),
+    env.DB.prepare("DELETE FROM nick_changes WHERE account_id = ?").bind(me.account.id),
     env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(me.account.id),
   ]);
   return reply({ ok: true, backups: keys.length, ...counts });
@@ -636,7 +718,7 @@ export default {
 
     // 下面的都要登录
     const routes = {
-      "GET /v1/me": (me) => reply({ ok: true, account: accountView(me.account) }),
+      "GET /v1/me": async (me) => reply({ ok: true, account: accountView(me.account, await nickChangedAt(env, me.account.id)) }),
       "POST /v1/me": (me) => changeNickname(env, request, me),
       "POST /v1/email/code": (me) => emailCode(env, request, me),
       "POST /v1/email": (me) => changeEmail(env, request, me),
@@ -648,12 +730,17 @@ export default {
       "PUT /v1/backup": (me) => putBackup(env, request, me),
       "GET /v1/backups": (me) => listBackups(env, me),
       "GET /v1/backup": (me) => getBackup(env, url, me),
+      "GET /v1/matches": (me) => matchSync(env, request, url, me),
+      "PUT /v1/matches": (me) => matchSync(env, request, url, me),
     };
     const route = routes[`${method} ${pathname}`];
     if (!route) return fail("not_found", 404);
     if (await limited(env.API_LIMITER, request, env)) return fail("too_often", 429, { wait: 60 });
     const me = await signedIn(env, request);
     if (!me) return fail("signed_out", 401);
+    if (me.session.scope === "android" && !["GET /v1/matches", "POST /v1/logout"].includes(`${method} ${pathname}`)) {
+      return fail("forbidden", 403);
+    }
     return route(me);
   },
 
