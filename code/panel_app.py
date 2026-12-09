@@ -396,17 +396,21 @@ app.register_blueprint(panel_squad.bp)  # "组队"页面：组队大厅，建车
 # ---------- 数据库连接：每次网页请求打开一次，请求结束时关闭 ----------
 
 _CLEARED = set()  # 已经取消过旧的大厅校准待确认、补过段位的数据库（每个进程每个数据库只做一次）
+_CLEARED_LOCK = threading.Lock()
 
 
 def db():
     if "db" not in g:
         g.db = storage.connect(app.config["DB"])
-        if app.config["DB"] not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
-            calibration.clear_old_flags(g.db)
-            calibration.drop_misreads(g.db)  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
-            calibration.fix_rps(g.db)  # 以前的局：每一小段只缺一局 RP 的，按前后的段位补上、改过来（见 calibration.py）
-            calibration.fill_ranks(g.db)  # 以前没有段位的局：用前后的大厅、经验值页和各局 RP 补上
-            _CLEARED.add(app.config["DB"])
+        db_key = app.config["DB"]
+        if db_key not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
+            with _CLEARED_LOCK:
+                if db_key not in _CLEARED:
+                    calibration.clear_old_flags(g.db)
+                    calibration.drop_misreads(g.db)  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
+                    calibration.fix_rps(g.db)  # 以前的局：每一小段只缺一局 RP 的，按前后的段位补上、改过来（见 calibration.py）
+                    calibration.fill_ranks(g.db)  # 以前没有段位的局：用前后的大厅、经验值页和各局 RP 补上
+                    _CLEARED.add(db_key)
     return g.db
 
 
