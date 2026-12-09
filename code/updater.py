@@ -933,9 +933,16 @@ def replace_files(target, new, log=print):
         log(f"出错了，恢复原来的版本：{e!r}")
         try:
             for name in copied:
-                _remove(target / name)
+                p = target / name
+                if not p.exists() and not p.is_symlink():
+                    continue
+                try:
+                    _retry(_remove, p)
+                except PermissionError:
+                    # 残缺新文件被杀软锁住删不掉时先改名腾出原路径，优先把旧版本还原回去
+                    _retry(os.replace, p, target / f".evo-failed-{name}-{int(time.time())}")
             for name in moved:
-                os.replace(old / name, target / name)
+                _retry(os.replace, old / name, target / name)
         except OSError as restore_error:
             raise RestoreError(f"更新没装上，也没能恢复原来的版本（{restore_error}）") from e
         reason = e.strerror if isinstance(e, OSError) and e.strerror else e
