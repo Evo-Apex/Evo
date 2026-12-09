@@ -48,6 +48,8 @@ SKIP_CLASSES = frozenset({
     "es-row-name",
     "es-st-name",
     "es-st-team",
+    "sc-event-top",
+    "sc-player-name",
     "watch-p-name",
 })
 TRANSLATABLE_ATTRS = frozenset({

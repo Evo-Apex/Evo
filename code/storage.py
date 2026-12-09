@@ -20,7 +20,7 @@ from pathlib import Path
 import modes
 from paths import DB_PATH
 
-APP_VERSION = "0.8.2"
+APP_VERSION = "0.8.5"
 SCHEMA_VERSION = 9  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
@@ -274,6 +274,19 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
     ).fetchall()
     total = conn.execute(f"SELECT COUNT(*) FROM matches{where}", params).fetchone()[0]
     return rows, total
+
+
+def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None):
+    """这一局在同条件列表（按 ended_at DESC, match_id DESC 排）里排第几（从 0 起）；不在结果里返回 None。"""
+    where, params = _where(mode, only_review, legend, names, between)
+    row = conn.execute(
+        f"SELECT pos FROM ("
+        f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"
+        f"  FROM matches{where}"
+        f") WHERE match_id = ?",
+        [*params, match_id],
+    ).fetchone()
+    return row[0] if row else None
 
 
 def all_matches(conn, names=None):

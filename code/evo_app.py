@@ -33,6 +33,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from ctypes import wintypes
 from logging.handlers import RotatingFileHandler
@@ -164,6 +165,10 @@ def start_update_checker(log, notify, stop, first_delay=UPDATE_FIRST_DELAY):
                     # 点过"以后再说"的版本、已经提醒过的版本都不再弹通知
                     if update_check.available() and app_settings.get("update_notified") != version:
                         notify(ui_lang.t(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。"), ui_lang.t("Evo 有新版本"))
+                        import messages  # 消息中心也记一条（2026-12-05，组队大厅二期）
+
+                        messages.add("update", f"Evo 新版本 {version}", "打开 Evo 查看更新内容、一键更新。", link="/settings",
+                                     key=f"update:{version}")
                         app_settings.set_value("update_notified", version)
             if stop.wait(UPDATE_EVERY):
                 return
@@ -176,6 +181,16 @@ NOTICE_FIRST_DELAY_BACKGROUND = 125  # 开机自启时：等网络连上
 NOTICE_EVERY = 30 * 60  # 之后每 30 分钟读一次（2026-11-01 用户决定）
 NOTICE_AGAIN = 5 * 60  # 打开窗口时，上次读过了 5 分钟就再读一次
 NOTICE_GAME_WAIT = 60  # 有重要公告要提醒、Apex 开着：每分钟看一次游戏关了没有
+NOTICE_ERROR_WAIT = 60  # 检查公告时出错：等一会儿再来，免得出错时空转
+
+
+def thread_error(prefix, e, said):
+    """后台线程出错时写进日志的那句：带上错误类型和内容（OSError 的 repr 不带文件名，查不到是哪个文件），
+    同样的错第一次出现时附上出错位置。返回 (要写的那句或 None, 新的 said)：和上次一样就不再写。"""
+    problem = f"{prefix}（{type(e).__name__}: {e}）"
+    if problem == said:
+        return None, said
+    return problem + "\n" + traceback.format_exc().rstrip(), problem
 
 
 def start_notice_checker(log, notify, stop, game_running, first_delay=NOTICE_FIRST_DELAY):
@@ -188,34 +203,49 @@ def start_notice_checker(log, notify, stop, game_running, first_delay=NOTICE_FIR
     def loop():
         if stop.wait(first_delay):
             return
-        next_check, said = 0.0, None
+        next_check, said, failed = 0.0, None, None
+        shown = set()  # 这次运行里已经弹过的公告：settings.json 写不进去时 mark_notified 会抛，不能每分钟再弹一次
         while not stop.is_set():
-            if time.monotonic() >= next_check:
-                next_check = time.monotonic() + NOTICE_EVERY
-                result = notice_check.check()
-                if result is not None:
-                    if result["ok"]:
-                        ids = "、".join(n["id"] for n in result["notices"])
-                        text = f"公告：现在有 {len(result['notices'])} 条（{ids}）" if ids else "公告：现在没有公告"
-                        if result.get("via") == "relay":
-                            text += "（evotracker.cn 连不上，经国内备用线路读的）"
-                    else:
-                        text = f"公告：没读到（{result['error']}）"
-                    if text != said:
-                        log(text)
-                        said = text
-            pending = notice_check.to_notify()
-            if pending and not game_running():
-                for notice in pending:
-                    notify(notice["text"], ui_lang.t("Evo 公告"))
-                    notice_check.mark_notified(notice["id"])
-                    log(f"公告：用托盘通知提醒了 {notice['id']}")
-                pending = []
-            wait = NOTICE_GAME_WAIT if pending else max(1.0, next_check - time.monotonic())
-            if notice_check.wake.wait(wait):
-                notice_check.wake.clear()
-                if notice_check.due(NOTICE_AGAIN):
-                    next_check = 0.0
+            try:
+                if time.monotonic() >= next_check:
+                    next_check = time.monotonic() + NOTICE_EVERY
+                    result = notice_check.check()
+                    if result is not None:
+                        if result["ok"]:
+                            ids = "、".join(n["id"] for n in result["notices"])
+                            text = f"公告：现在有 {len(result['notices'])} 条（{ids}）" if ids else "公告：现在没有公告"
+                            if result.get("via") == "relay":
+                                text += "（evotracker.cn 连不上，经国内备用线路读的）"
+                            import messages  # 公告也记进消息中心（2026-12-05，组队大厅二期），每条只记一次
+
+                            for n in notice_check.visible():
+                                messages.add("notice", "重要公告" if n["level"] == "important" else "公告", n["text"],
+                                             link=n.get("link"), key=f"notice:{n['id']}")
+                        else:
+                            text = f"公告：没读到（{result['error']}）"
+                        if text != said:
+                            log(text)
+                            said = text
+                pending = [n for n in notice_check.to_notify() if n["id"] not in shown]
+                if pending and not game_running():
+                    for notice in pending:
+                        shown.add(notice["id"])  # 先记下再弹：后面记"已提醒"失败了也不会再弹
+                        notify(notice["text"], ui_lang.t("Evo 公告"))
+                        notice_check.mark_notified(notice["id"])
+                        log(f"公告：用托盘通知提醒了 {notice['id']}")
+                    pending = []
+                wait = NOTICE_GAME_WAIT if pending else max(1.0, next_check - time.monotonic())
+                if notice_check.wake.wait(wait):
+                    notice_check.wake.clear()
+                    if notice_check.due(NOTICE_AGAIN):
+                        next_check = 0.0
+                failed = None
+            except Exception as e:  # noqa: BLE001 线程里抛出去就一辈子不会再检查公告了，而且看不出来（2026-12-06）
+                text, failed = thread_error("公告：检查时出错，过一会儿再试", e, failed)
+                if text:
+                    log(text)
+                if stop.wait(NOTICE_ERROR_WAIT):
+                    return
 
     threading.Thread(target=loop, name="notice-check", daemon=True).start()
 
@@ -256,6 +286,9 @@ def start_follow_checker(log, notify, stop, game_running, first_delay=FOLLOW_FIR
                 if started:
                     body, title = follow_alerts.text(started)
                     notify(body, title)
+                    import messages  # 消息中心也记一条（2026-12-05）
+
+                    messages.add("live", title, body, link="/esports")
                     log("关注：" + "、".join(player["name"] for player, _ in started) + " 开播了，用托盘通知提醒了")
                 if problem != said:
                     if problem:
@@ -279,14 +312,21 @@ def start_telemetry(log, stop, first_delay=STATS_FIRST_DELAY):
     def loop():
         if stop.wait(first_delay):
             return
+        failed = None
         while True:
-            import telemetry
+            try:
+                import telemetry
 
-            result = telemetry.send()
-            if result is not None and not result["ok"]:
-                log(f"匿名统计：没发出去（{result['error']}），下次再发")
-            elif result is not None and (result["matches"] or result["ping"]):
-                log(f"匿名统计：发送了 {result['matches']} 局" + ("和今天的日活" if result["ping"] else ""))
+                result = telemetry.send()
+                if result is not None and not result["ok"]:
+                    log(f"匿名统计：没发出去（{result['error']}），下次再发")
+                elif result is not None and (result["matches"] or result["ping"]):
+                    log(f"匿名统计：发送了 {result['matches']} 局" + ("和今天的日活" if result["ping"] else ""))
+                failed = None
+            except Exception as e:  # noqa: BLE001 线程里抛出去就再也不会发了，开关还显示"开"，玩家看不出来（2026-12-06）
+                text, failed = thread_error("匿名统计：发送时出错，下次再试", e, failed)
+                if text:
+                    log(text)
             if stop.wait(STATS_EVERY):
                 return
 
@@ -360,6 +400,10 @@ class _QueueStatus(dict):
 
 def collect_process(stop, queue):
     """子程序的入口：在单独的进程里截屏、识别、记录。游戏关掉后整个进程退出，识别模型占的内存全部还给系统。"""
+    # numpy 用的 OpenBLAS 一加载就给每个 CPU 线程预订约 32 MB（16 线程约 500 MB 提交的内存，从来不用）；
+    # 识别用不到它的多线程（OpenCV、onnxruntime 也都只用 1 个线程），限成 1 个。
+    # 它只在第一次加载 numpy 时读这个变量，所以要在 import live_collect 之前设。
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     try:
         import live_collect
         from capture import NeedRestart
@@ -490,9 +534,15 @@ class Recorder:
     def _stop_collect(self):
         if self._recording():
             self._stop.set()
-            self._proc.join(timeout=60)  # 等它把没存完的局存好再退出
+            # 等它把没存完的局存好再退出。以前只等 60 秒就强杀，正好把"转 MP4、剪高光"砍在半路，
+            # 留下 .part 或半截 MP4（2026-12-06 改成 300 秒）。
+            # 但自动审查提醒：一键更新那边 `updater.OLD_EXIT_WAIT = 120`——新版本最多等旧 Evo 退出 120 秒，
+            # 这里要真等到 300 秒，安装会被判超时。所以改成 100 秒：比原来的 60 秒多留 40 秒给合成和剪辑，
+            # 又不越过 120 秒那条线。要真想等满子程序的 300 秒，得先把 OLD_EXIT_WAIT 一起调大——
+            # 那会让"点安装要等好几分钟"，是产品决定，留给维护者定
+            self._proc.join(timeout=100)
             if self._proc.is_alive():
-                self.log("记录子程序 60 秒内没有停下，强制结束")
+                self.log("记录子程序 100 秒内没有停下（可能还在转 MP4 或剪高光），强制结束")
                 self._proc.terminate()
 
     def _set_state(self, state):
@@ -506,7 +556,7 @@ class Recorder:
 def port_free(port):
     with socket.socket() as s:
         s.settimeout(0.2)
-        return s.connect_ex(("127.0.0.1", port)) != 0  # 连不上 = 没人在用
+        return s.connect_ex(("127.0.0.1", port)) != 0  # 跳过已有监听者；能不能绑定要等服务器确认
 
 
 def window_process(url, focus, queue):
@@ -539,29 +589,36 @@ class PanelServer:
     def __init__(self, log, on_window_closed=None):
         self.log, self.url, self._server = log, None, None
         self._window, self._focus = None, None
+        self._lock = threading.Lock()  # 双击 exe 和点托盘可能同时要求开窗口
         self.on_window_closed = on_window_closed or (lambda: None)  # 用户关掉窗口后调用（退出程序时不算）
         self._closing = False
         self._no_webview2 = False  # 这次运行里已经问过要不要装 WebView2、没装上：不再问，直接用浏览器
 
     def open(self, window=True):
-        url = self._start_server()
-        if url is None or not window:
+        with self._lock:
+            if self._closing:
+                return None
+            url = self._start_server()
+            if url is None or not window:
+                return url
+            if self._window is not None and self._window.is_alive():
+                self._focus.set()  # 已经开着：调到最前面
+                return url
+            import notice_center  # 新开窗口（不是调到前面）：窗口画的第一页弹公告卡片（2026-12-07 用户定的）
+
+            notice_center.request_open()
+            if self._no_webview2 and not webview2.available():  # 用户后来自己装好了，就照常打开窗口
+                webbrowser.open(url)
+                return url
+            ctx = multiprocessing.get_context("spawn")
+            self._focus, queue = ctx.Event(), ctx.Queue()
+            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
+                                       daemon=True)
+            self._window.start()
+            evo_usage.mark(self._window.pid, "window")
+            threading.Thread(target=self._watch_window, args=(self._window, queue, url), name="window-watch",
+                             daemon=True).start()
             return url
-        if self._window is not None and self._window.is_alive():
-            self._focus.set()  # 已经开着：调到最前面
-            return url
-        if self._no_webview2 and not webview2.available():  # 用户后来自己装好了，就照常打开窗口
-            webbrowser.open(url)
-            return url
-        ctx = multiprocessing.get_context("spawn")
-        self._focus, queue = ctx.Event(), ctx.Queue()
-        self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
-                                   daemon=True)
-        self._window.start()
-        evo_usage.mark(self._window.pid, "window")
-        threading.Thread(target=self._watch_window, args=(self._window, queue, url), name="window-watch",
-                         daemon=True).start()
-        return url
 
     def _watch_window(self, proc, queue, url):
         problem = None
@@ -593,22 +650,36 @@ class PanelServer:
             import panel_app  # 用到时才加载
             from werkzeug.serving import make_server
 
-            port = next((p for p in PANEL_PORTS if port_free(p)), None)
-            if port is None:
-                self.log("打开面板失败：端口 5000–5019 都被占用了")
+            for port in PANEL_PORTS:
+                if not port_free(port):
+                    continue
+                try:
+                    self._server = make_server("127.0.0.1", port, panel_app.app, threaded=True)
+                except SystemExit as exc:
+                    # Werkzeug 把绑定或监听失败的 OSError 转成了 SystemExit(1)。
+                    if exc.code != 1 or not isinstance(exc.__context__, OSError):
+                        raise
+                    self.log(f"面板端口 {port} 无法监听：{exc.__context__}")
+                else:
+                    break
+            else:
+                self.log("打开面板失败：本机端口 5000–5019 均无法监听")
                 return None
-            self._server = make_server("127.0.0.1", port, panel_app.app, threaded=True)
             threading.Thread(target=self._server.serve_forever, name="panel", daemon=True).start()
-            self.url = f"http://127.0.0.1:{port}/"
+            self.url = f"http://127.0.0.1:{self._server.server_port}/"
             self.log(f"面板已启动：{self.url}")
         return self.url
 
     def close(self):
-        self._closing = True
-        if self._window is not None and self._window.is_alive():
-            self._window.terminate()
-        if self._server is not None:
-            self._server.shutdown()
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            if self._window is not None and self._window.is_alive():
+                self._window.terminate()
+            if self._server is not None:
+                self._server.shutdown()
+                self._server.server_close()
 
 
 # ---------- 自检 ----------
@@ -827,6 +898,9 @@ def main():
             start_follow_checker(log, icon.notify, stop_update_checker,  # 关注的主播开播通知：玩家打开了才联网
                                  lambda: game_running(recorder.game_names),
                                  FOLLOW_FIRST_DELAY_BACKGROUND if args.background else FOLLOW_FIRST_DELAY)
+            import squad_watch  # 组队大厅：在车上、有申请在等时每 30 秒问一次新消息（不在车上不联网），Apex 开着只响一声
+
+            squad_watch.start(log, icon.notify, stop_update_checker, lambda: game_running(recorder.game_names))
             start_telemetry(log, stop_update_checker,  # 用户同意了才发匿名统计
                             STATS_FIRST_DELAY_BACKGROUND if args.background else STATS_FIRST_DELAY)
             try:  # 绑定了微信小程序才联网，定时上传战绩（cloud_sync.py）。打包时可以去掉它
@@ -838,10 +912,16 @@ def main():
             import cloud_backup  # 登录了 Evo 账户才联网：Apex 没开时隔几个小时把数据库备份到云端（cloud_backup.py）
 
             cloud_backup.start(log, stop_update_checker, background=args.background)
-            import pool_upload  # 侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才联网：Apex 没开时把截图和答案传到素材池
+            import match_sync
 
-            pool_upload.start(log, stop_update_checker, background=args.background)
-            data_move.watch_auto_move(log, stop_update_checker)  # 数据还在 C 盘旧的默认位置：Apex 没开时自动搬到程序旁边
+            match_sync.start(log, stop_update_checker)
+            import pool_leftovers  # 0.8.1–0.8.4 素材池自动上传没传的截图：删掉（Evo 不再自动上传，2026-12-08）
+
+            def clean_then_move():  # 先删完再看要不要自动搬数据文件夹，免得搬到一半文件没了
+                pool_leftovers.clean(log)
+                data_move.watch_auto_move(log, stop_update_checker)  # 数据还在 C 盘旧的默认位置：Apex 没开时自动搬到程序旁边
+
+            threading.Thread(target=clean_then_move, name="pool-leftovers", daemon=True).start()
             if not args.background:
                 panel.open(window=not args.no_window)  # 一打开 Evo 就弹出窗口，而不是只在托盘里
         except Exception:  # noqa: BLE001  打包后没有终端窗口：出错要写进日志，不然什么都看不到

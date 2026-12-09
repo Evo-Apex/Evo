@@ -169,6 +169,15 @@ body:has(.side) { padding-left: var(--side-w); }
 .side-btn:hover { background: var(--side-on-bg); color: var(--text); }
 .side-btn:focus-visible, .nav a:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
 .side-theme-bottom { display: none; }
+/* 消息的铃铛（2026-12-05，消息中心）：展开时和主题按钮并排在标志右边，收起时在最下面；右上角没读的条数 */
+.side-head-btns { display: flex; align-items: center; gap: 2px; }
+.side-bell { position: relative; color: var(--muted); }
+.side-bell[aria-current="page"] { background: var(--side-on-bg); color: var(--text); }
+.side-bell-bottom { display: none; }
+.side-badge { position: absolute; top: 2px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--accent); color: #1A0505; font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; pointer-events: none; }
+.side-badge[hidden] { display: none; }
+[data-theme="light"] .side-badge { color: #FFFFFF; }
 .side .pill { align-self: flex-start; margin: 0 0 0 6px; padding: 4px 10px; font-size: 12px; }
 /* 账户页"游戏账号"里"属于 [下拉框]"的小字（原来也用在侧边栏的切换账号上，2026-12-01 换成账户块，见文件末尾"账户"一节） */
 .account-label { color: var(--muted); font-size: 13px; }
@@ -200,13 +209,16 @@ body:has(.side) { padding-left: var(--side-w); }
 .side-collapsed .side-head { justify-content: center; padding: 0; }
 .side-collapsed .brand-name, .side-collapsed .side-theme-top, .side-collapsed .side-label { display: none; }
 .side-collapsed .side-theme-bottom { display: flex; }
+.side-collapsed .side-head-btns { display: none; }
+.side-collapsed .side-bell-bottom { display: flex; }
+.side-collapsed .side-badge { right: calc(50% - 20px); }
 .side-collapsed .side-btn { width: 100%; }
 .side-collapsed .side .pill { align-self: center; margin: 0; padding: 6px; }
 .side-collapsed .nav-label, .side-collapsed .pill-text {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side-collapsed .nav { gap: 2px; }
 .side-collapsed .nav a { justify-content: center; min-height: 44px; padding: 0; }
-.side-collapsed .side-foot { gap: 6px; padding-top: 10px; }
+.side-collapsed .side-foot { gap: 3px; padding-top: 10px; }  /* 2026-12-05 从 6 改成 3：多了「组队」和铃铛，默认窗口（1280×860，Evo 窗口里减去 34 的标题栏）收起时照样一屏放下 */
 .side-collapsed .side-toggle { justify-content: center; padding: 0; }
 .side-collapsed .side-toggle svg { transform: scaleX(-1); }  /* « 变成 » */
 /* 只有图标的地方，鼠标指上去、用键盘移过去时在右边显示名字（base.html 的脚本放到那一项旁边）。
@@ -259,10 +271,86 @@ a.partner-btn { max-width: 100%; text-decoration: none; }
   background: var(--info-bg); border-radius: 6px; color: var(--info-text); }
 .banner-info svg { flex: none; }
 .banner-info form { margin: 0; }
-/* 开发者公告（notice_check.py）：普通的和"有新版本"一样是蓝色；重要的是黄色，前面写"重要公告"（不只靠颜色区分） */
-.notice-important { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }
-.notice-important .btn-text:hover { background: color-mix(in srgb, var(--warn-text) 12%, transparent); }
-.notice-tag { font-weight: 600; margin-right: 8px; }
+/* 公告卡片（_notice_center.html，notice_center.py；2026-12-07 取代顶部的公告提示条）：打开窗口时弹出的大卡片。
+   左边的分栏和窗口侧边栏一个样子（底色、选中那一项的底色和左边的红色竖条）；右边标题、能滚动的内容、底下一行 */
+.dialog.nc-dialog { width: min(880px, calc(100vw - 48px)); height: min(600px, calc(100vh - 64px)); max-height: none; overflow: hidden;
+  container: nc / inline-size; }
+.nc { display: grid; grid-template-columns: 196px minmax(0, 1fr); height: 100%; }
+.nc-rail { --nc-pad: 12px; display: flex; flex-direction: column; gap: 4px; padding: 20px var(--nc-pad); background: var(--side-bg);
+  border-right: 1px solid var(--border); }
+.nc-brand { display: flex; align-items: baseline; gap: 8px; padding: 0 12px 18px; }
+.nc-brand-name { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; }
+.nc-brand-ver { color: var(--muted); font-size: 13px; }
+.nc-tabs { display: flex; flex-direction: column; gap: 4px; }
+.nc-tab { font: inherit; position: relative; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 10px 0 12px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 15px; text-align: left; cursor: pointer;
+  transition: color 0.15s, background-color 0.15s; }
+.nc-tab svg { flex: none; }
+.nc-tab-label { white-space: nowrap; }
+.nc-tab:hover { color: var(--text); background: var(--side-hover-bg); }
+.nc-tab[aria-selected="true"] { color: var(--nav-on-text); background: var(--side-on-bg); font-weight: 500; }
+.nc-tab[aria-selected="true"]::before { content: ""; position: absolute; top: 9px; bottom: 9px; left: calc(-1 * var(--nc-pad)); width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--accent); }
+[data-theme="light"] .nc-tab[aria-selected="true"] { box-shadow: 0 0 0 1px var(--border); }
+.nc-tab:focus-visible, .nc-x:focus-visible, .nc-dialog .btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.nc-count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #FFFFFF;
+  font-size: 12px; line-height: 18px; text-align: center; }
+.nc-tag-new, .nc-new { padding: 0 6px; border-radius: 4px; background: var(--p3-bg); color: var(--p3-fg); font-size: 12px; font-weight: 600; line-height: 18px; }
+.nc-tag-new { margin-left: auto; }
+.nc-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.nc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 14px 24px; border-bottom: 1px solid var(--border); }
+.nc-dialog .nc-title { margin: 0; font-size: 17px; font-weight: 600; }
+.nc-x { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); cursor: pointer; transition: color 0.15s, background-color 0.15s; }
+.nc-x:hover { color: var(--text); background: var(--side-hover-bg); }
+.nc-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 24px; }
+.nc-body [role="tabpanel"]:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }  /* 空着时那一块能撑满、居中 */
+.nc-body [role="tabpanel"]:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 4px; border-radius: 4px; }
+.nc-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 20px 10px 24px; border-top: 1px solid var(--border); }
+.nc-keep { color: var(--muted); font-size: 14px; }
+.nc-keep:hover { color: var(--text); }
+.nc-keep input { accent-color: var(--p3-bg); }
+.nc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+/* 公告：普通的是浅底，重要的是黄色（前面写"重要公告"，不只靠颜色区分） */
+.nc-notice { padding: 14px 18px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--inset); }
+.nc-notice.is-important { border-color: var(--warn-border); background: var(--warn-bg); }
+.nc-notice-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.nc-notice-tag { font-size: 13px; font-weight: 600; color: var(--info-text); }
+.is-important .nc-notice-tag, .is-important .nc-link { color: var(--warn-text); }
+.nc-date { margin-left: auto; color: var(--muted); font-size: 12px; }
+.nc-notice-text { margin: 0; color: var(--text); font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
+.nc-link { display: inline-block; margin-top: 8px; color: var(--info-text); font-size: 14px; }
+.nc-link:hover { text-decoration: underline; }
+/* 公告那一栏空着：开关关着（"去设置打开"）、现在没有公告 */
+.nc-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 32px 24px; text-align: center; }
+.nc-empty-icon { display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--inset); color: var(--muted); }
+.nc-empty-title { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; }
+.nc-empty .btn { margin-top: 12px; }
+/* 更新日志：一个版本一段，新的在上面 */
+.nc-ver + .nc-ver { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--row-border); }
+.nc-ver-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.nc-ver-num { margin: 0; font-size: 20px; font-weight: 700; }
+.nc-ver-date { color: var(--muted); font-size: 13px; font-weight: 500; }
+.nc-cur { padding: 0 8px; border-radius: 4px; background: var(--side-on-bg); color: var(--text); font-size: 12px; line-height: 20px;
+  box-shadow: 0 0 0 1px var(--border); }
+.nc-group { margin-top: 10px; }
+.nc-group-name { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.nc-add { color: var(--good); }
+.nc-imp { color: var(--info-text); }
+.nc-fix { color: var(--warn-text); }
+.nc-group ul { margin: 0; padding-left: 20px; line-height: 1.8; }
+.nc-group li::marker { color: var(--muted); }
+/* 卡片很窄时（窗口窄）：分栏挪到上面横着排。按卡片自己的宽度（同内容区的 @container），不按窗口宽度 */
+@container nc (max-width: 600px) {
+  .nc { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .nc-rail { flex-direction: row; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .nc-brand { display: none; }
+  .nc-tabs { flex-direction: row; }
+  .nc-tab[aria-selected="true"]::before { display: none; }
+  .nc-foot { flex-wrap: wrap; }
+}
 /* Apex 开在副屏上（总览页最上面，game_window.py）：比"待确认"那条更醒目：左边一道粗的黄边、标题大一号加粗。不是链接，没有悬停效果 */
 .screen-alert { display: flex; align-items: flex-start; gap: 12px; padding: 14px 18px; border: 1px solid var(--warn-border);
   border-left: 4px solid var(--warn-btn); background: var(--warn-bg); border-radius: 6px; color: var(--warn-text); }
@@ -876,6 +964,9 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .channel-form:has(input[name="channel"][value="cn"]:checked) .cdk-box { display: flex; }
 .cdk-row { display: flex; gap: 8px; }
 .cdk-row input { flex: 1 1 auto; min-width: 0; max-width: 360px; }
+.proxy-form { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 0; max-width: 640px; }
+.proxy-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.proxy-row input { flex: 1 1 240px; min-width: 0; max-width: 360px; }
 .channel-actions { display: flex; gap: 8px; align-items: center; }
 .switch-track { position: relative; width: 40px; height: 22px; border-radius: 999px; border: 1px solid var(--dashed); background: var(--inset); }
 .switch-knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); }
@@ -884,7 +975,45 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .switch[aria-checked="true"] .switch-track { background: var(--p3-bg); border-color: var(--p3-bg); }
 .switch[aria-checked="true"] .switch-knob { transform: translateX(18px); background: #FFFFFF; }
 .switch:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
-.switch[disabled] { opacity: 0.45; cursor: default; }  /* 用源码运行时"保留全部截图"锁定为开 */
+.switch[disabled]:not([aria-busy="true"]) { opacity: 0.45; cursor: default; }  /* 用源码运行时"保留全部截图"锁定为开 */
+.switch[aria-busy="true"] { opacity: 0.92; cursor: progress; }
+.switch[aria-busy="true"] .switch-track { border-color: var(--p3-bg); }
+.switch[aria-busy="true"][aria-checked="true"] .switch-track { opacity: 0.78; }
+.switch[aria-busy="true"] .switch-knob { background: transparent; }
+progress.switch-spinner[hidden] { display: none; }
+progress.switch-spinner:indeterminate:not([hidden]) {
+  --thickness: 2px;
+  --spinner-color: var(--p3-bg);
+  --track-color: color-mix(in srgb, var(--muted) 30%, transparent);
+  --spinner-duration: 0.85s;
+  --_used-spinner-duration: var(--spinner-duration);
+  display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; appearance: none;
+  background: conic-gradient(from 90deg, var(--spinner-color) 160deg, transparent 0) var(--track-color);
+  animation: logs-spin var(--_used-spinner-duration) linear infinite;
+}
+.switch[aria-checked="true"] progress.switch-spinner:indeterminate {
+  --spinner-color: #FFFFFF;
+  --track-color: color-mix(in srgb, #FFFFFF 28%, transparent);
+}
+progress.switch-spinner:indeterminate::-webkit-progress-bar,
+progress.switch-spinner:indeterminate::-webkit-progress-value { display: none; background: none; }
+progress.switch-spinner:indeterminate::-moz-progress-bar { display: none; background: none; }
+progress.switch-spinner:indeterminate::slider-fill { display: none; background: none; }
+@supports (background-clip: border-area) {
+  progress.switch-spinner:indeterminate:not([hidden]) {
+    background-clip: border-area; border: var(--thickness) solid transparent; background-origin: border-box;
+  }
+}
+@supports not (background-clip: border-area) {
+  progress.switch-spinner:indeterminate:not([hidden]) {
+    border: 0;
+    mask-image: radial-gradient(farthest-side, transparent calc(100% - var(--thickness)), #000 calc(100% - var(--thickness)));
+  }
+}
+@media (forced-colors: active) {
+  progress.switch-spinner:indeterminate:not([hidden]) { forced-color-adjust: none; --spinner-color: CanvasText; --track-color: Canvas; }
+  .switch[aria-checked="true"] progress.switch-spinner:indeterminate:not([hidden]) { --spinner-color: HighlightText; --track-color: Highlight; }
+}
 /* 提示音：音量滑块和开关打开时同一种蓝；自己的文件的文件名可能很长，可以在任意处换行 */
 .sound-volume { align-items: center; gap: 12px; }
 .sound-volume input[type="range"] { width: 180px; min-height: 38px; margin: 0; accent-color: var(--p3-bg); cursor: pointer; }
@@ -1025,6 +1154,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .cloud-qr { align-self: center; width: 232px; height: 232px; padding: 6px; border-radius: 8px; background: #FFFFFF;
   box-shadow: 0 0 0 1px var(--border); display: flex; align-items: center; justify-content: center; }
 .cloud-qr svg, .cloud-qr img { display: block; width: 100%; height: 100%; object-fit: contain; }
+#phone-transfer-dialog [hidden] { display: none; }
 .cloud-qr-wait { color: #5F6670; font-size: 13px; }
 .cloud-howto { margin: 0; padding-left: 22px; line-height: 1.8; }
 .cloud-wait { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; color: var(--muted); font-size: 13px; }
@@ -1548,6 +1678,11 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 }
 .es-section-head > h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .es-admin { margin-left: auto; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); font-size: 12px; color: var(--muted); }
+/* "正在进行"标题那行右边，"赛事管理员"左边：推荐主播（2026-12-08）。这一行三样字号不一样（16、14、12），
+   按文字底线对齐时看着高低不齐（用户说的），改成上下居中 */
+.es-live-head { align-items: center; }
+.es-rec-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--info-text); }
+.es-rec-btn + .es-admin { margin-left: 0; }
 .es-st-refresh { margin-left: auto; }
 .es-st-refresh:disabled { opacity: .5; cursor: default; }
 .es-st-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
@@ -1591,8 +1726,16 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 @container page (max-width: 679px) { .es-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "main"; } }
 
 /* 训练赛积分（esports_scrims.html，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作；样子图用户看过） */
+.sc-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; }
 .sc-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .sc-source { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+/* 标题右边：赛程上的下一场训练赛（他的赛事通知，12-05）。名字（"AvB (+CvD)"）太长时省略，title 有全名 */
+.sc-next { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 0; padding: 7px 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card); font-size: 13px; color: var(--muted); }
+.sc-next svg { flex: none; }
+.sc-next-label { white-space: nowrap; }
+.sc-next-when { font-weight: 600; color: var(--text); white-space: nowrap; }
+.sc-next-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 选一场：一排卡片，窄了横着滚 */
 .sc-events { display: flex; gap: 8px; margin: 0; padding: 0 0 2px; list-style: none; overflow-x: auto; scrollbar-width: thin; }
 .sc-event { display: flex; flex-direction: column; gap: 2px; min-width: 148px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px;
@@ -1640,7 +1783,28 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .sc-place { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 24px; padding: 0 6px; border-radius: 4px; cursor: default; }
 .sc-place.mid { color: var(--text); }
 .sc-place.low { color: var(--muted); font-weight: 500; }
+/* 点队名展开选手（12-05）：有选手数据的队，队名那一格是按钮，右边一个小箭头，展开时转下来 */
+.sc-team-btn { width: 100%; height: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sc-team-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; border-radius: 4px; }
+.sc-team-btn:hover .es-ell { text-decoration: underline; text-underline-offset: 3px; }
+.sc-chev { flex: none; margin-left: auto; color: var(--muted); transition: transform 0.15s ease-out; }
+.sc-team-btn[aria-expanded="true"] .sc-chev { transform: rotate(90deg); color: var(--text); }
+/* 选手那几行：底色深一级、字小一号，左边一道竖线连着上面的队；和积分榜同样的列 */
+.sc-table tr.sc-player > * { height: 48px; background: color-mix(in srgb, var(--nav-on-bg) 45%, var(--card)); border-top-color: transparent; font-size: 13px; }
+.sc-table tr.sc-player.last > * { border-bottom: 1px solid var(--row-border); }
+.sc-table tr.sc-player:hover > * { background: var(--nav-on-bg); }
+.sc-table tr.sc-player .sc-team { font-weight: 500; }
+.sc-player-in { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 14px; margin-left: 13px; border-left: 2px solid var(--border); }
+.sc-player-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.sc-player-line { font-size: 11px; color: var(--muted); font-weight: 400; }
+.sc-pg { display: inline-flex; flex-direction: column; align-items: center; line-height: 1.25; cursor: default; }
+.sc-pg-top { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text); }
+.sc-pg-top .legend-icon { width: 14px; height: 14px; color: var(--muted); }
+.sc-pg-dmg { font-size: 11px; color: var(--muted); }
+@keyframes sc-in { from { opacity: 0; } to { opacity: 1; } }
+.sc-table tr.sc-player:not([hidden]) { animation: sc-in 0.15s ease-out; }
 .sc-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 12px 24px 14px; border-top: 1px solid var(--row-border); font-size: 12px; color: var(--muted); }
+.sc-legend-tip { flex-basis: 100%; }
 .sc-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .sc-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
 /* 数据来源：页面最底下居中的一枚胶囊 "Powered by APEX DATA TOOLBOX 薄荷佬"（用户要的：有设计感、不像超链接，跟在内容最后、不悬浮）。
@@ -1661,7 +1825,39 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .pw-author { font-size: 14px; font-weight: 600; color: var(--pw-mint-text); }
 .pw-go { color: var(--muted); flex: none; transition: transform 0.2s, color 0.2s; }
 .pw-badge:hover .pw-go { color: var(--pw-mint-text); transform: translate(2px, -2px); }
-@media (prefers-reduced-motion: reduce) { .sc-event, .pw-badge, .pw-go { transition: none; } .pw-badge:hover .pw-go { transform: none; } }
+
+/* 每周总结（esports_weekly.html，2026-12-05，和 APEX DATA TOOLBOX · 薄荷佬合作）：和训练赛积分同一套卡片、表格；
+   选榜、选地图是一排胶囊（放不下换行），点列头换排序，排着的那一列加一道淡色横条（长短按这一列最大的那个算） */
+.wk-filters { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 0 24px 14px; }
+.wk-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wk-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 13px; color: var(--muted); transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+.wk-chip:hover { border-color: var(--muted); color: var(--text); }
+.wk-chip:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.wk-chip.on { border-color: var(--text); background: var(--text); color: var(--card); font-weight: 600; }
+.wk-chip-n { font-size: 11px; opacity: 0.75; }
+.wk-board .sc-scroll { --sc-team-w: 200px; }
+@container page (max-width: 760px) { .wk-board .sc-scroll { --sc-team-w: 150px; } }
+.wk-table .sc-num { width: auto; min-width: 60px; box-sizing: border-box; }
+.wk-table thead .wk-col { padding: 0; text-align: right; }
+.wk-sort { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; width: 100%; padding: 10px; color: inherit; box-sizing: border-box; }
+.wk-sort:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.wk-sort:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; border-radius: 4px; }
+.wk-arrow { display: none; flex: none; }  /* 只有排着的那一列有箭头（别的列不占地方，表能窄一点） */
+.wk-col.on .wk-sort { color: var(--text); font-weight: 600; }
+.wk-col.on .wk-arrow { display: block; }
+.wk-arrow.up { transform: rotate(180deg); }
+.wk-table td.wk-col { position: relative; }
+.wk-table td.wk-col.on { font-weight: 600; }
+.wk-bar { position: absolute; left: 6px; top: 50%; height: 24px; width: calc((100% - 12px) * var(--w) / 100); transform: translateY(-50%);
+  border-radius: 3px; background: color-mix(in srgb, var(--p3-bg) 20%, transparent); }
+.wk-val { position: relative; }
+.wk-table .sc-team .legend-icon { width: 22px; height: 22px; }
+.wk-table .sc-pts-col { position: static; }
+.wk-none { margin: 0; padding: 20px 24px; border-top: 1px solid var(--row-border); color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) { .sc-event, .pw-badge, .pw-go, .sc-chev, .wk-chip { transition: none; } .pw-badge:hover .pw-go { transform: none; }
+  .sc-table tr.sc-player:not([hidden]) { animation: none; } }
 
 /* ---------- 看直播页（panel_esports.py、esports_watch.html，2026-11-17 用户定的；样子照用户给的样稿）----------
    占满整个窗口：左边播放器那一栏和右边的队伍列表各自滚动，页面本身不滚。
@@ -1756,14 +1952,14 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-side-toggle .i-open, .watch.side-off .watch-side-toggle .i-close { display: none; }
 .watch.side-off .watch-side-toggle .i-open { display: block; }
 /* 右边一栏收起了：左边占满，播放器那一块跟着变大，但不高过窗口（减去标题栏和顶上那一行，下面的名字那一行往下滚才看得到），居中。
-   单屏平时给下面那几行留了 300 像素，收起了就不留（想看大的画面才收起）。全屏时不管这些 */
+   单屏平时给下面那几行留了 300 像素，收起了就不留（想看大的画面才收起）。全屏时不管这些（多屏全屏时右边一栏照样能从屏幕右边拉出来） */
 .watch.side-off { grid-template-columns: minmax(0, 1fr); }
-.watch.side-off .watch-side { display: none; }
-.watch.side-off .watch-stage-box:not(:fullscreen) { align-self: center; --stage-h: max(270px, calc(100vh - 110px)); }
-.watch.side-off .watch-stage-box.n1:not(:fullscreen), .watch.side-off .watch-stage-box.n4.grid:not(:fullscreen) { max-width: calc(var(--stage-h) * 16 / 9); }
-.watch.side-off .watch-stage-box.n2:not(:fullscreen) { max-width: calc(var(--stage-h) * 32 / 9); }
-.watch.side-off .watch-stage-box.n3:not(:fullscreen) { max-width: calc(var(--stage-h) * 8 / 3); }
-.watch.side-off .watch-stage-box.n4:not(.grid):not(:fullscreen) { max-width: calc(var(--stage-h) * 64 / 27); }
+.watch.side-off:not(:fullscreen) .watch-side { display: none; }
+.watch.side-off:not(:fullscreen) .watch-stage-box:not(:fullscreen) { align-self: center; --stage-h: max(270px, calc(100vh - 110px)); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n1:not(:fullscreen), .watch.side-off:not(:fullscreen) .watch-stage-box.n4.grid:not(:fullscreen) { max-width: calc(var(--stage-h) * 16 / 9); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n2:not(:fullscreen) { max-width: calc(var(--stage-h) * 32 / 9); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n3:not(:fullscreen) { max-width: calc(var(--stage-h) * 8 / 3); }
+.watch.side-off:not(:fullscreen) .watch-stage-box.n4:not(.grid):not(:fullscreen) { max-width: calc(var(--stage-h) * 64 / 27); }
 .watch-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .watch-chips { position: absolute; top: 12px; left: 12px; z-index: 1; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .watch-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 4px; font-size: 12px; background: rgb(8 9 12 / 0.72); color: #ECEEF2;
@@ -1831,16 +2027,13 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-quality-item.on { background: rgb(236 238 242 / 0.16); font-weight: 600; }
 .watch-quality-item.on::after { content: "✓"; margin-left: auto; padding-left: 12px; }
 .watch-quality-note { margin: 4px 4px 2px; font-size: 12px; line-height: 1.5; color: #B4BAC6; white-space: normal; }
-/* 全屏（播放器那一块占满窗口）。2026-11-17 用户在 Evo 窗口里试：全屏以后控制条和左上角的标记看不见、但点得到。
+/* 全屏为什么这样画（2026-11-17 用户在 Evo 窗口里试：全屏以后控制条和左上角的标记看不见、但点得到）：
    画面上下有黑边，控制条和标记正好都在黑边里：Windows 上的浏览器内核会把"全屏、带黑边的视频"连黑边一起直接交给显卡画，
    盖住了黑边位置上别的东西（推断的，Claude 这边没重现出来）。所以全屏时：
    - 播放器缩成居中的 16:9 一块，控制条和标记都压在画面上，不放在黑边里
-   - 黑边不用纯黑（#050506，看起来一样）、视频不完全不透明（0.999）：都是为了不让它走"直接交给显卡"那条路 */
-.watch-stage-box:fullscreen { max-width: none; width: 100vw; height: 100vh; aspect-ratio: auto; border-radius: 0; background: #050506; }
-.watch-stage-box.n1:fullscreen .watch-cell-screen { display: flex; align-items: center; justify-content: center; }
-.watch-stage-box.n1:fullscreen .watch-player { position: relative; inset: auto; flex: none; width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16)); }
-.watch-stage-box:fullscreen .watch-video { opacity: 0.999; }
-.watch-stage-box.n1:fullscreen .watch-chips { top: calc((100vh - min(100vh, 100vw * 9 / 16)) / 2 + 12px); left: calc((100vw - min(100vw, 100vh * 16 / 9)) / 2 + 12px); }
+   - 黑边不用纯黑（#050506，看起来一样）、视频不完全不透明（0.999）：都是为了不让它走"直接交给显卡"那条路
+   单屏的全屏原来是播放器那一块（.watch-stage-box:fullscreen），2026-12-08 起和多屏全屏一样是整个看直播区（下面的 .watch:fullscreen），
+   为了能从屏幕右边拉出名单换人 */
 /* 多屏时点某一格的全屏：只这一格占满屏幕（2026-11-22 用户要的，原来是几格一起全屏）。和单屏全屏一样：
    画面缩成居中的 16:9 一块，控制条和标记压在画面上，黑边不用纯黑、视频不完全不透明（原因见上面）。
    这一格右上角的两个小按钮、选中的红框不显示 */
@@ -1850,6 +2043,39 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .watch-cell:fullscreen .watch-video { opacity: 0.999; }
 .watch-cell:fullscreen .watch-chips { top: calc((100vh - min(100vh, 100vw * 9 / 16)) / 2 + 12px); left: calc((100vw - min(100vw, 100vh * 16 / 9)) / 2 + 12px); }
 .watch-cell:fullscreen .watch-cell-tools, .watch-stage-box.multi .watch-cell:fullscreen::after { display: none; }
+/* 多屏全屏（2026-12-08 用户要的，播放器下面的"多屏全屏"；单屏点控制条上的全屏也走这里）：全屏的是整个看直播区（#watch），屏幕上只有多屏那一块，
+   格子的摆法、选中的红框、右上角的按钮都和平时一样。整块照原来的比例（双屏 32:9、三屏 24:9、四屏 64:27、四宫格 16:9）
+   尽量放大、居中，每格还是 16:9，控制条压在画面上、不在黑边里（原因见上面单屏全屏）。
+   右边一栏（主播 / 队伍名单）藏在屏幕右边外面：鼠标移到屏幕最右边（.watch-edge）滑出来盖在画面上，点人换直播和平时一样，
+   鼠标离开就收回去（用户要的；脚本加减 .open） */
+.watch:fullscreen { display: block; overflow: hidden; background: #050506; }  /* 藏在右边外面的那一栏不撑出滚动条 */
+.watch:fullscreen .watch-main { position: absolute; inset: 0; padding: 0; overflow: hidden; }
+.watch:fullscreen .watch-main > :not(.watch-stage-box) { display: none; }
+.watch:fullscreen .watch-stage-box { position: absolute; inset: 0; max-width: none; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; background: #050506;
+  --wall-w: 16; --wall-h: 9; }
+.watch:fullscreen .watch-stage-box.n2 { --wall-w: 32; }
+.watch:fullscreen .watch-stage-box.n3 { --wall-w: 24; }
+.watch:fullscreen .watch-stage-box.n4:not(.grid) { --wall-w: 64; --wall-h: 27; }
+.watch:fullscreen .watch-screen { margin: auto; width: min(100vw, calc(100vh * var(--wall-w) / var(--wall-h))); height: min(100vh, calc(100vw * var(--wall-h) / var(--wall-w))); }
+.watch:fullscreen .watch-video { opacity: 0.999; }
+.watch-edge { display: none; }
+.watch:fullscreen .watch-edge { display: block; position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: 8px; }
+.watch:fullscreen .watch-side { position: absolute; top: 0; right: 0; bottom: 0; z-index: 6; width: 320px; max-width: 85vw; transform: translateX(100%); transition: transform 0.2s ease; }
+.watch:fullscreen .watch-side.open { transform: none; box-shadow: -12px 0 32px rgb(0 0 0 / 0.45); }
+@media (prefers-reduced-motion: reduce) { .watch:fullscreen .watch-side { transition: none; } }
+/* 拉出来的这一栏顶上的单屏 / 双屏 / 三屏 / 四屏 / 四宫格（用户要的）：只在多屏全屏时有，五个平分一行。
+   全屏时下面的名字那一行看不到，切到单屏时画面左上角照样标着名字和平台（不藏平台） */
+.watch-seg.watch-side-layout { display: none; }
+/* 全屏时拉出来的这一栏最下面：Evo 的标志和 evotracker.cn（2026-12-08 用户要的；和 .watch-brand 同一个标志、同样的字体） */
+.watch-side-brand { display: none; }
+.watch:fullscreen .watch-side-brand { display: flex; align-items: center; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--border); color: var(--text); }
+.watch-side-brand svg { flex: none; border-radius: 5px; box-shadow: 0 0 0 1px var(--border); }
+.watch-side-brand-site { margin-left: 2px; font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: 13px; color: var(--muted); }
+.watch:fullscreen .watch-seg.watch-side-layout { display: flex; }
+.watch:fullscreen .watch-side-layout button { padding: 0 6px; white-space: nowrap; }
+.watch:fullscreen .watch-stage-box.n1 .watch-chips:not([hidden]) { display: flex; }
+.watch-wall-row { display: flex; justify-content: flex-end; }
+.watch-wall-row[hidden] { display: none; }
 
 .watch-info { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .watch-avatar { width: 44px; height: 44px; font-size: 17px; }
@@ -1957,7 +2183,13 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .watch-p-time { flex: none; min-width: 42px; text-align: right; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .watch-empty { margin: 0; padding: 8px 10px; font-size: 12px; color: var(--muted); }
 .watch-empty[hidden] { display: none; }
-.watch-side-foot { margin: 0; padding: 12px 16px 14px; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.6; color: var(--muted); }
+/* 主播名单最下面一行"没找到你的爱播？点击这里推荐主播"（2026-12-08） */
+.watch-suggest { font: inherit; flex: none; width: 100%; margin-top: 8px; padding: 10px; border: 1px dashed var(--dashed); border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: center; cursor: pointer; transition: border-color .15s, color .15s; }
+.watch-suggest span { color: var(--info-text); text-decoration: underline; text-underline-offset: 2px; }
+.watch-suggest:hover { border-color: var(--muted); color: var(--text); }
+.watch-suggest:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .watch-suggest { transition: none; } }
 @media (prefers-reduced-motion: reduce) { .watch-chev, .watch-more-chev { transition: none; } }
 /* 窗口窄：两栏叠起来，整页滚动 */
 @media (max-width: 900px) {
@@ -1973,9 +2205,10 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-head-side { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .rec-empty p { margin: 0; }
 /* 录哪个播放设备（设置页，2026-12-02）：设备名字很长，下拉框会把左边的说明挤成一窄条——这一行上下排，说明占满一行，下拉框放下面、跟着内容区宽 */
-#rec-device-row { flex-wrap: wrap; gap: 8px 20px; }
-#rec-device-row > .setting-text { flex: 1 1 100%; }
-#rec-device-row > select { flex: 1 1 auto; width: 100%; max-width: 560px; min-width: 0; }
+/* 麦克风设备（2026-12-05，反馈版 #19）一样 */
+#rec-device-row, #rec-mic-device-row { flex-wrap: wrap; gap: 8px 20px; }
+#rec-device-row > .setting-text, #rec-mic-device-row > .setting-text { flex: 1 1 100%; }
+#rec-device-row > select, #rec-mic-device-row > select { flex: 1 1 auto; width: 100%; max-width: 560px; min-width: 0; }
 /* 没开过录像时的试验阶段提示（2026-12-01 用户要的）：标题、一段说明（正文颜色，不用灰字，读得清）、主按钮，居中 */
 .rec-intro { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .rec-intro-title { color: var(--text); font-size: 16px; font-weight: 600; }
@@ -1997,18 +2230,32 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-tag { position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px;
   background: var(--warn-pill-bg); border: 1px solid var(--warn-pill-border); color: var(--warn-text); }
 .rec-tag.inline { position: static; vertical-align: middle; font-weight: 400; }
+/* 播放页：录出来整段全黑时播放器上面的说明（只是说明、点不了：不要 .banner-warn 悬停时的描边） */
+.rec-black-note { align-items: flex-start; margin-bottom: 12px; }
+.rec-black-note:hover { border-color: var(--warn-border); }
+.rec-black-note svg { flex: none; margin-top: 2px; }
+.rec-black-note p { margin: 0; line-height: 1.6; }
+.rec-black-note .banner-link { padding: 0 2px; }
+/* 收藏和快速剪辑快占满硬盘上限的提醒（录像页列表上面、设置页"硬盘上限"下面）：也只是说明，同上不描边，句中的链接不留大内边距 */
+.rec-limit-note:hover { border-color: var(--warn-border); }
+.rec-limit-note .banner-link { padding: 0 2px; }
 .rec-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; }
 .rec-title { margin: 0; font-size: 15px; font-weight: 600; }
 .rec-title a { color: var(--text); text-decoration: none; }
 .rec-title a:hover { text-decoration: underline; }
 .rec-title a:focus-visible { outline: none; }  /* 整张卡片有一圈（:focus-within） */
 .rec-sub { margin: 0; color: var(--muted); font-size: 13px; }
+.rec-size { white-space: nowrap; }
 .rec-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
 .rec-events-count { margin-left: auto; color: var(--muted); }
 /* 批量删除（2026-11-29，recordings.html）：点"批量删除"进入多选（.rec-list.selecting）：每张卡片盖一层 label，点卡片就是勾选；
    左上角一个勾选框（原来左上角的"未完成""只有高光"往右让），勾上的卡片描一圈强调色。底下一条停在窗口底部，写已选几局、共多大 */
 #rec-select-btn[hidden] { display: none; }  /* .btn 的 display 会盖过 hidden */
 .rec-card { position: relative; }
+.rec-favorite { position: absolute; top: 8px; right: 8px; z-index: 1; }
+.rec-favorite .fav-star { width: 44px; height: 44px; background: var(--card); border: 1px solid var(--border); }
+.rec-favorite .fav-star:hover:not(:disabled) { background: var(--inset); }
+.rec-list.selecting .rec-favorite { display: none; }
 .rec-select { display: none; }
 .rec-list.selecting .rec-select { display: block; position: absolute; inset: 0; z-index: 2; cursor: pointer; }
 .rec-list.selecting .rec-grid { user-select: none; }  /* 按住 Shift 点不选中文字（选中了文字，点 label 不会勾上） */
@@ -2111,10 +2358,10 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-clip-thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: var(--inset); overflow: hidden; }
 .rec-clip-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .rec-clip-thumb img.missing { visibility: hidden; }
-.rec-clip-body { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 8px 10px 10px; }
+.rec-clip-body { display: grid; gap: 2px; padding: 8px 10px 10px; }
 .rec-clip-name { font-size: 14px; font-weight: 600; }
 .rec-clip-range { font-size: 12px; color: var(--muted); font-weight: 500; }
-.rec-clip-icons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.rec-clip-icons { display: flex; flex-wrap: wrap; gap: 6px; }
 .rec-clip-icons .ev-icon { display: block; color: var(--ev-ink, var(--ev)); }
 [data-theme="light"] .rec-clip-icons > span { --ev-ink: color-mix(in srgb, var(--ev) 72%, #000); }  /* 要写在带 .ev-* 的那一层 */
 @media (prefers-reduced-motion: reduce) { .rec-clip { transition: none; } }
@@ -2256,10 +2503,14 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .tag-beta { margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 400; vertical-align: middle;
   background: var(--info-bg); border: 1px solid color-mix(in srgb, var(--info-text) 30%, transparent); color: var(--info-text); }
 .rec-group { border-top: 1px solid var(--row-border); }  /* 表单把几行包在一起，.setting + .setting 的分隔线接不上，补一条 */
+/* 一组设置上面的小标题（麦克风那一组，2026-12-05 用户要的）：比每一行的名字小一号、次要文字色，和下面第一行挨近一点 */
+.rec-subhead { margin: 0; padding: 16px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.rec-subhead + .setting { padding-top: 10px; }
 .rec-note-line { margin-top: 4px; }
 .rec-saved { color: var(--good); }
 .rec-recheck { margin-top: 8px; }  /* 检测不过时"重新检测"（2026-11-28） */
 #rec-kbps-row[hidden] { display: none; }  /* 画质没选"自定义"时藏起码率那一行（.setting 的 display: flex 会盖过 hidden） */
+#rec-device-row[hidden] { display: none; }  /* 声音没选"电脑上所有的声音"时藏起"录哪个播放设备"（2026-12-02 起漏了这一条，一直显示） */
 .rec-recheck .btn { padding: 6px 12px; font-size: 13px; }
 .rec-recheck .btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .rec-limit input[type="number"] { font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: inherit; font-weight: 600;
@@ -2279,6 +2530,7 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 /* 剪高光（2026-11-21）：高光包括哪些事件（带录像页那套图标的复选框，勾上的染上事件的颜色）、高级选项里每种事件前后录几秒
    （两个滑块夹着事件的图标：左边那个从右往左填，往外拖是录得多，和 Outplayed 一样） */
 .rec-hl-pick { display: block; }
+.rec-hl-pick[hidden] { display: none; }  /* 上面一行会盖过 hidden（整局保留条件的勾选区）：藏着时照样藏 */
 .rec-hl-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .rec-hl-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px 6px 10px; border: 1px solid var(--border);
   border-radius: 999px; background: var(--card); color: var(--muted); font-size: 13px; cursor: pointer; transition: border-color 0.12s, background-color 0.12s; }
@@ -2289,6 +2541,8 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   background: color-mix(in srgb, var(--ev) 10%, var(--card)); }
 .rec-hl-chip:has(input:focus-visible) { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 [data-theme="light"] .rec-hl-chip, [data-theme="light"] .rec-hl-row { --ev-ink: color-mix(in srgb, var(--ev) 72%, #000); }
+/* 录哪些模式（2026-12-04）：和"高光包括"一样的复选框，没有事件的颜色，勾上的用主色 */
+.rec-mode-chip { --ev: var(--p3-bg); }
 .rec-hl-lang { margin: 10px 0 0; }
 .rec-hl-lang a { color: var(--info-text); }
 .rec-hl-more { border-top: 1px solid var(--row-border); padding: 12px 0; }
@@ -2302,6 +2556,11 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-hl-chevron { flex: none; color: var(--muted); transition: transform 0.18s ease; }
 .rec-hl-more[open] .rec-hl-chevron { transform: rotate(180deg); }
 .rec-hl-foot { padding-bottom: 4px; }
+.rec-keep-kills { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 10px; border: 1px solid var(--border);
+  border-radius: 999px; font-size: 13px; color: var(--muted); background: var(--inset); }
+.rec-keep-kills input { width: 54px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--card);
+  color: var(--text); font: inherit; text-align: center; }
+.rec-keep-kills[hidden] { display: none; }
 .rec-hl-foot:has(#rec-hl-status:empty):not(:has(#rec-note-highlights)) { padding-bottom: 0; }
 #rec-hl-status:empty { display: none; }
 .rec-hl-more + .setting { border-top: 1px solid var(--row-border); }
@@ -2459,6 +2718,13 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .fb-public { margin: 0; font-size: 13px; color: var(--muted); }
 .fb-err-text { color: var(--bad); }
 
+/* 推荐主播的弹窗（_esports_recommend.html，2026-12-08，反馈版 #136）：和发反馈的弹窗一样的格子、报错；平台五个一行 */
+.rec-dialog [data-rec-step] { display: flex; flex-direction: column; gap: 14px; }
+.rec-plats { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
+.rec-plats .fb-type { min-height: 40px; justify-content: center; padding: 8px 10px; }
+.rec-plats .fb-type-name { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.rec-plats .es-dot { width: 8px; height: 8px; }
+
 /* ---------- 账户（2026-12-01 账户系统第一版，照用户点过头的样子图）：侧边栏的账户块和菜单（_side.html）、账户页（account.html）、
    头像（_avatar.html）、换头像的弹窗。沿用上面的颜色变量和卡片、设置行写法 ---------- */
 
@@ -2471,7 +2737,6 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-chip[aria-expanded="true"] { border-color: var(--muted); background: var(--side-on-bg); }
 .acct-chip-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
 .acct-chip-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acct-chip-name.is-out { color: var(--muted); font-weight: 400; }
 .acct-chip-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-chip-caret { flex: none; color: var(--muted); transition: transform 0.15s; }
 .acct-chip[aria-expanded="true"] .acct-chip-caret { transform: rotate(180deg); }
@@ -2530,14 +2795,6 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-menu-who { min-width: 0; }
 .acct-menu-name { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acct-menu-mail { margin-top: 2px; color: var(--muted); font-size: 13px; }
-.acct-menu-cta { padding: 0 10px 10px; }
-.acct-menu-cta .btn { width: 100%; justify-content: center; }
-/* 没登录时菜单里那一行小字"不想看到这个窗口？关闭登录提示（你可以随时在设置里开启）"（2026-12-01 用户要的） */
-.acct-menu-quiet { margin: 0; padding: 0 10px 10px; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.acct-menu-quiet button { padding: 0; border: 0; background: none; color: var(--info-text); font: inherit; text-decoration: underline;
-  text-underline-offset: 2px; cursor: pointer; }
-.acct-menu-quiet button:hover { text-decoration-thickness: 2px; }
-.acct-menu-quiet button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; border-radius: 2px; }
 .acct-menu-sep { height: 1px; margin: 4px 6px; background: var(--row-border); }
 .acct-menu-label { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; }
 .acct-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px;
@@ -2563,6 +2820,9 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .acct-hero + .setting { border-top: 1px solid var(--row-border); }
 .acct-hero-mail { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 .acct-hero-mail .btn-text { padding: 4px 8px; font-size: 13px; color: var(--info-text); }
+/* 没登录时头像下面那段开发者的话（2026-12-08 用户写的，登录不是强制的）：和「帮 Evo 变得更准」里开发者的话（.pool-desc）同一套字号、颜色；
+   占满卡片宽度（一行三十来个字），不挤在头像右边 */
+.acct-intro { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.75; }
 .acct-nick input[type="text"] { width: 200px; max-width: 30vw; }
 .tag-soft { margin-left: 6px; font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
 .acct-login { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--row-border); }
@@ -2623,8 +2883,8 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .av-photo-row { display: flex; align-items: center; gap: 14px; }
 .av-scroll { max-height: min(62vh, 520px); overflow-y: auto; margin: 0 -24px; padding: 2px 24px; display: flex; flex-direction: column; gap: 14px; }
 
-/* 侧边栏常驻的「帮 Evo 变得更准」（素材池，_pool.html，2026-12-02 用户定的样子）：和「赛季倒计时」「Evo 占用」一样的小卡片，
-   多一点蓝色底，标题旁边一个「常驻」标签；点了在右边弹出浮层（和 .usage-panel 同一套位置、圆角、阴影） */
+/* 侧边栏常驻的「帮 Evo 变得更准」（素材池，_pool.html，2026-12-02 用户定的样子；2026-12-08 起只是去素材池网站的入口）：
+   和「Evo 占用」一样的小卡片，多一点蓝色底，标题旁边一个「常驻」标签；点了在右边弹出浮层（和 .usage-panel 同一套位置、圆角、阴影） */
 .pool-top { position: relative; }
 .pool-btn { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--p3-bg) 35%, var(--border)); border-radius: 8px;
@@ -2638,20 +2898,15 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .pool-tag { margin-left: auto; flex: none; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.5; font-weight: 600;
   color: var(--info-text); background: color-mix(in srgb, var(--p3-bg) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--p3-bg) 45%, transparent); }
-.pool-btn-body { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; white-space: nowrap; }
-.pool-key { color: var(--muted); }
-.pool-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.pool-btn-body { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
 .pool-cta { color: var(--info-text); }
-.pool-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.pool-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dashed); }
-/* 收起：图标、「常驻」、一个数，上下排；"帮 Evo 变得更准"等字只留给读屏软件 */
+/* 收起：图标、「常驻」、"上传 →"，上下排；"帮 Evo 变得更准"等字只留给读屏软件 */
 .side-collapsed .pool-btn { align-items: center; gap: 3px; padding: 9px 2px 7px; font-size: 12px; line-height: 1.3; text-align: center; }
-.side-collapsed .pool-btn-label, .side-collapsed .pool-key, .side-collapsed .pool-state-text {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.side-collapsed .pool-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side-collapsed .pool-btn-head { flex-direction: column; gap: 3px; }
 .side-collapsed .pool-tag { margin: 0; padding: 0 4px; font-size: 10px; }
 .side-collapsed .pool-btn-body { flex-direction: column; align-items: center; gap: 0; }
-.side-collapsed .pool-rank, .side-collapsed .pool-cta-long, .side-collapsed .pool-state { display: none; }
+.side-collapsed .pool-cta-long { display: none; }
 .pool-panel { position: fixed; left: calc(var(--side-w) + 8px); bottom: 12px; z-index: 30; display: flex; flex-direction: column; gap: 12px;
   max-height: calc(100vh - 24px); overflow-y: auto;
   width: min(360px, calc(100vw - var(--side-w) - 24px)); padding: 16px; border: 1px solid var(--border); border-radius: 8px;
@@ -2661,43 +2916,16 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .pool-panel-head { display: flex; align-items: center; gap: 8px; }
 .pool-panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .pool-panel-head .pool-tag { margin-left: 0; }
-.pool-panel-head .switch { margin-left: auto; }
 .pool-desc { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
-.pool-points { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
-.pool-points li { display: flex; align-items: center; gap: 6px; }
-.pool-points svg { flex: none; color: var(--good); }
 .pool-actions { display: flex; align-items: center; gap: 10px; }
 .pool-actions .btn { min-height: 36px; }
-.pool-slot { display: flex; gap: 28px; padding: 12px 14px; border: 1px solid var(--row-border); border-radius: 6px; background: var(--inset); }
-.pool-slot .label { margin-bottom: 2px; }
-.pool-big { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.pool-big small { margin-left: 3px; font-size: 13px; font-weight: 400; color: var(--muted); }
-.pool-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
-.pool-seg { display: inline-flex; border: 1px solid var(--input-border); border-radius: 4px; overflow: hidden; }
-.pool-seg button { font: inherit; font-size: 12px; min-height: 28px; padding: 0 12px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
-.pool-seg button:hover { color: var(--text); }
-.pool-seg button[aria-checked="true"] { background: var(--nav-on-bg); color: var(--text); }
-.pool-seg button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
-.pool-foot { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.pool-error { margin: 0; color: var(--bad); font-size: 12px; line-height: 1.6; }
-.pool-error[hidden] { display: none; }
-/* 第一次开启的说明框 */
-.pool-dialog { width: min(560px, calc(100vw - 32px)); }
-.pool-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.pool-list li { display: flex; gap: 10px; line-height: 1.6; }
-.pool-list li svg { flex: none; margin-top: 6px; color: var(--info-text); }
-.pool-list b { font-weight: 600; }
-.pool-list .sub { color: var(--muted); }
-.pool-notice { margin: 0; padding: 10px 12px; border: 1px solid var(--info-border); border-radius: 6px; background: var(--info-bg);
-  color: var(--text); font-size: 13px; line-height: 1.7; }
-.pool-small { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.pool-small a { white-space: nowrap; }
 
 /* ---------- 工具页（panel_tools.py、tools.html，2026-12-02 用户定的：一个长期的百宝箱，一页卡片，点了进那个工具）---------- */
 .tools-head { display: flex; flex-direction: column; gap: 6px; padding: 20px 24px; }
 .tools-h1 { margin: 0; font-size: 18px; font-weight: 600; }
 .tools-head p { margin: 0; line-height: 1.7; }
-.tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.tool-grid > li { display: grid; }
 .tool-card { display: flex; align-items: center; gap: 16px; min-height: 88px; padding: 18px 20px; color: var(--text);
   transition: border-color 0.15s, background-color 0.15s; }
 .tool-card:hover { border-color: var(--muted); }
@@ -2779,6 +3007,55 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .lo-basket { position: static; max-height: none; }
 }
 @media (prefers-reduced-motion: reduce) { .tool-card, .tool-go, .lo-item, .lo-tick { transition: none; } .tool-card:hover .tool-go { transform: none; } }
+
+/* 游戏设置方案、语音包与启动排查、启动项导入 */
+.apex-tool-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.apex-tool-bar p { flex-basis: 100%; margin: 0; }
+.apex-tool-bar p:empty { display: none; }
+.apex-tool-bar button:disabled { opacity: 0.5; cursor: default; }
+.apex-tool-bar [hidden] { display: none; }
+.apex-tool-bar [data-action="import"].file-drag { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.apex-tool-bar[hidden], .apex-config-diff:empty { display: none; }
+.lo-steam-tools { margin-top: 12px; }
+#apex-steam-controls { flex-basis: 100%; align-items: end; min-width: 0; }
+#apex-steam-controls label { flex: 1 1 150px; min-width: 0; max-width: 280px; }
+#apex-steam-account { text-overflow: ellipsis; }
+.lo-basket-head .apex-tool-bar { justify-content: flex-end; }
+.apex-config-diff { margin: 0; padding-inline-start: 24px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+.apex-config-diff li + li { margin-top: 6px; }
+.apex-tool-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.apex-settings-header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; }
+.apex-settings-status { margin: -8px 0 0; overflow-wrap: anywhere; }
+.apex-settings-status:empty { display: none; }
+.apex-settings-form { align-items: stretch; }
+.apex-settings-form .apex-tool-section { align-content: start; }
+.apex-tool-section { display: grid; gap: 14px; padding: 18px 20px; }
+.apex-tool-section h2, .apex-tool-section h3, .apex-tool-section p { margin: 0; }
+.apex-tool-section h2 { font-size: 16px; }
+.apex-tool-section h3 { font-size: 14px; }
+.apex-tool-section ol { margin: 0; padding-inline-start: 24px; line-height: 1.75; }
+.apex-tool-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.apex-tool-field { display: grid; gap: 5px; align-content: start; font-size: 13px; }
+.apex-tool-note { line-height: 1.6; overflow-wrap: anywhere; }
+.apex-tool-field :is(input:not([type="color"]), select, textarea) { width: 100%; min-width: 0; }
+.apex-tool-field input[type="number"] { font: inherit; color: var(--text); background: var(--select-bg); min-height: 38px;
+  padding: 8px 12px; border: 1px solid var(--input-border); border-radius: 4px; }
+.apex-tool-field input[type="color"] { width: 100%; height: 36px; padding: 3px 5px; background: var(--inset); border: 1px solid var(--border); border-radius: 6px; }
+.apex-tool-field textarea, .apex-tool-output { min-height: 80px; padding: 8px 10px; resize: vertical; font: inherit; color: var(--text);
+  background: var(--inset); border: 1px solid var(--input-border); border-radius: 6px; user-select: text; }
+.apex-tool-output { width: 100%; min-height: 180px; }
+.apex-tool-field textarea:focus-visible, .apex-tool-output:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.apex-tool-swatches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--border); border-radius: 6px; }
+.apex-tool-swatch { min-height: 86px; display: grid; place-items: center; background: #1b2328; }
+.apex-tool-swatch:nth-child(2) { background: #626b55; }
+.apex-tool-swatch:nth-child(3) { background: #dad0bb; }
+.apex-tool-swatch svg { width: 44px; height: 44px; }
+.apex-tool-status { overflow-wrap: anywhere; }
+.apex-tool-status[data-error="true"] { color: var(--bad); }
+.apex-launch-import { padding: 12px 16px; }
+.apex-launch-import summary { cursor: pointer; font-weight: 500; }
+.apex-launch-import form { display: grid; gap: 10px; margin: 12px 0 0; }
+@container page (max-width: 639px) { .apex-tool-columns { grid-template-columns: minmax(0, 1fr); } }
 
 /* 启动项的「自己配」「抄作业」两栏（2026-12-02 用户定的：玩家分享方案，一键抄作业、点赞、点踩） */
 .lo-tabs { display: inline-flex; align-self: flex-start; padding: 4px; gap: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
@@ -2932,3 +3209,56 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .range-pick input[type="date"]:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
 .range-pick-note { margin: 0; color: var(--muted); font-size: 12px; }
 .range-pick-pop .btn { align-self: flex-end; }
+
+/* ---------- 消息页（消息中心，messages.html，2026-12-05 组队大厅二期）----------
+   一条一张卡片：左边种类的图标，中间种类、"新"、标题、时间和一句话，右边"去组队页"之类的按钮。没读的左边一道蓝边（不只靠颜色：还写着"新"） */
+.msg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px; }
+.msg-head-text { display: flex; flex-direction: column; gap: 6px; }
+.msg-h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.msg-head p { margin: 0; line-height: 1.7; }
+.msg-tabs { align-self: flex-start; width: fit-content; max-width: 100%; overflow-x: auto; }
+.msg-tabs a { white-space: nowrap; }
+.msg-tab-n { margin-left: 4px; color: var(--muted); font-size: 12px; }
+.msg-tabs a.on .msg-tab-n { color: inherit; }
+.msg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.msg-item { position: relative; display: flex; align-items: center; gap: 14px; padding: 14px 18px; }
+.msg-item.is-new { border-left: 3px solid var(--p3-bg); padding-left: 16px; }
+.msg-icon { flex: none; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px;
+  background: var(--side-on-bg); color: var(--muted); }
+.msg-item.is-new .msg-icon { color: var(--text); }
+.msg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.msg-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.msg-kind { color: var(--muted); font-size: 12px; }
+.msg-new { padding: 0 6px; border-radius: 4px; background: var(--p3-bg); color: var(--p3-fg); font-size: 12px; font-weight: 600; line-height: 18px; }
+.msg-title { margin: 0; font-size: 15px; font-weight: 600; }
+.msg-time { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.msg-body { margin: 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+.msg-item.is-new .msg-body { color: var(--text); }
+.msg-go { flex: none; white-space: nowrap; }
+.msg-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 24px; text-align: center; color: var(--muted); }
+.msg-empty-title { margin: 6px 0 0; color: var(--text); font-weight: 600; }
+.msg-empty p { margin: 0; max-width: 460px; line-height: 1.7; }
+@container page (max-width: 560px) {
+  .msg-item { flex-wrap: wrap; }
+  .msg-go { margin-left: 50px; }
+}
+
+/* ---------- 总览页"给队友评分"的卡片（overview.html，2026-12-05 组队大厅三期）----------
+   发车以后挂在"待确认"下面：左上一个星星图标（蓝色，同 --info），一辆车一行（哪辆车、哪天以前能评，"不评了"和"去评分"） */
+.sq-rate-card { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+.sq-rate-card-head { display: flex; align-items: flex-start; gap: 12px; }
+.sq-rate-card-head h2 { margin: 0 0 2px; font-size: 16px; font-weight: 600; }
+.sq-rate-card-head p { margin: 0; line-height: 1.6; }
+.sq-rate-card-icon { flex: none; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px;
+  background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); }
+.sq-rate-card-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sq-rate-card-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 6px; background: var(--inset); }
+.sq-rate-card-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.sq-rate-card-row .btn { flex: none; white-space: nowrap; }
+.sq-rate-card-status { margin: 0; color: var(--muted); }
+.sq-rate-card-status:empty { display: none; }
+.sq-rate-card-status.is-error { color: var(--bad); }
+@container page (max-width: 560px) {
+  .sq-rate-card-row { flex-wrap: wrap; }
+  .sq-rate-card-text { flex-basis: 100%; }
+}

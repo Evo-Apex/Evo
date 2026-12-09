@@ -1,16 +1,18 @@
 """录像页（panel_recordings.py、recordings.html、recordings_watch.html）和战绩页的"看录像"按钮。
 
-不用 ffmpeg：录像文件用几 KB 的假数据，时长写在 .json 里，缩略图用现成的 .jpg。
+不用 ffmpeg：录像文件用假数据，时长写在 .json 里，缩略图用现成的 .jpg。
 - 导航："录像"常驻，在"战绩"后面（2026-12-01 起；以前没打开录像、也没有录像时没有）；没开过录像时录像页写试验阶段的提示
-- 列表：从新到旧，每张卡片有缩略图、时长、传奇、模式和地图（对上的战绩里的）、名次、击杀、伤害、事件数；
+- 列表：从新到旧，每张卡片有缩略图、时长、占用空间、传奇、模式和地图（对上的战绩里的）、名次、击杀、伤害、事件数；
   没 .json 的（上次崩了拼回来的）标"未完成"；上面写共多大、上限；没有录像时的说明
 - 播放页：播放器不自动播放；时间轴上事件标在对应位置（时长 120 秒、60 秒处的倒地在 50%），每个是按钮、念得出名字和时刻；
   挨得很近的几个合成一个标记（几段颜色、个数、悬停写出全部），下面的列表照样一条一条列；
-  断掉的那段画出来；下面的事件列表；对上的战绩能点过去；网址带 t= 从那一刻开始；删除要先确认
+  断掉的那段画出来；下面的事件列表、高光和剪辑各自的占用空间；对上的战绩能点过去；网址带 t= 从那一刻开始；删除要先确认
 - 录像文件支持拖动（Range 请求回 206）；缩略图；网址不能指到录像文件夹以外、分段文件夹里的文件
 - 删除：MP4、.json、.jpg 一起删；没有口令不让删
 - 批量删除（2026-11-29）：每张卡片一个勾选框；勾的每一局连同高光片段、快速剪辑一起删，没勾的不动，id 不对的不理；
   没有口令不让删；有文件删不掉时那一局留着、说出来
+- 高光片段存在哪（2026-12-06）：新的片段在录像根目录的「highlights」文件夹里（和月份文件夹同级），老的还在整局旁边；
+  两处都列、和整局是一张卡片，个数、占用大小、播放、缩略图、删除、批量删除都覆盖新文件夹；只录高光（整局删了）的照样列
 - 战绩页：有录像的局多一个"看录像"按钮，指到那个录像；没录像的局没有
 - 设置页"录像"一栏（假的 ffmpeg 和编码器检测）：没有 ffmpeg 时整栏不显示、打不开（正式版）；配置里只有一种格式时不显示编码格式；
   H.264、AV1 两种（2026-11-26 加回 AV1）：显卡编不了的 AV1 不能选、不保存，编得了的能选、保存；页面脚本问 WebView2 放不放得了 AV1；
@@ -59,6 +61,19 @@ def nav_labels(raw):
     return text(nav).split()
 
 
+def set_size_mib(video, size):
+    with video.open("r+b") as f:
+        f.truncate(size * 2 ** 20)
+
+
+def card_has_size(card, size):
+    title = re.search(r'<h3 class="rec-title".*?</h3>', card, re.S)
+    return (
+        re.search(rf'<p class="rec-sub">[^<]*<span class="num rec-size">{size}</span></p>', card) is not None
+        and title is not None
+        and re.search(rf'<span class="sr-only">[^<]*，{size}(?:，|</span>)', title[0]) is not None)
+
+
 def make_recording(base, started, name, duration, events=(), outages=(), legend="班加罗尔", sidecar=True):
     month = base / started.strftime("%Y-%m")
     month.mkdir(parents=True, exist_ok=True)
@@ -73,15 +88,18 @@ def make_recording(base, started, name, duration, events=(), outages=(), legend=
     return video
 
 
-def make_clip(full, name, index, count, start, end, events=(), of_duration=600, started=None, legend="恶灵"):
-    """一段假的高光片段（highlights.save 存的样子）：放在整局 full 旁边，名字是整局的名字 + "_击杀1" 这样。full 可以不存在（只录高光）。"""
-    clip = full.with_name(f"{full.stem}_{name}.mp4")
+def make_clip(full, name, index, count, start, end, events=(), of_duration=600, started=None, legend="恶灵", folder=None):
+    """一段假的高光片段（highlights.save 存的样子），名字是整局的名字 + "_击杀1" 这样。默认放在整局旁边
+    （2026-12-06 以前的存法，.json 里没有 of_dir）；folder 给「highlights」文件夹时是现在的存法，.json 里多一个
+    of_dir（整局在哪个月份文件夹）。full 可以不存在（只录高光）。"""
+    clip = Path(folder or full.parent) / f"{full.stem}_{name}.mp4"
     clip.parent.mkdir(parents=True, exist_ok=True)
     clip.write_bytes(bytes(range(256)) * 4)
     clip.with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
     clip.with_suffix(".json").write_text(json.dumps({
         "version": 1, "video": clip.name, "started": (started or NOW).isoformat(timespec="seconds"), "first_frame": 0.4,
-        "highlight": {"of": full.name, "name": name, "kind": "kill", "index": index, "count": count, "from": start, "to": end,
+        "highlight": {"of": full.name, **({"of_dir": full.parent.name} if clip.parent != full.parent else {}),
+                      "name": name, "kind": "kill", "index": index, "count": count, "from": start, "to": end,
                       "of_duration": of_duration, "hits": ["kill"]},
         "duration": end - start, "match": {"legend": legend}, "events": list(events), "outages": []}, ensure_ascii=False),
         encoding="utf-8")
@@ -96,6 +114,7 @@ def edit_page_checks(client, token, base):
     started = NOW - timedelta(hours=12)
     full = make_recording(base, started, "排位_恶灵", 300, legend="恶灵",
                           events=[{"t": 40, "kind": "kill", "kills": 1, "count": 1}, {"t": 120, "kind": "knock"}])
+    set_size_mib(full, 12)
     fid = f"{full.parent.name}/{full.stem}"
     real = highlights.save_edit
     calls = []
@@ -108,6 +127,7 @@ def edit_page_checks(client, token, base):
         highlights.check_pieces(pieces, 300)
         clip = Path(video).with_name(f"{Path(video).stem}_剪辑1.mp4")
         clip.write_bytes(bytes(range(256)) * 4)
+        set_size_mib(clip, 3)
         clip.with_suffix(".json").write_text(json.dumps({
             "version": 1, "video": clip.name, "started": started.isoformat(timespec="seconds"), "first_frame": 0.4,
             "highlight": {"of": Path(video).name, "name": "剪辑1", "kind": "edit", "index": 1, "from": 118.0, "to": 45.0,
@@ -155,12 +175,26 @@ def edit_page_checks(client, token, base):
             'role="status">剪好了：2 段接成一个视频' in raw and "不会因为硬盘超过上限被自动删掉" in raw and "· 剪辑 1" in raw
             and "整局的 <span class=\"num\">2 段</span>" in raw and "删除这个剪辑" in raw and "确定删除这个剪辑吗" in raw
             and 'id="rec-edit"' not in raw and 'id="rec-lane"' not in raw)
-        make_clip(full, "击杀1", 1, 1, 28.0, 50.0, started=started)
+        highlight = make_clip(full, "击杀1", 1, 1, 28.0, 50.0, started=started)
+        set_size_mib(highlight, 2)
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
         names = re.findall(r'<span class="rec-clip-name">([^<]*)</span>', strip)
         out[f"整局那一页：标题'高光和剪辑'，剪辑排在自动剪的高光后面（{names}）"] = (
             "高光和剪辑" in strip and names == ["击杀 1", "剪辑 1"])
+        clip_cards = re.findall(r'<a class="rec-clip" .*?</a>', strip, re.S)
+        expected = [("击杀 1", "0:28–0:50", "2 MB"), ("剪辑 1", "2 段", "3 MB")]
+        out["播放页小卡片：高光 2 MB、剪辑 3 MB，分别显示各自的文件大小，读屏文案也包含大小"] = (
+            len(clip_cards) == len(expected) and all(
+                f'<span class="rec-clip-name">{name}</span>' in card
+                and f'<span class="rec-clip-range num" aria-hidden="true">{span} · {size}</span>' in card
+                and re.search(rf'<span class="sr-only">[^<]*，{size}，', card) is not None
+                for card, (name, span, size) in zip(clip_cards, expected))
+            and '· <span class="num">5 MB</span>' in strip)
+        listed = client.get("/recordings").get_data(as_text=True)
+        card = re.search(rf'<li data-group="{re.escape(fid)}">.*?</li>', listed, re.S)
+        out["列表卡片：整局 12 MB 加高光 2 MB 和剪辑 3 MB，显示合计 17 MB，读屏文案也包含合计"] = (
+            card is not None and card_has_size(card[0], "17 MB"))
         (full.with_name(f"{full.stem}_击杀1.mp4")).unlink()
         (full.with_name(f"{full.stem}_击杀1.json")).unlink()
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
@@ -331,6 +365,201 @@ def clip_checks(client, token, base, conn):
     return out
 
 
+def favorite_checks(client, token, base):
+    base = base / "favorites"
+    full = make_recording(base, NOW, "收藏整局", 60)
+    clip = make_clip(full, "击杀1", 1, 1, 5, 15, folder=base / "highlights")
+    clip_start = NOW - timedelta(days=35)
+    clip_source = base / f"{clip_start:%Y-%m}" / f"{clip_start:%Y-%m-%d_%H%M%S}_只有高光.mp4"
+    only_clip = make_clip(clip_source, "击杀1", 1, 1, 5, 15, started=clip_start, folder=base / "highlights")
+    ordinary = make_recording(base, NOW - timedelta(hours=2), "旧录像", 60, sidecar=False)
+    edit = make_clip(ordinary, "剪辑1", 1, 1, 0, 10, started=NOW - timedelta(hours=2))
+    edit_meta = edit.with_suffix(".json")
+    meta = json.loads(edit_meta.read_text(encoding="utf-8"))
+    meta["highlight"]["kind"] = "edit"
+    recorder.write_sidecar(edit, meta)
+    for video, mb in ((full, 4), (clip, 2), (only_clip, 1), (ordinary, 3), (edit, 2)):
+        with video.open("r+b") as f:
+            f.truncate(mb * 2 ** 20)
+    group = f"{full.parent.name}/{full.stem}"
+    clip_group = f"{clip_source.parent.name}/{clip_source.stem}"
+    ordinary_group = f"{ordinary.parent.name}/{ordinary.stem}"
+
+    def post(gid, value="1", **fields):
+        return client.post("/recordings/favorite", data={"g": gid, "favorite": value, **fields})
+
+    def shown():
+        raw = client.get("/recordings?favorites=1").get_data(as_text=True)
+        return [html.unescape(g) for g in re.findall(r'<li data-group="([^"]+)"', raw)]
+
+    out = {}
+    with mock.patch.object(panel_recordings, "folder", return_value=base):
+        denied = post(group)
+        bad_value = post(group, "yes", token=token)
+        missing = post("../outside", token=token)
+        out["录像收藏：没有口令、非法状态或无效路径均不能收藏"] = (
+            denied.status_code == 403 and bad_value.status_code == 400
+            and missing.status_code == 302 and shown() == [])
+        star = post(group, token=token)
+        retry = post(group, token=token)
+        post(clip_group, token=token)
+        post(ordinary_group, token=token)
+        out["录像收藏：按对局筛选，整局、只有高光和没有 .json 的旧录像都能收藏，重试不反转状态"] = (
+            star.status_code == retry.status_code == 302 and shown() == [group, ordinary_group, clip_group])
+        with mock.patch.object(recorder, "is_favorite", side_effect=PermissionError):
+            unavailable = client.get("/recordings")
+        out["录像收藏：收藏状态读不到时仍能查看录像，并写明原因"] = (
+            unavailable.status_code == 200 and "收藏状态读不到" in unavailable.get_data(as_text=True))
+        r = post(ordinary_group, "0", token=token, favorites="1")
+        out["录像收藏：取消后留在收藏筛选，录像文件仍存在"] = (
+            r.headers.get("Location") == "/recordings?favorites=1" and shown() == [group, clip_group] and ordinary.exists())
+        was_enabled = app_settings.get("recording_enabled")
+        app_settings.set_value("recording_enabled", True)  # 录像开着才有"硬盘上限"那一行和两条提醒
+        with (mock.patch.object(panel_recordings, "limit_gb", return_value=9 / 1024),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
+            listed = text(client.get("/recordings?favorites=1").get_data(as_text=True))
+            settings = text(client.get("/settings").get_data(as_text=True))
+        out["录像收藏：筛选时仍显示全部用量，收藏和快速剪辑占满上限时两页都提醒"] = (
+            "共 12 MB" in listed and "收藏 7 MB" in listed and "超过从最旧的删起" in listed
+            and "收藏和快速剪辑共占 9 MB" in listed and "收藏和快速剪辑共占 9 MB" in settings)
+
+        def near_limit(limit_mb):  # 收藏和剪辑约 9 MB，一局按 2 MB 估
+            with (mock.patch.object(panel_recordings, "limit_gb", return_value=limit_mb / 1024),
+                  mock.patch.object(panel_recordings, "one_match_bytes", return_value=2 * 2 ** 20),
+                  mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
+                return (text(client.get("/recordings").get_data(as_text=True)),
+                        text(client.get("/settings").get_data(as_text=True)))
+        near_list, near_settings = near_limit(10)
+        room_list, room_settings = near_limit(12)
+        out["录像收藏：收藏和剪辑没到上限、但放不下新录的一局时，两页也提醒；放得下时不提醒"] = (
+            all("再录一局（约 2 MB" in page and "就超过上限" in page and "已达到上限" not in page
+                for page in (near_list, near_settings))
+            and "收藏和快速剪辑共占" not in room_list and "收藏和快速剪辑共占" not in room_settings)
+        app_settings.set_value("recording_enabled", False)
+        with (mock.patch.object(panel_recordings, "limit_gb", return_value=9 / 1024),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
+            off_list = text(client.get("/recordings").get_data(as_text=True))
+            off_settings = client.get("/settings").get_data(as_text=True)
+        app_settings.set_value("recording_enabled", was_enabled)
+        out["录像收藏：录像关着时设置页不显示硬盘上限，两页都不提醒（不录新的，也不会自动清理）"] = (
+            'id="rec-limit-form"' not in off_settings and 'id="h-video"' in off_settings
+            and "收藏和快速剪辑共占" not in off_list and "收藏和快速剪辑共占" not in text(off_settings)
+            and "共 12 MB" in off_list)
+        with recorder.library_lock(full):
+            busy = client.post("/recordings/delete", data={"v": group, "token": token}, follow_redirects=True)
+        out["录像目录锁被占用时，手动删除提示目录可能正忙，录像仍在"] = (
+            busy.status_code == 200 and "录像目录可能正忙" in busy.get_data(as_text=True) and full.exists())
+        client.post("/recordings/delete", data={"v": group, "token": token})
+        out["录像收藏：手动删整局后仍保护同局片段，有片段的收藏卡继续显示"] = (
+            not full.exists() and clip.exists() and group in shown())
+        damaged = make_clip(full, "助攻1", 1, 1, 5, 15, folder=base / "highlights")
+        damaged.with_suffix(".json").write_text("{", encoding="utf-8")
+        client.post("/recordings/delete-many", data={"g": [group, clip_group], "token": token})
+        out["录像收藏：最后一个可识别的片段手动删除后，损坏旁注的同组高光仍受保护"] = (
+            not clip.exists() and damaged.exists() and recorder.kept(damaged))
+        client.post("/recordings/delete", data={"v": f"highlights/{damaged.stem}", "token": token})
+        out["录像收藏：手动删整张卡后移除收藏记录，普通录像保留"] = (
+            not damaged.exists() and not only_clip.exists() and ordinary.exists() and not list(base.glob("*/*.favorite")))
+    return out
+
+
+def clip_folder_checks(client, token, base):
+    """新的高光片段存在录像根目录的「highlights」文件夹里（2026-12-06 用户定的：不和整局混在月份文件夹里）：
+    列表上和整局是一张卡片、个数和占用大小都算得上，播放页列得出来、能放、有缩略图、能删；整局留在原来的月份文件夹、
+    老的片段（整局旁边的）也照旧在、两处一起列；批量删除两处都删；只录高光（整局删了）的片段照样列、照样放。"""
+    import highlights
+    out = {}
+    start = NOW - timedelta(hours=13)
+    full = make_recording(base, start, "排位_高光文件夹", 600, legend="恶灵",
+                          events=[{"t": 60, "kind": "kill", "kills": 1, "count": 1}])
+    fid = f"{full.parent.name}/{full.stem}"
+    hi = base / highlights.HIGHLIGHT_DIR
+    old = make_clip(full, "击杀1", 1, 2, 40.0, 70.0, started=start)  # 老位置：和整局放一个月份文件夹（没有 of_dir）
+    new = make_clip(full, "击倒1", 2, 2, 240.0, 270.0, started=start, folder=hi)
+    new_id = f"{new.parent.name}/{new.stem}"
+    # 只录高光：整局已经删了，片段在「highlights」里（.json 里记着整局原来在哪个月份文件夹）
+    gone_start = NOW - timedelta(hours=14)
+    gone = base / f"{gone_start:%Y-%m}" / f"{gone_start:%Y-%m-%d_%H%M%S}_匹配.mp4"
+    gone_gid = f"{gone.parent.name}/{gone.stem}"
+    a1 = make_clip(gone, "成盒1", 1, 2, 400.0, 415.0, started=gone_start, folder=hi)
+    set_size_mib(a1, 4)
+    a1_id = f"{a1.parent.name}/{a1.stem}"
+    a2 = None
+    try:
+        out[f"「highlights」文件夹：新的片段在录像根目录下、和月份文件夹同级，老的片段还在整局旁边；两处都找得到"
+            f"（{highlights.folder(full)}，{[c.parent.name for c in highlights.existing(full)]}）"] = (
+            hi.is_dir() and new.parent == hi and hi.parent == base and old.parent == full.parent
+            and highlights.folder(new) == hi and highlights.existing(full) == [old, new])
+
+        raw = client.get("/recordings").get_data(as_text=True)
+        card = text((re.findall(r'<li data-group="' + re.escape(fid) + r'">.*?</li>', raw, re.S) or [""])[0])
+        box = re.findall(r'<input type="checkbox"[^>]*name="g" value="' + re.escape(fid) + r'"[^>]*>', raw)
+        size = full.stat().st_size + old.stat().st_size + new.stat().st_size
+        want_total = panel_recordings.size_text(sum(p.stat().st_size for p in recorder.video_files(base)))
+        out[f"列表：整局和两处片段是一张卡片（'高光 2 段'）、勾选框里三段的占用大小都算；上面的总数、占用大小也算新文件夹"
+            f"（{' '.join(card.split())[:80]}）"] = (
+            "高光 2 段" in card and "10:00" in card and len(box) == 1 and f'data-size="{size}"' in box[0]
+            and 'data-clips="2"' in box[0] and f'共 <span class="num">{want_total}</span>' in raw)
+
+        raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
+        strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
+        links = [unquote(url) for url in re.findall(r'<a class="rec-clip[^"]*" href="([^"]+)"', strip)]
+        out[f"整局的播放页：'高光片段'两处都列（老的击杀 1、新的击倒 1），新的那个能点进去"
+            f"（{re.findall(r'<span class=\"rec-clip-name\">([^<]*)</span>', strip)}）"] = (
+            "击杀 1" in strip and "击倒 1" in strip and "0:40–1:10" in strip and "4:00–4:30" in strip
+            and any(url.endswith("v=" + new_id) for url in links))
+        raw = client.get("/recordings/watch", query_string={"v": new_id}).get_data(as_text=True)
+        strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
+        out["新片段的播放页：标题'击倒 1'、整局的 4:00–4:30，有'看整局'，正在放的那段标出来"] = (
+            "· 击倒 1" in raw and "整局的 <span class=\"num\">4:00–4:30</span>" in raw and "看整局" in strip
+            and 'aria-current="page"' in strip)
+        r = client.get("/recordings/video", query_string={"v": new_id}, headers={"Range": "bytes=0-9"})
+        thumb = client.get("/recordings/thumb", query_string={"v": new_id})
+        playing = (r.status_code, r.data, thumb.status_code, thumb.data[:2])
+        r.close()  # 下面要删这两个文件：Windows 上被 send_file 开着的文件删不掉
+        thumb.close()
+        out[f"新片段能播放（Range 回 {playing[0]}、那一段）和取缩略图（{playing[2]}）"] = (
+            playing[0] == 206 and playing[1] == bytes(range(10)) and playing[2] == 200 and playing[3] == b"\xff\xd8")
+
+        listed = client.get("/recordings").get_data(as_text=True)
+        card = (re.findall(r'<li data-group="' + re.escape(gone_gid) + r'">.*?</li>', listed, re.S) or [""])[0]
+        links = [unquote(url) for url in re.findall(r'<a class="rec-thumb" href="([^"]+)"', listed)]
+        out["只录高光：整局删了、片段在新文件夹里，列表照样标'只有高光'、时长写片段加起来的，点了放这一段"] = (
+            "只有高光" in card and "0:15" in card and any(url.endswith("v=" + a1_id) for url in links))
+        raw = client.get("/recordings/watch", query_string={"v": a1_id}).get_data(as_text=True)
+        out["只有高光（片段在 highlights 里）的片段页：没有'看整局'，删掉回列表"] = "看整局" not in raw and 'name="back"' not in raw
+
+        a2 = make_clip(gone, "击杀1", 2, 2, 440.0, 450.0, started=gone_start, folder=hi)
+        set_size_mib(a2, 5)
+        listed = client.get("/recordings").get_data(as_text=True)
+        card = re.search(rf'<li data-group="{re.escape(gone_gid)}">.*?</li>', listed, re.S)
+        out["列表卡片：只有高光时合计 4 MB 和 5 MB，显示 9 MB，读屏文案也包含合计"] = (
+            card is not None and card_has_size(card[0], "9 MB"))
+
+        files = panel_recordings.group_files(fid)
+        out[f"批量删除按卡片 id 找这一局的全部文件：整局和两处片段都找得到（{[p.name for p in files]}）"] = (
+            {p.resolve() for p in files} == {full.resolve(), old.resolve(), new.resolve()})
+        r = client.post("/recordings/delete", data={"v": new_id, "token": token, "back": fid})
+        out["删一段新片段：只删这一段（MP4、.json、.jpg），回到整局那一页；整局和老的片段都还在"] = (
+            r.status_code == 302 and r.headers["Location"].endswith("#h-clips") and not new.exists()
+            and not new.with_suffix(".json").exists() and not new.with_suffix(".jpg").exists()
+            and full.exists() and old.exists())
+        r = client.post("/recordings/delete-many", data={"g": [fid, gone_gid], "token": token})
+        raw = client.get(r.headers["Location"]).get_data(as_text=True)
+        left = [p for video in (full, old, a1, a2) for p in (video, video.with_suffix(".json"), video.with_suffix(".jpg"))]
+        out["批量删除：整局旁边的老片段和「highlights」里的片段一起删（MP4、.json、.jpg），只录高光的那一局也删"] = (
+            r.status_code == 302 and not any(p.exists() for p in left) and "删掉了 2 局录像" in raw and fid not in raw)
+    finally:
+        for video in (full, old, new, a1, a2):
+            if video is None:
+                continue
+            for path in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+                path.unlink(missing_ok=True)
+        if hi.is_dir() and not any(hi.iterdir()):
+            hi.rmdir()
+    return out
+
+
 def bulk_delete_checks(client, token, base):
     """列表页的"批量删除"（2026-11-29）：每张卡片一个勾选框（值是这一局的 id，带上多大、几段高光、几个剪辑），
     勾的每一局连同高光片段、快速剪辑一起删；没勾的不动；id 不对的不理；有文件删不掉时那一局留着、说出来。"""
@@ -406,9 +635,10 @@ def main():
         shutil.rmtree(panel_recordings.folder(), ignore_errors=True)
         for key in ("recording_enabled", panel_recordings.CHECK_KEY, "recording_size", "recording_fps",
                     "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "recording_audio_source", "recording_mic",
-                    "recording_mic_volume", "recording_mode", "recording_highlights", "recording_audio_device"):
+                    "recording_mic_volume", "recording_mode", "recording_highlights", "recording_keep_rules",
+                    "recording_audio_device", "recording_mic_device"):
             app_settings.set_value(key, None)
-        panel_recordings.PLAYBACK_DEVICES = None
+        panel_recordings.PLAYBACK_DEVICES = panel_recordings.MICROPHONES = None
 
 
 def section(raw):
@@ -429,12 +659,14 @@ def note(client, path, data, token):
 
 class FakeMicCheck(threading.Thread):
     """假的内置 OBS 测试麦克风（obs_engine.MicCheck 的样子）：先 starting 0.15 秒（OBS 在启动），再 recording（音量 0.5），
-    录完写一个小文件当录好的 MP4；error_next 不为空就在启动时出错。"""
+    录完写一个小文件当录好的 MP4；error_next 不为空就在启动时出错。devices 记下每次录的是哪个麦克风（反馈版 #19）。"""
     error_next = None
+    devices = []
 
-    def __init__(self, obs_dir, folder, seconds):
+    def __init__(self, obs_dir, folder, seconds, device=""):
         super().__init__(daemon=True)
         self.folder, self.seconds = Path(folder), seconds
+        FakeMicCheck.devices.append(device)
         self.state, self.error, self.path, self.until = "starting", None, None, None
 
     def status(self):
@@ -510,6 +742,67 @@ def mic_test_checks(client, token):
     return out
 
 
+def mic_device_checks(client, token):
+    """设置页"麦克风设备"（反馈版 #19，2026-12-05 用户定的：一直显示、不写说明）：假装有两个麦克风（耳机上的、
+    NGENUITY 的虚拟麦克风，默认通信设备是虚拟的那个）。录麦克风的开关关着时调用。"""
+    out = {}
+    mics = [{"id": "{mic-headset}", "name": "麦克风 (HyperX Cloud III)", "default": False},
+            {"id": "{mic-ngenuity}", "name": "NGENUITY - Microphone", "default": True}]
+    real = panel_recordings.MICROPHONES, panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS
+    panel_recordings.MICROPHONES = lambda: list(mics)
+    panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = FakeMicCheck, 0.05
+    fetch = {"X-Evo-Fetch": "1"}
+
+    def row():
+        box = section(client.get("/settings").get_data(as_text=True))
+        group = (re.findall(r'<div class="rec-group" id="rec-mic"[^>]*>.*?id="rec-mic-form"', box, re.S) or [""])[0]
+        return (re.findall(r'<form[^>]*id="rec-mic-device-row".*?</form>', group, re.S) or [""])[0]
+
+    def test_mic(data):  # 点"测试"、等它录完，返回录的是哪个麦克风
+        FakeMicCheck.devices.clear()
+        client.post("/settings/recording/mic-test", data={**data, "token": token})
+        t0 = time.monotonic()
+        while client.get("/settings/recording/mic-test").get_json().get("state") in ("starting", "recording") \
+                and time.monotonic() - t0 < 3:
+            time.sleep(0.05)
+        return FakeMicCheck.devices[:1]
+    try:
+        shown = row()
+        names = re.findall(r'<option value="[^"]*"[^>]*>([^<]*)</option>', shown)
+        desc = re.sub(r"<[^>]+>", "", " ".join(re.findall(r'<div class="setting-desc[^"]*"[^>]*>.*?</div>', shown, re.S))).strip()
+        out[f"录麦克风关着也显示'设备'（在开关和音量中间），默认 Windows 默认、写着现在的默认通信设备，"
+            f"列出麦克风（{names}），没有说明（{desc or '空'}）"] = (
+            app_settings.get("recording_mic") is False and bool(shown) and 'data-autosave' in shown
+            and '<label class="setting-name" for="rec-mic-device">设备</label>' in shown
+            and names == ["Windows 默认（现在是：NGENUITY - Microphone）", "麦克风 (HyperX Cloud III)", "NGENUITY - Microphone"]
+            and '<option value="" selected>' in shown and desc == "")
+        saved = client.post("/settings/recording/mic-device", data={"device": "{mic-headset}", "token": token}, headers=fetch)
+        out[f"选耳机上的麦克风：改了就存（{saved.get_json()}），存下 ID 和名字，页面上选着"] = (
+            saved.status_code == 200 and saved.get_json().get("ok") is True and "保存了" in saved.get_json().get("text", "")
+            and app_settings.get("recording_mic_device") == {"id": "{mic-headset}", "name": "麦克风 (HyperX Cloud III)"}
+            and '<option value="{mic-headset}" selected>麦克风 (HyperX Cloud III)</option>' in row())
+        wrong = client.post("/settings/recording/mic-device", data={"device": "{nope}", "token": token}, headers=fetch)
+        nobody = client.post("/settings/recording/mic-device", data={"device": "{mic-ngenuity}"}).status_code
+        out[f"列表里没有的麦克风不存（{wrong.status_code}），没有口令不存（{nobody}）"] = (
+            wrong.status_code == 400 and "没保存" in wrong.get_json().get("text", "") and nobody != 302
+            and app_settings.get("recording_mic_device", {}).get("id") == "{mic-headset}")
+        picked, saved_one = test_mic({"device": "{mic-ngenuity}"}), test_mic({})
+        out[f"测试：录下拉框里现在选的（{picked}），页面没带时录设置里存的（{saved_one}）"] = (
+            picked == ["{mic-ngenuity}"] and saved_one == ["{mic-headset}"])
+        mics.pop(0)  # 耳机拔了
+        unplugged, odd = row(), test_mic({"device": "{mic-headset}"})
+        out[f"选过的麦克风没连着：照样列出来、选着，写着录的时候用 Windows 默认；这时测试录 Windows 默认（{odd}）"] = (
+            '<option value="{mic-headset}" selected>麦克风 (HyperX Cloud III)（没连着，录的时候用 Windows 默认）</option>' in unplugged
+            and odd == [""])
+        back = client.post("/settings/recording/mic-device", data={"device": "", "token": token}, headers=fetch)
+        out[f"改回 Windows 默认：设置里不再记麦克风（{back.get_json()}）"] = (
+            back.get_json().get("ok") is True and app_settings.get("recording_mic_device") is None)
+    finally:
+        panel_recordings.MICROPHONES, panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = real
+        FakeMicCheck.devices.clear()
+    return out
+
+
 def highlight_form(box):
     """设置页"剪高光"那一组现在的样子：(录制模式, {事件: 勾没勾}, {事件: (前, 后)})。"""
     form = (re.findall(r'<form[^>]*id="rec-highlights".*?</form>', box, re.S) or [""])[0]
@@ -519,6 +812,53 @@ def highlight_form(box):
     for side, kind, value in re.findall(r'name="(before|after)_(\w+)" min="0" max="\d+" step="1"\s*value="([\d.]+)"', form):
         seconds.setdefault(kind, [None, None])[side == "after"] = float(value)
     return (mode[0] if mode else None), on, {k: tuple(v) for k, v in seconds.items()}, form
+
+
+def keep_settings_checks(client, token):
+    """设置页"整局保留条件"（2026-12-04）：整局模式下显示、只录高光时隐藏；默认全部保留；切到按条件保留可存、
+    至少勾一项、最少击杀数 1–20；切回全部保留恢复。"""
+    import highlights
+    out = {}
+    app_settings.set_value(highlights.MODE_KEY, "full")
+    app_settings.set_value(highlights.KEEP_RULES_KEY, None)
+    box = section(client.get("/settings").get_data(as_text=True))
+    form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    out["设置页整局保留条件：默认全部保留、条件区藏着；切到只录高光时整块藏着"] = (
+        "整局保留条件" in form and '<option value="all" selected>全部保留</option>' in form
+        and re.search(r'id="rec-keep-options"[^>]*hidden', form) is not None
+        and re.search(r'id="rec-keep-form"[^>]*hidden', form) is None)
+    # 勾选区的 class 有 .rec-hl-pick { display: block }，会盖过 hidden：样式表里要有 [hidden] 那一条，不然选"全部保留"时照样露着
+    css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    out["整局保留条件的勾选区藏着时真的看不见（样式表 .rec-hl-pick[hidden] 是 display: none）"] = (
+        'class="setting rec-hl-pick" id="rec-keep-options"' in form
+        and re.search(r"\.rec-hl-pick\[hidden\]\s*\{\s*display:\s*none", css) is not None)
+    r = client.post("/settings/recording/keep",
+                    data={"keep_mode": "filtered", "keep_champion": "1", "keep_kill": "1", "min_kills": "3", "token": token},
+                    headers={"X-Evo-Fetch": "1"})
+    data = r.get_json() or {}
+    box = section(client.get("/settings").get_data(as_text=True))
+    out[f"设置页保存按条件保留（吃鸡 / 击杀 ≥ 3）：存上了并显示条件勾选（{data}）"] = (
+        r.status_code == 200 and data.get("ok") is True and "击杀 ≥ 3" in data.get("text", "")
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": True, "events": ["champion", "kill"], "min_kills": 3}
+        and '<option value="filtered" selected>只保留满足条件的局</option>' in box
+        and 'id="rec-keep-min-kills"' in box and 'value="3"' in box)
+    bad_empty = client.post("/settings/recording/keep", data={"keep_mode": "filtered", "min_kills": "1", "token": token},
+                            headers={"X-Evo-Fetch": "1"})
+    bad_num = client.post("/settings/recording/keep",
+                          data={"keep_mode": "filtered", "keep_kill": "1", "min_kills": "99", "token": token},
+                          headers={"X-Evo-Fetch": "1"})
+    out["设置页按条件保留校验：一个都不勾、最少击杀数越界都存不上"] = (
+        bad_empty.status_code == 400 and bad_num.status_code == 400
+        and app_settings.get(highlights.KEEP_RULES_KEY)["min_kills"] == 3)
+    back = client.post("/settings/recording/keep", data={"keep_mode": "all", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    app_settings.set_value(highlights.MODE_KEY, "highlights")
+    hl_box = section(client.get("/settings").get_data(as_text=True))
+    app_settings.set_value(highlights.MODE_KEY, "full")
+    out["设置页切回全部保留存得上；只录高光模式下整局保留条件藏着"] = (
+        back.status_code == 200 and app_settings.get(highlights.KEEP_RULES_KEY)["enabled"] is False
+        and re.search(r'<form[^>]*id="rec-keep-form"[^>]*hidden', hl_box) is not None)
+    return out
 
 
 def start_point_checks(client, token):
@@ -542,6 +882,43 @@ def start_point_checks(client, token):
                           headers={"X-Evo-Fetch": "1"}).get_json() or {}
     out[f"不认得的值不存（{said}）；改了就存时回 JSON、存上跳伞时（{fetched}）"] = (
         said.startswith("alert:没保存") and fetched.get("ok") is True and app_settings.get("recording_start") == "drop")
+    return out
+
+
+def mode_filter_page_checks(client, token):
+    """设置页"录哪些模式"（2026-12-04 网友 PR #39 加的，比如只录排位）：排位 / 匹配 / 外卡三个勾默认全勾、改了就存；只勾排位存得上；
+    全勾上时不记（和没设过一样）；一个都不勾、不认得的值（含"其他"：认不出的照常录，2026-12-05 维护者定的）不存。"""
+    out = {}
+    app_settings.set_value("recording_modes", None)
+
+    def picked():
+        box = section(client.get("/settings").get_data(as_text=True))
+        form = (re.findall(r'<form[^>]*id="rec-modes-form".*?</form>', box, re.S) or [""])[0]
+        boxes = re.findall(r'name="modes" value="(\w+)" ?(checked)?', form)
+        return form, [v for v, on in boxes if on], [v for v, _ in boxes]
+
+    form, on, all_ = picked()
+    out[f"录像开着时有'录哪些模式'：排位 / 匹配 / 外卡三个勾（没有其他），默认全勾（{on}），写着认不出的照样录；改了就存"] = (
+        "录哪些模式" in form and all_ == ["ranked", "pubs", "wildcard"] and on == all_
+        and all(f"<span>{n}</span>" in form for n in ("排位", "匹配", "外卡")) and "<span>其他</span>" not in form
+        and "认不出" in form and "照样录" in form and "data-autosave" in form)
+    box, said = note(client, "/settings/recording/modes", {"modes": ["ranked"]}, token)
+    _, on, _ = picked()
+    out[f"只勾排位：存上了，写'从下一局开始生效'，页面上只有排位勾着（{said}，{on}）"] = (
+        app_settings.get("recording_modes") == ["ranked"] and said == "status:已保存，从下一局开始生效" and on == ["ranked"])
+    box, said = note(client, "/settings/recording/modes", {}, token)
+    out[f"一个都不勾：存不上，写至少要勾一种，还是只录排位（{said}）"] = (
+        said.startswith("alert:没保存") and "至少" in said and app_settings.get("recording_modes") == ["ranked"])
+    box, said = note(client, "/settings/recording/modes", {"modes": ["ranked", "人机"]}, token)
+    _, other_said = note(client, "/settings/recording/modes", {"modes": ["ranked", "other"]}, token)
+    out[f"不认得的值不存，'其他'也不收（{said}；{other_said}）"] = (
+        said.startswith("alert:没保存") and other_said.startswith("alert:没保存")
+        and app_settings.get("recording_modes") == ["ranked"])
+    fetched = client.post("/settings/recording/modes", data={"modes": ["ranked", "pubs", "wildcard"], "token": token},
+                          headers={"X-Evo-Fetch": "1"}).get_json() or {}
+    _, on, _ = picked()
+    out[f"改了就存时回 JSON；全勾上不记（和没设过一样：以后加了新模式也录），页面上全勾着（{fetched}）"] = (
+        fetched.get("ok") is True and app_settings.get("recording_modes") is None and len(on) == 3)
     return out
 
 
@@ -611,6 +988,7 @@ def settings_checks(client, token, base):
     """设置页的"录像"一栏。base：现在的录像文件夹（里面有一个录像）。"""
     out = {}
     real_find, real_probe, real_dir = recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir
+    real_exe_dir = panel_recordings.EXE_DIR
     ffmpeg = {"path": None}
     recorder.find_ffmpeg = lambda *_, **__: ffmpeg["path"]
     panel_recordings._obs_dir = lambda: FAKE_OBS
@@ -640,7 +1018,23 @@ def settings_checks(client, token, base):
         out["没有口令不让改"] = r.status_code != 302 and app_settings.get("recording_enabled") is not True
 
         ffmpeg["path"] = "ffmpeg.exe"
+        evo_off_page = client.get("/settings").get_data(as_text=True)
+        evo_off_box = section(evo_off_page)
+        evo_toggle_form = (re.findall(r'<form[^>]*action="/settings/recording"[^>]*>.*?</form>', evo_off_box, re.S) or [""])[0]
         box, said = note(client, "/settings/recording", {"on": "1"}, token)
+        on_toggle_form = (re.findall(r'<form[^>]*action="/settings/recording"[^>]*>.*?</form>', box, re.S) or [""])[0]
+        css_raw = (Path(panel_app.app.static_folder) / "style.css").read_text(encoding="utf-8")
+        out[f"录下每一局开关忙碌态：evo 关→开标检测中、开→关标关闭中（三个字，和已开启、已关闭一样宽），圆点内嵌隐藏 <progress> 不走 data-busy，脚本跳过抢先翻状态、提交时换开关旁边的字且监听 pageshow 换回来"] = (
+            'data-switch-busy="检测中"' in evo_toggle_form and 'data-busy=' not in evo_toggle_form
+            and '<span class="switch-knob"><progress class="switch-spinner" aria-hidden="true" hidden></progress></span>' in evo_toggle_form
+            and 'data-switch-live' in evo_toggle_form
+            and 'data-switch-busy="关闭中"' in on_toggle_form
+            and 'state.textContent = form.dataset.switchBusy;' in evo_off_page
+            and 'state.textContent = btn.dataset.stateText;' in evo_off_page
+            and 'if (sw.hasAttribute("data-switch-busy")) return;' in evo_off_page
+            and 'addEventListener("pageshow"' in evo_off_page
+            and '.switch[disabled]:not([aria-busy="true"])' in css_raw
+            and 'forced-colors: active' in css_raw)
         check = app_settings.get(panel_recordings.CHECK_KEY) or {}
         out[f"有 ffmpeg 时显示这一栏，标着\"实验\"；打开：问内置 OBS 检测了编码器（重新探了 {tried}）、记住了；"
             f"写着用 NVIDIA 显卡；显示画质、上限、位置（{said}）"] = (
@@ -662,6 +1056,28 @@ def settings_checks(client, token, base):
         out["Windows 10：开关下面写明有黄框、已自动改用桌面复制（用户写的原文）；Windows 11 不写"] = (
             panel_recordings.WIN10_NOTE in win10_box and "黄色边框" not in win11_box
             and panel_recordings.WIN10_NOTE == "你当前的系统为 Windows 10，使用游戏窗口录制会导致出现黄色边框，已自动使用桌面复制的录制策略。")
+        src_w11 = win11_box.split('id="rec-source"')[1].split("</select>")[0] if 'id="rec-source"' in win11_box else ""
+        src_w10 = win10_box.split('id="rec-source"')[1].split("</select>")[0] if 'id="rec-source"' in win10_box else ""
+        box_d, said_d = note(client, "/settings/recording/source", {"source": "desktop"}, token)
+        _, said_bad = note(client, "/settings/recording/source", {"source": "bogus"}, token)
+        bad_kept = app_settings.get("recording_source")
+        recorder.window_capture_has_border = lambda build=None: True
+        try:
+            _, said_w10 = note(client, "/settings/recording/source", {"source": "window"}, token)
+        finally:
+            recorder.window_capture_has_border = lambda build=None: False
+        box_w, said_w = note(client, "/settings/recording/source", {"source": "window"}, token)
+        out[f"录制画面默认只录 Apex 的窗口（排第一）；Win11 可切录整个屏幕、拒非法值；Win10 禁用窗口且拒绝保存（{said_d} / {said_w10}）"] = (
+            src_w11.index('value="window"') < src_w11.index('value="desktop"')
+            and '<option value="window" selected>只录 Apex 的窗口</option>' in src_w11
+            and '<option value="desktop">录整个屏幕</option>' in src_w11 and "推荐" not in src_w11
+            and 'value="window" disabled' in src_w10 and "只录 Apex 的窗口（Windows 10 上用不了）" in src_w10
+            and '<option value="desktop" selected>' in src_w10
+            and said_d.startswith("status:已保存") and '<option value="desktop" selected>' in box_d
+            and said_bad.startswith("alert:没保存") and bad_kept == "desktop"
+            and said_w10.startswith("alert:没保存：Windows 10")
+            and said_w.startswith("status:已保存") and '<option value="window" selected>' in box_w
+            and app_settings.get("recording_source") == "window")
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
         why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
         out[f"H.264、AV1 两种（AV1 2026-11-26 加回来）：显示编码格式那一项，这台电脑的显卡编不了的 AV1 不能选（{codec}），"
@@ -678,11 +1094,13 @@ def settings_checks(client, token, base):
 
         rules = recorder.load_rules()
         line = panel_recordings.estimate(rules, (2560, 1440), "1080p", 60, "best", "h264", 30)
-        out[f"估一局多大：1080p 60 帧很高约 12 Mbps、一局 1.7 GB、30 GB 存 17 局（{line}）"] = (
-            "1920 × 1080" in line and "约 12.4 Mbps" in line and "约 1.7 GB" in line and "约 17 局" in line)
+        out[f"估一局多大：1080p 60 帧很高约 12 Mbps、一局 1.7 GB、30 GB 存 17 局；写着硬盘上限能存几局（{line}）"] = (
+            "1920 × 1080" in line and "约 12.4 Mbps" in line and "约 1.7 GB" in line
+            and "硬盘上限 30 GB 约能存 17 局" in line and "你现在" not in line)
         line = panel_recordings.estimate(rules, (2560, 1440), "1080p", 60, "standard", "h264", 30)
         out[f"默认那一档（1080p 60 帧标准）约 5.6 Mbps、一局约 800 MB、30 GB 存 38 局（{line}）"] = (
-            "约 5.6 Mbps" in line and "约 801 MB" in line and "约 38 局" in line)
+            "约 5.6 Mbps" in line and "约 801 MB" in line
+            and "硬盘上限 30 GB 约能存 38 局" in line)
         table = json.loads(re.findall(r"data-estimates='([^']*)'", box)[0].replace("&#34;", '"')) if "data-estimates" in box else {}
         out[f"每种组合都先算好了（{len(table)} 种，加上自定义的每种码率），页面上改选项时换那一行"] = (
             len(table) == len(rules["sizes"]) * len(rules["fps"]) * len(rules["bits_per_pixel"]) * len(rules["encoders"])
@@ -701,6 +1119,14 @@ def settings_checks(client, token, base):
             and app_settings.get("recording_fps") == 30 and app_settings.get("recording_quality") == "small"
             and '<option value="720p" selected>' in box and '<option value="30" selected>' in box
             and '<option value="small" selected>省空间 · 0.8 Mbps</option>' in box)
+        box, said = note(client, "/settings/recording/quality",
+                         {"size": "1080p", "fps": "120", "quality": "standard", "codec": "h264"}, token)
+        out[f"帧数支持 120 帧：可保存并在页面选中，码率按 120 帧算（1080p 标准 11.2 Mbps，{said}）"] = (
+            said.startswith("status:保存了") and app_settings.get("recording_fps") == 120
+            and '<option value="120" selected>120 帧</option>' in box
+            and '<option value="standard" selected>标准（推荐）· 11.2 Mbps</option>' in box
+            and "1080p|120|standard|h264" in table)
+        box, said = note(client, "/settings/recording/quality", good, token)
         box, said = note(client, "/settings/recording/quality", {**good, "quality": "custom", "kbps": "50000"}, token)
         out[f"选自定义、50000 kbps：存下（{said}），码率那一行露出来、选着 50000，估算按 50000 kbps 算"] = (
             said.startswith("status:保存了") and app_settings.get("recording_quality") == "custom"
@@ -720,6 +1146,12 @@ def settings_checks(client, token, base):
             and len(mic_switch) == 1 and 'aria-checked="false"' in mic_switch[0]
             and 'id="rec-mic-volume" name="volume" min="0" max="200"' in box and 'value="100"' in box
             and 'id="rec-mic-test"' in box)
+        mic_group = re.findall(r'<div class="rec-group" id="rec-mic"([^>]*)>\s*<h3 class="rec-subhead" id="(\w[\w-]*)">([^<]*)</h3>', box)
+        out[f"麦克风那一组上面有小标题'麦克风'（2026-12-05 用户要的），整组是一个 group、用小标题当名字（{mic_group}）；"
+            f"下面几行改短成'录制 / 音量'（设备那一行在后面查）"] = (
+            len(mic_group) == 1 and mic_group[0][2] == "麦克风"
+            and f'role="group" aria-labelledby="{mic_group[0][1]}"' in mic_group[0][0]
+            and 'id="rec-mic-name">录制</div>' in box and '<label class="setting-name" for="rec-mic-volume">音量</label>' in box)
         # 录哪个播放设备（2026-12-02 用户要的）：假装这台电脑上有三个（NGENUITY 把游戏、语音分开，最后混好的是耳机本身）
         devices = [{"id": "{dev-spatial}", "name": "NGENUITY - 8 Channel Spatial", "default": True},
                    {"id": "{dev-chat}", "name": "NGENUITY - Chat", "default": False},
@@ -740,6 +1172,10 @@ def settings_checks(client, token, base):
                           "NGENUITY - Chat", "耳机 (HyperX Cloud III)"]
             and '<option value="" selected>' in row and "建议选择和你的游戏、语音软件一样的输出设备" in row
             and 'id="rec-device-row" hidden' in game_box)
+        # .setting 是 display: flex，会盖过 hidden：样式表里要有 [hidden] 那一条（2026-12-02 起漏了，只录 Apex 时照样露着）
+        css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+        out["只录 Apex 的声音时'录哪个播放设备'真的看不见（样式表 #rec-device-row[hidden] 是 display: none）"] = (
+            re.search(r"#rec-device-row\[hidden\]\s*\{\s*display:\s*none", css) is not None)
         box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{dev-headset}"}, token)
         out[f"选耳机本身：存下设备 ID 和名字，页面上选着（{said}）"] = (
             said.startswith("status:保存了")
@@ -771,6 +1207,7 @@ def settings_checks(client, token, base):
             and app_settings.get("recording_mic_volume") == 150 and ">150%</output>" in box)
         out.update(mic_test_checks(client, token))
         note(client, "/settings/recording/mic", {"on": "0"}, token)
+        out.update(mic_device_checks(client, token))
         note(client, "/settings/recording/quality", good, token)  # 改回默认，后面的检查照旧
         _, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         out[f"显卡编不了 AV1：提交了也不保存（{said}）"] = (
@@ -816,15 +1253,18 @@ def settings_checks(client, token, base):
         out[f"硬盘上限：不到 1、不是数、太大都不保存（{results['0.5']}）"] = (
             all(r.startswith("alert:没保存") for r in results.values()) and app_settings.get("recording_limit_gb") is None)
         box, said = note(client, "/settings/recording/limit", {"gb": "50"}, token)
-        out[f"硬盘上限填 50：存成 50（{said}），框里是 50，写着现在几个录像、多大"] = (
+        want_limit_line = panel_recordings.estimate(recorder.load_rules(), (1920, 1080), "720p", 30, "small", "h264", 50)
+        out[f"硬盘上限填 50：存成 50（{said}），框里是 50，写着现在几个录像、多大，估算跟着写 50 GB 能存几局"] = (
             app_settings.get("recording_limit_gb") == 50 and said == "status:保存了" and 'value="50"' in box
-            and "2</span> 个录像" in box)
+            and "2</span> 个录像" in box and "硬盘上限 50 GB 约能存" in box and want_limit_line in box)
 
         box, said = note(client, "/settings/recording/folder", {"folder": "录像"}, token)
         out[f"保存位置不是完整路径：不保存，\"更改保存位置\"展开着，填的留在框里，原因写在框下面（{said}）"] = (
             said.startswith("alert:请写完整的路径") and app_settings.get("recording_dir") is None
             and re.search(r'<details class="move-data" id="rec-folder"\s+open>', box) is not None
             and 'name="folder" value="录像"' in box and 'aria-describedby="rec-note-folder rec-folder-status"' in box)
+        # 模拟程序目录，让临时保存位置可以在工作区内，同时位于程序目录外。
+        panel_recordings.EXE_DIR = base.parent / "program"
         _, said = note(client, "/settings/recording/folder", {"folder": str(panel_recordings.EXE_DIR / "录像")}, token)
         out[f"保存位置在程序文件夹里：不保存（{said}）"] = (
             "程序文件夹" in said and app_settings.get("recording_dir") is None)
@@ -871,12 +1311,23 @@ def settings_checks(client, token, base):
         shutil.rmtree(elsewhere, ignore_errors=True)
 
         out.update(highlight_settings_checks(client, token))
+        out.update(keep_settings_checks(client, token))
         out.update(start_point_checks(client, token))
+        out.update(mode_filter_page_checks(client, token))
 
         box, said = note(client, "/settings/recording", {"on": "0"}, token)
         out[f"关掉：只剩开关，下面写'已关闭'（2026-11-29 用户改的说法，{said}）"] = (
             app_settings.get("recording_enabled") is False and said == "status:已关闭" and "rec-size" not in box)
+        app_settings.set_value(panel_recordings.obs_control.STRATEGY_KEY, "obs")
+        try:
+            obs_off_box = section(client.get("/settings").get_data(as_text=True))
+            obs_toggle_form = (re.findall(r'<form[^>]*action="/settings/recording"[^>]*>.*?</form>', obs_off_box, re.S) or [""])[0]
+            out["录下每一局开关忙碌态（OBS 策略）：关→开标开启中（不显示检测中）"] = (
+                'data-switch-busy="开启中"' in obs_toggle_form and '已关闭</span>' in obs_toggle_form)
+        finally:
+            app_settings.set_value(panel_recordings.obs_control.STRATEGY_KEY, None)
     finally:
+        panel_recordings.EXE_DIR = real_exe_dir
         recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir = real_find, real_probe, real_dir
     return out
 
@@ -1015,6 +1466,8 @@ def checks(extra=None):
                                  {"t": 30, "kind": "kill", "kills": 2, "count": 2},
                                  {"t": 45, "kind": "assist", "assists": 1, "count": 1}],
                          outages=[[30, 36]])
+    set_size_mib(old, 2)
+    set_size_mib(new, 12)
     linked = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{second + timedelta(seconds=118):%Y-%m-%d %H:%M:%S}",
                                          "placement": 3, "kills": 4, "damage": 1234, "mode": "pubs", "map": "残月",
                                          "legend": "班加罗尔"})
@@ -1032,9 +1485,15 @@ def checks(extra=None):
     out["列表：没有 .json 的（上次崩了拼回来的）标\"未完成\"、写\"没对上战绩\""] = "未完成" in oldest and "没对上战绩" in oldest
     out["列表：缩略图按需加载、先占好位置；上面写共多大、上限 30 GB"] = (
         'loading="lazy"' in cards[0] and 'width="480" height="270"' in cards[0] and "上限" in raw and "30 GB" in raw)
+    out["列表卡片：没有片段的两局显示各自占用的 12 MB 和 2 MB，读屏文案也包含大小，顶部合计 14 MB"] = (
+        len(cards) == 2 and card_has_size(cards[0], "12 MB") and card_has_size(cards[1], "2 MB")
+        and '共 <span class="num">14 MB</span>' in raw)
 
     rid = f"{new.parent.name}/{new.stem}"
     raw = client.get("/recordings/watch", query_string={"v": rid, "t": "61.5"}).get_data(as_text=True)
+    out["播放页顶部：当前整局录像的文件大小是 12 MB"] = (
+        re.search(r'<p class="note">[^\n]* · <span class="num">2:00</span> · <span class="num">12 MB</span></p>', raw)
+        is not None)
     marks = re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>', raw)
     out["播放页：播放器不自动播放、先只读时长；网址带 t= 时从那一刻开始"] = (
         "<video" in raw and "autoplay" not in raw and 'preload="metadata"' in raw and 'data-start="61.5"' in raw)
@@ -1049,6 +1508,12 @@ def checks(extra=None):
     out["对上的战绩：名次、击杀、伤害，点了去战绩页展开那一局"] = (
         f'href="/matches?open={linked}"' in raw and "在战绩里看" in raw)
     out["删除要先确认（写着文件名、多大、不能恢复）"] = "data-confirm" in raw and new.name in raw and "不能恢复" in raw
+    watched = re.findall(r'sessionStorage\.setItem\("evo-rec-watched", ("[^"]*")\)', raw)
+    listed = client.get("/recordings").get_data(as_text=True)
+    out["从播放页回录像列表停在原来的地方（2026-12-04）：播放页记下这一局的 id，列表每张卡片带着 id、刚从播放页回来时滚回原位置"] = (
+        len(watched) == 1 and json.loads(watched[0]) == rid and f'<li data-group="{html.escape(rid)}">' in listed
+        and 'sessionStorage.getItem("evo-rec-watched")' in listed and '"evo-rec-top"' in listed
+        and '"/recordings/watch?"' in listed)
 
     # 挨得很近的事件合成一个标记（11-21 那局：6:21.8 倒地、6:22.1 助攻击倒；2:50.3 击杀、2:50.6 助攻）
     close = make_recording(base, NOW - timedelta(minutes=50), "挨得近", 617, events=[
@@ -1075,6 +1540,72 @@ def checks(extra=None):
         listed.count("助攻击倒") == 1 and listed.count(":") == 6 and "6:22 助攻击倒" in listed)
     for extra in (close, close.with_suffix(".json"), close.with_suffix(".jpg")):
         extra.unlink(missing_ok=True)
+
+    # 录完抽帧看出整段全黑（.json 里 black，2026-12-05 方案 D）：列表标"黑屏"，播放页标题旁标、播放器上面说为什么、怎么办
+    dark = {}
+    for who, embedded in (("内置", True), ("自己的", False)):
+        video = make_recording(base, NOW - timedelta(minutes=55 + embedded), f"黑屏{who}", 300)
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+        meta.update({"black": True, "obs": {"embedded": embedded}})
+        video.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        dark[who] = video
+    listed = client.get("/recordings").get_data(as_text=True)
+    black_cards = [c for c in re.findall(r'<article class="rec-card".*?</article>', listed, re.S) if "黑屏" in c]
+    page = {who: client.get("/recordings/watch", query_string={"v": f"{v.parent.name}/{v.stem}"}).get_data(as_text=True)
+            for who, v in dark.items()}
+    note = {who: text("".join(re.findall(r'<div class="banner-warn rec-black-note".*?</div>', raw, re.S)))
+            for who, raw in page.items()}
+    plain = client.get("/recordings/watch", query_string={"v": rid}).get_data(as_text=True)
+    out[f"黑屏的录像：列表卡片缩略图上标'黑屏'（{len(black_cards)} 张），读屏也念'画面是黑的'；有画面的不标"] = (
+        len(black_cards) == 2 and all('<span class="rec-tag">黑屏</span>' in c and "，画面是黑的" in c for c in black_cards)
+        and "rec-black-note" not in plain and ">黑屏<" not in plain)
+    out[f"黑屏的播放页：标题旁标'黑屏'，播放器上面一条说明（播放器用 aria-describedby 指着它）。内置 OBS 录的说 Evo 会自动换显卡、"
+        f"还黑请去反馈页发日志（{note['内置']}）；玩家自己的 OBS 录的教他看预览、把 OBS 设成节能（{note['自己的']}）"] = (
+        all('<span class="rec-tag inline">黑屏</span>' in raw and 'aria-describedby="rec-black-note"' in raw for raw in page.values())
+        and "画面是黑的" in note["内置"] and "自动换" in note["内置"] and 'href="/feedback">反馈页</a>' in page["内置"]
+        and "预览" in note["自己的"] and "节能" in note["自己的"] and "反馈页" not in note["自己的"])
+    for video in dark.values():
+        for extra in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
+
+    # 旁边的 .json 是外面的/改坏的数据（不是对象）：录像列表、播放页照样打得开（2026-12-06，以前整页 500）
+    broken = []
+    for i, content in enumerate(("[1, 2, 3]", '"abc"', "true")):
+        video = make_recording(base, NOW - timedelta(minutes=44 + i), f"坏json{i}", 60)
+        video.with_suffix(".json").write_text(content, encoding="utf-8")
+        broken.append(video)
+    listed = client.get("/recordings")
+    watched = [client.get("/recordings/watch", query_string={"v": f"{v.parent.name}/{v.stem}"}) for v in broken]
+    out[f"旁边的 .json 不是对象（[1,2,3]、\"abc\"、true）：录像列表和播放页照样打开（{listed.status_code}、"
+        f"{[r.status_code for r in watched]}）"] = (
+        listed.status_code == 200 and all(r.status_code == 200 for r in watched)
+        and all(v.name in r.get_data(as_text=True) for v, r in zip(broken, watched)))
+    for video in broken:
+        for extra in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
+
+    # 高光片段旁边的 .json：from 是 "0.5"、index 是 "abc"（改坏的）。列表把片段归成一张卡片时要排序、
+    # 播放页要显示片段的时间，以前两页都 500（highlights.existing 守住了，panel_recordings.load 里的没守）
+    import highlights
+    full = make_recording(base, NOW - timedelta(minutes=48), "坏片段", 600)
+    bad_clips = []
+    for name, kind, start, index in (("击杀1", "kill", "0.5", 1), ("击杀2", "kill", 2.0, 2),
+                                     ("剪辑1", highlights.EDIT_KIND, 1.0, "abc"), ("剪辑2", highlights.EDIT_KIND, 2.0, 2)):
+        clip = make_clip(full, name, index, 1, 0, 10)
+        meta = json.loads(clip.with_suffix(".json").read_text(encoding="utf-8"))
+        meta["highlight"].update({"kind": kind, "from": start})
+        clip.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        bad_clips.append(clip)
+    listed = client.get("/recordings")
+    watched = [client.get("/recordings/watch", query_string={"v": f"{v.parent.name}/{v.stem}"}) for v in (full, *bad_clips)]
+    full_page = watched[0].get_data(as_text=True)
+    out[f"高光片段的 .json 里 from 是 \"0.5\"、index 是 \"abc\"：录像列表和播放页照样打开，整局的播放页列出全部 4 段"
+        f"（{listed.status_code}、{[r.status_code for r in watched]}）"] = (
+        listed.status_code == 200 and all(r.status_code == 200 for r in watched)
+        and all(n in full_page for n in ("击杀 1", "击杀 2", "剪辑 1", "剪辑 2")))
+    for video in (full, *bad_clips):
+        for extra in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
 
     r = client.get("/recordings/video", query_string={"v": rid}, headers={"Range": "bytes=0-9"})
     out[f"录像文件支持拖动：Range 请求回 206 和那一段（{r.status_code}，{len(r.data)} 字节）"] = (
@@ -1103,8 +1634,10 @@ def checks(extra=None):
     out.update(encoder_check_checks(client, token))
     out.update(clip_checks(client, token, base, conn))
     out.update(edit_page_checks(client, token, base))
+    out.update(clip_folder_checks(client, token, base))
     out.update(show_checks(client, token, base))
     out.update(bulk_delete_checks(client, token, base))
+    out.update(favorite_checks(client, token, base))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()
@@ -1112,6 +1645,26 @@ def checks(extra=None):
     out["删除：没有口令不让删；有口令时 MP4、.json、.jpg 一起删，回到列表"] = (
         still and r.status_code == 302 and r.headers["Location"].endswith("/recordings") and not new.exists()
         and not new.with_suffix(".json").exists() and not new.with_suffix(".jpg").exists() and old.exists())
+
+    # 战绩页翻到后面几页看录像再切回（2026-12-04）：补足超过一页的对局，让三天前的那一局落到第 2 页
+    older = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{NOW - timedelta(days=3):%Y-%m-%d %H:%M:%S}",
+                                        "placement": 5, "kills": 3, "damage": 900, "mode": "ranked", "legend": "恶灵"})
+    for i in range(panel_app.PER_PAGE + 2):
+        stamp = NOW - timedelta(minutes=1 + i)
+        storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{stamp:%Y-%m-%d %H:%M:%S}",
+                                    "placement": 10, "mode": "ranked", "legend": "班加罗尔"})
+    idx = storage.match_index(conn, older)
+    want_page = (idx // panel_app.PER_PAGE + 1) if idx is not None else 0
+    opened_old = client.get("/matches", query_string={"open": str(older)}).get_data(as_text=True)
+    explicit_p1 = client.get("/matches", query_string={"open": str(older), "page": "1"}).get_data(as_text=True)
+    out[f"战绩页：/matches?open= 指向后面页的对局时自动跳到第 {want_page} 页并展开、保留页码（不再跳回第一页）"] = (
+        want_page >= 2 and storage.match_index(conn, 999999) is None
+        and storage.match_index(conn, older, legend="班加罗尔") is None
+        and f'id="m{older}"' in opened_old and f'aria-expanded="true" aria-label="收起第 {older} 号对局的队友"' in opened_old
+        and f"当前显示 {(want_page - 1) * panel_app.PER_PAGE + 1}–" in opened_old
+        and f"page={want_page}" in opened_old and f"page={want_page - 1}" in opened_old
+        and f'id="m{older}"' not in explicit_p1 and "当前显示 1–20" in explicit_p1
+        and '"evo-matches-back"' in opened_old and '"/recordings/watch?"' in opened_old)
     conn.close()
     return report(out)
 

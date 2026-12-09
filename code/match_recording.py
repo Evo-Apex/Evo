@@ -21,10 +21,16 @@
   大厅里每截一张读 read_seconds 秒（至少一块），一局读完接着读下一局。停止记录时（游戏关了）不让 Windows 降频、
   最多读 close_seconds 秒，还没读完的几局存到数据文件夹的 recording_pending 里，下次记录时回到大厅接着读、接着剪高光
   （2026-12-01 反馈版 #35、#43：一局打完不回大厅、直接排下一局的玩家，以前每张大厅截图只读 2 块，读不完的越攒越多；
-  关游戏时要一口气读完，托盘等 60 秒就强制结束记录程序，最后几局的高光没剪、整局留着）
+  关游戏时要一口气读完，托盘等 100 秒就强制结束记录程序，最后几局的高光没剪、整局留着）
 - 停：这一局结束（结算画面、回到大厅、停止记录）以后再录 tail_seconds 秒，拼 MP4 在后台线程里做，不耽误读结算画面
 - 录制模式"只录高光"（highlights.py，2026-11-21）：照样录整局；击杀、助攻读完（没有要读的就是 MP4 拼好）以后在后台
   切出高光、删掉整局（一个勾了的事件都没有也删，2026-12-01 用户改的；切不成：整局留着）。和画质一样，每局开录时读设置
+- 录哪些模式（设置页的三个勾：排位 / 匹配 / 外卡，recorder.wanted_modes；2026-12-04 网友 PR #39 加的，比如只录排位；
+  没设过 = 全录）。这一局是什么模式看 _match_mode：开局横幅读到的（PostMatch.info，live_collect 给的 mode）、右上角的
+  外卡圆标。认不出模式的（横幅没读出来、混战等横幅上不是这三种的、Evo 中途才打开没看到横幅）照常录
+  （2026-12-05 维护者定的：读不出来的正常录）。开录时已经知道是没勾的模式就不开录；
+  录的途中才认出来（选传奇时开录：开录那一张横幅还没读；中途打开的看到外卡圆标）就停下、删掉录了的这一段。
+  认出是勾了的模式以后就不再看（免得下一局的横幅算到这一局头上）。和画质一样，每局开录时读设置
 - 设置里录不了（找不到 ffmpeg、没有硬件编码器、抓不到画面）：日志里说一次，每局开始时再试
 - 录制策略"OBS"（obs_control.py，2026-11-29）：用玩家自己的 OBS 录（obs_control.ObsRecording，用法和内置 OBS 的
   一样，事件照样记）。记录程序一开始（看到 Apex 启动）OBS 没开着就帮玩家打开（缩在托盘里），开局时就准备好了
@@ -45,6 +51,7 @@ import numpy as np
 import app_settings
 import game_detect
 import highlights
+import modes
 import obs_control
 import obs_engine
 import process_info
@@ -57,7 +64,7 @@ from paths import DATA_DIR
 SETTING = "recording_enabled"
 DEFAULT_LIMIT_GB = 30
 PENDING_DIR = "recording_pending"  # 数据文件夹里：停止记录时还没读完击杀的几局（下次记录时接着读，见 _save_pending）
-CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 60 秒就强制结束它）
+CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 100 秒就强制结束它）
 POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
 # 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
 # 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
@@ -100,8 +107,11 @@ def count_events(values, max_jump=5):
 kill_events = count_events  # 以前的名字
 
 
-def add_events(video, events):
-    """往录像旁边的 .json 里加事件（时刻是从开始录算起的秒数，换成 MP4 里的位置），按时间排好。成功返回 True。"""
+def add_events(video, events, log=None):
+    """往录像旁边的 .json 里加事件（时刻是从开始录算起的秒数，换成 MP4 里的位置），按时间排好。成功返回 True。
+
+    写不进去（.json 被谁占着、盘满、权限）返回 False、日志里说一行（log 不给就只返回 False）：以前 write_sidecar
+    抛的 PermissionError 没人接，记录程序整个停下、60 秒后才重启（2026-12-06 维护者反映的）。"""
     sidecar = Path(video).with_suffix(".json")
     try:
         meta = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -114,7 +124,12 @@ def add_events(video, events):
         if not added:
             return False
     meta["events"] = sorted(meta.get("events", []) + added, key=lambda e: e["t"])
-    recorder.write_sidecar(video, meta)  # 设成隐藏（#12）；已经隐藏的照样写得进
+    try:
+        recorder.write_sidecar(video, meta)  # 设成隐藏（#12）；已经隐藏的照样写得进
+    except OSError as e:  # 重试几次还是换不过去（见 recorder._replace）：这一局少标几件事，不带走记录程序
+        if log is not None:
+            log(f"录像：往 .json 里加事件写不进去（{e!r}），这一局少标几件事，接着记录")
+        return False
     return True
 
 
@@ -134,6 +149,7 @@ def snip_from(state, img):
     snip = Snip.__new__(Snip)
     snip.map, snip.sx, snip.box, snip.base = mapping, mapping.sx, state["box"], state["base"]
     snip.x0, snip.y0, snip.img = state["x0"], state["y0"], img
+    snip._thumb = None  # 不走 __init__，缓存的缩略图也要补上，不然调 thumb() 会报错
     return snip
 
 
@@ -147,15 +163,17 @@ def apex_pid():
 class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
-    factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）。"""
+    factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）；
+    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）。"""
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine):
+                 engine=obs_engine, mode=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
+        self.mode = mode
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
@@ -171,16 +189,25 @@ class MatchRecorder:
         self.pending = []  # 录完了、还没读击杀数的几局（回到大厅后读，见 _read_kills；上次没读完的先读，见 _load_pending）
         self.hud = None  # 读击杀数用（InMatchWatcher 的 hud，停止记录时还要用）
         self.keep_only = None  # 这一局的录制模式是"只录高光"时：勾了哪些事件、前后几秒（highlights.choices）
+        self.keep_rules = None  # 整局录像开启了按条件保留时：规则字典（highlights.keep_rules），否则 None
         self.genuine = False  # 正在录的这一段看到过开局画面或结算画面（是正式的一局）；都没看到的多半是靶场，录完不留
         self.banner_at = None  # 录制起点是"跳伞时"：这一局看到开局画面的时刻（等认出左下角再开录，到时候没认出就兜底开录）
         self.fallback = False  # 这一次开录是兜底的（开局画面以后很久没认出左下角）
         self.warm_at = None  # 内置 OBS：到这个时刻（或第一次认出大厅）在后台先探编码器（_warm_up）；None = 不用探了
+        self.check_gpu = False  # 内置 OBS：在后台探编码器时顺便看它用的显卡对不对（录整个屏幕、几块显卡能选，_look_at_gpus）
+        self.wanted = set(modes.MODES)  # 这一局开录时设置里勾了哪些模式（recorder.wanted_modes）
+        self.mode_ok = False  # 正在录的这一局已经认出是勾了的模式（不再看模式）
+        self.mode_said = False  # 这一局"没勾这种模式、不录"已经在日志里说过了（看到新的开局画面、回到大厅时清掉）
         self._load_pending()
         settings = self.settings()
         if settings.get(SETTING, False) and obs_control.strategy(settings) == "obs":
             self._ensure_obs(settings)  # 记录程序是看到 Apex 启动才开的：这时打开 OBS，开局时就准备好了
         elif settings.get(SETTING, False):  # 内置 OBS：先探编码器（约 1–6 秒），开局时就不用等；等到大厅再探（_warm_up）
             self.warm_at = self.clock() + WARM_UP_SECONDS
+            # 查内置 OBS 用的显卡分三步、不堆在一起（obs_engine「内置 OBS 跑在哪块显卡上」）：现在只问 Windows（不开 OBS）
+            whole = options_from(settings).source != "window" or recorder.window_capture_has_border()
+            self.check_gpu = whole  # 看完显卡再定（只有一块显卡就不用看）；还没看完就到了大厅，照录不录整个屏幕
+            threading.Thread(target=self._look_at_gpus, args=(whole,), name="内置 OBS 看显卡", daemon=True).start()
 
     # ---------- 记录程序调用的 ----------
 
@@ -194,11 +221,16 @@ class MatchRecorder:
                 self._finish()
             else:
                 self.genuine = self.genuine or in_match.saw_start or screen in END_SCREENS
+        if self.rec is not None and not self.mode_ok and self.stop_at is None:
+            if self._check_mode(in_match) is False:  # 录的途中才认出是没勾的模式：停下、删掉
+                return
         if self.rec is None:
+            if screen == "lobby":
+                self.mode_said = False
             if self.pending and screen == "lobby":  # 回到大厅：读上一局存下的击杀那一行（每截一张读一会儿）
                 self._read_for(self.rules["kills"].get("read_seconds", 0.3))
             if self._new_match(screen, in_match):
-                self._start(in_match)
+                self._start(in_match, screen)
             return
         self._follow(screen, in_match, frame)
         if frame is not None and screen is None:
@@ -249,6 +281,8 @@ class MatchRecorder:
             self.covered, self.banner_at = None, None
         if screen == "match_start":
             fresh = self.covered is not BANNER and (in_match.started is None or in_match.started != self.covered)
+            if fresh:
+                self.mode_said = False  # 新的一局
             if fresh and recorder.start_point(self.settings()) == "drop":
                 # 跳伞时才开录：记下这一局的开局画面（covered 记成 BANNER，横幅还在屏幕上的那几秒不再看设置），
                 # 等认出左下角你的传奇（下面最后一行），或者到时候兜底
@@ -265,18 +299,56 @@ class MatchRecorder:
         self.rules = self.rules or recorder.load_rules()
         return float(self.rules.get("drop_fallback_seconds", 120))
 
+    def _match_mode(self, in_match):
+        """这一局是什么模式（modes 里的值），不知道返回 None：
+        1. 开局横幅读到的（self.mode：排位、匹配、外卡）
+        2. 右上角的模式圆标（外卡；InMatchWatcher 连着认出几次才算）
+        都没有（横幅没读出来、混战等横幅上不是这几种的、Evo 中途才打开没看到横幅）：不知道，照常录
+        （2026-12-05 维护者定的：读不出来的正常录，不当作"其他"删掉）。"""
+        found = self.mode() if self.mode is not None else None
+        if found is None and getattr(in_match, "badge_votes", 0) >= getattr(in_match, "VOTES", float("inf")):
+            found = in_match.badge_mode
+        return found
+
+    def _check_mode(self, in_match):
+        """录哪些模式（开录时、录的途中调用）：认出是勾了的模式 → True（这一局不再看）；认出是没勾的 → False
+        （正在录的停下、删掉录了的这一段；日志里每局说一次）；还不知道 → None（照样录）。"""
+        found = self._match_mode(in_match)
+        if found is None:
+            return None
+        if modes.group(found) in self.wanted:
+            self.mode_ok = True
+            return True
+        if not self.mode_said:
+            self.mode_said = True
+            done = "停下、删掉录了的这一段" if self.rec is not None else "不录"
+            self.log(f"录像：这一局是{modes.label(found)}，设置里没勾这种模式，{done}")
+        if self.rec is not None:
+            # covered 不动：这一局不再开录（开局画面上开录的，covered 还是 BANNER：认出左下角时 _start 再看一次，照样不录）
+            rec, self.rec = self.rec, None
+            self.kp_snips, self.kp_last = [], {}
+            self.legend_name, self.stop_at = None, None
+            self._background(rec.abort, "录像删掉没勾的模式")
+        return False
+
     def _warm_up(self, screen, tick):
         """内置 OBS：在后台先探编码器（约 1–6 秒），开局时就不用等。等第一次认出大厅、或开始记录 WARM_UP_SECONDS 秒以后才探，
         不在看到 Apex 启动那一刻探（2026-12-02 反馈版 #71：那几秒显卡正忙，N 卡插件的检测程序超时，只探出 x264）。
-        只探一次；已经试过开录（开录时自己会探）、或者录像关了、换成了录制策略 OBS，就不探了。"""
+        只探一次；已经试过开录（开录时自己会探）、或者录像关了、换成了录制策略 OBS，就不探了。
+        check_gpu 时同一次启动顺便看内置 OBS 用的显卡对不对，对不上就改 Windows 图形设置（不多开一次 OBS，见 obs_engine.warm_up）。"""
         if self.warm_at is None or (screen != "lobby" and tick < self.warm_at):
             return
         self.warm_at = None
         settings = self.settings()
         if not settings.get(SETTING, False) or obs_control.strategy(settings) == "obs":
             return
-        threading.Thread(target=self.engine.warm_up, kwargs={"log": self.log}, name="内置 OBS 探编码器",
-                         daemon=True).start()
+        threading.Thread(target=self.engine.warm_up, kwargs={"log": self.log, "check_gpu": self.check_gpu},
+                         name="内置 OBS 探编码器", daemon=True).start()
+
+    def _look_at_gpus(self, whole_screen):
+        """看到 Apex 启动时在后台看一眼显卡（只问 Windows，几十毫秒，obs_engine.look_at_gpus）：只有一块显卡、只抓游戏窗口时，
+        探编码器时就不用顺便看内置 OBS 用的哪块了。"""
+        self.check_gpu = self.engine.look_at_gpus(log=self.log, whole_screen=whole_screen)
 
     def _say_once(self, text):
         if text not in self.said:
@@ -298,13 +370,19 @@ class MatchRecorder:
             self._say_once(f"录像：打不开 OBS（{exe}）")
         return None
 
-    def _start(self, in_match):
+    def _start(self, in_match, screen=None):
         settings = self.settings()
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
         fallback, self.fallback, self.banner_at = self.fallback, False, None
         # 这一局试过了：开局画面时还不知道是哪一局（BANNER），看到自己的界面以后在 _follow 里换成 InMatchWatcher.started
         self.covered = BANNER if in_match.started is None else in_match.started
         if not settings.get(SETTING, False):
+            return
+        self.wanted = recorder.wanted_modes(settings)
+        self.mode_ok = False
+        # 录哪些模式：已经认出是没勾的就不开录。在开局画面上开录（选传奇时）的那一张不看：横幅还没读（下一张才读），
+        # 手上的可能还是上一局的模式；开录以后每张再看（update → _check_mode）
+        if screen != "match_start" and self._check_mode(in_match) is False:
             return
         self.rules = self.rules or recorder.load_rules()
         ffmpeg = recorder.find_ffmpeg(settings.get("recording_ffmpeg"), self.data_dir)
@@ -330,7 +408,13 @@ class MatchRecorder:
         self.kp_snips, self.kp_last = [], {}
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
-        self.keep_only = highlights.choices(settings, self.rules) if highlights.mode(settings) == "highlights" else None
+        if highlights.mode(settings) == "highlights":
+            self.keep_only = highlights.choices(settings, self.rules)
+            self.keep_rules = None
+        else:
+            self.keep_only = None
+            kr = highlights.keep_rules(settings)
+            self.keep_rules = kr if kr["enabled"] else None
         self.next_poll = self.clock() + POLL_SECONDS
         if fallback:
             self.log(f"录像：开局画面以后 {self._fallback_seconds():.0f} 秒还没认出左下角你的传奇，先开始录了（设置里选的是跳伞时开始录）")
@@ -389,7 +473,7 @@ class MatchRecorder:
                 continue
             mask = cell >= cfg["level"]
             last = self.kp_last.get(name)
-            if last is None or mask.shape != last.shape or float(np.mean(mask != last)) >= cfg["change"]:
+            if last is None or mask.shape != last.shape or np.count_nonzero(mask != last) / mask.size >= cfg["change"]:
                 self.kp_last[name] = mask
                 changed = True
         if changed and len(self.kp_snips) < cfg["max_snips"]:
@@ -430,10 +514,35 @@ class MatchRecorder:
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
-        if events and add_events(job["path"], events):
-            self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
-        if job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
+        marked = True
+        if events:
+            marked = add_events(job["path"], events, log=self.log)
+            if marked:
+                self.log(f"录像：标上了 {'、'.join(said)}（读了 {len(job['values'])} 块右上角）")
+        if not marked:
+            # 事件没写进 .json：这时候**不能**剪高光、也不能按条件删整局——这两步都读硬盘上的 .json，
+            # 里面没有击杀/助攻，这一局会被当成"没满足条件"整局删掉（复核 2026-12-06）。整局留着，
+            # 下次清理还有机会（.json 在，事件就没有）。
+            self.log("录像：事件没写进 .json，这一局先不剪高光、也不按条件删（整局留着）")
+        elif job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
             self._background(lambda: self._keep_only(job), "录像剪高光")
+        elif job.get("keep_rules") is not None:  # 整局按条件保留：击杀、助攻读完以后看留不留
+            # value 是 read_kp 一块的结果 {kills, assists}：读不出时该项是 None，整块出错时是 {}。
+            # 已经读到满足条件的（吃鸡、击杀达标、击倒、助攻）就直接按 .json 里的事件判，不用管个别读不出的块；
+            # 一件都没满足、又有块读不出来时才判断不了，整局留着（原则 4：读不出来不当作 0）
+            rules = job["keep_rules"]
+            unsure = False
+            if not highlights.matches_keep(events, rules):
+                wanted = set(rules.get("events") or ()) & {"kill", "assist"}
+                keys = [key for key, name in (("kills", "kill"), ("assists", "assist")) if name in wanted]
+                unsure = bool(keys) and any(
+                    not value or any(value.get(key) is None for key in keys)
+                    for _, value in job["values"]
+                )
+            if unsure:
+                self.log("录像：这一局有几次击杀 / 助攻没读出来，保留条件判断不了，整局留着")
+            else:
+                self._background(lambda: self._prune_unmatched(job), "录像按条件清理")
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 
@@ -453,6 +562,7 @@ class MatchRecorder:
             if any(s is None for s in states):
                 continue
             meta = {"version": 1, "path": str(job["path"]), "keep_only": job["keep_only"],
+                    "keep_rules": job.get("keep_rules"),
                     "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
                     "limit": job["limit"], "values": [[t, v] for t, v in job["values"]],
                     "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
@@ -491,7 +601,8 @@ class MatchRecorder:
             finished = threading.Event()
             finished.set()
             self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
-                                 "finished": finished, "keep_only": meta["keep_only"], "ffmpeg": meta["ffmpeg"],
+                                 "finished": finished, "keep_only": meta["keep_only"],
+                                 "keep_rules": meta.get("keep_rules"), "ffmpeg": meta["ffmpeg"],
                                  "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f})
         if self.pending:
             self.rules = self.rules or recorder.load_rules()
@@ -506,6 +617,10 @@ class MatchRecorder:
         highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
+    def _prune_unmatched(self, job):
+        highlights.prune_unmatched(job["path"], job["keep_rules"], log=self.log)
+        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+
     def _finish(self):
         rec, self.rec = self.rec, None
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
@@ -518,8 +633,8 @@ class MatchRecorder:
             self._background(rec.abort, "录像删掉靶场")
             return
         job = {"snips": self.kp_snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
-               "keep_only": self.keep_only, "ffmpeg": getattr(rec, "ffmpeg", None), "out_dir": rec.out_dir,
-               "limit": self.limit}
+               "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
+               "out_dir": rec.out_dir, "limit": self.limit}
         self.kp_snips, self.kp_last = [], {}
         if job["snips"]:
             self.pending.append(job)
@@ -530,6 +645,8 @@ class MatchRecorder:
                 if path is not None:
                     if job["keep_only"] is not None and not job["snips"]:  # 只录高光、没有要读的击杀：拼好就剪
                         highlights.keep_only(job["ffmpeg"], path, job["keep_only"], log=self.log)
+                    elif job["keep_rules"] is not None and not job["snips"]:  # 整局按条件保留、没有要读的击杀：拼好就判
+                        highlights.prune_unmatched(path, job["keep_rules"], log=self.log)
                     recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
             finally:
                 job["finished"].set()

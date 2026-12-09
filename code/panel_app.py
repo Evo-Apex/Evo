@@ -5,7 +5,9 @@ notice_check.py，共用一个开关，可以关掉）、你点了才下载的�
 
 运行：python code/panel_app.py                    读正式数据库 data/evo.db
 演示：python code/panel_app.py --db data/demo.db   读伪数据（先运行 python tools/demo_data.py 生成）
-启动后会自动打开浏览器；在终端按 Ctrl+C 关闭面板。
+启动前先看端口：不带 --port 时从 5000 起在 5000–5019 里挑一个空闲的（被占用就往后，全占满时打印一句人话退出）；
+用 --port 指定的端口被占用时直接报错退出，不硬绑（Windows 上 SO_REUSEADDR 会让绑定"成功"却收不到请求，浏览器白屏）。
+启动后会自动打开浏览器，打开的是真正用上的那个端口；在终端按 Ctrl+C 关闭面板。
 """
 
 import argparse
@@ -18,6 +20,7 @@ import math
 import mimetypes
 import os
 import secrets
+import socket
 import threading
 import webbrowser
 from datetime import date, datetime, timedelta
@@ -40,18 +43,22 @@ import global_stats
 import installed
 import live_status
 import map_rotation
+import messages
 import mirrorchyan
 import modes
+import notice_center
 import notice_check
 import old_data
 import panel_account
 import panel_esports
 import panel_feedback
-import panel_pool
 import panel_promo
 import panel_recordings
 import panel_seasons
+import panel_messages
+import panel_squad
 import panel_tools
+import phone_transfer
 import predator_line
 import radar
 import ranks
@@ -71,7 +78,7 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
 except ImportError:
     panel_cloud = None
 from paths import CAPTURES_DIR, CONFIG_DIR, PANEL_DIR, data_absolute, in_captures
-from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES, in_stats
+from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES, SOURCE_ROTATION, in_stats
 
 # 面板文件的类型写死：Flask 按 Windows 注册表判断文件类型，有的软件会把 .css 改成 text/plain，
 # WebView2 和浏览器就不用这个样式表，面板只剩一堆没排好的文字
@@ -83,7 +90,8 @@ PER_PAGE = 20
 # 侧边栏的导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来。
 # 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
-       ("esports.page", "电竞"), ("tools.page", "工具"), ("feedback.page", "反馈"), ("settings", "设置"))
+       ("esports.page", "电竞"), ("tools.page", "工具"), ("squad.page", "组队"), ("feedback.page", "反馈"), ("settings", "设置"))
+# 「组队」（组队大厅，2026-12-05 用户定的：侧边栏加一项；放在工具下面是 Claude 定的，不打乱原来的顺序，验收时可以挪）
 # 页面上的按钮点完以后可以跳回去的页面：导航里的，加上不在导航里的赛季页
 BACK_PAGES = tuple(endpoint for endpoint, _ in NAV) + ("seasons.page",)
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
@@ -377,12 +385,13 @@ if panel_cloud is not None:
     app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
 app.register_blueprint(panel_seasons.bp)  # 数据页的「赛季」标签：录入历史赛季数据（panel_seasons.py）
 app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
-app.register_blueprint(panel_pool.bp)  # 侧边栏常驻的「帮 Evo 变得更准」（素材池）：卡片、开关（panel_pool.py；传在托盘里，pool_upload.py）
 app.register_blueprint(panel_promo.bp)  # 赞助位：侧边栏小卡、总览页卡片（panel_promo.py；清单空着时不显示，promo_data.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）
 app.register_blueprint(panel_feedback.bp)  # "反馈"页面：反馈版，玩家发反馈、顶、举报（panel_feedback.py）
 app.register_blueprint(panel_recordings.bp)  # "录像"页面：整局录像的列表和播放（panel_recordings.py；内测中）
 app.register_blueprint(panel_tools.bp)  # "工具"页面：一页卡片，点进各个小工具（第一个是启动项；panel_tools.py）
+app.register_blueprint(panel_messages.bp)  # "消息"页面：消息中心（组队、公告、开播、新版本；panel_messages.py，记录在 messages.py）
+app.register_blueprint(panel_squad.bp)  # "组队"页面：组队大厅，建车、上车、我的车、评分、日历（panel_squad.py；联网在 squad.py）
 
 
 # ---------- 数据库连接：每次网页请求打开一次，请求结束时关闭 ----------
@@ -501,8 +510,8 @@ def template_globals():
         "update_offer": offer,
         "update_job": updater.state(offer),
         "update_result": updater.take_result(),  # 刚一键更新过：顶部说一次"已更新到 x.y.z"或"没装上"
-        # 开发者公告（notice_check.py）："自动检查新版本"开着才有；点了"知道了"的不再显示
-        "notices": notice_check.visible(),
+        # 公告卡片（notice_center.py，2026-12-07 取代顶部的公告提示条）：base.html 里调一次；托盘新开窗口以后的第一页才可能弹
+        "notice_center": notice_center_view,
         # 搬数据文件夹（data_move.py）：正在搬时顶部显示进度；刚搬好时顶部说一次搬到了哪里
         "move_job": data_move.state(),
         "move_result": data_move.take_result(),
@@ -512,7 +521,8 @@ def template_globals():
         "account_view": account_view(),
         # 侧边栏的账户块和菜单（_side.html）：登录了的 Evo 账户和头像（panel_account.me_view；不联网）
         "me": panel_account.me_view(),
-        "login_prompt": panel_account.login_prompt(),  # 没登录时提示登录（账户菜单里能关，设置页"常规"里能开）
+        # 侧边栏的铃铛（消息中心，2026-12-05）：没读的消息有几条（只读本机文件，还没有消息时是 0）
+        "unread_messages": messages.unread(),
         # 侧边栏下面的「Evo 占用」（_usage.html，每一页都有）、总览页的「赛季倒计时」（_season_countdown.html）：用到时才算
         "usage_card": usage_card,
         "season_countdown": season_countdown,
@@ -605,6 +615,8 @@ def set_account_display_name(account_id, name):
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+panel_squad.game_accounts = lambda: display_accounts(storage.accounts(db()))  # 组队页：展示哪个游戏账号的数据
+panel_squad.db = lambda: db()
 
 
 def game_account_rows():
@@ -668,10 +680,13 @@ def page_switch():
 def url_with(**changes):
     """在当前网址的筛选条件基础上，改动其中几项（值为 None 表示去掉这一项）。
     改了展开哪一局（open）时，"详情与修改"（detail）也收起，除非同时指定了 detail。
-    网址里没写赛季、是推断出来的（点开上赛季的一局、只看待确认，见 match_range）：写上，翻页、换筛选时不跳回本赛季。"""
+    网址里没写赛季或页码、是推断出来的（点开上赛季或后面页的一局、只看待确认，见 match_range / match_page）：
+    写上，翻页、展开收起或换筛选时不跳回本赛季或第一页。"""
     args = request.args.to_dict()
     if "range" not in args and g.get("match_range") not in (None, DEFAULT_RANGE):
         args["range"] = g.match_range
+    if "page" not in args and g.get("match_page", 1) > 1:
+        args["page"] = g.match_page
     if "open" in changes and "detail" not in changes:
         args.pop("detail", None)
     for key, value in changes.items():
@@ -955,6 +970,14 @@ def today_matches(rows):
     """今天（从早上 5 点算起）打的局。"""
     since = f"{day_start(datetime.now()):%Y-%m-%d %H:%M:%S}"
     return [r for r in rows if (r["ended_at"] or "") >= since]
+
+
+def today_summary(rows, account):
+    """总览页和刷新接口共用的今日统计，含当前账号和分享提示需要的待确认局数。"""
+    current = account["current"]
+    return {"records": len(rows), "games": sum(1 for r in rows if in_stats(r)), "rp": rp_sum(rows),
+            "review": sum(1 for r in rows if r["needs_review"]),
+            "account": "all" if account["all"] else (current["id"] if current else None)}
 
 
 # ---------- 数据页的统计 ----------
@@ -1364,22 +1387,23 @@ def overview():
     if moved:
         return moved
     range_key = choose_range(request.args)
-    names = account_view()["names"]
+    account = account_view()
+    names = account["names"]
     rows = storage.all_matches(db(), names)
     lobby = storage.lobby_readings(db(), names)  # 每次回大厅读到的段位（总分以它为准）
     # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
     in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
-    today = today_matches(rows)
+    today = today_summary(today_matches(rows), account)
     predator = predator_line.card(*predator_inputs(rows, lobby))  # 猎杀线：钻石以上的账号默认出现（先问一句再联网）
     # 分享：今日战绩、概况（近 30 局 / 全部，页面是赛季时用近 30 局）。"全部账号"时不能分享（几个账号的段位混在一起）
     # review：其中有几局待确认（对话框里提醒：确认后图上的数字更准）
     share = None
-    if rows and not account_view()["all"]:
+    if rows and not account["all"]:
         share_range = range_key if range_key in SHARE_RANGES else "30"
         shared = rows if share_range == "all" else rows[-30:]
         share = {"player": share_player(rows), "options": [
-            {**share_options("today"), "label": "今日战绩", "disabled": None if today else "今天还没有对局",
-             "review": sum(1 for r in today if r["needs_review"])},
+            {**share_options("today"), "label": "今日战绩", "disabled": None if today["records"] else "今天还没有对局",
+             "review": today["review"]},
             {**share_options("overview", range=share_range), "label": f"{RANGES[share_range]}概况",
              "review": sum(1 for r in shared if r["needs_review"])},
         ]}
@@ -1402,8 +1426,7 @@ def overview():
         rank=rank_card(rank_rows, rank_lobby),
         chart=chart,
         range_rp=rp_sum(in_range),
-        today_rp=rp_sum(today),
-        today_games=sum(1 for r in today if in_stats(r)),  # 开局就退出的局不算局数（2026-12-02）
+        today=today,
         stats=stat_cards(in_range),
         recent=[view(r) for r in reversed(in_range[-5:])],
         legends=legend_bars(in_range),
@@ -1415,6 +1438,7 @@ def overview():
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
         predator=predator,
+        squad_rate=panel_squad.rate_cards(),  # 给队友评分（组队大厅三期）：发车以后挂一张卡片，读本机文件、不联网
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )
@@ -1450,6 +1474,14 @@ def game_screen():
     """Apex 的窗口在不在主显示器上、有没有铺满（game_window.py，只问 Windows 窗口在哪块显示器上、多大）：
     总览页看得见时每 10 秒问一次，开在副屏上、开成窗口模式时显示提示条，改好了就收起。"""
     return jsonify(game_window.panel_view())
+
+
+@app.get("/overview/today")
+def overview_today():
+    account = account_view()
+    since = f"{day_start(datetime.now()):%Y-%m-%d %H:%M:%S}"
+    rows, _ = storage.query_matches(db(), names=account["names"], between=(since, None), limit=-1)
+    return jsonify(today_summary(rows, account)), {"Cache-Control": "no-store"}
 
 
 # ---------- 战绩页的校准行（2026-11-11 用户决定，见 calibration.py 开头） ----------
@@ -1491,12 +1523,18 @@ def matches():
     mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
     legend = request.args.get("legend") or None
+    explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
     names = account_view()["names"]
     range_key = g.match_range = match_range(request.args, open_id, only_review)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
+    if open_id is not None and not explicit_page:
+        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between)
+        if idx is not None:
+            page = idx // PER_PAGE + 1
+    g.match_page = page
 
     raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
                                        between)
@@ -1512,6 +1550,11 @@ def matches():
             r["show_detail"] = r["needs_review"] or request.args.get("detail") == "1"
             if r["show_detail"] and r["has_evidence"]:  # 截图的宽高：事先留好位置，下载完不把修改表单推下去
                 r["shot_size"] = screenshots.image_size(storage.get_match(db(), open_id)["evidence_path"])
+            if r["show_detail"]:  # 地图是按当时的轮换补上的（开局画面没认出来，2026-12-05）、玩家后来没改过
+                edited = (storage.get_match(db(), open_id)["edited"] or "").split(",")
+                r["map_from_rotation"] = "map" not in edited and any(
+                    x["value"] == r["form"]["map"] for x in storage.readings_of(db(), open_id, "map")
+                    if x["source"] == SOURCE_ROTATION)
             if not r["needs_review"]:
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
@@ -2481,11 +2524,33 @@ def check_now():
     notice_check.check()
 
 
-@app.post("/notice/dismiss")
-def dismiss_notice():
-    """公告上的"知道了"：这条不再显示（notice_check.dismiss）。"""
-    notice_check.dismiss(request.form.get("id", ""))
-    return back_to_page()
+def notice_center_view(name_question_open):
+    """公告卡片要的东西（notice_center.view）。新开窗口时正好在问"是不是同一个人"（name-dialog）：这次先不取走
+    "新开窗口"，等回答完换到下一页再弹，两个弹窗不叠在一起。"""
+    return notice_center.view(new_window=not name_question_open and notice_center.take_open_request())
+
+
+@app.get("/notice-center/log")
+def notice_center_log():
+    """公告卡片里"更新日志"那一栏：打开这一栏时页面的脚本来取（不联网，读 CHANGELOG.md）。"""
+    return render_template("_notice_log.html", log=notice_center.changelog(), version=storage.APP_VERSION)
+
+
+@app.post("/notice-center/seen")
+def notice_center_seen():
+    """公告卡片里看了哪一栏（页面的脚本悄悄发）：公告 → 这几条不再标"新"、不再用托盘提醒；更新日志 → 这一版看过了。"""
+    if request.form.get("what") == "log":
+        notice_center.mark_log_seen()
+    else:
+        notice_check.mark_seen(request.form.get("ids", "").split(",")[:notice_check.MAX_NOTICES])
+    return "", 204
+
+
+@app.post("/notice-center/closed")
+def notice_center_closed():
+    """公告卡片底下的"在新版本更新之前保持关闭"（关卡片时勾着没有）。"""
+    notice_center.set_closed(request.form.get("keep") == "1")
+    return "", 204
 
 
 @app.post("/update/check")
@@ -2498,7 +2563,12 @@ def check_update():
         version = result["latest"]["version"]
         app_settings.set_value("update_dismissed", None)  # 你主动查的：之前点过"以后再说"也重新显示
         app_settings.set_value("update_notified", version)  # 你已经看到了，托盘不用再弹通知
-        flash(f"发现新版本 {version}，点\"下载\"去官网下载。", "ok")
+        # 以前写的是"点「下载」去官网下载"，但页面上没有叫"下载"的按钮：能一键更新时是"立即更新"，
+        # 不能一键更新时是"去官网下载"，玩家照着点不到（2026-12-06 玩家反馈）。
+        # 现在不点名，指到「更新」一栏，并把官网地址写出来（和页面上的"去官网下载"是同一个地址）。
+        # 和别的结果一样回到页面顶部：跳到 #h-update 的话，顶部这条提示就看不到了
+        flash(f"发现新版本 {version}。在下面的「更新」一栏里更新；不能一键更新时去官网下载："
+              f"{update_check.DEFAULT_PAGE}", "ok")
     else:
         flash(f"已经是最新版本（{storage.APP_VERSION}）。", "ok")
     return redirect(url_for("settings"))
@@ -2745,21 +2815,117 @@ def export():
     )
 
 
+_phone_lock = threading.Lock()
+_phone_session = None
+
+
+@app.post("/settings/phone-transfer")
+def phone_transfer_action():
+    global _phone_session
+    action = request.form.get("action")
+    session = request.form.get("session", "")
+    if len(session) != 36:
+        abort(400)
+    if action == "interfaces":
+        return jsonify(interfaces=[
+            {"ip": ip, "name": name} for ip, (name, _) in phone_transfer.interfaces().items()
+        ])
+    with _phone_lock:
+        if action in ("state", "cancel"):
+            transfer = _phone_session[1] if _phone_session and _phone_session[0] == session else None
+            if transfer and action == "cancel":
+                transfer.stop()
+            return jsonify(state=transfer.state() if transfer else "cancelled")
+        if action != "start":
+            abort(400)
+        adapters = phone_transfer.interfaces()
+        ip = request.form.get("ip") or next(iter(adapters), "")
+        if ip not in adapters:
+            return jsonify(error="电脑没有可用的局域网地址，请检查网络连接。"), 409
+        if _phone_session:
+            _phone_session[1].stop()
+        buf = io.StringIO()
+        if not storage.write_csv(db(), buf):
+            return jsonify(error="这台电脑还没有可传输的战绩。"), 409
+        payload = buf.getvalue().encode("utf-8-sig")
+        if len(payload) > phone_transfer.MAX_BYTES:
+            return jsonify(error="战绩超过 16 MB，无法导入当前版本的 App。"), 413
+        try:
+            transfer = phone_transfer.Transfer(ip, adapters[ip][1], payload)
+        except (OSError, ImportError):
+            app.logger.exception("Failed to start Evo phone transfer")
+            return jsonify(error="暂时无法开启传输，请检查网络，然后重试。"), 503
+        _phone_session = (session, transfer)
+        svg = base64.b64encode(transfer.svg().encode()).decode("ascii")
+        response = jsonify(image="data:image/svg+xml;base64," + svg, seconds=phone_transfer.TTL)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+# ---------- 启动 ----------
+
+# 不带 --port 时按 5000 起往后挑：和 evo_app.py 里托盘程序挑端口用的一样（同一台电脑上，源码版和托盘版不抢同一个端口）
+PANEL_PORTS = range(5000, 5020)
+
+
+def port_free(port):
+    """本机 127.0.0.1:port 上有没有程序在听着（true = 空闲）。判据和 evo_app.port_free 一样：连一下，连不上算空闲。
+    Windows 上 SO_REUSEADDR 会让 bind 在别人后面"成功"、却一个请求都收不到（浏览器白屏），所以起服务之前先探，
+    不能只看 app.run 没报错。"""
+    with socket.socket() as sock:
+        sock.settimeout(0.2)
+        return sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def pick_port(start=PANEL_PORTS.start, tries=len(PANEL_PORTS)):
+    """从 start 开始往后试 tries 个端口，返回第一个空闲的；都有人听着时返回 None。
+    探测和真正绑定之间还有极小的空档，只有别的程序恰好在这一瞬抢到端口才会白屏，重开一次面板就好。"""
+    for port in range(start, start + tries):
+        if port_free(port):
+            return port
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="打开本地战绩面板")
     parser.add_argument("--db", type=Path, default=storage.DB_PATH, help="数据库文件（默认 data/evo.db）")
-    parser.add_argument("--port", type=int, default=5000, help="端口（默认 5000）")
+    parser.add_argument("--port", type=int, default=None,
+                        help=f"端口（默认 {PANEL_PORTS.start}；被占用时从 {PANEL_PORTS.start} 往后挑一个空闲的）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
+    port = PANEL_PORTS.start if args.port is None else args.port
+    if args.port is None:
+        picked = pick_port(port)
+        if picked is None:
+            print(f"面板端口 {PANEL_PORTS.start}–{PANEL_PORTS.stop - 1} 都被占着："
+                  f"先关掉别的 Evo 或别的程序，再启动面板。")
+            return 1
+        if picked != port:
+            print(f"端口 {port} 被占用，改用 {picked}。")
+        port = picked
+    elif not port_free(port):
+        # 玩家/脚本指明了端口：不硬绑，也不偷偷换（换了等于"终端说成功、实际访问不到"，就是这次要修的那个毛病）
+        print(f"端口 {port} 被占用：127.0.0.1:{port} 上已经有程序在监听，面板没有启动。\n"
+              f"先关掉占着它的程序；或者不带 --port 启动，面板会在 "
+              f"{PANEL_PORTS.start}–{PANEL_PORTS.stop - 1} 里挑一个空闲的。")
+        return 1
+
     app.config["DB"] = args.db
-    url = f"http://127.0.0.1:{args.port}/"
+    notice_center.request_open()  # 单独打开面板也算新开窗口：第一页弹公告卡片（同从托盘打开）
+    url = f"http://127.0.0.1:{port}/"
     print(f"面板地址: {url}   数据库: {args.db.resolve()}")
     print("在终端按 Ctrl+C 关闭面板。\n")
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, [url]).start()
-    app.run(host="127.0.0.1", port=args.port, debug=False)
+    try:
+        app.run(host="127.0.0.1", port=port, debug=False)
+    except SystemExit as exc:  # 探测完到真正绑定之间端口刚被抢走：Werkzeug 把 OSError 转成了 SystemExit(1)
+        if exc.code != 1 or not isinstance(exc.__context__, OSError):
+            raise
+        print(f"端口 {port} 绑定失败：{exc.__context__}\n可能是刚被别的程序抢走了，重新运行面板会再挑一个空闲端口。")
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

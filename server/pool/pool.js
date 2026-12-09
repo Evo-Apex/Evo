@@ -1,9 +1,9 @@
-// 素材池（2026-12-02 用户定的，见 claude/todo.md"素材池"）：玩家贡献截图和录像片段，给 Evo 的识别做适配、回归测试、训练小模型。
+// 素材池（2026-12-02 用户定的）：玩家贡献截图和录像片段，给 Evo 的识别做适配、回归测试、训练小模型。
 // Cloudflare Worker evo-pool，地址 https://pool.evotracker.cn（worker.js 只是外壳，逻辑都在这里，测试直接 import 这个文件）。
 //
 // 用户定的：Evo 自动贡献为主、网站上传为辅，两边进同一个池子（同一个上传接口、同一套信息）；必须登录 Evo 账户才能贡献；
 // 不打码（截图里别的玩家的名字也拿来训练读名字），所以素材只给本人和开发者看，公开的只有张数；不设保留期、不自动清理；
-// 征集清单只显示"已有累计几份"、不设上限；贡献榜按份数排，玩家自己选显示昵称还是匿名（默认匿名），后台能删、能拉黑、能藏昵称；
+// 征集清单只显示"已有累计几份"、不设上限（2026-12-05 起 Evo 自动传的一格满 ENOUGH 份就不收了，见 ENOUGH）；贡献榜按份数排，玩家自己选显示昵称还是匿名（默认匿名），后台能删、能拉黑、能藏昵称；
 // 贡献榜只算网站上手动传的（2026-12-02 用户定的：Evo 自动传的全都不算，不然榜成了比谁玩得多；征集清单、我的份数照样都算）；
 // 每份都能溯源（用户定的）：哪个账户、什么时候传的、从哪传的、Evo 版本，Evo 传的还有截图是什么时候截的、属于哪一局；
 // 注销 Evo 账户时贡献的素材一起删（账户服务器经 service binding 调 worker.js 的 AccountHooks.deleteAccount）。
@@ -27,15 +27,22 @@
 //   算，见 eventOf）、width、height，
 //   captured_at 截图的时刻（毫秒）、match 这一局的编号（Evo 每局随便起的 16 位十六进制，同一局的串得起来），别的照原样存进 meta）。
 //   同一个账户传同一个文件回 {ok, id, duplicate: true}，不算两次。一个账户一分钟最多 30 份（UPLOAD_LIMITER，回 429 too_many），
-//   超了配额（QUOTA_TOTAL、QUOTA_DAY 等，见 overQuota）回 429 {error: "quota", which, max}
+//   超了配额（QUOTA_TOTAL、QUOTA_DAY 等，见 overQuota）回 429 {error: "quota", which, max}；
+//   Evo 自动传的、所在的格子已经满了 ENOUGH 份，回 400 {error: "enough"}（见 ENOUGH）
 // - GET  /v1/my/items?before=编号：我传的，新的在前，一次 PAGE_SIZE 份；GET /v1/my/items/编号/file：下载我传的一份；DELETE /v1/my/items/编号：删掉
 // - POST /v1/web/code {email, turnstile?}、POST /v1/web/login {email, code}、POST /v1/web/logout：网站登录（转给账户服务器）
 // 网站用 Cookie 登录时，会改东西的请求（POST、DELETE）要带 X-Pool: 1 头（别的网站的网页发不出带这个头的请求，防跨站伪造）。
 // 不回 CORS 头：网站和接口在同一个域名下。
+// 暂停 Evo 自动上传（2026-12-07 用户要的）：wrangler.toml 的 EVO_UPLOAD_PAUSED 是 "1" 时，Evo 带钥匙来查重、上传
+// （GET /v1/items/check、POST /v1/items）一律回 503 {error: "paused"}：挡在认人之前（不为它问账户服务器），什么都不存。
+// Evo 0.8.1 起收到 503 只是这一轮停下、10 分钟后再试，截图留在玩家电脑上（对局中的截图攒到 3000 张就不再存新的），
+// 不弹提示，只在运行记录里写一行；改回 "0" 再部署，就接着传（每天的配额照样管着，补传不会一下子冲上来）。
+// 不能回 400、413、415：Evo 会当成"这一份不收"，把队列里的截图删掉。网站上传、我的、贡献榜、征集清单照常。
 //
 // 测试：node server/pool/test.mjs（不用 wrangler、不联网）
 
 import { clientIp } from "../relay/client_ip.js";
+import { readCappedText } from "../relay/body.js";  // 请求体带上限地流式读（2026-12-06）
 import { blocked, cleanText } from "../stats/feedback.js";
 
 export const MB = 1024 * 1024;
@@ -79,9 +86,16 @@ const MATCH = /^[0-9a-f]{16}$/;
 export const EVENTS = ["summary", "xp", "lobby", "match_start", "hud_top", "knock", "assist_knock", "kill", "eliminated", "champion",
   "spectate", "pack_open", "pack_multi", "in_match"];  // assist_knock 助攻击倒提示（用户 12-02 要的，和击倒分开）
 // 网站上分开显示的画面比例（2026-12-02 用户定的：4:3 分拉伸和带黑边；21:9、32:9 不算主流），别的算"其他"
-// （other；网站上让玩家填游戏的长和宽，存在 meta 里；Evo 传的 21:9 照原样存，网站上算进"其他"）
-export const ASPECTS = ["16:9", "16:10", "4:3-stretch", "4:3-bars"];
-export const LEVELS = [5, 30, 200];  // 少于 5 份急缺、少于 30 还要、少于 200 有一些、再多够多了（照样收）
+// （other；网站上让玩家填游戏的长和宽，存在 meta 里；Evo 传的 21:9 照原样存，网站上算进"其他"）。
+// 16:11 是 2026-12-07 加的（用户要征集 16:11 的截图，准备适配）。Evo 记的 29:20（2088×1440 这类）先照原样存、不算进 16:11（用户 12-07 说的）
+export const ASPECTS = ["16:9", "16:10", "16:11", "4:3-stretch", "4:3-bars"];
+export const LEVELS = [5, 30, 200];  // 少于 5 份急缺、少于 30 还要、少于 200 有一些、再多够多了（网站上传的照样收）
+// 收够了就不收 Evo 自动传的（2026-12-05 用户定的：0.8.1 发布以后一天收七万份、三十几 GB，九成落在同几格的击杀、对局中、总结页截图）：
+// 一格（类型 × 比例 × 语言 × 事件，和覆盖表、网站上的格子一样）没藏的满 ENOUGH 份以后，Evo 自动传来的回 400 enough
+// （Evo 0.8.x 当成"这一份不收"：跳过、以后不再传这一份，接着传下一份）。照收：网站上手动传的、玩家在战绩页改过的局（reason corrected，
+// Evo 认错了）、待确认的局（pending）。已经收下的不删；藏、删、注销让一格降到 ENOUGH 以下，就又收了
+export const ENOUGH = 500;
+const ALWAYS_REASONS = ["corrected", "pending"];
 const FROM_REASON = { knock: "knock", assist_knock: "assist_knock", kill_change: "kill" };
 
 // 画面比例统一成网站上的写法：ASPECTS 里的、other 照收；只写了 4:3 的（老版本、别的写法）按有没有黑边分拉伸 / 带黑边；
@@ -112,6 +126,13 @@ export function reply(body, status = 200, headers = {}) {
 }
 const fail = (error, status = 400, extra = {}) => reply({ ok: false, error, ...extra }, status);
 
+// 暂停 Evo 自动上传时要挡回的请求：Evo（带 Bearer 钥匙）来查重、上传，且 EVO_UPLOAD_PAUSED 是 "1"（见开头）
+export function evoUploadPaused(env, request, pathname, method) {
+  if (String(env.EVO_UPLOAD_PAUSED ?? "").trim() !== "1") return false;
+  if (!/^Bearer /.test(request.headers.get("Authorization") || "")) return false;
+  return (pathname === "/v1/items" && method === "POST") || (pathname === "/v1/items/check" && method === "GET");
+}
+
 export function randomHex(bytes) {
   return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -139,8 +160,10 @@ function newToken() {
 }
 
 async function readJson(request) {
-  const text = await request.text();
-  if (text.length > MAX_JSON) return null;
+  // 带上限地流式读（server/relay/body.js）：以前是 `await request.text()` 再比长度，
+  // 一个 100 MB 的 body 会先被整个读进内存才被拒（2026-12-06）
+  const text = await readCappedText(request, MAX_JSON);
+  if (text === null) return null;
   try {
     const body = JSON.parse(text);
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
@@ -404,6 +427,21 @@ async function overQuota(env, accountId, length, now) {
   return null;
 }
 
+// 这一份所在的格子收够了没有（只管 Evo 自动传的，见 ENOUGH）
+async function enough(env, who, kind, meta) {
+  if (who.source !== "evo" || ALWAYS_REASONS.includes(meta.reason)) return false;
+  const row = await env.DB.prepare("SELECT n FROM coverage WHERE kind = ? AND aspect = ? AND lang = ? AND event = ?")
+    .bind(kind, meta.aspect, meta.lang, meta.event).first();
+  return (row?.n ?? 0) >= ENOUGH;
+}
+
+// 把请求体读完扔掉（不存）
+async function drain(body) {
+  try {
+    await body.pipeTo(new WritableStream());
+  } catch { /* 玩家那边断了也没关系 */ }
+}
+
 async function upload(env, request, who) {
   const now = Date.now();
   if (await recentlyGone(env, who.id, now)) return fail("signed_out", 401);
@@ -430,6 +468,12 @@ async function upload(env, request, who) {
   if (dup) {
     await request.body.cancel().catch(() => {});
     return reply({ ok: true, id: dup.id, duplicate: true });
+  }
+  // 收够了的格子回 400 enough。先把文件读完再回：没读完就回，Evo 可能还没发完、连接被断，当成"连不上"，
+  // 过一会儿又传这一份、一直卡在它上面；读完了回 400，Evo 0.8.x 跳过这一份、以后不再传
+  if (await enough(env, who, spec.kind, meta)) {
+    await drain(request.body);
+    return fail("enough", 400);
   }
   // 超配额回 429：Evo 0.8.x 收到 429 是"这一轮先停、过一会儿再传"；400、413、415 是"这一份不收、以后不再传"，不能用那几个
   const over = await overQuota(env, who.id, length, now);
@@ -488,8 +532,13 @@ async function upload(env, request, who) {
       httpMetadata: { contentType: type },
       customMetadata: { account: who.id, id },
     });
-  } catch {
-    return fail(problem || "bad_sha256", problem === "too_large" ? 413 : 400);
+  } catch (e) {
+    if (problem) return fail(problem, problem === "too_large" ? 413 : 400);
+    // Workers R2 将错误码放在消息末尾；只把 InvalidDigest 和 BadDigest 判为永久拒收。
+    const code = /\((\d+)\)\s*$/.exec(String(e?.message ?? ""))?.[1];
+    if (code === "10014" || code === "10037") return fail("bad_sha256", 400);
+    console.error("pool: R2 写入失败，等客户端重试", code ?? "unknown");
+    return fail("busy", 503);
   }
 
   // 记下来。注销那一刻正好在传的不记（gone），同一个文件同时传了两次的只记一次（唯一索引）
@@ -547,18 +596,24 @@ function counted(kind, web) {
   return `${each} = ${each} + 1${web ? `, web_items = web_items + 1, web_${each} = web_${each} + 1` : ""}`;
 }
 
-// 按 items 重新数一个贡献者的份数（删、藏、拉黑以后用；上传时是直接加一）
+// 按 items 重新数贡献者的份数（删、藏、拉黑以后用；上传时是直接加一）。where 挑要数的贡献者
+function recountSql(where) {
+  const mine = "FROM items i WHERE i.account_id = contributors.account_id AND i.hidden = 0";
+  const n = (more = "") => `(SELECT COUNT(*) ${mine}${more})`;
+  return "UPDATE contributors SET "
+    + `items = ${n()}, images = ${n(" AND i.kind = 'image'")}, clips = ${n(" AND i.kind = 'clip'")}, `
+    + `web_items = ${n(" AND i.source = 'web'")}, web_images = ${n(" AND i.source = 'web' AND i.kind = 'image'")}, `
+    + `web_clips = ${n(" AND i.source = 'web' AND i.kind = 'clip'")}, `
+    + `bytes = (SELECT COALESCE(SUM(i.bytes), 0) ${mine}) WHERE ${where}`;
+}
+
 function recount(env, accountId) {
-  return env.DB.prepare(
-    "UPDATE contributors SET "
-    + "items = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0), "
-    + "images = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND kind = 'image'), "
-    + "clips = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND kind = 'clip'), "
-    + "web_items = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web'), "
-    + "web_images = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web' AND kind = 'image'), "
-    + "web_clips = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web' AND kind = 'clip'), "
-    + "bytes = (SELECT COALESCE(SUM(bytes), 0) FROM items WHERE account_id = ?1 AND hidden = 0) WHERE account_id = ?1",
-  ).bind(accountId);
+  return env.DB.prepare(recountSql("account_id = ?")).bind(accountId);
+}
+
+// 一次数一批贡献者（编号用一个 JSON 数组传：D1 每条语句最多绑定 100 个参数）
+function recountMany(env, accountIds) {
+  return env.DB.prepare(recountSql("account_id IN (SELECT value FROM json_each(?))")).bind(JSON.stringify(accountIds));
 }
 
 export async function deleteItem(env, id, accountId = null) {
@@ -634,7 +689,8 @@ export async function deleteAccount(env, accountId) {
     await env.FILES.delete(rows.map((r) => r.r2_key));
     const ids = rows.map((r) => r.id);
     await env.DB.batch([
-      env.DB.prepare(`DELETE FROM items WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids),
+      // 每批最多 500 条，D1 每条语句最多绑定 100 个参数；用一个 JSON 数组传这一批编号。
+      env.DB.prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)),
       ...coverageDown(env, rows),
     ]);
     deleted += rows.length;
@@ -646,12 +702,42 @@ export async function deleteAccount(env, accountId) {
   return { ok: true, deleted };
 }
 
+// 清空 Evo 自动传的（2026-12-07 用户定的：给服务器减负，那时约 10 万张、48 GB；本机没备份，用户说直接删）。
+// 网站上手动传的不动，藏起来的也一起删。后台「素材」页的按钮调：一次最多 PURGE_ROUNDS 批、每批 PURGE_BATCH 份
+// （一次运行能发的子请求有上限，每批 3 个），回 {deleted 这次删了几份, left 还剩几份}，没删完再点一次。
+// 和注销一样先删 R2 的文件、再删记录（删到一半出错，重来时记录还在，接着删），覆盖表按删掉的减，贡献者的份数按剩下的重数。
+// 自动上传要一直停着（开头的 EVO_UPLOAD_PAUSED）：删了以后每一格都不满 ENOUGH 了，一恢复又会收进来
+export const PURGE_BATCH = 500;
+export const PURGE_ROUNDS = 20;
+
+export async function purgeEvo(env, rounds = PURGE_ROUNDS) {
+  let deleted = 0;
+  for (let i = 0; i < rounds; i++) {
+    const rows = (await env.DB.prepare(
+      "SELECT id, account_id, r2_key, kind, aspect, lang, event, hidden FROM items WHERE source = 'evo' LIMIT ?",
+    ).bind(PURGE_BATCH).all()).results;
+    if (!rows.length) break;
+    await env.FILES.delete(rows.map((r) => r.r2_key));
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((r) => r.id))),
+      ...coverageDown(env, rows),
+      recountMany(env, [...new Set(rows.map((r) => r.account_id))]),
+    ]);
+    deleted += rows.length;
+  }
+  return { deleted, left: await evoCount(env) };
+}
+
+async function evoCount(env) {
+  return (await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE source = 'evo'").first()).n;
+}
+
 // ---------- 后台（worker.js 的 Admin，只能经 service binding 调）----------
 
 export async function overview(env) {
   const coverage = (await env.DB.prepare("SELECT kind, aspect, lang, event, n FROM coverage WHERE n > 0 ORDER BY n DESC").all()).results;
   const campaigns = (await env.DB.prepare("SELECT * FROM campaigns ORDER BY sort, id").all()).results;
-  return { totals: await totals(env), coverage, campaigns };
+  return { totals: await totals(env), coverage, campaigns, evo: await evoCount(env) };  // evo：Evo 自动传的还有几份（藏了的也算）
 }
 
 // 后台列素材（新的在前）：可以只看某个账户、某一局（match）、藏没藏。每一行带着谁传的（账户编号、昵称）、什么时候传的、截的
@@ -684,6 +770,45 @@ export async function itemFile(env, id) {
   if (!item) return null;
   const obj = await env.FILES.get(item.r2_key);
   return obj ? { contentType: item.content_type, body: obj.body } : null;
+}
+
+// ---------- 导出：批量下载去训练（2026-12-04 用户定的，经后台 server/team 的下载钥匙调） ----------
+// 同步脚本 tools/pool_sync.py 每次先列全部编号（exportIds），本机没有的再要详情（exportRows）、下载文件（exportFile）；
+// 服务器上没有了的（删了、藏了、拉黑、注销）本机也删。只给没藏的；不给账户编号、昵称、存储位置（训练用不上，少给）
+export const EXPORT_IDS_MAX = 5000;
+export const EXPORT_ROWS_MAX = 100;
+const EXPORT_COLUMNS = "id, kind, source, content_type, bytes, sha256, screen, aspect, lang, reason, event, width, height, "
+  + "evo_version, meta, created_at, captured_at, match_key";
+
+// 没藏的素材按编号从小到大（上传的先后）一页页列：{items: [[编号, SHA-256], ...], next: 下一页从哪个编号之后接着列，没有了是 null}
+export async function exportIds(env, { after, limit } = {}) {
+  const n = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), EXPORT_IDS_MAX) : EXPORT_IDS_MAX;
+  const from = typeof after === "string" && ID.test(after) ? after : "";
+  const rows = (await env.DB.prepare("SELECT id, sha256 FROM items WHERE hidden = 0 AND id > ? ORDER BY id LIMIT ?")
+    .bind(from, n).all()).results;
+  return { items: rows.map((r) => [r.id, r.sha256]), next: rows.length === n ? rows.at(-1).id : null };
+}
+
+// 一次最多 100 份的详情（编号不对的、藏了的、删了的不回）；meta 解开成对象（里面有这一局的答案）
+export async function exportRows(env, ids) {
+  const want = [...new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === "string" && ID.test(id)) : [])].slice(0, EXPORT_ROWS_MAX);
+  if (!want.length) return [];
+  const rows = (await env.DB.prepare(`SELECT ${EXPORT_COLUMNS} FROM items WHERE hidden = 0 AND id IN (${want.map(() => "?").join(",")}) ORDER BY id`)
+    .bind(...want).all()).results;
+  return rows.map((r) => {
+    let meta = {};
+    try { meta = JSON.parse(r.meta); } catch { /* 坏了就当空的 */ }
+    return { ...r, meta };
+  });
+}
+
+// 下载一份（藏了的、删了的回 null）
+export async function exportFile(env, id) {
+  if (typeof id !== "string" || !ID.test(id)) return null;
+  const item = await env.DB.prepare("SELECT r2_key, content_type, bytes, sha256 FROM items WHERE id = ? AND hidden = 0").bind(id).first();
+  if (!item) return null;
+  const obj = await env.FILES.get(item.r2_key);
+  return obj ? { contentType: item.content_type, bytes: item.bytes, sha256: item.sha256, body: obj.body } : null;
 }
 
 export async function saveCampaign(env, c) {
@@ -797,6 +922,7 @@ export async function handle(request, env) {
     const known = pathname === "/v1/me" || pathname === "/v1/items" || pathname === "/v1/items/check"
       || pathname === "/v1/my/items" || mine;
     if (!known) return fail("not_found", 404);
+    if (evoUploadPaused(env, request, pathname, method)) return fail("paused", 503);
 
     const who = await whoIs(env, request);
     if (!who) return fail("signed_out", 401);

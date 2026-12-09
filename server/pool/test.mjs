@@ -3,7 +3,9 @@
 // 认人（Evo 的钥匙、网站的 Cookie、钥匙作废）、上传（格式、大小、SHA-256、重复、覆盖表、份数、截图时刻和局）、征集清单、贡献榜（只算网站上传的、默认匿名、
 // 自己选显示、邮箱前缀和词表不能显示、后台藏昵称、拉黑）、我的（列、下载、删、不能动别人的）、网站登录（钥匙马上作废、
 // Cookie、防跨站伪造、Turnstile）、注销时全删（能重复调、注销那一刻正好在传的不留）、后台（藏、删、征集清单）、
-// 配额（2026-12-04：一共、24 小时的字节和份数，新账户每天少一些，超了回 429 quota）。
+// 导出（2026-12-04：批量下载去训练，只给没藏的、不带账户编号）、
+// 配额（2026-12-04：一共、24 小时的字节和份数，新账户每天少一些，超了回 429 quota）、
+// 暂停 Evo 自动上传（2026-12-07：EVO_UPLOAD_PAUSED 是 "1" 时 Evo 查重、上传回 503 paused，网站上传照常）。
 
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +31,8 @@ class FakeD1 {
     const make = (args) => ({
       bind: (...more) => make(more),
       exec() {
+        // D1 每条语句最多绑定 100 个参数，SQLite 本身允许更多。
+        if (args.length > 100) throw new Error(`D1 参数超过上限：${args.length} > 100`);
         const stmt = d1.db.prepare(sql);
         if (/^\s*(INSERT|UPDATE|DELETE)/i.test(sql) && !/RETURNING/i.test(sql)) {
           const r = stmt.run(...args);
@@ -63,10 +67,11 @@ async function hex(bytes) {
 }
 
 class FakeR2 {
-  constructor() { this.objects = new Map(); }
+  constructor() { this.objects = new Map(); this.failWith = null; }
   async put(key, value, options = {}) {
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(await new Response(value).arrayBuffer());
-    if (options.sha256 && (await hex(bytes)) !== options.sha256) throw new Error("checksum mismatch");
+    if (this.failWith) throw this.failWith;  // 2026-12-06：模拟 R2 自己出事（超时、5xx、网络）
+    if (options.sha256 && (await hex(bytes)) !== options.sha256) throw new Error("put: The provided digest does not match the uploaded content. (10037)");
     this.objects.set(key, { bytes, options });
     return { key };
   }
@@ -223,6 +228,13 @@ check(bigClaim.status >= 400 && bigClaim.json.ok === false, "实际比 Content-L
 check((await put(alice, other, { extra: { "X-Pool-Meta": "%E0%A4%A" } })).json.error === "bad_meta", "X-Pool-Meta 解不开：bad_meta");
 check((await put(alice, other, { extra: { "X-Pool-Meta": meta([1, 2]) } })).json.error === "bad_meta", "X-Pool-Meta 不是对象：bad_meta");
 check(FILES.objects.size === 2 && DB.one("SELECT COUNT(*) AS n FROM items").n === 2, "上面这些都没存");
+// 2026-12-06：R2 自己出问题（超时、5xx、网络）时不能回 400——Evo 0.8.x 把 400 当成"这一份永久不收"，
+// 文件直接扔掉，素材就没了。认不出是校验和问题就回 503（Evo 收到 5xx 是"这一轮先停、过一会儿再传"）
+FILES.failWith = new Error("put: hash service unavailable. (10043)");
+const r2Down = await put(alice, jpeg(1600, 21), { m: { screen: "summary" } });
+FILES.failWith = null;
+check(r2Down.status === 503 && r2Down.json.error === "busy", `R2 自己出错（不是校验和）：回 503 让 Evo 重传，不丢素材（实际 ${r2Down.status} ${r2Down.json.error}）`);
+check(FILES.objects.size === 2 && DB.one("SELECT COUNT(*) AS n FROM items").n === 2, "R2 出错那一次：没存东西、也没记账");
 const weird = await put(alice, jpeg(1200, 4), { m: { screen: "Summary Page!", aspect: "wide", lang: "中文", width: -5,
   captured_at: Date.now() + 5 * 86400 * 1000, match: "not-a-match" } });
 const weirdRow = DB.one("SELECT screen, aspect, lang, width, captured_at, match_key FROM items WHERE id = ?", weird.json.id);
@@ -302,6 +314,81 @@ check((await put(alice, jpeg(1100, 6), { environment: slow })).status === 429, "
   check(q4.status === 429 && q4.json.which === "total" && q4.json.max === pool.QUOTA_TOTAL, "一共快到 20 GB：429 quota");
   qenv.DB.run("UPDATE contributors SET bytes = ? WHERE account_id = ?", pool.QUOTA_TOTAL - 3000, oldId);
   check((await quotaPut(veteran, 2000, 7)).status === 200, "删掉一些以后（一共没到）：照收");
+}
+
+// ---------- 暂停 Evo 自动上传（2026-12-07）：EVO_UPLOAD_PAUSED 是 "1" 时，Evo 带钥匙来查重、上传回 503 paused，
+// 不存、不为它问账户服务器；网站上传、我的照常 ----------
+{
+  const penv = { DB: new FakeD1(), FILES: new FakeR2(), ACCOUNT, UPLOAD_LIMITER: new FakeLimiter(100000), EVO_UPLOAD_PAUSED: "1" };
+  ACCOUNT.add("pause@example.com", "暂停");
+  const tok = ACCOUNT.token("pause@example.com");
+  const asks = ACCOUNT.ips.length;
+  const shot = jpeg(1500, 61);
+  const p1 = await put(tok, shot, { m: { screen: "summary" }, environment: penv });
+  check(p1.status === 503 && p1.json.ok === false && p1.json.error === "paused",
+    "暂停时 Evo 上传：503 paused（Evo 0.8.1 起当成这一轮先停、过一会儿再传，截图留着；不能回 400 一类，Evo 会删掉）");
+  const p2 = await call(`/v1/items/check?sha256=${await hex(shot)}`, { headers: { Authorization: `Bearer ${tok}` }, environment: penv });
+  check(p2.status === 503 && p2.json.error === "paused", "暂停时 Evo 传之前查重：也是 503 paused（Evo 每份先查重，查不了就不传）");
+  check(penv.FILES.objects.size === 0 && penv.DB.one("SELECT COUNT(*) AS n FROM items").n === 0, "暂停时什么都没存");
+  check(ACCOUNT.ips.length === asks, "暂停时挡在认人之前：没为它问账户服务器");
+  const me = await call("/v1/me", { headers: { Authorization: `Bearer ${tok}` }, environment: penv });
+  check(me.status === 200 && me.json.ok, "暂停时 Evo 侧边栏卡片问我的份数：照常");
+  const login = await call("/v1/web/login", { method: "POST", body: JSON.stringify({ email: "pause@example.com", code: "123456" }), environment: penv });
+  const web = { Cookie: login.headers.get("Set-Cookie").split(";")[0], "X-Pool": "1" };
+  check((await put(null, jpeg(1500, 62), { m: { screen: "summary" }, extra: web, environment: penv })).status === 200,
+    "暂停时网站上手动传的：照收");
+  check((await put(tok, shot, { m: { screen: "summary" }, environment: { ...penv, EVO_UPLOAD_PAUSED: "0" } })).status === 200,
+    "改回 \"0\"：Evo 自动传的照收");
+  check(/^\s*EVO_UPLOAD_PAUSED\s*=\s*"[01]"/m.test(readFileSync(new URL("./wrangler.toml", import.meta.url), "utf-8")),
+    "wrangler.toml 里有这个开关（名字和这里一样，值是 \"0\" 或 \"1\"）");
+}
+
+// ---------- 收够了（2026-12-05）：一格满 ENOUGH 份以后不收 Evo 自动传的；网站上传的、改过的、待确认的照收 ----------
+{
+  const fenv = { DB: new FakeD1(), FILES: new FakeR2(), ACCOUNT, UPLOAD_LIMITER: new FakeLimiter(100000) };
+  ACCOUNT.add("full@example.com", "满了");
+  const full = ACCOUNT.token("full@example.com");
+  const setN = (aspect, lang, event, n) => fenv.DB.run(
+    "INSERT INTO coverage (kind, aspect, lang, event, n) VALUES ('image', ?, ?, ?, ?) "
+    + "ON CONFLICT (kind, aspect, lang, event) DO UPDATE SET n = excluded.n", aspect, lang, event, n);
+  const cellN = (aspect, lang, event) => fenv.DB.one(
+    "SELECT n FROM coverage WHERE kind = 'image' AND aspect = ? AND lang = ? AND event = ?", aspect, lang, event)?.n;
+  const count = () => fenv.DB.one("SELECT COUNT(*) AS n FROM items").n;
+  const fput = (token, seed, m, extra = {}) => put(token, jpeg(1500, seed), { m, extra, environment: fenv });
+  const kill = { screen: "in_match", reason: "kill_change", aspect: "16:9", lang: "zh-CN" };  // 算成击杀
+
+  setN("16:9", "zh-CN", "kill", pool.ENOUGH - 1);
+  const k1 = await fput(full, 41, kill);
+  check(k1.status === 200 && cellN("16:9", "zh-CN", "kill") === pool.ENOUGH, `差一份满 ${pool.ENOUGH}：照收（收下以后正好满）`);
+  const files = fenv.FILES.objects.size;
+  const items = count();
+  const k2 = await fput(full, 42, kill);
+  check(k2.status === 400 && k2.json.error === "enough" && fenv.FILES.objects.size === files && count() === items
+    && cellN("16:9", "zh-CN", "kill") === pool.ENOUGH,
+    "满了：400 enough（Evo 0.8.x 当成这一份不收、跳过），文件不存、份数不变");
+  const raw = new Request(BASE + "/v1/items", {
+    method: "POST", duplex: "half", body: jpeg(1500, 43),
+    headers: { "Content-Type": "image/jpeg", "Content-Length": "1500", "X-Content-SHA256": await hex(jpeg(1500, 43)),
+      "X-Pool-Meta": meta(kill), Authorization: `Bearer ${full}` },
+  });
+  const rawRes = await pool.handle(raw, fenv);
+  check(rawRes.status === 400 && raw.bodyUsed, "回 400 之前把文件读完了（Evo 不会因为连接被断当成连不上、一直重传这一份）");
+  check((await fput(full, 41, kill)).json.duplicate === true, "满了以后，传过的文件照样回\"传过了\"");
+  check((await fput(full, 44, { ...kill, lang: "en" })).status === 200, "同样是击杀、换一种语言（另一格）：照收");
+  check((await fput(full, 45, { ...kill, reason: "knock" })).status === 200, "同一个比例和语言、换一种事件（击倒）：照收");
+
+  setN("16:9", "zh-CN", "summary", pool.ENOUGH + 100);
+  const sum = { screen: "summary", aspect: "16:9", lang: "zh-CN" };
+  check((await fput(full, 46, { ...sum, reason: "match" })).json.error === "enough", "总结页满了：普通的局不收");
+  check((await fput(full, 47, { ...sum, reason: "corrected" })).status === 200, "总结页满了：玩家改过的局（Evo 认错了）照收");
+  check((await fput(full, 48, { ...sum, reason: "pending" })).status === 200, "总结页满了：待确认的局照收");
+
+  const login = await call("/v1/web/login", { method: "POST", body: JSON.stringify({ email: "full@example.com", code: "123456" }), environment: fenv });
+  const web = { Cookie: login.headers.get("Set-Cookie").split(";")[0], "X-Pool": "1" };
+  check((await fput(null, 49, kill, web)).status === 200, "网站上手动传的：满了也照收");
+
+  setN("16:9", "zh-CN", "kill", pool.ENOUGH - 1);
+  check((await fput(full, 42, kill)).status === 200, "藏、删以后降到不满：又收了");
 }
 
 // ---------- 贡献榜：只算网站上传的，默认匿名，自己选显示 ----------
@@ -410,6 +497,36 @@ await pool.setBanned(env, bobId, false);
 check(DB.one("SELECT banned, items FROM contributors WHERE account_id = ?", bobId).items === 0, "取消拉黑：藏起来的不会自动放出来");
 check(await pool.deleteItem(env, bobItems[2]) && !(await pool.deleteItem(env, bobItems[2])), "后台删一份；删过的再删回 false");
 
+// ---------- 导出：批量下载去训练（后台的下载钥匙经 Admin 调，2026-12-04） ----------
+const visible = DB.db.prepare("SELECT id, sha256 FROM items WHERE hidden = 0 ORDER BY id").all().map((r) => [r.id, r.sha256]);
+const hiddenIds = DB.db.prepare("SELECT id FROM items WHERE hidden = 1").all().map((r) => r.id);
+const exported = await pool.exportIds(env);
+check(visible.length >= 2 && hiddenIds.length > 0 && JSON.stringify(exported.items) === JSON.stringify(visible) && exported.next === null,
+  "导出：列出全部没藏的（编号和 SHA-256，从旧到新），藏了的（含拉黑的人传的）不列");
+const paged = [];
+for (let after, guard = 0; guard < 100; guard++) {
+  const page = await pool.exportIds(env, { after, limit: 1 });
+  paged.push(...page.items);
+  if (!page.next) break;
+  after = page.next;
+}
+check(JSON.stringify(paged) === JSON.stringify(visible), "导出：一页一份也能一页页接着列完");
+check((await pool.exportIds(env, { after: "乱写", limit: 1 })).items[0]?.[0] === visible[0][0], "导出：编号乱写就从头列");
+const exRows = await pool.exportRows(env, [visible[0][0], hiddenIds[0], "bad", visible[0][0]]);
+check(exRows.length === 1 && exRows[0].id === visible[0][0] && exRows[0].sha256 === visible[0][1] && typeof exRows[0].meta === "object"
+  && exRows[0].content_type && exRows[0].bytes > 0, "导出详情：藏了的、编号不对的不回，重复的只回一份，meta 解开成对象");
+const exText = JSON.stringify(await pool.exportRows(env, visible.map((v) => v[0])));
+check(!exText.includes("account_id") && !exText.includes("r2_key") && !exText.includes("nickname") && !exText.includes(aliceId)
+  && !exText.includes(bobId) && !exText.includes("hidden"), "导出详情：没有账户编号、昵称、存储位置");
+const fakeIds = Array.from({ length: pool.EXPORT_ROWS_MAX }, (_, i) => "zzzzzzzzzzzzzz" + String(i).padStart(3, "0"));
+check((await pool.exportRows(env, [...fakeIds, visible[0][0]])).length === 0 && (await pool.exportRows(env, "x")).length === 0,
+  "导出详情：一次最多 100 份（多的不看），不是列表回空的");
+const exFile = await pool.exportFile(env, visible[0][0]);
+const exBytes = new Uint8Array(await new Response(exFile.body).arrayBuffer());
+check(exFile.sha256 === visible[0][1] && exFile.bytes === exBytes.length && (await hex(exBytes)) === visible[0][1] && exFile.contentType,
+  "导出下载：文件、大小、SHA-256 对得上");
+check((await pool.exportFile(env, hiddenIds[0])) === null && (await pool.exportFile(env, "bad")) === null, "导出下载：藏了的、编号不对的回 null");
+
 // ---------- 网站登录 ----------
 const ip = { "CF-Connecting-IP": "198.51.100.7" };
 const logoutsBefore = ACCOUNT.logouts.length;
@@ -472,11 +589,95 @@ DB.run("UPDATE gone SET at = 0 WHERE account_id = ?", aliceId);
 check((await put(alice, jpeg(1000, 78))).status === 200, "过了一小时还能认人（账户其实没删掉）：照收");
 await pool.deleteAccount(env, aliceId);
 
+// 注销的素材数可以超过 D1 的参数上限，也可以跨过素材清理的 500 条一批。
+for (const count of [100, 101, 501]) {
+  const DB = new FakeD1();
+  const FILES = new FakeR2();
+  const account = "a".repeat(32), other = "b".repeat(32);
+  const now = Date.now();
+  const addItem = (owner, i, hidden) => {
+    const id = pool.newId(now + i);
+    DB.run("INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, event, hidden, created_at) "
+      + "VALUES (?, ?, 'image', 'web', 'image/jpeg', 1, ?, ?, 'summary', ?, ?)",
+    id, owner, i.toString(16).padStart(64, "0"), id, hidden, now + i);
+    FILES.objects.set(id, { bytes: new Uint8Array(1) });
+    return id;
+  };
+  const otherKey = addItem(other, 0, 0);
+  for (let i = 1; i <= count; i++) addItem(account, i, i === count ? 1 : 0);
+  if (count === 501) {
+    // 旧版注销失败时，上一轮可能已经删掉 R2 对象，但 D1 还留着这一批记录。
+    const { r2_key } = DB.one("SELECT r2_key FROM items WHERE account_id = ? ORDER BY id LIMIT 1", account);
+    await FILES.delete(r2_key);
+  }
+  DB.run("INSERT INTO coverage (kind, aspect, lang, event, n) VALUES ('image', '', '', 'summary', ?)", count);
+  DB.run("INSERT INTO contributors (account_id, first_at, last_at) VALUES (?, ?, ?)", account, now, now);
+  DB.run("INSERT INTO web_sessions (h, account_id, created_at, seen_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+    "test-session", account, now, now, now + 60000);
+
+  const cleanupEnv = { DB, FILES };
+  let result;
+  try {
+    result = await pool.deleteAccount(cleanupEnv, account);
+  } catch (e) {
+    check(false, `注销 ${count} 份素材：${e.message}；D1 剩 ${DB.one("SELECT COUNT(*) AS n FROM items WHERE account_id = ?", account).n} 条，R2 剩 ${FILES.objects.size - 1} 份`);
+    continue;
+  }
+  check(result.ok && result.deleted === count, `注销 ${count} 份素材：返回实际清理份数`);
+  check(!DB.one("SELECT 1 FROM items WHERE account_id = ?", account)
+    && !DB.one("SELECT 1 FROM contributors WHERE account_id = ?", account)
+    && !DB.one("SELECT 1 FROM web_sessions WHERE account_id = ?", account),
+  `注销 ${count} 份素材：清掉素材索引、贡献者和网站会话`);
+  const retry = await pool.deleteAccount(cleanupEnv, account);
+  check(retry.ok && retry.deleted === 0 && DB.one("SELECT id FROM items WHERE account_id = ?", other)?.id === otherKey
+    && FILES.objects.size === 1 && FILES.objects.has(otherKey) && DB.one("SELECT n FROM coverage").n === 1,
+  `注销 ${count} 份素材：重复调用成功，保留其他人的文件、索引和覆盖计数`);
+}
+
 // 网站登录的人注销：Cookie 也作废
 const login2 = await call("/v1/web/login", { method: "POST", body: JSON.stringify({ email: "dave@example.com", code: "123456" }) });
 const jar2 = { Cookie: login2.headers.get("Set-Cookie").split(";")[0] };
 await pool.deleteAccount(env, ACCOUNT.accounts.get("dave@example.com").id);
 check((await call("/v1/me", { headers: jar2 })).status === 401, "注销以后网站的登录也作废");
+
+// ---------- 清空 Evo 自动传的（2026-12-07）----------
+{
+  const DB = new FakeD1();
+  const FILES = new FakeR2();
+  const a = "a".repeat(32), b = "b".repeat(32);
+  const now = Date.now();
+  let i = 0;
+  const addItem = (owner, source, hidden = 0, bytes = 10) => {
+    const id = pool.newId(now + ++i);
+    DB.run("INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, aspect, lang, event, hidden, created_at) "
+      + "VALUES (?, ?, 'image', ?, 'image/jpeg', ?, ?, ?, '16:9', 'zh-CN', ?, ?, ?)",
+    id, owner, source, bytes, i.toString(16).padStart(64, "0"), id, source === "web" ? "lobby" : "kill", hidden, now + i);
+    FILES.objects.set(id, { bytes: new Uint8Array(1) });
+    return id;
+  };
+  const webIds = [addItem(a, "web", 0, 7), addItem(b, "web", 0, 7), addItem(b, "web", 1, 7)];
+  for (let k = 0; k < 1100; k++) addItem(k % 2 ? a : b, "evo");
+  addItem(a, "evo", 1);  // 藏起来的也删
+  DB.run("INSERT INTO coverage (kind, aspect, lang, event, n) VALUES ('image', '16:9', 'zh-CN', 'kill', 1100), ('image', '16:9', 'zh-CN', 'lobby', 2)");
+  for (const who of [a, b]) DB.run("INSERT INTO contributors (account_id, items, images, bytes, first_at, last_at) VALUES (?, 999, 999, 9999, ?, ?)", who, now, now);
+  const e2 = { DB, FILES };
+
+  check((await pool.overview(e2)).evo === 1101, "后台总览带着 Evo 自动传的还有几份（藏了的也算）");
+  const first = await pool.purgeEvo(e2, 1);
+  check(first.deleted === pool.PURGE_BATCH && first.left === 1101 - pool.PURGE_BATCH, "清空 Evo 自动传的：一次只删几批，回删了几份、还剩几份");
+  const rest = await pool.purgeEvo(e2);
+  check(rest.deleted === 1101 - pool.PURGE_BATCH && rest.left === 0, "再点一次删完");
+  check(!DB.one("SELECT 1 FROM items WHERE source = 'evo'") && FILES.objects.size === 3 && webIds.every((id) => FILES.objects.has(id))
+    && DB.one("SELECT COUNT(*) AS n FROM items").n === 3, "清空 Evo 自动传的：文件和记录都删了，网站上传的（藏了的也）一份不动");
+  check(DB.one("SELECT n FROM coverage WHERE event = 'kill'").n === 0 && DB.one("SELECT n FROM coverage WHERE event = 'lobby'").n === 2,
+    "覆盖表只减掉删的（藏起来的本来就不算）");
+  const ca = DB.one("SELECT * FROM contributors WHERE account_id = ?", a), cb = DB.one("SELECT * FROM contributors WHERE account_id = ?", b);
+  check(ca.items === 1 && ca.images === 1 && ca.bytes === 7 && ca.web_items === 1 && cb.items === 1 && cb.web_items === 1 && cb.bytes === 7,
+    "贡献者的份数按剩下的重数");
+  check((await pool.purgeEvo(e2)).deleted === 0 && (await pool.overview(e2)).evo === 0, "没有了再点：删 0 份");
+}
+check(pool.aspectOf("16:11") === "16:11" && pool.ASPECTS.includes("16:11") && pool.aspectOf("29:20") === "29:20",
+  "16:11 单独一种比例；Evo 记的 29:20 照原样存，不算进 16:11");
 
 // ---------- 后台总览 ----------
 const ov = await pool.overview(env);

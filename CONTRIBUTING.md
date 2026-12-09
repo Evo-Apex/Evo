@@ -8,7 +8,7 @@
 
 - **Language & conventions**: Evo's UI, docs, and commit history are primarily in Simplified Chinese (`<模块>：<说明>`), while game OCR supports Simplified Chinese, Traditional Chinese, and English.
 - **Hard red line ("Hands off the game")**: Never inject into Apex Legends, read/write game memory, draw in-game overlays, simulate keyboard/mouse input, or install global hooks.
-- **Branch workflow**: External contributors open PRs from a fork targeting `main`. Collaborators (`wzxlll33`) merge feature branches into `beta` first, then open a PR from `beta` to `main`.
+- **Branch workflow**: External contributors open PRs from a fork targeting `beta` (do not submit directly to `main`). `main` is the protected stable branch merged only by the repository owner after verification on `beta`.
 - **Testing without `captures/`**: Game screenshots are gitignored (`captures/`); screenshot-dependent Python tests return exit code `3` (skip) locally, while unit tests and all Cloudflare Worker tests (`node server/*/test*.mjs`) run locally without screenshots.
 
 ---
@@ -33,9 +33,10 @@
 
 1. **只看不动（防反作弊红线）**：
    - Evo 只使用 Windows 被动截屏（`dxcam` / `mss` / Windows Graphics Capture）与只读 `videoconfig.txt`。
+   - 唯一会写的游戏文件：工具页「游戏设置方案」在玩家预览并确认、且 Apex 没有运行时，改 Apex 自己的设置文件（`videoconfig.txt`、`settings.cfg`、`profile.cfg`），写之前先备份。Steam 的文件只读。新功能要写游戏或 Steam 的文件，请先开 Issue 讨论。
    - **严禁**注入游戏进程、读写游戏内存（如 `ReadProcessMemory`、`WriteProcessMemory`）、Hook 渲染、在游戏画面上绘制浮层、模拟键盘鼠标输入（如 `SendInput`、`keybd_event`、`mouse_event`、`pynput`、`keyboard`、`pyautogui`）或注册全局钩子（`SetWindowsHookEx`）。
 2. **轻量运行**：
-   - 尽量不引入重型第三方依赖；若必须新增依赖，请在 PR 中说明理由及其对打包体积和后台内存的影响。
+   - 尽量不引入重型第三方依赖；若必须新增依赖，请在 PR 中说明理由及其对打包体积和后台内存的影响，并把它和版本号写进 `requirements.txt`（只在开发时用的写进 `requirements-dev.txt`）。
    - **禁止**在 `0.3s` 间隔的对局中循环里加入 OCR 或重计算；识别模型按需加载并在闲置后释放。
 3. **数据可信优先**：
    - 读不出或置信度低的数据留空并标为「待确认」，不用 `0` 冒充缺省值；不得静默吞掉错误或用空库覆盖已有数据。
@@ -55,10 +56,10 @@ Evo/
 ├── code/          # 客户端主程序（托盘、截屏、OCR 模型、Flask 面板、pywebview 窗口、云同步等）
 ├── config/        # 识别规则、多语言关键字与参照模板（config/templates/）
 ├── panel/         # 本地 Web 面板模板（panel/templates/）与静态资源（panel/static/）
-├── server/        # Cloudflare Workers 服务端（account / community / pool / stats / team）
-├── tools/         # 构建打包（evo.spec, build.py, evo.iss）、发布与 code_map.py 等开发脚本
+├── server/        # Cloudflare Workers 服务端（account / community / pool / squad / stats / team；relay/ 是香港备用线路的 Caddy 转发配置）
+├── tools/         # 构建打包（evo.spec, build.py, evo.iss）、发布等开发脚本
 ├── tests/         # Python 自动化测试（run_all.py 与 test_*.py）
-├── docs/          # 架构、识别经验、测试 SOP、审 PR SOP 与代码地图（docs/代码地图.md）
+├── docs/          # 架构、识别经验、测试 SOP 与审 PR SOP
 └── release/       # 发版说明与更新内容模板
 ```
 
@@ -72,51 +73,60 @@ Evo/
 
 ### 1. 运行环境
 
-- **客户端（Windows）**：推荐 **Python 3.13** 虚拟环境（`.venv`，需包含 `opencv-python-headless`、`numpy`、`rapidocr`、`onnxruntime`、`flask`、`pywebview` 等运行依赖）。`code/` 内模块之间采用同目录直接 `import`（运行时以 `code/` 或通过 `tests/fake_game.py` 加入 `sys.path`）。
+- **客户端（Windows）**：推荐 **Python 3.13** 虚拟环境（`.venv`）。依赖清单在 [requirements.txt](requirements.txt)（运行）和 [requirements-dev.txt](requirements-dev.txt)（开发、打包，包含前者），版本和发版打包用的一致：
+  ```powershell
+  python -m venv .venv
+  .\.venv\Scripts\Activate.ps1
+  python -m pip install -r requirements-dev.txt
+  ```
+  `code/` 内模块之间采用同目录直接 `import`（运行时以 `code/` 或通过 `tests/fake_game.py` 加入 `sys.path`）。
+- **编辑器**：仓库根目录有 [.editorconfig](.editorconfig)（UTF-8、Python 4 格缩进、网页和配置 2 格），VS Code 装 EditorConfig 扩展即可自动套用。
 - **服务端**：**Node.js >= 24**（使用内置 `node:sqlite`，零第三方 npm 依赖）。
 
 ### 2. 运行服务端测试（零依赖，所有平台可跑）
 
 ```powershell
+# 每个 server/ 目录都有自己的测试，那个目录里的 test*.mjs 都要跑
 node server/account/test.mjs
 node server/community/test.mjs
 node server/pool/test.mjs
+node server/relay/test.mjs
+node server/squad/test.mjs
 node server/stats/test.mjs
 node server/stats/test_feedback.mjs
 node server/stats/test_logs.mjs
+node server/stats/test_maps.mjs
 node server/stats/test_predator.mjs
 node server/stats/test_scrims.mjs
 node server/team/test.mjs
+# server/team/ 下面还有一批按主题分的 test_*.mjs（成员、主播、赛事、积分、观察者…），动了那边就都跑一遍
 ```
 
 ### 3. 运行 Python 测试（无 `captures/` 时的行为说明）
 
+- 平时改完代码（提交之前）：只跑和这次改动有关的组，自动挑（看 git 里还没提交的改动），几秒到约 1 分钟：
+  ```powershell
+  python tests/run_all.py --quick
+  ```
 - 运行单项测试（以独立单元或页面逻辑测试为例）：
   ```powershell
   python tests/test_mode_stats.py
-  python tests/test_code_map.py
   ```
-- 运行模型相关或全量测试：
+- 运行模型相关或全量测试（全量约 4 分钟，维护者发版时会跑）：
   ```powershell
   python tests/run_all.py --model
   python tests/run_all.py
   ```
+- 什么时候跑哪一档，见 [docs/测试SOP.md](docs/测试SOP.md)。
 - **关于跳过（`SKIP_CODE = 3`）**：缺少本地 `captures/` 的测试会返回退出码 `3` 并显示 `⏭ 跳过`。请注意「跳过不等于通过」；在 PR 中汇报测试结果时，请写明哪些测试实际通过、哪些因缺少截图跳过。
 - **模块隔离要求**：测试可以 `import` 项目代码，但 **`code/` 绝不能 `import tests`**（否则 PyInstaller 会将测试打包进安装包）。
-
-### 4. 新增或重命名文件后的代码地图登记
-
-- Evo 使用 `tools/code_map.py` 检查所有纳入 git 的文件是否都在 `SECTIONS` 中分组并附带说明。
-- 如果你新增、删除或重命名了 `code/`、`tools/` 或根目录文档，请同步更新 `tools/code_map.py` 的 `SECTIONS`，并为 `.py` 文件顶部补充简短的一句话中文 docstring，再运行 `python tools/code_map.py` 更新 `docs/代码地图.md`（若仅在本地检查分组是否遗漏，可运行 `python tools/code_map.py --check`）。
 
 ---
 
 ## 五、分支规范、标题格式与 PR 流程
 
 1. **分支命名**：建议使用清晰的分支名，例如 `fix/short-desc`、`feat/short-desc`、`docs/short-desc`。避免直接用 fork 的 `main` / `develop` 分支提交 PR。
-2. **目标分支**：
-   - **外部贡献者**：从自己的 fork 向 `Evo-Apex/Evo` 的 `main` 分支提交 PR。
-   - **仓库协作者（`wzxlll33`）**：功能分支先合入 `beta` 验证，再由 `beta` 整体提 PR 合入 `main`；`SCHEMA_VERSION` 数据库结构变更仅可在 `beta` 上进行，避免版本号冲突。
+2. **目标分支**：外部贡献者请从自己的 fork **优先向 `Evo-Apex/Evo` 的 `beta` 分支提交 PR，不要直接向 `main` 提交**。`beta` 用于集成测试与验证，有 write 权限的核心协作者可合并进 `beta`；`main` 为受保护的稳定分支，测稳后统一由仓库 Owner 把关合入。
 3. **PR 标题格式（CI 只提示、不拦）**：
    - 推荐用项目一直用的中文 `<模块>：<说明>`，例如：
      - `战绩页：修复按赛季筛选时的空值处理`
@@ -129,6 +139,7 @@ node server/team/test.mjs
    - 一个 PR 尽量聚焦一件逻辑改动，不要把无关格式化、重构或本地临时文件混入同一提交。
 5. **AI 辅助贡献规范**：
    - 允许借助 AI 工具辅助编写代码或排查问题，但提交者本人应对 PR 负全责：请人工逐行核对全部 diff，确保没有虚构符号、未验证的假设或冗余改动，并在 PR 模板中如实记录真实执行过的命令与输出。
+6. **自动审查**：PR 打开或有新提交后，会有 Claude 自动审查留一条「🤖 Claude 自动审查」评论和几条行内评论（草稿 PR 不审）。它只是参考，可以照着改，也可以在评论里说明为什么不改；合不合并由维护者决定。
 
 ---
 

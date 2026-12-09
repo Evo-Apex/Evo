@@ -6,6 +6,10 @@
   推断是它让全屏游戏没法直接送上屏幕（见 docs/识别经验.md"只抓窗口让游戏卡"）
 - 玩家可以自己选只抓窗口（开小窗盖住游戏时也认得出）；记录中途改了，几秒内就换过去（CHECK_SECONDS 看一眼设置）
 - 选截整个屏幕时和 0.7.6 一样：dxcam，建不起来先把 Evo.exe 设成「节能」重开，再不行 mss（capture.open_camera），不偷偷换成只抓窗口
+- 截整个屏幕时 dxcam 连续 SCREEN_ERROR_SECONDS 秒每张都出错：先重建一次截屏对象，还是这样就这次记录改用 mss（2026-12-05 群友日志：
+  双显卡联想游戏本、Apex 全屏，每次 Apex 刚打开 dxcam 就"访问丢失"，dxcam 自己重建时 Windows 回"未指定的错误"，
+  它先放掉了旧的、新的又没建成，之后每张都报 'NoneType' object has no attribute 'AcquireNextFrame'，再也不会自己好；
+  以前 Evo 只是跳过这一张、下一秒还用它，一下午 4 段游戏一局没记。见 docs/识别经验.md）
 
 只抓窗口（2026-11-30 用户定的：群友把截屏改成只抓窗口打了十几局，开局开小窗看视频时，截整个屏幕截到的是小窗，开局画面、
 结算画面常认不出；只抓窗口截到的是游戏自己画的画面，挡住了也照样有）的好处：
@@ -34,14 +38,12 @@ import ctypes
 import sys
 import time
 from ctypes import POINTER, byref, c_int32, c_int64, c_ubyte, c_void_p, wintypes
+from types import SimpleNamespace
 
 import comtypes
 import cv2
 import numpy as np
 from comtypes import GUID, HRESULT, IUnknown, STDMETHOD
-from dxcam._libs.d3d11 import (D3D11_CPU_ACCESS_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device,
-                               ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D)
-from dxcam._libs.dxgi import DXGI_MAPPED_RECT, IDXGIDevice, IDXGISurface
 
 import capture
 import game_window
@@ -232,6 +234,25 @@ def _window_bounds(hwnd):
     return rect.left, rect.top, rect.right, rect.bottom
 
 
+def _load_d3d():
+    """按需导入 dxcam 的 D3D11/DXGI 定义：避免仅 import wgc_capture 时触发 dxcam.__init__ 的 DXGI 初始化。"""
+    from dxcam._libs.d3d11 import (D3D11_CPU_ACCESS_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device,
+                                   ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D)
+    from dxcam._libs.dxgi import DXGI_MAPPED_RECT, IDXGIDevice, IDXGISurface
+    return SimpleNamespace(
+        D3D11_CPU_ACCESS_READ=D3D11_CPU_ACCESS_READ,
+        D3D11_TEXTURE2D_DESC=D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_STAGING=D3D11_USAGE_STAGING,
+        ID3D11Device=ID3D11Device,
+        ID3D11DeviceContext=ID3D11DeviceContext,
+        ID3D11Multithread=ID3D11Multithread,
+        ID3D11Texture2D=ID3D11Texture2D,
+        DXGI_MAPPED_RECT=DXGI_MAPPED_RECT,
+        IDXGIDevice=IDXGIDevice,
+        IDXGISurface=IDXGISurface,
+    )
+
+
 class WgcWindowCamera:
     """只抓一个窗口。用法和 dxcam 的截屏对象一样：width、height、grab(new_frame_only)、release()；
     grab 给 BGR 的 numpy 数组（只有客户区），没有新画面（游戏画面没变、窗口最小化了）给 None，窗口没了抛出 WindowGone。
@@ -240,14 +261,15 @@ class WgcWindowCamera:
     def __init__(self, hwnd, min_update_ms=MIN_UPDATE_MS, fresh_wait=FRESH_WAIT, build=None):
         self.hwnd, self.fresh_wait = hwnd, fresh_wait
         self.notes = []  # 建的时候哪些设置没设上（写进日志）
+        d3d = self._d3d = _load_d3d()
         # 显卡设备：默认显卡；WGC 会把窗口的画面送到这块显卡上（屏幕接在别的显卡上也行，本机 N 卡 + AMD 核显实测）
-        self.device = POINTER(ID3D11Device)()
-        self.context = POINTER(ID3D11DeviceContext)()
+        self.device = POINTER(d3d.ID3D11Device)()
+        self.context = POINTER(d3d.ID3D11DeviceContext)()
         levels = (ctypes.c_uint * 3)(0xB000, 0xA100, 0xA000)  # 11.0、10.1、10.0
         _d3d11.D3D11CreateDevice(None, 1, None, 0x20, levels, 3, 7, byref(self.device), None, byref(self.context))
-        self.device.QueryInterface(ID3D11Multithread).SetMultithreadProtected(True)  # 帧池在别的线程上也用这个设备
+        self.device.QueryInterface(d3d.ID3D11Multithread).SetMultithreadProtected(True)  # 帧池在别的线程上也用这个设备
         inspectable = POINTER(IInspectable)()
-        _d3d11.CreateDirect3D11DeviceFromDXGIDevice(self.device.QueryInterface(IDXGIDevice), byref(inspectable))
+        _d3d11.CreateDirect3D11DeviceFromDXGIDevice(self.device.QueryInterface(d3d.IDXGIDevice), byref(inspectable))
         self.wrt_device = inspectable.QueryInterface(IDirect3DDevice)
 
         interop = _factory("Windows.Graphics.Capture.GraphicsCaptureItem", IGraphicsCaptureItemInterop)
@@ -319,21 +341,22 @@ class WgcWindowCamera:
             self._close(latest)
 
     def _copy(self, frame):
+        d3d = self._d3d
         content = SizeInt32()
         frame.get_ContentSize(byref(content))
         surface = POINTER(IDirect3DSurface)()
         frame.get_Surface(byref(surface))
-        texture = POINTER(ID3D11Texture2D)()
-        surface.QueryInterface(IDirect3DDxgiInterfaceAccess).GetInterface(byref(ID3D11Texture2D._iid_), byref(texture))
-        desc = D3D11_TEXTURE2D_DESC()
+        texture = POINTER(d3d.ID3D11Texture2D)()
+        surface.QueryInterface(IDirect3DDxgiInterfaceAccess).GetInterface(byref(d3d.ID3D11Texture2D._iid_), byref(texture))
+        desc = d3d.D3D11_TEXTURE2D_DESC()
         texture.GetDesc(byref(desc))
         if self.staging_size != (desc.Width, desc.Height):  # 拷到内存用的那张，跟着大小换
-            staging = D3D11_TEXTURE2D_DESC()
+            staging = d3d.D3D11_TEXTURE2D_DESC()
             ctypes.memmove(byref(staging), byref(desc), ctypes.sizeof(desc))
-            staging.Usage, staging.CPUAccessFlags = D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ
+            staging.Usage, staging.CPUAccessFlags = d3d.D3D11_USAGE_STAGING, d3d.D3D11_CPU_ACCESS_READ
             staging.BindFlags = staging.MiscFlags = 0
             staging.MipLevels = staging.ArraySize = 1
-            self.staging = POINTER(ID3D11Texture2D)()
+            self.staging = POINTER(d3d.ID3D11Texture2D)()
             self.device.CreateTexture2D(byref(staging), None, byref(self.staging))
             self.staging_size = (desc.Width, desc.Height)
         self.context.CopyResource(self.staging, texture)
@@ -343,8 +366,8 @@ class WgcWindowCamera:
         cw, ch = min(content.Width, desc.Width), min(content.Height, desc.Height)
         with game_window.physical_pixels():
             left, top, w, h = client_box(_window_bounds(self.hwnd), game_window.client_rect(self.hwnd), (cw, ch))
-        surf = self.staging.QueryInterface(IDXGISurface)
-        rect = DXGI_MAPPED_RECT()
+        surf = self.staging.QueryInterface(d3d.IDXGISurface)
+        rect = d3d.DXGI_MAPPED_RECT()
         surf.Map(byref(rect), 1)  # 1 = 读；会等显卡拷完
         try:
             rows = np.ctypeslib.as_array(rect.pBits, shape=(desc.Height, rect.Pitch))
@@ -390,15 +413,20 @@ class GameCamera:
     CHECK_SECONDS = 5  # 每隔几秒看一眼设置和 Apex 的窗口：截屏方式改了；只抓窗口时窗口换了、没了、出来了
     NO_FRAME_SECONDS = 20  # 只抓窗口时，Apex 在前台、却这么久没有一张像样的新画面（没有新画面或全黑）：这次记录不再用
     MAX_FAILURES = 3  # 只抓窗口出错这么多次：这次记录不再用
+    SCREEN_ERROR_SECONDS = 5  # 截整个屏幕时 dxcam 这么久每张都出错：先重建一次，还是这样就这次记录改用 mss
 
     def __init__(self, log, restart=True, prefer=None, find_window=None, in_front=None, clock=time.monotonic,
-                 build=None, open_window=None, open_screen=None):
+                 build=None, open_window=None, open_screen=None, open_mss=None):
         self.log, self.restart, self.clock = log, restart, clock
         self.prefer = prefer or choice
         self.find_window = find_window or game_window_handle
         self.in_front = in_front or _game_in_front
         self.open_window = open_window or WgcWindowCamera
         self.open_screen = open_screen or capture.open_camera
+        self.open_mss = open_mss or capture.MssCamera
+        self.screen_error_since = None  # 截整个屏幕从这一刻起每张都出错（clock()）；截到一张就清掉
+        self.dxcam_rebuilt = False  # 这次记录里因为一直出错重建过 dxcam
+        self.dxcam_broken = None  # dxcam 重建以后还是一直出错的原因：这次记录截整个屏幕改用 mss
         ok, why = supported(build)
         self.unsupported = None if ok else why  # 这台电脑不能只抓窗口的原因（Windows 10 等）
         self.blocked = self.unsupported  # 这次记录不用只抓窗口的原因（还有出错太多、一直没画面）
@@ -407,6 +435,7 @@ class GameCamera:
         self.starting = True  # 还在建：只有这时截整个屏幕可以要求新开记录程序（capture.NeedRestart），记录中途不行
         self.failures = self.fallbacks = 0
         self.last_good = None  # 只抓窗口时最近一张像样的新画面（不是空、不是全黑）的时刻
+        self.dark = None  # 刚交出去的那张是不是全黑（算过一次就留着，capture.FreshFrames 直接用，不再扫第二遍）
         self.front_since = self.next_front_check = None  # 没有像样的画面时：Apex 从什么时候起一直在前台
         self.used = set()  # 这次记录用过哪些截法（"本次记录"一行写）
         self.want = DEFAULT
@@ -471,20 +500,28 @@ class GameCamera:
     def summary(self):
         names = {"wgc": "只抓 Apex 的窗口", "dxcam": "dxcam", "mss": "mss"}
         used = "、".join(names[m] for m in ("wgc", "dxcam", "mss") if m in self.used)
-        return f"截屏用了 {used}" + (f"（只抓窗口退回截整个屏幕 {self.fallbacks} 次）" if self.fallbacks else "")
+        return (f"截屏用了 {used}" + (f"（只抓窗口退回截整个屏幕 {self.fallbacks} 次）" if self.fallbacks else "")
+                + ("（dxcam 一直出错，中途改用 mss）" if self.dxcam_broken else ""))
 
     # ---------- 打开、关掉 ----------
 
     def _open_screen(self):
         if self.screen is None:
-            self.screen, notes = self.open_screen(log=self.log, restart=self.restart and self.starting)
-            self.screen_method = notes["截法"]
+            if self.dxcam_broken:  # dxcam 重建过还是一直出错：这次记录截整个屏幕只用 mss
+                self.screen, self.screen_method = self.open_mss(), "mss"
+            else:
+                self.screen, notes = self.open_screen(log=self.log, restart=self.restart and self.starting)
+                self.screen_method = notes["截法"]
         self.used.add(self.screen_method)
 
     def _close_screen(self):
         if self.screen is not None:
-            self.screen.release()
+            try:
+                self.screen.release()
+            except Exception:  # noqa: BLE001 坏掉的 dxcam 关的时候也可能出错：不要紧，照样换新的
+                pass
             self.screen = None
+        self.screen_error_since = None
 
     def _open_wgc(self, hwnd):
         try:
@@ -578,16 +615,51 @@ class GameCamera:
             except Exception as e:  # noqa: BLE001 显卡重置等：退回截整个屏幕
                 self._failed(f"出错（{type(e).__name__}: {e}）")
             else:
-                if frame is not None and not capture.is_black(frame):
+                # 全黑只算一次，留着给 capture.FreshFrames（同一张图不用扫两遍）
+                self.dark = None if frame is None else capture.is_black(frame)
+                if frame is not None and not self.dark:
                     self.last_good, self.front_since = now, None
                 elif self._stuck(now):
                     self._failed(f"已经 {self.NO_FRAME_SECONDS} 秒没截到画面（Apex 一直在前台，可能是独占全屏）",
                                  give_up=True)
-                    return self.screen.grab(new_frame_only=new_frame_only)
+                    return self._grab_screen(now, new_frame_only)
                 return frame
         if self.screen is None:
             self._open_screen()
-        return self.screen.grab(new_frame_only=new_frame_only)
+        return self._grab_screen(now, new_frame_only)
+
+    def _grab_screen(self, now, new_frame_only):
+        """截整个屏幕截一张。出错照旧抛出（记录程序写"截屏出错，跳过"）；dxcam 连续 SCREEN_ERROR_SECONDS 秒每张都出错时
+        先重建一次，重建以后还是这样就这次记录改用 mss（见文件开头）。mss 出错（锁屏时 BitBlt 失败等）不换：没有更好的了。"""
+        self.dark = None  # 这张是全屏截的：没算过全黑，让 capture.FreshFrames 自己算
+        try:
+            frame = self.screen.grab(new_frame_only=new_frame_only)
+        except Exception as e:
+            self._screen_error(now, e)
+            raise
+        self.screen_error_since = None
+        return frame
+
+    def _screen_error(self, now, error):
+        if self.screen_method != "dxcam":
+            return
+        if self.screen_error_since is None:
+            self.screen_error_since = now
+            return
+        if now - self.screen_error_since < self.SCREEN_ERROR_SECONDS:
+            return
+        why = f"{type(error).__name__}: {error}"
+        seconds = self.SCREEN_ERROR_SECONDS
+        self._close_screen()
+        if not self.dxcam_rebuilt:
+            self.dxcam_rebuilt = True
+            self.log(f"截屏：dxcam 连续 {seconds} 秒每张都出错（{why}），重新建截屏对象")
+            self._open_screen()  # dxcam 建不起来时 capture.open_camera 自己换 mss，日志写"dxcam 用不了……改用 mss"
+            return
+        self.dxcam_broken = why
+        self._open_screen()
+        self.log(f"截屏：dxcam 重建以后还是连续 {seconds} 秒每张都出错（{why}），这次记录改用 mss"
+                 "（Windows 自带的截屏，每张多花一点 CPU）")
 
     def _stuck(self, now):
         """只抓窗口时没有像样的画面：Apex 一直在前台已经 NO_FRAME_SECONDS 秒了吗。切出去、最小化时不算
