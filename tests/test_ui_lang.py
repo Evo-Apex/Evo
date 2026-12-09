@@ -279,7 +279,7 @@ class TestUiLangPanel(unittest.TestCase):
         ui_lang.set_language("zh-TW")
         pack = ui_lang.load_pack("zh-TW")
         simp_chars = set(chr(k) for k in pack["char_table"].keys())
-        for route in ("/", "/matches", "/recordings", "/stats", "/seasons", "/tools", "/feedback", "/account", "/settings"):
+        for route in ("/", "/matches", "/recordings", "/stats", "/seasons", "/tools", "/tools/launch-options", "/tools/apex-help", "/feedback", "/account", "/settings"):
             resp = self.client.get(route)
             self.assertEqual(resp.status_code, 200, route)
             parser = _VisibleTextParser()
@@ -290,7 +290,7 @@ class TestUiLangPanel(unittest.TestCase):
 
     def test_english_and_japanese_pages_render_without_errors(self):
         routes = ("/", "/matches", "/matches?open=1", "/recordings", "/stats", "/seasons",
-                  "/esports", "/tools", "/tools/launch-options", "/feedback", "/account", "/settings")
+                  "/esports", "/tools", "/tools/launch-options", "/tools/apex-help", "/feedback", "/account", "/settings")
         for code in ("en", "ja"):
             ui_lang.set_language(code)
             for route in routes:
@@ -330,6 +330,50 @@ class TestUiLangPanel(unittest.TestCase):
             account_html = self.client.get("/account").get_data(as_text=True)
             self.assertIn("设置大师", account_html, (code, "account"))
             self.assertIn("总览选手", account_html, (code, "account"))
+
+    def test_launch_voice_note_and_apex_help_translations(self):
+        voice_note_html = (
+            '<p class="lo-set-note">只换配音，界面文字不变。日语要先下好语音包，步骤见「'
+            '<a class="text-link" href="/tools/apex-help">语音包与启动排查</a>」；加了以后进不了游戏，先把这项删掉</p>'
+        )
+        steam_help_html = (
+            '<section><h2>Steam 语音包</h2><ol>'
+            '<li>下载完后，从「属性 → 已安装文件 → 浏览」打开游戏文件夹，把 <code>audio\\ship</code> 里对应语言的 '
+            '<code>.mstr</code> 语音文件复制到别处备份（比如日语是 <code>general_japanese</code> 开头的几个 '
+            '<code>.mstr</code>）。</li>'
+            '<li>切回平时用的界面语言。切回语言后 Steam 会删掉刚下的语音文件，等 Steam 下载完再把备份的文件复制回 '
+            '<code>audio\\ship</code>。</li>'
+            '</ol><p class="muted">游戏更新后如果进不了游戏，先删掉配音启动项，再按上面的步骤重新弄一遍。</p></section>'
+        )
+        en_note = ui_lang.translate_html(voice_note_html, "en")
+        self.assertIn('<a class="text-link" href="/tools/apex-help">Voice Packs &amp; Launch Troubleshooting</a>', en_note)
+        self.assertIn("Changes voiceover only", en_note)
+        self.assertIn("remove it first.", en_note)
+        ja_note = ui_lang.translate_html(voice_note_html, "ja")
+        self.assertIn('<a class="text-link" href="/tools/apex-help">音声パックと起動トラブルシューティング</a>', ja_note)
+        self.assertIn("この項目を外してください", ja_note)
+        tw_note = ui_lang.translate_html(voice_note_html, "zh-TW")
+        self.assertIn("語音包與啟動排查", tw_note)
+        self.assertIn("先把這項刪掉", tw_note)
+        self.assertNotIn("项", tw_note)
+
+        en_help = ui_lang.translate_html(steam_help_html, "en")
+        self.assertIn("Steam Voice Packs", en_help)
+        self.assertIn("<code>audio\\ship</code>", en_help)
+        self.assertIn("<code>general_japanese</code>", en_help)
+        self.assertIn("Steam will delete the newly downloaded voice files", en_help)
+        self.assertIn("remove the voiceover launch option first", en_help)
+        ja_help = ui_lang.translate_html(steam_help_html, "ja")
+        self.assertIn("Steam 音声パック", ja_help)
+        self.assertIn("<code>general_japanese</code>", ja_help)
+        self.assertIn("音声ファイルを削除するため", ja_help)
+        self.assertIn("ボイス指定の起動オプションを削除し", ja_help)
+        tw_help = ui_lang.translate_html(steam_help_html, "zh-TW")
+        self.assertIn("Steam 語音包", tw_help)
+        self.assertIn("從「屬性", tw_help)
+        self.assertIn("配音啟動項", tw_help)
+        self.assertNotIn("从", tw_help)
+        self.assertNotIn("项", tw_help)
 
 
 if __name__ == "__main__":
