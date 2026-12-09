@@ -56,6 +56,7 @@
 {% elif not part %}
 {# 六维图（大图：图 + 旁边的数字表），在卡片上面占满一行；只算排位，选了匹配、外卡、其他时没有（radar 是 None） #}
 {% if radar %}{{ radar_card(radar, 'big', ranges[range_key]) }}{% endif %}
+{% if show_maps %}{% include "_stats_maps.html" %}{% endif %}
 
 <div class="stats-grid">
 

@@ -77,7 +77,7 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
 except ImportError:
     panel_cloud = None
 from paths import CAPTURES_DIR, CONFIG_DIR, PANEL_DIR, data_absolute, in_captures
-from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES, SOURCE_ROTATION, in_stats
+from post_match import COUNTED_KILLS_NOTES, NO_SUMMARY_NOTES, QUIT_EARLY_NOTE, SOURCE_ROTATION, in_stats
 
 # 面板文件的类型写死：Flask 按 Windows 注册表判断文件类型，有的软件会把 .css 改成 text/plain，
 # WebView2 和浏览器就不用这个样式表，面板只剩一堆没排好的文字
@@ -86,6 +86,7 @@ for _type, _ext in (("text/css", ".css"), ("text/javascript", ".js"), ("font/wof
     mimetypes.add_type(_type, _ext)
 
 PER_PAGE = 20
+UNKNOWN_MAP_FILTER = "__unknown__"
 # 侧边栏的导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来。
 # 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
@@ -864,7 +865,9 @@ def group_numbers(rows):
     """一组对局的场均数字（总览页的统计数字、数据页的表格共用）。读不到的项不算进去；一局都没有时写"—"。
     开局就退出、什么数据都没有的局不算（post_match.in_stats，2026-12-02 用户定的）。"""
     rows = [r for r in rows if in_stats(r)]
-    placements = [r["placement"] for r in rows if r["placement"] is not None]
+    _, low, high = EDITABLE["placement"]
+    places = (r["placement"] for r in rows)
+    placements = [p for p in places if isinstance(p, int) and low <= p <= high]
     # 击杀来自经验值页的局（没有总结页，也没读到对局中右上角），击杀是"计分次数"（可能比实际少），不算进场均击杀
     kills = [r["kills"] for r in rows if r["kills"] is not None
              and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
@@ -884,10 +887,12 @@ def group_numbers(rows):
         "avg_place": avg(placements, "{:.1f}"),
         "avg_kills": avg(kills, "{:.1f}"),
         "avg_damage": avg(damages, "{:,.0f}"),
+        "top10": rate(lambda p: p <= 10),
         "top5": rate(lambda p: p <= 5),
         "win_rate": rate(lambda p: p == 1),
         "avg_rp": "—" if avg_rp is None else signed(avg_rp),
         "rp_class": "none" if avg_rp is None else ("good" if avg_rp >= 0 else "bad"),
+        "samples": {"placement": len(placements), "kills": len(kills), "damage": len(damages), "rp": len(rps)},
     }
 
 
@@ -1513,6 +1518,8 @@ def matches():
     mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
     legend = request.args.get("legend") or None
+    map_filter = request.args.get("map") or None
+    stats_only = request.args.get("stats") == "1"
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
@@ -1520,14 +1527,16 @@ def matches():
     range_key = g.match_range = match_range(request.args, open_id, only_review)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
+    filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
+                   map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
+                   exclude_note=QUIT_EARLY_NOTE if stats_only else None)  # 与 in_stats 同一条提前退出规则
     if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between)
+        idx = storage.match_index(db(), open_id, **filters)
         if idx is not None:
             page = idx // PER_PAGE + 1
     g.match_page = page
 
-    raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                       between)
+    raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
     rows = [view(r) for r in raw]
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
@@ -1549,10 +1558,10 @@ def matches():
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
     pages = max(1, math.ceil(total / PER_PAGE))
-    if mode in (None, "ranked") and not only_review and not legend:  # 校准行只在看全部、排位的时候显示
+    if mode in (None, "ranked") and not (only_review or legend or map_filter or stats_only):
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
-            prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
+            prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
             above = prev[0]["ended_at"] if prev else None
         rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
 
@@ -1572,6 +1581,10 @@ def matches():
         only_review=only_review,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names),
+        map_filter=map_filter,
+        map_options=[name for name in storage.distinct_values(db(), "map", names) if name],
+        unknown_map=UNKNOWN_MAP_FILTER,
+        stats_only=stats_only,
         open_id=open_id,
         review_count=storage.count_review(db(), names),
         editable=EDITABLE,
@@ -1612,6 +1625,14 @@ PEEK_ROWS = 5  # 数据页（我的、全体玩家）每张卡片先列这么多
 STATS_PARTS = ("weapons", "mates", "legends", "combos")  # "我的"每张卡片的完整表格：/stats/<part>
 
 
+def map_table(rows):
+    groups = {}
+    for row in mode_rows(rows, modes.RANKED):
+        groups.setdefault(row["map"] or "", []).append(row)
+    ordered = sorted(groups.items(), key=lambda group: (-len(group[1]), group[0]))
+    return [{"name": name, **group_numbers(games)} for name, games in ordered]
+
+
 @app.route("/stats")
 @app.route("/stats/<part>")
 def stats(part=None):
@@ -1627,7 +1648,8 @@ def stats(part=None):
         return moved
     range_key = choose_range(request.args)
     mode_key = choose_mode(request.args)
-    names = account_view()["names"]
+    account = account_view()
+    names = account["names"]
     rows = [r for r in storage.all_matches(db(), names) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
     in_range, rank_rows = mode_scope(rows, range_key, mode_key)
     rank_lobby = range_scope(rows, storage.lobby_readings(db(), names), range_key)[2] \
@@ -1641,6 +1663,7 @@ def stats(part=None):
     legends, no_legend = legend_table(in_range)
     combos, combo_known = combo_table(in_range, all_mates)
     weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names))
+    show_maps = part is None and range_key == "season" and mode_key in (None, modes.RANKED)
     return render_template(
         "stats.html",
         part=part,
@@ -1667,6 +1690,9 @@ def stats(part=None):
         min_combo_games=MIN_COMBO_GAMES,
         weapons=weapons,
         weapon_all=weapon_all,
+        show_maps=show_maps,
+        map_rows=map_table(in_range) if show_maps and not account["all"] else [],
+        unknown_map=UNKNOWN_MAP_FILTER,
         buckets=PLACE_BUCKETS,
         # 六维图只在卡片那页（完整的表格页没有）；只算排位局，选了匹配、外卡、其他时不画
         radar=None if part or mode_key not in (None, modes.RANKED) else radar_card(rank_rows, in_range, rank_lobby),
@@ -2662,13 +2688,13 @@ def answer_name():
 @app.post("/account")
 def select_account():
     """右上角切换账号：account = 账号编号或 "all"（全部账号）。记在这个窗口的会话里，关掉窗口后下次打开看最近玩过的账号。
-    回到原来的页面，去掉页码、展开的那一局和传奇筛选（换了账号，这些可能对不上了）。"""
+    回到原来的页面，去掉页码、展开的那一局和按账号查的传奇、地图筛选。"""
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
     if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
         base = url_for("overview")
-    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend")}
+    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend", "map", "stats")}
     return redirect(base + ("?" + urlencode(args) if args else ""))
 
 

@@ -639,7 +639,7 @@ code { font-family: Consolas, monospace; font-size: 13px; padding: 1px 6px; bord
 @media (forced-colors: active) { .follow-icon { forced-color-adjust: none; background: CanvasText; } }
 
 /* ---------- 数据页 ----------
-   表格比战绩页的松一些、没有悬停（行不能点）；第一行"所有对局"是参照，字色淡一级 */
+   表格比战绩页的松一些；第一行"所有对局"是参照，字色淡一级 */
 .stats-card { padding: 24px; }
 table.stats-table { width: 100%; border-collapse: collapse; }
 .mates-table { min-width: 560px; }
@@ -662,6 +662,8 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-table tbody tr { border-top: 1px solid var(--row-border); }
 .stats-table tbody th { font-weight: 500; }
 .stats-table .right { text-align: right; }
+.maps-table tbody tr { cursor: pointer; }
+.maps-table tbody tr:is(:hover, :focus-within) { background: var(--nav-on-bg); }
 .stats-table .ref-row, .stats-table .ref-row th { color: var(--muted); font-weight: 400; }
 .stats-name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }

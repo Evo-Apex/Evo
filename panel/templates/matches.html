@@ -39,7 +39,7 @@
 
   <form method="get" action="{{ url_for('matches') }}" class="filter-form" id="filter-form">
     {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
-    {% if range_key != default_range %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
+    {% if range_key != default_range or stats_only %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
     {% if legends %}
     <label class="filter">
       <span class="label">传奇</span>
@@ -51,10 +51,29 @@
       </select>
     </label>
     {% endif %}
+    <label class="filter">
+      <span class="label">地图</span>
+      <select name="map" onchange="this.form.submit()">
+        <option value="">全部地图</option>
+        {% for name in map_options %}
+        <option value="{{ name }}" {{ 'selected' if map_filter == name }}>{{ name }}</option>
+        {% endfor %}
+        <option value="{{ unknown_map }}" {{ 'selected' if map_filter == unknown_map }}>地图未知</option>
+        {% if map_filter and map_filter != unknown_map and map_filter not in map_options %}
+        <option value="{{ map_filter }}" selected>{{ map_filter }}</option>
+        {% endif %}
+      </select>
+    </label>
     <label class="check">
       <input type="checkbox" name="review" value="1" {{ 'checked' if only_review }} onchange="this.form.submit()">
       <span>只看待确认</span>
     </label>
+    {% if map_filter or stats_only %}
+    <label class="check">
+      <input type="checkbox" name="stats" value="1" {{ 'checked' if stats_only }} onchange="this.form.submit()">
+      <span>只看计入统计的对局</span>
+    </label>
+    {% endif %}
   </form>
 
   {# 导出的总是全部对局（每局有 player_name 列，可以自己按账号筛选）；分账号显示时写明，免得以为只导出这个账号 #}
@@ -229,7 +248,7 @@
     {% endif %}
   {% else %}
     <tr><td colspan="9" class="empty">
-      {%- if mode or legend or only_review %}没有符合条件的对局
+      {%- if mode or legend or only_review or map_filter or stats_only %}没有符合条件的对局
       {%- elif range_key != 'all' %}<div class="range-empty">{{ range_empty_text('matches') }}</div>
       {%- else %}Evo 当前还没有任何对局记录。{% endif -%}
     </td></tr>
