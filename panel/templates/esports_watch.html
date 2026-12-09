@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_esports_follow.html" import star, star_icon, follow_dialog %}
+{% from "_esports_recommend.html" import recommend_dialog %}
 {% block title %}{{ event.name }} · Evo{% endblock %}
 {# 看直播页（panel_esports.py，2026-11-17 用户定的，样子照用户给的样稿）：占满整个窗口，没有侧边栏，只有"← 赛事"。
    左边：赛事名、播放器、正在看的选手和三个去平台的按钮、同队视角；右边：队伍和选手，在播的可以点。
@@ -107,6 +108,14 @@
       </a>
     </div>
 
+    {# 多屏全屏（2026-12-08 用户要的，位置也是用户框的："去X看"那一排下面、靠右）：整个多屏一起全屏，格子的摆法不变；
+       全屏时鼠标移到屏幕最右边，右边一栏滑出来，可以换人。每格控制条上的全屏照旧只放大那一格（2026-11-22 用户要的）。只在多屏时有 #}
+    <div class="watch-wall-row" id="watch-wall-row" hidden>
+      <button type="button" class="btn watch-link" id="watch-wall-full">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
+      </button>
+    </div>
+
     <div class="watch-mates" id="watch-mates" hidden>
       <span class="watch-mates-label" id="watch-mates-label">同队视角</span>
       <span class="watch-mates-list" id="watch-mates-list" role="group" aria-labelledby="watch-mates-label"></span>
@@ -128,6 +137,15 @@
 
   <aside class="watch-side" id="watch-side" aria-labelledby="h-watch-teams">
     <div class="watch-side-head">
+      {# 多屏全屏时才有（2026-12-08 用户要的）：从屏幕右边拉出来的这一栏顶上也能换单屏 / 双屏 / 三屏 / 四屏 / 四宫格。
+         和顶上那一排是同一套按钮（data-layout），选中哪个两边一起变 #}
+      <div class="watch-seg watch-side-layout" role="group" aria-label="同时看几路直播">
+        <button type="button" class="on" aria-pressed="true" data-layout="1">单屏</button>
+        <button type="button" aria-pressed="false" data-layout="2">双屏</button>
+        <button type="button" aria-pressed="false" data-layout="3">三屏</button>
+        <button type="button" aria-pressed="false" data-layout="4">四屏</button>
+        <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
+      </div>
       <div class="watch-side-title">
         <h2 id="h-watch-teams">{{ "主播" if solo else "队伍" }}</h2>
         {# 一句完整的话，到了以后读屏软件念一次 #}
@@ -223,9 +241,22 @@
       </details>
       {% endfor %}
       <p class="watch-empty" id="watch-none" hidden>现在没有{{ "主播" if solo else "队伍" }}在播。</p>
+      {# 主播名单最下面一行（2026-12-08，反馈版 #136，用户定的字）：点了是推荐主播的弹窗（_esports_recommend.html） #}
+      {% if solo %}
+      <button type="button" class="watch-suggest" data-recommend aria-haspopup="dialog">没找到你的爱播？<span>点击这里推荐主播</span></button>
+      {% endif %}
     </div>
-    <p class="watch-side-foot">开着这一页时每 60 秒刷新一次谁在播。</p>
+    {# 名单下面原来有一行"开着这一页时每 60 秒刷新一次谁在播。"，2026-12-08 用户要去掉（全屏、不全屏都不写）。
+       全屏时拉出来的这一栏最下面（2026-12-08 用户要的："全屏时候的侧边栏的底部可以有 Evo的logo 和 Evotracker 的字样"）：
+       和这一页最下面那一行（.watch-brand，全屏时看不到）同一个标志、同样的字。只是字、不是链接：全屏时点人别点出浏览器来。平时不显示 #}
+    <div class="watch-side-brand">
+      <svg width="20" height="20" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="#0F141A"></rect><path d="M256 240L384 240L384 456L664 456L600 568L384 568L384 672L568 672L504 784L256 784Z" fill="#E8ECF1"></path><path d="M384 240L768 240L704 352L384 352Z" fill="#3B9EFF"></path></svg>
+      <span class="watch-brand-name">EVO</span>
+      <span class="watch-side-brand-site">evotracker.cn</span>
+    </div>
   </aside>
+  {# 多屏全屏时屏幕最右边窄窄的一条（看不见）：鼠标碰到它，右边一栏滑出来（2026-12-08 用户要的） #}
+  <div class="watch-edge" id="watch-edge" aria-hidden="true"></div>
 </div>
 {# 平台的扫码登录（现在只有 B站；panel_esports.py 的 /esports/login/…）：二维码是 Evo 的后台向平台要来、自己画的，
    白底（扫码要）。登录信息只存在这台电脑上，不交给这个页面 #}
@@ -244,6 +275,7 @@
 </dialog>
 <script type="application/json" id="watch-data">{{ page_data|tojson }}</script>
 {{ follow_dialog(page_data.follow) }}
+{% if solo %}{{ recommend_dialog(rec) }}{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -278,6 +310,53 @@
 
     function info(id) { return st.status ? st.status[id] : null; }
     function isLive(id) { var s = info(id); return !!s && s.state === "live"; }
+    // ---------- 名单按名字排（2026-12-08 用户要的："按照队伍/选手的首字母排序……如果是中文id，就按照中文的拼音的首字母排序"） ----------
+    // 英文字母不分大小写；汉字换成拼音的首字母，和英文名排在一起（"毛毛"排在 M 里）；数字、符号开头的排在 Z 后面；
+    // 首字母一样的再比后面的字。拼音首字母靠浏览器自带的中文排序规则（拼音序）：规则里每个字母打头的地方有一个记号
+    // （"\uFDD0" + 大写字母），汉字和这些记号比一下就知道是哪个字母，不另带拼音表。多音字按那套规则认的读音（"长"算 Z）。
+    // 浏览器没有这套规则时，汉字开头的名字当成符号，排在后面
+    var zhSort = window.Intl && Intl.Collator ? new Intl.Collator("zh-Hans-CN", { sensitivity: "base" }) : null;
+    var PINYIN_INITIALS = "abcdefghjklmnopqrstwxyz";  // 拼音没有 i、u、v 打头的
+    function pinyinInitial(ch) {
+      if (!zhSort) return "";
+      for (var i = PINYIN_INITIALS.length - 1; i >= 0; i--) {
+        if (zhSort.compare(ch, "\uFDD0" + PINYIN_INITIALS[i].toUpperCase()) >= 0) return PINYIN_INITIALS[i];
+      }
+      return "";
+    }
+    if (pinyinInitial("吧") !== "b" || pinyinInitial("在") !== "z") zhSort = null;  // 规则对不上就不用
+    var sortKeys = {};
+    function sortKey(name) {
+      if (sortKeys[name] === undefined) {
+        var key = "";
+        for (var i = 0; i < name.length; i++) {
+          var ch = name.charAt(i).toLowerCase();
+          key += /[\u3400-\u9fff\uf900-\ufaff]/.test(ch) ? pinyinInitial(ch) || "~" : ch;
+        }
+        sortKeys[name] = (/^[a-z]/.test(key) ? "0" : "1") + key;  // 字母开头的在前
+      }
+      return sortKeys[name];
+    }
+    function byName(a, b) {
+      var ka = sortKey(a), kb = sortKey(b);
+      if (ka !== kb) return ka < kb ? -1 : 1;
+      return zhSort ? zhSort.compare(a, b) : a < b ? -1 : a > b ? 1 : 0;
+    }
+    function nameOf(id) { return byId[id] ? byId[id].name : ""; }
+    // 一栏里的几行（主播名单、每支队）：在播的在前，再按名字（2026-12-08 起；原来在播的后面照名单的顺序）。
+    // 顺序没变就不动，动了把键盘选中的按钮的焦点还回去
+    function sortRows(list, rows) {
+      var focused = document.activeElement;
+      rows.forEach(function (row, i) { if (!row.dataset.order) row.dataset.order = String(i); });
+      var order = rows.slice().sort(function (a, b) {
+        return (isLive(a.dataset.row) ? 0 : 1) - (isLive(b.dataset.row) ? 0 : 1)
+          || byName(nameOf(a.dataset.row), nameOf(b.dataset.row)) || a.dataset.order - b.dataset.order;
+      });
+      if (order.some(function (row, i) { return row !== rows[i]; })) {
+        order.forEach(function (row) { list.appendChild(row); });
+        if (focused && list.contains(focused)) focused.focus();
+      }
+    }
     function canEmbed(p) { return !!p.embed && st.platforms[p.platform] !== false; }  // 平台官方的嵌入播放器，平台开关也开着
     // Evo 自己的播放器：平台开关开着、刚才没播砸；要登录的平台（B站）还得登录了。
     // 登录是可选的平台（斗鱼，data.login[平台].window）不登录也照样播，登录了才有原画
@@ -340,21 +419,13 @@
         });
         var main = box.hasAttribute("data-main"), fav = box.hasAttribute("data-fav");  // "我关注的"一组是抄上来的，不重复数
         if (!main && !fav) liveTotal += n;
+        var list = box.querySelector(".watch-players"), rows = Array.prototype.slice.call(list.querySelectorAll(":scope > .watch-p-row"));
         if (box.hasAttribute("data-solo")) {
-          // 主播名单：在播的排到前面（别的照名单的顺序）；"在播的"只留在播的那几位。一行 = 选人的按钮 + 星星（data-row 是这位的 id）
-          var list = box.querySelector(".watch-players"), focused = document.activeElement;
-          var order = Array.prototype.slice.call(list.children).map(function (row) {
-            if (!row.dataset.order) row.dataset.order = String(Array.prototype.indexOf.call(list.children, row));
-            row.hidden = st.filter === "live" && !!st.status && !isLive(row.dataset.row);
-            return row;
-          }).sort(function (a, b) {
-            return (isLive(a.dataset.row) ? 0 : 1) - (isLive(b.dataset.row) ? 0 : 1) || a.dataset.order - b.dataset.order;
-          });
-          if (order.some(function (row, i) { return row !== list.children[i]; })) {
-            order.forEach(function (row) { list.appendChild(row); });
-            if (focused && list.contains(focused)) focused.focus();
-          }
+          // 主播名单：在播的在前、再按名字（sortRows）；"在播的"只留在播的那几位。一行 = 选人的按钮 + 星星（data-row 是这位的 id）
+          rows.forEach(function (row) { row.hidden = st.filter === "live" && !!st.status && !isLive(row.dataset.row); });
+          sortRows(list, rows);
         } else {
+          if (!main && !fav) sortRows(list, rows);  // 每支队里的选手也一样（主舞台的几路照下面自己的排法）
           var tag = box.querySelector("[data-team-live]");
           tag.textContent = "";
           tag.classList.toggle("on", n > 0);
@@ -411,7 +482,8 @@
     // 名单最上面"我关注的"一组：把名单里关注的那几行抄一份上来（主舞台的直播间不算）；关注、取消以后重画
     function renderFav() {
       var list = $("watch-fav-list"), rows = [];
-      window.evoFollow.state.ids.forEach(function (id) {
+      // 按名字排（2026-12-08 用户要的，和下面的名单一样认拼音首字母；原来是关注的先后）
+      window.evoFollow.state.ids.slice().sort(function (a, b) { return byName(nameOf(a), nameOf(b)); }).forEach(function (id) {
         var p = byId[id];
         var from = p && !p.main ? document.querySelector('#watch-list > :not(#watch-fav) .watch-p-row[data-row="' + CSS.escape(id) + '"]') : null;
         if (!from) return;
@@ -432,14 +504,28 @@
     // 3 格、4 格是一个大的 + 右边一列小的（三屏 2026-11-20；四屏 2026-11-21 从 2×2 改成一大三小，赛管提的）：
     // 选中的那一格是大的（只换样式，不动格子本身，画面不会重新加载）。
     // 4 格还有一种"四宫格"（st.grid，2×2 四格一样大：原来的四屏，2026-11-21 用户要留着），没有大屏
-    // 格子：{index, id: 这一格放的是谁, key: 现在显示的是什么, player, seq, video, showSound, node, body, chips, dot, text, pick, close}
+    // 格子：{index: 现在排第几, slot: 后台的第几路中转, id: 这一格放的是谁, key: 现在显示的是什么, player, seq, video, showSound,
+    //       node, body, chips, dot, text, pick, close}
     // 选中的那一格（st.focus）有声音，别的格子静音；右边点一位在播的，就放进选中的那一格。st.sel 一直是选中那一格里的人
-    var stageBox = document.querySelector(".watch-stage-box"), screen = $("watch-screen");
+    // slot：问播放地址、弹幕时带的 s（后台每路一格，同一个 s 开新的一路就停掉上一路）。格子一直用自己那一路，
+    // 换成更少的格子、留下的往前挪时也不变（2026-12-08），免得以后新开的格子把它正在放的那一路停掉
+    var stageBox = document.querySelector(".watch-stage-box"), screen = $("watch-screen"), watchBox = $("watch");
     var cells = [];
+    var recent = [];  // 当过选中那一格（主屏、有声音）的格子，最近的在前：换成更少的格子时先留它们
     function multi() { return st.layout > 1; }
     function big() { return st.layout === 3 || (st.layout === 4 && !st.grid); }  // 三屏、四屏：有一个大屏，点小格子就把它换到大屏
+    function freeSlot() {
+      for (var s = 0; s < 4; s++) {
+        if (!cells.some(function (cell) { return cell.slot === s; })) return s;
+      }
+      return 0;
+    }
+    function noteFocus() {
+      var now = cells[st.focus];
+      if (now) recent = [now].concat(recent.filter(function (cell) { return cell !== now && cells.indexOf(cell) >= 0; }));
+    }
     function makeCell(index) {
-      var cell = { index: index, id: null, key: null, player: null, seq: 0, video: null, showSound: null };
+      var cell = { index: index, slot: freeSlot(), id: null, key: null, player: null, seq: 0, video: null, showSound: null };
       cell.node = el("div", "watch-cell");
       // 画面左上角的平台和房间号（用户定的底线：不藏平台）。2026-11-21 用户要的：去掉"直播中"三个字；
       // 单屏时平台和房间号写在播放器下面主播名字那一块（renderInfo），画面上不再标（样式表里藏起来）。
@@ -537,14 +623,29 @@
         cells.push(cell);
         screen.appendChild(cell.node);
       }
-      while (cells.length > count) {
-        var gone = cells.pop();
-        stopCell(gone);
-        gone.node.remove();
+      // 换成更少的格子（2026-12-08 用户要的："优先保留最近切换到主屏的窗口，比如从三屏切换到单屏，肯定是要切换到目前有声音的那个屏幕"）：
+      // 先留放着人的格子，按最近当过主屏的先后（现在有声音的那一格最先）；没当过主屏的按原来的先后；空格子最后。
+      // 留下的照原来的先后排、不挪动（挪了嵌入的平台播放器会重新加载），画面接着播；别的停掉
+      if (cells.length > count) {
+        noteFocus();
+        var rank = function (cell) {
+          var r = recent.indexOf(cell);
+          return (cell.id ? 0 : 2000) + (r >= 0 ? r : 1000 + cell.index);
+        };
+        var keep = cells.slice().sort(function (a, b) { return rank(a) - rank(b); }).slice(0, count);
+        var was = cells[st.focus];
+        cells.forEach(function (cell) {
+          if (keep.indexOf(cell) < 0) { stopCell(cell); cell.node.remove(); }
+        });
+        cells = cells.filter(function (cell) { return keep.indexOf(cell) >= 0; });
+        cells.forEach(function (cell, i) { cell.index = i; });
+        recent = recent.filter(function (cell) { return cells.indexOf(cell) >= 0; });
+        st.focus = cells.indexOf(keep.indexOf(was) >= 0 ? was : keep[0]);  // 选中的那一格留下了就还是它
+        st.sel = cells[st.focus].id;
+        try { history.replaceState(null, "", st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname); } catch (e) {}
       }
       st.layout = count;
       st.grid = count === 4 && !!grid;
-      if (st.focus >= count) { st.focus = 0; st.sel = cells[0].id; }
       document.querySelectorAll("[data-layout]").forEach(function (btn) {
         var on = btn.dataset.layout === String(count) && !!btn.dataset.grid === st.grid;
         btn.classList.toggle("on", on);
@@ -755,7 +856,9 @@
     }
 
     function renderStage() {
+      noteFocus();
       stageBox.className = "watch-stage-box n" + st.layout + (multi() ? " multi" : "") + (st.grid ? " grid" : "");
+      $("watch-wall-row").hidden = !multi();
       cells.forEach(renderCell);
       renderInfo();
     }
@@ -1016,7 +1119,7 @@
           chat.retry = setTimeout(function () { connect(found); }, 2000 * chat.tries);
         };
       }
-      fetch(p.danmaku + "?s=" + cell.index, { cache: "no-store" }).then(function (r) { return r.json(); })
+      fetch(p.danmaku + "?s=" + cell.slot, { cache: "no-store" }).then(function (r) { return r.json(); })
         .then(function (found) {
           if (found.ok && (found.platform === "douyu" || found.platform === "twitch" || found.feed || (found.platform === "bilibili" && found.urls && found.urls.length))) connect(found);
         })
@@ -1214,11 +1317,14 @@
         save("evo-watch-muted", video.muted ? "1" : "0");
         showSound();
       });
-      // 全屏：单屏是播放器那一块；多屏时只放大点的这一格（2026-11-22 用户要的，原来是几格一起全屏），
-      // 声音和弹幕也跟到这一格（选中它；三屏、四屏退出全屏以后它就是大屏）
+      // 全屏：多屏时只放大点的这一格（2026-11-22 用户要的，原来是几格一起全屏），
+      // 声音和弹幕也跟到这一格（选中它；三屏、四屏退出全屏以后它就是大屏）。
+      // 单屏是整个看直播区（#watch）全屏，和"多屏全屏"一样：鼠标移到屏幕最右边能拉出名单换人
+      // （2026-12-08 用户要的："单屏全屏的时候应该也可以在通过把鼠标放到右边来实现切换"；原来全屏的是播放器那一块）。
+      // 整个多屏一起全屏的是播放器下面的"多屏全屏"（2026-12-08）；已经全屏时点格子上的全屏是退出全屏
       fullBtn.addEventListener("click", function () {
         if (document.fullscreenElement) { document.exitFullscreen(); return; }
-        var target = multi() ? cell.node : stageBox;
+        var target = multi() ? cell.node : watchBox;
         if (!target.requestFullscreen) return;
         target.requestFullscreen();
         if (multi() && st.focus !== cell.index) focusCell(cell.index);
@@ -1306,7 +1412,7 @@
         if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) throw new Error("这个窗口放不了这种视频");
         var wanted = wantedQuality(p.platform);
         // s：第几格（后台每格一路中转，这一格开新的一路才停它上一路）
-        return fetch(p.play + "?s=" + cell.index + (wanted ? "&q=" + encodeURIComponent(wanted) : "") + "&t=" + encodeURIComponent(data.token), { cache: "no-store" }).then(function (r) { return r.json(); });
+        return fetch(p.play + "?s=" + cell.slot + (wanted ? "&q=" + encodeURIComponent(wanted) : "") + "&t=" + encodeURIComponent(data.token), { cache: "no-store" }).then(function (r) { return r.json(); });
       }).then(function (info) {
         if (seq !== cell.seq) return;
         if (!info.ok) {
@@ -1562,6 +1668,34 @@
     document.querySelectorAll("[data-layout]").forEach(function (btn) {
       btn.addEventListener("click", function () { setLayout(parseInt(btn.dataset.layout, 10), !!btn.dataset.grid); });
     });
+    // 多屏全屏（2026-12-08 用户要的）：整个看直播区（#watch）全屏，屏幕上只有多屏那一块，格子照原来的摆法放大
+    // （样式表 .watch:fullscreen）。单屏点控制条上的全屏也是这样全屏（2026-12-08）。
+    // 右边一栏藏在屏幕右边外面：鼠标移到屏幕最右边就滑出来，像平时一样点人换直播；
+    // 鼠标离开这一栏（或者用键盘离开）就收回去，退出全屏时也收好
+    var side = $("watch-side"), sideTimer = 0;
+    function wallFull() { return document.fullscreenElement === watchBox; }
+    function slideSide(on) { clearTimeout(sideTimer); side.classList.toggle("open", on); }
+    $("watch-wall-full").addEventListener("click", function () {
+      if (document.fullscreenElement) { document.exitFullscreen(); return; }
+      if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
+    });
+    $("watch-edge").addEventListener("mouseenter", function () { if (wallFull()) slideSide(true); });
+    side.addEventListener("mouseenter", function () { clearTimeout(sideTimer); });
+    function hideSideSoon() {
+      if (!wallFull() || !side.classList.contains("open")) return;
+      clearTimeout(sideTimer);
+      sideTimer = setTimeout(function () { slideSide(false); }, 300);
+    }
+    side.addEventListener("mouseleave", hideSideSoon);
+    // 两道保险：鼠标从这一栏直接移到嵌进来的平台播放器（B站官方播放器）上时，这一栏有时收不到"离开"：
+    // 鼠标进了播放器那一块就收（这一栏盖在上面，碰到播放器那一块说明已经不在这一栏上），点进嵌入的播放器（页面失去焦点）也收
+    stageBox.addEventListener("mouseover", hideSideSoon);
+    window.addEventListener("blur", function () { if (wallFull()) slideSide(false); });
+    side.addEventListener("focusin", function () { if (wallFull()) slideSide(true); });
+    side.addEventListener("focusout", function (e) {
+      if (wallFull() && !side.contains(e.relatedTarget) && !side.matches(":hover")) slideSide(false);
+    });
+    document.addEventListener("fullscreenchange", function () { if (!wallFull()) slideSide(false); });
     document.querySelectorAll("[data-main-more]").forEach(function (btn) {  // 主舞台里"没开播的 N 路"
       btn.addEventListener("click", function () { st.mainOpen = !st.mainOpen; renderList(); });
     });
@@ -1614,6 +1748,11 @@
       $("watch-failed").hidden = false;
       setTimeout(function () { $("watch-failed-retry").hidden = false; renderFailed(); }, 8000);
     });
+    // 赛事的看直播页：队伍按队名排（2026-12-08 用户要的，原来照赛程里的顺序；服务器画的还是赛程的顺序）。
+    // 主舞台那一栏照旧在最前面；队伍的先后不随开播变
+    Array.prototype.slice.call(document.querySelectorAll("#watch-list > details[data-team]:not([data-main])")).sort(function (a, b) {
+      return byName(a.querySelector(".watch-team-name").textContent.trim(), b.querySelector(".watch-team-name").textContent.trim());
+    }).forEach(function (box) { $("watch-list").insertBefore(box, $("watch-none")); });
     renderFav();
     cells.push(makeCell(0));
     screen.appendChild(cells[0].node);

@@ -3,6 +3,7 @@
 录一局本身在 test_obs_engine（内置 OBS）、test_obs（玩家自己的 OBS）。0.7.6 以前 Evo 自己用 ffmpeg 录（录 3 秒、断了重开、
 声音对齐、B 帧、检测编码器、AV1 分段）的那几组，2026-11-30 换成内置 OBS 时和代码一起删了。
 - 算码率、设置（画质、声音、自定义码率）、起文件名、超过上限删最旧的（快速剪辑的不删；_ 开头的临时文件夹不算录像）：不用 ffmpeg
+- 跑 ffmpeg：限视频线程、降优先级、开省电限速（优先复用 handle）、限并发；超时、错误文本照旧
 - 接进记录程序（match_recording.py）：开关默认关；一局开始开录、事件（倒地、被扶起、成盒、被复活、冠军、击倒对手、击杀）、
   右上角变了的时刻、结束再录 3 秒、同一局不重开、靶场不留、录不了只说一次
 - 剪高光（highlights.py）：默认勾哪些、前后几秒，算片段（重叠的合成一段、开头挪到关键帧），按事件起名；
@@ -189,6 +190,103 @@ def pure_checks(tmp):
     return out
 
 
+def ffmpeg_checks():
+    """run_ffmpeg 限线程、降优先级、开省电限速（传 _handle 防 PID 复用）、限并发；source 默认 desktop 且校验非法值。"""
+    out, made, throttled = {}, [], []
+    out["Options.source 默认 window（只抓游戏窗口，2026-11-20 用户定的），仅接受 window/desktop，非法值回落 window"] = (
+        recorder.Options().source == "window"
+        and recorder.options_from({}).source == "window"
+        and recorder.options_from({"recording_source": "desktop"}).source == "desktop"
+        and recorder.options_from({"recording_source": "bogus"}).source == "window")
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            self.command, self.kwargs = command, kwargs
+            self.pid, self._handle, self.returncode = 4321, 9876, 1
+            made.append(self)
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self, timeout=None):
+            self.timeout = timeout
+            return b"", b"ffmpeg error \xff"
+
+        def kill(self):
+            self.killed = True
+
+    def fake_throttle(pid, handle=None):
+        throttled.append((pid, handle))
+        return False  # 限速失败也要照常跑完 ffmpeg
+
+    with mock.patch.object(recorder.subprocess, "Popen", FakeProcess), \
+            mock.patch.object(recorder.process_info, "throttle", fake_throttle):
+        code, err = recorder.run_ffmpeg("ffmpeg.exe", ["-i", "in.mp4", "-c", "copy", "out.mp4"],
+                                        timeout=7, cwd="工作目录")
+    proc = made[0] if made else None
+    want_flags = recorder.CREATE_NO_WINDOW | process_info.BELOW_NORMAL_PRIORITY_CLASS
+    out["run_ffmpeg：限滤镜线程（不加 -threads）、低于正常优先级、传 _handle 限速、不弹窗，返回码和错误文本照旧"] = (
+        proc is not None
+        and proc.command == ["ffmpeg.exe", "-hide_banner", "-filter_threads", "1",
+                             "-i", "in.mp4", "-c", "copy", "out.mp4"]
+        and "-threads" not in proc.command
+        and proc.kwargs["creationflags"] == want_flags
+        and proc.kwargs["stdout"] == subprocess.PIPE and proc.kwargs["stderr"] == subprocess.PIPE
+        and proc.kwargs["cwd"] == "工作目录" and proc.timeout == 7
+        and throttled == [(4321, 9876)] and code == 1 and err == "ffmpeg error \ufffd")
+
+    class TimeoutProcess(FakeProcess):
+        def communicate(self, timeout=None):
+            self.timeout = timeout
+            if not getattr(self, "killed", False):
+                raise subprocess.TimeoutExpired(self.command, timeout)
+            return b"", b""
+
+    made.clear()
+    with mock.patch.object(recorder.subprocess, "Popen", TimeoutProcess), \
+            mock.patch.object(recorder.process_info, "throttle", fake_throttle):
+        code, err = recorder.run_ffmpeg("ffmpeg.exe", ["-i", "in.mp4"], timeout=0.01)
+    proc = made[0] if made else None
+    out["run_ffmpeg 超时：结束 ffmpeg，照旧返回 (None, '超时')"] = (
+        proc is not None and getattr(proc, "killed", False) and code is None and err == "超时")
+
+    active, peak, lock = [0], [0], threading.Lock()
+
+    class SlowProcess(FakeProcess):
+        def communicate(self, timeout=None):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.06)
+            with lock:
+                active[0] -= 1
+            return b"", b""
+
+    with mock.patch.object(recorder.subprocess, "Popen", SlowProcess), \
+            mock.patch.object(recorder.process_info, "throttle", fake_throttle):
+        threads = [threading.Thread(target=recorder.run_ffmpeg, args=("ffmpeg.exe", ["-i", f"{i}.mp4"])) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+    out[f"run_ffmpeg 并发上限：4 线程同时调时峰值不超过 2（实测 {peak[0]}）"] = peak[0] == 2
+
+    bad = [process_info.throttle(v) for v in (0, -1, True, None, "abc")]
+    bad += [process_info.throttle(123, handle=v) for v in (0, -5, True, "bad")]
+    real_child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  creationflags=recorder.CREATE_NO_WINDOW)
+    try:
+        by_handle = process_info.throttle(real_child.pid, handle=real_child._handle)
+        by_pid = process_info.throttle(real_child.pid)
+    finally:
+        real_child.terminate()
+        real_child.wait(5)
+    out[f"throttle：无效 pid/handle 返回 False 不抛；真实子进程可限速（handle={by_handle}, pid={by_pid}）"] = (
+        all(x is False for x in bad) and isinstance(by_handle, bool) and isinstance(by_pid, bool) and by_handle is True)
+    return out
+
+
 def beep_time(ffmpeg, path):
     """MP4 里声音第一次响的时刻（秒）。"""
     r = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-map", "0:a", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"],
@@ -198,6 +296,105 @@ def beep_time(ffmpeg, path):
         if abs(struct.unpack_from("<h", data, i)[0]) > 2000:
             return i / 2 / 48000
     return None
+
+
+def favorite_checks(tmp):
+    """收藏覆盖整局和高光，超过容量或不满足保留条件时照样保留。"""
+    from unittest.mock import patch
+
+    import highlights
+
+    library = tmp / "favorite-library"
+    month = library / "2026-12"
+    highlights_dir = library / highlights.HIGHLIGHT_DIR
+    month.mkdir(parents=True)
+    highlights_dir.mkdir()
+    full = month / "2026-12-05_211302_排位_恶灵.mp4"
+    clip = month / f"{full.stem}_击杀1.mp4"
+    modern = highlights_dir / f"{full.stem}_击倒1.mp4"
+    corrupt = highlights_dir / f"{full.stem}_助攻1.mp4"
+    missing = month / f"{full.stem}_倒地1.mp4"
+    unlinked = month / f"{full.stem}_成盒1.mp4"
+    edit = month / f"{full.stem}_剪辑1.mp4"
+    orphan = month / "missing_击杀1.mp4"
+    standalone_edit = month / "other_剪辑1.mp4"
+    legacy = month / "legacy.mp4"
+    unknown = month / "unknown.mp4"
+    protected = (full, clip, modern, corrupt, missing, unlinked, edit, orphan, standalone_edit)
+    for video in (*protected, legacy, unknown):
+        video.write_bytes(b"mp4")
+    recorder.write_sidecar(full, {"events": [{"t": 1, "kind": "dead"}]})
+    recorder.write_sidecar(clip, {"highlight": {"of": full.name, "kind": "kill"}})
+    modern_meta = {"highlight": {"of": full.name, "of_dir": month.name, "kind": "knock"}}
+    recorder.write_sidecar(modern, modern_meta)
+    recorder.write_sidecar(unlinked, {})
+    recorder.write_sidecar(orphan, {"highlight": {"of": "missing.mp4", "kind": "kill"}})
+    corrupt.with_suffix(".json").write_text("{", encoding="utf-8")
+    unknown.with_suffix(".json").write_text("{", encoding="utf-8")
+    marker = full.with_suffix(".favorite")
+    missing_full = orphan.with_name("missing.mp4")
+    with recorder.library_lock(full):
+        recorder.set_favorite(full, True)
+        recorder.set_favorite(full, True)
+        recorder.set_favorite(missing_full, True)
+    rules = {"enabled": True, "events": ["champion"], "min_kills": 1}
+    quiet = lambda *_: None
+
+    out = {"收藏标记是隐藏的，同一局重复收藏也能读出": recorder.is_favorite(full) and recorder.is_hidden(marker)}
+    out["高光分目录：按已验证的 of_dir 归组，拒绝不安全的目录名"] = (
+        recorder.group_path(modern, modern_meta) == full
+        and all(recorder.group_path(modern, {"highlight": {"of": full.name, "of_dir": bad}}) == modern
+                for bad in ("..", "../2026-12", "C:2026-12", "other\\2026-12", "2026-12.")))
+    out["按条件清理：已收藏的落地成盒录像也保留"] = highlights.prune_unmatched(full, rules, log=quiet) and full.exists()
+    with recorder.library_lock(full):
+        recorder.set_favorite(full, False)
+
+    def finish_highlights(*args):
+        with recorder.library_lock(full):
+            recorder.set_favorite(full, True)
+        return [clip]
+
+    with patch.object(highlights, "save", side_effect=finish_highlights) as save:
+        clips = highlights.keep_only(None, full, {}, log=quiet)
+    out["只录高光：剪高光期间收藏的整局仍然保留"] = save.called and clips == [clip] and full.exists()
+    with patch.object(highlights, "save", return_value=[]):
+        clips = highlights.keep_only(None, full, {}, log=quiet)
+    out["只录高光：没有高光时仍然保留收藏的整局"] = clips == [] and full.exists()
+
+    logs = []
+    removed = recorder.enforce_limit(library, 3 * len(protected), log=logs.append)
+    out["超过容量：收藏和剪辑计入上限；坏或缺少 .json 按文件名找收藏；未收藏的旧录像照常清理"] = (
+        set(removed) == {legacy, unknown} and all(video.exists() for video in protected))
+    out["占用统计：同一段快速剪辑已收藏时只计一次"] = (
+        recorder.protected_usage(recorder.video_files(library)) == (3 * (len(protected) - 1), 3 * len(protected)))
+    out["清理日志：记录损坏的 .json 和收藏与剪辑占满的情况"] = (
+        any(".json" in line and "按文件名检查收藏" in line for line in logs)
+        and any("收藏" in line and "剪辑" in line and "上限" in line for line in logs))
+    with recorder.library_lock(full):
+        recorder.set_favorite(full, False)
+    removed = recorder.enforce_limit(library, 0, log=quiet)
+    out["取消收藏后：整局及其高光恢复自动清理，快速剪辑仍保留"] = (
+        set(removed) == {full, clip, modern, corrupt, missing, unlinked}
+        and all(video.exists() for video in (edit, orphan, standalone_edit)))
+
+    # 收藏没到上限、但放不下新录的一局：新录的照样被删，日志要说清楚（2026-12-08 审 #84）
+    near = tmp / "favorite-near-limit" / "2026-12"
+    near.mkdir(parents=True)
+    kept_a, kept_b, older, newest = (near / f"{name}.mp4" for name in ("收藏一", "收藏二", "旧的", "新录的"))
+    for i, video in enumerate((kept_a, kept_b, older, newest)):
+        video.write_bytes(b"0123456789")
+        os.utime(video, (1_000_000 + i, 1_000_000 + i))
+    with recorder.library_lock(kept_a):
+        recorder.set_favorite(kept_a, True)
+        recorder.set_favorite(kept_b, True)
+    logs = []
+    removed = recorder.enforce_limit(near.parent, 25, log=logs.append)
+    out["收藏没到上限、放不下新录的一局：新录的也删，日志写明删了最新录的，不写成最旧的"] = (
+        removed == [older, newest] and kept_a.exists() and kept_b.exists()
+        and any("连最新录的 新录的.mp4 也删了" in line for line in logs)
+        and not any("删掉最旧的" in line for line in logs)
+        and any("加上新录的一局就超过硬盘上限" in line for line in logs))
+    return out
 
 
 def make_test_video(ffmpeg, folder, codec="h264", seconds=9.0, beep_at=5.0):
@@ -747,6 +944,26 @@ def highlight_checks():
     touching = highlights.plan([{"t": 20, "kind": "dead"}, {"t": 35, "kind": "dead"}], 100, default)
     out["刚好接上的两段（前一段到 25 秒、后一段从 25 秒）也合成一段"] = [(s["start"], s["end"]) for s in touching] == [(10, 40)]
     out["一个勾了的事件都没有：没有片段"] = highlights.plan([{"t": 5, "kind": "assist"}], 60, default) == []
+    nan = highlights.plan([{"t": float("nan"), "kind": "kill"}, {"t": 50, "kind": "kill"}], 600, default)
+    out[f"时刻是 NaN（JSON 里能写 NaN 字面量）：只算另一个，不把整局 0–600 秒都算成一段（{[(s['start'], s['end']) for s in nan]}）"] = (
+        [(s["start"], s["end"]) for s in nan] == [(20.0, 60.0)])
+    # 高光片段旁边的 .json 坏数据：from 是 "0.5" 这种字符串、index 是 "abc"，排序时不能抛 TypeError（播放页、保存高光会 500）
+    tmp = Path(tempfile.mkdtemp(prefix="evo-highlight-"))
+    try:
+        full = tmp / "2026-12-06_200000_排位.mp4"
+        full.write_bytes(b"0")
+        for name, highlight in (("击杀1", {"of": full.name, "kind": "kill", "from": "0.5", "index": 1}),
+                                ("击杀2", {"of": full.name, "kind": "kill", "from": 2.0, "index": 2}),
+                                ("剪辑1", {"of": full.name, "kind": "edit", "from": 1.0, "index": "abc"}),
+                                ("剪辑2", {"of": full.name, "kind": "edit", "from": 2.0, "index": 2})):
+            clip = full.with_name(f"{full.stem}_{name}.mp4")
+            clip.write_bytes(b"0")
+            clip.with_suffix(".json").write_text(json.dumps({"highlight": highlight}, ensure_ascii=False), encoding="utf-8")
+        got = [c.name for c in highlights.existing(full)]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    out[f"高光片段的 .json 坏数据：from 是 '0.5'、index 是 'abc' 时照样按数字排（{got}）"] = (
+        got == [full.stem + f"_{n}.mp4" for n in ("击杀1", "击杀2", "剪辑1", "剪辑2")])
     named = highlights.names([{"hits": [{"kind": "knock"}, {"kind": "kill"}]}, {"hits": [{"kind": "knock"}]},
                               {"hits": [{"kind": "kill"}, {"kind": "champion"}]}, {"hits": [{"kind": "kill"}]}])
     out[f"片段按里面最要紧的事件起名，每种各自数（{[n for _, n in named]}）"] = (
@@ -781,6 +998,7 @@ def folder_checks(tmp):
 
     old = clip(month, "击杀1", 1, 40.0)  # 2026-12-06 以前：和整局放在一个月份文件夹里，.json 里没有 of_dir
     new = clip(base / highlights.HIGHLIGHT_DIR, "击倒1", 2, 240.0, of_dir="2026-12")
+    other = clip(base / highlights.HIGHLIGHT_DIR, "击杀2", 3, 300.0, of_dir="2026-10")
     loose = tmp / "hl-folder-loose" / "match.mp4"  # 不在"年-月"文件夹里（测试、手动放的）：放在它旁边的「highlights」里
     out[f"「highlights」文件夹 = 录像根目录下（月份文件夹的上一层）、和月份文件夹同级；不在月份文件夹里的录像放它旁边"
         f"（{highlights.folder(full)}、{highlights.folder(new)}、{highlights.folder(loose)}）"] = (
@@ -792,7 +1010,7 @@ def folder_checks(tmp):
         listed == [old, new] and highlights.existing(full, edits=False) == [old, new])
     videos = recorder.video_files(base)
     out[f"录像页、硬盘上限用的 video_files 也列得到「highlights」文件夹里的片段（{[p.parent.name for p in videos]}）"] = (
-        set(videos) == {full, old, new} and recorder.kept(new) is False)
+        set(videos) == {full, old, new, other} and recorder.kept(new) is False)
     return out
 
 
@@ -1581,6 +1799,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
+        checks.update(favorite_checks(tmp))
+        checks.update(ffmpeg_checks())
         checks.update(highlight_checks())
         checks.update(folder_checks(tmp))
         checks.update(save_folder_checks(tmp))

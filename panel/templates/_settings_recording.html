@@ -28,15 +28,18 @@
       {% endif %}
       {{ note(rec, "toggle") }}
     </div>
-    <form method="post" action="{{ url_for('recordings.toggle') }}">
+    {% set rec_busy = '关闭中' if rec.enabled else ('检测中' if rec.strategy == 'evo' else '开启中') %}
+    <form method="post" action="{{ url_for('recordings.toggle') }}" data-switch-busy="{{ rec_busy }}">
       <input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="on" value="{{ '0' if rec.enabled else '1' }}">
       <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if rec.enabled else 'false' }}"
               aria-labelledby="rec-name" {% if rec.blocked %}aria-describedby="rec-blocked"{% endif %}
+              data-switch-busy="{{ rec_busy }}"
               {{ 'disabled' if rec.blocked and not rec.enabled }}>
-        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+        <span class="switch-track" aria-hidden="true"><span class="switch-knob"><progress class="switch-spinner" aria-hidden="true" hidden></progress></span></span>
         <span class="switch-state" aria-hidden="true">{{ '已开启' if rec.enabled else '已关闭' }}</span>
       </button>
+      <span class="sr-only" role="status" aria-live="polite" data-switch-live></span>
     </form>
   </div>
 
@@ -199,6 +202,21 @@
   </form>
 
   {% if rec.strategy == 'evo' %}{# 用 OBS 录时画质、声音、麦克风都在 OBS 里设置，这几项不显示（2026-11-29 用户定的：不显示，不是变灰） #}
+  {# 录制画面（说法对齐识别"截屏方式"）：只录 Apex 的窗口（默认）/ 录整个屏幕（游戏所在的那块）；名字下面不写说明 #}
+  <form method="post" action="{{ url_for('recordings.save_source') }}" class="setting rec-group" id="rec-source-form" data-autosave>
+    <input type="hidden" name="token" value="{{ token }}">
+    <div class="setting-text">
+      <label class="setting-name" for="rec-source">录制画面</label>
+      {{ note(rec, "source") }}
+      <div class="setting-desc autosave-status" id="rec-source-status" data-autosave-status role="status" aria-live="polite"></div>
+    </div>
+    <select id="rec-source" name="source">
+      {% for one in rec.sources %}
+      <option value="{{ one.value }}"{{ ' selected' if one.value == rec.source }}{{ ' disabled' if one.disabled }}>{{ one.name }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn">保存</button></noscript>
+  </form>
   {# 画质：几项一起提交，改了哪一项都马上存（settings.html 的 data-autosave，2026-11-28）；下面那一行随选的变（estimates 里先算好了每种组合，脚本只是查表） #}
   <form method="post" action="{{ url_for('recordings.save_quality') }}" class="rec-group" id="rec-quality" data-autosave
         data-estimates='{{ rec.estimates | tojson }}' data-quality-labels='{{ rec.quality_labels | tojson }}'>
@@ -206,20 +224,23 @@
     <div class="setting">
       <div class="setting-text">
         <label class="setting-name" for="rec-size">分辨率</label>
+        {# 常驻（2026-12-07 用户要的，原文是用户写的）：原画面、120 帧会让显卡忙不过来，录出来几乎不动（反馈版 #204、#214）。
+           分辨率、帧数、画质三个下拉框都连到这句 #}
+        <div class="setting-desc" id="rec-specs-hint">Evo建议您在当且仅当您的电脑配置足够高的时候再选择更高的录制规格。</div>
       </div>
-      <select id="rec-size" name="size">
+      <select id="rec-size" name="size" aria-describedby="rec-specs-hint">
         {% for one in rec.sizes %}<option value="{{ one.value }}" {{ 'selected' if one.value == rec.current.size }}>{{ one.name }}</option>{% endfor %}
       </select>
     </div>
     <div class="setting">
       <div class="setting-text"><label class="setting-name" for="rec-fps">帧数</label></div>
-      <select id="rec-fps" name="fps">
+      <select id="rec-fps" name="fps" aria-describedby="rec-specs-hint">
         {% for one in rec.fps %}<option value="{{ one }}" {{ 'selected' if one == rec.current.fps }}>{{ one }} 帧</option>{% endfor %}
       </select>
     </div>
     <div class="setting">
       <div class="setting-text"><label class="setting-name" for="rec-quality-select">画质</label></div>
-      <select id="rec-quality-select" name="quality">
+      <select id="rec-quality-select" name="quality" aria-describedby="rec-specs-hint">
         {% for one in rec.qualities %}<option value="{{ one.value }}" {{ 'selected' if one.value == rec.current.quality }}>{{ one.name }}</option>{% endfor %}
       </select>
     </div>
@@ -338,13 +359,16 @@
     <input type="hidden" name="token" value="{{ token }}">
     <div class="setting-text">
       <label class="setting-name" for="rec-limit">硬盘上限</label>
-      <div class="setting-desc" id="rec-limit-desc">当前有 <span class="num">{{ rec.count }}</span> 个录像，共 <span class="num">{{ rec.used }}</span>{% if rec.free %}，{{ rec.free }}{% endif %}。超过上限时，录完一局从最旧的删起</div>
+      <div class="setting-desc" id="rec-limit-desc">当前有 <span class="num">{{ rec.count }}</span> 个录像，共 <span class="num">{{ rec.used }}</span>，收藏占用 <span class="num">{{ rec.favorite_used }}</span>{% if rec.free %}，{{ rec.free }}{% endif %}。超过上限时，录完一局从最旧的删起，跳过收藏和快速剪辑</div>
+      {% if rec.protected_at_limit %}
+      <p class="banner-warn rec-limit-note" id="rec-limit-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ rec.protected_used }}</span>，{% if rec.protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ rec.match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可调高上限，或<a class="banner-link" href="{{ url_for('recordings.page', favorites='1') }}">去录像页取消收藏</a>。</span></p>
+      {% endif %}
       {{ note(rec, "limit") }}
       <div class="setting-desc autosave-status" id="rec-limit-status" data-autosave-status role="status" aria-live="polite"></div>
     </div>
     <div class="setting-actions inline rec-limit">
       <input type="number" id="rec-limit" name="gb" value="{{ rec.limit }}" min="{{ rec.limit_range[0] }}" max="{{ rec.limit_range[1] }}"
-             step="any" inputmode="decimal" required aria-describedby="rec-limit-desc rec-limit-status">
+             step="any" inputmode="decimal" required aria-describedby="rec-limit-desc rec-limit-status{{ ' rec-limit-warning' if rec.protected_at_limit }}">
       <span class="rec-unit" aria-hidden="true">GB</span>
       <noscript><button type="submit" class="btn">保存</button></noscript>
     </div>
