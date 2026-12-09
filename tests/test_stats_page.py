@@ -331,11 +331,15 @@ def map_checks():
     switched = client.post("/account", data={
         "token": panel_app.app.config["TOKEN"], "account": str(account_ids["DemoAlt"]), "next": second_url,
     })
-    alt_target = href(get("/stats"), map_name)
+    alt_stats = get("/stats")
+    alt_target = href(alt_stats, map_name)
     checks["切换账号后清除地图筛选，只汇总并打开该账号的对局"] = (
         switched.location == "/matches?range=season&mode=ranked" and bool(alt_target)
         and match_ids(get(alt_target)) == [alt]
     )
+    checks["样本齐全时沿用统计局数，只标注缺记录的指标"] = table_rows(alt_stats, "maps-table") == [
+        [map_name, "1", "— 0 局", "100%", "100%", "9,999", "99.0"],
+    ]
     with client.session_transaction() as session:
         session["account"] = "all"
     checks["全部账号视图不汇总地图表现"] = "maps-table" not in get("/stats")

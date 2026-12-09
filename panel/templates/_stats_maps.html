@@ -19,14 +19,17 @@
           <th scope="row"><a class="text-link map-match-link" href="{{ url_for('matches', range='season', mode='ranked', map=m.name or unknown_map, stats='1') }}">{{ name }}</a></th>
           <td class="right num">{{ m.games }}</td>
           {% for key, label, sample in metrics %}
-          <td class="right"><span class="num">{{ m[key] }}</span><span class="stats-sub">{{ m.samples[sample] }} 局</span></td>
+          <td class="right">
+            <span class="num">{{ m[key] }}</span>
+            {% if m.samples[sample] < m.games %}<span class="stats-sub">{{ m.samples[sample] }} 局</span>{% endif %}
+          </td>
           {% endfor %}
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="stats-note" id="map-sample-note">各指标下方为有效样本数。场均击杀使用实际击杀记录。</p>
+  <p class="stats-note" id="map-sample-note">样本齐全时沿用统计局数，缺少记录时标出有效局数。场均击杀使用实际击杀记录。</p>
   {% else %}
   <div class="stats-empty">本赛季还没有可统计的排位对局</div>
   {% endif %}

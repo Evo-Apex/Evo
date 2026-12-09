@@ -664,6 +664,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-table .right { text-align: right; }
 .maps-table tbody tr { cursor: pointer; }
 .maps-table tbody tr:is(:hover, :focus-within) { background: var(--nav-on-bg); }
+.maps-table :is(th, td) { vertical-align: top; }
 .stats-table .ref-row, .stats-table .ref-row th { color: var(--muted); font-weight: 400; }
 .stats-name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
