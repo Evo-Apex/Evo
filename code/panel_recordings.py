@@ -50,8 +50,8 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from flask import (Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, session,
-                   url_for)
+from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
+                   session, url_for)
 
 import app_settings
 import data_move
@@ -193,7 +193,8 @@ def load(video):
             label, css = EVENTS[e["kind"]]
             if e["kind"] in ("kill", "assist") and (e.get("count") or 1) > 1:  # 一下子多了几个（两次截图之间连着两个）
                 label = f"{label} ×{e['count']}"
-            events.append({"t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
+            events.append({"kind": e["kind"], "count": int(e.get("count") or 1),
+                           "t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
                            "left": min(100.0, max(0.0, e["t"] / duration * 100)) if duration else 0})
     marks = group_marks(events, duration)
     outages = [{"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a}
@@ -377,10 +378,136 @@ def _decorate(r):
     return r
 
 
-@bp.route("/recordings")
-def page():
+FILTER_FIELDS = (
+    ("placement", "pmin", "pmax", 1, 60),
+    ("kills", "kmin", "kmax", 0, 999),
+    ("damage", "dmin", "dmax", 0, 999999),
+)
+
+
+def _parse_bound(raw, lo, hi):
+    """解析筛选框里的非负整数边界；空或非法返回 None，超出范围夹紧到 [lo, hi]。"""
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text or not text.isdigit():
+        return None
+    return max(lo, min(hi, int(text)))
+
+
+def parse_filters(values):
+    """解析录像页筛选参数（favorites + 名次/击杀/伤害区间）。同项 min > max 自动对调。"""
+    favorites = values.get("favorites") == "1"
+    out = {"favorites": favorites, "active": False, "query": {}}
+    if favorites:
+        out["query"]["favorites"] = "1"
+    for field, kmin, kmax, lo, hi in FILTER_FIELDS:
+        a = _parse_bound(values.get(kmin), lo, hi)
+        b = _parse_bound(values.get(kmax), lo, hi)
+        if a is not None and b is not None and a > b:
+            a, b = b, a
+        out[field] = (a, b)
+        if a is not None:
+            out["query"][kmin] = str(a)
+            out["active"] = True
+        if b is not None:
+            out["query"][kmax] = str(b)
+            out["active"] = True
+    return out
+
+
+def match_filters(card, flt):
+    """一张录像卡片是否符合筛选条件。数据可信优先：设了名次/击杀/伤害区间时，没对上战绩或该项为空的不命中。"""
+    if flt["favorites"] and not card.get("favorite"):
+        return False
+    m = card.get("match")
+    for field, *_ in FILTER_FIELDS:
+        lo, hi = flt[field]
+        if lo is None and hi is None:
+            continue
+        val = m.get(field) if m else None
+        if val is None:
+            return False
+        if lo is not None and val < lo:
+            return False
+        if hi is not None and val > hi:
+            return False
+    return True
+
+
+def filter_cards(cards, flt):
+    return [c for c in cards if match_filters(c, flt)]
+
+
+def _event_nodes(events):
+    """把事件列表整理成可导出 JSON 的节点列表（含事件类型、中文名、视频内秒数、时间戳和连击计数）。"""
+    out = []
+    for e in events:
+        kind = e.get("kind")
+        if kind not in EVENTS:
+            continue
+        out.append({
+            "kind": kind,
+            "label": EVENTS[kind][0],
+            "t": round(float(e["t"]), 3),
+            "clock": e["clock"],
+            "count": int(e.get("count") or 1),
+        })
+    return out
+
+
+def build_export_payload(cards, flt, now=None):
+    """构造筛选后录像及其时间节点的 JSON 导出结构。"""
+    recordings = []
+    for c in cards:
+        clips_out = []
+        for cl in c.get("clips") or []:
+            clips_out.append({
+                "id": cl["id"],
+                "file": f"{cl['id']}.mp4",
+                "path": str(cl["path"]),
+                "name": cl["clip"]["name"] if cl.get("clip") else cl["title"],
+                "edit": bool(cl["clip"]["edit"]) if cl.get("clip") else False,
+                "from": cl["clip"]["from"] if cl.get("clip") else None,
+                "duration": round(float(cl["duration"]), 3),
+                "duration_clock": cl["clock"],
+                "size": cl["size"],
+                "nodes": _event_nodes(cl.get("events") or []),
+            })
+        recordings.append({
+            "id": c["id"],
+            "group": c["group"],
+            "file": f"{c['id']}.mp4",
+            "path": str(c["path"]),
+            "started_at": c["started"].isoformat(timespec="seconds"),
+            "duration": round(float(c["duration"]), 3),
+            "duration_clock": c["clock"],
+            "size": c["size"],
+            "group_size": c["group_size"],
+            "legend": c["legend"],
+            "favorite": c.get("favorite"),
+            "only_clips": bool(c.get("only_clips")),
+            "unfinished": bool(c.get("unfinished")),
+            "black": bool(c.get("black")),
+            "match": c.get("match"),
+            "nodes": [] if c.get("only_clips") else _event_nodes(c.get("events") or []),
+            "clips": clips_out,
+        })
+    return {
+        "version": 1,
+        "exported_at": (now or datetime.now()).isoformat(timespec="seconds"),
+        "filters": {
+            "favorites": flt["favorites"],
+            "placement": {"min": flt["placement"][0], "max": flt["placement"][1]},
+            "kills": {"min": flt["kills"][0], "max": flt["kills"][1]},
+            "damage": {"min": flt["damage"][0], "max": flt["damage"][1]},
+        },
+        "count": len(recordings),
+        "recordings": recordings,
+    }
+
+
+def _all_cards():
+    """读取全部录像分组并附上战绩和收藏态，返回 (原始 items, 分组 cards, 收藏态是否有读取失败)。"""
     items = attach_matches(entries())
-    favorites_only = _favorites_filter() is not None
     cards = []
     unreadable = False
     for card in groups(items):
@@ -389,16 +516,48 @@ def page():
         except OSError:
             card["favorite"] = None
             unreadable = True
-        if card["favorite"] or not favorites_only:
-            cards.append(_decorate(card))
+        cards.append(card)
+    return items, cards, unreadable
+
+
+@bp.route("/recordings")
+def page():
+    items, all_cards, unreadable = _all_cards()
+    flt = parse_filters(request.args)
+    cards = [_decorate(card) for card in filter_cards(all_cards, flt)]
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     total = sum(r["size"] for r in items)
     limit = limit_gb()
     return render_template("recordings.html", items=cards, total=size_text(total), limit=f"{limit:g} GB",
                            enabled=bool(app_settings.get("recording_enabled")),
-                           favorites_only=favorites_only, has_recordings=bool(items),
+                           favorites_only=flt["favorites"], has_recordings=bool(items),
+                           flt=flt, filter_query=flt["query"], total_groups=len(all_cards),
                            **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+
+
+@bp.post("/recordings/export")
+def export_json():
+    """导出筛选后（或批量勾选的）录像与每个视频的事件节点（助攻、击杀、倒地等）为 JSON 文件。"""
+    _, all_cards, _ = _all_cards()
+    flt = parse_filters(request.form)
+    picked = list(dict.fromkeys(request.form.getlist("g")))
+    if picked:
+        by_group = {c["group"]: c for c in all_cards}
+        selected = [by_group[g] for g in picked if g in by_group]
+    else:
+        selected = filter_cards(all_cards, flt)
+    if not selected:
+        flash("没有可导出的录像。", "error")
+        return redirect(url_for("recordings.page", **flt["query"]))
+    payload = build_export_payload(selected, flt)
+    body = json.dumps(payload, ensure_ascii=False, indent=2)
+    filename = f"evo-recordings-{datetime.now():%Y%m%d-%H%M%S}.json"
+    return Response(
+        body,
+        mimetype="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
 
 
 def _protected_space(videos, limit, match):
@@ -420,7 +579,7 @@ def favorite():
     if state not in ("0", "1"):
         abort(400)
     full = _inside(request.form.get("g"))
-    back = url_for("recordings.page", favorites=_favorites_filter())
+    back = url_for("recordings.page", **parse_filters(request.form)["query"])
     try:
         if full is not None and full.parent.parent.is_dir():
             with recorder.library_lock(full):
@@ -447,7 +606,7 @@ def watch():
     video = resolve(request.args.get("v"))
     if video is None:
         flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **parse_filters(request.values)["query"]))
     item = _decorate(attach_matches([load(video)])[0])
     start = request.args.get("t", type=float)
     full = _full_path(item)
@@ -485,7 +644,7 @@ def save_clips():
     path = resolve(rid)
     if path is None:
         flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **parse_filters(request.values)["query"]))
 
     def done(text, error=False):
         session[CLIP_NOTE_KEY] = {"text": text, "error": error}
@@ -573,7 +732,7 @@ def delete():
     path = resolve(request.form.get("v"))
     if path is None:
         flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **parse_filters(request.values)["query"]))
     try:
         with recorder.library_lock(path):
             full = recorder.group_path(path, highlights.read_meta(path))
@@ -586,7 +745,7 @@ def delete():
     back = request.form.get("back")  # 删一段高光：回到整局（或者这一局别的片段）那一页（录像的 id）
     if back and resolve(back):
         return redirect(url_for("recordings.watch", v=back, favorites=_favorites_filter()) + "#h-clips")
-    return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+    return redirect(url_for("recordings.page", **parse_filters(request.form)["query"]))
 
 
 @bp.post("/recordings/delete-many")
@@ -629,7 +788,7 @@ def delete_many():
         flash(f"删掉了 {done} 局录像，腾出 {size_text(freed)}", "ok")
     else:
         flash("没有删掉录像：选的录像可能已经删掉了。", "error")
-    return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+    return redirect(url_for("recordings.page", **parse_filters(request.form)["query"]))
 
 
 def _select_in_explorer(path):

@@ -2203,6 +2203,18 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 
 /* ---------- 录像页（recordings.html、recordings_watch.html；panel_recordings.py，2026-11-20） ---------- */
 .rec-head-side { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.rec-filter-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px;
+  margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--inset); }
+.rec-filter-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.rec-range-field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.rec-range-field .label { color: var(--muted); white-space: nowrap; }
+.rec-range-input { width: 64px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--card); color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rec-range-wide { width: 78px; }
+.rec-range-input:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; border-color: var(--p3-bg); }
+.rec-range-sep { color: var(--muted); }
+.rec-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+#rec-filter-delete[hidden] { display: none; }
 .rec-empty p { margin: 0; }
 /* 录哪个播放设备（设置页，2026-12-02）：设备名字很长，下拉框会把左边的说明挤成一窄条——这一行上下排，说明占满一行，下拉框放下面、跟着内容区宽 */
 /* 麦克风设备（2026-12-05，反馈版 #19）一样 */

@@ -623,6 +623,78 @@ def bulk_delete_checks(client, token, base):
     return out
 
 
+def filter_and_export_checks(client, token, base, conn):
+    """录像页区间筛选（名次 / 击杀 / 伤害）、筛选后删除与导出事件节点 JSON。"""
+    out = {}
+    t1 = NOW - timedelta(days=20)
+    t2 = NOW - timedelta(days=19)
+    t3 = NOW - timedelta(days=18)
+    v1 = make_recording(base, t1, "筛1_恶灵", 300, legend="恶灵", events=[
+        {"t": 45.2, "kind": "knock"},
+        {"t": 52.8, "kind": "kill", "count": 2},
+        {"t": 110.0, "kind": "assist", "count": 1},
+        {"t": 180.5, "kind": "knocked"},
+    ])
+    v2 = make_recording(base, t2, "筛2_班加罗尔", 420, legend="班加罗尔", events=[
+        {"t": 30.0, "kind": "assist_knock"},
+        {"t": 95.0, "kind": "kill", "count": 1},
+    ])
+    v3 = make_recording(base, t3, "筛3_未关联", 200, legend="寻血猎犬", events=[{"t": 12.0, "kind": "dead"}])
+    c1 = make_clip(v1, "击杀1", 1, 1, 42.0, 60.0, events=[{"t": 10.8, "kind": "kill", "count": 2}],
+                   of_duration=300, started=t1, legend="恶灵", folder=base / "highlights")
+    storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t1 + timedelta(seconds=310):%Y-%m-%d %H:%M:%S}",
+                                "placement": 1, "kills": 8, "damage": 2400, "mode": "ranked", "legend": "恶灵"})
+    storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t2 + timedelta(seconds=430):%Y-%m-%d %H:%M:%S}",
+                                "placement": 7, "kills": 2, "damage": 650, "mode": "ranked", "legend": "班加罗尔"})
+    g1 = f"{v1.parent.name}/{v1.stem}"
+    g2 = f"{v2.parent.name}/{v2.stem}"
+    g3 = f"{v3.parent.name}/{v3.stem}"
+
+    # 区间筛选（含上下限反填自动对调、未对上战绩的局不命中区间）
+    r_high = client.get("/recordings", query_string={"pmin": "3", "pmax": "1", "kmin": "5", "dmin": "2000"})
+    html_high = r_high.get_data(as_text=True)
+    out["录像筛选：名次/击杀/伤害区间过滤准确，上下限反填自动对调，未对上战绩的局不命中"] = (
+        r_high.status_code == 200 and f'data-group="{g1}"' in html_high
+        and f'data-group="{g2}"' not in html_high and f'data-group="{g3}"' not in html_high
+        and 'id="rec-filter-delete"' in html_high)
+
+    # 导出 JSON：无口令 403；按筛选导出包含全部事件节点与高光片段节点
+    r_no_tok = client.post("/recordings/export", data={"pmin": "1", "pmax": "3"})
+    r_exp = client.post("/recordings/export", data={"token": token, "pmin": "1", "pmax": "3", "kmin": "5", "dmin": "2000"})
+    payload = json.loads(r_exp.get_data(as_text=True)) if r_exp.status_code == 200 else {}
+    rec0 = (payload.get("recordings") or [{}])[0]
+    node_kinds = [n["kind"] for n in rec0.get("nodes", [])]
+    clip0 = (rec0.get("clips") or [{}])[0]
+    out["录像导出 JSON：校验口令、按筛选导出并包含完整事件节点（击倒/击杀/助攻/倒地）与片段节点"] = (
+        r_no_tok.status_code == 403 and r_exp.status_code == 200
+        and "attachment;" in r_exp.headers.get("Content-Disposition", "")
+        and payload.get("count") == 1 and rec0.get("group") == g1
+        and rec0.get("match", {}).get("placement") == 1 and rec0.get("match", {}).get("damage") == 2400
+        and node_kinds == ["knock", "kill", "assist", "knocked"]
+        and rec0["nodes"][1]["count"] == 2 and rec0["nodes"][2]["t"] == 110.0
+        and clip0.get("name") == "击杀 1" and [n["kind"] for n in clip0.get("nodes", [])] == ["kill"])
+
+    # 按勾选 g 导出指定视频
+    r_pick = client.post("/recordings/export", data={"token": token, "g": [g2]})
+    picked_payload = json.loads(r_pick.get_data(as_text=True)) if r_pick.status_code == 200 else {}
+    out["录像导出 JSON：支持按批量勾选 g 导出指定局节点"] = (
+        r_pick.status_code == 200 and picked_payload.get("count") == 1
+        and picked_payload["recordings"][0]["group"] == g2
+        and [n["kind"] for n in picked_payload["recordings"][0]["nodes"]] == ["assist_knock", "kill"])
+
+    # 筛选后删除：删除筛选命中的低伤害局，保留筛选参数跳转，不误删高伤害局
+    r_del = client.post("/recordings/delete-many", data={"token": token, "g": [g2], "dmax": "1000"})
+    out["录像筛选后删除：只删命中局并保留筛选条件跳转，其它录像不受影响"] = (
+        r_del.status_code == 302 and "dmax=1000" in r_del.headers.get("Location", "")
+        and not v2.exists() and v1.exists() and c1.exists() and v3.exists())
+
+    # 清理本次新增假文件
+    for video in (v1, c1, v3):
+        for extra in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
+    return out
+
+
 def main():
     print("录像页（列表、播放、删除、批量删除、战绩页的看录像按钮；设置页的\"录像\"一栏）")
     real_border = recorder.window_capture_has_border
@@ -1638,6 +1710,7 @@ def checks(extra=None):
     out.update(show_checks(client, token, base))
     out.update(bulk_delete_checks(client, token, base))
     out.update(favorite_checks(client, token, base))
+    out.update(filter_and_export_checks(client, token, base, conn))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()

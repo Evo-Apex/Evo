@@ -12,25 +12,69 @@
 
 {% block content %}
 {% set favorite_filter = '1' if favorites_only else none %}
+{% set non_fav_query = {} %}
+{% for k, v in filter_query.items() %}{% if k != 'favorites' %}{% set _ = non_fav_query.update({k: v}) %}{% endif %}{% endfor %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
-    <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+    <h2 id="h-rec">录像{% if items or flt.active %} <span class="num muted">{{ items | length }}{% if flt.active %} / {{ total_groups }}{% endif %}</span>{% endif %}</h2>
     <div class="rec-head-side">
       {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
-      {% if has_recordings or favorites_only %}
+      {% if has_recordings or favorites_only or flt.active %}
       <div class="seg" role="group" aria-label="录像筛选">
-        <a href="{{ url_for('recordings.page') }}"{% if not favorites_only %} class="on" aria-current="page"{% endif %}>全部</a>
-        <a href="{{ url_for('recordings.page', favorites='1') }}"{% if favorites_only %} class="on" aria-current="page"{% endif %}>只看收藏</a>
+        <a href="{{ url_for('recordings.page', **non_fav_query) }}"{% if not favorites_only %} class="on" aria-current="page"{% endif %}>全部</a>
+        <a href="{{ url_for('recordings.page', favorites='1', **non_fav_query) }}"{% if favorites_only %} class="on" aria-current="page"{% endif %}>只看收藏</a>
       </div>
       {% endif %}
       {% if items %}<button type="button" class="btn" id="rec-select-btn" aria-controls="rec-bulk-bar" hidden>批量删除</button>{% endif %}
       <form method="post" action="{{ url_for('recordings.show') }}">
         <input type="hidden" name="token" value="{{ token }}">
-        {% if favorites_only %}<input type="hidden" name="next" value="{{ url_for('recordings.page', favorites='1') }}">{% endif %}
+        {% if filter_query %}<input type="hidden" name="next" value="{{ url_for('recordings.page', **filter_query) }}">{% endif %}
         <button type="submit" class="btn">打开文件夹</button>
       </form>
     </div>
   </div>
+
+  {% if has_recordings or flt.active %}
+  <div class="rec-filter-bar">
+    <form method="get" action="{{ url_for('recordings.page') }}" class="rec-filter-form" aria-label="按名次、击杀、伤害区间筛选录像">
+      {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+      <div class="rec-range-field">
+        <span class="label">名次</span>
+        <input type="number" class="num rec-range-input" name="pmin" value="{{ flt.placement[0] if flt.placement[0] is not none else '' }}" min="1" max="60" inputmode="numeric" placeholder="最小" aria-label="名次下限">
+        <span class="rec-range-sep" aria-hidden="true">–</span>
+        <input type="number" class="num rec-range-input" name="pmax" value="{{ flt.placement[1] if flt.placement[1] is not none else '' }}" min="1" max="60" inputmode="numeric" placeholder="最大" aria-label="名次上限">
+      </div>
+      <div class="rec-range-field">
+        <span class="label">击杀</span>
+        <input type="number" class="num rec-range-input" name="kmin" value="{{ flt.kills[0] if flt.kills[0] is not none else '' }}" min="0" max="999" inputmode="numeric" placeholder="最小" aria-label="击杀下限">
+        <span class="rec-range-sep" aria-hidden="true">–</span>
+        <input type="number" class="num rec-range-input" name="kmax" value="{{ flt.kills[1] if flt.kills[1] is not none else '' }}" min="0" max="999" inputmode="numeric" placeholder="最大" aria-label="击杀上限">
+      </div>
+      <div class="rec-range-field">
+        <span class="label">伤害</span>
+        <input type="number" class="num rec-range-input rec-range-wide" name="dmin" value="{{ flt.damage[0] if flt.damage[0] is not none else '' }}" min="0" max="999999" inputmode="numeric" placeholder="最小" aria-label="伤害下限">
+        <span class="rec-range-sep" aria-hidden="true">–</span>
+        <input type="number" class="num rec-range-input rec-range-wide" name="dmax" value="{{ flt.damage[1] if flt.damage[1] is not none else '' }}" min="0" max="999999" inputmode="numeric" placeholder="最大" aria-label="伤害上限">
+      </div>
+      <button type="submit" class="btn btn-primary">筛选</button>
+      {% if flt.active %}
+      <a class="btn-text" href="{{ url_for('recordings.page', favorites=favorite_filter) }}">重置</a>
+      {% endif %}
+    </form>
+    {% if items %}
+    <div class="rec-filter-actions">
+      <form method="post" action="{{ url_for('recordings.export_json') }}">
+        <input type="hidden" name="token" value="{{ token }}">
+        {% for k, v in filter_query.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+        <button type="submit" class="btn">导出 JSON</button>
+      </form>
+      {% if flt.active %}
+      <button type="button" class="btn btn-danger" id="rec-filter-delete" aria-haspopup="dialog" hidden>删除筛选结果…</button>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
 
   {% if protected_at_limit and enabled %}{# 录像关着时不录新的、也不会自动清理，设置页的"硬盘上限"也不显示：不提醒 #}
   <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings') }}#rec-limit">调高硬盘上限</a>或取消收藏。</span></p>
@@ -38,7 +82,9 @@
 
   {% if not items %}
   <div class="empty-card rec-empty">
-    {% if favorites_only %}
+    {% if flt.active %}
+    <p>没有符合筛选条件的录像。<a class="text-link" href="{{ url_for('recordings.page', favorites=favorite_filter) }}">重置筛选</a></p>
+    {% elif favorites_only %}
     <p>还没有收藏的录像。到「全部」点录像上的星标即可收藏。</p>
     {% elif enabled %}
     <p>还没有录像。打完一局，这里就会出现这一局从开局到结束的录像。</p>
@@ -91,7 +137,7 @@
         {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="g" value="{{ r.group }}">
-          {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+          {% for k, v in filter_query.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
           <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
                   aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
                   title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
@@ -106,6 +152,7 @@
     <div class="rec-bulk-actions">
       <button type="button" class="btn-text" id="rec-bulk-all">全选</button>
       <button type="button" class="btn-text" id="rec-bulk-cancel">取消</button>
+      <button type="button" class="btn" id="rec-bulk-export" disabled>导出 JSON</button>
       <button type="button" class="btn btn-danger" id="rec-bulk-delete" aria-haspopup="dialog" disabled>删除…</button>
     </div>
   </div>
@@ -113,10 +160,17 @@
 </section>
 
 {% if items %}
+<form method="post" action="{{ url_for('recordings.export_json') }}" id="rec-bulk-export-form" hidden>
+  <input type="hidden" name="token" value="{{ token }}">
+  {% for k, v in filter_query.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <div id="rec-bulk-export-inputs"></div>
+</form>
+
 <dialog class="dialog" id="rec-bulk-dialog" aria-labelledby="h-rec-bulk" aria-describedby="rec-bulk-desc">
   <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-bulk-form">
     <input type="hidden" name="token" value="{{ token }}">
-    {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+    {% for k, v in filter_query.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <div id="rec-filter-delete-inputs"></div>
     <h2 id="h-rec-bulk" tabindex="-1" autofocus>删除录像？</h2>
     <p id="rec-bulk-desc" class="dialog-desc"></p>
     <div class="dialog-actions">
@@ -133,7 +187,12 @@
     var bar = document.getElementById("rec-bulk-bar");
     var count = document.getElementById("rec-bulk-count");
     var all = document.getElementById("rec-bulk-all");
+    var expBtn = document.getElementById("rec-bulk-export");
+    var expForm = document.getElementById("rec-bulk-export-form");
+    var expInputs = document.getElementById("rec-bulk-export-inputs");
     var del = document.getElementById("rec-bulk-delete");
+    var filterDel = document.getElementById("rec-filter-delete");
+    var filterDelInputs = document.getElementById("rec-filter-delete-inputs");
     var dialog = document.getElementById("rec-bulk-dialog");
     var title = document.getElementById("h-rec-bulk");
     var desc = document.getElementById("rec-bulk-desc");
@@ -150,8 +209,9 @@
     function update() {
       var on = picked();
       count.textContent = on.length ? "已选 " + on.length + " 局 · 共 " + sizeText(sum(on, "size"))
-                                    : "点卡片选择要删的录像，按住 Shift 可以连着选";
+                                    : "点卡片选择要处理的录像，按住 Shift 可以连着选";
       del.disabled = !on.length;
+      if (expBtn) expBtn.disabled = !on.length;
       all.textContent = on.length === boxes.length ? "全不选" : "全选";
     }
     function setMode(on) {
@@ -164,8 +224,18 @@
       if (on) { update(); boxes[0].focus(); }
       else { boxes.forEach(function (b) { b.checked = false; }); last = null; start.focus(); }
     }
+    function openDeleteDialog(targets, prefix) {
+      var clips = sum(targets, "clips"), edits = sum(targets, "edits"), extra = [];
+      if (clips) extra.push(clips + " 段高光");
+      if (edits) extra.push(edits + " 个快速剪辑");
+      title.textContent = prefix + targets.length + " 局录像？";
+      desc.textContent = "一共 " + sizeText(sum(targets, "size")) + (extra.length ? "（包括 " + extra.join("、") + "）" : "")
+        + "，会从电脑上删掉，不能恢复。";
+      dialog.showModal();
+    }
 
     start.hidden = false;
+    if (filterDel) filterDel.hidden = false;
     start.addEventListener("click", function () { setMode(true); });
     document.getElementById("rec-bulk-cancel").addEventListener("click", function () { setMode(false); });
     all.addEventListener("click", function () {
@@ -189,16 +259,45 @@
       if (e.key === "Escape" && list.classList.contains("selecting") && !dialog.open) setMode(false);
     });
 
+    if (expBtn) {
+      expBtn.addEventListener("click", function () {
+        var on = picked();
+        if (!on.length) return;
+        expInputs.textContent = "";
+        on.forEach(function (b) {
+          var inp = document.createElement("input");
+          inp.type = "hidden";
+          inp.name = "g";
+          inp.value = b.value;
+          expInputs.appendChild(inp);
+        });
+        expForm.submit();
+      });
+    }
+
     del.addEventListener("click", function () {
-      var on = picked(), clips = sum(on, "clips"), edits = sum(on, "edits"), extra = [];
-      if (clips) extra.push(clips + " 段高光");
-      if (edits) extra.push(edits + " 个快速剪辑");
-      title.textContent = "删除 " + on.length + " 局录像？";
-      desc.textContent = "一共 " + sizeText(sum(on, "size")) + (extra.length ? "（包括 " + extra.join("、") + "）" : "")
-        + "，会从电脑上删掉，不能恢复。";
-      dialog.showModal();
+      filterDelInputs.textContent = "";
+      openDeleteDialog(picked(), "删除 ");
     });
-    document.getElementById("rec-bulk-back").addEventListener("click", function () { dialog.close(); });
+    if (filterDel) {
+      filterDel.addEventListener("click", function () {
+        filterDelInputs.textContent = "";
+        boxes.forEach(function (b) {
+          if (b.checked) return;  // 已勾选的会由 checkbox 自己随表单提交，未勾选的补成隐藏字段
+          var inp = document.createElement("input");
+          inp.type = "hidden";
+          inp.name = "g";
+          inp.value = b.value;
+          filterDelInputs.appendChild(inp);
+        });
+        openDeleteDialog(boxes, "删除筛选出的 ");
+      });
+    }
+    document.getElementById("rec-bulk-back").addEventListener("click", function () {
+      filterDelInputs.textContent = "";
+      dialog.close();
+    });
+    dialog.addEventListener("cancel", function () { filterDelInputs.textContent = ""; });
     dialog.querySelector("form").addEventListener("submit", function () {
       go.disabled = true;
       go.textContent = "正在删除…";
