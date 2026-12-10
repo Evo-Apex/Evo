@@ -7,7 +7,8 @@
   四边和四角的细条同理，交给 Windows 改大小
 - 最小化 / 最大化 / 关闭是网页里的按钮，通过 window.pywebview.api 调用下面的 WindowApi
 - 去掉边框时 Windows 窗体顺带拿掉了系统菜单、标题栏样式和最小化标记（反馈版 #61）。
-  这几个位只能手动加回去，而且 WinForms 一调 UpdateStyles() 就把它们冲掉，所以显示前后各补一次、
+  这几个位只能手动加回去；正常显示、最大化、还原、全屏进出、改大小、换缩放都不会掉，只有 WinForms 调
+  UpdateStyles()（或句柄重建）才会把它们整体冲掉（2026-12-09 在 0.8.5 上实测），所以显示前后各补一次，
   之后样式被刷回时再补一次（_native_frame、_apply_style），再接住 WM_NCCALCSIZE 让标题栏和边框不占地方
 - 网页里的视频全屏（录像、看直播）时窗口撑满整块显示器，退出时回到原样（WindowApi._set_fullscreen；pywebview 自己不管）
 - 网页画出来之前先盖着启动画面（splash.py），网页画好了调 WindowApi.page_shown 拿掉
@@ -143,7 +144,7 @@ class WindowApi:
                 area, bounds = screen.WorkingArea, screen.Bounds
                 form.MaximizedBounds = Rectangle(area.X - bounds.X, area.Y - bounds.Y, area.Width, area.Height)
                 form.WindowState = FormWindowState.Maximized
-            _native_frame(form)  # 窗体换状态时可能重算样式：再补一次
+            _native_frame(form)  # 保险：窗体换状态以后再补一次（实测正常路径不掉，见 _native_frame）
 
         self._on_ui(go)
         return self._maximized()
@@ -320,7 +321,7 @@ _applying = False
 
 def _apply_style(hwnd):
     """把 NATIVE_STYLE 补到窗口上，补完为止（幂等：样式齐了什么都不做，返回补了没有）。在窗口线程里调。
-    这是整个修法的兜底：不管谁（WinForms 的 UpdateStyles、句柄重建、DPI 变化）把样式刷回去，都能再补回来。"""
+    这是整个修法的保险：不管谁（WinForms 手动调 UpdateStyles()、句柄重建）把样式刷回去，都能再补回来。"""
     global _applying
     style = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
     if _applying or not style_missing(style):
@@ -361,14 +362,13 @@ def _native_frame(form):
     WS_CAPTION 让 Windows 播放最小化和还原动画，WS_SYSMENU 和 WS_MINIMIZEBOX 一起提供系统最小化命令。
     _frame_proc 让这些样式的标题栏和边框不占地方，Evo 继续使用自己的标题栏。
 
-    这几个位只能我们自己加，而且得一直看着：WinForms 在 FormBorderStyle=None 时算出来的 CreateParams.Style
-    里一个都没有（MinimizeBox=True 也换不来，2026-12-09 实测四种组合都是 0x02010000），它每次 UpdateStyles()
-    还会把自己的样式整体写回去、把位冲掉（实测 0x16CB0000 → 0x16010000，正好是 #61 的样子：点了不缩）。
-    所以这里补一次（显示之前、显示之后各来一次），再让 _frame_proc 在样式被刷回时补一次——补完为止。"""
-    form.MinimizeBox = True  # WinForms 自己的记录也保持一致（单靠它换不来 WS_MINIMIZEBOX，见上）
-    form.MaximizeBox = True
-    form.ControlBox = True
-    form.ShowInTaskbar = True
+    这几个位只能我们自己加：WinForms 在 FormBorderStyle=None 时算出来的 CreateParams.Style 里一个都没有。
+    设 MinimizeBox / MaximizeBox / ControlBox / ShowInTaskbar 换不来这些位，反而每设一次都触发一次
+    UpdateStyles()（把位冲掉再补回来，最大化 / 全屏进出时来回 3–4 次），ShowInTaskbar 的值一变还会重建窗口
+    句柄（危险），所以这里不碰这些属性，只改样式位。WinForms 手动调 UpdateStyles() 时会把样式整体写回去、
+    位就掉了（实测 0x16CB0000 → 0x16010000）；显示、最大化、还原、全屏进出、改大小、换缩放这些正常路径不掉
+    （2026-12-09 维护者实测）。所以这里补一次（显示之前、显示之后各来一次），再让 _frame_proc 在样式被刷回时
+    补一次——加个保险。"""
     hwnd = wintypes.HWND(form.Handle.ToInt64())
     _comctl32.SetWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID, 0)  # 已经挂过的再挂一次只是更新，不会挂两层
     _apply_style(hwnd)

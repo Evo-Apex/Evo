@@ -1,8 +1,9 @@
 """Evo 窗口的无边框样式（app_window.py 的 native_style / style_missing / reframe_when / _native_frame / _frame_proc）。
 
-为什么单独一组（2026-12-09）：点任务栏图标缩不下去（反馈版 #61）修过一次没修好。根因不是「忘了加位」，而是
-这几个位只能手动加、而且 WinForms 随时会把 CreateParams.Style 整体写回来把它们冲掉——冲掉以后窗口就回到
-「点了不缩」的样子。所以这里除了查位对不对，还要查「被刷回去以后补得回来」。
+为什么单独一组（2026-12-09）：点任务栏图标缩不下去（反馈版 #61）。维护者在 0.8.5 上用真鼠标实测：普通窗口、
+最大化窗口都能缩能放，显示、最大化、还原、全屏进出、改大小、换缩放都不会把这三个位冲掉；只有手动调
+UpdateStyles()（WinForms 把 CreateParams.Style 整体写回去）或句柄重建这类情况才会掉。这个 PR 是给这种情况
+加保险，不是「上次没修好」。所以除了查位对不对，还要查「被刷回去以后补得回来」。
 
 - native_style：只加这三个位，别的不动，补两遍和补一遍一样
 - NATIVE_STYLE 的位互不重叠，也不和最大化 / 可调大小 / 可见 / 最小化中的位撞
@@ -10,9 +11,10 @@
 - reframe_when：样式被刷回（WM_STYLECHANGED + GWL_STYLE）等对方写完再补；WM_SIZE 的普通 / 最大化马上补；
   其余消息（含 WM_NCCALCSIZE、WM_SIZE 的最小化中）不管
 - _frame_proc：WM_NCCALCSIZE（wParam 非 0）仍然返回 0（标题栏和边框不占地方），别的消息交给 DefSubclassProc
-- 真的建一个 WinForms 窗体（不显示）：FormBorderStyle=None 时 CreateParams.Style 里一个位都没有（MinimizeBox=True
-  也没用）；_native_frame 之后位齐了；form.UpdateStyles() 一刷就掉（根因）；再 _native_frame 一次又齐（修法）
-- 源码里该有的几处还在：显示前补一次、显示后再补一次、MinimizeBox=True、样式被刷回时补
+- 真的建一个 WinForms 窗体（不显示）：FormBorderStyle=None 时 CreateParams.Style 里一个位都没有；_native_frame
+  之后位齐了；form.UpdateStyles() 一刷就掉（唯一实测掉位的路径）；再 _native_frame 一次又齐（保险）
+- 源码里该有的几处还在：显示前补一次、显示后再补一次、样式被刷回时补；不再设 MinimizeBox / MaximizeBox /
+  ControlBox / ShowInTaskbar（换不来位，还每次触发 UpdateStyles，ShowInTaskbar 值一变还重建句柄）
 
 运行：python tests/test_app_window.py
 """
@@ -109,17 +111,16 @@ def winforms_checks():
 
         form = Form()
         form.FormBorderStyle = getattr(FormBorderStyle, "None")
-        form.MinimizeBox = True
         form.CreateControl()
-        result["WinForms 自己算的样式里一个位都没有（MinimizeBox=True 也没用）"] = \
+        result["WinForms 自己算的样式里一个位都没有"] = \
             (form.CreateParams.Style & WANT) == 0 and (style_of(form) & WANT) == 0
 
         app_window._native_frame(form)
         result["补上以后位齐了"] = (style_of(form) & WANT) == WANT
         result["再补一次不多事（幂等）"] = (app_window._native_frame(form), style_of(form) & WANT) == (None, WANT)
 
-        form.UpdateStyles()  # WinForms 把 CreateParams.Style 整体写回去
-        result["WinForms 一刷（UpdateStyles）位就掉——这就是 #61 又出现的样子"] = (style_of(form) & WANT) == 0
+        form.UpdateStyles()  # WinForms 把 CreateParams.Style 整体写回去（唯一实测掉位的路径）
+        result["手动 UpdateStyles() 一刷位就掉——样式被刷回时要能补"] = (style_of(form) & WANT) == 0
 
         app_window._native_frame(form)
         result["刷掉以后再补得回来"] = (style_of(form) & WANT) == WANT
@@ -152,7 +153,10 @@ def source_checks():
         "窗口显示之前补一次（任务栏第一次看到窗口时就能最小化）":
             "_native_frame(form)  # 让任务栏第一次看到窗口时就能识别它可以最小化" in SOURCE,
         "窗口显示之后再补一次": "api._on_ui(lambda: _native_frame(window.native))" in SOURCE,
-        "WinForms 的 MinimizeBox 也设成 True（和窗口样式一起，不只改一边）": "form.MinimizeBox = True" in SOURCE,
+        "不设 WinForms 的 MinimizeBox / MaximizeBox / ControlBox / ShowInTaskbar"
+        "（换不来位，还每次触发 UpdateStyles、ShowInTaskbar 值一变就重建句柄）":
+            not any(f"form.{name} =" in SOURCE
+                    for name in ("MinimizeBox", "MaximizeBox", "ControlBox", "ShowInTaskbar")),
         "样式被刷回、最大化 / 还原时会再补": "WM_STYLECHANGED" in SOURCE and "reframe_when" in SOURCE
             and "_apply_style(hwnd)" in SOURCE,
         "补样式还是 ctypes 直接调，没加新依赖": "SetWindowSubclass" in SOURCE and "win32" not in SOURCE.lower(),
@@ -160,7 +164,7 @@ def source_checks():
 
 
 def main():
-    print("Evo 窗口的无边框样式：点任务栏图标能最小化（被 WinForms 刷掉也补得回来）")
+    print("Evo 窗口的无边框样式：点任务栏图标能最小化（样式被刷回也补得回来，加个保险）")
     checks = {}
     for part in (style_checks, reframe_checks, proc_checks, winforms_checks, source_checks):
         checks.update(part())
