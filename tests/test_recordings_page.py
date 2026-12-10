@@ -703,6 +703,35 @@ def filter_and_export_checks(client, token, base, conn):
         and [n["kind"] for n in picked_payload["recordings"][0]["nodes"]] == ["assist_knock", "kill"]
         and r_empty.status_code == 302 and r_empty.headers.get("Location", "").endswith("/recordings?kmin=5"))
 
+    # 导出里没有本机路径（path，带着 Windows 用户名）；只剩高光的局（整局删了）整局那几项是 null，不指到第一段高光上
+    t4 = NOW - timedelta(days=197)
+    gone = base / t4.strftime("%Y-%m") / f"{t4:%Y-%m-%d_%H%M%S}_筛4_只剩高光.mp4"
+    c4 = make_clip(gone, "击杀1", 1, 1, 20.0, 40.0, events=[{"t": 5.0, "kind": "kill"}], of_duration=300, started=t4,
+                   folder=base / "highlights")
+    g4 = f"{gone.parent.name}/{gone.stem}"
+    r_all = client.get("/recordings/export", query_string={"g": [g1, g4]})
+    all_text = r_all.get_data(as_text=True)
+    all_payload = json.loads(all_text) if r_all.status_code == 200 else {}
+    by_group = {rec["group"]: rec for rec in all_payload.get("recordings", [])}
+
+    def keys(value):
+        if isinstance(value, dict):
+            return set(value) | set().union(*(keys(v) for v in value.values()))
+        if isinstance(value, list):
+            return set().union(*(keys(v) for v in value))
+        return set()
+    only = by_group.get(g4, {})
+    out["录像导出 JSON：没有本机路径（path），只剩高光的局 file / id 是空的、高光在 clips 里"] = (
+        r_all.status_code == 200 and "path" not in keys(all_payload)
+        and json.dumps(str(base))[1:-1] not in all_text and str(base) not in all_text
+        and by_group.get(g1, {}).get("file") == f"{g1}.mp4"
+        and [cl.get("file") for cl in by_group.get(g1, {}).get("clips", [])] == [f"highlights/{c1.stem}.mp4"]
+        and only.get("only_clips") is True and only.get("file") is None and only.get("id") is None
+        and only.get("duration") is None and only.get("nodes") == []
+        and [cl.get("file") for cl in only.get("clips", [])] == [f"highlights/{c4.stem}.mp4"]
+        and [n["kind"] for n in only["clips"][0]["nodes"]] == ["kill"])
+    remove(c4)
+
     # 筛选后删除：确认框的表单里只有筛出来的那几局，删完回到同样的筛选（#103 的 next），不误删别的
     r_low = client.get("/recordings", query_string={"dmax": "1000"})
     purge_form = r_low.get_data(as_text=True).split('id="rec-purge-form"', 1)[-1].split("</form>", 1)[0]

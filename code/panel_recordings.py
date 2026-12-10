@@ -595,20 +595,25 @@ def _event_nodes(events):
 
 def build_export_payload(cards, cond, favorites_only, picked=False, now=None):
     """导出 JSON 的内容（PR #120）：每一局的整局录像、对上的战绩、事件节点，和它的高光片段、快速剪辑（各自的事件节点）。
-    filters 写的是导出时的筛选条件；picked 是在"批量删除"的多选里勾了几局导出的。"""
+    filters 写的是导出时的筛选条件；picked 是在"批量删除"的多选里勾了几局导出的。
+    **不写本机路径**：完整路径带着 Windows 用户名，玩家把文件发出去就带出去了（审 #120 时用户定的）；file 是录像文件夹里的
+    相对位置（"2026-12/….mp4"、"highlights/….mp4"）。只剩高光的局（整局删了）整局那几项（id、file、duration、size）是 null，
+    不指到第一段高光上，高光都在 clips 里。"""
     recordings = []
     for c in cards:
-        clips = [{"id": cl["id"], "file": f"{cl['id']}.mp4", "path": str(cl["path"]),
+        whole = not c["only_clips"]
+        clips = [{"id": cl["id"], "file": f"{cl['id']}.mp4",
                   "name": cl["clip"]["name"], "edit": bool(cl["clip"]["edit"]), "from": cl["clip"]["from"],
                   "duration": round(float(cl["duration"]), 3), "duration_clock": cl["clock"], "size": cl["size"],
                   "nodes": _event_nodes(cl["events"])} for cl in c["clips"]]
         recordings.append({
-            "id": c["id"], "group": c["group"], "file": f"{c['id']}.mp4", "path": str(c["path"]),
-            "started_at": c["started"].isoformat(timespec="seconds"), "duration": round(float(c["duration"]), 3),
-            "duration_clock": c["clock"], "size": c["size"], "group_size": c["group_size"], "legend": c["legend"],
-            "favorite": c.get("favorite"), "only_clips": bool(c["only_clips"]), "unfinished": bool(c["unfinished"]),
+            "id": c["id"] if whole else None, "group": c["group"], "file": f"{c['id']}.mp4" if whole else None,
+            "started_at": c["started"].isoformat(timespec="seconds"),
+            "duration": round(float(c["duration"]), 3) if whole else None, "duration_clock": c["clock"] if whole else None,
+            "size": c["size"] if whole else None, "group_size": c["group_size"], "legend": c["legend"],
+            "favorite": c.get("favorite"), "only_clips": not whole, "unfinished": bool(c["unfinished"]),
             "black": bool(c["black"]), "match": c["match"],
-            "nodes": [] if c["only_clips"] else _event_nodes(c["events"]), "clips": clips})
+            "nodes": _event_nodes(c["events"]) if whole else [], "clips": clips})
 
     def bounds(field):
         return {"min": cond[field][0], "max": cond[field][1]}
