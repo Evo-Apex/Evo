@@ -7,10 +7,12 @@ import ast
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -281,11 +283,20 @@ def check_supply_chain(
     return errors
 
 
+def _ruff_cmd() -> list[str]:
+    # 优先走当前解释器的 -m ruff（不激活 .venv 也能跑），缺失时回退 PATH 中的 ruff
+    if importlib.util.find_spec("ruff") is not None:
+        return [sys.executable, "-m", "ruff"]
+    if shutil.which("ruff"):
+        return ["ruff"]
+    return [sys.executable, "-m", "ruff"]
+
+
 def _run_ruff_json(root: Path, select: str, targets: list[str]) -> list[dict]:
     if not targets:
         return []
     proc = subprocess.run(
-        ["ruff", "check", "--no-cache", "--output-format", "json", "--select", select, *targets],
+        [*_ruff_cmd(), "check", "--no-cache", "--output-format", "json", "--select", select, *targets],
         cwd=root,
         capture_output=True,
         text=True,

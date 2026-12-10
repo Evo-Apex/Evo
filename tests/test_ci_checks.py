@@ -173,11 +173,26 @@ def test_ruff(tmp: Path) -> dict[str, tuple[bool, object]]:
     head_sha = _commit_all(git_root, "introduce new F821 on line 5")
     diff_errs = ci_checks.check_ruff(git_root, base_sha, head_sha)
 
+    dev_req_text = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+    has_dev_ruff = any(
+        line.strip().lower().startswith("ruff") and not line.strip().startswith("#")
+        for line in dev_req_text.splitlines()
+    )
+    ruff_cmd_ok = (
+        hasattr(ci_checks, "_ruff_cmd")
+        and ci_checks._ruff_cmd() in ([sys.executable, "-m", "ruff"], ["ruff"])
+        and '"-m", "ruff"' in (ROOT / ".github" / "scripts" / "ci_checks.py").read_text(encoding="utf-8")
+    )
+
     return {
         "当前仓库 ruff E9,F63,F7 必绿": (repo_errs == [], repo_errs),
         "临时 git 仓库仅新行 F821 报错且不误报历史未改动行": (
             len(diff_errs) == 1 and "line=5::[F821]" in diff_errs[0] and "line=2::" not in diff_errs[0],
             diff_errs,
+        ),
+        "requirements-dev.txt 包含 ruff 且 ci_checks 支持 python -m ruff 调用": (
+            has_dev_ruff and ruff_cmd_ok,
+            (has_dev_ruff, ci_checks._ruff_cmd() if hasattr(ci_checks, "_ruff_cmd") else None),
         ),
     }
 
