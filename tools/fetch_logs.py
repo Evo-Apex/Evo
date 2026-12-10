@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,8 +46,8 @@ def download(code, dest, local=False):
     return True
 
 
-def time_range(path):
-    """日志里第一行和最后一行带时间的那一行的时间：(开始, 结束)；没有返回 (None, None)。"""
+def time_range(path, trial_results=None):
+    """返回日志的起止时间，顺路收集带时间的试录摘要。"""
     first = last = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -54,11 +55,13 @@ def time_range(path):
             if m:
                 first = first or m.group(1)
                 last = m.group(1)
+                if trial_results is not None and line[m.end():].startswith(" 试录结果："):
+                    trial_results.append(line.rstrip())
     return first, last
 
 
 def report(folder):
-    """打印解压出来的东西：问题描述、info.txt、每个日志的时间范围。"""
+    """打印问题描述、电脑信息、日志时间范围和最近的试录结果。"""
     folder = Path(folder)
     note = folder / "feedback.txt"
     print("\n[问题描述]")
@@ -69,11 +72,16 @@ def report(folder):
     logs = sorted((folder / "evo_logs").glob("evo.log*"),
                   key=lambda p: -int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0)
     print("\n[日志]（从旧到新）")
+    trials = deque(maxlen=10)
     for path in logs:
-        start, end = time_range(path)
+        start, end = time_range(path, trials)
         print(f"  {path.name}：{start or '-'} 到 {end or '-'}（{path.stat().st_size // 1024} KB）")
     if not logs:
         print("  （没有日志文件）")
+    if trials:
+        print("\n[最近的试录结果]")
+        for line in trials:
+            print("  " + line)
 
 
 def main():

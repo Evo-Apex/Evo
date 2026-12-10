@@ -72,6 +72,24 @@
   </form>
   {% endif %}
 
+  <form method="post" action="{{ url_for('recordings.start_record_test') }}" class="setting rec-group" id="rec-test-form"
+        data-status="{{ url_for('recordings.record_test_status') }}" data-video="{{ url_for('recordings.record_test_video') }}"
+        data-stop="{{ url_for('recordings.stop_record_test') }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <div class="setting-text">
+      <div class="setting-name">试录</div>
+      <div class="setting-desc" id="rec-test-desc">按已保存的设置试录，手动停止。{% if rec.strategy == 'evo' %}找不到 Apex 时会录整个屏幕。{% endif %}</div>
+      <div class="setting-desc" id="rec-test-status" role="status" aria-live="polite"></div>
+    </div>
+    <div class="setting-actions">
+      <button type="button" class="btn" id="rec-test-button" aria-describedby="rec-test-desc">开始试录</button>
+      <button type="button" class="btn" id="rec-test-save" disabled>停止并存</button>
+      <button type="button" class="btn" id="rec-test-discard" disabled>停止并删</button>
+    </div>
+  </form>
+  <video id="rec-test-video" controls playsinline preload="metadata" aria-label="试录回放" hidden
+         style="width:100%;max-height:360px"></video>
+
   {% if rec.enabled %}
   {# 从哪里开始录（2026-12-01 用户要的，默认跳伞时；panel_recordings.save_start、recorder.start_point）：改了就存，下面一行说明跟着选的换 #}
   <form method="post" action="{{ url_for('recordings.save_start') }}" class="setting rec-group" id="rec-start-form" data-autosave>
@@ -665,5 +683,89 @@
     })();
   </script>
   {% endif %}
+  <script>
+    (function () {
+      var form = document.getElementById("rec-test-form");
+      var button = document.getElementById("rec-test-button");
+      var save = document.getElementById("rec-test-save"), discard = document.getElementById("rec-test-discard");
+      var status = document.getElementById("rec-test-status");
+      var video = document.getElementById("rec-test-video");
+      var seq = 0, phase = "idle";
+
+      function say(message, error) {
+        status.classList.toggle("update-error", !!error);
+        if (status.textContent !== message) status.textContent = message;
+      }
+      function controls(state) {
+        phase = state;
+        button.disabled = ["starting", "recording", "saving"].includes(state);
+        save.disabled = discard.disabled = state !== "recording";
+        form.setAttribute("aria-busy", String(state === "starting" || state === "saving"));
+      }
+      function unavailable(run) {
+        if (run !== seq) return;
+        say("试录状态读取失败", true);
+        if (phase === "starting" || phase === "saving" || phase === "recording") {
+          setTimeout(function () { if (run === seq) poll(run); }, 1000);
+        }
+      }
+      function poll(run) {
+        fetch(form.dataset.status, {cache: "no-store"}).then(function (r) {
+          if (!r.ok) throw new Error();
+          return r.json();
+        }).then(function (s) {
+          if (run !== seq) return;
+          var active = ["starting", "recording", "saving"].includes(s.state);
+          controls(s.state);
+          if (s.state === "starting") say("正在准备试录…");
+          else if (s.state === "recording") say("正在录制，已录 " + Math.floor(s.elapsed) + " 秒");
+          else if (s.state === "saving") say("正在处理试录视频…");
+          else if (s.state === "error") say("试录失败：" + s.error, true);
+          else if (s.state === "discarded") say("试录已丢弃");
+          else if (s.state === "done") {
+            say("试录完成 · " + s.summary);
+            if (!video.getAttribute("src")) {
+              video.src = form.dataset.video + "?t=" + Date.now();
+              video.hidden = false;
+            }
+          }
+          if (active) setTimeout(function () { if (run === seq) poll(run); }, 250);
+        }).catch(function () { unavailable(run); });
+      }
+      function submit(url, data) {
+        var run = ++seq;
+        fetch(url, {method: "POST", body: data, headers: {"X-Evo-Fetch": "1"}})
+          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (!r.ok) say(r.error, true);
+            poll(run);
+          }).catch(function () { unavailable(run); });
+      }
+      button.addEventListener("click", function () {
+        if (video.getAttribute("src")) {
+          video.pause();
+          video.hidden = true;
+          video.removeAttribute("src");
+          video.load();
+        }
+        controls("starting");
+        say("正在准备试录…");
+        submit(form.action, new FormData(form));
+      });
+      function stop(keep) {
+        var data = new FormData(form);
+        data.set("keep", keep);
+        controls("saving");
+        say("正在结束试录…");
+        submit(form.dataset.stop, data);
+      }
+      save.addEventListener("click", function () { stop("1"); });
+      discard.addEventListener("click", function () { stop("0"); });
+      video.addEventListener("error", function () {
+        if (!video.hidden) say("试录已完成，视频无法回放", true);
+      });
+      poll(seq);
+    })();
+  </script>
 </section>
 {% endif %}

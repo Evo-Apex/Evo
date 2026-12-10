@@ -742,6 +742,129 @@ def mic_test_checks(client, token):
     return out
 
 
+def trial_recording_checks(client, token):
+    """试录走真实的面板路由和后台流程，只换掉 OBS 和系统采样。"""
+    import game_detect
+
+    out, chosen, cancelled = {}, [], []
+    release = threading.Event()
+    settings = {**app_settings.load(), "recording_enabled": False, "recording_strategy": "evo",
+                "recording_source": "desktop", "recording_fps": 60}
+    watch = mock.Mock()
+    watch.text.return_value = "电脑：可用内存 8.0 GB；内置 OBS：CPU 3% 个核"
+
+    class FakeRecording:
+        lost = False
+
+        def __init__(self, ffmpeg, options, folder, log, rules, settings=None, **kwargs):
+            self.options, self.folder, self.settings = options, Path(folder), settings
+
+        def start(self, pid):
+            chosen.append((pid, self.options, self.settings, self.folder))
+            if not release.wait(3):
+                raise RuntimeError("测试未放行")
+            if self.settings and self.settings.get("recording_obs", {}).get("port") == 4444:
+                raise recorder.RecordingUnavailable("OBS 已经在录了")
+
+        def poll(self):
+            pass
+
+        def finish(self):
+            video = self.folder / "test.mp4"
+            video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\0" * 100)
+            recorder.write_sidecar(video, {"duration": 10.0, "size": [1280, 720], "encoder": "h264_texture_amf"})
+            return video
+
+        def abort(self):
+            cancelled.append(self.folder)
+
+    url = "/settings/recording/test"
+    video_url = "/settings/recording/test-video"
+
+    stop_url = url + "/stop"
+
+    def wait_state(*expected):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = client.get(url).get_json()
+            if state and state["state"] in expected:
+                return state
+            time.sleep(0.02)
+        return {}
+
+    with (tempfile.TemporaryDirectory() as tmp,
+          mock.patch.object(panel_recordings, "RECORD_TEST_DIR", Path(tmp), create=True),
+          mock.patch.object(panel_recordings, "recording_test", panel_recordings.RecordingTest()),
+          mock.patch.object(app_settings, "load", side_effect=lambda: settings.copy()),
+          mock.patch.object(game_detect, "processes", return_value=[(123, "r5apex.exe")]),
+          mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg.exe"),
+          mock.patch.object(obs_engine, "EmbeddedRecording", FakeRecording),
+          mock.patch.object(obs_engine.obs_control, "ObsRecording", FakeRecording),
+          mock.patch.object(obs_engine.system_load, "Watch", return_value=watch),
+          mock.patch.object(panel_recordings.log, "info") as log):
+        box = section(client.get("/settings").get_data(as_text=True))
+        first = client.post(url, data={"token": token})
+        out["试录路由已接入设置页"] = first.status_code == 200 and 'id="rec-test-button"' in box
+        if first.status_code != 200:
+            return out
+        try:
+            preparing = client.get(url).get_json()
+            duplicate = client.post(url, data={"token": token}).get_json()
+            forbidden = client.post(url).status_code
+            before = client.get(video_url).status_code
+        finally:
+            release.set()
+        recording = wait_state("recording")
+        time.sleep(0.15)
+        still_recording = client.get(url).get_json()
+        unauthorized_stop = client.post(stop_url, data={"keep": "1"}).status_code
+        stopped = client.post(stop_url, data={"token": token, "keep": "1"}).get_json() or {}
+        first_done = wait_state("done", "error")
+        out["试录等待手动停止，提供已录时间，停止接口校验口令"] = (
+            recording.get("state") == still_recording.get("state") == "recording"
+            and still_recording.get("elapsed", -1) > 0 and unauthorized_stop == 403 and stopped.get("ok") is True)
+        with client.get(video_url, headers={"Range": "bytes=4-7"}) as clip:
+            out["试录关着自动录像也可开始；重复点不会重录；临时视频支持回放和拖动"] = (
+                first.get_json()["ok"] and preparing["state"] == "starting" and not duplicate["ok"]
+                and forbidden == 403 and before == 404 and first_done.get("state") == "done"
+                and clip.status_code == 206 and clip.data == b"ftyp" and clip.mimetype == "video/mp4")
+        own_obs = {"port": 4456, "password": "fake-test-password"}
+        settings.update(recording_strategy="obs", recording_obs=own_obs, recording_fps=30)
+        second = client.post(url, data={"token": token}).get_json()
+        wait_state("recording")
+        discarded = client.post(stop_url, data={"token": token, "keep": "0"}).get_json() or {}
+        second_done = wait_state("discarded", "error")
+        out["停止并删后不提供回放，临时目录已经清理"] = (
+            discarded.get("ok") is True and second_done.get("state") == "discarded"
+            and client.get(video_url).status_code == 404 and cancelled == [chosen[-1][3]]
+            and not chosen[-1][3].exists())
+        out["每次试录用最新的录制策略、设置和独立目录"] = (
+            second["ok"] and second_done.get("state") == "discarded" and len(chosen) == 2
+            and chosen[0][0] == 123 and chosen[0][1].fps == 60 and chosen[0][1].source == "desktop"
+            and chosen[0][2] is None and chosen[1][2]["recording_obs"] == own_obs
+            and chosen[1][1].fps == 30 and chosen[0][3] != chosen[1][3])
+        settings["recording_obs"] = {**own_obs, "port": 4444}
+        client.post(url, data={"token": token})
+        failed = wait_state("error")
+        lines = [str(call.args) for call in log.call_args_list if "试录结果：" in str(call.args)]
+        out["试录复用系统采样，写入成功和失败摘要；自己的 OBS 在录时只报原因"] = (
+            watch.start.call_count == watch.text.call_count == watch.close.call_count == 2
+            and len(lines) == 3 and "已丢弃" in lines[1] and all("fake-test-password" not in line for line in lines)
+            and "可用内存" in lines[0] and "1280×720" in lines[0]
+            and failed.get("state") == "error" and "OBS 已经在录" in failed.get("error", "")
+            and client.get(video_url).status_code == 404 and len(cancelled) == 1)
+
+        settings["recording_obs"] = own_obs
+        restarted = client.post(url, data={"token": token}).get_json()
+        active = wait_state("recording")
+        panel_recordings.recording_test.close()
+        closed = client.get(url).get_json()
+        out["退出 Evo 时停止活动的试录并清理临时视频"] = (
+            restarted["ok"] and active.get("state") == "recording" and closed.get("state") == "discarded"
+            and cancelled[-1] == chosen[-1][3] and not chosen[-1][3].exists())
+    return out
+
+
 def mic_device_checks(client, token):
     """设置页"麦克风设备"（反馈版 #19，2026-12-05 用户定的：一直显示、不写说明）：假装有两个麦克风（耳机上的、
     NGENUITY 的虚拟麦克风，默认通信设备是虚拟的那个）。录麦克风的开关关着时调用。"""
@@ -1206,6 +1329,7 @@ def settings_checks(client, token, base):
             saved.get_json() == {"ok": True, "volume": 150} and wrong == [400, 400, 400]
             and app_settings.get("recording_mic_volume") == 150 and ">150%</output>" in box)
         out.update(mic_test_checks(client, token))
+        out.update(trial_recording_checks(client, token))
         note(client, "/settings/recording/mic", {"on": "0"}, token)
         out.update(mic_device_checks(client, token))
         note(client, "/settings/recording/quality", good, token)  # 改回默认，后面的检查照旧

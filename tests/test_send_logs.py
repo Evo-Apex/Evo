@@ -410,11 +410,28 @@ def _panel_checks(base):
     return out
 
 
-def fetch_checks():
-    return {"下载脚本：短码大小写、空格、横线都认；有 I、L、O、0、1 或位数不对的不认": (
+def fetch_checks(info):
+    out = {"下载脚本：短码大小写、空格、横线都认；有 I、L、O、0、1 或位数不对的不认": (
         fetch_logs.normalize(" krn8-j5 ") == "KRN8J5" and fetch_logs.normalize("K7Q2F9") == "K7Q2F9"
         and fetch_logs.normalize("O0IL11") is None and fetch_logs.normalize("K7Q2F") is None
         and fetch_logs.normalize("K7Q2F9X") is None)}
+    old = "2026-12-10 10:00:00 试录结果：Evo 内置 OBS · 失败：找不到 ffmpeg"
+    new = "2026-12-10 10:05:00 试录结果：OBS · 成功 · 10.0 秒 · 电脑：可用内存 8.0 GB"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        logs = folder / "source"
+        logs.mkdir()
+        (logs / "evo.log.1").write_text(old + "\n", encoding="utf-8")
+        (logs / "evo.log").write_text(new + "\n", encoding="utf-8")
+        data, _ = send_logs.build_zip(log_dir=logs, info=info, obs_folder=folder / "no-obs")
+        with zipfile.ZipFile(io.BytesIO(data)) as zipped:
+            zipped.extractall(folder)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            fetch_logs.report(folder)
+        text = output.getvalue()
+        out["试录摘要跟着 evo.log 导出；开发工具列出轮换日志和当前日志里的结果"] = (
+            old in text and new in text and text.index(old) < text.index(new))
+    return out
 
 
 def main():
@@ -429,7 +446,7 @@ def main():
         checks.update(upload_checks(base))
         checks.update(desktop_checks())
         checks.update(panel_checks(base))
-        checks.update(fetch_checks())
+        checks.update(fetch_checks(info))
     finally:
         telemetry.STATS_URL = url
         server.shutdown()
