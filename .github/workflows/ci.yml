@@ -4,7 +4,23 @@ on:
   pull_request:
     branches: [main, beta]
     types: [opened, synchronize, reopened]
+  push:
+    branches: [beta]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "PRIVACY.md"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "LICENSE"
   workflow_dispatch:
+
+# 同 PR 重推与 beta 连合只跑最新提交；手动触发按 run_id 独立分组不互相取消
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 permissions:
   contents: read
