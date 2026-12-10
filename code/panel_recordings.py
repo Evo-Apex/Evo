@@ -82,9 +82,10 @@ import highlights
 import modes
 import obs_control
 import obs_engine
+import paths
 import recorder
 import storage
-from paths import DATA_DIR, EXE_DIR
+from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
 # 写了等于没写（2026-11-29：5060 的玩家升到 0.7.5 检测不过，发来的 evo.log 里看不到原因）
@@ -830,7 +831,7 @@ def thumb():
         abort(404)
     jpg = path.with_suffix(".jpg")
     if not jpg.exists():  # 录完时没截成（或者是以前的录像）：现在截一张存着
-        ffmpeg = recorder.find_ffmpeg(app_settings.get("recording_ffmpeg"), DATA_DIR)
+        ffmpeg = recorder.find_ffmpeg(DATA_DIR)
         item = load(path)
         if not ffmpeg or not recorder.make_thumbnail(
                 ffmpeg, path, recorder.thumbnail_time([{"t": e["t"]} for e in item["events"]], item["duration"])):
@@ -1148,7 +1149,7 @@ def show():
 # ---------- 设置页"录像"一栏 ----------
 
 def _ffmpeg():
-    return recorder.find_ffmpeg(app_settings.get("recording_ffmpeg"), DATA_DIR)
+    return recorder.find_ffmpeg(DATA_DIR)
 
 
 def _obs_dir():
@@ -1272,19 +1273,23 @@ def quality_labels(rules, native, size, fps, codec):
 
 
 def folder_problem(raw):
-    """选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。"""
+    r"""选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。
+    2026-12-06：写成 `D:\Evo 录像` 这样的完整路径就行，网络盘也认；只拒 `\\?\` / `\\.\` 开头的设备路径和相对路径
+    （`data_move._inside` 比较前先 norm_path，程序文件夹检查绕不过去）。"""
     if not raw:
         return "请先选一个文件夹"
     target = Path(raw)
     if not target.is_absolute() or not target.drive:
         return "请写完整的路径，比如 D:\\Evo 录像"
+    if not local_absolute(raw):
+        return "请写完整的路径，比如 D:\\Evo 录像（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
     if data_move._inside(target, EXE_DIR):
         return "这里在 Evo 的程序文件夹里，换新版本时会被一起删掉，请选程序文件夹外面的地方"
     return data_move._writable(target)
 
 
 def _same(a, b):
-    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+    return paths.same_path(a, b)
 
 
 def _free_text(base):
