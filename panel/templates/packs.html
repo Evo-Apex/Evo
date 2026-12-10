@@ -1,0 +1,323 @@
+{# 开箱页：火花保底、箱型汇总、流水和截图核对。 #}
+{% extends "base.html" %}
+{% block title %}开箱 · Evo{% endblock %}
+
+{% macro list_url(kind=pack_type, filter=record_filter, p=1, opened=none) -%}
+{{ url_for('packs.page', type=kind, pending='1' if filter == 'pending' else none,
+           heirloom='1' if filter == 'heirloom' else none, page=p if p > 1 else none, open=opened) }}
+{%- endmacro %}
+
+{% macro fields(quantity=none, selected=none, heirloom=false) -%}
+<div class="form-grid packs-fields" data-pack-fields>
+  <label class="field">
+    数量
+    <input class="num" type="number" name="quantity" min="1" max="9999" step="1"
+           value="{{ quantity if quantity is not none else '' }}" required>
+  </label>
+  <label class="field">
+    箱型
+    <select name="pack_type">
+      {% if selected == unknown_type %}<option value="{{ unknown_type }}" selected>{{ unknown_type }}</option>{% endif %}
+      {% for kind in type_options %}
+      <option value="{{ kind }}"{% if kind == selected %} selected{% endif %}>{{ kind }}</option>
+      {% endfor %}
+      <option value="">自定义活动箱…</option>
+    </select>
+  </label>
+  <label class="field packs-custom" hidden>
+    活动箱名称
+    <input type="text" name="custom_type" disabled>
+  </label>
+</div>
+<label class="check packs-heirloom-check">
+  <input type="checkbox" name="heirloom" value="1"{{ ' checked' if heirloom }}>
+  开出传家宝碎片
+</label>
+{%- endmacro %}
+
+{% block content %}
+{% if summary.pending_count %}
+<a class="banner-warn" href="{{ list_url(kind=none, filter='pending') }}">
+  <strong>有 <span class="num">{{ summary.pending_count }}</span> 次开箱待核对</strong>
+  <span class="push-right">查看待核对 →</span>
+</a>
+{% endif %}
+
+<div class="packs-top">
+  <section class="card packs-spark-card">
+    <div class="card-head">
+      <h2 id="packs-spark-title">火花保底进度</h2>
+      {% if not all_accounts and summary.heirloom_count %}<span class="tag-heirloom">已出 {{ summary.heirloom_count }} 次传家宝</span>{% endif %}
+    </div>
+    {% if all_accounts %}
+    <p class="note">火花保底按游戏账号计算。请在侧边栏选择一个账号，查看进度或设置初始包数。</p>
+    {% else %}
+    <div class="packs-spark-value"><span class="num">{{ summary.spark_count }}</span><span class="num packs-spark-target"> / {{ summary.spark_target }}</span></div>
+    <div class="progress" role="progressbar" aria-labelledby="packs-spark-title" aria-valuemin="0"
+         aria-valuemax="{{ summary.spark_target }}" aria-valuenow="{{ [summary.spark_count, summary.spark_target]|min }}">
+      <div class="progress-bar" style="width: {{ summary.spark_percent }}%"></div>
+    </div>
+    {% if summary.heirloom_count %}
+    <p class="note">{{ summary.last_heirloom_at[:16] }} 出传家宝碎片后已重置保底 · 历史累计常规箱 {{ summary.spark_total }} 包</p>
+    {% else %}
+    <p class="note">距离保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包。</p>
+    <form class="packs-pity-form" method="post" action="{{ url_for('packs.save_pity_base') }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+      <label class="field">
+        用 Evo 之前，上次出传家宝以后开了多少包
+        <input class="num" type="number" name="pity_base" min="0" max="{{ summary.spark_target - 1 }}" step="1"
+               value="{{ pity_base }}" required>
+      </label>
+      <button type="submit" class="btn">保存</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  <section class="card packs-overview-card">
+    <div class="card-head">
+      <h2>开箱概览</h2>
+      <button type="button" class="btn btn-primary" data-pack-manual aria-haspopup="dialog">手动补记</button>
+    </div>
+    <dl class="packs-stats">
+      <div><dt>累计开箱</dt><dd class="num">{{ summary.total }}</dd></div>
+      <div><dt>已确认次数</dt><dd class="num">{{ summary.batch_count - summary.pending_count }}</dd></div>
+      <div><dt>待核对</dt><dd class="num{{ ' packs-pending' if summary.pending_count }}">{{ summary.pending_count }}</dd></div>
+    </dl>
+  </section>
+</div>
+
+<section class="card packs-types-card">
+  <div class="card-head"><h2>箱型分类统计</h2></div>
+  <div class="packs-chips">
+    <a class="pack-chip" href="{{ list_url(kind=none) }}"{% if not pack_type %} aria-current="true"{% endif %}>
+      全部箱型 <span class="num">{{ summary.total }}</span>
+    </a>
+    {% for kind in summary.type_counts %}
+    <a class="pack-chip" href="{{ list_url(kind=kind.pack_type) }}"{% if pack_type == kind.pack_type %} aria-current="true"{% endif %}>
+      {{ kind.pack_type }}
+      {% if kind.pack_type != unknown_type %}<span class="packs-chip-kind">{{ '火花' if kind.counts_for_spark else '活动' }}</span>{% endif %}
+      <span class="num">{{ kind.total }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card list-card packs-list">
+  <div class="card-head">
+    <h2>开箱记录</h2>
+    <div class="seg" aria-label="筛选开箱记录">
+      {% for filter, label in [('all', '全部'), ('pending', '待核对'), ('heirloom', '传家宝')] %}
+      <a href="{{ list_url(filter=filter) }}"{% if record_filter == filter %} class="on" aria-current="true"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="stats-table packs-table">
+      <thead>
+        <tr><th scope="col">时间</th><th scope="col">箱型</th><th scope="col" class="right">数量</th>
+          <th scope="col">来源</th><th scope="col">状态</th><th scope="col" class="right">操作</th></tr>
+      </thead>
+      <tbody>
+      {% for batch in batches %}
+      {% set opened = batch.batch_id == detail_id %}
+      {% set pending = batch.status == 'pending' %}
+      {% set row_url = list_url(p=page, opened=none if opened else batch.batch_id) %}
+      <tr id="pack-{{ batch.batch_id }}" class="pack-row{{ ' heirloom' if batch.heirloom }}{{ ' open' if opened }}">
+        <td class="num">{{ batch.recorded_at[:16] }}</td>
+        <th scope="row" class="packs-type-name">
+          {{ batch.pack_type }}
+          {% if batch.heirloom %}<span class="tag-heirloom">传家宝碎片</span>{% endif %}
+        </th>
+        <td class="num right">{{ batch.quantity if batch.quantity is not none else '—' }}</td>
+        <td>{{ '手动' if batch.source == 'manual' else '自动' }}</td>
+        <td>{% if pending %}<span class="tag-review">待核对</span>{% else %}已确认{% endif %}</td>
+        <td class="right">
+          <a class="detail-toggle" href="{{ row_url }}" aria-expanded="{{ 'true' if opened else 'false' }}">
+            {{ '收起' if opened else ('核对' if pending else '详情') }}
+          </a>
+        </td>
+      </tr>
+      {% if opened %}
+      <tr class="detail-row">
+        <td colspan="6">
+          <div class="detail{{ ' detail-review' if pending }}">
+            {% if batch.source == 'auto' or shots %}
+            <div class="evidence packs-receipts">
+              {% for kind, label in [('qty', '数量截图'), ('reward', '奖励截图')] %}
+              <div>
+                {% if kind in shots %}
+                {% set preview = url_for('packs.shot', batch_id=batch.batch_id, kind=kind) %}
+                <a class="packs-shot" href="{{ preview }}" data-pack-shot aria-haspopup="dialog">
+                  <img src="{{ preview }}" alt="">
+                  <span class="evidence-title">{{ label }}</span>
+                </a>
+                {% else %}
+                <div class="evidence-empty">暂无{{ label }}</div>
+                {% endif %}
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+            <div class="edit">
+              {% if batch.player_name or batch.edited %}<p class="note">{{ batch.player_name or '' }}{% if batch.edited %}{{ ' · ' if batch.player_name }}已修改{% endif %}</p>{% endif %}
+              {% if pending and batch.reason %}<p class="note packs-pending">{{ batch.reason }}</p>{% endif %}
+              <form id="pack-edit-{{ batch.batch_id }}" method="post" action="{{ url_for('packs.edit', batch_id=batch.batch_id) }}">
+                <input type="hidden" name="token" value="{{ token }}">
+                <input type="hidden" name="next" value="{{ list_url(p=page, opened=batch.batch_id) }}">
+                {{ fields(batch.quantity, batch.pack_type, batch.heirloom) }}
+              </form>
+              <div class="actions">
+                <form method="post" action="{{ url_for('packs.delete', batch_id=batch.batch_id) }}"
+                      onsubmit="return confirm('确定删除这次开箱记录吗？删除后无法恢复。')">
+                  <input type="hidden" name="token" value="{{ token }}">
+                  <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+                  <button type="submit" class="btn">删除这次</button>
+                </form>
+                <button type="submit" form="pack-edit-{{ batch.batch_id }}" class="btn btn-primary">{{ '确认这次' if pending else '保存修改' }}</button>
+              </div>
+            </div>
+          </div>
+        </td>
+      </tr>
+      {% endif %}
+      {% else %}
+      <tr><td colspan="6" class="empty">{{ '开着 Evo 去游戏里开箱，会自动记在这里' if not summary.batch_count else '没有符合条件的开箱记录' }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    <span>共 <span class="num">{{ total }}</span> 次{% if pages > 1 %} · 第 <span class="num">{{ page }} / {{ pages }}</span> 页{% endif %}</span>
+    {% if pages > 1 %}
+    <div class="push-right pager-buttons">
+      {% if page > 1 %}<a class="btn" href="{{ list_url(p=page - 1) }}">上一页</a>{% else %}<span class="btn disabled">上一页</span>{% endif %}
+      {% if page < pages %}<a class="btn" href="{{ list_url(p=page + 1) }}">下一页</a>{% else %}<span class="btn disabled">下一页</span>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<dialog id="pack-manual-dialog" class="dialog card" aria-labelledby="pack-manual-title">
+  <form method="post" action="{{ url_for('packs.manual') }}">
+    <h2 id="pack-manual-title">手动补记</h2>
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url(p=page, opened=detail_id) }}">
+    {{ fields() }}
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-pack-close>取消</button>
+      <button type="submit" class="btn btn-primary">保存</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="pack-shot-dialog" class="dialog card packs-shot-dialog" aria-labelledby="pack-shot-title">
+  <div class="dialog-body">
+    <div class="card-head">
+      <h2 id="pack-shot-title">开箱截图</h2>
+      <button type="button" class="btn" data-pack-close>关闭</button>
+    </div>
+    <img alt="">
+  </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (() => {
+    const manual = document.getElementById("pack-manual-dialog");
+    const manualNext = manual.querySelector('input[name="next"]');
+    const shot = document.getElementById("pack-shot-dialog");
+    const shotImage = shot.querySelector("img");
+    const table = document.querySelector(".packs-table");
+    const inApp = document.documentElement.classList.contains("in-app");
+    const scroller = inApp ? document.body : document.scrollingElement;
+    let latestToggle = 0;
+
+    function revealDetail(detail, row) {
+      const top = inApp ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
+      const bottom = top + scroller.clientHeight;
+      const rect = detail.getBoundingClientRect();
+      if (rect.bottom <= bottom) return false;
+      if (rect.height < scroller.clientHeight) {
+        detail.scrollIntoView({ block: "nearest" });
+      } else if (rect.top >= bottom) {
+        // 一屏放不下时，只露出详情的开头，避免 nearest 把整块详情顶到顶部。
+        scroller.scrollTop += rect.top - bottom + row.offsetHeight;
+      }
+      return true;
+    }
+
+    document.querySelector("[data-pack-manual]").addEventListener("click", () => manual.showModal());
+    table.addEventListener("click", async event => {
+      const link = event.target.closest("a");
+      if (!link) return;
+      if (link.matches("[data-pack-shot]")) {
+        event.preventDefault();
+        document.getElementById("pack-shot-title").textContent = link.textContent.trim();
+        shotImage.src = link.href;
+        shot.showModal();
+        return;
+      }
+      if (!link.matches(".detail-toggle") || event.defaultPrevented || event.button !== 0 ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+
+      event.preventDefault();
+      const request = ++latestToggle;
+      const rowId = link.closest(".pack-row").id;
+      const opening = link.getAttribute("aria-expanded") === "false";
+      try {
+        const response = await fetch(link.href, { credentials: "same-origin" });
+        if (!response.ok) throw new Error("开箱记录加载失败");
+        const html = await response.text();
+        if (request !== latestToggle) return;
+        const page = new DOMParser().parseFromString(html, "text/html");
+        const tbody = page.querySelector(".packs-table tbody");
+        const next = page.querySelector('#pack-manual-dialog input[name="next"]');
+        if (!tbody || !next) throw new Error("开箱记录页面不完整");
+
+        const scrollTop = scroller.scrollTop;
+        const hadFocus = document.activeElement === link;
+        table.tBodies[0].replaceWith(tbody);
+        manualNext.value = next.value;
+        history.replaceState(null, "", link.href);
+        const row = document.getElementById(rowId);
+        if (hadFocus) row?.querySelector(".detail-toggle")?.focus({ preventScroll: true });
+        scroller.scrollTop = scrollTop;
+
+        const detail = opening && tbody.querySelector(".detail-row");
+        if (!detail || revealDetail(detail, row)) return;
+
+        const images = Array.from(detail.querySelectorAll("img")).filter(img => !img.complete);
+        if (!images.length) return;
+        const restoredTop = scroller.scrollTop;
+        await Promise.all(images.map(img => img.decode().catch(() => {})));
+        if (request === latestToggle && scroller.scrollTop === restoredTop) revealDetail(detail, row);
+      } catch {
+        if (request === latestToggle) window.location.href = link.href;
+      }
+    });
+    shot.addEventListener("close", () => shotImage.removeAttribute("src"));
+    for (const dialog of [manual, shot]) {
+      dialog.querySelector("[data-pack-close]").addEventListener("click", () => dialog.close());
+      dialog.addEventListener("click", event => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+      });
+    }
+    document.addEventListener("change", event => {
+      const select = event.target;
+      if (!select.matches('[data-pack-fields] select[name="pack_type"]')) return;
+      const group = select.closest("[data-pack-fields]");
+      const input = group.querySelector("[name=custom_type]");
+      const custom = select.value === "";
+      input.closest("label").hidden = !custom;
+      input.disabled = !custom;
+      input.required = custom;
+      if (custom) input.focus();
+    });
+  })();
+</script>
+{% endblock %}

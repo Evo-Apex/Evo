@@ -1,0 +1,518 @@
+"""开箱库升级、保底、备份合并和开箱页（packs.html）的安全检查。"""
+
+import re
+from contextlib import closing
+from unittest.mock import patch
+from urllib.parse import quote
+
+from fake_game import BLACK, report  # 先设临时数据目录
+
+import app_settings
+import cloud_backup
+import pack_ocr
+import pack_storage
+import panel_app
+import paths
+import storage
+from pack_storage import save_receipt_webp
+
+
+def storage_checks(out, folder):
+    db = folder / "upgrade.db"
+    with closing(storage.connect(db)) as conn:
+        storage.insert_match(conn, {"ended_at": "2026-11-01 20:00:00", "kills": 7})
+        conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; PRAGMA user_version = 9;")
+    with closing(storage.connect(db)) as conn:
+        pack_storage.init_pack_tables(conn)
+        out["v9 升到 v10，保留原有对局，重复建表时保留传家宝列"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == 10
+            and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
+            and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
+        out["简体、繁体、英语的火花箱名归一，活动箱保留活动名"] = (
+            tuple(pack_ocr.load_packs_config()["spark_types"]) == pack_storage.SPARK_TYPES
+            and [pack_storage.normalize_pack_type(s) for s in (
+                "稀有", " RARE ", "史詩", "epic", "傳說", "LEGENDARY",
+                "表情动作", "表情動作", "emote", "EMOTE PACK", "测试活动箱")]
+            == ["稀有", "稀有", "史诗", "史诗", "传说", "传说",
+                "表情动作", "表情动作", "表情动作", "表情动作", "测试活动箱"])
+        shared = "packs/test.webp"
+        rare = pack_storage.insert_pack_batch(conn, 6, "rare", qty_shot=shared, reward_shot=shared)
+        emote = pack_storage.insert_pack_batch(conn, 2, "表情動作")
+        pending = pack_storage.insert_pack_batch(conn, None, "史詩", status="pending", qty_shot=shared)
+        pack_storage.insert_pack_batch(conn, 8, "测试活动箱", source="manual")
+        # 旧库里表情动作包曾按非火花存过 counts_for_spark=0，汇总仍须实时计入火花。
+        with conn:
+            conn.execute("UPDATE pack_type_counts SET counts_for_spark = 0 WHERE pack_type = '表情动作'")
+        summary = pack_storage.pack_summary(conn)
+        out["已确认数量计入类型汇总，火花累计常规与表情动作箱，待核对数量留空"] = (
+            (summary["total"], summary["spark_count"], summary["spark_remaining"], summary["pending_count"])
+            == (16, 8, 492, 1)
+            and pack_storage.pack_type_options(conn) == ["稀有", "史诗", "传说", "表情动作", "测试活动箱"]
+            and pack_storage.list_pack_batches(conn, "epic", only_pending=True)[1] == 1)
+        updated = pack_storage.update_pack_batch(conn, pending, 4, "LEGENDARY")
+        out["编辑时确认流水并刷新汇总，删除只返回无其他引用的凭证"] = (
+            updated and pack_storage.get_pack_batch(conn, pending)["edited"]
+            and pack_storage.pack_summary(conn)["spark_count"] == 12
+            and pack_storage.delete_pack_batch(conn, emote) == []
+            and pack_storage.delete_pack_batch(conn, rare) == []
+            and pack_storage.delete_pack_batch(conn, pending) == [shared]
+            and pack_storage.pack_summary(conn)["total"] == 8)
+
+    other = folder / "backup.db"
+    stamp = "2026-11-02 12:00:00"
+    with closing(storage.connect(db)) as conn:
+        pack_storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp)
+    with closing(storage.connect(other)) as conn:
+        pack_storage.insert_pack_batch(conn, 2, "rare", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 3, "史詩", recorded_at=stamp)
+    archive, _ = cloud_backup.make_archive(other)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        first = cloud_backup.merge("test-device", "2026-11-02", db)
+        repeated = cloud_backup.merge("test-device", "2026-11-02", db)
+    with closing(storage.connect(db)) as conn:
+        summary = pack_storage.pack_summary(conn)
+        out["云备份合并去重，重复合并不重复计入火花汇总"] = (
+            first["packs"] == 1 and repeated["packs"] == 0
+            and summary["batch_count"] == 3 and summary["spark_count"] == 5 and summary["total"] == 13)
+    with patch.object(cloud_backup, "merge", return_value=first):
+        client = panel_app.app.test_client()
+        reply = client.post("/account/merge", data={"token": panel_app.app.config["TOKEN"]},
+                            headers={"X-Requested-With": "XMLHttpRequest"}).get_json()
+        out["只合并开箱记录时，账户页按次数显示结果"] = (
+            reply["ok"] and "1 次开箱记录" in reply["text"])
+
+    same_second = folder / "same-second.db"
+    with closing(storage.connect(same_second)) as conn:
+        pack_storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号一", qty_shot=shared)
+        pack_storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号二", heirloom=True)
+    archive, _ = cloud_backup.make_archive(same_second)
+    merged = folder / "merged.db"
+    with closing(storage.connect(merged)):
+        pass
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        first = cloud_backup.merge("test-device", "2026-11-02", merged)
+        repeated = cloud_backup.merge("test-device", "2026-11-02", merged)
+    with closing(storage.connect(merged)) as conn:
+        rows = conn.execute("SELECT player_name, heirloom FROM pack_batches ORDER BY batch_id").fetchall()
+        summary = pack_storage.pack_summary(conn)
+        out["同秒、同数量、同箱型的两批都写进空库，保留碎片，重复合并加零批"] = (
+            (first["packs"], repeated["packs"]) == (2, 0)
+            and [tuple(row) for row in rows] == [("同秒账号一", 0), ("同秒账号二", 1)]
+            and (summary["total"], summary["spark_count"], summary["heirloom_count"]) == (4, 0, 1))
+
+    with closing(storage.connect(same_second)) as conn:
+        pack_storage.insert_pack_batch(conn, 2, "稀有", recorded_at=stamp, player_name="同秒账号一", qty_shot=shared)
+    archive, _ = cloud_backup.make_archive(same_second)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        first = cloud_backup.merge("test-device", "2026-11-02", merged)
+        repeated = cloud_backup.merge("test-device", "2026-11-02", merged)
+    with closing(storage.connect(merged)) as conn:
+        out["全字段相同的流水按出现次数补齐，已有一次、备份两次只增一批"] = (
+            (first["packs"], repeated["packs"]) == (1, 0)
+            and pack_storage.pack_summary(conn)["batch_count"] == 3)
+
+
+def route_v10_checks(out, folder):
+    """2026-11-07 的 0.5.5b 行进路线测试版留下的库：版本号已经是 10，有路线表，没有开箱表。"""
+    db = folder / "route-v10.db"
+    with closing(storage.connect(db)) as conn:
+        storage.insert_match(conn, {"ended_at": "2026-11-07 20:00:00", "kills": 3})
+        conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
+                           "CREATE TABLE match_routes (id INTEGER PRIMARY KEY); PRAGMA user_version = 10;")
+    with closing(storage.connect(db)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        pack_storage.insert_pack_batch(conn, 5, "稀有", recorded_at="2026-12-10 20:00:00")
+        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表，版本号不变，原有对局和路线表都在"] = (
+            {"pack_batches", "pack_type_counts", "match_routes"} <= tables
+            and conn.execute("PRAGMA user_version").fetchone()[0] == 10
+            and storage.get_match(conn, 1)["kills"] == 3 and pack_storage.pack_summary(conn)["spark_count"] == 5)
+
+
+def pity_checks(out, folder):
+    db = folder / "pity.db"
+    stamp = "2026-12-02 20:00:00"
+    with closing(storage.connect(db)) as conn:
+        pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
+        out["保底从已确认的常规箱开始累计"] = (
+            pack_storage.pack_summary(conn)["spark_count"] == 100)
+    with patch.object(storage, "SCHEMA_VERSION", 11), \
+         patch.dict(storage.MIGRATIONS, {11: [("加列", "matches", "test_v11_col", "TEXT")]}), \
+         closing(storage.connect(db)) as conn:
+        out["从 v10 打开时实际执行 v11 加列迁移，并更新 user_version"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == 11
+            and any(row["name"] == "test_v11_col" and row["type"] == "TEXT"
+                    for row in conn.execute("PRAGMA table_info(matches)")))
+    with closing(storage.connect(db)) as conn:
+        drop = pack_storage.insert_pack_batch(conn, 12, "稀有", recorded_at=stamp, heirloom=True)
+        after = pack_storage.pack_summary(conn)
+        by_type = {row["pack_type"]: row["total"] for row in after["type_counts"]}
+        out["确认碎片批次重置保底，出货批次 12 包仍计入历史累计和箱型汇总"] = (
+            after["spark_count"] == after["spark_percent"] == 0 and after["spark_remaining"] == 500
+            and after["spark_total"] == after["total"] == by_type["稀有"] == 112
+            and after["batch_count"] == 2 and after["heirloom_count"] == 1 and after["last_heirloom_at"] == stamp)
+        pack_storage.insert_pack_batch(conn, 5, "rare", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "哥斯拉", recorded_at=stamp)
+        summary = pack_storage.pack_summary(conn)
+        scoped = pack_storage.pack_summary(conn, name_keys=["anyone"])
+        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入"] = (
+            summary["spark_count"] == scoped["spark_count"] == 6
+            and summary["spark_remaining"] == 494 and summary["spark_percent"] == 1.2
+            and summary["spark_total"] == 118 and summary["total"] == 120 and summary["heirloom_count"] == 1)
+        pending = pack_storage.insert_pack_batch(conn, None, "稀有", status="pending", heirloom=True)
+        rows, count = pack_storage.list_pack_batches(conn, only_heirloom=True)
+        summary = pack_storage.pack_summary(conn)
+        out["待核对碎片可筛出，确认之前不参与保底重置"] = (
+            count == 2 and {row["batch_id"] for row in rows} == {pending, drop}
+            and summary["spark_count"] == 6 and summary["heirloom_count"] == 1 and summary["pending_count"] == 1)
+        pack_storage.update_pack_batch(conn, drop, 12, "稀有", heirloom=False)
+        out["取消原标记立即恢复保底累计"] = pack_storage.pack_summary(conn)["spark_count"] == 118
+        pack_storage.update_pack_batch(conn, drop, 12, "稀有", heirloom=True)
+        earlier = pack_storage.insert_pack_batch(conn, 3, "史诗", recorded_at="2026-12-01 20:00:00", heirloom=True)
+        newer = pack_storage.insert_pack_batch(conn, 8, "传说", recorded_at="2026-12-03 20:00:00", heirloom=True)
+        pack_storage.update_pack_batch(conn, newer, 8, "传说")
+        out["编辑时省略标记则保留，较晚日期优先于批次编号"] = (
+            earlier > drop and pack_storage.get_pack_batch(conn, newer)["heirloom"] == 1
+            and pack_storage.pack_summary(conn)["last_heirloom_at"] == "2026-12-03 20:00:00")
+        pack_storage.delete_pack_batch(conn, newer)
+        summary = pack_storage.pack_summary(conn)
+        out["删除最新碎片批次后按上一次碎片计算保底"] = (
+            summary["last_heirloom_at"] == stamp and summary["heirloom_count"] == 2 and summary["spark_count"] == 6
+            and summary["spark_total"] == 121 and summary["total"] == 123)
+
+
+def merge_overlap_checks(out, folder):
+    old_bak = folder / "old-pack-bak.db"
+    cur_db = folder / "cur-pack.db"
+    t_same = "2026-12-02 21:00:00"
+    with closing(storage.connect(old_bak)) as src:
+        pack_storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q1.webp", reward_shot="r1.webp")
+        pack_storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q2.webp", reward_shot="r2.webp")
+        pack_storage.insert_pack_batch(src, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q3.webp", reward_shot="r3.webp", heirloom=False)
+        pack_storage.insert_pack_batch(src, None, "稀有", status="pending", recorded_at="2026-12-02 21:01:00", player_name="A", qty_shot="q4.webp", reward_shot="r4.webp")
+    with closing(storage.connect(cur_db)) as dst:
+        # 本地已有同秒最后一批（且本地已补记碎片），以及已确认的 q4
+        pack_storage.insert_pack_batch(dst, 25, "稀有", recorded_at=t_same, player_name="A", qty_shot="q3.webp", reward_shot="r3-heirloom.webp", heirloom=True)
+        pack_storage.insert_pack_batch(dst, 2, "稀有", status="confirmed", recorded_at="2026-12-02 21:01:00", player_name="A", qty_shot="q4.webp", reward_shot="r4.webp")
+    archive, _ = cloud_backup.make_archive(old_bak)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        merged = cloud_backup.merge("test-device", "2026-12-02", cur_db)
+        merged_again = cloud_backup.merge("test-device", "2026-12-02", cur_db)
+    with closing(storage.connect(cur_db)) as dst:
+        s = pack_storage.pack_summary(dst)
+    out["云合并跳过旧备份的已核对/已标碎片批次，同秒补入较早批次仍保持保底顺序"] = (
+        merged["packs"] == 2 and merged_again["packs"] == 0
+        and (s["batch_count"], s["total"], s["pending_count"], s["heirloom_count"], s["spark_count"]) == (4, 77, 0, 1, 2))
+
+
+def panel_checks(out, folder):
+    db = folder / storage.DB_PATH.name
+    frame = BLACK[:24, :48]
+    qty = save_receipt_webp(frame)
+    reward = save_receipt_webp(frame + 50)
+    outside = paths.DATA_DIR / "outside.webp"
+    outside.write_bytes(paths.data_absolute(qty).read_bytes())
+    with closing(storage.connect(db)) as conn:
+        pending = pack_storage.insert_pack_batch(conn, None, "史詩", status="pending", qty_shot=qty, reward_shot=reward)
+        shared = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=qty)
+        unsafe = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot="packs/../outside.webp")
+        for _ in range(19):
+            pack_storage.insert_pack_batch(conn, 1, "史诗")
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        response = client.get("/packs")
+        html = response.get_data(as_text=True)
+        out["开箱页渲染 Evo 卡片、火花进度、筛选和原生弹窗，每页 20 次"] = (
+            response.status_code == 200 and len(re.findall(r'id="pack-\d+"', html)) == 20
+            and all(label in html for label in ("开箱 · Evo", "火花保底进度", "开箱概览", "箱型分类统计",
+                                                "开箱记录", 'id="pack-manual-dialog"', 'id="pack-shot-dialog"',
+                                                'href="/packs?pending=1"', 'href="/packs?page=2"')))
+        toggle_links = re.findall(r'class="detail-toggle" href="([^"]+)"', html)
+        out["详情链接保留普通导航，脚本原地更新表体和地址"] = (
+            len(toggle_links) == 20 and all(url.startswith("/packs?open=") and "#" not in url for url in toggle_links)
+            and all(code in html for code in ('fetch(link.href, { credentials: "same-origin" })',
+                                             'querySelector(".packs-table tbody")',
+                                             "table.tBodies[0].replaceWith(tbody)",
+                                             'history.replaceState(null, "", link.href)')))
+        html = client.get(f"/packs?type=epic&pending=1&open={pending}").get_data(as_text=True)
+        out["箱型与待核对筛选可叠加，展开待核对记录能看两张截图和确认表单"] = (
+            len(re.findall(r'id="pack-\d+"', html)) == 1
+            and 'class="detail-row"' in html and "确认这次" in html and "删除这次" in html
+            and "已确认次数" in html and "自动兼容简繁英界面" not in html and "（重置 500 保底进度）" not in html
+            and f'/packs/shot/{pending}/qty' in html and f'/packs/shot/{pending}/reward' in html)
+        filtered_url = f"/packs?type={quote('史诗')}&amp;pending=1"
+        out["收起链接和核对表单返回地址都没有跳转锚点"] = (
+            f'class="detail-toggle" href="{filtered_url}" aria-expanded="true"' in html
+            and html.count(f'name="next" value="{filtered_url}&amp;open={pending}"') == 2
+            and not re.search(r'#pack-\d+', html))
+        out["过大页码回到最后一页"] = (
+            len(re.findall(r'id="pack-\d+"', client.get("/packs?page=999999999999999999999").text)) == 2)
+        fields = {"quantity": "3", "pack_type": "", "custom_type": "哥斯拉", "next": "/packs?pending=1"}
+        denied = client.post("/packs/manual", data=fields)
+        manual = client.post("/packs/manual", data={**fields, "token": token})
+        invalid = client.post("/packs/manual", data={**fields, "token": token, "quantity": "10000",
+                                                     "next": "//another.host/packs"})
+        out["手动补记检查 CSRF、数量范围和返回地址"] = (
+            denied.status_code == 403 and manual.status_code == 302 and manual.location == "/packs?pending=1"
+            and invalid.status_code == 302 and invalid.location == "/packs")
+        edit = client.post(f"/packs/{pending}/edit", data={"quantity": "4", "pack_type": "LEGENDARY", "token": token})
+        with closing(storage.connect(db)) as conn:
+            rows, total = pack_storage.list_pack_batches(conn, "哥斯拉")
+            row = pack_storage.get_pack_batch(conn, pending)
+            out["补记生成手动已确认批次，编辑能确认原待核对记录"] = (
+                total == 1 and rows[0]["source"] == "manual" and rows[0]["status"] == "confirmed"
+                and rows[0]["app_version"] == storage.APP_VERSION == "0.8.5"
+                and edit.status_code == 302 and (row["pack_type"], row["quantity"], row["status"]) == ("传说", 4, "confirmed"))
+        with client.get(f"/packs/shot/{pending}/qty") as preview:
+            out["凭证返回 WebP，越界路径和非法截图类型返回 404"] = (
+                preview.status_code == 200 and preview.mimetype == "image/webp" and preview.data[8:12] == b"WEBP"
+                and client.get(f"/packs/shot/{unsafe}/qty").status_code == 404
+                and client.get(f"/packs/shot/{pending}/other").status_code == 404)
+        deleted = client.post(f"/packs/{pending}/delete", data={"token": token})
+        out["删除只清理无其他引用的截图，保留共用截图"] = (
+            deleted.status_code == 302 and paths.data_absolute(qty).is_file()
+            and not paths.data_absolute(reward).exists()
+            and client.get(f"/packs/shot/{pending}/qty").status_code == 404)
+        client.post(f"/packs/{shared}/delete", data={"token": token})
+        client.post(f"/packs/{unsafe}/delete", data={"token": token})
+        out["最后一条引用删除后清理 WebP，越界文件不被删除"] = (
+            not paths.data_absolute(qty).exists() and outside.is_file())
+
+        fields = {"quantity": "2", "pack_type": "稀有", "heirloom": "1", "token": token, "next": "/packs?heirloom=1"}
+        manual = client.post("/packs/manual", data=fields)
+        with closing(storage.connect(db)) as conn:
+            rows, count = pack_storage.list_pack_batches(conn, only_heirloom=True)
+            drop = rows[0]["batch_id"]
+        html = client.get("/packs?heirloom=1&pending=1").text
+        out["手动标记生效，传家宝单独筛选并标出红色行、碎片徽标与重置说明"] = (
+            manual.status_code == 302 and manual.location == "/packs?heirloom=1" and count == 1
+            and re.findall(r'id="pack-(\d+)"', html) == [str(drop)]
+            and all(label in html for label in ('class="pack-row heirloom"', '<span class="tag-heirloom">传家宝碎片</span>',
+                                                '已出 1 次传家宝', '后已重置保底 · 历史累计常规箱',
+                                                'href="/packs?heirloom=1" class="on"')))
+        html = client.get(f"/packs?heirloom=1&open={drop}").text
+        out["详情表单预勾选碎片，手动表单的同一选项默认不勾选"] = (
+            html.count('name="heirloom" value="1"') == 2 and html.count('name="heirloom" value="1" checked') == 1)
+        edit = client.post(f"/packs/{drop}/edit", data={key: value for key, value in fields.items() if key != "heirloom"})
+        out["详情取消勾选后从传家宝筛选消失"] = (
+            edit.status_code == 302 and "没有符合条件的开箱记录" in client.get(edit.location).text)
+        edit = client.post(f"/packs/{drop}/edit", data=fields)
+        out["详情重新勾选立即恢复传家宝标记"] = (
+            edit.status_code == 302 and f'id="pack-{drop}"' in client.get(edit.location).text)
+
+        out["开箱页沿用面板的防嵌入、安全响应头和本机访问检查"] = (
+            response.headers.get("X-Frame-Options") == "DENY"
+            and response.headers.get("Content-Security-Policy") == "frame-ancestors 'none'"
+            and response.headers.get("X-Content-Type-Options") == "nosniff"
+            and response.headers.get("Referrer-Policy") == "no-referrer"
+            and client.get("/packs", headers={"Host": "other.example"}).status_code == 403
+            and client.get("/packs", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+            and client.post("/packs/manual", data=fields,
+                            headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+            and client.post(f"/packs/{drop}/edit", data={**fields, "token": "错"}).status_code == 403
+            and client.post(f"/packs/{drop}/delete").status_code == 403)
+
+        label = '<pack data-label="纪念箱">'
+        with closing(storage.connect(db)) as conn:
+            escaped = pack_storage.insert_pack_batch(conn, 1, label, qty_shot=save_receipt_webp(frame))
+        html = client.get(f"/packs?open={escaped}").text
+        out["自定义箱型在列表和详情中经过 HTML 转义"] = (
+            "&lt;pack data-label=&#34;纪念箱&#34;&gt;" in html and label not in html)
+        source_shots = folder / "source-captures"
+        source_receipt = save_receipt_webp(frame, source_shots / "packs")
+        old_receipt = save_receipt_webp(frame, paths.DATA_DIR / "captures" / "packs")
+        with closing(storage.connect(db)) as conn:
+            source_batch = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=source_receipt)
+            old_batch = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=old_receipt)
+            malformed = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=b"packs/invalid.webp")
+        with patch.object(paths, "CAPTURES_DIR", source_shots):
+            with client.get(f"/packs/shot/{escaped}/qty") as installed:
+                out["源码运行只使用数据文件夹的 packs，不使用源码或旧数据截图目录"] = (
+                    re.fullmatch(r"packs/[0-9a-f]{32}\.webp", qty)
+                    and installed.status_code == 200
+                    and installed.headers.get("X-Content-Type-Options") == "nosniff"
+                    and client.get(f"/packs/shot/{source_batch}/qty").status_code == 404
+                    and client.get(f"/packs/shot/{old_batch}/qty").status_code == 404
+                    and client.post(f"/packs/{source_batch}/delete", data={"token": token}).status_code == 302
+                    and paths.data_absolute(source_receipt).is_file())
+        out["备份中非文本的凭证路径不可读取或删除对应文件"] = (
+            client.get(f"/packs/shot/{malformed}/qty").status_code == 404
+            and client.post(f"/packs/{malformed}/delete", data={"token": token}).status_code == 302)
+
+
+def account_checks(out, folder):
+    db = folder / "pack-accounts.db"
+    frame = BLACK[:24, :48]
+    shared = save_receipt_webp(frame + 60)
+    exclusive = save_receipt_webp(frame + 120)
+    token = panel_app.app.config["TOKEN"]
+
+    def match(conn, name, time):
+        return storage.insert_match(conn, {"player_name": name, "ended_at": f"2026-12-01 {time}:00"})
+
+    def row_ids(html):
+        return {int(value) for value in re.findall(r'id="pack-(\d+)"', html)}
+
+    def progress(html, value):
+        return f'<span class="num">{value}</span><span class="num packs-spark-target"> / 500</span>' in html
+
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+
+        def select(account):
+            return client.post("/account", data={"token": token, "account": account, "next": "/packs"},
+                               follow_redirects=True).text
+
+        def save_base(value, **extra):
+            return client.post("/packs/pity-base", data={"pity_base": value, "token": token, **extra})
+
+        empty = client.get("/packs").text
+        out["空表显示指定空状态文案和初始包数表单"] = (
+            "开着 Evo 去游戏里开箱，会自动记在这里" in empty
+            and "用 Evo 之前，上次出传家宝以后开了多少包" in empty
+            and "只累计" not in empty
+            and "共 <span class=\"num\">0</span> 次" in empty)
+        denied = client.post("/packs/pity-base", data={"pity_base": "120"})
+        bad_token = save_base("120", token="wrong")
+        bad_values = ("-1", "500", "1.5", "1_2", "1e2", "", "9" * 5000)
+        bad_replies = [save_base(value) for value in bad_values]
+        out["初始包数要求正确的 CSRF token 和 0 到 499 的整数"] = (
+            denied.status_code == bad_token.status_code == 403
+            and all(reply.status_code == 302 for reply in bad_replies)
+            and pack_storage.pity_bases(db.name) == {})
+        saved = save_base("120", next="//another.host/packs")
+        with closing(storage.connect(db)) as conn:
+            unknown = pack_storage.insert_pack_batch(conn, 3, "稀有", recorded_at="2026-12-01 19:00:00")
+        out["未识别账号的初始包数按 default 保存，拒绝站外返回地址"] = (
+            saved.status_code == 302 and saved.location == "/packs"
+            and pack_storage.pity_bases(db.name) == {"default": 120}
+            and progress(client.get("/packs").text, 123))
+
+        with closing(storage.connect(db)) as conn:
+            old_match = match(conn, "Old A", "20:00")
+            account_a = storage.accounts(conn)[0]["id"]
+            match(conn, "Player A", "20:10")
+            storage.sync_names(conn)
+            storage.answer_name(conn, "Player A", account_a)
+            # 历史名字的最后一局已删除，账号对照表仍然保有这个名字。
+            conn.execute("DELETE FROM matches WHERE match_id = ?", (old_match,))
+            conn.commit()
+            a = pack_storage.insert_pack_batch(conn, 4, "史诗", player_name="Old\tA", qty_shot=exclusive)
+            named_a = pack_storage.insert_pack_batch(conn, 2, "传说", player_name="Player A", qty_shot=shared)
+            unattributed = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="未归属")
+        one = client.get("/packs").text
+        out["一个账号时展示所有流水，首个账号承接默认值，只有常规箱计入保底"] = (
+            progress(one, 129) and row_ids(one) == {unknown, a, named_a, unattributed}
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120})
+        with closing(storage.connect(db)) as conn:
+            match(conn, "Player B", "20:20")
+            account_b = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player B")
+            b = pack_storage.insert_pack_batch(conn, 11, "稀有", player_name="Player B",
+                                               qty_shot=str(paths.data_absolute(shared)))
+            event_b = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="Player B")
+        html_b = select(str(account_b))
+        html_a = select(str(account_a))
+        out["切换账号隔离记录、所有曾用名、箱型统计和保底，无名流水计入当前账号"] = (
+            row_ids(html_a) == {unknown, a, named_a} and progress(html_a, 129) and "哥斯拉" not in
+            html_a.split("箱型分类统计", 1)[1].split("开箱记录", 1)[0]
+            and row_ids(html_b) == {unknown, b, event_b} and progress(html_b, 14)
+            and client.get(f"/packs/shot/{b}/qty").status_code == 404)
+        all_html = select("all")
+        all_save = save_base("200")
+        out["全部账号显示完整流水和分类统计，保底提示切换具体账号"] = (
+            row_ids(all_html) == {unknown, a, named_a, unattributed, b, event_b}
+            and "火花保底按游戏账号计算" in all_html and "packs-spark-value" not in all_html
+            and 'name="pity_base"' not in all_html and all_save.status_code == 302
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120})
+        select(str(account_b))
+        saved_b = save_base("200", next="/packs?type=rare")
+        manual = client.post("/packs/manual", data={"token": token, "quantity": "1", "pack_type": "稀有"})
+        with closing(storage.connect(db)) as conn:
+            row = conn.execute("SELECT player_name FROM pack_batches WHERE source = 'manual'").fetchone()
+        out["手动补记使用当前游戏名，两账号可独立设置初始包数"] = (
+            saved_b.location == "/packs?type=rare" and manual.status_code == 302
+            and row["player_name"] == "Player B" and progress(client.get("/packs").text, 215)
+            and progress(select(str(account_a)), 129))
+        drop = client.post("/packs/manual", data={"token": token, "quantity": "5",
+                                                 "pack_type": "稀有", "heirloom": "1"})
+        after = client.get("/packs").text
+        save_after_drop = save_base("250")
+        client.post("/packs/manual", data={"token": token, "quantity": "2", "pack_type": "史诗"})
+        out["确认传家宝后进度归零并隐藏初始包数表单，新开箱从零累计"] = (
+            drop.status_code == save_after_drop.status_code == 302
+            and progress(after, 0) and 'name="pity_base"' not in after
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120, str(account_b): 200}
+            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 215))
+
+        deleted = client.post("/accounts/delete", data={"token": token, "account": str(account_a)}, follow_redirects=True)
+        with closing(storage.connect(db)) as conn:
+            remaining, _ = pack_storage.list_pack_batches(conn)
+            totals = {row["pack_type"]: row["total"] for row in pack_storage.pack_summary(conn)["type_counts"]}
+        out["删账号清理曾用名下的开箱和初始包数，保留其他账号、无名记录和共享凭证"] = (
+            deleted.status_code == 200 and "4 次开箱记录" in deleted.text
+            and {row["player_name"] for row in remaining} == {None, "Player B", "未归属"}
+            and totals == {"稀有": 15, "哥斯拉": 2}
+            and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and paths.data_absolute(shared).is_file() and not paths.data_absolute(exclusive).exists())
+        with closing(storage.connect(db)) as conn:
+            storage.answer_account(conn, account_b)
+            match(conn, "Player C", "20:30")
+            account_c = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player C")
+        select(str(account_c))
+        save_base("300")
+        client.post("/accounts/answer", data={"token": token, "name": "Player C", "account": str(account_b)})
+        with closing(storage.connect(db)) as conn:
+            match(conn, "Player D", "20:40")
+            account_d = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player D")
+        out["合并游戏账号后保留目标账号已设置的初始包数，旧编号可重用"] = (
+            account_c == account_d and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and progress(select(str(account_d)), 3))
+
+
+def backup_base_checks(out, folder):
+    src = folder / "base-source.db"
+    dst = folder / "base-destination.db"
+    restored = folder / "base-restored.db"
+    for db, names in ((src, ("B", "A", "C")), (dst, ("A", "B")), (restored, ("D",))):
+        with closing(storage.connect(db)) as conn:
+            for i, name in enumerate(names):
+                storage.insert_match(conn, {"player_name": name, "ended_at": f"2026-12-02 22:0{i}:00"})
+            storage.accounts(conn)
+    app_settings.set_value(pack_storage.PITY_BASE_KEY, {
+        **app_settings.get(pack_storage.PITY_BASE_KEY, {}),
+        src.name: {"1": 120, "2": 240, "3": 360, "default": 0},
+        dst.name: {"2": 5},
+        restored.name: {"5": 7},
+    })
+    archive, _ = cloud_backup.make_archive(src)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        cloud_backup.merge("test-device", "2026-12-02", dst)
+        cloud_backup.restore("test-device", "2026-12-02", restored)
+    out["云备份恢复初始包数，合并按本机账号编号补值并保留本机已设置的值"] = (
+        pack_storage.pity_bases(dst.name) == {"1": 240, "2": 5, "3": 360, "default": 0}
+        and pack_storage.pity_bases(restored.name) == {"1": 120, "2": 240, "3": 360, "default": 0})
+
+
+def main():
+    print("开箱库升级、保底、备份合并和面板安全")
+    out = {}
+    folder = paths.DATA_DIR / "pack-panel-tests"
+    folder.mkdir()
+    storage_checks(out, folder)
+    route_v10_checks(out, folder)
+    pity_checks(out, folder)
+    merge_overlap_checks(out, folder)
+    panel_checks(out, folder)
+    account_checks(out, folder)
+    backup_base_checks(out, folder)
+    return report(out)
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)

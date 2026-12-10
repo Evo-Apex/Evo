@@ -1,0 +1,236 @@
+"""开箱页的流水、火花进度、手动补记和截图凭证。"""
+
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, url_for
+
+import pack_storage
+import paths
+import storage
+
+bp = Blueprint("packs", __name__)
+PER_PAGE = 20
+SHOT_FIELDS = {"qty": "qty_shot", "reward": "reward_shot"}
+
+# 由 panel_app 接上现有的请求级数据库和侧边栏账号视图。
+db = account_view = None
+
+
+def _account_keys(view):
+    account = view["current"]
+    if account is None:
+        return None
+    return {row[0] for row in db().execute("SELECT name_key FROM player_names WHERE account_id = ?", (account["id"],))}
+
+
+def _pity_account(view):
+    if view["all"]:
+        return None
+    return view["current"] or next(iter(view["accounts"]), None)
+
+
+def _db_name():
+    return Path(current_app.config["DB"]).name
+
+
+def _first_account_key(accounts):
+    return str(min(account["id"] for account in accounts))
+
+
+def _pity_base(view):
+    """首次有可识别的账号时，把未归属的初始包数交给最早登记的账号。"""
+    account = _pity_account(view)
+    bases = pack_storage.pity_bases(_db_name())
+    if account is None:
+        return "default", bases.get("default", 0)
+    if "default" in bases:
+        first = _first_account_key(view["accounts"])
+
+        def claim(values):
+            if "default" in values:
+                values.setdefault(first, values.pop("default"))
+            return values
+
+        bases = pack_storage.update_pity_bases(_db_name(), claim)
+    key = str(account["id"])
+    return key, bases.get(key, 0)
+
+
+def retire_pity_base(db_name, account_id, accounts, *, into=None):
+    """账号删除或整体合并后，清掉旧编号，为新账号释放这个编号。"""
+    key = str(account_id)
+
+    def retire(bases):
+        default = bases.pop("default", None) if key == _first_account_key(accounts) else None
+        base = bases.pop(key, default)
+        if into is not None and base is not None:
+            bases.setdefault(str(into), base)
+        return bases
+
+    pack_storage.update_pity_bases(db_name, retire)
+
+
+def _shot_path(value):
+    """截图路径可能来自备份，只允许读取或删除开箱目录里的 WebP 文件。"""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        candidate = Path(os.path.abspath(paths.data_absolute(value)))
+        if candidate.suffix.lower() != ".webp" or pack_storage.packs_dir() not in candidate.parents:
+            return None
+        path = candidate.resolve(strict=True)
+        root = paths.DATA_DIR.resolve() / "packs"
+        if path.suffix.lower() == ".webp" and root in path.parents and path.is_file():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+@bp.get("/packs")
+def page():
+    conn = db()
+    view = account_view()
+    keys = _account_keys(view)
+    _, base = _pity_base(view) if not view["all"] else (None, 0)
+    pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
+    only_heirloom = request.args.get("heirloom") == "1"
+    only_pending = not only_heirloom and request.args.get("pending") == "1"
+    record_filter = "heirloom" if only_heirloom else "pending" if only_pending else "all"
+    filters = {"pack_type": pack_type, "only_pending": only_pending, "only_heirloom": only_heirloom, "name_keys": keys}
+    page_number = max(1, request.args.get("page", 1, type=int))
+    # SQLite 的 OFFSET 是有符号 64 位整数。超大页码先当作最后一页处理。
+    offset = min((page_number - 1) * PER_PAGE, 2 ** 63 - 1)
+    batches, total = pack_storage.list_pack_batches(conn, **filters, limit=PER_PAGE, offset=offset)
+    pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
+    if page_number > pages:
+        page_number = pages
+        batches, _ = pack_storage.list_pack_batches(conn, **filters, limit=PER_PAGE, offset=(pages - 1) * PER_PAGE)
+
+    detail_id = request.args.get("open", type=int)
+    detail = next((row for row in batches if row["batch_id"] == detail_id), None)
+    shots = {kind for kind, field in SHOT_FIELDS.items() if detail and _shot_path(detail[field])}
+    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base)
+    return render_template("packs.html", summary=summary, batches=batches, total=total,
+                           page=page_number, pages=pages, pack_type=pack_type, record_filter=record_filter,
+                           detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
+                           all_accounts=view["all"], pity_base=base,
+                           unknown_type=pack_storage.UNKNOWN_PACK_TYPE,
+                           is_demo=Path(current_app.config["DB"]).name != storage.DB_PATH.name)
+
+
+def _back():
+    target = request.form.get("next", "")
+    fallback = url_for("packs.page")
+    try:
+        parts = urlsplit(target)
+    except ValueError:
+        return redirect(fallback)
+    if parts.scheme or parts.netloc or parts.path != fallback or not target.startswith(fallback):
+        return redirect(fallback)
+    return redirect(parts.geturl())
+
+
+def _form_values():
+    quantity = request.form.get("quantity", type=int)
+    if quantity is None or not 1 <= quantity <= 9999:
+        flash("开箱数量要填 1 到 9999 之间的整数。", "error")
+        return None
+    pack_type = request.form.get("custom_type", "").strip() or request.form.get("pack_type", "").strip()
+    if not pack_type:
+        flash("请选择箱型，或填写活动箱名称。", "error")
+        return None
+    return quantity, pack_type
+
+
+@bp.post("/packs/manual")
+def manual():
+    values = _form_values()
+    if values:
+        account = _pity_account(account_view())
+        pack_storage.insert_pack_batch(db(), *values, source="manual", app_version=storage.APP_VERSION,
+                                       player_name=account["name"] if account else None,
+                                       heirloom=request.form.get("heirloom") == "1")
+        flash(f"已补记 {values[0]} 包。", "ok")
+    return _back()
+
+
+@bp.post("/packs/pity-base")
+def save_pity_base():
+    # 和其他面板表单一样，panel_app 的 before_request 校验 POST token。
+    raw = request.form.get("pity_base", "").strip()
+    value = request.form.get("pity_base", type=int)
+    if not raw.isascii() or not raw.isdecimal() or not pack_storage.valid_pity_base(value):
+        flash("初始包数要填 0 到 499 之间的整数。", "error")
+        return _back()
+    view = account_view()
+    if view["all"]:
+        flash("请先在侧边栏选择一个账号。", "error")
+        return _back()
+    if pack_storage.pack_summary(db(), name_keys=_account_keys(view))["heirloom_count"]:
+        flash("保底进度已从最近一次出传家宝重新累计。", "error")
+        return _back()
+    key, _ = _pity_base(view)
+    pack_storage.update_pity_bases(_db_name(), lambda bases: {**bases, key: value})
+    flash("已保存初始包数。", "ok")
+    return _back()
+
+
+@bp.post("/packs/<int:batch_id>/edit")
+def edit(batch_id):
+    values = _form_values()
+    if values:
+        if pack_storage.update_pack_batch(db(), batch_id, *values, heirloom=request.form.get("heirloom") == "1",
+                                          name_keys=_account_keys(account_view())):
+            flash("已保存开箱记录。", "ok")
+        else:
+            flash("当前账号下找不到这次开箱记录。", "error")
+    return _back()
+
+
+@bp.post("/packs/<int:batch_id>/delete")
+def delete(batch_id):
+    conn = db()
+    keys = _account_keys(account_view())
+    with pack_storage.pack_transaction(conn):
+        if pack_storage.get_pack_batch(conn, batch_id, name_keys=keys) is None:
+            flash("当前账号下找不到这次开箱记录。", "error")
+            return _back()
+        orphaned = pack_storage.delete_pack_batch(conn, batch_id, name_keys=keys)
+    discard_receipts(conn, orphaned)
+    flash("已删除开箱记录。", "ok")
+    return _back()
+
+
+def discard_receipts(conn, receipts):
+    if not receipts:
+        return
+    # 重新拿写锁核对引用，避免采集刚好写入同一张截图，也兼容备份里的绝对路径。
+    with pack_storage.pack_transaction(conn):
+        candidates = {_shot_path(value) for value in receipts} - {None}
+        if not candidates:
+            return
+        paths_in_use = conn.execute("""
+            SELECT qty_shot FROM pack_batches WHERE qty_shot IS NOT NULL
+            UNION SELECT reward_shot FROM pack_batches WHERE reward_shot IS NOT NULL
+        """)
+        candidates.difference_update(_shot_path(row[0]) for row in paths_in_use)
+        for path in candidates:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as err:
+                current_app.logger.warning("删除开箱截图失败：%s", err)
+                flash("记录已删除，截图暂时无法删除。", "error")
+
+
+@bp.get("/packs/shot/<int:batch_id>/<kind>")
+def shot(batch_id, kind):
+    if kind not in SHOT_FIELDS:
+        abort(404)
+    row = pack_storage.get_pack_batch(db(), batch_id, name_keys=_account_keys(account_view()))
+    path = _shot_path(row[SHOT_FIELDS[kind]]) if row is not None else None
+    if path is None:
+        abort(404)
+    return send_file(path, mimetype="image/webp")

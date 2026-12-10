@@ -5,7 +5,7 @@
 - 只存到本地（「导出日志文件」，/settings/save-logs，2026-12-10 用户要的）：同一个 build_zip 打包，存到桌面、
   在资源管理器里选中，不上传；文件名 EVOLogs-日期.zip（本地日期，纯 ASCII），同一天再导出是 -2、-3…，不覆盖。
 - 发什么（压缩包，build_zip）：
-  - evo_logs/：logs\\evo.log 和轮换下来的 evo.log.1 等，照原样（用户定的：玩家和队友的游戏名、ID 照原样发，弹窗里写明），
+  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，照原样（玩家和队友的游戏名、ID 照原样发，弹窗里写明），
     只把路径里的 Windows 用户名换成 ***（C:\\Users\\张三\\… → C:\\Users\\***\\…）
   - info.txt / info.json：Evo 版本、Windows 版本、显示器、显卡、Apex 视频设置里的分辨率、兼容性设置、
     Evo 设置里和识别、录像、更新有关的几项（SETTING_KEYS，Mirror酱 的 CDK、匿名编号、设备编号这些不带；
@@ -109,10 +109,11 @@ def mask_user(text):
 
 
 def log_files(log_dir=None):
-    """要带上的日志：[evo.log, evo.log.1, …]，新的在前。"""
+    """主日志和开箱日志，活动文件在前，轮换备份按编号由新到旧。"""
     folder = Path(log_dir or LOG_DIR)
-    found = [p for p in folder.glob("evo.log*") if p.is_file() and re.fullmatch(r"evo\.log(\.\d+)?", p.name)]
-    return sorted(found, key=lambda p: int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0)
+    found = [p for name in ("evo", "packs") for p in folder.glob(f"{name}.log*")
+             if p.is_file() and re.fullmatch(r"(?:evo|packs)\.log(?:\.[0-9]+)?", p.name)]
+    return sorted(found, key=lambda p: (p.suffix != ".log", int(p.suffix[1:]) if p.suffix != ".log" else 0, p.name))
 
 
 def is_secret_name(name):
@@ -256,7 +257,7 @@ def content_fingerprint(logs, obs_logs, note=""):
                 continue
             name = f"{folder}/{path.name}" if folder else f"obs_{path.parent.name}/{path.name}"
             text = mask_user(raw.decode("utf-8", errors="replace"))
-            if folder == "evo_logs":
+            if folder == "evo_logs" and path.name.startswith("evo.log"):
                 # 跳过本模块自身写入 evo.log 的审计行，避免连续点击发送时因落盘日志变化而穿透去重
                 text = "\n".join(line for line in text.splitlines()
                                  if "发送日志：" not in line and "导出日志：" not in line)
@@ -296,8 +297,8 @@ def _write_zip(logs, info, note, obs_logs=()):
 
 def build_zip(note="", log_dir=None, info=None, obs_folder=None):
     """打包：返回 (压缩包 bytes, 带上的日志 [(名字, 大小)]，内置 OBS 的在后面)。obs_folder：内置 OBS 的设置文件夹
-    （测试用，见 obs_log_files）。超过 MAX_ZIP 时先丢 Evo 旧的日志（evo.log.3 起），再丢 OBS 旧的日志，evo.log 最后丢
-    （正常最多约 4 MB 文字，压缩后几百 KB）。"""
+    （测试用，见 obs_log_files）。超过 MAX_ZIP 时先从最大编号起丢 Evo 日志的轮换备份，
+    再丢 OBS 的日志，活动的 evo.log 和 packs.log 最后丢。"""
     note = (note or "").strip()[:MAX_NOTE]
     info = collect_info() if info is None else info
     logs = log_files(log_dir)
@@ -306,7 +307,7 @@ def build_zip(note="", log_dir=None, info=None, obs_folder=None):
         data, files = _write_zip(logs, info, note, obs_logs)
         if len(data) <= MAX_ZIP or not (logs or obs_logs):
             return data, files
-        if len(logs) > 1:
+        if logs and logs[-1].suffix != ".log":
             logs = logs[:-1]
         elif obs_logs:
             obs_logs = obs_logs[:-1]
