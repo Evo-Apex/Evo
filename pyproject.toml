@@ -1,0 +1,23 @@
+[project]
+name = "evo-tracker"
+requires-python = ">=3.13"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+src = ["code", "tools", "tests"]
+extend-exclude = [".venv", ".venv-train", "build", "dist", "captures", "data", "site", "miniprogram"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F811", "F401", "F841", "E711", "E712"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/*.py" = ["E402"]
+"tests/*.py" = ["E402"]
+
+[tool.pyright]
+extraPaths = ["code"]
+pythonVersion = "3.13"
+include = ["code", "tools", "tests"]
+exclude = [".venv", ".venv-train", "build", "dist", "captures", "data", "site", "miniprogram"]
+typeCheckingMode = "off"
