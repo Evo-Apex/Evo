@@ -184,6 +184,13 @@
       {{ fortune_pick() }}
       {{ range_seg('overview') }}
     </div>
+    {% if review %}
+    {# 日评（2026-12-10 用户要的，daily_review.py）：选"今天"时一句俏皮话，下面一行写依据（今天几局、场均伤害……） #}
+    <div class="day-review day-review-{{ review.tone }}" role="note" aria-label="日评">
+      <span class="day-review-tag">日评</span>
+      <div><p class="day-review-line">{{ review.line }}</p>{% if review.basis %}<p class="day-review-basis">{{ review.basis }}</p>{% endif %}</div>
+    </div>
+    {% endif %}
     {% if account_view.all %}
     <div class="chart-empty">RP 走势按账号分开。在右上角选一个账号查看。</div>
     {% elif chart %}
