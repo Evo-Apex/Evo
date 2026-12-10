@@ -52,6 +52,7 @@ import gc
 import time
 import traceback
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter, process_time  # 单独导入：测试会把本文件的 time 换成假时钟，这两个仍是真的
 
@@ -1311,7 +1312,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         step("收对局中那一局", lambda: in_match.stop(now))
         step("收大厅、经验值页", other.leave)
         step("交这一局的数据", post.finish)
-        step("收开箱", lambda: packs.finish(now))
+        step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
         step("收占用统计", lambda: meter.finish(total()))
         step("收游戏画面比例", aspect.reset)
