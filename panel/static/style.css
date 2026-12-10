@@ -2307,13 +2307,19 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
    "最近 7/30 天""清除筛选""按日期清理…"。配色都用现有的变量，深浅主题一样 */
 .rec-list { position: relative; }
 .rec-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 0 0 14px; }
-.rec-filters .filter select, .rec-filters .filter input[type="date"] {
+.rec-filters .filter select, .rec-filters .filter input[type="date"], .rec-filters .filter input[type="number"] {
   min-height: 38px; padding: 6px 10px; border: 1px solid var(--input-border); border-radius: 4px;
   background: var(--select-bg); color: var(--text); font: inherit; font-size: 13px; }
 .rec-filters .filter select { min-width: 116px; }
 .rec-filters .filter input[type="date"] { min-width: 148px; }
-.rec-filters .filter select:focus-visible, .rec-filters .filter input[type="date"]:focus-visible {
-  outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.rec-filters .filter select:focus-visible, .rec-filters .filter input[type="date"]:focus-visible,
+.rec-filters .filter input[type="number"]:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+/* 名次、击杀、伤害区间（PR #120）：两个数字框中间一条短线，名次前后写"第""名"；框和旁边的下拉、日期一样高 */
+.rec-bounds { display: flex; align-items: center; gap: 6px; }
+.rec-bounds input[type="number"] { width: 72px; font-variant-numeric: tabular-nums; }
+.rec-bounds-wide input[type="number"] { width: 96px; }
+.rec-bounds input::placeholder { color: var(--muted); }  /* "不限"：和反馈、日志框的占位字一样，深色下也看得清 */
+.rec-bounds-word { color: var(--muted); font-size: 13px; }
 .rec-filters .btn { align-self: flex-end; }
 .rec-filters-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 0 16px; }
 .rec-quick { color: var(--muted); font-size: 13px; }
@@ -2324,6 +2330,8 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-clear:hover { color: var(--text); }
 .rec-quick-link:focus-visible, .rec-clear:focus-visible, .rec-filters-bar .btn:focus-visible {
   outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.rec-filter-act { font-size: 13px; padding: 6px 12px; }  /* 导出 JSON、删除筛选结果（PR #120）：这一行的字都是 13px */
+.rec-filter-act[hidden], .rec-list.selecting .rec-filter-act { display: none; }  /* 多选时用多选条里的 */
 .rec-range-btn[hidden] { display: none; }
 .rec-range-fields { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 14px 0 10px; }
 .rec-range-fields input[type="date"] { min-height: 38px; padding: 6px 10px; border: 1px solid var(--input-border); border-radius: 4px;

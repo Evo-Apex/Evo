@@ -15,10 +15,26 @@
     不能恢复）以后照原来的删除接口（recordings.delete_many，一局全删）提交；删完刷新列表、停在原来的滚动位置（evo-rec-keep）
     "按日期清理…"（recordings.delete_range，反馈版 #87、#209、#224、#228）：和"批量删除"并排、不看上面的筛选（删的是日期
     那一段的全部，不是筛出来的）；先看会删掉几局、共多大（dry=1），**预览把要删的那几局的 id 放回表单（#rec-range-ids），
-    确认时只删这几个 id**；收藏的、快速剪辑跳过 #}
+    确认时只删这几个 id**；收藏的、快速剪辑跳过
+    名次、击杀、伤害区间（PR #120）在同一个筛选表单里（bounds）；"清除筛选"后面"导出 JSON"（下载链接，导出筛出来的）、
+    "删除筛选结果…"（有筛选条件时才有，收藏的、快速剪辑不删）；多选条里的"导出 JSON"只导出勾的几局 #}
 
 {% block content %}
-{% set favorite_filter = '1' if favorites_only else none %}
+{# 一个区间筛选（名次、击杀、伤害；PR #120）：上面写名字，下面两个数字框（空着是不限）。名次写成"第 _ – _ 名" #}
+{% macro bounds(field, name, low_key, high_key, low, high, low_label, high_label, before='', after='', wide=false) %}
+<div class="filter" role="group" aria-labelledby="rf-{{ field }}">
+  <span class="label" id="rf-{{ field }}">{{ name }}</span>
+  <div class="rec-bounds{{ ' rec-bounds-wide' if wide }}">
+    {% if before %}<span class="rec-bounds-word" aria-hidden="true">{{ before }}</span>{% endif %}
+    <input type="number" name="{{ low_key }}" value="{{ filters[field][0] if filters[field][0] is not none else '' }}"
+           min="{{ low }}" max="{{ high }}" step="1" inputmode="numeric" placeholder="不限" aria-label="{{ low_label }}">
+    <span class="rec-bounds-word" aria-hidden="true">–</span>
+    <input type="number" name="{{ high_key }}" value="{{ filters[field][1] if filters[field][1] is not none else '' }}"
+           min="{{ low }}" max="{{ high }}" step="1" inputmode="numeric" placeholder="不限" aria-label="{{ high_label }}">
+    {% if after %}<span class="rec-bounds-word" aria-hidden="true">{{ after }}</span>{% endif %}
+  </div>
+</div>
+{% endmacro %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
     <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
@@ -99,6 +115,10 @@
       <span class="label">到</span>
       <input type="date" name="to" value="{{ filters.to.isoformat() if filters.to else '' }}" aria-label="结束日期">
     </label>
+    {# 名次、击杀、伤害区间（PR #120）：两个数字框，空着是不限；看的是对上的战绩，没对上、读不出的局不算符合 #}
+    {{ bounds("placement", "名次", "pmin", "pmax", 1, 60, "名次从第几名", "名次到第几名", before="第", after="名") }}
+    {{ bounds("kills", "击杀", "kmin", "kmax", 0, 999, "击杀至少", "击杀最多") }}
+    {{ bounds("damage", "伤害", "dmin", "dmax", 0, 999999, "伤害至少", "伤害最多", wide=true) }}
     <button type="submit" class="btn" aria-label="按选的条件筛选录像">筛选</button>
   </form>
   <div class="rec-filters-bar">
@@ -106,6 +126,10 @@
     {% for name, href in quick %}<a class="btn-text rec-quick-link" href="{{ href }}">{{ name }}</a>{% endfor %}
     <p class="rec-count" role="status" aria-atomic="true">筛出 <span class="num">{{ items | length }}</span> 个 / 共 <span class="num">{{ all_count }}</span> 个</p>
     <a class="btn-text rec-clear" href="{{ clear_href }}" id="rec-clear" aria-label="清除筛选，显示全部录像">清除筛选</a>
+    {% if items %}{# 导出 JSON、删除筛选结果（PR #120）：对着筛出来的这些；多选时藏起来（多选条里有自己的"导出 JSON"） #}
+    <a class="btn rec-filter-act" href="{{ export_href }}" id="rec-export">导出 JSON</a>
+    {% if purge %}<button type="button" class="btn btn-danger rec-filter-act" id="rec-filter-delete" aria-haspopup="dialog" hidden>删除筛选结果…</button>{% endif %}
+    {% endif %}
   </div>
   {% endif %}
 
@@ -139,7 +163,7 @@
                  data-size="{{ r.group_size }}" data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}"
                  aria-label="{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}">
         </label>
-        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}" tabindex="-1" aria-hidden="true">
+        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}" tabindex="-1" aria-hidden="true">
           <img src="{{ url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
                onerror="this.classList.add('missing')">
           <span class="rec-play" aria-hidden="true">
@@ -150,7 +174,7 @@
         </a>
         <div class="rec-body">
           <h3 class="rec-title" id="rt-{{ loop.index }}">
-            <a href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
+            <a href="{{ url_for('recordings.watch', v=r.id, **list_args) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
           </h3>
           <p class="rec-sub">{% if r.subtitle %}{{ r.subtitle }} · {% endif %}<span class="num rec-size">{{ r.group_size_text }}</span></p>
           <div class="rec-stats">
@@ -183,6 +207,7 @@
     <div class="rec-bulk-actions">
       <button type="button" class="btn-text" id="rec-bulk-all">全选</button>
       <button type="button" class="btn-text" id="rec-bulk-cancel">取消</button>
+      <button type="button" class="btn" id="rec-bulk-export" data-href="{{ url_for('recordings.export_json') }}" disabled>导出 JSON</button>
       <button type="button" class="btn btn-danger" id="rec-bulk-delete" aria-haspopup="dialog" disabled>删除…</button>
     </div>
   </div>
@@ -208,6 +233,25 @@
     </div>
   </form>
 </dialog>
+
+{% if purge %}{# "删除筛选结果…"（PR #120）：删的是筛出来的这几局（id 都写在表单里，页面打开以后新录的不会被带上）；
+   protect=1：收藏的、快速剪辑不删（和按日期清理一样），确认框写清几局收藏、几个快速剪辑不删 #}
+<dialog class="dialog" id="rec-purge-dialog" aria-labelledby="h-rec-purge" aria-describedby="rec-purge-desc">
+  <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-purge-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url }}">
+    <input type="hidden" name="protect" value="1">
+    {% for gid in purge.ids %}<input type="hidden" name="g" value="{{ gid }}">
+    {% endfor %}
+    <h2 id="h-rec-purge" tabindex="-1">删除筛选出的 {{ purge.count }} 局录像？</h2>
+    <p id="rec-purge-desc" class="dialog-desc">一共 {{ purge.size }}{% if purge.clips %}（包括 {{ purge.clips }} 段高光）{% endif %}，会从电脑上删掉，不能恢复。{{ purge.aside }}</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn-text" id="rec-purge-back">取消</button>
+      <button type="submit" class="btn btn-danger" id="rec-purge-go">删除</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 
 {# 右键菜单的二次确认（反馈版 #87、#209、#224、#228）：写明文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删） #}
 <dialog class="dialog" id="rec-del-dialog" aria-labelledby="h-rec-del" aria-describedby="rec-del-desc">
@@ -259,6 +303,7 @@
     var count = document.getElementById("rec-bulk-count");
     var all = document.getElementById("rec-bulk-all");
     var del = document.getElementById("rec-bulk-delete");
+    var exp = document.getElementById("rec-bulk-export");
     var dialog = document.getElementById("rec-bulk-dialog");
     var title = document.getElementById("h-rec-bulk");
     var desc = document.getElementById("rec-bulk-desc");
@@ -275,8 +320,9 @@
     function update() {
       var on = picked();
       count.textContent = on.length ? "已选 " + on.length + " 局 · 共 " + sizeText(sum(on, "size"))
-                                    : "点卡片选择要删的录像，按住 Shift 可以连着选";
+                                    : "点卡片选择录像，按住 Shift 可以连着选";
       del.disabled = !on.length;
+      exp.disabled = !on.length;
       all.textContent = on.length === boxes.length ? "全不选" : "全选";
     }
     function setMode(on) {
@@ -325,6 +371,28 @@
     });
     document.getElementById("rec-bulk-back").addEventListener("click", function () { dialog.close(); });
     dialog.querySelector("form").addEventListener("submit", function () {
+      go.disabled = true;
+      go.textContent = "正在删除…";
+    });
+    // 多选里的"导出 JSON"（PR #120）：只导出勾的几局（g），和上面"导出 JSON"是同一个下载链接
+    exp.addEventListener("click", function () {
+      var query = new URLSearchParams();
+      picked().forEach(function (b) { query.append("g", b.value); });
+      location.href = exp.dataset.href + "?" + query.toString();
+    });
+  })();
+
+  // "删除筛选结果…"（PR #120）：确认框里的局数、大小是服务端算好的，这里只管打开、关上
+  (function () {
+    var button = document.getElementById("rec-filter-delete");
+    var dialog = document.getElementById("rec-purge-dialog");
+    if (!button || !dialog) return;
+    var go = document.getElementById("rec-purge-go");
+    button.hidden = false;
+    button.addEventListener("click", function () { dialog.showModal(); });
+    document.getElementById("rec-purge-back").addEventListener("click", function () { dialog.close(); });
+    dialog.querySelector("form").addEventListener("submit", function () {
+      stayPut();
       go.disabled = true;
       go.textContent = "正在删除…";
     });
