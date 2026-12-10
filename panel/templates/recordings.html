@@ -233,15 +233,17 @@
   </form>
 </dialog>
 
-{% if purge %}{# "删除筛选结果…"（PR #120）：删的是筛出来的这几局（id 都写在表单里，页面打开以后新录的不会被带上） #}
+{% if purge %}{# "删除筛选结果…"（PR #120）：删的是筛出来的这几局（id 都写在表单里，页面打开以后新录的不会被带上）；
+   protect=1：收藏的、快速剪辑不删（和按日期清理一样），确认框写清几局收藏、几个快速剪辑不删 #}
 <dialog class="dialog" id="rec-purge-dialog" aria-labelledby="h-rec-purge" aria-describedby="rec-purge-desc">
   <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-purge-form">
     <input type="hidden" name="token" value="{{ token }}">
     <input type="hidden" name="next" value="{{ list_url }}">
+    <input type="hidden" name="protect" value="1">
     {% for gid in purge.ids %}<input type="hidden" name="g" value="{{ gid }}">
     {% endfor %}
     <h2 id="h-rec-purge" tabindex="-1">删除筛选出的 {{ purge.count }} 局录像？</h2>
-    <p id="rec-purge-desc" class="dialog-desc">一共 {{ purge.size }}{% if purge.clips or purge.edits %}（包括{% if purge.clips %} {{ purge.clips }} 段高光{% endif %}{% if purge.clips and purge.edits %}、{% endif %}{% if purge.edits %} {{ purge.edits }} 个快速剪辑{% endif %}）{% endif %}，会从电脑上删掉，不能恢复。</p>
+    <p id="rec-purge-desc" class="dialog-desc">一共 {{ purge.size }}{% if purge.clips %}（包括 {{ purge.clips }} 段高光）{% endif %}，会从电脑上删掉，不能恢复。{{ purge.aside }}</p>
     <div class="dialog-actions">
       <button type="button" class="btn-text" id="rec-purge-back">取消</button>
       <button type="submit" class="btn btn-danger" id="rec-purge-go">删除</button>

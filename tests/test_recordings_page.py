@@ -721,6 +721,60 @@ def filter_and_export_checks(client, token, base, conn):
     return out
 
 
+def filter_delete_protect_checks(client, token, conn):
+    """"删除筛选结果…"（PR #120）跳过收藏和快速剪辑（和按日期清理一个规矩）：确认框的表单里只有会删的几局、写清几局收藏、
+    几个快速剪辑不删；服务端照样再挡一遍（页面带了收藏那一局的 id 也不删）；删完回到同样的筛选。"""
+    import highlights
+    out = {}
+    base = own_folder("evo-rec-purge-")
+    times = [NOW - timedelta(days=210, hours=h) for h in range(4)]
+    plain, fav, cutting, low = (make_recording(base, t, f"清筛{i}", 300) for i, t in enumerate(times))
+    plain_clip = make_clip(plain, "击杀1", 1, 1, 10.0, 30.0, started=times[0])
+    fav_clip = make_clip(fav, "击杀1", 1, 1, 10.0, 30.0, started=times[1])
+    recorder.set_favorite(fav, True)
+    cut = make_clip(cutting, "剪辑1", 1, 1, 0.0, 30.0, started=times[2])
+    cut_meta = json.loads(cut.with_suffix(".json").read_text(encoding="utf-8"))
+    cut_meta["highlight"]["kind"] = highlights.EDIT_KIND
+    cut.with_suffix(".json").write_text(json.dumps(cut_meta, ensure_ascii=False), encoding="utf-8")
+    ids = [storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                                       "placement": 5, "kills": 3, "damage": damage, "mode": "ranked"})
+           for t, damage in zip(times, (3100, 3200, 3300, 100))]
+    matches_before = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+
+    def gid(video):
+        return f"{video.parent.name}/{video.stem}"
+    try:
+        raw = client.get("/recordings", query_string={"dmin": "3000"}).get_data(as_text=True)
+        form = raw.split('id="rec-purge-form"', 1)[-1].split("</form>", 1)[0]
+        out["删除筛选结果：确认框只带会删的几局（收藏的那局不带），写清几局收藏、几个快速剪辑不删"] = (
+            sorted(card_groups(raw)) == sorted(gid(v) for v in (plain, fav, cutting))
+            and f'name="g" value="{gid(plain)}"' in form and f'name="g" value="{gid(cutting)}"' in form
+            and gid(fav) not in form and gid(low) not in form and 'name="protect" value="1"' in form
+            and "删除筛选出的 2 局录像？" in form and "（包括 1 段高光）" in form
+            and re.search(r"不能恢复。收藏的 1 局、快速剪辑 1 个（[^）]+）不删。</p>", form) is not None)
+        r = client.post("/recordings/delete-many", data={"token": token, "protect": "1", "next": "/recordings?dmin=3000",
+                                                         "g": [gid(plain), gid(fav), gid(cutting)]})
+        shown = client.get(r.headers.get("Location", "/recordings")).get_data(as_text=True)
+        out["删除筛选结果：收藏的整局连片段、快速剪辑都留着，别的删掉；战绩不动；回到同样的筛选"] = (
+            r.status_code == 302 and r.headers.get("Location", "").endswith("/recordings?dmin=3000")
+            and not plain.exists() and not plain_clip.exists() and not cutting.exists()
+            and fav.exists() and fav_clip.exists() and fav.with_suffix(".favorite").exists() and cut.exists()
+            and low.exists()
+            and conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == matches_before)
+        out["删除筛选结果：删完的提示写删了几局、收藏和快速剪辑不删"] = re.search(
+            r"删掉了 2 局录像，腾出 [^。]+。收藏的 1 局、快速剪辑 1 个（[^）]+）不删。", shown) is not None
+        r = client.post("/recordings/delete-many", data={"token": token, "protect": "1", "g": [gid(fav), gid(cutting)]})
+        shown = client.get(r.headers.get("Location", "/recordings")).get_data(as_text=True)
+        out["删除筛选结果：剩下的只有收藏和快速剪辑时一个也不删，说清楚"] = (
+            fav.exists() and cut.exists() and "没有删掉录像。收藏的 1 局、快速剪辑 1 个（" in shown)
+    finally:
+        for match_id in ids:
+            storage.delete_match(conn, match_id)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
 def count_text(raw, shown, total):
     """"筛出 N 个 / 共 M 个"。"""
     return f'筛出 <span class="num">{shown}</span> 个 / 共 <span class="num">{total}</span> 个' in raw
@@ -2110,6 +2164,7 @@ def checks(extra=None):
     out.update(bulk_delete_checks(client, token, base))
     out.update(favorite_checks(client, token, base))
     out.update(filter_and_export_checks(client, token, base, conn))
+    out.update(filter_delete_protect_checks(client, token, conn))
     out.update(filter_checks(client, token, base))
     out.update(filter_match_checks(client, token, base, conn))
     out.update(filter_back_checks(client, token, base))

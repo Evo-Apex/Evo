@@ -568,11 +568,23 @@ def _cards(items, favorites_only=False):
 
 
 def _purge_plan(cards):
-    """"删除筛选结果…"（PR #120）的确认框要的：筛出来的这几局（id）、一共多大、包括几段高光和几个快速剪辑。没有就是 None。"""
-    if not cards:
+    """"删除筛选结果…"（PR #120）的确认框要的：筛出来的这些里会删的几局（id）、一共多大、包括几段高光，和不删的那句
+    （aside，"收藏的 2 局、快速剪辑 1 个（60 MB）不删。"）。**收藏的、快速剪辑不删**，和按日期清理一个规矩、一样的判断
+    （收藏看卡片的 favorite，读不到的也不删；快速剪辑看 `_range_plan` → `recorder.kept`）。一局也删不了时是 None（不出按钮）。"""
+    ids, size, clips, favorites, cuts = [], 0, 0, 0, []
+    for card in cards:
+        if card["favorite"] is not False:
+            favorites += 1
+            continue
+        drop, keep = _range_plan(card)
+        cuts += keep
+        if drop:
+            ids.append(card["group"])
+            size += sum(bytes_ for _, bytes_ in drop)
+            clips += sum(1 for video, _ in drop if video != _full_path(card))
+    if not ids:
         return None
-    return {"ids": [c["group"] for c in cards], "count": len(cards), "size": size_text(sum(c["group_size"] for c in cards)),
-            "clips": sum(len(c["clips"]) - c["edit_count"] for c in cards), "edits": sum(c["edit_count"] for c in cards)}
+    return {"ids": ids, "count": len(ids), "size": size_text(size), "clips": clips, "aside": _range_aside(favorites, cuts)}
 
 
 def _event_nodes(events):
@@ -896,24 +908,52 @@ def delete_many():
     """列表页的"批量删除"（2026-11-29 用户要求）：勾的每一局（g，可以有好几个，卡片的 group）连同它的高光片段、快速剪辑一起删
     （用户定的"这一局全删"；每个 MP4 和同名的 .json、.jpg）。这一局有哪些文件由这里按 id 重新找（group_files），不信页面传的文件名。
     有文件删不掉（正被别的程序占用）的那一局算没删完，剩下的照删。右键菜单的“删除这个录像”也走这里（一个 g），
-    整件事（锁、删文件、清掉空的收藏标记）在 `_delete_group` 里。"""
-    done = failed = freed = 0
+    整件事（锁、删文件、清掉空的收藏标记）在 `_delete_group` 里。
+    带 protect=1（"删除筛选结果…"，PR #120）时**收藏的、快速剪辑不删**，和按日期清理一样：收藏的整局（连它的片段）
+    先跳过，别的在锁里对每个文件看 `recorder.kept`（`_delete_group(skip_protected=True)`）；没删的另起一句写清。
+    批量删除、右键删除不带 protect：勾了就删（#84：手动删照样能删收藏的）。"""
+    protect = request.form.get("protect") == "1"
+    done = failed = freed = favorites = 0
+    cuts = []
     for gid in dict.fromkeys(request.form.getlist("g")):
-        whole, bytes_freed, _ = _delete_group(gid)
+        full = _inside(gid)
+        if protect and full is not None and _favorite_or_unknown(full):
+            favorites += 1
+            continue
+        whole, bytes_freed, kept = _delete_group(gid, skip_protected=protect)
         if whole is None:
             continue
         freed += bytes_freed
+        if kept and _favorite_or_unknown(full):  # 这几秒里刚被收藏：整局连片段都留着，算收藏的
+            favorites += 1
+            continue
+        cuts += kept
+        if protect and whole and not bytes_freed:  # 只剩快速剪辑，一个文件也没删：不算删了一局
+            continue
         done += whole
         failed += not whole
+    aside = _range_aside(favorites, cuts)
     if done or failed:
-        log.info("录像：批量删除 %d 局，%d 局有文件删不掉，腾出 %s", done, failed, size_text(freed))
+        log.info("录像：%s %d 局，%d 局有文件删不掉，腾出 %s", "删除筛选结果" if protect else "批量删除", done, failed,
+                 size_text(freed))
     if failed:
-        flash(f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（录像目录可能正忙，或文件被占用），还留着。", "error")
+        flash(f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（录像目录可能正忙，或文件被占用），还留着。"
+              + aside, "error")
     elif done:
-        flash(f"删掉了 {done} 局录像，腾出 {size_text(freed)}", "ok")
+        flash(f"删掉了 {done} 局录像，腾出 {size_text(freed)}" + (f"。{aside}" if aside else ""), "ok")
+    elif aside:
+        flash(f"没有删掉录像。{aside}", "error")
     else:
         flash("没有删掉录像：选的录像可能已经删掉了。", "error")
     return redirect(list_back())
+
+
+def _favorite_or_unknown(full):
+    """这一局收藏了没有（整局旁边的 .favorite）；读不到当收藏的：宁可不删。"""
+    try:
+        return recorder.is_favorite(full)
+    except OSError:
+        return True
 
 
 def _range_plan(card):
