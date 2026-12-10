@@ -2303,6 +2303,42 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-bulk-count { margin: 0; font-size: 14px; }
 .rec-bulk-actions { display: flex; align-items: center; gap: 8px; }
 .rec-bulk-actions .btn-text:focus-visible, .rec-bulk-actions .btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+/* 筛选（2026-12-08，recordings.html）：一行筛选项（类型是链接组，别的下拉、日期），下面一行写筛出几个、共几个和
+   "最近 7/30 天""清除筛选""按日期清理…"。配色都用现有的变量，深浅主题一样 */
+.rec-list { position: relative; }
+.rec-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 0 0 14px; }
+.rec-filters .filter select, .rec-filters .filter input[type="date"] {
+  min-height: 38px; padding: 6px 10px; border: 1px solid var(--input-border); border-radius: 4px;
+  background: var(--select-bg); color: var(--text); font: inherit; font-size: 13px; }
+.rec-filters .filter select { min-width: 116px; }
+.rec-filters .filter input[type="date"] { min-width: 148px; }
+.rec-filters .filter select:focus-visible, .rec-filters .filter input[type="date"]:focus-visible {
+  outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.rec-filters .btn { align-self: flex-end; }
+.rec-filters-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 0 16px; }
+.rec-quick { color: var(--muted); font-size: 13px; }
+.rec-quick-link { font-size: 13px; padding: 4px 6px; border-radius: 4px; }
+.rec-quick-link:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.rec-count { margin: 0 0 0 auto; color: var(--muted); font-size: 13px; }
+.rec-clear { font-size: 13px; }
+.rec-clear:hover { color: var(--text); }
+.rec-quick-link:focus-visible, .rec-clear:focus-visible, .rec-filters-bar .btn:focus-visible {
+  outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.rec-range-btn[hidden] { display: none; }
+.rec-range-fields { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 14px 0 10px; }
+.rec-range-fields input[type="date"] { min-height: 38px; padding: 6px 10px; border: 1px solid var(--input-border); border-radius: 4px;
+  background: var(--select-bg); color: var(--text); font: inherit; font-size: 13px; }
+.rec-range-fields input[type="date"]:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+/* 右键菜单（2026-12-08）：自己写的一层 div，绝对定位在卡片这一块里（.rec-list 是 relative） */
+.rec-menu { position: absolute; z-index: 30; min-width: 156px; padding: 4px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); box-shadow: 0 12px 32px rgb(0 0 0 / 0.3); }
+.rec-menu[hidden] { display: none; }
+.rec-menu-item { display: flex; width: 100%; align-items: center; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.rec-menu-item[data-act="delete"] { color: var(--bad); }
+.rec-menu-item:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.rec-menu-item:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.rec-card.menu-open { border-color: var(--p3-bg); }  /* 右键点的是哪一张 */
 
 /* 播放页 */
 .rec-watch { padding: 20px 24px 24px; }
