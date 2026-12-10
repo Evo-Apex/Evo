@@ -7,9 +7,7 @@
   四边和四角的细条同理，交给 Windows 改大小
 - 最小化 / 最大化 / 关闭是网页里的按钮，通过 window.pywebview.api 调用下面的 WindowApi
 - 去掉边框时 Windows 窗体顺带拿掉了系统菜单、标题栏样式和最小化标记（反馈版 #61）。
-  这几个位只能手动加回去；正常显示、最大化、还原、全屏进出、改大小、换缩放都不会掉，只有 WinForms 调
-  UpdateStyles()（或句柄重建）才会把它们整体冲掉（2026-12-09 在 0.8.5 上实测），所以显示前后各补一次，
-  之后样式被刷回时再补一次（_native_frame、_apply_style），再接住 WM_NCCALCSIZE 让标题栏和边框不占地方
+  在窗口显示前加回这几个样式，再接住 WM_NCCALCSIZE 让标题栏和边框不占地方（_native_frame）
 - 网页里的视频全屏（录像、看直播）时窗口撑满整块显示器，退出时回到原样（WindowApi._set_fullscreen；pywebview 自己不管）
 - 网页画出来之前先盖着启动画面（splash.py），网页画好了调 WindowApi.page_shown 拿掉
 
@@ -42,13 +40,9 @@ WS_CAPTION = 0x00C00000  # 有它 Windows 才放最小化 / 还原的动画
 WS_SYSMENU = 0x00080000  # Windows 要求最小化标记和系统菜单样式一起设置
 WS_MINIMIZEBOX = 0x00020000
 NATIVE_STYLE = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+WM_STYLECHANGING = 0x007C
 WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
-WM_SIZE = 0x0005
-WM_STYLECHANGED = 0x007D  # 谁把窗口样式改了：WinForms 的 UpdateStyles 就是整体写回 CreateParams.Style
-WM_APP_REFRAME = 0x8000 + 61  # 自己发给自己：等对方写完样式再补，不在它的 SetWindowLong 里重入
-SIZE_RESTORED = 0  # WM_SIZE 的 wParam：普通大小（窗口刚显示、从最大化 / 最小化回来、全屏进出都走这个）
-SIZE_MAXIMIZED = 2
 SWP_FRAME = 0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0010  # FRAMECHANGED，不动大小、位置、前后、焦点
 SW_RESTORE = 9
 FRAME_SUBCLASS_ID = 61
@@ -56,7 +50,6 @@ FRAME_SUBCLASS_ID = 61
 _user32 = ctypes.WinDLL("user32")
 _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.SendMessageW.restype = ctypes.c_ssize_t
-_user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 _user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
 _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
@@ -144,7 +137,7 @@ class WindowApi:
                 area, bounds = screen.WorkingArea, screen.Bounds
                 form.MaximizedBounds = Rectangle(area.X - bounds.X, area.Y - bounds.Y, area.Width, area.Height)
                 form.WindowState = FormWindowState.Maximized
-            _native_frame(form)  # 保险：窗体换状态以后再补一次（实测正常路径不掉，见 _native_frame）
+            _native_frame(form)  # 窗体换状态时可能重算样式：再补一次
 
         self._on_ui(go)
         return self._maximized()
@@ -287,71 +280,19 @@ def _set_corners(form, preference):
     _dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(value), ctypes.sizeof(value))
 
 
-def native_style(style):
-    """给一个 GWL_STYLE 值，返回补好 NATIVE_STYLE 的值；别的位原样留着（纯函数，方便单测）。"""
-    return style | NATIVE_STYLE
-
-
-def style_missing(style):
-    """样式里少了 NATIVE_STYLE 的位（WinForms 把 CreateParams.Style 整体写回去以后就是这样）。
-    读不到样式（0）时算不用补：句柄还没建好，这时候写上去也会被它自己盖掉。"""
-    return bool(style) and (style & NATIVE_STYLE) != NATIVE_STYLE
-
-
-def reframe_when(msg, wparam):
-    """这条消息要不要补一次样式：'now' 马上补，'later' 等对方写完再补（不能在自己的 SetWindowLong 里重入），
-    None 不管（纯函数，方便单测）。"""
-    if msg == WM_STYLECHANGED and _is_style_index(wparam):
-        return "later"  # WinForms 正在写 CreateParams.Style：现在改会被它盖掉
-    if msg == WM_APP_REFRAME:
-        return "now"
-    if msg == WM_SIZE and wparam in (SIZE_RESTORED, SIZE_MAXIMIZED):
-        return "now"  # 显示、最大化 / 还原、视频全屏进出
-    return None
-
-
-def _is_style_index(wparam):
-    """WM_STYLECHANGED 的 wParam 是改的是哪一项：GWL_STYLE。窗口消息里它是按无符号传过来的
-    （-16 到手是 0xFFFFFFF0），所以两边都截成 32 位再比。"""
-    return (int(wparam) & 0xFFFFFFFF) == (GWL_STYLE & 0xFFFFFFFF)
-
-
-_applying = False
-
-
-def _apply_style(hwnd):
-    """把 NATIVE_STYLE 补到窗口上，补完为止（幂等：样式齐了什么都不做，返回补了没有）。在窗口线程里调。
-    这是整个修法的保险：不管谁（WinForms 手动调 UpdateStyles()、句柄重建）把样式刷回去，都能再补回来。"""
-    global _applying
-    style = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
-    if _applying or not style_missing(style):
-        return False
-    _applying = True
-    try:
-        _user32.SetWindowLongPtrW(hwnd, GWL_STYLE, native_style(style))
-        _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAME)  # 让 Windows 按新样式重新算一次（经过 _frame_proc）
-    finally:
-        _applying = False
-    return True
-
-
 @_SUBCLASSPROC
 def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
-    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。管两件事：
-    一是 WM_NCCALCSIZE：标题栏和边框不占地方，整个窗口都是网页；
-    二是看着样式：WinForms 把样式整体刷回去（WM_STYLECHANGED）、窗口最大化 / 还原（WM_SIZE）时再补一次，
-    不让窗口掉回「任务栏点了不缩」的样子（_apply_style，幂等）。"""
+    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。管两件事：WM_NCCALCSIZE 让标题栏和边框不占地方，整个窗口都是网页；
+    WM_STYLECHANGING 让 _native_frame 加的样式冲不掉。"""
     if msg == WM_NCCALCSIZE and wparam:
         if _user32.IsZoomed(hwnd):  # 最大化时有标题栏样式的窗口会往屏幕外多出一圈边框：网页只占这块屏幕的工作区（不盖任务栏）
             info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
             if _user32.GetMonitorInfoW(_user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):  # 2：最近的那块屏幕
                 _NcCalcSizeParams.from_address(lparam).rgrc[0] = info.rcWork
         return 0
-    when = reframe_when(msg, wparam)
-    if when == "later":
-        _user32.PostMessageW(hwnd, WM_APP_REFRAME, 0, 0)  # 等它写完样式再补
-    elif when == "now":
-        _apply_style(hwnd)
+    if msg == WM_STYLECHANGING and lparam and (wparam & 0xFFFFFFFF) == (GWL_STYLE & 0xFFFFFFFF):
+        # 谁要改窗口样式（WinForms 的 UpdateStyles() 会整体写回去），写进去之前先把这几个位补上，就冲不掉了
+        wintypes.DWORD.from_address(lparam + 4).value |= NATIVE_STYLE  # STYLESTRUCT：旧样式、新样式各 4 字节
     if msg == WM_NCDESTROY:
         _comctl32.RemoveWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID)
     return _comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -361,17 +302,13 @@ def _native_frame(form):
     """点任务栏上的 Evo 图标能把窗口缩下去、再点放回来，带 Windows 自己的动画（反馈版 #61）。在窗口线程里调。
     WS_CAPTION 让 Windows 播放最小化和还原动画，WS_SYSMENU 和 WS_MINIMIZEBOX 一起提供系统最小化命令。
     _frame_proc 让这些样式的标题栏和边框不占地方，Evo 继续使用自己的标题栏。
-
-    这几个位只能我们自己加：WinForms 在 FormBorderStyle=None 时算出来的 CreateParams.Style 里一个都没有。
-    设 MinimizeBox / MaximizeBox / ControlBox / ShowInTaskbar 换不来这些位，反而每设一次都触发一次
-    UpdateStyles()（把位冲掉再补回来，最大化 / 全屏进出时来回 3–4 次），ShowInTaskbar 的值一变还会重建窗口
-    句柄（危险），所以这里不碰这些属性，只改样式位。WinForms 手动调 UpdateStyles() 时会把样式整体写回去、
-    位就掉了（实测 0x16CB0000 → 0x16010000）；显示、最大化、还原、全屏进出、改大小、换缩放这些正常路径不掉
-    （2026-12-09 维护者实测）。所以这里补一次（显示之前、显示之后各来一次），再让 _frame_proc 在样式被刷回时
-    补一次——加个保险。"""
+    窗体换状态时可能重算样式，最大化、视频全屏以后再调一次（已经有了就不动）。"""
     hwnd = wintypes.HWND(form.Handle.ToInt64())
     _comctl32.SetWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID, 0)  # 已经挂过的再挂一次只是更新，不会挂两层
-    _apply_style(hwnd)
+    style = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+    if style and (style & NATIVE_STYLE) != NATIVE_STYLE:
+        _user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style | NATIVE_STYLE)
+        _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAME)  # 让 Windows 按新样式重新算一次（经过 _frame_proc）
 
 
 def _watch_focus(api, focus):
@@ -421,8 +358,6 @@ def run(url, focus=None):
         try:
             # 一键更新后新版本自己打开时，把窗口调到正在使用的程序前面。
             api._bring_to_front()
-            # 窗口真正显示出来以后再补一次样式：任务栏给它建按钮就在这时候（_native_frame 幂等，已经齐了就不动）
-            api._on_ui(lambda: _native_frame(window.native))
         finally:
             # 窗口已显示，首次置前失败也要继续接收托盘请求。
             if focus is not None:

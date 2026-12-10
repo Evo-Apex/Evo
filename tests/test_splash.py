@@ -155,6 +155,12 @@ def draw_checks():
         sc_minimize = 0xF020
         disabled_or_grayed = 0x0003  # GetMenuState 找不到命令会返回全 1，也会落在这里
         result["可以最小化"] = bool(menu) and not (user32.GetMenuState(menu, sc_minimize, 0) & disabled_or_grayed)
+        hwnd, win = wintypes.HWND(form.Handle.ToInt64()), app_window._user32
+        form.UpdateStyles()  # WinForms 把样式整体写回去
+        style = win.GetWindowLongPtrW(hwnd, app_window.GWL_STYLE)
+        result["冲不掉"] = style & app_window.NATIVE_STYLE == app_window.NATIVE_STYLE
+        win.SetWindowLongPtrW(hwnd, -20, win.GetWindowLongPtrW(hwnd, -20))  # 扩展样式原样写一遍：不能跟着加
+        result["扩展样式不动"] = not win.GetWindowLongPtrW(hwnd, -20) & app_window.NATIVE_STYLE
         sp = splash.Splash(form, "dark")
         sp.scale = 1.0  # 不管这台电脑的缩放，按 100% 画
         result["盖上了"] = form.Controls.Count == 1 and form.Controls[0].Equals(sp.box)  # pythonnet 每次包一层新的，不能用 is
@@ -200,6 +206,8 @@ def draw_checks():
     p, c = result["px"], splash.THEMES["dark"]
     return {
         "无边框窗口显示前已有可用的系统最小化命令": result["可以最小化"],
+        "WinForms 把样式整体写回去（UpdateStyles）也冲不掉": result["冲不掉"],
+        "别人改扩展样式时不插手": result["扩展样式不动"],
         "盖在窗口上（拿掉以前是窗口里唯一的控件）": result["盖上了"],
         "标题栏、下边框、底色的颜色对": (p["titlebar"], p["border"], p["bg"]) == (c["titlebar"], c["border"], c["bg"]),
         "中间画了图标（不是底色）": p["icon"] != c["bg"],
