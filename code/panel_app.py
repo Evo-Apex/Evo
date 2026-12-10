@@ -33,6 +33,7 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_t
 import app_settings
 import autostart
 import calibration
+import daily_review
 import data_move
 import evo_usage
 import finance_data
@@ -1430,9 +1431,15 @@ def overview():
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
         predator=predator,
+        review=today_review(rows) if range_key == "today" else None,  # 选"今天"时"RP 走势"上面的一句日评
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )
+
+
+def today_review(rows):
+    """日评（daily_review.py）：按今天的 RP 合计挑一句。开局就退出的局不算。"""
+    return daily_review.review([r for r in today_matches(rows) if in_stats(r)])
 
 
 def predator_inputs(rows, lobby):
