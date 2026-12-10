@@ -47,7 +47,12 @@
   <section class="card packs-spark-card">
     <div class="card-head">
       <h2 id="packs-spark-title">火花保底进度</h2>
-      {% if not all_accounts and summary.heirloom_count %}<span class="tag-heirloom">已出 {{ summary.heirloom_count }} 次传家宝</span>{% endif %}
+      {% if not all_accounts and summary.heirloom_count %}<span class="tag-heirloom">已出 {{ summary.heirloom_count }} 次传家宝</span>
+      {% elif not all_accounts %}
+      <button type="button" class="icon-btn" id="pity-toggle" aria-controls="pity-form" aria-expanded="{{ 'true' if pity_base is none else 'false' }}" aria-label="设置初始包数" title="设置初始包数">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+      {% endif %}
     </div>
     {% if all_accounts %}
     <p class="note">火花保底按游戏账号计算。请在侧边栏选择一个账号，查看进度或设置初始包数。</p>
@@ -61,13 +66,14 @@
     <p class="note">{{ summary.last_heirloom_at[:16] }} 出传家宝碎片后已重置保底 · 历史累计常规箱 {{ summary.spark_total }} 包</p>
     {% else %}
     <p class="note">距离保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包。</p>
-    <form class="packs-pity-form" method="post" action="{{ url_for('packs.save_pity_base') }}">
+    {# 没填过时直接展开，填过以后收进右上角的齿轮 #}
+    <form class="packs-pity-form" id="pity-form" method="post" action="{{ url_for('packs.save_pity_base') }}" data-account="{{ pity_key }}"{{ ' hidden' if pity_base is not none }}>
       <input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="next" value="{{ list_url(p=page) }}">
       <label class="field">
         用 Evo 之前，上次出传家宝以后开了多少包
         <input class="num" type="number" name="pity_base" min="0" max="{{ summary.spark_target - 1 }}" step="1"
-               value="{{ pity_base }}" required>
+               value="{{ pity_base or 0 }}" required>
       </label>
       <button type="submit" class="btn">保存</button>
     </form>
@@ -183,7 +189,7 @@
       </tr>
       {% endif %}
       {% else %}
-      <tr><td colspan="6" class="empty">{{ '开着 Evo 去游戏里开箱，会自动记在这里' if not summary.batch_count else '没有符合条件的开箱记录' }}</td></tr>
+      <tr><td colspan="6" class="empty">{{ '还没有使用Evo开过任何箱子哦' if not summary.batch_count else '没有符合条件的开箱记录' }}</td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -249,6 +255,24 @@
     }
 
     document.querySelector("[data-pack-manual]").addEventListener("click", () => manual.showModal());
+
+    const pityToggle = document.getElementById("pity-toggle");
+    if (pityToggle) {
+      const pityForm = document.getElementById("pity-form");
+      const hiddenKey = "evo-pity-hidden-" + pityForm.dataset.account;
+      const showPity = on => {
+        pityForm.hidden = !on;
+        pityToggle.setAttribute("aria-expanded", String(on));
+      };
+      // 没填过、但自己点齿轮收起来过的，以后打开也不再自动展开
+      try { if (localStorage.getItem(hiddenKey)) showPity(false); } catch (e) {}
+      pityToggle.addEventListener("click", () => {
+        showPity(pityForm.hidden);
+        if (!pityForm.hidden) return pityForm.elements.pity_base.focus();
+        try { localStorage.setItem(hiddenKey, "1"); } catch (e) {}
+      });
+    }
+
     table.addEventListener("click", async event => {
       const link = event.target.closest("a");
       if (!link) return;

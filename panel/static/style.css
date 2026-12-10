@@ -3317,11 +3317,15 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 /* ---------- 开箱页（packs.html） ---------- */
 .packs-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
 .packs-spark-card, .packs-overview-card, .packs-types-card { padding: 24px; }
+.packs-top .card-head { min-height: 40px; }  /* 左边放齿轮或小标签、右边放按钮，标题照样一样高 */
 .packs-spark-value { font-size: 40px; line-height: 1.15; margin-bottom: 12px; }
 .packs-spark-target { color: var(--muted); font-size: 20px; }
 .packs-spark-card .note { margin: 10px 0 0; }
 .packs-pity-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 12px; }
+.packs-pity-form[hidden] { display: none; }
 .packs-pity-form input { width: 100px; }
+.packs-spark-card .icon-btn[aria-expanded="true"] { border-color: var(--muted); color: var(--text); }
+.packs-spark-card .icon-btn:focus-visible { outline: 2px solid var(--info-text); outline-offset: 2px; }
 .packs-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .packs-stats > div { min-width: 0; padding: 10px; border-radius: 6px; background: var(--inset); }
 .packs-stats dt { color: var(--muted); font-size: 13px; }

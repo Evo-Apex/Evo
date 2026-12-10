@@ -40,11 +40,11 @@ def _first_account_key(accounts):
 
 
 def _pity_base(view):
-    """首次有可识别的账号时，把未归属的初始包数交给最早登记的账号。"""
+    """返回 (账号编号, 初始包数)，没填过时初始包数是 None。首次有可识别的账号时，把未归属的初始包数交给最早登记的账号。"""
     account = _pity_account(view)
     bases = pack_storage.pity_bases(_db_name())
     if account is None:
-        return "default", bases.get("default", 0)
+        return "default", bases.get("default")
     if "default" in bases:
         first = _first_account_key(view["accounts"])
 
@@ -55,7 +55,7 @@ def _pity_base(view):
 
         bases = pack_storage.update_pity_bases(_db_name(), claim)
     key = str(account["id"])
-    return key, bases.get(key, 0)
+    return key, bases.get(key)
 
 
 def retire_pity_base(db_name, account_id, accounts, *, into=None):
@@ -94,7 +94,7 @@ def page():
     conn = db()
     view = account_view()
     keys = _account_keys(view)
-    _, base = _pity_base(view) if not view["all"] else (None, 0)
+    pity_key, base = _pity_base(view) if not view["all"] else (None, None)
     pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
     only_heirloom = request.args.get("heirloom") == "1"
     only_pending = not only_heirloom and request.args.get("pending") == "1"
@@ -112,11 +112,11 @@ def page():
     detail_id = request.args.get("open", type=int)
     detail = next((row for row in batches if row["batch_id"] == detail_id), None)
     shots = {kind for kind, field in SHOT_FIELDS.items() if detail and _shot_path(detail[field])}
-    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base)
+    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base or 0)
     return render_template("packs.html", summary=summary, batches=batches, total=total,
                            page=page_number, pages=pages, pack_type=pack_type, record_filter=record_filter,
                            detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
-                           all_accounts=view["all"], pity_base=base,
+                           all_accounts=view["all"], pity_base=base, pity_key=pity_key,
                            unknown_type=pack_storage.UNKNOWN_PACK_TYPE,
                            is_demo=Path(current_app.config["DB"]).name != storage.DB_PATH.name)
 

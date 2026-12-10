@@ -361,6 +361,14 @@ def account_checks(out, folder):
     def progress(html, value):
         return f'<span class="num">{value}</span><span class="num packs-spark-target"> / 500</span>' in html
 
+    def pity_open(html):
+        """初始包数那一栏：展开 True，收进齿轮 False，没有这一栏或齿轮和它对不上 None。"""
+        form = re.search(r'<form class="packs-pity-form"[^>]*>', html)
+        gear = re.search(r'<button[^>]*id="pity-toggle"[^>]*aria-expanded="(true|false)"', html)
+        if not form or not gear or (gear[1] == "true") == (" hidden" in form[0]):
+            return None
+        return gear[1] == "true"
+
     with patch.dict(panel_app.app.config, DB=db, TESTING=True):
         client = panel_app.app.test_client()
 
@@ -373,10 +381,11 @@ def account_checks(out, folder):
 
         empty = client.get("/packs").text
         out["空表显示指定空状态文案和初始包数表单"] = (
-            "开着 Evo 去游戏里开箱，会自动记在这里" in empty
+            "还没有使用Evo开过任何箱子哦" in empty
             and "用 Evo 之前，上次出传家宝以后开了多少包" in empty
             and "只累计" not in empty
             and "共 <span class=\"num\">0</span> 次" in empty)
+        out["没填过初始包数时，这一栏直接展开，右上角有齿轮"] = pity_open(empty)
         denied = client.post("/packs/pity-base", data={"pity_base": "120"})
         bad_token = save_base("120", token="wrong")
         bad_values = ("-1", "500", "1.5", "1_2", "1e2", "", "9" * 5000)
@@ -392,6 +401,9 @@ def account_checks(out, folder):
             saved.status_code == 302 and saved.location == "/packs"
             and pack_storage.pity_bases(db.name) == {"default": 120}
             and progress(client.get("/packs").text, 123))
+        save_base("0")
+        out["填过初始包数（填 0 也算）以后，这一栏收进齿轮"] = pity_open(client.get("/packs").text) is False
+        save_base("120")
 
         with closing(storage.connect(db)) as conn:
             old_match = match(conn, "Old A", "20:00")
