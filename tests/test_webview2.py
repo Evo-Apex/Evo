@@ -239,6 +239,7 @@ def show_signal_checks():
 
 def show_listener_retry_checks():
     tag = f"Local\\Evo-Test-Show-{uuid.uuid4().hex}"
+    ready = threading.Event()
     attempted, recovered, stopped = threading.Event(), threading.Event(), threading.Event()
 
     def open_window():
@@ -253,12 +254,17 @@ def show_listener_retry_checks():
          mock.patch.object(evo_app._user32, "AllowSetForegroundWindow", return_value=False), \
          mock.patch.object(threading, "excepthook", side_effect=lambda _args: stopped.set()), \
          mock.patch.object(evo_app.logging.getLogger("evo"), "exception") as log:
-        evo_app.listen_for_show(open_window)
-        failed_once = evo_app.ask_running_evo_to_show() and attempted.wait(2)
+        evo_app.listen_for_show(open_window, ready)
+        queued_before_ready = evo_app.ask_running_evo_to_show() and not attempted.wait(0.1)
+        ready.set()
+        failed_once = attempted.wait(2)
         opened_again = evo_app.ask_running_evo_to_show() and recovered.wait(2)
         cleaned_up = stopped.wait(2) and not evo_app.ask_running_evo_to_show()
         logged = log.call_count == 1
-    return {"再次双击打开失败一次后，继续监听后续打开请求": failed_once and opened_again and cleaned_up and logged}
+    return {
+        "托盘启动期间的打开信号等就绪后再处理": queued_before_ready and failed_once,
+        "再次双击打开失败一次后，继续监听后续打开请求": failed_once and opened_again and cleaned_up and logged,
+    }
 
 
 def panel_port_checks():

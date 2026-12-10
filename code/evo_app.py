@@ -90,10 +90,16 @@ _mutex = None  # 保持引用，程序退出前一直占着
 
 def already_running():
     global _mutex
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
-    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    _mutex = _k32.CreateMutexW(None, True, MUTEX_NAME)
+    error = ctypes.get_last_error()
+    if not _mutex:
+        raise ctypes.WinError(error)
+    if error != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    # 首次启动持有互斥锁，直到注册打开事件。旧版本只保留句柄，不占有互斥锁。
+    if _k32.WaitForSingleObject(_mutex, 2000) in (0, 0x80):  # WAIT_OBJECT_0 / WAIT_ABANDONED
+        _k32.ReleaseMutex(_mutex)
+    return True
 
 
 # 给安装程序认的（2026-11-30）：名字固定，不分数据文件夹。tools/evo.iss 的 AppMutex 写的是同一个名字，
@@ -104,18 +110,18 @@ _app_mutex = None
 
 def hold_app_mutex():
     global _app_mutex
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _app_mutex = kernel32.CreateMutexW(None, False, APP_MUTEX_NAME)
+    _app_mutex = _k32.CreateMutexW(None, False, APP_MUTEX_NAME)
 
 
 SHOW_EVENT_NAME = f"Local\\EvoTrackerShow-{_INSTANCE_TAG}"  # 再次双击 Evo 时，用这个信号让已经在运行的 Evo 弹出窗口
 SHOW_PID_NAME = f"{SHOW_EVENT_NAME}-Pid"
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateMutexW.restype = ctypes.c_void_p
 _k32.CreateEventW.restype = _k32.OpenEventW.restype = ctypes.c_void_p
+_k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 _k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
 _k32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-_k32.SetEvent.argtypes = _k32.CloseHandle.argtypes = [ctypes.c_void_p]
+_k32.SetEvent.argtypes = _k32.CloseHandle.argtypes = _k32.ReleaseMutex.argtypes = [ctypes.c_void_p]
 _k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
 _user32 = ctypes.WinDLL("user32")
 _user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
@@ -139,7 +145,7 @@ def ask_running_evo_to_show():
         _k32.CloseHandle(handle)
 
 
-def listen_for_show(callback):
+def listen_for_show(callback, ready=None):
     """在后台一直等"弹出窗口"的信号（用户又双击了 Evo），收到就调用 callback。"""
     try:
         owner = mmap.mmap(-1, 4, tagname=SHOW_PID_NAME)
@@ -155,6 +161,8 @@ def listen_for_show(callback):
 
     def loop():
         try:
+            if ready is not None:
+                ready.wait()  # 命名事件已创建，启动期间的打开请求会保留到托盘就绪。
             while _k32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:  # INFINITE，收到信号时返回 WAIT_OBJECT_0
                 try:
                     callback()
@@ -840,7 +848,18 @@ def main():
             tell_user("Evo 已经在运行了，请看任务栏右下角的托盘图标。")
         return
 
-    hold_app_mutex()
+    tray_ready = threading.Event()
+
+    def show_window():
+        notice_check.wake.set()  # 上次读公告过了 5 分钟就再读一次
+        panel.open()
+
+    try:
+        hold_app_mutex()
+        listen_for_show(show_window, tray_ready)
+    finally:
+        _k32.ReleaseMutex(_mutex)  # 保留单实例句柄；之后其他启动进程可以立即发信号。
+
     logger = setup_logging()
     log = logger.info
     # 后台线程里没接住的错误也写进日志（打包后没有终端窗口，出了问题只能看日志）
@@ -899,10 +918,6 @@ def main():
     stop_update_checker = threading.Event()
     import notice_check
 
-    def show_window():
-        notice_check.wake.set()  # 上次读公告过了 5 分钟就再读一次
-        panel.open()
-
     def shut_down(reason):
         log(reason)
         stop_update_checker.set()
@@ -933,7 +948,6 @@ def main():
         try:
             ic.visible = True
             recorder.start()
-            listen_for_show(show_window)  # 再次双击 Evo 时弹出窗口
             start_update_checker(log, icon.notify, stop_update_checker,  # 用户同意了才联网检查新版本
                                  UPDATE_FIRST_DELAY_BACKGROUND if args.background else UPDATE_FIRST_DELAY)
             start_notice_checker(log, icon.notify, stop_update_checker,  # 公告：和检查新版本共用一个开关
@@ -969,6 +983,8 @@ def main():
                 panel.open(window=not args.no_window)  # 一打开 Evo 就弹出窗口，而不是只在托盘里
         except Exception:  # noqa: BLE001  打包后没有终端窗口：出错要写进日志，不然什么都看不到
             logger.exception("启动时出错")
+        finally:
+            tray_ready.set()
 
     icon.run(setup=setup)
     log("Evo 已退出")
