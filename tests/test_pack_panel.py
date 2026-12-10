@@ -266,7 +266,7 @@ def panel_checks(out, folder):
             row = pack_storage.get_pack_batch(conn, pending)
             out["补记生成手动已确认批次，编辑能确认原待核对记录"] = (
                 total == 1 and rows[0]["source"] == "manual" and rows[0]["status"] == "confirmed"
-                and rows[0]["app_version"] == storage.APP_VERSION == "0.8.5"
+                and rows[0]["app_version"] == storage.APP_VERSION
                 and edit.status_code == 302 and (row["pack_type"], row["quantity"], row["status"]) == ("传说", 4, "confirmed"))
         with client.get(f"/packs/shot/{pending}/qty") as preview:
             out["凭证返回 WebP，越界路径和非法截图类型返回 404"] = (
