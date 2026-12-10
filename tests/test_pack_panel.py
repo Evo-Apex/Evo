@@ -386,6 +386,9 @@ def account_checks(out, folder):
             and "只累计" not in empty
             and "共 <span class=\"num\">0</span> 次" in empty)
         out["没填过初始包数时，这一栏直接展开，右上角有齿轮"] = pity_open(empty)
+        out["顶上常驻的测试提示带 Evo Pool 链接"] = (
+            empty.count('class="packs-beta"') == 1 and 'href="https://pool.evotracker.cn/"' in
+            empty.split('class="packs-beta"', 1)[1].split("</section>", 1)[0])
         denied = client.post("/packs/pity-base", data={"pity_base": "120"})
         bad_token = save_base("120", token="wrong")
         bad_values = ("-1", "500", "1.5", "1_2", "1e2", "", "9" * 5000)

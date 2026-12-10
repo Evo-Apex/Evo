@@ -58,19 +58,22 @@ def main():
     nav = re.findall(r'<nav class="nav".*?</nav>', sides["/"], re.S)[0]
     links = re.findall(r"<a .*?</a>", nav, re.S)
     out["导航按总览、战绩、录像、数据、开箱、电竞、工具、反馈、设置排序，每一项一个图标"] = (
-        text(nav).split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
+        text(nav).replace("开箱 测试", "开箱").split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
     with client.get("/static/style.css") as response:
         css = response.get_data(as_text=True)
     out["开箱入口有图标和页面样式，组队大厅路由和评分卡样式已移除"] = (
-        '<path d="M12 3 21 7.5v9' in next(link for link in links if text(link) == "开箱")
+        '<path d="M12 3 21 7.5v9' in next(link for link in links if 'href="/packs"' in link)
         and ".packs-top" in css and ".packs-shot-dialog" in css and ".sq-rate-card" not in css
         and client.get("/squad").status_code == 404)
+    out["只有「开箱」后面带「测试」标签，收起时写在悬停提示里"] = (
+        nav.count('class="nav-tag"') == 1 and [text(a) for a in links if "nav-tag" in a] == ["开箱 测试"]
+        and 'data-tip="开箱（测试）"' in nav and ".side-collapsed .nav-tag { display: none; }" in css)
     out["\"反馈\"\"设置\"推到最下面：\"反馈\"上有 nav-end，只有它（2026-11-30 加的反馈）"] = (
         [text(a) for a in links if "nav-end" in a] == ["反馈"])
     current_ok = True
     for url, label in PAGES.items():
         here = re.findall(r'<a [^>]*aria-current="page"[^>]*>.*?</a>', sides[url], re.S)
-        current_ok &= len(here) == 1 and text(here[0]) == label and 'class="active' in here[0] and "nav-pill" in here[0]
+        current_ok &= len(here) == 1 and text(here[0]).split()[0] == label and 'class="active' in here[0] and "nav-pill" in here[0]
     out["这一页的那一项：aria-current、active、垫着底色（每一页只有一项）"] = current_ok
 
     seasons_page = client.get("/seasons").get_data(as_text=True)
@@ -110,7 +113,7 @@ def main():
         and 'localStorage.setItem("evo-side", "collapsed")' in home and '"aria-expanded"' in home)
     tipped = re.findall(r'<(?:a|button) [^>]*>', sides["/"])
     out["收起时不写文字：导航文字只留给读屏软件；导航、主题、展开 / 收起、Evo 占用都有提示，有放提示的那一块"] = (
-        all(f'data-tip="{label}"' in sides["/"] for label in PAGES.values())
+        all(f'data-tip="{label}' in sides["/"] for label in PAGES.values())
         and all("data-tip=" in t for t in tipped if "data-theme-toggle" in t or 'id="usage-open"' in t)
         and 'id="side-tip"' in sides["/"] and "toggle.dataset.tip = label" in home
         and re.search(r"\.side-collapsed \.nav-label, \.side-collapsed \.pill-text \{\s*position: absolute; width: 1px",

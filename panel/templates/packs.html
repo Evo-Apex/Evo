@@ -36,6 +36,17 @@
 {%- endmacro %}
 
 {% block content %}
+{# 常驻的测试提示（2026-12-11 用户写的原文，不能关掉） #}
+<section class="packs-beta" aria-label="开箱计数器测试说明">
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v7.5a2 2 0 0 1-.2.9L4.7 20.6a1 1 0 0 0 .9 1.4h12.8a1 1 0 0 0 .9-1.4l-5.1-10.2a2 2 0 0 1-.2-.9V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>
+  <div class="packs-beta-text">
+    <p class="packs-beta-lead">我们很高兴能够推出全自动的开箱计数器功能！但是目前本功能尚处于开发测试阶段！</p>
+    <p>我们欢迎所有玩家都积极参与到适配当中（尤其是小众分辨率、小众语言的玩家），我们推荐你在开箱之前使用录屏软件进行视频录制，无论开箱记录识别成功与否，都鼓励你发送到 <a class="banner-link" href="https://pool.evotracker.cn/" target="_blank" rel="noopener noreferrer">Evo Pool ↗</a> 当中帮助我们参与适配。</p>
+    <p>再一次感谢大家的支持！我们会努力完成优化。</p>
+    <p class="packs-beta-sign">—— Evo 开发团队</p>
+  </div>
+</section>
+
 {% if summary.pending_count %}
 <a class="banner-warn" href="{{ list_url(kind=none, filter='pending') }}">
   <strong>有 <span class="num">{{ summary.pending_count }}</span> 次开箱待核对</strong>

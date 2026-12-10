@@ -191,6 +191,8 @@ body:has(.side) { padding-left: var(--side-w); }
 .nav a.nav-end { margin-top: auto; }
 .nav-icon { flex: none; }
 .nav-label { white-space: nowrap; }
+.nav-tag { margin-left: auto; flex: none; padding: 1px 6px; border: 1px solid var(--warn-border); border-radius: 4px; background: var(--warn-bg);
+  color: var(--warn-text); font-size: 11px; line-height: 1.5; font-weight: 600; }
 /* 选中那一项的底色：单独一块垫在文字下面，切换页面时滑到新的那一项（见下面的"动效"）；左边贴着窗口边的红色竖条也在它上面 */
 .nav-pill { position: absolute; inset: 0; z-index: -1; border-radius: 6px; background: var(--side-on-bg); }
 .nav-pill::before { content: ""; position: absolute; top: 9px; bottom: 9px; left: calc(-1 * var(--side-pad)); width: 3px;
@@ -216,6 +218,7 @@ body:has(.side) { padding-left: var(--side-w); }
 .side-collapsed .side .pill { align-self: center; margin: 0; padding: 6px; }
 .side-collapsed .nav-label, .side-collapsed .pill-text {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.side-collapsed .nav-tag { display: none; }  /* 收起时悬停提示里写着「（测试）」 */
 .side-collapsed .nav { gap: 2px; }
 .side-collapsed .nav a { justify-content: center; min-height: 44px; padding: 0; }
 .side-collapsed .side-foot { gap: 3px; padding-top: 10px; }  /* 2026-12-05 从 6 改成 3：多了「组队」和铃铛，默认窗口（1280×860，Evo 窗口里减去 34 的标题栏）收起时照样一屏放下；12-10「组队」拿掉了，照旧 3 */
@@ -3315,6 +3318,16 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 }
 
 /* ---------- 开箱页（packs.html） ---------- */
+/* 顶上常驻的测试提示：黄底，左边一道粗黄边 */
+.packs-beta { display: flex; gap: 16px; padding: 20px 24px; border: 1px solid var(--warn-border); border-left: 4px solid var(--warn-text);
+  border-radius: 8px; background: var(--warn-bg); color: var(--text); }
+.packs-beta > svg { flex: none; margin-top: 2px; color: var(--warn-text); }
+.packs-beta-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.packs-beta p { margin: 0; line-height: 1.7; }
+.packs-beta .packs-beta-lead { color: var(--warn-text); font-size: 16px; font-weight: 600; }
+.packs-beta .banner-link { padding: 0 2px; color: var(--warn-text); white-space: nowrap; }
+.packs-beta .banner-link:focus-visible { outline: 2px solid var(--info-text); outline-offset: 2px; border-radius: 2px; }
+.packs-beta .packs-beta-sign { align-self: flex-end; color: var(--warn-text); }
 .packs-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
 .packs-spark-card, .packs-overview-card, .packs-types-card { padding: 24px; }
 .packs-top .card-head { min-height: 40px; }  /* 左边放齿轮或小标签、右边放按钮，标题照样一样高 */
