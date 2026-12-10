@@ -4,6 +4,7 @@
   → C 盘的指路文件 → C 盘旧的默认位置（有数据时，等着搬）→ 程序旁边的 Evo Tracker Data（在临时文件夹里、写不进去时用 C 盘）
 - 每次打开把数据文件夹记进 C 盘的指路文件（2026-11-30，装了安装版也找得到）；C 盘默认位置、源码运行时不写
 - 检查新位置：现在的位置、互相包含、程序文件夹里、相对路径都不行；那里已有 Evo 的数据时写出几局、不合并
+- 盘不在（打错盘符、U 盘拔了、NAS 连不上）：马上说找不到、请换一个位置（2026-12-10）；录像保存位置用的是同一个检查
 - 搬：复制、核对（文件大小、数据库局数），窗口缓存不搬；核对不过就删掉复制的、原来的不动
 - 指路文件：程序旁边和 C 盘各一份；搬回 C 盘默认位置时删掉 C 盘那份
 - 新位置的 Evo 打开后：只删旧位置里搬走的和窗口缓存，用户自己的文件不动；结果在窗口顶部说一次
@@ -41,6 +42,7 @@ import app_settings
 import data_move
 import panel_app
 import panel_packs
+import panel_recordings
 import paths
 import source_run
 import storage
@@ -168,6 +170,45 @@ def check_checks():
     out[f"能搬：写出要搬多大、那个盘还剩多少，试写时建的文件夹不留下（{result['size_mb']} MB）"] = (
         result["problem"] is None and result["existing"] is None and result["free_gb"] is not None
         and not (ROOT / "c" / "G").exists())
+    return out
+
+
+def missing_drive_checks():
+    """盘不在（打错盘符、U 盘拔了、NAS 连不上）：马上说找不到。2026-12-10 以前 `_writable` 会一直往上一级找，停不下来。
+    数着问了几次"在不在"，太多就叫停，测试自己不会卡住。"""
+    out = {}
+    real = Path.exists
+
+    def limited(answer):
+        asked = []
+
+        def exists(self, **kwargs):
+            asked.append(self)
+            if len(asked) > 50:
+                raise RuntimeError("一直往上一级找，停不下来")
+            return answer(self, **kwargs)
+        return mock.patch.object(Path, "exists", exists)
+
+    def said(fn, *args, answer=real):
+        with limited(answer):
+            try:
+                return fn(*args)
+            except RuntimeError as e:
+                return str(e)
+
+    letter = next((c for c in "QRSTUVWXYZPONMLKJIHGFED" if not os.path.exists(f"{c}:\\")), None)
+    if letter:  # 这台电脑上没有的盘（26 个盘符都占满了就不测这一项）
+        want = f"找不到 {letter} 盘，请换一个位置"
+        answers = [said(panel_recordings.folder_problem, f"{letter}:\\录像\\Evo"),
+                   said(panel_recordings.folder_problem, f"{letter}:\\"),
+                   said(lambda p: data_move.check(p, ROOT / "没有的", ROOT / "也没有的")["problem"], f"{letter}:\\Games")]
+        out[f"录像保存位置、数据位置填了不存在的盘：马上说找不到，请换一个（{answers}）"] = answers == [want] * 3
+    # 网络位置不真的去连：一律当作不在
+    nas = said(data_move._writable, "\\\\NAS\\share\\Evo", answer=lambda p, **kwargs: False)
+    out[f"录像保存位置填了连不上的 NAS：也是马上说找不到（{nas}）"] = nas == "找不到 \\\\NAS\\share，请换一个位置"
+    deep = ROOT / "n" / "没有" / "的" / "文件夹"
+    out["盘在、文件夹还没建：照旧能用，试写时建的不留下"] = (
+        said(panel_recordings.folder_problem, str(deep)) is None and not (ROOT / "n").exists())
     return out
 
 
@@ -576,7 +617,7 @@ def program_dir_checks():
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (resolve_checks, pointer_checks, check_checks, path_checks, move_checks, after_start_checks,
+    for part in (resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
                  bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
                  program_dir_checks):
         checks.update(part())

@@ -210,7 +210,7 @@ def check(chosen, current=None, exe_dir=None):
     try:
         free = shutil.disk_usage(_existing_ancestor(target)).free
     except OSError:
-        out["problem"] = f"找不到这个位置：{target.drive}"
+        out["problem"] = _not_found(target)
         return out
     out["free_gb"] = round(free / 2**30, 1)
     need = size * 1.1 + 50 * 2**20
@@ -223,6 +223,12 @@ def check(chosen, current=None, exe_dir=None):
     return out
 
 
+def _not_found(path):
+    """盘不在（打错盘符、U 盘拔了）、NAS 连不上时给用户看的话。"""
+    drive = Path(path).drive
+    return f"找不到 {drive[0].upper() + ' 盘' if drive.endswith(':') else drive}，请换一个位置"
+
+
 def _writable(target):
     """试着在 target 里建一个文件再删掉；不行返回原因。试的时候建的文件夹不留下。"""
     created = []
@@ -231,6 +237,8 @@ def _writable(target):
         missing = []
         p = folder
         while not p.exists():
+            if p.parent == p:  # 到最上面了还不在：没有这个盘，再往上找就停不下来了
+                return _not_found(p)
             missing.append(p)
             p = p.parent
         for p in reversed(missing):
