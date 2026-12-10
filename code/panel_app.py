@@ -36,6 +36,7 @@ import calibration
 import data_move
 import evo_usage
 import finance_data
+import fortune
 import game_aspect
 import game_lang
 import game_window
@@ -1423,9 +1424,18 @@ def overview():
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
         predator=predator,
+        fortune=today_fortune(account),  # "RP 走势"标题旁边的「今日运势」
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )
+
+
+def today_fortune(account):
+    """今日运势（fortune.py）：同一天、同一个账号抽到的一样。认账号用编号和最早用的名字（以后多认出一种写法也不变）；
+    只有一个账号时用它；"全部账号"、还没认出玩家名时不分人。"""
+    current = account["current"] or (account["accounts"][0] if len(account["accounts"]) == 1 else None)
+    who = f"{current['id']}|{current['names'][-1]}" if current and current["names"] and not account["all"] else ""
+    return fortune.draw(day_start(datetime.now()).date(), who, sorted(LEGEND_ICONS.items()))
 
 
 def predator_inputs(rows, lobby):

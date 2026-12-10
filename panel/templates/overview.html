@@ -8,6 +8,56 @@
 
 {# 总览页（/）：段位卡片和 RP 走势、统计数字、地图轮换、最近对局、猎杀线、关注我、六维图、传奇表现 #}
 
+{% macro fortune_pick() %}
+{# 今日运势（2026-12-10 用户要的，fortune.py）："RP 走势"标题右边一个小按钮，点开抽一签：运势、签文、宜、忌、幸运传奇。
+   同一天同一个账号抽到的一样（早上 5 点换签），只图个乐。今天第一次点开先"抽签中…"晃一下再翻出来，之后按钮上直接写着运势
+   （抽过没有记在 localStorage 的 evo-fortune）。点别的地方、Esc 收起，和"自选日期"一样 #}
+<details class="fortune" data-fortune="{{ fortune.day }}|{{ fortune.level }}">
+  <summary title="今日运势，点开抽一签">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 L13.8 9.2 L20 11 L13.8 12.8 L12 19 L10.2 12.8 L4 11 L10.2 9.2 Z"></path></svg>
+    <span>今日运势</span><span class="fortune-chip fortune-{{ fortune.tone }}" hidden>{{ fortune.level }}</span>
+  </summary>
+  <div class="fortune-pop" role="group" aria-label="今日运势">
+    <p class="fortune-rolling" aria-hidden="true">抽签中…</p>
+    <div class="fortune-result" aria-live="polite">
+      <div class="fortune-top">
+        <span class="fortune-level fortune-{{ fortune.tone }}">{{ fortune.level }}</span>
+        <span class="fortune-day">{{ fortune.day[5:] }}</span>
+      </div>
+      <p class="fortune-line">{{ fortune.line }}</p>
+      <dl class="fortune-list">
+        <div><dt>宜</dt><dd>{{ fortune.good }}</dd></div>
+        <div><dt>忌</dt><dd>{{ fortune.bad }}</dd></div>
+        {% if fortune.legend %}<div><dt>幸运传奇</dt><dd>{{ legend_icon(fortune.legend_icon) }}{{ fortune.legend }}</dd></div>{% endif %}
+      </dl>
+      <p class="fortune-note">仅供娱乐 · 每天早上 5 点换签</p>
+    </div>
+  </div>
+</details>
+<script>
+  (function () {
+    var box = document.currentScript.previousElementSibling, chip = box.querySelector('.fortune-chip');
+    var KEY = 'evo-fortune', sign = box.dataset.fortune, timer = null;
+    function seen() { try { return localStorage.getItem(KEY) === sign; } catch (e) { return false; } }
+    if (seen()) chip.hidden = false;
+    box.addEventListener('toggle', function () {
+      if (!box.open) return;
+      if (seen() || matchMedia('(prefers-reduced-motion: reduce)').matches) { box.classList.remove('rolling'); chip.hidden = false; }
+      else {
+        box.classList.add('rolling');
+        clearTimeout(timer);
+        timer = setTimeout(function () { box.classList.remove('rolling'); chip.hidden = false; }, 700);
+      }
+      try { localStorage.setItem(KEY, sign); } catch (e) {}
+    });
+    document.addEventListener('click', function (e) { if (box.open && !box.contains(e.target)) box.open = false; });
+    box.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && box.open) { box.open = false; box.querySelector('summary').focus(); }
+    });
+  })();
+</script>
+{% endmacro %}
+
 {% macro follow_card() %}
 {# 关注我：开发者的 B 站、小黑盒主页、Evo 官网和 Oopz 频道（2026-11-21 用户要求加；有对局时在左边一列"最近对局"下面，2026-10-28 用户要求：放在下面全宽会凸出来；没有对局时在提示下面）。target="_blank" 交给系统浏览器打开（和设置页"意见反馈"一样），Evo 自己不联网。
    没有对局时也显示。图标只是装饰，名字就在旁边。
@@ -128,6 +178,7 @@
   <section class="card chart-card" aria-label="RP 走势">
     <div class="card-head">
       <h2>RP 走势</h2>
+      {{ fortune_pick() }}
       {{ range_seg('overview') }}
     </div>
     {% if account_view.all %}
