@@ -22,6 +22,8 @@ from pack_watcher import PackWatcher
 
 
 SAMPLE = fake_game.SHOTS / "packs" / "chooser-4x3.webp"
+# 素材池 12-10 的选择页原图（简体、16:9、1920×1080）：设了心愿单，按钮下面有一栏浅色底和黄字提示，102 个稀有包
+WISHLIST_SAMPLE = fake_game.SHOTS / "packs" / "chooser-wishlist-16x9.png"
 REWARD_SAMPLES = Path(os.environ.get("EVO_PACK_REWARD_SAMPLES", SAMPLE.parent))
 
 
@@ -58,6 +60,12 @@ def vision_checks(out):
     button = find_button(button_frame)
     out["3440×1440 白边按钮能配对 BGR 138、136、152 的暗底边"] = (
         button is not None and not button.orange and abs(button.top - 1200) <= 2 and abs(button.bottom - 1316) <= 2)
+    banded = button_frame.copy()
+    banded[1316:1320, 1740:2152] = (236, 236, 236)
+    banded[1320:1390, 1500:2400] = (130, 120, 115)  # 设了心愿单时按钮下面那一栏的浅色底（素材池 12-10 那张的颜色）
+    found = find_button(banded)
+    out["按钮下面紧贴一整片浅色底时，仍按白色底边找到按钮"] = (
+        found is not None and not found.orange and abs(found.top - 1200) <= 2 and abs(found.bottom - 1316) <= 2)
     button_frame[1200:1204, 1712:2180] = (65, 120, 215)
     hovered = find_button(button_frame)
     out["悬停橙边也能配对同样的暗底边"] = hovered is not None and hovered.orange
@@ -125,6 +133,12 @@ def vision_checks(out):
 
 
 def real_sample_checks(out):
+    if WISHLIST_SAMPLE.is_file():
+        result = PackScreenDetector(ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)).read(load(WISHLIST_SAMPLE))
+        out["真实 16:9 截图：设了心愿单、按钮下面有浅色底和黄字时，读出选择页、1 包、稀有"] = (
+            (result.page, result.quantity, result.pack_type) == ("chooser", 1, "稀有"))
+    else:
+        print(f"  ⏭ 跳过心愿单截图：找不到 {WISHLIST_SAMPLE}")
     if not SAMPLE.is_file():
         print(f"  ⏭ 跳过真实截图：找不到 {SAMPLE}（其他检查照常运行）")
         return

@@ -43,10 +43,14 @@ def find_button(frame):
         return None
     scale = min(1, cfg["frame"]["probe_height"] / height)
     reduced = cv2.resize(area, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    unit = height * scale
     white = white_pixels(reduced, rules["white"])
     orange = _color_mask(reduced, colors["button_orange"])
+    # 暗底边的颜色范围很宽，按钮下面是一整片浅色底（比如设了心愿单时那一栏）也会落进去，和底边连成一块。
+    # 比能接受的最粗的边还厚的一片不是边，去掉；白色的线不受影响。
+    band = int(rules["top_max_height"] * unit) // 2 * 2 + 3  # 奇数：开运算上下对称，不会漏下一片的第一行
+    orange &= ~cv2.morphologyEx(orange, cv2.MORPH_OPEN, np.ones((band, 1), np.uint8))
     border = cv2.morphologyEx(white | orange, cv2.MORPH_CLOSE, np.ones((1, rules["close_width"]), np.uint8))
-    unit = height * scale
     kernel_width = max(1, round(rules["line_width"] * unit * ui_scale))
     lines = cv2.morphologyEx(border, cv2.MORPH_OPEN, np.ones((1, kernel_width), np.uint8))
     edges = sorted(_boxes(lines), key=lambda box: box[1])
