@@ -212,9 +212,11 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
     ci_raw_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     ci_data = yaml.safe_load(ci_raw_text)
     ci_on = ci_data.get("on", ci_data.get(True, {})) if isinstance(ci_data, dict) else {}
+    ci_pr_types = (ci_on.get("pull_request") or {}).get("types") or []
     ci_safe = (
         isinstance(ci_data, dict)
         and "pull_request" in ci_on
+        and "edited" not in ci_pr_types
         and "pull_request_target" not in ci_on
         and "pull_request_target" not in ci_raw_text
         and "secrets." not in ci_raw_text
@@ -260,14 +262,24 @@ def test_run_python_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
     (fail_dir / "tests" / "test_bad.py").write_text("assert 1 + 1 == 3, 'intentional failure'\n", encoding="utf-8")
     rc_fail = ci_checks.run_python_tests(fail_dir, workers=2, timeout=30)
 
+    # 3) 偶发并发抖动（首跑失败、串行复跑成功）返回 0，真实确定性失败仍返回 1
+    flake_dir = tmp / "py_tests_flake"
+    (flake_dir / "tests").mkdir(parents=True)
+    marker = flake_dir / "seen.flag"
+    (flake_dir / "tests" / "test_flaky.py").write_text(
+        f"from pathlib import Path\np = Path({str(marker)!r})\nif not p.exists():\n    p.write_text('1', encoding='utf-8')\n    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    rc_flake = ci_checks.run_python_tests(flake_dir, workers=2, timeout=30)
+
     return {
         "run-python-tests 纯文档 diff 直接跳过返回 0（--check-only 返回 2）": (
             rc_docs_check == 2 and rc_docs == 0,
             (rc_docs_check, rc_docs),
         ),
-        "run-python-tests 正常测试绿、断言失败测试必红": (
-            rc_pass_check == 0 and rc_pass == 0 and rc_fail == 1,
-            (rc_pass_check, rc_pass, rc_fail),
+        "run-python-tests 正常测试绿、断言失败测试必红、偶发抖动串行复跑恢复": (
+            rc_pass_check == 0 and rc_pass == 0 and rc_fail == 1 and rc_flake == 0,
+            (rc_pass_check, rc_pass, rc_fail, rc_flake),
         ),
     }
 

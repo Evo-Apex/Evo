@@ -68,6 +68,11 @@ def main() -> int:
     assert claude_review.redact_secrets(benign, env=fake_env) == benign, ("benign", benign)
     checks["不误伤 HAS_* 与 *_PATH 等非密钥环境变量"] = True
 
+    long_stderr = ("x" * 290) + fake_api_key + " tail"
+    truncated = claude_review.redact_secrets(long_stderr, env=fake_env).strip()[:300]
+    assert "TESTSECRET" not in truncated and fake_api_key[:16] not in truncated, ("boundary", truncated)
+    checks["长日志先整段脱敏再截断，密钥跨第 300 字符边界不漏前缀"] = True
+
     print("Claude 自动审查脱敏出口测试")
     return 0 if report(checks) else 1
 

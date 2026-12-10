@@ -259,7 +259,7 @@ def post_inline_comments(
         if proc.returncode != 0:
             print(
                 f"::warning::行内评论发送失败 ({path}:{line})，将并入总结评论："
-                f"{redact_secrets(proc.stderr.strip()[:300])}",
+                f"{redact_secrets(proc.stderr).strip()[:300]}",
                 file=sys.stderr,
             )
             failed.append({"path": path, "line": line, "body": body})
