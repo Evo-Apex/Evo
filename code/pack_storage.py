@@ -36,7 +36,7 @@ PACK_TYPE_COUNT_TABLE = """CREATE TABLE IF NOT EXISTS pack_type_counts (
   counts_for_spark INTEGER NOT NULL DEFAULT 0
 )"""
 
-SPARK_TYPES = ("稀有", "史诗", "传说")
+SPARK_TYPES = ("稀有", "史诗", "传说", "表情动作")
 SPARK_TARGET = 500
 UNKNOWN_PACK_TYPE = "未识别类型"
 PITY_BASE_KEY = "pack_pity_base"
@@ -300,19 +300,21 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
 def pack_summary(conn, *, name_keys=None, pity_base=0):
     """汇总已确认的包数、火花进度和需要核对的批次。"""
     account_filter, keys = _account_filter(name_keys)
+    spark_marks = ", ".join("?" for _ in SPARK_TYPES)
     if name_keys is None:
-        type_totals = "SELECT pack_type, total, counts_for_spark FROM pack_type_counts"
-        type_params = ()
+        type_totals = f"SELECT pack_type, total, pack_type IN ({spark_marks}) AS counts_for_spark FROM pack_type_counts"
+        type_params = SPARK_TYPES
     else:
         type_totals = f"""
-            SELECT pack_type, SUM(quantity) AS total, pack_type IN (?, ?, ?) AS counts_for_spark
+            SELECT pack_type, SUM(quantity) AS total, pack_type IN ({spark_marks}) AS counts_for_spark
             FROM pack_batches WHERE status = 'confirmed' AND quantity IS NOT NULL{account_filter}
             GROUP BY pack_type
         """
         type_params = (*SPARK_TYPES, *keys)
+    order_cases = " ".join(f"WHEN ? THEN {index}" for index in range(len(SPARK_TYPES)))
     type_counts = [dict(row) for row in conn.execute(f"""
         {type_totals}
-        ORDER BY CASE pack_type WHEN ? THEN 0 WHEN ? THEN 1 WHEN ? THEN 2 WHEN ? THEN 4 ELSE 3 END,
+        ORDER BY CASE pack_type {order_cases} WHEN ? THEN {len(SPARK_TYPES) + 1} ELSE {len(SPARK_TYPES)} END,
                  total DESC, pack_type
     """, (*type_params, *SPARK_TYPES, UNKNOWN_PACK_TYPE))]
     total = sum(row["total"] for row in type_counts)
@@ -332,7 +334,7 @@ def pack_summary(conn, *, name_keys=None, pity_base=0):
         last_heirloom_at, batch_id = last_heirloom
         spark_count = conn.execute(f"""
             SELECT COALESCE(SUM(quantity), 0) FROM pack_batches
-            WHERE status = 'confirmed' AND pack_type IN (?, ?, ?)
+            WHERE status = 'confirmed' AND pack_type IN ({spark_marks})
               AND (recorded_at > ? OR (recorded_at = ? AND batch_id > ?)){account_filter}
         """, (*SPARK_TYPES, last_heirloom_at, last_heirloom_at, batch_id, *keys)).fetchone()[0]
     recent = conn.execute(f"""

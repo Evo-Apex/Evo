@@ -27,7 +27,8 @@
   "spark_types": [
     "稀有",
     "史诗",
-    "传说"
+    "传说",
+    "表情动作"
   ],
   "spark_target": 500,
   "unknown_type": "未识别类型",
@@ -46,7 +47,13 @@
     "传奇": "传说",
     "傳說": "传说",
     "傳說級": "传说",
-    "LEGENDARY": "传说"
+    "LEGENDARY": "传说",
+    "表情动作": "表情动作",
+    "表情動作": "表情动作",
+    "EMOTE": "表情动作",
+    "EMOTES": "表情动作",
+    "EMOTEPACK": "表情动作",
+    "EMOTEPACKS": "表情动作"
   },
   "titles": {
     "chooser": [

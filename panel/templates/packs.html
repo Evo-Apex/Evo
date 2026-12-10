@@ -60,7 +60,7 @@
     {% if summary.heirloom_count %}
     <p class="note">{{ summary.last_heirloom_at[:16] }} 出传家宝碎片后已重置保底 · 历史累计常规箱 {{ summary.spark_total }} 包</p>
     {% else %}
-    <p class="note">距离保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包。只累计稀有、史诗和传说箱。</p>
+    <p class="note">距离保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包。只累计稀有、史诗、传说和表情动作箱。</p>
     <form class="packs-pity-form" method="post" action="{{ url_for('packs.save_pity_base') }}">
       <input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="next" value="{{ list_url(p=page) }}">

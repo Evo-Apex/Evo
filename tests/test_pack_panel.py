@@ -9,6 +9,7 @@ from fake_game import BLACK, report  # 先设临时数据目录
 
 import app_settings
 import cloud_backup
+import pack_ocr
 import pack_storage
 import panel_app
 import paths
@@ -27,23 +28,32 @@ def storage_checks(out, folder):
             conn.execute("PRAGMA user_version").fetchone()[0] == 10
             and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
             and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
-        out["简体、繁体、英语的稀有度归一，活动箱保留活动名"] = (
-            [pack_storage.normalize_pack_type(s) for s in ("稀有", " RARE ", "史詩", "epic", "傳說", "LEGENDARY", "测试活动箱")]
-            == ["稀有", "稀有", "史诗", "史诗", "传说", "传说", "测试活动箱"])
+        out["简体、繁体、英语的火花箱名归一，活动箱保留活动名"] = (
+            tuple(pack_ocr.load_packs_config()["spark_types"]) == pack_storage.SPARK_TYPES
+            and [pack_storage.normalize_pack_type(s) for s in (
+                "稀有", " RARE ", "史詩", "epic", "傳說", "LEGENDARY",
+                "表情动作", "表情動作", "emote", "EMOTE PACK", "测试活动箱")]
+            == ["稀有", "稀有", "史诗", "史诗", "传说", "传说",
+                "表情动作", "表情动作", "表情动作", "表情动作", "测试活动箱"])
         shared = "packs/test.webp"
         rare = pack_storage.insert_pack_batch(conn, 6, "rare", qty_shot=shared, reward_shot=shared)
+        emote = pack_storage.insert_pack_batch(conn, 2, "表情動作")
         pending = pack_storage.insert_pack_batch(conn, None, "史詩", status="pending", qty_shot=shared)
         pack_storage.insert_pack_batch(conn, 8, "测试活动箱", source="manual")
+        # 旧库里表情动作包曾按非火花存过 counts_for_spark=0，汇总仍须实时计入火花。
+        with conn:
+            conn.execute("UPDATE pack_type_counts SET counts_for_spark = 0 WHERE pack_type = '表情动作'")
         summary = pack_storage.pack_summary(conn)
-        out["已确认数量计入类型汇总，火花只累计三类，待核对数量留空"] = (
+        out["已确认数量计入类型汇总，火花累计常规与表情动作箱，待核对数量留空"] = (
             (summary["total"], summary["spark_count"], summary["spark_remaining"], summary["pending_count"])
-            == (14, 6, 494, 1)
-            and pack_storage.pack_type_options(conn) == ["稀有", "史诗", "传说", "测试活动箱"]
+            == (16, 8, 492, 1)
+            and pack_storage.pack_type_options(conn) == ["稀有", "史诗", "传说", "表情动作", "测试活动箱"]
             and pack_storage.list_pack_batches(conn, "epic", only_pending=True)[1] == 1)
         updated = pack_storage.update_pack_batch(conn, pending, 4, "LEGENDARY")
         out["编辑时确认流水并刷新汇总，删除只返回无其他引用的凭证"] = (
             updated and pack_storage.get_pack_batch(conn, pending)["edited"]
-            and pack_storage.pack_summary(conn)["spark_count"] == 10
+            and pack_storage.pack_summary(conn)["spark_count"] == 12
+            and pack_storage.delete_pack_batch(conn, emote) == []
             and pack_storage.delete_pack_batch(conn, rare) == []
             and pack_storage.delete_pack_batch(conn, pending) == [shared]
             and pack_storage.pack_summary(conn)["total"] == 8)
@@ -128,19 +138,22 @@ def pity_checks(out, folder):
             and after["spark_total"] == after["total"] == by_type["稀有"] == 112
             and after["batch_count"] == 2 and after["heirloom_count"] == 1 and after["last_heirloom_at"] == stamp)
         pack_storage.insert_pack_batch(conn, 5, "rare", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", recorded_at=stamp)
         pack_storage.insert_pack_batch(conn, 2, "哥斯拉", recorded_at=stamp)
         summary = pack_storage.pack_summary(conn)
-        out["同秒按批次编号排序，活动箱不影响新一轮保底"] = (
-            summary["spark_count"] == 5 and summary["spark_remaining"] == 495 and summary["spark_percent"] == 1.0
-            and summary["spark_total"] == 117 and summary["total"] == 119 and summary["heirloom_count"] == 1)
+        scoped = pack_storage.pack_summary(conn, name_keys=["anyone"])
+        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入"] = (
+            summary["spark_count"] == scoped["spark_count"] == 6
+            and summary["spark_remaining"] == 494 and summary["spark_percent"] == 1.2
+            and summary["spark_total"] == 118 and summary["total"] == 120 and summary["heirloom_count"] == 1)
         pending = pack_storage.insert_pack_batch(conn, None, "稀有", status="pending", heirloom=True)
         rows, count = pack_storage.list_pack_batches(conn, only_heirloom=True)
         summary = pack_storage.pack_summary(conn)
         out["待核对碎片可筛出，确认之前不参与保底重置"] = (
             count == 2 and {row["batch_id"] for row in rows} == {pending, drop}
-            and summary["spark_count"] == 5 and summary["heirloom_count"] == 1 and summary["pending_count"] == 1)
+            and summary["spark_count"] == 6 and summary["heirloom_count"] == 1 and summary["pending_count"] == 1)
         pack_storage.update_pack_batch(conn, drop, 12, "稀有", heirloom=False)
-        out["取消原标记立即恢复保底累计"] = pack_storage.pack_summary(conn)["spark_count"] == 117
+        out["取消原标记立即恢复保底累计"] = pack_storage.pack_summary(conn)["spark_count"] == 118
         pack_storage.update_pack_batch(conn, drop, 12, "稀有", heirloom=True)
         earlier = pack_storage.insert_pack_batch(conn, 3, "史诗", recorded_at="2026-12-01 20:00:00", heirloom=True)
         newer = pack_storage.insert_pack_batch(conn, 8, "传说", recorded_at="2026-12-03 20:00:00", heirloom=True)
@@ -151,8 +164,8 @@ def pity_checks(out, folder):
         pack_storage.delete_pack_batch(conn, newer)
         summary = pack_storage.pack_summary(conn)
         out["删除最新碎片批次后按上一次碎片计算保底"] = (
-            summary["last_heirloom_at"] == stamp and summary["heirloom_count"] == 2 and summary["spark_count"] == 5
-            and summary["spark_total"] == 120 and summary["total"] == 122)
+            summary["last_heirloom_at"] == stamp and summary["heirloom_count"] == 2 and summary["spark_count"] == 6
+            and summary["spark_total"] == 121 and summary["total"] == 123)
 
 
 def merge_overlap_checks(out, folder):
