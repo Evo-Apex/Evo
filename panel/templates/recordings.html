@@ -88,14 +88,21 @@
             {% else %}<span class="rec-events-count">{{ r.events | length }} 个事件</span>{% endif %}
           </div>
         </div>
-        {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
-          <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="g" value="{{ r.group }}">
-          {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
-          <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
-                  aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
-                  title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
-        </form>{% endif %}
+        <div class="rec-card-actions">
+          {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
+            <input type="hidden" name="token" value="{{ token }}">
+            <input type="hidden" name="g" value="{{ r.group }}">
+            {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+            <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
+                    aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
+                    title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
+          </form>{% endif %}
+          <button type="button" class="rec-more" data-video="{{ r.id }}" hidden
+                  aria-haspopup="menu" aria-expanded="false" aria-controls="rec-menu"
+                  aria-label="录像操作：{{ r.title }}，{{ r.subtitle }}" title="录像操作">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          </button>
+        </div>
       </article>
     </li>
     {% endfor %}
@@ -113,9 +120,19 @@
 </section>
 
 {% if items %}
+<form method="post" action="{{ url_for('recordings.show') }}" id="rec-show-file" hidden>
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="v">
+  <input type="hidden" name="next" value="{{ url_for('recordings.page', favorites=favorite_filter) }}">
+</form>
+<div class="rec-menu" id="rec-menu" role="menu" aria-label="录像操作" hidden>
+  <button type="submit" form="rec-show-file" role="menuitem" tabindex="-1">打开文件所在位置</button>
+  <button type="button" class="rec-menu-danger" role="menuitem" tabindex="-1">删除这局录像…</button>
+</div>
 <dialog class="dialog" id="rec-bulk-dialog" aria-labelledby="h-rec-bulk" aria-describedby="rec-bulk-desc">
   <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-bulk-form">
     <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="g" id="rec-single-group" disabled>
     {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
     <h2 id="h-rec-bulk" tabindex="-1" autofocus>删除录像？</h2>
     <p id="rec-bulk-desc" class="dialog-desc"></p>
@@ -140,6 +157,11 @@
     var go = document.getElementById("rec-bulk-go");
     var boxes = Array.prototype.slice.call(list.querySelectorAll(".rec-check"));
     var links = list.querySelectorAll(".rec-title a");
+    var menu = document.getElementById("rec-menu");
+    var menuItems = Array.from(menu.querySelectorAll("button"));
+    var showForm = document.getElementById("rec-show-file");
+    var singleGroup = document.getElementById("rec-single-group");
+    var menuTrigger = null, menuAnchor = null;
     var last = null, shift = false;
 
     function sizeText(n) {  // 和 panel_recordings.size_text 一样
@@ -154,7 +176,70 @@
       del.disabled = !on.length;
       all.textContent = on.length === boxes.length ? "全不选" : "全选";
     }
+    function closeMenu(restoreFocus) {
+      if (!menuTrigger) return;
+      menu.hidden = true;
+      menuTrigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) menuTrigger.focus({ preventScroll: true });
+      menuTrigger = menuAnchor = null;
+    }
+    function openMenu(trigger, point) {
+      closeMenu(false);
+      menuTrigger = trigger;
+      trigger.setAttribute("aria-expanded", "true");
+      showForm.elements.v.value = trigger.dataset.video;
+      menu.hidden = false;
+      var anchor = menuAnchor = trigger.getBoundingClientRect();
+      var width = menu.offsetWidth, height = menu.offsetHeight, margin = 8;
+      var x = point ? point.clientX : anchor.right - width;
+      var y = point ? point.clientY : anchor.bottom + 4;
+      if (!point && y + height > window.innerHeight - margin) y = anchor.top - height - 4;
+      menu.style.left = Math.max(margin, Math.min(x, window.innerWidth - width - margin)) + "px";
+      menu.style.top = Math.max(margin, Math.min(y, window.innerHeight - height - margin)) + "px";
+      menuItems[0].focus({ preventScroll: true });
+    }
+    document.body.appendChild(menu);
+    list.querySelectorAll(".rec-more").forEach(function (trigger) {
+      trigger.hidden = false;
+      trigger.addEventListener("click", function () {
+        if (menuTrigger === trigger) closeMenu(true); else openMenu(trigger);
+      });
+    });
+    list.addEventListener("contextmenu", function (e) {
+      var card = e.target.closest(".rec-card");
+      if (!card || list.classList.contains("selecting")) return;
+      e.preventDefault();
+      openMenu(card.querySelector(".rec-more"), e.button === 2 ? e : null);
+    });
+    document.addEventListener("pointerdown", function (e) {
+      if (!menu.contains(e.target) && !e.target.closest(".rec-more")) closeMenu(false);
+    });
+    window.addEventListener("resize", function () { closeMenu(true); });
+    document.addEventListener("scroll", function () {
+      if (!menuTrigger) return;
+      var anchor = menuTrigger.getBoundingClientRect();
+      if (anchor.left !== menuAnchor.left || anchor.top !== menuAnchor.top) closeMenu(true);
+    }, true);
+    menu.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" || e.key === "Tab") {
+        if (e.key === "Escape") e.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      var index = menuItems.indexOf(document.activeElement);
+      switch (e.key) {
+        case "Home": index = 0; break;
+        case "End": index = menuItems.length - 1; break;
+        case "ArrowDown": index = (index + 1) % menuItems.length; break;
+        case "ArrowUp": index = (index - 1 + menuItems.length) % menuItems.length; break;
+        default: return;
+      }
+      e.preventDefault();
+      menuItems[index].focus();
+    });
+
     function setMode(on) {
+      closeMenu(false);
       list.classList.toggle("selecting", on);
       bar.hidden = !on;
       start.hidden = on;
@@ -189,19 +274,35 @@
       if (e.key === "Escape" && list.classList.contains("selecting") && !dialog.open) setMode(false);
     });
 
-    del.addEventListener("click", function () {
-      var on = picked(), clips = sum(on, "clips"), edits = sum(on, "edits"), extra = [];
+    function confirmDelete(on, single) {
+      var clips = sum(on, "clips"), edits = sum(on, "edits"), extra = [];
       if (clips) extra.push(clips + " 段高光");
       if (edits) extra.push(edits + " 个快速剪辑");
-      title.textContent = "删除 " + on.length + " 局录像？";
-      desc.textContent = "一共 " + sizeText(sum(on, "size")) + (extra.length ? "（包括 " + extra.join("、") + "）" : "")
+      singleGroup.disabled = !single;
+      singleGroup.value = single ? on[0].value : "";
+      title.textContent = single ? "删除这局录像？" : "删除 " + on.length + " 局录像？";
+      desc.textContent = (single ? on[0].getAttribute("aria-label") : "一共 " + sizeText(sum(on, "size")))
+        + (extra.length ? "（包括 " + extra.join("、") + "）" : "")
         + "，会从电脑上删掉，不能恢复。";
       dialog.showModal();
+    }
+    showForm.addEventListener("submit", function () { closeMenu(true); });
+    menu.querySelector(".rec-menu-danger").addEventListener("click", function () {
+      var box = menuTrigger.closest(".rec-card").querySelector(".rec-check");
+      closeMenu(true);
+      confirmDelete([box], true);
     });
+    del.addEventListener("click", function () { confirmDelete(picked(), false); });
     document.getElementById("rec-bulk-back").addEventListener("click", function () { dialog.close(); });
     dialog.querySelector("form").addEventListener("submit", function () {
       go.disabled = true;
       go.textContent = "正在删除…";
+    });
+    window.addEventListener("pageshow", function (e) {
+      if (!e.persisted || !go.disabled) return;
+      dialog.close();
+      go.disabled = false;
+      go.textContent = "删除";
     });
   })();
 

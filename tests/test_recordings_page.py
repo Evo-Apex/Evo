@@ -590,6 +590,14 @@ def bulk_delete_checks(client, token, base):
             and 'data-edits="1"' in mine and 'form="rec-bulk-form"' in mine and 'id="rec-bulk-form"' in raw
             and 'action="/recordings/delete-many"' in raw)
 
+        cards = {html.unescape(group): html.unescape(video) for group, video in re.findall(
+            r'<li data-group="([^"]+)">(?:(?!</li>).)*?<button type="button" class="rec-more" data-video="([^"]+)"',
+            raw, re.S)}
+        out["录像操作：整局和仅高光卡片指向实际视频，删除仍按这局的 id"] = (
+            cards.get(gid) == gid and cards.get(aid) == f"{a1.parent.name}/{a1.stem}"
+            and 'aria-controls="rec-menu"' in raw and 'form="rec-show-file"' in raw
+            and 'name="g" id="rec-single-group" disabled' in raw)
+
         client.post("/recordings/delete-many", data={"g": [gid, aid]})
         out["批量删除：没有口令不让删"] = all(v.exists() for v in group + [a1])
 

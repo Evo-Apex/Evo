@@ -2279,10 +2279,21 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
    左上角一个勾选框（原来左上角的"未完成""只有高光"往右让），勾上的卡片描一圈强调色。底下一条停在窗口底部，写已选几局、共多大 */
 #rec-select-btn[hidden] { display: none; }  /* .btn 的 display 会盖过 hidden */
 .rec-card { position: relative; }
-.rec-favorite { position: absolute; top: 8px; right: 8px; z-index: 1; }
+.rec-card-actions { position: absolute; top: 8px; right: 8px; z-index: 1; display: flex; gap: 8px; }
 .rec-favorite .fav-star { width: 44px; height: 44px; background: var(--card); border: 1px solid var(--border); }
 .rec-favorite .fav-star:hover:not(:disabled) { background: var(--inset); }
-.rec-list.selecting .rec-favorite { display: none; }
+.rec-list.selecting .rec-card-actions { display: none; }
+.rec-more { width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--card); color: var(--text); cursor: pointer; }
+.rec-more[hidden], .rec-menu[hidden] { display: none; }
+.rec-more:hover, .rec-more[aria-expanded="true"] { background: var(--inset); }
+.rec-menu { position: fixed; z-index: 50; width: min(210px, calc(100vw - 16px)); padding: 5px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgb(0 0 0 / 0.22); }
+.rec-menu button { display: block; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.rec-menu button:hover, .rec-menu button:focus-visible { background: var(--inset); }
+.rec-menu .rec-menu-danger { color: var(--bad); }
+.rec-more:focus-visible, .rec-menu button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
 .rec-select { display: none; }
 .rec-list.selecting .rec-select { display: block; position: absolute; inset: 0; z-index: 2; cursor: pointer; }
 .rec-list.selecting .rec-grid { user-select: none; }  /* 按住 Shift 点不选中文字（选中了文字，点 label 不会勾上） */
