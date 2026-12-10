@@ -6,6 +6,7 @@ import argparse
 import ast
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,20 @@ CI_SKIPPED_TESTS = frozenset({
     "test_wgc_capture.py",      # 需交互式桌面 WGC 句柄
 })
 
+CI_CONTRACT_TESTS: tuple[str, ...] = (
+    "test_ci_checks.py",
+    "test_claude_review_redact.py",
+)
+
+CI_ONLY_TRIGGER_FILES = frozenset({
+    ".github/workflows/ci_comment.yml",
+    ".github/workflows/claude_review.yml",
+    ".github/scripts/claude_review.py",
+    ".github/labels.yml",
+    "tests/test_ci_checks.py",
+    "tests/test_claude_review_redact.py",
+})
+
 PYTHON_TEST_TRIGGER_PREFIXES = (
     "code/",
     "tests/",
@@ -62,6 +77,8 @@ PYTHON_TEST_TRIGGER_PREFIXES = (
     "config/",
     "panel/",
     "assets/",
+    "server/",
+    "release/",
     ".github/scripts/ci_checks.py",
     ".github/workflows/ci.yml",
 )
@@ -70,6 +87,7 @@ PYTHON_TEST_TRIGGER_FILES = frozenset({
     "requirements.txt",
     "requirements-dev.txt",
     "pyproject.toml",
+    "CHANGELOG.md",
 })
 
 
@@ -337,20 +355,39 @@ def check_ruff(
     return errors
 
 
-def _should_run_python_tests(root: Path, base_sha: str, head_sha: str) -> tuple[bool, str]:
+def _classify_python_test_scope(
+    root: Path,
+    base_sha: str | None,
+    head_sha: str | None,
+    base_ref: str = "",
+) -> tuple[str, str]:
+    """按目标分支与 diff 范围判定单测档位：full（全量）/ ci_only（仅 CI 契约测试）/ skip（跳过）。"""
+    if str(base_ref or "").strip() == "main":
+        return "full", "目标分支为 main（发版合入），强制运行全量 Python 单元测试。"
+    if not (base_sha and head_sha):
+        return "full", "未指定 diff 范围，需运行全量 Python 单元测试。"
     proc = subprocess.run(
         ["git", "-c", "core.quotepath=false", "diff", "--name-only", f"{base_sha}...{head_sha}"],
         cwd=root,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        check=True,
+        errors="replace",
+        check=False,
     )
+    if proc.returncode != 0:
+        return "full", "无法计算 diff，保守运行全量 Python 单元测试。"
     changed = [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+    ci_only_hit: str | None = None
     for path in changed:
+        if path in CI_ONLY_TRIGGER_FILES:
+            ci_only_hit = ci_only_hit or path
+            continue
         if path in PYTHON_TEST_TRIGGER_FILES or path.startswith(PYTHON_TEST_TRIGGER_PREFIXES):
-            return True, f"命中测试触发路径：{path}"
-    return False, "本次变更未涉及 Python 代码、配置或测试文件，跳过 Python 单元测试。"
+            return "full", f"命中全量测试触发路径：{path}"
+    if ci_only_hit is not None:
+        return "ci_only", f"仅涉及附属 CI 文件：{ci_only_hit}"
+    return "skip", "未涉及代码或配置，跳过 Python 单测"
 
 
 def _run_single_python_test(root: Path, test_path: Path, timeout: int) -> tuple[str, int, str]:
@@ -427,13 +464,12 @@ def run_python_tests(
     timeout: int = 120,
     check_only: bool = False,
     report_json: Path | None = None,
+    base_ref: str = "",
 ) -> int:
-    """并发运行 tests/test_*.py（排除 CI_SKIPPED_TESTS），支持按 diff 跳过与 --check-only 判定。"""
+    """并发运行 tests/test_*.py（排除 CI_SKIPPED_TESTS），支持三档范围判定（full/ci_only/skip）。"""
     t0 = time.monotonic()
-    if base_sha and head_sha:
-        should_run, reason = _should_run_python_tests(root, base_sha, head_sha)
-    else:
-        should_run, reason = True, "未指定 diff 范围，需运行 Python 单元测试。"
+    mode, reason = _classify_python_test_scope(root, base_sha, head_sha, base_ref=base_ref)
+    should_run = mode != "skip"
 
     if check_only:
         print(reason)
@@ -441,6 +477,7 @@ def run_python_tests(
         if github_output:
             with open(github_output, "a", encoding="utf-8") as f:
                 f.write(f"should_run={'true' if should_run else 'false'}\n")
+                f.write(f"mode={mode}\n")
         return 0 if should_run else 2
 
     if not should_run:
@@ -453,8 +490,7 @@ def run_python_tests(
             details=[],
         )
         return 0
-    if base_sha and head_sha:
-        print(reason)
+    print(reason)
 
     tests_dir = root / "tests"
     if not tests_dir.exists():
@@ -469,9 +505,13 @@ def run_python_tests(
         )
         return 0
 
-    all_files = sorted(tests_dir.glob("test_*.py"))
-    to_run = [p for p in all_files if p.name not in CI_SKIPPED_TESTS]
-    skipped_count = len(all_files) - len(to_run)
+    if mode == "ci_only":
+        to_run = [tests_dir / name for name in CI_CONTRACT_TESTS if (tests_dir / name).is_file()]
+        skipped_count = 0
+    else:
+        all_files = sorted(tests_dir.glob("test_*.py"))
+        to_run = [p for p in all_files if p.name not in CI_SKIPPED_TESTS]
+        skipped_count = len(all_files) - len(to_run)
 
     if not to_run:
         summary = f"0 项测试运行（{skipped_count} 跳过）"
@@ -513,7 +553,10 @@ def run_python_tests(
         failed = still_failed
 
     retry_note = f"（含 {len(retried_passed)} 项串行复跑通过）" if retried_passed else ""
-    summary = f"{len(passed)} 通过{retry_note}，{skipped_count} 跳过，{len(failed)} 失败"
+    if mode == "ci_only":
+        summary = f"仅运行 CI 契约测试：{len(passed)} 通过{retry_note}，{len(failed)} 失败"
+    else:
+        summary = f"{len(passed)} 通过{retry_note}，{skipped_count} 跳过，{len(failed)} 失败"
     print(f"Python tests summary: {summary}")
 
     details: list[str] = []
@@ -550,6 +593,85 @@ CI_JOB_DISPLAY_NAMES: dict[str, str] = {
     "repo-hygiene": "Repo Hygiene & Static Checks",
     "python-tests": "Python Unit Tests (Windows)",
 }
+CI_JOB_NAME_TO_ID: dict[str, str] = {
+    "Server Worker Tests (Node)": "server-tests",
+    "Repo Hygiene & Static Checks": "repo-hygiene",
+    "Python Unit Tests (Windows, No-Captures)": "python-tests",
+    "Python Unit Tests (Windows)": "python-tests",
+}
+
+
+def _parse_iso_duration(started_at: object, completed_at: object) -> float | None:
+    if not isinstance(started_at, str) or not isinstance(completed_at, str) or not started_at or not completed_at:
+        return None
+    try:
+        start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        delta = (end - start).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    return max(0.0, round(delta, 1))
+
+
+def reports_from_github_jobs(jobs: list[dict]) -> list[dict]:
+    """将 GitHub Actions Jobs API 响应转为标准 CI 报告（用于无报告产物或部分缺失时兜底）。"""
+    conclusion_map = {
+        "success": ("passed", "已通过"),
+        "skipped": ("skipped", "已跳过"),
+        "failure": ("failed", "检查失败，详见 View run"),
+        "timed_out": ("failed", "运行超时"),
+        "action_required": ("failed", "等待审批"),
+        "cancelled": ("cancelled", "运行已取消，非代码失败"),
+    }
+    reports: list[dict] = []
+    seen: set[str] = set()
+    for item in jobs:
+        if not isinstance(item, dict):
+            continue
+        job_id = CI_JOB_NAME_TO_ID.get(str(item.get("name") or ""))
+        if not job_id or job_id in seen:
+            continue
+        seen.add(job_id)
+        raw_conclusion = str(item.get("conclusion") or "").strip().lower()
+        status, summary = conclusion_map.get(raw_conclusion, ("unknown", f"状态：{raw_conclusion or 'unknown'}"))
+        reports.append({
+            "job": job_id,
+            "name": CI_JOB_DISPLAY_NAMES[job_id],
+            "status": status,
+            "summary": summary,
+            "duration_sec": _parse_iso_duration(item.get("started_at"), item.get("completed_at")),
+            "details": [],
+        })
+    return reports
+
+
+def fetch_run_job_reports(repo: str, run_id: str) -> list[dict]:
+    """无报告产物或部分缺失时通过 GitHub Jobs API 兜底拉取子任务状态。"""
+    clean_run_id = str(run_id or "").strip()
+    if not repo or not re.fullmatch(r"[0-9]+", clean_run_id):
+        return []
+    try:
+        proc = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs/{clean_run_id}/jobs?per_page=100"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"::warning::拉取 Jobs API 失败：{exc}", file=sys.stderr)
+        return []
+    if proc.returncode != 0:
+        print(f"::warning::拉取 Jobs API 失败：{proc.stderr.strip()[:200]}", file=sys.stderr)
+        return []
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    return reports_from_github_jobs(jobs) if isinstance(jobs, list) else []
 
 
 def _sanitize_markdown_text(text: str) -> str:
@@ -643,7 +765,7 @@ def render_ci_comment(
 
     statuses = [str(r.get("status", "")).lower() for r in ordered]
     conclusion = (workflow_conclusion or "").strip().lower()
-    if any(s == "failed" for s in statuses) or conclusion == "failure":
+    if any(s == "failed" for s in statuses) or conclusion in ("failure", "timed_out"):
         status_heading = "### Failed"
     elif ordered and all(s in ("passed", "skipped") for s in statuses) and conclusion in ("", "success"):
         status_heading = "### Passed"
@@ -654,6 +776,7 @@ def render_ci_comment(
         "passed": "通过",
         "failed": "失败",
         "skipped": "跳过",
+        "cancelled": "已取消",
     }
 
     lines = [
@@ -864,6 +987,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_py_tests.add_argument("--root", type=Path, default=REPO_ROOT)
     p_py_tests.add_argument("--base-sha", default=None)
     p_py_tests.add_argument("--head-sha", default=None)
+    p_py_tests.add_argument("--base-ref", default="")
     p_py_tests.add_argument("--workers", type=int, default=4)
     p_py_tests.add_argument("--timeout", type=int, default=120)
     p_py_tests.add_argument("--check-only", action="store_true")
@@ -875,6 +999,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--commit-subject", default="")
     p_render.add_argument("--run-url", required=True)
     p_render.add_argument("--repo", required=True)
+    p_render.add_argument("--run-id", default="")
     p_render.add_argument("--conclusion", default="")
     p_render.add_argument("--out", type=Path, default=None)
 
@@ -922,9 +1047,16 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             check_only=args.check_only,
             report_json=args.report_json,
+            base_ref=args.base_ref,
         )
     elif args.command == "render-ci-comment":
         reports = load_ci_reports(args.reports_dir)
+        existing_ids = {str(r.get("job", "")) for r in reports if str(r.get("job", "")) in CI_JOB_DISPLAY_NAMES}
+        if args.run_id and len(existing_ids) < len(CI_JOB_DISPLAY_NAMES):
+            for fb in fetch_run_job_reports(args.repo, args.run_id):
+                if fb["job"] not in existing_ids:
+                    reports.append(fb)
+                    existing_ids.add(fb["job"])
         body = render_ci_comment(
             reports,
             head_sha=args.head_sha,

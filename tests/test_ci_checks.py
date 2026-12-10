@@ -247,8 +247,56 @@ def test_run_python_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
     base_sha = _init_git_repo(docs_repo)
     (docs_repo / "docs" / "readme.md").write_text("# v2\n", encoding="utf-8")
     head_sha = _commit_all(docs_repo, "docs only")
-    rc_docs_check = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, check_only=True)
-    rc_docs = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, workers=2, timeout=30)
+    rc_docs_check = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, check_only=True, base_ref="beta")
+    rc_docs = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, workers=2, timeout=30, base_ref="beta")
+    # 1b) 目标分支为 main（发版 PR）即使纯文档 diff 也强制跑全量
+    mode_main, _ = ci_checks._classify_python_test_scope(docs_repo, base_sha, head_sha, base_ref="main")
+
+    # 1c) 跨目录依赖（server/、CHANGELOG.md、release/）保守命中 full；纯附属 CI 文件命中 ci_only 且仅跑 CI 契约测试
+    scope_repo = tmp / "py_tests_scope"
+    (scope_repo / "tests").mkdir(parents=True)
+    (scope_repo / ".github" / "workflows").mkdir(parents=True)
+    (scope_repo / "server" / "pool").mkdir(parents=True)
+    (scope_repo / "release").mkdir(parents=True)
+    (scope_repo / "tests" / "test_boom.py").write_text("raise AssertionError('business test should not run in ci_only')\n", encoding="utf-8")
+    (scope_repo / "tests" / "test_ci_checks.py").write_text("assert 1 + 1 == 2\n", encoding="utf-8")
+    (scope_repo / "tests" / "test_claude_review_redact.py").write_text("assert 2 + 2 == 4\n", encoding="utf-8")
+    (scope_repo / ".github" / "workflows" / "ci_comment.yml").write_text("name: v1\n", encoding="utf-8")
+    (scope_repo / "server" / "pool" / "schema.sql").write_text("-- v1\n", encoding="utf-8")
+    (scope_repo / "CHANGELOG.md").write_text("# v1\n", encoding="utf-8")
+    (scope_repo / "release" / "note.txt").write_text("v1\n", encoding="utf-8")
+    scope_base = _init_git_repo(scope_repo)
+
+    (scope_repo / ".github" / "workflows" / "ci_comment.yml").write_text("name: v2\n", encoding="utf-8")
+    sha_ci_only = _commit_all(scope_repo, "ci comment only")
+    mode_ci_only, _ = ci_checks._classify_python_test_scope(scope_repo, scope_base, sha_ci_only, base_ref="beta")
+    ci_only_rep = tmp / "ci_only_report.json"
+    rc_ci_only = ci_checks.run_python_tests(
+        scope_repo, scope_base, sha_ci_only, workers=2, timeout=30, report_json=ci_only_rep, base_ref="beta",
+    )
+    ci_only_data = json.loads(ci_only_rep.read_text(encoding="utf-8")) if ci_only_rep.exists() else {}
+
+    (scope_repo / "server" / "pool" / "schema.sql").write_text("-- v2\n", encoding="utf-8")
+    sha_server = _commit_all(scope_repo, "server change")
+    mode_server, _ = ci_checks._classify_python_test_scope(scope_repo, sha_ci_only, sha_server, base_ref="beta")
+
+    (scope_repo / "CHANGELOG.md").write_text("# v2\n", encoding="utf-8")
+    sha_changelog = _commit_all(scope_repo, "changelog change")
+    mode_changelog, _ = ci_checks._classify_python_test_scope(scope_repo, sha_server, sha_changelog, base_ref="beta")
+
+    (scope_repo / "release" / "note.txt").write_text("v2\n", encoding="utf-8")
+    sha_release = _commit_all(scope_repo, "release change")
+    mode_release, _ = ci_checks._classify_python_test_scope(scope_repo, sha_changelog, sha_release, base_ref="beta")
+
+    scope_ok = (
+        mode_main == "full"
+        and mode_ci_only == "ci_only"
+        and rc_ci_only == 0
+        and ci_only_data.get("summary") == "仅运行 CI 契约测试：2 通过，0 失败"
+        and mode_server == "full"
+        and mode_changelog == "full"
+        and mode_release == "full"
+    )
 
     # 2) 临时目录中正常测试通过，故意断言失败的测试必红
     pass_dir = tmp / "py_tests_pass"
@@ -277,6 +325,10 @@ def test_run_python_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
         "run-python-tests 纯文档 diff 直接跳过返回 0（--check-only 返回 2）": (
             rc_docs_check == 2 and rc_docs == 0,
             (rc_docs_check, rc_docs),
+        ),
+        "run-python-tests 三档范围（main 强制全量、server/CHANGELOG/release 走全量、纯附属 CI 走轻量 2 组）": (
+            scope_ok,
+            (mode_main, mode_ci_only, rc_ci_only, ci_only_data, mode_server, mode_changelog, mode_release),
         ),
         "run-python-tests 正常测试绿、断言失败测试必红、偶发抖动串行复跑恢复": (
             rc_pass_check == 0 and rc_pass == 0 and rc_fail == 1 and rc_flake == 0,
@@ -411,7 +463,105 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
         and "secrets." not in cc_raw
         and "pull_request_target" not in cc_raw
         and "length(" not in cc_raw
+        and "--run-id" in cc_raw
+        and "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in cc_raw
         and cc_checkout_with.get("persist-credentials") is False
+    )
+
+    fallback_jobs = [
+        {
+            "name": "Server Worker Tests (Node)",
+            "conclusion": "success",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:48Z",
+        },
+        {
+            "name": "Repo Hygiene & Static Checks",
+            "conclusion": "failure",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:52Z",
+        },
+        {
+            "name": "Unknown Evil Job",
+            "conclusion": "success",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:41Z",
+        },
+    ]
+    fb_reports = ci_checks.reports_from_github_jobs(fallback_jobs)
+    fb_md = ci_checks.render_ci_comment(
+        fb_reports,
+        head_sha="55853be01234",
+        commit_subject="perf(account): stream backup",
+        run_url="https://github.com/org/repo/actions/runs/48389513608",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    fb_ok = (
+        len(fb_reports) == 2
+        and "### Failed" in fb_md
+        and "| Server Worker Tests (Node) | 通过 | 已通过 | 8s |" in fb_md
+        and "| Repo Hygiene & Static Checks | 失败 | 检查失败，详见 View run | 12s |" in fb_md
+        and "Jobs API" not in fb_md
+        and "Unknown Evil Job" not in fb_md
+    )
+
+    cancel_only_reports = ci_checks.reports_from_github_jobs([
+        {
+            "name": "Server Worker Tests (Node)",
+            "conclusion": "success",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:43Z",
+        },
+        {
+            "name": "Python Unit Tests (Windows, No-Captures)",
+            "conclusion": "cancelled",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:58Z",
+        },
+    ])
+    cancel_only_md = ci_checks.render_ci_comment(
+        cancel_only_reports,
+        head_sha="abc123456789",
+        commit_subject="fix: layout",
+        run_url="https://github.com/org/repo/actions/runs/500",
+        repo="org/repo",
+        workflow_conclusion="cancelled",
+    )
+    cancel_with_fail_reports = ci_checks.reports_from_github_jobs([
+        {
+            "name": "Repo Hygiene & Static Checks",
+            "conclusion": "failure",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:49Z",
+        },
+        {
+            "name": "Python Unit Tests (Windows, No-Captures)",
+            "conclusion": "cancelled",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:52Z",
+        },
+    ])
+    cancel_with_fail_md = ci_checks.render_ci_comment(
+        cancel_with_fail_reports,
+        head_sha="abc123456789",
+        commit_subject="fix: broken",
+        run_url="https://github.com/org/repo/actions/runs/501",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    ci_raw_for_cancel = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    cancel_ok = (
+        "### ℹ️ Info" in cancel_only_md
+        and "| Python Unit Tests (Windows) | 已取消 | 运行已取消，非代码失败 | 18s |" in cancel_only_md
+        and "| 未知 |" not in cancel_only_md
+        and "### Failed" in cancel_with_fail_md
+        and "| Repo Hygiene & Static Checks | 失败 | 检查失败，详见 View run | 9s |" in cancel_with_fail_md
+        and "| Python Unit Tests (Windows) | 已取消 | 运行已取消，非代码失败 | 12s |" in cancel_with_fail_md
+        and "Install CI test dependencies" in ci_raw_for_cancel
+        and "mode == 'ci_only'" in ci_raw_for_cancel
+        and "--base-ref" in ci_raw_for_cancel
+        and 'status = "cancelled"' in ci_raw_for_cancel
     )
 
     pulls_sample = [
@@ -460,6 +610,8 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
             (ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222"),),
         ),
         "run_python_tests --report-json 产出合法 JSON 报告": (rep_ok, (rc_rep, rep_data)),
+        "reports_from_github_jobs 在无产物时按白名单兜底渲染真实 job 状态与耗时": (fb_ok, (fb_reports, fb_md)),
+        "cancelled 状态统一展示 ℹ️ Info 与已取消，同批存在失败时优先显示 Failed": (cancel_ok, (cancel_only_md, cancel_with_fail_md)),
     }
 
 

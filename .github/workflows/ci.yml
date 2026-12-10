@@ -114,6 +114,7 @@ jobs:
         if: always()
         env:
           TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           python3 - <<'PY'
           import json
@@ -123,13 +124,25 @@ jobs:
           p = pathlib.Path("ci-report-server.json")
           if not p.exists():
               outcome = os.environ.get("TESTS_OUTCOME", "failure")
-              status = "passed" if outcome == "success" else "failed"
+              job_status = os.environ.get("JOB_STATUS", "")
+              if outcome == "failure":
+                  status = "failed"
+                  summary = f"服务端测试结束（步骤状态：{outcome}）"
+              elif outcome == "cancelled" or job_status == "cancelled":
+                  status = "cancelled"
+                  summary = "运行已取消，非代码失败"
+              elif outcome == "success":
+                  status = "passed"
+                  summary = "服务端测试已通过"
+              else:
+                  status = "failed"
+                  summary = f"服务端测试结束（步骤状态：{outcome}）"
               p.write_text(
                   json.dumps({
                       "job": "server-tests",
                       "name": "Server Worker Tests (Node)",
                       "status": status,
-                      "summary": f"服务端测试结束（步骤状态：{outcome}）",
+                      "summary": summary,
                       "duration_sec": 0.0,
                       "details": [],
                   }, ensure_ascii=False, indent=2),
@@ -139,7 +152,7 @@ jobs:
 
       - name: Upload server test report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-report-server
           path: ci-report-server.json
@@ -408,9 +421,17 @@ jobs:
           failed_checks = [name for name, out in checks if out == "failure"]
           passed_count = sum(1 for _, out in checks if out == "success")
           job_status = os.environ.get("JOB_STATUS", "failure")
-          if failed_checks or job_status != "success":
+          if failed_checks:
               status = "failed"
-              summary = f"检查失败：{', '.join(failed_checks) or job_status}"
+              summary = f"检查失败：{', '.join(failed_checks)}"
+              details = [f"[失败] {name}（{out}）" for name, out in checks if out not in ("success", "skipped", "")]
+          elif job_status == "cancelled":
+              status = "cancelled"
+              summary = "运行已取消，非代码失败"
+              details = []
+          elif job_status != "success":
+              status = "failed"
+              summary = f"检查失败：{job_status}"
               details = [f"[失败] {name}（{out}）" for name, out in checks if out not in ("success", "skipped", "")]
           else:
               status = "passed"
@@ -432,7 +453,7 @@ jobs:
 
       - name: Upload repo hygiene report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-report-hygiene
           path: ci-report-hygiene.json
@@ -466,33 +487,40 @@ jobs:
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || '' }}
         run: |
           if ($env:BASE_SHA -and $env:HEAD_SHA) {
-            python .github/scripts/ci_checks.py run-python-tests --check-only --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA
+            python .github/scripts/ci_checks.py run-python-tests --check-only --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --base-ref $env:BASE_REF
             if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 2) { exit $LASTEXITCODE }
             exit 0
           } else {
             "should_run=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "mode=full" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
       - name: Setup Node.js
-        if: steps.scope.outputs.should_run == 'true'
+        if: steps.scope.outputs.mode == 'full'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
 
       - name: Install Python dependencies
-        if: steps.scope.outputs.should_run == 'true'
+        if: steps.scope.outputs.mode == 'full'
         run: python -m pip install -r requirements.txt "pyyaml>=6,<7" "ruff>=0.11,<1"
 
+      - name: Install CI test dependencies
+        if: steps.scope.outputs.mode == 'ci_only'
+        run: python -m pip install "pyyaml>=6,<7" "ruff>=0.11,<1"
+
       - name: Run Python test suites (without captures)
-        if: steps.scope.outputs.should_run == 'true'
+        if: steps.scope.outputs.mode != 'skip'
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || '' }}
         run: |
           if ($env:BASE_SHA -and $env:HEAD_SHA) {
-            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --report-json ci-report-python.json
+            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --base-ref $env:BASE_REF --report-json ci-report-python.json
           } else {
             python .github/scripts/ci_checks.py run-python-tests --report-json ci-report-python.json
           }
@@ -502,6 +530,7 @@ jobs:
         shell: pwsh
         env:
           SHOULD_RUN: ${{ steps.scope.outputs.should_run }}
+          MODE: ${{ steps.scope.outputs.mode }}
           JOB_STATUS: ${{ job.status }}
         run: |
           @'
@@ -515,10 +544,14 @@ jobs:
               start_ts = float(os.environ.get("CI_JOB_START") or time.time())
               duration = max(0.0, round(time.time() - start_ts, 1))
               should_run = os.environ.get("SHOULD_RUN", "")
+              mode = os.environ.get("MODE", "")
               job_status = os.environ.get("JOB_STATUS", "")
-              if should_run == "false":
+              if mode == "skip" or should_run == "false":
                   status = "skipped"
-                  summary = "本次变更未涉及 Python 代码、配置或测试文件，跳过 Python 单元测试。"
+                  summary = "未涉及代码或配置，跳过 Python 单测"
+              elif job_status == "cancelled":
+                  status = "cancelled"
+                  summary = "运行已取消，非代码失败"
               elif job_status == "success":
                   status = "passed"
                   summary = "Python 单元测试已完成"
@@ -540,7 +573,7 @@ jobs:
 
       - name: Upload Python test report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-report-python
           path: ci-report-python.json
