@@ -1,0 +1,491 @@
+"""CI 安全加固与静态检查契约测试（不用截图，不依赖 dxcam）。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / ".github" / "scripts"))
+import ci_checks  # noqa: E402
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=EvoTest",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+            *args,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo: Path) -> str:
+    _git(repo, "init")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _commit_all(repo: Path, message: str) -> str:
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_code_no_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
+    repo_errs = ci_checks.check_code_no_tests(ROOT)
+
+    bad_root = tmp / "code_no_tests_bad"
+    (bad_root / "code" / "sub").mkdir(parents=True)
+    (bad_root / "code" / "sub" / "bad.py").write_text("from tests import fake_game\n", encoding="utf-8")
+    nested_errs = ci_checks.check_code_no_tests(bad_root)
+
+    return {
+        "当前仓库 code/ 不导入 tests/": (repo_errs == [], repo_errs),
+        "code/sub/bad.py 嵌套导入 tests 必红": (
+            len(nested_errs) == 1 and "code/sub/bad.py:1: from tests import" in nested_errs[0],
+            nested_errs,
+        ),
+    }
+
+
+def test_tester_isolation(tmp: Path) -> dict[str, tuple[bool, object]]:
+    repo_errs = ci_checks.check_tester_isolation(ROOT)
+
+    # 临时副本 A：tester_info 顶层/懒导入 paths 必红
+    copy_a = tmp / "tester_iso_direct"
+    shutil.copytree(ROOT / "code", copy_a / "code")
+    tester_info = copy_a / "code" / "tester_info.py"
+    tester_info.write_text(
+        tester_info.read_text(encoding="utf-8") + "\ndef _bad():\n    import paths\n    return paths\n",
+        encoding="utf-8",
+    )
+    errs_a = ci_checks.check_tester_isolation(copy_a)
+
+    # 临时副本 B：game_aspect 顶层导入 paths 必红并打印完整依赖链
+    copy_b = tmp / "tester_iso_transitive"
+    shutil.copytree(ROOT / "code", copy_b / "code")
+    game_aspect = copy_b / "code" / "game_aspect.py"
+    game_aspect.write_text(
+        "import paths\n" + game_aspect.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    errs_b = ci_checks.check_tester_isolation(copy_b)
+
+    return {
+        "当前仓库 evo_tester / tester_window 隔离闭包必绿": (repo_errs == [], repo_errs),
+        "tester_info 懒导入 paths 必红": (
+            any("tester_info.py" in e and "paths" in e for e in errs_a),
+            errs_a,
+        ),
+        "game_aspect 顶层导入 paths 必红并带依赖链": (
+            any(" -> game_aspect -> paths" in e for e in errs_b),
+            errs_b,
+        ),
+    }
+
+
+def test_supply_chain(tmp: Path) -> dict[str, tuple[bool, object]]:
+    repo_errs = ci_checks.check_supply_chain(ROOT)
+
+    # 根目录 setup.py 必红
+    setup_root = tmp / "sc_setup"
+    setup_root.mkdir()
+    (setup_root / "setup.py").write_text("print('poison')\n", encoding="utf-8")
+    setup_errs = ci_checks.check_supply_chain(setup_root)
+
+    # 临时 git 仓库 diff 中加 extraheader 与 ==BUILD_OUT_ 超长载荷必红
+    git_root = tmp / "sc_git"
+    (git_root / "code").mkdir(parents=True)
+    (git_root / "code" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    base_sha = _init_git_repo(git_root)
+
+    long_payload = "x = '" + ("A" * 4010) + "'  # base64\n"
+    (git_root / "code" / "evil.py").write_text(
+        'cmd = "git config --local http.https://github.com/.extraheader AUTHORIZATION"\n'
+        'marker = "==BUILD_OUT_123"\n'
+        + long_payload,
+        encoding="utf-8",
+    )
+    head_sha = _commit_all(git_root, "add suspicious lines")
+    diff_errs = ci_checks.check_supply_chain(git_root, base_sha, head_sha)
+
+    return {
+        "当前仓库供应链检查必绿": (repo_errs == [], repo_errs),
+        "仓库根目录存在 setup.py 必红": (
+            any("setup.py" in e for e in setup_errs),
+            setup_errs,
+        ),
+        "diff 新增 extraheader / ==BUILD_OUT_ / 超长载荷必红": (
+            any("extraheader" in e for e in diff_errs)
+            and any("build marker" in e for e in diff_errs)
+            and any("long obfuscated" in e for e in diff_errs),
+            diff_errs,
+        ),
+    }
+
+
+def test_ruff(tmp: Path) -> dict[str, tuple[bool, object]]:
+    repo_errs = ci_checks.check_ruff(ROOT)
+
+    git_root = tmp / "ruff_git"
+    (git_root / "code").mkdir(parents=True)
+    legacy_file = git_root / "code" / "legacy.py"
+    legacy_file.write_text(
+        "def old_fn():\n"
+        "    return undefined_legacy_name\n"
+        "\n"
+        "def ok_fn():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    base_sha = _init_git_repo(git_root)
+
+    # 修改 ok_fn 引入新的 F821，但不触碰第 2 行的历史 F821
+    legacy_file.write_text(
+        "def old_fn():\n"
+        "    return undefined_legacy_name\n"
+        "\n"
+        "def ok_fn():\n"
+        "    return undefined_new_name\n",
+        encoding="utf-8",
+    )
+    head_sha = _commit_all(git_root, "introduce new F821 on line 5")
+    diff_errs = ci_checks.check_ruff(git_root, base_sha, head_sha)
+
+    return {
+        "当前仓库 ruff E9,F63,F7 必绿": (repo_errs == [], repo_errs),
+        "临时 git 仓库仅新行 F821 报错且不误报历史未改动行": (
+            len(diff_errs) == 1 and "line=5::[F821]" in diff_errs[0] and "line=2::" not in diff_errs[0],
+            diff_errs,
+        ),
+    }
+
+
+def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
+    labels_data = yaml.safe_load((ROOT / ".github" / "labels.yml").read_text(encoding="utf-8"))
+    has_ai_review_label = isinstance(labels_data, list) and any(
+        isinstance(item, dict) and item.get("name") == "ai-review" and item.get("color") == "1d76db"
+        for item in labels_data
+    )
+
+    workflow_data = yaml.safe_load((ROOT / ".github" / "workflows" / "claude_review.yml").read_text(encoding="utf-8"))
+    # PyYAML parses bare `on:` as boolean True
+    on_block = workflow_data.get("on", workflow_data.get(True, {}))
+    pr_types = (on_block.get("pull_request_target") or {}).get("types") or []
+    review_steps = ((workflow_data.get("jobs") or {}).get("review") or {}).get("steps") or []
+    checkout_with = (review_steps[0].get("with") or {}) if review_steps else {}
+
+    gate_cases = [
+        ("NONE", [], "opened", None, False),
+        ("FIRST_TIME_CONTRIBUTOR", [], "opened", None, False),
+        ("FIRST_TIME_CONTRIBUTOR", ["bug"], "labeled", "bug", False),
+        ("FIRST_TIME_CONTRIBUTOR", ["ai-review"], "labeled", "ai-review", True),
+        ("OWNER", [], "opened", None, True),
+        ("CONTRIBUTOR", [], "synchronize", None, True),
+    ]
+    gate_results = [
+        (assoc, labels, action, label, ci_checks.should_auto_review(assoc, labels, action, label)[0], expected)
+        for assoc, labels, action, label, expected in gate_cases
+    ]
+    gate_ok = all(actual == expected for *_, actual, expected in gate_results)
+
+    ci_raw_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_data = yaml.safe_load(ci_raw_text)
+    ci_on = ci_data.get("on", ci_data.get(True, {})) if isinstance(ci_data, dict) else {}
+    ci_pr_types = (ci_on.get("pull_request") or {}).get("types") or []
+    ci_safe = (
+        isinstance(ci_data, dict)
+        and "pull_request" in ci_on
+        and "edited" not in ci_pr_types
+        and "pull_request_target" not in ci_on
+        and "pull_request_target" not in ci_raw_text
+        and "secrets." not in ci_raw_text
+        and "python-tests" in (ci_data.get("jobs") or {})
+    )
+
+    return {
+        "labels.yml 包含 ai-review 标签且 YAML 合法": (has_ai_review_label, labels_data),
+        "claude_review.yml 合法且保留 labeled 触发与安全检出约束": (
+            isinstance(workflow_data, dict)
+            and "labeled" in pr_types
+            and checkout_with.get("persist-credentials") is False,
+            (pr_types, checkout_with),
+        ),
+        "ci.yml 合法且不含 pull_request_target 或 secrets.": (ci_safe, (ci_on, list((ci_data or {}).get("jobs", {})))),
+        "should_auto_review 门禁矩阵符合预期": (gate_ok, gate_results),
+    }
+
+
+def test_run_python_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
+    # 1) 纯文档 diff 判定跳过，即使 tests/ 里有会失败的测试也不运行
+    docs_repo = tmp / "py_tests_docs_only"
+    (docs_repo / "tests").mkdir(parents=True)
+    (docs_repo / "docs").mkdir(parents=True)
+    (docs_repo / "tests" / "test_boom.py").write_text("raise AssertionError('should not run')\n", encoding="utf-8")
+    (docs_repo / "docs" / "readme.md").write_text("# v1\n", encoding="utf-8")
+    base_sha = _init_git_repo(docs_repo)
+    (docs_repo / "docs" / "readme.md").write_text("# v2\n", encoding="utf-8")
+    head_sha = _commit_all(docs_repo, "docs only")
+    rc_docs_check = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, check_only=True)
+    rc_docs = ci_checks.run_python_tests(docs_repo, base_sha, head_sha, workers=2, timeout=30)
+
+    # 2) 临时目录中正常测试通过，故意断言失败的测试必红
+    pass_dir = tmp / "py_tests_pass"
+    (pass_dir / "tests").mkdir(parents=True)
+    (pass_dir / "tests" / "test_ok.py").write_text("assert 1 + 1 == 2\n", encoding="utf-8")
+    rc_pass_check = ci_checks.run_python_tests(pass_dir, check_only=True)
+    rc_pass = ci_checks.run_python_tests(pass_dir, workers=2, timeout=30)
+
+    fail_dir = tmp / "py_tests_fail"
+    (fail_dir / "tests").mkdir(parents=True)
+    (fail_dir / "tests" / "test_ok.py").write_text("assert 1 + 1 == 2\n", encoding="utf-8")
+    (fail_dir / "tests" / "test_bad.py").write_text("assert 1 + 1 == 3, 'intentional failure'\n", encoding="utf-8")
+    rc_fail = ci_checks.run_python_tests(fail_dir, workers=2, timeout=30)
+
+    # 3) 偶发并发抖动（首跑失败、串行复跑成功）返回 0，真实确定性失败仍返回 1
+    flake_dir = tmp / "py_tests_flake"
+    (flake_dir / "tests").mkdir(parents=True)
+    marker = flake_dir / "seen.flag"
+    (flake_dir / "tests" / "test_flaky.py").write_text(
+        f"from pathlib import Path\np = Path({str(marker)!r})\nif not p.exists():\n    p.write_text('1', encoding='utf-8')\n    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    rc_flake = ci_checks.run_python_tests(flake_dir, workers=2, timeout=30)
+
+    return {
+        "run-python-tests 纯文档 diff 直接跳过返回 0（--check-only 返回 2）": (
+            rc_docs_check == 2 and rc_docs == 0,
+            (rc_docs_check, rc_docs),
+        ),
+        "run-python-tests 正常测试绿、断言失败测试必红、偶发抖动串行复跑恢复": (
+            rc_pass_check == 0 and rc_pass == 0 and rc_fail == 1 and rc_flake == 0,
+            (rc_pass_check, rc_pass, rc_fail, rc_flake),
+        ),
+    }
+
+
+def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
+    # 1) render_ci_comment 三态渲染（Passed / Failed / ℹ️ Info）与零多余 emoji + 反注入转义
+    green_reports = [
+        {"job": "python-tests", "name": "Python Unit Tests (Windows)", "status": "passed", "summary": "18 通过，8 跳过，0 失败", "duration_sec": 74.2, "details": []},
+        {"job": "server-tests", "name": "Server Worker Tests (Node)", "status": "passed", "summary": "5 个服务端测试入口全部通过", "duration_sec": 8.0, "details": []},
+        {"job": "repo-hygiene", "name": "Repo Hygiene & Static Checks", "status": "passed", "summary": "6 项静态与规范检查全部通过", "duration_sec": 192.4, "details": []},
+    ]
+    green_md = ci_checks.render_ci_comment(
+        green_reports,
+        head_sha="1234567890abcdef",
+        commit_subject="ci: add sticky review comment",
+        run_url="https://github.com/org/repo/actions/runs/42",
+        repo="org/repo",
+        workflow_conclusion="success",
+    )
+    forbidden_emojis = ("✅", "❌", "⚠️", "⏭")
+    green_ok = (
+        ci_checks.CI_COMMENT_MARKER in green_md
+        and "## CI Review ૮₍ ˃̵ᴗ˂̵₎ა" in green_md
+        and "### Passed" in green_md
+        and "展开失败与告警明细" not in green_md
+        and "调试信息 · 耗时与跳过说明" in green_md
+        and "| 检查项 | 状态 | 摘要 | 耗时 |" in green_md
+        and not any(em in green_md for em in forbidden_emojis)
+        and "ℹ️" not in green_md
+        and green_md.index("Server Worker Tests (Node)") < green_md.index("Repo Hygiene & Static Checks") < green_md.index("Python Unit Tests (Windows)")
+    )
+
+    bad_reports = [
+        {
+            "job": "python-tests",
+            "name": "Python Unit Tests (Windows)",
+            "status": "failed",
+            "summary": "1 失败 </details><script>alert(1)</script>",
+            "duration_sec": 12.5,
+            "details": ["[失败] test_bad.py:\n<!-- fake -->\n</details><script>evil()</script>"],
+        },
+    ]
+    bad_md = ci_checks.render_ci_comment(
+        bad_reports,
+        head_sha="abcdef1234567890",
+        commit_subject="fix: test </details><!-- spoof -->\nsecond line",
+        run_url="https://github.com/org/repo/actions/runs/99",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    marker_count = bad_md.count(ci_checks.CI_COMMENT_MARKER)
+    bad_ok = (
+        "### Failed" in bad_md
+        and "展开失败与告警明细" in bad_md
+        and "| Python Unit Tests (Windows) | 失败 |" in bad_md
+        and not any(em in bad_md for em in forbidden_emojis)
+        and "ℹ️" not in bad_md
+        and marker_count == 1
+        and "<!-- fake -->" not in bad_md
+        and "<!-- spoof -->" not in bad_md
+        and "<script" not in bad_md.lower()
+        and bad_md.count("</details>") == 2
+    )
+
+    info_md = ci_checks.render_ci_comment(
+        [],
+        head_sha="9999888877776666",
+        commit_subject="chore: cancelled run",
+        run_url="https://github.com/org/repo/actions/runs/100",
+        repo="org/repo",
+        workflow_conclusion="cancelled",
+    )
+    info_ok = (
+        "### ℹ️ Info" in info_md
+        and info_md.count("ℹ️") == 1
+        and "| CI 报告 | 未知 | 未收集到子任务报告 | - |" in info_md
+        and not any(em in info_md for em in forbidden_emojis)
+    )
+
+    phish_md = ci_checks.render_ci_comment(
+        [
+            {"job": "unknown-evil", "name": "[click](https://evil.test)", "status": "passed", "summary": "ignored"},
+            {
+                "job": "repo-hygiene",
+                "name": "FORGED [link](https://evil.test)",
+                "status": "failed",
+                "summary": "![img](https://evil.test/x.png) @AugustHuangMX https://evil.test",
+                "duration_sec": 3,
+            },
+        ],
+        head_sha="deadbeef1234",
+        commit_subject="fix: ping @everyone [click](https://evil.test)",
+        run_url="https://github.com/org/repo/actions/runs/101",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    phish_ok = (
+        "unknown-evil" not in phish_md
+        and "FORGED" not in phish_md
+        and "| Repo Hygiene & Static Checks | 失败 |" in phish_md
+        and "@AugustHuangMX" not in phish_md
+        and "@everyone" not in phish_md
+        and "https://evil.test" not in phish_md
+        and "![img](" not in phish_md
+    )
+
+    # 2) find_sticky_comment_id 仅认 github-actions[bot] + 锚点，拒绝人类与 Claude 评论
+    comments = [
+        {"id": 101, "user": {"login": "octocat"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nspoofed human"},
+        {"id": 102, "user": {"login": "claude[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nclaude"},
+        {"id": 103, "user": {"login": "github-actions[bot]"}, "body": "unrelated bot comment"},
+        {"id": 104, "user": {"login": "github-actions[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nold"},
+        {"id": 105, "user": {"login": "github-actions[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nlatest"},
+        {"id": 106, "user": {"login": "evil-user"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nlatest spoof"},
+    ]
+    sticky_id = ci_checks.find_sticky_comment_id(comments)
+    sticky_none = ci_checks.find_sticky_comment_id(comments[:3])
+
+    # 3) ci_comment.yml YAML 合法、仅触发 workflow_run、不含 secrets. 且 persist-credentials: false
+    cc_raw = (ROOT / ".github" / "workflows" / "ci_comment.yml").read_text(encoding="utf-8")
+    cc_data = yaml.safe_load(cc_raw)
+    cc_on = cc_data.get("on", cc_data.get(True, {})) if isinstance(cc_data, dict) else {}
+    cc_steps = ((cc_data.get("jobs") or {}).get("comment") or {}).get("steps") or [] if isinstance(cc_data, dict) else []
+    cc_checkout_with = (cc_steps[0].get("with") or {}) if cc_steps else {}
+    cc_ok = (
+        isinstance(cc_data, dict)
+        and list(cc_on.keys()) == ["workflow_run"]
+        and "secrets." not in cc_raw
+        and "pull_request_target" not in cc_raw
+        and "length(" not in cc_raw
+        and cc_checkout_with.get("persist-credentials") is False
+    )
+
+    pulls_sample = [
+        {"number": 120, "head": {"sha": "aaaa1111"}},
+        {"number": 127, "head": {"sha": "bbbb2222"}},
+    ]
+    pr_match_ok = (
+        ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222") == 127
+        and ci_checks.find_pr_number_by_sha(pulls_sample, "cccc3333") is None
+        and ci_checks.find_pr_number_by_sha(pulls_sample, "") is None
+    )
+
+    # 4) run_python_tests(..., report_json=...) 产出合法 JSON 报告
+    rep_dir = tmp / "py_report_repo"
+    (rep_dir / "tests").mkdir(parents=True)
+    (rep_dir / "tests" / "test_ok.py").write_text("assert 2 + 2 == 4\n", encoding="utf-8")
+    (rep_dir / "tests" / "test_fail.py").write_text("assert False, 'boom'\n", encoding="utf-8")
+    rep_path = tmp / "out" / "ci-report-python.json"
+    rc_rep = ci_checks.run_python_tests(rep_dir, workers=2, timeout=30, report_json=rep_path)
+    rep_data = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.exists() else {}
+    rep_ok = (
+        rc_rep == 1
+        and rep_data.get("job") == "python-tests"
+        and rep_data.get("status") == "failed"
+        and isinstance(rep_data.get("duration_sec"), (int, float))
+        and isinstance(rep_data.get("details"), list)
+        and len(rep_data["details"]) == 1
+        and "test_fail.py" in rep_data["details"][0]
+    )
+
+    return {
+        "render_ci_comment 三态（Passed/Failed/ℹ️ Info）、零多余 emoji 与反注入转义符合预期": (
+            green_ok and bad_ok and info_ok and phish_ok,
+            (green_ok, bad_ok, info_ok, phish_ok),
+        ),
+        "find_sticky_comment_id 仅匹配 github-actions[bot] 最新锚点评论": (
+            sticky_id == 105 and sticky_none is None,
+            (sticky_id, sticky_none),
+        ),
+        "ci_comment.yml 合法、仅触发 workflow_run、不含 length()、零 secrets 且 persist-credentials: false": (
+            cc_ok,
+            (cc_on, cc_checkout_with),
+        ),
+        "find_pr_number_by_sha 精确匹配 head.sha 兜底 Fork PR": (
+            pr_match_ok,
+            (ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222"),),
+        ),
+        "run_python_tests --report-json 产出合法 JSON 报告": (rep_ok, (rc_rep, rep_data)),
+    }
+
+
+def main() -> bool:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    print("CI 安全加固与静态检查契约测试")
+    with tempfile.TemporaryDirectory(prefix="evo-ci-checks-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        checks: dict[str, tuple[bool, object]] = {}
+        checks.update(test_code_no_tests(tmp))
+        checks.update(test_tester_isolation(tmp))
+        checks.update(test_supply_chain(tmp))
+        checks.update(test_ruff(tmp))
+        checks.update(test_claude_gate_and_yaml())
+        checks.update(test_run_python_tests(tmp))
+        checks.update(test_ci_comment_and_reports(tmp))
+
+    all_ok = True
+    for name, (ok, detail) in checks.items():
+        print(f"  {'✅' if ok else '❌'} {name}")
+        if not ok:
+            all_ok = False
+            print(f"     detail={detail!r}")
+    return all_ok
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)
