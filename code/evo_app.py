@@ -155,9 +155,12 @@ def listen_for_show(callback):
 
     def loop():
         try:
-            while True:
-                if _k32.WaitForSingleObject(handle, 1000) == 0:  # WAIT_OBJECT_0：收到信号
+            while _k32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:  # INFINITE，收到信号时返回 WAIT_OBJECT_0
+                try:
                     callback()
+                except Exception:  # noqa: BLE001 单次打开失败后仍然等下一次双击
+                    logging.getLogger("evo").exception("再次打开 Evo 窗口时出错")
+            logging.getLogger("evo").error("等待再次打开 Evo 的信号失败（WinError %s）", ctypes.get_last_error())
         finally:
             _k32.CloseHandle(handle)
             if owner is not None:
@@ -585,7 +588,7 @@ def port_free(port):
         return s.connect_ex(("127.0.0.1", port)) != 0  # 跳过已有监听者；能不能绑定要等服务器确认
 
 
-def window_process(url, focus, queue):
+def window_process(url, focus, queue, closing):
     """窗口子进程的入口：打开 Evo 窗口，关掉窗口这个进程就退出。打不开时把原因交给托盘程序。
     电脑上没有 WebView2 时先问用户要不要装（webview2.py）；不装、没装上，就让托盘程序改用浏览器打开。"""
     try:
@@ -601,7 +604,7 @@ def window_process(url, focus, queue):
             queue.put(("installed", detail))
         import app_window
 
-        app_window.run(url, focus)
+        app_window.run(url, focus, closing)
     except Exception:  # noqa: BLE001
         import traceback
 
@@ -615,6 +618,8 @@ class PanelServer:
     def __init__(self, log, on_window_closed=None):
         self.log, self.url, self._server = log, None, None
         self._window, self._focus = None, None
+        self._window_closing = None
+        self._reopen_requested = False
         self._lock = threading.Lock()  # 双击 exe 和点托盘可能同时要求开窗口
         self.on_window_closed = on_window_closed or (lambda: None)  # 用户关掉窗口后调用（退出程序时不算）
         self._closing = False
@@ -628,6 +633,9 @@ class PanelServer:
             if url is None or not window:
                 return url
             if self._window is not None and self._window.is_alive():
+                if self._window_closing is not None and self._window_closing.is_set():
+                    self._reopen_requested = True  # 等旧进程退出，再开新的窗口和 WebView2。
+                    return url
                 # Windows 把托盘点击的前台权限给了当前进程，面板在另一个进程里。
                 _user32.AllowSetForegroundWindow(self._window.pid)
                 self._focus.set()  # 已经开着：调到最前面
@@ -639,9 +647,10 @@ class PanelServer:
                 webbrowser.open(url)
                 return url
             ctx = multiprocessing.get_context("spawn")
-            self._focus, queue = ctx.Event(), ctx.Queue()
-            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
-                                       daemon=True)
+            self._focus, self._window_closing, queue = ctx.Event(), ctx.Event(), ctx.Queue()
+            self._reopen_requested = False
+            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue, self._window_closing),
+                                       name="evo-window", daemon=True)
             self._window.start()
             _user32.AllowSetForegroundWindow(self._window.pid)
             evo_usage.mark(self._window.pid, "window")
@@ -662,13 +671,20 @@ class PanelServer:
                 self.log(detail)
             else:
                 problem = kind, detail
+        with self._lock:
+            if self._closing or self._window is not proc:
+                return
+            reopen = self._reopen_requested
+            if problem is not None and problem[0] == "no-webview2":
+                self._no_webview2 = True
         if problem is None:
-            if not self._closing:
+            if reopen:
+                self.open()
+            else:
                 self.on_window_closed()  # 用户关掉了窗口（Evo 还在托盘里）
             return
         kind, detail = problem
         if kind == "no-webview2":
-            self._no_webview2 = True
             self.log(f"电脑上没有 WebView2（{detail}），改用浏览器打开面板")
         else:
             self.log(f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{detail}")

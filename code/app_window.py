@@ -324,8 +324,8 @@ def _watch_focus(api, focus):
             logging.getLogger(__name__).exception("从托盘恢复 Evo 窗口时出错")
 
 
-def run(url, focus=None):
-    """打开 Evo 窗口，直到窗口关闭才返回。focus：托盘程序用来"把窗口调到最前"的信号（multiprocessing.Event）。"""
+def run(url, focus=None, closing=None):
+    """打开 Evo 窗口，直到窗口关闭才返回。focus 用来唤回窗口，closing 告诉托盘窗口已开始关闭。"""
     # 再确认一次 pywebview 用的是 WebView2：它找不到 WebView2 时会悄悄改用 IE 内核，面板会乱成一堆文字（见 webview2.py）。
     # 不是的话报错，托盘程序改用浏览器打开
     from webview.platforms import winforms
@@ -342,10 +342,16 @@ def run(url, focus=None):
     )
     api._window = window
 
+    def mark_closing(_sender, args):
+        if not args.Cancel:  # pywebview 的 FormClosing 处理器先运行，由它决定是否取消。
+            closing.set()
+
     def before_show():  # 在窗口线程里、窗口第一次显示之前
         form = window.native
         _native_frame(form)  # 让任务栏第一次看到窗口时就能识别它可以最小化
         _set_corners(form, 2)
+        if closing is not None:
+            form.FormClosing += mark_closing
         try:
             api._splash = splash.Splash(form, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色
