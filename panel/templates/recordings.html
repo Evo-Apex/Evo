@@ -15,7 +15,9 @@
     不能恢复）以后照原来的删除接口（recordings.delete_many，一局全删）提交；删完刷新列表、停在原来的滚动位置（evo-rec-keep）
     "按日期清理…"（recordings.delete_range，反馈版 #87、#209、#224、#228）：和"批量删除"并排、不看上面的筛选（删的是日期
     那一段的全部，不是筛出来的）；先看会删掉几局、共多大（dry=1），**预览把要删的那几局的 id 放回表单（#rec-range-ids），
-    确认时只删这几个 id**；收藏的、快速剪辑跳过 #}
+    确认时只删这几个 id**；收藏的、快速剪辑跳过
+    名次、击杀、伤害区间（PR #120）在同一个筛选表单里（bounds）；"清除筛选"后面"导出 JSON"（下载链接，导出筛出来的）、
+    "删除筛选结果…"（有筛选条件时才有，收藏的、快速剪辑不删）；多选条里的"导出 JSON"只导出勾的几局 #}
 
 {% block content %}
 {# 一个区间筛选（名次、击杀、伤害；PR #120）：上面写名字，下面两个数字框（空着是不限）。名次写成"第 _ – _ 名" #}
@@ -33,7 +35,6 @@
   </div>
 </div>
 {% endmacro %}
-{% set favorite_filter = '1' if favorites_only else none %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
     <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
@@ -162,7 +163,7 @@
                  data-size="{{ r.group_size }}" data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}"
                  aria-label="{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}">
         </label>
-        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}" tabindex="-1" aria-hidden="true">
+        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}" tabindex="-1" aria-hidden="true">
           <img src="{{ url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
                onerror="this.classList.add('missing')">
           <span class="rec-play" aria-hidden="true">
@@ -173,7 +174,7 @@
         </a>
         <div class="rec-body">
           <h3 class="rec-title" id="rt-{{ loop.index }}">
-            <a href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
+            <a href="{{ url_for('recordings.watch', v=r.id, **list_args) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
           </h3>
           <p class="rec-sub">{% if r.subtitle %}{{ r.subtitle }} · {% endif %}<span class="num rec-size">{{ r.group_size_text }}</span></p>
           <div class="rec-stats">

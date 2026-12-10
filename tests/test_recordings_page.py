@@ -732,6 +732,22 @@ def filter_and_export_checks(client, token, base, conn):
         and [n["kind"] for n in only["clips"][0]["nodes"]] == ["kill"])
     remove(c4)
 
+    # 从播放页回来还是同样的筛选：卡片链到播放页时带着全部筛选条件，播放页的"‹ 录像"、换片段、删除的表单都带着
+    query = {"favorites": "1", "type": "clips", "pmin": "1", "pmax": "3", "kmin": "5"}
+    keep = "favorites=1&type=clips&pmin=1&pmax=3&kmin=5"
+    recorder.set_favorite(v1, True)
+    list_raw = unquote(html.unescape(client.get("/recordings", query_string=query).get_data(as_text=True)))
+    watch_raw = client.get("/recordings/watch", query_string={"v": g1, **query}).get_data(as_text=True)
+    watch_text = unquote(html.unescape(watch_raw))
+    r_gone = client.post("/recordings/delete", data={"token": token, "v": "2000-01/没有这一局", "pmin": "1", "kmin": "5"})
+    out["录像筛选：从播放页回来带着全部筛选条件（列表→播放页、\"‹ 录像\"、换片段、删除都带着）"] = (
+        f'href="/recordings/watch?v={g1}&{keep}"' in list_raw
+        and f'class="btn-text rec-back" href="/recordings?{keep}"' in watch_text
+        and f'href="/recordings/watch?v=highlights/{c1.stem}&{keep}"' in watch_text
+        and '<input type="hidden" name="pmin" value="1"><input type="hidden" name="pmax" value="3">' in watch_raw
+        and r_gone.headers.get("Location", "").endswith("/recordings?pmin=1&kmin=5"))
+    recorder.set_favorite(v1, False)
+
     # 筛选后删除：确认框的表单里只有筛出来的那几局，删完回到同样的筛选（#103 的 next），不误删别的
     r_low = client.get("/recordings", query_string={"dmax": "1000"})
     purge_form = r_low.get_data(as_text=True).split('id="rec-purge-form"', 1)[-1].split("</form>", 1)[0]

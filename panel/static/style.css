@@ -2318,6 +2318,7 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
 .rec-bounds { display: flex; align-items: center; gap: 6px; }
 .rec-bounds input[type="number"] { width: 72px; font-variant-numeric: tabular-nums; }
 .rec-bounds-wide input[type="number"] { width: 96px; }
+.rec-bounds input::placeholder { color: var(--muted); }  /* "不限"：和反馈、日志框的占位字一样，深色下也看得清 */
 .rec-bounds-word { color: var(--muted); font-size: 13px; }
 .rec-filters .btn { align-self: flex-end; }
 .rec-filters-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 0 16px; }

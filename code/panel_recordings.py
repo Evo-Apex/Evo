@@ -12,8 +12,15 @@
   模式、地图取自对上的战绩（matches 表的 mode、map）；和 beta 的"只看收藏"（?favorites=1）叠加，
   收藏状态从整局旁边的 .favorite 读（recorder.is_favorite）。两个筛选互相带着：列表头的"全部 / 只看收藏"
   带着现在的筛选条件（filter_href），筛选表单带着 favorites=1 的隐藏项，换来换去不丢条件（2026-12-08 审 PR #103）
+- 名次、击杀、伤害区间（PR #120，网址参数 pmin / pmax、kmin / kmax、dmin / dmax，RANGE_FIELDS）在同一个筛选表单里：
+  看对上的战绩（match_of），填了某一项时没对上战绩、那一项读不出的局不算符合（原则 4：不当 0 算）
 - 会回到列表的表单（星标、批量删除、右键删除、按日期清理、打开文件夹）都带着这一页的网址（隐藏的 next，`list_back`：
-  只认 /recordings 开头，和 show() 里 next 的写法一样）；做完回到同样的筛选，不再跳回"全部"
+  只认 /recordings 开头，和 show() 里 next 的写法一样）；做完回到同样的筛选，不再跳回"全部"。播放页的链接、表单带着
+  列表的全部筛选条件（list_args），从播放页回来也还是同样的筛选
+- "导出 JSON"（export_json，PR #120）：和战绩页的"导出 CSV"一样是个下载链接，导出这一页筛出来的（多选里点的导出：
+  勾的那几局，g），每一局连同高光片段、快速剪辑和各自的事件节点；不写本机路径（带 Windows 用户名，审 #120 时用户定的）
+- "删除筛选结果…"（PR #120）：有筛选条件时才有，删筛出来的那几局（id 写在表单里），收藏的、快速剪辑跳过
+  （delete_many 带 protect=1，和按日期清理同一个判断），确认框写清几局收藏、几个快速剪辑不删
 - 右键卡片（反馈版 #87、#209、#224、#228）：自己写的一层 div 菜单（不用第三方库），里面"删除这个录像"；确认框写明文件名、
   多大、不能恢复，照原来的删除接口走（delete_many，一局全删）；删完刷新列表、停在原来的滚动位置（sessionStorage 的
   evo-rec-keep，连这一页的网址一起记，列表换了就不停在旧位置）
@@ -404,6 +411,8 @@ QUICK_DAYS = (7, 30)  # "最近 7 天 / 30 天"快捷（从今天算起的自然
 FILTER_KINDS = (("", "全部"), ("clips", "有高光"), ("edits", "有剪辑"), ("full", "没剪过的整局"))
 # 名次、击杀、伤害区间（PR #120）：(对上的战绩里的哪一项, 下限的网址参数, 上限的网址参数, 能填的最小, 最大)
 RANGE_FIELDS = (("placement", "pmin", "pmax", 1, 60), ("kills", "kmin", "kmax", 0, 999), ("damage", "dmin", "dmax", 0, 999999))
+# 列表的筛选条件都有哪些网址参数：进播放页、在播放页里点来点去都带着，回列表还是同样的筛选（list_args）
+LIST_KEYS = ("favorites", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
 
 
 def is_favorite(card):
@@ -548,7 +557,7 @@ def page():
                            list_url=request.full_path.rstrip("?"),
                            choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
                            enabled=bool(app_settings.get("recording_enabled")),
-                           favorites_only=favorites_only, has_recordings=bool(items),
+                           favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
                            **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
 
 
@@ -667,6 +676,18 @@ def _favorites_filter():
     return "1" if request.values.get("favorites") == "1" else None
 
 
+def list_args():
+    """列表的筛选条件（LIST_KEYS，网址参数或表单里的，原样带着）：从列表点进播放页、在播放页里换片段、看整局、保存高光、
+    快速剪辑、删除，都带着，点"‹ 录像"回去还是同样的筛选（审 PR #120 时加的：原来只带"只看收藏"，类型、区间这些
+    回去就没了）。值认不认得由列表页的 read_filters() 管，这里不改。"""
+    out = {}
+    for key in LIST_KEYS:
+        value = (request.values.get(key) or "").strip()
+        if value and (key != "favorites" or value == "1"):
+            out[key] = value
+    return out
+
+
 def _list_url(value):
     """只认这一页的网址（/recordings 开头，照 show() 里 next 的写法）：没带、带了别的（网址、别的页）返回 None，
     不让表单把玩家带到别处（2026-12-08 审 PR #103）。"""
@@ -717,14 +738,13 @@ def watch():
     video = resolve(request.args.get("v"))
     if video is None:
         flash(RECORDING_GONE, "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **list_args()))
     item = _decorate(attach_matches([load(video)])[0])
     start = request.args.get("t", type=float)
     full = _full_path(item)
     clips = [load(c) for c in highlights.existing(full)]
     note = session.pop(CLIP_NOTE_KEY, None)
-    return render_template("recordings_watch.html", item=item, lead=EVENT_LEAD,
-                           favorites_only=_favorites_filter() is not None,
+    return render_template("recordings_watch.html", item=item, lead=EVENT_LEAD, list_args=list_args(),
                            start=start if start is not None and 0 <= start < item["duration"] else None,
                            clips=clips, full_id=item["group"] if full.is_file() else None,
                            clip_total=clock(sum(c["duration"] for c in clips)),
@@ -755,11 +775,11 @@ def save_clips():
     path = resolve(rid)
     if path is None:
         flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **list_args()))
 
     def done(text, error=False):
         session[CLIP_NOTE_KEY] = {"text": text, "error": error}
-        return redirect(url_for("recordings.watch", v=rid, favorites=_favorites_filter()) + "#h-clips")
+        return redirect(url_for("recordings.watch", v=rid, **list_args()) + "#h-clips")
     if highlights.existing(path, edits=False):  # 自己剪过（快速剪辑）不算存过高光
         return done("这一局已经存过高光了", error=True)
     try:
@@ -792,8 +812,7 @@ def save_edit():
     count = len(pieces)
     session[CLIP_NOTE_KEY] = {"text": f"剪好了：{count} 段接成一个视频（{clock(seconds)}，{size_text(out.stat().st_size)}）。"
                                       "剪辑的不会因为硬盘超过上限被自动删掉", "error": False}
-    return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}",
-                                              favorites=_favorites_filter())})
+    return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}", **list_args())})
 
 
 @bp.route("/recordings/video")
@@ -845,7 +864,7 @@ def delete():
     path = resolve(request.form.get("v"))
     if path is None:
         flash(RECORDING_GONE, "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **list_args()))
     try:
         with recorder.library_lock(path):
             full = recorder.group_path(path, highlights.read_meta(path))
@@ -853,12 +872,12 @@ def delete():
             _clear_empty_favorite(full)
     except OSError:
         flash("删不掉：录像目录可能正忙，也可能是文件正在播放。请稍后重试，正在播放时请先关闭播放器。", "error")
-        return redirect(url_for("recordings.watch", v=request.form.get("v"), favorites=_favorites_filter()))
+        return redirect(url_for("recordings.watch", v=request.form.get("v"), **list_args()))
     flash(f"删掉了 {path.name}", "ok")
     back = request.form.get("back")  # 删一段高光：回到整局（或者这一局别的片段）那一页（录像的 id）
     if back and resolve(back):
-        return redirect(url_for("recordings.watch", v=back, favorites=_favorites_filter()) + "#h-clips")
-    return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.watch", v=back, **list_args()) + "#h-clips")
+    return redirect(url_for("recordings.page", **list_args()))
 
 
 def _kept(video):
