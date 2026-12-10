@@ -374,7 +374,8 @@ def account_checks(out, folder):
         empty = client.get("/packs").text
         out["空表显示指定空状态文案和初始包数表单"] = (
             "开着 Evo 去游戏里开箱，会自动记在这里" in empty
-            and "上次出传家宝以后开了多少包" in empty
+            and "用 Evo 之前，上次出传家宝以后开了多少包" in empty
+            and "只累计" not in empty
             and "共 <span class=\"num\">0</span> 次" in empty)
         denied = client.post("/packs/pity-base", data={"pity_base": "120"})
         bad_token = save_base("120", token="wrong")
