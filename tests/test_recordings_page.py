@@ -13,6 +13,13 @@
   没有口令不让删；有文件删不掉时那一局留着、说出来
 - 高光片段存在哪（2026-12-06）：新的片段在录像根目录的「highlights」文件夹里（和月份文件夹同级），老的还在整局旁边；
   两处都列、和整局是一张卡片，个数、占用大小、播放、缩略图、删除、批量删除都覆盖新文件夹；只录高光（整局删了）的照样列
+- 筛选（反馈版 #87、#209、#224、#228）：类型（全部 / 有高光 / 有剪辑 / 没剪过的整局）、日期（从、到）、传奇、模式、
+  地图，都在服务端做（网址参数），能叠加；选项从现有的录像里去重；上面写"筛出 N 个 / 共 M 个"；有"清除筛选"；最近 7 / 30 天
+- 右键删除（反馈版 #87、#209、#224、#228）：卡片上右键弹出自己写的一层 div 菜单（role=menu），里面有"删除这个录像"；
+  二次确认写明文件名、多大、不能恢复，确认以后照原来的删除接口（delete-many，一局全删）提交，删完停在原来的滚动位置
+- 按日期清理（反馈版 #87、#209、#224、#228）：入口在"批量删除"旁边；选一个日期区间，先列出会删掉哪几局、共多大、并把
+  那几局的 id 回给页面（dry=1），确认时只删这几个 id（预览以后刚录完的一局不会被删）；收藏的（整局旁边的 .favorite 文件）
+  和快速剪辑不删，跳过的在话里写清有几个、多大；日期不对、没先看一遍的不删；只删录像文件，数据库里的战绩不动
 - 战绩页：有录像的局多一个"看录像"按钮，指到那个录像；没录像的局没有
 - 设置页"录像"一栏（假的 ffmpeg 和编码器检测）：没有 ffmpeg 时整栏不显示、打不开（正式版）；配置里只有一种格式时不显示编码格式；
   H.264、AV1 两种（2026-11-26 加回 AV1）：显卡编不了的 AV1 不能选、不保存，编得了的能选、保存；页面脚本问 WebView2 放不放得了 AV1；
@@ -507,7 +514,7 @@ def clip_folder_checks(client, token, base):
         out[f"整局的播放页：'高光片段'两处都列（老的击杀 1、新的击倒 1），新的那个能点进去"
             f"（{re.findall(r'<span class=\"rec-clip-name\">([^<]*)</span>', strip)}）"] = (
             "击杀 1" in strip and "击倒 1" in strip and "0:40–1:10" in strip and "4:00–4:30" in strip
-            and any(url.endswith("v=" + new_id) for url in links))
+            and any(("v=" + new_id) in url for url in links))
         raw = client.get("/recordings/watch", query_string={"v": new_id}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
         out["新片段的播放页：标题'击倒 1'、整局的 4:00–4:30，有'看整局'，正在放的那段标出来"] = (
@@ -525,7 +532,7 @@ def clip_folder_checks(client, token, base):
         card = (re.findall(r'<li data-group="' + re.escape(gone_gid) + r'">.*?</li>', listed, re.S) or [""])[0]
         links = [unquote(url) for url in re.findall(r'<a class="rec-thumb" href="([^"]+)"', listed)]
         out["只录高光：整局删了、片段在新文件夹里，列表照样标'只有高光'、时长写片段加起来的，点了放这一段"] = (
-            "只有高光" in card and "0:15" in card and any(url.endswith("v=" + a1_id) for url in links))
+            "只有高光" in card and "0:15" in card and any(("v=" + a1_id) in url for url in links))
         raw = client.get("/recordings/watch", query_string={"v": a1_id}).get_data(as_text=True)
         out["只有高光（片段在 highlights 里）的片段页：没有'看整局'，删掉回列表"] = "看整局" not in raw and 'name="back"' not in raw
 
@@ -626,9 +633,10 @@ def bulk_delete_checks(client, token, base):
 def filter_and_export_checks(client, token, base, conn):
     """录像页区间筛选（名次 / 击杀 / 伤害）、筛选后删除与导出事件节点 JSON。"""
     out = {}
-    t1 = NOW - timedelta(days=20)
-    t2 = NOW - timedelta(days=19)
-    t3 = NOW - timedelta(days=18)
+    # 放在很久以前（200 天前），不和 #103 那几组测试的"十天、二十天前"撞上（战绩按时间对上录像）
+    t1 = NOW - timedelta(days=200)
+    t2 = NOW - timedelta(days=199)
+    t3 = NOW - timedelta(days=198)
     v1 = make_recording(base, t1, "筛1_恶灵", 300, legend="恶灵", events=[
         {"t": 45.2, "kind": "knock"},
         {"t": 52.8, "kind": "kill", "count": 2},
@@ -642,61 +650,452 @@ def filter_and_export_checks(client, token, base, conn):
     v3 = make_recording(base, t3, "筛3_未关联", 200, legend="寻血猎犬", events=[{"t": 12.0, "kind": "dead"}])
     c1 = make_clip(v1, "击杀1", 1, 1, 42.0, 60.0, events=[{"t": 10.8, "kind": "kill", "count": 2}],
                    of_duration=300, started=t1, legend="恶灵", folder=base / "highlights")
-    storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t1 + timedelta(seconds=310):%Y-%m-%d %H:%M:%S}",
-                                "placement": 1, "kills": 8, "damage": 2400, "mode": "ranked", "legend": "恶灵"})
-    storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t2 + timedelta(seconds=430):%Y-%m-%d %H:%M:%S}",
-                                "placement": 7, "kills": 2, "damage": 650, "mode": "ranked", "legend": "班加罗尔"})
+    m1 = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t1 + timedelta(seconds=310):%Y-%m-%d %H:%M:%S}",
+                                     "placement": 1, "kills": 8, "damage": 2400, "mode": "ranked", "legend": "恶灵"})
+    m2 = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t2 + timedelta(seconds=430):%Y-%m-%d %H:%M:%S}",
+                                     "placement": 7, "kills": 2, "damage": 650, "mode": "ranked", "legend": "班加罗尔"})
     g1 = f"{v1.parent.name}/{v1.stem}"
     g2 = f"{v2.parent.name}/{v2.stem}"
     g3 = f"{v3.parent.name}/{v3.stem}"
 
-    # 区间筛选（含上下限反填自动对调、未对上战绩的局不命中区间）
+    # 区间筛选（含上下限反填自动对调、未对上战绩的局不命中区间）：和 #103 的筛选在同一个表单里、同一个"筛出 N 个"
     r_high = client.get("/recordings", query_string={"pmin": "3", "pmax": "1", "kmin": "5", "dmin": "2000"})
     html_high = r_high.get_data(as_text=True)
+    filters_form = html_high.split('id="rec-filters"', 1)[-1].split("</form>", 1)[0]
     out["录像筛选：名次/击杀/伤害区间过滤准确，上下限反填自动对调，未对上战绩的局不命中"] = (
         r_high.status_code == 200 and f'data-group="{g1}"' in html_high
         and f'data-group="{g2}"' not in html_high and f'data-group="{g3}"' not in html_high
         and 'id="rec-filter-delete"' in html_high)
+    out["录像筛选：区间框在 #103 的筛选表单里（只有一条筛选栏），填的数对调后回显，导出链接带着筛选条件"] = (
+        all(f'name="{key}"' in filters_form for key in ("pmin", "pmax", "kmin", "kmax", "dmin", "dmax"))
+        and 'name="pmin" value="1"' in filters_form and 'name="pmax" value="3"' in filters_form
+        and "rec-filter-bar" not in html_high and html_high.count('id="rec-filters"') == 1
+        and "/recordings/export?pmin=3&amp;pmax=1&amp;kmin=5&amp;dmin=2000" in html_high)
+    r_none = client.get("/recordings", query_string={"kmin": "1"})
+    out["录像筛选：只填一头（击杀至少 1）时没对上战绩的局不算，没有筛选条件时不出\"删除筛选结果…\""] = (
+        f'data-group="{g3}"' not in r_none.get_data(as_text=True)
+        and f'data-group="{g1}"' in r_none.get_data(as_text=True)
+        and 'id="rec-filter-delete"' not in client.get("/recordings").get_data(as_text=True))
 
-    # 导出 JSON：无口令 403；按筛选导出包含全部事件节点与高光片段节点
-    r_no_tok = client.post("/recordings/export", data={"pmin": "1", "pmax": "3"})
-    r_exp = client.post("/recordings/export", data={"token": token, "pmin": "1", "pmax": "3", "kmin": "5", "dmin": "2000"})
+    # 导出 JSON：和战绩页的"导出 CSV"一样是个下载链接（只读）；按筛选导出包含全部事件节点与高光片段节点
+    r_exp = client.get("/recordings/export", query_string={"pmin": "1", "pmax": "3", "kmin": "5", "dmin": "2000"})
     payload = json.loads(r_exp.get_data(as_text=True)) if r_exp.status_code == 200 else {}
     rec0 = (payload.get("recordings") or [{}])[0]
     node_kinds = [n["kind"] for n in rec0.get("nodes", [])]
     clip0 = (rec0.get("clips") or [{}])[0]
-    out["录像导出 JSON：校验口令、按筛选导出并包含完整事件节点（击倒/击杀/助攻/倒地）与片段节点"] = (
-        r_no_tok.status_code == 403 and r_exp.status_code == 200
+    out["录像导出 JSON：按筛选导出并包含完整事件节点（击倒/击杀/助攻/倒地）与片段节点"] = (
+        r_exp.status_code == 200
         and "attachment;" in r_exp.headers.get("Content-Disposition", "")
-        and payload.get("count") == 1 and rec0.get("group") == g1
+        and payload.get("count") == 1 and rec0.get("group") == g1 and payload.get("picked") is False
+        and payload.get("filters", {}).get("placement") == {"min": 1, "max": 3}
         and rec0.get("match", {}).get("placement") == 1 and rec0.get("match", {}).get("damage") == 2400
         and node_kinds == ["knock", "kill", "assist", "knocked"]
         and rec0["nodes"][1]["count"] == 2 and rec0["nodes"][2]["t"] == 110.0
         and clip0.get("name") == "击杀 1" and [n["kind"] for n in clip0.get("nodes", [])] == ["kill"])
 
-    # 按勾选 g 导出指定视频
-    r_pick = client.post("/recordings/export", data={"token": token, "g": [g2]})
+    # 按勾选 g 导出指定视频；一个都对不上时回到列表、说一声
+    r_pick = client.get("/recordings/export", query_string={"g": [g2]})
     picked_payload = json.loads(r_pick.get_data(as_text=True)) if r_pick.status_code == 200 else {}
-    out["录像导出 JSON：支持按批量勾选 g 导出指定局节点"] = (
-        r_pick.status_code == 200 and picked_payload.get("count") == 1
+    r_empty = client.get("/recordings/export", query_string={"g": ["2000-01/没有这一局"], "kmin": "5"})
+    out["录像导出 JSON：支持按批量勾选 g 导出指定局节点，对不上时回到列表"] = (
+        r_pick.status_code == 200 and picked_payload.get("count") == 1 and picked_payload.get("picked") is True
         and picked_payload["recordings"][0]["group"] == g2
-        and [n["kind"] for n in picked_payload["recordings"][0]["nodes"]] == ["assist_knock", "kill"])
+        and [n["kind"] for n in picked_payload["recordings"][0]["nodes"]] == ["assist_knock", "kill"]
+        and r_empty.status_code == 302 and r_empty.headers.get("Location", "").endswith("/recordings?kmin=5"))
 
-    # 筛选后删除：删除筛选命中的低伤害局，保留筛选参数跳转，不误删高伤害局
-    r_del = client.post("/recordings/delete-many", data={"token": token, "g": [g2], "dmax": "1000"})
+    # 筛选后删除：确认框的表单里只有筛出来的那几局，删完回到同样的筛选（#103 的 next），不误删别的
+    r_low = client.get("/recordings", query_string={"dmax": "1000"})
+    purge_form = r_low.get_data(as_text=True).split('id="rec-purge-form"', 1)[-1].split("</form>", 1)[0]
+    r_del = client.post("/recordings/delete-many", data={"token": token, "g": [g2], "next": "/recordings?dmax=1000"})
     out["录像筛选后删除：只删命中局并保留筛选条件跳转，其它录像不受影响"] = (
-        r_del.status_code == 302 and "dmax=1000" in r_del.headers.get("Location", "")
+        f'name="g" value="{g2}"' in purge_form and f'value="{g1}"' not in purge_form and f'value="{g3}"' not in purge_form
+        and r_del.status_code == 302 and r_del.headers.get("Location", "").endswith("/recordings?dmax=1000")
         and not v2.exists() and v1.exists() and c1.exists() and v3.exists())
 
-    # 清理本次新增假文件
+    # 清理本次新增假文件和战绩（别的组按时间对战绩）
     for video in (v1, c1, v3):
         for extra in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
             extra.unlink(missing_ok=True)
+    for match_id in (m1, m2):
+        storage.delete_match(conn, match_id)
     return out
 
 
+def count_text(raw, shown, total):
+    """"筛出 N 个 / 共 M 个"。"""
+    return f'筛出 <span class="num">{shown}</span> 个 / 共 <span class="num">{total}</span> 个' in raw
+
+
+def card_groups(raw):
+    """列表上现在有哪几张卡片（每张的 group）。"""
+    return [html.unescape(g) for g in re.findall(r'<li data-group="([^"]+)">', raw)]
+
+
+def own_folder(prefix):
+    """这几组测试各用一个空的录像文件夹（改设置里的 recording_dir）：不受别的组留下的录像影响。返回那个文件夹，
+    用完自己把设置改回去、把文件夹删掉。"""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    app_settings.set_value("recording_dir", str(path))
+    return path
+
+
+def drop_folder():
+    app_settings.set_value("recording_dir", None)
+
+
+def remove(*videos):
+    for video in videos:
+        for path in (video, video.with_suffix(".json"), video.with_suffix(".jpg")):
+            path.unlink(missing_ok=True)
+
+
+def filter_checks(client, token, base):
+    """筛选（2026-12-08）：类型（只有高光片段 / 只有剪辑 / 整局没剪过的）、日期（从到、最近 7 天）、传奇、模式、地图，
+    全在服务端做（网址参数），几个条件能叠加；选项从现有的录像里去重；写着"筛出 N 个 / 共 M 个"；有"清除筛选"。"""
+    import highlights
+    out = {}
+    base = own_folder("evo-rec-filter-")
+    # 四局：一局有自动剪的高光、一局只有自己剪的（快速剪辑）、一局整局没剪过、一局上次崩了拼回来的（没有 .json）
+    kept_start = NOW - timedelta(days=2)
+    clips_full = make_recording(base, kept_start, "排位_恶灵", 600, legend="恶灵")
+    c1 = make_clip(clips_full, "击杀1", 1, 1, 60.0, 90.0, started=kept_start)
+    edit_start = NOW - timedelta(days=20)
+    edited = make_recording(base, edit_start, "匹配_恶灵", 300, legend="恶灵")
+    e1 = make_clip(edited, "剪辑1", 1, 1, 0.0, 30.0, started=edit_start)
+    meta = json.loads(e1.with_suffix(".json").read_text(encoding="utf-8"))
+    meta["highlight"].update(kind=highlights.EDIT_KIND, pieces=[[0, 10], [50, 70]])
+    e1.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    plain = make_recording(base, NOW - timedelta(hours=3), "排位_班加罗尔", 480, legend="班加罗尔")
+    broken = make_recording(base, NOW - timedelta(days=40), "未完成", 120, sidecar=False)
+    # 哪张卡片该出现在哪种筛选里，直接从磁盘上算（不抄服务端的结果）
+    cards = {c["group"]: c for c in panel_recordings.groups(panel_recordings.entries())}
+    want_clips = sorted(g for g, c in cards.items() if any(not x["clip"]["edit"] for x in c["clips"]))
+    want_edits = sorted(g for g, c in cards.items() if c["edit_count"])
+    want_full = sorted(g for g, c in cards.items() if not c["only_clips"] and not c["clips"])
+    total = len(cards)
+    try:
+        raw = client.get("/recordings").get_data(as_text=True)
+        out[f"筛选：页面上有类型（全部 / 有高光 / 有剪辑 / 没剪过的整局）、日期两个框、筛选和清除筛选"
+            f"（{total} 张卡片）"] = (
+            'id="rec-filters"' in raw and 'role="group" aria-label="录像类型"' in raw
+            and "有高光" in raw and "有剪辑" in raw and "没剪过的整局" in raw
+            and "只有高光片段" not in raw and "整局（没剪过的）" not in raw
+            and '<input type="date" name="from"' in raw and '<input type="date" name="to"' in raw
+            and 'aria-label="清除筛选，显示全部录像"' in raw and count_text(raw, total, total)
+            and '<span class="rec-quick">最近</span>' in raw and "最近 7 天" not in raw)  # “最近”只写一遍
+
+        raw = client.get("/recordings", query_string={"type": "clips"}).get_data(as_text=True)
+        out[f"筛选：只有高光片段：只有那局有自动剪的高光的（{[g.split('/')[1][-9:] for g in card_groups(raw)]}）"] = (
+            sorted(card_groups(raw)) == want_clips and len(want_clips) == 1 and count_text(raw, 1, total))
+        raw = client.get("/recordings", query_string={"type": "edits"}).get_data(as_text=True)
+        out["筛选：只有剪辑：只有那局有快速剪辑的"] = sorted(card_groups(raw)) == want_edits and len(want_edits) == 1
+        raw = client.get("/recordings", query_string={"type": "full"}).get_data(as_text=True)
+        out[f"筛选：整局（没剪过的）：只剩整局还在、也没剪过的两局（{[g.split('/')[1][-9:] for g in card_groups(raw)]}）"] = (
+            sorted(card_groups(raw)) == want_full and len(want_full) == 2
+            and f"{plain.parent.name}/{plain.stem}" in card_groups(raw) and f"{broken.parent.name}/{broken.stem}" in card_groups(raw))
+        raw = client.get("/recordings", query_string={"type": "all"}).get_data(as_text=True)
+        out["筛选：类型给个认不出的值就当全部，卡片一张不少"] = len(card_groups(raw)) == total
+        raw = client.get("/recordings", query_string={"legend": "恶灵"}).get_data(as_text=True)
+        raw_all = client.get("/recordings").get_data(as_text=True)
+        legend_box = re.findall(r'<select name="legend">(.*?)</select>', raw_all, re.S)
+        out[f"筛选：按传奇（恶灵两局），选项从现有的录像里去重（{re.findall(r'<option value=\"([^\"]+)\"', legend_box[0]) if legend_box else []}）"] = (
+            len(card_groups(raw)) == 2 and bool(legend_box)
+            and set(re.findall(r'<option value="([^"]+)"', legend_box[0])) == {"恶灵", "班加罗尔"})
+        raw = client.get("/recordings", query_string={"type": "clips", "legend": "班加罗尔"}).get_data(as_text=True)
+        out["筛选：两个条件叠加（只有高光片段 + 班加罗尔）一个都没有：写\"没有符合筛选条件的录像\"和清除筛选"] = (
+            'class="empty-card rec-empty"' in raw and "没有符合筛选条件的录像" in raw and card_groups(raw) == [])
+        raw = client.get("/recordings", query_string={"type": "full", "legend": "班加罗尔"}).get_data(as_text=True)
+        out["筛选：两个条件叠加（整局没剪过 + 班加罗尔）只剩那一局，写筛出 1 个 / 共 4 个"] = (
+            card_groups(raw) == [f"{plain.parent.name}/{plain.stem}"] and count_text(raw, 1, total))
+        out["清除筛选：链回 /recordings，条件都不带"] = (
+            'class="btn-text rec-clear" href="/recordings" id="rec-clear"' in raw)
+        raw = client.get("/recordings").get_data(as_text=True)
+        out["清除筛选以后卡片全回来"] = len(card_groups(raw)) == total
+    finally:
+        remove(clips_full, c1, edited, e1, plain, broken)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+def filter_match_checks(client, token, base, conn):
+    """筛选里的模式、地图、日期（2026-12-08）：模式、地图取自对上的战绩（matches.mode / map，显示的名字），
+    选项从现有的录像里去重（不硬编码）；日期可以只填一头，也有"最近 7 天 / 30 天"；几个条件能叠加。"""
+    out = {}
+    base = own_folder("evo-rec-filtermatch-")
+    times = {"新": NOW - timedelta(hours=2), "十": NOW - timedelta(days=10), "二十": NOW - timedelta(days=20),
+             "四十": NOW - timedelta(days=40)}
+    videos, ids = [], {}
+    try:
+        for name, when, legend, mode, place in (("新", times["新"], "班加罗尔", "pubs", "残月"),
+                                               ("十", times["十"], "恶灵", "ranked", "奥林匹斯"),
+                                               ("二十", times["二十"], "恶灵", "ranked", "残月"),
+                                               ("四十", times["四十"], "班加罗尔", "wildcard", "残月")):
+            video = make_recording(base, when, f"筛选_{legend}", 300, legend=legend)
+            videos.append(video)
+            storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                                        "placement": 5, "mode": mode, "map": place, "legend": legend})
+            ids[name] = f"{video.parent.name}/{video.stem}"
+
+        raw = client.get("/recordings").get_data(as_text=True)
+        selects = {name: re.findall(rf'<select name="{name}">(.*?)</select>', raw, re.S) for name in ("legend", "mode", "map")}
+        want_modes = re.findall(r'<option value="([^"]+)"', selects["mode"][0]) if selects["mode"] else []
+        filled = {name: re.findall(r"<option value=\"([^\"]+)\"", box[0]) for name, box in selects.items() if box}
+        out[f"筛选项从现有的录像里去重：传奇 {filled.get('legend')}、模式 {want_modes}、地图 {filled.get('map')}"] = (
+            filled.get("legend") is not None and set(filled["legend"]) == {"班加罗尔", "恶灵"}
+            and want_modes == ["排位", "匹配", "外卡"]  # modes.py 里的顺序，没出现的不列
+            and set(filled.get("map") or []) == {"残月", "奥林匹斯"})
+
+        raw = client.get("/recordings", query_string={"legend": "恶灵"}).get_data(as_text=True)
+        out["筛选：按传奇（恶灵）"] = sorted(card_groups(raw)) == sorted([ids["十"], ids["二十"]])
+        raw = client.get("/recordings", query_string={"mode": "排位"}).get_data(as_text=True)
+        out["筛选：按模式（排位，取自 matches.mode，显示的是名字）"] = sorted(card_groups(raw)) == sorted([ids["十"], ids["二十"]])
+        raw = client.get("/recordings", query_string={"map": "奥林匹斯"}).get_data(as_text=True)
+        out["筛选：按地图（奥林匹斯，取自 matches.map）"] = sorted(card_groups(raw)) == sorted([ids["十"]])
+        raw = client.get("/recordings", query_string={"legend": "恶灵", "map": "奥林匹斯"}).get_data(as_text=True)
+        out["筛选：几个条件叠加（恶灵 + 奥林匹斯）"] = sorted(card_groups(raw)) == sorted([ids["十"]])
+        raw = client.get("/recordings", query_string={"legend": "恶灵", "map": "残月", "mode": "排位"}).get_data(as_text=True)
+        out["筛选：三个条件叠加（恶灵 + 残月 + 排位）"] = card_groups(raw) == [ids["二十"]]
+
+        day = times["十"].date().isoformat()
+        raw = client.get("/recordings", query_string={"from": day, "to": day}).get_data(as_text=True)
+        out[f"筛选：按日期（从 = 到 = {day}）"] = card_groups(raw) == [ids["十"]]
+        raw = client.get("/recordings", query_string={"from": times["二十"].date().isoformat()}).get_data(as_text=True)
+        out["筛选：只填开始日期（那天以后都算）"] = sorted(card_groups(raw)) == sorted([ids["十"], ids["二十"], ids["新"]])
+        raw = client.get("/recordings", query_string={"to": times["二十"].date().isoformat()}).get_data(as_text=True)
+        out["筛选：只填结束日期（那天以前都算）"] = sorted(card_groups(raw)) == sorted([ids["二十"], ids["四十"]])
+        raw = client.get("/recordings", query_string={"days": "7"}).get_data(as_text=True)
+        out[f"筛选：最近 7 天（{[g.split('/')[1][-6:] for g in card_groups(raw)]}）"] = card_groups(raw) == [ids["新"]]
+        raw = client.get("/recordings", query_string={"days": "30"}).get_data(as_text=True)
+        out["筛选：最近 30 天"] = sorted(card_groups(raw)) == sorted([ids["新"], ids["十"], ids["二十"]])
+        raw = client.get("/recordings", query_string={"from": "2026-13-45", "to": "瞎写"}).get_data(as_text=True)
+        out["筛选：日期认不出当没填，照样全部列出来"] = len(card_groups(raw)) == 4
+        raw = client.get("/recordings", query_string={"days": "3"}).get_data(as_text=True)
+        out["筛选：认不出的快捷天数当没填"] = len(card_groups(raw)) == 4
+        # 条件是网址参数：刷新、分享链接都还在；换类型时别的条件都留着（链接里带着）
+        raw = client.get("/recordings", query_string={"type": "clips", "legend": "恶灵", "from": day, "to": day}).get_data(as_text=True)
+        out["筛选状态在网址上：日期框、传奇下拉都还选着；换类型的链接带着别的条件；最近 7 天只多一个 days"] = (
+            f'<input type="date" name="from" value="{day}" aria-label="开始日期">' in raw
+            and f'<input type="date" name="to" value="{day}" aria-label="结束日期">' in raw
+            and '<option value="恶灵" selected>' in raw
+            and f'from={day}' in raw.replace("&amp;", "&") and "type=clips" in raw
+            and f"days=7" in raw and f"legend=%E6%81%B6%E7%81%B5" in raw)
+    finally:
+        remove(*videos)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+def filter_back_checks(client, token, base):
+    """审 PR #103（2026-12-08）的两条：① 在"只看收藏"里点"筛选"不能跳回"全部"，列表头的"全部 / 只看收藏"要带着
+    现在的筛选条件（docs/面板.md 写的"URL 上一起带着"）；② 在筛选过的列表里删除 / 星标 / 批量删除 / 右键删除，
+    表单带着这一页的网址（next，只认 /recordings 开头），回来还是同样的筛选。"""
+    out = {}
+    base = own_folder("evo-rec-filterback-")
+    when = NOW - timedelta(hours=4)
+    a1 = make_recording(base, when, "返工_恶灵1", 120, legend="恶灵")
+    a2 = make_recording(base, when + timedelta(minutes=1), "返工_恶灵2", 120, legend="恶灵")
+    b1 = make_recording(base, when + timedelta(minutes=2), "返工_班1", 120, legend="班加罗尔")
+    b2 = make_recording(base, when + timedelta(minutes=3), "返工_班2", 120, legend="班加罗尔")
+    gid = lambda video: f"{video.parent.name}/{video.stem}"
+    q = "/recordings?" + urlencode({"legend": "恶灵"})
+    try:
+        recorder.set_favorite(a1, True)
+        raw = client.get("/recordings", query_string={"favorites": "1", "legend": "恶灵"}).get_data(as_text=True)
+        seg = re.search(r'<div class="seg" role="group" aria-label="录像筛选">(.*?)</div>', raw, re.S)
+        links = dict((name.strip(), html.unescape(href)) for href, name in
+                     re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', seg.group(1) if seg else "", re.S))
+        out["只看收藏里点筛选还是只看收藏（筛选表单带着 favorites=1）；全部 / 只看收藏都带着现在的筛选条件"] = (
+            '<input type="hidden" name="favorites" value="1">' in raw
+            and links.get("只看收藏", "").find("favorites=1") >= 0
+            and links.get("全部", "").find("favorites") < 0
+            and "legend=%E6%81%B6%E7%81%B5" in links.get("全部", "")
+            and "legend=%E6%81%B6%E7%81%B5" in links.get("只看收藏", ""))
+
+        raw = client.get(q).get_data(as_text=True)
+        nexts = [unquote(html.unescape(v)) for v in re.findall(r'<input type="hidden" name="next" value="([^"]*)"', raw)]
+        out[f"会回到列表的表单都带着这一页的网址（星标、批量删除、右键删除、按日期清理、打开文件夹，共 {len(nexts)} 个）"] = (
+            len(nexts) >= 5 and all(value == unquote(q) for value in nexts) and count_text(raw, 2, 4))
+
+        # 带着筛选条件删一局（右键菜单走 delete-many）：回来还是这个筛选
+        r = client.post("/recordings/delete-many", data={"token": token, "g": gid(a1), "next": q})
+        raw = client.get(r.headers["Location"]).get_data(as_text=True)
+        out[f"带着筛选条件删一局，回来还在同样的筛选里（Location={r.headers.get('Location')}，"
+            f"卡片={card_groups(raw)}，共 {len(card_groups(raw))}）"] = (
+            r.status_code == 302 and unquote(r.headers["Location"]) == unquote(q) and not a1.exists()
+            and card_groups(raw) == [gid(a2)] and '<option value="恶灵" selected>' in raw and count_text(raw, 1, 3))
+
+        # 批量删除（右键删除走同一个接口）：删完还是这个筛选，不是"全部"
+        r = client.post("/recordings/delete-many", data={"token": token, "g": gid(a2), "next": q})
+        raw = client.get(r.headers["Location"]).get_data(as_text=True)
+        out[f"删完最后一局，筛选条件还留在下拉框里（筛出 0 个，传奇还选着；"
+            f"Location={r.headers.get('Location')}，卡片={card_groups(raw)}）"] = (
+            r.status_code == 302 and unquote(r.headers["Location"]) == unquote(q) and not a2.exists()
+            and "没有符合筛选条件的录像" in raw and '<option value="恶灵" selected>' in raw)
+
+        # 星标：回来还是这个筛选
+        r = client.post("/recordings/favorite", data={"token": token, "g": gid(b2), "favorite": "1", "next": q})
+        out["带着筛选条件星标，回来还在同样的筛选里"] = (
+            r.status_code == 302 and unquote(r.headers["Location"]) == unquote(q) and recorder.is_favorite(b2))
+
+        # next 只认 /recordings 开头：带了别的网址就回普通列表
+        r = client.post("/recordings/delete-many", data={"token": token, "g": gid(b1), "next": "https://example.com/"})
+        out["next 只认 /recordings 开头：带别的网址就回普通列表，不跟着走"] = (
+            r.status_code == 302 and r.headers["Location"] == "/recordings" and not b1.exists())
+    finally:
+        remove(a1, a2, b1, b2)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+def right_click_checks(client, token, base):
+    """右键删除（2026-12-08）：卡片上右键弹出一个自己写的小菜单（.rec-menu，绝对定位的 div，不用第三方库），
+    菜单项"删除这个录像"；二次确认（文件名、多大、不能恢复）以后照原来的删除接口（delete-many，一局全删）提交；
+    删完记一个记号，刷新列表停在原来的滚动位置。"""
+    out = {}
+    base = own_folder("evo-rec-rightclick-")
+    started = NOW - timedelta(hours=5)
+    full = make_recording(base, started, "右键_班加罗尔", 300)
+    clip = make_clip(full, "击杀1", 1, 1, 40.0, 70.0, started=started)
+    gid = f"{full.parent.name}/{full.stem}"
+    try:
+        raw = client.get("/recordings").get_data(as_text=True)
+        cards = re.findall(r'<article class="rec-card"[^>]*>', raw)
+        menu = re.search(r'<div class="rec-menu" id="rec-menu"[^>]*>.*?</div>', raw, re.S)
+        out[f"右键菜单：页面上有一层 .rec-menu（role=menu，绝对定位的 div，不用第三方库）；卡片带着这一局的 id、文件名、"
+            f"多大、几段高光/剪辑（{cards[0][:150] if cards else ''}）"] = (
+            bool(menu) and 'role="menu"' in menu[0] and "hidden" in menu[0].split(">")[0]
+            and f'data-group="{html.escape(gid)}"' in raw and f'data-file="{full.name}"' in raw
+            and f'data-size="{panel_recordings.size_text(clip.stat().st_size + full.stat().st_size)}"' in raw
+            and 'data-bytes="' in raw and 'data-clips="1"' in raw and 'data-edits="0"' in raw)
+        out["右键菜单：\"删除这个录像\"是按钮（role=menuitem，带 aria-label）；Esc、点别处、滚动、改窗口大小都关掉"] = (
+            bool(menu) and 'role="menuitem"' in menu[0] and 'aria-label="删除这个录像"' in menu[0]
+            and 'e.key === "Escape"' in raw and 'addEventListener("contextmenu"' in raw
+            and '"scroll"' in raw and '"resize"' in raw)
+        out["右键删除要二次确认：弹窗里写文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删）"] = (
+            'id="rec-del-dialog"' in raw and 'id="rec-del-form"' in raw
+            and 'action="/recordings/delete-many"' in raw
+            and "会从电脑上删掉，不能恢复" in raw and 'name="g"' in raw)
+        out["删完刷新列表停在原来的滚动位置：提交前记下这一页的网址，回来还是这一页才用记下的位置"] = (
+            'sessionStorage.setItem("evo-rec-keep", location.pathname + location.search)' in raw
+            and 'sessionStorage.getItem("evo-rec-keep") === location.pathname + location.search' in raw
+            and "if (keep) { scroller.scrollTop = top; return; }" in raw)
+        client.post("/recordings/delete-many", data={"g": gid})
+        out["右键删除：没有口令不让删"] = full.exists() and clip.exists()
+        r = client.post("/recordings/delete-many", data={"g": gid, "token": token})
+        raw = client.get(r.headers["Location"]).get_data(as_text=True)
+        gone = [v.with_suffix(s) for v in (full, clip) for s in (".mp4", ".json", ".jpg")]
+        out["右键删除：一局全删（整局和它的高光片段，MP4、.json、.jpg），回到列表写着删掉了"] = (
+            r.status_code == 302 and not any(p.exists() for p in gone) and "删掉了 1 局录像" in raw)
+    finally:
+        remove(full, clip)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+def range_delete_checks(client, token, base, conn):
+    """按日期清理（反馈版 #87、#209、#224、#228）：入口在"批量删除"旁边（不看上面的筛选）；选一个日期区间，先列出会删掉
+    哪几局、共多大（dry=1，回 JSON，不删），并把那几局的 id 回给页面，确认时只删这几个 id——预览以后刚录完的一局不会被删；
+    收藏的（整局旁边的 .favorite 文件，PR #84）和快速剪辑不删，跳过的在话里写清有几个、多大、大小不算它们；
+    日期不对、没先看一遍的不删；只删录像文件 + sidecar + 缩略图，数据库里的战绩不动；"按日期清理…"没有脚本时藏着。"""
+    import highlights
+    out = {}
+    base = own_folder("evo-rec-range-")
+    times = [NOW - timedelta(days=1), NOW - timedelta(days=2), NOW - timedelta(days=30)]
+    videos = [make_recording(base, t, f"清理{i}", 300) for i, t in enumerate(times)]
+    # 真的 .favorite 文件（#84 收藏的就是整局旁边的这个文件，load() 里没有 favorite 这一项）
+    recorder.set_favorite(videos[0], True)
+    assert videos[0].with_suffix(".favorite").exists()
+    # 这一局里的快速剪辑：和超过上限的自动清理一样不删（recorder.kept 看 .json 里的 kind）
+    cut = make_clip(videos[1], "剪辑1", 1, 1, 0.0, 30.0, started=times[1])
+    cut_meta = json.loads(cut.with_suffix(".json").read_text(encoding="utf-8"))
+    cut_meta["highlight"]["kind"] = highlights.EDIT_KIND
+    cut.with_suffix(".json").write_text(json.dumps(cut_meta, ensure_ascii=False), encoding="utf-8")
+    matches_before = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    start, end = times[2].date().isoformat(), times[0].date().isoformat()
+
+    def gid(video):
+        return f"{video.parent.name}/{video.stem}"
+
+    want = sorted([gid(videos[1]), gid(videos[2])])  # 收藏的、只有快速剪辑的都不在这份里
+    try:
+        raw = client.get("/recordings").get_data(as_text=True)
+        out["按日期清理：入口在\"批量删除\"旁边（在筛选栏前面、没有脚本时藏着）；弹窗里两个日期框、放 id 的地方、先看不删"] = (
+            'id="rec-range-btn"' in raw and "按日期清理…" in raw
+            and re.search(r'id="rec-select-btn"[^>]*>批量删除</button>\s*<button type="button" class="btn rec-range-btn" '
+                          r'id="rec-range-btn"[^>]*hidden>', raw) is not None
+            and raw.find('id="rec-range-btn"') < raw.find('class="rec-filters-bar"')
+            and 'id="rec-range-dialog"' in raw and 'id="rec-range-form"' in raw and 'id="rec-range-ids"' in raw
+            and 'action="/recordings/delete-range"' in raw and 'id="rec-range-go"' in raw
+            and raw.count('type="date" name="from"') >= 2)
+        out["按日期清理：弹窗里的说明小字去掉了（收藏/战绩那句不在页面上）"] = (
+            'class="rec-range-note"' not in raw and "收藏的录像不会被删掉" not in raw and "战绩不受影响" not in raw)
+        r = client.post("/recordings/delete-range", data={"from": start, "to": end, "dry": "1", "token": token},
+                        headers={"X-Evo-Fetch": "1"})
+        data = r.get_json() or {}
+        size = videos[1].stat().st_size + videos[2].stat().st_size  # 收藏的那局、快速剪辑那份都不算
+        ids = data.get("ids") or []
+        out[f"按日期清理：先列出会删掉哪几局、共多大（{data.get('text')}；dry 只是看，文件都还在）"] = (
+            r.status_code == 200 and data.get("ok") is True and data.get("count") == 2 and data.get("size") == size
+            and sorted(ids) == want
+            and "收藏的 1 局" in (data.get("text") or "") and "快速剪辑 1 个" in (data.get("text") or "")
+            and all(v.exists() for v in videos) and cut.exists())
+        client.post("/recordings/delete-range", data={"from": start, "to": end})
+        out["按日期清理：没有口令不让删"] = all(v.exists() for v in videos)
+        r = client.post("/recordings/delete-range", data={"from": "明天", "to": end, "token": token},
+                        headers={"X-Evo-Fetch": "1"})
+        out["按日期清理：日期认不出就不删，回答原因"] = (
+            r.status_code == 200 and (r.get_json() or {}).get("ok") is False and all(v.exists() for v in videos))
+        r = client.post("/recordings/delete-range", data={"from": end, "to": start, "token": token},
+                        headers={"X-Evo-Fetch": "1"})
+        out["按日期清理：开始晚于结束也不删"] = (r.get_json() or {}).get("ok") is False and all(v.exists() for v in videos)
+
+        r = client.post("/recordings/delete-range", data={"from": start, "to": end, "token": token},
+                        follow_redirects=True)
+        out["按日期清理：没先\"查看会删掉什么\"（表单里没有 id）就不删，说清楚"] = (
+            "先点“查看会删掉什么”" in r.get_data(as_text=True)
+            and all(v.exists() for v in videos) and cut.exists())
+
+        # 预览以后又录完一局（落在这一段里）：确认时只删预览列出的那几局，新的那局留着。
+        # 日期要落在“昨天”以内：以前写 times[0] + 30 分钟，23:30 以后跑就落到今天、不在清理范围里（2026-12-08 审 PR #103）
+        late = make_recording(base, times[0] - timedelta(minutes=30), "刚录完", 300)
+        r = client.post("/recordings/delete-range", data={"from": start, "to": end, "token": token, "id": ids})
+        raw = client.get(r.headers["Location"]).get_data(as_text=True)
+        out["按日期清理：只删预览列出的两局；收藏的那局（真的 .favorite 文件）、快速剪辑、预览以后刚录完的一局都留着"] = (
+            r.status_code == 302 and videos[0].exists() and videos[0].with_suffix(".favorite").exists()
+            and not videos[1].exists() and cut.exists() and not videos[2].exists() and late.exists()
+            and not videos[1].with_suffix(".json").exists() and not videos[1].with_suffix(".jpg").exists()
+            and conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == matches_before
+            and "删掉了 2 局录像" in raw and "快速剪辑 1 个" in raw)  # 收藏的那局不在 id 里，压根没碰
+        r = client.post("/recordings/delete-range", data={"from": start, "to": end, "dry": "1", "token": token},
+                        headers={"X-Evo-Fetch": "1"})
+        data = r.get_json() or {}
+        out[f"按日期清理：收藏的那局和快速剪辑再清一遍也不在\"会删掉\"里（只剩刚录完那一局：{data.get('text')}）"] = (
+            sorted(data.get("ids") or []) == [gid(late)] and data.get("count") == 1
+            and videos[0].exists() and cut.exists())
+
+        # 页面给的 id 不能乱删：不在这次选的日期里、不在录像文件夹里的都不删
+        far = make_recording(base, NOW - timedelta(days=90), "段外", 300)
+        r = client.post("/recordings/delete-range",
+                        data={"from": start, "to": end, "token": token, "id": [gid(far), "../secret"]},
+                        headers={"X-Evo-Fetch": "1"})
+        data = r.get_json() or {}
+        out[f"按日期清理：id 不在这次选的日期里、或者不在录像文件夹里，一律不删、说出来（{data.get('text')}）"] = (
+            r.status_code == 200 and data.get("count") == 0 and far.exists() and late.exists()
+            and "2 局已经不在这段时间里" in (data.get("text") or ""))
+    finally:
+        remove(*videos, cut, late, far)
+        drop_folder()
+        shutil.rmtree(base, ignore_errors=True)
+    return out
+
+
+
 def main():
-    print("录像页（列表、播放、删除、批量删除、战绩页的看录像按钮；设置页的\"录像\"一栏）")
+    print("录像页（列表、播放、删除、批量删除、筛选、右键删除、按日期清理、战绩页的看录像按钮；设置页的\"录像\"一栏）")
     real_border = recorder.window_capture_has_border
     try:
         recorder.window_capture_has_border = lambda build=None: False  # 下面照 Windows 11 写；在 Windows 10 上跑也一样
@@ -1711,6 +2110,11 @@ def checks(extra=None):
     out.update(bulk_delete_checks(client, token, base))
     out.update(favorite_checks(client, token, base))
     out.update(filter_and_export_checks(client, token, base, conn))
+    out.update(filter_checks(client, token, base))
+    out.update(filter_match_checks(client, token, base, conn))
+    out.update(filter_back_checks(client, token, base))
+    out.update(right_click_checks(client, token, base))
+    out.update(range_delete_checks(client, token, base, conn))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()

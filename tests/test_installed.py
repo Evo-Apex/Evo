@@ -14,13 +14,12 @@
 """
 
 import subprocess
-import sys
 import tempfile
 import winreg
 from pathlib import Path
 from unittest import mock
 
-from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
+from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings  # noqa: E402
 import installed  # noqa: E402
@@ -28,7 +27,9 @@ import panel_app  # noqa: E402
 import paths  # noqa: E402
 import storage  # noqa: E402
 
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import installer  # noqa: E402
 
 BASE_KEY = r"Software\Evo-test-installed"
