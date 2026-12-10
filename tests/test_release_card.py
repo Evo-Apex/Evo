@@ -4,13 +4,14 @@
 2026-12-08 以前在 Claude 桌面版的 Git Bash 里 Edge 不输出，出图那几项没通过）。
 """
 
-import sys
 import tempfile
 from pathlib import Path
 
-from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
+from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import publish  # noqa: E402  tools/publish.py（分组用它的 changelog_groups，和官网更新日志页一样）
 import release_card  # noqa: E402  tools/release_card.py
 

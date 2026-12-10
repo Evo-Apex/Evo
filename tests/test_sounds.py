@@ -18,7 +18,6 @@
 import io
 import json
 import shutil
-import sys
 import wave
 from datetime import datetime, timedelta
 from unittest import mock
@@ -35,7 +34,9 @@ import sounds  # noqa: E402
 import storage  # noqa: E402
 from live_collect import SoundCues  # noqa: E402
 
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path  # noqa: E402
+
+add_tools_path()
 import make_sounds  # noqa: E402
 
 S = "samples/"

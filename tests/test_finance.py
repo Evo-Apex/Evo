@@ -16,9 +16,7 @@ import http.server
 import json
 import os
 import re
-import sys
 import threading
-import time
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
@@ -29,7 +27,9 @@ import panel_app
 import storage
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import finance as finance_tool  # noqa: E402  tools/finance.py
 from release import Stop  # noqa: E402
 
