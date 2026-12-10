@@ -225,6 +225,9 @@ def connect(db_path=DB_PATH):
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
     if _version(conn) < SCHEMA_VERSION:
         _upgrade(conn)
+    # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
+    # 表已经在时 CREATE TABLE IF NOT EXISTS 什么都不做，也不写数据库。
+    pack_storage.init_pack_tables(conn)
     conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
     return conn
 

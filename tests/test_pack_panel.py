@@ -115,6 +115,22 @@ def storage_checks(out, folder):
             and pack_storage.pack_summary(conn)["batch_count"] == 3)
 
 
+def route_v10_checks(out, folder):
+    """2026-11-07 的 0.5.5b 行进路线测试版留下的库：版本号已经是 10，有路线表，没有开箱表。"""
+    db = folder / "route-v10.db"
+    with closing(storage.connect(db)) as conn:
+        storage.insert_match(conn, {"ended_at": "2026-11-07 20:00:00", "kills": 3})
+        conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
+                           "CREATE TABLE match_routes (id INTEGER PRIMARY KEY); PRAGMA user_version = 10;")
+    with closing(storage.connect(db)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        pack_storage.insert_pack_batch(conn, 5, "稀有", recorded_at="2026-12-10 20:00:00")
+        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表，版本号不变，原有对局和路线表都在"] = (
+            {"pack_batches", "pack_type_counts", "match_routes"} <= tables
+            and conn.execute("PRAGMA user_version").fetchone()[0] == 10
+            and storage.get_match(conn, 1)["kills"] == 3 and pack_storage.pack_summary(conn)["spark_count"] == 5)
+
+
 def pity_checks(out, folder):
     db = folder / "pity.db"
     stamp = "2026-12-02 20:00:00"
@@ -488,6 +504,7 @@ def main():
     folder = paths.DATA_DIR / "pack-panel-tests"
     folder.mkdir()
     storage_checks(out, folder)
+    route_v10_checks(out, folder)
     pity_checks(out, folder)
     merge_overlap_checks(out, folder)
     panel_checks(out, folder)
