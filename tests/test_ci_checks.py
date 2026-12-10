@@ -411,7 +411,47 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
         and "secrets." not in cc_raw
         and "pull_request_target" not in cc_raw
         and "length(" not in cc_raw
+        and "--run-id" in cc_raw
+        and "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" in cc_raw
         and cc_checkout_with.get("persist-credentials") is False
+    )
+
+    fallback_jobs = [
+        {
+            "name": "Server Worker Tests (Node)",
+            "conclusion": "success",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:48Z",
+        },
+        {
+            "name": "Repo Hygiene & Static Checks",
+            "conclusion": "failure",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:52Z",
+        },
+        {
+            "name": "Unknown Evil Job",
+            "conclusion": "success",
+            "started_at": "2026-12-10T10:44:40Z",
+            "completed_at": "2026-12-10T10:44:41Z",
+        },
+    ]
+    fb_reports = ci_checks.reports_from_github_jobs(fallback_jobs)
+    fb_md = ci_checks.render_ci_comment(
+        fb_reports,
+        head_sha="55853be01234",
+        commit_subject="perf(account): stream backup",
+        run_url="https://github.com/org/repo/actions/runs/48389513608",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    fb_ok = (
+        len(fb_reports) == 2
+        and "### Failed" in fb_md
+        and "| Server Worker Tests (Node) | 通过 | 已通过 | 8s |" in fb_md
+        and "| Repo Hygiene & Static Checks | 失败 | 检查失败，详见 View run | 12s |" in fb_md
+        and "Jobs API" not in fb_md
+        and "Unknown Evil Job" not in fb_md
     )
 
     pulls_sample = [
@@ -460,6 +500,7 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
             (ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222"),),
         ),
         "run_python_tests --report-json 产出合法 JSON 报告": (rep_ok, (rc_rep, rep_data)),
+        "reports_from_github_jobs 在无产物时按白名单兜底渲染真实 job 状态与耗时": (fb_ok, (fb_reports, fb_md)),
     }
 
 

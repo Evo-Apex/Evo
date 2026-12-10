@@ -6,6 +6,7 @@ import argparse
 import ast
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -550,6 +551,85 @@ CI_JOB_DISPLAY_NAMES: dict[str, str] = {
     "repo-hygiene": "Repo Hygiene & Static Checks",
     "python-tests": "Python Unit Tests (Windows)",
 }
+CI_JOB_NAME_TO_ID: dict[str, str] = {
+    "Server Worker Tests (Node)": "server-tests",
+    "Repo Hygiene & Static Checks": "repo-hygiene",
+    "Python Unit Tests (Windows, No-Captures)": "python-tests",
+    "Python Unit Tests (Windows)": "python-tests",
+}
+
+
+def _parse_iso_duration(started_at: object, completed_at: object) -> float | None:
+    if not isinstance(started_at, str) or not isinstance(completed_at, str) or not started_at or not completed_at:
+        return None
+    try:
+        start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        end = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        delta = (end - start).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    return max(0.0, round(delta, 1))
+
+
+def reports_from_github_jobs(jobs: list[dict]) -> list[dict]:
+    """将 GitHub Actions Jobs API 响应转为标准 CI 报告（用于无报告产物或部分缺失时兜底）。"""
+    conclusion_map = {
+        "success": ("passed", "已通过"),
+        "skipped": ("skipped", "已跳过"),
+        "failure": ("failed", "检查失败，详见 View run"),
+        "timed_out": ("failed", "运行超时"),
+        "action_required": ("failed", "等待审批"),
+        "cancelled": ("unknown", "已取消"),
+    }
+    reports: list[dict] = []
+    seen: set[str] = set()
+    for item in jobs:
+        if not isinstance(item, dict):
+            continue
+        job_id = CI_JOB_NAME_TO_ID.get(str(item.get("name") or ""))
+        if not job_id or job_id in seen:
+            continue
+        seen.add(job_id)
+        raw_conclusion = str(item.get("conclusion") or "").strip().lower()
+        status, summary = conclusion_map.get(raw_conclusion, ("unknown", f"状态：{raw_conclusion or 'unknown'}"))
+        reports.append({
+            "job": job_id,
+            "name": CI_JOB_DISPLAY_NAMES[job_id],
+            "status": status,
+            "summary": summary,
+            "duration_sec": _parse_iso_duration(item.get("started_at"), item.get("completed_at")),
+            "details": [],
+        })
+    return reports
+
+
+def fetch_run_job_reports(repo: str, run_id: str) -> list[dict]:
+    """无报告产物或部分缺失时通过 GitHub Jobs API 兜底拉取子任务状态。"""
+    clean_run_id = str(run_id or "").strip()
+    if not repo or not re.fullmatch(r"[0-9]+", clean_run_id):
+        return []
+    try:
+        proc = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs/{clean_run_id}/jobs?per_page=100"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"::warning::拉取 Jobs API 失败：{exc}", file=sys.stderr)
+        return []
+    if proc.returncode != 0:
+        print(f"::warning::拉取 Jobs API 失败：{proc.stderr.strip()[:200]}", file=sys.stderr)
+        return []
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    return reports_from_github_jobs(jobs) if isinstance(jobs, list) else []
 
 
 def _sanitize_markdown_text(text: str) -> str:
@@ -875,6 +955,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--commit-subject", default="")
     p_render.add_argument("--run-url", required=True)
     p_render.add_argument("--repo", required=True)
+    p_render.add_argument("--run-id", default="")
     p_render.add_argument("--conclusion", default="")
     p_render.add_argument("--out", type=Path, default=None)
 
@@ -925,6 +1006,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.command == "render-ci-comment":
         reports = load_ci_reports(args.reports_dir)
+        existing_ids = {str(r.get("job", "")) for r in reports if str(r.get("job", "")) in CI_JOB_DISPLAY_NAMES}
+        if args.run_id and len(existing_ids) < len(CI_JOB_DISPLAY_NAMES):
+            for fb in fetch_run_job_reports(args.repo, args.run_id):
+                if fb["job"] not in existing_ids:
+                    reports.append(fb)
+                    existing_ids.add(fb["job"])
         body = render_ci_comment(
             reports,
             head_sha=args.head_sha,

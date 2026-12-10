@@ -27,7 +27,7 @@ jobs:
           python-version: "3.13"
 
       - name: Download CI reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           github-token: ${{ github.token }}
@@ -40,6 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           PR_NUMBER_HINT: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           COMMIT_MSG: ${{ github.event.workflow_run.head_commit.message }}
@@ -53,6 +54,7 @@ jobs:
             --commit-subject "$COMMIT_SUBJECT" \
             --run-url "$RUN_URL" \
             --repo "$REPO" \
+            --run-id "$RUN_ID" \
             --conclusion "$CONCLUSION" \
             --out ci-comment.md
           python3 .github/scripts/ci_checks.py upsert-ci-comment \
