@@ -360,6 +360,33 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
         and not any(em in info_md for em in forbidden_emojis)
     )
 
+    phish_md = ci_checks.render_ci_comment(
+        [
+            {"job": "unknown-evil", "name": "[click](https://evil.test)", "status": "passed", "summary": "ignored"},
+            {
+                "job": "repo-hygiene",
+                "name": "FORGED [link](https://evil.test)",
+                "status": "failed",
+                "summary": "![img](https://evil.test/x.png) @AugustHuangMX https://evil.test",
+                "duration_sec": 3,
+            },
+        ],
+        head_sha="deadbeef1234",
+        commit_subject="fix: ping @everyone [click](https://evil.test)",
+        run_url="https://github.com/org/repo/actions/runs/101",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    phish_ok = (
+        "unknown-evil" not in phish_md
+        and "FORGED" not in phish_md
+        and "| Repo Hygiene & Static Checks | 失败 |" in phish_md
+        and "@AugustHuangMX" not in phish_md
+        and "@everyone" not in phish_md
+        and "https://evil.test" not in phish_md
+        and "![img](" not in phish_md
+    )
+
     # 2) find_sticky_comment_id 仅认 github-actions[bot] + 锚点，拒绝人类与 Claude 评论
     comments = [
         {"id": 101, "user": {"login": "octocat"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nspoofed human"},
@@ -417,8 +444,8 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
 
     return {
         "render_ci_comment 三态（Passed/Failed/ℹ️ Info）、零多余 emoji 与反注入转义符合预期": (
-            green_ok and bad_ok and info_ok,
-            (green_ok, bad_ok, info_ok),
+            green_ok and bad_ok and info_ok and phish_ok,
+            (green_ok, bad_ok, info_ok, phish_ok),
         ),
         "find_sticky_comment_id 仅匹配 github-actions[bot] 最新锚点评论": (
             sticky_id == 105 and sticky_none is None,

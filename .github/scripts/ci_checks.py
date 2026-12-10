@@ -545,6 +545,13 @@ def run_python_tests(
     return 0
 
 
+CI_JOB_DISPLAY_NAMES: dict[str, str] = {
+    "server-tests": "Server Worker Tests (Node)",
+    "repo-hygiene": "Repo Hygiene & Static Checks",
+    "python-tests": "Python Unit Tests (Windows)",
+}
+
+
 def _sanitize_markdown_text(text: str) -> str:
     """转义可破坏折叠块、注入脚本或伪造评论锚点的 HTML 片段。"""
     cleaned = str(text or "")
@@ -554,11 +561,20 @@ def _sanitize_markdown_text(text: str) -> str:
     return cleaned
 
 
+def _sanitize_inline_markdown(text: str, max_len: int = 160) -> str:
+    """净化来自外部 PR 的行内文本，阻断钓鱼链接、图片外链、HTML 注入与 @提及 骚扰。"""
+    single_line = " ".join(_sanitize_markdown_text(text).splitlines()).strip()
+    single_line = single_line.replace("@", "@\u200b")
+    single_line = re.sub(r"(?i)(https?)(://)", lambda m: f"{m.group(1)}\u200b{m.group(2)}", single_line)
+    for ch, rep in (("<", "&lt;"), (">", "&gt;"), ("[", "\\["), ("]", "\\]"), ("!", "\\!"), ("|", "\\|")):
+        single_line = single_line.replace(ch, rep)
+    if len(single_line) > max_len:
+        return single_line[: max_len - 1] + "…"
+    return single_line
+
+
 def _sanitize_commit_subject(subject: str, max_len: int = 100) -> str:
-    single_line = " ".join(str(subject or "").splitlines()).strip()
-    cleaned = _sanitize_markdown_text(single_line)
-    if len(cleaned) > max_len:
-        return cleaned[: max_len - 1] + "…"
+    cleaned = _sanitize_inline_markdown(subject, max_len=max_len)
     return cleaned or "(no commit message)"
 
 
@@ -615,8 +631,9 @@ def render_ci_comment(
 ) -> str:
     """渲染固定动态编辑的 CI Review 评论正文。"""
     order_map = {job: idx for idx, job in enumerate(CI_REPORT_JOB_ORDER)}
+    trusted_reports = [r for r in reports if str(r.get("job", "")) in CI_JOB_DISPLAY_NAMES]
     ordered = sorted(
-        reports,
+        trusted_reports,
         key=lambda r: (order_map.get(str(r.get("job", "")), len(order_map)), str(r.get("job", ""))),
     )
 
@@ -657,11 +674,11 @@ def render_ci_comment(
         lines.append("| CI 报告 | 未知 | 未收集到子任务报告 | - |")
     else:
         for r in ordered:
-            name = _sanitize_markdown_text(str(r.get("name") or r.get("job") or "unknown")).replace("|", "\\|")
+            job_id = str(r.get("job", ""))
+            name = CI_JOB_DISPLAY_NAMES[job_id]
             st = str(r.get("status", "")).lower()
             st_text = status_labels.get(st, "未知")
-            summary = " ".join(_sanitize_markdown_text(str(r.get("summary") or "")).splitlines()).strip()
-            summary = summary.replace("|", "\\|") or "-"
+            summary = _sanitize_inline_markdown(str(r.get("summary") or ""), max_len=160) or "-"
             dur = _format_duration(r.get("duration_sec"))
             lines.append(f"| {name} | {st_text} | {summary} | {dur} |")
             debug_durations.append(f"- {name}: {dur}（{st_text}）")
