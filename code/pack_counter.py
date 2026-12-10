@@ -143,6 +143,7 @@ class PackCounter:
         if screen.page == "chooser":
             if not self.chooser:
                 self._reset_selection()
+                self.latched = None
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame
@@ -155,11 +156,9 @@ class PackCounter:
             selection = None
             if self.last_hold_at is not None and at - self.last_hold_at <= self.rules["number_freshness"]:
                 selection = self.locked
-                self.latched = None
             elif self._fresh(at) and self.selected.quantity == 1:
                 # 单包奖励页可以核对刚读到的一个包。
                 selection = self.selected
-                self.latched = None
             self.transition = Transition(at, selection, screen.page == "other",
                                          self.last_chooser_frame, self.last_chooser_type)
             self.selected = self.locked = self.last_chooser_frame = None

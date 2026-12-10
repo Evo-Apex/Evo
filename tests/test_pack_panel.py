@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from fake_game import BLACK, report  # 先设临时数据目录
 
+import app_settings
 import cloud_backup
 import pack_storage
 import panel_app
@@ -21,13 +22,15 @@ def storage_checks(out, folder):
         storage.insert_match(conn, {"ended_at": "2026-11-01 20:00:00", "kills": 7})
         conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; PRAGMA user_version = 9;")
     with closing(storage.connect(db)) as conn:
-        out["v9 升到 v10，保留原有对局并创建两张开箱表"] = (
+        pack_storage.init_pack_tables(conn)
+        out["v9 升到 v10，保留原有对局，重复建表时保留传家宝列"] = (
             conn.execute("PRAGMA user_version").fetchone()[0] == 10
-            and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0)
+            and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
+            and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
         out["简体、繁体、英语的稀有度归一，活动箱保留活动名"] = (
             [pack_storage.normalize_pack_type(s) for s in ("稀有", " RARE ", "史詩", "epic", "傳說", "LEGENDARY", "测试活动箱")]
             == ["稀有", "稀有", "史诗", "史诗", "传说", "传说", "测试活动箱"])
-        shared = "captures/packs/test.webp"
+        shared = "packs/test.webp"
         rare = pack_storage.insert_pack_batch(conn, 6, "rare", qty_shot=shared, reward_shot=shared)
         pending = pack_storage.insert_pack_batch(conn, None, "史詩", status="pending", qty_shot=shared)
         pack_storage.insert_pack_batch(conn, 8, "测试活动箱", source="manual")
@@ -66,8 +69,8 @@ def storage_checks(out, folder):
         client = panel_app.app.test_client()
         reply = client.post("/account/merge", data={"token": panel_app.app.config["TOKEN"]},
                             headers={"X-Requested-With": "XMLHttpRequest"}).get_json()
-        out["只合并开箱记录时，账户页也显示实际加进来的批数"] = (
-            reply["ok"] and "1 批开箱记录" in reply["text"])
+        out["只合并开箱记录时，账户页按次数显示结果"] = (
+            reply["ok"] and "1 次开箱记录" in reply["text"])
 
     same_second = folder / "same-second.db"
     with closing(storage.connect(same_second)) as conn:
@@ -106,15 +109,17 @@ def pity_checks(out, folder):
     db = folder / "pity.db"
     stamp = "2026-12-02 20:00:00"
     with closing(storage.connect(db)) as conn:
-        rare = pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
-        conn.execute("ALTER TABLE pack_batches DROP COLUMN heirloom")
+        pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
+        out["保底从已确认的常规箱开始累计"] = (
+            pack_storage.pack_summary(conn)["spark_count"] == 100)
+    with patch.object(storage, "SCHEMA_VERSION", 11), \
+         patch.dict(storage.MIGRATIONS, {11: [("加列", "matches", "test_v11_col", "TEXT")]}), \
+         closing(storage.connect(db)) as conn:
+        out["从 v10 打开时实际执行 v11 加列迁移，并更新 user_version"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == 11
+            and any(row["name"] == "test_v11_col" and row["type"] == "TEXT"
+                    for row in conn.execute("PRAGMA table_info(matches)")))
     with closing(storage.connect(db)) as conn:
-        before = pack_storage.pack_summary(conn)
-        out["已有 v10 数据库幂等补列，保留原记录与保底累计"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == 10
-            and pack_storage.get_pack_batch(conn, rare)["heirloom"] == 0
-            and before["spark_count"] == before["spark_total"] == before["total"] == 100
-            and before["heirloom_count"] == 0 and before["last_heirloom_at"] is None)
         drop = pack_storage.insert_pack_batch(conn, 12, "稀有", recorded_at=stamp, heirloom=True)
         after = pack_storage.pack_summary(conn)
         by_type = {row["pack_type"]: row["total"] for row in after["type_counts"]}
@@ -123,7 +128,7 @@ def pity_checks(out, folder):
             and after["spark_total"] == after["total"] == by_type["稀有"] == 112
             and after["batch_count"] == 2 and after["heirloom_count"] == 1 and after["last_heirloom_at"] == stamp)
         pack_storage.insert_pack_batch(conn, 5, "rare", recorded_at=stamp)
-        pack_storage.insert_pack_batch(conn, 2, "哥斯拉活动箱", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "哥斯拉", recorded_at=stamp)
         summary = pack_storage.pack_summary(conn)
         out["同秒按批次编号排序，活动箱不影响新一轮保底"] = (
             summary["spark_count"] == 5 and summary["spark_remaining"] == 495 and summary["spark_percent"] == 1.0
@@ -178,15 +183,14 @@ def merge_overlap_checks(out, folder):
 def panel_checks(out, folder):
     db = folder / storage.DB_PATH.name
     frame = BLACK[:24, :48]
-    shots_dir = paths.CAPTURES_DIR / "packs"
-    qty = save_receipt_webp(frame, shots_dir)
-    reward = save_receipt_webp(frame + 50, shots_dir)
-    outside = paths.CAPTURES_DIR / "outside.webp"
+    qty = save_receipt_webp(frame)
+    reward = save_receipt_webp(frame + 50)
+    outside = paths.DATA_DIR / "outside.webp"
     outside.write_bytes(paths.data_absolute(qty).read_bytes())
     with closing(storage.connect(db)) as conn:
         pending = pack_storage.insert_pack_batch(conn, None, "史詩", status="pending", qty_shot=qty, reward_shot=reward)
         shared = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=qty)
-        unsafe = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot="captures/packs/../outside.webp")
+        unsafe = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot="packs/../outside.webp")
         for _ in range(19):
             pack_storage.insert_pack_batch(conn, 1, "史诗")
     with patch.dict(panel_app.app.config, DB=db, TESTING=True):
@@ -194,7 +198,7 @@ def panel_checks(out, folder):
         token = panel_app.app.config["TOKEN"]
         response = client.get("/packs")
         html = response.get_data(as_text=True)
-        out["开箱页渲染 Evo 卡片、火花进度、筛选和原生弹窗，每页 20 批"] = (
+        out["开箱页渲染 Evo 卡片、火花进度、筛选和原生弹窗，每页 20 次"] = (
             response.status_code == 200 and len(re.findall(r'id="pack-\d+"', html)) == 20
             and all(label in html for label in ("开箱 · Evo", "火花保底进度", "开箱概览", "箱型分类统计",
                                                 "开箱记录", 'id="pack-manual-dialog"', 'id="pack-shot-dialog"',
@@ -209,7 +213,8 @@ def panel_checks(out, folder):
         html = client.get(f"/packs?type=epic&pending=1&open={pending}").get_data(as_text=True)
         out["箱型与待核对筛选可叠加，展开待核对记录能看两张截图和确认表单"] = (
             len(re.findall(r'id="pack-\d+"', html)) == 1
-            and 'class="detail-row"' in html and "确认保存" in html
+            and 'class="detail-row"' in html and "确认这次" in html and "删除这次" in html
+            and "已确认次数" in html and "自动兼容简繁英界面" not in html and "（重置 500 保底进度）" not in html
             and f'/packs/shot/{pending}/qty' in html and f'/packs/shot/{pending}/reward' in html)
         filtered_url = f"/packs?type={quote('史诗')}&amp;pending=1"
         out["收起链接和核对表单返回地址都没有跳转锚点"] = (
@@ -218,7 +223,7 @@ def panel_checks(out, folder):
             and not re.search(r'#pack-\d+', html))
         out["过大页码回到最后一页"] = (
             len(re.findall(r'id="pack-\d+"', client.get("/packs?page=999999999999999999999").text)) == 2)
-        fields = {"quantity": "3", "pack_type": "", "custom_type": "活动箱", "next": "/packs?pending=1"}
+        fields = {"quantity": "3", "pack_type": "", "custom_type": "哥斯拉", "next": "/packs?pending=1"}
         denied = client.post("/packs/manual", data=fields)
         manual = client.post("/packs/manual", data={**fields, "token": token})
         invalid = client.post("/packs/manual", data={**fields, "token": token, "quantity": "10000",
@@ -228,12 +233,12 @@ def panel_checks(out, folder):
             and invalid.status_code == 302 and invalid.location == "/packs")
         edit = client.post(f"/packs/{pending}/edit", data={"quantity": "4", "pack_type": "LEGENDARY", "token": token})
         with closing(storage.connect(db)) as conn:
-            rows, total = pack_storage.list_pack_batches(conn, "活动箱")
+            rows, total = pack_storage.list_pack_batches(conn, "哥斯拉")
             row = pack_storage.get_pack_batch(conn, pending)
             out["补记生成手动已确认批次，编辑能确认原待核对记录"] = (
                 total == 1 and rows[0]["source"] == "manual" and rows[0]["status"] == "confirmed"
                 and rows[0]["app_version"] == storage.APP_VERSION == "0.8.5"
-            and edit.status_code == 302 and (row["pack_type"], row["quantity"], row["status"]) == ("传说", 4, "confirmed"))
+                and edit.status_code == 302 and (row["pack_type"], row["quantity"], row["status"]) == ("传说", 4, "confirmed"))
         with client.get(f"/packs/shot/{pending}/qty") as preview:
             out["凭证返回 WebP，越界路径和非法截图类型返回 404"] = (
                 preview.status_code == 200 and preview.mimetype == "image/webp" and preview.data[8:12] == b"WEBP"
@@ -285,25 +290,183 @@ def panel_checks(out, folder):
 
         label = '<pack data-label="纪念箱">'
         with closing(storage.connect(db)) as conn:
-            escaped = pack_storage.insert_pack_batch(conn, 1, label, qty_shot=save_receipt_webp(frame, shots_dir))
+            escaped = pack_storage.insert_pack_batch(conn, 1, label, qty_shot=save_receipt_webp(frame))
         html = client.get(f"/packs?open={escaped}").text
         out["自定义箱型在列表和详情中经过 HTML 转义"] = (
             "&lt;pack data-label=&#34;纪念箱&#34;&gt;" in html and label not in html)
         source_shots = folder / "source-captures"
         source_receipt = save_receipt_webp(frame, source_shots / "packs")
+        old_receipt = save_receipt_webp(frame, paths.DATA_DIR / "captures" / "packs")
         with closing(storage.connect(db)) as conn:
             source_batch = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=source_receipt)
-            malformed = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=b"captures/packs/invalid.webp")
+            old_batch = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=old_receipt)
+            malformed = pack_storage.insert_pack_batch(conn, 1, "稀有", qty_shot=b"packs/invalid.webp")
         with patch.object(paths, "CAPTURES_DIR", source_shots):
-            with client.get(f"/packs/shot/{escaped}/qty") as installed, \
-                 client.get(f"/packs/shot/{source_batch}/qty") as source:
-                out["源码指定截图目录时，两处开箱凭证都可读取并收到安全响应头"] = (
-                    installed.status_code == source.status_code == 200
+            with client.get(f"/packs/shot/{escaped}/qty") as installed:
+                out["源码运行只使用数据文件夹的 packs，不使用源码或旧数据截图目录"] = (
+                    re.fullmatch(r"packs/[0-9a-f]{32}\.webp", qty)
+                    and installed.status_code == 200
                     and installed.headers.get("X-Content-Type-Options") == "nosniff"
-                    and source.headers.get("X-Frame-Options") == "DENY")
+                    and client.get(f"/packs/shot/{source_batch}/qty").status_code == 404
+                    and client.get(f"/packs/shot/{old_batch}/qty").status_code == 404
+                    and client.post(f"/packs/{source_batch}/delete", data={"token": token}).status_code == 302
+                    and paths.data_absolute(source_receipt).is_file())
         out["备份中非文本的凭证路径不可读取或删除对应文件"] = (
             client.get(f"/packs/shot/{malformed}/qty").status_code == 404
             and client.post(f"/packs/{malformed}/delete", data={"token": token}).status_code == 302)
+
+
+def account_checks(out, folder):
+    db = folder / "pack-accounts.db"
+    frame = BLACK[:24, :48]
+    shared = save_receipt_webp(frame + 60)
+    exclusive = save_receipt_webp(frame + 120)
+    token = panel_app.app.config["TOKEN"]
+
+    def match(conn, name, time):
+        return storage.insert_match(conn, {"player_name": name, "ended_at": f"2026-12-01 {time}:00"})
+
+    def row_ids(html):
+        return {int(value) for value in re.findall(r'id="pack-(\d+)"', html)}
+
+    def progress(html, value):
+        return f'<span class="num">{value}</span><span class="num packs-spark-target"> / 500</span>' in html
+
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+
+        def select(account):
+            return client.post("/account", data={"token": token, "account": account, "next": "/packs"},
+                               follow_redirects=True).text
+
+        def save_base(value, **extra):
+            return client.post("/packs/pity-base", data={"pity_base": value, "token": token, **extra})
+
+        empty = client.get("/packs").text
+        out["空表显示指定空状态文案和初始包数表单"] = (
+            "开着 Evo 去游戏里开箱，会自动记在这里" in empty
+            and "上次出传家宝以后开了多少包" in empty
+            and "共 <span class=\"num\">0</span> 次" in empty)
+        denied = client.post("/packs/pity-base", data={"pity_base": "120"})
+        bad_token = save_base("120", token="wrong")
+        bad_values = ("-1", "500", "1.5", "1_2", "1e2", "", "9" * 5000)
+        bad_replies = [save_base(value) for value in bad_values]
+        out["初始包数要求正确的 CSRF token 和 0 到 499 的整数"] = (
+            denied.status_code == bad_token.status_code == 403
+            and all(reply.status_code == 302 for reply in bad_replies)
+            and pack_storage.pity_bases(db.name) == {})
+        saved = save_base("120", next="//another.host/packs")
+        with closing(storage.connect(db)) as conn:
+            unknown = pack_storage.insert_pack_batch(conn, 3, "稀有", recorded_at="2026-12-01 19:00:00")
+        out["未识别账号的初始包数按 default 保存，拒绝站外返回地址"] = (
+            saved.status_code == 302 and saved.location == "/packs"
+            and pack_storage.pity_bases(db.name) == {"default": 120}
+            and progress(client.get("/packs").text, 123))
+
+        with closing(storage.connect(db)) as conn:
+            old_match = match(conn, "Old A", "20:00")
+            account_a = storage.accounts(conn)[0]["id"]
+            match(conn, "Player A", "20:10")
+            storage.sync_names(conn)
+            storage.answer_name(conn, "Player A", account_a)
+            # 历史名字的最后一局已删除，账号对照表仍然保有这个名字。
+            conn.execute("DELETE FROM matches WHERE match_id = ?", (old_match,))
+            conn.commit()
+            a = pack_storage.insert_pack_batch(conn, 4, "史诗", player_name="Old\tA", qty_shot=exclusive)
+            named_a = pack_storage.insert_pack_batch(conn, 2, "传说", player_name="Player A", qty_shot=shared)
+            unattributed = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="未归属")
+        one = client.get("/packs").text
+        out["一个账号时展示所有流水，首个账号承接默认值，只有常规箱计入保底"] = (
+            progress(one, 129) and row_ids(one) == {unknown, a, named_a, unattributed}
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120})
+        with closing(storage.connect(db)) as conn:
+            match(conn, "Player B", "20:20")
+            account_b = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player B")
+            b = pack_storage.insert_pack_batch(conn, 11, "稀有", player_name="Player B",
+                                               qty_shot=str(paths.data_absolute(shared)))
+            event_b = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="Player B")
+        html_b = select(str(account_b))
+        html_a = select(str(account_a))
+        out["切换账号隔离记录、所有曾用名、箱型统计和保底，无名流水计入当前账号"] = (
+            row_ids(html_a) == {unknown, a, named_a} and progress(html_a, 129) and "哥斯拉" not in
+            html_a.split("箱型分类统计", 1)[1].split("开箱记录", 1)[0]
+            and row_ids(html_b) == {unknown, b, event_b} and progress(html_b, 14)
+            and client.get(f"/packs/shot/{b}/qty").status_code == 404)
+        all_html = select("all")
+        all_save = save_base("200")
+        out["全部账号显示完整流水和分类统计，保底提示切换具体账号"] = (
+            row_ids(all_html) == {unknown, a, named_a, unattributed, b, event_b}
+            and "火花保底按游戏账号计算" in all_html and "packs-spark-value" not in all_html
+            and 'name="pity_base"' not in all_html and all_save.status_code == 302
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120})
+        select(str(account_b))
+        saved_b = save_base("200", next="/packs?type=rare")
+        manual = client.post("/packs/manual", data={"token": token, "quantity": "1", "pack_type": "稀有"})
+        with closing(storage.connect(db)) as conn:
+            row = conn.execute("SELECT player_name FROM pack_batches WHERE source = 'manual'").fetchone()
+        out["手动补记使用当前游戏名，两账号可独立设置初始包数"] = (
+            saved_b.location == "/packs?type=rare" and manual.status_code == 302
+            and row["player_name"] == "Player B" and progress(client.get("/packs").text, 215)
+            and progress(select(str(account_a)), 129))
+        drop = client.post("/packs/manual", data={"token": token, "quantity": "5",
+                                                 "pack_type": "稀有", "heirloom": "1"})
+        after = client.get("/packs").text
+        save_after_drop = save_base("250")
+        client.post("/packs/manual", data={"token": token, "quantity": "2", "pack_type": "史诗"})
+        out["确认传家宝后进度归零并隐藏初始包数表单，新开箱从零累计"] = (
+            drop.status_code == save_after_drop.status_code == 302
+            and progress(after, 0) and 'name="pity_base"' not in after
+            and pack_storage.pity_bases(db.name) == {str(account_a): 120, str(account_b): 200}
+            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 215))
+
+        deleted = client.post("/accounts/delete", data={"token": token, "account": str(account_a)}, follow_redirects=True)
+        with closing(storage.connect(db)) as conn:
+            remaining, _ = pack_storage.list_pack_batches(conn)
+            totals = {row["pack_type"]: row["total"] for row in pack_storage.pack_summary(conn)["type_counts"]}
+        out["删账号清理曾用名下的开箱和初始包数，保留其他账号、无名记录和共享凭证"] = (
+            deleted.status_code == 200 and "4 次开箱记录" in deleted.text
+            and {row["player_name"] for row in remaining} == {None, "Player B", "未归属"}
+            and totals == {"稀有": 15, "哥斯拉": 2}
+            and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and paths.data_absolute(shared).is_file() and not paths.data_absolute(exclusive).exists())
+        with closing(storage.connect(db)) as conn:
+            storage.answer_account(conn, account_b)
+            match(conn, "Player C", "20:30")
+            account_c = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player C")
+        select(str(account_c))
+        save_base("300")
+        client.post("/accounts/answer", data={"token": token, "name": "Player C", "account": str(account_b)})
+        with closing(storage.connect(db)) as conn:
+            match(conn, "Player D", "20:40")
+            account_d = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player D")
+        out["合并游戏账号后保留目标账号已设置的初始包数，旧编号可重用"] = (
+            account_c == account_d and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and progress(select(str(account_d)), 3))
+
+
+def backup_base_checks(out, folder):
+    src = folder / "base-source.db"
+    dst = folder / "base-destination.db"
+    restored = folder / "base-restored.db"
+    for db, names in ((src, ("B", "A", "C")), (dst, ("A", "B")), (restored, ("D",))):
+        with closing(storage.connect(db)) as conn:
+            for i, name in enumerate(names):
+                storage.insert_match(conn, {"player_name": name, "ended_at": f"2026-12-02 22:0{i}:00"})
+            storage.accounts(conn)
+    app_settings.set_value(pack_storage.PITY_BASE_KEY, {
+        **app_settings.get(pack_storage.PITY_BASE_KEY, {}),
+        src.name: {"1": 120, "2": 240, "3": 360, "default": 0},
+        dst.name: {"2": 5},
+        restored.name: {"5": 7},
+    })
+    archive, _ = cloud_backup.make_archive(src)
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        cloud_backup.merge("test-device", "2026-12-02", dst)
+        cloud_backup.restore("test-device", "2026-12-02", restored)
+    out["云备份恢复初始包数，合并按本机账号编号补值并保留本机已设置的值"] = (
+        pack_storage.pity_bases(dst.name) == {"1": 240, "2": 5, "3": 360, "default": 0}
+        and pack_storage.pity_bases(restored.name) == {"1": 120, "2": 240, "3": 360, "default": 0})
 
 
 def main():
@@ -315,6 +478,8 @@ def main():
     pity_checks(out, folder)
     merge_overlap_checks(out, folder)
     panel_checks(out, folder)
+    account_checks(out, folder)
+    backup_base_checks(out, folder)
     return report(out)
 
 

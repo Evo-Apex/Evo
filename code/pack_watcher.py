@@ -9,7 +9,7 @@ import pack_storage
 from pack_counter import PackCounter
 from pack_storage import save_receipt_webp
 from pack_vision import PackScreenDetector
-from paths import CAPTURES_DIR, LOG_DIR
+from paths import LOG_DIR
 from storage import APP_VERSION
 
 PACK_LOG_MAX_BYTES = 1_000_000
@@ -54,7 +54,7 @@ class PackWatcher:
         self.detector = PackScreenDetector(engine)
         self.counter = PackCounter(self.detector.cfg, self._save)
         self.conn, self.log = conn, log
-        self.folder = CAPTURES_DIR / "packs" if folder is None else folder
+        self.folder = pack_storage.packs_dir() if folder is None else folder
         self.log_path = LOG_DIR / "packs.log" if log_path is None else Path(log_path)
         self.saved = 0
         self.receipt_info = None
@@ -105,7 +105,7 @@ class PackWatcher:
             key = ("reward", screen.page)
             if key != self._last_trace:
                 self._last_trace = key
-                kind = "批量" if screen.page == "batch" else "单包"
+                kind = "多包" if screen.page == "batch" else "单包"
                 self._pack_log(now, f"识别到{kind}奖励页")
         elif screen.page == "other" and not had_transition and self._last_trace not in (None, ("other",)):
             self._last_trace = ("other",)
@@ -128,7 +128,7 @@ class PackWatcher:
             batch = self.counter.observe(detected, now.timestamp() if tick is None else tick, frame,
                                          mark_heirloom=lambda batch_id: self._mark_heirloom(batch_id, frame, now))
             if batch is not None:
-                # 奖励稳定后再写，沿用确认这批时认到的账号。
+                # 奖励稳定后再写，沿用确认这次开箱时认到的账号。
                 self.receipt_info = now, player_name
             self._trace(now, detected, was_chooser, had_transition)
         except (OSError, sqlite3.Error) as err:
@@ -152,7 +152,7 @@ class PackWatcher:
                 heirloom=batch.heirloom, app_version=APP_VERSION,
             )
         self.saved += 1
-        kind = "批量" if batch.kind == "batch" else "单包"
+        kind = "多包" if batch.kind == "batch" else "单包"
         shots = "+".join(name for name, ok in (("数量图", bool(qty_shot)), ("奖励图", bool(reward_shot))) if ok) or "无截图"
         if batch.status == "confirmed":
             self._pack_log(recorded_at, f"已记账：+{batch.quantity} {batch.pack_type}（{kind}，已确认，凭证：{shots}）")
@@ -171,5 +171,5 @@ class PackWatcher:
         self._log_heirloom(now, status)
 
     def _log_heirloom(self, now, status):
-        message = "保底进度已重置" if status == "confirmed" else "确认这批记录后将重置保底进度"
+        message = "保底进度已重置" if status == "confirmed" else "确认这次开箱后将重置保底进度"
         self._pack_log(now, f"开出传家宝碎片，{message}")

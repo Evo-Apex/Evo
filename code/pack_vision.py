@@ -239,8 +239,7 @@ class PackScreenDetector:
                     or self.patterns["english_controls"].search(label) or self.patterns["price_text"].search(compact)):
                 continue
             if activity:
-                title = rules["activity_prefixes"][activity["game"].upper()]
-                return f"《{title}》| {name}" if activity["bracket"] else f"{title} | {name}"
+                return name
             if event == UNKNOWN:
                 event = label
         return event

@@ -34,11 +34,27 @@ def counter_checks(out):
     result = replay(start, hold, animation, batch, batch, batch)
     out["多包长按、动画和两次奖励图对上才确认数量"] = (
         [(b.quantity, b.pack_type, b.status) for b in result] == [(5, "史诗", "confirmed")])
-    event = "《Apex Legends》| 哥斯拉"
+    event = "哥斯拉"
     result = replay(Screen("chooser", 2, event), Screen("chooser", None, UNKNOWN, holding=True),
                     animation, batch, batch)
     out["活动箱长按时数量暂时被遮挡，沿用近期选择和活动名"] = (
         [(b.quantity, b.pack_type) for b in result] == [(2, event)])
+    save = Mock(side_effect=(1, 2))
+    counter = PackCounter(load_packs_config(), save)
+    first = Screen("chooser", 2, "稀有")
+    for i, screen in enumerate((first, Screen("chooser", 2, "稀有", holding=True), animation, batch, batch)):
+        counter.observe(screen, i / 10)
+    counter.observe(batch, 1.0)
+    saved_first = counter.saved_batch_id
+    counter.observe(Screen("chooser", None, UNKNOWN), 1.1)
+    reset = counter.latched is None and counter.saved_batch_id is None
+    for i, screen in enumerate((Screen("chooser", holding=True), animation, batch, batch, batch)):
+        counter.observe(screen, 1.2 + i / 10)
+    counter.finish()
+    out["连开第二次时选择页未读到数量，仍保存一次待核对记录"] = (
+        saved_first == 1 and reset
+        and [(b.quantity, b.pack_type, b.status) for (b, *_), _ in save.call_args_list]
+        == [(2, "稀有", "confirmed"), (None, UNKNOWN, "pending")])
     hidden_hold = Screen("chooser", holding=True)
     quiet = Screen("chooser")
     counter = PackCounter(load_packs_config())
@@ -140,7 +156,8 @@ def watcher_checks(out, folder):
             row["quantity"] == 1 and row["app_version"] == storage.APP_VERSION
             and row["player_name"] == "测试账号" and watcher.saved == 1
             and not watcher.active and shots[0] != shots[1]
-            and all(p.parent == paths.CAPTURES_DIR / "packs" and p.read_bytes()[8:12] == b"WEBP" for p in shots))
+            and watcher.folder == paths.DATA_DIR / "packs"
+            and all(p.parent == watcher.folder and p.read_bytes()[8:12] == b"WEBP" for p in shots))
         out["单包在奖励稳定期间识别到碎片，入库、保留可见帧并记录重置日志"] = (
             row["heirloom"] == 1 and pack_storage.pack_summary(conn)["spark_count"] == 0
             and row["reward_shot"] == save_receipt_webp(frame + 128, watcher.folder))

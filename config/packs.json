@@ -276,11 +276,7 @@
     "height": [0.009, 0.038],
     "min_ocr": 0.78,
     "min_chinese_chars": 2,
-    "min_english_chars": 4,
-    "activity_prefixes": {
-      "英雄": "Apex 英雄",
-      "LEGENDS": "Apex Legends"
-    }
+    "min_english_chars": 4
   },
   "counter": {
     "match_window": 28.0,

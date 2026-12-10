@@ -54,7 +54,8 @@ def _extras(db_path):
     names = app_settings.get(DISPLAY_NAMES_KEY, {})
     view = app_settings.get(DEFAULT_VIEW_KEY, {})
     return {"display_names": (names.get(db_path.name) if isinstance(names, dict) else None) or {},
-            "default_view": (view.get(db_path.name) if isinstance(view, dict) else None)}
+            "default_view": (view.get(db_path.name) if isinstance(view, dict) else None),
+            "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
 def make_archive(db_path=DB_PATH):
@@ -194,6 +195,8 @@ def _check(db_file):
 
 
 def _put_extras(extras, db_path):
+    bases = pack_storage.valid_pity_bases(extras.get("pack_pity_base"))
+    pack_storage.update_pity_bases(db_path.name, lambda current: bases)
     names = extras.get("display_names")
     if isinstance(names, dict):
         everything = app_settings.get(DISPLAY_NAMES_KEY, {})
@@ -331,7 +334,15 @@ def _merge_tables(conn):
 
 
 def _merge_display_names(extras, mapping, db_path):
-    """云端那份的展示名：这台电脑上对应的账号还没有展示名时才用（以这台电脑为准）。"""
+    """按账号映射合并展示名和开箱初始包数，保留这台电脑已设置的值。"""
+    source_to_local = {str(src): str(target) for src, target in mapping.items()}
+    source_to_local["default"] = "default"
+    bases = {source_to_local[key]: value
+             for key, value in pack_storage.valid_pity_bases(extras.get("pack_pity_base")).items()
+             if key in source_to_local}
+    if bases:
+        pack_storage.update_pity_bases(db_path.name, lambda current: {**bases, **current})
+
     names = extras.get("display_names")
     if not isinstance(names, dict):
         return

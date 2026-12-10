@@ -31,14 +31,14 @@
 </div>
 <label class="check packs-heirloom-check">
   <input type="checkbox" name="heirloom" value="1"{{ ' checked' if heirloom }}>
-  开出传家宝碎片（重置 500 保底进度）
+  开出传家宝碎片
 </label>
 {%- endmacro %}
 
 {% block content %}
 {% if summary.pending_count %}
 <a class="banner-warn" href="{{ list_url(kind=none, filter='pending') }}">
-  <strong>有 <span class="num">{{ summary.pending_count }}</span> 批开箱待核对</strong>
+  <strong>有 <span class="num">{{ summary.pending_count }}</span> 次开箱待核对</strong>
   <span class="push-right">查看待核对 →</span>
 </a>
 {% endif %}
@@ -47,17 +47,31 @@
   <section class="card packs-spark-card">
     <div class="card-head">
       <h2 id="packs-spark-title">火花保底进度</h2>
-      {% if summary.heirloom_count %}<span class="tag-heirloom">已出 {{ summary.heirloom_count }} 次传家宝</span>{% endif %}
+      {% if not all_accounts and summary.heirloom_count %}<span class="tag-heirloom">已出 {{ summary.heirloom_count }} 次传家宝</span>{% endif %}
     </div>
+    {% if all_accounts %}
+    <p class="note">火花保底按游戏账号计算。请在侧边栏选择一个账号，查看进度或设置初始包数。</p>
+    {% else %}
     <div class="packs-spark-value"><span class="num">{{ summary.spark_count }}</span><span class="num packs-spark-target"> / {{ summary.spark_target }}</span></div>
     <div class="progress" role="progressbar" aria-labelledby="packs-spark-title" aria-valuemin="0"
          aria-valuemax="{{ summary.spark_target }}" aria-valuenow="{{ [summary.spark_count, summary.spark_target]|min }}">
       <div class="progress-bar" style="width: {{ summary.spark_percent }}%"></div>
     </div>
     {% if summary.heirloom_count %}
-    <p class="note">最近一次出传家宝碎片（{{ summary.last_heirloom_at[:16] }}）后已重置保底 · 历史累计常规箱 {{ summary.spark_total }} 包</p>
+    <p class="note">{{ summary.last_heirloom_at[:16] }} 出传家宝碎片后已重置保底 · 历史累计常规箱 {{ summary.spark_total }} 包</p>
     {% else %}
-    <p class="note">距离 {{ summary.spark_target }} 包保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包（仅计入稀有 / 史诗 / 传说，自动兼容简繁英界面）</p>
+    <p class="note">距离保底还差 <span class="num">{{ summary.spark_remaining }}</span> 包。只累计稀有、史诗和传说箱。</p>
+    <form class="packs-pity-form" method="post" action="{{ url_for('packs.save_pity_base') }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+      <label class="field">
+        上次出传家宝以后开了多少包
+        <input class="num" type="number" name="pity_base" min="0" max="{{ summary.spark_target - 1 }}" step="1"
+               value="{{ pity_base }}" required>
+      </label>
+      <button type="submit" class="btn">保存</button>
+    </form>
+    {% endif %}
     {% endif %}
   </section>
 
@@ -68,7 +82,7 @@
     </div>
     <dl class="packs-stats">
       <div><dt>累计开箱</dt><dd class="num">{{ summary.total }}</dd></div>
-      <div><dt>已确认批次</dt><dd class="num">{{ summary.batch_count - summary.pending_count }}</dd></div>
+      <div><dt>已确认次数</dt><dd class="num">{{ summary.batch_count - summary.pending_count }}</dd></div>
       <div><dt>待核对</dt><dd class="num{{ ' packs-pending' if summary.pending_count }}">{{ summary.pending_count }}</dd></div>
     </dl>
   </section>
@@ -156,12 +170,12 @@
               </form>
               <div class="actions">
                 <form method="post" action="{{ url_for('packs.delete', batch_id=batch.batch_id) }}"
-                      onsubmit="return confirm('确定删除这批开箱记录吗？删除后无法恢复。')">
+                      onsubmit="return confirm('确定删除这次开箱记录吗？删除后无法恢复。')">
                   <input type="hidden" name="token" value="{{ token }}">
                   <input type="hidden" name="next" value="{{ list_url(p=page) }}">
-                  <button type="submit" class="btn">删除记录</button>
+                  <button type="submit" class="btn">删除这次</button>
                 </form>
-                <button type="submit" form="pack-edit-{{ batch.batch_id }}" class="btn btn-primary">{{ '确认保存' if pending else '保存修改' }}</button>
+                <button type="submit" form="pack-edit-{{ batch.batch_id }}" class="btn btn-primary">{{ '确认这次' if pending else '保存修改' }}</button>
               </div>
             </div>
           </div>
@@ -169,13 +183,13 @@
       </tr>
       {% endif %}
       {% else %}
-      <tr><td colspan="6" class="empty">{{ '没有符合条件的开箱记录' if pack_type or record_filter != 'all' else '还没有开箱记录' }}</td></tr>
+      <tr><td colspan="6" class="empty">{{ '开着 Evo 去游戏里开箱，会自动记在这里' if not summary.batch_count else '没有符合条件的开箱记录' }}</td></tr>
       {% endfor %}
       </tbody>
     </table>
   </div>
   <div class="pager">
-    <span>共 <span class="num">{{ total }}</span> 批{% if pages > 1 %} · 第 <span class="num">{{ page }} / {{ pages }}</span> 页{% endif %}</span>
+    <span>共 <span class="num">{{ total }}</span> 次{% if pages > 1 %} · 第 <span class="num">{{ page }} / {{ pages }}</span> 页{% endif %}</span>
     {% if pages > 1 %}
     <div class="push-right pager-buttons">
       {% if page > 1 %}<a class="btn" href="{{ list_url(p=page - 1) }}">上一页</a>{% else %}<span class="btn disabled">上一页</span>{% endif %}

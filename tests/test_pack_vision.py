@@ -62,6 +62,13 @@ def vision_checks(out):
     hovered = find_button(button_frame)
     out["悬停橙边也能配对同样的暗底边"] = hovered is not None and hovered.orange
     detector = PackScreenDetector(Mock())
+    # 在按钮上方的箱型文字带放一条彩色文字，模拟 OCR 返回完整游戏标题。
+    button_frame[1090:1110, 1860:1980] = (200, 80, 70)
+    labels = ("《Apex Legends》 | 哥斯拉", "Apex 英雄 | 哥斯拉")
+    with patch.object(detector.reader, "read", side_effect=labels) as read:
+        out["中英文活动标题只返回活动名，不带游戏品牌前缀"] = (
+            [detector._pack_type(button_frame, button) for _ in labels] == ["哥斯拉", "哥斯拉"]
+            and read.call_count == 2)
     with patch.object(detector.reader, "read", return_value=""):
         out["白边按钮仍在但少读一帧文字时保留选择"] = detector._chooser(button_frame, button) == Screen("chooser")
     with patch.object(detector.reader, "read", return_value="RESET"):

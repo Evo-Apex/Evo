@@ -352,7 +352,7 @@ def merge():
     finally:
         _restoring.release()
     also = "".join(f"、{n} {what}" for n, what in (
-        (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "批开箱记录")) if n)
+        (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "次开箱记录")) if n)
     text = (f"已合并：加进来 {done['matches']} 局{also}；这台电脑原来有的没动。合并前的数据库另存在 {done['saved']}"
             if done["matches"] or also else "这份备份里的记录这台电脑都有了，没有要加的")
     flash(text, "ok")

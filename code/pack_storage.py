@@ -9,9 +9,11 @@ from datetime import datetime
 from functools import cache
 from pathlib import Path
 
-from paths import CONFIG_DIR, data_relative
+import app_settings
+import paths
+from paths import CONFIG_DIR
 
-# 开箱流水：一次打开一个或多个包都记一批。待确认的批次保留截图和原因，不计入汇总。
+# 开箱流水：一次打开一个或多个包都记一条。待核对的记录保留截图和原因。
 PACK_BATCH_TABLE = """CREATE TABLE IF NOT EXISTS pack_batches (
   batch_id INTEGER PRIMARY KEY AUTOINCREMENT,
   recorded_at TEXT NOT NULL,
@@ -37,6 +39,7 @@ PACK_TYPE_COUNT_TABLE = """CREATE TABLE IF NOT EXISTS pack_type_counts (
 SPARK_TYPES = ("稀有", "史诗", "传说")
 SPARK_TARGET = 500
 UNKNOWN_PACK_TYPE = "未识别类型"
+PITY_BASE_KEY = "pack_pity_base"
 
 
 def init_pack_tables(conn):
@@ -45,22 +48,41 @@ def init_pack_tables(conn):
     conn.execute(PACK_TYPE_COUNT_TABLE)
 
 
-def needs_pack_columns(conn):
-    """兼容首版开箱数据库，已标为 v10 但尚无传家宝列。"""
-    return not any(row[1] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)"))
+def valid_pity_base(value):
+    return type(value) is int and 0 <= value < SPARK_TARGET
 
 
-def ensure_pack_columns(conn):
-    if needs_pack_columns(conn):
-        conn.execute("ALTER TABLE pack_batches ADD COLUMN heirloom INTEGER NOT NULL DEFAULT 0")
+def valid_pity_bases(values):
+    if not isinstance(values, dict):
+        return {}
+    return {str(key): value for key, value in values.items() if valid_pity_base(value)}
 
 
-def migrate_to_v10(conn):
-    init_pack_tables(conn)
-    ensure_pack_columns(conn)
+def pity_bases(db_name):
+    databases = app_settings.get(PITY_BASE_KEY)
+    return valid_pity_bases(databases.get(db_name)) if isinstance(databases, dict) else {}
 
 
-def save_receipt_webp(frame, folder, max_width=960, quality=72) -> str | None:
+def update_pity_bases(db_name, update):
+    """在设置的同一次读写中，更新当前数据库的每账号初始包数。"""
+    def update_databases(value):
+        databases = dict(value) if isinstance(value, dict) else {}
+        bases = update(valid_pity_bases(databases.get(db_name)))
+        if bases:
+            databases[db_name] = bases
+        else:
+            databases.pop(db_name, None)
+        return databases
+
+    databases = app_settings.update_value(PITY_BASE_KEY, update_databases)
+    return databases.get(db_name, {})
+
+
+def packs_dir():
+    return paths.DATA_DIR / "packs"
+
+
+def save_receipt_webp(frame, folder=None, max_width=960, quality=72) -> str | None:
     """原子保存开箱凭证，内容相同的 WebP 共用同一个文件。"""
     if frame is None or not frame.size:
         return None
@@ -75,7 +97,7 @@ def save_receipt_webp(frame, folder, max_width=960, quality=72) -> str | None:
     image.save(buffer, format="WEBP", quality=quality)
     data = buffer.getvalue()
     digest = hashlib.sha256(data).hexdigest()
-    folder = Path(folder)
+    folder = packs_dir() if folder is None else Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{digest[:32]}.webp"
     if not path.exists():
@@ -86,7 +108,7 @@ def save_receipt_webp(frame, folder, max_width=960, quality=72) -> str | None:
             tmp.replace(path)
         finally:
             tmp.unlink(missing_ok=True)
-    return data_relative(path)
+    return Path(paths.data_relative(path)).as_posix()
 
 
 @cache
@@ -177,12 +199,12 @@ def insert_pack_batch(conn, quantity, pack_type=UNKNOWN_PACK_TYPE, *, status="co
         return cur.lastrowid
 
 
-def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None):
+def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, name_keys=None):
     """确认或编辑一批开箱流水，同步重算受影响的类型。"""
     _validate_pack_quantity(quantity)
     pack_type = normalize_pack_type(pack_type)
     with pack_transaction(conn):
-        row = get_pack_batch(conn, batch_id)
+        row = get_pack_batch(conn, batch_id, name_keys=name_keys)
         if row is None:
             return False
         conn.execute("""
@@ -205,10 +227,10 @@ def mark_pack_heirloom(conn, batch_id, reward_shot=None):
         return cursor.rowcount > 0
 
 
-def delete_pack_batch(conn, batch_id):
+def delete_pack_batch(conn, batch_id, *, name_keys=None):
     """删除一批开箱流水，返回已经没有其他批次引用的截图路径。"""
     with pack_transaction(conn):
-        row = get_pack_batch(conn, batch_id)
+        row = get_pack_batch(conn, batch_id, name_keys=name_keys)
         if row is None:
             return []
         conn.execute("DELETE FROM pack_batches WHERE batch_id = ?", (batch_id,))
@@ -220,18 +242,43 @@ def delete_pack_batch(conn, batch_id):
         ]
 
 
+def delete_account_packs(conn, keys):
+    """按账号曾用名删除开箱记录，返回次数和待清理的凭证路径。"""
+    if not keys:
+        return 0, []
+    marks = ", ".join("?" for _ in keys)
+    with pack_transaction(conn):
+        rows = conn.execute(f"""
+            DELETE FROM pack_batches
+            WHERE player_name IS NOT NULL AND name_key(player_name) IN ({marks})
+            RETURNING qty_shot, reward_shot
+        """, tuple(keys)).fetchall()
+        if rows:
+            rebuild_pack_type_counts(conn)
+        receipts = dict.fromkeys(path for row in rows for path in row if path)
+        return len(rows), list(receipts)
+
+
 def pack_shot_in_use(conn, path):
     return conn.execute("SELECT 1 FROM pack_batches WHERE qty_shot = ? OR reward_shot = ? LIMIT 1",
                         (path, path)).fetchone() is not None
 
 
-def get_pack_batch(conn, batch_id):
+def _account_filter(name_keys):
+    if name_keys is None:
+        return "", ()
+    marks = ", ".join("?" for _ in name_keys)
+    return f" AND (player_name IS NULL OR name_key(player_name) IN ({marks}))", tuple(name_keys)
+
+
+def get_pack_batch(conn, batch_id, *, name_keys=None):
     if not 1 <= batch_id <= 2 ** 63 - 1:
         return None
-    return conn.execute("SELECT * FROM pack_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+    account_filter, keys = _account_filter(name_keys)
+    return conn.execute(f"SELECT * FROM pack_batches WHERE batch_id = ?{account_filter}", (batch_id, *keys)).fetchone()
 
 
-def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=False, limit=50, offset=0):
+def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=False, limit=50, offset=0, *, name_keys=None):
     """查询开箱流水，返回当前页和符合条件的总批数。"""
     clauses, params = [], []
     if pack_type is not None:
@@ -241,44 +288,57 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
         clauses.append("status = 'pending'")
     if only_heirloom:
         clauses.append("heirloom = 1")
-    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    account_filter, keys = _account_filter(name_keys)
+    params.extend(keys)
+    where = " WHERE " + " AND ".join(["1", *clauses]) + account_filter
     rows = conn.execute(f"SELECT * FROM pack_batches{where} ORDER BY recorded_at DESC, batch_id DESC LIMIT ? OFFSET ?",
                         [*params, limit, offset]).fetchall()
     total = conn.execute(f"SELECT COUNT(*) FROM pack_batches{where}", params).fetchone()[0]
     return rows, total
 
 
-def pack_summary(conn):
+def pack_summary(conn, *, name_keys=None, pity_base=0):
     """汇总已确认的包数、火花进度和需要核对的批次。"""
-    type_counts = [dict(row) for row in conn.execute("""
-        SELECT pack_type, total, counts_for_spark FROM pack_type_counts
+    account_filter, keys = _account_filter(name_keys)
+    if name_keys is None:
+        type_totals = "SELECT pack_type, total, counts_for_spark FROM pack_type_counts"
+        type_params = ()
+    else:
+        type_totals = f"""
+            SELECT pack_type, SUM(quantity) AS total, pack_type IN (?, ?, ?) AS counts_for_spark
+            FROM pack_batches WHERE status = 'confirmed' AND quantity IS NOT NULL{account_filter}
+            GROUP BY pack_type
+        """
+        type_params = (*SPARK_TYPES, *keys)
+    type_counts = [dict(row) for row in conn.execute(f"""
+        {type_totals}
         ORDER BY CASE pack_type WHEN ? THEN 0 WHEN ? THEN 1 WHEN ? THEN 2 WHEN ? THEN 4 ELSE 3 END,
                  total DESC, pack_type
-    """, (*SPARK_TYPES, UNKNOWN_PACK_TYPE))]
+    """, (*type_params, *SPARK_TYPES, UNKNOWN_PACK_TYPE))]
     total = sum(row["total"] for row in type_counts)
     spark_total = sum(row["total"] for row in type_counts if row["counts_for_spark"])
-    batch_count, pending_count, heirloom_count = conn.execute("""
+    batch_count, pending_count, heirloom_count = conn.execute(f"""
         SELECT COUNT(*), COUNT(CASE WHEN status = 'pending' THEN 1 END),
                COUNT(CASE WHEN status = 'confirmed' AND heirloom = 1 THEN 1 END)
-        FROM pack_batches
-    """).fetchone()
-    last_heirloom = conn.execute("""
+        FROM pack_batches WHERE 1{account_filter}
+    """, keys).fetchone()
+    last_heirloom = conn.execute(f"""
         SELECT recorded_at, batch_id FROM pack_batches WHERE status = 'confirmed' AND heirloom = 1
-        ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
-    """).fetchone()
+        {account_filter} ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
+    """, keys).fetchone() if heirloom_count else None
     last_heirloom_at = None
-    spark_count = spark_total
+    spark_count = pity_base + spark_total
     if last_heirloom is not None:
         last_heirloom_at, batch_id = last_heirloom
-        spark_count = conn.execute("""
+        spark_count = conn.execute(f"""
             SELECT COALESCE(SUM(quantity), 0) FROM pack_batches
             WHERE status = 'confirmed' AND pack_type IN (?, ?, ?)
-              AND (recorded_at > ? OR (recorded_at = ? AND batch_id > ?))
-        """, (*SPARK_TYPES, last_heirloom_at, last_heirloom_at, batch_id)).fetchone()[0]
-    recent = conn.execute("""
-        SELECT pack_type FROM pack_batches WHERE status = 'confirmed'
+              AND (recorded_at > ? OR (recorded_at = ? AND batch_id > ?)){account_filter}
+        """, (*SPARK_TYPES, last_heirloom_at, last_heirloom_at, batch_id, *keys)).fetchone()[0]
+    recent = conn.execute(f"""
+        SELECT pack_type FROM pack_batches WHERE status = 'confirmed'{account_filter}
         ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
-    """).fetchone()
+    """, keys).fetchone()
     return {
         "total": total, "spark_count": spark_count, "spark_target": SPARK_TARGET,
         "spark_remaining": max(0, SPARK_TARGET - spark_count),
