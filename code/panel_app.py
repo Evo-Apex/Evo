@@ -52,11 +52,11 @@ import old_data
 import panel_account
 import panel_esports
 import panel_feedback
+import panel_packs
 import panel_promo
 import panel_recordings
 import panel_seasons
 import panel_messages
-import panel_squad
 import panel_tools
 import phone_transfer
 import predator_line
@@ -89,8 +89,7 @@ PER_PAGE = 20
 # 侧边栏的导航：(页面, 显示名)。顺序也决定切换页面时，选中标签的底色从哪边滑过来。
 # 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
-       ("esports.page", "电竞"), ("tools.page", "工具"), ("squad.page", "组队"), ("feedback.page", "反馈"), ("settings", "设置"))
-# 「组队」（组队大厅，2026-12-05 用户定的：侧边栏加一项；放在工具下面是 Claude 定的，不打乱原来的顺序，验收时可以挪）
+       ("packs.page", "开箱"), ("esports.page", "电竞"), ("tools.page", "工具"), ("feedback.page", "反馈"), ("settings", "设置"))
 # 页面上的按钮点完以后可以跳回去的页面：导航里的，加上不在导航里的赛季页
 BACK_PAGES = tuple(endpoint for endpoint, _ in NAV) + ("seasons.page",)
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
@@ -383,14 +382,14 @@ app.config["DB"] = storage.DB_PATH
 if panel_cloud is not None:
     app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
 app.register_blueprint(panel_seasons.bp)  # 数据页的「赛季」标签：录入历史赛季数据（panel_seasons.py）
+app.register_blueprint(panel_packs.bp)  # 开箱流水、凭证和火花保底进度
 app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
 app.register_blueprint(panel_promo.bp)  # 赞助位：侧边栏小卡、总览页卡片（panel_promo.py；清单空着时不显示，promo_data.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）
 app.register_blueprint(panel_feedback.bp)  # "反馈"页面：反馈版，玩家发反馈、顶、举报（panel_feedback.py）
 app.register_blueprint(panel_recordings.bp)  # "录像"页面：整局录像的列表和播放（panel_recordings.py；内测中）
 app.register_blueprint(panel_tools.bp)  # "工具"页面：一页卡片，点进各个小工具（第一个是启动项；panel_tools.py）
-app.register_blueprint(panel_messages.bp)  # "消息"页面：消息中心（组队、公告、开播、新版本；panel_messages.py，记录在 messages.py）
-app.register_blueprint(panel_squad.bp)  # "组队"页面：组队大厅，建车、上车、我的车、评分、日历（panel_squad.py；联网在 squad.py）
+app.register_blueprint(panel_messages.bp)  # "消息"页面：消息中心（公告、开播、新版本、电脑；panel_messages.py，记录在 messages.py）
 
 
 # ---------- 数据库连接：每次网页请求打开一次，请求结束时关闭 ----------
@@ -605,8 +604,8 @@ def set_account_display_name(account_id, name):
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
-panel_squad.game_accounts = lambda: display_accounts(storage.accounts(db()))  # 组队页：展示哪个游戏账号的数据
-panel_squad.db = lambda: db()
+panel_packs.account_view = account_view
+panel_packs.db = db
 
 
 def game_account_rows():
@@ -1428,7 +1427,6 @@ def overview():
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
         predator=predator,
-        squad_rate=panel_squad.rate_cards(),  # 给队友评分（组队大厅三期）：发车以后挂一张卡片，读本机文件、不联网
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )
@@ -2029,6 +2027,7 @@ def move_view():
     checked = session.pop("move_check", None)
     auto = data_move.auto_target()
     return {"blocked": data_move.blocker(), "check": checked, "name": paths.DATA_NAME,
+            "videos": data_move.recordings_in(paths.DATA_DIR),  # 有录像时说一句"录像不搬，也不删"
             "legacy": paths.DATA_SOURCE == "legacy", "auto_target": str(auto) if auto else None,
             "auto_failed": app_settings.get(data_move.AUTO_FAILED_KEY)}
 
@@ -2417,13 +2416,13 @@ def telemetry_activity():
 
 @app.post("/settings/send-logs")
 def send_logs_setting():
-    """「关于 Evo」→「发送日志」：玩家在弹窗里点了"发送"才来这里。打包发给开发者，回 JSON（短码或没发出去的原因），见 send_logs.py。"""
+    """设置页「关于 Evo」→「发送日志」：玩家在弹窗里点了"发送"才来这里。打包发给开发者，回 JSON（短码或没发出去的原因；30 分钟内同内容重复发送自动复用短码不重传），见 send_logs.py。"""
     return jsonify(send_logs.send(request.form.get("note", "")))
 
 
 @app.post("/settings/save-logs")
 def save_logs_setting():
-    """没发出去时弹窗里的「保存到桌面」：打包存到桌面、在资源管理器里选中它，玩家自己发到 QQ 群。"""
+    """设置页「关于 Evo」→「导出日志文件」：打包存到桌面、在资源管理器里选中它，不上传（EVOLogs-日期.zip，原子写入防覆盖）。"""
     result = send_logs.save(request.form.get("note", ""))
     if result["ok"]:
         send_logs.reveal(result["path"])
@@ -2655,6 +2654,7 @@ def answer_name():
         return back_to_page()
     storage.answer_account(db(), new["id"], target["id"])
     set_account_display_name(new["id"], None)
+    panel_packs.retire_pity_base(db_path().name, new["id"], everyone, into=target["id"])
     flash(f"已合并：{name} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
     return back_to_page()
 
@@ -2705,6 +2705,7 @@ def move_name():
             storage.answer_name(db(), name, target["id"])
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
             set_account_display_name(owner["id"], None)
+            panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
     return redirect(url_for("account.page"))
 
@@ -2740,12 +2741,17 @@ def delete_account():
         return redirect(url_for("account.page"))
     backup = db_path().with_name(f"{db_path().name}.bak-account-{datetime.now():%Y%m%d-%H%M%S}")
     storage.backup_db(db(), backup)
-    rows, counts = storage.delete_account(db(), target["id"])
+    receipts = []
+    rows, counts = storage.delete_account(db(), target["id"], pack_receipts=receipts)
     set_account_display_name(target["id"], None)
+    panel_packs.retire_pity_base(db_path().name, target["id"], everyone)
+    panel_packs.discard_receipts(db(), receipts)
     shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)  # 局已经删了：别的局还在用的截图照样不删
     if session.get("account") == target["id"]:  # 正在看的就是它：换回默认（最近玩过的账号）
         session.pop("account")
-    also = "".join(f"、{n} {what}" for n, what in ((counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据")) if n)
+    also = "".join(f"、{n} {what}" for n, what in (
+        (counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据"), (counts["packs"], "次开箱记录")
+    ) if n)
     flash(f"已删除账号 {target['display_name']} 的 {counts['matches']} 局战绩{also}" + ("和这些局的截图" if shots else "")
           + f"。删除前的数据备份在 {backup}", "ok")
     return redirect(url_for("account.page"))
