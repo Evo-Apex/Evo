@@ -26,6 +26,7 @@
 
 import _winapi
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -39,6 +40,7 @@ from fake_game import _TEMP, report  # 要在项目代码之前导入（设置�
 import app_settings
 import data_move
 import panel_app
+import panel_packs
 import paths
 import source_run
 import storage
@@ -54,7 +56,7 @@ def fresh(name):
 
 
 def make_data(folder, games=3):
-    """一个假的数据文件夹：数据库（games 局）、截图、日志、设置、自己选的提示音、窗口缓存。"""
+    """一个假的数据文件夹：数据库（games 局）、截图、日志、设置、自己选的提示音、开箱截图、窗口缓存。"""
     folder = Path(folder)
     conn = storage.connect(folder / "data" / "evo.db")
     for i in range(games):
@@ -67,6 +69,8 @@ def make_data(folder, games=3):
     (folder / "settings.json").write_text("{}", encoding="utf-8")
     (folder / "sounds" / "custom").mkdir(parents=True)
     (folder / "sounds" / "custom" / "xp.wav").write_bytes(b"w" * 2000)
+    (folder / "packs").mkdir()
+    (folder / "packs" / "a1b2.webp").write_bytes(b"p" * 3000)
     (folder / "webview").mkdir()
     (folder / "webview" / "cache.bin").write_bytes(b"c" * 1000)
     return folder
@@ -173,11 +177,23 @@ def move_checks():
     target = ROOT / "m" / "new" / "Evo Tracker Data"
     seen = []
     items = data_move.move_files(src, target, progress=lambda done, total: seen.append((done, total)))
-    out[f"复制：数据库、截图、日志、设置、自己选的提示音都在，窗口缓存不搬（{items}）"] = (
-        items == ["captures", "data", "logs", "settings.json", "sounds"] and games_in(target) == 3
+    out[f"复制：数据库、截图、日志、设置、自己选的提示音、开箱截图都在，窗口缓存不搬（{items}）"] = (
+        items == ["captures", "data", "logs", "packs", "settings.json", "sounds"] and games_in(target) == 3
         and (target / "captures" / "live" / "run1" / "01.png").stat().st_size == 300_000
         and (target / "sounds" / "custom" / "xp.wav").stat().st_size == 2000
         and not (target / "webview").exists())
+    with mock.patch.object(paths, "DATA_DIR", target):
+        shot = panel_packs._shot_path("packs/a1b2.webp")
+    out[f"搬完以后，开箱记录的截图在新位置找得到（{shot}）"] = shot is not None and shot.stat().st_size == 3000
+    # 以后往数据文件夹里放新东西，忘了加进 ITEMS（搬家时落下）、evo.iss（卸载时删不干净）就会红
+    code = Path(data_move.__file__).parent
+    made = {name for py in code.glob("*.py")
+            for name in re.findall(r'\bDATA_DIR\s*/\s*"([^"]+)"', py.read_text(encoding="utf-8"))}
+    left = made - set(data_move.ITEMS) - {"webview", "recordings"}  # 窗口缓存会重新生成；录像现在不跟着搬
+    out[f"代码里往数据文件夹放的东西都在要搬的名单里（{sorted(made)}，漏了 {sorted(left)}）"] = "packs" in made and not left
+    iss = (code.parent / "tools" / "evo.iss").read_text(encoding="utf-8-sig")
+    left = [name for name in [*data_move.ITEMS, *made] if f"DataDir + '\\{name}'" not in iss]
+    out[f"卸载时选了删数据：这几样都删（漏了 {left}）"] = not left
     out["进度：最后一次等于总大小"] = bool(seen) and seen[-1][0] == seen[-1][1] > 0
     out["复制完原来的还在（新位置的 Evo 打开后才删）"] = games_in(src) == 3
     bad = ROOT / "m" / "bad" / "Evo Tracker Data"
