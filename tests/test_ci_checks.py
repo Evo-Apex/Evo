@@ -224,6 +224,30 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
         and "python-tests" in (ci_data.get("jobs") or {})
     )
 
+    ci_push = ci_on.get("push") if isinstance(ci_on, dict) else None
+    ci_push_branches = (ci_push or {}).get("branches") if isinstance(ci_push, dict) else None
+    ci_push_ignore = (ci_push or {}).get("paths-ignore") if isinstance(ci_push, dict) else None
+    ci_conc = ci_data.get("concurrency") if isinstance(ci_data, dict) else None
+    conc_group = str((ci_conc or {}).get("group") or "") if isinstance(ci_conc, dict) else ""
+    conc_cancel = (ci_conc or {}).get("cancel-in-progress") if isinstance(ci_conc, dict) else None
+    cc_data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci_comment.yml").read_text(encoding="utf-8"))
+    cc_comment_if = str(((cc_data or {}).get("jobs") or {}).get("comment", {}).get("if") or "")
+    forbidden_push_ignores = {"CHANGELOG.md", "**/*.md", "*.md", ".github/**", "code/**", "server/**"}
+    ci_beta_push_ok = (
+        ci_push_branches == ["beta"]
+        and isinstance(ci_push_ignore, list)
+        and "docs/**" in ci_push_ignore
+        and "README.md" in ci_push_ignore
+        and not any(p in forbidden_push_ignores for p in ci_push_ignore)
+        and "github.event.pull_request.number" in conc_group
+        and "github.ref" in conc_group
+        and "github.run_id" in conc_group
+        and isinstance(conc_cancel, str)
+        and "pull_request" in conc_cancel
+        and "push" in conc_cancel
+        and "github.event.workflow_run.event == 'pull_request'" in cc_comment_if
+    )
+
     return {
         "labels.yml 包含 ai-review 标签且 YAML 合法": (has_ai_review_label, labels_data),
         "claude_review.yml 合法且保留 labeled 触发与安全检出约束": (
@@ -233,6 +257,10 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
             (pr_types, checkout_with),
         ),
         "ci.yml 合法且不含 pull_request_target 或 secrets.": (ci_safe, (ci_on, list((ci_data or {}).get("jobs", {})))),
+        "ci.yml 配置 beta push 合后兜底（保留 CHANGELOG/代码触发）、分事件 concurrency 且 ci_comment 仅响应 PR": (
+            ci_beta_push_ok,
+            (ci_push, ci_conc, cc_comment_if),
+        ),
         "should_auto_review 门禁矩阵符合预期": (gate_ok, gate_results),
     }
 
