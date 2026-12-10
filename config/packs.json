@@ -127,7 +127,7 @@
     "PACK"
   ],
   "patterns": {
-    "open_text": "开启([1-9][0-9]{0,2})个|開啟([1-9][0-9]{0,2})個?|OPEN([1-9][0-9]{0,2})(?:PACKS?)?",
+    "open_text": ".?(?:开启([1-9][0-9]{0,2})个|開啟([1-9][0-9]{0,2})個?|OPEN([1-9][0-9]{0,2})(?:PACKS?)?)",
     "hold_text": "升级([1-9][0-9]{0,2})个|升級([1-9][0-9]{0,2})個?|UPGRADE([1-9][0-9]{0,2})(?:PACKS?)?",
     "activity_text": "(?P<bracket>[《〈<])?\\s*Apex\\s*(?P<game>Legends|英雄)\\s*(?(bracket)[》〉>]\\s*[|丨｜]?|[|丨｜])\\s*(?P<name>.+)",
     "english_controls": "(?<![A-Z])(?:OPEN|HOLD|UPGRADE|WISH\\s*LIST|PRICE|BUY|REMAINING|PACKS?|GET\\s*APEX\\s*PACKS?|RESET|MAX|HOLD\\s*TO\\s*OPEN)(?![A-Z])",

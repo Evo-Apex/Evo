@@ -24,6 +24,8 @@ from pack_watcher import PackWatcher
 SAMPLE = fake_game.SHOTS / "packs" / "chooser-4x3.webp"
 # 素材池 12-10 的选择页原图（简体、16:9、1920×1080）：设了心愿单，按钮下面有一栏浅色底和黄字提示，102 个稀有包
 WISHLIST_SAMPLE = fake_game.SHOTS / "packs" / "chooser-wishlist-16x9.png"
+# 素材池 12-10 的选择页（简体、16:11 拉伸、1920×1080、手柄）：按钮上的 Ⓐ 图标和字一起读成了"A开启2个"
+GAMEPAD_SAMPLE = fake_game.SHOTS / "packs" / "chooser-gamepad-16x11.jpg"
 REWARD_SAMPLES = Path(os.environ.get("EVO_PACK_REWARD_SAMPLES", SAMPLE.parent))
 
 
@@ -82,6 +84,14 @@ def vision_checks(out):
     with patch.object(detector.reader, "read", return_value="RESET"):
         out["白边按钮读到另一种操作时标记选择已变"] = detector._chooser(
             button_frame, button).selection_changed
+    # 用手柄时按钮文字前面有按键图标，OCR 有时把它读成一个字符；多出两个字符、0 包照旧不认
+    for label, quantity in (("开启2个", 2), ("A开启2个", 2), ("X開啟12", 12), ("AOPEN3PACKS", 3),
+                            ("A开启0个", None), ("12开启3个", None)):
+        texts = {"open-button": label}
+        with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: texts.get(name, "")):
+            chosen = detector._chooser(button_frame, button)
+        out[f"白边按钮读到 {label}：{'不认' if quantity is None else f'{quantity} 包'}"] = (
+            chosen.quantity == quantity and chosen.selection_changed == (quantity is None))
 
     stacked = BLACK.copy()
     for start, y, count, color in ((1270, 1240, 9, (240, 240, 240)), (1270, 1265, 7, (40, 100, 220))):
@@ -139,6 +149,12 @@ def real_sample_checks(out):
             (result.page, result.quantity, result.pack_type) == ("chooser", 1, "稀有"))
     else:
         print(f"  ⏭ 跳过心愿单截图：找不到 {WISHLIST_SAMPLE}")
+    if GAMEPAD_SAMPLE.is_file():
+        result = PackScreenDetector(ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)).read(load(GAMEPAD_SAMPLE))
+        out["真实 16:11 手柄截图：按钮上有 Ⓐ 图标时，读出选择页、2 包、稀有"] = (
+            result == Screen("chooser", 2, "稀有"))
+    else:
+        print(f"  ⏭ 跳过手柄截图：找不到 {GAMEPAD_SAMPLE}")
     if not SAMPLE.is_file():
         print(f"  ⏭ 跳过真实截图：找不到 {SAMPLE}（其他检查照常运行）")
         return
