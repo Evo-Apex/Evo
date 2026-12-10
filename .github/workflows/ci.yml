@@ -81,8 +81,8 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install PyYAML
-        run: python -m pip install --no-cache-dir "pyyaml>=6,<7"
+      - name: Install PyYAML and Ruff
+        run: python -m pip install --no-cache-dir "pyyaml>=6,<7" "ruff>=0.11,<1"
 
       - name: Validate PR title format
         if: github.event_name == 'pull_request'
@@ -217,31 +217,32 @@ jobs:
           PY
 
       - name: Check code/ never imports tests/
-        run: |
-          python - <<'PY'
-          import ast
-          import pathlib
-          import sys
+        run: python .github/scripts/ci_checks.py code-no-tests
 
-          violations = []
-          for path in sorted(pathlib.Path("code").glob("*.py")):
-              tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-              for node in ast.walk(tree):
-                  if isinstance(node, ast.Import):
-                      for alias in node.names:
-                          if alias.name == "tests" or alias.name.startswith("tests."):
-                              violations.append(f"{path}:{node.lineno}: import {alias.name}")
-                  elif isinstance(node, ast.ImportFrom):
-                      mod = node.module or ""
-                      if mod == "tests" or mod.startswith("tests."):
-                          violations.append(f"{path}:{node.lineno}: from {mod} import ...")
-          if violations:
-              print("ERROR: code/ must never import tests/ (AGENTS.md):", file=sys.stderr)
-              for v in violations:
-                  print(f"  {v}", file=sys.stderr)
-              sys.exit(1)
-          print("OK: No code/ -> tests/ imports found.")
-          PY
+      - name: Check evo_tester isolation
+        run: python .github/scripts/ci_checks.py tester-isolation
+
+      - name: Check supply-chain risks
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+        run: |
+          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            python .github/scripts/ci_checks.py supply-chain --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+          else
+            python .github/scripts/ci_checks.py supply-chain
+          fi
+
+      - name: Run Ruff checks
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+        run: |
+          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            python .github/scripts/ci_checks.py ruff --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+          else
+            python .github/scripts/ci_checks.py ruff
+          fi
 
       - name: Advisory scan for AGENTS.md red-line APIs in code/ PR diff
         if: github.event_name == 'pull_request'
@@ -288,3 +289,56 @@ jobs:
                   cur_line += 1
           print(f"Advisory red-line scan finished ({hits} warning(s) emitted).")
           PY
+
+  python-tests:
+    name: Python Unit Tests (Windows, No-Captures)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Check if Python tests are needed
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+        run: |
+          if ($env:BASE_SHA -and $env:HEAD_SHA) {
+            python .github/scripts/ci_checks.py run-python-tests --check-only --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA
+            if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 2) { exit $LASTEXITCODE }
+            exit 0
+          } else {
+            "should_run=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.should_run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install Python dependencies
+        if: steps.scope.outputs.should_run == 'true'
+        run: python -m pip install -r requirements.txt "pyyaml>=6,<7"
+
+      - name: Run Python test suites (without captures)
+        if: steps.scope.outputs.should_run == 'true'
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+        run: |
+          if ($env:BASE_SHA -and $env:HEAD_SHA) {
+            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA
+          } else {
+            python .github/scripts/ci_checks.py run-python-tests
+          }
