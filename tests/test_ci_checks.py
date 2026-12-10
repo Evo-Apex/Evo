@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import json
 import shutil
 import subprocess
@@ -232,13 +232,37 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
     conc_cancel = (ci_conc or {}).get("cancel-in-progress") if isinstance(ci_conc, dict) else None
     cc_data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci_comment.yml").read_text(encoding="utf-8"))
     cc_comment_if = str(((cc_data or {}).get("jobs") or {}).get("comment", {}).get("if") or "")
-    forbidden_push_ignores = {"CHANGELOG.md", "**/*.md", "*.md", ".github/**", "code/**", "server/**"}
+    def _matches_ignore(sample: str, pat: object) -> bool:
+        p = str(pat or "").strip()
+        if not p or p.startswith("!"):
+            return False
+        if p.endswith("/"):
+            return sample.startswith(p)
+        pp = PurePosixPath(sample)
+        return pp.full_match(p) if hasattr(pp, "full_match") else pp.match(p)
+
+    protected_push_samples = (
+        "CHANGELOG.md",
+        "code/panel_app.py",
+        "code/sub/mod.py",
+        "server/stats/worker.js",
+        "release/更新内容.txt",
+        ".github/workflows/ci.yml",
+    )
+    ignored_protected = [
+        (sample, pat)
+        for sample in protected_push_samples
+        for pat in (ci_push_ignore or [])
+        if _matches_ignore(sample, pat)
+    ]
     ci_beta_push_ok = (
         ci_push_branches == ["beta"]
         and isinstance(ci_push_ignore, list)
-        and "docs/**" in ci_push_ignore
-        and "README.md" in ci_push_ignore
-        and not any(p in forbidden_push_ignores for p in ci_push_ignore)
+        and any(_matches_ignore("docs/测试SOP.md", pat) for pat in ci_push_ignore)
+        and any(_matches_ignore("README.md", pat) for pat in ci_push_ignore)
+        and not ignored_protected
+        and _matches_ignore("code/panel_app.py", "code/**/*.py")
+        and _matches_ignore("CHANGELOG.md", "**/CHANGELOG.md")
         and "github.event.pull_request.number" in conc_group
         and "github.ref" in conc_group
         and "github.run_id" in conc_group
@@ -259,7 +283,7 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
         "ci.yml 合法且不含 pull_request_target 或 secrets.": (ci_safe, (ci_on, list((ci_data or {}).get("jobs", {})))),
         "ci.yml 配置 beta push 合后兜底（保留 CHANGELOG/代码触发）、分事件 concurrency 且 ci_comment 仅响应 PR": (
             ci_beta_push_ok,
-            (ci_push, ci_conc, cc_comment_if),
+            (ci_push, ignored_protected, ci_conc, cc_comment_if),
         ),
         "should_auto_review 门禁矩阵符合预期": (gate_ok, gate_results),
     }
