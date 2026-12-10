@@ -79,7 +79,9 @@ def main():
 
     data_dir = paths.DATA_DIR
     options = recorder.options_from(app_settings.load())
-    studio = Studio(data_dir, obs, ffmpeg, options, out_name=OUT_NAME)
+    # 工具可能一直开着；每次开录前重新读一次设置页，改了 json 不用重启
+    studio = Studio(data_dir, obs, ffmpeg, options, out_name=OUT_NAME,
+                    options_factory=lambda: recorder.options_from(app_settings.load()))
 
     port = free_port(args.port)
     url = f"http://127.0.0.1:{port}"

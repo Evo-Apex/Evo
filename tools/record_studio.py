@@ -51,9 +51,11 @@ class Studio:
     免得测试录像混进玩家的录像列表。
     """
 
-    def __init__(self, data_dir, obs_dir, ffmpeg, options, out_name="recordings"):
+    def __init__(self, data_dir, obs_dir, ffmpeg, options, out_name="recordings", options_factory=None):
         self.data_dir, self.obs_dir, self.ffmpeg = Path(data_dir), Path(obs_dir) if obs_dir else None, ffmpeg
         self.options = options
+        # 每次开录前重新读一次设置页：工具可能一直开着，Evo 里改了编码/画面后不用重启它。
+        self.options_factory = options_factory or (lambda: options)
         self.out_name = out_name
         self.lock = threading.Lock()
         self.rec = None
@@ -98,6 +100,11 @@ class Studio:
         import obs_engine
         import recorder
         try:
+            # 开录前再读一次 settings.json：改了设置不用重开工具（2026-12-10 反馈：json 改成 desktop 后仍在录窗口）
+            fresh = self.options_factory()
+            if fresh is not None:
+                with self.lock:
+                    self.options = fresh
             pid = None
             for proc, name in game_detect.processes():
                 if name in game_detect.GAME_PROCESSES:

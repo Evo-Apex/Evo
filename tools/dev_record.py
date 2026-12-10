@@ -109,7 +109,11 @@ def main():
         print(f"跟 Evo 设置页一致：编码 {base.codec}、画面 {base.source}、{base.size} {base.fps} 帧 {base.quality}"
               + (f"（命令行改了：{'、'.join(given)}）" if given else ""))
 
-    studio = Studio(data, obs, ffmpeg, options)
+    # 命令行只覆盖显式传的那一项；每次开录重新读设置页时也要把这几项覆盖回去
+    def options_factory():
+        return replace(recorder.options_from(app_settings.load()), **overrides)
+
+    studio = Studio(data, obs, ffmpeg, options, options_factory=options_factory)
 
     if args.gui:
         return run_gui(studio, args.port)
