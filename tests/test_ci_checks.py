@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import sys
@@ -284,6 +285,157 @@ def test_run_python_tests(tmp: Path) -> dict[str, tuple[bool, object]]:
     }
 
 
+def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
+    # 1) render_ci_comment 三态渲染（Passed / Failed / ℹ️ Info）与零多余 emoji + 反注入转义
+    green_reports = [
+        {"job": "python-tests", "name": "Python Unit Tests (Windows)", "status": "passed", "summary": "18 通过，8 跳过，0 失败", "duration_sec": 74.2, "details": []},
+        {"job": "server-tests", "name": "Server Worker Tests (Node)", "status": "passed", "summary": "5 个服务端测试入口全部通过", "duration_sec": 8.0, "details": []},
+        {"job": "repo-hygiene", "name": "Repo Hygiene & Static Checks", "status": "passed", "summary": "6 项静态与规范检查全部通过", "duration_sec": 192.4, "details": []},
+    ]
+    green_md = ci_checks.render_ci_comment(
+        green_reports,
+        head_sha="1234567890abcdef",
+        commit_subject="ci: add sticky review comment",
+        run_url="https://github.com/org/repo/actions/runs/42",
+        repo="org/repo",
+        workflow_conclusion="success",
+    )
+    forbidden_emojis = ("✅", "❌", "⚠️", "⏭")
+    green_ok = (
+        ci_checks.CI_COMMENT_MARKER in green_md
+        and "## CI Review ૮₍ ˃̵ᴗ˂̵₎ა" in green_md
+        and "### Passed" in green_md
+        and "展开失败与告警明细" not in green_md
+        and "调试信息 · 耗时与跳过说明" in green_md
+        and "| 检查项 | 状态 | 摘要 | 耗时 |" in green_md
+        and not any(em in green_md for em in forbidden_emojis)
+        and "ℹ️" not in green_md
+        and green_md.index("Server Worker Tests (Node)") < green_md.index("Repo Hygiene & Static Checks") < green_md.index("Python Unit Tests (Windows)")
+    )
+
+    bad_reports = [
+        {
+            "job": "python-tests",
+            "name": "Python Unit Tests (Windows)",
+            "status": "failed",
+            "summary": "1 失败 </details><script>alert(1)</script>",
+            "duration_sec": 12.5,
+            "details": ["[失败] test_bad.py:\n<!-- fake -->\n</details><script>evil()</script>"],
+        },
+    ]
+    bad_md = ci_checks.render_ci_comment(
+        bad_reports,
+        head_sha="abcdef1234567890",
+        commit_subject="fix: test </details><!-- spoof -->\nsecond line",
+        run_url="https://github.com/org/repo/actions/runs/99",
+        repo="org/repo",
+        workflow_conclusion="failure",
+    )
+    marker_count = bad_md.count(ci_checks.CI_COMMENT_MARKER)
+    bad_ok = (
+        "### Failed" in bad_md
+        and "展开失败与告警明细" in bad_md
+        and "| Python Unit Tests (Windows) | 失败 |" in bad_md
+        and not any(em in bad_md for em in forbidden_emojis)
+        and "ℹ️" not in bad_md
+        and marker_count == 1
+        and "<!-- fake -->" not in bad_md
+        and "<!-- spoof -->" not in bad_md
+        and "<script" not in bad_md.lower()
+        and bad_md.count("</details>") == 2
+    )
+
+    info_md = ci_checks.render_ci_comment(
+        [],
+        head_sha="9999888877776666",
+        commit_subject="chore: cancelled run",
+        run_url="https://github.com/org/repo/actions/runs/100",
+        repo="org/repo",
+        workflow_conclusion="cancelled",
+    )
+    info_ok = (
+        "### ℹ️ Info" in info_md
+        and info_md.count("ℹ️") == 1
+        and "| CI 报告 | 未知 | 未收集到子任务报告 | - |" in info_md
+        and not any(em in info_md for em in forbidden_emojis)
+    )
+
+    # 2) find_sticky_comment_id 仅认 github-actions[bot] + 锚点，拒绝人类与 Claude 评论
+    comments = [
+        {"id": 101, "user": {"login": "octocat"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nspoofed human"},
+        {"id": 102, "user": {"login": "claude[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nclaude"},
+        {"id": 103, "user": {"login": "github-actions[bot]"}, "body": "unrelated bot comment"},
+        {"id": 104, "user": {"login": "github-actions[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nold"},
+        {"id": 105, "user": {"login": "github-actions[bot]"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nlatest"},
+        {"id": 106, "user": {"login": "evil-user"}, "body": f"{ci_checks.CI_COMMENT_MARKER}\nlatest spoof"},
+    ]
+    sticky_id = ci_checks.find_sticky_comment_id(comments)
+    sticky_none = ci_checks.find_sticky_comment_id(comments[:3])
+
+    # 3) ci_comment.yml YAML 合法、仅触发 workflow_run、不含 secrets. 且 persist-credentials: false
+    cc_raw = (ROOT / ".github" / "workflows" / "ci_comment.yml").read_text(encoding="utf-8")
+    cc_data = yaml.safe_load(cc_raw)
+    cc_on = cc_data.get("on", cc_data.get(True, {})) if isinstance(cc_data, dict) else {}
+    cc_steps = ((cc_data.get("jobs") or {}).get("comment") or {}).get("steps") or [] if isinstance(cc_data, dict) else []
+    cc_checkout_with = (cc_steps[0].get("with") or {}) if cc_steps else {}
+    cc_ok = (
+        isinstance(cc_data, dict)
+        and list(cc_on.keys()) == ["workflow_run"]
+        and "secrets." not in cc_raw
+        and "pull_request_target" not in cc_raw
+        and "length(" not in cc_raw
+        and cc_checkout_with.get("persist-credentials") is False
+    )
+
+    pulls_sample = [
+        {"number": 120, "head": {"sha": "aaaa1111"}},
+        {"number": 127, "head": {"sha": "bbbb2222"}},
+    ]
+    pr_match_ok = (
+        ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222") == 127
+        and ci_checks.find_pr_number_by_sha(pulls_sample, "cccc3333") is None
+        and ci_checks.find_pr_number_by_sha(pulls_sample, "") is None
+    )
+
+    # 4) run_python_tests(..., report_json=...) 产出合法 JSON 报告
+    rep_dir = tmp / "py_report_repo"
+    (rep_dir / "tests").mkdir(parents=True)
+    (rep_dir / "tests" / "test_ok.py").write_text("assert 2 + 2 == 4\n", encoding="utf-8")
+    (rep_dir / "tests" / "test_fail.py").write_text("assert False, 'boom'\n", encoding="utf-8")
+    rep_path = tmp / "out" / "ci-report-python.json"
+    rc_rep = ci_checks.run_python_tests(rep_dir, workers=2, timeout=30, report_json=rep_path)
+    rep_data = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.exists() else {}
+    rep_ok = (
+        rc_rep == 1
+        and rep_data.get("job") == "python-tests"
+        and rep_data.get("status") == "failed"
+        and isinstance(rep_data.get("duration_sec"), (int, float))
+        and isinstance(rep_data.get("details"), list)
+        and len(rep_data["details"]) == 1
+        and "test_fail.py" in rep_data["details"][0]
+    )
+
+    return {
+        "render_ci_comment 三态（Passed/Failed/ℹ️ Info）、零多余 emoji 与反注入转义符合预期": (
+            green_ok and bad_ok and info_ok,
+            (green_ok, bad_ok, info_ok),
+        ),
+        "find_sticky_comment_id 仅匹配 github-actions[bot] 最新锚点评论": (
+            sticky_id == 105 and sticky_none is None,
+            (sticky_id, sticky_none),
+        ),
+        "ci_comment.yml 合法、仅触发 workflow_run、不含 length()、零 secrets 且 persist-credentials: false": (
+            cc_ok,
+            (cc_on, cc_checkout_with),
+        ),
+        "find_pr_number_by_sha 精确匹配 head.sha 兜底 Fork PR": (
+            pr_match_ok,
+            (ci_checks.find_pr_number_by_sha(pulls_sample, "bbbb2222"),),
+        ),
+        "run_python_tests --report-json 产出合法 JSON 报告": (rep_ok, (rc_rep, rep_data)),
+    }
+
+
 def main() -> bool:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -297,6 +449,7 @@ def main() -> bool:
         checks.update(test_ruff(tmp))
         checks.update(test_claude_gate_and_yaml())
         checks.update(test_run_python_tests(tmp))
+        checks.update(test_ci_comment_and_reports(tmp))
 
     all_ok = True
     for name, (ok, detail) in checks.items():

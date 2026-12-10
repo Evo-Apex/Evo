@@ -23,13 +23,17 @@ jobs:
           node-version: "24"
 
       - name: Run all server/*.mjs test suites
+        id: tests
         run: |
           python3 - <<'PY'
+          import json
           import pathlib
           import re
           import subprocess
           import sys
+          import time
 
+          t0 = time.monotonic()
           root = pathlib.Path(".")
           entrypoints = sorted(
               [
@@ -48,7 +52,19 @@ jobs:
               if not re.search(rf"""import\(\s*["']\./{re.escape(m)}["']\s*\)""", team_runner)
           )
           if missing_imports:
-              print("ERROR: server/team/test.mjs is missing imports for:", missing_imports, file=sys.stderr)
+              msg = f"server/team/test.mjs 缺少导入：{missing_imports}"
+              print(f"ERROR: {msg}", file=sys.stderr)
+              pathlib.Path("ci-report-server.json").write_text(
+                  json.dumps({
+                      "job": "server-tests",
+                      "name": "Server Worker Tests (Node)",
+                      "status": "failed",
+                      "summary": msg,
+                      "duration_sec": round(time.monotonic() - t0, 1),
+                      "details": [f"[失败] {msg}"],
+                  }, ensure_ascii=False, indent=2),
+                  encoding="utf-8",
+              )
               sys.exit(1)
 
           other_tests = sorted(
@@ -60,17 +76,82 @@ jobs:
           for runner in all_runners:
               rel = runner.as_posix()
               print(f"\n==> node {rel}", flush=True)
-              proc = subprocess.run(["node", rel], check=False)
+              proc = subprocess.run(["node", rel], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+              if proc.stdout:
+                  print(proc.stdout, end="")
+              if proc.stderr:
+                  print(proc.stderr, end="", file=sys.stderr)
               if proc.returncode != 0:
                   print(f"FAILED: {rel} (exit {proc.returncode})", file=sys.stderr)
+                  combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-20:]
+                  pathlib.Path("ci-report-server.json").write_text(
+                      json.dumps({
+                          "job": "server-tests",
+                          "name": "Server Worker Tests (Node)",
+                          "status": "failed",
+                          "summary": f"{rel} 失败（退出码 {proc.returncode}）",
+                          "duration_sec": round(time.monotonic() - t0, 1),
+                          "details": [f"[失败] {rel}（退出码 {proc.returncode}）：\n" + "\n".join(combined)],
+                      }, ensure_ascii=False, indent=2),
+                      encoding="utf-8",
+                  )
                   sys.exit(proc.returncode)
           print("\nAll server test suites passed.")
+          pathlib.Path("ci-report-server.json").write_text(
+              json.dumps({
+                  "job": "server-tests",
+                  "name": "Server Worker Tests (Node)",
+                  "status": "passed",
+                  "summary": f"{len(all_runners)} 个服务端测试入口全部通过",
+                  "duration_sec": round(time.monotonic() - t0, 1),
+                  "details": [],
+              }, ensure_ascii=False, indent=2),
+              encoding="utf-8",
+          )
           PY
+
+      - name: Ensure server test report exists
+        if: always()
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          p = pathlib.Path("ci-report-server.json")
+          if not p.exists():
+              outcome = os.environ.get("TESTS_OUTCOME", "failure")
+              status = "passed" if outcome == "success" else "failed"
+              p.write_text(
+                  json.dumps({
+                      "job": "server-tests",
+                      "name": "Server Worker Tests (Node)",
+                      "status": status,
+                      "summary": f"服务端测试结束（步骤状态：{outcome}）",
+                      "duration_sec": 0.0,
+                      "details": [],
+                  }, ensure_ascii=False, indent=2),
+                  encoding="utf-8",
+              )
+          PY
+
+      - name: Upload server test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-report-server
+          path: ci-report-server.json
+          retention-days: 3
 
   repo-hygiene:
     name: Repo Hygiene & Static Checks
     runs-on: ubuntu-latest
     steps:
+      - name: Record job start time
+        run: echo "CI_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +166,7 @@ jobs:
         run: python -m pip install --no-cache-dir "pyyaml>=6,<7" "ruff>=0.11,<1"
 
       - name: Validate PR title format
+        id: title
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -109,6 +191,7 @@ jobs:
           PY
 
       - name: Validate YAML workflows, labels, and GitHub Issue Forms
+        id: yaml
         run: |
           python - <<'PY'
           import pathlib
@@ -217,12 +300,15 @@ jobs:
           PY
 
       - name: Check code/ never imports tests/
+        id: code_no_tests
         run: python .github/scripts/ci_checks.py code-no-tests
 
       - name: Check evo_tester isolation
+        id: tester_isolation
         run: python .github/scripts/ci_checks.py tester-isolation
 
       - name: Check supply-chain risks
+        id: supply_chain
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
@@ -234,6 +320,7 @@ jobs:
           fi
 
       - name: Run Ruff checks
+        id: ruff
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
@@ -245,6 +332,7 @@ jobs:
           fi
 
       - name: Advisory scan for AGENTS.md red-line APIs in code/ PR diff
+        id: redline
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -290,11 +378,77 @@ jobs:
           print(f"Advisory red-line scan finished ({hits} warning(s) emitted).")
           PY
 
+      - name: Write repo hygiene report
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_YAML: ${{ steps.yaml.outcome }}
+          OUTCOME_CODE_NO_TESTS: ${{ steps.code_no_tests.outcome }}
+          OUTCOME_TESTER_ISOLATION: ${{ steps.tester_isolation.outcome }}
+          OUTCOME_SUPPLY_CHAIN: ${{ steps.supply_chain.outcome }}
+          OUTCOME_RUFF: ${{ steps.ruff.outcome }}
+          OUTCOME_REDLINE: ${{ steps.redline.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import time
+
+          start_ts = float(os.environ.get("CI_JOB_START") or time.time())
+          duration = max(0.0, round(time.time() - start_ts, 1))
+          checks = [
+              ("YAML & Issue Forms", os.environ.get("OUTCOME_YAML", "")),
+              ("code-no-tests", os.environ.get("OUTCOME_CODE_NO_TESTS", "")),
+              ("tester-isolation", os.environ.get("OUTCOME_TESTER_ISOLATION", "")),
+              ("supply-chain", os.environ.get("OUTCOME_SUPPLY_CHAIN", "")),
+              ("ruff", os.environ.get("OUTCOME_RUFF", "")),
+              ("red-line scan", os.environ.get("OUTCOME_REDLINE", "")),
+          ]
+          failed_checks = [name for name, out in checks if out == "failure"]
+          passed_count = sum(1 for _, out in checks if out == "success")
+          job_status = os.environ.get("JOB_STATUS", "failure")
+          if failed_checks or job_status != "success":
+              status = "failed"
+              summary = f"检查失败：{', '.join(failed_checks) or job_status}"
+              details = [f"[失败] {name}（{out}）" for name, out in checks if out not in ("success", "skipped", "")]
+          else:
+              status = "passed"
+              summary = f"{passed_count} 项静态与规范检查全部通过"
+              details = []
+
+          pathlib.Path("ci-report-hygiene.json").write_text(
+              json.dumps({
+                  "job": "repo-hygiene",
+                  "name": "Repo Hygiene & Static Checks",
+                  "status": status,
+                  "summary": summary,
+                  "duration_sec": duration,
+                  "details": details,
+              }, ensure_ascii=False, indent=2),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload repo hygiene report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-report-hygiene
+          path: ci-report-hygiene.json
+          retention-days: 3
+
   python-tests:
     name: Python Unit Tests (Windows, No-Captures)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
+      - name: Record job start time
+        shell: pwsh
+        run: |
+          $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "CI_JOB_START=$ts" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -338,7 +492,56 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         run: |
           if ($env:BASE_SHA -and $env:HEAD_SHA) {
-            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA
+            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --report-json ci-report-python.json
           } else {
-            python .github/scripts/ci_checks.py run-python-tests
+            python .github/scripts/ci_checks.py run-python-tests --report-json ci-report-python.json
           }
+
+      - name: Ensure Python test report exists
+        if: always()
+        shell: pwsh
+        env:
+          SHOULD_RUN: ${{ steps.scope.outputs.should_run }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          @'
+          import json
+          import os
+          import pathlib
+          import time
+
+          p = pathlib.Path("ci-report-python.json")
+          if not p.exists():
+              start_ts = float(os.environ.get("CI_JOB_START") or time.time())
+              duration = max(0.0, round(time.time() - start_ts, 1))
+              should_run = os.environ.get("SHOULD_RUN", "")
+              job_status = os.environ.get("JOB_STATUS", "")
+              if should_run == "false":
+                  status = "skipped"
+                  summary = "本次变更未涉及 Python 代码、配置或测试文件，跳过 Python 单元测试。"
+              elif job_status == "success":
+                  status = "passed"
+                  summary = "Python 单元测试已完成"
+              else:
+                  status = "failed"
+                  summary = f"Python 单元测试异常结束（状态：{job_status or 'failure'}）"
+              p.write_text(
+                  json.dumps({
+                      "job": "python-tests",
+                      "name": "Python Unit Tests (Windows)",
+                      "status": status,
+                      "summary": summary,
+                      "duration_sec": duration,
+                      "details": [],
+                  }, ensure_ascii=False, indent=2),
+                  encoding="utf-8",
+              )
+          '@ | python -
+
+      - name: Upload Python test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-report-python
+          path: ci-report-python.json
+          retention-days: 3
