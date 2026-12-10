@@ -292,7 +292,6 @@ def restore_checks():
     restored = open_window(minimized=True, allowed=True)
     visible = open_window(minimized=False, allowed=True)
     denied = open_window(minimized=True, allowed=False)
-    flash = denied.FlashWindowEx.call_args
     return {
         "最小化时先用 SW_RESTORE 还原原来的状态，再请 Windows 激活窗口":
         restored.mock_calls == [mock.call.IsIconic(42), mock.call.ShowWindow(42, app_window.SW_RESTORE),
@@ -300,8 +299,7 @@ def restore_checks():
         "窗口已显示时只请求激活": visible.mock_calls == [mock.call.IsIconic(42), mock.call.SetForegroundWindow(42)]
         and not form.Show.called and not form.Activate.called,
         "托盘唤回时不临时置顶": not topmost.called,
-        "Windows 拒绝激活时停止任务栏闪烁": flash is not None
-        and flash.args[0]._obj.hwnd == 42 and flash.args[0]._obj.dwFlags == app_window.FLASHW_STOP,
+        "Windows 拒绝激活时保留系统的任务栏提示": denied.mock_calls == restored.mock_calls,
     }
 
 
@@ -330,39 +328,12 @@ def maximized_client_checks():
             (rect.left, rect.top, rect.right, rect.bottom) == (work.left, work.top, work.right, work.bottom)}
 
 
-def navigation_recovery_checks():
-    api = app_window.WindowApi("http://127.0.0.1:5001/")
-    browser = mock.Mock(Source=mock.Mock(Scheme="http", Authority="127.0.0.1:5001"))
-    form = mock.Mock(browser=mock.Mock(webview=browser), Visible=True)
-    api._window = mock.Mock(native=form)
-    disconnected = mock.Mock(IsSuccess=False, WebErrorStatus="Timeout")
-    with mock.patch.object(api, "_on_ui", side_effect=lambda callback: callback()), \
-         mock.patch.object(app_window, "_user32", mock.Mock(IsIconic=lambda _hwnd: False)):
-        api._on_navigation_completed(browser, disconnected)
-        api._bring_to_front()
-        api._bring_to_front()
-        connection_retry = browser.Reload.call_count == 1
-        api._on_navigation_completed(browser, disconnected)
-        api._on_navigation_starting(browser, None)
-        api._bring_to_front()
-        pending = browser.Reload.call_count == 1
-        browser.Source.Authority = "127.0.0.1:5000"
-        api._on_navigation_completed(browser, disconnected)
-        api._bring_to_front()
-        same_origin = browser.Reload.call_count == 1
-    return {
-        "本机面板连接超时后从托盘唤回时重新加载一次": connection_retry,
-        "正在加载时唤回不重复刷新": pending,
-        "不同端口的连接失败不重试": same_origin,
-    }
-
-
 def main():
     print("Evo 窗口的启动画面：网页出来之前不是一块黑")
     checks = {}
     for part in (style_checks, theme_checks, layout_checks, font_checks, draw_checks, api_checks, focus_checks):
         checks.update(part())
-    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks):
+    for part in (restore_checks, maximized_client_checks):
         checks.update(part())
     return report(checks)
 

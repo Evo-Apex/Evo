@@ -21,7 +21,6 @@ import sys
 import threading
 from ctypes import wintypes
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import webview
 
@@ -45,9 +44,7 @@ WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
 SWP_FRAME = 0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0010  # FRAMECHANGED，不动大小、位置、前后、焦点
 SW_RESTORE = 9
-FLASHW_STOP = 0
 FRAME_SUBCLASS_ID = 61
-PANEL_CONNECTION_ERRORS = {"ServerUnreachable", "Timeout", "ConnectionAborted", "ConnectionReset", "Disconnected", "CannotConnect"}
 
 _user32 = ctypes.WinDLL("user32")
 _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -84,25 +81,12 @@ class _MonitorInfo(ctypes.Structure):
                 ("dwFlags", wintypes.DWORD)]
 
 
-class _FlashInfo(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
-                ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
-
-
-_user32.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
-
-
 class WindowApi:
     """网页里的标题栏按钮、拖动、改大小，通过 window.pywebview.api.xxx() 调用这里。
     （下划线开头的属性和方法不会暴露给网页。）"""
 
-    def __init__(self, url=""):
+    def __init__(self):
         self._window = None
-        panel_url = urlsplit(url)
-        self._panel_origin = None
-        if panel_url.scheme == "http" and panel_url.hostname in ("127.0.0.1", "localhost"):
-            self._panel_origin = panel_url.netloc
-        self._retry_panel = False
         self._before_fullscreen = None  # 网页里的视频全屏之前窗口的样子：(WindowState, 平常的位置和大小)
         self._fullscreen_hooked = False
         self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
@@ -260,15 +244,6 @@ class WindowApi:
         Windows 只让刚被点过的程序这样做，新 Evo 是后台打开的，没有这个许可窗口会被别的程序挡住。"""
         _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY：到用户下一次按键、点鼠标为止
 
-    def _on_navigation_starting(self, sender, args):
-        self._retry_panel = False
-
-    def _on_navigation_completed(self, sender, args):
-        self._retry_panel = False
-        if not args.IsSuccess and str(args.WebErrorStatus) in PANEL_CONNECTION_ERRORS:
-            source = sender.Source
-            self._retry_panel = source is not None and source.Scheme == "http" and source.Authority == self._panel_origin
-
     def _bring_to_front(self):
         def go():
             form = self._form()
@@ -277,14 +252,7 @@ class WindowApi:
                 _user32.ShowWindow(hwnd, SW_RESTORE)  # Windows 会恢复成最小化前的普通或最大化状态
             elif not form.Visible:
                 form.Show()
-            if not _user32.SetForegroundWindow(hwnd):
-                # 用户已经切走或 Windows 拒绝激活时，清掉系统留下的任务栏提示。
-                info = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, FLASHW_STOP)
-                _user32.FlashWindowEx(ctypes.byref(info))
-            if self._retry_panel:
-                # 只有上一次本机面板导航因连接失败才重新加载，正常唤回保留正在看的页面。
-                self._retry_panel = False
-                form.browser.webview.Reload()
+            _user32.SetForegroundWindow(hwnd)  # Windows 拒绝激活时，保留系统的任务栏提示。
 
         self._on_ui(go)
 
@@ -365,7 +333,7 @@ def run(url, focus=None):
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
     webview.settings["ALLOW_DOWNLOADS"] = True  # 导出 CSV
-    api = WindowApi(url)
+    api = WindowApi()
     # 底色（网页画出来之前）和启动画面跟着面板上次的主题，浅色主题时不会先黑一下
     theme = splash.resolve_theme(app_settings.get("window_theme"))
     window = webview.create_window(
@@ -378,9 +346,6 @@ def run(url, focus=None):
         form = window.native
         _native_frame(form)  # 让任务栏第一次看到窗口时就能识别它可以最小化
         _set_corners(form, 2)
-        if api._panel_origin is not None:
-            form.browser.webview.NavigationStarting += api._on_navigation_starting
-            form.browser.webview.NavigationCompleted += api._on_navigation_completed
         try:
             api._splash = splash.Splash(form, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色

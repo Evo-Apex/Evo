@@ -27,6 +27,7 @@ import argparse
 import ctypes
 import hashlib
 import logging
+import mmap
 import multiprocessing
 import os
 import socket
@@ -109,6 +110,7 @@ def hold_app_mutex():
 
 
 SHOW_EVENT_NAME = f"Local\\EvoTrackerShow-{_INSTANCE_TAG}"  # 再次双击 Evo 时，用这个信号让已经在运行的 Evo 弹出窗口
+SHOW_PID_NAME = f"{SHOW_EVENT_NAME}-Pid"
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _k32.CreateEventW.restype = _k32.OpenEventW.restype = ctypes.c_void_p
 _k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
@@ -124,21 +126,42 @@ def ask_running_evo_to_show():
     handle = _k32.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
     if not handle:
         return False
-    # 双击启动的进程有前台权限，但命名事件不带托盘或窗口的进程号。
-    _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY：许可在用户下一次操作时失效
-    _k32.SetEvent(handle)
-    _k32.CloseHandle(handle)
-    return True
+    try:
+        try:
+            with mmap.mmap(-1, 4, tagname=SHOW_PID_NAME, access=mmap.ACCESS_READ) as owner:
+                pid = int.from_bytes(owner.read(4), "little")
+        except OSError:
+            pid = 0  # 读取失败时仍发送打开信号。
+        if 0 < pid < 0xFFFFFFFF:  # 旧版没有公布 PID 时读到 0；全 1 是 ASFW_ANY。
+            _user32.AllowSetForegroundWindow(pid)
+        return bool(_k32.SetEvent(handle))
+    finally:
+        _k32.CloseHandle(handle)
 
 
 def listen_for_show(callback):
     """在后台一直等"弹出窗口"的信号（用户又双击了 Evo），收到就调用 callback。"""
+    try:
+        owner = mmap.mmap(-1, 4, tagname=SHOW_PID_NAME)
+    except OSError:
+        owner = None
+    if owner is not None:
+        owner.write(os.getpid().to_bytes(4, "little"))
     handle = _k32.CreateEventW(None, False, False, SHOW_EVENT_NAME)  # 自动复位：收到一次就清掉
+    if not handle:
+        if owner is not None:
+            owner.close()
+        return
 
     def loop():
-        while True:
-            if _k32.WaitForSingleObject(handle, 1000) == 0:  # WAIT_OBJECT_0：收到信号
-                callback()
+        try:
+            while True:
+                if _k32.WaitForSingleObject(handle, 1000) == 0:  # WAIT_OBJECT_0：收到信号
+                    callback()
+        finally:
+            _k32.CloseHandle(handle)
+            if owner is not None:
+                owner.close()
 
     threading.Thread(target=loop, name="show-signal", daemon=True).start()
 
@@ -620,6 +643,7 @@ class PanelServer:
             self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
                                        daemon=True)
             self._window.start()
+            _user32.AllowSetForegroundWindow(self._window.pid)
             evo_usage.mark(self._window.pid, "window")
             threading.Thread(target=self._watch_window, args=(self._window, queue, url), name="window-watch",
                              daemon=True).start()

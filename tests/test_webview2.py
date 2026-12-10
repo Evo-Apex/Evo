@@ -12,12 +12,14 @@
 运行：python tests/test_webview2.py
 """
 
+import mmap
 import os
 import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -155,6 +157,7 @@ def tray_checks():
     panel._window.is_alive.return_value = True
     panel._focus = mock.Mock()
     calls = mock.Mock()
+    calls.AllowSetForegroundWindow.return_value = False
     calls.attach_mock(panel._focus, "focus")
     with mock.patch.object(panel, "_start_server", return_value="URL"), \
          mock.patch.object(evo_app, "_user32", calls):
@@ -167,8 +170,34 @@ def tray_checks():
         "装好了：记进日志；窗口关掉时照常算用户关了窗口，不打开浏览器":
         ok_logs == ["WebView2 装好了（版本 155）"] and ok_browser == [] and ok_closed == [True] and ok_again == "窗口",
         "窗口打不开（别的错误）：还是用浏览器": err_browser == ["URL"] and "打不开" in err_logs[0],
-        "用户再次打开 Evo：先授权给现有面板进程，再发送还原信号":
+        "托盘打开 Evo：只给现有面板进程授权，Windows 拒绝授权也会发出还原信号":
         restored == "URL" and calls.mock_calls == [mock.call.AllowSetForegroundWindow(123), mock.call.focus.set()],
+    }
+
+
+def show_signal_checks():
+    tag = f"Local\\Evo-Test-Show-{uuid.uuid4().hex}"
+    pid_tag = f"{tag}-Pid"
+    handle = evo_app._k32.CreateEventW(None, False, False, tag)
+    user32 = mock.Mock()
+    user32.AllowSetForegroundWindow.side_effect = lambda _pid: evo_app._k32.WaitForSingleObject(handle, 0) == 258
+    try:
+        with mock.patch.object(evo_app, "SHOW_EVENT_NAME", tag), mock.patch.object(evo_app, "SHOW_PID_NAME", pid_tag), \
+             mock.patch.object(evo_app, "_user32", user32):
+            with mmap.mmap(-1, 4, tagname=pid_tag) as owner:
+                owner.write(os.getpid().to_bytes(4, "little"))
+                notified = evo_app.ask_running_evo_to_show()
+                ready = evo_app._k32.WaitForSingleObject(handle, 0) == 0
+            pid_calls = user32.AllowSetForegroundWindow.call_args_list
+            user32.reset_mock()
+            legacy = evo_app.ask_running_evo_to_show()
+            legacy_ready = evo_app._k32.WaitForSingleObject(handle, 0) == 0
+    finally:
+        evo_app._k32.CloseHandle(handle)
+    return {
+        "再次双击 Evo：把前台权限交给发布 PID 的托盘进程，再发命名事件":
+        notified and ready and pid_calls == [mock.call(os.getpid())],
+        "旧版托盘只有命名事件：仍能收到打开请求": legacy and legacy_ready and not user32.mock_calls,
     }
 
 
@@ -297,7 +326,7 @@ def unblock_checks():
 def main():
     print("WebView2 检查：没有时问要不要装，不装就用浏览器，不用 IE 内核")
     checks = {}
-    for part in (detect_checks, install_checks, window_process_checks, tray_checks, panel_port_checks,
+    for part in (detect_checks, install_checks, window_process_checks, tray_checks, show_signal_checks, panel_port_checks,
                  renderer_checks, mime_checks, unblock_checks):
         checks.update(part())
     return report(checks)
