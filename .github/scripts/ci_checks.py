@@ -56,6 +56,20 @@ CI_SKIPPED_TESTS = frozenset({
     "test_wgc_capture.py",      # 需交互式桌面 WGC 句柄
 })
 
+CI_CONTRACT_TESTS: tuple[str, ...] = (
+    "test_ci_checks.py",
+    "test_claude_review_redact.py",
+)
+
+CI_ONLY_TRIGGER_FILES = frozenset({
+    ".github/workflows/ci_comment.yml",
+    ".github/workflows/claude_review.yml",
+    ".github/scripts/claude_review.py",
+    ".github/labels.yml",
+    "tests/test_ci_checks.py",
+    "tests/test_claude_review_redact.py",
+})
+
 PYTHON_TEST_TRIGGER_PREFIXES = (
     "code/",
     "tests/",
@@ -63,6 +77,8 @@ PYTHON_TEST_TRIGGER_PREFIXES = (
     "config/",
     "panel/",
     "assets/",
+    "server/",
+    "release/",
     ".github/scripts/ci_checks.py",
     ".github/workflows/ci.yml",
 )
@@ -71,6 +87,7 @@ PYTHON_TEST_TRIGGER_FILES = frozenset({
     "requirements.txt",
     "requirements-dev.txt",
     "pyproject.toml",
+    "CHANGELOG.md",
 })
 
 
@@ -338,20 +355,39 @@ def check_ruff(
     return errors
 
 
-def _should_run_python_tests(root: Path, base_sha: str, head_sha: str) -> tuple[bool, str]:
+def _classify_python_test_scope(
+    root: Path,
+    base_sha: str | None,
+    head_sha: str | None,
+    base_ref: str = "",
+) -> tuple[str, str]:
+    """按目标分支与 diff 范围判定单测档位：full（全量）/ ci_only（仅 CI 契约测试）/ skip（跳过）。"""
+    if str(base_ref or "").strip() == "main":
+        return "full", "目标分支为 main（发版合入），强制运行全量 Python 单元测试。"
+    if not (base_sha and head_sha):
+        return "full", "未指定 diff 范围，需运行全量 Python 单元测试。"
     proc = subprocess.run(
         ["git", "-c", "core.quotepath=false", "diff", "--name-only", f"{base_sha}...{head_sha}"],
         cwd=root,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        check=True,
+        errors="replace",
+        check=False,
     )
+    if proc.returncode != 0:
+        return "full", "无法计算 diff，保守运行全量 Python 单元测试。"
     changed = [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+    ci_only_hit: str | None = None
     for path in changed:
+        if path in CI_ONLY_TRIGGER_FILES:
+            ci_only_hit = ci_only_hit or path
+            continue
         if path in PYTHON_TEST_TRIGGER_FILES or path.startswith(PYTHON_TEST_TRIGGER_PREFIXES):
-            return True, f"命中测试触发路径：{path}"
-    return False, "本次变更未涉及 Python 代码、配置或测试文件，跳过 Python 单元测试。"
+            return "full", f"命中全量测试触发路径：{path}"
+    if ci_only_hit is not None:
+        return "ci_only", f"仅涉及附属 CI 文件：{ci_only_hit}"
+    return "skip", "未涉及代码或配置，跳过 Python 单测"
 
 
 def _run_single_python_test(root: Path, test_path: Path, timeout: int) -> tuple[str, int, str]:
@@ -428,13 +464,12 @@ def run_python_tests(
     timeout: int = 120,
     check_only: bool = False,
     report_json: Path | None = None,
+    base_ref: str = "",
 ) -> int:
-    """并发运行 tests/test_*.py（排除 CI_SKIPPED_TESTS），支持按 diff 跳过与 --check-only 判定。"""
+    """并发运行 tests/test_*.py（排除 CI_SKIPPED_TESTS），支持三档范围判定（full/ci_only/skip）。"""
     t0 = time.monotonic()
-    if base_sha and head_sha:
-        should_run, reason = _should_run_python_tests(root, base_sha, head_sha)
-    else:
-        should_run, reason = True, "未指定 diff 范围，需运行 Python 单元测试。"
+    mode, reason = _classify_python_test_scope(root, base_sha, head_sha, base_ref=base_ref)
+    should_run = mode != "skip"
 
     if check_only:
         print(reason)
@@ -442,6 +477,7 @@ def run_python_tests(
         if github_output:
             with open(github_output, "a", encoding="utf-8") as f:
                 f.write(f"should_run={'true' if should_run else 'false'}\n")
+                f.write(f"mode={mode}\n")
         return 0 if should_run else 2
 
     if not should_run:
@@ -454,8 +490,7 @@ def run_python_tests(
             details=[],
         )
         return 0
-    if base_sha and head_sha:
-        print(reason)
+    print(reason)
 
     tests_dir = root / "tests"
     if not tests_dir.exists():
@@ -470,9 +505,13 @@ def run_python_tests(
         )
         return 0
 
-    all_files = sorted(tests_dir.glob("test_*.py"))
-    to_run = [p for p in all_files if p.name not in CI_SKIPPED_TESTS]
-    skipped_count = len(all_files) - len(to_run)
+    if mode == "ci_only":
+        to_run = [tests_dir / name for name in CI_CONTRACT_TESTS if (tests_dir / name).is_file()]
+        skipped_count = 0
+    else:
+        all_files = sorted(tests_dir.glob("test_*.py"))
+        to_run = [p for p in all_files if p.name not in CI_SKIPPED_TESTS]
+        skipped_count = len(all_files) - len(to_run)
 
     if not to_run:
         summary = f"0 项测试运行（{skipped_count} 跳过）"
@@ -514,7 +553,10 @@ def run_python_tests(
         failed = still_failed
 
     retry_note = f"（含 {len(retried_passed)} 项串行复跑通过）" if retried_passed else ""
-    summary = f"{len(passed)} 通过{retry_note}，{skipped_count} 跳过，{len(failed)} 失败"
+    if mode == "ci_only":
+        summary = f"仅运行 CI 契约测试：{len(passed)} 通过{retry_note}，{len(failed)} 失败"
+    else:
+        summary = f"{len(passed)} 通过{retry_note}，{skipped_count} 跳过，{len(failed)} 失败"
     print(f"Python tests summary: {summary}")
 
     details: list[str] = []
@@ -579,7 +621,7 @@ def reports_from_github_jobs(jobs: list[dict]) -> list[dict]:
         "failure": ("failed", "检查失败，详见 View run"),
         "timed_out": ("failed", "运行超时"),
         "action_required": ("failed", "等待审批"),
-        "cancelled": ("unknown", "已取消"),
+        "cancelled": ("cancelled", "运行已取消，非代码失败"),
     }
     reports: list[dict] = []
     seen: set[str] = set()
@@ -723,7 +765,7 @@ def render_ci_comment(
 
     statuses = [str(r.get("status", "")).lower() for r in ordered]
     conclusion = (workflow_conclusion or "").strip().lower()
-    if any(s == "failed" for s in statuses) or conclusion == "failure":
+    if any(s == "failed" for s in statuses) or conclusion in ("failure", "timed_out"):
         status_heading = "### Failed"
     elif ordered and all(s in ("passed", "skipped") for s in statuses) and conclusion in ("", "success"):
         status_heading = "### Passed"
@@ -734,6 +776,7 @@ def render_ci_comment(
         "passed": "通过",
         "failed": "失败",
         "skipped": "跳过",
+        "cancelled": "已取消",
     }
 
     lines = [
@@ -944,6 +987,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_py_tests.add_argument("--root", type=Path, default=REPO_ROOT)
     p_py_tests.add_argument("--base-sha", default=None)
     p_py_tests.add_argument("--head-sha", default=None)
+    p_py_tests.add_argument("--base-ref", default="")
     p_py_tests.add_argument("--workers", type=int, default=4)
     p_py_tests.add_argument("--timeout", type=int, default=120)
     p_py_tests.add_argument("--check-only", action="store_true")
@@ -1003,6 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             check_only=args.check_only,
             report_json=args.report_json,
+            base_ref=args.base_ref,
         )
     elif args.command == "render-ci-comment":
         reports = load_ci_reports(args.reports_dir)
