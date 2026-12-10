@@ -1,7 +1,7 @@
 """录制台内核（tools/record_studio.py）：网页控制和开始 / 停止状态机。
 
 不用真 OBS：用假的 Studio 测四个网页路由；状态机只测状态切换，不启动编码。
-- 网页：首页有开始 / 停止并存 / 停止并删三个按钮；/status 回 JSON；三个 POST 调对 Studio 的方法
+- 网页：首页有开始 / 停止并存 / 停止并删三个按钮；/status 回 JSON（带当前跟随的设置）；三个 POST 调对 Studio 的方法
 - Studio：out_name 决定录像放哪（源码版 recordings、便携版 _record_test）；日志和秒数能从 /status 看到；
   重复开始、没在录时停止都只是提示，不会把状态弄乱；每次开录前重新读一次设置（改了 json 不用重启工具）
 
@@ -22,9 +22,13 @@ class FakeStudio:
         self.started = 0
         self.stopped = []
 
+    def refresh_options(self):
+        pass
+
     def snapshot(self):
         return {"status": "recording", "path": None, "error": None,
-                "encoder": "h264_texture_amf", "seconds": 3.5, "logs": ["[00:00:01] 开始录了"]}
+                "encoder": "h264_texture_amf", "settings": "编码 h264、画面 desktop、native 60 帧 best",
+                "seconds": 3.5, "logs": ["[00:00:01] 开始录了"]}
 
     def start(self, background=True):
         assert background is True
@@ -46,6 +50,7 @@ def test_web():
     status = client.get("/status").get_json()
     assert status["status"] == "recording" and status["seconds"] == 3.5
     assert status["encoder"] == "h264_texture_amf"
+    assert status["settings"].startswith("编码 h264")
 
     for path in ("/start", "/stop", "/abort"):
         assert client.post(path).status_code == 200
@@ -100,13 +105,23 @@ def test_reload_options_on_start():
         recorder.load_rules = lambda: {}
         sys.modules["recorder"] = recorder
 
-        new_options = SimpleNamespace(codec="h264", source="desktop", size="native", fps=60, quality="best")
+        seen = [SimpleNamespace(codec="h264", source="desktop", size="native", fps=60, quality="best")]
+
+        def factory():
+            return seen[0]
+
         studio = Studio(ROOT / ".dev" / "data", ROOT / ".dev" / "obs", "ffmpeg", object(),
-                        options_factory=lambda: new_options)
+                        options_factory=factory)
         studio._start_heartbeat = lambda: None  # 测试里不要起心跳线程
         studio.start(background=False)
-        assert studio.options is new_options
+        assert studio.options is seen[0]
         assert studio.status == "recording"
+
+        # 网页空闲时也要能看到刚改的设置
+        seen[0] = SimpleNamespace(codec="h264", source="window", size="native", fps=60, quality="small")
+        studio.status = "idle"
+        studio.refresh_options()
+        assert studio.options is seen[0] and "画面 window" in studio.settings_text()
     finally:
         for name, mod in old.items():
             if mod is None:
