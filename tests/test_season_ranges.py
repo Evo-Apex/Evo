@@ -278,6 +278,9 @@ def today_range_checks():
         out["今天：段位卡片是现在的段位；走势图两头写时间（不写\"N 局前\"）；\"查看全部\"去战绩页的本赛季"] = (
             "当前段位" in today and "黄金 IV" in today and "<polyline" in today and "21:00" in today and "01:00" in today
             and "局前" not in today and 'href="/matches">查看全部' in today)
+        out["今天：RP 走势上面有一句日评（+163：小赚）和依据；别的范围没有"] = (
+            'class="day-review day-review-good"' in today and "小赚" in today and "RP +163 · 2 局" in today
+            and 'class="day-review' not in home)
         stats = get("/stats?range=today")
         out["数据页\"我的\"：也有\"今天\"，卡片标题写\"今天\"，链接带着 range=today"] = (
             on(stats)[-1:] == ["今天"] and "传奇表现 · 今天" in stats and "range=today" in stats)
@@ -285,7 +288,7 @@ def today_range_checks():
         FakeNow.NOW = datetime(2026, 11, 6, 12, 0)
         empty = get("/?range=today")
         out["今天还没打：写明今天还没有对局、打完一局就会算进来，给本赛季、上赛季、全部的链接；段位卡片照样是现在的段位"] = (
-            "还没有对局，打完一局就会算进来" in empty and stat(empty, "统计局数") == "0" and "黄金 IV" in empty
+            "还没有对局，打完一局就会算进来" in empty and "还没开张" in empty and stat(empty, "统计局数") == "0" and "黄金 IV" in empty
             and re.search(r'range-empty-links">看看<a[^>]*href="/"[^>]*>本赛季</a>、<a[^>]*href="/\?range=last"[^>]*>上赛季</a>'
                           r'或<a[^>]*href="/\?range=all"', empty) is not None)
     finally:
