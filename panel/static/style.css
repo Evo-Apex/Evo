@@ -3269,3 +3269,37 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .msg-item { flex-wrap: wrap; }
   .msg-go { margin-left: 50px; }
 }
+
+/* ---------- 总览页：今日运势（overview.html 的 fortune_pick，fortune.py，2026-12-10）----------
+   "RP 走势"标题右边一个小按钮（样子和"自选日期"一样，小一号），点开是一张小签：运势大字、签文、宜 / 忌 / 幸运传奇。
+   好签绿色（--good）、凶签红色（--bad）、其余正常文字色（不只靠颜色：字就写着）。第一次点开先"抽签中…"晃一下 */
+.chart-card .card-head .fortune { margin-right: auto; }
+.fortune { position: relative; }
+.fortune > summary { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--card); color: var(--muted); font-size: 13px; white-space: nowrap; cursor: pointer; list-style: none; }
+.fortune > summary::-webkit-details-marker { display: none; }
+.fortune > summary:hover, .fortune[open] > summary { color: var(--text); }
+.fortune[open] > summary { background: var(--nav-on-bg); }
+.fortune > summary:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.fortune-chip { font-weight: 600; }
+.fortune-good { color: var(--good); }
+.fortune-bad { color: var(--bad); }
+.fortune-mid { color: var(--text); }
+.fortune-pop { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: 240px; padding: 16px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 12px 32px rgb(0 0 0 / 0.3); }
+.fortune-rolling { display: none; margin: 0; padding: 24px 0; text-align: center; color: var(--muted); }
+.fortune.rolling .fortune-rolling { display: block; animation: fortune-shake 0.35s ease-in-out infinite; }
+.fortune.rolling .fortune-result { display: none; }
+.fortune-result { animation: fortune-in 0.25s ease-out; }
+@keyframes fortune-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
+@keyframes fortune-in { from { opacity: 0; transform: translateY(4px); } }
+.fortune-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.fortune-level { font-size: 26px; font-weight: 700; letter-spacing: 2px; }
+.fortune-day { color: var(--muted); font-size: 12px; }
+.fortune-line { margin: 6px 0 12px; line-height: 1.6; }
+.fortune-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding-top: 12px; border-top: 1px solid var(--row-border); }
+.fortune-list > div { display: flex; gap: 10px; }
+.fortune-list dt { flex: none; width: 56px; color: var(--muted); }
+.fortune-list dd { display: flex; align-items: center; gap: 4px; margin: 0; }
+.fortune-note { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .fortune-result, .fortune.rolling .fortune-rolling { animation: none; } }
