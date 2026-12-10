@@ -14,7 +14,7 @@
 3. 新位置的 Evo 打开后（after_start）：数据库读得出来，就删掉旧位置里搬走的那些（只删搬走的和窗口缓存，别的不动；
    文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）。`_moved_from.json` 先校验结构
    （2026-12-06：`from` 只能是**有盘符**的本机路径（`paths.local_drive_absolute`：从 NAS 搬回本机时 NAS 上的旧数据
-   留着不删，删除不跨网络）、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认它就在旧文件夹里
+   留着不删，删除不跨网络，顶部照样提示一次旧的还在哪）、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认它就在旧文件夹里
    ——数据文件夹可能整个来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、记一行日志、照常启动
 改用那里已有的数据（use_existing）：不复制，只改指路文件、重新打开；现在的数据留在原处，不删。
 只有打包好的 Evo 能搬（用源码运行时数据在安装版的数据文件夹，见 source_run.py）。
@@ -484,16 +484,21 @@ def relaunch_args(argv, keep_background):
 def after_start(log, data_dir=None):
     """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。
     标记文件不对（2026-12-06：数据文件夹可能整个来自别人的电脑，这个文件里写什么就不能照什么做；
-    `from:null`、`items:[".."]`、绝对路径、网络路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。"""
+    `from:null`、`items:[".."]`、绝对路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。
+    `from` 是网络路径（从 NAS 搬回来）时不算写错：一样都不删，当作"旧的留着"，顶部说一句。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     marker = data_dir / MARKER
     if not marker.exists():
         return
     info = _read_json(marker)
-    problem = "读不出来（不是 JSON）" if info is None else _marker_problem(info, info.get("from") if isinstance(info, dict) else None)
-    if problem:
-        _reject_marker(marker, log, problem)
-        return
+    source = info.get("from") if isinstance(info, dict) else None
+    if _on_network(source):  # 从网络盘（NAS）搬回来：那边的旧数据留着不删、也不去连它，顶部照样说一句旧的还在哪
+        info["keep_old"] = True
+    else:
+        problem = "读不出来（不是 JSON）" if info is None else _marker_problem(info, source)
+        if problem:
+            _reject_marker(marker, log, problem)
+            return
     old = Path(info["from"])
     message = {"ok": True, "to": str(data_dir), "from": str(old), "kept": bool(info.get("keep_old")), "left": []}
     try:
@@ -515,6 +520,11 @@ def after_start(log, data_dir=None):
     app_settings.set_value(RESULT_KEY, message)
     app_settings.set_value(AUTO_FAILED_KEY, None)
     marker.unlink(missing_ok=True)
+
+
+def _on_network(source):
+    """_moved_from.json 的 from 是不是网络路径（`\\\\NAS\\Evo`）：光看写法，不去连那台机器。"""
+    return isinstance(source, str) and paths.local_absolute(source) and not paths.local_drive_absolute(source)
 
 
 def _marker_problem(info, old):
@@ -578,6 +588,8 @@ def delete_old(old, items, retry=DELETE_RETRY, log=None):
             same_parent = False
         if not same_parent:
             skip.append(name)
+            if path.exists():  # 玩家把它做成了联接（如截图挪到别的盘）：不跟过去删，顶部说一声没删掉
+                left.append(name)
             continue
         if not path.exists():
             continue

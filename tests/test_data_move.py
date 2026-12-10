@@ -24,6 +24,8 @@
 运行：python tests/test_data_move.py
 """
 
+import _winapi
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -249,7 +251,7 @@ def path_checks():
 
 
 def bad_marker_checks():
-    """2026-12-06：_moved_from.json 来自别人的数据文件夹（设置页"改用那份数据"只要 evo.db 打得开就通过），
+    """2026-12-06：_moved_from.json 可能跟着别人的数据文件夹一起进来（如直接放到 Evo.exe 旁边），
     不能让它删数据文件夹以外的目录，也不能让它一抛异常就崩（标记又不会被删，下次打开还崩）。"""
     out = {}
     new = make_data(fresh("b/new/Evo Tracker Data"))
@@ -260,7 +262,6 @@ def bad_marker_checks():
     cases = (
         ("from 写成 null", {"from": None, "items": []}),
         ("from 是相对路径", {"from": "..\\..\\victim", "items": []}),
-        ("from 是网络路径（要删的旧目录不跨网络）", {"from": "\\\\NAS\\Evo Tracker Data", "items": []}),
         ("from 是 \\\\?\\ 开头", {"from": f"\\\\?\\{victim}", "items": []}),
         ("from 指的文件夹不在了", {"from": str(ROOT / "b" / "不在"), "items": []}),
         ("from 里没有 data\\evo.db", {"from": str(ROOT / "b"), "items": []}),
@@ -292,6 +293,17 @@ def bad_marker_checks():
     out[f"from 是网络路径：光看字符串就拒了，不碰文件系统、不连 NAS（{said}）"] = (
         said is not None and "本机盘符路径" in said)
 
+    nas = "\\\\NAS\\share\\Evo Tracker Data"
+    data_move._write_json(marker, {"from": nas, "items": ["captures", "data"], "keep_old": False})
+    bad.unlink(missing_ok=True)
+    logs.clear()
+    with (mock.patch.object(data_move, "delete_old", _no_fs), mock.patch.object(paths, "same_path", _no_fs)):
+        data_move.after_start(logs.append, new)
+    result = data_move.take_result()
+    out[f"从网络盘搬回来：不删 NAS 上的旧数据、不去连它，顶部说旧的还在哪（{result}）"] = (
+        result is not None and result["ok"] and result["kept"] and result["from"] == nas and result["games"] == 3
+        and not marker.exists() and not bad.exists())
+
     old = make_data(fresh("b/old"))
     outside = make_data(fresh("b/outside"))
     logs.clear()
@@ -299,6 +311,16 @@ def bad_marker_checks():
     out["删旧位置：每一项都要是旧文件夹里的一项（带 .. 的跳过、记日志），正常的那几项照删"] = (
         not (old / "data").exists() and not (old / "webview").exists() and outside.exists()
         and (outside / "data").exists() and any("不是它里面的一项" in line for line in logs))
+
+    old, elsewhere = make_data(fresh("b/old3")), fresh("b/挪到别的盘的截图")
+    shutil.rmtree(old / "captures", ignore_errors=True)
+    elsewhere.mkdir(parents=True, exist_ok=True)
+    (elsewhere / "01.png").write_bytes(b"x")
+    _winapi.CreateJunction(str(elsewhere), str(old / "captures"))
+    left = data_move.delete_old(old, ["captures", "data"], log=logs.append)
+    out[f"旧位置里的截图文件夹是联接：不跟过去删，说没删掉（{left}）；别的照删"] = (
+        left == ["captures"] and (elsewhere / "01.png").is_file() and not (old / "data").exists())
+    os.rmdir(old / "captures")
     return out
 
 

@@ -31,7 +31,9 @@ def norm_checks():
     out["`\\\\.\\C:\\…` 也去掉前缀；`..` 解开；大小写不分"] = (
         paths.norm_path("\\\\.\\C:\\Windows") == "c:\\windows"
         and paths.norm_path("C:\\Games\\..\\Windows") == "c:\\windows")
-    out["`\\\\?\\UNC\\server\\share` 换成普通的 UNC 写法"] = paths.norm_path("\\\\?\\UNC\\server\\share") == "\\\\server\\share"
+    with mock.patch.object(paths.os.path, "realpath", lambda p: p):  # realpath 会真的去找 server 这台机器，等好几秒
+        unc = paths.norm_path("\\\\?\\UNC\\server\\share")
+    out["`\\\\?\\UNC\\server\\share` 换成普通的 UNC 写法"] = unc == "\\\\server\\share"
     out["inside：里面、它自己算；`\\\\?\\` 开头的照样看得出来在不在程序文件夹里；隔壁不算"] = (
         paths.inside("\\\\?\\C:\\Program Files\\Evo\\Evo Tracker Data", "C:\\Program Files\\Evo")
         and paths.inside("C:\\Program Files\\Evo", "C:\\Program Files\\Evo")
