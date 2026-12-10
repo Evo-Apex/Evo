@@ -2027,6 +2027,7 @@ def move_view():
     checked = session.pop("move_check", None)
     auto = data_move.auto_target()
     return {"blocked": data_move.blocker(), "check": checked, "name": paths.DATA_NAME,
+            "videos": data_move.recordings_in(paths.DATA_DIR),  # 有录像时说一句"录像不搬，也不删"
             "legacy": paths.DATA_SOURCE == "legacy", "auto_target": str(auto) if auto else None,
             "auto_failed": app_settings.get(data_move.AUTO_FAILED_KEY)}
 

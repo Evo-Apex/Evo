@@ -17,6 +17,8 @@
    留着不删，删除不跨网络，顶部照样提示一次旧的还在哪）、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认它就在旧文件夹里
    ——数据文件夹可能整个来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、记一行日志、照常启动
 改用那里已有的数据（use_existing）：不复制，只改指路文件、重新打开；现在的数据留在原处，不删。
+录像（数据文件夹里的 recordings）不跟着搬、也不删，可能有几百 GB（2026-12-10 用户定的）：搬之前在设置页说一句，
+搬完顶部说有几个、还在哪、怎么在录像页里看到。
 只有打包好的 Evo 能搬（用源码运行时数据在安装版的数据文件夹，见 source_run.py）。
 """
 
@@ -151,6 +153,15 @@ def _files(src):
             files.append(p.relative_to(src))
             total += p.stat().st_size
     return files, total
+
+
+def recordings_in(folder):
+    """数据文件夹的 recordings（录像的默认位置）里有几个录像：它们不跟着搬，要告诉玩家。数不出来算 0。"""
+    import recorder  # 用到才导入：托盘程序启动时这个文件导入得很早
+    try:
+        return len(recorder.video_files(Path(folder) / "recordings"))
+    except OSError:
+        return 0
 
 
 def _existing_ancestor(path):
@@ -300,6 +311,7 @@ def _run(src, target, use_existing, auto):
             items = move_files(src, target, progress=lambda done, total: _set(done=done, total=total),
                                on_verify=lambda: _set(phase="verifying"))
         _write_json(target / MARKER, {"from": str(src), "items": items, "keep_old": use_existing, "auto": auto,
+                                      "recordings": recordings_in(src),  # 现在就数：新的 Evo 不去连 NAS 上的旧位置
                                       "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
         write_pointers(target)
         _set(phase="restarting")
@@ -511,6 +523,11 @@ def after_start(log, data_dir=None):
             return
     old = Path(info["from"])
     message = {"ok": True, "to": str(data_dir), "from": str(old), "kept": bool(info.get("keep_old")), "left": []}
+    videos = info.get("recordings")
+    if type(videos) is int and videos > 0:  # 录像没有搬：顶部说有几个、还在哪
+        message["videos"] = videos
+        # 录像页看的是新位置的 recordings 时，才说"剪切到新位置"就能看到（设置里另选了录像保存位置的，剪过去也看不到）
+        message["videos_movable"] = not app_settings.get("recording_dir")
     try:
         games = _games(data_dir / "data" / "evo.db") if (data_dir / "data" / "evo.db").is_file() else 0
     except sqlite3.Error as e:

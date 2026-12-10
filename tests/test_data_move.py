@@ -8,6 +8,7 @@
 - 搬：复制、核对（文件大小、数据库局数），窗口缓存不搬；核对不过就删掉复制的、原来的不动
 - 指路文件：程序旁边和 C 盘各一份；搬回 C 盘默认位置时删掉 C 盘那份
 - 新位置的 Evo 打开后：只删旧位置里搬走的和窗口缓存，用户自己的文件不动；结果在窗口顶部说一次
+- 录像不跟着搬、也不删（2026-12-10）：旧位置有录像时，搬之前设置页说一句，搬完顶部说有几个、还在哪、怎么看到；没录像不说
 - 整个流程（假装是打包好的 Evo，托盘程序的几个动作换成记录）：Apex 开着不搬；搬的时候按住记录；搬完打开新的 Evo、退出
 - 老玩家：数据还在 C 盘旧的默认位置时自动搬到程序旁边；自动搬失败过、程序旁边已有数据时不自动搬
 - 用源码运行：安装版搬过家后，跟着 C 盘的指路文件找到新位置
@@ -76,6 +77,15 @@ def make_data(folder, games=3):
     (folder / "webview").mkdir()
     (folder / "webview" / "cache.bin").write_bytes(b"c" * 1000)
     return folder
+
+
+def add_videos(folder):
+    """往数据文件夹的 recordings 里放 3 个（假）录像：一个月份文件夹、一个高光文件夹；_ 开头的临时文件夹里的不算。"""
+    for rel in ("2026-12/a.mp4", "2026-12/b.mp4", "highlights/c.mp4", "_temp/d.mp4"):
+        video = Path(folder) / "recordings" / rel
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"v" * 10)
+    return 3
 
 
 def games_in(folder):
@@ -274,7 +284,35 @@ def after_start_checks():
     old = make_data(fresh("a/old2"))
     data_move._write_json(new / data_move.MARKER, {"from": str(old), "items": [], "keep_old": True})
     data_move.after_start(lambda _: None, new)
-    out["改用那里已有的数据：原来的一样都不删"] = games_in(old) == 3 and data_move.take_result()["kept"]
+    result = data_move.take_result()
+    out["改用那里已有的数据：原来的一样都不删"] = games_in(old) == 3 and result["kept"]
+    out[f"旧位置没有录像：不提录像（{result}）"] = "videos" not in result
+
+    old = make_data(fresh("a/old3"))
+    count = add_videos(old)
+    out[f"数得出旧位置有几个录像（{data_move.recordings_in(old)}），没有 recordings 文件夹算 0"] = (
+        data_move.recordings_in(old) == count and data_move.recordings_in(ROOT / "a" / "没有") == 0)
+    marker = {"from": str(old), "items": ["captures", "logs"], "keep_old": False, "recordings": count}
+    data_move._write_json(new / data_move.MARKER, marker)
+    data_move.after_start(lambda _: None, new)
+    result = data_move.take_result()
+    out[f"搬完：录像还在旧位置、一个没少，结果里写着有几个（{result}）"] = (
+        data_move.recordings_in(old) == count and result["videos"] == count and result["videos_movable"])
+    data_move._write_json(new / data_move.MARKER, marker)
+    app_settings.set_value("recording_dir", str(ROOT / "a" / "录像"))
+    try:
+        data_move.after_start(lambda _: None, new)
+    finally:
+        app_settings.set_value("recording_dir", None)
+    result = data_move.take_result()
+    out["另选了录像保存位置：照样说有几个，但不叫人剪切（剪过去录像页也看不到）"] = result["videos"] == count and not result["videos_movable"]
+    wrong = []
+    for value in ("3", -1, True, None, [3], 1.5):  # 标记可能是别人写的：不是正整数就当没有
+        data_move._write_json(new / data_move.MARKER, dict(marker, recordings=value))
+        data_move.after_start(lambda _: None, new)
+        if "videos" in (data_move.take_result() or {"videos": "没有结果"}):
+            wrong.append(value)
+    out[f"标记里录像个数写得不对：当没有，照常打开（{wrong}）"] = not wrong
     return out
 
 
@@ -410,6 +448,7 @@ def as_installed(src, exe, local, source="default"):
 def flow_checks():
     out = {}
     src, exe, local = make_data(fresh("f/E/Evo Tracker Data")), fresh("f/E/Evo Tracker"), fresh("f/local")
+    count = add_videos(src)
     patches = as_installed(src, exe, local)
     for p in patches:
         p.start()
@@ -432,6 +471,9 @@ def flow_checks():
             and games_in(target) == 3 and (target / data_move.MARKER).is_file()
             and paths.read_pointer(exe / "data_location.txt") == target
             and paths.read_pointer(local / "data_location.txt") == target)
+        marker = data_move._read_json(target / data_move.MARKER)
+        out[f"录像不搬：新位置没有，旧位置的还在，个数记给新的 Evo（{marker['recordings']}）"] = (
+            not (target / "recordings").exists() and data_move.recordings_in(src) == marker["recordings"] == count)
         out["搬的时候：面板问到的是\"正在重新打开\"，不让改别的（busy）"] = data_move.busy()
         with data_move._lock:
             data_move._job.clear()
@@ -529,6 +571,11 @@ def panel_checks():
         Hooks().connect()
         client.post("/data/check", data={"token": token, "folder": str(ROOT / "p" / "D")})
         page = client.get("/settings").get_data(as_text=True)
+        out["没有录像：设置页不提录像不搬"] = "录像不搬" not in page
+        add_videos(src)
+        client.post("/data/check", data={"token": token, "folder": str(ROOT / "p" / "D")})
+        page = client.get("/settings").get_data(as_text=True)
+        out["有录像：上面的说明、\"开始搬\"上面各说一句录像不搬也不删"] = page.count("搬好后删掉旧位置的数据（录像不搬，也不删）。") == 2
         out["\"下一步\"以后：展开、写出要搬到哪里、有\"开始搬\"按钮"] = (
             '<details class="move-data" id="data-move" open>' in page and "开始搬" in page
             and str(ROOT / "p" / "D" / "Evo Tracker Data") in page)
@@ -553,6 +600,27 @@ def panel_checks():
     finally:
         for p in patches:
             p.stop()
+
+    def banner(**fields):
+        """搬完以后顶部那一条的文字（去掉标签）。"""
+        app_settings.set_value(data_move.RESULT_KEY, dict({"ok": True, "to": "D:\\新", "from": "E:\\旧", "games": 3,
+                                                           "kept": False, "left": []}, **fields))
+        page = client.get("/").get_data(as_text=True)
+        found = re.search(r'<div class="flash flash-ok" role="status">(数据文件夹已经.*?)</div>', page)
+        return re.sub(r"<[^>]+>", "", found[1]) if found else None
+
+    look = "想在录像页里看，把 recordings 文件夹剪切到新位置。"
+    cases = (
+        ("搬完", {}, "数据文件夹已经搬到 D:\\新（3 局）。旧位置的数据已经删掉。", "12 个录像没有搬，还在 E:\\旧\\recordings。" + look),
+        ("有几样没删掉", {"left": ["captures", "logs"]}, "数据文件夹已经搬到 D:\\新（3 局）。旧位置有几样没删掉（captures、logs），可以自己删：E:\\旧",
+         "。12 个录像也在那里，别一起删了。" + look),
+        ("改用那里已有的数据", {"kept": True}, "数据文件夹已经改到 D:\\新（3 局）。原来位置的数据还在 E:\\旧，不用了可以自己删掉。",
+         "12 个录像也在那里，别一起删了。" + look),
+    )
+    for name, fields, plain, extra in cases:
+        said = [banner(**fields), banner(videos=12, videos_movable=True, **fields), banner(videos=12, videos_movable=False, **fields)]
+        out[f"顶部提示（{name}）：没录像和原来一样；有录像说还在哪；另选了录像保存位置不叫人剪切（{said[1]}）"] = (
+            said == [plain, plain + extra, plain + extra.removesuffix(look)])
     return out
 
 
