@@ -94,6 +94,8 @@ from ui_calibration.resolver import FAILURE_THRESHOLD, RoiResolver, is_official_
 from xp_page import numbers_moved, numbers_snapshot, read_rp, read_xp
 
 LATE_FIELDS = ("placement", "squad_kills")  # 总结页上晚 1–2 秒才滑进来的项
+STUCK_SECONDS, STUCK_READS = 4, 4  # 总结页看了这么多秒、读了这么多次还没读全：这套区域读不出来，换另一套
+ROI_CHECK_SECONDS = 2  # 隔多久看一次校准配置有没有变
 MODEL_IDLE_SECONDS = 120  # 识别模型闲置这么久就释放
 NO_SCREEN_WARNING_MINUTES = 45  # 这么久一个画面都没认出来，在日志里提醒（可能是游戏更新了界面，参照图过时了）
 STALE_WARNING_MINUTES = 2  # 这么久一张新画面都没截到，在日志里写一行（截屏卡住了，或者切出去了、屏幕没动；见 StaleWatch）
@@ -211,28 +213,36 @@ class SummaryWatcher:
         if self.done:
             return
         if self.visit is None:
-            self.visit = {"start": time.monotonic(), "last": None, "best": None, "core_stable": False, "memo": {}}
+            self.visit = {"start": time.monotonic(), "last": None, "best": None, "core_stable": False, "memo": {},
+                          "reads": 0, "stuck": False, "tried_ids": ()}
         visit = self.visit
-        overrides = None
+        overrides, size, aspect = None, frame.shape[1::-1], layout.game_aspect()
         if self.roi_resolver is not None:
-            height, width = frame.shape[:2]
-            resolved = self.roi_resolver.resolve_summary((width, height), self.cfg["language"],
-                                                         layout.game_aspect(), layout.bars(), cfg=self.cfg)
-            overrides = resolved.field_rois if resolved.active else None
+            resolved = self.roi_resolver.resolve_summary(size, self.cfg["language"], aspect, layout.bars(), cfg=self.cfg)
+            # 先用官方区域读，几秒还没读全再换校准过的区域；玩家自己保存的校准反过来，先用他的
+            calibrated = resolved.active and (not self.roi_resolver.official_first
+                                              or resolved.user_saved != visit["stuck"])
+            overrides = resolved.field_rois if calibrated else None
+            roi_ids = resolved.profile_ids if calibrated else ()
             revision = self.roi_resolver.revision
-            if (overrides, resolved.profile_ids, revision) != (
-                    visit.get("roi_overrides"), visit.get("roi_ids"), visit.get("roi_revision")):
-                # 新区域的读数从这一帧开始比较，旧区域的读数和缓存一起清掉。
-                visit.update(roi_overrides=overrides, roi_ids=resolved.profile_ids, roi_revision=revision,
-                             memo={}, last=None, best=None, core_stable=False)
+            if (overrides, roi_ids, revision) != (
+                    visit.get("roi_overrides"), visit.get("roi_ids", ()), visit.get("roi_revision")):
+                # 新区域的读数从这一帧开始比较，旧区域的缓存清掉；先前读得最全的那一次留着，新区域读得更全才换
+                visit.update(roi_overrides=overrides, roi_ids=roi_ids, roi_revision=revision,
+                             memo={}, last=None, core_stable=False)
+            if calibrated:
+                visit["tried_ids"] = roi_ids
         results, problems = read_summary(self.engine, frame, self.cfg, memo=visit["memo"], roi_overrides=overrides)
         reused = sum(bool(r.get("reused")) for r in results.values())
         self.fields_reused += reused
         self.fields_read += len(results) - reused
         values = {name: r["value"] for name, r in results.items()}
         filled = sum(v is not None for v in values.values())
-        if visit["best"] is None or filled >= visit["best"][0]:
-            visit["best"] = (filled, results, problems, frame.copy(), now)
+        visit["reads"] += 1
+        regions = {name: visit.get(name) for name in ("roi_overrides", "roi_ids", "roi_revision")}
+        if visit["best"] is None or filled > visit["best"][0] or (
+                filled == visit["best"][0] and regions == visit["best_regions"]):
+            visit["best"], visit["best_regions"] = (filled, results, problems, frame.copy(), now), regions
         complete = all(values[k] is not None for k in KEY_FIELDS)
         # 除名次、小队总击杀以外的数字都读到了，且和上一次相同
         core = {k: v for k, v in values.items() if k not in LATE_FIELDS}
@@ -249,11 +259,18 @@ class SummaryWatcher:
             self._record(results, problems, frame, now, champion=champion,
                          summary_mode=detect_mode(self.engine, frame, self.cfg, visit["memo"]))
             self.done = True
+            if self.roi_resolver is not None and not overrides:
+                self.roi_resolver.note_official("summary", size, aspect, True)
             if self.on_read is not None:
                 self.on_read(now)
         elif time.monotonic() - visit["start"] > self.timeout:
             self._record_best(f"在总结页等了 {self.timeout:g} 秒，数字仍没读全或不稳定，请核对")
             self.done = True
+        elif (self.roi_resolver is not None and not complete and not visit["stuck"] and visit["reads"] >= STUCK_READS
+              and time.monotonic() - visit["start"] >= STUCK_SECONDS):
+            visit["stuck"] = True
+            if not overrides:
+                self.roi_resolver.note_official("summary", size, aspect, False)
         visit["last"] = values
 
     def finish(self):
@@ -350,19 +367,20 @@ class SummaryWatcher:
 
     def _record_roi_result(self, results, frame, champion, *, count_failure=True):
         """更新本局采用的配置，回看同一局时只用完整读数清零。"""
-        roi_ids = self.visit.get("roi_ids") if self.visit else None
+        roi_ids = self.visit.get("tried_ids") if self.visit else None
         if not roi_ids:
             return
+        used = bool(self.visit.get("roi_ids"))  # 存下的读数是用这份配置读的，不是官方区域读的
         missing = {name for name in KEY_FIELDS if results[name]["status"] != "ok" or results[name]["value"] is None}
         if missing == {"placement"} and "banner" in self.cfg:
             if champion or is_champion(self.engine, frame, self.cfg, self.visit["memo"],
                                        roi_overrides=self.visit["roi_overrides"]):
                 missing.clear()
-        if missing and not count_failure:
+        if not count_failure and (missing or not used):
             return
-        if self.roi_resolver.record_summary_result(roi_ids, not missing, revision=self.visit["roi_revision"]):
+        if self.roi_resolver.record_result(roi_ids, used and not missing, revision=self.visit["roi_revision"]):
             self.log(f"           UI 校准连续 {FAILURE_THRESHOLD} 局未能正确读出总结页关键项，"
-                     "本次运行已暂停使用对应配置，改用其他已验证区域或官方区域。原配置已保留，可在识别校准中心重新验证")
+                     "已暂停使用对应配置，改用其他已验证区域或官方区域。原配置已保留，可在识别校准中心重新验证")
             if self.on_roi_fallback is not None:
                 self.on_roi_fallback()
 
@@ -452,6 +470,7 @@ class SummaryWatcher:
         """数字没等到读全：用这次停留里读得最全的一次存下（会标记待确认）。
         如果只是名次还没滑进来、其他数字已经连续两次一致，就只标"名次没读到"（经验值页、淘汰画面可以补上），不加 note。"""
         _, results, problems, frame, when = self.visit["best"]
+        self.visit.update(self.visit["best_regions"])  # 队友、名字也用读得最全那一次的区域
         self._record(results, problems, frame, when, None if self.visit["core_stable"] else note,
                      summary_mode=detect_mode(self.engine, frame, self.cfg, self.visit["memo"]))
 
@@ -765,6 +784,8 @@ class ScreenWatcher:
         self.busy = busy
         self.on_read = on_read
         self.xp_regions = xp_regions
+        self.xp_user_regions = False  # 经验值页的校准区域是玩家自己保存的：先用它读（平时先用官方区域）
+        self.on_xp_official = None  # 官方区域读出了经验值页的 RP 时调用（官方区域(截图)）
         self.xp_environment = None
         self.current = None  # 现在停在哪个画面（None = 都不是）
         self.last = None  # 这个画面最近的一帧和时间，离开时存下来
@@ -854,9 +875,15 @@ class ScreenWatcher:
         self.xp_read_at = tick
         if self.xp_regions is not None and calibrated_rois is None:
             rois = self.xp_regions(frame, self.xp_environment, probe=True)
-        rp, known = read_rp(self.engine, frame, self.xp_cfg, field_rois=rois)
-        if rp is None:
+        # 刚在这一页校准出来的（官方区域认不出这一页）先用它读
+        for rois in self._xp_orders(rois, calibrated_first=calibrated_rois is not None):
+            rp, known = read_rp(self.engine, frame, self.xp_cfg, field_rois=rois)
+            if rp is not None:
+                break
+        else:
             return  # 顶部的数字和三个合计还对不上：动画多半还没播完
+        if rois is None and self.on_xp_official is not None:
+            self.on_xp_official(frame)
         self.log(f"[{now:%H:%M:%S}] 经验值页的数字停下了，RP {rp:+d} 对上了")
         if self.on_read is not None and self.post.xp_pending():
             self.on_read(now)
@@ -871,6 +898,12 @@ class ScreenWatcher:
         if first_full and self.on_read is not None:
             self.on_read(now)  # 这一局第一次读全（上面没响过的话，比如在大厅里打开的、只有经验值页的局）
 
+    def _xp_orders(self, rois, *, calibrated_first=False):
+        """经验值页先后用哪几套区域读：先官方的，读不出来再用校准过的；玩家自己保存的校准反过来。"""
+        if not rois:
+            return (None,)
+        return (rois, None) if self.xp_user_regions or calibrated_first else (None, rois)
+
     def _read_held(self):
         """识别先留着的经验值页最后一帧（总结页正在读时不读）。"""
         if self.held is None or self.busy():
@@ -878,7 +911,12 @@ class ScreenWatcher:
         frame, path, when, environment, cfg = self.held
         self.held = None
         rois = self.xp_regions(frame, environment, probe=True, exiting=True) if self.xp_regions is not None else None
-        reading, problems = read_xp(self.engine, frame, cfg, field_rois=rois)
+        tries = []
+        for rois in self._xp_orders(rois):
+            tries.append(read_xp(self.engine, frame, cfg, field_rois=rois))
+            if not tries[-1][1]:
+                break
+        reading, problems = min(tries, key=lambda read: len(read[1]))
         if self.post.on_xp(reading, problems, path, when) and self.on_read is not None:
             self.on_read(when)
 
@@ -1184,7 +1222,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     # clock 用 lambda 包一层：测试时会把本文件的 time 换成假时钟
     engine = LazyEngine(SMALL_CROP_PARAMS, MODEL_IDLE_SECONDS, clock=lambda: time.monotonic(), log=log)
     detector = GameScreens(engine, log=lambda message: log(f"[{datetime.now():%H:%M:%S}] {message}"))
-    roi_resolver = RoiResolver()
+    roi_resolver = RoiResolver(official_first=True, check_seconds=ROI_CHECK_SECONDS, clock=lambda: time.monotonic())
 
     def calibration_milestone(milestone, _size):
         sound, message = {
@@ -1200,6 +1238,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                                       on_milestone=calibration_milestone, clock=lambda: time.monotonic())
     refresh_rois = True
     screen_rois = {}
+    hud_seen, hud_counted, hud_profiles = False, 0, ()  # 这一局认出过自己的传奇没有、算到第几局；对局界面用的是哪几份校准
 
     def refresh_summary_rois():
         nonlocal refresh_rois, live_cal
@@ -1217,19 +1256,24 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         detector.set_roi_overrides(overrides, language)
 
     def xp_regions(frame, environment, *, probe=False, exiting=False):
-        nonlocal live_cal
+        nonlocal live_cal, in_match, other
         if environment is None:
             return None
         language, ratio, bars = environment
         resolved = None
-        if probe:
+        if probe and not in_match.active:  # 对局中不跑校准（原则 2）
             resolved = live_cal.maybe_calibrate_xp(frame, screen="xp", language=language, bars=bars, aspect=ratio,
                                                   now_ts=time.monotonic(), exiting=exiting)
             if resolved is not None:
                 set_screen_roi(language, resolved, "xp_screen")
         if resolved is None:
             resolved = roi_resolver.resolve_xp(frame.shape[1::-1], language, ratio, bars)
+        other.xp_user_regions = resolved.user_saved or not roi_resolver.official_first
         return resolved.field_rois or None
+
+    def note_official(page, frame, success=True):
+        """官方区域读了一次这个画面：读出来没有（读得出来的画面不用校准，见 resolver.official_regions_fail）。"""
+        roi_resolver.note_official(page, frame.shape[1::-1], layout.game_aspect(), success)
 
     def finish_hud_calibration():
         nonlocal in_match, live_cal
@@ -1267,13 +1311,15 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                              on_roi_fallback=refresh_summary_rois)
 
     def screens_busy():
-        nonlocal summary, in_match
-        return summary.waiting or in_match.active
+        nonlocal summary
+        return summary.waiting
 
     other = ScreenWatcher(engine, detector.cfg, load_config("xp.json", lang), load_config("match_start.json", lang),
                           load_config("eliminated.json", lang), post, run_dir, log, keep_all=keep,
                           busy=screens_busy,
                           on_read=cues.xp_read, xp_regions=xp_regions)
+    other.on_xp_official = partial(note_official, "xp")
+
     def save_hud(frame, name):
         path = screenshots.path_for(run_dir, name)
         _shot(path, frame, log)
@@ -1284,7 +1330,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
 
     in_match = InMatchWatcher(hud, post, log, name_cfg, save=save_hud,
                               keep_all=keep_screens, before_hand_over=before_hud_hand_over)
-    lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
+    lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log,
+                         on_official=partial(note_official, "lobby"))
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
     packs = PackWatcher(engine, conn, log, roi_resolver=roi_resolver, auto_calibrator=live_cal)
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
@@ -1443,22 +1490,25 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                         set_screen_roi(candidate, roi_resolver.resolve_lobby(size, candidate, game_ratio, bars),
                                        "lobby_screen")
                         set_screen_roi(candidate, roi_resolver.resolve_xp(size, candidate, game_ratio, bars), "xp_screen")
-                    hud.field_rois = roi_resolver.resolve_hud(size, lang, game_ratio, bars).field_rois
+                    hud_resolved = roi_resolver.resolve_hud(size, lang, game_ratio, bars)
+                    hud.field_rois, hud_profiles = hud_resolved.field_rois, hud_resolved.profile_ids
                 elif in_match.active and environment != roi_environment and screen_rois:
                     # 尺寸改变时先沿用官方区，离开对局后再读配置仓库。
-                    hud.field_rois = {}
+                    hud.field_rois, hud_profiles = {}, ()
                     for candidate in screen_rois:
                         detector.set_roi_overrides(None, candidate)
                     screen_rois.clear()
                     refresh_rois = True
                 own_legend = hud.own_legend(frame) if in_match.active else None
+                hud_seen = hud_seen or own_legend is not None
                 screen = None if own_legend is not None else detector.detect(frame)
                 if detector.lang != lang:
                     lang = detector.lang
                     use_language(lang)
                     refresh_summary_rois()
                     if not in_match.active:
-                        hud.field_rois = roi_resolver.resolve_hud(size, lang, game_ratio, bars).field_rois
+                        hud_resolved = roi_resolver.resolve_hud(size, lang, game_ratio, bars)
+                        hud.field_rois, hud_profiles = hud_resolved.field_rois, hud_resolved.profile_ids
                 slow.lap("认画面")
                 match_updated = False
                 if screen in END_SCREENS and in_match.active:
@@ -1495,10 +1545,12 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                         if calibrated is not None:
                             set_screen_roi(lang, calibrated, "lobby_screen")
                             lobby_rois = calibrated.field_rois
+                            lobby.user_regions = calibrated.user_saved or not roi_resolver.official_first
                 if screen is not None or in_match.active or sampled_hud or seasons.on or packs.active:
                     live_cal.reset_page_probe_baseline()
                 if in_match.active or sampled_hud:
                     live_cal.reset_probe_baseline()
+                    live_cal.restart_probes()
                 elif feed.fresh and not seasons.on and (screen is not None or not packs.active):
                     calibrated = live_cal.maybe_calibrate_summary(frame, screen=screen, in_match=False, language=lang,
                                                                   bars=bars, aspect=game_ratio, now_ts=tick)
@@ -1516,6 +1568,14 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if on_summary or not match_updated:
                     summary.update(on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
+                if summary.saved != hud_counted:  # 又存下一局：这一局里认出过自己的传奇没有（看对局界面的区域好不好用）
+                    if hud_profiles:
+                        if roi_resolver.record_result(hud_profiles, hud_seen):
+                            log("           对局界面的校准连续几局没认出来，已暂停使用，改用官方区域")
+                            refresh_rois = True
+                    else:
+                        note_official("hud", frame, hud_seen)
+                    hud_seen, hud_counted = False, summary.saved
                 slow.lap("总结页")
                 if screen in ("match_start", "lobby"):
                     summary.catch_up()  # 存总结页时先留着的队友、名字：回到大厅、下一局开局时读，在交对局中的数据之前
@@ -1539,7 +1599,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                     live_cal.finish_match_calibration()
                 slow.lap("经验值页、开局和上一局收尾")
                 if screen == "lobby" and not in_match.active and lobby_rois is None and not lobby.done:
-                    lobby_rois = roi_resolver.resolve_lobby(size, lang, game_ratio, bars).field_rois or None
+                    lobby_resolved = roi_resolver.resolve_lobby(size, lang, game_ratio, bars)
+                    lobby_rois = lobby_resolved.field_rois or None
+                    lobby.user_regions = lobby_resolved.user_saved or not roi_resolver.official_first
                 lobby.update(screen, frame, now, field_rois=lobby_rois)
                 slow.lap("大厅")
                 if seasons.on and feed.fresh:
@@ -1608,7 +1670,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         step("交这一局的数据", post.finish)
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
-        live_cal.discard_hud_frames()
+        step("放掉留着的对局截图", live_cal.discard_hud_frames)
         step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
         step("收占用统计", lambda: meter.finish(total()))
         step("收游戏画面比例", aspect.reset)

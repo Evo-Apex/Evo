@@ -28,6 +28,7 @@ from ui_calibration import (
     bars_to_content_rect, build_calibration_status, official_pack_boxes, official_summary_boxes,
     set_onboarding_dismissed,
 )
+from ui_calibration.health import CalibrationHealth
 from ui_calibration.models import PAGE_FIELDS as EDITABLE_FIELDS, packs_rule_fingerprint, validate_profile_id
 from ui_calibration.pack_calibrate import PACK_FIELD_LABELS
 from ui_calibration.profile_store import MAX_IMPORT_BYTES
@@ -548,6 +549,7 @@ def save_profile():
         profile = CalibrationProfile.from_dict(data)
         if page_type in OFFICIAL_PAGE_BOXES and profile.fields.keys() - set(EDITABLE_FIELDS[page_type]):
             return _error("识别字段必须属于当前页面")
+        profile.metadata["saved_in_calibration_center"] = True  # 玩家自己存的：识别时先用它（见 resolver.is_user_calibration）
         store.save(profile)
         count = len(store.list_backups(profile.profile_id))
     return jsonify(ok=True, profile=profile.to_dict(), backups_count=count)
@@ -575,6 +577,7 @@ def reset_profile():
             matches = (profile and profile.page_type == page_type and (language is None or language == profile.language)
                        and (resolution is None or resolution == profile.resolution))
             deleted = int(bool(matches) and store.delete(profile_id))
+        CalibrationHealth(store.root).forget_page(page_type)  # 恢复默认：重新从官方区域读起，不会马上又校准回来
     return jsonify(ok=True, deleted=deleted)
 
 

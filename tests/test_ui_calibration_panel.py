@@ -41,6 +41,7 @@ from ui_calibration.models import PACK_FIELDS, SUMMARY_EDITABLE_FIELDS
 from ui_calibration.teammates_roi import TEAMMATE_FIELD_NAMES
 from ui_calibration.worker import MAX_REQUEST_BYTES, execute_request
 
+REAL_CALIBRATION_NEEDED = state.calibration_needed
 URL = "/tools/ui-calibration"
 ONBOARDING_STATUS = "/api/ui-calibration/onboarding-status"
 ONBOARDING_DISMISS = "/api/ui-calibration/onboarding-dismiss"
@@ -98,6 +99,8 @@ class PanelTests(unittest.TestCase):
         self.captures.mkdir()
         self.enterContext(patch.dict(self.app.config, DB=self.db, TESTING=True))
         self.enterContext(patch.multiple(paths, DATA_DIR=self.root, DB_DIR=self.db.parent, CAPTURES_DIR=self.captures))
+        # 下面多数项看的是需要校准时（官方区域读不出来）的提示；平时不提示见 test_official_regions_hide_prompts
+        self.enterContext(patch.object(state, "calibration_needed", return_value=True))
         self.rois = {name: box["pixel_roi"] for name, box in official_summary_boxes(SIZE, "en").items()}
 
     def post(self, path, **data):
@@ -138,6 +141,31 @@ class PanelTests(unittest.TestCase):
                                                official_fingerprint=fingerprint))
         ready = self.onboarding_status()
         state.record_calibrated(page, size, profile_id, has_summary=ready["summary_ready"], has_pack=ready["pack_ready"])
+
+    def test_official_regions_hide_prompts(self):
+        from ui_calibration.health import CalibrationHealth
+
+        with patch.object(state, "calibration_needed", REAL_CALIBRATION_NEEDED):
+            status = self.onboarding_status()
+            self.assertFalse(status["should_show_onboarding"] or status["calibration_needed"])
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False)
+            self.save_auto_profile("summary", SIZE)
+            status = self.onboarding_status()
+            self.assertFalse(status["should_show_onboarding"] or status["resolution_changed"]
+                             or status["prompt_pack_after_match"] or status["needs_ranked_calibration"])
+            html = self.client.get("/").get_data(as_text=True)
+            self.assertNotIn("data-cal-onboarding", html)
+            self.assertNotIn('data-cal-pack-prompt role="status">', html)
+            health = CalibrationHealth(ProfileStore().root)
+            for _ in range(3):
+                health.note_official("summary", SIZE, None, False)
+            self.assertTrue(self.onboarding_status()["prompt_pack_after_match"])
+            health.note_official("summary", SIZE, None, True)
+            self.assertFalse(self.onboarding_status()["prompt_pack_after_match"])
+            odd = (1920, 1320)
+            state.record_resolution_seen(odd, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 11, "16:11", False, 0))
+            self.assertTrue(self.onboarding_status()["needs_ranked_calibration"])
 
     def test_first_open_and_onboarding_status(self):
         status = self.onboarding_status()

@@ -8,11 +8,12 @@ from threading import RLock
 
 import paths
 
+from .health import CalibrationHealth
 from .models import HUD_FIELDS, LOBBY_FIELDS, SUMMARY_FIELDS, XP_FIELDS, CalibrationValidationError, packs_rule_fingerprint
 from .pack_calibrate import PACK_FIELD_LABELS
 from .profile_store import ProfileStore, _atomic_write
 from .resolver import (PAGE_FINGERPRINTS, count_inapplicable_profiles, detect_target_aspect, is_official_aspect,
-                       matches_profile_aspect)
+                       matches_profile_aspect, official_regions_fail)
 
 _LOCK = RLock()
 _PAGES = {"summary": "战绩总结页", "pack": "开箱页", "lobby": "大厅", "xp": "经验值页", "hud": "对局界面",
@@ -132,6 +133,11 @@ def record_calibrated(page_type: str, screen_size, profile_id: str, *, has_summa
         return save_state(state, state_path)
 
 
+def calibration_needed(store, size, aspect) -> bool:
+    """这种画面上官方区域读不出总结页（或者还没试过的非官方比例）：才需要校准，才提示玩家。"""
+    return bool(size) and official_regions_fail(CalibrationHealth(store.root), "summary", tuple(size), aspect)
+
+
 def build_calibration_status(store=None, state_path=None, *, screen_size=None, aspect=None) -> dict:
     """汇总可以启用的已验证区域，以及当前尺寸的引导状态。"""
     state = load_state(state_path)
@@ -184,11 +190,13 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
                     if len(missing) < len(pack_reward_missing):
                         pack_reward_missing = missing
     ready = {f"{page}_ready": current in values for page, values in sizes.items()}
+    # 官方区域读得出来（官方支持的比例平时都是）就不用校准，也不提示玩家
+    needed = calibration_needed(store, current, effective_aspect)
     pending = [page for page in ("summary", "pack") if not ready[f"{page}_ready"]]
     core_ready = all(ready[f"{page}_ready"] for page in _PAGE_EVIDENCE)
-    prompt_pack_after_match = not ready["pack_ready"] and (ready["summary_ready"] or ready["hud_ready"] or core_ready)
+    prompt_pack_after_match = needed and not ready["pack_ready"] and (ready["summary_ready"] or ready["hud_ready"] or core_ready)
     pending_core_types = [page for page in _PAGE_EVIDENCE if not ready[f"{page}_ready"]]
-    needs_ranked_calibration = unadapted and not core_ready
+    needs_ranked_calibration = needed and unadapted and not core_ready
     pack_any_reward_ready = ready["pack_ready"] and current in pack_any_reward_sizes
     return {**state, **ready, "current_screen_size": list(current) or None,
             "both_ready": not pending, "all_ready": all(ready.values()), "pending_types": pending,
@@ -199,5 +207,7 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
             "full_ready": core_ready and pack_any_reward_ready,
             **{f"{page}_sizes": [list(size) for size in sorted(sizes[page])]
                for page in sizes},
-            "should_show_onboarding": needs_ranked_calibration or (bool(pending) and not state["onboarding_dismissed"]),
-            "resolution_changed": state["resolution_changed"] and bool(pending)}
+            "calibration_needed": needed,
+            "should_show_onboarding": needs_ranked_calibration or (
+                needed and bool(pending) and not state["onboarding_dismissed"]),
+            "resolution_changed": needed and state["resolution_changed"] and bool(pending)}

@@ -30,7 +30,7 @@ from legends import LegendDetector
 from pack_vision import PackScreenDetector
 from pack_ocr import Screen
 from ui_calibration import (CalibrationProfile, FieldCalibration, ProfileStore, RoiResolver,
-                            build_calibration_status, image_to_normalized, official_lobby_boxes,
+                            build_calibration_status, image_to_normalized, official_hud_boxes, official_lobby_boxes,
                             official_summary_fingerprint, official_xp_boxes, set_onboarding_dismissed)
 from ui_calibration import CalibrationValidationError, auto_calibrate, migration, state
 from ui_calibration.live_auto import LiveCalibrationManager
@@ -125,7 +125,9 @@ class LiveAutoTests(unittest.TestCase):
         alive = blank.copy()
         paste_template(alive, portrait, cfg["face_box"], cfg["base_resolution"], cfg["anchor"], ratio)
         latest = alive.copy()
-        latest[0, 0] = 93
+        mark_x, mark_y, _, _ = official_hud_boxes(size, language, ratio, NO_BARS)["hud_top_right"]["pixel_roi"]
+        mark_x, mark_y = mark_x + 2, mark_y + 2
+        latest[mark_y, mark_x] = 93
         xp_frame = blank.copy()
         xp_engine = MarkerOCR()
         xp_boxes = official_xp_boxes(size, language, ratio, NO_BARS)
@@ -142,7 +144,7 @@ class LiveAutoTests(unittest.TestCase):
 
         def fit_hud(samples, **kwargs):
             self.assertEqual(FakeCamera.showing, "大厅")
-            np.testing.assert_array_equal(samples[-1], latest)
+            self.assertEqual(samples[-1][mark_y, mark_x, 0], 93)  # 末帧（只留了 HUD 那几块）
             self.assertFalse(self.store.list_profiles("hud"))
             return SimpleNamespace(mode="auto", profile=hud_profile)
 
@@ -151,7 +153,7 @@ class LiveAutoTests(unittest.TestCase):
             expected = self.resolver.resolve_hud(size, language, ratio)
             self.assertTrue(expected.active)
             self.assertEqual(hud.field_rois, expected.field_rois)
-            self.assertEqual(frame[0, 0, 0], 93)
+            self.assertEqual(frame[mark_y, mark_x, 0], 93)
             return "末帧右上角"
 
         def fit_xp(frame, *, language, aspect, bars, **kwargs):
@@ -260,6 +262,7 @@ class LiveAutoTests(unittest.TestCase):
               patch.object(screens, "load_template", side_effect=lambda name, lang: template
                            if (name, lang) == ("summary", "en") else loaded_template(name, lang)),
               patch.object(live_collect, "read_summary", side_effect=read_summary),
+              patch.object(self.manager, "_looks_like_summary", return_value=True),  # 合成图和参照图不像
               patch.object(self.manager, "maybe_calibrate_summary", wraps=self.manager.maybe_calibrate_summary) as probe,
               patch.object(auto_calibrate, "auto_calibrate_summary", wraps=auto_calibrate.auto_calibrate_summary) as auto):
             candidates = ["总结候选"] * (2 if initial_screen == "squad_out" else 1)
@@ -291,23 +294,31 @@ class LiveAutoTests(unittest.TestCase):
         assisted = auto_calibrate.AutoCalibrationResult("assisted", None, (0, 0, 1920, 1320))
         assisted.uncertain_fields = ["placement", "damage"]
         assisted.validation["fields"] = {"placement": {"label": "名次", "raw": "玩家名"}, "damage": {"label": "伤害"}}
+        looks = self.enterContext(patch.object(self.manager, "_looks_like_summary", return_value=False))
         with patch.object(auto_calibrate, "auto_calibrate_summary", side_effect=[
-                assisted, assisted, assisted, mock_summary(frame, language="en")]) as auto:
+                assisted, assisted, assisted, assisted, assisted, mock_summary(frame, language="en")]) as auto:
             self.assertIsNone(probe(0, in_match=True))
             self.assertIsNone(probe(1))
             self.assertIsNone(probe(2, frame + 3))
+            self.assertIsNone(probe(3, frame + 3))  # 外观不像总结页（桌面、菜单）：不用识别引擎
             auto.assert_not_called()
-            self.assertIsNone(probe(3, frame + 3))
+            self.manager.restart_probes()
+            looks.return_value = True
             self.assertIsNone(probe(4, frame + 3))
-            self.assertEqual(auto.call_count, 1)
             self.assertIsNone(probe(5, frame + 3))
+            self.assertEqual(auto.call_count, 1)
+            self.assertIsNone(probe(6, frame + 3))
             message = "总结页自动校准暂未通过（需补齐：名次、伤害），稍后重试"
             self.assertEqual(self.logs, [message])
-            self.assertIsNone(probe(18, frame + 3))
-            self.assertEqual(self.logs, [message, message])
-            self.assertTrue(probe(20, frame + 3).active)
-            self.assertIsNone(probe(22, frame + 3))
-            self.assertEqual(auto.call_count, 4)
+            # 一直校不出来：隔 2、4、8 秒……再试，最长隔 PROBE_LONGEST 秒
+            for at, calls in ((7, 2), (9, 2), (10, 3), (17, 3), (18, 4), (33, 4), (34, 5)):
+                probe(at, frame + 3)
+                self.assertEqual(auto.call_count, calls, at)
+            self.assertEqual(self.logs, [message, message])  # 同样的提示 15 秒最多写一次
+            self.manager.restart_probes()  # 打完一局：从头试
+            self.assertTrue(probe(35, frame + 3).active)
+            self.assertIsNone(probe(36, frame + 3))
+            self.assertEqual(auto.call_count, 6)
 
     def test_unadapted_fullscreen_isolates_and_calibrates_all_core_pages(self):
         ratio = 16 / 11
@@ -360,7 +371,9 @@ class LiveAutoTests(unittest.TestCase):
             self.assertEqual(summary.call_args.kwargs["aspect"], ratio)
             self.assertTrue(self.manager.maybe_calibrate_lobby(frame, screen="lobby", language="en").active)
             self.assertTrue(self.manager.maybe_calibrate_xp(frame, screen="xp", language="en").active)
-            hud = Mock(spectating=Mock(return_value=False), knocked=Mock(return_value=False))
+            real_hud = live_collect.Hud(None, lang="en")
+            hud = Mock(spectating=Mock(return_value=False), knocked=Mock(return_value=False), cfg=real_hud.cfg,
+                       legends=real_hud.legends)
             self.assertTrue(self.manager.buffer_hud_frame(frame, hud=hud, in_match=True, confirmed_alive=True))
             hud_auto.assert_not_called()
             self.assertTrue(self.manager.maybe_calibrate_buffered_hud().active)
@@ -776,6 +789,9 @@ class LiveAutoTests(unittest.TestCase):
             self.assertIn("已切换", state.load_state(self.state_path)["last_event"])
 
     def test_state_defaults_dynamic_path_and_light_import(self):
+        status = build_calibration_status(self.store, self.state_path)
+        self.assertFalse(status["should_show_onboarding"])  # 平时（官方区域读得出来）不提示
+        self.enterContext(patch.object(state, "calibration_needed", return_value=True))
         status = build_calibration_status(self.store, self.state_path)
         self.assertTrue(status["should_show_onboarding"])
         self.assertEqual(status["pending_types"], ["summary", "pack"])
