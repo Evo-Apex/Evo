@@ -37,6 +37,8 @@
 // 部署见 wrangler.toml 开头；测试：node server/account/test.mjs（不用 wrangler、不联网）
 
 import { rateKey } from "../relay/client_ip.js";
+import { readCappedBytes, readCappedText } from "../relay/body.js";  // 请求体带上限地流式读（2026-12-06）
+import { MAX_SYNC_BODY, readMatches, writeMatches } from "./match_sync.js";
 
 export const CODE_MINUTES = 10;
 export const MAX_TRIES = 5;
@@ -149,8 +151,10 @@ async function limited(limiter, request, env) {
 }
 
 async function readJson(request) {
-  const raw = await request.text();
-  if (raw.length > MAX_JSON) return null;
+  // 带上限地流式读（server/relay/body.js）：以前是 `await request.text()` 再比长度，
+  // 一个 100 MB 的 body 会先被整个读进内存才被拒（2026-12-06）
+  const raw = await readCappedText(request, MAX_JSON);
+  if (raw === null) return null;
   try {
     const body = JSON.parse(raw);
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
@@ -159,30 +163,9 @@ async function readJson(request) {
   }
 }
 
-// 一边读一边数，超过 max 就停（不先把整个请求读进内存）；超了返回 null
-async function readCapped(request, max) {
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
-}
+// 2026-12-06 返工（PR #68 维护者意见第 3 条）：这里原来自己抄了一份 readCapped，
+// 和 server/relay/body.js 是同一段逻辑，改成直接用那里的按字节版本（readCappedBytes），
+// 行为不变：按字节上限、超限返回 null、空 body 返回长度 0 的 Uint8Array。
 
 // nickAt：上次改昵称的时刻（nick_changes 表；没改过是 null）
 function accountView(row, nickAt = null) {
@@ -475,6 +458,7 @@ async function login(env, request) {
   const email = cleanEmail(body?.email);
   if (!email) return fail("bad_email");
   const device = typeof body.device === "string" && DEVICE.test(body.device) ? body.device : null;
+  const scope = body.scope === "android" ? "android" : "desktop";
   if (!device) return fail("bad_request");
   const wrong = await checkCode(env, email, "login", typeof body.code === "string" ? body.code.trim() : "");
   if (wrong) return wrong;
@@ -492,15 +476,16 @@ async function login(env, request) {
   const token = newToken();
   const label = cleanText(body.label, 40) || "电脑";
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO sessions (h, account_id, device, label, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(await sha256(token), account.id, device, label, now, now),
+    env.DB.prepare("INSERT INTO sessions (h, account_id, device, label, created_at, seen_at, scope) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(await sha256(token), account.id, device, label, now, now, scope),
     // 同一台电脑以前登录过的钥匙作废（重新登录就换一把新的）
-    env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND device = ? AND created_at < ?").bind(account.id, device, now),
+    env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND device = ? AND scope = ? AND created_at < ?")
+      .bind(account.id, device, scope, now),
     env.DB.prepare(`DELETE FROM sessions WHERE account_id = ? AND h NOT IN (SELECT h FROM sessions WHERE account_id = ?
       ORDER BY seen_at DESC LIMIT ${MAX_SESSIONS})`).bind(account.id, account.id),
     env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE id = ?").bind(now, account.id),
   ]);
-  return reply({ ok: true, token, account: accountView(account) });
+  return reply({ ok: true, token, account: accountView(account), scope });
 }
 
 // 请求里的登录钥匙 → {account, session}；没带、不对、作废了都是 null
@@ -509,7 +494,7 @@ async function signedIn(env, request) {
   if (!match || !TOKEN.test(match[1])) return null;
   const h = await sha256(match[1]);
   const row = await env.DB.prepare(
-    "SELECT s.h, s.device, s.label, s.seen_at AS s_seen, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.h = ?",
+    "SELECT s.h, s.device, s.label, s.scope, s.seen_at AS s_seen, a.* FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.h = ?",
   ).bind(h).first();
   if (!row) return null;
   const now = Date.now();
@@ -519,7 +504,25 @@ async function signedIn(env, request) {
       env.DB.prepare("UPDATE accounts SET seen_at = ? WHERE id = ?").bind(now, row.id),
     ]);
   }
-  return { account: row, session: { h, device: row.device, label: row.label } };
+  return { account: row, session: { h, device: row.device, label: row.label, scope: row.scope } };
+}
+
+async function matchSync(env, request, url, me) {
+  let result;
+  if (request.method === "GET") {
+    result = await readMatches(env.DB, me.account.id, url.searchParams.get("after") ?? "0");
+  } else {
+    const bytes = await readCappedBytes(request, MAX_SYNC_BODY);
+    if (!bytes) return fail("too_big", 413);
+    let payload;
+    try {
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      return fail("bad_request");
+    }
+    result = await writeMatches(env.DB, me, payload);
+  }
+  return result.ok ? reply(result) : fail(result.error, result.status ?? 400);
 }
 
 // ---------- 云备份 ----------
@@ -560,9 +563,18 @@ async function putBackup(env, request, me) {
   const device = request.headers.get("X-Evo-Device") || "";
   if (!DEVICE.test(device)) return fail("bad_request");
   if (device !== me.session.device) return fail("device_mismatch", 401);
-  const body = await readCapped(request, MAX_BACKUP);
-  if (body === null) return fail("too_big", 413);
-  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return fail("bad_request");  // 不是 gzip
+  const rawLength = request.headers.get("Content-Length");
+  const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : null;
+  if (length !== null) {
+    if (length > MAX_BACKUP) {
+      await request.body?.cancel().catch(() => {});
+      return fail("too_big", 413);
+    }
+    if (length < 18) {
+      await request.body?.cancel().catch(() => {});
+      return fail("bad_request");
+    }
+  }
   const version = request.headers.get("X-Evo-Version") || "";
   const meta = {
     label: cleanText(decodeHeader(request.headers.get("X-Evo-Label")), 40) || me.session.label,
@@ -579,13 +591,75 @@ async function putBackup(env, request, me) {
   const all = await listAll(env.SYNC, backupPrefix(me.account.id));
   const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix)).map((o) => o.key), key])].sort().reverse();
   const keep = new Set(mine.slice(0, KEEP_DAYS));
-  const total = all.filter((o) => o.key !== key && (!o.key.startsWith(prefix) || keep.has(o.key)))
-    .reduce((sum, o) => sum + o.size, body.length);
-  if (total > MAX_BACKUP_TOTAL) return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
-  await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+  const baseTotal = all.filter((o) => o.key !== key && (!o.key.startsWith(prefix) || keep.has(o.key)))
+    .reduce((sum, o) => sum + o.size, 0);
+
+  let size;
+  if (length !== null && request.body) {
+    if (baseTotal + length > MAX_BACKUP_TOTAL) {
+      await request.body.cancel().catch(() => {});
+      return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
+    }
+    // 已知长度时流式核对 gzip 头与字节数并直写 R2，避免 50 MB 备份在 128 MB Worker 里双倍缓冲 OOM
+    let problem = null;
+    let seen = 0;
+    let head = new Uint8Array(0);
+    let checked = false;
+    const checkHead = (controller) => {
+      checked = true;
+      if (head.length < 2 || head[0] !== 0x1f || head[1] !== 0x8b) {
+        problem = "bad_request";
+        controller.error(new Error(problem));
+        return false;
+      }
+      return true;
+    };
+    const checker = new TransformStream({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > length) {
+          problem = "too_big";
+          controller.error(new Error(problem));
+          return;
+        }
+        if (!checked) {
+          const merged = new Uint8Array(head.length + chunk.byteLength);
+          merged.set(head);
+          merged.set(chunk, head.length);
+          head = merged.slice(0, 2);
+          if (head.length >= 2 && !checkHead(controller)) return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (!checked && !checkHead(controller)) return;
+        if (seen !== length) {
+          problem = "bad_request";
+          controller.error(new Error(problem));
+        }
+      },
+    });
+    const fixed = typeof FixedLengthStream === "function" ? new FixedLengthStream(length) : new TransformStream();
+    request.body.pipeThrough(checker).pipeTo(fixed.writable).catch(() => {});
+    try {
+      await env.SYNC.put(key, fixed.readable, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+    } catch (e) {
+      if (problem === "too_big") return fail("too_big", 413);
+      if (problem === "bad_request") return fail("bad_request");
+      throw e;
+    }
+    size = length;
+  } else {
+    const body = await readCappedBytes(request, MAX_BACKUP);
+    if (body === null) return fail("too_big", 413);
+    if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return fail("bad_request");  // 不是 gzip
+    if (baseTotal + body.length > MAX_BACKUP_TOTAL) return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
+    await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+    size = body.length;
+  }
   const old = mine.slice(KEEP_DAYS);
   if (old.length) await env.SYNC.delete(old);
-  return reply({ ok: true, day, at: Number(meta.at), size: body.length });
+  return reply({ ok: true, day, at: Number(meta.at), size });
 }
 
 async function listBackups(env, me) {
@@ -727,12 +801,17 @@ export default {
       "PUT /v1/backup": (me) => putBackup(env, request, me),
       "GET /v1/backups": (me) => listBackups(env, me),
       "GET /v1/backup": (me) => getBackup(env, url, me),
+      "GET /v1/matches": (me) => matchSync(env, request, url, me),
+      "PUT /v1/matches": (me) => matchSync(env, request, url, me),
     };
     const route = routes[`${method} ${pathname}`];
     if (!route) return fail("not_found", 404);
     if (await limited(env.API_LIMITER, request, env)) return fail("too_often", 429, { wait: 60 });
     const me = await signedIn(env, request);
     if (!me) return fail("signed_out", 401);
+    if (me.session.scope === "android" && !["GET /v1/matches", "POST /v1/logout"].includes(`${method} ${pathname}`)) {
+      return fail("forbidden", 403);
+    }
     return route(me);
   },
 

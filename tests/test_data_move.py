@@ -4,12 +4,20 @@
   → C 盘的指路文件 → C 盘旧的默认位置（有数据时，等着搬）→ 程序旁边的 Evo Tracker Data（在临时文件夹里、写不进去时用 C 盘）
 - 每次打开把数据文件夹记进 C 盘的指路文件（2026-11-30，装了安装版也找得到）；C 盘默认位置、源码运行时不写
 - 检查新位置：现在的位置、互相包含、程序文件夹里、相对路径都不行；那里已有 Evo 的数据时写出几局、不合并
+- 盘不在（打错盘符、U 盘拔了、NAS 连不上）：马上说找不到、请换一个位置（2026-12-10）；录像保存位置用的是同一个检查
 - 搬：复制、核对（文件大小、数据库局数），窗口缓存不搬；核对不过就删掉复制的、原来的不动
 - 指路文件：程序旁边和 C 盘各一份；搬回 C 盘默认位置时删掉 C 盘那份
 - 新位置的 Evo 打开后：只删旧位置里搬走的和窗口缓存，用户自己的文件不动；结果在窗口顶部说一次
+- 录像不跟着搬、也不删（2026-12-10）：旧位置有录像时，搬之前设置页说一句，搬完顶部说有几个、还在哪、怎么看到；没录像不说
 - 整个流程（假装是打包好的 Evo，托盘程序的几个动作换成记录）：Apex 开着不搬；搬的时候按住记录；搬完打开新的 Evo、退出
 - 老玩家：数据还在 C 盘旧的默认位置时自动搬到程序旁边；自动搬失败过、程序旁边已有数据时不自动搬
 - 用源码运行：安装版搬过家后，跟着 C 盘的指路文件找到新位置
+- 新位置要完整路径（2026-12-06）：网络盘（NAS）**可以**；`\\\\?\\C:\\…` 不能当新位置；`\\\\?\\C:\\…\\Evo` 也算得出在程序文件夹里。
+  要删的旧目录（`_moved_from.json` 的 `from`）再严一档，只认有盘符的本机路径（`paths.local_drive_absolute`）：
+  从 NAS 搬回本机时 NAS 上的旧数据留着不删，也就不去连记录里写的网络地址
+- `_moved_from.json` 先校验结构再删（2026-12-06）：`from` 要是有盘符的本机路径、里面有 data\\evo.db，
+  `items` 只能是 ITEMS 里那几个名字；不对就改名成 `.bad`、记日志、照常启动（不能每次打开都崩）；
+  每一项删之前再确认它就在旧文件夹里（`items:[".."]`、绝对路径都删不到外面去）
 - 设置页：用源码运行时不能改（写出原因）；"下一步"检查后显示结果；搬的时候不让改别的
 - 程序文件夹写不进去（如解压到 Program Files，2026-12-01）：真的去掉一个临时文件夹的写入权限试；总览页最上面醒目地提示、
   写出那个文件夹，没有"知道了"；能写、用源码运行时不提示
@@ -18,6 +26,9 @@
 运行：python tests/test_data_move.py
 """
 
+import _winapi
+import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -31,6 +42,9 @@ from fake_game import _TEMP, report  # 要在项目代码之前导入（设置�
 import app_settings
 import data_move
 import panel_app
+import panel_overview
+import panel_packs
+import panel_recordings
 import paths
 import source_run
 import storage
@@ -46,7 +60,7 @@ def fresh(name):
 
 
 def make_data(folder, games=3):
-    """一个假的数据文件夹：数据库（games 局）、截图、日志、设置、自己选的提示音、窗口缓存。"""
+    """一个假的数据文件夹：数据库（games 局）、截图、日志、设置、自己选的提示音、开箱截图、窗口缓存。"""
     folder = Path(folder)
     conn = storage.connect(folder / "data" / "evo.db")
     for i in range(games):
@@ -59,9 +73,20 @@ def make_data(folder, games=3):
     (folder / "settings.json").write_text("{}", encoding="utf-8")
     (folder / "sounds" / "custom").mkdir(parents=True)
     (folder / "sounds" / "custom" / "xp.wav").write_bytes(b"w" * 2000)
+    (folder / "packs").mkdir()
+    (folder / "packs" / "a1b2.webp").write_bytes(b"p" * 3000)
     (folder / "webview").mkdir()
     (folder / "webview" / "cache.bin").write_bytes(b"c" * 1000)
     return folder
+
+
+def add_videos(folder):
+    """往数据文件夹的 recordings 里放 3 个（假）录像：一个月份文件夹、一个高光文件夹；_ 开头的临时文件夹里的不算。"""
+    for rel in ("2026-12/a.mp4", "2026-12/b.mp4", "highlights/c.mp4", "_temp/d.mp4"):
+        video = Path(folder) / "recordings" / rel
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"v" * 10)
+    return 3
 
 
 def games_in(folder):
@@ -159,17 +184,68 @@ def check_checks():
     return out
 
 
+def missing_drive_checks():
+    """盘不在（打错盘符、U 盘拔了、NAS 连不上）：马上说找不到。2026-12-10 以前 `_writable` 会一直往上一级找，停不下来。
+    数着问了几次"在不在"，太多就叫停，测试自己不会卡住。"""
+    out = {}
+    real = Path.exists
+
+    def limited(answer):
+        asked = []
+
+        def exists(self, **kwargs):
+            asked.append(self)
+            if len(asked) > 50:
+                raise RuntimeError("一直往上一级找，停不下来")
+            return answer(self, **kwargs)
+        return mock.patch.object(Path, "exists", exists)
+
+    def said(fn, *args, answer=real):
+        with limited(answer):
+            try:
+                return fn(*args)
+            except RuntimeError as e:
+                return str(e)
+
+    letter = next((c for c in "QRSTUVWXYZPONMLKJIHGFED" if not os.path.exists(f"{c}:\\")), None)
+    if letter:  # 这台电脑上没有的盘（26 个盘符都占满了就不测这一项）
+        want = f"找不到 {letter} 盘，请换一个位置"
+        answers = [said(panel_recordings.folder_problem, f"{letter}:\\录像\\Evo"),
+                   said(panel_recordings.folder_problem, f"{letter}:\\"),
+                   said(lambda p: data_move.check(p, ROOT / "没有的", ROOT / "也没有的")["problem"], f"{letter}:\\Games")]
+        out[f"录像保存位置、数据位置填了不存在的盘：马上说找不到，请换一个（{answers}）"] = answers == [want] * 3
+    # 网络位置不真的去连：一律当作不在
+    nas = said(data_move._writable, "\\\\NAS\\share\\Evo", answer=lambda p, **kwargs: False)
+    out[f"录像保存位置填了连不上的 NAS：也是马上说找不到（{nas}）"] = nas == "找不到 \\\\NAS\\share，请换一个位置"
+    deep = ROOT / "n" / "没有" / "的" / "文件夹"
+    out["盘在、文件夹还没建：照旧能用，试写时建的不留下"] = (
+        said(panel_recordings.folder_problem, str(deep)) is None and not (ROOT / "n").exists())
+    return out
+
+
 def move_checks():
     out = {}
     src = make_data(fresh("m/old"))
     target = ROOT / "m" / "new" / "Evo Tracker Data"
     seen = []
     items = data_move.move_files(src, target, progress=lambda done, total: seen.append((done, total)))
-    out[f"复制：数据库、截图、日志、设置、自己选的提示音都在，窗口缓存不搬（{items}）"] = (
-        items == ["captures", "data", "logs", "settings.json", "sounds"] and games_in(target) == 3
+    out[f"复制：数据库、截图、日志、设置、自己选的提示音、开箱截图都在，窗口缓存不搬（{items}）"] = (
+        items == ["captures", "data", "logs", "packs", "settings.json", "sounds"] and games_in(target) == 3
         and (target / "captures" / "live" / "run1" / "01.png").stat().st_size == 300_000
         and (target / "sounds" / "custom" / "xp.wav").stat().st_size == 2000
         and not (target / "webview").exists())
+    with mock.patch.object(paths, "DATA_DIR", target):
+        shot = panel_packs._shot_path("packs/a1b2.webp")
+    out[f"搬完以后，开箱记录的截图在新位置找得到（{shot}）"] = shot is not None and shot.stat().st_size == 3000
+    # 以后往数据文件夹里放新东西，忘了加进 ITEMS（搬家时落下）、evo.iss（卸载时删不干净）就会红
+    code = Path(data_move.__file__).parent
+    made = {name for py in code.glob("*.py")
+            for name in re.findall(r'\bDATA_DIR\s*/\s*"([^"]+)"', py.read_text(encoding="utf-8"))}
+    left = made - set(data_move.ITEMS) - {"webview", "recordings"}  # 窗口缓存会重新生成；录像现在不跟着搬
+    out[f"代码里往数据文件夹放的东西都在要搬的名单里（{sorted(made)}，漏了 {sorted(left)}）"] = "packs" in made and not left
+    iss = (code.parent / "tools" / "evo.iss").read_text(encoding="utf-8-sig")
+    left = [name for name in [*data_move.ITEMS, *made] if f"DataDir + '\\{name}'" not in iss]
+    out[f"卸载时选了删数据：这几样都删（漏了 {left}）"] = not left
     out["进度：最后一次等于总大小"] = bool(seen) and seen[-1][0] == seen[-1][1] > 0
     out["复制完原来的还在（新位置的 Evo 打开后才删）"] = games_in(src) == 3
     bad = ROOT / "m" / "bad" / "Evo Tracker Data"
@@ -209,7 +285,138 @@ def after_start_checks():
     old = make_data(fresh("a/old2"))
     data_move._write_json(new / data_move.MARKER, {"from": str(old), "items": [], "keep_old": True})
     data_move.after_start(lambda _: None, new)
-    out["改用那里已有的数据：原来的一样都不删"] = games_in(old) == 3 and data_move.take_result()["kept"]
+    result = data_move.take_result()
+    out["改用那里已有的数据：原来的一样都不删"] = games_in(old) == 3 and result["kept"]
+    out[f"旧位置没有录像：不提录像（{result}）"] = "videos" not in result
+
+    old = make_data(fresh("a/old3"))
+    count = add_videos(old)
+    out[f"数得出旧位置有几个录像（{data_move.recordings_in(old)}），没有 recordings 文件夹算 0"] = (
+        data_move.recordings_in(old) == count and data_move.recordings_in(ROOT / "a" / "没有") == 0)
+    marker = {"from": str(old), "items": ["captures", "logs"], "keep_old": False, "recordings": count}
+    data_move._write_json(new / data_move.MARKER, marker)
+    data_move.after_start(lambda _: None, new)
+    result = data_move.take_result()
+    out[f"搬完：录像还在旧位置、一个没少，结果里写着有几个（{result}）"] = (
+        data_move.recordings_in(old) == count and result["videos"] == count and result["videos_movable"])
+    data_move._write_json(new / data_move.MARKER, marker)
+    app_settings.set_value("recording_dir", str(ROOT / "a" / "录像"))
+    try:
+        data_move.after_start(lambda _: None, new)
+    finally:
+        app_settings.set_value("recording_dir", None)
+    result = data_move.take_result()
+    out["另选了录像保存位置：照样说有几个，但不叫人剪切（剪过去录像页也看不到）"] = result["videos"] == count and not result["videos_movable"]
+    wrong = []
+    for value in ("3", -1, True, None, [3], 1.5):  # 标记可能是别人写的：不是正整数就当没有
+        data_move._write_json(new / data_move.MARKER, dict(marker, recordings=value))
+        data_move.after_start(lambda _: None, new)
+        if "videos" in (data_move.take_result() or {"videos": "没有结果"}):
+            wrong.append(value)
+    out[f"标记里录像个数写得不对：当没有，照常打开（{wrong}）"] = not wrong
+    return out
+
+
+def path_checks():
+    """2026-12-06：新位置写成完整路径就行（网络盘也认）；`\\\\?\\C:\\…` 算得出在不在程序文件夹里。"""
+    out = {}
+    current, exe = make_data(fresh("x/E/Evo Tracker Data")), fresh("x/E/Evo Tracker")
+    problem = lambda chosen: data_move.check(chosen, current, exe)["problem"]  # noqa: E731
+    # 2026-12-06 维护者 #75 意见 4：数据放 NAS 的玩家现在就有，新位置允许网络路径。
+    # 不拿真 UNC 跑 check：resolve / exists / is_dir 都会去问那台机器（Windows 上要等好几秒才超时），
+    # 这里把那几处换成假的，只看路径判断过不过得去。
+    with (mock.patch.multiple(Path, resolve=lambda self, strict=False: self, exists=lambda self: False,
+                              is_dir=lambda self: False, is_file=lambda self: False),
+          mock.patch.object(data_move, "_inside", lambda a, b: False),
+          mock.patch.object(data_move, "_writable", lambda p: None),
+          mock.patch.object(shutil, "disk_usage", lambda p: mock.Mock(free=1 << 40))):
+        nas = problem("\\\\NAS\\Evo Tracker Data")
+    out[f"网络路径（NAS）：允许当作新的数据位置，不拦（{nas}）"] = nas is None
+    out["`\\\\?\\C:\\…` 开头的：不搬（完整路径那道关口就拦下）"] = "完整的路径" in problem(f"\\\\?\\{exe}")
+    out["`\\\\.\\C:\\…` 开头的：也不搬"] = "完整的路径" in problem(f"\\\\.\\{exe}")
+    other = Path(Path(__file__).resolve().drive + "\\")
+    if other.exists() and other.drive.upper() != Path(tempfile.gettempdir()).drive.upper():
+        folder = Path(tempfile.mkdtemp(prefix="evo-other-drive-", dir=other))
+        try:
+            out[f"放在别的盘（{other}）上的文件夹照旧能搬（合法用法）"] = data_move.check(folder, current, exe)["problem"] is None
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    else:
+        print("  （测试所在的盘就是系统临时文件夹的盘：跳过\"放在别的盘\"那一条）")
+    return out
+
+
+def bad_marker_checks():
+    """2026-12-06：_moved_from.json 可能跟着别人的数据文件夹一起进来（如直接放到 Evo.exe 旁边），
+    不能让它删数据文件夹以外的目录，也不能让它一抛异常就崩（标记又不会被删，下次打开还崩）。"""
+    out = {}
+    new = make_data(fresh("b/new/Evo Tracker Data"))
+    victim = make_data(fresh("b/victim"))
+    (victim / "我的笔记.txt").write_text("别删", encoding="utf-8")
+    marker, bad = new / data_move.MARKER, new / (data_move.MARKER + ".bad")
+    logs = []
+    cases = (
+        ("from 写成 null", {"from": None, "items": []}),
+        ("from 是相对路径", {"from": "..\\..\\victim", "items": []}),
+        ("from 是 \\\\?\\ 开头", {"from": f"\\\\?\\{victim}", "items": []}),
+        ("from 指的文件夹不在了", {"from": str(ROOT / "b" / "不在"), "items": []}),
+        ("from 里没有 data\\evo.db", {"from": str(ROOT / "b"), "items": []}),
+        ("items 不是列表", {"from": str(victim), "items": "data"}),
+        ("items 里有 ..", {"from": str(victim), "items": [".."]}),
+        ("items 里有绝对路径", {"from": str(victim), "items": [str(victim / "data")]}),
+        ("items 里有不认得的名字", {"from": str(victim), "items": ["我的笔记.txt"]}),
+        ("不是 JSON 对象", ["from"]),
+    )
+    for name, info in cases:
+        data_move._write_json(marker, info)
+        logs.clear()
+        try:
+            data_move.after_start(logs.append, new)
+            survived = True
+        except Exception:  # noqa: BLE001  标记不对时不能抛（Evo 每次启动都会崩）
+            survived = False
+        out[f"标记不对（{name}）：不删任何东西、改名成 .bad、记一行日志、照常启动"] = (
+            survived and games_in(victim) == 3 and (victim / "我的笔记.txt").exists() and bad.is_file()
+            and not marker.exists() and data_move.take_result() is None
+            and any("记的搬家信息不对" in line for line in logs))
+
+    def _no_fs(*_a, **_k):
+        raise AssertionError("不该去问文件系统：网络路径一问就连那台机器，Windows 上要等好几秒才超时")
+
+    with mock.patch.object(Path, "is_dir", _no_fs), mock.patch.object(Path, "is_file", _no_fs):
+        said = data_move._marker_problem({"from": "\\\\NAS\\Evo Tracker Data", "items": []},
+                                         "\\\\NAS\\Evo Tracker Data")
+    out[f"from 是网络路径：光看字符串就拒了，不碰文件系统、不连 NAS（{said}）"] = (
+        said is not None and "本机盘符路径" in said)
+
+    nas = "\\\\NAS\\share\\Evo Tracker Data"
+    data_move._write_json(marker, {"from": nas, "items": ["captures", "data"], "keep_old": False})
+    bad.unlink(missing_ok=True)
+    logs.clear()
+    with (mock.patch.object(data_move, "delete_old", _no_fs), mock.patch.object(paths, "same_path", _no_fs)):
+        data_move.after_start(logs.append, new)
+    result = data_move.take_result()
+    out[f"从网络盘搬回来：不删 NAS 上的旧数据、不去连它，顶部说旧的还在哪（{result}）"] = (
+        result is not None and result["ok"] and result["kept"] and result["from"] == nas and result["games"] == 3
+        and not marker.exists() and not bad.exists())
+
+    old = make_data(fresh("b/old"))
+    outside = make_data(fresh("b/outside"))
+    logs.clear()
+    data_move.delete_old(old, ["data", "..\\outside"], log=logs.append)
+    out["删旧位置：每一项都要是旧文件夹里的一项（带 .. 的跳过、记日志），正常的那几项照删"] = (
+        not (old / "data").exists() and not (old / "webview").exists() and outside.exists()
+        and (outside / "data").exists() and any("不是它里面的一项" in line for line in logs))
+
+    old, elsewhere = make_data(fresh("b/old3")), fresh("b/挪到别的盘的截图")
+    shutil.rmtree(old / "captures", ignore_errors=True)
+    elsewhere.mkdir(parents=True, exist_ok=True)
+    (elsewhere / "01.png").write_bytes(b"x")
+    _winapi.CreateJunction(str(elsewhere), str(old / "captures"))
+    left = data_move.delete_old(old, ["captures", "data"], log=logs.append)
+    out[f"旧位置里的截图文件夹是联接：不跟过去删，说没删掉（{left}）；别的照删"] = (
+        left == ["captures"] and (elsewhere / "01.png").is_file() and not (old / "data").exists())
+    os.rmdir(old / "captures")
     return out
 
 
@@ -242,6 +449,7 @@ def as_installed(src, exe, local, source="default"):
 def flow_checks():
     out = {}
     src, exe, local = make_data(fresh("f/E/Evo Tracker Data")), fresh("f/E/Evo Tracker"), fresh("f/local")
+    count = add_videos(src)
     patches = as_installed(src, exe, local)
     for p in patches:
         p.start()
@@ -264,6 +472,9 @@ def flow_checks():
             and games_in(target) == 3 and (target / data_move.MARKER).is_file()
             and paths.read_pointer(exe / "data_location.txt") == target
             and paths.read_pointer(local / "data_location.txt") == target)
+        marker = data_move._read_json(target / data_move.MARKER)
+        out[f"录像不搬：新位置没有，旧位置的还在，个数记给新的 Evo（{marker['recordings']}）"] = (
+            not (target / "recordings").exists() and data_move.recordings_in(src) == marker["recordings"] == count)
         out["搬的时候：面板问到的是\"正在重新打开\"，不让改别的（busy）"] = data_move.busy()
         with data_move._lock:
             data_move._job.clear()
@@ -361,6 +572,11 @@ def panel_checks():
         Hooks().connect()
         client.post("/data/check", data={"token": token, "folder": str(ROOT / "p" / "D")})
         page = client.get("/settings").get_data(as_text=True)
+        out["没有录像：设置页不提录像不搬"] = "录像不搬" not in page
+        add_videos(src)
+        client.post("/data/check", data={"token": token, "folder": str(ROOT / "p" / "D")})
+        page = client.get("/settings").get_data(as_text=True)
+        out["有录像：上面的说明、\"开始搬\"上面各说一句录像不搬也不删"] = page.count("搬好后删掉旧位置的数据（录像不搬，也不删）。") == 2
         out["\"下一步\"以后：展开、写出要搬到哪里、有\"开始搬\"按钮"] = (
             '<details class="move-data" id="data-move" open>' in page and "开始搬" in page
             and str(ROOT / "p" / "D" / "Evo Tracker Data") in page)
@@ -385,6 +601,27 @@ def panel_checks():
     finally:
         for p in patches:
             p.stop()
+
+    def banner(**fields):
+        """搬完以后顶部那一条的文字（去掉标签）。"""
+        app_settings.set_value(data_move.RESULT_KEY, dict({"ok": True, "to": "D:\\新", "from": "E:\\旧", "games": 3,
+                                                           "kept": False, "left": []}, **fields))
+        page = client.get("/").get_data(as_text=True)
+        found = re.search(r'<div class="flash flash-ok" role="status">(数据文件夹已经.*?)</div>', page)
+        return re.sub(r"<[^>]+>", "", found[1]) if found else None
+
+    look = "想在录像页里看，把 recordings 文件夹剪切到新位置。"
+    cases = (
+        ("搬完", {}, "数据文件夹已经搬到 D:\\新（3 局）。旧位置的数据已经删掉。", "12 个录像没有搬，还在 E:\\旧\\recordings。" + look),
+        ("有几样没删掉", {"left": ["captures", "logs"]}, "数据文件夹已经搬到 D:\\新（3 局）。旧位置有几样没删掉（captures、logs），可以自己删：E:\\旧",
+         "。12 个录像也在那里，别一起删了。" + look),
+        ("改用那里已有的数据", {"kept": True}, "数据文件夹已经改到 D:\\新（3 局）。原来位置的数据还在 E:\\旧，不用了可以自己删掉。",
+         "12 个录像也在那里，别一起删了。" + look),
+    )
+    for name, fields, plain, extra in cases:
+        said = [banner(**fields), banner(videos=12, videos_movable=True, **fields), banner(videos=12, videos_movable=False, **fields)]
+        out[f"顶部提示（{name}）：没录像和原来一样；有录像说还在哪；另选了录像保存位置不叫人剪切（{said[1]}）"] = (
+            said == [plain, plain + extra, plain + extra.removesuffix(look)])
     return out
 
 
@@ -426,14 +663,14 @@ def program_dir_checks():
     storage.connect(panel_app.app.config["DB"]).close()
     client = panel_app.app.test_client()
     try:
-        panel_app._program_dir_check[:] = [Path(r"C:\Program Files\Evo")]
+        panel_overview._program_dir_check[:] = [Path(r"C:\Program Files\Evo")]
         page = client.get("/").get_data(as_text=True)
         start = page.find("data-program-dir")
         bar = page[start:page.find("</div>\n</div>", start)]
-        panel_app._program_dir_check[:] = [None]
+        panel_overview._program_dir_check[:] = [None]
         fine = client.get("/").get_data(as_text=True)
     finally:
-        panel_app._program_dir_check.clear()
+        panel_overview._program_dir_check.clear()
     out["写不进去：总览页最上面醒目地提示（用户写的话、写出文件夹），没有对局时也显示，没有\"知道了\""] = (
         'role="alert" data-program-dir>' in page
         and "Evo 放在了需要管理员权限的文件夹里，因此录像和一键更新等功能无法正常使用。" in bar
@@ -441,16 +678,39 @@ def program_dir_checks():
         and start < page.find("data-game-screen") and start < page.find("还没有任何对局")
         and "知道了" not in bar and "<button" not in bar)
     out["能写：总览页没有这一条；用源码运行时真的去试也是能写"] = (
-        "data-program-dir" not in fine and panel_app.unwritable_program_dir() is None)
-    panel_app._program_dir_check.clear()
+        "data-program-dir" not in fine and panel_overview.unwritable_program_dir() is None)
+    panel_overview._program_dir_check.clear()
     return out
+
+
+def module_split_checks():
+    """纯拆分边界契约：data_move_fs 不回导 data_move，共享异常与核心常量一致。"""
+    import ast
+    import data_move_fs
+
+    tree = ast.parse((Path(data_move_fs.__file__)).read_text(encoding="utf-8"), filename="data_move_fs.py")
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods.add(node.module.split(".")[0])
+    return {
+        "拆分边界：data_move_fs 不回导 data_move 且共享 MoveError/ITEMS/MARKER": (
+            "data_move" not in mods
+            and data_move.MoveError is data_move_fs.MoveError
+            and data_move.ITEMS is data_move_fs.ITEMS
+            and data_move.MARKER == data_move_fs.MARKER
+        ),
+    }
 
 
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (resolve_checks, pointer_checks, check_checks, move_checks, after_start_checks, flow_checks, auto_checks,
-                 relaunch_checks, source_run_checks, panel_checks, program_dir_checks):
+    for part in (module_split_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
+                 bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
+                 program_dir_checks):
         checks.update(part())
     return report(checks)
 

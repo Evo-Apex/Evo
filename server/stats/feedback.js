@@ -21,6 +21,7 @@
 // 测试：node server/stats/test_feedback.mjs
 
 import { rateKey } from "../relay/client_ip.js";
+import { readCappedText } from "../relay/body.js";
 import { CODE } from "./logs.js";
 
 export const FEEDBACK_PATH = "/v1/feedback";
@@ -53,8 +54,10 @@ function answer(body, status = 200) {
 
 // ---------- 文字 ----------
 
-// 看不见的字符、控制字符、改文字方向的字符（可以把别的字倒过来显示）都去掉
-const INVISIBLE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F­​-‏‪-‮⁠-⁤⁦-⁯﻿]/g;
+// 看不见的字符、控制字符（含 C1 控制符 U+0080–U+009F）、改文字方向的字符（可以把别的字倒过来显示）都去掉。
+// 统计服务器的 text()（worker.js，玩家上报的传奇、段位、版本号……）引用的也是这一份；tools/stats_report.py 打印前照抄了一份，
+// 改了这里那边跟着改（2026-12-07）。U+061C（阿拉伯字母标记，也是改方向的，和 U+200E、U+200F 同类）是 12-07 加的
+export const INVISIBLE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
 
 // 整理玩家写的字：换行统一成 \n、去掉看不见的字符、每行去掉行尾空格、连着的空行最多留一行；单行的把换行换成空格。
 // 太长返回 null（按字数算，一个汉字、一个字母都是一个）
@@ -118,9 +121,8 @@ async function limited(binding, request, env) {
 
 async function readJson(request) {
   if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) throw new Bad();
-  if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) throw new Bad();
-  const raw = await request.text();
-  if (raw.length > MAX_BODY) throw new Bad();
+  const raw = await readCappedText(request, MAX_BODY);
+  if (raw === null) throw new Bad();
   const body = JSON.parse(raw);
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Bad();
   return body;

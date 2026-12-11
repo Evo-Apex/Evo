@@ -31,6 +31,7 @@ STRATEGIES = ("evo", "obs")
 CONF_KEY = "recording_obs"  # {"port": 4455, "password": "…", "exe": "…"}：设置页"从 OBS 读取"存的（exe 只在知道时有）
 DEFAULT_PORT = 4455
 EXE_NAME = "obs64.exe"
+EXE_NAMES = (EXE_NAME, "obs32.exe")  # 32 位 OBS 的可执行文件名（2026-12-06：设置里记下的 exe 只认这两个）
 CONFIG_FILE = Path("obs-studio") / "plugin_config" / "obs-websocket" / "config.json"  # 在 OBS 的设置文件夹里的位置
 EVENTS_OUTPUTS = 1 << 6  # obs-websocket 5 的事件分组：输出（录制开始、停下）
 STARTED, STOPPED = "OBS_WEBSOCKET_OUTPUT_STARTED", "OBS_WEBSOCKET_OUTPUT_STOPPED"
@@ -58,11 +59,49 @@ def saved_conf(settings):
     return {"port": port, "password": str(conf.get("password") or "")}
 
 
-def saved_exe(settings):
-    """"从 OBS 读取"时记下的 OBS（obs64.exe）在哪：便携版不在注册表里，要靠它打开 OBS。没记过、文件没了返回 None。"""
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    import logging
+
+    return logging.getLogger("evo").info
+
+
+def _looks_like_obs(exe):
+    """记下的 exe 像不像 OBS（2026-12-06）：文件名是 obs64.exe / obs32.exe，而且 OBS 文件夹里找得到
+    obs-plugins 或 data（安装版、便携版都有这两个）。
+
+    这只是**抬门槛，不是堵住**：摆一个 obs64.exe 加一个空的 data 文件夹就能骗过它（维护者 #75 指出的）。
+    真会中招的情形是别人的数据文件夹被直接放到 Evo.exe 旁边——settings.json 就在那儿，笔记里写什么就照什么跑。"""
+    try:
+        exe = Path(exe)
+        if not exe.is_file() or exe.name.lower() not in EXE_NAMES:
+            return False
+        # obs64.exe 在 <OBS 文件夹>\\bin\\64bit\\ 里，obs-plugins、data 在 <OBS 文件夹> 下面
+        for folder in (exe.parent, *exe.parents[1:4]):
+            if (folder / "obs-plugins").is_dir() or (folder / "data").is_dir():
+                return True
+        return False
+    except (OSError, ValueError):
+        return False
+
+
+def saved_exe(settings, log=None):
+    """"从 OBS 读取"时记下的 OBS（obs64.exe）在哪：便携版不在注册表里，要靠它打开 OBS。
+    没记过、文件没了、不像 OBS（见 _looks_like_obs）返回 None，并记一行日志。"""
     conf = (settings or {}).get(CONF_KEY)
     exe = conf.get("exe") if isinstance(conf, dict) else None
-    return Path(exe) if exe and Path(exe).is_file() else None
+    if not exe:
+        return None
+    try:
+        exe = Path(exe)
+        if not exe.is_file():
+            return None
+    except (OSError, ValueError):
+        return None
+    if not _looks_like_obs(exe):
+        (log or _log())(f"设置里记的 OBS（{exe}）不像 OBS，不打开它；按安装位置找")
+        return None
+    return exe
 
 
 class ObsError(Exception):
@@ -183,6 +222,9 @@ def launch(exe):
     （记录程序自己是"低于正常"，子进程默认跟着低，OBS 会掉帧）。便携版加 --portable（玩家可能是用这个参数开的便携模式，
     不是靠 OBS 文件夹里的 portable_mode.txt；不加的话 OBS 会去用 %APPDATA% 里的设置）。打开了返回 True。"""
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.NORMAL_PRIORITY_CLASS
+    if not _looks_like_obs(exe):  # 设置里记下的位置来自数据文件夹，不像 OBS 就不打开（2026-12-06）
+        _log()(f"要打开的 OBS（{exe}）不像 OBS，不打开")
+        return False
     args = [str(exe), "--minimize-to-tray"] + (["--portable"] if portable_root(exe) else [])
     try:
         subprocess.Popen(args, cwd=str(Path(exe).parent), creationflags=flags,
@@ -496,6 +538,8 @@ class ObsRecording:
 
     STATUS_SECONDS = 5  # 对局中多久问一次 OBS 还在不在录
     START_SECONDS = 15  # 让 OBS 开始以后等它真的开始录多久
+    FIND_WAIT_SECONDS = 1.0  # 停录后原路径找不到文件时（如插件按游戏名移走并重命名），最多等多久再找
+    FIND_POLL_SECONDS = 0.1
     LABEL = "OBS"  # 日志里"存好了 …（OBS 录的…）"：内置 OBS（obs_engine.EmbeddedRecording）写"内置 OBS"
     # OBS 的设置窗口开着时，"开始录"它收下了（回答成功）、但不开始，也不说为什么（2026-11-29 用户打游戏时碰到：
     # Evo 等了 15 秒报"超时"，OBS 的日志里那时正好在改设置）
@@ -515,6 +559,7 @@ class ObsRecording:
         self.lost = False  # 对局中发现 OBS 不录了（玩家停了、OBS 关了）：只说一次
         self.lost_path = None  # 那时 OBS 交出的文件（停下的事件里带着）：一局结束时照常收进 Evo（用户 11-29 定的）
         self._next_status = 0.0
+        self._recording_requested_ts = None
 
     def start(self, apex_pid=None):
         """让 OBS 开始录，记下 OBS 开始录的时刻（事件都从这一刻算）。录不了抛 recorder.RecordingUnavailable。"""
@@ -529,6 +574,7 @@ class ObsRecording:
                 raise recorder.RecordingUnavailable("OBS 已经在录了（不是 Evo 开的），这一局不动它")
             self.version = client.request("GetVersion").get("obsVersion") or ""
             video = client.request("GetVideoSettings")
+            self._recording_requested_ts = time.time()
             client.request("StartRecord")
             try:
                 state = client.wait_event("RecordStateChanged", lambda d: d.get("outputState") in (STARTED, STOPPED),
@@ -630,13 +676,111 @@ class ObsRecording:
             client.close()
         return Path(path) if path else None
 
+    @staticmethod
+    def _is_reparse_stat(info):
+        """判断 stat 结果是否指向符号链接、junction 或 Windows reparse point。"""
+        return bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+    @staticmethod
+    def _stem_matches(candidate_stem, stem):
+        """匹配原名或「前缀+非字母数字分隔符+原名 / 原名+非字母数字分隔符+后缀」。"""
+        if candidate_stem == stem:
+            return True
+        if candidate_stem.startswith(stem) and not candidate_stem[len(stem)].isalnum():
+            return True
+        if candidate_stem.endswith(stem) and not candidate_stem[-len(stem) - 1].isalnum():
+            return True
+        return False
+
+    def _find_moved(self, source, requested_ts=None, deadline=None):
+        """在原目录及一级可读普通子目录找唯一、同后缀、边界匹配 stem 且开录后创建的候选。"""
+        try:
+            parent_info = os.stat(source.parent, follow_symlinks=False)
+        except OSError:
+            return None
+        if not source.stem or self._is_reparse_stat(parent_info) or not source.parent.is_dir():
+            return None
+        stem, suffix = source.stem, source.suffix.lower()
+        folders = [source.parent]
+        try:
+            with os.scandir(source.parent) as it:
+                for entry in it:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return None
+                    try:
+                        if not entry.is_dir(follow_symlinks=False) or entry.is_symlink():
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if self._is_reparse_stat(info):
+                        continue
+                    folders.append(Path(entry.path))
+        except OSError:
+            return None
+        found = []
+        for folder in folders:
+            try:
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            return None
+                        candidate_stem, candidate_suffix = os.path.splitext(entry.name)
+                        if candidate_suffix.lower() != suffix:
+                            continue
+                        if not self._stem_matches(candidate_stem, stem):
+                            continue
+                        # 保留既有的 Replay 排除规则，但源文件本身就是 Replay 时除外
+                        if "replay" not in stem.lower() and "replay" in candidate_stem.lower():
+                            continue
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                            if self._is_reparse_stat(info) or not entry.is_file(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            return None
+                        # 创建时间和修改时间都必须不早于 StartRecord 请求时刻：复制旧片会得到新的创建时间，但保留旧的修改时间
+                        birth = getattr(info, "st_birthtime", None)
+                        if birth is None or requested_ts is None or birth < requested_ts or info.st_mtime < requested_ts:
+                            continue
+                        found.append(Path(entry.path))
+                        if len(found) > 1:
+                            return None
+            except OSError:
+                if folder == source.parent:
+                    return None
+                continue
+        return found[0] if len(found) == 1 else None
+
+    def _resolve_output(self, source):
+        """先看 OBS 原路径；缺失时短暂等待唯一、开录后创建的相邻候选。"""
+        if source is None:
+            return None
+        deadline = time.monotonic() + self.FIND_WAIT_SECONDS
+        requested_ts = self._recording_requested_ts
+        while True:
+            if source.is_file():
+                return source
+            moved = self._find_moved(source, requested_ts=requested_ts, deadline=deadline)
+            if moved is not None:
+                return moved
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            time.sleep(min(self.FIND_POLL_SECONDS, left))
+
     def finish(self, info=None):
         """让 OBS 停下，把它录的文件原样转成 MP4 存进 Evo 的保存位置、写 .json，删掉 OBS 那边的原文件。
         返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。"""
-        source = self._stop()
+        raw = self._stop()
+        source = self._resolve_output(raw)
         if source is None or not source.is_file():
-            self.log("录像：OBS 没有交出录好的文件" + (f"（{source}）" if source else ""))
+            self.log("录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
             return None
+        if source != raw:
+            self.log(f"录像：原位置找不到文件，已从相邻位置找回 {source}")
         if source.stat().st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
             source.unlink(missing_ok=True)
             self.log("录像：OBS 什么都没录到（刚开始录就停了）")
@@ -701,8 +845,8 @@ class ObsRecording:
                 "在 Windows 设置 → 系统 → 屏幕 → 显示卡 里把 OBS 设成「节能」再试")
 
     def abort(self):
-        """不要这一段了（靶场，见 match_recording）：让 OBS 停下，删掉它录的文件（Evo 让它录的，和收进 Evo 以后删原文件一样）。"""
-        source = self._stop()
+        """不要这一段了（靶场，见 match_recording）：让 OBS 停下，删掉它录的文件（含插件移走重命名的唯一候选）。"""
+        source = self._resolve_output(self._stop())
         if source is not None:
             try:
                 source.unlink(missing_ok=True)

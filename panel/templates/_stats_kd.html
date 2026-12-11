@@ -1,6 +1,6 @@
 {# 排位 / 匹配分开看：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2）。
-   数据来自 panel_app.mode_kd（三种看法各算一份），曲线上限和总览的 RP 走势同一套手写 SVG 风格。
-   KD 的口径见 panel_app._kd_numbers：局数 − 冠军局数 当阵亡数（storage 没有 deaths 列，也不加）。 #}
+   数据来自 panel_charts.mode_kd（三种看法各算一份），曲线上限和总览的 RP 走势同一套手写 SVG 风格。
+   KD 的口径见 panel_charts._kd_numbers：局数 − 冠军局数 当阵亡数（storage 没有 deaths 列，也不加）。 #}
 {% macro kd_card(one) %}
 <div class="stats-kd-col">
   <h3 class="stats-kd-mode">{{ one.name }}</h3>

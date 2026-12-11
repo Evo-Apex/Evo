@@ -39,7 +39,8 @@ dxcam 自己的警告也写进日志；截屏出错时同一种错 1 分钟只�
 - 保留全部截图（攒测试集用；用源码运行时永远保留全部）：经验值页、开局画面、大厅、淘汰画面、冠军横幅也存，
   进入时一张、离开前最后一帧一张；每局结束时还存最后一张自己的界面（hud_时间_last.png，校准对局中的区域用）
 - 设置页的"保留全部截图"开关：每局结束时看一眼，改了从下一局开始生效（见 collect 里的 round_end）
-每 5 分钟和记录结束时，日志里写一行 CPU、内存占用（方便实测对局中每 0.3 秒一张对 CPU 的影响）。
+每 5 分钟和记录结束时，日志里写一行 CPU、内存占用（方便实测对局中每 0.3 秒一张对 CPU 的影响）；每 5 分钟那一行下面
+再写一行"电脑："：可用内存、显存、各块显卡忙不忙、Apex 和内置 OBS 的 CPU、内存（system_load.py，查"开录像卡"用）。
 每局对局中 Evo 全部进程的 CPU、内存记进最近 10 局（总览页的「Evo 占用」、匿名统计用，见 evo_usage.py）。
 
 运行：python code/live_collect.py
@@ -51,6 +52,7 @@ import gc
 import time
 import traceback
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter, process_time  # 单独导入：测试会把本文件的 time 换成假时钟，这两个仍是真的
 
@@ -61,7 +63,6 @@ import capture
 import evo_usage
 import game_window
 import match_recording
-import pool_capture
 import modes
 import game_lang
 import ranks
@@ -69,6 +70,7 @@ import screenshots
 import season_import
 import sounds
 import storage
+import system_load
 import wgc_capture
 from eliminated import read_eliminated
 from game_aspect import MEMORY_NAME as ASPECT_MEMORY, AspectGuess, AspectWatcher
@@ -77,6 +79,7 @@ from in_match import InMatchWatcher
 from lobby import LobbyReader, LobbyWatcher
 from match_start import read_match_start
 from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
+from pack_watcher import PackWatcher
 from paths import CAPTURES_DIR
 from player_name import PlayerNameReader
 from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
@@ -995,8 +998,12 @@ class SeasonWatcher:
 class Usage:
     """CPU、内存占用：每 USAGE_EVERY_SECONDS 秒在日志里写一行，记录结束时写整段的平均。"""
 
-    def __init__(self, log):
+    def __init__(self, log, watch=None, alert=None):
         self.log = log
+        self.watch = watch  # system_load.Watch：占用那一行下面再写一行"电脑："（内存、显存、显卡、Apex 和内置 OBS 的占用）
+        self.alert = alert  # system_load.FullAlert：对局中内存、显存连着两次快满时在消息中心记一条（要和 watch 一起给）
+        if watch is not None:
+            watch.start()
         self.start = self.mark = (perf_counter(), process_time())
         self.frames = self.stale = self.black = 0  # 上次写的时候截了几张、其中几次没有新画面、新画面里几张全黑
         self.longest = 0.0  # 这一段处理得最慢的一张用了几秒（SlowFrames）
@@ -1020,6 +1027,13 @@ class Usage:
             self.mark = (wall, cpu)
             self.frames, self.stale, self.black = frames, stale, black
             self.longest = 0.0
+            pc = self.watch.text() if self.watch is not None else ""
+            if pc:
+                self.log(f"           {pc}")
+                sent = self.alert.check(self.watch.full, in_match, self.watch.recording) if self.alert is not None else []
+                if sent:
+                    names = {"memory": "内存", "vram": "显存"}
+                    self.log(f"           已在消息中心提醒玩家：对局中{'、'.join(names[k] for k in sent)}快用完了")
 
     def total(self):
         wall, cpu = perf_counter() - self.start[0], process_time() - self.start[1]
@@ -1060,7 +1074,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     grab_errors = GrabErrors(log)  # 截屏出错：同一种 1 分钟只写一次
     no_game = NoGameWatch(log)
     slow = SlowFrames(log)  # 处理一张特别慢时写日志：慢在哪几步
-    usage = Usage(log)
+    usage = Usage(log, watch=system_load.Watch(), alert=system_load.FullAlert())
     meter = evo_usage.MatchMeter(usage_root, log, evo_usage.usage_path(db_path))  # 用真的时钟：CPU 占用要按真的时间算
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1085,9 +1099,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
 
     def round_end():
         """一局彻底结束（下一局开局、回到大厅，或停止记录）：先看一眼"保留全部截图"开关（设置页改了，从下一局开始生效），
-        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。素材池记下这一局的编号、存右上角最后一块。"""
+        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。"""
         nonlocal keep
-        pool.round_end()
         if keep_now() != keep:
             keep = other.keep_all = not keep
             if keep:
@@ -1129,11 +1142,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                               keep_all=lambda: other.keep_all, before_hand_over=summary.catch_up)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
+    packs = PackWatcher(engine, conn, log)
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
     recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"))
-    # 素材池（侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才存，默认关）：对局中每分钟随机一张、击杀数变了、"击倒"那一刻，
-    # 存进 pool_queue/，托盘关了游戏以后传（见 pool_capture.py）
-    pool = pool_capture.PoolCapture(log, conn, rules=load_config("recording.json")["kills"], lang=lambda: detector.lang)
 
     def season_languages():
         preferred = detector.lang
@@ -1234,8 +1245,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 in_match.update(screen, frame, now)  # 一局结束时先记下；回到大厅、下一局开局时交对局中的数据（先交才收尾）
                 slow.lap("对局中的数据")
                 recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
-                pool.update(screen, frame, in_match, now)  # 素材池：开关开着时对局中多存几张（压缩、写盘在后台线程）
-                slow.lap("录像和素材池")
+                slow.lap("录像")
                 other.update(None if on_summary else screen, frame, now)  # 总结页还没存下时，经验值页先不读
                 slow.lap("经验值页、开局和上一局收尾")
                 lobby.update(screen, frame, now)
@@ -1243,7 +1253,11 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 if seasons.on and feed.fresh:
                     seasons.update(screen, frame, now, in_match.active, season_languages())
                 aspect.verify(frame, screen, in_match.active)  # 进入画面时拿游戏画面看一眼比例，对不上才核对（读完这一张才看，不耽误读数）
-                slow.lap("数据页和画面比例")
+                # 两次奖励画面必须是新截到的，缓存帧不能参与开箱核对。
+                if feed.fresh:
+                    packs.update(frame, now, player_name=post.player_name, tick=tick, in_match=in_match.active,
+                                 screen=screen, season_importing=seasons.on)
+                slow.lap("数据页、画面比例和开箱")
                 if screen is not None:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60 and not in_match.active:
@@ -1268,6 +1282,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
             elif in_match.active:
                 wait = match_interval
+            elif not on_summary and packs.active:
+                wait = packs.wait
             else:
                 wait = interval
             time.sleep(max(0, wait - (time.monotonic() - tick)))
@@ -1296,8 +1312,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         step("收对局中那一局", lambda: in_match.stop(now))
         step("收大厅、经验值页", other.leave)
         step("交这一局的数据", post.finish)
+        step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
-        step("收素材池", pool.close)
         step("收占用统计", lambda: meter.finish(total()))
         step("收游戏画面比例", aspect.reset)
         step("收赛季", lambda: seasons.stop(now))
@@ -1326,7 +1342,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons  # 释放识别模型和截屏，交还内存
+        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs  # 释放识别模型和截屏，交还内存
         gc.collect()
     if status is not None:
         status["saved"] = saved
