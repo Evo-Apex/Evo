@@ -682,10 +682,32 @@ def program_dir_checks():
     return out
 
 
+def module_split_checks():
+    """纯拆分边界契约：data_move_fs 不回导 data_move，共享异常与核心常量一致。"""
+    import ast
+    import data_move_fs
+
+    tree = ast.parse((Path(data_move_fs.__file__)).read_text(encoding="utf-8"), filename="data_move_fs.py")
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods.add(node.module.split(".")[0])
+    return {
+        "拆分边界：data_move_fs 不回导 data_move 且共享 MoveError/ITEMS/MARKER": (
+            "data_move" not in mods
+            and data_move.MoveError is data_move_fs.MoveError
+            and data_move.ITEMS is data_move_fs.ITEMS
+            and data_move.MARKER == data_move_fs.MARKER
+        ),
+    }
+
+
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
+    for part in (module_split_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
                  bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
                  program_dir_checks):
         checks.update(part())
