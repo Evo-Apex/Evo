@@ -166,6 +166,7 @@
     {% set exact = request.endpoint == endpoint %}
     {% set here = exact or (endpoint == 'esports.page' and request.endpoint in ('esports.scrims', 'esports.weekly'))
                         or (endpoint == 'tools.page' and request.blueprint == 'tools')
+                        or (endpoint == 'tools.page' and request.blueprint == 'ui_calibration')
                         or (endpoint == 'stats' and request.blueprint == 'seasons') %}
     {% set testing = endpoint == 'packs.page' %}{# 还在测试的功能，名字后面带「测试」标签 #}
     <a href="{{ url_for(endpoint) }}" class="{{ 'active' if here }}{{ ' nav-end' if endpoint == 'feedback.page' }}" data-tip="{{ label }}{{ '（测试）' if testing }}"{{ (' aria-current="page"' if exact else ' aria-current="true"' if here else '')|safe }}>

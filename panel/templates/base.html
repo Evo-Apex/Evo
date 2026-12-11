@@ -27,6 +27,7 @@
   })();
 </script>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+{% block head %}{% endblock %}
 </head>
 <body>
 {% if in_app %}
@@ -60,6 +61,11 @@
 {% endblock %}
 
 <main class="page{{ ' page-enter' if switch.enter }}">
+{% block calibration_notices %}
+{% if cal_onboarding.should_show_onboarding or cal_onboarding.resolution_changed or cal_onboarding.prompt_pack_after_match %}
+{% include "_calibration_notices.html" %}
+{% endif %}
+{% endblock %}
 {% import "_update.html" as upd with context %}
 {% if update_result %}
 {# 刚一键更新过（updater.after_start）：只显示这一次 #}
