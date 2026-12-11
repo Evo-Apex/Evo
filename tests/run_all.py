@@ -143,7 +143,7 @@ TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑�
 
 
 CORE_MODEL_MODULES = frozenset({
-    "live_collect", "game_detect", "game_window", "wgc_capture", "capture", "layout", "game_aspect",
+    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "capture", "layout", "game_aspect",
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
