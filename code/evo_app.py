@@ -27,6 +27,7 @@ import argparse
 import ctypes
 import hashlib
 import logging
+import mmap
 import multiprocessing
 import os
 import socket
@@ -89,10 +90,16 @@ _mutex = None  # 保持引用，程序退出前一直占着
 
 def already_running():
     global _mutex
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
-    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    _mutex = _k32.CreateMutexW(None, True, MUTEX_NAME)
+    error = ctypes.get_last_error()
+    if not _mutex:
+        raise ctypes.WinError(error)
+    if error != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    # 首次启动持有互斥锁，直到注册打开事件。旧版本只保留句柄，不占有互斥锁。
+    if _k32.WaitForSingleObject(_mutex, 2000) in (0, 0x80):  # WAIT_OBJECT_0 / WAIT_ABANDONED
+        _k32.ReleaseMutex(_mutex)
+    return True
 
 
 # 给安装程序认的（2026-11-30）：名字固定，不分数据文件夹。tools/evo.iss 的 AppMutex 写的是同一个名字，
@@ -103,17 +110,18 @@ _app_mutex = None
 
 def hold_app_mutex():
     global _app_mutex
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _app_mutex = kernel32.CreateMutexW(None, False, APP_MUTEX_NAME)
+    _app_mutex = _k32.CreateMutexW(None, False, APP_MUTEX_NAME)
 
 
 SHOW_EVENT_NAME = f"Local\\EvoTrackerShow-{_INSTANCE_TAG}"  # 再次双击 Evo 时，用这个信号让已经在运行的 Evo 弹出窗口
+SHOW_PID_NAME = f"{SHOW_EVENT_NAME}-Pid"
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateMutexW.restype = ctypes.c_void_p
 _k32.CreateEventW.restype = _k32.OpenEventW.restype = ctypes.c_void_p
+_k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 _k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
 _k32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-_k32.SetEvent.argtypes = _k32.CloseHandle.argtypes = [ctypes.c_void_p]
+_k32.SetEvent.argtypes = _k32.CloseHandle.argtypes = _k32.ReleaseMutex.argtypes = [ctypes.c_void_p]
 _k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
 _user32 = ctypes.WinDLL("user32")
 _user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
@@ -124,21 +132,47 @@ def ask_running_evo_to_show():
     handle = _k32.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
     if not handle:
         return False
-    # 双击启动的进程有前台权限，但命名事件不带托盘或窗口的进程号。
-    _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY：许可在用户下一次操作时失效
-    _k32.SetEvent(handle)
-    _k32.CloseHandle(handle)
-    return True
+    try:
+        try:
+            with mmap.mmap(-1, 4, tagname=SHOW_PID_NAME, access=mmap.ACCESS_READ) as owner:
+                pid = int.from_bytes(owner.read(4), "little")
+        except OSError:
+            pid = 0  # 读取失败时仍发送打开信号。
+        if 0 < pid < 0xFFFFFFFF:  # 旧版没有公布 PID 时读到 0；全 1 是 ASFW_ANY。
+            _user32.AllowSetForegroundWindow(pid)
+        return bool(_k32.SetEvent(handle))
+    finally:
+        _k32.CloseHandle(handle)
 
 
-def listen_for_show(callback):
+def listen_for_show(callback, ready=None):
     """在后台一直等"弹出窗口"的信号（用户又双击了 Evo），收到就调用 callback。"""
+    try:
+        owner = mmap.mmap(-1, 4, tagname=SHOW_PID_NAME)
+    except OSError:
+        owner = None
+    if owner is not None:
+        owner.write(os.getpid().to_bytes(4, "little"))
     handle = _k32.CreateEventW(None, False, False, SHOW_EVENT_NAME)  # 自动复位：收到一次就清掉
+    if not handle:
+        if owner is not None:
+            owner.close()
+        return
 
     def loop():
-        while True:
-            if _k32.WaitForSingleObject(handle, 1000) == 0:  # WAIT_OBJECT_0：收到信号
-                callback()
+        try:
+            if ready is not None:
+                ready.wait()  # 命名事件已创建，启动期间的打开请求会保留到托盘就绪。
+            while _k32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:  # INFINITE，收到信号时返回 WAIT_OBJECT_0
+                try:
+                    callback()
+                except Exception:  # noqa: BLE001 单次打开失败后仍然等下一次双击
+                    logging.getLogger("evo").exception("再次打开 Evo 窗口时出错")
+            logging.getLogger("evo").error("等待再次打开 Evo 的信号失败（WinError %s）", ctypes.get_last_error())
+        finally:
+            _k32.CloseHandle(handle)
+            if owner is not None:
+                owner.close()
 
     threading.Thread(target=loop, name="show-signal", daemon=True).start()
 
@@ -562,7 +596,7 @@ def port_free(port):
         return s.connect_ex(("127.0.0.1", port)) != 0  # 跳过已有监听者；能不能绑定要等服务器确认
 
 
-def window_process(url, focus, queue):
+def window_process(url, focus, queue, closing):
     """窗口子进程的入口：打开 Evo 窗口，关掉窗口这个进程就退出。打不开时把原因交给托盘程序。
     电脑上没有 WebView2 时先问用户要不要装（webview2.py）；不装、没装上，就让托盘程序改用浏览器打开。"""
     try:
@@ -578,7 +612,7 @@ def window_process(url, focus, queue):
             queue.put(("installed", detail))
         import app_window
 
-        app_window.run(url, focus)
+        app_window.run(url, focus, closing)
     except Exception:  # noqa: BLE001
         import traceback
 
@@ -592,6 +626,8 @@ class PanelServer:
     def __init__(self, log, on_window_closed=None):
         self.log, self.url, self._server = log, None, None
         self._window, self._focus = None, None
+        self._window_closing = None
+        self._reopen_requested = False
         self._lock = threading.Lock()  # 双击 exe 和点托盘可能同时要求开窗口
         self.on_window_closed = on_window_closed or (lambda: None)  # 用户关掉窗口后调用（退出程序时不算）
         self._closing = False
@@ -605,6 +641,9 @@ class PanelServer:
             if url is None or not window:
                 return url
             if self._window is not None and self._window.is_alive():
+                if self._window_closing is not None and self._window_closing.is_set():
+                    self._reopen_requested = True  # 等旧进程退出，再开新的窗口和 WebView2。
+                    return url
                 # Windows 把托盘点击的前台权限给了当前进程，面板在另一个进程里。
                 _user32.AllowSetForegroundWindow(self._window.pid)
                 self._focus.set()  # 已经开着：调到最前面
@@ -616,10 +655,12 @@ class PanelServer:
                 webbrowser.open(url)
                 return url
             ctx = multiprocessing.get_context("spawn")
-            self._focus, queue = ctx.Event(), ctx.Queue()
-            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
-                                       daemon=True)
+            self._focus, self._window_closing, queue = ctx.Event(), ctx.Event(), ctx.Queue()
+            self._reopen_requested = False
+            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue, self._window_closing),
+                                       name="evo-window", daemon=True)
             self._window.start()
+            _user32.AllowSetForegroundWindow(self._window.pid)
             evo_usage.mark(self._window.pid, "window")
             threading.Thread(target=self._watch_window, args=(self._window, queue, url), name="window-watch",
                              daemon=True).start()
@@ -638,13 +679,20 @@ class PanelServer:
                 self.log(detail)
             else:
                 problem = kind, detail
+        with self._lock:
+            if self._closing or self._window is not proc:
+                return
+            reopen = self._reopen_requested
+            if problem is not None and problem[0] == "no-webview2":
+                self._no_webview2 = True
         if problem is None:
-            if not self._closing:
+            if reopen:
+                self.open()
+            else:
                 self.on_window_closed()  # 用户关掉了窗口（Evo 还在托盘里）
             return
         kind, detail = problem
         if kind == "no-webview2":
-            self._no_webview2 = True
             self.log(f"电脑上没有 WebView2（{detail}），改用浏览器打开面板")
         else:
             self.log(f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{detail}")
@@ -800,7 +848,18 @@ def main():
             tell_user("Evo 已经在运行了，请看任务栏右下角的托盘图标。")
         return
 
-    hold_app_mutex()
+    tray_ready = threading.Event()
+
+    def show_window():
+        notice_check.wake.set()  # 上次读公告过了 5 分钟就再读一次
+        panel.open()
+
+    try:
+        hold_app_mutex()
+        listen_for_show(show_window, tray_ready)
+    finally:
+        _k32.ReleaseMutex(_mutex)  # 保留单实例句柄；之后其他启动进程可以立即发信号。
+
     logger = setup_logging()
     log = logger.info
     # 后台线程里没接住的错误也写进日志（打包后没有终端窗口，出了问题只能看日志）
@@ -859,10 +918,6 @@ def main():
     stop_update_checker = threading.Event()
     import notice_check
 
-    def show_window():
-        notice_check.wake.set()  # 上次读公告过了 5 分钟就再读一次
-        panel.open()
-
     def shut_down(reason):
         log(reason)
         stop_update_checker.set()
@@ -893,7 +948,6 @@ def main():
         try:
             ic.visible = True
             recorder.start()
-            listen_for_show(show_window)  # 再次双击 Evo 时弹出窗口
             start_update_checker(log, icon.notify, stop_update_checker,  # 用户同意了才联网检查新版本
                                  UPDATE_FIRST_DELAY_BACKGROUND if args.background else UPDATE_FIRST_DELAY)
             start_notice_checker(log, icon.notify, stop_update_checker,  # 公告：和检查新版本共用一个开关
@@ -929,6 +983,8 @@ def main():
                 panel.open(window=not args.no_window)  # 一打开 Evo 就弹出窗口，而不是只在托盘里
         except Exception:  # noqa: BLE001  打包后没有终端窗口：出错要写进日志，不然什么都看不到
             logger.exception("启动时出错")
+        finally:
+            tray_ready.set()
 
     icon.run(setup=setup)
     log("Evo 已退出")

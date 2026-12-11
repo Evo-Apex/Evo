@@ -12,12 +12,15 @@
 运行：python tests/test_webview2.py
 """
 
+import mmap
 import os
 import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -104,8 +107,8 @@ def window_process_checks():
              mock.patch.object(webview2, "ask", lambda: events.append("问") or answer), \
              mock.patch.object(webview2, "install", lambda: events.append("装") or installed), \
              mock.patch.object(webview2, "tell_failed", lambda: events.append("说没装上")), \
-             mock.patch.object(app_window, "run", lambda url, focus: events.append("开窗口")):
-            evo_app.window_process("http://127.0.0.1:5000/", None, q)
+             mock.patch.object(app_window, "run", lambda url, focus, closing: events.append("开窗口")):
+            evo_app.window_process("http://127.0.0.1:5000/", None, q, None)
         messages = []
         while not q.empty():
             messages.append(q.get()[0])
@@ -130,11 +133,12 @@ def tray_checks():
     def watch(messages, has_later=False):
         logs, browser, closed = [], [], []
         panel = evo_app.PanelServer(logs.append, on_window_closed=lambda: closed.append(True))
+        panel._window = FakeProcess()
         q = queue.Queue()
         for m in messages:
             q.put(m)
         with mock.patch.object(evo_app.webbrowser, "open", browser.append):
-            panel._watch_window(FakeProcess(), q, "URL")
+            panel._watch_window(panel._window, q, "URL")
             # 再点一次"打开 Evo"：没装上的话这次运行里不再问，直接用浏览器
             with mock.patch.object(panel, "_start_server", lambda: "URL"), \
                  mock.patch.object(webview2, "available", lambda: has_later), \
@@ -155,6 +159,7 @@ def tray_checks():
     panel._window.is_alive.return_value = True
     panel._focus = mock.Mock()
     calls = mock.Mock()
+    calls.AllowSetForegroundWindow.return_value = False
     calls.attach_mock(panel._focus, "focus")
     with mock.patch.object(panel, "_start_server", return_value="URL"), \
          mock.patch.object(evo_app, "_user32", calls):
@@ -167,8 +172,98 @@ def tray_checks():
         "装好了：记进日志；窗口关掉时照常算用户关了窗口，不打开浏览器":
         ok_logs == ["WebView2 装好了（版本 155）"] and ok_browser == [] and ok_closed == [True] and ok_again == "窗口",
         "窗口打不开（别的错误）：还是用浏览器": err_browser == ["URL"] and "打不开" in err_logs[0],
-        "用户再次打开 Evo：先授权给现有面板进程，再发送还原信号":
+        "托盘打开 Evo：只给现有面板进程授权，Windows 拒绝授权也会发出还原信号":
         restored == "URL" and calls.mock_calls == [mock.call.AllowSetForegroundWindow(123), mock.call.focus.set()],
+    }
+
+
+def reopen_after_closing_checks():
+    closed = mock.Mock()
+    panel = evo_app.PanelServer(lambda _msg: None, on_window_closed=closed)
+    old = mock.Mock()
+    old.is_alive.return_value = True
+    panel._window = old
+    panel._focus = mock.Mock()
+    panel._window_closing = threading.Event()
+    panel._window_closing.set()
+    messages = mock.Mock()
+    messages.get.side_effect = queue.Empty
+
+    with mock.patch.object(panel, "_start_server", return_value="URL"):
+        accepted = panel.open() == panel.open() == "URL"
+    old_exempt = not panel._focus.set.called
+    old.is_alive.return_value = False
+    with mock.patch.object(panel, "open") as reopen:
+        panel._watch_window(old, messages, "URL")
+        opened_once = reopen.call_count == 1 and not closed.called
+        reopen.reset_mock()
+        panel.close()
+        panel._watch_window(old, messages, "URL")
+        skipped_at_exit = not reopen.called
+    messages.get.side_effect = [("error", "测试：窗口退出时的异常"), queue.Empty]
+    with mock.patch.object(evo_app.webbrowser, "open") as browser:
+        panel._watch_window(old, messages, "URL")
+        no_browser_at_exit = not browser.called
+    return {
+        "窗口正在关闭时，重复打开请求等进程退出后只开一次新窗口": accepted and old_exempt and opened_once,
+        "退出 Evo 时，取消等待中的窗口打开请求": skipped_at_exit,
+        "退出 Evo 时，面板子进程的错误不再触发浏览器兜底": no_browser_at_exit,
+    }
+
+
+def show_signal_checks():
+    tag = f"Local\\Evo-Test-Show-{uuid.uuid4().hex}"
+    pid_tag = f"{tag}-Pid"
+    handle = evo_app._k32.CreateEventW(None, False, False, tag)
+    user32 = mock.Mock()
+    user32.AllowSetForegroundWindow.side_effect = lambda _pid: evo_app._k32.WaitForSingleObject(handle, 0) == 258
+    try:
+        with mock.patch.object(evo_app, "SHOW_EVENT_NAME", tag), mock.patch.object(evo_app, "SHOW_PID_NAME", pid_tag), \
+             mock.patch.object(evo_app, "_user32", user32):
+            with mmap.mmap(-1, 4, tagname=pid_tag) as owner:
+                owner.write(os.getpid().to_bytes(4, "little"))
+                notified = evo_app.ask_running_evo_to_show()
+                ready = evo_app._k32.WaitForSingleObject(handle, 0) == 0
+            pid_calls = user32.AllowSetForegroundWindow.call_args_list
+            user32.reset_mock()
+            legacy = evo_app.ask_running_evo_to_show()
+            legacy_ready = evo_app._k32.WaitForSingleObject(handle, 0) == 0
+    finally:
+        evo_app._k32.CloseHandle(handle)
+    return {
+        "再次双击 Evo：把前台权限交给发布 PID 的托盘进程，再发命名事件":
+        notified and ready and pid_calls == [mock.call(os.getpid())],
+        "旧版托盘只有命名事件：仍能收到打开请求": legacy and legacy_ready and not user32.mock_calls,
+    }
+
+
+def show_listener_retry_checks():
+    tag = f"Local\\Evo-Test-Show-{uuid.uuid4().hex}"
+    ready = threading.Event()
+    attempted, recovered, stopped = threading.Event(), threading.Event(), threading.Event()
+
+    def open_window():
+        if not attempted.is_set():
+            attempted.set()
+            raise OSError("测试首次启动面板失败")
+        recovered.set()
+        raise SystemExit  # 结束测试用的监听线程，关闭命名事件和内存映射
+
+    with mock.patch.object(evo_app, "SHOW_EVENT_NAME", tag), \
+         mock.patch.object(evo_app, "SHOW_PID_NAME", f"{tag}-Pid"), \
+         mock.patch.object(evo_app._user32, "AllowSetForegroundWindow", return_value=False), \
+         mock.patch.object(threading, "excepthook", side_effect=lambda _args: stopped.set()), \
+         mock.patch.object(evo_app.logging.getLogger("evo"), "exception") as log:
+        evo_app.listen_for_show(open_window, ready)
+        queued_before_ready = evo_app.ask_running_evo_to_show() and not attempted.wait(0.1)
+        ready.set()
+        failed_once = attempted.wait(2)
+        opened_again = evo_app.ask_running_evo_to_show() and recovered.wait(2)
+        cleaned_up = stopped.wait(2) and not evo_app.ask_running_evo_to_show()
+        logged = log.call_count == 1
+    return {
+        "托盘启动期间的打开信号等就绪后再处理": queued_before_ready and failed_once,
+        "再次双击打开失败一次后，继续监听后续打开请求": failed_once and opened_again and cleaned_up and logged,
     }
 
 
@@ -297,8 +392,8 @@ def unblock_checks():
 def main():
     print("WebView2 检查：没有时问要不要装，不装就用浏览器，不用 IE 内核")
     checks = {}
-    for part in (detect_checks, install_checks, window_process_checks, tray_checks, panel_port_checks,
-                 renderer_checks, mime_checks, unblock_checks):
+    for part in (detect_checks, install_checks, window_process_checks, tray_checks, reopen_after_closing_checks, show_signal_checks,
+                 show_listener_retry_checks, panel_port_checks, renderer_checks, mime_checks, unblock_checks):
         checks.update(part())
     return report(checks)
 
