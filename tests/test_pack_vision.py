@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import cv2
+import numpy as np
 
 import fake_game  # 先设临时数据目录
 from fake_game import BLACK, load, report
@@ -379,6 +380,48 @@ def real_video_checks(out, folder):
             cap.release()
 
 
+def thin_crop_safety_checks(out, folder):
+    """极扁白条（如 215×1、216×1、441×2）和 ResizeImgError 不应拖垮开箱观察器。"""
+    class ResizeImgError(Exception):
+        pass
+
+    engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+    reader = LineReader(engine)
+    no_crash = True
+    for width, height in ((215, 1), (216, 1), (441, 2)):
+        strip = np.full((height, width, 3), 255, dtype=np.uint8)
+        if reader.read_suffixes(f"thin-{width}x{height}", strip) != []:
+            no_crash = False
+    out["极扁白条（215×1、216×1、441×2）经 LineReader 不触发 ResizeImgError"] = no_crash
+
+    failing = LineReader(Mock(side_effect=ResizeImgError("resize_w or resize_h <= 0")))
+    out["OCR 内部抛出 ResizeImgError 时局部降级为空读数"] = (
+        failing.read_suffixes("fallback", np.full((12, 80, 3), 255, dtype=np.uint8)) == [])
+
+    # 模拟坏帧之后，后续正常选择页与奖励页仍能入库确认。
+    now = datetime(2026, 12, 11, 18, 16)
+    frame = BLACK[::4, ::4].copy()
+    logs = []
+    with closing(storage.connect(folder / "thin-safety.db")) as conn:
+        watcher = PackWatcher(engine, conn, logs.append, folder=folder / "thin-receipts",
+                              log_path=folder / "thin-packs.log")
+        watcher.detector.reader.read_suffixes("probe", np.full((1, 216, 3), 255, dtype=np.uint8))
+        sequence = (
+            (0.0, Screen("chooser", 1, "稀有")),
+            (0.2, Screen("other")),
+            (1.0, Screen("single")),
+            (1.2, Screen("single")),
+            (1.9, Screen("single")),
+        )
+        for at, screen in sequence:
+            with patch.object(watcher.detector, "read", return_value=screen):
+                watcher.update(frame, now + timedelta(seconds=at), tick=at)
+        watcher.finish(now + timedelta(seconds=2.5))
+        rows = [tuple(row) for row in conn.execute("SELECT quantity, pack_type, status FROM pack_batches")]
+    out["极扁白条兜底后，后续正常开箱选择与奖励帧仍可核对记账"] = (
+        rows == [(1, "稀有", "confirmed")] and not logs)
+
+
 def main():
     print("开箱视觉、单行 OCR 和传家宝识别")
     out = {}
@@ -388,6 +431,7 @@ def main():
     saved_title_checks(out, folder)
     currency_checks(out)
     reward_calibration_checks(out)
+    thin_crop_safety_checks(out, folder)
     real_sample_checks(out)
     real_reward_checks(out)
     real_video_checks(out, folder)
