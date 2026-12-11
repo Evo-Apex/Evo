@@ -175,7 +175,8 @@ def take_result():
 # ---------- 检查与文件操作边界 ----------
 
 def check(chosen, current=None, exe_dir=None):
-    """检查能不能搬到 chosen（用户选的文件夹）。current、exe_dir 是测试时替换用的。"""
+    """检查能不能搬到 chosen（用户选的文件夹）。返回 {"target", "problem"（不能搬的原因或 None）,
+    "existing"（那里已有的数据：局数、最近一局，或 None）, "size_mb", "free_gb"}。current、exe_dir 是测试时替换用的。"""
     return data_move_fs.check_target(
         chosen,
         current or paths.DATA_DIR,
@@ -191,17 +192,21 @@ def verify(src, target, files):
 
 
 def move_files(src, target, progress=None, on_verify=None):
-    """把 src 里要搬的东西复制到 target 并核对，返回搬了的顶层项。"""
+    """把 src 里要搬的东西复制到 target 并核对，返回搬了的顶层项（名字列表，新的 Evo 打开后据此删旧的）。
+    出错就删掉这次复制的、建的，抛出 MoveError。progress(已复制, 一共)：字节数。"""
     return data_move_fs.move_files(src, target, progress=progress, on_verify=on_verify, verify_fn=verify)
 
 
 def write_pointers(target, exe_dir=None, local_dir=None):
-    """改指路文件：Evo.exe 旁边的 data_location.txt 与 %LOCALAPPDATA%\\Evo 里的那份。"""
+    """改指路文件：Evo.exe 旁边的 data_location.txt（程序文件夹写不进去就算了），和 %LOCALAPPDATA%\\Evo 里的那份
+    （数据搬回 C 盘默认位置时删掉它）。见 paths.py。"""
     data_move_fs.write_pointers(target, exe_dir or paths.EXE_DIR, local_dir or paths.LOCAL_DIR)
 
 
 def delete_old(old, items, retry=DELETE_RETRY, log=None):
-    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。"""
+    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。
+    每一项都要能对回 old 里的一项才删（2026-12-06：items 可能是别人写的 `..`、绝对路径，
+    `(old / item).resolve().parent` 不等于 `old.resolve()` 就跳过、记一行日志）。"""
     return data_move_fs.delete_old(old, items, retry=retry, log=log or _log())
 
 
@@ -265,7 +270,10 @@ def _run(src, target, use_existing, auto):
 
 def remember_location(log, data_dir=None, source=None, local_dir=None, frozen=None):
     """每次打开都把数据文件夹记进 C 盘的指路文件 %LOCALAPPDATA%\\Evo\\data_location.txt（2026-11-30 用户定的，
-    为安装程序做准备）。数据在 C 盘默认位置（legacy / local）、用环境变量或源码运行时不写；已经一样就不动。写了才记日志。"""
+    为安装程序做准备）。以前只有搬过家才写，没搬过的玩家装了安装版（装到别的文件夹）、或者把新版本解压到别处，
+    新的 Evo 找不到原来的数据（paths.py 第 3 条）。只改 C 盘这份，不写 Evo.exe 旁边的那份：
+    写了那份，整个文件夹（程序和旁边的数据）挪到别处时，就会指到已经不在的旧位置。
+    数据在 C 盘默认位置（legacy / local）、用环境变量或源码运行时不写；已经一样就不动。写了才记日志。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     source = source or paths.DATA_SOURCE
     local_dir = Path(local_dir or paths.LOCAL_DIR)
@@ -292,7 +300,9 @@ def _same_path(a, b):
 
 
 def relaunch(auto=False):
-    """打开新的 Evo（打包好的 Evo.exe），让它等这个退出后再启动（--wait-pid），用新的数据文件夹。"""
+    """打开新的 Evo（打包好的 Evo.exe），让它等这个退出后再启动（--wait-pid），用新的数据文件夹。
+    带上这次启动时的参数（如测试用的 --no-window、--game）；用户在窗口里点的"开始搬"，去掉 --background，
+    搬完要看得到窗口；开机时自动搬的，留着（不弹窗口）。"""
     import updater  # 用它的 spawn：去掉 PyInstaller 的环境变量，新开的 Evo 不是自己的子进程
 
     args = relaunch_args(sys.argv[1:], keep_background=auto)
@@ -315,7 +325,10 @@ def relaunch_args(argv, keep_background):
 # ---------- 新的 Evo 打开后 ----------
 
 def after_start(log, data_dir=None):
-    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。"""
+    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。
+    标记文件不对（2026-12-06：数据文件夹可能整个来自别人的电脑，这个文件里写什么就不能照什么做；
+    `from:null`、`items:[".."]`、绝对路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。
+    `from` 是网络路径（从 NAS 搬回来）时不算写错：一样都不删，当作"旧的留着"，顶部说一句。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     marker = data_dir / MARKER
     if not marker.exists():
