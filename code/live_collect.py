@@ -66,6 +66,7 @@ import match_recording
 import modes
 import game_lang
 import ranks
+import screens
 import screenshots
 import season_import
 import sounds
@@ -1040,6 +1041,38 @@ class Usage:
         return f"CPU 平均 {cpu / wall * 100:.0f}% 个核" if wall > 0 else "CPU -"
 
 
+CHAMPION_EVERY = 2  # 对局中每 2 张查一次"冠军横幅"（2026-12-08：它占 detect 的 3.4 ms，横幅会停留几秒。
+# 原来是每 3 张、省 2/3；维护者担心漏吃鸡，收成每 2 张、省 1/2。见下面 champion_skip 的三条"永不跳过"）
+CHAMPION_AFTER_END = 15.0  # 刚看到 squad_out / eliminated 以后这么多秒内不跳过（冠军横幅是下一张/几张几秒后出现）
+END_SCREENS = ("squad_out", "eliminated")  # 看到这两个，说明这一局要结束了（自己死了、或小队打完了）
+
+
+def champion_skip(active, last_screen, frames, dead=False, last_end_at=None, now=None):
+    """这次要不要跳过"冠军横幅"的比对（2026-12-08）。返回要跳过的画面名元组。
+
+    只在**对局中**、并且不是每 CHAMPION_EVERY 张时才跳。下面三种情况**永不跳过**，因为它们都紧挨着吃鸡：
+    1. last_screen 已经是冠军横幅、或刚看到淘汰画面（横幅可能紧接着出现，别晚认）
+    2. dead：自己已经成盒（in_match.dead_at is not None）。成盒以后横幅随时会来，每一张都要查
+    3. last_end_at（上一次看到 squad_out / eliminated 的时刻）到现在不到 CHAMPION_AFTER_END 秒
+    """
+    if not active or dead or last_screen in ("champion", "eliminated"):
+        return ()
+    if last_end_at is not None and now is not None and (now - last_end_at).total_seconds() < CHAMPION_AFTER_END:
+        return ()
+    return ("champion",) if frames % CHAMPION_EVERY else ()
+
+
+def classify(feed, have_screen, last_screen, detect, frame):
+    """这次画面属于哪一种（2026-12-07）：画面没变（截屏沿用上一张，内容逐字节相同）就复用上一次的结论，
+    不重跑认画面（2560×1440 上一张 7.7 ms）；有新画面、或者还没认过一次，才真的认。
+
+    返回 (结论, 现在算不算"已经有结论")。
+    """
+    if have_screen and not feed.fresh:
+        return last_screen, True
+    return detect(frame), True
+
+
 def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
             stop=None, deadline=None, log=print, status=None, keep_all=None, game_aspect=None, usage_root=None):
     """采集主循环：一直截屏、识别、记录，直到下面任何一种情况发生，然后安全收尾（没存完的局存下、释放截屏和识别模型）：
@@ -1124,6 +1157,10 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     # clock 用 lambda 包一层：测试时会把本文件的 time 换成假时钟
     engine = LazyEngine(SMALL_CROP_PARAMS, MODEL_IDLE_SECONDS, clock=lambda: time.monotonic(), log=log)
     detector = GameScreens(engine, log=lambda message: log(f"[{datetime.now():%H:%M:%S}] {message}"))
+    # 认画面走不走半分辨率（默认关，见 screens.py）：只在环境变量 EVO_HALF_RES 打开时才走。
+    # 只影响第 1 步的外观检查（每帧都跑的那一步），读关键字照旧全分辨率，结论要和全分辨率一致（tools/halfres_check.py）
+    if screens.half_resolution():
+        log("认画面：半分辨率（EVO_HALF_RES 开着，默认关）")
     lang = detector.lang  # 各部分现在用哪种游戏语言的规则（见 game_lang.py）
     hud = Hud(engine, lang=lang)
     match_interval = hud.cfg["match_interval"] if match_interval is None else match_interval
@@ -1203,6 +1240,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     frames, last_seen, warned = 0, time.monotonic(), False  # 截了几帧；最近一次认出画面的时刻
     next_lang_check = time.monotonic()  # 下一次看设置页"游戏语言"的时刻
     try:
+        last_screen, have_screen = None, False  # 画面没变时复用上一次的结论（2026-12-07）
+        last_end_at = None  # 上一次看到 squad_out / eliminated 的时刻（2026-12-08：这 15 秒内不跳过冠军横幅）
+
         while keep_going():
             tick = time.monotonic()
             slow.start()
@@ -1229,7 +1269,14 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
             if frame is not None:
                 frames += 1
                 aspect.check(frame)  # 游戏画面比例（16:10、4:3 时界面摆法不一样，见 layout.py）
-                screen = detector.detect(frame)
+                skip = champion_skip(in_match.active, last_screen, frames,
+                                     dead=in_match.dead_at is not None, last_end_at=last_end_at, now=now)
+                screen, have_screen = classify(
+                    feed, have_screen, last_screen,
+                    lambda f: detector.detect(f, skip), frame)
+                last_screen = screen
+                if screen in END_SCREENS:  # 刚看到"小队已淘汰"/淘汰画面：接下来 15 秒绝不跳过冠军横幅
+                    last_end_at = now
                 if detector.lang != lang:
                     lang = detector.lang
                     use_language(lang)

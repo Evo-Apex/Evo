@@ -1163,6 +1163,76 @@ def next_match_checks():
     return out
 
 
+def fastpath_checks():
+    """认准传奇以后只比那一张参照图（2026-12-07），以及"到点整张核对"的安全垫。
+
+    1. hud.own_legend(only=...) 真的只比一张：拿真的参照图造一张画面，只比对的拿得出结论、
+       拿错传奇当 only 时认不出来。
+    2. reverify()：到点才比、打架就退回整张、没认准比不了。
+    """
+    out = {}
+    import numpy as np
+
+    import in_match
+    import legends as legends_mod
+
+    detector = legends_mod.LegendDetector()
+    if detector.missing or not detector.templates:
+        out["⏭ 没有传奇参照图，跳过"] = True
+        return out
+    key = next(iter(detector.templates))
+    cfg = detector.cfg
+    base = cfg["base_resolution"]
+    box = cfg["search_box"]
+    # 造一张干净画面，把这个传奇的脸放在 search_box 里
+    height = int(base[1] * 1.0)
+    width = int(base[0] * 1.0)
+    frame = np.full((height, width, 3), 40, np.uint8)
+    face = legends_mod.load_template(f"legends/{key}")
+    top = int(box[1] * height / base[1])
+    left = int(box[0] * width / base[0])
+    frame[top:top + face.shape[0], left:left + face.shape[1]] = cv2.cvtColor(face, cv2.COLOR_GRAY2BGR)
+
+    class Hud:
+        legends = detector
+
+        @staticmethod
+        def spectating(image):
+            return False
+
+        def own_legend(self, image, only=None):
+            return self.legends.identify(image, templates={only: self.legends.templates[only]}
+                                         if only else None)
+
+    hud = Hud()
+    out[f"整张比对认得出这张脸（{hud.own_legend(frame)}）"] = hud.own_legend(frame) == key
+    out[f"只比这一张也认得出（{hud.own_legend(frame, only=key)}）"] = hud.own_legend(frame, only=key) == key
+    other = next(k for k in detector.templates if k != key)
+    out[f"拿别的传奇当 only 就认不出来（{hud.own_legend(frame, only=other)}）"] = (
+        hud.own_legend(frame, only=other) is None)
+
+    class Recorder:
+        def __init__(self, answers):
+            self.answers = answers
+            self.calls = 0
+
+        def own_legend(self, image, only=None):
+            self.calls += 1
+            return self.answers
+
+    rec = Recorder(key)
+    full, disagree, compared = in_match.reverify(rec, frame, key, False, True)
+    out[f"到点：整张比对一次（比了 {rec.calls} 次）"] = compared and rec.calls == 1 and full == key and not disagree
+    rec = Recorder("octane")
+    full, disagree, compared = in_match.reverify(rec, frame, key, False, True)
+    out[f"整张比对打架：要求退回整张（{full}）"] = compared and disagree and rec.calls == 1
+    rec = Recorder(key)
+    out["没到点：不比"] = in_match.reverify(rec, frame, key, False, False) == (None, False, False) and rec.calls == 0
+    out["还没认准：不比"] = in_match.reverify(rec, frame, None, False, True) == (None, False, False) and rec.calls == 0
+    out["已经退回整张：不比"] = in_match.reverify(rec, frame, key, True, True) == (None, False, False) and rec.calls == 0
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1174,6 +1244,7 @@ def main():
         images = None
     r = rule_checks()
     checks = {
+        **fastpath_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **panel_checks(),
