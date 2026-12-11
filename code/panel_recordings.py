@@ -6,6 +6,29 @@
 - 上次 Evo 崩了拼回来的（名字带"_未完成"，没有 .json）也列出来，标"未完成"
 - "批量删除"（2026-11-29 用户要求，delete_many）：点了进入多选，点卡片勾选，底下一条写已选几局、共多大；确认以后勾的每一局
   连同高光片段、快速剪辑一起删（用户定的"这一局全删"）
+- 筛选（反馈版 #87、#209、#224、#228：高光、剪辑不好找，要能挑着看；服务端做、网址参数：刷新和分享链接都还在）：
+  类型（全部 / 有高光 / 有剪辑 / 没剪过的整局）、日期（从、到，也有"最近 7 天 / 30 天"快捷）、传奇、模式、地图，
+  几个条件能叠加；上面写"筛出 N 个 / 共 M 个"，有"清除筛选"。选项都从现有的录像里去重（不硬编码），
+  模式、地图取自对上的战绩（matches 表的 mode、map）；和 beta 的"只看收藏"（?favorites=1）叠加，
+  收藏状态从整局旁边的 .favorite 读（recorder.is_favorite）。两个筛选互相带着：列表头的"全部 / 只看收藏"
+  带着现在的筛选条件（filter_href），筛选表单带着 favorites=1 的隐藏项，换来换去不丢条件（2026-12-08 审 PR #103）
+- 名次、击杀、伤害区间（PR #120，网址参数 pmin / pmax、kmin / kmax、dmin / dmax，RANGE_FIELDS）在同一个筛选表单里：
+  看对上的战绩（match_of），填了某一项时没对上战绩、那一项读不出的局不算符合（原则 4：不当 0 算）
+- 会回到列表的表单（星标、批量删除、右键删除、按日期清理、打开文件夹）都带着这一页的网址（隐藏的 next，`list_back`：
+  只认 /recordings 开头，和 show() 里 next 的写法一样）；做完回到同样的筛选，不再跳回"全部"。播放页的链接、表单带着
+  列表的全部筛选条件（list_args），从播放页回来也还是同样的筛选
+- "导出 JSON"（export_json，PR #120）：和战绩页的"导出 CSV"一样是个下载链接，导出这一页筛出来的（多选里点的导出：
+  勾的那几局，g），每一局连同高光片段、快速剪辑和各自的事件节点；不写本机路径（带 Windows 用户名，审 #120 时用户定的）
+- "删除筛选结果…"（PR #120）：有筛选条件时才有，删筛出来的那几局（id 写在表单里），收藏的、快速剪辑跳过
+  （delete_many 带 protect=1，和按日期清理同一个判断），确认框写清几局收藏、几个快速剪辑不删
+- 右键卡片（反馈版 #87、#209、#224、#228）：自己写的一层 div 菜单（不用第三方库），里面"删除这个录像"；确认框写明文件名、
+  多大、不能恢复，照原来的删除接口走（delete_many，一局全删）；删完刷新列表、停在原来的滚动位置（sessionStorage 的
+  evo-rec-keep，连这一页的网址一起记，列表换了就不停在旧位置）
+- "按日期清理…"（delete_range，反馈版 #87、#209、#224、#228；按钮和"批量删除"并排）：选一个日期区间，先看会删掉几局、
+  共多大（dry=1，回 JSON），**预览把那几局的 id 一起回给页面，确认时只删这几个 id**（都要还在录像文件夹里、开始时刻还在
+  这次选的区间里；预览以后刚录完的一局不会被删）；**收藏的和快速剪辑跳过**（和超过上限的自动清理一样，在锁里看
+  recorder.kept），跳过的另起一句写清有几个、多大，大小不算它们（"共 5.0 GB。收藏的 2 局、快速剪辑 1 个（60 MB）不删。"，
+  不再套在括号里）。只删录像文件、sidecar、缩略图，数据库里的战绩一律不碰
 播放 /recordings/watch?v=<文件夹/文件名>（年-月，或「highlights」）（recordings_watch.html）
 - 播放器（不自动播放）、下面自己画的时间轴：事件标在对应的位置（击倒对手、助攻击倒、倒地、被扶起、成盒、被复活、冠军、击杀、助攻），
   断掉的那几段画成斜线；点事件从它前 EVENT_LEAD 秒开始放。挨得很近的几个（相隔不到 GROUP_GAP 的时长、至少 GROUP_MIN_SECONDS 秒，
@@ -29,8 +52,8 @@
 带 ffmpeg；0.7.0 起正式版也带，2026-11-21 用户定的，照旧标"实验"）。开关（默认关，原则 2）；打开以后才显示画质
 （分辨率、帧数、画质（四档后面写码率，或者"自定义"选 kbps，2026-11-28）、编码格式，下面估一局多大）、硬盘上限、保存位置。打开时检测一次这台电脑能用哪些显卡硬件编码器
 （CHECK_KEY，记在 settings.json；用真的抓屏画面检测，check_encoders），没有 ffmpeg、没有硬件编码器时打不开，开关下面写原因
-（N 卡驱动太旧时说要更新到哪一版）、放"重新检测"按钮（/settings/recording/recheck，2026-11-28）。编码格式（H.264 / AV1，AV1 2026-11-26 加回来）只有一种时
-不显示那一项；有几种时显卡编不了的那种不能选，Evo 窗口放不了 AV1 时（页面脚本问 WebView2）AV1 也不能选。录制模式（整局录像 / 只录高光）、高光包括哪些事件、每种事件前后录几秒
+（N 卡驱动太旧时说要更新到哪一版）、放"重新检测"按钮（/settings/recording/recheck，2026-11-28）。编码格式（H.264 / H.265 / AV1，H.265 2026-12-09 加，AV1 2026-11-26 加回来）只有一种时
+不显示那一项；有几种时显卡编不了的那种不能选，Evo 窗口放不了 AV1 / H.265 时（页面脚本问 WebView2）对应格式也不能选。录制模式（整局录像 / 只录高光）、高光包括哪些事件、每种事件前后录几秒
 （滑块，2026-11-21 用户要的），一起保存（/settings/recording/highlights）。
 改了从下一局开始生效（match_recording 每局开录时才读设置）。保存的结果写在那一项下面（NOTE_KEY），不用页面最上面的提示
 （保存完跳回这一栏，最上面看不到）
@@ -50,8 +73,8 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from flask import (Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, session,
-                   url_for)
+from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
+                   session, url_for)
 
 import app_settings
 import data_move
@@ -59,9 +82,11 @@ import highlights
 import modes
 import obs_control
 import obs_engine
+import paths
 import recorder
 import storage
-from paths import DATA_DIR, EXE_DIR
+from panel_common import LEGEND_ICONS, screen_size
+from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
 # 写了等于没写（2026-11-29：5060 的玩家升到 0.7.5 检测不过，发来的 evo.log 里看不到原因）
@@ -95,8 +120,9 @@ CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHE
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
 # 内置 OBS 换了、检测的做法变了（version）重新检测
-CHECK_VERSION = 5  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
-# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）
+CHECK_VERSION = 6  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
+# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）；
+# 6: 2026-12-09 加了 H.265（检测结果按编码格式各存一项，老结果里没有 hevc，要重新检测）
 NOTE_KEY = "recording_note"  # 刚保存的结果 {"where": 哪一项, "text": …, "error": 是不是出错}，显示在那一项下面一次
 NO_OBS = "找不到内置的 OBS（Evo 文件夹里的 obs），请重新安装 Evo"
 DRIVER_TOO_OLD = "NVIDIA 显卡驱动太旧，请更新至 {} 以上，更新以后请点击重新检测"  # 2026-11-28 用户定的说法
@@ -105,8 +131,11 @@ WIN10_NOTE = "你当前的系统为 Windows 10，使用游戏窗口录制会导�
 NO_ENCODER = "这台电脑上没有能用的显卡硬件编码器（NVIDIA、AMD、Intel），暂时无法录制"  # 2026-11-29 用户改的说法
 SIZE_NAMES = {"native": "原画面", "1080p": "1080p（推荐）", "720p": "720p"}
 QUALITY_NAMES = {"best": "很高", "high": "高", "standard": "标准（推荐）", "small": "省空间", recorder.CUSTOM: "自定义"}
-CODEC_NAMES = {"h264": "H.264", "av1": "AV1"}
-CODEC_NEEDS = {"av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）"}  # 显卡编不了时写在原因后面
+CODEC_NAMES = {"h264": "H.264", "hevc": "H.265", "av1": "AV1"}
+CODEC_NEEDS = {
+    "hevc": "（要 GTX 900、RX 400、Intel 6 代酷睿核显及以后的显卡）",
+    "av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）",
+}  # 显卡编不了时写在原因后面
 AUDIO_SOURCE_NAMES = {"game": "只录 Apex 的声音", "system": "电脑上所有的声音"}  # 2026-11-21 用户定的两档
 SOURCE_NAMES = {"window": "只录 Apex 的窗口", "desktop": "录整个屏幕"}  # 录制画面（说法对齐识别的"截屏方式"）
 # 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的）：下面那句是用户改定的说法
@@ -129,6 +158,9 @@ MODE_NAMES = {"full": "整局录像", "highlights": "只录高光"}  # 录制模
 STRATEGY_NAMES = {"evo": "Evo", "obs": "OBS"}  # 录制策略（2026-11-29 用户定的）：Evo 自己录 / 用玩家自己的 OBS 录
 HIGHLIGHT_NAMES = {"knocked": "自己倒地"}  # 设置页"高光包括"里和事件名不一样的（倒地 → 自己倒地，免得以为是击倒对手）
 CLIP_NOTE_KEY = "recording_clip_note"  # 刚点完"保存高光"的结果，显示在播放页"高光片段"下面一次
+# 删录像（delete / delete_many / delete_range）只删电脑上的文件：matches、readings、teammates 一行都不动，
+# 战绩页照样列出那一局，只是没有"看录像"按钮了。从收藏夹、旧链接点到已经删掉的录像时写这句话。
+RECORDING_GONE = "找不到这个录像（可能已经删掉了）。"
 
 
 def folder():
@@ -193,7 +225,9 @@ def load(video):
             label, css = EVENTS[e["kind"]]
             if e["kind"] in ("kill", "assist") and (e.get("count") or 1) > 1:  # 一下子多了几个（两次截图之间连着两个）
                 label = f"{label} ×{e['count']}"
-            events.append({"t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
+            count = e.get("count") if isinstance(e.get("count"), int) and e["count"] > 1 else 1  # 导出 JSON 用（PR #120）
+            events.append({"kind": e["kind"], "count": count,
+                           "t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
                            "left": min(100.0, max(0.0, e["t"] / duration * 100)) if duration else 0})
     marks = group_marks(events, duration)
     outages = [{"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a}
@@ -369,7 +403,6 @@ def _badge(placement):
 
 def _decorate(r):
     """模板要用的几项：传奇小头像、名次徽章、副标题。"""
-    from panel_app import LEGEND_ICONS  # panel_app 导入本文件，放在这里才不会互相导入
     m = r["match"]
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
@@ -377,12 +410,166 @@ def _decorate(r):
     return r
 
 
+# ---------- 列表页的筛选（反馈版 #87、#209、#224、#228） ----------
+# 全在服务端做：条件就是网址参数，刷新、分享链接都还在。选项从现有的录像里去重，不硬编码
+QUICK_DAYS = (7, 30)  # "最近 7 天 / 30 天"快捷（从今天算起的自然日，含今天）
+FILTER_KINDS = (("", "全部"), ("clips", "有高光"), ("edits", "有剪辑"), ("full", "没剪过的整局"))
+# 名次、击杀、伤害区间（PR #120）：(对上的战绩里的哪一项, 下限的网址参数, 上限的网址参数, 能填的最小, 最大)
+RANGE_FIELDS = (("placement", "pmin", "pmax", 1, 60), ("kills", "kmin", "kmax", 0, 999), ("damage", "dmin", "dmax", 0, 999999))
+# 列表的筛选条件都有哪些网址参数：进播放页、在播放页里点来点去都带着，回列表还是同样的筛选（list_args）
+LIST_KEYS = ("favorites", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
+
+
+def is_favorite(card):
+    """这一局收藏了没有：PR #84（已合进 beta）收藏的是**整局录像旁边的 `.favorite` 文件**，
+    `load()` 的结果里没有 favorite 这一项，所以问 recorder（`is_favorite(_full_path(card))`；
+    只有高光、整局已经删了的，看的就是那个整局路径）。
+    读不到（OSError）时当作收藏的：按日期清理时宁可不删。"""
+    try:
+        return recorder.is_favorite(_full_path(card))
+    except OSError:
+        return True
+
+
+def parse_day(value):
+    """表单、网址里的一个日期（年-月-日）；空着、认不出的返回 None。"""
+    try:
+        return datetime.strptime(str(value or "").strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def parse_bound(value, low, high):
+    """区间框里填的一个数（名次、击杀、伤害）：只认非负整数，超出 low…high 的按 low / high 算；空着、认不出的返回 None（不限）。"""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]{1,9}", text):
+        return None
+    return max(low, min(high, int(text)))
+
+
+def read_filters():
+    """现在的筛选条件（网址参数）：type（clips / edits / full，空 = 全部）、legend、mode、map（显示的名字）、
+    from / to（日期，含当天）、days（最近几天，给了就把 from / to 换成那一天到今天的）；
+    placement / kills / damage（PR #120）：(下限, 上限)，网址参数 pmin / pmax、kmin / kmax、dmin / dmax，
+    没填的一头是 None，下限比上限大时对调。空着的、认不出的当没选。"""
+    kind = request.args.get("type") or ""
+    cond = {"type": kind if kind in dict(FILTER_KINDS) else "",
+            "legend": (request.args.get("legend") or "").strip(), "mode": (request.args.get("mode") or "").strip(),
+            "map": (request.args.get("map") or "").strip(),
+            "from": parse_day(request.args.get("from")), "to": parse_day(request.args.get("to")), "days": None}
+    days = request.args.get("days", type=int)
+    if days in QUICK_DAYS:
+        cond["days"] = days
+        cond["from"] = date.today() - timedelta(days=days - 1)
+        cond["to"] = date.today()
+    for field, low_key, high_key, low, high in RANGE_FIELDS:
+        a, b = parse_bound(request.args.get(low_key), low, high), parse_bound(request.args.get(high_key), low, high)
+        cond[field] = (b, a) if a is not None and b is not None and a > b else (a, b)
+    return cond
+
+
+def filtering(cond):
+    """有没有选筛选条件（不算"只看收藏"）：有才出"删除筛选结果…"。"""
+    return any(cond[key] for key in ("type", "legend", "mode", "map", "from", "to")) or any(
+        cond[field] != (None, None) for field, *_ in RANGE_FIELDS)
+
+
+def filter_href(changes):
+    """在现在的筛选条件上改几项（值是 None / 空 = 去掉这一项）：类型、快捷日期这些链接用。"""
+    args = request.args.to_dict()
+    for key, value in changes.items():
+        if value in (None, ""):
+            args.pop(key, None)
+        else:
+            args[key] = value
+    return url_for("recordings.page", **args)
+
+
+def match_of(card):
+    """这张卡片对上的战绩：整局的，没有就取第一个对上战绩的片段（模式和地图写在这上面）。"""
+    return card["match"] or next((c["match"] for c in card["clips"] if c["match"]), None)
+
+
+def card_matches(card, cond):
+    """这张卡片符不符合筛选条件：类型、日期、传奇、模式、地图、名次 / 击杀 / 伤害区间，几个条件叠加（都要满足）。
+    区间看对上的战绩（match_of）：填了某一项的区间时，没对上战绩、或者那一项读不出（None）的局不算符合（原则 4：不当 0 算）。"""
+    if cond["type"] == "clips" and not any(not c["clip"]["edit"] for c in card["clips"]):
+        return False
+    if cond["type"] == "edits" and not card["edit_count"]:
+        return False
+    if cond["type"] == "full" and (card["only_clips"] or card["clips"]):  # 整局还在、也没剪过
+        return False
+    day = card["started"].date()
+    if (cond["from"] and day < cond["from"]) or (cond["to"] and day > cond["to"]):
+        return False
+    if cond["legend"] and card["legend"] != cond["legend"]:
+        return False
+    match = match_of(card) or {}
+    for field, *_ in RANGE_FIELDS:
+        low, high = cond[field]
+        value = match.get(field)
+        if (low is not None or high is not None) and (
+                value is None or (low is not None and value < low) or (high is not None and value > high)):
+            return False
+    return (not cond["mode"] or match.get("mode") == cond["mode"]) and (not cond["map"] or match.get("map") == cond["map"])
+
+
+def filter_options(cards, cond):
+    """筛选下拉里能选的：从现有的录像里去重，按从新到旧第一次出现的先后。模式按 modes.py 里的顺序。
+    现在还选着的值即使已经没有录像了也留着（删完最后一局，下拉里照样显示"恶灵"，不会跳回"全部传奇"）。"""
+    def unique(values):
+        return list(dict.fromkeys(v for v in values if v))
+
+    modes_found = unique((match_of(c) or {}).get("mode") for c in cards)
+    legends = unique(c["legend"] for c in cards)
+    maps = unique((match_of(c) or {}).get("map") for c in cards)
+    modes = [name for name in MODES.values() if name in modes_found]
+    for value, options in ((cond["legend"], legends), (cond["mode"], modes), (cond["map"], maps)):
+        if value and value not in options:
+            options.append(value)
+    return {"legends": legends, "modes": modes, "maps": maps}
+
+
 @bp.route("/recordings")
 def page():
+    """列表：先按 beta（PR #84）的收藏筛选（`?favorites=1`），再按我们自己的筛选条件（type / from / to / days /
+    legend / mode / map）过一遍，两个筛选叠加。收藏状态从整局录像旁边的 `.favorite` 读（`recorder.is_favorite`）：
+    读不到的那局不出星标、也不算进“只看收藏”，红字说一声。
+    “筛出 N 个 / 共 M 个”里的 M 是收藏筛选之后的卡片数（换类型、日期时 M 不变，N 变）。
+    列表头的“全部 / 只看收藏”带着现在的筛选条件（`all_href` / `fav_href`），筛选表单带着 favorites=1 的隐藏项；
+    会回到列表的表单带着这一页的网址（`list_url`），删除、星标以后回来还是同样的筛选（2026-12-08 审 PR #103）。"""
     items = attach_matches(entries())
+    cond = read_filters()
     favorites_only = _favorites_filter() is not None
-    cards = []
-    unreadable = False
+    cards, unreadable = _cards(items, favorites_only)
+    if unreadable:
+        flash("部分录像的收藏状态读不到，请重试。", "error")
+    shown = [_decorate(c) for c in cards if card_matches(c, cond)]
+    total = sum(r["size"] for r in items)
+    limit = limit_gb()
+    return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
+                           # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
+                           export_href=url_for("recordings.export_json", **request.args.to_dict()),
+                           purge=_purge_plan(shown) if filtering(cond) else None,
+                           kinds=[(key, name, filter_href({"type": key}), key == cond["type"])
+                                  for key, name in FILTER_KINDS],
+                           quick=[(f"{d} 天", filter_href({"days": d, "from": None, "to": None})) for d in QUICK_DAYS],
+                           clear_href=url_for("recordings.page", favorites=_favorites_filter()),
+                           # 列表头的"全部 / 只看收藏"带着现在的筛选条件（反过来筛选表单带着 favorites=1）：
+                           # 两边换来换去不丢条件（2026-12-08 审 PR #103，docs/面板.md 写的"URL 上一起带着"）
+                           all_href=filter_href({"favorites": None}), fav_href=filter_href({"favorites": "1"}),
+                           # 会回到列表的表单都带这一页的网址（list_back 只认 /recordings 开头）
+                           list_url=request.full_path.rstrip("?"),
+                           choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
+                           enabled=bool(app_settings.get("recording_enabled")),
+                           favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
+                           **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+
+
+def _cards(items, favorites_only=False):
+    """列表的卡片（一局一张，groups），带上收藏状态（"favorite"：整局旁边的 `.favorite`，读不到是 None）；
+    favorites_only 时只留收藏的。返回（卡片, 有没有读不到收藏状态的）。列表和导出 JSON 都用这个。"""
+    cards, unreadable = [], False
     for card in groups(items):
         try:
             card["favorite"] = recorder.is_favorite(_full_path(card))
@@ -390,15 +577,95 @@ def page():
             card["favorite"] = None
             unreadable = True
         if card["favorite"] or not favorites_only:
-            cards.append(_decorate(card))
-    if unreadable:
-        flash("部分录像的收藏状态读不到，请重试。", "error")
-    total = sum(r["size"] for r in items)
-    limit = limit_gb()
-    return render_template("recordings.html", items=cards, total=size_text(total), limit=f"{limit:g} GB",
-                           enabled=bool(app_settings.get("recording_enabled")),
-                           favorites_only=favorites_only, has_recordings=bool(items),
-                           **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+            cards.append(card)
+    return cards, unreadable
+
+
+def _purge_plan(cards):
+    """"删除筛选结果…"（PR #120）的确认框要的：筛出来的这些里会删的几局（id）、一共多大、包括几段高光，和不删的那句
+    （aside，"收藏的 2 局、快速剪辑 1 个（60 MB）不删。"）。**收藏的、快速剪辑不删**，和按日期清理一个规矩、一样的判断
+    （收藏看卡片的 favorite，读不到的也不删；快速剪辑看 `_range_plan` → `recorder.kept`）。一局也删不了时是 None（不出按钮）。"""
+    ids, size, clips, favorites, cuts = [], 0, 0, 0, []
+    for card in cards:
+        if card["favorite"] is not False:
+            favorites += 1
+            continue
+        drop, keep = _range_plan(card)
+        cuts += keep
+        if drop:
+            ids.append(card["group"])
+            size += sum(bytes_ for _, bytes_ in drop)
+            clips += sum(1 for video, _ in drop if video != _full_path(card))
+    if not ids:
+        return None
+    return {"ids": ids, "count": len(ids), "size": size_text(size), "clips": clips, "aside": _range_aside(favorites, cuts)}
+
+
+def _event_nodes(events):
+    """导出 JSON 里一个视频的事件节点（PR #120）：类型、中文名、在视频里第几秒、时:分:秒、一下子几个。"""
+    return [{"kind": e["kind"], "label": EVENTS[e["kind"]][0], "t": round(float(e["t"]), 3), "clock": e["clock"],
+             "count": e.get("count") or 1} for e in events if e.get("kind") in EVENTS]
+
+
+def build_export_payload(cards, cond, favorites_only, picked=False, now=None):
+    """导出 JSON 的内容（PR #120）：每一局的整局录像、对上的战绩、事件节点，和它的高光片段、快速剪辑（各自的事件节点）。
+    filters 写的是导出时的筛选条件；picked 是在"批量删除"的多选里勾了几局导出的。
+    **不写本机路径**：完整路径带着 Windows 用户名，玩家把文件发出去就带出去了（审 #120 时用户定的）；file 是录像文件夹里的
+    相对位置（"2026-12/….mp4"、"highlights/….mp4"）。只剩高光的局（整局删了）整局那几项（id、file、duration、size）是 null，
+    不指到第一段高光上，高光都在 clips 里。"""
+    recordings = []
+    for c in cards:
+        whole = not c["only_clips"]
+        clips = [{"id": cl["id"], "file": f"{cl['id']}.mp4",
+                  "name": cl["clip"]["name"], "edit": bool(cl["clip"]["edit"]), "from": cl["clip"]["from"],
+                  "duration": round(float(cl["duration"]), 3), "duration_clock": cl["clock"], "size": cl["size"],
+                  "nodes": _event_nodes(cl["events"])} for cl in c["clips"]]
+        recordings.append({
+            "id": c["id"] if whole else None, "group": c["group"], "file": f"{c['id']}.mp4" if whole else None,
+            "started_at": c["started"].isoformat(timespec="seconds"),
+            "duration": round(float(c["duration"]), 3) if whole else None, "duration_clock": c["clock"] if whole else None,
+            "size": c["size"] if whole else None, "group_size": c["group_size"], "legend": c["legend"],
+            "favorite": c.get("favorite"), "only_clips": not whole, "unfinished": bool(c["unfinished"]),
+            "black": bool(c["black"]), "match": c["match"],
+            "nodes": _event_nodes(c["events"]) if whole else [], "clips": clips})
+
+    def bounds(field):
+        return {"min": cond[field][0], "max": cond[field][1]}
+    return {
+        "version": 1,
+        "exported_at": (now or datetime.now()).isoformat(timespec="seconds"),
+        "picked": picked,
+        "filters": {"favorites": favorites_only, "type": cond["type"] or None, "legend": cond["legend"] or None,
+                    "mode": cond["mode"] or None, "map": cond["map"] or None,
+                    "from": cond["from"].isoformat() if cond["from"] else None,
+                    "to": cond["to"].isoformat() if cond["to"] else None,
+                    "placement": bounds("placement"), "kills": bounds("kills"), "damage": bounds("damage")},
+        "count": len(recordings),
+        "recordings": recordings,
+    }
+
+
+@bp.route("/recordings/export")
+def export_json():
+    """列表页的"导出 JSON"（PR #120）：把这一页筛出来的录像（网址参数和列表一样：筛选条件、favorites），或者多选里勾的几局
+    （g，可以好几个；给了 g 就只看 g），连同每个视频的事件节点导出成一个 JSON 文件（另存为）。只读，不改任何东西，
+    和战绩页的"导出 CSV"（/export.csv）一样是个链接。"""
+    items = attach_matches(entries())
+    cond = read_filters()
+    favorites_only = _favorites_filter() is not None
+    picked = list(dict.fromkeys(request.args.getlist("g")))
+    if picked:
+        by_group = {c["group"]: c for c in _cards(items)[0]}
+        chosen = [by_group[gid] for gid in picked if gid in by_group]
+    else:
+        chosen = [c for c in _cards(items, favorites_only)[0] if card_matches(c, cond)]
+    if not chosen:
+        flash("没有可导出的录像。", "error")
+        return redirect(filter_href({"g": None}))
+    body = json.dumps(build_export_payload(chosen, cond, favorites_only, picked=bool(picked)), ensure_ascii=False, indent=2)
+    name = f"evo-recordings-{datetime.now():%Y%m%d-%H%M%S}.json"
+    return Response(body, mimetype="application/json; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
 def _protected_space(videos, limit, match):
@@ -414,13 +681,42 @@ def _favorites_filter():
     return "1" if request.values.get("favorites") == "1" else None
 
 
+def list_args():
+    """列表的筛选条件（LIST_KEYS，网址参数或表单里的，原样带着）：从列表点进播放页、在播放页里换片段、看整局、保存高光、
+    快速剪辑、删除，都带着，点"‹ 录像"回去还是同样的筛选（审 PR #120 时加的：原来只带"只看收藏"，类型、区间这些
+    回去就没了）。值认不认得由列表页的 read_filters() 管，这里不改。"""
+    out = {}
+    for key in LIST_KEYS:
+        value = (request.values.get(key) or "").strip()
+        if value and (key != "favorites" or value == "1"):
+            out[key] = value
+    return out
+
+
+def _list_url(value):
+    """只认这一页的网址（/recordings 开头，照 show() 里 next 的写法）：没带、带了别的（网址、别的页）返回 None，
+    不让表单把玩家带到别处（2026-12-08 审 PR #103）。"""
+    back = (value or "").strip()
+    if not back.startswith("/recordings") or "//" in back or "\\" in back:
+        return None
+    return back
+
+
+def list_back():
+    """表单带回来的"这一页的网址"（会回到列表的表单都有隐藏的 next，值就是这一页的网址）：只认 /recordings 开头，
+    照 show() 里 next 的写法；没带、带了别的（网址、别的页）就回到不带筛选的列表（收藏筛选照表单里的 favorites）。
+    这样在筛选过的列表里星标、批量删除、右键删除、按日期清理，回来还是同样的筛选，不再跳回"全部"
+    （2026-12-08 审 PR #103）。"""
+    return _list_url(request.form.get("next")) or url_for("recordings.page", favorites=_favorites_filter())
+
+
 @bp.post("/recordings/favorite")
 def favorite():
     state = request.form.get("favorite")
     if state not in ("0", "1"):
         abort(400)
     full = _inside(request.form.get("g"))
-    back = url_for("recordings.page", favorites=_favorites_filter())
+    back = list_back()  # 星标以后回到同样的筛选（表单带着这一页的网址；没带就照旧的收藏筛选）
     try:
         if full is not None and full.parent.parent.is_dir():
             with recorder.library_lock(full):
@@ -446,15 +742,14 @@ def _full_path(item):
 def watch():
     video = resolve(request.args.get("v"))
     if video is None:
-        flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        flash(RECORDING_GONE, "error")
+        return redirect(url_for("recordings.page", **list_args()))
     item = _decorate(attach_matches([load(video)])[0])
     start = request.args.get("t", type=float)
     full = _full_path(item)
     clips = [load(c) for c in highlights.existing(full)]
     note = session.pop(CLIP_NOTE_KEY, None)
-    return render_template("recordings_watch.html", item=item, lead=EVENT_LEAD,
-                           favorites_only=_favorites_filter() is not None,
+    return render_template("recordings_watch.html", item=item, lead=EVENT_LEAD, list_args=list_args(),
                            start=start if start is not None and 0 <= start < item["duration"] else None,
                            clips=clips, full_id=item["group"] if full.is_file() else None,
                            clip_total=clock(sum(c["duration"] for c in clips)),
@@ -485,11 +780,11 @@ def save_clips():
     path = resolve(rid)
     if path is None:
         flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.page", **list_args()))
 
     def done(text, error=False):
         session[CLIP_NOTE_KEY] = {"text": text, "error": error}
-        return redirect(url_for("recordings.watch", v=rid, favorites=_favorites_filter()) + "#h-clips")
+        return redirect(url_for("recordings.watch", v=rid, **list_args()) + "#h-clips")
     if highlights.existing(path, edits=False):  # 自己剪过（快速剪辑）不算存过高光
         return done("这一局已经存过高光了", error=True)
     try:
@@ -522,8 +817,7 @@ def save_edit():
     count = len(pieces)
     session[CLIP_NOTE_KEY] = {"text": f"剪好了：{count} 段接成一个视频（{clock(seconds)}，{size_text(out.stat().st_size)}）。"
                                       "剪辑的不会因为硬盘超过上限被自动删掉", "error": False}
-    return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}",
-                                              favorites=_favorites_filter())})
+    return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}", **list_args())})
 
 
 @bp.route("/recordings/video")
@@ -541,7 +835,7 @@ def thumb():
         abort(404)
     jpg = path.with_suffix(".jpg")
     if not jpg.exists():  # 录完时没截成（或者是以前的录像）：现在截一张存着
-        ffmpeg = recorder.find_ffmpeg(app_settings.get("recording_ffmpeg"), DATA_DIR)
+        ffmpeg = recorder.find_ffmpeg(DATA_DIR)
         item = load(path)
         if not ffmpeg or not recorder.make_thumbnail(
                 ffmpeg, path, recorder.thumbnail_time([{"t": e["t"]} for e in item["events"]], item["duration"])):
@@ -570,10 +864,12 @@ def _clear_empty_favorite(full):
 
 @bp.post("/recordings/delete")
 def delete():
+    """删除一个录像文件（播放页的"删除"）。只删电脑上的 MP4 和同名的 .json、.jpg：数据库里的那一局一行都不动
+    （见 RECORDING_GONE）。要删战绩得去战绩页那局点"删除这一局"（panel_app.delete）。"""
     path = resolve(request.form.get("v"))
     if path is None:
-        flash("找不到这个录像（可能已经删掉了）。", "error")
-        return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        flash(RECORDING_GONE, "error")
+        return redirect(url_for("recordings.page", **list_args()))
     try:
         with recorder.library_lock(path):
             full = recorder.group_path(path, highlights.read_meta(path))
@@ -581,55 +877,234 @@ def delete():
             _clear_empty_favorite(full)
     except OSError:
         flash("删不掉：录像目录可能正忙，也可能是文件正在播放。请稍后重试，正在播放时请先关闭播放器。", "error")
-        return redirect(url_for("recordings.watch", v=request.form.get("v"), favorites=_favorites_filter()))
+        return redirect(url_for("recordings.watch", v=request.form.get("v"), **list_args()))
     flash(f"删掉了 {path.name}", "ok")
     back = request.form.get("back")  # 删一段高光：回到整局（或者这一局别的片段）那一页（录像的 id）
     if back and resolve(back):
-        return redirect(url_for("recordings.watch", v=back, favorites=_favorites_filter()) + "#h-clips")
-    return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+        return redirect(url_for("recordings.watch", v=back, **list_args()) + "#h-clips")
+    return redirect(url_for("recordings.page", **list_args()))
+
+
+def _kept(video):
+    """按日期清理时这个文件留不留下：收藏的整局和片段、快速剪辑，和超过上限的自动清理（`recorder.enforce_limit`）
+    一样跳过。读不到（OSError）算留下：宁可不删。"""
+    try:
+        return recorder.kept(video)
+    except OSError:
+        return True
+
+
+def _delete_group(gid, skip_protected=False):
+    """删一局（卡片的 group）：整局录像连它的高光片段、快速剪辑，每个 MP4 连同同名的 .json、.jpg。
+    照 beta（PR #84）改过的批量删除做：整件事在 `recorder.library_lock` 里（收藏、超过上限的自动清理用的是同一把锁），
+    删干净以后把已经没有文件的收藏标记去掉（`_clear_empty_favorite`）。**右键删除和按日期清理都走这一个函数**。
+    `skip_protected=True`（按日期清理）时先看 `recorder.kept(video)`：**收藏的和快速剪辑留着不删**，免得刚剪好的
+    片段被日期清理带走；留下的在提示里说清楚，大小也不算它们。
+    返回（删干净了没有, 腾出多少字节, 留下的 [(文件名, 字节)]）；这一局一个文件都没有时第一项是 None（当没这一局）。
+    有文件删不掉（正被别的程序占用）时算没删完，别的照删。只碰录像文件夹里的文件（group_files 走 _inside 校验），
+    数据库一行不碰。"""
+    full = gid if isinstance(gid, Path) else _inside(gid)
+    if full is None or not full.parent.parent.is_dir():
+        return None, 0, []
+    whole, freed, kept = True, 0, []
+    try:
+        with recorder.library_lock(full):
+            videos = group_files(full)
+            if not videos:
+                return None, 0, []
+            for video in videos:
+                try:
+                    size = video.stat().st_size
+                    if skip_protected and _kept(video):
+                        kept.append((video.name, size))
+                        continue
+                    _delete_video(video)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    whole = False
+                    continue
+                freed += size
+            if whole:
+                _clear_empty_favorite(full)
+    except OSError:
+        whole = False
+    return whole, freed, kept
 
 
 @bp.post("/recordings/delete-many")
 def delete_many():
     """列表页的"批量删除"（2026-11-29 用户要求）：勾的每一局（g，可以有好几个，卡片的 group）连同它的高光片段、快速剪辑一起删
     （用户定的"这一局全删"；每个 MP4 和同名的 .json、.jpg）。这一局有哪些文件由这里按 id 重新找（group_files），不信页面传的文件名。
-    有文件删不掉（正被别的程序占用）的那一局算没删完，剩下的照删。"""
-    done = failed = freed = 0
+    有文件删不掉（正被别的程序占用）的那一局算没删完，剩下的照删。右键菜单的“删除这个录像”也走这里（一个 g），
+    整件事（锁、删文件、清掉空的收藏标记）在 `_delete_group` 里。
+    带 protect=1（"删除筛选结果…"，PR #120）时**收藏的、快速剪辑不删**，和按日期清理一样：收藏的整局（连它的片段）
+    先跳过，别的在锁里对每个文件看 `recorder.kept`（`_delete_group(skip_protected=True)`）；没删的另起一句写清。
+    批量删除、右键删除不带 protect：勾了就删（#84：手动删照样能删收藏的）。"""
+    protect = request.form.get("protect") == "1"
+    done = failed = freed = favorites = 0
+    cuts = []
     for gid in dict.fromkeys(request.form.getlist("g")):
         full = _inside(gid)
-        if full is None or not full.parent.parent.is_dir():
+        if protect and full is not None and _favorite_or_unknown(full):
+            favorites += 1
             continue
-        whole = True
-        try:
-            with recorder.library_lock(full):
-                videos = group_files(full)
-                if not videos:
-                    continue
-                for video in videos:
-                    try:
-                        size = video.stat().st_size
-                        _delete_video(video)
-                    except FileNotFoundError:
-                        continue
-                    except OSError:
-                        whole = False
-                        continue
-                    freed += size
-                if whole:
-                    _clear_empty_favorite(full)
-        except OSError:
-            whole = False
+        whole, bytes_freed, kept = _delete_group(gid, skip_protected=protect)
+        if whole is None:
+            continue
+        freed += bytes_freed
+        if kept and _favorite_or_unknown(full):  # 这几秒里刚被收藏：整局连片段都留着，算收藏的
+            favorites += 1
+            continue
+        cuts += kept
+        if protect and whole and not bytes_freed:  # 只剩快速剪辑，一个文件也没删：不算删了一局
+            continue
         done += whole
         failed += not whole
+    aside = _range_aside(favorites, cuts)
     if done or failed:
-        log.info("录像：批量删除 %d 局，%d 局有文件删不掉，腾出 %s", done, failed, size_text(freed))
+        log.info("录像：%s %d 局，%d 局有文件删不掉，腾出 %s", "删除筛选结果" if protect else "批量删除", done, failed,
+                 size_text(freed))
     if failed:
-        flash(f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（录像目录可能正忙，或文件被占用），还留着。", "error")
+        flash(f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（录像目录可能正忙，或文件被占用），还留着。"
+              + aside, "error")
     elif done:
-        flash(f"删掉了 {done} 局录像，腾出 {size_text(freed)}", "ok")
+        flash(f"删掉了 {done} 局录像，腾出 {size_text(freed)}" + (f"。{aside}" if aside else ""), "ok")
+    elif aside:
+        flash(f"没有删掉录像。{aside}", "error")
     else:
         flash("没有删掉录像：选的录像可能已经删掉了。", "error")
-    return redirect(url_for("recordings.page", favorites=_favorites_filter()))
+    return redirect(list_back())
+
+
+def _favorite_or_unknown(full):
+    """这一局收藏了没有（整局旁边的 .favorite）；读不到当收藏的：宁可不删。"""
+    try:
+        return recorder.is_favorite(full)
+    except OSError:
+        return True
+
+
+def _range_plan(card):
+    """按日期清理时这一局删哪些、留哪些：两份 [(路径, 字节)]。留的是收藏的整局和片段、快速剪辑
+    （和超过上限的自动清理一样，见 `_kept`）。预览按这时候算；真删的时候 `_delete_group(skip_protected=True)`
+    在锁里再看一遍，这几秒里刚剪好的也不删。"""
+    drop, keep = [], []
+    for video in group_files(_full_path(card)):
+        try:
+            size = video.stat().st_size
+        except OSError:
+            continue
+        (keep if _kept(video) else drop).append((video, size))
+    return drop, keep
+
+
+def _range_aside(favorites, cuts, stale=0):
+    """按日期清理的回话里“没删的”那几句，单独成句（不再套在原来那句话的括号里、不括号套括号）：
+    “收藏的 2 局、快速剪辑 1 个（60 MB）不删。”；几局已经不在这段时间里（预览以后删掉了、或者改了日期）另起一句。
+    2026-12-08 审 PR #103 的文案意见：`共 5.0 GB（2 局是收藏的，1 个快速剪辑（共 60 MB），没删）` 改成
+    `共 5.0 GB。收藏的 2 局、快速剪辑 1 个（60 MB）不删。`"""
+    parts = []
+    if favorites:
+        parts.append(f"收藏的 {favorites} 局")
+    if cuts:
+        parts.append(f"快速剪辑 {len(cuts)} 个（{size_text(sum(size for _, size in cuts))}）")
+    sentences = [f"{'、'.join(parts)}不删。"] if parts else []
+    if stale:
+        sentences.append(f"另外 {stale} 局已经不在这段时间里，没有删。")
+    return "".join(sentences)
+
+
+def _range_cards(start, end):
+    """开始时刻落在 start…end（含当天）里的卡片：按录像文件夹重新找（entries / groups），不看页面传的 id 里写了什么。"""
+    return [c for c in groups(attach_matches(entries())) if start <= c["started"].date() <= end]
+
+
+@bp.post("/recordings/delete-range")
+def delete_range():
+    """列表页的“按日期清理…”（反馈版 #87、#209、#224、#228：一次删掉自己不要的那一段时间的录像）：开始时刻落在这段时间里的
+    录像整局删掉（连高光片段，和批量删除一样“这一局全删”）。**收藏的、快速剪辑跳过**（`_delete_group(skip_protected=True)`
+    在锁里对每个文件看 `recorder.kept`——收藏也是这时候才定，和 `recorder.enforce_limit` 一样——跳过的在提示里写清有几个、
+    多大，大小不算它们）。
+    **预览和确认删的是同一批**（2026-12-08 维护者试出来的：预览 1 局、确认时按日期又找一遍，刚录完的一局也被删了）：
+    预览（dry=1）不删，把要删的那几局的 id（卡片的 group）一起回给页面（`ids`）；确认时只删页面带回来的这几个 id
+    （`id` 可以好几个），每个都要重新校验：还在录像文件夹里（`_inside`）、开始时刻还落在这次填的日期区间里
+    （`_range_cards`），不在的不删、说出来。没带 id（没先看一遍）就不删。
+    两个日期都要（年-月-日、含当天），开始不能晚于结束，认不出就不删、说出来。带 X-Evo-Fetch: 1 时删完也回 JSON，
+    页面不刷新；表单带来 next（这一页的网址）时做完回到同样的筛选（`list_back`）。
+    只能删录像文件夹里的录像，不看页面传的文件名：只删 MP4、sidecar、缩略图，数据库里的战绩一律不碰。"""
+    start, end = parse_day(request.form.get("from")), parse_day(request.form.get("to"))
+    dry = request.form.get("dry") == "1"
+    is_fetch = request.headers.get("X-Evo-Fetch") == "1"
+    if start is None or end is None or start > end:
+        text = "日期不对：请选一个开始日期和一个结束日期（开始不能晚于结束）。"
+        if is_fetch:
+            return jsonify({"ok": False, "text": text, "count": 0, "size": 0})
+        flash(text, "error")
+        return redirect(list_back())
+
+    chosen = _range_cards(start, end)
+    ids = list(dict.fromkeys(request.form.getlist("id")))
+    if dry:  # 只看，不删：把要删的那几局的 id 一起回给页面，确认时只删这几个
+        favorites, doomed, cuts = [], [], []
+        size = 0
+        for card in chosen:
+            if is_favorite(card):
+                favorites.append(card)
+                continue
+            drop, keep = _range_plan(card)
+            cuts += keep  # 这一局里的快速剪辑：不删，别算进大小
+            if drop:
+                doomed.append(card["group"])
+                size += sum(bytes_ for _, bytes_ in drop)
+        aside = _range_aside(len(favorites), cuts)
+        text = ((f"会删掉 {len(doomed)} 局录像，共 {size_text(size)}。" if doomed
+                 else "这段时间没有要删的录像。") + aside)
+        if is_fetch:
+            return jsonify({"ok": True, "text": text, "count": len(doomed), "size": size, "ids": doomed})
+        flash(text, "ok")
+        return redirect(list_back())
+    if not ids:
+        text = "先点“查看会删掉什么”，看看这一段时间会删掉哪几局，再来删。"
+        if is_fetch:
+            return jsonify({"ok": False, "text": text, "count": 0, "size": 0, "ids": []})
+        flash(text, "error")
+        return redirect(list_back())
+
+    cards = {card["group"]: card for card in chosen}
+    done = failed = freed = stale = favorites_kept = 0
+    cuts = []
+    for gid in ids:
+        card, full = cards.get(gid), _inside(gid)
+        if card is None or full is None:  # 预览以后删掉了、改了日期、或者不在录像文件夹里：不删
+            stale += 1
+            continue
+        whole, bytes_freed, kept = _delete_group(full, skip_protected=True)
+        if whole is None:
+            stale += 1
+            continue
+        freed += bytes_freed
+        for name, size in kept:  # 锁里发现是快速剪辑（或这一局刚被收藏）：没删，单独说
+            if name == full.name:
+                favorites_kept += 1
+            else:
+                cuts.append((name, size))
+        done += 1 if whole and bytes_freed else 0
+        failed += not whole
+    aside = _range_aside(favorites_kept, cuts, stale)
+    if failed:
+        text = (f"删掉了 {done} 局录像（共 {size_text(freed)}）；{failed} 局有文件删不掉（可能正被别的程序占用），"
+                f"还留着。")
+    elif done:
+        text = f"删掉了 {done} 局录像，腾出 {size_text(freed)}。"
+    else:
+        text = "没有删掉录像：这段时间的录像可能已经删掉了。"
+    text += aside
+    log.info("录像：按日期清理 %s 到 %s，删了 %d 局，%d 局没删干净，腾出 %s", start, end, done, failed, size_text(freed))
+    if is_fetch:
+        return jsonify({"ok": not failed, "text": text, "count": done, "size": freed})
+    flash(text, "ok" if done else "error")
+    return redirect(list_back())
 
 
 def _select_in_explorer(path):
@@ -678,7 +1153,7 @@ def show():
 # ---------- 设置页"录像"一栏 ----------
 
 def _ffmpeg():
-    return recorder.find_ffmpeg(app_settings.get("recording_ffmpeg"), DATA_DIR)
+    return recorder.find_ffmpeg(DATA_DIR)
 
 
 def _obs_dir():
@@ -770,7 +1245,6 @@ def one_match_bytes(rules=None, native=None):
         rules = rules or recorder.load_rules()
         opts = current_options(rules)
         if native is None:
-            from panel_app import screen_size  # panel_app 导入本文件，放在这里才不会互相导入
             native = screen_size() or (1920, 1080)
         width, height = rules["sizes"][opts["size"]] or native
         return match_bytes(recorder.bitrate(rules, width, height, opts["fps"], opts["codec"], opts["quality"], opts["kbps"]))
@@ -802,19 +1276,23 @@ def quality_labels(rules, native, size, fps, codec):
 
 
 def folder_problem(raw):
-    """选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。"""
+    r"""选的保存位置能不能用：不能用返回原因（和"更改数据位置"一样检查：完整路径、不在程序文件夹里、能写入）。
+    2026-12-06：写成 `D:\Evo 录像` 这样的完整路径就行，网络盘也认；只拒 `\\?\` / `\\.\` 开头的设备路径和相对路径
+    （`data_move._inside` 比较前先 norm_path，程序文件夹检查绕不过去）。"""
     if not raw:
         return "请先选一个文件夹"
     target = Path(raw)
     if not target.is_absolute() or not target.drive:
         return "请写完整的路径，比如 D:\\Evo 录像"
+    if not local_absolute(raw):
+        return "请写完整的路径，比如 D:\\Evo 录像（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
     if data_move._inside(target, EXE_DIR):
         return "这里在 Evo 的程序文件夹里，换新版本时会被一起删掉，请选程序文件夹外面的地方"
     return data_move._writable(target)
 
 
 def _same(a, b):
-    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+    return paths.same_path(a, b)
 
 
 def _free_text(base):
@@ -828,7 +1306,6 @@ def _free_text(base):
 @bp.app_template_global("recording_settings")
 def settings_view():
     """设置页"录像"一栏要显示的（_settings_recording.html）。打开着、还没检测过编码器时现在检测一次（启动一次内置 OBS，约 1–6 秒）。"""
-    from panel_app import screen_size  # panel_app 导入本文件，放在这里才不会互相导入
     rules = recorder.load_rules()
     settings = app_settings.load()
     enabled = bool(settings.get(ENABLED_KEY))
@@ -1013,7 +1490,7 @@ def _done(where, text, error=False, reload=False, **extra):
     if request.headers.get("X-Evo-Fetch") == "1":
         return jsonify({"ok": not error, "text": text, "reload": reload}), (400 if error else 200)
     session[NOTE_KEY] = {"where": where, "text": text, "error": error, **extra}
-    return redirect(url_for("settings") + "#h-video")
+    return redirect(url_for("settings.page") + "#h-video")
 
 
 @bp.post("/settings/recording")
@@ -1230,7 +1707,7 @@ def save_keep():
 def save_mic():
     """录不录麦克风（开关）。开关自己写着已开启 / 已关闭，下面不另写结果（2026-11-21 用户删了"打开了：从下一局开始录麦克风"）。"""
     app_settings.set_value("recording_mic", request.form.get("on") == "1")
-    return redirect(url_for("settings") + "#h-video")
+    return redirect(url_for("settings.page") + "#h-video")
 
 
 @bp.post("/settings/recording/mic-volume")

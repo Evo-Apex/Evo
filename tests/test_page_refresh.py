@@ -22,6 +22,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 
 import panel_app
 import storage
+from _bootstrap import panel_css
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = ROOT / "panel" / "static" / "refresh.js"
@@ -125,7 +126,7 @@ def main():
     client = panel_app.app.test_client()
     token = panel_app.app.config["TOKEN"]
     js = JS.read_text(encoding="utf-8")
-    css = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    css = panel_css()
     out = {}
     out.update(page_checks(client, js, css))
     out.update(flash_checks(client, token, ids[2]))

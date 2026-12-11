@@ -411,8 +411,10 @@ async function mail(env, player, kind, car, extra = {}, now = Date.now()) {
 // ---------- 车的状态变化（都先用带条件的 UPDATE 抢到这次变化，抢到了才发消息：同时来的请求、定时任务不会重复发） ----------
 
 async function depart(env, car, now) {
-  const r = await env.DB.prepare("UPDATE cars SET state = 'departed', end_reason = 'departed', ended_at = ? WHERE id = ? AND state = 'open'")
-    .bind(now, car.id).run();
+  const r = await env.DB.prepare(
+    "UPDATE cars SET state = 'departed', end_reason = 'departed', ended_at = ? "
+    + "WHERE id = ? AND state = 'open' AND (SELECT COUNT(*) FROM members WHERE car_id = ?) >= size",
+  ).bind(now, car.id, car.id).run();
   if (r.meta.changes !== 1) return false;
   const done = { ...car, state: "departed", ended_at: now };
   const { results: members } = await env.DB.prepare("SELECT player, mail FROM members WHERE car_id = ?").bind(car.id).all();
@@ -591,8 +593,9 @@ async function joinCar(env, request, who, me, id, now) {
   const slot = await seatInto(env, car, who.player, seat, now);
   if (!slot) return fail("full", 409);
   await notify(env, [car.owner], "joined", car, { slot }, now);
+  const seated = (await env.DB.prepare("SELECT COUNT(*) AS n FROM members WHERE car_id = ?").bind(id).first()).n;
   let departed = false;
-  if (car.start_at === null && count + 1 >= car.size) departed = await depart(env, car, now);
+  if (car.start_at === null && seated >= car.size) departed = await depart(env, car, now);
   return reply({ ok: true, applied: false, slot, departed });
 }
 
@@ -613,8 +616,14 @@ async function leaveCar(env, who, id, now) {
     const pigeon = late && (await addPigeon(env, who.player, "dissolved", car, now));
     return reply({ ok: true, pigeon, dissolved: true });
   }
-  const r = await env.DB.prepare("DELETE FROM members WHERE car_id = ? AND player = ?").bind(id, who.player).run();
-  if (r.meta.changes !== 1) return fail("not_in", 409);
+  const r = await env.DB.prepare(
+    "DELETE FROM members WHERE car_id = ? AND player = ? AND EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open')",
+  ).bind(id, who.player, id).run();
+  if (r.meta.changes !== 1) {
+    const latest = await env.DB.prepare("SELECT state FROM cars WHERE id = ?").bind(id).first();
+    if (latest && latest.state !== "open") return fail("closed", 409, { state: latest.state });
+    return fail("not_in", 409);
+  }
   const late = car.start_at !== null && car.start_at - now <= LEAVE_PIGEON_MS;
   const pigeon = late && (await addPigeon(env, who.player, "left_late", car, now));
   const { results: rest } = await env.DB.prepare("SELECT player FROM members WHERE car_id = ?").bind(id).all();
@@ -630,10 +639,21 @@ async function kick(env, request, who, id, now) {
   if (car.owner !== who.player) return fail("not_owner", 403);
   const target = await env.DB.prepare("SELECT * FROM members WHERE car_id = ? AND slot = ?").bind(id, body.slot).first();
   if (!target || target.player === who.player) return fail("bad_target", 400);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM members WHERE car_id = ? AND player = ?").bind(id, target.player),
-    env.DB.prepare("INSERT OR REPLACE INTO car_blocks (car_id, player, reason) VALUES (?, ?, 'kicked')").bind(id, target.player),
+  const [, del] = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO car_blocks (car_id, player, reason) "
+      + "SELECT ?, ?, 'kicked' WHERE EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open') "
+      + "AND EXISTS (SELECT 1 FROM members WHERE car_id = ? AND player = ?)",
+    ).bind(id, target.player, id, id, target.player),
+    env.DB.prepare(
+      "DELETE FROM members WHERE car_id = ? AND player = ? AND EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open')",
+    ).bind(id, target.player, id),
   ]);
+  if (del.meta.changes !== 1) {
+    const latest = await env.DB.prepare("SELECT state FROM cars WHERE id = ?").bind(id).first();
+    if (latest && latest.state !== "open") return fail("closed", 409, { state: latest.state });
+    return fail("bad_target", 400);
+  }
   await notify(env, [target.player], "kicked", car, {}, now);
   return reply({ ok: true });
 }
@@ -718,16 +738,18 @@ async function rate(env, request, who, id, now, skip) {
   if (!body || !Number.isInteger(body.slot) || !Number.isInteger(body.value) || body.value < 0 || body.value > 5) return fail("bad_request");
   const target = await env.DB.prepare("SELECT * FROM members WHERE car_id = ? AND slot = ?").bind(id, body.slot).first();
   if (!target || target.player === who.player || !signedKey(target.player)) return fail("bad_target");
-  const old = await env.DB.prepare("SELECT value FROM ratings WHERE car_id = ? AND rater = ? AND target = ?")
-    .bind(id, who.player, target.player).first();
-  const before = old && old.value > 0 ? old.value : 0;
   const after = body.value > 0 ? body.value : 0;
+  const afterN = after ? 1 : 0;
   await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE players SET "
+      + "rating_sum = rating_sum - COALESCE((SELECT CASE WHEN value > 0 THEN value ELSE 0 END FROM ratings WHERE car_id = ? AND rater = ? AND target = ?), 0) + ?, "
+      + "rating_n = rating_n - COALESCE((SELECT CASE WHEN value > 0 THEN 1 ELSE 0 END FROM ratings WHERE car_id = ? AND rater = ? AND target = ?), 0) + ? "
+      + "WHERE player = ?",
+    ).bind(id, who.player, target.player, after, id, who.player, target.player, afterN, target.player),
     env.DB.prepare("INSERT INTO ratings (car_id, rater, target, value, at) VALUES (?, ?, ?, ?, ?) "
       + "ON CONFLICT (car_id, rater, target) DO UPDATE SET value = excluded.value, at = excluded.at")
       .bind(id, who.player, target.player, body.value, now),
-    env.DB.prepare("UPDATE players SET rating_sum = rating_sum - ? + ?, rating_n = rating_n - ? + ? WHERE player = ?")
-      .bind(before, after, before ? 1 : 0, after ? 1 : 0, target.player),
   ]);
   return reply({ ok: true });
 }
