@@ -216,11 +216,11 @@ def _cache_path(kind):
     return CACHE_PATH if kind == "scrims" else WEEKLY_CACHE_PATH
 
 
-_MEM_CACHE = {}  # kind -> ((path_str, mtime_ns, size), fetched, answer, parsed)
+_MEM_CACHE = {}  # kind -> ((path_str, mtime_ns, size), fetched, parsed)：只留解析好的，服务器的原始回答不留在内存里
 
 
 def cached(now=None, kind="scrims"):
-    """存着的 {"fetched", "answer", "parsed"}；没有、坏了、超过 MAX_AGE 返回 None。按文件 mtime+size 复用解析结果。"""
+    """存着的 {"fetched", "parsed"}；没有、坏了、超过 MAX_AGE 返回 None。按文件 mtime+size 复用解析结果。"""
     now = time.time() if now is None else now
     path = _cache_path(kind)
     try:
@@ -228,20 +228,19 @@ def cached(now=None, kind="scrims"):
         key = (str(path), st.st_mtime_ns, st.st_size)
         hit = _MEM_CACHE.get(kind)
         if hit is not None and hit[0] == key:
-            _, fetched, answer, parsed = hit
+            _, fetched, parsed = hit
         else:
             saved = json.loads(path.read_text(encoding="utf-8"))
             fetched = float(saved["fetched"])
-            answer = saved.get("answer")
-            parsed = _read(answer, kind)
+            parsed = _read(saved.get("answer"), kind)
             if parsed is None:
                 return None
-            _MEM_CACHE[kind] = (key, fetched, answer, parsed)
+            _MEM_CACHE[kind] = (key, fetched, parsed)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not -300 <= now - fetched <= MAX_AGE:
         return None
-    return {"fetched": fetched, "answer": answer, "parsed": parsed}
+    return {"fetched": fetched, "parsed": parsed}
 
 
 def forget():

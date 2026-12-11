@@ -16,15 +16,16 @@
     }
     document.documentElement.dataset.theme = theme;
     // 侧边栏收起过：画页面之前就收起（每次换页都是重新打开一页，晚了会先展开再收起）。
-    // 在设置页点分类时自动收起的（evo-side-auto，2026-11-21 用户要的）：离开设置页时首帧先保持收起态，再平滑展开回来（避免 0 帧瞬移）
+    // 在设置页点分类时自动收起的（evo-side-auto，2026-11-21 用户要的）：离开设置页时首帧先保持收起态，再平滑展开回来（避免 0 帧瞬移）；
+    // Windows 里关了"动画效果"时不做这段动画，直接画成展开的（不然先收起、再一下子跳成展开）
     try {
       var autoRestore = !!(localStorage.getItem("evo-side-auto") && location.pathname !== "{{ url_for('settings.page') }}");
       if (autoRestore) {
         localStorage.removeItem("evo-side-auto");
         localStorage.removeItem("evo-side");
-        window.__evoSideRestore = true;
+        window.__evoSideRestore = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       }
-      if (autoRestore || localStorage.getItem("evo-side") === "collapsed") document.documentElement.classList.add("side-collapsed");
+      if (window.__evoSideRestore || localStorage.getItem("evo-side") === "collapsed") document.documentElement.classList.add("side-collapsed");
     } catch (e) {}
   })();
 </script>
@@ -510,7 +511,7 @@
     side.addEventListener("focusout", hideTip);
     side.addEventListener("click", hideTip);
     side.addEventListener("scroll", hideTip);
-    var sideNav = side.querySelector(".nav");
+    var sideNav = side.querySelector(".nav-main");
     if (sideNav) sideNav.addEventListener("scroll", hideTip);
     sync();
     if (window.__evoSideRestore) {
@@ -525,7 +526,9 @@
       if (document.readyState === "complete") runRestore();
       else window.addEventListener("load", runRestore, { once: true });
     }
-    // 侧边栏与子导航点击后立即给出加载态反馈，避免等待网络响应页（如电竞/训练赛）时误以为点击无反应
+    // 侧边栏与子导航点击后立即给出加载态反馈，避免等待网络响应页（如电竞/训练赛）时误以为点击无反应。
+    // 只留最后点的那一项；20 秒还没打开新页面（没跳过去、被打断了）就自己清掉，不一直挂着
+    var pendingTimer = null;
     document.addEventListener("click", function (e) {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       var link = e.target.closest(".nav a, .es-nav a");
@@ -533,7 +536,10 @@
       var url;
       try { url = new URL(link.href, location.href); } catch (err) { return; }
       if (url.origin !== location.origin || (url.pathname === location.pathname && url.search === location.search)) return;
+      document.querySelectorAll(".nav-pending").forEach(function (el) { el.classList.remove("nav-pending"); });
       link.classList.add("nav-pending");
+      clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(function () { link.classList.remove("nav-pending"); }, 20000);
     });
     window.addEventListener("pageshow", function () {
       document.querySelectorAll(".nav-pending").forEach(function (el) { el.classList.remove("nav-pending"); });

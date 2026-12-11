@@ -21,8 +21,6 @@
 .settings-card h2[tabindex]:focus { outline: none; }
 .settings-card h2[tabindex]:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 4px; border-radius: 2px; }
 .settings-card, .about-card { padding: 24px; }
-/* 首屏之外的设置卡片按需布局绘制，减轻切入设置页时的首帧主线程阻塞 */
-.settings-main > .settings-card:nth-child(n+3) { content-visibility: auto; contain-intrinsic-size: auto 320px; }
 /* 鸣谢卡片（2026-11-07）：三项上下排，中间细线隔开；名字之间至少 8px（ui-ux-pro-max：可点的东西别挤在一起） */
 .credits-card { padding: 8px 24px; }
 .credit { padding: 16px 0; }
