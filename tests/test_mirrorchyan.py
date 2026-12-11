@@ -21,7 +21,6 @@ import hashlib
 import http.server
 import json
 import shutil
-import sys
 import threading
 import time
 import urllib.parse
@@ -251,10 +250,11 @@ def client_checks(base):
             down = str(e)
     out["连不上：给出原因"] = "连不上 Mirror酱" in down
     out["出错信息里没有 CDK、没有请求地址"] = all(CDK not in t and "http" not in t for t in [*texts, down])
-    out["CDK 格式：去掉前后空格；有空格、中文、太长的不收"] = (
+    out["CDK 格式：去掉前后空格；有空格、中文、太长的不收；不是字符串（bytes、数字）也不收"] = (
         mirrorchyan.clean_cdk(f"  {CDK} ") == CDK and mirrorchyan.clean_cdk("a b") is None
         and mirrorchyan.clean_cdk("中文") is None and mirrorchyan.clean_cdk("x" * 129) is None
-        and mirrorchyan.clean_cdk("") is None)
+        and mirrorchyan.clean_cdk("") is None and mirrorchyan.clean_cdk(b"abc") is None
+        and mirrorchyan.clean_cdk(123) is None and mirrorchyan.clean_cdk(None) is None)
     with mock.patch.object(mirrorchyan, "API", api):
         Mirror.answer = ok_answer(download=good)
         valid = mirrorchyan.check_cdk(CDK)
@@ -489,7 +489,9 @@ def panel_checks(base):
 
 
 def release_checks():
-    sys.path.insert(0, str(ROOT / "tools"))
+    from _bootstrap import add_tools_path
+
+    add_tools_path()
     import release
 
     app = FOLDER / "release-app"
