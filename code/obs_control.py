@@ -31,6 +31,7 @@ STRATEGIES = ("evo", "obs", "self")
 CONF_KEY = "recording_obs"  # {"port": 4455, "password": "…", "exe": "…"}：设置页"从 OBS 读取"存的（exe 只在知道时有）
 DEFAULT_PORT = 4455
 EXE_NAME = "obs64.exe"
+EXE_NAMES = (EXE_NAME, "obs32.exe")  # 32 位 OBS 的可执行文件名（2026-12-06：设置里记下的 exe 只认这两个）
 CONFIG_FILE = Path("obs-studio") / "plugin_config" / "obs-websocket" / "config.json"  # 在 OBS 的设置文件夹里的位置
 EVENTS_OUTPUTS = 1 << 6  # obs-websocket 5 的事件分组：输出（录制开始、停下）
 STARTED, STOPPED = "OBS_WEBSOCKET_OUTPUT_STARTED", "OBS_WEBSOCKET_OUTPUT_STOPPED"
@@ -58,11 +59,49 @@ def saved_conf(settings):
     return {"port": port, "password": str(conf.get("password") or "")}
 
 
-def saved_exe(settings):
-    """"从 OBS 读取"时记下的 OBS（obs64.exe）在哪：便携版不在注册表里，要靠它打开 OBS。没记过、文件没了返回 None。"""
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    import logging
+
+    return logging.getLogger("evo").info
+
+
+def _looks_like_obs(exe):
+    """记下的 exe 像不像 OBS（2026-12-06）：文件名是 obs64.exe / obs32.exe，而且 OBS 文件夹里找得到
+    obs-plugins 或 data（安装版、便携版都有这两个）。
+
+    这只是**抬门槛，不是堵住**：摆一个 obs64.exe 加一个空的 data 文件夹就能骗过它（维护者 #75 指出的）。
+    真会中招的情形是别人的数据文件夹被直接放到 Evo.exe 旁边——settings.json 就在那儿，笔记里写什么就照什么跑。"""
+    try:
+        exe = Path(exe)
+        if not exe.is_file() or exe.name.lower() not in EXE_NAMES:
+            return False
+        # obs64.exe 在 <OBS 文件夹>\\bin\\64bit\\ 里，obs-plugins、data 在 <OBS 文件夹> 下面
+        for folder in (exe.parent, *exe.parents[1:4]):
+            if (folder / "obs-plugins").is_dir() or (folder / "data").is_dir():
+                return True
+        return False
+    except (OSError, ValueError):
+        return False
+
+
+def saved_exe(settings, log=None):
+    """"从 OBS 读取"时记下的 OBS（obs64.exe）在哪：便携版不在注册表里，要靠它打开 OBS。
+    没记过、文件没了、不像 OBS（见 _looks_like_obs）返回 None，并记一行日志。"""
     conf = (settings or {}).get(CONF_KEY)
     exe = conf.get("exe") if isinstance(conf, dict) else None
-    return Path(exe) if exe and Path(exe).is_file() else None
+    if not exe:
+        return None
+    try:
+        exe = Path(exe)
+        if not exe.is_file():
+            return None
+    except (OSError, ValueError):
+        return None
+    if not _looks_like_obs(exe):
+        (log or _log())(f"设置里记的 OBS（{exe}）不像 OBS，不打开它；按安装位置找")
+        return None
+    return exe
 
 
 class ObsError(Exception):
@@ -183,6 +222,9 @@ def launch(exe):
     （记录程序自己是"低于正常"，子进程默认跟着低，OBS 会掉帧）。便携版加 --portable（玩家可能是用这个参数开的便携模式，
     不是靠 OBS 文件夹里的 portable_mode.txt；不加的话 OBS 会去用 %APPDATA% 里的设置）。打开了返回 True。"""
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.NORMAL_PRIORITY_CLASS
+    if not _looks_like_obs(exe):  # 设置里记下的位置来自数据文件夹，不像 OBS 就不打开（2026-12-06）
+        _log()(f"要打开的 OBS（{exe}）不像 OBS，不打开")
+        return False
     args = [str(exe), "--minimize-to-tray"] + (["--portable"] if portable_root(exe) else [])
     try:
         subprocess.Popen(args, cwd=str(Path(exe).parent), creationflags=flags,

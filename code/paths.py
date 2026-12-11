@@ -13,7 +13,9 @@
        各自用程序旁边的数据时，不会被指路文件拉到别的那份上）
     3. "指路文件" %LOCALAPPDATA%\\Evo\\data_location.txt 里写的文件夹（要存在）：数据不在 C 盘默认位置时都写一份
        （搬家时写；2026-11-30 起每次打开也写，见 data_move.remember_location）。玩家照使用说明"删掉旧程序文件夹、
-       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据
+       解压新的"换版本、装了安装版（装到别的文件夹）时，靠它还能找到数据。写成 `D:\\Games` 这样的完整路径就认，
+       网络盘（`\\\\NAS\\Evo`）也认；只拒 `\\\\?\\`、`\\\\.\\` 开头的设备路径、相对路径和带 `..` 的段，那时当没写、
+       走默认位置并记一行日志（2026-12-06）
     4. %LOCALAPPDATA%\\Evo 里有数据库：0.3.4 及以前的默认位置，先接着用，Evo 会自动搬到程序旁边（见 data_move.py）
     5. 程序旁边的 Evo Tracker Data（2026-10-20 用户决定的默认位置，如程序在 D:\\Evo，数据在 D:\\Evo Tracker Data），没有就建。
        程序在临时文件夹里（在压缩包里直接双击打开）或这里写不进去（如 C:\\Program Files）：用 %LOCALAPPDATA%\\Evo
@@ -22,6 +24,7 @@
 数据库里记的截图路径是相对于 DATA_DIR 的，整个数据文件夹搬家后照样能找到（不在数据文件夹里的截图记完整路径）。
 """
 
+import logging
 import os
 import sys
 import tempfile
@@ -37,13 +40,81 @@ POINTER_NAME = "data_location.txt"
 LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Evo"  # 0.3.4 及以前的默认位置；现在放"指路文件"
 
 
-def read_pointer(path):
-    """读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。"""
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    return logging.getLogger("evo").info
+
+
+def norm_path(path):
+    """把一个路径统一成能互相比的样子：先去掉 `\\\\?\\` / `\\\\.\\` 前缀（`\\\\?\\UNC\\` 换成 `\\\\`），
+    再 `realpath`（解开 `..`、短的 8.3 名字、链接）和 `normcase`（Windows 上不分大小写）。
+    2026-12-06：以前直接比 `resolve()`，`\\\\?\\C:\\…` 和 `C:\\…` 比不出来（盘符串是 `\\\\?\\C:`），
+    "不许放进程序文件夹"的检查就被这么绕过了。"""
+    text = str(path)
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[len("\\\\?\\UNC\\"):]
+    elif text.startswith(("\\\\?\\", "\\\\.\\")):
+        text = text[4:]
+    return os.path.normcase(os.path.realpath(text))
+
+
+def same_path(a, b):
+    """两个路径是不是同一个位置（`\\\\?\\C:\\…` 和 `C:\\…` 算同一个）。"""
+    return norm_path(a) == norm_path(b)
+
+
+def inside(a, b):
+    """a 在 b 里面（或就是 b）。用 norm_path 比，`\\\\?\\` 开头的路径照样看得出来在不在里面。"""
+    a, b = norm_path(a), norm_path(b).rstrip("\\/")
+    return bool(b) and (a == b or a.startswith(b + os.sep))
+
+
+def local_absolute(text):
+    r"""能不能当数据文件夹的绝对路径：写成 `D:\Games` 这样的完整路径就算。
+    只拒 `\\?\`（扩展长度路径）、`\\.\`（设备）、相对路径和带 `..` 的段——那几种会绕过后面对"是不是在程序
+    文件夹里"的比较，或者按当前目录乱走。网络盘（`\\NAS\Evo`）**算**：2026-12-06 维护者 #75 的意见——数据放
+    NAS 的玩家现在就有，拒掉以后他们更新完会看到一个空的 Evo，设置页也选不回去。
+    """
+    text = str(text or "").strip().strip('"')
+    if not text:
+        return False
+    # `\\?\`（扩展长度路径）和 `\\.\`（设备）显式拒：它们能绕过后面"是不是在程序文件夹里"的比较
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return False
+    path = Path(text)
+    if ".." in path.parts or not path.is_absolute():
+        return False
+    return bool(path.drive)
+
+
+def local_drive_absolute(text):
+    r"""只认有盘符的本机路径（`D:\Games`、`E:\Evo Tracker Data`）：网络盘（`\\NAS\Evo`）**不算**。
+
+    2026-12-06：删旧数据（`_moved_from.json` 里的 `from`，见 data_move._marker_problem）用这一版——从 NAS 搬
+    回本机时 NAS 上的旧数据留着不删，也就不该照记录里写的网络地址去连它（删除不跨网络）。搬家的**目标**照旧
+    用 local_absolute，NAS 可以。
+    """
+    if not local_absolute(text):
+        return False
+    return len(Path(str(text).strip().strip('"')).drive) == 2
+
+
+def read_pointer(path, log=None):
+    r"""读一个 data_location.txt，返回里面写的文件夹；没有这个文件（或是空的）返回 None。
+    写成 `D:\Games` 这样的完整路径就认，网络盘（`\\NAS\Evo`）也认（2026-12-06：别拦掉玩家本来就在用的位置）。
+    只有 `\\?\`、`\\.\` 开头的设备路径、相对路径和带 `..` 的段当没写（那几种会按当前目录乱走，或者绕过后面对
+    "是不是在程序文件夹里"的比较）：记一行日志，走默认位置。"""
     try:
         text = Path(path).read_text(encoding="utf-8-sig").strip()
     except OSError:
         return None
-    return Path(text) if text else None
+    text = text.strip().strip('"')
+    if not text:
+        return None
+    if not local_absolute(text):
+        (log or _log())(f"数据文件夹：{Path(path)} 里写的不是完整的路径（要 D:\\Games 这样，{text[:200]}），当没写，用默认位置")
+        return None
+    return Path(text)
 
 
 def has_data(folder):
@@ -174,10 +245,10 @@ def data_absolute(path):
 def in_captures(path):
     """显示、上传识别截图前查：这个文件在不在截图文件夹里（数据库里的路径被改成别的文件，也不会被发出去）。
     两个地方都算：CAPTURES_DIR 和数据文件夹里的 captures（源码运行时 CAPTURES_DIR 是项目里的 captures/，
-    用安装版打的那些局，截图在数据文件夹里）。"""
+    用安装版打的那些局，截图在数据文件夹里）。用 norm_path 比，`\\\\?\\C:\\…` 这种也算得出来。"""
     try:
-        resolved = Path(path).resolve()
-        roots = {CAPTURES_DIR.resolve(), (DATA_DIR / "captures").resolve()}
+        resolved = norm_path(path)
+        roots = {norm_path(CAPTURES_DIR), norm_path(DATA_DIR / "captures")}
     except OSError:
         return False
-    return any(root in resolved.parents for root in roots)
+    return any(resolved.startswith(root.rstrip("\\/") + os.sep) for root in roots if root)
