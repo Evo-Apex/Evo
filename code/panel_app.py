@@ -429,6 +429,21 @@ def app_icon():
     return Response(icon_png(), mimetype="image/png")
 
 
+_WARM_TEMPLATES = (
+    "overview.html", "matches.html", "recordings.html", "stats.html",
+    "settings.html", "_settings_recording.html", "_finance.html", "_shots.html",
+)
+
+
+def warm_templates():
+    """后台预编译高频模板，避免首次点进设置页等页面时同步编译卡顿。"""
+    for name in _WARM_TEMPLATES:
+        try:
+            app.jinja_env.get_template(name)
+        except Exception:  # noqa: BLE001 预热失败不影响按需编译
+            pass
+
+
 # ---------- 启动 ----------
 
 # 不带 --port 时按 5000 起往后挑：和 evo_app.py 里托盘程序挑端口用的一样（同一台电脑上，源码版和托盘版不抢同一个端口）

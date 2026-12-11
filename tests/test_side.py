@@ -192,6 +192,19 @@ def main():
         and "no-store" in html_resp.headers.get("Cache-Control", "")
         and f'style.css?v={tag}' in html_text
         and 'wechat-pay.jpg" alt="开发者的微信收款码" width="276" height="375" loading="lazy"' in html_text)
+    settings_js = client.get(f"/static/settings.js?v={tag}")
+    settings_js_text = settings_js.get_data(as_text=True)
+    panel_app.warm_templates()
+    out["侧栏展开与收起垂直几何一致零偏移，设置页脚本外置缓存并启用屏外按需布局与视口水波"] = (
+        ".side-collapsed .side { gap: 8px;" not in css
+        and ".side-collapsed .nav a { justify-content: center; padding: 0; }" in css
+        and ".side-collapsed .acct-chip { justify-content: center; min-height: 48px; padding: 6px 0;" in css
+        and "content-visibility: auto;" in css
+        and f'settings.js?v={tag}' in html_text
+        and settings_js.status_code == 200
+        and "immutable" in settings_js.headers.get("Cache-Control", "")
+        and "IntersectionObserver" in settings_js_text
+        and "scheduleSpy();" in settings_js_text)
     app_settings.set_value("sidebar_auto_seconds", 0)
     return report(out)
 

@@ -662,6 +662,7 @@ class PanelServer:
                 self.log("打开面板失败：本机端口 5000–5019 均无法监听")
                 return None
             threading.Thread(target=self._server.serve_forever, name="panel", daemon=True).start()
+            threading.Thread(target=panel_app.warm_templates, name="panel-templates", daemon=True).start()
             self.url = f"http://127.0.0.1:{self._server.server_port}/"
             self.log(f"面板已启动：{self.url}")
         return self.url

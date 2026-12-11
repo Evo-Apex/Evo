@@ -162,7 +162,7 @@ a { color: inherit; text-decoration: none; }
 .in-app .side { top: 34px; }
 body:has(.side) { padding-left: var(--side-w); }
 .side-head, .acct-anchor, .side-foot { flex: none; }
-.side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 2px 0 6px; }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 2px 0 8px; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--accent); }
 .brand img { flex: none; }
 .brand-name { color: var(--text); font-weight: 700; font-size: 22px; letter-spacing: 3px; }
@@ -212,8 +212,7 @@ body:has(.side) { padding-left: var(--side-w); }
 .icon-btn { margin-left: auto; width: 36px; height: 36px; border-radius: 4px; border: 1px solid var(--border); background: var(--card); color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 
 /* 收起：只留图标，不写文字（2026-11-19 用户要求；名字留给读屏软件，鼠标指上去、用键盘移过去时在右边显示，见下面的 .side-tip）；
-   主题按钮挪到最下面，切换账号变成人像按钮，"演示数据"只剩一个点 */
-.side-collapsed .side { gap: 8px; padding-top: 10px; padding-bottom: 8px; }
+   主题按钮挪到最下面，切换账号变成人像按钮，"演示数据"只剩一个点。顶部边距、间距与导航行高与展开态保持一致，避免切换时图标上下偏移 */
 .side-collapsed .side-head { justify-content: center; padding: 0; }
 .side-collapsed .brand-name, .side-collapsed .side-theme-top, .side-collapsed .side-label { display: none; }
 .side-collapsed .side-theme-bottom { display: flex; }
@@ -225,9 +224,8 @@ body:has(.side) { padding-left: var(--side-w); }
 .side-collapsed .nav-label, .side-collapsed .pill-text {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side-collapsed .nav-tag { display: none; }  /* 收起时悬停提示里写着「（测试）」 */
-.side-collapsed .nav { gap: 2px; }
-.side-collapsed .nav a { justify-content: center; min-height: 38px; padding: 0; }
-.side-collapsed .side-foot { gap: 3px; padding-top: 8px; }  /* 默认窗口（1280×860）收起时一屏放下全部导航与展开按钮；更矮窗口仅导航内部滚动，展开按钮常驻底边 */
+.side-collapsed .nav a { justify-content: center; padding: 0; }
+.side-collapsed .side-foot { gap: 4px; padding-top: 8px; }  /* 默认窗口（1280×860）收起时一屏放下全部导航与展开按钮；更矮窗口仅导航内部滚动，展开按钮常驻底边 */
 .side-collapsed .side-toggle { justify-content: center; padding: 0; }
 .side-collapsed .side-toggle svg { transform: scaleX(-1); }  /* « 变成 » */
 /* 只有图标的地方，鼠标指上去、用键盘移过去时在右边显示名字（base.html 的脚本放到那一项旁边）。
