@@ -155,8 +155,12 @@ class PackScreenDetector:
                 # 去掉文字背后的动画，保持同一标题的缓存有效。
                 line = _scaled_crop(area, (x, y, x + w, y + h), 0, 0, 1 / scale, 1 / scale)
                 line_mask = white_pixels(line, rules["ocr_white"])
-                line = cv2.cvtColor(line_mask, cv2.COLOR_GRAY2BGR)
-                for raw in self.reader.read_suffixes(("title", offset, spacing), trim_line(line, line_mask),
+                ink = trim_line(line_mask, line_mask)
+                ink_h, ink_w = ink.shape
+                if ink_h < 4 or ink_w > 45 * ink_h:
+                    continue
+                for raw in self.reader.read_suffixes(("title", offset, spacing),
+                                                     cv2.cvtColor(ink, cv2.COLOR_GRAY2BGR),
                                                      minimum=rules["min_ocr"]):
                     label = compact_text(raw).lstrip(rules["leading_noise"])
                     for page, captions in self.cfg["titles"].items():

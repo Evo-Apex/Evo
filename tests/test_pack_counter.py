@@ -224,6 +224,23 @@ def watcher_checks(out, folder):
     out["保存开箱记录异常也只写 packs.log，不向主日志发送开箱行"] = (
         "保存开箱记录失败：磁盘只读" in err_log.read_text(encoding="utf-8") and not main_logs)
 
+    # 冷启动直接撞见奖励页时，记录一次本轮采集启动时间，仍保持缺数量待核对门槛。
+    cold_log = folder / "cold-packs.log"
+    cold_logs = []
+    with closing(storage.connect(folder / "cold-reward.db")) as conn:
+        watcher = PackWatcher(None, conn, cold_logs.append, folder=folder / "cold-receipts", log_path=cold_log)
+        watcher._started_at = now
+        for at in (0.0, 0.2, 0.9):
+            with patch.object(watcher.detector, "read", return_value=Screen("batch")):
+                watcher.update(frame, now + timedelta(seconds=at), tick=at)
+        watcher.finish(now + timedelta(seconds=1.5))
+        cold_row = pack_storage.get_pack_batch(conn, 1)
+    cold_text = cold_log.read_text(encoding="utf-8")
+    out["冷启动直遇奖励页只在 packs.log 记一次启动时间且保持待核对门槛"] = (
+        cold_row is not None and cold_row["status"] == "pending" and cold_row["quantity"] is None
+        and cold_text.count(f"本轮采集启动于 {now:%H:%M:%S}，尚未进入选择页") == 1
+        and not cold_logs)
+
 
 def late_heirloom_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)
