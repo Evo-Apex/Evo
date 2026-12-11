@@ -224,20 +224,23 @@
     <div class="setting">
       <div class="setting-text">
         <label class="setting-name" for="rec-size">分辨率</label>
+        {# 常驻（2026-12-07 用户要的，原文是用户写的）：原画面、120 帧会让显卡忙不过来，录出来几乎不动（反馈版 #204、#214）。
+           分辨率、帧数、画质三个下拉框都连到这句 #}
+        <div class="setting-desc" id="rec-specs-hint">Evo建议您在当且仅当您的电脑配置足够高的时候再选择更高的录制规格。</div>
       </div>
-      <select id="rec-size" name="size">
+      <select id="rec-size" name="size" aria-describedby="rec-specs-hint">
         {% for one in rec.sizes %}<option value="{{ one.value }}" {{ 'selected' if one.value == rec.current.size }}>{{ one.name }}</option>{% endfor %}
       </select>
     </div>
     <div class="setting">
       <div class="setting-text"><label class="setting-name" for="rec-fps">帧数</label></div>
-      <select id="rec-fps" name="fps">
+      <select id="rec-fps" name="fps" aria-describedby="rec-specs-hint">
         {% for one in rec.fps %}<option value="{{ one }}" {{ 'selected' if one == rec.current.fps }}>{{ one }} 帧</option>{% endfor %}
       </select>
     </div>
     <div class="setting">
       <div class="setting-text"><label class="setting-name" for="rec-quality-select">画质</label></div>
-      <select id="rec-quality-select" name="quality">
+      <select id="rec-quality-select" name="quality" aria-describedby="rec-specs-hint">
         {% for one in rec.qualities %}<option value="{{ one.value }}" {{ 'selected' if one.value == rec.current.quality }}>{{ one.name }}</option>{% endfor %}
       </select>
     </div>
@@ -254,6 +257,7 @@
         <label class="setting-name" for="rec-codec">编码格式</label>
         {# 这句只在选着 AV1 时显示（2026-12-07 用户定的；下面画质那段脚本跟着编码格式藏、显示）。原文是用户写的 #}
         <div class="setting-desc" id="rec-codec-av1-note"{{ ' hidden' if rec.current.codec != 'av1' }}>AV1虽然在储存空间上会更省，但是其录制的MP4格式不被微信和QQ等主流平台识别，因此推荐使用H.264录制</div>
+        <div class="setting-desc" id="rec-codec-hevc-note"{{ ' hidden' if rec.current.codec != 'hevc' }}>H.265 录像当前暂不生成缩略图且跳过黑屏检测，不影响正常录制与播放</div>
         {# 不能选的原因写在这里，不写进选项：选项一长下拉框就被撑宽，左边这几行挤成一窄条（2026-11-26） #}
         <div class="setting-desc" id="rec-codec-why">{% for one in rec.codecs if not one.ready %}{{ one.why }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
       </div>
@@ -414,7 +418,7 @@
     <div class="setting-actions">
       <form method="post" action="{{ url_for('recordings.show') }}">
         <input type="hidden" name="token" value="{{ token }}">
-        <input type="hidden" name="next" value="{{ url_for('settings') }}#h-video">
+        <input type="hidden" name="next" value="{{ url_for('settings.page') }}#h-video">
         <button type="submit" class="btn">打开文件夹</button>
       </form>
     </div>
@@ -566,6 +570,7 @@
       var labels = JSON.parse(form.dataset.qualityLabels || "{}"), kbpsRow = document.getElementById("rec-kbps-row");
       var deviceRow = document.getElementById("rec-device-row");  // 录哪个播放设备：只在"电脑上所有的声音"时显示
       var av1Note = document.getElementById("rec-codec-av1-note");  // "AV1 发不了微信、QQ"那句：只在选着 AV1 时显示
+      var hevcNote = document.getElementById("rec-codec-hevc-note");  // H.265 降级提示：只在选着 H.265 时显示
       form.addEventListener("change", function () {
         var f = form.elements, custom = f.quality.value === "custom";
         var names = labels[[f.size.value, f.fps.value, f.codec.value].join("|")] || {};
@@ -573,25 +578,34 @@
         if (kbpsRow) kbpsRow.hidden = !custom;
         if (deviceRow && f.audio_source) deviceRow.hidden = f.audio_source.value !== "system";
         if (av1Note && f.codec) av1Note.hidden = f.codec.value !== "av1";
+        if (hevcNote && f.codec) hevcNote.hidden = f.codec.value !== "hevc";
         var text = table[custom ? "custom|" + f.kbps.value : [f.size.value, f.fps.value, f.quality.value, f.codec.value].join("|")];
         if (text) out.textContent = text;
       });
     })();
-    // AV1：显卡编得了，Evo 窗口（WebView2）也要放得了才能选（2026-11-26）。开发电脑装着 Windows 的"AV1 视频扩展"，
-    // WebView2 用显卡解码放得了；没装的电脑放不放得了没核实（Edge 以前要靠这个扩展），所以按这台电脑的 WebView2 自己说的算。
-    // 放不了：和显卡编不了一样变灰、标"不能选"，原因写在左边说明下面；本来选着 AV1 的换回第一种能选的
+    // AV1 / H.265：显卡编得了，Evo 窗口（WebView2）也要放得了才能选（AV1 2026-11-26、H.265 2026-12-09）。
+    // 两种都靠 Windows 的解码扩展：AV1 要"AV1 视频扩展"、H.265 要"HEVC 视频扩展"（Edge 走 MediaFoundation，
+    // 和 Chrome 自己调 D3D11VA 不一样），所以按这台电脑的 WebView2 自己说的算。
+    // 放不了：和显卡编不了一样变灰、标"不能选"，原因写在左边说明下面；本来选着它的换回第一种能选的
     (function () {
       var select = document.getElementById("rec-codec");
-      if (!select || document.createElement("video").canPlayType('video/mp4; codecs="av01.0.08M.08"')) return;
-      var av1 = select.querySelector('option[value="av1"]');
-      if (!av1 || av1.disabled) return;
-      av1.disabled = true;
-      av1.textContent = av1.textContent + "（不能选）";
-      document.getElementById("rec-codec-why").textContent = "Evo 窗口放不了 AV1，可以装微软的“AV1 视频扩展”试试";
-      if (select.value === "av1") {
-        var first = select.querySelector("option:not([disabled])");
-        if (first) { select.value = first.value; select.dispatchEvent(new Event("change", {bubbles: true})); }
-      }
+      if (!select) return;
+      var video = document.createElement("video"), why = document.getElementById("rec-codec-why");
+      // codec 串要写到 profile / level：只写 "hvc1" 时 Chromium 一律回 "no"，会把放得了的电脑判成放不了（2026-12-09 实测）
+      [["av1", 'video/mp4; codecs="av01.0.08M.08"', "Evo 窗口放不了 AV1，可以装微软的“AV1 视频扩展”试试"],
+       ["hevc", 'video/mp4; codecs="hvc1.1.6.L153.B0"', "Evo 窗口放不了 H.265，可以装微软的“HEVC 视频扩展”试试"]
+      ].forEach(function (one) {
+        if (video.canPlayType(one[1])) return;
+        var option = select.querySelector('option[value="' + one[0] + '"]');
+        if (!option || option.disabled) return;
+        option.disabled = true;
+        option.textContent = option.textContent + "（不能选）";
+        if (why) why.textContent = [why.textContent, one[2]].filter(Boolean).join("；");
+        if (select.value === one[0]) {
+          var first = select.querySelector("option:not([disabled])");
+          if (first) { select.value = first.value; select.dispatchEvent(new Event("change", {bubbles: true})); }
+        }
+      });
     })();
     // 麦克风音量：拖动时数字跟着变，松手 0.3 秒后保存（不刷新页面）；正在放测试录音时音量马上跟着变。
     // "测试"：录几秒（音量条跟着跳），录完取回来按滑块的音量放（Web Audio 增益，200% 能放大；放的时候音量条也跟着跳，

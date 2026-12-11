@@ -8,10 +8,33 @@
    "批量删除"（2026-11-29）：点了进入多选（.selecting），每张卡片盖上一层 label，点卡片就是勾选；底下一条写已选几局、共多大；
    确认弹窗里点"删除"提交到 panel_recordings.delete_many（勾的每一局连同高光片段、快速剪辑一起删）。没有脚本时按钮不出来
    录像页常驻侧边栏（2026-12-01 用户要的）：没开过录像（没打开、也没有录像）时写试验阶段的提示，那句话是用户的原文
-   （"事件识别"是用户改定的），"在设置里选用OBS方案"链到设置页的录制策略、"反馈页"链到反馈页，下面一个"去设置里打开录像" #}
+   （"事件识别"是用户改定的），"在设置里选用OBS方案"链到设置页的录制策略、"反馈页"链到反馈页，下面一个"去设置里打开录像"
+    筛选（反馈版 #87、#209、#224、#228，panel_recordings.read_filters）：类型、日期、传奇、模式、地图，全在服务端做
+    （网址参数，刷新、分享链接都还在），几个条件叠加；写着"筛出 N 个 / 共 M 个"，有"清除筛选"
+    右键卡片（反馈版 #87、#209、#224、#228）：自己写的一层 div 菜单（.rec-menu），"删除这个录像"；二次确认（文件名、多大、
+    不能恢复）以后照原来的删除接口（recordings.delete_many，一局全删）提交；删完刷新列表、停在原来的滚动位置（evo-rec-keep）
+    "按日期清理…"（recordings.delete_range，反馈版 #87、#209、#224、#228）：和"批量删除"并排、不看上面的筛选（删的是日期
+    那一段的全部，不是筛出来的）；先看会删掉几局、共多大（dry=1），**预览把要删的那几局的 id 放回表单（#rec-range-ids），
+    确认时只删这几个 id**；收藏的、快速剪辑跳过
+    名次、击杀、伤害区间（PR #120）在同一个筛选表单里（bounds）；"清除筛选"后面"导出 JSON"（下载链接，导出筛出来的）、
+    "删除筛选结果…"（有筛选条件时才有，收藏的、快速剪辑不删）；多选条里的"导出 JSON"只导出勾的几局 #}
 
 {% block content %}
-{% set favorite_filter = '1' if favorites_only else none %}
+{# 一个区间筛选（名次、击杀、伤害；PR #120）：上面写名字，下面两个数字框（空着是不限）。名次写成"第 _ – _ 名" #}
+{% macro bounds(field, name, low_key, high_key, low, high, low_label, high_label, before='', after='', wide=false) %}
+<div class="filter" role="group" aria-labelledby="rf-{{ field }}">
+  <span class="label" id="rf-{{ field }}">{{ name }}</span>
+  <div class="rec-bounds{{ ' rec-bounds-wide' if wide }}">
+    {% if before %}<span class="rec-bounds-word" aria-hidden="true">{{ before }}</span>{% endif %}
+    <input type="number" name="{{ low_key }}" value="{{ filters[field][0] if filters[field][0] is not none else '' }}"
+           min="{{ low }}" max="{{ high }}" step="1" inputmode="numeric" placeholder="不限" aria-label="{{ low_label }}">
+    <span class="rec-bounds-word" aria-hidden="true">–</span>
+    <input type="number" name="{{ high_key }}" value="{{ filters[field][1] if filters[field][1] is not none else '' }}"
+           min="{{ low }}" max="{{ high }}" step="1" inputmode="numeric" placeholder="不限" aria-label="{{ high_label }}">
+    {% if after %}<span class="rec-bounds-word" aria-hidden="true">{{ after }}</span>{% endif %}
+  </div>
+</div>
+{% endmacro %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
     <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
@@ -21,39 +44,116 @@
         磁盘总占用 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span>，上限只决定自动删旧文件，不阻止录制</span>{% endif %}
       {% if has_recordings or favorites_only %}
       <div class="seg" role="group" aria-label="录像筛选">
-        <a href="{{ url_for('recordings.page') }}"{% if not favorites_only %} class="on" aria-current="page"{% endif %}>全部</a>
-        <a href="{{ url_for('recordings.page', favorites='1') }}"{% if favorites_only %} class="on" aria-current="page"{% endif %}>只看收藏</a>
+        <a href="{{ all_href }}"{% if not favorites_only %} class="on" aria-current="page"{% endif %}>全部</a>
+        <a href="{{ fav_href }}"{% if favorites_only %} class="on" aria-current="page"{% endif %}>只看收藏</a>
       </div>
       {% endif %}
-      {% if items %}<button type="button" class="btn" id="rec-select-btn" aria-controls="rec-bulk-bar" hidden>批量删除</button>{% endif %}
+      {% if items %}<button type="button" class="btn" id="rec-select-btn" aria-controls="rec-bulk-bar" hidden>批量删除</button>
+      <button type="button" class="btn rec-range-btn" id="rec-range-btn" aria-label="按日期清理这一段录像" hidden>按日期清理…</button>{% endif %}
       <form method="post" action="{{ url_for('recordings.show') }}">
         <input type="hidden" name="token" value="{{ token }}">
-        {% if favorites_only %}<input type="hidden" name="next" value="{{ url_for('recordings.page', favorites='1') }}">{% endif %}
+        <input type="hidden" name="next" value="{{ list_url }}">
         <button type="submit" class="btn">打开文件夹</button>
       </form>
     </div>
   </div>
 
   {% if protected_at_limit and enabled %}{# 录像关着时不录新的、也不会自动清理，设置页的"硬盘上限"也不显示：不提醒 #}
-  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">{{ protected_which }}的收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}{% if stuck_which %}；{{ stuck_which }}里全是收藏和快速剪辑时没有能自动删的，要腾地方得取消收藏或调大上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings') }}#rec-limit">调高上限</a>或取消收藏。</span></p>
+  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">{{ protected_which }}的收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}{% if stuck_which %}；{{ stuck_which }}里全是收藏和快速剪辑时没有能自动删的，要腾地方得取消收藏或调大上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings.page') }}#rec-limit">调高上限</a>或取消收藏。</span></p>
   {% endif %}
   {% if quota_note %}
   <p class="banner-warn rec-limit-note" id="rec-quota-warning"><span class="grow">{{ quota_note }}</span></p>
   {% endif %}
 
+  {% if any_cards %}
+  {# 筛选（反馈版 #87、#209、#224、#228）：全在服务端做，条件就是网址参数（刷新、分享链接都还在）。选项从现有的录像里去重，
+     不硬编码；模式、地图取自对上的战绩（matches.mode / map）。类型用假的"按钮组"（链接），换类型时别的条件都留着 #}
+  <form method="get" action="{{ url_for('recordings.page') }}" class="rec-filters" id="rec-filters">
+    <input type="hidden" name="type" value="{{ filters.type }}">
+    {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}{# 在"只看收藏"里点"筛选"不会跳回"全部" #}
+    <div class="filter">
+      <span class="label">类型</span>
+      <div class="seg" role="group" aria-label="录像类型">
+        {% for key, name, href, on in kinds %}
+        <a href="{{ href }}" class="{{ 'on' if on }}"{% if on %} aria-current="true"{% endif %}>{{ name }}</a>
+        {% endfor %}
+      </div>
+    </div>
+    {% if choices.legends %}
+    <label class="filter">
+      <span class="label">传奇</span>
+      <select name="legend">
+        <option value="">全部传奇</option>
+        {% for name in choices.legends %}
+        <option value="{{ name }}"{{ ' selected' if filters.legend == name }}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    {% if choices.modes %}
+    <label class="filter">
+      <span class="label">模式</span>
+      <select name="mode">
+        <option value="">全部模式</option>
+        {% for name in choices.modes %}
+        <option value="{{ name }}"{{ ' selected' if filters.mode == name }}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    {% if choices.maps %}
+    <label class="filter">
+      <span class="label">地图</span>
+      <select name="map">
+        <option value="">全部地图</option>
+        {% for name in choices.maps %}
+        <option value="{{ name }}"{{ ' selected' if filters["map"] == name }}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label class="filter">
+      <span class="label">从</span>
+      <input type="date" name="from" value="{{ filters.from.isoformat() if filters.from else '' }}" aria-label="开始日期">
+    </label>
+    <label class="filter">
+      <span class="label">到</span>
+      <input type="date" name="to" value="{{ filters.to.isoformat() if filters.to else '' }}" aria-label="结束日期">
+    </label>
+    {# 名次、击杀、伤害区间（PR #120）：两个数字框，空着是不限；看的是对上的战绩，没对上、读不出的局不算符合 #}
+    {{ bounds("placement", "名次", "pmin", "pmax", 1, 60, "名次从第几名", "名次到第几名", before="第", after="名") }}
+    {{ bounds("kills", "击杀", "kmin", "kmax", 0, 999, "击杀至少", "击杀最多") }}
+    {{ bounds("damage", "伤害", "dmin", "dmax", 0, 999999, "伤害至少", "伤害最多", wide=true) }}
+    <button type="submit" class="btn" aria-label="按选的条件筛选录像">筛选</button>
+  </form>
+  <div class="rec-filters-bar">
+    <span class="rec-quick">最近</span>
+    {% for name, href in quick %}<a class="btn-text rec-quick-link" href="{{ href }}">{{ name }}</a>{% endfor %}
+    <p class="rec-count" role="status" aria-atomic="true">筛出 <span class="num">{{ items | length }}</span> 个 / 共 <span class="num">{{ all_count }}</span> 个</p>
+    <a class="btn-text rec-clear" href="{{ clear_href }}" id="rec-clear" aria-label="清除筛选，显示全部录像">清除筛选</a>
+    {% if items %}{# 导出 JSON、删除筛选结果（PR #120）：对着筛出来的这些；多选时藏起来（多选条里有自己的"导出 JSON"） #}
+    <a class="btn rec-filter-act" href="{{ export_href }}" id="rec-export">导出 JSON</a>
+    {% if purge %}<button type="button" class="btn btn-danger rec-filter-act" id="rec-filter-delete" aria-haspopup="dialog" hidden>删除筛选结果…</button>{% endif %}
+    {% endif %}
+  </div>
+﻿
+  {% endif %}
+
   {% if not items %}
   <div class="empty-card rec-empty">
-    {% if favorites_only %}
+    {% if favorites_only and not any_cards %}
     <p>还没有收藏的录像。到「全部」点录像上的星标即可收藏。</p>
+    {% elif any_cards %}
+    <p>没有符合筛选条件的录像。<a class="text-link" href="{{ clear_href }}">清除筛选</a>看看全部。</p>
     {% elif enabled %}
     <p>还没有录像。打完一局，这里就会出现这一局从开局到结束的录像。</p>
     {% else %}
     <div class="rec-intro">
       <p class="rec-intro-title">录像还没有打开</p>
       <p class="rec-intro-text">录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后<a class="text-link"
-        href="{{ url_for('settings') }}#rec-strategy-form">在设置里选用OBS方案</a>录制、如果事件识别有问题，请点击<a class="text-link"
+        href="{{ url_for('settings.page') }}#rec-strategy-form">在设置里选用OBS方案</a>录制、如果事件识别有问题，请点击<a class="text-link"
         href="{{ url_for('feedback.page') }}">反馈页</a>进行反馈！</p>
-      <a class="btn btn-primary" href="{{ url_for('settings') }}#h-video">去设置里打开录像</a>
+      <a class="btn btn-primary" href="{{ url_for('settings.page') }}#h-video">去设置里打开录像</a>
     </div>
     {% endif %}
   </div>
@@ -61,13 +161,15 @@
   <ul class="rec-grid" role="list">
     {% for r in items %}
     <li data-group="{{ r.group }}">
-      <article class="rec-card" aria-labelledby="rt-{{ loop.index }}">
+      <article class="rec-card" aria-labelledby="rt-{{ loop.index }}" data-group="{{ r.group }}"
+               data-file="{{ r.path.name }}" data-size="{{ r.group_size_text }}" data-bytes="{{ r.group_size }}"
+               data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}">
         <label class="rec-select">
           <input type="checkbox" class="rec-check" name="g" value="{{ r.group }}" form="rec-bulk-form"
                  data-size="{{ r.group_size }}" data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}"
                  aria-label="{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}">
         </label>
-        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}" tabindex="-1" aria-hidden="true">
+        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}" tabindex="-1" aria-hidden="true">
           <img src="{{ url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
                onerror="this.classList.add('missing')">
           <span class="rec-play" aria-hidden="true">
@@ -78,7 +180,7 @@
         </a>
         <div class="rec-body">
           <h3 class="rec-title" id="rt-{{ loop.index }}">
-            <a href="{{ url_for('recordings.watch', v=r.id, favorites=favorite_filter) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
+            <a href="{{ url_for('recordings.watch', v=r.id, **list_args) }}"><span class="legend-label">{{ legend_icon(r.legend_icon) }}{{ r.title }}</span><span class="sr-only">，{{ r.subtitle }}，{{ '只有高光，共' if r.only_clips else '时长' }} {{ r.clock }}，{{ r.group_size_text }}{{ '，画面是黑的' if r.black }}</span></a>
           </h3>
           <p class="rec-sub">{% if r.subtitle %}{{ r.subtitle }} · {% endif %}<span class="num rec-size">{{ r.group_size_text }}</span></p>
           <div class="rec-stats">
@@ -96,7 +198,7 @@
         {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="g" value="{{ r.group }}">
-          {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+          <input type="hidden" name="next" value="{{ list_url }}">
           <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
                   aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
                   title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
@@ -111,8 +213,15 @@
     <div class="rec-bulk-actions">
       <button type="button" class="btn-text" id="rec-bulk-all">全选</button>
       <button type="button" class="btn-text" id="rec-bulk-cancel">取消</button>
+      <button type="button" class="btn" id="rec-bulk-export" data-href="{{ url_for('recordings.export_json') }}" disabled>导出 JSON</button>
       <button type="button" class="btn btn-danger" id="rec-bulk-delete" aria-haspopup="dialog" disabled>删除…</button>
     </div>
+  </div>
+
+  {# 右键菜单（反馈版 #87、#209、#224、#228）：自己写的一层 div，绝对定位在卡片上；没有脚本时不出现 #}
+  <div class="rec-menu" id="rec-menu" role="menu" aria-label="这一局的录像操作" hidden>
+    <button type="button" class="rec-menu-item" role="menuitem" data-act="delete"
+            aria-label="删除这个录像">删除这个录像</button>
   </div>
   {% endif %}
 </section>
@@ -121,12 +230,73 @@
 <dialog class="dialog" id="rec-bulk-dialog" aria-labelledby="h-rec-bulk" aria-describedby="rec-bulk-desc">
   <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-bulk-form">
     <input type="hidden" name="token" value="{{ token }}">
-    {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+    <input type="hidden" name="next" value="{{ list_url }}">
     <h2 id="h-rec-bulk" tabindex="-1" autofocus>删除录像？</h2>
     <p id="rec-bulk-desc" class="dialog-desc"></p>
     <div class="dialog-actions">
       <button type="button" class="btn-text" id="rec-bulk-back">取消</button>
       <button type="submit" class="btn btn-danger" id="rec-bulk-go">删除</button>
+    </div>
+  </form>
+</dialog>
+
+{% if purge %}{# "删除筛选结果…"（PR #120）：删的是筛出来的这几局（id 都写在表单里，页面打开以后新录的不会被带上）；
+   protect=1：收藏的、快速剪辑不删（和按日期清理一样），确认框写清几局收藏、几个快速剪辑不删 #}
+<dialog class="dialog" id="rec-purge-dialog" aria-labelledby="h-rec-purge" aria-describedby="rec-purge-desc">
+  <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-purge-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url }}">
+    <input type="hidden" name="protect" value="1">
+    {% for gid in purge.ids %}<input type="hidden" name="g" value="{{ gid }}">
+    {% endfor %}
+    <h2 id="h-rec-purge" tabindex="-1">删除筛选出的 {{ purge.count }} 局录像？</h2>
+    <p id="rec-purge-desc" class="dialog-desc">一共 {{ purge.size }}{% if purge.clips %}（包括 {{ purge.clips }} 段高光）{% endif %}，会从电脑上删掉，不能恢复。{{ purge.aside }}</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn-text" id="rec-purge-back">取消</button>
+      <button type="submit" class="btn btn-danger" id="rec-purge-go">删除</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
+{# 右键菜单的二次确认（反馈版 #87、#209、#224、#228）：写明文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删） #}
+<dialog class="dialog" id="rec-del-dialog" aria-labelledby="h-rec-del" aria-describedby="rec-del-desc">
+  <form method="post" action="{{ url_for('recordings.delete_many') }}" id="rec-del-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="g" value="">
+    <input type="hidden" name="next" value="{{ list_url }}">
+    <h2 id="h-rec-del" tabindex="-1">删除这个录像？</h2>
+    <p id="rec-del-desc" class="dialog-desc"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn-text" id="rec-del-back">取消</button>
+      <button type="submit" class="btn btn-danger" id="rec-del-go" aria-label="确认删除这个录像">删除</button>
+    </div>
+  </form>
+</dialog>
+
+{# 按日期清理（反馈版 #87、#209、#224、#228）：先看会删掉几局、共多大（回 JSON，不刷新），预览把那几局的 id 放进 #rec-range-ids，
+   确认时只删这几个；收藏的、快速剪辑不会被删 #}
+<dialog class="dialog" id="rec-range-dialog" aria-labelledby="h-rec-range" aria-describedby="rec-range-desc">
+  <form method="post" action="{{ url_for('recordings.delete_range') }}" id="rec-range-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url }}">
+    <h2 id="h-rec-range" tabindex="-1">按日期清理录像</h2>
+    <p id="rec-range-desc" class="dialog-desc">选一个日期区间，先看看会删掉哪几局、占多大，再决定删不删。</p>
+    <div class="rec-range-fields">
+      <label class="filter">
+        <span class="label">从</span>
+        <input type="date" name="from" required aria-label="开始日期">
+      </label>
+      <label class="filter">
+        <span class="label">到</span>
+        <input type="date" name="to" required aria-label="结束日期">
+      </label>
+    </div>
+    <div id="rec-range-ids"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn-text" id="rec-range-back">取消</button>
+      <button type="button" class="btn" id="rec-range-check" aria-label="查看会删掉哪些录像">查看会删掉什么</button>
+      <button type="submit" class="btn btn-danger" id="rec-range-go" aria-label="删除这一段时间的录像" disabled>删除</button>
     </div>
   </form>
 </dialog>
@@ -139,6 +309,7 @@
     var count = document.getElementById("rec-bulk-count");
     var all = document.getElementById("rec-bulk-all");
     var del = document.getElementById("rec-bulk-delete");
+    var exp = document.getElementById("rec-bulk-export");
     var dialog = document.getElementById("rec-bulk-dialog");
     var title = document.getElementById("h-rec-bulk");
     var desc = document.getElementById("rec-bulk-desc");
@@ -155,8 +326,9 @@
     function update() {
       var on = picked();
       count.textContent = on.length ? "已选 " + on.length + " 局 · 共 " + sizeText(sum(on, "size"))
-                                    : "点卡片选择要删的录像，按住 Shift 可以连着选";
+                                    : "点卡片选择录像，按住 Shift 可以连着选";
       del.disabled = !on.length;
+      exp.disabled = !on.length;
       all.textContent = on.length === boxes.length ? "全不选" : "全选";
     }
     function setMode(on) {
@@ -208,6 +380,186 @@
       go.disabled = true;
       go.textContent = "正在删除…";
     });
+    // 多选里的"导出 JSON"（PR #120）：只导出勾的几局（g），和上面"导出 JSON"是同一个下载链接
+    exp.addEventListener("click", function () {
+      var query = new URLSearchParams();
+      picked().forEach(function (b) { query.append("g", b.value); });
+      location.href = exp.dataset.href + "?" + query.toString();
+    });
+  })();
+
+  // "删除筛选结果…"（PR #120）：确认框里的局数、大小是服务端算好的，这里只管打开、关上
+  (function () {
+    var button = document.getElementById("rec-filter-delete");
+    var dialog = document.getElementById("rec-purge-dialog");
+    if (!button || !dialog) return;
+    var go = document.getElementById("rec-purge-go");
+    button.hidden = false;
+    button.addEventListener("click", function () { dialog.showModal(); });
+    document.getElementById("rec-purge-back").addEventListener("click", function () { dialog.close(); });
+    dialog.querySelector("form").addEventListener("submit", function () {
+      stayPut();
+      go.disabled = true;
+      go.textContent = "正在删除…";
+    });
+  })();
+
+  // 删完刷新列表以后停在原来的滚动位置：提交前记下这一页的网址（下面那段比一比，列表换了就不停在旧位置），
+  // 位置在离开这一页时记好（evo-rec-top）。base.html 只在没有提示消息时回到原位，删完有一条提示，所以这里单独记
+  // （反馈版 #87、#209、#224、#228；2026-12-08 审 PR #103）
+  function stayPut() {
+    try { sessionStorage.setItem("evo-rec-keep", location.pathname + location.search); } catch (e) {}
+  }
+
+  // 右键卡片弹菜单（反馈版 #87、#209、#224、#228）：自己写的一层 div，绝对定位在鼠标那里；Esc、点别处、滚动都关掉。
+  // 菜单项是按钮，"删除这个录像"点了先弹确认框（文件名、多大、不能恢复），确认以后照原来的删除接口提交（一局全删）
+  (function () {
+    var list = document.getElementById("rec-list");
+    var menu = document.getElementById("rec-menu");
+    var dialog = document.getElementById("rec-del-dialog");
+    if (!list || !menu || !dialog) return;
+    var item = menu.querySelector(".rec-menu-item");
+    var desc = document.getElementById("rec-del-desc");
+    var field = dialog.querySelector('input[name="g"]');
+    var go = document.getElementById("rec-del-go");
+    var card = null;
+
+    function close() {
+      menu.hidden = true;
+      if (card) card.classList.remove("menu-open");
+      card = null;
+    }
+    function open(on, x, y) {
+      close();
+      card = on;
+      card.classList.add("menu-open");
+      var box = list.getBoundingClientRect();
+      menu.hidden = false;  // 先显示才量得到宽高
+      var left = Math.max(0, Math.min(x - box.left, list.clientWidth - menu.offsetWidth - 4));
+      menu.style.left = left + "px";
+      menu.style.top = Math.max(0, y - box.top) + "px";
+      item.focus();
+    }
+    list.addEventListener("contextmenu", function (e) {
+      var on = e.target.closest ? e.target.closest(".rec-card") : null;
+      if (!on) return;  // 只有卡片上有菜单
+      e.preventDefault();
+      var x = e.clientX, y = e.clientY;
+      if (!x && !y) {  // 键盘按出来的（Shift+F10、菜单键）：摆在卡片左上角
+        var box = on.getBoundingClientRect();
+        x = box.left + 12;
+        y = box.top + 12;
+      }
+      open(on, x, y);
+    });
+    document.addEventListener("click", function (e) { if (!menu.hidden && !menu.contains(e.target)) close(); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !menu.hidden && !dialog.open) {
+        e.preventDefault();  // 别把 Evo 的窗口一起关掉
+        close();
+      }
+    });
+    window.addEventListener("scroll", function () { if (!menu.hidden) close(); }, true);
+    window.addEventListener("resize", function () { if (!menu.hidden) close(); });
+
+    item.addEventListener("click", function () {
+      if (!card) return;
+      var d = card.dataset, extra = [];
+      if (Number(d.clips)) extra.push(d.clips + " 段高光");
+      if (Number(d.edits)) extra.push(d.edits + " 个快速剪辑");
+      desc.textContent = d.file + "（共 " + d.size + (extra.length ? "，包括 " + extra.join("、") : "")
+        + "），会从电脑上删掉，不能恢复。";
+      field.value = d.group;
+      close();
+      dialog.showModal();
+    });
+    document.getElementById("rec-del-back").addEventListener("click", function () { dialog.close(); });
+    dialog.querySelector("form").addEventListener("submit", function () {
+      stayPut();
+      go.disabled = true;
+      go.textContent = "正在删除…";
+    });
+  })();
+
+  // 按日期清理（反馈版 #87、#209、#224、#228）：选一个区间，先问服务端会删掉哪几局、共多大（dry=1），
+  // 预览回来把那几局的 id 放进表单（#rec-range-ids），确认时只删这几个 id——预览以后刚录完的一局不会被删
+  (function () {
+    var button = document.getElementById("rec-range-btn");
+    var dialog = document.getElementById("rec-range-dialog");
+    if (!button || !dialog) return;
+    button.hidden = false;
+    var form = document.getElementById("rec-range-form");
+    var desc = document.getElementById("rec-range-desc");
+    var check = document.getElementById("rec-range-check");
+    var go = document.getElementById("rec-range-go");
+    var idBox = document.getElementById("rec-range-ids");
+    var hint = desc.textContent;
+
+    function clearIds() { idBox.innerHTML = ""; }  // 删的一直是刚才算出来的那几局，换了日期就作废
+    function setIds(list) {
+      clearIds();
+      (list || []).forEach(function (gid) {
+        var input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "id";
+        input.value = gid;
+        idBox.appendChild(input);
+      });
+    }
+
+    button.addEventListener("click", function () {
+      form.reset();
+      clearIds();
+      desc.textContent = hint;
+      check.disabled = false;
+      check.textContent = "查看会删掉什么";
+      go.disabled = true;
+      go.textContent = "删除";
+      dialog.showModal();
+    });
+    document.getElementById("rec-range-back").addEventListener("click", function () {
+      clearIds();
+      dialog.close();
+    });
+    form.addEventListener("input", function () {  // 换了日期：要重新算一次才让删
+      clearIds();
+      go.disabled = true;
+      desc.textContent = hint;
+      if (!check.disabled) check.textContent = "查看会删掉什么";
+    });
+    check.addEventListener("click", function () {
+      if (!form.reportValidity()) return;
+      var body = new FormData(form);
+      body.append("dry", "1");  // 只看，不删
+      check.disabled = true;
+      check.textContent = "正在算…";
+      go.disabled = true;
+      desc.textContent = "正在算这段时间会删掉多少…";
+      fetch(form.action, { method: "POST", body: body, headers: { "X-Evo-Fetch": "1" } })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          desc.textContent = data.text;
+          setIds(data.ids);
+          check.disabled = false;
+          check.textContent = "重新算";
+          go.disabled = !(data.ok && (data.ids || []).length);
+        })
+        .catch(function () {
+          desc.textContent = "没算成：Evo 没有回应，再试一次。";
+          clearIds();
+          check.disabled = false;
+          check.textContent = "查看会删掉什么";
+        });
+    });
+    form.addEventListener("submit", function (e) {
+      if (go.disabled) {  // 没算过、或者算出来没有可删的：不让提交
+        e.preventDefault();
+        return;
+      }
+      stayPut();
+      go.disabled = true;
+      go.textContent = "正在删除…";
+    });
   })();
 
   // 从播放页回来（点"‹ 录像"、侧边栏的"录像"、后退）：停在原来翻到的地方，刚看的那局不在眼前时滚到它（2026-12-04）。
@@ -215,13 +567,15 @@
   (function () {
     var inApp = document.documentElement.classList.contains("in-app");
     var scroller = inApp ? document.body : document.scrollingElement;
-    var watched = null, top = 0, fromWatch = false;
+    var watched = null, top = 0, fromWatch = false, keep = false;
     try {
       var prev = JSON.parse(sessionStorage.getItem("evo-scroll") || "null");
       fromWatch = !!(prev && typeof prev[0] === "string" && prev[0].indexOf("/recordings/watch?") === 0);
       watched = sessionStorage.getItem("evo-rec-watched");
       top = Number(sessionStorage.getItem("evo-rec-top")) || 0;
+      keep = sessionStorage.getItem("evo-rec-keep") === location.pathname + location.search;  // 刚删完（右键删除、按日期清理）而且还是同一页：提示在最上面，列表照样停在原来的位置
       sessionStorage.removeItem("evo-rec-watched");
+      sessionStorage.removeItem("evo-rec-keep");
     } catch (e) {}
     window.addEventListener("pagehide", function () {
       try { sessionStorage.setItem("evo-rec-top", String(scroller.scrollTop)); } catch (e) {}
@@ -229,6 +583,7 @@
     window.addEventListener("pageshow", function (e) {  // 后退时整页从缓存里拿回来：位置本来就在，记号用掉
       if (e.persisted) try { sessionStorage.removeItem("evo-rec-watched"); } catch (err) {}
     });
+    if (keep) { scroller.scrollTop = top; return; }
     if (!fromWatch || !watched || document.querySelector(".flash")) return;  // 有提示消息（如刚删掉）时照旧从顶部看起，和 base.html 一样
     scroller.scrollTop = top;
     var card = Array.prototype.filter.call(document.querySelectorAll(".rec-grid > li"), function (li) {

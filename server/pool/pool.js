@@ -86,8 +86,9 @@ const MATCH = /^[0-9a-f]{16}$/;
 export const EVENTS = ["summary", "xp", "lobby", "match_start", "hud_top", "knock", "assist_knock", "kill", "eliminated", "champion",
   "spectate", "pack_open", "pack_multi", "in_match"];  // assist_knock 助攻击倒提示（用户 12-02 要的，和击倒分开）
 // 网站上分开显示的画面比例（2026-12-02 用户定的：4:3 分拉伸和带黑边；21:9、32:9 不算主流），别的算"其他"
-// （other；网站上让玩家填游戏的长和宽，存在 meta 里；Evo 传的 21:9 照原样存，网站上算进"其他"）
-export const ASPECTS = ["16:9", "16:10", "4:3-stretch", "4:3-bars"];
+// （other；网站上让玩家填游戏的长和宽，存在 meta 里；Evo 传的 21:9 照原样存，网站上算进"其他"）。
+// 16:11 是 2026-12-07 加的（用户要征集 16:11 的截图，准备适配）。Evo 记的 29:20（2088×1440 这类）先照原样存、不算进 16:11（用户 12-07 说的）
+export const ASPECTS = ["16:9", "16:10", "16:11", "4:3-stretch", "4:3-bars"];
 export const LEVELS = [5, 30, 200];  // 少于 5 份急缺、少于 30 还要、少于 200 有一些、再多够多了（网站上传的照样收）
 // 收够了就不收 Evo 自动传的（2026-12-05 用户定的：0.8.1 发布以后一天收七万份、三十几 GB，九成落在同几格的击杀、对局中、总结页截图）：
 // 一格（类型 × 比例 × 语言 × 事件，和覆盖表、网站上的格子一样）没藏的满 ENOUGH 份以后，Evo 自动传来的回 400 enough
@@ -540,18 +541,28 @@ async function upload(env, request, who) {
     return fail("busy", 503);
   }
 
-  // 记下来。注销那一刻正好在传的不记（gone），同一个文件同时传了两次的只记一次（唯一索引）
+  // 记下来。注销那一刻正好在传的不记（gone），同一个文件同时传了两次的只记一次（唯一索引）；
+  // 落库时再原子复核配额，防止并发上传大文件绕过前置检查
   const k = [spec.kind, meta.aspect, meta.lang, meta.event];
+  const since = (now - DAY_MS).toString(36).padStart(9, "0");
+  const newCutoff = (now - NEW_DAYS * DAY_MS).toString(36).padStart(9, "0");
   try {
     const [ins] = await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, screen, aspect, lang, reason, event, "
         + "width, height, evo_version, meta, captured_at, match_key, created_at) "
         + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
-        + "WHERE NOT EXISTS (SELECT 1 FROM gone WHERE account_id = ? AND at > ?)",
+        + "WHERE NOT EXISTS (SELECT 1 FROM gone WHERE account_id = ? AND at > ?) "
+        + "AND COALESCE((SELECT bytes FROM contributors WHERE account_id = ?), 0) + ? <= ? "
+        + "AND (SELECT COUNT(*) FROM items WHERE account_id = ? AND id >= ?) < ? "
+        + "AND (SELECT COALESCE(SUM(bytes), 0) FROM items WHERE account_id = ? AND id >= ?) + ? <= "
+        + "CASE WHEN substr(COALESCE((SELECT MIN(id) FROM items WHERE account_id = ?), ?), 1, 9) > ? THEN ? ELSE ? END",
       ).bind(id, who.id, spec.kind, who.source, type, length, sha, key, meta.screen, meta.aspect, meta.lang, meta.reason,
         meta.event, meta.width, meta.height, VERSION.test(version) ? version : "", meta.meta, meta.captured_at, meta.match, now,
-        who.id, now - GONE_MS),
+        who.id, now - GONE_MS,
+        who.id, length, QUOTA_TOTAL,
+        who.id, since, QUOTA_DAY_ITEMS,
+        who.id, since, length, who.id, id, newCutoff, QUOTA_DAY_NEW, QUOTA_DAY),
       env.DB.prepare(
         `UPDATE contributors SET items = items + 1, ${counted(spec.kind, who.source === "web")}, `
         + "bytes = bytes + ?, last_at = ? WHERE account_id = ? AND EXISTS (SELECT 1 FROM items WHERE id = ?)",
@@ -563,7 +574,9 @@ async function upload(env, request, who) {
     ]);
     if (!ins.meta.changes) {
       await env.FILES.delete(key);
-      return fail("signed_out", 401);
+      if (await recentlyGone(env, who.id, now)) return fail("signed_out", 401);
+      const quota = await overQuota(env, who.id, length, now);
+      return fail("quota", 429, quota ?? { which: "day", max: QUOTA_DAY_NEW });
     }
   } catch (e) {
     await env.FILES.delete(key);
@@ -595,30 +608,40 @@ function counted(kind, web) {
   return `${each} = ${each} + 1${web ? `, web_items = web_items + 1, web_${each} = web_${each} + 1` : ""}`;
 }
 
-// 按 items 重新数一个贡献者的份数（删、藏、拉黑以后用；上传时是直接加一）
+// 按 items 重新数贡献者的份数（删、藏、拉黑以后用；上传时是直接加一）。where 挑要数的贡献者
+function recountSql(where) {
+  const mine = "FROM items i WHERE i.account_id = contributors.account_id AND i.hidden = 0";
+  const n = (more = "") => `(SELECT COUNT(*) ${mine}${more})`;
+  return "UPDATE contributors SET "
+    + `items = ${n()}, images = ${n(" AND i.kind = 'image'")}, clips = ${n(" AND i.kind = 'clip'")}, `
+    + `web_items = ${n(" AND i.source = 'web'")}, web_images = ${n(" AND i.source = 'web' AND i.kind = 'image'")}, `
+    + `web_clips = ${n(" AND i.source = 'web' AND i.kind = 'clip'")}, `
+    + `bytes = (SELECT COALESCE(SUM(i.bytes), 0) ${mine}) WHERE ${where}`;
+}
+
 function recount(env, accountId) {
-  return env.DB.prepare(
-    "UPDATE contributors SET "
-    + "items = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0), "
-    + "images = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND kind = 'image'), "
-    + "clips = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND kind = 'clip'), "
-    + "web_items = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web'), "
-    + "web_images = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web' AND kind = 'image'), "
-    + "web_clips = (SELECT COUNT(*) FROM items WHERE account_id = ?1 AND hidden = 0 AND source = 'web' AND kind = 'clip'), "
-    + "bytes = (SELECT COALESCE(SUM(bytes), 0) FROM items WHERE account_id = ?1 AND hidden = 0) WHERE account_id = ?1",
-  ).bind(accountId);
+  return env.DB.prepare(recountSql("account_id = ?")).bind(accountId);
+}
+
+// 一次数一批贡献者（编号用一个 JSON 数组传：D1 每条语句最多绑定 100 个参数）
+function recountMany(env, accountIds) {
+  return env.DB.prepare(recountSql("account_id IN (SELECT value FROM json_each(?))")).bind(JSON.stringify(accountIds));
 }
 
 export async function deleteItem(env, id, accountId = null) {
   if (typeof id !== "string" || !ID.test(id)) return false;
   const item = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(id).first();
   if (!item || (accountId && item.account_id !== accountId)) return false;
-  await env.FILES.delete(item.r2_key);
-  await env.DB.batch([
+  const [, del] = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE coverage SET n = MAX(n - 1, 0) WHERE kind = ? AND aspect = ? AND lang = ? AND event = ? "
+      + "AND EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 0)",
+    ).bind(item.kind, item.aspect, item.lang, item.event, id),
     env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id),
-    ...coverageDown(env, [item]),
     recount(env, item.account_id),
   ]);
+  if (del.meta.changes !== 1) return false;
+  await env.FILES.delete(item.r2_key);
   return true;
 }
 
@@ -628,11 +651,15 @@ export async function setItemHidden(env, id, hidden) {
   if (!item || !!item.hidden === !!hidden) return !!item;
   const k = [item.kind, item.aspect, item.lang, item.event];
   await env.DB.batch([
-    env.DB.prepare("UPDATE items SET hidden = ? WHERE id = ?").bind(hidden ? 1 : 0, id),
-    hidden ? coverageDown(env, [item])[0] : env.DB.prepare(
-      "INSERT INTO coverage (kind, aspect, lang, event, n) VALUES (?, ?, ?, ?, 1) "
+    hidden ? env.DB.prepare(
+      "UPDATE coverage SET n = MAX(n - 1, 0) WHERE kind = ? AND aspect = ? AND lang = ? AND event = ? "
+      + "AND EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 0)",
+    ).bind(...k, id) : env.DB.prepare(
+      "INSERT INTO coverage (kind, aspect, lang, event, n) SELECT ?, ?, ?, ?, 1 "
+      + "WHERE EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 1) "
       + "ON CONFLICT (kind, aspect, lang, event) DO UPDATE SET n = n + 1",
-    ).bind(...k),
+    ).bind(...k, id),
+    env.DB.prepare("UPDATE items SET hidden = ? WHERE id = ? AND hidden = ?").bind(hidden ? 1 : 0, id, hidden ? 0 : 1),
     recount(env, item.account_id),
   ]);
   return true;
@@ -695,12 +722,42 @@ export async function deleteAccount(env, accountId) {
   return { ok: true, deleted };
 }
 
+// 清空 Evo 自动传的（2026-12-07 用户定的：给服务器减负，那时约 10 万张、48 GB；本机没备份，用户说直接删）。
+// 网站上手动传的不动，藏起来的也一起删。后台「素材」页的按钮调：一次最多 PURGE_ROUNDS 批、每批 PURGE_BATCH 份
+// （一次运行能发的子请求有上限，每批 3 个），回 {deleted 这次删了几份, left 还剩几份}，没删完再点一次。
+// 和注销一样先删 R2 的文件、再删记录（删到一半出错，重来时记录还在，接着删），覆盖表按删掉的减，贡献者的份数按剩下的重数。
+// 自动上传要一直停着（开头的 EVO_UPLOAD_PAUSED）：删了以后每一格都不满 ENOUGH 了，一恢复又会收进来
+export const PURGE_BATCH = 500;
+export const PURGE_ROUNDS = 20;
+
+export async function purgeEvo(env, rounds = PURGE_ROUNDS) {
+  let deleted = 0;
+  for (let i = 0; i < rounds; i++) {
+    const rows = (await env.DB.prepare(
+      "SELECT id, account_id, r2_key, kind, aspect, lang, event, hidden FROM items WHERE source = 'evo' LIMIT ?",
+    ).bind(PURGE_BATCH).all()).results;
+    if (!rows.length) break;
+    await env.FILES.delete(rows.map((r) => r.r2_key));
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((r) => r.id))),
+      ...coverageDown(env, rows),
+      recountMany(env, [...new Set(rows.map((r) => r.account_id))]),
+    ]);
+    deleted += rows.length;
+  }
+  return { deleted, left: await evoCount(env) };
+}
+
+async function evoCount(env) {
+  return (await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE source = 'evo'").first()).n;
+}
+
 // ---------- 后台（worker.js 的 Admin，只能经 service binding 调）----------
 
 export async function overview(env) {
   const coverage = (await env.DB.prepare("SELECT kind, aspect, lang, event, n FROM coverage WHERE n > 0 ORDER BY n DESC").all()).results;
   const campaigns = (await env.DB.prepare("SELECT * FROM campaigns ORDER BY sort, id").all()).results;
-  return { totals: await totals(env), coverage, campaigns };
+  return { totals: await totals(env), coverage, campaigns, evo: await evoCount(env) };  // evo：Evo 自动传的还有几份（藏了的也算）
 }
 
 // 后台列素材（新的在前）：可以只看某个账户、某一局（match）、藏没藏。每一行带着谁传的（账户编号、昵称）、什么时候传的、截的

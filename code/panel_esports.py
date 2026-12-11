@@ -33,6 +33,8 @@
 - 关注（2026-11-20 用户要的；follows.py，名单存在 settings.json）：POST /esports/follow/<选手> 关注 / 取消，
   POST /esports/follow-notify 开 / 关开播通知（托盘里的 Evo 在后台查，follow_alerts.py）；电竞页最上面"我关注的"一块、
   两页上的星星按钮都用它们（_esports_follow.html）
+- 推荐主播（2026-12-08，反馈版 #136）：电竞页「正在进行」标题那行（"赛事管理员"左边）的"推荐主播"、主播的看直播页名单最下面一行，点了是同一个弹窗
+  （_esports_recommend.html），POST /esports/recommend 交给 recommend.py 发到统计服务器；赛管在后台审，玩家看不到结果
 这个文件不加载识别用的库。规则见 docs/面板.md"赛事页""看直播页"。
 """
 
@@ -58,6 +60,7 @@ import game_detect
 import live_status
 import map_rotation
 import qr
+import recommend
 import scrims_data
 import twitch_chat
 import watch_bilibili
@@ -196,6 +199,21 @@ def follow_config(data):
             "notify_url": url_for("esports.follow_notify"), "token": current_app.config["TOKEN"], "max": follows.MAX}
 
 
+def recommend_config():
+    """推荐主播的弹窗要的（_esports_recommend.html）：提交的地址、面板的口令、平台和认哪些网站（和服务器一样）、理由最多几个字。"""
+    return {"url": url_for("esports.recommend_post"), "token": current_app.config["TOKEN"], "hosts": recommend.HOSTS,
+            "platforms": [[key, recommend.platform_name(key)] for key in recommend.HOSTS],
+            "kinds": [["player", "职业选手", "在职业战队打比赛"], ["streamer", "主播", "不在职业战队"]],
+            "reason_max": recommend.REASON_MAX, "url_max": recommend.URL_MAX}
+
+
+@bp.post("/esports/recommend")
+def recommend_post():
+    """推荐主播：表单里 url、kind、platform、reason，回 recommend.create 的结果（{"ok"} 或 {"ok": False, "error", "field"}）。"""
+    form = request.form
+    return jsonify(recommend.create(form.get("url", ""), form.get("kind", ""), form.get("platform", ""), form.get("reason", "")))
+
+
 @bp.app_context_processor
 def _follow_context():
     """设置页的"开播通知"和"直播独立代理"要的（每个页面都能用）。"""
@@ -209,7 +227,7 @@ def _follow_context():
 def proxy_setting():
     """设置页"直播独立代理"（Issue #17）：保存开关与 HTTP 代理地址，只影响 Evo 的境外直播平台请求，不改系统代理。
     开关照旧提交、跳回这一栏；代理地址改了就存（页面脚本带 X-Evo-Fetch: 1，回 {ok, text}，结果写在那一行下面，
-    同 panel_app.setting_saved；docs/面板.md"改了就存"）。话越短越好（2026-12-05"文字说明越少越好"）。"""
+    同 panel_common.setting_saved；docs/面板.md"改了就存"）。话越短越好（2026-12-05"文字说明越少越好"）。"""
     on = (request.form.get("on") == "1") if "on" in request.form else None
     address = request.form.get("url") if "url" in request.form else None
     is_fetch = request.headers.get("X-Evo-Fetch") == "1"
@@ -219,7 +237,7 @@ def proxy_setting():
         if is_fetch:
             return jsonify(ok=False, text=f"没保存：{e}"), 400
         flash(str(e), "error")
-        return redirect(url_for("settings") + "#h-follow")
+        return redirect(url_for("settings.page") + "#h-follow")
     live_status.retry_twitch()
     with _status_lock:
         _status["at"] = 0.0
@@ -239,7 +257,7 @@ def proxy_setting():
     if is_fetch:
         return jsonify(ok=True, text=msg, proxy={k: state[k] for k in ("enabled", "valid", "display")})
     flash(msg, "ok")
-    return redirect(url_for("settings") + "#h-follow")
+    return redirect(url_for("settings.page") + "#h-follow")
 
 
 @bp.post("/esports/proxy/test")
@@ -278,7 +296,7 @@ def follow_notify():
     if request.form.get("next"):
         flash("已开启：关注的主播开播时用 Windows 通知提醒你。Evo 开着时每 5 分钟问一次直播平台，只问你关注的主播；Apex 开着时不问。"
               if on else "已关闭开播通知，Evo 不再在后台查关注的主播。", "ok")
-        return redirect(url_for("settings"))
+        return redirect(url_for("settings.page"))
     saved = esports_data.cached()
     return jsonify(ok=True, **follow_view(saved["data"] if saved else None))
 
@@ -298,7 +316,7 @@ def page():
         # 主播名单（赛程文件里有才有这一块）：先照名单的顺序画出来，谁在播由页面里的脚本问 /esports/live
         streamers=[{**member(s, s.get("team", "")), "watch": url_for("esports.streamers", p=s["id"])}
                    for s in esports_data.streamers(data)],
-        follow=follow_config(data))
+        follow=follow_config(data), rec=recommend_config())
 
 
 # ---------- 训练赛积分（电竞页的子页，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作）----------
@@ -665,7 +683,7 @@ def watch_page_data(data, members, selected, status_url):
             "failed_url": url_for("esports.play_failed", player_id="_").rsplit("/", 1)[0] + "/",  # 后面接选手 id
             "follow": follow_config(data),  # 关注（星星按钮、名单最上面"我关注的"一组）
             "proxy": {"enabled": proxy["enabled"], "valid": proxy["valid"], "display": proxy["display"],
-                      "settings_url": url_for("settings") + "#h-follow"},
+                      "settings_url": url_for("settings.page") + "#h-follow"},
             # 要登录才能看高画质的平台：现在登录着没有（打开页面时隔 6 小时向平台核对一次）、登录用的三个接口
             "accounts": {key: module.account(check=True) for key, module in {**LOGINS, **WINDOW_LOGINS}.items()},
             # window：登录是可选的、在另开的小窗口里登录（斗鱼）；没有这一项的是扫码登录、登录了才用 Evo 自己的播放器（B站）
@@ -688,7 +706,7 @@ def streamers():
     selected = wanted if wanted in ids else None
     return render_template(
         "esports_watch.html", solo=True, noun="主播", teams=[], team_count=len(members), total=len(members), selected=selected,
-        event={"name": "主播", "stage": "", "state": None, "mark": None}, members=members,
+        event={"name": "主播", "stage": "", "state": None, "mark": None}, members=members, rec=recommend_config(),
         page_data={**watch_page_data(data, members, selected, url_for("esports.streamers_status")), "solo": True, "noun": "主播"})
 
 

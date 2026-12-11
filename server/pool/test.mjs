@@ -640,10 +640,111 @@ const jar2 = { Cookie: login2.headers.get("Set-Cookie").split(";")[0] };
 await pool.deleteAccount(env, ACCOUNT.accounts.get("dave@example.com").id);
 check((await call("/v1/me", { headers: jar2 })).status === 401, "注销以后网站的登录也作废");
 
+// ---------- 清空 Evo 自动传的（2026-12-07）----------
+{
+  const DB = new FakeD1();
+  const FILES = new FakeR2();
+  const a = "a".repeat(32), b = "b".repeat(32);
+  const now = Date.now();
+  let i = 0;
+  const addItem = (owner, source, hidden = 0, bytes = 10) => {
+    const id = pool.newId(now + ++i);
+    DB.run("INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, aspect, lang, event, hidden, created_at) "
+      + "VALUES (?, ?, 'image', ?, 'image/jpeg', ?, ?, ?, '16:9', 'zh-CN', ?, ?, ?)",
+    id, owner, source, bytes, i.toString(16).padStart(64, "0"), id, source === "web" ? "lobby" : "kill", hidden, now + i);
+    FILES.objects.set(id, { bytes: new Uint8Array(1) });
+    return id;
+  };
+  const webIds = [addItem(a, "web", 0, 7), addItem(b, "web", 0, 7), addItem(b, "web", 1, 7)];
+  for (let k = 0; k < 1100; k++) addItem(k % 2 ? a : b, "evo");
+  addItem(a, "evo", 1);  // 藏起来的也删
+  DB.run("INSERT INTO coverage (kind, aspect, lang, event, n) VALUES ('image', '16:9', 'zh-CN', 'kill', 1100), ('image', '16:9', 'zh-CN', 'lobby', 2)");
+  for (const who of [a, b]) DB.run("INSERT INTO contributors (account_id, items, images, bytes, first_at, last_at) VALUES (?, 999, 999, 9999, ?, ?)", who, now, now);
+  const e2 = { DB, FILES };
+
+  check((await pool.overview(e2)).evo === 1101, "后台总览带着 Evo 自动传的还有几份（藏了的也算）");
+  const first = await pool.purgeEvo(e2, 1);
+  check(first.deleted === pool.PURGE_BATCH && first.left === 1101 - pool.PURGE_BATCH, "清空 Evo 自动传的：一次只删几批，回删了几份、还剩几份");
+  const rest = await pool.purgeEvo(e2);
+  check(rest.deleted === 1101 - pool.PURGE_BATCH && rest.left === 0, "再点一次删完");
+  check(!DB.one("SELECT 1 FROM items WHERE source = 'evo'") && FILES.objects.size === 3 && webIds.every((id) => FILES.objects.has(id))
+    && DB.one("SELECT COUNT(*) AS n FROM items").n === 3, "清空 Evo 自动传的：文件和记录都删了，网站上传的（藏了的也）一份不动");
+  check(DB.one("SELECT n FROM coverage WHERE event = 'kill'").n === 0 && DB.one("SELECT n FROM coverage WHERE event = 'lobby'").n === 2,
+    "覆盖表只减掉删的（藏起来的本来就不算）");
+  const ca = DB.one("SELECT * FROM contributors WHERE account_id = ?", a), cb = DB.one("SELECT * FROM contributors WHERE account_id = ?", b);
+  check(ca.items === 1 && ca.images === 1 && ca.bytes === 7 && ca.web_items === 1 && cb.items === 1 && cb.web_items === 1 && cb.bytes === 7,
+    "贡献者的份数按剩下的重数");
+  check((await pool.purgeEvo(e2)).deleted === 0 && (await pool.overview(e2)).evo === 0, "没有了再点：删 0 份");
+}
+check(pool.aspectOf("16:11") === "16:11" && pool.ASPECTS.includes("16:11") && pool.aspectOf("29:20") === "29:20",
+  "16:11 单独一种比例；Evo 记的 29:20 照原样存，不算进 16:11");
+
 // ---------- 后台总览 ----------
 const ov = await pool.overview(env);
 check(Array.isArray(ov.coverage) && ov.campaigns.length === 3 && typeof ov.totals.items === "number", "后台总览：覆盖表、征集清单、总数");
 check(await pool.deleteCampaign(env, cid) && !(await pool.deleteCampaign(env, cid)), "删征集");
+
+// ---------- 并发删/藏覆盖计数不漂移 + 并发上传配额原子复核 ----------
+{
+  const cDb = new FakeD1();
+  const cFiles = new FakeR2();
+  const cEnv = { DB: cDb, FILES: cFiles, ACCOUNT };
+  const raceId = ACCOUNT.add("poolrace@example.com", "并发素材");
+  const raceWeb = await (async () => {
+    const r = await call("/v1/web/login", { method: "POST", body: JSON.stringify({ email: "poolrace@example.com", code: "123456" }), environment: cEnv });
+    return { Cookie: r.headers.get("Set-Cookie").split(";")[0], "X-Pool": "1" };
+  })();
+  const p1 = await put(null, jpeg(2000, 71), { extra: raceWeb, m: { aspect: "16:9", lang: "zh-CN", screen: "lobby" }, environment: cEnv });
+  const p2 = await put(null, jpeg(2000, 72), { extra: raceWeb, m: { aspect: "16:9", lang: "zh-CN", screen: "lobby" }, environment: cEnv });
+  check(p1.status === 200 && p2.status === 200 && cDb.one("SELECT n FROM coverage WHERE event = 'lobby'").n === 2, "并发测试准备：2 份素材，coverage=2");
+
+  // 模拟隐藏与删除并发：在 deleteItem 的 batch 前先 setItemHidden(true)
+  let hiddenFirst = false;
+  const raceDelEnv = {
+    ...cEnv,
+    DB: {
+      prepare: (sql) => cDb.prepare(sql),
+      async batch(list) {
+        if (!hiddenFirst) {
+          hiddenFirst = true;
+          await pool.setItemHidden(cEnv, p1.json.id, true);
+        }
+        return cDb.batch(list);
+      },
+    },
+  };
+  const delOk = await pool.deleteItem(raceDelEnv, p1.json.id, raceId);
+  check(delOk && cDb.one("SELECT n FROM coverage WHERE event = 'lobby'").n === 1,
+    "隐藏与删除并发：coverage 只扣 1 次（保持 1，不重复扣到 0）");
+
+  // 模拟上传流写 R2 期间配额已被另一并发上传占满：落库原子拒绝并清理 R2
+  let filled = false;
+  const raceUpEnv = {
+    ...cEnv,
+    FILES: {
+      async put(k, body, opts) {
+        const res = await cFiles.put(k, body, opts);
+        if (!filled) {
+          filled = true;
+          const now = Date.now();
+          cDb.run(
+            "INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, aspect, lang, event, created_at) "
+            + "VALUES (?, ?, 'clip', 'web', 'video/mp4', ?, ?, 'fill.mp4', '16:9', 'zh-CN', 'lobby', ?)",
+            pool.newId(now), raceId, pool.QUOTA_DAY_NEW - 100, "f".repeat(64), now,
+          );
+        }
+        return res;
+      },
+      delete: (k) => cFiles.delete(k),
+      head: (k) => cFiles.head(k),
+      get: (k) => cFiles.get(k),
+    },
+  };
+  const beforeObjs = cFiles.objects.size;
+  const upOver = await put(null, jpeg(2000, 73), { extra: raceWeb, m: { aspect: "16:9", lang: "zh-CN", screen: "lobby" }, environment: raceUpEnv });
+  check(upOver.status === 429 && upOver.json.error === "quota" && cFiles.objects.size === beforeObjs,
+    "并发上传穿透前置配额检查时：落库原子拦截回 429 quota 并清理刚写入的 R2 对象");
+}
 
 console.log(failed ? `\n${failed} 项没过` : "\n全部通过");
 process.exit(failed ? 1 : 0);
