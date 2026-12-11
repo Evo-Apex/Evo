@@ -52,6 +52,7 @@ import gc
 import time
 import traceback
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter, process_time  # 单独导入：测试会把本文件的 time 换成假时钟，这两个仍是真的
 
@@ -62,7 +63,6 @@ import capture
 import evo_usage
 import game_window
 import match_recording
-import pool_capture
 import modes
 import game_lang
 import ranks
@@ -79,6 +79,7 @@ from in_match import InMatchWatcher
 from lobby import LobbyReader, LobbyWatcher
 from match_start import read_match_start
 from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
+from pack_watcher import PackWatcher
 from paths import CAPTURES_DIR
 from player_name import PlayerNameReader
 from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
@@ -1080,7 +1081,7 @@ class BurstPlan:
 
 
 def next_wait(*, screen, burst, in_match, summary_waiting, seasons,
-              interval, fast, match_interval):
+              interval, fast, match_interval, packs_wait=None):
     """这一张截完以后等多久再截下一张。
 
     2026-12-06：菜单里是固定 1 秒一张，而结算页、经验值页常常一闪而过——按随机相位模拟 400 次，
@@ -1091,7 +1092,8 @@ def next_wait(*, screen, burst, in_match, summary_waiting, seasons,
     1. 总结页在等读全、经验值页、录入模式最急（要等数字停下）→ fast
     2. 对局中固定 match_interval，**连拍不插队**（对局中画面一直在动，插队会变成 0.15 秒一张，白烧 CPU）
     3. 刚认出画面换了、还在连拍窗口里（burst）→ BURST_FAST
-    4. 其余 → interval
+    4. 在开箱（packs_wait 不为 None，开包时读奖励画面用开箱自己的一套间隔）→ packs_wait；停在总结页时不走这条
+    5. 其余 → interval
     """
     if (summary_waiting and screen == "summary") or screen == "xp" or seasons:
         return fast
@@ -1099,6 +1101,8 @@ def next_wait(*, screen, burst, in_match, summary_waiting, seasons,
         return match_interval
     if burst:
         return BURST_FAST
+    if packs_wait is not None and screen != "summary":  # 开箱时按开箱的间隔（beta 的 packs.active）
+        return packs_wait
     return interval
 
 
@@ -1162,9 +1166,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
 
     def round_end():
         """一局彻底结束（下一局开局、回到大厅，或停止记录）：先看一眼"保留全部截图"开关（设置页改了，从下一局开始生效），
-        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。素材池记下这一局的编号、存右上角最后一块。"""
+        再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。"""
         nonlocal keep
-        pool.round_end()
         if keep_now() != keep:
             keep = other.keep_all = not keep
             if keep:
@@ -1206,11 +1209,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                               keep_all=lambda: other.keep_all, before_hand_over=summary.catch_up)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
+    packs = PackWatcher(engine, conn, log)
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
     recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"))
-    # 素材池（侧边栏「帮 Evo 变得更准」开着、登录了 Evo 账户才存，默认关）：对局中每分钟随机一张、击杀数变了、"击倒"那一刻，
-    # 存进 pool_queue/，托盘关了游戏以后传（见 pool_capture.py）
-    pool = pool_capture.PoolCapture(log, conn, rules=load_config("recording.json")["kills"], lang=lambda: detector.lang)
 
     def season_languages():
         preferred = detector.lang
@@ -1313,8 +1314,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 in_match.update(screen, frame, now)  # 一局结束时先记下；回到大厅、下一局开局时交对局中的数据（先交才收尾）
                 slow.lap("对局中的数据")
                 recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
-                pool.update(screen, frame, in_match, now)  # 素材池：开关开着时对局中多存几张（压缩、写盘在后台线程）
-                slow.lap("录像和素材池")
+                slow.lap("录像")
                 other.update(None if on_summary else screen, frame, now)  # 总结页还没存下时，经验值页先不读
                 slow.lap("经验值页、开局和上一局收尾")
                 lobby.update(screen, frame, now)
@@ -1322,7 +1322,11 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 if seasons.on and feed.fresh:
                     seasons.update(screen, frame, now, in_match.active, season_languages())
                 aspect.verify(frame, screen, in_match.active)  # 进入画面时拿游戏画面看一眼比例，对不上才核对（读完这一张才看，不耽误读数）
-                slow.lap("数据页和画面比例")
+                # 两次奖励画面必须是新截到的，缓存帧不能参与开箱核对。
+                if feed.fresh:
+                    packs.update(frame, now, player_name=post.player_name, tick=tick, in_match=in_match.active,
+                                 screen=screen, season_importing=seasons.on)
+                slow.lap("数据页、画面比例和开箱")
                 if screen is not None:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60 and not in_match.active:
@@ -1349,6 +1353,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 last_screen = screen
             wait = next_wait(screen=screen, burst=burst, in_match=in_match.active,
                              summary_waiting=summary.waiting, seasons=seasons.showing,
+                             packs_wait=packs.wait if packs.active else None,
                              interval=interval, fast=fast, match_interval=match_interval)
             time.sleep(max(0, wait - (time.monotonic() - tick)))
     except KeyboardInterrupt:
@@ -1376,8 +1381,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         step("收对局中那一局", lambda: in_match.stop(now))
         step("收大厅、经验值页", other.leave)
         step("交这一局的数据", post.finish)
+        step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
-        step("收素材池", pool.close)
         step("收占用统计", lambda: meter.finish(total()))
         step("收游戏画面比例", aspect.reset)
         step("收赛季", lambda: seasons.stop(now))
@@ -1406,7 +1411,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons  # 释放识别模型和截屏，交还内存
+        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs  # 释放识别模型和截屏，交还内存
         gc.collect()
     if status is not None:
         status["saved"] = saved
