@@ -21,6 +21,7 @@ from ocr import SMALL_CROP_PARAMS, create_engine, crop, load_config, load_image
 from player_name import pick_name
 from storage import mmss, name_key
 from summary_page import CONFIG_NAME, clean, read_field, read_summary, show, skip_fields, to_seconds
+from ui_calibration.teammates_roi import derive_teammate_rois
 
 NAME_CONFIG = "player_name.json"  # 名字的置信度门槛、长度和读自己名字时一样
 
@@ -30,9 +31,9 @@ def shift(roi, dx):
     return [x + dx, y, w, h]
 
 
-def read_name(engine, img, roi, cfg, name_cfg):
+def read_name(engine, img, roi, cfg, name_cfg, *, pixel_roi=None):
     """读卡片上的名字，没读到或读不准返回 None。"""
-    result = engine(crop(img, roi, cfg))
+    result = engine(crop(img, roi, cfg, pixel_roi=pixel_roi))
     if not result.txts:
         return None
     found = pick_name(result.boxes, result.txts, result.scores, name_cfg["min_score"])
@@ -41,9 +42,9 @@ def read_name(engine, img, roi, cfg, name_cfg):
     return found[0]
 
 
-def read_player_id(engine, img, roi, cfg, length):
+def read_player_id(engine, img, roi, cfg, length, *, pixel_roi=None):
     """读卡片下面的"ID：016045…"，返回数字串（开头的 0 要留着，所以不转成整数）。读不准返回 None。"""
-    result = engine(crop(img, roi, cfg))
+    result = engine(crop(img, roi, cfg, pixel_roi=pixel_roi))
     for text, score in zip(result.txts or (), result.scores or ()):
         if score < cfg["min_score"]:
             continue
@@ -64,7 +65,21 @@ def first_read(frames, read):
     return None, None
 
 
-def read_teammates(engine, img, cfg, mode=None, fallback=None):
+def _read_with_margin(read, box, derived, *, name=False):
+    value = read(box)
+    if value is not None or box is None or not derived:
+        return value
+    # 旧校准框可能从数字或名字的中间开始，按字行高度补一点上下文。
+    x, y, w, h = box
+    for top_share in ((0.22, 0.60) if name else (0.25,)):
+        top = round(h * top_share)
+        value = read((x, y - top, w, h + top + round(h * 0.25)))
+        if value is not None:
+            return value
+    return None
+
+
+def read_teammates(engine, img, cfg, mode=None, fallback=None, *, roi_overrides=None):
     """返回队友列表（左边的在前），每人一个字典：slot（left / right）、name、player_id、kills、assists、knockdowns、
     damage、survival_time（秒）、revives、respawns，读不准的为 None；problems：哪几项没读准（写日志用）；
     patched：哪几项是在 fallback 那一帧上补到的（写日志用）。
@@ -74,12 +89,20 @@ def read_teammates(engine, img, cfg, mode=None, fallback=None):
     fallback：同一局先前存下的那一帧（总结页没读全就切走、又切回来补全过的局，见
     live_collect.SummaryWatcher._upgrade_if_same_page）。img 是补全时那一帧，先读它；哪一项在它上面没读准，
     才在 fallback 上再读这一项，读准了就用（2026-12-06 用户定的：新的优先，新的没读准再用旧的补）。
-    两帧都读准时只用 img 的，平时（fallback 为 None）不多读。"""
+    两帧都读准时只用 img 的，平时（fallback 为 None）不多读。
+    roi_overrides：已启用的总结页像素框，缺少的队友字段沿用官方区域。"""
     team, name_cfg = cfg["teammates"], load_config(NAME_CONFIG)
     skip = set(skip_fields(cfg, mode))
     frames = [img] if fallback is None else [img, fallback]
+    # 补读帧尺寸不同时，不能直接照搬当前截图的像素坐标。
+    boxes = derive_teammate_rois(roi_overrides, img.shape[1::-1], cfg) if roi_overrides else {}
     mates = []
     for slot, dx in team["offsets"].items():
+        prefix = f"teammate_{slot}_"
+
+        def pixel_roi(frame, name):
+            return boxes.get(prefix + name) if boxes and frame.shape[:2] == img.shape[:2] else None
+
         values, problems, patched = {}, [], []
         for name in team["fields"]:
             if name in skip:  # 外卡：最后两行不是普通的急救、重生，不读
@@ -88,8 +111,14 @@ def read_teammates(engine, img, cfg, mode=None, fallback=None):
             spec = {**cfg["fields"][name], "roi": shift(cfg["fields"][name]["roi"], dx)}
 
             def field(frame, name=name, spec=spec):
-                r = read_field(engine, frame, name, spec, cfg, False)
-                return r["value"] if r["status"] == "ok" else None
+                box = pixel_roi(frame, name)
+
+                def read(roi):
+                    options = {"pixel_roi": roi, "strict": True} if roi is not None else {}
+                    r = read_field(engine, frame, name, spec, cfg, False, **options)
+                    return r["value"] if r["status"] == "ok" else None
+
+                return _read_with_margin(read, box, prefix + name not in (roi_overrides or {}))
 
             values[name], index = first_read(frames, field)
             if values[name] is None:
@@ -97,9 +126,15 @@ def read_teammates(engine, img, cfg, mode=None, fallback=None):
             elif index:
                 patched.append(spec["label"])
         name_roi, id_roi = shift(team["name"]["roi"], dx), shift(team["player_id"]["roi"], dx)
-        mate_name, name_index = first_read(frames, lambda frame: read_name(engine, frame, name_roi, cfg, name_cfg))
+        def read_mate_name(frame):
+            return _read_with_margin(
+                lambda roi: read_name(engine, frame, name_roi, cfg, name_cfg, pixel_roi=roi),
+                pixel_roi(frame, "name"), prefix + "name" not in (roi_overrides or {}), name=True)
+
+        mate_name, name_index = first_read(frames, read_mate_name)
         player_id, id_index = first_read(
-            frames, lambda frame: read_player_id(engine, frame, id_roi, cfg, team["player_id"]["length"]))
+            frames, lambda frame: read_player_id(engine, frame, id_roi, cfg, team["player_id"]["length"],
+                                                 pixel_roi=pixel_roi(frame, "id")))
         patched += [label for label, index in (("名字", name_index), ("ID", id_index)) if index]
         kills, assists, knockdowns = values["kda"] or (None, None, None)
         mate = {
