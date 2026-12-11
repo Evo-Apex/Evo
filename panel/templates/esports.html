@@ -253,20 +253,9 @@
   })();
 </script>
 {% endif %}
-{% if live or streamers %}
-<script>
-  // 共用单次 /esports/live 请求，避免进行中赛事与主播区块首屏并发重复拉取（手动点刷新时 fresh=true）
-  window.__esLive = function (fresh) {
-    if (!fresh && window.__esLivePromise) return window.__esLivePromise;
-    var p = fetch("{{ url_for('esports.live') }}", { cache: "no-store" }).then(function (r) { return r.json(); });
-    window.__esLivePromise = p;
-    return p;
-  };
-</script>
-{% endif %}
 {% if live %}
 <script>
-  // 正在进行的赛事有几位选手在播：页面画好以后问一次（查直播间要几秒）。没查到就写"没查到谁在播"，不写 0
+  // 正在进行的赛事有几位选手在播：页面画好以后问一次（查直播间要几秒），并与下方主播区块共用单次请求。没查到就写"没查到谁在播"，不写 0
   (function () {
     function show(el, info) {
       el.textContent = "";
@@ -282,8 +271,9 @@
       }
     }
     var slots = document.querySelectorAll("[data-es-count]");
-    window.__esLive(false)
-      .then(function (r) { slots.forEach(function (el) { show(el, r.events[el.dataset.esCount]); }); })
+    var req = window.__esLivePromise || (window.__esLivePromise = fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
+      .then(function (r) { return r.json(); }));
+    req.then(function (r) { slots.forEach(function (el) { show(el, r.events[el.dataset.esCount]); }); })
       .catch(function () { slots.forEach(function (el) { show(el, null); }); });
   })();
 </script>
@@ -386,8 +376,10 @@
     }
     function ask(fresh) {
       button.disabled = true;
-      window.__esLive(!!fresh)
-        .then(function (r) { show(r.streamers || {}, r.checked); })
+      var req = (!fresh && window.__esLivePromise)
+        || (window.__esLivePromise = fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
+          .then(function (r) { return r.json(); }));
+      req.then(function (r) { show(r.streamers || {}, r.checked); })
         .catch(function () { show(null); });
     }
     button.addEventListener("click", function () { count.textContent = "正在看谁在播…"; ask(true); });

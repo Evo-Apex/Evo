@@ -303,7 +303,7 @@ def follow_notify():
 
 @bp.route("/esports")
 def page():
-    got = esports_data.get(stale_ok=True)
+    got = esports_data.get()
     now = datetime.now().astimezone()
     data = got["data"]
     found = esports_data.groups(data, now) if data else {"live": [], "upcoming": [], "recent": []}

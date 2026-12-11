@@ -54,7 +54,6 @@ import json
 import os
 import re
 import sys
-import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -277,8 +276,6 @@ def _fetch_routed(url=None, timeout=TIMEOUT):
 
 
 _MEM_CACHE = None  # ((path_str, mtime_ns, size), parsed_dict)
-_BG_LOCK = threading.Lock()
-_BG_RUNNING = False
 
 
 def cached():
@@ -311,39 +308,13 @@ def _write_cache(now, data, via):
         pass
 
 
-def _refresh_bg():
-    """单飞后台刷新赛事缓存，避免打开赛事页时阻塞等待网络。"""
-    global _BG_RUNNING
-    with _BG_LOCK:
-        if _BG_RUNNING:
-            return
-        _BG_RUNNING = True
-
-    def run():
-        global _BG_RUNNING
-        try:
-            data, via = _fetch_routed()
-            _write_cache(time.time(), data, via)
-        except Exception:  # noqa: BLE001 后台刷新失败保留旧缓存即可
-            pass
-        finally:
-            with _BG_LOCK:
-                _BG_RUNNING = False
-
-    threading.Thread(target=run, name="esports-refresh", daemon=True).start()
-
-
-def get(force=False, fresh=FRESH_SECONDS, stale_ok=False):
+def get(force=False, fresh=FRESH_SECONDS):
     """打开赛事页、看直播页时调用（fresh 秒以内下载过就不重下；上次是走国内备用线路取的，至少 RELAY_FRESH 秒以内不重下）。
-    stale_ok=True 且已有旧缓存时立刻返回缓存并在后台单飞刷新，不阻塞点击进页。
     返回 {"data": 赛事数据（一次都没读到过是 None）, "ok": 是不是最新的, "error": 没读到的原因, "fetched_at": data 是什么时候下载的}。"""
     saved = cached()
     if saved and saved["via"] == net_route.RELAY:
         fresh = max(fresh, RELAY_FRESH)
     if saved and not force and 0 <= time.time() - saved["fetched_at"] < fresh:
-        return {"data": saved["data"], "ok": True, "error": None, "fetched_at": saved["fetched_at"]}
-    if stale_ok and saved and not force:
-        _refresh_bg()
         return {"data": saved["data"], "ok": True, "error": None, "fetched_at": saved["fetched_at"]}
     try:
         data, via = _fetch_routed()

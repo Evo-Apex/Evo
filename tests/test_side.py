@@ -212,7 +212,7 @@ def main():
         and "if (collapsed()) setCollapsed(false).then(armAutoCollapse);" in html_text
         and "::view-transition { background: var(--bg); }" in css
         and "nav-pending" in html_text and ".nav a.nav-pending" in css
-        and "window.__esLive = function" in es_tpl
+        and "window.__esLivePromise" in es_tpl
         and 'img.loading = "lazy";' in es_tpl
         and "createDocumentFragment()" in es_tpl
         and ".es-st-grid > li { min-width: 0; position: relative; content-visibility: auto;" in css)
