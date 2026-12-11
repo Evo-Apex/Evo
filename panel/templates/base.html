@@ -16,13 +16,15 @@
     }
     document.documentElement.dataset.theme = theme;
     // 侧边栏收起过：画页面之前就收起（每次换页都是重新打开一页，晚了会先展开再收起）。
-    // 在设置页点分类时自动收起的（evo-side-auto，2026-11-21 用户要的）：离开设置页就展开回来
+    // 在设置页点分类时自动收起的（evo-side-auto，2026-11-21 用户要的）：离开设置页时首帧先保持收起态，再平滑展开回来（避免 0 帧瞬移）
     try {
-      if (localStorage.getItem("evo-side-auto") && location.pathname !== "{{ url_for('settings.page') }}") {
+      var autoRestore = !!(localStorage.getItem("evo-side-auto") && location.pathname !== "{{ url_for('settings.page') }}");
+      if (autoRestore) {
         localStorage.removeItem("evo-side-auto");
         localStorage.removeItem("evo-side");
+        window.__evoSideRestore = true;
       }
-      if (localStorage.getItem("evo-side") === "collapsed") document.documentElement.classList.add("side-collapsed");
+      if (autoRestore || localStorage.getItem("evo-side") === "collapsed") document.documentElement.classList.add("side-collapsed");
     } catch (e) {}
   })();
 </script>
@@ -511,6 +513,31 @@
     var sideNav = side.querySelector(".nav");
     if (sideNav) sideNav.addEventListener("scroll", hideTip);
     sync();
+    if (window.__evoSideRestore) {
+      window.__evoSideRestore = false;
+      var runRestore = function () {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            if (collapsed()) setCollapsed(false).then(armAutoCollapse);
+          });
+        });
+      };
+      if (document.readyState === "complete") runRestore();
+      else window.addEventListener("load", runRestore, { once: true });
+    }
+    // 侧边栏与子导航点击后立即给出加载态反馈，避免等待网络响应页（如电竞/训练赛）时误以为点击无反应
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var link = e.target.closest(".nav a, .es-nav a");
+      if (!link || link.target === "_blank" || !link.href) return;
+      var url;
+      try { url = new URL(link.href, location.href); } catch (err) { return; }
+      if (url.origin !== location.origin || (url.pathname === location.pathname && url.search === location.search)) return;
+      link.classList.add("nav-pending");
+    });
+    window.addEventListener("pageshow", function () {
+      document.querySelectorAll(".nav-pending").forEach(function (el) { el.classList.remove("nav-pending"); });
+    });
   })();
 
   // 同一页里的操作（展开某一局、筛选、保存……）会重新打开这一页：停在原来的滚动位置，不跳回顶部

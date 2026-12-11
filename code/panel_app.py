@@ -432,6 +432,7 @@ def app_icon():
 _WARM_TEMPLATES = (
     "overview.html", "matches.html", "recordings.html", "stats.html",
     "settings.html", "_settings_recording.html", "_finance.html", "_shots.html",
+    "esports.html", "esports_scrims.html", "esports_weekly.html",
 )
 
 

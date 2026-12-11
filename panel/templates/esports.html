@@ -253,6 +253,17 @@
   })();
 </script>
 {% endif %}
+{% if live or streamers %}
+<script>
+  // 共用单次 /esports/live 请求，避免进行中赛事与主播区块首屏并发重复拉取（手动点刷新时 fresh=true）
+  window.__esLive = function (fresh) {
+    if (!fresh && window.__esLivePromise) return window.__esLivePromise;
+    var p = fetch("{{ url_for('esports.live') }}", { cache: "no-store" }).then(function (r) { return r.json(); });
+    window.__esLivePromise = p;
+    return p;
+  };
+</script>
+{% endif %}
 {% if live %}
 <script>
   // 正在进行的赛事有几位选手在播：页面画好以后问一次（查直播间要几秒）。没查到就写"没查到谁在播"，不写 0
@@ -271,8 +282,7 @@
       }
     }
     var slots = document.querySelectorAll("[data-es-count]");
-    fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+    window.__esLive(false)
       .then(function (r) { slots.forEach(function (el) { show(el, r.events[el.dataset.esCount]); }); })
       .catch(function () { slots.forEach(function (el) { show(el, null); }); });
   })();
@@ -301,6 +311,8 @@
       if (!src) { node.textContent = card.dataset.initial; return; }
       var img = document.createElement("img");
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.referrerPolicy = "no-referrer";
       img.addEventListener("error", function () { node.dataset.src = ""; node.textContent = card.dataset.initial; });
       img.src = src;
@@ -333,10 +345,12 @@
       }
       return live ? "live" : known ? "offline" : "error";
     }
-    function fill(list, wanted) {  // 这一堆里该有哪几格、照名单的顺序；本来就对就不动
+    function fill(list, wanted) {  // 这一堆里该有哪几格、照名单的顺序；本来就对就不动，批量经 DocumentFragment 挂载减少重排
       var now = Array.prototype.map.call(list.children, function (li) { return li.firstElementChild; });
       if (now.length === wanted.length && wanted.every(function (card, i) { return card === now[i]; })) return;
-      wanted.forEach(function (card) { list.appendChild(card.parentNode); });
+      var frag = document.createDocumentFragment();
+      wanted.forEach(function (card) { frag.appendChild(card.parentNode); });
+      list.appendChild(frag);
     }
     function show(found, checked) {
       var focused = document.activeElement, on = [], rest = [], mine = [], mineOff = [], unknown = 0, liveCount = 0;
@@ -370,14 +384,13 @@
       button.hidden = false;
       button.disabled = false;
     }
-    function ask() {
+    function ask(fresh) {
       button.disabled = true;
-      fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
-        .then(function (r) { return r.json(); })
+      window.__esLive(!!fresh)
         .then(function (r) { show(r.streamers || {}, r.checked); })
         .catch(function () { show(null); });
     }
-    button.addEventListener("click", function () { count.textContent = "正在看谁在播…"; ask(); });
+    button.addEventListener("click", function () { count.textContent = "正在看谁在播…"; ask(true); });
     // 关注、取消以后重新分堆。还没问到谁在播时只把关注的挪上去
     window.esRegroup = function () {
       if (last) { show(last.found, last.checked); return; }

@@ -193,6 +193,8 @@ body:has(.side) { padding-left: var(--side-w); }
   border-radius: 6px; color: var(--muted); font-size: 15px; }
 .nav a:hover { color: var(--text); }
 .nav a:hover:not(.active) { background: var(--side-hover-bg); }
+.nav a.nav-pending { background: var(--side-hover-bg); color: var(--text); opacity: 0.78; cursor: progress; }
+.es-nav a.nav-pending { opacity: 0.72; cursor: progress; }
 .nav a.active { color: var(--nav-on-text); font-weight: 500; }
 .nav a.nav-end { margin-top: auto; }
 .nav-icon { flex: none; }

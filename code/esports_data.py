@@ -54,6 +54,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -275,22 +276,74 @@ def _fetch_routed(url=None, timeout=TIMEOUT):
     return clean(data), via
 
 
+_MEM_CACHE = None  # ((path_str, mtime_ns, size), parsed_dict)
+_BG_LOCK = threading.Lock()
+_BG_RUNNING = False
+
+
 def cached():
-    """上次存下的：{"fetched_at", "data", "via"}；没有、坏了返回 None。"""
+    """上次存下的：{"fetched_at", "data", "via"}；没有、坏了返回 None。按文件 mtime+size 复用内存解析结果。"""
+    global _MEM_CACHE
     try:
+        st = CACHE_PATH.stat()
+        key = (str(CACHE_PATH), st.st_mtime_ns, st.st_size)
+        if _MEM_CACHE is not None and _MEM_CACHE[0] == key:
+            return _MEM_CACHE[1]
         saved = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        return {"fetched_at": float(saved["fetched_at"]), "data": clean(saved["data"]), "via": saved.get("via")}
+        parsed = {"fetched_at": float(saved["fetched_at"]), "data": clean(saved["data"]), "via": saved.get("via")}
+        _MEM_CACHE = (key, parsed)
+        return parsed
     except (OSError, ValueError, KeyError, TypeError, EsportsError):
         return None
 
 
-def get(force=False, fresh=FRESH_SECONDS):
+def _write_cache(now, data, via):
+    global _MEM_CACHE
+    try:  # 先写临时文件再换过去，写到一半断电也不会留下半个文件
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temp = CACHE_PATH.with_suffix(".tmp")
+        temp.write_text(json.dumps({"fetched_at": now, "data": data, "via": via}, ensure_ascii=False), encoding="utf-8")
+        temp.replace(CACHE_PATH)
+        st = CACHE_PATH.stat()
+        _MEM_CACHE = ((str(CACHE_PATH), st.st_mtime_ns, st.st_size),
+                      {"fetched_at": now, "data": data, "via": via})
+    except OSError:
+        pass
+
+
+def _refresh_bg():
+    """单飞后台刷新赛事缓存，避免打开赛事页时阻塞等待网络。"""
+    global _BG_RUNNING
+    with _BG_LOCK:
+        if _BG_RUNNING:
+            return
+        _BG_RUNNING = True
+
+    def run():
+        global _BG_RUNNING
+        try:
+            data, via = _fetch_routed()
+            _write_cache(time.time(), data, via)
+        except Exception:  # noqa: BLE001 后台刷新失败保留旧缓存即可
+            pass
+        finally:
+            with _BG_LOCK:
+                _BG_RUNNING = False
+
+    threading.Thread(target=run, name="esports-refresh", daemon=True).start()
+
+
+def get(force=False, fresh=FRESH_SECONDS, stale_ok=False):
     """打开赛事页、看直播页时调用（fresh 秒以内下载过就不重下；上次是走国内备用线路取的，至少 RELAY_FRESH 秒以内不重下）。
+    stale_ok=True 且已有旧缓存时立刻返回缓存并在后台单飞刷新，不阻塞点击进页。
     返回 {"data": 赛事数据（一次都没读到过是 None）, "ok": 是不是最新的, "error": 没读到的原因, "fetched_at": data 是什么时候下载的}。"""
     saved = cached()
     if saved and saved["via"] == net_route.RELAY:
         fresh = max(fresh, RELAY_FRESH)
     if saved and not force and 0 <= time.time() - saved["fetched_at"] < fresh:
+        return {"data": saved["data"], "ok": True, "error": None, "fetched_at": saved["fetched_at"]}
+    if stale_ok and saved and not force:
+        _refresh_bg()
         return {"data": saved["data"], "ok": True, "error": None, "fetched_at": saved["fetched_at"]}
     try:
         data, via = _fetch_routed()
@@ -298,13 +351,7 @@ def get(force=False, fresh=FRESH_SECONDS):
         return {"data": saved["data"] if saved else None, "ok": False, "error": str(e),
                 "fetched_at": saved["fetched_at"] if saved else None}
     now = time.time()
-    try:  # 先写临时文件再换过去，写到一半断电也不会留下半个文件
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_suffix(".tmp")
-        temp.write_text(json.dumps({"fetched_at": now, "data": data, "via": via}, ensure_ascii=False), encoding="utf-8")
-        temp.replace(CACHE_PATH)
-    except OSError:
-        pass
+    _write_cache(now, data, via)
     return {"data": data, "ok": True, "error": None, "fetched_at": now}
 
 

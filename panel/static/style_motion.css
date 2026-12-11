@@ -17,6 +17,7 @@
    侧边栏像拉开 / 合上，内容跟着左右挪，新旧两版淡入淡出 */
 .side-moving .side { view-transition-name: evo-side; }
 .side-moving .page { view-transition-name: evo-page; }
+::view-transition { background: var(--bg); }
 ::view-transition-group(evo-side), ::view-transition-group(evo-page) {
   overflow: clip; animation-duration: 240ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
 ::view-transition-old(evo-side), ::view-transition-new(evo-side), ::view-transition-old(evo-page), ::view-transition-new(evo-page) {

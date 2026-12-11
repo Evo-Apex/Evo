@@ -85,7 +85,7 @@
 .es-st-refresh { margin-left: auto; }
 .es-st-refresh:disabled { opacity: .5; cursor: default; }
 .es-st-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-.es-st-grid > li { min-width: 0; position: relative; }
+.es-st-grid > li { min-width: 0; position: relative; content-visibility: auto; contain-intrinsic-size: auto 64px; }
 .es-st-grid .es-st { padding-right: 48px; }  /* 右边留给星星按钮 */
 .es-st-star { position: absolute; top: 50%; right: 8px; z-index: 1; transform: translateY(-50%); }
 .es-st { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 14px; color: var(--text); text-decoration: none; min-width: 0;

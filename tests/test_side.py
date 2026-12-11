@@ -205,6 +205,17 @@ def main():
         and "immutable" in settings_js.headers.get("Cache-Control", "")
         and "IntersectionObserver" in settings_js_text
         and "scheduleSpy();" in settings_js_text)
+    es_tpl = (panel_app.PANEL_DIR / "templates" / "esports.html").read_text(encoding="utf-8")
+    out["离开设置页自动恢复侧栏走平滑过渡，导航点击带即时反馈，电竞页去重 live 请求并启用主播卡片懒加载与按需布局"] = (
+        "window.__evoSideRestore = true;" in html_text
+        and 'window.addEventListener("load", runRestore, { once: true })' in html_text
+        and "if (collapsed()) setCollapsed(false).then(armAutoCollapse);" in html_text
+        and "::view-transition { background: var(--bg); }" in css
+        and "nav-pending" in html_text and ".nav a.nav-pending" in css
+        and "window.__esLive = function" in es_tpl
+        and 'img.loading = "lazy";' in es_tpl
+        and "createDocumentFragment()" in es_tpl
+        and ".es-st-grid > li { min-width: 0; position: relative; content-visibility: auto;" in css)
     app_settings.set_value("sidebar_auto_seconds", 0)
     return report(out)
 
