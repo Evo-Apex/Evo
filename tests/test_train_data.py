@@ -12,13 +12,14 @@
 运行：python tests/test_train_data.py
 """
 
-import sys
 import tempfile
 from pathlib import Path
 
-from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
+from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path  # noqa: E402
+
+add_tools_path()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
