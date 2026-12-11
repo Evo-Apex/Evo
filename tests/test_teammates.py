@@ -219,8 +219,8 @@ def panel_checks():
     font.close()
     form = {k: "" if storage.get_match(conn, normal)[k] is None else str(storage.get_match(conn, normal)[k])
             for k in panel_app.EDITABLE}
-    saved = client.post(f"/matches/{normal}/update", data={"token": token, **form, "mode": "ranked",
-                                                             "map": "奥林匹斯", "next": "/matches"})
+    client.post(f"/matches/{normal}/update", data={"token": token, **form, "mode": "ranked",
+                                                  "map": "奥林匹斯", "next": "/matches"})
     updated = storage.get_match(conn, normal)
     invalid = client.post(f"/matches/{normal}/update", data={"token": token, "mode": "unknown",
                                                                "map": "不存在的地图", "next": "/matches"},

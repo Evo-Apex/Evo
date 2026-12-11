@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from fake_game import CODE
+import fake_game  # noqa: F401  # 设置项目代码路径与临时数据目录
 from test_ui_calibration_lobby import MarkerOCR, NO_BARS
 
 import cv2

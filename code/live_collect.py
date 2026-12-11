@@ -1587,7 +1587,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         step("收大厅、经验值页", other.leave)
         step("交这一局的数据", post.finish)
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
-        step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
+        step("收开箱", partial(packs.finish, now))
         live_cal.discard_hud_frames()
         step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
         step("收占用统计", lambda: meter.finish(total()))
@@ -1618,7 +1618,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal  # 释放识别模型和截屏
+        # 释放识别模型和截屏
+        engine = detector = camera = feed = summary = other = in_match = hud = None
+        lobby = aspect = cues = speed = seasons = packs = live_cal = None
         gc.collect()
     if status is not None:
         status["saved"] = saved

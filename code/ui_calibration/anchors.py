@@ -279,7 +279,7 @@ def keyword_targets(lines, keywords):
 
     targets = []
     for first in lines:
-        x, y, w, h = first.box
+        x, y, _, h = first.box
         same_row = sorted((line for line in lines if line.box[0] >= x
                            and abs(line.box[1] + line.box[3] / 2 - y - h / 2) <= h * 0.7),
                           key=lambda line: line.box[0])

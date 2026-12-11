@@ -411,7 +411,7 @@ class AnchorTests(unittest.TestCase):
 
     def test_quantized_card_anchor_repairs_clipped_respawns(self):
         fixture = summary_image(language="zh-CN", center=(1, 0.75, 0, 39), missing=("respawns",))
-        x, y, w, h = fixture[2]["respawns"]
+        x, y, w, _ = fixture[2]["respawns"]
         draw_text(fixture[0], (x, y, w, 16), "0", 0.66)
         ax, ay, _, ah = fixture[3]
         quantized = fitted_anchor("center_card", fixture[3], ax, ay + 39, 1, (round(ah * 0.75) + 1) / ah, score=0.95)

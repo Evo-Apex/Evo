@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import mean
 from unittest.mock import patch
 
-from fake_game import CODE  # 设置项目代码路径。
+import fake_game  # noqa: F401  # 设置项目代码路径与临时数据目录
 
 import cv2
 import numpy as np
