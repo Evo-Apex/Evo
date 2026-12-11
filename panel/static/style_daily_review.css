@@ -1,0 +1,14 @@
+/* 总览页的日评。由 style.css 引入（@import）。 */
+/* ---------- 总览页：日评（overview.html，daily_review.py，2026-12-10）----------
+   选"今天"时"RP 走势"标题下面一条：左边"日评"小标签（今天打得好绿色、欠佳红色、其余正常文字色；不只靠颜色：字就写着），
+   右边一句话和一行灰色的依据 */
+.day-review { display: flex; align-items: flex-start; gap: 10px; margin: -4px 0 14px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--nav-on-bg); }
+.day-review-tag { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; }
+.day-review-good .day-review-tag { color: var(--good); }
+.day-review-bad .day-review-tag { color: var(--bad); }
+.day-review-mid .day-review-tag { color: var(--text); }
+.day-review > div { min-width: 0; }
+.day-review-line { margin: 0; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.day-review-basis { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+

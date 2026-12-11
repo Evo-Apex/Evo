@@ -1,5 +1,6 @@
 /* Evo 面板样式。颜色取自设计稿 panel/prototype/Evo 界面设计.html，
    黑夜/白天两套主题共用同一套布局，只换下面的颜色变量。 */
+@import url("style_daily_review.css");  /* 总览页的日评（只用自己的类名，放在最前面不影响别的规则） */
 
 /* 数字和英文用 Chakra Petch（OFL 许可，见 fonts/OFL.txt）；中文用系统自带的微软雅黑 */
 @font-face { font-family: "Chakra Petch"; font-weight: 500; font-display: swap; src: url("fonts/ChakraPetch-500.woff2") format("woff2"); }
@@ -3316,19 +3317,6 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .msg-item { flex-wrap: wrap; }
   .msg-go { margin-left: 50px; }
 }
-
-/* ---------- 总览页：日评（overview.html，daily_review.py，2026-12-10）----------
-   选"今天"时"RP 走势"标题下面一条：左边"日评"小标签（今天打得好绿色、欠佳红色、其余正常文字色；不只靠颜色：字就写着），
-   右边一句话和一行灰色的依据 */
-.day-review { display: flex; align-items: flex-start; gap: 10px; margin: -4px 0 14px; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--nav-on-bg); }
-.day-review-tag { flex: none; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; }
-.day-review-good .day-review-tag { color: var(--good); }
-.day-review-bad .day-review-tag { color: var(--bad); }
-.day-review-mid .day-review-tag { color: var(--text); }
-.day-review > div { min-width: 0; }
-.day-review-line { margin: 0; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-.day-review-basis { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 
 /* ---------- 开箱页（packs.html） ---------- */
 /* 顶上常驻的测试提示：黄底，左边一道粗黄边 */
