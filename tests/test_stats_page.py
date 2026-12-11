@@ -1,4 +1,4 @@
-"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
+"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_charts.py 的"数据页的统计"、panel/templates/stats.html）。
 不用截图，不开浏览器（用 Flask 自带的测试客户端）。
 
 - 导航里有"数据"，在"战绩"和"赛季"之间（"赛季"2026-11-01 加的）；没有对局时显示空白提示
@@ -25,6 +25,8 @@ from pathlib import Path
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import panel_app
+import panel_ranges
+import panel_charts
 import storage
 
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-stats-", dir=storage.DB_PATH.parent.parent))  # 在测试的临时数据文件夹里
@@ -175,7 +177,7 @@ def curve_checks(everything, cards, recent_mates, ref):
                 "damage": 100, "review_note": None}
     six = [game(i, rp) for i, rp in enumerate([10, None, -5, 20, None, 7, 3])]
     four = [game(10 + i, rp) for i, rp in enumerate([10, 20, 30, 40])]
-    table = {m["name"]: m for m in panel_app.teammate_table(six + four, [
+    table = {m["name"]: m for m in panel_charts.teammate_table(six + four, [
         *({"match_id": r["match_id"], "name": "甲", "player_id": "1"} for r in six),
         *({"match_id": r["match_id"], "name": "乙", "player_id": "2"} for r in four)])}
 
@@ -201,12 +203,12 @@ def curve_checks(everything, cards, recent_mates, ref):
         "近 30 局：没有一起打满 5 局排位的队友时写明，不画空图": (
             "这个范围里还没有和同一名队友一起打满 5 局排位" in recent_mates and "curve-data" not in recent_mates),
         "颜色跟着人走：所有对局里排前 5 的人固定一种颜色，其余的人用剩下的":
-            panel_app.curve_slots(["b", "x", "a"], ["a", "b", "c", "d", "e", "x"]) == [1, 2, 0],
+            panel_charts.curve_slots(["b", "x", "a"], ["a", "b", "c", "d", "e", "x"]) == [1, 2, 0],
     }
 
 
 def mode_parity_checks(path):
-    """面板的内存筛选（panel_app.mode_rows）和战绩页的 SQL 筛选（storage._where）对每一档数出来的局数一样。
+    """面板的内存筛选（panel_ranges.mode_rows）和战绩页的 SQL 筛选（storage._where）对每一档数出来的局数一样。
     特意放一局认不出的模式值（历史数据里偶尔有）：两个都要把它算进"其他"，不能一个算一个不算。"""
     conn = storage.connect(path)
     storage.insert_match(conn, {"ended_at": "2026-11-24 09:00:00", "player_name": "ImperialHzd", "mode": "weird",
@@ -215,8 +217,8 @@ def mode_parity_checks(path):
     same = True
     for key in (None, "ranked", "pubs", "wildcard", "other"):
         _got, sql_total = storage.query_matches(conn, key, limit=1)
-        same = same and sql_total == len(panel_app.mode_rows(rows, key))
-    weird_in_other = any(r["mode"] == "weird" for r in panel_app.mode_rows(rows, "other"))
+        same = same and sql_total == len(panel_ranges.mode_rows(rows, key))
+    weird_in_other = any(r["mode"] == "weird" for r in panel_ranges.mode_rows(rows, "other"))
     conn.execute("DELETE FROM matches WHERE mode = 'weird'")
     conn.commit()
     conn.close()
@@ -254,15 +256,15 @@ def main():
         matches_total[key] = int(found[1]) if found else len(re.findall(r'<tr id="m\d+"', html))
     with panel_app.app.test_request_context("/"):
         all_rows = storage.all_matches(panel_app.db())
-        mode_counts = {key: len(panel_app.mode_rows(all_rows, key))
+        mode_counts = {key: len(panel_ranges.mode_rows(all_rows, key))
                        for key in (None, "ranked", "pubs", "wildcard", "other")}
-        br_order = panel_app.mode_scope(all_rows, "30", "wildcard")[0]  # 近 30 局先筛模式再取
+        br_order = panel_ranges.mode_scope(all_rows, "30", "wildcard")[0]  # 近 30 局先筛模式再取
     unknown = client.get("/stats/x").status_code
     nav = re.findall(r'<nav class="nav".*?</nav>', recent, re.S)[0]
 
     liang, bai = cells(everything, "阿亮亮"), cells(everything, "小白")
-    ref = panel_app.group_numbers(rows)
-    stat_values = {s["label"]: s["value"] for s in panel_app.stat_cards(rows)}
+    ref = panel_charts.group_numbers(rows)
+    stat_values = {s["label"]: s["value"] for s in panel_charts.stat_cards(rows)}
     legends = table_rows(everything, "legends-table")[1:]  # [名字, 局数, 横条, 胜率, 前五率, 场均名次, 场均击杀, 场均伤害, 场均 RP]
 
     # 别的账号："全部账号"时小号的局也算；只看小号时没有大号的队友
