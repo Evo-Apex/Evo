@@ -284,9 +284,11 @@ def portable_checks(tmp):
     exe = root / "bin" / "64bit" / "obs64.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
+    (root / "obs-plugins").mkdir()  # 真 OBS 的布局：设置里记下的 exe 要认得出（2026-12-06）
     plain = tmp / "OBS装好的" / "bin" / "64bit" / "obs64.exe"
     plain.parent.mkdir(parents=True)
     plain.write_bytes(b"")
+    (tmp / "OBS装好的" / "obs-plugins").mkdir()
     portable_file = root / "config" / obs_control.CONFIG_FILE
     portable_file.parent.mkdir(parents=True)
     appdata = tmp / "appdata_obs.json"
@@ -356,6 +358,23 @@ def portable_checks(tmp):
         obs_control.launch(plain)
         out[f"帮玩家打开便携版 OBS 时加 --portable（玩家可能是用这个参数开的便携模式）；装好的不加（{started}）"] = (
             len(started) == 2 and started[0][-1] == "--portable" and "--portable" not in started[1])
+        # 2026-12-06：设置里记下的 OBS 来自数据文件夹（设置页"改用那份数据"只查 evo.db 打得开），
+        # 只认 obs64.exe / obs32.exe 且旁边有 obs-plugins 或 data 的（真 OBS 的布局），不然开局自动跑别人的程序
+        exe32 = root / "bin" / "32bit" / "obs32.exe"
+        exe32.parent.mkdir(parents=True)
+        exe32.write_bytes(b"")
+        fake = tmp / "别人的" / "obs64.exe"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"")
+        notes, made = [], []
+        obs_control.subprocess.Popen = lambda args, **kw: made.append(args)
+        out["设置里记下的 OBS 要像 OBS（obs64.exe / obs32.exe，旁边有 obs-plugins 或 data）：不像就不打开、记一行日志"] = (
+            obs_control.saved_exe({"recording_obs": {"exe": str(exe)}}) == exe
+            and obs_control.saved_exe({"recording_obs": {"exe": str(exe32)}}) == exe32
+            and obs_control.saved_exe({"recording_obs": {"exe": str(fake)}}) is None
+            and obs_control.saved_exe({"recording_obs": {"exe": str(fake)}}, log=notes.append) is None
+            and len(notes) == 1 and "不像 OBS" in notes[0]
+            and obs_control.launch(fake) is False and made == [])
     finally:
         (obs_control.running, obs_control.running_exe, obs_control.config_path, obs_control.find_exe,
          obs_control.DEFAULT_PORT, obs_control.subprocess.Popen) = real

@@ -6,8 +6,8 @@
 - 在标题栏按下鼠标时，告诉 Windows"用户按住了标题栏"，拖动交给 Windows 处理，手感和普通窗口一样；
   四边和四角的细条同理，交给 Windows 改大小
 - 最小化 / 最大化 / 关闭是网页里的按钮，通过 window.pywebview.api 调用下面的 WindowApi
-- 去掉边框时 Windows 窗体顺带拿掉了标题栏样式和"能最小化"的标记，点任务栏图标缩不下去、也没有缩小放大的动画（反馈版 #61）：
-  窗口出来后加回去，再接住 WM_NCCALCSIZE 让标题栏和边框不占地方（_native_frame），看起来还是没有边框
+- 去掉边框时 Windows 窗体顺带拿掉了系统菜单、标题栏样式和最小化标记（反馈版 #61）。
+  在窗口显示前加回这几个样式，再接住 WM_NCCALCSIZE 让标题栏和边框不占地方（_native_frame）
 - 网页里的视频全屏（录像、看直播）时窗口撑满整块显示器，退出时回到原样（WindowApi._set_fullscreen；pywebview 自己不管）
 - 网页画出来之前先盖着启动画面（splash.py），网页画好了调 WindowApi.page_shown 拿掉
 
@@ -16,10 +16,12 @@
 
 import base64
 import ctypes
+import logging
 import sys
 import threading
 from ctypes import wintypes
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import webview
 
@@ -36,12 +38,17 @@ HIT = {"caption": 2, "left": 10, "right": 11, "top": 12, "topleft": 13, "toprigh
 
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000  # 有它 Windows 才放最小化 / 还原的动画
-WS_MINIMIZEBOX = 0x00020000  # 有它点任务栏图标才缩下去
-NATIVE_STYLE = WS_CAPTION | WS_MINIMIZEBOX
+WS_SYSMENU = 0x00080000  # Windows 要求最小化标记和系统菜单样式一起设置
+WS_MINIMIZEBOX = 0x00020000
+NATIVE_STYLE = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+WM_STYLECHANGING = 0x007C
 WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
 SWP_FRAME = 0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0010  # FRAMECHANGED，不动大小、位置、前后、焦点
+SW_RESTORE = 9
+FLASHW_STOP = 0
 FRAME_SUBCLASS_ID = 61
+PANEL_CONNECTION_ERRORS = {"ServerUnreachable", "Timeout", "ConnectionAborted", "ConnectionReset", "Disconnected", "CannotConnect"}
 
 _user32 = ctypes.WinDLL("user32")
 _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -52,9 +59,12 @@ _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssiz
 _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                  wintypes.UINT]
+_user32.IsIconic.argtypes = [wintypes.HWND]
 _user32.IsZoomed.argtypes = [wintypes.HWND]
-_user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-_user32.MonitorFromWindow.restype = wintypes.HANDLE
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+_user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+_user32.MonitorFromRect.restype = wintypes.HANDLE
 _user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 _comctl32 = ctypes.WinDLL("comctl32")
 _SUBCLASSPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
@@ -75,12 +85,25 @@ class _MonitorInfo(ctypes.Structure):
                 ("dwFlags", wintypes.DWORD)]
 
 
+class _FlashInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+
+
+_user32.FlashWindowEx.argtypes = [ctypes.POINTER(_FlashInfo)]
+
+
 class WindowApi:
     """网页里的标题栏按钮、拖动、改大小，通过 window.pywebview.api.xxx() 调用这里。
     （下划线开头的属性和方法不会暴露给网页。）"""
 
-    def __init__(self):
+    def __init__(self, url=""):
         self._window = None
+        panel_url = urlsplit(url)
+        self._panel_origin = None
+        if panel_url.scheme == "http" and panel_url.hostname in ("127.0.0.1", "localhost"):
+            self._panel_origin = panel_url.netloc
+        self._retry_panel = False
         self._before_fullscreen = None  # 网页里的视频全屏之前窗口的样子：(WindowState, 平常的位置和大小)
         self._fullscreen_hooked = False
         self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
@@ -238,17 +261,31 @@ class WindowApi:
         Windows 只让刚被点过的程序这样做，新 Evo 是后台打开的，没有这个许可窗口会被别的程序挡住。"""
         _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY：到用户下一次按键、点鼠标为止
 
+    def _on_navigation_starting(self, sender, args):
+        self._retry_panel = False
+
+    def _on_navigation_completed(self, sender, args):
+        self._retry_panel = False
+        if not args.IsSuccess and str(args.WebErrorStatus) in PANEL_CONNECTION_ERRORS:
+            source = sender.Source
+            self._retry_panel = source is not None and source.Scheme == "http" and source.Authority == self._panel_origin
+
     def _bring_to_front(self):
         def go():
             form = self._form()
-            from System.Windows.Forms import FormWindowState
-
-            if form.WindowState == FormWindowState.Minimized:
-                form.WindowState = FormWindowState.Normal
-            form.Show()
-            form.TopMost = True  # 先置顶再取消，才能从别的程序后面跳到最前
-            form.TopMost = False
-            form.Activate()
+            hwnd = form.Handle.ToInt64()
+            if _user32.IsIconic(hwnd):
+                _user32.ShowWindow(hwnd, SW_RESTORE)  # Windows 会恢复成最小化前的普通或最大化状态
+            elif not form.Visible:
+                form.Show()
+            if not _user32.SetForegroundWindow(hwnd):
+                # 用户已经切走或 Windows 拒绝激活时，清掉系统留下的任务栏提示。
+                info = _FlashInfo(ctypes.sizeof(_FlashInfo), hwnd, FLASHW_STOP)
+                _user32.FlashWindowEx(ctypes.byref(info))
+            if self._retry_panel:
+                # 只有上一次本机面板导航因连接失败才重新加载，正常唤回保留正在看的页面。
+                self._retry_panel = False
+                form.browser.webview.Reload()
 
         self._on_ui(go)
 
@@ -276,13 +313,20 @@ def _set_corners(form, preference):
 
 @_SUBCLASSPROC
 def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
-    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。只管 WM_NCCALCSIZE：标题栏和边框不占地方，整个窗口都是网页。"""
+    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。管两件事：WM_NCCALCSIZE 让标题栏和边框不占地方，整个窗口都是网页；
+    WM_STYLECHANGING 让 _native_frame 加的样式冲不掉。"""
     if msg == WM_NCCALCSIZE and wparam:
         if _user32.IsZoomed(hwnd):  # 最大化时有标题栏样式的窗口会往屏幕外多出一圈边框：网页只占这块屏幕的工作区（不盖任务栏）
+            params = _NcCalcSizeParams.from_address(lparam)
+            # 还原过程中句柄可能仍指向窗口最小化前的位置。用 Windows 这次要放窗口的位置选屏幕。
+            monitor = _user32.MonitorFromRect(ctypes.byref(params.rgrc[0]), 2)  # 2：最近的那块屏幕
             info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
-            if _user32.GetMonitorInfoW(_user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):  # 2：最近的那块屏幕
-                _NcCalcSizeParams.from_address(lparam).rgrc[0] = info.rcWork
+            if _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                params.rgrc[0] = info.rcWork
         return 0
+    if msg == WM_STYLECHANGING and lparam and (wparam & 0xFFFFFFFF) == (GWL_STYLE & 0xFFFFFFFF):
+        # 谁要改窗口样式（WinForms 的 UpdateStyles() 会整体写回去），写进去之前先把这几个位补上，就冲不掉了
+        wintypes.DWORD.from_address(lparam + 4).value |= NATIVE_STYLE  # STYLESTRUCT：旧样式、新样式各 4 字节
     if msg == WM_NCDESTROY:
         _comctl32.RemoveWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID)
     return _comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -290,9 +334,8 @@ def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
 
 def _native_frame(form):
     """点任务栏上的 Evo 图标能把窗口缩下去、再点放回来，带 Windows 自己的动画（反馈版 #61）。在窗口线程里调。
-    pywebview 去掉边框时把窗体的边框样式设成"无"，Windows 窗体这时既不给标题栏样式（WS_CAPTION，没有它就没有动画），
-    也不给"能最小化"的标记（WS_MINIMIZEBOX，没有它任务栏点了不缩；标题栏上的"—"直接调最小化，不受影响）。
-    这里把两样加回去，再用 _frame_proc 让标题栏和边框不占地方，看起来照旧没有边框；顺带 Win + ↓ 也能最小化。
+    WS_CAPTION 让 Windows 播放最小化和还原动画，WS_SYSMENU 和 WS_MINIMIZEBOX 一起提供系统最小化命令。
+    _frame_proc 让这些样式的标题栏和边框不占地方，Evo 继续使用自己的标题栏。
     窗体换状态时可能重算样式，最大化、视频全屏以后再调一次（已经有了就不动）。"""
     hwnd = wintypes.HWND(form.Handle.ToInt64())
     _comctl32.SetWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID, 0)  # 已经挂过的再挂一次只是更新，不会挂两层
@@ -302,22 +345,20 @@ def _native_frame(form):
         _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAME)  # 让 Windows 按新样式重新算一次（经过 _frame_proc）
 
 
-def _style_window(api):
-    """Windows 11：窗口四角改成圆角（没有边框的窗口默认是直角）；点任务栏图标能最小化，带动画。"""
-    form = api._form()
-    _set_corners(form, 2)
-    api._on_ui(lambda: _native_frame(form))
-
-
 def _watch_focus(api, focus):
     """托盘程序再点"打开面板"时会设置 focus：把已经打开的窗口调到最前面。"""
+    closed = api._window.events.closed
     while True:
         focus.wait()
         focus.clear()
+        if closed.is_set():
+            return
         try:
             api._bring_to_front()
-        except Exception:  # noqa: BLE001 窗口正在关闭等情况，忽略
-            return
+        except Exception:  # noqa: BLE001 单次失败时仍要能处理下一次托盘请求
+            if closed.is_set():
+                return
+            logging.getLogger(__name__).exception("从托盘恢复 Evo 窗口时出错")
 
 
 def run(url, focus=None):
@@ -329,7 +370,7 @@ def run(url, focus=None):
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
     webview.settings["ALLOW_DOWNLOADS"] = True  # 导出 CSV
-    api = WindowApi()
+    api = WindowApi(url)
     # 底色（网页画出来之前）和启动画面跟着面板上次的主题，浅色主题时不会先黑一下
     theme = splash.resolve_theme(app_settings.get("window_theme"))
     window = webview.create_window(
@@ -338,16 +379,26 @@ def run(url, focus=None):
     )
     api._window = window
 
-    def before_show():  # 在窗口线程里、窗口显示之前：先盖上启动画面，窗口一出来就有
+    def before_show():  # 在窗口线程里、窗口第一次显示之前
+        form = window.native
+        _native_frame(form)  # 让任务栏第一次看到窗口时就能识别它可以最小化
+        _set_corners(form, 2)
+        if api._panel_origin is not None:
+            form.browser.webview.NavigationStarting += api._on_navigation_starting
+            form.browser.webview.NavigationCompleted += api._on_navigation_completed
         try:
-            api._splash = splash.Splash(window.native, theme)
+            api._splash = splash.Splash(form, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色
             api._splash = None
 
     def shown():
-        _style_window(api)
-        # 打开时调到最前：一键更新后新版本自己打开，不调的话窗口会被刚才在用的程序挡住，像是没打开
-        api._bring_to_front()
+        try:
+            # 一键更新后新版本自己打开时，把窗口调到正在使用的程序前面。
+            api._bring_to_front()
+        finally:
+            # 窗口已显示，首次置前失败也要继续接收托盘请求。
+            if focus is not None:
+                threading.Thread(target=_watch_focus, args=(api, focus), name="focus", daemon=True).start()
 
     def loaded():
         if api._splash is not None:  # 网页一直没来调 page_shown（出错页等）：过一会儿也拿掉启动画面
@@ -362,8 +413,6 @@ def run(url, focus=None):
     window.events.before_show += before_show
     window.events.shown += shown
     window.events.loaded += loaded
-    if focus is not None:
-        threading.Thread(target=_watch_focus, args=(api, focus), name="focus", daemon=True).start()
     webview.start(gui="edgechromium", private_mode=False, storage_path=str(DATA_DIR / "webview"),
                   user_agent=USER_AGENT)
 

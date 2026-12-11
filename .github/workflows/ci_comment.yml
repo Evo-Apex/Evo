@@ -1,0 +1,64 @@
+name: CI Review Comment
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+  actions: read
+  contents: read
+
+jobs:
+  comment:
+    name: Update Sticky CI Review Comment
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.event == 'pull_request'
+    steps:
+      - name: Checkout base branch scripts only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Download CI reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: ci-report-*
+          merge-multiple: true
+          path: .ci-reports
+
+      - name: Render and upsert sticky CI comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          PR_NUMBER_HINT: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          COMMIT_MSG: ${{ github.event.workflow_run.head_commit.message }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          COMMIT_SUBJECT="$(python3 -c 'import os; msg = os.environ.get("COMMIT_MSG", ""); print(msg.splitlines()[0] if msg.splitlines() else "")')"
+          python3 .github/scripts/ci_checks.py render-ci-comment \
+            --reports-dir .ci-reports \
+            --head-sha "$HEAD_SHA" \
+            --commit-subject "$COMMIT_SUBJECT" \
+            --run-url "$RUN_URL" \
+            --repo "$REPO" \
+            --run-id "$RUN_ID" \
+            --conclusion "$CONCLUSION" \
+            --out ci-comment.md
+          python3 .github/scripts/ci_checks.py upsert-ci-comment \
+            --repo "$REPO" \
+            --pr-number "$PR_NUMBER_HINT" \
+            --head-sha "$HEAD_SHA" \
+            --body-file ci-comment.md
