@@ -1137,11 +1137,48 @@ def zombie_process_checks():
     return out
 
 
+def module_split_checks():
+    """纯拆分边界契约：update_common 不导项目模块，download/install 不回导 updater，mirrorchyan 不回导 update_check。"""
+    import ast
+    import update_download
+    import update_install
+
+    code_dir = Path(__file__).resolve().parent.parent / "code"
+    code_modules = {p.stem for p in code_dir.glob("*.py")}
+
+    def imports_of(filename):
+        tree = ast.parse((code_dir / filename).read_text(encoding="utf-8"), filename=filename)
+        mods = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        return mods
+
+    common_proj = imports_of("update_common.py") & code_modules
+    dl_imports = imports_of("update_download.py")
+    inst_imports = imports_of("update_install.py")
+    mirror_imports = imports_of("mirrorchyan.py")
+    return {
+        "拆分边界：update_common 零项目内依赖，download/install 不回导 updater，mirrorchyan 断开对 update_check 的循环导入": (
+            not common_proj
+            and "updater" not in dl_imports
+            and "updater" not in inst_imports
+            and "update_check" not in mirror_imports
+            and updater.version_tuple is update_check.version_tuple
+            and updater.UpdateError is update_download.UpdateError
+            and updater.RestoreError is update_install.RestoreError
+        ),
+    }
+
+
 def main():
     print("一键更新：下载、核对、安装、恢复、面板")
     server, base = start_server()
     try:
-        checks = download_info_checks()
+        checks = module_split_checks()
+        checks.update(download_info_checks())
         checks.update(version_checks())
         checks.update(latest_checks(base))
         checks.update(download_checks(base))
