@@ -320,6 +320,7 @@ begin
   DelTree(DataDir + '\recordings', True, True, True);
   DelTree(DataDir + '\logs', True, True, True);
   DelTree(DataDir + '\sounds', True, True, True);
+  DelTree(DataDir + '\packs', True, True, True);
   DelTree(DataDir + '\webview', True, True, True);
   DeleteFile(DataDir + '\settings.json');
   DeleteFile(DataDir + '\_moved_from.json');
