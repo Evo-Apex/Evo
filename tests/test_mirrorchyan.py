@@ -21,7 +21,6 @@ import hashlib
 import http.server
 import json
 import shutil
-import sys
 import threading
 import time
 import urllib.parse
@@ -490,7 +489,9 @@ def panel_checks(base):
 
 
 def release_checks():
-    sys.path.insert(0, str(ROOT / "tools"))
+    from _bootstrap import add_tools_path
+
+    add_tools_path()
     import release
 
     app = FOLDER / "release-app"

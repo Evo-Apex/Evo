@@ -391,5 +391,25 @@ check(Object.entries(aspects).every(([a, code]) => (a === "32:9" ? code === 400 
         "另一段 /64、别的 IPv4：不受影响");
 }
 
+// ---------- 不带 Content-Length 的超长流式请求体（防 128 MB isolate OOM）----------
+{
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(32 * 1024).fill(0x20);
+  const stream = new ReadableStream({
+    pull(ctrl) {
+      pulled += 1;
+      if (pulled > 64) { ctrl.close(); return; }
+      ctrl.enqueue(chunk);
+    },
+    cancel() { cancelled = true; },
+  });
+  const res = await worker.fetch(new Request("https://stats.test/v1/report", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: stream, duplex: "half",
+  }), { DB: new FakeD1() }, {});
+  check(res.status === 400 && cancelled && pulled <= 10,
+        `不带 Content-Length 的超大请求体在超限时立即截断（status=${res.status}, pulled=${pulled}, cancelled=${cancelled}）`);
+}
+
 console.log(failed ? `\n${failed} 项不通过` : "\n全部通过");
 process.exit(failed ? 1 : 0);

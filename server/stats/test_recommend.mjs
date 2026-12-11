@@ -165,6 +165,24 @@ const res = await worker.fetch(new Request("https://stats.test/v1/recommend", {
   method: "POST", headers: { "Content-Type": "application/json" }, body: "{not json",
 }), env, {});
 check(res.status === 400, "JSON 写坏了：400");
+{
+  let pulled = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(4 * 1024).fill(0x20);
+  const stream = new ReadableStream({
+    pull(ctrl) {
+      pulled += 1;
+      if (pulled > 64) { ctrl.close(); return; }
+      ctrl.enqueue(chunk);
+    },
+    cancel() { cancelled = true; },
+  });
+  const big = await worker.fetch(new Request("https://stats.test/v1/recommend", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: stream, duplex: "half",
+  }), env, {});
+  check(big.status === 400 && cancelled && pulled <= 4,
+        `推荐主播不带 Content-Length 超大请求体在超限时立即截断（status=${big.status}, pulled=${pulled}）`);
+}
 
 // 一台电脑一天几条
 db.run("DELETE FROM streamer_recommend");

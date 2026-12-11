@@ -2,20 +2,20 @@
   "_说明": "tools/contributors.py 生成的，不要手改：发版时 release.py 自动重新数一遍",
   "contributors": [
     {
-      "login": "YtMour",
-      "merged": 14
+      "login": "Relogys",
+      "merged": 19
     },
     {
-      "login": "Relogys",
-      "merged": 11
+      "login": "YtMour",
+      "merged": 18
     },
     {
       "login": "Koileo",
-      "merged": 10
+      "merged": 11
     },
     {
       "login": "KellyCaesar",
-      "merged": 6
+      "merged": 7
     },
     {
       "login": "wzxlll33",
@@ -23,6 +23,10 @@
     },
     {
       "login": "EvilScho1ar",
+      "merged": 2
+    },
+    {
+      "login": "Jiang-Night",
       "merged": 2
     },
     {
@@ -39,6 +43,10 @@
     },
     {
       "login": "Imiss77",
+      "merged": 1
+    },
+    {
+      "login": "weeplies",
       "merged": 1
     }
   ]

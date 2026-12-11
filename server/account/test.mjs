@@ -53,7 +53,27 @@ class FakeD1 {
 class FakeR2 {
   constructor() { this.objects = new Map(); }
   async put(key, body, options = {}) {
-    this.objects.set(key, { body: new Uint8Array(body), customMetadata: options.customMetadata || {} });
+    let bytes;
+    if (body instanceof ReadableStream) {
+      const reader = body.getReader();
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        size += value.byteLength;
+      }
+      bytes = new Uint8Array(size);
+      let at = 0;
+      for (const part of parts) {
+        bytes.set(part, at);
+        at += part.byteLength;
+      }
+    } else {
+      bytes = new Uint8Array(body);
+    }
+    this.objects.set(key, { body: bytes, customMetadata: options.customMetadata || {} });
     return { key };
   }
   async get(key) {
@@ -591,14 +611,18 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
   const headers = { "X-Evo-Device": DEVICE_A, "X-Evo-Label": encodeURIComponent("黄的台式机"), "X-Evo-Matches": "212",
                     "X-Evo-Last": "2026-11-30 22:10", "X-Evo-Version": "0.7.8", "X-Evo-Schema": "9" };
   const body = gzipBytes(5000);
-  const [s1, r1] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers });
-  check(s1 === 200 && r1.ok && /^\d{4}-\d{2}-\d{2}$/.test(r1.day) && r1.size === 5000, "上传备份");
+  const [s1, r1] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers: { ...headers, "Content-Length": String(body.length) } });
+  check(s1 === 200 && r1.ok && /^\d{4}-\d{2}-\d{2}$/.test(r1.day) && r1.size === 5000, "上传备份（带 Content-Length 流式直写 R2）");
   const key = `b/${a.account.id}/${DEVICE_A}/${r1.day}.gz`;
   const stored = env.SYNC.objects.get(key);
-  check(stored && stored.customMetadata.label === "黄的台式机" && stored.customMetadata.matches === "212"
+  check(stored && stored.body.length === 5000 && stored.body[0] === 0x1f && stored.body[1] === 0x8b
+        && stored.customMetadata.label === "黄的台式机" && stored.customMetadata.matches === "212"
         && stored.customMetadata.schema === "9", "存在 b/账户/电脑/日期.gz，带上电脑名字、局数、表结构版本");
-  const [s2, r2] = await call(env, "PUT", "/v1/backup", { token: a.token, body: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]), headers });
-  check(s2 === 400 && r2.error === "bad_request", "不是 gzip：不收");
+  const notGz = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  const [s2, r2] = await call(env, "PUT", "/v1/backup", { token: a.token, body: notGz, headers: { ...headers, "Content-Length": String(notGz.length) } });
+  check(s2 === 400 && r2.error === "bad_request" && env.SYNC.objects.get(key).body.length === 5000, "流式校验不是 gzip：不收且不覆盖旧备份");
+  const [s2b, r2b] = await call(env, "PUT", "/v1/backup", { token: a.token, body: gzipBytes(100), headers: { ...headers, "Content-Length": "200" } });
+  check(s2b === 400 && r2b.error === "bad_request" && env.SYNC.objects.get(key).body.length === 5000, "流式校验实际字节与 Content-Length 不符：不收");
   const [s3] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers: { ...headers, "X-Evo-Device": "nope" } });
   check(s3 === 400, "设备编号不对：不收");
   const [s4] = await call(env, "PUT", "/v1/backup", { body, headers });
