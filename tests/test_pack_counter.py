@@ -225,6 +225,28 @@ def watcher_checks(out, folder):
         "保存开箱记录失败：磁盘只读" in err_log.read_text(encoding="utf-8") and not main_logs)
 
 
+def cold_reward_checks(out, folder):
+    now = datetime(2026, 12, 2, 20, 0)
+    frame = BLACK[::4, ::4].copy()
+    with closing(storage.connect(":memory:")) as conn:
+        log_path = folder / "cold-packs.log"
+        with patch.object(pack_watcher, "datetime") as clock:
+            clock.now.return_value = now
+            watcher = PackWatcher(None, conn, Mock(), folder=folder, log_path=log_path)
+        pages = (Screen("batch"), Screen("batch"), Screen("other"), Screen("batch"),
+                 Screen("chooser", 1, "稀有"), Screen("other"), Screen("single"), Screen("single"))
+        with patch.object(watcher.detector, "read", side_effect=pages):
+            for i in range(len(pages)):
+                watcher.update(frame, now + timedelta(seconds=i / 10), tick=i / 10)
+        watcher.finish(now + timedelta(seconds=1))
+        log = log_path.read_text(encoding="utf-8")
+        rows = conn.execute("SELECT quantity, status FROM pack_batches ORDER BY batch_id").fetchall()
+        out["冷启动撞见奖励页只提示一次启动时间，原有待核对与确认门槛继续生效"] = (
+            log.count("本轮采集启动于 20:00:00，尚未进入选择页") == 1
+            and "选择页 1 × 稀有" in log
+            and [tuple(row) for row in rows] == [(None, "pending"), (1, "confirmed")])
+
+
 def late_heirloom_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)
     frame = BLACK[::16, ::16].copy()
@@ -337,6 +359,7 @@ def main():
     folder.mkdir()
     counter_checks(out)
     watcher_checks(out, folder)
+    cold_reward_checks(out, folder)
     late_heirloom_checks(out, folder)
     pack_log_rotation_checks(out, folder)
     return report(out)
