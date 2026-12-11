@@ -163,19 +163,21 @@
   </form>
 
   {# 整局录像保留条件（2026-12-04）：只在录制模式为"整局录像"时显示；开启后对局结束读完击杀事件，不满足任一勾选条件的整局自动删掉 #}
+  {# 2026-12-08：多了「只保留吃鸡局」这个直白的预设（wins，等价于 enabled=True、events=["champion"]）；条件勾选只在 filtered 时显示 #}
   <form method="post" action="{{ url_for('recordings.save_keep') }}" class="rec-group" id="rec-keep-form" {{ 'hidden' if rec.mode != 'full' }}>
     <input type="hidden" name="token" value="{{ token }}">
     <div class="setting">
       <div class="setting-text">
         <label class="setting-name" for="rec-keep-mode">整局保留条件</label>
-        <div class="setting-desc" id="rec-keep-desc">默认每局都留；开启后，打完一局并读完击杀事件，不满足任一勾选条件的局（如落地成盒）会自动删掉，节省硬盘</div>
+        <div class="setting-desc" id="rec-keep-desc">默认每局都留；选了后两项，打完一局并读完击杀事件，不符合的局（如落地成盒）会自动删掉，节省硬盘</div>
       </div>
       <select id="rec-keep-mode" name="keep_mode" aria-describedby="rec-keep-desc">
         <option value="all" {{ 'selected' if not rec.keep_rules.enabled }}>全部保留</option>
-        <option value="filtered" {{ 'selected' if rec.keep_rules.enabled }}>只保留满足条件的局</option>
+        <option value="wins" {{ 'selected' if rec.keep_rules.preset == 'wins' }}>只保留吃鸡局</option>
+        <option value="filtered" {{ 'selected' if rec.keep_rules.enabled and rec.keep_rules.preset != 'wins' }}>只保留满足条件的局</option>
       </select>
     </div>
-    <div class="setting rec-hl-pick" id="rec-keep-options" role="group" aria-label="满足任一项即保留整局" {{ 'hidden' if not rec.keep_rules.enabled }}>
+    <div class="setting rec-hl-pick" id="rec-keep-options" role="group" aria-label="满足任一项即保留整局" {{ 'hidden' if not rec.keep_rules.enabled or rec.keep_rules.preset == 'wins' }}>
       <div class="setting-desc">满足以下<strong>任意一项</strong>即保留整局：</div>
       <div class="rec-hl-chips">
         {% for e in rec.keep_rules.events %}
@@ -491,6 +493,7 @@
       if (resetBtn) resetBtn.addEventListener("click", function (e) { e.preventDefault(); save(true); });
     })();
     // 整局保留条件（2026-12-04）：切"只保留满足条件的局"露出条件勾选和最少击杀数，改了自动保存
+    // 2026-12-08：「只保留吃鸡局」是个预设（只留吃鸡，不用勾），选它时条件勾选照样藏着
     (function () {
       var form = document.getElementById("rec-keep-form");
       if (!form) return;

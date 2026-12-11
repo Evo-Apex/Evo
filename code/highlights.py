@@ -46,7 +46,13 @@ KEEP_EVENTS = ("champion", "kill", "knock", "assist")
 KEEP_LABELS = {"champion": "吃鸡（冠军）", "kill": "有击杀", "knock": "有击倒", "assist": "有助攻"}
 KEEP_MIN_KILLS_RANGE = (1, 20)
 KEEP_DEFAULT_EVENTS = ("champion", "kill")
-NAMES = recorder.CLIP_NAMES
+# 直白的预设（2026-12-08）：设置页第三个选项「只保留吃鸡局」。以前玩家想只留吃鸡，得先选「只保留满足条件的局」
+# 再把默认勾着的"有击杀"取消掉——太绕，而且默认是 champion + kill（一开就变成"吃鸡或至少 1 杀"）。
+# 预设存的还是普通规则（enabled / events / min_kills），只多一个 preset 字段记来源，不另起一套配置。
+KEEP_PRESETS = ("wins",)
+KEEP_PRESET_EVENTS = {"wins": ("champion",)}
+KEEP_FAVORITE_LOG = "这一局是收藏的，没有按保留条件删"  # #84 的 favorite（beta 上还没有，读不到当 False）
+NAMES = recorder.CLIP_NAMES  # beta（#84）已经把这个表挪进 recorder，这里直接用
 # 一段里有好几个事件时按哪个起名：越靠前越要紧（和录像页时间轴上合成一个的标记画哪个图标一样）
 PRIORITY = ("champion", "kill", "dead", "respawned", "knocked", "revived", "knock", "assist_knock", "assist")
 # 切的时候 -ss 正好写关键帧的时刻（精确到微秒）：晚一点点（试过晚 0.0005 秒）那个关键帧在片段里就落在 0 之前，
@@ -95,28 +101,37 @@ def choices(settings, rules=None):
 
 
 def keep_rules(settings):
-    """整局录像的保留条件：{"enabled": bool, "events": [KEEP_EVENTS 里的几项], "min_kills": 1..20}。
+    """整局录像的保留条件：{"enabled": bool, "events": [KEEP_EVENTS 里的几项], "min_kills": 1..20}；
+    选的是预设（「只保留吃鸡局」）时多一项 "preset": "wins"（2026-12-08）。
     默认关闭（全部保留）；配置损坏或没勾任何一项时当作关闭（绝不误删全部录像）。"""
     raw = (settings or {}).get(KEEP_RULES_KEY)
     raw = raw if isinstance(raw, dict) else {}
     lo, hi = KEEP_MIN_KILLS_RANGE
     mk = raw.get("min_kills", lo)
     min_kills = mk if (not isinstance(mk, bool) and isinstance(mk, int) and lo <= mk <= hi) else lo
+    preset = raw.get("preset") if raw.get("preset") in KEEP_PRESETS else None
     picked = raw.get("events")
-    if isinstance(picked, list):
+    if preset is not None:  # 预设的勾选是固定的（吃鸡）：存下来的 events 只作参考，不跟着玩家上次的勾走
+        events = list(KEEP_PRESET_EVENTS[preset])
+    elif isinstance(picked, list):
         events = [k for k in KEEP_EVENTS if k in picked]
     else:
         events = list(KEEP_DEFAULT_EVENTS)
     enabled = raw.get("enabled") is True and bool(events)
     if not events:
         events = list(KEEP_DEFAULT_EVENTS)
-    return {"enabled": enabled, "events": events, "min_kills": min_kills}
+    rules = {"enabled": enabled, "events": events, "min_kills": min_kills}
+    if preset is not None:  # 只有选了预设才带这个字段：老设置、按条件保留存下来的样子不变
+        rules["preset"] = preset
+    return rules
 
 
 def describe_keep(rules):
-    """把保留条件写成给玩家看的简短说明（"吃鸡（冠军） / 击杀 ≥ 1"）。"""
+    """把保留条件写成给玩家看的简短说明（"吃鸡（冠军） / 击杀 ≥ 1"）；选了预设时就是预设的名字。"""
     if not rules or not rules.get("enabled"):
         return "全部保留"
+    if rules.get("preset") == "wins":  # 预设：只保留吃鸡局（2026-12-08）
+        return KEEP_LABELS["champion"]
     parts = []
     for k in rules.get("events") or ():
         if k == "kill":
@@ -148,16 +163,60 @@ def matches_keep(events, rules):
     return False
 
 
+def sidecar_place(meta):
+    """整局录像 .json 的 match 里记的名次（1 = 吃鸡）；没记、不是数字、小于 1 都返回 None（读不出来）。
+
+    2026-12-08 加的核对用：match_recording 拼好 MP4 时把当时知道的名次写进 match.place
+    （MatchRecorder 的 place()，接的是 PostMatch.place()：冠军横幅 / 淘汰画面 / 总结页）。"""
+    match = (meta or {}).get("match")
+    place = match.get("place") if isinstance(match, dict) else None
+    if isinstance(place, bool) or place is None:
+        return None
+    if isinstance(place, float) and place.is_integer():
+        place = int(place)
+    return place if isinstance(place, int) and place >= 1 else None
+
+
+def keep_verdict(video, meta, rules):
+    """这一局留不留：(留不留, 写日志的原因)。原因是 None 时不用写日志。
+
+    删整局之前的两道核对（2026-12-08，误删吃鸡局是玩家不能接受的）：
+    1. 事件（matches_keep）：吃鸡横幅、击杀数、击倒、助攻现在这套
+    2. 名次（.json 的 match.place）：**吃鸡横幅可能没认出来**——对局中认冠军横幅有盲区（降频以后最大 0.6 秒），
+       录像也可能在横幅出现前就结束——真吃鸡了却被当成"没吃鸡"删掉，所以名次是 1 也算吃鸡
+    名次读不出来（.json 里没这项、不是数字）：判断不了吃没吃鸡，当作留（和击杀读不出来一个思路，原则 4）。
+    收藏的录像不按保留条件删（#84：整局旁边的`.favorite` 标记，用 recorder.is_favorite 判；读不到也当收藏）。
+    只有"读到名次 > 1、而且没有满足任何保留事件"才删。"""
+    try:
+        if recorder.is_favorite(video):  # #84：整局旁边的 .favorite 标记
+            return True, KEEP_FAVORITE_LOG
+    except OSError:  # 读不到标记（权限、盘符掉了）：当作收藏，不删
+        return True, KEEP_FAVORITE_LOG
+    if matches_keep(meta.get("events") or [], rules):
+        return True, None
+    place = sidecar_place(meta)
+    if place == 1:
+        return True, None
+    if place is None:
+        return True, "这一局的 .json 里读不出名次，判断不了吃没吃鸡，整局留着"
+    return False, None
+
+
 def prune_unmatched(video, rules, log=print):
     """整局模式开启了保留条件时：读 .json 里的事件，满足任一条件保留（返回 True），否则删掉整局 MP4 及旁边的 .json、.jpg
-    （返回 False）。读不到 .json（如未完成录像）或已收藏时不删。"""
+    （返回 False）。读不到 .json（如未完成录像）时不删。
+
+    删之前还要过 keep_verdict 的两道核对：名次是 1（吃鸡横幅没认出来）、名次读不出来、收藏的，都不删。"""
     if not rules or not rules.get("enabled"):
         return True
     video = Path(video)
     meta = read_meta(video)
     if not isinstance(meta, dict) or is_clip(meta):
         return True
-    if matches_keep(meta.get("events") or [], rules):
+    keep, said = keep_verdict(video, meta, rules)
+    if keep:
+        if said:
+            log(f"录像：{said}（{video.name}）")
         return True
     try:
         if not _remove(video):

@@ -1143,8 +1143,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log)
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
     packs = PackWatcher(engine, conn, log)
-    # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
-    recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"))
+    # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）；
+    # place：这一局的名次（写进 .json 的 match.place，按条件删整局之前和 champion 事件互相核对，防止吃鸡横幅没认出来时误删）
+    recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"), place=post.place)
 
     def season_languages():
         preferred = detector.lang
