@@ -41,13 +41,20 @@ class Snip:
     """截图上的一小块，按原分辨率存着（不放大，省内存），以后再按基准坐标裁其中的更小块去识别。
     Stata 类比：先 preserve 一份子样本，用到时再 keep if 一部分。"""
 
-    def __init__(self, frame, box, base, anchor=None):
+    def __init__(self, frame, box, base, anchor=None, *, pixel_roi=None):
         """anchor：这块界面贴哪条边（见 layout.py）。换算方式在这里定下来（包括当时游戏的宽高比），以后再裁也一样。"""
         self.map = Mapping(frame.shape, base, anchor)
+        if pixel_roi is not None:
+            x, y, w, h = pixel_roi
+            bx, by, bw, bh = box
+            self.map.sx, self.map.sy = w / bw, h / bh
+            self.map.dx = self.map.dy = 0.0
+            self.map.x0, self.map.y0 = x - bx * self.map.sx, y - by * self.map.sy
         self.sx = self.map.sx
         self.box, self.base = box, base
         self.x0, self.y0, x1, y1 = self.map.box(box)
         self.img = frame[self.y0:y1, self.x0:x1].copy()
+        self.regions = {}
         self._thumb = None  # 缩略图算一次就留着（img 建好以后不会再改）
 
     def crop(self, roi, upscale=1, gray=True, pad=0):
@@ -62,6 +69,10 @@ class Snip:
         if pad:
             piece = cv2.copyMakeBorder(piece, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         return piece
+
+    def region(self, roi):
+        """取这项单独保存的像素裁片，或继续用整块数据。"""
+        return getattr(self, "regions", {}).get(tuple(roi), self)
 
     def gray(self, roi):
         """roi 这一块缩放成基准尺寸的灰度图（比外观用）。"""
@@ -94,9 +105,14 @@ def best_match(region, template):
     return float(score), x, y
 
 
-def red_ratio(frame, box, base, anchor=None):
+def red_ratio(frame, box, base, anchor=None, pixel_roi=None):
     """box 里"红色"像素的占比（倒地时左下角自己那一行变红）。"""
-    px = cut(frame, box, base, anchor).reshape(-1, 3).astype(np.int32)
+    if pixel_roi is None:
+        piece = cut(frame, box, base, anchor)
+    else:
+        x, y, w, h = pixel_roi
+        piece = frame[y:y + h, x:x + w]
+    px = piece.reshape(-1, 3).astype(np.int32)
     if not len(px):
         return 0.0
     b, g, r = px[:, 0], px[:, 1], px[:, 2]
@@ -113,10 +129,14 @@ class Hud:
     """engine：识别引擎（ocr.LazyEngine，读数时才用到）；legends：LegendDetector（不给就新建一个）；
     lang：游戏语言（见 game_lang.py；记录程序认出游戏语言后用 use_language 换）。"""
 
-    def __init__(self, engine, legends=None, cfg=None, lang=None):
+    def __init__(self, engine, legends=None, cfg=None, lang=None, field_rois=None):
         self.engine = engine
         self.legends = legends or LegendDetector()
         self.use_language(lang, cfg)
+        self.field_rois = field_rois or {}
+
+    def _roi(self, name, field_rois):
+        return (self.field_rois if field_rois is None else field_rois).get(f"hud_{name}")
 
     def use_language(self, lang, cfg=None):
         """换成这种游戏语言的规则和参照图（cfg 不给就读 config/hud.json 叠上这种语言的不同之处）。"""
@@ -142,22 +162,25 @@ class Hud:
 
     # ---------- 只看外观、不用识别引擎 ----------
 
-    def own_legend(self, frame):
+    def own_legend(self, frame, field_rois=None):
         """先排除观战，再认左下角自己的传奇（编号）；观战或认不出时返回 None。"""
-        if self.spectating(frame):
+        if self.spectating(frame, field_rois):
             return None
-        return self.legends.identify(frame)
+        return self.legends.identify(frame, pixel_roi=self._roi("own_legend", field_rois))
 
-    def knocked(self, frame):
+    def knocked(self, frame, field_rois=None):
         """自己倒地了没有（左下角自己那一行的边框和名字变红）。只在认得出自己传奇的截图上问。"""
         k = self.cfg["knocked"]
-        return red_ratio(frame, k["border"], self.base, k.get("anchor")) >= k["border_red"] and \
-            red_ratio(frame, k["name"], self.base, k.get("anchor")) >= k["name_red"]
+        return red_ratio(frame, k["border"], self.base, k.get("anchor"),
+                         self._roi("knocked_border", field_rois)) >= k["border_red"] and \
+            red_ratio(frame, k["name"], self.base, k.get("anchor"),
+                      self._roi("knocked_name", field_rois)) >= k["name_red"]
 
-    def spectating(self, frame):
+    def spectating(self, frame, field_rois=None):
         """是不是在观战（成盒以后）：顶部有"观战"标签。"""
         s = self.cfg["spectate"]
-        score, _, _ = best_match(gray_crop(frame, s["roi"], self.base, s.get("anchor")), self.spectate_template)
+        gray = gray_crop(frame, s["roi"], self.base, s.get("anchor"), self._roi("spectate", field_rois))
+        score, _, _ = best_match(gray, self.spectate_template)
         return score >= s["min_similarity"]
 
     def mode_badge(self, frame):
@@ -196,21 +219,31 @@ class Hud:
         """观战时被观战的人用的传奇（编号），认不出返回 None。只在 spectating() 为真时问。"""
         return self.legends.identify(frame, self.cfg["spectate"]["player_box"])
 
-    def mate_legends(self, frame):
+    def mate_legends(self, frame, field_rois=None):
         """两名队友的传奇（编号），每个位置一个，认不出（或没有这个队友）为 None。"""
         m = self.cfg["teammates"]
-        return [self.legends.identify(frame, slot["face"], self.mate_templates, m["min_similarity"], m["min_margin"])
-                for slot in m["slots"]]
+        return [self.legends.identify(frame, slot["face"], self.mate_templates, m["min_similarity"], m["min_margin"],
+                                      pixel_roi=self._roi(f"mate{i}_face", field_rois))
+                for i, slot in enumerate(m["slots"], 1)]
 
-    def top_snip(self, frame):
+    def top_snip(self, frame, field_rois=None):
         top = self.cfg["top_right"]
-        return Snip(frame, top["box"], self.base, top.get("anchor"))
+        snip = Snip(frame, top["box"], self.base, top.get("anchor"), pixel_roi=self._roi("top_right", field_rois))
+        for name, box in (("kp_row", top["kp_row"]["area"]), ("damage", top["damage"]["cell"]),
+                          *((name, spec["roi"]) for name, spec in top["fields"].items())):
+            roi = self._roi(name, field_rois)
+            if roi is not None:
+                left, y, w, h = roi
+                if snip.map.box(box) != (left, y, left + w, y + h):
+                    snip.regions[tuple(box)] = Snip(frame, box, self.base, top.get("anchor"), pixel_roi=roi)
+        return snip
 
-    def kp_snip(self, frame):
+    def kp_snip(self, frame, field_rois=None):
         """右上角击杀 / 助攻 / 老板分那一行（kp_row 的 area）：录像找击杀用，这一行变了才存（比整块右上角小得多），
         一局结束后用 read_kills 读。"""
         top = self.cfg["top_right"]
-        return Snip(frame, top["kp_row"]["area"], self.base, top.get("anchor"))
+        return Snip(frame, top["kp_row"]["area"], self.base, top.get("anchor"),
+                    pixel_roi=self._roi("kp_row", field_rois))
 
     def kp_cells(self, snip):
         """击杀、助攻那两格：骷髅、握手图标右边的数字（基准大小的灰度图），{"kills": 图, "assists": 图}，图标不在的是 None。
@@ -218,6 +251,7 @@ class Hud:
         录像找击杀、助攻用：某一格变了才存这一行（match_recording._watch_kp）。"""
         top = self.cfg["top_right"]
         row = top["kp_row"]
+        snip = snip.region(row["area"])
         icons = self._kp_icons(snip, row)
         y, h = row["digits"]
         return {name: snip.gray([icons[name][1] + 1, y, row["digit_width"], h]) if name in icons else None
@@ -241,21 +275,27 @@ class Hud:
         """击杀数（read_kp 的 kills）。"""
         return self.read_kp(snip)["kills"]
 
-    def mate_name_snip(self, frame, slot):
+    def mate_name_snip(self, frame, slot, field_rois=None):
         mates = self.cfg["teammates"]
-        return Snip(frame, mates["slots"][slot]["name"], self.base, mates.get("anchor"))
+        return Snip(frame, mates["slots"][slot]["name"], self.base, mates.get("anchor"),
+                    pixel_roi=self._roi(f"mate{slot + 1}_name", field_rois))
 
-    def own_name_snip(self, frame, roi, anchor=None):
-        return Snip(frame, roi, self.base, anchor)
+    def own_name_snip(self, frame, roi, anchor=None, field_rois=None):
+        return Snip(frame, roi, self.base, anchor, pixel_roi=self._roi("own_name", field_rois))
 
     def changed(self, a, b):
         """两块右上角的内容是不是不一样（只存变了的，读的时候少读几张）。"""
         if a is None or b is None:
             return True
-        ta, tb = a.thumb(), b.thumb()
-        if ta.shape != tb.shape:
+        if a.regions.keys() != b.regions.keys():
             return True
-        return float(np.mean(cv2.absdiff(ta, tb))) >= self.cfg["top_right"]["change"]
+        limit = self.cfg["top_right"]["change"]
+        pairs = [(a, b), *((piece, b.regions[key]) for key, piece in a.regions.items())]
+        for before, after in pairs:
+            ta, tb = before.thumb(), after.thumb()
+            if ta.shape != tb.shape or float(np.mean(cv2.absdiff(ta, tb))) >= limit:
+                return True
+        return False
 
     # ---------- 用识别引擎读（一局结束时才调用） ----------
 
@@ -289,7 +329,7 @@ class Hud:
         top = self.cfg["top_right"]
         values, scores = {}, {}
         for name, spec in top["fields"].items():  # 剩余小队数、RP（击杀那一行见下面）
-            piece = snip.crop(spec["roi"], top["upscale"], pad=top["pad"])
+            piece = snip.region(spec["roi"]).crop(spec["roi"], top["upscale"], pad=top["pad"])
             texts = self._texts(piece)
             values[name], scores[name] = self._number_from_texts(texts, spec["pattern"], spec["range"], top)
             if spec.get("mode_pattern"):
@@ -309,7 +349,7 @@ class Hud:
     def _kp_icons(self, snip, row):
         """击杀 / 助攻 / 老板分那一行每个图标的左右边（基准坐标），{项: (左, 右)}，没找到的不在里面。
         三个图标从左到右排：后一个找到的位置不在前一个右边，算认错了。"""
-        gray = snip.gray(row["area"])
+        gray = snip.region(row["area"]).gray(row["area"])
         found, last_right = {}, None
         for name in KP_ROW:
             template = self.kp_templates[name]
@@ -335,7 +375,7 @@ class Hud:
         y, h = row["digits"]
         if right - left < 6:
             return None, None
-        piece = snip.crop([left, y, right - left, h], top["upscale"], pad=top["pad"])
+        piece = snip.region(row["area"]).crop([left, y, right - left, h], top["upscale"], pad=top["pad"])
         return self._number(piece, r"^(\d{1,3})$", row["range"], top)
 
     def _damage(self, snip, top):
@@ -343,6 +383,7 @@ class Hud:
         找不到图标 = 这一格没显示（还没造成伤害）。"""
         d = top["damage"]
         cell = d["cell"]
+        snip = snip.region(cell)
         score, x, _ = best_match(snip.gray(cell), self.icon_template)
         if score < d["min_similarity"]:
             return None, None, False

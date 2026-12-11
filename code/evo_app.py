@@ -40,6 +40,11 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Empty
 
+if __name__ == "__main__" and getattr(sys, "frozen", False) and "--ui-cal-worker" in sys.argv[1:]:
+    from ui_calibration.worker import main as ui_cal_worker_main
+
+    raise SystemExit(ui_cal_worker_main())
+
 import source_run
 
 # 用源码运行时：战绩记进安装版的数据文件夹，截图存进项目（见 source_run.py）。要在导入 paths 之前设好；

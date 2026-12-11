@@ -94,8 +94,9 @@ class LobbyReader:
         self.engine = engine
         self.cfg = cfg or load_config(CONFIG_NAME)
 
-    def _lines(self, frame, spec):
-        result = self.engine(crop(frame, spec["roi"], {**self.cfg, "upscale": spec["upscale"]}, spec.get("anchor")))
+    def _lines(self, frame, spec, pixel_roi=None):
+        result = self.engine(crop(frame, spec["roi"], {**self.cfg, "upscale": spec["upscale"]}, spec.get("anchor"),
+                                  pixel_roi=pixel_roi))
         return list(zip(result.txts or (), result.scores or ()))
 
     @staticmethod
@@ -103,10 +104,11 @@ class LobbyReader:
         """主区域，再加上 also 里的几处（只写和主区域不一样的项，如第 30 赛季的位置）：前面的读不到才读后面的。"""
         return [spec, *({**spec, **other} for other in spec.get("also", []))]
 
-    def read(self, frame):
+    def read(self, frame, field_rois=None):
         """读一张大厅截图。返回字典：name、tier、division、progress、score（读不出的为 None），
         以及 text_division、emblem（文字和徽章各自读到的段，写日志用）。"""
         c = self.cfg
+        rois = field_rois or {}
         out = {"name": None, "tier": None, "division": None, "progress": None, "score": None,
                "text_division": None, "emblem": None}
         panel, patterns = c["panel"], c["patterns"]
@@ -114,7 +116,9 @@ class LobbyReader:
         lines = []  # 这一栏读到的每一行（去掉空格）：段内分数那一行格式对不上时再拆一遍，见下面
         wholes = []  # 只有一个分数的那几行（"16523 排位点数""▶ 62 RP"），见下面
         tiers = []  # 以段位名开头的每一行：(段位, 文字里的段)，见 pick_tier
-        for text, score in self._lines(frame, panel):
+        panel_roi = rois.get("lobby_panel")
+        panel_lines = self._lines(frame, panel) if panel_roi is None else self._lines(frame, panel, panel_roi)
+        for text, score in panel_lines:
             tier = parse_tier(text, names)
             if tier and score >= panel.get("tier_min_score", panel["min_score"]):
                 tiers.append((tier[0], tier[1] if score >= c["text_division_score"] else None))
@@ -128,8 +132,12 @@ class LobbyReader:
             m = re.match(patterns["whole_progress"], compact)
             if m:
                 wholes.append(int(m[1]))
-        for emblem in self._spots(c["emblem"]):
-            out["emblem"] = next((roman(text) for text, score in self._lines(frame, emblem)
+        emblem_spots = [(spot, None) for spot in self._spots(c["emblem"])]
+        if "lobby_emblem" in rois:
+            emblem_spots.insert(0, (c["emblem"], rois["lobby_emblem"]))
+        for emblem, roi in emblem_spots:
+            emblem_lines = self._lines(frame, emblem) if roi is None else self._lines(frame, emblem, roi)
+            out["emblem"] = next((roman(text) for text, score in emblem_lines
                                   if score >= emblem["min_score"] and roman(text)), None)
             if out["emblem"]:
                 break
@@ -147,8 +155,13 @@ class LobbyReader:
                     out["progress"] = split_progress(lines, ranks.division_size(out["tier"], out["division"]),
                                                      wholes)
             out["score"] = ranks.score(out["tier"], out["division"], out["progress"])
-        for n in self._spots(c["name"]):
-            out["name"] = read_name(self.engine, Snip(frame, n["roi"], c["base_resolution"], n.get("anchor")),
+        name_spots = self._spots(c["name"])
+        name_regions = [(spot, None) for spot in name_spots]
+        if "lobby_name" in rois:
+            name_regions = [(spot, rois["lobby_name"]) for spot in name_spots] + name_regions
+        for n, roi in name_regions:
+            snip = Snip(frame, n["roi"], c["base_resolution"], n.get("anchor"), pixel_roi=roi)
+            out["name"] = read_name(self.engine, snip,
                                     n["left"], n["min_score"])
             if out["name"]:
                 break
@@ -174,14 +187,14 @@ class LobbyWatcher:
     def _leave(self):
         self.last, self.tries, self.done, self.blank = None, 0, False, 0
 
-    def update(self, screen, frame, now):
+    def update(self, screen, frame, now, field_rois=None):
         if screen != "lobby":
             if self.last is not None or self.tries:
                 self._leave()
             return
         if self.done:
             return
-        r = self.reader.read(frame)
+        r = self.reader.read(frame) if field_rois is None else self.reader.read(frame, field_rois=field_rois)
         self.reads += 1
         self.tries += 1
         # 选的不是排位（英文按左下角的模式框认大厅，匹配时也认得出）：段位那一栏不在，连续几次什么都没读到就不读了
