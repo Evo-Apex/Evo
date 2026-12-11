@@ -4,7 +4,10 @@
 声音对齐、B 帧、检测编码器、AV1 分段）的那几组，2026-11-30 换成内置 OBS 时和代码一起删了。
 - 算码率、设置（画质、声音、自定义码率）、起文件名、超过上限删最旧的（快速剪辑的不删；_ 开头的临时文件夹不算录像）：不用 ffmpeg
 - 跑 ffmpeg：限视频线程、降优先级、开省电限速（优先复用 handle）、限并发；超时、错误文本照旧
+- 找 ffmpeg（2026-12-06）：设置里记的 `recording_ffmpeg` 不再读（别人塞一份设置就能决定跑哪个程序）；
+  Evo 自带的、数据文件夹里的 `ffmpeg\ffmpeg.exe`、`EVO_FFMPEG`、PATH、winget 装的照旧找得到
 - 接进记录程序（match_recording.py）：开关默认关；一局开始开录、事件（倒地、被扶起、成盒、被复活、冠军、击倒对手、击杀）、
+  成盒观战时不记中间那一行的"击倒"（成盒那一刻起不记，被复活以后恢复；should_watch_knock）、
   右上角变了的时刻、结束再录 3 秒、同一局不重开、靶场不留、录不了只说一次
 - 剪高光（highlights.py）：默认勾哪些、前后几秒，算片段（重叠的合成一段、开头挪到关键帧），按事件起名；
   片段存在录像根目录的「highlights」文件夹里（2026-12-06，老的还在整局旁边，两处都找得到、video_files 也列得到）；
@@ -37,6 +40,7 @@ import numpy as np
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+import paths
 import process_info
 import recorder
 
@@ -284,6 +288,60 @@ def ffmpeg_checks():
         real_child.wait(5)
     out[f"throttle：无效 pid/handle 返回 False 不抛；真实子进程可限速（handle={by_handle}, pid={by_pid}）"] = (
         all(x is False for x in bad) and isinstance(by_handle, bool) and isinstance(by_pid, bool) and by_handle is True)
+    return out
+
+
+def find_ffmpeg_checks(tmp):
+    """2026-12-06（维护者 #75 的意见 2）：**设置里的 `recording_ffmpeg` 不再读**——Evo 从来没写过这个键，
+    它只会被别人塞进数据文件夹的 settings.json 决定，白名单改个名就能绕过。
+    `find_ffmpeg` 现在只找：Evo 自带的、数据文件夹里的 `ffmpeg\\ffmpeg.exe`、`EVO_FFMPEG`、PATH、winget 装的。"""
+    out = {}
+    exe_dir = tmp / "ffmpeg" / "程序" / "Evo"
+    data_dir = tmp / "ffmpeg" / "Evo Tracker Data"
+    local = tmp / "ffmpeg" / "local"
+    for folder in (exe_dir / "ffmpeg", data_dir / "ffmpeg",
+                   local / "Microsoft" / "WinGet" / "Packages" / "Gyan.FFmpeg_1" / "7.1" / "bin"):
+        folder.mkdir(parents=True)
+    bundled = exe_dir / "ffmpeg" / "ffmpeg.exe"
+    bundled.write_bytes(b"")
+    in_data = data_dir / "ffmpeg" / "ffmpeg.exe"
+    in_data.write_bytes(b"")
+    winget = local / "Microsoft" / "WinGet" / "Packages" / "Gyan.FFmpeg_1" / "7.1" / "bin" / "ffmpeg.exe"
+    winget.write_bytes(b"")
+    evil = tmp / "ffmpeg" / "别人的" / "notepad.exe"
+    evil.parent.mkdir()
+    evil.write_bytes(b"")
+    with mock.patch.object(paths, "EXE_DIR", exe_dir), \
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local), "EVO_FFMPEG": ""}), \
+            mock.patch.object(recorder.shutil, "which", lambda name: None):
+        out["Evo 自带的 ffmpeg 找得到（正常用法）"] = recorder.find_ffmpeg(data_dir) == str(bundled)
+        # 把自带的挪走，看数据文件夹里的
+        bundled.unlink()
+        out["数据文件夹里的 ffmpeg\\\\ffmpeg.exe 也认（玩家自己放的）"] = (
+            recorder.find_ffmpeg(data_dir) == str(in_data))
+        in_data.unlink()
+        # winget 那条兜底（这时它还在）
+        out["自带的、数据文件夹的都没有时会用 winget 装的那个（%LOCALAPPDATA% 下）"] = (
+            recorder.find_ffmpeg(None) == str(winget))
+        # 环境变量
+        with mock.patch.dict(os.environ, {"EVO_FFMPEG": str(evil)}):
+            out["EVO_FFMPEG 指的路径照旧认（这是玩家/开发者自己设的环境变量）"] = (
+                recorder.find_ffmpeg(data_dir) == str(evil))
+        winget.unlink()  # 连 winget 装的也删掉：这时才该是 None（PATH 那条 which 给了 None）
+        out["自带的、数据文件夹的、winget 的都没有、PATH 也没有：返回 None"] = recorder.find_ffmpeg(data_dir) is None
+        # 关键：find_ffmpeg 压根没有"设置里记的那份"这个入口了（维护者 #75 意见 2）
+        import inspect
+        import io
+        import tokenize
+        params = list(inspect.signature(recorder.find_ffmpeg).parameters)
+        source = inspect.getsource(recorder.find_ffmpeg)
+        code_only = []
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING):
+                code_only.append(tok.string)
+        code = " ".join(code_only)
+        out[f"find_ffmpeg 只收 {params}，代码里不再读设置（recording_ffmpeg 只出现在注释里）"] = (
+            params == ["data_dir"] and "settings" not in code and "recording_ffmpeg" not in code)
     return out
 
 
@@ -671,6 +729,86 @@ def match_checks(tmp):
     kinds = [e["kind"] for e in rec.events if e["kind"] in ("knock", "assist_knock")]
     out[f"击倒对手：同一行显示着只算一次，隔一会儿又出现算下一次；左边有'助攻，'记助攻击倒，第二帧才看出来也改过来（{kinds}）"] = (
         kinds == ["knock", "assist_knock", "assist_knock"])
+    m.close()
+
+    # 成盒（死亡）以后观战：中间那一行的"击倒"是被观战的人的（队友，或全队被淘汰后的杀手），不能记成自己的
+    # （2026-12-02、12-06 的 4 个真实录像，11-10 本机录像）；成盒那一刻起不记，被复活以后恢复
+    def knocker():
+        m, im = make(), FakeInMatch()
+        cur = [None, False]  # 这一张截图中间那一行"击倒"的位置、左边有没有"助攻"
+        im.hud.knock = lambda frame: cur[0]
+        im.hud.knock_assist = lambda frame, x: cur[1]
+        im.hud.cfg = {"knock": {"rearm_seconds": 0.6, "moved": 20}}
+        step(m, "match_start", im)
+        im.started, im.active, im.state = 41, True, "存活"
+        rec = FakeRecording.made[0]
+
+        def shoot(x, state=None, assist=False):
+            if state is not None:
+                im.state = state
+            cur[0], cur[1] = x, assist
+            clock[0] += 0.3
+            m.update(None, im, frame="一张截图")
+
+        return m, im, rec, shoot
+
+    m, im, rec, shoot = knocker()
+    shoot(300)  # 成盒之前自己击倒：记
+    shoot(None)
+    shoot(340, "倒地")  # 倒地时也照记
+    shoot(None)
+    shoot(None, "成盒")  # 成盒
+    for _ in range(4):
+        shoot(None)
+    shoot(420)  # 成盒 1.5 秒以后：观战队友打倒了人，中间那一行还在报"击倒"——不记
+    shoot(460)
+    kinds = [k for k in (e["kind"] for e in rec.events) if k in ("knock", "assist_knock")]
+    out[f"成盒观战：成盒以后观战时的'击倒'不当成自己的（成盒前 2 次照记，成盒后 0 次；{kinds}）"] = (
+        kinds == ["knock", "knock"])
+    m.close()
+
+    # 全队被淘汰、观战杀手的第一张（认出"观战"标签、成盒的那一张）就挂着杀手的"击倒"（11-10 本机录像 21:46 那局 817.8 秒）：
+    # 不记；被复活以后恢复记
+    m, im, rec, shoot = knocker()
+    shoot(300)  # 成盒之前
+    shoot(360, "成盒")  # 成盒的那一张：中间那一行是被观战的人的
+    shoot(360)
+    for _ in range(4):
+        shoot(None)
+    shoot(None, "存活")  # 被复活（respawned）
+    shoot(480)  # 复活以后再记
+    kinds = [k for k in (e["kind"] for e in rec.events) if k in ("knock", "assist_knock")]
+    out[f"成盒观战：成盒那一张起就不记（观战杀手的第一张挂着杀手的'击倒'），被复活以后恢复记（{kinds}）"] = (
+        kinds == ["knock", "knock"])
+    m.close()
+
+    # 被复活时队友那一行还挂在画面中间（2026-12-06 06:13 那局 339.4 秒：成盒期间队友打倒了人，1 秒多以后复活）：
+    # 成盒观战那几秒一直记住了"那一行还在"，下一张不能当成新的一次记下来
+    m, im, rec, shoot = knocker()
+    shoot(300)  # 成盒之前自己击倒
+    shoot(None, "成盒")
+    for _ in range(6):
+        shoot(None)  # 成盒 1.8 秒：尾巴过了
+    for _ in range(2):
+        shoot(340)  # 队友打倒了人，中间那一行挂出来（不记）
+    shoot(340, "存活")  # 被复活：那一行还没消失
+    shoot(340)  # 下一张还是那一行
+    kinds = [k for k in (e["kind"] for e in rec.events) if k in ("knock", "assist_knock")]
+    out[f"成盒观战：被复活时队友那一行还挂着，不当成新的一次（{kinds}；只该有成盒前那一次）"] = kinds == ["knock"]
+    m.close()
+
+    # 被复活时还挂着的那一行是队友的"助攻，击倒"：不能拿它把成盒前自己那一次"击倒"改成助攻击倒（_track_knock 清掉 knock_event）
+    m, im, rec, shoot = knocker()
+    shoot(300)  # 成盒之前自己击倒（普通"击倒"）
+    shoot(None, "成盒")
+    for _ in range(6):
+        shoot(None)
+    for _ in range(2):
+        shoot(340, assist=True)  # 观战的队友那一行："助攻，击倒"（不记）
+    shoot(340, "存活", assist=True)  # 被复活：那一行还没消失
+    shoot(340, assist=True)
+    kinds = [k for k in (e["kind"] for e in rec.events) if k in ("knock", "assist_knock")]
+    out[f"成盒观战：被复活时挂着队友的'助攻，击倒'，成盒前自己那次还是击倒（{kinds}）"] = kinds == ["knock"]
     m.close()
 
     # 录不了：一局最多试两次（横幅、看到自己的界面），日志里只说一次，下一局再试
@@ -1570,6 +1708,15 @@ def knock_checks():
     return out
 
 
+def spectate_knock_checks():
+    """成盒（死亡）以后观战时，画面中间那一行的"击倒"是被观战的人的，不能记成自己的（should_watch_knock，
+    2026-12-02、12-06 的 4 个真实录像，11-10 本机录像）：只在存活 / 倒地时看，成盒以后不看。"""
+    import match_recording as mr
+    return {"成盒观战时看'击倒'：存活、倒地时看，成盒以后不看": (
+        mr.should_watch_knock(mr.STATE_ALIVE) is True and mr.should_watch_knock(mr.STATE_KNOCKED) is True
+        and mr.should_watch_knock(mr.STATE_DEAD) is False)}
+
+
 def window_checks():
     """开一个测试窗口：按进程号找到它（不打开那个进程）。内置 OBS 认这个窗口的事在 test_obs_engine。"""
     base = getattr(sys, "_base_executable", sys.executable)  # 虚拟环境的 python.exe 会再开一个真正的 Python：窗口在那个进程里
@@ -1871,6 +2018,7 @@ def main():
         checks = pure_checks(tmp)
         checks.update(favorite_checks(tmp))
         checks.update(ffmpeg_checks())
+        checks.update(find_ffmpeg_checks(tmp))
         checks.update(highlight_checks())
         checks.update(folder_checks(tmp))
         checks.update(save_folder_checks(tmp))
@@ -1881,6 +2029,7 @@ def main():
         checks.update(backlog_checks(tmp))
         checks.update(sidecar_checks(tmp))
         checks.update(knock_checks())
+        checks.update(spectate_knock_checks())
         ffmpeg = recorder.find_ffmpeg()
         if not ffmpeg:
             print("  （电脑上没有 ffmpeg：跳过真的录的那些）")

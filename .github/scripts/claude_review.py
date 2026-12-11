@@ -7,22 +7,70 @@
 """
 
 import asyncio
+import base64
+from collections.abc import Mapping
 import json
 import os
 import re
 import subprocess
 import sys
 from typing import Any
-
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeAgentOptions,
-    ResultMessage,
-    query,
-)
+from urllib.parse import quote
 
 SUMMARY_HEADER = "🤖 Claude 自动审查（仅供参考，合不合由维护者决定）"
 MAX_INLINE_COMMENTS = 10
+REDACTED = "[REDACTED]"
+
+_SECRET_ENV_NAMES = frozenset({"ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"})
+_SECRET_NAME_TOKENS = ("TOKEN", "SECRET", "API_KEY", "PASSWORD", "PRIVATE_KEY")
+_BENIGN_NAME_SUFFIXES = ("_NAME", "_PATH", "_DIR", "_COUNT")
+_SECRET_PATTERNS = (
+    re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"(?i)authorization:\s*(?:basic|bearer)\s+[A-Za-z0-9+/=._-]{16,}"),
+)
+
+
+def _iter_secret_values(env: Mapping[str, str]) -> list[str]:
+    values: list[str] = []
+    for key, raw in env.items():
+        if not raw or len(raw) < 8:
+            continue
+        upper = key.upper()
+        if upper.startswith("HAS_") or upper.endswith(_BENIGN_NAME_SUFFIXES):
+            continue
+        if upper in _SECRET_ENV_NAMES or any(tok in upper for tok in _SECRET_NAME_TOKENS):
+            values.append(raw)
+    return values
+
+
+def redact_secrets(text: str, env: Mapping[str, str] | None = None) -> str:
+    """在发布 PR 评论或打印日志前强制脱敏环境变量中的密钥及其常见编码变形。"""
+    if not text:
+        return text
+    source_env = os.environ if env is None else env
+    candidates: set[str] = set()
+    for secret in _iter_secret_values(source_env):
+        candidates.add(secret)
+        encoded = quote(secret, safe="")
+        if len(encoded) >= 8:
+            candidates.add(encoded)
+        b64 = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+        candidates.add(b64)
+        stripped = b64.rstrip("=")
+        if len(stripped) >= 8:
+            candidates.add(stripped)
+        if len(secret) >= 12:
+            candidates.add(secret[::-1])
+
+    result = text
+    for needle in sorted(candidates, key=len, reverse=True):
+        if needle in result:
+            result = result.replace(needle, REDACTED)
+    for pattern in _SECRET_PATTERNS:
+        result = pattern.sub(REDACTED, result)
+    return result
 
 REVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -180,7 +228,7 @@ def post_inline_comments(
     failed: list[dict[str, Any]] = []
     for item in inline_comments[:MAX_INLINE_COMMENTS]:
         path = str(item.get("path") or "").strip().lstrip("./")
-        body = str(item.get("body") or "").strip()
+        body = redact_secrets(str(item.get("body") or "").strip())
         try:
             line = int(item.get("line"))
         except (TypeError, ValueError):
@@ -211,7 +259,7 @@ def post_inline_comments(
         if proc.returncode != 0:
             print(
                 f"::warning::行内评论发送失败 ({path}:{line})，将并入总结评论："
-                f"{proc.stderr.strip()[:300]}",
+                f"{redact_secrets(proc.stderr).strip()[:300]}",
                 file=sys.stderr,
             )
             failed.append({"path": path, "line": line, "body": body})
@@ -219,17 +267,24 @@ def post_inline_comments(
 
 
 def post_summary_comment(repo: str, pr_number: str, summary: str) -> None:
+    safe_summary = redact_secrets(summary)
     proc = run_cmd(
         ["gh", "pr", "comment", pr_number, "--repo", repo, "--body-file", "-"],
-        input_text=summary,
+        input_text=safe_summary,
         check=False,
     )
     if proc.returncode != 0:
-        print(f"ERROR: 发送 PR 总结评论失败：{proc.stderr}", file=sys.stderr)
+        print(f"ERROR: 发送 PR 总结评论失败：{redact_secrets(proc.stderr)}", file=sys.stderr)
         sys.exit(1)
 
 
 async def run_review() -> None:
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ClaudeAgentOptions,
+        ResultMessage,
+        query,
+    )
     repo = os.environ["GITHUB_REPOSITORY"]
     pr_number = os.environ["PR_NUMBER"]
     base_ref = os.environ["BASE_REF"]
@@ -314,14 +369,14 @@ async def run_review() -> None:
     print(f"审查结束：subtype={subtype}, is_error={is_error}, turns={turns}, cost=${cost or 0:.4f}")
 
     if is_error:
-        result_text = str(getattr(result_msg, "result", "") or "")
+        result_text = redact_secrets(str(getattr(result_msg, "result", "") or ""))
         errors_list = getattr(result_msg, "errors", None) or []
         if api_errors:
-            print("API 错误列表：" + "; ".join(api_errors[:5]), file=sys.stderr)
+            print("API 错误列表：" + redact_secrets("; ".join(api_errors[:5])), file=sys.stderr)
         if result_text:
             print("报错详情：\n" + result_text[:1500], file=sys.stderr)
         if errors_list:
-            print("errors：\n" + "\n".join(str(e) for e in errors_list)[:1500], file=sys.stderr)
+            print("errors：\n" + redact_secrets("\n".join(str(e) for e in errors_list))[:1500], file=sys.stderr)
         sys.exit(1)
 
     structured = getattr(result_msg, "structured_output", None)

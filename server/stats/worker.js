@@ -46,6 +46,7 @@ import { PREDATOR_PATH, predator, refreshPredator } from "./predator.js";
 import { SCRIMS_PATH, refreshScrims, scrims } from "./scrims.js";
 import { WEEKLY_PATH, refreshExtra, weekly } from "./scrims_extra.js";
 import { rateKey } from "../relay/client_ip.js";
+import { readCappedText } from "../relay/body.js";
 import LEGEND_CONFIG from "../../config/legends.json" with { type: "json" };  // 全体玩家汇总的传奇名单（见 KNOWN_LEGENDS）
 
 const MAX_BODY = 256 * 1024;
@@ -229,9 +230,8 @@ function match(m) {
 
 async function readJson(request) {
   if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) throw new Bad();
-  if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) throw new Bad();
-  const raw = await request.text();
-  if (raw.length > MAX_BODY) throw new Bad();
+  const raw = await readCappedText(request, MAX_BODY);
+  if (raw === null) throw new Bad();
   const body = JSON.parse(raw);
   if (typeof body !== "object" || body === null || typeof body.id !== "string" || !ID.test(body.id)) throw new Bad();
   return body;

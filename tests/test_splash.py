@@ -19,13 +19,14 @@ from pathlib import Path
 from unittest import mock
 
 from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import panel_css
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont  # noqa: E402
+from PIL import Image, ImageChops, ImageFont  # noqa: E402
 
 import app_window  # noqa: E402
 import splash  # noqa: E402
 
-CSS = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+CSS = panel_css()
 BASE = (ROOT / "panel" / "templates" / "base.html").read_text(encoding="utf-8")
 CSS_NAMES = {"bg": "--bg", "titlebar": "--titlebar-bg", "border": "--border", "muted": "--muted", "track": "--nav-on-bg"}
 
@@ -155,6 +156,12 @@ def draw_checks():
         sc_minimize = 0xF020
         disabled_or_grayed = 0x0003  # GetMenuState 找不到命令会返回全 1，也会落在这里
         result["可以最小化"] = bool(menu) and not (user32.GetMenuState(menu, sc_minimize, 0) & disabled_or_grayed)
+        hwnd, win = wintypes.HWND(form.Handle.ToInt64()), app_window._user32
+        form.UpdateStyles()  # WinForms 把样式整体写回去
+        style = win.GetWindowLongPtrW(hwnd, app_window.GWL_STYLE)
+        result["冲不掉"] = style & app_window.NATIVE_STYLE == app_window.NATIVE_STYLE
+        win.SetWindowLongPtrW(hwnd, -20, win.GetWindowLongPtrW(hwnd, -20))  # 扩展样式原样写一遍：不能跟着加
+        result["扩展样式不动"] = not win.GetWindowLongPtrW(hwnd, -20) & app_window.NATIVE_STYLE
         sp = splash.Splash(form, "dark")
         sp.scale = 1.0  # 不管这台电脑的缩放，按 100% 画
         result["盖上了"] = form.Controls.Count == 1 and form.Controls[0].Equals(sp.box)  # pythonnet 每次包一层新的，不能用 is
@@ -200,6 +207,8 @@ def draw_checks():
     p, c = result["px"], splash.THEMES["dark"]
     return {
         "无边框窗口显示前已有可用的系统最小化命令": result["可以最小化"],
+        "WinForms 把样式整体写回去（UpdateStyles）也冲不掉": result["冲不掉"],
+        "别人改扩展样式时不插手": result["扩展样式不动"],
         "盖在窗口上（拿掉以前是窗口里唯一的控件）": result["盖上了"],
         "标题栏、下边框、底色的颜色对": (p["titlebar"], p["border"], p["bg"]) == (c["titlebar"], c["border"], c["bg"]),
         "中间画了图标（不是底色）": p["icon"] != c["bg"],
@@ -272,10 +281,97 @@ def focus_checks():
     return {"启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"]}
 
 
+def restore_checks():
+    api = app_window.WindowApi()
+    form = mock.Mock(Visible=True)
+    topmost = mock.PropertyMock(return_value=False)
+    type(form).TopMost = topmost
+    form.Handle.ToInt64.return_value = 42
+    api._window = mock.Mock(native=form)
+
+    def open_window(*, minimized, allowed):
+        win32 = mock.Mock()
+        win32.IsIconic.return_value = minimized
+        win32.SetForegroundWindow.return_value = allowed
+        with mock.patch.object(api, "_on_ui", side_effect=lambda callback: callback()), \
+             mock.patch.object(app_window, "_user32", win32):
+            api._bring_to_front()
+        return win32
+
+    restored = open_window(minimized=True, allowed=True)
+    visible = open_window(minimized=False, allowed=True)
+    denied = open_window(minimized=True, allowed=False)
+    flash = denied.FlashWindowEx.call_args
+    return {
+        "最小化时先用 SW_RESTORE 还原原来的状态，再请 Windows 激活窗口":
+        restored.mock_calls == [mock.call.IsIconic(42), mock.call.ShowWindow(42, app_window.SW_RESTORE),
+                                mock.call.SetForegroundWindow(42)],
+        "窗口已显示时只请求激活": visible.mock_calls == [mock.call.IsIconic(42), mock.call.SetForegroundWindow(42)]
+        and not form.Show.called and not form.Activate.called,
+        "托盘唤回时不临时置顶": not topmost.called,
+        "Windows 拒绝激活时停止任务栏闪烁": flash is not None
+        and flash.args[0]._obj.hwnd == 42 and flash.args[0]._obj.dwFlags == app_window.FLASHW_STOP,
+    }
+
+
+def maximized_client_checks():
+    params = app_window._NcCalcSizeParams()
+    params.rgrc[0] = wintypes.RECT(2551, -9, 4179, 2497)
+    work = wintypes.RECT(2560, 0, 4160, 2488)
+    win32 = mock.Mock()
+    win32.IsZoomed.return_value = True
+
+    def get_monitor(rect, _nearest):
+        return 7 if (rect._obj.left, rect._obj.right) == (2551, 4179) else 8
+
+    def get_info(monitor, info):
+        if monitor != 7:
+            return False
+        info._obj.rcWork = work
+        return True
+
+    win32.MonitorFromRect.side_effect = get_monitor
+    win32.GetMonitorInfoW.side_effect = get_info
+    with mock.patch.object(app_window, "_user32", win32):
+        app_window._frame_proc(42, app_window.WM_NCCALCSIZE, 1, ctypes.addressof(params), 0, 0)
+    rect = params.rgrc[0]
+    return {"最大化从托盘还原时，客户区使用窗口目标位置所在屏幕的工作区":
+            (rect.left, rect.top, rect.right, rect.bottom) == (work.left, work.top, work.right, work.bottom)}
+
+
+def navigation_recovery_checks():
+    api = app_window.WindowApi("http://127.0.0.1:5001/")
+    browser = mock.Mock(Source=mock.Mock(Scheme="http", Authority="127.0.0.1:5001"))
+    form = mock.Mock(browser=mock.Mock(webview=browser), Visible=True)
+    api._window = mock.Mock(native=form)
+    disconnected = mock.Mock(IsSuccess=False, WebErrorStatus="Timeout")
+    with mock.patch.object(api, "_on_ui", side_effect=lambda callback: callback()), \
+         mock.patch.object(app_window, "_user32", mock.Mock(IsIconic=lambda _hwnd: False)):
+        api._on_navigation_completed(browser, disconnected)
+        api._bring_to_front()
+        api._bring_to_front()
+        connection_retry = browser.Reload.call_count == 1
+        api._on_navigation_completed(browser, disconnected)
+        api._on_navigation_starting(browser, None)
+        api._bring_to_front()
+        pending = browser.Reload.call_count == 1
+        browser.Source.Authority = "127.0.0.1:5000"
+        api._on_navigation_completed(browser, disconnected)
+        api._bring_to_front()
+        same_origin = browser.Reload.call_count == 1
+    return {
+        "本机面板连接超时后从托盘唤回时重新加载一次": connection_retry,
+        "正在加载时唤回不重复刷新": pending,
+        "不同端口的连接失败不重试": same_origin,
+    }
+
+
 def main():
     print("Evo 窗口的启动画面：网页出来之前不是一块黑")
     checks = {}
     for part in (style_checks, theme_checks, layout_checks, font_checks, draw_checks, api_checks, focus_checks):
+        checks.update(part())
+    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks):
         checks.update(part())
     return report(checks)
 

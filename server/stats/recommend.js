@@ -18,6 +18,7 @@
 // 测试：node server/stats/test_recommend.mjs
 
 import { rateKey } from "../relay/client_ip.js";
+import { readCappedText } from "../relay/body.js";
 import { blocked, cleanText, digest } from "./feedback.js";
 
 export const RECOMMEND_PATH = "/v1/recommend";
@@ -155,9 +156,8 @@ async function limited(binding, request, env) {
 
 async function readJson(request) {
   if (!(request.headers.get("Content-Type") || "").startsWith("application/json")) throw new Bad();
-  if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) throw new Bad();
-  const raw = await request.text();
-  if (raw.length > MAX_BODY) throw new Bad();
+  const raw = await readCappedText(request, MAX_BODY);
+  if (raw === null) throw new Bad();
   const body = JSON.parse(raw);
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Bad();
   return body;
