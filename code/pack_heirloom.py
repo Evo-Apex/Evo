@@ -3,10 +3,10 @@
 import cv2
 import numpy as np
 
-from pack_ocr import _color_mask, _scaled_crop, _within, compact_text, trim_line, white_pixels
+from pack_ocr import _color_mask, _scaled_crop, _within, compact_text, crop_pixels, trim_line, white_pixels
 
 
-def has_heirloom(frame, page, reader, cfg):
+def has_heirloom(frame, page, reader, cfg, roi=None, *, fallback=True):
     """先查神话红底，再核对亮色文字中的碎片名称。"""
     rules = cfg["heirloom"]
     height, width = frame.shape[:2]
@@ -14,12 +14,16 @@ def has_heirloom(frame, page, reader, cfg):
     safe_width = min(width, round(height * ref_width / ref_height))
     safe_left = (width - safe_width) // 2
     # 超宽画面的标题可能跟着 16:9 安全区，也可能靠画面右边。
-    regions = [("safe", safe_left, safe_width)]
-    if page == "batch" and safe_left:
-        regions.append(("edge", 0, width))
     bounds = rules["batch_label_roi" if page == "batch" else "single_banner_roi"]
-    for anchor, left, span in regions:
-        area = _scaled_crop(frame, bounds, left, 0, span, height)
+    regions = []
+    if roi is not None:
+        x, y, w, h = roi
+        regions.append(("calibrated", safe_width, crop_pixels(frame, x, y, x + w, y + h)))
+    if fallback:
+        regions.append(("safe", safe_width, _scaled_crop(frame, bounds, safe_left, 0, safe_width, height)))
+    if fallback and page == "batch" and safe_left:
+        regions.append(("edge", width, _scaled_crop(frame, bounds, 0, 0, width, height)))
+    for anchor, span, area in regions:
         if not area.size:
             continue
         probe = cv2.resize(area, tuple(rules["probe_size"]), interpolation=cv2.INTER_NEAREST)
