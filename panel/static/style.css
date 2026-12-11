@@ -274,6 +274,27 @@ a.partner-btn { max-width: 100%; text-decoration: none; }
   background: var(--info-bg); border-radius: 6px; color: var(--info-text); }
 .banner-info svg { flex: none; }
 .banner-info form { margin: 0; }
+.cal-notices { display: contents; }
+.cal-onboarding { display: grid; gap: 12px; padding: 16px; border-color: var(--info-border); border-radius: 10px; }
+.cal-onboarding h2 { margin: 0; font-size: 18px; line-height: 1.5; }
+.cal-onboarding p { margin: 0; color: var(--muted); }
+.cal-onboarding-steps, .cal-onboarding-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cal-onboarding-steps { margin: 0; padding: 0; list-style: none; }
+.cal-onboarding-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--inset); font-size: 13px; }
+.cal-onboarding-step span { color: var(--muted); }
+.cal-onboarding-step:has(.is-ready) { border-color: var(--cal-border); background: var(--cal-bg); }
+.cal-onboarding-step .is-ready { color: var(--cal-text); }
+.cal-onboarding-actions .btn { min-height: 44px; }
+.cal-onboarding-actions .btn-primary { color: var(--p1-fg); }
+.cal-onboarding-actions .btn:focus-visible { outline: 2px solid var(--info-text); outline-offset: 2px; }
+.cal-onboarding-error { color: var(--bad); }
+.cal-res-banner { display: grid; gap: 4px; padding: 10px 16px; }
+.cal-res-banner p { margin: 0; }
+.cal-res-pending { margin: 0; padding-inline-start: 1.5em; }
+.cal-pack-prompt { padding: 12px 16px; border-inline-start: 3px solid var(--info-text); border-radius: 10px; }
+.cal-pack-prompt p { margin: 0; }
+.cal-onboarding[hidden], .cal-res-banner[hidden], .cal-pack-prompt[hidden] { display: none; }
 /* 公告卡片（_notice_center.html，notice_center.py；2026-12-07 取代顶部的公告提示条）：打开窗口时弹出的大卡片。
    左边的分栏和窗口侧边栏一个样子（底色、选中那一项的底色和左边的红色竖条）；右边标题、能滚动的内容、底下一行 */
 .dialog.nc-dialog { width: min(880px, calc(100vw - 48px)); height: min(600px, calc(100vh - 64px)); max-height: none; overflow: hidden;

@@ -262,6 +262,12 @@
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
       </form>
+      <div class="setting">
+        <div class="setting-text"><div class="setting-name">识别区域校准</div></div>
+        <div class="setting-actions">
+          <a class="btn" href="{{ url_for('ui_calibration.page') }}">打开校准中心</a>
+        </div>
+      </div>
       {# 截屏方式（2026-12-02 用户定的，wgc_capture.py）：默认截整个屏幕；只抓窗口在一些全屏、高刷新率的电脑上会让游戏卡（反馈版 #67、#78）。
          Windows 10 上只抓窗口有关不掉的黄框，不能选。名字下面不写说明（面板.md"设置名字下面不写说明"）。记录程序每隔几秒看一眼 #}
       <form method="post" action="{{ url_for('capture_method_setting') }}" class="setting" id="capture-form" data-autosave>

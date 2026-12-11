@@ -58,6 +58,7 @@ import panel_recordings
 import panel_seasons
 import panel_messages
 import panel_tools
+import panel_ui_calibration
 import phone_transfer
 import predator_line
 import radar
@@ -389,6 +390,8 @@ app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从�
 app.register_blueprint(panel_feedback.bp)  # "反馈"页面：反馈版，玩家发反馈、顶、举报（panel_feedback.py）
 app.register_blueprint(panel_recordings.bp)  # "录像"页面：整局录像的列表和播放（panel_recordings.py；内测中）
 app.register_blueprint(panel_tools.bp)  # "工具"页面：一页卡片，点进各个小工具（第一个是启动项；panel_tools.py）
+app.register_blueprint(panel_ui_calibration.bp)
+app.register_blueprint(panel_ui_calibration.api)
 app.register_blueprint(panel_messages.bp)  # "消息"页面：消息中心（公告、开播、新版本、电脑；panel_messages.py，记录在 messages.py）
 
 
@@ -438,6 +441,10 @@ def security_checks():
         abort(403)
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         abort(403)
+    if request.method == "POST" and request.blueprint in ("ui_calibration", "ui_calibration_api"):
+        # 读取表单口令前限制请求大小，给截图之外的表单字段留出空间。
+        limit = panel_ui_calibration.MAX_IMAGE_BYTES if request.endpoint == "ui_calibration.upload" else 0
+        request.max_content_length = limit + 1024 * 1024
     # 修改、删除必须带上口令（防止别的网页偷偷替你提交）
     if request.method == "POST" and not secrets.compare_digest(
         str(request.form.get("token") or "").encode(), app.config["TOKEN"].encode()
@@ -473,6 +480,7 @@ def template_globals():
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
         "token": app.config["TOKEN"],
+        "cal_onboarding": panel_ui_calibration.build_calibration_status(),
         "sidebar_auto_seconds": sidebar_auto_seconds(),
         "is_demo": Path(app.config["DB"]).name != storage.DB_PATH.name,
         "db_name": Path(app.config["DB"]).name,
