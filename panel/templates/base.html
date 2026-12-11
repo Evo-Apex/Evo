@@ -773,6 +773,9 @@
   })();
 </script>
 {% endif %}
+{# 刷新控件（_refresh.html）的逻辑：只在页面放了那个按钮时起作用，没放就是一进来就 return（2026-12-09）。
+   放这里引一次，各页只要写一行 {{ refresh_control() }}，不用每页抄一遍 #}
+<script src="{{ url_for('static', filename='refresh.js') }}" defer></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

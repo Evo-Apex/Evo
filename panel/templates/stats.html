@@ -4,6 +4,7 @@
 {% from "_radar.html" import radar_card, radar_script with context %}
 {% from "_curves.html" import spark_cell, spark_head, curve_card, curve_script %}
 {% from "_range.html" import range_seg, range_empty_text with context %}
+{% from "_refresh.html" import refresh_control %}
 {% block title %}数据 · Evo{% endblock %}
 
 {# 数据页"我的"：两列卡片（2026-10-28 用户决定），每张先列 peek 行、只放最要紧的几列；点卡片打开完整的表格
@@ -26,6 +27,8 @@
   {% else %}
   {% with everyone=False %}{% include "_stats_tabs.html" %}{% endwith %}
   {% endif %}
+  {# 刷新（2026-12-09）：和"我的 / 全体玩家 / 赛季"同一行，靠右；统计范围（range）、模式、part 都在网址里，重新打开照样是它 #}
+  {{ refresh_control() }}
 </div>
 
 {% if not total %}

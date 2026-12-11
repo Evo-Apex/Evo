@@ -2224,6 +2224,23 @@ def checks(extra=None):
         len(link) == 1 and link[0].startswith("/recordings/watch?v=") and "rec-link" not in rows.get(other, "-")
         and "看第" in rows.get(linked, ""))
 
+    # 刷新（2026-12-09 用户要的：停在战绩页时不用切到别的页再切回来）：战绩页、录像页的标题行末尾都有一个"刷新"，
+    # 都是 data-refresh-run 那个挂点，引的是 base.html 里的同一个 refresh.js（逻辑不抄到每页）；录像页旁边还有"自动刷新"的勾
+    listed = client.get("/recordings").get_data(as_text=True)
+    listed_fav = client.get("/recordings", query_string={"favorites": "1"}).get_data(as_text=True)
+    out["战绩页、录像页的标题行末尾都有\"刷新\"（图标 + 文字、真按钮，data-refresh-run 挂点；引的是同一个 refresh.js）"] = (
+        all("<span data-refresh-label>刷新</span>" in page and "data-refresh-run" in page
+            and 'type="button"' in page and page.count('src="/static/refresh.js"') == 1 for page in (raw, listed)))
+    out["战绩页的\"刷新\"在筛选那一排、录像页的在卡片标题那一排（\"打开文件夹\"旁边），两页旁边都有\"自动刷新\"的勾（默认关）"] = (
+        raw.index('<div class="filters">') < raw.index("data-refresh-run") < raw.index('<div class="card table-wrap">')
+        and listed.index('class="rec-head-side"') < listed.index("data-refresh-run")
+        < listed.index('<ul class="rec-grid"')
+        and "data-refresh-auto" in raw and "data-refresh-auto" in listed
+        and "自动刷新" in raw and "自动刷新" in listed
+        and "data-refresh-auto" not in client.get("/stats").get_data(as_text=True))
+    out["录像页\"只看收藏\"时也照样有\"刷新\"（筛选在网址里，重新打开还是只看收藏）"] = (
+        "data-refresh-run" in listed_fav and 'class="on" aria-current="page">只看收藏' in listed_fav)
+
     out.update(settings_checks(client, token, base))
     out.update(encoder_check_checks(client, token))
     out.update(clip_checks(client, token, base, conn))

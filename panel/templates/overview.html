@@ -4,6 +4,7 @@
 {% from "_radar.html" import radar_card, radar_script with context %}
 {% from "_range.html" import range_seg, range_empty_text with context %}
 {% from "_promo.html" import card_promo with context %}
+{% from "_refresh.html" import refresh_control %}
 {% block title %}总览 · Evo{% endblock %}
 
 {# 总览页（/）：段位卡片和 RP 走势、统计数字、地图轮换、最近对局、猎杀线、关注我、六维图、传奇表现 #}
@@ -31,6 +32,10 @@
 {% endmacro %}
 
 {% block content %}
+
+{# 刷新（2026-12-09）：总览页没有标题行，放最上面靠右，和其他页位置差不多。没有对局时也有——正在等着第一局记下来的时候最想要它。
+   range（本赛季 / 自选日期……）在网址里，重新打开照样是那个范围 #}
+<div class="page-tools">{{ refresh_control() }}</div>
 
 {# Evo 的程序文件夹写不进去（如解压到 C:\Program Files；paths.program_dir_unwritable，2026-12-01 用户要的、文案是用户写的）：
    内置 OBS 的设置、一键更新下载的文件都要放在程序文件夹里，录像和一键更新用不了。和下面"副屏"那条同样的样式、放在最上面，

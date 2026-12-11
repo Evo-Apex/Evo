@@ -545,3 +545,10 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; color: var(--muted); font-size: 13px; }
 .pager-buttons { display: flex; gap: 4px; }
 
+
+/* ---------- 刷新控件（_refresh.html、refresh.js） ---------- */
+/* 战绩页、录像页的标题行里，总览页 / 数据页最上面靠右。按钮、勾都沿用 .btn / .check 和主题变量（深浅两套都不用另写颜色），
+   图标用 currentColor。放不下时"自动刷新"换到下一行 */
+.refresh-box { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.refresh-icon { flex: none; }
+.page-tools { display: flex; justify-content: flex-end; }
