@@ -41,6 +41,7 @@ WS_CAPTION = 0x00C00000  # 有它 Windows 才放最小化 / 还原的动画
 WS_SYSMENU = 0x00080000  # Windows 要求最小化标记和系统菜单样式一起设置
 WS_MINIMIZEBOX = 0x00020000
 NATIVE_STYLE = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+WM_STYLECHANGING = 0x007C
 WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
 SWP_FRAME = 0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0010  # FRAMECHANGED，不动大小、位置、前后、焦点
@@ -312,7 +313,8 @@ def _set_corners(form, preference):
 
 @_SUBCLASSPROC
 def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
-    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。只管 WM_NCCALCSIZE：标题栏和边框不占地方，整个窗口都是网页。"""
+    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。管两件事：WM_NCCALCSIZE 让标题栏和边框不占地方，整个窗口都是网页；
+    WM_STYLECHANGING 让 _native_frame 加的样式冲不掉。"""
     if msg == WM_NCCALCSIZE and wparam:
         if _user32.IsZoomed(hwnd):  # 最大化时有标题栏样式的窗口会往屏幕外多出一圈边框：网页只占这块屏幕的工作区（不盖任务栏）
             params = _NcCalcSizeParams.from_address(lparam)
@@ -322,6 +324,9 @@ def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
             if _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
                 params.rgrc[0] = info.rcWork
         return 0
+    if msg == WM_STYLECHANGING and lparam and (wparam & 0xFFFFFFFF) == (GWL_STYLE & 0xFFFFFFFF):
+        # 谁要改窗口样式（WinForms 的 UpdateStyles() 会整体写回去），写进去之前先把这几个位补上，就冲不掉了
+        wintypes.DWORD.from_address(lparam + 4).value |= NATIVE_STYLE  # STYLESTRUCT：旧样式、新样式各 4 字节
     if msg == WM_NCDESTROY:
         _comctl32.RemoveWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID)
     return _comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)

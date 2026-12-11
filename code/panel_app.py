@@ -52,6 +52,7 @@ import panel_data
 import panel_esports
 import panel_feedback
 import panel_game_accounts
+import panel_packs
 import panel_promo
 import panel_recordings
 import panel_seasons
@@ -328,6 +329,7 @@ panel_common.app = app
 if panel_cloud is not None:
     app.register_blueprint(panel_cloud.bp)  # 账户页"微信小程序"：绑定、解绑、立即同步（panel_cloud.py）
 app.register_blueprint(panel_seasons.bp)  # 数据页的「赛季」标签：录入历史赛季数据（panel_seasons.py）
+app.register_blueprint(panel_packs.bp)  # 开箱流水、凭证和火花保底进度
 app.register_blueprint(panel_account.bp)  # 账户页：Evo 账户、云备份、游戏账号、换头像（panel_account.py；从侧边栏的账户块进）
 app.register_blueprint(panel_promo.bp)  # 赞助位：侧边栏小卡、总览页卡片（panel_promo.py；清单空着时不显示，promo_data.py）
 app.register_blueprint(panel_esports.bp)  # "电竞"页面：赛事列表，从这里进看直播页（panel_esports.py）
@@ -474,6 +476,8 @@ def ask_autostart():
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+panel_packs.account_view = account_view
+panel_packs.db = db
 
 
 def game_account_rows():

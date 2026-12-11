@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from flask import Blueprint, abort, flash, redirect, request, session, url_for
 
+import panel_packs
 import screenshots
 import storage
 from panel_common import (ACCOUNT_DISPLAY_NAME_MAX, BACK_PAGES, back_to_page, db, db_path, display_accounts,
@@ -36,6 +37,7 @@ def answer_name():
         return back_to_page()
     storage.answer_account(db(), new["id"], target["id"])
     set_account_display_name(new["id"], None)
+    panel_packs.retire_pity_base(db_path().name, new["id"], everyone, into=target["id"])
     flash(f"已合并：{name} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
     return back_to_page()
 
@@ -86,6 +88,7 @@ def move_name():
             storage.answer_name(db(), name, target["id"])
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
             set_account_display_name(owner["id"], None)
+            panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
     return redirect(url_for("account.page"))
 
@@ -121,12 +124,17 @@ def delete_account():
         return redirect(url_for("account.page"))
     backup = db_path().with_name(f"{db_path().name}.bak-account-{datetime.now():%Y%m%d-%H%M%S}")
     storage.backup_db(db(), backup)
-    rows, counts = storage.delete_account(db(), target["id"])
+    receipts = []
+    rows, counts = storage.delete_account(db(), target["id"], pack_receipts=receipts)
     set_account_display_name(target["id"], None)
+    panel_packs.retire_pity_base(db_path().name, target["id"], everyone)
+    panel_packs.discard_receipts(db(), receipts)
     shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)  # 局已经删了：别的局还在用的截图照样不删
     if session.get("account") == target["id"]:  # 正在看的就是它：换回默认（最近玩过的账号）
         session.pop("account")
-    also = "".join(f"、{n} {what}" for n, what in ((counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据")) if n)
+    also = "".join(f"、{n} {what}" for n, what in (
+        (counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据"), (counts["packs"], "次开箱记录")
+    ) if n)
     flash(f"已删除账号 {target['display_name']} 的 {counts['matches']} 局战绩{also}" + ("和这些局的截图" if shots else "")
           + f"。删除前的数据备份在 {backup}", "ok")
     return redirect(url_for("account.page"))

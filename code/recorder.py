@@ -56,11 +56,22 @@ def load_rules():
     return game_lang.load(CONFIG_NAME)
 
 
-def find_ffmpeg(preferred=None, data_dir=None):
-    """ffmpeg.exe 的路径，找不到返回 None。依次看：preferred（设置里记的）、Evo 自带的（安装包里
-    Evo\\ffmpeg\\ffmpeg.exe，tools/build_ffmpeg.py 编的精简版，0.7.0 起正式版也带）、数据文件夹里的 ffmpeg\\ffmpeg.exe、
-    环境变量 EVO_FFMPEG、PATH、winget 装的（Gyan.FFmpeg，开发时用）。GitHub 上的源码没有编好的：一般都找不到。"""
-    candidates = [preferred, str(paths.EXE_DIR / "ffmpeg" / "ffmpeg.exe")]
+def _log():
+    """写进 Evo 的运行记录（托盘程序的 logger）。"""
+    import logging
+
+    return logging.getLogger("evo").info
+
+
+def find_ffmpeg(data_dir=None):
+    """ffmpeg.exe 的路径，找不到返回 None。依次看：Evo 自带的（安装包里 Evo\\ffmpeg\\ffmpeg.exe，
+    tools/build_ffmpeg.py 编的精简版，0.7.0 起正式版也带）、数据文件夹里的 ffmpeg\\ffmpeg.exe、
+    环境变量 EVO_FFMPEG、PATH、winget 装的（Gyan.FFmpeg，开发时用）。GitHub 上的源码没有编好的：一般都找不到。
+
+    2026-12-06（维护者 #75 的意见）：以前第一个候选是设置里的 `recording_ffmpeg`，可 Evo 从来没写过这个键——
+    它只会被别人塞进数据文件夹的 settings.json 决定，而且白名单改个名就能绕过，所以**干脆不读它了**。
+    数据文件夹里的 `ffmpeg\\ffmpeg.exe` 照旧认：那是玩家自己放的。"""
+    candidates = [str(paths.EXE_DIR / "ffmpeg" / "ffmpeg.exe")]
     if data_dir:
         candidates.append(str(Path(data_dir) / "ffmpeg" / "ffmpeg.exe"))
     candidates += [os.environ.get("EVO_FFMPEG"), shutil.which("ffmpeg")]

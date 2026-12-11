@@ -281,7 +281,9 @@ def tool_checks():
     import tempfile
     import cv2
     import numpy as np
-    sys.path.insert(0, str(ROOT / "tools"))
+    from _bootstrap import add_tools_path
+
+    add_tools_path()
     import promo as promo_tool  # noqa: E402  tools/promo.py
     from release import Stop  # noqa: E402
     out = {}

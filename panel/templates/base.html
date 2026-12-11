@@ -70,9 +70,10 @@
 {% endif %}
 {% endif %}
 {% if move_result %}
-{# 刚搬过数据文件夹（data_move.after_start）：只显示这一次 #}
+{# 刚搬过数据文件夹（data_move.after_start）：只显示这一次。录像不跟着搬（2026-12-10）：旧位置有录像时说有几个、还在哪、怎么看到；
+   请玩家自己删旧数据的那两种，提醒别把录像一起删了 #}
 {% if move_result.ok %}
-<div class="flash flash-ok" role="status">数据文件夹已经{{ '改' if move_result.kept else '搬' }}到 <span class="move-path">{{ move_result.to }}</span>（<span class="num">{{ move_result.games }}</span> 局）。{% if move_result.kept %}原来位置的数据还在 <span class="move-path">{{ move_result.from }}</span>，不用了可以自己删掉。{% elif move_result.left %}旧位置有几样没删掉（{{ move_result.left|join('、') }}），可以自己删：<span class="move-path">{{ move_result.from }}</span>{% else %}旧位置的数据已经删掉。{% endif %}</div>
+<div class="flash flash-ok" role="status">数据文件夹已经{{ '改' if move_result.kept else '搬' }}到 <span class="move-path">{{ move_result.to }}</span>（<span class="num">{{ move_result.games }}</span> 局）。{% if move_result.kept %}原来位置的数据还在 <span class="move-path">{{ move_result.from }}</span>，不用了可以自己删掉。{% elif move_result.left %}旧位置有几样没删掉（{{ move_result.left|join('、') }}），可以自己删：<span class="move-path">{{ move_result.from }}</span>{{ '。' if move_result.videos }}{% else %}旧位置的数据已经删掉。{% endif %}{% if move_result.videos %}<span class="num">{{ move_result.videos }}</span> 个录像{% if move_result.kept or move_result.left %}也在那里，别一起删了。{% else %}没有搬，还在 <span class="move-path">{{ move_result.from }}\recordings</span>。{% endif %}{% if move_result.videos_movable %}想在录像页里看，把 recordings 文件夹剪切到新位置。{% endif %}{% endif %}</div>
 {% else %}
 <div class="flash flash-error" role="alert">数据文件夹改到了 <span class="move-path">{{ move_result.to }}</span>，但那里的数据库读不出来，旧位置 <span class="move-path">{{ move_result.from }}</span> 的数据没有删。请在"设置"里打开数据文件夹，把 logs 里的 evo.log 发给我们。</div>
 {% endif %}

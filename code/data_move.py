@@ -6,14 +6,19 @@
 1. 检查（check）：Apex 开着不搬（免得丢掉正在记录的这一局）；不能是现在的位置、不能在现在的数据文件夹里面
    （或反过来）、不能在程序文件夹里（换版本时会被一起删掉）；要能写入、空间够（数据大小 × 1.1 + 50 MB）。
    那里已经有 Evo 的数据：不合并、不覆盖，问用户"改用那份"还是取消（2026-10-20 用户决定）
-2. 搬（_run）：暂停记录 → 复制 Evo 自己的数据库、截图、运行记录、设置、自己选的提示音（数据库用 SQLite 的备份功能，其他文件逐个复制；
+2. 搬（_run）：暂停记录 → 复制 Evo 自己的数据库、截图、运行记录、设置、自己选的提示音、开箱截图（数据库用 SQLite 的备份功能，其他文件逐个复制；
    窗口的缓存 webview\\ 正在用，不搬；数据文件夹里别的东西不碰）→
    核对（每个文件的大小、数据库的局数和完整性）→ 在新位置写 _moved_from.json → 改指路文件（Evo.exe 旁边和
    %LOCALAPPDATA%\\Evo 里的 data_location.txt，见 paths.py）→ 打开新的 Evo（--wait-pid 等这个退出）→ 托盘程序退出。
    任何一步出错：删掉复制了一半的东西，指路文件不改，接着用原来的位置
 3. 新位置的 Evo 打开后（after_start）：数据库读得出来，就删掉旧位置里搬走的那些（只删搬走的和窗口缓存，别的不动；
-   文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）
+   文件夹空了也删掉），顶部提示一次（2026-10-20 用户决定：新位置打开成功后自动删）。`_moved_from.json` 先校验结构
+   （2026-12-06：`from` 只能是**有盘符**的本机路径（`paths.local_drive_absolute`：从 NAS 搬回本机时 NAS 上的旧数据
+   留着不删，删除不跨网络，顶部照样提示一次旧的还在哪）、里面有 `data\\evo.db`，`items` 只能是 ITEMS 里的名字，每项删之前再确认它就在旧文件夹里
+   ——数据文件夹可能整个来自别人的电脑，不能让它删数据文件夹以外的目录），不对就改名成 `.bad`、记一行日志、照常启动
 改用那里已有的数据（use_existing）：不复制，只改指路文件、重新打开；现在的数据留在原处，不删。
+录像（数据文件夹里的 recordings）不跟着搬、也不删，可能有几百 GB（2026-12-10 用户定的）：搬之前在设置页说一句，
+搬完顶部说有几个、还在哪、怎么在录像页里看到。
 只有打包好的 Evo 能搬（用源码运行时数据在安装版的数据文件夹，见 source_run.py）。
 """
 
@@ -34,7 +39,9 @@ import paths
 MARKER = "_moved_from.json"  # 搬完写在新位置：从哪里搬来的、搬了哪些（新的 Evo 打开后据此删旧的）
 # 只搬 Evo 自己的这几样，数据文件夹里别的东西不碰（万一数据文件夹指到了放着别的东西的地方）。
 # 窗口缓存 webview\\ 正在用，不搬（新位置会重新生成），旧的在新的 Evo 打开后删掉
-ITEMS = ("data", "captures", "logs", "settings.json", "sounds")  # sounds：设置页选的自己的提示音、调过音量的副本（sounds.py）
+# sounds：设置页选的自己的提示音、调过音量的副本（sounds.py）；packs：开箱截图（pack_storage.py）。
+# 往数据文件夹里放新东西时这里要加，卸载程序的名单（tools/evo.iss 的 RemoveData）也要加
+ITEMS = ("data", "captures", "logs", "settings.json", "sounds", "packs")
 SQLITE_TEMP = (".db-journal", ".db-wal", ".db-shm")  # 数据库的临时文件：数据库用备份功能复制，这些不要
 CHUNK = 1024 * 1024
 QUIT_DELAY = 1.5  # 秒：新的 Evo 打开后，旧的等一下再退出，让页面先显示"正在重新打开"
@@ -127,12 +134,9 @@ def target_for(chosen):
 
 
 def _inside(a, b):
-    """a 在 b 里面（或就是 b）。"""
-    try:
-        Path(a).resolve().relative_to(Path(b).resolve())
-        return True
-    except ValueError:
-        return False
+    """a 在 b 里面（或就是 b）。交给 paths.inside：先把 `\\\\?\\` / `\\\\.\\` 前缀去掉、normcase 再比，
+    `\\\\?\\C:\\…` 和 `C:\\…` 是同一个位置时"不能在程序文件夹里"照样拦得住（2026-12-06）。"""
+    return paths.inside(a, b)
 
 
 def _files(src):
@@ -149,6 +153,15 @@ def _files(src):
             files.append(p.relative_to(src))
             total += p.stat().st_size
     return files, total
+
+
+def recordings_in(folder):
+    """数据文件夹的 recordings（录像的默认位置）里有几个录像：它们不跟着搬，要告诉玩家。数不出来算 0。"""
+    import recorder  # 用到才导入：托盘程序启动时这个文件导入得很早
+    try:
+        return len(recorder.video_files(Path(folder) / "recordings"))
+    except OSError:
+        return 0
 
 
 def _existing_ancestor(path):
@@ -188,6 +201,9 @@ def check(chosen, current=None, exe_dir=None):
     if not target.is_absolute() or not target.drive:
         out["problem"] = "请写完整的路径，比如 D:\\Games"
         return out
+    if not paths.local_absolute(target):
+        out["problem"] = "请写成完整的路径，比如 D:\\Games（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
+        return out
     _, size = _files(current)
     out["size_mb"] = round(size / 2**20)
     if target.resolve() == current.resolve():
@@ -205,7 +221,7 @@ def check(chosen, current=None, exe_dir=None):
     try:
         free = shutil.disk_usage(_existing_ancestor(target)).free
     except OSError:
-        out["problem"] = f"找不到这个位置：{target.drive}"
+        out["problem"] = _not_found(target)
         return out
     out["free_gb"] = round(free / 2**30, 1)
     need = size * 1.1 + 50 * 2**20
@@ -218,6 +234,12 @@ def check(chosen, current=None, exe_dir=None):
     return out
 
 
+def _not_found(path):
+    """盘不在（打错盘符、U 盘拔了）、NAS 连不上时给用户看的话。"""
+    drive = Path(path).drive
+    return f"找不到 {drive[0].upper() + ' 盘' if drive.endswith(':') else drive}，请换一个位置"
+
+
 def _writable(target):
     """试着在 target 里建一个文件再删掉；不行返回原因。试的时候建的文件夹不留下。"""
     created = []
@@ -226,6 +248,8 @@ def _writable(target):
         missing = []
         p = folder
         while not p.exists():
+            if p.parent == p:  # 到最上面了还不在：没有这个盘，再往上找就停不下来了
+                return _not_found(p)
             missing.append(p)
             p = p.parent
         for p in reversed(missing):
@@ -287,6 +311,7 @@ def _run(src, target, use_existing, auto):
             items = move_files(src, target, progress=lambda done, total: _set(done=done, total=total),
                                on_verify=lambda: _set(phase="verifying"))
         _write_json(target / MARKER, {"from": str(src), "items": items, "keep_old": use_existing, "auto": auto,
+                                      "recordings": recordings_in(src),  # 现在就数：新的 Evo 不去连 NAS 上的旧位置
                                       "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
         write_pointers(target)
         _set(phase="restarting")
@@ -450,10 +475,7 @@ def remember_location(log, data_dir=None, source=None, local_dir=None, frozen=No
 
 
 def _same_path(a, b):
-    try:
-        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
-    except OSError:
-        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+    return paths.same_path(a, b)
 
 
 def relaunch(auto=False):
@@ -482,14 +504,30 @@ def relaunch_args(argv, keep_background):
 # ---------- 新的 Evo 打开后 ----------
 
 def after_start(log, data_dir=None):
-    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。"""
+    """新位置的 Evo 打开后调用（托盘程序启动时）：刚搬过家就删掉旧位置里搬走的东西，结果交给面板显示一次。
+    标记文件不对（2026-12-06：数据文件夹可能整个来自别人的电脑，这个文件里写什么就不能照什么做；
+    `from:null`、`items:[".."]`、绝对路径都不能让它删东西）就改名成 `.bad`、记一行日志、照常启动，不崩。
+    `from` 是网络路径（从 NAS 搬回来）时不算写错：一样都不删，当作"旧的留着"，顶部说一句。"""
     data_dir = Path(data_dir or paths.DATA_DIR)
     marker = data_dir / MARKER
-    info = _read_json(marker)
-    if info is None:
+    if not marker.exists():
         return
-    old = Path(info.get("from", ""))
+    info = _read_json(marker)
+    source = info.get("from") if isinstance(info, dict) else None
+    if _on_network(source):  # 从网络盘（NAS）搬回来：那边的旧数据留着不删、也不去连它，顶部照样说一句旧的还在哪
+        info["keep_old"] = True
+    else:
+        problem = "读不出来（不是 JSON）" if info is None else _marker_problem(info, source)
+        if problem:
+            _reject_marker(marker, log, problem)
+            return
+    old = Path(info["from"])
     message = {"ok": True, "to": str(data_dir), "from": str(old), "kept": bool(info.get("keep_old")), "left": []}
+    videos = info.get("recordings")
+    if type(videos) is int and videos > 0:  # 录像没有搬：顶部说有几个、还在哪
+        message["videos"] = videos
+        # 录像页看的是新位置的 recordings 时，才说"剪切到新位置"就能看到（设置里另选了录像保存位置的，剪过去也看不到）
+        message["videos_movable"] = not app_settings.get("recording_dir")
     try:
         games = _games(data_dir / "data" / "evo.db") if (data_dir / "data" / "evo.db").is_file() else 0
     except sqlite3.Error as e:
@@ -498,8 +536,8 @@ def after_start(log, data_dir=None):
         app_settings.set_value(RESULT_KEY, message)
         marker.unlink(missing_ok=True)
         return
-    if not info.get("keep_old") and str(old) and old.resolve() != data_dir.resolve():
-        left = delete_old(old, info.get("items", []))
+    if not info.get("keep_old") and not paths.same_path(old, data_dir):
+        left = delete_old(old, info.get("items", []), log=log)
         message["left"] = left
         log(f"数据文件夹：已经搬到 {data_dir}（{games} 局），删掉了旧位置 {old} 里的数据"
             + (f"；这些没删掉：{'、'.join(left)}" if left else ""))
@@ -511,12 +549,75 @@ def after_start(log, data_dir=None):
     marker.unlink(missing_ok=True)
 
 
-def delete_old(old, items, retry=DELETE_RETRY):
-    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。"""
+def _on_network(source):
+    """_moved_from.json 的 from 是不是网络路径（`\\\\NAS\\Evo`）：光看写法，不去连那台机器。"""
+    return isinstance(source, str) and paths.local_absolute(source) and not paths.local_drive_absolute(source)
+
+
+def _marker_problem(info, old):
+    """_moved_from.json 的结构对不对（2026-12-06）：不是 dict、from 不是本机盘符路径（`paths.local_drive_absolute`：
+    网络盘上的旧数据留着不删，删除不跨网络）、文件夹不在、里面没有 data\\evo.db（老的数据文件夹的样子）、
+    items 不是已知的那几个名字，都不算。对返回 None。"""
+    if not isinstance(info, dict):
+        return "不是 JSON 对象"
+    if old is None or not isinstance(old, str) or not paths.local_drive_absolute(old):
+        return f"from 不是本机盘符路径（{old!r}）"
+    folder = Path(old)
+    try:
+        if not folder.is_dir():
+            return f"from 指的文件夹不在了（{folder}）"
+        if not (folder / "data" / "evo.db").is_file():
+            return f"from 指的文件夹里没有 data\\evo.db（{folder}）"
+    except OSError as e:
+        return f"读不了 from 指的文件夹（{e}）"
+    items = info.get("items", [])
+    if not isinstance(items, list):
+        return "items 不是列表"
+    for item in items:
+        if not isinstance(item, str) or item not in ITEMS:
+            return f"items 里有不认得的名字（{item!r}）"
+        if item in (".", "..") or Path(item).is_absolute() or os.sep in item or (os.altsep and os.altsep in item):
+            return f"items 里有一项不是文件夹里的名字（{item!r}）"
+    return None
+
+
+def _reject_marker(marker, log, reason):
+    """标记文件不对：改名成 `.bad`（留着以后查），写一行日志，照常启动。"""
+    try:
+        bad = marker.with_name(marker.name + ".bad")
+        marker.replace(bad)
+        where = f"（改名为 {bad.name}）"
+    except OSError as e:
+        where = f"（改名没成功：{e}）"
+    log(f"数据文件夹：{marker} 里记的搬家信息不对（{reason}），不删任何东西{where}")
+
+
+def delete_old(old, items, retry=DELETE_RETRY, log=None):
+    """删掉旧位置里搬走的顶层项和窗口缓存（别的不动）；文件夹空了也删掉。返回没删掉的项。
+    每一项都要能对回 old 里的一项才删（2026-12-06：items 可能是别人写的 `..`、绝对路径，
+    `(old / item).resolve().parent` 不等于 `old.resolve()` 就跳过、记一行日志）。"""
     old = Path(old)
-    left = []
+    log = log or _log()
+    try:
+        base = old.resolve()
+    except OSError:
+        return list(items)
+    left, skip = [], []
     for name in [*items, "webview"]:
+        if not isinstance(name, str) or not name or name in (".", "..") or Path(name).is_absolute() \
+                or os.sep in name or (os.altsep and os.altsep in name):
+            skip.append(str(name))
+            continue
         path = old / name
+        try:
+            same_parent = path.resolve().parent == base
+        except OSError:
+            same_parent = False
+        if not same_parent:
+            skip.append(name)
+            if path.exists():  # 玩家把它做成了联接（如截图挪到别的盘）：不跟过去删，顶部说一声没删掉
+                left.append(name)
+            continue
         if not path.exists():
             continue
         deadline = time.monotonic() + retry
@@ -529,6 +630,8 @@ def delete_old(old, items, retry=DELETE_RETRY):
                     left.append(name)
                     break
                 time.sleep(0.5)
+    if skip:
+        log(f"数据文件夹：旧位置 {old} 里记的 {skip} 不是它里面的一项，不删")
     try:
         old.rmdir()  # 空了才删得掉（C 盘默认位置里留着指路文件，就不会空）
     except OSError:
