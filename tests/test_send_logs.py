@@ -1,6 +1,6 @@
 """设置页「发送日志」/「导出日志文件」（send_logs.py、面板的 /settings/send-logs、/settings/save-logs）。不用截图，不联网：统计服务器由本机的小服务器冒充。
 
-- 打包：带上 evo.log 和轮换下来的几个（新的在前），路径里的 Windows 用户名换成 ***；info.txt / info.json 有版本、系统、
+- 打包：带上 evo.log、packs.log 和轮换备份，路径里的 Windows 用户名换成 ***；info.txt / info.json 有版本、系统、
   显卡、显示器、Apex 视频设置、几项设置（Mirror酱 的 CDK、匿名编号、设备编号、关注的主播不带；OBS 的连接密码这类键名像密码的项，
   嵌套的也算，只留设没设）；写了问题描述才有 feedback.txt；太大时从最旧的日志开始丢
 - 发出去：POST /v1/logs，类型是 application/zip、带版本号，内容就是压缩包；回短码。发得太频繁（429）、太大（413）、
@@ -195,6 +195,27 @@ def pack_checks(info):
     out[f"太大时先丢 Evo 旧的日志，evo.log 和内置 OBS 的日志留着（{tight_names}）"] = (
         len(tight) <= len(data4) - 2000 and tight_names[0] == "evo.log" and "evo.log.3" not in tight_names
         and sum(n.startswith("obs_") for n in tight_names) == 4)
+
+    for name in ("packs.log", "packs.log.1", "packs.log.2", "packs.log.3", "packs.log.rotating", "packs.log.2.bak"):
+        body = "2026-12-10 01:00:00 凭证 C:\\Users\\测试用户名\\Evo\\packs\\image.webp\n"
+        (tmp / name).write_text(body + (os.urandom(4000).hex() if name.endswith(".3") else ""), encoding="utf-8")
+    data, files = send_logs.build_zip("", log_dir=tmp, info=info, obs_folder=obs)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        packed = {name: zf.read(f"evo_logs/{name}").decode("utf-8")
+                  for name, _ in files if name.startswith("packs.log")}
+    out["开箱日志及轮换备份随压缩包导出，每份都脱敏 Windows 用户名"] = (
+        list(packed) == ["packs.log", "packs.log.1", "packs.log.2", "packs.log.3"]
+        and all("测试用户名" not in text and r"C:\Users\***\Evo\packs" in text for text in packed.values()))
+    send_logs.MAX_ZIP = len(data) - 7000
+    try:
+        small, files = send_logs.build_zip("", log_dir=tmp, info=info, obs_folder=obs)
+    finally:
+        send_logs.MAX_ZIP = limit
+    kept = [name for name, _ in files]
+    out["主日志和开箱日志共用裁剪顺序，先去掉两者最旧备份，保留活动日志和 OBS 日志"] = (
+        len(small) <= len(data) - 7000 and kept[:2] == ["evo.log", "packs.log"]
+        and "evo.log.3" not in kept and "packs.log.3" not in kept
+        and sum(name.startswith("obs_") for name in kept) == 4)
     return out
 
 
@@ -411,10 +432,24 @@ def _panel_checks(base):
 
 
 def fetch_checks():
-    return {"下载脚本：短码大小写、空格、横线都认；有 I、L、O、0、1 或位数不对的不认": (
+    out = {"下载脚本：短码大小写、空格、横线都认；有 I、L、O、0、1 或位数不对的不认": (
         fetch_logs.normalize(" krn8-j5 ") == "KRN8J5" and fetch_logs.normalize("K7Q2F9") == "K7Q2F9"
         and fetch_logs.normalize("O0IL11") is None and fetch_logs.normalize("K7Q2F") is None
         and fetch_logs.normalize("K7Q2F9X") is None)}
+
+    def download(_code, dest, _local):
+        with zipfile.ZipFile(dest, "w") as zf:
+            for name in ("packs.log", "packs.log.1", "packs.log.rotating"):
+                zf.writestr(f"evo_logs/{name}", "2026-12-10 01:00:00 开箱已确认\n")
+        return True
+
+    with tempfile.TemporaryDirectory() as folder:
+        with mock.patch.object(fetch_logs, "download", side_effect=download), \
+             mock.patch.object(sys, "argv", ["fetch_logs.py", "K7Q2F9", "--out", folder]):
+            fetch_logs.main()
+        out["开发者下载工具解压开箱日志与轮换备份，跳过轮换中的临时文件"] = (
+            sorted(p.name for p in (Path(folder) / "evo_logs").iterdir()) == ["packs.log", "packs.log.1"])
+    return out
 
 
 def main():

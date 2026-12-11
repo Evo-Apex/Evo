@@ -305,7 +305,7 @@
       {# 更改数据位置（data_move.py）：平时收起；点了"下一步"检查过一次，回到这一页时展开、显示结果 #}
       <details class="move-data" id="data-move" {{ 'open' if move.check }}>
         <summary>更改数据位置…</summary>
-        <p class="setting-desc">数据库、截图、运行记录和设置一起搬，放在你选的文件夹下面的"{{ move.name }}"里。搬的时候 Evo 会关掉再自动打开，搬好后删掉旧位置的数据。</p>
+        <p class="setting-desc">数据库、截图、运行记录和设置一起搬，放在你选的文件夹下面的"{{ move.name }}"里。搬的时候 Evo 会关掉再自动打开，搬好后删掉旧位置的数据{{ '（录像不搬，也不删）' if move.videos }}。</p>
         {% if move.legacy %}
         <p class="setting-desc">数据还在 C 盘以前的默认位置。{% if move.auto_target %}Apex 没在运行时，Evo 会自动把它搬到程序旁边的 <span class="move-path">{{ move.auto_target }}</span>。{% elif move.auto_failed %}自动搬到程序旁边没成功（{{ move.auto_failed }}），可以在这里手动选一个位置。{% endif %}</p>
         {% endif %}
@@ -338,7 +338,7 @@
             <a class="btn-text" href="{{ url_for('settings') }}">取消</a>
           </div>
           {% else %}
-          <p>数据会搬到 <span class="move-path">{{ c.target }}</span>（{% if c.size_mb %}约 <span class="num">{{ c.size_mb }}</span> MB{% else %}不到 1 MB{% endif %}{% if c.free_gb is not none %}，那个盘还剩 <span class="num">{{ c.free_gb }}</span> GB{% endif %}）。搬的时候 Evo 会关掉再自动打开，搬好后删掉旧位置的数据。</p>
+          <p>数据会搬到 <span class="move-path">{{ c.target }}</span>（{% if c.size_mb %}约 <span class="num">{{ c.size_mb }}</span> MB{% else %}不到 1 MB{% endif %}{% if c.free_gb is not none %}，那个盘还剩 <span class="num">{{ c.free_gb }}</span> GB{% endif %}）。搬的时候 Evo 会关掉再自动打开，搬好后删掉旧位置的数据{{ '（录像不搬，也不删）' if move.videos }}。</p>
           <div class="setting-actions move-actions">
             <form method="post" action="{{ url_for('start_data_move') }}" data-busy="正在准备…" data-allow-foreground>
               <input type="hidden" name="token" value="{{ token }}">

@@ -133,8 +133,8 @@ def main():
     checks.update(format_checks())
     checks.update(windows_live_checks())
     print("pc_info 与 tester_info 单点收口测试")
-    return 0 if report(checks) else 1
+    return report(checks)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(0 if main() else 1)
