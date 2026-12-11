@@ -6,7 +6,7 @@
 - 头像（用户定的：只存在本机、不上传云端）：settings.json 的 avatar = {"kind", "value", "color"}：
   kind 是 letter（昵称的第一个字，默认）、legend（传奇头像，value 是 config/legends.json 的编号）、rank（段位徽章，value 是段位）、
   photo（自己的图片，存在数据库旁边的 avatar.png，256×256）。color 只对 letter、legend 有用（AVATAR_COLORS 里的一个）
-- 游戏账号的展示名、合并拆开、删除还是 panel_app 里原来的那几个路由（/accounts/...），做完跳回这一页
+- 游戏账号的展示名、合并拆开、删除是 panel_game_accounts.py 里的那几个路由（/accounts/...），做完跳回这一页
 - panel_app 在启动时把它要用的两样东西交给这里：game_accounts（现在的游戏账号列表）、db_name（数据库文件名，展示名按它分开存）
 """
 
@@ -27,7 +27,6 @@ from paths import CONFIG_DIR, DB_PATH, PANEL_DIR
 bp = Blueprint("account", __name__)
 
 AVATAR_KEY = "avatar"
-LOGIN_PROMPT_KEY = "account_login_prompt"  # 没登录时侧边栏的账户菜单里提示登录（默认开；用户 12-01 要的：可以在菜单里关掉，设置页再打开）
 PHOTO_PATH = DB_PATH.parent / "avatar.png"
 PHOTO_SIZE = 256
 MAX_PHOTO = 8 * 1024 * 1024
@@ -352,9 +351,10 @@ def merge():
         return _fail(AccountError(f"没合并成（{e}）"))
     finally:
         _restoring.release()
-    also = "".join(f"、{n} {what}" for n, what in ((done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据")) if n)
+    also = "".join(f"、{n} {what}" for n, what in (
+        (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "次开箱记录")) if n)
     text = (f"已合并：加进来 {done['matches']} 局{also}；这台电脑原来有的没动。合并前的数据库另存在 {done['saved']}"
-            if done["matches"] or done["lobby"] or done["seasons"] else "这份备份里的局这台电脑都有了，没有要加的")
+            if done["matches"] or also else "这份备份里的记录这台电脑都有了，没有要加的")
     flash(text, "ok")
     return _ok(text)
 
@@ -379,25 +379,6 @@ def default_view():
 
 
 def default_view_for(db):
-    """panel_app.account_view 用：这个数据库"打开 Evo 时先看"哪个（"all"、账号编号；None = 最近玩过的）。"""
+    """panel_common.account_view 用：这个数据库"打开 Evo 时先看"哪个（"all"、账号编号；None = 最近玩过的）。"""
     everything = app_settings.get(cloud_backup.DEFAULT_VIEW_KEY, {})
     return everything.get(db) if isinstance(everything, dict) else None
-
-
-# ---------- 登录提示 ----------
-
-def login_prompt():
-    """没登录时侧边栏的账户块写"未登录"、菜单里提示登录（默认开）。关了以后账户块写正在看的游戏账号，菜单里不再提示。"""
-    return app_settings.get(LOGIN_PROMPT_KEY, True) is not False
-
-
-@bp.post("/account/login-prompt")
-def login_prompt_setting():
-    """"关闭登录提示"（账户菜单里那一行，next 回到原来的页面）和设置页"常规"里的开关（on = 1 / 0）。"""
-    on = request.form.get("on") == "1"
-    app_settings.set_value(LOGIN_PROMPT_KEY, on)
-    flash("没登录时会在侧边栏提示登录。" if on else "好的，不再提示登录。以后可以在\"设置\"→\"常规\"里打开；登录还是在账户页（点左上角的头像）。", "ok")
-    target = request.form.get("next", "")
-    if not target.startswith("/") or target.startswith("//"):  # 只跳回本面板的页面
-        target = url_for("overview")
-    return redirect(target)

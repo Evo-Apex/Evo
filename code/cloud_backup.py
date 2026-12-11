@@ -35,12 +35,13 @@ from pathlib import Path
 import account
 import app_settings
 import game_detect
+import pack_storage
 import storage
 from account import AccountError
 from paths import DB_PATH
 
 LAST_KEY = "backup_last"                         # {"hash", "at", "matches", "size", "day"}
-DISPLAY_NAMES_KEY = "account_display_names"      # 同 panel_app.ACCOUNT_DISPLAY_NAMES_KEY：{数据库文件名: {账号编号: 展示名}}
+DISPLAY_NAMES_KEY = "account_display_names"      # 同 panel_common.ACCOUNT_DISPLAY_NAMES_KEY：{数据库文件名: {账号编号: 展示名}}
 DEFAULT_VIEW_KEY = "account_default_view"        # "打开 Evo 时先看"：{数据库文件名: "recent" | "all" | 账号编号}
 FIRST_DELAY, FIRST_DELAY_BACKGROUND = 120, 300
 CHECK_EVERY = 30 * 60
@@ -53,7 +54,8 @@ def _extras(db_path):
     names = app_settings.get(DISPLAY_NAMES_KEY, {})
     view = app_settings.get(DEFAULT_VIEW_KEY, {})
     return {"display_names": (names.get(db_path.name) if isinstance(names, dict) else None) or {},
-            "default_view": (view.get(db_path.name) if isinstance(view, dict) else None)}
+            "default_view": (view.get(db_path.name) if isinstance(view, dict) else None),
+            "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
 def make_archive(db_path=DB_PATH):
@@ -193,6 +195,8 @@ def _check(db_file):
 
 
 def _put_extras(extras, db_path):
+    bases = pack_storage.valid_pity_bases(extras.get("pack_pity_base"))
+    pack_storage.update_pity_bases(db_path.name, lambda current: bases)
     names = extras.get("display_names")
     if isinstance(names, dict):
         everything = app_settings.get(DISPLAY_NAMES_KEY, {})
@@ -291,8 +295,8 @@ def _merge_names(conn):
 
 
 def _merge_tables(conn):
-    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据加进 main。返回各加了几条。"""
-    counts = {"matches": 0, "lobby": 0, "seasons": 0}
+    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据和开箱流水加进 main。返回各加了几条。"""
+    counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
     have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
     children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
@@ -325,11 +329,20 @@ def _merge_tables(conn):
                 seen.add(key)
                 _copy_row(conn, "main.season_stats", row, season_cols)
                 counts["seasons"] += 1
+    counts["packs"] = pack_storage.merge_pack_batches(conn)
     return counts
 
 
 def _merge_display_names(extras, mapping, db_path):
-    """云端那份的展示名：这台电脑上对应的账号还没有展示名时才用（以这台电脑为准）。"""
+    """按账号映射合并展示名和开箱初始包数，保留这台电脑已设置的值。"""
+    source_to_local = {str(src): str(target) for src, target in mapping.items()}
+    source_to_local["default"] = "default"
+    bases = {source_to_local[key]: value
+             for key, value in pack_storage.valid_pity_bases(extras.get("pack_pity_base")).items()
+             if key in source_to_local}
+    if bases:
+        pack_storage.update_pity_bases(db_path.name, lambda current: {**bases, **current})
+
     names = extras.get("display_names")
     if not isinstance(names, dict):
         return
@@ -346,9 +359,9 @@ def _merge_display_names(extras, mapping, db_path):
 
 def merge(device, day, db_path=DB_PATH):
     """把云端的一份备份合并进这台电脑（用户 12-01 定的）：那一份里这台电脑没有的局加进来（连同队友、读数、武器），
-    回大厅读到的段位、赛季数据也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
+    回大厅读到的段位、赛季数据和开箱流水也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
     （_merge_names），展示名只补这台电脑没有的。合并前先另存这台电脑的数据库（evo.db.bak-merge-时间）。
-    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons": 各加了几条, "saved"}。出错抛 AccountError，
+    合完按合在一起的时间线重新跑一遍大厅校准。返回 {"matches", "lobby", "seasons", "packs": 各加了几条, "saved"}。出错抛 AccountError，
     这台电脑的数据库不动（合并在一个事务里，出错整个撤回）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能合并，关掉游戏再试")
