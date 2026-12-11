@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Evo{% endblock %}</title>
-<link rel="icon" href="{{ url_for('app_icon') }}">
+<link rel="icon" href="{{ url_for('app_icon', v=asset_tag) }}">
 <script>
   // 主题：记住上次的选择；没选过就跟随系统的深浅色
   (function () {
@@ -26,14 +26,15 @@
     } catch (e) {}
   })();
 </script>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>html,body{background:#0D0F13}html[data-theme="light"],html[data-theme="light"] body{background:#F6F6F3}</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=asset_tag) }}">
 </head>
 <body>
 {% if in_app %}
 {# Evo 窗口没有 Windows 自带的标题栏和边框：这条是自己的标题栏，四边和四角的细条用来改大小（见 app_window.py） #}
 <div class="titlebar">
   <div class="titlebar-drag" id="titlebar-drag">
-    <img src="{{ url_for('app_icon') }}" alt="" width="18" height="18">
+    <img src="{{ url_for('app_icon', v=asset_tag) }}" alt="" width="18" height="18">
     <span class="titlebar-name">EVO</span>
   </div>
   <button type="button" class="win-btn" data-win="minimize" aria-label="最小化" title="最小化">
@@ -303,7 +304,7 @@
   <div class="partner-body">
     <p class="partner-kicker">Evo 官方合作小程序</p>
     <h2 id="h-partner" tabindex="-1" autofocus>派圈助手</h2>
-    <div class="partner-qr"><img src="{{ url_for('static', filename=partner) }}" alt="派圈助手的小程序码" width="220" height="220"></div>
+    <div class="partner-qr"><img src="{{ url_for('static', filename=partner) }}" alt="派圈助手的小程序码" width="220" height="220" loading="lazy" decoding="async"></div>
     <p id="partner-desc" class="dialog-desc partner-howto">打开手机微信，点右上角的"+"→"扫一扫"</p>
     <div class="dialog-actions">
       <button type="button" class="btn" data-partner-close>关闭</button>
@@ -507,6 +508,8 @@
     side.addEventListener("focusout", hideTip);
     side.addEventListener("click", hideTip);
     side.addEventListener("scroll", hideTip);
+    var sideNav = side.querySelector(".nav");
+    if (sideNav) sideNav.addEventListener("scroll", hideTip);
     sync();
   })();
 

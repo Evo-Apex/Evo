@@ -36,7 +36,7 @@
 <header class="side" id="side">
   <div class="side-head">
     <div class="brand">
-      <img src="{{ url_for('app_icon') }}" alt="" width="30" height="30">
+      <img src="{{ url_for('app_icon', v=asset_tag) }}" alt="" width="30" height="30">
       <span class="brand-name">EVO</span>
     </div>
     <div class="side-head-btns">
@@ -153,7 +153,10 @@
         if (e.key === "Escape" && !menu.hidden) { open(false); chip.focus(); }
       });
       window.addEventListener("resize", function () { if (!menu.hidden) place(); });
-      document.getElementById("side").addEventListener("scroll", function () { if (!menu.hidden) place(); });
+      var sideEl = document.getElementById("side");
+      sideEl.addEventListener("scroll", function () { if (!menu.hidden) place(); });
+      var navEl = sideEl.querySelector(".nav");
+      if (navEl) navEl.addEventListener("scroll", function () { if (!menu.hidden) place(); });
       new MutationObserver(function () { if (!menu.hidden) place(); })
         .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     })();

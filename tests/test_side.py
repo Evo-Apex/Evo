@@ -177,6 +177,21 @@ def main():
     for invalid in (None, "5", True, -1, 601, {}):
         app_settings.set_value("sidebar_auto_seconds", invalid)
         out["0 秒关闭自动收起；旧设置损坏时安全回到关闭"] &= panel_app.sidebar_auto_seconds() == 0
+    out["收起时仅导航区内部滚动，底栏展开按钮常驻可见，应用内隐藏右侧原生滚动条"] = (
+        ".side-head, .acct-anchor, .side-foot { flex: none; }" in css
+        and re.search(r"\.nav \{[^}]*min-height: 0;[^}]*overflow-y: auto;", css) is not None
+        and re.search(r"\.in-app body \{[^}]*scrollbar-width: none;", css) is not None
+        and ".in-app body::-webkit-scrollbar { display: none; }" in css)
+    tag = panel_app.ASSET_TAG
+    bundled = client.get(f"/static/style.css?v={tag}")
+    html_resp = client.get("/settings")
+    html_text = html_resp.get_data(as_text=True)
+    out["版本化样式表合并单发且长期缓存，动态页禁止 BFCache 滞留，隐藏弹窗图懒加载"] = (
+        bundled.status_code == 200 and "@import url(" not in bundled.get_data(as_text=True)
+        and "immutable" in bundled.headers.get("Cache-Control", "")
+        and "no-store" in html_resp.headers.get("Cache-Control", "")
+        and f'style.css?v={tag}' in html_text
+        and 'wechat-pay.jpg" alt="开发者的微信收款码" width="276" height="375" loading="lazy"' in html_text)
     app_settings.set_value("sidebar_auto_seconds", 0)
     return report(out)
 
