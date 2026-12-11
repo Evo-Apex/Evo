@@ -1611,7 +1611,8 @@ def settings_checks(client, token, base):
             f"写着用 NVIDIA 显卡；显示画质、上限、位置（{said}）"] = (
             app_settings.get("recording_enabled") is True and said == "status:已开启" and ">实验<" in box
             and check == {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
-                          "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "why": None, "h264": "obs_nvenc_h264_tex", "av1": None}
+                          "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "why": None,
+                          "h264": "obs_nvenc_h264_tex", "hevc": None, "av1": None}
             and tried == [True] and "重新检测" not in box
             and "NVIDIA 显卡" in box and 'aria-checked="true"' in box and 'id="rec-size"' in box
             and "硬盘上限" in box and "保存位置" in box)
@@ -1650,14 +1651,17 @@ def settings_checks(client, token, base):
             and said_w.startswith("status:已保存") and '<option value="window" selected>' in box_w
             and app_settings.get("recording_source") == "window")
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
-        why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
-        out[f"H.264、AV1 两种（AV1 2026-11-26 加回来）：显示编码格式那一项，这台电脑的显卡编不了的 AV1 不能选（{codec}），"
-            f"原因写在说明下面、不写进选项（{why}）"] = (
+        hevc_opt = re.findall(r'<option value="hevc"[^>]*>[^<]*</option>', box)
+        why = re.findall(r'id="rec-codec-why">(.*?)</div>', box, re.S)
+        out[f"H.264、H.265、AV1 三种（H.265 2026-12-09 加、AV1 2026-11-26 加回来）：显示编码格式那一项，"
+            f"这台电脑的显卡编不了的 AV1 不能选（{codec}），H.265 也在（{hevc_opt}），原因写在说明下面、不写进选项（{why}）"] = (
             'id="rec-codec"' in box and len(codec) == 1 and "disabled" in codec[0] and "不能选" in codec[0]
-            and why and why[0].startswith("这台电脑的显卡编不了 AV1（要 RTX 40"))
+            and len(hevc_opt) == 1 and why and "AV1（要 RTX 40" in why[0])
         page = client.get("/settings").get_data(as_text=True)
-        out["页面脚本问 Evo 窗口（WebView2）放不放得了 AV1：放不了也变灰、写原因"] = (
-            "canPlayType('video/mp4; codecs=\"av01" in page and "AV1 视频扩展" in page)
+        out["页面脚本问 Evo 窗口（WebView2）放不放得了 AV1 / H.265：放不了也变灰、写原因（codec 串要写到 profile，"
+            "只写 hvc1 时 Chromium 一律回 no）"] = (
+            'codecs="av01.0.08M.08"' in page and "AV1 视频扩展" in page
+            and 'codecs="hvc1.1.6.L153.B0"' in page and "HEVC 视频扩展" in page)
         out["默认：1080p、60 帧、标准、H.264；画质四档按很高、高、标准、省空间排"] = all(re.search(p, box) for p in (
             r'<option value="1080p" selected>1080p（推荐）', r'<option value="60" selected>',
             r'<option value="standard" selected>标准（推荐）', r'<option value="h264" selected>H.264')) and (
@@ -1783,8 +1787,8 @@ def settings_checks(client, token, base):
         _, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         out[f"显卡编不了 AV1：提交了也不保存（{said}）"] = (
             said.startswith("alert:没保存：这台电脑的显卡编不了 AV1") and app_settings.get("recording_codec") == "h264")
-        _, said = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
-        out[f"配置里没有的编码格式（hevc）：不保存（{said}）"] = (
+        _, said = note(client, "/settings/recording/quality", {**good, "codec": "vvc"}, token)
+        out[f"配置里没有的编码格式（vvc）：不保存（{said}）"] = (
             said.startswith("alert:没保存：选项不对") and app_settings.get("recording_codec") == "h264")
         # 以前（Evo 自己用 ffmpeg 录时）检测的结果不算：打开设置页时重新检测一次；这台电脑编得了 AV1 时能选、保存
         machine["encoders"] = ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex", "obs_x264"]
@@ -1793,14 +1797,32 @@ def settings_checks(client, token, base):
         box = section(client.get("/settings").get_data(as_text=True))
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
         why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
-        out[f"以前用 ffmpeg 检测的结果不算：打开设置页问内置 OBS 重新检测（{tried}），编得了 AV1 就能选（{codec}），不写原因"] = (
+        out[f"以前用 ffmpeg 检测的结果不算：打开设置页问内置 OBS 重新检测（{tried}），编得了 AV1 就能选（{codec}），"
+            f"编不了的 H.265 仍写原因（{why}）"] = (
             tried == [True] and (app_settings.get(panel_recordings.CHECK_KEY) or {}).get("av1") == "obs_nvenc_av1_tex"
-            and len(codec) == 1 and "disabled" not in codec[0] and why == [""])
+            and len(codec) == 1 and "disabled" not in codec[0]
+            and why and "H.265（要 GTX 900" in why[0])
         box, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         want = panel_recordings.estimate(recorder.load_rules(), (1920, 1080), "720p", 30, "small", "av1", panel_recordings.limit_gb())
         out[f"选 AV1 保存（{said}），页面上选着 AV1，估算按 AV1 算（{want}）"] = (
             said.startswith("status:保存了") and app_settings.get("recording_codec") == "av1"
             and '<option value="av1" selected>AV1' in box and want in box)
+        note(client, "/settings/recording/quality", good, token)  # 改回 H.264
+        machine["encoders"] = ["obs_nvenc_hevc_tex", "obs_nvenc_h264_tex", "obs_x264"]
+        app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
+                                                            "encoders": machine["encoders"], "why": None,
+                                                            "h264": "obs_nvenc_h264_tex", "hevc": "obs_nvenc_hevc_tex", "av1": None})
+        full_h264 = client.get("/settings").get_data(as_text=True)
+        box_h264 = section(full_h264)
+        box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
+        out[f"默认 H.264 时 H.265 降级提示 hidden，切到 hevc 保存后显示且脚本绑定切换（{said_hevc}）"] = (
+            'id="rec-codec-hevc-note" hidden' in box_h264
+            and said_hevc.startswith("status:保存了")
+            and app_settings.get("recording_codec") == "hevc"
+            and 'id="rec-codec-hevc-note">' in box_hevc
+            and 'id="rec-codec-hevc-note" hidden' not in box_hevc
+            and 'getElementById("rec-codec-hevc-note")' in full_h264
+            and 'hevcNote.hidden = f.codec.value !== "hevc"' in full_h264)
         note(client, "/settings/recording/quality", good, token)  # 改回 H.264
         machine["encoders"] = ["obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
@@ -1972,7 +1994,7 @@ def encoder_check_checks(client, token):
             and "rec-blocked" not in box and "重新检测</button>" not in box and bool(switch) and "disabled" not in switch[0])
         said_log = lines[-1] if lines else ("", "")
         out[f"检测通过：evo.log 里也写一行，每种格式用哪个编码器（{said_log}）"] = said_log == (
-            "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、AV1 用 obs_nvenc_av1_tex")
+            "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、H.265 用 不能用、AV1 用 obs_nvenc_av1_tex")
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
         out[f"然后就能打开（{said}）"] = said == "status:已开启" and app_settings.get("recording_enabled") is True
         machine["started"] = False  # 内置 OBS 启动不了（被杀毒软件拦了之类）
