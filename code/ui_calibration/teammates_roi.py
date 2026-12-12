@@ -1,6 +1,8 @@
 """从本人卡片的像素框推算左右队友区域。"""
 
 import math
+import re
+from dataclasses import replace
 
 import game_lang
 
@@ -52,7 +54,6 @@ def derive_teammate_rois(field_rois: dict, image_size, cfg: dict | None = None,
     # 部分校准配置只有几行数字，仍可用同列的任一行估算 ID 的位置。
     row = next((name for name in ("respawns", "kda", "damage", "survival_time", "revives") if name in fields), None)
     id_dx = pid_x - official["kda"]["roi"][0]
-    id_w, id_h = max(pid_w, 340), max(pid_h, 54)
     result = {}
     for slot in TEAMMATE_SLOTS:
         dx = round(cfg["teammates"]["offsets"][slot] * sx)
@@ -65,7 +66,7 @@ def derive_teammate_rois(field_rois: dict, image_size, cfg: dict | None = None,
         if row:
             x = (kda or fields[row])[0] + dx + round(id_dx * sx)
             y = fields[row][1] + round((pid_y - official[row]["roi"][1]) * sy)
-            candidates["id"] = (x, y, round(id_w * sx), round(id_h * sy))
+            candidates["id"] = (x, y, round(pid_w * sx), round(pid_h * sy))
         for name in _SLOT_FIELDS:
             key = prefix + name
             roi = _clip(fields[key], bounds) if key in fields else None
@@ -74,3 +75,64 @@ def derive_teammate_rois(field_rois: dict, image_size, cfg: dict | None = None,
             if roi is not None:
                 result[key] = roi
     return result
+
+
+def align_teammate_id_boxes(img, engine, profile, cfg, center_transform, preserved=()):
+    """自动校准总结页时，把未人工确认的队友 ID 框垂直贴齐到实图文字行，消除纵轴缩放外推漂移。"""
+    from screens import FLAT
+    from summary_page import clean
+    from teammates import read_player_id
+
+    from .anchors import read_text_lines
+    from .geometry import image_to_normalized, normalized_to_image
+    from .resolver import unmap_box
+
+    size = profile.resolution
+    cx, cy_top, cw, ch = profile.content_rect
+    spec = cfg["teammates"]["player_id"]
+    lo, hi = spec["length"]
+    min_score = cfg["min_score"]
+    replace_map = cfg["replace"]
+    kda_item = profile.fields.get("kda")
+    kda_roi = normalized_to_image(kda_item.normalized_roi, size) if kda_item else None
+    origin = (tuple(pos - off for pos, off in zip(kda_roi[:2], kda_item.anchor_offset))
+              if kda_item and kda_item.anchor and kda_item.anchor_offset else None)
+    snapped_y, boxes = {}, {}
+    for name in ("teammate_left_id", "teammate_right_id"):
+        if name in preserved or name not in profile.fields:
+            continue
+        x, y, w, h = (round(v) for v in normalized_to_image(profile.fields[name].normalized_roi, size))
+        boxes[name] = (x, y, w, h)
+        pad_y = max(h, round(h * 1.4))
+        sy0, sy1 = max(cy_top, y - pad_y), min(cy_top + ch, y + h + pad_y)
+        sx0, sx1 = max(cx, x), min(cx + cw, x + w)
+        if sy1 <= sy0 or sx1 <= sx0 or img[sy0:sy1, sx0:sx1].var() < FLAT:
+            continue
+        best = None
+        for line in read_text_lines(engine, img, (sx0, sy0, sx1 - sx0, sy1 - sy0)):
+            if line.score < min_score:
+                continue
+            digits = max(re.findall(r"\d+", clean(line.text, replace_map)), key=len, default="")
+            if lo <= len(digits) <= hi:
+                _, ly, _, lh = line.box
+                center_y = ly + lh / 2
+                dist = abs(center_y - (y + h / 2))
+                if best is None or dist < best[0]:
+                    best = dist, center_y
+        if best is not None:
+            new_y = max(cy_top, min(cy_top + ch - h, round(best[1] - h / 2)))
+            candidate = (x, new_y, w, h)
+            if read_player_id(engine, img, spec["roi"], cfg, spec["length"], pixel_roi=candidate) is not None:
+                snapped_y[name] = new_y
+    if not snapped_y:
+        return profile
+    shared_y = round(sum(snapped_y.values()) / len(snapped_y))
+    updated = dict(profile.fields)
+    for name, (x, _, w, h) in boxes.items():
+        new_y = snapped_y.get(name, max(cy_top, min(cy_top + ch - h, shared_y)))
+        roi = (x, new_y, w, h)
+        item = updated[name]
+        offset = tuple(pos - start for pos, start in zip(roi[:2], origin)) if origin else item.anchor_offset
+        updated[name] = replace(item, normalized_roi=image_to_normalized(roi, size),
+                                base_roi=unmap_box(roi, center_transform), anchor_offset=offset)
+    return replace(profile, fields=updated)

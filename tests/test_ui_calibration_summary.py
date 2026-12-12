@@ -471,6 +471,39 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["placement"], rows[0]["kills"], rows[0]["damage"]), (4, 3, 1250))
 
+    def test_align_teammate_id_boxes_snaps_vertical_drift_and_respects_preserved(self):
+        """中卡纵轴推算上下漂移时，自动校准将配置高度的队友 ID 框贴齐实图文字行并保留人工确认框。"""
+        from ui_calibration.geometry import normalized_to_image
+        from ui_calibration.resolver import with_derived_teammates
+        from ui_calibration.teammates_roi import align_teammate_id_boxes
+
+        _, rois = summary_image(extra=True)
+        transform = official_summary_boxes(SIZE, "en")["kda"]["base_transform"]
+        base_profile = with_derived_teammates(profile("id-align", rois, language="en"), self.cfg, transform)
+        left_x, left_y, left_w, left_h = (round(v) for v in normalized_to_image(
+            base_profile.fields["teammate_left_id"].normalized_roi, SIZE))
+        right_x, _, _, _ = (round(v) for v in normalized_to_image(
+            base_profile.fields["teammate_right_id"].normalized_roi, SIZE))
+        self.assertEqual((left_w, left_h), (300, 38))
+        for shift in (-24, 24):
+            with self.subTest(shift=shift):
+                frame = np.zeros((SIZE[1], SIZE[0], 3), dtype=np.uint8)
+                target_y = left_y + shift
+                cv2.putText(frame, "ID: 016045689912345678901", (left_x + 6, target_y + 28),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+                aligned = align_teammate_id_boxes(frame, self.engine, base_profile, self.cfg, transform, ())
+                snapped_left = tuple(round(v) for v in normalized_to_image(
+                    aligned.fields["teammate_left_id"].normalized_roi, SIZE))
+                snapped_right = tuple(round(v) for v in normalized_to_image(
+                    aligned.fields["teammate_right_id"].normalized_roi, SIZE))
+                self.assertEqual(snapped_left[2:], (300, 38))
+                self.assertLessEqual(abs(snapped_left[1] - target_y), 6)
+                self.assertEqual(snapped_right, (right_x, snapped_left[1], 300, 38))
+                kept = align_teammate_id_boxes(
+                    frame, self.engine, base_profile, self.cfg, transform, ("teammate_left_id",))
+                self.assertEqual(kept.fields["teammate_left_id"].normalized_roi,
+                                 base_profile.fields["teammate_left_id"].normalized_roi)
+
 
 def main():
     return unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])).wasSuccessful()

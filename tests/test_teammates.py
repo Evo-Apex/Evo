@@ -301,11 +301,11 @@ def calibration_checks():
         "左右卡片按中卡宽度平移，ID 按配置偏移与行距缩放，显式框优先":
             set(boxes) == set(TEAMMATE_FIELD_NAMES) and boxes["teammate_left_kda"] == (290, 593, 240, 47)
             and boxes["teammate_right_kda"] == (1704, 593, 240, 47)
-            and boxes["teammate_left_id"] == (274, 1176, 453, 61)
+            and boxes["teammate_left_id"] == (274, 1176, 400, 43)
             and boxes["teammate_right_id"] == tuple(exact["teammate_right_id"])
             and custom_boxes["teammate_left_id"][1] == boxes["teammate_left_id"][1] + round(18 * (314 / 279))
-            and stretched_4k_boxes["teammate_left_id"] == (412, 1684, 680, 86)
-            and stretched_4k_boxes["teammate_right_id"] == (2532, 1684, 680, 86),
+            and stretched_4k_boxes["teammate_left_id"] == (412, 1684, 600, 61)
+            and stretched_4k_boxes["teammate_right_id"] == (2532, 1684, 600, 61),
         "裁掉越过有效画面左边的队友框":
             derive_teammate_rois(own, size, cfg, (300, 0, 2260, 1440))["teammate_left_kda"] == (300, 593, 230, 47),
         "外卡补读使用队友像素框且跳过最后两项":
