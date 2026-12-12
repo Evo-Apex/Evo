@@ -31,6 +31,7 @@ from unittest import mock
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import account
+import account_store
 import app_settings
 import cloud_backup
 import game_detect
@@ -290,6 +291,9 @@ def _raises(action, text):
 
 def backup_checks():
     out = {}
+    # 本段登录的用户与 account_checks 不是同一人，模拟首次在本机登录：先清主库归属键（登录即认领），
+    # 不然会被前面段落认领的主库路由到隔离库、用空库备份。
+    app_settings.remove(account_store.OWNER_KEY)
     db = storage.DB_PATH
     conn = storage.connect(db)
     for i in range(3):
@@ -419,6 +423,7 @@ def panel_checks():
     import panel_app
 
     out = {}
+    app_settings.remove(account_store.OWNER_KEY)  # 同 backup_checks：本段登录模拟首次登录，清掉前面段落的主库认领
     panel_app.app.config.update(DB=storage.DB_PATH, TESTING=True)
     token = panel_app.app.config["TOKEN"]
     client = panel_app.app.test_client()
@@ -600,6 +605,9 @@ def merge_checks():
     storage.answer_name(o, "Alt")  # 另一台电脑上小号是单独一个已确认的账号
     o.close()
 
+    # 同一测试进程里前面的段落已登录过别的模拟账户并认领过主库；本段模拟的是另一台电脑上首次登录的 me，
+    # 先清掉主库归属键，不然 merge() 会按当前登录路由到隔离库而不是本段准备的主库。
+    app_settings.remove(account_store.OWNER_KEY)
     Server.codes["me@qq.com"] = "123456"
     me = account.login("me@qq.com", "123456")
     device = "c" * 32

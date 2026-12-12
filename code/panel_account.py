@@ -164,7 +164,7 @@ def login():
         me = account.login(request.form.get("email", ""), request.form.get("code", ""), nickname=_nickname_hint())
     except AccountError as e:
         return _fail(e)
-    account_store.claim_primary_owner(me["id"])
+    account_store.claim_primary_owner(me["id"], force_when_empty=True)
     session.pop("account", None)
     old = g.pop("db", None)
     if old is not None:

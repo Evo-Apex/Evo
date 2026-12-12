@@ -78,35 +78,68 @@ def _row_account(row):
         return None
 
 
-def _same_owner(row, target_name, target_account=None):
-    """优先按 account_id 判定是否属于同一游戏账号，同名不同号绝不串线；兼容老库无 account_id。"""
+def _same_owner(row, target_name, target_account=None, *, legacy_only=False):
+    """按 account_id 判定同账号 legacy_only 只认未归属行"""
     row_acct = _row_account(row)
-    if target_account is not None and row_acct is not None:
-        return row_acct == target_account
-    if target_account is not None and row_acct is None:
-        return row["player_name"] is None
+    if legacy_only:
+        if target_name is None:  # 无名 legacy 桶 只处理还没认出名字的未归属行
+            return row_acct is None and row["player_name"] is None
+        return row_acct is None and _same_player(row["player_name"], target_name)
+    if target_account is not None:
+        if row_acct is not None:
+            return row_acct == target_account
+        return False  # 未归属行不进具体账号桶 防无名行被每个账号收走拼出假三连
     if target_account is None and row_acct is not None:
         return target_name is None or _same_player(row["player_name"], target_name)
     return _same_player(row["player_name"], target_name)
 
 
 def _owner_keys(rows, name=None, account_id=None):
+    """按归属分桶 已归属账号各一桶 未归属行单独 legacy 桶"""
     if account_id is not None:
-        return [(account_id, name)]
+        return [(account_id, name, False)]
     if name is not None:
-        return [(None, name)]
+        aids = sorted({_row_account(r) for r in rows
+                       if _row_account(r) is not None and r["player_name"] and storage.same_name(r["player_name"], name)})
+        keys = [(aid, None, False) for aid in aids]
+        if any(_row_account(r) is None and r["player_name"] and storage.same_name(r["player_name"], name) for r in rows):
+            keys.append((None, name, True))
+        return keys or [(None, name, False)]
     acct_ids = sorted({_row_account(r) for r in rows if _row_account(r) is not None})
-    keys = [(aid, None) for aid in acct_ids]
+    keys = [(aid, None, False) for aid in acct_ids]
     legacy_names = sorted({storage.name_key(r["player_name"]) for r in rows
                            if _row_account(r) is None and r["player_name"]})
-    keys += [(None, n) for n in legacy_names]
-    return keys or [(None, None)]
+    keys += [(None, n, True) for n in legacy_names]
+    if any(_row_account(r) is None and not r["player_name"] for r in rows):
+        keys.append((None, None, True))  # 无名未归属行单独一桶 只跟无名行对账
+    return keys or [(None, None, False)]
+
+
+def _unique_acct_in_rows(rows, name):
+    """名字只归属一个已锁定账号时返回其编号 否则 None"""
+    if not name:
+        return None
+    aids = {_row_account(r) for r in rows
+            if _row_account(r) is not None and r["player_name"] and storage.same_name(r["player_name"], name)}
+    return aids.pop() if len(aids) == 1 else None
+
+
+def _unique_acct_for_name(conn, name):
+    if not name:
+        return None
+    aids = set()
+    for table in ("lobby_readings", "matches"):
+        for r in conn.execute(f"SELECT account_id, player_name FROM {table} "
+                              "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
+            if storage.same_name(r["player_name"], name):
+                aids.add(r["account_id"])
+    return aids.pop() if len(aids) == 1 else None
 
 
 def calibrate(conn, reading, log=print):
     """reading：刚记下的大厅读数（read_at、player_name、account_id、rank_tier、rank_division、rank_progress、score）。
     先删掉读错的大厅读数，再核对 RP，最后补这个账号没有段位的局。"""
-    acct = _row_account(reading)
+    acct = _row_account(reading) or _unique_acct_for_name(conn, reading["player_name"])
     for line in drop_misreads(conn, reading["player_name"], account_id=acct):
         log(f"           {line}")
     _check_rp(conn, reading, log)
@@ -116,7 +149,7 @@ def calibrate(conn, reading, log=print):
 
 def _check_rp(conn, reading, log):
     name = reading["player_name"]
-    acct = _row_account(reading)
+    acct = _row_account(reading) or _unique_acct_for_name(conn, name)
     previous = [r for r in storage.lobby_readings(conn) if r["read_at"] < reading["read_at"]
                 and _same_owner(r, name, acct)]
 
@@ -178,7 +211,7 @@ def adjustments(lobby, games):
     for i, now in enumerate(lobby):
         if now["score"] is None:
             continue
-        now_acct = _row_account(now)
+        now_acct = _row_account(now) or _unique_acct_in_rows((*lobby, *games), now["player_name"])
         prev = next((lobby[j] for j in range(i - 1, -1, -1)
                      if lobby[j]["score"] is not None and lobby[j]["read_at"] < now["read_at"]
                      and _same_owner(lobby[j], now["player_name"], now_acct)), None)
@@ -239,9 +272,9 @@ def drop_misreads(conn, name=None, *, account_id=None):
                                        "WHERE ended_at IS NOT NULL ORDER BY ended_at") if m["mode"] in (None, modes.RANKED)]
     owners = _owner_keys(lobby, name=name, account_id=account_id)
     out, dropped = [], set()
-    for acct, who in owners:
-        rows = [r for r in lobby if _same_owner(r, who, acct) and r["reading_id"] not in dropped]
-        games = [m["ended_at"] for m in matches if _same_owner(m, who, acct)]  # 可能算排位的局结束的时间
+    for acct, who, legacy_only in owners:
+        rows = [r for r in lobby if _same_owner(r, who, acct, legacy_only=legacy_only) and r["reading_id"] not in dropped]
+        games = [m["ended_at"] for m in matches if _same_owner(m, who, acct, legacy_only=legacy_only)]  # 可能算排位的局结束的时间
         for before, mid, after in zip(rows, rows[1:], rows[2:]):
             if before["score"] != after["score"] or mid["score"] == before["score"] or mid["reading_id"] in dropped \
                     or seasons.of(before["read_at"]) != seasons.of(after["read_at"]) \
@@ -310,9 +343,9 @@ def fix_misread_ranks(conn, name=None, *, account_id=None):
     inferred, checked = _inferred(conn), checked_ranks(conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id)
     fixed, found = {}, []  # fixed：{编号: 改成的段}，往后、往前两遍共用
-    for acct, who in owners:
-        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct)]
-                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct)],
+    for acct, who, legacy_only in owners:
+        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct, legacy_only=legacy_only)]
+                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct, legacy_only=legacy_only)],
                         key=lambda e: e[:2])  # 同一秒的局算在大厅之前（和 calibrate 一样）
         found += _walk(events, True, inferred, checked, fixed)
         found += _walk(events[::-1], False, inferred, checked, fixed)
@@ -454,7 +487,7 @@ def _clear_window_fills(conn, ids):
         row = storage.get_match(conn, match_id)
         if row is None or not row["ended_at"]:
             continue
-        row_acct = _row_account(row)
+        row_acct = _row_account(row) or _unique_acct_in_rows(lobby, row["player_name"])
         mine = [r["read_at"] for r in lobby if _same_owner(r, row["player_name"], row_acct)]
         before = max((t for t in mine if t < row["ended_at"]), default="")
         after = min((t for t in mine if t >= row["ended_at"]), default="9999")
@@ -501,9 +534,9 @@ def _all_segments(conn, name=None, *, account_id=None):
     inferred = _inferred(conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id)
     out = []
-    for acct, who in owners:
-        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct)]
-                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct)],
+    for acct, who, legacy_only in owners:
+        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct, legacy_only=legacy_only)]
+                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct, legacy_only=legacy_only)],
                         key=lambda e: e[:2])  # 同一秒的局算在大厅之前（和 calibrate 一样）
         out += _segments(events, inferred)
     return out

@@ -257,6 +257,10 @@ def login(email, code, nickname=None):
                                        "device": device, "label": device_label(), "nickname": nickname or ""},
                  signed=False)
     _remember(reply["account"], reply["token"], device=device)
+    import account_store
+
+    # 登录即认领主库含空库 防后登者收养已写入的数据
+    account_store.claim_primary_owner(reply["account"]["id"], force_when_empty=True)
     return state()
 
 

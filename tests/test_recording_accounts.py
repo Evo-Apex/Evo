@@ -195,6 +195,13 @@ def main():
             and _group_id(vid_2) not in dry["ids"]
         )
 
+        # 按 ID 直达：在 acct_2 视图下拿 acct_1 录像的 id 看视频应 404、批量删除应跳过且文件还在
+        select(acct_2)
+        by_id_video = client.get(f"/recordings/video?v={_group_id(vid_1)}")
+        client.post("/recordings/delete-many", data={"token": token, "g": _group_id(vid_1)})
+        out["按 ID 直达录像按当前账号复核：他号视频 404、批量删除不越界删"] = (
+            by_id_video.status_code == 404 and vid_1.is_file())
+
         # 未归属视图 + 一键认领（受 CSRF 保护，伪造他号 group_id 被拒绝，认领后连高光 sidecar 一并写入）
         unowned_html = client.get("/recordings?unowned=1").text
         denied = client.post("/recordings/claim-unowned", data={"account": str(acct_2)})
@@ -212,18 +219,19 @@ def main():
             and _group_id(vid_1) not in unowned_html
             and denied.status_code == 403
             and forged.status_code == 302
-            and recording_accounts.extract_sidecar_account(highlights.read_meta(vid_1))["identity_key"] == steam_1.identity_key
+            and recording_accounts.extract_sidecar_account(highlights.read_meta(vid_1))["identity_short"] == steam_1.identity_key.split(":", 1)[1][:12]
+            and "identity_key" not in recording_accounts.extract_sidecar_account(highlights.read_meta(vid_1))
             and claimed.status_code == 200
             and _group_id(vid_unowned) in html_2_after
-            and side_full is not None and side_full["identity_key"] == steam_2.identity_key
-            and side_clip is not None and side_clip["identity_key"] == steam_2.identity_key
+            and side_full is not None and side_full["identity_short"] == steam_2.identity_key.split(":", 1)[1][:12]
+            and side_clip is not None and side_clip["identity_short"] == steam_2.identity_key.split(":", 1)[1][:12]
             and "unowned-banner" not in html_2_after
         )
 
         # Steam + EA 手动合并后，EA 录像自动归入合并后的 Steam 主档案
         client.post("/accounts/merge", data={"token": token, "source": str(acct_ea), "target": str(acct_1)})
         html_1_merged = select(acct_1)
-        out["合并 Steam 与 EA 账号后，原 EA 录像凭脱敏 identity_key 自动归入合并后的统一账号"] = (
+        out["合并 Steam 与 EA 账号后，原 EA 录像凭脱敏短指纹自动归入合并后的统一账号"] = (
             _group_id(vid_ea) in html_1_merged and _group_id(vid_1) in html_1_merged
         )
 
@@ -251,6 +259,21 @@ def main():
             and _group_id(vid_ea) not in html_b
             and _group_id(vid_unowned) not in html_b
         )
+
+    # 隔离库视角：sidecar 标着别的库名（evo.db）时优先判外部，不被同身份短指纹认作自家；
+    # 认领复核：短指纹命中他号（无 id）时不可认领（锁内复核同口径）。
+    with closing(storage.connect(db_a)) as conn:
+        accounts_a = storage.accounts(conn)
+    resolver_iso = recording_accounts.AccountResolver(
+        accounts_a, db_name=f"evo_{'b' * 32}.db", isolated=True)
+    foreign_item = {
+        "sidecar_account": {**meta_1, "evo_db": "evo.db"},
+        "match_account": None,
+    }
+    out["隔离库里他库标记的录像判外部、不被同身份短指纹认作自家"] = (
+        resolver_iso.resolve_item(foreign_item) == (None, True)
+        and not recording_accounts._meta_claimable(
+            {"match": {"account": {**meta_1}}}, resolver_iso, f"evo_{'b' * 32}.db", acct_2))
 
     return report(out)
 

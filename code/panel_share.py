@@ -8,7 +8,7 @@ from flask import Response, abort, render_template, request, url_for
 
 import storage
 from panel_charts import legend_bars, rank_card, rp_chart, rp_sum, stat_cards
-from panel_common import LEGEND_ICONS, Routes, account_view, db, display_player_name, signed
+from panel_common import LEGEND_ICONS, Routes, account_view, db, display_player_name, match_visible, signed
 from panel_ranges import MODES, day_start, today_matches
 from panel_rows import badge_class, dash
 from post_match import in_stats
@@ -140,7 +140,7 @@ def share_name_on():
 @routes.route("/share/match/<int:match_id>.svg")
 def share_match(match_id):
     row = storage.get_match(db(), match_id)
-    if row is None:
+    if row is None or not match_visible(row):
         abort(404)
     row_acct = row["account_id"] if "account_id" in row.keys() else None
     player = display_player_name(row["player_name"], account_id=row_acct) if share_name_on() else None

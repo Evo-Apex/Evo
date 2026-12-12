@@ -12,8 +12,10 @@
 
 import argparse
 import csv
+import itertools
 import re
 import sqlite3
+from contextlib import contextmanager
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -194,6 +196,34 @@ def _migrate(conn, step):
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
+_SP_COUNTER = itertools.count(1)
+
+
+@contextmanager
+def _savepoint_tx(conn):
+    """无事务时 BEGIN IMMEDIATE 已在事务中用 SAVEPOINT 嵌套不误提交不冲外层"""
+    if conn.in_transaction:
+        name = f"evo_sp{next(_SP_COUNTER)}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+            raise
+        else:
+            conn.execute(f"RELEASE {name}")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+
+
 def _upgrade(conn):
     """新数据库建表；旧数据库按 MIGRATIONS 一步步升级到 SCHEMA_VERSION。
     先锁住数据库再看版本号：面板和记录程序同时打开一个旧数据库时，只会升级一次；中途出错就整个撤回。"""
@@ -234,8 +264,19 @@ def connect(db_path=DB_PATH):
         _upgrade(conn)
     # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
     # 表已经在时 CREATE TABLE IF NOT EXISTS 什么都不做，也不写数据库。
+    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到
+    needs_repair = not (
+        game_accounts._has_table(conn, "game_accounts")
+        and game_accounts._has_column(conn, "matches", "account_id")
+        and game_accounts._has_column(conn, "lobby_readings", "account_id")
+        and game_accounts._has_column(conn, "season_stats", "account_id")
+        and game_accounts._has_column(conn, "pack_batches", "account_id")
+    )
     pack_storage.init_pack_tables(conn)
     game_accounts.init_tables(conn)
+    if needs_repair:
+        sync_names(conn)
+        game_accounts.backfill_legacy_accounts(conn)
     return conn
 
 
@@ -502,23 +543,47 @@ def delete_all_matches(conn):
 
 # ---------- 历史赛季（游戏里数据页上每个赛季的合计） ----------
 
-def _season_key(row):
-    """同一项：同一个账号（优先 account_id）、同一个账号名（不管空格）、同一个赛季、同一种（全部 / 排位 / 生涯）。"""
-    acct = row["account_id"] if isinstance(row, sqlite3.Row) and "account_id" in row.keys() else (
-        row.get("account_id") if isinstance(row, dict) else None
-    )
-    return acct, name_key(row["player_name"]), row["season"], row["kind"]
+def _season_account(row):
+    if isinstance(row, sqlite3.Row):
+        return row["account_id"] if "account_id" in row.keys() else None
+    return row.get("account_id") if isinstance(row, dict) else None
+
+
+def _unique_season_acct(conn, player_name):
+    """名字只归属一个账号时返回其编号 不带 account_id 的老调用靠它继承 同名多号不猜"""
+    if not player_name:
+        return None
+    key = untagged_key(player_name)
+    aids = {r["account_id"] for r in conn.execute("SELECT name_key, account_id FROM player_names")
+            if untagged_key(r["name_key"]) == key}
+    return aids.pop() if len(aids) == 1 else None
+
+
+def _same_season_row(a, b):
+    """同账号同赛季同种记录 两边有号按号 两边无号按名 混合判不同防删他号行"""
+    if a["season"] != b["season"] or a["kind"] != b["kind"]:
+        return False
+    a_acct, b_acct = _season_account(a), _season_account(b)
+    if a_acct is not None and b_acct is not None:
+        return a_acct == b_acct
+    if a_acct is None and b_acct is None:
+        return name_key(a["player_name"]) == name_key(b["player_name"])
+    return False
 
 
 def save_season_pending(conn, row):
     """记录程序读到一项：存成待核对（这一项已经有待核对的就换掉）。row 的键：player_name、season、kind、season_name、
     SEASON_FIELDS 里的项、approx（项的列表）、read_at、review_note、account_id。返回 stat_id。"""
-    key = _season_key(row)
+    inherited_acct = row.get("account_id") or _unique_season_acct(conn, row.get("player_name"))
+    row = {**row, "account_id": inherited_acct}
     for old in conn.execute("SELECT stat_id, account_id, player_name, season, kind FROM season_stats WHERE status = 'pending'"):
-        if _season_key(old) == key:
+        if _same_season_row(old, row):
+            if inherited_acct is None and old["account_id"] is not None:
+                inherited_acct = old["account_id"]
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))
     data = {k: row.get(k) for k in ("player_name", "season", "kind", "season_name", "read_at", "review_note",
                                      "account_id", *SEASON_FIELDS)}
+    data["account_id"] = inherited_acct
     data["approx"] = ",".join(row.get("approx") or ()) or None
     data["status"] = "pending"
     cur = conn.execute(f"INSERT INTO season_stats ({', '.join(data)}) VALUES ({', '.join('?' for _ in data)})",
@@ -549,8 +614,12 @@ def save_season(conn, stat_id, fields=None):
     if row is None:
         return False
     changed = {k: v for k, v in (fields or {}).items() if k in SEASON_FIELDS and v != row[k]}
+    eff_acct = _season_account(row) or _unique_season_acct(conn, row["player_name"])
     for old in conn.execute("SELECT stat_id, account_id, player_name, season, kind FROM season_stats WHERE status = 'saved'"):
-        if _season_key(old) == _season_key(row) and old["stat_id"] != stat_id:
+        old_acct = _season_account(old)
+        same = (eff_acct is not None and old_acct == eff_acct) or (
+            eff_acct is None and old_acct is None and name_key(old["player_name"]) == name_key(row["player_name"]))
+        if same and old["season"] == row["season"] and old["kind"] == row["kind"] and old["stat_id"] != stat_id:
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))
     edited = sorted(set(filter(None, (row["edited"] or "").split(","))) | set(changed))
     sets = {**changed, "status": "saved", "edited": ",".join(edited) or None}
@@ -613,6 +682,12 @@ def truncated_of(a, b):
 
 
 def sync_names(conn):
+    """登记新名字 逻辑见 _sync_names_inner 整体走 savepoint 事务"""
+    with _savepoint_tx(conn):
+        _sync_names_inner(conn)
+
+
+def _sync_names_inner(conn):
     """把对局里出现过、对照表里还没有的名字登记进去。
     只差空格、开头的战队标签、1 / l / I 的几种写法（name_match_key 一样）算同一个名字：新写法自动归到已有的账号，不问；
     还没有任何已确认的账号时，最早出现的那个名字直接确认（第一个账号不用问）；
@@ -646,8 +721,6 @@ def sync_names(conn):
             known.add(key)
             new.append(key)
     if not new:
-        if changed:
-            conn.commit()
         return
     game_accounts.prune_orphan_accounts(conn)
     next_id = game_accounts._next_account_id(conn)
@@ -665,7 +738,6 @@ def sync_names(conn):
                      (key, next_id, int(not have_confirmed)))
         matched[name_match_key(key)] = (next_id, int(not have_confirmed))
         next_id, have_confirmed = next_id + 1, True
-    conn.commit()
 
 
 def known_names(conn):
@@ -698,9 +770,9 @@ def answer_name(conn, name, account_id=None):
         account_id = current[0]
         if shared > 1:
             account_id = game_accounts._next_account_id(conn)
-    conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
-    game_accounts.sync_name_move(conn, key, old_id, account_id)
-    conn.commit()
+    with _savepoint_tx(conn):
+        conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
+        game_accounts.sync_name_move(conn, key, old_id, account_id)
 
 
 def answer_account(conn, account_id, into=None):
@@ -711,9 +783,9 @@ def answer_account(conn, account_id, into=None):
     if into is not None and into != account_id:
         game_accounts.merge_accounts(conn, account_id, into)
         return
-    conn.execute("UPDATE player_names SET confirmed = 1 WHERE account_id = ?", (account_id,))
-    conn.execute("UPDATE game_accounts SET confirmed = 1 WHERE account_id = ?", (account_id,))
-    conn.commit()
+    with _savepoint_tx(conn):
+        conn.execute("UPDATE player_names SET confirmed = 1 WHERE account_id = ?", (account_id,))
+        conn.execute("UPDATE game_accounts SET confirmed = 1 WHERE account_id = ?", (account_id,))
 
 
 def delete_account(conn, account_id, *, pack_receipts=None):

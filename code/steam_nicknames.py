@@ -5,6 +5,8 @@ from pathlib import Path
 
 import winreg
 
+from apex_config_files import ConfigError, _refuse_links
+
 
 MAX_BYTES = 1024 * 1024
 TOKEN = re.compile(r'\s+|//[^\r\n]*|[{}]|"(?:\\[^\r\n]|[^"\\\r\n])*"')
@@ -68,9 +70,10 @@ def login_list():
             continue
         path = Path(folder) / "config" / "loginusers.vdf"
         try:
+            _refuse_links(path)  # 文件夹或文件是链接就不跟随读取
             with path.open("rb") as file:
                 raw = file.read(MAX_BYTES + 1)
-        except FileNotFoundError:
+        except (ConfigError, FileNotFoundError):
             continue
         if len(raw) > MAX_BYTES:
             raise ValueError("Steam 昵称文件太大")

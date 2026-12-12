@@ -13,6 +13,7 @@ import account
 import account_store
 import app_settings
 import cloud_backup
+import cloud_sync
 import game_detect
 import match_sync
 import panel_app
@@ -39,6 +40,18 @@ def main():
 
     acct_a = {"id": "a" * 32, "email": "a@example.com", "nickname": "甲"}
     acct_b = {"id": "b" * 32, "email": "b@example.com", "nickname": "乙"}
+
+    # 0. 空主库认领竞态：甲先在空库登录应立即认领，乙随后登录只能走隔离库（不能等甲写入数据后被乙收养）
+    race_base = db_a.with_name("race_evo.db")
+    with mock.patch.object(account, "state", return_value=acct_a):
+        checks["空主库登录即认领：甲在空库登录后成为归属人并继续用主库"] = (
+            account_store.db_for(acct_a["id"], base=race_base).resolve() == race_base.resolve()
+            and account_store.primary_owner() == acct_a["id"]
+        )
+    with mock.patch.object(account, "state", return_value=acct_b):
+        checks["甲认领空主库后乙登录走隔离库，不收养甲的主库"] = (
+            account_store.db_for(acct_b["id"], base=race_base).name == f"evo_{acct_b['id']}.db"
+        )
 
     # 1. 甲在本机有战绩时登录 → 自动成为主库 evo.db 归属人
     with mock.patch.object(account, "state", return_value=acct_a):
@@ -148,6 +161,16 @@ def main():
             account_store.active_db(demo_db).resolve() == demo_db.resolve()
             and panel_common.db_path() == account_store.active_db(panel_app.app.config["DB"]).resolve()
         )
+
+    # 6. 微信云同步按库分键：主库绑定的状态/已发送文件不被隔离库共用（托盘同步不会把乙的同步指向甲的主库）
+    app_settings.set_value(cloud_sync.BOUND_KEY, True)
+    iso_b = db_a.with_name(f"evo_{acct_b['id']}.db")
+    checks["云同步绑定状态与已发送记录按数据库隔离（主库绑定不串到隔离库）"] = (
+        cloud_sync.bound(db_a) is True
+        and cloud_sync.bound(iso_b) is False
+        and cloud_sync._sent_path(iso_b) != cloud_sync.SENT_PATH
+        and cloud_sync._sent_path(iso_b).name == f"cloud_sent_evo_{acct_b['id']}.json"
+    )
 
     return report(checks)
 

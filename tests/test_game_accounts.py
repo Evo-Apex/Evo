@@ -61,8 +61,8 @@ def same_name_isolation_checks(out, folder):
     with closing(storage.connect(db)) as conn:
         acct_a = game_accounts.resolve_platform_account(conn, id_a, player_name="Twin")
         acct_b = game_accounts.resolve_platform_account(conn, id_b, player_name="Twin")
-        _match(conn, "Twin", "2026-12-01 20:00:00", account_id=acct_a, kills=5, rp_delta=50)
-        _match(conn, "Twin", "2026-12-01 20:30:00", account_id=acct_b, kills=1, rp_delta=-20)
+        mid_a = _match(conn, "Twin", "2026-12-01 20:00:00", account_id=acct_a, kills=5, rp_delta=50)
+        mid_b = _match(conn, "Twin", "2026-12-01 20:30:00", account_id=acct_b, kills=1, rp_delta=-20)
         storage.save_lobby(conn, {
             "read_at": "2026-12-01 19:50:00", "player_name": "Twin", "account_id": acct_a,
             "rank_tier": "黄金", "rank_division": "II", "rank_progress": 200, "score": 6200,
@@ -121,6 +121,21 @@ def same_name_isolation_checks(out, folder):
             and re.search(r'class="packs-spark-value"><span class="num">10<', html_a) is not None
             and re.search(r'class="packs-spark-value"><span class="num">3<', html_b) is not None
         )
+        # 按 ID 直达路由在 A 视图下不能碰 B 的局/赛季（战绩 update/delete、证据、分享卡、赛季 save/delete）
+        client.post("/account", data={"token": token, "account": str(acct_a), "next": "/matches"})
+        del_b = client.post(f"/matches/{mid_b}/delete", data={"token": token})
+        share_b = client.get(f"/share/match/{mid_b}.svg")
+        with closing(storage.connect(db)) as conn2:
+            stat_b = storage.season_rows(conn2, account_id=acct_b)[0]["stat_id"]
+        season_del_b = client.post(f"/seasons/{stat_b}/delete", data={"token": token})
+        with closing(storage.connect(db)) as conn2:
+            by_id_ok = (
+                del_b.status_code == 404
+                and share_b.status_code == 404
+                and storage.get_match(conn2, mid_b) is not None
+                and len(storage.season_rows(conn2, account_id=acct_b)) == 1
+            )
+        out["按 ID 直达战绩/赛季/分享卡按当前账号复核，他号记录不删不看"] = by_id_ok and season_del_b.status_code == 302
         # 删除 A 账号不能误伤同名 B 账号
         client.post("/accounts/delete", data={"token": token, "account": str(acct_a)}, follow_redirects=True)
     with closing(storage.connect(db)) as conn:
@@ -232,6 +247,8 @@ def cloud_merge_identity_checks(out, folder):
         ra = game_accounts.resolve_platform_account(conn, id_a, player_name="TwinCloud")
         _match(conn, "TwinCloud", "2026-12-04 21:00:00", account_id=ra, kills=9)
         _match(conn, "TwinCloud", "2026-12-04 21:30:00", account_id=rb, kills=4)
+        # 源库业务行引用了无档案行的孤儿编号 99：合并时必须重映射成新账号，不能按 99 直通进主库。
+        _match(conn, "GhostTwin", "2026-12-04 22:00:00", account_id=99, kills=7)
         pack_storage.insert_pack_batch(conn, 5, "传说", player_name="TwinCloud", account_id=ra,
                                        recorded_at="2026-12-04 21:05:00")
         pack_storage.insert_pack_batch(conn, 8, "史诗", player_name="TwinCloud", account_id=rb,
@@ -244,7 +261,9 @@ def cloud_merge_identity_checks(out, folder):
         acct_a = game_accounts.resolve_platform_account(conn, id_a)
         acct_b = game_accounts.resolve_platform_account(conn, id_b)
         out["跨电脑云备份合并优先按平台身份指纹精准对齐并重映射对局与开箱"] = (
-            merged["matches"] == 2 and merged["packs"] == 2
+            merged["matches"] == 3 and merged["packs"] == 2
+            and all(m["account_id"] != 99 for m in storage.all_matches(conn))
+            and any(m["kills"] == 7 and m["account_id"] not in (acct_a, acct_b) for m in storage.all_matches(conn))
             and acct_a != acct_b
             and sorted(m["kills"] for m in storage.all_matches(conn, account_id=acct_a)) == [2, 9]
             and sorted(m["kills"] for m in storage.all_matches(conn, account_id=acct_b)) == [4]
@@ -290,6 +309,89 @@ def collector_session_checks(out, folder):
         )
 
 
+def audit_regression_checks(out, folder):
+    """审计回归：校准全量路径不混算同名两号、赛季混合归属不判同、嵌套事务不误提交/不冲掉外层。"""
+    db = folder / "audit_regression.db"
+    id_1 = _ident("steam", "76561198000020001", "Twin")
+    id_2 = _ident("steam", "76561198000020002", "Twin")
+    with closing(storage.connect(db)) as conn:
+        acct_1 = game_accounts.resolve_platform_account(conn, id_1, player_name="Twin")
+        acct_2 = game_accounts.resolve_platform_account(conn, id_2, player_name="Twin")
+        # 同名两号大厅读数交错、中间一条未归属：全量 drop_misreads 的 legacy 桶不得混算并删掉 acct_2 的读数。
+        for read_at, acct, score in (
+                ("2026-12-01 10:00:00", acct_1, 1000), ("2026-12-01 11:00:00", None, 1000),
+                ("2026-12-01 12:00:00", acct_2, 9999), ("2026-12-01 13:00:00", acct_1, 1000)):
+            storage.save_lobby(conn, {
+                "read_at": read_at, "player_name": "Twin", "account_id": acct,
+                "rank_tier": "黄金", "rank_division": "II", "rank_progress": 100, "score": score})
+        calibration.drop_misreads(conn)
+        left = [(r["read_at"], r["account_id"]) for r in storage.lobby_readings(conn)]
+        out["校准全量路径不混算同名两号：acct_2 的大厅读数不被误删"] = (
+            ("2026-12-01 12:00:00", acct_2) in left)
+
+        # 赛季：acct_1 的 pending 行不能被同名未归属(account_id=None)的新行判同删掉/继承账号。
+        storage.save_season_pending(conn, {
+            "player_name": "Twin", "account_id": acct_1, "season": 31, "kind": "ranked",
+            "season_name": "S31", "games": 88, "read_at": "2026-12-01 10:05:00"})
+        storage.save_season_pending(conn, {
+            "player_name": "Twin", "season": 31, "kind": "ranked",
+            "season_name": "S31", "games": 12, "read_at": "2026-12-01 10:06:00"})
+        pending = storage.season_rows(conn, "pending")
+        out["赛季混合归属不判同：未归属行不删已归属同名行、数值不串号"] = (
+            len(pending) == 2
+            and {r["games"] for r in pending} == {88, 12}
+            and {r["account_id"] for r in pending} == {acct_1, None})
+
+        # 嵌套事务：resolve 的 persona 更新不能误提交外层；merge_accounts 在外层事务里调用不能报错冲掉外层。
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO game_accounts (account_id, confirmed, created_at) VALUES (900, 1, '2026-12-01 00:00:00')")
+        game_accounts.resolve_platform_account(
+            conn, platform_account.PlatformIdentity(
+                platform="steam", identity_key=id_1.identity_key, persona_hint="TwinChanged", source="test"),
+            player_name="Twin")
+        conn.rollback()
+        marker_gone = conn.execute("SELECT COUNT(*) FROM game_accounts WHERE account_id = 900").fetchone()[0] == 0
+        persona_back = conn.execute(
+            "SELECT persona_hint FROM account_identities WHERE identity_key = ?", (id_1.identity_key,)).fetchone()[0] == "Twin"
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO game_accounts (account_id, confirmed, created_at) VALUES (901, 1, '2026-12-01 00:00:00')")
+        merged_in_tx = game_accounts.merge_accounts(conn, acct_2, acct_1)
+        conn.rollback()
+        out["嵌套事务安全：resolve 不误提交外层、merge 不报错且回滚干净"] = (
+            marker_gone and persona_back and merged_in_tx
+            and conn.execute("SELECT COUNT(*) FROM game_accounts WHERE account_id = 901").fetchone()[0] == 0
+            and len(storage.accounts(conn)) == 2)
+
+        # 无名未归属行不进任何账号桶：无名 NULL 三连 + 两号具名读数交错时，他号合法读数不能被拼成假误读删掉。
+        for read_at, name, acct, score in (
+                ("2026-12-02 10:00:00", None, None, 1000), ("2026-12-02 11:00:00", "Foo", acct_1, 1000),
+                ("2026-12-02 12:00:00", None, None, 1500), ("2026-12-02 13:00:00", "Foo", acct_2, 2000),
+                ("2026-12-02 14:00:00", None, None, 1000)):
+            storage.save_lobby(conn, {
+                "read_at": read_at, "player_name": name, "account_id": acct,
+                "rank_tier": "黄金", "rank_division": "II", "rank_progress": 100, "score": score})
+        calibration.drop_misreads(conn)
+        scores = {(r["read_at"], r["score"]) for r in storage.lobby_readings(conn)}
+        out["无名未归属大厅行单独对账、不进账号桶：acct_2 的 2000 不被当误读删除"] = (
+            ("2026-12-02 13:00:00", 2000) in scores)
+
+        # 关掉平台识别：PlatformSession 立刻清缓存身份，PostMatch 清旧号与旧名字（不再续写旧号归属）。
+        sess = game_accounts.PlatformSession(conn, log=lambda _: None, detector=lambda: id_1)
+        locked_once, _, _ = sess.refresh(force=True, player_name="Twin")
+        platform_account.set_enabled(False)
+        try:
+            cleared_acct, cleared_ident, cleared_changed = sess.refresh(player_name="Twin")
+        finally:
+            platform_account.set_enabled(True)
+        pm = post_match.PostMatch(conn, log=lambda _: None)
+        pm.set_account_id(acct_1)
+        pm.player_name = "Twin"
+        pm.set_account_id(None)
+        out["关闭平台识别后会话清身份、PostMatch 清旧号与旧名"] = (
+            locked_once == acct_1 and cleared_acct is None and cleared_ident is None and cleared_changed
+            and pm.account_id is None and pm.player_name is None)
+
+
 def main():
     print("游戏账号一等档案与多账号隔离（Schema v11）")
     out = {}
@@ -300,6 +402,7 @@ def main():
     unowned_pack_claim_checks(out, folder)
     cloud_merge_identity_checks(out, folder)
     collector_session_checks(out, folder)
+    audit_regression_checks(out, folder)
     return report(out)
 
 

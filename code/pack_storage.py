@@ -438,8 +438,9 @@ def merge_pack_batches(conn, account_map=None):
     pack_cols = [column for column in main_cols if column in src_cols]
 
     def _mapped_acct(row):
+        # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
         aid = _row_account(row)
-        return account_map.get(aid, aid) if aid is not None else None
+        return account_map.get(aid) if aid is not None else None
 
     def _copy_src(row):
         overrides = {"account_id": _mapped_acct(row)} if "account_id" in pack_cols else None
@@ -468,6 +469,14 @@ def merge_pack_batches(conn, account_map=None):
                         src_to_main[si] = mi
                         used_main.add(mi)
                         break
+        # 命中的行主库还没归属时采纳源行账号 不然永远算未归属
+        adopted = {}
+        for si, mi in src_to_main.items():
+            s_acct = _mapped_acct(group[si])
+            if s_acct is not None and _row_account(main_rows[mi]) is None:
+                adopted[main_rows[mi]["batch_id"]] = s_acct
+                conn.execute("UPDATE main.pack_batches SET account_id = ? WHERE batch_id = ?",
+                             (s_acct, main_rows[mi]["batch_id"]))
         unmatched_src = [si for si in range(len(group)) if si not in src_to_main]
         if not unmatched_src:
             continue
@@ -492,7 +501,9 @@ def merge_pack_batches(conn, account_map=None):
         conn.execute(f"DELETE FROM main.pack_batches WHERE batch_id IN ({','.join('?' * len(ids))})", ids)
         for origin, row in merged:
             if origin == "main":
-                _copy_pack_row(conn, row, main_cols)
+                # 重排用旧快照重插 刚采纳的账号要带上 不然又变未归属
+                overrides = {"account_id": adopted[row["batch_id"]]} if row["batch_id"] in adopted and "account_id" in main_cols else None
+                _copy_pack_row(conn, row, main_cols, overrides)
             else:
                 _copy_src(row)
         added += len(unmatched_src)

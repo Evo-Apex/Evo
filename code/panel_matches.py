@@ -13,7 +13,7 @@ import panel_recordings
 import screenshots
 import seasons
 import storage
-from panel_common import Routes, account_view, db, display_player_name, signed, time_text
+from panel_common import Routes, account_view, db, display_player_name, match_visible, signed, time_text
 from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, choose_mode, range_season, range_titles, ranges_now
 from panel_rows import EDITABLE, mate_view, view
 from panel_share import share_options
@@ -183,7 +183,7 @@ def match_range(args, open_id=None, only_review=False):
         return "all"
     if open_id is not None:
         row = storage.get_match(db(), open_id)
-        stamp = row["ended_at"] if row else None
+        stamp = row["ended_at"] if row is not None and match_visible(row) else None
         for key in ("season", "last"):
             number = range_season(key)
             if number is not None and seasons.contains(number, stamp):
@@ -209,6 +209,8 @@ def back_to_list(**changes):
 def update(match_id):
     fields, errors = {}, []
     row = storage.get_match(db(), match_id)
+    if row is not None and not match_visible(row):
+        abort(404)
     # 模式、地图从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了）时，没改也照样收
     for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS)):
         if name not in request.form:
@@ -279,6 +281,8 @@ def update(match_id):
 
 @routes.post("/matches/<int:match_id>/delete")
 def delete(match_id):
+    if not match_visible(storage.get_match(db(), match_id)):
+        abort(404)
     deleted = screenshots.discard(db(), storage.get_match(db(), match_id), removing=True)
     storage.delete_match(db(), match_id)
     flash(f"已删除第 {match_id} 号对局" + ("和它的截图" if deleted else ""), "ok")
@@ -289,7 +293,7 @@ def delete(match_id):
 def evidence(match_id):
     """显示某一局的识别依据截图。只能看数据库里登记过的截图，不能随意读电脑上的文件。"""
     row = storage.get_match(db(), match_id)
-    if row is None or not row["evidence_path"]:
+    if row is None or not match_visible(row) or not row["evidence_path"]:
         abort(404)
     path = data_absolute(row["evidence_path"])  # 相对路径按数据文件夹找
     if not in_captures(path) or not path.is_file():  # 只发截图文件夹里的文件

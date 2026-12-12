@@ -145,6 +145,19 @@ def account_view():
     return view
 
 
+def match_visible(row):
+    """按当前账号视图复核这局是否可见 与列表同一规则"""
+    if row is None:
+        return False
+    acct_id = account_view()["account_id"]
+    if acct_id is None:
+        return True
+    try:
+        return "account_id" in row.keys() and row["account_id"] == acct_id
+    except (TypeError, AttributeError):
+        return False
+
+
 def account_display_names():
     """当前数据库的账号编号 → 自定义展示名。按数据库文件名分开，演示数据不会串到正式数据。"""
     all_names = app_settings.get(ACCOUNT_DISPLAY_NAMES_KEY, {})

@@ -37,7 +37,9 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
+import account_store
 import app_settings
 import net_route
 import ranks
@@ -89,8 +91,35 @@ def tz_minutes():
 
 # ---------- 状态 ----------
 
-def bound():
-    return app_settings.get(BOUND_KEY) is True
+def _resolve_db(db_path=None):
+    """未指定库时按当前登录账户解析 指定时用指定的"""
+    return account_store.active_db(db_path)
+
+
+def _key(base, db_path):
+    """设置项按库分键 主库沿用老键名 其余加文件名后缀"""
+    path = Path(db_path)
+    try:
+        if path.resolve() == DB_PATH.resolve():
+            return base
+    except OSError:
+        pass
+    return f"{base}@{path.stem}"
+
+
+def _sent_path(db_path):
+    """已发送记录按库分文件 主库沿用 cloud_sent.json 其余加文件名后缀"""
+    path = Path(db_path)
+    try:
+        if path.resolve() == DB_PATH.resolve():
+            return SENT_PATH
+    except OSError:
+        pass
+    return SENT_PATH.with_name(f"cloud_sent_{path.stem}.json")
+
+
+def bound(db_path=None):
+    return app_settings.get(_key(BOUND_KEY, _resolve_db(db_path))) is True
 
 
 def device_id():
@@ -102,9 +131,10 @@ def device_id():
     return value
 
 
-def old_count(db_path=DB_PATH):
+def old_count(db_path=None):
     """绑定前记录的局数（绑定时问要不要也传）。"""
-    start = app_settings.get(FROM_KEY) or {}
+    db_path = _resolve_db(db_path)
+    start = app_settings.get(_key(FROM_KEY, db_path)) or {}
     conn = storage.connect(db_path)
     try:
         return conn.execute("SELECT COUNT(*) FROM matches WHERE match_id <= ?", (start.get("match") or 0,)).fetchone()[0]
@@ -112,19 +142,20 @@ def old_count(db_path=DB_PATH):
         conn.close()
 
 
-def status(db_path=DB_PATH):
+def status(db_path=None):
     """账户页显示的：绑定了没有、什么时候绑定的、绑定前的局要不要传（还没回答时有几局）、上次上传。"""
-    on = bound()
-    old = app_settings.get(OLD_KEY)
-    return {"bound": on, "bound_at": app_settings.get(BOUND_AT_KEY) if on else None,
+    db_path = _resolve_db(db_path)
+    on = bound(db_path)
+    old = app_settings.get(_key(OLD_KEY, db_path))
+    return {"bound": on, "bound_at": app_settings.get(_key(BOUND_AT_KEY, db_path)) if on else None,
             "old": old if isinstance(old, bool) else None,
             "old_count": old_count(db_path) if on and not isinstance(old, bool) else 0,
-            "last": app_settings.get(LAST_KEY) if on else None}
+            "last": app_settings.get(_key(LAST_KEY, db_path)) if on else None}
 
 
-def _load_sent():
+def _load_sent(db_path):
     try:
-        data = json.loads(SENT_PATH.read_text(encoding="utf-8"))
+        data = json.loads(_sent_path(db_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
     if not isinstance(data, dict):
@@ -133,17 +164,18 @@ def _load_sent():
             "l": data.get("l") if isinstance(data.get("l"), dict) else {}, "a": data.get("a")}
 
 
-def _save_sent(sent):
-    SENT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SENT_PATH.with_name(SENT_PATH.name + ".tmp")
+def _save_sent(sent, db_path):
+    path = _sent_path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(sent, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, SENT_PATH)
+    os.replace(tmp, path)
 
 
-def _set_unbound():
-    app_settings.set_value(BOUND_KEY, False)
-    app_settings.set_value(OLD_KEY, None)
-    SENT_PATH.unlink(missing_ok=True)
+def _set_unbound(db_path):
+    app_settings.set_value(_key(BOUND_KEY, db_path), False)
+    app_settings.set_value(_key(OLD_KEY, db_path), None)
+    _sent_path(db_path).unlink(missing_ok=True)
 
 
 # ---------- 要传的内容 ----------
@@ -213,11 +245,12 @@ def _digest(payload):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def pending(conn, sent):
+def pending(conn, sent, db_path=None):
     """要传的：(局 [(编号, 摘要, 内容)], 大厅 [(编号, 摘要, 内容)], 删掉的局号, 账号 (摘要, 内容) 或 None)。
     绑定前记录的，用户说要传才传（还没回答时先不传）。"""
-    start = app_settings.get(FROM_KEY) or {}
-    old = app_settings.get(OLD_KEY) is True
+    db_path = _resolve_db(db_path)
+    start = app_settings.get(_key(FROM_KEY, db_path)) or {}
+    old = app_settings.get(_key(OLD_KEY, db_path)) is True
     first_match, first_reading = (0, 0) if old else (start.get("match") or 0, start.get("reading") or 0)
     matches = []
     for row in conn.execute("SELECT * FROM matches WHERE match_id > ? ORDER BY match_id", (first_match,)):
@@ -309,31 +342,33 @@ def start_bind():
     return {"code": reply["code"], "url": url, "image": image, "svg": svg, "expires_in": reply.get("expires_in") or 300}
 
 
-def check_bind(db_path=DB_PATH):
+def check_bind(db_path=None):
     """问云端绑定好了没有（账户页显示二维码时每 2 秒一次）。刚绑好时记下绑定前最新的局号，回 old_count（绑定前记录的局数）。"""
+    db_path = _resolve_db(db_path)
     reply = call("hello")
     if not reply.get("bound"):
         return {"bound": False}
-    if not bound():
+    if not bound(db_path):
         conn = storage.connect(db_path)
         try:
             last_match = conn.execute("SELECT COALESCE(MAX(match_id), 0) FROM matches").fetchone()[0]
             last_reading = conn.execute("SELECT COALESCE(MAX(reading_id), 0) FROM lobby_readings").fetchone()[0]
         finally:
             conn.close()
-        SENT_PATH.unlink(missing_ok=True)  # 重新绑定：云端的数据可能已经删了，都重新传
-        app_settings.set_value(FROM_KEY, {"match": last_match, "reading": last_reading})
-        app_settings.set_value(OLD_KEY, None if last_match else True)  # 绑定前一局都没有：不用问
-        app_settings.set_value(LAST_KEY, None)
-        app_settings.set_value(BOUND_AT_KEY, datetime.now().strftime("%Y-%m-%d %H:%M"))
-        app_settings.set_value(BOUND_KEY, True)
-    return {"bound": True, "old_count": old_count(db_path) if app_settings.get(OLD_KEY) is None else 0}
+        _sent_path(db_path).unlink(missing_ok=True)  # 重新绑定：云端的数据可能已经删了，都重新传
+        app_settings.set_value(_key(FROM_KEY, db_path), {"match": last_match, "reading": last_reading})
+        app_settings.set_value(_key(OLD_KEY, db_path), None if last_match else True)  # 绑定前一局都没有：不用问
+        app_settings.set_value(_key(LAST_KEY, db_path), None)
+        app_settings.set_value(_key(BOUND_AT_KEY, db_path), datetime.now().strftime("%Y-%m-%d %H:%M"))
+        app_settings.set_value(_key(BOUND_KEY, db_path), True)
+    return {"bound": True, "old_count": old_count(db_path) if app_settings.get(_key(OLD_KEY, db_path)) is None else 0}
 
 
-def refresh():
+def refresh(db_path=None):
     """问云端还绑没绑定（账户页打开时、托盘程序没东西传时每 30 分钟）。在手机上解绑了就改成没绑定，回 False；
     还绑着回 True；没绑定、连不上回 None（连不上时保持原样）。"""
-    if not bound():
+    db_path = _resolve_db(db_path)
+    if not bound(db_path):
         return None
     try:
         reply = call("hello")
@@ -341,17 +376,17 @@ def refresh():
         return None
     _hello["at"] = time.time()
     if not reply.get("bound"):
-        _set_unbound()
+        _set_unbound(db_path)
         return False
     return True
 
 
-def choose_old(upload):
+def choose_old(upload, db_path=None):
     """绑定前记录的局要不要也传（绑好后问一次）。"""
-    app_settings.set_value(OLD_KEY, bool(upload))
+    app_settings.set_value(_key(OLD_KEY, _resolve_db(db_path)), bool(upload))
 
 
-def unbind():
+def unbind(db_path=None):
     """解绑，同时删掉这台电脑传到云端的数据。连不上时 CloudError，这边保持绑定（可以在手机上解绑）。
     delete_data 照旧传 True：2026-11-11 起云函数一律删，之前的云函数也照这个删。"""
     try:
@@ -359,29 +394,30 @@ def unbind():
     except CloudError as e:
         if e.code != "not_bound":
             raise
-    _set_unbound()
+    _set_unbound(_resolve_db(db_path))
 
 
 # ---------- 上传 ----------
 
-def sync(db_path=DB_PATH):
+def sync(db_path=None):
     """传一次：没传过、或传过以后又变了的局和大厅读数，电脑上删掉的局，变了的账号。没绑定时什么都不做，返回 None。
     没有要传的也不联网。返回 {"ok", "matches", "lobby", "deleted", "error", "at"}，联网了就记进设置。"""
-    if not bound():
+    db_path = _resolve_db(db_path)
+    if not bound(db_path):
         return None
     if not _lock.acquire(blocking=False):  # 另一个线程正在传
         return None
     try:
-        sent = _load_sent()
+        sent = _load_sent(db_path)
         conn = storage.connect(db_path)
         try:
-            matches, lobby, deleted, acc = pending(conn, sent)
+            matches, lobby, deleted, acc = pending(conn, sent, db_path)
         finally:
             conn.close()
         result = {"ok": True, "matches": 0, "lobby": 0, "deleted": 0, "error": None,
                   "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
         if not (matches or lobby or deleted or acc):
-            if time.time() - _hello["at"] >= HELLO_EVERY and refresh() is False:
+            if time.time() - _hello["at"] >= HELLO_EVERY and refresh(db_path) is False:
                 result.update(ok=False, error="已在手机上解绑，不再上传")
             return result
         rounds = max(1, -(-len(matches) // BATCH_MATCHES), -(-len(lobby) // BATCH_LOBBY), -(-len(deleted) // BATCH_DELETED))
@@ -403,23 +439,23 @@ def sync(db_path=DB_PATH):
                     sent["m"].pop(str(match_id), None)
                 if "accounts" in body:
                     sent["a"] = acc[0]
-                _save_sent(sent)
+                _save_sent(sent, db_path)
                 result["matches"] += len(part_m)
                 result["lobby"] += len(part_l)
                 result["deleted"] += len(part_d)
         except CloudError as e:
             if e.code == "not_bound":  # 在手机上解绑了
-                _set_unbound()
+                _set_unbound(db_path)
                 result.update(ok=False, error="已在手机上解绑，不再上传")
                 return result
             result.update(ok=False, error=str(e))
-        app_settings.set_value(LAST_KEY, result)
+        app_settings.set_value(_key(LAST_KEY, db_path), result)
         return result
     finally:
         _lock.release()
 
 
-def sync_in_background(db_path=DB_PATH):
+def sync_in_background(db_path=None):
     """账户页的按钮（如"立即同步"、刚回答了要不要传绑定前的局）：在后台传一次，页面不用等。"""
     threading.Thread(target=sync, args=(db_path,), name="cloud-sync-now", daemon=True).start()
 

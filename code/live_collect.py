@@ -1588,7 +1588,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if not in_match.active:
                     acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
-                    if acct_id is not None and acct_id != post.account_id:
+                    if acct_id != post.account_id:  # 关掉平台识别后变 None 时清旧号旧名
                         post.set_account_id(acct_id)
                 if on_summary or not match_updated:
                     summary.update(on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
@@ -1740,7 +1740,7 @@ def main():
     parser.add_argument("--summary-timeout", type=float, default=10,
                         help="在总结页最多等几秒让数字读全，超时就先存下并标记待确认（默认 10）")
     parser.add_argument("--minutes", type=float, default=240, help="最多运行几分钟（默认 240）")
-    parser.add_argument("--db", type=Path, default=storage.DB_PATH, help="数据库文件（默认 data/evo.db）")
+    parser.add_argument("--db", type=Path, default=None, help="数据库文件（默认按当前登录的 Evo 账户选库：未登录用 data/evo.db，登录后用该账户的库）")
     args = parser.parse_args()
 
     print("按 Ctrl+C 停止。\n")

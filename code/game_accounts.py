@@ -9,7 +9,9 @@
 - 采集期轻量跟踪（PlatformSession）：只在启动、游戏 PID 变化或大厅空闲低频探测，绝不进入对局 0.3 秒循环。
 """
 
+from contextlib import contextmanager
 from datetime import datetime
+import itertools
 import time
 
 import game_detect
@@ -36,6 +38,34 @@ PLATFORM_LABELS = {"steam": "Steam", "ea": "EA"}
 
 def _now_text(now=None):
     return (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+_SP_COUNTER = itertools.count(1)
+
+
+@contextmanager
+def _tx(conn):
+    """同 storage._savepoint_tx 两模块互引故各一份 嵌套不误提交不冲外层"""
+    if conn.in_transaction:
+        name = f"evo_sp{next(_SP_COUNTER)}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+            raise
+        else:
+            conn.execute(f"RELEASE {name}")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
 
 
 def _has_column(conn, table, column, schema="main"):
@@ -155,11 +185,8 @@ def prune_orphan_accounts(conn):
     orphans = all_ga - _live_account_ids(conn)
     if not orphans:
         return
-    if conn.in_transaction:
+    with _tx(conn):
         conn.executemany("DELETE FROM game_accounts WHERE account_id = ?", [(aid,) for aid in orphans])
-    else:
-        with conn:
-            conn.executemany("DELETE FROM game_accounts WHERE account_id = ?", [(aid,) for aid in orphans])
 
 
 def backfill_legacy_accounts(conn, storage_mod=None):
@@ -240,11 +267,8 @@ def backfill_legacy_accounts(conn, storage_mod=None):
         for table, id_col, acct, row_id in row_updates:
             conn.execute(f"UPDATE {table} SET account_id = ? WHERE {id_col} = ?", (acct, row_id))
 
-    if conn.in_transaction:
+    with _tx(conn):
         _apply()
-    else:
-        with conn:
-            _apply()
 
 
 def _next_account_id(conn):
@@ -272,34 +296,34 @@ def resolve_platform_account(conn, identity, *, player_name=None, now=None):
     ).fetchone()
     if existing is not None:
         if persona and persona != existing["persona_hint"]:
-            conn.execute(
-                "UPDATE account_identities SET persona_hint = ? WHERE identity_key = ?",
-                (persona, identity.identity_key),
-            )
-            conn.commit()
+            with _tx(conn):
+                conn.execute(
+                    "UPDATE account_identities SET persona_hint = ? WHERE identity_key = ?",
+                    (persona, identity.identity_key),
+                )
         return existing["account_id"]
 
-    # 老版本升级平滑绑定：只在「同平台尚未绑定」且「名字唯一命中一个已确认账号」时自动挂接
-    storage.sync_names(conn)
-    backfill_legacy_accounts(conn, storage)
-    hints = [n for n in (player_name, persona) if isinstance(n, str) and n.strip()]
-    matched_id = None
-    if hints:
-        occupied = {
-            row[0] for row in conn.execute(
-                "SELECT account_id FROM account_identities WHERE platform = ?", (identity.platform,)
-            )
-        }
-        candidates = set()
-        for row in conn.execute("SELECT name_key, account_id FROM player_names WHERE confirmed = 1"):
-            if row["account_id"] in occupied:
-                continue
-            if any(storage.same_name(row["name_key"], h) for h in hints):
-                candidates.add(row["account_id"])
-        if len(candidates) == 1:
-            matched_id = candidates.pop()
+    # 老升级平滑绑定 只在同平台未绑定且名字唯一命中已确认账号时挂接 整段放同一事务 编号在写锁内算
+    with _tx(conn):
+        storage.sync_names(conn)
+        backfill_legacy_accounts(conn, storage)
+        hints = [n for n in (player_name, persona) if isinstance(n, str) and n.strip()]
+        matched_id = None
+        if hints:
+            occupied = {
+                row[0] for row in conn.execute(
+                    "SELECT account_id FROM account_identities WHERE platform = ?", (identity.platform,)
+                )
+            }
+            candidates = set()
+            for row in conn.execute("SELECT name_key, account_id FROM player_names WHERE confirmed = 1"):
+                if row["account_id"] in occupied:
+                    continue
+                if any(storage.same_name(row["name_key"], h) for h in hints):
+                    candidates.add(row["account_id"])
+            if len(candidates) == 1:
+                matched_id = candidates.pop()
 
-    with conn:
         if matched_id is None:
             account_id = _next_account_id(conn)
             conn.execute(
@@ -477,8 +501,7 @@ def merge_accounts(conn, source_id, target_id):
     if source_id == target_id:
         return False
     _ensure_tables(conn)
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with _tx(conn):
         exists = {
             r[0] for r in conn.execute(
                 "SELECT account_id FROM game_accounts WHERE account_id IN (?, ?)", (source_id, target_id)
@@ -513,8 +536,7 @@ def delete_account(conn, account_id, *, pack_receipts=None):
     _ensure_tables(conn)
     storage.sync_names(conn)
     backfill_legacy_accounts(conn, storage)
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with _tx(conn):
         matches = conn.execute(
             "SELECT * FROM matches WHERE account_id = ? ORDER BY match_id", (account_id,)
         ).fetchall()
@@ -611,7 +633,8 @@ def merge_from_src(conn):
             src_ga[r["account_id"]] = r
 
     src_live = _live_account_ids(conn, schema="src")
-    all_src_ids = sorted((set(src_ga) & src_live) | set(src_idents) | set(src_names))
+    # 业务表引用到的编号也进映射 漏掉会按原编号直通进主库串号
+    all_src_ids = sorted(src_live | set(src_ga) | set(src_idents) | set(src_names))
     next_id = _next_account_id(conn)
     mapping = {}
 
@@ -676,9 +699,14 @@ class PlatformSession:
         return tuple(sorted(pid for pid, name in game_detect.processes() if name in game_detect.GAME_PROCESSES))
 
     def refresh(self, *, in_match=False, force=False, player_name=None):
-        """需要时只读刷新一次平台身份，返回 (account_id, identity, changed)。"""
-        if in_match and not force:
+        """刷新平台身份 对局中绝不探测 开关关了立刻清缓存身份"""
+        if in_match:
             return self.account_id, self.identity, False
+        if not platform_account.enabled():
+            changed = self.identity is not None or self.account_id is not None
+            self.identity = None
+            self.account_id = None
+            return None, None, changed
         now = self.clock()
         if not force and self._last_check is not None and now - self._last_check < self.POLL_SECONDS:
             return self.account_id, self.identity, False

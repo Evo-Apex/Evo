@@ -231,9 +231,12 @@ def switch_checks():
                                                            "display_name": "我的主号"}, follow_redirects=True)
     renamed_page = renamed.get_data(as_text=True)
     main_match = storage.query_matches(conn, names=["Main"])[0][0]["match_id"]
+    # 分享卡按当前游戏账号视图复核：用独立 client 切到主号再取（不影响下面默认看小号的断言）
+    share_client = panel_app.app.test_client()
+    share_client.post("/account", data={"token": token, "account": str(ids["Main"]), "next": "/matches"})
     out["display_name"] = ("账号展示名已改为 我的主号" in renamed_page and
                            'value="我的主号"' in renamed_page and "游戏里的名字：Main" in renamed_page and
-                           "我的主号" in client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
+                           "我的主号" in share_client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
                            summary(conn) == [("Main", 3, True), ("Alt", 2, True)])
 
     def legends(page):

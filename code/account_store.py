@@ -99,7 +99,8 @@ def db_for(account_id, *, base=DB_PATH, claim=True):
     base = Path(base)
     if not _valid_id(account_id):
         return base
-    owner = claim_primary_owner(account_id, base=base) if claim else primary_owner()
+    # 解析路径即认领主库含空库 防后登者收养已写入的数据
+    owner = claim_primary_owner(account_id, base=base, force_when_empty=True) if claim else primary_owner()
     if owner is None or owner == account_id:
         return base
     return base.with_name(f"evo_{account_id}.db")
@@ -121,11 +122,11 @@ def active_db(configured=None, *, base=DB_PATH):
 
 
 def is_demo_db(path, *, base=DB_PATH):
-    """是否为演示/外挂数据库（不是默认库 evo.db，也不是任何 Evo 账户的隔离库 evo_<id>.db）。"""
-    target = Path(path)
-    if _same_file(target, base):
+    """是否演示库 文件名不是 evo.db 也不是任何账户的隔离库"""
+    name = Path(path).name
+    if name.lower() == Path(base).name.lower():
         return False
-    return isolated_owner(target, base=base) is None
+    return ISOLATED_DB.fullmatch(name) is None
 
 
 def assert_db_belongs_to(account_id, path, *, base=DB_PATH):
@@ -136,5 +137,8 @@ def assert_db_belongs_to(account_id, path, *, base=DB_PATH):
     if owner is not None and owner != account_id:
         raise account.AccountError("当前数据库属于另一个 Evo 账户，已阻止跨账户同步或覆盖", code="account_db_mismatch")
     if _same_file(path, base) and owner is None:
-        # 一旦开始往这个 Evo 账户备份/恢复/同步默认库，立即锁定归属，防止后续换登别的 Evo 账户串传
+        if db_has_data(base):
+            # 无归属又有数据 拒绝收养 正常登录已在碰库前认领
+            raise account.AccountError("当前数据库属于另一个 Evo 账户，已阻止跨账户同步或覆盖", code="account_db_mismatch")
+        # 空库即锁定归属 防换登串传
         claim_primary_owner(account_id, base=base, force_when_empty=True)

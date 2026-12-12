@@ -464,21 +464,42 @@ class PostMatch:
         self.reset()
 
     def set_account_id(self, account_id):
-        """锁定或切换当前采集会话的平台游戏账号 ID；切号时清空上一号的 player_name 状态防止串号。"""
-        if account_id is None or account_id == self.account_id:
+        """锁定或切换当前会话的平台账号 切号清旧名 防串号 None 表示关了或没锁定 清旧号"""
+        if account_id is None:
+            if self.account_id is None:
+                return
+            self.account_id = None
+            self.player_name = None
+            self.unnamed = []
+            self.saved = []
+            return
+        if account_id == self.account_id:
             return
         prev = self.account_id
         self.account_id = account_id
         if prev is None:
             if self.unattributed:
+                # 只补名字对得上或还没认出名字的局 防把别人的局盖上新号
+                known = {r[0] for r in self.conn.execute(
+                    "SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
+                keep = []
                 for match_id in self.unattributed:
-                    storage.update_match(self.conn, match_id, {"account_id": account_id})
-                self.unattributed = []
+                    row = storage.get_match(self.conn, match_id)
+                    name = row["player_name"] if row else None
+                    if name is None or storage.name_key(name) in known or (
+                            self.player_name and storage.same_name(name, self.player_name)):
+                        storage.update_match(self.conn, match_id, {"account_id": account_id})
+                    else:
+                        keep.append(match_id)
+                self.unattributed = keep
         else:
             self.player_name = None
             self.unnamed = []
             self.unattributed = []
             self.saved = []
+            self.reset()
+            self.info = {}
+            self.unknown_maps = set()
 
     def reset(self):
         self.match_id = None  # 这一局总结页存进数据库后的编号

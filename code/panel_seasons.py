@@ -42,11 +42,12 @@ def _is_demo():
 
 
 def _mine(rows):
-    """只留现在看的账号的（优先按 account_id 精准筛选，兼容按名字去战队标签筛选）。"""
+    """只留现在看的账号的 按 account_id 精准筛选"""
     acct_id = account_id_fn() if account_id_fn else None
-    if acct_id is not None:
-        return [r for r in rows if ("account_id" in r.keys() and r["account_id"] == acct_id)]
     names = account_names() if account_names else None
+    if acct_id is not None:
+        # 具体账号只认精确命中的行 未归属同名行不放行
+        return [r for r in rows if "account_id" in r.keys() and r["account_id"] == acct_id]
     if names is None:
         return rows
     keys = {storage.untagged_key(n) for n in names}
@@ -183,6 +184,9 @@ def save(stat_id):
     if row is None:
         flash("这一项已经不在了（可能刚被删掉）", "error")
         return _back()
+    if not _mine([row]):
+        flash("这一项不在当前查看的账号里，不能保存。", "error")
+        return _back()
     values, problem = _form_values()
     if problem:
         flash(f"没保存（{title(row)}）：{problem}", "error")
@@ -207,6 +211,9 @@ def save_clean():
 @bp.post("/seasons/<int:stat_id>/delete")
 def delete(stat_id):
     row = _db().execute("SELECT * FROM season_stats WHERE stat_id = ?", (stat_id,)).fetchone()
+    if row is not None and not _mine([row]):
+        flash("这一项不在当前查看的账号里，不能删除。", "error")
+        return _back()
     if row is not None:
         storage.delete_season(_db(), stat_id)
         flash(f"已删除：{title(row)}", "ok")
