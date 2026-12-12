@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
 {% from "_esports_follow.html" import star_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% block title %}录像 · Evo{% endblock %}
 
 {# "录像"页（panel_recordings.py，2026-11-20 用户要求）：整局录像的列表，点开在 recordings_watch.html 里放。
@@ -53,6 +54,7 @@
         <input type="hidden" name="next" value="{{ list_url }}">
         <button type="submit" class="btn">打开文件夹</button>
       </form>
+      {{ page_refresh('刷新录像') }}
     </div>
   </div>
 

@@ -407,6 +407,8 @@ def main():
             re.findall(r'class="nav-label">([^<]+)</span>', nav) == ["总览", "战绩", "录像", "数据", "开箱", "电竞", "工具", "反馈", "设置"],
         "数据页打开时导航里\"数据\"是选中的": 'class="active"' in re.findall(r'<a href="/stats"[^>]*>', nav)[0],
         "没有对局：显示\"还没有任何对局记录\"": "还没有任何对局记录" in empty,
+        "我的数据：空页、卡片和完整表格都能手动刷新": all(
+            'aria-label="刷新我的数据"' in page for page in (empty, cards, recent_mates)),
         "两列卡片：最常用武器、常一起玩的队友、传奇表现、传奇组合": re.search(
             r'<div class="stats-grid">.*id="h-weapons".*id="h-mates".*id="h-legends".*id="h-combos"', cards, re.S) is not None,
         "卡片上的队友：一起打几局、场均名次、RP 走势（累计）；下面一行是所有对局的场均名次": peek_rows(cards, "h-mates") == [

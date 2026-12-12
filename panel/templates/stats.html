@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_page_refresh.html" import page_refresh %}
 {% from "_peek.html" import back_link with context %}
 {% from "_radar.html" import radar_card, radar_script with context %}
 {% from "_curves.html" import curve_card %}
@@ -27,6 +28,7 @@
   {% else %}
   {% with everyone=False %}{% include "_stats_tabs.html" %}{% endwith %}
   {% endif %}
+  {{ page_refresh('刷新我的数据') }}
 </div>
 
 {% if not total %}
