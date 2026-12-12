@@ -97,6 +97,7 @@
         {{ star_icon() }}<span data-follow-text>关注</span>
       </button>
       <button type="button" class="btn watch-link watch-login" id="watch-login" hidden></button>
+      <a class="btn watch-link" id="watch-player-settings" hidden>选手设置</a>
       <a class="btn watch-link" id="watch-danmu" target="_blank" rel="noopener noreferrer">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-4 3.5V16H4z"></path><path d="M8 9.5h8M8 12.5h5"></path></svg>发送弹幕
       </a>
@@ -796,6 +797,14 @@
       $("watch-info").hidden = !p;
       $("watch-mates").hidden = !p || !!data.solo;  // 主播名单没有"同队"
       if (!p) return;
+      var settings = $("watch-player-settings");
+      settings.hidden = !p.settings_url;
+      if (p.settings_url) {
+        settings.href = p.settings_url;
+        settings.setAttribute("aria-label", "查看 " + p.name + " 的选手设置");
+      } else {
+        settings.removeAttribute("href");
+      }
       setAvatar($("watch-avatar"), p, live ? s : null);
       $("watch-name").textContent = p.name;
       $("watch-team").textContent = p.team;

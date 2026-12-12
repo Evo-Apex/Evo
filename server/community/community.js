@@ -48,6 +48,7 @@ import { clientIp } from "../relay/client_ip.js";
 import { readCappedText } from "../relay/body.js";  // 请求体带上限地流式读（2026-12-06）
 import { blocked, cleanText } from "../stats/feedback.js";
 import { OPTIONS } from "./options.js";
+import * as playerSettings from "./player_settings.js";
 
 export const NAME_MAX = 12;
 export const MAX_PER_ACCOUNT = 5;
@@ -62,6 +63,7 @@ export const EFFECT_MIN = 2;
 export const REVIEWS = ["pending", "approved", "rejected", "promoted"];
 const ARGS_CHARS = /^[+-][A-Za-z0-9_.=+\- ]*[A-Za-z0-9_]$/;
 const TIPS_URL = "/v1/tips";
+const PLAYER_SETTINGS_URL = "/v1/player-settings";
 const MAX_JSON = 4096;
 const MAX_VOTES = 5000;             // "我的"里最多回几条自己投过的
 const ACCOUNT_URL = "https://account.internal";  // service binding 不看域名，随便写一个
@@ -432,7 +434,7 @@ export async function deletePreset(env, id) {
   return res[1].meta.changes > 0;
 }
 
-// 注销 Evo 账户：这个人分享的方案、投稿的网友启动项（连同别人给它们的赞踩）、他给别人投的赞踩（那几份重新数）、作者那一行都删掉。
+// 注销 Evo 账户：这个人分享的方案、网友启动项、选手设置投稿、相关赞踩和作者那一行都删掉。
 // 能重复调，一份都没有也算成功；出错抛异常（账户服务器那边整个注销回错，玩家可以重试）
 export async function deleteAccount(env, accountId) {
   if (typeof accountId !== "string" || !ACCOUNT_ID.test(accountId)) throw new Error("bad account id");
@@ -449,6 +451,7 @@ export async function deleteAccount(env, accountId) {
     env.DB.prepare("DELETE FROM tip_votes WHERE account_id = ?").bind(accountId),
     env.DB.prepare("DELETE FROM tip_votes WHERE tip_id IN (SELECT id FROM tips WHERE account_id = ?)").bind(accountId),
     env.DB.prepare("DELETE FROM tips WHERE account_id = ?").bind(accountId),
+    env.DB.prepare("DELETE FROM player_settings WHERE account_id = ?").bind(accountId),
     env.DB.prepare("DELETE FROM authors WHERE account_id = ?").bind(accountId),
   ];
   const others = voted.filter((id) => !owned.includes(id));
@@ -566,9 +569,18 @@ export async function handle(request, env) {
       return await cached(request, `/v1/presets?sort=${sort}`, () => listPresets(env, sort));
     }
     if (pathname === TIPS_URL && method === "GET") return await cached(request, TIPS_URL, () => listTips(env));
+    if (pathname === PLAYER_SETTINGS_URL && method === "GET") {
+      const playerId = url.searchParams.get("player_id");
+      if (playerId === null) return reply(await playerSettings.publicPlayers(env));
+      if (!playerSettings.PLAYER_ID.test(playerId)) return fail("bad_player");
+      return reply(await playerSettings.publicSettings(env, playerId));
+    }
     const one = /^\/v1\/presets\/(\d{1,9})(\/vote)?$/.exec(pathname);
     const tip = /^\/v1\/tips\/(\d{1,9})(\/vote)?$/.exec(pathname);
-    const known = pathname === "/v1/my" || pathname === "/v1/presets" || pathname === TIPS_URL || one || tip;
+    const playerSettingsMine = pathname === `${PLAYER_SETTINGS_URL}/mine`;
+    const setting = /^\/v1\/player-settings\/(\d{1,9})$/.exec(pathname);
+    const known = pathname === "/v1/my" || pathname === "/v1/presets" || pathname === TIPS_URL || one || tip
+      || pathname === PLAYER_SETTINGS_URL || playerSettingsMine || setting;
     if (!known) return fail("not_found", 404);
 
     const who = await whoIs(env, request);
@@ -581,6 +593,19 @@ export async function handle(request, env) {
     if (pathname === TIPS_URL && method === "POST") return await submitTip(env, request, who);
     if (tip && !tip[2] && method === "DELETE") return await removeMyTip(env, who, Number(tip[1]));
     if (tip && tip[2] && method === "POST") return await voteTip(env, request, who, Number(tip[1]));
+    if (playerSettingsMine && method === "GET") return reply(await playerSettings.mine(env, who.id));
+    if (pathname === PLAYER_SETTINGS_URL && method === "POST") {
+      const author = await env.DB.prepare("SELECT banned FROM authors WHERE account_id = ?").bind(who.id).first();
+      if (author?.banned) return fail("banned", 403);
+      if (await limited(env, who)) return fail("too_fast", 429);
+      const { error, status, ...result } = await playerSettings.submit(env, who.id, await readJson(request));
+      return error ? fail(error, status, result) : reply(result);
+    }
+    if (setting && method === "DELETE") {
+      const error = await playerSettings.withdraw(env, who.id, Number(setting[1]));
+      if (!error) return reply({ ok: true });
+      return fail(error, { not_found: 404, not_yours: 403, not_pending: 409 }[error]);
+    }
     return fail("method_not_allowed", 405);
   } catch (e) {
     console.error(e?.stack || e);

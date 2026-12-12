@@ -585,6 +585,13 @@ def main():
             notes.append(f"没有{STREAMERS_NAME}：线上现在的 {len(streamers)} 位主播照原样带上")
         data = build(players, events, online_now.get("platforms", {}), notes, teams=online_now.get("teams"), streamers=streamers,
                      everyone=True)
+        # CSV 没有设置 ID；只有名字和直播间还对得上，才能沿用线上这份资料。
+        settings_ids = {(p["id"], p["name"]): p["settings_id"] for p in online_now.get("players", [])
+                        if "settings_id" in p and player_id(p) == p["id"]}
+        for player in data["players"]:
+            settings_id = settings_ids.get((player["id"], player["name"]))
+            if settings_id:
+                player["settings_id"] = settings_id
         for note in notes:
             print(f"提醒：{note}")
         examples = [text for text in [p["name"] for p in data["players"]] + [e["name"] for e in data["events"]]

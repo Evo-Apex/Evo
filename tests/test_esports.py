@@ -30,6 +30,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
@@ -717,6 +718,23 @@ def tool_checks(out):
         built["teams"] == {"有队徽的队": {"logo": "3fa9c1d2e4b5a6f7.webp"}} and "teams" not in plain
         and esports_data.clean(built)["teams"] == built["teams"]
         and {**built, "teams": None, "updated": ""} == {**plain, "teams": None, "updated": ""})
+    existing = file(players=[
+        player("douyu-1", "选手1", team="以前的队", room="1", settings_id="abcdef01"),
+        player("douyu-2", "旧房主", room="2", settings_id="abcdef02"),
+        player("douyu-30", "选手3", room="30", settings_id="abcdef03"),
+        player("douyu-4", "选手4", room="40", settings_id="abcdef04"),
+        player("douyu-5", "选手5", room="5", settings_id="not-valid"),
+    ])
+    with (patch.object(sys, "argv", [str(TOOL), "--test"]),
+          patch.object(tool, "load_tables", return_value=(members, matches, [])),
+          patch.object(tool, "load_streamers", return_value=None),
+          patch.object(tool, "online", return_value=existing),
+          patch.object(tool, "confirm", return_value=True) as confirm):
+        result = tool.main()
+    sent, target = confirm.call_args.args[1:] if confirm.called else ({}, "")
+    out["完整发布沿用同名同直播间选手的设置 ID，换队可以，改名换房及无效旧记录不沿用"] = (
+        result == 0 and target == tool.TEST_NAME
+        and {p["id"]: p["settings_id"] for p in sent.get("players", []) if "settings_id" in p} == {"douyu-1": "abcdef01"})
     with tempfile.TemporaryDirectory() as folder:
         code, text, data = run_tool(folder, roster, schedule)
         (Path(folder) / "赛程.csv").write_text("名字,类型\n", encoding="utf-8")

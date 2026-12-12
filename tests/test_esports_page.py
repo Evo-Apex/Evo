@@ -16,9 +16,12 @@ import re
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+import account
+import community
 import esports_data
 import live_status
 import panel_app
@@ -60,6 +63,91 @@ def section(html, heading):
     # 标题那一行可以多带几个类（2026-12-08 起"正在进行"那一行是 es-section-head es-live-head，放推荐主播）
     found = re.findall(rf'<section class="es-section"[^>]*>\s*(?:<div class="es-section-head[^"]*">\s*)?<h2[^>]*>{heading}</h2>.*?</section>', html, re.S)
     return found[0] if found else ""
+
+
+def player_settings_checks(client, folder):
+    listing = "/esports/player-settings"
+    detail = listing + "/abcd1234"
+    api = "/v1/player-settings"
+    token = panel_app.app.config["TOKEN"]
+    mine = listing + "/mine?t=" + token
+    source = "https://www.bilibili.com/video/BVfake"
+    players = roster()
+    players[0].update(name="示例晴空", settings_id="abcd1234")
+    players[1].update(name="示例山风", settings_id="abcd5678")
+    players[2].update(name="海外示例", platform="twitch", room="example", settings_id="abc56789")
+    serve(folder, [event("live1", NOW - timedelta(hours=1))], players=players)
+    fields = {"mnk": [{"key": "dpi", "label": "鼠标 DPI", "kind": "integer", "min": 1, "max": 10000},
+                       {"key": "sens", "label": "鼠标灵敏度", "kind": "number", "min": 0.1, "max": 20}],
+              "controller": [{"key": "curve", "label": "响应曲线", "kind": "choice", "options": {"linear": "线性"}},
+                             {"key": "alc_curve", "label": "响应曲线", "kind": "integer", "group": "高级视角控制"}]}
+    setting = {"value": 800, "source_url": source, "source_date": "2026-11-20", "source_time": "1:02"}
+    receipt = {"id": 9, "player_id": "abcd1234", "input": "mnk", "values": {"dpi": 800},
+               "source_url": source, "source_date": "2026-11-20", "source_time": "1:02", "review": "pending"}
+    requests = []
+
+    def call(method, path, body=None, signed=False):
+        requests.append((method, path, body, signed))
+        if (method, path) == ("GET", api):
+            return {"ok": True, "players": {"abcd1234": ["mnk"], "abcd5678": ["controller"]}}
+        if (method, path) == ("GET", api + "?player_id=abcd1234"):
+            return {"ok": True, "settings": {"mnk": {"dpi": setting, "sens": {**setting, "value": 2, "source_url": "javascript:alert(1)"}},
+                                              "controller": {"alc_curve": {**setting, "value": 7}}},
+                    "fields": fields}
+        if (method, path) == ("GET", api + "/mine"):
+            return {"ok": True, "submissions": [receipt]}
+        return {"ok": True, "submission": receipt}
+
+    with patch.object(community, "_call", side_effect=call), patch.object(account, "token", return_value=None):
+        view = client.get(listing + "?q=晴&input=mnk")
+        anonymous = client.get(detail + "?input=mnk").get_data(as_text=True)
+        blocked = client.post(detail, data={"token": token})
+        watch = client.get("/esports/live1/watch?p=douyu-1").get_data(as_text=True)
+        streamers = client.get("/esports/streamers?p=douyu-1").get_data(as_text=True)
+        old = client.get(listing + "/abc56789")
+    words = text(view.get_data(as_text=True))
+    watch_players = lambda page: json.loads(re.search(r'id="watch-data">(.*?)</script>', page, re.S)[1])["players"]
+    out = {
+        "电竞选手设置页可匿名按名称和输入类型筛选国内选手": view.status_code == 200 and "示例晴空" in words
+        and "示例山风" not in words and "海外示例" not in words and old.status_code == 404,
+        "设置展示核实的数值、日期、原始证据和时间点，剔除不安全链接": all(s in anonymous for s in (source, "2026-11-20", "1:02", "800"))
+        and "javascript:alert(1)" not in anonymous and "登录 Evo 账户" in anonymous and blocked.status_code == 302,
+        "赛事和日常直播都可给有设置 ID 的人物入口，旧人物和 Twitch 不带链接": all(
+            next(p for p in watch_players(page) if p["id"] == "douyu-1")["settings_url"] == detail
+            and all(not p.get("settings_url") for p in watch_players(page) if p["id"] not in ("douyu-1", "douyu-2"))
+            for page in (watch, streamers)) if view.status_code == 200 else False,
+    }
+    form = {"token": token, "input": "mnk", "v_dpi": "800", "v_sens": "", "source_url": source,
+            "source_date": "2026-11-20", "source_time": "1:02"}
+    with patch.object(community, "_call", side_effect=call), patch.object(account, "token", return_value="fake-key"):
+        controller = client.get(detail + "?input=controller").get_data(as_text=True)
+        posted = client.post(detail, data=form)
+        forbidden = client.post(detail, data={**form, "token": ""})
+        bad_source = client.post(detail, data={**form, "source_url": "https://www.bilibili.com:443/video/BVfake"})
+        bad_time = client.post(detail, data={**form, "source_time": "1:02:03"})
+        submissions = client.get(mine).get_data(as_text=True)
+        hidden_mine = client.get(listing + "/mine")
+        deleted = client.post(listing + "/mine/9/withdraw", data={"token": token})
+    out["结构化投稿仅传已填字段，登录与面板口令保护，键鼠和手柄字段按模式显示"] = (
+        posted.status_code == 302 and forbidden.status_code == 403 and 'name="v_curve"' in controller and "线性" in controller
+        and "高级视角控制 · 响应曲线" in controller
+        and ("POST", api, {"player_id": "abcd1234", "input": "mnk", "values": {"dpi": 800}, "source_url": source,
+                           "source_date": "2026-11-20", "source_time": "1:02"}, True) in requests)
+    out["投稿拒绝源链接显式端口和格式不符的时间点，错误页保留已填值"] = (
+        bad_source.status_code == 400 and bad_time.status_code == 400
+        and 'value="800"' in bad_source.get_data(as_text=True)
+        and "01:02:03" in bad_time.get_data(as_text=True))
+    out["我的投稿显示待审记录并支持撤回，读取也要面板口令"] = (
+        "待审核" in submissions and hidden_mine.status_code == 403 and deleted.status_code == 302
+        and ("GET", api + "/mine", None, True) in requests and ("DELETE", api + "/9", None, True) in requests)
+    with patch.object(community, "_call", side_effect=community.CommunityError("服务器拒绝了（404）")):
+        unloaded = client.get(listing)
+    with patch.object(community, "_call", return_value={"ok": True, "fields": []}):
+        malformed = client.get(detail)
+    out["服务端未上新接口时仍可看名单并提示设置暂不可用"] = (
+        unloaded.status_code == 200 and all(s in unloaded.get_data(as_text=True) for s in ("示例晴空", "暂时无法读取"))
+        and malformed.status_code == 200 and "暂时无法读取" in malformed.get_data(as_text=True))
+    return out
 
 
 def main():
@@ -221,6 +309,7 @@ def main():
     out["一次都没读到过：写\"赛事信息没有读到\"和\"再试一次\"，不显示三块"] = (
         "赛事信息没有读到" in nothing and "再试一次" in nothing and "正在进行" not in nothing
         and [client.get("/esports/live").get_json().get(key) for key in ("events", "streamers")] == [{}, {}])
+    out.update(player_settings_checks(client, folder))
     return report(out)
 
 

@@ -7,6 +7,7 @@
     <li><a href="{{ url_for('esports.page') }}"{{ ' aria-current="page"'|safe if current == 'live' }}>赛事和直播</a></li>
     <li><a href="{{ url_for('esports.scrims') }}"{{ ' aria-current="page"'|safe if current == 'scrims' }}>训练赛积分</a></li>
     <li><a href="{{ url_for('esports.weekly') }}"{{ ' aria-current="page"'|safe if current == 'weekly' }}>每周总结</a></li>
+    <li><a href="{{ url_for('esports.player_settings_page') }}"{{ ' aria-current="page"'|safe if current == 'player_settings' }}>选手设置</a></li>
   </ul>
 </nav>
 {% endmacro %}

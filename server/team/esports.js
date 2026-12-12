@@ -4,6 +4,7 @@
 // 那两个文件改了规则，这里跟着改（找「赛事页和看直播」那个窗口商量过：格式 version 1 不变）。
 
 import { Refuse } from "./store.js";
+import { validId } from "./auth.js";
 import { pageFromInput } from "./liquipedia.js";
 
 // 同 config/watch.json 的 platforms（顺序也一样）。pattern 同那里的 room_pattern：房间号可以怎么写，没写的只能是数字。
@@ -108,12 +109,18 @@ export function playerId(p) {
   return p.platform === NO_STREAM ? `${NO_STREAM}-${sha256Hex(p.name).slice(0, 12)}` : `${p.platform}-${p.room}`;
 }
 
+export function settingsPlayerId(p) {
+  return validId(p.id) && ["douyu", "huya", "bilibili", "douyin"].includes(p.platform) ? p.id : null;
+}
+
 // 一位选手写进 esports.json 的那一项。**Twitch 的选手写成旧版本也认得的兼容写法**（2026-11-25）：0.7.2 及以前的 Evo
 // 不认识 twitch，会把这样的选手从队伍里整个丢掉；写成 platform "none"、真正的平台和房间号放在 stream 里，
 // 旧版本照旧当"不直播"，新版本（esports_data.clean_player）从 stream 里认出来。同 tools/esports.py 的 player_entry。
 // 主舞台、主播的 Twitch 直接写 platform "twitch"（走的是另外两处）。
 export function playerEntry(p) {
   const entry = { id: playerId(p), name: p.name, team: p.team, platform: p.platform, room: p.room, liquipedia: p.liquipedia ?? "" };
+  const settingsId = settingsPlayerId(p);
+  if (settingsId) entry.settings_id = settingsId;
   if (p.platform === "twitch") Object.assign(entry, { platform: NO_STREAM, room: "", stream: { platform: "twitch", room: p.room } });
   return entry;
 }

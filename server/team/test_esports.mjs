@@ -4,7 +4,7 @@
 // 平台开关（照线上原样带着）、首页和改动记录。和 Python 规则逐项比的在 tests/test_team_publish.py。
 
 import { hash, newToken, update } from "./auth.js";
-import { parseTable } from "./esports.js";
+import { parseTable, playerEntry } from "./esports.js";
 import { EVENTS, LOG, PLAYERS, PUBLISHED } from "./data.js";
 import { FakeBucket, check, makeBrowser } from "./testkit.mjs";
 
@@ -203,6 +203,11 @@ check("版本、更新时间、五个平台都开", data.version === 1 && data.u
   && JSON.stringify(data.platforms) === '{"douyu":true,"huya":true,"bilibili":true,"douyin":true,"twitch":true}');
 check("赛事按开始时间排、id 是时间加类型、太早的不放", data.events.map((x) => x.id).join() === "20261116-1900-cup,20261117-1000-scrim,20261117-1930-league,20261120-1900-cup");
 check("选手的 id 是平台-房间号、只放用到的队", data.players.length === 9 && data.players.find((x) => x.name === "Kite").id === "douyu-520015");
+check("发布的国内选手带稳定设置编号，保留原赛事编号", data.players.every((entry) =>
+  entry.settings_id === playerList().find((player) => player.name === entry.name)?.id));
+check("旧选手记录的赛事条目不补设置编号", !Object.hasOwn(playerEntry({ id: "p0", name: "旧选手", team: "旧队", platform: "douyu", room: "1" }), "settings_id"));
+check("Twitch 选手保持旧版兼容格式，不公开设置编号", JSON.stringify(playerEntry({ id: "1234abcd", name: "远端", team: "远端队", platform: "twitch", room: "remote" }))
+  === '{"id":"twitch-remote","name":"远端","team":"远端队","platform":"none","room":"","liquipedia":"","stream":{"platform":"twitch","room":"remote"}}');
 check("记下谁发的", env.DATA.json(PUBLISHED).test.by === "能发布的编辑" && logTexts()[0].startsWith("发布测试文件：4 场赛事、3 支队、9 位选手"));
 r = await admin.get("/publish?ok=test");
 check("发布页显示线上现在的样子", r.text.includes("测试文件发好了") && r.text.includes("4 场赛事、3 支队、9 位选手") && r.text.includes("上次是 能发布的编辑"));

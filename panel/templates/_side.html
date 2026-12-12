@@ -171,7 +171,8 @@
        电竞页的子页（训练赛积分 2026-12-01、每周总结 2026-12-05）、工具页里的各个工具（启动项，2026-12-02）、数据页的「赛季」标签（2026-12-03 从侧边栏并进去的）
        也算在"电竞""工具""数据"上：选中、但读屏念的是"当前一组"，不是"当前页" #}
     {% set exact = request.endpoint == endpoint %}
-    {% set here = exact or (endpoint == 'esports.page' and request.endpoint in ('esports.scrims', 'esports.weekly'))
+    {% set here = exact or (endpoint == 'esports.page' and (request.endpoint in ('esports.scrims', 'esports.weekly')
+                             or (request.endpoint or '').startswith('esports.player_settings_')))
                         or (endpoint == 'tools.page' and request.blueprint == 'tools')
                         or (endpoint == 'tools.page' and request.blueprint == 'ui_calibration')
                         or (endpoint == 'stats' and request.blueprint == 'seasons') %}

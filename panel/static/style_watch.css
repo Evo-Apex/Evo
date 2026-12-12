@@ -44,7 +44,7 @@
 
 .watch-apex { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 8px; font-size: 13px;
   border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }
-.watch-apex[hidden], .watch-info[hidden], .watch-mates[hidden], .watch-chips[hidden] { display: none; }
+.watch-apex[hidden], .watch-info[hidden], .watch-mates[hidden], .watch-chips[hidden], #watch-player-settings[hidden] { display: none; }
 .watch-apex svg { flex: none; }
 .watch-apex .btn { padding: 6px 14px; font-size: 13px; }
 
