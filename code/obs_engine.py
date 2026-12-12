@@ -45,11 +45,14 @@ import paths
 import process_info
 import recorder
 import system_load
+import voice_apps
 
 DIR_ENV = "EVO_OBS_DIR"  # 精简版 OBS 的文件夹（不设时找 Evo\obs、dist\obs）
 PROFILE = COLLECTION = "Evo"
 TEMP_DIR_NAME = "_recording_obs"  # OBS 录的时候文件放在录像文件夹里的这个子文件夹（转成 MP4 以后删掉）
 VIDEO, FALLBACK, GAME_AUDIO, MIC = "游戏画面", "整个屏幕", "游戏声音", "麦克风"  # OBS 里源的名字（日志里看得到）
+VOICE = "语音"  # 语音软件（OOPZ、Discord 这类）那一路（2026-12-07）
+MAX_VOICES = 3  # 最多同时录几路语音：OBS 只有 6 条音轨（混音 + 游戏 + 麦 + 语音×3）
 START_SECONDS = 20  # 启动 OBS 到开始录最多等多久
 STOP_SECONDS = 30  # 让 OBS 停下、写完文件最多等多久
 STATUS_SECONDS = 5  # 对局中多久问一次 OBS 还在不在录
@@ -401,6 +404,56 @@ def warm_up(log=print, check_gpu=False):
 
 
 # ---------- 抓画面 ----------
+
+def _window_spec_of(pid, exe):
+    """pid 这个进程的一个能用 OBS 抓音频的顶层窗口 → window_spec 写法；没有返回 None。
+
+    挑窗口的顺序（2026-12-07 实测 OOPZ / KOOK 之后定的）：
+    1. **可见、有标题**的主窗口 —— 最稳，玩家关掉主界面才会消失
+    2. 有类名没有标题的窗口
+    3. 什么都没有 → None（隐藏的消息窗口，OBS 抓不到）
+
+    实测踩过的坑：OOPZ 的第一个窗口是 `Notify_Window`、KOOK 是 `RegistRawInputWinClass`，
+    这类辅助窗口会被程序自己重建，拿它当锚点容易抓丢。
+    """
+    found = []
+    for hwnd in windows_of(pid):
+        title, cls = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        _user32.GetWindowTextW(hwnd, title, 256)
+        _user32.GetClassNameW(hwnd, cls, 256)
+        if not title.value and not cls.value:
+            continue
+        visible = bool(_user32.IsWindowVisible(hwnd))
+        found.append((visible and bool(title.value), bool(title.value), visible, title.value, cls.value))
+    if not found:
+        return None
+    found.sort(key=lambda one: (one[0], one[1], one[2]), reverse=True)
+    _, _, _, title, cls = found[0]
+    return window_spec(title, cls, exe)
+
+
+def voice_source(voice):
+    """语音那一路的 OBS 源（2026-12-07）。voice："app:<进程名>"（推荐）或 "dev:<设备 ID>"。
+
+    按软件（照 OBS 的"应用程序音频采集"）：认进程 → 找它的一个顶层窗口 → wasapi_process_output_capture
+    只抓这个进程的声音。和"游戏声音在哪一个设备"无关——大多数人的电脑只有一个输出设备，按设备抓不开。
+    按设备：wasapi_output_capture 抓指定设备（耳机把 GAME / CHAT 分成两个设备时用）。
+    软件没开、或者还没有窗口时返回 None，调用方就当"不录语音"（不会让整趟录像失败）。
+    """
+    kind, _, value = (voice or "").partition(":")
+    if kind in ("dev", "device") and value:  # 存的是 device，老代码里写过 dev，两个都认
+        return {"kind": "wasapi_output_capture", "name": VOICE, "settings": {"device_id": value}}
+    if kind != "app" or not value:
+        return None
+    pid = voice_apps.pid_of(value)
+    if pid is None:
+        return None
+    spec = _window_spec_of(pid, value)
+    if spec is None:
+        return None
+    return {"kind": "wasapi_process_output_capture", "name": VOICE,
+            "settings": {"window": spec, "priority": 2}}
+
 
 def window_spec(title, cls, exe):
     """OBS 认窗口的写法 "标题:类名:程序名"，里面的 # 和 : 要换成 #22、#3A（OBS window-helpers.c 的规矩）。"""
@@ -1095,6 +1148,17 @@ def make_plan(rules, options, encoder, capture, rec_dir):
                               "settings": {"window": capture["spec"], "priority": 2}})
     mic = {"kind": "wasapi_input_capture", "name": MIC, "settings": {"device_id": options.mic_device or "default"},  # 选的麦克风（反馈版 #19）
            "volume": options.mic_volume / 100} if options.audio and options.mic else None
+    # 语音软件（2026-12-07 玩家要的）：OOPZ、Discord 这类走耳机的 CHAT 设备，和游戏声音分开抓。
+    # 它进第 1 条"混音"（普通播放器只放第一条，不混进去就等于没录），另外单独一条音轨，复盘时能单独听队友。
+    # 多个语气软件/设备各一条源（2026-12-07）：全部混进第 1 条"混音"，另外各占一条音轨。
+    # OBS 最多 6 条音轨：混音 + 游戏 + 麦 + 语音×N，所以语音最多留 3 条。
+    voices = []
+    if options.audio:
+        for one in getattr(options, "voices", ()) or ():
+            src = voice_source(one)
+            if src is not None:
+                voices.append(src)
+    voices = voices[:MAX_VOICES]
     tracks, names = [], {}
     if sound and mic:  # 第 1 条混好的，后面原声各一条（和 Evo 自己录一样）
         tracks = ["mix", sound[0], "mic"]
@@ -1103,6 +1167,19 @@ def make_plan(rules, options, encoder, capture, rec_dir):
         one = sound or ("mic", mic)
         tracks = [one[0]]
         sources.append({**one[1], "mixers": 1})
+    if voices:
+        # 语音（2026-12-07）：每一条都混进第 1 条"混音"，再各自单独占一条（复盘时能单独听队友）。
+        # 之前只有一路声音时，先把它升成"混音 + 原声"，语音接在后面。
+        if len(tracks) <= 1:
+            existing = tracks[0] if tracks else None
+            for src in sources:
+                if src.get("mixers"):
+                    src["mixers"] = 1 | 2   # 原来那条 → 第 2 条（第 1 条留给混音）
+            tracks = (["mix", existing] if existing else ["mix"])
+        for src in voices:
+            slot = len(tracks) + 1
+            tracks.append("voice")
+            sources.append({**src, "mixers": 1 | (1 << (slot - 1))})
     names = {i: TRACK_NAMES.get(t, t) for i, t in enumerate(tracks, 1)}
     return {"canvas": canvas, "output": canvas, "fps": options.fps, "encoder": encoder, "adapter": capture.get("adapter"),
             "encoder_settings": encoder_settings(rules, encoder, bps / 1000, quality=options.quality), "rec_dir": rec_dir,

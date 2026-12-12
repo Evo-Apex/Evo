@@ -40,6 +40,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import app_settings
 import match_recording
 import obs_control
+import obs_engine
 import panel_app
 import panel_recordings
 import recorder
@@ -1061,6 +1062,162 @@ def panel_checks(tmp):
     return out
 
 
+def voice_checks():
+    """语音软件单独的音轨（2026-12-07 玩家要的）：OOPZ、Discord 这类**可以多选**，
+    每条混进第 1 条"混音"、另外各占一条音轨（复盘能单独听队友）。
+
+    OBS 的 Mixers 是位掩码：第 1 条 = 1、第 2 条 = 2、第 3 条 = 4、第 4 条 = 8、第 5 条 = 16。
+    按软件抓用 wasapi_process_output_capture（OBS 的"应用程序音频采集"），按设备用 wasapi_output_capture。
+    """
+    out = {}
+    import json
+    from unittest import mock
+
+    import voice_apps
+    rules = json.loads((Path(__file__).resolve().parent.parent / "config" / "recording.json")
+                       .read_text(encoding="utf-8"))
+    capture = {"mode": "monitor", "spec": None, "size": (2560, 1440)}
+    base = dict(fps=60, quality="standard", codec="h264", audio=True, audio_source="system")
+
+    def plan(**kw):
+        return obs_engine.make_plan(rules, recorder.Options(**{**base, **kw}), "h264", capture, "C:/rec")
+
+    def sources_of(one):
+        return {s["name"]: s for s in one["sources"] if s.get("mixers")}
+
+    def voices_of(one):
+        return [s for s in one["sources"] if s["name"] == obs_engine.VOICE]
+
+    # 不勾：和改动前一模一样
+    one = plan()
+    out[f"不开语音：还是 1 条音轨（{one['audio_tracks']}）"] = one["audio_tracks"] == ["system"]
+    out["不开语音：源的 mixers 是 1"] = sources_of(one)["游戏声音"]["mixers"] == 1
+
+    # 只开一个（按软件）
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: 4321 if exe == "oopz.exe" else None), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"OOPZ:C:{exe}"):
+        one = plan(voices=("app:oopz.exe",))
+    voice = voices_of(one)[0] if voices_of(one) else None
+    out[f"按软件：音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice"]
+    out[f"按软件用 wasapi_process_output_capture（{voice and voice['kind']}）"] = (
+        voice is not None and voice["kind"] == "wasapi_process_output_capture")
+    out[f"语音进混音 + 自己那条（mixers={voice and voice['mixers']}，应为 5）"] = (
+        voice is not None and voice["mixers"] == 5)
+
+    # 多选：OOPZ + Discord 两条
+    with mock.patch.object(voice_apps, "pid_of",
+                           lambda exe: {"oopz.exe": 111, "discord.exe": 222}.get(exe)), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+        one = plan(voices=("app:oopz.exe", "app:discord.exe"))
+    got = voices_of(one)
+    out[f"多选两个：音轨 {one['audio_tracks']}（混音 + 游戏 + 语音×2）"] = (
+        one["audio_tracks"] == ["mix", "system", "voice", "voice"])
+    out[f"两条语音各进混音 + 自己那条（{[v['mixers'] for v in got]}，应为 5 和 9）"] = (
+        sorted(v["mixers"] for v in got) == [5, 9])
+    out[f"4 条音轨的掩码是 15（{one['tracks']}）"] = one["tracks"] == 15
+    out["两条语音认的是各自的进程窗口"] = len({v["settings"]["window"] for v in got}) == 2
+
+    # 多选 + 麦：4 条音轨（混音/游戏/麦/语音×2 = 5 条）
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: 111), \
+            mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+        one = plan(voices=("app:oopz.exe", "app:discord.exe"), mic=True)
+    out[f"游戏 + 麦 + 两路语音：音轨 {one['audio_tracks']}"] = (
+        one["audio_tracks"] == ["mix", "system", "mic", "voice", "voice"])
+    out[f"5 条音轨的掩码是 31（{one['tracks']}）"] = one["tracks"] == 31
+
+    # 软件没在运行：不加那一路，录像照常
+    with mock.patch.object(voice_apps, "pid_of", lambda exe: None):
+        one = plan(voices=("app:oopz.exe",))
+    out["软件没开：不加语音那一路，录像照常"] = obs_engine.VOICE not in sources_of(one)
+
+    # 按设备
+    one = plan(voices=("dev:{abc}",))
+    voice = voices_of(one)[0] if voices_of(one) else None
+    out[f"按设备用 wasapi_output_capture（{voice and voice['kind']}）"] = (
+        voice is not None and voice["kind"] == "wasapi_output_capture")
+    out["按设备：device_id 是选的那个"] = voice is not None and voice["settings"]["device_id"] == "{abc}"
+
+    # 封顶
+    many = tuple(f"dev:{{{i}}}" for i in range(5))
+    one = plan(voices=many)
+    out[f"最多只留 {obs_engine.MAX_VOICES} 路（选了 5 个）"] = len(voices_of(one)) == obs_engine.MAX_VOICES
+    return out
+
+
+def voice_setting_checks(tmp):
+    """设置页勾的语音 → settings.json → recorder.options_from → obs_engine.make_plan（2026-12-07）。
+
+    自动审查指出：原来只测了 make_plan（直接塞 Options），**没测"设置能不能传到 Options"**，
+    所以 `options_from` 忘了传 voices 这种致命 bug 测不出来。这里补上整条链路。
+    """
+    out = {}
+    from unittest import mock
+
+    import app_settings
+    import panel_app
+    import voice_apps
+
+    rules = json.loads((Path(__file__).resolve().parent.parent / "config" / "recording.json")
+                       .read_text(encoding="utf-8"))
+    capture = {"mode": "monitor", "spec": None, "size": (2560, 1440)}
+    app_settings.set_value("recording_enabled", True)
+    app_settings.set_value("recording_audio_source", "system")
+    panel_app.app.config.update(TESTING=True, DB=tmp / "voice.db")
+    client = panel_app.app.test_client()
+    token = panel_app.app.config.get("TOKEN", "")
+
+    def plan_now():
+        options = recorder.options_from(app_settings.load())
+        with mock.patch.object(voice_apps, "pid_of", lambda exe: {"oopz.exe": 111, "discord.exe": 222}.get(exe)), \
+                mock.patch.object(obs_engine, "_window_spec_of", lambda pid, exe: f"w{pid}:C:{exe}"):
+            return obs_engine.make_plan(rules, options, "h264", capture, "C:/rec")
+
+    def voices_of(one):
+        return [s for s in one["sources"] if s["name"] == obs_engine.VOICE]
+
+    # 勾两个软件：整条链路都要通
+    client.post("/settings/recording/voice",
+                data={"token": token, "voice": ["app:oopz.exe", "app:discord.exe"]})
+    options = recorder.options_from(app_settings.load())
+    out[f"设置读进 Options.voices（{options.voices}）"] = options.voices == ("app:oopz.exe", "app:discord.exe")
+    one = plan_now()
+    got = voices_of(one)
+    out[f"整条链路：OBS 配置里两条语音源（{len(got)} 条）"] = len(got) == 2
+    out[f"音轨 {one['audio_tracks']}"] = one["audio_tracks"] == ["mix", "system", "voice", "voice"]
+    out[f"两条各进混音 + 自己那条（{[v['mixers'] for v in got]}，应为 5、9）"] = (
+        sorted(v["mixers"] for v in got) == [5, 9])
+    page = client.get("/settings").get_data(as_text=True)
+    out["勾选状态显示得回来（两个都打勾）"] = page.count('name="voice" value="app:') >= 2 and "checked" in page
+
+    # 按设备抓：存 device（不是 dev），读得回来，也进得了 OBS 配置
+    devices = [d for d in obs_engine.playback_devices() if d.get("id")]
+    if devices:
+        real = devices[0]["id"]
+        client.post("/settings/recording/voice", data={"token": token, "voice": [f"dev:{real}"]})
+        stored = app_settings.get(recorder.VOICE_KEY)
+        out[f"按设备抓存成 kind=device（{stored and stored[0]['kind']}）"] = (
+            isinstance(stored, list) and stored[0]["kind"] == "device")
+        options = recorder.options_from(app_settings.load())
+        out[f"按设备抓读得回来（{options.voices}）"] = options.voices == (f"device:{real}",)
+        got = voices_of(plan_now())
+        out[f"按设备抓进了 OBS 配置（{got and got[0]['kind']}）"] = (
+            bool(got) and got[0]["kind"] == "wasapi_output_capture")
+        out[f"按设备抓的勾选状态显示得回来"] = f'value="dev:{real}" checked' in client.get("/settings").get_data(as_text=True)
+
+        # 混合：一个软件 + 一个设备
+        client.post("/settings/recording/voice", data={"token": token, "voice": ["app:oopz.exe", f"dev:{real}"]})
+        one = plan_now()
+        kinds = sorted(v["kind"] for v in voices_of(one))
+        out[f"混合选法：一路按软件、一路按设备（{kinds}）"] = (
+            kinds == ["wasapi_output_capture", "wasapi_process_output_capture"])
+
+    # 不存在的设备被拒绝，设置不变
+    before = app_settings.get(recorder.VOICE_KEY)
+    client.post("/settings/recording/voice", data={"token": token, "voice": ["dev:{不存在的设备}"]})
+    out["不存在的设备被拒绝、设置没被改"] = app_settings.get(recorder.VOICE_KEY) == before
+    return out
+
+
 def main():
     print("用玩家自己的 OBS 录（录制策略 OBS）")
     with tempfile.TemporaryDirectory() as folder:
@@ -1071,6 +1228,8 @@ def main():
         checks.update(edge_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(panel_checks(tmp))
+        checks.update(voice_checks())
+        checks.update(voice_setting_checks(tmp))
         ffmpeg = recorder.find_ffmpeg()
         if ffmpeg:
             checks.update(recording_checks(tmp, ffmpeg))

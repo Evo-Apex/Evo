@@ -434,3 +434,10 @@
 }
 @media (prefers-reduced-motion: reduce) { .rec-hl-chip, .rec-hl-row, .rec-hl-chevron, .rec-hl-row input[type="range"]::-webkit-slider-thumb { transition: none; } }
 
+
+/* ---- 设置页「录哪些语音软件」的复选框列表（2026-12-07，多选） ---- */
+.rec-voice-picks { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rec-voice-group { display: flex; flex-direction: column; gap: 4px; }
+.rec-voice-head { color: var(--muted); font-size: 12px; }
+.rec-voice-item { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.9; cursor: pointer; }
+.rec-voice-item input[type=checkbox] { margin: 0; accent-color: var(--p3-bg, #4a9eff); }

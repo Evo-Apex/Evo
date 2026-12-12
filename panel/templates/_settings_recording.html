@@ -354,6 +354,36 @@
       </div>
     </form>
   </div>
+
+  {# 语音软件的声音（2026-12-07 玩家要的："inzone 这类耳机把 GAME 和 CHAT 分成两个设备，语音软件走 CHAT，
+     录像时只能选一个设备，队友语音录不进去"）：选语音软件用的那个播放设备，混进第 1 条音轨、另外单独一条，
+     复盘时能单独听队友。空 = 不录这一路（默认）。 #}
+  <div class="rec-group" id="rec-voice" role="group" aria-labelledby="rec-voice-title">
+    <h3 class="rec-subhead" id="rec-voice-title">语音软件</h3>
+    {% if rec.voices %}
+    <form method="post" action="{{ url_for('recordings.save_voice') }}" class="setting" id="rec-voice-row" data-autosave>
+      <input type="hidden" name="token" value="{{ token }}">
+      <div class="setting-text">
+        <div class="setting-name">录哪些语音软件</div>
+        <div class="setting-desc autosave-status" id="rec-voice-status" data-autosave-status role="status" aria-live="polite"></div>
+      </div>
+      <div class="rec-voice-picks">
+        {% for group in rec.voices %}
+        {% if group['items'] %}
+        <div class="rec-voice-group">
+          <div class="rec-voice-head">{{ group.group }}</div>
+          {% for one in group['items'] %}
+          <label class="rec-voice-item"><input type="checkbox" name="voice" value="{{ one.value }}"{{ ' checked' if one.checked }}> {{ one.name }}</label>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% endfor %}
+      </div>
+      <noscript><button type="submit" class="btn">保存</button></noscript>
+    </form>
+    <div class="setting-desc" id="rec-voice-hint" style="margin-top:6px">{{ rec.voice_hint }}</div>
+    {% endif %}
+  </div>
   {% endif %}
 
   <form method="post" action="{{ url_for('recordings.save_limit') }}" class="setting rec-group" id="rec-limit-form" data-autosave>

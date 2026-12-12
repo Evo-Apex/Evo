@@ -136,6 +136,13 @@ class Options:
     # 设备 ID（obs_engine.microphones），"" = Windows 默认；名字写日志用
     mic_device: str = ""
     mic_device_name: str = ""
+    # 语音软件（OOPZ、Discord、KOOK 这类）单独一条音轨（2026-12-07 玩家要的：录像里没有队友语音，复盘很难受）。
+    # 两种抓法（照 OBS）：
+    #   "app:<进程名>"（推荐，OBS 的"应用程序音频采集"）：只抓这个进程的声音，和游戏声音在哪一个设备无关
+    #   "dev:<设备 ID>"：耳机把 GAME / CHAT 分成两个设备时用（只抓那个设备）
+    # 可以同时选多个（2026-12-07 追加需求：OOPZ 和 Discord 都要录）。每条混进第 1 条"混音"、另外各占一条。
+    voices: tuple = ()
+    voice_names: tuple = ()
 
 
 AUDIO_SOURCES = ("game", "system")
@@ -166,7 +173,8 @@ def wanted_modes(settings):
     return {m for m in value if m in CHOOSABLE_MODES} | {modes.OTHER}
 
 MIC_VOLUME = (0, 200, 5)  # 麦克风音量滑块：最小、最大、一格（%）
-TRACK_TITLES = {"mix": "混音", "game": "游戏", "system": "电脑上所有的声音", "mic": "麦克风"}  # MP4 里每条音轨的名字
+TRACK_TITLES = {"mix": "混音", "game": "游戏", "system": "电脑上所有的声音", "mic": "麦克风",
+                "voice": "语音（OOPZ、Discord 这类）"}  # MP4 里每条音轨的名字
 
 
 def track_title_args(tracks):
@@ -180,6 +188,7 @@ def track_title_args(tracks):
 
 
 AUDIO_DEVICE_KEY = "recording_audio_device"  # {"id": 设备 ID, "name": 名字}；没有 = Windows 默认（2026-12-02）
+VOICE_KEY = "recording_voice"  # 语音那一路（2026-12-07）：{"kind": "app"|"device", "value", "name"}；没有 = 不录
 MIC_DEVICE_KEY = "recording_mic_device"  # 录哪个麦克风，写法同上（反馈版 #19，2026-12-05）
 
 
@@ -196,6 +205,12 @@ def options_from(settings, rules=None):
     rules = rules or load_rules()
     default = Options()
     mic_device, mic_device_name = device_choice(settings, MIC_DEVICE_KEY)
+    chosen = settings.get(VOICE_KEY)
+    chosen = chosen if isinstance(chosen, list) else []
+    voices = tuple(f"{c['kind']}:{c['value']}" for c in chosen
+                   if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value"))
+    voice_names = tuple(str(c.get("name") or "") for c in chosen
+                        if isinstance(c, dict) and c.get("kind") in ("app", "device") and c.get("value"))
 
     def pick(key, allowed, fallback, cast=str):
         try:
@@ -214,7 +229,8 @@ def options_from(settings, rules=None):
                    audio_device=device_choice(settings)[0], audio_device_name=device_choice(settings)[1],
                    mic=settings.get("recording_mic") is True,
                    mic_volume=pick("recording_mic_volume", range(MIC_VOLUME[0], MIC_VOLUME[1] + 1), default.mic_volume, int),
-                   mic_device=mic_device, mic_device_name=mic_device_name)
+                   mic_device=mic_device, mic_device_name=mic_device_name,
+                   voices=voices, voice_names=voice_names)  # 2026-12-07：以前这里忘了传，语音设置根本到不了 make_plan
 
 
 _user32 = ctypes.WinDLL("user32")
