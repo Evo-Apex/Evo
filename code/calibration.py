@@ -71,27 +71,61 @@ def _same_player(row_name, name):
     return name is None or row_name is None or storage.same_name(row_name, name)
 
 
+def _row_account(row):
+    try:
+        return row["account_id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _same_owner(row, target_name, target_account=None):
+    """优先按 account_id 判定是否属于同一游戏账号，同名不同号绝不串线；兼容老库无 account_id。"""
+    row_acct = _row_account(row)
+    if target_account is not None and row_acct is not None:
+        return row_acct == target_account
+    if target_account is not None and row_acct is None:
+        return row["player_name"] is None
+    if target_account is None and row_acct is not None:
+        return target_name is None or _same_player(row["player_name"], target_name)
+    return _same_player(row["player_name"], target_name)
+
+
+def _owner_keys(rows, name=None, account_id=None):
+    if account_id is not None:
+        return [(account_id, name)]
+    if name is not None:
+        return [(None, name)]
+    acct_ids = sorted({_row_account(r) for r in rows if _row_account(r) is not None})
+    keys = [(aid, None) for aid in acct_ids]
+    legacy_names = sorted({storage.name_key(r["player_name"]) for r in rows
+                           if _row_account(r) is None and r["player_name"]})
+    keys += [(None, n) for n in legacy_names]
+    return keys or [(None, None)]
+
+
 def calibrate(conn, reading, log=print):
-    """reading：刚记下的大厅读数（read_at、player_name、rank_tier、rank_division、rank_progress、score）。
+    """reading：刚记下的大厅读数（read_at、player_name、account_id、rank_tier、rank_division、rank_progress、score）。
     先删掉读错的大厅读数，再核对 RP，最后补这个账号没有段位的局。"""
-    for line in drop_misreads(conn, reading["player_name"]):
+    acct = _row_account(reading)
+    for line in drop_misreads(conn, reading["player_name"], account_id=acct):
         log(f"           {line}")
     _check_rp(conn, reading, log)
-    for _, _, line in fill_ranks(conn, reading["player_name"]):
+    for _, _, line in fill_ranks(conn, reading["player_name"], account_id=acct):
         log(f"           {line}")
 
 
 def _check_rp(conn, reading, log):
     name = reading["player_name"]
+    acct = _row_account(reading)
     previous = [r for r in storage.lobby_readings(conn) if r["read_at"] < reading["read_at"]
-                and _same_player(r["player_name"], name)]
+                and _same_owner(r, name, acct)]
 
     def games_before():
         return [m for m in conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at, match_id",
-                                        (reading["read_at"],)) if _same_player(m["player_name"], name)]
+                                        (reading["read_at"],)) if _same_owner(m, name, acct)]
 
     _fill_last_rank(conn, reading, games_before(), previous, log)
-    for line in fix_rps(conn, name):
+    for line in fix_rps(conn, name, account_id=acct):
         log(f"           {line}")
     games = games_before()  # 上面可能补了、改了 RP
     if not previous:
@@ -144,16 +178,18 @@ def adjustments(lobby, games):
     for i, now in enumerate(lobby):
         if now["score"] is None:
             continue
+        now_acct = _row_account(now)
         prev = next((lobby[j] for j in range(i - 1, -1, -1)
                      if lobby[j]["score"] is not None and lobby[j]["read_at"] < now["read_at"]
-                     and _same_player(lobby[j]["player_name"], now["player_name"])), None)
+                     and _same_owner(lobby[j], now["player_name"], now_acct)), None)
         if prev is None or seasons.of(prev["read_at"]) != seasons.of(now["read_at"]):
             continue
         between = games[bisect_right(ends, prev["read_at"]):bisect_right(ends, now["read_at"])]
-        ranked, known, missing = _window([m for m in between if _same_player(m["player_name"], now["player_name"])])
+        ranked, known, missing = _window([m for m in between if _same_owner(m, now["player_name"], now_acct)])
         delta = now["score"] - prev["score"] - known
         if delta:
-            out.append({"read_at": now["read_at"], "player_name": now["player_name"], "before": prev, "after": now,
+            out.append({"read_at": now["read_at"], "player_name": now["player_name"], "account_id": now_acct,
+                        "before": prev, "after": now,
                         "games": len(ranked), "missing": len(missing), "known": known, "delta": delta})
     return out
 
@@ -194,19 +230,18 @@ def _fill_last_rank(conn, reading, games, previous, log):
         f"{ranks.rank_name(reading['rank_tier'], reading['rank_division'])} {reading['rank_progress']}")
 
 
-def drop_misreads(conn, name=None):
+def drop_misreads(conn, name=None, *, account_id=None):
     """前后两次大厅读到的总分一样、中间没打过排位（也没有不知道模式的局），夹在中间那一次不一样的：读错了，
     分数不会变了又变回去，从大厅读数里删掉（2026-11-13 用户决定；10-22 用户本机两次钻石 I 412 中间读成了大师 412，
-    战绩页多出 +1000、-1000 两行校准分数）。name：只看这个玩家名的（回大厅时）；None = 所有账号。返回日志。"""
+    战绩页多出 +1000、-1000 两行校准分数）。name/account_id：只看这个账号的（回大厅时）；None = 所有账号。返回日志。"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
-    matches = [m for m in conn.execute("SELECT ended_at, mode, player_name FROM matches "
+    matches = [m for m in conn.execute("SELECT ended_at, mode, player_name, account_id FROM matches "
                                        "WHERE ended_at IS NOT NULL ORDER BY ended_at") if m["mode"] in (None, modes.RANKED)]
-    names = [name] if name is not None else \
-        sorted({storage.name_key(r["player_name"]) for r in lobby if r["player_name"]}) or [None]
+    owners = _owner_keys(lobby, name=name, account_id=account_id)
     out, dropped = [], set()
-    for who in names:
-        rows = [r for r in lobby if _same_player(r["player_name"], who) and r["reading_id"] not in dropped]
-        games = [m["ended_at"] for m in matches if _same_player(m["player_name"], who)]  # 可能算排位的局结束的时间
+    for acct, who in owners:
+        rows = [r for r in lobby if _same_owner(r, who, acct) and r["reading_id"] not in dropped]
+        games = [m["ended_at"] for m in matches if _same_owner(m, who, acct)]  # 可能算排位的局结束的时间
         for before, mid, after in zip(rows, rows[1:], rows[2:]):
             if before["score"] != after["score"] or mid["score"] == before["score"] or mid["reading_id"] in dropped \
                     or seasons.of(before["read_at"]) != seasons.of(after["read_at"]) \
@@ -222,19 +257,19 @@ def drop_misreads(conn, name=None):
 
 # ---------- 按最近的参照点补 RP、补段位（规则见文件开头） ----------
 
-def fix_rps(conn, name=None):
+def fix_rps(conn, name=None, *, account_id=None):
     """每一小段（两个参照点之间）只缺一局 RP 时，用前后的总分推出它：补上没有 RP 的局，以前按两次大厅之差补的不一样时改过来。
-    name：只看这个玩家名的（回大厅时）；None = 所有账号（补以前的局）。返回日志，每改一局一行。
+    name/account_id：只看这个账号的（回大厅时）；None = 所有账号（补以前的局）。返回日志，每改一局一行。
     补以前的局时，先把以前按对局中右上角记、现在的规矩不信的 RP 清掉（自己中途退出、队伍不满的局，见 post_match.recheck_hud_rps），
     同一段里大厅校准拿它凑出来的 RP 也清掉（_clear_window_fills），再一起补。
     补之前把经验值页读错段数的局改过来（fix_misread_ranks，在清掉不信的 RP 之后：推段位用的是清过的 RP），下面按改过的段位补。"""
     out = []
-    if name is None:
+    if name is None and account_id is None:
         rechecked = recheck_hud_rps(conn)
         out += [line for _, line in rechecked]
         out += _clear_window_fills(conn, [m for m, _ in rechecked])
-    out += fix_misread_ranks(conn, name)
-    for a, gap, b in _all_segments(conn, name):
+    out += fix_misread_ranks(conn, name, account_id=account_id)
+    for a, gap, b in _all_segments(conn, name, account_id=account_id):
         got = _missing_rp(a, gap, b)
         if got is None:
             continue
@@ -258,7 +293,7 @@ def fix_rps(conn, name=None):
     return out
 
 
-def fix_misread_ranks(conn, name=None):
+def fix_misread_ranks(conn, name=None, *, account_id=None):
     """经验值页读错段数的局改过来（2026-12-02 用户同意改"经验值页读到的段位不改"这一条；日志 SYWKJG："▶ 白银 Ⅱ"读成"ⅡI"，
     当前段位往回推成白银 IV，白银 III 的 8 局全记成了白银 IV）。从大厅读数（和段位核对过的局）出发，沿着时间往后一路加、
     往前一路减各局 RP，推出每局结束后的总分，和经验值页读到的段位比：
@@ -268,19 +303,16 @@ def fix_misread_ranks(conn, name=None):
       照读到的在范围里、换了也在范围里 → 分不清，停下（不拿分不清的当参照点：拿错的当参照点会把读对的改错）
     - 别的对不上、缺两局以上 RP：停下，等下一个大厅读数或核对过的局
     中间段位是大厅校准推出来的局（照读错的邻居推的会跟着错）：按两头的总分推一遍，差一段、段内进度一样的也改。
-    相邻两个隔得超过 RANK_CHECK_GAP、换了赛季就断开。name：只看这个玩家名的；None = 所有账号。返回日志，每改一局一行。"""
+    相邻两个隔得超过 RANK_CHECK_GAP、换了赛季就断开。name/account_id：只看这个账号的；None = 所有账号。返回日志，每改一局一行。"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
              if m["mode"] in (None, modes.RANKED)]
     inferred, checked = _inferred(conn), checked_ranks(conn)
-    if name is not None:
-        names = [name]
-    else:
-        names = sorted({storage.name_key(r["player_name"]) for r in (*lobby, *games) if r["player_name"]}) or [None]
+    owners = _owner_keys((*lobby, *games), name=name, account_id=account_id)
     fixed, found = {}, []  # fixed：{编号: 改成的段}，往后、往前两遍共用
-    for who in names:
-        events = sorted([(m["ended_at"], 0, m) for m in games if _same_player(m["player_name"], who)]
-                        + [(r["read_at"], 1, r) for r in lobby if _same_player(r["player_name"], who)],
+    for acct, who in owners:
+        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct)]
+                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct)],
                         key=lambda e: e[:2])  # 同一秒的局算在大厅之前（和 calibrate 一样）
         found += _walk(events, True, inferred, checked, fixed)
         found += _walk(events[::-1], False, inferred, checked, fixed)
@@ -422,12 +454,13 @@ def _clear_window_fills(conn, ids):
         row = storage.get_match(conn, match_id)
         if row is None or not row["ended_at"]:
             continue
-        mine = [r["read_at"] for r in lobby if _same_player(r["player_name"], row["player_name"])]
+        row_acct = _row_account(row)
+        mine = [r["read_at"] for r in lobby if _same_owner(r, row["player_name"], row_acct)]
         before = max((t for t in mine if t < row["ended_at"]), default="")
         after = min((t for t in mine if t >= row["ended_at"]), default="9999")
         for m in conn.execute("SELECT * FROM matches WHERE rp_source = ? AND ended_at > ? AND ended_at <= ? "
                               "ORDER BY ended_at", (SOURCE_LOBBY, before, after)).fetchall():
-            if m["match_id"] in done or "rp_delta" in _edited(m) or not _same_player(m["player_name"], row["player_name"]):
+            if m["match_id"] in done or "rp_delta" in _edited(m) or not _same_owner(m, row["player_name"], row_acct):
                 continue
             conn.execute("DELETE FROM readings WHERE match_id = ? AND field = 'rp_delta' AND source = ?",
                          (m["match_id"], SOURCE_LOBBY))
@@ -451,29 +484,26 @@ def _missing_rp(a, gap, b):
     return (missing[0], rp) if RP_RANGE[0] <= rp <= RP_RANGE[1] else None
 
 
-def fill_ranks(conn, name=None):
-    """用前后两个参照点和各局 RP 补中间各局的段位。name：只补这个玩家名的（回大厅时）；None = 所有账号（补以前的局）。
+def fill_ranks(conn, name=None, *, account_id=None):
+    """用前后两个参照点和各局 RP 补中间各局的段位。name/account_id：只补这个账号的（回大厅时）；None = 所有账号（补以前的局）。
     返回补了的局：[(编号, 补全了没有（False = 只补了大段）, 日志)]，按时间从早到晚。"""
     out = []
-    for before, gap, after in _all_segments(conn, name):
+    for before, gap, after in _all_segments(conn, name, account_id=account_id):
         out += _fill_segment(conn, before, gap, after)
     return out
 
 
-def _all_segments(conn, name=None):
-    """这个玩家名（None = 每个账号各算各的）的 [(前一个参照点, 中间的局, 后一个参照点)]，见 _segments。"""
+def _all_segments(conn, name=None, *, account_id=None):
+    """这个账号（None = 每个账号各算各的）的 [(前一个参照点, 中间的局, 后一个参照点)]，见 _segments。"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
              if m["mode"] in (None, modes.RANKED)]
     inferred = _inferred(conn)
-    if name is not None:
-        names = [name]
-    else:
-        names = sorted({storage.name_key(r["player_name"]) for r in (*lobby, *games) if r["player_name"]}) or [None]
+    owners = _owner_keys((*lobby, *games), name=name, account_id=account_id)
     out = []
-    for who in names:
-        events = sorted([(m["ended_at"], 0, m) for m in games if _same_player(m["player_name"], who)]
-                        + [(r["read_at"], 1, r) for r in lobby if _same_player(r["player_name"], who)],
+    for acct, who in owners:
+        events = sorted([(m["ended_at"], 0, m) for m in games if _same_owner(m, who, acct)]
+                        + [(r["read_at"], 1, r) for r in lobby if _same_owner(r, who, acct)],
                         key=lambda e: e[:2])  # 同一秒的局算在大厅之前（和 calibrate 一样）
         out += _segments(events, inferred)
     return out

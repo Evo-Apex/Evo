@@ -8,7 +8,6 @@
 import ctypes
 import json
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
@@ -132,7 +131,7 @@ def account_view():
     if "account_view" in g:
         return g.account_view
     everyone = display_accounts(storage.accounts(db()))
-    view = {"accounts": everyone, "current": None, "all": False, "names": None}
+    view = {"accounts": everyone, "current": None, "all": False, "names": None, "account_id": None}
     if len(everyone) >= 2:
         choice = session.get("account")
         if choice is None:  # 这个窗口里还没选过：账户页"打开 Evo 时先看"（没设就是最近玩过的）
@@ -141,7 +140,7 @@ def account_view():
             view["all"] = True
         else:
             current = next((a for a in everyone if a["id"] == choice), None) or max(everyone, key=lambda a: a["last"])
-            view.update(current=current, names=current["raw"])
+            view.update(current=current, names=current["raw"], account_id=current["id"])
     g.account_view = view
     return view
 
@@ -156,13 +155,41 @@ def account_display_names():
 
 
 def display_accounts(accounts):
-    """给账号加 display_name；识别名 name、names、raw 保持原样，继续用于匹配和筛选。"""
+    """给账号加 display_name；识别名 name、names、raw 保持原样，继续用于匹配和筛选。
+    若多个未自定义展示名的账号恰好同名，附带脱敏平台标签便于界面区分。"""
     custom = account_display_names()
-    return [{**a, "display_name": custom.get(str(a["id"])) or a["name"]} for a in accounts]
+    base_labels = {a["id"]: custom.get(str(a["id"])) or a["name"] for a in accounts}
+    counts = {}
+    for label in base_labels.values():
+        counts[label] = counts.get(label, 0) + 1
+    label_platforms = {}
+    for a in accounts:
+        label = base_labels[a["id"]]
+        for ident in a.get("identities") or ():
+            label_platforms[(label, ident["platform"])] = label_platforms.get((label, ident["platform"]), 0) + 1
+    out = []
+    for a in accounts:
+        label = base_labels[a["id"]]
+        if counts[label] > 1 and str(a["id"]) not in custom:
+            idents = a.get("identities") or []
+            if idents:
+                first = idents[0]
+                if label_platforms.get((label, first["platform"]), 0) > 1:
+                    label = f"{label}（{first['label']} · {first['short']}）"
+                else:
+                    label = f"{label}（{first['label']}）"
+            else:
+                label = f"{label}（#{a['id']}）"
+        out.append({**a, "display_name": label})
+    return out
 
 
-def display_player_name(name):
+def display_player_name(name, account_id=None):
     """一个识别名在界面上应显示的账号名；找不到所属账号时照原样显示。"""
+    if account_id is not None:
+        for account in account_view()["accounts"]:
+            if account["id"] == account_id:
+                return account["display_name"]
     if not name:
         return name
     key = storage.name_key(name)

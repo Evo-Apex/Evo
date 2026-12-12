@@ -55,11 +55,13 @@ def url_with(**changes):
 
 # ---------- 战绩页的校准行（2026-11-11 用户决定，见 calibration.py 开头） ----------
 
-def calibration_rows(names=None, between=None):
-    """战绩页要显示的校准行，最新的在前。names：只要这个账号的（None = 不分账号）；between：只要这段时间的（赛季筛选）。
+def calibration_rows(names=None, between=None, account_id=None):
+    """战绩页要显示的校准行，最新的在前。account_id/names：只要这个账号的（None = 不分账号）；between：只要这段时间的（赛季筛选）。
     用所有账号的大厅读数和对局算（规则和记录时的 calibration.calibrate 一样），再按账号、时间挑出来。"""
     found = calibration.adjustments(storage.lobby_readings(db()), storage.all_matches(db()))
-    if names is not None:
+    if account_id is not None:
+        found = [c for c in found if c.get("account_id") == account_id]
+    elif names is not None:
         keys = {storage.name_key(n) for n in names}
         found = [c for c in found if c["player_name"] and storage.name_key(c["player_name"]) in keys]
     if between is not None:
@@ -95,18 +97,19 @@ def matches():
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
-    names = account_view()["names"]
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
     range_key = g.match_range = match_range(request.args, open_id, only_review)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
     if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between)
+        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between, account_id=acct_id)
         if idx is not None:
             page = idx // PER_PAGE + 1
     g.match_page = page
 
     raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                       between)
+                                       between, account_id=acct_id)
     rows = [view(r) for r in raw]
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
@@ -125,15 +128,17 @@ def matches():
                     x["value"] == r["form"]["map"] for x in storage.readings_of(db(), open_id, "map")
                     if x["source"] == SOURCE_ROTATION)
             if not r["needs_review"]:
-                share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
+                row_acct = next((m["account_id"] for m in raw if m["match_id"] == r["id"]), None)
+                share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"], account_id=row_acct),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
     pages = max(1, math.ceil(total / PER_PAGE))
     if mode in (None, "ranked") and not only_review and not legend:  # 校准行只在看全部、排位的时候显示
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
-            prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
+            prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between,
+                                            account_id=acct_id)
             above = prev[0]["ended_at"] if prev else None
-        rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
+        rows = merge_calibration(rows, raw, calibration_rows(names, between, account_id=acct_id), above, page >= pages)
 
     return render_template(
         "matches.html",
@@ -150,9 +155,9 @@ def matches():
         mode_titles=MODE_TITLES,
         only_review=only_review,
         legend=legend,
-        legends=storage.distinct_values(db(), "legend", names),
+        legends=storage.distinct_values(db(), "legend", names, account_id=acct_id),
         open_id=open_id,
-        review_count=storage.count_review(db(), names),
+        review_count=storage.count_review(db(), names, account_id=acct_id),
         editable=EDITABLE,
         maps=MATCH_MAPS,
         share=share,

@@ -4,7 +4,8 @@
 
 {% macro list_url(kind=pack_type, filter=record_filter, p=1, opened=none) -%}
 {{ url_for('packs.page', type=kind, pending='1' if filter == 'pending' else none,
-           heirloom='1' if filter == 'heirloom' else none, page=p if p > 1 else none, open=opened) }}
+           heirloom='1' if filter == 'heirloom' else none,
+           unowned='1' if filter == 'unowned' else none, page=p if p > 1 else none, open=opened) }}
 {%- endmacro %}
 
 {% macro fields(quantity=none, selected=none, heirloom=false) -%}
@@ -52,6 +53,27 @@
   <strong>有 <span class="num">{{ summary.pending_count }}</span> 次开箱待核对</strong>
   <span class="push-right">查看待核对 →</span>
 </a>
+{% endif %}
+
+{% if unowned_count and account_view.accounts %}
+<div class="banner-info unowned-banner" role="status">
+  <span class="grow">有 <strong class="num">{{ unowned_count }}</strong> 次未归属开箱记录（不计入任何账号的保底进度）</span>
+  {% if not only_unowned %}
+  <a class="btn" href="{{ list_url(kind=none, filter='unowned') }}">查看未归属</a>
+  {% else %}
+  <a class="btn" href="{{ list_url(kind=none, filter='all') }}">返回当前账号</a>
+  {% endif %}
+  <form method="post" action="{{ url_for('packs.claim_unowned') }}" class="inline-claim">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+    <select name="account" aria-label="认领到哪个游戏账号">
+      {% for a in account_view.accounts %}
+      <option value="{{ a.id }}"{{ ' selected' if a.id == default_claim_id }}>{{ a.display_name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-primary">一键认领全部</button>
+  </form>
+</div>
 {% endif %}
 
 <div class="packs-top">
@@ -125,7 +147,7 @@
   <div class="card-head">
     <h2>开箱记录</h2>
     <div class="seg" aria-label="筛选开箱记录">
-      {% for filter, label in [('all', '全部'), ('pending', '待核对'), ('heirloom', '传家宝')] %}
+      {% for filter, label in [('all', '全部'), ('pending', '待核对'), ('heirloom', '传家宝')] + ([('unowned', '未归属')] if unowned_count or only_unowned else []) %}
       <a href="{{ list_url(filter=filter) }}"{% if record_filter == filter %} class="on" aria-current="true"{% endif %}>{{ label }}</a>
       {% endfor %}
     </div>
@@ -186,6 +208,19 @@
                 {{ fields(batch.quantity, batch.pack_type, batch.heirloom) }}
               </form>
               <div class="actions">
+                {% if batch.account_id is none and account_view.accounts %}
+                <form method="post" action="{{ url_for('packs.claim_unowned') }}" class="inline-claim">
+                  <input type="hidden" name="token" value="{{ token }}">
+                  <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+                  <input type="hidden" name="batch_id" value="{{ batch.batch_id }}">
+                  <select name="account" aria-label="将本次开箱认领到哪个游戏账号">
+                    {% for a in account_view.accounts %}
+                    <option value="{{ a.id }}"{{ ' selected' if a.id == default_claim_id }}>{{ a.display_name }}</option>
+                    {% endfor %}
+                  </select>
+                  <button type="submit" class="btn">认领这次</button>
+                </form>
+                {% endif %}
                 <form method="post" action="{{ url_for('packs.delete', batch_id=batch.batch_id) }}"
                       onsubmit="return confirm('确定删除这次开箱记录吗？删除后无法恢复。')">
                   <input type="hidden" name="token" value="{{ token }}">

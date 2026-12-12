@@ -170,20 +170,26 @@ def checked_ranks(conn):
     return {r[0] for r in conn.execute("SELECT DISTINCT match_id FROM readings WHERE source = ?", (SOURCE_RANK_CHECK,))}
 
 
-def rank_anchor(conn, ended_at, match_id=None, player_name=None):
+def rank_anchor(conn, ended_at, match_id=None, player_name=None, account_id=None):
     """这一局之前最近的可信总分：(总分, 时间)，没有返回 None。可信的是大厅读数，和段位核对过的局；
     最近的那个"可能是排位"的局段位没核对过（没有段位、读到的对不上）就不算，中间隔着它的大厅读数也不用。
     离这一局超过 RANK_CHECK_GAP、换了赛季的不用。ended_at：这一局结束的时间（数据库里的写法）；match_id：这一局
-    （还没存进数据库时为 None）；player_name：只看这个玩家名的（还不知道的局都算）。"""
-    def mine(name):
+    （还没存进数据库时为 None）；player_name/account_id：只看这个账号的（还不知道的局都算）。"""
+    def mine(row):
+        row_acct = row["account_id"] if "account_id" in row.keys() else None
+        if account_id is not None and row_acct is not None:
+            return row_acct == account_id
+        if account_id is not None and row_acct is None:
+            return row["player_name"] is None
+        name = row["player_name"]
         return player_name is None or name is None or storage.same_name(name, player_name)
 
     lobby = next((r for r in reversed(storage.lobby_readings(conn))
-                  if r["score"] is not None and r["read_at"] < ended_at and mine(r["player_name"])), None)
+                  if r["score"] is not None and r["read_at"] < ended_at and mine(r)), None)
     rows = conn.execute("SELECT * FROM matches WHERE ended_at < ? OR (ended_at = ? AND match_id < ?) "
                         "ORDER BY ended_at DESC, match_id DESC LIMIT 30",
                         (ended_at, ended_at, -1 if match_id is None else match_id)).fetchall()
-    prev = next((m for m in rows if m["mode"] in (None, modes.RANKED) and mine(m["player_name"])), None)
+    prev = next((m for m in rows if m["mode"] in (None, modes.RANKED) and mine(m)), None)
     if lobby is not None and (prev is None or lobby["read_at"] >= prev["ended_at"]):
         point = (lobby["score"], lobby["read_at"])
     elif prev is not None and prev["match_id"] in checked_ranks(conn) \
@@ -449,11 +455,30 @@ class PostMatch:
         self.info = {}  # 开局画面读到的这一局的模式、地图，对局中认出的传奇
         self.unknown_maps = set()  # 开局画面上读到、但不在已知地图名单里的文字
         self.player_name = None  # 这次记录认出的玩家名
+        self.account_id = None  # 平台探测锁定的游戏账号 ID（Steam / EA；未开启或未认出为 None）
         self.name_slip = name_slip  # 和之前的名字这么像，就当作识别误差（见 config/player_name.json）
         self.unnamed = []  # 这次记录里存下时还不知道玩家名的局，认出名字后补上
+        self.unattributed = []  # 这次记录里存下时还未锁定 account_id 的局，首次锁定后补上
         self.saved = []  # 这次记录里存下的所有局（之前记的名字原来是截短的，改成完整的时用）
         self.last_xp = None  # 上一次用过的经验值页读数（补进了一局或单独记了一局），不随每局清掉
         self.reset()
+
+    def set_account_id(self, account_id):
+        """锁定或切换当前采集会话的平台游戏账号 ID；切号时清空上一号的 player_name 状态防止串号。"""
+        if account_id is None or account_id == self.account_id:
+            return
+        prev = self.account_id
+        self.account_id = account_id
+        if prev is None:
+            if self.unattributed:
+                for match_id in self.unattributed:
+                    storage.update_match(self.conn, match_id, {"account_id": account_id})
+                self.unattributed = []
+        else:
+            self.player_name = None
+            self.unnamed = []
+            self.unattributed = []
+            self.saved = []
 
     def reset(self):
         self.match_id = None  # 这一局总结页存进数据库后的编号
@@ -620,6 +645,8 @@ class PostMatch:
             fields["legend"] = self._legend()
         if self.player_name is not None:
             fields["player_name"] = self.player_name
+        if self.account_id is not None:
+            fields["account_id"] = self.account_id
         if fields:
             storage.update_match(self.conn, match_id, fields)
         self._wait_for_name(match_id)
@@ -818,6 +845,10 @@ class PostMatch:
         for key in ("mode", "map"):
             if prev[key] and row[key] and prev[key] != row[key]:
                 return
+        prev_acct = prev["account_id"] if "account_id" in prev.keys() else None
+        row_acct = row["account_id"] if "account_id" in row.keys() else None
+        if prev_acct is not None and row_acct is not None and prev_acct != row_acct:
+            return
         if prev["player_name"] and row["player_name"] and not storage.same_name(prev["player_name"], row["player_name"]):
             return
         if self.conn.execute("SELECT 1 FROM lobby_readings WHERE read_at > ? AND read_at < ?",
@@ -837,7 +868,7 @@ class PostMatch:
         if row["legend"] is None and prev["legend"]:
             storage.update_match(self.conn, match_id, {"legend": prev["legend"]})
         storage.delete_match(self.conn, prev["match_id"])
-        for ids in (self.saved, self.unnamed):
+        for ids in (self.saved, self.unnamed, self.unattributed):
             if prev["match_id"] in ids:
                 ids.remove(prev["match_id"])
         self.log(f"           编号 {prev['match_id']} 是这一局掉线（游戏关了）以前的半局：{prev['ended_at'][11:]} 游戏关了时还活着，"
@@ -850,12 +881,19 @@ class PostMatch:
                                                          self.champion))
 
     def _last_match(self, when):
-        """数据库里最近的一局（同一个账号，还不知道玩家名时不分账号），结束得比 when 早 XP_REOPEN_WINDOW 以上的不算。"""
+        """数据库里最近的一局（同一个账号，还不知道账号和玩家名时不分账号），结束得比 when 早 XP_REOPEN_WINDOW 以上的不算。"""
         stamp = f"{when:{STAMP}}"
         for m in self.conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at DESC, match_id DESC "
                                    "LIMIT 10", (stamp,)):
-            if self.player_name is None or m["player_name"] is None or storage.same_name(m["player_name"],
-                                                                                          self.player_name):
+            m_acct = m["account_id"] if "account_id" in m.keys() else None
+            if self.account_id is not None and m_acct is not None:
+                same = m_acct == self.account_id
+            elif self.account_id is not None and m_acct is None:
+                same = m["player_name"] is None
+            else:
+                same = (self.player_name is None or m["player_name"] is None
+                        or storage.same_name(m["player_name"], self.player_name))
+            if same:
                 return m if when - datetime.strptime(m["ended_at"], STAMP) <= XP_REOPEN_WINDOW else None
         return None
 
@@ -919,7 +957,9 @@ class PostMatch:
         row = storage.get_match(self.conn, match_id) if match_id is not None else None
         if got is None or rp is None or row is None or not row["ended_at"] or not ranks.has_divisions(fields["rank_tier"]):
             return fields, None, False  # 大师、猎杀者不分段（分数写法也没核实），不核对
-        anchor = rank_anchor(self.conn, row["ended_at"], match_id, row["player_name"] or self.player_name)
+        row_acct = row["account_id"] if "account_id" in row.keys() else None
+        anchor = rank_anchor(self.conn, row["ended_at"], match_id, row["player_name"] or self.player_name,
+                             account_id=row_acct if row_acct is not None else self.account_id)
         if anchor is None:
             return fields, None, False
         expected = anchor[0] + rp
@@ -944,10 +984,12 @@ class PostMatch:
                               f"{when:{STAMP}}")
 
     def _wait_for_name(self, match_id):
-        """刚存下一局：还不知道玩家名的话，记下编号，认出名字后补上。"""
+        """刚存下一局：还不知道玩家名或平台账号的话，记下编号，认出后补上。"""
         self.saved.append(match_id)
         if self.player_name is None:
             self.unnamed.append(match_id)
+        if self.account_id is None:
+            self.unattributed.append(match_id)
 
     def _use_xp(self):
         if self.xp_done or self.xp is None or self.xp[1] or self.match_id is None:
@@ -1090,6 +1132,7 @@ class PostMatch:
             "map": self.info.get("map"),
             "legend": self._legend(),
             "player_name": self.player_name,
+            "account_id": self.account_id,
         }
 
     def _legend(self):

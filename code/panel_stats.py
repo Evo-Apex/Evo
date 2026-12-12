@@ -34,9 +34,13 @@ def radar_fragment():
     """只有六维图那张卡片：页面在后台下载好全体玩家的数据后，用它换掉旧的卡片。size：small（总览页）/ big（数据页）。"""
     size = "small" if request.args.get("size") == "small" else "big"
     range_key = choose_range(request.args)
-    names = account_view()["names"]
-    in_range, rank_rows, rank_lobby = range_scope(storage.all_matches(db(), names), storage.lobby_readings(db(), names),
-                                                  range_key)
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
+    in_range, rank_rows, rank_lobby = range_scope(
+        storage.all_matches(db(), names, account_id=acct_id),
+        storage.lobby_readings(db(), names, account_id=acct_id),
+        range_key,
+    )
     return render_template("radar_fragment.html", size=size, range_label=range_label(range_key),
                            radar=radar_card(rank_rows, in_range, rank_lobby))
 
@@ -60,12 +64,13 @@ def stats(part=None):
         return moved
     range_key = choose_range(request.args)
     mode_key = choose_mode(request.args)
-    names = account_view()["names"]
-    rows = [r for r in storage.all_matches(db(), names) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
+    rows = [r for r in storage.all_matches(db(), names, account_id=acct_id) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
     in_range, rank_rows = mode_scope(rows, range_key, mode_key)
-    rank_lobby = range_scope(rows, storage.lobby_readings(db(), names), range_key)[2] \
+    rank_lobby = range_scope(rows, storage.lobby_readings(db(), names, account_id=acct_id), range_key)[2] \
         if mode_key in (None, "ranked") else []
-    all_mates = storage.all_teammates(db(), names)
+    all_mates = storage.all_teammates(db(), names, account_id=acct_id)
     mates = teammate_table(in_range, all_mates)
     curves = None
     if part == "mates":  # 和队友一起的 RP 走势（大图）只在完整的表格页；颜色按所有对局里的顺序，换范围不变色
@@ -73,7 +78,7 @@ def stats(part=None):
         curves = curve_chart(mates, in_range, [m["key"] for m in stable if m["spark"]])
     legends, no_legend = legend_table(in_range)
     combos, combo_known = combo_table(in_range, all_mates)
-    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names))
+    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names, account_id=acct_id))
     return render_template(
         "stats.html",
         part=part,
@@ -103,7 +108,7 @@ def stats(part=None):
         buckets=PLACE_BUCKETS,
         # 六维图只在卡片那页（完整的表格页没有）；只算排位局，选了匹配、外卡、其他时不画
         radar=None if part or mode_key not in (None, modes.RANKED) else radar_card(rank_rows, in_range, rank_lobby),
-        review_count=storage.count_review(db(), names),
+        review_count=storage.count_review(db(), names, account_id=acct_id),
     )
 
 
@@ -120,13 +125,14 @@ def stats_everyone(part=None):
     if part and cache is None:
         return redirect(url_for("stats", view="all", range=range_key, mode=mode, tier=tier))
     view = None
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
     if cache is not None:
-        names = account_view()["names"]
-        rows = storage.all_matches(db(), names)
-        rank = latest_rank(rows, storage.lobby_readings(db(), names))
-        view = global_stats.page(cache["summary"], rows, storage.all_teammates(db(), names), range_key, mode, tier,
-                                 your_tier=rank[0] if rank else None, icons=LEGEND_ICONS,
-                                 holds=storage.all_weapon_holds(db(), names))
+        rows = storage.all_matches(db(), names, account_id=acct_id)
+        rank = latest_rank(rows, storage.lobby_readings(db(), names, account_id=acct_id))
+        view = global_stats.page(cache["summary"], rows, storage.all_teammates(db(), names, account_id=acct_id),
+                                 range_key, mode, tier, your_tier=rank[0] if rank else None, icons=LEGEND_ICONS,
+                                 holds=storage.all_weapon_holds(db(), names, account_id=acct_id))
     return render_template(
         "stats_all.html",
         part=part,
@@ -136,7 +142,7 @@ def stats_everyone(part=None):
         fetch_now=allowed and global_stats.stale(cache),
         range_key=range_key, mode=mode, tier=tier,
         ranges=global_stats.RANGES, modes=global_stats.MODES, tiers=global_stats.TIERS,
-        review_count=storage.count_review(db(), account_view()["names"]),
+        review_count=storage.count_review(db(), names, account_id=acct_id),
     )
 
 

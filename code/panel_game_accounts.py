@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from flask import Blueprint, abort, flash, redirect, request, session, url_for
 
+import game_accounts
 import panel_packs
 import screenshots
 import storage
@@ -137,6 +138,29 @@ def delete_account():
     ) if n)
     flash(f"已删除账号 {target['display_name']} 的 {counts['matches']} 局战绩{also}" + ("和这些局的截图" if shots else "")
           + f"。删除前的数据备份在 {backup}", "ok")
+    return redirect(url_for("account.page"))
+
+
+@bp.post("/accounts/merge")
+def merge_accounts():
+    """把两个游戏账号档案合并为一个（例如同一玩家在 Steam 与 EA 端各形成一个档案时手动合二为一）。"""
+    everyone = display_accounts(storage.accounts(db()))
+    src_raw, dst_raw = request.form.get("source", ""), request.form.get("target", "")
+    source = next((a for a in everyone if str(a["id"]) == src_raw), None)
+    target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == dst_raw), None)
+    if source is None or target is None or source["id"] == target["id"]:
+        flash("没有合并：请选择两个不同的游戏账号", "error")
+        return redirect(url_for("account.page"))
+    backup = db_path().with_name(f"{db_path().name}.bak-merge-account-{datetime.now():%Y%m%d-%H%M%S}")
+    storage.backup_db(db(), backup)
+    if not game_accounts.merge_accounts(db(), source["id"], target["id"]):
+        flash("没有合并：账号状态已变化，请刷新重试", "error")
+        return redirect(url_for("account.page"))
+    set_account_display_name(source["id"], None)
+    panel_packs.retire_pity_base(db_path().name, source["id"], everyone, into=target["id"])
+    if session.get("account") == source["id"]:
+        session["account"] = target["id"]
+    flash(f"已将账号 {source['display_name']} 合并到 {target['display_name']}（合并前已自动备份）", "ok")
     return redirect(url_for("account.page"))
 
 

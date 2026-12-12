@@ -321,6 +321,7 @@ def ask_autostart():
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+panel_seasons.account_id_fn = lambda: account_view()["account_id"]
 panel_packs.account_view = account_view
 panel_packs.db = db
 

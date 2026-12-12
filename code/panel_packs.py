@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, url_for
 
 import account_store
+import game_accounts
 import pack_storage
 import paths
 import storage
@@ -19,11 +20,25 @@ SHOT_FIELDS = {"qty": "qty_shot", "reward": "reward_shot"}
 db = account_view = None
 
 
-def _account_keys(view):
-    account = view["current"]
-    if account is None:
+def _scope_account_id(view):
+    """选定具体游戏账号（含仅有 1 个已登记账号）时按 account_id 严格隔离，未归属记录绝不串入。"""
+    if view["all"]:
         return None
-    return {row[0] for row in db().execute("SELECT name_key FROM player_names WHERE account_id = ?", (account["id"],))}
+    acct = view["current"] or (view["accounts"][0] if len(view["accounts"]) == 1 else None)
+    return acct["id"] if acct else None
+
+
+def _visible_batch_scope(conn, batch_id, view):
+    """定位当前视图下允许访问的开箱批次（当前账号的记录，或尚未归属的历史记录）。"""
+    acct_id = _scope_account_id(view)
+    row = pack_storage.get_pack_batch(conn, batch_id, account_id=acct_id)
+    if row is not None:
+        return row, {"account_id": acct_id}
+    if acct_id is not None:
+        unowned = pack_storage.get_pack_batch(conn, batch_id, only_unowned=True)
+        if unowned is not None:
+            return unowned, {"only_unowned": True}
+    return None, None
 
 
 def _pity_account(view):
@@ -94,13 +109,16 @@ def _shot_path(value):
 def page():
     conn = db()
     view = account_view()
-    keys = _account_keys(view)
+    acct_id = _scope_account_id(view)
     pity_key, base = _pity_base(view) if not view["all"] else (None, None)
+    unowned_count = game_accounts.unowned_pack_count(conn) if view["accounts"] else 0
     pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
-    only_heirloom = request.args.get("heirloom") == "1"
-    only_pending = not only_heirloom and request.args.get("pending") == "1"
-    record_filter = "heirloom" if only_heirloom else "pending" if only_pending else "all"
-    filters = {"pack_type": pack_type, "only_pending": only_pending, "only_heirloom": only_heirloom, "name_keys": keys}
+    only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
+    only_heirloom = not only_unowned and request.args.get("heirloom") == "1"
+    only_pending = not only_unowned and not only_heirloom and request.args.get("pending") == "1"
+    record_filter = "unowned" if only_unowned else "heirloom" if only_heirloom else "pending" if only_pending else "all"
+    scope = {"only_unowned": True} if only_unowned else {"account_id": acct_id}
+    filters = {"pack_type": pack_type, "only_pending": only_pending, "only_heirloom": only_heirloom, **scope}
     page_number = max(1, request.args.get("page", 1, type=int))
     # SQLite 的 OFFSET 是有符号 64 位整数。超大页码先当作最后一页处理。
     offset = min((page_number - 1) * PER_PAGE, 2 ** 63 - 1)
@@ -113,11 +131,14 @@ def page():
     detail_id = request.args.get("open", type=int)
     detail = next((row for row in batches if row["batch_id"] == detail_id), None)
     shots = {kind for kind, field in SHOT_FIELDS.items() if detail and _shot_path(detail[field])}
-    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base or 0)
+    summary = pack_storage.pack_summary(conn, account_id=acct_id, pity_base=base or 0)
+    default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("packs.html", summary=summary, batches=batches, total=total,
                            page=page_number, pages=pages, pack_type=pack_type, record_filter=record_filter,
                            detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
                            all_accounts=view["all"], pity_base=base, pity_key=pity_key,
+                           unowned_count=unowned_count, only_unowned=only_unowned,
+                           default_claim_id=default_claim["id"] if default_claim else None,
                            unknown_type=pack_storage.UNKNOWN_PACK_TYPE,
                            is_demo=account_store.is_demo_db(account_store.active_db(current_app.config["DB"])))
 
@@ -153,8 +174,27 @@ def manual():
         account = _pity_account(account_view())
         pack_storage.insert_pack_batch(db(), *values, source="manual", app_version=storage.APP_VERSION,
                                        player_name=account["name"] if account else None,
+                                       account_id=account["id"] if account else None,
                                        heirloom=request.form.get("heirloom") == "1")
         flash(f"已补记 {values[0]} 包。", "ok")
+    return _back()
+
+
+@bp.post("/packs/claim-unowned")
+def claim_unowned():
+    view = account_view()
+    raw_target = request.form.get("account", "")
+    target = next((a for a in view["accounts"] if str(a["id"]) == raw_target), None)
+    if target is None:
+        flash("请选择要认领到的游戏账号。", "error")
+        return _back()
+    batch_id = request.form.get("batch_id", type=int)
+    batch_ids = [batch_id] if batch_id is not None else None
+    moved = game_accounts.claim_unowned_packs(db(), target["id"], batch_ids=batch_ids)
+    if moved:
+        flash(f"已将 {moved} 次未归属开箱记录认领到 {target['display_name']}。", "ok")
+    else:
+        flash("没有待认领的未归属开箱记录。", "info")
     return _back()
 
 
@@ -170,7 +210,7 @@ def save_pity_base():
     if view["all"]:
         flash("请先在侧边栏选择一个账号。", "error")
         return _back()
-    if pack_storage.pack_summary(db(), name_keys=_account_keys(view))["heirloom_count"]:
+    if pack_storage.pack_summary(db(), account_id=_scope_account_id(view))["heirloom_count"]:
         flash("保底进度已从最近一次出传家宝重新累计。", "error")
         return _back()
     key, _ = _pity_base(view)
@@ -183,8 +223,10 @@ def save_pity_base():
 def edit(batch_id):
     values = _form_values()
     if values:
-        if pack_storage.update_pack_batch(db(), batch_id, *values, heirloom=request.form.get("heirloom") == "1",
-                                          name_keys=_account_keys(account_view())):
+        row, scope = _visible_batch_scope(db(), batch_id, account_view())
+        if row is not None and pack_storage.update_pack_batch(
+            db(), batch_id, *values, heirloom=request.form.get("heirloom") == "1", **scope
+        ):
             flash("已保存开箱记录。", "ok")
         else:
             flash("当前账号下找不到这次开箱记录。", "error")
@@ -194,12 +236,13 @@ def edit(batch_id):
 @bp.post("/packs/<int:batch_id>/delete")
 def delete(batch_id):
     conn = db()
-    keys = _account_keys(account_view())
+    view = account_view()
     with pack_storage.pack_transaction(conn):
-        if pack_storage.get_pack_batch(conn, batch_id, name_keys=keys) is None:
+        row, scope = _visible_batch_scope(conn, batch_id, view)
+        if row is None:
             flash("当前账号下找不到这次开箱记录。", "error")
             return _back()
-        orphaned = pack_storage.delete_pack_batch(conn, batch_id, name_keys=keys)
+        orphaned = pack_storage.delete_pack_batch(conn, batch_id, **scope)
     discard_receipts(conn, orphaned)
     flash("已删除开箱记录。", "ok")
     return _back()
@@ -230,7 +273,7 @@ def discard_receipts(conn, receipts):
 def shot(batch_id, kind):
     if kind not in SHOT_FIELDS:
         abort(404)
-    row = pack_storage.get_pack_batch(db(), batch_id, name_keys=_account_keys(account_view()))
+    row, _ = _visible_batch_scope(db(), batch_id, account_view())
     path = _shot_path(row[SHOT_FIELDS[kind]]) if row is not None else None
     if path is None:
         abort(404)

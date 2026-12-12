@@ -12,8 +12,6 @@
 这个文件不加载识别用的库。模板 panel/templates/seasons.html，规则见 docs/面板.md"赛季页"。
 """
 
-from pathlib import Path
-
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 import season_import
@@ -23,6 +21,7 @@ from season_rules import DECIMALS, FIELDS, LABELS, issues, rates
 
 bp = Blueprint("seasons", __name__)
 account_names = None  # panel_app 设：现在看的账号用过的名字（None = 不分账号），见 panel_common.account_view
+account_id_fn = None  # panel_app 设：现在看的游戏账号 ID（优先于名字筛选，避免同名账号串线）
 KIND_TEXT = {"all": "全部", "ranked": "排位", "career": "生涯合计"}
 GRID = (FIELDS[:5], FIELDS[5:10], FIELDS[10:])  # 输入框三行五列
 
@@ -43,7 +42,10 @@ def _is_demo():
 
 
 def _mine(rows):
-    """只留现在看的账号的（按名字，不管空格和战队标签：数据页上的名字不带标签，对局里的带）。"""
+    """只留现在看的账号的（优先按 account_id 精准筛选，兼容按名字去战队标签筛选）。"""
+    acct_id = account_id_fn() if account_id_fn else None
+    if acct_id is not None:
+        return [r for r in rows if ("account_id" in r.keys() and r["account_id"] == acct_id)]
     names = account_names() if account_names else None
     if names is None:
         return rows
