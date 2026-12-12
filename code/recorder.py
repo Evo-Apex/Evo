@@ -324,6 +324,29 @@ def is_hidden(path):
     return attrs != INVALID_FILE_ATTRIBUTES and bool(attrs & FILE_ATTRIBUTE_HIDDEN)
 
 
+def trial_description(video):
+    """试录摘要用成片的旁注，反映实际录到的规格以及黑屏、中途停止。"""
+    try:
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    duration = meta.get("duration") or mp4_duration(video)
+    detail = [f"{duration:.1f} 秒"] if duration else []
+    size = meta.get("size")
+    if size:
+        detail.append(f"{size[0]}×{size[1]}")
+    if meta.get("encoder"):
+        detail.append(meta["encoder"])
+    detail.append(f"{video.stat().st_size / 2**20:.1f} MB")
+    if (meta.get("obs") or {}).get("stopped_early"):
+        detail.append("中途停止")
+    if meta.get("black"):
+        detail.append("画面全黑")
+    return " · ".join(detail)
+
+
 def write_sidecar(video, meta):
     """写录像旁边同名的 .json（事件、选项……），写完设成隐藏（#12）。已经是隐藏的先去掉隐藏再写：Windows 上覆盖写
     一个隐藏文件会被拒绝（PermissionError）。返回 .json 的路径。

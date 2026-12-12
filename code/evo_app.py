@@ -682,6 +682,10 @@ class PanelServer:
             if self._server is not None:
                 self._server.shutdown()
                 self._server.server_close()
+        if self._server is not None:
+            from panel_recordings import recording_test
+
+            recording_test.close()
 
 
 # ---------- 自检 ----------

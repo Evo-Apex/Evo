@@ -146,6 +146,7 @@ MIC_TEST_SECONDS = 5  # 测试麦克风录几秒（2026-11-21 用户要的，像
 MIC_TEST_DIR = Path(tempfile.gettempdir())  # 测试录音只放临时文件夹：每次一个新文件（上一段可能还被播放占着，Windows 删不掉），
 # 旧的能删就删，面板关掉时再删一遍
 MIC_CHECK = None  # 测试用：换掉测试麦克风（默认 obs_engine.MicCheck：启动一次内置 OBS 只录麦克风）
+RECORD_TEST_DIR = MIC_TEST_DIR
 FAMILY_NAMES = {"nvenc": "NVIDIA", "amf": "AMD", "qsv": "Intel"}
 MATCH_MINUTES = 20  # 估一局多大时按多少分钟算（打满一局约 20 分钟）
 LIMIT_RANGE = (1, 10000)  # 硬盘上限能填多少（GB）
@@ -1501,6 +1502,59 @@ mic_test = MicTest()
 atexit.register(mic_test.clean)
 
 
+class RecordingTest:
+    """设置页的试录。一次录一段，临时文件与对局录像分开。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.check = None
+        self.prefix = f"evo_record_test_{os.getpid()}_"
+        self.closing = False
+
+    def clean(self):
+        for folder in RECORD_TEST_DIR.glob(f"{self.prefix}*"):
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def start(self):
+        with self.lock:
+            if self.closing:
+                return "Evo 正在退出"
+            if self.check is not None and self.check.is_alive():
+                return "正在试录，等这一段录完"
+            self.clean()
+            try:
+                folder = Path(tempfile.mkdtemp(prefix=self.prefix, dir=RECORD_TEST_DIR))
+            except OSError as e:
+                log.info("试录结果：失败：无法创建临时目录（%s）", e)
+                return "无法创建试录的临时目录"
+            self.check = obs_engine.RecordingCheck(app_settings.load(), folder, DATA_DIR,
+                                                   obs_dir=_obs_dir(), log=log.info)
+            self.check.start()
+            return None
+
+    def stop(self, keep):
+        with self.lock:
+            return self.check is not None and self.check.stop(keep)
+
+    def close(self):
+        with self.lock:
+            self.closing = True
+            check = self.check
+            if check is not None:
+                check.stop(keep=False)
+        if check is not None and check.is_alive():
+            check.join()
+        self.clean()
+
+    def status(self):
+        with self.lock:
+            return self.check.status() if self.check is not None else {"state": "idle"}
+
+
+recording_test = RecordingTest()
+atexit.register(recording_test.close)
+
+
 def _done(where, text, error=False, reload=False, **extra):
     """存完一项（或没存上）：结果写在那一项下面。设置页改了就存（带 X-Evo-Fetch: 1，2026-11-28）时回 JSON、不刷新页面
     （reload：页面上别处也要变，脚本重新打开这一页）；不然记进 session（rec.note，只显示一次），跳回这一栏。"""
@@ -1780,6 +1834,38 @@ def mic_test_audio():
     if mic_test.status()["state"] != "done":
         abort(404)
     return send_file(mic_test.path, mimetype="audio/mp4", max_age=0)
+
+
+@bp.post("/settings/recording/test")
+def start_record_test():
+    problem = recording_test.start()
+    if problem:
+        return jsonify({"ok": False, "error": problem})
+    return jsonify({"ok": True})
+
+
+@bp.post("/settings/recording/test/stop")
+def stop_record_test():
+    keep = request.form.get("keep")
+    if keep not in ("0", "1"):
+        return jsonify({"ok": False, "error": "请选择保存或丢弃试录"}), 400
+    if not recording_test.stop(keep == "1"):
+        return jsonify({"ok": False, "error": "当前没有正在录制的试录"})
+    return jsonify({"ok": True})
+
+
+@bp.get("/settings/recording/test")
+def record_test_status():
+    return jsonify(recording_test.status())
+
+
+@bp.get("/settings/recording/test-video")
+def record_test_video():
+    with recording_test.lock:
+        check = recording_test.check
+        if check is None or check.state != "done" or not check.path.is_file():
+            abort(404)
+        return send_file(check.path, mimetype="video/mp4", max_age=0)
 
 
 @bp.post("/settings/recording/limit")

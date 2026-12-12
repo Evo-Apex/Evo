@@ -5,7 +5,8 @@
 - 只存到本地（「导出日志文件」，/settings/save-logs，2026-12-10 用户要的）：同一个 build_zip 打包，存到桌面、
   在资源管理器里选中，不上传；文件名 EVOLogs-日期.zip（本地日期，纯 ASCII），同一天再导出是 -2、-3…，不覆盖。
 - 发什么（压缩包，build_zip）：
-  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，照原样（玩家和队友的游戏名、ID 照原样发，弹窗里写明），
+  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，照原样（玩家和队友的游戏名、ID 照原样发，弹窗里写明）；
+    试录结果摘要写在 evo.log 里，一并带上，
     只把路径里的 Windows 用户名换成 ***（C:\\Users\\张三\\… → C:\\Users\\***\\…）
   - info.txt / info.json：Evo 版本、Windows 版本、显示器、显卡、Apex 视频设置里的分辨率、兼容性设置、
     Evo 设置里和识别、录像、更新有关的几项（SETTING_KEYS，Mirror酱 的 CDK、匿名编号、设备编号这些不带；
