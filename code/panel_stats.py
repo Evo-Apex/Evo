@@ -10,7 +10,7 @@ import radar
 import seasons
 import storage
 from panel_charts import (MIN_COMBO_GAMES, MIN_CURVE_GAMES, MIN_MATE_GAMES, PLACE_BUCKETS, combo_table, curve_chart,
-                          group_numbers, latest_rank, legend_table, teammate_table, weapon_table)
+                          group_numbers, latest_rank, legend_table, mode_kd, teammate_table, weapon_table)
 from panel_common import LEGEND_ICONS, Routes, account_view, db
 from panel_ranges import (MODES, MODE_TITLES, choose_mode, choose_range, mode_scope, picked_dates_redirect, range_label,
                           range_pick, range_scope, range_season, range_titles, ranges_shown)
@@ -90,6 +90,8 @@ def stats(part=None):
         total=len(rows),
         in_range_count=len(in_range),
         everyone=group_numbers(in_range),  # 参照：这个范围里的所有对局
+        # 排位 / 匹配分开看（2026-12-07 需求 2）：数字卡和两条曲线；只在卡片那页且有对局时算，完整表格页不重复
+        kd=None if part or not in_range else mode_kd(in_range),
         mates=mates,
         min_mate_games=MIN_MATE_GAMES,
         curves=curves,

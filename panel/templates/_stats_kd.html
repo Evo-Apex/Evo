@@ -1,0 +1,43 @@
+{# 排位 / 匹配分开看：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2）。
+   数据来自 panel_charts.mode_kd（三种看法各算一份），曲线上限和总览的 RP 走势同一套手写 SVG 风格。
+   KD 的口径见 panel_charts._kd_numbers：局数 − 冠军局数 当阵亡数（storage 没有 deaths 列，也不加）。 #}
+{% macro kd_card(one) %}
+<div class="stats-kd-col">
+  <h3 class="stats-kd-mode">{{ one.name }}</h3>
+  <div class="stats-kd-cards">
+    <div class="stat-card"><div class="stat-label">KD</div><div class="stat-value">{{ one.numbers.kd }}</div>
+      <div class="stat-sub">{{ one.numbers.kills }} 杀 / {{ one.numbers.deaths }} 死</div></div>
+    <div class="stat-card"><div class="stat-label">场均伤害</div><div class="stat-value">{{ one.avg_damage }}</div>
+      <div class="stat-sub">共 {{ one.numbers.games }} 局</div></div>
+  </div>
+  {% for kind, curve, title in (("damage", one.damage, "伤害曲线（每局）"), ("kd", one.kd, "KD 曲线（累计）")) %}
+  <div class="stats-kd-chart">
+    <div class="chart-title">{{ title }}</div>
+    {% if curve %}
+    <div class="chart-box" style="--w: {{ curve.w }}; --h: {{ curve.h }}">
+      <svg viewBox="0 0 {{ curve.w }} {{ curve.h }}" preserveAspectRatio="none" role="img"
+           aria-label="{{ one.name }}{{ title }}，共 {{ curve.n }} 局">
+        <polygon class="chart-area" points="{{ curve.area }}"></polygon>
+        <polyline class="chart-line" points="{{ curve.line }}"></polyline>
+      </svg>
+      {% for tick in curve.y_ticks %}
+      <span class="chart-tick" style="top: {{ tick.top }}%">{{ tick.label }}</span>
+      {% endfor %}
+      <span class="chart-end" style="top: {{ curve.end.top }}%"></span>
+    </div>
+    {% else %}<div class="chart-empty">还没有能画的数据</div>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+<section class="card stats-card stats-kd" aria-labelledby="h-stats-kd">
+  <div class="card-head">
+    <h2 id="h-stats-kd">排位 / 匹配分开看</h2>
+    <p class="card-note">KD = 击杀总数 ÷ 阵亡数（吃鸡那局不算阵亡）；曲线按对局先后</p>
+  </div>
+  <div class="stats-kd-row">
+    {{ kd_card(kd["ranked"]) }}
+    {{ kd_card(kd["pubs"]) }}
+  </div>
+</section>
