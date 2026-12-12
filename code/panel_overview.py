@@ -6,7 +6,6 @@ from datetime import datetime
 
 from flask import jsonify, render_template, request
 
-import daily_review
 import game_window
 import map_rotation
 import paths
@@ -14,6 +13,7 @@ import predator_line
 import ranks
 import seasons
 import storage
+from daily_review import review as day_review
 from panel_charts import latest_rank, legend_bars, rank_card, rank_score, rp_chart, rp_sum, stat_cards
 from panel_common import Routes, account_view, db, time_text
 from panel_ranges import (RANGES, choose_range, custom_dates, day_start, picked_dates_redirect, range_ended, range_pick,
@@ -49,7 +49,7 @@ def today_summary(rows, account):
 
 def today_review(rows):
     """日评（daily_review.py）：按今天的 RP 合计挑一句。开局就退出的局不算。"""
-    return daily_review.review([r for r in today_matches(rows) if in_stats(r)])
+    return day_review([r for r in today_matches(rows) if in_stats(r)])
 
 
 # ---------- 页面 ----------
