@@ -17,6 +17,7 @@ from pathlib import Path
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 import season_import
+import account_store
 import storage
 from season_rules import DECIMALS, FIELDS, LABELS, issues, rates
 
@@ -27,13 +28,18 @@ GRID = (FIELDS[:5], FIELDS[5:10], FIELDS[10:])  # 输入框三行五列
 
 
 def _db():
-    if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+    current = account_store.active_db(current_app.config["DB"]).resolve()
+    if "db" not in g or g.get("db_path") != current:
+        old = g.pop("db", None)
+        if old is not None:
+            old.close()
+        g.db = storage.connect(current)  # panel_app 在请求结束时关掉
+        g.db_path = current
     return g.db
 
 
 def _is_demo():
-    return Path(current_app.config["DB"]).name != storage.DB_PATH.name
+    return account_store.is_demo_db(account_store.active_db(current_app.config["DB"]))
 
 
 def _mine(rows):

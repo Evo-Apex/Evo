@@ -323,8 +323,15 @@ def entries():
 
 
 def _db():
-    if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+    import account_store
+
+    current = account_store.active_db(current_app.config["DB"]).resolve()
+    if "db" not in g or g.get("db_path") != current:
+        old = g.pop("db", None)
+        if old is not None:
+            old.close()
+        g.db = storage.connect(current)  # panel_app 在请求结束时关掉
+        g.db_path = current
     return g.db
 
 

@@ -70,7 +70,7 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
 except ImportError:
     panel_cloud = None
 from panel_common import (NAV, account_view, autosave, back_to_page, db, db_path, display_accounts,
-                          time_text)
+                          is_demo_db, time_text)
 from panel_ranges import DEFAULT_RANGE
 from panel_settings import FEEDBACK_GROUP, season_countdown, sidebar_auto_seconds
 from panel_update import notice_center_view
@@ -257,8 +257,8 @@ def template_globals():
         "token": app.config["TOKEN"],
         "cal_onboarding": panel_ui_calibration.build_calibration_status(),
         "sidebar_auto_seconds": sidebar_auto_seconds(),
-        "is_demo": Path(app.config["DB"]).name != storage.DB_PATH.name,
-        "db_name": Path(app.config["DB"]).name,
+        "is_demo": is_demo_db(),
+        "db_name": db_path().name,
         "nav": nav_items(),
         "switch": page_switch(),
         "default_range": DEFAULT_RANGE,  # 范围按钮：默认的那个不写进网址（_range.html）
@@ -405,7 +405,7 @@ def embed_icon():
 
 def usage_card():
     """右上角「Evo 占用」要的东西（evo_usage.card）：现在的，和最近几局对局中的平均。"""
-    return evo_usage.card(app.config["DB"])
+    return evo_usage.card(db_path())
 
 
 @app.get("/usage")

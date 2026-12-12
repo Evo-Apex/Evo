@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flask import Blueprint, current_app, flash, jsonify, redirect, request, url_for
 
+import account_store
 import cloud_sync
 import storage
 
@@ -23,11 +24,11 @@ _last_bind = {"got": None, "until": 0.0}  # 上一次要到的绑定码（cloud_
 
 
 def _db_path():
-    return Path(current_app.config["DB"])
+    return account_store.active_db(current_app.config["DB"])
 
 
 def _is_demo():
-    return _db_path().name != storage.DB_PATH.name
+    return account_store.is_demo_db(_db_path())
 
 
 def _when(text):

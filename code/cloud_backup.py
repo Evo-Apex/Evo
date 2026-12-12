@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 import account
+import account_store
 import app_settings
 import game_detect
 import pack_storage
@@ -40,7 +41,8 @@ import storage
 from account import AccountError
 from paths import DB_PATH
 
-LAST_KEY = "backup_last"                         # {"hash", "at", "matches", "size", "day"}
+LAST_KEY = "backup_last"                         # {"hash", "at", "matches", "size", "day", "account_id"}
+LAST_BY_ACCOUNT_KEY = "backup_last_by_account"   # {evo_account_id: {"hash", "at", "matches", "size", "day", "account_id"}}
 DISPLAY_NAMES_KEY = "account_display_names"      # 同 panel_common.ACCOUNT_DISPLAY_NAMES_KEY：{数据库文件名: {账号编号: 展示名}}
 DEFAULT_VIEW_KEY = "account_default_view"        # "打开 Evo 时先看"：{数据库文件名: "recent" | "all" | 账号编号}
 FIRST_DELAY, FIRST_DELAY_BACKGROUND = 120, 300
@@ -58,8 +60,19 @@ def _extras(db_path):
             "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
-def make_archive(db_path=DB_PATH):
+def _resolve_db(db_path, account_id=None):
+    if db_path is not None:
+        return Path(db_path)
+    if account_id is not None:
+        return account_store.db_for(account_id)
+    return account_store.active_db()
+
+
+def make_archive(db_path=None):
     """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+    db_path = _resolve_db(db_path)
+    if not db_path.exists():
+        storage.connect(db_path).close()
     with tempfile.TemporaryDirectory(prefix="evo-backup-") as folder:
         copy = Path(folder) / "evo.db"
         source = sqlite3.connect(db_path)
@@ -86,19 +99,59 @@ def make_archive(db_path=DB_PATH):
     return buffer.getvalue(), {"hash": digest, "matches": matches or 0, "last": last or "", "schema": schema}
 
 
-def last():
-    """上次传的那份：{"hash", "at", "matches", "size", "day"}；没传过是 None。"""
-    value = app_settings.get(LAST_KEY)
-    return value if isinstance(value, dict) else None
+def last(account_id=None):
+    """上次传的那份：{"hash", "at", "matches", "size", "day"}；没传过是 None。按 Evo 账户隔离。"""
+    me = account.state() if account_id is None else {"id": account_id}
+    acct_id = me["id"] if me else None
+    legacy = app_settings.get(LAST_KEY)
+    if isinstance(legacy, dict):
+        legacy_owner = legacy.get("account_id")
+        if acct_id is None or legacy_owner == acct_id or (legacy_owner is None and account_store.primary_owner() in (None, acct_id)):
+            return legacy
+    if acct_id is not None:
+        by_acct = app_settings.get(LAST_BY_ACCOUNT_KEY)
+        if isinstance(by_acct, dict) and isinstance(by_acct.get(acct_id), dict):
+            return by_acct[acct_id]
+    return None
 
 
-def backup_now(force=False, db_path=DB_PATH):
+def _save_last(account_id, entry):
+    record = {**entry, "account_id": account_id}
+    app_settings.set_value(LAST_KEY, record)
+    def _put(current):
+        data = dict(current) if isinstance(current, dict) else {}
+        data[account_id] = record
+        return data
+    app_settings.update_value(LAST_BY_ACCOUNT_KEY, _put)
+
+
+def clear_last(account_id=None):
+    if account_id is None:
+        me = account.state()
+        account_id = me["id"] if me else None
+    legacy = app_settings.get(LAST_KEY)
+    if account_id is None or (isinstance(legacy, dict) and legacy.get("account_id") in (None, account_id)):
+        app_settings.set_value(LAST_KEY, None)
+    if account_id is not None:
+        def _drop(current):
+            if not isinstance(current, dict) or account_id not in current:
+                return current
+            data = dict(current)
+            data.pop(account_id, None)
+            return data
+        app_settings.update_value(LAST_BY_ACCOUNT_KEY, _drop)
+
+
+def backup_now(force=False, db_path=None):
     """传一份备份。没登录返回 None；数据库和上次传的一样（force=False 时）返回 {"ok": True, "skipped": True}；
     传了返回 {"ok": True, "matches", "size"}。出错抛 AccountError。"""
-    if account.state() is None:
+    me = account.state()
+    if me is None:
         return None
-    data, info = make_archive(db_path)
-    before = last()
+    target_db = _resolve_db(db_path, me["id"])
+    account_store.assert_db_belongs_to(me["id"], target_db)
+    data, info = make_archive(target_db)
+    before = last(me["id"])
     if not force and before and before.get("hash") == info["hash"]:
         return {"ok": True, "skipped": True, "matches": info["matches"], "size": len(data)}
     if len(data) > MAX_ARCHIVE:
@@ -107,8 +160,8 @@ def backup_now(force=False, db_path=DB_PATH):
         "Content-Type": "application/gzip", "X-Evo-Device": account.device_id(),  # 登录时存进 account_login.bin 的那一个
         "X-Evo-Label": urllib.parse.quote(account.device_label()), "X-Evo-Matches": str(info["matches"]),
         "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"])})
-    app_settings.set_value(LAST_KEY, {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
-                                      "matches": info["matches"], "size": len(data), "day": reply.get("day")})
+    _save_last(me["id"], {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
+                          "matches": info["matches"], "size": len(data), "day": reply.get("day")})
     return {"ok": True, "matches": info["matches"], "size": len(data)}
 
 
@@ -214,16 +267,22 @@ def _put_extras(extras, db_path):
         app_settings.set_value(DEFAULT_VIEW_KEY, everything)
 
 
-def restore(device, day, db_path=DB_PATH):
+def restore(device, day, db_path=None):
     """把云端的一份备份恢复到这台电脑：先另存这台电脑现在的数据库，再整个换成那一份。
     返回 {"matches": 恢复了几局, "saved": 原来的数据库另存到哪}。出错抛 AccountError（这台电脑的数据库不动）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能恢复，关掉游戏再试")
+    me = account.state()
+    acct_id = me["id"] if me else None
+    db_path = _resolve_db(db_path, acct_id)
+    if acct_id is not None:
+        account_store.assert_db_belongs_to(acct_id, db_path)
     data = account.call("GET", "/v1/backup?" + urllib.parse.urlencode({"device": device, "day": day}),
                         raw=True, timeout=UPLOAD_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="evo-restore-") as folder:
         db_file, extras = _unpack(data, folder)
         matches = _check(db_file)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         saved = db_path.with_name(f"{db_path.name}.bak-restore-{datetime.now():%Y%m%d-%H%M%S}")
         live = sqlite3.connect(db_path, timeout=15)
         try:
@@ -237,7 +296,7 @@ def restore(device, day, db_path=DB_PATH):
             live.close()
     storage.connect(db_path).close()  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
     _put_extras(extras, db_path)
-    app_settings.set_value(LAST_KEY, None)  # 下次照常传一份这台电脑的
+    clear_last(acct_id)  # 下次照常传一份这台电脑的
     return {"matches": matches, "saved": saved}
 
 
@@ -357,7 +416,7 @@ def _merge_display_names(extras, mapping, db_path):
     app_settings.set_value(DISPLAY_NAMES_KEY, everything)
 
 
-def merge(device, day, db_path=DB_PATH):
+def merge(device, day, db_path=None):
     """把云端的一份备份合并进这台电脑（用户 12-01 定的）：那一份里这台电脑没有的局加进来（连同队友、读数、武器），
     回大厅读到的段位、赛季数据和开箱流水也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
     （_merge_names），展示名只补这台电脑没有的。合并前先另存这台电脑的数据库（evo.db.bak-merge-时间）。
@@ -365,6 +424,11 @@ def merge(device, day, db_path=DB_PATH):
     这台电脑的数据库不动（合并在一个事务里，出错整个撤回）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能合并，关掉游戏再试")
+    me = account.state()
+    acct_id = me["id"] if me else None
+    db_path = _resolve_db(db_path, acct_id)
+    if acct_id is not None:
+        account_store.assert_db_belongs_to(acct_id, db_path)
     data = account.call("GET", "/v1/backup?" + urllib.parse.urlencode({"device": device, "day": day}),
                         raw=True, timeout=UPLOAD_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="evo-merge-") as folder:
@@ -396,7 +460,7 @@ def merge(device, day, db_path=DB_PATH):
         finally:
             conn.close()
     _merge_display_names(extras, mapping, db_path)
-    app_settings.set_value(LAST_KEY, None)  # 下次照常传一份合并以后的
+    clear_last(acct_id)  # 下次照常传一份合并以后的
     return {**counts, "saved": saved}
 
 
