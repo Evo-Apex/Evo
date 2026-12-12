@@ -10,6 +10,7 @@ import ranks
 import storage
 from panel_common import LEGEND_ICONS, signed, time_text
 from paths import PANEL_DIR
+from panel_ranges import mode_rows
 from post_match import COUNTED_KILLS_NOTES, in_stats
 
 
@@ -143,6 +144,114 @@ def stat_cards(rows):
         {"label": "胜率", "value": n["win_rate"]},  # 原来用红色标出来，2026-11-19 用户要求不再标红，和别的几格一样
         {"label": "统计局数", "value": str(n["games"])},
     ]
+
+
+KD_MODES = ("ranked", "pubs")  # 需求 2（2026-12-07 用户要的）：数据页能单独看排位、匹配
+SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
+
+
+def kd_rows(rows):
+    """能拿来算 KD 的局（2026-12-07）：读到了击杀、不是"计分次数"那种、**而且名次读得出来**。
+
+    名次读不出来的局排除掉——不然"不知道有没有吃鸡"会被当成阵亡算进分母（原则 4：读不到的不硬算）。
+    按 ended_at 排序（KD 曲线是累计值，顺序会影响形状）。
+    """
+    picked = [r for r in rows
+              if in_stats(r) and r["kills"] is not None and r["placement"] is not None
+              and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]
+    return sorted(picked, key=lambda r: r["ended_at"] or "")  # 稳定排序：同一时刻保持进来的顺序
+
+
+def _kd_numbers(rows):
+    """这一组对局的 KD（2026-12-07）。storage 没有 deaths 列，也不加列：
+    照 code/squad_card.py 的做法，用「局数 − 冠军局数」当阵亡数（吃鸡那一局没死），
+    KD = 击杀总和 / 阵亡数，阵亡 0 时按击杀数算（不给无穷大），封顶 99，保留两位小数。
+
+    分子分母都只从 kd_rows() 里出——和 mode_kd 的曲线共用同一份清单，两处不会对不上。
+    """
+    picked = kd_rows(rows)
+    total = sum(r["kills"] for r in picked)
+    wins = sum(1 for r in picked if r["placement"] == 1)
+    deaths = len(picked) - wins
+    if not picked:
+        return {"kd": "—", "kills": "—", "deaths": "—", "games": len([r for r in rows if in_stats(r)])}
+    value = min(99.0, total / deaths if deaths else float(total))
+    return {"kd": f"{value:.2f}", "kills": str(total), "deaths": str(deaths),
+            "games": len([r for r in rows if in_stats(r)])}
+
+
+def _series(rows, key, normalizer=None, fmt=None):
+    """一条曲线：按对局先后取 key 这一列（读不到的局跳过），照 curve_chart 那套算坐标。
+    normalizer: 每局的值 → 画哪个数（KD 曲线用"累计击杀 / 累计阵亡"而不是每局的比值，避免 0 除和抖动）。"""
+    points = []
+    for r in rows:
+        value = r[key]
+        if value is None:
+            continue
+        points.append((r["ended_at"] or "", value))
+    if not points:
+        return None
+    values = [normalizer(i) if normalizer else v for i, (_, v) in enumerate(points, 1)]
+    low, high = min(values), max(values)
+    if high == low:  # 一条平的线：上下各留一点，否则算出来除以 0
+        low, high = low - 1, high + 1
+    pad = (high - low) * 0.08
+    low, high = low - pad, high + pad
+
+    def x(i):
+        return i / max(1, len(values) - 1) * SERIES_W
+
+    def y(v):
+        return SERIES_H - (v - low) / (high - low) * SERIES_H
+
+    step = nice_step(high - low, 3)  # 最多 3 个刻度：两列并排时地方窄，多了会挤在一起
+    ticks = list(range(math.ceil(low / step) * step, math.floor(high / step) * step + 1, step))
+    return {
+        "w": SERIES_W,
+        "h": SERIES_H,
+        "n": len(values),
+        "line": " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values)),
+        "area": f"0,{SERIES_H} " + " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values))
+                + f" {SERIES_W},{SERIES_H}",
+        "end": {"left": 100.0, "top": round(y(values[-1]) / SERIES_H * 100, 2)},
+        "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
+        "points": [[round(x(i) / SERIES_W * 100, 2), round(y(v) / SERIES_H * 100, 2),
+                    (fmt or (lambda n: f"{n:g}"))(v), when]
+                   for i, ((when, _), v) in enumerate(zip(points, values))],
+    }
+
+
+def mode_kd(rows):
+    """三种看法各算一份（全部 / 排位 / 匹配），给数据页的数字卡和曲线用（2026-12-07 需求 2）。"""
+    out = {}
+    for key in ("all",) + KD_MODES:
+        picked = rows if key == "all" else mode_rows(rows, key)
+        numbers = _kd_numbers(picked)
+        # KD 曲线：累计击杀 / 累计阵亡（和 _kd_numbers 同一个口径，逐局累加）
+        running_kills = running_deaths = 0
+        kd_values = []
+        ordered = kd_rows(picked)  # 和数字卡共用同一份清单、同一套排序
+        for r in ordered:
+            running_kills += r["kills"]
+            if r["placement"] != 1:
+                running_deaths += 1
+            raw = running_kills / running_deaths if running_deaths else running_kills
+            # 和数字卡一样保留两位：图上的标签不会一会儿 2.5、一会儿 2.33333
+            kd_values.append(round(min(99.0, raw), 2))
+        kd_curve = None
+        if kd_values:
+            kd_curve = _series([{"ended_at": r["ended_at"], "kd": v} for r, v in zip(ordered, kd_values)],
+                               "kd", fmt=lambda n: f"{n:.2f}")  # 和数字卡一样两位，图上不会一会儿 2.5
+        damages = [r["damage"] for r in picked if r["damage"] is not None]
+        out[key] = {
+            "name": {"all": "全部", "ranked": "排位", "pubs": "匹配"}[key],
+            "numbers": numbers,
+            # 场均伤害在这里算好、带千分位（模板里算会打出 986.6666666666666）
+            "avg_damage": f"{sum(damages) / len(damages):,.0f}" if damages else "—",
+            "damage": _series(picked, "damage"),
+            "kd": kd_curve,
+        }
+    return out
 
 
 def rp_sum(rows):

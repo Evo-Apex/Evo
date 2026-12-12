@@ -50,6 +50,10 @@
   </div>
 </div>
 
+
+
+{% if kd %}{% include "_stats_kd.html" %}{% endif %}
+
 {% if not in_range_count %}
 {# 这个范围里还没有对局（新赛季刚开始）：不摆一排空卡片，只说清楚 #}
 <div class="card empty-card range-empty">{{ range_empty_text('stats', part=part) }}</div>
