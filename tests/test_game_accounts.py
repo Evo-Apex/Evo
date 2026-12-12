@@ -61,7 +61,7 @@ def same_name_isolation_checks(out, folder):
     with closing(storage.connect(db)) as conn:
         acct_a = game_accounts.resolve_platform_account(conn, id_a, player_name="Twin")
         acct_b = game_accounts.resolve_platform_account(conn, id_b, player_name="Twin")
-        mid_a = _match(conn, "Twin", "2026-12-01 20:00:00", account_id=acct_a, kills=5, rp_delta=50)
+        _match(conn, "Twin", "2026-12-01 20:00:00", account_id=acct_a, kills=5, rp_delta=50)
         mid_b = _match(conn, "Twin", "2026-12-01 20:30:00", account_id=acct_b, kills=1, rp_delta=-20)
         storage.save_lobby(conn, {
             "read_at": "2026-12-01 19:50:00", "player_name": "Twin", "account_id": acct_a,

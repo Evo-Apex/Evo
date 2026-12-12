@@ -3,7 +3,6 @@
 运行：python tests/test_account_store.py
 """
 
-from pathlib import Path
 import threading
 from unittest import mock
 

@@ -87,16 +87,23 @@ def init_tables(conn):
         if _has_table(conn, table) and not _has_column(conn, table, "account_id"):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN account_id INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_identities_account ON account_identities (account_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_account ON matches (account_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_lobby_account ON lobby_readings (account_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_seasons_account ON season_stats (account_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_packs_account ON pack_batches (account_id)")
+    for index, table in (("idx_matches_account", "matches"), ("idx_lobby_account", "lobby_readings"),
+                         ("idx_seasons_account", "season_stats"), ("idx_packs_account", "pack_batches")):
+        if _has_table(conn, table):  # 旧库升级时业务表可能尚未建好，缺表就跳过，建表后 init_tables 再补
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table} (account_id)")
 
 
 def migrate_v11(conn):
     """从旧版本升级到 v11：建表加列，按已有 player_names 幂等回填历史数据的 account_id。"""
     import storage
 
+    # 极旧的库（如版本 8 只有 matches）此前靠 connect() 升级后才补表；回填要读这些表，先幂等建好
+    for ddl in (storage.NAME_TABLE, storage.LOBBY_TABLE, storage.SEASON_TABLE):
+        conn.execute(ddl)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(matches)")}
+    for name, kind in storage.COLUMNS.items():  # 回填要读 matches 的多列；极旧库缺的列幂等补齐
+        if name not in have and "PRIMARY KEY" not in kind.upper():
+            conn.execute(f"ALTER TABLE matches ADD COLUMN {name} {kind}")
     init_tables(conn)
     if not conn.in_transaction:
         storage.sync_names(conn)
