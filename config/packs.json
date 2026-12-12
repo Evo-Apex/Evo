@@ -252,7 +252,14 @@
     "upper_width_ratio": [0.7, 2.8],
     "upper_height_range": [0.005, 0.018],
     "min_ocr": 0.75,
-    "caption_prefix": "APEX"
+    "caption_prefix": "APEX",
+    "remaining": {
+      "area": [-0.115, -0.034, 0.0, 0.034],
+      "height": [0.018, 0.055],
+      "width_ratio": [0.12, 1.0],
+      "density": [0.12, 0.88],
+      "max_distance": 0.06
+    }
   },
   "heirloom": {
     "keywords": ["传家宝碎片", "傳家寶碎片", "HEIRLOOMSHARDS", "HEIRLOOMSHARD"],
@@ -288,6 +295,7 @@
   "counter": {
     "match_window": 28.0,
     "number_freshness": 0.85,
+    "single_rearm_gap": 3.0,
     "result_gap": 1.25,
     "reward_settle": 0.55
   }

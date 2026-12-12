@@ -163,6 +163,51 @@ def vision_checks(out):
         and reader.read.call_args.args[0][:3] == ("heirloom", "batch", "edge"))
 
 
+def single_remaining_checks(out):
+    engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+    detector = PackScreenDetector(engine)
+    with patch.object(detector, "scores", return_value={"single": 1}):
+        blank = BLACK.copy()
+        blank[1250:1253, 1140:1220] = 255
+        blank[1260:1288, 1190:1205] = 255
+        out["单包底部只有线条和实心色块不启动 OCR"] = detector.read(blank) == Screen("single") and not engine.calls
+        for value in (0, 1, 25):
+            frame = BLACK.copy()
+            color = (40, 100, 220) if value == 25 else (250, 250, 250)
+            cv2.putText(frame, str(value), (1200 - 30 * len(str(value)), 1282), cv2.FONT_HERSHEY_SIMPLEX, 1.5, color, 4)
+            before = engine.calls
+            result = detector.read(frame)
+            out[f"模板单包实际 OCR 读取剩余 {value}，相同帧命中缓存"] = (
+                result == detector.read(frame) == Screen("single", remaining=value) and engine.calls == before + 1)
+
+    for text, confidence in (("-1", .99), ("2个", .99), ("1.5", .99), ("3", .4), ("", .99)):
+        engine = Mock(return_value=SimpleNamespace(txts=(text,), scores=(confidence,)))
+        detector = PackScreenDetector(engine)
+        with patch.object(detector, "scores", return_value={"single": 1}):
+            out[f"库存 {text!r} 置信度 {confidence} 不采纳且仍认单包"] = (
+                detector.read(frame) == Screen("single") and engine.call_count == 1)
+    with patch.object(detector, "scores", return_value={"batch": 1}), patch.object(detector, "_single_remaining") as read:
+        out["非单包不探测底部库存"] = detector.read(frame).page == "batch" and not read.called
+
+    shifted = BLACK.copy()
+    for top, count, color in ((1240, 9, (240, 240, 240)), (1265, 7, (40, 100, 220))):
+        for start in range(1380, 1380 + count * 18, 18):
+            shifted[top:top + 15, start:start + 11] = color
+    cv2.putText(shifted, "3", (1310, 1282), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 4)
+    labels = {"remaining": "剩余数", "apex": "APEX组合包", "single-remaining": "3"}
+    detector = PackScreenDetector()
+    with patch.object(detector.reader, "read", side_effect=lambda name, *_args, **_kwargs: labels[name]):
+        discovered = detector.read(shifted)
+        rois = detector.last_discovered_rois.copy()
+        resolver = Mock()
+        resolver.resolve_pack.return_value = SimpleNamespace(field_rois=rois, pack_heirloom_rois={})
+        detector.roi_resolver = resolver
+        saved = detector.read(shifted)
+    out["动态发现与已保存的单包锚点都向左读库存，不扩大校准框"] = (
+        discovered == saved == Screen("single", remaining=3) and detector.fast_path_hits == 1
+        and rois["pack_single_anchor"][0] > 1350)
+
+
 def saved_title_checks(out, folder):
     class ResizeImgError(Exception):
         pass
@@ -428,6 +473,7 @@ def main():
     folder = paths.DATA_DIR / "pack-vision-tests"
     folder.mkdir()
     vision_checks(out)
+    single_remaining_checks(out)
     saved_title_checks(out, folder)
     currency_checks(out)
     reward_calibration_checks(out)

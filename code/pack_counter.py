@@ -3,6 +3,12 @@
 from dataclasses import dataclass, replace
 
 
+def _min_remaining(previous, current):
+    if previous is None:
+        return current
+    return previous if current is None else min(previous, current)
+
+
 @dataclass(frozen=True)
 class Batch:
     at: float
@@ -11,10 +17,11 @@ class Batch:
     reason: str
     kind: str
     heirloom: bool = False
+    pending: bool = False
 
     @property
     def status(self):
-        return "pending" if self.quantity is None else "confirmed"
+        return "pending" if self.pending or self.quantity is None else "confirmed"
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,7 @@ class PackCounter:
         self.save = save
         self.pending = None
         self.latched = None
+        self.latched_remaining: int | None = None
         self.interrupt()
 
     def _reset_selection(self):
@@ -65,6 +73,7 @@ class PackCounter:
         self.last_hold_at = None
         self.hold_count = None
         self.transition = None
+        self.reward_left_at: float | None = None
         self._leave_reward()
         self._reset_reward()
 
@@ -76,6 +85,8 @@ class PackCounter:
     def _reset_reward(self):
         self.reward_heirloom = False
         self.heirloom_frame = None
+        self.reward_remaining = None
+        self.single_gap = None
 
     def interrupt(self, *, defer_save=False):
         """离开或取消开箱选择时清掉读数，已经看到奖励的批次照常保存。"""
@@ -144,6 +155,7 @@ class PackCounter:
             if not self.chooser:
                 self._reset_selection()
                 self.latched = None
+                self.latched_remaining = None
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame
@@ -164,6 +176,8 @@ class PackCounter:
             self.selected = self.locked = self.last_chooser_frame = None
             self.last_chooser_type = self.unknown_type
         if screen.page == "other":
+            if self.latched == "single" and self.reward_left_at is None:
+                self.reward_left_at = at
             self.result = None
             self._reset_reward()
             return None
@@ -171,18 +185,35 @@ class PackCounter:
         same_reward = previous is not None and previous[0] == screen.page
         if not same_reward:
             self._reset_reward()
-        if self.latched == screen.page:
+            if screen.page == "single" and self.reward_left_at is not None:
+                self.single_gap = at - self.reward_left_at
+        self.reward_left_at = None
+        if self.latched == screen.page and self.single_gap is None:
+            if screen.page == "single":
+                self.latched_remaining = _min_remaining(self.latched_remaining, screen.remaining)
             return None
+        if screen.page == "single":
+            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
         if screen.page in ("batch", "single"):
             self.reward_heirloom = self.reward_heirloom or screen.heirloom
             if screen.heirloom and frame is not None:
                 self.heirloom_frame = frame
         if not same_reward or at - previous[1] > self.rules["result_gap"]:
             return None
+        if self.single_gap is not None and not self._next_single():
+            self.latched_remaining = _min_remaining(self.latched_remaining, self.reward_remaining)
+            self._reset_reward()
+            return None
         self.latched = screen.page
+        self.latched_remaining = self.reward_remaining
         batch = replace(self._completed(screen.page, at), heirloom=self.reward_heirloom)
         self.transition = None
         return batch
+
+    def _next_single(self):
+        if self.latched_remaining is not None and self.reward_remaining is not None:
+            return self.reward_remaining < self.latched_remaining
+        return self.single_gap >= self.rules.get("single_rearm_gap", 3.0)
 
     def _fresh(self, at):
         return self.selected is not None and at - self.selected.at <= self.rules["number_freshness"]
@@ -239,15 +270,17 @@ class PackCounter:
     def _completed(self, page, at):
         self.quantity_frame = None
         if self.transition is None:
-            return Batch(at, None, self.unknown_type, "只看到奖励，缺少开箱前的数量。", page)
+            if page == "single":
+                return Batch(at, 1, self.unknown_type, "只看到单包奖励，缺少开箱前的箱型。", page, pending=True)
+            return Batch(at, None, self.unknown_type, "只看到奖励，缺少开箱前的数量。", page, pending=True)
         selected = self.transition.selection
         if selected is None:
             self.quantity_frame = self.transition.fallback_frame
-            return Batch(at, None, self.transition.fallback_type, "开箱前的数量没有稳定读到。", page)
+            return Batch(at, None, self.transition.fallback_type, "开箱前的数量没有稳定读到。", page, pending=True)
         self.quantity_frame = selected.frame
         valid_size = selected.quantity == 1 if page == "single" else selected.quantity > 1
         if not valid_size:
-            return Batch(at, None, selected.pack_type, "结果页与开箱前的读数无法核对。", page)
+            return Batch(at, None, selected.pack_type, "结果页与开箱前的读数无法核对。", page, pending=True)
         if not self.transition.animation_seen:
-            return Batch(at, None, selected.pack_type, "画面跳过了开箱过程。", page)
+            return Batch(at, None, selected.pack_type, "画面跳过了开箱过程。", page, pending=True)
         return Batch(at, selected.quantity, selected.pack_type, "已核对开启数量和奖励画面。", page)

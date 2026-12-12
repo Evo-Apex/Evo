@@ -2,6 +2,7 @@
 
 import base64
 import re
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -283,6 +284,36 @@ class PackScreenDetector:
         if not upper.size or not lower.size:
             return False
         return self._single_labels(lower, _color_mask(lower, self.cfg["colors"]["orange"]), upper, white_pixels(upper))
+
+    def _single_remaining(self, frame, anchor_roi=None):
+        rules = self.cfg["single"].get("remaining")
+        if not rules:
+            return None
+        height, width = frame.shape[:2]
+        if anchor_roi is None:
+            ref_width, ref_height = self.cfg["reference"]
+            anchor_roi = _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
+        anchor_left, anchor_top, _, anchor_height = anchor_roi
+        area = _scaled_crop(frame, rules["area"], anchor_left, anchor_top + anchor_height // 2, height, height)
+        if not area.size:
+            return None
+        mask = cv2.bitwise_or(white_pixels(area), _color_mask(area, self.cfg["colors"]["orange"]))
+        digits = []
+        for left, top, stroke_width, stroke_height in _boxes(mask):
+            if not (_within(stroke_height, rules["height"], height)
+                    and _within(stroke_width, rules["width_ratio"], stroke_height)):
+                continue
+            stroke = mask[top:top + stroke_height, left:left + stroke_width]
+            if _within(cv2.countNonZero(stroke) / stroke.size, rules["density"]):
+                digits.append((left, top, left + stroke_width, top + stroke_height))
+        if not digits:
+            return None
+        starts, tops, ends, bottoms = zip(*digits)
+        if area.shape[1] - max(ends) > rules["max_distance"] * height:
+            return None
+        line = area[min(tops):max(bottoms), min(starts):max(ends)]
+        text = self.reader.read("single-remaining", line, keep_spaces=True)
+        return int(text) if re.fullmatch(r"[0-9]+", text) else None
 
     def _pack_type(self, frame, button):
         height = frame.shape[0]
@@ -594,6 +625,7 @@ class PackScreenDetector:
             return Screen("other")
         rois = {}
         heirloom_rois = {}
+        single_anchor = None
         detected = Screen("other")
         if self.roi_resolver is not None:
             bars = layout.bars() if bars is None else bars
@@ -605,6 +637,7 @@ class PackScreenDetector:
                 detected = self._read_saved(frame, rois, heirloom_rois)
                 if detected.page != "other":
                     self.fast_path_hits += 1
+                    single_anchor = rois.get("pack_single_anchor")
         calibrator = self.auto_calibrator
         # 官方区域读得出来的画面不用校准，读法和没有校准时一样（多试的那几步会慢，还会漏记）
         size = frame.shape[1], frame.shape[0]
@@ -621,4 +654,7 @@ class PackScreenDetector:
         if (calibrator is not None and (reward_missing or self.last_discovered_rois.keys() - rois.keys())
                 and is_pack_calibration_frame(detected, self.last_discovered_rois)):
             calibrator.maybe_calibrate_pack(frame, self, detected, bars=bars, aspect=aspect)
+        if detected.page == "single":
+            anchor = self.last_discovered_rois.get("pack_single_anchor", single_anchor)
+            return replace(detected, remaining=self._single_remaining(frame, anchor))
         return detected

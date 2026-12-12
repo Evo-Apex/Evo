@@ -14,6 +14,7 @@ import pack_storage
 import panel_app
 import paths
 import storage
+from pack_counter import PackCounter
 from pack_storage import save_receipt_webp
 
 
@@ -207,6 +208,52 @@ def merge_overlap_checks(out, folder):
     out["云合并跳过旧备份的已核对/已标碎片批次，同秒补入较早批次仍保持保底顺序"] = (
         merged["packs"] == 2 and merged_again["packs"] == 0
         and (s["batch_count"], s["total"], s["pending_count"], s["heirloom_count"], s["spark_count"]) == (4, 77, 0, 1, 2))
+
+
+def cold_single_checks(out, folder):
+    db = folder / "cold-single.db"
+    counter = PackCounter(pack_ocr.load_packs_config())
+    counter.observe(pack_ocr.Screen("single"), 0)
+    batch = counter.observe(pack_ocr.Screen("single"), .2)
+    with closing(storage.connect(db)) as conn:
+        batch_id = pack_storage.insert_pack_batch(conn, batch.quantity, batch.pack_type,
+                                                  status=batch.status, reason=batch.reason)
+        summary = pack_storage.pack_summary(conn)
+        out["冷命中单包不进入累计、保底或箱型统计"] = (
+            (summary["pending_count"], summary["total"], summary["spark_count"], summary["type_counts"]) == (1, 0, 0, []))
+
+    archive, _ = cloud_backup.make_archive(db)
+    restored = folder / "cold-restored.db"
+    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        cloud_backup.merge("test-device", "2026-12-02", restored)
+    with closing(storage.connect(restored)) as conn:
+        summary = pack_storage.pack_summary(conn)
+        row = pack_storage.get_pack_batch(conn, batch_id)
+        pack_storage.delete_pack_batch(conn, batch_id)
+        deleted = pack_storage.pack_summary(conn)
+        out["云合并保留待核对单包，删除时不倒扣箱型统计"] = (
+            (row["quantity"], row["pack_type"], row["status"]) == (1, "未识别类型", "pending")
+            and summary["pending_count"] == 1 and deleted["batch_count"] == 0
+            and all(not item["type_counts"] and item["spark_count"] == item["total"] == 0 for item in (summary, deleted)))
+
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        listing = client.get("/packs").text
+        detail = client.get(f"/packs?open={batch_id}").text
+        form = detail.partition(f'<form id="pack-edit-{batch_id}"')[2].partition("</form>")[0]
+        out["单包列表显示 1 和待核对，核对表单预填 1 且不猜箱型"] = (
+            '<td class="num right">1</td>' in listing and '<span class="tag-review">待核对</span>' in listing
+            and '只看到单包奖励，缺少开箱前的箱型。' in detail and '确认这次' in detail
+            and re.search(r'name="quantity"[^>]*value="1"', form) is not None
+            and '<option value="未识别类型" selected>' in form)
+        response = client.post(f"/packs/{batch_id}/edit", data={"token": panel_app.app.config["TOKEN"],
+                                                              "quantity": "1", "pack_type": "表情动作"})
+    with closing(storage.connect(db)) as conn:
+        summary = pack_storage.pack_summary(conn)
+        out["面板核对箱型后单包才计入保底"] = (
+            response.status_code == 302 and (summary["pending_count"], summary["total"], summary["spark_count"]) == (0, 1, 1)
+            and [(row["pack_type"], row["total"]) for row in summary["type_counts"]] == [("表情动作", 1)])
 
 
 def panel_checks(out, folder):
@@ -523,6 +570,7 @@ def main():
     route_v10_checks(out, folder)
     pity_checks(out, folder)
     merge_overlap_checks(out, folder)
+    cold_single_checks(out, folder)
     panel_checks(out, folder)
     account_checks(out, folder)
     backup_base_checks(out, folder)

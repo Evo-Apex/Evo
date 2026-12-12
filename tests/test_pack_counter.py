@@ -120,6 +120,46 @@ def counter_checks(out):
         and found[0].quantity is None and found[0].pack_type == "史诗")
 
 
+def single_rearm_checks(out):
+    animation = Screen("other")
+    single = Screen("single")
+    for before, gap, after, expected in (
+        (None, 1.5, None, 1), (3, 1.5, 3, 1), (3, 1.5, None, 1),
+        (None, 5, None, 2), (3, 3, None, 2), (None, 5, 0, 2),
+        (3, 1, 2, 2), (3, 5, 2, 2), (1, 1, 0, 2), (3, 5, 3, 1), (3, 5, 4, 1),
+    ):
+        saved = []
+        counter = PackCounter(load_packs_config(), lambda batch, *_: saved.append(batch))
+        first = Screen("single", remaining=before)
+        second = Screen("single", remaining=after)
+        for tick, screen in ((0, Screen("chooser", 1, "史诗")), (.1, animation), (.5, first), (.7, single),
+                             (1, animation), (1 + gap / 2, animation), (1 + gap, second)):
+            counter.observe(screen, tick)
+        waiting = len(saved) == 1 and counter.pending is None
+        counter.observe(second, 1.2 + gap)
+        counter.observe(second, 2 + gap)
+        counter.finish()
+        out[f"单包剩余 {before} → 动画 {gap} 秒 → {after}，两帧核对后共 {expected} 批"] = (
+            waiting and [(item.quantity, item.pack_type, item.status) for item in saved]
+            == [(1, "史诗", "confirmed")] + [(1, UNKNOWN, "pending")] * (expected - 1))
+
+    for gap, remaining, expected in ((1, 2, 2), (5, 3, 1), (2.9, None, 1)):
+        counter = PackCounter(load_packs_config())
+        first = Screen("single", remaining=3)
+        sequence = ((0, first), (.2, first), (1, animation), (1 + gap, Screen("single", heirloom=True)),
+                    (1.2 + gap, Screen("single", remaining=remaining)))
+        batches = [batch for tick, screen in sequence if (batch := counter.observe(screen, tick))]
+        out[f"动画 {gap} 秒返回，第二帧才见剩余 {remaining}，保留首帧碎片且不把等待时间算入动画"] = (
+            [batch.heirloom for batch in batches] == [False] + [True] * (expected - 1))
+
+    counter = PackCounter(load_packs_config())
+    sequence = (single, single, Screen("single", remaining=4), Screen("single", remaining=3),
+                animation, Screen("single", remaining=2), single, animation, Screen("single", remaining=1), single)
+    batches = [batch for tick, screen in enumerate(sequence) if (batch := counter.observe(screen, tick))]
+    out["停留时晚读到库存或库存变化不重复记，之后可连续开两包"] = (
+        len(batches) == 3 and counter.latched_remaining == 1 and all(batch.status == "pending" for batch in batches))
+
+
 def watcher_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)
     frame = BLACK[::4, ::4].copy()
@@ -265,6 +305,27 @@ def late_heirloom_checks(out, folder):
         for at, page in ((0, chooser), (.16, animation), (1.00, reward), (1.20, reward), (1.80, reward)):
             observe(watcher, start + at, page, 32)
 
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(None, conn, logs.append, log_path=folder / "cold-single.log")
+        prior = pack_storage.insert_pack_batch(conn, 7, "稀有", recorded_at=now)
+        empty = Screen("single", remaining=0)
+        for tick, page in ((1, reward), (1.2, empty), (1.9, empty)):
+            observe(watcher, tick, page, 32)
+        before = pack_storage.get_pack_batch(conn, prior + 1)
+        observe(watcher, 2, shiny, 96)
+        after = pack_storage.get_pack_batch(conn, prior + 1)
+        summary = pack_storage.pack_summary(conn)
+        out["冷命中单包保留数量，晚到碎片换图，确认前不动保底"] = (
+            (before["quantity"], before["pack_type"], before["status"], before["heirloom"]) == (1, UNKNOWN, "pending", 0)
+            and after["heirloom"] == 1 and after["reward_shot"] != before["reward_shot"]
+            and after["reward_shot"] == save_receipt_webp(frame + 96, watcher.folder)
+            and (summary["total"], summary["spark_count"], summary["heirloom_count"]) == (7, 7, 0)
+            and watcher.log_path.read_text(encoding="utf-8").count("识别到单包奖励页（剩余 0）") == 1 and not logs)
+        pack_storage.update_pack_batch(conn, prior + 1, 1, "稀有")
+        summary = pack_storage.pack_summary(conn)
+        out["核对冷命中碎片后才重置保底"] = (
+            (summary["total"], summary["spark_count"], summary["heirloom_count"]) == (8, 0, 1))
+
     log_path = folder / "late-packs.log"
     with closing(storage.connect(folder / "late-heirloom.db")) as conn:
         watcher = PackWatcher(None, conn, logs.append, log_path=log_path)
@@ -358,6 +419,7 @@ def main():
     folder = paths.DATA_DIR / "pack-counter-tests"
     folder.mkdir()
     counter_checks(out)
+    single_rearm_checks(out)
     watcher_checks(out, folder)
     cold_reward_checks(out, folder)
     late_heirloom_checks(out, folder)
