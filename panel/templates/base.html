@@ -581,9 +581,9 @@
     });
   });
 
-  // 数据页的卡片：点卡片上任何地方都打开完整的表格，和点右下角的"查看全部"一样（键盘、读屏软件用那个链接）
-  document.querySelectorAll(".peek-more").forEach(function (link) {
-    link.closest(".peek-card").addEventListener("click", function (e) {
+  // 数据页可以点整张卡片或地图行，键盘和读屏软件用里面的链接
+  document.querySelectorAll(".peek-more, .map-match-link").forEach(function (link) {
+    link.closest(".peek-card, tr").addEventListener("click", function (e) {
       if (!e.target.closest("a")) link.click();
     });
   });

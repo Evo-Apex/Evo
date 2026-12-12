@@ -14,11 +14,11 @@ import screenshots
 import seasons
 import storage
 from panel_common import Routes, account_view, db, display_player_name, signed, time_text
-from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, choose_mode, range_season, range_titles, ranges_now
+from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, range_season, range_titles, ranges_now
 from panel_rows import EDITABLE, mate_view, view
 from panel_share import share_options
 from paths import CONFIG_DIR, data_absolute, in_captures
-from post_match import SOURCE_ROTATION
+from post_match import QUIT_EARLY_NOTE, SOURCE_ROTATION
 
 routes = Routes()  # panel_app 里 routes.register(app)
 
@@ -92,6 +92,8 @@ def matches():
     mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
     legend = request.args.get("legend") or None
+    map_filter = request.args.get("map") or None
+    stats_only = request.args.get("stats") == "1"
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
@@ -99,14 +101,16 @@ def matches():
     range_key = g.match_range = match_range(request.args, open_id, only_review)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
+    filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
+                   map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
+                   exclude_note=QUIT_EARLY_NOTE if stats_only else None)  # 与 in_stats 同一条提前退出规则
     if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between)
+        idx = storage.match_index(db(), open_id, **filters)
         if idx is not None:
             page = idx // PER_PAGE + 1
     g.match_page = page
 
-    raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                       between)
+    raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
     rows = [view(r) for r in raw]
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
@@ -128,10 +132,10 @@ def matches():
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
     pages = max(1, math.ceil(total / PER_PAGE))
-    if mode in (None, "ranked") and not only_review and not legend:  # 校准行只在看全部、排位的时候显示
+    if mode in (None, "ranked") and not (only_review or legend or map_filter or stats_only):
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
-            prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
+            prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
             above = prev[0]["ended_at"] if prev else None
         rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
 
@@ -151,6 +155,10 @@ def matches():
         only_review=only_review,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names),
+        map_filter=map_filter,
+        map_options=[name for name in storage.distinct_values(db(), "map", names) if name],
+        unknown_map=UNKNOWN_MAP_FILTER,
+        stats_only=stats_only,
         open_id=open_id,
         review_count=storage.count_review(db(), names),
         editable=EDITABLE,

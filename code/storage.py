@@ -248,11 +248,12 @@ def recent_matches(conn, limit=20):
     return conn.execute("SELECT * FROM matches ORDER BY match_id DESC LIMIT ?", (limit,)).fetchall()
 
 
-def _where(mode=None, only_review=False, legend=None, names=None, between=None):
+def _where(mode=None, only_review=False, legend=None, names=None, between=None, *, map_name=None, exclude_note=None):
     """把筛选条件拼成 SQL 的 WHERE 部分。值用 ? 占位，单独传入。
     names：只要这几个玩家名的局（一个账号用过的所有写法，见 accounts 的 raw）；None = 不按账号分。
     between：(开始, 结束) 只要这段时间里结束的局（结束为 None = 到现在；战绩页按赛季筛选，见 seasons.bounds）。
-    mode：modes.MODES 里的一个（"other" 其他 = 没认出模式的和别的玩法，见 modes.group）。"""
+    mode：modes.MODES 里的一个（"other" 其他 = 没认出模式的和别的玩法，见 modes.group）。
+    map_name：None 看全部，空字符串看地图未知。exclude_note：排除含这段备注的局。"""
     clauses, params = [], []
     if between is not None:
         clauses.append("ended_at >= ?")
@@ -272,12 +273,19 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None):
     if legend:
         clauses.append("legend = ?")
         params.append(legend)
+    if map_name is not None:
+        clauses.append("COALESCE(map, '') = ?")
+        params.append(map_name)
+    if exclude_note:
+        clauses.append("instr(COALESCE(review_note, ''), ?) = 0")
+        params.append(exclude_note)
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
-def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None):
-    """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。between：见 _where。"""
-    where, params = _where(mode, only_review, legend, names, between)
+def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None,
+                  *, map_name=None, exclude_note=None):
+    """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。筛选条件见 _where。"""
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
     rows = conn.execute(
         f"SELECT * FROM matches{where} ORDER BY ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
@@ -286,9 +294,10 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
     return rows, total
 
 
-def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None):
+def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None,
+                *, map_name=None, exclude_note=None):
     """这一局在同条件列表（按 ended_at DESC, match_id DESC 排）里排第几（从 0 起）；不在结果里返回 None。"""
-    where, params = _where(mode, only_review, legend, names, between)
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
     row = conn.execute(
         f"SELECT pos FROM ("
         f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"
