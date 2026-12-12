@@ -13,6 +13,7 @@ import predator_line
 import ranks
 import seasons
 import storage
+from daily_review import review as day_review
 from panel_charts import latest_rank, legend_bars, rank_card, rank_score, rp_chart, rp_sum, stat_cards
 from panel_common import Routes, account_view, db, time_text
 from panel_ranges import (RANGES, choose_range, custom_dates, day_start, picked_dates_redirect, range_ended, range_pick,
@@ -44,6 +45,11 @@ def today_summary(rows, account):
     return {"records": len(rows), "games": sum(1 for r in rows if in_stats(r)), "rp": rp_sum(rows),
             "review": sum(1 for r in rows if r["needs_review"]),
             "account": "all" if account["all"] else (current["id"] if current else None)}
+
+
+def today_review(rows):
+    """日评（daily_review.py）：按今天的 RP 合计挑一句。开局就退出的局不算。"""
+    return day_review([r for r in today_matches(rows) if in_stats(r)])
 
 
 # ---------- 页面 ----------
@@ -108,6 +114,7 @@ def overview():
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
         predator=predator,
+        review=today_review(rows) if range_key == "today" else None,
         game_screen=game_window.panel_view(),  # Apex 开在副屏上、开成窗口模式：页面顶部醒目地提示（这时记不到）
         program_dir=unwritable_program_dir(),  # 程序文件夹写不进去：页面顶部醒目地提示（录像、一键更新用不了）
     )

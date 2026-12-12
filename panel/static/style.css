@@ -8,6 +8,7 @@
 @import url("style_motion.css");  /* 动效，和几页在内容区变窄时的排法 */
 @import url("style_radar.css");  /* 六维图 */
 @import url("style_overview_cards.css");  /* 总览页的地图轮换、猎杀线、赛季倒计时，侧边栏下面的 Evo 占用 */
+@import url("style_daily_review.css");  /* 总览页选"今天"时的日评（只用自己的类名） */
 @import url("style_seasons.css");  /* 赛季页（录入历史赛季数据）、数据页和队友一起的 RP 走势 */
 @import url("style_esports.css");  /* 电竞页（赛事、训练赛积分、每周总结） */
 @import url("style_watch.css");  /* 看直播页 */
