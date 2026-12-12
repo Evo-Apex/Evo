@@ -52,8 +52,8 @@
 带 ffmpeg；0.7.0 起正式版也带，2026-11-21 用户定的，照旧标"实验"）。开关（默认关，原则 2）；打开以后才显示画质
 （分辨率、帧数、画质（四档后面写码率，或者"自定义"选 kbps，2026-11-28）、编码格式，下面估一局多大）、硬盘上限、保存位置。打开时检测一次这台电脑能用哪些显卡硬件编码器
 （CHECK_KEY，记在 settings.json；用真的抓屏画面检测，check_encoders），没有 ffmpeg、没有硬件编码器时打不开，开关下面写原因
-（N 卡驱动太旧时说要更新到哪一版）、放"重新检测"按钮（/settings/recording/recheck，2026-11-28）。编码格式（H.264 / AV1，AV1 2026-11-26 加回来）只有一种时
-不显示那一项；有几种时显卡编不了的那种不能选，Evo 窗口放不了 AV1 时（页面脚本问 WebView2）AV1 也不能选。录制模式（整局录像 / 只录高光）、高光包括哪些事件、每种事件前后录几秒
+（N 卡驱动太旧时说要更新到哪一版）、放"重新检测"按钮（/settings/recording/recheck，2026-11-28）。编码格式（H.264 / H.265 / AV1，H.265 2026-12-09 加，AV1 2026-11-26 加回来）只有一种时
+不显示那一项；有几种时显卡编不了的那种不能选，Evo 窗口放不了 AV1 / H.265 时（页面脚本问 WebView2）对应格式也不能选。录制模式（整局录像 / 只录高光）、高光包括哪些事件、每种事件前后录几秒
 （滑块，2026-11-21 用户要的），一起保存（/settings/recording/highlights）。
 改了从下一局开始生效（match_recording 每局开录时才读设置）。保存的结果写在那一项下面（NOTE_KEY），不用页面最上面的提示
 （保存完跳回这一栏，最上面看不到）
@@ -85,6 +85,7 @@ import obs_engine
 import paths
 import recorder
 import storage
+from panel_common import LEGEND_ICONS, screen_size
 from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
@@ -119,8 +120,9 @@ CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHE
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
 # 内置 OBS 换了、检测的做法变了（version）重新检测
-CHECK_VERSION = 5  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
-# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）
+CHECK_VERSION = 6  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows 10 用桌面复制检测；4: 2026-11-30 改成问内置 OBS（obs_engine.probe）；
+# 5: 2026-12-03 核显的编码器只给用那块核显的 OBS（反馈版 #102：记着 h264_texture_amf 的要重新检测）；
+# 6: 2026-12-09 加了 H.265（检测结果按编码格式各存一项，老结果里没有 hevc，要重新检测）
 NOTE_KEY = "recording_note"  # 刚保存的结果 {"where": 哪一项, "text": …, "error": 是不是出错}，显示在那一项下面一次
 NO_OBS = "找不到内置的 OBS（Evo 文件夹里的 obs），请重新安装 Evo"
 DRIVER_TOO_OLD = "NVIDIA 显卡驱动太旧，请更新至 {} 以上，更新以后请点击重新检测"  # 2026-11-28 用户定的说法
@@ -129,8 +131,11 @@ WIN10_NOTE = "你当前的系统为 Windows 10，使用游戏窗口录制会导�
 NO_ENCODER = "这台电脑上没有能用的显卡硬件编码器（NVIDIA、AMD、Intel），暂时无法录制"  # 2026-11-29 用户改的说法
 SIZE_NAMES = {"native": "原画面", "1080p": "1080p（推荐）", "720p": "720p"}
 QUALITY_NAMES = {"best": "很高", "high": "高", "standard": "标准（推荐）", "small": "省空间", recorder.CUSTOM: "自定义"}
-CODEC_NAMES = {"h264": "H.264", "av1": "AV1"}
-CODEC_NEEDS = {"av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）"}  # 显卡编不了时写在原因后面
+CODEC_NAMES = {"h264": "H.264", "hevc": "H.265", "av1": "AV1"}
+CODEC_NEEDS = {
+    "hevc": "（要 GTX 900、RX 400、Intel 6 代酷睿核显及以后的显卡）",
+    "av1": "（要 RTX 40、RX 7000、Intel Arc 及以后的显卡）",
+}  # 显卡编不了时写在原因后面
 AUDIO_SOURCE_NAMES = {"game": "只录 Apex 的声音", "system": "电脑上所有的声音"}  # 2026-11-21 用户定的两档
 SOURCE_NAMES = {"window": "只录 Apex 的窗口", "desktop": "录整个屏幕"}  # 录制画面（说法对齐识别的"截屏方式"）
 # 电脑上所有的声音录哪个播放设备（2026-12-02 用户要的）：下面那句是用户改定的说法
@@ -398,7 +403,6 @@ def _badge(placement):
 
 def _decorate(r):
     """模板要用的几项：传奇小头像、名次徽章、副标题。"""
-    from panel_app import LEGEND_ICONS  # panel_app 导入本文件，放在这里才不会互相导入
     m = r["match"]
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
@@ -1148,8 +1152,25 @@ def show():
 
 # ---------- 设置页"录像"一栏 ----------
 
+_REAL_FIND_FFMPEG = recorder.find_ffmpeg
+_FFMPEG_CACHE = (None, 0.0, None)  # (key, monotonic, path)
+_FFMPEG_CACHE_TTL = 15.0
+
+
 def _ffmpeg():
-    return recorder.find_ffmpeg(DATA_DIR)
+    global _FFMPEG_CACHE
+    if recorder.find_ffmpeg is not _REAL_FIND_FFMPEG:
+        return recorder.find_ffmpeg(DATA_DIR)
+    key = (str(DATA_DIR), str(paths.EXE_DIR), os.environ.get("EVO_FFMPEG"),
+           os.environ.get("PATH"), os.environ.get("LOCALAPPDATA"))
+    now = time.monotonic()
+    cached_key, at, cached_path = _FFMPEG_CACHE
+    if cached_key == key and (now - at) < _FFMPEG_CACHE_TTL:
+        if cached_path is None or Path(cached_path).is_file():
+            return cached_path
+    found = recorder.find_ffmpeg(DATA_DIR)
+    _FFMPEG_CACHE = (key, now, found)
+    return found
 
 
 def _obs_dir():
@@ -1241,7 +1262,6 @@ def one_match_bytes(rules=None, native=None):
         rules = rules or recorder.load_rules()
         opts = current_options(rules)
         if native is None:
-            from panel_app import screen_size  # panel_app 导入本文件，放在这里才不会互相导入
             native = screen_size() or (1920, 1080)
         width, height = rules["sizes"][opts["size"]] or native
         return match_bytes(recorder.bitrate(rules, width, height, opts["fps"], opts["codec"], opts["quality"], opts["kbps"]))
@@ -1303,7 +1323,6 @@ def _free_text(base):
 @bp.app_template_global("recording_settings")
 def settings_view():
     """设置页"录像"一栏要显示的（_settings_recording.html）。打开着、还没检测过编码器时现在检测一次（启动一次内置 OBS，约 1–6 秒）。"""
-    from panel_app import screen_size  # panel_app 导入本文件，放在这里才不会互相导入
     rules = recorder.load_rules()
     settings = app_settings.load()
     enabled = bool(settings.get(ENABLED_KEY))
@@ -1488,7 +1507,7 @@ def _done(where, text, error=False, reload=False, **extra):
     if request.headers.get("X-Evo-Fetch") == "1":
         return jsonify({"ok": not error, "text": text, "reload": reload}), (400 if error else 200)
     session[NOTE_KEY] = {"where": where, "text": text, "error": error, **extra}
-    return redirect(url_for("settings") + "#h-video")
+    return redirect(url_for("settings.page") + "#h-video")
 
 
 @bp.post("/settings/recording")
@@ -1705,7 +1724,7 @@ def save_keep():
 def save_mic():
     """录不录麦克风（开关）。开关自己写着已开启 / 已关闭，下面不另写结果（2026-11-21 用户删了"打开了：从下一局开始录麦克风"）。"""
     app_settings.set_value("recording_mic", request.form.get("on") == "1")
-    return redirect(url_for("settings") + "#h-video")
+    return redirect(url_for("settings.page") + "#h-video")
 
 
 @bp.post("/settings/recording/mic-volume")

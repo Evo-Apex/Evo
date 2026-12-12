@@ -30,28 +30,33 @@ def normalize(text):
     return text.replace("−", "-").replace("：", ":").strip()
 
 
-def read_text(engine, img, spec, cfg):
+def read_text(engine, img, spec, cfg, pixel_roi=None):
     """识别一个小块，返回 (文字, 置信度)。小块里有几段时取置信度最高的一段；
     配置里 join_lines 为真时（英文：次数和分数、"#9"和"10 RP"隔得远，会读成几段）从左到右拼起来，置信度取最低的。"""
     if cfg.get("join_lines"):
-        result = engine(crop(img, spec["roi"], cfg, spec.get("anchor")))
+        result = engine(crop(img, spec["roi"], cfg, spec.get("anchor"), pixel_roi=pixel_roi))
         if not result.txts:
             return "", None
         parts = sorted(zip(result.boxes, result.txts, result.scores), key=lambda p: float(p[0][:, 0].min()))
         return normalize(" ".join(t for _, t, _ in parts)), min(s for _, _, s in parts)
-    lines = read_lines(engine, img, spec["roi"], cfg, spec.get("anchor"))
+    lines = read_lines(engine, img, spec["roi"], cfg, spec.get("anchor"), pixel_roi=pixel_roi)
     if not lines:
         return "", None
     text, score = max(lines, key=lambda x: x[1])
     return normalize(text), score
 
 
-def numbers_snapshot(img, cfg):
+def numbers_snapshot(img, cfg, field_rois=None):
     """经验值页上读的那几格（cfg 的 fields，只看主区域）缩小成灰度：用来看数字停下来没有（不用识别引擎，约 1 毫秒）。"""
     parts = []
-    for spec in cfg["fields"].values():
+    for name, spec in cfg["fields"].items():
         anchor = spec.get("anchor")
-        piece = cut(img, spec["roi"], cfg["base_resolution"], cfg.get("anchor") if anchor is None else anchor)
+        roi = (field_rois or {}).get(name)
+        if roi is None:
+            piece = cut(img, spec["roi"], cfg["base_resolution"], cfg.get("anchor") if anchor is None else anchor)
+        else:
+            x, y, w, h = roi
+            piece = img[y:y + h, x:x + w]
         _, _, w, h = spec["roi"]
         gray = cv2.cvtColor(piece, cv2.COLOR_BGR2GRAY)
         parts.append(cv2.resize(gray, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA))
@@ -112,11 +117,14 @@ def current_rank(next_text, names=None):
     return (tier, divisions[d - 1]) if d > 0 else top_of_previous()
 
 
-def read_field(engine, img, name, spec, cfg):
+def read_field(engine, img, name, spec, cfg, pixel_roi=None):
     """读一项，返回文字（置信度不够为 ""）。这一项写了 pattern（格式）时，读到的不合格式就依次再读 also 里的
     几处（每处只写和主区域不一样的项，如第 30 赛季的位置和写法，见 xp.json），都不合格式返回 ""。"""
     for spot in [spec, *({**spec, **other} for other in spec.get("also", []))]:
-        text, score = read_text(engine, img, spot, cfg)
+        if pixel_roi is None:
+            text, score = read_text(engine, img, spot, cfg)
+        else:
+            text, score = read_text(engine, img, spot, cfg, pixel_roi)
         if name != "next_rank":  # 数字那几行修正常见误读（英文把"0 RP"读成"O RP"）；段位名不改（"BRONZE"里有 O）
             for wrong, right in cfg.get("replace", {}).items():
                 text = text.replace(wrong, right)
@@ -126,7 +134,7 @@ def read_field(engine, img, name, spec, cfg):
     return ""
 
 
-def _read_progress_by_layout(engine, img, spec, cfg, next_text):
+def _read_progress_by_layout(engine, img, spec, cfg, next_text, pixel_roi=None):
     """繁体、英文新旧界面都写 RP：先看下一段位行确定布局（旧界面写"下個排名：""NEXT RANK:"，规则里的 old_layout；
     新界面是"719 RP ▶ 白金 I"），分不出时不把旧界面的起点 0 当作进度。"""
     text = next_text.replace(" ", "")
@@ -137,17 +145,18 @@ def _read_progress_by_layout(engine, img, spec, cfg, next_text):
     else:
         return ""
     # 布局已经确定，不能在另一种布局的位置回退。
-    return read_field(engine, img, "progress", {**spot, "also": []}, cfg)
+    return read_field(engine, img, "progress", {**spot, "also": []}, cfg, pixel_roi)
 
 
 RP_FIELDS = ("rp_shown", "combat_total", "bonus_total", "placement_total")  # 顶部的数字和三个合计
 
 
-def read_rp(engine, img, cfg):
+def read_rp(engine, img, cfg, field_rois=None):
     """只读 RP 那四格（顶部的数字和三个合计，约整页的四成时间）：三个合计加起来等于顶部的数字才算读到。
     返回 (RP 或 None, 这四格读到的原文：交给 read_xp 的 known，不用再读一遍)。
     "排位分数已记录"那一声先看它：读整页、存截图要将近一秒，玩家看到数字停了常常马上就走（2026-11-04）。"""
-    raw = {name: read_field(engine, img, name, cfg["fields"][name], cfg) for name in RP_FIELDS}
+    raw = {name: read_field(engine, img, name, cfg["fields"][name], cfg, (field_rois or {}).get(name))
+           for name in RP_FIELDS}
     parts = [re.match(cfg["patterns"]["points"], raw[name]) for name in RP_FIELDS[1:]]
     shown = re.fullmatch(r"[+-]?\d+", raw["rp_shown"])
     if shown is None or None in parts:
@@ -156,16 +165,18 @@ def read_rp(engine, img, cfg):
     return (total if total == int(shown[0]) else None), raw
 
 
-def read_xp(engine, img, cfg, known=None):
+def read_xp(engine, img, cfg, known=None, field_rois=None):
     """识别一张经验值页。返回 (结果, 问题列表)。结果里读不出的项为 None。
     known：已经读过的几格的原文（read_rp 读的那四格），不再读一遍。"""
     known = known or {}
+    rois = field_rois or {}
     fields = cfg["fields"]
-    raw = {name: known[name] if name in known else read_field(engine, img, name, spec, cfg)
+    raw = {name: known[name] if name in known else read_field(engine, img, name, spec, cfg, rois.get(name))
            for name, spec in fields.items() if name != "progress" or not spec.get("layout_from_next_rank")}
     if fields["progress"].get("layout_from_next_rank"):
         raw["progress"] = (known["progress"] if "progress" in known else
-                           _read_progress_by_layout(engine, img, fields["progress"], cfg, raw["next_rank"]))
+                           _read_progress_by_layout(engine, img, fields["progress"], cfg, raw["next_rank"],
+                                                    rois.get("progress")))
     patterns = cfg["patterns"]
     glued = cfg.get("split_glued", True)  # 次数和分数连在一起时（"00排位点数"）去拆；英文中间隔得远，不会连在一起，不拆
 
