@@ -100,6 +100,7 @@ Filename: "{app}\Evo.exe"; Description: "打开 Evo"; Flags: nowait postinstall 
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_update"
 Type: filesandordirs; Name: "{app}\_old_version*"
+Type: filesandordirs; Name: "{app}\.evo-failed-*"
 Type: filesandordirs; Name: "{app}\ffmpeg"
 Type: filesandordirs; Name: "{app}\obs"
 Type: filesandordirs; Name: "{app}\licenses"
