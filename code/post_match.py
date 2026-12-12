@@ -531,7 +531,17 @@ class PostMatch:
         if old is None:
             self.log(f"[{when:%H:%M:%S}] {where}：认出玩家名 {name}")
         else:
-            self.log(f"[{when:%H:%M:%S}] {where}：玩家名从 {old} 变成 {name}（换了账号？），之后的局记在 {name} 下")
+            # 2026-12-07（多账号）：换号以前只写一句日志，之前记在旧名下的局不动——那些局就挂在
+            # 一个幽灵账号上（比如大厅组队第一行读成了好友的名字），还得手动搬。现在照截短分支的做法，
+            # 把**这次记录里已经存下、名字等于旧名**的局一起改成新名。
+            moved = [m for m in self.saved
+                     if (row := storage.get_match(self.conn, m)) is not None
+                     and row["player_name"] is not None and storage.same_name(row["player_name"], old)]
+            for match_id in moved:
+                storage.update_match(self.conn, match_id, {"player_name": name})
+            self.log(f"[{when:%H:%M:%S}] {where}：玩家名从 {old} 变成 {name}（换了账号？），之后的局记在 {name} 下"
+                     + (f"；这次记录里记在 {old} 下的 {len(moved)} 局也改过来（编号 {'、'.join(map(str, moved))}）"
+                        if moved else ""))
         if self.unnamed:
             for match_id in self.unnamed:
                 storage.update_match(self.conn, match_id, {"player_name": name})
@@ -850,12 +860,19 @@ class PostMatch:
                                                          self.champion))
 
     def _last_match(self, when):
-        """数据库里最近的一局（同一个账号，还不知道玩家名时不分账号），结束得比 when 早 XP_REOPEN_WINDOW 以上的不算。"""
+        """数据库里最近的一局（**同一个账号**），结束得比 when 早 XP_REOPEN_WINDOW 以上的不算。
+
+        2026-12-07（多账号）：以前"还不知道玩家名时不分账号"——大号打完退出、换小号登，小号首局只有经验值页时，
+        会把小号的 RP/段位写进大号那一局（stats 就串了）。现在不知道名字时只接受名字也是空着的局：
+        那种局是"还没认出名字"的，不会属于别的账号。"""
         stamp = f"{when:{STAMP}}"
         for m in self.conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at DESC, match_id DESC "
                                    "LIMIT 10", (stamp,)):
-            if self.player_name is None or m["player_name"] is None or storage.same_name(m["player_name"],
-                                                                                          self.player_name):
+            if self.player_name is None:
+                same = m["player_name"] is None
+            else:
+                same = m["player_name"] is None or storage.same_name(m["player_name"], self.player_name)
+            if same:
                 return m if when - datetime.strptime(m["ended_at"], STAMP) <= XP_REOPEN_WINDOW else None
         return None
 

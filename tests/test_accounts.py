@@ -361,6 +361,66 @@ def delete_checks():
     return out
 
 
+def mixup_checks():
+    """多账号串数据的两个路径（2026-12-07）。
+
+    ① `PostMatch._last_match`：session 里还没认出名字时，以前不分账号，会把"只有经验值页"的局并进
+       别的账号最近一局（大号打完退出 → 换小号登、小号首局只有经验值页 → 小号 RP 写进大号那局）。
+    ② `on_player_name` 的换号分支：以前只写日志，之前记在错名字下的局不动，挂在幽灵账号上。
+    """
+    import datetime
+
+    import post_match
+
+    out = {}
+    conn = storage.connect(FOLDER / "mixup.db")
+    conn.execute("DELETE FROM matches")
+
+    def add(name, when):
+        return storage.insert_match(conn, {"ended_at": when, "mode": "ranked", "placement": 5, "kills": 1,
+                                           "damage": 500, "player_name": name, "needs_review": 0})
+
+    big = add("大号", "2026-12-07 10:00:00")
+    small = add(None, "2026-12-07 10:30:00")   # 名字还没认出来的局
+
+    class FakePost(post_match.PostMatch):
+        """只借 _last_match / on_player_name 的逻辑，不跑完整 PostMatch。"""
+
+        name_slip = 0.8  # 和 PostMatch 的默认值一致（"很像"的门槛）
+
+        def __init__(self):
+            self.conn = conn
+            self.player_name = None
+            self.saved, self.unnamed = [], []
+            self.log = lambda *a, **k: None
+
+    job = FakePost()
+    when = datetime.datetime(2026, 12, 7, 10, 31, 0)
+    got = job._last_match(when)
+    out[f"还不知道玩家名时：只认名字也空着的那一局（拿到 {got and got['match_id']}，应为 {small}）"] = (
+        got is not None and got["match_id"] == small)
+
+    job.player_name = "小号"
+    got = job._last_match(when)
+    out[f"认出是小号以后：并进名字空着的那局、不碰大号（拿到 {got and got['match_id']}，应为 {small}）"] = (
+        got is not None and got["match_id"] == small)
+    # 把"名字空着"那局也填上大号，这时就没有能并的了
+    storage.update_match(conn, small, {"player_name": "大号"})
+    out["都是别的账号的局：一局都不并（返回 None）"] = job._last_match(when) is None
+
+    # ② 换号：先记在"错名字"下的一局，认出真名后应该改过来
+    wrong = add("读错的名字", "2026-12-07 11:00:00")
+    job2 = FakePost()
+    job2.player_name = "读错的名字"
+    job2.saved = [wrong]
+    job2.on_player_name("真名字", datetime.datetime(2026, 12, 7, 11, 1, 0), "总结页")
+    out[f"换号：这次记录里记在旧名下的局改成新名（{storage.get_match(conn, wrong)['player_name']}）"] = (
+        storage.get_match(conn, wrong)["player_name"] == "真名字")
+    out["换号：别的账号的局不动"] = storage.get_match(conn, big)["player_name"] == "大号"
+    conn.close()
+    return out
+
+
 def main():
     print("多账号：账号对照表、新玩家名的弹窗、切换账号")
     t = table_checks()
@@ -437,6 +497,7 @@ def main():
         f"删除小号：它的截图删了，主号的还在（小号、主号：{d['shots']}）；删前备份了数据库": d["shots"] == (False, True) and d["backup"],
         f"正在看的账号删了：页面照常打开（状态码 {d['view']}）": d["view"] == 200,
         f"以后在小号上再打：当成新名字，等回答（{d['again']}）": d["again"] == [("Main", 2, True), ("Alt", 1, False)],
+        **mixup_checks(),
     })
 
 
