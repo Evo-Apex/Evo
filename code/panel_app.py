@@ -69,7 +69,7 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
     import panel_cloud  # ：没有就不显示这一块
 except ImportError:
     panel_cloud = None
-from panel_common import (NAV, account_view, autosave, back_to_page, db, db_path, display_accounts,
+from panel_common import (NAV, account_view, autosave, back_to_page, db, db_path,
                           is_demo_db, time_text)
 from panel_ranges import DEFAULT_RANGE
 from panel_settings import FEEDBACK_GROUP, season_countdown, sidebar_auto_seconds
@@ -343,7 +343,7 @@ def name_question():
     新名字的局在回答之前先单独算一个账号，不会丢。"""
     if session.get("names_later"):
         return None
-    everyone = display_accounts(storage.accounts(db()))
+    everyone = account_view()["accounts"]
     pending = [a for a in everyone if not a["confirmed"]]
     known = [a for a in everyone if a["confirmed"]]
     if not pending:
@@ -351,6 +351,7 @@ def name_question():
     new = pending[0]
     if not known:  # 原来的账号的局都删光了：没有可合并的，直接当作一个账号（几种写法一起）
         storage.answer_account(db(), new["id"])
+        g.pop("account_view", None)
         return None
     choices = [{
         "id": a["id"],

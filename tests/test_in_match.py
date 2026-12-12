@@ -441,6 +441,22 @@ def rank_fill_checks():
     wrong = {m: (got[m], want[m]) for m in want if got[m] != want[m]}
     sources = {r["source"] for m in (m1, m2) for r in storage.readings_of(conn, m) if r["field"].startswith("rank_")}
     anchors = [pick(storage.get_match(conn, m), "rank_progress") for m in (m6, m12)]
+    # 多账号下 player_name 为空的局会被每个账号的区间看到：后一个账号写入前重查最新行，不覆写已补好的段位
+    multi_conn = storage.connect(":memory:")
+    t2 = datetime(2026, 11, 6, 20, 0)
+    for mins, who, tier, div, prog in (
+        (0, "AccA", "黄金", "II", 100), (10, "AccA", "黄金", "II", 150),
+        (0, "AccB", "钻石", "II", 100), (10, "AccB", "钻石", "II", 150),
+    ):
+        storage.save_lobby(multi_conn, {"read_at": f"{t2 + timedelta(minutes=mins):%Y-%m-%d %H:%M:%S}",
+                                        "player_name": who, "rank_tier": tier, "rank_division": div,
+                                        "rank_progress": prog, "score": score(tier, div, prog)})
+    unnamed = storage.insert_match(multi_conn, {"ended_at": f"{t2 + timedelta(minutes=5):%Y-%m-%d %H:%M:%S}",
+                                                "mode": "ranked", "rp_delta": 50})
+    calibration.fill_ranks(multi_conn)
+    unnamed_rank = pick(storage.get_match(multi_conn, unnamed), "rank_tier", "rank_division", "rank_progress")
+    multi_conn.close()
+
     return {
         f"补段位：同一大段对得上、缺一局、缺两局（中间只补大段）、RP 对不上（只补大段）、跨大段对得上的都补对了（不对的：{wrong or '无'}）":
             not wrong,
@@ -451,6 +467,7 @@ def rank_fill_checks():
         f"补段位：日志写补了什么、为什么（{filled[0][2] if filled else '没补'}）":
             bool(filled) and filled[0][2] == "编号 2 没有段位：补上 黄金 II 22（前后的段位和各局 RP 对得上）",
         "补段位：再跑一次什么都不改": calibration.fill_ranks(conn) == [],
+        f"补段位：多账号下无名局不被后一个账号用旧快照覆写（{unnamed_rank}）": unnamed_rank == ("黄金", "II", 150),
     }
 
 
