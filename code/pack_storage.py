@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime
@@ -36,7 +37,10 @@ PACK_TYPE_COUNT_TABLE = """CREATE TABLE IF NOT EXISTS pack_type_counts (
   counts_for_spark INTEGER NOT NULL DEFAULT 0
 )"""
 
-SPARK_TYPES = ("稀有", "史诗", "传说", "表情动作")
+THEME = "传奇/武器主题组合包"
+MASTERY = "武器精通组合包"
+LEGACY_TYPES = ("稀有", "史诗", "传说", "表情动作")
+SPARK_TYPES = (*LEGACY_TYPES, THEME, MASTERY)
 SPARK_TARGET = 500
 UNKNOWN_PACK_TYPE = "未识别类型"
 PITY_BASE_KEY = "pack_pity_base"
@@ -46,6 +50,9 @@ def init_pack_tables(conn):
     """在调用方的数据库升级事务中建表。"""
     conn.execute(PACK_BATCH_TABLE)
     conn.execute(PACK_TYPE_COUNT_TABLE)
+    conn.create_function("pack_kind", 1, normalize_pack_type, deterministic=True)
+    conn.create_function("pack_group", 1, pack_group, deterministic=True)
+    conn.create_function("spark_pack", 1, is_spark_pack, deterministic=True)
 
 
 def valid_pity_base(value):
@@ -113,14 +120,44 @@ def save_receipt_webp(frame, folder=None, max_width=960, quality=72) -> str | No
 
 @cache
 def _pack_type_aliases():
-    return json.loads((CONFIG_DIR / "packs.json").read_text(encoding="utf-8"))["type_aliases"]
+    aliases = json.loads((CONFIG_DIR / "packs.json").read_text(encoding="utf-8"))["type_aliases"]
+    catalog = json.loads((CONFIG_DIR / "pack_catalog.json").read_text(encoding="utf-8"))
+    # 同一个简称可能同时指常驻和活动包（例如全息喷漆）。有歧义就保留原名，不算保底。
+    groups = {}
+    for group, *names in catalog.values():
+        for name in names:
+            short = re.sub(r"(?:组合包|組合包| Packs?)$", "", name, flags=re.I)
+            for text in (name, short):
+                key = "".join(text.split()).upper()
+                if key and key != "APEX":
+                    groups.setdefault(key, set()).add(group)
+    for key, choices in groups.items():
+        if len(choices) != 1 or None in choices:
+            aliases[key] = None
+        else:
+            aliases.setdefault(key, next(iter(choices)))
+    return aliases
+
+
+def match_pack_label(name):
+    """只匹配完整箱名或明确简称。表中不计保底的包保留原文，未命中交给活动名识别。"""
+    key = "".join(name.split()).upper()
+    aliases = _pack_type_aliases()
+    if key in aliases:
+        return aliases[key] or name
+    return None
 
 
 def normalize_pack_type(pack_type):
     """统一三语和旧版包名，活动包保留自己的名字。"""
-    name = (pack_type or "").strip()
-    key = "".join(name.split()).upper()
-    return _pack_type_aliases().get(key, name or UNKNOWN_PACK_TYPE)
+    name = pack_type.strip() if isinstance(pack_type, str) else ""
+    return match_pack_label(name) or name or UNKNOWN_PACK_TYPE
+
+
+def pack_group(pack_type):
+    """旧版表情动作记录保留原值，面板和新识别统一按主题包归类。"""
+    kind = normalize_pack_type(pack_type)
+    return THEME if kind == "表情动作" else kind
 
 
 def is_spark_pack(pack_type):
@@ -164,7 +201,7 @@ def rebuild_pack_type_counts(conn):
             WHERE status = 'confirmed' AND quantity IS NOT NULL GROUP BY pack_type
         """)
         for pack_type, total in rows:
-            _add_pack_count(conn, normalize_pack_type(pack_type), total)
+            _add_pack_count(conn, pack_type, total)
 
 
 def _validate_pack_quantity(quantity):
@@ -212,7 +249,7 @@ def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, nam
                 heirloom = COALESCE(?, heirloom) WHERE batch_id = ?
         """, (quantity, pack_type, None if heirloom is None else int(bool(heirloom)), batch_id))
         if row["status"] == "confirmed" and row["quantity"] is not None:
-            _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
+            _add_pack_count(conn, row["pack_type"], -row["quantity"])
         _add_pack_count(conn, pack_type, quantity)
         return True
 
@@ -235,7 +272,7 @@ def delete_pack_batch(conn, batch_id, *, name_keys=None):
             return []
         conn.execute("DELETE FROM pack_batches WHERE batch_id = ?", (batch_id,))
         if row["status"] == "confirmed" and row["quantity"] is not None:
-            _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
+            _add_pack_count(conn, row["pack_type"], -row["quantity"])
         return [
             path for path in dict.fromkeys((row["qty_shot"], row["reward_shot"]))
             if path and not pack_shot_in_use(conn, path)
@@ -282,8 +319,8 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
     """查询开箱流水，返回当前页和符合条件的总批数。"""
     clauses, params = [], []
     if pack_type is not None:
-        clauses.append("pack_type = ?")
-        params.append(normalize_pack_type(pack_type))
+        clauses.append("pack_group(pack_type) = ?")
+        params.append(pack_group(pack_type))
     if only_pending:
         clauses.append("status = 'pending'")
     if only_heirloom:
@@ -297,35 +334,35 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
     return rows, total
 
 
-def pack_summary(conn, *, name_keys=None, pity_base=0):
+def pack_summary(conn, *, name_keys=None, pity_base=0, grouped=False):
     """汇总已确认的包数、火花进度和需要核对的批次。"""
     account_filter, keys = _account_filter(name_keys)
-    spark_marks = ", ".join("?" for _ in SPARK_TYPES)
+    # 历史与云端流水可能仍保存旧名称。按当前规则查询，避免写回或重复累计。
+    classify = "pack_group" if grouped else "pack_kind"
     if name_keys is None:
-        type_totals = f"SELECT pack_type, total, pack_type IN ({spark_marks}) AS counts_for_spark FROM pack_type_counts"
-        type_params = SPARK_TYPES
+        type_totals = "SELECT pack_type, total AS quantity FROM pack_type_counts"
     else:
         type_totals = f"""
-            SELECT pack_type, SUM(quantity) AS total, pack_type IN ({spark_marks}) AS counts_for_spark
+            SELECT pack_type, quantity
             FROM pack_batches WHERE status = 'confirmed' AND quantity IS NOT NULL{account_filter}
-            GROUP BY pack_type
         """
-        type_params = (*SPARK_TYPES, *keys)
     order_cases = " ".join(f"WHEN ? THEN {index}" for index in range(len(SPARK_TYPES)))
     type_counts = [dict(row) for row in conn.execute(f"""
-        {type_totals}
+        SELECT pack_type, SUM(quantity) AS total, spark_pack(pack_type) AS counts_for_spark
+        FROM (SELECT {classify}(pack_type) AS pack_type, quantity FROM ({type_totals}))
+        GROUP BY pack_type
         ORDER BY CASE pack_type {order_cases} WHEN ? THEN {len(SPARK_TYPES) + 1} ELSE {len(SPARK_TYPES)} END,
                  total DESC, pack_type
-    """, (*type_params, *SPARK_TYPES, UNKNOWN_PACK_TYPE))]
+    """, (*keys, *SPARK_TYPES, UNKNOWN_PACK_TYPE))]
     total = sum(row["total"] for row in type_counts)
     spark_total = sum(row["total"] for row in type_counts if row["counts_for_spark"])
     batch_count, pending_count, heirloom_count = conn.execute(f"""
         SELECT COUNT(*), COUNT(CASE WHEN status = 'pending' THEN 1 END),
-               COUNT(CASE WHEN status = 'confirmed' AND heirloom = 1 THEN 1 END)
+               COUNT(CASE WHEN status = 'confirmed' AND heirloom = 1 AND spark_pack(pack_type) THEN 1 END)
         FROM pack_batches WHERE 1{account_filter}
     """, keys).fetchone()
     last_heirloom = conn.execute(f"""
-        SELECT recorded_at, batch_id FROM pack_batches WHERE status = 'confirmed' AND heirloom = 1
+        SELECT recorded_at, batch_id FROM pack_batches WHERE status = 'confirmed' AND heirloom = 1 AND spark_pack(pack_type)
         {account_filter} ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
     """, keys).fetchone() if heirloom_count else None
     last_heirloom_at = None
@@ -334,9 +371,9 @@ def pack_summary(conn, *, name_keys=None, pity_base=0):
         last_heirloom_at, batch_id = last_heirloom
         spark_count = conn.execute(f"""
             SELECT COALESCE(SUM(quantity), 0) FROM pack_batches
-            WHERE status = 'confirmed' AND pack_type IN ({spark_marks})
+            WHERE status = 'confirmed' AND spark_pack(pack_type)
               AND (recorded_at > ? OR (recorded_at = ? AND batch_id > ?)){account_filter}
-        """, (*SPARK_TYPES, last_heirloom_at, last_heirloom_at, batch_id, *keys)).fetchone()[0]
+        """, (last_heirloom_at, last_heirloom_at, batch_id, *keys)).fetchone()[0]
     recent = conn.execute(f"""
         SELECT pack_type FROM pack_batches WHERE status = 'confirmed'{account_filter}
         ORDER BY recorded_at DESC, batch_id DESC LIMIT 1
@@ -347,15 +384,17 @@ def pack_summary(conn, *, name_keys=None, pity_base=0):
         "spark_percent": round(min(100.0, spark_count * 100.0 / SPARK_TARGET), 1),
         "spark_total": spark_total, "heirloom_count": heirloom_count, "last_heirloom_at": last_heirloom_at,
         "batch_count": batch_count, "pending_count": pending_count, "type_counts": type_counts,
-        "recent_type": normalize_pack_type(recent["pack_type"]) if recent is not None else None,
+        "recent_type": (pack_group if grouped else normalize_pack_type)(recent["pack_type"]) if recent else None,
     }
 
 
-def pack_type_options(conn):
+def pack_type_options(conn, *, grouped=False):
     """标准包固定放在前面，再列出流水和汇总里出现过的活动包。"""
     rows = conn.execute("SELECT pack_type FROM pack_type_counts UNION SELECT pack_type FROM pack_batches")
-    custom = {normalize_pack_type(row[0]) for row in rows}.difference(SPARK_TYPES, [UNKNOWN_PACK_TYPE])
-    return [*SPARK_TYPES, *sorted(custom)]
+    classify = pack_group if grouped else normalize_pack_type
+    fixed = tuple(dict.fromkeys(map(pack_group, SPARK_TYPES))) if grouped else LEGACY_TYPES
+    custom = {classify(row[0]) for row in rows}.difference(fixed, [UNKNOWN_PACK_TYPE])
+    return [*fixed, *sorted(custom)]
 
 
 def _copy_pack_row(conn, row, columns):
@@ -383,8 +422,11 @@ def _pack_match_rank(main_row, src_row):
     if (same_qty or same_reward) and not qty_conflict and not reward_conflict:
         return 2
     # 无凭证或补记碎片后换了奖励图的同一笔：同秒、同账号、同来源且数量和箱型一致。
+    # 新版归类名可与旧版原名匹配。两种不同的旧原名不能仅凭同属一类就去重。
+    left, right = main_row["pack_type"], src_row["pack_type"]
+    same_type = left == right or (not reward_conflict and (left == pack_group(right) or right == pack_group(left)))
     if (main_row["quantity"] is not None and main_row["quantity"] == src_row["quantity"]
-            and main_row["pack_type"] == src_row["pack_type"] and not qty_conflict):
+            and same_type and not qty_conflict):
         return 1
     return 0
 

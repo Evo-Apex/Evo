@@ -95,7 +95,7 @@ def page():
     view = account_view()
     keys = _account_keys(view)
     pity_key, base = _pity_base(view) if not view["all"] else (None, None)
-    pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
+    pack_type = pack_storage.pack_group(request.args["type"]) if request.args.get("type") else None
     only_heirloom = request.args.get("heirloom") == "1"
     only_pending = not only_heirloom and request.args.get("pending") == "1"
     record_filter = "heirloom" if only_heirloom else "pending" if only_pending else "all"
@@ -112,10 +112,11 @@ def page():
     detail_id = request.args.get("open", type=int)
     detail = next((row for row in batches if row["batch_id"] == detail_id), None)
     shots = {kind for kind, field in SHOT_FIELDS.items() if detail and _shot_path(detail[field])}
-    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base or 0)
+    batches = [dict(row, pack_type=pack_storage.pack_group(row["pack_type"])) for row in batches]
+    summary = pack_storage.pack_summary(conn, name_keys=keys, pity_base=base or 0, grouped=True)
     return render_template("packs.html", summary=summary, batches=batches, total=total,
                            page=page_number, pages=pages, pack_type=pack_type, record_filter=record_filter,
-                           detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
+                           detail_id=detail_id, type_options=pack_storage.pack_type_options(conn, grouped=True), shots=shots,
                            all_accounts=view["all"], pity_base=base, pity_key=pity_key,
                            unknown_type=pack_storage.UNKNOWN_PACK_TYPE,
                            is_demo=Path(current_app.config["DB"]).name != storage.DB_PATH.name)

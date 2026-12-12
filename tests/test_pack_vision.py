@@ -94,6 +94,29 @@ def vision_checks(out):
         out["中英文活动标题只返回活动名，不带游戏品牌前缀"] = (
             [detector._pack_type(button_frame, button) for _ in labels] == ["哥斯拉", "哥斯拉"]
             and read.call_count == 2)
+    for kind, traditional, english in (("稀有", "稀有", "Rare"), ("史诗", "史詩", "Epic"),
+                                       ("传说", "傳說", "Legendary")):
+        names = (kind + "级心愿单", kind + "级心愿单组合包",
+                 traditional + "級願望清單", traditional + "級願望清單組合包",
+                 english + " Wishlist", english + " Wishlist Pack")
+        with patch.object(detector.reader, "read", side_effect=names):
+            out[f"{kind}心愿单的简繁英全名和简称都归入{kind}"] = (
+                [detector._pack_type(button_frame, button) for _ in names] == [kind] * len(names))
+    for label in ("心愿单", "心愿单生效", "願望清單", "Wishlist", "SpecialWishlistPack", "活动稀有级心愿单"):
+        with patch.object(detector.reader, "read", return_value=label):
+            out[f"心愿单提示或未知名称 {label} 不推断箱型"] = (
+                detector._pack_type(button_frame, button) == Screen("chooser").pack_type)
+    for group, names in (
+        ("传奇/武器主题组合包", ("班加罗尔旗帜造型组合包", "傳說級狙擊槍組合包", "Legendary Sniper Pack",
+                        "表情动作", "全息喷漆组合包", "Ash", "班加罗尔旗帜造型")),
+        ("武器精通组合包", ("R-301 卡宾枪组合包", "R-301 卡賓槍組合包", "30-30", "C.A.R. SMG Pack")),
+        ("传说", ("传说级 Apex 组合包", "Legendary Apex Pack")),
+        (None, ("全息喷漆", "全息喷漆主题组合包系列 001", "传说级地平线皮肤组合包",
+                "Legendary Horizon Skin Pack", "铁王冠", "未知活动组合包", "Unlisted Event Pack")),
+    ):
+        with patch.object(detector.reader, "read", side_effect=names):
+            out[f"完整箱名与简称按目录核对 {group or '保留原名'}"] = (
+                [detector._pack_type(button_frame, button) for _ in names] == [group or name for name in names])
     with patch.object(detector.reader, "read", return_value=""):
         out["白边按钮仍在但少读一帧文字时保留选择"] = detector._chooser(button_frame, button) == Screen("chooser")
     with patch.object(detector.reader, "read", return_value="RESET"):
