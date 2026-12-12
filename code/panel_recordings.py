@@ -2,7 +2,8 @@
 
 列表 /recordings（recordings.html）
 - 每局一张卡片：缩略图（录完时截的；没有的话第一次打开时用 ffmpeg 截，存在录像旁边）、时长、传奇、模式和地图、时间，
-  对上的那一局战绩（名次徽章、击杀、伤害）和事件数。从新到旧。上面一行：共几个、占多大、上限、"打开文件夹"
+  对上的那一局战绩（名次徽章、击杀、伤害）和事件数。从新到旧。上面两行：整局占多大 / 上限、高光占多大 / 上限（不限）、
+  磁盘总占用、"打开文件夹"。容量分两本账（整局、高光各算各的，2026-12-09，见 docs/录像.md「两本账」）
 - 上次 Evo 崩了拼回来的（名字带"_未完成"，没有 .json）也列出来，标"未完成"
 - "批量删除"（2026-11-29 用户要求，delete_many）：点了进入多选，点卡片勾选，底下一条写已选几局、共多大；确认以后勾的每一局
   连同高光片段、快速剪辑一起删（用户定的"这一局全删"）
@@ -50,7 +51,7 @@
 导航上的"录像"：设置里打开了录像、或者已经有录像时才显示（visible）：没打开的玩家看不到这一页（内测中）
 设置页的"录像"一栏（_settings_recording.html，模板里调 recording_settings()）：找不到 ffmpeg、也没开着时整栏不显示（0.7.0b 只有测试版
 带 ffmpeg；0.7.0 起正式版也带，2026-11-21 用户定的，照旧标"实验"）。开关（默认关，原则 2）；打开以后才显示画质
-（分辨率、帧数、画质（四档后面写码率，或者"自定义"选 kbps，2026-11-28）、编码格式，下面估一局多大）、硬盘上限、保存位置。打开时检测一次这台电脑能用哪些显卡硬件编码器
+（分辨率、帧数、画质（四档后面写码率，或者"自定义"选 kbps，2026-11-28）、编码格式，下面估一局多大）、整局上限、高光上限（可不限，2026-12-09）、保存位置。打开时检测一次这台电脑能用哪些显卡硬件编码器
 （CHECK_KEY，记在 settings.json；用真的抓屏画面检测，check_encoders），没有 ffmpeg、没有硬件编码器时打不开，开关下面写原因
 （N 卡驱动太旧时说要更新到哪一版）、放"重新检测"按钮（/settings/recording/recheck，2026-11-28）。编码格式（H.264 / H.265 / AV1，H.265 2026-12-09 加，AV1 2026-11-26 加回来）只有一种时
 不显示那一项；有几种时显卡编不了的那种不能选，Evo 窗口放不了 AV1 / H.265 时（页面脚本问 WebView2）对应格式也不能选。录制模式（整局录像 / 只录高光）、高光包括哪些事件、每种事件前后录几秒
@@ -112,7 +113,8 @@ MARK_PRIORITY = ("ev-champion", "ev-kill", "ev-dead", "ev-respawned", "ev-knocke
                  "ev-assist")
 MATCH_SLACK = timedelta(minutes=2)  # 战绩里那一局的结束时刻比录像的结尾晚这么多以内，也算同一局（结算画面上才记下）
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
-DEFAULT_LIMIT_GB = 30  # 和 match_recording.DEFAULT_LIMIT_GB 一样（那个文件加载识别用的库，这里不导入）
+DEFAULT_LIMIT_GB = recorder.DEFAULT_LIMIT_GB  # 和 match_recording 用的是同一个（recorder 里的默认）
+DEFAULT_HIGHLIGHT_GB = recorder.DEFAULT_HIGHLIGHT_GB  # 高光上限默认不限（2026-12-09）
 
 # ---- 设置页"录像"一栏 ----
 ENABLED_KEY = "recording_enabled"  # 和 match_recording.SETTING 一样
@@ -149,6 +151,7 @@ MIC_CHECK = None  # 测试用：换掉测试麦克风（默认 obs_engine.MicChe
 FAMILY_NAMES = {"nvenc": "NVIDIA", "amf": "AMD", "qsv": "Intel"}
 MATCH_MINUTES = 20  # 估一局多大时按多少分钟算（打满一局约 20 分钟）
 LIMIT_RANGE = (1, 10000)  # 硬盘上限能填多少（GB）
+DISK_TIGHT_BYTES = 10 * 2 ** 30  # 录像那个盘只剩不到这么多时录像页提醒（高光不设上限时没有别的兜底，2026-12-09）
 START_NAMES = {"drop": "跳伞时", "select": "选传奇时"}  # 从哪里开始录（2026-12-01 用户要的，默认跳伞时；recorder.START_POINTS）
 START_DESCS = {"drop": "认出左下角你的传奇时开始录，不录选传奇那一段；认不出时，开局 2 分钟后照样开始录",
                "select": "看到开局画面就开始录，选传奇那一段也录进去"}
@@ -545,8 +548,10 @@ def page():
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     shown = [_decorate(c) for c in cards if card_matches(c, cond)]
-    total = sum(r["size"] for r in items)
-    limit = limit_gb()
+    # 两本账（2026-12-09，docs/录像.md「两本账」）：整局、高光各算自己的用量和上限。账算的是文件夹里全部录像，
+    # 和上面的筛选无关（筛出来的少了也不改账），和清理时算的是同一批文件
+    usage = recorder.account_usage(item["path"] for item in items)
+    limit, hl_limit = limit_gb(), highlight_limit_gb()
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
@@ -560,10 +565,15 @@ def page():
                            all_href=filter_href({"favorites": None}), fav_href=filter_href({"favorites": "1"}),
                            # 会回到列表的表单都带这一页的网址（list_back 只认 /recordings 开头）
                            list_url=request.full_path.rstrip("?"),
-                           choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
+                           choices=filter_options(cards, cond),
+                           # 两本账：磁盘总占用、整局 / 高光各自的用量和上限（2026-12-09）
+                           total=size_text(usage["total"]), limit=f"{limit:g} GB",
+                           full_used=size_text(usage[recorder.FULL]["used"]),
+                           hl_used=size_text(usage[recorder.HIGHLIGHT]["used"]), hl_limit=limit_text(hl_limit),
+                           hl_unlimited=not hl_limit,
                            enabled=bool(app_settings.get("recording_enabled")),
                            favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
-                           **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+                           **space_view(usage, limit, hl_limit, one_match_bytes()))
 
 
 def _cards(items, favorites_only=False):
@@ -668,13 +678,31 @@ def export_json():
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
-def _protected_space(videos, limit, match):
-    """收藏和快速剪辑占了多少。它们清理时不删，所以再加上新录的一局（match，字节）就超过上限时，新录的那局录完会被删：
-    这时就提醒（protected_at_limit），不等收藏和剪辑自己占满上限（2026-12-08 审 #84）。"""
-    favorite, protected = recorder.protected_usage(videos)
-    cap = limit * 2 ** 30
-    return {"favorite_used": size_text(favorite), "protected_used": size_text(protected), "match_size": size_text(match),
-            "protected_at_limit": protected > 0 and protected + match >= cap, "protected_over": protected >= cap}
+def space_view(usage, limit, highlight_limit, match):
+    """两本账的用量、上限和提醒（2026-12-09）：整局一本、高光一本，各算各的上限。
+    收藏和快速剪辑在各自那本账里清理时不删，所以它们再加上新录的一局（match，字节）就超过那一本的上限时提醒；
+    整本账全是收藏和快速剪辑时没有可删的，也写清楚（stuck_which），不让玩家以为过几天会自己腾出来。
+    两本账加起来超过两本上限之和、或者录像那个盘快满了（高光不设上限时没有别的兜底）也提醒一句。"""
+    books = ((recorder.FULL, limit * 2 ** 30), (recorder.HIGHLIGHT, highlight_limit * 2 ** 30 if highlight_limit else None))
+    near = [(book, cap) for book, cap in books if cap and usage[book]["protected"] and usage[book]["protected"] + match >= cap]
+    stuck = [recorder.ACCOUNT_NAMES[book] for book, cap in books
+             if cap and usage[book]["used"] >= cap and usage[book]["protected"] >= usage[book]["used"]]
+    total_cap = sum(cap for _, cap in books if cap) if highlight_limit else None
+    free = free_bytes(folder())
+    note = None
+    if total_cap is not None and usage["total"] > total_cap:
+        note = (f"磁盘总占用 {size_text(usage['total'])}，超过整局上限 + 高光上限（{size_text(total_cap)}）："
+                f"录完一局会从最旧的删起（两本账各自算），收藏和快速剪辑不删。")
+    elif free is not None and usage["total"] and free < DISK_TIGHT_BYTES:
+        note = (f"磁盘总占用 {size_text(usage['total'])}，录像那个盘只剩 {size_text(free)}"
+                f"{'：高光不设上限，不会自动删，注意清理' if not highlight_limit else ''}。")
+    return {"favorite_used": size_text(usage[recorder.FULL]["favorites"] + usage[recorder.HIGHLIGHT]["favorites"]),
+            "protected_used": size_text(sum(usage[book]["protected"] for book, _ in near)),
+            "match_size": size_text(match),
+            "protected_at_limit": bool(near),
+            "protected_over": any(usage[book]["protected"] >= cap for book, cap in near),
+            "protected_which": "和".join(recorder.ACCOUNT_NAMES[book] for book, _ in near),
+            "stuck_which": "和".join(stuck), "quota_note": note}
 
 
 def _favorites_filter():
@@ -1244,10 +1272,24 @@ def current_options(rules=None):
 
 
 def limit_gb():
+    """整局上限（GB）。"""
     try:
-        return float(app_settings.get("recording_limit_gb", DEFAULT_LIMIT_GB))
+        return float(app_settings.get(recorder.LIMIT_KEY, DEFAULT_LIMIT_GB))
     except (TypeError, ValueError):
         return float(DEFAULT_LIMIT_GB)
+
+
+def highlight_limit_gb():
+    """高光上限（GB）；0 = 不限（老设置没这一项也是 0，升级不删已有高光）。"""
+    try:
+        return max(0.0, float(app_settings.get(recorder.HIGHLIGHT_LIMIT_KEY, DEFAULT_HIGHLIGHT_GB)))
+    except (TypeError, ValueError):
+        return float(DEFAULT_HIGHLIGHT_GB)
+
+
+def limit_text(gb):
+    """上限怎么写：0 写"不限"。"""
+    return "不限" if not gb else f"{gb:g} GB"
 
 
 def match_bytes(rate):
@@ -1257,7 +1299,7 @@ def match_bytes(rate):
 
 def one_match_bytes(rules=None, native=None):
     """按设置里现在的画质估一局多大（和设置页"一局约 X"同一个算法）。收藏和快速剪辑再加上这一局就超过上限时，
-    新录的那局录完会马上被清理，录像页、设置页提前提醒（_protected_space）。估不出来时当 0：退回"收藏和剪辑 ≥ 上限"才提醒。"""
+    新录的那局录完会马上被清理，录像页、设置页提前提醒（space_view）。估不出来时当 0：退回"收藏和剪辑 ≥ 上限"才提醒。"""
     try:
         rules = rules or recorder.load_rules()
         opts = current_options(rules)
@@ -1312,10 +1354,17 @@ def _same(a, b):
     return paths.same_path(a, b)
 
 
-def _free_text(base):
+def free_bytes(base):
+    """录像那个盘还剩多少字节；读不到返回 None。"""
     try:
-        free = shutil.disk_usage(data_move._existing_ancestor(base)).free
+        return shutil.disk_usage(data_move._existing_ancestor(base)).free
     except OSError:
+        return None
+
+
+def _free_text(base):
+    free = free_bytes(base)
+    if free is None:
         return None
     return f"{base.drive.rstrip(':')} 盘还剩 {size_text(free)}" if base.drive else None
 
@@ -1355,8 +1404,9 @@ def settings_view():
     custom = opts["quality"] == recorder.CUSTOM
     base = folder()
     videos = _videos(base)
-    used = sum(v.stat().st_size for v in videos)
-    protected_space = _protected_space(videos, limit, one_match_bytes(rules, native))
+    usage = recorder.account_usage(videos)  # 两本账：整局、高光（2026-12-09）
+    hl_limit = highlight_limit_gb()
+    protected_space = space_view(usage, limit, hl_limit, one_match_bytes(rules, native))
     note = session.pop(NOTE_KEY, None)
     picked = highlights.choices(settings, rules)
     keep = highlights.keep_rules(settings)
@@ -1411,7 +1461,10 @@ def settings_view():
         "estimate": estimates.get(f"{recorder.CUSTOM}|{opts['kbps']}" if custom
                                   else f"{opts['size']}|{opts['fps']}|{opts['quality']}|{opts['codec']}"),
         "limit": f"{limit:g}", "limit_range": LIMIT_RANGE,
-        "count": len(videos), "used": size_text(used), "free": _free_text(base),
+        # 高光上限（2026-12-09）：0 = 不限；输入框里留空，勾上"不限"
+        "hl_limit": f"{hl_limit:g}", "hl_unlimited": not hl_limit, "hl_limit_text": limit_text(hl_limit),
+        "count": len(videos), "used": size_text(usage["total"]), "free": _free_text(base),
+        "full_used": size_text(usage[recorder.FULL]["used"]), "hl_used": size_text(usage[recorder.HIGHLIGHT]["used"]),
         **protected_space,
         "folder": str(base), "custom_folder": bool(app_settings.get("recording_dir")),
         "note": note if isinstance(note, dict) else None,
@@ -1788,12 +1841,30 @@ def save_limit():
     lo, hi = LIMIT_RANGE
     if gb is None or not lo <= gb <= hi:
         return _done("limit", f"没保存：要填 {lo} 到 {hi} 之间的数", error=True)
-    app_settings.set_value("recording_limit_gb", int(gb) if gb == int(gb) else gb)
-    used = sum(v.stat().st_size for v in _videos(folder()))
+    app_settings.set_value(recorder.LIMIT_KEY, int(gb) if gb == int(gb) else gb)
+    # 两本账（2026-12-09）：这一项只管整局，高光按下面那一项算
+    used = recorder.account_usage(_videos(folder()))[recorder.FULL]["used"]
     # 画质下面那一行"硬盘上限 30 GB 约能存 38 局"按上限算：改了就存时页面重新打开一次（reload）
     if used > gb * 2 ** 30:  # 现在不删（和平时一样，录完一局才删）：先说清楚
-        return _done("limit", f"保存了。现在的录像共 {size_text(used)}，超过了上限：录完下一局时会从最旧的删起，跳过已收藏的录像和快速剪辑", reload=True)
+        return _done("limit", f"保存了。现在的整局录像共 {size_text(used)}，超过了整局上限：录完下一局时会从最旧的整局删起，跳过已收藏的录像和快速剪辑", reload=True)
     return _done("limit", "保存了", reload=True)
+
+
+@bp.post("/settings/recording/highlight-limit")
+def save_highlight_limit():
+    """高光上限（2026-12-09）：勾上"不限"存 0（一个高光都不删），不然要填 1–10000 GB。和高光账各自清理，互不影响。"""
+    if (request.form.get("unlimited") or "").strip() in ("1", "on", "true"):
+        app_settings.set_value(recorder.HIGHLIGHT_LIMIT_KEY, 0)
+        return _done("hl", "保存了：高光不设上限，不会自动删", reload=True)
+    gb = request.form.get("gb", type=float)
+    lo, hi = LIMIT_RANGE
+    if gb is None or not lo <= gb <= hi:
+        return _done("hl", f"没保存：要填 {lo} 到 {hi} 之间的数，或者勾上“不限”", error=True)
+    app_settings.set_value(recorder.HIGHLIGHT_LIMIT_KEY, int(gb) if gb == int(gb) else gb)
+    used = recorder.account_usage(_videos(folder()))[recorder.HIGHLIGHT]["used"]
+    if used > gb * 2 ** 30:
+        return _done("hl", f"保存了。现在的高光共 {size_text(used)}，超过了高光上限：录完下一局时会从最旧的高光删起，跳过收藏和快速剪辑", reload=True)
+    return _done("hl", "保存了", reload=True)
 
 
 @bp.post("/settings/recording/folder")

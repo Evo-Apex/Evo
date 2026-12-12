@@ -356,13 +356,14 @@
   </div>
   {% endif %}
 
+  {# 两本账（2026-12-09，docs/录像.md「两本账」）：整局上限、高光上限各一项，各自清理、互不影响。上限只决定自动删旧文件，不阻止录制 #}
   <form method="post" action="{{ url_for('recordings.save_limit') }}" class="setting rec-group" id="rec-limit-form" data-autosave>
     <input type="hidden" name="token" value="{{ token }}">
     <div class="setting-text">
-      <label class="setting-name" for="rec-limit">硬盘上限</label>
-      <div class="setting-desc" id="rec-limit-desc">当前有 <span class="num">{{ rec.count }}</span> 个录像，共 <span class="num">{{ rec.used }}</span>，收藏占用 <span class="num">{{ rec.favorite_used }}</span>{% if rec.free %}，{{ rec.free }}{% endif %}。超过上限时，录完一局从最旧的删起，跳过收藏和快速剪辑</div>
+      <label class="setting-name" for="rec-limit">整局录像上限</label>
+      <div class="setting-desc" id="rec-limit-desc">当前有 <span class="num">{{ rec.count }}</span> 个录像：整局 <span class="num">{{ rec.full_used }}</span>，高光 <span class="num">{{ rec.hl_used }}</span>，磁盘共 <span class="num">{{ rec.used }}</span>，收藏占用 <span class="num">{{ rec.favorite_used }}</span>{% if rec.free %}，{{ rec.free }}{% endif %}。这个上限只管整局；超过时录完一局从最旧的整局删起，跳过收藏和快速剪辑。上限只决定自动删旧文件，不阻止录制</div>
       {% if rec.protected_at_limit %}
-      <p class="banner-warn rec-limit-note" id="rec-limit-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ rec.protected_used }}</span>，{% if rec.protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ rec.match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可调高上限，或<a class="banner-link" href="{{ url_for('recordings.page', favorites='1') }}">去录像页取消收藏</a>。</span></p>
+      <p class="banner-warn rec-limit-note" id="rec-limit-warning"><span class="grow">{{ rec.protected_which }}的收藏和快速剪辑共占 <span class="num">{{ rec.protected_used }}</span>，{% if rec.protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ rec.match_size }}</span>）就超过上限{% endif %}{% if rec.stuck_which %}；{{ rec.stuck_which }}里全是收藏和快速剪辑时没有能自动删的，要腾地方得取消收藏或调大上限{% endif %}。新录的未收藏录像也可能被自动清理。可调高上限，或<a class="banner-link" href="{{ url_for('recordings.page', favorites='1') }}">去录像页取消收藏</a>。</span></p>
       {% endif %}
       {{ note(rec, "limit") }}
       <div class="setting-desc autosave-status" id="rec-limit-status" data-autosave-status role="status" aria-live="polite"></div>
@@ -374,6 +375,36 @@
       <noscript><button type="submit" class="btn">保存</button></noscript>
     </div>
   </form>
+
+  <form method="post" action="{{ url_for('recordings.save_highlight_limit') }}" class="setting rec-group" id="rec-hl-limit-form" data-autosave>
+    <input type="hidden" name="token" value="{{ token }}">
+    <div class="setting-text">
+      <label class="setting-name" for="rec-hl-limit">高光上限</label>
+      <div class="setting-desc" id="rec-hl-limit-desc">当前的高光有 <span class="num">{{ rec.hl_used }}</span>，上限 <span class="num">{{ rec.hl_limit_text }}</span>。上限只管高光，和整局那本账分开算；超过时从最旧的高光删起，跳过收藏和快速剪辑。勾上「不限」就一个高光都不删（磁盘总占用会一直涨，整局那本账照旧）</div>
+      {{ note(rec, "hl") }}
+      <div class="setting-desc autosave-status" id="rec-hl-limit-status" data-autosave-status role="status" aria-live="polite"></div>
+    </div>
+    <div class="setting-actions inline rec-limit">
+      <input type="checkbox" id="rec-hl-unlimited" name="unlimited" value="1" {% if rec.hl_unlimited %}checked{% endif %}
+             aria-describedby="rec-hl-limit-desc">
+      <label for="rec-hl-unlimited">不限</label>
+      <input type="number" id="rec-hl-limit" name="gb" value="{{ rec.hl_limit }}" data-limit="{{ rec.hl_limit if not rec.hl_unlimited else rec.limit }}"
+             min="{{ rec.limit_range[0] }}" max="{{ rec.limit_range[1] }}" step="any" inputmode="decimal"
+             {% if rec.hl_unlimited %}disabled{% endif %} aria-describedby="rec-hl-limit-desc rec-hl-limit-status">
+      <span class="rec-unit" aria-hidden="true">GB</span>
+      <noscript><button type="submit" class="btn">保存</button></noscript>
+    </div>
+  </form>
+  <script>
+    (function () {
+      var box = document.getElementById("rec-hl-limit"), pick = document.getElementById("rec-hl-unlimited");
+      if (!box || !pick) return;
+      pick.addEventListener("change", function () {
+        box.disabled = pick.checked;
+        if (!pick.checked) box.value = box.dataset.limit;  // 取消「不限」：填回上次的上限（改了就存，不留空）
+      });
+    })();
+  </script>
 
   {# 选的位置不能用时：下面"更改保存位置…"展开着，原因写在输入框下面（不写在这一行） #}
   {% set folder_failed = rec.note and rec.note.where == 'folder' and rec.note.error %}

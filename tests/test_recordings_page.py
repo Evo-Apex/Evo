@@ -425,37 +425,43 @@ def favorite_checks(client, token, base):
         out["录像收藏：取消后留在收藏筛选，录像文件仍存在"] = (
             r.headers.get("Location") == "/recordings?favorites=1" and shown() == [group, clip_group] and ordinary.exists())
         was_enabled = app_settings.get("recording_enabled")
-        app_settings.set_value("recording_enabled", True)  # 录像开着才有"硬盘上限"那一行和两条提醒
-        with (mock.patch.object(panel_recordings, "limit_gb", return_value=9 / 1024),
+        app_settings.set_value("recording_enabled", True)  # 录像开着才有上限那几行和提醒
+        # 两本账（2026-12-09）：整局 7 MB（收藏占 4 MB）、高光 5 MB（收藏和剪辑占 5 MB），盘上共 12 MB，收藏一共 7 MB。
+        # 整局上限按 3 MB：收藏的 4 MB 已经超过，提醒写"已达到上限"
+        with (mock.patch.object(panel_recordings, "limit_gb", return_value=3 / 1024),
+              mock.patch.object(panel_recordings, "highlight_limit_gb", return_value=0),
               mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
             listed = text(client.get("/recordings?favorites=1").get_data(as_text=True))
             settings = text(client.get("/settings").get_data(as_text=True))
-        out["录像收藏：筛选时仍显示全部用量，收藏和快速剪辑占满上限时两页都提醒"] = (
-            "共 12 MB" in listed and "收藏 7 MB" in listed and "超过从最旧的删起" in listed
-            and "收藏和快速剪辑共占 9 MB" in listed and "收藏和快速剪辑共占 9 MB" in settings)
+        out["录像收藏：筛选时仍显示全部用量（两本账分开写），整局的收藏和剪辑占满整局上限时两页都提醒"] = (
+            "整局 7 MB" in listed and "高光 5 MB" in listed and "磁盘总占用 12 MB" in listed
+            and "收藏 7 MB" in listed and "上限只决定自动删旧文件" in listed
+            and "整局的收藏和快速剪辑共占 4 MB" in listed and "整局的收藏和快速剪辑共占 4 MB" in settings)
 
-        def near_limit(limit_mb):  # 收藏和剪辑约 9 MB，一局按 2 MB 估
+        def near_limit(limit_mb):  # 整局收藏 4 MB，一局按 2 MB 估；高光不设上限
             with (mock.patch.object(panel_recordings, "limit_gb", return_value=limit_mb / 1024),
+                  mock.patch.object(panel_recordings, "highlight_limit_gb", return_value=0),
                   mock.patch.object(panel_recordings, "one_match_bytes", return_value=2 * 2 ** 20),
                   mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
                 return (text(client.get("/recordings").get_data(as_text=True)),
                         text(client.get("/settings").get_data(as_text=True)))
-        near_list, near_settings = near_limit(10)
+        near_list, near_settings = near_limit(5)
         room_list, room_settings = near_limit(12)
         out["录像收藏：收藏和剪辑没到上限、但放不下新录的一局时，两页也提醒；放得下时不提醒"] = (
             all("再录一局（约 2 MB" in page and "就超过上限" in page and "已达到上限" not in page
                 for page in (near_list, near_settings))
             and "收藏和快速剪辑共占" not in room_list and "收藏和快速剪辑共占" not in room_settings)
         app_settings.set_value("recording_enabled", False)
-        with (mock.patch.object(panel_recordings, "limit_gb", return_value=9 / 1024),
+        with (mock.patch.object(panel_recordings, "limit_gb", return_value=3 / 1024),
+              mock.patch.object(panel_recordings, "highlight_limit_gb", return_value=0),
               mock.patch.object(panel_recordings, "_ffmpeg", return_value=Path("ffmpeg.exe"))):
             off_list = text(client.get("/recordings").get_data(as_text=True))
             off_settings = client.get("/settings").get_data(as_text=True)
         app_settings.set_value("recording_enabled", was_enabled)
-        out["录像收藏：录像关着时设置页不显示硬盘上限，两页都不提醒（不录新的，也不会自动清理）"] = (
+        out["录像收藏：录像关着时设置页不显示上限，两页都不提醒（不录新的，也不会自动清理）"] = (
             'id="rec-limit-form"' not in off_settings and 'id="h-video"' in off_settings
             and "收藏和快速剪辑共占" not in off_list and "收藏和快速剪辑共占" not in text(off_settings)
-            and "共 12 MB" in off_list)
+            and "磁盘总占用 12 MB" in off_list)
         with recorder.library_lock(full):
             busy = client.post("/recordings/delete", data={"v": group, "token": token}, follow_redirects=True)
         out["录像目录锁被占用时，手动删除提示目录可能正忙，录像仍在"] = (
@@ -510,7 +516,7 @@ def clip_folder_checks(client, token, base):
         out[f"列表：整局和两处片段是一张卡片（'高光 2 段'）、勾选框里三段的占用大小都算；上面的总数、占用大小也算新文件夹"
             f"（{' '.join(card.split())[:80]}）"] = (
             "高光 2 段" in card and "10:00" in card and len(box) == 1 and f'data-size="{size}"' in box[0]
-            and 'data-clips="2"' in box[0] and f'共 <span class="num">{want_total}</span>' in raw)
+            and 'data-clips="2"' in box[0] and f'磁盘总占用 <span class="num">{want_total}</span>' in raw)
 
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
@@ -1208,7 +1214,8 @@ def main():
         app_settings.set_value("recording_dir", None)
         shutil.rmtree(panel_recordings.folder(), ignore_errors=True)
         for key in ("recording_enabled", panel_recordings.CHECK_KEY, "recording_size", "recording_fps",
-                    "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "recording_audio_source", "recording_mic",
+                    "recording_quality", "recording_kbps", "recording_codec", "recording_limit_gb", "highlight_limit_gb",
+                    "recording_audio_source", "recording_mic",
                     "recording_mic_volume", "recording_mode", "recording_highlights", "recording_keep_rules",
                     "recording_audio_device", "recording_mic_device"):
             app_settings.set_value(key, None)
@@ -1884,20 +1891,30 @@ def settings_checks(client, token, base):
         page = client.get("/settings").get_data(as_text=True)
         box = section(page)
         shown = re.sub(r"<noscript>.*?</noscript>", "", box, flags=re.S)
-        forms = re.findall(r'<form [^>]*id="(rec-quality|rec-limit-form|rec-folder-form)"[^>]*data-autosave', box, re.S)
+        forms = re.findall(r'<form [^>]*id="(rec-quality|rec-limit-form|rec-hl-limit-form|rec-folder-form)"[^>]*data-autosave', box, re.S)
         results = [quick("/settings/recording/quality", {**good, "fps": "60"}), quick("/settings/recording/quality", {**good, "size": "4k"}),
                    quick("/settings/recording/limit", {"gb": "40"}), quick("/settings/recording/limit", {"gb": "0.5"}),
-                   quick("/settings/recording/folder", {"folder": "录像"})]
-        out[f"录像一栏改了就存：看不到'保存'按钮；画质存了不刷新、硬盘上限存了刷新、乱填的回 400 写原因（{[r[0] for r in results]}）"] = (
-            ">保存</button>" not in shown and sorted(forms) == ["rec-folder-form", "rec-limit-form", "rec-quality"]
+                   quick("/settings/recording/folder", {"folder": "录像"}),
+                   quick("/settings/recording/highlight-limit", {"unlimited": "1"}),
+                   quick("/settings/recording/highlight-limit", {"gb": "0.5"})]
+        out[f"录像一栏改了就存：看不到'保存'按钮；画质存了不刷新、上限存了刷新、乱填的回 400 写原因（{[r[0] for r in results]}）"] = (
+            ">保存</button>" not in shown and sorted(forms) == ["rec-folder-form", "rec-hl-limit-form", "rec-limit-form", "rec-quality"]
             and 'data-autosave-done="rec-folder-saved"' in box and 'id="rec-folder-saved"' in box
             and results[0] == (200, {"ok": True, "text": "保存了：从下一局开始按这个录", "reload": False})
             and results[1][0] == 400 and results[1][1]["text"].startswith("没保存")
             and results[2] == (200, {"ok": True, "text": "保存了", "reload": True})
             and results[3][0] == 400 and results[3][1]["text"].startswith("没保存")
             and results[4][0] == 400 and results[4][1]["text"].startswith("请写完整的路径")
+            and results[5] == (200, {"ok": True, "text": "保存了：高光不设上限，不会自动删", "reload": True})
+            and results[6][0] == 400 and results[6][1]["text"].startswith("没保存")
             and app_settings.get("recording_fps") == 60 and app_settings.get("recording_limit_gb") == 40
+            and app_settings.get("highlight_limit_gb") == 0
             and app_settings.get("recording_dir") is None)
+        box, said = note(client, "/settings/recording/highlight-limit", {"gb": "50"}, token)
+        out[f"高光上限填 50：存成 50（{said}），框里是 50、'不限'没勾着；勾上'不限'再提交存成 0"] = (
+            app_settings.get("highlight_limit_gb") == 50 and said == "status:保存了" and 'id="rec-hl-limit"' in box
+            and 'value="50"' in box and 'id="rec-hl-unlimited" name="unlimited" value="1"' in box
+            and 'id="rec-hl-unlimited" name="unlimited" value="1" checked' not in box)
         moved = quick("/settings/recording/folder", {"folder": str(elsewhere)})
         same = quick("/settings/recording/folder", {"folder": str(elsewhere)})
         out[f"保存位置改了就存：换了刷新页面（结果写在'保存位置'那一行），没变不刷新（{moved[1]['text'][:20]}…）"] = (
@@ -2081,9 +2098,9 @@ def checks(extra=None):
     out["列表：没有 .json 的（上次崩了拼回来的）标\"未完成\"、写\"没对上战绩\""] = "未完成" in oldest and "没对上战绩" in oldest
     out["列表：缩略图按需加载、先占好位置；上面写共多大、上限 30 GB"] = (
         'loading="lazy"' in cards[0] and 'width="480" height="270"' in cards[0] and "上限" in raw and "30 GB" in raw)
-    out["列表卡片：没有片段的两局显示各自占用的 12 MB 和 2 MB，读屏文案也包含大小，顶部合计 14 MB"] = (
+    out["列表卡片：没有片段的两局显示各自占用的 12 MB 和 2 MB，读屏文案也包含大小，顶部磁盘总占用 14 MB"] = (
         len(cards) == 2 and card_has_size(cards[0], "12 MB") and card_has_size(cards[1], "2 MB")
-        and '共 <span class="num">14 MB</span>' in raw)
+        and '磁盘总占用 <span class="num">14 MB</span>' in raw)
 
     rid = f"{new.parent.name}/{new.stem}"
     raw = client.get("/recordings/watch", query_string={"v": rid, "t": "61.5"}).get_data(as_text=True)

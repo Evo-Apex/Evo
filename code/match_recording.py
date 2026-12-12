@@ -64,7 +64,7 @@ from layout import Mapping
 from paths import DATA_DIR
 
 SETTING = "recording_enabled"
-DEFAULT_LIMIT_GB = 30
+DEFAULT_LIMIT_GB = recorder.DEFAULT_LIMIT_GB  # 整局上限的默认（两本账的高光默认不限，见 recorder.DEFAULT_HIGHLIGHT_GB）
 PENDING_DIR = "recording_pending"  # 数据文件夹里：停止记录时还没读完击杀的几局（下次记录时接着读，见 _save_pending）
 CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 100 秒就强制结束它）
 POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
@@ -425,6 +425,8 @@ class MatchRecorder:
         self.knock_seen, self.knock_x, self.knock_event = None, None, None
         self.kp_snips, self.kp_last = [], {}
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
+        # 高光另一本账（2026-12-09）：设成 0 或不设（老玩家）就是不限，一个高光都不删
+        self.highlight_limit = float(settings.get(recorder.HIGHLIGHT_LIMIT_KEY, recorder.DEFAULT_HIGHLIGHT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
         if highlights.mode(settings) == "highlights":
             self.keep_only = highlights.choices(settings, self.rules)
@@ -591,7 +593,8 @@ class MatchRecorder:
             meta = {"version": 1, "path": str(job["path"]), "keep_only": job["keep_only"],
                     "keep_rules": job.get("keep_rules"),
                     "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
-                    "limit": job["limit"], "values": [[t, v] for t, v in job["values"]],
+                    "limit": job["limit"], "highlight_limit": job["highlight_limit"],
+                    "values": [[t, v] for t, v in job["values"]],
                     "snips": [{"t": t, **s} for (t, _), s in zip(rest, states)]}
             target = self._pending_dir() / (Path(job["path"]).stem + ".npz")
             try:
@@ -630,7 +633,8 @@ class MatchRecorder:
             self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
                                  "finished": finished, "keep_only": meta["keep_only"],
                                  "keep_rules": meta.get("keep_rules"), "ffmpeg": meta["ffmpeg"],
-                                 "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f})
+                                 "out_dir": Path(meta["out_dir"]), "limit": meta["limit"],
+                                 "highlight_limit": meta.get("highlight_limit", 0), "saved": f})
         if self.pending:
             self.rules = self.rules or recorder.load_rules()
             self.log(f"录像：上次还有 {len(self.pending)} 局的击杀没读完，回到大厅时接着读")
@@ -642,11 +646,11 @@ class MatchRecorder:
 
     def _keep_only(self, job):
         highlights.keep_only(job["ffmpeg"], job["path"], job["keep_only"], log=self.log)
-        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+        recorder.enforce_limit(job["out_dir"], job["limit"], job["highlight_limit"], log=self.log)
 
     def _prune_unmatched(self, job):
         highlights.prune_unmatched(job["path"], job["keep_rules"], log=self.log)
-        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+        recorder.enforce_limit(job["out_dir"], job["limit"], job["highlight_limit"], log=self.log)
 
     def _finish(self):
         rec, self.rec = self.rec, None
@@ -661,7 +665,7 @@ class MatchRecorder:
             return
         job = {"snips": self.kp_snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
                "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
-               "out_dir": rec.out_dir, "limit": self.limit}
+               "out_dir": rec.out_dir, "limit": self.limit, "highlight_limit": self.highlight_limit}
         self.kp_snips, self.kp_last = [], {}
         if job["snips"]:
             self.pending.append(job)
@@ -674,7 +678,7 @@ class MatchRecorder:
                         highlights.keep_only(job["ffmpeg"], path, job["keep_only"], log=self.log)
                     elif job["keep_rules"] is not None and not job["snips"]:  # 整局按条件保留、没有要读的击杀：拼好就判
                         highlights.prune_unmatched(path, job["keep_rules"], log=self.log)
-                    recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+                    recorder.enforce_limit(job["out_dir"], job["limit"], job["highlight_limit"], log=self.log)
             finally:
                 job["finished"].set()
 

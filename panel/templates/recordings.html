@@ -39,7 +39,9 @@
   <div class="card-head">
     <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
     <div class="rec-head-side">
-      {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
+      {% if has_recordings %}<span class="note" id="rec-quota">整局 <span class="num">{{ full_used }}</span> / 上限 <span class="num">{{ limit }}</span><br>
+        高光 <span class="num">{{ hl_used }}</span> / 上限 <span class="num">{{ hl_limit }}</span><br>
+        磁盘总占用 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span>，上限只决定自动删旧文件，不阻止录制</span>{% endif %}
       {% if has_recordings or favorites_only %}
       <div class="seg" role="group" aria-label="录像筛选">
         <a href="{{ all_href }}"{% if not favorites_only %} class="on" aria-current="page"{% endif %}>全部</a>
@@ -57,7 +59,10 @@
   </div>
 
   {% if protected_at_limit and enabled %}{# 录像关着时不录新的、也不会自动清理，设置页的"硬盘上限"也不显示：不提醒 #}
-  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings.page') }}#rec-limit">调高硬盘上限</a>或取消收藏。</span></p>
+  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">{{ protected_which }}的收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}{% if stuck_which %}；{{ stuck_which }}里全是收藏和快速剪辑时没有能自动删的，要腾地方得取消收藏或调大上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings.page') }}#rec-limit">调高上限</a>或取消收藏。</span></p>
+  {% endif %}
+  {% if quota_note %}
+  <p class="banner-warn rec-limit-note" id="rec-quota-warning"><span class="grow">{{ quota_note }}</span></p>
   {% endif %}
 
   {% if any_cards %}
@@ -131,6 +136,7 @@
     {% if purge %}<button type="button" class="btn btn-danger rec-filter-act" id="rec-filter-delete" aria-haspopup="dialog" hidden>删除筛选结果…</button>{% endif %}
     {% endif %}
   </div>
+﻿
   {% endif %}
 
   {% if not items %}

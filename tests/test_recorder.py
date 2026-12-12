@@ -111,10 +111,11 @@ def pure_checks(tmp):
         os.utime(video, (t, t))
     removed = recorder.enforce_limit(lib, 350, log=lambda *_: None)
     out["超过上限：从最旧的删起，MP4 和 .json、.jpg 一起删，删到不超过就停"] = (
-        [p.name for p in removed] == ["v0.mp4"] and not (lib / "2026-11" / "v0.json").exists()
+        [p.name for p in removed[recorder.FULL]] == ["v0.mp4"] and not (lib / "2026-11" / "v0.json").exists()
         and not (lib / "2026-11" / "v0.jpg").exists() and (lib / "2026-11" / "v1.mp4").exists()
         and (lib / "2026-11" / "v1.jpg").exists())
-    # 快速剪辑（2026-11-26 用户定的：剪辑的不自动删）：最旧的是一个剪辑，跳过它，删下一个整局；剪辑照样算进已用的空间
+    # 快速剪辑（2026-11-26 用户定的：剪辑的不自动删）：分两本账以后它在高光那本账里（2026-12-09），
+    # 照样算进高光的已用空间、删除时跳过，只删同一本账里没被保护的
     lib = tmp / "lib-keep"
     month = lib / "2026-11"
     month.mkdir(parents=True)
@@ -125,9 +126,11 @@ def pure_checks(tmp):
         video.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
         t = time.time() - 1000 + i * 10
         os.utime(video, (t, t))
-    removed = recorder.enforce_limit(lib, 450, log=lambda *_: None)
-    out[f"超过上限：玩家自己剪的（快速剪辑）不删，算进已用的空间，删下一个最旧的（删了 {[p.name for p in removed]}）"] = (
-        [p.name for p in removed] == ["a.mp4", "a_击杀1.mp4"] and (month / "a_剪辑1.mp4").exists() and (month / "b.mp4").exists()
+    removed = recorder.enforce_limit(lib, 500, 350, log=lambda *_: None)
+    out[f"超过上限：玩家自己剪的（快速剪辑）不删，算进高光那本账的空间，删同一本账里最旧的那个"
+        f"（删了 {[p.name for p in removed[recorder.HIGHLIGHT]]}）"] = (
+        removed[recorder.FULL] == [] and [p.name for p in removed[recorder.HIGHLIGHT]] == ["a_击杀1.mp4"]
+        and (month / "a_剪辑1.mp4").exists() and (month / "b.mp4").exists() and (month / "a.mp4").exists()
         and recorder.kept(month / "a_剪辑1.mp4") and not recorder.kept(month / "b.mp4"))
     # 内置 OBS 正在录的（_recording_obs）、以前没拼完的分段（_recording）不是录像：不列、不算进上限、不删
     lib = tmp / "lib-temp"
@@ -138,7 +141,7 @@ def pure_checks(tmp):
     listed = sorted(p.parent.name for p in recorder.video_files(lib))
     removed = recorder.enforce_limit(lib, 150, log=lambda *_: None)
     out[f"_ 开头的临时文件夹（内置 OBS 正在录的）不是录像：不列（{listed}）、不算进上限、不删"] = (
-        listed == ["2026-11"] and removed == [] and (lib / "_recording_obs" / "2026-11-30 21-00-00.mp4").exists())
+        listed == ["2026-11"] and not any(removed.values()) and (lib / "_recording_obs" / "2026-11-30 21-00-00.mp4").exists())
     # 2026-12-06：删不掉的那一条（面板正在放、玩家播放器开着这个 MP4）跳过，别让异常把调用方带走
     lib = tmp / "lib-locked"
     month = lib / "2026-11"
@@ -150,8 +153,8 @@ def pure_checks(tmp):
         os.utime(video, (t, t))
     with open(month / "old.mp4", "rb"):  # 开着不放：Windows 上删不掉这个文件
         locked_removed = recorder.enforce_limit(lib, 400, log=lambda *_: None)
-    out[f"超过上限：删不掉的那一条跳过、后面照删（删了 {[p.name for p in locked_removed]}）"] = (
-        [p.name for p in locked_removed] == ["new.mp4"] and (month / "old.mp4").exists()
+    out[f"超过上限：删不掉的那一条跳过、后面照删（删了 {[p.name for p in locked_removed[recorder.FULL]]}）"] = (
+        [p.name for p in locked_removed[recorder.FULL]] == ["new.mp4"] and (month / "old.mp4").exists()
         and not (month / "new.mp4").exists())
     # 好几个删不掉时日志只写一行（整个文件夹都删不掉时不至于每局刷几十行）
     for i, (name, size) in enumerate((("old2", 300), ("new2", 200))):
@@ -163,8 +166,8 @@ def pure_checks(tmp):
     with open(month / "old.mp4", "rb"), open(month / "old2.mp4", "rb"):
         locked_removed = recorder.enforce_limit(lib, 400, log=logs.append)
     stuck_lines = [line for line in logs if "删不掉" in line]
-    out[f"好几个删不掉时日志只写一行（{len(stuck_lines)} 行，删了 {[p.name for p in locked_removed]}）"] = (
-        [p.name for p in locked_removed] == ["new2.mp4"] and len(stuck_lines) == 1
+    out[f"好几个删不掉时日志只写一行（{len(stuck_lines)} 行，删了 {[p.name for p in locked_removed[recorder.FULL]]}）"] = (
+        [p.name for p in locked_removed[recorder.FULL]] == ["new2.mp4"] and len(stuck_lines) == 1
         and "2 个删不掉" in stuck_lines[0] and "old.mp4" in stuck_lines[0] and "old2.mp4" in stuck_lines[0])
 
     # 2026-12-06：片段搬到「highlights」文件夹以后，硬盘上限这一套也得看得到它们——
@@ -184,11 +187,11 @@ def pure_checks(tmp):
         os.utime(path, (t, t))
     videos_hl = recorder.video_files(lib)
     listed_hl = sorted({p.parent.name for p in videos_hl})
-    removed = recorder.enforce_limit(lib, 400, log=lambda *_: None)
-    out[f"超过上限：「highlights」里的片段也列得到（{listed_hl}，{len(videos_hl)} 个）、算进已用的空间、"
-        f"从最旧的删起，自己剪的照旧不删"] = (
+    removed = recorder.enforce_limit(lib, 400, 400, log=lambda *_: None)
+    out[f"超过上限：「highlights」里的片段算高光那本账、列得到（{listed_hl}，{len(videos_hl)} 个），"
+        f"从最旧的删起，自己剪的照旧不删，整局那本账不动"] = (
         listed_hl == sorted({"2026-11", highlights.HIGHLIGHT_DIR}) and len(videos_hl) == 3
-        and [p.name for p in removed] == ["a_击杀1.mp4"]
+        and [p.name for p in removed[recorder.HIGHLIGHT]] == ["a_击杀1.mp4"] and removed[recorder.FULL] == []
         and not (hl / "a_击杀1.json").exists() and recorder.kept(hl / "b_剪辑1.mp4")
         and (hl / "b_剪辑1.mp4").exists() and (month / "b.mp4").exists())
     return out
@@ -420,9 +423,12 @@ def favorite_checks(tmp):
     out["只录高光：没有高光时仍然保留收藏的整局"] = clips == [] and full.exists()
 
     logs = []
-    removed = recorder.enforce_limit(library, 3 * len(protected), log=logs.append)
-    out["超过容量：收藏和剪辑计入上限；坏或缺少 .json 按文件名找收藏；未收藏的旧录像照常清理"] = (
-        set(removed) == {legacy, unknown} and all(video.exists() for video in protected))
+    # 两本账（2026-12-09）：整局上限按 3 字节（只够删掉没收藏的两局），高光账给到 27 字节（正好等于它的占用）：
+    # 高光一个都不删，但会读一遍坏掉的 .json、写一条"收藏和剪辑"的日志
+    removed = recorder.enforce_limit(library, 3, 27, log=logs.append)
+    out["超过容量：收藏和剪辑计入各自那本账的上限；坏或缺少 .json 按文件名找收藏；未收藏的旧录像照常清理"] = (
+        set(removed[recorder.FULL]) == {legacy, unknown} and removed[recorder.HIGHLIGHT] == []
+        and all(video.exists() for video in protected))
     out["占用统计：同一段快速剪辑已收藏时只计一次"] = (
         recorder.protected_usage(recorder.video_files(library)) == (3 * (len(protected) - 1), 3 * len(protected)))
     out["清理日志：记录损坏的 .json 和收藏与剪辑占满的情况"] = (
@@ -430,9 +436,9 @@ def favorite_checks(tmp):
         and any("收藏" in line and "剪辑" in line and "上限" in line for line in logs))
     with recorder.library_lock(full):
         recorder.set_favorite(full, False)
-    removed = recorder.enforce_limit(library, 0, log=quiet)
-    out["取消收藏后：整局及其高光恢复自动清理，快速剪辑仍保留"] = (
-        set(removed) == {full, clip, modern, corrupt, missing, unlinked}
+    removed = recorder.enforce_limit(library, 0, 1, log=quiet)  # 高光上限 0 是不限，这里给 1 字节：只留保护不住的
+    out["取消收藏后：整局及其高光恢复自动清理（整局上限 0、高光上限 1 字节），快速剪辑仍保留"] = (
+        set(removed[recorder.FULL]) | set(removed[recorder.HIGHLIGHT]) == {full, clip, modern, corrupt, missing, unlinked}
         and all(video.exists() for video in (edit, orphan, standalone_edit)))
 
     # 收藏没到上限、但放不下新录的一局：新录的照样被删，日志要说清楚（2026-12-08 审 #84）
@@ -448,7 +454,7 @@ def favorite_checks(tmp):
     logs = []
     removed = recorder.enforce_limit(near.parent, 25, log=logs.append)
     out["收藏没到上限、放不下新录的一局：新录的也删，日志写明删了最新录的，不写成最旧的"] = (
-        removed == [older, newest] and kept_a.exists() and kept_b.exists()
+        removed[recorder.FULL] == [older, newest] and kept_a.exists() and kept_b.exists()
         and any("连最新录的 新录的.mp4 也删了" in line for line in logs)
         and not any("删掉最旧的" in line for line in logs)
         and any("加上新录的一局就超过硬盘上限" in line for line in logs))
@@ -1517,7 +1523,8 @@ def sidecar_checks(tmp, ffmpeg=None, video=None):
     gone = recorder.enforce_limit(base, 0, log=lambda s: None)
     left = sorted(p.name for p in month.glob("*"))
     out[f"以前录的（没隐藏）：录完一局清理时藏起来；超过上限删最旧的时，隐藏的 .json、.jpg 照样一起删掉（剩 {left}）"] = (
-        not before and removed == [] and after and len(gone) == 2 and left == [])
+        not before and not any(removed.values()) and after
+        and len(gone[recorder.FULL]) + len(gone[recorder.HIGHLIGHT]) == 2 and left == [])
     return out
 
 
@@ -1941,12 +1948,107 @@ def keep_filter_checks(tmp):
     return out
 
 
+def split_quota_checks(tmp):
+    """两本账（2026-12-09 用户要的）：整局录像一本、高光一本，各自设上限、各自从最旧的删起，互不影响；
+    高光上限 0（或不设）＝不限，永远不删高光；收藏和快速剪辑算进各自那本账、但不删，整本账全是它们时只写日志、不删、不报错。"""
+    out = {}
+    quiet = lambda *_: None
+
+    def make(path, size, mtime, meta=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+        if meta is not None:
+            path.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def clip_meta(of, kind="kill", of_dir="2026-12"):
+        return {"highlight": {"of": f"{of}.mp4", "of_dir": of_dir, "kind": kind}}
+
+    # 1) 高光超限：只删最旧的高光，整局一个不动
+    base = tmp / "split-highlight"
+    month, hi = base / "2026-12", base / recorder.HIGHLIGHT_DIR
+    fulls = [make(month / f"整局{i}.mp4", 100, 1000 + i) for i in range(3)]
+    clips = [make(hi / f"整局{i}_击杀1.mp4", 100, 500 + i, clip_meta(f"整局{i}")) for i in range(4)]
+    removed = recorder.enforce_limit(base, 10 ** 9, 250, log=quiet)
+    out[f"两本账：高光超过自己的上限，只删最旧的高光（{[p.name for p in removed[recorder.HIGHLIGHT]]}），整局一个不动"] = (
+        removed[recorder.FULL] == [] and [p.name for p in removed[recorder.HIGHLIGHT]] == ["整局0_击杀1.mp4", "整局1_击杀1.mp4"]
+        and all(p.exists() for p in fulls) and clips[2].exists() and clips[3].exists() and not clips[0].exists())
+
+    # 2) 整局超限：只删最旧的整局，高光一个不动（高光那本账设成不限）
+    base = tmp / "split-full"
+    month, hi = base / "2026-12", base / recorder.HIGHLIGHT_DIR
+    fulls = [make(month / f"整局{i}.mp4", 100, 1000 + i) for i in range(4)]
+    clips = [make(hi / f"整局{i}_击杀1.mp4", 100, 500 + i, clip_meta(f"整局{i}")) for i in range(2)]
+    removed = recorder.enforce_limit(base, 250, 0, log=quiet)
+    out[f"两本账：整局超过自己的上限，只删最旧的整局（{[p.name for p in removed[recorder.FULL]]}），高光一个不动"] = (
+        [p.name for p in removed[recorder.FULL]] == ["整局0.mp4", "整局1.mp4"] and removed[recorder.HIGHLIGHT] == []
+        and all(p.exists() for p in clips) and fulls[2].exists() and fulls[3].exists())
+
+    # 3) 高光上限 0 = 不限：高光再多也不删（不传这一项、传 None 也一样）
+    base = tmp / "split-unlimited"
+    month, hi = base / "2026-12", base / recorder.HIGHLIGHT_DIR
+    make(month / "整局.mp4", 100, 1000)
+    clips = [make(hi / f"整局_击杀{i}.mp4", 100, 500 + i, clip_meta("整局")) for i in range(3)]
+    first = recorder.enforce_limit(base, 10 ** 9, 0, log=quiet)
+    second = recorder.enforce_limit(base, 10 ** 9, None, log=quiet)
+    out["两本账：高光上限 0（或不填）＝不限，永远不删高光"] = (
+        first[recorder.HIGHLIGHT] == [] and second[recorder.HIGHLIGHT] == [] and all(p.exists() for p in clips))
+
+    # 4) 整本账全是收藏和快速剪辑：一个都不删、不报错，日志说清楚
+    base = tmp / "split-protected"
+    hi = base / recorder.HIGHLIGHT_DIR
+    clips = [make(hi / f"整局_击杀{i}.mp4", 100, 500 + i, clip_meta("整局")) for i in range(3)]
+    for path in clips:
+        path.with_suffix(".favorite").write_text("", encoding="utf-8")
+    logs = []
+    removed = recorder.enforce_limit(base, 10 ** 9, 50, log=logs.append)
+    out[f"两本账：高光那本账全是收藏（超限也不删、不抛异常，日志 {len(logs)} 行）"] = (
+        removed[recorder.HIGHLIGHT] == [] and all(path.exists() for path in clips)
+        and any("全是收藏和快速剪辑" in line and "高光" in line for line in logs))
+
+    # 5) 收藏和快速剪辑算进各自那本账的已用空间、但不删：不把它们算进去的话，最旧的整局本来不用删
+    base = tmp / "split-kept"
+    month = base / "2026-12"
+    old = make(month / "旧的.mp4", 100, 500)
+    kept = make(month / "收藏的.mp4", 100, 600)
+    make(month / "新录的.mp4", 100, 700)
+    with recorder.library_lock(kept):
+        recorder.set_favorite(kept, True)
+    removed = recorder.enforce_limit(base, 250, 0, log=quiet)
+    out["两本账：收藏（快速剪辑也一样）的体积累加进那本账的上限，但不会被删，删的是更旧的未收藏录像"] = (
+        removed[recorder.FULL] == [old] and kept.exists())
+
+    # 6) 老设置只有 recording_limit_gb：整局那本账用它，高光那本账是「不限」
+    old_settings = recorder.limit_bytes({"recording_limit_gb": 30})
+    new_settings = recorder.limit_bytes({"recording_limit_gb": 5, "highlight_limit_gb": 2})
+    out["老设置（只有 recording_limit_gb）：整局账用它、高光账是不限；设过高光上限时两本账各用各的"] = (
+        old_settings == {recorder.FULL: 30 * 2 ** 30, recorder.HIGHLIGHT: 0}
+        and new_settings == {recorder.FULL: 5 * 2 ** 30, recorder.HIGHLIGHT: 2 * 2 ** 30})
+
+    # 7) 分组：highlights 文件夹里的算高光；整局旁边的旧片段（.json 有 highlight）、快速剪辑（kind=edit）、
+    #    .json 坏掉但文件名是 Evo 片段名字的，也算高光；月份文件夹里的整局算整局
+    base = tmp / "split-group"
+    month, hi = base / "2026-12", base / recorder.HIGHLIGHT_DIR
+    full = make(month / "整局.mp4", 10, 1000)
+    legacy = make(month / "整局_击倒1.mp4", 10, 1001, clip_meta("整局", "knock"))
+    edit = make(month / "整局_剪辑1.mp4", 10, 1002, clip_meta("整局", "edit"))
+    broken = make(month / "整局_击杀1.mp4", 10, 1003)
+    broken.with_suffix(".json").write_text("{", encoding="utf-8")
+    modern = make(hi / "整局_击杀2.mp4", 10, 1004, clip_meta("整局"))
+    out["两本账的分组：highlights 文件夹、整局旁边的旧片段和快速剪辑、名字像片段（.json 坏了）的算高光，月份文件夹里的整局算整局"] = (
+        recorder.account(full) == recorder.FULL
+        and all(recorder.account(p) == recorder.HIGHLIGHT for p in (legacy, edit, broken, modern)))
+    return out
+
+
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
         checks.update(favorite_checks(tmp))
+        checks.update(split_quota_checks(tmp))
         checks.update(ffmpeg_checks())
         checks.update(find_ffmpeg_checks(tmp))
         checks.update(highlight_checks())
