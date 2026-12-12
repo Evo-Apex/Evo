@@ -41,13 +41,15 @@ class InMatchWatcher:
     VOTES = 2  # 同一个传奇认出这么多次才算数
 
     def __init__(self, hud, post, log, name_cfg, save=None, keep_all=lambda: False, weapons=None,
-                 before_hand_over=None):
+                 before_hand_over=None, before_next_match=None):
         """save(截图, 文件名)：存一张截图（记录程序的截图文件夹）；keep_all()：现在是不是"保留全部截图"。
         保留全部截图时（用源码运行时永远是），一局结束时存下最后一张自己的界面（hud_时间_last.png），用来校准对局中的区域。
         weapons：武器识别（weapons.WeaponDetector，不给就新建一个：读 config/weapons.json 和参照图）。
-        before_hand_over()：把数据交给 PostMatch 之前先调用（记录程序用它读总结页上先留着的队友，好和对局中认出的对上）。"""
+        before_hand_over()：把数据交给 PostMatch 之前先调用（记录程序用它读总结页上先留着的队友，好和对局中认出的对上）。
+        before_next_match()：确认前一局结束、下一局启用前调用，用于清理或校准上一局的 HUD 缓冲。"""
         self.hud, self.post, self.log = hud, post, log
         self.before_hand_over = before_hand_over
+        self.before_next_match = before_next_match
         self.weapons = WeaponTimer(weapons or WeaponDetector())
         self.save, self.keep_all = save, keep_all
         self.last_frame = None  # 保留全部截图时：最近一张右上角有变化的自己的界面（整张）
@@ -76,12 +78,14 @@ class InMatchWatcher:
         self.mate_early = [[], []]  # 那之前裁的（最多 3 块）：没等到就结束了（刚认出队友就退出）才用
         self.own_names = []  # 自己的名字那一条
         self.tops = deque(maxlen=self.keep)  # 右上角
+        self._hud_replay = None  # 校准后的末帧读数，交局时补齐缺项
         self.badge_checked_at = None
         self.badge_mode = None
         self.badge_votes = 0
         self.ranked_rp_seen = False
         self.weapons.reset()  # 每一段拿在手上的武器
         self.last_frame = None
+        self.dead_frame = None
         self.done = False  # 这一局已经结束了
         self.done_at = None
         self.ending = None  # 怎么结束的（见 _END_TEXT）；还没读、没交给 PostMatch 时才有
@@ -90,7 +94,7 @@ class InMatchWatcher:
     def pending(self):
         return self.started is not None and not self.done
 
-    def update(self, screen, frame, now):
+    def update(self, screen, frame, now, *, own_legend=None):
         self.saw_game = False
         if screen == "match_start":
             # 新的一局：上一局已经交完；或者手上的数据不是这一局的（靶场里的、自己已经成盒、看到自己的界面已经很久）。
@@ -100,6 +104,8 @@ class InMatchWatcher:
                 if self.pending:
                     self._end(now, "next")
                 self._hand_over(now)
+                if self.before_next_match is not None:
+                    self.before_next_match()
                 self._reset(saw_start=True)
                 self.post.on_legend(None, now)
             self.saw_start = self.active = True
@@ -114,15 +120,15 @@ class InMatchWatcher:
         if screen is not None:
             return
         self.checks += 1
-        own = self.hud.own_legend(frame)
+        own = own_legend or self.hud.own_legend(frame)
         if own is None:
             if self.pending and self.hud.spectating(frame):
                 self.saw_game = True
                 if self.dead_at is None:
                     self.dead_at = now
                     self._set_state(STATE_DEAD, now)
-                    if self.save is not None and self.keep_all():  # 成盒那一刻：查"排名第 X"有没有认出来用
-                        self.save(frame, f"hud_{now:%H%M%S}_dead.png")
+                    if self.save is not None and self.keep_all():
+                        self.dead_frame = frame.copy(), now
                 watched = self.hud.spectated_legend(frame)
                 if watched is not None:
                     self.spectated[watched] = self.spectated.get(watched, 0) + 1
@@ -135,6 +141,8 @@ class InMatchWatcher:
             # 上一局到这里彻底结束：马上存下，不等回大厅、下一局开局画面（打完直接进下一局时这两个可能都没认出，以前要等到
             # 这一局也打完才存，中间电脑重启、Evo 被关就丢了：2026-12-05 群友日志，见 docs/对局全流程图.md 第 6 步）
             self.post.finish()
+            if self.before_next_match is not None:
+                self.before_next_match()
             self._reset(saw_start=False)
             self.post.on_legend(None, now)
         if self.started is None:
@@ -201,6 +209,32 @@ class InMatchWatcher:
                 if votes[key] >= self.VOTES:
                     self.mates[slot] = key
 
+    def note_calibration_alive(self, now):
+        """官方框没认出头像时，用采样的存活证据把缓冲归到当前这一局。"""
+        if self.done:
+            return
+        self.started = self.started or now
+        self.saw_game = self.active = True
+        if self.dead_at is not None:
+            self.dead_at = None
+            self.spectated.clear()
+        self.state = STATE_ALIVE
+
+    def replay_hud_frame(self, frame, *, field_rois):
+        """赛后使用刚保存的区域试读末帧，只留读数供这一局交接。"""
+        self.hud.field_rois = field_rois
+        own = self.hud.own_legend(frame)
+        if own is None or self.hud.knocked(frame):
+            return
+        self.top_reads += 1
+        values, scores, shown = self.hud.read_top(self.hud.top_snip(frame))
+        name = self.hud.read_name(self.hud.own_name_snip(frame, self.name_place["roi"], self.name_place.get("anchor")))
+        left = self.hud.cfg["teammates"]["name_left"]
+        mates = [(key, self.hud.read_name(self.hud.mate_name_snip(frame, slot), left) if key else None)
+                 for slot, key in enumerate(self.hud.mate_legends(frame))]
+        self._hud_replay = {"values": values, "scores": scores, "shown": shown, "name": name, "mates": mates}
+        self.legend = self.legend or own
+
     def _read_top(self):
         """从最新的一块往回读，每一项取最后一次读到的值。"""
         got, shown = {}, set()
@@ -214,15 +248,26 @@ class InMatchWatcher:
                     got[name] = values[name]
             if len(got) == len(TOP_FIELDS):
                 break
+        if (replay := self._hud_replay) is not None:
+            if "squads_left" not in got and "rp_delta" not in got:
+                got.clear()  # 旧区域缺少独立证据，只采用校准后重新读到的值。
+            for name, value in replay["values"].items():
+                if value is not None:
+                    got.setdefault(name, value)
+            shown |= replay["shown"]
+            self.ranked_rp_seen |= replay["scores"].get("ranked_rp") is not None
         if "squads_left" not in got and "rp_delta" not in got:
             return {name: None for name in TOP_FIELDS}  # 这几块不像右上角（分辨率、界面不对？），不当作 0
         # 没显示过的才算 0；显示着但没读出来的留空（宁可空着，也不写错的 0）
-        return {name: got.get(name, 0 if name in ZERO_IF_HIDDEN and name not in shown else None) for name in TOP_FIELDS}
+        return {name: got.get(name, 0 if self._hud_replay is None and name in ZERO_IF_HIDDEN and name not in shown else None)
+                for name in TOP_FIELDS}
 
     def _was_last(self):
         """自己成盒以后，观战的都不是队友（认出了被观战的人，队友的传奇也认出来了）：自己是小队最后一个被淘汰的。
         队友还活着时，游戏默认观战队友；全队被淘汰后观战的是对手。认不出来时当作不是（保守：名次、RP 不用右上角的）。"""
         mates = {k for votes in self.mate_votes for k in votes}  # 队友位置上认出过的传奇（认出一次也算，宁可当作队友）
+        if self._hud_replay is not None:
+            mates.update(key for key, _ in self._hud_replay["mates"] if key is not None)
         return bool(self.spectated) and bool(mates) and not (set(self.spectated) & mates)
 
     def _read_mates(self):
@@ -234,6 +279,10 @@ class InMatchWatcher:
             reads = [n for n in (self.hud.read_name(s, left) for s in snips) if n]
             name = max(reads, key=lambda n: (reads.count(n), len(name_key(n)))) if reads else None
             key = self.mates[slot]
+            if self._hud_replay is not None:
+                replay_key, replay_name = self._hud_replay["mates"][slot]
+                if key is None or key == replay_key:
+                    key, name = key or replay_key, name or replay_name
             if name or key:
                 out.append({"slot": f"hud{slot + 1}", "name": name, "legend": self.hud.legends.name(key) if key else None})
         return out
@@ -243,6 +292,10 @@ class InMatchWatcher:
         self.done, self.done_at, self.active = True, now, False
         self.ending = end
         self.post.on_hud_end(now)
+        if self.dead_frame is not None:
+            frame, when = self.dead_frame
+            self.dead_frame = None
+            self.save(frame, f"hud_{when:%H%M%S}_dead.png")
 
     def _hand_over(self, now):
         """读存下来的右上角、名字，交给 PostMatch（回到大厅、下一局开局、认出了新的一局、停止记录时；
@@ -255,6 +308,7 @@ class InMatchWatcher:
         self.ending = None
         if not self.saw_start and end not in END_SCREENS:
             self.log(f"[{ended:%H:%M:%S}] 对局中的数据不记：没看到开局画面，也没看到结算画面（可能是靶场）")
+            self._hud_replay = None
             return
         if self.post.player_name is None:
             for snip in self.own_names:
@@ -263,6 +317,8 @@ class InMatchWatcher:
                 if name:
                     self.post.on_player_name(name, now, "对局中")
                     break
+            if self.post.player_name is None and self._hud_replay is not None and self._hud_replay["name"]:
+                self.post.on_player_name(self._hud_replay["name"], now, "对局中")
         values = self._read_top()
         mates = self._read_mates()
         own_dead = self.dead_at is not None
@@ -289,6 +345,9 @@ class InMatchWatcher:
             "legend": self.hud.legends.name(self.legend) if self.legend else None,
             "weapons": weapons,
         })
+        if self._hud_replay is not None:
+            self.log("已用刚保存的对局界面校准重读首局末帧数据并补录本局战绩")
+            self._hud_replay = None
         if self.last_frame is not None:
             name = f"hud_{ended:%H%M%S}_last.png"
             self.save(self.last_frame, name)
