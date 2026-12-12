@@ -74,6 +74,17 @@ def set_value(key, value):
         _save(data)
 
 
+def update_value(key, update):
+    """在同一次加锁读写里更新某个设置。"""
+    with _lock:
+        data = load()
+        value = update(data.get(key))
+        if value != data.get(key):
+            data[key] = value
+            _save(data)
+        return value
+
+
 def remove(*keys):
     """删掉几项设置（不再用的功能留下的）。一项都没有时不写文件。"""
     with _lock:

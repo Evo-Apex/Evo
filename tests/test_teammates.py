@@ -20,6 +20,7 @@ import re
 import sqlite3
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from fake_game import SHOTS, report  # 要在项目代码之前导入（设置临时数据文件夹）
 import live_aspects  # 每个截图文件夹当时的游戏画面比例
@@ -27,6 +28,7 @@ import live_aspects  # 每个截图文件夹当时的游戏画面比例
 from PIL import Image  # noqa: E402
 
 import panel_app
+import panel_rows
 import storage
 from post_match import XP_ONLY_NOTE
 
@@ -208,7 +210,7 @@ def panel_checks():
     bare_page = get(f"/matches?open={bare}")
     old_page = get(f"/matches?open={old_map}&detail=1")
     old_form = {k: "" if storage.get_match(conn, old_map)[k] is None else str(storage.get_match(conn, old_map)[k])
-                for k in panel_app.EDITABLE}
+                for k in panel_rows.EDITABLE}
     client.post(f"/matches/{old_map}/update", data={"token": token, **old_form, "kills": "4", "mode": "ranked",
                                                      "map": "旧地图", "next": "/matches"})
     kept_old = storage.get_match(conn, old_map)
@@ -217,9 +219,9 @@ def panel_checks():
     font_cache = font.headers.get("Cache-Control", "")
     font.close()
     form = {k: "" if storage.get_match(conn, normal)[k] is None else str(storage.get_match(conn, normal)[k])
-            for k in panel_app.EDITABLE}
-    saved = client.post(f"/matches/{normal}/update", data={"token": token, **form, "mode": "ranked",
-                                                             "map": "奥林匹斯", "next": "/matches"})
+            for k in panel_rows.EDITABLE}
+    client.post(f"/matches/{normal}/update", data={"token": token, **form, "mode": "ranked",
+                                                    "map": "奥林匹斯", "next": "/matches"})
     updated = storage.get_match(conn, normal)
     invalid = client.post(f"/matches/{normal}/update", data={"token": token, "mode": "unknown",
                                                                "map": "不存在的地图", "next": "/matches"},
@@ -262,10 +264,57 @@ def panel_checks():
     }
 
 
+def calibration_checks():
+    import game_lang
+    import layout
+    import numpy as np
+    import teammates
+    from ui_calibration.teammates_roi import TEAMMATE_FIELD_NAMES, derive_teammate_rois
+
+    size = (2560, 1440)
+    img = np.zeros((*size[::-1], 3), dtype=np.uint8)
+    cfg = game_lang.load("summary.json", "zh-CN")
+    own = {"kda": (997, 593, 240, 47), "damage": (997, 669, 240, 52), "survival_time": (997, 749, 240, 51),
+           "revives": (997, 828, 240, 45), "respawns": (997, 907, 240, 45), "player_name": (997, 476, 296, 38)}
+    exact = {"teammate_right_id": [1720, 1140, 420, 55], "teammate_left_damage": [284, 658, 218, 55]}
+    overrides = {**own, **exact}
+    boxes = derive_teammate_rois(overrides, size, cfg)
+    calls = []
+
+    def number(_engine, _img, name, _spec, _cfg, _save, *, pixel_roi, strict):
+        calls.append((name, pixel_roi, strict))
+        return {"status": "ok", "value": {"kda": (7, 1, 10), "damage": 2788, "survival_time": "6:40"}[name]}
+
+    with (patch.object(layout, "game_aspect", return_value=4 / 3),
+          patch.object(teammates, "read_field", side_effect=number),
+          patch.object(teammates, "read_name", return_value="TestMate") as names,
+          patch.object(teammates, "read_player_id", return_value="0" * 21) as ids):
+        mates = teammates.read_teammates(None, img, cfg, mode="wildcard", roi_overrides=overrides)
+
+    return {
+        "左右卡片按中卡宽度平移，ID 按行距缩放，显式框优先":
+            set(boxes) == set(TEAMMATE_FIELD_NAMES) and boxes["teammate_left_kda"] == (290, 593, 240, 47)
+            and boxes["teammate_right_kda"] == (1704, 593, 240, 47)
+            and boxes["teammate_left_id"] == (274, 1149, 453, 61)
+            and boxes["teammate_right_id"] == tuple(exact["teammate_right_id"]),
+        "裁掉越过有效画面左边的队友框":
+            derive_teammate_rois(own, size, cfg, (300, 0, 2260, 1440))["teammate_left_kda"] == (300, 593, 230, 47),
+        "外卡补读使用队友像素框且跳过最后两项":
+            calls == [(name, boxes[f"teammate_{slot}_{name}"], True) for slot in ("left", "right")
+                      for name in ("kda", "damage", "survival_time")]
+            and [c.kwargs["pixel_roi"] for c in ids.call_args_list] ==
+            [boxes["teammate_left_id"], boxes["teammate_right_id"]]
+            and [c.kwargs["pixel_roi"] for c in names.call_args_list] ==
+            [boxes["teammate_left_name"], boxes["teammate_right_name"]]
+            and len(mates) == 2 and all(m["revives"] is m["respawns"] is None for m in mates),
+    }
+
+
 def main():
     print("队友（总结页左右两张卡片）")
     ok = report(storage_checks())
     ok &= report(panel_checks())
+    ok &= report(calibration_checks())
     shots = screenshot_checks()
     if shots is None:
         print("  ⏭ 截图那几项跳过：找不到总结页截图（截图只在开发者电脑上，不在仓库里）")

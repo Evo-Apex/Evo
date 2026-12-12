@@ -541,18 +541,28 @@ async function upload(env, request, who) {
     return fail("busy", 503);
   }
 
-  // 记下来。注销那一刻正好在传的不记（gone），同一个文件同时传了两次的只记一次（唯一索引）
+  // 记下来。注销那一刻正好在传的不记（gone），同一个文件同时传了两次的只记一次（唯一索引）；
+  // 落库时再原子复核配额，防止并发上传大文件绕过前置检查
   const k = [spec.kind, meta.aspect, meta.lang, meta.event];
+  const since = (now - DAY_MS).toString(36).padStart(9, "0");
+  const newCutoff = (now - NEW_DAYS * DAY_MS).toString(36).padStart(9, "0");
   try {
     const [ins] = await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO items (id, account_id, kind, source, content_type, bytes, sha256, r2_key, screen, aspect, lang, reason, event, "
         + "width, height, evo_version, meta, captured_at, match_key, created_at) "
         + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
-        + "WHERE NOT EXISTS (SELECT 1 FROM gone WHERE account_id = ? AND at > ?)",
+        + "WHERE NOT EXISTS (SELECT 1 FROM gone WHERE account_id = ? AND at > ?) "
+        + "AND COALESCE((SELECT bytes FROM contributors WHERE account_id = ?), 0) + ? <= ? "
+        + "AND (SELECT COUNT(*) FROM items WHERE account_id = ? AND id >= ?) < ? "
+        + "AND (SELECT COALESCE(SUM(bytes), 0) FROM items WHERE account_id = ? AND id >= ?) + ? <= "
+        + "CASE WHEN substr(COALESCE((SELECT MIN(id) FROM items WHERE account_id = ?), ?), 1, 9) > ? THEN ? ELSE ? END",
       ).bind(id, who.id, spec.kind, who.source, type, length, sha, key, meta.screen, meta.aspect, meta.lang, meta.reason,
         meta.event, meta.width, meta.height, VERSION.test(version) ? version : "", meta.meta, meta.captured_at, meta.match, now,
-        who.id, now - GONE_MS),
+        who.id, now - GONE_MS,
+        who.id, length, QUOTA_TOTAL,
+        who.id, since, QUOTA_DAY_ITEMS,
+        who.id, since, length, who.id, id, newCutoff, QUOTA_DAY_NEW, QUOTA_DAY),
       env.DB.prepare(
         `UPDATE contributors SET items = items + 1, ${counted(spec.kind, who.source === "web")}, `
         + "bytes = bytes + ?, last_at = ? WHERE account_id = ? AND EXISTS (SELECT 1 FROM items WHERE id = ?)",
@@ -564,7 +574,9 @@ async function upload(env, request, who) {
     ]);
     if (!ins.meta.changes) {
       await env.FILES.delete(key);
-      return fail("signed_out", 401);
+      if (await recentlyGone(env, who.id, now)) return fail("signed_out", 401);
+      const quota = await overQuota(env, who.id, length, now);
+      return fail("quota", 429, quota ?? { which: "day", max: QUOTA_DAY_NEW });
     }
   } catch (e) {
     await env.FILES.delete(key);
@@ -620,12 +632,16 @@ export async function deleteItem(env, id, accountId = null) {
   if (typeof id !== "string" || !ID.test(id)) return false;
   const item = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(id).first();
   if (!item || (accountId && item.account_id !== accountId)) return false;
-  await env.FILES.delete(item.r2_key);
-  await env.DB.batch([
+  const [, del] = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE coverage SET n = MAX(n - 1, 0) WHERE kind = ? AND aspect = ? AND lang = ? AND event = ? "
+      + "AND EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 0)",
+    ).bind(item.kind, item.aspect, item.lang, item.event, id),
     env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id),
-    ...coverageDown(env, [item]),
     recount(env, item.account_id),
   ]);
+  if (del.meta.changes !== 1) return false;
+  await env.FILES.delete(item.r2_key);
   return true;
 }
 
@@ -635,11 +651,15 @@ export async function setItemHidden(env, id, hidden) {
   if (!item || !!item.hidden === !!hidden) return !!item;
   const k = [item.kind, item.aspect, item.lang, item.event];
   await env.DB.batch([
-    env.DB.prepare("UPDATE items SET hidden = ? WHERE id = ?").bind(hidden ? 1 : 0, id),
-    hidden ? coverageDown(env, [item])[0] : env.DB.prepare(
-      "INSERT INTO coverage (kind, aspect, lang, event, n) VALUES (?, ?, ?, ?, 1) "
+    hidden ? env.DB.prepare(
+      "UPDATE coverage SET n = MAX(n - 1, 0) WHERE kind = ? AND aspect = ? AND lang = ? AND event = ? "
+      + "AND EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 0)",
+    ).bind(...k, id) : env.DB.prepare(
+      "INSERT INTO coverage (kind, aspect, lang, event, n) SELECT ?, ?, ?, ?, 1 "
+      + "WHERE EXISTS (SELECT 1 FROM items WHERE id = ? AND hidden = 1) "
       + "ON CONFLICT (kind, aspect, lang, event) DO UPDATE SET n = n + 1",
-    ).bind(...k),
+    ).bind(...k, id),
+    env.DB.prepare("UPDATE items SET hidden = ? WHERE id = ? AND hidden = ?").bind(hidden ? 1 : 0, id, hidden ? 0 : 1),
     recount(env, item.account_id),
   ]);
   return true;

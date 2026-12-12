@@ -18,10 +18,11 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import modes
+import pack_storage
 from paths import DB_PATH
 
-APP_VERSION = "0.8.5"
-SCHEMA_VERSION = 9  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
+APP_VERSION = "0.8.6"
+SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -168,6 +169,7 @@ MIGRATIONS = {
     7: [("加列", "matches", "edited", "TEXT")],  # 2026-10-22 0.3.7：用户改过哪几项（匿名统计里的"识别情况"用）
     8: [WEAPON_TABLE],  # 2026-10-24 武器：每一段拿在手上的武器（数据页"最常用武器"）
     9: [SEASON_TABLE],  # 2026-11-01 历史赛季：游戏里数据页上每个赛季的合计
+    10: [pack_storage.init_pack_tables],  # 开箱流水和各箱型汇总
 }
 
 
@@ -176,6 +178,9 @@ def _version(conn):
 
 
 def _migrate(conn, step):
+    if callable(step):
+        step(conn)
+        return
     if isinstance(step, str):
         conn.execute(step)
         return
@@ -199,6 +204,7 @@ def _upgrade(conn):
             conn.execute(LOBBY_TABLE)
             conn.execute(WEAPON_TABLE)
             conn.execute(SEASON_TABLE)
+            pack_storage.init_pack_tables(conn)
         else:
             for v in range(version + 1, SCHEMA_VERSION + 1):
                 for step in MIGRATIONS[v]:
@@ -219,6 +225,10 @@ def connect(db_path=DB_PATH):
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
     if _version(conn) < SCHEMA_VERSION:
         _upgrade(conn)
+    # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
+    # 表已经在时 CREATE TABLE IF NOT EXISTS 什么都不做，也不写数据库。
+    pack_storage.init_pack_tables(conn)
+    conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
     return conn
 
 
@@ -701,27 +711,32 @@ def answer_account(conn, account_id, into=None):
     conn.commit()
 
 
-def delete_account(conn, account_id):
+def delete_account(conn, account_id, *, pack_receipts=None):
     """删除一个账号的所有记录（设置页"账号"一栏的"删除"，比如不想要的小号，2026-11-05 用户要的）：这个账号所有名字的局
     （连同队友、各来源读数、武器）、回大厅读到的段位、历史赛季的数据，再把这些名字从对照表里去掉：以后在这个号上再打，
     当成新名字，弹窗问是不是同一个人。名字不管空格（见 name_key）；还没认出玩家名的局不动。截图由调用的地方删。
-    返回 (删掉的局（行，删截图用）, {"matches": 局数, "lobby": 大厅读数, "seasons": 历史赛季的行})。"""
+    一起删除开箱记录，pack_receipts 可收集待清理的凭证路径。
+    返回 (删掉的局（行，删截图用）, {"matches": 局数, "lobby": 大厅读数, "seasons": 历史赛季的行, "packs": 开箱次数})。"""
     sync_names(conn)  # 名字刚出现、还没登记进对照表时，先登记，不然它的局删不到
-    keys = {r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        keys = {r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
 
-    def mine(table, id_column):
-        return [r for r in conn.execute(f"SELECT * FROM {table} WHERE player_name IS NOT NULL ORDER BY {id_column}")
-                if name_key(r["player_name"]) in keys]
+        def mine(table, id_column):
+            return [r for r in conn.execute(f"SELECT * FROM {table} WHERE player_name IS NOT NULL ORDER BY {id_column}")
+                    if name_key(r["player_name"]) in keys]
 
-    matches, lobby, seasons = mine("matches", "match_id"), mine("lobby_readings", "reading_id"), mine("season_stats", "stat_id")
-    match_ids = [(r["match_id"],) for r in matches]
-    for table in ("matches", "teammates", "readings", "weapon_holds"):
-        conn.executemany(f"DELETE FROM {table} WHERE match_id = ?", match_ids)
-    conn.executemany("DELETE FROM lobby_readings WHERE reading_id = ?", [(r["reading_id"],) for r in lobby])
-    conn.executemany("DELETE FROM season_stats WHERE stat_id = ?", [(r["stat_id"],) for r in seasons])
-    conn.execute("DELETE FROM player_names WHERE account_id = ?", (account_id,))
-    conn.commit()
-    return matches, {"matches": len(matches), "lobby": len(lobby), "seasons": len(seasons)}
+        matches, lobby, seasons = mine("matches", "match_id"), mine("lobby_readings", "reading_id"), mine("season_stats", "stat_id")
+        match_ids = [(r["match_id"],) for r in matches]
+        for table in ("matches", "teammates", "readings", "weapon_holds"):
+            conn.executemany(f"DELETE FROM {table} WHERE match_id = ?", match_ids)
+        conn.executemany("DELETE FROM lobby_readings WHERE reading_id = ?", [(r["reading_id"],) for r in lobby])
+        conn.executemany("DELETE FROM season_stats WHERE stat_id = ?", [(r["stat_id"],) for r in seasons])
+        packs, receipts = pack_storage.delete_account_packs(conn, keys)
+        conn.execute("DELETE FROM player_names WHERE account_id = ?", (account_id,))
+    if pack_receipts is not None:
+        pack_receipts.extend(receipts)
+    return matches, {"matches": len(matches), "lobby": len(lobby), "seasons": len(seasons), "packs": packs}
 
 
 def write_csv(conn, f):

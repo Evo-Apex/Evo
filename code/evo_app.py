@@ -40,6 +40,11 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Empty
 
+if __name__ == "__main__" and getattr(sys, "frozen", False) and "--ui-cal-worker" in sys.argv[1:]:
+    from ui_calibration.worker import main as ui_cal_worker_main
+
+    raise SystemExit(ui_cal_worker_main())
+
 import source_run
 
 # 用源码运行时：战绩记进安装版的数据文件夹，截图存进项目（见 source_run.py）。要在导入 paths 之前设好；
@@ -115,6 +120,8 @@ _k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, win
 _k32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
 _k32.SetEvent.argtypes = _k32.CloseHandle.argtypes = [ctypes.c_void_p]
 _k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+_user32 = ctypes.WinDLL("user32")
+_user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
 
 
 def ask_running_evo_to_show():
@@ -122,6 +129,8 @@ def ask_running_evo_to_show():
     handle = _k32.OpenEventW(0x0002, False, SHOW_EVENT_NAME)  # EVENT_MODIFY_STATE
     if not handle:
         return False
+    # 双击启动的进程有前台权限，但命名事件不带托盘或窗口的进程号。
+    _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY：许可在用户下一次操作时失效
     _k32.SetEvent(handle)
     _k32.CloseHandle(handle)
     return True
@@ -164,7 +173,7 @@ def start_update_checker(log, notify, stop, first_delay=UPDATE_FIRST_DELAY):
                     # 点过"以后再说"的版本、已经提醒过的版本都不再弹通知
                     if update_check.available() and app_settings.get("update_notified") != version:
                         notify(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。", "Evo 有新版本")
-                        import messages  # 消息中心也记一条（2026-12-05，组队大厅二期）
+                        import messages  # 消息中心也记一条（2026-12-05）
 
                         messages.add("update", f"Evo 新版本 {version}", "打开 Evo 查看更新内容、一键更新。", link="/settings",
                                      key=f"update:{version}")
@@ -215,7 +224,7 @@ def start_notice_checker(log, notify, stop, game_running, first_delay=NOTICE_FIR
                             text = f"公告：现在有 {len(result['notices'])} 条（{ids}）" if ids else "公告：现在没有公告"
                             if result.get("via") == "relay":
                                 text += "（evotracker.cn 连不上，经国内备用线路读的）"
-                            import messages  # 公告也记进消息中心（2026-12-05，组队大厅二期），每条只记一次
+                            import messages  # 公告也记进消息中心（2026-12-05），每条只记一次
 
                             for n in notice_check.visible():
                                 messages.add("notice", "重要公告" if n["level"] == "important" else "公告", n["text"],
@@ -559,26 +568,8 @@ def port_free(port):
 
 
 def window_process(url, focus, queue):
-    """窗口子进程的入口：打开 Evo 窗口，关掉窗口这个进程就退出。打不开时把原因交给托盘程序。
-    电脑上没有 WebView2 时先问用户要不要装（webview2.py）；不装、没装上，就让托盘程序改用浏览器打开。"""
-    try:
-        if not webview2.available():
-            if not webview2.ask():
-                queue.put(("no-webview2", "用户选了先不装"))
-                return
-            ok, detail = webview2.install()
-            if not ok:
-                webview2.tell_failed()
-                queue.put(("no-webview2", detail))
-                return
-            queue.put(("installed", detail))
-        import app_window
-
-        app_window.run(url, focus)
-    except Exception:  # noqa: BLE001
-        import traceback
-
-        queue.put(("error", traceback.format_exc()))
+    """兼容旧入口与测试：委托轻量模块 webview2.run_window，避免窗口子进程重导托盘模块。"""
+    return webview2.run_window(url, focus, queue)
 
 
 class PanelServer:
@@ -593,6 +584,15 @@ class PanelServer:
         self._closing = False
         self._no_webview2 = False  # 这次运行里已经问过要不要装 WebView2、没装上：不再问，直接用浏览器
 
+    def warm(self):
+        """后台预热本地面板服务（与托盘初始化并行，减少冷启动等面板首开的时间）。"""
+        def run():
+            with self._lock:
+                if not self._closing:
+                    self._start_server()
+
+        threading.Thread(target=run, name="panel-warm", daemon=True).start()
+
     def open(self, window=True):
         with self._lock:
             if self._closing:
@@ -601,6 +601,8 @@ class PanelServer:
             if url is None or not window:
                 return url
             if self._window is not None and self._window.is_alive():
+                # Windows 把托盘点击的前台权限给了当前进程，面板在另一个进程里。
+                _user32.AllowSetForegroundWindow(self._window.pid)
                 self._focus.set()  # 已经开着：调到最前面
                 return url
             import notice_center  # 新开窗口（不是调到前面）：窗口画的第一页弹公告卡片（2026-12-07 用户定的）
@@ -611,7 +613,7 @@ class PanelServer:
                 return url
             ctx = multiprocessing.get_context("spawn")
             self._focus, queue = ctx.Event(), ctx.Queue()
-            self._window = ctx.Process(target=window_process, args=(url, self._focus, queue), name="evo-window",
+            self._window = ctx.Process(target=webview2.run_window, args=(url, self._focus, queue), name="evo-window",
                                        daemon=True)
             self._window.start()
             evo_usage.mark(self._window.pid, "window")
@@ -665,6 +667,7 @@ class PanelServer:
                 self.log("打开面板失败：本机端口 5000–5019 均无法监听")
                 return None
             threading.Thread(target=self._server.serve_forever, name="panel", daemon=True).start()
+            threading.Thread(target=panel_app.warm_templates, name="panel-templates", daemon=True).start()
             self.url = f"http://127.0.0.1:{self._server.server_port}/"
             self.log(f"面板已启动：{self.url}")
         return self.url
@@ -888,6 +891,8 @@ def main():
             ic.visible = True
             recorder.start()
             listen_for_show(show_window)  # 再次双击 Evo 时弹出窗口
+            if not args.background:
+                panel.open(window=not args.no_window)  # 先弹出窗口，其余低优后台检查随后并行启动
             start_update_checker(log, icon.notify, stop_update_checker,  # 用户同意了才联网检查新版本
                                  UPDATE_FIRST_DELAY_BACKGROUND if args.background else UPDATE_FIRST_DELAY)
             start_notice_checker(log, icon.notify, stop_update_checker,  # 公告：和检查新版本共用一个开关
@@ -896,9 +901,6 @@ def main():
             start_follow_checker(log, icon.notify, stop_update_checker,  # 关注的主播开播通知：玩家打开了才联网
                                  lambda: game_running(recorder.game_names),
                                  FOLLOW_FIRST_DELAY_BACKGROUND if args.background else FOLLOW_FIRST_DELAY)
-            import squad_watch  # 组队大厅：在车上、有申请在等时每 30 秒问一次新消息（不在车上不联网），Apex 开着只响一声
-
-            squad_watch.start(log, icon.notify, stop_update_checker, lambda: game_running(recorder.game_names))
             start_telemetry(log, stop_update_checker,  # 用户同意了才发匿名统计
                             STATS_FIRST_DELAY_BACKGROUND if args.background else STATS_FIRST_DELAY)
             try:  # 绑定了微信小程序才联网，定时上传战绩（cloud_sync.py）。打包时可以去掉它
@@ -914,17 +916,19 @@ def main():
 
             match_sync.start(log, stop_update_checker)
             import pool_leftovers  # 0.8.1–0.8.4 素材池自动上传没传的截图：删掉（Evo 不再自动上传，2026-12-08）
+            import squad_leftovers  # 0.8.3–0.8.5 组队大厅留下的几个小文件、设置、消息：删掉（组队大厅下线了，2026-12-10）
 
             def clean_then_move():  # 先删完再看要不要自动搬数据文件夹，免得搬到一半文件没了
                 pool_leftovers.clean(log)
+                squad_leftovers.clean(log)
                 data_move.watch_auto_move(log, stop_update_checker)  # 数据还在 C 盘旧的默认位置：Apex 没开时自动搬到程序旁边
 
             threading.Thread(target=clean_then_move, name="pool-leftovers", daemon=True).start()
-            if not args.background:
-                panel.open(window=not args.no_window)  # 一打开 Evo 就弹出窗口，而不是只在托盘里
         except Exception:  # noqa: BLE001  打包后没有终端窗口：出错要写进日志，不然什么都看不到
             logger.exception("启动时出错")
 
+    if not args.background:
+        panel.warm()
     icon.run(setup=setup)
     log("Evo 已退出")
 
