@@ -21,6 +21,7 @@ import live_status
 import map_rotation
 import mirrorchyan
 import panel_esports
+import platform_account
 import predator_line
 import recorder  # game_window 本来就带上了它（找窗口），不多占内存
 import screenshots
@@ -120,6 +121,7 @@ def page():
         maps_on=map_rotation.enabled(),
         predator_on=predator_line.enabled(),
         season_cd_on=season_countdown_on(),
+        platform_account_on=platform_account.enabled(),
         sound=sound_view(),
         data_dir=db_path().parent,
         db_file=db_path().name,
@@ -393,4 +395,19 @@ def predator_setting():
     on = request.form.get("on") == "1"
     app_settings.set_value(predator_line.SETTING_KEY, on)
     flash("总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。", "ok")
+    return back_to_page()
+
+
+@bp.post("/settings/platform-account")
+def platform_account_setting():
+    """Steam / EA 平台账号自动识别：首次顶部提示（默认开启）与设置页"常规"开关共用。"""
+    raw = request.form.get("on")
+    if raw not in ("0", "1"):
+        abort(400)
+    on = raw == "1"
+    platform_account.set_enabled(on)
+    if on:
+        flash("已开启自动识别本机 Steam / EA 账号（仅本机只读、单向哈希，不存明文 ID）。", "ok")
+    else:
+        flash("已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。以后可在\"设置\"里重新打开。", "ok")
     return back_to_page()

@@ -9,10 +9,10 @@ import ctypes
 import json
 import threading
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
+import account_store
 import app_settings
 import calibration
 import panel_account
@@ -104,17 +104,25 @@ def _ensure_calibrated(conn, db_key):
         return
 
 
-def db():
-    if "db" not in g:
-        db_key = app.config["DB"]
-        g.db = storage.connect(db_key)
-        if db_key not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
-            _ensure_calibrated(g.db, db_key)
-    return g.db
-
-
 def db_path():
-    return Path(app.config["DB"]).resolve()
+    return account_store.active_db(app.config["DB"]).resolve()
+
+
+def is_demo_db():
+    return account_store.is_demo_db(db_path())
+
+
+def db():
+    current = db_path()
+    if "db" not in g or g.get("db_path") != current:
+        old = g.pop("db", None)
+        if old is not None:
+            old.close()
+        g.db = storage.connect(current)
+        g.db_path = current
+        if current not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
+            _ensure_calibrated(g.db, current)
+    return g.db
 
 
 # ---------- 设置页改了就存、按钮点完跳回原来的页面 ----------
@@ -153,7 +161,7 @@ def account_view():
     if "account_view" in g:
         return g.account_view
     everyone = display_accounts(storage.accounts(db()))
-    view = {"accounts": everyone, "current": None, "all": False, "names": None}
+    view = {"accounts": everyone, "current": None, "all": False, "names": None, "account_id": None}
     if len(everyone) >= 2:
         choice = session.get("account")
         if choice is None:  # 这个窗口里还没选过：账户页"打开 Evo 时先看"（没设就是最近玩过的）
@@ -162,9 +170,22 @@ def account_view():
             view["all"] = True
         else:
             current = next((a for a in everyone if a["id"] == choice), None) or max(everyone, key=lambda a: a["last"])
-            view.update(current=current, names=current["raw"])
+            view.update(current=current, names=current["raw"], account_id=current["id"])
     g.account_view = view
     return view
+
+
+def match_visible(row):
+    """按当前账号视图复核这局是否可见 与列表同一规则"""
+    if row is None:
+        return False
+    acct_id = account_view()["account_id"]
+    if acct_id is None:
+        return True
+    try:
+        return "account_id" in row.keys() and row["account_id"] == acct_id
+    except (TypeError, AttributeError):
+        return False
 
 
 def account_display_names():
@@ -177,13 +198,41 @@ def account_display_names():
 
 
 def display_accounts(accounts):
-    """给账号加 display_name；识别名 name、names、raw 保持原样，继续用于匹配和筛选。"""
+    """给账号加 display_name；识别名 name、names、raw 保持原样，继续用于匹配和筛选。
+    若多个未自定义展示名的账号恰好同名，附带脱敏平台标签便于界面区分。"""
     custom = account_display_names()
-    return [{**a, "display_name": custom.get(str(a["id"])) or a["name"]} for a in accounts]
+    base_labels = {a["id"]: custom.get(str(a["id"])) or a["name"] for a in accounts}
+    counts = {}
+    for label in base_labels.values():
+        counts[label] = counts.get(label, 0) + 1
+    label_platforms = {}
+    for a in accounts:
+        label = base_labels[a["id"]]
+        for ident in a.get("identities") or ():
+            label_platforms[(label, ident["platform"])] = label_platforms.get((label, ident["platform"]), 0) + 1
+    out = []
+    for a in accounts:
+        label = base_labels[a["id"]]
+        if counts[label] > 1 and str(a["id"]) not in custom:
+            idents = a.get("identities") or []
+            if idents:
+                first = idents[0]
+                if label_platforms.get((label, first["platform"]), 0) > 1:
+                    label = f"{label}（{first['label']} · {first['short']}）"
+                else:
+                    label = f"{label}（{first['label']}）"
+            else:
+                label = f"{label}（#{a['id']}）"
+        out.append({**a, "display_name": label})
+    return out
 
 
-def display_player_name(name):
+def display_player_name(name, account_id=None):
     """一个识别名在界面上应显示的账号名；找不到所属账号时照原样显示。"""
+    if account_id is not None:
+        for account in account_view()["accounts"]:
+            if account["id"] == account_id:
+                return account["display_name"]
     if not name:
         return name
     key = storage.name_key(name)

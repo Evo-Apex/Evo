@@ -8,7 +8,7 @@ from flask import Response, abort, render_template, request, url_for
 
 import storage
 from panel_charts import legend_bars, rank_card, rp_chart, rp_sum, stat_cards
-from panel_common import LEGEND_ICONS, Routes, account_view, db, display_player_name, signed
+from panel_common import LEGEND_ICONS, Routes, account_view, db, display_player_name, match_visible, signed
 from panel_ranges import MODES, day_start, today_matches
 from panel_rows import badge_class, dash
 from post_match import in_stats
@@ -140,28 +140,32 @@ def share_name_on():
 @routes.route("/share/match/<int:match_id>.svg")
 def share_match(match_id):
     row = storage.get_match(db(), match_id)
-    if row is None:
+    if row is None or not match_visible(row):
         abort(404)
-    player = display_player_name(row["player_name"]) if share_name_on() else None
+    row_acct = row["account_id"] if "account_id" in row.keys() else None
+    player = display_player_name(row["player_name"], account_id=row_acct) if share_name_on() else None
     return share_svg("match", share_match_card(row, storage.teammates_of(db(), match_id), player))
 
 
 @routes.route("/share/today.svg")
 def share_today():
-    if account_view()["all"]:
+    acct = account_view()
+    if acct["all"]:
         abort(404)  # "全部账号"：几个账号的段位混在一起没有意义
-    names = account_view()["names"]
-    rows = storage.all_matches(db(), names)
+    names, acct_id = acct["names"], acct["account_id"]
+    rows = storage.all_matches(db(), names, account_id=acct_id)
     player = share_player(rows) if share_name_on() else None
-    return share_svg("today", share_today_card(rows, storage.lobby_readings(db(), names), player))
+    return share_svg("today", share_today_card(rows, storage.lobby_readings(db(), names, account_id=acct_id), player))
 
 
 @routes.route("/share/overview.svg")
 def share_overview():
-    if account_view()["all"]:
+    acct = account_view()
+    if acct["all"]:
         abort(404)
     range_key = request.args.get("range") if request.args.get("range") in SHARE_RANGES else "30"
-    names = account_view()["names"]
-    rows = storage.all_matches(db(), names)
+    names, acct_id = acct["names"], acct["account_id"]
+    rows = storage.all_matches(db(), names, account_id=acct_id)
     player = share_player(rows) if share_name_on() else None
-    return share_svg("overview", share_overview_card(rows, storage.lobby_readings(db(), names), range_key, player))
+    return share_svg("overview", share_overview_card(rows, storage.lobby_readings(db(), names, account_id=acct_id),
+                                                     range_key, player))

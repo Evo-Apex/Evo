@@ -134,12 +134,12 @@
       {% if not accounts %}
       <p class="setting-desc accounts-intro">还没认出过游戏账号：打完一局就有。</p>
       {% else %}
-      <p class="setting-desc accounts-intro">Evo 按游戏里显示的玩家名区分游戏账号，不用登录也能管。只差战队标签（如 [DOGE]）、空格或 1 / l / I 的名字自动算同一个；改了名的，认出新名字时会弹窗问你，选错了在这里改。展示名只改 Evo 里的叫法，不影响识别。</p>
+      <p class="setting-desc accounts-intro">Evo 支持按本机 Steam / EA 账号脱敏指纹或游戏内玩家名区分游戏账号，不用登录也能管。同名不同平台号互不串线，同平台改名会自动跟随；同一玩家在 Steam 和 EA 端各形成一个档案时，可在下方手动合并。展示名只改 Evo 里的叫法，不影响识别。</p>
       {% for a in accounts %}
       <div class="account-block">
         <div class="setting-text">
-          <div class="setting-name account-title"><span class="num">{{ a.display_name }}</span>{% if not a.confirmed %} <span class="tag-review">待确认</span>{% endif %}</div>
-          <div class="setting-desc"><span class="num">{{ a.games }}</span> 局 · 最近一局 {{ a.last_text }}</div>
+          <div class="setting-name account-title"><span class="num">{{ a.display_name }}</span>{% if not a.confirmed %} <span class="tag-review">待确认</span>{% endif %}{% for ident in a.identities or [] %} <span class="tag-platform num">{{ ident.label }} · {{ ident.short }}</span>{% endfor %}</div>
+          <div class="setting-desc"><span class="num">{{ a.games }}</span> 局{% if a.packs %} · <span class="num">{{ a.packs }}</span> 次开箱{% endif %} · 最近 {{ a.last_text }}</div>
           {% if a.names|length > 1 or a.display_name != a.name %}
           <div class="setting-desc account-names">游戏里的名字：{{ a.names|join('、') }}</div>
           {% endif %}
@@ -228,6 +228,31 @@
             {% endfor %}
             <option value="all" {{ 'selected' if default_view == 'all' }}>全部游戏账号</option>
           </select>
+        </div>
+      </form>
+      {# 手动合并两个游戏账号（例如同一玩家在 Steam 与 EA 端各形成一个档案时合并为一个固定档案） #}
+      <form method="post" action="{{ url_for('game_accounts.merge_accounts') }}" class="setting name-row" id="merge-account-form"
+            onsubmit="return confirm('确定把选中的源账号合并到目标账号吗？战绩、段位、开箱与平台绑定将合二为一（合并前自动备份数据库）。')">
+        <input type="hidden" name="token" value="{{ token }}">
+        <div class="setting-text">
+          <div class="setting-name" id="merge-account-name">合并两个游戏账号</div>
+          <div class="setting-desc">同一玩家在 Steam 与 EA 端各识别出一个档案时，可在这里合并为同一个账号（合并前自动备份数据库）</div>
+        </div>
+        <div class="setting-actions inline">
+          <select name="source" aria-label="要被合并的源账号">
+            <option value="" selected>源账号</option>
+            {% for a in accounts %}
+            <option value="{{ a.id }}">{{ a.display_name }}</option>
+            {% endfor %}
+          </select>
+          <span class="account-label">并入</span>
+          <select name="target" aria-label="合并到的目标账号">
+            <option value="" selected>目标账号</option>
+            {% for a in accounts if a.confirmed %}
+            <option value="{{ a.id }}">{{ a.display_name }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="btn">合并</button>
         </div>
       </form>
       {# 删除一个游戏账号的所有记录（2026-11-05 用户要的，比如不想要的小号；panel_game_accounts.delete_account）：先选，"删除"才能点，确认框写清楚删谁、几局 #}

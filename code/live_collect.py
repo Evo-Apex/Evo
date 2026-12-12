@@ -61,12 +61,14 @@ import cv2
 import calibration
 import capture
 import evo_usage
+import game_accounts
 import game_window
 import layout
 import match_recording
 import modes
 import game_lang
 import ranks
+import recording_accounts
 import screenshots
 import season_import
 import sounds
@@ -1068,7 +1070,8 @@ class SeasonWatcher:
             self._say(("empty", key), now, f"数据页：{what} 0 局，不记")
             return
         storage.save_season_pending(self.conn, {
-            "player_name": self.owner[0], "season": key[0], "kind": key[1], "season_name": season_name,
+            "player_name": self.owner[0], "account_id": self.post.account_id,
+            "season": key[0], "kind": key[1], "season_name": season_name,
             **values, "approx": sorted(approx), "read_at": f"{now:%Y-%m-%d %H:%M:%S}",
             "review_note": "\n".join(problems) or None})
         self.stored[key] = reading["values"]
@@ -1138,7 +1141,7 @@ class CalibrationAspectWatcher(AspectWatcher):
         return super()._memory_key()
 
 
-def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
+def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
             stop=None, deadline=None, log=print, status=None, keep_all=None, game_aspect=None, usage_root=None):
     """采集主循环：一直截屏、识别、记录，直到下面任何一种情况发生，然后安全收尾（没存完的局存下、释放截屏和识别模型）：
     - stop（threading.Event）被设置：托盘程序在游戏关闭、暂停或退出时用它喊停
@@ -1172,6 +1175,10 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     grab_errors = GrabErrors(log)  # 截屏出错：同一种 1 分钟只写一次
     no_game = NoGameWatch(log)
     slow = SlowFrames(log)  # 处理一张特别慢时写日志：慢在哪几步
+    if db_path is None:
+        import account_store
+
+        db_path = account_store.active_db()
     usage = Usage(log, watch=system_load.Watch(), alert=system_load.FullAlert())
     meter = evo_usage.MatchMeter(usage_root, log, evo_usage.usage_path(db_path))  # 用真的时钟：CPU 占用要按真的时间算
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1334,8 +1341,21 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                          on_official=partial(note_official, "lobby"))
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
     packs = PackWatcher(engine, conn, log, roi_resolver=roi_resolver, auto_calibrator=live_cal)
+    platform_session = game_accounts.PlatformSession(conn, log=log)
+    init_acct, _, _ = platform_session.refresh(in_match=False, force=True, player_name=post.player_name)
+    if init_acct is not None:
+        post.set_account_id(init_acct)
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
-    recording = match_recording.MatchRecorder(log, mode=lambda: post.info.get("mode"))
+    recording = match_recording.MatchRecorder(
+        log,
+        mode=lambda: post.info.get("mode"),
+        account=lambda: recording_accounts.build_account_meta(
+            post.account_id,
+            identity=platform_session.identity,
+            player_name=post.player_name,
+            db_name=db_path.name,
+        ),
+    )
 
     def season_languages():
         nonlocal detector
@@ -1566,6 +1586,10 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 on_summary, on_xp = screen == "summary", screen == "xp"
                 speed.update(screen, in_match.active)  # 读结算画面、大厅时不让 Windows 降频
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
+                if not in_match.active:
+                    acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
+                    if acct_id != post.account_id:  # 关掉平台识别后变 None 时清旧号旧名
+                        post.set_account_id(acct_id)
                 if on_summary or not match_updated:
                     summary.update(on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
                 if summary.saved != hud_counted:  # 又存下一局：这一局里认出过自己的传奇没有（看对局界面的区域好不好用）
@@ -1611,8 +1635,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                     watched_geometry = layout.game_aspect(), layout.bars()
                 # 两次奖励画面必须是新截到的，缓存帧不能参与开箱核对。
                 if feed.fresh:
-                    packs.update(frame, now, player_name=post.player_name, tick=tick, in_match=in_match.active,
-                                 screen=screen, season_importing=seasons.on)
+                    packs.update(frame, now, player_name=post.player_name, account_id=post.account_id,
+                                 tick=tick, in_match=in_match.active, screen=screen, season_importing=seasons.on)
                 slow.lap("数据页、画面比例和开箱")
                 if screen is not None:
                     last_seen, warned = tick, False
@@ -1716,7 +1740,7 @@ def main():
     parser.add_argument("--summary-timeout", type=float, default=10,
                         help="在总结页最多等几秒让数字读全，超时就先存下并标记待确认（默认 10）")
     parser.add_argument("--minutes", type=float, default=240, help="最多运行几分钟（默认 240）")
-    parser.add_argument("--db", type=Path, default=storage.DB_PATH, help="数据库文件（默认 data/evo.db）")
+    parser.add_argument("--db", type=Path, default=None, help="数据库文件（默认按当前登录的 Evo 账户选库：未登录用 data/evo.db，登录后用该账户的库）")
     args = parser.parse_args()
 
     print("按 Ctrl+C 停止。\n")

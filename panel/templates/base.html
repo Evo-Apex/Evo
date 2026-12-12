@@ -245,6 +245,29 @@
   </div>
 </section>
 {% endif %}
+{% if ask_platform_account %}
+{# 第一次打开时提示一次：本机只读识别 Steam / EA 账号默认开启，便于区分同名号与开箱/录像归属；可随时在设置页关闭（platform_account.py） #}
+<section class="card ask-card" aria-labelledby="h-ask-platform-account">
+  <div class="ask-text">
+    <h2 id="h-ask-platform-account">已默认开启 Steam / EA 本机账号识别</h2>
+    <p class="setting-desc">Evo 仅在本机只读查看当前登录的 Steam / EA 客户端账号状态（不改客户端文件、不碰游戏进程、不读登录凭证），并立即转为不可逆的单向哈希用于区分同名账号，不保存明文 ID，也不随匿名统计上传。你可以点“保持开启”，或现在直接关闭，以后随时可在<a class="text-link" href="{{ url_for('settings.page') }}#platform-account">设置页</a>更改。</p>
+  </div>
+  <div class="ask-actions">
+    <form method="post" action="{{ url_for('settings.platform_account_setting') }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="on" value="1">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+      <button type="submit" class="btn btn-primary">保持开启</button>
+    </form>
+    <form method="post" action="{{ url_for('settings.platform_account_setting') }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="on" value="0">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+      <button type="submit" class="btn">关闭</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 {% if ask_source %}
 {# "你是从哪儿知道 Evo 的"（2026-11-30）：开了匿名统计的人，在总览页顶部问一次（前面的提问都答完了才问，一次只问一件事）。
    点一个选项就提交；"跳过"以后不再问。选项都是一样的普通按钮（不引导点哪一个），放不下时换行；答案跟日活一起发（telemetry.py） #}

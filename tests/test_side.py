@@ -264,7 +264,7 @@ def main():
     out[f"/stats/legends 跳过无关队友与武器表查询（status={resp_leg.status_code}, mates={len(mates_calls)}, weapons={len(weapon_calls)}）"] = (
         resp_leg.status_code == 200 and len(mates_calls) == 0 and len(weapon_calls) == 0)
 
-    panel_common._CLEARED.discard(db)
+    panel_common._CLEARED.discard(db.resolve())  # _CLEARED 的键是 db_path() 解析后的路径
     cal_calls = []
     real_clear = calibration.clear_old_flags
 

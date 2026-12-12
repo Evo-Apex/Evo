@@ -76,6 +76,8 @@ from pathlib import Path
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
 
+import account
+import account_store
 import app_settings
 import data_move
 import highlights
@@ -84,8 +86,9 @@ import obs_control
 import obs_engine
 import paths
 import recorder
+import recording_accounts
 import storage
-from panel_common import LEGEND_ICONS, screen_size
+from panel_common import LEGEND_ICONS, account_view, screen_size
 from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
@@ -219,8 +222,12 @@ def load(video):
         meta = {}
     started = _started(video, meta)
     duration = meta.get("duration") or recorder.mp4_duration(video) or 0
+    if not isinstance(duration, (int, float)):
+        duration = 0
+    # sidecar 改坏了按没有处理 不让列表页整体报错
+    raw_events = meta.get("events") if isinstance(meta.get("events"), list) else []
     events = []
-    for e in sorted(meta.get("events", []), key=lambda e: e.get("t") or 0):  # 击杀是赛后才补进去的，按时间排
+    for e in sorted((e for e in raw_events if isinstance(e, dict)), key=lambda e: e.get("t") or 0):  # 击杀是赛后才补进去的，按时间排
         if e.get("kind") in EVENTS and isinstance(e.get("t"), (int, float)):
             label, css = EVENTS[e["kind"]]
             if e["kind"] in ("kill", "assist") and (e.get("count") or 1) > 1:  # 一下子多了几个（两次截图之间连着两个）
@@ -230,11 +237,17 @@ def load(video):
                            "t": e["t"], "clock": clock(e["t"]), "label": label, "css": css,
                            "left": min(100.0, max(0.0, e["t"] / duration * 100)) if duration else 0})
     marks = group_marks(events, duration)
-    outages = [{"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a}
-               for a, b in meta.get("outages", []) if duration and b > a]
-    legend = (meta.get("match") or {}).get("legend")
+    raw_outages = meta.get("outages") if isinstance(meta.get("outages"), list) else []
+    outages = []
+    for item in raw_outages:
+        if isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(x, (int, float)) for x in item):
+            a, b = item
+            if duration and b > a:
+                outages.append({"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a})
+    match_meta = meta.get("match") if isinstance(meta.get("match"), dict) else {}
+    legend = match_meta.get("legend")
     # 高光片段：开始时刻、"哪一局"都按整局算（和战绩对上、和整局归成一组）
-    hl = meta["highlight"] if highlights.is_clip(meta) else None
+    hl = meta["highlight"] if highlights.is_clip(meta) and isinstance(meta.get("highlight"), dict) else None
     span = (hl.get("of_duration") if hl else None) or duration
     clip = None
     if hl:
@@ -250,13 +263,14 @@ def load(video):
     group = f"{full.parent.name}/{full.stem}"
     return {
         "id": f"{video.parent.name}/{video.stem}", "path": video, "started": started,
-        "end": started + timedelta(seconds=(meta.get("first_frame") or 0) + span),
+        "end": started + timedelta(seconds=((meta.get("first_frame") if isinstance(meta.get("first_frame"), (int, float)) else 0) + span)),
         "when": when_text(started), "duration": duration, "clock": clock(duration),
         "size": video.stat().st_size, "size_text": size_text(video.stat().st_size),
         "legend": legend, "title": legend or "录像", "unfinished": "_未完成" in video.stem,
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
         "embedded": bool((meta.get("obs") or {}).get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
         "events": events, "marks": marks, "outages": outages, "match": None,
+        "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "clip": clip, "group": group,
     }
 
@@ -323,8 +337,15 @@ def entries():
 
 
 def _db():
-    if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+    import account_store
+
+    current = account_store.active_db(current_app.config["DB"]).resolve()
+    if "db" not in g or g.get("db_path") != current:
+        old = g.pop("db", None)
+        if old is not None:
+            old.close()
+        g.db = storage.connect(current)  # panel_app 在请求结束时关掉
+        g.db_path = current
     return g.db
 
 
@@ -335,7 +356,7 @@ def attach_matches(items):
     lo = min(r["started"] for r in items)
     hi = max(r["end"] for r in items) + MATCH_SLACK
     rows = _db().execute(
-        "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at FROM matches "
+        "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at, account_id, player_name FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
     for r in items:
@@ -350,6 +371,7 @@ def attach_matches(items):
             m = best[1]
             r["match"] = {"id": m["match_id"], "placement": m["placement"], "kills": m["kills"],
                           "damage": m["damage"], "mode": MODES.get(m["mode"]), "map": m["map"]}
+            r["match_account"] = {"account_id": m["account_id"], "player_name": m["player_name"]}
             r["legend"] = r["legend"] or m["legend"]
             r["title"] = r["legend"] or "录像"
     return items
@@ -417,7 +439,7 @@ FILTER_KINDS = (("", "全部"), ("clips", "有高光"), ("edits", "有剪辑"), 
 # 名次、击杀、伤害区间（PR #120）：(对上的战绩里的哪一项, 下限的网址参数, 上限的网址参数, 能填的最小, 最大)
 RANGE_FIELDS = (("placement", "pmin", "pmax", 1, 60), ("kills", "kmin", "kmax", 0, 999), ("damage", "dmin", "dmax", 0, 999999))
 # 列表的筛选条件都有哪些网址参数：进播放页、在播放页里点来点去都带着，回列表还是同样的筛选（list_args）
-LIST_KEYS = ("favorites", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
+LIST_KEYS = ("favorites", "unowned", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
 
 
 def is_favorite(card):
@@ -530,6 +552,51 @@ def filter_options(cards, cond):
     return {"legends": legends, "modes": modes, "maps": maps}
 
 
+def _is_isolated_db():
+    """当前库是已登录账户自己的隔离库时为真"""
+    path = account_store.active_db(current_app.config["DB"])
+    owner = account_store.isolated_owner(path)
+    me = account.state()
+    return bool(owner and me and me.get("id") == owner)
+
+
+def _account_scope_cards(cards, *, only_unowned=False):
+    view = account_view()
+    db_name = account_store.active_db(current_app.config["DB"]).name
+    return recording_accounts.filter_cards_for_view(cards, view, db_name=db_name, only_unowned=only_unowned,
+                                                   isolated=_is_isolated_db())
+
+
+def _recording_visible(path):
+    """按当前账号视图复核录像是否可见 与列表同一规则"""
+    if path is None:
+        return False
+    target = Path(path)
+    # 整组解析 片段先归到整局 整局已删经组内片段解析
+    try:
+        full = recorder.group_path(target, highlights.read_meta(target)) if target.is_file() else target
+    except Exception:  # noqa: BLE001 sidecar 损坏时按 target 本身找组
+        full = target
+    files = group_files(full) or group_files(target)
+    if not files:
+        return False
+    try:
+        items = [load(f) for f in files]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    cards = groups(attach_matches(items))
+    if not cards:
+        return False
+    view = account_view()
+    db_name = account_store.active_db(current_app.config["DB"]).name
+    acct_id, foreign = recording_accounts.AccountResolver(
+        view["accounts"], db_name=db_name, isolated=_is_isolated_db()).resolve_card(cards[0])
+    if foreign:
+        return False
+    target_id = view.get("account_id")
+    return target_id is None or acct_id == target_id
+
+
 @bp.route("/recordings")
 def page():
     """列表：先按 beta（PR #84）的收藏筛选（`?favorites=1`），再按我们自己的筛选条件（type / from / to / days /
@@ -541,12 +608,16 @@ def page():
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
-    cards, unreadable = _cards(items, favorites_only)
+    view = account_view()
+    only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
+    raw_cards, unreadable = _cards(items, favorites_only)
+    cards, unowned_count, _ = _account_scope_cards(raw_cards, only_unowned=only_unowned)
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     shown = [_decorate(c) for c in cards if card_matches(c, cond)]
     total = sum(r["size"] for r in items)
     limit = limit_gb()
+    default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
@@ -554,16 +625,44 @@ def page():
                            kinds=[(key, name, filter_href({"type": key}), key == cond["type"])
                                   for key, name in FILTER_KINDS],
                            quick=[(f"{d} 天", filter_href({"days": d, "from": None, "to": None})) for d in QUICK_DAYS],
-                           clear_href=url_for("recordings.page", favorites=_favorites_filter()),
+                           clear_href=url_for("recordings.page", favorites=_favorites_filter(),
+                                              unowned="1" if only_unowned else None),
                            # 列表头的"全部 / 只看收藏"带着现在的筛选条件（反过来筛选表单带着 favorites=1）：
                            # 两边换来换去不丢条件（2026-12-08 审 PR #103，docs/面板.md 写的"URL 上一起带着"）
                            all_href=filter_href({"favorites": None}), fav_href=filter_href({"favorites": "1"}),
+                           unowned_count=unowned_count, only_unowned=only_unowned,
+                           unowned_href=filter_href({"unowned": "1", "favorites": None}),
+                           owned_href=filter_href({"unowned": None}),
+                           default_claim_id=default_claim["id"] if default_claim else None,
                            # 会回到列表的表单都带这一页的网址（list_back 只认 /recordings 开头）
                            list_url=request.full_path.rstrip("?"),
                            choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
                            enabled=bool(app_settings.get("recording_enabled")),
                            favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
                            **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+
+
+@bp.post("/recordings/claim-unowned")
+def claim_unowned():
+    view = account_view()
+    target = next((a for a in view["accounts"] if str(a["id"]) == request.form.get("account", "")), None)
+    if target is None:
+        flash("请选择要认领到的游戏账号。", "error")
+        return redirect(list_back())
+    db_name = account_store.active_db(current_app.config["DB"]).name
+    _, _, unowned_ids = recording_accounts.filter_cards_for_view(
+        groups(attach_matches(entries())), view, db_name=db_name, isolated=_is_isolated_db())
+    picked = request.form.get("g", "").strip()
+    targets = [picked] if picked and picked in unowned_ids else ([] if picked else unowned_ids)
+    moved = recording_accounts.claim_groups(
+        targets, target, folder=folder(), db_name=db_name, resolve_group_files=group_files,
+        resolver=recording_accounts.AccountResolver(view["accounts"], db_name=db_name, isolated=_is_isolated_db()),
+    )
+    if moved:
+        flash(f"已将 {moved} 局未归属录像认领到 {target['display_name']}。", "ok")
+    else:
+        flash("没有待认领的未归属录像。", "info")
+    return redirect(list_back())
 
 
 def _cards(items, favorites_only=False):
@@ -653,12 +752,15 @@ def export_json():
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
+    only_unowned = bool(account_view()["accounts"]) and request.args.get("unowned") == "1"
     picked = list(dict.fromkeys(request.args.getlist("g")))
     if picked:
-        by_group = {c["group"]: c for c in _cards(items)[0]}
+        scoped, _, _ = _account_scope_cards(_cards(items)[0], only_unowned=only_unowned)
+        by_group = {c["group"]: c for c in scoped}
         chosen = [by_group[gid] for gid in picked if gid in by_group]
     else:
-        chosen = [c for c in _cards(items, favorites_only)[0] if card_matches(c, cond)]
+        scoped, _, _ = _account_scope_cards(_cards(items, favorites_only)[0], only_unowned=only_unowned)
+        chosen = [c for c in scoped if card_matches(c, cond)]
     if not chosen:
         flash("没有可导出的录像。", "error")
         return redirect(filter_href({"g": None}))
@@ -688,7 +790,7 @@ def list_args():
     out = {}
     for key in LIST_KEYS:
         value = (request.values.get(key) or "").strip()
-        if value and (key != "favorites" or value == "1"):
+        if value and (key not in ("favorites", "unowned") or value == "1"):
             out[key] = value
     return out
 
@@ -717,9 +819,15 @@ def favorite():
         abort(400)
     full = _inside(request.form.get("g"))
     back = list_back()  # 星标以后回到同样的筛选（表单带着这一页的网址；没带就照旧的收藏筛选）
+    if full is None or not _recording_visible(full):
+        flash("找不到这局录像（可能已经删掉了）。", "error")
+        return redirect(back)
     try:
         if full is not None and full.parent.parent.is_dir():
             with recorder.library_lock(full):
+                if not _recording_visible(full):  # 锁内再核 间隙里被认领走的组不打星
+                    flash("找不到这局录像（可能已经删掉了）。", "error")
+                    return redirect(back)
                 if recorder.group_path(full, highlights.read_meta(full)) == full and group_files(full):
                     if state == "1":
                         full.parent.mkdir(exist_ok=True)
@@ -741,7 +849,7 @@ def _full_path(item):
 @bp.route("/recordings/watch")
 def watch():
     video = resolve(request.args.get("v"))
-    if video is None:
+    if video is None or not _recording_visible(video):
         flash(RECORDING_GONE, "error")
         return redirect(url_for("recordings.page", **list_args()))
     item = _decorate(attach_matches([load(video)])[0])
@@ -778,7 +886,7 @@ def save_clips():
     """整局录像上的"保存高光"：按设置页现在勾的事件、前后秒数切，整局留着。已经存过的不再切（2026-11-21 用户定的：按钮不能点）。"""
     rid = request.form.get("v")
     path = resolve(rid)
-    if path is None:
+    if path is None or not _recording_visible(path):
         flash("找不到这个录像（可能已经删掉了）。", "error")
         return redirect(url_for("recordings.page", **list_args()))
 
@@ -803,7 +911,7 @@ def save_edit():
     成了 {"ok": true, "url": 新剪辑的播放页}（页面跳过去，那里写着剪好了），不成 {"ok": false, "error": 原因}（挑好的几段留在页面上）。"""
     rid = request.form.get("v")
     path = resolve(rid)
-    if path is None:
+    if path is None or not _recording_visible(path):
         return jsonify({"ok": False, "error": "找不到这个录像（可能已经删掉了）"}), 404
     try:
         pieces = json.loads(request.form.get("pieces") or "null")
@@ -823,7 +931,7 @@ def save_edit():
 @bp.route("/recordings/video")
 def video():
     path = resolve(request.args.get("v"))
-    if path is None:
+    if path is None or not _recording_visible(path):
         abort(404)
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
@@ -831,7 +939,7 @@ def video():
 @bp.route("/recordings/thumb")
 def thumb():
     path = resolve(request.args.get("v"))
-    if path is None:
+    if path is None or not _recording_visible(path):
         abort(404)
     jpg = path.with_suffix(".jpg")
     if not jpg.exists():  # 录完时没截成（或者是以前的录像）：现在截一张存着
@@ -867,11 +975,14 @@ def delete():
     """删除一个录像文件（播放页的"删除"）。只删电脑上的 MP4 和同名的 .json、.jpg：数据库里的那一局一行都不动
     （见 RECORDING_GONE）。要删战绩得去战绩页那局点"删除这一局"（panel_app.delete）。"""
     path = resolve(request.form.get("v"))
-    if path is None:
+    if path is None or not _recording_visible(path):
         flash(RECORDING_GONE, "error")
         return redirect(url_for("recordings.page", **list_args()))
     try:
         with recorder.library_lock(path):
+            if not _recording_visible(path):  # 锁内再核 间隙里被认领走的组不删
+                flash(RECORDING_GONE, "error")
+                return redirect(url_for("recordings.page", **list_args()))
             full = recorder.group_path(path, highlights.read_meta(path))
             _delete_video(path)
             _clear_empty_favorite(full)
@@ -912,6 +1023,8 @@ def _delete_group(gid, skip_protected=False):
             videos = group_files(full)
             if not videos:
                 return None, 0, []
+            if not _recording_visible(full):
+                return None, 0, []  # 锁内复核 间隙里被认领走的组不删
             for video in videos:
                 try:
                     size = video.stat().st_size
@@ -946,6 +1059,8 @@ def delete_many():
     cuts = []
     for gid in dict.fromkeys(request.form.getlist("g")):
         full = _inside(gid)
+        if full is None or not _recording_visible(full):
+            continue  # 不在当前视图的录像跳过 不越界删
         if protect and full is not None and _favorite_or_unknown(full):
             favorites += 1
             continue
@@ -1016,8 +1131,10 @@ def _range_aside(favorites, cuts, stale=0):
 
 
 def _range_cards(start, end):
-    """开始时刻落在 start…end（含当天）里的卡片：按录像文件夹重新找（entries / groups），不看页面传的 id 里写了什么。"""
-    return [c for c in groups(attach_matches(entries())) if start <= c["started"].date() <= end]
+    """开始时刻落在 start…end（含当天）里的卡片：按录像文件夹重新找并限定在当前游戏账号范围。"""
+    only_unowned = bool(account_view()["accounts"]) and request.values.get("unowned") == "1"
+    scoped, _, _ = _account_scope_cards(groups(attach_matches(entries())), only_unowned=only_unowned)
+    return [c for c in scoped if start <= c["started"].date() <= end]
 
 
 @bp.post("/recordings/delete-range")
@@ -1136,7 +1253,7 @@ def show():
             os.startfile(base)
         else:
             path = resolve(rid)
-            if path is None:
+            if path is None or not _recording_visible(path):
                 flash("找不到这个录像（可能已经删掉了）。", "error")
                 return redirect(url_for("recordings.page"))
             try:

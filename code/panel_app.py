@@ -60,6 +60,7 @@ import panel_stats
 import panel_tools
 import panel_ui_calibration
 import panel_update
+import platform_account
 import storage
 import telemetry
 import update_check
@@ -68,7 +69,8 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
     import panel_cloud  # ：没有就不显示这一块
 except ImportError:
     panel_cloud = None
-from panel_common import NAV, account_view, autosave, back_to_page, db, db_path, time_text
+from panel_common import (NAV, account_view, autosave, back_to_page, db, db_path,
+                          is_demo_db, time_text)
 from panel_ranges import DEFAULT_RANGE
 from panel_settings import FEEDBACK_GROUP, season_countdown, sidebar_auto_seconds
 from panel_update import notice_center_view
@@ -242,6 +244,12 @@ def template_globals():
     ask_update = not ask_old and app_settings.get("update_auto") is None
     ask_start = not ask_old and not ask_update and ask_autostart()
     ask_desk = not ask_old and not ask_update and not ask_start and installed.ask_desktop()
+    ask_stats = (not ask_old and not ask_update and not ask_start and not ask_desk
+                 and telemetry.consent() is None)
+    ask_src = (request.endpoint == "overview" and not ask_old and not ask_update and not ask_start
+               and not ask_desk and not ask_stats and telemetry.ask_source())
+    ask_platform = (not ask_old and not ask_update and not ask_start and not ask_desk
+                    and not ask_stats and not ask_src and platform_account.needs_prompt())
     return {
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
@@ -249,8 +257,8 @@ def template_globals():
         "token": app.config["TOKEN"],
         "cal_onboarding": panel_ui_calibration.build_calibration_status(),
         "sidebar_auto_seconds": sidebar_auto_seconds(),
-        "is_demo": Path(app.config["DB"]).name != storage.DB_PATH.name,
-        "db_name": Path(app.config["DB"]).name,
+        "is_demo": is_demo_db(),
+        "db_name": db_path().name,
         "nav": nav_items(),
         "switch": page_switch(),
         "default_range": DEFAULT_RANGE,  # 范围按钮：默认的那个不写进网址（_range.html）
@@ -263,11 +271,11 @@ def template_globals():
         # 压缩包版一键更新以后原地变成了安装版：问一次要不要桌面快捷方式（2026-11-30 用户定的；见 installed.py）
         "ask_desktop": ask_desk,
         # 匿名统计：前面的都回答了以后再问（默认不发；见 telemetry.py）
-        "ask_telemetry": (not ask_old and not ask_update and not ask_start and not ask_desk
-                          and telemetry.consent() is None),
+        "ask_telemetry": ask_stats,
+        # 自动识别 Steam / EA 账号：默认开启，首次打开提示一次并可随时关闭（见 platform_account.py）
+        "ask_platform_account": ask_platform,
         # "你是从哪儿知道 Evo 的"（2026-11-30）：开了匿名统计、还没答过的，在总览页顶部问一次（前面的提问都答完了才问）
-        "ask_source": (request.endpoint == "overview" and not ask_old and not ask_update and not ask_start
-                       and not ask_desk and telemetry.ask_source()),
+        "ask_source": ask_src,
         "source_options": SOURCE_LABELS,
         # 匿名统计开着、在 Evo 窗口里：页面在后台报这一页在前台的秒数（base.html 的脚本；telemetry.add_activity）
         "activity_page": activity_page(),
@@ -313,6 +321,7 @@ def ask_autostart():
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+panel_seasons.account_id_fn = lambda: account_view()["account_id"]
 panel_packs.account_view = account_view
 panel_packs.db = db
 
@@ -398,7 +407,7 @@ def embed_icon():
 
 def usage_card():
     """右上角「Evo 占用」要的东西（evo_usage.card）：现在的，和最近几局对局中的平均。"""
-    return evo_usage.card(app.config["DB"])
+    return evo_usage.card(db_path())
 
 
 @app.get("/usage")

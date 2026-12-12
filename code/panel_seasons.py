@@ -12,33 +12,42 @@
 这个文件不加载识别用的库。模板 panel/templates/seasons.html，规则见 docs/面板.md"赛季页"。
 """
 
-from pathlib import Path
-
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 import season_import
+import account_store
 import storage
 from season_rules import DECIMALS, FIELDS, LABELS, issues, rates
 
 bp = Blueprint("seasons", __name__)
 account_names = None  # panel_app 设：现在看的账号用过的名字（None = 不分账号），见 panel_common.account_view
+account_id_fn = None  # panel_app 设：现在看的游戏账号 ID（优先于名字筛选，避免同名账号串线）
 KIND_TEXT = {"all": "全部", "ranked": "排位", "career": "生涯合计"}
 GRID = (FIELDS[:5], FIELDS[5:10], FIELDS[10:])  # 输入框三行五列
 
 
 def _db():
-    if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+    current = account_store.active_db(current_app.config["DB"]).resolve()
+    if "db" not in g or g.get("db_path") != current:
+        old = g.pop("db", None)
+        if old is not None:
+            old.close()
+        g.db = storage.connect(current)  # panel_app 在请求结束时关掉
+        g.db_path = current
     return g.db
 
 
 def _is_demo():
-    return Path(current_app.config["DB"]).name != storage.DB_PATH.name
+    return account_store.is_demo_db(account_store.active_db(current_app.config["DB"]))
 
 
 def _mine(rows):
-    """只留现在看的账号的（按名字，不管空格和战队标签：数据页上的名字不带标签，对局里的带）。"""
+    """只留现在看的账号的 按 account_id 精准筛选"""
+    acct_id = account_id_fn() if account_id_fn else None
     names = account_names() if account_names else None
+    if acct_id is not None:
+        # 具体账号只认精确命中的行 未归属同名行不放行
+        return [r for r in rows if "account_id" in r.keys() and r["account_id"] == acct_id]
     if names is None:
         return rows
     keys = {storage.untagged_key(n) for n in names}
@@ -175,6 +184,9 @@ def save(stat_id):
     if row is None:
         flash("这一项已经不在了（可能刚被删掉）", "error")
         return _back()
+    if not _mine([row]):
+        flash("这一项不在当前查看的账号里，不能保存。", "error")
+        return _back()
     values, problem = _form_values()
     if problem:
         flash(f"没保存（{title(row)}）：{problem}", "error")
@@ -199,6 +211,9 @@ def save_clean():
 @bp.post("/seasons/<int:stat_id>/delete")
 def delete(stat_id):
     row = _db().execute("SELECT * FROM season_stats WHERE stat_id = ?", (stat_id,)).fetchone()
+    if row is not None and not _mine([row]):
+        flash("这一项不在当前查看的账号里，不能删除。", "error")
+        return _back()
     if row is not None:
         storage.delete_season(_db(), stat_id)
         flash(f"已删除：{title(row)}", "ok")

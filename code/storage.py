@@ -12,12 +12,15 @@
 
 import argparse
 import csv
+import itertools
 import logging
 import re
 import sqlite3
+from contextlib import contextmanager
 from difflib import SequenceMatcher
 from pathlib import Path
 
+import game_accounts
 import modes
 import pack_storage
 from paths import DB_PATH
@@ -25,7 +28,7 @@ from paths import DB_PATH
 log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.6"
-SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
+SCHEMA_VERSION = 11  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -56,6 +59,7 @@ COLUMNS = {
     "evidence_path": "TEXT",  # 总结页截图的路径
     "app_version": "TEXT",
     "edited": "TEXT",  # 用户在战绩页改过哪几项（列名，逗号分隔，如 placement,damage；只记改了哪项，不记原来的值）
+    "account_id": "INTEGER",  # 所属游戏账号固定编号（game_accounts.account_id；旧局/未归属为 NULL）
 }
 
 # 账号对照表：一个名字一行，同一个账号的几个名字（改过名）account_id 相同。
@@ -109,7 +113,8 @@ LOBBY_TABLE = """CREATE TABLE IF NOT EXISTS lobby_readings (
   rank_tier TEXT,  -- 段位，如 钻石
   rank_division TEXT,  -- 段，如 II（大师、猎杀者没有）
   rank_progress INTEGER,  -- 段内的排位点数，如 868
-  score INTEGER  -- 换算成的总分（见 ranks.score），如 14868
+  score INTEGER,  -- 换算成的总分（见 ranks.score），如 14868
+  account_id INTEGER
 )"""
 
 # 武器：一局里每一段拿在手上的武器（对局中右下角的图标认的，见 weapons.py），一段一行（2026-10-24 用户决定）。
@@ -156,7 +161,8 @@ SEASON_TABLE = """CREATE TABLE IF NOT EXISTS season_stats (
   read_at TEXT NOT NULL,  -- 读的时间
   status TEXT NOT NULL,  -- pending = 待核对；saved = 已保存
   review_note TEXT,  -- 读的时候对不上的地方（如"伤害 ÷ 比赛 ≠ 平均伤害"），一句一行
-  edited TEXT  -- 核对时改过哪几项（列名，逗号分隔）
+  edited TEXT,  -- 核对时改过哪几项（列名，逗号分隔）
+  account_id INTEGER
 )"""
 
 # 旧数据库怎么升级：版本号 → 升到这个版本要做的事（SQL，或者 ("加列", 表, 列, 类型)）。只加列、加表，已有的数据不动
@@ -173,6 +179,7 @@ MIGRATIONS = {
     8: [WEAPON_TABLE],  # 2026-10-24 武器：每一段拿在手上的武器（数据页"最常用武器"）
     9: [SEASON_TABLE],  # 2026-11-01 历史赛季：游戏里数据页上每个赛季的合计
     10: [pack_storage.init_pack_tables],  # 开箱流水和各箱型汇总
+    11: [game_accounts.migrate_v11],  # 游戏账号固定档案、Steam/EA 平台绑定与四表 account_id 回填
 }
 
 
@@ -192,6 +199,34 @@ def _migrate(conn, step):
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
+_SP_COUNTER = itertools.count(1)
+
+
+@contextmanager
+def _savepoint_tx(conn):
+    """无事务时 BEGIN IMMEDIATE 已在事务中用 SAVEPOINT 嵌套不误提交不冲外层"""
+    if conn.in_transaction:
+        name = f"evo_sp{next(_SP_COUNTER)}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+            raise
+        else:
+            conn.execute(f"RELEASE {name}")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+
+
 def _upgrade(conn):
     """新数据库建表；旧数据库按 MIGRATIONS 一步步升级到 SCHEMA_VERSION。
     先锁住数据库再看版本号：面板和记录程序同时打开一个旧数据库时，只会升级一次；中途出错就整个撤回。"""
@@ -208,6 +243,7 @@ def _upgrade(conn):
             conn.execute(WEAPON_TABLE)
             conn.execute(SEASON_TABLE)
             pack_storage.init_pack_tables(conn)
+            game_accounts.init_tables(conn)
         else:
             for v in range(version + 1, SCHEMA_VERSION + 1):
                 for step in MIGRATIONS[v]:
@@ -227,13 +263,25 @@ def connect(db_path=DB_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
+    conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
     conn.execute("PRAGMA busy_timeout = 10000")
     if _version(conn) < SCHEMA_VERSION:
         _upgrade(conn)
     # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
     # 表已经在时 CREATE TABLE IF NOT EXISTS 什么都不做，也不写数据库。
+    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到
+    needs_repair = not (
+        game_accounts._has_table(conn, "game_accounts")
+        and game_accounts._has_column(conn, "matches", "account_id")
+        and game_accounts._has_column(conn, "lobby_readings", "account_id")
+        and game_accounts._has_column(conn, "season_stats", "account_id")
+        and game_accounts._has_column(conn, "pack_batches", "account_id")
+    )
     pack_storage.init_pack_tables(conn)
-    conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
+    game_accounts.init_tables(conn)
+    if needs_repair:
+        sync_names(conn)
+        game_accounts.backfill_legacy_accounts(conn)
     return conn
 
 
@@ -253,9 +301,10 @@ def recent_matches(conn, limit=20):
     return conn.execute("SELECT * FROM matches ORDER BY match_id DESC LIMIT ?", (limit,)).fetchall()
 
 
-def _where(mode=None, only_review=False, legend=None, names=None, between=None):
+def _where(mode=None, only_review=False, legend=None, names=None, between=None, account_id=None):
     """把筛选条件拼成 SQL 的 WHERE 部分。值用 ? 占位，单独传入。
-    names：只要这几个玩家名的局（一个账号用过的所有写法，见 accounts 的 raw）；None = 不按账号分。
+    account_id：只看这个固定游戏账号编号的局（优先于 names，同名不同 Steam/EA 账号互不串）；
+    names：兼容旧调用，只要这几个玩家名的局；None = 不按账号分。
     between：(开始, 结束) 只要这段时间里结束的局（结束为 None = 到现在；战绩页按赛季筛选，见 seasons.bounds）。
     mode：modes.MODES 里的一个（"other" 其他 = 没认出模式的和别的玩法，见 modes.group）。"""
     clauses, params = [], []
@@ -265,7 +314,10 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None):
         if between[1] is not None:
             clauses.append("ended_at < ?")
             params.append(between[1])
-    if names is not None:
+    if account_id is not None:
+        clauses.append("matches.account_id = ?")
+        params.append(account_id)
+    elif names is not None:
         clauses.append(f"player_name IN ({', '.join('?' for _ in names)})" if names else "0")
         params.extend(names)
     if mode:
@@ -280,9 +332,10 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None):
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
-def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None):
+def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None,
+                  account_id=None):
     """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。between：见 _where。"""
-    where, params = _where(mode, only_review, legend, names, between)
+    where, params = _where(mode, only_review, legend, names, between, account_id=account_id)
     rows = conn.execute(
         f"SELECT * FROM matches{where} ORDER BY ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
@@ -291,9 +344,9 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
     return rows, total
 
 
-def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None):
+def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None, account_id=None):
     """这一局在同条件列表（按 ended_at DESC, match_id DESC 排）里排第几（从 0 起）；不在结果里返回 None。"""
-    where, params = _where(mode, only_review, legend, names, between)
+    where, params = _where(mode, only_review, legend, names, between, account_id=account_id)
     row = conn.execute(
         f"SELECT pos FROM ("
         f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"
@@ -304,29 +357,29 @@ def match_index(conn, match_id, mode=None, only_review=False, legend=None, names
     return row[0] if row else None
 
 
-def all_matches(conn, names=None):
-    """所有对局（names：只要这几个玩家名的），按时间从早到晚（总览页算统计、画走势图用）。"""
-    where, params = _where(names=names)
+def all_matches(conn, names=None, account_id=None):
+    """所有对局，按时间从早到晚（总览页算统计、画走势图用）。"""
+    where, params = _where(names=names, account_id=account_id)
     return conn.execute(f"SELECT * FROM matches{where} ORDER BY ended_at, match_id", params).fetchall()
 
 
-def all_teammates(conn, names=None):
-    """所有对局的队友（names：只要这几个玩家名的局），按对局时间从早到晚（数据页"常一起玩的队友"用）。"""
-    where, params = _where(names=names)
+def all_teammates(conn, names=None, account_id=None):
+    """所有对局的队友，按对局时间从早到晚（数据页"常一起玩的队友"用）。"""
+    where, params = _where(names=names, account_id=account_id)
     return conn.execute(f"SELECT teammates.* FROM teammates JOIN matches USING (match_id){where} "
                         "ORDER BY ended_at, match_id", params).fetchall()
 
 
-def count_review(conn, names=None):
-    where, params = _where(only_review=True, names=names)
+def count_review(conn, names=None, account_id=None):
+    where, params = _where(only_review=True, names=names, account_id=account_id)
     return conn.execute(f"SELECT COUNT(*) FROM matches{where}", params).fetchone()[0]
 
 
-def distinct_values(conn, column, names=None):
-    """某一列出现过的所有不同取值（比如所有用过的传奇），用于筛选下拉框。names：只看这几个玩家名的局。"""
+def distinct_values(conn, column, names=None, account_id=None):
+    """某一列出现过的所有不同取值（比如所有用过的传奇），用于筛选下拉框。"""
     if column not in COLUMNS:
         raise ValueError(column)
-    where, params = _where(names=names)
+    where, params = _where(names=names, account_id=account_id)
     rows = conn.execute(f"SELECT DISTINCT {column} FROM matches{where}{' AND' if where else ' WHERE'} "
                         f"{column} IS NOT NULL ORDER BY {column}", params)
     return [r[0] for r in rows]
@@ -393,9 +446,9 @@ def weapon_holds_of(conn, match_id):
     return conn.execute("SELECT * FROM weapon_holds WHERE match_id = ? ORDER BY start_s", (match_id,)).fetchall()
 
 
-def all_weapon_holds(conn, names=None):
-    """所有对局拿过的武器（names：只要这几个玩家名的局），按对局、时间先后（数据页"最常用武器"用）。"""
-    where, params = _where(names=names)
+def all_weapon_holds(conn, names=None, account_id=None):
+    """所有对局拿过的武器，按对局、时间先后（数据页"最常用武器"用）。"""
+    where, params = _where(names=names, account_id=account_id)
     return conn.execute(f"SELECT weapon_holds.* FROM weapon_holds JOIN matches USING (match_id){where} "
                         "ORDER BY ended_at, match_id, start_s", params).fetchall()
 
@@ -428,16 +481,20 @@ def weapon_totals(holds, after, match_ids):
 # ---------- 大厅读数（见 lobby.py、calibration.py） ----------
 
 def save_lobby(conn, reading):
-    """记下一次大厅读数。reading：read_at、player_name、rank_tier、rank_division、rank_progress、score。返回编号。"""
-    keys = ("read_at", "player_name", "rank_tier", "rank_division", "rank_progress", "score")
+    """记下一次大厅读数。reading：read_at、player_name、rank_tier、rank_division、rank_progress、score、account_id。返回编号。"""
+    keys = ("read_at", "player_name", "rank_tier", "rank_division", "rank_progress", "score", "account_id")
     cur = conn.execute(f"INSERT INTO lobby_readings ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)})",
                        [reading.get(k) for k in keys])
     conn.commit()
     return cur.lastrowid
 
 
-def lobby_readings(conn, names=None):
-    """大厅读数，按时间从早到晚。names：只要这几个玩家名的（一个账号用过的所有写法）；None = 全部。"""
+def lobby_readings(conn, names=None, account_id=None):
+    """大厅读数，按时间从早到晚。account_id 优先；兼容 names 筛选；均为空时返回全部。"""
+    if account_id is not None:
+        return conn.execute(
+            "SELECT * FROM lobby_readings WHERE account_id = ? ORDER BY read_at, reading_id", (account_id,)
+        ).fetchall()
     rows = conn.execute("SELECT * FROM lobby_readings ORDER BY read_at, reading_id").fetchall()
     if names is None:
         return rows
@@ -491,20 +548,47 @@ def delete_all_matches(conn):
 
 # ---------- 历史赛季（游戏里数据页上每个赛季的合计） ----------
 
-def _season_key(row):
-    """同一项：同一个账号名（不管空格）、同一个赛季、同一种（全部 / 排位 / 生涯）。"""
-    return name_key(row["player_name"]), row["season"], row["kind"]
+def _season_account(row):
+    if isinstance(row, sqlite3.Row):
+        return row["account_id"] if "account_id" in row.keys() else None
+    return row.get("account_id") if isinstance(row, dict) else None
+
+
+def _unique_season_acct(conn, player_name):
+    """名字只归属一个账号时返回其编号 不带 account_id 的老调用靠它继承 同名多号不猜"""
+    if not player_name:
+        return None
+    key = untagged_key(player_name)
+    aids = {r["account_id"] for r in conn.execute("SELECT name_key, account_id FROM player_names")
+            if untagged_key(r["name_key"]) == key}
+    return aids.pop() if len(aids) == 1 else None
+
+
+def _same_season_row(a, b):
+    """同账号同赛季同种记录 两边有号按号 两边无号按名 混合判不同防删他号行"""
+    if a["season"] != b["season"] or a["kind"] != b["kind"]:
+        return False
+    a_acct, b_acct = _season_account(a), _season_account(b)
+    if a_acct is not None and b_acct is not None:
+        return a_acct == b_acct
+    if a_acct is None and b_acct is None:
+        return name_key(a["player_name"]) == name_key(b["player_name"])
+    return False
 
 
 def save_season_pending(conn, row):
     """记录程序读到一项：存成待核对（这一项已经有待核对的就换掉）。row 的键：player_name、season、kind、season_name、
-    SEASON_FIELDS 里的项、approx（项的列表）、read_at、review_note。返回 stat_id。"""
-    key = _season_key(row)
-    for old in conn.execute("SELECT stat_id, player_name, season, kind FROM season_stats WHERE status = 'pending'"):
-        if _season_key(old) == key:
+    SEASON_FIELDS 里的项、approx（项的列表）、read_at、review_note、account_id。返回 stat_id。"""
+    inherited_acct = row.get("account_id") or _unique_season_acct(conn, row.get("player_name"))
+    row = {**row, "account_id": inherited_acct}
+    for old in conn.execute("SELECT stat_id, account_id, player_name, season, kind FROM season_stats WHERE status = 'pending'"):
+        if _same_season_row(old, row):
+            if inherited_acct is None and old["account_id"] is not None:
+                inherited_acct = old["account_id"]
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))
     data = {k: row.get(k) for k in ("player_name", "season", "kind", "season_name", "read_at", "review_note",
-                                     *SEASON_FIELDS)}
+                                     "account_id", *SEASON_FIELDS)}
+    data["account_id"] = inherited_acct
     data["approx"] = ",".join(row.get("approx") or ()) or None
     data["status"] = "pending"
     cur = conn.execute(f"INSERT INTO season_stats ({', '.join(data)}) VALUES ({', '.join('?' for _ in data)})",
@@ -513,10 +597,17 @@ def save_season_pending(conn, row):
     return cur.lastrowid
 
 
-def season_rows(conn, status=None):
+def season_rows(conn, status=None, account_id=None):
     """历史赛季的行（status 为 pending / saved 时只要那一种），按账号、赛季从新到旧、全部在排位前面、生涯在最后。"""
-    rows = conn.execute("SELECT * FROM season_stats" + (" WHERE status = ?" if status else ""),
-                        (status,) if status else ()).fetchall()
+    clauses, params = [], []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if account_id is not None:
+        clauses.append("account_id = ?")
+        params.append(account_id)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    rows = conn.execute(f"SELECT * FROM season_stats{where}", params).fetchall()
     order = {"all": 0, "ranked": 1, "career": 2}
     return sorted(rows, key=lambda r: (name_key(r["player_name"]), r["season"] is None, -(r["season"] or 0),
                                        order.get(r["kind"], 3)))
@@ -528,8 +619,12 @@ def save_season(conn, stat_id, fields=None):
     if row is None:
         return False
     changed = {k: v for k, v in (fields or {}).items() if k in SEASON_FIELDS and v != row[k]}
-    for old in conn.execute("SELECT stat_id, player_name, season, kind FROM season_stats WHERE status = 'saved'"):
-        if _season_key(old) == _season_key(row) and old["stat_id"] != stat_id:
+    eff_acct = _season_account(row) or _unique_season_acct(conn, row["player_name"])
+    for old in conn.execute("SELECT stat_id, account_id, player_name, season, kind FROM season_stats WHERE status = 'saved'"):
+        old_acct = _season_account(old)
+        same = (eff_acct is not None and old_acct == eff_acct) or (
+            eff_acct is None and old_acct is None and name_key(old["player_name"]) == name_key(row["player_name"]))
+        if same and old["season"] == row["season"] and old["kind"] == row["kind"] and old["stat_id"] != stat_id:
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))
     edited = sorted(set(filter(None, (row["edited"] or "").split(","))) | set(changed))
     sets = {**changed, "status": "saved", "edited": ",".join(edited) or None}
@@ -609,7 +704,8 @@ def _plan_name_sync(conn):
             if (r["account_id"], r["confirmed"]) != home:
                 updates.append((*home, r["name_key"]))
     new = []
-    for r in conn.execute("SELECT player_name, MIN(ended_at) AS first FROM matches WHERE player_name IS NOT NULL "
+    for r in conn.execute("SELECT player_name, MIN(ended_at) AS first FROM matches "
+                          "WHERE player_name IS NOT NULL AND account_id IS NULL "
                           "GROUP BY player_name ORDER BY first"):
         key = name_key(r["player_name"])
         if key and key not in known:
@@ -625,25 +721,25 @@ def sync_names(conn):
     其余新名字先单独算一个账号，等你在弹窗里回答"是不是同一个人"。
     同一个名字的几种写法分在不同账号里时（老版本留下的、还没回答的待确认）：只在一个已确认的账号里，待确认的写法
     都归到它下面；都还没确认，并成一个待确认账号（弹窗只问一次）；在两个以上已确认的账号里，是你拆开的，不动，
-    再出现新写法照样问。"""
+    再出现新写法照样问。
+    先只读算计划 无变动跳过写锁 有变动才在 savepoint 事务里重算并写入"""
     matched, updates, new = _plan_name_sync(conn)
     if not updates and not new:
         return
-    started = not conn.in_transaction
-    if started:
-        conn.execute("BEGIN IMMEDIATE")
-    try:
-        if started:  # 拿到写锁后重读一次，避免与并发线程/进程重复写入同一个新名字
-            matched, updates, new = _plan_name_sync(conn)
-            if not updates and not new:
-                conn.commit()
-                return
+    with _savepoint_tx(conn):
+        matched, updates, new = _plan_name_sync(conn)  # 拿写锁后重算 避免并发重复登记同一新名字
+        if not updates and not new:
+            return
         for account_id, confirmed, key in updates:
             conn.execute("UPDATE player_names SET account_id = ?, confirmed = ? WHERE name_key = ?",
                          (account_id, confirmed, key))
         if new:
-            next_id = conn.execute("SELECT COALESCE(MAX(account_id), 0) + 1 FROM player_names").fetchone()[0]
-            have_confirmed = conn.execute("SELECT COUNT(*) FROM player_names WHERE confirmed = 1").fetchone()[0] > 0
+            game_accounts.prune_orphan_accounts(conn)
+            next_id = game_accounts._next_account_id(conn)
+            have_confirmed = (
+                conn.execute("SELECT COUNT(*) FROM player_names WHERE confirmed = 1").fetchone()[0] > 0
+                or conn.execute("SELECT COUNT(*) FROM game_accounts WHERE confirmed = 1").fetchone()[0] > 0
+            )
             for key in new:
                 equivalent = matched.get(name_match_key(key))
                 if equivalent is not None:
@@ -659,105 +755,59 @@ def sync_names(conn):
                     next_id, have_confirmed = next_id + 1, True
                 else:
                     log.warning("sync_names 写入新名字 %s 时检测到并发已登记，已跳过", key)
-        if started:
-            conn.commit()
-    except BaseException:
-        if started:
-            conn.rollback()
-        raise
 
 
 def known_names(conn):
     """Evo 认识的、自己的玩家名（去掉空格的写法，见 name_key）：对局里出现过的所有名字。录入历史赛季数据时
     用它分出数据页是不是自己的（好友资料页也是这一页；比的时候去掉战队标签，见 untagged_key）。"""
     sync_names(conn)
-    return {r[0] for r in conn.execute("SELECT name_key FROM player_names")}
+    names = {r[0] for r in conn.execute("SELECT name_key FROM player_names")}
+    for r in conn.execute("SELECT DISTINCT player_name FROM matches WHERE player_name IS NOT NULL"):
+        names.add(name_key(r[0]))
+    return names
 
 
 def accounts(conn):
-    """所有账号（会先 sync_names），按第一次出现的时间排。每个账号是一个字典：
-    id、name（显示的名字 = 最近一局用的名字）、names（用过的名字，最近的在前）、games（局数）、last（最近一局的时间）、
-    confirmed（False = 新名字，还没回答"是不是同一个人"）、
-    name_stats（每个名字的 {name, games, last}，最近的在前）、raw（数据库里出现过的所有写法，按账号筛选对局时用）。
-    还没认出玩家名的局不算在任何账号下。"""
-    sync_names(conn)
-    table = {r["name_key"]: (r["account_id"], bool(r["confirmed"])) for r in conn.execute("SELECT * FROM player_names")}
-    found = {}
-    for r in conn.execute("SELECT player_name, COUNT(*) AS games, MIN(ended_at) AS first, MAX(ended_at) AS last "
-                          "FROM matches WHERE player_name IS NOT NULL GROUP BY player_name"):
-        key = name_key(r["player_name"])
-        if key not in table:
-            continue
-        account_id, confirmed = table[key]
-        last = r["last"] or ""
-        a = found.setdefault(account_id, {"id": account_id, "confirmed": confirmed, "per_name": {}, "raw": [],
-                                          "games": 0, "first": r["first"] or "", "last": ""})
-        a["games"] += r["games"]
-        a["first"] = min(a["first"], r["first"] or "")
-        a["last"] = max(a["last"], last)
-        a["raw"].append(r["player_name"])
-        one = a["per_name"].setdefault(key, {"name": r["player_name"], "games": 0, "last": ""})
-        one["games"] += r["games"]
-        if last >= one["last"]:  # 同一个名字有几种写法（空格不同）时，显示最近的写法
-            one["name"], one["last"] = r["player_name"], last
-    result = []
-    for a in sorted(found.values(), key=lambda a: a["first"]):
-        stats = sorted(a.pop("per_name").values(), key=lambda one: one["last"], reverse=True)
-        result.append({**a, "name": stats[0]["name"], "names": [one["name"] for one in stats], "name_stats": stats})
-    return result
+    """所有游戏账号（委托给 game_accounts.list_accounts，保留兼容返回字段并支持 Steam/EA 固定档案）。"""
+    return game_accounts.list_accounts(conn)
 
 
 def answer_name(conn, name, account_id=None):
     """确定一个名字属于哪个账号（弹窗里回答"是不是同一个人"、设置页里改）：
     account_id = 并到这个账号（同一个人改了名）；None = 单独一个账号（如果和别的名字在同一个账号里，就拆出来）。"""
     sync_names(conn)  # 名字刚出现、还没登记进对照表时，先登记，不然下面改不到
+    game_accounts.backfill_legacy_accounts(conn)
     key = name_key(name)
+    current = conn.execute("SELECT account_id FROM player_names WHERE name_key = ?", (key,)).fetchone()
+    old_id = current[0] if current is not None else None
     if account_id is None:
-        current = conn.execute("SELECT account_id FROM player_names WHERE name_key = ?", (key,)).fetchone()
         if current is None:
             return
         shared = conn.execute("SELECT COUNT(*) FROM player_names WHERE account_id = ?", (current[0],)).fetchone()[0]
         account_id = current[0]
         if shared > 1:
-            account_id = conn.execute("SELECT MAX(account_id) + 1 FROM player_names").fetchone()[0]
-    conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
-    conn.commit()
+            account_id = game_accounts._next_account_id(conn)
+    with _savepoint_tx(conn):
+        conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
+        game_accounts.sync_name_move(conn, key, old_id, account_id)
 
 
 def answer_account(conn, account_id, into=None):
     """回答一个待确认账号"是不是同一个人"（弹窗、设置页）：它的几种写法（只差空格、战队标签、1 / l / I，见 sync_names）
     一起处理，不会只并过去一种、剩下的再问一遍。into = 并到这个账号（同一个人改了名）；None = 确认成单独一个账号。"""
-    conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE account_id = ?",
-                 (account_id if into is None else into, account_id))
-    conn.commit()
+    sync_names(conn)
+    game_accounts.backfill_legacy_accounts(conn)
+    if into is not None and into != account_id:
+        game_accounts.merge_accounts(conn, account_id, into)
+        return
+    with _savepoint_tx(conn):
+        conn.execute("UPDATE player_names SET confirmed = 1 WHERE account_id = ?", (account_id,))
+        conn.execute("UPDATE game_accounts SET confirmed = 1 WHERE account_id = ?", (account_id,))
 
 
 def delete_account(conn, account_id, *, pack_receipts=None):
-    """删除一个账号的所有记录（设置页"账号"一栏的"删除"，比如不想要的小号，2026-11-05 用户要的）：这个账号所有名字的局
-    （连同队友、各来源读数、武器）、回大厅读到的段位、历史赛季的数据，再把这些名字从对照表里去掉：以后在这个号上再打，
-    当成新名字，弹窗问是不是同一个人。名字不管空格（见 name_key）；还没认出玩家名的局不动。截图由调用的地方删。
-    一起删除开箱记录，pack_receipts 可收集待清理的凭证路径。
-    返回 (删掉的局（行，删截图用）, {"matches": 局数, "lobby": 大厅读数, "seasons": 历史赛季的行, "packs": 开箱次数})。"""
-    sync_names(conn)  # 名字刚出现、还没登记进对照表时，先登记，不然它的局删不到
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        keys = {r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
-
-        def mine(table, id_column):
-            return [r for r in conn.execute(f"SELECT * FROM {table} WHERE player_name IS NOT NULL ORDER BY {id_column}")
-                    if name_key(r["player_name"]) in keys]
-
-        matches, lobby, seasons = mine("matches", "match_id"), mine("lobby_readings", "reading_id"), mine("season_stats", "stat_id")
-        match_ids = [(r["match_id"],) for r in matches]
-        for table in ("matches", "teammates", "readings", "weapon_holds"):
-            conn.executemany(f"DELETE FROM {table} WHERE match_id = ?", match_ids)
-        conn.executemany("DELETE FROM lobby_readings WHERE reading_id = ?", [(r["reading_id"],) for r in lobby])
-        conn.executemany("DELETE FROM season_stats WHERE stat_id = ?", [(r["stat_id"],) for r in seasons])
-        packs, receipts = pack_storage.delete_account_packs(conn, keys)
-        conn.execute("DELETE FROM player_names WHERE account_id = ?", (account_id,))
-    if pack_receipts is not None:
-        pack_receipts.extend(receipts)
-    return matches, {"matches": len(matches), "lobby": len(lobby), "seasons": len(seasons), "packs": packs}
+    """删除一个游戏账号的全部记录（按 account_id 精准删除，委托给 game_accounts.delete_account）。"""
+    return game_accounts.delete_account(conn, account_id, pack_receipts=pack_receipts)
 
 
 def write_csv(conn, f):

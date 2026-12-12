@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flask import Blueprint, current_app, flash, jsonify, redirect, request, url_for
 
+import account_store
 import cloud_sync
 import storage
 
@@ -23,11 +24,11 @@ _last_bind = {"got": None, "until": 0.0}  # 上一次要到的绑定码（cloud_
 
 
 def _db_path():
-    return Path(current_app.config["DB"])
+    return account_store.active_db(current_app.config["DB"])
 
 
 def _is_demo():
-    return _db_path().name != storage.DB_PATH.name
+    return account_store.is_demo_db(_db_path())
 
 
 def _when(text):
@@ -113,14 +114,14 @@ def check():
 @bp.post("/cloud/refresh")
 def refresh():
     """打开账户页时在后台问一次还绑没绑定：在手机上解绑了，这一块要马上改过来。"""
-    return jsonify(ok=True, bound=cloud_sync.refresh())
+    return jsonify(ok=True, bound=cloud_sync.refresh(_db_path()))
 
 
 @bp.post("/cloud/old")
 def old():
     """绑定前记录的局要不要也传。回答了就马上在后台传一次。"""
     upload = request.form.get("upload") == "1"
-    cloud_sync.choose_old(upload)
+    cloud_sync.choose_old(upload, _db_path())
     cloud_sync.sync_in_background(_db_path())
     if _wants_json():
         return jsonify(ok=True)
@@ -131,7 +132,7 @@ def old():
 
 @bp.post("/cloud/sync")
 def sync_now():
-    if cloud_sync.bound():
+    if cloud_sync.bound(_db_path()):
         cloud_sync.sync_in_background(_db_path())
         flash("正在同步，稍等一会儿刷新这一页就能看到结果。", "ok")
     return _back()
@@ -140,7 +141,7 @@ def sync_now():
 @bp.post("/cloud/unbind")
 def unbind():
     try:
-        cloud_sync.unbind()
+        cloud_sync.unbind(_db_path())
     except cloud_sync.CloudError as e:
         flash(f"没解绑成功：{e}。也可以在手机上的小程序里解绑。", "error")
         return _back()

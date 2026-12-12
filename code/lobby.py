@@ -239,6 +239,7 @@ class LobbyWatcher:
         if r["name"]:
             self.post.on_player_name(r["name"], now, "大厅")
         reading = {"read_at": f"{now:%Y-%m-%d %H:%M:%S}", "player_name": self.post.player_name or r["name"],
+                   "account_id": self.post.account_id,
                    "rank_tier": r["tier"], "rank_division": r["division"], "rank_progress": r["progress"],
                    "score": r["score"]}
         storage.save_lobby(self.conn, reading)

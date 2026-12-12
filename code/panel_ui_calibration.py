@@ -18,11 +18,13 @@ from threading import Lock
 from flask import Blueprint, Response, current_app, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 
+import account_store
 import game_aspect
 import game_lang
 import layout
 import paths
 import storage
+from panel_common import match_visible
 from ui_calibration import (
     SUMMARY_FIELDS, SUPPORTED_PAGES, CalibrationProfile, CalibrationValidationError, ProfileStore, RoiResolver,
     bars_to_content_rect, build_calibration_status, official_pack_boxes, official_summary_boxes,
@@ -240,22 +242,25 @@ def _match_image_path(evidence_path):
 
 def _recent_matches():
     recent = []
-    with closing(storage.connect(current_app.config["DB"])) as conn:
-        rows = conn.execute("SELECT match_id, ended_at, evidence_path FROM matches WHERE evidence_path IS NOT NULL "
-                            "ORDER BY match_id DESC")
-        for row in rows:
-            path = _match_image_path(row["evidence_path"])
-            if path is None:
-                continue
-            try:
-                with Image.open(path, formats=_IMAGE_FORMATS) as image:
-                    _dimensions(*image.size)
-                    image.verify()
-            except _IMAGE_ERRORS:
-                continue
-            recent.append({"match_id": row["match_id"], "ended_at": row["ended_at"]})
-            if len(recent) == 12:
-                break
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
+        # 先取全行关连接再过滤：过滤要查账号视图会开另一连接写事务，和未读完的游标互锁
+        rows = conn.execute("SELECT match_id, ended_at, evidence_path, account_id FROM matches WHERE evidence_path IS NOT NULL "
+                            "ORDER BY match_id DESC").fetchall()
+    for row in rows:
+        if not match_visible(row):  # 只列当前游戏账号视图能看的局
+            continue
+        path = _match_image_path(row["evidence_path"])
+        if path is None:
+            continue
+        try:
+            with Image.open(path, formats=_IMAGE_FORMATS) as image:
+                _dimensions(*image.size)
+                image.verify()
+        except _IMAGE_ERRORS:
+            continue
+        recent.append({"match_id": row["match_id"], "ended_at": row["ended_at"]})
+        if len(recent) == 12:
+            break
     return recent
 
 
@@ -341,8 +346,10 @@ def from_match():
     match_id = request.form.get("match_id", type=int)
     if match_id is None or not 0 < match_id < 2**63:
         return _error("战绩编号格式不对")
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         row = storage.get_match(conn, match_id)
+    if row is not None and not match_visible(row):
+        row = None
     path = _match_image_path(row["evidence_path"]) if row else None
     if path is None:
         return _error("找不到这局可用的识别截图", 404)

@@ -126,6 +126,23 @@
           </button>
         </form>
       </div>
+      {# 自动识别本机 Steam / EA 账号（platform_account.py）：纯离线只读、单向哈希，默认开启，首次弹窗提示并可在此随时关闭 #}
+      <div class="setting" id="platform-account">
+        <div class="setting-text">
+          <div class="setting-name" id="platform-account-name">自动识别本机 Steam / EA 账号</div>
+          <div class="setting-desc">仅在本机只读查看当前登录的 Steam / EA 客户端状态并转为单向哈希，不存明文 ID、不改客户端文件</div>
+        </div>
+        <form method="post" action="{{ url_for('settings.platform_account_setting') }}">
+          <input type="hidden" name="token" value="{{ token }}">
+          <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
+          <input type="hidden" name="on" value="{{ '0' if platform_account_on else '1' }}">
+          <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if platform_account_on else 'false' }}"
+                  aria-labelledby="platform-account-name">
+            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+            <span class="switch-state" aria-hidden="true">{{ '已开启' if platform_account_on else '已关闭' }}</span>
+          </button>
+        </form>
+      </div>
     </section>
 
     {# 微信小程序一栏 2026-12-01 挪到了账户页左栏最下面（用户要的；account.html） #}

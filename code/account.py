@@ -257,6 +257,10 @@ def login(email, code, nickname=None):
                                        "device": device, "label": device_label(), "nickname": nickname or ""},
                  signed=False)
     _remember(reply["account"], reply["token"], device=device)
+    import account_store
+
+    # 登录即认领主库含空库 防后登者收养已写入的数据
+    account_store.claim_primary_owner(reply["account"]["id"], force_when_empty=True)
     return state()
 
 
@@ -286,8 +290,13 @@ def logout():
 
 def delete_account():
     """注销：服务器上删掉账户、所有登录钥匙、所有云备份，然后本机退出登录。返回删了几份备份。出错抛 AccountError（不退出）。"""
+    me = state()
     reply = call("POST", "/v1/delete")
     forget()
+    if me:
+        import account_store
+
+        account_store.release_primary_owner(me["id"])
     return int(reply.get("backups") or 0)
 
 

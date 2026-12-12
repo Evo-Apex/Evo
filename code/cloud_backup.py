@@ -33,14 +33,16 @@ from datetime import datetime
 from pathlib import Path
 
 import account
+import account_store
 import app_settings
+import game_accounts
 import game_detect
 import pack_storage
 import storage
 from account import AccountError
-from paths import DB_PATH
 
-LAST_KEY = "backup_last"                         # {"hash", "at", "matches", "size", "day"}
+LAST_KEY = "backup_last"                         # {"hash", "at", "matches", "size", "day", "account_id"}
+LAST_BY_ACCOUNT_KEY = "backup_last_by_account"   # {evo_account_id: {"hash", "at", "matches", "size", "day", "account_id"}}
 DISPLAY_NAMES_KEY = "account_display_names"      # 同 panel_common.ACCOUNT_DISPLAY_NAMES_KEY：{数据库文件名: {账号编号: 展示名}}
 DEFAULT_VIEW_KEY = "account_default_view"        # "打开 Evo 时先看"：{数据库文件名: "recent" | "all" | 账号编号}
 FIRST_DELAY, FIRST_DELAY_BACKGROUND = 120, 300
@@ -58,8 +60,19 @@ def _extras(db_path):
             "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
-def make_archive(db_path=DB_PATH):
+def _resolve_db(db_path, account_id=None):
+    if db_path is not None:
+        return Path(db_path)
+    if account_id is not None:
+        return account_store.db_for(account_id)
+    return account_store.active_db()
+
+
+def make_archive(db_path=None):
     """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+    db_path = _resolve_db(db_path)
+    if not db_path.exists():
+        storage.connect(db_path).close()
     with tempfile.TemporaryDirectory(prefix="evo-backup-") as folder:
         copy = Path(folder) / "evo.db"
         source = sqlite3.connect(db_path)
@@ -86,19 +99,59 @@ def make_archive(db_path=DB_PATH):
     return buffer.getvalue(), {"hash": digest, "matches": matches or 0, "last": last or "", "schema": schema}
 
 
-def last():
-    """上次传的那份：{"hash", "at", "matches", "size", "day"}；没传过是 None。"""
-    value = app_settings.get(LAST_KEY)
-    return value if isinstance(value, dict) else None
+def last(account_id=None):
+    """上次传的那份：{"hash", "at", "matches", "size", "day"}；没传过是 None。按 Evo 账户隔离。"""
+    me = account.state() if account_id is None else {"id": account_id}
+    acct_id = me["id"] if me else None
+    legacy = app_settings.get(LAST_KEY)
+    if isinstance(legacy, dict):
+        legacy_owner = legacy.get("account_id")
+        if acct_id is None or legacy_owner == acct_id or (legacy_owner is None and account_store.primary_owner() in (None, acct_id)):
+            return legacy
+    if acct_id is not None:
+        by_acct = app_settings.get(LAST_BY_ACCOUNT_KEY)
+        if isinstance(by_acct, dict) and isinstance(by_acct.get(acct_id), dict):
+            return by_acct[acct_id]
+    return None
 
 
-def backup_now(force=False, db_path=DB_PATH):
+def _save_last(account_id, entry):
+    record = {**entry, "account_id": account_id}
+    app_settings.set_value(LAST_KEY, record)
+    def _put(current):
+        data = dict(current) if isinstance(current, dict) else {}
+        data[account_id] = record
+        return data
+    app_settings.update_value(LAST_BY_ACCOUNT_KEY, _put)
+
+
+def clear_last(account_id=None):
+    if account_id is None:
+        me = account.state()
+        account_id = me["id"] if me else None
+    legacy = app_settings.get(LAST_KEY)
+    if account_id is None or (isinstance(legacy, dict) and legacy.get("account_id") in (None, account_id)):
+        app_settings.set_value(LAST_KEY, None)
+    if account_id is not None:
+        def _drop(current):
+            if not isinstance(current, dict) or account_id not in current:
+                return current
+            data = dict(current)
+            data.pop(account_id, None)
+            return data
+        app_settings.update_value(LAST_BY_ACCOUNT_KEY, _drop)
+
+
+def backup_now(force=False, db_path=None):
     """传一份备份。没登录返回 None；数据库和上次传的一样（force=False 时）返回 {"ok": True, "skipped": True}；
     传了返回 {"ok": True, "matches", "size"}。出错抛 AccountError。"""
-    if account.state() is None:
+    me = account.state()
+    if me is None:
         return None
-    data, info = make_archive(db_path)
-    before = last()
+    target_db = _resolve_db(db_path, me["id"])
+    account_store.assert_db_belongs_to(me["id"], target_db)
+    data, info = make_archive(target_db)
+    before = last(me["id"])
     if not force and before and before.get("hash") == info["hash"]:
         return {"ok": True, "skipped": True, "matches": info["matches"], "size": len(data)}
     if len(data) > MAX_ARCHIVE:
@@ -107,8 +160,8 @@ def backup_now(force=False, db_path=DB_PATH):
         "Content-Type": "application/gzip", "X-Evo-Device": account.device_id(),  # 登录时存进 account_login.bin 的那一个
         "X-Evo-Label": urllib.parse.quote(account.device_label()), "X-Evo-Matches": str(info["matches"]),
         "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"])})
-    app_settings.set_value(LAST_KEY, {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
-                                      "matches": info["matches"], "size": len(data), "day": reply.get("day")})
+    _save_last(me["id"], {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
+                          "matches": info["matches"], "size": len(data), "day": reply.get("day")})
     return {"ok": True, "matches": info["matches"], "size": len(data)}
 
 
@@ -214,16 +267,22 @@ def _put_extras(extras, db_path):
         app_settings.set_value(DEFAULT_VIEW_KEY, everything)
 
 
-def restore(device, day, db_path=DB_PATH):
+def restore(device, day, db_path=None):
     """把云端的一份备份恢复到这台电脑：先另存这台电脑现在的数据库，再整个换成那一份。
     返回 {"matches": 恢复了几局, "saved": 原来的数据库另存到哪}。出错抛 AccountError（这台电脑的数据库不动）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能恢复，关掉游戏再试")
+    me = account.state()
+    acct_id = me["id"] if me else None
+    db_path = _resolve_db(db_path, acct_id)
+    if acct_id is not None:
+        account_store.assert_db_belongs_to(acct_id, db_path)
     data = account.call("GET", "/v1/backup?" + urllib.parse.urlencode({"device": device, "day": day}),
                         raw=True, timeout=UPLOAD_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="evo-restore-") as folder:
         db_file, extras = _unpack(data, folder)
         matches = _check(db_file)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         saved = db_path.with_name(f"{db_path.name}.bak-restore-{datetime.now():%Y%m%d-%H%M%S}")
         live = sqlite3.connect(db_path, timeout=15)
         try:
@@ -237,7 +296,7 @@ def restore(device, day, db_path=DB_PATH):
             live.close()
     storage.connect(db_path).close()  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
     _put_extras(extras, db_path)
-    app_settings.set_value(LAST_KEY, None)  # 下次照常传一份这台电脑的
+    clear_last(acct_id)  # 下次照常传一份这台电脑的
     return {"matches": matches, "saved": saved}
 
 
@@ -246,9 +305,14 @@ def restore(device, day, db_path=DB_PATH):
 CHILD_TABLES = ("teammates", "readings", "weapon_holds")  # 跟着局走的表（有 match_id 列）；别的表（老测试版的行进路线）不合并
 
 
-def _match_key(row):
-    """认"同一局"：开始、结束的时间和玩家名一样。同一局不会两台电脑都记；只有恢复过、两边都留着同一段历史时才会重复。"""
-    return (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "")
+def _row_account(row):
+    return row["account_id"] if "account_id" in row.keys() else None
+
+
+def _match_key(row, account_id=None):
+    """认"同一局"：开始、结束的时间、玩家名和归属账号一样。同一局不会两台电脑都记；只有恢复过、两边都留着同一段历史时才会重复。"""
+    acct = account_id if account_id is not None else _row_account(row)
+    return (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "", acct)
 
 
 def _columns(conn, schema, table):
@@ -265,71 +329,80 @@ def _copy_row(conn, table, row, columns, overrides=None):
 
 
 def _merge_names(conn):
-    """游戏名归账号（player_names）合在一起，返回 {云端那份的账号编号: 这台电脑的账号编号}。
-    云端账号里有一个名字这台电脑也有（不管空格、战队标签、1 / l / I）：整个账号并到这台电脑的那个账号下；
-    都没有：在这台电脑上新开一个账号，确认没确认照云端的。两边分法不一样时以这台电脑为准（不改这台电脑已有的名字）。"""
-    live = {r["name_key"]: (r["account_id"], r["confirmed"]) for r in conn.execute("SELECT * FROM main.player_names")}
-    by_match = {}
-    for key, value in live.items():
-        by_match.setdefault(storage.name_match_key(key), value)
-    groups = {}
-    for r in conn.execute("SELECT * FROM src.player_names ORDER BY account_id"):
-        groups.setdefault(r["account_id"], []).append(r)
-    mapping = {}
-    next_id = conn.execute("SELECT COALESCE(MAX(account_id), 0) + 1 FROM main.player_names").fetchone()[0]
-    for src_id, rows in groups.items():
-        home = next((live[r["name_key"]] for r in rows if r["name_key"] in live), None) \
-            or next((by_match[storage.name_match_key(r["name_key"])] for r in rows
-                     if storage.name_match_key(r["name_key"]) in by_match), None)
-        if home is None:
-            home = (next_id, max(r["confirmed"] for r in rows))
-            next_id += 1
-        mapping[src_id] = home[0]
-        for r in rows:
-            if r["name_key"] not in live:
-                conn.execute("INSERT INTO main.player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
-                             (r["name_key"], home[0], home[1]))
-                live[r["name_key"]] = home
-                by_match.setdefault(storage.name_match_key(r["name_key"]), home)
-    return mapping
+    """合并游戏账号档案与平台身份绑定（优先按 Steam/EA 脱敏身份跨电脑对齐，再回退 player_names）。"""
+    return game_accounts.merge_from_src(conn)
 
 
-def _merge_tables(conn):
+def _merge_tables(conn, mapping=None):
     """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据和开箱流水加进 main。返回各加了几条。"""
+    mapping = mapping or {}
+
+    def _mapped_account(row):
+        # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
+        aid = _row_account(row)
+        return mapping.get(aid) if aid is not None else None
+
     counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
-    have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
+    have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name, account_id FROM main.matches")}
+    # 源行未归属时按时间加名字判重 防同一局重复插入
+    have_plain = {(r["started_at"] or "", r["ended_at"] or "", r["player_name"] or "") for r in
+                  conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
     children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
                 if _columns(conn, "src", t)}
     for row in conn.execute("SELECT * FROM src.matches ORDER BY COALESCE(ended_at, started_at), match_id").fetchall():
-        if _match_key(row) in have:
+        acct = _mapped_account(row)
+        key = _match_key(row, account_id=acct)
+        plain = (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "")
+        if key in have or (acct is None and plain in have_plain):
             continue  # 这台电脑已经有这一局：以这台电脑为准，不动
-        have.add(_match_key(row))
-        new_id = _copy_row(conn, "main.matches", row, match_cols)
+        have.add(key)
+        have_plain.add(plain)
+        overrides = {"account_id": acct} if "account_id" in match_cols else None
+        new_id = _copy_row(conn, "main.matches", row, match_cols, overrides)
         counts["matches"] += 1
         for table, cols in children.items():
             for child in conn.execute(f"SELECT * FROM src.{table} WHERE match_id = ?", (row["match_id"],)).fetchall():
                 _copy_row(conn, f"main.{table}", child, [c for c in cols if c != "match_id"], {"match_id": new_id})
     lobby_cols = [c for c in _columns(conn, "src", "lobby_readings")
                   if c in _columns(conn, "main", "lobby_readings") and c != "reading_id"]
-    seen = {(r["read_at"], r["player_name"] or "") for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
+    seen = {(r["read_at"], r["player_name"] or "", _row_account(r))
+            for r in conn.execute("SELECT read_at, player_name, account_id FROM main.lobby_readings")}
+    seen_plain = {(r["read_at"], r["player_name"] or "")
+                  for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
     for row in conn.execute("SELECT * FROM src.lobby_readings ORDER BY read_at").fetchall():
-        if (row["read_at"], row["player_name"] or "") not in seen:
-            seen.add((row["read_at"], row["player_name"] or ""))
-            _copy_row(conn, "main.lobby_readings", row, lobby_cols)
+        acct = _mapped_account(row)
+        key = (row["read_at"], row["player_name"] or "", acct)
+        plain = (row["read_at"], row["player_name"] or "")
+        if key not in seen and not (acct is None and plain in seen_plain):
+            seen.add(key)
+            seen_plain.add(plain)
+            overrides = {"account_id": acct} if "account_id" in lobby_cols else None
+            _copy_row(conn, "main.lobby_readings", row, lobby_cols, overrides)
             counts["lobby"] += 1
     if _columns(conn, "src", "season_stats"):
         season_cols = [c for c in _columns(conn, "src", "season_stats")
                        if c in _columns(conn, "main", "season_stats") and c != "stat_id"]
-        seen = {(r["player_name"], r["season"], r["kind"], r["status"])
-                for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
+
+        def _season_key(r, acct_id):
+            owner = acct_id if acct_id is not None else (r["player_name"] or "")
+            return (owner, r["season"], r["kind"], r["status"])
+
+        seen = {_season_key(r, _row_account(r))
+                for r in conn.execute("SELECT player_name, account_id, season, kind, status FROM main.season_stats")}
+        seen_plain = {(r["player_name"], r["season"], r["kind"], r["status"])
+                      for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
         for row in conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall():
-            key = (row["player_name"], row["season"], row["kind"], row["status"])
-            if key not in seen:  # 同一个账号、同一个赛季、同一种：以这台电脑为准
+            acct = _mapped_account(row)
+            key = _season_key(row, acct)
+            plain = (row["player_name"], row["season"], row["kind"], row["status"])
+            if key not in seen and not (acct is None and plain in seen_plain):  # 同一个账号、同一个赛季、同一种：以这台电脑为准
                 seen.add(key)
-                _copy_row(conn, "main.season_stats", row, season_cols)
+                seen_plain.add(plain)
+                overrides = {"account_id": acct} if "account_id" in season_cols else None
+                _copy_row(conn, "main.season_stats", row, season_cols, overrides)
                 counts["seasons"] += 1
-    counts["packs"] = pack_storage.merge_pack_batches(conn)
+    counts["packs"] = pack_storage.merge_pack_batches(conn, account_map=mapping)
     return counts
 
 
@@ -357,7 +430,7 @@ def _merge_display_names(extras, mapping, db_path):
     app_settings.set_value(DISPLAY_NAMES_KEY, everything)
 
 
-def merge(device, day, db_path=DB_PATH):
+def merge(device, day, db_path=None):
     """把云端的一份备份合并进这台电脑（用户 12-01 定的）：那一份里这台电脑没有的局加进来（连同队友、读数、武器），
     回大厅读到的段位、赛季数据和开箱流水也加没有的；这台电脑已有的不动，同一局两边不一样时以这台电脑为准。游戏名归账号合在一起
     （_merge_names），展示名只补这台电脑没有的。合并前先另存这台电脑的数据库（evo.db.bak-merge-时间）。
@@ -365,21 +438,33 @@ def merge(device, day, db_path=DB_PATH):
     这台电脑的数据库不动（合并在一个事务里，出错整个撤回）。"""
     if game_detect.game_running():
         raise AccountError("Apex 开着的时候不能合并，关掉游戏再试")
+    me = account.state()
+    acct_id = me["id"] if me else None
+    db_path = _resolve_db(db_path, acct_id)
+    if acct_id is not None:
+        account_store.assert_db_belongs_to(acct_id, db_path)
     data = account.call("GET", "/v1/backup?" + urllib.parse.urlencode({"device": device, "day": day}),
                         raw=True, timeout=UPLOAD_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="evo-merge-") as folder:
         db_file, extras = _unpack(data, folder)
         _check(db_file)
-        storage.connect(db_file).close()  # 老版本 Evo 的备份：先升级到现在的表结构，列才对得上
+        src_conn = storage.connect(db_file)  # 老版本 Evo 的备份：先升级到现在的表结构并回填账号 ID
+        try:
+            storage.sync_names(src_conn)
+            game_accounts.backfill_legacy_accounts(src_conn)
+        finally:
+            src_conn.close()
         conn = storage.connect(db_path)
         try:
+            storage.sync_names(conn)
+            game_accounts.backfill_legacy_accounts(conn)
             saved = db_path.with_name(f"{db_path.name}.bak-merge-{datetime.now():%Y%m%d-%H%M%S}")
             storage.backup_db(conn, saved)
             conn.execute("ATTACH DATABASE ? AS src", (str(db_file),))
             try:
                 conn.execute("BEGIN")
                 mapping = _merge_names(conn)
-                counts = _merge_tables(conn)
+                counts = _merge_tables(conn, mapping)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -396,7 +481,7 @@ def merge(device, day, db_path=DB_PATH):
         finally:
             conn.close()
     _merge_display_names(extras, mapping, db_path)
-    app_settings.set_value(LAST_KEY, None)  # 下次照常传一份合并以后的
+    clear_last(acct_id)  # 下次照常传一份合并以后的
     return {**counts, "saved": saved}
 
 

@@ -18,6 +18,7 @@ PACK_BATCH_TABLE = """CREATE TABLE IF NOT EXISTS pack_batches (
   batch_id INTEGER PRIMARY KEY AUTOINCREMENT,
   recorded_at TEXT NOT NULL,
   player_name TEXT,
+  account_id INTEGER,
   quantity INTEGER,
   pack_type TEXT NOT NULL DEFAULT '未识别类型',
   status TEXT NOT NULL DEFAULT 'confirmed',
@@ -46,6 +47,9 @@ def init_pack_tables(conn):
     """在调用方的数据库升级事务中建表。"""
     conn.execute(PACK_BATCH_TABLE)
     conn.execute(PACK_TYPE_COUNT_TABLE)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(pack_batches)")}
+    if "account_id" not in cols:
+        conn.execute("ALTER TABLE pack_batches ADD COLUMN account_id INTEGER")
 
 
 def valid_pity_base(value):
@@ -173,7 +177,8 @@ def _validate_pack_quantity(quantity):
 
 
 def insert_pack_batch(conn, quantity, pack_type=UNKNOWN_PACK_TYPE, *, status="confirmed", source="auto", reason=None,
-                      qty_shot=None, reward_shot=None, recorded_at=None, player_name=None, heirloom=False, app_version=None):
+                      qty_shot=None, reward_shot=None, recorded_at=None, player_name=None, account_id=None,
+                      heirloom=False, app_version=None):
     """存下一批开箱流水，返回批次编号。待确认时数量可以留空。"""
     if status not in ("confirmed", "pending"):
         raise ValueError("无效的开箱状态。")
@@ -189,22 +194,23 @@ def insert_pack_batch(conn, quantity, pack_type=UNKNOWN_PACK_TYPE, *, status="co
     recorded_at = recorded_at.strftime("%Y-%m-%d %H:%M:%S")
     with pack_transaction(conn):
         cur = conn.execute("""
-            INSERT INTO pack_batches (recorded_at, player_name, quantity, pack_type, status, source,
+            INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type, status, source,
                                       reason, qty_shot, reward_shot, app_version, heirloom)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (recorded_at, player_name, quantity, pack_type, status, source, reason,
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (recorded_at, player_name, account_id, quantity, pack_type, status, source, reason,
               qty_shot, reward_shot, app_version, int(bool(heirloom))))
         if status == "confirmed":
             _add_pack_count(conn, pack_type, quantity)
         return cur.lastrowid
 
 
-def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, name_keys=None):
+def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, name_keys=None, account_id=None,
+                      only_unowned=False):
     """确认或编辑一批开箱流水，同步重算受影响的类型。"""
     _validate_pack_quantity(quantity)
     pack_type = normalize_pack_type(pack_type)
     with pack_transaction(conn):
-        row = get_pack_batch(conn, batch_id, name_keys=name_keys)
+        row = get_pack_batch(conn, batch_id, name_keys=name_keys, account_id=account_id, only_unowned=only_unowned)
         if row is None:
             return False
         conn.execute("""
@@ -227,10 +233,10 @@ def mark_pack_heirloom(conn, batch_id, reward_shot=None):
         return cursor.rowcount > 0
 
 
-def delete_pack_batch(conn, batch_id, *, name_keys=None):
+def delete_pack_batch(conn, batch_id, *, name_keys=None, account_id=None, only_unowned=False):
     """删除一批开箱流水，返回已经没有其他批次引用的截图路径。"""
     with pack_transaction(conn):
-        row = get_pack_batch(conn, batch_id, name_keys=name_keys)
+        row = get_pack_batch(conn, batch_id, name_keys=name_keys, account_id=account_id, only_unowned=only_unowned)
         if row is None:
             return []
         conn.execute("DELETE FROM pack_batches WHERE batch_id = ?", (batch_id,))
@@ -242,17 +248,24 @@ def delete_pack_batch(conn, batch_id, *, name_keys=None):
         ]
 
 
-def delete_account_packs(conn, keys):
-    """按账号曾用名删除开箱记录，返回次数和待清理的凭证路径。"""
-    if not keys:
+def delete_account_packs(conn, keys=None, *, account_id=None):
+    """按游戏账号 ID（或旧版曾用名）删除开箱记录，返回次数和待清理的凭证路径。"""
+    if account_id is None and not keys:
         return 0, []
-    marks = ", ".join("?" for _ in keys)
     with pack_transaction(conn):
-        rows = conn.execute(f"""
-            DELETE FROM pack_batches
-            WHERE player_name IS NOT NULL AND name_key(player_name) IN ({marks})
-            RETURNING qty_shot, reward_shot
-        """, tuple(keys)).fetchall()
+        if account_id is not None:
+            rows = conn.execute("""
+                DELETE FROM pack_batches
+                WHERE account_id = ?
+                RETURNING qty_shot, reward_shot
+            """, (account_id,)).fetchall()
+        else:
+            marks = ", ".join("?" for _ in keys)
+            rows = conn.execute(f"""
+                DELETE FROM pack_batches
+                WHERE player_name IS NOT NULL AND name_key(player_name) IN ({marks})
+                RETURNING qty_shot, reward_shot
+            """, tuple(keys)).fetchall()
         if rows:
             rebuild_pack_type_counts(conn)
         receipts = dict.fromkeys(path for row in rows for path in row if path)
@@ -264,21 +277,29 @@ def pack_shot_in_use(conn, path):
                         (path, path)).fetchone() is not None
 
 
-def _account_filter(name_keys):
+def _account_filter(name_keys=None, *, account_id=None, only_unowned=False):
+    """账号范围过滤：选定具体游戏账号时严格只看该账号，绝不把未归属（NULL）记录串进来。"""
+    if only_unowned:
+        return " AND account_id IS NULL", ()
+    if account_id is not None:
+        return " AND account_id = ?", (account_id,)
     if name_keys is None:
         return "", ()
+    if not name_keys:
+        return " AND 0", ()
     marks = ", ".join("?" for _ in name_keys)
-    return f" AND (player_name IS NULL OR name_key(player_name) IN ({marks}))", tuple(name_keys)
+    return f" AND player_name IS NOT NULL AND name_key(player_name) IN ({marks})", tuple(name_keys)
 
 
-def get_pack_batch(conn, batch_id, *, name_keys=None):
+def get_pack_batch(conn, batch_id, *, name_keys=None, account_id=None, only_unowned=False):
     if not 1 <= batch_id <= 2 ** 63 - 1:
         return None
-    account_filter, keys = _account_filter(name_keys)
+    account_filter, keys = _account_filter(name_keys, account_id=account_id, only_unowned=only_unowned)
     return conn.execute(f"SELECT * FROM pack_batches WHERE batch_id = ?{account_filter}", (batch_id, *keys)).fetchone()
 
 
-def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=False, limit=50, offset=0, *, name_keys=None):
+def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=False, limit=50, offset=0, *,
+                      name_keys=None, account_id=None, only_unowned=False):
     """查询开箱流水，返回当前页和符合条件的总批数。"""
     clauses, params = [], []
     if pack_type is not None:
@@ -288,7 +309,7 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
         clauses.append("status = 'pending'")
     if only_heirloom:
         clauses.append("heirloom = 1")
-    account_filter, keys = _account_filter(name_keys)
+    account_filter, keys = _account_filter(name_keys, account_id=account_id, only_unowned=only_unowned)
     params.extend(keys)
     where = " WHERE " + " AND ".join(["1", *clauses]) + account_filter
     rows = conn.execute(f"SELECT * FROM pack_batches{where} ORDER BY recorded_at DESC, batch_id DESC LIMIT ? OFFSET ?",
@@ -297,11 +318,11 @@ def list_pack_batches(conn, pack_type=None, only_pending=False, only_heirloom=Fa
     return rows, total
 
 
-def pack_summary(conn, *, name_keys=None, pity_base=0):
+def pack_summary(conn, *, name_keys=None, account_id=None, only_unowned=False, pity_base=0):
     """汇总已确认的包数、火花进度和需要核对的批次。"""
-    account_filter, keys = _account_filter(name_keys)
+    account_filter, keys = _account_filter(name_keys, account_id=account_id, only_unowned=only_unowned)
     spark_marks = ", ".join("?" for _ in SPARK_TYPES)
-    if name_keys is None:
+    if name_keys is None and account_id is None and not only_unowned:
         type_totals = f"SELECT pack_type, total, pack_type IN ({spark_marks}) AS counts_for_spark FROM pack_type_counts"
         type_params = SPARK_TYPES
     else:
@@ -358,14 +379,23 @@ def pack_type_options(conn):
     return [*SPARK_TYPES, *sorted(custom)]
 
 
-def _copy_pack_row(conn, row, columns):
+def _copy_pack_row(conn, row, columns, overrides=None):
+    overrides = overrides or {}
     names = ", ".join(columns)
     marks = ", ".join("?" for _ in columns)
-    conn.execute(f"INSERT INTO main.pack_batches ({names}) VALUES ({marks})", [row[column] for column in columns])
+    values = [overrides[column] if column in overrides else row[column] for column in columns]
+    conn.execute(f"INSERT INTO main.pack_batches ({names}) VALUES ({marks})", values)
 
 
-def _pack_match_rank(main_row, src_row):
+def _row_account(row):
+    return row["account_id"] if "account_id" in row.keys() else None
+
+
+def _pack_match_rank(main_row, src_row, *, src_account_id=None):
     """判断两份数据库的开箱批次是否为同一笔开箱（0=不是，越高越精确）。"""
+    main_acct = _row_account(main_row)
+    if main_acct is not None and src_account_id is not None and main_acct != src_account_id:
+        return 0
     exact = ("recorded_at", "player_name", "quantity", "pack_type", "status", "source",
              "reason", "qty_shot", "reward_shot", "heirloom")
     if all(main_row[k] == src_row[k] for k in exact):
@@ -389,8 +419,9 @@ def _pack_match_rank(main_row, src_row):
     return 0
 
 
-def merge_pack_batches(conn):
+def merge_pack_batches(conn, account_map=None):
     """在云备份事务内合并 src 的流水，跳过已有批次并保留同秒先后顺序。"""
+    account_map = account_map or {}
     src_cols = {row[1] for row in conn.execute("PRAGMA src.table_info(pack_batches)")}
     if not src_cols:
         return 0
@@ -405,13 +436,23 @@ def merge_pack_batches(conn):
     added = 0
     main_cols = [row[1] for row in conn.execute("PRAGMA main.table_info(pack_batches)") if row[1] != "batch_id"]
     pack_cols = [column for column in main_cols if column in src_cols]
+
+    def _mapped_acct(row):
+        # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
+        aid = _row_account(row)
+        return account_map.get(aid) if aid is not None else None
+
+    def _copy_src(row):
+        overrides = {"account_id": _mapped_acct(row)} if "account_id" in pack_cols else None
+        _copy_pack_row(conn, row, pack_cols, overrides)
+
     for recorded_at, group in by_time.items():
         main_rows = conn.execute(
             "SELECT * FROM main.pack_batches WHERE recorded_at = ? ORDER BY batch_id", (recorded_at,)
         ).fetchall()
         if not main_rows:
             for row in group:
-                _copy_pack_row(conn, row, pack_cols)
+                _copy_src(row)
                 added += 1
             continue
         used_main = set()
@@ -420,13 +461,22 @@ def merge_pack_batches(conn):
             for si, srow in enumerate(group):
                 if si in src_to_main:
                     continue
+                s_acct = _mapped_acct(srow)
                 for mi, mrow in enumerate(main_rows):
                     if mi in used_main:
                         continue
-                    if _pack_match_rank(mrow, srow) == rank:
+                    if _pack_match_rank(mrow, srow, src_account_id=s_acct) == rank:
                         src_to_main[si] = mi
                         used_main.add(mi)
                         break
+        # 命中的行主库还没归属时采纳源行账号 不然永远算未归属
+        adopted = {}
+        for si, mi in src_to_main.items():
+            s_acct = _mapped_acct(group[si])
+            if s_acct is not None and _row_account(main_rows[mi]) is None:
+                adopted[main_rows[mi]["batch_id"]] = s_acct
+                conn.execute("UPDATE main.pack_batches SET account_id = ? WHERE batch_id = ?",
+                             (s_acct, main_rows[mi]["batch_id"]))
         unmatched_src = [si for si in range(len(group)) if si not in src_to_main]
         if not unmatched_src:
             continue
@@ -434,7 +484,7 @@ def merge_pack_batches(conn):
         needs_reorder = bool(matched_positions) and min(unmatched_src) < max(matched_positions)
         if not needs_reorder:
             for si in unmatched_src:
-                _copy_pack_row(conn, group[si], pack_cols)
+                _copy_src(group[si])
                 added += 1
             continue
         # 同秒部分重叠且备份补入了更早的批次：按源序重排该秒，避免较早批次拿到更大的 batch_id 破坏保底顺序。
@@ -450,7 +500,12 @@ def merge_pack_batches(conn):
         ids = [mrow["batch_id"] for mrow in main_rows]
         conn.execute(f"DELETE FROM main.pack_batches WHERE batch_id IN ({','.join('?' * len(ids))})", ids)
         for origin, row in merged:
-            _copy_pack_row(conn, row, main_cols if origin == "main" else pack_cols)
+            if origin == "main":
+                # 重排用旧快照重插 刚采纳的账号要带上 不然又变未归属
+                overrides = {"account_id": adopted[row["batch_id"]]} if row["batch_id"] in adopted and "account_id" in main_cols else None
+                _copy_pack_row(conn, row, main_cols, overrides)
+            else:
+                _copy_src(row)
         added += len(unmatched_src)
     if added:
         rebuild_pack_type_counts(conn)
