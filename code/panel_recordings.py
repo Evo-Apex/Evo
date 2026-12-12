@@ -76,6 +76,7 @@ from pathlib import Path
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
 
+import account_store
 import app_settings
 import data_move
 import highlights
@@ -84,8 +85,9 @@ import obs_control
 import obs_engine
 import paths
 import recorder
+import recording_accounts
 import storage
-from panel_common import LEGEND_ICONS, screen_size
+from panel_common import LEGEND_ICONS, account_view, screen_size
 from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
@@ -257,6 +259,7 @@ def load(video):
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
         "embedded": bool((meta.get("obs") or {}).get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
         "events": events, "marks": marks, "outages": outages, "match": None,
+        "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "clip": clip, "group": group,
     }
 
@@ -342,7 +345,7 @@ def attach_matches(items):
     lo = min(r["started"] for r in items)
     hi = max(r["end"] for r in items) + MATCH_SLACK
     rows = _db().execute(
-        "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at FROM matches "
+        "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at, account_id, player_name FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
     for r in items:
@@ -357,6 +360,7 @@ def attach_matches(items):
             m = best[1]
             r["match"] = {"id": m["match_id"], "placement": m["placement"], "kills": m["kills"],
                           "damage": m["damage"], "mode": MODES.get(m["mode"]), "map": m["map"]}
+            r["match_account"] = {"account_id": m["account_id"], "player_name": m["player_name"]}
             r["legend"] = r["legend"] or m["legend"]
             r["title"] = r["legend"] or "录像"
     return items
@@ -424,7 +428,7 @@ FILTER_KINDS = (("", "全部"), ("clips", "有高光"), ("edits", "有剪辑"), 
 # 名次、击杀、伤害区间（PR #120）：(对上的战绩里的哪一项, 下限的网址参数, 上限的网址参数, 能填的最小, 最大)
 RANGE_FIELDS = (("placement", "pmin", "pmax", 1, 60), ("kills", "kmin", "kmax", 0, 999), ("damage", "dmin", "dmax", 0, 999999))
 # 列表的筛选条件都有哪些网址参数：进播放页、在播放页里点来点去都带着，回列表还是同样的筛选（list_args）
-LIST_KEYS = ("favorites", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
+LIST_KEYS = ("favorites", "unowned", "type", "legend", "mode", "map", "from", "to", "days", "pmin", "pmax", "kmin", "kmax", "dmin", "dmax")
 
 
 def is_favorite(card):
@@ -537,6 +541,12 @@ def filter_options(cards, cond):
     return {"legends": legends, "modes": modes, "maps": maps}
 
 
+def _account_scope_cards(cards, *, only_unowned=False):
+    view = account_view()
+    db_name = account_store.active_db(current_app.config["DB"]).name
+    return recording_accounts.filter_cards_for_view(cards, view, db_name=db_name, only_unowned=only_unowned)
+
+
 @bp.route("/recordings")
 def page():
     """列表：先按 beta（PR #84）的收藏筛选（`?favorites=1`），再按我们自己的筛选条件（type / from / to / days /
@@ -548,12 +558,16 @@ def page():
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
-    cards, unreadable = _cards(items, favorites_only)
+    view = account_view()
+    only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
+    raw_cards, unreadable = _cards(items, favorites_only)
+    cards, unowned_count, _ = _account_scope_cards(raw_cards, only_unowned=only_unowned)
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     shown = [_decorate(c) for c in cards if card_matches(c, cond)]
     total = sum(r["size"] for r in items)
     limit = limit_gb()
+    default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
@@ -561,16 +575,42 @@ def page():
                            kinds=[(key, name, filter_href({"type": key}), key == cond["type"])
                                   for key, name in FILTER_KINDS],
                            quick=[(f"{d} 天", filter_href({"days": d, "from": None, "to": None})) for d in QUICK_DAYS],
-                           clear_href=url_for("recordings.page", favorites=_favorites_filter()),
+                           clear_href=url_for("recordings.page", favorites=_favorites_filter(),
+                                              unowned="1" if only_unowned else None),
                            # 列表头的"全部 / 只看收藏"带着现在的筛选条件（反过来筛选表单带着 favorites=1）：
                            # 两边换来换去不丢条件（2026-12-08 审 PR #103，docs/面板.md 写的"URL 上一起带着"）
                            all_href=filter_href({"favorites": None}), fav_href=filter_href({"favorites": "1"}),
+                           unowned_count=unowned_count, only_unowned=only_unowned,
+                           unowned_href=filter_href({"unowned": "1", "favorites": None}),
+                           owned_href=filter_href({"unowned": None}),
+                           default_claim_id=default_claim["id"] if default_claim else None,
                            # 会回到列表的表单都带这一页的网址（list_back 只认 /recordings 开头）
                            list_url=request.full_path.rstrip("?"),
                            choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
                            enabled=bool(app_settings.get("recording_enabled")),
                            favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
                            **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+
+
+@bp.post("/recordings/claim-unowned")
+def claim_unowned():
+    view = account_view()
+    target = next((a for a in view["accounts"] if str(a["id"]) == request.form.get("account", "")), None)
+    if target is None:
+        flash("请选择要认领到的游戏账号。", "error")
+        return redirect(list_back())
+    db_name = account_store.active_db(current_app.config["DB"]).name
+    _, _, unowned_ids = recording_accounts.filter_cards_for_view(groups(attach_matches(entries())), view, db_name=db_name)
+    picked = request.form.get("g", "").strip()
+    targets = [picked] if picked and picked in unowned_ids else ([] if picked else unowned_ids)
+    moved = recording_accounts.claim_groups(
+        targets, target, folder=folder(), db_name=db_name, resolve_group_files=group_files,
+    )
+    if moved:
+        flash(f"已将 {moved} 局未归属录像认领到 {target['display_name']}。", "ok")
+    else:
+        flash("没有待认领的未归属录像。", "info")
+    return redirect(list_back())
 
 
 def _cards(items, favorites_only=False):
@@ -660,12 +700,15 @@ def export_json():
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
+    only_unowned = bool(account_view()["accounts"]) and request.args.get("unowned") == "1"
     picked = list(dict.fromkeys(request.args.getlist("g")))
     if picked:
-        by_group = {c["group"]: c for c in _cards(items)[0]}
+        scoped, _, _ = _account_scope_cards(_cards(items)[0], only_unowned=only_unowned)
+        by_group = {c["group"]: c for c in scoped}
         chosen = [by_group[gid] for gid in picked if gid in by_group]
     else:
-        chosen = [c for c in _cards(items, favorites_only)[0] if card_matches(c, cond)]
+        scoped, _, _ = _account_scope_cards(_cards(items, favorites_only)[0], only_unowned=only_unowned)
+        chosen = [c for c in scoped if card_matches(c, cond)]
     if not chosen:
         flash("没有可导出的录像。", "error")
         return redirect(filter_href({"g": None}))
@@ -695,7 +738,7 @@ def list_args():
     out = {}
     for key in LIST_KEYS:
         value = (request.values.get(key) or "").strip()
-        if value and (key != "favorites" or value == "1"):
+        if value and (key not in ("favorites", "unowned") or value == "1"):
             out[key] = value
     return out
 
@@ -1023,8 +1066,10 @@ def _range_aside(favorites, cuts, stale=0):
 
 
 def _range_cards(start, end):
-    """开始时刻落在 start…end（含当天）里的卡片：按录像文件夹重新找（entries / groups），不看页面传的 id 里写了什么。"""
-    return [c for c in groups(attach_matches(entries())) if start <= c["started"].date() <= end]
+    """开始时刻落在 start…end（含当天）里的卡片：按录像文件夹重新找并限定在当前游戏账号范围。"""
+    only_unowned = bool(account_view()["accounts"]) and request.values.get("unowned") == "1"
+    scoped, _, _ = _account_scope_cards(groups(attach_matches(entries())), only_unowned=only_unowned)
+    return [c for c in scoped if start <= c["started"].date() <= end]
 
 
 @bp.post("/recordings/delete-range")
