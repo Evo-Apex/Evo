@@ -39,8 +39,10 @@ HIT = {"caption": 2, "left": 10, "right": 11, "top": 12, "topleft": 13, "toprigh
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000  # 有它 Windows 才放最小化 / 还原的动画
 WS_SYSMENU = 0x00080000  # Windows 要求最小化标记和系统菜单样式一起设置
+WS_THICKFRAME = 0x00040000  # 带 WS_CAPTION 时必须含它，WM_NCLBUTTONDOWN 边缘缩放才会被 Windows 接受
 WS_MINIMIZEBOX = 0x00020000
-NATIVE_STYLE = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+NATIVE_STYLE = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX
+WM_STYLECHANGING = 0x007C
 WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
 SWP_FRAME = 0x0020 | 0x0001 | 0x0002 | 0x0004 | 0x0010  # FRAMECHANGED，不动大小、位置、前后、焦点
@@ -105,6 +107,7 @@ class WindowApi:
         self._retry_panel = False
         self._before_fullscreen = None  # 网页里的视频全屏之前窗口的样子：(WindowState, 平常的位置和大小)
         self._fullscreen_hooked = False
+        self._resource_hooks_detached = False
         self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
 
     def _form(self):
@@ -186,17 +189,51 @@ class WindowApi:
                 form.WindowState = FormWindowState.Maximized  # MaximizedBounds 还是工作区（toggle_maximize 设的），不盖任务栏
         _native_frame(form)
 
+    def _detach_unused_resource_hooks(self, core=None):
+        """pywebview 默认给所有资源（*）挂了同步 CLR WebResourceRequested/Response 回调；Evo 不用它们，
+        卸掉避免切页时每个 CSS/图片请求都阻塞窗口 UI 线程。在窗口线程里调。"""
+        if self._resource_hooks_detached:
+            return
+        browser = getattr(self._form(), "browser", None)
+        wv = getattr(browser, "webview", None)
+        core = core or getattr(wv, "CoreWebView2", None)
+        if core is None:
+            return
+        try:
+            core.WebResourceRequested -= browser.on_web_resource_request
+            core.WebResourceResponseReceived -= browser.on_web_resource_response
+            from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext
+
+            core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
+        except Exception:  # noqa: BLE001 不同版本 pywebview 签名变化时静默退回默认行为
+            pass
+        self._resource_hooks_detached = True
+
+    def _on_core_ready(self, sender, args):
+        if not getattr(args, "IsSuccess", True):
+            return
+        core = getattr(sender, "CoreWebView2", None)
+        self._detach_unused_resource_hooks(core)
+        if core is not None and not self._fullscreen_hooked:
+            try:
+                core.ContainsFullScreenElementChanged += self._on_fullscreen_changed
+                self._fullscreen_hooked = True
+            except Exception:  # noqa: BLE001
+                pass
+
     def _hook_fullscreen(self):
         """网页加载好以后（WebView2 已经建好）挂上全屏事件，只挂一次。CoreWebView2 只能在窗口线程里碰。"""
-        if self._fullscreen_hooked:
+        if self._fullscreen_hooked and self._resource_hooks_detached:
             return
 
         def go():
             core = self._form().browser.webview.CoreWebView2
-            if core is None or self._fullscreen_hooked:
+            if core is None:
                 return
-            core.ContainsFullScreenElementChanged += self._on_fullscreen_changed
-            self._fullscreen_hooked = True
+            self._detach_unused_resource_hooks(core)
+            if not self._fullscreen_hooked:
+                core.ContainsFullScreenElementChanged += self._on_fullscreen_changed
+                self._fullscreen_hooked = True
 
         self._on_ui(go)
 
@@ -225,8 +262,31 @@ class WindowApi:
     def remember_theme(self, theme):
         """记下面板选的主题（dark / light / system），下次打开窗口时启动画面和底色用一样的颜色。
         只在变了的时候写 settings.json（托盘进程也写这个文件，少写一次就少一次撞上的机会）。"""
-        if theme in splash.THEME_CHOICES and app_settings.get("window_theme") != theme:
-            app_settings.set_value("window_theme", theme)
+        if theme in splash.THEME_CHOICES:
+            if app_settings.get("window_theme") != theme:
+                app_settings.set_value("window_theme", theme)
+            self._sync_background(theme)
+
+    def _sync_background(self, theme):
+        """切换深浅主题时同步窗口和 WebView2 底色，避免后续切页闪旧主题颜色。"""
+        if self._window is None or getattr(self._window, "native", None) is None:
+            return
+        bg = splash.THEMES[splash.resolve_theme(theme)]["bg"]
+
+        def go():
+            from System.Drawing import ColorTranslator
+
+            form = self._form()
+            color = ColorTranslator.FromHtml(bg)
+            form.BackColor = color
+            wv = getattr(getattr(form, "browser", None), "webview", None)
+            if wv is not None:
+                wv.DefaultBackgroundColor = color
+
+        try:
+            self._on_ui(go)
+        except Exception:  # noqa: BLE001 窗口已关闭或测试桩对象无 WinForms 句柄
+            pass
 
     def minimize(self):
         self._window.minimize()
@@ -312,7 +372,8 @@ def _set_corners(form, preference):
 
 @_SUBCLASSPROC
 def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
-    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。只管 WM_NCCALCSIZE：标题栏和边框不占地方，整个窗口都是网页。"""
+    """Evo 窗口收到的系统消息先过这里（_native_frame 挂上的）。管两件事：WM_NCCALCSIZE 让标题栏和边框不占地方，整个窗口都是网页；
+    WM_STYLECHANGING 让 _native_frame 加的样式冲不掉。"""
     if msg == WM_NCCALCSIZE and wparam:
         if _user32.IsZoomed(hwnd):  # 最大化时有标题栏样式的窗口会往屏幕外多出一圈边框：网页只占这块屏幕的工作区（不盖任务栏）
             params = _NcCalcSizeParams.from_address(lparam)
@@ -322,6 +383,9 @@ def _frame_proc(hwnd, msg, wparam, lparam, _id, _data):
             if _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
                 params.rgrc[0] = info.rcWork
         return 0
+    if msg == WM_STYLECHANGING and lparam and (wparam & 0xFFFFFFFF) == (GWL_STYLE & 0xFFFFFFFF):
+        # 谁要改窗口样式（WinForms 的 UpdateStyles() 会整体写回去），写进去之前先把这几个位补上，就冲不掉了
+        wintypes.DWORD.from_address(lparam + 4).value |= NATIVE_STYLE  # STYLESTRUCT：旧样式、新样式各 4 字节
     if msg == WM_NCDESTROY:
         _comctl32.RemoveWindowSubclass(hwnd, _frame_proc, FRAME_SUBCLASS_ID)
     return _comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -381,6 +445,7 @@ def run(url, focus=None):
         if api._panel_origin is not None:
             form.browser.webview.NavigationStarting += api._on_navigation_starting
             form.browser.webview.NavigationCompleted += api._on_navigation_completed
+        form.browser.webview.CoreWebView2InitializationCompleted += api._on_core_ready
         try:
             api._splash = splash.Splash(form, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色
