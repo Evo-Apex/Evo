@@ -70,6 +70,11 @@ PACKAGES = [  # MSYS2 的 UCRT64 环境
     "mingw-w64-ucrt-x86_64-amf-headers",  # AMD 显卡编码（AMF）：只有头文件，运行时用显卡驱动里的
     "mingw-w64-ucrt-x86_64-libvpl",  # Intel 显卡编码（QSV）：静态链进去
     "mingw-w64-ucrt-x86_64-dav1d",  # AV1 解码（截缩略图、读第一帧的时刻）：静态链进去
+    # 烧字幕（2026-12-08）：subtitles/ass 两个滤镜要 libass；libass 自己又要 freetype、fribidi、harfbuzz、fontconfig。
+    # 只为了把 ASS/SRT 画到画面上，不需要字体打包：运行时用 Windows 自带的微软雅黑（fontconfig 会去找系统字体）。
+    "mingw-w64-ucrt-x86_64-libass", "mingw-w64-ucrt-x86_64-freetype",
+    "mingw-w64-ucrt-x86_64-fribidi", "mingw-w64-ucrt-x86_64-harfbuzz",
+    "mingw-w64-ucrt-x86_64-fontconfig",
 ]
 
 ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后只打开这些）
@@ -81,6 +86,7 @@ ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后�
         "color", "testsrc2", "realtime",  # 测试画面（检测编码器、tests/test_recorder.py）
         "loop",  # 检测编码器：抓一张真的画面，重复成几十帧交给编码器（画面不变时 Windows 不出新帧，2026-11-28）
         "amix", "volume",  # 开了麦克风时把两路声音混成第 1 条音轨（2026-11-21）
+        "subtitles", "ass",  # 把字幕烧进成片（2026-12-08，一键出片用；要 libass）
     ],
     "encoder": [
         "h264_nvenc", "h264_amf", "h264_qsv",  # 显卡编码：NVIDIA、AMD、Intel
@@ -107,6 +113,10 @@ CONFIGURE = [
     "--disable-doc", "--disable-ffplay", "--disable-ffprobe", "--disable-network", "--disable-debug",
     "--enable-w32threads", "--enable-d3d11va",  # 抓屏要 Direct3D 11
     "--enable-ffnvcodec", "--enable-nvenc", "--enable-amf", "--enable-libvpl", "--enable-libdav1d",
+    # 烧字幕（2026-12-08）：libass 画 ASS/SRT。**不开 --enable-libfontconfig**：那会把系统字体库也绑进来，
+    # 体积涨得多；libass 自己能用 fontconfig 找系统字体就够（Windows 上它在 %WINDIR%\Fonts 里找）。
+    "--enable-libass", "--enable-libfreetype", "--enable-libfribidi", "--enable-libharfbuzz",
+    "--enable-fontconfig",
 ]
 
 LICENSES = {  # dist/ffmpeg/licenses 里的文件名 → 从哪里复制（源码里的、MSYS2 装的）
@@ -117,6 +127,11 @@ LICENSES = {  # dist/ffmpeg/licenses 里的文件名 → 从哪里复制（源�
     "amf-headers-LICENSE": "msys:ucrt64/share/licenses/amf-headers/LICENSE",
     "dav1d-COPYING": "msys:ucrt64/share/licenses/dav1d/COPYING",
     "dav1d-PATENTS": "msys:ucrt64/share/licenses/dav1d/PATENTS",
+    # 烧字幕用到的（2026-12-08）：这几个都是宽松许可（ISC / FTL / LGPL-2.1+ / MIT），要跟着发
+    "libass-COPYING": "msys:ucrt64/share/licenses/libass/COPYING",
+    "freetype-LICENSE": "msys:ucrt64/share/licenses/freetype/LICENSE.TXT",
+    "fribidi-COPYING": "msys:ucrt64/share/licenses/fribidi/COPYING",
+    "harfbuzz-COPYING": "msys:ucrt64/share/licenses/harfbuzz/COPYING",
     "mingw-w64-winpthreads-COPYING": "msys:ucrt64/share/licenses/winpthreads/COPYING",
 }
 

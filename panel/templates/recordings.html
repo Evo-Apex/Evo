@@ -185,6 +185,10 @@
             {% else %}
             <span class="muted">没对上战绩</span>
             {% endif %}
+            <div class="rec-export" data-group="{{ r.group }}">
+              <button type="button" class="btn-text rec-export-btn" data-group="{{ r.group }}">一键出片</button>
+              <span class="rec-export-state" data-group="{{ r.group }}" role="status"></span>
+            </div>
             {% if r.clips %}<span class="rec-events-count rec-clip-count">高光 <span class="num">{{ r.clips | length }}</span> 段</span>
             {% else %}<span class="rec-events-count">{{ r.events | length }} 个事件</span>{% endif %}
           </div>
@@ -588,6 +592,64 @@
       var viewTop = inApp ? scroller.getBoundingClientRect().top : 0;
       if (r.top < viewTop || r.bottom > window.innerHeight) card.scrollIntoView({ block: "center" });
     }
+  })();
+
+  // 一键出片（2026-12-08）：点一下排任务，页面每 2 秒问一次进度
+  (function () {
+    var timers = {};
+    function show(group, text) {
+      var el = document.querySelector('.rec-export-state[data-group="' + group + '"]');
+      if (el) el.textContent = text;
+    }
+    function poll(group) {
+      fetch("/recordings/export/status?group=" + encodeURIComponent(group))
+        .then(function (r) { return r.json(); })
+        .then(function (info) {
+          if (info.state === "idle") { show(group, ""); return; }
+          if (info.state === "完成") {
+            show(group, "✅ " + (info.file ? info.file.split(/[\\/]/).pop() : "已出片"));
+            clearInterval(timers[group]);
+            delete timers[group];
+            return;
+          }
+          if (info.state === "失败") {
+            show(group, "❌ " + info.message);
+            clearInterval(timers[group]);
+            delete timers[group];
+            return;
+          }
+          show(group, info.message || info.state);
+        })
+        .catch(function () { /* 面板关了之类，下一轮再问 */ });
+    }
+    document.addEventListener("click", function (event) {
+      var button = event.target.closest(".rec-export-btn");
+      if (!button) return;
+      var group = button.dataset.group;
+      button.disabled = true;
+      show(group, "排队中…");
+      fetch("/recordings/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ group: group, platform: "douyin", subtitles: false })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (!data.ok) {
+            show(group, "❌ " + (data.error || data.message || "出片没开始"));
+            button.disabled = false;
+            return;
+          }
+          setTimeout(function () { button.disabled = false; }, 1500);
+          if (timers[group]) clearInterval(timers[group]);
+          timers[group] = setInterval(function () { poll(group); }, 2000);
+          poll(group);
+        })
+        .catch(function () {
+          show(group, "❌ 请求失败");
+          button.disabled = false;
+        });
+    });
   })();
 </script>
 {% endif %}
