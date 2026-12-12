@@ -1,4 +1,4 @@
-"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_app.py 的"数据页的统计"、panel/templates/stats.html）。
+"""数据页：常一起玩的队友、传奇表现、传奇组合（panel_charts.py 的"数据页的统计"、panel/templates/stats.html）。
 不用截图，不开浏览器（用 Flask 自带的测试客户端）。
 
 - 导航里有"数据"，在"战绩"和"赛季"之间（"赛季"2026-11-01 加的）；没有对局时显示空白提示
@@ -13,6 +13,8 @@
 - 和队友一起的 RP 走势（2026-11-01）：每行最后是小曲线 + 累计 RP（只算读到了 RP 的排位局，读不到的跳过不当 0；
   一起打满 5 局排位才画线）；完整表格页上面是大图（横轴是一起打的第几局，前 5 个人一人一种颜色，颜色跟着人走）
 
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_legends.html`、`_stats_mates.html`、`_stats_tabs.html`、`_stats_weapons.html`
+
 运行：python tests/test_stats_page.py
 """
 
@@ -25,6 +27,8 @@ from pathlib import Path
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import panel_app
+import panel_ranges
+import panel_charts
 import storage
 
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-stats-", dir=storage.DB_PATH.parent.parent))  # 在测试的临时数据文件夹里
@@ -175,7 +179,7 @@ def curve_checks(everything, cards, recent_mates, ref):
                 "damage": 100, "review_note": None}
     six = [game(i, rp) for i, rp in enumerate([10, None, -5, 20, None, 7, 3])]
     four = [game(10 + i, rp) for i, rp in enumerate([10, 20, 30, 40])]
-    table = {m["name"]: m for m in panel_app.teammate_table(six + four, [
+    table = {m["name"]: m for m in panel_charts.teammate_table(six + four, [
         *({"match_id": r["match_id"], "name": "甲", "player_id": "1"} for r in six),
         *({"match_id": r["match_id"], "name": "乙", "player_id": "2"} for r in four)])}
 
@@ -201,12 +205,12 @@ def curve_checks(everything, cards, recent_mates, ref):
         "近 30 局：没有一起打满 5 局排位的队友时写明，不画空图": (
             "这个范围里还没有和同一名队友一起打满 5 局排位" in recent_mates and "curve-data" not in recent_mates),
         "颜色跟着人走：所有对局里排前 5 的人固定一种颜色，其余的人用剩下的":
-            panel_app.curve_slots(["b", "x", "a"], ["a", "b", "c", "d", "e", "x"]) == [1, 2, 0],
+            panel_charts.curve_slots(["b", "x", "a"], ["a", "b", "c", "d", "e", "x"]) == [1, 2, 0],
     }
 
 
 def mode_parity_checks(path):
-    """面板的内存筛选（panel_app.mode_rows）和战绩页的 SQL 筛选（storage._where）对每一档数出来的局数一样。
+    """面板的内存筛选（panel_ranges.mode_rows）和战绩页的 SQL 筛选（storage._where）对每一档数出来的局数一样。
     特意放一局认不出的模式值（历史数据里偶尔有）：两个都要把它算进"其他"，不能一个算一个不算。"""
     conn = storage.connect(path)
     storage.insert_match(conn, {"ended_at": "2026-11-24 09:00:00", "player_name": "ImperialHzd", "mode": "weird",
@@ -215,12 +219,112 @@ def mode_parity_checks(path):
     same = True
     for key in (None, "ranked", "pubs", "wildcard", "other"):
         _got, sql_total = storage.query_matches(conn, key, limit=1)
-        same = same and sql_total == len(panel_app.mode_rows(rows, key))
-    weird_in_other = any(r["mode"] == "weird" for r in panel_app.mode_rows(rows, "other"))
+        same = same and sql_total == len(panel_ranges.mode_rows(rows, key))
+    weird_in_other = any(r["mode"] == "weird" for r in panel_ranges.mode_rows(rows, "other"))
     conn.execute("DELETE FROM matches WHERE mode = 'weird'")
     conn.commit()
     conn.close()
     return {"内存筛选和战绩页的 SQL 筛选逐档一样（认不出的模式值算进其他）": same and weird_in_other}
+
+
+def kd_checks():
+    """排位 / 匹配分开看 KD、场均伤害和两条曲线（2026-12-07 需求 2）。
+
+    口径（和 panel_charts._kd_numbers 一致）：storage 没有 deaths 列，也不加列；照 code/squad_card.py 的做法，
+    阵亡 = 局数 − 冠军局数，KD = 击杀总数 ÷ 阵亡数，封顶 99、两位小数。
+    手算：排位 3+2+5+1+4+0 = 15 杀、6 局 1 次吃鸡 → 阵亡 5 → KD 3.00，
+          场均伤害 (1200+800+1500+600+2100+250)/6 = 1,075；
+          匹配 1+4+2+6+0+3 = 16 杀、6 局 1 次吃鸡 → 阵亡 5 → KD 3.20，
+          场均 (400+900+1100+2400+120+1000)/6 = 987。
+    """
+    out = {}
+    path = new_db("stats-kd")
+    panel_app.app.config.update(DB=path)
+    db = storage.connect(path)
+    rows = (("ranked", 1, 3, 1200), ("ranked", 5, 2, 800), ("ranked", 9, 5, 1500),
+            ("ranked", 4, 1, 600), ("ranked", 2, 4, 2100), ("ranked", 11, 0, 250),
+            ("pubs", 3, 1, 400), ("pubs", 7, 4, 900), ("pubs", 2, 2, 1100),
+            ("pubs", 1, 6, 2400), ("pubs", 15, 0, 120), ("pubs", 8, 3, 1000))
+    for i, (mode, place, kills, damage) in enumerate(rows):
+        storage.insert_match(db, {"ended_at": f"2026-11-{20 + i // 6:02d} {10 + i % 6:02d}:00:00",
+                                  "mode": mode, "placement": place, "kills": kills, "damage": damage,
+                                  "player_name": "测试玩家", "needs_review": 0})
+    data = panel_charts.mode_kd(storage.all_matches(db, ["测试玩家"]))
+    out[f"排位 KD {data['ranked']['numbers']['kd']}（15 杀 / 5 死，手算 3.00）"] = (
+        data["ranked"]["numbers"]["kd"] == "3.00")
+    out[f"匹配 KD {data['pubs']['numbers']['kd']}（16 杀 / 5 死，手算 3.20）"] = (
+        data["pubs"]["numbers"]["kd"] == "3.20")
+    out["排位 6 局、匹配 6 局（分开统计，不混）"] = (
+        data["ranked"]["numbers"]["games"] == 6 and data["pubs"]["numbers"]["games"] == 6)
+    out[f"场均伤害带千分位（排位 {data['ranked']['avg_damage']}，匹配 {data['pubs']['avg_damage']}）"] = (
+        data["ranked"]["avg_damage"] == "1,075" and data["pubs"]["avg_damage"] == "987")
+    out["两条曲线都在（伤害、KD），KD 是累计值"] = (
+        bool(data["ranked"]["damage"]) and bool(data["ranked"]["kd"])
+        and [p[2] for p in data["ranked"]["kd"]["points"]][:2] == ["3.00", "5.00"])
+    curve = data["ranked"]["damage"]
+    coords = [tuple(float(n) for n in pair.split(",")) for pair in curve["line"].split()]
+    out["曲线坐标都在画布里、刻度不超过 3 个"] = (
+        all(0 <= x <= curve["w"] and 0 <= y <= curve["h"] for x, y in coords) and len(curve["y_ticks"]) <= 3)
+    empty = panel_charts.mode_kd([])
+    out["没有对局时 KD 写「—」、不画曲线（不写 0）"] = (
+        empty["all"]["numbers"]["kd"] == "—" and empty["all"]["damage"] is None)
+    wins = panel_charts.mode_kd([{"mode": "ranked", "placement": 1, "kills": 4, "damage": 100,
+                                  "ended_at": "2026-11-20 10:00:00", "review_note": None}])
+    out[f"全是冠军（阵亡 0）不除零：KD {wins['ranked']['numbers']['kd']}"] = (
+        wins["ranked"]["numbers"]["kd"] == "4.00")
+    # 口径一致性（2026-12-07 自动审查）：卡片和曲线必须用同一份"能算 KD 的局"
+    mixed = [
+        # 冠军但没读到击杀：整局排除（不能少算一个冠军、也不能算一次阵亡）
+        {"mode": "ranked", "placement": 1, "kills": None, "damage": 900, "ended_at": "2026-11-01 10:00:00",
+         "review_note": None},
+        # 名次读不出：排除（不能当成阵亡）
+        {"mode": "ranked", "placement": None, "kills": 9, "damage": 2000, "ended_at": "2026-11-01 10:10:00",
+         "review_note": None},
+        {"mode": "ranked", "placement": 5, "kills": 2, "damage": 500, "ended_at": "2026-11-01 10:20:00",
+         "review_note": None},
+        {"mode": "ranked", "placement": 9, "kills": 3, "damage": 700, "ended_at": "2026-11-01 10:30:00",
+         "review_note": None},
+    ]
+    data2 = panel_charts.mode_kd(mixed)
+    # 只剩两局能算：2 + 3 = 5 杀，没有冠军 → 阵亡 2 → 2.50
+    out[f"冠军局没读到击杀不算阵亡（KD {data2['ranked']['numbers']['kd']}，应为 2.50）"] = (
+        data2["ranked"]["numbers"]["kd"] == "2.50")
+    out[f"名次读不出的局不参与 KD（杀 {data2['ranked']['numbers']['kills']}，应为 5）"] = (
+        data2["ranked"]["numbers"]["kills"] == "5")
+    points = data2["ranked"]["kd"]["points"]
+    out[f"卡片 KD 和曲线终点一致（{points[-1][2] if points else None}）"] = (
+        bool(points) and points[-1][2] == data2["ranked"]["numbers"]["kd"])
+    out[f"曲线只画能算 KD 的局（{data2['ranked']['kd']['n']} 个点，应为 2）"] = (
+        data2["ranked"]["kd"]["n"] == 2)
+
+    # 审稿建议改：① 窄幅小数 KD（1.50～2.00）用小数步长画出多个刻度；② 未按时间排序传入时伤害曲线仍按 ended_at 升序
+    tight = [
+        {"mode": "ranked", "placement": 5, "kills": 2, "damage": 900, "ended_at": "2026-11-02 10:20:00", "review_note": None},
+        {"mode": "ranked", "placement": 5, "kills": 2, "damage": 300, "ended_at": "2026-11-02 10:00:00", "review_note": None},
+        {"mode": "ranked", "placement": 5, "kills": 1, "damage": 1200, "ended_at": "2026-11-02 10:10:00", "review_note": None},
+    ]
+    tight_data = panel_charts.mode_kd(tight)
+    dmg_order = [p[2] for p in tight_data["ranked"]["damage"]["points"]]
+    kd_ticks = [t["label"] for t in tight_data["ranked"]["kd"]["y_ticks"]]
+    out[f"KD 窄幅小数波动（1.50～2.00）自动用小数刻度（{kd_ticks}）"] = (
+        2 <= len(kd_ticks) <= 3 and any("." in lb for lb in kd_ticks))
+    out[f"未按时间排序传入时伤害曲线仍按 ended_at 升序排列（{dmg_order}）"] = (
+        dmg_order == ["300", "1200", "900"])
+
+    # 页面：这个库就是我上面造的那 12 局（app 的 DB 还是它），用 test_client 渲染
+    # 注意 session["account"] 存的是账号 **id**（数字），不是名字——存名字会退回"最近玩过的那个账号"
+    panel_app.app.config.update(DB=path)
+    mine = next(a["id"] for a in storage.accounts(db) if "测试玩家" in a["raw"])
+    client = panel_app.app.test_client()
+    with client.session_transaction() as s:
+        s["account"] = mine
+    page = client.get("/stats?range=all").get_data(as_text=True)
+    out["数据页有这块、两颗 KD 都对"] = ("排位 / 匹配分开看" in page and "3.00" in page and "3.20" in page)
+    out["这块在筛选按钮下面（不挡着筛选）"] = page.index("排位 / 匹配分开看") > page.index("统计范围")
+    out["完整表格页不重复摆这一块"] = (
+        "排位 / 匹配分开看" not in client.get("/stats/weapons?range=all").get_data(as_text=True))
+    db.close()
+    return out
 
 
 def main():
@@ -254,15 +358,15 @@ def main():
         matches_total[key] = int(found[1]) if found else len(re.findall(r'<tr id="m\d+"', html))
     with panel_app.app.test_request_context("/"):
         all_rows = storage.all_matches(panel_app.db())
-        mode_counts = {key: len(panel_app.mode_rows(all_rows, key))
+        mode_counts = {key: len(panel_ranges.mode_rows(all_rows, key))
                        for key in (None, "ranked", "pubs", "wildcard", "other")}
-        br_order = panel_app.mode_scope(all_rows, "30", "wildcard")[0]  # 近 30 局先筛模式再取
+        br_order = panel_ranges.mode_scope(all_rows, "30", "wildcard")[0]  # 近 30 局先筛模式再取
     unknown = client.get("/stats/x").status_code
     nav = re.findall(r'<nav class="nav".*?</nav>', recent, re.S)[0]
 
     liang, bai = cells(everything, "阿亮亮"), cells(everything, "小白")
-    ref = panel_app.group_numbers(rows)
-    stat_values = {s["label"]: s["value"] for s in panel_app.stat_cards(rows)}
+    ref = panel_charts.group_numbers(rows)
+    stat_values = {s["label"]: s["value"] for s in panel_charts.stat_cards(rows)}
     legends = table_rows(everything, "legends-table")[1:]  # [名字, 局数, 横条, 胜率, 前五率, 场均名次, 场均击杀, 场均伤害, 场均 RP]
 
     # 别的账号："全部账号"时小号的局也算；只看小号时没有大号的队友
@@ -299,8 +403,8 @@ def main():
     panel_app.app.config["DB"] = path
 
     checks = {
-        "导航：总览、战绩、录像、数据、电竞、工具、组队、反馈、设置（赛季 2026-12-03 并进数据页的标签，组队 12-05 加的）":
-            re.findall(r'class="nav-label">([^<]+)</span>', nav) == ["总览", "战绩", "录像", "数据", "电竞", "工具", "组队", "反馈", "设置"],
+        "导航按总览、战绩、录像、数据、开箱、电竞、工具、反馈、设置排序":
+            re.findall(r'class="nav-label">([^<]+)</span>', nav) == ["总览", "战绩", "录像", "数据", "开箱", "电竞", "工具", "反馈", "设置"],
         "数据页打开时导航里\"数据\"是选中的": 'class="active"' in re.findall(r'<a href="/stats"[^>]*>', nav)[0],
         "没有对局：显示\"还没有任何对局记录\"": "还没有任何对局记录" in empty,
         "我的数据：空页、卡片和完整表格都能手动刷新": all(
@@ -380,6 +484,7 @@ def main():
         **mode_parity_checks(path),
         **combos,
         **curve_checks(everything, cards, recent_mates, ref),
+        **kd_checks(),
     }
     return report(checks)
 

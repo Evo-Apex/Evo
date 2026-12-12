@@ -20,11 +20,13 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import panel_app
+import panel_common
 import paths
 import storage
 
@@ -144,7 +146,7 @@ def variant_checks():
     renamed = client.post("/accounts/display-name", data={"token": token, "account": str(alt_id), "display_name": "小号"},
                           follow_redirects=True).get_data(as_text=True)
     client.post("/accounts/move", data={"token": token, "name": "Altl", "account": str(main_id)})
-    out["settings"] = (pending_rows, "账号不存在" in renamed and panel_app.account_display_names() == {},
+    out["settings"] = (pending_rows, "账号不存在" in renamed and panel_common.account_display_names() == {},
                        [(sorted(a["names"]), a["games"], a["confirmed"]) for a in storage.accounts(conn)])
     conn.close()
     return out
@@ -286,7 +288,7 @@ def switch_checks():
         quick.status_code == 200
         and quick.get_json() == {"ok": True, "text": "账号展示名已改为 主号；识别和战绩匹配仍使用游戏里的名字", "reload": True}
         and too_long.status_code == 400 and too_long.get_json()["reload"] is False and "最多 32 个字符" in too_long.get_json()["text"]
-        and panel_app.account_display_names().get(str(ids["Main"])) == "主号"
+        and panel_common.account_display_names().get(str(ids["Main"])) == "主号"
         and f'data-autosave-done="account-saved-{ids["Main"]}"' in page and f'id="account-saved-{ids["Main"]}"' in page
         and ">确定</button>" in shown and ">保存</button>" not in shown)
     client.post("/accounts/display-name", data={"token": token, "account": str(ids["Main"]), "display_name": ""})
@@ -360,6 +362,46 @@ def delete_checks():
     return out
 
 
+def concurrent_sync_checks():
+    """storage.connect 启用 10s busy_timeout，多线程并发 sync_names 不触发 UNIQUE 冲突或锁超时。"""
+    path = FOLDER / "concurrent_sync.db"
+    path.unlink(missing_ok=True)
+    conn = storage.connect(path)
+    busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    for i in range(6):
+        storage.insert_match(conn, {"player_name": f"SyncUser{i}", "ended_at": f"2026-10-10 10:0{i}:00"})
+    conn.close()
+
+    barrier = threading.Barrier(8)
+    errors = []
+
+    def worker():
+        c = storage.connect(path)
+        try:
+            barrier.wait()
+            storage.sync_names(c)
+            storage.sync_names(c)  # 第二次走无锁只读快路径
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    check = storage.connect(path)
+    names = sorted(r[0] for r in check.execute("SELECT name_key FROM player_names"))
+    check.close()
+    return {
+        "busy_timeout": busy_ms,
+        "errors": errors,
+        "names": names,
+    }
+
+
 def main():
     print("多账号：账号对照表、新玩家名的弹窗、切换账号")
     t = table_checks()
@@ -367,6 +409,7 @@ def main():
     p = panel_checks()
     s = switch_checks()
     d = delete_checks()
+    c = concurrent_sync_checks()
     return report({
         f"第一个名字自动成为账号，只差空格的算同一个名字（{t['first']}）": t["first"] == [("Imperial Hzd", 2, True)],
         f"1 / l / I 只差 OCR 易混字符时自动归到同一账号，原始识别名都保留（{t['ambiguous']}）":
@@ -436,6 +479,8 @@ def main():
         f"删除小号：它的截图删了，主号的还在（小号、主号：{d['shots']}）；删前备份了数据库": d["shots"] == (False, True) and d["backup"],
         f"正在看的账号删了：页面照常打开（状态码 {d['view']}）": d["view"] == 200,
         f"以后在小号上再打：当成新名字，等回答（{d['again']}）": d["again"] == [("Main", 2, True), ("Alt", 1, False)],
+        f"storage.connect 设置 10s busy_timeout 且 8 线程并发 sync_names 零报错（timeout={c['busy_timeout']}ms，err={c['errors']}）":
+            c["busy_timeout"] == 10000 and not c["errors"] and c["names"] == [f"SyncUser{i}" for i in range(6)],
     })
 
 

@@ -563,9 +563,18 @@ async function putBackup(env, request, me) {
   const device = request.headers.get("X-Evo-Device") || "";
   if (!DEVICE.test(device)) return fail("bad_request");
   if (device !== me.session.device) return fail("device_mismatch", 401);
-  const body = await readCappedBytes(request, MAX_BACKUP);
-  if (body === null) return fail("too_big", 413);
-  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return fail("bad_request");  // 不是 gzip
+  const rawLength = request.headers.get("Content-Length");
+  const length = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength) : null;
+  if (length !== null) {
+    if (length > MAX_BACKUP) {
+      await request.body?.cancel().catch(() => {});
+      return fail("too_big", 413);
+    }
+    if (length < 18) {
+      await request.body?.cancel().catch(() => {});
+      return fail("bad_request");
+    }
+  }
   const version = request.headers.get("X-Evo-Version") || "";
   const meta = {
     label: cleanText(decodeHeader(request.headers.get("X-Evo-Label")), 40) || me.session.label,
@@ -582,13 +591,75 @@ async function putBackup(env, request, me) {
   const all = await listAll(env.SYNC, backupPrefix(me.account.id));
   const mine = [...new Set([...all.filter((o) => o.key.startsWith(prefix)).map((o) => o.key), key])].sort().reverse();
   const keep = new Set(mine.slice(0, KEEP_DAYS));
-  const total = all.filter((o) => o.key !== key && (!o.key.startsWith(prefix) || keep.has(o.key)))
-    .reduce((sum, o) => sum + o.size, body.length);
-  if (total > MAX_BACKUP_TOTAL) return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
-  await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+  const baseTotal = all.filter((o) => o.key !== key && (!o.key.startsWith(prefix) || keep.has(o.key)))
+    .reduce((sum, o) => sum + o.size, 0);
+
+  let size;
+  if (length !== null && request.body) {
+    if (baseTotal + length > MAX_BACKUP_TOTAL) {
+      await request.body.cancel().catch(() => {});
+      return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
+    }
+    // 已知长度时流式核对 gzip 头与字节数并直写 R2，避免 50 MB 备份在 128 MB Worker 里双倍缓冲 OOM
+    let problem = null;
+    let seen = 0;
+    let head = new Uint8Array(0);
+    let checked = false;
+    const checkHead = (controller) => {
+      checked = true;
+      if (head.length < 2 || head[0] !== 0x1f || head[1] !== 0x8b) {
+        problem = "bad_request";
+        controller.error(new Error(problem));
+        return false;
+      }
+      return true;
+    };
+    const checker = new TransformStream({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > length) {
+          problem = "too_big";
+          controller.error(new Error(problem));
+          return;
+        }
+        if (!checked) {
+          const merged = new Uint8Array(head.length + chunk.byteLength);
+          merged.set(head);
+          merged.set(chunk, head.length);
+          head = merged.slice(0, 2);
+          if (head.length >= 2 && !checkHead(controller)) return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (!checked && !checkHead(controller)) return;
+        if (seen !== length) {
+          problem = "bad_request";
+          controller.error(new Error(problem));
+        }
+      },
+    });
+    const fixed = typeof FixedLengthStream === "function" ? new FixedLengthStream(length) : new TransformStream();
+    request.body.pipeThrough(checker).pipeTo(fixed.writable).catch(() => {});
+    try {
+      await env.SYNC.put(key, fixed.readable, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+    } catch (e) {
+      if (problem === "too_big") return fail("too_big", 413);
+      if (problem === "bad_request") return fail("bad_request");
+      throw e;
+    }
+    size = length;
+  } else {
+    const body = await readCappedBytes(request, MAX_BACKUP);
+    if (body === null) return fail("too_big", 413);
+    if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return fail("bad_request");  // 不是 gzip
+    if (baseTotal + body.length > MAX_BACKUP_TOTAL) return fail("too_big", 413, { quota: MAX_BACKUP_TOTAL });
+    await env.SYNC.put(key, body, { httpMetadata: { contentType: "application/gzip" }, customMetadata: meta });
+    size = body.length;
+  }
   const old = mine.slice(KEEP_DAYS);
   if (old.length) await env.SYNC.delete(old);
-  return reply({ ok: true, day, at: Number(meta.at), size: body.length });
+  return reply({ ok: true, day, at: Number(meta.at), size });
 }
 
 async function listBackups(env, me) {

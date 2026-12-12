@@ -13,6 +13,8 @@
   Steam 启动项只读（2026-12-05 用户定的：只读取 + 复制），没有预览、写入的接口
 - 匿名统计的页面时长里有这两页
 
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_tools_launch_mine.html`、`_tools_launch_copy.html`、`_tools_launch_dialogs.html`、`_tools_launch_pick_script.html`、`_tools_launch_copy_script.html`、`_tools_launch_tips_script.html`
+
 运行：python tests/test_panel_tools.py
 """
 
@@ -27,6 +29,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import panel_css
 
 import launch_options
 import panel_app
@@ -118,6 +121,20 @@ def checks():
     out["清单：核实下来没用、有风险的不在里面（DX12 那条、-resX、-freq……）"] = not any(bad in every for bad in GONE)
     out["清单：分辨率用 -w / -h，中文配音是 mandarin（游戏文件夹里有 general_mandarin.mstr）"] = (
         "-w {w} -h {h}" in every and "+miles_language mandarin" in every)
+    voice_set = next(s for g in launch_options.GROUPS for s in g["sets"] if s["id"] == "voice")
+    out["清单与页面：配音语言精简说明并链到「语音包与启动排查」，三个选项不写文件名"] = (
+        "语音包与启动排查" in voice_set["note"] and "进不了游戏" in voice_set["note"] and "删掉" in voice_set["note"]
+        and '<a class="text-link" href="/tools/apex-help">语音包与启动排查</a>' in html
+        and all(".mstr" not in opt["note"] and "audio\\ship" not in opt["note"] for opt in voice_set["options"]))
+    help_html = client.get("/tools/apex-help").get_data(as_text=True)
+    steam_voice_section = re.search(r"<section[^>]*>\s*<h2>Steam 语音包</h2>.*?</section>", help_html, re.S)
+    steam_voice_text = text(steam_voice_section.group(0)) if steam_voice_section else ""
+    out["语音包与启动排查：Steam 栏说明切回语言会删刚下的语音文件、备份 general_japanese .mstr 及更新后先删启动项"] = (
+        bool(steam_voice_section)
+        and "切回语言后 Steam 会删掉刚下的语音文件" in steam_voice_text
+        and "audio\\ship" in steam_voice_text and "general_japanese" in steam_voice_text and ".mstr" in steam_voice_text
+        and "先删掉配音启动项" in steam_voice_text
+        and "验证文件完整性" not in steam_voice_text)
     out["清单：N 卡低延迟写对了（gfx_nvnUseLowLatency 中间是下划线，反馈版 #94 写成了空格）"] = (
         "+gfx_nvnUseLowLatency 1" in every and "+gfx nvn" not in every)
     out["清单：视野是\"选一个\"，约 120 是 1.7、约 116 是 1.6325（12-04 用户同意加）"] = (
@@ -149,7 +166,7 @@ def checks():
 
     out["匿名统计：工具页和启动项页算页面时长"] = (
         telemetry.PAGES.get("tools.page") == "tools" and telemetry.PAGES.get("tools.launch") == "launch_options")
-    css = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    css = panel_css()
     out["样式：要填数字的输入框没选上时藏起来（.lo-fields[hidden] 不被 display: flex 盖掉）"] = re.search(
         r"\.lo-fields\[hidden\]\s*\{\s*display:\s*none", css) is not None
     return out

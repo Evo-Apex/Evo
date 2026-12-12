@@ -7,6 +7,7 @@
 所以临时文件名带上进程号，replace 失败等一会儿再试几次（2026-12-06）。
 """
 
+import copy
 import json
 import logging
 import os
@@ -17,6 +18,9 @@ from paths import DATA_DIR
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
 _lock = threading.Lock()  # 托盘的后台线程和面板会同时写（如检查更新），一次只让一个改，免得互相覆盖
+_cache_lock = threading.Lock()
+# (str(path), st_dev, st_ino, st_mtime_ns, st_size, dict)：含 st_ino 防 Windows 跨进程原子替换撞同刻度时间戳
+_cache = None
 REPLACE_TRIES = 5  # os.replace 失败（别的进程正开着这个文件）时试几次
 # 复核算过：3 次 × 30ms 只等 60ms，杀软/网盘占着文件 250ms 就写不进去，比原来的 write_text 还差；
 # 5 次、中间等 4 回 × 50ms = 最坏约 200 毫秒，够等到对方关掉，又不至于把界面卡住（只在写设置时发生）
@@ -25,20 +29,43 @@ log = logging.getLogger("evo")
 
 
 def load():
+    global _cache
+    path = SETTINGS_PATH
     try:
-        return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        st = path.stat()
+    except OSError:
+        with _cache_lock:
+            _cache = None
+        return {}
+    key = (str(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    with _cache_lock:
+        hit = _cache[5] if _cache is not None and _cache[:5] == key else None
+    if hit is not None:
+        return copy.deepcopy(hit)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except OSError:
         return {}
     except ValueError:
+        with _cache_lock:
+            _cache = None
         # 文件坏了（写到一半断电、被别的程序截断）：留一份 .bad，别让下一次 set_value 把它悄悄盖掉——
         # 那样云绑定、CDK、录像位置、麦克风这些设置会一起没了，而且没有任何提示（2026-12-06）
-        bad = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".bad")
+        bad = path.with_name(path.name + ".bad")
         try:
-            SETTINGS_PATH.replace(bad)
+            path.replace(bad)
             log.warning(f"settings.json 里的内容坏了（不是 JSON），改名成 {bad.name} 留着，这次当作空设置")
         except OSError as e:
             log.warning(f"settings.json 里的内容坏了（不是 JSON），想改名成 {bad.name} 留着但没挪动（{e}），这次当作空设置")
         return {}
+    if not isinstance(data, dict):
+        with _cache_lock:
+            _cache = None
+        return {}
+    snapshot = copy.deepcopy(data)
+    with _cache_lock:
+        _cache = (*key, snapshot)
+    return data
 
 
 def get(key, default=None):
@@ -74,6 +101,17 @@ def set_value(key, value):
         _save(data)
 
 
+def update_value(key, update):
+    """在同一次加锁读写里更新某个设置。"""
+    with _lock:
+        data = load()
+        value = update(data.get(key))
+        if value != data.get(key):
+            data[key] = value
+            _save(data)
+        return value
+
+
 def remove(*keys):
     """删掉几项设置（不再用的功能留下的）。一项都没有时不写文件。"""
     with _lock:
@@ -87,6 +125,7 @@ def remove(*keys):
 
 def _save(data):
     """调用的地方要拿着 _lock。"""
+    global _cache
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     # 先写临时文件再换过去（原子）：写到一半断电 / 被杀，不会留下一个截断的 settings.json。
     # 名字带进程号：托盘、记录、窗口三个进程同时写时各有各的 .tmp，不会互相盖（以前共用 settings.json.tmp）
@@ -94,6 +133,8 @@ def _save(data):
     try:
         _write_temp(temp, json.dumps(data, ensure_ascii=False, indent=2))
         _replace(temp)
+        with _cache_lock:
+            _cache = None
     except Exception:
         # 写不进去（磁盘满、一直换不过去）：先删掉这次的临时文件，再把原来的异常抛出去，不留垃圾
         try:

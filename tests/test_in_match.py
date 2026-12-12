@@ -441,6 +441,22 @@ def rank_fill_checks():
     wrong = {m: (got[m], want[m]) for m in want if got[m] != want[m]}
     sources = {r["source"] for m in (m1, m2) for r in storage.readings_of(conn, m) if r["field"].startswith("rank_")}
     anchors = [pick(storage.get_match(conn, m), "rank_progress") for m in (m6, m12)]
+    # 多账号下 player_name 为空的局会被每个账号的区间看到：后一个账号写入前重查最新行，不覆写已补好的段位
+    multi_conn = storage.connect(":memory:")
+    t2 = datetime(2026, 11, 6, 20, 0)
+    for mins, who, tier, div, prog in (
+        (0, "AccA", "黄金", "II", 100), (10, "AccA", "黄金", "II", 150),
+        (0, "AccB", "钻石", "II", 100), (10, "AccB", "钻石", "II", 150),
+    ):
+        storage.save_lobby(multi_conn, {"read_at": f"{t2 + timedelta(minutes=mins):%Y-%m-%d %H:%M:%S}",
+                                        "player_name": who, "rank_tier": tier, "rank_division": div,
+                                        "rank_progress": prog, "score": score(tier, div, prog)})
+    unnamed = storage.insert_match(multi_conn, {"ended_at": f"{t2 + timedelta(minutes=5):%Y-%m-%d %H:%M:%S}",
+                                                "mode": "ranked", "rp_delta": 50})
+    calibration.fill_ranks(multi_conn)
+    unnamed_rank = pick(storage.get_match(multi_conn, unnamed), "rank_tier", "rank_division", "rank_progress")
+    multi_conn.close()
+
     return {
         f"补段位：同一大段对得上、缺一局、缺两局（中间只补大段）、RP 对不上（只补大段）、跨大段对得上的都补对了（不对的：{wrong or '无'}）":
             not wrong,
@@ -451,6 +467,7 @@ def rank_fill_checks():
         f"补段位：日志写补了什么、为什么（{filled[0][2] if filled else '没补'}）":
             bool(filled) and filled[0][2] == "编号 2 没有段位：补上 黄金 II 22（前后的段位和各局 RP 对得上）",
         "补段位：再跑一次什么都不改": calibration.fill_ranks(conn) == [],
+        f"补段位：多账号下无名局不被后一个账号用旧快照覆写（{unnamed_rank}）": unnamed_rank == ("黄金", "II", 150),
     }
 
 
@@ -516,7 +533,7 @@ def rp_fix_checks():
 def quit_squad_checks():
     """队友退出、自己中途退出、掉线重连的局（2026-12-02 用户定的，排查见 docs/识别经验.md"队友退出的局"）。
     数字照反馈版 #88（日志 MG7WGU）、#31（日志 GDC6BJ）里的几局编的：游戏对这种局免扣 RP（实际 0），右上角显示的是门票分。"""
-    import panel_app
+    import panel_charts
     from post_match import LEFT_EARLY_NOTE, QUIT_EARLY_NOTE, SHORT_SQUAD_NOTE, SOURCE_XP, in_stats
     from ranks import score
 
@@ -570,7 +587,7 @@ def quit_squad_checks():
         pick(row, "rp_delta", "rp_source", "placement") == (0, "大厅校准", None) and rows == []
     out[f"  这局记下了，但标\"开局就退出\"、不算进场次和平均数（{row['review_note']}）"] = \
         QUIT_EARLY_NOTE in (row["review_note"] or "") and not in_stats(row) and not row["needs_review"]
-    numbers = panel_app.group_numbers(storage.all_matches(conn))
+    numbers = panel_charts.group_numbers(storage.all_matches(conn))
     out[f"  总览页的统计局数不算它（{numbers['games']}）"] = numbers["games"] == 0
     out["  日志写为什么不用右上角的 RP"] = any("自己中途回了大厅：右上角的 RP -65 不是最终的" in line for line in log)
 
@@ -908,6 +925,7 @@ def calibration_panel_checks():
     """战绩页的校准行（2026-11-11）：放在那次回大厅之前结束的那一局上面；只看匹配、只看待确认时不显示；
     打开面板时取消以前大厅校准标的待确认；翻页时每行只出现在一页上。"""
     import panel_app
+    import panel_matches
     path = fake_game._TEMP / "panel_calibration.db"
     path.unlink(missing_ok=True)
     conn = storage.connect(path)
@@ -941,7 +959,7 @@ def calibration_panel_checks():
     rows = [{"id": 3}, {"id": 2}, {"id": 1}]
     raw = [{"ended_at": "2026-11-10 21:40:00"}, {"ended_at": "2026-11-10 21:20:00"}, {"ended_at": "2026-11-10 21:10:00"}]
     cal = [{"read_at": "2026-11-10 21:30:00", "kind": "calibration"}, {"read_at": "2026-11-10 20:00:00", "kind": "calibration"}]
-    merge = panel_app.merge_calibration
+    merge = panel_matches.merge_calibration
     pages = [[r.get("id") or r["read_at"][-8:-3] for r in merge(rows[i:i + 1], raw[i:i + 1], cal, above, i == 2)]
              for i, above in ((0, None), (1, "2026-11-10 21:40:00"), (2, "2026-11-10 21:20:00"))]
     return {

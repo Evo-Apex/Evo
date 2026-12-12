@@ -5,7 +5,7 @@ Evo 只生成文字，不替玩家改 Steam / EA App 的设置（2026-12-05 用�
 玩家同意以后能读出某个 Steam 账号现在的启动项、换进页面里改（panel_tools.local_config、steam_apex_options.py），改好照样复制、自己粘贴。
 
 GROUPS：每组一张卡片（id、标题），里面
-- sets：几项里只能选一个的（窗口模式、配音……）：id、标题、options，可以有 note（写在标题下面，几项共用的说明）
+- sets：几项里只能选一个的（窗口模式、配音……）：id、标题、options，可以有 note（写在标题下面，几项共用的说明）和可选 note_link（(链接文字, 路由名)，把 note 里对应文字渲染成站内链接）
 - items：各自独立的几项
 每一项：id（存在玩家电脑上，改名会丢掉玩家选过的，别随便改）、label（名字）、args（参数；要填数字的写成 {key}）、
 note（一句话：实际会怎样）、fields（要填的数字：key、label、unit、default、min、max；没有就不写）。
@@ -60,7 +60,9 @@ GROUPS = (
     )},
     {"id": "audio", "title": "配音", "sets": (
         {"id": "voice", "title": "配音语言",
-         "note": "只换配音，界面文字不变；电脑上要有这种语言的语音文件，没有的先把游戏语言切过去下载一次", "options": (
+         "note": "只换配音，界面文字不变。日语要先下好语音包，步骤见「语音包与启动排查」；加了以后进不了游戏，先把这项删掉",
+         "note_link": ("语音包与启动排查", "tools.apex_help"),
+         "options": (
             {"id": "voice_zh", "label": "中文配音", "args": "+miles_language mandarin", "note": "传奇们说中文"},
             {"id": "voice_en", "label": "英文配音", "args": "+miles_language english", "note": "传奇们说英文"},
             {"id": "voice_ja", "label": "日语配音", "args": "+miles_language japanese", "note": "传奇们说日语"},

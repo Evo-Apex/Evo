@@ -100,6 +100,7 @@ Filename: "{app}\Evo.exe"; Description: "打开 Evo"; Flags: nowait postinstall 
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_update"
 Type: filesandordirs; Name: "{app}\_old_version*"
+Type: filesandordirs; Name: "{app}\.evo-failed-*"
 Type: filesandordirs; Name: "{app}\ffmpeg"
 Type: filesandordirs; Name: "{app}\obs"
 Type: filesandordirs; Name: "{app}\licenses"
@@ -320,6 +321,7 @@ begin
   DelTree(DataDir + '\recordings', True, True, True);
   DelTree(DataDir + '\logs', True, True, True);
   DelTree(DataDir + '\sounds', True, True, True);
+  DelTree(DataDir + '\packs', True, True, True);
   DelTree(DataDir + '\webview', True, True, True);
   DeleteFile(DataDir + '\settings.json');
   DeleteFile(DataDir + '\_moved_from.json');
