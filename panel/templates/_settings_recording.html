@@ -56,10 +56,14 @@
       <div class="setting-desc" id="rec-obs-desc">使用自己的 OBS 软件录制：画质、声音和其他参数请直接在 OBS 里设置</div>{# 2026-11-29 用户改的说法 #}
       <div class="setting-desc {{ 'rec-saved' if rec.obs.ok else 'update-hint' }}" id="rec-obs-status">{{ rec.obs.text }}</div>
       {% endif %}
+      {% if rec.strategy == 'self' %}{# 2026-12-09：第三个录制策略（实验项），把录不到什么写清楚 #}
+      <div class="setting-desc" id="rec-self-desc">实验项，只推荐在 OBS 打不开时用：Evo 自己抓画面（Windows Graphics Capture），自己录声音（系统声和麦克风）。</div>
+      <div class="setting-desc update-hint" id="rec-self-limits">录不到“按软件分轨”（OOPZ、Discord 单独一条音轨要内置 OBS），也录不到“只录 Apex 的声音”（录的是电脑上所有的声音）；兼容性由玩家自负；OBS 起不来时它能兜底。</div>
+      {% endif %}
       {{ note(rec, "strategy") }}
       <div class="setting-desc autosave-status" id="rec-strategy-status" data-autosave-status role="status" aria-live="polite"></div>
     </div>
-    <select id="rec-strategy" name="strategy" aria-describedby="{{ 'rec-obs-desc rec-obs-status' if rec.strategy == 'obs' else 'rec-evo-desc' }}">
+    <select id="rec-strategy" name="strategy" aria-describedby="{{ 'rec-obs-desc rec-obs-status' if rec.strategy == 'obs' else ('rec-self-desc rec-self-limits' if rec.strategy == 'self' else 'rec-evo-desc') }}">
       {% for one in rec.strategies %}<option value="{{ one.value }}" {{ 'selected' if one.value == rec.strategy }}>{{ one.name }}</option>{% endfor %}
     </select>
     <noscript><button type="submit" class="btn">保存</button></noscript>
@@ -201,8 +205,9 @@
     </div>
   </form>
 
-  {% if rec.strategy == 'evo' %}{# 用 OBS 录时画质、声音、麦克风都在 OBS 里设置，这几项不显示（2026-11-29 用户定的：不显示，不是变灰） #}
+  {% if rec.strategy in ('evo', 'self') %}{# 用 OBS 录时画质、声音、麦克风都在 OBS 里设置，这几项不显示（2026-11-29 用户定的：不显示，不是变灰） #}
   {# 录制画面（说法对齐识别"截屏方式"）：只录 Apex 的窗口（默认）/ 录整个屏幕（游戏所在的那块）；名字下面不写说明 #}
+  {% if rec.strategy == 'evo' %}{# 自己录（实验）只录整个主显示器，这一项不给选 #}
   <form method="post" action="{{ url_for('recordings.save_source') }}" class="setting rec-group" id="rec-source-form" data-autosave>
     <input type="hidden" name="token" value="{{ token }}">
     <div class="setting-text">
@@ -217,6 +222,7 @@
     </select>
     <noscript><button type="submit" class="btn">保存</button></noscript>
   </form>
+  {% endif %}{# rec.strategy == 'evo'：录制画面这一项 #}
   {# 画质：几项一起提交，改了哪一项都马上存（settings.html 的 data-autosave，2026-11-28）；下面那一行随选的变（estimates 里先算好了每种组合，脚本只是查表） #}
   <form method="post" action="{{ url_for('recordings.save_quality') }}" class="rec-group" id="rec-quality" data-autosave
         data-estimates='{{ rec.estimates | tojson }}' data-quality-labels='{{ rec.quality_labels | tojson }}'>

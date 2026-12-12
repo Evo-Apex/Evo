@@ -155,7 +155,7 @@ START_DESCS = {"drop": "认出左下角你的传奇时开始录，不录选传�
 # 录哪些模式（2026-12-04 网友 PR #39 加的）下面那一行：认不出模式的局照常录（2026-12-05 维护者定的）
 MODES_DESC = "只录勾上的模式；认不出是什么模式的局（比如 Evo 在对局中途才打开）照样录"
 MODE_NAMES = {"full": "整局录像", "highlights": "只录高光"}  # 录制模式（2026-11-21 用户定的，默认整局）
-STRATEGY_NAMES = {"evo": "Evo", "obs": "OBS"}  # 录制策略（2026-11-29 用户定的）：Evo 自己录 / 用玩家自己的 OBS 录
+STRATEGY_NAMES = {"evo": "Evo", "obs": "OBS", "self": "Evo 自己录（实验，只推荐在 OBS 打不开时用）"}  # 录制策略（2026-11-29 用户定的）：Evo 自己录 / 用玩家自己的 OBS 录 / Evo 自己录（实验，2026-12-09）
 HIGHLIGHT_NAMES = {"knocked": "自己倒地"}  # 设置页"高光包括"里和事件名不一样的（倒地 → 自己倒地，免得以为是击倒对手）
 CLIP_NOTE_KEY = "recording_clip_note"  # 刚点完"保存高光"的结果，显示在播放页"高光片段"下面一次
 # 删录像（delete / delete_many / delete_range）只删电脑上的文件：matches、readings、teammates 一行都不动，
@@ -1404,8 +1404,8 @@ def settings_view():
                     "why": f"这台电脑的显卡编不了 {CODEC_NAMES.get(k, k)}{CODEC_NEEDS.get(k, '')}"}
                    for k in rules["encoders"]],
         "audio_sources": [{"value": k, "name": AUDIO_SOURCE_NAMES.get(k, k)} for k in recorder.AUDIO_SOURCES],
-        "devices": device_options(settings) if enabled and strategy == "evo" else [], "device_hint": DEVICE_HINT,
-        "mics": mic_options(settings) if enabled and strategy == "evo" else [],  # 录哪个麦克风（反馈版 #19）
+        "devices": device_options(settings) if enabled and strategy in ("evo", "self") else [], "device_hint": DEVICE_HINT,
+        "mics": mic_options(settings) if enabled and strategy in ("evo", "self") else [],  # 录哪个麦克风（反馈版 #19）
         "mic_volume_range": recorder.MIC_VOLUME, "mic_test_seconds": MIC_TEST_SECONDS,
         "current": opts, "estimates": estimates,
         "estimate": estimates.get(f"{recorder.CUSTOM}|{opts['kbps']}" if custom
@@ -1543,13 +1543,17 @@ def recheck():
 
 @bp.post("/settings/recording/strategy")
 def save_strategy():
-    """录制策略：Evo（内置 OBS 录）/ OBS（用玩家自己的 OBS 录，2026-11-29）。设置页改了就存，存好了页面重新打开（要显示、藏起几项）。"""
+    """录制策略：Evo（内置 OBS 录）/ OBS（用玩家自己的 OBS 录，2026-11-29）/ 自己录（实验，2026-12-09）。
+    设置页改了就存，存好了页面重新打开（要显示、藏起几项）。"""
     value = request.form.get("strategy")
     if value not in obs_control.STRATEGIES:
         return _done("strategy", "没保存：选项不对，刷新一下页面再试", error=True)
     app_settings.set_value(obs_control.STRATEGY_KEY, value)
     if value == "obs":  # 2026-11-29 用户改的说法
         return _done("strategy", "已更改为使用自己的 OBS 软件录制：画质、声音和其他参数请直接在 OBS 里设置", reload=True)
+    if value == "self":  # 2026-12-09：实验项，说清楚它录不到什么
+        return _done("strategy", "已更改为 Evo 自己录（实验）：录不到按软件分轨，兼容性由你自己负责；"
+                                 "OBS 打不开时它能兜底", reload=True)
     # 改回 Evo 只写"已保存"（和别的设置改了就存一样）：原来那句"已更改为使用 Evo 自研方案录制"2026-11-30 用户去掉了（里面是内置 OBS 了）
     return _done("strategy", "已保存", reload=True)
 

@@ -26,8 +26,8 @@ from pathlib import Path
 
 import recorder
 
-STRATEGY_KEY = "recording_strategy"  # 录制策略："evo"（默认，Evo 自己用 ffmpeg 录）/ "obs"
-STRATEGIES = ("evo", "obs")
+STRATEGY_KEY = "recording_strategy"  # 录制策略："evo"（默认，内置 OBS 录）/ "obs"（玩家自己的 OBS）/ "self"（Evo 自己录，实验）
+STRATEGIES = ("evo", "obs", "self")
 CONF_KEY = "recording_obs"  # {"port": 4455, "password": "…", "exe": "…"}：设置页"从 OBS 读取"存的（exe 只在知道时有）
 DEFAULT_PORT = 4455
 EXE_NAME = "obs64.exe"
