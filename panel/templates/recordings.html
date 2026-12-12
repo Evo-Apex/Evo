@@ -155,7 +155,7 @@
   <ul class="rec-grid" role="list">
     {% for r in items %}
     <li data-group="{{ r.group }}">
-      <article class="rec-card" aria-labelledby="rt-{{ loop.index }}" data-group="{{ r.group }}"
+      <article class="rec-card" aria-labelledby="rt-{{ loop.index }}" data-group="{{ r.group }}" data-video="{{ r.id }}"
                data-file="{{ r.path.name }}" data-size="{{ r.group_size_text }}" data-bytes="{{ r.group_size }}"
                data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}">
         <label class="rec-select">
@@ -189,14 +189,21 @@
             {% else %}<span class="rec-events-count">{{ r.events | length }} 个事件</span>{% endif %}
           </div>
         </div>
-        {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
-          <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="g" value="{{ r.group }}">
-          <input type="hidden" name="next" value="{{ list_url }}">
-          <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
-                  aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
-                  title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
-        </form>{% endif %}
+        <div class="rec-card-actions">
+          {% if r.favorite is not none %}<form method="post" action="{{ url_for('recordings.favorite') }}" class="rec-favorite">
+            <input type="hidden" name="token" value="{{ token }}">
+            <input type="hidden" name="g" value="{{ r.group }}">
+            <input type="hidden" name="next" value="{{ list_url }}">
+            <button type="submit" class="fav-star" name="favorite" value="{{ '0' if r.favorite else '1' }}"
+                    aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏录像：{{ r.title }}，{{ r.subtitle }}"
+                    title="{{ '取消收藏' if r.favorite else '收藏录像' }}">{{ star_icon() }}</button>
+          </form>{% endif %}
+          {# 和右键同一个菜单，给不用右键的人（触控板、键盘）；没有脚本时不出来 #}
+          <button type="button" class="rec-more" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="rec-menu"
+                  aria-label="录像操作：{{ r.title }}，{{ r.subtitle }}" title="录像操作">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          </button>
+        </div>
       </article>
     </li>
     {% endfor %}
@@ -214,9 +221,16 @@
 
   {# 右键菜单（反馈版 #87、#209、#224、#228）：自己写的一层 div，绝对定位在卡片上；没有脚本时不出现 #}
   <div class="rec-menu" id="rec-menu" role="menu" aria-label="这一局的录像操作" hidden>
-    <button type="button" class="rec-menu-item" role="menuitem" data-act="delete"
+    <button type="button" class="rec-menu-item" role="menuitem" data-act="show" tabindex="-1">打开文件所在位置</button>
+    <button type="button" class="rec-menu-item" role="menuitem" data-act="delete" tabindex="-1"
             aria-label="删除这个录像">删除这个录像</button>
   </div>
+  {# "打开文件所在位置"：和播放页的"在资源管理器中显示"同一个接口（recordings.show），选中这张卡片的视频（只有高光时是第一段） #}
+  <form method="post" action="{{ url_for('recordings.show') }}" id="rec-show-file" hidden>
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="v">
+    <input type="hidden" name="next" value="{{ list_url }}">
+  </form>
   {% endif %}
 </section>
 
@@ -412,28 +426,65 @@
     var menu = document.getElementById("rec-menu");
     var dialog = document.getElementById("rec-del-dialog");
     if (!list || !menu || !dialog) return;
-    var item = menu.querySelector(".rec-menu-item");
+    var item = menu.querySelector('.rec-menu-item[data-act="delete"]');
+    var items = Array.prototype.slice.call(menu.querySelectorAll(".rec-menu-item"));
+    var showForm = document.getElementById("rec-show-file");
+    var trigger = null;  // 从"…"按钮打开时是那个按钮，关掉以后焦点回到它
     var desc = document.getElementById("rec-del-desc");
     var field = dialog.querySelector('input[name="g"]');
     var go = document.getElementById("rec-del-go");
     var card = null;
 
-    function close() {
+    function close(refocus) {
       menu.hidden = true;
       if (card) card.classList.remove("menu-open");
       card = null;
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", "false");
+        if (refocus) trigger.focus({ preventScroll: true });
+      }
+      trigger = null;
     }
-    function open(on, x, y) {
+    function open(on, x, y, from) {
       close();
       card = on;
       card.classList.add("menu-open");
       var box = list.getBoundingClientRect();
       menu.hidden = false;  // 先显示才量得到宽高
+      if (from) {  // 从"…"打开：右边和按钮对齐，摆在按钮下面
+        trigger = from;
+        from.setAttribute("aria-expanded", "true");
+        x = from.getBoundingClientRect().right - menu.offsetWidth;
+      }
       var left = Math.max(0, Math.min(x - box.left, list.clientWidth - menu.offsetWidth - 4));
       menu.style.left = left + "px";
       menu.style.top = Math.max(0, y - box.top) + "px";
-      item.focus();
+      items[0].focus({ preventScroll: true });
     }
+    list.querySelectorAll(".rec-more").forEach(function (more) {
+      more.hidden = false;
+      more.addEventListener("click", function () {
+        if (trigger === more) { close(true); return; }
+        open(more.closest(".rec-card"), 0, more.getBoundingClientRect().bottom + 4, more);
+      });
+    });
+    menu.addEventListener("keydown", function (e) {  // 上下键、Home、End 在菜单项之间移
+      var i = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") i = (i + 1) % items.length;
+      else if (e.key === "ArrowUp") i = (i - 1 + items.length) % items.length;
+      else if (e.key === "Home") i = 0;
+      else if (e.key === "End") i = items.length - 1;
+      else if (e.key === "Tab") { close(true); return; }
+      else return;
+      e.preventDefault();
+      items[i].focus({ preventScroll: true });  // 不滚动：一滚动菜单就关了
+    });
+    menu.querySelector('.rec-menu-item[data-act="show"]').addEventListener("click", function () {
+      if (!card) return;
+      showForm.elements.v.value = card.dataset.video;
+      close(true);
+      showForm.submit();
+    });
     list.addEventListener("contextmenu", function (e) {
       var on = e.target.closest ? e.target.closest(".rec-card") : null;
       if (!on) return;  // 只有卡片上有菜单
@@ -446,11 +497,13 @@
       }
       open(on, x, y);
     });
-    document.addEventListener("click", function (e) { if (!menu.hidden && !menu.contains(e.target)) close(); });
+    document.addEventListener("click", function (e) {
+      if (!menu.hidden && !menu.contains(e.target) && !(e.target.closest && e.target.closest(".rec-more"))) close();
+    });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && !menu.hidden && !dialog.open) {
         e.preventDefault();  // 别把 Evo 的窗口一起关掉
-        close();
+        close(true);
       }
     });
     window.addEventListener("scroll", function () { if (!menu.hidden) close(); }, true);

@@ -1075,6 +1075,11 @@ def right_click_checks(client, token, base):
             bool(menu) and 'role="menuitem"' in menu[0] and 'aria-label="删除这个录像"' in menu[0]
             and 'e.key === "Escape"' in raw and 'addEventListener("contextmenu"' in raw
             and '"scroll"' in raw and '"resize"' in raw)
+        out["右键菜单：\"打开文件所在位置\"走 recordings.show，带着这张卡片的视频 id；卡片右上角\"…\"打开同一个菜单"] = (
+            bool(menu) and 'data-act="show"' in menu[0] and "打开文件所在位置" in menu[0]
+            and f'data-video="{html.escape(gid)}"' in raw
+            and re.search(r'<form method="post" action="/recordings/show" id="rec-show-file" hidden>', raw) is not None
+            and 'class="rec-more" hidden aria-haspopup="menu"' in raw and 'aria-controls="rec-menu"' in raw)
         out["右键删除要二次确认：弹窗里写文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删）"] = (
             'id="rec-del-dialog"' in raw and 'id="rec-del-form"' in raw
             and 'action="/recordings/delete-many"' in raw
