@@ -35,6 +35,7 @@ import app_settings
 import cloud_backup
 import game_detect
 import match_sync
+import pack_storage
 import storage
 from paths import DB_PATH
 
@@ -297,13 +298,15 @@ def backup_checks():
     conn.close()
     app_settings.set_value(cloud_backup.DISPLAY_NAMES_KEY, {db.name: {"2": "小号"}})
     app_settings.set_value(cloud_backup.DEFAULT_VIEW_KEY, {db.name: "recent"})
+    app_settings.set_value(pack_storage.PITY_BASE_KEY, {db.name: {"2": 120}})
 
     data, info = cloud_backup.make_archive(db)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         names = sorted(tar.getnames())
         extras = json.loads(tar.extractfile("extras.json").read())
     out["压缩包：gzip，里面是 evo.db 和 extras.json"] = data[:2] == b"\x1f\x8b" and names == ["evo.db", "extras.json"]
-    out["extras 里有展示名和\"打开 Evo 时先看\""] = extras == {"display_names": {"2": "小号"}, "default_view": "recent"}
+    out["extras 里有展示名、默认账号和开箱初始包数"] = (
+        extras == {"display_names": {"2": "小号"}, "default_view": "recent", "pack_pity_base": {"2": 120}})
     out["信息：局数、最后一局、表结构版本"] = (info["matches"] == 4 and info["last"] == "2026-11-30 23:30:00"
                                        and info["schema"] == storage.SCHEMA_VERSION)
     again, info2 = cloud_backup.make_archive(db)
@@ -373,6 +376,7 @@ def backup_checks():
     add_match(conn, "2026-12-01 10:00:00")
     conn.close()
     app_settings.set_value(cloud_backup.DISPLAY_NAMES_KEY, {})
+    app_settings.set_value(pack_storage.PITY_BASE_KEY, {})
     with mock.patch.object(game_detect, "game_running", return_value=True):
         out["Apex 开着：不能恢复"] = _raises(lambda: cloud_backup.restore(listed[0]["device"], "2026-12-01"),
                                        "Apex 开着的时候不能恢复，关掉游戏再试") and count(db) == 1
@@ -380,8 +384,10 @@ def backup_checks():
         done = cloud_backup.restore(listed[0]["device"], "2026-12-01")
     out["恢复：对局回来了"] = done["matches"] == 4 and count(db) == 4
     out["恢复前另存了这台电脑的数据库（里面是原来那 1 局）"] = done["saved"].exists() and count(done["saved"]) == 1
-    out["恢复：展示名、\"打开 Evo 时先看\"也回来了"] = (app_settings.get(cloud_backup.DISPLAY_NAMES_KEY) == {db.name: {"2": "小号"}}
-                                            and app_settings.get(cloud_backup.DEFAULT_VIEW_KEY) == {db.name: "recent"})
+    out["恢复展示名、默认账号和开箱初始包数"] = (
+        app_settings.get(cloud_backup.DISPLAY_NAMES_KEY) == {db.name: {"2": "小号"}}
+        and app_settings.get(cloud_backup.DEFAULT_VIEW_KEY) == {db.name: "recent"}
+        and pack_storage.pity_bases(db.name) == {"2": 120})
 
     # 坏的备份：不动这台电脑的数据库
     Server.backups[(me["id"], "f" * 32, "2026-11-30")] = (gzip.compress(b"not a tar"), head)
@@ -748,7 +754,8 @@ def main():
         account.ACCOUNT_URL = url
         server.shutdown()
         account.forget()
-        for key in (account.DEVICE_KEY, cloud_backup.LAST_KEY, cloud_backup.DISPLAY_NAMES_KEY, cloud_backup.DEFAULT_VIEW_KEY):
+        for key in (account.DEVICE_KEY, cloud_backup.LAST_KEY, cloud_backup.DISPLAY_NAMES_KEY, cloud_backup.DEFAULT_VIEW_KEY,
+                    pack_storage.PITY_BASE_KEY):
             app_settings.set_value(key, None)
     return report(checks)
 
