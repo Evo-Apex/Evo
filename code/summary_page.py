@@ -61,28 +61,42 @@ def in_range(value, bounds):
     return all(bounds[0] <= v <= bounds[1] for v in values)
 
 
+def field_value(name, text, spec, cfg, *, strict=False):
+    """按字段格式解析，伤害允许 OCR 把千位逗号读成点。"""
+    text = clean(text, cfg["replace"])
+    if strict and name == "damage" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        text = text.replace(".", "")
+    if strict:
+        pattern = {"integer": r"\d+", "duration": r"\d{1,2}:\d{2}", "kda": r"\d{1,2}/\d{1,2}/\d{1,2}"}
+        if not re.fullmatch(pattern[spec["expect"]], text):
+            return None
+    return parse(spec["expect"], text)
+
+
 def same_piece(a, b, rule):
     """两小块是不是一样（数字停住了）：差别超过 rule["level"] 的点，占比不到 rule["share"]。"""
     return a.shape == b.shape and float(np.mean(cv2.absdiff(a, b) > rule["level"])) <= rule["share"]
 
 
-def read_field(engine, img, name, spec, cfg, save_crops, memo=None):
+def read_field(engine, img, name, spec, cfg, save_crops, memo=None, roi_overrides=None, *, pixel_roi=None, strict=False):
     """识别一个数据项，返回结果字典。
     memo：同一次停在总结页时传同一个字典。这一小块和上次读的一样（见配置里的 unchanged），就沿用上次的结果，
     不再识别（结果里多一项 "reused"）；不一样才读，读完记进 memo。"""
-    piece = crop(img, spec["roi"], cfg, spec.get("anchor"))
+    if pixel_roi is None and roi_overrides:
+        pixel_roi = roi_overrides.get(name)
+    piece = crop(img, spec["roi"], cfg, spec.get("anchor"), pixel_roi=pixel_roi)
     if save_crops:
         cv2.imencode(".png", piece)[1].tofile(CROPS_DIR / f"{name}.png")
     before = memo.get(name) if memo is not None else None
     if before is not None and "unchanged" in cfg and same_piece(before[0], piece, cfg["unchanged"]):
         return {**before[1], "ms": 0.0, "reused": True}
-    out = _read_piece(engine, piece, name, spec, cfg)
+    out = _read_piece(engine, piece, name, spec, cfg, strict=strict)
     if memo is not None:
         memo[name] = (piece, out)
     return out
 
 
-def _read_piece(engine, piece, name, spec, cfg):
+def _read_piece(engine, piece, name, spec, cfg, *, strict=False):
     start = time.perf_counter()
     result = engine(piece)
     ms = (time.perf_counter() - start) * 1000
@@ -96,7 +110,7 @@ def _read_piece(engine, piece, name, spec, cfg):
     # 小块里可能读到不止一行（比如边上带进来半个标签），挑格式对得上、置信度最高的那行
     candidates = []
     for txt, score in lines:
-        value = parse(spec["expect"], clean(txt, cfg["replace"]))
+        value = field_value(name, txt, spec, cfg, strict=strict)
         if value is not None:
             candidates.append((score, txt, value))
 
@@ -116,9 +130,10 @@ def _read_piece(engine, piece, name, spec, cfg):
     return out
 
 
-def read_summary(engine, img, cfg, save_crops=False, memo=None):
+def read_summary(engine, img, cfg, save_crops=False, memo=None, roi_overrides=None):
     """memo：同一次停在总结页时传同一个字典，没变的项不再识别（见 read_field）。"""
-    results = {name: read_field(engine, img, name, spec, cfg, save_crops, memo) for name, spec in cfg["fields"].items()}
+    results = {name: read_field(engine, img, name, spec, cfg, save_crops, memo, roi_overrides)
+               for name, spec in cfg["fields"].items()}
     return results, summary_problems(results)
 
 
@@ -137,12 +152,13 @@ def summary_problems(results):
     return problems
 
 
-def is_champion(engine, img, cfg, memo=None):
+def is_champion(engine, img, cfg, memo=None, roi_overrides=None):
     """总结页顶部的大字是不是"捍卫者"（拿冠军；被淘汰时是"全军覆没"）。配置里可以写几种（别的语言还没核实时）。
     memo：和 read_field 的一样，这一块没变就沿用上次的结果。"""
     banner = cfg["banner"]
     names = [banner["champion"]] if isinstance(banner["champion"], str) else banner["champion"]
-    piece = crop(img, banner["roi"], cfg, banner.get("anchor"))
+    pixel_roi = roi_overrides.get("banner") if roi_overrides else None
+    piece = crop(img, banner["roi"], cfg, banner.get("anchor"), pixel_roi=pixel_roi)
     before = memo.get("banner") if memo is not None else None
     if before is not None and "unchanged" in cfg and same_piece(before[0], piece, cfg["unchanged"]):
         return before[1]

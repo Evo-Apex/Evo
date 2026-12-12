@@ -1,0 +1,63 @@
+{% macro resolution_alert(status=none) %}
+<div class="banner-info cal-res-banner" role="status"{% if status %} data-cal-res-alert{% endif %}>
+  <strong>检测到游戏分辨率变更为 <span class="num" data-cal-resolution>{{ status.current_screen_size|join('×') if status and status.current_screen_size else '—' }}</span></strong>
+  <p>以下区域将自动重新校准，并将 OpenCV 识别区域保存到本机。</p>
+  <ul class="cal-res-pending" aria-label="待重新校准区域">
+    <li data-cal-pending="summary"{% if status and 'summary' not in status.pending_types %} hidden{% endif %}>战绩总结页区域（下一局总结页）</li>
+    <li data-cal-pending="pack"{% if status and 'pack' not in status.pending_types %} hidden{% endif %}>开箱计数器区域（下次开箱）</li>
+  </ul>
+</div>
+{% endmacro %}
+
+{% macro unadapted_aspect_alert(status=none) %}
+<div class="banner-info cal-res-banner" role="status"{% if status %} data-cal-aspect-alert{% endif %}>
+  <p>检测到非官方适配画面比例 <strong class="num" data-cal-aspect-label>{{ status.detected_aspect_label if status else '—' }}</strong>，已将不匹配的旧本机校准置为不适用，请打 1 把排位赛完成大厅、对局 HUD、总结页与经验值页自动适配。</p>
+  <ul class="cal-res-pending" aria-label="待适配页面">
+    {% for key, label in (('lobby', '大厅'), ('hud', '对局 HUD'), ('summary', '总结页'), ('xp', '经验值页')) %}
+    <li data-cal-core-pending="{{ key }}"{% if status and key not in status.pending_core_types %} hidden{% endif %}>{{ label }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endmacro %}
+
+<div class="cal-notices" data-cal-status-url="{{ url_for('ui_calibration_api.onboarding_status') }}">
+{% if cal_onboarding.needs_ranked_calibration %}
+  {{ unadapted_aspect_alert(cal_onboarding) }}
+{% elif cal_onboarding.should_show_onboarding %}
+  <section class="card cal-onboarding" data-cal-onboarding aria-labelledby="cal-onboarding-title">
+    <h2 id="cal-onboarding-title">首次使用自适应校准：请先打 1 把游戏并开 1 个箱子</h2>
+    <p>打 1 把排位赛（结算时在总结页和经验值页各停留 1–2 秒）再开 1 个组合包。Evo 会按分辨率自动定位并保存大厅、对局 HUD（赛后离线校准、对局中 0 OCR）、结算页与开箱的 OpenCV 识别区域，各页独立生效、顺序不限。</p>
+    <ul class="cal-onboarding-steps" aria-live="polite">
+      {% for key, label, pending in (
+        ('lobby', '① 大厅界面', '待校准（进大厅自动完成）'),
+        ('hud', '② 对局 HUD', '待校准（对局留帧，赛后自动完成）'),
+        ('summary', '③ 战绩总结页区域', '待校准（打 1 把游戏后自动完成）'),
+        ('xp', '④ 经验值页', '待校准（排位经验值页停 1–2 秒自动完成）'),
+        ('pack', '⑤ 开箱计数器区域', '待校准（开 1 个箱子后自动完成）')
+      ) %}
+      {% set ready = cal_onboarding[key ~ '_ready'] %}
+      <li class="cal-onboarding-step">
+        <strong>{{ label }}</strong>
+        <span class="num{% if ready %} is-ready{% endif %}" data-cal-step="{{ key }}" data-pending-text="{{ pending }}">{% if ready %}已校准 · {{ cal_onboarding.current_screen_size|join('×') }}{% else %}{{ pending }}{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="cal-onboarding-actions">
+      <form method="post" action="{{ url_for('ui_calibration_api.onboarding_dismiss') }}">
+        <input type="hidden" name="token" value="{{ token }}">
+        <button type="submit" class="btn btn-primary" data-cal-dismiss>我知道了</button>
+      </form>
+      <a class="btn" href="{{ url_for('ui_calibration.page') }}">识别校准中心</a>
+      <span class="cal-onboarding-error" data-cal-error role="status"></span>
+    </div>
+  </section>
+{% elif cal_onboarding.resolution_changed %}
+  {{ resolution_alert(cal_onboarding) }}
+{% endif %}
+<div class="banner-info cal-pack-prompt" data-cal-pack-prompt role="status"{% if not cal_onboarding.prompt_pack_after_match %} hidden{% endif %}>
+  <p class="num">本局战绩区域已自动适配完成，请前往游戏内「组合包」页面开启 1 个组合包以自动完成开箱适配</p>
+</div>
+<template data-cal-res-template>{{ resolution_alert() }}</template>
+<template data-cal-aspect-template>{{ unadapted_aspect_alert() }}</template>
+</div>
+<script defer src="{{ url_for('static', filename='calibration_notices.js') }}"></script>

@@ -13,6 +13,8 @@ import numpy as np
 import ocr
 from paths import CONFIG_DIR
 
+_RAPIDOCR_MAX_SIDE = 2000
+
 
 @cache
 def load_packs_config():
@@ -147,11 +149,20 @@ class LineReader:
         if not image.size:
             return []
         height, width = image.shape[:2]
+        if height < 2:
+            return []
         target = self.rules["height"]
         scale = target / height
-        prepared = cv2.resize(image, (max(1, round(width * scale)), target),
-                              interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
         vertical, horizontal = self.rules["vertical_padding"], self.rules["horizontal_padding"]
+        scaled_width = max(1, round(width * scale))
+        padded_width = scaled_width + 2 * horizontal
+        padded_height = target + 2 * vertical
+        # RapidOCR 缩小长边后将短边取整到最近的 32 的倍数，16 像素及以下会变成 0。
+        if (padded_width > _RAPIDOCR_MAX_SIDE
+                and int(padded_height * (_RAPIDOCR_MAX_SIDE / padded_width)) <= 16):
+            return []
+        prepared = cv2.resize(image, (scaled_width, target),
+                              interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
         prepared = cv2.copyMakeBorder(prepared, vertical, vertical, horizontal, horizontal, cv2.BORDER_CONSTANT)
         gray = cv2.cvtColor(prepared, cv2.COLOR_BGR2GRAY)
         previous = self.cache.get(name)
@@ -160,7 +171,14 @@ class LineReader:
             return previous[1]
         if self.engine is None:
             self.engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
-        parts = self._parts(self.engine(prepared))
+        try:
+            recognized = self.engine(prepared)
+        except Exception as exc:
+            # 按异常名兼容 RapidOCR 版本差异，避免在加载开箱模块时引入 OCR。
+            if type(exc).__name__ != "ResizeImgError":
+                raise
+            return []
+        parts = self._parts(recognized)
         self.cache[name] = (gray, parts)
         return parts
 

@@ -132,6 +132,8 @@ PACK_TESTS = {
     "开箱流水（数据库升级、账号保底、删除账号、备份合并和面板安全）": "test_pack_panel",
 }
 TESTS.update(PACK_TESTS)
+TESTS["实战自动校准（首局、首箱和分辨率切换）"] = "test_ui_calibration_live_auto"
+TESTS["官方区域优先（读得出来不用自动校准、读不出来才换、坏配置重启后照样停用、2 秒查一次校准文件夹）"] = "test_ui_calibration_official_first"
 TESTS["素材池的侧边栏卡片和清理（卡片只剩去网站的入口、旧接口没了、删掉以前没传的截图和设置）"] = "test_pool_card"
 TESTS["素材池的同步脚本（给训练的人批量下载：钥匙、只下截图、一样的只存一份、服务器上没了本机也删、对不上跳过、429 重试、中途停了接着下）"] = "test_pool_sync"
 TESTS["更新日志（提交分类、草稿生成、幂等同步 CHANGELOG.md 与发版校验）"] = "test_changelog"
@@ -144,12 +146,13 @@ TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑�
 
 
 CORE_MODEL_MODULES = frozenset({
-    "live_collect", "game_detect", "game_window", "wgc_capture", "capture", "layout", "game_aspect",
+    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "capture", "layout", "game_aspect",
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
     "season_import", "ocr",
-    "pack_ocr", "pack_heirloom", "pack_vision", "pack_counter", "pack_watcher",
+    "pack_ocr", "pack_heirloom", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
+    "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
     "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings",
@@ -164,6 +167,11 @@ TIMEOUT = 20 * 60  # 一组超过这么久当作卡住了
 SKIP_CODE = 3  # 子进程的退出码：0 通过、1 没通过（出错也是 1）、3 跳过
 
 
+def code_module(path):
+    """code/ 下的文件或子包 → 顶层导入名。"""
+    return Path(Path(path).parts[1]).stem
+
+
 def config_readers(path):
     """config/ 里改了的一个文件 → 读它的程序（模块名的集合）；认不出是谁读的返回 None。
     认得出的只有 config/xxx.json 和 config/lang/<语言>/xxx.json：code/ 里写着 "xxx.json" 的程序
@@ -172,7 +180,8 @@ def config_readers(path):
     if not parts[-1].endswith(".json") or not (len(parts) == 2 or (len(parts) == 4 and parts[1] == "lang")):
         return None
     quoted = f'"{parts[-1]}"'
-    readers = {code.stem for code in (ROOT / "code").glob("*.py") if quoted in code.read_text(encoding="utf-8")}
+    readers = {code_module(code.relative_to(ROOT)) for code in (ROOT / "code").rglob("*.py")
+               if quoted in code.read_text(encoding="utf-8")}
     return readers or None
 
 
@@ -205,8 +214,8 @@ def changed_modules(model):
             if readers is None:
                 return set(model), f"改了 {path}（认不出是哪个程序读的），当作模型全改了"
             changed |= readers
-        elif path.startswith("code/") and path.endswith(".py") and Path(path).stem in model:
-            changed.add(Path(path).stem)
+        elif path.startswith("code/") and path.endswith(".py") and code_module(path) in model:
+            changed.add(code_module(path))
     return changed, "改到的：" + ("、".join(sorted(changed)) or "没有模型文件")
 
 
@@ -263,9 +272,11 @@ def all_tests():
 
 
 def module_files():
-    """code/ 的程序和 tests/ 里的帮手（fake_game 这些，不含 test_*.py 和本文件）→ {模块名: 路径}。"""
-    files = {path.stem: path for path in (ROOT / "code").glob("*.py")}
-    files.update({path.stem: path for path in HERE.glob("*.py")
+    """code/ 的程序和 tests/ 里的帮手（fake_game 这些，不含 test_*.py 和本文件）→ {模块名: 路径列表}。"""
+    files = {}
+    for path in (ROOT / "code").rglob("*.py"):
+        files.setdefault(code_module(path.relative_to(ROOT)), []).append(path)
+    files.update({path.stem: [path] for path in HERE.glob("*.py")
                   if not path.stem.startswith("test_") and path.stem != "run_all"})
     return files
 
@@ -276,7 +287,7 @@ def imported(path):
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             names |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             names.add(node.module.split(".")[0])
     return names
 
@@ -296,7 +307,8 @@ def quick_tests(tests, changes=None):
     """--quick：要跑的组和说明（几行）。changes 是 git_changes() 的结果，测这个函数时可以直接给。规则见开头的说明。"""
     changes = git_changes() if changes is None else changes
     files = module_files()
-    graph = {module: imported(path) & files.keys() for module, path in files.items()}
+    graph = {module: set().union(*(imported(path) for path in paths)) & files.keys()
+             for module, paths in files.items()}
     uses = {module: test_uses(module) for module in tests.values()}
     # 不是整局重放的组 import fake_game 只为了临时数据文件夹，用不到它带进来的记录程序：到 fake_game 就不往下找
     light = {**graph, "fake_game": set()}
@@ -317,7 +329,7 @@ def quick_tests(tests, changes=None):
         if top == "server":
             servers.add("/".join(parts[:2]))
         elif top == "code" and name.endswith(".py"):
-            changed.add(Path(name).stem)
+            changed.add(code_module(path))
         elif top == "tests" and name.startswith("test_") and name.endswith(".py"):
             forced.add(Path(name).stem)
         elif top == "tests" and Path(name).stem in files:
