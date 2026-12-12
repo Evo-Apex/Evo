@@ -166,7 +166,7 @@ class PackWatcher:
         else:
             self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）")
         if batch.heirloom:
-            self._log_heirloom(recorded_at, batch.status)
+            self._log_heirloom(recorded_at, batch.status, batch.pack_type)
         return batch_id
 
     def _mark_heirloom(self, batch_id, frame, now):
@@ -174,9 +174,14 @@ class PackWatcher:
             reward_shot = save_receipt_webp(frame, self.folder)
             if not pack_storage.mark_pack_heirloom(self.conn, batch_id, reward_shot):
                 return
-            status = pack_storage.get_pack_batch(self.conn, batch_id)["status"]
-        self._log_heirloom(now, status)
+            row = pack_storage.get_pack_batch(self.conn, batch_id)
+        self._log_heirloom(now, row["status"], row["pack_type"])
 
-    def _log_heirloom(self, now, status):
-        message = "保底进度已重置" if status == "confirmed" else "确认这次开箱后将重置保底进度"
+    def _log_heirloom(self, now, status, pack_type):
+        if status != "confirmed":
+            message = "待核对箱型，暂不重置保底进度"
+        elif pack_storage.is_spark_pack(pack_type):
+            message = "保底进度已重置"
+        else:
+            message = "该箱型不计入保底，进度未重置"
         self._pack_log(now, f"开出传家宝碎片，{message}")
