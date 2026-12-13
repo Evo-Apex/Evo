@@ -1,0 +1,28 @@
+{#- 数据页"全体玩家"没开匿名统计时锁住的样子：后面一张看不清的示意卡片（几条灰块，读屏软件跳过、点不到），
+   前面一张卡片写"开启匿名统计后可以查看全体玩家的数据"、开启按钮和去设置页关闭的链接。不下载任何数据。
+   这一段只在"全体玩家"这一页用（六维图那个锁在 _radar.html，样子是它自己的），但整块搬出来以后 stats_all.html 只剩页面的骨架。
+   用 {% from "_stats_everyone_locked.html" import locked_page %} 导入，调用 locked_page(token)。 -#}
+{% macro locked_page(token) -%}
+<section class="everyone-locked" aria-labelledby="h-locked">
+  <div class="card stats-card locked-preview" aria-hidden="true" inert>
+    <div class="card-head"><h2>传奇热度</h2></div>
+    {% for w in (92, 74, 61, 50, 43, 37, 30) %}
+    <div class="ghost-row"><span class="ghost-dot"></span><span class="ghost-name"></span><span class="ghost-bar" style="--w: {{ w }}%"></span><span class="ghost-num"></span><span class="ghost-num"></span><span class="ghost-num"></span></div>
+    {% endfor %}
+  </div>
+  <div class="card locked-panel">
+    <span class="locked-icon" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 15v2.5"/></svg>
+    </span>
+    <h2 id="h-locked">开启匿名统计后可以查看全体玩家的数据</h2>
+    <p class="locked-text">看看大家最常用哪些传奇、哪些组合，以及你的数据在 Evo 玩家中排在哪里。数据来自开启了匿名统计的玩家。</p>
+    <form method="post" action="{{ url_for('settings.telemetry_setting') }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="on" value="1">
+      <input type="hidden" name="next" value="{{ url_for('stats', view='all') }}">
+      <button type="submit" class="btn btn-primary">开启匿名统计</button>
+    </form>
+    <p class="locked-foot">以后随时可以在<a class="text-link" href="{{ url_for('settings.page') }}#stats">设置页</a>关闭</p>
+  </div>
+</section>
+{%- endmacro %}
