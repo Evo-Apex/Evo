@@ -112,6 +112,24 @@ def checks():
             len(logged) == 1 and "bad" in logged[0] and "settings.json" in logged[0])
         app_settings.set_value("c", 3)
         out["坏文件挪走以后照常写"] = app_settings.get("c") == 3 and app_settings.get("a") is None
+
+        # 进程内缓存：未改时复读不重读磁盘，返回深拷贝不互相污染，写入后立即失效
+        app_settings.set_value("cached", {"nested": [1]})
+        real_read_text, read_calls = Path.read_text, []
+
+        def spy_read_text(self, *args, **kwargs):
+            if self == path:
+                read_calls.append(self)
+            return real_read_text(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", spy_read_text):
+            first = app_settings.load()
+            first["cached"]["nested"].append(999)
+            second = app_settings.load()
+        app_settings.set_value("cached", {"nested": [2]})
+        third = app_settings.load()
+        out[f"进程内缓存：连续读只读盘 1 次、深拷贝防污染、写入立即失效（读盘={len(read_calls)} 次）"] = (
+            len(read_calls) == 1 and second["cached"] == {"nested": [1]} and third["cached"] == {"nested": [2]})
     return out
 
 
