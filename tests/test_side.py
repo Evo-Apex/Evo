@@ -17,15 +17,21 @@
 
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 from _bootstrap import panel_css
 
+import calibration
 import panel_app
+import panel_common
 import seasons
 import app_settings
 import storage
+import watch_proxy
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-side-", dir=storage.DB_PATH.parent.parent))
@@ -227,6 +233,60 @@ def main():
         and "createDocumentFragment()" in es_tpl
         and ".es-st-grid > li { min-width: 0; position: relative; }" in css)
     app_settings.set_value("sidebar_auto_seconds", 0)
+
+    # 后端去重与按需查询契约：同页单次 accounts、非设置页不读直播代理、全部账号无 N+1、/stats/<part> 跳过无关查询、首次校准单飞
+    acc_calls, proxy_calls = [], []
+    real_accounts, real_proxy_view = storage.accounts, watch_proxy.view
+    with mock.patch.object(storage, "accounts", side_effect=lambda *a, **kw: (acc_calls.append(1), real_accounts(*a, **kw))[1]), \
+            mock.patch.object(watch_proxy, "view", side_effect=lambda *a, **kw: (proxy_calls.append(1), real_proxy_view(*a, **kw))[1]):
+        client.get("/")
+        home_acc, home_proxy = len(acc_calls), len(proxy_calls)
+        settings_html = client.get("/settings").get_data(as_text=True)
+        settings_proxy = len(proxy_calls) - home_proxy
+    out[f"name_question 复用 account_view（单页只查 1 次 accounts：{home_acc}）且 _follow_context 仅设置页注入（首页 {home_proxy} / 设置页 {settings_proxy}）"] = (
+        home_acc == 1 and home_proxy == 0 and settings_proxy == 1 and 'id="esports-proxy-url"' in settings_html)
+
+    all_client = panel_app.app.test_client()
+    with all_client.session_transaction() as s:
+        s["account"] = "all"
+    all_matches_calls = []
+    real_all_matches = storage.all_matches
+    with mock.patch.object(storage, "all_matches", side_effect=lambda *a, **kw: (all_matches_calls.append(1), real_all_matches(*a, **kw))[1]):
+        all_client.get("/")
+    out[f"总览页全部账号模式 predator_inputs 复用内存数据消除 N+1 查库（all_matches={len(all_matches_calls)} 次）"] = (
+        len(all_matches_calls) == 1)
+
+    mates_calls, weapon_calls = [], []
+    real_mates, real_weapons = storage.all_teammates, storage.all_weapon_holds
+    with mock.patch.object(storage, "all_teammates", side_effect=lambda *a, **kw: (mates_calls.append(1), real_mates(*a, **kw))[1]), \
+            mock.patch.object(storage, "all_weapon_holds", side_effect=lambda *a, **kw: (weapon_calls.append(1), real_weapons(*a, **kw))[1]):
+        resp_leg = client.get("/stats/legends?range=all")
+    out[f"/stats/legends 跳过无关队友与武器表查询（status={resp_leg.status_code}, mates={len(mates_calls)}, weapons={len(weapon_calls)}）"] = (
+        resp_leg.status_code == 200 and len(mates_calls) == 0 and len(weapon_calls) == 0)
+
+    panel_common._CLEARED.discard(db)
+    cal_calls = []
+    real_clear = calibration.clear_old_flags
+
+    def slow_clear(conn):
+        cal_calls.append(1)
+        time.sleep(0.03)
+        return real_clear(conn)
+
+    barrier = threading.Barrier(4)
+
+    def first_visit():
+        with panel_app.app.test_request_context("/"):
+            barrier.wait()
+            panel_common.db()
+
+    with mock.patch.object(calibration, "clear_old_flags", side_effect=slow_clear):
+        threads = [threading.Thread(target=first_visit) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    out[f"panel_common.db 并发首访单飞初始化，4 线程仅校准 1 次（calls={len(cal_calls)}）"] = len(cal_calls) == 1
     return report(out)
 
 
