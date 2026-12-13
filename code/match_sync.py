@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 import account
+import account_store
 import app_settings
 from paths import DB_PATH
 
@@ -34,12 +35,17 @@ def enabled(account_id):
 
 
 def state_path(account_id, db_path=DB_PATH):
-    return db_path.with_name(f"match-sync-{account_id}.json")
+    """同步状态文件按库隔离 主库沿用旧文件名 非主库附加库名防互相清删除集"""
+    target = Path(db_path)
+    if target.name.lower() == DB_PATH.name.lower():
+        return target.with_name(f"match-sync-{account_id}.json")
+    return target.with_name(f"match-sync-{account_id}-{target.stem}.json")
 
 
-def status(account_id):
+def status(account_id, db_path=None):
+    target = Path(db_path) if db_path is not None else account_store.db_for(account_id, claim=False)
     try:
-        state = json.loads(state_path(account_id).read_text(encoding="utf-8"))
+        state = json.loads(state_path(account_id, target).read_text(encoding="utf-8"))
         return state.get("at") if isinstance(state, dict) else None
     except (OSError, ValueError):
         return None
@@ -58,8 +64,9 @@ def _digest(record):
 
 
 class Sender:
-    def __init__(self, db_path=DB_PATH):
-        self.path = Path(db_path)
+    def __init__(self, db_path=None):
+        self.configured_path = Path(db_path) if db_path is not None else None
+        self.path = self.configured_path
         self.connection = None
         self.file = None
         self.done = None
@@ -70,14 +77,22 @@ class Sender:
             self.connection = None
         self.done = None
 
-    def _snapshot(self, identity):
-        info = self.path.stat()
-        file = (info.st_dev, info.st_ino)
-        if self.connection is None or self.file != file:
+    def _target_path(self, account_id):
+        return self.configured_path if self.configured_path is not None else account_store.db_for(account_id)
+
+    def _snapshot(self, target, identity):
+        if not target.is_file():
             self.close()
-            self.connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+            self.path = target
+            return (*identity, 0), {}
+        info = target.stat()
+        file = (info.st_dev, info.st_ino)
+        if self.connection is None or self.file != file or self.path != target:
+            self.close()
+            self.connection = sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
             self.connection.row_factory = sqlite3.Row
             self.file = file
+            self.path = target
         version = self.connection.execute("PRAGMA data_version").fetchone()[0]
         stamp = (*identity, version)
         if self.done == stamp:
@@ -88,10 +103,12 @@ class Sender:
     def run(self, account_id, device, stop):
         if stop.is_set() or not enabled(account_id):
             return 0
-        stamp, current = self._snapshot((account_id, device))
+        target = self._target_path(account_id)
+        account_store.assert_db_belongs_to(account_id, target)
+        stamp, current = self._snapshot(target, (account_id, device))
         if current is None:
             return 0
-        path = state_path(account_id, self.path)
+        path = state_path(account_id, target)
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:

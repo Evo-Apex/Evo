@@ -58,6 +58,7 @@ from time import perf_counter, process_time  # 单独导入：测试会把本文
 
 import cv2
 
+import account_store
 import calibration
 import capture
 import evo_usage
@@ -1138,7 +1139,7 @@ class CalibrationAspectWatcher(AspectWatcher):
         return super()._memory_key()
 
 
-def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
+def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_interval=None,
             stop=None, deadline=None, log=print, status=None, keep_all=None, game_aspect=None, usage_root=None):
     """采集主循环：一直截屏、识别、记录，直到下面任何一种情况发生，然后安全收尾（没存完的局存下、释放截屏和识别模型）：
     - stop（threading.Event）被设置：托盘程序在游戏关闭、暂停或退出时用它喊停
@@ -1172,6 +1173,7 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     grab_errors = GrabErrors(log)  # 截屏出错：同一种 1 分钟只写一次
     no_game = NoGameWatch(log)
     slow = SlowFrames(log)  # 处理一张特别慢时写日志：慢在哪几步
+    db_path = account_store.active_db(db_path)
     usage = Usage(log, watch=system_load.Watch(), alert=system_load.FullAlert())
     meter = evo_usage.MatchMeter(usage_root, log, evo_usage.usage_path(db_path))  # 用真的时钟：CPU 占用要按真的时间算
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1716,7 +1718,7 @@ def main():
     parser.add_argument("--summary-timeout", type=float, default=10,
                         help="在总结页最多等几秒让数字读全，超时就先存下并标记待确认（默认 10）")
     parser.add_argument("--minutes", type=float, default=240, help="最多运行几分钟（默认 240）")
-    parser.add_argument("--db", type=Path, default=storage.DB_PATH, help="数据库文件（默认 data/evo.db）")
+    parser.add_argument("--db", type=Path, default=None, help="数据库文件（默认跟随当前登录账户隔离）")
     args = parser.parse_args()
 
     print("按 Ctrl+C 停止。\n")

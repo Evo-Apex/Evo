@@ -18,6 +18,7 @@ from threading import Lock
 from flask import Blueprint, Response, current_app, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 
+import account_store
 import game_aspect
 import game_lang
 import layout
@@ -240,7 +241,7 @@ def _match_image_path(evidence_path):
 
 def _recent_matches():
     recent = []
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         rows = conn.execute("SELECT match_id, ended_at, evidence_path FROM matches WHERE evidence_path IS NOT NULL "
                             "ORDER BY match_id DESC")
         for row in rows:
@@ -341,7 +342,7 @@ def from_match():
     match_id = request.form.get("match_id", type=int)
     if match_id is None or not 0 < match_id < 2**63:
         return _error("战绩编号格式不对")
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         row = storage.get_match(conn, match_id)
     path = _match_image_path(row["evidence_path"]) if row else None
     if path is None:

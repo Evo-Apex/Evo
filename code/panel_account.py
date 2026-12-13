@@ -14,11 +14,13 @@ import json
 import threading
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template, request, send_file, session, url_for
 
 import account
+import account_store
 import app_settings
 import cloud_backup
+import game_detect
 import match_sync
 import screenshots
 from account import AccountError
@@ -156,11 +158,22 @@ def send_code():
 
 @bp.post("/account/login")
 def login():
+    if game_detect.game_running():
+        return _fail(AccountError("游戏运行中不能切换 Evo 账户，请先关闭游戏再登录"))
     try:
         me = account.login(request.form.get("email", ""), request.form.get("code", ""), nickname=_nickname_hint())
     except AccountError as e:
         return _fail(e)
-    flash(f"已登录：{me['nickname']}。Evo 开着、没在打游戏的时候会自动把战绩备份到云端", "ok")
+    account_store.claim_primary_owner(me["id"], force_when_empty=True)
+    session.pop("account", None)
+    old = g.pop("db", None)
+    if old is not None:
+        old.close()
+    g.pop("db_path", None)
+    g.pop("account_view", None)
+    isolated = account_store.isolated_owner(account_store.db_for(me["id"])) is not None
+    note = "（已自动切换到该 Evo 账户的独立本地库，不影响本机原账户数据）" if isolated else ""
+    flash(f"已登录：{me['nickname']}。Evo 开着、没在打游戏的时候会自动把战绩备份到云端{note}", "ok")
     return _ok(f"已登录：{me['nickname']}")
 
 
@@ -175,6 +188,12 @@ def refresh():
 @bp.post("/account/logout")
 def logout():
     account.logout()
+    session.pop("account", None)
+    old = g.pop("db", None)
+    if old is not None:
+        old.close()
+    g.pop("db_path", None)
+    g.pop("account_view", None)
     flash("已退出登录。云端的备份还在，再登录就回来", "ok")
     if _wants_json():
         return _ok("已退出登录")
@@ -183,11 +202,18 @@ def logout():
 
 @bp.post("/account/delete")
 def delete():
+    me = account.state()
     try:
         n = account.delete_account()
     except AccountError as e:
         return _fail(e)
-    app_settings.set_value(cloud_backup.LAST_KEY, None)
+    cloud_backup.clear_last(me["id"] if me else None)
+    session.pop("account", None)
+    old = g.pop("db", None)
+    if old is not None:
+        old.close()
+    g.pop("db_path", None)
+    g.pop("account_view", None)
     text = f"账户已注销，云端的 {n} 份备份也删了。这台电脑上的战绩不受影响" if n else "账户已注销。这台电脑上的战绩不受影响"
     flash(text, "ok")
     return _ok(text)
