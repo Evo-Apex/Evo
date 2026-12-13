@@ -61,6 +61,7 @@ class PackCounter:
         self.pending = None
         self.latched = None
         self.latched_remaining: int | None = None
+        self.latched_label: str | None = None
         self.interrupt()
 
     def _reset_selection(self):
@@ -86,6 +87,7 @@ class PackCounter:
         self.reward_heirloom = False
         self.heirloom_frame = None
         self.reward_remaining = None
+        self.reward_label = None
         self.single_gap = None
 
     def interrupt(self, *, defer_save=False):
@@ -156,6 +158,7 @@ class PackCounter:
                 self._reset_selection()
                 self.latched = None
                 self.latched_remaining = None
+                self.latched_label = None
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame
@@ -191,9 +194,13 @@ class PackCounter:
         if self.latched == screen.page and self.single_gap is None:
             if screen.page == "single":
                 self.latched_remaining = _min_remaining(self.latched_remaining, screen.remaining)
+                if self.latched_label is None and screen.single_label is not None:
+                    self.latched_label = screen.single_label
             return None
         if screen.page == "single":
             self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            if self.reward_label is None and screen.single_label is not None:
+                self.reward_label = screen.single_label
         if screen.page in ("batch", "single"):
             self.reward_heirloom = self.reward_heirloom or screen.heirloom
             if screen.heirloom and frame is not None:
@@ -202,18 +209,31 @@ class PackCounter:
             return None
         if self.single_gap is not None and not self._next_single():
             self.latched_remaining = _min_remaining(self.latched_remaining, self.reward_remaining)
+            if self.latched_label is None and self.reward_label is not None:
+                self.latched_label = self.reward_label
             self._reset_reward()
             return None
         self.latched = screen.page
         self.latched_remaining = self.reward_remaining
+        self.latched_label = self.reward_label
         batch = replace(self._completed(screen.page, at), heirloom=self.reward_heirloom)
         self.transition = None
         return batch
 
     def _next_single(self):
+        rearm_gap = self.rules.get("single_rearm_gap", 3.0)
+        label_changed = (
+            self.latched_label is not None
+            and self.reward_label is not None
+            and self.reward_label != self.latched_label
+        )
+        if label_changed:
+            # 开完一种包后按钮会自动切到下一种包（如 1 史诗级组合包 -> 22 APEX 组合包），
+            # 不能再拿跨箱型的剩余数比较大小，改按动画时长放行。
+            return self.single_gap >= rearm_gap
         if self.latched_remaining is not None and self.reward_remaining is not None:
             return self.reward_remaining < self.latched_remaining
-        return self.single_gap >= self.rules.get("single_rearm_gap", 3.0)
+        return self.single_gap >= rearm_gap
 
     def _fresh(self, at):
         return self.selected is not None and at - self.selected.at <= self.rules["number_freshness"]

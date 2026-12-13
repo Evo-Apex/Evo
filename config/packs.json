@@ -252,11 +252,21 @@
     "upper_width_ratio": [0.7, 2.8],
     "upper_height_range": [0.005, 0.018],
     "min_ocr": 0.75,
-    "caption_prefix": "APEX",
+    "caption_exclusions": [
+      "获取",
+      "獲取",
+      "购买",
+      "購買",
+      "开启",
+      "開啟",
+      "GET",
+      "BUY",
+      "OPEN"
+    ],
     "remaining": {
-      "area": [-0.115, -0.034, 0.0, 0.034],
+      "area": [-0.15, -0.034, 0.0, 0.034],
       "height": [0.018, 0.055],
-      "width_ratio": [0.12, 1.0],
+      "width_ratio": [0.12, 1.35],
       "density": [0.12, 0.88],
       "max_distance": 0.06
     }

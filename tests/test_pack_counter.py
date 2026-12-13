@@ -159,6 +159,24 @@ def single_rearm_checks(out):
     out["停留时晚读到库存或库存变化不重复记，之后可连续开两包"] = (
         len(batches) == 3 and counter.latched_remaining == 1 and all(batch.status == "pending" for batch in batches))
 
+    for before_label, before, gap, after_label, after, expected in (
+        ("史诗级组合包", 1, 5.0, "APEX组合包", 22, 2),
+        ("史诗级组合包", 1, 1.5, "APEX组合包", 22, 1),
+        ("史诗级组合包", 1, 5.0, "史诗级组合包", 1, 1),
+        ("史诗级组合包", 2, 1.0, "史诗级组合包", 1, 2),
+    ):
+        saved = []
+        counter = PackCounter(load_packs_config(), lambda batch, *_: saved.append(batch))
+        first = Screen("single", remaining=before, single_label=before_label)
+        second = Screen("single", remaining=after, single_label=after_label)
+        for tick, screen in ((0, Screen("chooser", 1, "史诗")), (.1, animation), (.5, first), (.7, first),
+                             (1, animation), (1 + gap / 2, animation), (1 + gap, second), (1.2 + gap, second)):
+            counter.observe(screen, tick)
+        counter.finish()
+        out[f"跨箱型连开 {before}{before_label} → {gap}秒 → {after}{after_label}，共 {expected} 批"] = (
+            [(item.quantity, item.pack_type, item.status) for item in saved]
+            == [(1, "史诗", "confirmed")] + [(1, UNKNOWN, "pending")] * (expected - 1))
+
 
 def watcher_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)

@@ -125,6 +125,7 @@ class PackScreenDetector:
         self.roi_resolver, self.auto_calibrator = roi_resolver, auto_calibrator
         self.fast_path_hits, self.fallback_hits = 0, 0
         self.last_discovered_rois = {}
+        self._last_single_label = None
 
     def scores(self, frame):
         scores = {}
@@ -262,6 +263,16 @@ class PackScreenDetector:
                 return True
         return False
 
+    def _valid_single_caption(self, caption):
+        if not caption or caption.startswith(tuple(self.cfg["single"].get("caption_exclusions", ()))):
+            return False
+        for word in self.cfg["pack_words"]:
+            if word in caption and len(caption) > len(word):
+                rest = caption.replace(word, "", 1)
+                if rest and rest != "S":
+                    return True
+        return False
+
     def _single_labels(self, lower, orange, upper, white):
         rules = self.cfg["single"]
         if not cv2.countNonZero(orange) or not cv2.countNonZero(white):
@@ -272,7 +283,32 @@ class PackScreenDetector:
                 or remaining.endswith(tuple(self.cfg["remaining_suffixes"]))):
             return False
         caption = compact_text(self.reader.read("apex", trim_line(upper, white), minimum=rules["min_ocr"]))
-        return caption.startswith(rules["caption_prefix"]) and any(word in caption for word in self.cfg["pack_words"])
+        if not self._valid_single_caption(caption):
+            return False
+        self._last_single_label = caption
+        return True
+
+    def _single_caption(self, frame, anchor_roi=None):
+        height, width = frame.shape[:2]
+        rules = self.cfg["single"]
+        if anchor_roi is None:
+            ref_width, ref_height = self.cfg["reference"]
+            anchor_roi = _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
+        area = _crop_box(frame, anchor_roi)
+        if not area.size:
+            return None
+        split = min(area.shape[0], round(rules["upper_height"] * height))
+        upper = area[:split]
+        if not upper.size:
+            return None
+        white = white_pixels(upper)
+        if not cv2.countNonZero(white):
+            return None
+        _, _, _, wh = cv2.boundingRect(white)
+        if not _within(wh, rules["upper_height_range"], height):
+            return None
+        caption = compact_text(self.reader.read("apex", trim_line(upper, white), minimum=rules["min_ocr"]))
+        return caption if self._valid_single_caption(caption) else None
 
     def _saved_single(self, frame, roi):
         area = _crop_box(frame, roi)
@@ -620,6 +656,7 @@ class PackScreenDetector:
 
     def read(self, frame, *, bars=None, aspect=None):
         self.last_discovered_rois.clear()
+        self._last_single_label = None
         self.reader.release_if_idle()
         if frame is None or min(frame.shape[:2]) < self.cfg["frame"]["min_side"]:
             return Screen("other")
@@ -656,5 +693,6 @@ class PackScreenDetector:
             calibrator.maybe_calibrate_pack(frame, self, detected, bars=bars, aspect=aspect)
         if detected.page == "single":
             anchor = self.last_discovered_rois.get("pack_single_anchor", single_anchor)
-            return replace(detected, remaining=self._single_remaining(frame, anchor))
+            label = self._last_single_label or self._single_caption(frame, anchor)
+            return replace(detected, remaining=self._single_remaining(frame, anchor), single_label=label)
         return detected

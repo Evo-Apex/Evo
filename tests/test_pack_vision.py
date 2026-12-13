@@ -114,8 +114,11 @@ def vision_checks(out):
             stacked[y:y + 15, x:x + 11] = color
     for remaining, caption, expected in (
         ("刺余数", "APEX组合包", True), ("刺餘數", "APEX組合包", True), ("剩餘", "APEX組合包", True),
-        ("REMAINING", "APEX PACK", True), ("刺余数", "商店", False), ("刺余数", "组合包", False),
-        ("刺余数", "APEX", False), ("刺余数", "GET APEX PACKS", False), ("购买", "APEX组合包", False),
+        ("REMAINING", "APEX PACK", True), ("剩余数", "史诗级组合包", True), ("剩余数", "传说级组合包", True),
+        ("剩余数", "里程碑组合包", True), ("REMAINING", "EPIC APEX PACK", True),
+        ("刺余数", "商店", False), ("刺余数", "组合包", False), ("刺余数", "PACKS", False),
+        ("刺余数", "APEX", False), ("刺余数", "GET APEX PACKS", False),
+        ("剩余数", "获取APEX组合包", False), ("剩余数", "开启组合包", False), ("购买", "APEX组合包", False),
     ):
         labels = {"remaining": remaining, "apex": caption}
         with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: labels[name]) as read:
@@ -204,8 +207,26 @@ def single_remaining_checks(out):
         detector.roi_resolver = resolver
         saved = detector.read(shifted)
     out["动态发现与已保存的单包锚点都向左读库存，不扩大校准框"] = (
-        discovered == saved == Screen("single", remaining=3) and detector.fast_path_hits == 1
-        and rois["pack_single_anchor"][0] > 1350)
+        discovered == saved == Screen("single", remaining=3, single_label="APEX组合包")
+        and detector.fast_path_hits == 1 and rois["pack_single_anchor"][0] > 1350)
+
+    labels["apex"] = "史诗级组合包"
+    labels["single-remaining"] = "1"
+    with patch.object(detector.reader, "read", side_effect=lambda name, *_args, **_kwargs: labels[name]):
+        epic_single = detector.read(shifted)
+    out["单包奖励页底部显示史诗级组合包也能识别并透传按钮箱名"] = (
+        epic_single == Screen("single", remaining=1, single_label="史诗级组合包"))
+
+    wide_frame = BLACK.copy()
+    # 模拟 Apex 宽体数字（如 1080p 下 32×31，宽高比 > 1.0）的两位剩余数 22
+    wide_digit = BLACK[:31, :68].copy()
+    cv2.putText(wide_digit, "22", (0, 29), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (40, 100, 220), 3)
+    wide_digit = cv2.resize(wide_digit, (96, 42), interpolation=cv2.INTER_LINEAR)
+    wide_frame[1246:1288, 1110:1206] = wide_digit
+    wide_detector = PackScreenDetector(ocr.LazyEngine(ocr.SMALL_CROP_PARAMS))
+    with patch.object(wide_detector, "scores", return_value={"single": 1}):
+        out["单包底部宽体两位数（w/h > 1.0）能完整读出 22"] = (
+            wide_detector.read(wide_frame) == Screen("single", remaining=22))
 
 
 def saved_title_checks(out, folder):
