@@ -266,11 +266,17 @@ class PackScreenDetector:
     def _valid_single_caption(self, caption):
         if not caption or caption.startswith(tuple(self.cfg["single"].get("caption_exclusions", ()))):
             return False
-        for word in self.cfg["pack_words"]:
-            if word in caption and len(caption) > len(word):
-                rest = caption.replace(word, "", 1)
-                if rest and rest != "S":
-                    return True
+        suffixes = (*self.cfg["pack_words"], "PACKS")
+        for suffix in suffixes:
+            if not caption.endswith(suffix):
+                continue
+            qualifier = caption[:-len(suffix)]
+            if not qualifier or suffix.startswith("PACK") and qualifier.endswith("BACK"):
+                return False
+            chinese = len(re.findall(self.patterns["chinese_char"], qualifier))
+            english = len(re.findall(self.patterns["english_char"], qualifier))
+            digits = sum(char.isdigit() for char in qualifier)
+            return chinese >= 2 or english >= 2 or english >= 1 and digits >= 1
         return False
 
     def _single_labels(self, lower, orange, upper, white):
@@ -330,7 +336,16 @@ class PackScreenDetector:
             ref_width, ref_height = self.cfg["reference"]
             anchor_roi = _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
         anchor_left, anchor_top, _, anchor_height = anchor_roi
-        area = _scaled_crop(frame, rules["area"], anchor_left, anchor_top + anchor_height // 2, height, height)
+        anchor = _crop_box(frame, anchor_roi)
+        split = min(anchor.shape[0], round(self.cfg["single"]["upper_height"] * height))
+        # 优先按上方白色包名定左边界，避免下方橙色大号数字（如 0/8）伸入旧校准框左缘。
+        text_offsets = [left for left, _, _, stroke_height in _boxes(white_pixels(anchor[:split]))
+                        if _within(stroke_height, self.cfg["single"]["upper_height_range"], height)]
+        if not text_offsets:
+            text_offsets = [left for left, _, _, stroke_height in _boxes(_color_mask(anchor[split:], self.cfg["colors"]["orange"]))
+                            if _within(stroke_height, self.cfg["single"]["height"], height)]
+        text_left = anchor_left + min(text_offsets) if text_offsets else anchor_left
+        area = _scaled_crop(frame, rules["area"], text_left, anchor_top + anchor_height // 2, height, height)
         if not area.size:
             return None
         mask = cv2.bitwise_or(white_pixels(area), _color_mask(area, self.cfg["colors"]["orange"]))

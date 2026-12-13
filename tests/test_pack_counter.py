@@ -177,6 +177,36 @@ def single_rearm_checks(out):
             [(item.quantity, item.pack_type, item.status) for item in saved]
             == [(1, "史诗", "confirmed")] + [(1, UNKNOWN, "pending")] * (expected - 1))
 
+    def replay_labels(returned):
+        saved = []
+        counter = PackCounter(load_packs_config(), lambda item, *_: saved.append(item))
+        first = Screen("single", remaining=1, single_label="史诗级组合包")
+        for tick, screen in ((0, Screen("chooser", 1, "史诗")), (.1, animation), (.5, first), (.7, first),
+                             (1, animation), (4, animation)):
+            counter.observe(screen, tick)
+        for index, screen in enumerate(returned):
+            counter.observe(screen, 7 + index * .2)
+        counter.finish()
+        return [(item.quantity, item.pack_type, item.status) for item in saved]
+
+    one_batch = [(1, "史诗", "confirmed")]
+    two_batches = [*one_batch, (1, UNKNOWN, "pending")]
+    out["返回首帧箱名错字、第二帧恢复时不把同一包重复记账"] = replay_labels((
+        Screen("single", remaining=1, single_label="史诗极组合包"),
+        Screen("single", remaining=1, single_label="史诗级组合包"),
+        Screen("single", remaining=1, single_label="史诗级组合包"),
+    )) == one_batch
+    out["返回首帧残留旧箱名、随后两帧稳定为新箱名时记下第二批"] = replay_labels((
+        Screen("single", remaining=1, single_label="史诗级组合包"),
+        Screen("single", remaining=22, single_label="APEX组合包"),
+        Screen("single", remaining=22, single_label="APEX组合包"),
+    )) == two_batches
+    out["返回前两帧漏读箱名、随后两帧稳定为新箱名时记下第二批"] = replay_labels((
+        Screen("single", remaining=22), Screen("single", remaining=22),
+        Screen("single", remaining=22, single_label="APEX组合包"),
+        Screen("single", remaining=22, single_label="APEX组合包"),
+    )) == two_batches
+
 
 def watcher_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)

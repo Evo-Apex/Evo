@@ -253,6 +253,8 @@
     "upper_height_range": [0.005, 0.018],
     "min_ocr": 0.75,
     "caption_exclusions": [
+      "领取",
+      "領取",
       "获取",
       "獲取",
       "购买",
@@ -260,6 +262,7 @@
       "开启",
       "開啟",
       "GET",
+      "CLAIM",
       "BUY",
       "OPEN"
     ],

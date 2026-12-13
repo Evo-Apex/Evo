@@ -88,7 +88,45 @@ class PackCounter:
         self.heirloom_frame = None
         self.reward_remaining = None
         self.reward_label = None
+        self.reward_label_candidate = None
+        self.reward_label_count = 0
+        self.reward_label_conflict = False
         self.single_gap = None
+
+    def _track_single(self, screen):
+        """连续两帧同名才确认箱名，库存只在同一个候选箱名内合并。"""
+        label = screen.single_label
+        if label is None:
+            self.reward_label_count = 0
+            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            return
+        if label != self.reward_label_candidate:
+            if self.reward_label_candidate is not None:
+                self.reward_label_conflict = True
+                self.reward_remaining = screen.remaining
+            else:
+                self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            self.reward_label_candidate = label
+            self.reward_label_count = 1
+        else:
+            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            self.reward_label_count += 1
+        if self.reward_label_count >= 2:
+            self.reward_label = label
+
+    def _wait_for_single_label(self):
+        if self.reward_label is not None:
+            return False
+        if self.reward_label_conflict:
+            return True
+        rearm_gap = self.rules.get("single_rearm_gap", 3.0)
+        return (
+            self.latched_label is not None
+            and self.single_gap >= rearm_gap
+            and self.latched_remaining is not None
+            and self.reward_remaining is not None
+            and self.reward_remaining > self.latched_remaining
+        )
 
     def interrupt(self, *, defer_save=False):
         """离开或取消开箱选择时清掉读数，已经看到奖励的批次照常保存。"""
@@ -194,18 +232,20 @@ class PackCounter:
         if self.latched == screen.page and self.single_gap is None:
             if screen.page == "single":
                 self.latched_remaining = _min_remaining(self.latched_remaining, screen.remaining)
-                if self.latched_label is None and screen.single_label is not None:
-                    self.latched_label = screen.single_label
+                if self.latched_label is None:
+                    self._track_single(screen)
+                    if self.reward_label is not None:
+                        self.latched_label = self.reward_label
             return None
         if screen.page == "single":
-            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
-            if self.reward_label is None and screen.single_label is not None:
-                self.reward_label = screen.single_label
+            self._track_single(screen)
         if screen.page in ("batch", "single"):
             self.reward_heirloom = self.reward_heirloom or screen.heirloom
             if screen.heirloom and frame is not None:
                 self.heirloom_frame = frame
         if not same_reward or at - previous[1] > self.rules["result_gap"]:
+            return None
+        if self.single_gap is not None and self._wait_for_single_label():
             return None
         if self.single_gap is not None and not self._next_single():
             self.latched_remaining = _min_remaining(self.latched_remaining, self.reward_remaining)
