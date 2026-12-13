@@ -1,5 +1,6 @@
 """Schema v11 游戏账号固定档案 同名隔离 老用户平滑升级 校准隔离 单调编号 缓存与采集会话测试"""
 
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -17,6 +18,7 @@ import calibration
 import cloud_backup
 import game_accounts
 import pack_storage
+import panel_app
 import paths
 import platform_account
 import post_match
@@ -533,6 +535,127 @@ def audit_regression_checks(out, folder):
             and pm.account_id is None and pm.player_name is None)
 
 
+def panel_isolation_and_edge_checks(out, folder):
+    """面板级验收 含同名切换 按 ID 直达拦截 改名同步 account_id 0 局待确认弹窗 非法 batch_id 拦截"""
+    db = folder / "panel_checks.db"
+    id_a = _ident("steam", "76561198000030001", "Twin")
+    id_b = _ident("steam", "76561198000030002", "Twin")
+    id_ea = _ident("ea", "1000000030003", "SoloEA")
+    with closing(storage.connect(db)) as conn:
+        acct_a = game_accounts.resolve_platform_account(conn, id_a, player_name="Twin")
+        acct_b = game_accounts.resolve_platform_account(conn, id_b, player_name="Twin")
+        acct_ea = game_accounts.resolve_platform_account(conn, id_ea, player_name="SoloEA")
+        mid_a = _match(conn, "Twin", "2026-12-01 20:00:00", account_id=acct_a, kills=5)
+        mid_b = _match(conn, "Twin", "2026-12-01 20:30:00", account_id=acct_b, kills=1)
+        _match(conn, "SoloEA", "2026-12-01 20:50:00", account_id=acct_ea, kills=4)
+        stat_b = storage.save_season_pending(conn, {
+            "player_name": "Twin", "account_id": acct_b, "season": 31, "kind": "ranked",
+            "season_name": "S31", "games": 12, "read_at": "2026-12-01 20:41:00",
+        })
+        pack_storage.insert_pack_batch(conn, 10, "稀有", player_name="Twin", account_id=acct_a,
+                                       recorded_at="2026-12-01 20:12:00")
+        pack_storage.insert_pack_batch(conn, 3, "传说", player_name="Twin", account_id=acct_b,
+                                       recorded_at="2026-12-01 20:42:00")
+        b_u1 = pack_storage.insert_pack_batch(conn, 4, "稀有", recorded_at="2026-12-01 19:00:00")
+        b_u2 = pack_storage.insert_pack_batch(conn, 6, "史诗", recorded_at="2026-12-01 19:10:00")
+
+    with patch.dict(panel_app.app.config, {"DB": db}):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        html_a = client.post("/account", data={"token": token, "account": str(acct_a), "next": "/packs"},
+                             follow_redirects=True).text
+        html_b = client.post("/account", data={"token": token, "account": str(acct_b), "next": "/packs"},
+                             follow_redirects=True).text
+        acct_page = client.get("/account").text
+        out["面板切换同名账号展示短指纹标签且开箱保底互不串线"] = (
+            f"Steam · {id_a.identity_key.split(':', 1)[1][:6]}" in acct_page
+            and f"Steam · {id_b.identity_key.split(':', 1)[1][:6]}" in acct_page
+            and "setting-stack" in acct_page
+            and re.search(r'class="packs-spark-value"><span class="num">10<', html_a) is not None
+            and re.search(r'class="packs-spark-value"><span class="num">3<', html_b) is not None
+        )
+
+        # 按 ID 直达路由在 A 视图下拦住 B 的战绩 分享卡 赛季
+        client.post("/account", data={"token": token, "account": str(acct_a), "next": "/matches"})
+        del_b = client.post(f"/matches/{mid_b}/delete", data={"token": token})
+        share_b = client.get(f"/share/match/{mid_b}.svg")
+        season_del_b = client.post(f"/seasons/{stat_b}/delete", data={"token": token})
+        with closing(storage.connect(db)) as conn2:
+            out["按 ID 直达战绩 赛季 分享卡按当前账号复核 他号记录不删不看"] = (
+                del_b.status_code == 404 and share_b.status_code == 404 and season_del_b.status_code == 302
+                and storage.get_match(conn2, mid_b) is not None
+                and len(storage.season_rows(conn2, account_id=acct_b)) == 1
+            )
+
+        # 战绩详情改玩家名同步 account_id 同名只改击杀不改名时保持原 account_id
+        client.post(f"/matches/{mid_a}/update", data={
+            "token": token, "player_name": "Twin", "kills": "8", "mode": "ranked",
+        })
+        with closing(storage.connect(db)) as conn2:
+            kept_same = storage.get_match(conn2, mid_a)["account_id"] == acct_a
+        client.post(f"/matches/{mid_a}/update", data={
+            "token": token, "player_name": "SoloEA", "kills": "8", "mode": "ranked",
+        })
+        with closing(storage.connect(db)) as conn2:
+            moved_to_ea = storage.get_match(conn2, mid_a)["account_id"] == acct_ea
+        out["战绩编辑改玩家名同步更新 account_id 不改名保留同名原归属"] = kept_same and moved_to_ea
+
+        # 非法 batch_id 不得退化为全部认领 合法单笔与一键认领正常
+        bad_claim = client.post("/packs/claim-unowned", data={
+            "token": token, "account": str(acct_a), "batch_id": "abc", "next": "/packs?unowned=1",
+        }, follow_redirects=True).text
+        with closing(storage.connect(db)) as conn2:
+            still_two = game_accounts.unowned_pack_count(conn2) == 2
+        client.post("/packs/claim-unowned", data={
+            "token": token, "account": str(acct_a), "batch_id": str(b_u1), "next": "/packs?unowned=1",
+        })
+        client.post("/packs/claim-unowned", data={
+            "token": token, "account": str(acct_a), "next": "/packs",
+        })
+        with closing(storage.connect(db)) as conn2:
+            claimed_all = (
+                game_accounts.unowned_pack_count(conn2) == 0
+                and pack_storage.pack_summary(conn2, account_id=acct_a)["spark_count"] == 20
+                and b_u2 > 0
+            )
+        out["开箱认领拒绝非法 batch_id 防误认领全部 正常单笔与一键认领生效"] = (
+            "开箱记录编号无效" in bad_claim and still_two and claimed_all
+        )
+
+        # 手动合并受 CSRF 保护 合并后数据统一
+        denied_merge = client.post("/accounts/merge", data={"source": str(acct_ea), "target": str(acct_a)})
+        ok_merge = client.post("/accounts/merge", data={
+            "token": token, "source": str(acct_ea), "target": str(acct_a),
+        }, follow_redirects=True)
+        out["账户页手动合并受 CSRF 保护 合并后双端数据统一"] = (
+            denied_merge.status_code == 403 and ok_merge.status_code == 200 and "已将账号" in ok_merge.text
+        )
+
+    # 0 局待确认平台账号不崩 name_question 弹窗 可通过 source_id 合并到老号
+    db_zero = folder / "zero_match_popup.db"
+    id_z = _ident("steam", "76561198000039999")
+    with closing(storage.connect(db_zero)) as conn:
+        _match(conn, "OldMain", "2026-11-01 20:00:00")
+        old_id = storage.accounts(conn)[0]["id"]
+        pending_id = game_accounts.resolve_platform_account(conn, id_z, player_name=None, defer_without_name=False)
+        pack_storage.insert_pack_batch(conn, 2, "稀有", account_id=pending_id, recorded_at="2026-12-01 20:00:00")
+    with patch.dict(panel_app.app.config, {"DB": db_zero}):
+        c2 = panel_app.app.test_client()
+        tok = panel_app.app.config["TOKEN"]
+        page_html = c2.get("/").text
+        ans = c2.post("/accounts/answer", data={
+            "token": tok, "source_id": str(pending_id), "name": "", "account": str(old_id), "next": "/",
+        }, follow_redirects=True)
+        with closing(storage.connect(db_zero)) as conn:
+            out["0 局待确认平台账号正常弹确认窗并可按 source_id 并回老号"] = (
+                'id="name-dialog"' in page_html
+                and f'name="source_id" value="{pending_id}"' in page_html
+                and ans.status_code == 200 and "已合并" in ans.text
+                and len(storage.accounts(conn)) == 1
+                and pack_storage.pack_summary(conn, account_id=old_id)["spark_count"] == 2
+            )
+
+
 def main():
     print("游戏账号一等档案与多账号隔离 Schema v11")
     out = {}
@@ -546,6 +669,7 @@ def main():
     cloud_merge_identity_checks(out, folder)
     collector_session_checks(out, folder)
     audit_regression_checks(out, folder)
+    panel_isolation_and_edge_checks(out, folder)
     return report(out)
 
 

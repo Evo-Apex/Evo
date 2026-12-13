@@ -9,9 +9,13 @@ from fake_game import report  # 要在项目代码之前导入 设置临时数�
 
 from apex_config_files import ConfigError
 import app_settings
+import game_accounts
+import panel_app
+import paths
 import platform_account
 from process_info import Proc
 import steam_nicknames
+import storage
 
 
 def _proc(pid, parent, name, created=100):
@@ -250,12 +254,63 @@ def test_dual_launcher_arbitration_and_default_off():
     return checks
 
 
+def test_panel_prompt_and_privacy_clear():
+    checks = {}
+    db = paths.DATA_DIR / "platform-panel-test.db"
+    db.unlink(missing_ok=True)
+    ident = platform_account.PlatformIdentity(
+        platform="steam",
+        identity_key=platform_account.hash_identity("steam", "76561198000055555"),
+        source="test",
+    )
+    with storage.connect(db) as conn:
+        acct = game_accounts.resolve_platform_account(conn, ident, player_name="PrivacyUser")
+        storage.insert_match(conn, {"ended_at": "2026-12-01 20:00:00", "player_name": "PrivacyUser", "account_id": acct})
+
+    app_settings.set_value("update_auto", False)
+    app_settings.set_value("telemetry_consent", False)
+    app_settings.remove(platform_account.SETTING_KEY)
+    with mock.patch.dict(panel_app.app.config, {"DB": db}), \
+         mock.patch.object(panel_app, "ask_autostart", return_value=False), \
+         mock.patch.object(panel_app.old_data, "offer", return_value=None), \
+         mock.patch.object(panel_app.installed, "ask_desktop", return_value=False):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        home = client.get("/").text
+        idx = home.find('id="h-ask-platform-account"')
+        ask_block = home[idx:home.find("</section>", idx)] if idx != -1 else ""
+        checks["首次询问卡片默认关闭文案准确 两个按钮样式相同且无不可逆表述"] = (
+            idx != -1
+            and "默认关闭" in ask_block
+            and "云备份" in ask_block
+            and "不可逆" not in ask_block
+            and "btn-primary" not in ask_block
+            and ask_block.count('class="btn"') == 2
+        )
+
+        settings_html = client.get("/settings").text
+        data_pos = settings_html.find('id="h-data"')
+        stats_pos = settings_html.find('id="stats"')
+        plat_pos = settings_html.find('id="platform-account"')
+        checks["平台账号识别开关位于设置页数据与隐私栏"] = data_pos != -1 and stats_pos != -1 and data_pos < plat_pos < stats_pos
+
+        client.post("/settings/platform-account", data={"token": token, "on": "0", "next": "/settings"})
+        with storage.connect(db) as conn:
+            left_ids = conn.execute("SELECT COUNT(*) FROM account_identities").fetchone()[0]
+            left_matches = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+        checks["关闭平台账号开关立即清空已存绑定哈希且保留战绩"] = (
+            platform_account.enabled() is False and left_ids == 0 and left_matches == 1
+        )
+    return checks
+
+
 def main():
     print("Steam 与 EA 本机只读账号识别测试")
     checks = {}
     checks.update(test_hashing_and_steam())
     checks.update(test_ea_detection())
     checks.update(test_dual_launcher_arbitration_and_default_off())
+    checks.update(test_panel_prompt_and_privacy_clear())
     return report(checks)
 
 
