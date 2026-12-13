@@ -546,8 +546,10 @@ def _game(conn, name, day, damage, started="20:00:00", ended="20:20:00"):
 
 
 def _wipe(conn):
-    for table in ("matches", "teammates", "readings", "weapon_holds", "lobby_readings", "season_stats", "player_names"):
+    for table in ("matches", "teammates", "readings", "weapon_holds", "lobby_readings", "season_stats",
+                  "player_names", "account_identities", "game_accounts"):
         conn.execute(f"DELETE FROM {table}")
+    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'game_accounts'")
     conn.commit()
 
 
