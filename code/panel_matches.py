@@ -91,6 +91,7 @@ def merge_calibration(rows, raw, cals, above, last_page):
 def matches():
     mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
+    favorites_only = request.args.get("favorites") == "1"
     legend = request.args.get("legend") or None
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
@@ -100,13 +101,16 @@ def matches():
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
     if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between)
+        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between, favorites_only)
         if idx is not None:
             page = idx // PER_PAGE + 1
     g.match_page = page
 
     raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                       between)
+                                       between, favorites_only)
+    pages = max(1, math.ceil(total / PER_PAGE))
+    if favorites_only and page > pages:  # 取消了最后一页唯一的收藏
+        return redirect(url_with(page=pages, open=None))
     rows = [view(r) for r in raw]
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
@@ -127,8 +131,7 @@ def matches():
             if not r["needs_review"]:
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
-    pages = max(1, math.ceil(total / PER_PAGE))
-    if mode in (None, "ranked") and not only_review and not legend:  # 校准行只在看全部、排位的时候显示
+    if mode in (None, "ranked") and not only_review and not legend and not favorites_only:
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
             prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
@@ -149,6 +152,7 @@ def matches():
         modes=MODES,
         mode_titles=MODE_TITLES,
         only_review=only_review,
+        favorites_only=favorites_only,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names),
         open_id=open_id,
@@ -198,6 +202,23 @@ def back_to_list(**changes):
         args.update({k: str(v) for k, v in changes.items()})
         target = base + "?" + urlencode(args)
     return redirect(target)
+
+
+@routes.post("/matches/<int:match_id>/favorite")
+def match_favorite(match_id):
+    state = request.form.get("favorite")
+    recording = request.form.get("recording")
+    video = request.form.get("video")
+    if state not in ("0", "1"):
+        abort(400)
+    if recording is not None and (state != "0" or recording not in ("keep", "remove") or not video):
+        abort(400)
+    if storage.get_match(db(), match_id) is None:
+        abort(404)
+    result = panel_recordings.favorite_for_match(match_id, state == "1", recording, video)
+    if "confirm" not in result:
+        storage.update_match(db(), match_id, {"favorite": int(state)})
+    return {"warning": None, **result}
 
 
 @routes.post("/matches/<int:match_id>/update")

@@ -499,6 +499,15 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .matches th.right { text-align: right; }
 .matches td { padding: 12px; }
 .matches .first { padding-left: 20px; }
+.matches tr.row .first { white-space: nowrap; }
+.matches .fav-star { vertical-align: middle; }
+.matches .fav-star[aria-busy="true"] { opacity: 0.5; cursor: progress; }
+#match-unfavorite .dialog-actions { flex-wrap: wrap; }
+#favorite-note:not([hidden]) { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 100;
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 20px; width: max-content; max-width: calc(100vw - 32px);
+  box-shadow: 0 4px 20px rgb(0 0 0 / 20%); }
+#favorite-note .btn { color: var(--nav-on-text); background: var(--nav-on-bg); }
+#favorite-note .btn-text { font-size: 20px; }
 .matches .last { padding-right: 20px; }
 .matches tr.row { border-top: 1px solid var(--row-border); cursor: pointer; }
 .matches tr.row:hover { background: var(--nav-on-bg); }

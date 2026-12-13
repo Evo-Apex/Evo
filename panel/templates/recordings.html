@@ -20,6 +20,7 @@
     "删除筛选结果…"（有筛选条件时才有，收藏的、快速剪辑不删）；多选条里的"导出 JSON"只导出勾的几局 #}
 
 {% block content %}
+{% if shortcut %}{% include "_favorite_note.html" %}{% endif %}
 {# 一个区间筛选（名次、击杀、伤害；PR #120）：上面写名字，下面两个数字框（空着是不限）。名次写成"第 _ – _ 名" #}
 {% macro bounds(field, name, low_key, high_key, low, high, low_label, high_label, before='', after='', wide=false) %}
 <div class="filter" role="group" aria-labelledby="rf-{{ field }}">

@@ -303,6 +303,57 @@ def clip_checks(client, token, base, conn):
         out[f"战绩页的'看录像'：有整局去整局，只有高光去第一段（{links}）"] = (
             links.get(match) == fid and links.get(lonely) == f"{a1.parent.name}/{a1.stem}")
 
+        def mark(mid, state="1", **fields):
+            return client.post(f"/matches/{mid}/favorite", data={"token": token, "favorite": state, **fields}).get_json()
+
+        with mock.patch.object(recorder, "library_lock", side_effect=PermissionError):
+            warning = mark(match)["warning"]
+        out["录像目录忙时提示单独重试，战绩仍已收藏"] = (
+            "录像收藏失败" in warning and storage.get_match(conn, match)["favorite"] and not recorder.is_favorite(full))
+        out["收藏战绩保护对应整局和高光，不影响别局"] = (
+            not mark(match)["warning"] and recorder.kept(full) and recorder.kept(c1) and not recorder.kept(a1))
+        out["自动收藏在确认前不改任何星标"] = (
+            mark(match, "0").get("confirm") == fid and storage.get_match(conn, match)["favorite"]
+            and recorder.favorite_owner(full) == match)
+        out["只有高光也按整组收藏，取消战绩收藏时可保留录像收藏"] = (
+            not mark(lonely)["warning"] and recorder.is_favorite(alone) and recorder.kept(a1)
+            and not mark(match, "0", recording="keep", video=fid)["warning"]
+            and recorder.is_favorite(full) and not storage.get_match(conn, match)["favorite"])
+        out["明确保留变为手动收藏，以后取消战绩不再询问"] = (
+            recorder.favorite_owner(full) is None and not mark(match)["warning"]
+            and mark(match, "0").get("kept") == fid and recorder.kept(full))
+        out["录像不匹配时不取消任何录像收藏"] = (
+            mark(lonely, "0", recording="remove", video=fid)["warning"]
+            and recorder.is_favorite(full) and recorder.is_favorite(alone))
+        out["同时取消收藏只去掉保护，保留高光文件和战绩"] = (
+            not mark(lonely)["warning"] and not mark(lonely, "0", recording="remove", video=links[lonely])["warning"]
+            and not recorder.kept(a1) and a1.is_file() and not storage.get_match(conn, lonely)["favorite"])
+
+        def video_mark(value):
+            return client.post("/recordings/favorite", data={"token": token, "g": fid, "favorite": value,
+                               "next": "/recordings?favorites=1"}, follow_redirects=True).get_data(as_text=True)
+
+        def shortcut(value, mid=match):
+            return client.post("/recordings/favorite/match", data={
+                "token": token, "g": fid, "favorite": value, "match_id": mid}).status_code
+
+        video_mark("0")
+        note = video_mark("1")
+        out["手动收藏录像只提示一次，不自动改战绩"] = (
+            "同时收藏战绩" in note and not storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in client.get("/recordings").get_data(as_text=True))
+        out["快捷收藏核对战绩，收藏后不再重复提示"] = (
+            shortcut("1", lonely) == 409 and shortcut("1") == 204 and storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in video_mark("1"))
+        out["在只看收藏里取消录像，战绩保留到主动点击快捷操作"] = (
+            "同时取消战绩收藏" in video_mark("0") and storage.get_match(conn, match)["favorite"]
+            and shortcut("1") == 409 and shortcut("0") == 204 and not storage.get_match(conn, match)["favorite"]
+            and not recorder.is_favorite(full))
+        full.with_suffix(".favorite").touch()
+        out["旧空标记按手动收藏保护，即使过期弹窗要求移除也保留"] = (
+            not mark(match)["warning"] and mark(match, "0", recording="remove", video=fid).get("kept") == fid
+            and recorder.kept(full) and full.with_suffix(".favorite").stat().st_size == 0)
+
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
         out[f"整局的播放页：下面'高光片段'列出两段（名字、在整局的哪一段、时长、事件图标），'保存高光'不能再点（{text(strip)[:90]}）"] = (
