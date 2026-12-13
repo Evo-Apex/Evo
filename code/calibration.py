@@ -119,7 +119,7 @@ def _same_owner(row, target_name, target_account=None, *, legacy_only=False, uni
             return (unique_owners or {}).get(storage.name_match_key(row["player_name"])) == target_account
         return sole_account == target_account
     if target_account is None and row_acct is not None:
-        return target_name is None or _same_player(row["player_name"], target_name)
+        return False
     return _same_player(row["player_name"], target_name)
 
 
@@ -155,9 +155,9 @@ def _owner_keys(rows, name=None, account_id=None, *, unique_owners=None, sole_ac
 
 def calibrate(conn, reading, log=print):
     """刚记下大厅读数后先删误读 再核对 RP 最后补该账号缺段位的局"""
-    unique_owners, _ = _owner_index((), conn)
+    unique_owners, sole_account = _owner_index((), conn)
     acct = _row_account(reading) or (unique_owners.get(storage.name_match_key(reading["player_name"]))
-                                     if reading["player_name"] else None)
+                                     if reading["player_name"] else sole_account)
     for line in drop_misreads(conn, reading["player_name"], account_id=acct):
         log(f"           {line}")
     _check_rp(conn, reading, log)
@@ -168,14 +168,17 @@ def calibrate(conn, reading, log=print):
 def _check_rp(conn, reading, log):
     name = reading["player_name"]
     unique_owners, sole_account = _owner_index((), conn)
-    acct = _row_account(reading) or (unique_owners.get(storage.name_match_key(name)) if name else None)
+    acct = _row_account(reading) or (unique_owners.get(storage.name_match_key(name)) if name else sole_account)
+    legacy_only = acct is None
     previous = [r for r in storage.lobby_readings(conn) if r["read_at"] < reading["read_at"]
-                and _same_owner(r, name, acct, unique_owners=unique_owners, sole_account=sole_account)]
+                and _same_owner(r, name, acct, legacy_only=legacy_only,
+                                unique_owners=unique_owners, sole_account=sole_account)]
 
     def games_before():
         return [m for m in conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at, match_id",
                                         (reading["read_at"],))
-                if _same_owner(m, name, acct, unique_owners=unique_owners, sole_account=sole_account)]
+                if _same_owner(m, name, acct, legacy_only=legacy_only,
+                               unique_owners=unique_owners, sole_account=sole_account)]
 
     _fill_last_rank(conn, reading, games_before(), previous, log)
     for line in fix_rps(conn, name, account_id=acct):
@@ -235,16 +238,18 @@ def adjustments(lobby, games):
         now_acct = _row_account(now) or (
             unique_owners.get(storage.name_match_key(now["player_name"])) if now["player_name"] else sole_account
         )
+        legacy_only = now_acct is None
         prev = next((lobby[j] for j in range(i - 1, -1, -1)
                      if lobby[j]["score"] is not None and lobby[j]["read_at"] < now["read_at"]
-                     and _same_owner(lobby[j], now["player_name"], now_acct,
+                     and _same_owner(lobby[j], now["player_name"], now_acct, legacy_only=legacy_only,
                                      unique_owners=unique_owners, sole_account=sole_account)), None)
         if prev is None or seasons.of(prev["read_at"]) != seasons.of(now["read_at"]):
             continue
         between = games[bisect_right(ends, prev["read_at"]):bisect_right(ends, now["read_at"])]
         ranked, known, missing = _window([
             m for m in between
-            if _same_owner(m, now["player_name"], now_acct, unique_owners=unique_owners, sole_account=sole_account)
+            if _same_owner(m, now["player_name"], now_acct, legacy_only=legacy_only,
+                           unique_owners=unique_owners, sole_account=sole_account)
         ])
         delta = now["score"] - prev["score"] - known
         if delta:
@@ -518,15 +523,17 @@ def _clear_window_fills(conn, ids):
         row_acct = _row_account(row) or (
             unique_owners.get(storage.name_match_key(row["player_name"])) if row["player_name"] else sole_account
         )
+        legacy_only = row_acct is None
         mine = [r["read_at"] for r in lobby
-                if _same_owner(r, row["player_name"], row_acct,
+                if _same_owner(r, row["player_name"], row_acct, legacy_only=legacy_only,
                                unique_owners=unique_owners, sole_account=sole_account)]
         before = max((t for t in mine if t < row["ended_at"]), default="")
         after = min((t for t in mine if t >= row["ended_at"]), default="9999")
         for m in conn.execute("SELECT * FROM matches WHERE rp_source = ? AND ended_at > ? AND ended_at <= ? "
                               "ORDER BY ended_at", (SOURCE_LOBBY, before, after)).fetchall():
             if m["match_id"] in done or "rp_delta" in _edited(m) or not _same_owner(
-                    m, row["player_name"], row_acct, unique_owners=unique_owners, sole_account=sole_account):
+                    m, row["player_name"], row_acct, legacy_only=legacy_only,
+                    unique_owners=unique_owners, sole_account=sole_account):
                 continue
             conn.execute("DELETE FROM readings WHERE match_id = ? AND field = 'rp_delta' AND source = ?",
                          (m["match_id"], SOURCE_LOBBY))

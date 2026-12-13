@@ -655,6 +655,98 @@ def panel_isolation_and_edge_checks(out, folder):
                 and pack_storage.pack_summary(conn, account_id=old_id)["spark_count"] == 2
             )
 
+    # 五处深度审计回归 跨号未归属校准隔离 锁库清旧身份 平台号拆名 赛季保存回填 同名修正保留原号
+    db_p1 = folder / "audit_p1_round2.db"
+    id_p1 = _ident("steam", "76561198000041001")
+    id_p2 = _ident("steam", "76561198000041002")
+    with closing(storage.connect(db_p1)) as conn:
+        a1 = game_accounts.resolve_platform_account(conn, id_p1, player_name="Twin")
+        a2 = game_accounts.resolve_platform_account(conn, id_p2, player_name="Twin")
+        m1 = _match(conn, "[TAG] Twin", "2026-12-01 10:10:00", account_id=a1, mode="ranked", rp_delta=30,
+                    tier=None, div=None, progress=None)
+        _match(conn, "BetaName", "2026-12-01 10:15:00", account_id=a1, mode="ranked", rp_delta=10)
+        _match(conn, "Twin", "2026-12-01 10:20:00", account_id=a2, mode="ranked", rp_delta=20)
+        storage.save_lobby(conn, {
+            "read_at": "2026-12-01 10:25:00", "player_name": "Twin", "account_id": a2,
+            "rank_tier": "钻石", "rank_division": "IV", "rank_progress": 200,
+            "score": ranks.score("钻石", "IV", 200),
+        })
+        null_reading = {
+            "read_at": "2026-12-01 10:30:00", "player_name": "Twin", "account_id": None,
+            "rank_tier": "白金", "rank_division": "I", "rank_progress": 50,
+            "score": ranks.score("白金", "I", 50),
+        }
+        storage.save_lobby(conn, null_reading)
+        calibration.calibrate(conn, null_reading, log=lambda _m: None)
+        adj = calibration.adjustments(storage.lobby_readings(conn), storage.all_matches(conn))
+        m1_after = storage.get_match(conn, m1)
+        out["多账号下未归属歧义大厅读数不串算他号也不回写他号段位"] = (
+            m1_after["rank_tier"] is None
+            and not any(a["after"]["account_id"] is None and a["before"]["account_id"] is not None for a in adj)
+        )
+
+        # 平台账号拆名 仅存于 matches 不在 player_names 时也能拆成新号
+        storage.answer_name(conn, "BetaName", source_id=a1)
+        beta_row = conn.execute("SELECT account_id FROM matches WHERE player_name = 'BetaName'").fetchone()
+        out["平台已确认账号按 source_id 拆分新名字真正迁走业务表并建新号"] = (
+            beta_row is not None and beta_row["account_id"] not in (None, a1, a2)
+        )
+
+        # 历史赛季 _unique_season_acct 综合 matches 不误删同名他号 且 save_season 回写 account_id
+        s1 = storage.save_season_pending(conn, {
+            "player_name": "Twin", "season": 31, "kind": "ranked", "read_at": "2026-12-01 10:00:00",
+            "account_id": a1, "games": 50,
+        })
+        storage.save_season(conn, s1)
+        s_amb = storage.save_season_pending(conn, {
+            "player_name": "Twin", "season": 31, "kind": "ranked", "read_at": "2026-12-01 11:00:00",
+            "account_id": None, "games": 10,
+        })
+        storage.save_season(conn, s_amb)
+        s_uniq = storage.save_season_pending(conn, {
+            "player_name": "BetaName", "season": 31, "kind": "ranked", "read_at": "2026-12-01 11:05:00",
+            "account_id": None, "games": 12,
+        })
+        conn.execute("UPDATE season_stats SET account_id = NULL WHERE stat_id = ?", (s_uniq,))
+        conn.commit()
+        storage.save_season(conn, s_uniq)
+        saved_s1 = conn.execute("SELECT games FROM season_stats WHERE stat_id = ?", (s1,)).fetchone()
+        saved_su = conn.execute("SELECT account_id FROM season_stats WHERE stat_id = ?", (s_uniq,)).fetchone()
+        out["历史赛季同名未归属不串删他号 唯一名保存后回写 account_id"] = (
+            saved_s1 is not None and saved_s1["games"] == 50
+            and saved_su is not None and saved_su["account_id"] == beta_row["account_id"]
+        )
+
+        # PlatformSession._bind 锁库报错时清旧身份并允许下次重试
+        t_val = [100.0]
+        pids = [(111,)]
+        det_val = [id_p1]
+        sess = game_accounts.PlatformSession(conn, clock=lambda: t_val[0], detector=lambda: det_val[0])
+        with patch.object(platform_account, "enabled", return_value=True), \
+                patch.object(sess, "_game_pids", side_effect=lambda: pids[0]):
+            sess.refresh(force=True, player_name="Twin")
+            pids[0] = (222,)
+            det_val[0] = id_p2
+            with patch.object(game_accounts, "resolve_platform_account", side_effect=sqlite3.OperationalError("locked")):
+                bad_aid, bad_id, bad_chg = sess.refresh(player_name="Twin")
+            t_val[0] = 120.0
+            ok_aid, _, _ = sess.refresh(player_name="Twin")
+        out["切号遇锁库清旧身份防错归旧号 锁解后自动重试锁定新号"] = (
+            bad_aid is None and bad_id is None and bad_chg is True and ok_aid == a2
+        )
+
+    # 战绩页同名两号修正战队标签或错名时保留原 account_id 不清空失踪
+    with patch.dict(panel_app.app.config, {"DB": db_p1}):
+        c3 = panel_app.app.test_client()
+        tok3 = panel_app.app.config["TOKEN"]
+        c3.post("/account", data={"token": tok3, "account": str(a1), "next": "/matches"})
+        c3.post(f"/matches/{m1}/update", data={"token": tok3, "player_name": "Twin"})
+        with closing(storage.connect(db_p1)) as conn:
+            fixed_m1 = storage.get_match(conn, m1)
+            out["战绩页同名两号修正错名保留原 account_id 不致该局失踪"] = (
+                fixed_m1["player_name"] == "Twin" and fixed_m1["account_id"] == a1
+            )
+
 
 def main():
     print("游戏账号一等档案与多账号隔离 Schema v11")

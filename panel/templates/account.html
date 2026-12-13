@@ -167,6 +167,7 @@
             {% for one in a.name_stats %}
             <form method="post" action="{{ url_for('game_accounts.move_name') }}" class="setting name-row">
               <input type="hidden" name="token" value="{{ token }}">
+              <input type="hidden" name="source_id" value="{{ a.id }}">
               <input type="hidden" name="name" value="{{ one.name }}">
               <div class="setting-text">
                 <div class="setting-name"><span class="num">{{ one.name }}</span></div>

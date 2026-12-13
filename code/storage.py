@@ -565,12 +565,17 @@ def _season_account(row):
 
 
 def _unique_season_acct(conn, player_name):
-    """名字只归属一个账号时返回其编号 同名多号不猜"""
+    """名字只归属一个账号时返回其编号 综合 player_names 与 matches 判定同名多号"""
     if not player_name:
         return None
     key = untagged_key(player_name)
     aids = {r["account_id"] for r in conn.execute("SELECT name_key, account_id FROM player_names")
             if untagged_key(r["name_key"]) == key}
+    for r in conn.execute(
+        "SELECT DISTINCT account_id, player_name FROM matches WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
+    ):
+        if untagged_key(r["player_name"]) == key:
+            aids.add(r["account_id"])
     return aids.pop() if len(aids) == 1 else None
 
 
@@ -637,6 +642,8 @@ def save_season(conn, stat_id, fields=None):
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))
     edited = sorted(set(filter(None, (row["edited"] or "").split(","))) | set(changed))
     sets = {**changed, "status": "saved", "edited": ",".join(edited) or None}
+    if _season_account(row) is None and eff_acct is not None:
+        sets["account_id"] = eff_acct
     conn.execute(f"UPDATE season_stats SET {', '.join(f'{k} = ?' for k in sets)} WHERE stat_id = ?",
                  [*sets.values(), stat_id])
     conn.commit()
@@ -792,22 +799,31 @@ def accounts(conn):
     return game_accounts.list_accounts(conn)
 
 
-def answer_name(conn, name, account_id=None):
+def answer_name(conn, name, account_id=None, *, source_id=None):
     """确定一个名字属于哪个账号 account_id 为空时保持单独账号或从共用账号拆出"""
     sync_names(conn)  # 名字刚出现还没登记进对照表时先登记
     game_accounts.backfill_legacy_accounts(conn)
     key = name_key(name)
     with _savepoint_tx(conn):
         current = conn.execute("SELECT account_id FROM player_names WHERE name_key = ?", (key,)).fetchone()
-        old_id = current[0] if current is not None else None
+        old_id = source_id if source_id is not None else (current[0] if current is not None else None)
+        if old_id is None:
+            return
         if account_id is None:
-            if current is None:
-                return
-            shared = conn.execute("SELECT COUNT(*) FROM player_names WHERE account_id = ?", (current[0],)).fetchone()[0]
-            account_id = current[0]
-            if shared > 1:
+            pn_names = {
+                r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (old_id,))
+            }
+            m_names = {
+                name_key(r[0]) for r in conn.execute(
+                    "SELECT DISTINCT player_name FROM matches WHERE account_id = ? AND player_name IS NOT NULL",
+                    (old_id,),
+                )
+            }
+            account_id = old_id
+            if len(pn_names | m_names) > 1:
                 account_id = game_accounts.allocate_account_id(conn, confirmed=1)
-        conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
+        if current is not None and current[0] == old_id:
+            conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE name_key = ?", (account_id, key))
         game_accounts.sync_name_move(conn, key, old_id, account_id)
     game_accounts.invalidate_cache()
 

@@ -223,6 +223,15 @@ def main():
             by_id_video.status_code == 404 and vid_1.is_file()
         )
 
+        # 空 g 参数不能退化成一键认领全部
+        empty_g = client.post("/recordings/claim-unowned", data={
+            "token": token, "account": str(acct_1), "g": "", "next": "/recordings?unowned=1",
+        }, follow_redirects=True).text
+        still_unowned_check = client.get("/recordings?unowned=1").text
+        out["录像认领传入空 g 参数时拒绝不退化为认领全部"] = (
+            "没有待认领" in empty_g and _group_id(vid_unowned) in still_unowned_check
+        )
+
         # 认领时目录写失败返回友好错误提示 不抛 500
         with patch.object(recording_accounts, "claim_groups", side_effect=OSError("disk busy")):
             err_resp = client.post("/recordings/claim-unowned", data={

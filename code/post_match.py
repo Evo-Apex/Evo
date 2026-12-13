@@ -186,16 +186,32 @@ def _unique_name_account(conn, name):
     return aids.pop() if len(aids) == 1 else None
 
 
+def _sole_account(conn):
+    """库里仅存在一个已归属账号时返回其编号 多号或纯旧库返回 None"""
+    aids = set()
+    for table in ("matches", "lobby_readings"):
+        for r in conn.execute(f"SELECT DISTINCT account_id FROM {table} WHERE account_id IS NOT NULL"):
+            aids.add(r["account_id"])
+    for r in conn.execute("SELECT DISTINCT account_id FROM player_names"):
+        aids.add(r["account_id"])
+    return aids.pop() if len(aids) == 1 else None
+
+
 def rank_anchor(conn, ended_at, match_id=None, player_name=None, account_id=None):
     """这一局之前最近的可信总分 优先按 account_id 隔离 唯一归属某账号的旧行也纳入"""
+    sole = _sole_account(conn)
+    eff_acct = account_id or (_unique_name_account(conn, player_name) if player_name else sole)
+
     def mine(row):
         row_acct = row["account_id"] if "account_id" in row.keys() else None
-        if account_id is not None and row_acct is not None:
-            return row_acct == account_id
-        if account_id is not None and row_acct is None:
+        if eff_acct is not None and row_acct is not None:
+            return row_acct == eff_acct
+        if eff_acct is not None and row_acct is None:
             if row["player_name"] is None:
-                return True
-            return _unique_name_account(conn, row["player_name"]) == account_id
+                return sole == eff_acct
+            return _unique_name_account(conn, row["player_name"]) == eff_acct
+        if eff_acct is None and row_acct is not None:
+            return False
         name = row["player_name"]
         return player_name is None or name is None or storage.same_name(name, player_name)
 
@@ -919,13 +935,19 @@ class PostMatch:
     def _last_match(self, when):
         """数据库里最近的一局 同账号优先 超出重开时间窗不算"""
         stamp = f"{when:{STAMP}}"
+        sole = _sole_account(self.conn)
+        eff_acct = self.account_id or (_unique_name_account(self.conn, self.player_name) if self.player_name else sole)
         for m in self.conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at DESC, match_id DESC "
                                    "LIMIT 10", (stamp,)):
             m_acct = m["account_id"] if "account_id" in m.keys() else None
-            if self.account_id is not None and m_acct is not None:
-                same = m_acct == self.account_id
-            elif self.account_id is not None and m_acct is None:
-                same = m["player_name"] is None or _unique_name_account(self.conn, m["player_name"]) == self.account_id
+            if eff_acct is not None and m_acct is not None:
+                same = m_acct == eff_acct
+            elif eff_acct is not None and m_acct is None:
+                same = (sole == eff_acct) if m["player_name"] is None else (
+                    _unique_name_account(self.conn, m["player_name"]) == eff_acct
+                )
+            elif eff_acct is None and m_acct is not None:
+                same = False
             else:
                 same = (self.player_name is None or m["player_name"] is None
                         or storage.same_name(m["player_name"], self.player_name))

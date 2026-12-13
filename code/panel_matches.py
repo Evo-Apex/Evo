@@ -257,7 +257,10 @@ def update(match_id):
                         a["id"] for a in storage.accounts(db())
                         if any(storage.same_name(n, player_name) for n in a["names"])
                     }
-                    fields["account_id"] = matched_ids.pop() if len(matched_ids) == 1 else None
+                    if row["account_id"] in matched_ids:
+                        fields["account_id"] = row["account_id"]
+                    else:
+                        fields["account_id"] = matched_ids.pop() if len(matched_ids) == 1 else None
 
     mate_updates = []
     for number, mate in enumerate(storage.teammates_of(db(), match_id), 1):  # number：表单上写的"队友 1 / 2"，顺序和页面一样

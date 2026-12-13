@@ -374,12 +374,19 @@ def match_links(rows):
     """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。"""
     if not visible():
         return {}
+    view = account_view()
+    resolver = recording_accounts.cached_resolver(_db(), view["accounts"], db_name=db_path().name)
+    target_id = view.get("account_id")
     links = {}  # 战绩编号 → (整局排在片段前面、片段按先后, 录像的 id)：有整局去整局，只有高光去第一段
     for r in attach_matches(entries()):
-        if r["match"]:
-            rank = (1, r["clip"]["from"]) if r["clip"] else (0, 0)
-            if r["match"]["id"] not in links or rank < links[r["match"]["id"]][0]:
-                links[r["match"]["id"]] = (rank, r["id"])
+        if not r["match"]:
+            continue
+        acct_id, foreign = resolver.resolve_item(r)
+        if foreign or (target_id is not None and acct_id != target_id):
+            continue
+        rank = (1, r["clip"]["from"]) if r["clip"] else (0, 0)
+        if r["match"]["id"] not in links or rank < links[r["match"]["id"]][0]:
+            links[r["match"]["id"]] = (rank, r["id"])
     return {row["match_id"]: links[row["match_id"]][1] for row in rows if row["match_id"] in links}
 
 
@@ -681,8 +688,11 @@ def claim_unowned():
     _, _, unowned_ids = recording_accounts.filter_cards_for_view(
         groups(attach_matches(entries())), view, db_name=cur_db_name, conn=_db()
     )
-    picked = request.form.get("g", "").strip()
-    targets = [picked] if picked and picked in unowned_ids else ([] if picked else unowned_ids)
+    if "g" in request.form:
+        picked = request.form.get("g", "").strip()
+        targets = [picked] if picked and picked in unowned_ids else []
+    else:
+        targets = unowned_ids
     skipped = []
     try:
         moved = recording_accounts.claim_groups(

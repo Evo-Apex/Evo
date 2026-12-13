@@ -79,7 +79,7 @@ def move_name():
             storage.answer_account(db(), owner["id"])
             flash(f"已把 {label} 记为单独一个账号", "ok")
         else:
-            storage.answer_name(db(), name)
+            storage.answer_name(db(), name, source_id=owner["id"])
             flash(f"已把 {name} 拆成单独一个账号", "ok")
         return redirect(url_for("account.page"))
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)  # 只能并到已确认的账号
@@ -91,7 +91,7 @@ def move_name():
         if whole:
             storage.answer_account(db(), owner["id"], target["id"])
         else:
-            storage.answer_name(db(), name, target["id"])
+            storage.answer_name(db(), name, target["id"], source_id=owner["id"])
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
             set_account_display_name(owner["id"], None)
             panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])

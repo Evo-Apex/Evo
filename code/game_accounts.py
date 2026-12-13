@@ -320,12 +320,15 @@ def backfill_legacy_accounts(conn, storage_mod=None):
     ga_inserts = [(acct_id, confirmed, now) for acct_id, confirmed in by_account.items() if acct_id not in ga_existing]
     ga_updates = [(acct_id,) for acct_id, confirmed in by_account.items() if confirmed and ga_existing.get(acct_id) == 0]
 
-    # 多账号共用同一名字时不做模糊回填 避免同名串号
+    # 综合 player_names 与 matches 判定多账号同名歧义 避免单边记录漏判串号
     platform_name_counts = {}
+    for key, acct in name_to_account.items():
+        platform_name_counts.setdefault(key, set()).add(acct)
     for r in conn.execute("SELECT DISTINCT account_id, player_name FROM matches "
                           "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
         k = storage_mod.name_key(r["player_name"])
         platform_name_counts.setdefault(k, set()).add(r["account_id"])
+        untagged_to_accounts.setdefault(storage_mod.untagged_key(r["player_name"]), set()).add(r["account_id"])
 
     def _unique_account_for_name(raw_name, *, untagged=False):
         if not raw_name:
@@ -509,8 +512,10 @@ def list_accounts(conn):
     id_map = account_identities(conn)
     name_table = {r["name_key"]: (r["account_id"], bool(r["confirmed"])) for r in conn.execute("SELECT * FROM player_names")}
 
-    # 同名归属多个 account_id 时未归属对局不猜测计入 保证局数与战绩页筛选一致
+    # 同名归属多个 account_id 时未归属对局不猜测计入 综合 player_names 与 matches 两源判定
     name_owners = {}
+    for key, (acct_id, _) in name_table.items():
+        name_owners.setdefault(key, set()).add(acct_id)
     for r in conn.execute(
         "SELECT DISTINCT account_id, player_name FROM matches WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
     ):
@@ -840,7 +845,10 @@ class PlatformSession:
             )
         except sqlite3.Error as err:
             self.log(f"平台账号：写入档案失败，暂按游戏名记录（{err}）")
-            return self.account_id, self.identity, False
+            self.identity = None
+            self.account_id = None
+            self._pending_identity = None
+            return None, None, prev_acct is not None
         if acct_id is None:
             # 老账号未绑平台且暂未读到游戏名 先暂挂身份等名字出现再绑定
             self._pending_identity = detected
