@@ -176,7 +176,7 @@ class PackCounter:
         batch = self._observe(screen, at, frame)
         if screen.page == "chooser":
             self.interval = self.cfg["chooser_interval"]
-        elif active or screen.page in ("single", "batch"):
+        elif active or screen.page in ("single", "batch") or self._awaiting_next_single(at):
             self.interval = self.cfg["reward_interval"]
         else:
             self.interval = self.cfg["probe_interval"]
@@ -259,6 +259,10 @@ class PackCounter:
         batch = replace(self._completed(screen.page, at), heirloom=self.reward_heirloom)
         self.transition = None
         return batch
+
+    def _awaiting_next_single(self, at):
+        # 单包奖励页上能直接点下一包：动画期间照样快看，下一包的奖励页停得短也不漏
+        return self.reward_left_at is not None and at - self.reward_left_at <= self.rules["match_window"]
 
     def _next_single(self):
         rearm_gap = self.rules.get("single_rearm_gap", 3.0)

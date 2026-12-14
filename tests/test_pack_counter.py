@@ -207,6 +207,15 @@ def single_rearm_checks(out):
         Screen("single", remaining=22, single_label="APEX组合包"),
     )) == two_batches
 
+    cfg = load_packs_config()
+    counter = PackCounter(cfg)
+    for tick, screen in ((0, Screen("chooser", 1, "史诗")), (.1, animation), (.5, single), (.7, single), (1, animation)):
+        counter.observe(screen, tick)
+    waiting = counter.interval
+    counter.observe(animation, 2 + cfg["counter"]["match_window"])
+    out["单包奖励页之后等下一包时照样快看，过了配对时限才放慢"] = (
+        waiting == cfg["reward_interval"] and counter.interval == cfg["probe_interval"])
+
 
 def watcher_checks(out, folder):
     now = datetime(2026, 12, 2, 20, 0)
