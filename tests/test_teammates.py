@@ -11,16 +11,19 @@
 - 战绩页（不用截图，Flask 测试客户端）：点开一局只展开两名队友（名字、击杀/助攻/击倒、伤害、生存、急救、重生，悬停显示 ID），
   截图和修改表单要再点"详情与修改"；换一局时详情收起；待确认的局直接全部展开；
   只有经验值页的局、没有队友数据的局各有说明；名字没读到时写"名字没读到"；
-  修改表单能改模式、地图（下拉框；原来的值不在名单里也列出来，改别的项时不清空）；截图事先按宽高留好位置；字体让窗口用缓存
+  修改表单能改模式、地图、传奇（下拉框，传奇按职业分组；原来的值不在名单里也列出来，改别的项时不清空）；
+  截图事先按宽高留好位置；字体让窗口用缓存
 
 运行：python tests/test_teammates.py
 """
 
+import json
 import re
 import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from fake_game import SHOTS, report  # 要在项目代码之前导入（设置临时数据文件夹）
 import live_aspects  # 每个截图文件夹当时的游戏画面比例
@@ -28,6 +31,7 @@ import live_aspects  # 每个截图文件夹当时的游戏画面比例
 from PIL import Image  # noqa: E402
 
 import panel_app
+import panel_matches
 import panel_rows
 import storage
 from post_match import XP_ONLY_NOTE
@@ -192,6 +196,7 @@ def panel_checks():
     xp_only = add(review_note=XP_ONLY_NOTE)
     bare = add()
     old_map = add(mode="ranked", map="旧地图")  # 地图名单里没有的（比如以后从名单里去掉了的地图）
+    old_legend = add(legend="旧传奇名")  # 传奇名单里没有的（比如以后官方改了中文名）
     shot = FOLDER / "01_120000.png"
     Image.new("RGB", (160, 90)).save(shot)
     with_shot = add(needs_review=1, evidence_path=str(shot))
@@ -227,6 +232,60 @@ def panel_checks():
                                                                "map": "不存在的地图", "next": "/matches"},
                           follow_redirects=True)
     after_invalid = storage.get_match(conn, normal)
+    # 传奇：没认出的局手动补上；名单外的值不收；原来的值不在名单里时，改别的项不清空、不算改过传奇
+    legend_form = {k: "" if storage.get_match(conn, bare)[k] is None else str(storage.get_match(conn, bare)[k])
+                   for k in panel_rows.EDITABLE}
+    def legend_select(page):  # 修改表单里传奇下拉框那一段（模式、地图的下拉框也有"未识别"；列表上面筛选用的带 onchange，不算）
+        start = page.find('<select name="legend">')
+        return page[start:page.find("</select>", start)] if start >= 0 else ""
+
+    bare_detail = get(f"/matches?open={bare}&detail=1")
+    client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "legend": "恶灵", "next": "/matches"})
+    legend_set = storage.get_match(conn, bare)
+    legend_set_page = get(f"/matches?open={bare}&detail=1")
+    bad_legend = client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "legend": "不存在的传奇",
+                                                              "next": "/matches"}, follow_redirects=True)
+    after_bad_legend = storage.get_match(conn, bare)
+    old_legend_page = get(f"/matches?open={old_legend}&detail=1")
+    old_legend_form = {k: "" if storage.get_match(conn, old_legend)[k] is None
+                       else str(storage.get_match(conn, old_legend)[k]) for k in panel_rows.EDITABLE}
+    client.post(f"/matches/{old_legend}/update", data={"token": token, **old_legend_form, "kills": "6",
+                                                        "legend": "旧传奇名", "next": "/matches"})
+    kept_legend = storage.get_match(conn, old_legend)
+    # 按"恶灵"筛（只有补好的那一局），把它改成别的传奇：回到全部传奇、展开这一局；不改传奇时筛选照旧
+    moved = client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "legend": "幻象",
+                                                         "next": f"/matches?legend=恶灵&page=1&open={bare}"})
+    moved_args = parse_qs(urlsplit(moved.headers.get("Location", "")).query)
+    moved_legend = storage.get_match(conn, bare)["legend"]
+    stayed = client.post(f"/matches/{old_legend}/update", data={"token": token, **old_legend_form, "kills": "6",
+                                                                "legend": "旧传奇名", "next": "/matches?legend=旧传奇名"})
+    stayed_args = parse_qs(urlsplit(stayed.headers.get("Location", "")).query)
+    empty_filter_page = get("/matches?legend=恶灵")  # 已经没有恶灵的局了
+    # 双击保存：第二次请求里传奇已经是新的了，也要回到全部传奇（按保存后的传奇判断，不按这次改没改）
+    twice = client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "legend": "幻象",
+                                                         "next": f"/matches?legend=恶灵&open={bare}"})
+    twice_args = parse_qs(urlsplit(twice.headers.get("Location", "")).query)
+    # 过期的表单：打开表单时传奇还没认出来，记录程序回大厅时才认出；玩家只改了击杀，表单里的"未识别"不能把它清掉
+    late = add()
+    late_page = get(f"/matches?open={late}&detail=1")
+    late_form = {k: "" if storage.get_match(conn, late)[k] is None else str(storage.get_match(conn, late)[k])
+                 for k in panel_rows.EDITABLE}
+    storage.update_match(conn, late, {"legend": "恶灵"})
+    client.post(f"/matches/{late}/update", data={"token": token, **late_form, "kills": "9", "legend": "",
+                                                 "legend_was": "", "next": "/matches"})
+    late_row = storage.get_match(conn, late)
+    # 别的窗口里删掉了的局：保存时说清楚没保存
+    gone_page = client.post("/matches/999999/update", data={"token": token, "legend": "恶灵", "next": "/matches"},
+                            follow_redirects=True).get_data(as_text=True)
+    # 传奇名单里有一项写坏了（没有中文名）：只跳过它
+    legends_cfg = json.loads((panel_matches.CONFIG_DIR / "legends.json").read_text(encoding="utf-8"))
+    legends_cfg["legends"]["wraith"] = {"en": "Wraith", "class": "skirmisher"}
+    with patch.object(Path, "read_text", return_value=json.dumps(legends_cfg)):
+        broken_groups = panel_matches.load_legend_groups()
+
+    def filter_select(page):  # 列表上面筛选用的传奇下拉框那一段
+        start = page.find('<select name="legend" onchange=')
+        return page[start:page.find("</select>", start)] if start >= 0 else ""
     client.post(f"/matches/{normal}/delete", data={"token": token, "next": "/matches"})
     conn2 = storage.connect(path)
     gone = storage.teammates_of(conn2, normal)
@@ -252,6 +311,35 @@ def panel_checks():
         "原来的地图不在名单里：下拉框照样选中它，改别的项保存时不清空、不算改过地图":
             '<option value="旧地图" selected>' in old_page and (kept_old["map"], kept_old["kills"]) == ("旧地图", 4)
             and kept_old["edited"] == "kills",
+        "修改表单有传奇下拉框（在地图后面，按职业分组），没认出的局补上传奇后写入数据库并记下改过传奇":
+            '<select name="legend">' in bare_detail  # 列表上面筛选用的传奇下拉框带 onchange，不是这个
+            and bare_detail.index('<select name="map">') < bare_detail.index('<select name="legend">')
+            and '<optgroup label="突击">' in legend_select(bare_detail)
+            and '<option value="" selected>未识别</option>' in legend_select(bare_detail)
+            and (legend_set["legend"], legend_set["edited"]) == ("恶灵", "legend")
+            and '<option value="恶灵" selected>恶灵</option>' in legend_select(legend_set_page),
+        "无效的传奇不会覆盖已保存的值，表单显示错误":
+            after_bad_legend["legend"] == "恶灵" and "传奇选项无效" in bad_legend.get_data(as_text=True),
+        "原来的传奇不在名单里：下拉框照样选中它，改别的项保存时不清空、不算改过传奇":
+            '<option value="旧传奇名" selected>' in legend_select(old_legend_page)
+            and (kept_legend["legend"], kept_legend["kills"], kept_legend["edited"]) == ("旧传奇名", 6, "kills"),
+        "按某个传奇筛选时把这一局改成别的传奇：保存后回到全部传奇、展开这一局（不带页码）；没改传奇时筛选照旧":
+            moved_legend == "幻象"
+            and "legend" not in moved_args and "page" not in moved_args and moved_args.get("open") == [str(bare)]
+            and stayed_args.get("legend") == ["旧传奇名"],
+        "筛的传奇已经没有对局了：筛选框照样选中它（不显示成\"全部传奇\"），列表写没有符合条件的对局":
+            '<option value="恶灵" selected>恶灵</option>' in filter_select(empty_filter_page)
+            and "没有符合条件的对局" in empty_filter_page,
+        "双击保存（第二次请求时传奇已经改好了）：也回到全部传奇、展开这一局":
+            "legend" not in twice_args and twice_args.get("open") == [str(bare)],
+        "修改表单记着打开时的传奇；没动传奇时不写，打开表单后记录程序才认出的传奇不会被\"未识别\"清掉":
+            f'name="legend_was" value=""' in late_page
+            and (late_row["legend"], late_row["kills"], late_row["edited"]) == ("恶灵", 9, "kills"),
+        "改一局已经被删掉的：提示没有保存，不说\"已保存\"":
+            "已经不在了" in gone_page and "已保存第 999999 号对局" not in gone_page,
+        "传奇名单里有一项写坏了（没有中文名）：只跳过它，别的照样能选":
+            sum(len(names) for _, names in broken_groups) == len(legends_cfg["legends"]) - 1
+            and all("恶灵" not in names for _, names in broken_groups),
         "截图事先留好位置：<img> 上写着截图的宽高": 'width="160" height="90"' in shot_page,
         "字体让窗口直接用缓存，不用每打开一页都问一遍（不然文字会跳一下）": "max-age=31536000" in font_cache,
         "详情打开时，点别的局（展开别的局）详情收起": bool(other_links)

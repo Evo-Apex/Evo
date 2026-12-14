@@ -41,7 +41,7 @@
   <form method="get" action="{{ url_for('matches') }}" class="filter-form" id="filter-form">
     {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
     {% if range_key != default_range %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
-    {% if legends %}
+    {% if legends or legend %}
     <label class="filter">
       <span class="label">传奇</span>
       <select name="legend" onchange="this.form.submit()">
@@ -49,6 +49,8 @@
         {% for name in legends %}
         <option value="{{ name }}" {{ 'selected' if legend == name }}>{{ name }}</option>
         {% endfor %}
+        {# 筛的传奇已经没有对局了（比如删掉了它唯一的一局）：照样列出来、选中，不然下拉框显示"全部传奇"、列表却还在按它筛 #}
+        {% if legend and legend not in legends %}<option value="{{ legend }}" selected>{{ legend }}</option>{% endif %}
       </select>
     </label>
     {% endif %}
@@ -206,6 +208,23 @@
                   {% endfor %}
                   {# 原来的值不在名单里（比如以后地图从名单里去掉了）也列出来，免得改别的项时把它清空 #}
                   {% if r.form.map and r.form.map not in maps %}<option value="{{ r.form.map }}" selected>{{ r.form.map }}</option>{% endif %}
+                </select>
+              </label>
+              <label class="field">
+                <span class="label">传奇</span>
+                {# 打开表单时的传奇：保存时没动就不写，免得盖掉打开表单以后记录程序才认出的传奇（panel_matches.update） #}
+                <input type="hidden" name="legend_was" value="{{ r.form.legend }}">
+                <select name="legend">
+                  <option value="" {{ 'selected' if not r.form.legend }}>未识别</option>
+                  {% for group, names in legend_groups %}
+                  <optgroup label="{{ group }}">
+                    {% for name in names %}
+                    <option value="{{ name }}" {{ 'selected' if r.form.legend == name }}>{{ name }}</option>
+                    {% endfor %}
+                  </optgroup>
+                  {% endfor %}
+                  {# 原来的值不在名单里（比如传奇改了中文名）也列出来，免得改别的项时把它清空 #}
+                  {% if r.form.legend and r.form.legend not in legend_names %}<option value="{{ r.form.legend }}" selected>{{ r.form.legend }}</option>{% endif %}
                 </select>
               </label>
             </form>
