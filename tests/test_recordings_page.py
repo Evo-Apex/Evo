@@ -21,6 +21,7 @@
   那几局的 id 回给页面（dry=1），确认时只删这几个 id（预览以后刚录完的一局不会被删）；收藏的（整局旁边的 .favorite 文件）
   和快速剪辑不删，跳过的在话里写清有几个、多大；日期不对、没先看一遍的不删；只删录像文件，数据库里的战绩不动
 - 战绩页：有录像的局多一个"看录像"按钮，指到那个录像；没录像的局没有
+- 手动刷新（matches.html、_page_refresh.html）：战绩页、录像列表为空时也能刷新；录像页的刷新跟标题在一行；点了图标转圈
 - 设置页"录像"一栏（假的 ffmpeg 和编码器检测）：没有 ffmpeg 时整栏不显示、打不开（正式版）；配置里只有一种格式时不显示编码格式；
   H.264、AV1 两种（2026-11-26 加回 AV1）：显卡编不了的 AV1 不能选、不保存，编得了的能选、保存；页面脚本问 WebView2 放不放得了 AV1；
   加回 AV1 以前检测的结果里没有 AV1：重新检测；
@@ -28,6 +29,8 @@
   音量滑块（松手保存、范围）、测试麦克风（假的麦克风：录的时候有音量、录完取得回 WAV、正在录时不能再点、麦克风用不了时说原因）；
   估一局多大；硬盘上限的范围；
   保存位置（不是完整路径、在程序文件夹里的不行，填的留在输入框里；换了以后说原来的录像还在哪；改回默认）；关掉
+
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_recordings_watch_edit.html`、`_recordings_watch_clips.html`、`_recordings_watch_edit_render.html`、`_recordings_watch_edit_preview.html`、`_recordings_watch_edit_drag.html`、`_recordings_watch_edit_keys.html`
 
 运行：python tests/test_recordings_page.py
 """
@@ -48,9 +51,11 @@ from unittest import mock
 from urllib.parse import unquote, urlencode
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import panel_css
 
 import app_settings
 import panel_app
+import panel_matches
 import obs_engine
 import panel_recordings
 import recorder
@@ -1398,7 +1403,7 @@ def keep_settings_checks(client, token):
         and re.search(r'id="rec-keep-options"[^>]*hidden', form) is not None
         and re.search(r'id="rec-keep-form"[^>]*hidden', form) is None)
     # 勾选区的 class 有 .rec-hl-pick { display: block }，会盖过 hidden：样式表里要有 [hidden] 那一条，不然选"全部保留"时照样露着
-    css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    css = panel_css()
     out["整局保留条件的勾选区藏着时真的看不见（样式表 .rec-hl-pick[hidden] 是 display: none）"] = (
         'class="setting rec-hl-pick" id="rec-keep-options"' in form
         and re.search(r"\.rec-hl-pick\[hidden\]\s*\{\s*display:\s*none", css) is not None)
@@ -1593,7 +1598,7 @@ def settings_checks(client, token, base):
         evo_toggle_form = (re.findall(r'<form[^>]*action="/settings/recording"[^>]*>.*?</form>', evo_off_box, re.S) or [""])[0]
         box, said = note(client, "/settings/recording", {"on": "1"}, token)
         on_toggle_form = (re.findall(r'<form[^>]*action="/settings/recording"[^>]*>.*?</form>', box, re.S) or [""])[0]
-        css_raw = (Path(panel_app.app.static_folder) / "style.css").read_text(encoding="utf-8")
+        css_raw = panel_css()
         out[f"录下每一局开关忙碌态：evo 关→开标检测中、开→关标关闭中（三个字，和已开启、已关闭一样宽），圆点内嵌隐藏 <progress> 不走 data-busy，脚本跳过抢先翻状态、提交时换开关旁边的字且监听 pageshow 换回来"] = (
             'data-switch-busy="检测中"' in evo_toggle_form and 'data-busy=' not in evo_toggle_form
             and '<span class="switch-knob"><progress class="switch-spinner" aria-hidden="true" hidden></progress></span>' in evo_toggle_form
@@ -1610,7 +1615,8 @@ def settings_checks(client, token, base):
             f"写着用 NVIDIA 显卡；显示画质、上限、位置（{said}）"] = (
             app_settings.get("recording_enabled") is True and said == "status:已开启" and ">实验<" in box
             and check == {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
-                          "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "why": None, "h264": "obs_nvenc_h264_tex", "av1": None}
+                          "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "why": None,
+                          "h264": "obs_nvenc_h264_tex", "hevc": None, "av1": None}
             and tried == [True] and "重新检测" not in box
             and "NVIDIA 显卡" in box and 'aria-checked="true"' in box and 'id="rec-size"' in box
             and "硬盘上限" in box and "保存位置" in box)
@@ -1649,14 +1655,17 @@ def settings_checks(client, token, base):
             and said_w.startswith("status:已保存") and '<option value="window" selected>' in box_w
             and app_settings.get("recording_source") == "window")
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
-        why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
-        out[f"H.264、AV1 两种（AV1 2026-11-26 加回来）：显示编码格式那一项，这台电脑的显卡编不了的 AV1 不能选（{codec}），"
-            f"原因写在说明下面、不写进选项（{why}）"] = (
+        hevc_opt = re.findall(r'<option value="hevc"[^>]*>[^<]*</option>', box)
+        why = re.findall(r'id="rec-codec-why">(.*?)</div>', box, re.S)
+        out[f"H.264、H.265、AV1 三种（H.265 2026-12-09 加、AV1 2026-11-26 加回来）：显示编码格式那一项，"
+            f"这台电脑的显卡编不了的 AV1 不能选（{codec}），H.265 也在（{hevc_opt}），原因写在说明下面、不写进选项（{why}）"] = (
             'id="rec-codec"' in box and len(codec) == 1 and "disabled" in codec[0] and "不能选" in codec[0]
-            and why and why[0].startswith("这台电脑的显卡编不了 AV1（要 RTX 40"))
+            and len(hevc_opt) == 1 and why and "AV1（要 RTX 40" in why[0])
         page = client.get("/settings").get_data(as_text=True)
-        out["页面脚本问 Evo 窗口（WebView2）放不放得了 AV1：放不了也变灰、写原因"] = (
-            "canPlayType('video/mp4; codecs=\"av01" in page and "AV1 视频扩展" in page)
+        out["页面脚本问 Evo 窗口（WebView2）放不放得了 AV1 / H.265：放不了也变灰、写原因（codec 串要写到 profile，"
+            "只写 hvc1 时 Chromium 一律回 no）"] = (
+            'codecs="av01.0.08M.08"' in page and "AV1 视频扩展" in page
+            and 'codecs="hvc1.1.6.L153.B0"' in page and "HEVC 视频扩展" in page)
         out["默认：1080p、60 帧、标准、H.264；画质四档按很高、高、标准、省空间排"] = all(re.search(p, box) for p in (
             r'<option value="1080p" selected>1080p（推荐）', r'<option value="60" selected>',
             r'<option value="standard" selected>标准（推荐）', r'<option value="h264" selected>H.264')) and (
@@ -1743,7 +1752,7 @@ def settings_checks(client, token, base):
             and '<option value="" selected>' in row and "建议选择和你的游戏、语音软件一样的输出设备" in row
             and 'id="rec-device-row" hidden' in game_box)
         # .setting 是 display: flex，会盖过 hidden：样式表里要有 [hidden] 那一条（2026-12-02 起漏了，只录 Apex 时照样露着）
-        css = (Path(panel_recordings.__file__).parent.parent / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+        css = panel_css()
         out["只录 Apex 的声音时'录哪个播放设备'真的看不见（样式表 #rec-device-row[hidden] 是 display: none）"] = (
             re.search(r"#rec-device-row\[hidden\]\s*\{\s*display:\s*none", css) is not None)
         box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{dev-headset}"}, token)
@@ -1782,8 +1791,8 @@ def settings_checks(client, token, base):
         _, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         out[f"显卡编不了 AV1：提交了也不保存（{said}）"] = (
             said.startswith("alert:没保存：这台电脑的显卡编不了 AV1") and app_settings.get("recording_codec") == "h264")
-        _, said = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
-        out[f"配置里没有的编码格式（hevc）：不保存（{said}）"] = (
+        _, said = note(client, "/settings/recording/quality", {**good, "codec": "vvc"}, token)
+        out[f"配置里没有的编码格式（vvc）：不保存（{said}）"] = (
             said.startswith("alert:没保存：选项不对") and app_settings.get("recording_codec") == "h264")
         # 以前（Evo 自己用 ffmpeg 录时）检测的结果不算：打开设置页时重新检测一次；这台电脑编得了 AV1 时能选、保存
         machine["encoders"] = ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex", "obs_x264"]
@@ -1792,14 +1801,32 @@ def settings_checks(client, token, base):
         box = section(client.get("/settings").get_data(as_text=True))
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
         why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
-        out[f"以前用 ffmpeg 检测的结果不算：打开设置页问内置 OBS 重新检测（{tried}），编得了 AV1 就能选（{codec}），不写原因"] = (
+        out[f"以前用 ffmpeg 检测的结果不算：打开设置页问内置 OBS 重新检测（{tried}），编得了 AV1 就能选（{codec}），"
+            f"编不了的 H.265 仍写原因（{why}）"] = (
             tried == [True] and (app_settings.get(panel_recordings.CHECK_KEY) or {}).get("av1") == "obs_nvenc_av1_tex"
-            and len(codec) == 1 and "disabled" not in codec[0] and why == [""])
+            and len(codec) == 1 and "disabled" not in codec[0]
+            and why and "H.265（要 GTX 900" in why[0])
         box, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
         want = panel_recordings.estimate(recorder.load_rules(), (1920, 1080), "720p", 30, "small", "av1", panel_recordings.limit_gb())
         out[f"选 AV1 保存（{said}），页面上选着 AV1，估算按 AV1 算（{want}）"] = (
             said.startswith("status:保存了") and app_settings.get("recording_codec") == "av1"
             and '<option value="av1" selected>AV1' in box and want in box)
+        note(client, "/settings/recording/quality", good, token)  # 改回 H.264
+        machine["encoders"] = ["obs_nvenc_hevc_tex", "obs_nvenc_h264_tex", "obs_x264"]
+        app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
+                                                            "encoders": machine["encoders"], "why": None,
+                                                            "h264": "obs_nvenc_h264_tex", "hevc": "obs_nvenc_hevc_tex", "av1": None})
+        full_h264 = client.get("/settings").get_data(as_text=True)
+        box_h264 = section(full_h264)
+        box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
+        out[f"默认 H.264 时 H.265 降级提示 hidden，切到 hevc 保存后显示且脚本绑定切换（{said_hevc}）"] = (
+            'id="rec-codec-hevc-note" hidden' in box_h264
+            and said_hevc.startswith("status:保存了")
+            and app_settings.get("recording_codec") == "hevc"
+            and 'id="rec-codec-hevc-note">' in box_hevc
+            and 'id="rec-codec-hevc-note" hidden' not in box_hevc
+            and 'getElementById("rec-codec-hevc-note")' in full_h264
+            and 'hevcNote.hidden = f.codec.value !== "hevc"' in full_h264)
         note(client, "/settings/recording/quality", good, token)  # 改回 H.264
         machine["encoders"] = ["obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
@@ -1971,7 +1998,7 @@ def encoder_check_checks(client, token):
             and "rec-blocked" not in box and "重新检测</button>" not in box and bool(switch) and "disabled" not in switch[0])
         said_log = lines[-1] if lines else ("", "")
         out[f"检测通过：evo.log 里也写一行，每种格式用哪个编码器（{said_log}）"] = said_log == (
-            "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、AV1 用 obs_nvenc_av1_tex")
+            "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、H.265 用 不能用、AV1 用 obs_nvenc_av1_tex")
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
         out[f"然后就能打开（{said}）"] = said == "status:已开启" and app_settings.get("recording_enabled") is True
         machine["started"] = False  # 内置 OBS 启动不了（被杀毒软件拦了之类）
@@ -2013,7 +2040,17 @@ def checks(extra=None):
     raw = client.get("/matches").get_data(as_text=True)
     out["没打开录像、也没有录像：导航里照样有\"录像\"（常驻，在\"战绩\"后面），战绩页不扫录像文件夹"] = (
         nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and panel_recordings.match_links([]) == {})
+    out["战绩页为空时也能手动刷新"] = 'aria-label="刷新战绩"' in raw
     raw = client.get("/recordings").get_data(as_text=True)
+    out["录像关着、列表为空时也能手动刷新"] = 'aria-label="刷新录像"' in raw
+    out["录像页的刷新跟标题在一行（不放进右边那组按钮里，默认窗口里不会单独掉到下一行）"] = re.search(
+        r'<div class="rec-head-title">\s*<h2 id="h-rec">.*?</h2>\s*<button[^>]*aria-label="刷新录像"', raw, re.S) is not None
+    refresh_tag = (re.findall(r'<button[^>]*aria-label="刷新录像"[^>]*>', raw) or [""])[0]
+    out["点了刷新图标转圈（aria-busy，样式是公共的 .refresh-btn），按钮上不写内联 onclick"] = (
+        "data-page-refresh" in refresh_tag and "onclick" not in refresh_tag
+        and re.search(r'\[data-page-refresh\]"\)\.forEach.*?setAttribute\("aria-busy", "true"\);\s*location\.reload\(\)',
+                      raw, re.S) is not None
+        and '.refresh-btn[aria-busy="true"] svg' in panel_css())
     intro = text(re.findall(r'<div class="rec-intro">.*?</div>', raw, re.S)[0]) if 'class="rec-intro"' in raw else ""
     want = ("录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后在设置里选用OBS方案录制、"
             "如果事件识别有问题，请点击反馈页进行反馈！")
@@ -2226,19 +2263,19 @@ def checks(extra=None):
     # 战绩页翻到后面几页看录像再切回（2026-12-04）：补足超过一页的对局，让三天前的那一局落到第 2 页
     older = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{NOW - timedelta(days=3):%Y-%m-%d %H:%M:%S}",
                                         "placement": 5, "kills": 3, "damage": 900, "mode": "ranked", "legend": "恶灵"})
-    for i in range(panel_app.PER_PAGE + 2):
+    for i in range(panel_matches.PER_PAGE + 2):
         stamp = NOW - timedelta(minutes=1 + i)
         storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{stamp:%Y-%m-%d %H:%M:%S}",
                                     "placement": 10, "mode": "ranked", "legend": "班加罗尔"})
     idx = storage.match_index(conn, older)
-    want_page = (idx // panel_app.PER_PAGE + 1) if idx is not None else 0
+    want_page = (idx // panel_matches.PER_PAGE + 1) if idx is not None else 0
     opened_old = client.get("/matches", query_string={"open": str(older)}).get_data(as_text=True)
     explicit_p1 = client.get("/matches", query_string={"open": str(older), "page": "1"}).get_data(as_text=True)
     out[f"战绩页：/matches?open= 指向后面页的对局时自动跳到第 {want_page} 页并展开、保留页码（不再跳回第一页）"] = (
         want_page >= 2 and storage.match_index(conn, 999999) is None
         and storage.match_index(conn, older, legend="班加罗尔") is None
         and f'id="m{older}"' in opened_old and f'aria-expanded="true" aria-label="收起第 {older} 号对局的队友"' in opened_old
-        and f"当前显示 {(want_page - 1) * panel_app.PER_PAGE + 1}–" in opened_old
+        and f"当前显示 {(want_page - 1) * panel_matches.PER_PAGE + 1}–" in opened_old
         and f"page={want_page}" in opened_old and f"page={want_page - 1}" in opened_old
         and f'id="m{older}"' not in explicit_p1 and "当前显示 1–20" in explicit_p1
         and '"evo-matches-back"' in opened_old and '"/recordings/watch?"' in opened_old)

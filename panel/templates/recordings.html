@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
 {% from "_esports_follow.html" import star_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% block title %}录像 · Evo{% endblock %}
 
 {# "录像"页（panel_recordings.py，2026-11-20 用户要求）：整局录像的列表，点开在 recordings_watch.html 里放。
@@ -37,7 +38,11 @@
 {% endmacro %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
-    <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+    {# 刷新跟标题在一起：默认窗口（1280）里右边那组按钮放不下它，放进那组会单独掉到下一行最左边 #}
+    <div class="rec-head-title">
+      <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+      {{ page_refresh('刷新录像') }}
+    </div>
     <div class="rec-head-side">
       {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
       {% if has_recordings or favorites_only %}
@@ -57,7 +62,7 @@
   </div>
 
   {% if protected_at_limit and enabled %}{# 录像关着时不录新的、也不会自动清理，设置页的"硬盘上限"也不显示：不提醒 #}
-  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings') }}#rec-limit">调高硬盘上限</a>或取消收藏。</span></p>
+  <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings.page') }}#rec-limit">调高硬盘上限</a>或取消收藏。</span></p>
   {% endif %}
 
   {% if any_cards %}
@@ -145,9 +150,9 @@
     <div class="rec-intro">
       <p class="rec-intro-title">录像还没有打开</p>
       <p class="rec-intro-text">录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后<a class="text-link"
-        href="{{ url_for('settings') }}#rec-strategy-form">在设置里选用OBS方案</a>录制、如果事件识别有问题，请点击<a class="text-link"
+        href="{{ url_for('settings.page') }}#rec-strategy-form">在设置里选用OBS方案</a>录制、如果事件识别有问题，请点击<a class="text-link"
         href="{{ url_for('feedback.page') }}">反馈页</a>进行反馈！</p>
-      <a class="btn btn-primary" href="{{ url_for('settings') }}#h-video">去设置里打开录像</a>
+      <a class="btn btn-primary" href="{{ url_for('settings.page') }}#h-video">去设置里打开录像</a>
     </div>
     {% endif %}
   </div>

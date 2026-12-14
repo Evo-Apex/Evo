@@ -651,9 +651,38 @@ def collect_threads_checks():
     return checks
 
 
+def module_split_checks():
+    """纯拆分边界契约：wgc_winrt 不回导 wgc_capture/capture/recorder，且导入时不提前拉起 dxcam。"""
+    import ast
+    from pathlib import Path
+    import wgc_winrt
+
+    tree = ast.parse(Path(wgc_winrt.__file__).read_text(encoding="utf-8"), filename="wgc_winrt.py")
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods.add(node.module.split(".")[0])
+    top_mods = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            top_mods.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_mods.add(node.module.split(".")[0])
+    return {
+        "拆分边界：wgc_winrt 不回导 wgc_capture/capture/recorder，顶层不提前导入 dxcam": (
+            not (mods & {"wgc_capture", "capture", "recorder"})
+            and "dxcam" not in top_mods
+            and wgc_capture.WgcWindowCamera is wgc_winrt.WgcWindowCamera
+            and wgc_capture.WindowGone is wgc_winrt.WindowGone
+        ),
+    }
+
+
 def main():
     print("截屏方式（wgc_capture.py）：默认截整个屏幕、可选只抓窗口；只抓窗口什么时候退回；很久没看到游戏时重建截屏对象")
-    checks = {**rules_checks(), **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
+    checks = {**module_split_checks(), **rules_checks(), **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
               **no_game_checks(),
               **slow_frame_checks(), **dxcam_log_checks(),
               **collect_threads_checks(), **real_checks()}

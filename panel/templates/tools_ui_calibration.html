@@ -1,0 +1,207 @@
+{# 识别校准中心，用截图绘制、试读和保存识别框。 #}
+{% extends "base.html" %}
+{% from "_peek.html" import back_link %}
+{% block title %}识别校准中心 · 工具 · Evo{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='ui_calibration.css') }}">
+{% endblock %}
+{% block calibration_notices %}{% include "_calibration_notices.html" %}{% endblock %}
+
+{% block content %}
+<div id="ui-cal-app" class="ui-cal-app">
+  <header class="ui-cal-heading">
+    {{ back_link(url_for('tools.page'), '工具') }}
+    <h1 class="tools-h1">识别校准中心</h1>
+  </header>
+
+  <section class="card ui-cal-local" aria-labelledby="ui-cal-local-title" data-cal-center-status>
+    <header class="ui-cal-local-head">
+      <h2 id="ui-cal-local-title">本机自动校准状态</h2>
+      <dl class="ui-cal-env">
+        <dt>当前分辨率</dt>
+        <dd class="num" data-cal-center-resolution>{{ cal_onboarding.current_screen_size|join('×') if cal_onboarding.current_screen_size else '—' }}</dd>
+      </dl>
+      <span class="ui-cal-aspect num{% if cal_onboarding.official_aspect_supported %} is-ready{% endif %}" data-cal-center-aspect{% if not cal_onboarding.detected_aspect_label %} hidden{% endif %}>{{ '官方已适配' if cal_onboarding.official_aspect_supported else '非官方比例 ' ~ cal_onboarding.detected_aspect_label }}</span>
+    </header>
+    <dl class="ui-cal-local-grid" aria-live="polite">
+      {% for key, label in (('summary', '战绩总结页'), ('pack', '开箱页'), ('pack_reward', '组合包奖励页'),
+                            ('xp', '经验值页'), ('lobby', '大厅'), ('hud', '对局界面')) %}
+      {% set ready = cal_onboarding[key ~ '_ready'] %}
+      {% set single_ready = key == 'pack_reward' and cal_onboarding.pack_single_ready %}
+      <div class="ui-cal-page-state{% if ready %} is-ready{% endif %}" data-cal-center-page="{{ key }}">
+        <dt>{{ label }}</dt>
+        <dd class="ui-cal-state-badge" data-cal-center-badge>{{ '已校准' if ready else '单包已校准' if single_ready else '待校准' }}</dd>
+        <dd class="num ui-cal-sizes" aria-label="已存分辨率" data-cal-sizes="{{ key }}">{{ cal_onboarding[key ~ '_sizes']|map('join', '×')|join('、') or '—' }}</dd>
+        {% if key == 'pack_reward' %}
+        {% set missing = cal_onboarding.pack_reward_missing if not ready else [] %}
+        {% set missing_text = '缺：' ~ missing|join('、') if missing else '' %}
+        {% set detail = '' if ready else missing_text if 0 < missing|length <= 2 else '待批量校准' if single_ready else '' %}
+        <dd class="ui-cal-sizes" data-cal-center-reward-detail title="{{ missing_text }}"{% if not detail %} hidden{% endif %}>{{ detail }}</dd>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </dl>
+    <dl class="ui-cal-local-event" aria-live="polite">
+      <dt>最近一次校准或切换</dt>
+      <dd class="num" data-cal-center-event>{{ cal_onboarding.last_event or '—' }}</dd>
+    </dl>
+  </section>
+
+  <section class="card ui-cal-toolbar" aria-label="截图与配置">
+    <div class="ui-cal-settings">
+      <button type="button" class="btn" id="ui-cal-upload">上传截图</button>
+      <input type="file" id="ui-cal-image-file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+      <label>历史战绩
+        <select id="ui-cal-match" class="num"{% if not recent_matches %} disabled{% endif %}>
+          <option value="">{{ '选择截图' if recent_matches else '没有可用截图' }}</option>
+          {% for match in recent_matches %}<option value="{{ match.match_id }}">{{ match.ended_at }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>页面类型
+        <select id="ui-cal-page-type">
+          {% for key, label, ready in page_types %}
+          <option value="{{ key }}"{% if not ready %} disabled{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>游戏语言
+        <select id="ui-cal-language">
+          {% for key, label in languages %}<option value="{{ key }}"{% if key == settings.language %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>画面比例
+        <select id="ui-cal-aspect" class="num">
+          <option value="auto">按截图</option>
+          {% for aspect in aspects %}<option value="{{ aspect }}"{% if aspect == settings.aspect %} selected{% endif %}>{{ aspect }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="ui-cal-settings ui-cal-profile-actions">
+      <button type="button" class="btn btn-primary" id="ui-cal-auto" disabled>自动校准</button>
+      <label>已保存配置<select id="ui-cal-profiles" disabled><option value="">没有已保存配置</option></select></label>
+      <button type="button" class="btn" id="ui-cal-defaults" disabled>载入官方默认框</button>
+      <button type="button" class="btn" id="ui-cal-import">导入 JSON</button>
+      <input type="file" id="ui-cal-profile-file" accept=".json,application/json" hidden>
+      <button type="button" class="btn" id="ui-cal-export" disabled>导出配置</button>
+      <button type="button" class="btn btn-danger" id="ui-cal-delete-profile" disabled>删除配置</button>
+    </div>
+  </section>
+
+  <div class="ui-cal-grid">
+    <section class="card ui-cal-workspace" aria-label="截图画布">
+      <div class="ui-cal-canvas-tools">
+        <div class="ui-cal-actions" role="group" aria-label="编辑模式">
+          <button type="button" class="btn" id="ui-cal-draw" aria-pressed="false" disabled>绘制新框</button>
+          <button type="button" class="btn" id="ui-cal-pan" aria-pressed="false" disabled>平移</button>
+        </div>
+        <div class="ui-cal-actions" role="group" aria-label="缩放">
+          <button type="button" class="btn num" id="ui-cal-zoom-out" aria-label="缩小" disabled>−</button>
+          <span class="num ui-cal-scale" id="ui-cal-scale" aria-label="缩放比例">—</span>
+          <button type="button" class="btn num" id="ui-cal-zoom-in" aria-label="放大" disabled>+</button>
+          <button type="button" class="btn" id="ui-cal-fit" disabled>适应</button>
+          <button type="button" class="btn num" id="ui-cal-actual-size" disabled>100%</button>
+        </div>
+      </div>
+      <div class="ui-cal-viewport" id="ui-cal-viewport" tabindex="0" aria-label="校准画布" aria-describedby="ui-cal-canvas-help">
+        <p class="ui-cal-empty" id="ui-cal-empty">拖入截图，或上传 PNG、JPG、WEBP</p>
+        <div class="ui-cal-stage" id="ui-cal-stage" hidden>
+          <img id="ui-cal-image" alt="校准用原始截图" draggable="false" hidden>
+          <svg id="ui-cal-svg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+      </div>
+      <div class="ui-cal-canvas-foot">
+        <span class="num" id="ui-cal-size"></span>
+        <span id="ui-cal-canvas-help">滚轮缩放 · 空格或中键拖动</span>
+        <span class="num" id="ui-cal-cursor"></span>
+      </div>
+    </section>
+
+    <section class="card ui-cal-inspector" aria-labelledby="ui-cal-fields-title">
+      <div class="ui-cal-panel-head">
+        <h2 id="ui-cal-fields-title">识别框</h2>
+        <button type="button" class="btn" id="ui-cal-add" disabled>添加框</button>
+      </div>
+      <div class="ui-cal-diagnosis" id="ui-cal-diagnosis" role="status" aria-live="polite" hidden>
+        <span class="ui-cal-badge" id="ui-cal-diagnosis-mode"></span>
+        <p id="ui-cal-preserved" hidden></p>
+        <ul id="ui-cal-warnings" hidden></ul>
+      </div>
+      <p class="ui-cal-muted" id="ui-cal-no-fields">暂无识别框</p>
+      <ul class="ui-cal-fields" id="ui-cal-fields" aria-label="识别框列表"></ul>
+      <div class="ui-cal-editor" id="ui-cal-editor" hidden>
+        <div class="ui-cal-panel-head">
+          <label>绑定字段<select id="ui-cal-binding"></select></label>
+          <button type="button" class="btn btn-danger" id="ui-cal-delete-box" aria-keyshortcuts="Delete">删除框</button>
+        </div>
+        <div class="ui-cal-coordinates" role="group" aria-label="原图像素坐标">
+          {% for key, label in [('x', '左侧 X'), ('y', '顶部 Y'), ('w', '宽度 W'), ('h', '高度 H')] %}
+          <label>{{ key|upper }}<input type="number" class="num" min="{{ 4 if key in ('w', 'h') else 0 }}" step="1"
+                                      id="ui-cal-{{ key }}" aria-label="{{ label }}"></label>
+          {% endfor %}
+        </div>
+        <div class="ui-cal-actions">
+          <label class="ui-cal-confirmed"><input type="checkbox" id="ui-cal-confirmed" disabled>已人工确认（自动校准不覆盖）</label>
+          <span class="ui-cal-badge" id="ui-cal-source"></span>
+          <span class="ui-cal-badge" id="ui-cal-uncertain" data-tone="warn" hidden>待微调</span>
+        </div>
+        <button type="button" class="btn" id="ui-cal-recalibrate-field" disabled>重校准当前框</button>
+        <dl class="ui-cal-reading" aria-label="识别结果">
+          <dt>识别值</dt><dd class="num" id="ui-cal-value">—</dd>
+          <dt>OCR 原文</dt><dd id="ui-cal-raw">—</dd>
+          <dt>置信度</dt><dd class="num" id="ui-cal-confidence">—</dd>
+          <dt>耗时</dt><dd class="num" id="ui-cal-time">—</dd>
+        </dl>
+      </div>
+      <div class="ui-cal-actions">
+        <button type="button" class="btn" id="ui-cal-test-field" disabled>测试当前框</button>
+        <button type="button" class="btn" id="ui-cal-test-all" disabled>测试全部字段</button>
+      </div>
+      <div class="ui-cal-problems" id="ui-cal-problems" role="status" aria-live="polite" hidden>
+        <h3>交叉校验</h3>
+        <ul id="ui-cal-problem-list"></ul>
+      </div>
+    </section>
+  </div>
+
+  <footer class="card ui-cal-footer">
+    <div class="ui-cal-actions">
+      <button type="button" class="btn" id="ui-cal-undo" aria-keyshortcuts="Control+Z" disabled>撤销</button>
+      <button type="button" class="btn" id="ui-cal-redo" aria-keyshortcuts="Control+Y" disabled>重做</button>
+      <button type="button" class="btn" id="ui-cal-reset" disabled>恢复默认</button>
+    </div>
+    <p class="ui-cal-status" id="ui-cal-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <button type="button" class="btn btn-primary" id="ui-cal-save" disabled>保存校准配置</button>
+  </footer>
+
+  <dialog class="card ui-cal-dialog" id="ui-cal-dialog" aria-labelledby="ui-cal-dialog-title" aria-describedby="ui-cal-dialog-text">
+    <form method="dialog">
+      <h2 id="ui-cal-dialog-title"></h2>
+      <p id="ui-cal-dialog-text"></p>
+      <div class="ui-cal-actions">
+        <button class="btn" value="cancel" autofocus>取消</button>
+        <button class="btn btn-danger" id="ui-cal-dialog-confirm" value="confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="ui-cal-bootstrap">
+{{ {
+  'token': token,
+  'urls': {
+    'upload': url_for('ui_calibration.upload'), 'match': url_for('ui_calibration.from_match'),
+    'defaults': url_for('ui_calibration.defaults'), 'testField': url_for('ui_calibration.test_field'),
+    'testAll': url_for('ui_calibration.test_all'), 'save': url_for('ui_calibration.save_profile'),
+    'autoCalibrate': url_for('ui_calibration.auto_calibrate'), 'recalibrateField': url_for('ui_calibration.recalibrate_field'),
+    'reset': url_for('ui_calibration.reset_profile'), 'import': url_for('ui_calibration.import_profile'),
+    'export': url_for('ui_calibration.export_profile', profile_id='__profile__')
+  },
+  'pageTypes': page_types, 'languages': languages, 'aspects': aspects,
+  'summaryFields': summary_fields, 'packFields': pack_fields, 'extraPageFields': extra_page_fields,
+  'profiles': profiles, 'recentMatches': recent_matches
+}|tojson }}
+</script>
+<script type="module" src="{{ url_for('static', filename='ui_calibration.js') }}"></script>
+{% endblock %}

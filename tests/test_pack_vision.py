@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import cv2
+import numpy as np
 
 import fake_game  # 先设临时数据目录
 from fake_game import BLACK, load, report
@@ -17,8 +18,15 @@ import paths
 import storage
 from pack_heirloom import has_heirloom
 from pack_ocr import LineReader, Screen, compact_text, load_packs_config
+from pack_rewards import read_reward_currency, reward_lines
 from pack_vision import PackScreenDetector, find_button
 from pack_watcher import PackWatcher
+from ui_calibration.geometry import image_to_normalized, normalized_to_image
+from ui_calibration.models import CalibrationProfile, FieldCalibration, packs_rule_fingerprint
+from ui_calibration.pack_calibrate import calibrate_pack_frame
+from ui_calibration.profile_store import ProfileStore
+from ui_calibration.resolver import RoiResolver
+from ui_calibration.state import PACK_REWARD_REQUIRED_FIELDS
 
 
 SAMPLE = fake_game.SHOTS / "packs" / "chooser-4x3.webp"
@@ -49,6 +57,11 @@ def vision_checks(out):
     engine.return_value = SimpleNamespace(txts=("SS", "PACK REWARDS"), scores=(0.51, 0.96))
     out["标题左侧黏入低置信 cl_showpos 杂字时仍能提取高置信标题后缀"] = (
         reader.read_suffixes("cl-title", line, minimum=0.82) == ["PACKREWARDS"])
+    detector = PackScreenDetector(engine)
+    for text, expected in (("VEL: 0.00組合包獎勵", "batch"), ("POS 1.0 -2组合包奖励", "batch"),
+                           ("VEL:0.00开启组合包", "chooser"), ("SHOP PACK REWARDS", "other")):
+        with patch.object(detector.reader, "read_suffixes", return_value=[text]):
+            out[f"叠字和标题合并时核对文字前缀 {text}"] = detector._read_title(255 - line) == expected
     out["标题字母受 cl_showpos 叠加产生变音符时折叠回基础字母且保留中文全角标点"] = (
         compact_text("PÄCK REWÄRDS") == "PACKREWARDS"
         and compact_text("普通（蓝色）") == "普通（蓝色）")
@@ -71,6 +84,11 @@ def vision_checks(out):
     button_frame[1200:1204, 1712:2180] = (65, 120, 215)
     hovered = find_button(button_frame)
     out["悬停橙边也能配对同样的暗底边"] = hovered is not None and hovered.orange
+    high_button = BLACK[:1080, :1920].copy()
+    high_button[827:832, 950:1310] = 225
+    high_button[916:921, 970:1290] = 225
+    shifted = find_button(high_button)
+    out["1080p 提前出现的开启按钮可识别完整边框"] = shifted is not None and abs(shifted.top - 827) <= 2
     detector = PackScreenDetector(Mock())
     # 在按钮上方的箱型文字带放一条彩色文字，模拟 OCR 返回完整游戏标题。
     button_frame[1090:1110, 1860:1980] = (200, 80, 70)
@@ -99,8 +117,16 @@ def vision_checks(out):
             stacked[y:y + 15, x:x + 11] = color
     for remaining, caption, expected in (
         ("刺余数", "APEX组合包", True), ("刺餘數", "APEX組合包", True), ("剩餘", "APEX組合包", True),
-        ("REMAINING", "APEX PACK", True), ("刺余数", "商店", False), ("刺余数", "组合包", False),
-        ("刺余数", "APEX", False), ("刺余数", "GET APEX PACKS", False), ("购买", "APEX组合包", False),
+        ("REMAINING", "APEX PACK", True), ("剩余数", "史诗级组合包", True), ("剩余数", "传说级组合包", True),
+        ("剩余数", "里程碑组合包", True), ("REMAINING", "EPIC APEX PACK", True),
+        ("REMAINING", "APEX PACKS", True), ("剩余数", "G7组合包", True), ("剩余数", "R-99组合包", True),
+        ("刺余数", "商店", False), ("刺余数", "组合包", False), ("刺余数", "PACKS", False),
+        ("刺余数", "APEX", False), ("刺余数", "GET APEX PACKS", False), ("刺余数", "CLAIM APEX PACKS", False),
+        ("剩余数", "获取APEX组合包", False), ("剩余数", "领取APEX组合包", False),
+        ("剩余数", "領取APEX組合包", False), ("剩余数", "开启组合包", False),
+        ("REMAINING", "BACKPACK", False), ("REMAINING", "BACKPACKS", False),
+        ("REMAINING", "PACKAGE", False), ("剩余数", "1组合包", False),
+        ("购买", "APEX组合包", False),
     ):
         labels = {"remaining": remaining, "apex": caption}
         with patch.object(detector.reader, "read", side_effect=lambda name, *_a, **_kw: labels[name]) as read:
@@ -140,6 +166,231 @@ def vision_checks(out):
         not has_heirloom(BLACK, "batch", reader, cfg)
         and has_heirloom(batch, "batch", reader, cfg)
         and reader.read.call_count == 1 and reader.read.call_args.args[0][:3] == ("heirloom", "batch", "edge"))
+    reader.reset_mock()
+    out["批量奖励优先核对校准框，旧框读不到时回退到右侧区域"] = (
+        has_heirloom(batch, "batch", reader, cfg, roi=(2730, 1253, 634, 129))
+        and reader.read.call_args.args[0][:3] == ("heirloom", "batch", "calibrated")
+        and has_heirloom(batch, "batch", reader, cfg, roi=(0, 0, 200, 100))
+        and reader.read.call_args.args[0][:3] == ("heirloom", "batch", "edge"))
+
+
+def single_remaining_checks(out, folder):
+    engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+    detector = PackScreenDetector(engine)
+    with patch.object(detector, "scores", return_value={"single": 1}):
+        blank = BLACK.copy()
+        blank[1250:1253, 1140:1220] = 255
+        blank[1260:1288, 1190:1205] = 255
+        out["单包底部只有线条和实心色块不启动 OCR"] = detector.read(blank) == Screen("single") and not engine.calls
+        for value in (0, 1, 25):
+            frame = BLACK.copy()
+            color = (40, 100, 220) if value == 25 else (250, 250, 250)
+            cv2.putText(frame, str(value), (1200 - 30 * len(str(value)), 1282), cv2.FONT_HERSHEY_SIMPLEX, 1.5, color, 4)
+            before = engine.calls
+            result = detector.read(frame)
+            out[f"模板单包实际 OCR 读取剩余 {value}，相同帧命中缓存"] = (
+                result == detector.read(frame) == Screen("single", remaining=value) and engine.calls == before + 1)
+
+    for text, confidence in (("-1", .99), ("2个", .99), ("1.5", .99), ("3", .4), ("", .99)):
+        engine = Mock(return_value=SimpleNamespace(txts=(text,), scores=(confidence,)))
+        detector = PackScreenDetector(engine)
+        with patch.object(detector, "scores", return_value={"single": 1}):
+            out[f"库存 {text!r} 置信度 {confidence} 不采纳且仍认单包"] = (
+                detector.read(frame) == Screen("single") and engine.call_count == 1)
+    with patch.object(detector, "scores", return_value={"batch": 1}), patch.object(detector, "_single_remaining") as read:
+        out["非单包不探测底部库存"] = detector.read(frame).page == "batch" and not read.called
+
+    shifted = BLACK.copy()
+    for top, count, color in ((1240, 9, (240, 240, 240)), (1265, 7, (40, 100, 220))):
+        for start in range(1380, 1380 + count * 18, 18):
+            shifted[top:top + 15, start:start + 11] = color
+    cv2.putText(shifted, "3", (1310, 1282), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 4)
+    labels = {"remaining": "剩余数", "apex": "APEX组合包", "single-remaining": "3"}
+    detector = PackScreenDetector()
+    with patch.object(detector.reader, "read", side_effect=lambda name, *_args, **_kwargs: labels[name]):
+        discovered = detector.read(shifted)
+        rois = detector.last_discovered_rois.copy()
+        resolver = Mock()
+        resolver.resolve_pack.return_value = SimpleNamespace(field_rois=rois, pack_heirloom_rois={})
+        detector.roi_resolver = resolver
+        saved = detector.read(shifted)
+    out["动态发现与已保存的单包锚点都向左读库存，不扩大校准框"] = (
+        discovered == saved == Screen("single", remaining=3, single_label="APEX组合包")
+        and detector.fast_path_hits == 1 and rois["pack_single_anchor"][0] > 1350)
+
+    labels["apex"] = "史诗级组合包"
+    labels["single-remaining"] = "1"
+    with patch.object(detector.reader, "read", side_effect=lambda name, *_args, **_kwargs: labels[name]):
+        epic_single = detector.read(shifted)
+    out["单包奖励页底部显示史诗级组合包也能识别并透传按钮箱名"] = (
+        epic_single == Screen("single", remaining=1, single_label="史诗级组合包"))
+
+    wide_frame = BLACK.copy()
+    # 模拟 Apex 宽体数字（如 1080p 下 32×31，宽高比 > 1.0）的两位剩余数 22
+    wide_digit = BLACK[:31, :68].copy()
+    cv2.putText(wide_digit, "22", (0, 29), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (40, 100, 220), 3)
+    wide_digit = cv2.resize(wide_digit, (96, 42), interpolation=cv2.INTER_LINEAR)
+    wide_frame[1246:1288, 1110:1206] = wide_digit
+    wide_detector = PackScreenDetector(ocr.LazyEngine(ocr.SMALL_CROP_PARAMS))
+    with patch.object(wide_detector, "scores", return_value={"single": 1}):
+        out["单包底部宽体两位数（w/h > 1.0）能完整读出 22"] = (
+            wide_detector.read(wide_frame) == Screen("single", remaining=22))
+
+    # 先用左边界 916 的窄箱名保存校准框，再复用它读取文字右移 26 px 的普通组合包。
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    anchor_roi = (916, 900, 220, 80)
+    for y, count, color in ((904, 9, (240, 240, 240)), (930, 7, (40, 100, 220))):
+        for x in range(942, 942 + count * 14, 14):
+            frame[y:y + 15, x:x + 9] = color
+    digits = np.zeros((31, 68, 3), np.uint8)
+    cv2.putText(digits, "22", (0, 29), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (40, 100, 220), 3)
+    digits = cv2.resize(digits, (96, 42), interpolation=cv2.INTER_LINEAR)
+    frame[930:972, 832:928] = digits
+    field = FieldCalibration("pack_single_anchor", image_to_normalized(anchor_roi, (1920, 1080)), anchor_roi,
+                             source="manual", verified=True, user_confirmed=True)
+    now = "2026-12-13T12:00:00+09:00"
+    profile = CalibrationProfile("old-single-anchor", (1920, 1080), (0, 0, 1920, 1080),
+                                 {field.field: field}, now, now, page_type="pack",
+                                 official_fingerprint=packs_rule_fingerprint(), source="manual", verified=True)
+    store = ProfileStore(folder / "old-single-anchor-profile")
+    store.save(profile)
+    engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+    detector = PackScreenDetector(engine, roi_resolver=RoiResolver(store))
+
+    def saved_single(_frame, _roi):
+        detector._last_single_label = "APEX组合包"
+        return True
+
+    with patch.object(detector, "_saved_single", side_effect=saved_single):
+        result = detector.read(frame, bars=(0, 0, 0, 0))
+        calls = engine.calls
+        repeated = detector.read(frame, bars=(0, 0, 0, 0))
+    out["复用偏左旧校准框时按当前帧文字左边界完整读取右移箱型的 22，重复帧命中缓存"] = (
+        result == repeated == Screen("single", remaining=22, single_label="APEX组合包")
+        and calls > 0 and engine.calls == calls and detector.fast_path_hits == 2)
+
+
+def saved_title_checks(out, folder):
+    class ResizeImgError(Exception):
+        pass
+
+    title = (65, 65, 500, 48)
+    rois = {"pack_title": title, "pack_button": (950, 827, 360, 89),
+            "pack_single_anchor": (900, 915, 140, 45)}
+    resolver = Mock()
+    resolver.resolve_pack.return_value = SimpleNamespace(field_rois=rois, pack_heirloom_rois={})
+    engine = Mock(side_effect=ResizeImgError)
+    detector = PackScreenDetector(engine, roi_resolver=resolver)
+    blank = BLACK[:1080, :1920]
+    now = datetime(2026, 12, 11, 12)
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(engine, conn, Mock(), folder=folder, log_path=folder / "saved-title.log", roi_resolver=resolver)
+        for width, height in ((215, 1), (216, 1), (441, 2), (200, 4)):
+            frame = blank.copy()
+            frame[80:80 + height, 75:75 + width] = 255
+            watcher.update(frame, now, tick=0)
+            out[f"保存的标题框误裁到 {width}×{height} 白条时，两条采集入口都跳过标题 OCR"] = (
+                detector.read(frame).page == "other" and not engine.called and not watcher.counter.chooser)
+            if height < 4:
+                out[f"单行 OCR 在缩放前拒绝 {width}×{height} 白条"] = (
+                    detector.reader._recognize("strip", frame[80:80 + height, 75:75 + width]) == [] and not engine.called)
+
+        malformed = blank.copy()
+        malformed[80:94, 75:195] = 255
+        watcher.update(malformed, now, tick=0)
+        out["引擎缩放异常局部降级为无读数"] = detector.read(malformed).page == "other" and engine.called
+
+        chooser, reward = blank.copy(), blank.copy()
+        chooser[827:832, 950:1310] = chooser[916:921, 970:1290] = 225
+        chooser[857:877, 1030:1150] = 240
+        reward[920:934, 910:1010] = 240
+        reward[940:954, 910:977] = (40, 100, 220)
+        results = [SimpleNamespace(txts=(text,), scores=(0.99,)) for text in ("OPEN 1 PACK", "REMAINING", "APEX PACK")]
+        engine.side_effect = results
+        detected = detector.read(chooser)
+        out["异常帧之后直接读取仍能识别选择数量与单包奖励"] = (
+            (detected.page, detected.quantity, detector.read(reward).page) == ("chooser", 1, "single"))
+        engine.side_effect = results
+        for i, frame in enumerate((chooser, blank, reward, reward)):
+            watcher.update(frame, now + timedelta(seconds=i / 10), tick=i / 10)
+        watcher.finish(now + timedelta(seconds=1))
+        row = conn.execute("SELECT quantity, status FROM pack_batches").fetchone()
+        out["异常帧之后观察器仍按正常选择、动画和两张奖励帧确认开箱"] = (
+            row is not None and tuple(row) == (1, "confirmed"))
+
+
+def currency_checks(out):
+    area = BLACK[:70, :160].copy()
+    title, amount, icon = (145, 145, 145), (245, 245, 245), (240, 235, 145)
+
+    def read(_key, image):
+        if (image == title).all(axis=2).any():
+            return "奖励货币"
+        if (image == amount).all(axis=2).any() and not (image == icon).all(axis=2).any():
+            return number
+        return ""
+
+    reader = Mock()
+    reader.read.side_effect = read
+    for name, title_y, amount_y, amount_x, number, expected in (
+        ("暗标题、亮数字和青色图标", 8, 40, 42, "15", 15),
+        ("货币为 0", 8, 40, 42, "0", 0),
+        ("缺标题", None, 40, 42, "15", None),
+        ("缺数字", 8, None, 42, "15", None),
+        ("数字在标题上方", 40, 8, 42, "15", None),
+        ("数字横向远离标题", 8, 40, 124, "15", None),
+    ):
+        area[:] = 0
+        if title_y is not None:
+            area[title_y:title_y + 12, 16:88] = title
+        if amount_y is not None:
+            area[amount_y:amount_y + 15, amount_x:amount_x + 20] = amount
+            area[amount_y:amount_y + 12, amount_x - 20:amount_x - 5] = icon
+        if expected == 15:
+            out["模拟批量货币框阈值 140 只读标题、160 只读数字"] = (
+                [text for text, _ in reward_lines(area, reader, "reward-currency", 140)] == ["奖励货币"]
+                and [text for text, _ in reward_lines(area, reader, "reward-currency", 160)] == ["15"])
+        out[f"批量货币字段回读：{name}"] = read_reward_currency(area, reader) == expected
+    with patch("pack_rewards.reward_lines", return_value=[
+        ("15", (40, 8, 22, 13)), ("奖励货币", (20, 40, 70, 13)),
+    ]):
+        out["同一阈值下数字在标题上方也不能配对"] = read_reward_currency(area, reader) is None
+
+
+def reward_calibration_checks(out):
+    frame = BLACK[:1080, :1920].copy()
+    for y in (160, 275):
+        for x in range(60, 60 + 5 * 115, 115):
+            cv2.rectangle(frame, (x, y), (x + 98, y + 97), (255, 255, 255), 2)
+    title = (70, 68, 340, 45)
+    detector = PackScreenDetector(Mock())
+
+    def lines(_area, _reader, key, _white):
+        if key == "reward-currency":
+            return [("獎勵貨幣", (25, 10, 75, 12)), ("0", (35, 29, 14, 15))]
+        return [("制造金属", (20, 60, 93, 22))]
+
+    with (patch.object(detector, "scores", return_value={"batch": 0}),
+          patch.object(detector, "_title", return_value="other"),
+          patch("pack_vision.reward_lines", side_effect=lines),
+          patch("pack_rewards.reward_lines", side_effect=lines)):
+        detected = detector.read(frame)
+        out["标题遮挡时用五列奖励格及货币行识别批量奖励"] = (
+            detected.page == "batch" and {"pack_reward_grid", "pack_reward_currency"} <= detector.last_discovered_rois.keys())
+        detector.last_discovered_rois["pack_reward_title"] = title
+        with patch.object(detector, "_read_title", return_value="batch"):
+            implicit = calibrate_pack_frame(frame, detector, detected=detected)
+            explicit = calibrate_pack_frame(frame, detector, detected=detected,
+                                            discovered_rois={"pack_reward_title": title})
+        out["只提供标题或沿用已发现区域各可核实并保存五项奖励字段"] = (
+            implicit is not None and explicit is not None
+            and set(implicit.fields) == set(explicit.fields) == set(PACK_REWARD_REQUIRED_FIELDS))
+        if implicit:
+            saved = {name: tuple(map(round, normalized_to_image(field.normalized_roi, implicit.resolution)))
+                     for name, field in implicit.fields.items()}
+            out["已保存路径用格子和货币识别标题遮挡的奖励页"] = detector._read_saved(frame, saved).page == "batch"
+        with patch("pack_rewards.reward_lines", return_value=[]):
+            out["只有奖励格时不通过奖励页回退验证"] = detector.read(frame).page == "other"
 
 
 def real_sample_checks(out):
@@ -236,12 +487,59 @@ def real_video_checks(out, folder):
             cap.release()
 
 
+def thin_crop_safety_checks(out, folder):
+    """极扁白条（如 215×1、216×1、441×2）和 ResizeImgError 不应拖垮开箱观察器。"""
+    class ResizeImgError(Exception):
+        pass
+
+    engine = ocr.LazyEngine(ocr.SMALL_CROP_PARAMS)
+    reader = LineReader(engine)
+    no_crash = True
+    for width, height in ((215, 1), (216, 1), (441, 2)):
+        strip = np.full((height, width, 3), 255, dtype=np.uint8)
+        if reader.read_suffixes(f"thin-{width}x{height}", strip) != []:
+            no_crash = False
+    out["极扁白条（215×1、216×1、441×2）经 LineReader 不触发 ResizeImgError"] = no_crash
+
+    failing = LineReader(Mock(side_effect=ResizeImgError("resize_w or resize_h <= 0")))
+    out["OCR 内部抛出 ResizeImgError 时局部降级为空读数"] = (
+        failing.read_suffixes("fallback", np.full((12, 80, 3), 255, dtype=np.uint8)) == [])
+
+    # 模拟坏帧之后，后续正常选择页与奖励页仍能入库确认。
+    now = datetime(2026, 12, 11, 18, 16)
+    frame = BLACK[::4, ::4].copy()
+    logs = []
+    with closing(storage.connect(folder / "thin-safety.db")) as conn:
+        watcher = PackWatcher(engine, conn, logs.append, folder=folder / "thin-receipts",
+                              log_path=folder / "thin-packs.log")
+        watcher.detector.reader.read_suffixes("probe", np.full((1, 216, 3), 255, dtype=np.uint8))
+        sequence = (
+            (0.0, Screen("chooser", 1, "稀有")),
+            (0.2, Screen("other")),
+            (1.0, Screen("single")),
+            (1.2, Screen("single")),
+            (1.9, Screen("single")),
+        )
+        for at, screen in sequence:
+            with patch.object(watcher.detector, "read", return_value=screen):
+                watcher.update(frame, now + timedelta(seconds=at), tick=at)
+        watcher.finish(now + timedelta(seconds=2.5))
+        rows = [tuple(row) for row in conn.execute("SELECT quantity, pack_type, status FROM pack_batches")]
+    out["极扁白条兜底后，后续正常开箱选择与奖励帧仍可核对记账"] = (
+        rows == [(1, "稀有", "confirmed")] and not logs)
+
+
 def main():
     print("开箱视觉、单行 OCR 和传家宝识别")
     out = {}
     folder = paths.DATA_DIR / "pack-vision-tests"
     folder.mkdir()
     vision_checks(out)
+    single_remaining_checks(out, folder)
+    saved_title_checks(out, folder)
+    currency_checks(out)
+    reward_calibration_checks(out)
+    thin_crop_safety_checks(out, folder)
     real_sample_checks(out)
     real_reward_checks(out)
     real_video_checks(out, folder)

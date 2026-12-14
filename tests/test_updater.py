@@ -46,6 +46,7 @@ import mirrorchyan
 import panel_app
 import storage
 import update_check
+import update_install
 import update_patch
 import updater
 
@@ -699,6 +700,68 @@ def replace_checks():
         and (target2 / "LICENSE.txt").read_bytes() == b"MIT old"
         and (target2 / "data_location.txt").read_bytes() == old_files["data_location.txt"])
 
+    # 回滚阶段被杀软短暂占用：删残缺新文件与挪回旧文件都重试，恢复成功不抛 RestoreError
+    target_retry = FOLDER / "replace" / "app_retry"
+    make_tree(target_retry, old_files)
+    calls_r, real_remove, real_replace = [], update_install.remove_path, os.replace
+    fail_remove_once, fail_restore_once = [True], [True]
+
+    def flaky_copy_r(src, dst, *args, **kwargs):
+        calls_r.append(src)
+        if len(calls_r) == 2:
+            raise PermissionError(13, "拒绝访问", str(dst))
+        return real_copy2(src, dst, *args, **kwargs)
+
+    def flaky_remove(path):
+        if fail_remove_once[0]:
+            fail_remove_once[0] = False
+            raise PermissionError(32, "文件正被杀软扫描", str(path))
+        return real_remove(path)
+
+    def flaky_replace(src, dst):
+        if Path(src).parent.name == update_install.OLD_DIR and fail_restore_once[0]:
+            fail_restore_once[0] = False
+            raise PermissionError(32, "旧路径短暂占用", str(dst))
+        return real_replace(src, dst)
+
+    with mock.patch.object(shutil, "copy2", flaky_copy_r), \
+            mock.patch.object(update_install, "remove_path", flaky_remove), \
+            mock.patch.object(update_install.os, "replace", flaky_replace), \
+            mock.patch.object(update_install.time, "sleep", lambda _s: None):
+        ok_retry = raises(lambda: update_install.replace_files(target_retry, new, log=lambda _m: None, unlock_wait=1.0),
+                          "已恢复原来的版本")
+    out["回滚阶段短暂占用：删除新文件与挪回旧文件重试后恢复成功"] = (
+        ok_retry and not fail_remove_once[0] and not fail_restore_once[0]
+        and (target_retry / "Evo.exe").read_bytes() == b"old exe"
+        and (target_retry / "_internal" / "old.txt").exists())
+
+    # 回滚阶段残缺新文件持续删不掉：改名避让 .evo-failed-*，优先把旧版本还原，且 cleanup 能清理
+    target_aside = FOLDER / "replace" / "app_aside"
+    make_tree(target_aside, old_files)
+    calls_a = []
+
+    def flaky_copy_a(src, dst, *args, **kwargs):
+        calls_a.append(src)
+        if len(calls_a) == 2:
+            raise PermissionError(13, "拒绝访问", str(dst))
+        return real_copy2(src, dst, *args, **kwargs)
+
+    def stuck_remove(path):
+        raise PermissionError(32, "持续被占用", str(path))
+
+    with mock.patch.object(shutil, "copy2", flaky_copy_a), \
+            mock.patch.object(update_install, "remove_path", stuck_remove), \
+            mock.patch.object(update_install.time, "sleep", lambda _s: None):
+        ok_aside = raises(lambda: update_install.replace_files(target_aside, new, log=lambda _m: None, unlock_wait=0.0),
+                          "已恢复原来的版本")
+    aside_left = list(target_aside.glob(f"{update_install.FAILED_PREFIX}*"))
+    kept_aside = bool(aside_left) and all(update_install.kept(p.name) for p in aside_left)
+    update_install.cleanup(update_dir=target_aside / "_update", exe_dir=target_aside, app_version=storage.APP_VERSION)
+    out["回滚阶段持续删不掉：先改名避让还原旧版，并受 kept 保护且 cleanup 可清理"] = (
+        ok_aside and kept_aside and (target_aside / "Evo.exe").read_bytes() == b"old exe"
+        and (target_aside / "_internal" / "old.txt").exists()
+        and not list(target_aside.glob(f"{update_install.FAILED_PREFIX}*")))
+
     # 新版本的 Evo.exe 带 --apply-update 时：不真的打开程序，记下要打开什么
     target3 = FOLDER / "replace" / "app3"
     make_tree(target3, {**old_files, "_update/pending.json": b"{}"})
@@ -1137,11 +1200,48 @@ def zombie_process_checks():
     return out
 
 
+def module_split_checks():
+    """纯拆分边界契约：update_common 不导项目模块，download/install 不回导 updater，mirrorchyan 不回导 update_check。"""
+    import ast
+    import update_download
+    import update_install
+
+    code_dir = Path(__file__).resolve().parent.parent / "code"
+    code_modules = {p.stem for p in code_dir.glob("*.py")}
+
+    def imports_of(filename):
+        tree = ast.parse((code_dir / filename).read_text(encoding="utf-8"), filename=filename)
+        mods = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        return mods
+
+    common_proj = imports_of("update_common.py") & code_modules
+    dl_imports = imports_of("update_download.py")
+    inst_imports = imports_of("update_install.py")
+    mirror_imports = imports_of("mirrorchyan.py")
+    return {
+        "拆分边界：update_common 零项目内依赖，download/install 不回导 updater，mirrorchyan 断开对 update_check 的循环导入": (
+            not common_proj
+            and "updater" not in dl_imports
+            and "updater" not in inst_imports
+            and "update_check" not in mirror_imports
+            and updater.version_tuple is update_check.version_tuple
+            and updater.UpdateError is update_download.UpdateError
+            and updater.RestoreError is update_install.RestoreError
+        ),
+    }
+
+
 def main():
     print("一键更新：下载、核对、安装、恢复、面板")
     server, base = start_server()
     try:
-        checks = download_info_checks()
+        checks = module_split_checks()
+        checks.update(download_info_checks())
         checks.update(version_checks())
         checks.update(latest_checks(base))
         checks.update(download_checks(base))
