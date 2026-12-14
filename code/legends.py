@@ -43,10 +43,11 @@ class LegendDetector:
         return {key: outline(cv2.resize(t, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
                 for key, t in self.raw.items()}
 
-    def scores(self, frame, box=None, templates=None):
+    def scores(self, frame, box=None, templates=None, *, pixel_roi=None):
         """每个传奇的相似度（-1 到 1，越大越像），从高到低排好 [(编号, 相似度), ...]。
         box：在哪一块里找，默认是配置里的 search_box（自己的头像）；templates：用哪套参照图轮廓，默认原大小（队友用 scaled()）。"""
-        region = outline(gray_crop(frame, box or self.cfg["search_box"], self.cfg["base_resolution"], self.cfg.get("anchor")))
+        region = outline(gray_crop(frame, box or self.cfg["search_box"], self.cfg["base_resolution"],
+                                  self.cfg.get("anchor"), pixel_roi=pixel_roi))
         result = []
         for key, template in (templates or self.templates).items():
             if template.shape[0] > region.shape[0] or template.shape[1] > region.shape[1]:
@@ -66,8 +67,8 @@ class LegendDetector:
             return best
         return None
 
-    def identify(self, frame, box=None, templates=None, min_similarity=None, min_margin=None):
-        return self.decide(self.scores(frame, box, templates), min_similarity, min_margin)
+    def identify(self, frame, box=None, templates=None, min_similarity=None, min_margin=None, *, pixel_roi=None):
+        return self.decide(self.scores(frame, box, templates, pixel_roi=pixel_roi), min_similarity, min_margin)
 
     def name(self, key):
         return self.cfg["legends"][key]["zh"]

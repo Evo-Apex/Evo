@@ -42,6 +42,7 @@ from fake_game import _TEMP, report  # 要在项目代码之前导入（设置�
 import app_settings
 import data_move
 import panel_app
+import panel_overview
 import panel_packs
 import panel_recordings
 import paths
@@ -662,14 +663,14 @@ def program_dir_checks():
     storage.connect(panel_app.app.config["DB"]).close()
     client = panel_app.app.test_client()
     try:
-        panel_app._program_dir_check[:] = [Path(r"C:\Program Files\Evo")]
+        panel_overview._program_dir_check[:] = [Path(r"C:\Program Files\Evo")]
         page = client.get("/").get_data(as_text=True)
         start = page.find("data-program-dir")
         bar = page[start:page.find("</div>\n</div>", start)]
-        panel_app._program_dir_check[:] = [None]
+        panel_overview._program_dir_check[:] = [None]
         fine = client.get("/").get_data(as_text=True)
     finally:
-        panel_app._program_dir_check.clear()
+        panel_overview._program_dir_check.clear()
     out["写不进去：总览页最上面醒目地提示（用户写的话、写出文件夹），没有对局时也显示，没有\"知道了\""] = (
         'role="alert" data-program-dir>' in page
         and "Evo 放在了需要管理员权限的文件夹里，因此录像和一键更新等功能无法正常使用。" in bar
@@ -677,15 +678,37 @@ def program_dir_checks():
         and start < page.find("data-game-screen") and start < page.find("还没有任何对局")
         and "知道了" not in bar and "<button" not in bar)
     out["能写：总览页没有这一条；用源码运行时真的去试也是能写"] = (
-        "data-program-dir" not in fine and panel_app.unwritable_program_dir() is None)
-    panel_app._program_dir_check.clear()
+        "data-program-dir" not in fine and panel_overview.unwritable_program_dir() is None)
+    panel_overview._program_dir_check.clear()
     return out
+
+
+def module_split_checks():
+    """纯拆分边界契约：data_move_fs 不回导 data_move，共享异常与核心常量一致。"""
+    import ast
+    import data_move_fs
+
+    tree = ast.parse((Path(data_move_fs.__file__)).read_text(encoding="utf-8"), filename="data_move_fs.py")
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods.add(node.module.split(".")[0])
+    return {
+        "拆分边界：data_move_fs 不回导 data_move 且共享 MoveError/ITEMS/MARKER": (
+            "data_move" not in mods
+            and data_move.MoveError is data_move_fs.MoveError
+            and data_move.ITEMS is data_move_fs.ITEMS
+            and data_move.MARKER == data_move_fs.MARKER
+        ),
+    }
 
 
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
+    for part in (module_split_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
                  bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
                  program_dir_checks):
         checks.update(part())
