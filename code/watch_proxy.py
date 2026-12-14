@@ -239,12 +239,31 @@ def route(platform=None):
     return "direct", ""
 
 
+class _ForcedProxyHandler(urllib.request.ProxyHandler):
+    """显式独立代理优先于环境 NO_PROXY 去掉标准库 proxy_bypass 绕过检查"""
+
+    def proxy_open(self, req, proxy, type):
+        orig_type = req.type
+        parts = urllib.parse.urlsplit(proxy)
+        proxy_type = parts.scheme or orig_type
+        if parts.username is not None:
+            user = urllib.parse.unquote(parts.username)
+            password = urllib.parse.unquote(parts.password or "")
+            creds = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            req.add_header("Proxy-authorization", "Basic " + creds)
+        hostport = urllib.parse.unquote(parts.netloc.rsplit("@", 1)[-1])
+        req.set_proxy(hostport, proxy_type)
+        if orig_type == proxy_type or orig_type == "https":
+            return None
+        return self.parent.open(req, timeout=req.timeout)
+
+
 def opener(platform=None, cookies=None):
     """按平台分流构造 urllib opener。"""
     mode, target = route(platform)
     handlers = []
     if mode == "proxy":
-        handlers.append(urllib.request.ProxyHandler({"http": target, "https": target}))
+        handlers.append(_ForcedProxyHandler({"http": target, "https": target}))
     elif mode == "direct":
         handlers.append(urllib.request.ProxyHandler({}))
     if cookies is not None:
