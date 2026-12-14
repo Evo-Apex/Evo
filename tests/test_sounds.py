@@ -1,7 +1,7 @@
 """提示音（sounds.py、live_collect.SoundCues）：对局结束、总结页读完了、经验值页读全了，每局每一声最多一次。
 
 - 声音文件："简洁音效"（evo）的三个都在，格式对，不超过 2 秒、不爆音，和 tools/make_sounds.py 合成出来的一模一样；
-  每套声音包都有 pack.json（名字、许可），WAV 是 16 位、不超过 10 秒（组队大厅的 squad_*.wav 也算认识的文件）；默认的那套（严肃女声）三声齐全
+  每套声音包都有 pack.json（名字、许可），WAV 是 16 位、不超过 10 秒；默认的那套（严肃女声）三声齐全
 - 开关：默认开；关了不响；试听不管开关
 - 声音包（整套切换）：默认严肃女声（2026-11-21 起，之前是简洁音效）；选的那套缺哪一声用默认的；选的那套没有了用回默认的
 - 音量：默认 100% 放原文件；调小了放调小的副本（振幅按音量的平方），同一音量不重做，换音量删掉旧的
@@ -18,7 +18,6 @@
 import io
 import json
 import shutil
-import sys
 import wave
 from datetime import datetime, timedelta
 from unittest import mock
@@ -35,7 +34,9 @@ import sounds  # noqa: E402
 import storage  # noqa: E402
 from live_collect import SoundCues  # noqa: E402
 
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path  # noqa: E402
+
+add_tools_path()
 import make_sounds  # noqa: E402
 
 S = "samples/"
@@ -76,12 +77,11 @@ def file_checks():
         files = [folder / f"{name}.wav" for name in sounds.SOUNDS if (folder / f"{name}.wav").is_file()]
         if not files:
             bad.append(f"{folder.name}：一个声音都没有")
-        squad_files = [folder / f"{name}.wav" for name in sounds.SQUAD_SOUNDS if (folder / f"{name}.wav").is_file()]
-        for f in files + squad_files:
+        for f in files:
             with wave.open(str(f)) as w:
                 if w.getsampwidth() != 2 or w.getnchannels() not in (1, 2) or w.getnframes() / w.getframerate() > 10:
                     bad.append(f"{folder.name}/{f.name}：要 16 位、单声道或立体声、不超过 10 秒")
-        known = {f"{name}.wav" for name in [*sounds.SOUNDS, *sounds.SQUAD_SOUNDS]}  # 组队的三声（2026-12-05）声音包里也可以有
+        known = {f"{name}.wav" for name in sounds.SOUNDS}
         extra = {p.name for p in folder.iterdir()} - {"pack.json"} - known
         if extra:
             bad.append(f"{folder.name}：不认识的文件 {sorted(extra)}")

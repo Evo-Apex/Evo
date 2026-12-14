@@ -61,8 +61,8 @@ def check_sizes(out):
     img = blank_frame()
     rows = []
     for name, spec in cfg["screens"].items():
-        full = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), 1)
-        half = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), 2)
+        full = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), factor=1)
+        half = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), factor=2)
         rows.append((name, full.shape, half.shape,
                      abs(half.shape[1] - round(full.shape[1] / 2)) <= 1
                      and abs(half.shape[0] - round(full.shape[0] / 2)) <= 1))

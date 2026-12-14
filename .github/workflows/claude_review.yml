@@ -24,7 +24,7 @@ name: Claude 审查 PR
 on:
   pull_request_target:
     branches: [main, beta]
-    types: [opened, reopened, ready_for_review, synchronize]
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -37,7 +37,7 @@ permissions: {}
 
 # 同一个 PR 连着推几次，只审最后一次；批量审查独立分组，不互相取消
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number || inputs.pr_number || 'all' }}
+  group: claude-review-${{ github.event.action == 'labeled' && github.event.label.name != 'ai-review' && format('noop-{0}', github.run_id) || github.event.pull_request.number || inputs.pr_number || 'all' }}
   cancel-in-progress: true
 
 jobs:
@@ -46,7 +46,11 @@ jobs:
     # 自动触发时：草稿不审（转成可审时再审），机器人提的不审；手动触发直接执行
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot')
+      (
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.user.type != 'Bot' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'ai-review')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -73,6 +77,9 @@ jobs:
           BASE_REF_IN: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA_IN: ${{ github.event.pull_request.head.sha }}
           EVENT_ACTION_IN: ${{ github.event.action }}
+          AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          EVENT_LABEL: ${{ github.event.label.name }}
         run: |
           python3 - <<'PY'
           import json
@@ -80,6 +87,30 @@ jobs:
           import re
           import subprocess
           import sys
+
+          TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
+
+          def parse_label_names(raw):
+              if isinstance(raw, dict):
+                  raw = raw.get("nodes") or []
+              if not isinstance(raw, list):
+                  return []
+              names = []
+              for item in raw:
+                  if isinstance(item, dict):
+                      name = str(item.get("name") or "").strip()
+                  else:
+                      name = str(item or "").strip()
+                  if name:
+                      names.append(name)
+              return names
+
+          def should_auto_review(author_association, labels, event_action, label_name=None):
+              if event_action == "labeled" and label_name != "ai-review":
+                  return False
+              if (author_association or "").strip().upper() in TRUSTED_ASSOCIATIONS:
+                  return True
+              return "ai-review" in labels
 
           def write_outputs(items):
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
@@ -95,11 +126,19 @@ jobs:
           raw_pr = (os.environ.get("PR_NUMBER_IN") or "").strip().lstrip("#")
 
           if event_name != "workflow_dispatch":
+              event_action = os.environ.get("EVENT_ACTION_IN") or "pull_request_target"
+              author_assoc = os.environ.get("AUTHOR_ASSOC") or ""
+              pr_labels = parse_label_names(json.loads(os.environ.get("PR_LABELS_JSON") or "[]"))
+              event_label = (os.environ.get("EVENT_LABEL") or "").strip() or None
+              if not should_auto_review(author_assoc, pr_labels, event_action, event_label):
+                  print("::notice title=Claude 审查::首次外部贡献者 PR 需维护者添加 ai-review 标签或手动触发后再审查，防止刷取额度。")
+                  write_outputs([])
+                  sys.exit(0)
               write_outputs([{
                   "number": raw_pr,
                   "base_ref": os.environ["BASE_REF_IN"],
                   "head_sha": os.environ["HEAD_SHA_IN"],
-                  "action": os.environ.get("EVENT_ACTION_IN") or "pull_request_target",
+                  "action": event_action,
               }])
               sys.exit(0)
 
@@ -126,7 +165,7 @@ jobs:
                   "--repo", repo,
                   "--state", "open",
                   "--limit", "100",
-                  "--json", "number,isDraft,author,baseRefName,headRefOid,comments",
+                  "--json", "number,isDraft,author,authorAssociation,labels,baseRefName,headRefOid,comments",
               ],
               text=True,
               encoding="utf-8",
@@ -142,6 +181,11 @@ jobs:
               login = str(author.get("login") or "")
               if author.get("is_bot") or login.endswith("[bot]"):
                   print(f"跳过机器人 PR #{num}（{login}）")
+                  continue
+              assoc = str(pr.get("authorAssociation") or "")
+              labels = parse_label_names(pr.get("labels") or [])
+              if not should_auto_review(assoc, labels, "batch"):
+                  print(f"跳过首次外部贡献者 PR #{num}（需 ai-review 标签或手动指定编号审查）")
                   continue
 
               head_sha = str(pr.get("headRefOid") or "")

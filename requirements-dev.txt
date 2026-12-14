@@ -5,3 +5,4 @@
 -r requirements.txt
 
 pyinstaller==6.22.3               # 打包（tools/build.py、tools/evo.spec）
+ruff>=0.11,<1                     # 静态检查（.github/scripts/ci_checks.py、tests/test_ci_checks.py）

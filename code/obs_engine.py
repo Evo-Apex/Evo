@@ -44,6 +44,7 @@ import obs_control
 import paths
 import process_info
 import recorder
+import system_load
 
 DIR_ENV = "EVO_OBS_DIR"  # 精简版 OBS 的文件夹（不设时找 Evo\obs、dist\obs）
 PROFILE = COLLECTION = "Evo"
@@ -86,7 +87,7 @@ VENDOR_FAMILY = {0x10DE: "nvenc", 0x1002: "amf", 0x8086: "qsv"}
 # （rtmp-services 的推流平台列表、win-capture 的游戏采集兼容名单，2026-11-30 实测会连 OBS 官网）一下就失败，录像用不着网
 NO_NETWORK_PROXY = "http://127.0.0.1:9"
 PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
-NORMAL_PRIORITY_CLASS, CREATE_NEW_PROCESS_GROUP = 0x20, 0x200
+NORMAL_PRIORITY_CLASS, CREATE_NEW_PROCESS_GROUP = 0x20, 0x200  # 内置 OBS 用"正常"：降到"低于正常"本机实测过不行（launch）
 TRACK_NAMES = recorder.TRACK_TITLES  # 每条音轨的名字（和 Evo 自己录的一样）
 
 _user32 = ctypes.windll.user32
@@ -148,6 +149,20 @@ def family(encoder):
         if name in encoder:
             return name
     return None
+
+
+def is_hevc(encoder):
+    """这个编码器编的是不是 H.265（h265_texture_amf、hevc_amf、obs_nvenc_hevc_tex …）。
+    AMF 的参数名跟着编码格式变前缀（EnableVBAQ / HevcEnableVBAQ、EnablePreAnalysis / HevcEnablePreAnalysis），
+    传错前缀 AMF 会回 AMF_INVALID_ARG，所以要按这个挑。"""
+    name = encoder.lower()
+    return "h265" in name or "hevc" in name
+
+
+def is_av1(encoder):
+    """这个编码器编的是不是 AV1（av1_texture_amf、av1_amf、obs_nvenc_av1_tex …）。
+    OBS 33 的 AMF 插件中 filler_data / vbaq / me_quarter_pel 仅适用于 AVC/HEVC，AV1 仅传 enforce_hrd。"""
+    return "av1" in encoder.lower()
 
 
 def parse_encoders(log_text):
@@ -212,8 +227,31 @@ def encoder_settings(rules, encoder, kbps, quality=None):
             aq = configured.get("psycho_aq")
         if isinstance(aq, bool):
             out["adaptive_quantization"] = aq
+    elif kind == "amf":
+        # OBS 33 的 AMF 插件（texture-amf.cpp）：顶层只读 rate_control / bitrate / cqp / preset /
+        # keyint_sec / pre_analysis / profile / bf，别的 AMF 参数走 ffmpeg_opts 字符串（日志里叫 params:），
+        # 键名是全小写下划线（见 texture-amf-opts.hpp 的 amf_apply_opt，比如 enforce_hrd=true vbaq=true）。
+        # 不传 usage=transcoding：OBS 已经设过一次，ffmpeg_opts 最后再设会把码率、帧数、关键帧冲回默认值。
+        # 写成驼峰顶层键会被当 AMF 原生属性透传，回 AMF_INVALID_ARG（以前日志里那六条就是这么来的，2026-12-09 核实）。
+        # ffmpeg_opts_hevc 只有 H.265 认（profile_tier 等），H.264 传了会透传报错；
+        # ffmpeg_opts_av1 只有 AV1 认（enforce_hrd，不传 filler_data/vbaq/me_quarter_pel），所以按编码器挑。
+        hevc_only = str(out.pop("ffmpeg_opts_hevc", "") or "").strip()
+        av1_only = str(out.pop("ffmpeg_opts_av1", "") or "").strip()
+        if is_av1(encoder):
+            common = av1_only
+        else:
+            common = str(out.get("ffmpeg_opts") or "").strip()
+            if is_hevc(encoder) and hevc_only:
+                common = " ".join(part for part in (common, hevc_only) if part)
+        if common:
+            out["ffmpeg_opts"] = common
+        else:
+            out.pop("ffmpeg_opts", None)
+    # GTX 900、10 系不支持 HEVC B 帧且 OBS 33 不会自动降，H.265 可在 config 里用 b_frames_hevc 覆盖
+    hevc_bf = rules.get("b_frames_hevc", {}) if is_hevc(encoder) else {}
+    bf = int(hevc_bf[kind]) if kind in hevc_bf else int(rules.get("b_frames", {}).get(kind, 0))
     out.update({"bitrate": int(kbps), "max_bitrate": int(kbps * 1.5), "keyint_sec": int(rules.get("keyframe_seconds", 2)),
-                "bf": int(rules.get("b_frames", {}).get(kind, 0))})
+                "bf": bf})
     return out
 
 
@@ -479,7 +517,7 @@ def _release(obj):
 
 
 def adapters():
-    """DXGI 列出来的显卡 [(编号, 名字, [接着的显示器 HMONITOR], 厂家编号 VendorId, LUID, 型号编号 DeviceId)]，
+    """DXGI 列出来的显卡 [(编号, 名字, [接着的显示器 HMONITOR], 厂家编号 VendorId, LUID, 型号编号 DeviceId, 专用显存字节)]，
     做法和 OBS 一样（CreateDXGIFactory1 + EnumAdapters1；软件模拟的也在里面，编号不跳）。出错返回 []。
     注意：顺序是 Evo 这个进程看到的。双显卡的电脑上每个进程看到的顺序跟着它在 Windows 图形设置里的选择变，
     接着屏幕的显示器也可能列在独显下面（反馈版 #117：OBS 那边第 0 块是 N 卡，两块显示器都列在 N 卡下面，
@@ -526,7 +564,8 @@ def adapters():
                 pass
             finally:
                 _release(adapter)
-            out.append((index, desc.Description, monitors, desc.VendorId, desc.AdapterLuid, desc.DeviceId))
+            out.append((index, desc.Description, monitors, desc.VendorId, desc.AdapterLuid, desc.DeviceId,
+                        desc.DedicatedVideoMemory))
             index += 1
     finally:
         _release(factory)
@@ -1104,7 +1143,9 @@ def focus_text(status):
 
 def launch(obs_dir, pipe=None, game_window=None):
     """隐藏启动精简版 OBS（没有窗口：托盘图标关着、启动时让 Windows 藏起来，2026-11-30 实测）。pipe：控制插件开的命名管道
-    的名字（不给就不开，探编码器时）。优先级"正常"（记录程序是"低于正常"，子进程默认跟着低，会掉帧）；
+    的名字（不给就不开，探编码器时）。优先级"正常"（记录程序是"低于正常"，子进程默认跟着低）：2026-12-07 本机实测过降到
+    "低于正常"（用户想让游戏优先）：CPU 占满时录像大半帧卡住、像幻灯片，游戏那边量不出变化；从启动就低的话 N 卡插件的检测
+    还会超时、录不了（数据见 docs/录像.md"一局怎么录"第 5 步）；
     放进作业对象：Evo 崩了、被结束，OBS 也跟着退。"""
     exe = exe_path(obs_dir)
     info = subprocess.STARTUPINFO()
@@ -1291,12 +1332,14 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.rec_dir.mkdir(parents=True, exist_ok=True)
         self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
         self.capture_mode = capture["mode"]
-        self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
         logs = config_dir(self.obs_dir) / "logs"
         front = _user32.GetForegroundWindow()  # 多半是游戏：内置 OBS 抢走前台时还给它（calm_obs_windows）
         game = recorder.find_window(apex_pid) if apex_pid else None
         game = game or (front if front and _owner_pid(front) != os.getpid() else None)  # 控制插件在 OBS 里面还前台用
-        with config_lock(self.obs_dir):  # 写设置到 OBS 开始录（读完了设置）之间不让设置页同时启动它
+
+        def attempt():
+            nonlocal capture
+            self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
             check = self._adapter_check(capture) if capture["mode"] == "monitor" else None
             status, before = self._open(logs, front, game, check)
             if status.get("switch"):  # OBS 跑在没接屏幕的显卡上（录出来会全黑）：图形设置改好了，换个编码器再启动一次
@@ -1305,10 +1348,24 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 capture = {**capture, **obs_gpu(self.obs_dir, capture.get("hmonitor"))}
                 self._choose(found, capture)
                 self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
+                self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
                 status, before = self._open(logs, front, game, None)
                 gpu = loaded_adapter(self._log_text(logs, before))
                 if gpu and not same_gpu(gpu, expect):
                     self.log(f"录像：换了图形设置，内置 OBS 还是用的 {gpu['name']}，录出来可能还是黑的")
+            return status, before
+
+        with config_lock(self.obs_dir):  # 写设置到 OBS 开始录（读完了设置）之间不让设置页同时启动它
+            try:
+                status, before = attempt()
+            except recorder.RecordingUnavailable as e:
+                if opts.codec == recorder.FALLBACK_CODEC or self.proc is None:
+                    raise
+                self.log(f"录像：{opts.codec} 开录失败（{e}），改用 {recorder.FALLBACK_CODEC} 再试一次")
+                opts.codec = recorder.FALLBACK_CODEC
+                self._choose(found, capture)
+                self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
+                status, before = attempt()
         self.t0 = status["started_at"]  # 控制插件记的开始录的时刻（Unix 时间，和 time.time 同一个钟）
         self.version = self._version(logs, before)
         self.started = datetime.now()
@@ -1317,7 +1374,17 @@ class EmbeddedRecording(obs_control.ObsRecording):
         if self.capture_mode == "window":
             self._check_window()
         self.log(self.start_text(self.plan["fps"]))
+        threading.Thread(target=self._log_load, name="开录时的内存、显存", daemon=True).start()  # 第一次读约 0.5 秒，不拖开录
         self._note_focus(status)
+
+    def _log_load(self):
+        """开录时电脑还剩多少内存、显存用了多少（system_load；查"开了录像游戏卡"用，读不到的项不写）。"""
+        try:
+            load = system_load.snapshot_text()
+        except Exception:  # noqa: BLE001  只是写日志，出错不管
+            return
+        if load:
+            self.log(f"录像：开录时电脑：{load}")
 
     def _choose(self, found, capture):
         """挑编码器（self.encoder）：按 OBS 用的那块显卡（capture 的 gpu、prefer，见 obs_gpu）。这台电脑编不了设置里选的
@@ -1334,6 +1401,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
     def _open(self, logs, front, game, check):
         """写设置、隐藏启动内置 OBS、让它开始录（_begin）。返回 (状态, 启动前就有的 OBS 日志)。
         check（_adapter_check）说要换显卡时 OBS 还没开始录，状态是 check 给的（{"switch": True, ...}）。"""
+        self.proc = None
         write_config(self.obs_dir, self.plan)
         before = set(logs.glob("*.txt")) if logs.exists() else set()
         try:
@@ -1411,6 +1479,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 continue
             if status.get("active") and status.get("started_at"):
                 return status
+            if asked is not None and status.get("stopped_at") and not status.get("active"):
+                raise recorder.RecordingUnavailable("内置 OBS 开始录失败了")
             if status.get("ready") and check is not None:
                 try:
                     verdict = check()
@@ -1421,7 +1491,11 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 if verdict:
                     return verdict
             if status.get("ready") and (asked is None or time.monotonic() - asked > 3):  # 3 秒还没开始就再说一次
-                self._ask("start")
+                try:
+                    self._ask("start")
+                except PipeError:
+                    time.sleep(0.1)
+                    continue
                 asked = time.monotonic()
             time.sleep(0.1)
         why = "没加载完" if not status.get("ready") else "没有开始录"

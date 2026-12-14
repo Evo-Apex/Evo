@@ -61,15 +61,17 @@ def halve(img):
     return cv2.resize(img, (max(1, round(w / 2)), max(1, round(h / 2))), interpolation=cv2.INTER_AREA)
 
 
-def gray_crop(img, box, base, anchor=None, factor=FULL):
+def gray_crop(img, box, base, anchor=None, pixel_roi=None, *, factor=FULL):
     """按基准坐标裁一块，缩放成基准分辨率下的大小，转成灰度。anchor：这块界面贴哪条边（见 layout.py）。
+    pixel_roi：覆盖用的像素区（见 ui_calibration），给了就不按基准坐标换算。
     factor：比对时缩小几分之几（2 = 半分辨率：宽高都只有基准尺寸的一半，像素只有 1/4）。
     坐标换算和全分辨率完全一样（不改 layout 的语义），裁出来是基准尺寸、转灰度，最后整体缩 1/2（INTER_AREA）；
     参照图那边同样缩一半再取轮廓（见 ScreenDetector._templates）。"""
-    _, _, w, h = box
-    gray = cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor), cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor, pixel_roi=pixel_roi),
+                        cv2.COLOR_BGR2GRAY)
     if factor == FULL:
         return gray
+    h, w = gray.shape[:2]
     return cv2.resize(gray, (max(1, round(w / factor)), max(1, round(h / factor))),
                       interpolation=cv2.INTER_AREA)
 
@@ -151,7 +153,7 @@ class ScreenDetector:
     按配置里的顺序检查，先认出的为准。engine：识别引擎（可以是 ocr.LazyEngine，用到时才加载模型）。
     lang：游戏语言（见 game_lang.py），None 是简体。"""
 
-    def __init__(self, engine, cfg=None, lang=None):
+    def __init__(self, engine, cfg=None, lang=None, roi_overrides=None):
         self.engine = engine
         self.lang = lang or game_lang.DEFAULT
         self.cfg = cfg or load_config("screens.json", lang)
@@ -166,6 +168,9 @@ class ScreenDetector:
         self.small_templates = {}  # 半分辨率用的参照图轮廓：画面 → 轮廓，用到时才算（见 _templates）
         self.strict = False  # match 用严格的那种（验证时两边都设成 True，见 match）
         self._half = None  # 这个检测器走不走半分辨率；None = 跟着模块开关（见 half_resolution）
+        self.roi_overrides = {}
+        if roi_overrides is not None:
+            self.set_roi_overrides(roi_overrides)
 
     @property
     def factor(self):
@@ -178,11 +183,27 @@ class ScreenDetector:
     def factor(self, value):
         self._half = None if value is None else value == HALF
 
-    def _region(self, frame, name):
+    def set_roi_overrides(self, roi_overrides):
+        """设置画面检测的像素区域，区域有变化时重新确认关键字。"""
+        rois = roi_overrides or {}
+        overrides = {}
+        for name in self.cfg["screens"]:
+            page_field = "lobby_screen" if screen_of(self.cfg, name) == "lobby" else f"{name}_screen"
+            box = rois.get(f"screen_{name}", rois.get(page_field))
+            if box is not None:
+                overrides[name] = tuple(box)
+        for name in overrides.keys() | self.roi_overrides.keys():
+            if overrides.get(name) != self.roi_overrides.get(name):
+                self.confirmed.pop(name, None)
+                self.confirmed.pop((name, None), None)
+        self.roi_overrides = overrides
+
+    def _region(self, frame, name, *, official=False):
         """检查区域的文字轮廓（缩放成基准尺寸、再按 shrink 缩小）。半分辨率时区域本身就是 1/2 大小
         （见 gray_crop），shrink 照旧用配置里的——缩完正好是全分辨率区域的一半。"""
         spec = self.cfg["screens"][name]
-        gray = gray_crop(frame, spec["roi"], self.cfg["base_resolution"], spec.get("anchor"), self.factor)
+        gray = gray_crop(frame, spec["roi"], self.cfg["base_resolution"], spec.get("anchor"),
+                         pixel_roi=None if official else self.roi_overrides.get(name), factor=self.factor)
         return outline(shrunk(gray, spec.get("shrink", 1)))
 
     def _templates(self, name):
@@ -224,25 +245,34 @@ class ScreenDetector:
             return False
         return float(np.mean(np.abs(region - before))) <= limit * max(float(np.mean(np.abs(before))), 1e-6)
 
-    def has_keywords(self, frame, name):
+    def has_keywords(self, frame, name, *, official=False):
         """第 2 步：用识别引擎读检查区域，关键字是不是全都在（不管空格和大小写：英文常读成"SQUADELIMINATED"）。
         一个关键字里用"|"隔开几种写法（如新旧赛季的"RP总计|排位点数总计"），有一种在就算。
         半分辨率只用于第 1 步的外观检查（每帧都跑）；这里照旧用全分辨率读，不大改 OCR 的语义。"""
         spec = self.cfg["screens"][name]
-        text = compact("".join(t for t, _ in read_lines(self.engine, frame, spec["roi"], {**self.cfg, **spec})))
+        lines = read_lines(self.engine, frame, spec["roi"], {**self.cfg, **spec},
+                           pixel_roi=None if official else self.roi_overrides.get(name))
+        text = compact("".join(t for t, _ in lines))
         return all(any(compact(k) in text for k in keyword.split("|")) for keyword in spec["keywords"])
 
     def check(self, frame, name):
         """这一帧是不是这个画面：外观像了，再读关键字（文字轮廓和上次读到关键字时几乎一样就不再读）。"""
-        region = self._region(frame, name)
+        if name in self.roi_overrides and screen_of(self.cfg, name) in ("summary", "lobby", "xp") \
+                and self._check(frame, name, official=True):
+            return True  # 先看官方的位置，认不出来再看校准过的
+        return self._check(frame, name)
+
+    def _check(self, frame, name, *, official=False):
+        key = (name, None) if official else name
+        region = self._region(frame, name, official=official)
         if not self._alike(region, name):
             return False
-        if self._same_text(region, name):
+        if self._same_text(region, key):
             self.unchanged += 1
             return True
         self.looked_alike += 1
-        if self.has_keywords(frame, name):
-            self.confirmed[name] = region  # 以后都和读到关键字的这一张比（不跟着往后挪，慢慢变的也比得出来）
+        if self.has_keywords(frame, name, official=official):
+            self.confirmed[key] = region  # 以后都和读到关键字的这一张比（不跟着往后挪，慢慢变的也比得出来）
             return True
         return False
 
@@ -287,6 +317,10 @@ class GameScreens:
         else:
             self.locked = len(self.detectors) == 1
             self.log("游戏语言：改成自动识别" + ("" if self.locked else "，认出下一个画面时定下来"))
+
+    def set_roi_overrides(self, roi_overrides, lang=None):
+        """更新指定语言的画面区域，未指定语言时用当前语言。"""
+        self.detectors[self.lang if lang is None else lang].set_roi_overrides(roi_overrides)
 
     @property
     def cfg(self):

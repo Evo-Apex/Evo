@@ -96,10 +96,15 @@ def load_image(path):
     return img
 
 
-def crop(img, roi, cfg, anchor=None):
+def crop(img, roi, cfg, anchor=None, pixel_roi=None):
     """按基准分辨率下的坐标裁出一块并放大。截图分辨率、宽高比不同时怎么换算坐标见 layout.py；
-    anchor：这块界面贴哪条边（没给就用 cfg 里的 "anchor"）。"""
+    anchor：这块界面贴哪条边（没给就用 cfg 里的 "anchor"）。pixel_roi：直接使用校准后的截图像素区域。"""
     base, upscale = cfg["base_resolution"], cfg["upscale"]
+    if pixel_roi is not None:
+        from ui_calibration.validator import crop_pixel_roi
+
+        _, _, rw, rh = roi
+        return crop_pixel_roi(img, pixel_roi, (rw * upscale, rh * upscale), grayscale=cfg.get("grayscale"))
     piece = cut(img, roi, base, cfg.get("anchor") if anchor is None else anchor)
     _, _, rw, rh = roi
     # 统一放大到"基准尺寸 × upscale"，不同分辨率的截图得到同样大小的小块
@@ -110,7 +115,7 @@ def crop(img, roi, cfg, anchor=None):
     return piece
 
 
-def read_lines(engine, img, roi, cfg, anchor=None):
+def read_lines(engine, img, roi, cfg, anchor=None, pixel_roi=None):
     """识别截图里的一小块，返回读到的每一行 [(文字, 置信度), ...]；没读到返回空列表。"""
-    result = engine(crop(img, roi, cfg, anchor))
+    result = engine(crop(img, roi, cfg, anchor, pixel_roi=pixel_roi))
     return list(zip(result.txts or (), result.scores or ()))

@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import changelog  # noqa: E402
 import publish  # noqa: E402
 import release  # noqa: E402

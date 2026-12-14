@@ -101,7 +101,8 @@ def edge(tmp, args, size=(VIEW_W, VIEW_H), scale=SHOT_SCALE, ua=True):
     cmd = [str(find_edge()), "--headless=new", f"--user-data-dir={tmp / 'edge'}", "--force-dark-mode",
            "--hide-scrollbars", f"--window-size={size[0]},{size[1]}", f"--force-device-scale-factor={scale}",
            "--virtual-time-budget=3000", *([f"--user-agent={UA}{VERSION}"] if ua else []), *args]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120).stdout
+    env = {k: v for k, v in os.environ.items() if k.upper() != "__COMPAT_LAYER"}  # 有它时 Edge 不出东西，见 release_card.edge_env
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env).stdout
 
 
 def make_demo_data():
@@ -203,8 +204,9 @@ def serve_panel(db):
     from werkzeug.serving import make_server
 
     import panel_app
+    import panel_settings
 
-    original_move_view, original_render = panel_app.move_view, panel_app.render_template
+    original_move_view, original_render = panel_settings.move_view, panel_settings.render_template
 
     def move_view():
         view = original_move_view()
@@ -243,8 +245,8 @@ def serve_panel(db):
             resp.set_data(html)
         return resp
 
-    panel_app.move_view = move_view
-    panel_app.render_template = render_template
+    panel_settings.move_view = move_view  # 设置页（panel_settings.py）用的这两个
+    panel_settings.render_template = render_template
     panel_app.app.config["DB"] = db
     logging.getLogger("werkzeug").setLevel(logging.ERROR)  # 不打印每个请求
     server = make_server("127.0.0.1", 0, panel_app.app)

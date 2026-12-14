@@ -15,8 +15,13 @@ RAM_STEPS = (4, 8, 12, 16, 24, 32, 48, 64, 96, 128)  # 内存档位（GB）：�
 CPU_KEY = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
 DXGI_ADAPTER_FLAG_SOFTWARE = 2  # 软件模拟的显卡（微软基本呈现驱动）
 DXGI_ERROR_NOT_FOUND = -2005270526  # 0x887A0002：显卡列完了
+GPU_VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x8086: "Intel", 0x1414: "微软，软件模拟的"}
+QDC_ONLY_ACTIVE_PATHS = 2
+GET_SOURCE_NAME, GET_TARGET_NAME, GET_COLOR_INFO, GET_COLOR_INFO_2 = 1, 2, 9, 15
+COLOR_MODE_HDR = 2
 NO_BATTERY, UNKNOWN_BATTERY = 128, 255  # GetSystemPowerStatus 的 BatteryFlag
 _cache = {}
+_user32_dll = None
 
 
 class _GUID(ctypes.Structure):
@@ -56,6 +61,60 @@ class _DEVMODEW(ctypes.Structure):  # DEVMODEW（显示器那一版的字段）�
                 ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
 
 
+class _RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+
+class _PATH_SOURCE(ctypes.Structure):
+    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
+                ("statusFlags", ctypes.c_uint32)]
+
+
+class _PATH_TARGET(ctypes.Structure):
+    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
+                ("outputTechnology", ctypes.c_uint32), ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32),
+                ("refreshRate", _RATIONAL), ("scanLineOrdering", ctypes.c_uint32), ("targetAvailable", wintypes.BOOL),
+                ("statusFlags", ctypes.c_uint32)]
+
+
+class _PATH(ctypes.Structure):
+    _fields_ = [("sourceInfo", _PATH_SOURCE), ("targetInfo", _PATH_TARGET), ("flags", ctypes.c_uint32)]
+
+
+class _MODE(ctypes.Structure):  # DISPLAYCONFIG_MODE_INFO：只占位（64 字节），不读里面的内容
+    _fields_ = [("infoType", ctypes.c_uint32), ("id", ctypes.c_uint32), ("adapterId", _LUID),
+                ("data", ctypes.c_uint64 * 6)]
+
+
+class _HEADER(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32), ("adapterId", _LUID), ("id", ctypes.c_uint32)]
+
+
+class _SOURCE_NAME(ctypes.Structure):
+    _fields_ = [("header", _HEADER), ("viewGdiDeviceName", ctypes.c_wchar * 32)]
+
+
+class _TARGET_NAME(ctypes.Structure):
+    _fields_ = [("header", _HEADER), ("flags", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32),
+                ("edidManufactureId", ctypes.c_uint16), ("edidProductCodeId", ctypes.c_uint16),
+                ("connectorInstance", ctypes.c_uint32), ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
+                ("monitorDevicePath", ctypes.c_wchar * 128)]
+
+
+class _COLOR_INFO(ctypes.Structure):  # DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO；_2（Windows 11 24H2 起）多一项 activeColorMode
+    _fields_ = [("header", _HEADER), ("value", ctypes.c_uint32), ("colorEncoding", ctypes.c_uint32),
+                ("bitsPerColorChannel", ctypes.c_uint32), ("activeColorMode", ctypes.c_uint32)]
+
+
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD), ("szDevice", ctypes.c_wchar * 32)]
+
+
+_MONITORENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                      wintypes.LPARAM)
+
+
 def clean_name(text, limit=80):
     """型号名字整理成一样的写法，统计时同一型号算在一起：去掉 (R)、(TM)，CPU 名字后面的频率、"8-Core Processor"
     这类，多余的空格。空的返回 None。"""
@@ -73,8 +132,8 @@ def _com_call(obj, index, restype, *argtypes):
     return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtable[index])
 
 
-def gpus():
-    """DXGI 看到的显卡（包括双显卡笔记本上没接显示器的那块，不含软件模拟的）：[(名字, 专用显存字节数)]。"""
+def _dxgi_adapters():
+    """枚举 DXGI 看到的全部显卡适配器：[(名字, 厂商 ID, 专用显存字节数, Flags)]。"""
     dxgi = ctypes.WinDLL("dxgi")
     iid = _GUID(0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87))
     factory = ctypes.c_void_p()
@@ -90,13 +149,24 @@ def gpus():
             try:
                 desc = _ADAPTER_DESC1()
                 if _com_call(adapter, 10, ctypes.c_long, ctypes.POINTER(_ADAPTER_DESC1))(adapter, ctypes.byref(desc)) == 0:
-                    if not desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE:
-                        found.append((desc.Description, int(desc.DedicatedVideoMemory)))
+                    found.append((desc.Description, int(desc.VendorId), int(desc.DedicatedVideoMemory), int(desc.Flags)))
             finally:
                 _com_call(adapter, 2, ctypes.c_ulong)(adapter)  # Release
     finally:
         _com_call(factory, 2, ctypes.c_ulong)(factory)
     return found
+
+
+def gpus():
+    """DXGI 看到的显卡（包括双显卡笔记本上没接显示器的那块，不含软件模拟的）：[(名字, 专用显存字节数)]。"""
+    return [(name, memory) for name, _vendor_id, memory, flags in _dxgi_adapters()
+            if not flags & DXGI_ADAPTER_FLAG_SOFTWARE]
+
+
+def gpu_labels(adapters=None):
+    """电脑上所有的显卡（DXGI 看到的，包括没接显示器的和软件模拟的）：["名字（厂商）", ...]。"""
+    items = _dxgi_adapters() if adapters is None else adapters
+    return [f"{item[0]}（{GPU_VENDORS.get(item[1], f'厂商 {item[1]:#06x}')}）" for item in items]
 
 
 def main_gpu(found=None):
@@ -136,6 +206,117 @@ def ram_gb():
     if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None
     return ram_step(status.ullTotalPhys / 1024 ** 3)
+
+
+def _user32():
+    """按需初始化并缓存 user32.dll 的显示查询函数签名。"""
+    global _user32_dll
+    if _user32_dll is None:
+        dll = ctypes.WinDLL("user32")
+        dll.GetDisplayConfigBufferSizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                                    ctypes.POINTER(ctypes.c_uint32)]
+        dll.QueryDisplayConfig.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+                                           ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_void_p]
+        dll.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+        dll.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, _MONITORENUMPROC, wintypes.LPARAM]
+        dll.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        _user32_dll = dll
+    return _user32_dll
+
+
+def _hdr(target):
+    """一个显示器的 HDR 状态：{"hdr": "开" / "关（支持 HDR）" / "不支持" / ..., "bits": 每种颜色几位}。"""
+    user32 = _user32()
+    info = _COLOR_INFO()
+    info.header = _HEADER(GET_COLOR_INFO_2, ctypes.sizeof(_COLOR_INFO), target.adapterId, target.id)
+    if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:  # Windows 11 24H2 起：分得清 HDR 和自动颜色管理
+        supported = bool(info.value & (1 << 4))
+        text = "开" if info.activeColorMode == COLOR_MODE_HDR else ("关（支持 HDR）" if supported else "不支持")
+        return {"hdr": text, "bits": info.bitsPerColorChannel}
+    info = _COLOR_INFO()
+    info.header = _HEADER(GET_COLOR_INFO, ctypes.sizeof(_COLOR_INFO) - 4, target.adapterId, target.id)
+    if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:
+        supported, enabled = bool(info.value & 1), bool(info.value & 2)
+        text = "开" if enabled else ("关（支持 HDR）" if supported else "不支持")
+        return {"hdr": text, "bits": info.bitsPerColorChannel}
+    return {"hdr": "读不到", "bits": None}
+
+
+def display_paths():
+    """Windows 显示设置里正在用的显示器：{"\\\\.\\DISPLAY1": {"name": 显示器型号, "refresh": 刷新率, "hdr", "bits"}}。"""
+    user32 = _user32()
+    n_paths, n_modes = ctypes.c_uint32(), ctypes.c_uint32()
+    if user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), ctypes.byref(n_modes)):
+        raise OSError("GetDisplayConfigBufferSizes 失败")
+    paths = (_PATH * max(1, n_paths.value))()
+    modes = (_MODE * max(1, n_modes.value))()
+    if user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths, ctypes.byref(n_modes), modes,
+                                 None):
+        raise OSError("QueryDisplayConfig 失败")
+    found = {}
+    for path in paths[:n_paths.value]:
+        source = _SOURCE_NAME()
+        source.header = _HEADER(GET_SOURCE_NAME, ctypes.sizeof(_SOURCE_NAME), path.sourceInfo.adapterId,
+                                path.sourceInfo.id)
+        if user32.DisplayConfigGetDeviceInfo(ctypes.byref(source)):
+            continue
+        target = _TARGET_NAME()
+        target.header = _HEADER(GET_TARGET_NAME, ctypes.sizeof(_TARGET_NAME), path.targetInfo.adapterId,
+                                path.targetInfo.id)
+        name = target.monitorFriendlyDeviceName if not user32.DisplayConfigGetDeviceInfo(ctypes.byref(target)) else ""
+        rate = path.targetInfo.refreshRate
+        found[source.viewGdiDeviceName] = {"name": name or None,
+                                           "refresh": round(rate.Numerator / rate.Denominator, 2) if rate.Denominator else None,
+                                           **_hdr(path.targetInfo)}
+    return found
+
+
+def monitors():
+    """每个显示器：[{"device": "\\\\.\\DISPLAY1", "rect": [左, 上, 右, 下], "primary": 是不是主显示器, "scale": 缩放（%）,
+    "name", "refresh", "hdr", "bits"}]。"""
+    user32 = _user32()
+    shcore = ctypes.WinDLL("shcore")
+    shcore.GetDpiForMonitor.argtypes = [wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(wintypes.UINT),
+                                        ctypes.POINTER(wintypes.UINT)]
+    found = []
+
+    def callback(hmon, _hdc, _rect, _data):
+        info = _MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(info)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return True
+        dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+        scale = round(dpi_x.value / 96 * 100) if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x),
+                                                                        ctypes.byref(dpi_y)) == 0 else None
+        r = info.rcMonitor
+        found.append({"device": info.szDevice, "rect": [r.left, r.top, r.right, r.bottom],
+                      "primary": bool(info.dwFlags & 1), "scale": scale})
+        return True
+
+    user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(callback), 0)
+    try:
+        extra = display_paths()
+    except OSError:
+        extra = {}
+    for mon in found:
+        mon.update(extra.get(mon["device"], {"name": None, "refresh": None, "hdr": "读不到", "bits": None}))
+    return found
+
+
+def format_monitor_line(index, mon):
+    """将 monitors() 的单条结果格式化为可读的一行摘要。"""
+    left, top, right, bottom = mon["rect"]
+    parts = [f"{right - left}×{bottom - top}", f"位置 ({left}, {top})"]
+    if mon.get("refresh"):
+        parts.append(f"刷新率 {mon['refresh']:g} Hz")
+    if mon.get("scale"):
+        parts.append(f"缩放 {mon['scale']}%")
+    parts.append(f"HDR {mon.get('hdr', '读不到')}")
+    if mon.get("bits"):
+        parts.append(f"每种颜色 {mon['bits']} 位")
+    name = f"「{mon['name']}」" if mon.get("name") else ""
+    primary = "（主显示器）" if mon["primary"] else ""
+    return f"  屏幕 {index}：{mon['device']}{name}{primary}：{'，'.join(parts)}"
 
 
 def refresh_rate():

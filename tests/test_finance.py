@@ -16,9 +16,7 @@ import http.server
 import json
 import os
 import re
-import sys
 import threading
-import time
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
@@ -29,7 +27,9 @@ import panel_app
 import storage
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path, panel_css
+
+add_tools_path()
 import finance as finance_tool  # noqa: E402  tools/finance.py
 from release import Stop  # noqa: E402
 
@@ -209,7 +209,7 @@ def checks():
     out["设置页：右边一列有「收支公示」卡片，打开时先写\"正在读取…\"、不联网（脚本再来取）"] = (
         section is not None and "收支公示" in section.group(0) and "正在读取…" in section.group(0)
         and 'aria-busy="true"' in section.group(0) and "/settings/finance" in page)
-    css = (ROOT / "panel" / "static" / "style.css").read_text(encoding="utf-8")
+    css = panel_css()
     out["样式：收入用 --good、支出用 --bad"] = (
         re.search(r"\.finance-in \{ color: var\(--good\); \}", css) is not None
         and re.search(r"\.finance-out \{ color: var\(--bad\); \}", css) is not None)

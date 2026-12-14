@@ -7,7 +7,6 @@
 import atexit
 import json
 import shutil
-import sys
 import tempfile
 import threading
 from datetime import datetime
@@ -19,7 +18,9 @@ from fake_game import report
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))  # 开发工具在 tools/ 里
+from _bootstrap import add_tools_path  # noqa: E402
+
+add_tools_path()
 import replay_recordings as rr  # noqa: E402
 import storage  # noqa: E402
 

@@ -91,7 +91,7 @@ class FakeNames:
     def __init__(self, known):
         self.known, self.read_on = int(known[0, 0, 0]), []
 
-    def read(self, frame, kind):
+    def read(self, frame, kind, *, pixel_roi=None):
         self.read_on.append(int(frame[0, 0, 0]))
         return ("自己", 1.0) if self.read_on[-1] == self.known else None
 
@@ -100,7 +100,7 @@ def mates_spy():
     """替换 live_collect.read_teammates：记下每次读的是哪一帧、fallback 是哪一帧（没有记 None）。"""
     calls = []
 
-    def fake(engine, frame, cfg, mode=None, fallback=None):
+    def fake(engine, frame, cfg, mode=None, fallback=None, *, roi_overrides=None):
         calls.append((int(frame[0, 0, 0]), None if fallback is None else int(fallback[0, 0, 0])))
         return []
     return calls, fake
