@@ -50,8 +50,8 @@ def _append_pack_log(path, now, message):
 class PackWatcher:
     """实战采集的开箱观察器，和对局记录共用引擎与数据库。"""
 
-    def __init__(self, engine, conn, log, *, folder=None, log_path=None):
-        self.detector = PackScreenDetector(engine)
+    def __init__(self, engine, conn, log, *, folder=None, log_path=None, roi_resolver=None, auto_calibrator=None):
+        self.detector = PackScreenDetector(engine, roi_resolver=roi_resolver, auto_calibrator=auto_calibrator)
         self.counter = PackCounter(self.detector.cfg, self._save)
         self.conn, self.log = conn, log
         self.folder = pack_storage.packs_dir() if folder is None else folder
@@ -59,7 +59,10 @@ class PackWatcher:
         self.saved = 0
         self.receipt_info = None
         self._last_trace = None
-        self._pack_log(datetime.now(), "开箱计数器已启动，等待进入开箱页面")
+        self._started_at = datetime.now()
+        self._seen_chooser = False
+        self._logged_cold_reward = False
+        self._pack_log(self._started_at, "开箱计数器已启动，等待进入开箱页面")
 
     @property
     def active(self):
@@ -75,6 +78,7 @@ class PackWatcher:
     def _trace(self, now, screen, was_chooser, had_transition):
         """只在开箱关键状态变化时写入独立的 logs/packs.log，避免刷屏也不混进 evo.log。"""
         if screen.page == "chooser":
+            self._seen_chooser = True
             selected = self.counter.locked if screen.holding else self.counter.selected
             qty = selected.quantity if selected is not None else screen.quantity
             pack_type = selected.pack_type if selected is not None else screen.pack_type
@@ -102,6 +106,9 @@ class PackWatcher:
                 self._pack_log(now, f"离开选择页进入动画（{desc}）")
                 return
         if screen.page in ("batch", "single"):
+            if not self._seen_chooser and not self._logged_cold_reward:
+                self._logged_cold_reward = True
+                self._pack_log(now, f"本轮采集启动于 {self._started_at:%H:%M:%S}，尚未进入选择页")
             key = ("reward", screen.page)
             if key != self._last_trace:
                 self._last_trace = key

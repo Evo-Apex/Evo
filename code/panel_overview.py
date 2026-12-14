@@ -120,7 +120,11 @@ def predator_inputs(rows, lobby):
     if view["all"]:
         tiers = []
         for a in view["accounts"]:
-            found = latest_rank(storage.all_matches(db(), a["raw"]), storage.lobby_readings(db(), a["raw"]))
+            raw_names = set(a["raw"])
+            keys = {storage.name_key(n) for n in a["raw"]}
+            a_rows = [r for r in rows if r["player_name"] in raw_names]
+            a_lobby = [r for r in lobby if r["player_name"] and storage.name_key(r["player_name"]) in keys]
+            found = latest_rank(a_rows, a_lobby)
             if found and found[0] in ranks.TIERS:
                 tiers.append(found[0])
         return max(tiers, key=ranks.TIERS.index, default=None), {"all": True}

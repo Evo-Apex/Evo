@@ -1,0 +1,29 @@
+{#- 数据页表格里反复出现的小格（"我的"和"全体玩家"共用）：传奇头像 + 名字、全队三个头像、
+   占比的横条（武器）、名次分布的小条。同样的几行在两个页面的卡片和完整表格里一共写了十来处，
+   改样子只改这里一次。用 {% from "_stats_cells.html" import ... %} 导入：
+   - legend_cell(icon, name)：表格第一列，头像 + 名字（legend_icon 见 _legend.html）
+   - combo_cell(legends)：传奇组合那一格，三个头像（名字在悬停和读屏里）
+   - share_bar(width, text)：横向的占比条 + 百分比数字（数据页"我的"的武器）
+   - spread_bar(spread, segments)：名次分布的小条（每段的颜色和宽度由 panel_app.legend_table 算好）
+   每个宏两头带减号，调用时缩进不变，渲染出来的 HTML 和拆分前逐字节一样。 -#}
+{% from "_legend.html" import legend_icon %}
+
+{% macro legend_cell(icon, name) -%}
+<th scope="row"><span class="legend-label">{{ legend_icon(icon) }}{{ name }}</span></th>
+{%- endmacro %}
+
+{% macro combo_cell(legends) -%}
+<th scope="row"><span class="combo">{% for l in legends %}<span class="legend-label">{{ legend_icon(l.icon) }}{{ l.name }}</span>{% endfor %}</span></th>
+{%- endmacro %}
+
+{% macro share_bar(width, text) -%}
+<td class="share-col"><span class="share"><span class="bar" aria-hidden="true"><span class="share-fill" style="width: {{ width }}%"></span></span><span class="num">{{ text }}</span></span></td>
+{%- endmacro %}
+
+{% macro spread_bar(spread, segments) -%}
+<td class="dist-col">
+            <div class="bar stacked" role="img" aria-label="{{ spread }}" title="{{ spread }}">
+              {% for css, width in segments %}<span class="seg-{{ css }}" style="width: {{ width }}%"></span>{% endfor %}
+            </div>
+          </td>
+{%- endmacro %}
