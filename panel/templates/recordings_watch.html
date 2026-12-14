@@ -81,40 +81,53 @@
     </script>
   </div>
 
+{% macro render_marks(marks) %}
+      {# 每个标记是一个圆，里面是事件的图标（_rec_icons.html），居中叠在音轨上并完整落在选区框内部（悬停显示事件、点击从前几秒开始放）。
+         挨得很近的事件合成一个标记（panel_recordings.group_marks）：画其中最要紧的那个的图标、角上写个数 #}
+      {% for m in marks %}
+      {% if m.events | length == 1 %}{% set e = m.events[0] %}
+      <button type="button" class="rec-mark {{ e.css }}" style="left: {{ '%.3f' | format(m.left) }}%" data-t="{{ m.t }}"
+              data-label="{{ m.label }}" aria-label="{{ e.label }}，{{ e.clock }}，从前 {{ lead }} 秒开始放">{{ ev_icon(e.css, 12) }}</button>
+      {% else %}
+      <button type="button" class="rec-mark rec-mark-group {{ m.css }}" style="left: {{ '%.3f' | format(m.left) }}%" data-t="{{ m.t }}"
+              data-label="{{ m.label }}"
+              aria-label="{{ m.events | length }} 个事件：{% for e in m.events %}{{ e.label }} {{ e.clock }}{{ '，' if not loop.last }}{% endfor %}；从前 {{ lead }} 秒开始放">
+        {{ ev_icon(m.css, 12) }}
+        <span class="rec-mark-count num" aria-hidden="true">{{ m.events | length }}</span>
+      </button>
+      {% endif %}
+      {% endfor %}
+{% endmacro %}
   <div class="rec-timeline" id="rec-timeline" data-duration="{{ item.duration }}" data-lead="{{ lead }}"
+       data-v="{{ item.id }}" data-token="{{ token }}"
+       data-waveform-url="{{ url_for('recordings.waveform', v=item.id) }}"
+       data-waveform-cancel-url="{{ url_for('recordings.waveform_cancel') }}"
        {% if start is not none %}data-start="{{ start }}"{% endif %}>
     <div class="rec-track" id="rec-track">
+      <canvas class="rec-wf-canvas rec-track-wf" id="rec-track-wf" aria-hidden="true"></canvas>
       <span class="rec-played" aria-hidden="true"></span>
       {% for o in item.outages %}
       <span class="rec-gap" style="left: {{ '%.3f' | format(o.left) }}%; width: {{ '%.3f' | format(o.width) }}%" title="这 {{ '%.0f' | format(o.seconds) }} 秒没录到（切窗口等）" aria-hidden="true"></span>
       {% endfor %}
       <span class="rec-head-line" aria-hidden="true"></span>
-      {# 每个标记是一个圆，里面是事件的图标（_rec_icons.html，2026-11-21 用户要的，以前是一道颜色）。
-         挨得很近的事件合成一个标记（panel_recordings.group_marks）：画其中最要紧的那个的图标（击杀优先于击倒、助攻……）、角上写个数，悬停写出全部，点了从第一个前几秒开始放 #}
-      {% for m in item.marks %}
-      {% if m.events | length == 1 %}{% set e = m.events[0] %}
-      <button type="button" class="rec-mark {{ e.css }}" style="left: {{ '%.3f' | format(m.left) }}%" data-t="{{ m.t }}"
-              data-label="{{ m.label }}" aria-label="{{ e.label }}，{{ e.clock }}，从前 {{ lead }} 秒开始放">{{ ev_icon(e.css, 13) }}</button>
-      {% else %}
-      <button type="button" class="rec-mark rec-mark-group {{ m.css }}" style="left: {{ '%.3f' | format(m.left) }}%" data-t="{{ m.t }}"
-              data-label="{{ m.label }}"
-              aria-label="{{ m.events | length }} 个事件：{% for e in m.events %}{{ e.label }} {{ e.clock }}{{ '，' if not loop.last }}{% endfor %}；从前 {{ lead }} 秒开始放">
-        {{ ev_icon(m.css, 13) }}
-        <span class="rec-mark-count num" aria-hidden="true">{{ m.events | length }}</span>
-      </button>
-      {% endif %}
-      {% endfor %}
+      {{ render_marks(item.marks) }}
     </div>
     {% if edit %}
-    {# 独立剪辑轨：与上方事件时间轴左右像素严格对齐，打开快速剪辑时显示；空白处拖拉选段，选中段可直接拖动左右把手或平移 #}
+    {# 全片综合剪辑轨：打开快速剪辑时原地取代上方普通时间轴（零位移、零双轨割裂），上沿挂载事件标记针、轨内满高呈现音轨波形与选区；空白处拖拉选段、轻点跳播，选中段可拖左右边缘或进下方微调条精修 #}
     <div class="rec-lane-wrap" id="rec-lane-wrap" hidden>
       <div class="rec-lane" id="rec-lane" role="region" aria-label="剪辑轨：按住拖拉添加片段，点击片段选中微调">
-        <span class="rec-lane-hint" id="rec-lane-hint" aria-hidden="true">在此按住拖拉选一段，或点下方“添加当前片段”</span>
+        <canvas class="rec-wf-canvas rec-lane-wf" id="rec-lane-wf" aria-hidden="true"></canvas>
+        <span class="rec-lane-played" id="rec-lane-played" aria-hidden="true"></span>
+        {% for o in item.outages %}
+        <span class="rec-gap" style="left: {{ '%.3f' | format(o.left) }}%; width: {{ '%.3f' | format(o.width) }}%" title="这 {{ '%.0f' | format(o.seconds) }} 秒没录到（切窗口等）" aria-hidden="true"></span>
+        {% endfor %}
+        <div class="rec-lane-marks" id="rec-lane-marks">{{ render_marks(item.marks) }}</div>
+        <span class="rec-lane-hint" id="rec-lane-hint" aria-hidden="true"><span class="rec-lane-hint-pill">在此按住拖拉选一段，或点下方“添加当前片段”</span></span>
         <span class="rec-lane-head" id="rec-lane-head" aria-hidden="true"></span>
       </div>
     </div>
     {% endif %}
-    <div class="rec-ticks num" aria-hidden="true"><span>0:00</span><span id="rec-now">0:00</span><span>{{ item.clock }}</span></div>
+    <div class="rec-ticks num" aria-hidden="true"><span>0:00</span><span class="rec-ticks-mid"><span id="rec-now">0:00</span><span class="rec-wf-status" id="rec-wf-status" role="status" aria-live="polite" hidden> · 波形生成中…</span></span><span>{{ item.clock }}</span></div>
   </div>
 
 {% include "_recordings_watch_edit.html" %}
@@ -166,16 +179,124 @@
   // 记下看的是哪一局（整局和它的高光片段是同一张卡片）：回到列表时停在原来翻到的地方、滚到这一局（recordings.html）
   try { sessionStorage.setItem("evo-rec-watched", {{ item.group | tojson }}); } catch (e) {}
 </script>
+<script src="{{ url_for('static', filename='recording_waveform.js', v=asset_tag) }}"></script>
 <script>
   (function () {
     var video = document.getElementById("rec-video");
     var box = document.getElementById("rec-timeline");
     var track = document.getElementById("rec-track");
+    var trackWf = document.getElementById("rec-track-wf");
+    var wfStatusEl = document.getElementById("rec-wf-status");
     var played = track.querySelector(".rec-played");
     var head = track.querySelector(".rec-head-line");
     var now = document.getElementById("rec-now");
     var lead = parseFloat(box.dataset.lead) || 0;
     var duration = parseFloat(box.dataset.duration) || 0;
+    var wfApi = window.EvoRecordingWaveform || null;
+    // 页面级共享波形状态：主时间轴、全片综合剪辑轨与局部微调条共用同一份峰值与未来音频模型叠加层（零重复抽流）
+    var wf = { status: "idle", data: null, overlays: null, candidates: null, abort: null, raf: 0 };
+    var onWaveformPaint = null, onWaveformStatus = null;
+
+    function syncWaveformStatus() {
+      if (wfStatusEl) wfStatusEl.hidden = wf.status !== "loading";
+      if (onWaveformStatus) onWaveformStatus(wf.status);
+    }
+    function paintTrackWaveform() {
+      if (!wfApi || !trackWf) return;
+      var dur = length();
+      if (track.hidden || wf.status !== "ready" || !wf.data || !(dur > 0)) {
+        wfApi.clearWaveform(trackWf);
+        return;
+      }
+      wfApi.paintTimelineTrack(trackWf, {
+        wave: wf.data,
+        view: { lo: 0, hi: dur },
+        segments: [],
+        topZoneCss: 4,
+        overlays: wf.overlays,
+        candidates: wf.candidates
+      });
+    }
+    function paintAllWaveforms() {
+      paintTrackWaveform();
+      if (onWaveformPaint) onWaveformPaint(wf);
+    }
+    function scheduleWaveformPaint() {
+      if (!wfApi || wf.raf) return;
+      wf.raf = requestAnimationFrame(function () {
+        wf.raf = 0;
+        paintAllWaveforms();
+      });
+    }
+    function ensureWaveform() {
+      if (!wfApi || wf.status !== "idle" || !box.dataset.waveformUrl) return;
+      wf.status = "loading";
+      syncWaveformStatus();
+      var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      wf.abort = ctrl;
+      var opts = { headers: { "X-Evo-Fetch": "1" }, cache: "no-store" };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(box.dataset.waveformUrl, opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (wf.abort !== ctrl) return;
+          wf.abort = null;
+          if (!data || !data.ok) {
+            wf.status = "unavailable";
+            wf.data = null;
+            syncWaveformStatus();
+            paintAllWaveforms();
+            return;
+          }
+          var peaks = wfApi.decodePeaksBase64(data.peaks);
+          var step = parseFloat(data.step);
+          var dur = parseFloat(data.duration);
+          if (!peaks || !(step > 0)) {
+            wf.status = "unavailable";
+            wf.data = null;
+            syncWaveformStatus();
+            paintAllWaveforms();
+            return;
+          }
+          wf.data = { peaks: peaks, step: step, duration: isFinite(dur) && dur > 0 ? dur : peaks.length * step };
+          wf.status = "ready";
+          syncWaveformStatus();
+          scheduleWaveformPaint();
+        })
+        .catch(function () {
+          if (wf.abort !== ctrl) return;
+          wf.abort = null;
+          wf.status = "unavailable";
+          wf.data = null;
+          syncWaveformStatus();
+          paintAllWaveforms();
+        });
+    }
+    function cancelWaveform() {
+      if (wf.status !== "loading") return;
+      wf.status = "idle";
+      var ctrl = wf.abort;
+      wf.abort = null;
+      if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+      syncWaveformStatus();
+      if (box.dataset.waveformCancelUrl && navigator.sendBeacon) {
+        var body = new FormData();
+        body.append("token", box.dataset.token);
+        body.append("v", box.dataset.v);
+        try { navigator.sendBeacon(box.dataset.waveformCancelUrl, body); } catch (e) {}
+      }
+    }
+    window.addEventListener("pagehide", cancelWaveform);
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(scheduleWaveformPaint).observe(box);
+    } else {
+      window.addEventListener("resize", scheduleWaveformPaint);
+    }
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(scheduleWaveformPaint).observe(document.documentElement, {
+        attributes: true, attributeFilter: ["data-theme"]
+      });
+    }
 
     function clock(s) {
       s = Math.max(0, Math.floor(s));
@@ -217,7 +338,9 @@
     video.addEventListener("loadedmetadata", function () {
       if (box.dataset.start) jump(parseFloat(box.dataset.start), false);
       paint();
+      scheduleWaveformPaint();
     });
+    ensureWaveform();
     // 点事件（时间轴上的标记、下面的列表）：从它前几秒开始放
     document.querySelectorAll(".rec-mark, .rec-event").forEach(function (b) {
       b.addEventListener("click", function (e) {
