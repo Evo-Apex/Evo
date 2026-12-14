@@ -155,10 +155,11 @@ def clean_event(raw):
         return None
     if raw.get("type") not in TYPES or start is None or end is None or end <= start or not isinstance(teams, list):
         return None
-    names = []
+    names, seen = [], set()
     for team in teams:
         team = _text(team, 40)
-        if team is not None and team not in names:
+        if team is not None and team not in seen:  # 用 set 判重：以前是 `team not in names` 线性查，
+            seen.add(team)                          # teams 不封顶时是二次方（80000 个能跑 70 秒，2026-12-06）
             names.append(team)
     event = {"id": eid, "name": name, "type": raw["type"], "stage": stage, "start": start.isoformat(),
              "end": end.isoformat(), "teams": names[:60]}
@@ -274,13 +275,37 @@ def _fetch_routed(url=None, timeout=TIMEOUT):
     return clean(data), via
 
 
+_MEM_CACHE = None  # ((path_str, mtime_ns, size), parsed_dict)
+
+
 def cached():
-    """上次存下的：{"fetched_at", "data", "via"}；没有、坏了返回 None。"""
+    """上次存下的：{"fetched_at", "data", "via"}；没有、坏了返回 None。按文件 mtime+size 复用内存解析结果。"""
+    global _MEM_CACHE
     try:
+        st = CACHE_PATH.stat()
+        key = (str(CACHE_PATH), st.st_mtime_ns, st.st_size)
+        if _MEM_CACHE is not None and _MEM_CACHE[0] == key:
+            return _MEM_CACHE[1]
         saved = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        return {"fetched_at": float(saved["fetched_at"]), "data": clean(saved["data"]), "via": saved.get("via")}
+        parsed = {"fetched_at": float(saved["fetched_at"]), "data": clean(saved["data"]), "via": saved.get("via")}
+        _MEM_CACHE = (key, parsed)
+        return parsed
     except (OSError, ValueError, KeyError, TypeError, EsportsError):
         return None
+
+
+def _write_cache(now, data, via):
+    global _MEM_CACHE
+    try:  # 先写临时文件再换过去，写到一半断电也不会留下半个文件
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temp = CACHE_PATH.with_suffix(".tmp")
+        temp.write_text(json.dumps({"fetched_at": now, "data": data, "via": via}, ensure_ascii=False), encoding="utf-8")
+        temp.replace(CACHE_PATH)
+        st = CACHE_PATH.stat()
+        _MEM_CACHE = ((str(CACHE_PATH), st.st_mtime_ns, st.st_size),
+                      {"fetched_at": now, "data": data, "via": via})
+    except OSError:
+        pass
 
 
 def get(force=False, fresh=FRESH_SECONDS):
@@ -297,13 +322,7 @@ def get(force=False, fresh=FRESH_SECONDS):
         return {"data": saved["data"] if saved else None, "ok": False, "error": str(e),
                 "fetched_at": saved["fetched_at"] if saved else None}
     now = time.time()
-    try:  # 先写临时文件再换过去，写到一半断电也不会留下半个文件
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_suffix(".tmp")
-        temp.write_text(json.dumps({"fetched_at": now, "data": data, "via": via}, ensure_ascii=False), encoding="utf-8")
-        temp.replace(CACHE_PATH)
-    except OSError:
-        pass
+    _write_cache(now, data, via)
     return {"data": data, "ok": True, "error": None, "fetched_at": now}
 
 

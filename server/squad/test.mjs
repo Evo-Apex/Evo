@@ -390,6 +390,26 @@ DB.run("DELETE FROM mails");
 const cqApp = DB.one("SELECT id FROM applications WHERE player = ? AND state = 'pending'", `a:${q.id}`).id;
 await post(`/v1/applications/${cqApp}/withdraw`, q);
 check((await post(`/v1/cars/${cq.json.car.id}/join`, q, { seat: seat("19019") })).json.applied, "发信出错：申请照样成功");
+
+// 2026-12-06：一辆车上同时挂着的申请有上限（以前只限"每个人挂几个"——换一把 43 位随机钥匙就是新玩家，
+// 1000 个钥匙各申请一次就能把车主的 /v1/me 灌成 187 KB，还会把"发车了"的通知挤到后面）
+{
+  const flooder = ACCOUNT.add("flood@example.com", "车主");
+  const made = await post("/v1/cars", flooder, { ...base, mode: "duos", join: "apply",
+    start: now + 40 * HOUR - (now % (15 * MIN)), seat: seat("70707") });
+  const carId = made.json.car.id;
+  let accepted = 0;
+  let refused = null;
+  for (let i = 0; i < s.MAX_PENDING_PER_CAR + 5; i += 1) {
+    const r = await post(`/v1/cars/${carId}/join`, anon(), { seat: seat(`8${String(i).padStart(4, "0")}`) });
+    if (r.json.ok) accepted += 1;
+    else if (refused === null) refused = r;
+  }
+  const listed = (await me(flooder)).cars.find((c) => c.id === carId);
+  check(accepted === s.MAX_PENDING_PER_CAR && refused?.status === 409 && refused?.json.error === "full"
+    && listed.applications.length === s.MAX_PENDING_PER_CAR,
+    `一辆车上挂着的申请有上限：收了 ${accepted} 条，第 ${accepted + 1} 条被拒（车主看得到 ${listed.applications.length} 条）`);
+}
 MAIL.broken = false;
 console.error = quiet;
 
@@ -686,6 +706,148 @@ check(raceJoin.status === 409 && raceJoin.json.error === "full"
 
 check(DB.one("SELECT COUNT(*) AS n FROM applications WHERE state = 'accepting'").n === 0,
   "所有场景结束后不残留临时状态 accepting");
+
+// 10) 1/3 即时车两人并发自由上车：后落座者重查人数并立即发车，不会满员卡在 open
+{
+  const ownFull = ACCOUNT.add("own-full@example.com", "满员车主");
+  const jA = ACCOUNT.add("ja-full@example.com", "并发甲");
+  const jB = ACCOUNT.add("jb-full@example.com", "并发乙");
+  const carFull = (await post("/v1/cars", ownFull, { ...base, mode: "ranked", join: "open", seat: seat("40001") })).json.car.id;
+  let armed = true;
+  const raceEnv = {
+    ...env,
+    DB: {
+      prepare(sql) {
+        const st = DB.prepare(sql);
+        if (armed && /INSERT INTO members/i.test(sql)) {
+          const wrap = (inner) => ({
+            bind: (...a) => wrap(inner.bind(...a)),
+            async first() {
+              if (armed) {
+                armed = false;
+                await post(`/v1/cars/${carFull}/join`, jA, { seat: seat("40002") });
+              }
+              return inner.first();
+            },
+          });
+          return wrap(st);
+        }
+        return st;
+      },
+      batch: (list) => DB.batch(list),
+    },
+  };
+  const rB = await postWithEnv(`/v1/cars/${carFull}/join`, jB, { seat: seat("40003") }, raceEnv);
+  check(rB.status === 200 && rB.json.departed === true
+    && DB.one("SELECT state FROM cars WHERE id = ?", carFull).state === "departed"
+    && DB.one("SELECT COUNT(*) AS n FROM members WHERE car_id = ?", carFull).n === 3,
+    "1/3 即时车两人并发加入：满员后立即发车，不卡在 open");
+}
+
+// 11) 2/3 即时车上车期间有人退出：新占座后仅 2 人，不误发车
+{
+  const ownPart = ACCOUNT.add("own-part@example.com", "未满车主");
+  const jLeave = ACCOUNT.add("jleave@example.com", "退车人");
+  const jIn = ACCOUNT.add("jin@example.com", "进车人");
+  const carPart = (await post("/v1/cars", ownPart, { ...base, mode: "ranked", join: "open", seat: seat("41001") })).json.car.id;
+  await post(`/v1/cars/${carPart}/join`, jLeave, { seat: seat("41002") });
+  let armed = true;
+  const raceEnv = {
+    ...env,
+    DB: {
+      prepare(sql) {
+        const st = DB.prepare(sql);
+        if (armed && /INSERT INTO members/i.test(sql)) {
+          const wrap = (inner) => ({
+            bind: (...a) => wrap(inner.bind(...a)),
+            async first() {
+              if (armed) {
+                armed = false;
+                await post(`/v1/cars/${carPart}/leave`, jLeave);
+              }
+              return inner.first();
+            },
+          });
+          return wrap(st);
+        }
+        return st;
+      },
+      batch: (list) => DB.batch(list),
+    },
+  };
+  const rIn = await postWithEnv(`/v1/cars/${carPart}/join`, jIn, { seat: seat("41003") }, raceEnv);
+  check(rIn.status === 200 && rIn.json.departed === false
+    && DB.one("SELECT state FROM cars WHERE id = ?", carPart).state === "open"
+    && DB.one("SELECT COUNT(*) AS n FROM members WHERE car_id = ?", carPart).n === 2,
+    "2/3 即时车加入瞬间有人下车：车内仅 2 人不提前发车");
+  await post(`/v1/cars/${carPart}/leave`, jIn);
+  await post(`/v1/cars/${carPart}/leave`, ownPart);
+}
+
+// 12) 并发重复评分与并发改 0 分：rating_sum / rating_n 原子更新，不重复加减、不变负
+{
+  const ownR = ACCOUNT.add("own-rate@example.com", "评车主");
+  const targetR = ACCOUNT.add("tgt-rate@example.com", "被评人");
+  const carR = (await post("/v1/cars", ownR, { ...base, mode: "duos", join: "open", seat: seat("42001") })).json.car.id;
+  await post(`/v1/cars/${carR}/join`, targetR, { seat: seat("42002") });
+  const r1 = await postWithEnv(`/v1/cars/${carR}/rate`, ownR, { slot: 2, value: 5 },
+    withBeforeBatch(() => post(`/v1/cars/${carR}/rate`, ownR, { slot: 2, value: 5 })));
+  check(r1.status === 200 && row(targetR).rating_sum === 5 && row(targetR).rating_n === 1,
+    "并发两次评 5 分：rating_sum=5、rating_n=1，不重复累加");
+  const r2 = await postWithEnv(`/v1/cars/${carR}/rate`, ownR, { slot: 2, value: 0 },
+    withBeforeBatch(() => post(`/v1/cars/${carR}/rate`, ownR, { slot: 2, value: 0 })));
+  check(r2.status === 200 && row(targetR).rating_sum === 0 && row(targetR).rating_n === 0,
+    "并发两次改为 0 分：rating_sum=0、rating_n=0，不扣成负数");
+}
+
+// 13) 下车 / 踢人与发车并发：已发车后不删成员、不拉黑，返回 409 closed
+{
+  const ownLk = ACCOUNT.add("own-lk@example.com", "发车车主");
+  const memLk = ACCOUNT.add("mem-lk@example.com", "发车队员");
+  const memLk2 = ACCOUNT.add("mem-lk2@example.com", "补位队员");
+  const carLk = (await post("/v1/cars", ownLk, { ...base, mode: "ranked", join: "open", seat: seat("43001") })).json.car.id;
+  await post(`/v1/cars/${carLk}/join`, memLk, { seat: seat("43002") });
+  let armedLeave = true;
+  const leaveRaceEnv = {
+    ...env,
+    DB: {
+      prepare(sql) {
+        const st = DB.prepare(sql);
+        if (armedLeave && /DELETE FROM members/i.test(sql)) {
+          const wrap = (inner) => ({
+            bind: (...a) => wrap(inner.bind(...a)),
+            async run() {
+              if (armedLeave) {
+                armedLeave = false;
+                await post(`/v1/cars/${carLk}/join`, memLk2, { seat: seat("43003") });
+              }
+              return inner.run();
+            },
+          });
+          return wrap(st);
+        }
+        return st;
+      },
+      batch: (list) => DB.batch(list),
+    },
+  };
+  const rLeave = await postWithEnv(`/v1/cars/${carLk}/leave`, memLk, {}, leaveRaceEnv);
+  check(rLeave.status === 409 && rLeave.json.error === "closed"
+    && DB.one("SELECT COUNT(*) AS n FROM members WHERE car_id = ?", carLk).n === 3,
+    "下车与发车并发：返回 409 closed，不删已发车成员");
+
+  const ownK = ACCOUNT.add("own-kick@example.com", "踢人车主");
+  const memK1 = ACCOUNT.add("mem-k1@example.com", "被踢队员");
+  const memK2 = ACCOUNT.add("mem-k2@example.com", "补位踢人");
+  const carK = (await post("/v1/cars", ownK, { ...base, mode: "ranked", join: "open", seat: seat("44001") })).json.car.id;
+  await post(`/v1/cars/${carK}/join`, memK1, { seat: seat("44002") });
+  const rKick = await postWithEnv(`/v1/cars/${carK}/kick`, ownK, { slot: 2 },
+    withBeforeBatch(() => post(`/v1/cars/${carK}/join`, memK2, { seat: seat("44003") })));
+  check(rKick.status === 409 && rKick.json.error === "closed"
+    && DB.one("SELECT COUNT(*) AS n FROM members WHERE car_id = ?", carK).n === 3
+    && !DB.one("SELECT 1 AS x FROM car_blocks WHERE car_id = ? AND player = ?", carK, playerKey(memK1)),
+    "踢人与发车并发：返回 409 closed，不删成员也不误拉黑");
+}
 
 console.log(failed ? `\n${failed} 项没通过` : "\n全部通过");
 process.exit(failed ? 1 : 0);

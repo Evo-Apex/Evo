@@ -18,7 +18,6 @@ import http.server
 import io
 import json
 import os
-import sys
 import tempfile
 import threading
 import urllib.parse
@@ -27,8 +26,9 @@ from pathlib import Path
 
 from fake_game import report  # 统一的 ✅ / ❌ 输出（也把输出改成 UTF-8）
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import pool_sync  # noqa: E402
 
 os.environ["no_proxy"] = "127.0.0.1,localhost"

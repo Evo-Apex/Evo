@@ -15,6 +15,7 @@ import winreg
 from ctypes import wintypes
 from pathlib import Path
 
+import pc_info
 from capture import GPU_PREF_NAMES, gpu_preference
 from game_aspect import AUTO, CHOICES, SETTING_KEY, from_video_config, read_video_config
 from game_detect import GAME_PROCESSES, processes
@@ -39,158 +40,16 @@ VIDEO_KEYS = {"setting.defaultres": "宽", "setting.defaultresheight": "高", "s
 LAYERS_KEY = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"  # 右键 exe → 属性 → 兼容性
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # Evo 的开机自启（见 autostart.py）
 EVO_RUN_VALUE = "Evo Tracker"
-GPU_VENDORS = {0x10DE: "NVIDIA", 0x1002: "AMD", 0x8086: "Intel", 0x1414: "微软，软件模拟的"}
+GPU_VENDORS = pc_info.GPU_VENDORS
 LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Evo"  # 同 paths.LOCAL_DIR
 DATA_NAME = "Evo Tracker Data"  # 同 paths.DATA_NAME
 POINTER_NAME = "data_location.txt"
 
 
-# ---------- 显示器（Windows 的显示设置，只读） ----------
+# ---------- 显示器（Windows 的显示设置，只读，复用 pc_info） ----------
 
-class _LUID(ctypes.Structure):
-    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
-
-
-class _RATIONAL(ctypes.Structure):
-    _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
-
-
-class _PATH_SOURCE(ctypes.Structure):
-    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
-                ("statusFlags", ctypes.c_uint32)]
-
-
-class _PATH_TARGET(ctypes.Structure):
-    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
-                ("outputTechnology", ctypes.c_uint32), ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32),
-                ("refreshRate", _RATIONAL), ("scanLineOrdering", ctypes.c_uint32), ("targetAvailable", wintypes.BOOL),
-                ("statusFlags", ctypes.c_uint32)]
-
-
-class _PATH(ctypes.Structure):
-    _fields_ = [("sourceInfo", _PATH_SOURCE), ("targetInfo", _PATH_TARGET), ("flags", ctypes.c_uint32)]
-
-
-class _MODE(ctypes.Structure):  # DISPLAYCONFIG_MODE_INFO：只占位（64 字节），不读里面的内容
-    _fields_ = [("infoType", ctypes.c_uint32), ("id", ctypes.c_uint32), ("adapterId", _LUID),
-                ("data", ctypes.c_uint64 * 6)]
-
-
-class _HEADER(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32), ("adapterId", _LUID), ("id", ctypes.c_uint32)]
-
-
-class _SOURCE_NAME(ctypes.Structure):
-    _fields_ = [("header", _HEADER), ("viewGdiDeviceName", ctypes.c_wchar * 32)]
-
-
-class _TARGET_NAME(ctypes.Structure):
-    _fields_ = [("header", _HEADER), ("flags", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32),
-                ("edidManufactureId", ctypes.c_uint16), ("edidProductCodeId", ctypes.c_uint16),
-                ("connectorInstance", ctypes.c_uint32), ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
-                ("monitorDevicePath", ctypes.c_wchar * 128)]
-
-
-class _COLOR_INFO(ctypes.Structure):  # DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO；_2（Windows 11 24H2 起）多一项 activeColorMode
-    _fields_ = [("header", _HEADER), ("value", ctypes.c_uint32), ("colorEncoding", ctypes.c_uint32),
-                ("bitsPerColorChannel", ctypes.c_uint32), ("activeColorMode", ctypes.c_uint32)]
-
-
-class _MONITORINFOEXW(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
-                ("dwFlags", wintypes.DWORD), ("szDevice", ctypes.c_wchar * 32)]
-
-
-QDC_ONLY_ACTIVE_PATHS = 2
-GET_SOURCE_NAME, GET_TARGET_NAME, GET_COLOR_INFO, GET_COLOR_INFO_2 = 1, 2, 9, 15
-COLOR_MODE_HDR = 2
-_MONITORENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
-                                      wintypes.LPARAM)
-
-_user32 = ctypes.WinDLL("user32")
-_user32.GetDisplayConfigBufferSizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
-                                                ctypes.POINTER(ctypes.c_uint32)]
-_user32.QueryDisplayConfig.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
-                                       ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_void_p]
-_user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
-_user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, _MONITORENUMPROC, wintypes.LPARAM]
-_user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
-
-
-def _hdr(target):
-    """一个显示器的 HDR 状态：{"hdr": "开" / "关（支持 HDR）" / "不支持" / ..., "bits": 每种颜色几位}。"""
-    info = _COLOR_INFO()
-    info.header = _HEADER(GET_COLOR_INFO_2, ctypes.sizeof(_COLOR_INFO), target.adapterId, target.id)
-    if _user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:  # Windows 11 24H2 起：分得清 HDR 和自动颜色管理
-        supported = bool(info.value & (1 << 4))
-        text = "开" if info.activeColorMode == COLOR_MODE_HDR else ("关（支持 HDR）" if supported else "不支持")
-        return {"hdr": text, "bits": info.bitsPerColorChannel}
-    info = _COLOR_INFO()
-    info.header = _HEADER(GET_COLOR_INFO, ctypes.sizeof(_COLOR_INFO) - 4, target.adapterId, target.id)
-    if _user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:
-        supported, enabled = bool(info.value & 1), bool(info.value & 2)
-        text = "开" if enabled else ("关（支持 HDR）" if supported else "不支持")
-        return {"hdr": text, "bits": info.bitsPerColorChannel}
-    return {"hdr": "读不到", "bits": None}
-
-
-def display_paths():
-    """Windows 显示设置里正在用的显示器：{"\\\\.\\DISPLAY1": {"name": 显示器型号, "refresh": 刷新率, "hdr", "bits"}}。"""
-    n_paths, n_modes = ctypes.c_uint32(), ctypes.c_uint32()
-    if _user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), ctypes.byref(n_modes)):
-        raise OSError("GetDisplayConfigBufferSizes 失败")
-    paths = (_PATH * max(1, n_paths.value))()
-    modes = (_MODE * max(1, n_modes.value))()
-    if _user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths, ctypes.byref(n_modes), modes,
-                                  None):
-        raise OSError("QueryDisplayConfig 失败")
-    found = {}
-    for path in paths[:n_paths.value]:
-        source = _SOURCE_NAME()
-        source.header = _HEADER(GET_SOURCE_NAME, ctypes.sizeof(_SOURCE_NAME), path.sourceInfo.adapterId,
-                                path.sourceInfo.id)
-        if _user32.DisplayConfigGetDeviceInfo(ctypes.byref(source)):
-            continue
-        target = _TARGET_NAME()
-        target.header = _HEADER(GET_TARGET_NAME, ctypes.sizeof(_TARGET_NAME), path.targetInfo.adapterId,
-                                path.targetInfo.id)
-        name = target.monitorFriendlyDeviceName if not _user32.DisplayConfigGetDeviceInfo(ctypes.byref(target)) else ""
-        rate = path.targetInfo.refreshRate
-        found[source.viewGdiDeviceName] = {"name": name or None,
-                                           "refresh": round(rate.Numerator / rate.Denominator, 2) if rate.Denominator else None,
-                                           **_hdr(path.targetInfo)}
-    return found
-
-
-def monitors():
-    """每个显示器：[{"device": "\\\\.\\DISPLAY1", "rect": [左, 上, 右, 下], "primary": 是不是主显示器, "scale": 缩放（%）,
-    "name", "refresh", "hdr", "bits"}]。坐标是实际像素（dxcam 已经把本程序设成认得清缩放）。"""
-    shcore = ctypes.WinDLL("shcore")
-    shcore.GetDpiForMonitor.argtypes = [wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(wintypes.UINT),
-                                        ctypes.POINTER(wintypes.UINT)]
-    found = []
-
-    def callback(hmon, _hdc, _rect, _data):
-        info = _MONITORINFOEXW()
-        info.cbSize = ctypes.sizeof(info)
-        if not _user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
-            return True
-        dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
-        scale = round(dpi_x.value / 96 * 100) if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x),
-                                                                        ctypes.byref(dpi_y)) == 0 else None
-        r = info.rcMonitor
-        found.append({"device": info.szDevice, "rect": [r.left, r.top, r.right, r.bottom],
-                      "primary": bool(info.dwFlags & 1), "scale": scale})
-        return True
-
-    _user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(callback), 0)
-    try:
-        extra = display_paths()
-    except OSError:
-        extra = {}
-    for mon in found:
-        mon.update(extra.get(mon["device"], {"name": None, "refresh": None, "hdr": "读不到", "bits": None}))
-    return found
+display_paths = pc_info.display_paths
+monitors = pc_info.monitors
 
 
 # ---------- Apex 的设置（只读）、开着的软件 ----------
@@ -300,18 +159,7 @@ def find_evo_data_dirs(exes=None, local_dir=None):
     return found
 
 
-def gpus():
-    """电脑上所有的显卡（DXGI 看到的，包括没接显示器的）：["名字（厂商）", ...]。dxcam 只列接着显示器的那块；
-    双显卡的笔记本上，程序跑在哪块显卡上，屏幕就算在哪块上（见 capture.py），所以要另外列全。"""
-    from dxcam._libs.dxgi import DXGI_ADAPTER_DESC1
-    from dxcam.util.io import enum_dxgi_adapters
-
-    names = []
-    for adapter in enum_dxgi_adapters():
-        desc = DXGI_ADAPTER_DESC1()
-        adapter.GetDesc1(ctypes.byref(desc))
-        names.append(f"{desc.Description}（{GPU_VENDORS.get(desc.VendorId, f'厂商 {desc.VendorId:#06x}')}）")
-    return names
+gpus = pc_info.gpu_labels
 
 
 def gpu_preferences(exes):
@@ -391,19 +239,7 @@ def collect_info(dxcam_mod, camera, notes, evo_dirs, version="-"):
     return info
 
 
-def _monitor_line(index, mon):
-    left, top, right, bottom = mon["rect"]
-    parts = [f"{right - left}×{bottom - top}", f"位置 ({left}, {top})"]
-    if mon.get("refresh"):
-        parts.append(f"刷新率 {mon['refresh']:g} Hz")
-    if mon.get("scale"):
-        parts.append(f"缩放 {mon['scale']}%")
-    parts.append(f"HDR {mon.get('hdr', '读不到')}")
-    if mon.get("bits"):
-        parts.append(f"每种颜色 {mon['bits']} 位")
-    name = f"「{mon['name']}」" if mon.get("name") else ""
-    primary = "（主显示器）" if mon["primary"] else ""
-    return f"  屏幕 {index}：{mon['device']}{name}{primary}：{'，'.join(parts)}"
+_monitor_line = pc_info.format_monitor_line
 
 
 def render_info(info):

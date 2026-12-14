@@ -101,6 +101,25 @@ def unit_checks(tmp):
         and obs_engine.pick_encoder(rules, "av1", found) == ("h264", "obs_nvenc_h264_tex")
         and obs_engine.pick_encoder(rules, "av1", ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex"]) == ("av1", "obs_nvenc_av1_tex")
         and obs_engine.pick_encoder(rules, "h264", ["obs_x264", "ffmpeg_svt_av1"])[1] is None)
+    # H.265（2026-12-09 加的）：三家都能挑到；显卡编不了时和 AV1 一样改回 H.264，不要整局不录
+    out["挑编码器：H.265 三家都能挑到（N 卡 / A 卡 / Intel），显卡编不了时改回 H.264"] = (
+        obs_engine.pick_encoder(rules, "hevc", ["obs_nvenc_hevc_tex", "h264_texture_amf"]) == ("hevc", "obs_nvenc_hevc_tex")
+        and obs_engine.pick_encoder(rules, "hevc", ["h265_texture_amf", "obs_x264"]) == ("hevc", "h265_texture_amf")
+        and obs_engine.pick_encoder(rules, "hevc", ["obs_qsv11_hevc"]) == ("hevc", "obs_qsv11_hevc")
+        and obs_engine.pick_encoder(rules, "hevc", found) == ("h264", "obs_nvenc_h264_tex")
+        and obs_engine.pick_encoder(rules, "hevc", ["obs_x264"])[1] is None)
+    hevc_nv = obs_engine.encoder_settings(rules, "obs_nvenc_hevc_tex", 4200)
+    hevc_amd = obs_engine.encoder_settings(rules, "h265_texture_amf", 4200)
+    hevc_intel = obs_engine.encoder_settings(rules, "obs_qsv11_hevc", 4200)
+    custom_hevc = obs_engine.encoder_settings({"b_frames": {"nvenc": 3}, "b_frames_hevc": {"nvenc": 2}}, "obs_nvenc_hevc_tex", 4200)
+    out["H.265 的编码器设置：B 帧由 config 的 b_frames_hevc 覆盖（N 卡设为 0 兼容 GTX 900/10 系，A 卡仍为 2、Intel 为 0）"] = (
+        hevc_nv["preset"] == "p4" and hevc_nv["bf"] == 0 and hevc_nv["max_bitrate"] == 6300
+        and hevc_amd["preset"] == "balanced" and hevc_amd["bf"] == 2
+        and hevc_intel["bf"] == 0 and custom_hevc["bf"] == 2)
+    h264_rate = recorder.bitrate(rules, 1920, 1080, 60, "h264", "standard")
+    hevc_rate = recorder.bitrate(rules, 1920, 1080, 60, "hevc", "standard")
+    out[f"H.265 的码率系数 0.75：同样画质 {hevc_rate / 1e6:.1f} Mbps，是 H.264 {h264_rate / 1e6:.1f} Mbps 的四分之三"] = (
+        hevc_rate == int(1920 * 1080 * 60 * 0.045 * 0.75) and abs(hevc_rate / h264_rate - 0.75) < 1e-9)
     amd_only = ["h264_texture_amf", "h265_texture_amf", "obs_x264"]  # 反馈版 #102：N 卡驱动太旧，OBS 只列出核显的 AMF
     out["挑编码器跟着 OBS 用的显卡（#102）：OBS 在 N 卡上时不用核显的 AMD、Intel 编码器；OBS 在 A 卡 / Intel 上照用；"
         "N 卡编码器哪种都用；不知道 OBS 用哪块时照旧"] = (
@@ -122,9 +141,57 @@ def unit_checks(tmp):
     nv = obs_engine.encoder_settings(rules, "obs_nvenc_h264_tex", 5600)
     amd = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600)
     intel = obs_engine.encoder_settings(rules, "obs_qsv11_v2", 5600)
-    out[f"编码器的设置照 Evo 给 ffmpeg 的：N 卡 VBR p4、最高 1.5 倍、每 2 秒一个关键帧、B 帧 3；A 卡 B 帧 2；Intel 不开（{nv}）"] = (
-        nv["rate_control"] == "VBR" and nv["preset2"] == "p4" and nv["bitrate"] == 5600 and nv["max_bitrate"] == 8400
+    out[f"编码器的设置照 Evo 给 ffmpeg 的：N 卡 VBR preset p4（OBS 33 读 preset 不读 preset2）、前瞻关、AQ 默认关、最高 1.5 倍、"
+        f"每 2 秒一个关键帧、B 帧 3；A 卡 B 帧 2；Intel 不开（{nv}）"] = (
+        nv["rate_control"] == "VBR" and nv["preset"] == "p4" and nv["preset2"] == "p4" and nv["lookahead"] is False
+        and nv["adaptive_quantization"] is False and "psycho_aq" not in nv
+        and nv["bitrate"] == 5600 and nv["max_bitrate"] == 8400
         and nv["keyint_sec"] == 2 and nv["bf"] == 3 and amd["bf"] == 2 and amd["preset"] == "balanced" and intel["bf"] == 0)
+    # AMF 的额外参数走 ffmpeg_opts 字符串（2026-12-09，照 OBS 33 的 texture-amf.cpp 和 amf-options wiki）：
+    # 顶层只认 rate_control / bitrate / cqp / preset / keyint_sec / pre_analysis / profile / bf；
+    # 其余参数放进 ffmpeg_opts，键名是全小写下划线（enforce_hrd=true vbaq=true），且不传 usage=transcoding（OBS 已设过，
+    # 再设会把码率、帧数、关键帧冲回默认值）；驼峰顶层键会被当 AMF 原生属性透传、回 AMF_INVALID_ARG。profile_tier 只有 H.265 认。
+    amf_h264 = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600, quality="high")
+    amf_h265 = obs_engine.encoder_settings(rules, "h265_texture_amf", 5600, quality="high")
+    out["AMF 参数走 ffmpeg_opts（小写下划线且不含 usage=transcoding）：H.265 多拼 profile_tier，H.264 不传；不再有驼峰顶层键"] = (
+        "enforce_hrd=true" in amf_h264["ffmpeg_opts"] and "vbaq=true" in amf_h264["ffmpeg_opts"]
+        and "usage=" not in amf_h264["ffmpeg_opts"] and "profile_tier" not in amf_h264["ffmpeg_opts"]
+        and "profile_tier=main" in amf_h265["ffmpeg_opts"] and "usage=" not in amf_h265["ffmpeg_opts"]
+        and "ffmpeg_opts_hevc" not in amf_h265 and "ffmpeg_opts_hevc" not in amf_h264
+        and not any(k in amf_h265 for k in ("EnableVBAQ", "HevcEnableVBAQ", "Tier"))
+        and amf_h265["preset"] == "quality")
+    amf_best = obs_engine.encoder_settings(rules, "h265_texture_amf", 5600, quality="best")
+    amf_best_h264 = obs_engine.encoder_settings(rules, "h264_texture_amf", 5600, quality="best")
+    out["AMF 很高档试 Pre-Analysis 只给 H.265：走 ffmpeg_opts 的 HevcEnablePreAnalysis（顶层 pre_analysis 会让编码器 "
+        "AMF_NOT_INITIALIZED、整段 0 帧），H.264 不串这个键；PA 和 VBAQ 互斥，所以那档 vbaq=false"] = (
+        "HevcEnablePreAnalysis=true" in amf_best["ffmpeg_opts"] and "vbaq=false" in amf_best["ffmpeg_opts"]
+        and "profile_tier=main" in amf_best["ffmpeg_opts"] and amf_best["pre_analysis"] is False
+        and "HevcEnablePreAnalysis" not in amf_best_h264["ffmpeg_opts"]
+        and amf_h265["pre_analysis"] is False and "vbaq=true" in amf_h265["ffmpeg_opts"]
+        and all("usage=" not in obs_engine.encoder_settings(rules, enc, 5600, quality=q)["ffmpeg_opts"]
+                for enc in ("h264_texture_amf", "h265_texture_amf") for q in ("small", "standard", "high", "best", "custom")))
+    av1_amf_by_q = {q: obs_engine.encoder_settings(rules, "av1_texture_amf", 5600, quality=q)
+                    for q in ("small", "standard", "high", "best", "custom")}
+    out[f"AMF AV1 全 5 档仅传 enforce_hrd，不传 usage 与 AVC/HEVC 专用键且不泄漏内部键（{av1_amf_by_q['best']}）"] = all(
+        s.get("ffmpeg_opts") == "enforce_hrd=true"
+        and not any(bad in s["ffmpeg_opts"] for bad in ("usage", "vbaq", "filler_data", "me_quarter_pel", "profile_tier", "HevcEnablePreAnalysis"))
+        and "ffmpeg_opts_av1" not in s and "ffmpeg_opts_hevc" not in s
+        for s in av1_amf_by_q.values())
+    aq_by_q = {q: obs_engine.encoder_settings(rules, "obs_nvenc_h264_tex", 5600, quality=q)["adaptive_quantization"]
+               for q in ("small", "standard", "high", "best", "custom")}
+    out[f"N 卡 adaptive_quantization 按画质预设覆盖：标准/省空间/自定义关，高/很高开（{aq_by_q}）"] = (
+        aq_by_q == {"small": False, "standard": False, "high": True, "best": True, "custom": False})
+    # 老配置只有 preset2 / psycho_aq（旧插件的键）：兼容映射到 preset / adaptive_quantization；新键优先
+    legacy = obs_engine.encoder_settings(
+        {"obs_encoder_settings": {"nvenc": {"rate_control": "VBR", "preset2": "p4", "psycho_aq": False}}},
+        "obs_nvenc_h264_tex", 5600)
+    prefer = obs_engine.encoder_settings(
+        {"obs_encoder_settings": {"nvenc": {"preset": "p4", "preset2": "p6", "adaptive_quantization": False, "psycho_aq": True}}},
+        "obs_nvenc_h264_tex", 5600)
+    out[f"N 卡旧键兼容与新键优先：legacy=({legacy.get('preset')}, {legacy.get('adaptive_quantization')})，"
+        f"prefer=({prefer.get('preset')}, {prefer.get('adaptive_quantization')})"] = (
+        legacy["preset"] == "p4" and legacy["adaptive_quantization"] is False
+        and prefer["preset"] == "p4" and prefer["adaptive_quantization"] is False)
     out["窗口名里的 # 和 : 照 OBS 的规矩换成 #22、#3A"] = (
         obs_engine.window_spec("Apex: #1", "Respawn001", "r5apex_dx12.exe") == "Apex#3A #221:Respawn001:r5apex_dx12.exe")
 
@@ -137,6 +204,9 @@ def unit_checks(tmp):
         and plan["tracks"] == 7 and kinds == [("window_capture", True, None), ("monitor_capture", False, None),
                                               ("wasapi_process_output_capture", True, 3), ("wasapi_input_capture", True, 5)]
         and plan["sources"][3]["volume"] == 0.5 and plan["track_names"] == {1: "混音", 2: "游戏", 3: "麦克风"}
+        and plan["encoder_settings"]["preset"] == "p4" and plan["encoder_settings"]["lookahead"] is False
+        and plan["encoder_settings"]["adaptive_quantization"] is False
+        and obs_engine.make_plan(rules, recorder.Options(quality="high"), "obs_nvenc_h264_tex", window, tmp / "rec")["encoder_settings"]["adaptive_quantization"] is True
         and plan["bitrate"] == recorder.bitrate(rules, 1920, 1080, 60, "h264", "standard"))
     native = obs_engine.make_plan(rules, recorder.Options(size="native", audio=True, audio_source="system"), "obs_nvenc_h264_tex",
                                   {**window, "size": (2561, 1441)}, tmp / "rec")
@@ -513,8 +583,8 @@ def adapter_checks(tmp):
         and obs_engine.pick_encoder(rules, "h264", both, "nvenc", "nvenc") == ("h264", "obs_nvenc_h264_tex"))
 
     real = {name: getattr(obs_engine, name) for name in (
-        "probe", "adapters", "gpu_luids", "screen_luid", "monitor_of", "primary_monitor", "launch", "quit_obs",
-        "calm_obs_windows", "window_info", "find_dir")}
+        "probe", "adapters", "gpu_luids", "screen_luid", "monitor_of", "primary_monitor", "monitor_device", "launch",
+        "quit_obs", "calm_obs_windows", "window_info", "find_dir")}
     real_rec = (recorder.find_window, recorder.window_capture_has_border)
     real_key = capture.GPU_PREFS_KEY
     capture.GPU_PREFS_KEY = TEST_GPU_KEY
@@ -565,6 +635,7 @@ def adapter_checks(tmp):
         obs_engine.gpu_luids = lambda: (LOW, HIGH)
         obs_engine.monitor_of = lambda hwnd=None: 111
         obs_engine.primary_monitor = lambda: ("MON", 1920, 1080)
+        obs_engine.monitor_device = lambda hmonitor: ("MON", 1920, 1080) if hmonitor == 111 else (None, None, None)
         obs_engine.quit_obs = lambda proc, wait=None: quits.append(len(launched))
         obs_engine.calm_obs_windows = lambda *a, **k: {}
         obs_dir = tmp / "obs_wrong_gpu"
@@ -684,6 +755,44 @@ def adapter_checks(tmp):
         out[f"只抓游戏窗口（Windows 11）不查显卡：窗口采集跨显卡也抓得到，OBS 在 N 卡上也照常录（启动 {n} 次，{rec.capture_mode}）"] = (
             n == 1 and rec.capture_mode == "window" and launched[-1]["started"] and obs_engine.obs_preference(tmp / "obs_window") is None
             and not any("不是接着屏幕" in l for l in lines))
+        desk_rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(source="desktop", audio=True, audio_source="game"),
+                                                tmp / "rec_desk_audio", log=lambda *_: None, rules=rules,
+                                                obs_dir=tmp / "obs_window", find_pid_name=lambda pid: "r5apex_dx12.exe")
+        desk_cap = desk_rec._capture(apex_pid=1234)
+        desk_plan = obs_engine.make_plan(rules, desk_rec.options, "obs_nvenc_h264_tex", desk_cap, tmp / "rec_desk_audio")
+        desk_kinds = [s["kind"] for s in desk_plan["sources"]]
+        out[f"录整个屏幕时仍带上游戏窗口 spec，不丢「只录游戏声音」音轨（{desk_cap.get('mode')}，{desk_kinds}）"] = (
+            desk_cap["mode"] == "monitor" and desk_cap["spec"] == "Apex Legends:Respawn001:r5apex_dx12.exe"
+            and "wasapi_process_output_capture" in desk_kinds and desk_plan["audio_tracks"] == ["game"])
+
+        # 录整个屏幕录游戏所在的那块（PR #96 原来录主显示器：Apex 开在副屏上就录错屏）
+        monitors = {111: ("MON", 1920, 1080), 222: ("MON2", 2560, 1440)}
+        obs_engine.monitor_of = lambda hwnd=None: 222 if hwnd else 111  # 游戏在副屏 222 上，主显示器是 111
+        obs_engine.monitor_device = lambda hmonitor: monitors.get(hmonitor, (None, None, None))
+        side = desk_rec._capture(apex_pid=1234)
+        side_plan = obs_engine.make_plan(rules, desk_rec.options, "obs_nvenc_h264_tex", side, tmp / "rec_desk_audio")
+        side_id = side_plan["sources"][0]["settings"]["monitor_id"]
+        win_rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(source="window", audio=False),
+                                               tmp / "rec_side_window", log=lambda *_: None, rules=rules,
+                                               obs_dir=tmp / "obs_window", find_pid_name=lambda pid: "r5apex_dx12.exe")
+        side_win = win_rec._capture(apex_pid=1234)
+        side_win_plan = obs_engine.make_plan(rules, win_rec.options, "obs_nvenc_h264_tex", side_win, tmp / "rec_side_window")
+        hidden_id = side_win_plan["sources"][1]["settings"]["monitor_id"]
+        obs_engine.monitor_device = lambda hmonitor: (None, None, None)  # 读不到游戏那块
+        unreadable = desk_rec._capture(apex_pid=1234)
+        recorder.find_window = lambda pid: None  # 找不到游戏窗口
+        obs_engine.monitor_device = lambda hmonitor: monitors.get(hmonitor, (None, None, None))
+        no_window = desk_rec._capture(apex_pid=1234)
+        recorder.find_window = lambda pid: 999
+        obs_engine.monitor_of = lambda hwnd=None: 111
+        out[f"Apex 开在副屏上：录整个屏幕录副屏（{side['monitor_id']}，{side['size']}，显卡按 {side['hmonitor']} 找），"
+            f"只抓窗口时藏着的显示器采集也是副屏（{hidden_id}）；读不到那块（{unreadable['monitor_id']}）、找不到窗口"
+            f"（{no_window['monitor_id']}）才录主显示器"] = (
+            side["mode"] == "monitor" and side["monitor_id"] == "MON2" and side["size"] == (2560, 1440)
+            and side["hmonitor"] == 222 and side_id == "MON2"
+            and side_win["mode"] == "window" and side_win["hmonitor"] == 222 and hidden_id == "MON2"
+            and unreadable["monitor_id"] == "MON" and unreadable["hmonitor"] == 111 and unreadable["size"] == (1920, 1080)
+            and no_window["monitor_id"] == "MON" and no_window["hmonitor"] == 111 and no_window["spec"] is None)
 
         remove_gpu_key()
         capture.set_preference(obs_engine.exe_path(tmp / "obs_set"), "2")
@@ -692,6 +801,89 @@ def adapter_checks(tmp):
         out[f"OBS 用哪块显卡：图形设置选过「高性能」→ 不写 AdapterIdx、用 N 卡的编码器（{got}）；没选过照旧找接屏幕的那块（{plain}）"] = (
             got == {"adapter": None, "gpu": "nvenc", "prefer": "nvenc"}
             and plain == {"adapter": 0, "gpu": "amf", "prefer": None})
+
+        # H.265 开录失败自动改用 H.264 再试一次（免得整局没录上）：第一次 OBS 收到 start 后马上 stopped_at 停掉，
+        # _begin 立刻报错并回退到 H.264（重算码率与 bf=3），第二次成功开录
+        obs_engine.probe = lambda *a, **k: {
+            "encoders": ["obs_nvenc_hevc_tex", "obs_nvenc_h264_tex", "obs_x264"],
+            "started": True, "nvenc": None, "driver": None, "retry": False,
+        }
+        fb_dir = tmp / "obs_hevc_fallback"
+        fb_logs_dir = obs_engine.config_dir(fb_dir) / "logs"
+        fb_runs = []
+
+        def fb_launch(folder, pipe=None, game_window=None):
+            fb_logs_dir.mkdir(parents=True, exist_ok=True)
+            conf = obs_engine.config_dir(folder)
+            ini = (conf / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
+            enc_json = json.loads((conf / "basic" / "profiles" / "Evo" / "recordEncoder.json").read_text(encoding="utf-8"))
+            fb_runs.append({"encoder": re.search(r"RecEncoder=(\S+)", ini).group(1), "bf": enc_json["bf"], "stopped": False, "started": False})
+            (fb_logs_dir / f"2026-12-11 10-00-{len(fb_runs):02d}.txt").write_text(SAMPLE_LOG, encoding="utf-8")
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        def fb_ask(command, timeout=2.0):
+            me = fb_runs[-1]
+            if command.startswith("size "):
+                return {"width": 1920, "height": 1080}
+            if command == "start":
+                if me["encoder"] == "obs_nvenc_hevc_tex":
+                    me["stopped"] = True
+                else:
+                    me["started"] = True
+                return {"ok": True}
+            if me["stopped"]:
+                return {"ready": True, "active": False, "started_at": 0, "stopped_at": time.time()}
+            return {"ready": True, "active": True, "started_at": time.time()} if me["started"] else {"ready": True}
+
+        obs_engine.launch = fb_launch
+        fb_lines = []
+        fb_rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(source="window", codec="hevc", audio=False),
+                                              tmp / "rec_hevc_fb", log=fb_lines.append, rules=rules, obs_dir=fb_dir,
+                                              find_pid_name=lambda pid: "r5apex_dx12.exe")
+        fb_rec._ask = fb_ask
+        fb_rec.start()
+        out[f"H.265 开录失败时自动改用 H.264 再试一次（{[r['encoder'] for r in fb_runs]}，bf={[r['bf'] for r in fb_runs]}）"] = (
+            len(fb_runs) == 2
+            and fb_runs[0]["encoder"] == "obs_nvenc_hevc_tex" and fb_runs[0]["bf"] == 0
+            and fb_runs[1]["encoder"] == "obs_nvenc_h264_tex" and fb_runs[1]["bf"] == 3
+            and fb_rec.options.codec == "h264" and fb_rec.encoder == "obs_nvenc_h264_tex"
+            and fb_rec.plan["bitrate"] == recorder.bitrate(rules, 1920, 1080, 60, "h264", "standard")
+            and any("hevc 开录失败" in l and "改用 h264 再试一次" in l for l in fb_lines))
+        # 若回退后的 H.264 也失败，不再死循环，正常抛 RecordingUnavailable；若 OBS 根本打不开（OSError），不空跑二次重试
+        always_fail_runs = []
+
+        def fail_launch(folder, pipe=None, game_window=None):
+            always_fail_runs.append(1)
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        obs_engine.launch = fail_launch
+        fail_rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(source="window", codec="hevc", audio=False),
+                                                tmp / "rec_hevc_both_fail", log=lambda *_: None, rules=rules, obs_dir=fb_dir,
+                                                find_pid_name=lambda pid: "r5apex_dx12.exe")
+        fail_rec._ask = lambda cmd, timeout=2.0: {"ready": True, "active": False, "stopped_at": time.time()} if cmd == "status" else {"ok": True}
+        try:
+            fail_rec.start()
+            both_failed_err = ""
+        except recorder.RecordingUnavailable as e:
+            both_failed_err = str(e)
+        os_err_runs = []
+
+        def oserr_launch(folder, pipe=None, game_window=None):
+            os_err_runs.append(1)
+            raise OSError("打不开")
+
+        obs_engine.launch = oserr_launch
+        os_rec = obs_engine.EmbeddedRecording("ffmpeg.exe", recorder.Options(source="window", codec="hevc", audio=False),
+                                              tmp / "rec_hevc_oserr", log=lambda *_: None, rules=rules, obs_dir=fb_dir,
+                                              find_pid_name=lambda pid: "r5apex_dx12.exe")
+        try:
+            os_rec.start()
+            os_err = ""
+        except recorder.RecordingUnavailable as e:
+            os_err = str(e)
+        out[f"H.265 与 H.264 均失败时正常报错不死循环（启动 {len(always_fail_runs)} 次）；OBS 打不开时不空跑重试（启动 {len(os_err_runs)} 次）"] = (
+            len(always_fail_runs) == 2 and "开始录失败" in both_failed_err
+            and len(os_err_runs) == 1 and "打不开" in os_err)
     finally:
         for name, value in real.items():
             setattr(obs_engine, name, value)

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_esports_follow.html" import star, follow_dialog %}
 {% from "_esports_nav.html" import esports_nav %}
+{% from "_esports_recommend.html" import recommend_dialog %}
 {% block title %}电竞 · Evo{% endblock %}
 
 {# "电竞"页面（panel_esports.py，2026-11-17 用户定的；0.6.0、0.6.1 里叫"赛事"）：正在进行（卡片）、主播（名单里开直播的选手）、即将开始、最近结束（一行一场）。
@@ -78,8 +79,14 @@
 </section>
 
 <section class="es-section" aria-labelledby="h-es-live">
-  <div class="es-section-head">
+  <div class="es-section-head es-live-head">
     <h2 id="h-es-live">正在进行</h2>
+    {# 推荐主播（2026-12-08，反馈版 #136，用户定的位置："赛事管理员：毛毛"的左边）：弹窗在 _esports_recommend.html，
+       赛管在后台审。有主播名单（下面"主播"一块）时才有，和弹窗一样 #}
+    {% if streamers %}
+    <button type="button" class="btn-text es-rec-btn" data-recommend aria-haspopup="dialog">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>推荐主播</button>
+    {% endif %}
     <span class="es-admin">赛事管理员：毛毛</span>
   </div>
   {% if live %}
@@ -178,6 +185,7 @@
 {% block scripts %}
 {% if loaded %}
 {{ follow_dialog(follow) }}
+{% if streamers %}{{ recommend_dialog(rec) }}{% endif %}
 <script>
   // "我关注的"一块：照 window.evoFollow 的数据画（关注的主播的卡片由下面"主播"的脚本挪上来，window.esRegroup）
   (function () {
@@ -247,7 +255,7 @@
 {% endif %}
 {% if live %}
 <script>
-  // 正在进行的赛事有几位选手在播：页面画好以后问一次（查直播间要几秒）。没查到就写"没查到谁在播"，不写 0
+  // 正在进行的赛事有几位选手在播：页面画好以后问一次（查直播间要几秒），并与下方主播区块共用单次请求。没查到就写"没查到谁在播"，不写 0
   (function () {
     function show(el, info) {
       el.textContent = "";
@@ -263,9 +271,9 @@
       }
     }
     var slots = document.querySelectorAll("[data-es-count]");
-    fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
-      .then(function (r) { return r.json(); })
-      .then(function (r) { slots.forEach(function (el) { show(el, r.events[el.dataset.esCount]); }); })
+    var req = window.__esLivePromise || (window.__esLivePromise = fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
+      .then(function (r) { return r.json(); }));
+    req.then(function (r) { slots.forEach(function (el) { show(el, r.events[el.dataset.esCount]); }); })
       .catch(function () { slots.forEach(function (el) { show(el, null); }); });
   })();
 </script>
@@ -293,6 +301,8 @@
       if (!src) { node.textContent = card.dataset.initial; return; }
       var img = document.createElement("img");
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.referrerPolicy = "no-referrer";
       img.addEventListener("error", function () { node.dataset.src = ""; node.textContent = card.dataset.initial; });
       img.src = src;
@@ -325,10 +335,12 @@
       }
       return live ? "live" : known ? "offline" : "error";
     }
-    function fill(list, wanted) {  // 这一堆里该有哪几格、照名单的顺序；本来就对就不动
+    function fill(list, wanted) {  // 这一堆里该有哪几格、照名单的顺序；本来就对就不动，批量经 DocumentFragment 挂载减少重排
       var now = Array.prototype.map.call(list.children, function (li) { return li.firstElementChild; });
       if (now.length === wanted.length && wanted.every(function (card, i) { return card === now[i]; })) return;
-      wanted.forEach(function (card) { list.appendChild(card.parentNode); });
+      var frag = document.createDocumentFragment();
+      wanted.forEach(function (card) { frag.appendChild(card.parentNode); });
+      list.appendChild(frag);
     }
     function show(found, checked) {
       var focused = document.activeElement, on = [], rest = [], mine = [], mineOff = [], unknown = 0, liveCount = 0;
@@ -362,14 +374,15 @@
       button.hidden = false;
       button.disabled = false;
     }
-    function ask() {
+    function ask(fresh) {
       button.disabled = true;
-      fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
-        .then(function (r) { return r.json(); })
-        .then(function (r) { show(r.streamers || {}, r.checked); })
+      var req = (!fresh && window.__esLivePromise)
+        || (window.__esLivePromise = fetch("{{ url_for('esports.live') }}", { cache: "no-store" })
+          .then(function (r) { return r.json(); }));
+      req.then(function (r) { show(r.streamers || {}, r.checked); })
         .catch(function () { show(null); });
     }
-    button.addEventListener("click", function () { count.textContent = "正在看谁在播…"; ask(); });
+    button.addEventListener("click", function () { count.textContent = "正在看谁在播…"; ask(true); });
     // 关注、取消以后重新分堆。还没问到谁在播时只把关注的挪上去
     window.esRegroup = function () {
       if (last) { show(last.found, last.checked); return; }

@@ -1,7 +1,7 @@
 // 后台「素材」页和下载钥匙接口的测试（2026-12-04）。由 test.mjs 运行。素材池用假的（照 server/pool/worker.js 的 Admin 回答）。
 // 只有管理员能打开、导航里才有；生成钥匙（只显示一次、只存 SHA-256、名字不能空、最多 20 把）、撤销；
 // 接口只认钥匙不认 Cookie、只能 GET；列编号、要详情（最多 100 份）、下载文件原样转过去；一天只记一次"上次用"；
-// 没接上素材池时回 503、页面照样能管钥匙；别的网站提交的不收。
+// 没接上素材池时回 503、页面照样能管钥匙；别的网站提交的不收；清空 Evo 自动传的（只有管理员、一次删一部分、说还剩几份，12-07）。
 
 import { handle } from "./worker.js";
 import { hash, newToken, update } from "./auth.js";
@@ -20,10 +20,38 @@ class FakePool {
     ];
     this.rowCalls = [];
     this.broken = false;
+    this.evo = 12345;
+    this.purges = 0;
+    this.campaigns = [];
   }
   async overview() {
     if (this.broken) throw new Error("pool down");
-    return { totals: { items: 3, images: 2, clips: 1, contributors: 1 }, coverage: [], campaigns: [] };
+    return { totals: { items: 3, images: 2, clips: 1, contributors: 1 }, coverage: [], campaigns: this.campaigns.map((c) => ({ ...c })), evo: this.evo };
+  }
+  // 征集：照 pool.js 的 saveCampaign（标题空着回 null；active 存成 0 / 1）、deleteCampaign
+  async saveCampaign(c) {
+    const title = String(c?.title ?? "").trim();
+    if (!title) return null;
+    const row = { title, note: c.note ?? "", kind: c.kind ?? "", aspect: c.aspect ?? "", lang: c.lang ?? "", event: c.event ?? "",
+      active: c.active === false ? 0 : 1, sort: c.sort ?? 0 };
+    if (Number.isInteger(c.id)) {
+      Object.assign(this.campaigns.find((x) => x.id === c.id), row);
+      return c.id;
+    }
+    this.campaigns.push({ id: this.campaigns.length + 1, ...row });
+    return this.campaigns.length;
+  }
+  async deleteCampaign(id) {
+    const before = this.campaigns.length;
+    this.campaigns = this.campaigns.filter((c) => c.id !== id);
+    return this.campaigns.length < before;
+  }
+  // 清空 Evo 自动传的：一次删 10000 份（真的是 20 批 × 500）
+  async purgeEvo() {
+    const deleted = Math.min(this.evo, 10000);
+    this.evo -= deleted;
+    this.purges += 1;
+    return { deleted, left: this.evo };
   }
   async exportIds({ after } = {}) {
     const rest = this.items.filter((i) => i.id > (after ?? ""));
@@ -169,6 +197,60 @@ r = await api("/api/pool/ids", key);
 check("撤销以后钥匙马上用不了", r.status === 401);
 r = await admin.get("/pool?ok=revoked");
 check("撤销以后的提示", r.text.includes("撤销了：这把钥匙马上就用不了了"));
+
+// ---------- 清空 Evo 自动传的（2026-12-07）----------
+r = await admin.get("/pool");
+check("还有 Evo 自动传的：显示几份和「删掉」按钮（要再点一次确定）", r.text.includes("清空 Evo 自动传的") && r.text.includes("还有 12,345 份")
+  && r.text.includes('action="/pool/purge-evo"') && r.text.includes("确定删掉 Evo 自动传的素材"));
+r = await editor.post("/pool/purge-evo");
+check("编辑不能删", r.status === 403 && pool.purges === 0);
+r = await admin.post("/pool/purge-evo", {}, { origin: "https://evil.example" });
+check("别的网站提交的删除不收", r.status === 403 && pool.purges === 0);
+r = await admin.post("/pool/purge-evo");
+check("删一部分：回到素材页，带着删了几份、还剩几份", r.status === 303 && r.location === "/pool?ok=purged&deleted=10000&left=2345" && pool.purges === 1);
+r = await admin.get(r.location);
+check("没删完：说还剩几份、再点一次", r.text.includes("删掉了 10,000 份，Evo 自动传的还剩 2,345 份") && r.text.includes("还有 2,345 份"));
+r = await admin.post("/pool/purge-evo");
+r = await admin.get(r.location);
+check("删完了：说一份不剩，「删掉」按钮不再显示", r.text.includes("删完了：这次删掉 2,345 份") && !r.text.includes('action="/pool/purge-evo"'));
+r = await admin.get("/pool?ok=purged&deleted=abc");
+check("地址里的数乱写：不显示提示", r.status === 200 && !r.text.includes("删完了") && !r.text.includes("删掉了"));
+env.POOL = undefined;
+r = await admin.post("/pool/purge-evo");
+check("没接上素材池：说没删", r.status === 400 && r.text.includes("现在问不到素材池，没有改"));
+env.POOL = pool;
+
+// ---------- 征集（2026-12-07）----------
+r = await admin.get("/pool");
+check("征集：还没有，有加一条的表单（比例里有 16:11）", r.text.includes("征集（0）") && r.text.includes('action="/pool/campaigns"')
+  && r.text.includes('<option value="16:11">16:11</option>') && r.text.includes('<option value="lobby">大厅</option>'));
+r = await editor.post("/pool/campaigns", { title: "偷偷开" });
+check("编辑不能加征集", r.status === 403 && pool.campaigns.length === 0);
+r = await admin.post("/pool/campaigns", { title: "  ", aspect: "16:11" });
+check("标题空着不行", r.status === 400 && r.text.includes("标题不能空着") && pool.campaigns.length === 0);
+r = await admin.post("/pool/campaigns", { title: "征集 16:11 的截图", note: "大厅、经验值页都缺 <b>", aspect: "16:11", lang: "", event: "" });
+check("加一条：回到素材页的征集那一块", r.status === 303 && r.location === "/pool?ok=campaign_added#campaigns"
+  && pool.campaigns.length === 1 && pool.campaigns[0].aspect === "16:11" && pool.campaigns[0].active === 1 && pool.campaigns[0].lang === "");
+r = await admin.get("/pool?ok=campaign_added");
+check("列出来：标题、比例、说明（转义）、停用和删掉", r.text.includes("加上了") && r.text.includes("征集（1）") && r.text.includes("征集 16:11 的截图")
+  && r.text.includes("<span>16:11</span>") && r.text.includes("大厅、经验值页都缺 &lt;b&gt;") && r.text.includes('action="/pool/campaigns/1/off"')
+  && r.text.includes('action="/pool/campaigns/1/delete"'));
+r = await admin.post("/pool/campaigns/1/off");
+check("停用：网站上不再显示", r.status === 303 && pool.campaigns[0].active === 0 && pool.campaigns[0].title === "征集 16:11 的截图");
+r = await admin.get("/pool");
+check("停了的标出来，按钮变成开启", r.text.includes("停了</span>") && r.text.includes('action="/pool/campaigns/1/on"'));
+r = await admin.post("/pool/campaigns/1/on");
+check("开启", r.status === 303 && pool.campaigns[0].active === 1 && pool.campaigns[0].aspect === "16:11");
+r = await admin.post("/pool/campaigns/9/off");
+check("没有的征集：说清楚", r.status === 400 && r.text.includes("没有这条征集"));
+r = await editor.post("/pool/campaigns/1/delete");
+check("编辑不能删征集", r.status === 403 && pool.campaigns.length === 1);
+r = await admin.post("/pool/campaigns/1/delete", {}, { origin: "https://evil.example" });
+check("别的网站提交的删征集不收", r.status === 403 && pool.campaigns.length === 1);
+r = await admin.post("/pool/campaigns/1/delete");
+check("删掉", r.status === 303 && r.location === "/pool?ok=campaign_deleted#campaigns" && pool.campaigns.length === 0);
+r = await admin.post("/pool/campaigns/1/delete");
+check("删过的再删：说没有", r.status === 400 && r.text.includes("没有这条征集"));
 
 // ---------- 最多 20 把 ----------
 for (let i = 0; i < 20; i++) await admin.post("/pool/keys", { name: `人${i}` });

@@ -23,6 +23,7 @@ BUCKET = "evo-logs"
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # 同 server/stats/logs.js
 CODE = re.compile(f"^[{CODE_CHARS}]{{6}}$")
 STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+LOG_NAME = r"(?:evo|packs)\.log(?:\.[0-9]+)?"
 
 
 def normalize(code):
@@ -66,7 +67,7 @@ def report(folder):
     info = folder / "info.txt"
     if info.is_file():
         print("\n" + info.read_text(encoding="utf-8-sig").rstrip())
-    logs = sorted((folder / "evo_logs").glob("evo.log*"),
+    logs = sorted((path for path in (folder / "evo_logs").glob("*.log*") if re.fullmatch(LOG_NAME, path.name)),
                   key=lambda p: -int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0)
     print("\n[日志]（从旧到新）")
     for path in logs:
@@ -97,7 +98,7 @@ def main():
             for item in zf.infolist():  # 只解压认识的几种文件，名字里不许有 ..（压缩包是网上来的）
                 name = item.filename
                 if ".." in Path(name).parts or Path(name).is_absolute() or not re.fullmatch(
-                        r"(evo_logs/evo\.log(\.\d+)?|info\.json|info\.txt|feedback\.txt)", name):
+                        rf"(evo_logs/{LOG_NAME}|info\.json|info\.txt|feedback\.txt)", name):
                     print(f"  跳过不认识的文件：{name}")
                     continue
                 zf.extract(item, out)

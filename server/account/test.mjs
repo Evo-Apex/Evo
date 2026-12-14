@@ -53,7 +53,27 @@ class FakeD1 {
 class FakeR2 {
   constructor() { this.objects = new Map(); }
   async put(key, body, options = {}) {
-    this.objects.set(key, { body: new Uint8Array(body), customMetadata: options.customMetadata || {} });
+    let bytes;
+    if (body instanceof ReadableStream) {
+      const reader = body.getReader();
+      const parts = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        size += value.byteLength;
+      }
+      bytes = new Uint8Array(size);
+      let at = 0;
+      for (const part of parts) {
+        bytes.set(part, at);
+        at += part.byteLength;
+      }
+    } else {
+      bytes = new Uint8Array(body);
+    }
+    this.objects.set(key, { body: bytes, customMetadata: options.customMetadata || {} });
     return { key };
   }
   async get(key) {
@@ -591,14 +611,18 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
   const headers = { "X-Evo-Device": DEVICE_A, "X-Evo-Label": encodeURIComponent("黄的台式机"), "X-Evo-Matches": "212",
                     "X-Evo-Last": "2026-11-30 22:10", "X-Evo-Version": "0.7.8", "X-Evo-Schema": "9" };
   const body = gzipBytes(5000);
-  const [s1, r1] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers });
-  check(s1 === 200 && r1.ok && /^\d{4}-\d{2}-\d{2}$/.test(r1.day) && r1.size === 5000, "上传备份");
+  const [s1, r1] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers: { ...headers, "Content-Length": String(body.length) } });
+  check(s1 === 200 && r1.ok && /^\d{4}-\d{2}-\d{2}$/.test(r1.day) && r1.size === 5000, "上传备份（带 Content-Length 流式直写 R2）");
   const key = `b/${a.account.id}/${DEVICE_A}/${r1.day}.gz`;
   const stored = env.SYNC.objects.get(key);
-  check(stored && stored.customMetadata.label === "黄的台式机" && stored.customMetadata.matches === "212"
+  check(stored && stored.body.length === 5000 && stored.body[0] === 0x1f && stored.body[1] === 0x8b
+        && stored.customMetadata.label === "黄的台式机" && stored.customMetadata.matches === "212"
         && stored.customMetadata.schema === "9", "存在 b/账户/电脑/日期.gz，带上电脑名字、局数、表结构版本");
-  const [s2, r2] = await call(env, "PUT", "/v1/backup", { token: a.token, body: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]), headers });
-  check(s2 === 400 && r2.error === "bad_request", "不是 gzip：不收");
+  const notGz = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  const [s2, r2] = await call(env, "PUT", "/v1/backup", { token: a.token, body: notGz, headers: { ...headers, "Content-Length": String(notGz.length) } });
+  check(s2 === 400 && r2.error === "bad_request" && env.SYNC.objects.get(key).body.length === 5000, "流式校验不是 gzip：不收且不覆盖旧备份");
+  const [s2b, r2b] = await call(env, "PUT", "/v1/backup", { token: a.token, body: gzipBytes(100), headers: { ...headers, "Content-Length": "200" } });
+  check(s2b === 400 && r2b.error === "bad_request" && env.SYNC.objects.get(key).body.length === 5000, "流式校验实际字节与 Content-Length 不符：不收");
   const [s3] = await call(env, "PUT", "/v1/backup", { token: a.token, body, headers: { ...headers, "X-Evo-Device": "nope" } });
   check(s3 === 400, "设备编号不对：不收");
   const [s4] = await call(env, "PUT", "/v1/backup", { body, headers });
@@ -782,6 +806,47 @@ check(cleanText("一二三四五六七八九十一二三四五六七", 16).lengt
 {
   const res = await worker.fetch(new Request("https://account.test/"), newEnv());
   check(res.status === 200 && (await res.text()).startsWith("Evo account server"), "首页：一行字");
+}
+
+// ---------- 手机战绩增量同步 ----------
+{
+  const env = newEnv();
+  const [, desktop] = await signIn(env, "match-sync@example.com");
+  // A new OTP for a different device of the same account.
+  env.DB.db.prepare("DELETE FROM code_sends").run();
+  const [, mobile] = await signIn(env, "match-sync@example.com", DEVICE_B, { scope: "android" });
+  const [, other] = await signIn(env, "other-matches@example.com");
+  const pull = (token, after = 0) => call(env, "GET", `/v1/matches?after=${after}`, { token });
+  let generation = 0;
+  const put = (token, changes, epoch = ++generation) =>
+    call(env, "PUT", "/v1/matches", { token, body: { changes, generation: epoch } });
+  const record = { ended_at: "2026-12-06 21:05:11", player_name: "Fixture", mode: "ranked", kills: 1 };
+  const first = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, record }));
+  check(mobile.scope === "android" && mobile.account.id === desktop.account.id, "手机使用同一 Evo 账户，登录钥匙有专用权限");
+  check((await pull(undefined))[0] === 401 && (await put(mobile.token, first))[0] === 403 &&
+        (await call(env, "GET", "/v1/backups", { token: mobile.token }))[0] === 403 &&
+        (await call(env, "GET", "/v1/me", { token: mobile.token }))[0] === 403, "未登录不能下载，手机钥匙只能拉战绩和退出");
+  check((await put(desktop.token, [...first, first[0]]))[0] === 400 &&
+        (await put(desktop.token, [{ id: 1, record: { ...record, kills: "1" } }]))[0] === 400, "非法增量批次整批拒绝");
+  const [, saved] = await put(desktop.token, first);
+  const firstGeneration = generation;
+  const [, duplicate] = await put(desktop.token, first, firstGeneration);
+  await put(desktop.token, [{ id: 101, record: { ...record, evidence_path: "local-only" } }]);
+  const [, page1] = await pull(mobile.token);
+  const [, page2] = await pull(mobile.token, page1.cursor);
+  check(saved.saved === 100 && duplicate.saved === 0 && page1.more && page1.changes.length === 100 &&
+        !page2.more && page2.changes.length === 1 && page2.changes[0].record.evidence_path === undefined,
+        "增量重试幂等，游标分页不漏局，只返回允许的字段");
+  check((await pull(other.token))[1].changes.length === 0, "不同 Evo 账户互不可见");
+  await put(desktop.token, [{ id: 1, record: { ...record, kills: 9 } }, { id: 101, record: null }]);
+  const [, stale] = await put(desktop.token, first, firstGeneration);
+  const [, updated] = await pull(mobile.token, page2.cursor);
+  check(stale.saved === 0 && updated.changes.length === 2 &&
+        updated.changes[0].record.kills === 9 && updated.changes[1].record === null,
+        "读到旧局修改和删除，迟到的重试不会覆盖更新");
+  await call(env, "POST", "/v1/delete", { token: desktop.token });
+  check((await pull(mobile.token))[0] === 401 &&
+        env.DB.rows("SELECT * FROM match_sync").length === 0, "注销同步清掉战绩和手机会话");
 }
 
 console.log(failed ? `\n${failed} 项没通过` : "\n全部通过");

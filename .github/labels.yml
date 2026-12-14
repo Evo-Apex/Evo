@@ -9,3 +9,6 @@
 - name: "waiting-screenshots"
   color: "fef2c0"
   description: "等玩家补充完整、未裁剪的游戏截图"
+- name: "ai-review"
+  color: "1d76db"
+  description: "允许对首次外部贡献者的 PR 运行 Claude 自动审查"

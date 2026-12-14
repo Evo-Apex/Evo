@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
@@ -30,7 +30,9 @@ import esports_data
 import live_status
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
+from _bootstrap import add_tools_path
+
+add_tools_path()
 import esports as tool  # noqa: E402  tools/esports.py
 
 RUNNER = ROOT / "server" / "team" / "test.mjs"

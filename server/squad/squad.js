@@ -44,6 +44,7 @@
 // 测试：node server/squad/test.mjs（不用 wrangler、不联网）
 
 import { clientIp, rateKey } from "../relay/client_ip.js";
+import { readCappedText } from "../relay/body.js";  // 请求体带上限地流式读（2026-12-06）
 import { blocked, cleanText } from "../stats/feedback.js";
 import { LEGENDS } from "./legends.js";
 
@@ -81,6 +82,10 @@ export const SHOW_MIN = 3;               // 被评满 3 次才给平均颜色，
 export const MAX_IN = 5;                 // 一个人最多同时在几辆车上（包括自己建的）
 export const MAX_OWNED = 3;              // 自己建的、还在等人的车最多几辆
 export const MAX_PENDING = 5;            // 最多几个申请在等
+// 同一辆车同时挂着的申请最多几条（2026-12-06）：以前只限"每个人挂几个"，不限"一辆车挂几个"——
+// 一个人换 43 位随机钥匙就是新玩家，1000 个钥匙各申请一次，车主的 /v1/me 就被灌成 187 KB / 1000 条，
+// 而且真实的"发车了"通知会被挤到 1000 条消息之后（客户端一次只取 100 条）
+export const MAX_PENDING_PER_CAR = 50;
 export const KEEP_MS = 30 * DAY;         // 结束的车、消息留 30 天
 export const MAIL_PER_DAY = 20;          // 一个人一天最多收几封组队邮件
 export const CACHE_SECONDS = 10;
@@ -104,8 +109,10 @@ export function reply(body, status = 200, headers = {}) {
 const fail = (error, status = 400, extra = {}) => reply({ ok: false, error, ...extra }, status);
 
 async function readJson(request) {
-  const text = await request.text();
-  if (text.length > MAX_JSON) return null;
+  // 带上限地流式读（server/relay/body.js）：以前是 `await request.text()` 再比长度，
+  // 一个 100 MB 的 body 会先被整个读进内存才被拒（2026-12-06）
+  const text = await readCappedText(request, MAX_JSON);
+  if (text === null) return null;
   if (!text) return {};
   try {
     const body = JSON.parse(text);
@@ -404,8 +411,10 @@ async function mail(env, player, kind, car, extra = {}, now = Date.now()) {
 // ---------- 车的状态变化（都先用带条件的 UPDATE 抢到这次变化，抢到了才发消息：同时来的请求、定时任务不会重复发） ----------
 
 async function depart(env, car, now) {
-  const r = await env.DB.prepare("UPDATE cars SET state = 'departed', end_reason = 'departed', ended_at = ? WHERE id = ? AND state = 'open'")
-    .bind(now, car.id).run();
+  const r = await env.DB.prepare(
+    "UPDATE cars SET state = 'departed', end_reason = 'departed', ended_at = ? "
+    + "WHERE id = ? AND state = 'open' AND (SELECT COUNT(*) FROM members WHERE car_id = ?) >= size",
+  ).bind(now, car.id, car.id).run();
   if (r.meta.changes !== 1) return false;
   const done = { ...car, state: "departed", ended_at: now };
   const { results: members } = await env.DB.prepare("SELECT player, mail FROM members WHERE car_id = ?").bind(car.id).all();
@@ -565,10 +574,16 @@ async function joinCar(env, request, who, me, id, now) {
   if (car.join_mode === "apply") {
     if (state.pending.some((c) => c.id === id)) return fail("already_applied", 409);
     if (state.pending.length >= MAX_PENDING) return fail("too_many_pending", 409, { max: MAX_PENDING });
+    const queued = (await env.DB.prepare("SELECT COUNT(*) AS n FROM applications WHERE car_id = ? AND state = 'pending'")
+      .bind(id).first()).n;
+    // 车上的申请满了回 full（409），和"座位满了"同一个码（2026-12-06 返工，PR #68 维护者意见）：
+    // 原来回 too_many_pending，Evo 前端把两种原因都显示成「最多同时申请 5 辆车，先撤回一个」，
+    // 玩家撤回自己的申请也没用（真正的原因是车满了）。回 full 前端就显示现成的「车已经满了」，不用加新文案。
+    if (queued >= MAX_PENDING_PER_CAR) return fail("full", 409);
     const app = await env.DB.prepare(
       "INSERT INTO applications (car_id, player, at, positions, identities, oopz, card, mail) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     ).bind(id, who.player, now, seat.positions, seat.identities, seat.oopz, seat.card, seat.mail).first();
-    const pending = (await env.DB.prepare("SELECT COUNT(*) AS n FROM applications WHERE car_id = ? AND state = 'pending'").bind(id).first()).n;
+    const pending = queued + 1;
     await notify(env, [car.owner], "applied", car, { application: app.id, pending }, now);
     const owner = await env.DB.prepare("SELECT mail FROM members WHERE car_id = ? AND player = ?").bind(id, car.owner).first();
     if (owner?.mail) await mail(env, car.owner, "applied", car, { pending }, now);
@@ -578,8 +593,9 @@ async function joinCar(env, request, who, me, id, now) {
   const slot = await seatInto(env, car, who.player, seat, now);
   if (!slot) return fail("full", 409);
   await notify(env, [car.owner], "joined", car, { slot }, now);
+  const seated = (await env.DB.prepare("SELECT COUNT(*) AS n FROM members WHERE car_id = ?").bind(id).first()).n;
   let departed = false;
-  if (car.start_at === null && count + 1 >= car.size) departed = await depart(env, car, now);
+  if (car.start_at === null && seated >= car.size) departed = await depart(env, car, now);
   return reply({ ok: true, applied: false, slot, departed });
 }
 
@@ -600,8 +616,14 @@ async function leaveCar(env, who, id, now) {
     const pigeon = late && (await addPigeon(env, who.player, "dissolved", car, now));
     return reply({ ok: true, pigeon, dissolved: true });
   }
-  const r = await env.DB.prepare("DELETE FROM members WHERE car_id = ? AND player = ?").bind(id, who.player).run();
-  if (r.meta.changes !== 1) return fail("not_in", 409);
+  const r = await env.DB.prepare(
+    "DELETE FROM members WHERE car_id = ? AND player = ? AND EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open')",
+  ).bind(id, who.player, id).run();
+  if (r.meta.changes !== 1) {
+    const latest = await env.DB.prepare("SELECT state FROM cars WHERE id = ?").bind(id).first();
+    if (latest && latest.state !== "open") return fail("closed", 409, { state: latest.state });
+    return fail("not_in", 409);
+  }
   const late = car.start_at !== null && car.start_at - now <= LEAVE_PIGEON_MS;
   const pigeon = late && (await addPigeon(env, who.player, "left_late", car, now));
   const { results: rest } = await env.DB.prepare("SELECT player FROM members WHERE car_id = ?").bind(id).all();
@@ -617,10 +639,21 @@ async function kick(env, request, who, id, now) {
   if (car.owner !== who.player) return fail("not_owner", 403);
   const target = await env.DB.prepare("SELECT * FROM members WHERE car_id = ? AND slot = ?").bind(id, body.slot).first();
   if (!target || target.player === who.player) return fail("bad_target", 400);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM members WHERE car_id = ? AND player = ?").bind(id, target.player),
-    env.DB.prepare("INSERT OR REPLACE INTO car_blocks (car_id, player, reason) VALUES (?, ?, 'kicked')").bind(id, target.player),
+  const [, del] = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR REPLACE INTO car_blocks (car_id, player, reason) "
+      + "SELECT ?, ?, 'kicked' WHERE EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open') "
+      + "AND EXISTS (SELECT 1 FROM members WHERE car_id = ? AND player = ?)",
+    ).bind(id, target.player, id, id, target.player),
+    env.DB.prepare(
+      "DELETE FROM members WHERE car_id = ? AND player = ? AND EXISTS (SELECT 1 FROM cars WHERE id = ? AND state = 'open')",
+    ).bind(id, target.player, id),
   ]);
+  if (del.meta.changes !== 1) {
+    const latest = await env.DB.prepare("SELECT state FROM cars WHERE id = ?").bind(id).first();
+    if (latest && latest.state !== "open") return fail("closed", 409, { state: latest.state });
+    return fail("bad_target", 400);
+  }
   await notify(env, [target.player], "kicked", car, {}, now);
   return reply({ ok: true });
 }
@@ -705,16 +738,18 @@ async function rate(env, request, who, id, now, skip) {
   if (!body || !Number.isInteger(body.slot) || !Number.isInteger(body.value) || body.value < 0 || body.value > 5) return fail("bad_request");
   const target = await env.DB.prepare("SELECT * FROM members WHERE car_id = ? AND slot = ?").bind(id, body.slot).first();
   if (!target || target.player === who.player || !signedKey(target.player)) return fail("bad_target");
-  const old = await env.DB.prepare("SELECT value FROM ratings WHERE car_id = ? AND rater = ? AND target = ?")
-    .bind(id, who.player, target.player).first();
-  const before = old && old.value > 0 ? old.value : 0;
   const after = body.value > 0 ? body.value : 0;
+  const afterN = after ? 1 : 0;
   await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE players SET "
+      + "rating_sum = rating_sum - COALESCE((SELECT CASE WHEN value > 0 THEN value ELSE 0 END FROM ratings WHERE car_id = ? AND rater = ? AND target = ?), 0) + ?, "
+      + "rating_n = rating_n - COALESCE((SELECT CASE WHEN value > 0 THEN 1 ELSE 0 END FROM ratings WHERE car_id = ? AND rater = ? AND target = ?), 0) + ? "
+      + "WHERE player = ?",
+    ).bind(id, who.player, target.player, after, id, who.player, target.player, afterN, target.player),
     env.DB.prepare("INSERT INTO ratings (car_id, rater, target, value, at) VALUES (?, ?, ?, ?, ?) "
       + "ON CONFLICT (car_id, rater, target) DO UPDATE SET value = excluded.value, at = excluded.at")
       .bind(id, who.player, target.player, body.value, now),
-    env.DB.prepare("UPDATE players SET rating_sum = rating_sum - ? + ?, rating_n = rating_n - ? + ? WHERE player = ?")
-      .bind(before, after, before ? 1 : 0, after ? 1 : 0, target.player),
   ]);
   return reply({ ok: true });
 }

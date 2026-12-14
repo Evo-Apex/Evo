@@ -931,11 +931,45 @@ def report_checks(tmp):
     }
 
 
+def module_split_checks():
+    """纯拆分边界契约：tester_ui 为纯标准库叶子，tester_finish 不回导 tester_window 且均保持隔离边界。"""
+    import ast
+
+    import tester_finish
+    import tester_ui
+    import tester_window
+
+    def imported(mod):
+        tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"), filename=Path(mod.__file__).name)
+        names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module.split(".")[0])
+        return names
+
+    ui_mods = imported(tester_ui)
+    finish_mods = imported(tester_finish)
+    forbidden = {"tester_window", "evo_tester", "paths", "app_settings", "storage"}
+    return {
+        "拆分边界：tester_ui 为纯标准库叶子、tester_finish 不回导 tester_window 且公开接口完整重导出": (
+            ui_mods <= (sys.stdlib_module_names | {"tkinter"})
+            and not (finish_mods & forbidden)
+            and issubclass(tester_window.TesterApp, tester_ui.TesterUiMixin)
+            and issubclass(tester_window.TesterApp, tester_finish.TesterFinishMixin)
+            and tester_window.make_dpi_aware is tester_ui.make_dpi_aware
+            and tester_window.show_value is tester_ui.show_value
+            and tester_window.open_folder is tester_ui.open_folder
+        ),
+    }
+
+
 def main():
     print("测试工具（截屏、找 Evo、诊断信息、打包、看压缩包）")
     with tempfile.TemporaryDirectory(prefix="evo-tester-") as name:
         tmp = Path(name)
-        checks = {**light_checks(), **recorder_checks(tmp), **stop_checks(tmp), **still_checks(tmp),
+        checks = {**module_split_checks(), **light_checks(), **recorder_checks(tmp), **stop_checks(tmp), **still_checks(tmp),
                   **answers_checks(tmp), **session_answers_checks(tmp), **reminder_checks(),
                   **weapon_checks(tmp), **project_checks(tmp), **window_checks(tmp), **finish_checks(tmp), **stale_lobby_checks(),
                   **finder_checks(tmp),
