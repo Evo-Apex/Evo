@@ -33,6 +33,8 @@ class Screen:
     holding: bool = False
     selection_changed: bool = False
     heirloom: bool = False
+    remaining: int | None = None
+    single_label: str | None = None
 
 
 @dataclass(frozen=True)
