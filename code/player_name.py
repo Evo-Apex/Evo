@@ -42,11 +42,11 @@ class PlayerNameReader:
     def __init__(self, engine, cfg=None):
         self.engine, self.cfg = engine, cfg or load_config(CONFIG_NAME)
 
-    def read(self, frame, place):
+    def read(self, frame, place, pixel_roi=None):
         """返回 (名字, 置信度)；没读到、置信度不够或长度不像名字时返回 None。"""
         cfg = self.cfg
         spot = cfg["places"][place]
-        result = self.engine(crop(frame, spot["roi"], cfg, spot.get("anchor")))
+        result = self.engine(crop(frame, spot["roi"], cfg, spot.get("anchor"), pixel_roi=pixel_roi))
         if not result.txts:
             return None
         found = pick_name(result.boxes, result.txts, result.scores, cfg["min_score"])

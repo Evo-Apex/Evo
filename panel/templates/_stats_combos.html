@@ -1,0 +1,75 @@
+{#- 数据页"我的"的传奇组合：卡片（三个头像、局数、场均名次）和完整表格（选取率、参照行）两种写法，拆成一个文件。
+   全队三个传奇（不管谁用的哪个）；只算全队传奇都认出的局（panel_app.combo_table）。
+   用 {% from "_stats_combos.html" import combos_card, combos_table %} 导入；
+   combo_all 是参照（所有对局里全队传奇都认出的局，没有那样的局时是 None）。 -#}
+{% from "_stats_card.html" import card_head %}
+{% from "_stats_cells.html" import combo_cell %}
+{% from "_legend.html" import combo_icons %}
+{% from "_peek.html" import peek_foot with context %}
+
+{% macro combos_card(combos, peek, combo_all, min_combo_games, range_label, range_arg) -%}
+<section class="card stats-card peek-card" aria-labelledby="h-combos">
+  {{ card_head('h-combos', '传奇组合 · ' ~ range_label) }}
+  {% if combos %}
+  <div class="table-wrap">
+    <table class="stats-table peek-table">
+      <thead><tr><th scope="col">组合</th><th scope="col" class="right">局数</th><th scope="col" class="right">场均名次</th></tr></thead>
+      <tbody>
+        {% for c in combos[:peek] %}
+        <tr>
+          <th scope="row">{{ combo_icons(c.legends) }}</th>
+          <td class="right num">{{ c.games }}</td>
+          <td class="right num">{{ c.avg_place }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ peek_foot(url_for('stats', part='combos', range=range_arg), '传奇组合', combos|length, '个组合') }}
+  {% elif combo_all %}
+  <div class="stats-empty">这个范围里还没有出现过 {{ min_combo_games }} 局以上的组合</div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出全队传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro combos_table(combos, combo_all, min_combo_games, range_label) -%}
+<section class="card stats-card" aria-labelledby="h-combos">
+  {{ card_head('h-combos', '传奇组合 · ' ~ range_label) }}
+  {% if combos %}
+  <div class="table-wrap">
+    <table class="stats-table combos-table">
+      <thead>
+        <tr>
+          <th scope="col">组合</th>
+          <th scope="col" class="right">局数</th>
+          <th scope="col" class="right" title="这个组合的局数 ÷ 全队传奇都认出的局数">选取率</th>
+          <th scope="col" class="right">场均名次</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="ref-row">
+          <th scope="row">所有组合<span class="stats-sub">参照</span></th>
+          <td class="right num">{{ combo_all.games }}</td>
+          <td class="right num">100%</td>
+          <td class="right num">{{ combo_all.avg_place }}</td>
+        </tr>
+        {% for c in combos %}
+        <tr>
+          {{ combo_cell(c.legends) }}
+          <td class="right num">{{ c.games }}</td>
+          <td class="right num">{{ c.pick_rate }}</td>
+          <td class="right num">{{ c.avg_place }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif combo_all %}
+  <div class="stats-empty">这个范围里还没有出现过 {{ min_combo_games }} 局以上的组合</div>
+  {% else %}
+  <div class="stats-empty">这个范围里还没有认出全队传奇的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
