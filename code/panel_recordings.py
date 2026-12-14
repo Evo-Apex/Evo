@@ -88,6 +88,7 @@ import paths
 import recorder
 import recording_accounts
 import recording_move
+import recording_waveform
 import storage
 from panel_common import LEGEND_ICONS, account_view, db_path, match_visible, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
@@ -1162,7 +1163,35 @@ def thumb():
     return send_file(jpg, mimetype="image/jpeg", max_age=0)
 
 
+@bp.route("/recordings/waveform")
+def waveform():
+    """录像播放页时间轴与快速剪辑的音频峰值包络（recording_waveform.py）：无音轨或异常返回 ok=false，由页面静默降级。"""
+    path = resolve(request.args.get("v"))
+    if path is None:
+        abort(404)
+    meta = highlights.read_meta(path)
+    duration = (meta.get("duration") if isinstance(meta, dict) else None) or recorder.mp4_duration(path) or None
+    data = recording_waveform.get_waveform(path, _ffmpeg(), duration=duration, data_dir=DATA_DIR)
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.post("/recordings/waveform/cancel")
+def waveform_cancel():
+    """离页或切录像时主动取消仍在进行的音频波形抽流子进程。"""
+    raw = request.form.get("v")
+    if raw:
+        path = resolve(raw)
+        if path is not None:
+            recording_waveform.cancel(path)
+    else:
+        recording_waveform.cancel()
+    return "", 204
+
+
 def _delete_video(video):
+    recording_waveform.delete_cache(video, DATA_DIR)
     video.unlink()
     for extra in (video.with_suffix(".json"), video.with_suffix(".jpg")):
         try:
