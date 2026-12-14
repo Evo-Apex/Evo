@@ -17,15 +17,21 @@
 
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 from _bootstrap import panel_css
 
+import calibration
 import panel_app
+import panel_common
 import seasons
 import app_settings
 import storage
+import watch_proxy
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-side-", dir=storage.DB_PATH.parent.parent))
@@ -97,7 +103,13 @@ def main():
     same = client.get("/", headers={"Referer": "http://localhost/"}).get_data(as_text=True)
     out["从设置回总览时底色跨 8 项滑动，同一页不滑"] = (
         re.search(r'class="nav-pill slide" data-shift="8"', came) is not None
-        and "nav-pill slide" not in same and "offsetTop" in came)
+        and "nav-pill slide" not in same and "getBoundingClientRect().top - here.getBoundingClientRect().top" in came)
+    fixed = re.findall(r'<div class="nav-fixed">(.*?)</div>', nav, re.S)
+    main = re.findall(r'<div class="nav-main">(.*?)</div>', nav, re.S)
+    out["「反馈」「设置」在不滚动的 nav-fixed 里，别的几项在会滚的 nav-main 里（2026-12-11：窗口矮时不再被挤掉）"] = (
+        len(fixed) == 1 and text(fixed[0]).split() == ["反馈", "设置"]
+        and len(main) == 1 and "反馈" not in text(main[0]) and "设置" not in text(main[0])
+        and 'main.classList.toggle("more-below"' in came)
 
     home = pages["/"]
     head = home.split("</head>")[0]
@@ -177,7 +189,104 @@ def main():
     for invalid in (None, "5", True, -1, 601, {}):
         app_settings.set_value("sidebar_auto_seconds", invalid)
         out["0 秒关闭自动收起；旧设置损坏时安全回到关闭"] &= panel_app.sidebar_auto_seconds() == 0
+    out["窗口矮时只有上面几项（nav-main）自己滚、能滚的一边渐隐，「反馈」「设置」和底栏展开按钮一直看得见，应用内隐藏右侧原生滚动条"] = (
+        ".side-head, .acct-anchor, .side-foot { flex: none; }" in css
+        and re.search(r"\.nav-main \{[^}]*min-height: 0;[^}]*overflow-y: auto;", css) is not None
+        and re.search(r"\.nav \{[^}]*\}", css) is not None and "overflow" not in re.search(r"\.nav \{[^}]*\}", css).group(0)
+        and ".nav-fixed { flex: none; margin-top: auto;" in css and ".nav-main.more-below {" in css
+        and re.search(r"\.in-app body \{[^}]*scrollbar-width: none;", css) is not None
+        and ".in-app body::-webkit-scrollbar { display: none; }" in css)
+    tag = panel_app.ASSET_TAG
+    bundled = client.get(f"/static/style.css?v={tag}")
+    html_resp = client.get("/settings")
+    html_text = html_resp.get_data(as_text=True)
+    out["版本化样式表合并单发且长期缓存，动态页禁止 BFCache 滞留，隐藏弹窗图懒加载"] = (
+        bundled.status_code == 200 and "@import url(" not in bundled.get_data(as_text=True)
+        and "immutable" in bundled.headers.get("Cache-Control", "")
+        and "no-store" in html_resp.headers.get("Cache-Control", "")
+        and f'style.css?v={tag}' in html_text
+        and 'wechat-pay.jpg" alt="开发者的微信收款码" width="276" height="375" loading="lazy"' in html_text)
+    settings_js = client.get(f"/static/settings.js?v={tag}")
+    settings_js_text = settings_js.get_data(as_text=True)
+    panel_app.warm_templates()
+    out["侧栏展开与收起垂直几何一致零偏移，设置页脚本外置缓存并启用视口水波；设置卡片不用 content-visibility（刷新会停错栏）"] = (
+        ".side-collapsed .side { gap: 8px;" not in css
+        and ".side-collapsed .nav a { justify-content: center; padding: 0; }" in css
+        and ".side-collapsed .acct-chip { justify-content: center; min-height: 48px; padding: 6px 0;" in css
+        and "content-visibility" not in css
+        and f'settings.js?v={tag}' in html_text
+        and settings_js.status_code == 200
+        and "immutable" in settings_js.headers.get("Cache-Control", "")
+        and "IntersectionObserver" in settings_js_text
+        and "scheduleSpy();" in settings_js_text)
+    es_tpl = (panel_app.PANEL_DIR / "templates" / "esports.html").read_text(encoding="utf-8")
+    out["离开设置页自动恢复侧栏走平滑过渡（关了动画效果时直接展开），导航点击带即时反馈（只留最后一项、20 秒自己清掉），"
+        "电竞页去重 live 请求并启用主播卡片懒加载（卡片不用 content-visibility：会裁掉焦点框）"] = (
+        'window.__evoSideRestore = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;' in html_text
+        and "pendingTimer = setTimeout(" in html_text
+        and 'window.addEventListener("load", runRestore, { once: true })' in html_text
+        and "if (collapsed()) setCollapsed(false).then(armAutoCollapse);" in html_text
+        and "::view-transition { background: var(--bg); }" in css
+        and "nav-pending" in html_text and ".nav a.nav-pending" in css
+        and "window.__esLivePromise" in es_tpl
+        and 'img.loading = "lazy";' in es_tpl
+        and "createDocumentFragment()" in es_tpl
+        and ".es-st-grid > li { min-width: 0; position: relative; }" in css)
     app_settings.set_value("sidebar_auto_seconds", 0)
+
+    # 后端去重与按需查询契约：同页单次 accounts、非设置页不读直播代理、全部账号无 N+1、/stats/<part> 跳过无关查询、首次校准单飞
+    acc_calls, proxy_calls = [], []
+    real_accounts, real_proxy_view = storage.accounts, watch_proxy.view
+    with mock.patch.object(storage, "accounts", side_effect=lambda *a, **kw: (acc_calls.append(1), real_accounts(*a, **kw))[1]), \
+            mock.patch.object(watch_proxy, "view", side_effect=lambda *a, **kw: (proxy_calls.append(1), real_proxy_view(*a, **kw))[1]):
+        client.get("/")
+        home_acc, home_proxy = len(acc_calls), len(proxy_calls)
+        settings_html = client.get("/settings").get_data(as_text=True)
+        settings_proxy = len(proxy_calls) - home_proxy
+    out[f"name_question 复用 account_view（单页只查 1 次 accounts：{home_acc}）且 _follow_context 仅设置页注入（首页 {home_proxy} / 设置页 {settings_proxy}）"] = (
+        home_acc == 1 and home_proxy == 0 and settings_proxy == 1 and 'id="esports-proxy-url"' in settings_html)
+
+    all_client = panel_app.app.test_client()
+    with all_client.session_transaction() as s:
+        s["account"] = "all"
+    all_matches_calls = []
+    real_all_matches = storage.all_matches
+    with mock.patch.object(storage, "all_matches", side_effect=lambda *a, **kw: (all_matches_calls.append(1), real_all_matches(*a, **kw))[1]):
+        all_client.get("/")
+    out[f"总览页全部账号模式 predator_inputs 复用内存数据消除 N+1 查库（all_matches={len(all_matches_calls)} 次）"] = (
+        len(all_matches_calls) == 1)
+
+    mates_calls, weapon_calls = [], []
+    real_mates, real_weapons = storage.all_teammates, storage.all_weapon_holds
+    with mock.patch.object(storage, "all_teammates", side_effect=lambda *a, **kw: (mates_calls.append(1), real_mates(*a, **kw))[1]), \
+            mock.patch.object(storage, "all_weapon_holds", side_effect=lambda *a, **kw: (weapon_calls.append(1), real_weapons(*a, **kw))[1]):
+        resp_leg = client.get("/stats/legends?range=all")
+    out[f"/stats/legends 跳过无关队友与武器表查询（status={resp_leg.status_code}, mates={len(mates_calls)}, weapons={len(weapon_calls)}）"] = (
+        resp_leg.status_code == 200 and len(mates_calls) == 0 and len(weapon_calls) == 0)
+
+    panel_common._CLEARED.discard(db)
+    cal_calls = []
+    real_clear = calibration.clear_old_flags
+
+    def slow_clear(conn):
+        cal_calls.append(1)
+        time.sleep(0.03)
+        return real_clear(conn)
+
+    barrier = threading.Barrier(4)
+
+    def first_visit():
+        with panel_app.app.test_request_context("/"):
+            barrier.wait()
+            panel_common.db()
+
+    with mock.patch.object(calibration, "clear_old_flags", side_effect=slow_clear):
+        threads = [threading.Thread(target=first_visit) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    out[f"panel_common.db 并发首访单飞初始化，4 线程仅校准 1 次（calls={len(cal_calls)}）"] = len(cal_calls) == 1
     return report(out)
 
 
