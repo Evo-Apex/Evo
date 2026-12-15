@@ -157,8 +157,9 @@ def _conn_db_path(conn):
     return None
 
 
-def _other_db_refs(conn):
-    """收集同目录下其他 Evo 数据库仍在引用的截图绝对路径 读库或列目录失败返回 None 拒绝删除和转换"""
+def _other_db_refs(conn, names):
+    """收集同目录下其他 Evo 数据库仍在引用的截图绝对路径 读库或列目录失败返回 None 拒绝删除和转换
+    names 是这次要动的截图的文件名 文件名对得上的才算完整路径 一张约 0.5 毫秒 几万局全算要十几秒"""
     current = _conn_db_path(conn)
     if current is None:
         return frozenset()
@@ -170,6 +171,7 @@ def _other_db_refs(conn):
     except OSError:
         return None
     refs = set()
+    names = {name.lower() for name in names}
     for other in others:
         if account_store.same_file(other, current):
             continue
@@ -181,8 +183,9 @@ def _other_db_refs(conn):
                 ).fetchone()
                 if has_matches is None:
                     continue
-                for row in ro.execute("SELECT evidence_path FROM matches WHERE evidence_path IS NOT NULL"):
-                    refs.add(data_absolute(row[0]).resolve())
+                for (text,) in ro.execute("SELECT evidence_path FROM matches WHERE evidence_path IS NOT NULL"):
+                    if text.replace("/", "\\").rpartition("\\")[2].lower() in names:
+                        refs.add(data_absolute(text).resolve())
             finally:
                 ro.close()
         except (sqlite3.Error, OSError):
@@ -190,9 +193,16 @@ def _other_db_refs(conn):
     return frozenset(refs)
 
 
-def removable(conn, folders, protect=frozenset()):
-    """这些文件夹里可以删的截图：除了总结页截图、"待确认"的局要用的、protect 里的（绝对路径），全部。"""
-    other_refs = _other_db_refs(conn)
+def _png_names(folders):
+    """这些文件夹里 PNG 截图的文件名（删的、转 JPG 的都只有 PNG）。"""
+    return {path.name for folder in folders for path in folder.rglob("*.png")}
+
+
+def removable(conn, folders, protect=frozenset(), other_refs=None):
+    """这些文件夹里可以删的截图：除了总结页截图、"待确认"的局要用的、protect 里的（绝对路径），全部。
+    other_refs：别的 Evo 账户的库还在用的截图（_other_db_refs），调用的地方查过了就传进来，不再查一遍。"""
+    if other_refs is None:
+        other_refs = _other_db_refs(conn, _png_names(folders))
     if other_refs is None:
         return []
     needed = {data_absolute(row[0]).resolve() for row in conn.execute(
@@ -233,7 +243,7 @@ def _delete(conn, folders, protect=frozenset()):
     不是总结页截图、又不在 protect 里的，数据库里的截图位置清空（战绩页就不再显示"识别截图"）；转成 JPG 的，
     截图位置改成 JPG。删不掉、转不了的（比如正被别的程序打开）留着。返回 Cleaned。"""
     folders = {folder.resolve() for folder in folders}
-    other_refs = _other_db_refs(conn)
+    other_refs = _other_db_refs(conn, _png_names(folders))
     if other_refs is None:
         return Cleaned(0, 0, 0)
     guarded = set(protect) | other_refs
@@ -247,7 +257,7 @@ def _delete(conn, folders, protect=frozenset()):
                 and path not in guarded and not is_summary(path):
             clearable.setdefault(path, []).append(row["match_id"])
     deleted = converted = freed = 0
-    for path in removable(conn, folders, guarded):
+    for path in removable(conn, folders, guarded, other_refs):
         try:
             size = path.stat().st_size
             path.unlink()
@@ -323,7 +333,7 @@ def usage(conn):
     if in_project():
         return count, size, Cleaned(0, 0, 0)
     finished = {os.path.normcase(p.name) for p in finished_folders(skip=recording_folder())}
-    raw_other_refs = _other_db_refs(conn)
+    raw_other_refs = _other_db_refs(conn, {os.path.basename(path) for path, _ in files if path.lower().endswith(".png")})
     if raw_other_refs is None:
         return count, size, Cleaned(0, 0, 0)
     other_refs = {os.path.normcase(p) for p in raw_other_refs}
@@ -387,8 +397,11 @@ def discard(conn, row, removing=False):
         return False
     shared = conn.execute("SELECT COUNT(*) FROM matches WHERE evidence_path = ? AND match_id != ?",
                           (row["evidence_path"], row["match_id"])).fetchone()[0]
-    other_refs = _other_db_refs(conn)
-    if shared or other_refs is None or data_absolute(row["evidence_path"]).resolve() in other_refs:
+    if shared:
+        return False
+    path = data_absolute(row["evidence_path"]).resolve()
+    other_refs = _other_db_refs(conn, {path.name})
+    if other_refs is None or path in other_refs:
         return False
     try:
         data_absolute(row["evidence_path"]).unlink(missing_ok=True)

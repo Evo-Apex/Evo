@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -295,6 +296,8 @@ def restore(device, day, db_path=None):
             now_me = account.state()
             if now_me is None or now_me["id"] != acct_id:
                 raise AccountError("登录状态已变更，请重试", code="signed_out")
+        with closing(sqlite3.connect(db_file)) as copy, copy:
+            copy.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")  # 主库归谁只看这台电脑的，不跟着备份走
         saved = db_path.with_name(f"{db_path.name}.bak-restore-{datetime.now():%Y%m%d-%H%M%S}")
         live = sqlite3.connect(db_path, timeout=15)
         try:

@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import threading
 from unittest import mock
 
@@ -351,7 +353,7 @@ def main():
         captured_call.get("method") == "PUT" and captured_call.get("account_id") == acct_b["id"]
     )
 
-    # 首次认领遇写入失败暂留主库不建空隔离库 读错且缺 OWNER_KEY 仍拒认领并走隔离路径
+    # 首次认领遇写入失败 或读不出归属且缺 OWNER_KEY 都暂留主库不建空隔离库 也不认领
     write_fail_base = db_a.parent / "write_fail_dir" / "evo.db"
     storage.connect(write_fail_base).close()
     app_settings.set_value(account_store.OWNER_KEY, None)
@@ -368,16 +370,85 @@ def main():
         and account_store.primary_owner(base=write_fail_base) == acct_a["id"]
     )
     with mock.patch.object(account_store, "_read_db_owner", return_value=account_store._READ_ERROR):
-        read_err_claim = account_store.claim_primary_owner(acct_b["id"], base=db_a, force_when_empty=True)
-        read_err_db = account_store.db_for(acct_b["id"], base=db_a)
-    checks["首次认领写失败暂留主库不建空隔离库 读错且缺 OWNER_KEY 仍拒认领"] = (
+        read_err_claim = account_store.claim_primary_owner(acct_b["id"], base=write_fail_base, force_when_empty=True)
+        read_err_db = account_store.db_for(acct_b["id"], base=write_fail_base)
+    checks["首次认领写失败 读不出归属时都暂留主库不建空隔离库 也不认领"] = (
         stay_primary_on_write_err.resolve() == write_fail_base.resolve()
         and guard_blocked_write_err
         and no_iso_on_write_err
         and retry_claim_ok
         and read_err_claim is None
-        and read_err_db.name == f"evo_{acct_b['id']}.db"
+        and read_err_db.resolve() == write_fail_base.resolve()
     )
+
+    # 老玩家升级前写库时断电 evo.db 旁边留着没收尾的日志 只读打开会报错 第一次打开仍要用主库 之后正常认领
+    crash_base = db_a.parent / "crash_dir" / "evo.db"
+    old_conn = storage.connect(crash_base)
+    for day in range(1, 4):
+        _add_match(old_conn, f"2026-12-0{day} 20:00:00", "老玩家")
+    old_conn.close()
+    crash = ("import os, sqlite3, sys\n"
+             "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+             "c.execute('PRAGMA cache_size = 1')\n"
+             "c.execute('BEGIN')\n"
+             "c.executemany('INSERT INTO matches (ended_at, player_name) VALUES (?, ?)', [('2026-12-04', 'x' * 200)] * 3000)\n"
+             "os._exit(1)\n")
+    subprocess.run([sys.executable, "-c", crash, str(crash_base)], check=False)
+    left_journal = crash_base.with_name("evo.db-journal").is_file()
+    unreadable = account_store._read_db_owner(crash_base) is account_store._READ_ERROR
+    first_open = account_store.db_for(acct_a["id"], base=crash_base)
+    opened = storage.connect(first_open)  # 面板 记录程序接着都会这样打开 SQLite 自己把没收尾的写入撤回
+    kept = opened.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    opened.close()
+    checks["升级前断电留下没收尾的日志 老玩家第一次打开仍用主库 战绩都在 下一次认领成功"] = (
+        left_journal and unreadable
+        and first_open.resolve() == crash_base.resolve() and kept == 3
+        and account_store.db_for(acct_a["id"], base=crash_base).resolve() == crash_base.resolve()
+        and account_store.primary_owner(base=crash_base) == acct_a["id"]
+        and not account_store.has_isolated_db(acct_a["id"], base=crash_base)
+    )
+
+    # 判断能不能删截图时 别的库里只有文件名对得上的才算完整路径 几万局的库也不拖慢每局结束的清理
+    shots_base = db_a.parent / "shots_dir" / "evo.db"
+    many = storage.connect(shots_base)
+    many.executemany("INSERT INTO matches (ended_at, player_name, evidence_path) VALUES (?, ?, ?)",
+                     [("2026-12-01 20:00:00", "甲", f"captures\\live\\20261201_200000\\summary\\{i:05d}.jpg") for i in range(500)])
+    many.commit()
+    many.close()
+    one = storage.connect(account_store.isolated_path(acct_b["id"], base=shots_base))
+    mine = paths.CAPTURES_DIR / "live" / "20261202_200000" / "hud" / "hud_mine.png"
+    _write_png(mine)
+    try:
+        with mock.patch.object(screenshots, "data_absolute", wraps=paths.data_absolute) as resolved, \
+                mock.patch.object(screenshots, "_other_db_refs", wraps=screenshots._other_db_refs) as scans:
+            tidied = screenshots.tidy(one, mine.parent.parent)
+    finally:
+        one.close()
+    checks["清理一次只扫一遍别的库 文件名对不上的不算完整路径"] = (
+        tidied.deleted == 1 and scans.call_count == 1 and resolved.call_count == 0
+    )
+
+    # 游戏开着时 只有会换库才拦登录 第一次登录照常
+    app_settings.set_value(account_store.OWNER_KEY, None)
+    lone_base = db_a.parent / "lone_dir" / "evo.db"
+    storage.connect(lone_base).close()
+    before_owner = account_store.login_may_switch(base=lone_base)
+    account_store.claim_primary_owner(acct_a["id"], base=lone_base, force_when_empty=True)
+    checks["还没人认领主库时登录不会换库 有归属以后才可能换"] = (
+        before_owner is False and account_store.login_may_switch(base=lone_base) is True
+    )
+
+    # 库文件不在时手机同步什么都不发 不能当成空库把服务器上的局全删掉
+    gone = db_a.parent / "gone_dir" / f"evo_{acct_b['id']}.db"
+    gone.parent.mkdir(parents=True, exist_ok=True)
+    match_sync.state_path(acct_b["id"], gone).write_text(
+        '{"device": "dev", "ack": {"1": "x", "2": "y"}, "pending": []}', encoding="utf-8")
+    app_settings.set_value(match_sync.SETTING, acct_b["id"])
+    sender_gone = match_sync.Sender(gone)
+    with mock.patch.object(account, "call") as gone_call:
+        gone_sent = sender_gone.run(acct_b["id"], "dev", threading.Event())
+    sender_gone.close()
+    checks["库文件不在时手机同步不发删除"] = gone_sent == 0 and not gone_call.called
 
     # 删除隔离库后重新登录正常新建隔离库 且不回抢已有主库
     account_store.claim_primary_owner(acct_a["id"], base=db_a, force_when_empty=True)

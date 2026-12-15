@@ -81,10 +81,10 @@ class Sender:
         return self.configured_path if self.configured_path is not None else account_store.db_for(account_id)
 
     def _snapshot(self, target, identity):
-        if not target.is_file():
+        if not target.is_file():  # 库还没建 或被挪走了 不能当成空库 那样会把服务器上的局全删掉
             self.close()
             self.path = target
-            return (*identity, 0), {}
+            return (*identity, 0), None
         info = target.stat()
         file = (info.st_dev, info.st_ino)
         if self.connection is None or self.file != file or self.path != target:

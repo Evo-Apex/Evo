@@ -145,7 +145,8 @@ def db_has_data(path):
 
 
 def _claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
-    """主库无归属时尝试绑定给当前 Evo 账户 写失败返回 _WRITE_ERROR 与 _READ_ERROR 区分"""
+    """主库无归属时尝试绑定给当前 Evo 账户 写失败返回 _WRITE_ERROR
+    主库读不出来 设置里也没记归属时返回 _READ_ERROR 这时不知道有没有归属 不能当成没有"""
     if not _valid_id(account_id):
         return primary_owner(base=base)
     db_val = _read_db_owner(base)
@@ -154,7 +155,7 @@ def _claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
             val = app_settings.get(OWNER_KEY)
             if _valid_id(val):
                 return val
-        return None
+        return _READ_ERROR
     current = db_val
     if current is None and same_file(base, DB_PATH):
         val = app_settings.get(OWNER_KEY)
@@ -180,7 +181,7 @@ def _claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
 def claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
     """主库无归属时绑定给当前 Evo 账户 已有归属 读错或已有隔离库时绝不抢占"""
     owner = _claim_primary_owner(account_id, base=base, force_when_empty=force_when_empty)
-    return None if owner is _WRITE_ERROR else owner
+    return None if owner in (_READ_ERROR, _WRITE_ERROR) else owner
 
 
 def sync_db_owner(path, account_id, *, base=DB_PATH):
@@ -259,14 +260,16 @@ def all_evo_dbs(*, base=DB_PATH, strict=False):
 
 
 def db_for(account_id, *, base=DB_PATH, claim=True):
-    """解析指定 Evo 账户在本机应使用的数据库路径"""
+    """解析指定 Evo 账户在本机应使用的数据库路径
+    归属读不出来或没写进去时这一轮先用主库 不建隔离库 隔离库建了就一直用它 老玩家会以为战绩没了
+    这一轮的云备份和手机同步有 assert_db_belongs_to 拦着 下次再认领"""
     base = Path(base)
     if not _valid_id(account_id):
         return base
     if has_isolated_db(account_id, base=base):
         return isolated_path(account_id, base=base)
     owner = _claim_primary_owner(account_id, base=base, force_when_empty=True) if claim else primary_owner(base=base)
-    if owner == account_id or owner is _WRITE_ERROR or (owner is None and not claim):
+    if owner == account_id or owner in (_READ_ERROR, _WRITE_ERROR) or (owner is None and not claim):
         return base
     return isolated_path(account_id, base=base)
 
@@ -280,6 +283,11 @@ def active_db(configured=None, *, base=DB_PATH):
     if me is None:
         return base
     return db_for(me["id"], base=base)
+
+
+def login_may_switch(*, base=DB_PATH):
+    """现在登录会不会换库 主库还没有归属 也没有隔离库时 谁登录都用主库"""
+    return primary_owner(base=base) is not None or len(all_evo_dbs(base=base)) > 1
 
 
 def is_demo_db(path, *, base=DB_PATH):

@@ -158,7 +158,7 @@ def send_code():
 
 @bp.post("/account/login")
 def login():
-    if game_detect.game_running():
+    if game_detect.game_running() and account_store.login_may_switch():  # 正在记的局已经定了写哪个库
         return _fail(AccountError("游戏运行中不能切换 Evo 账户，请先关闭游戏再登录"))
     try:
         me = account.login(request.form.get("email", ""), request.form.get("code", ""), nickname=_nickname_hint())
@@ -172,7 +172,7 @@ def login():
     g.pop("db_path", None)
     g.pop("account_view", None)
     isolated = account_store.isolated_owner(account_store.db_for(me["id"])) is not None
-    note = "（已自动切换到该 Evo 账户的独立本地库，不影响本机原账户数据）" if isolated else ""
+    note = "。战绩按 Evo 账户分开记，换回原来的账户就能看到之前的" if isolated else ""
     flash(f"已登录：{me['nickname']}。Evo 开着、没在打游戏的时候会自动把战绩备份到云端{note}", "ok")
     return _ok(f"已登录：{me['nickname']}")
 
