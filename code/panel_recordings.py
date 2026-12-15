@@ -1460,6 +1460,22 @@ def voice_options(settings):
              "items": devices}]
 
 
+def voice_choices(settings):
+    """保存语音设置时认的选项：{页面上的 value: 名字}。
+
+    按软件：`voice_apps.KNOWN` 里认得的进程名全算，**不管这台电脑装没装、开没开**——页面上的选项是
+    `voice_apps.options()` 扫进程和注册表得到的，CI 上没有 OOPZ/Discord 就一项都没有，保存会被当成
+    "有选项现在没有了"拒掉（2026-12-15：CI 上 test_obs 5 条红）。
+    按设备：这台电脑上列出来的播放设备（不存在的设备照旧拒绝，见 test_obs"不存在的设备被拒绝"）。"""
+    out = {f"app:{exe}": voice_apps.label_of(exe) for _name, names in voice_apps.KNOWN for exe in names}
+    for one in voice_apps.options():
+        out.setdefault(one["value"], one["name"].split("（")[0])
+    for one in device_options(settings):
+        if one["value"]:
+            out.setdefault(f"dev:{one['value']}", one["name"])
+    return out
+
+
 def mic_options(settings, found=None):
     """设置页"麦克风设备"的下拉框（反馈版 #19），写法和 device_options 一样："Windows 默认（现在是：…）"写的是
     Windows 的默认通信设备，OBS 录默认麦克风用的就是它（obs_engine.microphones）。"""
@@ -1784,9 +1800,11 @@ def save_mic_device():
 @bp.route("/settings/recording/voice", methods=["POST"])
 def save_voice():
     """语音那一路（2026-12-07，多选）：勾上的才录。空 = 不录。
-    只认复选框里列出来的（免得存进一个不存在的东西）。"""
+    只认认得的软件、这台电脑上有的播放设备（免得存进一个不存在的东西）。
+    按软件认 `voice_apps.KNOWN` 里的全部进程名，不认"页面上现在列出来的"——软件没开着、或者这台
+    电脑没装（CI 上就没有 OOPZ/Discord）时页面列不出来，但勾过的设置要存得住（2026-12-15 修）。"""
     picked = [v for v in request.form.getlist("voice") if v]
-    allowed = {one["value"]: one["name"] for group in voice_options(app_settings.load()) for one in group["items"]}
+    allowed = voice_choices(app_settings.load())
     unknown = [v for v in picked if v not in allowed]
     if unknown:
         return _done("voice", "没保存：有选项现在没有了，刷新一下页面再选", error=True)
