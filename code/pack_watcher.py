@@ -109,11 +109,21 @@ class PackWatcher:
             if not self._seen_chooser and not self._logged_cold_reward:
                 self._logged_cold_reward = True
                 self._pack_log(now, f"本轮采集启动于 {self._started_at:%H:%M:%S}，尚未进入选择页")
-            key = ("reward", screen.page)
+            remaining = screen.remaining if screen.page == "single" else None
+            label = screen.single_label if screen.page == "single" else None
+            key = ("reward", screen.page, label, remaining)
+            if remaining is None and label is None and self._last_trace and self._last_trace[:2] == key[:2]:
+                return
             if key != self._last_trace:
                 self._last_trace = key
                 kind = "多包" if screen.page == "batch" else "单包"
-                self._pack_log(now, f"识别到{kind}奖励页")
+                parts = []
+                if label is not None:
+                    parts.append(label)
+                if remaining is not None:
+                    parts.append(f"剩余 {remaining}")
+                suffix = f"（{'，'.join(parts)}）" if parts else ""
+                self._pack_log(now, f"识别到{kind}奖励页{suffix}")
         elif screen.page == "other" and not had_transition and self._last_trace not in (None, ("other",)):
             self._last_trace = ("other",)
 

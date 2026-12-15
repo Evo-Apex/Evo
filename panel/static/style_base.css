@@ -221,6 +221,12 @@ body:has(.side) { padding-left: var(--side-w); }
 .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .pill-warn { border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }
 .icon-btn { margin-left: auto; width: 36px; height: 36px; border-radius: 4px; border: 1px solid var(--border); background: var(--card); color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+/* 刷新按钮（_page_refresh.html：战绩、录像、数据页「我的」；数据页「全体玩家」的也是它）：点了图标转圈，直到这一页重新打开 */
+.refresh-btn { margin-left: 0; }
+.refresh-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.refresh-btn[aria-busy="true"] { cursor: progress; }
+.refresh-btn[aria-busy="true"] svg { animation: evo-spin 0.9s linear infinite; }
+@keyframes evo-spin { to { transform: rotate(360deg); } }
 
 /* 收起：只留图标，不写文字（2026-11-19 用户要求；名字留给读屏软件，鼠标指上去、用键盘移过去时在右边显示，见下面的 .side-tip）；
    主题按钮挪到最下面，切换账号变成人像按钮，"演示数据"只剩一个点。顶部边距、间距与导航行高与展开态保持一致，避免切换时图标上下偏移 */
