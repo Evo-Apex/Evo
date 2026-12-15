@@ -76,6 +76,7 @@ from pathlib import Path
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
 
+import account_store
 import app_settings
 import data_move
 import highlights
@@ -325,7 +326,7 @@ def entries():
 
 def _db():
     if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+        g.db = storage.connect(account_store.active_db(current_app.config["DB"]))  # panel_app 在请求结束时关掉
     return g.db
 
 
@@ -1153,8 +1154,25 @@ def show():
 
 # ---------- 设置页"录像"一栏 ----------
 
+_REAL_FIND_FFMPEG = recorder.find_ffmpeg
+_FFMPEG_CACHE = (None, 0.0, None)  # (key, monotonic, path)
+_FFMPEG_CACHE_TTL = 15.0
+
+
 def _ffmpeg():
-    return recorder.find_ffmpeg(DATA_DIR)
+    global _FFMPEG_CACHE
+    if recorder.find_ffmpeg is not _REAL_FIND_FFMPEG:
+        return recorder.find_ffmpeg(DATA_DIR)
+    key = (str(DATA_DIR), str(paths.EXE_DIR), os.environ.get("EVO_FFMPEG"),
+           os.environ.get("PATH"), os.environ.get("LOCALAPPDATA"))
+    now = time.monotonic()
+    cached_key, at, cached_path = _FFMPEG_CACHE
+    if cached_key == key and (now - at) < _FFMPEG_CACHE_TTL:
+        if cached_path is None or Path(cached_path).is_file():
+            return cached_path
+    found = recorder.find_ffmpeg(DATA_DIR)
+    _FFMPEG_CACHE = (key, now, found)
+    return found
 
 
 def _obs_dir():

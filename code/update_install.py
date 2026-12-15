@@ -19,6 +19,7 @@ import app_settings
 from update_common import RestoreError, UpdateError, read_json, read_text, version_tuple, write_json
 
 OLD_DIR = "_old_version"  # 安装时旧文件先挪到这里，装好后删掉；出错就挪回去
+FAILED_PREFIX = ".evo-failed-"  # 回滚时残缺新文件被占着删不掉：先改名腾出原路径，下次启动由 cleanup 删掉
 STARTED_WAIT = 20  # 秒：新版本的 Evo.exe 这么久还没说"已经开始"，就当作没能启动（多半被杀毒软件拦住了）
 QUIT_DELAY = 1.0  # 秒：确认新版本跑起来后，旧的 Evo 等一下再退出，让页面先显示"正在安装"
 OLD_EXIT_WAIT = 120  # 秒：新版本最多等旧的 Evo 退出这么久
@@ -111,7 +112,7 @@ def wait_exit(pid, timeout):
 
 def kept(name):
     """程序文件夹里安装时不动的东西。"""
-    return name in ("_update", "data_location.txt") or name.startswith(OLD_DIR)
+    return name in ("_update", "data_location.txt") or name.startswith((OLD_DIR, FAILED_PREFIX))
 
 
 def retry_locked(func, *args, unlock_wait=UNLOCK_WAIT):
@@ -162,10 +163,19 @@ def replace_files(target, new, log=print, *, unlock_wait=UNLOCK_WAIT):
     except Exception as e:
         log(f"出错了，恢复原来的版本：{e!r}")
         try:
-            for name in copied:
-                remove_path(target / name)
+            for i, name in enumerate(copied):
+                p = target / name
+                if not p.exists() and not p.is_symlink():
+                    continue
+                try:
+                    retry_locked(remove_path, p, unlock_wait=unlock_wait)
+                except PermissionError:
+                    # 残缺新文件被杀软锁住删不掉时先改名腾出原路径，优先把旧版本还原回去；下次启动由 cleanup 清理
+                    aside = target / f"{FAILED_PREFIX}{name}-{int(time.time())}-{i}"
+                    retry_locked(os.replace, p, aside, unlock_wait=unlock_wait)
+                    log(f"残缺新文件 {name} 暂时删不掉，已先改名为 {aside.name} 避让")
             for name in moved:
-                os.replace(old / name, target / name)
+                retry_locked(os.replace, old / name, target / name, unlock_wait=unlock_wait)
         except OSError as restore_error:
             raise RestoreError(f"更新没装上，也没能恢复原来的版本（{restore_error}）") from e
         reason = e.strerror if isinstance(e, OSError) and e.strerror else e
@@ -288,3 +298,11 @@ def cleanup(*, update_dir, exe_dir, app_version, kept_prefix="kept-"):
     for p in exe_dir.glob(f"{OLD_DIR}*"):
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
+    for p in exe_dir.glob(f"{FAILED_PREFIX}*"):
+        try:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass  # 还被杀软占着：下次启动再删

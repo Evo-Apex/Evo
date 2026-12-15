@@ -10,10 +10,10 @@ import radar
 import seasons
 import storage
 from panel_charts import (MIN_COMBO_GAMES, MIN_CURVE_GAMES, MIN_MATE_GAMES, PLACE_BUCKETS, combo_table, curve_chart,
-                          group_numbers, latest_rank, legend_table, teammate_table, weapon_table)
+                          group_numbers, latest_rank, legend_table, mode_kd, teammate_table, weapon_table)
 from panel_common import LEGEND_ICONS, Routes, account_view, db
-from panel_ranges import (MODES, MODE_TITLES, choose_mode, choose_range, mode_scope, picked_dates_redirect, range_label,
-                          range_pick, range_scope, range_season, range_titles, ranges_shown)
+from panel_ranges import (MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, choose_range, mode_rows, mode_scope, picked_dates_redirect,
+                          range_label, range_pick, range_scope, range_season, range_titles, ranges_shown)
 from post_match import in_stats
 
 routes = Routes()  # panel_app 里 routes.register(app)
@@ -45,6 +45,14 @@ PEEK_ROWS = 5  # 数据页（我的、全体玩家）每张卡片先列这么多
 STATS_PARTS = ("weapons", "mates", "legends", "combos")  # "我的"每张卡片的完整表格：/stats/<part>
 
 
+def map_table(rows):
+    groups = {}
+    for row in mode_rows(rows, modes.RANKED):
+        groups.setdefault(row["map"] or "", []).append(row)
+    ordered = sorted(groups.items(), key=lambda group: (-len(group[1]), group[0]))
+    return [{"name": name, **group_numbers(games)} for name, games in ordered]
+
+
 @routes.route("/stats")
 @routes.route("/stats/<part>")
 def stats(part=None):
@@ -60,20 +68,23 @@ def stats(part=None):
         return moved
     range_key = choose_range(request.args)
     mode_key = choose_mode(request.args)
-    names = account_view()["names"]
+    account = account_view()
+    names = account["names"]
     rows = [r for r in storage.all_matches(db(), names) if in_stats(r)]  # 开局就退出的局不算（2026-12-02）
     in_range, rank_rows = mode_scope(rows, range_key, mode_key)
     rank_lobby = range_scope(rows, storage.lobby_readings(db(), names), range_key)[2] \
-        if mode_key in (None, "ranked") else []
-    all_mates = storage.all_teammates(db(), names)
-    mates = teammate_table(in_range, all_mates)
+        if part is None and mode_key in (None, "ranked") else []
+    need_mates = part in (None, "mates", "combos")
+    all_mates = storage.all_teammates(db(), names) if need_mates else []
+    mates = teammate_table(in_range, all_mates) if part in (None, "mates") else []
     curves = None
     if part == "mates":  # 和队友一起的 RP 走势（大图）只在完整的表格页；颜色按所有对局里的顺序，换范围不变色
         stable = mates if in_range is rows else teammate_table(rows, all_mates)
         curves = curve_chart(mates, in_range, [m["key"] for m in stable if m["spark"]])
-    legends, no_legend = legend_table(in_range)
-    combos, combo_known = combo_table(in_range, all_mates)
-    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names))
+    legends, no_legend = legend_table(in_range) if part in (None, "legends") else ([], 0)
+    combos, combo_known = combo_table(in_range, all_mates) if part in (None, "combos") else ([], [])
+    weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names)) if part in (None, "weapons") else ([], None)
+    show_maps = part is None and range_key == "season" and mode_key in (None, modes.RANKED)
     return render_template(
         "stats.html",
         part=part,
@@ -89,6 +100,8 @@ def stats(part=None):
         total=len(rows),
         in_range_count=len(in_range),
         everyone=group_numbers(in_range),  # 参照：这个范围里的所有对局
+        # 排位 / 匹配分开看（2026-12-07 需求 2）：数字卡和两条曲线；只在卡片那页且有对局时算，完整表格页不重复
+        kd=None if part or not in_range else mode_kd(in_range),
         mates=mates,
         min_mate_games=MIN_MATE_GAMES,
         curves=curves,
@@ -100,6 +113,9 @@ def stats(part=None):
         min_combo_games=MIN_COMBO_GAMES,
         weapons=weapons,
         weapon_all=weapon_all,
+        show_maps=show_maps,
+        map_rows=map_table(in_range) if show_maps and not account["all"] else [],
+        unknown_map=UNKNOWN_MAP_FILTER,
         buckets=PLACE_BUCKETS,
         # 六维图只在卡片那页（完整的表格页没有）；只算排位局，选了匹配、外卡、其他时不画
         radar=None if part or mode_key not in (None, modes.RANKED) else radar_card(rank_rows, in_range, rank_lobby),

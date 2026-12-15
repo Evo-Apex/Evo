@@ -12,6 +12,7 @@
 
 import argparse
 import csv
+import logging
 import re
 import sqlite3
 from difflib import SequenceMatcher
@@ -21,7 +22,9 @@ import modes
 import pack_storage
 from paths import DB_PATH
 
-APP_VERSION = "0.8.6"
+log = logging.getLogger("evo")
+
+APP_VERSION = "0.8.7"
 SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
@@ -218,11 +221,13 @@ def _upgrade(conn):
 
 
 def connect(db_path=DB_PATH):
-    """打开数据库；第一次用时自动建表，旧版本的数据库自动升级。"""
+    """打开数据库；第一次用时自动建表，旧版本的数据库自动升级。
+    设置 10 秒 busy_timeout，降低面板多线程与记录子进程并发读写时的锁冲突。"""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
+    conn.execute("PRAGMA busy_timeout = 10000")
     if _version(conn) < SCHEMA_VERSION:
         _upgrade(conn)
     # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
@@ -248,11 +253,12 @@ def recent_matches(conn, limit=20):
     return conn.execute("SELECT * FROM matches ORDER BY match_id DESC LIMIT ?", (limit,)).fetchall()
 
 
-def _where(mode=None, only_review=False, legend=None, names=None, between=None):
+def _where(mode=None, only_review=False, legend=None, names=None, between=None, *, map_name=None, exclude_note=None):
     """把筛选条件拼成 SQL 的 WHERE 部分。值用 ? 占位，单独传入。
     names：只要这几个玩家名的局（一个账号用过的所有写法，见 accounts 的 raw）；None = 不按账号分。
     between：(开始, 结束) 只要这段时间里结束的局（结束为 None = 到现在；战绩页按赛季筛选，见 seasons.bounds）。
-    mode：modes.MODES 里的一个（"other" 其他 = 没认出模式的和别的玩法，见 modes.group）。"""
+    mode：modes.MODES 里的一个（"other" 其他 = 没认出模式的和别的玩法，见 modes.group）。
+    map_name：None 看全部，空字符串看地图未知。exclude_note：排除含这段备注的局。"""
     clauses, params = [], []
     if between is not None:
         clauses.append("ended_at >= ?")
@@ -272,12 +278,19 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None):
     if legend:
         clauses.append("legend = ?")
         params.append(legend)
+    if map_name is not None:
+        clauses.append("COALESCE(map, '') = ?")
+        params.append(map_name)
+    if exclude_note:
+        clauses.append("instr(COALESCE(review_note, ''), ?) = 0")
+        params.append(exclude_note)
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
-def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None):
-    """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。between：见 _where。"""
-    where, params = _where(mode, only_review, legend, names, between)
+def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None,
+                  *, map_name=None, exclude_note=None):
+    """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。筛选条件见 _where。"""
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
     rows = conn.execute(
         f"SELECT * FROM matches{where} ORDER BY ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
@@ -286,9 +299,10 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
     return rows, total
 
 
-def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None):
+def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None,
+                *, map_name=None, exclude_note=None):
     """这一局在同条件列表（按 ended_at DESC, match_id DESC 排）里排第几（从 0 起）；不在结果里返回 None。"""
-    where, params = _where(mode, only_review, legend, names, between)
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
     row = conn.execute(
         f"SELECT pos FROM ("
         f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"
@@ -586,20 +600,14 @@ def truncated_of(a, b):
     return full if len(name_key(short)) >= 2 and name_key(full).startswith(name_key(short)) else None
 
 
-def sync_names(conn):
-    """把对局里出现过、对照表里还没有的名字登记进去。
-    只差空格、开头的战队标签、1 / l / I 的几种写法（name_match_key 一样）算同一个名字：新写法自动归到已有的账号，不问；
-    还没有任何已确认的账号时，最早出现的那个名字直接确认（第一个账号不用问）；
-    其余新名字先单独算一个账号，等你在弹窗里回答"是不是同一个人"。
-    同一个名字的几种写法分在不同账号里时（老版本留下的、还没回答的待确认）：只在一个已确认的账号里，待确认的写法
-    都归到它下面；都还没确认，并成一个待确认账号（弹窗只问一次）；在两个以上已确认的账号里，是你拆开的，不动，
-    再出现新写法照样问。"""
+def _plan_name_sync(conn):
+    """只读计算需要合并的旧行与待登记的新名字，无变动时直接跳过写锁。"""
     registered = list(conn.execute("SELECT name_key, account_id, confirmed FROM player_names ORDER BY account_id"))
     known = {r["name_key"] for r in registered}
     groups = {}
     for row in registered:
         groups.setdefault(name_match_key(row["name_key"]), []).append(row)
-    matched, changed = {}, False  # 同一个名字（name_match_key）→ (账号, 是否已确认)；拆开过的不在里面
+    matched, updates = {}, []  # 同一个名字（name_match_key）→ (账号, 是否已确认)；拆开过的不在里面
     for key, rows in groups.items():
         confirmed = {r["account_id"] for r in rows if r["confirmed"]}
         if len(confirmed) > 1:
@@ -608,9 +616,7 @@ def sync_names(conn):
         matched[key] = home
         for r in rows:
             if (r["account_id"], r["confirmed"]) != home:
-                conn.execute("UPDATE player_names SET account_id = ?, confirmed = ? WHERE name_key = ?",
-                             (*home, r["name_key"]))
-                changed = True
+                updates.append((*home, r["name_key"]))
     new = []
     for r in conn.execute("SELECT player_name, MIN(ended_at) AS first FROM matches WHERE player_name IS NOT NULL "
                           "GROUP BY player_name ORDER BY first"):
@@ -618,23 +624,56 @@ def sync_names(conn):
         if key and key not in known:
             known.add(key)
             new.append(key)
-    if not new:
-        if changed:
-            conn.commit()
+    return matched, updates, new
+
+
+def sync_names(conn):
+    """把对局里出现过、对照表里还没有的名字登记进去。
+    只差空格、开头的战队标签、1 / l / I 的几种写法（name_match_key 一样）算同一个名字：新写法自动归到已有的账号，不问；
+    还没有任何已确认的账号时，最早出现的那个名字直接确认（第一个账号不用问）；
+    其余新名字先单独算一个账号，等你在弹窗里回答"是不是同一个人"。
+    同一个名字的几种写法分在不同账号里时（老版本留下的、还没回答的待确认）：只在一个已确认的账号里，待确认的写法
+    都归到它下面；都还没确认，并成一个待确认账号（弹窗只问一次）；在两个以上已确认的账号里，是你拆开的，不动，
+    再出现新写法照样问。"""
+    matched, updates, new = _plan_name_sync(conn)
+    if not updates and not new:
         return
-    next_id = conn.execute("SELECT COALESCE(MAX(account_id), 0) + 1 FROM player_names").fetchone()[0]
-    have_confirmed = conn.execute("SELECT COUNT(*) FROM player_names WHERE confirmed = 1").fetchone()[0] > 0
-    for key in new:
-        equivalent = matched.get(name_match_key(key))
-        if equivalent is not None:
-            conn.execute("INSERT INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
-                         (key, equivalent[0], equivalent[1]))
-            continue
-        conn.execute("INSERT INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
-                     (key, next_id, int(not have_confirmed)))
-        matched[name_match_key(key)] = (next_id, int(not have_confirmed))
-        next_id, have_confirmed = next_id + 1, True
-    conn.commit()
+    started = not conn.in_transaction
+    if started:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        if started:  # 拿到写锁后重读一次，避免与并发线程/进程重复写入同一个新名字
+            matched, updates, new = _plan_name_sync(conn)
+            if not updates and not new:
+                conn.commit()
+                return
+        for account_id, confirmed, key in updates:
+            conn.execute("UPDATE player_names SET account_id = ?, confirmed = ? WHERE name_key = ?",
+                         (account_id, confirmed, key))
+        if new:
+            next_id = conn.execute("SELECT COALESCE(MAX(account_id), 0) + 1 FROM player_names").fetchone()[0]
+            have_confirmed = conn.execute("SELECT COUNT(*) FROM player_names WHERE confirmed = 1").fetchone()[0] > 0
+            for key in new:
+                equivalent = matched.get(name_match_key(key))
+                if equivalent is not None:
+                    cur = conn.execute("INSERT OR IGNORE INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
+                                       (key, equivalent[0], equivalent[1]))
+                    if not cur.rowcount:
+                        log.warning("sync_names 写入等价名 %s 时检测到并发已登记，已跳过", key)
+                    continue
+                cur = conn.execute("INSERT OR IGNORE INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
+                                   (key, next_id, int(not have_confirmed)))
+                if cur.rowcount:
+                    matched[name_match_key(key)] = (next_id, int(not have_confirmed))
+                    next_id, have_confirmed = next_id + 1, True
+                else:
+                    log.warning("sync_names 写入新名字 %s 时检测到并发已登记，已跳过", key)
+        if started:
+            conn.commit()
+    except BaseException:
+        if started:
+            conn.rollback()
+        raise
 
 
 def known_names(conn):

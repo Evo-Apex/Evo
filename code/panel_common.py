@@ -7,11 +7,12 @@
 
 import ctypes
 import json
+import threading
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
+import account_store
 import app_settings
 import calibration
 import panel_account
@@ -68,22 +69,65 @@ class Routes:
 # ---------- 数据库连接：每次网页请求打开一次，请求结束时关闭（panel_app.close_db） ----------
 
 _CLEARED = set()  # 已经取消过旧的大厅校准待确认、补过段位的数据库（每个进程每个数据库只做一次）
+_CLEARING = {}  # db_key -> threading.Event：同库并发首访时单飞，锁内仅纯内存操作禁 IO
+_CLEARED_LOCK = threading.Lock()
+
+
+def _ensure_calibrated(conn, db_key):
+    while True:
+        with _CLEARED_LOCK:
+            if db_key in _CLEARED:
+                return
+            waiter = _CLEARING.get(db_key)
+            if waiter is None:
+                waiter = threading.Event()
+                _CLEARING[db_key] = waiter
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            waiter.wait()
+            continue
+        ok = False
+        try:
+            calibration.clear_old_flags(conn)
+            calibration.drop_misreads(conn)  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
+            calibration.fix_rps(conn)  # 以前的局：每一小段只缺一局 RP 的，按前后的段位补上、改过来（见 calibration.py）
+            calibration.fill_ranks(conn)  # 以前没有段位的局：用前后的大厅、经验值页和各局 RP 补上
+            ok = True
+        finally:
+            with _CLEARED_LOCK:
+                if ok:
+                    _CLEARED.add(db_key)
+                _CLEARING.pop(db_key, None)
+            waiter.set()
+        return
 
 
 def db():
     if "db" not in g:
-        g.db = storage.connect(app.config["DB"])
-        if app.config["DB"] not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
-            calibration.clear_old_flags(g.db)
-            calibration.drop_misreads(g.db)  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
-            calibration.fix_rps(g.db)  # 以前的局：每一小段只缺一局 RP 的，按前后的段位补上、改过来（见 calibration.py）
-            calibration.fill_ranks(g.db)  # 以前没有段位的局：用前后的大厅、经验值页和各局 RP 补上
-            _CLEARED.add(app.config["DB"])
+        target = db_path()
+        db_key = target
+        g.db = storage.connect(target)
+        if db_key not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
+            _ensure_calibrated(g.db, db_key)
     return g.db
 
 
 def db_path():
-    return Path(app.config["DB"]).resolve()
+    """返回当前请求实际使用的数据库绝对路径 跟随登录的 Evo 账户自动隔离"""
+    try:
+        if "db_path" in g:
+            return g.db_path
+    except RuntimeError:
+        return account_store.active_db(app.config["DB"]).resolve()
+    resolved = account_store.active_db(app.config["DB"]).resolve()
+    g.db_path = resolved
+    return resolved
+
+
+def is_demo_db():
+    return account_store.is_demo_db(db_path())
 
 
 # ---------- 设置页改了就存、按钮点完跳回原来的页面 ----------
