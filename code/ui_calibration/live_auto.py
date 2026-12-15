@@ -412,6 +412,8 @@ class LiveCalibrationManager:
             if profile is None or not profile.verified or not matches_environment(
                     profile, "summary", size, self._language, aspect=target, bars=bars):
                 return None
+            if not self._adds_regions(profile, self._resolve_summary(size, self._language, aspect, bars)):
+                return None
             if not self._save_page_profile(profile):
                 return None
             self.refresh()
@@ -434,6 +436,10 @@ class LiveCalibrationManager:
 
     def _page_already_calibrated(self, page, resolved):
         return state.page_ready(page, resolved.field_rois)
+
+    def _adds_regions(self, profile, resolved):
+        """核实过的框里有没有现在还没用上的。没有就不再存：名次这类核心字段一直缺着时，每次停留都会再校准，不然配置越存越多。"""
+        return any(item.verified and name not in resolved.field_rois for name, item in profile.fields.items())
 
     def pack_calibrating(self, size, aspect):
         return self._may_calibrate("pack", size, self._aspect_for(size, aspect))
@@ -542,7 +548,8 @@ class LiveCalibrationManager:
             if candidate.mode != "auto" or profile is None or not profile.verified:
                 return None
             detected_bars = content_rect_to_bars(size, profile.content_rect)
-            if self._page_already_calibrated(page, resolve(size, language, aspect, detected_bars)):
+            resolved = resolve(size, language, aspect, detected_bars)
+            if self._page_already_calibrated(page, resolved) or not self._adds_regions(profile, resolved):
                 return None
             profile = tag_auto_profile(profile, aspect)
             if not self._save_page_profile(profile):

@@ -72,15 +72,21 @@ class CalibrationHealth:
         except OSError:
             pass  # 存不下就只在这次运行里记着
 
+    def _official_count(self, page, size, aspect, context):
+        """这个环境还没记过时，沿用 0.8.7 记下的（那时不分语言和黑边），升级以后不用重新数。"""
+        official = self._data["official"]
+        return official.get(self._official_key(page, size, aspect, context), official.get(_key(page, size, aspect)))
+
     def official_failures(self, page, size, aspect):
         """连续几次没读出来；读出来过是 0，没试过是 None。"""
-        return self._data["official"].get(self._official_key(page, size, aspect, self.context))
+        return self._official_count(page, size, aspect, self.context)
 
     def note_official(self, page, size, aspect, success, *, context=None):
-        key = self._official_key(page, size, aspect, self.context if context is None else context)
-        before = self._data["official"].get(key)
+        context = self.context if context is None else context
+        key = self._official_key(page, size, aspect, context)
+        before = self._official_count(page, size, aspect, context)
         after = 0 if success else min((before or 0) + 1, FAILURE_THRESHOLD)
-        if after != before:
+        if after != self._data["official"].get(key):
             self._data["official"][key] = after
             self._write()
 

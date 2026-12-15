@@ -19,7 +19,8 @@ import storage
 from lobby import LobbyWatcher
 from ui_calibration import CalibrationProfile, FieldCalibration, ProfileStore, RoiResolver, image_to_normalized
 from ui_calibration.health import FAILURE_THRESHOLD, CalibrationHealth
-from ui_calibration.resolver import official_summary_fingerprint
+from ui_calibration.live_auto import LiveCalibrationManager
+from ui_calibration.resolver import PAGE_FINGERPRINTS, official_summary_fingerprint
 
 HD = (1920, 1080)
 ODD = (1920, 1320)  # 16:11：官方没适配的比例
@@ -72,6 +73,24 @@ class OfficialFirstTests(unittest.TestCase):
         self.assertEqual(new.official_failures("xp", HD, WIDE), 1)
         self.assertIsNone(new.official_failures("xp", HD, 4 / 3))
 
+    def test_counts_from_old_version_still_apply(self):
+        """0.8.7 记下的失败次数不分语言和黑边：升级以后接着用，各环境记过以后各算各的。"""
+        self.store.save(profile("auto-hd"))
+        old = self.resolver()
+        for _ in range(FAILURE_THRESHOLD):
+            old.note_official("summary", HD, WIDE, False)  # 还没认出语言：键和 0.8.7 一样
+        old.note_official("summary", ODD, 16 / 11, True)
+        resolver = self.resolver()
+        resolver.health.context = "en", (0, 0, 0, 0)
+        self.assertTrue(resolver.resolve_summary(HD, "en", WIDE).active, "升级以后自动校准的框还在用")
+        self.assertFalse(resolver.official_fails("summary", ODD, 16 / 11), "升级前官方区域读得出来：不再提示校准")
+        resolver.note_official("summary", HD, WIDE, False)
+        self.assertEqual(resolver.health.official_failures("summary", HD, WIDE), FAILURE_THRESHOLD)
+        resolver.note_official("summary", HD, WIDE, True)
+        again = self.resolver()
+        again.health.context = "en", (0, 0, 0, 0)
+        self.assertEqual(again.health.official_failures("summary", HD, WIDE), 0, "这个环境记过以后不再看旧的")
+
     def test_progress_requires_matching_verified_fields(self):
         from ui_calibration import state
 
@@ -90,6 +109,32 @@ class OfficialFirstTests(unittest.TestCase):
         self.assertTrue(ready())
         self.assertFalse(ready("zh-CN"))
         self.assertFalse(ready(bars=(.02, 0, .02, 0)))
+
+    def test_suspended_page_does_not_ask_for_more_matches(self):
+        """没适配的比例上，停用的配置不会再自动校准：不能一直提示"请打 1 把排位赛"。"""
+        from ui_calibration import state
+
+        ratio, path = 16 / 11, self.root / "state.json"
+        fields = {"summary": ("placement", "kda", "damage"), "lobby": ("lobby_panel",),
+                  "xp": ("rp_shown", "combat_total", "bonus_total", "placement_total"), "hud": ("hud_own_legend", "hud_damage")}
+        for page, names in fields.items():
+            item = profile(f"auto-{page}", ODD, aspect=ratio, page=page)
+            anchor = item.fields["screen_summary"]
+            self.store.save(replace(item, fields={name: replace(anchor, field=name) for name in names},
+                                    official_fingerprint=PAGE_FINGERPRINTS[page]("en")))
+        state.record_resolution_seen(ODD, has_summary=True, has_pack=False, state_path=path,
+                                     aspect_detection=(ratio, "16:11", False, 0), screen_context=("en", None))
+        resolver = self.resolver()
+        resolver.health.context = "en", None
+
+        def asks():
+            return state.build_calibration_status(self.store, path)["needs_ranked_calibration"]
+
+        self.assertFalse(asks())
+        for _ in range(FAILURE_THRESHOLD):
+            resolver.record_result(("auto-summary",), False)
+        self.assertFalse(resolver.may_calibrate("summary", ODD, ratio, language="en"))
+        self.assertFalse(asks())
 
     def test_auto_profiles_wait_until_official_regions_fail(self):
         self.store.save(profile("auto-hd"))
@@ -167,6 +212,41 @@ class OfficialFirstTests(unittest.TestCase):
             clock[0] += 2
             self.assertFalse(resolver.resolve_summary(HD, "en", WIDE).active)
             token.assert_called_once()
+
+
+class RepeatSaveTests(unittest.TestCase):
+    """缺核心字段（比如一直没认出名次）的页面每次停留都会再校准：没有新增的框就不再存一份。"""
+
+    def test_partial_summary_saved_once(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="evo-repeat-")))
+        store = ProfileStore(root / "ui_calibration")
+        resolver = RoiResolver(store, official_first=True)
+        manager = LiveCalibrationManager(store=store, resolver=resolver, engine=object(), log=Mock(),
+                                         state_path=root / "state.json")
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        manager.on_frame(frame, language="en", aspect=WIDE, inspect_video_config=False)
+        for _ in range(FAILURE_THRESHOLD):
+            resolver.note_official("summary", HD, WIDE, False)
+        names = ["kda", "damage"]
+
+        def calibrated(*args, **kwargs):  # 每次校准都是新名字，和真的一样
+            item = profile(f"summary-{next(numbers)}", aspect=WIDE, fitted_aspect=WIDE)
+            anchor = item.fields["screen_summary"]
+            return replace(item, fields={name: replace(anchor, field=name) for name in names})
+
+        numbers = iter(range(100))
+        with patch.object(manager, "_summary_candidate", side_effect=calibrated) as calibrate:
+            for match in range(4):
+                manager.restart_probes()
+                manager.maybe_calibrate_summary(frame, screen="summary", in_match=False, language="en", aspect=WIDE,
+                                                now_ts=1000.0 * match)
+            self.assertEqual(calibrate.call_count, 4)
+            self.assertEqual(len(store.list_profiles()), 1)
+            names.append("placement")  # 下一局看到了名次：补上这一项
+            manager.restart_probes()
+            manager.maybe_calibrate_summary(frame, screen="summary", in_match=False, language="en", aspect=WIDE, now_ts=9000.0)
+        self.assertEqual(len(store.list_profiles()), 2)
+        self.assertIn("placement", resolver.resolve_summary(HD, "en", WIDE).field_rois)
 
 
 class XpVisitTests(unittest.TestCase):
@@ -326,7 +406,7 @@ class LobbyOrderTests(unittest.TestCase):
 def main():
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(case)
-                               for case in (OfficialFirstTests, SummaryOrderTests, LobbyOrderTests, XpVisitTests))
+                               for case in (OfficialFirstTests, RepeatSaveTests, SummaryOrderTests, LobbyOrderTests, XpVisitTests))
     return unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite).wasSuccessful()
 
 

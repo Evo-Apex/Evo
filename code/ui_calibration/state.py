@@ -11,7 +11,7 @@ from threading import RLock
 import paths
 
 from .geometry import bars_to_content_rect, content_rect_to_bars, roi_edge_error
-from .health import FAILURE_THRESHOLD, CalibrationHealth
+from .health import CalibrationHealth
 from .models import CalibrationValidationError, packs_rule_fingerprint
 from .pack_calibrate import PACK_FIELD_LABELS
 from .profile_store import ProfileStore, _atomic_write
@@ -237,8 +237,6 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
             continue
         if profile.official_fingerprint.lower() == fingerprints[key] or (page == "summary"
                                                                         and not profile.official_fingerprint):
-            if health.profile_failures(profile) >= FAILURE_THRESHOLD:
-                continue
             matches_current = profile.resolution == current and matches_profile_aspect(profile, effective_aspect)
             if page in _PAGE_EVIDENCE and matches_current and current == tuple(state["last_screen_size"] or ()):
                 language, rect = state["screen_language"], state["screen_rect"]
