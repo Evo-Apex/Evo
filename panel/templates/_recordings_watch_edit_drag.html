@@ -17,7 +17,7 @@
       }
       lane.addEventListener("pointerdown", function (e) {
         if (e.button !== 0 || !length()) return;
-        if (e.target.closest(".rec-mark")) return;  // 顶带事件图标留给点击跳播，不触发拖拉选段
+        if (e.target.closest(".rec-mark")) return;  // 事件图标留给点击跳播，不触发拖拉选段
         stopPreview();
         fail("");
         var edgeEl = e.target.closest(".rec-cut-edge");
@@ -186,7 +186,7 @@
         el.addEventListener("pointerup", endZoomDrag);
         el.addEventListener("pointercancel", endZoomDrag);
       });
-      // 点击微调条上沿的事件标记针：定位到该事件时刻对照音轨与画面
+      // 点击微调条的事件图标：定位到该事件时刻对照音轨与画面
       zoomEvs.addEventListener("click", function (e) {
         var evBtn = e.target.closest(".rec-zoom-ev");
         if (!evBtn) return;

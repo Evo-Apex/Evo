@@ -1,5 +1,5 @@
   {% if edit %}
-  {# 快速剪辑（2026-11-26）：只在整局录像上有，入口按钮在顶部标题栏右侧。独立剪辑轨按住拖拉选段 / 点"添加当前片段" / "把这局的高光加进来"；
+  {# 快速剪辑（2026-11-26）：只在整局录像上有，入口按钮在顶部标题栏右侧。全片剪辑轨按住拖拉选段 / 点"添加当前片段" / "把这局的高光加进来"；
      选中任意一段后在剪辑轨和局部放大条上都能直接拖动左右把手微调（视频画面实时联动），同时提供点按微调按钮和 I / O 快捷键。
      直接切不重新压缩，起点自动吸附到关键帧（highlights.save_edit）。挑好的几段记在 sessionStorage（刷新页面不丢） #}
   <section class="rec-edit" id="rec-edit" aria-labelledby="h-edit" hidden
@@ -9,7 +9,7 @@
     <div class="rec-edit-head">
       <div>
         <h3 id="h-edit">快速剪辑</h3>
-        <p class="note rec-edit-help">在上方同轨音轨时间轴拖拉选段，选中后拖动左右把手微调（画面实时跟着动）；直接切、不重新压缩，起点会吸附到最近的关键帧。</p>
+        <p class="note rec-edit-help">在上方时间轴拖动选段，拖两端微调。起点会吸附到关键帧，导出时不重新压缩。</p>
       </div>
       <div class="rec-edit-tools">
         <button type="button" class="btn" id="rec-edit-add">
