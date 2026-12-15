@@ -9,25 +9,24 @@
 
 import time
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import Blueprint, current_app, flash, jsonify, redirect, request, url_for
 
+import account_store
 import cloud_sync
-import storage
 
 bp = Blueprint("cloud", __name__)
 MINI_NAME = "派圈助手"  # 小程序在微信里的名字（账户页的说明里写），改名时一起改。2026-10-27 起是合作者的小程序（之前是我们自己的 EVO Tracker）
 REUSE_LEFT = 60  # 上一个绑定码还剩这么多秒以上，重新打开对话框时就用回它（剩得太少来不及扫码、点"绑定"）
-_last_bind = {"got": None, "until": 0.0}  # 上一次要到的绑定码（cloud_sync.start_bind 的结果）和它过期的时间；本进程里记着
+_last_bind = {"db": None, "got": None, "until": 0.0}  # 上次绑定码和归属库路径 本进程缓存
 
 
 def _db_path():
-    return Path(current_app.config["DB"])
+    return account_store.active_db(current_app.config["DB"])
 
 
 def _is_demo():
-    return _db_path().name != storage.DB_PATH.name
+    return account_store.is_demo_db(_db_path())
 
 
 def _when(text):
@@ -73,13 +72,14 @@ def _back():
 
 
 def _bind_code():
-    """要绑定码：上一个还没过期（剩 REUSE_LEFT 秒以上）就用回它，expires_in 是还剩几秒；不然向云端要一个新的。
-    玩家关掉对话框再打开、点了好几次"绑定微信"时，不再每次都从码池领走一张小程序码。"""
+    """要绑定码 同库未过期直接复用 切换库时重新申请避免跨库串码"""
+    db_path = _db_path()
+    db_key = str(db_path.resolve())
     left = int(_last_bind["until"] - time.time())
-    if _last_bind["got"] is not None and left > REUSE_LEFT:
+    if _last_bind["db"] == db_key and _last_bind["got"] is not None and left > REUSE_LEFT:
         return {**_last_bind["got"], "expires_in": left}
-    got = cloud_sync.start_bind()
-    _last_bind.update(got=got, until=time.time() + got["expires_in"])
+    got = cloud_sync.start_bind(db_path)
+    _last_bind.update(db=db_key, got=got, until=time.time() + got["expires_in"])
     return got
 
 
@@ -104,7 +104,7 @@ def check():
     except cloud_sync.CloudError as e:
         return jsonify(ok=False, error=str(e))
     if got["bound"]:
-        _last_bind.update(got=None, until=0.0)  # 用过了：解绑以后再绑定要一个新的
+        _last_bind.update(db=None, got=None, until=0.0)  # 用过了：解绑以后再绑定要一个新的
     if got["bound"] and not got.get("old_count"):
         cloud_sync.sync_in_background(_db_path())  # 绑定前没有要问的：马上传一次
     return jsonify(ok=True, **got)
@@ -113,14 +113,14 @@ def check():
 @bp.post("/cloud/refresh")
 def refresh():
     """打开账户页时在后台问一次还绑没绑定：在手机上解绑了，这一块要马上改过来。"""
-    return jsonify(ok=True, bound=cloud_sync.refresh())
+    return jsonify(ok=True, bound=cloud_sync.refresh(_db_path()))
 
 
 @bp.post("/cloud/old")
 def old():
     """绑定前记录的局要不要也传。回答了就马上在后台传一次。"""
     upload = request.form.get("upload") == "1"
-    cloud_sync.choose_old(upload)
+    cloud_sync.choose_old(upload, _db_path())
     cloud_sync.sync_in_background(_db_path())
     if _wants_json():
         return jsonify(ok=True)
@@ -131,7 +131,7 @@ def old():
 
 @bp.post("/cloud/sync")
 def sync_now():
-    if cloud_sync.bound():
+    if cloud_sync.bound(_db_path()):
         cloud_sync.sync_in_background(_db_path())
         flash("正在同步，稍等一会儿刷新这一页就能看到结果。", "ok")
     return _back()
@@ -140,9 +140,10 @@ def sync_now():
 @bp.post("/cloud/unbind")
 def unbind():
     try:
-        cloud_sync.unbind()
+        cloud_sync.unbind(_db_path())
     except cloud_sync.CloudError as e:
         flash(f"没解绑成功：{e}。也可以在手机上的小程序里解绑。", "error")
         return _back()
+    _last_bind.update(db=None, got=None, until=0.0)
     flash("已解绑，并删掉了这台电脑传到云端的数据。", "ok")
     return _back()

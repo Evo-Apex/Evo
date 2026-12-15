@@ -11,7 +11,7 @@ from post_match import NO_SUMMARY_NOTES
 
 # 修正表单里可以改的字段：(显示名, 最小值, 最大值)
 EDITABLE = {
-    "placement": ("名次", 1, 20),
+    "placement": ("名次", 1, 30),  # 三人赛最多 20 支小队，双人赛 30 支（同 config/eliminated.json）
     "kills": ("击杀", 0, 99),
     "assists": ("助攻", 0, 99),
     "knockdowns": ("击倒", 0, 99),
