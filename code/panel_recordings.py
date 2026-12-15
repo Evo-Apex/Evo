@@ -76,6 +76,7 @@ from pathlib import Path
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
 
+import account_store
 import app_settings
 import data_move
 import highlights
@@ -324,7 +325,7 @@ def entries():
 
 def _db():
     if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+        g.db = storage.connect(account_store.active_db(current_app.config["DB"]))  # panel_app 在请求结束时关掉
     return g.db
 
 
