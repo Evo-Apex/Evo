@@ -12,10 +12,10 @@
 这个文件不加载识别用的库。模板 panel/templates/seasons.html，规则见 docs/面板.md"赛季页"。
 """
 
-from pathlib import Path
-
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
+import account_store
+import panel_common
 import season_import
 import storage
 from season_rules import DECIMALS, FIELDS, LABELS, issues, rates
@@ -27,13 +27,17 @@ GRID = (FIELDS[:5], FIELDS[5:10], FIELDS[10:])  # 输入框三行五列
 
 
 def _db():
+    if panel_common.app is not None:
+        return panel_common.db()
     if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+        g.db = storage.connect(account_store.active_db(current_app.config["DB"]))
     return g.db
 
 
 def _is_demo():
-    return Path(current_app.config["DB"]).name != storage.DB_PATH.name
+    if panel_common.app is not None:
+        return panel_common.is_demo_db()
+    return account_store.is_demo_db(account_store.active_db(current_app.config["DB"]))
 
 
 def _mine(rows):

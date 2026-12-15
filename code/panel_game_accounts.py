@@ -45,13 +45,13 @@ def answer_name():
 @bp.post("/account")
 def select_account():
     """右上角切换账号：account = 账号编号或 "all"（全部账号）。记在这个窗口的会话里，关掉窗口后下次打开看最近玩过的账号。
-    回到原来的页面，去掉页码、展开的那一局和传奇筛选（换了账号，这些可能对不上了）。"""
+    回到原来的页面，去掉页码、展开的那一局和按账号查的传奇、地图筛选。"""
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
     if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
         base = url_for("overview")
-    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend")}
+    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend", "map", "stats")}
     return redirect(base + ("?" + urlencode(args) if args else ""))
 
 
