@@ -9,16 +9,17 @@ from urllib.parse import parse_qsl, urlencode
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
 
 import calibration
+import modes
 import panel_recordings
 import screenshots
 import seasons
 import storage
 from panel_common import Routes, account_view, db, display_player_name, signed, time_text
-from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, choose_mode, range_season, range_titles, ranges_now
+from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, range_season, range_titles, ranges_now
 from panel_rows import EDITABLE, mate_view, view
 from panel_share import share_options
 from paths import CONFIG_DIR, data_absolute, in_captures
-from post_match import SOURCE_ROTATION
+from post_match import QUIT_EARLY_NOTE, SOURCE_ROTATION
 
 routes = Routes()  # panel_app 里 routes.register(app)
 
@@ -30,6 +31,30 @@ try:
     MATCH_MAPS = tuple(json.loads((CONFIG_DIR / "match_start.json").read_text(encoding="utf-8"))["maps"])
 except (OSError, ValueError, KeyError):
     MATCH_MAPS = ()
+
+
+def load_legend_groups():
+    """修改表单的传奇下拉框：按职业分组（顺序同 config/legends.json），选项是中文名，和对局中认出来存的一样（legends.py）。
+    职业不在 classes 里的传奇放进最后的"其他"组；某一个传奇写坏了（没有中文名）只跳过它；
+    整个配置读不出来时返回空，下拉框只剩"未识别"和原来的值。"""
+    try:
+        cfg = json.loads((CONFIG_DIR / "legends.json").read_text(encoding="utf-8"))
+        classes = cfg.get("classes") or {}
+        groups = {label: [] for label in classes.values()}
+        seen = set()
+        for info in cfg["legends"].values():
+            name = info.get("zh") if isinstance(info, dict) else None
+            if not isinstance(name, str) or not name.strip() or name.strip() in seen:
+                continue
+            seen.add(name.strip())
+            groups.setdefault(classes.get(info.get("class"), "其他"), []).append(name.strip())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ()
+    return tuple((label, tuple(names)) for label, names in groups.items() if names)
+
+
+LEGEND_GROUPS = load_legend_groups()
+LEGEND_NAMES = frozenset(name for _, names in LEGEND_GROUPS for name in names)
 
 
 @routes.template_global()
@@ -93,6 +118,8 @@ def matches():
     only_review = request.args.get("review") == "1"
     favorites_only = request.args.get("favorites") == "1"
     legend = request.args.get("legend") or None
+    map_filter = request.args.get("map") or None
+    stats_only = request.args.get("stats") == "1"
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
@@ -100,14 +127,17 @@ def matches():
     range_key = g.match_range = match_range(request.args, open_id, only_review)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
+    filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
+                   map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
+                   exclude_note=QUIT_EARLY_NOTE if stats_only else None,  # 与 in_stats 同一条提前退出规则
+                   favorites_only=favorites_only)
     if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, mode, only_review, legend, names, between, favorites_only)
+        idx = storage.match_index(db(), open_id, **filters)
         if idx is not None:
             page = idx // PER_PAGE + 1
     g.match_page = page
 
-    raw, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                       between, favorites_only)
+    raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
     pages = max(1, math.ceil(total / PER_PAGE))
     if favorites_only and page > pages:  # 取消了最后一页唯一的收藏
         return redirect(url_with(page=pages, open=None))
@@ -131,10 +161,10 @@ def matches():
             if not r["needs_review"]:
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
-    if mode in (None, "ranked") and not only_review and not legend and not favorites_only:
+    if mode in (None, "ranked") and not (only_review or favorites_only or legend or map_filter or stats_only):
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
-            prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
+            prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
             above = prev[0]["ended_at"] if prev else None
         rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
 
@@ -155,10 +185,16 @@ def matches():
         favorites_only=favorites_only,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names),
+        map_filter=map_filter,
+        map_options=[name for name in storage.distinct_values(db(), "map", names) if name],
+        unknown_map=UNKNOWN_MAP_FILTER,
+        stats_only=stats_only,
         open_id=open_id,
         review_count=storage.count_review(db(), names),
         editable=EDITABLE,
         maps=MATCH_MAPS,
+        legend_groups=LEGEND_GROUPS,
+        legend_names=LEGEND_NAMES,
         share=share,
         range_key=range_key,
         ranges=match_ranges(),
@@ -192,15 +228,19 @@ def match_range(args, open_id=None, only_review=False):
 
 
 def back_to_list(**changes):
-    """修改或删除后回到原来的列表页（保留筛选条件）。只允许跳回本面板的战绩页。"""
+    """修改或删除后回到原来的列表页（保留筛选条件）。只允许跳回本面板的战绩页。changes 里值为 None 的去掉这一项。"""
     target = request.form.get("next", "")
     if not target.startswith("/matches"):
         target = url_for("matches")
     if changes:
         base, _, query = target.partition("?")
         args = dict(parse_qsl(query))
-        args.update({k: str(v) for k, v in changes.items()})
-        target = base + "?" + urlencode(args)
+        for key, value in changes.items():
+            if value is None:
+                args.pop(key, None)
+            else:
+                args[key] = str(value)
+        target = base + ("?" + urlencode(args) if args else "")
     return redirect(target)
 
 
@@ -225,11 +265,18 @@ def match_favorite(match_id):
 def update(match_id):
     fields, errors = {}, []
     row = storage.get_match(db(), match_id)
-    # 模式、地图从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了）时，没改也照样收
-    for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS)):
+    if row is None:  # 别的窗口里删掉了（或者网址里的编号不对）：没有可改的，不能提示"已保存"
+        flash(f"没有保存：第 {match_id} 号对局已经不在了（可能在别的窗口里删掉了）", "error")
+        return back_to_list(open=None)
+    # 模式、地图、传奇从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了、传奇改了中文名）时，没改也照样收
+    for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS), ("legend", "传奇", LEGEND_NAMES)):
         if name not in request.form:
             continue
         value = request.form.get(name, "").strip()
+        if name == "legend" and "legend_was" in request.form and value == request.form["legend_was"].strip():
+            # 玩家没动传奇：不写。打开表单以后记录程序才认出传奇（回大厅时，post_match.on_hud_final）时，
+            # 表单里还是打开时的"未识别"，照写就把刚认出的传奇清掉了
+            continue
         if value and value not in allowed and (row is None or value != row[name]):
             errors.append(f"{label}选项无效")
         else:
@@ -279,7 +326,7 @@ def update(match_id):
     if row is not None:  # 记下改过哪几项（只记改了哪项，不记原来的值；匿名统计的"识别情况"用，见 telemetry.py）
         edited = {f for f in (row["edited"] or "").split(",") if f} | {
             k for k in EDITABLE if fields[k] != row[k]
-        } | {k for k in ("mode", "map", "player_name") if k in fields and fields[k] != row[k]}
+        } | {k for k in ("mode", "map", "legend", "player_name") if k in fields and fields[k] != row[k]}
         if edited:
             fields["edited"] = ",".join(sorted(edited))
     fields["needs_review"] = 0  # 人工确认过了，不再标记待确认（review_note 保留，记录当初为什么待确认）
@@ -290,7 +337,25 @@ def update(match_id):
         fields["evidence_path"] = None
     storage.update_match(db(), match_id, fields)
     flash(f"已保存第 {match_id} 号对局" + ("，截图已删除" if deleted else ""), "ok")
+    gone = outdated_filters({**dict(row), **fields})
+    if gone:
+        return back_to_list(**dict.fromkeys(gone), page=None, open=match_id)
     return back_to_list()
+
+
+def outdated_filters(row):
+    """保存以后，列表正按哪几项（传奇、地图、模式）筛、这一局（row：保存后的值）已经对不上了：去掉这几项再回列表、展开这一局
+    （不带 page，自动翻到它在的那一页），免得跳回一个空列表或者找不到刚改的局（2026-12-14 实测：筛"恶灵"只有一局，改成别的传奇
+    保存后列表空了）。按保存后的值判断、不按"这次改没改"：双击保存时第二次请求里已经是新的值了，也要跳对。
+    只看待确认、只补"地图未知"的局时照旧留着筛选：这两种本来就是改好一局少一局，接着改下一局。"""
+    shown = dict(parse_qsl(request.form.get("next", "").partition("?")[2]))
+    if shown.get("review") == "1":
+        return []
+    now = {"legend": row["legend"], "map": row["map"] or UNKNOWN_MAP_FILTER, "mode": modes.group(row["mode"])}
+    gone = [key for key, value in now.items() if shown.get(key) and shown[key] != value]
+    if "mode" in gone and shown["mode"] not in MODES:  # 网址里不认识的模式本来就当作没筛
+        gone.remove("mode")
+    return [] if gone == ["map"] and shown["map"] == UNKNOWN_MAP_FILTER else gone
 
 
 @routes.post("/matches/<int:match_id>/delete")

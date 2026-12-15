@@ -11,7 +11,7 @@ from post_match import NO_SUMMARY_NOTES
 
 # 修正表单里可以改的字段：(显示名, 最小值, 最大值)
 EDITABLE = {
-    "placement": ("名次", 1, 20),
+    "placement": ("名次", 1, 30),  # 三人赛最多 20 支小队，双人赛 30 支（同 config/eliminated.json）
     "kills": ("击杀", 0, 99),
     "assists": ("助攻", 0, 99),
     "knockdowns": ("击倒", 0, 99),
@@ -95,7 +95,7 @@ def view(row):
         "evidence_recorded": screenshots.recorded(row["evidence_path"]),  # 记录程序存的截图：确认、删除这一局时会删掉
         "evidence_summary": screenshots.is_summary(row["evidence_path"]),  # 总结页截图：确认时留着，删除这一局时才删
         "form": {name: "" if row[name] is None else row[name] for name in EDITABLE} | {
-            name: "" if row[name] is None else row[name] for name in ("mode", "map")},
+            name: "" if row[name] is None else row[name] for name in ("mode", "map", "legend")},
         "warn_fields": warn_fields(row["review_note"]) if row["needs_review"] else set(),
     }
 

@@ -18,6 +18,7 @@ from threading import Lock
 from flask import Blueprint, Response, current_app, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 
+import account_store
 import game_aspect
 import game_lang
 import layout
@@ -34,6 +35,7 @@ from ui_calibration.pack_calibrate import PACK_FIELD_LABELS
 from ui_calibration.profile_store import MAX_IMPORT_BYTES
 from ui_calibration.resolver import (OFFICIAL_PAGE_BOXES, PAGE_FINGERPRINTS, base_transform, matches_environment,
                                      with_derived_teammates)
+from ui_calibration.state import set_guided_calibration
 
 bp = Blueprint("ui_calibration", __name__, url_prefix="/tools/ui-calibration")
 api = Blueprint("ui_calibration_api", __name__, url_prefix="/api/ui-calibration")
@@ -132,6 +134,19 @@ def onboarding_dismiss():
     if type(dismissed) is not bool:
         return _error("dismissed 必须是布尔值")
     set_onboarding_dismissed(dismissed)
+    return onboarding_status()
+
+
+@api.post("/start-auto-calibration")
+def start_auto_calibration():
+    if build_calibration_status()["wizard_needed"]:
+        set_guided_calibration(True)
+    return onboarding_status()
+
+
+@api.post("/stop-auto-calibration")
+def stop_auto_calibration():
+    set_guided_calibration(False)
     return onboarding_status()
 
 
@@ -240,7 +255,7 @@ def _match_image_path(evidence_path):
 
 def _recent_matches():
     recent = []
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         rows = conn.execute("SELECT match_id, ended_at, evidence_path FROM matches WHERE evidence_path IS NOT NULL "
                             "ORDER BY match_id DESC")
         for row in rows:
@@ -341,7 +356,7 @@ def from_match():
     match_id = request.form.get("match_id", type=int)
     if match_id is None or not 0 < match_id < 2**63:
         return _error("战绩编号格式不对")
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         row = storage.get_match(conn, match_id)
     path = _match_image_path(row["evidence_path"]) if row else None
     if path is None:

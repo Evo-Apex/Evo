@@ -980,7 +980,7 @@ def filter_match_checks(client, token, base, conn):
     base = own_folder("evo-rec-filtermatch-")
     times = {"新": NOW - timedelta(hours=2), "十": NOW - timedelta(days=10), "二十": NOW - timedelta(days=20),
              "四十": NOW - timedelta(days=40)}
-    videos, ids = [], {}
+    videos, ids, match_ids = [], {}, {}
     try:
         for name, when, legend, mode, place in (("新", times["新"], "班加罗尔", "pubs", "残月"),
                                                ("十", times["十"], "恶灵", "ranked", "奥林匹斯"),
@@ -988,8 +988,9 @@ def filter_match_checks(client, token, base, conn):
                                                ("四十", times["四十"], "班加罗尔", "wildcard", "残月")):
             video = make_recording(base, when, f"筛选_{legend}", 300, legend=legend)
             videos.append(video)
-            storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
-                                        "placement": 5, "mode": mode, "map": place, "legend": legend})
+            match_ids[name] = storage.insert_match(conn, {
+                "player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                "placement": 5, "mode": mode, "map": place, "legend": legend})
             ids[name] = f"{video.parent.name}/{video.stem}"
 
         raw = client.get("/recordings").get_data(as_text=True)
@@ -1035,6 +1036,14 @@ def filter_match_checks(client, token, base, conn):
             and '<option value="恶灵" selected>' in raw
             and f'from={day}' in raw.replace("&amp;", "&") and "type=clips" in raw
             and f"days=7" in raw and f"legend=%E6%81%B6%E7%81%B5" in raw)
+
+        # 战绩页手动改过传奇（录像旁边记的是录的时候认出的，认错了）：录像按改后的显示、筛选；没手动改过的照旧以录像记的为准
+        storage.update_match(conn, match_ids["新"], {"legend": "恶灵", "edited": "legend"})
+        storage.update_match(conn, match_ids["四十"], {"legend": "恶灵"})
+        fixed = card_groups(client.get("/recordings", query_string={"legend": "恶灵"}).get_data(as_text=True))
+        old = card_groups(client.get("/recordings", query_string={"legend": "班加罗尔"}).get_data(as_text=True))
+        out["战绩页手动改过传奇：录像按改后的传奇显示和筛选；没手动改过的照旧用录像记的"] = (
+            ids["新"] in fixed and ids["新"] not in old and ids["四十"] in old and ids["四十"] not in fixed)
     finally:
         remove(*videos)
         drop_folder()

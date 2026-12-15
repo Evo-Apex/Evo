@@ -76,6 +76,7 @@ from pathlib import Path
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
 
+import account_store
 import app_settings
 import data_move
 import highlights
@@ -324,7 +325,7 @@ def entries():
 
 def _db():
     if "db" not in g:
-        g.db = storage.connect(current_app.config["DB"])  # panel_app 在请求结束时关掉
+        g.db = storage.connect(account_store.active_db(current_app.config["DB"]))  # panel_app 在请求结束时关掉
     return g.db
 
 
@@ -335,7 +336,7 @@ def attach_matches(items):
     lo = min(r["started"] for r in items)
     hi = max(r["end"] for r in items) + MATCH_SLACK
     rows = _db().execute(
-        "SELECT match_id, placement, kills, damage, mode, map, legend, ended_at FROM matches "
+        "SELECT match_id, placement, kills, damage, mode, map, legend, edited, ended_at FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
     for r in items:
@@ -350,7 +351,9 @@ def attach_matches(items):
             m = best[1]
             r["match"] = {"id": m["match_id"], "placement": m["placement"], "kills": m["kills"],
                           "damage": m["damage"], "mode": MODES.get(m["mode"]), "map": m["map"]}
-            r["legend"] = r["legend"] or m["legend"]
+            # 录像旁边记的是录的时候认出的传奇；玩家在战绩页改过传奇（认错了、没认出）时以改后的为准
+            hand_fixed = "legend" in (m["edited"] or "").split(",")
+            r["legend"] = m["legend"] if hand_fixed else (r["legend"] or m["legend"])
             r["title"] = r["legend"] or "录像"
     return items
 
