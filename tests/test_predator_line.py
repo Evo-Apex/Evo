@@ -27,6 +27,7 @@ import app_settings
 import panel_app
 import panel_charts
 import predator_line
+import seasons
 import storage
 import telemetry
 
@@ -133,8 +134,18 @@ def checks():
         "predator-card" in overview(make_db("predator-plat.db", [("Me", "白金", "I", 300)])))
 
     # ---- 下载 ----
+    # 页面按电脑现在的时间画，测试的点是最近 10 天的。赛季表换成测试自己的：用 config/seasons.json 的话，
+    # 换赛段、换赛季以后的十来天，赛段开始以前的点不画（本来就该这样），测试过不过就看今天是几号
     Handler.requests.clear()
-    result = client.post("/predator/refresh", data={"token": token}).get_json()
+    real_meta = seasons.SEASON_META
+    try:
+        seasons.SEASON_META = {}  # 这 10 天里没有换赛段
+        result = client.post("/predator/refresh", data={"token": token}).get_json()
+        # 10 分钟前刚换赛段（2026-12-15 18:00Z Split 2 开始时碰上的）
+        seasons.SEASON_META = {31: {"start": 1, "split2_start": int(time.time()) - 600, "end": None, "end_estimated": True}}
+        new_split = card(overview())
+    finally:
+        seasons.SEASON_META = real_meta
     saved = predator_line.cached()
     out["下载：只有 GET /v1/predator，不带编号；存进数据文件夹"] = (
         result["ok"] and [r[0] for r in Handler.requests] == ["/v1/predator"]
@@ -152,6 +163,8 @@ def checks():
         len(bars) == predator_line.DAYS_SHOWN and "is-today" in bars[-1]
         and re.search(r'title="今天：\+\d+（[\d,]+）"', result["html"]) is not None
         and 'role="img" aria-label="最近每天猎杀线的变化：' in result["html"])
+    out["刚换赛段：猎杀线照样显示，上个赛段的每天涨了多少不画"] = (
+        f"PC 猎杀线 {val:,}" in text(new_split) and "predator-bar" not in new_split and "近 7 天平均" not in new_split)
     out["下载以后总览页不再自动下载（30 分钟内）"] = 'data-fetch="1"' not in card(overview())
 
     # ---- 算出来的（固定的时间） ----

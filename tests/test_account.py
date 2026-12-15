@@ -31,6 +31,7 @@ from unittest import mock
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import account
+import account_store
 import app_settings
 import cloud_backup
 import game_detect
@@ -290,6 +291,8 @@ def _raises(action, text):
 
 def backup_checks():
     out = {}
+    # 清掉前段测试留下的主库归属 模拟新机器首次登录
+    account_store.release_primary_owner(account_store.primary_owner())
     db = storage.DB_PATH
     conn = storage.connect(db)
     for i in range(3):
@@ -419,6 +422,7 @@ def panel_checks():
     import panel_app
 
     out = {}
+    account_store.release_primary_owner(account_store.primary_owner())
     panel_app.app.config.update(DB=storage.DB_PATH, TESTING=True)
     token = panel_app.app.config["TOKEN"]
     client = panel_app.app.test_client()
@@ -600,6 +604,7 @@ def merge_checks():
     storage.answer_name(o, "Alt")  # 另一台电脑上小号是单独一个已确认的账号
     o.close()
 
+    account_store.release_primary_owner(account_store.primary_owner())
     Server.codes["me@qq.com"] = "123456"
     me = account.login("me@qq.com", "123456")
     device = "c" * 32

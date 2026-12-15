@@ -42,6 +42,7 @@ TOOLS = (
     ("tools.launch", "启动项", "点选想要的 Apex 启动项，拼成一行，一键复制到 Steam 或 EA App；也能抄别的玩家分享的方案", "launch"),
     ("tools.apex_settings", "游戏设置方案", "预览准星和激光颜色，整理画面、操控和音频设置，保存或导入方案", "settings"),
     ("tools.apex_help", "语音包与启动排查", "在 Steam 或 EA App 下载配音，排查游戏打不开、闪退和设置没生效", "help"),
+    ("ui_calibration.page", "识别校准中心", "框选或校准总结页识别区域，适配拉伸、黑边与非标准分辨率", "calibrate"),
 )
 
 
