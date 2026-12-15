@@ -7,7 +7,7 @@
 - 不引入识别重库（cv2 / numpy / rapidocr / onnxruntime / dxcam）
 - 真实 ffmpeg 端到端管道抽流（检测到系统或 Evo ffmpeg 时自动运行）：有声分段峰值对齐、无音轨录像降级、损坏录像降级
 - 前端渲染算法与拼接模板语法检查（检测到 Node.js 时自动运行）：同轨分层渲染、多选段着色、模型热区叠加采样（sampleOverlayColumns）与播放页脚本语法检查
-- 面板路由与删除联动集成测试（可导入 Flask 与 panel_app 时自动运行）：`/recordings/waveform`、`/recordings/waveform/cancel` CSRF、越权路径拒访、播放页 DOM 注入、删录像同步清缓存
+- 面板路由与删除联动集成测试（Windows 必跑）：`/recordings/waveform`、`/recordings/waveform/cancel` CSRF、越权路径拒访、播放页 DOM 注入、删录像同步清缓存
 
 运行：python tests/test_recording_waveform.py
 """
@@ -422,6 +422,7 @@ def test_real_ffmpeg(tmp):
     vdir = tmp / "ff_videos"
     vdir.mkdir(parents=True, exist_ok=True)
 
+    # 精简版只带 mjpeg 软件视频编码器，测试不依赖显卡。
     # 1) 合成 4 秒 MP4：0-1.5s 静音，1.5-2.5s 1kHz 高电平，2.5-4.0s 静音
     mp4_audio = vdir / "tone.mp4"
     wav_path = vdir / "tone.wav"
@@ -441,7 +442,7 @@ def test_real_ffmpeg(tmp):
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
          "-f", "lavfi", "-i", "color=c=black:s=64x64:d=4:r=10",
-         "-i", str(wav_path), "-c:v", "mpeg4", "-c:a", "aac", "-shortest", str(mp4_audio)],
+         "-i", str(wav_path), "-c:v", "mjpeg", "-c:a", "aac", "-shortest", str(mp4_audio)],
         check=True,
     )
     r1 = recording_waveform.get_waveform(mp4_audio, ffmpeg, duration=4.0, data_dir=data_dir)
@@ -463,7 +464,7 @@ def test_real_ffmpeg(tmp):
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
          "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1:r=10",
-         "-an", "-c:v", "mpeg4", str(mp4_silent)],
+         "-an", "-c:v", "mjpeg", str(mp4_silent)],
         check=True,
     )
     r_no_audio = recording_waveform.get_waveform(mp4_silent, ffmpeg, duration=1.0, data_dir=data_dir)
@@ -602,7 +603,8 @@ console.log("JS_OK");
     cleaned = [re.sub(r"\{\{.*?\}\}", "null", s) for s in scripts]
     syntax_ok = bool(cleaned)
     for src in cleaned:
-        p_syn = subprocess.run([node, "-e", "new Function(process.argv[1]);", src], capture_output=True, text=True)
+        # 内联脚本超过 Windows 命令行长度上限，走标准输入。
+        p_syn = subprocess.run([node, "--check", "-"], input=src, capture_output=True, encoding="utf-8")
         if p_syn.returncode != 0:
             syntax_ok = False
             break
@@ -611,15 +613,14 @@ console.log("JS_OK");
 
 
 def test_panel_integration(tmp):
-    try:
-        import flask  # noqa: F401
-        import panel_app
-        import panel_recordings
-        import recorder
-        import storage
-    except Exception as exc:
-        print(f"  ⏭ 跳过：当前环境无法导入面板集成依赖（{exc}），跳过 Flask 路由测试")
+    if sys.platform != "win32":
+        print("  ⏭ 跳过：面板依赖 Windows 系统接口，4 项路由测试只在 Windows 运行")
         return {}
+
+    import panel_app
+    import panel_recordings
+    import recorder
+    import storage
 
     out = {}
     db = tmp / "evo.db"
