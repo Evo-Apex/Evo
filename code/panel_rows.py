@@ -94,7 +94,7 @@ def view(row):
         "evidence_recorded": screenshots.recorded(row["evidence_path"]),  # 记录程序存的截图：确认、删除这一局时会删掉
         "evidence_summary": screenshots.is_summary(row["evidence_path"]),  # 总结页截图：确认时留着，删除这一局时才删
         "form": {name: "" if row[name] is None else row[name] for name in EDITABLE} | {
-            name: "" if row[name] is None else row[name] for name in ("mode", "map")},
+            name: "" if row[name] is None else row[name] for name in ("mode", "map", "legend")},
         "warn_fields": warn_fields(row["review_note"]) if row["needs_review"] else set(),
     }
 

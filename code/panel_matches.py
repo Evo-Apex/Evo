@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
 
 import calibration
+import modes
 import panel_recordings
 import screenshots
 import seasons
@@ -30,6 +31,30 @@ try:
     MATCH_MAPS = tuple(json.loads((CONFIG_DIR / "match_start.json").read_text(encoding="utf-8"))["maps"])
 except (OSError, ValueError, KeyError):
     MATCH_MAPS = ()
+
+
+def load_legend_groups():
+    """修改表单的传奇下拉框：按职业分组（顺序同 config/legends.json），选项是中文名，和对局中认出来存的一样（legends.py）。
+    职业不在 classes 里的传奇放进最后的"其他"组；某一个传奇写坏了（没有中文名）只跳过它；
+    整个配置读不出来时返回空，下拉框只剩"未识别"和原来的值。"""
+    try:
+        cfg = json.loads((CONFIG_DIR / "legends.json").read_text(encoding="utf-8"))
+        classes = cfg.get("classes") or {}
+        groups = {label: [] for label in classes.values()}
+        seen = set()
+        for info in cfg["legends"].values():
+            name = info.get("zh") if isinstance(info, dict) else None
+            if not isinstance(name, str) or not name.strip() or name.strip() in seen:
+                continue
+            seen.add(name.strip())
+            groups.setdefault(classes.get(info.get("class"), "其他"), []).append(name.strip())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ()
+    return tuple((label, tuple(names)) for label, names in groups.items() if names)
+
+
+LEGEND_GROUPS = load_legend_groups()
+LEGEND_NAMES = frozenset(name for _, names in LEGEND_GROUPS for name in names)
 
 
 @routes.template_global()
@@ -163,6 +188,8 @@ def matches():
         review_count=storage.count_review(db(), names),
         editable=EDITABLE,
         maps=MATCH_MAPS,
+        legend_groups=LEGEND_GROUPS,
+        legend_names=LEGEND_NAMES,
         share=share,
         range_key=range_key,
         ranges=match_ranges(),
@@ -196,15 +223,19 @@ def match_range(args, open_id=None, only_review=False):
 
 
 def back_to_list(**changes):
-    """修改或删除后回到原来的列表页（保留筛选条件）。只允许跳回本面板的战绩页。"""
+    """修改或删除后回到原来的列表页（保留筛选条件）。只允许跳回本面板的战绩页。changes 里值为 None 的去掉这一项。"""
     target = request.form.get("next", "")
     if not target.startswith("/matches"):
         target = url_for("matches")
     if changes:
         base, _, query = target.partition("?")
         args = dict(parse_qsl(query))
-        args.update({k: str(v) for k, v in changes.items()})
-        target = base + "?" + urlencode(args)
+        for key, value in changes.items():
+            if value is None:
+                args.pop(key, None)
+            else:
+                args[key] = str(value)
+        target = base + ("?" + urlencode(args) if args else "")
     return redirect(target)
 
 
@@ -212,11 +243,18 @@ def back_to_list(**changes):
 def update(match_id):
     fields, errors = {}, []
     row = storage.get_match(db(), match_id)
-    # 模式、地图从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了）时，没改也照样收
-    for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS)):
+    if row is None:  # 别的窗口里删掉了（或者网址里的编号不对）：没有可改的，不能提示"已保存"
+        flash(f"没有保存：第 {match_id} 号对局已经不在了（可能在别的窗口里删掉了）", "error")
+        return back_to_list(open=None)
+    # 模式、地图、传奇从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了、传奇改了中文名）时，没改也照样收
+    for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS), ("legend", "传奇", LEGEND_NAMES)):
         if name not in request.form:
             continue
         value = request.form.get(name, "").strip()
+        if name == "legend" and "legend_was" in request.form and value == request.form["legend_was"].strip():
+            # 玩家没动传奇：不写。打开表单以后记录程序才认出传奇（回大厅时，post_match.on_hud_final）时，
+            # 表单里还是打开时的"未识别"，照写就把刚认出的传奇清掉了
+            continue
         if value and value not in allowed and (row is None or value != row[name]):
             errors.append(f"{label}选项无效")
         else:
@@ -266,7 +304,7 @@ def update(match_id):
     if row is not None:  # 记下改过哪几项（只记改了哪项，不记原来的值；匿名统计的"识别情况"用，见 telemetry.py）
         edited = {f for f in (row["edited"] or "").split(",") if f} | {
             k for k in EDITABLE if fields[k] != row[k]
-        } | {k for k in ("mode", "map", "player_name") if k in fields and fields[k] != row[k]}
+        } | {k for k in ("mode", "map", "legend", "player_name") if k in fields and fields[k] != row[k]}
         if edited:
             fields["edited"] = ",".join(sorted(edited))
     fields["needs_review"] = 0  # 人工确认过了，不再标记待确认（review_note 保留，记录当初为什么待确认）
@@ -277,7 +315,25 @@ def update(match_id):
         fields["evidence_path"] = None
     storage.update_match(db(), match_id, fields)
     flash(f"已保存第 {match_id} 号对局" + ("，截图已删除" if deleted else ""), "ok")
+    gone = outdated_filters({**dict(row), **fields})
+    if gone:
+        return back_to_list(**dict.fromkeys(gone), page=None, open=match_id)
     return back_to_list()
+
+
+def outdated_filters(row):
+    """保存以后，列表正按哪几项（传奇、地图、模式）筛、这一局（row：保存后的值）已经对不上了：去掉这几项再回列表、展开这一局
+    （不带 page，自动翻到它在的那一页），免得跳回一个空列表或者找不到刚改的局（2026-12-14 实测：筛"恶灵"只有一局，改成别的传奇
+    保存后列表空了）。按保存后的值判断、不按"这次改没改"：双击保存时第二次请求里已经是新的值了，也要跳对。
+    只看待确认、只补"地图未知"的局时照旧留着筛选：这两种本来就是改好一局少一局，接着改下一局。"""
+    shown = dict(parse_qsl(request.form.get("next", "").partition("?")[2]))
+    if shown.get("review") == "1":
+        return []
+    now = {"legend": row["legend"], "map": row["map"] or UNKNOWN_MAP_FILTER, "mode": modes.group(row["mode"])}
+    gone = [key for key, value in now.items() if shown.get(key) and shown[key] != value]
+    if "mode" in gone and shown["mode"] not in MODES:  # 网址里不认识的模式本来就当作没筛
+        gone.remove("mode")
+    return [] if gone == ["map"] and shown["map"] == UNKNOWN_MAP_FILTER else gone
 
 
 @routes.post("/matches/<int:match_id>/delete")
