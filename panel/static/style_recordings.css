@@ -216,8 +216,8 @@
 [data-theme="light"] .rec-clip-icons > span { --ev-ink: color-mix(in srgb, var(--ev) 72%, #000); }  /* 要写在带 .ev-* 的那一层 */
 @media (prefers-reduced-motion: reduce) { .rec-clip { transition: none; } }
 .rec-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 20px; }
-/* 快速剪辑（recordings_watch.html）：打开快速剪辑时原地以同高 48px 综合全片轨（#rec-lane）取代普通时间轴，上沿挂事件标记针、轨内满高呈现音轨波形与拖拉选区；
-   选中任意一段后在下方展开完全同构的 48px 局部放大微调条（#rec-zoom-track，上沿同款事件标记针、轨内满高 50ms 细波形、关键帧刻度与满高左右大把手）。 */
+/* 快速剪辑（recordings_watch.html）：打开快速剪辑时原地以同高 48px 综合全片轨（#rec-lane）取代普通时间轴，事件图标居中、轨内满高呈现音轨波形与拖拉选区；
+   选中任意一段后在下方展开完全同构的 48px 局部放大微调条（#rec-zoom-track，居中事件图标、局部波形、关键帧刻度与满高左右大把手）。 */
 .rec-lane-wrap { margin-top: 0; }
 .rec-lane-wrap[hidden] { display: none; }
 .rec-lane { position: relative; height: 48px; border-radius: 6px; background: var(--inset); border: 1px solid color-mix(in srgb, var(--p3-bg) 52%, var(--border));

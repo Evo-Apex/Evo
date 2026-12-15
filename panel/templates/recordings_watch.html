@@ -113,7 +113,7 @@
       {{ render_marks(item.marks) }}
     </div>
     {% if edit %}
-    {# 全片综合剪辑轨：打开快速剪辑时原地取代上方普通时间轴（零位移、零双轨割裂），上沿挂载事件标记针、轨内满高呈现音轨波形与选区；空白处拖拉选段、轻点跳播，选中段可拖左右边缘或进下方微调条精修 #}
+    {# 全片综合剪辑轨：打开快速剪辑时原位取代普通时间轴，事件图标居中，波形与选区同轨显示；空白处拖拉选段、轻点跳播，选中段可拖左右边缘或进下方微调条精修 #}
     <div class="rec-lane-wrap" id="rec-lane-wrap" hidden>
       <div class="rec-lane" id="rec-lane" role="region" aria-label="剪辑轨：按住拖拉添加片段，点击片段选中微调">
         <canvas class="rec-wf-canvas rec-lane-wf" id="rec-lane-wf" aria-hidden="true"></canvas>

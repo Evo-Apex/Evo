@@ -1,7 +1,7 @@
 /* 录像播放页时间轴与快速剪辑的统一音轨波形渲染器（recordings_watch.html / _recordings_watch_edit*.html）。
    仅负责纯 Canvas 渲染与视口采样，不持有原始 PCM、不发网络请求：
    - 同一套引擎驱动主时间轴（无选段中性波形）、全片综合剪辑轨（多选段高亮）与局部放大微调条（单选段精修）
-   - 同轨垂直分层：顶部导引带留给事件图标与未来 top-down 音频模型热区，底部基线向上画离散柱波形，互不遮挡
+   - 同轨垂直分层：事件图标居中，波形从底部向上画，顶部可选绘制音频模型热区
    - 离散柱 + 间隙（4px 步距 / 2px 柱宽）+ 5 点对称平滑 + 幂次幅度压缩（pow(peak, 0.56) * 0.92）
    - 严格区分语义：已解码静音画 1px 细底线，超出音轨时长或未就绪严格留空（绝不伪造静音）
    - 预留可选的 overlays（帧级音频模型分数热区，支持 top/bottom 锚点）与 candidates（候选区间建议层），不传即零开销跳过 */
@@ -281,7 +281,7 @@
     var cols = layout.barStride > 1 ? smoothWavePeaks(rawCols) : rawCols;
     var colors = resolveThemeColors();
 
-    // 可选：未来模型推荐的候选区间底色（仅在 waveform 带内绘制，不覆盖顶带图标）
+    // 可选：未来模型推荐的候选区间底色（仅绘制在波形区域）
     if (opts.candidates && opts.candidates.length) {
       paintCandidates(ctx, opts.candidates, view.lo, view.hi, size.width, topZonePx, Math.max(1, baselineY - topZonePx), colors);
     }
