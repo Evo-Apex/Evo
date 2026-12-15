@@ -25,7 +25,16 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-table .right { text-align: right; }
 .maps-table tbody tr { cursor: pointer; }
 .maps-table tbody tr:is(:hover, :focus-within) { background: var(--nav-on-bg); }
-.maps-table :is(th, td) { vertical-align: top; }
+/* 这张表上下、左右都居中（用户 2026-12-15 定的），别的表照旧文字靠左、数字靠右 */
+.stats-table.maps-table :is(th, td) { vertical-align: middle; text-align: center; }
+.stats-table.maps-table :is(th, td):first-child { padding-left: 12px; }
+/* 整行都能点：和卡片右下角的「查看全部 →」一样用箭头表示，地图名不做成蓝色链接。右边留 4 像素给箭头移动，不然会冒出横向滚动条 */
+.maps-table td.map-go { width: 14px; padding-right: 4px; padding-left: 16px; color: var(--muted); }
+.maps-table .map-go .peek-arrow { display: block; }
+.maps-table tbody tr:is(:hover, :focus-within) .map-go { color: var(--text); }
+.maps-table tbody tr:is(:hover, :focus-within) .peek-arrow { transform: translateX(2px); }
+.maps-table tbody tr:has(.map-match-link:focus-visible) { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
+.map-match-link:focus-visible { outline: none; }  /* 焦点框画在整行上 */
 .stats-table .ref-row, .stats-table .ref-row th { color: var(--muted); font-weight: 400; }
 .stats-name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }

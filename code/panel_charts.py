@@ -10,7 +10,6 @@ import ranks
 import storage
 from panel_common import LEGEND_ICONS, signed, time_text
 from panel_ranges import mode_rows
-from panel_rows import EDITABLE
 from paths import PANEL_DIR
 from post_match import COUNTED_KILLS_NOTES, in_stats
 
@@ -108,9 +107,8 @@ def group_numbers(rows):
     """一组对局的场均数字（总览页的统计数字、数据页的表格共用）。读不到的项不算进去；一局都没有时写"—"。
     开局就退出、什么数据都没有的局不算（post_match.in_stats，2026-12-02 用户定的）。"""
     rows = [r for r in rows if in_stats(r)]
-    _, low, high = EDITABLE["placement"]
-    places = (r["placement"] for r in rows)
-    placements = [p for p in places if isinstance(p, int) and low <= p <= high]
+    # 名次在识别时就按各自的范围查过（双人赛有 30 支小队，见 config/eliminated.json），这里读到了就算，不再按 20 截
+    placements = [r["placement"] for r in rows if r["placement"] is not None]
     # 击杀来自经验值页的局（没有总结页，也没读到对局中右上角），击杀是"计分次数"（可能比实际少），不算进场均击杀
     kills = [r["kills"] for r in rows if r["kills"] is not None
              and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]

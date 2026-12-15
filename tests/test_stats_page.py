@@ -254,9 +254,8 @@ def map_checks():
         game(2, placement=6, kills=4, rp_delta=60),
         game(3, placement=10, damage=600),
         game(4, placement=11, kills=8, rp_delta=-30, review_note=XP_ONLY_NOTE),
-        game(5, placement=0, needs_review=1),
-        game(6, placement=21),
-        *(game(i) for i in range(7, 24)),
+        game(5, needs_review=1),
+        *(game(i) for i in range(6, 24)),
     ]
     abandoned = game(24, rp_delta=-99, review_note=f"备注；{QUIT_EARLY_NOTE}")
     unknown = [game(25, map=None), game(26, map="", rp_delta=0, kills=0, damage=0)]
@@ -305,9 +304,9 @@ def map_checks():
     checks = {
         "地图表现按局数排序，各指标展示独立样本数并计入真实 0":
             [[unescape(cell) for cell in row] for row in summary] == [
-                [map_name, "23", "+10 3 局", "75% 4 局", "25% 4 局", "300 2 局", "2.0 2 局"],
-                ["地图未知", "2", "+0 1 局", "— 0 局", "— 0 局", "0 1 局", "0.0 1 局"],
-                [legacy_map, "1", "— 0 局", "— 0 局", "— 0 局", "— 0 局", "— 0 局"],
+                [map_name, "23", "+10 3 局", "75% 4 局", "25% 4 局", "300 2 局", "2.0 2 局", ""],  # 最后一格是箭头
+                ["地图未知", "2", "+0 1 局", "— 0 局", "— 0 局", "0 1 局", "0.0 1 局", ""],
+                [legacy_map, "1", "— 0 局", "— 0 局", "— 0 局", "— 0 局", "— 0 局", ""],
             ],
         "打开地图后，战绩两页合计与汇总一致，排除退出局和校准行":
             match_ids(first) + match_ids(second) == ids[::-1]
@@ -343,12 +342,37 @@ def map_checks():
         and match_ids(get(alt_target)) == [alt]
     )
     checks["样本齐全时沿用统计局数，只标注缺记录的指标"] = table_rows(alt_stats, "maps-table") == [
-        [map_name, "1", "— 0 局", "100%", "100%", "9,999", "99.0"],
+        [map_name, "1", "— 0 局", "100%", "100%", "9,999", "99.0", ""],
     ]
     with client.session_transaction() as session:
         session["account"] = "all"
     checks["全部账号视图不汇总地图表现"] = "maps-table" not in get("/stats")
+
+    # 战绩页顶部写的是全部待确认的局数：从地图表进来时点"去确认"，也要看到全部
+    with client.session_transaction() as session:
+        session["account"] = account_ids["DemoMain"]
+    other = storage.connect(path)
+    pending = storage.insert_match(other, {"ended_at": f"{start - timedelta(minutes=2):%Y-%m-%d %H:%M:%S}",
+                                           "player_name": "DemoMain", "mode": "pubs", "map": legacy_map, "needs_review": 1})
+    other.close()
+    page = get(target)
+    banner = re.search(r'<a class="banner-warn" href="([^"]+)"', page)
+    checks["带着地图筛选点「去确认」，看到的和写的局数一样"] = (
+        "有 2 局识别结果不确定" in page and bool(banner)
+        and match_ids(get(unescape(banner[1]))) == [ids[4], pending])
     return checks
+
+
+def duos_checks():
+    """双人赛有 30 支小队（淘汰画面、右上角的剩余小队数都读得到第 21–30 名）：这些局照样算进场均名次、前五率、胜率。"""
+    path = FOLDER / "duos.db"
+    conn = storage.connect(path)
+    for minute, place in enumerate([1, 4, 21, 30]):
+        storage.insert_match(conn, {"ended_at": f"2026-12-10 20:{minute:02d}:00", "mode": "pubs", "placement": place})
+    n = panel_charts.group_numbers(storage.all_matches(conn))
+    conn.close()
+    return {"双人赛第 21–30 名也算进场均名次、前十率、前五率、胜率":
+            (n["avg_place"], n["top10"], n["top5"], n["win_rate"], n["samples"]["placement"]) == ("14.0", "50%", "50%", "25%", 4)}
 
 
 def kd_checks():
@@ -609,6 +633,7 @@ def main():
         **combos,
         **curve_checks(everything, cards, recent_mates, ref),
         **map_checks(),
+        **duos_checks(),
         **kd_checks(),
     }
     return report(checks)
