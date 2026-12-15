@@ -141,6 +141,11 @@ def test_cache_and_lru(tmp):
         and abs(hit["step"] - 0.05) < 1e-9
     )
 
+    # 旧算法未对齐音频时间戳，即使源文件没变也不能复用。
+    with mock.patch.object(recording_waveform, "CACHE_VERSION", 1):
+        recording_waveform.write_cache(v2, 0.05, 0.2, peaks_b64, data_dir=data_dir)
+    out["磁盘缓存：丢弃未对齐音频时间戳的 v1 缓存"] = recording_waveform.read_cache(v2, data_dir) is None
+
     # 源文件大小变化 -> 自动失效并清理旧缓存
     v1.write_bytes(b"modified-larger-mp4-content")
     miss_after_mod = recording_waveform.read_cache(v1, data_dir=data_dir)
@@ -457,6 +462,35 @@ def test_real_ffmpeg(tmp):
         and r2.get("ok") is True and r2.get("cached") is True
         and r1["peaks"] == r2["peaks"]
         and quiet_before < 15 and loud_mid > 160 and quiet_after < 15
+    )
+
+    # 同一段声音晚 2 秒开始，视频长 8 秒。音频应在 3.5–4.5 秒响，尾部不补到 8 秒。
+    delayed = vdir / "delayed.mp4"
+    subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=black:s=64x64:d=8:r=10",
+         "-itsoffset", "2", "-i", str(wav_path), "-c:v", "mjpeg", "-c:a", "aac", str(delayed)],
+        check=True,
+    )
+    timed = recording_waveform.get_waveform(delayed, ffmpeg, duration=8, data_dir=data_dir)
+    shifted = base64.b64decode(timed["peaks"])
+    out["真实 ffmpeg：音轨延迟 2 秒，按视频时钟定位，音轨结束后留空"] = (
+        5.9 < timed["duration"] < 6.1 and max(shifted[:66]) < 15
+        and max(shifted[74:86]) > 160 and max(shifted[94:]) < 15
+    )
+
+    # 两个 4 秒片段之间留 2 秒时间戳空档，第二段响声应从约 7.5 秒开始。
+    playlist = vdir / "parts.txt"
+    playlist.write_text("file tone.mp4\nduration 6\nfile tone.mp4\n", encoding="ascii")
+    gap = vdir / "gap.mp4"
+    subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-i", str(playlist),
+         "-c", "copy", str(gap)], check=True,
+    )
+    timed = recording_waveform.get_waveform(gap, ffmpeg, duration=10, data_dir=data_dir)
+    joined = base64.b64decode(timed["peaks"])
+    out["真实 ffmpeg：中途断音后仍与视频对齐"] = (
+        max(joined[34:46]) > 160 and max(joined[90:144]) < 15 and max(joined[154:166], default=0) > 160
     )
 
     # 2) 无音轨视频 -> 降级 no_audio 且不写缓存

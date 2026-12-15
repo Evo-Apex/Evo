@@ -35,7 +35,7 @@ BUCKET_SECONDS = 0.05  # 默认 50ms 一个峰值桶（400 样本 = 800 字节�
 MAX_BUCKETS = 72000  # 1 小时 @ 50ms；超长录像放宽或动态翻倍步长，峰值数组严格 <= 72 KB
 CHUNK_BYTES = 32768  # 每次从 stdout 管道读取 32 KB，边读边算不缓存原始 PCM
 STDERR_LIMIT = 8192  # 后台线程抽干 stderr 防止管道写满死锁，只留前 8 KB 用于判断原因
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # v1 按样本数计时，音轨晚开始或中途断音会让后面的波形提前
 CACHE_MAX_BYTES = 50 * 1024 * 1024  # 50 MB 上限（单局 ~20-24 KB，可存约 2,000 局）
 CACHE_SUFFIX = ".wf.json"
 STALE_TMP_SECONDS = 300
@@ -342,6 +342,9 @@ def build_ffmpeg_command(ffmpeg, video, sample_rate=SAMPLE_RATE):
         "-dn",
         "-map",
         "0:a:0",
+        # 裸 PCM 没有时间戳。先按容器时间轴处理起点偏移和中途空档，不延长音轨末尾。
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-ac",
         "1",
         "-ar",
