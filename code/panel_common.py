@@ -9,10 +9,10 @@ import ctypes
 import json
 import threading
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
+import account_store
 import app_settings
 import calibration
 import panel_account
@@ -106,15 +106,28 @@ def _ensure_calibrated(conn, db_key):
 
 def db():
     if "db" not in g:
-        db_key = app.config["DB"]
-        g.db = storage.connect(db_key)
+        target = db_path()
+        db_key = target
+        g.db = storage.connect(target)
         if db_key not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
             _ensure_calibrated(g.db, db_key)
     return g.db
 
 
 def db_path():
-    return Path(app.config["DB"]).resolve()
+    """返回当前请求实际使用的数据库绝对路径 跟随登录的 Evo 账户自动隔离"""
+    try:
+        if "db_path" in g:
+            return g.db_path
+    except RuntimeError:
+        return account_store.active_db(app.config["DB"]).resolve()
+    resolved = account_store.active_db(app.config["DB"]).resolve()
+    g.db_path = resolved
+    return resolved
+
+
+def is_demo_db():
+    return account_store.is_demo_db(db_path())
 
 
 # ---------- 设置页改了就存、按钮点完跳回原来的页面 ----------
