@@ -245,14 +245,13 @@
     <section class="packs-review-bulk" id="pack-review-bulk" hidden>
       <span id="pack-review-bulk-label"></span>
       <select id="pack-review-bulk-type" aria-label="统一箱型">
-        <option value="__unset__" selected>请选择统一箱型</option>
+        <option value="__unset__" selected>选择箱型</option>
         {% for kind in type_options %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
         <option value="">自定义活动箱…</option>
       </select>
       <input id="pack-review-bulk-custom" type="text" aria-label="自定义活动箱名称"
              placeholder="活动箱名称" hidden>
-      <button type="button" class="btn btn-primary" id="pack-review-bulk-confirm">批量确认</button>
-      <small>保留各自凭证</small>
+      <button type="button" class="btn" id="pack-review-bulk-confirm">批量确认</button>
     </section>
 
     <p class="packs-review-error" id="pack-review-error" role="alert" hidden></p>
@@ -312,7 +311,7 @@
       </div>
       <div class="packs-review-save">
         <button type="button" class="btn" id="pack-review-delete">删除这次</button>
-        <button type="submit" form="pack-review-form" class="btn btn-primary">确认并计入统计</button>
+        <button type="submit" form="pack-review-form" class="btn btn-primary">确认这次</button>
       </div>
     </footer>
   </div>
@@ -373,6 +372,7 @@
     let reviewRequestSeq = 0;
     let reviewTotal = 0;
     let reviewHasMore = false;
+    let reviewDone = "";  // 批量确认了几条，写在进度前面，点下一步就清掉
 
     function bulkItems() {
       return reviewItems.filter(item => item.quantity >= 1).slice(0, {{ bulk_limit }});
@@ -387,10 +387,17 @@
       reviewPrev.disabled = disabled || reviewIndex === 0;
       reviewNext.disabled = disabled || (!reviewHasMore && reviewIndex === reviewItems.length - 1);
       const count = bulkItems().length;
+      const more = reviewHasMore || reviewItems.filter(item => item.quantity >= 1).length > count;
       reviewBulk.hidden = count < 2;
-      reviewBulkLabel.textContent = "将已加载且有数量的前 " + count + " 条设为";
+      reviewBulkLabel.textContent = (more ? "前 " : "") + count + " 条有数量的都记成";
       const progress = reviewItems.length ? "第 " + (reviewIndex + 1) + " 条 / 共 " + reviewTotal + " 条" : "暂无待核对记录";
-      reviewProgress.textContent = reviewBusy ? "正在提交…" : reviewLoading ? "正在加载…" : progress;
+      reviewProgress.textContent = reviewBusy ? "正在提交…" : reviewLoading ? "正在加载…" : reviewDone + progress;
+    }
+
+    function resetBulk() {
+      reviewBulkType.selectedIndex = 0;
+      reviewBulkCustom.value = "";
+      reviewBulkCustom.hidden = true;
     }
 
     function recordUrl(template, batchId) {
@@ -407,8 +414,9 @@
       reviewError.hidden = true;
     }
 
-    function renderReceipt(kind, url) {
+    function renderReceipt(kind, url, other) {
       const slot = review.querySelector('[data-review-receipt="' + kind + '"]');
+      slot.hidden = !url && Boolean(other);  // 连开的单包只有奖励截图：整块让给它，看得清是什么箱子
       const link = slot.querySelector("a");
       const image = link.querySelector("img");
       const empty = slot.querySelector(".evidence-empty");
@@ -449,8 +457,8 @@
       reviewHeirloom.checked = Boolean(item.heirloom);
       reviewForm.elements.expected_heirloom.value = item.heirloom ? "1" : "0";
       reviewForm.action = recordUrl(review.dataset.editUrl, item.batch_id);
-      renderReceipt("qty", item.qty_shot_url);
-      renderReceipt("reward", item.reward_shot_url);
+      renderReceipt("qty", item.qty_shot_url, item.reward_shot_url);
+      renderReceipt("reward", item.reward_shot_url, item.qty_shot_url);
       updateReviewControls();
       reviewBody.scrollTop = 0;
       if (item.quantity == null) reviewQuantity.focus({ preventScroll: true });
@@ -499,7 +507,9 @@
           review.showModal();
         }
         reviewItems = items;
-        reviewIndex = Math.max(0, reviewItems.findIndex(item => item.batch_id === currentId));
+        const found = reviewItems.findIndex(item => item.batch_id === currentId);
+        if (found >= 0) reviewIndex = found;
+        else if (!currentId) reviewIndex = 0;  // 这条已经不在了就停在原来的位置
         renderReview(message);
       } catch {
         if (seq !== reviewRequestSeq) return;
@@ -515,6 +525,14 @@
           updateReviewControls();
           showReviewError("下一页加载失败，请点击下一条重试。");
         }
+      }
+    }
+
+    // 新填的活动名加进箱型选项，下一条不用再打一遍
+    function rememberType(name) {
+      for (const select of [reviewType, reviewBulkType]) {
+        if (!name || Array.from(select.options).some(option => option.value === name)) continue;
+        select.add(new Option(name, name), select.options.length - 1);
       }
     }
 
@@ -534,6 +552,7 @@
       if (reviewBusy || reviewLoading) return;
       const currentId = reviewItems[reviewIndex].batch_id;
       clearReviewError();
+      reviewDone = "";
       reviewBusy = true;
       updateReviewControls();
       let response, data;
@@ -557,11 +576,14 @@
       }
       reviewDirty = true;
       if (!review.open) return window.location.reload();
+      if (!stale) rememberType((form.get("custom_type") || "").trim());
+      if (data.confirmed) resetBulk();
       if (refresh) {
         const message = stale ? data.error :
           "已确认 " + data.confirmed + " 条，另有 " + data.skipped + " 条已变更或无数量。";
         loadReview({ message, currentId });
       } else {
+        if (data.confirmed) reviewDone = "已确认 " + data.confirmed + " 条 · ";
         removeReviewed(data.confirmed_ids || [currentId], data.warning);
       }
     }
@@ -594,9 +616,8 @@
       event.preventDefault();
       if (reviewBusy || reviewLoading || review.open) return;
       reviewDirty = false;
-      reviewBulkType.selectedIndex = 0;
-      reviewBulkCustom.value = "";
-      reviewBulkCustom.hidden = true;
+      reviewDone = "";
+      resetBulk();
       loadReview();
     });
 
@@ -693,12 +714,14 @@
     reviewPrev.addEventListener("click", () => {
       if (reviewIndex > 0) {
         reviewIndex -= 1;
+        reviewDone = "";
         renderReview();
       }
     });
     reviewNext.addEventListener("click", () => {
       if (reviewIndex < reviewItems.length - 1) {
         reviewIndex += 1;
+        reviewDone = "";
         renderReview();
       } else if (reviewHasMore) {
         loadReview({ append: true });
@@ -709,7 +732,7 @@
       if (reviewBusy || reviewLoading || !reviewItems.length) return;
       clearReviewError();
       if (reviewType.value === "{{ unknown_type }}") {
-        showReviewError("请选择已识别的箱型，或填写活动箱名称。");
+        showReviewError("请选择箱型，或填写活动箱名称。");
         reviewType.focus();
         return;
       }
@@ -738,7 +761,7 @@
       if (reviewBusy || reviewLoading) return;
       clearReviewError();
       if (reviewBulkType.selectedIndex === 0) {
-        showReviewError("请先选择统一箱型。");
+        showReviewError("请先选择箱型。");
         reviewBulkType.focus();
         return;
       }
@@ -750,12 +773,22 @@
       const item = reviewItems[reviewIndex];
       const changed = reviewQuantity.value !== String(item.quantity ?? "") ||
         (reviewType.value || reviewCustom.value) !== item.pack_type || reviewHeirloom.checked !== item.heirloom;
-      if (changed && !confirm("当前这条记录有未保存的修改，批量确认不会保存这些修改。仍要继续吗？")) return;
+      const rows = bulkItems();
+      const kind = reviewBulkType.value || reviewBulkCustom.value.trim();
+      const heirlooms = rows.filter(row => row.heirloom).length;
+      const names = new Set(rows.map(row => row.player_name).filter(Boolean));
+      // 批量没有撤销：先写清几条、哪段时间、有没有碎片、是不是几个账号的
+      let question = "把这 " + rows.length + " 条都记成「" + kind + "」吗？\n" +
+        rows[rows.length - 1].recorded_at + " 到 " + rows[0].recorded_at;
+      if (names.size > 1) question += "\n有 " + names.size + " 个账号的：" + Array.from(names).join("、");
+      if (heirlooms) question += "\n其中 " + heirlooms + " 条开出传家宝碎片";
+      if (changed) question += "\n当前这条填了还没保存，不会一起存";
+      if (!confirm(question)) return;
       const form = new FormData();
       form.append("token", token);
       form.append("pack_type", reviewBulkType.value);
       form.append("custom_type", reviewBulkCustom.value.trim());
-      for (const row of bulkItems()) form.append("batch_id", row.batch_id);
+      for (const row of rows) form.append("batch_id", row.batch_id);
       submitReview(review.dataset.bulkUrl, form);
     });
     shot.addEventListener("close", () => shotImage.removeAttribute("src"));

@@ -484,7 +484,7 @@ def pending_modal_checks(out, folder):
         out["开箱页渲染单卡核对弹窗与保留降级链接的入口"] = all(marker in html for marker in (
             'id="pack-review-dialog"', "data-pack-review", 'data-pending-url="/packs/pending"',
             '"X-Evo-Token": token', 'name="expected_heirloom"', 'href="/packs?pending=1"',
-            "确认并计入统计", "保留各自凭证",
+            "确认这次", 'id="pack-review-bulk"',
         ))
 
         fetch_headers = {"X-Evo-Fetch": "1"}
@@ -527,7 +527,7 @@ def pending_modal_checks(out, folder):
             row = pack_storage.get_pack_batch(conn, edit_target)
             out["过期弹窗不能覆盖或删除已确认记录，普通表单仍可编辑"] = (
                 all(reply.status_code == 409 and reply.get_json() == {
-                    "ok": False, "stale": True, "error": "该记录已核对或已更新，正在刷新待核对列表。",
+                    "ok": False, "stale": True, "error": "刚才那条已经核对过了。",
                 } for reply in (stale_edit, stale_delete))
                 and row is not None and (row["status"], row["quantity"], row["heirloom"]) == ("confirmed", 5, 0)
                 and pack_storage.get_pack_batch(conn, confirmed)["quantity"] == 8
@@ -608,7 +608,7 @@ def pending_modal_checks(out, folder):
             no_csrf.status_code == 403
             and empty_type.status_code == unknown_bulk.status_code == 400
             and empty_ids.status_code == no_eligible.status_code == 400
-            and no_eligible.get_json()["error"] == "没有可批量确认的有数量记录。"
+            and no_eligible.get_json()["error"] == "这些记录已经核对过了，或者还没填数量。"
             and bulk.status_code == 200 and bulk.get_json()["confirmed"] == 2
             and bulk.get_json()["confirmed_ids"] == [bulk_one, bulk_two]
             and no_eligible.get_json()["skipped"] == 2
@@ -680,7 +680,7 @@ def pending_page_checks(out, folder):
         options = html.partition('id="pack-review-bulk-type"')[2].partition("</select>")[0]
         escaped = "&lt;活动箱 &#34;纪念&#34; &amp; 限定&gt;"
         out["弹窗批量箱型首项默认未选，自定义活动箱的选项值和文字都转义"] = (
-            options.partition(">")[2].lstrip().startswith('<option value="__unset__" selected>请选择统一箱型</option>')
+            options.partition(">")[2].lstrip().startswith('<option value="__unset__" selected>选择箱型</option>')
             and options.count(" selected") == 1 and f'<option value="{escaped}">{escaped}</option>' in options
             and label not in html)
 

@@ -186,7 +186,7 @@ def _form_values(*, is_fetch=False):
             flash(error, "error")
         return None, error
     if is_fetch and pack_type == pack_storage.UNKNOWN_PACK_TYPE:
-        return None, "请选择已识别的箱型，或填写活动箱名称。"
+        return None, "请选择箱型，或填写活动箱名称。"
     return (quantity, pack_type), None
 
 
@@ -228,13 +228,13 @@ def _review_error(row, *, editing=False):
     if row is None:
         return jsonify(ok=False, error="当前账号下找不到这次开箱记录。"), 404
     if row["status"] != "pending":
-        return jsonify(ok=False, stale=True, error="该记录已核对或已更新，正在刷新待核对列表。"), 409
+        return jsonify(ok=False, stale=True, error="刚才那条已经核对过了。"), 409
     if editing:
         expected = request.form.get("expected_heirloom")
         if expected not in ("0", "1"):
             return jsonify(ok=False, error="缺少有效的原始传家宝状态，请重新核对。"), 400
         if bool(row["heirloom"]) != (expected == "1"):
-            return jsonify(ok=False, stale=True, error="后台已更新这条记录的传家宝状态，请重新核对。"), 409
+            return jsonify(ok=False, stale=True, error="Evo 刚给这条补记了传家宝碎片，请再核对一次。"), 409
     return None
 
 
@@ -293,7 +293,7 @@ def bulk_confirm():
     is_fetch = panel_common.autosave()
     pack_type = request.form.get("custom_type", "").strip() or request.form.get("pack_type", "").strip()
     if not pack_type or pack_type in ("__unset__", pack_storage.UNKNOWN_PACK_TYPE):
-        error = "请选择已识别的箱型，或填写活动箱名称。"
+        error = "请选择箱型，或填写活动箱名称。"
         if is_fetch:
             return jsonify({"ok": False, "error": error}), 400
         flash(error, "error")
@@ -337,7 +337,7 @@ def bulk_confirm():
             confirmed_ids.append(batch_id)
     confirmed = len(confirmed_ids)
     if not confirmed:
-        error = "没有可批量确认的有数量记录。"
+        error = "这些记录已经核对过了，或者还没填数量。"
         if is_fetch:
             return jsonify(ok=False, error=error, confirmed=0, skipped=skipped), 400
         flash(error, "error")
