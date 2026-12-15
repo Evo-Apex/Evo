@@ -1134,7 +1134,10 @@ class Usage:
 CHAMPION_EVERY = 2  # 对局中每 2 张查一次"冠军横幅"（2026-12-08：它占 detect 的 3.4 ms，横幅会停留几秒。
 # 原来是每 3 张、省 2/3；维护者担心漏吃鸡，收成每 2 张、省 1/2。见下面 champion_skip 的三条"永不跳过"）
 CHAMPION_AFTER_END = 15.0  # 刚看到 squad_out / eliminated 以后这么多秒内不跳过（冠军横幅是下一张/几张几秒后出现）
-END_SCREENS = ("squad_out", "eliminated")  # 看到这两个，说明这一局要结束了（自己死了、或小队打完了）
+# 看到这两个，说明这一局要结束了（自己死了、或小队打完了）。名字不叫 END_SCREENS：文件上面从 in_match 导入了
+# END_SCREENS（eliminated、champion、summary、xp、squad_out，对局在这几个画面上结束），不能盖住它（2026-12-08：
+# 盖住以后 summary 不再提前结束对局，校准探测在同帧里跑不了，首张总结页还是用官方区域读，测试报 [None, {...}]）
+CHAMPION_END_SCREENS = ("squad_out", "eliminated")
 
 
 def champion_skip(active, last_screen, frames, dead=False, last_end_at=None, now=None):
@@ -1255,6 +1258,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
     # clock 用 lambda 包一层：测试时会把本文件的 time 换成假时钟
     engine = LazyEngine(SMALL_CROP_PARAMS, MODEL_IDLE_SECONDS, clock=lambda: time.monotonic(), log=log)
     detector = GameScreens(engine, log=lambda message: log(f"[{datetime.now():%H:%M:%S}] {message}"))
+    # 认画面的入口单独记一个名字：下面 classify 的 lambda 里直接写 detector 的话，本函数末尾有 del detector，
+    # ruff 会把 lambda 里的 detector 当成未定义（F821）；detect_screen 不在 del 的名单里
+    detect_screen = detector.detect
     # 认画面走不走半分辨率（默认关，见 screens.py）：只在环境变量 EVO_HALF_RES 打开时才走。
     # 只影响第 1 步的外观检查（每帧都跑的那一步），读关键字照旧全分辨率，结论要和全分辨率一致（tools/halfres_check.py）
     if screens.half_resolution():
@@ -1553,9 +1559,9 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 else:
                     screen, have_screen = classify(
                         feed, have_screen, last_screen,
-                        lambda f: detector.detect(f, skip), frame)
+                        lambda f: detect_screen(f, skip), frame)
                 last_screen = screen
-                if screen in END_SCREENS:  # 刚看到"小队已淘汰"/淘汰画面：接下来 15 秒绝不跳过冠军横幅
+                if screen in CHAMPION_END_SCREENS:  # 刚看到"小队已淘汰"/淘汰画面：接下来 15 秒绝不跳过冠军横幅
                     last_end_at = now
                 if detector.lang != lang:
                     lang = detector.lang
