@@ -16,7 +16,7 @@ from .geometry import bars_to_content_rect, clamp_pixel_roi, image_to_normalized
 from .models import CalibrationProfile, FieldCalibration, validate_profile_id
 from .resolver import (matches_environment, official_summary_boxes, official_summary_fingerprint, unmap_box,
                        with_derived_teammates)
-from .teammates_roi import TEAMMATE_FIELD_NAMES
+from .teammates_roi import TEAMMATE_FIELD_NAMES, align_teammate_id_boxes
 
 _FIELD_GROUP = {name: group for group, fields in SUMMARY_ANCHOR_GROUPS.items() for name in fields}
 _PLACEMENT_LABEL = "小队排名|小隊排名|排名|排位|名次|SQUAD PLACED|SQUAD PLACEMENT|PLACEMENT|PLACED|RANK"
@@ -483,6 +483,8 @@ def auto_calibrate_summary(img, engine=None, language="zh-CN", aspect=None, layo
         result.profile.source = result.mode
     result.profile.verified = result.mode == "auto"
     result.profile = with_derived_teammates(result.profile, cfg, entries["kda"]["base_transform"])
+    result.profile = align_teammate_id_boxes(
+        img, engine, result.profile, cfg, entries["kda"]["base_transform"], result.preserved_fields)
     # 只额外试读人工确认过的队友框。队友缺席不影响本人校准结果。
     for name in result.preserved_fields:
         if name in TEAMMATE_FIELD_NAMES:

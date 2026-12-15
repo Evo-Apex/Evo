@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% from "_share.html" import share_button, share_dialog with context %}
 {% from "_range.html" import range_empty_text with context %}
 {% block title %}战绩 · Evo{% endblock %}
@@ -62,6 +63,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
   </a>
+  {{ page_refresh('刷新战绩') }}
 </div>
 
 <div class="card table-wrap">
