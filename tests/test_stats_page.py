@@ -370,9 +370,26 @@ def duos_checks():
     for minute, place in enumerate([1, 4, 21, 30]):
         storage.insert_match(conn, {"ended_at": f"2026-12-10 20:{minute:02d}:00", "mode": "pubs", "placement": place})
     n = panel_charts.group_numbers(storage.all_matches(conn))
+
+    # 战绩页改别的项：表单会把名次一起交上来，第 21–30 名也要存得下
+    client, token = panel_app.app.test_client(), panel_app.app.config["TOKEN"]
+    last = max(r["match_id"] for r in storage.all_matches(conn))  # 第 30 名那局
+    before = panel_app.app.config["DB"]
+    panel_app.app.config["DB"] = path
+    try:
+        def save(placement):
+            return client.post(f"/matches/{last}/update", data={"token": token, "placement": placement, "kills": "3", "next": "/matches"},
+                               follow_redirects=True).get_data(as_text=True)
+        saved, kept = save("30"), dict(storage.get_match(conn, last))
+        refused, after = save("31"), dict(storage.get_match(conn, last))
+    finally:
+        panel_app.app.config["DB"] = before
     conn.close()
     return {"双人赛第 21–30 名也算进场均名次、前十率、前五率、胜率":
-            (n["avg_place"], n["top10"], n["top5"], n["win_rate"], n["samples"]["placement"]) == ("14.0", "50%", "50%", "25%", 4)}
+            (n["avg_place"], n["top10"], n["top5"], n["win_rate"], n["samples"]["placement"]) == ("14.0", "50%", "50%", "25%", 4),
+            "双人赛第 30 名的局，战绩页能改能存；第 31 名不收":
+            "没有保存" not in saved and (kept["placement"], kept["kills"]) == (30, 3)
+            and "名次应在 1 到 30 之间" in refused and after["placement"] == 30}
 
 
 def kd_checks():
