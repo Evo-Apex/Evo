@@ -204,6 +204,8 @@ def panel_checks():
     closed = get("/matches")
     opened = get(f"/matches?open={normal}")
     detail = get(f"/matches?open={normal}&detail=1")
+    edit_form = re.search(rf'<form\b[^>]*\sid="upd-{normal}"[^>]*>(.*?)</form>', detail, re.S)
+    edit_fields = re.findall(r'<(input|select)\b[^>]*\sname="(rp_delta|mode|map)"', edit_form[1] if edit_form else "")
     other_links = re.findall(r'href="([^"]*open=(\d+)[^"]*)"', detail)
     review_page = get(f"/matches?open={review}")
     xp_page = get(f"/matches?open={xp_only}")
@@ -243,8 +245,7 @@ def panel_checks():
         and f"open={normal}&amp;detail=1" in opened,
         "点\"详情与修改\"后：修改表单出来，按钮变成\"收起详情\"": f'id="upd-{normal}"' in detail and "收起详情" in detail,
         "修改表单有模式和地图下拉框，保存后写入数据库并记下手动修改项":
-            'name="mode"' in detail and 'name="map"' in detail
-            and detail.index('name="rp_delta"') < detail.index('name="mode"') < detail.index('name="map"')
+            edit_fields == [("input", "rp_delta"), ("select", "mode"), ("select", "map")]
             and (updated["mode"], updated["map"], updated["edited"]) == ("ranked", "奥林匹斯", "map,mode"),
         "无效的模式和地图不会覆盖已保存的值，表单显示错误":
             (after_invalid["mode"], after_invalid["map"]) == ("ranked", "奥林匹斯")
