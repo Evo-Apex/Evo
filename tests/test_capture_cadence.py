@@ -87,7 +87,7 @@ def checks():
     frames, bursts = flapping()
     out[f"认画面抖动 12 秒：连拍 {bursts} 帧 —— 预算和\"上一张得认出来\"要按住它"] = bursts == 0
     # 对局中：画面一直在变、也一直换画面身份，但不能连拍
-    plan, t, last, n, frames, bursts = lc.BurstPlan(), 0.0, None, 0, 0, 0
+    plan, t, last, frames, bursts = lc.BurstPlan(), 0.0, None, 0, 0
     while t < 5.0:
         screen = "in_match" if int(t * 2) % 2 == 0 else None
         burst = plan.update(t, screen, last, True)
