@@ -13,7 +13,6 @@ drawtext 都没有），`tools/build_ffmpeg.py` 已经加上 libass 那一套；
 """
 
 import re
-import subprocess
 from pathlib import Path
 
 import recorder

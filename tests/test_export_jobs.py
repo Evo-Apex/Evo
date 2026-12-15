@@ -1,6 +1,5 @@
 """一键出片的测试：计划切片、任务状态机、路由、页面有按钮。用假 ffmpeg，不真转码。"""
 
-import json
 import sys
 import tempfile
 from pathlib import Path

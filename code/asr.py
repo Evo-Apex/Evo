@@ -7,12 +7,8 @@
 为什么不用 whisper tiny：实测把 battery 听成 Badory；whisper base 又会输出繁体。见 docs/录像.md。
 """
 
-import hashlib
-import os
 import urllib.request
 from pathlib import Path
-
-import net_route
 
 MODEL_DIR_NAME = "asr"
 MODEL_URLS = (
@@ -218,7 +214,6 @@ def whisper_words(wav_path, model_size="base", log=None):
     import wave
 
     with wave.open(str(wav_path), "rb") as handle:
-        rate = handle.getframerate()
         raw = handle.readframes(handle.getnframes())
     audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=4)

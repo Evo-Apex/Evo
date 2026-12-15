@@ -70,7 +70,6 @@ import re
 import shutil
 import tempfile
 import threading
-import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
