@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
 {% from "_esports_follow.html" import star_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% block title %}录像 · Evo{% endblock %}
 
 {# "录像"页（panel_recordings.py，2026-11-20 用户要求）：整局录像的列表，点开在 recordings_watch.html 里放。
@@ -38,7 +39,11 @@
 {% endmacro %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
-    <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+    {# 刷新跟标题在一起：默认窗口（1280）里右边那组按钮放不下它，放进那组会单独掉到下一行最左边 #}
+    <div class="rec-head-title">
+      <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+      {{ page_refresh('刷新录像') }}
+    </div>
     <div class="rec-head-side">
       {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
       {% if has_recordings or favorites_only %}
