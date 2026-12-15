@@ -14,7 +14,7 @@ import panel_recordings
 import screenshots
 import seasons
 import storage
-from panel_common import Routes, account_view, db, display_player_name, signed, time_text
+from panel_common import Routes, account_view, db, display_player_name, match_visible, signed, time_text
 from panel_ranges import DEFAULT_RANGE, MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, range_season, range_titles, ranges_now
 from panel_rows import EDITABLE, mate_view, view
 from panel_share import share_options
@@ -80,11 +80,12 @@ def url_with(**changes):
 
 # ---------- 战绩页的校准行（2026-11-11 用户决定，见 calibration.py 开头） ----------
 
-def calibration_rows(names=None, between=None):
-    """战绩页要显示的校准行，最新的在前。names：只要这个账号的（None = 不分账号）；between：只要这段时间的（赛季筛选）。
-    用所有账号的大厅读数和对局算（规则和记录时的 calibration.calibrate 一样），再按账号、时间挑出来。"""
-    found = calibration.adjustments(storage.lobby_readings(db()), storage.all_matches(db()))
-    if names is not None:
+def calibration_rows(names=None, between=None, account_id=None):
+    """战绩页要显示的校准行 最新的在前 按账号和时间筛选"""
+    found = calibration.cached_adjustments(db())
+    if account_id is not None:
+        found = [c for c in found if c.get("account_id") == account_id]
+    elif names is not None:
         keys = {storage.name_key(n) for n in names}
         found = [c for c in found if c["player_name"] and storage.name_key(c["player_name"]) in keys]
     if between is not None:
@@ -123,11 +124,13 @@ def matches():
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
-    names = account_view()["names"]
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
     range_key = g.match_range = match_range(request.args, open_id, only_review or favorites_only)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
     filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
+                   account_id=acct_id,
                    map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
                    exclude_note=QUIT_EARLY_NOTE if stats_only else None,  # 与 in_stats 同一条提前退出规则
                    favorites_only=favorites_only)
@@ -159,14 +162,15 @@ def matches():
                     x["value"] == r["form"]["map"] for x in storage.readings_of(db(), open_id, "map")
                     if x["source"] == SOURCE_ROTATION)
             if not r["needs_review"]:
-                share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"]),
+                row_acct = next((m["account_id"] for m in raw if m["match_id"] == r["id"]), None)
+                share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"], account_id=row_acct),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
     if mode in (None, "ranked") and not (only_review or favorites_only or legend or map_filter or stats_only):
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
             prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
             above = prev[0]["ended_at"] if prev else None
-        rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
+        rows = merge_calibration(rows, raw, calibration_rows(names, between, account_id=acct_id), above, page >= pages)
 
     return render_template(
         "matches.html",
@@ -185,13 +189,13 @@ def matches():
         favorites_only=favorites_only,
         every_season=only_review or favorites_only,
         legend=legend,
-        legends=storage.distinct_values(db(), "legend", names),
+        legends=storage.distinct_values(db(), "legend", names, account_id=acct_id),
         map_filter=map_filter,
-        map_options=[name for name in storage.distinct_values(db(), "map", names) if name],
+        map_options=[name for name in storage.distinct_values(db(), "map", names, account_id=acct_id) if name],
         unknown_map=UNKNOWN_MAP_FILTER,
         stats_only=stats_only,
         open_id=open_id,
-        review_count=storage.count_review(db(), names),
+        review_count=storage.count_review(db(), names, account_id=acct_id),
         editable=EDITABLE,
         maps=MATCH_MAPS,
         legend_groups=LEGEND_GROUPS,
@@ -220,7 +224,7 @@ def match_range(args, open_id=None, every_season=False):
         return "all"
     if open_id is not None:
         row = storage.get_match(db(), open_id)
-        stamp = row["ended_at"] if row else None
+        stamp = row["ended_at"] if row is not None and match_visible(row) else None
         for key in ("season", "last"):
             number = range_season(key)
             if number is not None and seasons.contains(number, stamp):
@@ -255,7 +259,7 @@ def match_favorite(match_id):
         abort(400)
     if recording is not None and (state != "0" or recording not in ("keep", "remove") or not video):
         abort(400)
-    if storage.get_match(db(), match_id) is None:
+    if not match_visible(storage.get_match(db(), match_id)):  # 不在了，或者不是现在看的游戏账号的局
         abort(404)
     if recording:  # 弹窗里选好了：先改战绩，再动录像。数据库写不进去时录像的保护还在，不会战绩亮着星、录像却没保护
         storage.update_match(db(), match_id, {"favorite": 0})
@@ -272,6 +276,8 @@ def update(match_id):
     if row is None:  # 别的窗口里删掉了（或者网址里的编号不对）：没有可改的，不能提示"已保存"
         flash(f"没有保存：第 {match_id} 号对局已经不在了（可能在别的窗口里删掉了）", "error")
         return back_to_list(open=None)
+    if not match_visible(row):  # 不是现在看的游戏账号的局
+        abort(404)
     # 模式、地图、传奇从下拉框选：只收名单里的；原来的值不在名单里（比如以后地图从名单里去掉了、传奇改了中文名）时，没改也照样收
     for name, label, allowed in (("mode", "模式", MODES), ("map", "地图", MATCH_MAPS), ("legend", "传奇", LEGEND_NAMES)):
         if name not in request.form:
@@ -300,13 +306,25 @@ def update(match_id):
             continue
         fields[name] = value
 
-    # 身份字段只改当前这一局，避免一次修正误改历史账号或队友统计。
+    # 身份字段只改当前这一局 改了名字时同步更新该局 account_id 避免挂错号
     if "player_name" in request.form:
         player_name = " ".join(request.form.get("player_name", "").split()) or None
         if player_name and len(storage.name_key(player_name)) > 64:
             errors.append("本人游戏名最多 64 个字符")
         else:
             fields["player_name"] = player_name
+            if row is not None and player_name != row["player_name"]:
+                if player_name is None:
+                    fields["account_id"] = None
+                else:
+                    matched_ids = {
+                        a["id"] for a in storage.accounts(db())
+                        if any(storage.same_name(n, player_name) for n in a["names"])
+                    }
+                    if row["account_id"] in matched_ids:
+                        fields["account_id"] = row["account_id"]
+                    else:
+                        fields["account_id"] = matched_ids.pop() if len(matched_ids) == 1 else None
 
     mate_updates = []
     for number, mate in enumerate(storage.teammates_of(db(), match_id), 1):  # number：表单上写的"队友 1 / 2"，顺序和页面一样
@@ -364,7 +382,10 @@ def outdated_filters(row):
 
 @routes.post("/matches/<int:match_id>/delete")
 def delete(match_id):
-    deleted = screenshots.discard(db(), storage.get_match(db(), match_id), removing=True)
+    row = storage.get_match(db(), match_id)
+    if not match_visible(row):
+        abort(404)
+    deleted = screenshots.discard(db(), row, removing=True)
     storage.delete_match(db(), match_id)
     flash(f"已删除第 {match_id} 号对局" + ("和它的截图" if deleted else ""), "ok")
     return back_to_list()
@@ -374,7 +395,7 @@ def delete(match_id):
 def evidence(match_id):
     """显示某一局的识别依据截图。只能看数据库里登记过的截图，不能随意读电脑上的文件。"""
     row = storage.get_match(db(), match_id)
-    if row is None or not row["evidence_path"]:
+    if row is None or not match_visible(row) or not row["evidence_path"]:
         abort(404)
     path = data_absolute(row["evidence_path"])  # 相对路径按数据文件夹找
     if not in_captures(path) or not path.is_file():  # 只发截图文件夹里的文件

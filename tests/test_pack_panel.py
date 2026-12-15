@@ -10,6 +10,7 @@ from fake_game import BLACK, report  # 先设临时数据目录
 
 import app_settings
 import cloud_backup
+import game_accounts
 import pack_ocr
 import pack_storage
 import panel_app
@@ -26,7 +27,7 @@ def storage_checks(out, folder):
         conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; PRAGMA user_version = 9;")
     with closing(storage.connect(db)) as conn:
         pack_storage.init_pack_tables(conn)
-        out["v9 升到当前版本，保留原有对局，重复建表时保留传家宝列"] = (
+        out["v9 升到最新版本，保留原有对局，重复建表时保留传家宝列"] = (
             conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
             and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
             and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
@@ -127,8 +128,8 @@ def route_v10_checks(out, folder):
     with closing(storage.connect(db)) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         pack_storage.insert_pack_batch(conn, 5, "稀有", recorded_at="2026-12-10 20:00:00")
-        out["0.5.5b 路线测试版的 v10 库升级时补建开箱表，原有对局默认未收藏，路线表还在"] = (
-            {"pack_batches", "pack_type_counts", "match_routes"} <= tables
+        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表并升到最新结构，原有对局（默认未收藏）和路线表都在"] = (
+            {"pack_batches", "pack_type_counts", "match_routes", "game_accounts", "account_identities"} <= tables
             and conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
             and storage.get_match(conn, 1)["favorite"] == 0
             and storage.get_match(conn, 1)["kills"] == 3 and pack_storage.pack_summary(conn)["spark_count"] == 5)
@@ -141,13 +142,13 @@ def pity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
         out["保底从已确认的常规箱开始累计"] = (
             pack_storage.pack_summary(conn)["spark_count"] == 100)
-    future = storage.SCHEMA_VERSION + 1
-    with patch.object(storage, "SCHEMA_VERSION", future), \
-         patch.dict(storage.MIGRATIONS, {future: [("加列", "matches", "test_col", "TEXT")]}), \
+    next_ver = storage.SCHEMA_VERSION + 1
+    with patch.object(storage, "SCHEMA_VERSION", next_ver), \
+         patch.dict(storage.MIGRATIONS, {next_ver: [("加列", "matches", "test_next_col", "TEXT")]}), \
          closing(storage.connect(db)) as conn:
         out["从当前版本打开时实际执行下一版加列迁移，并更新 user_version"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == future
-            and any(row["name"] == "test_col" and row["type"] == "TEXT"
+            conn.execute("PRAGMA user_version").fetchone()[0] == next_ver
+            and any(row["name"] == "test_next_col" and row["type"] == "TEXT"
                     for row in conn.execute("PRAGMA table_info(matches)")))
     with closing(storage.connect(db)) as conn:
         drop = pack_storage.insert_pack_batch(conn, 12, "稀有", recorded_at=stamp, heirloom=True)
@@ -162,8 +163,8 @@ def pity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 2, "哥斯拉", recorded_at=stamp)
         summary = pack_storage.pack_summary(conn)
         scoped = pack_storage.pack_summary(conn, name_keys=["anyone"])
-        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入"] = (
-            summary["spark_count"] == scoped["spark_count"] == 6
+        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入，未归属不串入其他账号"] = (
+            summary["spark_count"] == 6 and scoped["spark_count"] == 0
             and summary["spark_remaining"] == 494 and summary["spark_percent"] == 1.2
             and summary["spark_total"] == 118 and summary["total"] == 120 and summary["heirloom_count"] == 1)
         pending = pack_storage.insert_pack_batch(conn, None, "稀有", status="pending", heirloom=True)
@@ -637,6 +638,34 @@ def pending_modal_checks(out, folder):
                 retry.status_code == 200 and row["status"] == "confirmed" and row["heirloom"] == 1)
 
 
+def pending_account_checks(out, folder):
+    """待核对弹窗、批量确认按游戏账号编号分开：同名两个号不串，没归属的先认领。"""
+    db = folder / "pending-accounts.db"
+    with closing(storage.connect(db)) as conn:
+        first, second = (game_accounts.allocate_account_id(conn) for _ in range(2))
+        for account_id in (first, second):
+            storage.insert_match(conn, {"player_name": "Twin", "ended_at": "2026-12-10 20:00:00", "account_id": account_id})
+        mine, theirs, nobody = (pack_storage.insert_pack_batch(
+            conn, 1, status="pending", player_name="Twin" if account_id else None, account_id=account_id,
+        ) for account_id in (first, second, None))
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+
+        def seen(account):
+            client.post("/account", data={"token": token, "account": str(account), "next": "/packs"})
+            items = client.get("/packs/pending", headers={"X-Evo-Token": token}).get_json()["items"]
+            return {item["batch_id"]: item["player_name"] for item in items}
+
+        everyone, only_first = seen("all"), seen(first)
+        reply = client.post("/packs/pending/bulk-confirm", headers={"X-Evo-Fetch": "1"}, data={
+            "token": token, "pack_type": "稀有", "batch_id": [mine, theirs, nobody]}).get_json()
+    out["待核对弹窗和批量确认只有当前账号的；全部账号时同名两号、未归属写得出是谁的"] = (
+        set(only_first) == {mine} and set(everyone) == {mine, theirs, nobody}
+        and len(set(everyone.values())) == 3 and everyone[nobody] == "未归属"
+        and reply["confirmed_ids"] == [mine] and reply["skipped"] == 2)
+
+
 def pending_page_checks(out, folder):
     db = folder / "pending-pages.db"
     with closing(storage.connect(db)) as conn, pack_storage.pack_transaction(conn):
@@ -763,8 +792,9 @@ def account_checks(out, folder):
             named_a = pack_storage.insert_pack_batch(conn, 2, "传说", player_name="Player A", qty_shot=shared)
             unattributed = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="未归属")
         one = client.get("/packs").text
-        out["一个账号时展示所有流水，首个账号承接默认值，只有常规箱计入保底"] = (
+        out["一个账号时展示所有流水且未归属计入保底，不显示未归属横幅，首个账号承接默认值"] = (
             progress(one, 129) and row_ids(one) == {unknown, a, named_a, unattributed}
+            and "未归属开箱记录" not in one
             and pack_storage.pity_bases(db.name) == {str(account_a): 120})
         with closing(storage.connect(db)) as conn:
             match(conn, "Player B", "20:20")
@@ -774,10 +804,13 @@ def account_checks(out, folder):
             event_b = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="Player B")
         html_b = select(str(account_b))
         html_a = select(str(account_a))
-        out["切换账号隔离记录、所有曾用名、箱型统计和保底，无名流水计入当前账号"] = (
-            row_ids(html_a) == {unknown, a, named_a} and progress(html_a, 129) and "哥斯拉" not in
+        unowned_page = client.get("/packs?unowned=1").text
+        out["切换账号隔离记录、所有曾用名、箱型统计和保底，两号以上显示未归属横幅且绝不串入具体账号"] = (
+            row_ids(html_a) == {a, named_a} and progress(html_a, 126) and "哥斯拉" not in
             html_a.split("箱型分类统计", 1)[1].split("开箱记录", 1)[0]
-            and row_ids(html_b) == {unknown, b, event_b} and progress(html_b, 14)
+            and "未归属开箱记录" in html_a and "return confirm(" in html_a
+            and row_ids(unowned_page) == {unknown, unattributed}
+            and row_ids(html_b) == {b, event_b} and progress(html_b, 11)
             and client.get(f"/packs/shot/{b}/qty").status_code == 404)
         all_html = select("all")
         all_save = save_base("200")
@@ -790,11 +823,13 @@ def account_checks(out, folder):
         saved_b = save_base("200", next="/packs?type=rare")
         manual = client.post("/packs/manual", data={"token": token, "quantity": "1", "pack_type": "稀有"})
         with closing(storage.connect(db)) as conn:
-            row = conn.execute("SELECT player_name FROM pack_batches WHERE source = 'manual'").fetchone()
-        out["手动补记使用当前游戏名，两账号可独立设置初始包数"] = (
+            row = conn.execute("SELECT player_name, account_id FROM pack_batches WHERE source = 'manual'").fetchone()
+        b_after_manual = client.get("/packs").text
+        a_after_switch = select(str(account_a))
+        out["手动补记使用当前账号与游戏名，两账号可独立设置初始包数"] = (
             saved_b.location == "/packs?type=rare" and manual.status_code == 302
-            and row["player_name"] == "Player B" and progress(client.get("/packs").text, 215)
-            and progress(select(str(account_a)), 129))
+            and row["player_name"] == "Player B" and row["account_id"] == account_b
+            and progress(b_after_manual, 212) and progress(a_after_switch, 126))
         drop = client.post("/packs/manual", data={"token": token, "quantity": "5",
                                                  "pack_type": "稀有", "heirloom": "1"})
         after = client.get("/packs").text
@@ -804,7 +839,7 @@ def account_checks(out, folder):
             drop.status_code == save_after_drop.status_code == 302
             and progress(after, 0) and 'name="pity_base"' not in after
             and pack_storage.pity_bases(db.name) == {str(account_a): 120, str(account_b): 200}
-            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 215))
+            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 212))
 
         deleted = client.post("/accounts/delete", data={"token": token, "account": str(account_a)}, follow_redirects=True)
         with closing(storage.connect(db)) as conn:
@@ -826,9 +861,9 @@ def account_checks(out, folder):
         with closing(storage.connect(db)) as conn:
             match(conn, "Player D", "20:40")
             account_d = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player D")
-        out["合并游戏账号后保留目标账号已设置的初始包数，旧编号可重用"] = (
-            account_c == account_d and pack_storage.pity_bases(db.name) == {str(account_b): 200}
-            and progress(select(str(account_d)), 3))
+        out["合并游戏账号后保留目标账号已设置的初始包数 且旧编号单调递增不复用"] = (
+            account_d > account_c and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and progress(select(str(account_d)), 0))
 
 
 def backup_base_checks(out, folder):
@@ -868,6 +903,7 @@ def main():
     cold_single_checks(out, folder)
     panel_checks(out, folder)
     pending_modal_checks(out, folder)
+    pending_account_checks(out, folder)
     pending_page_checks(out, folder)
     account_checks(out, folder)
     backup_base_checks(out, folder)

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -203,6 +204,12 @@ def backup_db(src, dest):
             copy.close()
     finally:
         source.close()
+    storage_mod = sys.modules.get("storage")
+    if storage_mod is not None and hasattr(storage_mod, "invalidate_schema_cache"):
+        storage_mod.invalidate_schema_cache(dest)
+    ga_mod = sys.modules.get("game_accounts")
+    if ga_mod is not None and hasattr(ga_mod, "invalidate_cache"):
+        ga_mod.invalidate_cache()
 
 
 def games_count(db):

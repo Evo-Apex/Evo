@@ -180,12 +180,14 @@ class MatchRecorder:
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None):
+                 engine=obs_engine, mode=None, account=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
         self.mode = mode
+        self.account = account
+        self.match_account = None
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
@@ -388,6 +390,15 @@ class MatchRecorder:
             self._say_once(f"录像：打不开 OBS（{exe}）")
         return None
 
+    def _snapshot_account(self):
+        if not callable(self.account):
+            return None
+        try:
+            data = self.account()
+        except Exception:  # noqa: BLE001 归属信息取不到不拖垮录像
+            return None
+        return dict(data) if isinstance(data, dict) and data else None
+
     def _start(self, in_match, screen=None):
         settings = self.settings()
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
@@ -421,6 +432,7 @@ class MatchRecorder:
             self._say_once(f"录像：录不了（{e}）")
             return
         self.rec, self.state, self.top, self.stop_at = rec, in_match.state, None, None
+        self.match_account = self._snapshot_account()
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
         self.knock_seen, self.knock_x, self.knock_event = None, None, None
         self.kp_snips, self.kp_last = [], {}
@@ -653,7 +665,28 @@ class MatchRecorder:
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
         info = {"legend": self.legend_name} if self.legend_name else {}
-        self.legend_name, self.stop_at = None, None
+        acct = self.match_account
+        latest = self._snapshot_account()
+        if acct is None:
+            acct = latest
+        elif isinstance(latest, dict):
+            same_ident = (
+                not acct.get("identity_short")
+                or not latest.get("identity_short")
+                or latest.get("identity_short") == acct.get("identity_short")
+            )
+            if acct.get("id") is None and same_ident:
+                # 开录时平台身份尚暂挂或识别关闭未拿到编号，录完时用最新完整信息补齐 id 与脱敏标记
+                acct = {**acct, **{k: v for k, v in latest.items() if v is not None}}
+            elif latest.get("id") == acct.get("id") and same_ident:
+                merged = dict(acct)
+                for key in ("player_name", "platform", "identity_short"):
+                    if not merged.get(key) and latest.get(key):
+                        merged[key] = latest[key]
+                acct = merged
+        if acct:
+            info["account"] = acct
+        self.legend_name, self.stop_at, self.match_account = None, None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
             self.kp_snips, self.kp_last = [], {}
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
