@@ -20,6 +20,7 @@ META_OWNER_KEY = "primary_owner"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ISOLATED_DB = re.compile(r"^evo_([A-Za-z0-9_-]{1,64})\.db$")
 _READ_ERROR = object()
+_WRITE_ERROR = object()
 
 
 def same_file(a, b):
@@ -110,7 +111,7 @@ def _write_db_owner(base, account_id):
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
-        return None
+        return _WRITE_ERROR
 
 
 def primary_owner(*, base=DB_PATH):
@@ -143,8 +144,8 @@ def db_has_data(path):
         return True
 
 
-def claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
-    """主库无归属时绑定给当前 Evo 账户 已有归属 读错或已有隔离库时绝不抢占"""
+def _claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
+    """主库无归属时尝试绑定给当前 Evo 账户 写失败返回 _WRITE_ERROR 与 _READ_ERROR 区分"""
     if not _valid_id(account_id):
         return primary_owner(base=base)
     db_val = _read_db_owner(base)
@@ -167,11 +168,19 @@ def claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
     if not force_when_empty and not db_has_data(base):
         return None
     persisted = _write_db_owner(base, account_id)
-    if persisted is None:
+    if persisted is _WRITE_ERROR:
+        return _WRITE_ERROR
+    if not isinstance(persisted, str):
         return None
     if same_file(base, DB_PATH):
         app_settings.set_value(OWNER_KEY, persisted)
     return persisted
+
+
+def claim_primary_owner(account_id, *, base=DB_PATH, force_when_empty=False):
+    """主库无归属时绑定给当前 Evo 账户 已有归属 读错或已有隔离库时绝不抢占"""
+    owner = _claim_primary_owner(account_id, base=base, force_when_empty=force_when_empty)
+    return None if owner is _WRITE_ERROR else owner
 
 
 def sync_db_owner(path, account_id, *, base=DB_PATH):
@@ -190,7 +199,7 @@ def sync_db_owner(path, account_id, *, base=DB_PATH):
     if current not in (None, account_id):
         return
     persisted = _write_db_owner(base, account_id)
-    if persisted is not None and same_file(base, DB_PATH):
+    if isinstance(persisted, str) and same_file(base, DB_PATH):
         app_settings.set_value(OWNER_KEY, persisted)
 
 
@@ -256,8 +265,8 @@ def db_for(account_id, *, base=DB_PATH, claim=True):
         return base
     if has_isolated_db(account_id, base=base):
         return isolated_path(account_id, base=base)
-    owner = claim_primary_owner(account_id, base=base, force_when_empty=True) if claim else primary_owner(base=base)
-    if owner == account_id or (owner is None and not claim):
+    owner = _claim_primary_owner(account_id, base=base, force_when_empty=True) if claim else primary_owner(base=base)
+    if owner == account_id or owner is _WRITE_ERROR or (owner is None and not claim):
         return base
     return isolated_path(account_id, base=base)
 

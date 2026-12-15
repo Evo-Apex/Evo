@@ -311,7 +311,7 @@ def main():
     second_owner = account_store._write_db_owner(fresh_base, acct_b["id"])
     with mock.patch.object(account_store, "_read_db_owner", return_value=account_store._READ_ERROR):
         locked_claim = account_store.claim_primary_owner(acct_b["id"], base=fresh_base, force_when_empty=True)
-    # 主库短暂锁库读错但 OWNER_KEY 仍记有归属人甲时 db_for(甲) 必须留主库且不建空隔离库
+    # 主库短暂锁库读错但 OWNER_KEY 仍记有归属人甲时 甲的 db_for 必须留主库且不建空隔离库
     app_settings.set_value(account_store.OWNER_KEY, acct_a["id"])
     with mock.patch.object(account_store, "_read_db_owner", return_value=account_store._READ_ERROR):
         keep_primary_a = account_store.db_for(acct_a["id"], base=db_a)
@@ -349,6 +349,49 @@ def main():
         cloud_backup.backup_now(force=True, db_path=active_b)
     checks["云备份上传绑定 account_id 防切号 TOCTOU 串传"] = (
         captured_call.get("method") == "PUT" and captured_call.get("account_id") == acct_b["id"]
+    )
+
+    # 首次认领遇写入失败暂留主库不建空隔离库 读错且缺 OWNER_KEY 仍拒认领并走隔离路径
+    write_fail_base = db_a.parent / "write_fail_dir" / "evo.db"
+    storage.connect(write_fail_base).close()
+    app_settings.set_value(account_store.OWNER_KEY, None)
+    with mock.patch.object(storage, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+        stay_primary_on_write_err = account_store.db_for(acct_a["id"], base=write_fail_base)
+        try:
+            account_store.assert_db_belongs_to(acct_a["id"], write_fail_base, base=write_fail_base)
+            guard_blocked_write_err = False
+        except account.AccountError as err:
+            guard_blocked_write_err = err.code == "account_db_mismatch"
+    no_iso_on_write_err = not account_store.has_isolated_db(acct_a["id"], base=write_fail_base)
+    retry_claim_ok = (
+        account_store.db_for(acct_a["id"], base=write_fail_base).resolve() == write_fail_base.resolve()
+        and account_store.primary_owner(base=write_fail_base) == acct_a["id"]
+    )
+    with mock.patch.object(account_store, "_read_db_owner", return_value=account_store._READ_ERROR):
+        read_err_claim = account_store.claim_primary_owner(acct_b["id"], base=db_a, force_when_empty=True)
+        read_err_db = account_store.db_for(acct_b["id"], base=db_a)
+    checks["首次认领写失败暂留主库不建空隔离库 读错且缺 OWNER_KEY 仍拒认领"] = (
+        stay_primary_on_write_err.resolve() == write_fail_base.resolve()
+        and guard_blocked_write_err
+        and no_iso_on_write_err
+        and retry_claim_ok
+        and read_err_claim is None
+        and read_err_db.name == f"evo_{acct_b['id']}.db"
+    )
+
+    # 删除隔离库后重新登录正常新建隔离库 且不回抢已有主库
+    account_store.claim_primary_owner(acct_a["id"], base=db_a, force_when_empty=True)
+    active_b.unlink(missing_ok=True)
+    with mock.patch.object(account, "state", return_value=acct_b):
+        reclaim_b = account_store.claim_primary_owner(acct_b["id"], base=db_a, force_when_empty=True)
+        rebuilt_b = account_store.active_db()
+        storage.connect(rebuilt_b).close()
+    checks["删除隔离库后重新登录新建隔离库 不回抢已有主库"] = (
+        reclaim_b == acct_a["id"]
+        and rebuilt_b.resolve() == active_b.resolve()
+        and rebuilt_b.is_file()
+        and account_store.primary_owner(base=db_a) == acct_a["id"]
+        and account_store._read_db_owner(db_a) == acct_a["id"]
     )
 
     # 搬迁底层对隔离库同样识别为数据库走热备校验
