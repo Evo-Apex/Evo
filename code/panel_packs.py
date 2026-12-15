@@ -21,11 +21,10 @@ db = account_view = None
 
 
 def _scope_account_id(view):
-    """选定具体游戏账号时按 account_id 严格隔离 未归属记录绝不串入"""
-    if view["all"]:
+    """2 个以上账号选定具体账号时按 account_id 严格隔离；单账号与全部账号模式包含未归属记录"""
+    if view["all"] or len(view["accounts"]) < 2:
         return None
-    acct = view["current"] or (view["accounts"][0] if len(view["accounts"]) == 1 else None)
-    return acct["id"] if acct else None
+    return view["current"]["id"] if view["current"] else None
 
 
 def _visible_batch_scope(conn, batch_id, view):
@@ -111,9 +110,9 @@ def page():
     view = account_view()
     acct_id = _scope_account_id(view)
     pity_key, base = _pity_base(view) if not view["all"] else (None, None)
-    unowned_count = game_accounts.unowned_pack_count(conn) if view["accounts"] else 0
+    unowned_count = game_accounts.unowned_pack_count(conn) if len(view["accounts"]) >= 2 else 0
     pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
-    only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
+    only_unowned = len(view["accounts"]) >= 2 and request.args.get("unowned") == "1"
     only_heirloom = not only_unowned and request.args.get("heirloom") == "1"
     only_pending = not only_unowned and not only_heirloom and request.args.get("pending") == "1"
     record_filter = "unowned" if only_unowned else "heirloom" if only_heirloom else "pending" if only_pending else "all"
@@ -190,7 +189,7 @@ def claim_unowned():
         return _back()
     if "batch_id" in request.form:
         raw_batch = request.form.get("batch_id", "").strip()
-        if not raw_batch.isascii() or not raw_batch.isdigit() or int(raw_batch) <= 0:
+        if not raw_batch.isascii() or not raw_batch.isdigit() or not 1 <= int(raw_batch) <= 2 ** 63 - 1:
             flash("开箱记录编号无效，没有认领。", "error")
             return _back()
         batch_ids = [int(raw_batch)]

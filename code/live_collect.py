@@ -49,6 +49,7 @@ dxcam 自己的警告也写进日志；截屏出错时同一种错 1 分钟只�
 
 import argparse
 import gc
+import sqlite3
 import time
 import traceback
 from datetime import datetime
@@ -1351,25 +1352,50 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
     packs = PackWatcher(engine, conn, log, roi_resolver=roi_resolver, auto_calibrator=live_cal)
     platform_session = game_accounts.PlatformSession(conn, log=log)
+
+    def _sync_post_account(acct_id):
+        try:
+            post.set_account_id(acct_id)
+        except sqlite3.Error as err:
+            log(f"平台账号：同步会话账号失败，稍后重试（{err}）")
+
     init_acct, _, _ = platform_session.refresh(in_match=False, force=True, player_name=post.player_name)
     if init_acct is not None:
-        post.set_account_id(init_acct)
+        _sync_post_account(init_acct)
 
     def _resolve_pack_account():
         acct_id = platform_session.ensure_resolved(post.player_name)
         if acct_id is not None and acct_id != post.account_id:
-            post.set_account_id(acct_id)
+            _sync_post_account(acct_id)
         return acct_id
+
+    def _recording_account_meta():
+        acct_id = post.account_id
+        identity = platform_session.identity
+        if acct_id is None and identity is not None and post.player_name:
+            # 平台身份暂挂时绝不绕过同平台占用约束按游戏名猜号，先走正式解析
+            acct_id = platform_session.ensure_resolved(post.player_name)
+            if acct_id is not None:
+                _sync_post_account(acct_id)
+        if acct_id is None and identity is None:
+            try:
+                acct_id = game_accounts.resolve_recording_account_id(
+                    conn, match_id=post.match_id, player_name=post.player_name
+                )
+            except sqlite3.Error:
+                acct_id = None
+        return recording_accounts.build_account_meta(
+            acct_id,
+            identity=identity,
+            player_name=post.player_name,
+            db_name=Path(db_path).name,
+        )
+
     # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
     recording = match_recording.MatchRecorder(
         log,
         mode=lambda: post.info.get("mode"),
-        account=lambda: recording_accounts.build_account_meta(
-            post.account_id,
-            identity=platform_session.identity,
-            player_name=post.player_name,
-            db_name=Path(db_path).name,
-        ),
+        account=_recording_account_meta,
     )
 
     def season_languages():
@@ -1604,7 +1630,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if not in_match.active:
                     acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
                     if acct_id != post.account_id:  # 关掉开关或探测落空变 None 时清旧号旧名
-                        post.set_account_id(acct_id)
+                        _sync_post_account(acct_id)
                 if on_summary or not match_updated:
                     summary.update(on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
                 if summary.saved != hud_counted:  # 又存下一局：这一局里认出过自己的传奇没有（看对局界面的区域好不好用）

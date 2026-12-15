@@ -157,6 +157,19 @@ def back_to_page():
 
 # ---------- 多账号 ----------
 
+def selected_account_id(accounts, db_name):
+    """纯内存计算当前请求选中的账号编号（与 account_view 同一口径，供缩略图路由零连库复用）。"""
+    if len(accounts) < 2:
+        return None
+    choice = session.get("account")
+    if choice is None:
+        choice = panel_account.default_view_for(db_name)
+    if choice == "all":
+        return None
+    current = next((a for a in accounts if a["id"] == choice), None) or max(accounts, key=lambda a: a["last"])
+    return current["id"]
+
+
 def account_view():
     """现在看的是哪个账号（每次网页请求算一次）。返回字典：
     accounts（所有账号）、current（看的账号；None = 不分账号）、all（选了"全部账号"）、
@@ -174,8 +187,10 @@ def account_view():
         if choice == "all":
             view["all"] = True
         else:
-            current = next((a for a in everyone if a["id"] == choice), None) or max(everyone, key=lambda a: a["last"])
-            view.update(current=current, names=current["raw"], account_id=current["id"])
+            target_id = selected_account_id(everyone, db_path().name)
+            current = next((a for a in everyone if a["id"] == target_id), None)
+            if current is not None:
+                view.update(current=current, names=current["raw"], account_id=current["id"])
     g.account_view = view
     return view
 

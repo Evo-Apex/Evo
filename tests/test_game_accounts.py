@@ -1,8 +1,10 @@
 """Schema v11 游戏账号固定档案 同名隔离 老用户平滑升级 校准隔离 单调编号 缓存与采集会话测试"""
 
+import os
 import re
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -383,7 +385,8 @@ def cloud_merge_identity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 8, "史诗", player_name="TwinCloud", account_id=rb,
                                        recorded_at="2026-12-04 21:35:00")
     archive, _ = cloud_backup.make_archive(remote_db)
-    with patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+    with patch.object(platform_account, "enabled", return_value=True), \
+         patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
          patch.object(cloud_backup.account, "call", return_value=archive):
         merged = cloud_backup.merge("other-pc", "2026-12-04", local_db)
     with closing(storage.connect(local_db)) as conn:
@@ -399,6 +402,21 @@ def cloud_merge_identity_checks(out, folder):
             and pack_storage.pack_summary(conn, account_id=acct_a)["spark_count"] == 7
             and pack_storage.pack_summary(conn, account_id=acct_b)["spark_count"] == 8
         )
+
+    # 识别关闭状态下，恢复或合并带绑定的云备份绝不把平台绑定带回本地库
+    off_restore_db = folder / "pc_off_restore.db"
+    off_merge_db = folder / "pc_off_merge.db"
+    with closing(storage.connect(off_restore_db)), closing(storage.connect(off_merge_db)):
+        pass
+    with patch.object(platform_account, "enabled", return_value=False), \
+         patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        cloud_backup.restore("other-pc", "2026-12-04", off_restore_db)
+        cloud_backup.merge("other-pc", "2026-12-04", off_merge_db)
+    with closing(storage.connect(off_restore_db)) as c1, closing(storage.connect(off_merge_db)) as c2:
+        r_ids = c1.execute("SELECT COUNT(*) FROM account_identities").fetchone()[0]
+        m_ids = c2.execute("SELECT COUNT(*) FROM account_identities").fetchone()[0]
+        out["识别关闭时恢复与合并云备份均不带回平台绑定"] = (r_ids == 0 and m_ids == 0)
 
 
 def collector_session_checks(out, folder):
@@ -717,7 +735,7 @@ def panel_isolation_and_edge_checks(out, folder):
             and saved_su is not None and saved_su["account_id"] == beta_row["account_id"]
         )
 
-        # PlatformSession._bind 锁库报错时清旧身份并允许下次重试
+        # PlatformSession._bind 锁库报错时清旧身份并退避 30 秒，锁解且过退避期后自动重试锁定新号
         t_val = [100.0]
         pids = [(111,)]
         det_val = [id_p1]
@@ -729,10 +747,15 @@ def panel_isolation_and_edge_checks(out, folder):
             det_val[0] = id_p2
             with patch.object(game_accounts, "resolve_platform_account", side_effect=sqlite3.OperationalError("locked")):
                 bad_aid, bad_id, bad_chg = sess.refresh(player_name="Twin")
+            # 退避期内不再撞库重试
             t_val[0] = 120.0
+            with patch.object(game_accounts, "resolve_platform_account", side_effect=AssertionError("backoff violated")):
+                backoff_aid, _, _ = sess.refresh(player_name="Twin")
+            # 超过 30 秒退避后恢复重试并锁定新号
+            t_val[0] = 135.0
             ok_aid, _, _ = sess.refresh(player_name="Twin")
-        out["切号遇锁库清旧身份防错归旧号 锁解后自动重试锁定新号"] = (
-            bad_aid is None and bad_id is None and bad_chg is True and ok_aid == a2
+        out["切号遇锁库清旧身份且进入退避期，退避结束后自动重试锁定新号"] = (
+            bad_aid is None and bad_id is None and bad_chg is True and backoff_aid is None and ok_aid == a2
         )
 
     # 战绩页同名两号修正战队标签或错名时保留原 account_id 不清空失踪
@@ -746,6 +769,176 @@ def panel_isolation_and_edge_checks(out, folder):
             out["战绩页同名两号修正错名保留原 account_id 不致该局失踪"] = (
                 fixed_m1["player_name"] == "Twin" and fixed_m1["account_id"] == a1
             )
+
+
+def review_round2_checks(out, folder):
+    # 1. 新装开启识别打局 -> 关掉识别 -> 再打开（中间未打局）：不另建已确认空号，Steam 凭昵称、EA 暂挂后凭名字归回原号
+    db_reopen = folder / "reopen_detect.db"
+    id_st = _ident("steam", "76561198000051001", "ReopenPlayer")
+    id_ea = _ident("ea", "1000000051002", None)
+    with closing(storage.connect(db_reopen)) as conn:
+        a_st = game_accounts.resolve_platform_account(conn, id_st, player_name="ReopenPlayer")
+        _match(conn, "ReopenPlayer", "2026-12-10 10:00:00", account_id=a_st)
+        game_accounts.clear_identities(conn)
+        # Steam 重新开启（无 player_name 仅凭 persona）：直接归回原号，不新建空号
+        re_st = game_accounts.resolve_platform_account(conn, id_st, player_name=None, defer_without_name=True)
+        # EA 重新开启（无 persona 且尚未读到游戏名）：先暂挂返回 None，不建空号；读到游戏名后归回原号
+        game_accounts.clear_identities(conn)
+        defer_ea = game_accounts.resolve_platform_account(conn, id_ea, player_name=None, defer_without_name=True)
+        re_ea = game_accounts.resolve_platform_account(conn, id_ea, player_name="ReopenPlayer", defer_without_name=True)
+        accts = storage.accounts(conn)
+        out["关掉识别再打开（Steam 与 EA）均归回原档案，不新建已确认空号"] = (
+            re_st == a_st and defer_ea is None and re_ea == a_st and len(accts) == 1
+        )
+
+    # 2. 同名两号删掉一个时，未归属同名旧局隔离进待确认档案，不被幸存同名号吞并
+    db_del = folder / "delete_same_name_unowned.db"
+    id_d1 = _ident("steam", "76561198000052001", "TwinDel")
+    id_d2 = _ident("steam", "76561198000052002", "TwinDel")
+    with closing(storage.connect(db_del)) as conn:
+        da1 = game_accounts.resolve_platform_account(conn, id_d1, player_name="TwinDel")
+        da2 = game_accounts.resolve_platform_account(conn, id_d2, player_name="TwinDel")
+        _match(conn, "TwinDel", "2026-12-10 11:00:00", account_id=da1, kills=4)
+        _match(conn, "TwinDel", "2026-12-10 11:10:00", account_id=da2, kills=2)
+        unowned_mid = _match(conn, "TwinDel", "2026-12-10 10:00:00", account_id=None, kills=9)
+        storage.delete_account(conn, da1)
+        after_accts = {a["id"]: a for a in storage.accounts(conn)}
+        unowned_row = storage.get_match(conn, unowned_mid)
+        out["同名两号删掉其一时，未归属同名旧局不被幸存同名号吞并"] = (
+            da2 in after_accts
+            and after_accts[da2]["games"] == 1
+            and unowned_row["account_id"] != da2
+            and unowned_row["account_id"] in after_accts
+            and not after_accts[unowned_row["account_id"]]["confirmed"]
+        )
+
+    # 3. 同名两号 + 大量未归属同名大厅读数：rank_anchor O(1) 判定不卡顿
+    db_perf = folder / "rank_anchor_perf.db"
+    id_f1 = _ident("steam", "76561198000053001", "TwinFast")
+    id_f2 = _ident("steam", "76561198000053002", "TwinFast")
+    with closing(storage.connect(db_perf)) as conn:
+        fa1 = game_accounts.resolve_platform_account(conn, id_f1, player_name="TwinFast")
+        fa2 = game_accounts.resolve_platform_account(conn, id_f2, player_name="TwinFast")
+        _match(conn, "TwinFast", "2026-12-10 09:00:00", account_id=fa1)
+        _match(conn, "TwinFast", "2026-12-10 09:05:00", account_id=fa2)
+        storage.save_lobby(conn, {
+            "read_at": "2026-12-10 09:10:00", "player_name": "TwinFast", "account_id": fa1,
+            "rank_tier": "钻石", "rank_division": "IV", "rank_progress": 100, "score": 10100,
+        })
+        conn.executemany(
+            "INSERT INTO lobby_readings (read_at, player_name, rank_tier, rank_division, rank_progress, score, account_id) "
+            "VALUES (?, 'TwinFast', '黄金', 'II', 200, 6200, NULL)",
+            [(f"2026-12-10 09:{11 + i // 60:02d}:{i % 60:02d}",) for i in range(600)],
+        )
+        conn.commit()
+        t0 = time.perf_counter()
+        anchor = post_match.rank_anchor(conn, "2026-12-10 09:30:00", player_name="TwinFast", account_id=fa1)
+        elapsed = time.perf_counter() - t0
+        out[f"同名两号叠加 600 条未归属大厅读数时 rank_anchor 快速命中（{elapsed*1000:.1f}ms）"] = (
+            anchor == (10100, "2026-12-10 09:10:00") and elapsed < 1.0
+        )
+
+    # 4. 超大 batch_id 提交认领开箱不 500；升级 v10 -> v11 自动留 evo.db.bak-v10 备份并建 ended_at 索引
+    db_v10 = folder / "upgrade_bak_v10.db"
+    raw = sqlite3.connect(db_v10)
+    raw.execute("CREATE TABLE matches (match_id INTEGER PRIMARY KEY, player_name TEXT, ended_at TEXT)")
+    raw.execute(storage.READING_TABLE)
+    raw.execute("INSERT INTO matches (match_id, player_name, ended_at) VALUES (1, 'LegacyBak', '2026-12-01 20:00:00')")
+    raw.execute("PRAGMA user_version = 10")
+    raw.commit()
+    raw.close()
+    with closing(storage.connect(db_v10)) as conn:
+        bak_path = db_v10.with_name(f"{db_v10.name}.bak-v10")
+        bak_ver = None
+        if bak_path.is_file():
+            with closing(sqlite3.connect(bak_path)) as bc:
+                bak_ver = bc.execute("PRAGMA user_version").fetchone()[0]
+        has_idx = (
+            game_accounts._has_index(conn, "idx_matches_ended_at")
+            and game_accounts._has_index(conn, "idx_matches_account_ended")
+        )
+        acct_only = storage.accounts(conn)[0]["id"]
+    with patch.dict(panel_app.app.config, {"DB": db_v10}):
+        c_big = panel_app.app.test_client()
+        tok = panel_app.app.config["TOKEN"]
+        big_resp = c_big.post("/packs/claim-unowned", data={
+            "token": tok, "account": str(acct_only), "batch_id": "999999999999999999999999999",
+            "next": "/packs",
+        })
+    out["v10 升级 v11 前自动留 bak-v10 备份并建 ended_at 索引，超大 batch_id 认领不 500"] = (
+        bak_ver == 10 and has_idx and big_resp.status_code == 302
+    )
+
+    # 5. 审计回归：并发失效不投毒缓存、WAL 模式不复用旧文件戳、开箱/大厅写入立刻失效缓存
+    db_cache = folder / "audit_cache_guard.db"
+    with closing(storage.connect(db_cache)) as conn:
+        storage.insert_match(conn, {"started_at": "2026-12-10 10:00:00", "ended_at": "2026-12-10 10:05:00",
+                                    "player_name": "CacheAlpha", "mode": "ranked"})
+        storage.accounts(conn)
+        game_accounts.invalidate_cache()
+        real_ident = game_accounts.account_identities
+        poisoned_triggered = [False]
+
+        def _mutating_ident(c, *a, **kw):
+            res = real_ident(c, *a, **kw)
+            if not poisoned_triggered[0]:
+                poisoned_triggered[0] = True
+                # 模拟 list_accounts 读表途中另一线程提交写库并失效缓存
+                with closing(storage.connect(db_cache)) as c2:
+                    storage.insert_match(c2, {"started_at": "2026-12-10 10:10:00", "ended_at": "2026-12-10 10:15:00",
+                                              "player_name": "CacheBeta", "mode": "ranked"})
+            return res
+
+        with patch.object(game_accounts, "account_identities", side_effect=_mutating_ident):
+            game_accounts.list_accounts(conn)
+        _, cached_after_race = game_accounts.cached_accounts_for_path(db_cache)
+        # 并发写库后旧快照绝不能写进新指纹缓存
+        no_poison = cached_after_race is None or any(a["name"] == "CacheBeta" for a in cached_after_race)
+
+        # 开箱与大厅写入后立即失效缓存（_CACHE_EPOCH 递增）
+        e0 = game_accounts._CACHE_EPOCH
+        pack_storage.insert_pack_batch(conn, 1, "稀有", account_id=1)
+        e1 = game_accounts._CACHE_EPOCH
+        rid = storage.save_lobby(conn, {"read_at": "2026-12-10 10:20:00", "player_name": "CacheAlpha", "score": 5000})
+        e2 = game_accounts._CACHE_EPOCH
+        storage.delete_lobby_reading(conn, rid)
+        e3 = game_accounts._CACHE_EPOCH
+
+        # WAL 模式存在 -wal/-shm 时 path_change_stamp 退回 None，强制连库走 PRAGMA data_version
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("INSERT INTO matches (started_at, ended_at, player_name, mode) VALUES (?, ?, ?, ?)",
+                     ("2026-12-10 10:25:00", "2026-12-10 10:30:00", "CacheWal", "ranked"))
+        conn.commit()
+        wal_stamp = game_accounts.path_change_stamp(db_cache)
+        conn.execute("PRAGMA journal_mode=DELETE")
+
+        # 数据搬迁 backup_db 覆盖目标库后立即失效 schema 缓存与账号缓存
+        import data_move_fs
+        db_moved = folder / "audit_moved_target.db"
+        storage.connect(db_moved).close()
+        e_move_before = game_accounts._CACHE_EPOCH
+        data_move_fs.backup_db(db_cache, db_moved)
+        e_move_after = game_accounts._CACHE_EPOCH
+        moved_norm = os.path.normcase(str(db_moved.resolve()))
+        schema_cleared = not any(k[0] == moved_norm for k in storage._READY_SCHEMAS)
+
+        # 平台身份暂挂态（存在未绑老号 + 同名新 EA 账号）走 ensure_resolved 必新建独立号，绝不串进同平台已占用旧号
+        id_e1 = _ident("ea", "1000000000001")
+        id_e2 = _ident("ea", "1000000000002")
+        a_e1 = game_accounts.resolve_platform_account(conn, id_e1, player_name="TwinPending", defer_without_name=False)
+        storage.insert_match(conn, {"started_at": "2026-12-10 10:35:00", "ended_at": "2026-12-10 10:40:00",
+                                    "player_name": "TwinPending", "account_id": a_e1, "mode": "ranked"})
+        storage.accounts(conn)
+        with patch.object(platform_account, "enabled", return_value=True):
+            sess_p = game_accounts.PlatformSession(conn, detector=lambda: id_e2, clock=lambda: 100.0)
+            p_acct, p_ident, _ = sess_p.refresh(in_match=False, force=True, player_name=None)
+            resolved_e2 = sess_p.ensure_resolved("TwinPending")
+    out["并发写入不投毒账号缓存、开箱/大厅/搬迁写入立刻失效缓存、WAL 模式安全回退连库且暂挂同名新号不串号"] = (
+        no_poison and e1 > e0 and e2 > e1 and e3 > e2 and wal_stamp is None
+        and e_move_after > e_move_before and schema_cleared
+        and p_acct is None and p_ident == id_e2
+        and resolved_e2 is not None and resolved_e2 != a_e1
+    )
 
 
 def main():
@@ -762,6 +955,7 @@ def main():
     collector_session_checks(out, folder)
     audit_regression_checks(out, folder)
     panel_isolation_and_edge_checks(out, folder)
+    review_round2_checks(out, folder)
     return report(out)
 
 

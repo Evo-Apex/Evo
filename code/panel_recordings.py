@@ -79,6 +79,7 @@ from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, r
 import account_store
 import app_settings
 import data_move
+import game_accounts
 import highlights
 import modes
 import obs_control
@@ -87,7 +88,7 @@ import paths
 import recorder
 import recording_accounts
 import storage
-from panel_common import LEGEND_ICONS, account_view, db_path, screen_size
+from panel_common import LEGEND_ICONS, account_view, db_path, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
@@ -216,6 +217,7 @@ def _started(video, meta):
 
 def load(video):
     """一个录像的信息（字典）。"""
+    sidecar_stat = recording_accounts._sidecar_stat(video)
     meta = highlights.read_meta(video)
     if not isinstance(meta, dict):
         meta = {}
@@ -268,9 +270,10 @@ def load(video):
         "size": video.stat().st_size, "size_text": size_text(video.stat().st_size),
         "legend": legend, "title": legend or "录像", "unfinished": "_未完成" in video.stem,
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
-        "embedded": bool((meta.get("obs") or {}).get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
+        "embedded": bool(isinstance(meta.get("obs"), dict) and meta["obs"].get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
         "events": events, "marks": marks, "outages": outages, "match": None,
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
+        "sidecar_stat": sidecar_stat, "full_path": full,
         "clip": clip, "group": group,
     }
 
@@ -370,12 +373,18 @@ def attach_matches(items):
     return items
 
 
+def _is_isolated_db():
+    return recording_accounts.is_isolated_db(db_path())
+
+
 def match_links(rows):
     """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。"""
     if not visible():
         return {}
     view = account_view()
-    resolver = recording_accounts.cached_resolver(_db(), view["accounts"], db_name=db_path().name)
+    resolver = recording_accounts.cached_resolver(
+        _db(), view["accounts"], db_name=db_path().name, isolated=_is_isolated_db()
+    )
     target_id = view.get("account_id")
     links = {}  # 战绩编号 → (整局排在片段前面、片段按先后, 录像的 id)：有整局去整局，只有高光去第一段
     for r in attach_matches(entries()):
@@ -552,10 +561,13 @@ def filter_options(cards, cond):
     return {"legends": legends, "modes": modes, "maps": maps}
 
 
-def _account_scope_cards(cards, *, only_unowned=False):
-    view = account_view()
+def _account_scope_cards(cards, *, only_unowned=False, view=None, path_stamp=None, cache_epoch=None):
+    view = view if view is not None else account_view()
+    cur_db = db_path()
     return recording_accounts.filter_cards_for_view(
-        cards, view, db_name=db_path().name, only_unowned=only_unowned, conn=_db()
+        cards, view, db_name=cur_db.name, only_unowned=only_unowned, isolated=_is_isolated_db(),
+        conn=_db(), path_stamp=path_stamp, cache_epoch=cache_epoch,
+        db_file=cur_db if path_stamp is not None else None,
     )
 
 
@@ -587,18 +599,37 @@ def _single_match_account(video, meta):
     return {"account_id": m["account_id"], "player_name": m["player_name"]}
 
 
+def _fast_account_context():
+    """缩略图与视频流高频路由优先零连库复用文件指纹缓存，未命中时再回退开库。"""
+    cur_db = db_path()
+    iso = _is_isolated_db()
+    if "db" not in g and "account_view" not in g:
+        stamp, cached_accounts = game_accounts.cached_accounts_for_path(cur_db)
+        if cached_accounts is not None:
+            target_id = selected_account_id(cached_accounts, cur_db.name)
+            resolver = recording_accounts.cached_resolver_for_stamp(
+                stamp, cached_accounts, db_name=cur_db.name, isolated=iso
+            )
+            return stamp, resolver, target_id, iso
+    view = account_view()
+    conn = _db()
+    stamp = game_accounts.path_change_stamp(cur_db)
+    resolver = recording_accounts.cached_resolver(conn, view["accounts"], db_name=cur_db.name, isolated=iso)
+    return stamp, resolver, view.get("account_id"), iso
+
+
 def _video_visible_fast(path):
     """单文件快速权限复核 供缩略图与视频流高频路由使用 未归属非外部录像放行便于 unowned 查看"""
     if path is None:
         return False
-    view = account_view()
-    resolver = recording_accounts.cached_resolver(_db(), view["accounts"], db_name=db_path().name)
-    acct_id, foreign = recording_accounts.resolve_single_video(path, resolver, match_lookup=_single_match_account)
+    stamp, resolver, target_id, iso = _fast_account_context()
+    acct_id, foreign = recording_accounts.cached_video_owner(
+        stamp, path, resolver, match_lookup=_single_match_account, isolated=iso
+    )
     if foreign:
         return False
     if acct_id is None:
         return True
-    target_id = view.get("account_id")
     return target_id is None or acct_id == target_id
 
 
@@ -622,7 +653,9 @@ def _recording_visible(path):
     if not cards:
         return False
     view = account_view()
-    resolver = recording_accounts.cached_resolver(_db(), view["accounts"], db_name=db_path().name)
+    resolver = recording_accounts.cached_resolver(
+        _db(), view["accounts"], db_name=db_path().name, isolated=_is_isolated_db()
+    )
     acct_id, foreign = resolver.resolve_card(cards[0])
     if foreign:
         return False
@@ -640,13 +673,17 @@ def page():
     “筛出 N 个 / 共 M 个”里的 M 是收藏筛选之后的卡片数（换类型、日期时 M 不变，N 变）。
     列表头的“全部 / 只看收藏”带着现在的筛选条件（`all_href` / `fav_href`），筛选表单带着 favorites=1 的隐藏项；
     会回到列表的表单带着这一页的网址（`list_url`），删除、星标以后回来还是同样的筛选（2026-12-08 审 PR #103）。"""
+    view = account_view()
+    pre_epoch = recording_accounts.video_cache_epoch()
+    pre_stamp = game_accounts.path_change_stamp(db_path())
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
-    view = account_view()
     only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
     raw_cards, unreadable = _cards(items, favorites_only)
-    cards, unowned_count, _ = _account_scope_cards(raw_cards, only_unowned=only_unowned)
+    cards, unowned_count, _ = _account_scope_cards(
+        raw_cards, only_unowned=only_unowned, view=view, path_stamp=pre_stamp, cache_epoch=pre_epoch
+    )
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     shown = [_decorate(c) for c in cards if card_matches(c, cond)]
@@ -685,8 +722,9 @@ def claim_unowned():
         flash("请选择要认领到的游戏账号。", "error")
         return redirect(list_back())
     cur_db_name = db_path().name
+    iso = _is_isolated_db()
     _, _, unowned_ids = recording_accounts.filter_cards_for_view(
-        groups(attach_matches(entries())), view, db_name=cur_db_name, conn=_db()
+        groups(attach_matches(entries())), view, db_name=cur_db_name, isolated=iso, conn=_db()
     )
     if "g" in request.form:
         picked = request.form.get("g", "").strip()
@@ -694,19 +732,29 @@ def claim_unowned():
     else:
         targets = unowned_ids
     skipped = []
+    busy = []
     try:
         moved = recording_accounts.claim_groups(
             targets, target, folder=folder(), db_name=cur_db_name, resolve_group_files=group_files,
-            resolver=recording_accounts.cached_resolver(_db(), view["accounts"], db_name=cur_db_name),
-            skipped_out=skipped,
+            resolver=recording_accounts.cached_resolver(_db(), view["accounts"], db_name=cur_db_name, isolated=iso),
+            skipped_out=skipped, busy_out=busy,
         )
     except OSError as err:
         log.warning("录像：认领未归属录像失败：%s", err)
         flash("认领未归属录像失败：录像目录可能正忙或无写入权限，请稍后重试。", "error")
         return redirect(list_back())
     if moved:
-        extra = f"（另有 {len(skipped)} 局信息文件损坏，已跳过未改写）" if skipped else ""
+        notes = []
+        if busy:
+            notes.append(f"{len(busy)} 局正被其他程序占用，已跳过未改写")
+        if skipped:
+            notes.append(f"{len(skipped)} 局信息文件损坏，已跳过未改写")
+        extra = f"（另有{'，'.join(notes)}）" if notes else ""
         flash(f"已将 {moved} 局未归属录像认领到 {target['display_name']}{extra}。", "ok")
+    elif busy and skipped:
+        flash(f"有 {len(busy)} 局录像的信息文件正被其他程序占用、{len(skipped)} 局已损坏，均已跳过，请稍后重试。", "error")
+    elif busy:
+        flash(f"有 {len(busy)} 局录像的信息文件正被其他程序占用或暂时无法读取，已跳过，请稍后重试。", "error")
     elif skipped:
         flash(f"有 {len(skipped)} 局录像的信息文件已损坏，为防止丢失原数据已跳过。", "error")
     else:
@@ -1007,6 +1055,7 @@ def _delete_video(video):
             extra.unlink(missing_ok=True)
         except OSError:
             pass  # 只剩一个小文件：列表只看 MP4
+    recording_accounts._clear_video_owner_cache()
 
 
 def _clear_empty_favorite(full):

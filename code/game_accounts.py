@@ -13,7 +13,9 @@ from contextlib import contextmanager
 from datetime import datetime
 import itertools
 import os
+from pathlib import Path
 import sqlite3
+import sys
 import threading
 import time
 
@@ -42,6 +44,7 @@ _SP_COUNTER = itertools.count(1)
 _CACHE_LOCK = threading.Lock()
 _CACHE_EPOCH = 0
 _ACCOUNTS_CACHE = {}
+_PATH_ACCOUNTS_CACHE = {}
 _CACHE_MAX = 16
 
 
@@ -50,15 +53,21 @@ def _now_text(now=None):
 
 
 def invalidate_cache():
-    """写库后立刻失效账号汇总缓存"""
+    """写库后立刻失效账号汇总与录像归属缓存"""
     global _CACHE_EPOCH
     with _CACHE_LOCK:
         _CACHE_EPOCH += 1
         _ACCOUNTS_CACHE.clear()
+        _PATH_ACCOUNTS_CACHE.clear()
+    rec_mod = sys.modules.get("recording_accounts")
+    if rec_mod is not None:
+        rec_mod._clear_video_owner_cache()
 
 
 def _file_stamp(path_str):
-    """读取 SQLite 头变更计数及主库与 WAL 状态 用于跨连接和跨进程缓存校验"""
+    """读取 SQLite 头变更计数与 inode 供跨连接/跨进程缓存校验；WAL 存在时返回 None 强制回退连库。"""
+    if os.path.exists(path_str + "-wal") or os.path.exists(path_str + "-shm"):
+        return None
     try:
         st = os.stat(path_str)
         with open(path_str, "rb") as f:
@@ -66,12 +75,9 @@ def _file_stamp(path_str):
         change_counter = header[24:28] if len(header) >= 28 else b""
     except OSError:
         return None
-    try:
-        wst = os.stat(path_str + "-wal")
-        wal = (wst.st_mtime_ns, wst.st_size)
-    except OSError:
-        wal = None
-    return change_counter, st.st_mtime_ns, st.st_size, wal
+    if os.path.exists(path_str + "-wal") or os.path.exists(path_str + "-shm"):
+        return None
+    return st.st_ino, change_counter, st.st_mtime_ns, st.st_size
 
 
 def db_change_stamp(conn):
@@ -93,6 +99,30 @@ def db_change_stamp(conn):
     if stamp is None:
         return None
     return ("file", db_file, epoch, stamp, schema_version, data_version, conn.total_changes)
+
+
+def path_change_stamp(db_file):
+    """不打开 SQLite 连接 按主库头变更计数与 WAL 状态生成路径缓存指纹 供缩略图高频路由复用"""
+    try:
+        resolved = str(Path(db_file).resolve())
+    except OSError:
+        resolved = str(db_file)
+    stamp = _file_stamp(resolved)
+    if stamp is None:
+        return None
+    with _CACHE_LOCK:
+        epoch = _CACHE_EPOCH
+    return (os.path.normcase(resolved), epoch, stamp)
+
+
+def cached_accounts_for_path(db_file):
+    """零连接读取已缓存的账号列表 命中返回 (stamp, accounts) 未命中返回 (stamp, None)"""
+    stamp = path_change_stamp(db_file)
+    if stamp is None:
+        return None, None
+    with _CACHE_LOCK:
+        hit = _PATH_ACCOUNTS_CACHE.get(stamp)
+    return stamp, (_clone_accounts(hit) if hit is not None else None)
 
 
 def _clone_accounts(items):
@@ -143,6 +173,12 @@ def _has_table(conn, table, schema="main"):
     ).fetchone() is not None
 
 
+def _has_index(conn, index_name, schema="main"):
+    return conn.execute(
+        f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'index' AND name = ?", (index_name,)
+    ).fetchone() is not None
+
+
 def init_tables(conn):
     """幂等建表并确保四张业务表拥有 account_id 列与索引 可在事务内调用"""
     conn.execute(GAME_ACCOUNTS_TABLE)
@@ -156,6 +192,9 @@ def init_tables(conn):
                          ("idx_seasons_account", "season_stats"), ("idx_packs_account", "pack_batches")):
         if _has_table(conn, table):  # 旧库升级时缺表先跳过 建表后由 init_tables 补齐
             conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table} (account_id)")
+    if _has_table(conn, "matches") and _has_column(conn, "matches", "ended_at"):
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_ended_at ON matches (ended_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_account_ended ON matches (account_id, ended_at)")
 
 
 def migrate_v11(conn):
@@ -378,23 +417,58 @@ def backfill_legacy_accounts(conn, storage_mod=None):
 
 
 def _has_legacy_unlinked_accounts(conn):
-    """是否存在尚未绑定任何平台身份的已确认老账号"""
-    row = conn.execute(
+    """是否存在尚未绑定任何平台身份的已确认活跃账号（含老库名字表与关开关后的原平台号）"""
+    if conn.execute(
         "SELECT 1 FROM player_names p "
         "WHERE p.confirmed = 1 "
         "AND NOT EXISTS (SELECT 1 FROM account_identities i WHERE i.account_id = p.account_id) "
         "LIMIT 1"
-    ).fetchone()
-    return row is not None
+    ).fetchone() is not None:
+        return True
+    live = _live_account_ids(conn)
+    if not live:
+        return False
+    rows = conn.execute(
+        "SELECT g.account_id FROM game_accounts g "
+        "WHERE g.confirmed = 1 "
+        "AND NOT EXISTS (SELECT 1 FROM account_identities i WHERE i.account_id = g.account_id)"
+    ).fetchall()
+    return any(r[0] in live for r in rows)
+
+
+def resolve_recording_account_id(conn, *, match_id=None, player_name=None):
+    """只读解析当前录像应写入的本机账号编号 仅唯一命中时返回 歧义或未知返回 None"""
+    import storage
+
+    if match_id is not None:
+        row = conn.execute("SELECT account_id, player_name FROM matches WHERE match_id = ?", (match_id,)).fetchone()
+        if row is not None:
+            if row["account_id"] is not None:
+                return row["account_id"]
+            if not player_name and row["player_name"]:
+                player_name = row["player_name"]
+    if not (isinstance(player_name, str) and player_name.strip()):
+        return None
+    target_mk = storage.name_match_key(player_name)
+    owners = set()
+    for r in conn.execute("SELECT name_key, account_id FROM player_names"):
+        if storage.name_match_key(r["name_key"]) == target_mk:
+            owners.add(r["account_id"])
+    for r in conn.execute(
+        "SELECT DISTINCT account_id, player_name FROM matches WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
+    ):
+        if storage.name_match_key(r["player_name"]) == target_mk:
+            owners.add(r["account_id"])
+    return owners.pop() if len(owners) == 1 else None
 
 
 def resolve_platform_account(conn, identity, *, player_name=None, now=None, defer_without_name=False):
     """把 Steam 或 EA 脱敏身份解析为稳定本地 account_id 明文昵称绝不落库
 
     - 已绑定同一 identity_key 直接返回原 account_id 改名或同名绝不串
-    - 首次见到时优先按游戏名再按内存昵称提示唯一匹配未绑同平台的老账号
-    - 老库存在未绑平台老账号且尚未读到游戏名时 defer_without_name 为真则暂返回 None 等读到名字再绑
-    - 老库存在未绑平台老账号且名字没对上时新建 confirmed=0 待确认档案 交由面板弹窗确认
+    - 首次见到时优先按游戏名再按内存昵称提示唯一匹配未绑同平台的已确认账号（含 player_names 与 matches）
+    - 存在未绑平台的已确认活跃账号且尚未读到游戏名时 defer_without_name 为真则暂返回 None 等读到名字再绑
+    - 存在未绑平台的已确认活跃账号且名字没对上时新建 confirmed=0 待确认档案 交由面板弹窗确认
     """
     import storage
 
@@ -418,14 +492,26 @@ def resolve_platform_account(conn, identity, *, player_name=None, now=None, defe
                 "SELECT account_id FROM account_identities WHERE platform = ?", (identity.platform,)
             )
         }
-        name_rows = conn.execute("SELECT name_key, account_id FROM player_names WHERE confirmed = 1").fetchall()
+        # 综合 player_names 与已确认 game_accounts 的 matches 名字：关开关清绑定后再打开不另建空号
+        candidate_pairs = [
+            (row["name_key"], row["account_id"])
+            for row in conn.execute("SELECT name_key, account_id FROM player_names WHERE confirmed = 1")
+        ]
+        candidate_pairs.extend(
+            (row["player_name"], row["account_id"])
+            for row in conn.execute(
+                "SELECT DISTINCT m.player_name, m.account_id FROM matches m "
+                "JOIN game_accounts g ON g.account_id = m.account_id "
+                "WHERE g.confirmed = 1 AND m.account_id IS NOT NULL AND m.player_name IS NOT NULL"
+            )
+        )
 
         def _unique_match(hint):
             if not (isinstance(hint, str) and hint.strip()):
                 return None
             candidates = {
-                row["account_id"] for row in name_rows
-                if row["account_id"] not in occupied and storage.same_name(row["name_key"], hint)
+                acct_id for name_val, acct_id in candidate_pairs
+                if acct_id not in occupied and storage.same_name(name_val, hint)
             }
             return candidates.pop() if len(candidates) == 1 else None
 
@@ -504,6 +590,7 @@ def list_accounts(conn):
 
     storage.sync_names(conn)
     backfill_legacy_accounts(conn, storage)
+    read_key = db_change_stamp(conn)
 
     ga_rows = {
         r["account_id"]: {"confirmed": bool(r["confirmed"]), "created_at": r["created_at"]}
@@ -603,11 +690,24 @@ def list_accounts(conn):
         result.append({**a, "name": primary_name, "names": names, "name_stats": stats})
 
     post_key = db_change_stamp(conn)
-    if post_key is not None:
+    if read_key is not None and post_key == read_key:
+        snapshot = _clone_accounts(result)
+        path_key = None
+        if post_key[0] == "file":
+            try:
+                norm_path = os.path.normcase(str(Path(post_key[1]).resolve()))
+            except OSError:
+                norm_path = os.path.normcase(post_key[1])
+            path_key = (norm_path, post_key[2], post_key[3])
         with _CACHE_LOCK:
-            if len(_ACCOUNTS_CACHE) >= _CACHE_MAX:
-                _ACCOUNTS_CACHE.pop(next(iter(_ACCOUNTS_CACHE)))
-            _ACCOUNTS_CACHE[post_key] = _clone_accounts(result)
+            if _CACHE_EPOCH == post_key[2]:
+                if len(_ACCOUNTS_CACHE) >= _CACHE_MAX:
+                    _ACCOUNTS_CACHE.pop(next(iter(_ACCOUNTS_CACHE)))
+                _ACCOUNTS_CACHE[post_key] = snapshot
+                if path_key is not None:
+                    if len(_PATH_ACCOUNTS_CACHE) >= _CACHE_MAX:
+                        _PATH_ACCOUNTS_CACHE.pop(next(iter(_PATH_ACCOUNTS_CACHE)))
+                    _PATH_ACCOUNTS_CACHE[path_key] = snapshot
     return result
 
 
@@ -671,6 +771,50 @@ def merge_accounts(conn, source_id, target_id):
     return True
 
 
+def _quarantine_ambiguous_unowned(conn, account_id, storage_mod):
+    """同名两号删掉其一时，把同名未归属旧记录隔离到独立待确认档案，防止幸存同名号吞并。"""
+    deleted_mkeys = {
+        storage_mod.name_match_key(r[0])
+        for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))
+    }
+    deleted_mkeys.update(
+        storage_mod.name_match_key(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT player_name FROM matches WHERE account_id = ? AND player_name IS NOT NULL", (account_id,)
+        )
+    )
+    if not deleted_mkeys:
+        return
+    other_mkeys = {
+        storage_mod.name_match_key(r[0])
+        for r in conn.execute("SELECT name_key FROM player_names WHERE account_id != ?", (account_id,))
+    }
+    other_mkeys.update(
+        storage_mod.name_match_key(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT player_name FROM matches WHERE account_id IS NOT NULL "
+            "AND account_id != ? AND player_name IS NOT NULL",
+            (account_id,),
+        )
+    )
+    shared = deleted_mkeys & other_mkeys
+    if not shared:
+        return
+    pending_rows = []
+    for table, id_col in (("matches", "match_id"), ("lobby_readings", "reading_id"),
+                          ("season_stats", "stat_id"), ("pack_batches", "batch_id")):
+        if not (_has_table(conn, table) and _has_column(conn, table, "account_id")):
+            continue
+        for r in conn.execute(f"SELECT {id_col}, player_name FROM {table} WHERE account_id IS NULL AND player_name IS NOT NULL"):
+            if storage_mod.name_match_key(r["player_name"]) in shared:
+                pending_rows.append((table, id_col, r[id_col]))
+    if not pending_rows:
+        return
+    quarantine_id = allocate_account_id(conn, confirmed=0)
+    for table, id_col, row_id in pending_rows:
+        conn.execute(f"UPDATE {table} SET account_id = ? WHERE {id_col} = ?", (quarantine_id, row_id))
+
+
 def delete_account(conn, account_id, *, pack_receipts=None):
     """按 account_id 精准删除一个游戏账号的全部数据 不影响同名但不同 account_id 的账号"""
     import storage
@@ -679,6 +823,7 @@ def delete_account(conn, account_id, *, pack_receipts=None):
     storage.sync_names(conn)
     backfill_legacy_accounts(conn, storage)
     with _tx(conn):
+        _quarantine_ambiguous_unowned(conn, account_id, storage)
         matches = conn.execute(
             "SELECT * FROM matches WHERE account_id = ? ORDER BY match_id", (account_id,)
         ).fetchall()
@@ -725,7 +870,7 @@ def claim_unowned_packs(conn, target_account_id, *, batch_ids=None):
                 (target_account_id, fallback_name),
             )
         else:
-            ids = [int(i) for i in batch_ids]
+            ids = [int(i) for i in batch_ids if 1 <= int(i) <= 2 ** 63 - 1]
             if not ids:
                 return 0
             marks = ", ".join("?" for _ in ids)
@@ -740,15 +885,17 @@ def claim_unowned_packs(conn, target_account_id, *, batch_ids=None):
     return changed
 
 
-def merge_from_src(conn):
+def merge_from_src(conn, *, allow_identities=None):
     """云备份合并时合并账号档案与平台绑定 优先按 identity_key 跨电脑对齐 再回退 player_names"""
     import storage
 
+    if allow_identities is None:
+        allow_identities = platform_account.enabled()
     now = _now_text()
     main_ident = {
         r["identity_key"]: r["account_id"]
         for r in conn.execute("SELECT identity_key, account_id FROM main.account_identities")
-    }
+    } if allow_identities else {}
     live_names = {
         r["name_key"]: (r["account_id"], r["confirmed"])
         for r in conn.execute("SELECT name_key, account_id, confirmed FROM main.player_names")
@@ -758,7 +905,7 @@ def merge_from_src(conn):
         by_match.setdefault(storage.name_match_key(key), value)
 
     src_has_ga = _has_table(conn, "game_accounts", schema="src")
-    src_has_id = _has_table(conn, "account_identities", schema="src")
+    src_has_id = allow_identities and _has_table(conn, "account_identities", schema="src")
 
     src_idents = {}
     if src_has_id:
@@ -821,6 +968,7 @@ class PlatformSession:
     """采集期轻量平台账号追踪 只在启动 PID 变化或大厅空闲低频复核 绝不进对局循环"""
 
     POLL_SECONDS = 10.0
+    RETRY_BACKOFF_SECONDS = 30.0
 
     def __init__(self, conn, *, log=None, clock=time.monotonic, detector=None):
         self.conn = conn
@@ -832,6 +980,7 @@ class PlatformSession:
         self._pending_identity = None
         self._last_check = None
         self._last_pids = None
+        self._retry_after = 0.0
 
     def _game_pids(self):
         return tuple(sorted(pid for pid, name in game_detect.processes() if name in game_detect.GAME_PROCESSES))
@@ -848,7 +997,13 @@ class PlatformSession:
             self.identity = None
             self.account_id = None
             self._pending_identity = None
+            # 锁库报错耗完 busy_timeout 后必须退避，防止下一帧立刻重试反复卡住主循环
+            failed_at = self.clock()
+            self._last_check = failed_at
+            self._retry_after = failed_at + self.RETRY_BACKOFF_SECONDS
             return None, None, prev_acct is not None
+        self._retry_after = 0.0
+        self._last_check = self.clock()
         if acct_id is None:
             # 老账号未绑平台且暂未读到游戏名 先暂挂身份等名字出现再绑定
             self._pending_identity = detected
@@ -871,6 +1026,8 @@ class PlatformSession:
             return self.account_id
         if self._pending_identity is None or not platform_account.enabled():
             return None
+        if self.clock() < self._retry_after:
+            return None
         acct_id, _, _ = self._bind(self._pending_identity, player_name=player_name, defer_without_name=False)
         return acct_id
 
@@ -883,10 +1040,13 @@ class PlatformSession:
             self.identity = None
             self.account_id = None
             self._pending_identity = None
+            self._retry_after = 0.0
             return None, None, changed
+        now = self.clock()
+        if not force and now < self._retry_after:
+            return self.account_id, self.identity, False
         if self._pending_identity is not None and isinstance(player_name, str) and player_name.strip():
             return self._bind(self._pending_identity, player_name=player_name, defer_without_name=False)
-        now = self.clock()
         pids = self._game_pids()
         pids_changed = self._last_pids is not None and pids != self._last_pids
         if not force and not pids_changed:

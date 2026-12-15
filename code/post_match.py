@@ -52,6 +52,7 @@
 - 一局彻底结束（finish）时调用 on_round_end：记录程序在这里删掉不需要的截图（见 screenshots.py）
 """
 
+import sqlite3
 import threading
 from datetime import datetime, timedelta
 
@@ -170,37 +171,50 @@ def checked_ranks(conn):
     return {r[0] for r in conn.execute("SELECT DISTINCT match_id FROM readings WHERE source = ?", (SOURCE_RANK_CHECK,))}
 
 
+def _owner_map(conn):
+    """一次查询构造 唯一归属名映射 与 单账号标识 供 rank_anchor / _last_match O(1) 判定"""
+    by_name = {}
+    all_accts = set()
+    seen_pairs = set()
+    for table in ("matches", "lobby_readings"):
+        for r in conn.execute(f"SELECT DISTINCT account_id, player_name FROM {table} WHERE account_id IS NOT NULL"):
+            aid = r["account_id"]
+            all_accts.add(aid)
+            pn = r["player_name"]
+            if pn:
+                pair = (aid, pn)
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    by_name.setdefault(storage.name_match_key(pn), set()).add(aid)
+    for r in conn.execute("SELECT name_key, account_id FROM player_names"):
+        aid = r["account_id"]
+        all_accts.add(aid)
+        pair = (aid, r["name_key"])
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            by_name.setdefault(storage.name_match_key(r["name_key"]), set()).add(aid)
+    unique_owners = {k: next(iter(aids)) for k, aids in by_name.items() if len(aids) == 1}
+    sole = next(iter(all_accts)) if len(all_accts) == 1 else None
+    return unique_owners, sole
+
+
 def _unique_name_account(conn, name):
     if not name:
         return None
-    aids = set()
-    for table in ("matches", "lobby_readings"):
-        for r in conn.execute(
-            f"SELECT DISTINCT account_id, player_name FROM {table} WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
-        ):
-            if storage.same_name(r["player_name"], name):
-                aids.add(r["account_id"])
-    for r in conn.execute("SELECT name_key, account_id FROM player_names"):
-        if storage.same_name(r["name_key"], name):
-            aids.add(r["account_id"])
-    return aids.pop() if len(aids) == 1 else None
+    unique_owners, _ = _owner_map(conn)
+    return unique_owners.get(storage.name_match_key(name))
 
 
 def _sole_account(conn):
     """库里仅存在一个已归属账号时返回其编号 多号或纯旧库返回 None"""
-    aids = set()
-    for table in ("matches", "lobby_readings"):
-        for r in conn.execute(f"SELECT DISTINCT account_id FROM {table} WHERE account_id IS NOT NULL"):
-            aids.add(r["account_id"])
-    for r in conn.execute("SELECT DISTINCT account_id FROM player_names"):
-        aids.add(r["account_id"])
-    return aids.pop() if len(aids) == 1 else None
+    _, sole = _owner_map(conn)
+    return sole
 
 
 def rank_anchor(conn, ended_at, match_id=None, player_name=None, account_id=None):
     """这一局之前最近的可信总分 优先按 account_id 隔离 唯一归属某账号的旧行也纳入"""
-    sole = _sole_account(conn)
-    eff_acct = account_id or (_unique_name_account(conn, player_name) if player_name else sole)
+    unique_owners, sole = _owner_map(conn)
+    eff_acct = account_id or (unique_owners.get(storage.name_match_key(player_name)) if player_name else sole)
 
     def mine(row):
         row_acct = row["account_id"] if "account_id" in row.keys() else None
@@ -209,14 +223,17 @@ def rank_anchor(conn, ended_at, match_id=None, player_name=None, account_id=None
         if eff_acct is not None and row_acct is None:
             if row["player_name"] is None:
                 return sole == eff_acct
-            return _unique_name_account(conn, row["player_name"]) == eff_acct
+            return unique_owners.get(storage.name_match_key(row["player_name"])) == eff_acct
         if eff_acct is None and row_acct is not None:
             return False
         name = row["player_name"]
         return player_name is None or name is None or storage.same_name(name, player_name)
 
-    lobby = next((r for r in reversed(storage.lobby_readings(conn))
-                  if r["score"] is not None and r["read_at"] < ended_at and mine(r)), None)
+    lobby_cur = conn.execute(
+        "SELECT * FROM lobby_readings WHERE score IS NOT NULL AND read_at < ? ORDER BY read_at DESC, reading_id DESC",
+        (ended_at,),
+    )
+    lobby = next((r for r in lobby_cur if mine(r)), None)
     rows = conn.execute("SELECT * FROM matches WHERE ended_at < ? OR (ended_at = ? AND match_id < ?) "
                         "ORDER BY ended_at DESC, match_id DESC LIMIT 30",
                         (ended_at, ended_at, -1 if match_id is None else match_id)).fetchall()
@@ -510,19 +527,23 @@ class PostMatch:
         self.account_id = account_id
         if prev is None:
             if self.unattributed:
-                # 只补名字对得上或还没认出名字的局 防把别的号盖上新号
-                known = {r[0] for r in self.conn.execute(
-                    "SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
-                keep = []
-                for match_id in self.unattributed:
-                    row = storage.get_match(self.conn, match_id)
-                    name = row["player_name"] if row else None
-                    if name is None or storage.name_key(name) in known or (
-                            self.player_name and storage.same_name(name, self.player_name)):
-                        storage.update_match(self.conn, match_id, {"account_id": account_id})
-                    else:
-                        keep.append(match_id)
-                self.unattributed = keep
+                try:
+                    # 只补名字对得上或还没认出名字的局 防把别的号盖上新号
+                    known = {r[0] for r in self.conn.execute(
+                        "SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))}
+                    keep = []
+                    for match_id in self.unattributed:
+                        row = storage.get_match(self.conn, match_id)
+                        name = row["player_name"] if row else None
+                        if name is None or storage.name_key(name) in known or (
+                                self.player_name and storage.same_name(name, self.player_name)):
+                            storage.update_match(self.conn, match_id, {"account_id": account_id})
+                        else:
+                            keep.append(match_id)
+                    self.unattributed = keep
+                except sqlite3.Error:
+                    self.account_id = prev
+                    raise
         else:
             self.player_name = None
             self.unnamed = []
@@ -935,8 +956,9 @@ class PostMatch:
     def _last_match(self, when):
         """数据库里最近的一局 同账号优先 超出重开时间窗不算"""
         stamp = f"{when:{STAMP}}"
-        sole = _sole_account(self.conn)
-        eff_acct = self.account_id or (_unique_name_account(self.conn, self.player_name) if self.player_name else sole)
+        unique_owners, sole = _owner_map(self.conn)
+        eff_acct = self.account_id or (unique_owners.get(storage.name_match_key(self.player_name))
+                                       if self.player_name else sole)
         for m in self.conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at DESC, match_id DESC "
                                    "LIMIT 10", (stamp,)):
             m_acct = m["account_id"] if "account_id" in m.keys() else None
@@ -944,7 +966,7 @@ class PostMatch:
                 same = m_acct == eff_acct
             elif eff_acct is not None and m_acct is None:
                 same = (sole == eff_acct) if m["player_name"] is None else (
-                    _unique_name_account(self.conn, m["player_name"]) == eff_acct
+                    unique_owners.get(storage.name_match_key(m["player_name"])) == eff_acct
                 )
             elif eff_acct is None and m_acct is not None:
                 same = False

@@ -171,6 +171,12 @@ def rebuild_pack_type_counts(conn):
             _add_pack_count(conn, normalize_pack_type(pack_type), total)
 
 
+def _invalidate_account_cache():
+    import game_accounts
+
+    game_accounts.invalidate_cache()
+
+
 def _validate_pack_quantity(quantity):
     if type(quantity) is not int or quantity < 1:
         raise ValueError("开箱数量必须是正整数。")
@@ -201,7 +207,9 @@ def insert_pack_batch(conn, quantity, pack_type=UNKNOWN_PACK_TYPE, *, status="co
               qty_shot, reward_shot, app_version, int(bool(heirloom))))
         if status == "confirmed":
             _add_pack_count(conn, pack_type, quantity)
-        return cur.lastrowid
+        batch_id = cur.lastrowid
+    _invalidate_account_cache()
+    return batch_id
 
 
 def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, name_keys=None, account_id=None,
@@ -220,7 +228,8 @@ def update_pack_batch(conn, batch_id, quantity, pack_type, heirloom=None, *, nam
         if row["status"] == "confirmed" and row["quantity"] is not None:
             _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
         _add_pack_count(conn, pack_type, quantity)
-        return True
+    _invalidate_account_cache()
+    return True
 
 
 def mark_pack_heirloom(conn, batch_id, reward_shot=None):
@@ -230,7 +239,10 @@ def mark_pack_heirloom(conn, batch_id, reward_shot=None):
             UPDATE pack_batches SET heirloom = 1, reward_shot = COALESCE(?, reward_shot)
             WHERE batch_id = ? AND heirloom = 0
         """, (reward_shot, batch_id))
-        return cursor.rowcount > 0
+        updated = cursor.rowcount > 0
+    if updated:
+        _invalidate_account_cache()
+    return updated
 
 
 def delete_pack_batch(conn, batch_id, *, name_keys=None, account_id=None, only_unowned=False):
@@ -242,10 +254,12 @@ def delete_pack_batch(conn, batch_id, *, name_keys=None, account_id=None, only_u
         conn.execute("DELETE FROM pack_batches WHERE batch_id = ?", (batch_id,))
         if row["status"] == "confirmed" and row["quantity"] is not None:
             _add_pack_count(conn, normalize_pack_type(row["pack_type"]), -row["quantity"])
-        return [
+        orphan_shots = [
             path for path in dict.fromkeys((row["qty_shot"], row["reward_shot"]))
             if path and not pack_shot_in_use(conn, path)
         ]
+    _invalidate_account_cache()
+    return orphan_shots
 
 
 def delete_account_packs(conn, keys=None, *, account_id=None):
@@ -269,7 +283,9 @@ def delete_account_packs(conn, keys=None, *, account_id=None):
         if rows:
             rebuild_pack_type_counts(conn)
         receipts = dict.fromkeys(path for row in rows for path in row if path)
-        return len(rows), list(receipts)
+    if rows:
+        _invalidate_account_cache()
+    return len(rows), list(receipts)
 
 
 def pack_shot_in_use(conn, path):

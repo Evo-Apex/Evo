@@ -55,7 +55,7 @@
 </a>
 {% endif %}
 
-{% if unowned_count and account_view.accounts %}
+{% if unowned_count and account_view.accounts|length >= 2 %}
 <div class="banner-info unowned-banner" role="status">
   <span class="grow">有 <strong class="num">{{ unowned_count }}</strong> 次未归属开箱记录（不计入任何账号的保底进度）</span>
   {% if not only_unowned %}

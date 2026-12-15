@@ -39,6 +39,7 @@ import app_settings
 import game_accounts
 import game_detect
 import pack_storage
+import platform_account
 import storage
 from account import AccountError
 
@@ -310,9 +311,17 @@ def restore(device, day, db_path=None):
                 source.close()
         finally:
             live.close()
-    storage.connect(db_path).close()  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
+    storage.invalidate_schema_cache(db_path)
+    restored_conn = storage.connect(db_path)  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
+    try:
+        if not platform_account.enabled():
+            # 平台账号识别关闭时，恢复旧备份绝不把里面的平台绑定带回本地，防止下次云备份又传上去
+            game_accounts.clear_identities(restored_conn)
+    finally:
+        restored_conn.close()
     if me is not None:
         account_store.sync_db_owner(db_path, me["id"])
+    game_accounts.invalidate_cache()
     _put_extras(extras, db_path)
     clear_last(me["id"] if me else None)
     return {"matches": matches, "saved": saved}
@@ -347,8 +356,8 @@ def _copy_row(conn, table, row, columns, overrides=None):
 
 
 def _merge_names(conn):
-    """合并游戏账号档案与平台身份绑定 优先按脱敏身份跨电脑对齐 再回退 player_names"""
-    return game_accounts.merge_from_src(conn)
+    """合并游戏账号档案与平台身份绑定 仅开启识别时按脱敏身份跨电脑对齐 关开关时绝不带回绑定"""
+    return game_accounts.merge_from_src(conn, allow_identities=platform_account.enabled())
 
 
 def _merge_tables(conn, mapping=None):
@@ -487,6 +496,8 @@ def merge(device, day, db_path=None):
                 conn.execute("BEGIN")
                 mapping = _merge_names(conn)
                 counts = _merge_tables(conn, mapping)
+                if not platform_account.enabled():
+                    conn.execute("DELETE FROM main.account_identities")
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -502,6 +513,7 @@ def merge(device, day, db_path=None):
             conn.commit()
         finally:
             conn.close()
+    game_accounts.invalidate_cache()
     _merge_display_names(extras, mapping, db_path)
     clear_last(me["id"] if me else None)
     return {**counts, "saved": saved}

@@ -48,7 +48,9 @@
 from bisect import bisect_right
 from collections import namedtuple
 from datetime import datetime, timedelta
+import threading
 
+import game_accounts
 import modes
 import ranks
 import seasons
@@ -82,24 +84,36 @@ def _owner_index(rows, conn=None):
     """计算唯一归属映射与单账号标识 同名多号不进唯一映射"""
     by_name = {}
     all_accts = set()
+    seen_pairs = set()
     for r in rows:
         acct = _row_account(r)
         if acct is None:
             continue
         all_accts.add(acct)
-        if r["player_name"]:
-            by_name.setdefault(storage.name_match_key(r["player_name"]), set()).add(acct)
+        pn = r["player_name"]
+        if pn:
+            pair = (acct, pn)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                by_name.setdefault(storage.name_match_key(pn), set()).add(acct)
     if conn is not None:
         for table in ("lobby_readings", "matches"):
             for r in conn.execute(
                 f"SELECT DISTINCT account_id, player_name FROM {table} WHERE account_id IS NOT NULL"
             ):
                 all_accts.add(r["account_id"])
-                if r["player_name"]:
-                    by_name.setdefault(storage.name_match_key(r["player_name"]), set()).add(r["account_id"])
+                pn = r["player_name"]
+                if pn:
+                    pair = (r["account_id"], pn)
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        by_name.setdefault(storage.name_match_key(pn), set()).add(r["account_id"])
         for r in conn.execute("SELECT name_key, account_id FROM player_names"):
             all_accts.add(r["account_id"])
-            by_name.setdefault(storage.name_match_key(r["name_key"]), set()).add(r["account_id"])
+            pair = (r["account_id"], r["name_key"])
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                by_name.setdefault(storage.name_match_key(r["name_key"]), set()).add(r["account_id"])
     unique_owners = {k: next(iter(aids)) for k, aids in by_name.items() if len(aids) == 1}
     sole_account = next(iter(all_accts)) if len(all_accts) == 1 else None
     return unique_owners, sole_account
@@ -223,14 +237,23 @@ def _window(between):
     return ranked, known, [m for m in ranked if m["rp_delta"] is None]
 
 
+_ADJ_LOCK = threading.Lock()
+_ADJ_CACHE = {}
+_ADJ_MAX = 4
+
+
 def adjustments(lobby, games):
     """战绩页的"校准分数"行：前后两次大厅的总分之差，减去中间各局读到的 RP 之和，不是 0 的每次回大厅一行。
     lobby：大厅读数（storage.lobby_readings，所有账号）；games：对局（storage.all_matches，所有账号），都按时间从早到晚。
     规则和 calibrate 一样（同一个玩家名，还不知道玩家名的局也算；换了赛季的那一次不算）。
     返回 [{read_at, player_name, before, after（前后两次大厅读数）, games（中间的排位局数）, missing（其中没读到 RP 的）,
     known（读到的 RP 之和）, delta（校准分数）}]，按时间从早到晚。"""
+    if not lobby:
+        return []
     ends = [m["ended_at"] or "" for m in games]
     unique_owners, sole_account = _owner_index((*lobby, *games))
+    # 按已归属账号记最近两条不同时间点的大厅读数，避免万条读数下 O(L^2) 回扫
+    last_by_acct = {}
     out = []
     for i, now in enumerate(lobby):
         if now["score"] is None:
@@ -239,10 +262,25 @@ def adjustments(lobby, games):
             unique_owners.get(storage.name_match_key(now["player_name"])) if now["player_name"] else sole_account
         )
         legacy_only = now_acct is None
-        prev = next((lobby[j] for j in range(i - 1, -1, -1)
-                     if lobby[j]["score"] is not None and lobby[j]["read_at"] < now["read_at"]
-                     and _same_owner(lobby[j], now["player_name"], now_acct, legacy_only=legacy_only,
-                                     unique_owners=unique_owners, sole_account=sole_account)), None)
+        if not legacy_only:
+            recent = last_by_acct.get(now_acct)
+            if recent is None:
+                prev = None
+            elif recent[0]["read_at"] < now["read_at"]:
+                prev = recent[0]
+            else:
+                prev = recent[1]
+            if recent is None:
+                last_by_acct[now_acct] = (now, None)
+            elif recent[0]["read_at"] < now["read_at"]:
+                last_by_acct[now_acct] = (now, recent[0])
+            else:
+                last_by_acct[now_acct] = (now, recent[1])
+        else:
+            prev = next((lobby[j] for j in range(i - 1, -1, -1)
+                         if lobby[j]["score"] is not None and lobby[j]["read_at"] < now["read_at"]
+                         and _same_owner(lobby[j], now["player_name"], now_acct, legacy_only=True,
+                                         unique_owners=unique_owners, sole_account=sole_account)), None)
         if prev is None or seasons.of(prev["read_at"]) != seasons.of(now["read_at"]):
             continue
         between = games[bisect_right(ends, prev["read_at"]):bisect_right(ends, now["read_at"])]
@@ -257,6 +295,31 @@ def adjustments(lobby, games):
                         "before": prev, "after": now,
                         "games": len(ranked), "missing": len(missing), "known": known, "delta": delta})
     return out
+
+
+def cached_adjustments(conn):
+    """按库变更指纹缓存战绩页校准行 避免每次翻页重复全表扫 2 万局与重建归属索引"""
+    stamp = game_accounts.db_change_stamp(conn)
+    if stamp is not None:
+        with _ADJ_LOCK:
+            hit = _ADJ_CACHE.get(stamp)
+        if hit is not None:
+            return hit
+    lobby = storage.lobby_readings(conn)
+    if not lobby:
+        found = []
+    else:
+        games = conn.execute(
+            "SELECT ended_at, mode, rp_delta, player_name, account_id FROM matches ORDER BY ended_at, match_id"
+        ).fetchall()
+        found = adjustments(lobby, games)
+    post_stamp = game_accounts.db_change_stamp(conn)
+    if stamp is not None and post_stamp == stamp:
+        with _ADJ_LOCK:
+            if len(_ADJ_CACHE) >= _ADJ_MAX:
+                _ADJ_CACHE.pop(next(iter(_ADJ_CACHE)))
+            _ADJ_CACHE[stamp] = found
+    return found
 
 
 def clear_old_flags(conn):

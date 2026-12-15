@@ -57,7 +57,7 @@ def url_with(**changes):
 
 def calibration_rows(names=None, between=None, account_id=None):
     """战绩页要显示的校准行 最新的在前 按账号和时间筛选"""
-    found = calibration.adjustments(storage.lobby_readings(db()), storage.all_matches(db()))
+    found = calibration.cached_adjustments(db())
     if account_id is not None:
         found = [c for c in found if c.get("account_id") == account_id]
     elif names is not None:

@@ -669,9 +669,21 @@ class MatchRecorder:
         latest = self._snapshot_account()
         if acct is None:
             acct = latest
-        elif isinstance(latest, dict) and (acct.get("id") is None or latest.get("id") == acct.get("id")):
-            if not acct.get("player_name") and latest.get("player_name"):
-                acct = {**acct, "player_name": latest["player_name"]}
+        elif isinstance(latest, dict):
+            same_ident = (
+                not acct.get("identity_short")
+                or not latest.get("identity_short")
+                or latest.get("identity_short") == acct.get("identity_short")
+            )
+            if acct.get("id") is None and same_ident:
+                # 开录时平台身份尚暂挂或识别关闭未拿到编号，录完时用最新完整信息补齐 id 与脱敏标记
+                acct = {**acct, **{k: v for k, v in latest.items() if v is not None}}
+            elif latest.get("id") == acct.get("id") and same_ident:
+                merged = dict(acct)
+                for key in ("player_name", "platform", "identity_short"):
+                    if not merged.get(key) and latest.get(key):
+                        merged[key] = latest[key]
+                acct = merged
         if acct:
             info["account"] = acct
         self.legend_name, self.stop_at, self.match_account = None, None, None

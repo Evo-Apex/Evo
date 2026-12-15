@@ -10,12 +10,25 @@ from flask import Blueprint, abort, flash, redirect, request, session, url_for
 
 import game_accounts
 import panel_packs
+import panel_recordings
+import recording_accounts
 import screenshots
 import storage
 from panel_common import (ACCOUNT_DISPLAY_NAME_MAX, BACK_PAGES, back_to_page, db, db_path, display_accounts,
                           set_account_display_name, setting_saved)
 
 bp = Blueprint("game_accounts", __name__)
+
+
+def _reassign_recordings(source_id, target_id):
+    """账号合并后同步把已归属/手动认领到旧账号的本库录像 sidecar 改挂到目标账号。"""
+    target = next((a for a in storage.accounts(db()) if a["id"] == target_id), None)
+    if target is not None:
+        cur_db = db_path()
+        recording_accounts.reassign_account(
+            panel_recordings.folder(), source_id, target,
+            db_name=cur_db.name, isolated=recording_accounts.is_isolated_db(cur_db),
+        )
 
 
 @bp.post("/accounts/answer")
@@ -40,6 +53,7 @@ def answer_name():
         flash("没有保存：请选一项", "error")
         return back_to_page()
     storage.answer_account(db(), new["id"], target["id"])
+    _reassign_recordings(new["id"], target["id"])
     set_account_display_name(new["id"], None)
     panel_packs.retire_pity_base(db_path().name, new["id"], everyone, into=target["id"])
     flash(f"已合并：{label} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
@@ -93,6 +107,7 @@ def move_name():
         else:
             storage.answer_name(db(), name, target["id"], source_id=owner["id"])
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
+            _reassign_recordings(owner["id"], target["id"])
             set_account_display_name(owner["id"], None)
             panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
@@ -161,6 +176,7 @@ def merge_accounts():
     if not game_accounts.merge_accounts(db(), source["id"], target["id"]):
         flash("没有合并：账号状态已变化，请刷新重试", "error")
         return redirect(url_for("account.page"))
+    _reassign_recordings(source["id"], target["id"])
     set_account_display_name(source["id"], None)
     panel_packs.retire_pity_base(db_path().name, source["id"], everyone, into=target["id"])
     if session.get("account") == source["id"]:

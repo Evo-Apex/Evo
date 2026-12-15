@@ -12,10 +12,13 @@
 
 import argparse
 import csv
+import functools
 import itertools
 import logging
+import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -200,6 +203,55 @@ def _migrate(conn, step):
 
 
 _SP_COUNTER = itertools.count(1)
+_SCHEMA_LOCK = threading.Lock()
+_READY_SCHEMAS = {}
+_READY_MAX = 32
+
+
+def invalidate_schema_cache(db_path=None):
+    """清空数据库连接结构缓存 供恢复或替换数据库文件后调用"""
+    with _SCHEMA_LOCK:
+        if db_path is None:
+            _READY_SCHEMAS.clear()
+            return
+        norm = os.path.normcase(str(Path(db_path).resolve()))
+        for key in [k for k in _READY_SCHEMAS if k[0] == norm]:
+            _READY_SCHEMAS.pop(key, None)
+
+
+def _schema_cache_key(db_path, user_ver, schema_ver):
+    """按规范路径 文件节点 创建时间与双版本号生成结构就绪键 非升级就绪库返回 None"""
+    if user_ver < SCHEMA_VERSION or schema_ver <= 0:
+        return None
+    try:
+        resolved = Path(db_path).resolve()
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    return (os.path.normcase(str(resolved)), st.st_ino, st.st_ctime_ns, user_ver, schema_ver)
+
+
+def _backup_before_v11(conn, db_path, version):
+    """旧库升级到 v11 前自动留一份不可逆升级备份（如 evo.db.bak-v10）已有同名备份则保留原件"""
+    if db_path is None or not (0 < version < 11):
+        return
+    target = Path(db_path).with_name(f"{Path(db_path).name}.bak-v{version}")
+    if target.exists():
+        return
+    part = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.part")
+    try:
+        backup_db(conn, part)
+        if not target.exists():
+            os.replace(part, target)
+            log.info("升级数据库到 v%d 前已自动备份原库至 %s", SCHEMA_VERSION, target.name)
+        else:
+            part.unlink(missing_ok=True)
+    except (OSError, sqlite3.Error) as err:
+        log.warning("升级数据库前自动备份失败（继续升级）：%s", err)
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @contextmanager
@@ -227,9 +279,13 @@ def _savepoint_tx(conn):
             conn.commit()
 
 
-def _upgrade(conn):
+def _upgrade(conn, db_path=None):
     """新数据库建表；旧数据库按 MIGRATIONS 一步步升级到 SCHEMA_VERSION。
     先锁住数据库再看版本号：面板和记录程序同时打开一个旧数据库时，只会升级一次；中途出错就整个撤回。"""
+    # 在 BEGIN IMMEDIATE 之前做在线备份，避免 conn 持写锁期间调用 conn.backup() 自死锁
+    pre_ver = _version(conn)
+    if 0 < pre_ver < 11:
+        _backup_before_v11(conn, db_path, pre_ver)
     conn.execute("BEGIN IMMEDIATE")
     try:
         version = _version(conn)
@@ -265,23 +321,46 @@ def connect(db_path=DB_PATH):
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
     conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
     conn.execute("PRAGMA busy_timeout = 10000")
-    if _version(conn) < SCHEMA_VERSION:
-        _upgrade(conn)
+    user_ver = _version(conn)
+    schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
+    cache_key = _schema_cache_key(db_path, user_ver, schema_ver)
+    if cache_key is not None:
+        with _SCHEMA_LOCK:
+            if cache_key in _READY_SCHEMAS:
+                return conn
+    if user_ver < SCHEMA_VERSION:
+        _upgrade(conn, db_path=db_path)
     # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
-    # 表已经在时 CREATE TABLE IF NOT EXISTS 什么都不做，也不写数据库。
-    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到
-    needs_repair = not (
+    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到；首次就绪后缓存跳过重复 PRAGMA/DDL。
+    missing_pack_tables = not (
+        game_accounts._has_table(conn, "pack_batches")
+        and game_accounts._has_table(conn, "pack_type_counts")
+    )
+    missing_account_schema = not (
         game_accounts._has_table(conn, "game_accounts")
+        and game_accounts._has_table(conn, "account_identities")
         and game_accounts._has_column(conn, "matches", "account_id")
         and game_accounts._has_column(conn, "lobby_readings", "account_id")
         and game_accounts._has_column(conn, "season_stats", "account_id")
         and game_accounts._has_column(conn, "pack_batches", "account_id")
     )
-    pack_storage.init_pack_tables(conn)
-    game_accounts.init_tables(conn)
-    if needs_repair:
+    missing_indexes = not (
+        game_accounts._has_index(conn, "idx_matches_ended_at")
+        and game_accounts._has_index(conn, "idx_matches_account_ended")
+    )
+    if missing_pack_tables:
+        pack_storage.init_pack_tables(conn)
+    if missing_pack_tables or missing_account_schema or missing_indexes:
+        game_accounts.init_tables(conn)
+    if missing_account_schema:
         sync_names(conn)
         game_accounts.backfill_legacy_accounts(conn)
+    post_key = _schema_cache_key(db_path, _version(conn), conn.execute("PRAGMA schema_version").fetchone()[0])
+    if post_key is not None:
+        with _SCHEMA_LOCK:
+            if len(_READY_SCHEMAS) >= _READY_MAX:
+                _READY_SCHEMAS.pop(next(iter(_READY_SCHEMAS)))
+            _READY_SCHEMAS[post_key] = True
     return conn
 
 
@@ -495,6 +574,7 @@ def save_lobby(conn, reading):
     cur = conn.execute(f"INSERT INTO lobby_readings ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)})",
                        [reading.get(k) for k in keys])
     conn.commit()
+    game_accounts.invalidate_cache()
     return cur.lastrowid
 
 
@@ -515,6 +595,7 @@ def delete_lobby_reading(conn, reading_id):
     """删掉一次大厅读数（读错了的，见 calibration.drop_misreads）。编号不会再用。"""
     conn.execute("DELETE FROM lobby_readings WHERE reading_id = ?", (reading_id,))
     conn.commit()
+    game_accounts.invalidate_cache()
 
 
 def save_readings(conn, match_id, source, values, read_at, scores=None):
@@ -657,6 +738,7 @@ def delete_season(conn, stat_id):
 
 # ---------- 账号：按玩家名区分，改过名的合并成一个账号 ----------
 
+@functools.lru_cache(maxsize=2048)
 def name_key(name):
     """比较玩家名时用的写法：去掉空格。同一个名字，识别时有时读出空格、有时没有（如 "[DOGE] Dogga" 和 "[DOGE]Dogga"）。"""
     return "".join(name.split())
@@ -664,8 +746,10 @@ def name_key(name):
 
 # 名字开头的战队标签，如 "[DOGE]"（识别时括号偶尔读成全角或圆括号）
 CLUB_TAG = re.compile(r"^[\[【［(（][^\]】］)）]{1,6}[\]】］)）]")
+_NAME_MATCH_TRANS = str.maketrans({"1": "l", "I": "l"})
 
 
+@functools.lru_cache(maxsize=2048)
 def untagged_key(name):
     """name_key 再去掉开头的战队标签：对局里、总结页上的名字带标签（"[DOGE] Dogga"），游戏里的数据页上
     不带（"Dogga"）。2026-11-13 测试员反馈录不了，就是这样对不上。只剩标签时照原样。"""
@@ -673,12 +757,13 @@ def untagged_key(name):
     return CLUB_TAG.sub("", key) or key
 
 
+@functools.lru_cache(maxsize=2048)
 def name_match_key(name):
     """判断是不是同一个玩家名时用：空格不算；开头的战队标签不算（"[238] Evil Scholar"、"[248] Evil Scholar"、
     "Evil Scholar" 是同一个名字：2026-11-19 玩家反馈标签一换就多一个"新名字"，要合并一次）；OCR 容易混淆的
     1、l、I 也按同一个字符比较（2026-11-18 PR #12）。原始识别结果仍按 name_key 分开保存；这里只用于归账号、
     同一次记录和大厅校准。"""
-    return untagged_key(name).translate(str.maketrans({"1": "l", "I": "l"}))
+    return untagged_key(name).translate(_NAME_MATCH_TRANS)
 
 
 def same_name(a, b):

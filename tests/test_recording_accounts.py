@@ -1,6 +1,7 @@
 """录像按游戏账号隔离 删号转未归属 损坏 sidecar 保护 未归属直达路由与单文件快路径测试"""
 
 import json
+import os
 import sys
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -16,6 +17,7 @@ from fake_game import report  # 先设临时数据目录 不碰真实 data
 import app_settings
 import game_accounts
 import highlights
+import match_recording
 import panel_app
 import panel_recordings
 import paths
@@ -337,6 +339,238 @@ def main():
         resolver_iso.resolve_item(foreign_item) == (None, True)
         and not recording_accounts._meta_claimable(
             {"match": {"account": {**meta_1}}}, resolver_iso, f"evo_{'b' * 32}.db", acct_2)
+    )
+
+    # 1. 两个库隔离实测：隔离库（evo_<id>.db）看不到也不能认领主库升级前无标记录像，认领后不误伤主库
+    two_dir = folder / "two-db-iso"
+    two_dir.mkdir(parents=True, exist_ok=True)
+    main_db = two_dir / "evo.db"
+    iso_db = two_dir / "evo_userB.db"
+    two_rec = two_dir / "recordings"
+    two_rec.mkdir(parents=True, exist_ok=True)
+    with closing(storage.connect(main_db)) as cm:
+        storage.insert_match(cm, {"started_at": "2026-12-11 10:00:00", "ended_at": "2026-12-11 10:05:00",
+                                  "player_name": "MainA", "mode": "ranked"})
+        storage.insert_match(cm, {"started_at": "2026-12-11 10:10:00", "ended_at": "2026-12-11 10:15:00",
+                                  "player_name": "AltA", "mode": "ranked"})
+        storage.accounts(cm)
+    with closing(storage.connect(iso_db)) as ci:
+        storage.insert_match(ci, {"started_at": "2026-12-11 11:00:00", "ended_at": "2026-12-11 11:05:00",
+                                  "player_name": "UserB1", "mode": "ranked"})
+        storage.insert_match(ci, {"started_at": "2026-12-11 11:10:00", "ended_at": "2026-12-11 11:15:00",
+                                  "player_name": "UserB2", "mode": "ranked"})
+        b_main = storage.accounts(ci)[0]["id"]
+    vid_pre = _make_video(two_rec, datetime(2026, 12, 11, 9, 0, 0), "PreUpgrade", account=None, make_thumb=True)
+    app_settings.set_value("recording_dir", str(two_rec))
+    with patch.object(storage, "DB_PATH", main_db):
+        with patch.dict(panel_app.app.config, {"DB": iso_db}):
+            c_iso = panel_app.app.test_client()
+            tok_iso = panel_app.app.config["TOKEN"]
+            iso_list = c_iso.get("/recordings").text
+            iso_unowned = c_iso.get("/recordings?unowned=1").text
+            iso_thumb = c_iso.get(f"/recordings/thumb?v={_group_id(vid_pre)}").status_code
+            c_iso.post("/recordings/claim-unowned", data={
+                "token": tok_iso, "account": str(b_main), "g": _group_id(vid_pre), "next": "/recordings",
+            })
+            still_unclaimed = recording_accounts.extract_sidecar_account(highlights.read_meta(vid_pre)) is None
+        with patch.dict(panel_app.app.config, {"DB": main_db}):
+            c_main = panel_app.app.test_client()
+            main_unowned = c_main.get("/recordings?unowned=1").text
+            # 顺手校验：/recordings 预热缓存后，/recordings/thumb 走零连库快路径
+            connect_calls = []
+            real_connect = storage.connect
+            with patch.object(storage, "connect", side_effect=lambda *a, **kw: (connect_calls.append(1), real_connect(*a, **kw))[1]):
+                main_thumb = c_main.get(f"/recordings/thumb?v={_group_id(vid_pre)}").status_code
+    out["隔离库看不到也认领不了主库升级前录像，且主库缩略图命中零连库缓存"] = (
+        _group_id(vid_pre) not in iso_list
+        and _group_id(vid_pre) not in iso_unowned
+        and iso_thumb == 404
+        and still_unclaimed
+        and _group_id(vid_pre) in main_unowned
+        and main_thumb == 200
+        and len(connect_calls) == 0
+    )
+
+    # 2. 手动认领到某账号的录像，该账号合并进另一账号后仍归目标账号（不掉回未归属）
+    merge_rec_dir = folder / "merge-rec"
+    merge_rec_dir.mkdir(parents=True, exist_ok=True)
+    merge_db = folder / "merge_rec_accounts.db"
+    with closing(storage.connect(merge_db)) as conn:
+        storage.insert_match(conn, {"started_at": "2026-12-11 12:00:00", "ended_at": "2026-12-11 12:05:00",
+                                    "player_name": "MergeKeep", "mode": "ranked"})
+        storage.insert_match(conn, {"started_at": "2026-12-11 12:10:00", "ended_at": "2026-12-11 12:15:00",
+                                    "player_name": "MergeOld", "mode": "ranked"})
+        accts_m = storage.accounts(conn)
+        keep_id = next(a["id"] for a in accts_m if a["name"] == "MergeKeep")
+        old_id = next(a["id"] for a in accts_m if a["name"] == "MergeOld")
+        storage.answer_account(conn, old_id)
+    vid_claimed = _make_video(merge_rec_dir, datetime(2026, 12, 11, 13, 0, 0), "Claimed", account=None, make_thumb=True)
+    app_settings.set_value("recording_dir", str(merge_rec_dir))
+    with patch.dict(panel_app.app.config, {"DB": merge_db}):
+        cm_client = panel_app.app.test_client()
+        tok_m = panel_app.app.config["TOKEN"]
+        cm_client.post("/recordings/claim-unowned", data={
+            "token": tok_m, "account": str(old_id), "g": _group_id(vid_claimed), "next": "/recordings",
+        })
+        cm_client.post("/accounts/merge", data={"token": tok_m, "source": str(old_id), "target": str(keep_id)})
+        after_merge_side = recording_accounts.extract_sidecar_account(highlights.read_meta(vid_claimed))
+        after_merge_html = cm_client.get("/recordings").text
+    out["手动认领录像所属账号合并后自动改挂目标账号，不掉回未归属"] = (
+        after_merge_side is not None and after_merge_side.get("id") == keep_id
+        and _group_id(vid_claimed) in after_merge_html
+    )
+
+    # 3. 容错与新格式 sidecar 边界：非 dict match 不 500、被占用 sidecar 不误报已损坏、
+    #    新格式 sidecar 对不上战绩不按名字猜、开录暂挂录完补齐编号
+    vid_bad_match = _make_video(merge_rec_dir, datetime(2026, 12, 11, 14, 0, 0), "BadMatch", account=None, make_thumb=True)
+    bm_json = vid_bad_match.with_suffix(".json")
+    recorder.set_hidden(bm_json, False)
+    bm_json.write_text(json.dumps({"version": 1, "video": vid_bad_match.name, "match": ["not-a-dict"]}), encoding="utf-8")
+    vid_busy = _make_video(merge_rec_dir, datetime(2026, 12, 11, 14, 10, 0), "BusyJson", account=None, make_thumb=True)
+    with patch.dict(panel_app.app.config, {"DB": merge_db}):
+        cm_client = panel_app.app.test_client()
+        bad_thumb_status = cm_client.get(f"/recordings/thumb?v={_group_id(vid_bad_match)}").status_code
+        real_read = recording_accounts._read_sidecar_strict
+        with patch.object(recording_accounts, "_read_sidecar_strict",
+                          side_effect=lambda p: ("busy", None) if p.stem == vid_busy.stem else real_read(p)):
+            busy_resp = cm_client.post("/recordings/claim-unowned", data={
+                "token": tok_m, "account": str(keep_id), "g": _group_id(vid_busy), "next": "/recordings",
+            }, follow_redirects=True).text
+
+    # 新格式 sidecar（含 evo_db，无 id）对不上战绩时绝不按 player_name 猜给幸存同名号
+    res_new = recording_accounts.AccountResolver(
+        [{"id": 2, "raw": ["Twin"], "identities": []}], db_name="evo.db", isolated=False
+    )
+    new_fmt_verdict = res_new.resolve_item({
+        "sidecar_account": {"evo_db": "evo.db", "player_name": "Twin"},
+        "match_account": None,
+    })
+
+    # MatchRecorder 开录时暂挂（无 id），录完时补齐最新 id 与平台摘要
+    snap_state = [{"evo_db": "evo.db", "player_name": "Twin"}]
+    saved_infos = []
+
+    class _FakeRec:
+        out_dir = merge_rec_dir
+        ffmpeg = None
+        def finish(self, info):
+            saved_infos.append(info)
+            return None
+        def abort(self):
+            pass
+
+    mr = match_recording.MatchRecorder(log=lambda _m: None, account=lambda: snap_state[0])
+    mr._background = lambda fn, _name: fn()
+    mr.rec = _FakeRec()
+    mr.genuine = True
+    mr.limit = 10
+    mr.keep_only = None
+    mr.keep_rules = None
+    mr.match_account = mr._snapshot_account()
+    snap_state[0] = {"id": 7, "platform": "steam", "identity_short": "abcdef123456",
+                     "player_name": "Twin", "evo_db": "evo.db"}
+    mr._finish()
+    out["非字典 match 不 500、占用不误报损坏、新格式无战绩不按名猜、录完补齐账号编号"] = (
+        bad_thumb_status == 200
+        and "被其他程序占用" in busy_resp and "已损坏" not in busy_resp
+        and new_fmt_verdict == (None, False)
+        and len(saved_infos) == 1
+        and saved_infos[0].get("account", {}).get("id") == 7
+        and saved_infos[0].get("account", {}).get("identity_short") == "abcdef123456"
+    )
+
+    # 4. 审计回归：高光片段母片删改立即失效缓存、隔离库合并绝不劫持无 evo_db 旧录像与临时目录、预热遇并发认领不投毒
+    audit_dir = folder / "audit-rec-guard"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    parent_vid = _make_video(
+        audit_dir, datetime(2026, 12, 12, 10, 0, 0), "ParentFull",
+        account={"id": 1, "evo_db": "evo.db"}, make_thumb=True,
+    )
+    hl_dir = audit_dir / recorder.HIGHLIGHT_DIR
+    hl_dir.mkdir(parents=True, exist_ok=True)
+    clip_vid = hl_dir / f"{parent_vid.stem}_击杀1.mp4"
+    clip_vid.write_bytes(b"mp4-clip")
+    recorder.write_sidecar(clip_vid, {
+        "version": 1, "video": clip_vid.name,
+        "highlight": {"of": parent_vid.name, "of_dir": parent_vid.parent.name, "kind": "kill", "from": 1, "to": 5},
+    })
+    res_clip = recording_accounts.AccountResolver(
+        [{"id": 1, "raw": ["P1"], "identities": []}, {"id": 2, "raw": ["P2"], "identities": []}],
+        db_name="evo.db", isolated=False,
+    )
+    fake_stamp = ("test-audit-db", 1, (1, b"\x00\x00\x00\x01", 1, 1))
+    v1 = recording_accounts.cached_video_owner(fake_stamp, clip_vid, res_clip, isolated=False)
+    # 修改母片 sidecar 改挂到账号 2（evo.db 与片段自身 .json 均未改动）
+    p_meta = highlights.read_meta(parent_vid)
+    p_meta["match"]["account"]["id"] = 2
+    recorder.write_sidecar(parent_vid, p_meta)
+    v2 = recording_accounts.cached_video_owner(fake_stamp, clip_vid, res_clip, isolated=False)
+    # 删除母片与母片 sidecar 后高光片段立即回退未归属
+    parent_vid.unlink()
+    parent_vid.with_suffix(".json").unlink(missing_ok=True)
+    v3 = recording_accounts.cached_video_owner(fake_stamp, clip_vid, res_clip, isolated=False)
+
+    # 隔离库下 reassign_account 绝不改写无 evo_db 旧录像，也不扫描 _recording_obs 临时目录
+    iso_rec_dir = folder / "audit-iso-reassign"
+    iso_rec_dir.mkdir(parents=True, exist_ok=True)
+    legacy_vid = _make_video(iso_rec_dir, datetime(2026, 12, 12, 11, 0, 0), "LegacyNoDb", account={"id": 1})
+    own_iso_vid = _make_video(
+        iso_rec_dir, datetime(2026, 12, 12, 11, 10, 0), "OwnIso", account={"id": 1, "evo_db": "evo_userB.db"}
+    )
+    tmp_dir = iso_rec_dir / "_recording_obs"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_vid = tmp_dir / "temp.mp4"
+    tmp_vid.write_bytes(b"tmp")
+    recorder.write_sidecar(tmp_vid, {"version": 1, "match": {"account": {"id": 1, "evo_db": "evo_userB.db"}}})
+    moved_iso = recording_accounts.reassign_account(
+        iso_rec_dir, 1, {"id": 2, "name": "UserB", "identities": []}, db_name="evo_userB.db", isolated=True
+    )
+    legacy_after = recording_accounts.extract_sidecar_account(highlights.read_meta(legacy_vid))
+    own_after = recording_accounts.extract_sidecar_account(highlights.read_meta(own_iso_vid))
+    tmp_after = recording_accounts.extract_sidecar_account(highlights.read_meta(tmp_vid))
+
+    # filter_cards_for_view 预热遇并发缓存失效（epoch 变化）绝不回写旧 verdict
+    pre_ep = recording_accounts.video_cache_epoch()
+    recording_accounts._clear_video_owner_cache()
+    stale_card = {
+        "path": own_iso_vid, "group": _group_id(own_iso_vid), "only_clips": False,
+        "sidecar_account": {"id": 1, "evo_db": "evo_userB.db"}, "match_account": None, "clips": [],
+    }
+    recording_accounts.filter_cards_for_view(
+        [stale_card], {"accounts": [{"id": 1, "raw": ["Old"], "identities": []}], "account_id": None},
+        db_name="evo_userB.db", isolated=True, path_stamp=fake_stamp, cache_epoch=pre_ep,
+    )
+    with recording_accounts._RESOLVER_LOCK:
+        warm_poisoned = any(k[0] == fake_stamp and os.path.normcase(str(own_iso_vid)) == k[1]
+                            for k in recording_accounts._VIDEO_OWNER_CACHE)
+
+    # MatchRecorder._finish 绝不将不同平台短摘要的 latest 合并进开录快照
+    saved_mismatch = []
+    mr2 = match_recording.MatchRecorder(
+        log=lambda _m: None,
+        account=lambda: {"id": 9, "platform": "ea", "identity_short": "bbbbbbbbbbbb", "evo_db": "evo.db"},
+    )
+    mr2._background = lambda fn, _name: fn()
+    mr2.rec = type("_R", (), {
+        "out_dir": audit_dir, "ffmpeg": None,
+        "finish": lambda _s, info: saved_mismatch.append(info), "abort": lambda _s: None,
+    })()
+    mr2.genuine = True
+    mr2.limit = 10
+    mr2.keep_only = None
+    mr2.keep_rules = None
+    mr2.match_account = {"platform": "ea", "identity_short": "aaaaaaaaaaaa", "evo_db": "evo.db"}
+    mr2._finish()
+
+    out["高光母片删改失效缓存、隔离库合并守边界、并发预热不投毒且不混并异平台摘要"] = (
+        v1 == (1, False) and v2 == (2, False) and v3 == (None, False)
+        and moved_iso == 1
+        and legacy_after == {"id": 1}
+        and own_after is not None and own_after.get("id") == 2
+        and tmp_after is not None and tmp_after.get("id") == 1
+        and not warm_poisoned
+        and len(saved_mismatch) == 1
+        and saved_mismatch[0].get("account", {}).get("id") is None
     )
 
     return report(out)

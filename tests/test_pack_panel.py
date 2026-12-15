@@ -469,12 +469,9 @@ def account_checks(out, folder):
             named_a = pack_storage.insert_pack_batch(conn, 2, "传说", player_name="Player A", qty_shot=shared)
             unattributed = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="未归属")
         one = client.get("/packs").text
-        unowned_page = client.get("/packs?unowned=1").text
-        out["一个账号时严格只展示该账号流水，未归属单独归入未归属且不串入保底，首个账号承接默认值"] = (
-            progress(one, 126) and row_ids(one) == {a, named_a}
-            and row_ids(unowned_page) == {unknown, unattributed}
-            and "未归属开箱记录" in one
-            and "return confirm(" in one
+        out["一个账号时展示所有流水且未归属计入保底，不显示未归属横幅，首个账号承接默认值"] = (
+            progress(one, 129) and row_ids(one) == {unknown, a, named_a, unattributed}
+            and "未归属开箱记录" not in one
             and pack_storage.pity_bases(db.name) == {str(account_a): 120})
         with closing(storage.connect(db)) as conn:
             match(conn, "Player B", "20:20")
@@ -484,9 +481,12 @@ def account_checks(out, folder):
             event_b = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="Player B")
         html_b = select(str(account_b))
         html_a = select(str(account_a))
-        out["切换账号隔离记录、所有曾用名、箱型统计和保底，未归属流水绝不串入具体账号"] = (
+        unowned_page = client.get("/packs?unowned=1").text
+        out["切换账号隔离记录、所有曾用名、箱型统计和保底，两号以上显示未归属横幅且绝不串入具体账号"] = (
             row_ids(html_a) == {a, named_a} and progress(html_a, 126) and "哥斯拉" not in
             html_a.split("箱型分类统计", 1)[1].split("开箱记录", 1)[0]
+            and "未归属开箱记录" in html_a and "return confirm(" in html_a
+            and row_ids(unowned_page) == {unknown, unattributed}
             and row_ids(html_b) == {b, event_b} and progress(html_b, 11)
             and client.get(f"/packs/shot/{b}/qty").status_code == 404)
         all_html = select("all")
