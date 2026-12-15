@@ -216,12 +216,10 @@ def calibration_needed(store, size, aspect, *, health=None) -> bool:
     return bool(size) and official_regions_fail(health or CalibrationHealth(store.root), "summary", tuple(size), aspect)
 
 
-def _ratio_source(label, unadapted, has_local, core_ready):
+def _ratio_source(label, has_local, pending):
     if label is None:
         return "还没检测到游戏画面", "idle"
-    if unadapted:
-        if core_ready:
-            return f"本机校准（{label}）", "adapted"
+    if pending:
         return f"{label} 还没校准", "pending"
     if has_local:
         return f"本机校准（{label}）", "adapted"
@@ -321,12 +319,14 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
     pending_core_types = [page for page in _PAGE_EVIDENCE if not ready[f"{page}_ready"]]
     needs_ranked_calibration = needed and unadapted and not core_ready
     pack_any_reward_ready = ready["pack_ready"] and current in pack_any_reward_sizes
-    wizard_done = (ready["lobby_ready"], ready["summary_ready"], ready["xp_ready"] and ready["hud_ready"],
-                   wizard_pack_ready and wizard_reward_ready)
+    # 官方区域读得出来的画面，记录程序不会去校准（见 live_auto._may_calibrate）：这一步不用做，直接算完成
+    page_done = {page: ready[f"{page}_ready"] or page not in official_failed for page in _PAGE_EVIDENCE}
+    wizard_done = (page_done["lobby"], page_done["summary"], page_done["xp"] and page_done["hud"],
+                   "pack" not in official_failed or (wizard_pack_ready and wizard_reward_ready))
     current_step = next((index for index, done in enumerate(wizard_done) if not done), None)
     wizard_completed = current_step is None
     if state["guided_calibration_active"] and wizard_completed and same_target:
-        auto_event = "已完成全部 4 步，已自动结束校准向导"
+        auto_event = "校准已完成，向导已自动结束"
         try:
             updated = set_guided_calibration(False, state_path, event=auto_event)
         except OSError:
@@ -335,12 +335,14 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
         else:
             state["guided_calibration_active"] = updated["guided_calibration_active"]
             state["last_event"] = updated["last_event"]
-    wizard_needed = bool(current) and (unadapted or needed or bool(official_failed)) and not wizard_completed
+    wizard_needed = bool(current) and not wizard_completed
     wizard_steps = [{"key": key, "title": title, "detail": detail, "done": wizard_done[index],
                      "current": index == current_step}
                     for index, (key, title, detail) in enumerate(_WIZARD_STEPS)]
     source_label, source_tone = _ratio_source(state["detected_aspect_label"] if effective_aspect is not None else None,
-                                             unadapted, bool(local_pages), _PAGE_EVIDENCE.keys() <= local_core)
+                                             bool(local_pages),
+                                             unadapted and any(page in official_failed and page not in local_core
+                                                               for page in _PAGE_EVIDENCE))
     return {**state, **ready, "current_screen_size": list(current) or None,
             "ratio_source_label": source_label, "ratio_source_tone": source_tone,
             "wizard_steps": wizard_steps, "wizard_completed": wizard_completed, "wizard_needed": wizard_needed,

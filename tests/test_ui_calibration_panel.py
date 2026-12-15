@@ -259,11 +259,13 @@ class PanelTests(unittest.TestCase):
             html = self.client.get(URL).get_data(as_text=True)
             self.assertNotRegex(html, r'<form class="ui-cal-local-cta"[^>]+hidden>')
 
+            # 大厅、经验值页、对局界面、开箱的官方区域读得出来，记录程序不会校准它们：这三步直接算完成
+            self.assertEqual([step["done"] for step in failed_status["wizard_steps"]], [True, False, True, True])
+            self.assertEqual([step["key"] for step in failed_status["wizard_steps"] if step["current"]], ["summary"])
+
             # 向导步骤文案为大白话 且 0 步时显示 0 / 4 并隐藏空进度条
-            state.record_resolution_seen((2560, 1440), has_summary=False, has_pack=False,
-                                         aspect_detection=(16 / 9, "16:9", True, 0))
-            for _ in range(FAILURE_THRESHOLD):
-                health.note_official("summary", (2560, 1440), 16 / 9, False)
+            state.record_resolution_seen((2160, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
             started = self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]
             self.assertTrue(started["guided_calibration_active"])
             self.assertEqual(started["last_event"], "已开启校准向导，请按步骤依次完成")
@@ -293,21 +295,17 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(stopped["guided_calibration_active"])
             self.assertEqual(stopped["last_event"], "已结束校准向导")
 
-            # 完成全部 4 步后自动结束向导 且重读状态不再残留开启
+            # 官方比例只校准好读不出来的总结页就自动结束向导 且重读状态不再残留开启
             state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
                                          aspect_detection=(16 / 9, "16:9", True, 0))
             self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
-            for page_name in ("summary", "xp", "hud", "pack"):
-                self.save_auto_profile(page_name, SIZE)
-            pack, = [p for p in store.list_profiles("pack") if p.resolution == SIZE]
-            single = replace(pack.fields["pack_button"], field="pack_single_anchor")
-            store.save(replace(pack, fields={**pack.fields, single.field: single}))
+            self.save_auto_profile("summary", SIZE)
             completed = self.onboarding_status()
             self.assertTrue(completed["wizard_completed"])
             self.assertFalse(completed["guided_calibration_active"])
             self.assertFalse(completed["wizard_needed"])
             self.assertFalse(state.load_state()["guided_calibration_active"])
-            self.assertEqual(completed["last_event"], "已完成全部 4 步，已自动结束校准向导")
+            self.assertEqual(completed["ratio_source_label"], "本机校准（16:9）")
             self.assertIn('data-cal-center-wizard hidden', self.client.get(URL).get_data(as_text=True))
 
             # 异分辨率或异比例只读查询不误关当前活动向导 且保留传入比例文案
@@ -332,6 +330,24 @@ class PanelTests(unittest.TestCase):
                 self.assertFalse(res["guided_calibration_active"])
                 self.assertEqual(res["ratio_source_label"], "本机校准（3:2）")
             self.assertTrue(state.load_state()["guided_calibration_active"])
+            completed = self.onboarding_status()  # 写得进去了：4 步都做完，自动结束
+            self.assertFalse(completed["guided_calibration_active"] or state.load_state()["guided_calibration_active"])
+            self.assertEqual(completed["last_event"], "校准已完成，向导已自动结束")
+
+            # 向导开着时换回官方区域都正常的分辨率：不用校准了，向导跟着结束
+            state.record_resolution_seen((2160, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            for page_name in ("lobby", "summary", "xp", "hud"):  # 没适配的比例，官方区域也读得出来的画面不用校准
+                health.note_official(page_name, (2160, 1440), ratio_3_2, True)
+            fits = self.onboarding_status()
+            self.assertEqual([step["done"] for step in fits["wizard_steps"]], [True, True, True, False])
+            self.assertEqual((fits["ratio_source_tone"], fits["ratio_source_label"]), ("official", "官方（3:2）"))
+            self.assertTrue(fits["guided_calibration_active"])
+            state.record_resolution_seen((2560, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            switched = self.onboarding_status()
+            self.assertFalse(switched["guided_calibration_active"] or switched["wizard_needed"])
 
     def test_960_header_layout_and_annotated_download_only_ui_contract(self):
         css = (STATIC / "ui_calibration.css").read_text(encoding="utf-8")
@@ -943,7 +959,7 @@ assert.equal(objectUrls[0][1].type, 'image/png');
 assert.equal(downloads.length, 1);
 assert.equal(downloads[0][0], objectUrls[0][0]);
 assert.match(downloads[0][1], /^summary_1920x1080_\d{8}_\d{6}\.png$/);
-assert.match(ui('status').textContent, /已下载标注图/);
+assert.match(ui('status').textContent, /标注图已生成/);
 assert.equal(revoked.length, 0);
 await new Promise((resolve) => setTimeout(resolve, 1050));
 assert.deepEqual(revoked, [objectUrls[0][0]]);

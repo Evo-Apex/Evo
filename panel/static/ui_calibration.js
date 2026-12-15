@@ -983,7 +983,7 @@ function saveAnnotated() {
     } finally {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    notify(`已下载标注图 · ${filename}`, "good");
+    notify(`标注图已生成 · ${filename}`, "good");  // Evo 窗口里接着弹“另存为”，玩家可能点取消，不说“已下载”
   });
 }
 
