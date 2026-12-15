@@ -307,6 +307,29 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(completed["last_event"], "已完成全部 4 步，已自动结束校准向导")
             self.assertIn('data-cal-center-wizard hidden', self.client.get(URL).get_data(as_text=True))
 
+            # 异分辨率或异比例只读查询不误关当前活动向导 且保留传入比例文案
+            state.record_resolution_seen((1920, 1280), has_summary=False, has_pack=False,
+                                         aspect_detection=(3 / 2, "3:2", False, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            other = state.build_calibration_status(store, screen_size=SIZE, aspect=16 / 9)
+            self.assertEqual(other["ratio_source_label"], "本机校准（16:9）")
+            self.assertTrue(state.load_state()["guided_calibration_active"])
+            self.assertEqual(state.load_state()["last_event"], "已开启校准向导，请按步骤依次完成")
+
+            # 只读或写状态失败时 GET 页面与状态接口不发生 500 崩溃 且保留传入比例文案
+            for page_name in ("lobby", "summary", "xp", "hud", "pack"):
+                self.save_auto_profile(page_name, (1920, 1280), aspect=3 / 2 if page_name != "pack" else None)
+            pack_3_2, = [p for p in store.list_profiles("pack") if p.resolution == (1920, 1280)]
+            single_3_2 = replace(pack_3_2.fields["pack_button"], field="pack_single_anchor")
+            store.save(replace(pack_3_2, fields={**pack_3_2.fields, single_3_2.field: single_3_2}))
+            with patch("ui_calibration.state.save_state", side_effect=PermissionError("只读")):
+                self.assertEqual(self.client.get("/").status_code, 200)
+                self.assertEqual(self.client.get(URL).status_code, 200)
+                res = state.build_calibration_status(store, aspect=3 / 2)
+                self.assertFalse(res["guided_calibration_active"])
+                self.assertEqual(res["ratio_source_label"], "本机校准（3:2）")
+            self.assertTrue(state.load_state()["guided_calibration_active"])
+
     def test_960_header_layout_and_annotated_download_only_ui_contract(self):
         css = (STATIC / "ui_calibration.css").read_text(encoding="utf-8")
         self.assertIn(".ui-cal-local-envs", css)

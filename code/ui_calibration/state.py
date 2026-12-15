@@ -173,8 +173,12 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
     """汇总可以启用的已验证区域，以及当前尺寸的引导状态。"""
     state = load_state(state_path)
     store = ProfileStore() if store is None else store
-    current = tuple(screen_size or state["last_screen_size"] or ())
-    effective_aspect = aspect if aspect is not None else state["detected_aspect"]
+    disk_size = tuple(state["last_screen_size"] or ())
+    disk_aspect = state["detected_aspect"]
+    current = tuple(screen_size or disk_size)
+    effective_aspect = aspect if aspect is not None else disk_aspect
+    same_target = (current == disk_size
+                   and (aspect is None or (disk_aspect is not None and abs(effective_aspect - disk_aspect) < 1e-6)))
     unadapted = not is_official_aspect(effective_aspect)
     if effective_aspect is not None:
         _, label, supported = detect_target_aspect(current, runtime_aspect=effective_aspect)
@@ -250,8 +254,16 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
                    wizard_pack_ready and wizard_reward_ready)
     current_step = next((index for index, done in enumerate(wizard_done) if not done), None)
     wizard_completed = current_step is None
-    if state["guided_calibration_active"] and wizard_completed:
-        state = set_guided_calibration(False, state_path, event="已完成全部 4 步，已自动结束校准向导")
+    if state["guided_calibration_active"] and wizard_completed and same_target:
+        auto_event = "已完成全部 4 步，已自动结束校准向导"
+        try:
+            updated = set_guided_calibration(False, state_path, event=auto_event)
+        except OSError:
+            state["guided_calibration_active"] = False
+            state["last_event"] = auto_event
+        else:
+            state["guided_calibration_active"] = updated["guided_calibration_active"]
+            state["last_event"] = updated["last_event"]
     wizard_needed = bool(current) and (unadapted or needed or bool(official_failed)) and not wizard_completed
     wizard_steps = [{"key": key, "title": title, "detail": detail, "done": wizard_done[index],
                      "current": index == current_step}
