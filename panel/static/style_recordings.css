@@ -225,7 +225,7 @@
 .rec-lane:hover { border-color: var(--p3-bg); }
 .rec-lane-played { position: absolute; inset: 0; border-radius: 5px; background: color-mix(in srgb, var(--text) 7%, transparent);
   transform-origin: left center; transform: scaleX(0); pointer-events: none; z-index: 1; }
-.rec-lane-marks { position: absolute; inset: 0; pointer-events: none; }
+.rec-lane-marks { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
 .rec-lane-marks .rec-mark { pointer-events: auto; }
 .rec-lane-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px;
   color: var(--muted); pointer-events: none; padding: 0 10px; z-index: 3; }
@@ -236,18 +236,23 @@
   opacity: 0.85; pointer-events: none; z-index: 6; }
 .rec-lane-draft { position: absolute; top: 2px; bottom: 2px; border: 1.5px dashed var(--p3-bg); border-radius: 4px;
   background: color-mix(in srgb, var(--p3-bg) 20%, transparent); pointer-events: none; z-index: 3; }
-.rec-cut { position: absolute; top: 2px; bottom: 2px; min-width: 6px; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--p3-bg) 78%, transparent);
-  border-radius: 4px; background: color-mix(in srgb, var(--p3-bg) 14%, transparent); cursor: pointer; z-index: 3; transition: background-color 0.12s, border-color 0.12s; }
-.rec-cut:hover { background: color-mix(in srgb, var(--p3-bg) 20%, transparent); border-color: var(--p3-bg); }
-.rec-cut.selected { background: color-mix(in srgb, var(--p3-bg) 22%, transparent); border: 2px solid var(--p3-bg); z-index: 4; cursor: grab; }
+/* 选段容器不建立层叠上下文。底色和主体在事件下方，左右把手的命中区域在事件上方，重合时仍可拖。 */
+.rec-cut { position: absolute; top: 2px; bottom: 2px; min-width: 6px; cursor: pointer; }
+.rec-cut::before { content: ""; position: absolute; inset: 0; border: 1.5px solid color-mix(in srgb, var(--p3-bg) 78%, transparent);
+  border-radius: 4px; background: color-mix(in srgb, var(--p3-bg) 14%, transparent); z-index: 3; transition: background-color 0.12s, border-color 0.12s; }
+.rec-cut:hover::before { background: color-mix(in srgb, var(--p3-bg) 20%, transparent); border-color: var(--p3-bg); }
+.rec-cut.selected { cursor: grab; }
+.rec-cut.selected::before { background: color-mix(in srgb, var(--p3-bg) 22%, transparent); border: 2px solid var(--p3-bg); z-index: 4; }
 .rec-cut.selected.moving { cursor: grabbing; }
-.rec-cut.playing { box-shadow: 0 0 0 2px color-mix(in srgb, var(--p3-bg) 45%, transparent); }
-.rec-cut-no { position: absolute; top: 3px; left: 4px; min-width: 16px; height: 16px; padding: 0 4px;
+.rec-cut.playing::before { box-shadow: 0 0 0 2px color-mix(in srgb, var(--p3-bg) 45%, transparent); }
+.rec-cut-no { position: absolute; z-index: 4; top: 5px; left: 6px; min-width: 16px; height: 16px; padding: 0 4px;
   border-radius: 999px; background: var(--p3-bg); color: var(--p3-fg); font-size: 10px; line-height: 16px; text-align: center; pointer-events: none; }
-.rec-cut-edge { position: absolute; top: -2px; bottom: -2px; width: 12px; padding: 0; border: 0; background: transparent; cursor: ew-resize; z-index: 5; }
+.rec-cut-edge { position: absolute; top: 0; bottom: 0; width: 12px; cursor: ew-resize; }
+.rec-cut-edge::before { content: ""; position: absolute; inset: 0; z-index: 7; }
+.rec-cut.selected .rec-cut-edge::before { z-index: 8; }
 .rec-cut-edge.start { left: -6px; }
 .rec-cut-edge.end { right: -6px; }
-.rec-cut-edge::after { content: ""; position: absolute; top: 5px; bottom: 5px; left: 50%; width: 3px; margin-left: -1.5px; border-radius: 2px;
+.rec-cut-edge::after { content: ""; position: absolute; z-index: 4; top: 5px; bottom: 5px; left: 50%; width: 3px; margin-left: -1.5px; border-radius: 2px;
   background: var(--p3-bg); opacity: 0; transition: opacity 0.12s; }
 .rec-cut.selected .rec-cut-edge::after, .rec-cut-edge:hover::after { opacity: 1; }
 
@@ -295,18 +300,18 @@
 [data-theme="light"] .rec-zoom-ev { --ev-ink: color-mix(in srgb, var(--ev) 72%, #000); }
 .rec-zoom-ev .ev-icon { width: 12px; height: 12px; }
 .rec-zoom-seg { position: absolute; top: 0; bottom: 0; border-top: 2px solid var(--p3-bg); border-bottom: 2px solid var(--p3-bg);
-  background: color-mix(in srgb, var(--p3-bg) 16%, transparent); z-index: 2; }
+  background: color-mix(in srgb, var(--p3-bg) 16%, transparent); }
 .rec-zoom-seg.dragging { background: color-mix(in srgb, var(--p3-bg) 25%, transparent); }
-.rec-zoom-body { position: absolute; inset: 0 7px; cursor: grab; }
+.rec-zoom-body { position: absolute; inset: 0 7px; cursor: grab; z-index: 2; }
 .rec-zoom-seg.moving .rec-zoom-body { cursor: grabbing; }
 .rec-handle { position: absolute; top: -3px; bottom: -3px; width: 14px; padding: 0; border: 0; border-radius: 4px; background: var(--p3-bg);
-  color: var(--p3-fg); cursor: ew-resize; display: flex; align-items: center; justify-content: center; z-index: 6;
-  box-shadow: 0 0 0 1.5px var(--card); transition: transform 0.1s ease-out; }
+  color: var(--p3-fg); cursor: ew-resize; display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--card); }
 /* 扩大透明点击热区至 28px，降低拖拉对准要求（ui-ux-pro-max no-precision-required） */
-.rec-handle::before { content: ""; position: absolute; top: -4px; bottom: -4px; left: -7px; right: -7px; }
+.rec-handle::before { content: ""; position: absolute; top: -4px; bottom: -4px; left: -7px; right: -7px; z-index: 7; }
 .rec-handle.start { left: -7px; }
 .rec-handle.end { right: -7px; }
-.rec-handle:hover, .rec-handle.active { transform: scaleY(1.06); }
+.rec-handle:hover, .rec-handle.active { outline: 1px solid var(--p3-bg); }
 .rec-handle:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; z-index: 8; }
 .rec-handle-grip { width: 2px; height: 16px; border-radius: 1px; background: currentColor; box-shadow: -3px 0 0 currentColor, 3px 0 0 currentColor; opacity: 0.9; }
 .rec-handle-tip { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px;
@@ -352,7 +357,7 @@
 .rec-edit-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
 .rec-edit-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (prefers-reduced-motion: reduce) {
-  .rec-cut, .rec-cut-edge::after, .rec-handle, .rec-handle-tip, .rec-edit-piece { transition: none; }
+  .rec-cut::before, .rec-cut-edge::after, .rec-handle, .rec-handle-tip, .rec-edit-piece { transition: none; }
 }
 /* 战绩页：有录像的局，传奇后面一个小按钮 */
 .rec-link { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-left: 4px;

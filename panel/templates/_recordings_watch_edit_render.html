@@ -246,7 +246,7 @@
         endPrevBtn.disabled = p[1] - 0.1 <= p[0] + minLen;
         endNextBtn.disabled = p[1] >= dur - 0.05;
         paintPlayheads(scrubWant !== null ? scrubWant : video.currentTime);
-        paintEditWaveforms();
+        scheduleWaveformPaint();
       }
 
       function renderLane() {
@@ -270,7 +270,7 @@
         });
         lane.insertBefore(frag, laneHead);
         paintPlayheads(scrubWant !== null ? scrubWant : video.currentTime);
-        paintEditWaveforms();
+        scheduleWaveformPaint();
       }
 
       function renderList() {
