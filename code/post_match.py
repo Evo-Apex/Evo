@@ -859,17 +859,19 @@ class PostMatch:
         return not self.info and all(x is None for x in (self.match_id, self.hud, self.hud_end, self.elim,
                                                          self.champion))
 
-    def _last_match(self, when):
+    def _last_match(self, when, *, unknown_name_ok=False):
         """数据库里最近的一局（**同一个账号**），结束得比 when 早 XP_REOPEN_WINDOW 以上的不算。
 
         2026-12-07（多账号）：以前"还不知道玩家名时不分账号"——大号打完退出、换小号登，小号首局只有经验值页时，
         会把小号的 RP/段位写进大号那一局（stats 就串了）。现在不知道名字时只接受名字也是空着的局：
-        那种局是"还没认出名字"的，不会属于别的账号。"""
+        那种局是"还没认出名字"的，不会属于别的账号。
+        unknown_name_ok=True：不知道名字时也接受名字已知的那一局——"关了游戏再开、在大厅里打开上一局的经验值页"
+        （反馈版 #37）就是这样，新的记录程序还没认出名字；那种情况要更硬的读数核对才认（见 _xp_of_last_match）。"""
         stamp = f"{when:{STAMP}}"
         for m in self.conn.execute("SELECT * FROM matches WHERE ended_at <= ? ORDER BY ended_at DESC, match_id DESC "
                                    "LIMIT 10", (stamp,)):
             if self.player_name is None:
-                same = m["player_name"] is None
+                same = m["player_name"] is None or unknown_name_ok
             else:
                 same = m["player_name"] is None or storage.same_name(m["player_name"], self.player_name)
             if same:
@@ -883,6 +885,15 @@ class PostMatch:
         - 它没有经验值页，这张读全了、名次一样、计分击杀和助攻不比它多 → 补进它（RP、段位），不另记一局
         返回 True = 处理了；False = 照旧单独记一局。"""
         last = self._last_match(when)
+        if last is None and self.player_name is None:
+            # 2026-12-15：还不知道玩家名时上面一局都不认（多账号那条），把"关了游戏再开、在大厅里打开上一局
+            # 的经验值页"（反馈版 #37）也挡掉了——那一局记在玩家名下，新的记录程序还没认出名字。
+            # 这里放宽成也认名字已知的局，但要更硬的证据：名次、击杀、助攻都和那一局一样
+            # （对不上就是换了别的账号在打，照旧单独记一局）。
+            last = self._last_match(when, unknown_name_ok=True)
+            if last is None or any(reading[k] is not None and last[k] is not None and reading[k] != last[k]
+                                   for k in ("placement", "kills", "assists")):
+                return False
         if last is None or last["mode"] not in (None, modes.RANKED):
             return False
         old = {r["field"]: r["value"] for r in storage.readings_of(self.conn, last["match_id"]) if r["source"] == SOURCE_XP}
