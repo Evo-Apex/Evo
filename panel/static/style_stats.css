@@ -43,11 +43,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .everyone-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; color: var(--muted); font-size: 12px; }
 .everyone-meta .num { color: var(--text); font-weight: 500; }
 .everyone-status:empty { display: none; }
-.refresh-btn { margin-left: 0; }
-.refresh-btn:focus-visible, .stats-tabs a:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
-.refresh-btn[aria-busy="true"] { cursor: progress; }
-.refresh-btn[aria-busy="true"] svg { animation: evo-spin 0.9s linear infinite; }
-@keyframes evo-spin { to { transform: rotate(360deg); } }
+.stats-tabs a:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }  /* 刷新按钮的样式在 style_base.css 的 .refresh-btn */
 
 /* 全体玩家的表格：选用率是一条横条（最多的那个占满）；最后一列"你"和全体比，好的绿色、差的红色（旁边有箭头，不只靠颜色） */
 .everyone-table { min-width: 940px; }
