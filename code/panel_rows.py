@@ -66,6 +66,7 @@ def view(row):
     rp = row["rp_delta"]
     return {
         "id": row["match_id"],
+        "favorite": bool(row["favorite"]),
         "player_name": row["player_name"] or "—",
         "placement": dash(row["placement"], "#{}"),
         "badge": badge_class(row["placement"]),

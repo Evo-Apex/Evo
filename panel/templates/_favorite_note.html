@@ -1,0 +1,50 @@
+{# 录像页和战绩页共用的操作提示。鼠标停留或键盘焦点在里面时，等离开后再计时。
+   要放在 {% block scripts %}（<main> 外面）：<main> 的进页动画播完还留着 transform，里面的 position: fixed 会跟着
+   页面走，提示跑到整页最底下，看不到（2026-12-15 审 #161 时发现）。 #}
+<div id="favorite-note" class="card" hidden>
+  <span role="status"></span>
+  {% if shortcut %}
+  <button type="button" class="btn" id="favorite-action">{{ '同时收藏战绩' if shortcut.enabled else '同时取消战绩收藏' }}</button>
+  {% else %}
+  <a class="btn" id="favorite-action">查看录像</a>
+  {% endif %}
+  <button type="button" class="btn-text" aria-label="关闭提示">×</button>
+</div>
+<script>
+  var favoriteNote = (function () {
+    var note = document.getElementById("favorite-note"), timer;
+    function pause() { clearTimeout(timer); }
+    function start() {
+      pause();
+      if (!note.matches(":hover, :focus-within")) timer = setTimeout(function () { note.hidden = true; }, 6000);
+    }
+    note.addEventListener("mouseenter", pause);
+    note.addEventListener("focusin", pause);
+    note.addEventListener("mouseleave", start);
+    note.addEventListener("focusout", start);
+    note.querySelector(".btn-text").onclick = function () { note.hidden = true; };
+    window.addEventListener("pagehide", function () { note.hidden = true; });
+    return function (text, video) {
+      note.querySelector("[role=status]").textContent = text;
+      if (video) note.querySelector("a").href = {{ url_for("recordings.watch")|tojson }} + "?v=" + encodeURIComponent(video);
+      note.hidden = false;
+      start();
+    };
+  })();
+  {% if shortcut %}
+  favoriteNote({{ ('录像已收藏' if shortcut.enabled else '已取消录像收藏，战绩仍保留')|tojson }});
+  document.getElementById("favorite-action").onclick = async function () {
+    this.disabled = true;
+    try {
+      var body = new URLSearchParams({token: {{ token|tojson }}, g: {{ shortcut.group|tojson }},
+        match_id: {{ shortcut.match_id|tojson }}, favorite: "{{ '1' if shortcut.enabled else '0' }}"});
+      var response = await fetch({{ url_for('recordings.favorite_match')|tojson }}, {method: "POST", body: body});
+      if (response.status !== 204) throw new Error();
+      favoriteNote("{{ '已同时收藏战绩' if shortcut.enabled else '已同时取消战绩收藏' }}");
+    } catch (e) {
+      favoriteNote("未能更新战绩收藏，请刷新后重试。");
+    }
+    this.remove();
+  };
+  {% endif %}
+</script>

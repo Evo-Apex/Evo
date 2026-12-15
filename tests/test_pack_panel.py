@@ -26,8 +26,8 @@ def storage_checks(out, folder):
         conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; PRAGMA user_version = 9;")
     with closing(storage.connect(db)) as conn:
         pack_storage.init_pack_tables(conn)
-        out["v9 升到 v10，保留原有对局，重复建表时保留传家宝列"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        out["v9 升到当前版本，保留原有对局，重复建表时保留传家宝列"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
             and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
             and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
         out["简体、繁体、英语的火花箱名归一，活动箱保留活动名"] = (
@@ -122,14 +122,15 @@ def route_v10_checks(out, folder):
     db = folder / "route-v10.db"
     with closing(storage.connect(db)) as conn:
         storage.insert_match(conn, {"ended_at": "2026-11-07 20:00:00", "kills": 3})
-        conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
+        conn.executescript("ALTER TABLE matches DROP COLUMN favorite; DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
                            "CREATE TABLE match_routes (id INTEGER PRIMARY KEY); PRAGMA user_version = 10;")
     with closing(storage.connect(db)) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         pack_storage.insert_pack_batch(conn, 5, "稀有", recorded_at="2026-12-10 20:00:00")
-        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表，版本号不变，原有对局和路线表都在"] = (
+        out["0.5.5b 路线测试版的 v10 库升级时补建开箱表，原有对局默认未收藏，路线表还在"] = (
             {"pack_batches", "pack_type_counts", "match_routes"} <= tables
-            and conn.execute("PRAGMA user_version").fetchone()[0] == 10
+            and conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
+            and storage.get_match(conn, 1)["favorite"] == 0
             and storage.get_match(conn, 1)["kills"] == 3 and pack_storage.pack_summary(conn)["spark_count"] == 5)
 
 
@@ -140,12 +141,13 @@ def pity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
         out["保底从已确认的常规箱开始累计"] = (
             pack_storage.pack_summary(conn)["spark_count"] == 100)
-    with patch.object(storage, "SCHEMA_VERSION", 11), \
-         patch.dict(storage.MIGRATIONS, {11: [("加列", "matches", "test_v11_col", "TEXT")]}), \
+    future = storage.SCHEMA_VERSION + 1
+    with patch.object(storage, "SCHEMA_VERSION", future), \
+         patch.dict(storage.MIGRATIONS, {future: [("加列", "matches", "test_col", "TEXT")]}), \
          closing(storage.connect(db)) as conn:
-        out["从 v10 打开时实际执行 v11 加列迁移，并更新 user_version"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == 11
-            and any(row["name"] == "test_v11_col" and row["type"] == "TEXT"
+        out["从当前版本打开时实际执行下一版加列迁移，并更新 user_version"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == future
+            and any(row["name"] == "test_col" and row["type"] == "TEXT"
                     for row in conn.execute("PRAGMA table_info(matches)")))
     with closing(storage.connect(db)) as conn:
         drop = pack_storage.insert_pack_batch(conn, 12, "稀有", recorded_at=stamp, heirloom=True)

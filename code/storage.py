@@ -25,7 +25,7 @@ from paths import DB_PATH
 log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.7"
-SCHEMA_VERSION = 10  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
+SCHEMA_VERSION = 11  # 表结构变了就加 1，并在 MIGRATIONS 里写上怎么从旧版本升级
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -56,6 +56,7 @@ COLUMNS = {
     "evidence_path": "TEXT",  # 总结页截图的路径
     "app_version": "TEXT",
     "edited": "TEXT",  # 用户在战绩页改过哪几项（列名，逗号分隔，如 placement,damage；只记改了哪项，不记原来的值）
+    "favorite": "INTEGER NOT NULL DEFAULT 0",  # 战绩收藏，和录像收藏分开
 }
 
 # 账号对照表：一个名字一行，同一个账号的几个名字（改过名）account_id 相同。
@@ -173,6 +174,7 @@ MIGRATIONS = {
     8: [WEAPON_TABLE],  # 2026-10-24 武器：每一段拿在手上的武器（数据页"最常用武器"）
     9: [SEASON_TABLE],  # 2026-11-01 历史赛季：游戏里数据页上每个赛季的合计
     10: [pack_storage.init_pack_tables],  # 开箱流水和各箱型汇总
+    11: [("加列", "matches", "favorite", COLUMNS["favorite"])],
 }
 
 
@@ -253,7 +255,8 @@ def recent_matches(conn, limit=20):
     return conn.execute("SELECT * FROM matches ORDER BY match_id DESC LIMIT ?", (limit,)).fetchall()
 
 
-def _where(mode=None, only_review=False, legend=None, names=None, between=None, *, map_name=None, exclude_note=None):
+def _where(mode=None, only_review=False, legend=None, names=None, between=None, *, map_name=None, exclude_note=None,
+           favorites_only=False):
     """把筛选条件拼成 SQL 的 WHERE 部分。值用 ? 占位，单独传入。
     names：只要这几个玩家名的局（一个账号用过的所有写法，见 accounts 的 raw）；None = 不按账号分。
     between：(开始, 结束) 只要这段时间里结束的局（结束为 None = 到现在；战绩页按赛季筛选，见 seasons.bounds）。
@@ -275,6 +278,8 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None, 
         params.extend(values)
     if only_review:
         clauses.append("needs_review = 1")
+    if favorites_only:
+        clauses.append("favorite = 1")
     if legend:
         clauses.append("legend = ?")
         params.append(legend)
@@ -288,9 +293,10 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None, 
 
 
 def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None,
-                  *, map_name=None, exclude_note=None):
+                  *, map_name=None, exclude_note=None, favorites_only=False):
     """按条件查询，最新的在前。返回 (这一页的记录, 符合条件的总局数)。筛选条件见 _where。"""
-    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note,
+                           favorites_only=favorites_only)
     rows = conn.execute(
         f"SELECT * FROM matches{where} ORDER BY ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
@@ -300,9 +306,10 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
 
 
 def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None,
-                *, map_name=None, exclude_note=None):
+                *, map_name=None, exclude_note=None, favorites_only=False):
     """这一局在同条件列表（按 ended_at DESC, match_id DESC 排）里排第几（从 0 起）；不在结果里返回 None。"""
-    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note)
+    where, params = _where(mode, only_review, legend, names, between, map_name=map_name, exclude_note=exclude_note,
+                           favorites_only=favorites_only)
     row = conn.execute(
         f"SELECT pos FROM ("
         f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"

@@ -339,10 +339,10 @@ def attach_matches(items):
         "SELECT match_id, placement, kills, damage, mode, map, legend, edited, ended_at FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
+    ended_at = [(datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S"), m) for m in rows]  # 点一次星标也要找一遍，别每个录像都重新换算
     for r in items:
         best = None
-        for m in rows:
-            ended = datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S")
+        for ended, m in ended_at:
             if r["started"] <= ended <= r["end"] + MATCH_SLACK:
                 gap = abs((ended - r["end"]).total_seconds())
                 if best is None or gap < best[0]:
@@ -358,17 +358,23 @@ def attach_matches(items):
     return items
 
 
-def match_links(rows):
-    """战绩页：{战绩编号: 录像的 id}（有录像的局）。没打开录像、也没有录像时不扫文件夹，返回 {}。"""
+def _match_recordings():
+    """战绩页的播放和收藏选同一份录像：优先整局，只有高光时选第一段。"""
     if not visible():
         return {}
-    links = {}  # 战绩编号 → (整局排在片段前面、片段按先后, 录像的 id)：有整局去整局，只有高光去第一段
+    links = {}
     for r in attach_matches(entries()):
         if r["match"]:
             rank = (1, r["clip"]["from"]) if r["clip"] else (0, 0)
             if r["match"]["id"] not in links or rank < links[r["match"]["id"]][0]:
-                links[r["match"]["id"]] = (rank, r["id"])
-    return {row["match_id"]: links[row["match_id"]][1] for row in rows if row["match_id"] in links}
+                links[r["match"]["id"]] = (rank, r)
+    return {mid: item for mid, (_, item) in links.items()}
+
+
+def match_links(rows):
+    """战绩页：{战绩编号: 录像的 id}（有录像的局）。"""
+    videos = _match_recordings()
+    return {row["match_id"]: videos[row["match_id"]]["id"] for row in rows if row["match_id"] in videos}
 
 
 def _inside(rid):
@@ -544,13 +550,25 @@ def page():
     items = attach_matches(entries())
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
-    cards, unreadable = _cards(items, favorites_only)
+    cards, unreadable = _cards(items)
+    # 在只看收藏里取消后，刚操作的录像已经不在筛选结果里。
+    changed = session.pop("recording_favorite", None)
+    shortcut = None
+    if changed:
+        card = next((c for c in cards if c["group"] == changed["group"]), None)
+        if card and card["match"] and card["favorite"] == changed["enabled"]:
+            row = storage.get_match(_db(), card["match"]["id"])
+            if row and bool(row["favorite"]) != card["favorite"]:
+                shortcut = {**changed, "match_id": row["match_id"]}
+    if favorites_only:
+        cards = [c for c in cards if c["favorite"]]
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
     shown = [_decorate(c) for c in cards if card_matches(c, cond)]
     total = sum(r["size"] for r in items)
     limit = limit_gb()
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
+                           shortcut=shortcut,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
                            purge=_purge_plan(shown) if filtering(cond) else None,
@@ -713,27 +731,83 @@ def list_back():
     return _list_url(request.form.get("next")) or url_for("recordings.page", favorites=_favorites_filter())
 
 
+def _set_group_favorite(group, enabled, *, match_id=None, remove_owner=None):
+    full = _inside(group)
+    if full is None or not full.parent.parent.is_dir():
+        return False
+    with recorder.library_lock(full):
+        if recorder.group_path(full, highlights.read_meta(full)) != full or not group_files(full):
+            return False
+        if enabled:
+            full.parent.mkdir(exist_ok=True)
+        if remove_owner is not None and recorder.favorite_owner(full) != remove_owner:
+            return False
+        recorder.set_favorite(full, enabled, match_id=match_id)
+        return True
+
+
+def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
+    """只询问这局自动收藏的录像。移除前在锁内再次核对来源。"""
+    try:
+        video = _match_recordings().get(match_id)
+        if expected_id and (video is None or video["id"] != expected_id):
+            return {"warning": "战绩收藏已更新。对应录像已变化，未修改录像收藏。"}
+        if video is None:
+            return {}
+        group = video["group"]
+        if enabled:
+            updated = _set_group_favorite(group, True, match_id=match_id)
+        else:
+            full = _inside(group)
+            if not full or not recorder.is_favorite(full):
+                return {}
+            if recorder.favorite_owner(full) != match_id:
+                return {"kept": video["id"]}
+            if not choice:
+                return {"confirm": video["id"]}
+            updated = (_set_group_favorite(group, True) if choice == "keep" else
+                       _set_group_favorite(group, False, remove_owner=match_id))
+        if not updated:
+            return {"warning": "战绩收藏已更新。录像或收藏状态已变化，请到录像页确认。"}
+    except OSError as e:
+        log.warning("录像：随对局更新收藏失败：%s", e)
+        return {"warning": "战绩收藏已更新，但更新录像收藏失败，请到录像页重试。"}
+    return {}
+
+
 @bp.post("/recordings/favorite")
 def favorite():
     state = request.form.get("favorite")
     if state not in ("0", "1"):
         abort(400)
-    full = _inside(request.form.get("g"))
     back = list_back()  # 星标以后回到同样的筛选（表单带着这一页的网址；没带就照旧的收藏筛选）
     try:
-        if full is not None and full.parent.parent.is_dir():
-            with recorder.library_lock(full):
-                if recorder.group_path(full, highlights.read_meta(full)) == full and group_files(full):
-                    if state == "1":
-                        full.parent.mkdir(exist_ok=True)
-                    recorder.set_favorite(full, state == "1")
-                    return redirect(back)
+        if _set_group_favorite(request.form.get("g"), state == "1"):
+            session["recording_favorite"] = {"group": request.form["g"], "enabled": state == "1"}
+            return redirect(back)
     except OSError as e:
         log.warning("录像：收藏状态保存失败：%s", e)
         flash("没能保存收藏状态，录像目录可能正忙，请稍后重试。", "error")
     else:
         flash("找不到这局录像（可能已经删掉了）。", "error")
     return redirect(back)
+
+
+@bp.post("/recordings/favorite/match")
+def favorite_match():
+    """录像页的快捷操作只改战绩。重新核对录像、关联对局和星标，过期提示不能改错局。"""
+    state = request.form.get("favorite")
+    group = request.form.get("g")
+    mid = request.form.get("match_id", type=int)
+    if state not in ("0", "1") or not mid or not group:
+        abort(400)
+    card = next((c for c in groups(attach_matches(entries())) if c["group"] == group), None)
+    if not card or not card["match"] or card["match"]["id"] != mid:
+        abort(409)
+    if recorder.is_favorite(_full_path(card)) != (state == "1"):
+        abort(409)
+    storage.update_match(_db(), mid, {"favorite": int(state)})
+    return "", 204
 
 
 def _full_path(item):
