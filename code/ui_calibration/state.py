@@ -12,11 +12,11 @@ import paths
 
 from .geometry import bars_to_content_rect, content_rect_to_bars, roi_edge_error
 from .health import CalibrationHealth
-from .models import CalibrationValidationError, packs_rule_fingerprint
+from .models import PAGE_FIELDS, CalibrationValidationError, packs_rule_fingerprint
 from .pack_calibrate import PACK_FIELD_LABELS
 from .profile_store import ProfileStore, _atomic_write
 from .resolver import (PAGE_FINGERPRINTS, count_inapplicable_profiles, detect_target_aspect, is_official_aspect,
-                       matches_profile_aspect, official_regions_fail)
+                       is_user_calibration, matches_profile_aspect, official_regions_fail)
 
 _LOCK = RLock()
 _PAGES = {"summary": "战绩总结页", "pack": "开箱页", "lobby": "大厅", "xp": "经验值页", "hud": "对局界面",
@@ -31,6 +31,12 @@ _PAGE_EVIDENCE = {
     "xp": {"rp_shown", "combat_total", "bonus_total", "placement_total"},
     "hud": {"hud_own_legend"},
 }
+_WIZARD_STEPS = (
+    ("lobby", "进排位大厅", "在排位大厅停几秒"),
+    ("summary", "打 1 把排位", "结算时在总结页多停几秒"),
+    ("xp_hud", "经验值页", "等经验值页数字停下，再回大厅"),
+    ("pack", "开 1 个组合包", "在开包页和奖励页各停几秒"),
+)
 
 
 def page_ready(page, fields):
@@ -90,7 +96,8 @@ def _size(value):
 
 def _clean(value):
     value = value if isinstance(value, dict) else {}
-    state = {name: value.get(name) is True for name in ("onboarding_dismissed", "resolution_changed")}
+    state = {name: value.get(name) is True for name in (
+        "onboarding_dismissed", "resolution_changed", "guided_calibration_active")}
     state.update({name: _size(value.get(name)) for name in ("last_screen_size", "previous_screen_size")})
     language = value.get("screen_language")
     state["screen_language"] = language if language in ("zh-CN", "zh-TW", "en") else None
@@ -146,6 +153,17 @@ def set_onboarding_dismissed(dismissed: bool, state_path=None) -> dict:
         return _save_state(state, path)
 
 
+def set_guided_calibration(active: bool, state_path=None, *, event=None) -> dict:
+    """保存向导进度提示开关 只控制界面展示不改变识别规则"""
+    with _state_write_lock(state_path) as path:
+        value = load_state(path)
+        if value["guided_calibration_active"] == active:
+            return value
+        value["guided_calibration_active"] = active
+        value["last_event"] = event or ("已开启校准向导，请按步骤依次完成" if active else "已结束校准向导")
+        return _save_state(value, path)
+
+
 def _set_resolution(state, screen_size, has_summary, has_pack):
     size = _size(screen_size)
     if size is None:
@@ -198,12 +216,26 @@ def calibration_needed(store, size, aspect, *, health=None) -> bool:
     return bool(size) and official_regions_fail(health or CalibrationHealth(store.root), "summary", tuple(size), aspect)
 
 
+def _ratio_source(label, has_local, pending):
+    if label is None:
+        return "还没检测到游戏画面", "idle"
+    if pending:
+        return f"{label} 还没校准", "pending"
+    if has_local:
+        return f"本机校准（{label}）", "adapted"
+    return f"官方（{label}）", "official"
+
+
 def build_calibration_status(store=None, state_path=None, *, screen_size=None, aspect=None) -> dict:
     """汇总可以启用的已验证区域，以及当前尺寸的引导状态。"""
     state = load_state(state_path)
     store = ProfileStore() if store is None else store
-    current = tuple(screen_size or state["last_screen_size"] or ())
-    effective_aspect = aspect if aspect is not None else state["detected_aspect"]
+    disk_size = tuple(state["last_screen_size"] or ())
+    disk_aspect = state["detected_aspect"]
+    current = tuple(screen_size or disk_size)
+    effective_aspect = aspect if aspect is not None else disk_aspect
+    same_target = (current == disk_size
+                   and (aspect is None or (disk_aspect is not None and abs(effective_aspect - disk_aspect) < 1e-6)))
     unadapted = not is_official_aspect(effective_aspect)
     if effective_aspect is not None:
         _, label, supported = detect_target_aspect(current, runtime_aspect=effective_aspect)
@@ -215,7 +247,12 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
     health = CalibrationHealth(store.root)
     if current == tuple(state["last_screen_size"] or ()) and state["screen_rect"]:
         health.context = state["screen_language"], content_rect_to_bars(current, state["screen_rect"])
+    official_failed = {page for page in (*_PAGE_EVIDENCE, "pack") if current and
+                       official_regions_fail(health, page, current, effective_aspect)}
     sizes = {name: set() for name in _PAGES}
+    local_pages = set()
+    local_core = set()
+    wizard_pack_ready = wizard_reward_ready = False
     pack_any_reward_sizes = set()
     pack_single_ready = False
     pack_reward_missing = missing_pack_reward_labels((), has_batch_label=False)
@@ -243,6 +280,9 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
                 if ((language and language != profile.language)
                         or (rect and roi_edge_error(profile.content_rect, rect) > 2)):
                     continue
+            enabled = page in official_failed or is_user_calibration(profile)
+            if matches_current and enabled and not verified.isdisjoint(PAGE_FIELDS[page]):
+                local_pages.add(page)
             if page in _PAGE_EVIDENCE:
                 # 同一环境下手动框和自动框可互补 不同语言字段不混用
                 group = (page, profile.resolution, profile.language, profile.content_rect)
@@ -250,6 +290,8 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
                 saved.update(verified)
                 if page_ready(page, saved):
                     sizes[page].add(profile.resolution)
+                    if matches_current and enabled:
+                        local_core.add(page)
                 continue
             if page != "pack" or verified.issuperset(PACK_REQUIRED_FIELDS):
                 sizes[page].add(profile.resolution)
@@ -259,6 +301,9 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
                 variants = profile.metadata.get("heirloom_labels")
                 has_batch_label = not isinstance(variants, dict) or "batch" in variants
                 missing = missing_pack_reward_labels(verified, has_batch_label=has_batch_label)
+                if matches_current:
+                    wizard_pack_ready |= verified.issuperset(PACK_REQUIRED_FIELDS)
+                    wizard_reward_ready |= not missing or "pack_single_anchor" in verified
                 if not missing:
                     sizes["pack_reward"].add(profile.resolution)
                 if profile.resolution == current:
@@ -274,7 +319,33 @@ def build_calibration_status(store=None, state_path=None, *, screen_size=None, a
     pending_core_types = [page for page in _PAGE_EVIDENCE if not ready[f"{page}_ready"]]
     needs_ranked_calibration = needed and unadapted and not core_ready
     pack_any_reward_ready = ready["pack_ready"] and current in pack_any_reward_sizes
+    # 官方区域读得出来的画面，记录程序不会去校准（见 live_auto._may_calibrate）：这一步不用做，直接算完成
+    page_done = {page: ready[f"{page}_ready"] or page not in official_failed for page in _PAGE_EVIDENCE}
+    wizard_done = (page_done["lobby"], page_done["summary"], page_done["xp"] and page_done["hud"],
+                   "pack" not in official_failed or (wizard_pack_ready and wizard_reward_ready))
+    current_step = next((index for index, done in enumerate(wizard_done) if not done), None)
+    wizard_completed = current_step is None
+    if state["guided_calibration_active"] and wizard_completed and same_target:
+        auto_event = "校准已完成，向导已自动结束"
+        try:
+            updated = set_guided_calibration(False, state_path, event=auto_event)
+        except OSError:
+            state["guided_calibration_active"] = False
+            state["last_event"] = auto_event
+        else:
+            state["guided_calibration_active"] = updated["guided_calibration_active"]
+            state["last_event"] = updated["last_event"]
+    wizard_needed = bool(current) and not wizard_completed
+    wizard_steps = [{"key": key, "title": title, "detail": detail, "done": wizard_done[index],
+                     "current": index == current_step}
+                    for index, (key, title, detail) in enumerate(_WIZARD_STEPS)]
+    source_label, source_tone = _ratio_source(state["detected_aspect_label"] if effective_aspect is not None else None,
+                                             bool(local_pages),
+                                             unadapted and any(page in official_failed and page not in local_core
+                                                               for page in _PAGE_EVIDENCE))
     return {**state, **ready, "current_screen_size": list(current) or None,
+            "ratio_source_label": source_label, "ratio_source_tone": source_tone,
+            "wizard_steps": wizard_steps, "wizard_completed": wizard_completed, "wizard_needed": wizard_needed,
             "both_ready": not pending, "all_ready": all(ready.values()), "pending_types": pending,
             "core_ready": core_ready, "pack_any_reward_ready": pack_any_reward_ready,
             "pack_single_ready": pack_single_ready, "pack_reward_missing": pack_reward_missing,
