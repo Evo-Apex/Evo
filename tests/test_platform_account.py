@@ -279,14 +279,28 @@ def test_panel_prompt_and_privacy_clear():
         home = client.get("/").text
         idx = home.find('id="h-ask-platform-account"')
         ask_block = home[idx:home.find("</section>", idx)] if idx != -1 else ""
-        checks["首次询问卡片默认关闭文案准确 两个按钮样式相同且无不可逆表述"] = (
+        checks["首次询问卡片默认关闭文案准确 两个按钮样式相同且无专业黑话与不可逆表述"] = (
             idx != -1
             and "默认关闭" in ask_block
-            and "云备份" in ask_block
+            and "登录了 Evo 账户时会跟着云备份上传" in ask_block
+            and "明文 ID" not in ask_block
+            and "哈希值" not in ask_block
             and "不可逆" not in ask_block
             and "btn-primary" not in ask_block
             and ask_block.count('class="btn"') == 2
         )
+
+        # 首次未存绑定时点「暂不开启」不应提示“已清空已保存的平台绑定记录”
+        empty_db = paths.DATA_DIR / "platform-panel-first-no.db"
+        with storage.connect(empty_db):
+            pass
+        with mock.patch.dict(panel_app.app.config, {"DB": empty_db}):
+            first_no = client.post("/settings/platform-account", data={"token": token, "on": "0", "next": "/"},
+                                   follow_redirects=True).text
+        checks["首次点暂不开启不误报已清空绑定记录"] = (
+            platform_account.enabled() is False and "已清空" not in first_no and "暂不开启" in first_no
+        )
+        app_settings.remove(platform_account.SETTING_KEY)
 
         settings_html = client.get("/settings").text
         data_pos = settings_html.find('id="h-data"')
@@ -294,12 +308,14 @@ def test_panel_prompt_and_privacy_clear():
         plat_pos = settings_html.find('id="platform-account"')
         checks["平台账号识别开关位于设置页数据与隐私栏"] = data_pos != -1 and stats_pos != -1 and data_pos < plat_pos < stats_pos
 
-        client.post("/settings/platform-account", data={"token": token, "on": "0", "next": "/settings"})
+        clear_resp = client.post("/settings/platform-account", data={"token": token, "on": "0", "next": "/settings"},
+                                 follow_redirects=True).text
         with storage.connect(db) as conn:
             left_ids = conn.execute("SELECT COUNT(*) FROM account_identities").fetchone()[0]
             left_matches = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
         checks["关闭平台账号开关立即清空已存绑定哈希且保留战绩"] = (
             platform_account.enabled() is False and left_ids == 0 and left_matches == 1
+            and "已录制的录像和历史备份不受影响" in clear_resp
         )
     return checks
 

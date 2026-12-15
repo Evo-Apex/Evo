@@ -406,10 +406,16 @@ def platform_account_setting():
     if raw not in ("0", "1"):
         abort(400)
     on = raw == "1"
+    was_unanswered = platform_account.consent() is None
     platform_account.set_enabled(on)
     if on:
-        flash("已开启自动识别本机 Steam / EA 账号（仅本机只读，哈希存于本地数据库，开启云备份时会随库上传）。", "ok")
+        flash("已开启自动识别本机 Steam / EA 账号（仅本机只读；登录了 Evo 账户时会跟着云备份上传）。", "ok")
     else:
-        game_accounts.clear_identities(db())
-        flash("已关闭自动识别本机 Steam / EA 账号，并清空已保存的平台绑定记录，后续仅按游戏内玩家名区分。", "ok")
+        removed = game_accounts.clear_identities(db())
+        if was_unanswered and removed == 0:
+            flash("好的，暂不开启本机 Steam / EA 账号识别，以后可以在「设置」里打开。", "ok")
+        elif removed > 0:
+            flash("已关闭自动识别本机 Steam / EA 账号，并清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响），后续仅按游戏内玩家名区分。", "ok")
+        else:
+            flash("已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。", "ok")
     return back_to_page()
