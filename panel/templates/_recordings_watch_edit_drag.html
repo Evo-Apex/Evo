@@ -1,4 +1,16 @@
       // ---- 剪辑轨拖拽（空白处拉框选段 / 选中段拖两头或平移） ----
+      // 透明把手热区覆盖事件时，轻点仍定位事件，横向拖动才调整边界。
+      function markUnderHandle(e) {
+        return document.elementsFromPoint(e.clientX, e.clientY).find(function (el) {
+          return el.matches(".rec-mark, .rec-zoom-ev");
+        });
+      }
+      function pendingMark(e) {
+        if (!activeDrag.mark) return false;
+        if (Math.abs(e.clientX - activeDrag.x) < 4) return true;
+        activeDrag.mark = null;
+        return false;
+      }
       function laneTimeAt(x) {
         var r = lane.getBoundingClientRect();
         return Math.max(0, Math.min(1, (x - r.left) / r.width)) * length();
@@ -16,7 +28,7 @@
           if (selected !== idx) { selected = idx; fitView(pieces[idx], false); render(); }
           video.pause();
           lane.setPointerCapture(e.pointerId);
-          activeDrag = { where: "lane", mode: edgeEl.dataset.edge, id: e.pointerId, i: idx, x: e.clientX, t0: t0, orig: pieces[idx].slice(), moved: true };
+          activeDrag = { where: "lane", mode: edgeEl.dataset.edge, id: e.pointerId, i: idx, x: e.clientX, t0: t0, orig: pieces[idx].slice(), moved: true, mark: markUnderHandle(e) };
           return;
         }
         if (cutEl) {
@@ -31,6 +43,7 @@
       });
       lane.addEventListener("pointermove", function (e) {
         if (!activeDrag || activeDrag.where !== "lane" || e.pointerId !== activeDrag.id) return;
+        if (pendingMark(e)) return;
         var t = laneTimeAt(e.clientX), dur = length();
         if (activeDrag.mode === "draw") {
           if (!activeDrag.moved) {
@@ -77,6 +90,7 @@
         if (!activeDrag || activeDrag.where !== "lane" || e.pointerId !== activeDrag.id) return;
         var done = activeDrag;
         activeDrag = null;
+        if (done.mark && e.type === "pointerup") { done.mark.click(); return; }
         if (done.draft) done.draft.remove();
         if (done.mode === "draw") {
           endScrub();
@@ -115,10 +129,11 @@
           t0: zoomTimeAt(e.clientX), orig: pieces[selected].slice(), moved: mode !== "move"
         };
         if (mode !== "move") {
+          activeDrag.mark = markUnderHandle(e);
           video.pause();
           el.classList.add("active");
           zoomSeg.classList.add("dragging");
-          scrubVideo(pieces[selected][mode === "start" ? 0 : 1]);
+          if (!activeDrag.mark) scrubVideo(pieces[selected][mode === "start" ? 0 : 1]);
         }
       }
       handleStart.addEventListener("pointerdown", function (e) { startZoomDrag("start", handleStart, e); });
@@ -129,6 +144,7 @@
         if (!activeDrag || activeDrag.where !== "zoom" || e.pointerId !== activeDrag.id) return;
         var p = selected !== null ? pieces[selected] : null;
         if (!p) return;
+        if (pendingMark(e)) return;
         var t = zoomTimeAt(e.clientX), dur = length();
         if (activeDrag.mode === "move" && !activeDrag.moved) {
           if (Math.abs(e.clientX - activeDrag.x) < 4) return;
@@ -157,6 +173,7 @@
         activeDrag = null;
         done.el.classList.remove("active");
         zoomSeg.classList.remove("dragging", "moving");
+        if (done.mark && e.type === "pointerup") { done.mark.click(); return; }
         if (done.mode === "move" && !done.moved) { jump(done.t0, !video.paused); return; }
         endScrub();
         var p = selected !== null ? pieces[selected] : null;

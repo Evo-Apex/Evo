@@ -245,7 +245,7 @@
             wf.status = "unavailable";
             wf.data = null;
             syncWaveformStatus();
-            paintAllWaveforms();
+            scheduleWaveformPaint();
             return;
           }
           var peaks = wfApi.decodePeaksBase64(data.peaks);
@@ -255,7 +255,7 @@
             wf.status = "unavailable";
             wf.data = null;
             syncWaveformStatus();
-            paintAllWaveforms();
+            scheduleWaveformPaint();
             return;
           }
           wf.data = { peaks: peaks, step: step, duration: isFinite(dur) && dur > 0 ? dur : peaks.length * step };
@@ -269,7 +269,7 @@
           wf.status = "unavailable";
           wf.data = null;
           syncWaveformStatus();
-          paintAllWaveforms();
+          scheduleWaveformPaint();
         });
     }
     function cancelWaveform() {

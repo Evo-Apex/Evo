@@ -24,7 +24,7 @@
         }
         var sum = pieces.reduce(function (a, q) { return a + q[1] - q[0]; }, 0);
         total.textContent = "共 " + pieces.length + " 段 · " + clock(sum);
-        paintEditWaveforms();
+        scheduleWaveformPaint();
       }
 
       function selectPiece(i, seek) {
@@ -76,7 +76,6 @@
           ensureWaveform();
         }
         render();
-        scheduleWaveformPaint();
       }
       // 快捷键 I / O 及“设为当前”按钮：选中某段时直接把起点 / 终点拉到当前播放位置；还没有段时按 I 立即新建一段
       function setInAtPlayhead() {
