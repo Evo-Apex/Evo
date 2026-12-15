@@ -259,7 +259,7 @@ def profile_payload():
     strategy = settings.get("recording_strategy")
     return {**pc_info.profile(), "lang": _feature(game_language), "tz": _feature(tz_minutes),
             "recording": bool(settings.get("recording_enabled")),
-            "rec_strategy": strategy if strategy in ("evo", "obs") else "evo",  # 同 obs_control.strategy
+            "rec_strategy": strategy if strategy in ("evo", "obs", "self") else "evo",  # 同 obs_control.strategy
             "paiquan": _feature(_paiquan_bound), "autostart": _feature(_autostart_on), "source": source_answer()}
 
 
