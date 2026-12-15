@@ -45,7 +45,6 @@ import sys
 import tempfile
 import threading
 import time
-import wave
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
