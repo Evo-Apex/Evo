@@ -66,6 +66,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -847,12 +848,18 @@ def thumb():
 @bp.route("/recordings/waveform")
 def waveform():
     """录像播放页时间轴与快速剪辑的音频峰值包络（recording_waveform.py）：无音轨或异常返回 ok=false，由页面静默降级。"""
+    if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
+        abort(403)
+    request_id = request.args.get("request_id")
+    if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
     path = resolve(request.args.get("v"))
     if path is None:
         abort(404)
     meta = highlights.read_meta(path)
     duration = (meta.get("duration") if isinstance(meta, dict) else None) or recorder.mp4_duration(path) or None
-    data = recording_waveform.get_waveform(path, _ffmpeg(), duration=duration, data_dir=DATA_DIR)
+    data = recording_waveform.get_waveform(path, _ffmpeg(), duration=duration, data_dir=DATA_DIR,
+                                           request_id=request_id)
     resp = jsonify(data)
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -860,14 +867,13 @@ def waveform():
 
 @bp.post("/recordings/waveform/cancel")
 def waveform_cancel():
-    """离页或切录像时主动取消仍在进行的音频波形抽流子进程。"""
-    raw = request.form.get("v")
-    if raw:
-        path = resolve(raw)
-        if path is not None:
-            recording_waveform.cancel(path)
-    else:
-        recording_waveform.cancel()
+    """离页仅撤销该次请求，避免旧页面的延迟通知中断新页面。"""
+    request_id = request.form.get("request_id", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
+    path = resolve(request.form.get("v"))
+    if path is not None:
+        recording_waveform.cancel(path, request_id=request_id)
     return "", 204
 
 

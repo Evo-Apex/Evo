@@ -100,7 +100,7 @@
 {% endmacro %}
   <div class="rec-timeline" id="rec-timeline" data-duration="{{ item.duration }}" data-lead="{{ lead }}"
        data-v="{{ item.id }}" data-token="{{ token }}"
-       data-waveform-url="{{ url_for('recordings.waveform', v=item.id) }}"
+       data-waveform-url="{{ url_for('recordings.waveform', v=item.id, t=token) }}"
        data-waveform-cancel-url="{{ url_for('recordings.waveform_cancel') }}"
        {% if start is not none %}data-start="{{ start }}"{% endif %}>
     <div class="rec-track" id="rec-track">
@@ -194,7 +194,7 @@
     var duration = parseFloat(box.dataset.duration) || 0;
     var wfApi = window.EvoRecordingWaveform || null;
     // 页面级共享波形状态：主时间轴、全片综合剪辑轨与局部微调条共用同一份峰值与未来音频模型叠加层（零重复抽流）
-    var wf = { status: "idle", data: null, overlays: null, candidates: null, abort: null, raf: 0 };
+    var wf = { status: "idle", data: null, overlays: null, candidates: null, request: null, raf: 0 };
     var onWaveformPaint = null, onWaveformStatus = null;
 
     function syncWaveformStatus() {
@@ -233,16 +233,22 @@
       wf.status = "loading";
       syncWaveformStatus();
       var ctrl = typeof AbortController === "function" ? new AbortController() : null;
-      wf.abort = ctrl;
+      // 刷新和前进/后退时，旧页面的取消通知可能比新请求更晚到达。
+      var id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (n) {
+        return n.toString(16).padStart(2, "0");
+      }).join("");
+      var url = new URL(box.dataset.waveformUrl, location.href);
+      url.searchParams.set("request_id", id);
+      wf.request = { id: id, ctrl: ctrl };
       var opts = { headers: { "X-Evo-Fetch": "1" }, cache: "no-store" };
       if (ctrl) opts.signal = ctrl.signal;
-      fetch(box.dataset.waveformUrl, opts)
+      fetch(url, opts)
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
-          if (wf.abort !== ctrl) return;
-          wf.abort = null;
+          if (!wf.request || wf.request.id !== id) return;
+          wf.request = null;
           if (!data || !data.ok) {
-            wf.status = "unavailable";
+            wf.status = data && data.reason === "cancelled" ? "idle" : "unavailable";
             wf.data = null;
             syncWaveformStatus();
             scheduleWaveformPaint();
@@ -264,8 +270,8 @@
           scheduleWaveformPaint();
         })
         .catch(function () {
-          if (wf.abort !== ctrl) return;
-          wf.abort = null;
+          if (!wf.request || wf.request.id !== id) return;
+          wf.request = null;
           wf.status = "unavailable";
           wf.data = null;
           syncWaveformStatus();
@@ -275,18 +281,20 @@
     function cancelWaveform() {
       if (wf.status !== "loading") return;
       wf.status = "idle";
-      var ctrl = wf.abort;
-      wf.abort = null;
+      var id = wf.request.id, ctrl = wf.request.ctrl;
+      wf.request = null;
       if (ctrl) { try { ctrl.abort(); } catch (e) {} }
       syncWaveformStatus();
       if (box.dataset.waveformCancelUrl && navigator.sendBeacon) {
         var body = new FormData();
         body.append("token", box.dataset.token);
         body.append("v", box.dataset.v);
+        body.append("request_id", id);
         try { navigator.sendBeacon(box.dataset.waveformCancelUrl, body); } catch (e) {}
       }
     }
     window.addEventListener("pagehide", cancelWaveform);
+    window.addEventListener("pageshow", function (e) { if (e.persisted) ensureWaveform(); });
     if (typeof ResizeObserver === "function") {
       new ResizeObserver(scheduleWaveformPaint).observe(box);
     } else {

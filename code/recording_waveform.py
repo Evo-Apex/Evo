@@ -519,10 +519,11 @@ def _is_no_audio_stderr(stderr_text):
 
 
 class _Job:
-    __slots__ = ("key", "cancelled", "done", "proc", "result")
+    __slots__ = ("key", "cancelled", "done", "proc", "result", "subscribers")
 
     def __init__(self, key):
         self.key = key
+        self.subscribers = set()
         self.cancelled = threading.Event()
         self.done = threading.Event()
         self.proc = None
@@ -537,14 +538,20 @@ class WaveformExtractor:
         self._active = None
         self._popen = popen or subprocess.Popen
 
-    def cancel(self, video=None, wait=False, wait_timeout=2.0):
-        """取消正在运行的抽流进程；指定 video 时仅取消匹配该录像的任务。"""
+    def cancel(self, video=None, wait=False, wait_timeout=2.0, *, request_id=None):
+        """页面只取消自己的请求。删除录像和进程退出不传 request_id，强制停止整个任务。"""
         target_key = _video_key(video) if video is not None else None
         job = None
         proc = None
         with self._lock:
             active = self._active
             if active is not None and (target_key is None or active.key == target_key):
+                if request_id is not None:
+                    if request_id not in active.subscribers:
+                        return False
+                    active.subscribers.remove(request_id)
+                    if active.subscribers:
+                        return True
                 active.cancelled.set()
                 job = active
                 proc = active.proc
@@ -562,6 +569,7 @@ class WaveformExtractor:
         data_dir=None,
         timeout=DEFAULT_TIMEOUT,
         max_bytes=CACHE_MAX_BYTES,
+        request_id=None,
     ):
         """优先命中磁盘缓存，未命中时用 ffmpeg 管道流式计算并写缓存。"""
         video = Path(video)
@@ -592,6 +600,8 @@ class WaveformExtractor:
                 job = _Job(key)
                 self._active = job
                 is_owner = True
+            # 没有编号的本地调用也要等到结果，不能被网页的离页通知取消。
+            job.subscribers.add(request_id)
 
         if old_proc is not None:
             _kill_proc(old_proc)
@@ -668,7 +678,8 @@ _EXTRACTOR = WaveformExtractor()
 atexit.register(_EXTRACTOR.cancel)
 
 
-def get_waveform(video, ffmpeg, duration=None, data_dir=None, timeout=DEFAULT_TIMEOUT, max_bytes=CACHE_MAX_BYTES):
+def get_waveform(video, ffmpeg, duration=None, data_dir=None, timeout=DEFAULT_TIMEOUT, max_bytes=CACHE_MAX_BYTES,
+                 *, request_id=None):
     """获取录像的音频峰值包络（优先读本地缓存，未命中则流式提取）。"""
     return _EXTRACTOR.get_or_extract(
         video,
@@ -677,12 +688,13 @@ def get_waveform(video, ffmpeg, duration=None, data_dir=None, timeout=DEFAULT_TI
         data_dir=data_dir,
         timeout=timeout,
         max_bytes=max_bytes,
+        request_id=request_id,
     )
 
 
-def cancel(video=None):
-    """取消当前活跃的波形提取子进程；传入 video 时只取消该录像。"""
-    return _EXTRACTOR.cancel(video)
+def cancel(video=None, *, request_id=None):
+    """撤销单个请求，或由本地调用者停止整个任务。"""
+    return _EXTRACTOR.cancel(video, request_id=request_id)
 
 
 def delete_cache(video, data_dir=None):

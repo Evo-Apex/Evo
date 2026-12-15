@@ -5,9 +5,7 @@
   <section class="rec-edit" id="rec-edit" aria-labelledby="h-edit" hidden
            data-keys="{{ edit.keyframes | tojson | forceescape }}" data-suggested="{{ edit.suggested | tojson | forceescape }}"
            data-max="{{ edit.max_pieces }}" data-min="{{ edit.min_seconds }}" data-v="{{ item.id }}"
-           data-action="{{ url_for('recordings.save_edit', **list_args) }}" data-token="{{ token }}"
-           data-waveform-url="{{ url_for('recordings.waveform', v=item.id) }}"
-           data-waveform-cancel-url="{{ url_for('recordings.waveform_cancel') }}">
+           data-action="{{ url_for('recordings.save_edit', **list_args) }}" data-token="{{ token }}">
     <div class="rec-edit-head">
       <div>
         <h3 id="h-edit">快速剪辑</h3>

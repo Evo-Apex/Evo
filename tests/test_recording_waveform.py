@@ -267,13 +267,31 @@ def test_concurrency_and_cancel(tmp):
 
     ext = recording_waveform.WaveformExtractor(popen=popen_sf)
     res_list = [None, None]
-    t1 = threading.Thread(target=lambda: res_list.__setitem__(0, ext.get_or_extract(va, "fake-ffmpeg", data_dir=data_dir)))
+
+    def run_request(i):
+        res_list[i] = ext.get_or_extract(va, "fake-ffmpeg", data_dir=data_dir, request_id=str(i))
+
+    t1 = threading.Thread(target=run_request, args=(0,))
     t1.start()
-    started.wait(timeout=2.0)
-    t2 = threading.Thread(target=lambda: res_list.__setitem__(1, ext.get_or_extract(va, "fake-ffmpeg", data_dir=data_dir)))
-    t2.start()
-    time.sleep(0.05)
-    release.set()
+    assert started.wait(timeout=2.0)
+    # 确定新页面已经加入同一任务后，再模拟旧页面延迟到达的离页通知。
+    waiting = threading.Event()
+    done = ext._active.done
+    wait_done = done.wait
+
+    def notify_wait(timeout):
+        waiting.set()
+        return wait_done(timeout)
+
+    t2 = threading.Thread(target=run_request, args=(1,))
+    with mock.patch.object(done, "wait", side_effect=notify_wait):
+        t2.start()
+        try:
+            assert waiting.wait(timeout=2.0)
+            removed = ext.cancel(va, request_id="0")
+            repeated = ext.cancel(va, request_id="0")
+        finally:
+            release.set()
     t1.join(timeout=2.0)
     t2.join(timeout=2.0)
     out["并发 single-flight：同录像并发请求仅启动 1 次 ffmpeg 且共享结果"] = (
@@ -281,6 +299,10 @@ def test_concurrency_and_cancel(tmp):
         and res_list[0] is not None and res_list[0]["ok"] is True
         and res_list[1] is not None and res_list[1]["ok"] is True
         and res_list[0]["peaks"] == res_list[1]["peaks"]
+    )
+
+    out["刷新同一录像：旧页面迟到或重复的取消通知不影响新页面"] = (
+        removed and not repeated and not spawns[0].killed.is_set() and res_list[1]["ok"]
     )
 
     # 2) 单槽位抢占：切到录像 B 时立刻 kill 正在算的录像 A，A 不写脏缓存
@@ -348,11 +370,13 @@ def test_concurrency_and_cancel(tmp):
 
     ext4 = recording_waveform.WaveformExtractor(popen=popen_cancel)
     res_c = {}
-    tc = threading.Thread(target=lambda: res_c.update(ext4.get_or_extract(va, "fake-ffmpeg", data_dir=data_dir)))
+    tc = threading.Thread(target=lambda: res_c.update(
+        ext4.get_or_extract(va, "fake-ffmpeg", data_dir=data_dir, request_id="new")))
     tc.start()
     started_c.wait(timeout=2.0)
     wrong_cancel = ext4.cancel(vb)
-    right_cancel = ext4.cancel(va, wait=True)
+    stale_cancel = ext4.cancel(va, request_id="old")
+    right_cancel = ext4.cancel(va, wait=True, request_id="new")
     tc.join(timeout=2.0)
 
     ext_to = recording_waveform.WaveformExtractor(
@@ -364,7 +388,7 @@ def test_concurrency_and_cancel(tmp):
 
     out["显式取消 / 超时 / 无 ffmpeg / 文件缺失：均安全终止并静默降级"] = (
         wrong_cancel is False
-        and right_cancel is True
+        and stale_cancel is False and right_cancel is True
         and proc_c_holder[0].killed.is_set()
         and res_c.get("reason") == "cancelled"
         and res_to.get("ok") is False and res_to.get("reason") == "timeout"
@@ -695,31 +719,38 @@ def test_panel_integration(tmp):
                 and 'id="rec-zoom-wf"' in html_text
                 and 'id="rec-wf-status"' in html_text
                 and 'id="rec-zoom-wf-status"' in html_text
-                and "/recordings/waveform" in html_text
+                and re.search(r'data-waveform-url="[^"]*\bt=' + re.escape(token), html_text)
                 and "/recordings/waveform/cancel" in html_text
             )
 
             # 2) GET /recordings/waveform 正常返回 + Cache-Control: no-store + 越权拒访
+            request_id = "a" * 32
             with mock.patch.object(
                 recording_waveform, "get_waveform",
                 return_value={"ok": True, "step": 0.05, "duration": 120.0, "peaks": fake_peaks, "cached": False},
-            ):
-                r_wf = client.get(f"/recordings/waveform?v={vid}", headers=headers)
-                r_bad = client.get("/recordings/waveform?v=../settings.json", headers=headers)
+            ) as get_waveform:
+                denied = client.get(f"/recordings/waveform?v={vid}", headers=headers)
+                r_wf = client.get(f"/recordings/waveform?v={vid}&t={token}&request_id={request_id}", headers=headers)
+                r_bad = client.get(f"/recordings/waveform?v=../settings.json&t={token}", headers=headers)
             wf_json = r_wf.get_json() if r_wf.status_code == 200 else {}
             out["面板集成：/recordings/waveform 返回峰值 JSON（no-store）并拦截路径穿越"] = (
                 r_wf.status_code == 200
                 and r_wf.headers.get("Cache-Control") == "no-store"
                 and wf_json.get("ok") is True and wf_json.get("peaks") == fake_peaks
+                and denied.status_code == 403 and get_waveform.call_count == 1
+                and get_waveform.call_args.kwargs["request_id"] == request_id
                 and r_bad.status_code == 404
             )
 
             # 3) POST /recordings/waveform/cancel 校验 CSRF token 并转发取消
             with mock.patch.object(recording_waveform, "cancel", return_value=True) as m_cancel:
                 r_no_tok = client.post("/recordings/waveform/cancel", data={"v": vid}, headers=headers)
-                r_ok = client.post("/recordings/waveform/cancel", data={"token": token, "v": vid}, headers=headers)
-            out["面板集成：/recordings/waveform/cancel 无口令返回 403，带口令返回 204 并调用取消"] = (
-                r_no_tok.status_code == 403 and r_ok.status_code == 204 and m_cancel.call_count == 1
+                form = {"token": token, "v": vid}
+                missing = client.post("/recordings/waveform/cancel", data=form, headers=headers)
+                r_ok = client.post("/recordings/waveform/cancel", data={**form, "request_id": request_id}, headers=headers)
+            out["面板集成：取消必须带口令与请求编号，只撤销指定页面的请求"] = (
+                r_no_tok.status_code == 403 and missing.status_code == 400 and r_ok.status_code == 204
+                and m_cancel.call_args_list == [mock.call(video.resolve(), request_id=request_id)]
             )
 
             # 4) 删除录像同步清理对应波形缓存
