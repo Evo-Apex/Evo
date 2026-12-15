@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
 
 import calibration
+import modes
 import panel_recordings
 import screenshots
 import seasons
@@ -314,13 +315,25 @@ def update(match_id):
         fields["evidence_path"] = None
     storage.update_match(db(), match_id, fields)
     flash(f"已保存第 {match_id} 号对局" + ("，截图已删除" if deleted else ""), "ok")
-    # 正按传奇筛选、保存后这一局已经不是那个传奇了（改了传奇）：回到全部传奇、展开这一局（不带 page，自动翻到它在的那一页），
-    # 免得跳回一个空列表（2026-12-14 实测：筛"恶灵"只有一局，改成别的传奇保存后列表空了）。
-    # 按保存后的传奇判断、不按"这次改没改"：双击保存时第二次请求里传奇已经是新的了，也要跳对
-    shown = dict(parse_qsl(request.form.get("next", "").partition("?")[2])).get("legend")
-    if shown and fields.get("legend", row["legend"]) != shown:
-        return back_to_list(legend=None, page=None, open=match_id)
+    gone = outdated_filters({**dict(row), **fields})
+    if gone:
+        return back_to_list(**dict.fromkeys(gone), page=None, open=match_id)
     return back_to_list()
+
+
+def outdated_filters(row):
+    """保存以后，列表正按哪几项（传奇、地图、模式）筛、这一局（row：保存后的值）已经对不上了：去掉这几项再回列表、展开这一局
+    （不带 page，自动翻到它在的那一页），免得跳回一个空列表或者找不到刚改的局（2026-12-14 实测：筛"恶灵"只有一局，改成别的传奇
+    保存后列表空了）。按保存后的值判断、不按"这次改没改"：双击保存时第二次请求里已经是新的值了，也要跳对。
+    只看待确认、只补"地图未知"的局时照旧留着筛选：这两种本来就是改好一局少一局，接着改下一局。"""
+    shown = dict(parse_qsl(request.form.get("next", "").partition("?")[2]))
+    if shown.get("review") == "1":
+        return []
+    now = {"legend": row["legend"], "map": row["map"] or UNKNOWN_MAP_FILTER, "mode": modes.group(row["mode"])}
+    gone = [key for key, value in now.items() if shown.get(key) and shown[key] != value]
+    if "mode" in gone and shown["mode"] not in MODES:  # 网址里不认识的模式本来就当作没筛
+        gone.remove("mode")
+    return [] if gone == ["map"] and shown["map"] == UNKNOWN_MAP_FILTER else gone
 
 
 @routes.post("/matches/<int:match_id>/delete")

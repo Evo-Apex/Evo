@@ -267,6 +267,20 @@ def panel_checks():
     twice = client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "legend": "幻象",
                                                          "next": f"/matches?legend=恶灵&open={bare}"})
     twice_args = parse_qs(urlsplit(twice.headers.get("Location", "")).query)
+    # 几个筛选叠着：传奇、地图都改了，两项筛选都去掉；只改地图也一样；只看待确认、只看"地图未知"时留着筛选，接着改下一局
+    def jump(query, **changed):
+        place = client.post(f"/matches/{bare}/update", data={"token": token, **legend_form, "next": f"/matches?{query}&open={bare}", **changed})
+        return parse_qs(urlsplit(place.headers.get("Location", "")).query)
+
+    storage.update_match(conn, bare, {"legend": "恶灵", "map": "残月", "mode": "ranked"})
+    both_args = jump("legend=恶灵&map=残月&stats=1&page=1", legend="幻象", map="风暴点", mode="ranked")
+    map_args = jump("legend=幻象&map=风暴点&page=1", legend="幻象", map="残月", mode="ranked")
+    mode_args = jump("mode=ranked&map=残月", legend="幻象", map="残月", mode="pubs")
+    storage.update_match(conn, bare, {"legend": "恶灵", "map": None})
+    todo_args = [jump("review=1&legend=恶灵", legend="幻象", map="", mode="pubs"),
+                 jump(f"map={panel_matches.UNKNOWN_MAP_FILTER}", legend="幻象", map="残月", mode="pubs")]
+    storage.update_match(conn, bare, {"map": None})
+    unknown_args = jump(f"legend=恶灵&map={panel_matches.UNKNOWN_MAP_FILTER}", legend="幻象", map="", mode="pubs")
     # 过期的表单：打开表单时传奇还没认出来，记录程序回大厅时才认出；玩家只改了击杀，表单里的"未识别"不能把它清掉
     late = add()
     late_page = get(f"/matches?open={late}&detail=1")
@@ -333,6 +347,14 @@ def panel_checks():
             and "没有符合条件的对局" in empty_filter_page,
         "双击保存（第二次请求时传奇已经改好了）：也回到全部传奇、展开这一局":
             "legend" not in twice_args and twice_args.get("open") == [str(bare)],
+        "传奇、地图、模式几个筛选叠着，改了哪几项就去掉哪几项、展开这一局（不带页码），没改的筛选留着":
+            (both_args, map_args, mode_args) == ({"stats": ["1"], "open": [str(bare)]},
+                                                 {"legend": ["幻象"], "open": [str(bare)]},
+                                                 {"map": ["残月"], "open": [str(bare)]})
+            and unknown_args == {"map": [panel_matches.UNKNOWN_MAP_FILTER], "open": [str(bare)]},
+        "只看待确认、只看\"地图未知\"时改好一局：筛选留着，接着改下一局":
+            todo_args == [{"review": ["1"], "legend": ["恶灵"], "open": [str(bare)]},
+                          {"map": [panel_matches.UNKNOWN_MAP_FILTER], "open": [str(bare)]}],
         "修改表单记着打开时的传奇；没动传奇时不写，打开表单后记录程序才认出的传奇不会被\"未识别\"清掉":
             f'name="legend_was" value=""' in late_page
             and (late_row["legend"], late_row["kills"], late_row["edited"]) == ("恶灵", 9, "kills"),
