@@ -34,6 +34,7 @@ from ui_calibration.pack_calibrate import PACK_FIELD_LABELS
 from ui_calibration.profile_store import MAX_IMPORT_BYTES
 from ui_calibration.resolver import (OFFICIAL_PAGE_BOXES, PAGE_FINGERPRINTS, base_transform, matches_environment,
                                      with_derived_teammates)
+from ui_calibration.state import set_guided_calibration
 
 bp = Blueprint("ui_calibration", __name__, url_prefix="/tools/ui-calibration")
 api = Blueprint("ui_calibration_api", __name__, url_prefix="/api/ui-calibration")
@@ -132,6 +133,19 @@ def onboarding_dismiss():
     if type(dismissed) is not bool:
         return _error("dismissed 必须是布尔值")
     set_onboarding_dismissed(dismissed)
+    return onboarding_status()
+
+
+@api.post("/start-auto-calibration")
+def start_auto_calibration():
+    if build_calibration_status()["wizard_needed"]:
+        set_guided_calibration(True)
+    return onboarding_status()
+
+
+@api.post("/stop-auto-calibration")
+def stop_auto_calibration():
+    set_guided_calibration(False)
     return onboarding_status()
 
 

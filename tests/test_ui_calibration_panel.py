@@ -45,6 +45,8 @@ REAL_CALIBRATION_NEEDED = state.calibration_needed
 URL = "/tools/ui-calibration"
 ONBOARDING_STATUS = "/api/ui-calibration/onboarding-status"
 ONBOARDING_DISMISS = "/api/ui-calibration/onboarding-dismiss"
+WIZARD_START = "/api/ui-calibration/start-auto-calibration"
+WIZARD_STOP = "/api/ui-calibration/stop-auto-calibration"
 ROOT = CODE.parent
 STATIC = ROOT / "panel" / "static"
 SIZE = (1920, 1080)
@@ -197,6 +199,129 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("data-cal-res-alert", watch)
         self.assertNotIn("calibration_notices.js", watch)
 
+    def test_guided_calibration_endpoints_progress_and_review_rules(self):
+        from ui_calibration.health import FAILURE_THRESHOLD, CalibrationHealth
+
+        store = ProfileStore()
+        for route in (WIZARD_START, WIZARD_STOP):
+            for data in ({}, {"token": "错误"}):
+                self.assertEqual(self.client.post(route, data=data).status_code, 403)
+            self.assertEqual(self.client.get(route).status_code, 405)
+
+        with patch.object(state, "calibration_needed", REAL_CALIBRATION_NEEDED):
+            idle = self.onboarding_status()
+            self.assertEqual((idle["ratio_source_tone"], idle["ratio_source_label"]), ("idle", "还没检测到游戏画面"))
+            self.assertFalse(idle["wizard_needed"])
+            self.assertIn('data-cal-center-aspect>还没检测到游戏画面<', self.client.get(URL).get_data(as_text=True))
+
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            official = self.onboarding_status()
+            self.assertEqual((official["ratio_source_tone"], official["ratio_source_label"]), ("official", "官方（16:9）"))
+            self.assertFalse(official["wizard_needed"])
+            html = self.client.get(URL).get_data(as_text=True)
+            self.assertIn("<dt>识别区域</dt>", html)
+            self.assertIn('data-cal-center-aspect>官方（16:9）<', html)
+            self.assertIn("开始校准向导", html)
+            self.assertNotIn(">自动校准</button>", html.split("</header>", 2)[1])
+            self.assertRegex(html, r'<form class="ui-cal-local-cta"[^>]+hidden>')
+            # 官方区域正常时不开启向导
+            self.assertFalse(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+
+            # 未适配比例时出现向导入口且不改变官方识别优先级
+            size_3_2, ratio_3_2 = (1920, 1280), 3 / 2
+            state.record_resolution_seen(size_3_2, has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
+            pending_status = self.onboarding_status()
+            self.assertEqual((pending_status["ratio_source_tone"], pending_status["ratio_source_label"]),
+                             ("pending", "3:2 还没校准"))
+            self.assertTrue(pending_status["wizard_needed"])
+            for page in ("lobby", "summary", "xp", "hud"):
+                self.save_auto_profile(page, size_3_2, aspect=ratio_3_2)
+            adapted_3_2 = self.onboarding_status()
+            self.assertEqual((adapted_3_2["ratio_source_tone"], adapted_3_2["ratio_source_label"]),
+                             ("adapted", "本机校准（3:2）"))
+
+            # 切回 16:9 并模拟官方区域连续读不出来
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            self.save_auto_profile("lobby", SIZE)
+            self.assertEqual(self.onboarding_status()["ratio_source_label"], "官方（16:9）")
+            health = CalibrationHealth(store.root)
+            for _ in range(FAILURE_THRESHOLD):
+                health.note_official("summary", SIZE, 16 / 9, False)
+            failed_status = self.onboarding_status()
+            self.assertTrue(failed_status["wizard_needed"])
+            self.assertEqual(failed_status["ratio_source_label"], "官方（16:9）")
+            html = self.client.get(URL).get_data(as_text=True)
+            self.assertNotRegex(html, r'<form class="ui-cal-local-cta"[^>]+hidden>')
+
+            # 向导步骤文案为大白话 且 0 步时显示 0 / 4 并隐藏空进度条
+            state.record_resolution_seen((2560, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            for _ in range(FAILURE_THRESHOLD):
+                health.note_official("summary", (2560, 1440), 16 / 9, False)
+            started = self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]
+            self.assertTrue(started["guided_calibration_active"])
+            self.assertEqual(started["last_event"], "已开启校准向导，请按步骤依次完成")
+            self.assertEqual([(item["key"], item["title"], item["detail"]) for item in started["wizard_steps"]], [
+                ("lobby", "进排位大厅", "在排位大厅停几秒"),
+                ("summary", "打 1 把排位", "结算时在总结页多停几秒"),
+                ("xp_hud", "经验值页", "等经验值页数字停下，再回大厅"),
+                ("pack", "开 1 个组合包", "在开包页和奖励页各停几秒"),
+            ])
+            page = self.client.get(URL).get_data(as_text=True)
+            wizard_html = re.search(r'<div class="ui-cal-wizard"[^>]+id="ui-cal-wizard".*?</form>\s*</div>', page, re.S)[0]
+            self.assertIn('data-cal-wizard-count>0 / 4<', wizard_html)
+            self.assertIn('max="4" value="0" hidden', wizard_html)
+            self.assertIn("结束向导", wizard_html)
+            self.assertNotIn("收起向导", wizard_html)
+            for banned in ("本机校准大厅", "留帧", "补录读数"):
+                self.assertNotIn(banned, wizard_html)
+
+            # 向导开启时官方先读规则不变 16:9 自动配置不抢到官方区域前面
+            resolver = RoiResolver(store, official_first=True)
+            self.assertFalse(hasattr(resolver, "auto_profiles_enabled"))
+            self.assertFalse(resolver.resolve_lobby(SIZE, "en", 16 / 9).active)
+            self.assertFalse(resolver.may_calibrate("lobby", SIZE, 16 / 9))
+
+            # 手动结束向导同步更新最近状态文案
+            stopped = self.result(self.client.post(WIZARD_STOP, data={"token": self.token}))["status"]
+            self.assertFalse(stopped["guided_calibration_active"])
+            self.assertEqual(stopped["last_event"], "已结束校准向导")
+
+            # 完成全部 4 步后自动结束向导 且重读状态不再残留开启
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            for page_name in ("summary", "xp", "hud", "pack"):
+                self.save_auto_profile(page_name, SIZE)
+            pack, = [p for p in store.list_profiles("pack") if p.resolution == SIZE]
+            single = replace(pack.fields["pack_button"], field="pack_single_anchor")
+            store.save(replace(pack, fields={**pack.fields, single.field: single}))
+            completed = self.onboarding_status()
+            self.assertTrue(completed["wizard_completed"])
+            self.assertFalse(completed["guided_calibration_active"])
+            self.assertFalse(completed["wizard_needed"])
+            self.assertFalse(state.load_state()["guided_calibration_active"])
+            self.assertEqual(completed["last_event"], "已完成全部 4 步，已自动结束校准向导")
+            self.assertIn('data-cal-center-wizard hidden', self.client.get(URL).get_data(as_text=True))
+
+    def test_960_header_layout_and_annotated_download_only_ui_contract(self):
+        css = (STATIC / "ui_calibration.css").read_text(encoding="utf-8")
+        self.assertIn(".ui-cal-local-envs", css)
+        self.assertIn(".ui-cal-local-cta", css)
+        self.assertIn("@container page (max-width: 760px)", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) auto", css)
+        self.assertIn("var(--accent)", css)
+        self.assertIn("var(--p1-fg)", css)
+        html = self.client.get(URL).get_data(as_text=True)
+        self.assertIn("按 Ctrl+V 粘贴剪贴板图片", html)
+        self.assertIn('id="ui-cal-save-annotated" disabled>保存标注图', html)
+        bootstrap = json.loads(re.search(r'<script type="application/json" id="ui-cal-bootstrap">(.*?)</script>',
+                                         html, re.S)[1])
+        self.assertNotIn("saveAnnotated", bootstrap["urls"])
+
     def test_dismiss_onboarding_requires_csrf_and_persists(self):
         for fields in ({}, {"token": "wrong"}):
             denied = self.client.post(ONBOARDING_DISMISS, data=fields)
@@ -344,7 +469,7 @@ class PanelTests(unittest.TestCase):
         self.assertIn('data-cal-core-pending="lobby" hidden', banner)
         self.assertIn('data-cal-core-pending="summary">总结页', banner)
         self.assertNotIn('data-cal-onboarding', html)
-        self.assertIn('data-cal-center-aspect>非官方比例 16:11<', html)
+        self.assertIn('data-cal-center-aspect>16:11 还没校准<', html)
         self.save_auto_profile("hud", size, aspect=ratio)
         self.assertTrue(self.onboarding_status()["prompt_pack_after_match"])
         for page in ("summary", "xp"):
@@ -388,10 +513,28 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
         '[data-cal-center-reward-detail]': detail }[selector]) });
   });
   const centerEvent = { textContent: '' };
-  const centerAspect = node({ textContent: '', classList: classList() });
+  const centerAspect = node({ textContent: '', parentElement: { dataset: {} } });
+  const wizardRows = ['lobby', 'summary', 'xp_hud', 'pack'].map((calWizardStep) => {
+    const check = node(), attrs = new Map();
+    return node({ dataset: { calWizardStep }, check, attrs, classList: classList(),
+      querySelector: () => check, setAttribute: (key, value) => attrs.set(key, value),
+      removeAttribute: (key) => attrs.delete(key) });
+  });
+  const complete = node(), count = { textContent: '' }, bar = { value: 0, max: 4, hidden: false }, wizardError = node();
+  const wizard = node({ hidden: true, querySelectorAll: () => wizardRows,
+    querySelector: (selector) => ({ '[data-cal-wizard-progress]': bar, '[data-cal-wizard-count]': count,
+      '[data-cal-wizard-complete]': complete }[selector]) });
+  function wizardButton(action) {
+    const button = node({ setAttribute: () => {}, focus: () => { document.activeElement = button; } });
+    button.form = { action, hidden: false, addEventListener(event, callback) { assert.equal(event, 'submit'); this.submit = callback; } };
+    return button;
+  }
+  const start = wizardButton('/start'), stop = wizardButton('/stop'), posts = [];
   const center = hasCenter ? node({
+    focus: () => { document.activeElement = center; },
     querySelector: (selector) => ({ '[data-cal-center-event]': centerEvent, '[data-cal-center-resolution]': resolution,
-      '[data-cal-center-aspect]': centerAspect }[selector]),
+      '[data-cal-center-aspect]': centerAspect, '[data-cal-center-wizard]': wizard, '[data-cal-wizard-error]': wizardError,
+      '[data-cal-start-wizard]': start, '[data-cal-stop-wizard]': stop }[selector]),
     querySelectorAll: () => centerPages,
   }) : null;
   const aspectLabel = { textContent: '' };
@@ -403,6 +546,7 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   const aspectTemplate = { content: { firstElementChild: { cloneNode: () => aspectAlert } } };
   const notices = {
     dataset: { calStatusUrl: '/status' },
+    toggleAttribute: () => {},
     parentElement: { querySelector: () => center },
     querySelector: (selector) => ({ '[data-cal-onboarding]': onboarding, '[data-cal-res-alert]': alert,
       '[data-cal-pack-prompt]': packPrompt,
@@ -417,10 +561,17 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
     addEventListener: (event, callback) => { assert.equal(event, 'visibilitychange'); visibilityChanged = callback; },
   };
   runInNewContext(script, {
-    document, AbortController, matchMedia: () => ({ matches: true }),
+    document, AbortController, URLSearchParams, FormData: class extends Map {
+      constructor() { super([['token', 'test-token']]); }
+    }, matchMedia: () => ({ matches: true }),
     setTimeout: (callback, delay) => { assert.equal(delay, 5000); timer = callback; return 1; },
     clearTimeout: () => { timer = undefined; },
-    fetch: async (url) => {
+    fetch: async (url, options) => {
+      if (options.method === 'POST') {
+        assert.equal(options.body.get('token'), 'test-token');
+        posts.push(url);
+        return { ok: Boolean(status), json: async () => ({ ok: true, status }) };
+      }
       assert.equal(url, '/status');
       requests += 1;
       return { ok: true, json: async () => ({ ok: true, status }) };
@@ -434,8 +585,13 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
     assert.equal(typeof timer, 'function');
     await timer();
   }
+  const submit = (button, nextStatus) => {
+    status = nextStatus;
+    return button.form.submit({ preventDefault() {} });
+  };
   return { onboarding, alert, packPrompt, steps, resolution, pending, centerPages, centerAspect, centerEvent, poll, setVisibility,
-    aspectAlert, aspectLabel, pendingCore,
+    aspectAlert, aspectLabel, pendingCore, wizardRows, wizard, wizardError, complete, count, bar, start, stop, posts, submit, center,
+    focused: () => document.activeElement,
     polling: () => Boolean(timer), requests: () => requests };
 }
 
@@ -488,7 +644,10 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   assert.equal(switchedAspect.aspectAlert.isConnected, true);
 
   const center = openPage(false, true);
-  await center.poll({ ...finished, lobby_sizes: [[2560, 1440]], xp_sizes: [[1920, 1080]], lobby_ready: true,
+  const wizardSteps = ['lobby', 'summary', 'xp_hud', 'pack'].map((key, index) => ({ key, current: index === 0, done: false }));
+  const pendingSource = { ratio_source_label: '16:11 还没校准', ratio_source_tone: 'pending', wizard_needed: true };
+  await center.poll({ ...finished, ...pendingSource, wizard_steps: wizardSteps,
+    lobby_sizes: [[2560, 1440]], xp_sizes: [[1920, 1080]], lobby_ready: true,
     hud_sizes: [[1920, 1080], [2560, 1440]], pack_reward_sizes: [], last_event: '已保存大厅校准',
     pack_single_ready: true, pack_reward_ready: false, pack_reward_missing: ['奖励货币'],
     detected_aspect_label: '16:11', official_aspect_supported: false });
@@ -503,16 +662,49 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   assert.equal(reward.detail.textContent, '缺：奖励货币');
   assert.equal(reward.detail.title, '缺：奖励货币');
   assert.equal(reward.detail.hidden, false);
-  assert.equal(center.centerAspect.textContent, '非官方比例 16:11');
+  assert.equal(center.centerAspect.textContent, '16:11 还没校准');
+  assert.equal(center.centerAspect.parentElement.dataset.ratioTone, 'pending');
   assert.equal(center.centerEvent.textContent, '已保存大厅校准');
-  await center.poll({ ...finished, detected_aspect_label: '16:9', official_aspect_supported: true,
-    pack_single_ready: true, pack_reward_ready: true, pack_reward_missing: [] });
+  assert.equal(center.count.textContent, '0 / 4');
+  assert.equal(center.bar.hidden, true);
+  assert.equal(center.start.form.hidden, false);
+  const official = { ...finished, ratio_source_label: '官方（16:9）', ratio_source_tone: 'official',
+    wizard_needed: false, pack_single_ready: true, pack_reward_ready: true, pack_reward_missing: [], wizard_steps: wizardSteps };
+  await center.poll(official);
   assert.equal(reward.badge.textContent, '已校准');
   assert.equal(reward.classList.has('is-ready'), true);
   assert.equal(reward.detail.hidden, true);
   assert.equal(reward.detail.title, '');
-  assert.equal(center.centerAspect.textContent, '官方已适配');
-  assert.equal(center.centerAspect.classList.has('is-ready'), true);
+  assert.equal(center.centerAspect.textContent, '官方（16:9）');
+  assert.equal(center.centerAspect.parentElement.dataset.ratioTone, 'official');
+  assert.equal(center.wizard.hidden, true);
+  assert.equal(center.start.form.hidden, true);
+  await center.submit(center.start, null);
+  assert.match(center.wizardError.textContent, /没能开启/);
+  const activeZero = { ...pendingSource, ...finished, guided_calibration_active: true, wizard_steps: wizardSteps };
+  await center.submit(center.start, activeZero);
+  assert.equal(center.count.textContent, '0 / 4');
+  assert.equal(center.bar.hidden, true);
+  const active = { ...activeZero,
+    wizard_steps: wizardSteps.map((step, index) => ({ ...step, done: index === 0, current: index === 1 })) };
+  await center.poll(active);
+  assert.equal(center.wizardError.hidden, true);
+  assert.equal(center.wizard.hidden, false);
+  assert.equal(center.start.disabled, true);
+  assert.equal(center.focused(), center.stop);
+  assert.equal(center.count.textContent, '1 / 4');
+  assert.equal(center.bar.hidden, false);
+  assert.equal(center.bar.value, 1);
+  assert.equal(center.wizardRows[0].check.hidden, false);
+  assert.equal(center.wizardRows[1].attrs.get('aria-current'), 'step');
+  await center.poll({ ...official, guided_calibration_active: false, wizard_completed: true,
+    wizard_steps: wizardSteps.map((step) => ({ ...step, done: true, current: false })) });
+  assert.equal(center.wizard.hidden, true);
+  assert.equal(center.start.form.hidden, true);
+  assert.equal(center.focused(), center.center);
+  await center.submit(center.stop, official);
+  assert.deepEqual(center.posts, ['/start', '/start', '/stop']);
+  assert.equal(center.wizard.hidden, true);
   assert.equal(center.polling(), true);
   center.setVisibility('hidden');
   assert.equal(center.polling(), false);
@@ -592,6 +784,146 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
                 self.assertEqual(response.status_code, 200)
                 if name.endswith(".js"):
                     self.assertNotRegex(response.get_data(as_text=True), r"\.innerHTML\s*(?:\+?=)(?!=)")
+
+    @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
+    def test_clipboard_and_annotated_canvas_download_without_overlap(self):
+        script = r"""
+import assert from 'node:assert/strict';
+
+function element() {
+  const attrs = new Map(), events = new Map(), children = [];
+  return {
+    dataset: {}, style: {}, events, children, clientWidth: 600, clientHeight: 350,
+    classList: { toggle() {}, add() {} },
+    setAttribute: (key, value) => attrs.set(key, value), getAttribute: (key) => attrs.get(key),
+    querySelectorAll: () => [], append: (...items) => children.push(...items),
+    replaceChildren: (...items) => children.splice(0, children.length, ...items),
+    addEventListener: (event, callback) => events.set(event, callback),
+    get options() { return children; },
+  };
+}
+
+const elements = new Map(), downloads = [], drawings = [], requests = [], objectUrls = [], revoked = [];
+const ui = (key) => {
+  if (!elements.has(key)) elements.set(key, element());
+  return elements.get(key);
+};
+const base = 'http://localhost:5000';
+globalThis.location = new URL(base);
+globalThis.window = element();
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.URL.createObjectURL = (blob) => {
+  const url = `blob:mock/${objectUrls.length + 1}`;
+  objectUrls.push([url, blob]);
+  return url;
+};
+globalThis.URL.revokeObjectURL = (url) => revoked.push(url);
+globalThis.document = {
+  ...element(),
+  getElementById: (id) => ui(id.replace('ui-cal-', '')),
+  createElementNS: () => element(),
+  createElement: (tag) => {
+    if (tag === 'canvas') return canvas;
+    const item = element();
+    if (tag === 'a') item.click = () => downloads.push([item.href, item.download]);
+    return item;
+  },
+};
+const context = {
+  measureText: (text) => ({ width: [...text].length * 10 }),
+};
+for (const name of ['drawImage', 'strokeRect', 'fillRect', 'fillText']) {
+  context[name] = (...args) => drawings.push([name, ...args]);
+}
+const canvas = {
+  getContext: (type) => (assert.equal(type, '2d'), context),
+  toBlob: (callback, type) => callback(new Blob(['annotated'], { type })),
+};
+const screenshot = new File(['screenshot'], 'clipboard.png', { type: 'image/png' });
+const routes = { upload: '/image/upload', testAll: '/test-all' };
+const boxes = {
+  banner: { label: '横幅', pixel_roi: [40, 2, 120, 30] },
+  kda: { label: '击杀/助攻/击倒', pixel_roi: [748, 404, 180, 42] },
+  damage: { label: '伤害', pixel_roi: [748, 472, 180, 46] },
+  survival_time: { label: '生存时间', pixel_roi: [748, 543, 180, 45] },
+  revives: { label: '急救次数', pixel_roi: [748, 613, 180, 40] },
+  respawns: { label: '重生次数', pixel_roi: [748, 683, 180, 40] },
+};
+ui('bootstrap').textContent = JSON.stringify({
+  token: 'evo-token', urls: routes, pageTypes: [['summary', '战绩总结页', true]],
+  languages: [['en', 'English']],
+  summaryFields: Object.entries(boxes).map(([name, { label }]) => ({ name, label })),
+  packFields: [], extraPageFields: {}, profiles: [], recentMatches: [],
+});
+ui('page-type').value = 'summary';
+ui('language').value = 'en';
+ui('aspect').value = 'auto';
+globalThis.fetch = async (url, { method, body }) => {
+  requests.push(url);
+  assert.equal(method, 'POST');
+  assert.equal(body.get('token'), 'evo-token');
+  assert.equal(body.get('page_type'), 'summary');
+  const data = { ok: true };
+  if (url === routes.upload) {
+    assert.equal(body.get('file').name, screenshot.name);
+    Object.assign(data, { width: 1920, height: 1080, image_id: 'image', url: '/image/id', profiles: [],
+      content_rect: [0, 0, 1920, 1080], official_boxes: boxes });
+  } else {
+    assert.equal(url, routes.testAll);
+    data.result = { ok: true, fields: { damage: { status: 'ok', value: 1824, display_value: '1,824' } } };
+  }
+  return { ok: true, json: async () => data };
+};
+await import('./panel/static/ui_calibration.js');
+const paste = document.events.get('paste');
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+let prevented = 0;
+const preventDefault = () => prevented++;
+paste({ clipboardData: { items: [{ type: 'text/plain' }] }, preventDefault });
+assert.equal(prevented, 0);
+assert.equal(requests.length, 0);
+assert.equal(ui('save-annotated').disabled, true);
+paste({ clipboardData: { items: [{ type: 'image/png', getAsFile: () => screenshot }] }, preventDefault });
+await settle();
+assert.equal(prevented, 1);
+assert.deepEqual(requests, [routes.upload]);
+assert.equal(ui('save-annotated').disabled, true);
+Object.assign(ui('image'), { complete: true, naturalWidth: 1920, naturalHeight: 1080 });
+ui('image').events.get('load')();
+assert.equal(ui('save-annotated').disabled, false);
+ui('test-all').events.get('click')();
+await settle();
+ui('save-annotated').events.get('click')();
+await settle();
+assert.deepEqual(requests, [routes.upload, routes.testAll]);
+assert.equal(canvas.width, 1920);
+assert.equal(canvas.height, 1080);
+assert.deepEqual(drawings[0], ['drawImage', ui('image'), 0, 0]);
+assert.equal(drawings.filter(([action]) => action === 'strokeRect').length, 12);
+const labelRects = drawings.filter(([action]) => action === 'fillRect').map(([, ...rect]) => rect);
+const texts = drawings.filter(([action]) => action === 'fillText').map(([, text]) => text);
+assert.equal(labelRects.length, 6);
+assert.ok(texts.includes('伤害: 1,824'));
+assert.ok(texts.includes('横幅: —'));
+const overlap = (a, b) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) *
+  Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+const boxRects = Object.values(boxes).map(({ pixel_roi }) => pixel_roi);
+for (let i = 0; i < labelRects.length; i++) {
+  for (const boxRect of boxRects) assert.equal(overlap(labelRects[i], boxRect), 0);
+  for (let j = i + 1; j < labelRects.length; j++) assert.equal(overlap(labelRects[i], labelRects[j]), 0);
+}
+assert.equal(objectUrls.length, 1);
+assert.equal(objectUrls[0][1].type, 'image/png');
+assert.equal(downloads.length, 1);
+assert.equal(downloads[0][0], objectUrls[0][0]);
+assert.match(downloads[0][1], /^summary_1920x1080_\d{8}_\d{6}\.png$/);
+assert.match(ui('status').textContent, /已下载标注图/);
+assert.equal(revoked.length, 0);
+await new Promise((resolve) => setTimeout(resolve, 1050));
+assert.deepEqual(revoked, [objectUrls[0][0]]);
+"""
+        done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
 
     @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
     def test_javascript_math(self):
