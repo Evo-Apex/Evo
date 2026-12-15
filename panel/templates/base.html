@@ -581,9 +581,22 @@
     });
   });
 
-  // 数据页的卡片：点卡片上任何地方都打开完整的表格，和点右下角的"查看全部"一样（键盘、读屏软件用那个链接）
-  document.querySelectorAll(".peek-more").forEach(function (link) {
-    link.closest(".peek-card").addEventListener("click", function (e) {
+  // 刷新按钮（_page_refresh.html）：重新打开这一页（网址不变，筛选留着；滚动位置由上面的同页滚动记忆还回去）。
+  // Evo 窗口没有浏览器的转圈，点下去图标先转起来（aria-busy），转着时再点不算
+  document.querySelectorAll("[data-page-refresh]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      if (btn.getAttribute("aria-busy") === "true") return;
+      btn.setAttribute("aria-busy", "true");
+      location.reload();
+    });
+  });
+  window.addEventListener("pageshow", function () {  // 从后退缓存里回来的页面不该还在转
+    document.querySelectorAll("[data-page-refresh][aria-busy]").forEach(function (btn) { btn.removeAttribute("aria-busy"); });
+  });
+
+  // 数据页可以点整张卡片或地图行，键盘和读屏软件用里面的链接
+  document.querySelectorAll(".peek-more, .map-match-link").forEach(function (link) {
+    link.closest(".peek-card, tr").addEventListener("click", function (e) {
       if (!e.target.closest("a")) link.click();
     });
   });

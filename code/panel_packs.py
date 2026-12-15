@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, url_for
 
+import account_store
 import pack_storage
 import paths
 import storage
@@ -32,7 +33,7 @@ def _pity_account(view):
 
 
 def _db_name():
-    return Path(current_app.config["DB"]).name
+    return account_store.active_db(current_app.config["DB"]).name
 
 
 def _first_account_key(accounts):
@@ -118,7 +119,7 @@ def page():
                            detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
                            all_accounts=view["all"], pity_base=base, pity_key=pity_key,
                            unknown_type=pack_storage.UNKNOWN_PACK_TYPE,
-                           is_demo=Path(current_app.config["DB"]).name != storage.DB_PATH.name)
+                           is_demo=account_store.is_demo_db(account_store.active_db(current_app.config["DB"])))
 
 
 def _back():
