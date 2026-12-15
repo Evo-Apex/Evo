@@ -477,6 +477,7 @@ a.partner-btn { max-width: 100%; text-decoration: none; }
 
 /* ---------- 筛选栏 ---------- */
 .filters, .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.filters-end { display: flex; align-items: center; gap: 16px; }
 .filter { display: flex; flex-direction: column; gap: 6px; }
 .label { color: var(--muted); font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--card); }

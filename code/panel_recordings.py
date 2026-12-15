@@ -339,10 +339,10 @@ def attach_matches(items):
         "SELECT match_id, placement, kills, damage, mode, map, legend, edited, ended_at FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
+    ended_at = [(datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S"), m) for m in rows]  # 点一次星标也要找一遍，别每个录像都重新换算
     for r in items:
         best = None
-        for m in rows:
-            ended = datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S")
+        for ended, m in ended_at:
             if r["started"] <= ended <= r["end"] + MATCH_SLACK:
                 gap = abs((ended - r["end"]).total_seconds())
                 if best is None or gap < best[0]:
@@ -751,7 +751,7 @@ def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
     try:
         video = _match_recordings().get(match_id)
         if expected_id and (video is None or video["id"] != expected_id):
-            return {"warning": "对局收藏已更新。对应录像已变化，未修改录像收藏。"}
+            return {"warning": "战绩收藏已更新。对应录像已变化，未修改录像收藏。"}
         if video is None:
             return {}
         group = video["group"]
@@ -768,10 +768,10 @@ def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
             updated = (_set_group_favorite(group, True) if choice == "keep" else
                        _set_group_favorite(group, False, remove_owner=match_id))
         if not updated:
-            return {"warning": "对局收藏已更新。录像或收藏状态已变化，请到录像页确认。"}
+            return {"warning": "战绩收藏已更新。录像或收藏状态已变化，请到录像页确认。"}
     except OSError as e:
         log.warning("录像：随对局更新收藏失败：%s", e)
-        return {"warning": "对局收藏已更新，但更新录像收藏失败，请到录像页重试。"}
+        return {"warning": "战绩收藏已更新，但更新录像收藏失败，请到录像页重试。"}
     return {}
 
 

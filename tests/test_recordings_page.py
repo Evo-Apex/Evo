@@ -341,7 +341,8 @@ def clip_checks(client, token, base, conn):
         video_mark("0")
         note = video_mark("1")
         out["手动收藏录像只提示一次，不自动改战绩"] = (
-            "同时收藏战绩" in note and not storage.get_match(conn, match)["favorite"]
+            "同时收藏战绩" in note and note.index('id="favorite-note"') > note.index("</main>")
+            and not storage.get_match(conn, match)["favorite"]
             and "同时收藏战绩" not in client.get("/recordings").get_data(as_text=True))
         out["快捷收藏核对战绩，收藏后不再重复提示"] = (
             shortcut("1", lonely) == 409 and shortcut("1") == 204 and storage.get_match(conn, match)["favorite"]
@@ -354,6 +355,18 @@ def clip_checks(client, token, base, conn):
         out["旧空标记按手动收藏保护，即使过期弹窗要求移除也保留"] = (
             not mark(match)["warning"] and mark(match, "0", recording="remove", video=fid).get("kept") == fid
             and recorder.kept(full) and full.with_suffix(".favorite").stat().st_size == 0)
+        video_mark("0")
+        mark(match)
+        real_lock = recorder.library_lock
+
+        def turned_manual(video):  # 看过标记以后、拿到锁以前，录像页那边转成了手动收藏
+            recorder.set_favorite(full, True)
+            return real_lock(video)
+
+        with mock.patch.object(recorder, "library_lock", turned_manual):
+            raced = mark(match, "0", recording="remove", video=fid)
+        out["拿到锁以前被转成手动收藏：在锁里看出来，不移除，说了原因"] = (
+            bool(raced["warning"]) and recorder.is_favorite(full) and recorder.favorite_owner(full) is None)
 
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]

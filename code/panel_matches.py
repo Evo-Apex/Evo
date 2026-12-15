@@ -124,7 +124,7 @@ def matches():
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
     names = account_view()["names"]
-    range_key = g.match_range = match_range(request.args, open_id, only_review)
+    range_key = g.match_range = match_range(request.args, open_id, only_review or favorites_only)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
     filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
@@ -183,6 +183,7 @@ def matches():
         mode_titles=MODE_TITLES,
         only_review=only_review,
         favorites_only=favorites_only,
+        every_season=only_review or favorites_only,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names),
         map_filter=map_filter,
@@ -207,14 +208,15 @@ def match_ranges():
     return {k: v for k, v in ranges_now().items() if k not in ("30", "today")}
 
 
-def match_range(args, open_id=None, only_review=False):
+def match_range(args, open_id=None, every_season=False):
     """战绩页的赛季筛选（2026-11-03 用户决定，默认本赛季）。网址里没写时：
-    "只看待确认"看全部赛季（待确认的局可能是上赛季的，顶部的提醒按全部算）；点开某一局（open）看那一局所在的赛季，
+    "只看待确认""只看收藏"（every_season）看全部赛季（待确认的局可能是上赛季的，顶部的提醒按全部算；收藏的换了赛季也要
+    看得到，用户 2026-12-15 定的）；点开某一局（open）看那一局所在的赛季，
     不在任何一个赛季里（配置里没有那么早的赛季）时看全部。"""
     key = args.get("range")
     if key in match_ranges():
         return key
-    if only_review:
+    if every_season:
         return "all"
     if open_id is not None:
         row = storage.get_match(db(), open_id)
@@ -255,8 +257,10 @@ def match_favorite(match_id):
         abort(400)
     if storage.get_match(db(), match_id) is None:
         abort(404)
+    if recording:  # 弹窗里选好了：先改战绩，再动录像。数据库写不进去时录像的保护还在，不会战绩亮着星、录像却没保护
+        storage.update_match(db(), match_id, {"favorite": 0})
     result = panel_recordings.favorite_for_match(match_id, state == "1", recording, video)
-    if "confirm" not in result:
+    if not recording and "confirm" not in result:
         storage.update_match(db(), match_id, {"favorite": int(state)})
     return {"warning": None, **result}
 

@@ -1,4 +1,6 @@
-{# 录像页和战绩页共用的操作提示。鼠标停留或键盘焦点在里面时，等离开后再计时。 #}
+{# 录像页和战绩页共用的操作提示。鼠标停留或键盘焦点在里面时，等离开后再计时。
+   要放在 {% block scripts %}（<main> 外面）：<main> 的进页动画播完还留着 transform，里面的 position: fixed 会跟着
+   页面走，提示跑到整页最底下，看不到（2026-12-15 审 #161 时发现）。 #}
 <div id="favorite-note" class="card" hidden>
   <span role="status"></span>
   {% if shortcut %}

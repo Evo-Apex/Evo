@@ -19,12 +19,13 @@
 {% endif %}
 
 <div class="filters">
-  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、点开别的赛季的一局时看全部 / 那个赛季，见 panel_app.match_range） #}
+  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、只看收藏时看全部，点开别的赛季的一局时看那个赛季，见 match_range）。
+     默认看全部时（every_season），"本赛季"也要写进网址，不然点了还是全部 #}
   <div class="filter">
     <span class="label">赛季</span>
     <div class="seg" role="group" aria-label="赛季">
       {% for key, name in ranges.items() %}
-      <a href="{{ url_with(range=none if key == default_range else key, page=None, open=None) }}" class="{{ 'on' if range_key == key }}"{% if range_key == key %} aria-current="true"{% endif %}{% if range_titles[key] %} title="{{ range_titles[key] }}"{% endif %}>{{ name }}</a>
+      <a href="{{ url_with(range=none if key == default_range and not every_season else key, page=None, open=None) }}" class="{{ 'on' if range_key == key }}"{% if range_key == key %} aria-current="true"{% endif %}{% if range_titles[key] %} title="{{ range_titles[key] }}"{% endif %}>{{ name }}</a>
       {% endfor %}
     </div>
   </div>
@@ -41,7 +42,7 @@
 
   <form method="get" action="{{ url_for('matches') }}" class="filter-form" id="filter-form">
     {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
-    {% if range_key != default_range or stats_only %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
+    {% if range_key != default_range or stats_only or every_season %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
     {% if legends or legend %}
     <label class="filter">
       <span class="label">传奇</span>
@@ -85,11 +86,13 @@
   </form>
 
   {# 导出的总是全部对局（每局有 player_name 列，可以自己按账号筛选）；分账号显示时写明，免得以为只导出这个账号 #}
-  <a class="btn btn-icon push-right" href="{{ url_for('data.export') }}">
+  <div class="filters-end push-right">
+  <a class="btn btn-icon" href="{{ url_for('data.export') }}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
   </a>
   {{ page_refresh('刷新战绩') }}
+  </div>
 </div>
 
 <div class="card table-wrap">
@@ -126,7 +129,7 @@
           aria-expanded="{{ 'true' if is_open else 'false' }}" aria-label="{{ '收起' if is_open else '展开' }}第 {{ r.id }} 号对局的队友">{{ r.placement }}</a>
         <button type="button" class="fav-star" data-favorite="{{ url_for('match_favorite', match_id=r.id) }}"
                 aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏第 {{ r.id }} 号对局"
-                title="{{ '取消对局收藏' if r.favorite else '收藏对局（有录像时一并收藏）' }}">{{ star_icon() }}</button>
+                title="{{ '取消战绩收藏' if r.favorite else '收藏战绩（有录像时一并收藏）' }}">{{ star_icon() }}</button>
       </td>
       <td class="muted">{{ r.time }}</td>
       <td>{{ r.mode }}</td>
@@ -278,7 +281,7 @@
     {% endif %}
   {% else %}
     <tr><td colspan="9" class="empty">
-      {%- if favorites_only %}没有符合条件的收藏对局。取消“只看收藏”，点名次旁的星标即可收藏。
+      {%- if favorites_only %}没有符合条件的收藏对局
       {%- elif mode or legend or only_review or map_filter or stats_only %}没有符合条件的对局
       {%- elif range_key != 'all' %}<div class="range-empty">{{ range_empty_text('matches') }}</div>
       {%- else %}Evo 当前还没有任何对局记录。{% endif -%}
@@ -297,12 +300,11 @@
 </div>
 
 {% if share %}{{ share_dialog(share) }}{% endif %}
-{% include "_favorite_note.html" %}
 
 <dialog class="dialog" id="match-unfavorite" aria-labelledby="unfavorite-title" aria-describedby="unfavorite-desc">
   <form method="dialog">
-    <h2 id="unfavorite-title">取消对局收藏后，保留录像收藏吗？</h2>
-    <p class="dialog-desc" id="unfavorite-desc">保留收藏可防止录像和高光被自动清理。取消收藏不会立即删除文件。</p>
+    <h2 id="unfavorite-title">取消战绩收藏后，保留录像收藏吗？</h2>
+    <p class="dialog-desc" id="unfavorite-desc">不保留的话，录像以后可能被自动清理。</p>
     <div class="dialog-actions">
       <button class="btn-text" value="cancel">返回</button>
       <button class="btn" value="watch">先看录像</button>
@@ -373,6 +375,7 @@
 {% endblock %}
 
 {% block scripts %}
+{% include "_favorite_note.html" %}
 <script>
   // 直接更新星标，保留正在修改的战绩。只看收藏时取消收藏才需要重新分页。
   var favoriteDialog = document.getElementById("match-unfavorite");
@@ -421,7 +424,7 @@
         result = await post();
       }
       btn.setAttribute("aria-pressed", String(save));
-      btn.title = save ? "取消对局收藏" : "收藏对局（有录像时一并收藏）";
+      btn.title = save ? "取消战绩收藏" : "收藏战绩（有录像时一并收藏）";
       if (result.warning) alert(result.warning);
       if (result.kept) {
         if (refresh) {
