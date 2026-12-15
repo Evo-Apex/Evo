@@ -214,11 +214,12 @@ def migrate_v12(conn):
     else:
         _sync_legacy_names_in_tx(conn, storage)
     backfill_legacy_accounts(conn, storage)
-    # 老单账号库升级自动把无归属开箱归给唯一账号 免手动点一次认领
+    # 老单账号库升级自动把没认出名字的开箱归给唯一账号 免手动点一次认领
+    # 写着别的名字的（小号开过箱、还没打过局）不动：等小号有局了 backfill_legacy_accounts 会归对
     live = _live_account_ids(conn)
     if len(live) == 1:
         sole = next(iter(live))
-        conn.execute("UPDATE pack_batches SET account_id = ? WHERE account_id IS NULL", (sole,))
+        conn.execute("UPDATE pack_batches SET account_id = ? WHERE account_id IS NULL AND player_name IS NULL", (sole,))
     invalidate_cache()
 
 
@@ -885,6 +886,28 @@ def claim_unowned_packs(conn, target_account_id, *, batch_ids=None):
     return changed
 
 
+def _name_owners(conn, schema):
+    """{名字: {账号编号}}，综合 player_names 和对局：开着平台识别时打的局，名字不登记进 player_names"""
+    import storage
+
+    owners = {}
+    for r in conn.execute(f"SELECT name_key AS name, account_id FROM {schema}.player_names UNION "
+                          f"SELECT player_name, account_id FROM {schema}.matches "
+                          "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
+        owners.setdefault(storage.name_key(r["name"]), set()).add(r["account_id"])
+    return owners
+
+
+def name_homes(conn):
+    """云备份合并用：{名字: 这台电脑的账号编号}。只收两边都只归一个号的名字；云端那个号带着平台绑定的不收，照绑定走"""
+    bound = set()
+    if platform_account.enabled() and _has_table(conn, "account_identities", schema="src"):
+        bound = {r[0] for r in conn.execute("SELECT account_id FROM src.account_identities")}
+    src = _name_owners(conn, "src")
+    return {name: next(iter(ids)) for name, ids in _name_owners(conn, "main").items()
+            if len(ids) == 1 and len(src.get(name, ())) == 1 and not src[name] & bound}
+
+
 def merge_from_src(conn, *, allow_identities=None):
     """云备份合并时合并账号档案与平台绑定 优先按 identity_key 跨电脑对齐 再回退 player_names"""
     import storage
@@ -900,9 +923,25 @@ def merge_from_src(conn, *, allow_identities=None):
         r["name_key"]: (r["account_id"], r["confirmed"])
         for r in conn.execute("SELECT name_key, account_id, confirmed FROM main.player_names")
     }
+    # 认人用的名字比 player_names 多：开着平台识别时打的局，名字只在对局里
+    main_confirmed = {r["account_id"]: int(r["confirmed"])
+                      for r in conn.execute("SELECT account_id, confirmed FROM main.game_accounts")}
+    known = {name: (next(iter(ids)), main_confirmed.get(next(iter(ids)), 1))
+             for name, ids in _name_owners(conn, "main").items() if len(ids) == 1}
+    known.update(live_names)
     by_match = {}
-    for key, value in live_names.items():
+    for key, value in known.items():
         by_match.setdefault(storage.name_match_key(key), value)
+    src_known = {}
+    for name, ids in _name_owners(conn, "src").items():
+        for src_id in ids:
+            src_known.setdefault(src_id, []).append(name)
+    # 同一局在这台电脑归哪个号，最可靠：改过名字归属、关过平台识别的也对得上
+    same_games = {}
+    for r in conn.execute("SELECT DISTINCT s.account_id AS src_id, m.account_id AS main_id FROM src.matches s "
+                          "JOIN main.matches m ON m.ended_at = s.ended_at AND m.started_at IS s.started_at "
+                          "AND m.player_name IS s.player_name WHERE s.account_id IS NOT NULL AND m.account_id IS NOT NULL"):
+        same_games.setdefault(r["src_id"], set()).add(r["main_id"])
 
     src_has_ga = _has_table(conn, "game_accounts", schema="src")
     src_has_id = allow_identities and _has_table(conn, "account_identities", schema="src")
@@ -934,10 +973,13 @@ def merge_from_src(conn, *, allow_identities=None):
             int(src_ga[src_id]["confirmed"]) if src_id in src_ga
             else max((int(r["confirmed"]) for r in names), default=1)
         )
+        if home_id is None and len(same_games.get(src_id, ())) == 1:
+            home_id = next(iter(same_games[src_id]))
+            confirmed = main_confirmed.get(home_id, confirmed)
         if home_id is None and not idents:
-            found_name = next((live_names[r["name_key"]] for r in names if r["name_key"] in live_names), None) \
-                or next((by_match[storage.name_match_key(r["name_key"])] for r in names
-                         if storage.name_match_key(r["name_key"]) in by_match), None)
+            keys = src_known.get(src_id, ())
+            found_name = next((known[k] for k in keys if k in known), None) \
+                or next((by_match[storage.name_match_key(k)] for k in keys if storage.name_match_key(k) in by_match), None)
             if found_name is not None:
                 home_id, confirmed = found_name
         if home_id is None:

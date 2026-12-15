@@ -407,11 +407,8 @@ def _row_account(row):
     return row["account_id"] if "account_id" in row.keys() else None
 
 
-def _pack_match_rank(main_row, src_row, *, src_account_id=None):
-    """判断两份数据库的开箱批次是否为同一笔开箱 0 表示不是 越高越精确"""
-    main_acct = _row_account(main_row)
-    if main_acct is not None and src_account_id is not None and main_acct != src_account_id:
-        return 0
+def _pack_match_rank(main_row, src_row):
+    """判断两份数据库的开箱批次是否为同一笔开箱（0=不是，越高越精确）。不看归哪个账号，同 cloud_backup._match_key。"""
     exact = ("recorded_at", "player_name", "quantity", "pack_type", "status", "source",
              "reason", "qty_shot", "reward_shot", "heirloom")
     if all(main_row[k] == src_row[k] for k in exact):
@@ -435,9 +432,8 @@ def _pack_match_rank(main_row, src_row, *, src_account_id=None):
     return 0
 
 
-def merge_pack_batches(conn, account_map=None):
-    """在云备份事务内合并 src 的流水 跳过已有批次并保留同秒先后顺序"""
-    account_map = account_map or {}
+def merge_pack_batches(conn, account_of=None):
+    """在云备份事务内合并 src 的流水，跳过已有批次并保留同秒先后顺序。account_of：云端的一行归这台电脑的哪个账号。"""
     src_cols = {row[1] for row in conn.execute("PRAGMA src.table_info(pack_batches)")}
     if not src_cols:
         return 0
@@ -454,9 +450,7 @@ def merge_pack_batches(conn, account_map=None):
     pack_cols = [column for column in main_cols if column in src_cols]
 
     def _mapped_acct(row):
-        # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
-        aid = _row_account(row)
-        return account_map.get(aid) if aid is not None else None
+        return account_of(row) if account_of is not None else None
 
     def _copy_src(row):
         overrides = {"account_id": _mapped_acct(row)} if "account_id" in pack_cols else None
@@ -477,11 +471,10 @@ def merge_pack_batches(conn, account_map=None):
             for si, srow in enumerate(group):
                 if si in src_to_main:
                     continue
-                s_acct = _mapped_acct(srow)
                 for mi, mrow in enumerate(main_rows):
                     if mi in used_main:
                         continue
-                    if _pack_match_rank(mrow, srow, src_account_id=s_acct) == rank:
+                    if _pack_match_rank(mrow, srow) == rank:
                         src_to_main[si] = mi
                         used_main.add(mi)
                         break

@@ -968,9 +968,9 @@ class PostMatch:
                 same = (sole == eff_acct) if m["player_name"] is None else (
                     unique_owners.get(storage.name_match_key(m["player_name"])) == eff_acct
                 )
-            elif eff_acct is None and m_acct is not None:
+            elif eff_acct is None and m_acct is not None and self.player_name is not None:
                 same = False
-            else:
+            else:  # 两边都没归属，或者还没读到名字（记录程序刚启动）：照老规矩只看名字，不然关了游戏再开会另记一局（反馈版 #37）
                 same = (self.player_name is None or m["player_name"] is None
                         or storage.same_name(m["player_name"], self.player_name))
             if same:

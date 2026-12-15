@@ -336,10 +336,10 @@ def _row_account(row):
     return row["account_id"] if "account_id" in row.keys() else None
 
 
-def _match_key(row, account_id=None):
-    """认同一局 开始结束时间 玩家名和归属账号均一致"""
-    acct = account_id if account_id is not None else _row_account(row)
-    return (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "", acct)
+def _match_key(row):
+    """认"同一局"：开始、结束的时间和玩家名一样。不看归哪个账号：备份以后在账户页改过归属、关过平台识别的，
+    两边编号对不上，还是同一局。"""
+    return (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "")
 
 
 def _columns(conn, schema, table):
@@ -363,29 +363,26 @@ def _merge_names(conn):
 def _merge_tables(conn, mapping=None):
     """把 src 里本机没有的局 大厅读数 赛季数据和开箱流水合入 main 并重映射 account_id"""
     mapping = mapping or {}
+    homes = game_accounts.name_homes(conn)
 
     def _mapped_account(row):
         # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
         aid = _row_account(row)
-        return mapping.get(aid) if aid is not None else None
+        if aid is None:
+            return None
+        # 两边分法不一样时以这台电脑为准：这个名字在这台电脑上归哪个号就归哪个号
+        return homes.get(storage.name_key(row["player_name"] or ""), mapping.get(aid))
 
     counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
-    have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name, account_id FROM main.matches")}
-    # 源行未归属时按时间加名字判重 防同一局重复插入
-    have_plain = {(r["started_at"] or "", r["ended_at"] or "", r["player_name"] or "") for r in
-                  conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
+    have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
     children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
                 if _columns(conn, "src", t)}
     for row in conn.execute("SELECT * FROM src.matches ORDER BY COALESCE(ended_at, started_at), match_id").fetchall():
-        acct = _mapped_account(row)
-        key = _match_key(row, account_id=acct)
-        plain = (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "")
-        if key in have or (acct is None and plain in have_plain):
-            continue  # 本机已有该局 以本机为准不动
-        have.add(key)
-        have_plain.add(plain)
-        overrides = {"account_id": acct} if "account_id" in match_cols else None
+        if _match_key(row) in have:
+            continue  # 这台电脑已经有这一局：以这台电脑为准，不动
+        have.add(_match_key(row))
+        overrides = {"account_id": _mapped_account(row)} if "account_id" in match_cols else None
         new_id = _copy_row(conn, "main.matches", row, match_cols, overrides)
         counts["matches"] += 1
         for table, cols in children.items():
@@ -393,18 +390,12 @@ def _merge_tables(conn, mapping=None):
                 _copy_row(conn, f"main.{table}", child, [c for c in cols if c != "match_id"], {"match_id": new_id})
     lobby_cols = [c for c in _columns(conn, "src", "lobby_readings")
                   if c in _columns(conn, "main", "lobby_readings") and c != "reading_id"]
-    seen = {(r["read_at"], r["player_name"] or "", _row_account(r))
-            for r in conn.execute("SELECT read_at, player_name, account_id FROM main.lobby_readings")}
-    seen_plain = {(r["read_at"], r["player_name"] or "")
-                  for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
+    seen = {(r["read_at"], r["player_name"] or "") for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
     for row in conn.execute("SELECT * FROM src.lobby_readings ORDER BY read_at").fetchall():
-        acct = _mapped_account(row)
-        key = (row["read_at"], row["player_name"] or "", acct)
-        plain = (row["read_at"], row["player_name"] or "")
-        if key not in seen and not (acct is None and plain in seen_plain):
+        key = (row["read_at"], row["player_name"] or "")
+        if key not in seen:
             seen.add(key)
-            seen_plain.add(plain)
-            overrides = {"account_id": acct} if "account_id" in lobby_cols else None
+            overrides = {"account_id": _mapped_account(row)} if "account_id" in lobby_cols else None
             _copy_row(conn, "main.lobby_readings", row, lobby_cols, overrides)
             counts["lobby"] += 1
     if _columns(conn, "src", "season_stats"):
@@ -419,17 +410,19 @@ def _merge_tables(conn, mapping=None):
                 for r in conn.execute("SELECT player_name, account_id, season, kind, status FROM main.season_stats")}
         seen_plain = {(r["player_name"], r["season"], r["kind"], r["status"])
                       for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
-        for row in conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall():
+        src_seasons = conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall()
+        plains = [(r["player_name"], r["season"], r["kind"], r["status"]) for r in src_seasons]
+        for row, plain in zip(src_seasons, plains):
             acct = _mapped_account(row)
             key = _season_key(row, acct)
-            plain = (row["player_name"], row["season"], row["kind"], row["status"])
-            if key not in seen and not (acct is None and plain in seen_plain):
+            # 名字、赛季、种类都一样就是同一项，不看归哪个号；云端那份里同名两个号各有一行时才按号分
+            if key not in seen and not (plain in seen_plain and (acct is None or plains.count(plain) == 1)):
                 seen.add(key)
                 seen_plain.add(plain)
                 overrides = {"account_id": acct} if "account_id" in season_cols else None
                 _copy_row(conn, "main.season_stats", row, season_cols, overrides)
                 counts["seasons"] += 1
-    counts["packs"] = pack_storage.merge_pack_batches(conn, account_map=mapping)
+    counts["packs"] = pack_storage.merge_pack_batches(conn, account_of=_mapped_account)
     return counts
 
 

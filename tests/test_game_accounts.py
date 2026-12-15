@@ -963,6 +963,102 @@ def review_round2_checks(out, folder):
     )
 
 
+def cloud_merge_same_game_checks(out, folder):
+    """云端合并：两边账号编号对不上时，同一局、同一次开箱也只算一次；写着别的名字的开箱升级时不归给唯一的号"""
+    id_a = _ident("steam", "76561198000000901")
+
+    def merge_own(name, build, change, *, enabled=False):
+        """自己的库备份以后改一改，再把那份备份合并进来。返回 (合并加了几条, 合并后的库)"""
+        db = folder / f"same_game_{name}.db"
+        with closing(storage.connect(db)) as conn:
+            build(conn)
+            storage.accounts(conn)
+        archive, _ = cloud_backup.make_archive(db)
+        with closing(storage.connect(db)) as conn:
+            change(conn)
+            storage.accounts(conn)
+        with patch.object(platform_account, "enabled", return_value=enabled), \
+             patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+             patch.object(cloud_backup.account, "call", return_value=archive):
+            merged = cloud_backup.merge("this-pc", "2026-12-15", db)
+        return {k: merged[k] for k in ("matches", "lobby", "seasons", "packs")}, db
+
+    def one_person(conn):  # 没开过识别：Omega 是 Alpha 改的名
+        for day, name in ((1, "Alpha"), (2, "Omega")):
+            _match(conn, name, f"2026-12-0{day} 10:00:00")
+            storage.save_lobby(conn, {"read_at": f"2026-12-0{day} 11:00:00", "player_name": name, "score": 5100})
+            stat = storage.save_season_pending(conn, {"player_name": name, "season": 30 + day, "kind": "all",
+                                                      "read_at": f"2026-12-0{day} 12:00:00"})
+            storage.save_season(conn, stat)
+            pack_storage.insert_pack_batch(conn, 5, "稀有", player_name=name, recorded_at=f"2026-12-0{day} 13:00:00")
+        storage.answer_name(conn, "Omega", next(a["id"] for a in storage.accounts(conn) if "Alpha" in a["names"]))
+
+    none = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
+    added, db = merge_own("split", one_person, lambda conn: storage.answer_name(conn, "Omega"))
+    with closing(storage.connect(db)) as conn:
+        games = sorted((a["name"], a["games"]) for a in storage.accounts(conn))
+    out["备份以后把名字拆成另一个号 再合并这份备份 不重复"] = added == none and games == [("Alpha", 1), ("Omega", 1)]
+
+    def detected(conn):  # 新装就开识别：名字只在对局里，不在 player_names
+        acct = game_accounts.resolve_platform_account(conn, id_a, player_name="Alpha")
+        _match(conn, "Alpha", "2026-12-01 10:00:00", account_id=acct)
+        pack_storage.insert_pack_batch(conn, 5, "稀有", player_name="Alpha", account_id=acct, recorded_at="2026-12-01 13:00:00")
+
+    added, db = merge_own("off", detected, game_accounts.clear_identities)
+    with closing(storage.connect(db)) as conn:
+        games = [(a["name"], a["games"]) for a in storage.accounts(conn)]
+    out["开过识别后来关掉 再合并自己的备份 不重复也不多出同名账号"] = added == none and games == [("Alpha", 1)]
+
+    def twins(conn):  # Steam、EA 同名两个号
+        for day, ident in ((1, id_a), (2, _ident("ea", "1000000000901"))):
+            acct = game_accounts.resolve_platform_account(conn, ident)
+            _match(conn, "Twin", f"2026-12-0{day} 10:00:00", account_id=acct)
+
+    added, db = merge_own("twins", twins, game_accounts.clear_identities)
+    with closing(storage.connect(db)) as conn:
+        games = [(a["name"], a["games"]) for a in storage.accounts(conn)]
+    out["同名两个平台号关掉识别后合并自己的备份 不重复"] = added == none and games == [("Twin", 1), ("Twin", 1)]
+
+    # 另一台电脑开着识别、这台没开：合并进来并到同名的号，不另开一个
+    here, other = folder / "same_game_here.db", folder / "same_game_other.db"
+    with closing(storage.connect(here)) as conn:
+        _match(conn, "Alpha", "2026-12-11 10:00:00")
+        storage.accounts(conn)
+    with closing(storage.connect(other)) as conn:
+        detected(conn)
+    archive, _ = cloud_backup.make_archive(other)
+    with patch.object(platform_account, "enabled", return_value=False), \
+         patch.object(cloud_backup.game_detect, "game_running", return_value=False), \
+         patch.object(cloud_backup.account, "call", return_value=archive):
+        cloud_backup.merge("other-pc", "2026-12-15", here)
+    with closing(storage.connect(here)) as conn:
+        out["这台没开识别 合并开着识别的电脑的备份 并到同名的号"] = \
+            [(a["name"], a["games"], a["packs"]) for a in storage.accounts(conn)] == [("Alpha", 2, 1)]
+
+    # 老玩家只有一个号有对局，小号只开过箱：升级时小号的开箱不归给大号，打了局以后自动归对
+    smurf = folder / "smurf_packs_v10.db"
+    with closing(storage.connect(smurf)) as conn:
+        _match(conn, "Main", "2026-12-01 10:00:00")
+        for quantity, name in ((100, "Main"), (40, "Smurf"), (5, None)):
+            pack_storage.insert_pack_batch(conn, quantity, "稀有", player_name=name, recorded_at="2026-12-02 10:00:00")
+        conn.execute("DELETE FROM game_accounts")
+        conn.execute("UPDATE matches SET account_id = NULL")
+        conn.execute("PRAGMA user_version = 10")
+        conn.commit()
+    with closing(storage.connect(smurf)) as conn:
+        _match(conn, "Smurf", "2026-12-03 10:00:00")
+        packs = {a["name"]: pack_storage.pack_summary(conn, account_id=a["id"])["spark_count"] for a in storage.accounts(conn)}
+    out["升级时小号的开箱不归给大号 没认出名字的照旧归唯一的号"] = packs == {"Main": 105, "Smurf": 40}
+
+    # 记录程序刚启动、还没读到名字，有两个号：在大厅打开上一局的经验值页，要找得到上一局
+    with closing(storage.connect(folder / "last_match_two.db")) as conn:
+        _match(conn, "Alpha", "2026-12-10 10:00:00")
+        _match(conn, "Beta", "2026-12-10 11:00:00")
+        storage.accounts(conn)
+        last = post_match.PostMatch(conn, log=lambda *_: None)._last_match(datetime(2026, 12, 10, 11, 5))
+        out["两个号 刚启动还没读到名字 也找得到上一局"] = last is not None and last["player_name"] == "Beta"
+
+
 def main():
     print("游戏账号一等档案与多账号隔离 Schema v12")
     out = {}
@@ -978,6 +1074,7 @@ def main():
     audit_regression_checks(out, folder)
     panel_isolation_and_edge_checks(out, folder)
     review_round2_checks(out, folder)
+    cloud_merge_same_game_checks(out, folder)
     return report(out)
 
 
