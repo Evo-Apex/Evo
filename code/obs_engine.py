@@ -1340,6 +1340,15 @@ _OBS_FAULT_RE = re.compile(
     r"space|oom|timeout|timed\s+out|denied|unable|cannot|unsupported|crash(?:ed)?|abort(?:ed)?)\b",
     re.IGNORECASE,
 )
+_OBS_SESSION_BOUNDARY_RE = re.compile(
+    r"====\s*(?:Recording Start|Startup complete)\s*====",
+    re.IGNORECASE,
+)
+_OBS_EXPECTED_NOISE_RE = re.compile(
+    r"failed\s+to\s+(?:initialize\s+module|load\b.*?\btext\s+for\s+module)|"
+    r"127\.0\.0\.1(?::|\s+port\s+)9\b|rtmp-services|update_hook_file:\s*source\s+graphics-hook",
+    re.IGNORECASE,
+)
 
 
 def _read_log_tail(path, max_bytes=32768):
@@ -1368,6 +1377,11 @@ def extract_obs_errors(log_text, max_lines=3, max_chars=240):
     for raw in reversed(log_text.splitlines()):
         line = _OBS_LOG_TS_RE.sub("", " ".join(raw.split())).strip()
         if not line:
+            continue
+        # 倒序扫描遇到录制开始或启动完成标记即止 避免把精简版内置 OBS 启动噪声误报成自停原因
+        if _OBS_SESSION_BOUNDARY_RE.search(line):
+            break
+        if _OBS_EXPECTED_NOISE_RE.search(line):
             continue
         if not (_OBS_DIRECT_ERROR_RE.search(line)
                 or (_OBS_DOMAIN_RE.search(line) and _OBS_FAULT_RE.search(line))):
@@ -1495,6 +1509,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     status, before = attempt()
                 except recorder.RecordingUnavailable as e:
                     if self._is_cancelled(cancel):
+                        self._clear_session_log()
                         quit_obs(self.proc)
                         return
                     if opts.codec == recorder.FALLBACK_CODEC or self.proc is None:
@@ -1505,6 +1520,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
                     status, before = attempt()
             if status.get("cancelled") or self._is_cancelled(cancel):
+                self._clear_session_log()
                 quit_obs(self.proc)
                 return
             self.t0 = status["started_at"]  # 控制插件记的开始录的时刻（Unix 时间，和 time.time 同一个钟）
@@ -1515,6 +1531,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
             if self.capture_mode == "window":
                 self._check_window()
             if self._is_cancelled(cancel):
+                self._clear_session_log()
                 quit_obs(self.proc)
                 return
             self.log(self.start_text(self.plan["fps"]))
@@ -1544,19 +1561,22 @@ class EmbeddedRecording(obs_control.ObsRecording):
             opts.codec = codec
         self.encoder = encoder
 
+    def _clear_session_log(self):
+        self.log_path = None
+        self._logs_before = None
+
     def _open(self, logs, front, game, check, cancel=None):
         """写设置、隐藏启动内置 OBS、让它开始录（_begin）。返回 (状态, 启动前就有的 OBS 日志)。
         check（_adapter_check）说要换显卡时 OBS 还没开始录，状态是 check 给的（{"switch": True, ...}）。"""
+        self._clear_session_log()
         if self._is_cancelled(cancel):
             return {"cancelled": True}, set()
         self.proc = None
-        self.log_path = None
-        self._logs_before = None
         write_config(self.obs_dir, self.plan)
         before = set(logs.glob("*.txt")) if logs.exists() else set()
-        self._logs_before = before
         if self._is_cancelled(cancel):
             return {"cancelled": True}, before
+        self._logs_before = before
         try:
             self.proc = launch(self.obs_dir, self.pipe, game_window=game)
         except OSError as e:

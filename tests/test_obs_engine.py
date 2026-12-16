@@ -1282,6 +1282,66 @@ def poll_diag_checks(tmp):
         and "OBS 日志：" not in old_only_said[0]
     )
     out[f"旧日志隔离：logs 里只有启动前的旧日志时 poll 不误读旧报错（{diag_old_only}）"] = old_only_ok
+
+    # 精简版内置 OBS 启动噪声隔离 跳过空壳插件 缺语言包 删钩子与禁网代理行 仅采运行期真实报错
+    startup_noise = (
+        SAMPLE_LOG
+        + "20:10:01.000: Failed to initialize module 'obs-browser.dll'\n"
+        + "20:10:01.010: Failed to initialize module 'aja.dll'\n"
+        + "20:10:01.020: Failed to load 'zh-CN' text for module: 'obs-websocket.dll'\n"
+        + "20:10:01.030: [win-capture] update_hook_file: source graphics-hook64.dll missing\n"
+        + "20:10:02.000: ==== Startup complete ===============================================\n"
+        + "20:10:03.000: ==== Recording Start ===============================================\n"
+        + "20:10:04.000: [rtmp-services] Failed to connect to 127.0.0.1 port 9: Connection refused\n"
+        + "20:10:04.100: [win-capture] remote update failed via proxy 127.0.0.1:9\n"
+    )
+    noise_only_ok = obs_engine.extract_obs_errors(startup_noise) == []
+    real_plus_noise = obs_engine.extract_obs_errors(
+        startup_noise + "20:11:00.000: [obs-nvenc] nvEncEncodePicture failed: 10 (NV_ENC_ERR_OUT_OF_MEMORY)\n"
+    )
+    only_real_ok = (
+        len(real_plus_noise) == 1 and "NV_ENC_ERR_OUT_OF_MEMORY" in real_plus_noise[0]
+    )
+    out["精简版 OBS 启动噪声隔离：空壳插件与禁网代理不误报 单条真实报错不掺杂启动行"] = (
+        noise_only_ok and only_real_ok
+    )
+
+    # 空文件 超长日志尾部截断 定长裁剪 与取消启动清理会话日志状态
+    empty_log = logs_dir / "2026-12-16 10-08-00.txt"
+    empty_log.write_bytes(b"")
+    big_log = logs_dir / "2026-12-16 10-09-00.txt"
+    big_log.write_text(
+        "20:00:00.000: [obs-nvenc] old error before 32KB\n"
+        + ("20:00:01.000: normal padding line for tail truncation test\n" * 900)
+        + "20:20:00.000: [ffmpeg muxer] write failed: " + ("X" * 300) + "\n",
+        encoding="utf-8",
+    )
+    empty_ok = obs_engine._read_log_tail(empty_log) == ""
+    big_tail = obs_engine._read_log_tail(big_log, max_bytes=32768)
+    big_errs = obs_engine.extract_obs_errors(big_tail, max_lines=3, max_chars=240)
+    big_ok = (
+        "old error before 32KB" not in big_tail
+        and len(big_errs) == 1
+        and len(big_errs[0]) <= 240
+        and big_errs[0].endswith("...")
+    )
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    rec_cancel = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_cancel_log", log=lambda *_: None, rules=rules, obs_dir=obs_dir,
+    )
+    rec_cancel.log_path = session_log
+    rec_cancel._logs_before = {old_log}
+    st_cancel, _ = rec_cancel._open(logs_dir, None, None, None, cancel=cancel_ev)
+    cancel_clear_ok = (
+        st_cancel.get("cancelled") is True
+        and rec_cancel.log_path is None
+        and rec_cancel._logs_before is None
+    )
+    out["日志尾部边界与取消清理：空文件安全 超 32KB 仅扫尾部且定长 取消启动清空旧日志路径"] = (
+        empty_ok and big_ok and cancel_clear_ok
+    )
     return out
 
 
