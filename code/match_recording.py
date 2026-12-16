@@ -508,9 +508,6 @@ class MatchRecorder:
                 rec.abort()
 
         self._background(run_start, "录像后台开录")
-        # 此处有意为之 给瞬时完成的测试桩最多 5ms 让出时间片 真实阻塞场景立即返回不拖慢 0.3s 捕获循环
-        job["done"].wait(0.005)
-        self._drain_start()
 
     def _drain_start(self):
         cleared = False
@@ -540,11 +537,11 @@ class MatchRecorder:
                 if not job["done"].is_set():
                     job["cancelled"] = True
                     self._starting = None
-                    return True
+                    return "cancelled"
                 self._starting = None
                 if not job["ok"]:
-                    return True
-        return False
+                    return "failed"
+        return None
 
     def _flush_early(self, rec, events, hud_changes, kp_snips):
         for ev in events:
@@ -601,7 +598,6 @@ class MatchRecorder:
             if self._poll_inflight:
                 return
             self._poll_inflight = True
-        done = threading.Event()
 
         def run_poll():
             try:
@@ -611,12 +607,10 @@ class MatchRecorder:
             finally:
                 with self._lock:
                     self._poll_inflight = False
-                done.set()
 
         worker = self._background(run_poll, "录像检查状态")
         with self._lock:
             self._poll_worker = worker
-        done.wait(0.005)
 
     def _wait_poll(self):
         with self._lock:
@@ -859,7 +853,10 @@ class MatchRecorder:
             snips, self.kp_snips = self.kp_snips, []
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
-        if self._cancel_pending_start(rec):
+        cancelled = self._cancel_pending_start(rec)
+        if cancelled:
+            if cancelled == "cancelled":
+                self.log("录像：这一局在开录完成前就结束了，没录上")
             self.legend_name, self.stop_at, self.match_account = None, None, None
             self.kp_last = {}
             return

@@ -1210,8 +1210,9 @@ def async_match_recorder_checks(tmp):
         # 场景二：开录尚未完成时提前结束 / 模式不符，均不阻塞捕获线程且在后台调用 abort，close 回收全部线程
         SlowFakeRec.made = []
         now = [200.0]
+        cancel_logs = []
         mr2 = match_recording.MatchRecorder(
-            lambda *_: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            cancel_logs.append, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
             data_dir=tmp / "async_cancel", factory=SlowFakeRec, clock=lambda: now[0], find_pid=lambda: 1, engine=quiet,
         )
         im2 = make_in_match()
@@ -1251,9 +1252,10 @@ def async_match_recorder_checks(tmp):
         mr3.close(wait=5)
         mode_joined = not any(w.is_alive() for w in mr3.workers)
         out[f"开录未完成时提前结束或模式被拒：不阻塞捕获线程（{t_start * 1000:.1f}ms / {t_end * 1000:.1f}ms / {t_mode * 1000:.1f}ms），"
-            f"在后台 abort 并由 close 干净回收"] = (
+            f"在后台 abort、写提示日志并由 close 干净回收（{cancel_logs}）"] = (
             t_start < 0.05 and t_end < 0.05 and t_mode < 0.05
             and cancel_joined and rec2.aborted and rec2.finished is None and rec2.abort_tid != main_tid
+            and any("开录完成前就结束了" in line for line in cancel_logs)
             and mode_joined and rec3.aborted and rec3.finished is None and rec3.abort_tid != main_tid
         )
 
