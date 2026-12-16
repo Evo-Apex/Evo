@@ -477,6 +477,7 @@ a.partner-btn { max-width: 100%; text-decoration: none; }
 
 /* ---------- 筛选栏 ---------- */
 .filters, .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.filters-end { display: flex; align-items: center; gap: 16px; }
 .filter { display: flex; flex-direction: column; gap: 6px; }
 .label { color: var(--muted); font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--card); }
@@ -505,6 +506,15 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .matches th.right { text-align: right; }
 .matches td { padding: 12px; }
 .matches .first { padding-left: 20px; }
+.matches tr.row .first { white-space: nowrap; }
+.matches .fav-star { vertical-align: middle; }
+.matches .fav-star[aria-busy="true"] { opacity: 0.5; cursor: progress; }
+#match-unfavorite .dialog-actions { flex-wrap: wrap; }
+#favorite-note:not([hidden]) { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 100;
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 20px; width: max-content; max-width: calc(100vw - 32px);
+  box-shadow: 0 4px 20px rgb(0 0 0 / 20%); }
+#favorite-note .btn { color: var(--nav-on-text); background: var(--nav-on-bg); }
+#favorite-note .btn-text { font-size: 20px; }
 .matches .last { padding-right: 20px; }
 .matches tr.row { border-top: 1px solid var(--row-border); cursor: pointer; }
 .matches tr.row:hover { background: var(--nav-on-bg); }
@@ -522,6 +532,11 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .matches tr.row:hover .p4, .matches tr.open .p4 { box-shadow: inset 0 0 0 1px var(--dashed); }
 .p-none { border: 1px dashed var(--dashed); color: var(--muted); }
 .tag-review { margin-left: 6px; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--warn-pill-bg); border: 1px solid var(--warn-pill-border); color: var(--warn-text); }
+.tag-platform { margin-left: 6px; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); font-weight: 500; }
+.inline-claim { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.unowned-banner { margin-bottom: 12px; }
+.setting-stack { flex-direction: column; align-items: stretch; gap: 10px; }
+.setting-stack .setting-actions { justify-content: flex-start; flex-wrap: wrap; }
 /* 校准行（不是一局）：淡绿底、左边"校准"两个字代替名次徽章；不能点，没有悬停效果 */
 .matches tr.cal-row { background: var(--cal-bg); border-top: 1px solid var(--cal-border); }
 .badge.cal { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 12px; padding: 3px 0;

@@ -60,6 +60,7 @@ import panel_stats
 import panel_tools
 import panel_ui_calibration
 import panel_update
+import platform_account
 import storage
 import telemetry
 import update_check
@@ -242,6 +243,12 @@ def template_globals():
     ask_update = not ask_old and app_settings.get("update_auto") is None
     ask_start = not ask_old and not ask_update and ask_autostart()
     ask_desk = not ask_old and not ask_update and not ask_start and installed.ask_desktop()
+    ask_stats = (not ask_old and not ask_update and not ask_start and not ask_desk
+                 and telemetry.consent() is None)
+    ask_src = (request.endpoint == "overview" and not ask_old and not ask_update and not ask_start
+               and not ask_desk and not ask_stats and telemetry.ask_source())
+    ask_platform = (not ask_old and not ask_update and not ask_start and not ask_desk
+                    and not ask_stats and not ask_src and platform_account.needs_prompt())
     return {
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
@@ -263,11 +270,11 @@ def template_globals():
         # 压缩包版一键更新以后原地变成了安装版：问一次要不要桌面快捷方式（2026-11-30 用户定的；见 installed.py）
         "ask_desktop": ask_desk,
         # 匿名统计：前面的都回答了以后再问（默认不发；见 telemetry.py）
-        "ask_telemetry": (not ask_old and not ask_update and not ask_start and not ask_desk
-                          and telemetry.consent() is None),
+        "ask_telemetry": ask_stats,
+        # 自动识别本机 Steam 与 EA 账号 默认关闭 首次打开询问一次
+        "ask_platform_account": ask_platform,
         # "你是从哪儿知道 Evo 的"（2026-11-30）：开了匿名统计、还没答过的，在总览页顶部问一次（前面的提问都答完了才问）
-        "ask_source": (request.endpoint == "overview" and not ask_old and not ask_update and not ask_start
-                       and not ask_desk and telemetry.ask_source()),
+        "ask_source": ask_src,
         "source_options": SOURCE_LABELS,
         # 匿名统计开着、在 Evo 窗口里：页面在后台报这一页在前台的秒数（base.html 的脚本；telemetry.add_activity）
         "activity_page": activity_page(),
@@ -313,6 +320,7 @@ def ask_autostart():
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
+panel_seasons.account_id_fn = lambda: account_view()["account_id"]
 panel_packs.account_view = account_view
 panel_packs.db = db
 
@@ -349,13 +357,15 @@ def name_question():
         "name": a["display_name"],
         "games": a["games"],
         "last": time_text(a["last"]),
-        "similar": max(storage.name_similarity(n, new["name"]) for n in a["names"]) >= SIMILAR_NAME,
+        "similar": max((storage.name_similarity(n, new["name"]) for n in a["names"]), default=0.0) >= SIMILAR_NAME,
         "order": a["last"],
     } for a in known]
     choices.sort(key=lambda c: (c["similar"], c["order"]), reverse=True)  # 名字很像的排在前面，其余按最近玩过的排
     return {
+        "id": new["id"],
         "name": new["name"],
         "games": new["games"],
+        "packs": new.get("packs", 0),
         "last": time_text(new["last"]),
         "more": len(pending) - 1,  # 后面还有几个新名字要问
         "accounts": choices,

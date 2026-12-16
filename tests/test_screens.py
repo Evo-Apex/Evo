@@ -129,6 +129,31 @@ def check_switch(out):
         screens._half = None
 
 
+def check_halfres_tool(out):
+    """半分辨率验证脚本的差异打分支持 GameScreens 且按全半两套倍率计算"""
+    tools_dir = str(Path(__file__).resolve().parent.parent / "tools")
+    added = tools_dir not in sys.path
+    if added:
+        sys.path.insert(0, tools_dir)
+    try:
+        import halfres_check
+        engine = FakeEngine("")
+        full, half = screens.GameScreens(engine, langs=["zh-CN"]), screens.GameScreens(engine, langs=["zh-CN"])
+        screens.set_half_resolution(False)
+        frame = np.full((1440, 2560, 3), 24, np.uint8)
+        full_scores, half_scores = halfres_check.mismatch_scores(full, half, frame)
+        out["halfres_check 差异打分：GameScreens 不报 AttributeError 且按全半倍率计算后恢复开关"] = (
+            bool(full_scores) and set(full_scores) == set(half_scores)
+            and bool(half.detectors[half.lang].small_templates)
+            and not full.detectors[full.lang].small_templates
+            and full.detectors[full.lang]._half is None and half.detectors[half.lang]._half is None)
+    finally:
+        if added and tools_dir in sys.path:
+            sys.path.remove(tools_dir)
+        screens.set_half_resolution(False)
+        screens._half = None
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # 直接 python tests/test_screens.py 跑时，控制台不是 UTF-8 也能打对勾
     print("判断画面（screens.py）：检查区域的缩放、半分辨率开关、两种模式的结论")
@@ -138,6 +163,7 @@ def main():
     check_sizes(out)
     check_detect(out)
     check_switch(out)
+    check_halfres_tool(out)
     for name, ok in out.items():
         print(f"  {'✅' if ok else '❌'} {name}")
     return all(out.values())

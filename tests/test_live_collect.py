@@ -217,6 +217,28 @@ def classify_checks():
     out["画面没变：复用上一次的结论、不重新认"] = again == "lobby" and len(calls) == 1
     fresh, _ = live_collect.classify(Feed(True), True, "lobby", detect, "新帧")
     out["有新画面：重新认"] = fresh == "lobby" and len(calls) == 2
+
+    # 静态帧跳过范围收窄或识别上下文变化时 必须重跑不能复用过期缓存
+    skip_calls = []
+
+    def detect_with_skip(frame, skip=()):
+        skip_calls.append((frame, skip))
+        return None if "champion" in skip else "champion"
+
+    s1, h1 = live_collect.classify(
+        Feed(True), False, None, lambda f: detect_with_skip(f, ("champion",)), "横幅帧",
+        skip=("champion",), last_skip=(), context=("zh", 0), last_context=None)
+    s2, h2 = live_collect.classify(
+        Feed(False), h1, s1, lambda f: detect_with_skip(f, ()), "横幅帧",
+        skip=(), last_skip=("champion",), context=("zh", 0), last_context=("zh", 0))
+    s3, _ = live_collect.classify(
+        Feed(False), h2, None, lambda f: detect_with_skip(f, ("champion",)), "空帧",
+        skip=("champion",), last_skip=(), context=("zh", 0), last_context=("zh", 0))
+    s4, _ = live_collect.classify(
+        Feed(False), True, None, lambda f: detect_with_skip(f, ()), "校准后帧",
+        skip=(), last_skip=(), context=("zh", 1), last_context=("zh", 0))
+    out["静态帧缓存失效：跳过收窄不漏吃鸡 跳过变宽可复用 上下文变更重跑"] = (
+        s1 is None and s2 == "champion" and s3 is None and s4 == "champion" and len(skip_calls) == 3)
     return out
 
 

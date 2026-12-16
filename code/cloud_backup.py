@@ -36,8 +36,10 @@ from pathlib import Path
 import account
 import account_store
 import app_settings
+import game_accounts
 import game_detect
 import pack_storage
+import platform_account
 import storage
 from account import AccountError
 
@@ -309,9 +311,17 @@ def restore(device, day, db_path=None):
                 source.close()
         finally:
             live.close()
-    storage.connect(db_path).close()  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
+    storage.invalidate_schema_cache(db_path)
+    restored_conn = storage.connect(db_path)  # 备份是老版本 Evo 做的：按 MIGRATIONS 升级到现在的表结构
+    try:
+        if not platform_account.enabled():
+            # 平台账号识别关闭时，恢复旧备份绝不把里面的平台绑定带回本地，防止下次云备份又传上去
+            game_accounts.clear_identities(restored_conn)
+    finally:
+        restored_conn.close()
     if me is not None:
         account_store.sync_db_owner(db_path, me["id"])
+    game_accounts.invalidate_cache()
     _put_extras(extras, db_path)
     clear_last(me["id"] if me else None)
     return {"matches": matches, "saved": saved}
@@ -322,8 +332,13 @@ def restore(device, day, db_path=None):
 CHILD_TABLES = ("teammates", "readings", "weapon_holds")  # 跟着局走的表（有 match_id 列）；别的表（老测试版的行进路线）不合并
 
 
+def _row_account(row):
+    return row["account_id"] if "account_id" in row.keys() else None
+
+
 def _match_key(row):
-    """认"同一局"：开始、结束的时间和玩家名一样。同一局不会两台电脑都记；只有恢复过、两边都留着同一段历史时才会重复。"""
+    """认"同一局"：开始、结束的时间和玩家名一样。不看归哪个账号：备份以后在账户页改过归属、关过平台识别的，
+    两边编号对不上，还是同一局。"""
     return (row["started_at"] or "", row["ended_at"] or "", row["player_name"] or "")
 
 
@@ -341,37 +356,23 @@ def _copy_row(conn, table, row, columns, overrides=None):
 
 
 def _merge_names(conn):
-    """游戏名归账号（player_names）合在一起，返回 {云端那份的账号编号: 这台电脑的账号编号}。
-    云端账号里有一个名字这台电脑也有（不管空格、战队标签、1 / l / I）：整个账号并到这台电脑的那个账号下；
-    都没有：在这台电脑上新开一个账号，确认没确认照云端的。两边分法不一样时以这台电脑为准（不改这台电脑已有的名字）。"""
-    live = {r["name_key"]: (r["account_id"], r["confirmed"]) for r in conn.execute("SELECT * FROM main.player_names")}
-    by_match = {}
-    for key, value in live.items():
-        by_match.setdefault(storage.name_match_key(key), value)
-    groups = {}
-    for r in conn.execute("SELECT * FROM src.player_names ORDER BY account_id"):
-        groups.setdefault(r["account_id"], []).append(r)
-    mapping = {}
-    next_id = conn.execute("SELECT COALESCE(MAX(account_id), 0) + 1 FROM main.player_names").fetchone()[0]
-    for src_id, rows in groups.items():
-        home = next((live[r["name_key"]] for r in rows if r["name_key"] in live), None) \
-            or next((by_match[storage.name_match_key(r["name_key"])] for r in rows
-                     if storage.name_match_key(r["name_key"]) in by_match), None)
-        if home is None:
-            home = (next_id, max(r["confirmed"] for r in rows))
-            next_id += 1
-        mapping[src_id] = home[0]
-        for r in rows:
-            if r["name_key"] not in live:
-                conn.execute("INSERT INTO main.player_names (name_key, account_id, confirmed) VALUES (?, ?, ?)",
-                             (r["name_key"], home[0], home[1]))
-                live[r["name_key"]] = home
-                by_match.setdefault(storage.name_match_key(r["name_key"]), home)
-    return mapping
+    """合并游戏账号档案与平台身份绑定 仅开启识别时按脱敏身份跨电脑对齐 关开关时绝不带回绑定"""
+    return game_accounts.merge_from_src(conn, allow_identities=platform_account.enabled())
 
 
-def _merge_tables(conn):
-    """把 src 里这台电脑没有的局（连同队友、读数、武器）、大厅读数、赛季数据和开箱流水加进 main。返回各加了几条。"""
+def _merge_tables(conn, mapping=None):
+    """把 src 里本机没有的局 大厅读数 赛季数据和开箱流水合入 main 并重映射 account_id"""
+    mapping = mapping or {}
+    homes = game_accounts.name_homes(conn)
+
+    def _mapped_account(row):
+        # 没进映射的源编号不用原样直通 防撞号串线 按未归属处理
+        aid = _row_account(row)
+        if aid is None:
+            return None
+        # 两边分法不一样时以这台电脑为准：这个名字在这台电脑上归哪个号就归哪个号
+        return homes.get(storage.name_key(row["player_name"] or ""), mapping.get(aid))
+
     counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
     match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
     have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
@@ -381,7 +382,8 @@ def _merge_tables(conn):
         if _match_key(row) in have:
             continue  # 这台电脑已经有这一局：以这台电脑为准，不动
         have.add(_match_key(row))
-        new_id = _copy_row(conn, "main.matches", row, match_cols)
+        overrides = {"account_id": _mapped_account(row)} if "account_id" in match_cols else None
+        new_id = _copy_row(conn, "main.matches", row, match_cols, overrides)
         counts["matches"] += 1
         for table, cols in children.items():
             for child in conn.execute(f"SELECT * FROM src.{table} WHERE match_id = ?", (row["match_id"],)).fetchall():
@@ -390,22 +392,37 @@ def _merge_tables(conn):
                   if c in _columns(conn, "main", "lobby_readings") and c != "reading_id"]
     seen = {(r["read_at"], r["player_name"] or "") for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
     for row in conn.execute("SELECT * FROM src.lobby_readings ORDER BY read_at").fetchall():
-        if (row["read_at"], row["player_name"] or "") not in seen:
-            seen.add((row["read_at"], row["player_name"] or ""))
-            _copy_row(conn, "main.lobby_readings", row, lobby_cols)
+        key = (row["read_at"], row["player_name"] or "")
+        if key not in seen:
+            seen.add(key)
+            overrides = {"account_id": _mapped_account(row)} if "account_id" in lobby_cols else None
+            _copy_row(conn, "main.lobby_readings", row, lobby_cols, overrides)
             counts["lobby"] += 1
     if _columns(conn, "src", "season_stats"):
         season_cols = [c for c in _columns(conn, "src", "season_stats")
                        if c in _columns(conn, "main", "season_stats") and c != "stat_id"]
-        seen = {(r["player_name"], r["season"], r["kind"], r["status"])
-                for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
-        for row in conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall():
-            key = (row["player_name"], row["season"], row["kind"], row["status"])
-            if key not in seen:  # 同一个账号、同一个赛季、同一种：以这台电脑为准
+
+        def _season_key(r, acct_id):
+            owner = acct_id if acct_id is not None else (r["player_name"] or "")
+            return (owner, r["season"], r["kind"], r["status"])
+
+        seen = {_season_key(r, _row_account(r))
+                for r in conn.execute("SELECT player_name, account_id, season, kind, status FROM main.season_stats")}
+        seen_plain = {(r["player_name"], r["season"], r["kind"], r["status"])
+                      for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
+        src_seasons = conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall()
+        plains = [(r["player_name"], r["season"], r["kind"], r["status"]) for r in src_seasons]
+        for row, plain in zip(src_seasons, plains):
+            acct = _mapped_account(row)
+            key = _season_key(row, acct)
+            # 名字、赛季、种类都一样就是同一项，不看归哪个号；云端那份里同名两个号各有一行时才按号分
+            if key not in seen and not (plain in seen_plain and (acct is None or plains.count(plain) == 1)):
                 seen.add(key)
-                _copy_row(conn, "main.season_stats", row, season_cols)
+                seen_plain.add(plain)
+                overrides = {"account_id": acct} if "account_id" in season_cols else None
+                _copy_row(conn, "main.season_stats", row, season_cols, overrides)
                 counts["seasons"] += 1
-    counts["packs"] = pack_storage.merge_pack_batches(conn)
+    counts["packs"] = pack_storage.merge_pack_batches(conn, account_of=_mapped_account)
     return counts
 
 
@@ -455,16 +472,25 @@ def merge(device, day, db_path=None):
             now_me = account.state()
             if now_me is None or now_me["id"] != acct_id:
                 raise AccountError("登录状态已变更，请重试", code="signed_out")
-        storage.connect(db_file).close()  # 老版本 Evo 的备份：先升级到现在的表结构，列才对得上
+        src_conn = storage.connect(db_file)  # 老版本备份先升级结构并回填账号编号
+        try:
+            storage.sync_names(src_conn)
+            game_accounts.backfill_legacy_accounts(src_conn)
+        finally:
+            src_conn.close()
         conn = storage.connect(db_path)
         try:
+            storage.sync_names(conn)
+            game_accounts.backfill_legacy_accounts(conn)
             saved = db_path.with_name(f"{db_path.name}.bak-merge-{datetime.now():%Y%m%d-%H%M%S}")
             storage.backup_db(conn, saved)
             conn.execute("ATTACH DATABASE ? AS src", (str(db_file),))
             try:
                 conn.execute("BEGIN")
                 mapping = _merge_names(conn)
-                counts = _merge_tables(conn)
+                counts = _merge_tables(conn, mapping)
+                if not platform_account.enabled():
+                    conn.execute("DELETE FROM main.account_identities")
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -480,6 +506,7 @@ def merge(device, day, db_path=None):
             conn.commit()
         finally:
             conn.close()
+    game_accounts.invalidate_cache()
     _merge_display_names(extras, mapping, db_path)
     clear_last(me["id"] if me else None)
     return {**counts, "saved": saved}

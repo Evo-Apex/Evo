@@ -1248,6 +1248,83 @@ def fastpath_checks():
     out["没到点：不比"] = in_match.reverify(rec, frame, key, False, False) == (None, False, False) and rec.calls == 0
     out["还没认准：不比"] = in_match.reverify(rec, frame, None, False, True) == (None, False, False) and rec.calls == 0
     out["已经退回整张：不比"] = in_match.reverify(rec, frame, key, True, True) == (None, False, False) and rec.calls == 0
+    rec = Recorder(None)
+    out["非 HUD 帧双空：不算打架"] = in_match.reverify(rec, frame, key, False, True, own=None) == (None, False, True)
+
+    # 真实 Hud.own_legend 签名兼容位置参数 field_rois 与关键字 only
+    import hud as hud_mod
+
+    real_hud = hud_mod.Hud.__new__(hud_mod.Hud)
+    real_hud.legends = detector
+    real_hud.cfg = load_config("hud.json")
+    real_hud.base = real_hud.cfg["base_resolution"]
+    real_hud.field_rois = {}
+    real_hud.spectating = lambda img, field_rois=None: False
+    out["Hud.own_legend 位置参数传 field_rois 字典不报错且关键字 only 生效"] = (
+        real_hud.own_legend(frame, {}) == key
+        and real_hud.own_legend(frame, {}, only=key) == key
+        and real_hud.own_legend(frame, {}, only=other) is None)
+
+    # 端到端状态机回归 局后换传奇 非 HUD 到点复核 假阳性不放行 与跨局重置 full_scan
+    conn = storage.connect(":memory:")
+    post = PostMatch(conn, log=lambda *_: None)
+    post.player_name = "Me"
+    state_hud = hud_mod.Hud(engine=None)
+    calls = []
+    mode = {"answer": key, "full": key}
+
+    def fake_own(image, field_rois=None, *, only=None):
+        calls.append(only)
+        if only is None:
+            return mode["full"]
+        return mode["answer"]
+
+    watcher = InMatchWatcher(state_hud, post, lambda *_: None, load_config("player_name.json"),
+                             weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0 = datetime(2026, 12, 8, 20, 0, 0)
+    with mock.patch.object(state_hud, "own_legend", side_effect=fake_own), \
+            mock.patch.object(state_hud, "spectating", return_value=False), \
+            mock.patch.object(state_hud, "knocked", return_value=False), \
+            mock.patch.object(state_hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(state_hud, "mode_badge", return_value=None), \
+            mock.patch.object(state_hud, "top_snip", return_value="top"), \
+            mock.patch.object(state_hud, "changed", return_value=False), \
+            mock.patch.object(state_hud, "read_top", return_value={}):
+        watcher.update("match_start", frame, t0)
+        watcher.update(None, frame, t0 + timedelta(seconds=1))
+        watcher.update(None, frame, t0 + timedelta(seconds=2))
+        locked_ok = watcher.legend == key and watcher.locked_legend == key
+        # 对局中到点恰逢开地图双空 不得误报退回整张
+        watcher.checks = in_match.REVERIFY_EVERY - 1
+        mode["answer"], mode["full"] = None, None
+        watcher.update(None, frame, t0 + timedelta(seconds=10))
+        map_no_fallback = not watcher.full_scan and not watcher.saw_game
+        # 单张假阳性且整张判空 必须采纳整张 None 不清 dead_at 且退回整张
+        watcher.dead_at = t0 + timedelta(seconds=12)
+        watcher.checks = in_match.REVERIFY_EVERY - 1
+        mode["answer"], mode["full"] = key, None
+        watcher.update(None, frame, t0 + timedelta(seconds=15), own_legend=key)
+        fp_rejected = watcher.full_scan and not watcher.saw_game and watcher.dead_at is not None
+        # 局后结束且满 60 秒后未见开局横幅直接换传奇进下一局 首帧即用整张认出
+        watcher.full_scan = False
+        watcher.dead_at = None
+        watcher.update("eliminated", frame, t0 + timedelta(seconds=20))
+        after_end_unlocked = watcher.locked_legend is None
+        calls.clear()
+        mode["answer"], mode["full"] = None, other
+        watcher.update(None, frame, t0 + timedelta(seconds=95))
+        next_match_instant = calls == [None] and watcher.active and watcher.votes.get(other) == 1
+        # 退回整张后进入下一局 full_scan 必须重置
+        watcher.full_scan = True
+        watcher.update("eliminated", frame, t0 + timedelta(seconds=120))
+        watcher.update("match_start", frame, t0 + timedelta(seconds=130))
+        reset_full_scan = not watcher.full_scan
+    conn.close()
+    out["端到端状态机：局后解锁传奇 地图双空不退回 假阳性采纳整张 跨局重置 full_scan"] = (
+        locked_ok and map_no_fallback and fp_rejected and after_end_unlocked
+        and next_match_instant and reset_full_scan)
     return out
 
 

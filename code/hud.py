@@ -162,7 +162,7 @@ class Hud:
 
     # ---------- 只看外观、不用识别引擎 ----------
 
-    def own_legend(self, frame, only=None, field_rois=None):
+    def own_legend(self, frame, field_rois=None, *, only=None):
         """先排除观战，再认左下角自己的传奇（编号）；观战或认不出时返回 None。
 
         only：已经认准是哪位传奇时传进来，**只比那一张参照图**（2026-12-07 实测 28 张全比 1.8 ms、

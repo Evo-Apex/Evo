@@ -95,6 +95,21 @@ def run(detector, frame, half):
     return name, (time.perf_counter() - start) * 1000
 
 
+def mismatch_scores(full, half, frame):
+    """返回不一致帧在全分辨率和半分辨率下的各画面外观相似度"""
+    full_det = full.detectors[full.lang]
+    half_det = half.detectors[half.lang]
+    full_det.factor = screens.FULL
+    half_det.factor = screens.HALF
+    try:
+        full_score = {n: full_det.similarity(frame, n) for n in full_det.cfg["screens"]}
+        half_score = {n: half_det.similarity(frame, n) for n in half_det.cfg["screens"]}
+        return full_score, half_score
+    finally:
+        full_det.factor = None
+        half_det.factor = None
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="用真录像抽帧验证半分辨率认画面的结论和全分辨率完全一致")
@@ -151,8 +166,7 @@ def main():
     if bad:
         print("不一致的帧：")
         for name, second, full_name, half_name, frame in bad:
-            full_score = {n: full.similarity(frame, n) for n in full.cfg["screens"]}
-            half_score = {n: half.similarity(frame, n) for n in half.cfg["screens"]}
+            full_score, half_score = mismatch_scores(full, half, frame)
             top = sorted(((max(v or -1, -1), n) for n, v in full_score.items()), reverse=True)[:3]
             print(f"  {name} 第 {second:.1f} 秒：全分辨率 {full_name or '都不是'} / 半分辨率 {half_name or '都不是'}")
             print("    全分辨率最像的：" + "、".join(
@@ -166,12 +180,15 @@ def main():
         if not frames:
             return None
         pairs = []
-        for frame in frames:
-            _, full_a = run(full, frame, False)
-            _, half_a = run(half, frame, True)
-            _, full_b = run(full, frame, False)
-            _, half_b = run(half, frame, True)
-            pairs.append((min(full_a, full_b), min(half_a, half_b)))
+        try:
+            for frame in frames:
+                _, full_a = run(full, frame, False)
+                _, half_a = run(half, frame, True)
+                _, half_b = run(half, frame, True)
+                _, full_b = run(full, frame, False)
+                pairs.append((min(full_a, full_b), min(half_a, half_b)))
+        finally:
+            screens.set_half_resolution(False)
         full_avg = sum(p[0] for p in pairs) / len(pairs)
         half_avg = sum(p[1] for p in pairs) / len(pairs)
         speedup = full_avg / half_avg if half_avg else 0.0

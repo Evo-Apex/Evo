@@ -203,6 +203,9 @@ def main():
     odd_id = storage.insert_match(conn, {"player_name": odd, "ended_at": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                                          "mode": "ranked", "placement": 3, "legend": "恶灵"})
     conn.close()
+    # 未归属对局在全部账号视图下可见可分享
+    with client.session_transaction() as s:
+        s["account"] = "all"
     odd_svg = client.get(f"/share/match/{odd_id}.svg").get_data(as_text=True)
     try:
         odd_ok = odd in "".join(ET.fromstring(odd_svg).itertext())
