@@ -1450,7 +1450,8 @@ def trial_recording_checks(client, token):
           mock.patch.object(panel_recordings, "recording_test", panel_recordings.RecordingTest()),
           mock.patch.object(app_settings, "load", side_effect=lambda: settings.copy()),
           mock.patch.object(game_detect, "processes", return_value=[(123, "r5apex.exe")]),
-          mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg.exe"),
+          mock.patch.object(recorder, "find_ffmpeg",
+                            mock.create_autospec(panel_recordings._REAL_FIND_FFMPEG, return_value="ffmpeg.exe")),
           mock.patch.object(obs_engine, "EmbeddedRecording", FakeRecording),
           mock.patch.object(obs_engine.obs_control, "ObsRecording", FakeRecording),
           mock.patch.object(obs_engine.system_load, "Watch", return_value=watch),
@@ -1481,6 +1482,27 @@ def trial_recording_checks(client, token):
                 first.get_json()["ok"] and preparing["state"] == "starting" and not duplicate["ok"]
                 and forbidden == 403 and before == 404 and first_done.get("state") == "done"
                 and clip.status_code == 206 and clip.data == b"ftyp" and clip.mimetype == "video/mp4")
+        lock_held_during_send = []
+        real_send = panel_recordings.send_file
+
+        def spy_send(*args, **kwargs):
+            lock_held_during_send.append(panel_recordings.recording_test.lock.locked())
+            return real_send(*args, **kwargs)
+
+        with mock.patch.object(panel_recordings, "send_file", side_effect=spy_send):
+            with client.get(video_url, headers={"Range": "bytes=4-7"}) as clip2:
+                send_status = clip2.status_code
+        with mock.patch.object(panel_recordings, "send_file", side_effect=PermissionError("busy")):
+            denied_status = client.get(video_url).status_code
+        saved_path = panel_recordings.recording_test.check.path
+        panel_recordings.recording_test.check.path = None
+        try:
+            missing_path_status = client.get(video_url).status_code
+        finally:
+            panel_recordings.recording_test.check.path = saved_path
+        out[f"试录回放锁外发文件，空路径和文件占用均返回 404（{(lock_held_during_send, send_status, denied_status, missing_path_status)}）"] = (
+            lock_held_during_send == [False] and send_status == 206
+            and denied_status == 404 and missing_path_status == 404)
         own_obs = {"port": 4456, "password": "fake-test-password"}
         settings.update(recording_strategy="obs", recording_obs=own_obs, recording_fps=30)
         second = client.post(url, data={"token": token}).get_json()
@@ -1515,6 +1537,38 @@ def trial_recording_checks(client, token):
         out["退出 Evo 时停止活动的试录并清理临时视频"] = (
             restarted["ok"] and active.get("state") == "recording" and closed.get("state") == "discarded"
             and cancelled[-1] == chosen[-1][3] and not chosen[-1][3].exists())
+
+        stuck_started = threading.Event()
+        release.clear()
+
+        class StuckRecording(FakeRecording):
+            def start(self, pid):
+                stuck_started.set()
+                release.wait(2.5)
+                raise recorder.RecordingUnavailable("退出前未就绪")
+
+        hung_test = panel_recordings.RecordingTest()
+        with (mock.patch.object(panel_recordings, "recording_test", hung_test),
+              mock.patch.object(panel_recordings, "RECORD_TEST_CLOSE_TIMEOUT", 0.15, create=True),
+              mock.patch.object(obs_engine, "EmbeddedRecording", StuckRecording),
+              mock.patch.object(obs_engine.obs_control, "ObsRecording", StuckRecording)):
+            started_hung = client.post(url, data={"token": token}).get_json()
+            entered = stuck_started.wait(2)
+            t0 = time.monotonic()
+            hung_test.close()
+            first_close = time.monotonic() - t0
+            t1 = time.monotonic()
+            hung_test.close()
+            second_close = time.monotonic() - t1
+            stuck_thread = hung_test.check
+            still_alive = stuck_thread is not None and stuck_thread.is_alive()
+            release.set()
+            if stuck_thread is not None:
+                stuck_thread.join(3)
+            hung_test.clean()
+        out[f"退出时试录卡住按超时返回且重复关闭不二次阻塞（{(started_hung, entered, round(first_close, 2), round(second_close, 2), still_alive)}）"] = (
+            bool(started_hung and started_hung.get("ok")) and entered
+            and first_close < 0.8 and second_close < 0.15 and still_alive)
     return out
 
 

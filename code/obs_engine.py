@@ -1819,12 +1819,14 @@ class RecordingCheck(threading.Thread):
         if not obs_control.launch(exe):
             raise obs_control.ObsError("打不开 OBS")
         deadline, error = time.monotonic() + START_SECONDS, None
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._stop_requested.is_set():
             try:
                 return obs_control.connect(conf, timeout=1)
             except obs_control.ObsError as e:
                 error = str(e)
-                time.sleep(0.5)
+                self._stop_requested.wait(0.5)
+        if self._stop_requested.is_set():
+            raise obs_control.ObsError("试录已取消")
         raise obs_control.ObsError(f"OBS 打开后未能连接（{error}）")
 
     def run(self):
@@ -1832,7 +1834,7 @@ class RecordingCheck(threading.Thread):
 
         watch, load, recording = None, "", False
         try:
-            ffmpeg = recorder.find_ffmpeg(self.settings.get("recording_ffmpeg"), self.data_dir)
+            ffmpeg = recorder.find_ffmpeg(self.data_dir)
             if not ffmpeg:
                 raise recorder.RecordingUnavailable("找不到录像要用的组件（ffmpeg）")
             rules = recorder.load_rules()
@@ -1849,9 +1851,17 @@ class RecordingCheck(threading.Thread):
             rec.start(apex_pid)
             recording = True
             with self._control:
-                if not self._stop_requested.is_set():
+                if self._stop_requested.is_set():
+                    self.state = "saving"
+                    keep = self._keep
+                else:
                     self.started_at = time.monotonic()
                     self.state = "recording"
+                    keep = None
+            if keep is False:
+                rec.abort()
+                recording = False
+                return
             watch = system_load.Watch(include_external_obs=self.strategy == "obs")
             watch.start()
             while not rec.lost and not self._stop_requested.wait(1):
@@ -1881,6 +1891,7 @@ class RecordingCheck(threading.Thread):
             if watch is not None:
                 watch.close()
             if not self._keep:
+                # 此处有意为之 Windows 播放占用临时目录时跳过 留待下次试录或退出清理
                 shutil.rmtree(self.folder, ignore_errors=True)
             if self.error:
                 state, result = "error", f"{self.label} · 失败：{self.error}"

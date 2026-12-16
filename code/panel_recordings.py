@@ -151,6 +151,7 @@ MIC_TEST_DIR = Path(tempfile.gettempdir())  # 测试录音只放临时文件夹�
 # 旧的能删就删，面板关掉时再删一遍
 MIC_CHECK = None  # 测试用：换掉测试麦克风（默认 obs_engine.MicCheck：启动一次内置 OBS 只录麦克风）
 RECORD_TEST_DIR = MIC_TEST_DIR
+RECORD_TEST_CLOSE_TIMEOUT = 5.0
 FAMILY_NAMES = {"nvenc": "NVIDIA", "amf": "AMD", "qsv": "Intel"}
 MATCH_MINUTES = 20  # 估一局多大时按多少分钟算（打满一局约 20 分钟）
 LIMIT_RANGE = (1, 10000)  # 硬盘上限能填多少（GB）
@@ -1808,9 +1809,11 @@ class RecordingTest:
         self.prefix = f"evo_record_test_{os.getpid()}_"
         self.closing = False
 
-    def clean(self):
+    def clean(self, keep=None):
         for folder in RECORD_TEST_DIR.glob(f"{self.prefix}*"):
-            shutil.rmtree(folder, ignore_errors=True)
+            if folder != keep:
+                # 此处有意为之 Windows 播放占用临时目录时跳过 留待下次试录或退出清理
+                shutil.rmtree(folder, ignore_errors=True)
 
     def start(self):
         with self.lock:
@@ -1833,15 +1836,21 @@ class RecordingTest:
         with self.lock:
             return self.check is not None and self.check.stop(keep)
 
-    def close(self):
+    def close(self, timeout=None):
+        wait = RECORD_TEST_CLOSE_TIMEOUT if timeout is None else timeout
         with self.lock:
+            already_closing = self.closing
             self.closing = True
             check = self.check
             if check is not None:
                 check.stop(keep=False)
-        if check is not None and check.is_alive():
-            check.join()
-        self.clean()
+        # 此处有意为之 仅首次关闭按超时等待 避免 evo_app 与 atexit 二次阻塞退出
+        if check is not None and check.is_alive() and not already_closing:
+            check.join(timeout=wait)
+            if check.is_alive():
+                log.warning("试录：退出时等待试录收尾超时（%.1f 秒），跳过等待", wait)
+        keep = check.folder if check is not None and check.is_alive() else None
+        self.clean(keep=keep)
 
     def status(self):
         with self.lock:
@@ -2165,9 +2174,14 @@ def record_test_status():
 def record_test_video():
     with recording_test.lock:
         check = recording_test.check
-        if check is None or check.state != "done" or not check.path.is_file():
-            abort(404)
-        return send_file(check.path, mimetype="video/mp4", max_age=0)
+        path = check.path if check is not None and check.state == "done" else None
+    # 此处有意为之 锁外校验与发送视频 避免 Range 播放持锁阻塞试录状态查询与停止
+    if path is None or not path.is_file():
+        abort(404)
+    try:
+        return send_file(path, mimetype="video/mp4", max_age=0)
+    except (FileNotFoundError, PermissionError):
+        abort(404)
 
 
 @bp.post("/settings/recording/limit")
