@@ -33,6 +33,7 @@ import msvcrt
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -1422,70 +1423,105 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.log_path = None  # 本次会话最终生效的 OBS 日志路径
         self._logs_before = None  # 启动前已有的 OBS 日志集合 回退时只在新增文件里找
         self.lost_reason = None  # 异常自停时的结构化诊断结果
+        self._cancel = None
 
     # ---------- 开始 ----------
 
-    def start(self, apex_pid=None):
-        if not self.ffmpeg:
-            raise recorder.RecordingUnavailable("找不到录像要用的组件（ffmpeg，录完转 MP4 要用）")
-        if self.obs_dir is None:
-            raise recorder.RecordingUnavailable("找不到内置的 OBS（Evo\\obs）：重新安装 Evo 试试")
-        opts = self.options
-        found = probe(self.obs_dir, log=self.log)  # 后台探过、结果靠得住就直接用；靠不住（检测超时……）这时再探一次
-        if found.get("busy"):
-            raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
-        capture = self._capture(apex_pid)  # 先定抓哪里：OBS 用哪块显卡跟着它，核显的编码器只给用那块核显的 OBS（fits）
-        self._choose(found, capture)
-        self._check_device(opts)
-        self.rec_dir.mkdir(parents=True, exist_ok=True)
-        self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
-        self.capture_mode = capture["mode"]
-        logs = config_dir(self.obs_dir) / "logs"
-        front = _user32.GetForegroundWindow()  # 多半是游戏：内置 OBS 抢走前台时还给它（calm_obs_windows）
-        game = recorder.find_window(apex_pid) if apex_pid else None
-        game = game or (front if front and _owner_pid(front) != os.getpid() else None)  # 控制插件在 OBS 里面还前台用
+    def _is_cancelled(self, cancel=None):
+        ev = self._cancel if cancel is None else cancel
+        return ev is not None and ev.is_set()
 
-        def attempt():
-            nonlocal capture
-            self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
-            check = self._adapter_check(capture) if capture["mode"] == "monitor" else None
-            status, before = self._open(logs, front, game, check)
-            if status.get("switch"):  # OBS 跑在没接屏幕的显卡上（录出来会全黑）：图形设置改好了，换个编码器再启动一次
-                expect = status["expect"]
-                quit_obs(self.proc)
-                capture = {**capture, **obs_gpu(self.obs_dir, capture.get("hmonitor"))}
-                self._choose(found, capture)
-                self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
-                self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
-                status, before = self._open(logs, front, game, None)
-                gpu = loaded_adapter(self._log_text(logs, before))
-                if gpu and not same_gpu(gpu, expect):
-                    self.log(f"录像：换了图形设置，内置 OBS 还是用的 {gpu['name']}，录出来可能还是黑的")
-            return status, before
-
-        with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
-            if not locked:
+    def start(self, apex_pid=None, cancel=None):
+        prev_cancel = self._cancel
+        self._cancel = cancel
+        try:
+            if self._is_cancelled(cancel):
+                return
+            if not self.ffmpeg:
+                raise recorder.RecordingUnavailable("找不到录像要用的组件（ffmpeg，录完转 MP4 要用）")
+            if self.obs_dir is None:
+                raise recorder.RecordingUnavailable("找不到内置的 OBS（Evo\\obs）：重新安装 Evo 试试")
+            opts = self.options
+            found = probe(self.obs_dir, log=self.log)  # 后台探过、结果靠得住就直接用；靠不住（检测超时……）这时再探一次
+            if self._is_cancelled(cancel):
+                return
+            if found.get("busy"):
                 raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
-            try:
-                status, before = attempt()
-            except recorder.RecordingUnavailable as e:
-                if opts.codec == recorder.FALLBACK_CODEC or self.proc is None:
-                    raise
-                self.log(f"录像：{opts.codec} 开录失败（{e}），改用 {recorder.FALLBACK_CODEC} 再试一次")
-                opts.codec = recorder.FALLBACK_CODEC
-                self._choose(found, capture)
-                self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
-                status, before = attempt()
-        self.t0 = status["started_at"]  # 控制插件记的开始录的时刻（Unix 时间，和 time.time 同一个钟）
-        self.version = self._version(logs, before)
-        self.started = datetime.now()
-        self.size = tuple(self.plan["output"])
-        self._next_status = time.monotonic() + STATUS_SECONDS
-        if self.capture_mode == "window":
-            self._check_window()
-        self.log(self.start_text(self.plan["fps"]))
-        threading.Thread(target=self._log_load, name="开录时的内存、显存", daemon=True).start()  # 第一次读约 0.5 秒，不拖开录
-        self._note_focus(status)
+            capture = self._capture(apex_pid)  # 先定抓哪里：OBS 用哪块显卡跟着它，核显的编码器只给用那块核显的 OBS（fits）
+            self._choose(found, capture)
+            self._check_device(opts)
+            if self._is_cancelled(cancel):
+                return
+            self.rec_dir.mkdir(parents=True, exist_ok=True)
+            self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
+            self.capture_mode = capture["mode"]
+            logs = config_dir(self.obs_dir) / "logs"
+            front = _user32.GetForegroundWindow()  # 多半是游戏：内置 OBS 抢走前台时还给它（calm_obs_windows）
+            game = recorder.find_window(apex_pid) if apex_pid else None
+            game = game or (front if front and _owner_pid(front) != os.getpid() else None)  # 控制插件在 OBS 里面还前台用
+
+            def attempt():
+                nonlocal capture
+                if self._is_cancelled(cancel):
+                    return {"cancelled": True}, set()
+                self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
+                check = self._adapter_check(capture) if capture["mode"] == "monitor" else None
+                status, before = self._open(logs, front, game, check)
+                if status.get("cancelled"):
+                    return status, before
+                if status.get("switch"):  # OBS 跑在没接屏幕的显卡上（录出来会全黑）：图形设置改好了，换个编码器再启动一次
+                    expect = status["expect"]
+                    quit_obs(self.proc)
+                    if self._is_cancelled(cancel):
+                        return {"cancelled": True}, before
+                    capture = {**capture, **obs_gpu(self.obs_dir, capture.get("hmonitor"))}
+                    self._choose(found, capture)
+                    self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
+                    self.pipe = f"evo-obs-{os.getpid()}-{secrets.token_hex(8)}"
+                    status, before = self._open(logs, front, game, None)
+                    if status.get("cancelled"):
+                        return status, before
+                    gpu = loaded_adapter(self._log_text(logs, before))
+                    if gpu and not same_gpu(gpu, expect):
+                        self.log(f"录像：换了图形设置，内置 OBS 还是用的 {gpu['name']}，录出来可能还是黑的")
+                return status, before
+
+            with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
+                if self._is_cancelled(cancel):
+                    return
+                if not locked:
+                    raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
+                try:
+                    status, before = attempt()
+                except recorder.RecordingUnavailable as e:
+                    if self._is_cancelled(cancel):
+                        quit_obs(self.proc)
+                        return
+                    if opts.codec == recorder.FALLBACK_CODEC or self.proc is None:
+                        raise
+                    self.log(f"录像：{opts.codec} 开录失败（{e}），改用 {recorder.FALLBACK_CODEC} 再试一次")
+                    opts.codec = recorder.FALLBACK_CODEC
+                    self._choose(found, capture)
+                    self.plan = make_plan(self.rules, opts, self.encoder, capture, self.rec_dir)
+                    status, before = attempt()
+            if status.get("cancelled") or self._is_cancelled(cancel):
+                quit_obs(self.proc)
+                return
+            self.t0 = status["started_at"]  # 控制插件记的开始录的时刻（Unix 时间，和 time.time 同一个钟）
+            self.version = self._version(logs, before)
+            self.started = datetime.now()
+            self.size = tuple(self.plan["output"])
+            self._next_status = time.monotonic() + STATUS_SECONDS
+            if self.capture_mode == "window":
+                self._check_window()
+            if self._is_cancelled(cancel):
+                quit_obs(self.proc)
+                return
+            self.log(self.start_text(self.plan["fps"]))
+            threading.Thread(target=self._log_load, name="开录时的内存、显存", daemon=True).start()  # 第一次读约 0.5 秒，不拖开录
+            self._note_focus(status)
+        finally:
+            self._cancel = prev_cancel
 
     def _log_load(self):
         """开录时电脑还剩多少内存、显存用了多少（system_load；查"开了录像游戏卡"用，读不到的项不写）。"""
@@ -1508,15 +1544,19 @@ class EmbeddedRecording(obs_control.ObsRecording):
             opts.codec = codec
         self.encoder = encoder
 
-    def _open(self, logs, front, game, check):
+    def _open(self, logs, front, game, check, cancel=None):
         """写设置、隐藏启动内置 OBS、让它开始录（_begin）。返回 (状态, 启动前就有的 OBS 日志)。
         check（_adapter_check）说要换显卡时 OBS 还没开始录，状态是 check 给的（{"switch": True, ...}）。"""
+        if self._is_cancelled(cancel):
+            return {"cancelled": True}, set()
         self.proc = None
         self.log_path = None
         self._logs_before = None
         write_config(self.obs_dir, self.plan)
         before = set(logs.glob("*.txt")) if logs.exists() else set()
         self._logs_before = before
+        if self._is_cancelled(cancel):
+            return {"cancelled": True}, before
         try:
             self.proc = launch(self.obs_dir, self.pipe, game_window=game)
         except OSError as e:
@@ -1526,10 +1566,13 @@ class EmbeddedRecording(obs_control.ObsRecording):
             proc.pid, front, alive=lambda: proc.poll() is None)), name="内置 OBS 别闪任务栏", daemon=True)
         self.calm.start()
         try:
-            status = self._begin(check and (lambda: check(self._log_text(logs, before))))
+            cb = check and (lambda: check(self._log_text(logs, before)))
+            status = self._begin(cb, cancel=cancel) if cancel is not None else self._begin(cb)
         except recorder.RecordingUnavailable:
             quit_obs(self.proc)
             raise
+        if status.get("cancelled"):
+            quit_obs(self.proc)
         return status, before
 
     def _adapter_check(self, capture):
@@ -1593,18 +1636,27 @@ class EmbeddedRecording(obs_control.ObsRecording):
     def _ask(self, command, timeout=2.0):
         return pipe_request(self.pipe, command, timeout)
 
-    def _begin(self, check=None):
+    def _begin(self, check=None, cancel=None):
         """等 OBS 加载完，让它开始录，等到真的开始了（控制插件记下了开始的时刻）。返回那时的状态。
         check：加载完、开始录之前做一次的检查（_adapter_check）；它返回东西时不开始录，直接返回它。"""
+        ev = self._cancel if cancel is None else cancel
         deadline = time.monotonic() + START_SECONDS
         status, asked = {}, None
         while time.monotonic() < deadline:
+            if ev is not None and ev.is_set():
+                quit_obs(self.proc)
+                return {"cancelled": True}
             if self.proc.poll() is not None:
                 raise recorder.RecordingUnavailable("内置 OBS 启动以后马上退出了")
             try:
                 status = self._ask("status", timeout=1)
             except PipeError:
-                time.sleep(0.1)
+                if ev is not None:
+                    if ev.wait(0.1):
+                        quit_obs(self.proc)
+                        return {"cancelled": True}
+                else:
+                    time.sleep(0.1)
                 continue
             if status.get("active") and status.get("started_at"):
                 return status
@@ -1623,10 +1675,20 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 try:
                     self._ask("start")
                 except PipeError:
-                    time.sleep(0.1)
+                    if ev is not None:
+                        if ev.wait(0.1):
+                            quit_obs(self.proc)
+                            return {"cancelled": True}
+                    else:
+                        time.sleep(0.1)
                     continue
                 asked = time.monotonic()
-            time.sleep(0.1)
+            if ev is not None:
+                if ev.wait(0.1):
+                    quit_obs(self.proc)
+                    return {"cancelled": True}
+            else:
+                time.sleep(0.1)
         why = "没加载完" if not status.get("ready") else "没有开始录"
         raise recorder.RecordingUnavailable(f"内置 OBS {START_SECONDS} 秒内{why}")
 
@@ -1666,18 +1728,33 @@ class EmbeddedRecording(obs_control.ObsRecording):
         return {"mode": "monitor", "spec": spec, "size": (mw or 1920, mh or 1080), "monitor_id": monitor_id,
                 "hmonitor": screen, **obs_gpu(self.obs_dir, screen)}
 
-    def _check_window(self):
+    def _check_window(self, cancel=None):
         """窗口采集出画面了没有（源的宽度不是 0）；等不到换成显示器采集（藏着的那个），录像不要整局黑屏。"""
+        ev = self._cancel if cancel is None else cancel
         try:
             deadline = time.monotonic() + CAPTURE_CHECK_SECONDS
             while time.monotonic() < deadline:
+                if ev is not None and ev.is_set():
+                    quit_obs(self.proc)
+                    return
                 if self._ask(f"size {VIDEO}").get("width"):
                     return
-                time.sleep(0.25)
+                if ev is not None:
+                    if ev.wait(0.25):
+                        quit_obs(self.proc)
+                        return
+                else:
+                    time.sleep(0.25)
+            if ev is not None and ev.is_set():
+                quit_obs(self.proc)
+                return
             if self._ask(f"swap {COLLECTION} {VIDEO} {FALLBACK}").get("ok"):
                 self.capture_mode = "monitor"
                 self.log("录像：只抓游戏窗口抓不到画面，改录整个屏幕")
         except PipeError as e:
+            if ev is not None and ev.is_set():
+                quit_obs(self.proc)
+                return
             self.log(f"录像：看不出窗口采集有没有画面（{e}），照旧录")
 
     def start_text(self, fps):
@@ -1756,7 +1833,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         if self.proc is None:
             return None
         path = self.lost_path if self.lost else None
-        if not self.lost:
+        if not self.lost and self.proc.poll() is None:
             try:
                 self._ask("stop")
                 deadline = time.monotonic() + STOP_SECONDS
@@ -1876,6 +1953,136 @@ class MicCheck(threading.Thread):
                 return Path(status["path"]) if status.get("path") else None
             time.sleep(0.1)
         raise RuntimeError("内置 OBS 停不下来")
+
+
+class RecordingCheck(threading.Thread):
+    """设置页试录。持续录制，收到停止请求后保存或丢弃。"""
+
+    def __init__(self, settings, folder, data_dir, obs_dir=None, log=print):
+        super().__init__(name="试录", daemon=True)
+        self.settings, self.folder = settings, Path(folder)
+        self._control = threading.Lock()
+        self._stop_requested = threading.Event()
+        self._keep = True
+        self.data_dir, self.obs_dir, self.log = data_dir, obs_dir, log
+        self.strategy = obs_control.strategy(settings)
+        self.label = "你自己的 OBS" if self.strategy == "obs" else "Evo 内置 OBS"
+        self.state, self.error, self.path, self.summary = "starting", None, None, None
+        self.started_at = None
+
+    def stop(self, keep):
+        with self._control:
+            if self.state != "recording" and not (self.state == "starting" and not keep):
+                return False
+            self._keep = keep
+            self.state = "saving"
+            self._stop_requested.set()
+            return True
+
+    def status(self):
+        state = self.state
+        if state == "recording":
+            return {"state": state, "elapsed": round(time.monotonic() - self.started_at, 1)}
+        if state == "done":
+            return {"state": state, "summary": self.summary}
+        if state == "error":
+            return {"state": state, "error": self.error}
+        return {"state": state}
+
+    def _detail(self, message):
+        self.log(f"试录：{message.removeprefix('录像：')}")
+
+    def _connect_obs(self, conf):
+        if obs_control.running():
+            return obs_control.connect(conf)
+        exe = obs_control.find_exe(self.settings)
+        if exe is None:
+            raise obs_control.ObsError("找不到 OBS，请先在录制设置里点「从 OBS 读取」")
+        if not obs_control.launch(exe):
+            raise obs_control.ObsError("打不开 OBS")
+        deadline, error = time.monotonic() + START_SECONDS, None
+        while time.monotonic() < deadline and not self._stop_requested.is_set():
+            try:
+                return obs_control.connect(conf, timeout=1)
+            except obs_control.ObsError as e:
+                error = str(e)
+                self._stop_requested.wait(0.5)
+        if self._stop_requested.is_set():
+            raise obs_control.ObsError("试录已取消")
+        raise obs_control.ObsError(f"OBS 打开后未能连接（{error}）")
+
+    def run(self):
+        import game_detect
+
+        watch, load, recording = None, "", False
+        try:
+            ffmpeg = recorder.find_ffmpeg(self.data_dir)
+            if not ffmpeg:
+                raise recorder.RecordingUnavailable("找不到录像要用的组件（ffmpeg）")
+            rules = recorder.load_rules()
+            options = recorder.options_from(self.settings, rules)
+            if self.strategy == "obs":
+                rec = obs_control.ObsRecording(ffmpeg, options, self.folder, log=self._detail, rules=rules,
+                                               settings=self.settings, connector=self._connect_obs)
+            else:
+                rec = EmbeddedRecording(ffmpeg, options, self.folder, log=self._detail, rules=rules,
+                                        obs_dir=self.obs_dir)
+            apex_pid = next((pid for pid, name in game_detect.processes() if name in game_detect.GAME_PROCESSES), None)
+            if self._stop_requested.is_set():
+                return
+            rec.start(apex_pid)
+            recording = True
+            with self._control:
+                if self._stop_requested.is_set():
+                    self.state = "saving"
+                    keep = self._keep
+                else:
+                    self.started_at = time.monotonic()
+                    self.state = "recording"
+                    keep = None
+            if keep is False:
+                rec.abort()
+                recording = False
+                return
+            watch = system_load.Watch(include_external_obs=self.strategy == "obs")
+            watch.start()
+            while not rec.lost and not self._stop_requested.wait(1):
+                rec.poll()
+            with self._control:
+                self.state = "saving"
+                keep = self._keep
+            load = watch.text()
+            if not keep:
+                rec.abort()
+                recording = False
+                return
+            video = rec.finish()
+            recording = False
+            if video is None or not video.is_file():
+                raise recorder.RecordingUnavailable("没有生成试录视频")
+            self.summary = f"{self.label} · {recorder.trial_description(video)}"
+            self.path = video
+        except Exception as e:  # 后台出错时让页面给出原因，也记进 evo.log
+            self.error = " ".join(str(e).split()) or type(e).__name__
+            if recording:
+                try:
+                    rec.abort()
+                except Exception as stop_error:
+                    self._detail(f"收尾失败（{stop_error}）")
+        finally:
+            if watch is not None:
+                watch.close()
+            if not self._keep:
+                # 此处有意为之 Windows 播放占用临时目录时跳过 留待下次试录或退出清理
+                shutil.rmtree(self.folder, ignore_errors=True)
+            if self.error:
+                state, result = "error", f"{self.label} · 失败：{self.error}"
+            elif not self._keep:
+                state, result = "discarded", f"{self.label} · 已丢弃"
+            else:
+                state, result = "done", f"成功 · {self.summary}"
+            self.log(f"试录结果：{result}" + (f" · {load}" if load else ""))
+            self.state = state
 
 
 # ---------- Evo 崩了以后 ----------
