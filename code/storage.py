@@ -322,6 +322,7 @@ def connect(db_path=DB_PATH):
     conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
     conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
+    pack_storage.register_pack_functions(conn)
     conn.execute("PRAGMA busy_timeout = 10000")
     user_ver = _version(conn)
     schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]

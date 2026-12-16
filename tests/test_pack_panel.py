@@ -1,6 +1,8 @@
 """开箱库升级、保底、备份合并和开箱页（packs.html）的安全检查。"""
 
+import json
 import re
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -20,7 +22,118 @@ from pack_counter import PackCounter
 from pack_storage import save_receipt_webp
 
 
+def catalog_checks(out, folder):
+    catalog = json.loads((paths.CONFIG_DIR / "pack_catalog.json").read_text(encoding="utf-8"))
+    theme, mastery = "传奇/武器主题组合包", "武器精通组合包"
+    out["445 种包的保底目录覆盖 88 种常驻包"] = Counter(row[0] for row in catalog.values()) == {
+        "稀有": 2, "史诗": 2, "传说": 2, theme: 53, mastery: 29, None: 357}
+    out["所有三语名称及简称按目录归类，共用简称保留原名"] = all(
+        pack_storage.pack_group(name) == (group if group and name != "全息喷漆" else name)
+        for group, *names in catalog.values() for name in names)
+    db = folder / "catalog.db"
+    stamp = "2026-12-12 12:00:00"
+    with closing(storage.connect(db)) as conn:
+        # 模拟旧版按游戏原名存储的记录和汇总
+        old = "班加罗尔旗帜造型组合包"
+        conn.execute("INSERT INTO pack_batches (recorded_at, quantity, pack_type) VALUES (?, 3, ?)", (stamp, old))
+        conn.execute("INSERT INTO pack_type_counts VALUES (?, 3, 0)", (old,))
+        conn.commit()
+        pack_storage.insert_pack_batch(conn, 2, "传说级狙击枪组合包", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 4, "30-30", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 5, "全息喷漆", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 6, "传说级地平线皮肤组合包", recorded_at=stamp)
+        pending = pack_storage.insert_pack_batch(conn, 1, "变幻", status="pending", recorded_at=stamp)
+        summary = pack_storage.pack_summary(conn, grouped=True)
+        out["历史主题包合并，活动包按名称分列，活动碎片和待核对均不动保底"] = (
+            summary["total"] == 21 and summary["spark_count"] == 10 and summary["heirloom_count"] == 0
+            and summary["pending_count"] == 1
+            and {r["pack_type"]: r["total"] for r in summary["type_counts"]}
+            == {theme: 6, mastery: 4, "全息喷漆": 5, "传说级地平线皮肤组合包": 6}
+            and pack_storage.pack_summary(conn, only_unowned=True, grouped=True) == summary
+            and pack_storage.pack_summary(conn, name_keys={"a"}, grouped=True)["total"] == 0)
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        html = client.get("/packs?type=" + quote(theme)).text
+        out["面板主题筛选含新旧流水，核对可直接选择主题和精通"] = (
+            set(re.findall(r'id="pack-(\d+)"', html)) == {"1", "2", "3", str(pending)}
+            and f'<option value="{theme}"' in html and f'<option value="{mastery}"' in html
+            and "表情动作" not in html and old not in html)
+    with closing(storage.connect(db)) as conn:
+        pack_storage.delete_pack_batch(conn, 1)
+        pack_storage.update_pack_batch(conn, pending, 1, "Bangalore Pack", heirloom=True)
+        pack_storage.insert_pack_batch(conn, 2, "R-301 卡宾枪", recorded_at=stamp)
+        after = pack_storage.pack_summary(conn, grouped=True)
+        out["删除旧原名、核对主题包出碎片后精通包重新累计"] = (
+            after["spark_count"] == 2 and after["spark_total"] == 10 and after["total"] == 21
+            and not conn.execute("SELECT 1 FROM pack_type_counts WHERE total <= 0").fetchone())
+
+    # 复连已缓存 schema 的数据库须照常注册归类函数 且多账号保底 待核对弹窗箱型与旧汇总自愈均成立
+    multi_db = folder / "catalog-multi.db"
+    with closing(storage.connect(multi_db)) as conn:
+        acct_a, acct_b = (game_accounts.allocate_account_id(conn) for _ in range(2))
+        storage.insert_match(conn, {"player_name": "CatA", "ended_at": stamp, "account_id": acct_a})
+        storage.insert_match(conn, {"player_name": "CatB", "ended_at": stamp, "account_id": acct_b})
+        pack_storage.insert_pack_batch(conn, 3, "班加罗尔旗帜造型组合包", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "30-30", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 4, "全息喷漆", account_id=acct_a, player_name="CatA", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "R-301 卡宾枪", account_id=acct_b, player_name="CatB", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", account_id=acct_b, player_name="CatB", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "表情动作", recorded_at=stamp)
+        pend_legacy = pack_storage.insert_pack_batch(conn, 1, "表情动作", status="pending", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        # 模拟旧库 pack_batches 存原始英文名而 pack_type_counts 存已归一化中文名 编辑与删除时自动重算不出现负值或孤儿行
+        conn.execute("INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type) VALUES (?, 'CatB', ?, 2, 'rare')",
+                     (stamp, acct_b))
+        legacy_rare_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type) VALUES (?, 'CatB', ?, 3, 'epic')",
+                     (stamp, acct_b))
+        legacy_epic_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES ('稀有', 2, 1)")
+        conn.execute("INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES ('史诗', 3, 1)")
+        conn.commit()
+    with closing(storage.connect(multi_db)) as conn2:
+        sum_a = pack_storage.pack_summary(conn2, account_id=acct_a, grouped=True)
+        sum_b = pack_storage.pack_summary(conn2, account_id=acct_b, grouped=True)
+        sum_unowned = pack_storage.pack_summary(conn2, only_unowned=True, grouped=True)
+        theme_rows, theme_total = pack_storage.list_pack_batches(conn2, theme, account_id=acct_a)
+        pack_storage.update_pack_batch(conn2, legacy_epic_id, 1, "传说", account_id=acct_b)
+        pack_storage.delete_pack_batch(conn2, legacy_rare_id, account_id=acct_b)
+        no_bad_counts = not conn2.execute("SELECT 1 FROM pack_type_counts WHERE total <= 0 OR pack_type IN ('稀有', '史诗')").fetchone()
+        legendary_total = conn2.execute("SELECT total FROM pack_type_counts WHERE pack_type = '传说'").fetchone()[0]
+    with patch.dict(panel_app.app.config, DB=multi_db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        client.post("/account", data={"token": token, "account": str(acct_a), "next": "/packs"})
+        pend_items = client.get("/packs/pending", headers={"X-Evo-Token": token}).get_json()["items"]
+        bulk_resp = client.post("/packs/pending/bulk-confirm", headers={"X-Evo-Fetch": "1"}, data={
+            "token": token, "pack_type": mastery, "batch_id": [pend_legacy],
+        })
+    with closing(storage.connect(multi_db)) as conn3:
+        sum_a_after = pack_storage.pack_summary(conn3, account_id=acct_a, grouped=True)
+    out["目录保底对齐多账号缓存与待核对弹窗：复连不缺 SQL 函数 按号隔离 弹窗返回归类箱型 旧汇总删改自愈"] = (
+        sum_a["spark_count"] == 5 and sum_a["heirloom_count"] == 0
+        and sum_b["spark_count"] == 5 and sum_b["heirloom_count"] == 1
+        and sum_unowned["total"] == 2 and {r["pack_type"]: r["total"] for r in sum_unowned["type_counts"]} == {theme: 2}
+        and theme_total == 2 and len(theme_rows) == 2 and no_bad_counts and legendary_total == 1
+        and len(pend_items) == 1 and pend_items[0]["pack_type"] == theme
+        and bulk_resp.status_code == 200 and sum_a_after["spark_count"] == 6)
+
+
 def storage_checks(out, folder):
+    with closing(storage.connect(folder / "wishlist.db")) as conn:
+        pack_storage.insert_pack_batch(conn, 1, "稀有")
+        pack_storage.insert_pack_batch(conn, 3, "稀有级心愿单")
+        pack_storage.insert_pack_batch(conn, 2, "史詩級願望清單組合包", source="manual")
+        pending = pack_storage.insert_pack_batch(conn, 1, "传说级心愿单", status="pending")
+        before = pack_storage.pack_summary(conn)
+        pack_storage.update_pack_batch(conn, pending, 1, "Legendary Wishlist Pack")
+        after = pack_storage.pack_summary(conn)
+        out["心愿单并入同品质箱型，待核对不计保底，确认后只计一次"] = (
+            before["total"] == before["spark_count"] == 6 and before["pending_count"] == 1
+            and after["total"] == after["spark_count"] == 7 and after["pending_count"] == 0
+            and {row["pack_type"]: row["total"] for row in after["type_counts"]}
+            == {"稀有": 4, "史诗": 2, "传说": 1})
+
     db = folder / "upgrade.db"
     with closing(storage.connect(db)) as conn:
         storage.insert_match(conn, {"ended_at": "2026-11-01 20:00:00", "kills": 7})
@@ -896,6 +1009,7 @@ def main():
     out = {}
     folder = paths.DATA_DIR / "pack-panel-tests"
     folder.mkdir()
+    catalog_checks(out, folder)
     storage_checks(out, folder)
     route_v10_checks(out, folder)
     pity_checks(out, folder)

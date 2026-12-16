@@ -115,7 +115,7 @@ def page():
     acct_id = _scope_account_id(view)
     pity_key, base = _pity_base(view) if not view["all"] else (None, None)
     unowned_count = game_accounts.unowned_pack_count(conn) if len(view["accounts"]) >= 2 else 0
-    pack_type = pack_storage.normalize_pack_type(request.args["type"]) if request.args.get("type") else None
+    pack_type = pack_storage.pack_group(request.args["type"]) if request.args.get("type") else None
     only_unowned = len(view["accounts"]) >= 2 and request.args.get("unowned") == "1"
     only_heirloom = not only_unowned and request.args.get("heirloom") == "1"
     only_pending = not only_unowned and not only_heirloom and request.args.get("pending") == "1"
@@ -134,11 +134,12 @@ def page():
     detail_id = request.args.get("open", type=int)
     detail = next((row for row in batches if row["batch_id"] == detail_id), None)
     shots = {kind for kind, field in SHOT_FIELDS.items() if detail and _shot_path(detail[field])}
-    summary = pack_storage.pack_summary(conn, account_id=acct_id, pity_base=base or 0)
+    batches = [dict(row, pack_type=pack_storage.pack_group(row["pack_type"])) for row in batches]
+    summary = pack_storage.pack_summary(conn, account_id=acct_id, pity_base=base or 0, grouped=True)
     default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("packs.html", summary=summary, batches=batches, total=total,
                            page=page_number, pages=pages, pack_type=pack_type, record_filter=record_filter,
-                           detail_id=detail_id, type_options=pack_storage.pack_type_options(conn), shots=shots,
+                           detail_id=detail_id, type_options=pack_storage.pack_type_options(conn, grouped=True), shots=shots,
                            all_accounts=view["all"], pity_base=base, pity_key=pity_key,
                            unowned_count=unowned_count, only_unowned=only_unowned,
                            default_claim_id=default_claim["id"] if default_claim else None,
@@ -170,7 +171,7 @@ def pending():
             "recorded_at": row["recorded_at"][:16],
             "player_name": owners.get(row["account_id"]) or unowned or row["player_name"] or "",
             "quantity": row["quantity"],
-            "pack_type": row["pack_type"],
+            "pack_type": pack_storage.pack_group(row["pack_type"]),
             "reason": row["reason"] or "",
             "heirloom": bool(row["heirloom"]),
             "qty_shot_url": url_for("packs.shot", batch_id=row["batch_id"], kind="qty")
