@@ -1181,78 +1181,54 @@ def next_match_checks():
     return out
 
 
-def fastpath_checks():
-    """认准传奇以后只比那一张参照图（2026-12-07），以及"到点整张核对"的安全垫。
-
-    1. hud.own_legend(only=...) 真的只比一张：拿真的参照图造一张画面，只比对的拿得出结论、
-       拿错传奇当 only 时认不出来。
-    2. reverify()：到点才比、打架就退回整张、没认准比不了。
-    """
+def own_legend_checks():
+    """真实 Hud.own_legend 全量 min_margin 防误判与 InMatchWatcher 同帧结果复用契约。"""
     out = {}
     import numpy as np
 
-    import in_match
+    import hud as hud_mod
     import legends as legends_mod
 
     detector = legends_mod.LegendDetector()
     if detector.missing or not detector.templates:
         out["⏭ 没有传奇参照图，跳过"] = True
         return out
-    key = next(iter(detector.templates))
+    keys = sorted(detector.templates)
+    key, other = keys[0], keys[1]
     cfg = detector.cfg
     base = cfg["base_resolution"]
-    box = cfg["search_box"]
-    # 造一张干净画面，把这个传奇的脸放在 search_box 里
-    height = int(base[1] * 1.0)
-    width = int(base[0] * 1.0)
-    frame = np.full((height, width, 3), 40, np.uint8)
-    face = legends_mod.load_template(f"legends/{key}")
-    top = int(box[1] * height / base[1])
-    left = int(box[0] * width / base[0])
-    frame[top:top + face.shape[0], left:left + face.shape[1]] = cv2.cvtColor(face, cv2.COLOR_GRAY2BGR)
+    box = cfg["face_box"]
 
-    class Hud:
-        legends = detector
+    def make_frame(gray):
+        frame = np.full((base[1], base[0], 3), 40, np.uint8)
+        x0, y0 = box[0], box[1]
+        frame[y0:y0 + gray.shape[0], x0:x0 + gray.shape[1]] = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return frame
 
-        @staticmethod
-        def spectating(image):
-            return False
-
-        def own_legend(self, image, only=None):
-            return self.legends.identify(image, templates={only: self.legends.templates[only]}
-                                         if only else None)
-
-    hud = Hud()
-    out[f"整张比对认得出这张脸（{hud.own_legend(frame)}）"] = hud.own_legend(frame) == key
-    out[f"只比这一张也认得出（{hud.own_legend(frame, only=key)}）"] = hud.own_legend(frame, only=key) == key
-    other = next(k for k in detector.templates if k != key)
-    out[f"拿别的传奇当 only 就认不出来（{hud.own_legend(frame, only=other)}）"] = (
-        hud.own_legend(frame, only=other) is None)
-
-    class Recorder:
-        def __init__(self, answers):
-            self.answers = answers
-            self.calls = 0
-
-        def own_legend(self, image, only=None):
-            self.calls += 1
-            return self.answers
-
-    rec = Recorder(key)
-    full, disagree, compared = in_match.reverify(rec, frame, key, False, True)
-    out[f"到点：整张比对一次（比了 {rec.calls} 次）"] = compared and rec.calls == 1 and full == key and not disagree
-    rec = Recorder("octane")
-    full, disagree, compared = in_match.reverify(rec, frame, key, False, True)
-    out[f"整张比对打架：要求退回整张（{full}）"] = compared and disagree and rec.calls == 1
-    rec = Recorder(key)
-    out["没到点：不比"] = in_match.reverify(rec, frame, key, False, False) == (None, False, False) and rec.calls == 0
-    out["还没认准：不比"] = in_match.reverify(rec, frame, None, False, True) == (None, False, False) and rec.calls == 0
-    out["已经退回整张：不比"] = in_match.reverify(rec, frame, key, True, True) == (None, False, False) and rec.calls == 0
-    rec = Recorder(None)
-    out["非 HUD 帧双空：不算打架"] = in_match.reverify(rec, frame, key, False, True, own=None) == (None, False, True)
-
-    # 真实 Hud.own_legend 签名兼容位置参数 field_rois 与关键字 only
-    import hud as hud_mod
+    face_a = legends_mod.load_template(f"legends/{key}")
+    face_b = legends_mod.load_template(f"legends/{other}")
+    frame_a = make_frame(face_a)
+    frame_b = make_frame(face_b)
+    # 构造被 min_margin 拒判的歧义混叠图 校验锁传奇后仍走全量比对不误判假复活
+    blended_gray = None
+    for a in keys:
+        ga = legends_mod.load_template(f"legends/{a}")
+        for b in keys:
+            if b <= a:
+                continue
+            gb = legends_mod.load_template(f"legends/{b}")
+            if ga.shape != gb.shape:
+                continue
+            cand = np.clip(0.55 * ga + 0.45 * gb, 0, 255).astype(np.uint8)
+            fr = make_frame(cand)
+            ranked = detector.scores(fr)
+            if (ranked and ranked[0][0] == a and ranked[0][1] >= cfg["min_similarity"]
+                    and detector.decide(ranked) is None):
+                key, other = a, b
+                frame_a, frame_b, blended_gray = make_frame(ga), make_frame(gb), fr
+                break
+        if blended_gray is not None:
+            break
 
     real_hud = hud_mod.Hud.__new__(hud_mod.Hud)
     real_hud.legends = detector
@@ -1260,71 +1236,49 @@ def fastpath_checks():
     real_hud.base = real_hud.cfg["base_resolution"]
     real_hud.field_rois = {}
     real_hud.spectating = lambda img, field_rois=None: False
-    out["Hud.own_legend 位置参数传 field_rois 字典不报错且关键字 only 生效"] = (
-        real_hud.own_legend(frame, {}) == key
-        and real_hud.own_legend(frame, {}, only=key) == key
-        and real_hud.own_legend(frame, {}, only=other) is None)
+    out[f"Hud.own_legend 位置参数与关键字 field_rois 兼容且能认出 {key}"] = (
+        real_hud.own_legend(frame_a) == key
+        and real_hud.own_legend(frame_a, {}) == key
+        and real_hud.own_legend(frame_a, field_rois={}) == key)
 
-    # 端到端状态机回归 局后换传奇 非 HUD 到点复核 假阳性不放行 与跨局重置 full_scan
     conn = storage.connect(":memory:")
     post = PostMatch(conn, log=lambda *_: None)
     post.player_name = "Me"
-    state_hud = hud_mod.Hud(engine=None)
-    calls = []
-    mode = {"answer": key, "full": key}
-
-    def fake_own(image, field_rois=None, *, only=None):
-        calls.append(only)
-        if only is None:
-            return mode["full"]
-        return mode["answer"]
-
-    watcher = InMatchWatcher(state_hud, post, lambda *_: None, load_config("player_name.json"),
+    watcher = InMatchWatcher(real_hud, post, lambda *_: None, load_config("player_name.json"),
                              weapons=mock.Mock(cfg={"gap_seconds": 1}))
     watcher.weapons = mock.Mock()
     watcher.weapons.result.return_value = []
     t0 = datetime(2026, 12, 8, 20, 0, 0)
-    with mock.patch.object(state_hud, "own_legend", side_effect=fake_own), \
-            mock.patch.object(state_hud, "spectating", return_value=False), \
-            mock.patch.object(state_hud, "knocked", return_value=False), \
-            mock.patch.object(state_hud, "mate_legends", return_value=[None, None]), \
-            mock.patch.object(state_hud, "mode_badge", return_value=None), \
-            mock.patch.object(state_hud, "top_snip", return_value="top"), \
-            mock.patch.object(state_hud, "changed", return_value=False), \
-            mock.patch.object(state_hud, "read_top", return_value={}):
-        watcher.update("match_start", frame, t0)
-        watcher.update(None, frame, t0 + timedelta(seconds=1))
-        watcher.update(None, frame, t0 + timedelta(seconds=2))
-        locked_ok = watcher.legend == key and watcher.locked_legend == key
-        # 对局中到点恰逢开地图双空 不得误报退回整张
-        watcher.checks = in_match.REVERIFY_EVERY - 1
-        mode["answer"], mode["full"] = None, None
-        watcher.update(None, frame, t0 + timedelta(seconds=10))
-        map_no_fallback = not watcher.full_scan and not watcher.saw_game
-        # 单张假阳性且整张判空 必须采纳整张 None 不清 dead_at 且退回整张
-        watcher.dead_at = t0 + timedelta(seconds=12)
-        watcher.checks = in_match.REVERIFY_EVERY - 1
-        mode["answer"], mode["full"] = key, None
-        watcher.update(None, frame, t0 + timedelta(seconds=15), own_legend=key)
-        fp_rejected = watcher.full_scan and not watcher.saw_game and watcher.dead_at is not None
-        # 局后结束且满 60 秒后未见开局横幅直接换传奇进下一局 首帧即用整张认出
-        watcher.full_scan = False
+    with mock.patch.object(real_hud, "knocked", return_value=False), \
+            mock.patch.object(real_hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(real_hud, "mode_badge", return_value=None), \
+            mock.patch.object(real_hud, "top_snip", return_value="top"), \
+            mock.patch.object(real_hud, "changed", return_value=False), \
+            mock.patch.object(real_hud, "read_top", return_value=({}, {}, set())):
+        watcher.update("match_start", frame_a, t0)
+        watcher.update(None, frame_a, t0 + timedelta(seconds=1))
+        watcher.update(None, frame_a, t0 + timedelta(seconds=2))
+        locked_ok = watcher.legend == key
+        # 锁传奇且成盒后 歧义图块不得绕过 min_margin 触发假复活
+        watcher.dead_at = t0 + timedelta(seconds=5)
+        if blended_gray is not None:
+            watcher.update(None, blended_gray, t0 + timedelta(seconds=6))
+        ambiguous_state = (watcher.dead_at is not None, watcher.saw_game)
+        # 局内直接换传奇首帧即可认出 无 60 帧盲区
         watcher.dead_at = None
-        watcher.update("eliminated", frame, t0 + timedelta(seconds=20))
-        after_end_unlocked = watcher.locked_legend is None
-        calls.clear()
-        mode["answer"], mode["full"] = None, other
-        watcher.update(None, frame, t0 + timedelta(seconds=95))
-        next_match_instant = calls == [None] and watcher.active and watcher.votes.get(other) == 1
-        # 退回整张后进入下一局 full_scan 必须重置
-        watcher.full_scan = True
-        watcher.update("eliminated", frame, t0 + timedelta(seconds=120))
-        watcher.update("match_start", frame, t0 + timedelta(seconds=130))
-        reset_full_scan = not watcher.full_scan
+        watcher.update(None, frame_b, t0 + timedelta(seconds=7))
+        switch_instant = watcher.saw_game
+        # 显式传 own_legend=None 复用采集结果不重复查 HUD 省略则自行识别
+        with mock.patch.object(real_hud, "own_legend", wraps=real_hud.own_legend) as spy_own:
+            watcher.update(None, frame_a, t0 + timedelta(seconds=8), own_legend=None)
+            dedup_calls = spy_own.call_count
+            watcher.update(None, frame_a, t0 + timedelta(seconds=9))
+            direct_calls = spy_own.call_count
     conn.close()
-    out["端到端状态机：局后解锁传奇 地图双空不退回 假阳性采纳整张 跨局重置 full_scan"] = (
-        locked_ok and map_no_fallback and fp_rejected and after_end_unlocked
-        and next_match_instant and reset_full_scan)
+    out[f"锁传奇后全量 min_margin 防假复活且局内换传奇即时生效（{ambiguous_state}, switch={switch_instant}）"] = (
+        blended_gray is not None and locked_ok and ambiguous_state == (True, False) and switch_instant)
+    out[f"同帧 own_legend=None 不重复查 HUD 省略时照常自查（calls={(dedup_calls, direct_calls)}）"] = (
+        (dedup_calls, direct_calls) == (0, 1))
     return out
 
 
@@ -1339,7 +1293,7 @@ def main():
         images = None
     r = rule_checks()
     checks = {
-        **fastpath_checks(),
+        **own_legend_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **panel_checks(),
