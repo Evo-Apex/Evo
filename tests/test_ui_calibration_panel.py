@@ -2,12 +2,14 @@
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -1360,6 +1362,79 @@ assert.equal(calibrationHistory.redo().readings.get('damage'), 1250);
         self.assertIs(upload_res[1]["ok"], True)
         self.assertEqual(slow_box["result"][0], 200)
         self.assertIs(slow_box["result"][1]["ok"], True)
+
+    def test_workspace_permission_error_pinning_and_stale_tmp_cleanup(self):
+        """Windows 读图 PermissionError 返回 404，校准中截图不被淘汰，陈旧 .tmp 会被清理。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, language="en"))
+        image_id = uploaded["image_id"]
+
+        # Windows 读图或发图并发删改触发 PermissionError 时返回 404 而非 500
+        with patch.object(panel_ui_calibration.Image, "open", side_effect=PermissionError("locked")):
+            resp = self.post("/test-field", image_id=image_id, page_type="custom",
+                             field_name="custom", pixel_roi="[0, 0, 20, 20]")
+            self.assertEqual(resp.status_code, 404)
+            self.assertIs(resp.json["ok"], False)
+            cal_resp = self.post("/auto-calibrate", image_id=image_id, page_type="summary", language="en")
+            self.assertEqual(cal_resp.status_code, 404)
+            self.assertIs(cal_resp.json["ok"], False)
+        with patch.object(panel_ui_calibration, "send_file", side_effect=PermissionError("locked")):
+            img_resp = self.client.get(uploaded["url"])
+            self.assertEqual(img_resp.status_code, 404)
+            self.assertIs(img_resp.json["ok"], False)
+
+        # 校准期间上传超过 WORKSPACE_LIMIT 的新截图不会淘汰正在校准的截图
+        worker_entered = threading.Event()
+        release_worker = threading.Event()
+
+        def fake_worker(payload, timeout=None):
+            worker_entered.set()
+            release_worker.wait(timeout=3.0)
+            return {"ok": True, "result": {"mode": "failed", "profile": None, "warnings": []}}
+
+        cal_box = {}
+
+        def run_cal():
+            with self.app.test_client() as client:
+                cal_box["resp"] = client.post(
+                    URL + "/auto-calibrate",
+                    data={"token": self.token, "image_id": image_id,
+                          "page_type": "summary", "language": "en"},
+                )
+
+        workspace = panel_ui_calibration._workspace()
+        pinned_path = workspace / f"{image_id}.png"
+        with patch.dict(self.app.config, UI_CAL_WORKER=fake_worker):
+            cal_thread = threading.Thread(target=run_cal, daemon=True)
+            cal_thread.start()
+            try:
+                self.assertTrue(worker_entered.wait(timeout=3.0))
+                for _ in range(panel_ui_calibration.WORKSPACE_LIMIT):
+                    self.result(self.upload(raw, page_type="custom"))
+                self.assertTrue(pinned_path.exists(), "正在校准的截图被并发上传淘汰")
+            finally:
+                release_worker.set()
+                cal_thread.join(timeout=5.0)
+        self.assertEqual(cal_box["resp"].status_code, 200)
+        # 校准结束后再上传新图应按容量上限正常淘汰最早的截图
+        self.result(self.upload(raw, page_type="custom"))
+        self.assertFalse(pinned_path.exists(), "校准结束后最旧截图未被正常淘汰")
+
+        # 清理残留的陈旧 tmp 文件 保留正在写入的新 tmp 和非暂存命名文件
+        stale_tmp = workspace / f".{'a' * 24}.{'1' * 8}.tmp"
+        fresh_tmp = workspace / f".{'b' * 24}.{'2' * 8}.tmp"
+        other_tmp = workspace / ".other.tmp"
+        for item in (stale_tmp, fresh_tmp, other_tmp):
+            item.write_bytes(b"tmp")
+        old_ts = time.time() - panel_ui_calibration._STALE_TEMP_SECONDS - 60
+        os.utime(stale_tmp, (old_ts, old_ts))
+        os.utime(other_tmp, (old_ts, old_ts))
+        self.result(self.upload(raw, page_type="custom"))
+        self.assertFalse(stale_tmp.exists(), "陈旧的暂存 .tmp 未被清理")
+        self.assertTrue(fresh_tmp.exists(), "刚创建的 .tmp 不应被误删")
+        self.assertTrue(other_tmp.exists(), "非暂存命名的 .tmp 不应被误删")
 
     def test_assisted_calibration_and_manual_save(self):
         """合成测试图经真实子进程检测黑边，仅伤害框待微调，修正后可试读并保存。"""
