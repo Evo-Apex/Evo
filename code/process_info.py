@@ -16,6 +16,7 @@ from ctypes import wintypes
 
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 PROCESS_SET_INFORMATION = 0x0200
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_POWER_THROTTLING = 4  # SetProcessInformation 的 ProcessPowerThrottling
 POWER_THROTTLING_EXECUTION_SPEED = 0x1
 
@@ -39,6 +40,15 @@ class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
     ]
 
 
+class PROCESS_MEMORY_COUNTERS_EX2(ctypes.Structure):
+    _fields_ = [
+        *PROCESS_MEMORY_COUNTERS._fields_,
+        ("PrivateUsage", ctypes.c_size_t),
+        ("PrivateWorkingSetSize", ctypes.c_size_t),
+        ("SharedCommitUsage", ctypes.c_ulonglong),
+    ]
+
+
 # 用自己的 WinDLL 对象并声明参数类型，不影响别的代码对 ctypes.windll 的设置
 _kernel32 = ctypes.WinDLL("kernel32")
 _psapi = ctypes.WinDLL("psapi")
@@ -47,19 +57,61 @@ _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 _kernel32.OpenProcess.restype = wintypes.HANDLE
 _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 _kernel32.CloseHandle.restype = wintypes.BOOL
+_kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+]
+_kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 _kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _kernel32.SetPriorityClass.restype = wintypes.BOOL
 _kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
 _kernel32.SetProcessInformation.restype = wintypes.BOOL
-_psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+_psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+_psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
 
 
 def memory_mb():
-    """返回本程序当前内存占用和历史峰值（MB），和任务管理器里看到的"内存"是同一种口径。"""
+    """返回本程序当前专用工作集和历史私有内存峰值（MB），和任务管理器以及 evo_usage 的口径一致。"""
+    current = _kernel32.GetCurrentProcess()
+    ex2 = PROCESS_MEMORY_COUNTERS_EX2()
+    ex2.cb = ctypes.sizeof(ex2)
+    if _psapi.GetProcessMemoryInfo(current, ctypes.byref(ex2), ex2.cb):
+        now = ex2.PrivateWorkingSetSize / 2**20
+        # 此处有意为之 Windows 无历史私有工作集峰值计数器 用内核 PeakPagefileUsage 表征历史私有峰值并保底不低于 now
+        peak = max(now, ex2.PeakPagefileUsage / 2**20)
+        return now, peak
     counters = PROCESS_MEMORY_COUNTERS()
     counters.cb = ctypes.sizeof(counters)
-    _psapi.GetProcessMemoryInfo(_kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
-    return counters.WorkingSetSize / 2**20, counters.PeakWorkingSetSize / 2**20
+    _psapi.GetProcessMemoryInfo(current, ctypes.byref(counters), counters.cb)
+    # 此处有意为之 旧版 Windows 10 不支持 EX2 结构体 回退用 snapshot 专用工作集对齐口径
+    me = snapshot().get(os.getpid())
+    now = me.memory if me is not None else counters.WorkingSetSize / 2**20
+    peak_bytes = counters.PeakPagefileUsage or counters.PeakWorkingSetSize
+    return now, max(now, peak_bytes / 2**20)
+
+
+def image_path(pid):
+    """查询指定进程的可执行文件路径（只用 PROCESS_QUERY_LIMITED_INFORMATION），查不到返回 None。
+    仅用于区分 Evo 子进程树下自启动的内置 OBS 与玩家独立 OBS，不用于扫描游戏进程。"""
+    if isinstance(pid, bool):
+        return None
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid_int <= 0:
+        return None
+    # 此处有意为之 仅查 Evo 自己子进程树下 obs64.exe 的路径 不碰游戏进程
+    handle = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+    if not handle:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        if _kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return None
+    finally:
+        _kernel32.CloseHandle(handle)
 
 
 # ---------- 所有进程的 CPU、内存（不打开进程）----------
