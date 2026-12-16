@@ -26,7 +26,7 @@ from pack_ocr import (
     trim_line,
     white_pixels,
 )
-from pack_storage import match_pack_label, pack_group, save_receipt_webp as save_receipt_webp
+from pack_storage import is_spark_pack, match_pack_label, pack_group, save_receipt_webp as save_receipt_webp
 from pack_rewards import GRID_SEARCH, ITEM_SEARCH, read_reward_currency, reward_grid, reward_lines
 
 
@@ -410,22 +410,20 @@ class PackScreenDetector:
         compact = compact_text(label)
         activity = self.patterns["activity_text"].fullmatch(label)
         name = activity["name"].strip(noise) if activity else label
-        # 沿用带分隔符的活动标题简写，避免把联动名称中的 vs、x 也当成标题前缀。
+        # 沿用带分隔符的活动标题简写 若短名撞上常驻保底别名则保留完整标题防误算保底
         known = match_pack_label(label)
         if known is not None:
             if activity and re.search("[|丨｜]", label):
-                return name, True
+                return (label if is_spark_pack(name) else name), True
             return pack_group(known), True
-        if activity and match_pack_label(name) is not None:
-            return pack_group(name), True
         enough_letters = (len(self.patterns["chinese_char"].findall(name)) >= rules["min_chinese_chars"]
                           or len(self.patterns["english_char"].findall(name)) >= rules["min_english_chars"])
         if (not enough_letters or any(word in compact for word in self.cfg["type_exclusions"])
-                or self.patterns["english_controls"].search(re.sub(r"\s+packs?$", "", label, flags=re.I))
+                or self.patterns["english_controls"].search(label)
                 or self.patterns["price_text"].search(compact)):
             return UNKNOWN, False
         if activity:
-            return name, True
+            return (label if is_spark_pack(name) else name), True
         return label, False
 
     def _saved_type(self, frame, roi):

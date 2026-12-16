@@ -537,6 +537,13 @@ class FakeRecording:
         self.aborted = True
 
 
+def wait_bg(m):
+    """等待 MatchRecorder 的后台开录与轮询线程完成并回收状态。"""
+    for w in list(m.workers):
+        w.join(5)
+    m._drain_start()
+
+
 def match_checks(tmp):
     import match_recording
     out = {}
@@ -555,6 +562,7 @@ def match_checks(tmp):
         if screen == "match_start":  # 和 InMatchWatcher 一样（它先看这一张）：这一局看到了开局画面
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     # 开关关着：开局画面、自己的界面都不录
     m, im = make(), FakeInMatch()
@@ -918,6 +926,7 @@ def mode_filter_checks(tmp):
         if screen == "match_start":
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     def play(m, im, mode, legend_at=21):
         """一局：开局画面（第二张起横幅读出了模式）、认出左下角、打到结算画面。"""
@@ -1405,6 +1414,7 @@ def match_highlight_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True  # InMatchWatcher 看到开局画面
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / f"hl-match-{len(calls)}-{clock[0]:.0f}" / "match.mp4"
@@ -1567,6 +1577,7 @@ def backlog_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state, im.done = name, True, "存活", False
         rec = FakeRecording.made[-1]
         video = data / "recordings" / f"{name}.mp4"
@@ -1857,6 +1868,7 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-{clock[0]:.0f}" / "match.mp4"
@@ -1906,6 +1918,7 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-boom" / "match.mp4"
@@ -1941,6 +1954,242 @@ def keep_filter_checks(tmp):
     return out
 
 
+def async_start_backfill_checks(tmp):
+    """契约测试：开录阻塞时不阻塞主循环；启动窗口期事件按 rec.t0 对齐回填；取消与 close 安全收敛。"""
+    import match_recording
+
+    out = {}
+    unix_now = [1000.0]
+
+    class BlockingRec:
+        made = []
+        fail_msg = None
+
+        def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+            self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+            self.clock = lambda: unix_now[0]
+            self.events, self.hud_changes = [], []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.cancel_seen = None
+            self.aborted = False
+            self.finished = None
+            self.fail_msg = BlockingRec.fail_msg
+            BlockingRec.made.append(self)
+
+        def start(self, pid=None, cancel=None):
+            self.cancel_seen = cancel
+            self.entered.set()
+            if self.fail_msg:
+                self.release.wait(5.0)
+                raise recorder.RecordingUnavailable(self.fail_msg)
+            if cancel is not None:
+                while not self.release.is_set() and not cancel.is_set():
+                    cancel.wait(0.02)
+                if cancel.is_set():
+                    return
+            else:
+                self.release.wait(5.0)
+            self.t0 = 1002.0
+
+        def since_t0(self):
+            return self.clock() - self.t0
+
+        def mark(self, kind, **info):
+            self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+            return self.events[-1]
+
+        def hud_change(self):
+            self.hud_changes.append(round(self.since_t0(), 2))
+
+        def poll(self):
+            pass
+
+        def finish(self, info):
+            self.finished = info
+            return None
+
+        def abort(self):
+            self.aborted = True
+
+    def make_im():
+        im = FakeInMatch()
+        cells = {"a": np.zeros((8, 8), np.uint8), "b": np.full((8, 8), 255, np.uint8)}
+        im.hud.kp_snip = lambda frame: frame
+        im.hud.kp_cells = lambda snip: {"kills": cells[snip]}
+        im.hud.knock = lambda frame: None
+        im.hud.knock_assist = lambda frame, x: False
+        im.hud.cfg = {"knock": {"rearm_seconds": 0.6, "moved": 20}}
+        return im
+
+    # 1. 主循环非阻塞 + 早段事件按真实 rec.t0 对齐回填（含滑入帧原位改写 assist_knock 与 kp_snips）
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [100.0]
+    unix_now[0] = 1000.0
+    logs = []
+    m = match_recording.MatchRecorder(
+        logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_backfill",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im = make_im()
+    im.saw_start = True
+    dts = []
+
+    def timed(screen, frame=None):
+        t0 = time.monotonic()
+        m.update(screen, im, frame=frame)
+        dts.append(time.monotonic() - t0)
+
+    timed("match_start")
+    rec = BlockingRec.made[-1]
+    entered = rec.entered.wait(2.0)
+
+    im.started, im.active, im.state = 1, True, "存活"
+    clock[0] += 0.3
+    unix_now[0] = 1000.5
+    timed(None)
+
+    # 早于 t0(1002.0) 的倒地 + 右上角变化 + kp_snip -> 应截断为 0.0
+    im.state = "倒地"
+    im.tops = ["t1"]
+    clock[0] += 0.3
+    unix_now[0] = 1001.0
+    timed(None, frame="a")
+
+    # 晚于 t0(1002.0) 的击倒，下一帧原位改写为 assist_knock -> 时刻应保留首帧 1003.5 - 1002.0 = 1.5
+    knock_val = [300, False]
+    im.hud.knock = lambda frame: knock_val[0]
+    im.hud.knock_assist = lambda frame, x: knock_val[1]
+    clock[0] += 0.3
+    unix_now[0] = 1003.5
+    timed(None, frame="a")
+    knock_val[:] = [300, True]
+    clock[0] += 0.3
+    unix_now[0] = 1003.8
+    timed(None, frame="a")
+    knock_val[:] = [None, False]
+
+    # 成盒 + 第二次右上角变化 + kp_snip -> 时刻应为 1005.0 - 1002.0 = 3.0
+    im.state = "成盒"
+    im.tops = ["t1", "t2"]
+    clock[0] += 0.3
+    unix_now[0] = 1005.0
+    timed(None, frame="b")
+
+    # 模拟 start() 在 1012.0 才完成，验证回填使用事件真实时刻而非 flush 时刻(10.0)
+    unix_now[0] = 1012.0
+    rec.release.set()
+    wait_bg(m)
+    max_dt = max(dts)
+    ev_pairs = [(e["kind"], e.get("t")) for e in rec.events]
+    kp_ts = [round(t, 3) for t, _ in m.kp_snips]
+    m.close(wait=5)
+    out[f"异步开录非阻塞且早段事件按 t0 对齐回填（max_dt={max_dt * 1000:.1f}ms, events={ev_pairs}, "
+        f"hud={rec.hud_changes}, kp={kp_ts}）"] = (
+        entered and max_dt < 0.2
+        and ev_pairs == [("knocked", 0.0), ("assist_knock", 1.5), ("dead", 3.0)]
+        and rec.hud_changes == [0.0, 3.0]
+        and kp_ts == [0.0, 3.0]
+        and not any(w.is_alive() for w in m.workers)
+    )
+
+    # 2. 启动中命中未勾选模式：立即置位 cancel、后台 abort、不阻塞且不漏线程
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [200.0]
+    mode_box = [None]
+    mode_logs = []
+    m2 = match_recording.MatchRecorder(
+        mode_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select", "recording_modes": ["ranked"]},
+        data_dir=tmp / "async_mode_cancel",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+        mode=lambda: mode_box[0],
+    )
+    im2 = make_im()
+    im2.saw_start = True
+    m2.update("match_start", im2)
+    rec2 = BlockingRec.made[-1]
+    rec2.entered.wait(2.0)
+    mode_box[0] = "pubs"
+    clock[0] += 0.3
+    t0 = time.monotonic()
+    m2.update(None, im2)
+    dt_mode = time.monotonic() - t0
+    m2.close(wait=5)
+    out[f"启动中命中未勾选模式：触发 cancel 提前退出并后台 abort（dt={dt_mode * 1000:.1f}ms）"] = (
+        dt_mode < 0.2 and rec2.cancel_seen is not None and rec2.cancel_seen.is_set()
+        and rec2.aborted and rec2.finished is None
+        and not any("录不了" in line for line in mode_logs)
+        and not any(w.is_alive() for w in m2.workers)
+    )
+
+    # 3. 启动中调用 close()：触发 cancel、有限时间内退出并后台 abort，不留孤儿线程
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [300.0]
+    close_logs = []
+    m3 = match_recording.MatchRecorder(
+        close_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_close_cancel",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im3 = make_im()
+    im3.saw_start = True
+    m3.update("match_start", im3)
+    rec3 = BlockingRec.made[-1]
+    rec3.entered.wait(2.0)
+    t0 = time.monotonic()
+    m3.close(wait=5)
+    dt_close = time.monotonic() - t0
+    out[f"启动中调用 close：触发 cancel 快速收敛并 abort（close={dt_close * 1000:.1f}ms）"] = (
+        dt_close < 1.0 and rec3.cancel_seen is not None and rec3.cancel_seen.is_set()
+        and rec3.aborted and rec3.finished is None
+        and not any("录不了" in line for line in close_logs)
+        and not any(w.is_alive() for w in m3.workers)
+    )
+
+    # 4. 后台抛出 RecordingUnavailable：主循环下一帧通过 _say_once 记一次日志并清空状态
+    BlockingRec.made, BlockingRec.fail_msg = [], "没有可用的硬件编码器"
+    clock = [400.0]
+    fail_logs = []
+    m4 = match_recording.MatchRecorder(
+        fail_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_fail",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im4 = make_im()
+    im4.saw_start = True
+    m4.update("match_start", im4)
+    rec4 = BlockingRec.made[-1]
+    rec4.entered.wait(2.0)
+    rec4.release.set()
+    for w in list(m4.workers):
+        w.join(5)
+    clock[0] += 0.3
+    m4.update(None, im4)
+    m4.close(wait=5)
+    out[f"后台开录抛出 RecordingUnavailable：主循环非阻塞消费并单次记录日志（{fail_logs}）"] = (
+        m4.rec is None and sum("没有可用的硬件编码器" in line for line in fail_logs) == 1
+        and not any(w.is_alive() for w in m4.workers)
+    )
+    return out
+
+
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
@@ -1956,6 +2205,7 @@ def main():
         checks.update(mode_filter_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(keep_filter_checks(tmp))
+        checks.update(async_start_backfill_checks(tmp))
         checks.update(backlog_checks(tmp))
         checks.update(sidecar_checks(tmp))
         checks.update(knock_checks())

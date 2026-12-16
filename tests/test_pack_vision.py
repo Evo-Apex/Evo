@@ -120,6 +120,21 @@ def vision_checks(out):
         with patch.object(detector.reader, "read", side_effect=names):
             out[f"完整箱名与简称按目录核对 {group or '保留原名'}"] = (
                 [detector._pack_type(button_frame, button) for _ in names] == [group or name for name in names])
+    # 英文控件与复数通名必须拦截 联动标题撞上常驻简称时保留完整活动名且不计入保底
+    import pack_storage
+
+    controls = ("GET APEX PACKS", "GET APEX PACK", "APEX PACKS", "10 APEX PACKS", "CLAIM APEX PACKS", "PACKS")
+    with patch.object(detector.reader, "read", side_effect=controls):
+        out["英文控件与通名不误当活动箱，未收录英文活动包照常放行"] = (
+            [detector._pack_type(button_frame, button) for _ in controls]
+            == [Screen("chooser").pack_type] * len(controls))
+    crossovers = ("Apex Legends | Alter", "《Apex 英雄》| 幻象", "《Apex Legends》| 暴走")
+    with patch.object(detector.reader, "read", side_effect=crossovers):
+        got_crossovers = [detector._pack_type(button_frame, button) for _ in crossovers]
+    out["带活动前缀且撞常驻简称的联动箱保留原名且不计入保底"] = (
+        got_crossovers == list(crossovers)
+        and all(not pack_storage.is_spark_pack(item)
+                and pack_storage.normalize_pack_type(item) == item for item in got_crossovers))
     with patch.object(detector.reader, "read", return_value=""):
         out["白边按钮仍在但少读一帧文字时保留选择"] = detector._chooser(button_frame, button) == Screen("chooser")
     with patch.object(detector.reader, "read", return_value="RESET"):

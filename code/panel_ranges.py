@@ -164,6 +164,9 @@ def choose_mode(args):
     return key if key in MODES else None
 
 
+UNKNOWN_MAP_FILTER = "__unknown__"
+
+
 def mode_rows(rows, mode_key):
     """按模式筛选（和战绩页的 SQL 筛选 storage._where 同一套口径，见 modes.group）；None = 全部。"""
     if mode_key is None:

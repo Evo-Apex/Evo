@@ -107,6 +107,7 @@ def group_numbers(rows):
     """一组对局的场均数字（总览页的统计数字、数据页的表格共用）。读不到的项不算进去；一局都没有时写"—"。
     开局就退出、什么数据都没有的局不算（post_match.in_stats，2026-12-02 用户定的）。"""
     rows = [r for r in rows if in_stats(r)]
+    # 名次在识别时就按各自的范围查过（双人赛有 30 支小队，见 config/eliminated.json），这里读到了就算，不再按 20 截
     placements = [r["placement"] for r in rows if r["placement"] is not None]
     # 击杀来自经验值页的局（没有总结页，也没读到对局中右上角），击杀是"计分次数"（可能比实际少），不算进场均击杀
     kills = [r["kills"] for r in rows if r["kills"] is not None
@@ -127,10 +128,12 @@ def group_numbers(rows):
         "avg_place": avg(placements, "{:.1f}"),
         "avg_kills": avg(kills, "{:.1f}"),
         "avg_damage": avg(damages, "{:,.0f}"),
+        "top10": rate(lambda p: p <= 10),
         "top5": rate(lambda p: p <= 5),
         "win_rate": rate(lambda p: p == 1),
         "avg_rp": "—" if avg_rp is None else signed(avg_rp),
         "rp_class": "none" if avg_rp is None else ("good" if avg_rp >= 0 else "bad"),
+        "samples": {"placement": len(placements), "kills": len(kills), "damage": len(damages), "rp": len(rps)},
     }
 
 

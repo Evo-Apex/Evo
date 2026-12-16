@@ -371,18 +371,32 @@ class RoiResolver:
     def official_fails(self, page, size, aspect) -> bool:
         return not self.official_first or official_regions_fail(self.health, page, size, aspect)
 
-    def note_official(self, page, size, aspect, success):
+    def note_official(self, page, size, aspect, success, *, context=None):
         """记录程序用官方区域读了一次这个画面：读出来没有。"""
         if self.official_first:
-            self.health.note_official(page, size, aspect, success)
+            self.health.note_official(page, size, aspect, success, context=context)
 
-    def may_calibrate(self, page, size, aspect) -> bool:
+    def may_calibrate(self, page, size, aspect, *, language=None, bars=None) -> bool:
         """要不要自动校准这个画面：官方区域读不出来，而且没有停用的配置（再校准多半还是一样的）。"""
         if not self.official_fails(page, size, aspect):
             return False
-        return not self.suspended_profiles or not any(
-            p.profile_id in self.suspended_profiles and p.page_type == page and p.resolution == tuple(size)
-            for p in self._current_profiles())
+        if not self.suspended_profiles:
+            return True
+        # 对局内只查已有索引 停用一份配置不应阻止其他语言 比例或黑边重新定位
+        profiles = self._profiles if page == "hud" else self._current_profiles()
+        for p in profiles:
+            if p.profile_id not in self.suspended_profiles or p.page_type != page or p.resolution != tuple(size):
+                continue
+            if page == "pack":
+                return False
+            if not matches_environment(p, page, size, language or p.language, aspect, bars):
+                continue
+            fitted = p.metadata.get("fitted_aspect", size[0] / size[1])
+            if (p.game_aspect is None and aspect and type(fitted) in (int, float)
+                    and abs(fitted - aspect) >= layout.SAME_ASPECT):
+                continue
+            return False
+        return True
 
     def record_result(self, profile_ids: tuple[str, ...], success: bool, *, revision=None) -> bool:
         """记录一局的读数，连续几局读不出来就停用这份配置，直到它重新保存。"""

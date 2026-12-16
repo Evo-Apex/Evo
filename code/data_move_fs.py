@@ -8,9 +8,11 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
+import account_store
 import paths
 
 MARKER = "_moved_from.json"  # 搬完写在新位置：从哪里搬来的、搬了哪些（新的 Evo 打开后据此删旧的）
@@ -202,6 +204,12 @@ def backup_db(src, dest):
             copy.close()
     finally:
         source.close()
+    storage_mod = sys.modules.get("storage")
+    if storage_mod is not None and hasattr(storage_mod, "invalidate_schema_cache"):
+        storage_mod.invalidate_schema_cache(dest)
+    ga_mod = sys.modules.get("game_accounts")
+    if ga_mod is not None and hasattr(ga_mod, "invalidate_cache"):
+        ga_mod.invalidate_cache()
 
 
 def games_count(db):
@@ -220,13 +228,21 @@ def db_integrity(db):
         conn.close()
 
 
+def _is_evo_db(rel):
+    """判断相对路径是否为主库或账户隔离库 搬迁时统一走 SQLite 热备与完整性校验"""
+    posix = rel.as_posix()
+    if posix == "data/evo.db":
+        return True
+    return rel.parent.as_posix() == "data" and bool(account_store.ISOLATED_DB.fullmatch(rel.name))
+
+
 def verify_moved(src, target, files, *, games_fn=games_count):
     """核对：每个文件都在、大小一样（数据库看局数和完整性）。对不上抛出 MoveError。"""
     for rel in files:
         a, b = Path(src) / rel, Path(target) / rel
         if not b.is_file():
             raise MoveError(f"核对时发现少了文件：{rel}")
-        if rel.as_posix() == "data/evo.db":
+        if _is_evo_db(rel):
             if games_fn(a) != games_fn(b) or db_integrity(b) != "ok":
                 raise MoveError("核对时发现数据库对不上")
         elif a.stat().st_size != b.stat().st_size:
@@ -246,7 +262,7 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
         for rel in files:
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if rel.as_posix() == "data/evo.db":
+            if _is_evo_db(rel):
                 backup_db(src / rel, dest)
                 done += (src / rel).stat().st_size
             else:
