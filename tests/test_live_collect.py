@@ -198,7 +198,7 @@ def catch_up_checks():
 
 
 def classify_checks():
-    """画面没变（截屏沿用上一张）时不重新认画面（2026-12-07：2560×1440 上一张 7.7 ms）。"""
+    """画面没变（截屏沿用上一张）且上下文未变时复用上次结论，直接返回 (结论, 已有结论, 是否复用)。"""
     out = {}
 
     class Feed:
@@ -211,131 +211,134 @@ def classify_checks():
         calls.append(frame)
         return "lobby"
 
-    first, have = live_collect.classify(Feed(False), False, None, detect, "第一帧")
-    out[f"还没有结论时：即使不是新画面也认一次（{first}）"] = first == "lobby" and have and len(calls) == 1
-    again, _ = live_collect.classify(Feed(False), True, "lobby", detect, "同一帧")
-    out["画面没变：复用上一次的结论、不重新认"] = again == "lobby" and len(calls) == 1
-    fresh, _ = live_collect.classify(Feed(True), True, "lobby", detect, "新帧")
-    out["有新画面：重新认"] = fresh == "lobby" and len(calls) == 2
-
-    # 静态帧跳过范围收窄或识别上下文变化时 必须重跑不能复用过期缓存
-    skip_calls = []
-
-    def detect_with_skip(frame, skip=()):
-        skip_calls.append((frame, skip))
-        return None if "champion" in skip else "champion"
-
-    s1, h1 = live_collect.classify(
-        Feed(True), False, None, lambda f: detect_with_skip(f, ("champion",)), "横幅帧",
-        skip=("champion",), last_skip=(), context=("zh", 0), last_context=None)
-    s2, h2 = live_collect.classify(
-        Feed(False), h1, s1, lambda f: detect_with_skip(f, ()), "横幅帧",
-        skip=(), last_skip=("champion",), context=("zh", 0), last_context=("zh", 0))
-    s3, _ = live_collect.classify(
-        Feed(False), h2, None, lambda f: detect_with_skip(f, ("champion",)), "空帧",
-        skip=("champion",), last_skip=(), context=("zh", 0), last_context=("zh", 0))
-    s4, _ = live_collect.classify(
-        Feed(False), True, None, lambda f: detect_with_skip(f, ()), "校准后帧",
-        skip=(), last_skip=(), context=("zh", 1), last_context=("zh", 0))
-    out["静态帧缓存失效：跳过收窄不漏吃鸡 跳过变宽可复用 上下文变更重跑"] = (
-        s1 is None and s2 == "champion" and s3 is None and s4 == "champion" and len(skip_calls) == 3)
+    first = live_collect.classify(Feed(False), False, None, detect, "第一帧", context=("zh", 0), last_context=None)
+    out[f"还没有结论时：即使不是新画面也认一次（{first}）"] = first == ("lobby", True, False) and len(calls) == 1
+    again = live_collect.classify(Feed(False), True, "lobby", detect, "同一帧", context=("zh", 0), last_context=("zh", 0))
+    out[f"画面和上下文都没变：复用上次结论（{again}）"] = again == ("lobby", True, True) and len(calls) == 1
+    fresh = live_collect.classify(Feed(True), True, "lobby", detect, "新帧", context=("zh", 0), last_context=("zh", 0))
+    out[f"有新画面：重新认（{fresh}）"] = fresh == ("lobby", True, False) and len(calls) == 2
+    changed = live_collect.classify(Feed(False), True, "lobby", detect, "校准后帧",
+                                    context=("zh", 1), last_context=("zh", 0))
+    out[f"静态帧上下文变更：缓存失效并重跑（{changed}）"] = changed == ("lobby", True, False) and len(calls) == 3
     return out
 
 
-def champion_skip_checks():
-    """冠军横幅降频的规则（2026-12-08 收紧）：只在弹（对局中）跳过；刚认出冠军、刚看到淘汰画面、
-    自己成盒、刚看到 squad_out / eliminated 的 15 秒内都不跳。"""
-    from datetime import datetime, timedelta
-
-    out = {}
-    t0 = datetime(2026, 12, 8, 20, 0, 0)
-    skip = live_collect.champion_skip
-    out["对局中、不是每第 2 张：跳过冠军横幅"] = skip(True, None, 1) == ("champion",)
-    out["对局中、正好第 2 张：不跳（整张查一遍）"] = skip(True, None, 2) == ()
-    out[f"每 {live_collect.CHAMPION_EVERY} 张里跳 1 张、查 1 张（没收紧过头）"] = (
-        live_collect.CHAMPION_EVERY == 2
-        and [skip(True, None, n) == () for n in range(1, 9)] == [False, True] * 4)
-    out["不在对局中（大厅、菜单）：永远不跳"] = all(
-        skip(False, last, n) == ()
-        for last in (None, "lobby", "champion") for n in (1, 2, 3))
-    out["上一张刚认出冠军：不跳（别把横幅漏掉）"] = skip(True, "champion", 1) == ()
-    out["刚看到淘汰画面：不跳"] = skip(True, "eliminated", 2) == ()
-    # 路径一：自己成盒（dead_at 不是 None）以后，横幅随时会来，一张都不跳
-    out["自己成盒（dead=True）：一张都不跳"] = all(
-        skip(True, last, n, dead=True) == ()
-        for last in (None, "lobby", "champion") for n in range(1, 7))
-    out["没成盒（dead=False）：照常按每 2 张跳"] = skip(True, None, 1, dead=False) == ("champion",)
-    # 路径二：刚看到 squad_out / eliminated 的 15 秒内不跳
-    out["刚看到 squad_out：15 秒内不跳"] = skip(
-        True, None, 1, last_end_at=t0, now=t0 + timedelta(seconds=1)) == ()
-    out["刚看到 eliminated：15 秒内不跳"] = skip(
-        True, None, 1, last_end_at=t0, now=t0 + timedelta(seconds=14.9)) == ()
-    out[f"过了 {live_collect.CHAMPION_AFTER_END:g} 秒：恢复按每 2 张跳"] = skip(
-        True, None, 1, last_end_at=t0, now=t0 + timedelta(seconds=live_collect.CHAMPION_AFTER_END)) == ("champion",)
-    out["没看到过结束画面（last_end_at=None）：照常跳"] = skip(True, None, 1) == ("champion",)
-    out["有 last_end_at 但没给 now：不误判成刚结束"] = skip(
-        True, None, 1, last_end_at=t0) == ("champion",)
-    return out
-
-
-def detect_skip_checks():
-    """detect(skip=...) 真的跳过那个画面（2026-12-08，对局中给冠军横幅降频用）。"""
-    out = {}
-    import json
-    from pathlib import Path as _Path
+def collect_hotpath_checks():
+    """真实 collect() 契约：存活吃鸡奇数首帧不跳过冠军横幅，退出 gc 时 detector 无强引用残留。"""
+    import gc
+    import inspect
+    import threading
+    import weakref
 
     import screens
 
-    cfg = json.loads((_Path(__file__).resolve().parent.parent / "config" / "screens.json")
-                     .read_text(encoding="utf-8"))
-    det = screens.ScreenDetector.__new__(screens.ScreenDetector)
-    det.cfg = cfg
-    called = []
+    out = {}
+    blank = np.full((1440, 2560, 3), 24, np.uint8)
+    sequence = ["开局", "存活", "冠军", "大厅"]
+    stop = threading.Event()
+    state = {"showing": None, "detector_alive_at_gc": None}
+    detect_calls = []
+    detector_ref = None
+    real_game_screens = screens.GameScreens
+    real_gc_collect = gc.collect
 
-    def check(frame, name):
-        called.append(name)
-        return name == "summary"  # 只有 summary 命中
+    class FakeCam:
+        width, height, method, label = 2560, 1440, "dxcam", "dxcam"
+        dark = None
 
-    det.check = check
-    got = det.detect(None)
-    out[f"不跳过时能认出 summary（{got}）"] = got == screens.screen_of(cfg, "summary")
-    called.clear()
-    got = det.detect(None, ("champion",))
-    out[f"跳过 champion 时照样认出 summary（{got}）"] = got == screens.screen_of(cfg, "summary")
-    out[f"跳过 champion 时没查它（查到：{called[:3]}）"] = "champion" not in called
-    # 什么都不命中时会把所有画面扫一遍：这时才看得出"跳过 champion"有没有真的生效
-    def nothing(frame, name):
-        called.append(name)
-        return False
+        def __init__(self, _log):
+            self.i = 0
 
-    det.check = nothing
-    called.clear()
-    det.detect(None)
-    out[f"不跳过时整轮扫一遍、会查 champion（{called[:4]}…）"] = "champion" in called
-    called.clear()
-    det.detect(None, ("champion",))
-    out[f"跳过时整轮扫一遍、没查 champion（{called[:4]}…）"] = "champion" not in called and called
+        def grab(self, new_frame_only=True):
+            state["showing"] = sequence[self.i]
+            self.i += 1
+            if self.i == len(sequence):
+                stop.set()
+            return blank
 
-    class Fake:
-        def __init__(self):
-            self.seen = []
+        def summary(self):
+            return "dxcam"
 
-        def detect(self, frame, skip=()):
-            self.seen.append(skip)
-            return None
+        def release(self):
+            pass
 
-    fake = Fake()
-    games = screens.GameScreens.__new__(screens.GameScreens)
-    games.locked, games.lang, games.detectors, games.log = True, "zh", {"zh": fake}, lambda *a: None
-    games.detect(None, ("champion",))
-    out[f"锁定语言时 skip 也传得下去（{fake.seen}）"] = fake.seen == [("champion",)]
+    class FakeClock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    class FakeEngine:
+        calls = loads = 0
+        busy = 0.0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def release_if_idle(self):
+            pass
+
+    def make_detector(*args, **kwargs):
+        nonlocal detector_ref
+        det = real_game_screens(*args, **kwargs)
+        detector_ref = weakref.ref(det)
+        return det
+
+    def fake_detect(self, frame):
+        detect_calls.append(state["showing"])
+        return {"开局": "match_start", "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
+
+    def spy_gc_collect():
+        res = real_gc_collect()
+        if detector_ref is not None:
+            state["detector_alive_at_gc"] = detector_ref() is not None
+        return res
+
+    db = DATA_DIR / "live-collect-test" / "hotpath.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
+            mock.patch.object(live_collect, "time", FakeClock()), \
+            mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
+            mock.patch.object(live_collect, "GameScreens", side_effect=make_detector), \
+            mock.patch.object(screens.GameScreens, "detect", fake_detect), \
+            mock.patch.object(live_collect.gc, "collect", side_effect=spy_gc_collect), \
+            mock.patch.object(live_collect.LobbyWatcher, "update"), \
+            mock.patch.object(live_collect, "read_match_start",
+                              return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
+            mock.patch.object(live_collect.Hud, "own_legend",
+                              lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
+            mock.patch.object(live_collect.Hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
+            mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
+            mock.patch.object(live_collect.Hud, "mode_badge", return_value=None), \
+            mock.patch.object(live_collect.Hud, "top_snip", return_value="top"), \
+            mock.patch.object(live_collect.Hud, "changed", return_value=False), \
+            mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
+            mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
+        # 帧序 1=开局 2=存活 3=冠军 奇数帧存活转冠军横幅必须当帧命中
+        live_collect.collect(db_path=db, stop=stop, log=lambda *_: None, match_interval=0.3, game_aspect="16:9")
+
+    conn = storage.connect(db)
+    placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
+    conn.close()
+    co = inspect.unwrap(live_collect.collect).__code__
+    code_vars = co.co_varnames + co.co_cellvars
+    out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
+        placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
+    out[f"collect() 无 champion_skip 且退出 gc 时 detector 已释放（alive={state['detector_alive_at_gc']}）"] = (
+        not hasattr(live_collect, "champion_skip")
+        and "detect_screen" not in code_vars
+        and state["detector_alive_at_gc"] is False)
     return out
 
 
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
-                   **classify_checks(), **champion_skip_checks(), **detect_skip_checks()})
+                   **classify_checks(), **collect_hotpath_checks()})
 
 
 if __name__ == "__main__":

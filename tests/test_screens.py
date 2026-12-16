@@ -1,10 +1,7 @@
-"""判断画面（screens.py）：每个画面的检查区域在几种分辨率下都对得上；半分辨率开关（默认关）的开关和几何关系。
+"""判断画面（screens.py）：全语言参照图几何对齐、单像素平移稳健性、比例投票与超大模板守卫。
 
-不看截图（截图只在开发者电脑上）：把一个画面自己的参照图按同样的比例贴到一张空白截图该去的位置上，
-外观检查就一定能过，再用一个假的识别引擎假装读到了关键字，看 detect() 认不认得出这个画面。
-半分辨率只是把比对的像素减半（见 screens.set_half_resolution），结论必须和全分辨率一样。
-
-真录像逐帧比对两个模式的结论见 tools/halfres_check.py。
+不看截图（截图只在开发者电脑上）：把各语言画面的参照图贴回对应区域，
+验证 detect()、AspectGuess 比例投票及 match() 纯色/尺寸守卫的正确性。
 
 运行：python tests/test_screens.py
 """
@@ -20,10 +17,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent  # 项目文件夹
 sys.path.insert(0, str(ROOT / "code"))  # 直接 python tests/test_screens.py 跑时也能 import 程序代码
 
+import game_aspect
+import game_lang
 import layout
+import legends
 import screens
 from ocr import load_config
-from screens import ScreenDetector, gray_crop, halve, load_template
+from screens import ScreenDetector, load_template
 
 
 class FakeEngine:
@@ -41,129 +41,105 @@ def keywords_text(cfg):
     return "".join(k.split("|")[0] for spec in cfg["screens"].values() for k in spec["keywords"])
 
 
-def blank_frame(size=(2560, 1440)):
-    return np.zeros((size[1], size[0], 3), dtype=np.uint8)
-
-
-def frame_with(frame_size, base, box, gray):
+def frame_with(frame_size, base, box, gray, anchor=None, bg=25):
     """在一张空白截图上，按基准坐标 box 把 gray 贴上去（灰度图贴进彩色的截图里）。"""
-    frame = blank_frame(frame_size)
-    x0, y0, x1, y1 = layout.Mapping(frame.shape, base).box(box)
+    frame = np.full((frame_size[1], frame_size[0], 3), bg, dtype=np.uint8)
+    x0, y0, x1, y1 = layout.Mapping(frame.shape, base, anchor).box(box)
     piece = cv2.cvtColor(cv2.resize(gray, (max(1, x1 - x0), max(1, y1 - y0)), interpolation=cv2.INTER_AREA),
                          cv2.COLOR_GRAY2BGR)
     frame[y0:y0 + piece.shape[0], x0:x0 + piece.shape[1]] = piece
     return frame
 
 
-def check_sizes(out):
-    """每个画面的检查区域：半分辨率正好是全分辨率的一半（宽高都是），参照图也跟着缩一半。"""
-    cfg = load_config("screens.json")
-    img = blank_frame()
-    rows = []
-    for name, spec in cfg["screens"].items():
-        full = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), factor=1)
-        half = gray_crop(img, spec["roi"], cfg["base_resolution"], spec.get("anchor"), factor=2)
-        rows.append((name, full.shape, half.shape,
-                     abs(half.shape[1] - round(full.shape[1] / 2)) <= 1
-                     and abs(half.shape[0] - round(full.shape[0] / 2)) <= 1))
-    bad = [r[0] for r in rows if not r[3]]
-    out[f"每个画面的检查区域：半分辨率刚好是全分辨率的一半（{len(rows)} 个画面都不差）"] = not bad
-    template = load_template("summary")
-    out["参照图也缩一半：宽高各减半（INTER_AREA，取整不差 1 像素）"] = \
-        halve(template).shape[:2] == (round(template.shape[0] / 2), round(template.shape[1] / 2))
-
-
-def check_detect(out):
-    """贴好参照图的截图，全分辨率和半分辨率都认得出这个画面。"""
-    cfg = load_config("screens.json")
-    engine = FakeEngine(keywords_text(cfg))
-    full, half = ScreenDetector(engine, cfg), ScreenDetector(engine, cfg)
-    half.factor = 2
-    seen, expected = [], []
-    for name, spec in cfg["screens"].items():
-        template = load_template(name)
-        if template is None:  # 这种画面没有参照图：外观检查一定过，这个测验对它没意义
-            continue
-        frame = frame_with((2560, 1440), cfg["base_resolution"], spec["template_box"], template)
-        seen.append((full.detect(frame), half.detect(frame)))
-        expected.append(screens.screen_of(cfg, name))
-    wrong = [(want, got) for want, got in zip(expected, seen) if got != (want, want)]
-    out[f"贴了参照图的截图：全分辨率和半分辨率都认得出是哪个画面（{len(expected)} 个画面，"
-        f"对不上的：{wrong or '无'}）"] = not wrong
-
-
-def check_switch(out):
-    """开关：默认关；设成 True 才走半分辨率；环境变量 EVO_HALF_RES 只有在没手动设过时才算。"""
-    key = screens.ENV_HALF_RES
-    before = os.environ.get(key)
+def check_detect_all_langs(out):
+    """简中、英文、繁中所有带参照图的画面在 2K/1080p 与单像素平移下都稳定命中，且不受 EVO_HALF_RES 干扰。"""
+    before = os.environ.get("EVO_HALF_RES")
+    os.environ["EVO_HALF_RES"] = "1"
     try:
-        os.environ.pop(key, None)
-        screens._half = None
-        out["默认是关的（不设环境变量、不调开关时不走半分辨率）"] = screens.half_resolution() is False
-        os.environ[key] = "1"
-        screens._half = None
-        out["环境变量 EVO_HALF_RES=1 时打开"] = screens.half_resolution() is True
-        for value in ("0", "false", "no", "", "随便什么"):
-            os.environ[key] = value
-            screens._half = None
-            if screens.half_resolution():
-                out[f"环境变量 EVO_HALF_RES={value!r} 不算打开"] = False
-                break
-        else:
-            out["环境变量只认 1 / true / on / yes，别的都当作关"] = True
-        os.environ[key] = "1"
-        screens.set_half_resolution(False)
-        out["手动设成 False 以后，环境变量就不算数了（设关就是逐字节和以前一样）"] = screens.half_resolution() is False
-        screens.set_half_resolution(True)
-        out["手动设成 True 以后走半分辨率"] = screens.half_resolution() is True
-        detector = ScreenDetector(FakeEngine(""), load_config("screens.json"))
-        out["检测器默认跟着模块开关（设了 True 就是 2、设了 False 就是 1）"] = \
-            (screens.set_half_resolution(True), detector.factor)[1] == 2 and \
-            (screens.set_half_resolution(False), detector.factor)[1] == 1
+        wrong = []
+        checked = 0
+        for lang in game_lang.languages():
+            cfg = load_config("screens.json", lang)
+            det = ScreenDetector(FakeEngine(keywords_text(cfg)), cfg, lang)
+            for name, spec in cfg["screens"].items():
+                template = load_template(name, lang)
+                if template is None:
+                    continue
+                checked += 1
+                frame = frame_with((2560, 1440), cfg["base_resolution"], spec["template_box"], template, spec.get("anchor"))
+                got = det.detect(frame)
+                want = screens.screen_of(cfg, name)
+                if got != want:
+                    wrong.append((lang, name, want, got))
+        # 单像素平移校验 高门槛 lobby_pubs 不因亚像素相移跌破门槛
+        tw_cfg = load_config("screens.json", "zh-TW")
+        tw_det = ScreenDetector(FakeEngine(keywords_text(tw_cfg)), tw_cfg, "zh-TW")
+        tw_tmpl = load_template("lobby_pubs", "zh-TW")
+        tb = tw_cfg["screens"]["lobby_pubs"]["template_box"]
+        shifted = frame_with((1920, 1080), tw_cfg["base_resolution"], [tb[0], tb[1] + 1, tb[2], tb[3]],
+                             tw_tmpl, tw_cfg["screens"]["lobby_pubs"].get("anchor"))
+        shift_score = tw_det.similarity(shifted, "lobby_pubs")
+        shift_ok = shift_score is not None and shift_score >= tw_cfg["screens"]["lobby_pubs"]["min_similarity"]
+        shift_text = "None" if shift_score is None else f"{shift_score:.3f}"
+        out[f"全语言画面识别（{checked} 项）不降质且不受 EVO_HALF_RES 影响（wrong={wrong or '无'}）"] = not wrong
+        out[f"高门槛 lobby_pubs 单像素平移仍稳过门槛（score={shift_text}）"] = shift_ok
     finally:
         if before is None:
-            os.environ.pop(key, None)
+            os.environ.pop("EVO_HALF_RES", None)
         else:
-            os.environ[key] = before
-        screens.set_half_resolution(False)
-        screens._half = None
+            os.environ["EVO_HALF_RES"] = before
 
 
-def check_halfres_tool(out):
-    """半分辨率验证脚本的差异打分支持 GameScreens 且按全半两套倍率计算"""
-    tools_dir = str(Path(__file__).resolve().parent.parent / "tools")
-    added = tools_dir not in sys.path
-    if added:
-        sys.path.insert(0, tools_dir)
+def check_aspect_vote_unaffected(out):
+    """EVO_HALF_RES=1 下英文 16:10 拉伸大厅比例投票不发生 16:9 倒挂。"""
+    before = os.environ.get("EVO_HALF_RES")
+    os.environ["EVO_HALF_RES"] = "1"
     try:
-        import halfres_check
-        engine = FakeEngine("")
-        full, half = screens.GameScreens(engine, langs=["zh-CN"]), screens.GameScreens(engine, langs=["zh-CN"])
-        screens.set_half_resolution(False)
-        frame = np.full((1440, 2560, 3), 24, np.uint8)
-        full_scores, half_scores = halfres_check.mismatch_scores(full, half, frame)
-        out["halfres_check 差异打分：GameScreens 不报 AttributeError 且按全半倍率计算后恢复开关"] = (
-            bool(full_scores) and set(full_scores) == set(half_scores)
-            and bool(half.detectors[half.lang].small_templates)
-            and not full.detectors[full.lang].small_templates
-            and full.detectors[full.lang]._half is None and half.detectors[half.lang]._half is None)
+        det = ScreenDetector(FakeEngine(""), lang="en")
+        spec = det.cfg["screens"]["lobby"]
+        tmpl = load_template("lobby", "en")
+        layout.set_game_aspect(16 / 10)
+        frame = frame_with((2560, 1440), det.cfg["base_resolution"], spec["template_box"], tmpl, spec.get("anchor"))
+        layout.set_game_aspect(None)
+        vote, source = game_aspect.AspectGuess(legends.LegendDetector(), lambda: [det]).vote(frame)
+        voted_name = game_aspect.name(vote) if vote is not None else None
+        out[f"英文 16:10 大厅比例投票不受 EVO_HALF_RES 倒挂（got={(voted_name, source)}）"] = voted_name == "16:10"
     finally:
-        if added and tools_dir in sys.path:
-            sys.path.remove(tools_dir)
-        screens.set_half_resolution(False)
-        screens._half = None
+        layout.set_game_aspect(None)
+        if before is None:
+            os.environ.pop("EVO_HALF_RES", None)
+        else:
+            os.environ["EVO_HALF_RES"] = before
+
+
+def check_match_guards(out):
+    """match() 纯色窗口不给假高分，_similarity() 遇到超大模板返回 -1.0 不抛 cv2.error。"""
+    det = ScreenDetector(FakeEngine(""), load_config("screens.json"))
+    flat = np.full((1440, 2560, 3), 24, np.uint8)
+    flat_scores = {n: det.similarity(flat, n) for n in det.cfg["screens"]}
+    flat_ok = all(s is None or s < det.cfg["min_similarity"] for s in flat_scores.values())
+    tiny_results = []
+    for shape in ((4, 4), (4, 500), (500, 4)):
+        try:
+            tiny_results.append(det._similarity(np.zeros(shape, dtype=np.float32), "summary"))
+        except cv2.error:
+            tiny_results.append("cv2.error")
+    det.templates["summary"] = None
+    missing_res = det._similarity(np.zeros((40, 200), dtype=np.float32), "summary")
+    out[f"纯色帧所有画面外观相似度低于门槛（max={max(s for s in flat_scores.values() if s is not None):.3f}）"] = flat_ok
+    out[f"参照图大于检查区域时安全返回 -1.0 且无参照图保持 None（got={(tiny_results, missing_res)}）"] = (
+        tiny_results == [-1.0, -1.0, -1.0] and missing_res is None)
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # 直接 python tests/test_screens.py 跑时，控制台不是 UTF-8 也能打对勾
-    print("判断画面（screens.py）：检查区域的缩放、半分辨率开关、两种模式的结论")
+    print("判断画面（screens.py）：全语言参照图对齐、单像素平移、比例投票与尺寸守卫")
     layout.set_game_aspect(None)
     layout.set_bars(None)
     out = {}
-    check_sizes(out)
-    check_detect(out)
-    check_switch(out)
-    check_halfres_tool(out)
+    check_detect_all_langs(out)
+    check_aspect_vote_unaffected(out)
+    check_match_guards(out)
     for name, ok in out.items():
         print(f"  {'✅' if ok else '❌'} {name}")
     return all(out.values())
