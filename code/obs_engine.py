@@ -115,7 +115,7 @@ def config_dir(obs_dir):
 @contextlib.contextmanager
 def config_lock(obs_dir, timeout=LOCK_SECONDS):
     """改内置 OBS 的设置文件、启动它、等它读完设置这一段要排队：设置页（面板进程，探编码器、测试麦克风）和记录程序
-    （开局录像）可能同时启动它，便携版的设置只有一份。用一个锁文件（msvcrt.locking，别的进程也认），等不到就照样往下做。"""
+    （开局录像）可能同时启动它，便携版的设置只有一份。用一个锁文件（msvcrt.locking，别的进程也认），超时返回 False，调用方需按 fail-closed 中止操作。"""
     folder = config_dir(obs_dir)
     folder.mkdir(parents=True, exist_ok=True)
     f = open(folder / "evo.lock", "a+b")
@@ -312,6 +312,7 @@ def skipped_text(skipped):
 
 
 _probe_lock = threading.Lock()
+_probing = {}  # OBS 文件夹路径映射到单飞事件与结果 避免在 IO 期间持锁
 _probed = {}  # OBS 的文件夹 → 探的结果（每次运行记录程序探一次；结果靠不住时不记，见 unsure；设置页"重新检测"时 fresh=True 再探）
 _probe_tries = {}  # OBS 的文件夹 → 这次运行已经探了几次（结果靠不住时要用再探，最多 PROBE_TRIES 次）
 
@@ -325,19 +326,38 @@ def probe(obs_dir, log=print, timeout=PROBE_SECONDS, fresh=False, adapter=None):
     记录程序在后台先探（warm_up，第一次认出大厅时），开局时就不用等。每次运行只探一次、结果记住；但结果靠不住时
     （unsure：N 卡插件的检测程序超时……，2026-12-02 反馈版 #71）不记住，开录时再探，一次运行最多探 PROBE_TRIES 次。"""
     key = str(Path(obs_dir).resolve())
-    with _probe_lock:
-        if key in _probed and not fresh:
-            return _probed[key]
+    while True:
+        with _probe_lock:
+            if key in _probed and not fresh:
+                return _probed[key]
+            inflight = _probing.get(key)
+            if inflight is None:
+                inflight = {"event": threading.Event(), "result": None}
+                _probing[key] = inflight
+                break
+        inflight["event"].wait()
+        if not fresh and inflight["result"] is not None:
+            return inflight["result"]
+
+    result = None
+    log_lines = []
+    try:
         found, text = [], ""
-        with config_lock(obs_dir):
+        with config_lock(obs_dir, timeout=LOCK_SECONDS) as locked:
+            if not locked:
+                log_lines.append("录像：内置 OBS 设置文件正被占用，跳过本次编码器探测")
+                result = {"encoders": [], "driver": None, "started": False, "nvenc": None,
+                          "retry": True, "loaded": None, "busy": True}
+                return result
             write_config(obs_dir, probe_plan(adapter))
             logs = config_dir(obs_dir) / "logs"
             before = set(logs.glob("*.txt")) if logs.exists() else set()
             try:
                 proc = launch(obs_dir)
             except OSError as e:
-                log(f"录像：内置 OBS 打不开（{e.strerror or e}）")
-                return {"encoders": [], "driver": None, "started": False, "nvenc": None, "loaded": None}
+                log_lines.append(f"录像：内置 OBS 打不开（{e.strerror or e}）")
+                result = {"encoders": [], "driver": None, "started": False, "nvenc": None, "loaded": None}
+                return result
             try:
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline and proc.poll() is None:
@@ -353,23 +373,32 @@ def probe(obs_dir, log=print, timeout=PROBE_SECONDS, fresh=False, adapter=None):
         result = {"encoders": found, "driver": nvenc_driver_needed(text), "started": "Startup complete" in text,
                   "nvenc": nvenc_failure(text), "retry": False, "loaded": loaded_adapter(text)}
         if not found:
-            log("录像：没探出内置 OBS 能用的编码器" + ("（OBS 没启动好）" if not result["started"] else ""))
-        if fresh:  # 设置页"重新检测"：每次都重新探，结果它自己写日志（panel_recordings.check_log_text）
-            _probed[key] = result
-            return result
-        tries = _probe_tries[key] = _probe_tries.get(key, 0) + 1
-        hardware = [e for e in found if family(e)]
-        if unsure(result):
-            result["retry"] = tries < PROBE_TRIES
-            why = nvenc_note(result["nvenc"]) or "OBS 没启动好"
-            what = f"N 卡的编码器（只探到 {', '.join(hardware)}；" if hardware else "显卡硬件编码器（"
-            log(f"录像：这次没探出{what}{why}），" + (
-                "开局时再探一次" if result["retry"] else f"已经探了 {tries} 次，这次记录先当作没有"))
-        elif tries > 1 and hardware:
-            log(f"录像：又探了一次编码器（第 {tries} 次），这次探到了显卡硬件编码器：{', '.join(hardware)}")
-        if not result["retry"]:
-            _probed[key] = result
+            log_lines.append("录像：没探出内置 OBS 能用的编码器" + ("（OBS 没启动好）" if not result["started"] else ""))
+        with _probe_lock:
+            if fresh:
+                _probed[key] = result
+            else:
+                tries = _probe_tries[key] = _probe_tries.get(key, 0) + 1
+                hardware = [e for e in found if family(e)]
+                if unsure(result):
+                    result["retry"] = tries < PROBE_TRIES
+                    why = nvenc_note(result["nvenc"]) or "OBS 没启动好"
+                    what = f"N 卡的编码器（只探到 {', '.join(hardware)}；" if hardware else "显卡硬件编码器（"
+                    log_lines.append(f"录像：这次没探出{what}{why}），" + (
+                        "开局时再探一次" if result["retry"] else f"已经探了 {tries} 次，这次记录先当作没有"))
+                elif tries > 1 and hardware:
+                    log_lines.append(f"录像：又探了一次编码器（第 {tries} 次），这次探到了显卡硬件编码器：{', '.join(hardware)}")
+                if not result["retry"]:
+                    _probed[key] = result
         return result
+    finally:
+        with _probe_lock:
+            inflight["result"] = result
+            if _probing.get(key) is inflight:
+                _probing.pop(key, None)
+            inflight["event"].set()
+        for line in log_lines:
+            log(line)
 
 
 def available_encoders(obs_dir, log=print, timeout=PROBE_SECONDS, fresh=False):
@@ -1327,6 +1356,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
             raise recorder.RecordingUnavailable("找不到内置的 OBS（Evo\\obs）：重新安装 Evo 试试")
         opts = self.options
         found = probe(self.obs_dir, log=self.log)  # 后台探过、结果靠得住就直接用；靠不住（检测超时……）这时再探一次
+        if found.get("busy"):
+            raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
         capture = self._capture(apex_pid)  # 先定抓哪里：OBS 用哪块显卡跟着它，核显的编码器只给用那块核显的 OBS（fits）
         self._choose(found, capture)
         self._check_device(opts)
@@ -1356,7 +1387,9 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     self.log(f"录像：换了图形设置，内置 OBS 还是用的 {gpu['name']}，录出来可能还是黑的")
             return status, before
 
-        with config_lock(self.obs_dir):  # 写设置到 OBS 开始录（读完了设置）之间不让设置页同时启动它
+        with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
+            if not locked:
+                raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
             try:
                 status, before = attempt()
             except recorder.RecordingUnavailable as e:
@@ -1591,15 +1624,16 @@ class EmbeddedRecording(obs_control.ObsRecording):
     def poll(self):
         """对局中每秒一次：每 STATUS_SECONDS 秒问一次 OBS 还在不在录。不在录了（OBS 崩了、编码出错停了）只说一次，
         录到的那段照常收（和玩家在自己的 OBS 里停了一样）。"""
-        if self.proc is None or self.lost or time.monotonic() < self._next_status:
+        proc = self.proc
+        if proc is None or self.lost or time.monotonic() < self._next_status:
             return
         self._next_status = time.monotonic() + STATUS_SECONDS
         try:
             status = self._ask("status")
         except PipeError as e:
             status = {}
-            why = "内置 OBS 退出了" if self.proc.poll() is not None else str(e)
-            quit_obs(self.proc)  # 卡住了、崩了在等人点提示：结束它（提示框跟着没了，不挡游戏）
+            why = "内置 OBS 退出了" if proc.poll() is not None else str(e)
+            quit_obs(proc)  # 卡住了、崩了在等人点提示：结束它（提示框跟着没了，不挡游戏）
         else:
             why = "内置 OBS 自己停了"
             self._note_focus(status)
@@ -1686,7 +1720,9 @@ class MicCheck(threading.Thread):
         proc = None
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            with config_lock(self.obs_dir):
+            with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
+                if not locked:
+                    raise RuntimeError("内置 OBS 设置文件正被占用，请稍后再试")
                 write_config(self.obs_dir, mic_plan(self.folder, self.device))
                 proc = launch(self.obs_dir, self.pipe)
                 started = self._start(proc)

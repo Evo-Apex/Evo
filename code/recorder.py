@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -516,17 +517,39 @@ def is_favorite(full):
     return True
 
 
-def set_favorite(full, enabled):
+def favorite_owner(full):
+    """返回自动收藏的战绩编号。旧标记、手动收藏或无法识别的内容都不能由战绩页移除。"""
+    marker = Path(full).with_suffix(".favorite")
+    if marker.is_symlink():
+        return None
+    try:
+        with marker.open("rb") as f:
+            match = re.fullmatch(rb"match:([0-9]+)", f.read(64))
+    except FileNotFoundError:
+        return None
+    return int(match[1]) if match else None
+
+
+def set_favorite(full, enabled, *, match_id=None):
     """调用方持有 library_lock：收藏标记独立于会被赛后识别更新的 .json。"""
     marker = Path(full).with_suffix(".favorite")
     if not enabled:
         marker.unlink(missing_ok=True)
         return
     try:
-        with marker.open("xb"):
-            pass
+        with marker.open("xb") as f:
+            if match_id is not None:
+                f.write(f"match:{match_id}".encode("ascii"))
     except FileExistsError:
-        return
+        if match_id is not None or favorite_owner(full) is None:
+            return
+        # 明确选择保留录像后转为手动收藏，原子替换，始终保有标记。
+        with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as f:
+            temp = Path(f.name)
+        try:
+            _replace(temp, marker)
+        finally:
+            temp.unlink(missing_ok=True)
     set_hidden(marker)
 
 

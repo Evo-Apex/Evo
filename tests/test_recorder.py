@@ -537,6 +537,13 @@ class FakeRecording:
         self.aborted = True
 
 
+def wait_bg(m):
+    """等待 MatchRecorder 的后台开录与轮询线程完成并回收状态。"""
+    for w in list(m.workers):
+        w.join(5)
+    m._drain_start()
+
+
 def match_checks(tmp):
     import match_recording
     out = {}
@@ -555,6 +562,7 @@ def match_checks(tmp):
         if screen == "match_start":  # 和 InMatchWatcher 一样（它先看这一张）：这一局看到了开局画面
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     # 开关关着：开局画面、自己的界面都不录
     m, im = make(), FakeInMatch()
@@ -918,6 +926,7 @@ def mode_filter_checks(tmp):
         if screen == "match_start":
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     def play(m, im, mode, legend_at=21):
         """一局：开局画面（第二张起横幅读出了模式）、认出左下角、打到结算画面。"""
@@ -1405,6 +1414,7 @@ def match_highlight_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True  # InMatchWatcher 看到开局画面
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / f"hl-match-{len(calls)}-{clock[0]:.0f}" / "match.mp4"
@@ -1567,6 +1577,7 @@ def backlog_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state, im.done = name, True, "存活", False
         rec = FakeRecording.made[-1]
         video = data / "recordings" / f"{name}.mp4"
@@ -1857,6 +1868,7 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-{clock[0]:.0f}" / "match.mp4"
@@ -1906,6 +1918,7 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-boom" / "match.mp4"

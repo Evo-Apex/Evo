@@ -304,6 +304,70 @@ def clip_checks(client, token, base, conn):
         out[f"战绩页的'看录像'：有整局去整局，只有高光去第一段（{links}）"] = (
             links.get(match) == fid and links.get(lonely) == f"{a1.parent.name}/{a1.stem}")
 
+        def mark(mid, state="1", **fields):
+            return client.post(f"/matches/{mid}/favorite", data={"token": token, "favorite": state, **fields}).get_json()
+
+        with mock.patch.object(recorder, "library_lock", side_effect=PermissionError):
+            warning = mark(match)["warning"]
+        out["录像目录忙时提示单独重试，战绩仍已收藏"] = (
+            "录像收藏失败" in warning and storage.get_match(conn, match)["favorite"] and not recorder.is_favorite(full))
+        out["收藏战绩保护对应整局和高光，不影响别局"] = (
+            not mark(match)["warning"] and recorder.kept(full) and recorder.kept(c1) and not recorder.kept(a1))
+        out["自动收藏在确认前不改任何星标"] = (
+            mark(match, "0").get("confirm") == fid and storage.get_match(conn, match)["favorite"]
+            and recorder.favorite_owner(full) == match)
+        out["只有高光也按整组收藏，取消战绩收藏时可保留录像收藏"] = (
+            not mark(lonely)["warning"] and recorder.is_favorite(alone) and recorder.kept(a1)
+            and not mark(match, "0", recording="keep", video=fid)["warning"]
+            and recorder.is_favorite(full) and not storage.get_match(conn, match)["favorite"])
+        out["明确保留变为手动收藏，以后取消战绩不再询问"] = (
+            recorder.favorite_owner(full) is None and not mark(match)["warning"]
+            and mark(match, "0").get("kept") == fid and recorder.kept(full))
+        out["录像不匹配时不取消任何录像收藏"] = (
+            mark(lonely, "0", recording="remove", video=fid)["warning"]
+            and recorder.is_favorite(full) and recorder.is_favorite(alone))
+        out["同时取消收藏只去掉保护，保留高光文件和战绩"] = (
+            not mark(lonely)["warning"] and not mark(lonely, "0", recording="remove", video=links[lonely])["warning"]
+            and not recorder.kept(a1) and a1.is_file() and not storage.get_match(conn, lonely)["favorite"])
+
+        def video_mark(value):
+            return client.post("/recordings/favorite", data={"token": token, "g": fid, "favorite": value,
+                               "next": "/recordings?favorites=1"}, follow_redirects=True).get_data(as_text=True)
+
+        def shortcut(value, mid=match):
+            return client.post("/recordings/favorite/match", data={
+                "token": token, "g": fid, "favorite": value, "match_id": mid}).status_code
+
+        video_mark("0")
+        note = video_mark("1")
+        out["手动收藏录像只提示一次，不自动改战绩"] = (
+            "同时收藏战绩" in note and note.index('id="favorite-note"') > note.index("</main>")
+            and not storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in client.get("/recordings").get_data(as_text=True))
+        out["快捷收藏核对战绩，收藏后不再重复提示"] = (
+            shortcut("1", lonely) == 409 and shortcut("1") == 204 and storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in video_mark("1"))
+        out["在只看收藏里取消录像，战绩保留到主动点击快捷操作"] = (
+            "同时取消战绩收藏" in video_mark("0") and storage.get_match(conn, match)["favorite"]
+            and shortcut("1") == 409 and shortcut("0") == 204 and not storage.get_match(conn, match)["favorite"]
+            and not recorder.is_favorite(full))
+        full.with_suffix(".favorite").touch()
+        out["旧空标记按手动收藏保护，即使过期弹窗要求移除也保留"] = (
+            not mark(match)["warning"] and mark(match, "0", recording="remove", video=fid).get("kept") == fid
+            and recorder.kept(full) and full.with_suffix(".favorite").stat().st_size == 0)
+        video_mark("0")
+        mark(match)
+        real_lock = recorder.library_lock
+
+        def turned_manual(video):  # 看过标记以后、拿到锁以前，录像页那边转成了手动收藏
+            recorder.set_favorite(full, True)
+            return real_lock(video)
+
+        with mock.patch.object(recorder, "library_lock", turned_manual):
+            raced = mark(match, "0", recording="remove", video=fid)
+        out["拿到锁以前被转成手动收藏：在锁里看出来，不移除，说了原因"] = (
+            bool(raced["warning"]) and recorder.is_favorite(full) and recorder.favorite_owner(full) is None)
+
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
         out[f"整局的播放页：下面'高光片段'列出两段（名字、在整局的哪一段、时长、事件图标），'保存高光'不能再点（{text(strip)[:90]}）"] = (
@@ -929,7 +993,7 @@ def filter_match_checks(client, token, base, conn):
     base = own_folder("evo-rec-filtermatch-")
     times = {"新": NOW - timedelta(hours=2), "十": NOW - timedelta(days=10), "二十": NOW - timedelta(days=20),
              "四十": NOW - timedelta(days=40)}
-    videos, ids = [], {}
+    videos, ids, match_ids = [], {}, {}
     try:
         for name, when, legend, mode, place in (("新", times["新"], "班加罗尔", "pubs", "残月"),
                                                ("十", times["十"], "恶灵", "ranked", "奥林匹斯"),
@@ -937,8 +1001,9 @@ def filter_match_checks(client, token, base, conn):
                                                ("四十", times["四十"], "班加罗尔", "wildcard", "残月")):
             video = make_recording(base, when, f"筛选_{legend}", 300, legend=legend)
             videos.append(video)
-            storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
-                                        "placement": 5, "mode": mode, "map": place, "legend": legend})
+            match_ids[name] = storage.insert_match(conn, {
+                "player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                "placement": 5, "mode": mode, "map": place, "legend": legend})
             ids[name] = f"{video.parent.name}/{video.stem}"
 
         raw = client.get("/recordings").get_data(as_text=True)
@@ -984,6 +1049,14 @@ def filter_match_checks(client, token, base, conn):
             and '<option value="恶灵" selected>' in raw
             and f'from={day}' in raw.replace("&amp;", "&") and "type=clips" in raw
             and f"days=7" in raw and f"legend=%E6%81%B6%E7%81%B5" in raw)
+
+        # 战绩页手动改过传奇（录像旁边记的是录的时候认出的，认错了）：录像按改后的显示、筛选；没手动改过的照旧以录像记的为准
+        storage.update_match(conn, match_ids["新"], {"legend": "恶灵", "edited": "legend"})
+        storage.update_match(conn, match_ids["四十"], {"legend": "恶灵"})
+        fixed = card_groups(client.get("/recordings", query_string={"legend": "恶灵"}).get_data(as_text=True))
+        old = card_groups(client.get("/recordings", query_string={"legend": "班加罗尔"}).get_data(as_text=True))
+        out["战绩页手动改过传奇：录像按改后的传奇显示和筛选；没手动改过的照旧用录像记的"] = (
+            ids["新"] in fixed and ids["新"] not in old and ids["四十"] in old and ids["四十"] not in fixed)
     finally:
         remove(*videos)
         drop_folder()
@@ -1078,6 +1151,11 @@ def right_click_checks(client, token, base):
             bool(menu) and 'role="menuitem"' in menu[0] and 'aria-label="删除这个录像"' in menu[0]
             and 'e.key === "Escape"' in raw and 'addEventListener("contextmenu"' in raw
             and '"scroll"' in raw and '"resize"' in raw)
+        out["右键菜单：\"打开文件所在位置\"走 recordings.show，带着这张卡片的视频 id；卡片右上角\"…\"打开同一个菜单"] = (
+            bool(menu) and 'data-act="show"' in menu[0] and "打开文件所在位置" in menu[0]
+            and f'data-video="{html.escape(gid)}"' in raw
+            and re.search(r'<form method="post" action="/recordings/show" id="rec-show-file" hidden>', raw) is not None
+            and 'class="rec-more" hidden aria-haspopup="menu"' in raw and 'aria-controls="rec-menu"' in raw)
         out["右键删除要二次确认：弹窗里写文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删）"] = (
             'id="rec-del-dialog"' in raw and 'id="rec-del-form"' in raw
             and 'action="/recordings/delete-many"' in raw
@@ -2065,11 +2143,13 @@ def encoder_check_checks(client, token):
     recorder.find_ffmpeg = lambda *_, **__: "ffmpeg.exe"
     panel_recordings._obs_dir = lambda: FAKE_OBS
     obs_engine.gpu_for = lambda monitor, found=None: (0, "N 卡", "nvenc")  # 主显示器接在 N 卡上（OBS 用 N 卡）
-    machine = {"driver_ok": False, "started": True}
+    machine = {"driver_ok": False, "started": True, "busy": False}
     asked = []
 
     def fake_probe(obs_dir, log=print, timeout=None, fresh=False):  # N 卡（驱动新不新看 machine）+ 锐龙核显
         asked.append(fresh)
+        if machine["busy"]:
+            return {"encoders": [], "driver": None, "started": False, "nvenc": None, "retry": True, "loaded": None, "busy": True}
         if not machine["started"]:
             return {"encoders": [], "driver": None, "started": False}
         if machine["driver_ok"]:
@@ -2125,6 +2205,20 @@ def encoder_check_checks(client, token):
             "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、H.265 用 不能用、AV1 用 obs_nvenc_av1_tex")
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
         out[f"然后就能打开（{said}）"] = said == "status:已开启" and app_settings.get("recording_enabled") is True
+        saved_ok = dict(app_settings.get(panel_recordings.CHECK_KEY) or {})
+        machine["busy"] = True
+        _, busy_recheck = note(client, "/settings/recording/recheck", {}, token)
+        after_recheck = app_settings.get(panel_recordings.CHECK_KEY)
+        app_settings.set_value("recording_enabled", False)
+        _, busy_toggle = note(client, "/settings/recording", {"on": "1"}, token)
+        after_toggle = app_settings.get(panel_recordings.CHECK_KEY)
+        machine["busy"] = False
+        out[f"内置 OBS 被占用（busy）：提示正被占用，且不覆盖设置里原有的检测结果（{busy_recheck} / {busy_toggle}）"] = (
+            busy_recheck == f"alert:{panel_recordings.OBS_BUSY}"
+            and busy_toggle == f"alert:无法开启：{panel_recordings.OBS_BUSY}"
+            and after_recheck == saved_ok and after_toggle == saved_ok
+            and app_settings.get("recording_enabled") is not True
+        )
         machine["started"] = False  # 内置 OBS 启动不了（被杀毒软件拦了之类）
         app_settings.set_value("recording_enabled", False)
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
