@@ -1294,6 +1294,80 @@ def quit_obs(proc, wait=QUIT_SECONDS):
         pass
 
 
+_OBS_LOG_TS_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d{3}:\s*")
+_OBS_DIRECT_ERROR_RE = re.compile(
+    r"encoding\s+overloaded|out\s+of\s+memory|out_of_memory|e_outofmemory|"
+    r"device\s+(?:removed|hung|reset)|dxgi_error_\w+|nv_enc_err_\w+|"
+    r"no\s+space|disk\s+full|write\s+failed|failed\s+to\b|error:",
+    re.IGNORECASE,
+)
+_OBS_DOMAIN_RE = re.compile(
+    r"\b(?:nvenc|amf|qsv|encoder|vram|d3d11|dxgi|capture|disk)\b",
+    re.IGNORECASE,
+)
+_OBS_FAULT_RE = re.compile(
+    r"\b(?:error|fail(?:ed|ure)?|overload(?:ed)?|removed|hung|reset|lost|full|"
+    r"space|oom|timeout|timed\s+out|denied|unable|cannot|unsupported|crash(?:ed)?|abort(?:ed)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _read_log_tail(path, max_bytes=32768):
+    """安全读取 OBS 日志尾部字节并按 UTF-8 解码，文件缺失或读取失败返回空串。"""
+    if not path or max_bytes <= 0:
+        return ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            raw = f.read(max_bytes)
+    except OSError:
+        return ""
+    if size > max_bytes and b"\n" in raw:
+        raw = raw.split(b"\n", 1)[1]
+    return raw.decode(encoding="utf-8", errors="replace")
+
+
+def extract_obs_errors(log_text, max_lines=3, max_chars=240):
+    """从 OBS 日志文本尾部提取去重且定长的关键报错行，不匹配正常启动日志。"""
+    if not log_text or max_lines <= 0 or max_chars <= 0:
+        return []
+    picked = []
+    seen = set()
+    for raw in reversed(log_text.splitlines()):
+        line = _OBS_LOG_TS_RE.sub("", " ".join(raw.split())).strip()
+        if not line:
+            continue
+        if not (_OBS_DIRECT_ERROR_RE.search(line)
+                or (_OBS_DOMAIN_RE.search(line) and _OBS_FAULT_RE.search(line))):
+            continue
+        key = line.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(line)
+        if len(picked) >= max_lines:
+            break
+    if not picked:
+        return []
+    trimmed = []
+    used = 0
+    sep_len = 3  # 拼入单行告警时的分隔符长度
+    for line in picked:
+        budget = max_chars - used - (sep_len if trimmed else 0)
+        if budget <= 0:
+            break
+        if len(line) > budget:
+            if budget <= 3:
+                break
+            line = line[:budget - 3].rstrip() + "..."
+        trimmed.append(line)
+        used += len(line) + (sep_len if len(trimmed) > 1 else 0)
+    trimmed.reverse()
+    return trimmed
+
+
 # ---------- 录一局 ----------
 
 class EmbeddedRecording(obs_control.ObsRecording):
@@ -1316,6 +1390,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.calm, self.calmed = None, {}  # 看着内置 OBS 别闪任务栏、别抢前台的线程和它的结果（calm_obs_windows）
         self.focus_said = 0  # 控制插件说的前台被拿走的次数，日志里已经说到第几次（_note_focus）
         self.gpu = None  # OBS 用的显卡（它日志里的 "Loading up D3D11 on adapter …"）
+        self.log_path = None  # 本次会话最终生效的 OBS 日志路径
+        self.lost_reason = None  # 异常自停时的结构化诊断结果
 
     # ---------- 开始 ----------
 
@@ -1402,6 +1478,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         """写设置、隐藏启动内置 OBS、让它开始录（_begin）。返回 (状态, 启动前就有的 OBS 日志)。
         check（_adapter_check）说要换显卡时 OBS 还没开始录，状态是 check 给的（{"switch": True, ...}）。"""
         self.proc = None
+        self.log_path = None
         write_config(self.obs_dir, self.plan)
         before = set(logs.glob("*.txt")) if logs.exists() else set()
         try:
@@ -1432,9 +1509,25 @@ class EmbeddedRecording(obs_control.ObsRecording):
         """这次启动的 OBS 的日志（启动前没有的最新一份）；没有、读不出返回 ""。"""
         try:
             new = sorted(set(logs.glob("*.txt")) - before)
-            return new[-1].read_text(encoding="utf-8", errors="replace") if new else ""
+            if not new:
+                return ""
+            self.log_path = new[-1]
+            return self.log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
+
+    def _session_log_path(self):
+        """返回本次会话的 OBS 日志路径；启动期未捕获时在锁外回退查找 logs 下最新文件。"""
+        if self.log_path is not None:
+            return self.log_path
+        if self.obs_dir is None:
+            return None
+        logs = config_dir(self.obs_dir) / "logs"
+        try:
+            files = sorted(logs.glob("*.txt")) if logs.exists() else []
+            return files[-1] if files else None
+        except OSError:
+            return None
 
     def _note_focus(self, status):
         """控制插件说前台被 OBS 拿走了（比上次说的多），日志里写一句：拿走几次、OBS 自己还回去没有。"""
@@ -1589,9 +1682,9 @@ class EmbeddedRecording(obs_control.ObsRecording):
 
     def poll(self):
         """对局中每秒一次：每 STATUS_SECONDS 秒问一次 OBS 还在不在录。不在录了（OBS 崩了、编码出错停了）只说一次，
-        录到的那段照常收（和玩家在自己的 OBS 里停了一样）。"""
+        录到的那段照常收（和玩家在自己的 OBS 里停了一样），并在锁外采集本次 OBS 日志尾部报错。"""
         if self.proc is None or self.lost or time.monotonic() < self._next_status:
-            return
+            return None
         self._next_status = time.monotonic() + STATUS_SECONDS
         try:
             status = self._ask("status")
@@ -1605,7 +1698,17 @@ class EmbeddedRecording(obs_control.ObsRecording):
         if not status.get("active"):
             self.lost = True
             self.lost_path = Path(status["path"]) if status.get("path") else self._newest_file()
-            self.log(f"录像：OBS 不录了（{why}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
+            log_path = self._session_log_path()
+            errors = extract_obs_errors(_read_log_tail(log_path))
+            self.lost_reason = {
+                "reason": why,
+                "errors": errors,
+                "log_path": str(log_path) if log_path else None,
+            }
+            detail = f"{why}；OBS 日志：{' | '.join(errors)}" if errors else why
+            self.log(f"录像：OBS 不录了（{detail}），这一局后面的录不到" + ("，录到的那段照常存" if self.lost_path else ""))
+            return self.lost_reason
+        return None
 
     def _newest_file(self):
         files = [p for p in self.rec_dir.glob("*") if p.is_file()] if self.rec_dir.exists() else []

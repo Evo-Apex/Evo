@@ -1075,6 +1075,175 @@ def lock_checks(tmp):
     return out
 
 
+def poll_diag_checks(tmp):
+    """异常自停诊断契约测试：poll() 采集 OBS 会话日志尾部报错并覆盖边界容错与幂等性。"""
+    out = {}
+    rules = recorder.load_rules()
+    obs_dir = tmp / "obs_poll_diag"
+    logs_dir = obs_engine.config_dir(obs_dir) / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
+    # 契约测试 1：异常自停日志采集（NVENC / VRAM / AMF / 磁盘错误 + 去重裁剪 + 回退找最新日志 + 重试更新 log_path）
+    old_log = logs_dir / "2026-12-16 10-00-00.txt"
+    old_log.write_text(SAMPLE_LOG, encoding="utf-8")
+    session_log = logs_dir / "2026-12-16 10-05-00.txt"
+    session_log.write_text(
+        SAMPLE_LOG
+        + "20:11:01.000: Loading up D3D11 on adapter NVIDIA GeForce RTX 4070\n"
+        + "20:11:50.100: [obs-nvenc] nvEncEncodePicture failed: 10 (NV_ENC_ERR_OUT_OF_MEMORY)\n"
+        + "20:11:51.200: [AMF] failed to allocate VRAM surface\n"
+        + "20:11:52.300: [AMF] failed to allocate VRAM surface\n"
+        + "20:11:53.400: [ffmpeg muxer] write failed: No space left on device\n",
+        encoding="utf-8",
+    )
+    fake_mkv = tmp / "rec_diag" / obs_engine.TEMP_DIR_NAME / "clip.mkv"
+    fake_mkv.parent.mkdir(parents=True, exist_ok=True)
+    fake_mkv.write_bytes(b"data")
+
+    captured_logs = []
+    rec = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_diag", log=captured_logs.append, rules=rules, obs_dir=obs_dir,
+    )
+    # 模拟未显式捕获 log_path 时回退到 logs 下最新 txt
+    rec.proc = SimpleNamespace(poll=lambda: None)
+    rec._next_status = 0
+    rec._ask = lambda cmd, timeout=2.0: {"active": False, "path": str(fake_mkv)}
+    diag = rec.poll()
+
+    # 模拟 _log_text 在启动期记录会话日志路径，且重开前重置
+    track_rec = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_track", log=lambda *_: None, rules=rules, obs_dir=obs_dir,
+    )
+    before = {old_log}
+    track_rec._log_text(logs_dir, before)
+    tracked_path = getattr(track_rec, "log_path", None)
+
+    diag_ok = (
+        isinstance(diag, dict)
+        and diag == getattr(rec, "lost_reason", None)
+        and diag.get("reason") == "内置 OBS 自己停了"
+        and diag.get("log_path") == str(session_log)
+        and isinstance(diag.get("errors"), list)
+        and len(diag["errors"]) == 3
+        and any("NV_ENC_ERR_OUT_OF_MEMORY" in e for e in diag["errors"])
+        and any("VRAM" in e and "AMF" in e for e in diag["errors"])
+        and any("No space left on device" in e for e in diag["errors"])
+        and rec.lost is True
+        and rec.lost_path == fake_mkv
+        and len(captured_logs) == 1
+        and "OBS 日志：" in captured_logs[0]
+        and "No space left on device" in captured_logs[0]
+        and tracked_path == session_log
+    )
+    out[f"异常自停日志采集：poll 返回结构化原因、写入 lost_reason 并在告警日志附带去重后的尾部报错（{diag}）"] = diag_ok
+
+    # 契约测试 2：边界容错与幂等性（日志缺失、非法 UTF-8、无报错关键词、重复 poll、PipeError 分支）
+    # 2a. 重复调用 poll 幂等：返回 None 且不重复写日志
+    rec._next_status = 0
+    second_poll = rec.poll()
+    idempotent_ok = second_poll is None and len(captured_logs) == 1
+
+    # 2b. 日志文件缺失：不抛异常、回退默认文案
+    missing_logs = []
+    rec_missing = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_missing", log=missing_logs.append, rules=rules, obs_dir=tmp / "no_obs_dir",
+    )
+    rec_missing.log_path = tmp / "nonexistent_obs_log.txt"
+    rec_missing.proc = SimpleNamespace(poll=lambda: None)
+    rec_missing._next_status = 0
+    rec_missing._ask = lambda cmd, timeout=2.0: {"active": False}
+    diag_missing = rec_missing.poll()
+    missing_ok = (
+        isinstance(diag_missing, dict)
+        and diag_missing.get("reason") == "内置 OBS 自己停了"
+        and diag_missing.get("errors") == []
+        and len(missing_logs) == 1
+        and "内置 OBS 自己停了" in missing_logs[0]
+        and "OBS 日志：" not in missing_logs[0]
+    )
+
+    # 2c. 日志含非法 UTF-8 字节：不抛 UnicodeDecodeError 且照常提取尾部报错
+    bad_utf8_log = logs_dir / "2026-12-16 10-06-00.txt"
+    bad_utf8_log.write_bytes(
+        b"20:12:00.000: \xff\xfe\x80[obs-nvenc] encoding overloaded: failed to encode frame\n"
+    )
+    bad_logs = []
+    rec_bad = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_bad_utf8", log=bad_logs.append, rules=rules, obs_dir=obs_dir,
+    )
+    rec_bad.log_path = bad_utf8_log
+    rec_bad.proc = SimpleNamespace(poll=lambda: None)
+    rec_bad._next_status = 0
+    rec_bad._ask = lambda cmd, timeout=2.0: {"active": False}
+    diag_bad = rec_bad.poll()
+    bad_utf8_ok = (
+        isinstance(diag_bad, dict)
+        and len(diag_bad.get("errors") or []) == 1
+        and "encoding overloaded" in diag_bad["errors"][0]
+        and len(bad_logs) == 1
+        and "OBS 日志：" in bad_logs[0]
+    )
+
+    # 2d. 日志无报错关键词（仅正常启动与 D3D11 加载行）：不伪造原因
+    clean_log = logs_dir / "2026-12-16 10-07-00.txt"
+    clean_log.write_text(
+        SAMPLE_LOG + "20:13:00.000: Loading up D3D11 on adapter NVIDIA GeForce RTX 4070\n"
+        + "20:13:05.000: ==== Recording Start ====\n",
+        encoding="utf-8",
+    )
+    clean_logs = []
+    rec_clean = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_clean", log=clean_logs.append, rules=rules, obs_dir=obs_dir,
+    )
+    rec_clean.log_path = clean_log
+    rec_clean.proc = SimpleNamespace(poll=lambda: None)
+    rec_clean._next_status = 0
+    rec_clean._ask = lambda cmd, timeout=2.0: {"active": False}
+    diag_clean = rec_clean.poll()
+    clean_ok = (
+        isinstance(diag_clean, dict)
+        and diag_clean.get("reason") == "内置 OBS 自己停了"
+        and diag_clean.get("errors") == []
+        and len(clean_logs) == 1
+        and "内置 OBS 自己停了" in clean_logs[0]
+        and "OBS 日志：" not in clean_logs[0]
+    )
+
+    # 2e. PipeError 退出分支同样采集日志尾部报错
+    pipe_logs = []
+    rec_pipe = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_pipe_err", log=pipe_logs.append, rules=rules, obs_dir=obs_dir,
+    )
+    rec_pipe.log_path = session_log
+    rec_pipe.proc = SimpleNamespace(poll=lambda: 1, kill=lambda: None, wait=lambda *a, **k: 1)
+    rec_pipe._next_status = 0
+
+    def raise_pipe(cmd, timeout=2.0):
+        raise obs_engine.PipeError("管道断开")
+
+    rec_pipe._ask = raise_pipe
+    diag_pipe = rec_pipe.poll()
+    pipe_ok = (
+        isinstance(diag_pipe, dict)
+        and diag_pipe.get("reason") == "内置 OBS 退出了"
+        and len(diag_pipe.get("errors") or []) == 3
+        and len(pipe_logs) == 1
+        and "内置 OBS 退出了；OBS 日志：" in pipe_logs[0]
+    )
+
+    out[f"异常自停边界容错与幂等性：缺失日志({missing_ok})、非法 UTF-8({bad_utf8_ok})、"
+        f"无报错日志({clean_ok})、重复 poll({idempotent_ok})、PipeError({pipe_ok})"] = (
+        missing_ok and bad_utf8_ok and clean_ok and idempotent_ok and pipe_ok
+    )
+    return out
+
+
 def recover_checks(tmp, ffmpeg, sample):
     """Evo 崩了以后：_recording_obs 里 OBS 录到一半的文件。sample：一段真的 MP4（真录那段）。"""
     out = {}
@@ -1293,6 +1462,7 @@ def main():
         checks.update(adapter_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(lock_checks(tmp))
+        checks.update(poll_diag_checks(tmp))
         checks.update(calm_checks())
         checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))
