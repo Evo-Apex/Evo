@@ -1759,6 +1759,134 @@ def real_checks(tmp):
     return out
 
 
+def cancellable_start_checks(tmp):
+    """单测：EmbeddedRecording.start(..., cancel=event) 在 _begin() / _check_window() 等待阶段收到取消后提前退出并终止子进程。"""
+    out = {}
+    real_probe = obs_engine.probe
+    real_write = obs_engine.write_config
+    real_launch = obs_engine.launch
+    real_quit = obs_engine.quit_obs
+    real_start_sec = obs_engine.START_SECONDS
+    real_check_sec = obs_engine.CAPTURE_CHECK_SECONDS
+    try:
+        obs_engine.START_SECONDS = 5.0
+        obs_engine.CAPTURE_CHECK_SECONDS = 5.0
+        obs_engine.probe = lambda *a, **k: {
+            "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "driver": None,
+            "started": True, "nvenc": None, "retry": False, "loaded": None,
+        }
+        obs_engine.write_config = lambda *a, **k: None
+
+        class FakeProc:
+            def __init__(self):
+                self.pid = 4242
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = 1
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        launched = threading.Event()
+        quitted = []
+        proc = FakeProc()
+
+        def fake_launch(*a, **k):
+            launched.set()
+            return proc
+
+        def fake_quit(p, wait=None):
+            quitted.append(p)
+            if p is not None:
+                p.kill()
+
+        obs_engine.launch = fake_launch
+        obs_engine.quit_obs = fake_quit
+
+        # 1. _begin() 轮询期间取消：不等满 START_SECONDS，立即终止子进程且不写 t0
+        obs_dir = tmp / "cancel_obs"
+        obs_dir.mkdir(parents=True, exist_ok=True)
+        logs = []
+        rec = obs_engine.EmbeddedRecording(
+            "ffmpeg.exe", match_recording.options_from({}), tmp / "cancel_out",
+            log=logs.append, obs_dir=obs_dir,
+        )
+        rec._capture = lambda pid: {
+            "mode": "monitor", "spec": None, "size": (1920, 1080), "monitor_id": "MON", "gpu": "nvenc", "prefer": None,
+        }
+        rec._check_device = lambda opts: None
+        rec._ask = lambda cmd, timeout=2.0: (_ for _ in ()).throw(obs_engine.PipeError("booting"))
+
+        cancel_ev = threading.Event()
+        err = []
+
+        def run_start():
+            try:
+                rec.start(None, cancel=cancel_ev)
+            except Exception as e:  # noqa: BLE001
+                err.append(e)
+
+        t0 = time.monotonic()
+        th = threading.Thread(target=run_start)
+        th.start()
+        did_launch = launched.wait(2.0)
+        cancel_ev.set()
+        th.join(5.0)
+        dt_begin = time.monotonic() - t0
+        out[f"EmbeddedRecording.start 在 _begin() 收到 cancel 后提前退出并终止子进程（{dt_begin * 1000:.1f}ms, err={err}）"] = (
+            did_launch and not th.is_alive() and dt_begin < 1.0 and not err
+            and proc in quitted and proc.poll() is not None and not hasattr(rec, "t0")
+            and not any("开始" in line for line in logs)
+        )
+
+        # 2. _check_window() 轮询期间取消：不等满 CAPTURE_CHECK_SECONDS，立即终止子进程且不 swap
+        quitted.clear()
+        proc2 = FakeProc()
+        rec2 = obs_engine.EmbeddedRecording(
+            "ffmpeg.exe", match_recording.options_from({}), tmp / "cancel_win",
+            log=lambda *_: None, obs_dir=obs_dir,
+        )
+        rec2.proc = proc2
+        rec2.capture_mode = "window"
+        swapped = []
+        asked_once = threading.Event()
+
+        def fake_ask_win(cmd, timeout=2.0):
+            if cmd.startswith("size "):
+                asked_once.set()
+                return {"width": 0}
+            if cmd.startswith("swap "):
+                swapped.append(cmd)
+                return {"ok": True}
+            return {}
+
+        rec2._ask = fake_ask_win
+        cancel_win = threading.Event()
+        t0 = time.monotonic()
+        th2 = threading.Thread(target=lambda: rec2._check_window(cancel=cancel_win))
+        th2.start()
+        got_ask = asked_once.wait(2.0)
+        cancel_win.set()
+        th2.join(5.0)
+        dt_win = time.monotonic() - t0
+        out[f"EmbeddedRecording._check_window 收到 cancel 后提前退出并终止子进程（{dt_win * 1000:.1f}ms）"] = (
+            got_ask and not th2.is_alive() and dt_win < 1.0
+            and proc2 in quitted and proc2.poll() is not None and swapped == []
+        )
+    finally:
+        obs_engine.probe = real_probe
+        obs_engine.write_config = real_write
+        obs_engine.launch = real_launch
+        obs_engine.quit_obs = real_quit
+        obs_engine.START_SECONDS = real_start_sec
+        obs_engine.CAPTURE_CHECK_SECONDS = real_check_sec
+    return out
+
+
 def main():
     print("内置 OBS 录像（录制策略 Evo 的新录法）")
     with tempfile.TemporaryDirectory() as folder:
@@ -1771,6 +1899,7 @@ def main():
         checks.update(lock_checks(tmp))
         checks.update(async_match_recorder_checks(tmp))
         checks.update(fail_closed_lock_and_probe_checks(tmp))
+        checks.update(cancellable_start_checks(tmp))
         checks.update(calm_checks())
         checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))
