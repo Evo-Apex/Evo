@@ -1056,7 +1056,7 @@ def packaging_checks(tmp):
 
 
 def lock_checks(tmp):
-    """设置文件的锁：一个用着时另一个等；等不到（timeout）也照样往下做，不卡死。"""
+    """设置文件的锁：一个用着时另一个等；超时返回 False，调用方按 fail-closed 放弃操作；释放后别的能拿到。"""
     out = {}
     fake = tmp / "lockobs"
     box = {}
@@ -1070,8 +1070,320 @@ def lock_checks(tmp):
         worker.join(3)
     with obs_engine.config_lock(fake, timeout=0.4) as later:
         pass
-    out[f"设置文件的锁：一个用着时另一个等不到（等了 {box.get('took', 0):.1f} 秒）照样往下做；用完了别的能拿到"] = (
+    out[f"设置文件的锁：一个用着时另一个超时返回 False（等了 {box.get('took', 0):.1f} 秒）由调用方安全中止；用完了别的能拿到"] = (
         first is True and box.get("got") is False and 0.3 < box.get("took", 0) < 1.5 and later is True)
+    return out
+
+
+def async_match_recorder_checks(tmp):
+    """契约测试：MatchRecorder.update 不被阻塞的 start / poll 拖慢，支持开录中取消与安全收尾。"""
+    out = {}
+    main_tid = threading.get_ident()
+    quiet = SimpleNamespace(
+        warm_up=lambda *a, **k: None,
+        look_at_gpus=lambda *a, **k: False,
+        recover_leftovers=lambda *a, **k: [],
+    )
+    real_find, real_border = recorder.find_ffmpeg, recorder.window_capture_has_border
+    recorder.find_ffmpeg = lambda *a, **k: "ffmpeg.exe"
+    recorder.window_capture_has_border = lambda: False
+
+    class SlowFakeRec:
+        made = []
+
+        def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+            self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+            self.events, self.hud_changes = [], []
+            self.started = threading.Event()
+            self.poll_started = threading.Event()
+            self.poll_done = threading.Event()
+            self.in_poll = 0
+            self.max_concurrent_polls = 0
+            self.poll_count = 0
+            self.poll_tids = []
+            self.start_tid = None
+            self.abort_tid = None
+            self.finished = None
+            self.aborted = False
+            self._plock = threading.Lock()
+            SlowFakeRec.made.append(self)
+
+        def start(self, pid=None):
+            self.start_tid = threading.get_ident()
+            time.sleep(0.5)
+            self.t0 = time.time()
+            self.started.set()
+
+        def since_t0(self):
+            return max(0.0, time.time() - self.t0)
+
+        def mark(self, kind, **info):
+            self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+            return self.events[-1]
+
+        def hud_change(self):
+            self.hud_changes.append(round(self.since_t0(), 2))
+
+        def poll(self):
+            with self._plock:
+                self.in_poll += 1
+                self.max_concurrent_polls = max(self.max_concurrent_polls, self.in_poll)
+                self.poll_count += 1
+                self.poll_tids.append(threading.get_ident())
+            self.poll_started.set()
+            try:
+                time.sleep(0.5)
+            finally:
+                with self._plock:
+                    self.in_poll -= 1
+                self.poll_done.set()
+
+        def finish(self, info):
+            self.finished = info
+            return None
+
+        def abort(self):
+            self.abort_tid = threading.get_ident()
+            self.aborted = True
+
+    def make_in_match():
+        hud = SimpleNamespace(
+            legends=SimpleNamespace(name=lambda idx: "恶灵"),
+            knock=lambda frame: None,
+            knock_assist=lambda frame, x: False,
+            cfg={},
+        )
+        return SimpleNamespace(
+            hud=hud, started=None, active=False, pending=False, done=False,
+            state=None, tops=[], legend=None, saw_start=False, badge_votes=0, VOTES=3, badge_mode=None,
+        )
+
+    try:
+        # 场景一：阻塞 0.5s 的 start 和 poll 都不阻塞 update，事件照常记录，单飞 poll 不重入，close 干净收尾
+        SlowFakeRec.made = []
+        now = [100.0]
+        settings = {"recording_enabled": True, "recording_start": "select"}
+        mr = match_recording.MatchRecorder(
+            lambda *_: None, settings=lambda: dict(settings), data_dir=tmp / "async_ok",
+            factory=SlowFakeRec, clock=lambda: now[0], find_pid=lambda: 1, engine=quiet,
+        )
+        im = make_in_match()
+        im.saw_start = True
+        update_times = []
+
+        def timed_update(screen):
+            t0 = time.monotonic()
+            mr.update(screen, im)
+            update_times.append(time.monotonic() - t0)
+
+        timed_update("match_start")
+        rec = SlowFakeRec.made[-1]
+        im.started, im.active, im.pending, im.state = 1, True, True, match_recording.STATE_ALIVE
+        now[0] += 0.3
+        timed_update(None)
+        im.state = match_recording.STATE_KNOCKED
+        im.tops = ["top1"]
+        now[0] += 0.3
+        timed_update(None)
+        started_ok = rec.started.wait(3.0)
+        now[0] += 0.3
+        im.state = match_recording.STATE_ALIVE
+        timed_update(None)
+        # 触发后台 poll，并在 poll 阻塞期间再次跨过 POLL_SECONDS 验证单飞保护
+        now[0] += match_recording.POLL_SECONDS + 0.5
+        timed_update(None)
+        poll_entered = rec.poll_started.wait(2.0)
+        now[0] += match_recording.POLL_SECONDS + 0.5
+        timed_update(None)
+        mr.close(wait=5)
+        all_joined = not any(w.is_alive() for w in mr.workers)
+        kinds = [e["kind"] for e in rec.events]
+        max_dt = max(update_times) if update_times else 99.0
+        out[f"异步开录与轮询：阻塞 0.5s 时每次 update < 0.05s（最慢 {max_dt * 1000:.1f}ms），"
+            f"早期与后续事件完整（{kinds}），poll 单飞且在后台执行，close 收尾干净"] = (
+            max_dt < 0.05 and started_ok and poll_entered and all_joined
+            and rec.start_tid != main_tid and rec.poll_count == 1 and rec.max_concurrent_polls == 1
+            and rec.poll_tids == [rec.poll_tids[0]] and rec.poll_tids[0] != main_tid
+            and kinds == ["knocked", "revived"] and len(rec.hud_changes) >= 1 and rec.finished is not None
+        )
+
+        # 场景二：开录尚未完成时提前结束 / 模式不符，均不阻塞捕获线程且在后台调用 abort，close 回收全部线程
+        SlowFakeRec.made = []
+        now = [200.0]
+        mr2 = match_recording.MatchRecorder(
+            lambda *_: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp / "async_cancel", factory=SlowFakeRec, clock=lambda: now[0], find_pid=lambda: 1, engine=quiet,
+        )
+        im2 = make_in_match()
+        im2.saw_start = True
+        t0 = time.monotonic()
+        mr2.update("match_start", im2)
+        t_start = time.monotonic() - t0
+        rec2 = SlowFakeRec.made[-1]
+        im2.done = True
+        now[0] += 0.3
+        t0 = time.monotonic()
+        mr2.update("summary", im2)
+        now[0] += 4.0
+        mr2.update("summary", im2)
+        t_end = time.monotonic() - t0
+        mr2.close(wait=5)
+        cancel_joined = not any(w.is_alive() for w in mr2.workers)
+
+        SlowFakeRec.made = []
+        now = [300.0]
+        mode_box = [None]
+        mr3 = match_recording.MatchRecorder(
+            lambda *_: None,
+            settings=lambda: {"recording_enabled": True, "recording_start": "select", "recording_modes": ["ranked"]},
+            data_dir=tmp / "async_mode", factory=SlowFakeRec, clock=lambda: now[0], find_pid=lambda: 1,
+            engine=quiet, mode=lambda: mode_box[0],
+        )
+        im3 = make_in_match()
+        im3.saw_start = True
+        mr3.update("match_start", im3)
+        rec3 = SlowFakeRec.made[-1]
+        mode_box[0] = "pubs"
+        now[0] += 0.3
+        t0 = time.monotonic()
+        mr3.update(None, im3)
+        t_mode = time.monotonic() - t0
+        mr3.close(wait=5)
+        mode_joined = not any(w.is_alive() for w in mr3.workers)
+        out[f"开录未完成时提前结束或模式被拒：不阻塞捕获线程（{t_start * 1000:.1f}ms / {t_end * 1000:.1f}ms / {t_mode * 1000:.1f}ms），"
+            f"在后台 abort 并由 close 干净回收"] = (
+            t_start < 0.05 and t_end < 0.05 and t_mode < 0.05
+            and cancel_joined and rec2.aborted and rec2.finished is None and rec2.abort_tid != main_tid
+            and mode_joined and rec3.aborted and rec3.finished is None and rec3.abort_tid != main_tid
+        )
+    finally:
+        recorder.find_ffmpeg, recorder.window_capture_has_border = real_find, real_border
+    return out
+
+
+def fail_closed_lock_and_probe_checks(tmp):
+    """契约测试：config_lock 超时 fail-closed 不改写配置不启动 OBS；probe 在 IO 期间不持有 _probe_lock 且合并并发探测。"""
+    out = {}
+    real_write = obs_engine.write_config
+    real_launch = obs_engine.launch
+    real_quit = obs_engine.quit_obs
+    real_lock = obs_engine.config_lock
+    real_start_sec = obs_engine.START_SECONDS
+    real_probe_sec = obs_engine.PROBE_SECONDS
+    real_gpu_for = obs_engine.gpu_for
+    real_find_window = recorder.find_window
+    real_border = recorder.window_capture_has_border
+    wrote = []
+    launched = []
+
+    try:
+        bounded_wait = getattr(obs_engine, "LOCK_WAIT_SECONDS", obs_engine.LOCK_SECONDS)
+        obs_engine.START_SECONDS = 0.2
+        obs_engine.PROBE_SECONDS = 0.2
+        obs_engine.config_lock = lambda folder, timeout=0.2: real_lock(folder, timeout=min(timeout, 0.2))
+        obs_engine.write_config = lambda *a, **k: wrote.append(1)
+        obs_engine.launch = lambda *a, **k: launched.append(1) or SimpleNamespace(poll=lambda: None, pid=0)
+        obs_engine.quit_obs = lambda *a, **k: None
+        obs_engine.gpu_for = lambda *a, **k: (0, "GPU", "nvenc")
+        recorder.find_window = lambda *a, **k: None
+        recorder.window_capture_has_border = lambda: False
+
+        busy_dir = tmp / "busy_obs"
+        busy_key = str(busy_dir.resolve())
+        obs_engine._probed.pop(busy_key, None)
+        obs_engine._probe_tries.pop(busy_key, None)
+        probe_logs = []
+
+        with real_lock(busy_dir, timeout=1) as held:
+            probe_res = obs_engine.probe(busy_dir, log=probe_logs.append, timeout=0.2)
+            # 冷缓存开录应 fail-closed
+            rec_cold = obs_engine.EmbeddedRecording(
+                "ffmpeg.exe", match_recording.options_from({}), tmp / "rec_cold",
+                log=lambda *_: None, obs_dir=busy_dir,
+            )
+            try:
+                rec_cold.start()
+                cold_err = ""
+            except recorder.RecordingUnavailable as e:
+                cold_err = str(e)
+            # 即使编码器已缓存，开录抢不到 config_lock 也必须 fail-closed
+            obs_engine._probed[busy_key] = {
+                "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "driver": None,
+                "started": True, "nvenc": None, "retry": False, "loaded": None,
+            }
+            rec_warm = obs_engine.EmbeddedRecording(
+                "ffmpeg.exe", match_recording.options_from({}), tmp / "rec_warm",
+                log=lambda *_: None, obs_dir=busy_dir,
+            )
+            rec_warm._check_device = lambda opts: None
+            try:
+                rec_warm.start()
+                warm_err = ""
+            except recorder.RecordingUnavailable as e:
+                warm_err = str(e)
+            # MicCheck 抢不到 config_lock 也必须 fail-closed
+            mic = obs_engine.MicCheck(busy_dir, tmp / "mic_busy", 0.5)
+            mic.run()
+        obs_engine._probed.pop(busy_key, None)
+        out[f"config_lock 超时 fail-closed：probe / EmbeddedRecording.start / MicCheck 均不写配置不启动 OBS"
+            f"（wait={bounded_wait}s, wrote={len(wrote)}, launched={len(launched)}, cold={cold_err!r}, warm={warm_err!r}, mic={mic.state}）"] = (
+            held is True and 0 < bounded_wait < obs_engine.LOCK_SECONDS and wrote == [] and launched == []
+            and probe_res["started"] is False and probe_res["encoders"] == [] and probe_res.get("busy") is True
+            and bool(cold_err) and bool(warm_err) and mic.state == "error" and bool(mic.error)
+        )
+
+        # 验证 probe 在 OBS IO 期间不持有 _probe_lock，且并发进程内 probe 合并为一次启动
+        obs_engine.config_lock = real_lock
+        conc_dir = tmp / "conc_obs"
+        conc_key = str(conc_dir.resolve())
+        obs_engine._probed.pop(conc_key, None)
+        obs_engine._probe_tries.pop(conc_key, None)
+        logs_dir = obs_engine.config_dir(conc_dir) / "logs"
+        in_io = threading.Event()
+        release_io = threading.Event()
+        conc_launches = []
+        lock_free = []
+
+        def slow_launch(folder, pipe=None, game_window=None):
+            conc_launches.append(1)
+            got_lock = obs_engine._probe_lock.acquire(blocking=False)
+            lock_free.append(got_lock)
+            if got_lock:
+                obs_engine._probe_lock.release()
+            in_io.set()
+            release_io.wait(3.0)
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / "2026-12-15 10-00-00.txt").write_text(SAMPLE_LOG, encoding="utf-8")
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        obs_engine.launch = slow_launch
+        results = [None, None]
+        t1 = threading.Thread(target=lambda: results.__setitem__(0, obs_engine.probe(conc_dir, log=lambda *_: None, timeout=5)))
+        t2 = threading.Thread(target=lambda: results.__setitem__(1, obs_engine.probe(conc_dir, log=lambda *_: None, timeout=5)))
+        t1.start()
+        entered = in_io.wait(2.0)
+        t2.start()
+        time.sleep(0.05)
+        release_io.set()
+        t1.join(5)
+        t2.join(5)
+        out[f"probe 在 OBS IO 期间释放 _probe_lock 且并发探测单飞合并"
+            f"（entered={entered}, lock_free={lock_free}, launches={len(conc_launches)}）"] = (
+            entered and lock_free == [True] and len(conc_launches) == 1
+            and results[0] is not None and results[1] is not None
+            and "obs_nvenc_h264_tex" in results[0]["encoders"]
+            and results[0]["encoders"] == results[1]["encoders"]
+        )
+    finally:
+        obs_engine.write_config = real_write
+        obs_engine.launch = real_launch
+        obs_engine.quit_obs = real_quit
+        obs_engine.config_lock = real_lock
+        obs_engine.START_SECONDS = real_start_sec
+        obs_engine.PROBE_SECONDS = real_probe_sec
+        obs_engine.gpu_for = real_gpu_for
+        recorder.find_window = real_find_window
+        recorder.window_capture_has_border = real_border
     return out
 
 
@@ -1293,6 +1605,8 @@ def main():
         checks.update(adapter_checks(tmp))
         checks.update(match_checks(tmp))
         checks.update(lock_checks(tmp))
+        checks.update(async_match_recorder_checks(tmp))
+        checks.update(fail_closed_lock_and_probe_checks(tmp))
         checks.update(calm_checks())
         checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))
