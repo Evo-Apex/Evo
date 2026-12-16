@@ -1420,6 +1420,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.focus_said = 0  # 控制插件说的前台被拿走的次数，日志里已经说到第几次（_note_focus）
         self.gpu = None  # OBS 用的显卡（它日志里的 "Loading up D3D11 on adapter …"）
         self.log_path = None  # 本次会话最终生效的 OBS 日志路径
+        self._logs_before = None  # 启动前已有的 OBS 日志集合 回退时只在新增文件里找
         self.lost_reason = None  # 异常自停时的结构化诊断结果
 
     # ---------- 开始 ----------
@@ -1512,8 +1513,10 @@ class EmbeddedRecording(obs_control.ObsRecording):
         check（_adapter_check）说要换显卡时 OBS 还没开始录，状态是 check 给的（{"switch": True, ...}）。"""
         self.proc = None
         self.log_path = None
+        self._logs_before = None
         write_config(self.obs_dir, self.plan)
         before = set(logs.glob("*.txt")) if logs.exists() else set()
+        self._logs_before = before
         try:
             self.proc = launch(self.obs_dir, self.pipe, game_window=game)
         except OSError as e:
@@ -1550,15 +1553,15 @@ class EmbeddedRecording(obs_control.ObsRecording):
             return ""
 
     def _session_log_path(self):
-        """返回本次会话的 OBS 日志路径；启动期未捕获时在锁外回退查找 logs 下最新文件。"""
+        """返回本次会话的 OBS 日志路径；启动期未捕获时仅在本次新增日志中回退查找，找不到返回 None。"""
         if self.log_path is not None:
             return self.log_path
-        if self.obs_dir is None:
+        if self.obs_dir is None or self._logs_before is None:
             return None
         logs = config_dir(self.obs_dir) / "logs"
         try:
-            files = sorted(logs.glob("*.txt")) if logs.exists() else []
-            return files[-1] if files else None
+            new = sorted(set(logs.glob("*.txt")) - self._logs_before) if logs.exists() else []
+            return new[-1] if new else None
         except OSError:
             return None
 

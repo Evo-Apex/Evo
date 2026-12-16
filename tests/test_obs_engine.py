@@ -1105,7 +1105,8 @@ def poll_diag_checks(tmp):
         "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
         tmp / "rec_diag", log=captured_logs.append, rules=rules, obs_dir=obs_dir,
     )
-    # 模拟未显式捕获 log_path 时回退到 logs 下最新 txt
+    # 模拟未显式捕获 log_path 时仅在启动后新增日志中回退查找
+    rec._logs_before = {old_log}
     rec.proc = SimpleNamespace(poll=lambda: None)
     rec._next_status = 0
     rec._ask = lambda cmd, timeout=2.0: {"active": False, "path": str(fake_mkv)}
@@ -1241,6 +1242,46 @@ def poll_diag_checks(tmp):
         f"无报错日志({clean_ok})、重复 poll({idempotent_ok})、PipeError({pipe_ok})"] = (
         missing_ok and bad_utf8_ok and clean_ok and idempotent_ok and pipe_ok
     )
+
+    # 契约测试 3：logs 目录只有启动前的旧日志（含旧报错）且本次未生成新日志时，poll 不误读旧日志
+    old_only_obs = tmp / "obs_old_only"
+    old_only_logs_dir = obs_engine.config_dir(old_only_obs) / "logs"
+    old_only_logs_dir.mkdir(parents=True, exist_ok=True)
+    old_err_log = old_only_logs_dir / "2026-12-15 23-00-00.txt"
+    old_err_log.write_text(
+        SAMPLE_LOG + "23:05:00.000: [obs-nvenc] nvEncEncodePicture failed: 10 (NV_ENC_ERR_OUT_OF_MEMORY)\n",
+        encoding="utf-8",
+    )
+    old_only_said = []
+    rec_old_only = obs_engine.EmbeddedRecording(
+        "ffmpeg.exe", recorder.Options(source="window", codec="h264", audio=False),
+        tmp / "rec_old_only", log=old_only_said.append, rules=rules, obs_dir=old_only_obs,
+    )
+    real_write, real_launch, real_calm = obs_engine.write_config, obs_engine.launch, obs_engine.calm_obs_windows
+    try:
+        obs_engine.write_config = lambda *a, **k: None
+        obs_engine.launch = lambda *a, **k: SimpleNamespace(poll=lambda: None, pid=0)
+        obs_engine.calm_obs_windows = lambda *a, **k: {}
+        opened_active = [True]
+        rec_old_only._ask = lambda cmd, timeout=2.0: (
+            {"ready": True, "active": opened_active[0], "started_at": 100.0}
+            if cmd == "status" else {"ok": True}
+        )
+        rec_old_only._open(old_only_logs_dir, None, None, None)
+        opened_active[0] = False
+        rec_old_only._next_status = 0
+        diag_old_only = rec_old_only.poll()
+    finally:
+        obs_engine.write_config, obs_engine.launch, obs_engine.calm_obs_windows = real_write, real_launch, real_calm
+    old_only_ok = (
+        isinstance(diag_old_only, dict)
+        and diag_old_only.get("reason") == "内置 OBS 自己停了"
+        and diag_old_only.get("errors") == []
+        and diag_old_only.get("log_path") is None
+        and len(old_only_said) == 1
+        and "OBS 日志：" not in old_only_said[0]
+    )
+    out[f"旧日志隔离：logs 里只有启动前的旧日志时 poll 不误读旧报错（{diag_old_only}）"] = old_only_ok
     return out
 
 
