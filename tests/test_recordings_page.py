@@ -1151,6 +1151,11 @@ def right_click_checks(client, token, base):
             bool(menu) and 'role="menuitem"' in menu[0] and 'aria-label="删除这个录像"' in menu[0]
             and 'e.key === "Escape"' in raw and 'addEventListener("contextmenu"' in raw
             and '"scroll"' in raw and '"resize"' in raw)
+        out["右键菜单：\"打开文件所在位置\"走 recordings.show，带着这张卡片的视频 id；卡片右上角\"…\"打开同一个菜单"] = (
+            bool(menu) and 'data-act="show"' in menu[0] and "打开文件所在位置" in menu[0]
+            and f'data-video="{html.escape(gid)}"' in raw
+            and re.search(r'<form method="post" action="/recordings/show" id="rec-show-file" hidden>', raw) is not None
+            and 'class="rec-more" hidden aria-haspopup="menu"' in raw and 'aria-controls="rec-menu"' in raw)
         out["右键删除要二次确认：弹窗里写文件名、多大、不能恢复；确认以后提交到原来的删除接口（一局全删）"] = (
             'id="rec-del-dialog"' in raw and 'id="rec-del-form"' in raw
             and 'action="/recordings/delete-many"' in raw
@@ -2014,11 +2019,13 @@ def encoder_check_checks(client, token):
     recorder.find_ffmpeg = lambda *_, **__: "ffmpeg.exe"
     panel_recordings._obs_dir = lambda: FAKE_OBS
     obs_engine.gpu_for = lambda monitor, found=None: (0, "N 卡", "nvenc")  # 主显示器接在 N 卡上（OBS 用 N 卡）
-    machine = {"driver_ok": False, "started": True}
+    machine = {"driver_ok": False, "started": True, "busy": False}
     asked = []
 
     def fake_probe(obs_dir, log=print, timeout=None, fresh=False):  # N 卡（驱动新不新看 machine）+ 锐龙核显
         asked.append(fresh)
+        if machine["busy"]:
+            return {"encoders": [], "driver": None, "started": False, "nvenc": None, "retry": True, "loaded": None, "busy": True}
         if not machine["started"]:
             return {"encoders": [], "driver": None, "started": False}
         if machine["driver_ok"]:
@@ -2074,6 +2081,20 @@ def encoder_check_checks(client, token):
             "INFO", "录像：检测显卡硬件编码器（内置 OBS）：H.264 用 obs_nvenc_h264_tex、H.265 用 不能用、AV1 用 obs_nvenc_av1_tex")
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
         out[f"然后就能打开（{said}）"] = said == "status:已开启" and app_settings.get("recording_enabled") is True
+        saved_ok = dict(app_settings.get(panel_recordings.CHECK_KEY) or {})
+        machine["busy"] = True
+        _, busy_recheck = note(client, "/settings/recording/recheck", {}, token)
+        after_recheck = app_settings.get(panel_recordings.CHECK_KEY)
+        app_settings.set_value("recording_enabled", False)
+        _, busy_toggle = note(client, "/settings/recording", {"on": "1"}, token)
+        after_toggle = app_settings.get(panel_recordings.CHECK_KEY)
+        machine["busy"] = False
+        out[f"内置 OBS 被占用（busy）：提示正被占用，且不覆盖设置里原有的检测结果（{busy_recheck} / {busy_toggle}）"] = (
+            busy_recheck == f"alert:{panel_recordings.OBS_BUSY}"
+            and busy_toggle == f"alert:无法开启：{panel_recordings.OBS_BUSY}"
+            and after_recheck == saved_ok and after_toggle == saved_ok
+            and app_settings.get("recording_enabled") is not True
+        )
         machine["started"] = False  # 内置 OBS 启动不了（被杀毒软件拦了之类）
         app_settings.set_value("recording_enabled", False)
         _, said = note(client, "/settings/recording", {"on": "1"}, token)
