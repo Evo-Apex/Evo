@@ -217,6 +217,36 @@ def relay_checks(out):
         pass
     out[f"start 校验失败时立刻清空预下载分片缓冲（queue={len(fail_relay._queue)}, jobs={len(fail_relay._jobs)}）"] = (
         fail_relay.closed and fail_relay._first == b"" and not fail_relay._queue and not fail_relay._jobs)
+    # start 遇意外非 RelayError 异常时同样清空预下分片
+    boom_net = Net([playlist([1, 2, 3, 4])])
+    boom_clock = Clock()
+    boom_relay = hls_relay.HlsRelay(
+        boom_net.open_playlist, boom_net.fetch, back=4, parallel=2,
+        clock=boom_clock, sleep=boom_clock.sleep, spawn=lambda fn: fn(),
+    )
+    orig_video_types = hls_relay.video_types
+    hls_relay.video_types = lambda _d: (_ for _ in ()).throw(RuntimeError("unexpected"))
+    try:
+        try:
+            boom_relay.start()
+        except RuntimeError:
+            pass
+    finally:
+        hls_relay.video_types = orig_video_types
+    out[f"start 遇意外异常时立刻清空预下载缓冲（closed={boom_relay.closed}, queue={len(boom_relay._queue)}, jobs={len(boom_relay._jobs)}）"] = (
+        boom_relay.closed and boom_relay._first == b"" and not boom_relay._queue and not boom_relay._jobs)
+    # start 成功后在进入 stream 前被 close 不再吐出陈旧首片且清空缓冲
+    closed_net = Net([playlist([1, 2, 3, 4])])
+    closed_clock = Clock()
+    closed_relay = hls_relay.HlsRelay(
+        closed_net.open_playlist, closed_net.fetch, back=4, parallel=2,
+        clock=closed_clock, sleep=closed_clock.sleep, spawn=lambda fn: fn(),
+    )
+    closed_relay.start()
+    closed_relay.close()
+    closed_chunks = list(closed_relay.stream())
+    out[f"start 后流消费前被关闭时零输出并清空缓冲（chunks={len(closed_chunks)}, first={len(closed_relay._first)}, jobs={len(closed_relay._jobs)}）"] = (
+        closed_chunks == [] and closed_relay._first == b"" and not closed_relay._queue and not closed_relay._jobs)
     late_job = {"url": "https://d1.bilivideo.com/live-bvc/1/live_x/9.ts", "done": False, "data": None, "error": None}
     relay._download(late_job)
     out[f"已关闭后晚到的分片下载不再驻留字节缓冲（done={late_job['done']}, has_data={late_job['data'] is not None}）"] = (

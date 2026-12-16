@@ -110,6 +110,7 @@ class WindowApi:
         self._fullscreen_hooked = False
         self._resource_hooks_detached = False
         self._memory_low = None
+        self._synced_window_state = None
         self._memory_target_unsupported = False
         self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
 
@@ -217,6 +218,11 @@ class WindowApi:
         if self._memory_target_unsupported:
             return
         form = self._form()
+        if getattr(form, "IsDisposed", False) or getattr(form, "Disposing", False):
+            return
+        state = getattr(form, "WindowState", None)
+        if core is None and self._memory_low is not None and state == self._synced_window_state:
+            return
         browser = getattr(form, "browser", None)
         wv = getattr(browser, "webview", None)
         core = core or getattr(wv, "CoreWebView2", None)
@@ -226,18 +232,19 @@ class WindowApi:
             from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
             from System.Windows.Forms import FormWindowState
 
-            low = form.WindowState == FormWindowState.Minimized
+            low = state == FormWindowState.Minimized
             if self._memory_low is low:
+                self._synced_window_state = state
                 return
             # 此处有意为之 仅降 WebView2 内存水位不调用 TrySuspendAsync 避免中断后台直播音频与弹幕
             core.MemoryUsageTargetLevel = (
                 CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
             )
             self._memory_low = low
-        except (ImportError, AttributeError):
+            self._synced_window_state = state
+        except Exception as e:  # noqa: BLE001 旧版 WebView2 运行时抛出 COM 或 NotImplemented 异常时熔断重试并记一次日志
             self._memory_target_unsupported = True
-        except Exception:  # noqa: BLE001 旧版 WebView2 运行时异常时静默跳过
-            pass
+            logging.getLogger(__name__).info("WebView2 不支持低内存水位切换，已跳过：%s", e)
 
     def _on_resize(self, _sender, _args):
         self._sync_memory_target()
@@ -462,6 +469,7 @@ def run(url, focus=None):
 
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
+    # 此处有意为之 窗口运行在独立子进程 不影响托盘与对局识别
     process_info.set_low_priority()
     webview.settings["ALLOW_DOWNLOADS"] = True  # 导出 CSV
     api = WindowApi(url)

@@ -199,34 +199,39 @@ class HlsRelay:
 
     def start(self):
         """取地址、取播放列表、下载第一段并确认是 H.264 的 TS。出错抛 RelayError，什么都不发。"""
-        self._resolve()
-        found = self._load()
-        if not found["segments"]:
-            raise self._fail("upstream", "播放列表里还没有视频")
-        for segment in found["segments"][:-self.back]:  # 太早的不要：从离直播最近的几段开始
-            self._seen.append(segment[0])
-        self._take(found)
-        self._launch()  # 开头的几段一起下，先等第一段
-        first, began = self._jobs.popleft(), self.clock()
-        while not first["done"]:
-            if self.closed or self.clock() - began > self.first_wait:
-                raise self._fail("upstream", "连不上平台的视频服务器（等第一段等太久）")
-            self.sleep(self.tick)
-        data = first["data"]
-        if data is None:
-            raise self._fail("upstream", f"连不上平台的视频服务器（{first['error']}）")
-        if len(data) < PACKET or data[0] != 0x47:
-            raise self._fail("not_ts", "平台给的不是 TS 视频")
-        types = video_types(data[:PACKET * 400])
-        if types is not None and H264 not in types:
-            raise self._fail("not_h264", "不是 H.264 的画面" + ("（是 H.265）" if HEVC in types else ""))
-        self._first = data
-        self.segments = 1
+        try:
+            self._resolve()
+            found = self._load()
+            if not found["segments"]:
+                raise self._fail("upstream", "播放列表里还没有视频")
+            for segment in found["segments"][:-self.back]:  # 太早的不要：从离直播最近的几段开始
+                self._seen.append(segment[0])
+            self._take(found)
+            self._launch()  # 开头的几段一起下，先等第一段
+            first, began = self._jobs.popleft(), self.clock()
+            while not first["done"]:
+                if self.closed or self.clock() - began > self.first_wait:
+                    raise self._fail("upstream", "连不上平台的视频服务器（等第一段等太久）")
+                self.sleep(self.tick)
+            data = first["data"]
+            if data is None:
+                raise self._fail("upstream", f"连不上平台的视频服务器（{first['error']}）")
+            if len(data) < PACKET or data[0] != 0x47:
+                raise self._fail("not_ts", "平台给的不是 TS 视频")
+            types = video_types(data[:PACKET * 400])
+            if types is not None and H264 not in types:
+                raise self._fail("not_h264", "不是 H.264 的画面" + ("（是 H.265）" if HEVC in types else ""))
+            self._first = data
+            self.segments = 1
+        except BaseException:
+            self.closed = True
+            self._clear_buffers()
+            raise
 
     def stream(self):
         """产出要发给播放器的字节，直到直播结束、接不上了或被叫停。"""
         try:
-            if self._first:
+            if self._first and not self.closed:
                 yield self._first
                 self._first = b""
             list_failures = segment_failures = 0

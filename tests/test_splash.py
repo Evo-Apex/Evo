@@ -335,10 +335,21 @@ def memory_target_checks():
         def MemoryUsageTargetLevel(self, value):
             levels.append(value)
 
+    class TrackingForm:
+        def __init__(self, core_obj):
+            self.WindowState = 0
+            self.browser_reads = 0
+            self._browser = SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core_obj))
+
+        @property
+        def browser(self):
+            self.browser_reads += 1
+            return self._browser
+
     fake_forms = SimpleNamespace(FormWindowState=SimpleNamespace(Normal=0, Minimized=1, Maximized=2))
     fake_wv2 = SimpleNamespace(CoreWebView2MemoryUsageTargetLevel=SimpleNamespace(Normal="normal", Low="low"))
     core = FakeCore()
-    form = SimpleNamespace(WindowState=0, browser=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core)))
+    form = TrackingForm(core)
     api = app_window.WindowApi()
     api._window = SimpleNamespace(native=form)
     with mock.patch.dict("sys.modules", {
@@ -348,14 +359,50 @@ def memory_target_checks():
         "Microsoft.Web.WebView2": SimpleNamespace(), "Microsoft.Web.WebView2.Core": fake_wv2,
     }):
         api._on_resize(form, None)
+        reads_after_init = form.browser_reads
+        api._on_resize(form, None)
+        api._on_resize(form, None)
+        reads_after_drag = form.browser_reads
         form.WindowState = 1
         api._on_resize(form, None)
         api._on_resize(form, None)
         form.WindowState = 0
         api._on_resize(form, None)
+
+    # 旧版运行时抛 COM 或 NotImplemented 等非 AttributeError 异常时 仅记一次日志并熔断后续重试
+    set_attempts = []
+
+    class BrokenCore:
+        @property
+        def MemoryUsageTargetLevel(self):
+            return None
+
+        @MemoryUsageTargetLevel.setter
+        def MemoryUsageTargetLevel(self, value):
+            set_attempts.append(value)
+            raise RuntimeError("ICoreWebView2_19 not implemented")
+
+    broken_form = TrackingForm(BrokenCore())
+    broken_api = app_window.WindowApi()
+    broken_api._window = SimpleNamespace(native=broken_form)
+    with mock.patch.dict("sys.modules", {
+        "System": SimpleNamespace(), "System.Windows": SimpleNamespace(),
+        "System.Windows.Forms": fake_forms,
+        "Microsoft": SimpleNamespace(), "Microsoft.Web": SimpleNamespace(),
+        "Microsoft.Web.WebView2": SimpleNamespace(), "Microsoft.Web.WebView2.Core": fake_wv2,
+    }), mock.patch.object(app_window.logging, "getLogger") as get_logger:
+        broken_api._on_resize(broken_form, None)
+        broken_form.WindowState = 1
+        broken_api._on_resize(broken_form, None)
+        broken_form.WindowState = 0
+        broken_api._on_resize(broken_form, None)
+        info_calls = get_logger.return_value.info.call_count
+
     return {
-        f"最小化切换 WebView2 低内存水位、重复最小化不重写、还原恢复正常（levels={levels}）":
-        levels == ["normal", "low", "normal"],
+        f"最小化切换 WebView2 低内存水位、正常态拖动短路不重复查 CoreWebView2、还原恢复正常（levels={levels}, reads={reads_after_init}->{reads_after_drag}）":
+        levels == ["normal", "low", "normal"] and reads_after_init == reads_after_drag,
+        f"旧版 WebView2 抛运行时异常时仅记一次日志并熔断后续重试（attempts={len(set_attempts)}, logs={info_calls}, unsupported={broken_api._memory_target_unsupported}）":
+        len(set_attempts) == 1 and info_calls == 1 and broken_api._memory_target_unsupported,
     }
 
 
