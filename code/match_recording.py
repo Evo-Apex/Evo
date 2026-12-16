@@ -42,6 +42,7 @@
   第一次开录前在后台把上次 Evo 崩了时 OBS 录到一半的文件转成 MP4（obs_engine.recover_leftovers）
 """
 
+import inspect
 import json
 import os
 import threading
@@ -172,6 +173,21 @@ def apex_pid():
     return None
 
 
+def _rec_now(rec):
+    clock = getattr(rec, "clock", None)
+    return clock() if callable(clock) else time.time()
+
+
+def _start_recording(rec, pid, cancel):
+    try:
+        params = inspect.signature(rec.start).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "cancel" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return rec.start(pid, cancel=cancel)
+    return rec.start(pid)
+
+
 class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
@@ -279,6 +295,8 @@ class MatchRecorder:
         self._drain_start()
         if self.rec is not None:
             self._finish()
+        else:
+            self._cancel_pending_start()
         for worker in list(self.workers):
             worker.join(wait)
         with self._lock:
@@ -468,27 +486,41 @@ class MatchRecorder:
             self.recovered = True
             self._background(lambda: self.engine.recover_leftovers(ffmpeg, out_dir, log=self.log, before=cutoff),
                              "录像拼回上次的")
-        job = {"rec": rec, "done": threading.Event(), "ok": False, "cancelled": False,
-               "events": [], "hud_changes": [], "kp_snips": []}
+        cancel = threading.Event()
+        job = {"rec": rec, "done": threading.Event(), "cancel": cancel, "ok": False, "cancelled": False,
+               "error": None, "events": [], "hud_changes": [], "kp_snips": []}
         with self._lock:
             self._starting = job
 
         def run_start():
-            try:
-                rec.start(self.find_pid())
-            except recorder.RecordingUnavailable as e:
+            if cancel.is_set():
                 with self._lock:
                     job["done"].set()
-                self._say_once(f"录像：录不了（{e}）")
+                rec.abort()
+                return
+            try:
+                _start_recording(rec, self.find_pid(), cancel)
+            except recorder.RecordingUnavailable as e:
+                with self._lock:
+                    cancelled = job["cancelled"] or cancel.is_set()
+                    if not cancelled:
+                        job["error"] = ("unavailable", f"录像：录不了（{e}）")
+                    job["done"].set()
+                if cancelled:
+                    rec.abort()
                 return
             except Exception as e:  # noqa: BLE001 后台开录意外异常不挂死状态机
                 with self._lock:
+                    cancelled = job["cancelled"] or cancel.is_set()
+                    if not cancelled:
+                        job["error"] = ("error", f"录像：后台开录出错（{type(e).__name__}: {e}）")
                     job["done"].set()
-                self.log(f"录像：后台开录出错（{type(e).__name__}: {e}）")
+                if cancelled:
+                    rec.abort()
                 return
             while True:
                 with self._lock:
-                    if job["cancelled"]:
+                    if job["cancelled"] or cancel.is_set():
                         job["done"].set()
                         cancelled = True
                         break
@@ -511,16 +543,24 @@ class MatchRecorder:
 
     def _drain_start(self):
         cleared = False
+        error = None
         with self._lock:
             job = self._starting
             if job is None or not job["done"].is_set():
                 return
             self._starting = None
+            error = job["error"]
             if not job["ok"] and self.rec is job["rec"]:
                 self.rec = None
                 self.kp_snips = []
                 self.knock_event = None
                 cleared = True
+        if error is not None:
+            kind, msg = error
+            if kind == "unavailable":
+                self._say_once(msg)
+            else:
+                self.log(msg)
         if cleared:
             self.state = None
             self.top = None
@@ -530,48 +570,67 @@ class MatchRecorder:
             self.kp_last = {}
             self.knock_seen, self.knock_x = None, None
 
-    def _cancel_pending_start(self, rec):
+    def _cancel_pending_start(self, rec=None):
+        cancel = None
+        result = None
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is rec:
+            if job is not None and (rec is None or job["rec"] is rec):
                 if not job["done"].is_set():
                     job["cancelled"] = True
+                    cancel = job["cancel"]
                     self._starting = None
-                    return "cancelled"
-                self._starting = None
-                if not job["ok"]:
-                    return "failed"
-        return None
+                    result = "cancelled"
+                else:
+                    self._starting = None
+                    if not job["ok"]:
+                        result = "failed"
+        if cancel is not None:
+            cancel.set()
+        return result
 
     def _flush_early(self, rec, events, hud_changes, kp_snips):
-        for ev in events:
+        has_t0 = hasattr(rec, "t0")
+        ev_list = getattr(rec, "events", None)
+        hud_list = getattr(rec, "hud_changes", None)
+        for ts, ev in events:
             with self._lock:
                 snap = dict(ev)
-            marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
+            if has_t0 and isinstance(ev_list, list):
+                marked = {"t": round(max(0.0, ts - rec.t0), 3), **snap}
+                ev_list.append(marked)
+                ev_list.sort(key=lambda item: item.get("t", 0.0))
+            else:
+                marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
             if marked is not None:
                 with self._lock:
                     if ev.get("kind") != snap["kind"]:
                         marked["kind"] = ev["kind"]
                     if self.rec is rec and self.knock_event is ev:
                         self.knock_event = marked
-        for _ in hud_changes:
-            rec.hud_change()
-        for idx, snip in kp_snips:
-            t = max(0.0, rec.since_t0())
+        for ts in hud_changes:
+            if has_t0 and isinstance(hud_list, list):
+                hud_list.append(round(max(0.0, ts - rec.t0), 2))
+            else:
+                rec.hud_change()
+        for idx, ts, snip in kp_snips:
+            t = max(0.0, ts - rec.t0) if has_t0 else max(0.0, rec.since_t0())
             with self._lock:
                 if self.rec is rec and idx < len(self.kp_snips) and self.kp_snips[idx][1] is snip:
                     self.kp_snips[idx] = (t, snip)
 
     def _mark(self, kind, **info):
+        rec = self.rec
+        ts = _rec_now(rec)
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is self.rec and not job["ok"]:
+            if job is not None and job["rec"] is rec and not job["ok"]:
                 if job["done"].is_set():
                     return None
                 ev = {"kind": kind, **info}
-                job["events"].append(ev)
+                job["events"].append((ts, ev))
                 return ev
-        return self.rec.mark(kind, **info)
+        return rec.mark(kind, **info)
 
     def _has_event(self, kind):
         with self._lock:
@@ -579,19 +638,21 @@ class MatchRecorder:
             if job is not None and job["rec"] is self.rec and not job["ok"]:
                 if job["done"].is_set():
                     return False
-                if any(e["kind"] == kind for e in job["events"]):
+                if any(ev["kind"] == kind for _, ev in job["events"]):
                     return True
         return any(e["kind"] == kind for e in getattr(self.rec, "events", ()))
 
     def _hud_change(self):
+        rec = self.rec
+        ts = _rec_now(rec)
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is self.rec and not job["ok"]:
+            if job is not None and job["rec"] is rec and not job["ok"]:
                 if job["done"].is_set():
                     return
-                job["hud_changes"].append(1)
+                job["hud_changes"].append(ts)
                 return
-        self.rec.hud_change()
+        rec.hud_change()
 
     def _poll(self, rec):
         with self._lock:
@@ -691,16 +752,18 @@ class MatchRecorder:
                 self.kp_last[name] = mask
                 changed = True
         if changed and len(self.kp_snips) < cfg["max_snips"]:
+            rec = self.rec
+            ts = _rec_now(rec)
             with self._lock:
                 job = self._starting
-                if job is not None and job["rec"] is self.rec and not job["ok"]:
+                if job is not None and job["rec"] is rec and not job["ok"]:
                     if job["done"].is_set():
                         return
                     idx = len(self.kp_snips)
                     self.kp_snips.append((0.0, snip))
-                    job["kp_snips"].append((idx, snip))
+                    job["kp_snips"].append((idx, ts, snip))
                     return
-            t = self.rec.since_t0()
+            t = rec.since_t0()
             with self._lock:
                 self.kp_snips.append((t, snip))
 
