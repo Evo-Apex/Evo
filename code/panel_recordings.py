@@ -128,6 +128,7 @@ CHECK_VERSION = 6  # 2: 2026-11-28 用真的画面检测；3: 2026-11-29 Windows
 # 6: 2026-12-09 加了 H.265（检测结果按编码格式各存一项，老结果里没有 hevc，要重新检测）
 NOTE_KEY = "recording_note"  # 刚保存的结果 {"where": 哪一项, "text": …, "error": 是不是出错}，显示在那一项下面一次
 NO_OBS = "找不到内置的 OBS（Evo 文件夹里的 obs），请重新安装 Evo"
+OBS_BUSY = "内置 OBS 正被占用，请稍后再试"
 DRIVER_TOO_OLD = "NVIDIA 显卡驱动太旧，请更新至 {} 以上，更新以后请点击重新检测"  # 2026-11-28 用户定的说法
 # Windows 10 上录像改用桌面复制（recorder.window_capture_has_border，2026-11-29）：开着录像时写在开关下面（用户写的原文）
 WIN10_NOTE = "你当前的系统为 Windows 10，使用游戏窗口录制会导致出现黄色边框，已自动使用桌面复制的录制策略。"
@@ -1475,6 +1476,13 @@ def check_encoders(obs_dir):
     每次检测都在 evo.log 里写一行（check_log_text）：玩家说检测不过时，发来日志就看得出 OBS 列了哪些。"""
     rules = recorder.load_rules()
     result = obs_engine.probe(obs_dir, log=log.warning, fresh=True)
+    if result.get("busy"):
+        # 锁超时时不覆盖 CHECK_KEY 避免把已有检测结果清成无可用编码器
+        found = {"obs": str(obs_dir), "version": CHECK_VERSION, "encoders": [], "busy": True, "why": OBS_BUSY}
+        for codec in rules["encoders"]:
+            found[codec] = None
+        log.warning(check_log_text(found, rules))
+        return found
     where = obs_engine.obs_gpu(obs_dir, obs_engine.monitor_of(None))  # 和开录时一样（图形设置给 OBS 选过显卡时照那块）
     gpu = where["gpu"]
     found = {"obs": str(obs_dir), "version": CHECK_VERSION, "encoders": result["encoders"], "why": None}
@@ -1824,7 +1832,10 @@ def recheck():
         return _done("toggle", "找不到录像要用的组件（ffmpeg）", error=True)
     if not obs_dir:
         return _done("toggle", NO_OBS, error=True)
-    encoder = check_encoders(obs_dir).get(recorder.FALLBACK_CODEC)
+    found = check_encoders(obs_dir)
+    if found.get("busy"):
+        return _done("toggle", found["why"], error=True)
+    encoder = found.get(recorder.FALLBACK_CODEC)
     if not encoder:
         return _done("toggle", "重新检测了一遍，依旧无法使用", error=True)
     return _done("toggle", f"检测通过：这台电脑用 {family_name(encoder)} 显卡编码，现在可以正常录制")
@@ -1920,6 +1931,8 @@ def save_quality():
     # 问内置 OBS 的检测结果（0.7.7 这里漏改、还传着 ffmpeg 的路径：拿它当 OBS 的文件夹建设置文件夹出错，
     # 画质、声音一项都存不上，页面上只写"没保存"；反馈版 #5、#13，2026-12-01）
     found = encoders(_obs_dir(), run=True)
+    if found and found.get("busy"):
+        return _done("quality", "没保存：" + found["why"], error=True)
     if found and not found.get(codec):
         return _done("quality", f"没保存：这台电脑的显卡编不了 {CODEC_NAMES.get(codec, codec)}", error=True)
     device = form.get("audio_device")
