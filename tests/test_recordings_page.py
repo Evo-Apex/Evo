@@ -21,6 +21,7 @@
   那几局的 id 回给页面（dry=1），确认时只删这几个 id（预览以后刚录完的一局不会被删）；收藏的（整局旁边的 .favorite 文件）
   和快速剪辑不删，跳过的在话里写清有几个、多大；日期不对、没先看一遍的不删；只删录像文件，数据库里的战绩不动
 - 战绩页：有录像的局多一个"看录像"按钮，指到那个录像；没录像的局没有
+- 手动刷新（matches.html、_page_refresh.html）：战绩页、录像列表为空时也能刷新；录像页的刷新跟标题在一行；点了图标转圈
 - 设置页"录像"一栏（假的 ffmpeg 和编码器检测）：没有 ffmpeg 时整栏不显示、打不开（正式版）；配置里只有一种格式时不显示编码格式；
   H.264、AV1 两种（2026-11-26 加回 AV1）：显卡编不了的 AV1 不能选、不保存，编得了的能选、保存；页面脚本问 WebView2 放不放得了 AV1；
   加回 AV1 以前检测的结果里没有 AV1：重新检测；
@@ -28,6 +29,8 @@
   音量滑块（松手保存、范围）、测试麦克风（假的麦克风：录的时候有音量、录完取得回 WAV、正在录时不能再点、麦克风用不了时说原因）；
   估一局多大；硬盘上限的范围；
   保存位置（不是完整路径、在程序文件夹里的不行，填的留在输入框里；换了以后说原来的录像还在哪；改回默认）；关掉
+
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_recordings_watch_edit.html`、`_recordings_watch_clips.html`、`_recordings_watch_edit_render.html`、`_recordings_watch_edit_preview.html`、`_recordings_watch_edit_drag.html`、`_recordings_watch_edit_keys.html`
 
 运行：python tests/test_recordings_page.py
 """
@@ -300,6 +303,70 @@ def clip_checks(client, token, base, conn):
             links = panel_recordings.match_links([{"match_id": match}, {"match_id": lonely}])
         out[f"战绩页的'看录像'：有整局去整局，只有高光去第一段（{links}）"] = (
             links.get(match) == fid and links.get(lonely) == f"{a1.parent.name}/{a1.stem}")
+
+        def mark(mid, state="1", **fields):
+            return client.post(f"/matches/{mid}/favorite", data={"token": token, "favorite": state, **fields}).get_json()
+
+        with mock.patch.object(recorder, "library_lock", side_effect=PermissionError):
+            warning = mark(match)["warning"]
+        out["录像目录忙时提示单独重试，战绩仍已收藏"] = (
+            "录像收藏失败" in warning and storage.get_match(conn, match)["favorite"] and not recorder.is_favorite(full))
+        out["收藏战绩保护对应整局和高光，不影响别局"] = (
+            not mark(match)["warning"] and recorder.kept(full) and recorder.kept(c1) and not recorder.kept(a1))
+        out["自动收藏在确认前不改任何星标"] = (
+            mark(match, "0").get("confirm") == fid and storage.get_match(conn, match)["favorite"]
+            and recorder.favorite_owner(full) == match)
+        out["只有高光也按整组收藏，取消战绩收藏时可保留录像收藏"] = (
+            not mark(lonely)["warning"] and recorder.is_favorite(alone) and recorder.kept(a1)
+            and not mark(match, "0", recording="keep", video=fid)["warning"]
+            and recorder.is_favorite(full) and not storage.get_match(conn, match)["favorite"])
+        out["明确保留变为手动收藏，以后取消战绩不再询问"] = (
+            recorder.favorite_owner(full) is None and not mark(match)["warning"]
+            and mark(match, "0").get("kept") == fid and recorder.kept(full))
+        out["录像不匹配时不取消任何录像收藏"] = (
+            mark(lonely, "0", recording="remove", video=fid)["warning"]
+            and recorder.is_favorite(full) and recorder.is_favorite(alone))
+        out["同时取消收藏只去掉保护，保留高光文件和战绩"] = (
+            not mark(lonely)["warning"] and not mark(lonely, "0", recording="remove", video=links[lonely])["warning"]
+            and not recorder.kept(a1) and a1.is_file() and not storage.get_match(conn, lonely)["favorite"])
+
+        def video_mark(value):
+            return client.post("/recordings/favorite", data={"token": token, "g": fid, "favorite": value,
+                               "next": "/recordings?favorites=1"}, follow_redirects=True).get_data(as_text=True)
+
+        def shortcut(value, mid=match):
+            return client.post("/recordings/favorite/match", data={
+                "token": token, "g": fid, "favorite": value, "match_id": mid}).status_code
+
+        video_mark("0")
+        note = video_mark("1")
+        out["手动收藏录像只提示一次，不自动改战绩"] = (
+            "同时收藏战绩" in note and note.index('id="favorite-note"') > note.index("</main>")
+            and not storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in client.get("/recordings").get_data(as_text=True))
+        out["快捷收藏核对战绩，收藏后不再重复提示"] = (
+            shortcut("1", lonely) == 409 and shortcut("1") == 204 and storage.get_match(conn, match)["favorite"]
+            and "同时收藏战绩" not in video_mark("1"))
+        out["在只看收藏里取消录像，战绩保留到主动点击快捷操作"] = (
+            "同时取消战绩收藏" in video_mark("0") and storage.get_match(conn, match)["favorite"]
+            and shortcut("1") == 409 and shortcut("0") == 204 and not storage.get_match(conn, match)["favorite"]
+            and not recorder.is_favorite(full))
+        full.with_suffix(".favorite").touch()
+        out["旧空标记按手动收藏保护，即使过期弹窗要求移除也保留"] = (
+            not mark(match)["warning"] and mark(match, "0", recording="remove", video=fid).get("kept") == fid
+            and recorder.kept(full) and full.with_suffix(".favorite").stat().st_size == 0)
+        video_mark("0")
+        mark(match)
+        real_lock = recorder.library_lock
+
+        def turned_manual(video):  # 看过标记以后、拿到锁以前，录像页那边转成了手动收藏
+            recorder.set_favorite(full, True)
+            return real_lock(video)
+
+        with mock.patch.object(recorder, "library_lock", turned_manual):
+            raced = mark(match, "0", recording="remove", video=fid)
+        out["拿到锁以前被转成手动收藏：在锁里看出来，不移除，说了原因"] = (
+            bool(raced["warning"]) and recorder.is_favorite(full) and recorder.favorite_owner(full) is None)
 
         raw = client.get("/recordings/watch", query_string={"v": fid}).get_data(as_text=True)
         strip = (re.findall(r'<section class="rec-clips".*?</section>', raw, re.S) or [""])[0]
@@ -926,7 +993,7 @@ def filter_match_checks(client, token, base, conn):
     base = own_folder("evo-rec-filtermatch-")
     times = {"新": NOW - timedelta(hours=2), "十": NOW - timedelta(days=10), "二十": NOW - timedelta(days=20),
              "四十": NOW - timedelta(days=40)}
-    videos, ids = [], {}
+    videos, ids, match_ids = [], {}, {}
     try:
         for name, when, legend, mode, place in (("新", times["新"], "班加罗尔", "pubs", "残月"),
                                                ("十", times["十"], "恶灵", "ranked", "奥林匹斯"),
@@ -934,8 +1001,9 @@ def filter_match_checks(client, token, base, conn):
                                                ("四十", times["四十"], "班加罗尔", "wildcard", "残月")):
             video = make_recording(base, when, f"筛选_{legend}", 300, legend=legend)
             videos.append(video)
-            storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
-                                        "placement": 5, "mode": mode, "map": place, "legend": legend})
+            match_ids[name] = storage.insert_match(conn, {
+                "player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                "placement": 5, "mode": mode, "map": place, "legend": legend})
             ids[name] = f"{video.parent.name}/{video.stem}"
 
         raw = client.get("/recordings").get_data(as_text=True)
@@ -981,6 +1049,14 @@ def filter_match_checks(client, token, base, conn):
             and '<option value="恶灵" selected>' in raw
             and f'from={day}' in raw.replace("&amp;", "&") and "type=clips" in raw
             and f"days=7" in raw and f"legend=%E6%81%B6%E7%81%B5" in raw)
+
+        # 战绩页手动改过传奇（录像旁边记的是录的时候认出的，认错了）：录像按改后的显示、筛选；没手动改过的照旧以录像记的为准
+        storage.update_match(conn, match_ids["新"], {"legend": "恶灵", "edited": "legend"})
+        storage.update_match(conn, match_ids["四十"], {"legend": "恶灵"})
+        fixed = card_groups(client.get("/recordings", query_string={"legend": "恶灵"}).get_data(as_text=True))
+        old = card_groups(client.get("/recordings", query_string={"legend": "班加罗尔"}).get_data(as_text=True))
+        out["战绩页手动改过传奇：录像按改后的传奇显示和筛选；没手动改过的照旧用录像记的"] = (
+            ids["新"] in fixed and ids["新"] not in old and ids["四十"] in old and ids["四十"] not in fixed)
     finally:
         remove(*videos)
         drop_folder()
@@ -2042,7 +2118,17 @@ def checks(extra=None):
     raw = client.get("/matches").get_data(as_text=True)
     out["没打开录像、也没有录像：导航里照样有\"录像\"（常驻，在\"战绩\"后面），战绩页不扫录像文件夹"] = (
         nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and panel_recordings.match_links([]) == {})
+    out["战绩页为空时也能手动刷新"] = 'aria-label="刷新战绩"' in raw
     raw = client.get("/recordings").get_data(as_text=True)
+    out["录像关着、列表为空时也能手动刷新"] = 'aria-label="刷新录像"' in raw
+    out["录像页的刷新跟标题在一行（不放进右边那组按钮里，默认窗口里不会单独掉到下一行）"] = re.search(
+        r'<div class="rec-head-title">\s*<h2 id="h-rec">.*?</h2>\s*<button[^>]*aria-label="刷新录像"', raw, re.S) is not None
+    refresh_tag = (re.findall(r'<button[^>]*aria-label="刷新录像"[^>]*>', raw) or [""])[0]
+    out["点了刷新图标转圈（aria-busy，样式是公共的 .refresh-btn），按钮上不写内联 onclick"] = (
+        "data-page-refresh" in refresh_tag and "onclick" not in refresh_tag
+        and re.search(r'\[data-page-refresh\]"\)\.forEach.*?setAttribute\("aria-busy", "true"\);\s*location\.reload\(\)',
+                      raw, re.S) is not None
+        and '.refresh-btn[aria-busy="true"] svg' in panel_css())
     intro = text(re.findall(r'<div class="rec-intro">.*?</div>', raw, re.S)[0]) if 'class="rec-intro"' in raw else ""
     want = ("录像功能当前尚处于试验性阶段，如果有录像不稳定的情况，请下载OBS软件之后在设置里选用OBS方案录制、"
             "如果事件识别有问题，请点击反馈页进行反馈！")

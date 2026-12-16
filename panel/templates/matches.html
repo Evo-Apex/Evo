@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
+{% from "_esports_follow.html" import star_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% from "_share.html" import share_button, share_dialog with context %}
 {% from "_range.html" import range_empty_text with context %}
 {% block title %}战绩 · Evo{% endblock %}
@@ -9,7 +11,7 @@
 {% block content %}
 
 {% if review_count and not only_review %}
-<a class="banner-warn" href="{{ url_with(review='1', page=None, open=None) }}">
+<a class="banner-warn" href="{{ url_for('matches', review='1') }}">
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 L22 20 L2 20 Z"></path><path d="M12 10 L12 14"></path><path d="M12 17 L12 17.5"></path></svg>
   <span class="grow">有 {{ review_count }} 局识别结果不确定，需要你确认</span>
   <span class="strong">去确认 →</span>
@@ -17,12 +19,13 @@
 {% endif %}
 
 <div class="filters">
-  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、点开别的赛季的一局时看全部 / 那个赛季，见 panel_app.match_range） #}
+  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、只看收藏时看全部，点开别的赛季的一局时看那个赛季，见 match_range）。
+     默认看全部时（every_season），"本赛季"也要写进网址，不然点了还是全部 #}
   <div class="filter">
     <span class="label">赛季</span>
     <div class="seg" role="group" aria-label="赛季">
       {% for key, name in ranges.items() %}
-      <a href="{{ url_with(range=none if key == default_range else key, page=None, open=None) }}" class="{{ 'on' if range_key == key }}"{% if range_key == key %} aria-current="true"{% endif %}{% if range_titles[key] %} title="{{ range_titles[key] }}"{% endif %}>{{ name }}</a>
+      <a href="{{ url_with(range=none if key == default_range and not every_season else key, page=None, open=None) }}" class="{{ 'on' if range_key == key }}"{% if range_key == key %} aria-current="true"{% endif %}{% if range_titles[key] %} title="{{ range_titles[key] }}"{% endif %}>{{ name }}</a>
       {% endfor %}
     </div>
   </div>
@@ -39,8 +42,8 @@
 
   <form method="get" action="{{ url_for('matches') }}" class="filter-form" id="filter-form">
     {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
-    {% if range_key != default_range %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
-    {% if legends %}
+    {% if range_key != default_range or stats_only or every_season %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
+    {% if legends or legend %}
     <label class="filter">
       <span class="label">传奇</span>
       <select name="legend" onchange="this.form.submit()">
@@ -48,20 +51,48 @@
         {% for name in legends %}
         <option value="{{ name }}" {{ 'selected' if legend == name }}>{{ name }}</option>
         {% endfor %}
+        {# 筛的传奇已经没有对局了（比如删掉了它唯一的一局）：照样列出来、选中，不然下拉框显示"全部传奇"、列表却还在按它筛 #}
+        {% if legend and legend not in legends %}<option value="{{ legend }}" selected>{{ legend }}</option>{% endif %}
       </select>
     </label>
     {% endif %}
+    <label class="filter">
+      <span class="label">地图</span>
+      <select name="map" onchange="this.form.submit()">
+        <option value="">全部地图</option>
+        {% for name in map_options %}
+        <option value="{{ name }}" {{ 'selected' if map_filter == name }}>{{ name }}</option>
+        {% endfor %}
+        <option value="{{ unknown_map }}" {{ 'selected' if map_filter == unknown_map }}>地图未知</option>
+        {% if map_filter and map_filter != unknown_map and map_filter not in map_options %}
+        <option value="{{ map_filter }}" selected>{{ map_filter }}</option>
+        {% endif %}
+      </select>
+    </label>
     <label class="check">
       <input type="checkbox" name="review" value="1" {{ 'checked' if only_review }} onchange="this.form.submit()">
       <span>只看待确认</span>
     </label>
+    <label class="check">
+      <input type="checkbox" name="favorites" value="1" {{ 'checked' if favorites_only }} onchange="this.form.submit()">
+      <span>只看收藏</span>
+    </label>
+    {% if map_filter or stats_only %}
+    <label class="check">
+      <input type="checkbox" name="stats" value="1" {{ 'checked' if stats_only }} onchange="this.form.submit()">
+      <span>只看计入统计的对局</span>
+    </label>
+    {% endif %}
   </form>
 
   {# 导出的总是全部对局（每局有 player_name 列，可以自己按账号筛选）；分账号显示时写明，免得以为只导出这个账号 #}
-  <a class="btn btn-icon push-right" href="{{ url_for('data.export') }}">
+  <div class="filters-end push-right">
+  <a class="btn btn-icon" href="{{ url_for('data.export') }}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
   </a>
+  {{ page_refresh('刷新战绩') }}
+  </div>
 </div>
 
 <div class="card table-wrap">
@@ -95,7 +126,11 @@
     <tr id="m{{ r.id }}" class="row {{ 'review' if r.needs_review }} {{ 'open' if is_open }}"
         data-href="{{ url_with(open=None if is_open else r.id) }}">
       <td class="first"><a class="badge {{ r.badge }}" href="{{ url_with(open=None if is_open else r.id) }}"
-          aria-expanded="{{ 'true' if is_open else 'false' }}" aria-label="{{ '收起' if is_open else '展开' }}第 {{ r.id }} 号对局的队友">{{ r.placement }}</a></td>
+          aria-expanded="{{ 'true' if is_open else 'false' }}" aria-label="{{ '收起' if is_open else '展开' }}第 {{ r.id }} 号对局的队友">{{ r.placement }}</a>
+        <button type="button" class="fav-star" data-favorite="{{ url_for('match_favorite', match_id=r.id) }}"
+                aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏第 {{ r.id }} 号对局"
+                title="{{ '取消战绩收藏' if r.favorite else '收藏战绩（有录像时一并收藏）' }}">{{ star_icon() }}</button>
+      </td>
       <td class="muted">{{ r.time }}</td>
       <td>{{ r.mode }}</td>
       <td>{{ r.map }}</td>
@@ -206,6 +241,23 @@
                   {% if r.form.map and r.form.map not in maps %}<option value="{{ r.form.map }}" selected>{{ r.form.map }}</option>{% endif %}
                 </select>
               </label>
+              <label class="field">
+                <span class="label">传奇</span>
+                {# 打开表单时的传奇：保存时没动就不写，免得盖掉打开表单以后记录程序才认出的传奇（panel_matches.update） #}
+                <input type="hidden" name="legend_was" value="{{ r.form.legend }}">
+                <select name="legend">
+                  <option value="" {{ 'selected' if not r.form.legend }}>未识别</option>
+                  {% for group, names in legend_groups %}
+                  <optgroup label="{{ group }}">
+                    {% for name in names %}
+                    <option value="{{ name }}" {{ 'selected' if r.form.legend == name }}>{{ name }}</option>
+                    {% endfor %}
+                  </optgroup>
+                  {% endfor %}
+                  {# 原来的值不在名单里（比如传奇改了中文名）也列出来，免得改别的项时把它清空 #}
+                  {% if r.form.legend and r.form.legend not in legend_names %}<option value="{{ r.form.legend }}" selected>{{ r.form.legend }}</option>{% endif %}
+                </select>
+              </label>
             </form>
             <div class="actions">
               <form method="post" action="{{ url_for('delete', match_id=r.id) }}"
@@ -229,7 +281,8 @@
     {% endif %}
   {% else %}
     <tr><td colspan="9" class="empty">
-      {%- if mode or legend or only_review %}没有符合条件的对局
+      {%- if favorites_only %}没有符合条件的收藏对局
+      {%- elif mode or legend or only_review or map_filter or stats_only %}没有符合条件的对局
       {%- elif range_key != 'all' %}<div class="range-empty">{{ range_empty_text('matches') }}</div>
       {%- else %}Evo 当前还没有任何对局记录。{% endif -%}
     </td></tr>
@@ -248,6 +301,19 @@
 
 {% if share %}{{ share_dialog(share) }}{% endif %}
 
+<dialog class="dialog" id="match-unfavorite" aria-labelledby="unfavorite-title" aria-describedby="unfavorite-desc">
+  <form method="dialog">
+    <h2 id="unfavorite-title">取消战绩收藏后，保留录像收藏吗？</h2>
+    <p class="dialog-desc" id="unfavorite-desc">不保留的话，录像以后可能被自动清理。</p>
+    <div class="dialog-actions">
+      <button class="btn-text" value="cancel">返回</button>
+      <button class="btn" value="watch">先看录像</button>
+      <button class="btn" value="remove">同时取消录像收藏</button>
+      <button class="btn btn-primary" value="keep" autofocus>保留录像收藏</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
   // 从战绩页点"看录像"过去，看完切回战绩页（点侧边栏"战绩"、后退）时回到原来的那一页、筛选条件和滚动位置（2026-12-04）
   (function () {
@@ -259,22 +325,35 @@
         try {
           sessionStorage.setItem("evo-matches-back", JSON.stringify({
             url: location.pathname + location.search,
-            top: scroller.scrollTop
+            top: scroller.scrollTop,
+            resume: a.dataset.resumeFavorite ? {row: a.closest("tr").id, video: a.href} : null
           }));
         } catch (err) {}
       });
     });
     var saved = null, fromWatch = false;
+    var here = location.pathname + location.search;
     try {
       var prev = JSON.parse(sessionStorage.getItem("evo-scroll") || "null");
       fromWatch = !!(prev && typeof prev[0] === "string" && prev[0].indexOf("/recordings/watch?") === 0);
       saved = JSON.parse(sessionStorage.getItem("evo-matches-back") || "null");
     } catch (e) {}
-    window.addEventListener("pageshow", function (e) {  // 后退时整页从缓存里拿回来：位置本来就在，记号用掉
-      if (e.persisted) try { sessionStorage.removeItem("evo-matches-back"); } catch (err) {}
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) {  // 后退恢复缓存时，脚本不会重跑，重新取这次看录像的记号
+        try {
+          saved = JSON.parse(sessionStorage.getItem("evo-matches-back") || "null");
+          sessionStorage.removeItem("evo-matches-back");
+        } catch (err) { return; }
+      }
+      if (!saved || !saved.resume || document.querySelector(".flash")) return;
+      if (!e.persisted && !fromWatch && !saved.pending) return;
+      var row = document.getElementById(saved.resume.row);
+      if (!row || (saved.url !== here && !row.classList.contains("open"))) return;
+      var link = row.querySelector("a.rec-link");
+      var star = row.querySelector('button[data-favorite][aria-pressed="true"]');
+      if (star && link && link.href === saved.resume.video) changeMatchFavorite(star, true);
     });
     if (!saved || typeof saved.url !== "string" || !(saved.url === "/matches" || saved.url.indexOf("/matches?") === 0)) return;
-    var here = location.pathname + location.search;
     if (saved.pending && here === saved.url) {
       try {
         sessionStorage.removeItem("evo-matches-back");
@@ -286,7 +365,7 @@
     try { sessionStorage.removeItem("evo-matches-back"); } catch (e) {}
     if (!fromWatch || document.querySelector(".flash")) return;
     if (!location.search && saved.url !== here) {
-      try { sessionStorage.setItem("evo-matches-back", JSON.stringify({ url: saved.url, top: saved.top, pending: 1 })); } catch (e) {}
+      try { sessionStorage.setItem("evo-matches-back", JSON.stringify({ url: saved.url, top: saved.top, resume: saved.resume, pending: 1 })); } catch (e) {}
       location.replace(saved.url);
     } else if (saved.url === here) {
       scroller.scrollTop = Number(saved.top) || 0;
@@ -296,7 +375,72 @@
 {% endblock %}
 
 {% block scripts %}
+{% include "_favorite_note.html" %}
 <script>
+  // 直接更新星标，保留正在修改的战绩。只看收藏时取消收藏才需要重新分页。
+  var favoriteDialog = document.getElementById("match-unfavorite");
+  var matchEdit = document.querySelector(".edit .form-grid");
+  if (matchEdit) matchEdit.addEventListener("input", function () { matchEdit.dataset.changed = "1"; });
+  function showKept(video) {
+    favoriteNote("已取消战绩收藏，手动收藏的录像已保留", video);
+  }
+  try {
+    var kept = sessionStorage.getItem("evo-kept-video");
+    sessionStorage.removeItem("evo-kept-video");
+    if (kept) showKept(kept);
+  } catch (e) {}
+  async function changeMatchFavorite(btn, resume) {
+    if (btn.getAttribute("aria-busy") === "true") return;
+    var save = btn.getAttribute("aria-pressed") !== "true";
+    var refresh = !save && {{ favorites_only|tojson }};
+    var body = new URLSearchParams({token: {{ token|tojson }}, favorite: save ? "1" : "0"});
+    var link = btn.closest("tr").querySelector("a.rec-link");
+    async function post() {
+      var response = await fetch(btn.dataset.favorite, {method: "POST", body: body});
+      if (!response.ok) throw new Error();
+      return response.json();
+    }
+    if (refresh && matchEdit && matchEdit.dataset.changed && !confirm("取消收藏会刷新列表，放弃未保存的修改吗？")) return;
+    btn.setAttribute("aria-busy", "true");
+    try {
+      var video = link && new URL(link.href).searchParams.get("v");
+      var result = resume ? {confirm: video} : await post();
+      if (result.confirm) {
+        if (result.confirm !== video) return alert("对应录像已变化，请刷新后重试。");
+        favoriteDialog.returnValue = "";
+        favoriteDialog.showModal();
+        await new Promise(function (resolve) { favoriteDialog.addEventListener("close", resolve, {once: true}); });
+        var choice = favoriteDialog.returnValue;
+        if (choice === "watch") {
+          if (matchEdit && matchEdit.dataset.changed && !confirm("观看录像会离开战绩页，放弃未保存的修改吗？")) return;
+          link.dataset.resumeFavorite = "1";
+          link.click();
+          delete link.dataset.resumeFavorite;
+          return;
+        }
+        if (choice !== "keep" && choice !== "remove") return;
+        body.set("recording", choice);
+        body.set("video", video);
+        result = await post();
+      }
+      btn.setAttribute("aria-pressed", String(save));
+      btn.title = save ? "取消战绩收藏" : "收藏战绩（有录像时一并收藏）";
+      if (result.warning) alert(result.warning);
+      if (result.kept) {
+        if (refresh) {
+          try { sessionStorage.setItem("evo-kept-video", result.kept); } catch (e) {}
+        } else showKept(result.kept);
+      }
+      if (refresh) location.reload();
+    } catch (e) {
+      alert("没能保存收藏状态，请刷新后重试。");
+    } finally {
+      btn.removeAttribute("aria-busy");
+    }
+  }
+  document.querySelectorAll("button[data-favorite]").forEach(function (btn) {
+    btn.addEventListener("click", function () { changeMatchFavorite(btn, false); });
+  });
   // 点整行也能展开/收起（点到行里的链接、按钮、输入框时除外）
   document.querySelectorAll("tr.row[data-href]").forEach(function (tr) {
     tr.addEventListener("click", function (e) {

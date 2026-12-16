@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_legend.html" import legend_icon %}
 {% from "_esports_follow.html" import star_icon %}
+{% from "_page_refresh.html" import page_refresh %}
 {% block title %}录像 · Evo{% endblock %}
 
 {# "录像"页（panel_recordings.py，2026-11-20 用户要求）：整局录像的列表，点开在 recordings_watch.html 里放。
@@ -37,7 +38,11 @@
 {% endmacro %}
 <section class="card list-card rec-list" id="rec-list" aria-labelledby="h-rec">
   <div class="card-head">
-    <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+    {# 刷新跟标题在一起：默认窗口（1280）里右边那组按钮放不下它，放进那组会单独掉到下一行最左边 #}
+    <div class="rec-head-title">
+      <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+      {{ page_refresh('刷新录像') }}
+    </div>
     <div class="rec-head-side">
       {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
       {% if has_recordings or favorites_only %}
@@ -60,12 +65,35 @@
   <p class="banner-warn rec-limit-note" id="rec-protected-warning"><span class="grow">收藏和快速剪辑共占 <span class="num">{{ protected_used }}</span>，{% if protected_over %}已达到上限{% else %}再录一局（约 <span class="num">{{ match_size }}</span>）就超过上限{% endif %}。新录的未收藏录像也可能被自动清理。可<a class="banner-link" href="{{ url_for('settings.page') }}#rec-limit">调高硬盘上限</a>或取消收藏。</span></p>
   {% endif %}
 
+  {% if unowned_count and account_view.accounts|length >= 2 %}
+  <div class="banner-info unowned-banner" role="status">
+    <span class="grow">有 <strong class="num">{{ unowned_count }}</strong> 局未归属录像</span>
+    {% if not only_unowned %}
+    <a class="btn" href="{{ unowned_href }}">查看未归属</a>
+    {% else %}
+    <a class="btn" href="{{ owned_href }}">返回当前账号</a>
+    {% endif %}
+    <form method="post" action="{{ url_for('recordings.claim_unowned') }}" class="inline-claim"
+          onsubmit="return confirm('确定把全部 {{ unowned_count }} 局未归属录像认领到所选游戏账号吗？')">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="next" value="{{ list_url }}">
+      <select name="account" aria-label="认领到哪个游戏账号">
+        {% for a in account_view.accounts %}
+        <option value="{{ a.id }}"{{ ' selected' if a.id == default_claim_id }}>{{ a.display_name }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary">一键认领全部</button>
+    </form>
+  </div>
+  {% endif %}
+
   {% if any_cards %}
   {# 筛选（反馈版 #87、#209、#224、#228）：全在服务端做，条件就是网址参数（刷新、分享链接都还在）。选项从现有的录像里去重，
      不硬编码；模式、地图取自对上的战绩（matches.mode / map）。类型用假的"按钮组"（链接），换类型时别的条件都留着 #}
   <form method="get" action="{{ url_for('recordings.page') }}" class="rec-filters" id="rec-filters">
     <input type="hidden" name="type" value="{{ filters.type }}">
     {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}{# 在"只看收藏"里点"筛选"不会跳回"全部" #}
+    {% if only_unowned %}<input type="hidden" name="unowned" value="1">{% endif %}
     <div class="filter">
       <span class="label">类型</span>
       <div class="seg" role="group" aria-label="录像类型">
@@ -645,3 +673,5 @@
 </script>
 {% endif %}
 {% endblock %}
+
+{% block scripts %}{% if shortcut %}{% include "_favorite_note.html" %}{% endif %}{% endblock %}

@@ -2,11 +2,14 @@
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -45,6 +48,8 @@ REAL_CALIBRATION_NEEDED = state.calibration_needed
 URL = "/tools/ui-calibration"
 ONBOARDING_STATUS = "/api/ui-calibration/onboarding-status"
 ONBOARDING_DISMISS = "/api/ui-calibration/onboarding-dismiss"
+WIZARD_START = "/api/ui-calibration/start-auto-calibration"
+WIZARD_STOP = "/api/ui-calibration/stop-auto-calibration"
 ROOT = CODE.parent
 STATIC = ROOT / "panel" / "static"
 SIZE = (1920, 1080)
@@ -136,7 +141,10 @@ class PanelTests(unittest.TestCase):
         field = FieldCalibration(name, image_to_normalized(roi, size), roi, source="auto", verified=True)
         profile_id = f"{page}-{size[0]}x{size[1]}" + (f"-{aspect:.6f}" if aspect else "")
         now = "2026-12-09T00:00:00+00:00"
-        ProfileStore().save(CalibrationProfile(profile_id, size, (0, 0, *size), {name: field}, now, now,
+        required = {"summary": ("placement", "damage", "kda"), "lobby": ("lobby_panel",),
+                    "xp": ("rp_shown", "combat_total", "bonus_total", "placement_total"), "hud": ("hud_damage",)}
+        fields = {key: replace(field, field=key) for key in (name, *required.get(page, ()))}
+        ProfileStore().save(CalibrationProfile(profile_id, size, (0, 0, *size), fields, now, now,
                                                page_type=page, language="en", source="auto", verified=True, game_aspect=aspect,
                                                official_fingerprint=fingerprint))
         ready = self.onboarding_status()
@@ -196,6 +204,168 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("data-cal-onboarding", watch)
         self.assertNotIn("data-cal-res-alert", watch)
         self.assertNotIn("calibration_notices.js", watch)
+
+    def test_guided_calibration_endpoints_progress_and_review_rules(self):
+        from ui_calibration.health import FAILURE_THRESHOLD, CalibrationHealth
+
+        store = ProfileStore()
+        for route in (WIZARD_START, WIZARD_STOP):
+            for data in ({}, {"token": "错误"}):
+                self.assertEqual(self.client.post(route, data=data).status_code, 403)
+            self.assertEqual(self.client.get(route).status_code, 405)
+
+        with patch.object(state, "calibration_needed", REAL_CALIBRATION_NEEDED):
+            idle = self.onboarding_status()
+            self.assertEqual((idle["ratio_source_tone"], idle["ratio_source_label"]), ("idle", "还没检测到游戏画面"))
+            self.assertFalse(idle["wizard_needed"])
+            self.assertIn('data-cal-center-aspect>还没检测到游戏画面<', self.client.get(URL).get_data(as_text=True))
+
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            official = self.onboarding_status()
+            self.assertEqual((official["ratio_source_tone"], official["ratio_source_label"]), ("official", "官方（16:9）"))
+            self.assertFalse(official["wizard_needed"])
+            html = self.client.get(URL).get_data(as_text=True)
+            self.assertIn("<dt>识别区域</dt>", html)
+            self.assertIn('data-cal-center-aspect>官方（16:9）<', html)
+            self.assertIn("开始校准向导", html)
+            self.assertNotIn(">自动校准</button>", html.split("</header>", 2)[1])
+            self.assertRegex(html, r'<form class="ui-cal-local-cta"[^>]+hidden>')
+            # 官方区域正常时不开启向导
+            self.assertFalse(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+
+            # 未适配比例时出现向导入口且不改变官方识别优先级
+            size_3_2, ratio_3_2 = (1920, 1280), 3 / 2
+            state.record_resolution_seen(size_3_2, has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
+            pending_status = self.onboarding_status()
+            self.assertEqual((pending_status["ratio_source_tone"], pending_status["ratio_source_label"]),
+                             ("pending", "3:2 还没校准"))
+            self.assertTrue(pending_status["wizard_needed"])
+            for page in ("lobby", "summary", "xp", "hud"):
+                self.save_auto_profile(page, size_3_2, aspect=ratio_3_2)
+            adapted_3_2 = self.onboarding_status()
+            self.assertEqual((adapted_3_2["ratio_source_tone"], adapted_3_2["ratio_source_label"]),
+                             ("adapted", "本机校准（3:2）"))
+
+            # 切回 16:9 并模拟官方区域连续读不出来
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            self.save_auto_profile("lobby", SIZE)
+            self.assertEqual(self.onboarding_status()["ratio_source_label"], "官方（16:9）")
+            health = CalibrationHealth(store.root)
+            for _ in range(FAILURE_THRESHOLD):
+                health.note_official("summary", SIZE, 16 / 9, False)
+            failed_status = self.onboarding_status()
+            self.assertTrue(failed_status["wizard_needed"])
+            self.assertEqual(failed_status["ratio_source_label"], "官方（16:9）")
+            html = self.client.get(URL).get_data(as_text=True)
+            self.assertNotRegex(html, r'<form class="ui-cal-local-cta"[^>]+hidden>')
+
+            # 大厅、经验值页、对局界面、开箱的官方区域读得出来，记录程序不会校准它们：这三步直接算完成
+            self.assertEqual([step["done"] for step in failed_status["wizard_steps"]], [True, False, True, True])
+            self.assertEqual([step["key"] for step in failed_status["wizard_steps"] if step["current"]], ["summary"])
+
+            # 向导步骤文案为大白话 且 0 步时显示 0 / 4 并隐藏空进度条
+            state.record_resolution_seen((2160, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
+            started = self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]
+            self.assertTrue(started["guided_calibration_active"])
+            self.assertEqual(started["last_event"], "已开启校准向导，请按步骤依次完成")
+            self.assertEqual([(item["key"], item["title"], item["detail"]) for item in started["wizard_steps"]], [
+                ("lobby", "进排位大厅", "在排位大厅停几秒"),
+                ("summary", "打 1 把排位", "结算时在总结页多停几秒"),
+                ("xp_hud", "经验值页", "等经验值页数字停下，再回大厅"),
+                ("pack", "开 1 个组合包", "在开包页和奖励页各停几秒"),
+            ])
+            page = self.client.get(URL).get_data(as_text=True)
+            wizard_html = re.search(r'<div class="ui-cal-wizard"[^>]+id="ui-cal-wizard".*?</form>\s*</div>', page, re.S)[0]
+            self.assertIn('data-cal-wizard-count>0 / 4<', wizard_html)
+            self.assertIn('max="4" value="0" hidden', wizard_html)
+            self.assertIn("结束向导", wizard_html)
+            self.assertNotIn("收起向导", wizard_html)
+            for banned in ("本机校准大厅", "留帧", "补录读数"):
+                self.assertNotIn(banned, wizard_html)
+
+            # 向导开启时官方先读规则不变 16:9 自动配置不抢到官方区域前面
+            resolver = RoiResolver(store, official_first=True)
+            self.assertFalse(hasattr(resolver, "auto_profiles_enabled"))
+            self.assertFalse(resolver.resolve_lobby(SIZE, "en", 16 / 9).active)
+            self.assertFalse(resolver.may_calibrate("lobby", SIZE, 16 / 9))
+
+            # 手动结束向导同步更新最近状态文案
+            stopped = self.result(self.client.post(WIZARD_STOP, data={"token": self.token}))["status"]
+            self.assertFalse(stopped["guided_calibration_active"])
+            self.assertEqual(stopped["last_event"], "已结束校准向导")
+
+            # 官方比例只校准好读不出来的总结页就自动结束向导 且重读状态不再残留开启
+            state.record_resolution_seen(SIZE, has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            self.save_auto_profile("summary", SIZE)
+            completed = self.onboarding_status()
+            self.assertTrue(completed["wizard_completed"])
+            self.assertFalse(completed["guided_calibration_active"])
+            self.assertFalse(completed["wizard_needed"])
+            self.assertFalse(state.load_state()["guided_calibration_active"])
+            self.assertEqual(completed["ratio_source_label"], "本机校准（16:9）")
+            self.assertIn('data-cal-center-wizard hidden', self.client.get(URL).get_data(as_text=True))
+
+            # 异分辨率或异比例只读查询不误关当前活动向导 且保留传入比例文案
+            state.record_resolution_seen((1920, 1280), has_summary=False, has_pack=False,
+                                         aspect_detection=(3 / 2, "3:2", False, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            other = state.build_calibration_status(store, screen_size=SIZE, aspect=16 / 9)
+            self.assertEqual(other["ratio_source_label"], "本机校准（16:9）")
+            self.assertTrue(state.load_state()["guided_calibration_active"])
+            self.assertEqual(state.load_state()["last_event"], "已开启校准向导，请按步骤依次完成")
+
+            # 只读或写状态失败时 GET 页面与状态接口不发生 500 崩溃 且保留传入比例文案
+            for page_name in ("lobby", "summary", "xp", "hud", "pack"):
+                self.save_auto_profile(page_name, (1920, 1280), aspect=3 / 2 if page_name != "pack" else None)
+            pack_3_2, = [p for p in store.list_profiles("pack") if p.resolution == (1920, 1280)]
+            single_3_2 = replace(pack_3_2.fields["pack_button"], field="pack_single_anchor")
+            store.save(replace(pack_3_2, fields={**pack_3_2.fields, single_3_2.field: single_3_2}))
+            with patch("ui_calibration.state._atomic_write", side_effect=PermissionError("只读")):
+                self.assertEqual(self.client.get("/").status_code, 200)
+                self.assertEqual(self.client.get(URL).status_code, 200)
+                res = state.build_calibration_status(store, aspect=3 / 2)
+                self.assertFalse(res["guided_calibration_active"])
+                self.assertEqual(res["ratio_source_label"], "本机校准（3:2）")
+            self.assertTrue(state.load_state()["guided_calibration_active"])
+            completed = self.onboarding_status()  # 写得进去了：4 步都做完，自动结束
+            self.assertFalse(completed["guided_calibration_active"] or state.load_state()["guided_calibration_active"])
+            self.assertEqual(completed["last_event"], "校准已完成，向导已自动结束")
+
+            # 向导开着时换回官方区域都正常的分辨率：不用校准了，向导跟着结束
+            state.record_resolution_seen((2160, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(ratio_3_2, "3:2", False, 0))
+            self.assertTrue(self.result(self.client.post(WIZARD_START, data={"token": self.token}))["status"]["guided_calibration_active"])
+            for page_name in ("lobby", "summary", "xp", "hud"):  # 没适配的比例，官方区域也读得出来的画面不用校准
+                health.note_official(page_name, (2160, 1440), ratio_3_2, True)
+            fits = self.onboarding_status()
+            self.assertEqual([step["done"] for step in fits["wizard_steps"]], [True, True, True, False])
+            self.assertEqual((fits["ratio_source_tone"], fits["ratio_source_label"]), ("official", "官方（3:2）"))
+            self.assertTrue(fits["guided_calibration_active"])
+            state.record_resolution_seen((2560, 1440), has_summary=False, has_pack=False,
+                                         aspect_detection=(16 / 9, "16:9", True, 0))
+            switched = self.onboarding_status()
+            self.assertFalse(switched["guided_calibration_active"] or switched["wizard_needed"])
+
+    def test_960_header_layout_and_annotated_download_only_ui_contract(self):
+        css = (STATIC / "ui_calibration.css").read_text(encoding="utf-8")
+        self.assertIn(".ui-cal-local-envs", css)
+        self.assertIn(".ui-cal-local-cta", css)
+        self.assertIn("@container page (max-width: 760px)", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) auto", css)
+        self.assertIn("var(--accent)", css)
+        self.assertIn("var(--p1-fg)", css)
+        html = self.client.get(URL).get_data(as_text=True)
+        self.assertIn("按 Ctrl+V 粘贴剪贴板图片", html)
+        self.assertIn('id="ui-cal-save-annotated" disabled>保存标注图', html)
+        bootstrap = json.loads(re.search(r'<script type="application/json" id="ui-cal-bootstrap">(.*?)</script>',
+                                         html, re.S)[1])
+        self.assertNotIn("saveAnnotated", bootstrap["urls"])
 
     def test_dismiss_onboarding_requires_csrf_and_persists(self):
         for fields in ({}, {"token": "wrong"}):
@@ -344,7 +514,7 @@ class PanelTests(unittest.TestCase):
         self.assertIn('data-cal-core-pending="lobby" hidden', banner)
         self.assertIn('data-cal-core-pending="summary">总结页', banner)
         self.assertNotIn('data-cal-onboarding', html)
-        self.assertIn('data-cal-center-aspect>非官方比例 16:11<', html)
+        self.assertIn('data-cal-center-aspect>16:11 还没校准<', html)
         self.save_auto_profile("hud", size, aspect=ratio)
         self.assertTrue(self.onboarding_status()["prompt_pack_after_match"])
         for page in ("summary", "xp"):
@@ -388,10 +558,28 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
         '[data-cal-center-reward-detail]': detail }[selector]) });
   });
   const centerEvent = { textContent: '' };
-  const centerAspect = node({ textContent: '', classList: classList() });
+  const centerAspect = node({ textContent: '', parentElement: { dataset: {} } });
+  const wizardRows = ['lobby', 'summary', 'xp_hud', 'pack'].map((calWizardStep) => {
+    const check = node(), attrs = new Map();
+    return node({ dataset: { calWizardStep }, check, attrs, classList: classList(),
+      querySelector: () => check, setAttribute: (key, value) => attrs.set(key, value),
+      removeAttribute: (key) => attrs.delete(key) });
+  });
+  const complete = node(), count = { textContent: '' }, bar = { value: 0, max: 4, hidden: false }, wizardError = node();
+  const wizard = node({ hidden: true, querySelectorAll: () => wizardRows,
+    querySelector: (selector) => ({ '[data-cal-wizard-progress]': bar, '[data-cal-wizard-count]': count,
+      '[data-cal-wizard-complete]': complete }[selector]) });
+  function wizardButton(action) {
+    const button = node({ setAttribute: () => {}, focus: () => { document.activeElement = button; } });
+    button.form = { action, hidden: false, addEventListener(event, callback) { assert.equal(event, 'submit'); this.submit = callback; } };
+    return button;
+  }
+  const start = wizardButton('/start'), stop = wizardButton('/stop'), posts = [];
   const center = hasCenter ? node({
+    focus: () => { document.activeElement = center; },
     querySelector: (selector) => ({ '[data-cal-center-event]': centerEvent, '[data-cal-center-resolution]': resolution,
-      '[data-cal-center-aspect]': centerAspect }[selector]),
+      '[data-cal-center-aspect]': centerAspect, '[data-cal-center-wizard]': wizard, '[data-cal-wizard-error]': wizardError,
+      '[data-cal-start-wizard]': start, '[data-cal-stop-wizard]': stop }[selector]),
     querySelectorAll: () => centerPages,
   }) : null;
   const aspectLabel = { textContent: '' };
@@ -403,6 +591,7 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   const aspectTemplate = { content: { firstElementChild: { cloneNode: () => aspectAlert } } };
   const notices = {
     dataset: { calStatusUrl: '/status' },
+    toggleAttribute: () => {},
     parentElement: { querySelector: () => center },
     querySelector: (selector) => ({ '[data-cal-onboarding]': onboarding, '[data-cal-res-alert]': alert,
       '[data-cal-pack-prompt]': packPrompt,
@@ -417,10 +606,17 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
     addEventListener: (event, callback) => { assert.equal(event, 'visibilitychange'); visibilityChanged = callback; },
   };
   runInNewContext(script, {
-    document, AbortController, matchMedia: () => ({ matches: true }),
+    document, AbortController, URLSearchParams, FormData: class extends Map {
+      constructor() { super([['token', 'test-token']]); }
+    }, matchMedia: () => ({ matches: true }),
     setTimeout: (callback, delay) => { assert.equal(delay, 5000); timer = callback; return 1; },
     clearTimeout: () => { timer = undefined; },
-    fetch: async (url) => {
+    fetch: async (url, options) => {
+      if (options.method === 'POST') {
+        assert.equal(options.body.get('token'), 'test-token');
+        posts.push(url);
+        return { ok: Boolean(status), json: async () => ({ ok: true, status }) };
+      }
       assert.equal(url, '/status');
       requests += 1;
       return { ok: true, json: async () => ({ ok: true, status }) };
@@ -434,8 +630,13 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
     assert.equal(typeof timer, 'function');
     await timer();
   }
+  const submit = (button, nextStatus) => {
+    status = nextStatus;
+    return button.form.submit({ preventDefault() {} });
+  };
   return { onboarding, alert, packPrompt, steps, resolution, pending, centerPages, centerAspect, centerEvent, poll, setVisibility,
-    aspectAlert, aspectLabel, pendingCore,
+    aspectAlert, aspectLabel, pendingCore, wizardRows, wizard, wizardError, complete, count, bar, start, stop, posts, submit, center,
+    focused: () => document.activeElement,
     polling: () => Boolean(timer), requests: () => requests };
 }
 
@@ -488,7 +689,10 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   assert.equal(switchedAspect.aspectAlert.isConnected, true);
 
   const center = openPage(false, true);
-  await center.poll({ ...finished, lobby_sizes: [[2560, 1440]], xp_sizes: [[1920, 1080]], lobby_ready: true,
+  const wizardSteps = ['lobby', 'summary', 'xp_hud', 'pack'].map((key, index) => ({ key, current: index === 0, done: false }));
+  const pendingSource = { ratio_source_label: '16:11 还没校准', ratio_source_tone: 'pending', wizard_needed: true };
+  await center.poll({ ...finished, ...pendingSource, wizard_steps: wizardSteps,
+    lobby_sizes: [[2560, 1440]], xp_sizes: [[1920, 1080]], lobby_ready: true,
     hud_sizes: [[1920, 1080], [2560, 1440]], pack_reward_sizes: [], last_event: '已保存大厅校准',
     pack_single_ready: true, pack_reward_ready: false, pack_reward_missing: ['奖励货币'],
     detected_aspect_label: '16:11', official_aspect_supported: false });
@@ -503,16 +707,49 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
   assert.equal(reward.detail.textContent, '缺：奖励货币');
   assert.equal(reward.detail.title, '缺：奖励货币');
   assert.equal(reward.detail.hidden, false);
-  assert.equal(center.centerAspect.textContent, '非官方比例 16:11');
+  assert.equal(center.centerAspect.textContent, '16:11 还没校准');
+  assert.equal(center.centerAspect.parentElement.dataset.ratioTone, 'pending');
   assert.equal(center.centerEvent.textContent, '已保存大厅校准');
-  await center.poll({ ...finished, detected_aspect_label: '16:9', official_aspect_supported: true,
-    pack_single_ready: true, pack_reward_ready: true, pack_reward_missing: [] });
+  assert.equal(center.count.textContent, '0 / 4');
+  assert.equal(center.bar.hidden, true);
+  assert.equal(center.start.form.hidden, false);
+  const official = { ...finished, ratio_source_label: '官方（16:9）', ratio_source_tone: 'official',
+    wizard_needed: false, pack_single_ready: true, pack_reward_ready: true, pack_reward_missing: [], wizard_steps: wizardSteps };
+  await center.poll(official);
   assert.equal(reward.badge.textContent, '已校准');
   assert.equal(reward.classList.has('is-ready'), true);
   assert.equal(reward.detail.hidden, true);
   assert.equal(reward.detail.title, '');
-  assert.equal(center.centerAspect.textContent, '官方已适配');
-  assert.equal(center.centerAspect.classList.has('is-ready'), true);
+  assert.equal(center.centerAspect.textContent, '官方（16:9）');
+  assert.equal(center.centerAspect.parentElement.dataset.ratioTone, 'official');
+  assert.equal(center.wizard.hidden, true);
+  assert.equal(center.start.form.hidden, true);
+  await center.submit(center.start, null);
+  assert.match(center.wizardError.textContent, /没能开启/);
+  const activeZero = { ...pendingSource, ...finished, guided_calibration_active: true, wizard_steps: wizardSteps };
+  await center.submit(center.start, activeZero);
+  assert.equal(center.count.textContent, '0 / 4');
+  assert.equal(center.bar.hidden, true);
+  const active = { ...activeZero,
+    wizard_steps: wizardSteps.map((step, index) => ({ ...step, done: index === 0, current: index === 1 })) };
+  await center.poll(active);
+  assert.equal(center.wizardError.hidden, true);
+  assert.equal(center.wizard.hidden, false);
+  assert.equal(center.start.disabled, true);
+  assert.equal(center.focused(), center.stop);
+  assert.equal(center.count.textContent, '1 / 4');
+  assert.equal(center.bar.hidden, false);
+  assert.equal(center.bar.value, 1);
+  assert.equal(center.wizardRows[0].check.hidden, false);
+  assert.equal(center.wizardRows[1].attrs.get('aria-current'), 'step');
+  await center.poll({ ...official, guided_calibration_active: false, wizard_completed: true,
+    wizard_steps: wizardSteps.map((step) => ({ ...step, done: true, current: false })) });
+  assert.equal(center.wizard.hidden, true);
+  assert.equal(center.start.form.hidden, true);
+  assert.equal(center.focused(), center.center);
+  await center.submit(center.stop, official);
+  assert.deepEqual(center.posts, ['/start', '/start', '/stop']);
+  assert.equal(center.wizard.hidden, true);
   assert.equal(center.polling(), true);
   center.setVisibility('hidden');
   assert.equal(center.polling(), false);
@@ -592,6 +829,146 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
                 self.assertEqual(response.status_code, 200)
                 if name.endswith(".js"):
                     self.assertNotRegex(response.get_data(as_text=True), r"\.innerHTML\s*(?:\+?=)(?!=)")
+
+    @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
+    def test_clipboard_and_annotated_canvas_download_without_overlap(self):
+        script = r"""
+import assert from 'node:assert/strict';
+
+function element() {
+  const attrs = new Map(), events = new Map(), children = [];
+  return {
+    dataset: {}, style: {}, events, children, clientWidth: 600, clientHeight: 350,
+    classList: { toggle() {}, add() {} },
+    setAttribute: (key, value) => attrs.set(key, value), getAttribute: (key) => attrs.get(key),
+    querySelectorAll: () => [], append: (...items) => children.push(...items),
+    replaceChildren: (...items) => children.splice(0, children.length, ...items),
+    addEventListener: (event, callback) => events.set(event, callback),
+    get options() { return children; },
+  };
+}
+
+const elements = new Map(), downloads = [], drawings = [], requests = [], objectUrls = [], revoked = [];
+const ui = (key) => {
+  if (!elements.has(key)) elements.set(key, element());
+  return elements.get(key);
+};
+const base = 'http://localhost:5000';
+globalThis.location = new URL(base);
+globalThis.window = element();
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.URL.createObjectURL = (blob) => {
+  const url = `blob:mock/${objectUrls.length + 1}`;
+  objectUrls.push([url, blob]);
+  return url;
+};
+globalThis.URL.revokeObjectURL = (url) => revoked.push(url);
+globalThis.document = {
+  ...element(),
+  getElementById: (id) => ui(id.replace('ui-cal-', '')),
+  createElementNS: () => element(),
+  createElement: (tag) => {
+    if (tag === 'canvas') return canvas;
+    const item = element();
+    if (tag === 'a') item.click = () => downloads.push([item.href, item.download]);
+    return item;
+  },
+};
+const context = {
+  measureText: (text) => ({ width: [...text].length * 10 }),
+};
+for (const name of ['drawImage', 'strokeRect', 'fillRect', 'fillText']) {
+  context[name] = (...args) => drawings.push([name, ...args]);
+}
+const canvas = {
+  getContext: (type) => (assert.equal(type, '2d'), context),
+  toBlob: (callback, type) => callback(new Blob(['annotated'], { type })),
+};
+const screenshot = new File(['screenshot'], 'clipboard.png', { type: 'image/png' });
+const routes = { upload: '/image/upload', testAll: '/test-all' };
+const boxes = {
+  banner: { label: '横幅', pixel_roi: [40, 2, 120, 30] },
+  kda: { label: '击杀/助攻/击倒', pixel_roi: [748, 404, 180, 42] },
+  damage: { label: '伤害', pixel_roi: [748, 472, 180, 46] },
+  survival_time: { label: '生存时间', pixel_roi: [748, 543, 180, 45] },
+  revives: { label: '急救次数', pixel_roi: [748, 613, 180, 40] },
+  respawns: { label: '重生次数', pixel_roi: [748, 683, 180, 40] },
+};
+ui('bootstrap').textContent = JSON.stringify({
+  token: 'evo-token', urls: routes, pageTypes: [['summary', '战绩总结页', true]],
+  languages: [['en', 'English']],
+  summaryFields: Object.entries(boxes).map(([name, { label }]) => ({ name, label })),
+  packFields: [], extraPageFields: {}, profiles: [], recentMatches: [],
+});
+ui('page-type').value = 'summary';
+ui('language').value = 'en';
+ui('aspect').value = 'auto';
+globalThis.fetch = async (url, { method, body }) => {
+  requests.push(url);
+  assert.equal(method, 'POST');
+  assert.equal(body.get('token'), 'evo-token');
+  assert.equal(body.get('page_type'), 'summary');
+  const data = { ok: true };
+  if (url === routes.upload) {
+    assert.equal(body.get('file').name, screenshot.name);
+    Object.assign(data, { width: 1920, height: 1080, image_id: 'image', url: '/image/id', profiles: [],
+      content_rect: [0, 0, 1920, 1080], official_boxes: boxes });
+  } else {
+    assert.equal(url, routes.testAll);
+    data.result = { ok: true, fields: { damage: { status: 'ok', value: 1824, display_value: '1,824' } } };
+  }
+  return { ok: true, json: async () => data };
+};
+await import('./panel/static/ui_calibration.js');
+const paste = document.events.get('paste');
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+let prevented = 0;
+const preventDefault = () => prevented++;
+paste({ clipboardData: { items: [{ type: 'text/plain' }] }, preventDefault });
+assert.equal(prevented, 0);
+assert.equal(requests.length, 0);
+assert.equal(ui('save-annotated').disabled, true);
+paste({ clipboardData: { items: [{ type: 'image/png', getAsFile: () => screenshot }] }, preventDefault });
+await settle();
+assert.equal(prevented, 1);
+assert.deepEqual(requests, [routes.upload]);
+assert.equal(ui('save-annotated').disabled, true);
+Object.assign(ui('image'), { complete: true, naturalWidth: 1920, naturalHeight: 1080 });
+ui('image').events.get('load')();
+assert.equal(ui('save-annotated').disabled, false);
+ui('test-all').events.get('click')();
+await settle();
+ui('save-annotated').events.get('click')();
+await settle();
+assert.deepEqual(requests, [routes.upload, routes.testAll]);
+assert.equal(canvas.width, 1920);
+assert.equal(canvas.height, 1080);
+assert.deepEqual(drawings[0], ['drawImage', ui('image'), 0, 0]);
+assert.equal(drawings.filter(([action]) => action === 'strokeRect').length, 12);
+const labelRects = drawings.filter(([action]) => action === 'fillRect').map(([, ...rect]) => rect);
+const texts = drawings.filter(([action]) => action === 'fillText').map(([, text]) => text);
+assert.equal(labelRects.length, 6);
+assert.ok(texts.includes('伤害: 1,824'));
+assert.ok(texts.includes('横幅: —'));
+const overlap = (a, b) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) *
+  Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+const boxRects = Object.values(boxes).map(({ pixel_roi }) => pixel_roi);
+for (let i = 0; i < labelRects.length; i++) {
+  for (const boxRect of boxRects) assert.equal(overlap(labelRects[i], boxRect), 0);
+  for (let j = i + 1; j < labelRects.length; j++) assert.equal(overlap(labelRects[i], labelRects[j]), 0);
+}
+assert.equal(objectUrls.length, 1);
+assert.equal(objectUrls[0][1].type, 'image/png');
+assert.equal(downloads.length, 1);
+assert.equal(downloads[0][0], objectUrls[0][0]);
+assert.match(downloads[0][1], /^summary_1920x1080_\d{8}_\d{6}\.png$/);
+assert.match(ui('status').textContent, /标注图已生成/);
+assert.equal(revoked.length, 0);
+await new Promise((resolve) => setTimeout(resolve, 1050));
+assert.deepEqual(revoked, [objectUrls[0][0]]);
+"""
+        done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
 
     @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
     def test_javascript_math(self):
@@ -796,6 +1173,268 @@ assert.equal(calibrationHistory.redo().readings.get('damage'), 1250);
             self.assertTrue(Path(executor.call_args.args[0]["image_path"]).parent.samefile(self.workspace))
         with patch("panel_ui_calibration.run_worker", side_effect=subprocess.TimeoutExpired("worker", 60)):
             self.assertEqual(self.post("/test-field", **data).status_code, 504)
+
+    def _run_with_timeout(self, fn, timeout=1.5):
+        box = {}
+
+        def target():
+            try:
+                box["value"] = fn()
+            except BaseException as exc:
+                box["error"] = exc
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            return None, thread
+        if "error" in box:
+            raise box["error"]
+        return box["value"], thread
+
+    def test_calibration_worker_does_not_block_preview_upload_and_test(self):
+        """自动校准子进程阻塞时，并发预览、上传和单框试读都能及时返回 200。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, language="en"))
+        worker_entered = threading.Event()
+        release_worker = threading.Event()
+
+        def fake_worker(payload, timeout=None):
+            if payload["action"] == "auto_calibrate":
+                worker_entered.set()
+                release_worker.wait(timeout=3.0)
+                return {"ok": True, "result": {"mode": "failed", "profile": None, "warnings": []}}
+            return {"ok": True, "result": {"value": "42"}}
+
+        cal_box = {}
+
+        def run_cal():
+            with self.app.test_client() as client:
+                cal_box["resp"] = client.post(
+                    URL + "/auto-calibrate",
+                    data={"token": self.token, "image_id": uploaded["image_id"],
+                          "page_type": "summary", "language": "en"},
+                )
+
+        with patch.dict(self.app.config, UI_CAL_WORKER=fake_worker):
+            cal_thread = threading.Thread(target=run_cal, daemon=True)
+            cal_thread.start()
+            blocked_threads = []
+            try:
+                self.assertTrue(worker_entered.wait(timeout=3.0))
+
+                def do_preview():
+                    with self.app.test_client() as client:
+                        resp = client.get(uploaded["url"])
+                        status, mimetype, body = resp.status_code, resp.mimetype, resp.get_data()
+                        resp.close()
+                        return status, mimetype, body
+
+                def do_upload():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/image/upload",
+                            data={"token": self.token, "page_type": "custom",
+                                  "file": (io.BytesIO(raw), "concurrent.png")},
+                        )
+                        return resp.status_code, resp.json
+
+                def do_test():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/test-field",
+                            data={"token": self.token, "image_id": uploaded["image_id"],
+                                  "page_type": "custom", "field_name": "custom",
+                                  "pixel_roi": "[0, 0, 20, 20]"},
+                        )
+                        return resp.status_code, resp.json
+
+                preview_res, t1 = self._run_with_timeout(do_preview)
+                upload_res, t2 = self._run_with_timeout(do_upload)
+                test_res, t3 = self._run_with_timeout(do_test)
+                blocked_threads.extend((t1, t2, t3))
+            finally:
+                release_worker.set()
+                cal_thread.join(timeout=5.0)
+                for thread in blocked_threads:
+                    thread.join(timeout=2.0)
+
+        self.assertIsNotNone(preview_res, "自动校准阻塞了并发预览")
+        self.assertEqual(preview_res[:2], (200, "image/png"))
+        self.assertTrue(preview_res[2])
+        self.assertIsNotNone(upload_res, "自动校准阻塞了并发上传")
+        self.assertEqual(upload_res[0], 200)
+        self.assertIs(upload_res[1]["ok"], True)
+        self.assertIsNotNone(test_res, "自动校准阻塞了并发试读")
+        self.assertEqual(test_res[0], 200)
+        self.assertIs(test_res[1]["ok"], True)
+        self.assertEqual(cal_box["resp"].status_code, 200)
+        self.assertIs(cal_box["resp"].json["ok"], True)
+
+    def test_slow_upload_stream_does_not_block_preview_and_test(self):
+        """慢速上传读取流阻塞时，并发预览、试读和另一张上传都能及时返回 200。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, page_type="custom"))
+        stream_entered = threading.Event()
+        release_stream = threading.Event()
+
+        class SlowBytesIO(io.BytesIO):
+            def read(self, size=-1):
+                stream_entered.set()
+                release_stream.wait(timeout=3.0)
+                return super().read(size)
+
+        base_request_class = self.app.request_class
+
+        class SlowUploadRequest(base_request_class):
+            def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+                if filename == "slow.png":
+                    return SlowBytesIO()
+                return super()._get_file_stream(total_content_length, content_type, filename, content_length)
+
+        slow_box = {}
+
+        def run_slow_upload():
+            with self.app.test_client() as client:
+                resp = client.post(
+                    URL + "/image/upload",
+                    data={"token": self.token, "page_type": "custom",
+                          "file": (io.BytesIO(raw), "slow.png")},
+                )
+                slow_box["result"] = (resp.status_code, resp.json)
+
+        fast_worker = Mock(return_value={"ok": True, "result": {"value": "42"}})
+        with patch.object(self.app, "request_class", SlowUploadRequest), \
+                patch.dict(self.app.config, UI_CAL_WORKER=fast_worker):
+            slow_thread = threading.Thread(target=run_slow_upload, daemon=True)
+            slow_thread.start()
+            blocked_threads = []
+            try:
+                self.assertTrue(stream_entered.wait(timeout=3.0))
+
+                def do_preview():
+                    with self.app.test_client() as client:
+                        resp = client.get(uploaded["url"])
+                        status, mimetype = resp.status_code, resp.mimetype
+                        resp.close()
+                        return status, mimetype
+
+                def do_test():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/test-field",
+                            data={"token": self.token, "image_id": uploaded["image_id"],
+                                  "page_type": "custom", "field_name": "custom",
+                                  "pixel_roi": "[0, 0, 20, 20]"},
+                        )
+                        return resp.status_code, resp.json
+
+                def do_fast_upload():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/image/upload",
+                            data={"token": self.token, "page_type": "custom",
+                                  "file": (io.BytesIO(raw), "fast.png")},
+                        )
+                        return resp.status_code, resp.json
+
+                preview_res, t1 = self._run_with_timeout(do_preview)
+                test_res, t2 = self._run_with_timeout(do_test)
+                upload_res, t3 = self._run_with_timeout(do_fast_upload)
+                blocked_threads.extend((t1, t2, t3))
+            finally:
+                release_stream.set()
+                slow_thread.join(timeout=5.0)
+                for thread in blocked_threads:
+                    thread.join(timeout=2.0)
+
+        self.assertIsNotNone(preview_res, "慢速上传阻塞了并发预览")
+        self.assertEqual(preview_res, (200, "image/png"))
+        self.assertIsNotNone(test_res, "慢速上传阻塞了并发试读")
+        self.assertEqual(test_res[0], 200)
+        self.assertIs(test_res[1]["ok"], True)
+        self.assertIsNotNone(upload_res, "慢速上传阻塞了另一张并发上传")
+        self.assertEqual(upload_res[0], 200)
+        self.assertIs(upload_res[1]["ok"], True)
+        self.assertEqual(slow_box["result"][0], 200)
+        self.assertIs(slow_box["result"][1]["ok"], True)
+
+    def test_workspace_permission_error_pinning_and_stale_tmp_cleanup(self):
+        """Windows 读图 PermissionError 返回 404，校准中截图不被淘汰，陈旧 .tmp 会被清理。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, language="en"))
+        image_id = uploaded["image_id"]
+
+        # Windows 读图或发图并发删改触发 PermissionError 时返回 404 而非 500
+        with patch.object(panel_ui_calibration.Image, "open", side_effect=PermissionError("locked")):
+            resp = self.post("/test-field", image_id=image_id, page_type="custom",
+                             field_name="custom", pixel_roi="[0, 0, 20, 20]")
+            self.assertEqual(resp.status_code, 404)
+            self.assertIs(resp.json["ok"], False)
+            cal_resp = self.post("/auto-calibrate", image_id=image_id, page_type="summary", language="en")
+            self.assertEqual(cal_resp.status_code, 404)
+            self.assertIs(cal_resp.json["ok"], False)
+        with patch.object(panel_ui_calibration, "send_file", side_effect=PermissionError("locked")):
+            img_resp = self.client.get(uploaded["url"])
+            self.assertEqual(img_resp.status_code, 404)
+            self.assertIs(img_resp.json["ok"], False)
+
+        # 校准期间上传超过 WORKSPACE_LIMIT 的新截图不会淘汰正在校准的截图
+        worker_entered = threading.Event()
+        release_worker = threading.Event()
+
+        def fake_worker(payload, timeout=None):
+            worker_entered.set()
+            release_worker.wait(timeout=3.0)
+            return {"ok": True, "result": {"mode": "failed", "profile": None, "warnings": []}}
+
+        cal_box = {}
+
+        def run_cal():
+            with self.app.test_client() as client:
+                cal_box["resp"] = client.post(
+                    URL + "/auto-calibrate",
+                    data={"token": self.token, "image_id": image_id,
+                          "page_type": "summary", "language": "en"},
+                )
+
+        workspace = panel_ui_calibration._workspace()
+        pinned_path = workspace / f"{image_id}.png"
+        with patch.dict(self.app.config, UI_CAL_WORKER=fake_worker):
+            cal_thread = threading.Thread(target=run_cal, daemon=True)
+            cal_thread.start()
+            try:
+                self.assertTrue(worker_entered.wait(timeout=3.0))
+                for _ in range(panel_ui_calibration.WORKSPACE_LIMIT):
+                    self.result(self.upload(raw, page_type="custom"))
+                self.assertTrue(pinned_path.exists(), "正在校准的截图被并发上传淘汰")
+            finally:
+                release_worker.set()
+                cal_thread.join(timeout=5.0)
+        self.assertEqual(cal_box["resp"].status_code, 200)
+        # 校准结束后再上传新图应按容量上限正常淘汰最早的截图
+        self.result(self.upload(raw, page_type="custom"))
+        self.assertFalse(pinned_path.exists(), "校准结束后最旧截图未被正常淘汰")
+
+        # 清理残留的陈旧 tmp 文件 保留正在写入的新 tmp 和非暂存命名文件
+        stale_tmp = workspace / f".{'a' * 24}.{'1' * 8}.tmp"
+        fresh_tmp = workspace / f".{'b' * 24}.{'2' * 8}.tmp"
+        other_tmp = workspace / ".other.tmp"
+        for item in (stale_tmp, fresh_tmp, other_tmp):
+            item.write_bytes(b"tmp")
+        old_ts = time.time() - panel_ui_calibration._STALE_TEMP_SECONDS - 60
+        os.utime(stale_tmp, (old_ts, old_ts))
+        os.utime(other_tmp, (old_ts, old_ts))
+        self.result(self.upload(raw, page_type="custom"))
+        self.assertFalse(stale_tmp.exists(), "陈旧的暂存 .tmp 未被清理")
+        self.assertTrue(fresh_tmp.exists(), "刚创建的 .tmp 不应被误删")
+        self.assertTrue(other_tmp.exists(), "非暂存命名的 .tmp 不应被误删")
 
     def test_assisted_calibration_and_manual_save(self):
         """合成测试图经真实子进程检测黑边，仅伤害框待微调，修正后可试读并保存。"""

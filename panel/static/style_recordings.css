@@ -1,6 +1,8 @@
 /* 录像页。由 style.css 引入（@import），顺序见那里。 */
 /* ---------- 录像页（recordings.html、recordings_watch.html；panel_recordings.py，2026-11-20） ---------- */
 .rec-head-side { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+/* 标题和刷新按钮一块：右边那组按钮换到下一行时，刷新留在标题这一行的最右边 */
+.rec-head-title { flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .rec-empty p { margin: 0; }
 /* 录哪个播放设备（设置页，2026-12-02）：设备名字很长，下拉框会把左边的说明挤成一窄条——这一行上下排，说明占满一行，下拉框放下面、跟着内容区宽 */
 /* 麦克风设备（2026-12-05，反馈版 #19）一样 */

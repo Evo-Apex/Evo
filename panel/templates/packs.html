@@ -4,7 +4,8 @@
 
 {% macro list_url(kind=pack_type, filter=record_filter, p=1, opened=none) -%}
 {{ url_for('packs.page', type=kind, pending='1' if filter == 'pending' else none,
-           heirloom='1' if filter == 'heirloom' else none, page=p if p > 1 else none, open=opened) }}
+           heirloom='1' if filter == 'heirloom' else none,
+           unowned='1' if filter == 'unowned' else none, page=p if p > 1 else none, open=opened) }}
 {%- endmacro %}
 
 {% macro fields(quantity=none, selected=none, heirloom=false) -%}
@@ -48,10 +49,33 @@
 </section>
 
 {% if summary.pending_count %}
-<a class="banner-warn" href="{{ list_url(kind=none, filter='pending') }}">
+<a class="banner-warn" href="{{ list_url(kind=none, filter='pending') }}" data-pack-review
+   data-pending-url="{{ url_for('packs.pending') }}" aria-haspopup="dialog">
   <strong>有 <span class="num">{{ summary.pending_count }}</span> 次开箱待核对</strong>
   <span class="push-right">查看待核对 →</span>
 </a>
+{% endif %}
+
+{% if unowned_count and account_view.accounts|length >= 2 %}
+<div class="banner-info unowned-banner" role="status">
+  <span class="grow">有 <strong class="num">{{ unowned_count }}</strong> 次未归属开箱记录（不计入任何账号的保底进度）</span>
+  {% if not only_unowned %}
+  <a class="btn" href="{{ list_url(kind=none, filter='unowned') }}">查看未归属</a>
+  {% else %}
+  <a class="btn" href="{{ list_url(kind=none, filter='all') }}">返回当前账号</a>
+  {% endif %}
+  <form method="post" action="{{ url_for('packs.claim_unowned') }}" class="inline-claim"
+        onsubmit="return confirm('确定把全部 {{ unowned_count }} 次未归属开箱记录认领到所选游戏账号吗？')">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+    <select name="account" aria-label="认领到哪个游戏账号">
+      {% for a in account_view.accounts %}
+      <option value="{{ a.id }}"{{ ' selected' if a.id == default_claim_id }}>{{ a.display_name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-primary">一键认领全部</button>
+  </form>
+</div>
 {% endif %}
 
 <div class="packs-top">
@@ -125,7 +149,7 @@
   <div class="card-head">
     <h2>开箱记录</h2>
     <div class="seg" aria-label="筛选开箱记录">
-      {% for filter, label in [('all', '全部'), ('pending', '待核对'), ('heirloom', '传家宝')] %}
+      {% for filter, label in [('all', '全部'), ('pending', '待核对'), ('heirloom', '传家宝')] + ([('unowned', '未归属')] if unowned_count or only_unowned else []) %}
       <a href="{{ list_url(filter=filter) }}"{% if record_filter == filter %} class="on" aria-current="true"{% endif %}>{{ label }}</a>
       {% endfor %}
     </div>
@@ -186,6 +210,19 @@
                 {{ fields(batch.quantity, batch.pack_type, batch.heirloom) }}
               </form>
               <div class="actions">
+                {% if batch.account_id is none and account_view.accounts %}
+                <form method="post" action="{{ url_for('packs.claim_unowned') }}" class="inline-claim">
+                  <input type="hidden" name="token" value="{{ token }}">
+                  <input type="hidden" name="next" value="{{ list_url(p=page) }}">
+                  <input type="hidden" name="batch_id" value="{{ batch.batch_id }}">
+                  <select name="account" aria-label="将本次开箱认领到哪个游戏账号">
+                    {% for a in account_view.accounts %}
+                    <option value="{{ a.id }}"{{ ' selected' if a.id == default_claim_id }}>{{ a.display_name }}</option>
+                    {% endfor %}
+                  </select>
+                  <button type="submit" class="btn">认领这次</button>
+                </form>
+                {% endif %}
                 <form method="post" action="{{ url_for('packs.delete', batch_id=batch.batch_id) }}"
                       onsubmit="return confirm('确定删除这次开箱记录吗？删除后无法恢复。')">
                   <input type="hidden" name="token" value="{{ token }}">
@@ -228,6 +265,93 @@
     </div>
   </form>
 </dialog>
+<dialog id="pack-review-dialog" class="dialog card packs-review-dialog" aria-labelledby="pack-review-title"
+        data-edit-url="{{ url_for('packs.edit', batch_id=0) }}"
+        data-delete-url="{{ url_for('packs.delete', batch_id=0) }}"
+        data-bulk-url="{{ url_for('packs.bulk_confirm') }}">
+  <div class="packs-review-shell">
+    <header class="packs-review-head">
+      <div>
+        <span class="packs-review-progress" id="pack-review-progress" role="status"></span>
+        <h2 id="pack-review-title">核对开箱记录</h2>
+      </div>
+      <button type="button" class="icon-btn packs-review-close" data-pack-review-close aria-label="关闭">×</button>
+    </header>
+
+    <section class="packs-review-bulk" id="pack-review-bulk" hidden>
+      <span id="pack-review-bulk-label"></span>
+      <select id="pack-review-bulk-type" aria-label="统一箱型">
+        <option value="__unset__" selected>选择箱型</option>
+        {% for kind in type_options %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
+        <option value="">自定义活动箱…</option>
+      </select>
+      <input id="pack-review-bulk-custom" type="text" aria-label="自定义活动箱名称"
+             placeholder="活动箱名称" hidden>
+      <button type="button" class="btn" id="pack-review-bulk-confirm">批量确认</button>
+    </section>
+
+    <p class="packs-review-error" id="pack-review-error" role="alert" hidden></p>
+    <div class="packs-review-body">
+      <div class="packs-review-receipts">
+        {% for kind, label in [('qty', '数量截图'), ('reward', '奖励截图')] %}
+        <div class="packs-review-receipt" data-review-receipt="{{ kind }}">
+          <a class="packs-shot" href="" data-pack-review-shot data-shot-label="{{ label }}"
+             aria-haspopup="dialog" hidden>
+            <img alt="">
+            <span class="evidence-title">{{ label }}</span>
+          </a>
+          <div class="evidence-empty">暂无{{ label }}</div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <form id="pack-review-form" class="packs-review-form" method="post">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="expected_heirloom">
+        <div class="packs-review-meta">
+          <div><span>开箱时间</span><strong class="num" id="pack-review-time"></strong></div>
+          <div id="pack-review-player-row" hidden><span>账号</span><strong id="pack-review-player"></strong></div>
+        </div>
+        <p class="packs-review-reason" id="pack-review-reason" hidden></p>
+        <div class="form-grid packs-fields" data-pack-fields>
+          <label class="field">
+            数量
+            <input class="num" id="pack-review-quantity" type="number" name="quantity"
+                   min="1" max="9999" step="1" required>
+          </label>
+          <label class="field">
+            箱型
+            <select id="pack-review-type" name="pack_type">
+              <option value="{{ unknown_type }}">{{ unknown_type }}</option>
+              {% for kind in type_options %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
+              <option value="">自定义活动箱…</option>
+            </select>
+          </label>
+          <label class="field packs-custom" hidden>
+            活动箱名称
+            <input id="pack-review-custom" type="text" name="custom_type" disabled>
+          </label>
+        </div>
+        <label class="check packs-heirloom-check">
+          <input id="pack-review-heirloom" type="checkbox" name="heirloom" value="1">
+          开出传家宝碎片
+        </label>
+      </form>
+    </div>
+
+    <footer class="packs-review-actions">
+      <div class="packs-review-nav">
+        <button type="button" class="btn" id="pack-review-prev">← 上一条</button>
+        <button type="button" class="btn" id="pack-review-next">下一条 →</button>
+        <a href="{{ list_url(kind=none, filter='pending') }}">在列表查看 →</a>
+      </div>
+      <div class="packs-review-save">
+        <button type="button" class="btn" id="pack-review-delete">删除这次</button>
+        <button type="submit" form="pack-review-form" class="btn btn-primary">确认这次</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
 <dialog id="pack-shot-dialog" class="dialog card packs-shot-dialog" aria-labelledby="pack-shot-title">
   <div class="dialog-body">
     <div class="card-head">
@@ -246,10 +370,265 @@
     const manualNext = manual.querySelector('input[name="next"]');
     const shot = document.getElementById("pack-shot-dialog");
     const shotImage = shot.querySelector("img");
+    const reviewBanner = document.querySelector("[data-pack-review]");
+    const review = document.getElementById("pack-review-dialog");
+    const reviewBody = review.querySelector(".packs-review-body");
+    const reviewClose = review.querySelector("[data-pack-review-close]");
+    const reviewList = review.querySelector(".packs-review-nav a");
+    const reviewForm = document.getElementById("pack-review-form");
+    const token = reviewForm.elements.token.value;
+    const reviewProgress = document.getElementById("pack-review-progress");
+    const reviewTime = document.getElementById("pack-review-time");
+    const reviewPlayerRow = document.getElementById("pack-review-player-row");
+    const reviewPlayer = document.getElementById("pack-review-player");
+    const reviewReason = document.getElementById("pack-review-reason");
+    const reviewQuantity = document.getElementById("pack-review-quantity");
+    const reviewType = document.getElementById("pack-review-type");
+    const reviewCustom = document.getElementById("pack-review-custom");
+    const reviewHeirloom = document.getElementById("pack-review-heirloom");
+    const reviewError = document.getElementById("pack-review-error");
+    const reviewBulk = document.getElementById("pack-review-bulk");
+    const reviewBulkLabel = document.getElementById("pack-review-bulk-label");
+    const reviewBulkType = document.getElementById("pack-review-bulk-type");
+    const reviewBulkCustom = document.getElementById("pack-review-bulk-custom");
+    const reviewBulkConfirm = document.getElementById("pack-review-bulk-confirm");
+    const reviewDelete = document.getElementById("pack-review-delete");
+    const reviewSubmit = review.querySelector('button[type="submit"][form="pack-review-form"]');
+    const reviewPrev = document.getElementById("pack-review-prev");
+    const reviewNext = document.getElementById("pack-review-next");
     const table = document.querySelector(".packs-table");
     const inApp = document.documentElement.classList.contains("in-app");
     const scroller = inApp ? document.body : document.scrollingElement;
     let latestToggle = 0;
+    let reviewItems = [];
+    let reviewIndex = 0;
+    let reviewDirty = false;
+    let reviewBusy = false;
+    let reviewLoading = false;
+    let reviewRequestSeq = 0;
+    let reviewTotal = 0;
+    let reviewHasMore = false;
+    let reviewDone = "";  // 批量确认了几条，写在进度前面，点下一步就清掉
+
+    function bulkItems() {
+      return reviewItems.filter(item => item.quantity >= 1).slice(0, {{ bulk_limit }});
+    }
+
+    function updateReviewControls() {
+      const disabled = reviewBusy || reviewLoading || !reviewItems.length;
+      reviewClose.disabled = reviewBusy;
+      reviewList.setAttribute("aria-disabled", String(reviewBusy));
+      reviewBody.inert = reviewBulk.inert = reviewBusy;
+      reviewSubmit.disabled = reviewDelete.disabled = reviewBulkConfirm.disabled = disabled;
+      reviewPrev.disabled = disabled || reviewIndex === 0;
+      reviewNext.disabled = disabled || (!reviewHasMore && reviewIndex === reviewItems.length - 1);
+      const count = bulkItems().length;
+      const more = reviewHasMore || reviewItems.filter(item => item.quantity >= 1).length > count;
+      reviewBulk.hidden = count < 2;
+      reviewBulkLabel.textContent = (more ? "前 " : "") + count + " 条有数量的都记成";
+      const progress = reviewItems.length ? "第 " + (reviewIndex + 1) + " 条 / 共 " + reviewTotal + " 条" : "暂无待核对记录";
+      reviewProgress.textContent = reviewBusy ? "正在提交…" : reviewLoading ? "正在加载…" : reviewDone + progress;
+    }
+
+    function resetBulk() {
+      reviewBulkType.selectedIndex = 0;
+      reviewBulkCustom.value = "";
+      reviewBulkCustom.hidden = true;
+    }
+
+    function recordUrl(template, batchId) {
+      return template.replace("/0/", "/" + batchId + "/");
+    }
+
+    function showReviewError(message) {
+      reviewError.textContent = message || "操作失败，请重试。";
+      reviewError.hidden = false;
+    }
+
+    function clearReviewError() {
+      reviewError.textContent = "";
+      reviewError.hidden = true;
+    }
+
+    function renderReceipt(kind, url, other) {
+      const slot = review.querySelector('[data-review-receipt="' + kind + '"]');
+      slot.hidden = !url && Boolean(other);  // 连开的单包只有奖励截图：整块让给它，看得清是什么箱子
+      const link = slot.querySelector("a");
+      const image = link.querySelector("img");
+      const empty = slot.querySelector(".evidence-empty");
+      link.hidden = !url;
+      empty.hidden = Boolean(url);
+      if (url) {
+        link.href = url;
+        image.src = url;
+      } else {
+        link.removeAttribute("href");
+        image.removeAttribute("src");
+      }
+    }
+
+    function renderReview(message = "") {
+      reviewBody.hidden = !reviewItems.length;
+      if (message) showReviewError(message);
+      else clearReviewError();
+      if (!reviewItems.length) {
+        updateReviewControls();
+        if (!message) review.close();
+        return;
+      }
+      reviewIndex = Math.max(0, Math.min(reviewIndex, reviewItems.length - 1));
+      const item = reviewItems[reviewIndex];
+      reviewTime.textContent = item.recorded_at || "—";
+      reviewPlayer.textContent = item.player_name || "";
+      reviewPlayerRow.hidden = !item.player_name;
+      reviewReason.textContent = item.reason || "";
+      reviewReason.hidden = !item.reason;
+      reviewQuantity.value = item.quantity == null ? "" : String(item.quantity);
+      reviewType.value = item.pack_type;
+      const custom = reviewType.selectedIndex < 0;
+      if (custom) reviewType.value = "";
+      reviewCustom.value = custom ? item.pack_type : "";
+      reviewCustom.closest("label").hidden = reviewCustom.disabled = !custom;
+      reviewCustom.required = custom;
+      reviewHeirloom.checked = Boolean(item.heirloom);
+      reviewForm.elements.expected_heirloom.value = item.heirloom ? "1" : "0";
+      reviewForm.action = recordUrl(review.dataset.editUrl, item.batch_id);
+      renderReceipt("qty", item.qty_shot_url, item.reward_shot_url);
+      renderReceipt("reward", item.reward_shot_url, item.qty_shot_url);
+      updateReviewControls();
+      reviewBody.scrollTop = 0;
+      if (item.quantity == null) reviewQuantity.focus({ preventScroll: true });
+      else if (item.pack_type === "{{ unknown_type }}") reviewType.focus({ preventScroll: true });
+      if (reviewHasMore && reviewIndex === reviewItems.length - 1) loadReview({ append: true });
+    }
+
+    async function reviewPage(offset) {
+      const response = await fetch(reviewBanner.dataset.pendingUrl + "?offset=" + offset, {
+        credentials: "same-origin", headers: { "X-Evo-Token": token },
+      });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!Array.isArray(data.items) || data.offset !== offset) throw new Error();
+      return data;
+    }
+
+    async function loadReview({ append = false, message = "", currentId } = {}) {
+      if (reviewLoading) return;
+      reviewLoading = true;
+      const seq = ++reviewRequestSeq;
+      if (message) showReviewError(message);
+      updateReviewControls();
+      try {
+        let data = await reviewPage(append ? reviewItems.length : 0);
+        if (seq !== reviewRequestSeq) return;
+        const items = data.items;
+        // 冲突可能发生在第二页以后，重新取到原位置，优先让玩家核对同一条。
+        while (currentId && data.has_more && data.items.length && items.length <= reviewIndex) {
+          data = await reviewPage(items.length);
+          if (seq !== reviewRequestSeq) return;
+          items.push(...data.items);
+        }
+        reviewLoading = false;
+        reviewTotal = data.pending_count;
+        reviewHasMore = data.has_more;
+        if (append) {
+          // 预加载只追加，不覆盖正在填写的单卡。
+          const loaded = new Set(reviewItems.map(item => item.batch_id));
+          reviewItems.push(...items.filter(item => !loaded.has(item.batch_id)));
+          updateReviewControls();
+          return;
+        }
+        if (!review.open) {
+          if (!items.length) return window.location.reload();
+          review.showModal();
+        }
+        reviewItems = items;
+        const found = reviewItems.findIndex(item => item.batch_id === currentId);
+        if (found >= 0) reviewIndex = found;
+        else if (!currentId) reviewIndex = 0;  // 这条已经不在了就停在原来的位置
+        renderReview(message);
+      } catch {
+        if (seq !== reviewRequestSeq) return;
+        reviewLoading = false;
+        if (!review.open) {
+          window.location.href = reviewBanner.href;
+          return;
+        }
+        if (!append) {
+          reviewItems = [];
+          renderReview(message + "待核对记录加载失败，请关闭后重试。");
+        } else {
+          updateReviewControls();
+          showReviewError("下一页加载失败，请点击下一条重试。");
+        }
+      }
+    }
+
+    // 新填的活动名加进箱型选项，下一条不用再打一遍
+    function rememberType(name) {
+      for (const select of [reviewType, reviewBulkType]) {
+        if (!name || Array.from(select.options).some(option => option.value === name)) continue;
+        select.add(new Option(name, name), select.options.length - 1);
+      }
+    }
+
+    function removeReviewed(ids, warning) {
+      const removed = new Set(ids);
+      reviewItems = reviewItems.filter(item => !removed.has(item.batch_id));
+      reviewTotal -= removed.size;
+      if (!reviewItems.length && (reviewHasMore || reviewTotal > 0)) {
+        // 已确认的记录不再占用待核对列表的偏移量。
+        loadReview({ message: warning });
+        return;
+      }
+      renderReview(warning);
+    }
+
+    async function submitReview(url, form) {
+      if (reviewBusy || reviewLoading) return;
+      const currentId = reviewItems[reviewIndex].batch_id;
+      clearReviewError();
+      reviewDone = "";
+      reviewBusy = true;
+      updateReviewControls();
+      let response, data;
+      try {
+        response = await fetch(url, {
+          method: "POST", credentials: "same-origin", headers: { "X-Evo-Fetch": "1" }, body: form,
+        });
+        data = await response.json();
+      } catch {
+        showReviewError("提交失败，请重新加载待核对列表后再试。");
+        return;
+      } finally {
+        reviewBusy = false;
+        updateReviewControls();
+      }
+      const stale = response.status === 409 || response.status === 404;
+      const refresh = stale || data.skipped > 0;
+      if (!refresh && (!response.ok || !data.ok)) {
+        showReviewError(data.error || data.text);
+        return;
+      }
+      reviewDirty = true;
+      if (!review.open) return window.location.reload();
+      if (!stale) rememberType((form.get("custom_type") || "").trim());
+      if (data.confirmed) resetBulk();
+      if (refresh) {
+        const message = stale ? data.error :
+          "已确认 " + data.confirmed + " 条，另有 " + data.skipped + " 条已变更或无数量。";
+        loadReview({ message, currentId });
+      } else {
+        if (data.confirmed) reviewDone = "已确认 " + data.confirmed + " 条 · ";
+        removeReviewed(data.confirmed_ids || [currentId], data.warning);
+      }
+    }
+
+    function openShot(link, title) {
+      document.getElementById("pack-shot-title").textContent = title;
+      shotImage.src = link.href;
+      shot.showModal();
+    }
 
     function revealDetail(detail, row) {
       const top = inApp ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
@@ -266,6 +645,17 @@
     }
 
     document.querySelector("[data-pack-manual]").addEventListener("click", () => manual.showModal());
+
+    reviewBanner?.addEventListener("click", event => {
+      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+          event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (reviewBusy || reviewLoading || review.open) return;
+      reviewDirty = false;
+      reviewDone = "";
+      resetBulk();
+      loadReview();
+    });
 
     const pityToggle = document.getElementById("pity-toggle");
     if (pityToggle) {
@@ -289,9 +679,7 @@
       if (!link) return;
       if (link.matches("[data-pack-shot]")) {
         event.preventDefault();
-        document.getElementById("pack-shot-title").textContent = link.textContent.trim();
-        shotImage.src = link.href;
-        shot.showModal();
+        openShot(link, link.textContent.trim());
         return;
       }
       if (!link.matches(".detail-toggle") || event.defaultPrevented || event.button !== 0 ||
@@ -331,6 +719,113 @@
       } catch {
         if (request === latestToggle) window.location.href = link.href;
       }
+    });
+
+    review.addEventListener("click", event => {
+      if (reviewBusy) {
+        event.preventDefault();
+        return;
+      }
+      const shotLink = event.target.closest("[data-pack-review-shot]");
+      if (shotLink) {
+        event.preventDefault();
+        openShot(shotLink, shotLink.dataset.shotLabel);
+        return;
+      }
+      if (event.target === review) {
+        const rect = review.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) review.close();
+      }
+    });
+    reviewClose.addEventListener("click", () => review.close());
+    review.addEventListener("cancel", event => {
+      if (reviewBusy) event.preventDefault();
+    });
+    review.addEventListener("close", () => {
+      ++reviewRequestSeq;
+      reviewLoading = false;
+      if (reviewDirty) window.location.reload();
+    });
+    reviewPrev.addEventListener("click", () => {
+      if (reviewIndex > 0) {
+        reviewIndex -= 1;
+        reviewDone = "";
+        renderReview();
+      }
+    });
+    reviewNext.addEventListener("click", () => {
+      if (reviewIndex < reviewItems.length - 1) {
+        reviewIndex += 1;
+        reviewDone = "";
+        renderReview();
+      } else if (reviewHasMore) {
+        loadReview({ append: true });
+      }
+    });
+    reviewForm.addEventListener("submit", event => {
+      event.preventDefault();
+      if (reviewBusy || reviewLoading || !reviewItems.length) return;
+      clearReviewError();
+      if (reviewType.value === "{{ unknown_type }}") {
+        showReviewError("请选择箱型，或填写活动箱名称。");
+        reviewType.focus();
+        return;
+      }
+      if (reviewType.value === "" && !reviewCustom.value.trim()) {
+        showReviewError("请填写活动箱名称。");
+        reviewCustom.focus();
+        return;
+      }
+      submitReview(reviewForm.action, new FormData(reviewForm));
+    });
+    reviewDelete.addEventListener("click", () => {
+      if (reviewBusy || reviewLoading) return;
+      if (!confirm("确定删除这次开箱记录吗？删除后无法恢复。")) return;
+      const item = reviewItems[reviewIndex];
+      const form = new FormData();
+      form.append("token", token);
+      submitReview(recordUrl(review.dataset.deleteUrl, item.batch_id), form);
+    });
+    reviewBulkType.addEventListener("change", () => {
+      const custom = reviewBulkType.value === "";
+      reviewBulkCustom.hidden = !custom;
+      if (!custom) reviewBulkCustom.value = "";
+      if (custom) reviewBulkCustom.focus();
+    });
+    reviewBulkConfirm.addEventListener("click", () => {
+      if (reviewBusy || reviewLoading) return;
+      clearReviewError();
+      if (reviewBulkType.selectedIndex === 0) {
+        showReviewError("请先选择箱型。");
+        reviewBulkType.focus();
+        return;
+      }
+      if (reviewBulkType.value === "" && !reviewBulkCustom.value.trim()) {
+        showReviewError("请填写活动箱名称。");
+        reviewBulkCustom.focus();
+        return;
+      }
+      const item = reviewItems[reviewIndex];
+      const changed = reviewQuantity.value !== String(item.quantity ?? "") ||
+        (reviewType.value || reviewCustom.value) !== item.pack_type || reviewHeirloom.checked !== item.heirloom;
+      const rows = bulkItems();
+      const kind = reviewBulkType.value || reviewBulkCustom.value.trim();
+      const heirlooms = rows.filter(row => row.heirloom).length;
+      const names = new Set(rows.map(row => row.player_name).filter(Boolean));
+      // 批量没有撤销：先写清几条、哪段时间、有没有碎片、是不是几个账号的
+      let question = "把这 " + rows.length + " 条都记成「" + kind + "」吗？\n" +
+        rows[rows.length - 1].recorded_at + " 到 " + rows[0].recorded_at;
+      if (names.size > 1) question += "\n有 " + names.size + " 个账号的：" + Array.from(names).join("、");
+      if (heirlooms) question += "\n其中 " + heirlooms + " 条开出传家宝碎片";
+      if (changed) question += "\n当前这条填了还没保存，不会一起存";
+      if (!confirm(question)) return;
+      const form = new FormData();
+      form.append("token", token);
+      form.append("pack_type", reviewBulkType.value);
+      form.append("custom_type", reviewBulkCustom.value.trim());
+      for (const row of rows) form.append("batch_id", row.batch_id);
+      submitReview(review.dataset.bulkUrl, form);
     });
     shot.addEventListener("close", () => shotImage.removeAttribute("src"));
     for (const dialog of [manual, shot]) {

@@ -1,0 +1,37 @@
+<section class="card stats-card" aria-labelledby="h-maps">
+  <div class="card-head"><h2 id="h-maps">地图表现 · 本赛季排位</h2></div>
+  {% if account_view.all %}
+  <div class="stats-empty">切换到一个游戏账号后查看地图表现</div>
+  {% elif map_rows %}
+  {% set metrics = (('avg_rp', '场均 RP', 'rp'), ('top10', '前十率', 'placement'), ('top5', '前五率', 'placement'),
+                    ('avg_damage', '场均伤害', 'damage'), ('avg_kills', '场均击杀', 'kills')) %}
+  <div class="table-wrap">
+    <table class="stats-table maps-table">
+      <thead><tr>
+        <th scope="col">地图</th>
+        <th scope="col" aria-sort="descending">统计局数</th>
+        {% for key, label, sample in metrics %}<th scope="col">{{ label }}</th>{% endfor %}
+        <td class="map-go"></td>
+      </tr></thead>
+      <tbody>
+        {% for m in map_rows %}
+        {% set name = m.name or '地图未知' %}
+        <tr>
+          <th scope="row"><a class="map-match-link" href="{{ url_for('matches', range='season', mode='ranked', map=m.name or unknown_map, stats='1') }}">{{ name }}</a></th>
+          <td class="num">{{ m.games }}</td>
+          {% for key, label, sample in metrics %}
+          <td>
+            <span class="num{% if key == 'avg_rp' %} rp-{{ m.rp_class }}{% endif %}">{{ m[key] }}</span>
+            {% if m.samples[sample] < m.games %}<span class="stats-sub">{{ m.samples[sample] }} 局</span>{% endif %}
+          </td>
+          {% endfor %}
+          <td class="map-go" aria-hidden="true"><svg class="peek-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="stats-empty">本赛季还没有可统计的排位对局</div>
+  {% endif %}
+</section>

@@ -109,15 +109,26 @@ class PackWatcher:
             if not self._seen_chooser and not self._logged_cold_reward:
                 self._logged_cold_reward = True
                 self._pack_log(now, f"本轮采集启动于 {self._started_at:%H:%M:%S}，尚未进入选择页")
-            key = ("reward", screen.page)
+            remaining = screen.remaining if screen.page == "single" else None
+            label = screen.single_label if screen.page == "single" else None
+            key = ("reward", screen.page, label, remaining)
+            if remaining is None and label is None and self._last_trace and self._last_trace[:2] == key[:2]:
+                return
             if key != self._last_trace:
                 self._last_trace = key
                 kind = "多包" if screen.page == "batch" else "单包"
-                self._pack_log(now, f"识别到{kind}奖励页")
+                parts = []
+                if label is not None:
+                    parts.append(label)
+                if remaining is not None:
+                    parts.append(f"剩余 {remaining}")
+                suffix = f"（{'，'.join(parts)}）" if parts else ""
+                self._pack_log(now, f"识别到{kind}奖励页{suffix}")
         elif screen.page == "other" and not had_transition and self._last_trace not in (None, ("other",)):
             self._last_trace = ("other",)
 
-    def update(self, frame, now, player_name=None, *, tick=None, in_match=False, screen=None, season_importing=False):
+    def update(self, frame, now, player_name=None, *, account_id=None, resolve_account=None, tick=None, in_match=False,
+               screen=None, season_importing=False):
         if in_match or screen not in (None, "lobby") or season_importing:
             if self.active:
                 self.counter.interrupt(defer_save=True)
@@ -135,8 +146,10 @@ class PackWatcher:
             batch = self.counter.observe(detected, now.timestamp() if tick is None else tick, frame,
                                          mark_heirloom=lambda batch_id: self._mark_heirloom(batch_id, frame, now))
             if batch is not None:
-                # 奖励稳定后再写，沿用确认这次开箱时认到的账号。
-                self.receipt_info = now, player_name
+                if account_id is None and callable(resolve_account):
+                    account_id = resolve_account()
+                # 奖励稳定后再写 沿用确认这次开箱时认到的账号
+                self.receipt_info = now, player_name, account_id
             self._trace(now, detected, was_chooser, had_transition)
         except (OSError, sqlite3.Error) as err:
             self._pack_log(now, f"保存开箱记录失败：{err}")
@@ -149,14 +162,14 @@ class PackWatcher:
             self._pack_log(now, f"保存开箱记录失败：{err}")
 
     def _save(self, batch, reward_frame, quantity_frame):
-        recorded_at, player_name = self.receipt_info
+        recorded_at, player_name, account_id = self.receipt_info
         with pack_storage.pack_transaction(self.conn):
             qty_shot = save_receipt_webp(quantity_frame, self.folder)
             reward_shot = save_receipt_webp(reward_frame, self.folder)
             batch_id = pack_storage.insert_pack_batch(
                 self.conn, batch.quantity, batch.pack_type, status=batch.status, reason=batch.reason,
                 qty_shot=qty_shot, reward_shot=reward_shot, recorded_at=recorded_at, player_name=player_name,
-                heirloom=batch.heirloom, app_version=APP_VERSION,
+                account_id=account_id, heirloom=batch.heirloom, app_version=APP_VERSION,
             )
         self.saved += 1
         kind = "多包" if batch.kind == "batch" else "单包"

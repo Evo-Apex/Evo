@@ -9,7 +9,8 @@ import secrets
 import stat
 import subprocess
 import sys
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,11 +19,13 @@ from threading import Lock
 from flask import Blueprint, Response, current_app, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 
+import account_store
 import game_aspect
 import game_lang
 import layout
 import paths
 import storage
+from panel_common import match_visible
 from ui_calibration import (
     SUMMARY_FIELDS, SUPPORTED_PAGES, CalibrationProfile, CalibrationValidationError, ProfileStore, RoiResolver,
     bars_to_content_rect, build_calibration_status, official_pack_boxes, official_summary_boxes,
@@ -34,6 +37,7 @@ from ui_calibration.pack_calibrate import PACK_FIELD_LABELS
 from ui_calibration.profile_store import MAX_IMPORT_BYTES
 from ui_calibration.resolver import (OFFICIAL_PAGE_BOXES, PAGE_FINGERPRINTS, base_transform, matches_environment,
                                      with_derived_teammates)
+from ui_calibration.state import set_guided_calibration
 
 bp = Blueprint("ui_calibration", __name__, url_prefix="/tools/ui-calibration")
 api = Blueprint("ui_calibration_api", __name__, url_prefix="/api/ui-calibration")
@@ -43,9 +47,14 @@ PAGE_TYPES = (("summary", "战绩总结页", True), ("pack", "开箱页 / 奖励
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 WORKSPACE_LIMIT = 10
 _IMAGE_ID = re.compile(r"[0-9a-f]{24}")
+_TEMP_IMAGE = re.compile(r"\.[0-9a-f]{24}\.[0-9a-f]{8}\.tmp")
+_STALE_TEMP_SECONDS = 300
 _IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
 _IMAGE_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
 _workspace_lock = Lock()
+_workspace_seq = 0
+_workspace_order = {}
+_workspace_pinned = {}
 _profile_lock = Lock()
 
 
@@ -135,6 +144,19 @@ def onboarding_dismiss():
     return onboarding_status()
 
 
+@api.post("/start-auto-calibration")
+def start_auto_calibration():
+    if build_calibration_status()["wizard_needed"]:
+        set_guided_calibration(True)
+    return onboarding_status()
+
+
+@api.post("/stop-auto-calibration")
+def stop_auto_calibration():
+    set_guided_calibration(False)
+    return onboarding_status()
+
+
 def _environment():
     page_type = request.form.get("page_type", "summary")
     if page_type not in EDITABLE_FIELDS:
@@ -221,9 +243,20 @@ def _image_path(image_id):
     try:
         if path.resolve() == path and stat.S_ISREG(path.lstat().st_mode):
             return path
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         pass
     return None
+
+
+def _staged_image_info(image_id):
+    path = _image_path(image_id)
+    if path is None:
+        return None, None
+    try:
+        with Image.open(path, formats=("PNG",)) as screenshot:
+            return path, screenshot.size
+    except (FileNotFoundError, PermissionError):
+        return None, None
 
 
 def _match_image_path(evidence_path):
@@ -240,22 +273,25 @@ def _match_image_path(evidence_path):
 
 def _recent_matches():
     recent = []
-    with closing(storage.connect(current_app.config["DB"])) as conn:
-        rows = conn.execute("SELECT match_id, ended_at, evidence_path FROM matches WHERE evidence_path IS NOT NULL "
-                            "ORDER BY match_id DESC")
-        for row in rows:
-            path = _match_image_path(row["evidence_path"])
-            if path is None:
-                continue
-            try:
-                with Image.open(path, formats=_IMAGE_FORMATS) as image:
-                    _dimensions(*image.size)
-                    image.verify()
-            except _IMAGE_ERRORS:
-                continue
-            recent.append({"match_id": row["match_id"], "ended_at": row["ended_at"]})
-            if len(recent) == 12:
-                break
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
+        # 先取全行关连接再过滤 过滤查账号视图会用请求级连接避免游标互锁
+        rows = conn.execute("SELECT match_id, ended_at, evidence_path, account_id FROM matches WHERE evidence_path IS NOT NULL "
+                            "ORDER BY match_id DESC").fetchall()
+    for row in rows:
+        if not match_visible(row):  # 只列当前游戏账号视图能看的局
+            continue
+        path = _match_image_path(row["evidence_path"])
+        if path is None:
+            continue
+        try:
+            with Image.open(path, formats=_IMAGE_FORMATS) as image:
+                _dimensions(*image.size)
+                image.verify()
+        except _IMAGE_ERRORS:
+            continue
+        recent.append({"match_id": row["match_id"], "ended_at": row["ended_at"]})
+        if len(recent) == 12:
+            break
     return recent
 
 
@@ -279,33 +315,96 @@ def _clean_image(stream):
         raise CalibrationValidationError("请提供可以正常读取的 PNG、JPEG 或 WEBP 截图") from exc
 
 
+@contextmanager
+def _pin_workspace_image(image_id):
+    if not _IMAGE_ID.fullmatch(image_id):
+        yield
+        return
+    with _workspace_lock:
+        _workspace_pinned[image_id] = _workspace_pinned.get(image_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _workspace_lock:
+            remaining = _workspace_pinned.get(image_id, 0) - 1
+            if remaining > 0:
+                _workspace_pinned[image_id] = remaining
+            else:
+                _workspace_pinned.pop(image_id, None)
+
+
+def _record_workspace_image(image_id):
+    global _workspace_seq
+    with _workspace_lock:
+        _workspace_seq += 1
+        _workspace_order[image_id] = _workspace_seq
+        if len(_workspace_order) > WORKSPACE_LIMIT * 8:
+            oldest = sorted(_workspace_order, key=_workspace_order.get)[:-WORKSPACE_LIMIT * 4]
+            for old_id in oldest:
+                _workspace_order.pop(old_id, None)
+        return dict(_workspace_order), frozenset(_workspace_pinned)
+
+
+def _prune_workspace(folder, keep_id, order, pinned=frozenset()):
+    recent = []
+    for path in folder.glob("*.png"):
+        if path.stem == keep_id or path.stem in pinned or not _IMAGE_ID.fullmatch(path.stem):
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            recent.append((info.st_mtime_ns, order.get(path.stem, 0), path))
+    removed = []
+    for _, _, expired in sorted(recent, reverse=True)[WORKSPACE_LIMIT - 1:]:
+        with _workspace_lock:
+            if expired.stem in _workspace_pinned:
+                continue
+        try:
+            expired.unlink(missing_ok=True)
+            removed.append(expired.stem)
+        except OSError:
+            # 此处有意为之 Windows 下正在预览或试读的旧图可能仍被占用 跳过本次清理留待后续回收
+            pass
+    if removed:
+        with _workspace_lock:
+            for old_id in removed:
+                _workspace_order.pop(old_id, None)
+    cutoff_ns = time.time_ns() - _STALE_TEMP_SECONDS * 1_000_000_000
+    for temp in folder.glob(".*.tmp"):
+        if not _TEMP_IMAGE.fullmatch(temp.name):
+            continue
+        try:
+            info = temp.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime_ns < cutoff_ns:
+                temp.unlink(missing_ok=True)
+        except OSError:
+            # 此处有意为之 并发写入或 Windows 占用时跳过临时文件留待后续清理
+            pass
+
+
 def _stage_image(stream):
     environment = _environment()
-    with _workspace_lock, _clean_image(stream) as clean:
+    with _clean_image(stream) as clean:
         width, height = clean.size
         store = ProfileStore()
         with _profile_lock:
             defaults = _defaults(clean.size, *environment, store)
         folder = _workspace()
         folder.mkdir(parents=True, exist_ok=True)
-        recent = []
-        for path in folder.glob("*.png"):
-            if not _IMAGE_ID.fullmatch(path.stem):
-                continue
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode):
-                recent.append((info.st_mtime_ns, path))
         image_id = secrets.token_hex(12)
         destination = folder / f"{image_id}.png"
-        output = destination.open("xb")
+        temp = folder / f".{image_id}.{secrets.token_hex(4)}.tmp"
         try:
-            with output:
+            with temp.open("xb") as output:
                 clean.save(output, format="PNG")
-            for _, expired in sorted(recent, reverse=True)[WORKSPACE_LIMIT - 1:]:
-                expired.unlink(missing_ok=True)
-        except OSError:
-            destination.unlink(missing_ok=True)
+            os.replace(temp, destination)
+        except BaseException:
+            temp.unlink(missing_ok=True)
             raise
+    order, pinned = _record_workspace_image(image_id)
+    _prune_workspace(folder, image_id, order, pinned)
 
     return jsonify(ok=True, image_id=image_id, width=width, height=height,
                    url=url_for(".image", image_id=image_id), **defaults)
@@ -341,8 +440,10 @@ def from_match():
     match_id = request.form.get("match_id", type=int)
     if match_id is None or not 0 < match_id < 2**63:
         return _error("战绩编号格式不对")
-    with closing(storage.connect(current_app.config["DB"])) as conn:
+    with closing(storage.connect(account_store.active_db(current_app.config["DB"]))) as conn:
         row = storage.get_match(conn, match_id)
+    if row is not None and not match_visible(row):
+        row = None
     path = _match_image_path(row["evidence_path"]) if row else None
     if path is None:
         return _error("找不到这局可用的识别截图", 404)
@@ -356,11 +457,13 @@ def from_match():
 
 @bp.get("/image/<image_id>")
 def image(image_id):
-    with _workspace_lock:
-        path = _image_path(image_id)
-        if path is None:
-            return _error("找不到暂存截图，请重新上传", 404)
+    path = _image_path(image_id)
+    if path is None:
+        return _error("找不到暂存截图，请重新上传", 404)
+    try:
         return send_file(path, mimetype="image/png", conditional=False, etag=False)
+    except (FileNotFoundError, PermissionError):
+        return _error("找不到暂存截图，请重新上传", 404)
 
 
 @bp.post("/defaults")
@@ -400,30 +503,29 @@ def _run_test(action):
     page_type, language, aspect, bars = _environment()
     allowed = EDITABLE_FIELDS[page_type]
     supports_custom = page_type in ("summary", "custom")
-    with _workspace_lock:
-        path = _image_path(request.form.get("image_id", ""))
+    image_id = request.form.get("image_id", "")
+    with _pin_workspace_image(image_id):
+        path, size = _staged_image_info(image_id)
         if path is None:
             return _error("找不到暂存截图，请重新上传", 404)
-        with Image.open(path, formats=("PNG",)) as screenshot:
-            size = screenshot.size
-    bars_to_content_rect(size, bars)
-    payload = {"action": action, "image_path": str(path), "language": language, "page_type": page_type}
-    if page_type in OFFICIAL_PAGE_BOXES:
-        payload.update(aspect=aspect, bars=bars)
-    if action == "test_field":
-        name = request.form.get("field_name")
-        if name not in allowed and not (supports_custom and name == "custom"):
-            return _error("未知的识别字段")
-        payload.update(field_name=name, pixel_roi=_roi(_form_json("pixel_roi"), size))
-    else:
-        rois = _form_json("field_rois")
-        if type(rois) is not dict or not rois:
-            return _error("请提供要试读的识别区域")
-        if any(name not in allowed and not (supports_custom and name.startswith("custom")) for name in rois):
-            return _error("含有未知的识别字段")
-        payload["field_rois"] = {name: _roi(roi, size) for name, roi in rois.items()}
+        bars_to_content_rect(size, bars)
+        payload = {"action": action, "image_path": str(path), "language": language, "page_type": page_type}
+        if page_type in OFFICIAL_PAGE_BOXES:
+            payload.update(aspect=aspect, bars=bars)
+        if action == "test_field":
+            name = request.form.get("field_name")
+            if name not in allowed and not (supports_custom and name == "custom"):
+                return _error("未知的识别字段")
+            payload.update(field_name=name, pixel_roi=_roi(_form_json("pixel_roi"), size))
+        else:
+            rois = _form_json("field_rois")
+            if type(rois) is not dict or not rois:
+                return _error("请提供要试读的识别区域")
+            if any(name not in allowed and not (supports_custom and name.startswith("custom")) for name in rois):
+                return _error("含有未知的识别字段")
+            payload["field_rois"] = {name: _roi(roi, size) for name, roi in rois.items()}
 
-    result, status = _worker_response(payload)
+        result, status = _worker_response(payload)
     return jsonify(result), status
 
 
@@ -464,12 +566,11 @@ def _run_calibration(action, timeout):
     page_type, language, aspect, bars = _environment()
     if page_type == "custom" or (action == "recalibrate_field" and page_type != "summary"):
         return _error("单框重校准适用于战绩总结页" if action == "recalibrate_field" else "通用试读不支持自动校准")
-    with _workspace_lock:
-        path = _image_path(request.form.get("image_id", ""))
+    image_id = request.form.get("image_id", "")
+    with _pin_workspace_image(image_id):
+        path, size = _staged_image_info(image_id)
         if path is None:
             return _error("找不到暂存截图，请重新上传", 404)
-        with Image.open(path, formats=("PNG",)) as screenshot:
-            size = screenshot.size
         payload = {"action": action, "image_path": str(path), "language": language, "aspect": aspect,
                    "page_type": page_type}
         bars_to_content_rect(size, bars)
