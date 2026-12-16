@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import webview
 
 import app_settings
+import process_info
 import splash
 import storage
 from paths import DATA_DIR
@@ -108,6 +109,8 @@ class WindowApi:
         self._before_fullscreen = None  # 网页里的视频全屏之前窗口的样子：(WindowState, 平常的位置和大小)
         self._fullscreen_hooked = False
         self._resource_hooks_detached = False
+        self._memory_low = None
+        self._memory_target_unsupported = False
         self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
 
     def _form(self):
@@ -209,11 +212,42 @@ class WindowApi:
             pass
         self._resource_hooks_detached = True
 
+    def _sync_memory_target(self, core=None):
+        """最小化时通知 WebView2 切换低内存水位释放闲置缓存，还原时切回正常。在窗口线程里调。"""
+        if self._memory_target_unsupported:
+            return
+        form = self._form()
+        browser = getattr(form, "browser", None)
+        wv = getattr(browser, "webview", None)
+        core = core or getattr(wv, "CoreWebView2", None)
+        if core is None:
+            return
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+            from System.Windows.Forms import FormWindowState
+
+            low = form.WindowState == FormWindowState.Minimized
+            if self._memory_low is low:
+                return
+            # 此处有意为之 仅降 WebView2 内存水位不调用 TrySuspendAsync 避免中断后台直播音频与弹幕
+            core.MemoryUsageTargetLevel = (
+                CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
+            )
+            self._memory_low = low
+        except (ImportError, AttributeError):
+            self._memory_target_unsupported = True
+        except Exception:  # noqa: BLE001 旧版 WebView2 运行时异常时静默跳过
+            pass
+
+    def _on_resize(self, _sender, _args):
+        self._sync_memory_target()
+
     def _on_core_ready(self, sender, args):
         if not getattr(args, "IsSuccess", True):
             return
         core = getattr(sender, "CoreWebView2", None)
         self._detach_unused_resource_hooks(core)
+        self._sync_memory_target(core)
         if core is not None and not self._fullscreen_hooked:
             try:
                 core.ContainsFullScreenElementChanged += self._on_fullscreen_changed
@@ -428,6 +462,7 @@ def run(url, focus=None):
 
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
+    process_info.set_low_priority()
     webview.settings["ALLOW_DOWNLOADS"] = True  # 导出 CSV
     api = WindowApi(url)
     # 底色（网页画出来之前）和启动画面跟着面板上次的主题，浅色主题时不会先黑一下
@@ -446,6 +481,7 @@ def run(url, focus=None):
             form.browser.webview.NavigationStarting += api._on_navigation_starting
             form.browser.webview.NavigationCompleted += api._on_navigation_completed
         form.browser.webview.CoreWebView2InitializationCompleted += api._on_core_ready
+        form.Resize += api._on_resize
         try:
             api._splash = splash.Splash(form, theme)
         except Exception:  # noqa: BLE001 画不了就算了，照旧是底色

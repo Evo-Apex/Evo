@@ -187,6 +187,40 @@ def relay_checks(out):
         if len(got) == 4:
             relay.close()
     out["外面叫停（换人、关页面）：马上停"] = len(got) == 4 and relay.closed
+    # 仍在下载队列非空时提前中断 验证 finally 清空未发分片与待下队列
+    held_jobs = []
+    pending_net = Net([playlist([1, 2, 3, 4, 5])])
+    pending_clock = Clock()
+    pending_relay = hls_relay.HlsRelay(
+        pending_net.open_playlist, pending_net.fetch, back=5, parallel=2,
+        clock=pending_clock, sleep=pending_clock.sleep,
+        spawn=lambda fn: fn() if len(held_jobs) == 0 and held_jobs.append(True) is None else None,
+    )
+    pending_relay.start()
+    had_pending_before_close = False
+    for _chunk in pending_relay.stream():
+        had_pending_before_close = bool(pending_relay._queue) and bool(pending_relay._jobs)
+        pending_relay.close()
+    out[f"中转提前中断时立刻清空非空队列与待发分片（had_pending={had_pending_before_close}, first={len(pending_relay._first)}, queue={len(pending_relay._queue)}, jobs={len(pending_relay._jobs)}）"] = (
+        had_pending_before_close and pending_relay._first == b""
+        and not pending_relay._queue and not pending_relay._jobs)
+    # start 失败路径同样清空预下载分片缓冲
+    fail_net = Net([playlist([1, 2, 3, 4])], video=0x24)
+    fail_clock = Clock()
+    fail_relay = hls_relay.HlsRelay(
+        fail_net.open_playlist, fail_net.fetch, back=4, parallel=2,
+        clock=fail_clock, sleep=fail_clock.sleep, spawn=lambda fn: fn(),
+    )
+    try:
+        fail_relay.start()
+    except RelayError:
+        pass
+    out[f"start 校验失败时立刻清空预下载分片缓冲（queue={len(fail_relay._queue)}, jobs={len(fail_relay._jobs)}）"] = (
+        fail_relay.closed and fail_relay._first == b"" and not fail_relay._queue and not fail_relay._jobs)
+    late_job = {"url": "https://d1.bilivideo.com/live-bvc/1/live_x/9.ts", "done": False, "data": None, "error": None}
+    relay._download(late_job)
+    out[f"已关闭后晚到的分片下载不再驻留字节缓冲（done={late_job['done']}, has_data={late_job['data'] is not None}）"] = (
+        late_job["done"] is True and late_job["data"] is None)
     net = Net(["#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cn-a.bilivideo.com/hi/index.m3u8?x=1\n", playlist([1, 2], ended=True, prefix="")])
     data, relay, events = run(net)
     out["给的是多档的目录：跟到第一档再接"] = (

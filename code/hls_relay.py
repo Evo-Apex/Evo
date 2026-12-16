@@ -127,7 +127,13 @@ class HlsRelay:
 
     def close(self):
         """停下（页面换了选手、关了直播、关了窗口）。可以从别的线程调用。"""
+        # 此处有意为之 close 可能跨线程调用 缓冲清空留在 stream 同线程 finally 避免并发竞态
         self.closed = True
+
+    def _clear_buffers(self):
+        self._first = b""
+        self._queue.clear()
+        self._jobs.clear()
 
     # ---------- 取 ----------
 
@@ -172,7 +178,9 @@ class HlsRelay:
 
     def _download(self, job):
         try:
-            job["data"] = self.fetch(job["url"])
+            data = self.fetch(job["url"])
+            if not self.closed:
+                job["data"] = data
         except Exception as e:  # noqa: BLE001  连不上、不是 200，或者别的错：都只算这一段没取到
             job["error"] = e
         job["done"] = True
@@ -186,6 +194,7 @@ class HlsRelay:
 
     def _fail(self, code, message):
         self.closed = True
+        self._clear_buffers()
         return RelayError(code, message)
 
     def start(self):
@@ -265,3 +274,4 @@ class HlsRelay:
                 self.sleep(self.tick)
         finally:
             self.closed = True
+            self._clear_buffers()

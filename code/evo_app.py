@@ -556,7 +556,7 @@ class Recorder:
     def _set_state(self, state):
         if state != self.state:
             self.state = state
-        self.on_change()
+            self.on_change()
 
 
 # ---------- 面板 ----------

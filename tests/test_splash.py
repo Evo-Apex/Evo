@@ -309,6 +309,7 @@ def focus_checks():
         window.events.shown.set()
 
     with mock.patch.object(winforms, "renderer", "edgechromium"), \
+         mock.patch.object(app_window.process_info, "set_low_priority") as low_prio, \
          mock.patch.object(app_window.webview, "create_window", return_value=window), \
          mock.patch.object(app_window.webview, "start", side_effect=show), \
          mock.patch.object(app_window.WindowApi, "_bring_to_front"), \
@@ -316,7 +317,46 @@ def focus_checks():
         thread.return_value.start.side_effect = lambda: order.append("监听托盘")
         app_window.run("http://127.0.0.1:5000/", focus)
 
-    return {"启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"]}
+    return {
+        "启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"],
+        "窗口进程启动时设为低于正常优先级": low_prio.call_count == 1,
+    }
+
+
+def memory_target_checks():
+    levels = []
+
+    class FakeCore:
+        @property
+        def MemoryUsageTargetLevel(self):
+            return levels[-1] if levels else None
+
+        @MemoryUsageTargetLevel.setter
+        def MemoryUsageTargetLevel(self, value):
+            levels.append(value)
+
+    fake_forms = SimpleNamespace(FormWindowState=SimpleNamespace(Normal=0, Minimized=1, Maximized=2))
+    fake_wv2 = SimpleNamespace(CoreWebView2MemoryUsageTargetLevel=SimpleNamespace(Normal="normal", Low="low"))
+    core = FakeCore()
+    form = SimpleNamespace(WindowState=0, browser=SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core)))
+    api = app_window.WindowApi()
+    api._window = SimpleNamespace(native=form)
+    with mock.patch.dict("sys.modules", {
+        "System": SimpleNamespace(), "System.Windows": SimpleNamespace(),
+        "System.Windows.Forms": fake_forms,
+        "Microsoft": SimpleNamespace(), "Microsoft.Web": SimpleNamespace(),
+        "Microsoft.Web.WebView2": SimpleNamespace(), "Microsoft.Web.WebView2.Core": fake_wv2,
+    }):
+        api._on_resize(form, None)
+        form.WindowState = 1
+        api._on_resize(form, None)
+        api._on_resize(form, None)
+        form.WindowState = 0
+        api._on_resize(form, None)
+    return {
+        f"最小化切换 WebView2 低内存水位、重复最小化不重写、还原恢复正常（levels={levels}）":
+        levels == ["normal", "low", "normal"],
+    }
 
 
 def restore_checks():
@@ -409,7 +449,7 @@ def main():
     checks = {}
     for part in (style_checks, theme_checks, layout_checks, font_checks, draw_checks, api_checks, focus_checks):
         checks.update(part())
-    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks):
+    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks, memory_target_checks):
         checks.update(part())
     return report(checks)
 

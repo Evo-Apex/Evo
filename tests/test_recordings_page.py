@@ -2438,6 +2438,9 @@ def checks(extra=None):
     out[f"黑屏的录像：列表卡片缩略图上标'黑屏'（{len(black_cards)} 张），读屏也念'画面是黑的'；有画面的不标"] = (
         len(black_cards) == 2 and all('<span class="rec-tag">黑屏</span>' in c and "，画面是黑的" in c for c in black_cards)
         and "rec-black-note" not in plain and ">黑屏<" not in plain)
+    out["录像播放页：离开页面时通过 pagehide 释放 video 解码缓冲"] = (
+        'window.addEventListener("pagehide", releaseVideo)' in plain
+        and 'video.removeAttribute("src")' in plain)
     out[f"黑屏的播放页：标题旁标'黑屏'，播放器上面一条说明（播放器用 aria-describedby 指着它）。内置 OBS 录的说 Evo 会自动换显卡、"
         f"还黑请去反馈页发日志（{note['内置']}）；玩家自己的 OBS 录的教他看预览、把 OBS 设成节能（{note['自己的']}）"] = (
         all('<span class="rec-tag inline">黑屏</span>' in raw and 'aria-describedby="rec-black-note"' in raw for raw in page.values())
