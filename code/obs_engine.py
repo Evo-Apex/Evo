@@ -59,7 +59,6 @@ QUIT_SECONDS = 5  # 结束 OBS 以后等它退出最多等多久
 PIPE_ENV = "EVO_OBS_PIPE"  # 控制插件的命名管道的名字（tools/obs_evo_control.c 读这个环境变量）
 GAME_WINDOW_ENV = "EVO_OBS_GAME_WINDOW"  # 内置 OBS 拿走前台时控制插件把前台还给这个窗口（句柄的十进制数，2026-12-01）
 LOCK_SECONDS = 60  # 等别的进程用完 OBS 的设置文件最多等多久
-LOCK_WAIT_SECONDS = 5  # 后台开录 探编码器 测试麦克风等配置锁的有限等待上限
 CALM_SECONDS = 8  # 启动内置 OBS 以后这么久里看着它：别在任务栏上闪、别抢游戏的前台（calm_obs_windows，反馈版 #26）
 CALM_STEP = 0.05
 LEFTOVER_SUFFIX = "_未完成"  # Evo 崩了、OBS 录到一半的文件转成 MP4 时名字后面加的（和 Evo 自己录时拼回来的一样）
@@ -343,7 +342,7 @@ def probe(obs_dir, log=print, timeout=PROBE_SECONDS, fresh=False, adapter=None):
     log_lines = []
     try:
         found, text = [], ""
-        with config_lock(obs_dir, timeout=LOCK_WAIT_SECONDS) as locked:
+        with config_lock(obs_dir, timeout=LOCK_SECONDS) as locked:
             if not locked:
                 log_lines.append("录像：内置 OBS 设置文件正被占用，跳过本次编码器探测")
                 result = {"encoders": [], "driver": None, "started": False, "nvenc": None,
@@ -1387,7 +1386,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     self.log(f"录像：换了图形设置，内置 OBS 还是用的 {gpu['name']}，录出来可能还是黑的")
             return status, before
 
-        with config_lock(self.obs_dir, timeout=LOCK_WAIT_SECONDS) as locked:
+        with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
             if not locked:
                 raise recorder.RecordingUnavailable("内置 OBS 设置文件正被占用，稍后再试")
             try:
@@ -1720,7 +1719,7 @@ class MicCheck(threading.Thread):
         proc = None
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            with config_lock(self.obs_dir, timeout=LOCK_WAIT_SECONDS) as locked:
+            with config_lock(self.obs_dir, timeout=LOCK_SECONDS) as locked:
                 if not locked:
                     raise RuntimeError("内置 OBS 设置文件正被占用，请稍后再试")
                 write_config(self.obs_dir, mic_plan(self.folder, self.device))

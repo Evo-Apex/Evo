@@ -1256,6 +1256,87 @@ def async_match_recorder_checks(tmp):
             and cancel_joined and rec2.aborted and rec2.finished is None and rec2.abort_tid != main_tid
             and mode_joined and rec3.aborted and rec3.finished is None and rec3.abort_tid != main_tid
         )
+
+        # 场景三：后台 start() 在 _drain_start() 之后、_follow() 之前失败时，_watch_kp() 不抛 AttributeError，且随后清空 self.rec
+        import numpy as np
+
+        class FailWindowRec:
+            made = []
+
+            def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+                self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+                self.events, self.hud_changes = [], []
+                self.entered = threading.Event()
+                self.fail_now = threading.Event()
+                FailWindowRec.made.append(self)
+
+            def start(self, pid=None):
+                self.entered.set()
+                self.fail_now.wait(5.0)
+                raise recorder.RecordingUnavailable("模拟后台开录失败")
+
+            def since_t0(self):
+                return max(0.0, time.time() - self.t0)
+
+            def mark(self, kind, **info):
+                if not hasattr(self, "t0"):
+                    return None
+                self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+                return self.events[-1]
+
+            def hud_change(self):
+                if hasattr(self, "t0"):
+                    self.hud_changes.append(round(self.since_t0(), 2))
+
+            def poll(self):
+                pass
+
+            def finish(self, info):
+                return None
+
+            def abort(self):
+                pass
+
+        now = [400.0]
+        mr4 = match_recording.MatchRecorder(
+            lambda *_: None, settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+            data_dir=tmp / "async_fail_window", factory=FailWindowRec, clock=lambda: now[0], find_pid=lambda: 1,
+            engine=quiet,
+        )
+        im4 = make_in_match()
+        im4.saw_start = True
+        im4.hud.kp_snip = lambda frame: "kp_snip_1"
+        im4.hud.kp_cells = lambda snip: {"kills": np.full((4, 4), 255, dtype=np.uint8)}
+        mr4.update("match_start", im4)
+        rec4 = FailWindowRec.made[-1]
+        entered_fail = rec4.entered.wait(2.0)
+        job4 = mr4._starting
+        orig_drain = mr4._drain_start
+
+        def drain_then_fail():
+            orig_drain()
+            mr4._drain_start = orig_drain
+            rec4.fail_now.set()
+            job4["done"].wait(2.0)
+
+        mr4._drain_start = drain_then_fail
+        im4.started, im4.active, im4.pending, im4.state = 1, True, True, match_recording.STATE_KNOCKED
+        im4.tops = ["top_after_fail"]
+        now[0] += 0.3
+        window_exc = None
+        try:
+            mr4.update(None, im4, frame=object())
+        except Exception as e:  # noqa: BLE001
+            window_exc = e
+        now[0] += 0.3
+        mr4.update(None, im4)
+        cleared_after_fail = mr4.rec is None and mr4.kp_snips == []
+        mr4.close(wait=5)
+        out[f"后台开录在 _drain_start 后 _follow 前失败：update 不抛异常（exc={window_exc!r}），"
+            f"且随后清空 self.rec（cleared={cleared_after_fail}）"] = (
+            entered_fail and window_exc is None and cleared_after_fail
+            and not any(w.is_alive() for w in mr4.workers)
+        )
     finally:
         recorder.find_ffmpeg, recorder.window_capture_has_border = real_find, real_border
     return out
@@ -1277,7 +1358,6 @@ def fail_closed_lock_and_probe_checks(tmp):
     launched = []
 
     try:
-        bounded_wait = getattr(obs_engine, "LOCK_WAIT_SECONDS", obs_engine.LOCK_SECONDS)
         obs_engine.START_SECONDS = 0.2
         obs_engine.PROBE_SECONDS = 0.2
         obs_engine.config_lock = lambda folder, timeout=0.2: real_lock(folder, timeout=min(timeout, 0.2))
@@ -1326,10 +1406,92 @@ def fail_closed_lock_and_probe_checks(tmp):
             mic.run()
         obs_engine._probed.pop(busy_key, None)
         out[f"config_lock 超时 fail-closed：probe / EmbeddedRecording.start / MicCheck 均不写配置不启动 OBS"
-            f"（wait={bounded_wait}s, wrote={len(wrote)}, launched={len(launched)}, cold={cold_err!r}, warm={warm_err!r}, mic={mic.state}）"] = (
-            held is True and 0 < bounded_wait < obs_engine.LOCK_SECONDS and wrote == [] and launched == []
+            f"（wait={obs_engine.LOCK_SECONDS}s, wrote={len(wrote)}, launched={len(launched)}, cold={cold_err!r}, warm={warm_err!r}, mic={mic.state}）"] = (
+            held is True and obs_engine.LOCK_SECONDS >= max(real_probe_sec, real_start_sec)
+            and not hasattr(obs_engine, "LOCK_WAIT_SECONDS")
+            and wrote == [] and launched == []
             and probe_res["started"] is False and probe_res["encoders"] == [] and probe_res.get("busy") is True
             and bool(cold_err) and bool(warm_err) and mic.state == "error" and bool(mic.error)
+        )
+
+        # 验证持锁 >5s 但 <60s 后释放时，probe() 与 EmbeddedRecording.start() 均能排队拿到锁并正常执行
+        obs_engine.config_lock = real_lock
+        obs_engine.START_SECONDS = real_start_sec
+        obs_engine.PROBE_SECONDS = real_probe_sec
+        wait_probe_dir = tmp / "wait_probe_obs"
+        wait_start_dir = tmp / "wait_start_obs"
+        wait_probe_key = str(wait_probe_dir.resolve())
+        wait_start_key = str(wait_start_dir.resolve())
+        obs_engine._probed.pop(wait_probe_key, None)
+        obs_engine._probe_tries.pop(wait_probe_key, None)
+        obs_engine._probed[wait_start_key] = {
+            "encoders": ["obs_nvenc_h264_tex", "obs_x264"], "driver": None,
+            "started": True, "nvenc": None, "retry": False, "loaded": None,
+        }
+        wait_logs_dir = obs_engine.config_dir(wait_probe_dir) / "logs"
+
+        def wait_launch(folder, pipe=None, game_window=None):
+            wait_logs_dir.mkdir(parents=True, exist_ok=True)
+            (wait_logs_dir / "2026-12-16 10-00-00.txt").write_text(SAMPLE_LOG, encoding="utf-8")
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        obs_engine.launch = wait_launch
+        both_held = threading.Event()
+        wait_res = {"probe": None, "probe_dt": 0.0, "start_err": None, "start_dt": 0.0}
+
+        def hold_over_5s():
+            with real_lock(wait_probe_dir, timeout=1) as h1, real_lock(wait_start_dir, timeout=1) as h2:
+                if h1 and h2:
+                    both_held.set()
+                    time.sleep(5.2)
+
+        def run_wait_probe():
+            t0 = time.monotonic()
+            wait_res["probe"] = obs_engine.probe(wait_probe_dir, log=lambda *_: None, timeout=5)
+            wait_res["probe_dt"] = time.monotonic() - t0
+
+        rec_wait = obs_engine.EmbeddedRecording(
+            "ffmpeg.exe", match_recording.options_from({}), tmp / "rec_wait",
+            log=lambda *_: None, obs_dir=wait_start_dir,
+        )
+        rec_wait._capture = lambda pid: {
+            "mode": "monitor", "spec": None, "size": (1920, 1080), "monitor_id": "MON", "gpu": "nvenc", "prefer": None,
+        }
+        rec_wait._check_device = lambda opts: None
+        rec_wait._open = lambda logs, front, game, check: ({"started_at": time.time()}, set())
+        rec_wait._version = lambda logs, before: "33.0"
+        rec_wait._check_window = lambda: None
+        rec_wait._log_load = lambda: None
+        rec_wait._note_focus = lambda status: None
+
+        def run_wait_start():
+            t0 = time.monotonic()
+            try:
+                rec_wait.start()
+                wait_res["start_err"] = ""
+            except Exception as e:  # noqa: BLE001
+                wait_res["start_err"] = str(e)
+            wait_res["start_dt"] = time.monotonic() - t0
+
+        th_hold = threading.Thread(target=hold_over_5s)
+        th_probe = threading.Thread(target=run_wait_probe)
+        th_start = threading.Thread(target=run_wait_start)
+        th_hold.start()
+        locked_both = both_held.wait(2.0)
+        th_probe.start()
+        th_start.start()
+        th_hold.join(10)
+        th_probe.join(15)
+        th_start.join(15)
+        obs_engine._probed.pop(wait_probe_key, None)
+        obs_engine._probed.pop(wait_start_key, None)
+        out[f"config_lock 持锁 >5s 后释放：probe（{wait_res['probe_dt']:.1f}s）与 EmbeddedRecording.start（{wait_res['start_dt']:.1f}s）"
+            f"均排队成功且不误报占用（err={wait_res['start_err']!r}）"] = (
+            locked_both and wait_res["probe_dt"] >= 5.0 and wait_res["start_dt"] >= 5.0
+            and wait_res["probe"] is not None and wait_res["probe"]["started"] is True
+            and not wait_res["probe"].get("busy")
+            and "obs_nvenc_h264_tex" in wait_res["probe"]["encoders"]
+            and wait_res["start_err"] == "" and hasattr(rec_wait, "t0")
         )
 
         # 验证 probe 在 OBS IO 期间不持有 _probe_lock，且并发进程内 probe 合并为一次启动

@@ -355,8 +355,10 @@ class MatchRecorder:
             self.log(f"录像：这一局是{modes.label(found)}，设置里没勾这种模式，{done}")
         if self.rec is not None:
             # covered 不动：这一局不再开录（开局画面上开录的，covered 还是 BANNER：认出左下角时 _start 再看一次，照样不录）
-            rec, self.rec = self.rec, None
-            self.kp_snips, self.kp_last = [], {}
+            with self._lock:
+                rec, self.rec = self.rec, None
+                self.kp_snips, self.knock_event = [], None
+            self.kp_last = {}
             self.legend_name, self.stop_at, self.match_account = None, None, None
             if not self._cancel_pending_start(rec):
                 self._background(lambda: self._abort_after_poll(rec), "录像删掉没勾的模式")
@@ -441,11 +443,15 @@ class MatchRecorder:
         cutoff = time.time()  # 这以后还在写的是这一局：收拾上次没录完的时候不动它
         if self.rec is not None:
             self._cancel_pending_start(self.rec)
-        self.rec, self.state, self.top, self.stop_at = rec, in_match.state, None, None
+        with self._lock:
+            self.rec = rec
+            self.knock_event = None
+            self.kp_snips = []
+        self.state, self.top, self.stop_at = in_match.state, None, None
         self.match_account = self._snapshot_account()
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
-        self.knock_seen, self.knock_x, self.knock_event = None, None, None
-        self.kp_snips, self.kp_last = [], {}
+        self.knock_seen, self.knock_x = None, None
+        self.kp_last = {}
         self.limit = float(settings.get("recording_limit_gb", DEFAULT_LIMIT_GB)) * 2 ** 30
         # 只录高光：这一局结束、击杀读完以后剪（勾哪些事件、前后几秒也按开录时的设置）
         if highlights.mode(settings) == "highlights":
@@ -507,21 +513,25 @@ class MatchRecorder:
         self._drain_start()
 
     def _drain_start(self):
+        cleared = False
         with self._lock:
             job = self._starting
             if job is None or not job["done"].is_set():
                 return
             self._starting = None
-            ok, rec = job["ok"], job["rec"]
-        if not ok and self.rec is rec:
-            self.rec = None
+            if not job["ok"] and self.rec is job["rec"]:
+                self.rec = None
+                self.kp_snips = []
+                self.knock_event = None
+                cleared = True
+        if cleared:
             self.state = None
             self.top = None
             self.stop_at = None
             self.legend_name = None
             self.match_account = None
-            self.kp_snips, self.kp_last = [], {}
-            self.knock_seen, self.knock_x, self.knock_event = None, None, None
+            self.kp_last = {}
+            self.knock_seen, self.knock_x = None, None
 
     def _cancel_pending_start(self, rec):
         with self._lock:
@@ -538,19 +548,29 @@ class MatchRecorder:
 
     def _flush_early(self, rec, events, hud_changes, kp_snips):
         for ev in events:
-            marked = rec.mark(ev["kind"], **{k: v for k, v in ev.items() if k != "kind"})
-            if marked is not None and self.knock_event is ev:
-                self.knock_event = marked
+            with self._lock:
+                snap = dict(ev)
+            marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
+            if marked is not None:
+                with self._lock:
+                    if ev.get("kind") != snap["kind"]:
+                        marked["kind"] = ev["kind"]
+                    if self.rec is rec and self.knock_event is ev:
+                        self.knock_event = marked
         for _ in hud_changes:
             rec.hud_change()
         for idx, snip in kp_snips:
-            if self.rec is rec and idx < len(self.kp_snips) and self.kp_snips[idx][1] is snip:
-                self.kp_snips[idx] = (max(0.0, rec.since_t0()), snip)
+            t = max(0.0, rec.since_t0())
+            with self._lock:
+                if self.rec is rec and idx < len(self.kp_snips) and self.kp_snips[idx][1] is snip:
+                    self.kp_snips[idx] = (t, snip)
 
     def _mark(self, kind, **info):
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is self.rec and not job["done"].is_set():
+            if job is not None and job["rec"] is self.rec and not job["ok"]:
+                if job["done"].is_set():
+                    return None
                 ev = {"kind": kind, **info}
                 job["events"].append(ev)
                 return ev
@@ -559,14 +579,19 @@ class MatchRecorder:
     def _has_event(self, kind):
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is self.rec and any(e["kind"] == kind for e in job["events"]):
-                return True
+            if job is not None and job["rec"] is self.rec and not job["ok"]:
+                if job["done"].is_set():
+                    return False
+                if any(e["kind"] == kind for e in job["events"]):
+                    return True
         return any(e["kind"] == kind for e in getattr(self.rec, "events", ()))
 
     def _hud_change(self):
         with self._lock:
             job = self._starting
-            if job is not None and job["rec"] is self.rec and not job["done"].is_set():
+            if job is not None and job["rec"] is self.rec and not job["ok"]:
+                if job["done"].is_set():
+                    return
                 job["hud_changes"].append(1)
                 return
         self.rec.hud_change()
@@ -638,9 +663,13 @@ class MatchRecorder:
         fresh = (self.knock_seen is None or tick - self.knock_seen > cfg.get("rearm_seconds", 0.6)
                  or abs(x - self.knock_x) > cfg.get("moved", 20))
         if fresh:
-            self.knock_event = self._mark("assist_knock" if assist else "knock")
-        elif assist and self.knock_event is not None and self.knock_event["kind"] == "knock":
-            self.knock_event["kind"] = "assist_knock"
+            ev = self._mark("assist_knock" if assist else "knock")
+            with self._lock:
+                self.knock_event = ev
+        elif assist:
+            with self._lock:
+                if self.knock_event is not None and self.knock_event["kind"] == "knock":
+                    self.knock_event["kind"] = "assist_knock"
         self.knock_seen, self.knock_x = tick, x
 
     def _track_knock(self, x, tick):
@@ -650,7 +679,8 @@ class MatchRecorder:
         knock_event 清掉：那一行不是自己的，复活后看出它带"助攻"时不能拿去改成盒前自己那一次（见 _watch_knock）。"""
         if x is not None:
             self.knock_seen, self.knock_x = tick, x
-        self.knock_event = None
+        with self._lock:
+            self.knock_event = None
 
     def _watch_kp(self, hud, snip):
         """击杀数、助攻数那两格（骷髅、握手图标右边的数字）的白字各自和上一块存下的比，有一格变了 change 以上就存下这一行
@@ -669,12 +699,16 @@ class MatchRecorder:
         if changed and len(self.kp_snips) < cfg["max_snips"]:
             with self._lock:
                 job = self._starting
-                if job is not None and job["rec"] is self.rec and not job["done"].is_set():
+                if job is not None and job["rec"] is self.rec and not job["ok"]:
+                    if job["done"].is_set():
+                        return
                     idx = len(self.kp_snips)
                     self.kp_snips.append((0.0, snip))
                     job["kp_snips"].append((idx, snip))
                     return
-            self.kp_snips.append((self.rec.since_t0(), snip))
+            t = self.rec.since_t0()
+            with self._lock:
+                self.kp_snips.append((t, snip))
 
     def _read_for(self, seconds):
         """读存下的击杀那一行，读 seconds 秒（至少一块）：一局读完接着读下一局。"""
@@ -819,12 +853,15 @@ class MatchRecorder:
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
-        rec, self.rec = self.rec, None
+        with self._lock:
+            rec, self.rec = self.rec, None
+            self.knock_event = None
+            snips, self.kp_snips = self.kp_snips, []
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
         if self._cancel_pending_start(rec):
             self.legend_name, self.stop_at, self.match_account = None, None, None
-            self.kp_snips, self.kp_last = [], {}
+            self.kp_last = {}
             return
         info = {"legend": self.legend_name} if self.legend_name else {}
         acct = self.match_account
@@ -850,14 +887,14 @@ class MatchRecorder:
             info["account"] = acct
         self.legend_name, self.stop_at, self.match_account = None, None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
-            self.kp_snips, self.kp_last = [], {}
+            self.kp_last = {}
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
             self._background(lambda: self._abort_after_poll(rec), "录像删掉靶场")
             return
-        job = {"snips": self.kp_snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
+        job = {"snips": snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
                "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
                "out_dir": rec.out_dir, "limit": self.limit}
-        self.kp_snips, self.kp_last = [], {}
+        self.kp_last = {}
         if job["snips"]:
             self.pending.append(job)
 
