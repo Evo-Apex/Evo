@@ -1,0 +1,7 @@
+{# 刷新按钮（战绩页、录像页、数据页「我的」）：点了重新打开这一页，网址不变，筛选和滚动位置都留着。
+   点下去图标转圈（base.html 里 [data-page-refresh] 那段设 aria-busy，样式在 style_base.css 的 .refresh-btn） #}
+{% macro page_refresh(label) -%}
+<button type="button" class="icon-btn refresh-btn" aria-label="{{ label }}" title="刷新" data-page-refresh>
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+</button>
+{%- endmacro %}

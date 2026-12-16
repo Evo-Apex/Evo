@@ -13,6 +13,7 @@ from flask import Blueprint, abort, flash, jsonify, redirect, render_template, r
 import app_settings
 import autostart
 import finance_data
+import game_accounts
 import game_aspect
 import game_lang
 import game_window
@@ -21,6 +22,7 @@ import live_status
 import map_rotation
 import mirrorchyan
 import panel_esports
+import platform_account
 import predator_line
 import recorder  # game_window 本来就带上了它（找窗口），不多占内存
 import screenshots
@@ -120,6 +122,7 @@ def page():
         maps_on=map_rotation.enabled(),
         predator_on=predator_line.enabled(),
         season_cd_on=season_countdown_on(),
+        platform_account_on=platform_account.enabled(),
         sound=sound_view(),
         data_dir=db_path().parent,
         db_file=db_path().name,
@@ -393,4 +396,26 @@ def predator_setting():
     on = request.form.get("on") == "1"
     app_settings.set_value(predator_line.SETTING_KEY, on)
     flash("总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。", "ok")
+    return back_to_page()
+
+
+@bp.post("/settings/platform-account")
+def platform_account_setting():
+    """Steam 与 EA 平台账号识别开关 默认关闭 关闭时清空已保存的平台绑定哈希"""
+    raw = request.form.get("on")
+    if raw not in ("0", "1"):
+        abort(400)
+    on = raw == "1"
+    was_unanswered = platform_account.consent() is None
+    platform_account.set_enabled(on)
+    if on:
+        flash("已开启自动识别本机 Steam / EA 账号（仅本机只读；登录了 Evo 账户时会跟着云备份上传）。", "ok")
+    else:
+        removed = game_accounts.clear_identities(db())
+        if was_unanswered and removed == 0:
+            flash("好的，暂不开启本机 Steam / EA 账号识别，以后可以在「设置」里打开。", "ok")
+        elif removed > 0:
+            flash("已关闭自动识别本机 Steam / EA 账号，并清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响），后续仅按游戏内玩家名区分。", "ok")
+        else:
+            flash("已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。", "ok")
     return back_to_page()

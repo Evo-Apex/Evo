@@ -413,6 +413,23 @@
           {{ clean_button(None, shots_locked) }}
         </form>
       </div>
+      {# 自动识别本机 Steam 与 EA 账号 放在数据与隐私栏 默认关闭 关闭时清空已存绑定 #}
+      <div class="setting" id="platform-account">
+        <div class="setting-text">
+          <div class="setting-name" id="platform-account-name">自动识别本机 Steam / EA 账号</div>
+          <div class="setting-desc">默认关闭。开启后只在本机只读查看当前登录的 Steam / EA 客户端账号；不存账号编号原文，只存一串对照用的编码（登录了 Evo 账户时会跟着云备份上传）。关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）</div>
+        </div>
+        <form method="post" action="{{ url_for('settings.platform_account_setting') }}">
+          <input type="hidden" name="token" value="{{ token }}">
+          <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
+          <input type="hidden" name="on" value="{{ '0' if platform_account_on else '1' }}">
+          <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if platform_account_on else 'false' }}"
+                  aria-labelledby="platform-account-name">
+            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+            <span class="switch-state" aria-hidden="true">{{ '已开启' if platform_account_on else '已关闭' }}</span>
+          </button>
+        </form>
+      </div>
       <div class="setting danger-zone">
         <div class="setting-text">
           <div class="setting-name">清空所有战绩</div>

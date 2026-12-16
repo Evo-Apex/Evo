@@ -232,9 +232,12 @@ def switch_checks():
                                                            "display_name": "我的主号"}, follow_redirects=True)
     renamed_page = renamed.get_data(as_text=True)
     main_match = storage.query_matches(conn, names=["Main"])[0][0]["match_id"]
+    # 分享卡按当前游戏账号视图复核 用独立 client 切到主号再取
+    share_client = panel_app.app.test_client()
+    share_client.post("/account", data={"token": token, "account": str(ids["Main"]), "next": "/matches"})
     out["display_name"] = ("账号展示名已改为 我的主号" in renamed_page and
                            'value="我的主号"' in renamed_page and "游戏里的名字：Main" in renamed_page and
-                           "我的主号" in client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
+                           "我的主号" in share_client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
                            summary(conn) == [("Main", 3, True), ("Alt", 2, True)])
 
     def legends(page):
@@ -374,12 +377,14 @@ def mixup_checks():
     import post_match
 
     out = {}
-    conn = storage.connect(FOLDER / "mixup.db")
-    conn.execute("DELETE FROM matches")
+    mixup_db = FOLDER / "mixup.db"
+    mixup_db.unlink(missing_ok=True)
+    conn = storage.connect(mixup_db)
 
-    def add(name, when):
-        return storage.insert_match(conn, {"ended_at": when, "mode": "ranked", "placement": 5, "kills": 1,
-                                           "damage": 500, "player_name": name, "needs_review": 0})
+    def add(name, when, *, account_id=None, kills=1, assists=0):
+        return storage.insert_match(conn, {"ended_at": when, "mode": "ranked", "placement": 5, "kills": kills,
+                                           "assists": assists, "damage": 500, "player_name": name,
+                                           "account_id": account_id, "needs_review": 0})
 
     big = add("大号", "2026-12-07 10:00:00")
     small = add(None, "2026-12-07 10:30:00")   # 名字还没认出来的局
@@ -392,6 +397,7 @@ def mixup_checks():
         def __init__(self):
             self.conn = conn
             self.player_name = None
+            self.account_id = None
             self.saved, self.unnamed = [], []
             self.log = lambda *a, **k: None
 
@@ -409,15 +415,115 @@ def mixup_checks():
     storage.update_match(conn, small, {"player_name": "大号"})
     out["都是别的账号的局：一局都不并（返回 None）"] = job._last_match(when) is None
 
-    # ② 换号：先记在"错名字"下的一局，认出真名后应该改过来
-    wrong = add("读错的名字", "2026-12-07 11:00:00")
+    # 未锁平台账号时换号保留旧局防错位污染 已锁同一平台账号且非大厅来源才回改误读旧名
+    acct_main = storage.accounts(conn)[0]["id"]
+    unswitched = add("大号", "2026-12-07 10:50:00", account_id=acct_main)
+    job_unlocked = FakePost()
+    job_unlocked.player_name = "大号"
+    job_unlocked.saved = [unswitched]
+    job_unlocked.on_player_name("小号", datetime.datetime(2026, 12, 7, 10, 55, 0), "总结页")
+    out["未锁平台账号换号：旧局保留原名不跨号覆写"] = (
+        storage.get_match(conn, unswitched)["player_name"] == "大号"
+        and storage.get_match(conn, unswitched)["account_id"] == acct_main)
+
+    wrong = add("读错的名字", "2026-12-07 11:00:00", account_id=acct_main)
+    other_acct = add("读错的名字", "2026-12-07 11:00:10", account_id=acct_main + 99)
     job2 = FakePost()
+    job2.account_id = acct_main
     job2.player_name = "读错的名字"
-    job2.saved = [wrong]
+    job2.saved = [wrong, other_acct]
+    job2.on_player_name("大厅误读", datetime.datetime(2026, 12, 7, 11, 0, 30), "大厅")
+    lobby_kept = storage.get_match(conn, wrong)["player_name"] == "读错的名字"
+    job2.player_name = "读错的名字"
     job2.on_player_name("真名字", datetime.datetime(2026, 12, 7, 11, 1, 0), "总结页")
-    out[f"换号：这次记录里记在旧名下的局改成新名（{storage.get_match(conn, wrong)['player_name']}）"] = (
-        storage.get_match(conn, wrong)["player_name"] == "真名字")
-    out["换号：别的账号的局不动"] = storage.get_match(conn, big)["player_name"] == "大号"
+    out[f"已锁平台账号纠错：总结页改同账号旧名 大厅与他号不动（{storage.get_match(conn, wrong)['player_name']}）"] = (
+        lobby_kept
+        and storage.get_match(conn, wrong)["player_name"] == "真名字"
+        and storage.get_match(conn, other_acct)["player_name"] == "读错的名字"
+        and storage.get_match(conn, big)["player_name"] == "大号")
+
+    # 单账号已建档库下未知名字不得被 sole 兜底绕过严格核对
+    sole_conn = storage.connect(":memory:")
+    sole_m1 = storage.insert_match(sole_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                               "placement": 5, "kills": 3, "assists": 2, "damage": 900,
+                                               "player_name": "大号", "needs_review": 0})
+    storage.accounts(sole_conn)
+    pm_sole = post_match.PostMatch(sole_conn, log=lambda *_: None)
+    t_sole = datetime.datetime(2026, 12, 10, 10, 5, 0)
+    smurf_xp = {"rp_delta": 15, "placement": 5, "kills": 0, "assists": 0,
+                "rank_tier": "青铜", "rank_division": "IV", "rank_progress": 100}
+    sole_strict_none = pm_sole._last_match(t_sole) is None
+    sole_smurf_rejected = not pm_sole._xp_of_last_match(smurf_xp, [], t_sole)
+    sole_m1_untouched = storage.get_match(sole_conn, sole_m1)["rp_delta"] is None
+    out["单账号已建档库未知名字：严格匹配不走 sole 小号低击杀 XP 不写入大号"] = (
+        sole_strict_none and sole_smurf_rejected and sole_m1_untouched)
+    sole_conn.close()
+
+    # 多账号未知名字重开经验值页 覆盖已有 old 计分击杀少于总结页 首次补写缺项拦截 与旧无名局不遮蔽最新局
+    xp_conn = storage.connect(":memory:")
+    storage.insert_match(xp_conn, {"ended_at": "2026-12-10 09:30:00", "mode": "ranked",
+                                   "placement": 3, "kills": None, "assists": None, "damage": None,
+                                   "player_name": None, "needs_review": 0})
+    storage.insert_match(xp_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                   "placement": 5, "kills": 2, "assists": 1, "damage": 500,
+                                   "player_name": "Alpha", "needs_review": 0})
+    a2 = storage.insert_match(xp_conn, {"ended_at": "2026-12-10 11:00:00", "mode": "ranked",
+                                        "placement": 3, "kills": 5, "assists": 2, "damage": 800,
+                                        "player_name": "Beta", "needs_review": 0})
+    accts = {a["name"]: a["id"] for a in storage.accounts(xp_conn)}
+    storage.save_readings(xp_conn, a2, post_match.SOURCE_XP,
+                          {"rp_delta": 120, "placement": 3, "kills": 4, "assists": 2,
+                           "rank_tier": "白银", "rank_division": "II", "rank_progress": 300},
+                          "2026-12-10 11:00:30")
+    t_reopen = datetime.datetime(2026, 12, 10, 11, 5, 0)
+    pm_unknown = post_match.PostMatch(xp_conn, log=lambda *_: None)
+    no_place = {"rp_delta": 120, "placement": None, "kills": 4, "assists": 2,
+                "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    miss_kills = {"rp_delta": 120, "placement": 3, "kills": None, "assists": 2,
+                  "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    diff_kills = {"rp_delta": 120, "placement": 3, "kills": 0, "assists": 2,
+                  "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    same_xp = {"rp_delta": 120, "placement": 3, "kills": 4, "assists": 2,
+               "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    miss_rejected = not pm_unknown._xp_of_last_match(no_place, [], t_reopen)
+    miss_k_rejected = not pm_unknown._xp_of_last_match(miss_kills, [], t_reopen)
+    diff_rejected = not pm_unknown._xp_of_last_match(diff_kills, [], t_reopen)
+    exact_reused = pm_unknown._xp_of_last_match(same_xp, [], t_reopen)
+    pm_locked = post_match.PostMatch(xp_conn, log=lambda *_: None)
+    pm_locked.set_account_id(accts["Alpha"])
+    locked_isolated = not pm_locked._xp_of_last_match(same_xp, [], t_reopen)
+    out[f"多账号未知名字放宽核对：旧 XP 计分击杀少于总结页能复用 缺项冲突拒绝 锁号不跨号（{(miss_rejected, miss_k_rejected, diff_rejected, exact_reused, locked_isolated)}）"] = (
+        miss_rejected and miss_k_rejected and diff_rejected and exact_reused and locked_isolated)
+    xp_conn.close()
+
+    # 多账号首次补写 XP 时 淘汰局缺击杀或 XP 漏读击杀均不得跨号写库
+    attach_conn = storage.connect(":memory:")
+    storage.insert_match(attach_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                       "placement": 5, "kills": 2, "assists": 1, "damage": 500,
+                                       "player_name": "Alpha", "needs_review": 0})
+    elim_only = storage.insert_match(attach_conn, {"ended_at": "2026-12-10 11:00:00", "mode": "ranked",
+                                                   "placement": 5, "kills": None, "assists": None, "damage": None,
+                                                   "player_name": "Beta", "needs_review": 0})
+    storage.accounts(attach_conn)
+    pm_att = post_match.PostMatch(attach_conn, log=lambda *_: None)
+    t_att = datetime.datetime(2026, 12, 10, 11, 5, 0)
+    full_xp = {"rp_delta": 120, "placement": 5, "kills": 3, "assists": 2,
+               "rank_tier": "黄金", "rank_division": "III", "rank_progress": 200}
+    elim_rejected = not pm_att._xp_of_last_match(full_xp, [], t_att)
+    storage.update_match(attach_conn, elim_only, {"kills": 3, "assists": 2})
+    partial_xp = {"rp_delta": 120, "placement": 5, "kills": None, "assists": None,
+                  "rank_tier": "黄金", "rank_division": "III", "rank_progress": 200}
+    partial_rejected = not pm_att._xp_of_last_match(partial_xp, [], t_att)
+    exact_attached = pm_att._xp_of_last_match(full_xp, [], t_att)
+    out["多账号未知名字首次补写 XP：任一方缺击杀助攻必拒绝 三项全等才补写"] = (
+        elim_rejected and partial_rejected and exact_attached
+        and storage.get_match(attach_conn, elim_only)["rp_delta"] == 120)
+    attach_conn.close()
+
+    # 直接回归 test_player_name.rule_checks 避免缺本地截图时漏跑换号契约
+    import test_player_name
+    out["玩家名换号规则回归：换号后前 3 局保持原名"] = (
+        test_player_name.rule_checks() == [test_player_name.ME] * 3 + ["Yukinoshita"])
     conn.close()
     return out
 

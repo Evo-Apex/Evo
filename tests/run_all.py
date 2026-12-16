@@ -125,6 +125,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
 TESTS["云同步（二维码、绑定、上传、重传、删除、连不上、手机上解绑、账户页）"] = "test_cloud_sync"
 TESTS["国内备用线路（经派圈助手的云环境取公开文件、记住连不上、两边都不行时说两边的原因）"] = "test_cloud_relay"
 TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块）"] = "test_account"
+TESTS["Evo 账户本机库隔离（主库归属持久化、跨账户防串传、微信云同步分库、截图跨库保护）"] = "test_account_store"
 PACK_TESTS = {
     "开箱视觉（OCR、按钮、奖励页、传家宝）": "test_pack_vision",
     "开箱计数（状态机、采集、凭证和独立日志）": "test_pack_counter",
@@ -151,10 +152,11 @@ CORE_MODEL_MODULES = frozenset({
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
     "season_import", "ocr",
     "pack_ocr", "pack_heirloom", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
+    "game_accounts", "platform_account",  # 账号识别和落库归属
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通
 FAKE_GAME_MODEL = {"run_collect", "FakeCamera", "FakeClock", "shot", "load", "SHOTS", "screen_ready", "MissingShots",

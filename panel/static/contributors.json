@@ -3,11 +3,11 @@
   "contributors": [
     {
       "login": "Relogys",
-      "merged": 19
+      "merged": 29
     },
     {
       "login": "YtMour",
-      "merged": 18
+      "merged": 19
     },
     {
       "login": "Koileo",
@@ -22,7 +22,15 @@
       "merged": 5
     },
     {
+      "login": "weeplies",
+      "merged": 3
+    },
+    {
       "login": "EvilScho1ar",
+      "merged": 2
+    },
+    {
+      "login": "Imiss77",
       "merged": 2
     },
     {
@@ -42,11 +50,7 @@
       "merged": 1
     },
     {
-      "login": "Imiss77",
-      "merged": 1
-    },
-    {
-      "login": "weeplies",
+      "login": "yitakusan",
       "merged": 1
     }
   ]

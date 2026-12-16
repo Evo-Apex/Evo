@@ -315,19 +315,40 @@ def schedule_checks(out, client, overview, refresh):
         map_rotation.schedule_view({"offset": 0, "modes": {}, "schedule": {}}, now=NOW) is None
         and map_rotation.schedule_view(None) is None)
 
-    # 页面上（用真实时间）
-    real = int(time.time())
-    Handler.body = json.dumps({**answer(now=real), "schedule": schedule(real)}).encode("utf-8")
-    result = refresh()
-    html = result["html"]
-    tabs = re.findall(r'<button type="button" class="sched-tab" role="tab"[^>]*aria-selected="(true|false)"[^>]*>([^<]+)', html)
-    out["页面上：卡片标题右边有\"48 小时时间表\"按钮，点开是弹窗（今天、明天、后天三个标签，第一个选中）"] = (
-        result["ok"] and re.search(r'data-maps-sched-open aria-haspopup="dialog">.*?48 小时时间表', html, re.S) is not None
-        and '<dialog class="dialog maps-sched-dialog" id="maps-sched"' in html and 'role="tablist"' in html
-        and [(sel, text.strip()) for sel, text in tabs] == [("true", "今天"), ("false", "明天"), ("false", "后天")]
-        and html.count('role="tabpanel"') == 3 and html.count(" hidden>") >= 2)
-    out["弹窗里：明天这个时候、按现在的轮换规律推算；不写\"以后的先不排\"（用户要求）"] = (
-        "明天这个时候" in html and "按现在的轮换规律推算" in html and "先不排" not in html and "48 小时以后" not in html)
+    # 页面上（用真实时间：页面按电脑现在的时间画）。赛季表换成测试自己的：用 config/seasons.json 的话，
+    # 离 Split 2、赛季结束不到 48 小时的那两天时间表会被截断（本来就该这样），测试过不过就看今天是几号
+    import seasons
+
+    def tab_list(html):
+        tabs = re.findall(r'<button type="button" class="sched-tab" role="tab"[^>]*aria-selected="(true|false)"[^>]*>([^<]+)', html)
+        return [(sel, text.strip()) for sel, text in tabs]
+
+    real_meta = seasons.SEASON_META
+    try:
+        seasons.SEASON_META = {}  # 48 小时内没有换赛段
+        real = int(time.time())
+        Handler.body = json.dumps({**answer(now=real), "schedule": schedule(real)}).encode("utf-8")
+        result = refresh()
+        html = result["html"]
+        out["页面上：卡片标题右边有\"48 小时时间表\"按钮，点开是弹窗（今天、明天、后天三个标签，第一个选中）"] = (
+            result["ok"] and re.search(r'data-maps-sched-open aria-haspopup="dialog">.*?48 小时时间表', html, re.S) is not None
+            and '<dialog class="dialog maps-sched-dialog" id="maps-sched"' in html and 'role="tablist"' in html
+            and tab_list(html) == [("true", "今天"), ("false", "明天"), ("false", "后天")]
+            and html.count('role="tabpanel"') == 3 and html.count(" hidden>") >= 2)
+        out["弹窗里：明天这个时候、按现在的轮换规律推算；不写\"以后的先不排\"（用户要求）"] = (
+            "明天这个时候" in html and "按现在的轮换规律推算" in html and "先不排" not in html and "48 小时以后" not in html)
+
+        # 20 小时后 Split 2 开始（2026-12-14 发版前碰上的：12-15 18:00Z 开始，前一天测试就过不了）
+        seasons.SEASON_META = {31: {"start": 1, "split2_start": real + SKEW + 20 * 3600, "end": None}}
+        cut_html = refresh()["html"]
+        cut_tabs = tab_list(cut_html)
+        out["页面上：20 小时后 Split 2 开始：只排到那一刻（一两页），不写\"明天这个时候\"，底下写明之后可能换图"] = (
+            1 <= len(cut_tabs) <= 2 and cut_tabs == [("true", "今天"), ("false", "明天")][:len(cut_tabs)]
+            and cut_html.count('role="tabpanel"') == len(cut_tabs) and "明天这个时候" not in cut_html
+            and re.search(r'按现在的轮换规律推算，不是官方时间表。<span class="num">[^<]+</span> 排位 Split 2 开始，之后可能换图',
+                          cut_html) is not None)
+    finally:
+        seasons.SEASON_META = real_meta
     out["每一块写地图名和起止时间（读屏能读到），按地图上色"] = (
         re.search(r'<li class="sched-blk c\d[^"]*" style="top: [\d.]+px; height: [\d.]+px"[^>]*><b>风暴点</b> '
                   r'<span class="num">\d\d:\d\d–\d\d:\d\d</span></li>', html) is not None)

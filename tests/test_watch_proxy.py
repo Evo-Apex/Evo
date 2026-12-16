@@ -152,7 +152,7 @@ def _start_http_pair():
             pass
 
         def _forward(self):
-            proxy_hits.append((self.command, self.path))
+            proxy_hits.append((self.command, self.path, self.headers.get("Proxy-Authorization", "")))
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
             req = urllib.request.Request(self.path, data=body, method=self.command,
@@ -335,8 +335,24 @@ def routing_checks(out):
         twitch_proxied = (
             st["imperialhal__"]["state"] == live_status.LIVE
             and seg == b"TS-PROXY-DATA"
-            and any("/twitch/gql" in path for _, path in px_hits)
-            and any("/twitch/seg" in path for _, path in px_hits))
+            and any("/twitch/gql" in path for _, path, _ in px_hits)
+            and any("/twitch/seg" in path for _, path, _ in px_hits))
+
+        # 环境 NO_PROXY 命中目标主机时 显式独立代理仍生效并保留 Basic 认证
+        px_hits.clear()
+        auth_px_url = f"http://alice:s3cr3t@127.0.0.1:{px.server_port}"
+        watch_proxy.save(enabled_flag=True, address=auth_px_url)
+        expected_auth = "Basic " + base64.b64encode(b"alice:s3cr3t").decode("ascii")
+        with mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1,localhost,*", "no_proxy": "127.0.0.1,localhost,*"}):
+            with mock.patch.dict(live_status.PLATFORMS["twitch"], {"gql_url": f"{up_base}/twitch/gql"}):
+                st_np = live_status.check_twitch(["imperialhal__"])
+            seg_np = watch_twitch.fetch(f"{up_base}/twitch/seg")
+        watch_proxy.save(enabled_flag=True, address=px_url)
+        out["环境 NO_PROXY 含目标地址时：显式直播独立代理仍生效且附带 Basic 认证"] = (
+            st_np["imperialhal__"]["state"] == live_status.LIVE
+            and seg_np == b"TS-PROXY-DATA"
+            and any("/twitch/gql" in path and auth == expected_auth for _, path, auth in px_hits)
+            and any("/twitch/seg" in path and auth == expected_auth for _, path, auth in px_hits))
 
         # 2. 国内平台（斗鱼/B站：查开播、取地址、视频流、登录接口）：即使环境里设了别的代理，也必须显式直连、绝不走代理
         px_hits.clear()
