@@ -49,6 +49,8 @@ _IMAGE_ID = re.compile(r"[0-9a-f]{24}")
 _IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
 _IMAGE_ERRORS = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
 _workspace_lock = Lock()
+_workspace_seq = 0
+_workspace_order = {}
 _profile_lock = Lock()
 
 
@@ -242,6 +244,17 @@ def _image_path(image_id):
     return None
 
 
+def _staged_image_info(image_id):
+    path = _image_path(image_id)
+    if path is None:
+        return None, None
+    try:
+        with Image.open(path, formats=("PNG",)) as screenshot:
+            return path, screenshot.size
+    except FileNotFoundError:
+        return None, None
+
+
 def _match_image_path(evidence_path):
     if not evidence_path:
         return None
@@ -298,33 +311,64 @@ def _clean_image(stream):
         raise CalibrationValidationError("请提供可以正常读取的 PNG、JPEG 或 WEBP 截图") from exc
 
 
+def _record_workspace_image(image_id):
+    global _workspace_seq
+    with _workspace_lock:
+        _workspace_seq += 1
+        _workspace_order[image_id] = _workspace_seq
+        if len(_workspace_order) > WORKSPACE_LIMIT * 8:
+            oldest = sorted(_workspace_order, key=_workspace_order.get)[:-WORKSPACE_LIMIT * 4]
+            for old_id in oldest:
+                _workspace_order.pop(old_id, None)
+        return dict(_workspace_order)
+
+
+def _prune_workspace(folder, keep_id, order):
+    recent = []
+    for path in folder.glob("*.png"):
+        if path.stem == keep_id or not _IMAGE_ID.fullmatch(path.stem):
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            recent.append((info.st_mtime_ns, order.get(path.stem, 0), path))
+    removed = []
+    for _, _, expired in sorted(recent, reverse=True)[WORKSPACE_LIMIT - 1:]:
+        try:
+            expired.unlink(missing_ok=True)
+            removed.append(expired.stem)
+        except OSError:
+            # 此处有意为之 Windows 下正在预览或试读的旧图可能仍被占用 跳过本次清理留待后续回收
+            pass
+    if removed:
+        with _workspace_lock:
+            for old_id in removed:
+                _workspace_order.pop(old_id, None)
+
+
 def _stage_image(stream):
     environment = _environment()
-    with _workspace_lock, _clean_image(stream) as clean:
+    with _clean_image(stream) as clean:
         width, height = clean.size
         store = ProfileStore()
         with _profile_lock:
             defaults = _defaults(clean.size, *environment, store)
         folder = _workspace()
         folder.mkdir(parents=True, exist_ok=True)
-        recent = []
-        for path in folder.glob("*.png"):
-            if not _IMAGE_ID.fullmatch(path.stem):
-                continue
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode):
-                recent.append((info.st_mtime_ns, path))
         image_id = secrets.token_hex(12)
         destination = folder / f"{image_id}.png"
-        output = destination.open("xb")
+        temp = folder / f".{image_id}.{secrets.token_hex(4)}.tmp"
         try:
-            with output:
+            with temp.open("xb") as output:
                 clean.save(output, format="PNG")
-            for _, expired in sorted(recent, reverse=True)[WORKSPACE_LIMIT - 1:]:
-                expired.unlink(missing_ok=True)
-        except OSError:
-            destination.unlink(missing_ok=True)
+            os.replace(temp, destination)
+        except BaseException:
+            temp.unlink(missing_ok=True)
             raise
+    order = _record_workspace_image(image_id)
+    _prune_workspace(folder, image_id, order)
 
     return jsonify(ok=True, image_id=image_id, width=width, height=height,
                    url=url_for(".image", image_id=image_id), **defaults)
@@ -377,11 +421,13 @@ def from_match():
 
 @bp.get("/image/<image_id>")
 def image(image_id):
-    with _workspace_lock:
-        path = _image_path(image_id)
-        if path is None:
-            return _error("找不到暂存截图，请重新上传", 404)
+    path = _image_path(image_id)
+    if path is None:
+        return _error("找不到暂存截图，请重新上传", 404)
+    try:
         return send_file(path, mimetype="image/png", conditional=False, etag=False)
+    except FileNotFoundError:
+        return _error("找不到暂存截图，请重新上传", 404)
 
 
 @bp.post("/defaults")
@@ -421,12 +467,9 @@ def _run_test(action):
     page_type, language, aspect, bars = _environment()
     allowed = EDITABLE_FIELDS[page_type]
     supports_custom = page_type in ("summary", "custom")
-    with _workspace_lock:
-        path = _image_path(request.form.get("image_id", ""))
-        if path is None:
-            return _error("找不到暂存截图，请重新上传", 404)
-        with Image.open(path, formats=("PNG",)) as screenshot:
-            size = screenshot.size
+    path, size = _staged_image_info(request.form.get("image_id", ""))
+    if path is None:
+        return _error("找不到暂存截图，请重新上传", 404)
     bars_to_content_rect(size, bars)
     payload = {"action": action, "image_path": str(path), "language": language, "page_type": page_type}
     if page_type in OFFICIAL_PAGE_BOXES:
@@ -485,43 +528,40 @@ def _run_calibration(action, timeout):
     page_type, language, aspect, bars = _environment()
     if page_type == "custom" or (action == "recalibrate_field" and page_type != "summary"):
         return _error("单框重校准适用于战绩总结页" if action == "recalibrate_field" else "通用试读不支持自动校准")
-    with _workspace_lock:
-        path = _image_path(request.form.get("image_id", ""))
-        if path is None:
-            return _error("找不到暂存截图，请重新上传", 404)
-        with Image.open(path, formats=("PNG",)) as screenshot:
-            size = screenshot.size
-        payload = {"action": action, "image_path": str(path), "language": language, "aspect": aspect,
-                   "page_type": page_type}
-        bars_to_content_rect(size, bars)
-        if action == "auto_calibrate":
-            confirmed = _form_json("confirmed_fields", {})
-            allowed = EDITABLE_FIELDS[page_type]
-            if type(confirmed) is not dict or confirmed.keys() - set(allowed):
-                return _error("已确认区域必须对应当前页面的识别字段")
-            unconfirmed = _form_json("unconfirmed_fields", [])
-            if type(unconfirmed) is not list or any(name not in allowed for name in unconfirmed):
-                return _error("解除确认的字段必须属于当前页面")
-            profile_id = request.form.get("profile_id") or None
-            if profile_id is not None:
-                validate_profile_id(profile_id)
-            force = request.form.get("force_overwrite", "").lower() in ("true", "1")
-            candidates, history = [], None
-            if not force:
-                candidates, profile_id, history = _profile_candidates(size, language, aspect, profile_id, page_type)
-            payload.update(profile_id=profile_id, existing_profile=candidates[0] if candidates else None,
-                           alternate_profiles=candidates[1:], migration_profile=history,
-                           force_overwrite=force, unconfirmed_fields=unconfirmed,
-                           confirmed_fields={name: _roi(roi, size) for name, roi in confirmed.items()})
-            if page_type != "summary":
-                payload["bars"] = bars
-        else:
-            name = request.form.get("field_name")
-            if name not in SUMMARY_FIELDS:
-                return _error("未知的总结页识别字段")
-            roi = _form_json("current_roi")
-            payload.update(field_name=name, current_roi=_roi(roi, size) if roi is not None else None, bars=bars)
-        reply, status = _worker_response(payload, timeout)
+    path, size = _staged_image_info(request.form.get("image_id", ""))
+    if path is None:
+        return _error("找不到暂存截图，请重新上传", 404)
+    payload = {"action": action, "image_path": str(path), "language": language, "aspect": aspect,
+               "page_type": page_type}
+    bars_to_content_rect(size, bars)
+    if action == "auto_calibrate":
+        confirmed = _form_json("confirmed_fields", {})
+        allowed = EDITABLE_FIELDS[page_type]
+        if type(confirmed) is not dict or confirmed.keys() - set(allowed):
+            return _error("已确认区域必须对应当前页面的识别字段")
+        unconfirmed = _form_json("unconfirmed_fields", [])
+        if type(unconfirmed) is not list or any(name not in allowed for name in unconfirmed):
+            return _error("解除确认的字段必须属于当前页面")
+        profile_id = request.form.get("profile_id") or None
+        if profile_id is not None:
+            validate_profile_id(profile_id)
+        force = request.form.get("force_overwrite", "").lower() in ("true", "1")
+        candidates, history = [], None
+        if not force:
+            candidates, profile_id, history = _profile_candidates(size, language, aspect, profile_id, page_type)
+        payload.update(profile_id=profile_id, existing_profile=candidates[0] if candidates else None,
+                       alternate_profiles=candidates[1:], migration_profile=history,
+                       force_overwrite=force, unconfirmed_fields=unconfirmed,
+                       confirmed_fields={name: _roi(roi, size) for name, roi in confirmed.items()})
+        if page_type != "summary":
+            payload["bars"] = bars
+    else:
+        name = request.form.get("field_name")
+        if name not in SUMMARY_FIELDS:
+            return _error("未知的总结页识别字段")
+        roi = _form_json("current_roi")
+        payload.update(field_name=name, current_roi=_roi(roi, size) if roi is not None else None, bars=bars)
+    reply, status = _worker_response(payload, timeout)
     if status != 200 or action == "recalibrate_field":
         return jsonify(reply), status
     result = reply.get("result")

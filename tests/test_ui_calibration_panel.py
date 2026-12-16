@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -1170,6 +1171,195 @@ assert.equal(calibrationHistory.redo().readings.get('damage'), 1250);
             self.assertTrue(Path(executor.call_args.args[0]["image_path"]).parent.samefile(self.workspace))
         with patch("panel_ui_calibration.run_worker", side_effect=subprocess.TimeoutExpired("worker", 60)):
             self.assertEqual(self.post("/test-field", **data).status_code, 504)
+
+    def _run_with_timeout(self, fn, timeout=1.5):
+        box = {}
+
+        def target():
+            try:
+                box["value"] = fn()
+            except BaseException as exc:
+                box["error"] = exc
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            return None, thread
+        if "error" in box:
+            raise box["error"]
+        return box["value"], thread
+
+    def test_calibration_worker_does_not_block_preview_upload_and_test(self):
+        """自动校准子进程阻塞时，并发预览、上传和单框试读都能及时返回 200。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, language="en"))
+        worker_entered = threading.Event()
+        release_worker = threading.Event()
+
+        def fake_worker(payload, timeout=None):
+            if payload["action"] == "auto_calibrate":
+                worker_entered.set()
+                release_worker.wait(timeout=3.0)
+                return {"ok": True, "result": {"mode": "failed", "profile": None, "warnings": []}}
+            return {"ok": True, "result": {"value": "42"}}
+
+        cal_box = {}
+
+        def run_cal():
+            with self.app.test_client() as client:
+                cal_box["resp"] = client.post(
+                    URL + "/auto-calibrate",
+                    data={"token": self.token, "image_id": uploaded["image_id"],
+                          "page_type": "summary", "language": "en"},
+                )
+
+        with patch.dict(self.app.config, UI_CAL_WORKER=fake_worker):
+            cal_thread = threading.Thread(target=run_cal, daemon=True)
+            cal_thread.start()
+            blocked_threads = []
+            try:
+                self.assertTrue(worker_entered.wait(timeout=3.0))
+
+                def do_preview():
+                    with self.app.test_client() as client:
+                        resp = client.get(uploaded["url"])
+                        status, mimetype, body = resp.status_code, resp.mimetype, resp.get_data()
+                        resp.close()
+                        return status, mimetype, body
+
+                def do_upload():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/image/upload",
+                            data={"token": self.token, "page_type": "custom",
+                                  "file": (io.BytesIO(raw), "concurrent.png")},
+                        )
+                        return resp.status_code, resp.json
+
+                def do_test():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/test-field",
+                            data={"token": self.token, "image_id": uploaded["image_id"],
+                                  "page_type": "custom", "field_name": "custom",
+                                  "pixel_roi": "[0, 0, 20, 20]"},
+                        )
+                        return resp.status_code, resp.json
+
+                preview_res, t1 = self._run_with_timeout(do_preview)
+                upload_res, t2 = self._run_with_timeout(do_upload)
+                test_res, t3 = self._run_with_timeout(do_test)
+                blocked_threads.extend((t1, t2, t3))
+            finally:
+                release_worker.set()
+                cal_thread.join(timeout=5.0)
+                for thread in blocked_threads:
+                    thread.join(timeout=2.0)
+
+        self.assertIsNotNone(preview_res, "自动校准阻塞了并发预览")
+        self.assertEqual(preview_res[:2], (200, "image/png"))
+        self.assertTrue(preview_res[2])
+        self.assertIsNotNone(upload_res, "自动校准阻塞了并发上传")
+        self.assertEqual(upload_res[0], 200)
+        self.assertIs(upload_res[1]["ok"], True)
+        self.assertIsNotNone(test_res, "自动校准阻塞了并发试读")
+        self.assertEqual(test_res[0], 200)
+        self.assertIs(test_res[1]["ok"], True)
+        self.assertEqual(cal_box["resp"].status_code, 200)
+        self.assertIs(cal_box["resp"].json["ok"], True)
+
+    def test_slow_upload_stream_does_not_block_preview_and_test(self):
+        """慢速上传读取流阻塞时，并发预览、试读和另一张上传都能及时返回 200。"""
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+        raw = buf.getvalue()
+        uploaded = self.result(self.upload(raw, page_type="custom"))
+        stream_entered = threading.Event()
+        release_stream = threading.Event()
+
+        class SlowBytesIO(io.BytesIO):
+            def read(self, size=-1):
+                stream_entered.set()
+                release_stream.wait(timeout=3.0)
+                return super().read(size)
+
+        base_request_class = self.app.request_class
+
+        class SlowUploadRequest(base_request_class):
+            def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+                if filename == "slow.png":
+                    return SlowBytesIO()
+                return super()._get_file_stream(total_content_length, content_type, filename, content_length)
+
+        slow_box = {}
+
+        def run_slow_upload():
+            with self.app.test_client() as client:
+                resp = client.post(
+                    URL + "/image/upload",
+                    data={"token": self.token, "page_type": "custom",
+                          "file": (io.BytesIO(raw), "slow.png")},
+                )
+                slow_box["result"] = (resp.status_code, resp.json)
+
+        fast_worker = Mock(return_value={"ok": True, "result": {"value": "42"}})
+        with patch.object(self.app, "request_class", SlowUploadRequest), \
+                patch.dict(self.app.config, UI_CAL_WORKER=fast_worker):
+            slow_thread = threading.Thread(target=run_slow_upload, daemon=True)
+            slow_thread.start()
+            blocked_threads = []
+            try:
+                self.assertTrue(stream_entered.wait(timeout=3.0))
+
+                def do_preview():
+                    with self.app.test_client() as client:
+                        resp = client.get(uploaded["url"])
+                        status, mimetype = resp.status_code, resp.mimetype
+                        resp.close()
+                        return status, mimetype
+
+                def do_test():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/test-field",
+                            data={"token": self.token, "image_id": uploaded["image_id"],
+                                  "page_type": "custom", "field_name": "custom",
+                                  "pixel_roi": "[0, 0, 20, 20]"},
+                        )
+                        return resp.status_code, resp.json
+
+                def do_fast_upload():
+                    with self.app.test_client() as client:
+                        resp = client.post(
+                            URL + "/image/upload",
+                            data={"token": self.token, "page_type": "custom",
+                                  "file": (io.BytesIO(raw), "fast.png")},
+                        )
+                        return resp.status_code, resp.json
+
+                preview_res, t1 = self._run_with_timeout(do_preview)
+                test_res, t2 = self._run_with_timeout(do_test)
+                upload_res, t3 = self._run_with_timeout(do_fast_upload)
+                blocked_threads.extend((t1, t2, t3))
+            finally:
+                release_stream.set()
+                slow_thread.join(timeout=5.0)
+                for thread in blocked_threads:
+                    thread.join(timeout=2.0)
+
+        self.assertIsNotNone(preview_res, "慢速上传阻塞了并发预览")
+        self.assertEqual(preview_res, (200, "image/png"))
+        self.assertIsNotNone(test_res, "慢速上传阻塞了并发试读")
+        self.assertEqual(test_res[0], 200)
+        self.assertIs(test_res[1]["ok"], True)
+        self.assertIsNotNone(upload_res, "慢速上传阻塞了另一张并发上传")
+        self.assertEqual(upload_res[0], 200)
+        self.assertIs(upload_res[1]["ok"], True)
+        self.assertEqual(slow_box["result"][0], 200)
+        self.assertIs(slow_box["result"][1]["ok"], True)
 
     def test_assisted_calibration_and_manual_save(self):
         """合成测试图经真实子进程检测黑边，仅伤害框待微调，修正后可试读并保存。"""
