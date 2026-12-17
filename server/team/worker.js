@@ -267,7 +267,7 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     if (!can(me, "edit")) return action[2] === "log" ? respond(messagePage("不能下载", "日志只有管理员和编辑能下载。", me), { status: 403 }) : readOnly();
     if (action[2] === "log") {
       if (method !== "GET") return notFound();
-      const file = await feedbackLog(env, n);
+      const file = await feedbackLog(env, n, now);
       if (!file) return respond(messagePage("没有日志", "这条反馈没附日志，或者日志已经过了 30 天被删掉了。", me), { status: 404 });
       return new Response(file.object.body, { headers: { ...SECURITY, "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="feedback${n}_${file.code}.zip"` } });
