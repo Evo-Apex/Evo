@@ -1304,7 +1304,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     def round_end():
         """一局彻底结束（下一局开局、回到大厅，或停止记录）：先结算本局占用、看一眼"保留全部截图"开关
         （设置页改了，从下一局开始生效），再删掉这次记录里不需要的截图（只留"待确认"的局要用的）。开着时什么都不删。"""
-        nonlocal keep, other
+        nonlocal keep, other, summary
         if summary is not None:
             # 此处有意为之 刚落库即在切屏日志前提交本局占用 避免连续无总结页局丢失 pending 或误归下一局
             meter.commit_round(summary.saved + post.inserted, match_id=latest_match_id)
@@ -1594,10 +1594,13 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         last_screen, have_screen, screen_key = None, False, None
         detecting_screen = False
         finishing_xp = False
-        # 此处有意为之 仅在纯对局帧内告警 排除切屏检查与经验值页末帧补读防转场误报
-        engine.warn_if = lambda: (
-            in_match.active and not detecting_screen and not finishing_xp and last_screen is None
-        )
+
+        def _warn_mid_match():
+            nonlocal in_match
+            # 此处有意为之 仅在纯对局帧内告警 排除切屏检查与经验值页末帧补读防转场误报
+            return in_match.active and not detecting_screen and not finishing_xp and last_screen is None
+
+        engine.warn_if = _warn_mid_match
 
         while keep_going():
             tick = time.monotonic()

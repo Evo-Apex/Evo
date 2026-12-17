@@ -47,7 +47,7 @@ def analyse(path):
             saves += 1
             save.append(late)
             last_save = (frame, at)
-            if "总结页停留太短" in message:
+            if any(line.startswith("           ") and "总结页停留太短" in line for line in message.split("\n")[1:]):
                 short += 1
         elif "总结页停留太短" in text:
             short += 1

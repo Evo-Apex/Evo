@@ -357,6 +357,10 @@ class LogDensityTest(unittest.TestCase):
         raw = (
             "2026-12-17 08:00:02 [WARN] [08:00:00] 第 1 局（编号 1）：第 - 名，击杀/助攻/击倒 1/0/1，伤害 200\n"
             "           ⚠ 总结页停留太短，还没等到数字稳定\n"
+            "2026-12-17 08:01:02 [INFO] [08:01:00] 第 2 局（编号 2）：第 3 名，击杀/助攻/击倒 2/1/2，伤害 600\n"
+            "非缩进外部输出 总结页停留太短 不应误计\n"
+            "Fatal Python error: Aborted\n"
+            "总结页停留太短 崩溃残段不应误计\n"
         )
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "evo.log"
@@ -365,7 +369,7 @@ class LogDensityTest(unittest.TestCase):
                 out = subprocess.check_output(
                     [sys.executable, str(TOOLS / "log_speed.py"), str(path)], encoding="utf-8"
                 )
-                self.assertIn("存了 1 次，其中没读完就离开 1 次", out, out)
+                self.assertIn("存了 2 次，其中没读完就离开 1 次", out, out)
 
 
 def main():
