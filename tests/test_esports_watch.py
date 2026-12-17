@@ -552,6 +552,13 @@ def main():
     out["补丁工具：原版的两处都换掉、加上说明；mpegts.js 版本变了找不到要改的地方 → 报错、一处都不改"] = (
         patched.startswith(mpegts_patch.HEADER) and mpegts_patch.NEW in patched and mpegts_patch.NEW2 in patched
         and mpegts_patch.OLD not in patched and unknown is not None and "版本变了" in unknown)
+    out["看直播页：收紧 mpegts 回溯缓冲并在停播切流时移除全局点击监听、分步销毁播放器与清空视频和 iframe"] = (
+        "autoCleanupMaxBackwardDuration: 30" in raw
+        and "autoCleanupMinBackwardDuration: 15" in raw
+        and 'document.removeEventListener("click", cell.onDocClick)' in raw
+        and "try { player.destroy(); } catch (e) {}" in raw
+        and 'video.removeAttribute("src")' in raw
+        and 'frame.src = "about:blank"' in raw)
     return report(out)
 
 

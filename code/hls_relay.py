@@ -127,7 +127,13 @@ class HlsRelay:
 
     def close(self):
         """停下（页面换了选手、关了直播、关了窗口）。可以从别的线程调用。"""
+        # 此处有意为之 close 可能跨线程调用 缓冲清空留在 stream 同线程 finally 避免并发竞态
         self.closed = True
+
+    def _clear_buffers(self):
+        self._first = b""
+        self._queue.clear()
+        self._jobs.clear()
 
     # ---------- 取 ----------
 
@@ -172,7 +178,9 @@ class HlsRelay:
 
     def _download(self, job):
         try:
-            job["data"] = self.fetch(job["url"])
+            data = self.fetch(job["url"])
+            if not self.closed:
+                job["data"] = data
         except Exception as e:  # noqa: BLE001  连不上、不是 200，或者别的错：都只算这一段没取到
             job["error"] = e
         job["done"] = True
@@ -186,38 +194,44 @@ class HlsRelay:
 
     def _fail(self, code, message):
         self.closed = True
+        self._clear_buffers()
         return RelayError(code, message)
 
     def start(self):
         """取地址、取播放列表、下载第一段并确认是 H.264 的 TS。出错抛 RelayError，什么都不发。"""
-        self._resolve()
-        found = self._load()
-        if not found["segments"]:
-            raise self._fail("upstream", "播放列表里还没有视频")
-        for segment in found["segments"][:-self.back]:  # 太早的不要：从离直播最近的几段开始
-            self._seen.append(segment[0])
-        self._take(found)
-        self._launch()  # 开头的几段一起下，先等第一段
-        first, began = self._jobs.popleft(), self.clock()
-        while not first["done"]:
-            if self.closed or self.clock() - began > self.first_wait:
-                raise self._fail("upstream", "连不上平台的视频服务器（等第一段等太久）")
-            self.sleep(self.tick)
-        data = first["data"]
-        if data is None:
-            raise self._fail("upstream", f"连不上平台的视频服务器（{first['error']}）")
-        if len(data) < PACKET or data[0] != 0x47:
-            raise self._fail("not_ts", "平台给的不是 TS 视频")
-        types = video_types(data[:PACKET * 400])
-        if types is not None and H264 not in types:
-            raise self._fail("not_h264", "不是 H.264 的画面" + ("（是 H.265）" if HEVC in types else ""))
-        self._first = data
-        self.segments = 1
+        try:
+            self._resolve()
+            found = self._load()
+            if not found["segments"]:
+                raise self._fail("upstream", "播放列表里还没有视频")
+            for segment in found["segments"][:-self.back]:  # 太早的不要：从离直播最近的几段开始
+                self._seen.append(segment[0])
+            self._take(found)
+            self._launch()  # 开头的几段一起下，先等第一段
+            first, began = self._jobs.popleft(), self.clock()
+            while not first["done"]:
+                if self.closed or self.clock() - began > self.first_wait:
+                    raise self._fail("upstream", "连不上平台的视频服务器（等第一段等太久）")
+                self.sleep(self.tick)
+            data = first["data"]
+            if data is None:
+                raise self._fail("upstream", f"连不上平台的视频服务器（{first['error']}）")
+            if len(data) < PACKET or data[0] != 0x47:
+                raise self._fail("not_ts", "平台给的不是 TS 视频")
+            types = video_types(data[:PACKET * 400])
+            if types is not None and H264 not in types:
+                raise self._fail("not_h264", "不是 H.264 的画面" + ("（是 H.265）" if HEVC in types else ""))
+            self._first = data
+            self.segments = 1
+        except BaseException:
+            self.closed = True
+            self._clear_buffers()
+            raise
 
     def stream(self):
         """产出要发给播放器的字节，直到直播结束、接不上了或被叫停。"""
         try:
-            if self._first:
+            if self._first and not self.closed:
                 yield self._first
                 self._first = b""
             list_failures = segment_failures = 0
@@ -265,3 +279,4 @@ class HlsRelay:
                 self.sleep(self.tick)
         finally:
             self.closed = True
+            self._clear_buffers()

@@ -159,6 +159,13 @@ def tray_checks():
     with mock.patch.object(panel, "_start_server", return_value="URL"), \
          mock.patch.object(evo_app, "_user32", calls):
         restored = panel.open()
+    changes = []
+    rec = evo_app.Recorder(lambda _msg: None, on_change=lambda: changes.append(rec.state))
+    rec._set_state("waiting")
+    rec._set_state("recording")
+    rec._set_state("recording")
+    rec._set_state("paused")
+    rec._set_state("paused")
     return {
         "没装上：用浏览器打开面板，日志写着没有 WebView2": no_browser[:1] == ["URL"] and "没有 WebView2" in no_logs[0],
         "没装上：不算用户关了窗口（不弹“Evo 还在托盘里”的通知）": no_closed == [],
@@ -169,6 +176,7 @@ def tray_checks():
         "窗口打不开（别的错误）：还是用浏览器": err_browser == ["URL"] and "打不开" in err_logs[0],
         "用户再次打开 Evo：先授权给现有面板进程，再发送还原信号":
         restored == "URL" and calls.mock_calls == [mock.call.AllowSetForegroundWindow(123), mock.call.focus.set()],
+        f"托盘状态未变化时不重复重绘图标与菜单（changes={changes}）": changes == ["recording", "paused"],
     }
 
 
