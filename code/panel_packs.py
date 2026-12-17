@@ -1,5 +1,6 @@
 """开箱页的流水、火花进度、手动补记和截图凭证。"""
 
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -418,7 +419,7 @@ def discard_receipts(conn, receipts, *, flash_errors=True):
             try:
                 path.unlink(missing_ok=True)
             except OSError as err:
-                current_app.logger.warning("删除开箱截图失败：%s", err)
+                logging.getLogger("evo").warning("删除开箱截图失败：%s", err)
                 failed += 1
     if failed and flash_errors:
         flash(RECEIPT_WARNING, "error")

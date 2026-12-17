@@ -21,6 +21,7 @@ grid 布局、woff2 字体），窗口里只剩一堆没排好的文字（2026-1
 """
 
 import ctypes
+import logging
 import os
 import subprocess
 import winreg
@@ -147,9 +148,30 @@ def unblock(log, root=APP_DIR):
     return removed
 
 
+class _WindowLogHandler(logging.Handler):
+    """把独立窗口子进程写进 evo 日志器的记录通过既有队列转发回托盘主进程。"""
+
+    def __init__(self, queue):
+        super().__init__(logging.INFO)
+        self.queue = queue
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record):
+        try:
+            self.queue.put(("log", (record.levelno, self.format(record))))
+        except Exception:  # noqa: BLE001 窗口日志转发失败不能阻断界面交互
+            pass
+
+
 def run_window(url, focus, queue):
     """窗口子进程的轻量入口（放这里避免 multiprocessing spawn 重导 evo_app 里的 pystray/icons 等托盘模块）。
     电脑上没有 WebView2 时先问用户要不要装；不装、没装上，就让托盘程序改用浏览器打开。"""
+    evo_logger = logging.getLogger("evo")
+    old_level, old_propagate = evo_logger.level, evo_logger.propagate
+    q_handler = _WindowLogHandler(queue)
+    evo_logger.setLevel(logging.INFO)
+    evo_logger.propagate = False
+    evo_logger.addHandler(q_handler)
     try:
         if not available():
             if not ask():
@@ -168,6 +190,10 @@ def run_window(url, focus, queue):
         import traceback
 
         queue.put(("error", traceback.format_exc()))
+    finally:
+        evo_logger.removeHandler(q_handler)
+        evo_logger.setLevel(old_level)
+        evo_logger.propagate = old_propagate
 
 
 if __name__ == "__main__":

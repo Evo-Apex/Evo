@@ -30,7 +30,10 @@ NO_LOG_SECONDS = 180  # 日志里找不到这一局开局时：从最后一次�
 BEFORE_MATCH_SECONDS = 60  # 找到开局、找不到开局前的大厅时：开局前这么多秒算这一局
 LOBBY_EVERY = 10  # 对局之间的大厅每隔这么多秒留一张
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-LOG_EVENT = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[\d\d:\d\d:\d\d\] (进入大厅|大厅：|进入开局画面|对局中：)")
+LOG_EVENT = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (?:\[(?:DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL)\] )?\[\d\d:\d\d:\d\d\] "
+    r"(进入大厅|大厅：|进入开局画面|对局中：)"
+)
 FRAME_TIME = re.compile(r"^(?:\d+_)?(\d{2})(\d{2})(\d{2})_")  # frames/0001_213005_…、full/213005_…
 
 
