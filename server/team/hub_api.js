@@ -511,7 +511,9 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
       if (url.searchParams.get("meta") === "1") {
         const meta = await rawLogMeta(env, code);
         if (!meta) return json({ ok: false, error: "not_found" }, 404);
-        const feedback = await feedbackByLogCode(env, code);
+        // 此处有意为之 仅具备反馈读取或编辑权限时返回关联反馈摘要 避免仅有日志权限者越权读取隐藏反馈标题
+        const canReadFb = hasAnyScope(actor, ["feedback:read", "feedback:write"]);
+        const feedback = canReadFb ? await feedbackByLogCode(env, code) : null;
         return json({ ok: true, ...meta, feedback: feedback || null });
       }
       const file = await rawLogFile(env, code);

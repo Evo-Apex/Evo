@@ -18,7 +18,6 @@ export const VIEWS = { open: "没解决的", reported: "被举报的", closed: "
 export const LOG_DAYS = 30;
 const PAGE = 200;
 const LOG_CODE = /^[A-Z2-9]{6}$/;
-const LOG_CODE_PREFIX = /^[A-Z2-9]{3,6}$/;
 
 function cleanLogCode(raw) {
   return String(raw ?? "").replace(/[\s-]+/g, "").toUpperCase();
@@ -61,11 +60,11 @@ export async function feedbackList(env, { view = "open", kind = "", q = "", allo
   if (KINDS.includes(kind)) where.push("kind = ?"), args.push(kind);
   const words = String(q ?? "").trim().slice(0, 40);
   if (words) {
-    const codePrefix = cleanLogCode(words);
-    // 此处有意为之 仅在 allowLogCode 为真时匹配 log_code 防止无权限成员侧信道枚举短码
-    if (allowLogCode && LOG_CODE_PREFIX.test(codePrefix)) {
-      where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ? OR instr(UPPER(coalesce(log_code, '')), ?) > 0)");
-      args.push(words, words, words.replace(/^#/, ""), codePrefix);
+    const exactCode = normalizeLogCode(words);
+    // 此处有意为之 仅在 allowLogCode 为真且整串为完整六位短码时精确匹配 log_code 防止侧信道枚举与普通短词误命中
+    if (allowLogCode && exactCode) {
+      where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ? OR UPPER(coalesce(log_code, '')) = ?)");
+      args.push(words, words, words.replace(/^#/, ""), exactCode);
     } else {
       where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ?)");
       args.push(words, words, words.replace(/^#/, ""));
@@ -152,6 +151,7 @@ export async function rawLogMeta(env, rawCode) {
 
 export async function rawLogFile(env, rawCode) {
   const code = normalizeLogCode(rawCode);
+  // 此处有意为之 沿用原有 logFile 口径 依赖 R2 存储桶 30 天生命周期自动清理
   if (!code || !env.LOGS) return null;
   const object = await env.LOGS.get(`${code}.zip`);
   return object ? { code, object } : null;

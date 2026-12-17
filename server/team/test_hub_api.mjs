@@ -270,11 +270,20 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   check("feedback search by log_code returns empty without feedback:log",
     rLogSearchDenied.status === 200 && rLogSearchDenied.json.items.length === 0 && rLogSearchDenied.json.total === 0);
 
+  const rShortWordNoLogHit = await callHub({ path: "/api/hub/feedback?view=all&q=K7Q", actor: fbLogger });
+  check("3-char keyword does not substring-match log_code",
+    rShortWordNoLogHit.status === 200 && rShortWordNoLogHit.json.items.length === 0);
+
   const rLinkedMeta = await callHub({ path: "/api/hub/logs/k7q-2f9?meta=1", actor: fbLogger });
   check("raw log meta returns linked feedback summary without contact",
     rLinkedMeta.status === 200 && rLinkedMeta.json?.code === "K7Q2F9"
     && rLinkedMeta.json?.feedback?.id === 1 && rLinkedMeta.json?.feedback?.title === "Crash"
     && !Object.hasOwn(rLinkedMeta.json?.feedback ?? {}, "contact"));
+
+  const fbLogOnly = { login: "fblo", name: "FB LogOnly", role: "writer", scopes: ["feedback:log"] };
+  const rLogOnlyMeta = await callHub({ path: "/api/hub/logs/k7q-2f9?meta=1", actor: fbLogOnly });
+  check("raw log meta omits linked feedback summary without feedback:read or write",
+    rLogOnlyMeta.status === 200 && rLogOnlyMeta.json?.code === "K7Q2F9" && rLogOnlyMeta.json?.feedback === null);
 
   const rLogDenied = await callHub({ path: "/api/hub/feedback/1/log", actor: fbWriter });
   check("403 on feedback log download without feedback:log", rLogDenied.status === 403);
