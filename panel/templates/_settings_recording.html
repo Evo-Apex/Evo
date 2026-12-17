@@ -74,17 +74,22 @@
 
   <form method="post" action="{{ url_for('recordings.start_record_test') }}" class="setting rec-group" id="rec-test-form"
         data-status="{{ url_for('recordings.record_test_status') }}" data-video="{{ url_for('recordings.record_test_video') }}"
-        data-stop="{{ url_for('recordings.stop_record_test') }}">
+        data-stop="{{ url_for('recordings.stop_record_test') }}"
+        data-delete="{{ url_for('recordings.delete_record_test') }}"
+        data-open-folder="{{ url_for('recordings.open_record_test_folder') }}">
     <input type="hidden" name="token" value="{{ token }}">
     <div class="setting-text">
       <div class="setting-name">试录</div>
-      <div class="setting-desc" id="rec-test-desc">按已保存的设置试录，手动停止。{% if rec.strategy == 'evo' %}找不到 Apex 时会录整个屏幕。{% endif %}</div>
+      <div class="setting-desc" id="rec-test-desc">按已保存的设置试录，手动停止；试录视频仅临时预览，不会加入录像库，退出自动清理。{% if rec.strategy == 'evo' %}找不到 Apex 时会录整个屏幕。{% endif %}</div>
       <div class="setting-desc" id="rec-test-status" role="status" aria-live="polite"></div>
     </div>
     <div class="setting-actions">
       <button type="button" class="btn" id="rec-test-button" aria-describedby="rec-test-desc">开始试录</button>
-      <button type="button" class="btn" id="rec-test-save" disabled>停止并存</button>
-      <button type="button" class="btn" id="rec-test-discard" disabled>停止并删</button>
+      <button type="button" class="btn" id="rec-test-save" hidden>停止试录</button>
+      <button type="button" class="btn" id="rec-test-discard" hidden>取消</button>
+      <button type="button" class="btn" id="rec-test-busy" disabled hidden>正在处理…</button>
+      <button type="button" class="btn" id="rec-test-open" hidden>打开所在目录</button>
+      <button type="button" class="btn btn-danger" id="rec-test-delete" hidden>删除试录</button>
     </div>
   </form>
   <video id="rec-test-video" controls playsinline preload="metadata" aria-label="试录回放" hidden
@@ -360,7 +365,7 @@
       <div class="setting-text">
         <label class="setting-name" for="rec-mic-volume">音量</label>
         <div class="setting-desc" id="rec-mic-status" aria-live="polite"></div>
-        <div class="rec-meter" aria-hidden="true"><span id="rec-mic-level"></span></div>
+        <div class="rec-meter" id="rec-mic-meter" aria-hidden="true" hidden><span id="rec-mic-level"></span></div>
       </div>
       <div class="setting-actions inline rec-mic-actions">
         <input type="range" id="rec-mic-volume" name="volume" min="{{ rec.mic_volume_range[0] }}" max="{{ rec.mic_volume_range[1] }}"
@@ -602,9 +607,14 @@
       if (!form) return;
       var slider = document.getElementById("rec-mic-volume"), shown = document.getElementById("rec-mic-volume-value");
       var status = document.getElementById("rec-mic-status"), level = document.getElementById("rec-mic-level");
+      var meterBox = document.getElementById("rec-mic-meter") || form.querySelector(".rec-meter");
       var testBtn = document.getElementById("rec-mic-test"), replayBtn = document.getElementById("rec-mic-replay");
       var headers = { "X-Evo-Fetch": "1" }, timer = null, ctx = null, buffer = null, gain = null, playing = null;
       function say(text) { status.textContent = text; }
+      function setMeterVisible(visible) {
+        if (meterBox) meterBox.hidden = !visible;
+        if (!visible) level.style.width = "0%";
+      }
       // 音量条按分贝：-60 dB 到 0 dB 对应 0–100%（正常说话大约三分之二，安静时一小截），和 Zoom、Discord 的一样
       function show(peak) {
         var db = peak > 0 ? 20 * Math.log10(peak) : -60;
@@ -633,9 +643,10 @@
         var meter = ctx.createAnalyser(), samples = new Float32Array(meter.fftSize);
         src.connect(gain).connect(meter).connect(ctx.destination);
         src.onended = function () {
-          if (playing === src) { playing = null; show(0); say("放完了。觉得小就往右拖，再点“再听一遍”"); }
+          if (playing === src) { playing = null; setMeterVisible(false); say("放完了。觉得小就往右拖，再点“再听一遍”"); }
         };
         playing = src;
+        setMeterVisible(true);
         src.start();
         (function tick() {
           if (playing !== src) return;
@@ -652,30 +663,32 @@
           // 内置 OBS 先启动约 1–2 秒（2026-11-30 改成用内置 OBS 录）：这段时间说的话录不进去，提示等一下再说
           form.setAttribute("aria-busy", s.state === "starting" || s.state === "recording" ? "true" : "false");
           if (s.state === "starting") {
-            level.style.width = "0%";
+            setMeterVisible(false);
             if (status.dataset.left !== "starting") { status.dataset.left = "starting"; say("正在准备麦克风，马上开始录…"); }
             setTimeout(poll, 150);
           } else if (s.state === "recording") {
+            setMeterVisible(true);
             show(s.level);
             var left = Math.ceil(s.left);
             if (status.dataset.left !== String(left)) { status.dataset.left = String(left); say("正在录：说几句话，还剩 " + left + " 秒"); }
             setTimeout(poll, 120);
           } else if (s.state === "done") {
-            level.style.width = "0%";
+            setMeterVisible(false);
             fetch(form.dataset.audio + "?t=" + Date.now()).then(function (r) { return r.arrayBuffer(); })
               .then(function (data) { return ctx.decodeAudioData(data); })
               .then(function (decoded) { buffer = decoded; testBtn.disabled = false; replayBtn.hidden = false; play(); })
-              .catch(function () { testBtn.disabled = false; say("录好了，但放不出来"); });
+              .catch(function () { setMeterVisible(false); testBtn.disabled = false; say("录好了，但放不出来"); });
           } else {
-            level.style.width = "0%";
+            setMeterVisible(false);
             testBtn.disabled = false;
             say(s.error ? "测试不了：" + s.error : "没录到");
           }
-        }).catch(function () { testBtn.disabled = false; say("测试不了：Evo 没有回答"); });
+        }).catch(function () { setMeterVisible(false); testBtn.disabled = false; say("测试不了：Evo 没有回答"); });
       }
       testBtn.addEventListener("click", function () {
         ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
         if (playing) { try { playing.stop(); } catch (e) {} playing = null; }
+        setMeterVisible(false);
         testBtn.disabled = true;
         replayBtn.hidden = true;
         delete status.dataset.left;
@@ -685,10 +698,10 @@
         if (pick) body.append("device", pick.value);  // 录下拉框里现在选的那个麦克风（反馈版 #19）
         fetch(form.dataset.test, { method: "POST", body: body, headers: headers }).then(function (r) { return r.json(); })
           .then(function (r) {
-            if (!r.ok) { testBtn.disabled = false; say(r.error || "测试不了"); return; }
+            if (!r.ok) { setMeterVisible(false); testBtn.disabled = false; say(r.error || "测试不了"); return; }
             poll();
           })
-          .catch(function () { testBtn.disabled = false; say("测试不了：Evo 没有回答"); });
+          .catch(function () { setMeterVisible(false); testBtn.disabled = false; say("测试不了：Evo 没有回答"); });
       });
       replayBtn.addEventListener("click", play);
     })();
@@ -699,19 +712,56 @@
       var form = document.getElementById("rec-test-form");
       var button = document.getElementById("rec-test-button");
       var save = document.getElementById("rec-test-save"), discard = document.getElementById("rec-test-discard");
+      var busy = document.getElementById("rec-test-busy");
+      var openBtn = document.getElementById("rec-test-open"), deleteBtn = document.getElementById("rec-test-delete");
       var status = document.getElementById("rec-test-status");
       var video = document.getElementById("rec-test-video");
-      var seq = 0, phase = "idle";
+      var seq = 0, phase = "idle", videoLoaded = false;
 
       function say(message, error) {
         status.classList.toggle("update-error", !!error);
         if (status.textContent !== message) status.textContent = message;
       }
-      function controls(state) {
+      function clearVideo() {
+        videoLoaded = false;
+        if (video.getAttribute("src") || !video.hidden) {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+          video.hidden = true;
+        }
+      }
+      function controls(state, busyText) {
         phase = state;
-        button.disabled = ["starting", "recording", "saving"].includes(state);
-        save.disabled = discard.disabled = state !== "recording";
-        form.setAttribute("aria-busy", String(state === "starting" || state === "saving"));
+        var isIdle = state === "idle" || state === "discarded" || state === "error";
+        var isStarting = state === "starting";
+        var isRecording = state === "recording";
+        var isSaving = state === "saving";
+        var isDone = state === "done";
+
+        button.hidden = !(isIdle || isDone);
+        button.disabled = false;
+        button.textContent = isDone ? "重新试录" : "开始试录";
+
+        save.hidden = !isRecording;
+        save.disabled = false;
+
+        discard.hidden = !(isStarting || isRecording);
+        discard.disabled = false;
+        discard.textContent = isStarting ? "取消试录" : "取消";
+
+        busy.hidden = !isSaving;
+        busy.disabled = true;
+        if (busyText) busy.textContent = busyText;
+        else if (!isSaving) busy.textContent = "正在处理…";
+
+        openBtn.hidden = !isDone;
+        openBtn.disabled = false;
+        deleteBtn.hidden = !isDone;
+        deleteBtn.disabled = false;
+
+        form.setAttribute("aria-busy", String(isStarting || isSaving));
+        if (!isDone) clearVideo();
       }
       function unavailable(run) {
         if (run !== seq) return;
@@ -720,7 +770,7 @@
           setTimeout(function () { if (run === seq) poll(run); }, 1000);
         }
       }
-      function poll(run) {
+      function poll(run, keepNotice) {
         fetch(form.dataset.status, {cache: "no-store"}).then(function (r) {
           if (!r.ok) throw new Error();
           return r.json();
@@ -728,17 +778,18 @@
           if (run !== seq) return;
           var active = ["starting", "recording", "saving"].includes(s.state);
           controls(s.state);
-          if (s.state === "starting") say("正在准备试录…");
-          else if (s.state === "recording") say("正在录制，已录 " + Math.floor(s.elapsed) + " 秒");
-          else if (s.state === "saving") say("正在处理试录视频…");
-          else if (s.state === "error") say("试录失败：" + s.error, true);
-          else if (s.state === "discarded") say("试录已丢弃");
-          else if (s.state === "done") {
-            say("试录完成 · " + s.summary);
-            if (!video.getAttribute("src")) {
-              video.src = form.dataset.video + "?t=" + Date.now();
-              video.hidden = false;
-            }
+          if (!keepNotice) {
+            if (s.state === "starting") say("正在准备试录…");
+            else if (s.state === "recording") say("正在录制，已录 " + Math.floor(s.elapsed) + " 秒");
+            else if (s.state === "saving") say("正在处理试录视频…");
+            else if (s.state === "error") say("试录失败：" + s.error, true);
+            else if (s.state === "discarded") say("试录已丢弃");
+            else if (s.state === "done") say("试录完成 · " + s.summary);
+          }
+          if (s.state === "done" && !videoLoaded) {
+            video.src = form.dataset.video + "?t=" + Date.now();
+            video.hidden = false;
+            videoLoaded = true;
           }
           if (active) setTimeout(function () { if (run === seq) poll(run); }, 250);
         }).catch(function () { unavailable(run); });
@@ -748,30 +799,69 @@
         fetch(url, {method: "POST", body: data, headers: {"X-Evo-Fetch": "1"}})
           .then(function (r) { return r.json(); })
           .then(function (r) {
-            if (!r.ok) say(r.error, true);
+            if (run !== seq) return;
+            if (!r.ok) {
+              say(r.error, true);
+              poll(run, true);
+              return;
+            }
             poll(run);
           }).catch(function () { unavailable(run); });
       }
       button.addEventListener("click", function () {
-        if (video.getAttribute("src")) {
-          video.pause();
-          video.hidden = true;
-          video.removeAttribute("src");
-          video.load();
-        }
+        clearVideo();
         controls("starting");
         say("正在准备试录…");
         submit(form.action, new FormData(form));
       });
-      function stop(keep) {
+      function stop(keep, busyText, statusText) {
         var data = new FormData(form);
         data.set("keep", keep);
-        controls("saving");
-        say("正在结束试录…");
+        controls("saving", busyText);
+        say(statusText);
         submit(form.dataset.stop, data);
       }
-      save.addEventListener("click", function () { stop("1"); });
-      discard.addEventListener("click", function () { stop("0"); });
+      save.addEventListener("click", function () { stop("1", "正在处理…", "正在结束试录…"); });
+      discard.addEventListener("click", function () { stop("0", "正在取消…", "正在取消试录…"); });
+      openBtn.addEventListener("click", function () {
+        openBtn.disabled = true;
+        fetch(form.dataset.openFolder, {method: "POST", body: new FormData(form), headers: {"X-Evo-Fetch": "1"}})
+          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (phase === "done") openBtn.disabled = false;
+            if (!r.ok) say(r.error || "无法打开试录所在目录", true);
+          })
+          .catch(function () {
+            if (phase === "done") openBtn.disabled = false;
+            say("无法打开试录所在目录", true);
+          });
+      });
+      deleteBtn.addEventListener("click", function () {
+        var run = ++seq;
+        button.disabled = openBtn.disabled = deleteBtn.disabled = true;
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        video.hidden = true;
+        videoLoaded = false;
+        fetch(form.dataset.delete, {method: "POST", body: new FormData(form), headers: {"X-Evo-Fetch": "1"}})
+          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            if (run !== seq) return;
+            if (!r.ok) {
+              say(r.error || "删除试录失败", true);
+              poll(run, true);
+              return;
+            }
+            controls("idle");
+            say("已删除试录");
+          })
+          .catch(function () {
+            if (run !== seq) return;
+            say("删除试录失败", true);
+            poll(run, true);
+          });
+      });
       video.addEventListener("error", function () {
         if (!video.hidden) say("试录已完成，视频无法回放", true);
       });
