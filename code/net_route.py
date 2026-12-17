@@ -24,10 +24,12 @@ get() 返回 (内容, 从哪取的：DIRECT / RELAY, 内容有多旧：秒，直
 primary() 里用 urlopen 时，"直连"已经包括了香港：顺序是 直连 → 香港 → 派圈助手的国内备用线路（最后一道）。
 """
 
+import errno
 import http.client
 import logging
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -57,9 +59,11 @@ HK_PREFER_KEY = "hk_prefer_until"
 HK_REMOTE_KEY = "hk_first"
 HK_PREFER_SECONDS = 30 * 60  # 走过一次香港，这么久以内先走香港（用户定的，和派圈那条一样）
 CONNECT_TIMEOUT = 5  # 秒：第一次直连"连上 + 握手"最多等这么久（用户定的；原来有的地方要等 15 秒）
+IPV4_PREFER_SECONDS = 30 * 60
 
 log = logging.getLogger("evo")
 _state_lock = threading.Lock()
+_ipv4_prefer: dict[str, float] = {}  # 此处有意为之 仅在纯内存字典按主机缓存 IPv4 偏好 不落盘 app_settings
 
 
 class Unreachable(urllib.error.URLError):
@@ -225,26 +229,173 @@ def _quick_timeout(timeout):
     return min(timeout, CONNECT_TIMEOUT) if isinstance(timeout, (int, float)) else CONNECT_TIMEOUT
 
 
-def _quick_connect(conn, parent_connect):
-    """连上（https 还有握手）最多等 CONNECT_TIMEOUT 秒，连上以后照原来的 timeout 收发。"""
-    normal = conn.timeout
-    conn.timeout = _quick_timeout(normal)
+def _prefer_ipv4(host):
+    now = time.monotonic()
+    with _state_lock:  # 有意为复用 _state_lock 只做纯内存字典读写 严禁 IO 阻塞
+        until = _ipv4_prefer.get(host)
+        if until is None:
+            return False
+        if now < until <= now + IPV4_PREFER_SECONDS:
+            return True
+        _ipv4_prefer.pop(host, None)
+        return False
+
+
+def _mark_ipv4(host):
+    now = time.monotonic()
+    with _state_lock:
+        expired = [k for k, until in _ipv4_prefer.items() if not (now < until <= now + IPV4_PREFER_SECONDS)]
+        for k in expired:
+            del _ipv4_prefer[k]
+        was = host in _ipv4_prefer
+        _ipv4_prefer[host] = now + IPV4_PREFER_SECONDS
+    return not was
+
+
+def _clear_ipv4(host):
+    with _state_lock:
+        return _ipv4_prefer.pop(host, None) is not None
+
+
+def _close_sock(conn):
+    sock = conn.sock
+    conn.sock = None
+    if sock is not None:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _create_ipv4_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    host, port = address
+    last_err = None
+    for af, socktype, proto, _canonname, sa in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            return sock
+        except OSError as e:
+            last_err = e
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    if last_err is not None:
+        raise last_err
+    raise socket.gaierror("getaddrinfo returns an empty IPv4 list")
+
+
+def _connect_ipv4(conn, *, tls):
+    sys.audit("http.client.connect", conn, conn.host, conn.port)
     try:
-        parent_connect(conn)
+        conn.sock = _create_ipv4_connection((conn.host, conn.port), conn.timeout, conn.source_address)
+        try:
+            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError as e:
+            if e.errno != errno.ENOPROTOOPT:
+                raise
+        if conn._tunnel_host:
+            conn._tunnel()
+        if tls:
+            conn.sock = conn._context.wrap_socket(conn.sock, server_hostname=conn._tunnel_host or conn.host)
+    except BaseException:
+        _close_sock(conn)
+        raise
+
+
+def _connect_pair(conn, step_connect, *, tls, host):
+    if _prefer_ipv4(host):
+        try:
+            _connect_ipv4(conn, tls=tls)
+            return
+        except ssl.SSLCertVerificationError:
+            # 此处有意为之 证书校验失败绝不清除偏好或降级重试
+            _close_sock(conn)
+            raise
+        except OSError:
+            _clear_ipv4(host)
+            _close_sock(conn)
+            try:
+                step_connect(conn)
+                return
+            except OSError:
+                _close_sock(conn)
+                raise
+    try:
+        step_connect(conn)
+    except OSError as first_err:
+        # 有意为仅在 IPv6 建连成功但非证书类握手或隧道失败时回退 IPv4
+        used_v6 = conn.sock is not None and getattr(conn.sock, "family", None) == socket.AF_INET6
+        _close_sock(conn)
+        if isinstance(first_err, ssl.SSLCertVerificationError) or not used_v6:
+            raise
+        try:
+            _connect_ipv4(conn, tls=tls)
+        except socket.gaierror:
+            # 此处有意为之 无 IPv4 记录时重抛首次 IPv6 异常 保留真实失败原因
+            raise first_err from None
+        if _mark_ipv4(host):
+            log.info("联网：%s 的 IPv6 握手失败，已切换 IPv4", conn.host)
+
+
+def _connect_with_fallback(conn, parent_connect, *, tls, quick):
+    normal = conn.timeout
+    if quick:
+        conn.timeout = _quick_timeout(normal)
+    host = (conn.host or "").lower()
+    try:
+        if conn._tunnel_host:
+            # 有意为将代理隧道建连与目标站 TLS 分离 避免目标站失败污记代理主机
+            _connect_pair(conn, http.client.HTTPConnection.connect, tls=False, host=host)
+            if tls:
+                try:
+                    conn.sock = conn._context.wrap_socket(conn.sock, server_hostname=conn._tunnel_host)
+                except BaseException:
+                    _close_sock(conn)
+                    raise
+        else:
+            _connect_pair(conn, parent_connect, tls=tls, host=host)
     finally:
         conn.timeout = normal
-    if conn.sock is not None and isinstance(normal, (int, float)):
+    if quick and conn.sock is not None and isinstance(normal, (int, float)):
         conn.sock.settimeout(normal)
+
+
+class _DirectHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        _connect_with_fallback(self, http.client.HTTPConnection.connect, tls=False, quick=False)
+
+
+class _DirectHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        _connect_with_fallback(self, http.client.HTTPSConnection.connect, tls=True, quick=False)
 
 
 class _QuickHTTPConnection(http.client.HTTPConnection):
     def connect(self):
-        _quick_connect(self, http.client.HTTPConnection.connect)
+        _connect_with_fallback(self, http.client.HTTPConnection.connect, tls=False, quick=True)
 
 
 class _QuickHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):  # HTTPSConnection.connect 先建连接再握手，两样都在这段时间里
-        _quick_connect(self, http.client.HTTPSConnection.connect)
+        _connect_with_fallback(self, http.client.HTTPSConnection.connect, tls=True, quick=True)
+
+
+class _DirectHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_DirectHTTPConnection, req)
+
+
+class _DirectHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_DirectHTTPSConnection, req, context=self._context)
 
 
 class _QuickHTTPHandler(urllib.request.HTTPHandler):
@@ -257,15 +408,18 @@ class _QuickHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_QuickHTTPSConnection, req, context=self._context)
 
 
-_quick_opener = urllib.request.build_opener(_QuickHTTPHandler, _QuickHTTPSHandler)
+def _build_opener(quick):
+    # 有意为每次按当前代理快照构建 opener 避免常驻进程切换系统代理后沿用旧代理
+    proxy_handler = urllib.request.ProxyHandler(urllib.request.getproxies())
+    if quick:
+        return urllib.request.build_opener(proxy_handler, _QuickHTTPHandler, _QuickHTTPSHandler)
+    return urllib.request.build_opener(proxy_handler, _DirectHTTPHandler, _DirectHTTPSHandler)
 
 
 def _open(request, timeout, quick=False):
     """打开一个请求。urllib 自己的 HTTPException（回答乱了，比如被半路改了）也当成连不上（OSError）。"""
     try:
-        if quick:
-            return _quick_opener.open(request, timeout=timeout)
-        return urllib.request.urlopen(request, timeout=timeout)
+        return _build_opener(quick).open(request, timeout=timeout)
     except http.client.HTTPException as e:
         raise urllib.error.URLError(f"回答乱了（{type(e).__name__}）") from e
 
@@ -277,7 +431,7 @@ def urlopen(request, timeout):
         request = urllib.request.Request(request)
     backup = hk_url(request.full_url)
     if backup is None:
-        return urllib.request.urlopen(request, timeout=timeout)
+        return _build_opener(False).open(request, timeout=timeout)
     if prefer_hk():
         try:
             return _open(_moved(request, backup), timeout)

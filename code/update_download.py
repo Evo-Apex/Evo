@@ -17,6 +17,7 @@ import zipfile
 from pathlib import PurePosixPath
 
 import mirrorchyan
+import net_route
 import update_check
 import update_patch
 from update_common import UpdateError, write_json
@@ -245,7 +246,7 @@ def pull(line, part, can_switch, *, app_version, log, speed_window=SPEED_WINDOW,
     if part.done:
         headers["Range"] = f"bytes={part.done}-"
     request = urllib.request.Request(line["url"], headers=headers)
-    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response:
+    with net_route.urlopen(request, timeout=READ_TIMEOUT) as response:  # 此处有意为之 补丁与安装包不在 HK_PATHS 只走直连与 IPv4 回退
         check_response(line, response, part, log)
         window, got = time.monotonic(), 0
         while block := response.read(CHUNK):
