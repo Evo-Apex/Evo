@@ -135,9 +135,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     body = b"{}"
     weekly_body = b"{}"  # /v1/scrims/weekly 回的
     gzip = False  # 像 Cloudflare 那样：请求说收 gzip 就压缩了回
+    entered = None
+    release = None
 
     def do_GET(self):  # noqa: N802
         self.requests.append((self.path, dict(self.headers)))
+        if self.entered is not None:
+            self.entered.set()
+        if self.release is not None:
+            self.release.wait(5)
         body = self.weekly_body if self.path.startswith("/v1/scrims/weekly") else self.body
         data = body if self.status == 200 else b'{"ok": false, "error": "not ready"}'
         zipped = self.gzip and "gzip" in self.headers.get("Accept-Encoding", "")
@@ -314,6 +320,81 @@ def checks():
     old_chips = between(old_notices, '<ul class="sc-events"', "</ul>")
     out["赛事通知 3 小时没更新：不用它的状态，照旧按时间猜（最新那场半小时前打完一局算进行中）"] = (
         old_chips.count("es-live-dot") == 1 and old_chips.index("es-live-dot") < old_chips.index("ETERNAL_303_old111"))
+
+    # ---- 并发刷新不持锁、新鲜缓存不阻塞且合并请求 ----
+    Handler.status, Handler.body = 200, answer(now)
+    scrims_data.get(force=True, kind="scrims")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    lock_free = False
+    fresh_done = False
+    fresh_box = []
+    results = []
+    threads = []
+    try:
+        leader = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
+        leader.start()
+        threads.append(leader)
+        if entered.wait(5):
+            lock_free = scrims_data._locks["scrims"].acquire(blocking=False)
+            if lock_free:
+                scrims_data._locks["scrims"].release()
+            fresh_t = threading.Thread(target=lambda: fresh_box.append(scrims_data.get(kind="scrims")))
+            fresh_t.start()
+            fresh_t.join(0.2)
+            fresh_done = not fresh_t.is_alive()
+            threads.append(fresh_t)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
+                t.start()
+                threads.append(t)
+            time.sleep(0.05)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    tmps = list(scrims_data.CACHE_PATH.parent.glob(f"{scrims_data.CACHE_PATH.name}*.tmp"))
+    out["训练赛下载阻塞期间不持锁且新鲜缓存读取立即返回"] = (
+        lock_free and fresh_done and len(fresh_box) == 1
+        and fresh_box[0]["ok"] is True and fresh_box[0]["feed"] is not None)
+    out["训练赛并发刷新合并为单次请求、返回独立副本且无临时文件残留"] = (
+        len(Handler.requests) == 1 and len(results) == 4
+        and all(r["ok"] is True and r["feed"] is not None for r in results)
+        and len({id(r) for r in results}) == 4 and not tmps)
+
+    saved_before = scrims_data.CACHE_PATH.read_text(encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.status = 500
+    Handler.entered, Handler.release = entered, release
+    err_results = []
+    err_threads = []
+    try:
+        leader = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
+        leader.start()
+        err_threads.append(leader)
+        if entered.wait(5):
+            for _ in range(3):
+                t = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
+                t.start()
+                err_threads.append(t)
+            time.sleep(0.05)
+    finally:
+        release.set()
+        for t in err_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+        Handler.status = 200
+    saved_after_err = scrims_data.CACHE_PATH.read_text(encoding="utf-8")
+    recovered = scrims_data.get(force=True, kind="scrims")
+    out["训练赛并发异常不死锁、保留缓存且后续刷新正常恢复"] = (
+        all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
+        and len(err_results) == 4
+        and all(r["ok"] is False and "500" in (r["error"] or "") and r["feed"] is not None for r in err_results)
+        and saved_after_err == saved_before
+        and recovered["ok"] is True and recovered["feed"] is not None)
     return out
 
 
@@ -396,6 +477,39 @@ def weekly_checks():
     out["服务器回 off：积分和每周总结存着的都删掉，写\"暂时不展示\""] = (
         "每周总结暂时不展示" in text(off) and not scrims_data.WEEKLY_CACHE_PATH.exists() and not scrims_data.CACHE_PATH.exists()
         and "Powered by" not in off)
+
+    # ---- 每周总结并发刷新不持锁且合并请求 ----
+    Handler.status, Handler.weekly_body = 200, weekly_answer(now)
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    weekly_lock_free = False
+    weekly_results = []
+    weekly_threads = []
+    try:
+        leader = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
+        leader.start()
+        weekly_threads.append(leader)
+        if entered.wait(5):
+            weekly_lock_free = scrims_data._locks["weekly"].acquire(blocking=False)
+            if weekly_lock_free:
+                scrims_data._locks["weekly"].release()
+            for _ in range(3):
+                t = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
+                t.start()
+                weekly_threads.append(t)
+            time.sleep(0.05)
+    finally:
+        release.set()
+        for t in weekly_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    weekly_tmps = list(scrims_data.WEEKLY_CACHE_PATH.parent.glob(f"{scrims_data.WEEKLY_CACHE_PATH.name}*.tmp"))
+    out["每周总结并发刷新不持锁、合并为单次请求且无临时文件残留"] = (
+        weekly_lock_free and [p for p, _ in Handler.requests] == ["/v1/scrims/weekly"]
+        and len(weekly_results) == 4
+        and all(r["ok"] is True and r["feed"] is not None for r in weekly_results)
+        and len({id(r) for r in weekly_results}) == 4 and not weekly_tmps)
     return out
 
 
