@@ -22,8 +22,8 @@
 
 补段位（2026-11-11 用户定的规则）：一局的段位本来只有经验值页一个来源，玩家常常不看经验值页、在总结页直接排下一局，
 连打几局才回一次大厅，约一半排位局没有段位（见 docs/识别经验.md"约一半排位局没有段位"）。
-- 大厅之前最近的那一局没有段位（没进经验值页）：它结束后的段位就是这次大厅读到的，直接补上（匹配等不算排位的局不补；
-  那一局结束一小时以后才读到的大厅、那一局是上个赛季的都不补，见 FILL_WITHIN）
+- 大厅之前最近的那一局没有段位（没进经验值页）：它结束后的段位就是这次大厅读到的，直接补上（仅补排位局或模式没读出但有 RP 的局；
+  匹配等不算排位的局、模式没读出又没有 RP 的局、那一局结束一小时以后才读到的大厅、那一局是上个赛季的都不补，见 FILL_WITHIN）
 - 其余的（fill_ranks）：参照点是大厅读数（一次回大厅读到几次的，下一段从最后一次算起）和段位完整的局（经验值页读到的）。
   两个参照点之间没有段位的排位局，用各局 RP 从前往后一路加、从后往前一路减，算出每局结束后的总分，换算成段位（ranks.rank_at）
 - 前后两个参照点是同一个大段：中间的局都是这个大段，大段一定补。段和段内分数：RP 都有、加起来对得上就补；
@@ -341,8 +341,8 @@ def _fill_last_rank(conn, reading, games, previous, log):
     if not games:
         return
     last = games[-1]
-    if last["rank_tier"] is not None or last["mode"] not in (None, modes.RANKED):
-        return  # 已经有段位；或者是匹配等不算排位的局：段位不会变，不补
+    if last["rank_tier"] is not None or not _ranked(last):
+        return  # 已有段位 或非排位及模式未知且无 RP 的局 不补段位
     if previous and previous[-1]["read_at"] >= last["ended_at"]:
         return  # 这一局之后已经回过大厅了，那次才是它结束后的段位
     if seasons.of(last["ended_at"]) != seasons.of(reading["read_at"]):

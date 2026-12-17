@@ -9,7 +9,7 @@
 - 记录程序：一开始按测试语言（总结页的区域故意挪走），认出简体的总结页后换成简体的规则，读出来和只用简体时一样
 - 设置页"游戏语言"（2026-10-24 用户要的）：自动识别 + 简体中文、繁體中文、English，还没做好的显示但不能选；
   选了存进设置，选还没做好的拒绝；记录程序按设置走：选了某种语言就只按它认，改回自动识别再重新认
-- 大厅校准：大厅之前最近的那一局是匹配局时不补段位，排位局、不知道模式的局照旧补
+- 大厅校准：大厅之前最近的那一局没有段位时，排位局与模式未知但有 RP 的局补段位，匹配局和模式未知且无 RP 的局不补
 
 截图不在仓库里，见 fake_game.py；找不到截图时只跑不用截图的部分。
 
@@ -114,16 +114,21 @@ def rule_checks():
 
 
 def calibration_checks():
-    """大厅之前最近的那一局没有段位：排位局、不知道模式的局补上大厅读到的段位，匹配局不补。"""
+    """大厅之前最近的那一局没有段位：排位局、未知模式但有 RP 的局补大厅段位，匹配局和未知模式无 RP 的局不补。"""
     out = {}
-    for mode in ("ranked", None, "pubs"):
+    cases = (("ranked", None), ("unknown_with_rp", 25), (None, None), ("pubs", None))
+    for key, rp in cases:
+        mode = None if key == "unknown_with_rp" else key
         conn = storage.connect(":memory:")
-        match_id = storage.insert_match(conn, {"ended_at": "2026-10-24 20:00:00", "mode": mode, "placement": 5})
+        match_id = storage.insert_match(
+            conn,
+            {"ended_at": "2026-10-24 20:00:00", "mode": mode, "rp_delta": rp, "placement": 5},
+        )
         reading = {"read_at": "2026-10-24 20:05:00", "player_name": None, "rank_tier": "白金",
                    "rank_division": "II", "rank_progress": 300, "score": 10300}
         storage.save_lobby(conn, reading)
         calibration.calibrate(conn, reading, log=lambda line: None)
-        out[mode] = storage.get_match(conn, match_id)["rank_tier"]
+        out[key] = storage.get_match(conn, match_id)["rank_tier"]
         conn.close()
     return out
 
@@ -259,8 +264,8 @@ def main():
         "段位名（简体）：和以前一样（钻石II、Apex 猎杀者、由下一段位推当前段位）": r["tiers_zh"],
         "段位名（英文写法）：DIAMOND II、Apex Predator 换成简体；由 Next Rank 推当前段位": r["tiers_en"],
         "地图名：简体照旧；别的语言按 {写法: 简体名字}，不管大小写、空格；都不像就不填": r["maps"],
-        f"大厅校准：最近一局没有段位时，排位局和不知道模式的局补上、匹配局不补（{cal}）":
-            cal == {"ranked": "白金", None: "白金", "pubs": None},
+        f"大厅校准：最近一局没有段位时，排位局与未知模式有 RP 的局补上、匹配局与未知模式无 RP 的局不补（{cal}）":
+            cal == {"ranked": "白金", "unknown_with_rp": "白金", None: None, "pubs": None},
         f"设置页能选的语言：简体中文、繁體中文、English，还没做好的标出来（{st['options_now']}）":
             st["options_now"] == [("zh-CN", "简体中文", True), ("zh-TW", "繁體中文", False), ("en", "English", False)],
         "config/lang/ 里有、上面没列的语言（社区加的）也能选，排在后面":
