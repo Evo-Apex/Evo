@@ -332,6 +332,145 @@ def guess_watcher_checks():
     return out
 
 
+def custom_aspect_verify_checks():
+    """非标准全屏比例 16:11 核对不误切到 16:10，真切 16:9 照常纠偏，恢复 16:11 后可自愈清缓存，且过滤非法比例值。"""
+    out = {}
+    frame = np.zeros((1440, 2560, 3), np.uint8)
+    mem_a = _TEMP / "verify_mem_a.json"
+    mem_b = _TEMP / "verify_mem_b.json"
+    mem_bad = _TEMP / "verify_mem_bad.json"
+
+    class _FakeLegends:
+        cfg = {"aspect_margin": 0.15}
+
+        def scores(self, _frame):
+            return []
+
+        def decide(self, _ranked):
+            return None
+
+    class _FakeScreen:
+        cfg = {"aspect_margin": 0.08, "min_similarity": 0.5, "screens": {"xp": {"label": "经验值页"}}}
+        templates = {"xp": object()}
+
+        def __init__(self, table):
+            self.table = table
+
+        def similarity(self, _frame, _name):
+            aspect = layout.game_aspect()
+            for key, score in self.table.items():
+                if aspect is not None and abs(aspect - key) < layout.SAME_ASPECT:
+                    return score
+            return 0.0
+
+    watcher = None
+    try:
+        write_video_config(1, 2304, 1584)
+        mem_a.unlink(missing_ok=True)
+        mem_b.unlink(missing_ok=True)
+        mem_bad.unlink(missing_ok=True)
+
+        table_a = {16 / 11: 0.92, 16 / 10: 0.78, 4 / 3: 0.68, 16 / 9: 0.45, 5 / 4: 0.40}
+        guess_a = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_a)])
+        cands_default = guess_a.candidates(frame)
+        cands_current = guess_a.candidates(frame, current=16 / 11)
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_a, bars=None, memory=mem_a)
+        watcher.check(frame)
+        seen_a = []
+        for screen in ("xp", "summary", "xp", "lobby"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_a.append(layout.game_aspect())
+        loaded_a = game_aspect.load_memory(mem_a)
+        state_a = (
+            any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_default),
+            any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_current),
+            seen_a,
+            loaded_a,
+        )
+        out[f"16:11 拉伸核对保持当前比例且不写缓存：{state_a}"] = (
+            not state_a[0] and state_a[1]
+            and all(x is not None and abs(x - 16 / 11) < layout.SAME_ASPECT for x in seen_a)
+            and loaded_a == {}
+        )
+        watcher.reset()
+
+        table_b = {16 / 9: 0.95, 16 / 10: 0.70, 16 / 11: 0.55, 4 / 3: 0.45, 5 / 4: 0.40}
+        guess_b = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_b)])
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_b, bars=None, memory=mem_b)
+        watcher.check(frame)
+        seen_b = []
+        for screen in ("xp", "summary", "xp"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_b.append(layout.game_aspect())
+        loaded_b = game_aspect.load_memory(mem_b)
+        mem_aspects = [v["aspect"] for v in loaded_b.values()]
+        state_b = (seen_b, mem_aspects)
+        out[f"16:11 配置下实际 16:9 画面经 3 票自动纠偏并写缓存：{state_b}"] = (
+            abs(seen_b[-1] - 16 / 9) < layout.SAME_ASPECT
+            and len(mem_aspects) == 1 and abs(mem_aspects[0] - 16 / 9) < layout.SAME_ASPECT
+        )
+        watcher.reset()
+
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_a, bars=None, memory=mem_b)
+        watcher.check(frame)
+        init_c = layout.game_aspect()
+        seen_c = []
+        for screen in ("xp", "summary", "xp"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_c.append(layout.game_aspect())
+        loaded_c = game_aspect.load_memory(mem_b)
+        state_c = (init_c, seen_c, loaded_c)
+        out[f"命中旧缓存后画面恢复 16:11 时纳入文件比例自愈并删缓存：{state_c}"] = (
+            init_c is not None and abs(init_c - 16 / 9) < layout.SAME_ASPECT
+            and seen_c[-1] is not None and abs(seen_c[-1] - 16 / 11) < layout.SAME_ASPECT
+            and loaded_c == {}
+        )
+
+        bad_vals = (float("inf"), float("nan"), True, "16:10", -1.0, 0.0, 10 ** 400)
+        bad_cands_ok = (
+            all(guess_a.candidates(frame, current=v) == cands_default for v in bad_vals)
+            and all(guess_a.candidates(frame, extra=v) == cands_default
+                    for v in (*bad_vals, b"16:10", bytearray(b"16:10"), np.array(1.5)))
+            and guess_a.candidates(frame, extra=16 / 11) == cands_current
+            and guess_a.candidates(frame, extra=np.array([16 / 11, 4 / 3])) == cands_current
+        )
+        corrupt_shapes = []
+        for raw in ('{"remembered": null}', '{"remembered": []}', '{"remembered": "bad"}'):
+            mem_bad.write_text(raw, encoding="utf-8")
+            corrupt_shapes.append(game_aspect.load_memory(mem_bad))
+        huge = "1" + "0" * 400
+        mem_bad.write_text(
+            '{"remembered": {'
+            '"bool": {"aspect": true, "seen": "大厅", "at": "2026-12-17 00:00:00"}, '
+            '"inf": {"aspect": Infinity, "seen": "大厅", "at": "2026-12-17 00:00:00"}, '
+            f'"huge": {{"aspect": {huge}, "seen": "大厅", "at": "2026-12-17 00:00:00"}}, '
+            '"no_seen": {"aspect": 1.5, "at": "2026-12-17 00:00:00"}, '
+            '"bad_at": {"aspect": 1.5, "seen": "大厅", "at": null}, '
+            '"ok": {"aspect": 1.5, "seen": "大厅", "at": "2026-12-17 00:00:00"}'
+            '}}',
+            encoding="utf-8",
+        )
+        loaded_bad = game_aspect.load_memory(mem_bad)
+        want_ok = {"ok": {"aspect": 1.5, "seen": "大厅", "at": "2026-12-17 00:00:00"}}
+        out[f"非法比例值及损坏缓存结构均安全过滤：{(bad_cands_ok, corrupt_shapes, loaded_bad)}"] = (
+            bad_cands_ok and corrupt_shapes == [{}, {}, {}] and loaded_bad == want_ok
+        )
+    finally:
+        if watcher is not None:
+            watcher.reset()
+        VIDEO_CONFIG.unlink(missing_ok=True)
+        mem_a.unlink(missing_ok=True)
+        mem_b.unlink(missing_ok=True)
+        mem_bad.unlink(missing_ok=True)
+    return out
+
+
 def panel_checks():
     out = {}
     panel_app.app.config["DB"] = str(_TEMP / "panel.db")
@@ -621,7 +760,7 @@ def replay_checks(folder, w, h, want_rows, ratio, guess=False):
 def main():
     print("游戏画面比例（16:9 / 16:10 / 4:3 / 5:4 / 21:9）和黑边")
     checks = {**layout_checks(), **bars_checks(), **detect_checks(), **guess_watcher_checks(), **panel_checks(),
-              **resolution_panel_checks()}
+              **resolution_panel_checks(), **custom_aspect_verify_checks()}
     checks.update({f"第 31 赛季：{k}": v for k, v in s31_checks().items()})
     if not (ASPECT_16_10.is_dir() and ASPECT_4_3.is_dir()):
         print(f"  ⏭ 跳过截图部分：找不到 {ASPECT_16_10} 或 {ASPECT_4_3}（截图不在仓库里）")
