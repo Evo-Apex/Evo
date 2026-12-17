@@ -156,6 +156,10 @@ page = await editor.get("/feedback?view=all&q=%233");
 check("按编号找（#3）", page.text.includes("设置页打不开") && !page.text.includes("录像没有声音"));
 page = await editor.get("/feedback?view=all&kind=bug");
 check("按类型筛", page.text.includes("录像没有声音") && !page.text.includes("想要导出战绩到表格"));
+page = await editor.get("/feedback?view=all&q=k7q-2f9");
+check("编辑按日志短码搜到反馈", page.text.includes("录像没有声音") && !page.text.includes("想要导出战绩到表格"));
+page = await viewer.get("/feedback?view=all&q=K7Q2F9");
+check("只读按日志短码搜不到反馈", !page.text.includes("录像没有声音") && page.text.includes("没有找到"));
 
 page = await editor.post("/feedback/1/delete", { back: "view=all" });
 check("删掉：连同票", page.location === "/feedback?view=all&ok=deleted" && !stats.rows("SELECT id FROM feedback WHERE id = 1").length

@@ -19,6 +19,15 @@ export const LOG_DAYS = 30;
 const PAGE = 200;
 const LOG_CODE = /^[A-Z2-9]{6}$/;
 
+function cleanLogCode(raw) {
+  return String(raw ?? "").replace(/[\s-]+/g, "").toUpperCase();
+}
+
+export function normalizeLogCode(raw) {
+  const code = cleanLogCode(raw);
+  return LOG_CODE.test(code) ? code : "";
+}
+
 function db(env) {
   if (!env.STATS) throw new Refuse("后台没有连上统计服务器的数据库（wrangler.toml 的 STATS）");
   return env.STATS;
@@ -41,7 +50,7 @@ export async function feedbackCounts(env) {
 }
 
 // 一个分页的反馈：没解决的按顶的人数排（多的在前），别的按最后改的时间（新的在前）。kind、q（标题、内容里找）可以筛
-export async function feedbackList(env, { view = "open", kind = "", q = "" } = {}) {
+export async function feedbackList(env, { view = "open", kind = "", q = "", allowLogCode = false } = {}) {
   const where = [];
   const args = [];
   if (view === "open") where.push(`hidden = 0 AND status IN (${OPEN_STATUSES.map(() => "?").join(", ")})`), args.push(...OPEN_STATUSES);
@@ -51,8 +60,15 @@ export async function feedbackList(env, { view = "open", kind = "", q = "" } = {
   if (KINDS.includes(kind)) where.push("kind = ?"), args.push(kind);
   const words = String(q ?? "").trim().slice(0, 40);
   if (words) {
-    where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ?)");
-    args.push(words, words, words.replace(/^#/, ""));
+    const exactCode = normalizeLogCode(words);
+    // 此处有意为之 仅在 allowLogCode 为真且整串为完整六位短码时精确匹配 log_code 防止侧信道枚举与普通短词误命中
+    if (allowLogCode && exactCode) {
+      where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ? OR UPPER(coalesce(log_code, '')) = ?)");
+      args.push(words, words, words.replace(/^#/, ""), exactCode);
+    } else {
+      where.push("(instr(title, ?) > 0 OR instr(body, ?) > 0 OR CAST(id AS TEXT) = ?)");
+      args.push(words, words, words.replace(/^#/, ""));
+    }
   }
   const order = view === "open" ? "votes DESC, id DESC" : view === "reported" ? "reports DESC, id DESC"
     : "coalesce(updated_at, created_at) DESC, id DESC";
@@ -117,10 +133,41 @@ export function logExpired(row, now = Date.now()) {
   return now - Date.parse(row.created_at) > LOG_DAYS * 24 * 3600 * 1000;
 }
 
+export async function rawLogMeta(env, rawCode) {
+  const code = normalizeLogCode(rawCode);
+  if (!code || !env.LOGS) return null;
+  const head = await env.LOGS.head(`${code}.zip`);
+  if (!head) return null;
+  const uploadedIso = head.uploaded instanceof Date && !Number.isNaN(head.uploaded.getTime())
+    ? head.uploaded.toISOString()
+    : "";
+  return {
+    code,
+    size: head.size == null ? null : Number(head.size),
+    version: String(head.customMetadata?.version ?? ""),
+    received: String(head.customMetadata?.received ?? uploadedIso),
+  };
+}
+
+export async function rawLogFile(env, rawCode) {
+  const code = normalizeLogCode(rawCode);
+  // 此处有意为之 沿用原有 logFile 口径 依赖 R2 存储桶 30 天生命周期自动清理
+  if (!code || !env.LOGS) return null;
+  const object = await env.LOGS.get(`${code}.zip`);
+  return object ? { code, object } : null;
+}
+
+export async function feedbackByLogCode(env, rawCode) {
+  const code = normalizeLogCode(rawCode);
+  // 此处有意为之 未绑定统计库时仅省略关联反馈摘要 不阻断独立日志元数据查询
+  if (!code || !env.STATS) return null;
+  return (await env.STATS.prepare(
+    "SELECT id, title, status, hidden FROM feedback WHERE UPPER(log_code) = ? ORDER BY id DESC LIMIT 1",
+  ).bind(code).first()) ?? null;
+}
+
 // 附带的日志：{code, object}；没附、过期了、存储桶里没有了返回 null
 export async function logFile(env, n) {
   const row = await feedbackPost(env, n);
-  if (!row?.log_code || !LOG_CODE.test(row.log_code) || !env.LOGS) return null;
-  const object = await env.LOGS.get(`${row.log_code}.zip`);
-  return object ? { code: row.log_code, object } : null;
+  return row?.log_code ? rawLogFile(env, row.log_code) : null;
 }
