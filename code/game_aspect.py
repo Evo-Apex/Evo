@@ -44,11 +44,13 @@ app_settings 用到时才 import：测试工具（evo_tester.py）只读视频�
 
 import ctypes
 import json
+import math
 import os
 import sys
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
 from ctypes import wintypes
 from datetime import datetime
 from fractions import Fraction
@@ -238,9 +240,31 @@ def bars_text(bars, shape):
     return f"上下各 {round(top * h)} 像素黑边，里面 {w}×{round(h * (1 - 2 * top))}"
 
 
+def _valid_aspect(value):
+    """宽高比必须为正的有限数值 排除 bool 超大整数与 NaN 或 Inf"""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def _extra_aspects(extra):
+    """安全展开额外候选比例 忽略字符串与字节串并兼容单值及 ndarray"""
+    if extra is None or isinstance(extra, (str, bytes, bytearray)):
+        return ()
+    if isinstance(extra, Iterable):
+        try:
+            return tuple(extra)
+        except TypeError:
+            return ()
+    return (extra,)
+
+
 class AspectGuess:
     """看游戏画面认比例（视频设置文件里没有能用的全屏分辨率时，见本文件开头）。vote(截图) 把截图按几种比例
-    （截图本身的、16:9、16:10、4:3、5:4）各比一次外观，不用识别引擎：
+    （截图本身的、16:9、16:10、4:3、5:4，以及当前比例与视频设置文件里的比例）各比一次外观，不用识别引擎：
     - 先比左下角自己的传奇（legends.py）：最像的那种比例下认得出，而且比第二像的那种比例高出 aspect_margin
       （config/legends.json），投这种比例一票。对局中几乎每张都投得出
     - 认不出传奇时比画面（大厅、总结页、开局横幅……，录入模式里还有数据页；screens.py）：每种画面最像的那种比例
@@ -257,12 +281,12 @@ class AspectGuess:
         self.legends, self.sources = legends, sources
 
     @staticmethod
-    def candidates(frame):
-        """要比的几种比例：截图本身的，加上 ASPECTS 里和它不一样的。"""
+    def candidates(frame, current=None, extra=()):
+        """要比的几种比例：截图本身的，加上 ASPECTS、当前比例和额外候选里和它不一样的。"""
         h, w = frame.shape[:2]
         found = [w / h]
-        for aspect in ASPECTS.values():
-            if all(abs(aspect - x) >= layout.SAME_ASPECT for x in found):
+        for aspect in (*ASPECTS.values(), current, *_extra_aspects(extra)):
+            if _valid_aspect(aspect) and all(abs(aspect - x) >= layout.SAME_ASPECT for x in found):
                 found.append(aspect)
         return found
 
@@ -274,11 +298,11 @@ class AspectGuess:
             return None
         return order[0]
 
-    def vote(self, frame):
+    def vote(self, frame, extra=()):
         """这一张投哪种比例：(宽高比, 从哪认出的，如"左下角的传奇")；投不出返回 (None, "")。"""
         before = layout.game_aspect()
         try:
-            return self._vote(frame, self.candidates(frame))
+            return self._vote(frame, self.candidates(frame, current=before, extra=extra))
         finally:
             layout.set_game_aspect(before)
 
@@ -498,7 +522,9 @@ class AspectWatcher:
         if not look:
             return
         self.last_look = now
-        found, where = self.guess.vote(frame)
+        extra = (self.file_aspect,) if self.file_aspect is not None else ()
+        # 此处有意为之 仅向 AspectGuess 传额外候选 保持测试桩单参 vote 兼容
+        found, where = self.guess.vote(frame, extra=extra) if isinstance(self.guess, AspectGuess) else self.guess.vote(frame)
         if self.streak is not None:
             self.checks += 1
         if found is not None:
@@ -556,8 +582,13 @@ def load_memory(path):
         found = json.loads(Path(path).read_text(encoding="utf-8")).get("remembered", {})
     except (OSError, ValueError, AttributeError):
         return {}
-    return {k: v for k, v in found.items() if isinstance(v, dict) and isinstance(v.get("aspect"), (int, float))
-            and v["aspect"] > 0}
+    if not isinstance(found, dict):
+        return {}
+    return {
+        k: v for k, v in found.items()
+        if isinstance(v, dict) and _valid_aspect(v.get("aspect"))
+        and isinstance(v.get("seen"), str) and isinstance(v.get("at"), str)
+    }
 
 
 def main():
