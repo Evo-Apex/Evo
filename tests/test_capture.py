@@ -400,8 +400,8 @@ def black_checks():
     usage.mark = (live_collect.perf_counter() - 400, live_collect.process_time())
     usage.tick(20, False, stale=2, label="dxcam", black=5)
     out[f"每 5 分钟的占用：这一段新画面里有全黑的才写几张（{lines}）"] = (
-        len(lines) == 2 and "这段截了 10 张，新画面 8 张（全黑 5 张）；截屏：dxcam" in lines[0]
-        and "这段截了 10 张，新画面 10 张；截屏：dxcam" in lines[1])
+        len(lines) == 2 and "本段截 10 新 8（全黑 5 张）｜截屏:dxcam" in lines[0]
+        and "本段截 10 新 10｜截屏:dxcam" in lines[1])
     return out
 
 

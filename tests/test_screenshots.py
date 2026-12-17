@@ -513,7 +513,7 @@ def main():
             if r["evidence_path"] and screenshots.is_summary(r["evidence_path"]) else
             (r["needs_review"] or r["evidence_path"] is None) for r in rows)
         and sum(1 for r in rows if r["evidence_path"] and r["evidence_path"].endswith(".jpg")) == len(summaries),
-        "第 1 局名次先没读到、经验值页补上后取消待确认：总结页截图转成 JPG 留着": "名次：没读到" in log[at + 1]
+        "第 1 局名次先没读到、经验值页补上后取消待确认：总结页截图转成 JPG 留着": "名次：没读到" in log[at]
         and rows[0]["needs_review"] == 0 and first not in left and jpg_name(first) in left
         and rows[0]["evidence_path"].endswith(jpg_name(first)),
         "日志里写了识别完删了几张、转了几张": any("总结页截图" in line and "转成 JPG" in line for line in log),

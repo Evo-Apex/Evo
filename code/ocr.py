@@ -47,25 +47,47 @@ def create_engine(extra_params=None):
     return RapidOCR(params=params)
 
 
+SLOW_LOAD_MS = 1000  # 毫秒 首次以外加载超过此阈值必记日志
+DEGRADED_LOAD_RATIO = 2.5  # 相对首载耗时的明显退化倍率
+DEGRADED_LOAD_MIN_MS = 600  # 毫秒 触发退化提示的最低耗时下限
+
+
 class LazyEngine:
     """用到时才创建识别引擎，闲置一段时间后释放（release_if_idle），把模型占的内存还给系统。
     打游戏的大部分时间用不到识别（screens.py 的外观检查就排除了），不必一直占着约 40 MB。
     用法和 create_engine() 返回的引擎一样：engine(图片)。
-    clock：取当前时间的函数（秒），测试时可以换成假时钟。"""
+    clock：取当前时间的函数（秒），测试时可以换成假时钟；warn_if：返回真值时对意外加载打告警。"""
 
-    def __init__(self, params=None, idle_seconds=120, clock=time.monotonic, log=None):
+    def __init__(self, params=None, idle_seconds=120, clock=time.monotonic, log=None, warn_if=None):
         self.params, self.idle_seconds, self.clock = params, idle_seconds, clock
         self.log = log or (lambda message: None)
+        self.warn_if = warn_if
         self._engine, self._last_used = None, 0.0
-        self.loads = self.calls = 0  # 加载过几次模型、识别过几次（统计用）
+        self.first_load_ms = None  # 首次加载耗时毫秒数 供后续热降频退化比对
+        self.loads = self.releases = self.calls = 0  # 加载释放识别次数统计
         self.busy = 0.0  # 识别一共用了几秒（真实时间，统计用：笔记本上可能比台式机慢 10 倍以上）
+
+    @property
+    def loaded(self):
+        return self._engine is not None
 
     def __call__(self, img, **kwargs):
         if self._engine is None:
             start = time.perf_counter()
             self._engine = create_engine(self.params)
             self.loads += 1
-            self.log(f"加载识别模型（用时 {(time.perf_counter() - start) * 1000:.0f} 毫秒）")
+            ms = (time.perf_counter() - start) * 1000
+            if self.first_load_ms is None:
+                self.first_load_ms = ms
+            unexpected = bool(self.warn_if and self.warn_if())
+            degraded = (self.loads > 1 and self.first_load_ms > 0
+                        and ms >= DEGRADED_LOAD_MIN_MS and ms >= self.first_load_ms * DEGRADED_LOAD_RATIO)
+            # 此处有意为之 常规重加载由 5 分钟占用增量随车带出 仅首载与慢载和退化及对局中误载单独记日志
+            if unexpected:
+                self.log(f"⚠ 对局中意外加载识别模型（用时 {ms:.0f} 毫秒）")
+            elif self.loads == 1 or ms >= SLOW_LOAD_MS or degraded:
+                extra = f"，较首次 {self.first_load_ms:.0f} 毫秒变慢" if degraded else ""
+                self.log(f"加载识别模型（用时 {ms:.0f} 毫秒{extra}）")
         self.calls += 1
         self._last_used = self.clock()
         start = time.perf_counter()
@@ -79,7 +101,9 @@ class LazyEngine:
         if self._engine is not None and self.clock() - self._last_used > self.idle_seconds:
             self._engine = None
             gc.collect()
-            self.log(f"识别模型闲置了 {self.idle_seconds} 秒，已释放")
+            self.releases += 1
+            if self.releases == 1:
+                self.log(f"识别模型闲置了 {self.idle_seconds} 秒，已释放")
 
 
 def load_config(name, lang=None):
