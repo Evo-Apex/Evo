@@ -179,11 +179,11 @@ def keep_verdict(video, meta, rules):
 
     删整局之前的两道核对（2026-12-08，误删吃鸡局是玩家不能接受的）：
     1. 事件（matches_keep）：吃鸡横幅、击杀数、击倒、助攻现在这套
-    2. 名次（.json 的 match.place）：**吃鸡横幅可能没认出来**——对局中认冠军横幅有盲区（降频以后最大 0.6 秒），
-       录像也可能在横幅出现前就结束——真吃鸡了却被当成"没吃鸡"删掉，所以名次是 1 也算吃鸡
-    名次读不出来（.json 里没这项、不是数字）：判断不了吃没吃鸡，当作留（和击杀读不出来一个思路，原则 4）。
+    2. 名次（.json 的 match.place）：仅当保留条件包含 champion 时才核对——吃鸡横幅可能没认出来
+       （降频以后最大 0.6 秒，或录像在横幅出现前结束），所以名次是 1 也算吃鸡；名次读不出来
+       （.json 里没这项、不是数字）当作"判断不了"，留着（原则 4）。未勾选 champion 时不按名次兜底。
     收藏的录像不按保留条件删（整局旁边的 .favorite 标记，用 recorder.is_favorite 判；读不到也当收藏）。
-    只有"读到名次 > 1、而且没有满足任何保留事件"才删。"""
+    只有"没有满足任何保留事件、且（未勾选 champion 或读到名次 > 1）"才删。"""
     try:
         if recorder.is_favorite(video):
             return True, KEEP_FAVORITE_LOG
@@ -191,6 +191,9 @@ def keep_verdict(video, meta, rules):
         return True, KEEP_FAVORITE_LOG
     if matches_keep(meta.get("events") or [], rules):
         return True, None
+    wanted = set((rules or {}).get("events") or ())
+    if "champion" not in wanted:
+        return False, None
     place = sidecar_place(meta)  # 此处有意为之 宁可多留也不误删吃鸡局和未知缺名次局
     if place == 1:
         return True, None
@@ -203,7 +206,7 @@ def prune_unmatched(video, rules, log=print):
     """整局模式开启了保留条件时：读 .json 里的事件，满足任一条件保留（返回 True），否则删掉整局 MP4 及旁边的 .json、.jpg
     （返回 False）。读不到 .json（如未完成录像）时不删。
 
-    删之前还要过 keep_verdict 的两道核对：名次是 1（吃鸡横幅没认出来）、名次读不出来、收藏的，都不删。"""
+    删之前还要过 keep_verdict 的两道核对：收藏的一律留着；勾了 champion 时名次是 1 或读不出来也留着。"""
     if not rules or not rules.get("enabled"):
         return True
     video = Path(video)

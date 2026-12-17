@@ -1891,7 +1891,16 @@ def keep_filter_checks(tmp):
     fav.with_suffix(".favorite").write_bytes(b"")
     with mock.patch.object(recorder, "is_favorite", side_effect=PermissionError):
         fav_err = highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins)
-    out["误删保护的判定函数（keep_verdict / sidecar_place）：三态说清楚，读不出来不当作 0"] = (
+    kill_only = {"enabled": True, "events": ["kill"], "min_kills": 3}
+    v_ko_noplace = sidecar("ko_noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
+    v_ko_place1 = sidecar("ko_place1.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav = sidecar("ko_fav.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav.with_suffix(".favorite").write_bytes(b"")
+    ko_logs = []
+    ko_drop1 = highlights.prune_unmatched(v_ko_noplace, kill_only, log=ko_logs.append)
+    ko_drop2 = highlights.prune_unmatched(v_ko_place1, kill_only, log=ko_logs.append)
+    ko_keep_fav = highlights.prune_unmatched(v_ko_fav, kill_only, log=ko_logs.append)
+    out["误删保护的判定函数（keep_verdict / sidecar_place）：三态说清楚，读不出来不当作 0，未勾吃鸡不按名次留"] = (
         highlights.sidecar_place({"match": {"place": 1}}) == 1
         and highlights.sidecar_place({"match": {"place": 1.0}}) == 1
         and highlights.sidecar_place({"match": {"place": 0}}) is None
@@ -1903,7 +1912,14 @@ def keep_filter_checks(tmp):
         and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins) == (False, None)
         and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 5}}, wins)[0] is True
         and fav_err == (True, highlights.KEEP_FAVORITE_LOG)
-        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}, "favorite": None}, wins) == (False, None))
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}, "favorite": None}, wins) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead}, kill_only) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 1}}, kill_only) == (False, None)
+        and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 1}}, kill_only)[0] is True
+        and ko_drop1 is False and not v_ko_noplace.exists()
+        and ko_drop2 is False and not v_ko_place1.exists()
+        and ko_keep_fav is True and v_ko_fav.exists()
+        and not any("读不出名次" in x for x in ko_logs))
 
     # 接进 MatchRecorder：整局模式 + 只留吃鸡或击杀≥2；一局 0 杀没 snips 拼好就删，一局 2 杀读完 snips 后保留
     clock = [0.0]
@@ -2036,6 +2052,22 @@ def keep_filter_checks(tmp):
     p_upgraded = pm.place()
     pm.finish(returned_to_lobby=True)
 
+    # 验证 PostMatch place 来源优先级 对齐 PLACEMENT_SOURCES 且总结页与无错经验值页优于淘汰画面
+    pm.on_eliminated(7, 0.9, now_dt)
+    p_elim_only = pm.place()
+    pm.xp = ({"placement": 1}, ["段位不对"], None, now_dt)
+    p_dirty_xp = pm.place()
+    pm.xp = ({"placement": 1}, [], None, now_dt)
+    p_clean_xp = pm.place()
+    pm.summary = ({"placement": 3}, now_dt)
+    p_sum_vs_xp1 = pm.place()
+    pm.xp = None
+    pm.summary = ({"placement": 1}, now_dt)
+    p_sum1_vs_elim7 = pm.place()
+    pm.summary = ({"placement": 4}, now_dt)
+    p_sum4_vs_elim7 = pm.place()
+    pm.finish(returned_to_lobby=True)
+
     class AsyncSidecarRec:
         made = []
 
@@ -2084,7 +2116,7 @@ def keep_filter_checks(tmp):
     wins_settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
                      "recording_keep_rules": dict(wins)}
 
-    def run_async_post(name, setup_post, *, cancel_early=False, reset_before_tail=False, close_direct=False):
+    def run_async_post(name, setup_post, *, cancel_early=False, reset_before_tail=False, close_direct=False, place_fn=None):
         AsyncSidecarRec.made = []
         pm.reset()
         mr = match_recording.MatchRecorder(
@@ -2095,7 +2127,7 @@ def keep_filter_checks(tmp):
             clock=lambda: clock[0],
             find_pid=lambda: 1,
             engine=QUIET_ENGINE,
-            place=pm.place,
+            place=pm.place if place_fn is None else place_fn,
         )
         im = FakeInMatch()
         im.hud.knock, im.hud.cfg = (lambda frame: None), {}
@@ -2149,16 +2181,32 @@ def keep_filter_checks(tmp):
     _, v_missing_place = run_async_post("missing_place", lambda p: None)
     _, v_lost_match = run_async_post("lost_place5", lambda p: p.on_eliminated(5, 0.9, now_dt))
     rec_cancelled, v_cancelled = run_async_post("cancelled", lambda p: None, cancel_early=True)
+
+    def boom_place():
+        raise RuntimeError("名次读取失败")
+
+    rec_boom, v_boom = run_async_post("boom_place", lambda p: None, close_direct=True, place_fn=boom_place)
+    seq_places = iter((1, 5, 5, 5))
+    _, v_monotonic_win = run_async_post(
+        "monotonic_win",
+        lambda p: None,
+        place_fn=lambda: next(seq_places, 5),
+    )
     conn.close()
-    out["真实 PostMatch 与异步开录边界：刚改名次、退回大厅提前清空、未进尾录直接 close、缺名次与取消开录均不误删"] = (
+    out["真实 PostMatch 与异步开录边界：刚改名次、优先级对齐、异常隔离、第1名不降级与取消开录均不误删"] = (
         p_init is None and p_elim == 5 and p_champ == 1 and p_partial is None and p_upgraded == 1
+        and p_elim_only == 7 and p_dirty_xp == 7 and p_clean_xp == 1
+        and p_sum_vs_xp1 == 1 and p_sum1_vs_elim7 == 1 and p_sum4_vs_elim7 == 4
         and v_lobby_reset.exists() and highlights.read_meta(v_lobby_reset)["match"].get("place") == 1
         and v_direct_close_win.exists() and highlights.read_meta(v_direct_close_win)["match"].get("place") == 1
         and not v_direct_close_loss.exists()
         and v_missing_place.exists() and "place" not in highlights.read_meta(v_missing_place)["match"]
         and not v_lost_match.exists()
         and rec_cancelled.cancel_seen is not None and rec_cancelled.cancel_seen.is_set()
-        and rec_cancelled.aborted and not v_cancelled.exists())
+        and rec_cancelled.aborted and not v_cancelled.exists()
+        and v_boom.exists() and "place" not in highlights.read_meta(v_boom)["match"]
+        and any("获取本局名次出错" in x for x in logs)
+        and v_monotonic_win.exists() and highlights.read_meta(v_monotonic_win)["match"].get("place") == 1)
 
     return out
 

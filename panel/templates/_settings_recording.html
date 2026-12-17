@@ -534,6 +534,16 @@
         if (opts && modeSel) opts.hidden = modeSel.value !== "filtered";
         if (killsWrap && killBox) killsWrap.hidden = !killBox.checked;
       }
+      function syncRules(rules) {
+        if (!rules || typeof rules !== "object") return;
+        if (Array.isArray(rules.events)) {
+          form.querySelectorAll("[data-keep-on]").forEach(function (box) {
+            box.checked = rules.events.indexOf(box.dataset.keepOn) !== -1;
+          });
+        }
+        if (minKills && rules.min_kills != null) minKills.value = String(rules.min_kills);
+        syncUi();
+      }
       function save() {
         var id = ++seq;
         fetch(form.action, { method: "POST", body: new FormData(form), headers: { "X-Evo-Fetch": "1" } })
@@ -541,6 +551,7 @@
           .then(function (res) {
             if (id !== seq) return;
             if (!res.ok) { say(res.data.error || "没保存", true); return; }
+            syncRules(res.data.rules);
             say(res.data.text || "已保存", false);
           })
           .catch(function () { if (id === seq) say("没保存：Evo 没有回答", true); });

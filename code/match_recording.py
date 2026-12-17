@@ -355,9 +355,13 @@ class MatchRecorder:
 
     def note_place(self):
         """在结算或收尾清空 PostMatch 前锁存本局有效名次 防止退回大厅后丢失。"""
-        if self.rec is None or self.place is None:
+        if self.rec is None or not callable(self.place) or self.match_place == 1:
             return
-        place = self.place()
+        try:
+            place = self.place()
+        except Exception as e:  # noqa: BLE001 名次取不到不拖垮录像
+            self.log(f"录像：获取本局名次出错（{type(e).__name__}: {e}），不影响录像")
+            return
         if isinstance(place, int) and not isinstance(place, bool) and place >= 1:
             self.match_place = place
 
