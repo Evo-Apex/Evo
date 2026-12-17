@@ -18,7 +18,10 @@ import statistics
 import sys
 from datetime import datetime
 
-LINE = re.compile(r"^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) (?:\[(\d\d:\d\d:\d\d)\] )?(.*)$")
+import code_path  # noqa: F401 先把 code 加入模块搜索路径
+from log_export import chronological_entries
+
+FRAME = re.compile(r"^\[(\d\d:\d\d:\d\d)\] (.*)$")
 
 
 def spread(values, unit="秒"):
@@ -31,13 +34,11 @@ def analyse(path):
     top, save, after, gap, cpu, per_call = [], [], [], [], [], []
     saves = short = ends = xp_in = xp_partial = 0
     last_save = end_at = None  # 最近存下的总结页 (帧时间, 写日志时间)；这一局"对局结束"响的时刻
-    for raw in open(path, encoding="utf-8", errors="replace"):
-        m = LINE.match(raw.rstrip("\n").lstrip("\ufeff"))
-        if not m:
-            continue
-        day, logged, frame, text = m.groups()
-        at = datetime.strptime(f"{day} {logged}", "%Y-%m-%d %H:%M:%S")
-        shot = datetime.strptime(f"{day} {frame}", "%Y-%m-%d %H:%M:%S") if frame else None
+    for stamp, message in chronological_entries(path):
+        at = datetime.fromisoformat(stamp)
+        m = FRAME.match(message)
+        frame, text = m.groups() if m else (None, message)
+        shot = datetime.fromisoformat(f"{stamp[:10]} {frame}") if frame else None
         late = (at - shot).total_seconds() % 86400 if shot else None  # 跨午夜也对
         if shot and text.startswith(("对局结束（", "对局中的数据（")):
             top.append(late)
