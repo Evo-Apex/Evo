@@ -151,6 +151,15 @@ class MssCamera:
         self._sct.close()
 
 
+def dxcam_processor_backend():
+    """按 cv2 可用性选择 dxcam 处理器后端：主程序带 OpenCV 直接用 cv2，测试工具排除 cv2 时回退 numpy。"""
+    try:
+        import cv2  # noqa: F401
+    except ImportError:
+        return "numpy"
+    return "cv2"
+
+
 def open_camera(log=print, restart=True, exe=None):
     """建截屏对象，返回 (截屏对象, 说明)。截屏对象有 width、height、grab(new_frame_only)、release()。
     说明：{"截法": "dxcam" 或 "mss", "dxcam": None 或建不起来的原因, "图形设置": None 或这次怎么处理的}。
@@ -160,7 +169,7 @@ def open_camera(log=print, restart=True, exe=None):
     try:
         import dxcam
 
-        return dxcam.create(output_color="BGR", processor_backend="numpy"), notes
+        return dxcam.create(output_color="BGR", processor_backend=dxcam_processor_backend()), notes
     except Exception as e:  # noqa: BLE001 dxcam 加载不了、截屏对象建不起来：下面换办法
         error = e
     notes["dxcam"] = f"{type(error).__name__}: {error}"
