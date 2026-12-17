@@ -183,10 +183,12 @@ def _safe(fn, *args):
         return None
 
 
-def match_payload(conn, row):
+def match_payload(conn, row, mates=None, holds=None):
     """一局要传的内容。没读出来的项是空的（None），不当作 0。"""
+    match_id = row["match_id"]
     note = row["review_note"] or ""
     tier, division = row["rank_tier"], row["rank_division"]
+    mate_rows = storage.teammates_of(conn, match_id) if mates is None else mates
     out = {k: row[k] for k in MATCH_FIELDS}
     out.update(
         player_key=storage.name_key(row["player_name"]) if row["player_name"] else None,
@@ -197,9 +199,9 @@ def match_payload(conn, row):
         no_summary=any(n in note for n in NO_SUMMARY_NOTES),  # 没有总结页：队友只能靠对局中认
         kills_counted=any(n in note for n in COUNTED_KILLS_NOTES),  # 击杀是"计分次数"：不算进场均击杀
         edited=sorted({f for f in (row["edited"] or "").split(",") if f}),
-        mates=[{k: m[k] for k in MATE_FIELDS} for m in storage.teammates_of(conn, row["match_id"])][:2],
+        mates=[{k: m[k] for k in MATE_FIELDS} for m in mate_rows[:2]],
     )
-    weapons = telemetry.weapon_payload(conn, row["match_id"])  # {武器编号: 秒数}；这一局没记下武器是 None
+    weapons = telemetry.weapon_payload(conn, match_id, holds=holds)  # {武器编号: 秒数}；这一局没记下武器是 None
     if weapons is not None:
         out["weapons"] = weapons
     return out
@@ -248,16 +250,30 @@ def pending(conn, sent, db_path=None):
     start = app_settings.get(_key(FROM_KEY, db_path)) or {}
     old = app_settings.get(_key(OLD_KEY, db_path)) is True
     first_match, first_reading = (0, 0) if old else (start.get("match") or 0, start.get("reading") or 0)
+    rows = conn.execute("SELECT * FROM matches WHERE match_id > ? ORDER BY match_id", (first_match,)).fetchall()
+    # 开局就退出 什么数据都没有的局不传 以前传过的下面当作删掉了
+    stats_rows = [row for row in rows if in_stats(row)]
+    if stats_rows:
+        min_id, max_id = stats_rows[0]["match_id"], stats_rows[-1]["match_id"]
+        mates_map = storage.teammates_by_match(conn, min_id, max_id)
+        holds_map = storage.weapon_holds_by_match(conn, min_id, max_id)
+    else:
+        mates_map, holds_map = {}, {}
     matches = []
-    for row in conn.execute("SELECT * FROM matches WHERE match_id > ? ORDER BY match_id", (first_match,)):
-        if not in_stats(row):
-            continue  # 开局就退出、什么数据都没有的局不传（2026-12-02 用户定的：不算平均数；以前传过的下面当作删掉了）
-        payload = match_payload(conn, row)
+    for row in stats_rows:
+        mid = row["match_id"]
+        payload = match_payload(conn, row, mates=mates_map.get(mid, ()), holds=holds_map.get(mid, ()))
         digest = _digest(payload)
-        if sent["m"].get(str(row["match_id"])) != digest:
-            matches.append((str(row["match_id"]), digest, payload))
-    all_ids = {str(r["match_id"]) for r in conn.execute("SELECT match_id, review_note FROM matches") if in_stats(r)}
-    deleted = [int(k) for k in sent["m"] if k not in all_ids]
+        if sent["m"].get(str(mid)) != digest:
+            matches.append((str(mid), digest, payload))
+    if not sent["m"]:
+        deleted = []
+    else:
+        all_ids = {str(row["match_id"]) for row in stats_rows}
+        if first_match > 0 and any(int(k) <= first_match for k in sent["m"]):
+            old_rows = conn.execute("SELECT match_id, review_note FROM matches WHERE match_id <= ?", (first_match,))
+            all_ids.update(str(r["match_id"]) for r in old_rows if in_stats(r))
+        deleted = [int(k) for k in sent["m"] if k not in all_ids]
     lobby = []
     for row in conn.execute("SELECT * FROM lobby_readings WHERE reading_id > ? ORDER BY reading_id", (first_reading,)):
         payload = lobby_payload(row)

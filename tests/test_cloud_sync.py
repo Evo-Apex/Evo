@@ -431,6 +431,97 @@ def panel_checks(conn):
     return out
 
 
+def batch_query_checks(conn):
+    """契约测试：cloud_sync.pending() 查询次数恒为 O(1) 且摘要与单局 match_payload 完全一致"""
+    out = {}
+    for key in KEYS:
+        app_settings.set_value(key, None)
+    app_settings.set_value(cloud_sync.OLD_KEY, True)
+    after = telemetry.COUNT_AFTER
+
+    def seed(count):
+        ids = []
+        for i in range(count):
+            mid = storage.insert_match(conn, {
+                "ended_at": f"2026-10-25 1{i // 60}:{i % 60:02d}:00", "player_name": "测试 玩家甲",
+                "mode": "ranked", "map": "世界边缘", "legend": "恶灵", "placement": 3, "kills": 4,
+                "assists": 1, "knockdowns": 5, "participation": 2, "damage": 1234, "rp_delta": 56,
+                "rp_source": "经验值页", "rank_tier": "钻石", "rank_division": "II", "rank_progress": 868,
+                "needs_review": 0, "review_note": None,
+            })
+            if i % 4 != 3:
+                storage.save_teammates(conn, mid, [
+                    {"slot": "left", "name": "队友甲", "player_id": "0123", "legend": "命脉", "kills": 2, "damage": 500},
+                    {"slot": "right", "name": "队友乙", "player_id": "0456", "legend": None},
+                ])
+            if i % 3 == 0:
+                storage.save_weapon_holds(conn, mid, [("r99", 0.0, after - 5.0), ("r301", after - 5.0, after + 40.0)])
+            elif i % 3 == 1:
+                storage.save_weapon_holds(conn, mid, [("r99", 0.0, after - 1.0)])
+            ids.append(mid)
+        return ids
+
+    def measure(sent):
+        sqls = []
+        conn.set_trace_callback(sqls.append)
+        try:
+            res = cloud_sync.pending(conn, sent)
+        finally:
+            conn.set_trace_callback(None)
+        return len(sqls), res
+
+    def cleanup():
+        conn.execute("DELETE FROM weapon_holds")
+        conn.execute("DELETE FROM teammates")
+        conn.execute("DELETE FROM matches")
+        conn.execute("DELETE FROM lobby_readings")
+        conn.commit()
+
+    try:
+        cleanup()
+        empty_sent = {"m": {}, "l": {}, "a": None}
+        ids_5 = seed(5)
+        q5, (m5, _, del5, _) = measure(empty_sent)
+        expected_5 = []
+        for mid in ids_5:
+            p = cloud_sync.match_payload(conn, storage.get_match(conn, mid))
+            expected_5.append((str(mid), cloud_sync._digest(p), p))
+
+        cleanup()
+        ids_40 = seed(40)
+        q40, (m40, _, del40, _) = measure(empty_sent)
+        expected_40 = []
+        for mid in ids_40:
+            p = cloud_sync.match_payload(conn, storage.get_match(conn, mid))
+            expected_40.append((str(mid), cloud_sync._digest(p), p))
+
+        # 验证已删除局号检测及 first_match > 0 时历史局号边界
+        old_keep, old_gone = ids_40[0], ids_40[1]
+        storage.delete_match(conn, old_gone)
+        app_settings.set_value(cloud_sync.OLD_KEY, False)
+        app_settings.set_value(cloud_sync.FROM_KEY, {"match": ids_40[2], "reading": 0})
+        sent_with_old = {"m": {str(mid): d for mid, d, _ in expected_40}, "l": {}, "a": None}
+        _, (_, _, del_old, _) = measure(sent_with_old)
+
+        by_id = {int(mid): payload for mid, _, payload in m5}
+        tri_state_ok = (
+            by_id[ids_5[0]].get("weapons") == {"r301": 40}
+            and by_id[ids_5[1]].get("weapons") == {}
+            and "weapons" not in by_id[ids_5[2]]
+        )
+        out["批量预加载：pending() SQL 查询次数恒为 O(1)（不超过 6 次且不随局数增长）且摘要与删除检测完全一致"] = (
+            q5 <= 6 and q40 <= 6 and q5 == q40
+            and m5 == expected_5 and m40 == expected_40
+            and del5 == [] and del40 == [] and tri_state_ok
+            and del_old == [old_gone] and old_keep not in del_old
+        )
+    finally:
+        cleanup()
+        for key in KEYS:
+            app_settings.set_value(key, None)
+    return out
+
+
 def main():
     print("云同步（二维码、绑定、上传、重传、删除、连不上、手机上解绑、令牌失效、账户页）")
     server, base = start_server()
@@ -440,7 +531,7 @@ def main():
     panel_app.app.config["DB"] = storage.DB_PATH
     conn = storage.connect()
     try:
-        checks = {**qr_checks(), **sync_checks(conn), **panel_checks(conn)}
+        checks = {**qr_checks(), **sync_checks(conn), **panel_checks(conn), **batch_query_checks(conn)}
     finally:
         conn.close()
         cloud_sync.CLOUD_URL = url

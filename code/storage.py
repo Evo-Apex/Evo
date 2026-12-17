@@ -510,10 +510,29 @@ def save_teammates(conn, match_id, mates):
     conn.commit()
 
 
+def _match_range_where(min_match_id, max_match_id):
+    if min_match_id is not None and max_match_id is not None:
+        return " WHERE match_id BETWEEN ? AND ?", (min_match_id, max_match_id)
+    if min_match_id is not None:
+        return " WHERE match_id >= ?", (min_match_id,)
+    if max_match_id is not None:
+        return " WHERE match_id <= ?", (max_match_id,)
+    return "", ()
+
+
 def teammates_of(conn, match_id):
     """一局的队友：没有总结页的局是 hud1、hud2（对局中左下角上、下两行），有总结页的局左边的在前。
     没有记录队友（加队友功能以前的局、对局中和总结页都没读到的局）返回空列表。"""
     return conn.execute("SELECT * FROM teammates WHERE match_id = ? ORDER BY slot", (match_id,)).fetchall()
+
+
+def teammates_by_match(conn, min_match_id=None, max_match_id=None):
+    """按局号范围批量读取队友 按 match_id 分组 组内顺序同 teammates_of"""
+    where, params = _match_range_where(min_match_id, max_match_id)
+    out = {}
+    for row in conn.execute(f"SELECT * FROM teammates{where} ORDER BY match_id, slot", params):
+        out.setdefault(row["match_id"], []).append(row)
+    return out
 
 
 def update_teammate(conn, match_id, slot, fields):
@@ -537,6 +556,15 @@ def save_weapon_holds(conn, match_id, holds):
 def weapon_holds_of(conn, match_id):
     """一局拿过的武器（每一段一行，按时间先后）。没记下武器（0.4.0 以前的局、一把都没认出）返回空列表。"""
     return conn.execute("SELECT * FROM weapon_holds WHERE match_id = ? ORDER BY start_s", (match_id,)).fetchall()
+
+
+def weapon_holds_by_match(conn, min_match_id=None, max_match_id=None):
+    """按局号范围批量读取武器记录 按 match_id 分组 组内顺序同 weapon_holds_of"""
+    where, params = _match_range_where(min_match_id, max_match_id)
+    out = {}
+    for row in conn.execute(f"SELECT * FROM weapon_holds{where} ORDER BY match_id, start_s", params):
+        out.setdefault(row["match_id"], []).append(row)
+    return out
 
 
 def all_weapon_holds(conn, names=None, account_id=None):

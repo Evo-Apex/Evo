@@ -511,6 +511,83 @@ def screen_size_checks():
     return out
 
 
+def batch_query_checks(conn):
+    """契约测试：telemetry.pending() 查询次数恒为 O(1) 且负载摘要与武器三态语义完全一致"""
+    out = {}
+    app_settings.set_value(telemetry.SINCE_KEY, SINCE)
+    install = "0" * 32
+    after = telemetry.COUNT_AFTER
+
+    def seed(count):
+        ids = []
+        for i in range(count):
+            mid = storage.insert_match(conn, {
+                "ended_at": f"2026-10-20 {13 + i // 60:02d}:{i % 60:02d}:00", "player_name": "测试玩家甲",
+                "mode": "ranked", "map": "世界边缘", "legend": "恶灵", "placement": 3, "kills": 4,
+                "assists": 1, "knockdowns": 5, "participation": 2, "damage": 1234, "rp_delta": 56,
+                "rp_source": "经验值页", "rank_tier": "钻石", "rank_division": "II", "rank_progress": 868,
+                "needs_review": 0, "review_note": None,
+            })
+            if i % 4 != 3:
+                storage.save_teammates(conn, mid, [
+                    {"slot": "hud1", "name": "队友甲", "player_id": "0123", "legend": "命脉", "kills": 2,
+                     "assists": 1, "knockdowns": 3, "damage": 640},
+                    {"slot": "hud2", "name": "队友乙", "player_id": "0456", "legend": None},
+                ])
+            if i % 3 == 0:
+                storage.save_weapon_holds(conn, mid, [("r301", 0.0, after + 40.0), ("p2020", after + 40.0, after + 40.3)])
+            elif i % 3 == 1:
+                storage.save_weapon_holds(conn, mid, [("r99", 0.0, after - 1.0)])
+            ids.append(mid)
+        return ids
+
+    def measure():
+        sqls = []
+        conn.set_trace_callback(sqls.append)
+        try:
+            res = telemetry.pending(conn, install, {}, now=NOW)
+        finally:
+            conn.set_trace_callback(None)
+        return len(sqls), res
+
+    def cleanup():
+        conn.execute("DELETE FROM weapon_holds")
+        conn.execute("DELETE FROM teammates")
+        conn.execute("DELETE FROM matches")
+        conn.commit()
+
+    try:
+        cleanup()
+        ids_5 = seed(5)
+        q5, p5 = measure()
+        expected_5 = []
+        for mid in ids_5:
+            payload = telemetry.match_payload(conn, storage.get_match(conn, mid), install)
+            expected_5.append((telemetry._digest(payload), payload))
+
+        cleanup()
+        ids_40 = seed(40)
+        q40, p40 = measure()
+        expected_40 = []
+        for mid in ids_40:
+            payload = telemetry.match_payload(conn, storage.get_match(conn, mid), install)
+            expected_40.append((telemetry._digest(payload), payload))
+
+        by_key = {payload["k"]: payload for _, payload in p5}
+        tri_state_ok = (
+            by_key[expected_5[0][1]["k"]]["weapons"] == {"r301": 40} == expected_5[0][1]["weapons"]
+            and by_key[expected_5[1][1]["k"]]["weapons"] == {} == expected_5[1][1]["weapons"]
+            and by_key[expected_5[2][1]["k"]]["weapons"] is None and expected_5[2][1]["weapons"] is None
+        )
+        out["批量预加载：pending() SQL 查询次数恒为 O(1)（不超过 3 次且不随局数增长）且负载与武器三态语义完全一致"] = (
+            q5 <= 3 and q40 <= 3 and q5 == q40
+            and p5 == expected_5 and p40 == expected_40 and tri_state_ok
+        )
+    finally:
+        cleanup()
+    return out
+
+
 def main():
     print("匿名统计（同意了才发、只发说好的几项、日活、重发改过的局、Evo 的占用、连不上、面板的提问和设置页）")
     server, base = start_server()
@@ -520,7 +597,7 @@ def main():
     conn = storage.connect()
     try:
         checks = {**send_checks(conn), **usage_checks(), **daily_checks(conn), **profile_checks(),
-                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks()}
+                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks(), **batch_query_checks(conn)}
     finally:
         conn.close()
         telemetry.STATS_URL = url
