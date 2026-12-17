@@ -68,9 +68,9 @@ def join_thread(name: str, timeout: float = 5.0) -> None:
 
 def track_inflight_waiters(flight, count: int) -> threading.Event:
     """包装 single-flight 的 flight['event'].wait，待 count 个并发调用方进入等待后置位事件。"""
-    ready = threading.Event()
     if not isinstance(flight, dict) or not hasattr(flight.get("event"), "wait"):
-        return ready
+        raise AssertionError(f"single-flight 未进入在途状态或缺少 event.wait: {flight!r}")
+    ready = threading.Event()
     event = flight["event"]
     orig_wait = event.wait
     lock = threading.Lock()
