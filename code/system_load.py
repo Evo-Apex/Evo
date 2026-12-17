@@ -16,6 +16,7 @@
 """
 
 import ctypes
+import logging
 import os
 import re
 import time
@@ -192,9 +193,10 @@ class GpuCounters:
                     gpus.setdefault(luid, {"dedicated": 0, "shared": 0, "engines": {}})["engines"] = engines
             self.primed = True
             return {"gpus": gpus, "pids": pids}
-        except Exception:  # noqa: BLE001  读计数器出了想不到的错：以后不再读，日志里少写这几项
+        except Exception as e:  # noqa: BLE001 读计数器出错仅告警一次后停用 不影响记录
             self.close()
             self.broken = True
+            logging.getLogger("evo").warning("显卡性能计数器读取出错，本次记录不再采样：%s: %s", type(e).__name__, e)
             return None
 
     def close(self):
@@ -386,8 +388,9 @@ class Watch:
             self.at = now
             parts = [p for p in parts if p]
             return ("电脑：" + "；".join(parts)) if parts else ""
-        except Exception:  # noqa: BLE001  量电脑负担出错不能影响记录：以后不再写这一行
+        except Exception as e:  # noqa: BLE001 量电脑负担出错仅告警一次后停用 不影响记录
             self.broken = True
             self.full = {}
             self.gpu.close()
+            logging.getLogger("evo").warning("电脑负担监控出错，本次记录不再采样：%s: %s", type(e).__name__, e)
             return ""

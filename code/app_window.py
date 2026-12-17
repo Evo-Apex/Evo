@@ -244,7 +244,7 @@ class WindowApi:
             self._synced_window_state = state
         except Exception as e:  # noqa: BLE001 旧版 WebView2 运行时抛出 COM 或 NotImplemented 异常时熔断重试并记一次日志
             self._memory_target_unsupported = True
-            logging.getLogger(__name__).info("WebView2 不支持低内存水位切换，已跳过：%s", e)
+            logging.getLogger("evo").info("WebView2 不支持低内存水位切换，已跳过：%s", e)
 
     def _on_resize(self, _sender, _args):
         self._sync_memory_target()
@@ -458,7 +458,7 @@ def _watch_focus(api, focus):
         except Exception:  # noqa: BLE001 单次失败时仍要能处理下一次托盘请求
             if closed.is_set():
                 return
-            logging.getLogger(__name__).exception("从托盘恢复 Evo 窗口时出错")
+            logging.getLogger("evo").exception("从托盘恢复 Evo 窗口时出错")
 
 
 def run(url, focus=None):
