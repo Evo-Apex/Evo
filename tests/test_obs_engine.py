@@ -2157,6 +2157,271 @@ def cancellable_start_checks(tmp):
     return out
 
 
+def hdr_sdr_white_checks(tmp):
+    """HDR SDR 白点亮度同步契约测试：DisplayConfig 查询、24H2 ACM 区分、多屏匹配与 EmbeddedRecording 全路径。"""
+    out = {}
+    rules = recorder.load_rules()
+    real_windll = ctypes.WinDLL
+
+    class FakeUser32:
+        def __init__(self, displays):
+            self.displays = displays
+
+        def GetMonitorInfoW(self, hmon, lpmi):
+            key = hmon.value if hasattr(hmon, "value") else int(hmon)
+            disp = self.displays.get(key)
+            if not disp:
+                return 0
+            mi = ctypes.cast(lpmi, ctypes.POINTER(obs_engine.MONITORINFOEXW)).contents
+            mi.szDevice = disp["sz_device"]
+            return 1
+
+        def GetDisplayConfigBufferSizes(self, flags, p_paths, p_modes):
+            if flags != obs_engine.QDC_ONLY_ACTIVE_PATHS:
+                return 87
+            n = len(self.displays)
+            ctypes.cast(p_paths, ctypes.POINTER(ctypes.c_uint32)).contents.value = n
+            ctypes.cast(p_modes, ctypes.POINTER(ctypes.c_uint32)).contents.value = n * 2
+            return 0
+
+        def QueryDisplayConfig(self, flags, p_paths, p_path_arr, p_modes, p_mode_arr, p_topo):
+            n = ctypes.cast(p_paths, ctypes.POINTER(ctypes.c_uint32)).contents.value
+            arr = ctypes.cast(p_path_arr, ctypes.POINTER(obs_engine.DISPLAYCONFIG_PATH_INFO * n)).contents
+            for i, disp in enumerate(self.displays.values()):
+                if i >= n:
+                    break
+                arr[i].sourceAdapter = obs_engine.LUID(disp["src_luid"][0], disp["src_luid"][1])
+                arr[i].sourceId = disp["src_id"]
+                arr[i].targetAdapter = obs_engine.LUID(disp["tgt_luid"][0], disp["tgt_luid"][1])
+                arr[i].targetId = disp["tgt_id"]
+            return 0
+
+        def DisplayConfigGetDeviceInfo(self, p_info):
+            hdr = ctypes.cast(p_info, ctypes.POINTER(obs_engine.DISPLAYCONFIG_DEVICE_INFO_HEADER)).contents
+            aid = (hdr.adapterId.LowPart, hdr.adapterId.HighPart)
+            if hdr.type == obs_engine.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME:
+                if hdr.size != ctypes.sizeof(obs_engine.DISPLAYCONFIG_SOURCE_DEVICE_NAME):
+                    return 122
+                for disp in self.displays.values():
+                    if disp["src_luid"] == aid and disp["src_id"] == hdr.id:
+                        src = ctypes.cast(p_info, ctypes.POINTER(obs_engine.DISPLAYCONFIG_SOURCE_DEVICE_NAME)).contents
+                        src.viewGdiDeviceName = disp["view_device"]
+                        return 0
+                return 1168
+            for disp in self.displays.values():
+                if disp["tgt_luid"] != aid or disp["tgt_id"] != hdr.id:
+                    continue
+                if hdr.type == obs_engine.DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2:
+                    if hdr.size != ctypes.sizeof(obs_engine.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2):
+                        return 122
+                    if not disp.get("v2_ok", True):
+                        return 50
+                    c2 = ctypes.cast(p_info, ctypes.POINTER(obs_engine.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2)).contents
+                    c2.value = disp.get("v2_value", 0)
+                    c2.activeColorMode = disp.get("active_mode", 0)
+                    return 0
+                if hdr.type == obs_engine.DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO:
+                    if hdr.size != ctypes.sizeof(obs_engine.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO):
+                        return 122
+                    if not disp.get("v1_ok", True):
+                        return 50
+                    c1 = ctypes.cast(p_info, ctypes.POINTER(obs_engine.DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO)).contents
+                    c1.value = disp.get("v1_value", 0)
+                    return 0
+                if hdr.type == obs_engine.DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL:
+                    if hdr.size != ctypes.sizeof(obs_engine.DISPLAYCONFIG_SDR_WHITE_LEVEL):
+                        return 122
+                    if not disp.get("white_ok", True):
+                        return 50
+                    w = ctypes.cast(p_info, ctypes.POINTER(obs_engine.DISPLAYCONFIG_SDR_WHITE_LEVEL)).contents
+                    w.SDRWhiteLevel = disp.get("raw_white", 0)
+                    return 0
+            return 1168
+
+    try:
+        # 1. Win11 24H2+ HDR 开启 vs 自动颜色管理 SDR 不误判
+        displays_24h2 = {
+            101: {"sz_device": r"\\.\DISPLAY1", "view_device": r"\\.\DISPLAY1",
+                  "src_luid": (10, 0), "src_id": 1, "tgt_luid": (10, 0), "tgt_id": 100,
+                  "v2_ok": True, "v2_value": 0x23, "active_mode": 2, "raw_white": 1950},
+            102: {"sz_device": r"\\.\DISPLAY2", "view_device": r"\\.\DISPLAY2",
+                  "src_luid": (10, 0), "src_id": 2, "tgt_luid": (10, 0), "tgt_id": 200,
+                  "v2_ok": True, "v2_value": 0x03, "active_mode": 1, "v1_value": 3, "raw_white": 1950},
+        }
+        ctypes.WinDLL = lambda name, *a, **k: FakeUser32(displays_24h2) if name == "user32" else real_windll(name, *a, **k)
+        hdr_24h2 = obs_engine.sdr_white_level(101)
+        acm_sdr = obs_engine.sdr_white_level(102)
+        out[f"Win11 24H2+ HDR 识别与 ACM 防误判：HDR(1950→{hdr_24h2})，ACM SDR({acm_sdr})"] = (
+            hdr_24h2 == 156 and acm_sdr is None
+        )
+
+        # 2. Win10 / Win11 <24H2 回退、钳位边界、0 值、错误与多屏大小写匹配
+        displays_compat = {
+            201: {"sz_device": r"\\.\DISPLAY1", "view_device": r"\\.\DISPLAY1",
+                  "src_luid": (20, 0), "src_id": 1, "tgt_luid": (20, 0), "tgt_id": 10,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 1, "raw_white": 2000},
+            202: {"sz_device": r"\\.\DISPLAY2", "view_device": r"\\.\display2",
+                  "src_luid": (30, 0), "src_id": 2, "tgt_luid": (30, 0), "tgt_id": 20,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "raw_white": 3000},
+            203: {"sz_device": r"\\.\DISPLAY3", "view_device": r"\\.\DISPLAY3",
+                  "src_luid": (30, 0), "src_id": 3, "tgt_luid": (30, 0), "tgt_id": 30,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "raw_white": 1000},
+            204: {"sz_device": r"\\.\DISPLAY4", "view_device": r"\\.\DISPLAY4",
+                  "src_luid": (30, 0), "src_id": 4, "tgt_luid": (30, 0), "tgt_id": 40,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "raw_white": 500},
+            205: {"sz_device": r"\\.\DISPLAY5", "view_device": r"\\.\DISPLAY5",
+                  "src_luid": (30, 0), "src_id": 5, "tgt_luid": (30, 0), "tgt_id": 50,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "raw_white": 9000},
+            206: {"sz_device": r"\\.\DISPLAY6", "view_device": r"\\.\DISPLAY6",
+                  "src_luid": (30, 0), "src_id": 6, "tgt_luid": (30, 0), "tgt_id": 60,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "raw_white": 0},
+            207: {"sz_device": r"\\.\DISPLAY7", "view_device": r"\\.\DISPLAY7",
+                  "src_luid": (30, 0), "src_id": 7, "tgt_luid": (30, 0), "tgt_id": 70,
+                  "v2_ok": False, "v1_ok": True, "v1_value": 3, "white_ok": False},
+        }
+        ctypes.WinDLL = lambda name, *a, **k: FakeUser32(displays_compat) if name == "user32" else real_windll(name, *a, **k)
+        sdr_dis = obs_engine.sdr_white_level(201)
+        hdr_disp2 = obs_engine.sdr_white_level(202)
+        hdr_min = obs_engine.sdr_white_level(203)
+        hdr_low_clamp = obs_engine.sdr_white_level(204)
+        hdr_high_clamp = obs_engine.sdr_white_level(205)
+        hdr_zero = obs_engine.sdr_white_level(206)
+        hdr_fail = obs_engine.sdr_white_level(207)
+        luid_disp2 = obs_engine.screen_luid(202)
+        falsy_none = obs_engine.sdr_white_level(0) is None and obs_engine.sdr_white_level(None) is None
+        ctypes.WinDLL = lambda *a, **k: (_ for _ in ()).throw(AttributeError("non-windows"))
+        attr_none = obs_engine.sdr_white_level(202) is None
+        ctypes.WinDLL = lambda *a, **k: (_ for _ in ()).throw(OSError("win32-fail"))
+        os_none = obs_engine.sdr_white_level(202) is None
+        out[f"旧版回退、钳位与多屏匹配：DISPLAY1={sdr_dis}，DISPLAY2={hdr_disp2}(luid={luid_disp2})，"
+            f"min={hdr_min}，clamp=({hdr_low_clamp},{hdr_high_clamp})，zero={hdr_zero}，fail={hdr_fail}"] = (
+            sdr_dis is None and hdr_disp2 == 240 and luid_disp2 == 30
+            and hdr_min == 80 and hdr_low_clamp == 80 and hdr_high_clamp == 480
+            and hdr_zero is None and hdr_fail is None and falsy_none and attr_none and os_none
+        )
+    finally:
+        ctypes.WinDLL = real_windll
+
+    # 3. make_plan / write_config 纯函数与非法值过滤
+    base_cap = {"mode": "window", "spec": "Apex:Respawn001:r5apex_dx12.exe", "size": (1920, 1080), "monitor_id": "MON"}
+    opts = recorder.Options(source="window", size="1080p", fps=60, audio=False)
+    invalid_vals = (True, False, 0, 79, 481, 999, "156", 156.0, None)
+    invalid_ok = all(
+        obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", {**base_cap, "sdr_white_level": bad}, tmp / "inv")["sdr_white_level"] is None
+        for bad in invalid_vals
+    )
+    bad_ini_dir = tmp / "obs_bad_white"
+    obs_engine.write_config(bad_ini_dir, {**obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", base_cap, tmp / "inv"), "sdr_white_level": True})
+    bad_ini = (obs_engine.config_dir(bad_ini_dir) / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
+    hdr_plan = obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", {**base_cap, "sdr_white_level": 156}, tmp / "hdr")
+    hdr_ini_dir = tmp / "obs_hdr_plan"
+    obs_engine.write_config(hdr_ini_dir, hdr_plan)
+    hdr_ini = (obs_engine.config_dir(hdr_ini_dir) / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
+    hdr_scene = json.loads((obs_engine.config_dir(hdr_ini_dir) / "basic" / "scenes" / "Evo.json").read_text(encoding="utf-8"))
+    sdr_plan = obs_engine.make_plan(rules, opts, "obs_nvenc_h264_tex", {**base_cap, "sdr_white_level": None}, tmp / "sdr")
+    sdr_ini_dir = tmp / "obs_sdr_plan"
+    obs_engine.write_config(sdr_ini_dir, sdr_plan)
+    sdr_ini = (obs_engine.config_dir(sdr_ini_dir) / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
+    out["make_plan 与 write_config：仅写 80–480 纯整数到 ColorRange=Partial 后，SDR 与非法值省略，不写 force_sdr"] = (
+        invalid_ok and "SdrWhiteLevel" not in bad_ini
+        and hdr_plan["sdr_white_level"] == 156
+        and "ColorRange=Partial\nSdrWhiteLevel=156\n\n[Audio]" in hdr_ini
+        and all("force_sdr" not in s.get("settings", {}) for s in hdr_scene.get("sources", []))
+        and sdr_plan["sdr_white_level"] is None and "SdrWhiteLevel" not in sdr_ini
+    )
+
+    # 4. EmbeddedRecording.start() 全路径契约（window / desktop / Win10 回退 / HEVC→H.264 重试 / SDR 对比）
+    real = {name: getattr(obs_engine, name) for name in (
+        "probe", "adapters", "gpu_luids", "screen_luid", "monitor_of", "primary_monitor", "monitor_device",
+        "sdr_white_level", "launch", "quit_obs", "calm_obs_windows", "window_info")}
+    real_rec = (recorder.find_window, recorder.window_capture_has_border)
+    try:
+        obs_engine.probe = lambda *a, **k: {
+            "encoders": ["obs_nvenc_hevc_tex", "obs_nvenc_h264_tex", "obs_x264"],
+            "started": True, "nvenc": None, "driver": None, "retry": False, "loaded": None,
+        }
+        obs_engine.adapters = lambda: [(0, "RTX 4070", [111, 222], 0x10DE, 777, 0x2704)]
+        obs_engine.gpu_luids = lambda: (777, 777)
+        obs_engine.screen_luid = lambda monitor: 777
+        obs_engine.monitor_of = lambda hwnd=None: 222 if hwnd else 111
+        obs_engine.primary_monitor = lambda: ("MON1", 1920, 1080)
+        obs_engine.monitor_device = lambda hmon: ("MON2", 2560, 1440) if hmon == 222 else ("MON1", 1920, 1080)
+        obs_engine.window_info = lambda hwnd: ("Apex Legends", "Respawn001", 2560, 1440)
+        obs_engine.quit_obs = lambda *a, **k: None
+        obs_engine.calm_obs_windows = lambda *a, **k: {}
+        recorder.find_window = lambda pid: 999
+
+        def run_case(case_name, source="window", codec="h264", border=False, white_by_mon=None, hevc_fail=False):
+            obs_dir = tmp / f"obs_case_{case_name}"
+            logs_dir = obs_engine.config_dir(obs_dir) / "logs"
+            runs = []
+
+            def fake_launch(folder, pipe=None, game_window=None):
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                conf = obs_engine.config_dir(folder)
+                ini = (conf / "basic" / "profiles" / "Evo" / "basic.ini").read_text(encoding="utf-8")
+                scene = json.loads((conf / "basic" / "scenes" / "Evo.json").read_text(encoding="utf-8"))
+                enc = re.search(r"RecEncoder=(\S+)", ini).group(1)
+                runs.append({"ini": ini, "scene": scene, "encoder": enc, "stopped": False, "started": False})
+                (logs_dir / f"2026-12-17 10-00-{len(runs):02d}.txt").write_text(SAMPLE_LOG, encoding="utf-8")
+                return SimpleNamespace(poll=lambda: None, pid=0)
+
+            def fake_ask(cmd, timeout=2.0):
+                me = runs[-1]
+                if cmd.startswith("size "):
+                    return {"width": 2560, "height": 1440}
+                if cmd == "start":
+                    if hevc_fail and "hevc" in me["encoder"]:
+                        me["stopped"] = True
+                    else:
+                        me["started"] = True
+                    return {"ok": True}
+                if me["stopped"]:
+                    return {"ready": True, "active": False, "started_at": 0, "stopped_at": time.time()}
+                return {"ready": True, "active": True, "started_at": time.time()} if me["started"] else {"ready": True}
+
+            recorder.window_capture_has_border = lambda: border
+            obs_engine.sdr_white_level = lambda mon: (white_by_mon or {}).get(mon)
+            obs_engine.launch = fake_launch
+            lines = []
+            rec = obs_engine.EmbeddedRecording(
+                "ffmpeg.exe", recorder.Options(source=source, codec=codec, audio=False),
+                tmp / f"rec_case_{case_name}", log=lines.append, rules=rules, obs_dir=obs_dir,
+                find_pid_name=lambda pid: "r5apex_dx12.exe",
+            )
+            rec._ask = fake_ask
+            rec.start(apex_pid=1234)
+            return runs, lines
+
+        r_win, l_win = run_case("hdr_win", source="window", white_by_mon={222: 156})
+        r_desk, l_desk = run_case("hdr_desk", source="desktop", white_by_mon={222: 156})
+        r_win10, _ = run_case("hdr_win10", source="window", border=True, white_by_mon={222: 156})
+        r_hevc, _ = run_case("hdr_hevc_fb", source="window", codec="hevc", white_by_mon={222: 156}, hevc_fail=True)
+        r_sdr, l_sdr = run_case("sdr_win", source="window", white_by_mon={222: None})
+
+        def has_white_and_no_force_sdr(run, level):
+            ini_ok = (f"ColorRange=Partial\nSdrWhiteLevel={level}\n" in run["ini"]
+                      if level is not None else "SdrWhiteLevel" not in run["ini"])
+            no_force = all("force_sdr" not in s.get("settings", {}) for s in run["scene"].get("sources", []))
+            return ini_ok and no_force
+
+        out["EmbeddedRecording 全路径：window/desktop/Win10回退/HEVC→H.264重试均写 SdrWhiteLevel=156 且无 force_sdr，SDR 省略"] = (
+            len(r_win) == 1 and has_white_and_no_force_sdr(r_win[0], 156)
+            and any("HDR 白点 156 nits" in line for line in l_win)
+            and len(r_desk) == 1 and has_white_and_no_force_sdr(r_desk[0], 156)
+            and any("HDR 白点 156 nits" in line for line in l_desk)
+            and len(r_win10) == 1 and has_white_and_no_force_sdr(r_win10[0], 156)
+            and len(r_hevc) == 2 and all(has_white_and_no_force_sdr(r, 156) for r in r_hevc)
+            and len(r_sdr) == 1 and has_white_and_no_force_sdr(r_sdr[0], None)
+            and not any("HDR 白点" in line for line in l_sdr)
+        )
+    finally:
+        for name, value in real.items():
+            setattr(obs_engine, name, value)
+        recorder.find_window, recorder.window_capture_has_border = real_rec
+    return out
+
+
 def main():
     print("内置 OBS 录像（录制策略 Evo 的新录法）")
     with tempfile.TemporaryDirectory() as folder:
@@ -2166,6 +2431,7 @@ def main():
         checks.update(probe_checks(tmp))
         checks.update(adapter_checks(tmp))
         checks.update(match_checks(tmp))
+        checks.update(hdr_sdr_white_checks(tmp))
         checks.update(lock_checks(tmp))
         checks.update(poll_diag_checks(tmp))
         checks.update(async_match_recorder_checks(tmp))
