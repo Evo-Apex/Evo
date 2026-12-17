@@ -62,7 +62,9 @@ class PackWatcher:
         self._started_at = datetime.now()
         self._seen_chooser = False
         self._logged_cold_reward = False
-        self._pack_log(self._started_at, "开箱计数器已启动，等待进入开箱页面")
+        self._frame_size = None
+        cal_mode = ("官方优先" if getattr(roi_resolver, "official_first", True) else "自定义优先") if roi_resolver is not None else "默认区域"
+        self._pack_log(self._started_at, f"开箱计数器已启动，等待进入开箱页面（{cal_mode}）")
 
     @property
     def active(self):
@@ -92,7 +94,11 @@ class PackWatcher:
             elif qty is not None:
                 self._pack_log(now, f"选择页 {qty} × {pack_type}")
             elif not was_chooser:
-                self._pack_log(now, "进入选择页（暂未读到数量）", level="WARN")
+                hint = [f"箱型 {pack_type}"] if pack_type else []
+                if self._frame_size:
+                    hint.append(f"画面 {self._frame_size[0]}×{self._frame_size[1]}")
+                extra = f"，{'，'.join(hint)}" if hint else ""
+                self._pack_log(now, f"进入选择页（暂未读到数量{extra}）", level="WARN")
             return
         if was_chooser:
             if screen.page == "outside":
@@ -140,6 +146,8 @@ class PackWatcher:
                 self.finish(now)
             return
         try:
+            if frame is not None and hasattr(frame, "shape") and len(frame.shape) >= 2:
+                self._frame_size = (int(frame.shape[1]), int(frame.shape[0]))
             was_chooser = self.counter.chooser
             had_transition = self.counter.transition is not None
             detected = self.detector.read(frame)
@@ -174,10 +182,11 @@ class PackWatcher:
         self.saved += 1
         kind = "多包" if batch.kind == "batch" else "单包"
         shots = "+".join(name for name, ok in (("数量图", bool(qty_shot)), ("奖励图", bool(reward_shot))) if ok) or "无截图"
+        acct = f"｜账号 #{account_id}" if account_id is not None else ""
         if batch.status == "confirmed":
-            self._pack_log(recorded_at, f"已记账：+{batch.quantity} {batch.pack_type}（{kind}，已确认，凭证：{shots}）")
+            self._pack_log(recorded_at, f"已记账：+{batch.quantity} {batch.pack_type}（{kind}，已确认，凭证：{shots}）{acct}")
         else:
-            self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）", level="WARN")
+            self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）{acct}", level="WARN")
         if batch.heirloom:
             self._log_heirloom(recorded_at, batch.status, batch.pack_type)
         return batch_id

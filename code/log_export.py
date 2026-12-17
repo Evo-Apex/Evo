@@ -44,21 +44,41 @@ def newest_first(text):
 
 
 def chronological_entries(path):
-    """开发工具只用带时间的首行。按首条记录的分栏符判定整份日志格式，兼容旧压缩包，假设单文件不混拼新旧格式。"""
+    """按原写入顺序产出带续行的记录。按首条记录的分栏符判定整份日志格式，兼容旧压缩包，假设单文件不混拼新旧格式。"""
     with open(path, encoding="utf-8-sig", errors="replace") as stream:
         newest = None
         rows = []
-        for line in stream:
-            match = _ENTRY.match(line)
-            if not match:
-                continue
-            stamp, separator, message = match.groups()
-            message = _LEVEL.sub("", message, count=1)
-            if newest is None:
-                # 此处有意为之 仅按首条记录分栏符判定整份日志格式 假设单文件内不混拼新旧排版
-                newest = separator == _COLUMN
+        current = None
+
+        def flush():
+            nonlocal current
+            if current is None:
+                return
+            entry = (current[0], "\n".join(current[1]))
+            current = None
             if newest:
-                rows.append((stamp, message))
-            else:
-                yield stamp, message
+                rows.append(entry)
+                return None
+            return entry
+
+        for raw_line in stream:
+            line = raw_line.rstrip("\r\n")
+            match = _ENTRY.match(line)
+            if match:
+                if (ready := flush()) is not None:
+                    yield ready
+                stamp, separator, message = match.groups()
+                message = _LEVEL.sub("", message, count=1)
+                if newest is None:
+                    # 此处有意为之 仅按首条记录分栏符判定整份日志格式 假设单文件内不混拼新旧排版
+                    newest = separator == _COLUMN
+                current = [stamp, [message]]
+            elif current is not None:
+                if not line or line.startswith(("Fatal Python error:", "Windows fatal exception:")):
+                    if (ready := flush()) is not None:
+                        yield ready
+                else:
+                    current[1].append(line)
+        if (ready := flush()) is not None:
+            yield ready
     yield from reversed(rows)

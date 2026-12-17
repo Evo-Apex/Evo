@@ -304,13 +304,17 @@ class MatchMeter:
     def _pids(self, procs):
         return own_descendants(procs, self.root, exe_path=self.exe_path, obs_cache=self._obs_cache, obs_exes=self._obs_exes)
 
-    def tick(self, active, saved):
+    def tick(self, active, saved, match_id=None):
         """active：现在是不是对局中（in_match.active）；saved：这次记录到现在一共记下了几局。"""
-        self._safely(self._tick, active, saved)
+        self._safely(self._tick, active, saved, match_id)
 
-    def finish(self, saved):
+    def commit_round(self, saved, match_id=None):
+        """切屏前刚落库一局时先结算本局占用 不启动新局测量 避免与下一局开局画面错位。"""
+        self._safely(self._commit_round, saved, match_id)
+
+    def finish(self, saved, match_id=None):
         """停止记录时（没存完的局都存下以后）：正在量的这一段到此为止，记下了局就算上。"""
-        self._safely(self._finish, saved)
+        self._safely(self._finish, saved, match_id)
 
     def _safely(self, step, *args):
         if self.broken:
@@ -319,10 +323,10 @@ class MatchMeter:
             step(*args)
         except Exception as e:  # noqa: BLE001
             self.broken, self.cur, self.pending = True, None, None
-            self.log(f"           量对局中的占用出错，这次记录不再量：{e!r}")
+            self.log(f"⚠ 量对局中的占用出错，这次记录不再量：{e!r}")
 
-    def _tick(self, active, saved):
-        self._commit_if(saved)
+    def _tick(self, active, saved, match_id=None):
+        self._commit_if(saved, match_id)
         if active and self.cur is None:
             self.pending = None  # 上一段之后一直没记下一局（靶场里、没认出结算）：不算
             self._start(saved)
@@ -331,12 +335,18 @@ class MatchMeter:
                 self._sample()
         elif self.cur is not None:
             self._end()
-            self._commit_if(saved)
+            self._commit_if(saved, match_id)
 
-    def _finish(self, saved):
+    def _commit_round(self, saved, match_id=None):
+        # 此处有意为之 仅在确实落库新局时才截断当前测量 防止开局横幅反复进出打断本局采样
+        if self.cur is not None and saved > self.cur["saved"]:
+            self._end()
+        self._commit_if(saved, match_id)
+
+    def _finish(self, saved, match_id=None):
         if self.cur is not None:
             self._end()
-        self._commit_if(saved)
+        self._commit_if(saved, match_id)
         self.pending = None
 
     def _start(self, saved):
@@ -378,18 +388,20 @@ class MatchMeter:
                   "system_cpu": system_cpu}
         self.pending = {"saved": cur["saved"], "record": record}
 
-    def _commit_if(self, saved):
+    def _commit_if(self, saved, match_id=None):
         if self.pending is None or saved <= self.pending["saved"]:
             return
         record, self.pending = self.pending["record"], None
         try:
             _save(self.path, recent(self.path) + [record])
         except OSError as e:
-            self.log(f"           对局中的占用没存上：{e}")
+            self.log(f"⚠ 对局中的占用没存上：{e}")
             return
-        system = f"；同时整台电脑 CPU {record['system_cpu']}%" if record["system_cpu"] is not None else ""
-        self.log(f"           这局对局中 Evo 占用：CPU 平均 {record['cpu']:.1f}%（整台电脑，约 {record['cpu_core']:.0f}% 个核），"
-                 f"内存平均 {record['memory']} MB、最高 {record['memory_peak']} MB{system}（{record['minutes']:g} 分钟）")
+        resolved = match_id() if callable(match_id) else match_id
+        tag = f"（编号 {resolved}）" if resolved else ""
+        system = f"｜整机 CPU {record['system_cpu']}%" if record["system_cpu"] is not None else ""
+        self.log(f"这局对局中 Evo 占用{tag}：CPU 平均 {record['cpu']:.1f}%（单核 {record['cpu_core']:.0f}%）"
+                 f"｜内存 {record['memory']}/{record['memory_peak']} MB{system}｜{record['minutes']:g} 分钟")
 
 
 # ---------- 总览页显示 ----------
