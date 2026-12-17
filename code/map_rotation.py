@@ -20,16 +20,15 @@
 
 import gzip
 import json
-import os
 import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 from datetime import datetime
 
 import app_settings
 import net_route
+import single_flight
 import storage
 import telemetry
 from paths import CONFIG_DIR, DB_PATH
@@ -49,7 +48,7 @@ FILL = RULES["fill"]  # 补战绩里没认出的地图：哪些模式、往前�
 # 能补进战绩的地图名：和开局画面读出来的是同一份（config/match_start.json），轮换里的小地图、查不到译名的不补
 MATCH_MAPS = frozenset(json.loads((CONFIG_DIR / "match_start.json").read_text(encoding="utf-8"))["maps"])
 _lock = threading.Lock()  # 页面打开时的自动下载和倒计时到点时的下载可能同时来，一次只下载一个
-_inflight = None
+_flight = single_flight.SingleFlight(_lock)
 
 
 def enabled():
@@ -143,83 +142,53 @@ def cached():
 
 def fetch(now=None):
     """下载一次轮换，存进数据文件夹。关着时不联网。返回 {"ok", "error"}。now：电脑现在的时间（秒，测试用）。"""
-    global _inflight
     if not enabled():
         return {"ok": False, "error": "没有打开"}
-    with _lock:
-        flight = _inflight
-        leader = flight is None
-        if leader:
-            # 此处有意为之 锁内仅登记在途槽位并立即放锁
-            flight = {"event": threading.Event(), "result": None}
-            _inflight = flight
-    if not leader:
-        flight["event"].wait()
-        return dict(flight["result"])
-    result = None
-    temp = None
-    try:
-        url = f"{telemetry.STATS_URL}/v1/maps"
+    return _flight.run(lambda: _fetch(now), lambda error: {"ok": False, "error": error})
 
-        def primary():
-            request = urllib.request.Request(url, headers={
-                "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
-            try:
-                with net_route.urlopen(request, timeout=TIMEOUT) as response:
-                    raw = response.read(MAX_SIZE + 1)
-                    gzipped = response.headers.get("Content-Encoding") == "gzip"
-            except OSError as e:
-                problem = net_route.unreachable(url, e)
-                if problem is None:  # 服务器回了 4xx：换条线路也一样
-                    raise
-                raise problem from e
-            if len(raw) > MAX_SIZE:
-                raise ValueError("太大")
-            return gzip.decompress(raw) if gzipped else raw
 
+def _fetch(now):
+    url = f"{telemetry.STATS_URL}/v1/maps"
+
+    def primary():
+        request = urllib.request.Request(url, headers={
+            "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
         try:
-            # 正式地址连不上时经国内备用线路取同一份（net_route，2026-11-19 用户决定），age 是那份旧了多少秒
-            body, _via, age = net_route.get("maps", primary, official=telemetry.STATS_URL == telemetry.DEFAULT_STATS_URL)
-            answer = json.loads(body.decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            result = {"ok": False, "error": f"服务器暂时取不到（{e.code}）"}
-            return dict(result)
-        except (ValueError, EOFError, gzip.BadGzipFile):
-            result = {"ok": False, "error": "服务器的回答格式不对"}
-            return dict(result)
+            with net_route.urlopen(request, timeout=TIMEOUT) as response:
+                raw = response.read(MAX_SIZE + 1)
+                gzipped = response.headers.get("Content-Encoding") == "gzip"
         except OSError as e:
-            result = {"ok": False, "error": f"连不上服务器（{net_route.describe(e)}）"}
-            return dict(result)
-        modes = _modes(answer.get("modes")) if isinstance(answer, dict) and answer.get("v") == FORMAT else None
-        server_now = answer.get("now") if isinstance(answer, dict) else None
-        if not modes or not isinstance(server_now, (int, float)):
-            result = {"ok": False, "error": "服务器的回答格式不对"}
-            return dict(result)
-        server_now += age  # 备用线路存着的回答里的"现在"是取到那时的
-        local_now = time.time() if now is None else now
-        data = {"fetched_at": datetime.fromtimestamp(local_now).strftime("%Y-%m-%d %H:%M:%S"),
-                "offset": round(server_now - local_now), "modes": modes, "schedule": _schedule(answer.get("schedule"))}
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_name(f"{CACHE_PATH.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-        temp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        os.replace(temp, CACHE_PATH)
-        temp = None
-        result = {"ok": True, "error": None}
-        return dict(result)
-    finally:
-        if temp is not None:
-            try:
-                temp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if result is None:
-            # 此处有意为之 异常兜底唤醒全部等待线程 防止死锁
-            result = {"ok": False, "error": "获取数据失败"}
-        flight["result"] = result
-        with _lock:
-            if _inflight is flight:
-                _inflight = None
-        flight["event"].set()
+            problem = net_route.unreachable(url, e)
+            if problem is None:  # 服务器回了 4xx：换条线路也一样
+                raise
+            raise problem from e
+        if len(raw) > MAX_SIZE:
+            raise ValueError("太大")
+        return gzip.decompress(raw) if gzipped else raw
+
+    try:
+        # 正式地址连不上时经国内备用线路取同一份（net_route，2026-11-19 用户决定），age 是那份旧了多少秒
+        body, _via, age = net_route.get("maps", primary, official=telemetry.STATS_URL == telemetry.DEFAULT_STATS_URL)
+        answer = json.loads(body.decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "error": f"服务器暂时取不到（{e.code}）"}
+    except (ValueError, EOFError, gzip.BadGzipFile):
+        return {"ok": False, "error": "服务器的回答格式不对"}
+    except OSError as e:
+        return {"ok": False, "error": f"连不上服务器（{net_route.describe(e)}）"}
+    modes = _modes(answer.get("modes")) if isinstance(answer, dict) and answer.get("v") == FORMAT else None
+    server_now = answer.get("now") if isinstance(answer, dict) else None
+    if not modes or not isinstance(server_now, (int, float)):
+        return {"ok": False, "error": "服务器的回答格式不对"}
+    server_now += age  # 备用线路存着的回答里的"现在"是取到那时的
+    local_now = time.time() if now is None else now
+    data = {"fetched_at": datetime.fromtimestamp(local_now).strftime("%Y-%m-%d %H:%M:%S"),
+            "offset": round(server_now - local_now), "modes": modes, "schedule": _schedule(answer.get("schedule"))}
+    try:
+        single_flight.save_json(CACHE_PATH, data)
+    except OSError as e:
+        return {"ok": False, "error": single_flight.save_error(e)}
+    return {"ok": True, "error": None}
 
 
 # ---------- 页面上显示的 ----------
