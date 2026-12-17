@@ -24,6 +24,7 @@ from collections import deque
 
 import modes
 from hud import TOP_FIELDS, TOP_LABELS
+from post_match import HUD_STALE_SECONDS
 from storage import name_key
 from weapons import WeaponDetector, WeaponTimer
 
@@ -117,8 +118,15 @@ class InMatchWatcher:
         if screen in END_SCREENS or screen == "lobby":
             if self.pending:
                 self._end(now, screen)
-            if screen == "lobby":
+            stale_end = (
+                self.done and self.ending is not None and self.done_at is not None
+                and (now - self.done_at).total_seconds() > HUD_STALE_SECONDS
+            )
+            if screen == "lobby" or stale_end:
                 self._hand_over(now)
+            if stale_end and screen != "lobby":
+                # 此处有意为之 仅在旧局超窗交接后推进 done_at 避免新局结算页期间偶发误认 HUD 立即触发 finish
+                self.done_at = now
             self.active = False
             return
         if screen is not None:
