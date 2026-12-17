@@ -40,6 +40,7 @@ import json
 import logging
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1757,6 +1758,41 @@ def keep_settings_checks(client, token):
     out["设置页切回全部保留存得上；只录高光模式下整局保留条件藏着"] = (
         back.status_code == 200 and app_settings.get(highlights.KEEP_RULES_KEY)["enabled"] is False
         and re.search(r'<form[^>]*id="rec-keep-form"[^>]*hidden', hl_box) is not None)
+    # 预设只保留吃鸡局 选中存成吃鸡一条且条件勾选区隐藏
+    box = section(client.get("/settings").get_data(as_text=True))
+    form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    wins = client.post("/settings/recording/keep", data={"keep_mode": "wins", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    wins_data = wins.get_json() or {}
+    full_settings_html = client.get("/settings").get_data(as_text=True)
+    box = section(full_settings_html)
+    wins_form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", full_settings_html, re.S)
+    js_ok = True
+    if shutil.which("node") and scripts:
+        for i, body in enumerate(scripts):
+            res = subprocess.run(["node", "--check", "-"], input=body, text=True, encoding="utf-8",
+                                 capture_output=True, timeout=10)
+            if res.returncode != 0:
+                js_ok = False
+                break
+    out[f"设置页整局保留条件有「只保留吃鸡局」这一项；选它存的是吃鸡一条、条件勾选区藏着、前端 syncRules 同步且语法合法（{wins_data.get('text')}）"] = (
+        '<option value="wins"' in form and "只保留吃鸡局" in form
+        and wins.status_code == 200 and wins_data.get("ok") is True
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": True, "events": ["champion"],
+                                                           "min_kills": 3, "preset": "wins"}
+        and '<option value="wins" selected>只保留吃鸡局</option>' in wins_form
+        and re.search(r'id="rec-keep-options"[^>]*hidden', wins_form) is not None
+        and "吃鸡（冠军）" in wins_data.get("text", "")
+        and "function syncRules(" in full_settings_html
+        and "syncRules(res.data.rules)" in full_settings_html
+        and js_ok)
+    back = client.post("/settings/recording/keep", data={"keep_mode": "all", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    out["从吃鸡预设切回全部保留：存成关闭，预设字段不留下"] = (
+        back.status_code == 200
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": False,
+                                                           "events": ["champion", "kill"], "min_kills": 3})
     return out
 
 

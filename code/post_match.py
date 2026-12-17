@@ -496,6 +496,10 @@ def _db_file(conn):
     return conn.execute("PRAGMA database_list").fetchone()[2] or None
 
 
+def _valid_place(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+
 class PostMatch:
     def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None):
         self.conn, self.log, self.on_round_end = conn, log, on_round_end
@@ -566,6 +570,23 @@ class PostMatch:
 
     def info_complete(self):
         return "mode" in self.info and "map" in self.info
+
+    def place(self):
+        """这一局的名次（1 = 吃鸡）；还没读到返回 None。
+
+        2026-12-08：录像拼好 MP4 时把它写进 .json 的 match.place（match_recording 的 place= 接的就是这里），
+        按条件删整局之前拿它和 champion 事件互相核对（highlights.keep_verdict）。优先级对齐
+        PLACEMENT_SOURCES（总结页 / 无错经验值页 / 淘汰画面），冠军横幅与无错赛后第 1 名优先保护。"""
+        if self.champion is not None:
+            return 1
+        summary_values = self.summary[0] if self.summary else None
+        summary_place = _valid_place(summary_values.get("placement")) if isinstance(summary_values, dict) else None
+        xp_values = self.xp[0] if self.xp and not self.xp[1] else None
+        xp_place = _valid_place(xp_values.get("placement")) if isinstance(xp_values, dict) else None
+        elim_place = _valid_place(self.elim[0]) if self.elim is not None else None
+        if summary_place == 1 or xp_place == 1:
+            return 1
+        return next((p for p in (summary_place, xp_place, elim_place) if p is not None), None)
 
     def _pages_time(self):
         """这一局总结页、经验值页最晚出现的时间；都还没有为 None。"""
