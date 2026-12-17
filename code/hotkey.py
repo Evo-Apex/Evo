@@ -5,8 +5,8 @@
 WM_HOTKEY 消息"，按下时别的程序照样收到自己的键。没有 SetWindowsHookEx、不装 DLL、不注入任何进程，也不模拟按键。
 注册在 Evo 自己的托盘进程里，对着一个只收消息的小窗口（消息窗口，HWND_MESSAGE，不显示），不是游戏窗口。
 
-- 默认 Ctrl+Alt+E（和系统、常见软件都不冲突）。要改：数据文件夹 settings.json 的 `open_hotkey`，
-  或者临时设环境变量 `EVO_HOTKEY`；设置页里改键是下一步（见 docs/底座.md"打开软件的快捷键"）
+- 在 Evo 主程序里默认关闭，按需开启：数据文件夹 settings.json 的 `open_hotkey`（推荐示例 `Ctrl+Alt+E`），
+  或者临时设环境变量 `EVO_HOTKEY`（置空即关闭；设置页里改键是下一步，见 docs/底座.md"打开软件的快捷键"）
 - 注册失败（组合键被别的软件占了、写错了）**不抛异常、不影响托盘**：`error` 里是一句人话，
   由 evo_app.py 弹托盘通知告诉玩家（原则 2：不静默失败）
 - 同一个组合键在一个 Evo 里只注册一次；退出时 UnregisterHotKey

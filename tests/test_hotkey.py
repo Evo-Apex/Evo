@@ -8,13 +8,14 @@
   失败（错误码 1409），原因写成"这个组合键已经被别的软件占用了"；注销以后又能注册上
 - 消息线程：要做的动作出错不能把消息线程弄死；start 两次只注册一次；stop 可以重复调、没 start 也能调；
   start 后立刻 stop 不挂起也不泄漏快捷键
-- evo_app 真实入口契约：环境变量 EVO_HOTKEY > settings.json 的 open_hotkey > 默认 Ctrl+Alt+E，
-  配合 Hotkey + PanelServer.open(window=False) 按下时可拉起真实面板服务并干净退出
+- evo_app 真实入口契约：默认关闭（""）、EVO_HOTKEY="" 显式覆盖 settings.json 关闭、open_hotkey="Ctrl+Alt+E" 开启、
+  非阻塞防重入派发、wait 超时不误弹失败通知，配合 Hotkey + PanelServer.open(window=False) 拉起真实面板服务并干净退出
 
 运行：python tests/test_hotkey.py
 """
 
 import os
+import threading
 import time
 from urllib.request import urlopen
 
@@ -193,49 +194,147 @@ def life_checks(combo):
 
 
 def combo_env_and_panel_checks(combo):
-    """真实入口契约：evo_app 挑快捷键（环境变量 > settings.json > 默认）并用 PanelServer 拉起本地面板后干净注销。"""
+    """真实入口契约：默认关闭、EVO_HOTKEY="" 覆盖关闭、显式开启、非阻塞派发、wait 超时不误报、PanelServer 唤醒。"""
     out = {}
     real_env = os.environ.pop(evo_app.HOTKEY_ENV, None)
     real_set = app_settings.get(evo_app.HOTKEY_SETTING)
     panel = None
     key = None
+    release_action = threading.Event()
     try:
         app_settings.set_value(evo_app.HOTKEY_SETTING, None)
-        out["没设过时用默认的 Ctrl+Alt+E"] = evo_app.hotkey_combo() == "Ctrl+Alt+E"
-        app_settings.set_value(evo_app.HOTKEY_SETTING, "Ctrl+Shift+F1")
-        out["settings.json 的 open_hotkey 能改键"] = evo_app.hotkey_combo() == "Ctrl+Shift+F1"
-        os.environ[evo_app.HOTKEY_ENV] = "Alt+Win+E"
-        out["环境变量 EVO_HOTKEY 比 settings.json 优先（组合键被占用时先顶着用）"] = (
-            evo_app.hotkey_combo() == "Alt+Win+E"
+        out["默认未配置时关闭快捷键（返回空串）且托盘菜单保持打开 Evo"] = (
+            evo_app.hotkey_combo() == "" and evo_app._panel_menu_text(None) == "打开 Evo"
         )
+        app_settings.set_value(evo_app.HOTKEY_SETTING, "Ctrl+Alt+E")
+        out["settings.json 设 open_hotkey='Ctrl+Alt+E' 可显式开启"] = evo_app.hotkey_combo() == "Ctrl+Alt+E"
+        app_settings.set_value(evo_app.HOTKEY_SETTING, "Ctrl+Shift+F1")
+        out["settings.json 的 open_hotkey 能换成别的组合键"] = evo_app.hotkey_combo() == "Ctrl+Shift+F1"
+        os.environ[evo_app.HOTKEY_ENV] = ""
+        out["EVO_HOTKEY='' 显式置空可关闭快捷键，覆盖非空的 open_hotkey"] = evo_app.hotkey_combo() == ""
         os.environ[evo_app.HOTKEY_ENV] = "   "
-        out["环境变量是空的就当没设"] = evo_app.hotkey_combo() == "Ctrl+Shift+F1"
+        out["EVO_HOTKEY 为空白也显式关闭快捷键"] = evo_app.hotkey_combo() == ""
+        os.environ[evo_app.HOTKEY_ENV] = "Alt+Win+E"
+        out["环境变量 EVO_HOTKEY 非空时优先于 settings.json"] = evo_app.hotkey_combo() == "Alt+Win+E"
+        os.environ.pop(evo_app.HOTKEY_ENV, None)
         app_settings.set_value(evo_app.HOTKEY_SETTING, 123)
-        out["settings.json 里写坏了（不是字符串）也用默认的"] = evo_app.hotkey_combo() == "Ctrl+Alt+E"
+        out["settings.json 里写坏了（不是字符串）时关闭快捷键"] = evo_app.hotkey_combo() == ""
 
-        if combo != hotkey.DEFAULT_COMBO:
-            os.environ[evo_app.HOTKEY_ENV] = combo
+        # 非阻塞与防重入契约：on_press 阻塞时不卡住 Win32 消息循环和 stop()，连按合并且不堆积线程
+        entered = threading.Event()
+        second_done = threading.Event()
+        calls = []
+        async_logs = []
+
+        def slow_show():
+            calls.append(threading.get_ident())
+            entered.set()
+            if len(calls) == 1:
+                release_action.wait(timeout=3)
+            else:
+                second_done.set()
+
+        async_key = hotkey.Hotkey(
+            combo,
+            evo_app._async_hotkey_action(slow_show, log=async_logs.append),
+            log=async_logs.append,
+        )
+        async_key.start()
+        async_ready = async_key.wait(5)
+        press1 = async_ready and async_key.press(wait=2.0)
+        got_first = entered.wait(timeout=2)
+        press2 = async_ready and async_key.press(wait=1.0)
+        press3 = async_ready and async_key.press(wait=1.0)
+        t_stop0 = time.monotonic()
+        async_key.stop()
+        stop_elapsed = time.monotonic() - t_stop0
+        release_action.set()
+        got_second = second_done.wait(timeout=2)
+        out["按下后异步派发不阻塞 Win32 消息循环与 stop()，连按合并防重入"] = (
+            async_ready
+            and press1
+            and got_first
+            and press2
+            and press3
+            and stop_elapsed < 1.0
+            and got_second
+            and len(calls) == 2
+            and async_key.handle is None
+        )
+
+        # wait 超时仍在启动时只写日志不误弹托盘通知，明确失败才弹通知
+        class _PendingKey:
+            text = "Ctrl+Alt+E"
+            error = None
+
+            def wait(self, _timeout):
+                return False
+
+        class _FailedKey:
+            text = "Ctrl+Alt+E"
+            error = "这个组合键已经被别的软件占用了"
+
+            def wait(self, _timeout):
+                return False
+
+        timeout_logs, timeout_notes, timeout_menus = [], [], []
+        evo_app._wait_and_report_hotkey(
+            _PendingKey(),
+            3,
+            timeout_logs.append,
+            lambda b, t: timeout_notes.append((b, t)),
+            lambda: timeout_menus.append(True),
+            threading.Event(),
+        )
+        fail_logs, fail_notes, fail_menus = [], [], []
+        evo_app._wait_and_report_hotkey(
+            _FailedKey(),
+            3,
+            fail_logs.append,
+            lambda b, t: fail_notes.append((b, t)),
+            lambda: fail_menus.append(True),
+            threading.Event(),
+        )
+        out["wait 超时仍在启动时只记日志不误弹通知，明确失败才弹通知并更新菜单"] = (
+            len(timeout_logs) == 1
+            and not timeout_notes
+            and not timeout_menus
+            and len(fail_logs) == 1
+            and len(fail_notes) == 1
+            and len(fail_menus) == 1
+        )
+
+        os.environ[evo_app.HOTKEY_ENV] = combo
         logs = []
         panel = evo_app.PanelServer(logs.append)
-        opened = []
+        opened = threading.Event()
+        opened_urls = []
+
+        def open_panel():
+            opened_urls.append(panel.open(window=False))
+            opened.set()
+
         key = hotkey.Hotkey(
             evo_app.hotkey_combo(),
-            lambda: opened.append(panel.open(window=False)),
+            evo_app._async_hotkey_action(open_panel, log=logs.append),
             log=logs.append,
         )
         key.start()
         reg_ok = key.wait(5)
+        menu_ok = evo_app._panel_menu_text(key) == f"打开面板 {key.text}"
         pressed = reg_ok and key.press(wait=5.0)
+        got_open = opened.wait(timeout=5)
         status = 0
-        if opened and opened[0]:
-            with urlopen(opened[0], timeout=3) as resp:
+        if got_open and opened_urls and opened_urls[0]:
+            with urlopen(opened_urls[0], timeout=3) as resp:
                 status = resp.status
         key.stop()
         panel.close()
-        out["按真实入口配置注册快捷键并触发 PanelServer 拉起面板后干净注销"] = (
-            reg_ok and pressed and status == 200 and key.handle is None
+        out["按真实入口配置开启快捷键并经异步派发拉起 PanelServer 面板后干净注销"] = (
+            reg_ok and menu_ok and pressed and got_open and status == 200 and key.handle is None
         )
     finally:
+        release_action.set()
         if key is not None:
             key.stop()
         if panel is not None:

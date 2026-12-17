@@ -7,8 +7,8 @@
   就把窗口弹出来。关掉窗口 Evo 仍在托盘里继续记录，第一次关时会弹通知提示一下
 - 右键托盘图标：打开 Evo / 暂停记录 / 退出；单击图标也能打开窗口。面板显示在 Evo 自己的窗口里
   （Windows 自带的 WebView2，见 app_window.py），窗口也在单独的进程里，关掉就把内存还给系统
-- 打游戏时按快捷键也能把面板叫出来（默认 Ctrl+Alt+E，2026-12-08 用户要的）：用 Windows 自己的 RegisterHotKey，
-  不是键盘钩子（不监听、不拦截别人的按键，见 hotkey.py）。注册失败会弹托盘通知说清楚，托盘菜单里写着当前的键
+- 打游戏时按快捷键也能把面板叫出来（默认关闭，2026-12-08 用户要的）：可通过 settings.json 的 open_hotkey（如 Ctrl+Alt+E）
+  或环境变量 EVO_HOTKEY 开启，用 Windows 自己的 RegisterHotKey（不是键盘钩子，见 hotkey.py）。注册失败会弹托盘通知，菜单写当前的键
 - 图标：平时是 Evo 图标；正在记录时右下角有个小红点；暂停时变灰。鼠标停在图标上能看到状态
 - 同一个数据文件夹同时只能运行一个 Evo（防止同一局被记两遍）
 - 运行记录写在数据文件夹的 logs/evo.log（打包后没有终端窗口，出了问题看这里）
@@ -80,12 +80,71 @@ HOTKEY_WAIT = 3
 
 
 def hotkey_combo():
-    """打开面板的快捷键：环境变量 > settings.json > 默认 Ctrl+Alt+E（2026-12-08 用户要的）。
-    设置页里改键还没做（见 docs/底座.md"打开软件的快捷键"），现在用这两处换。"""
-    for raw in (os.environ.get(HOTKEY_ENV), app_settings.get(HOTKEY_SETTING)):
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-    return hotkey.DEFAULT_COMBO
+    """打开面板的快捷键：默认关闭，优先读环境变量 EVO_HOTKEY，再读 settings.json 的 open_hotkey；置空即关闭。"""
+    if HOTKEY_ENV in os.environ:
+        return os.environ[HOTKEY_ENV].strip()
+    raw = app_settings.get(HOTKEY_SETTING)
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _async_hotkey_action(action, log=None):
+    """把快捷键动作转到守护线程执行并做防重入合并，避免阻塞 Win32 消息循环或连按堆积线程。"""
+    lock = threading.Lock()
+    state = {"running": False, "pending": False}
+
+    def run():
+        while True:
+            try:
+                action()
+            except Exception as e:
+                if log is not None:
+                    log(f"打开面板的快捷键：按下去要做的动作出错了（{type(e).__name__}: {e}）")
+            with lock:
+                if not state["pending"]:
+                    state["running"] = False
+                    return
+                state["pending"] = False
+
+    def trigger():
+        with lock:
+            if state["running"]:
+                state["pending"] = True
+                return
+            state["running"] = True
+        try:
+            threading.Thread(target=run, name="hotkey-show", daemon=True).start()
+        except Exception:
+            with lock:
+                state["running"] = False
+                state["pending"] = False
+            raise
+
+    return trigger
+
+
+def _panel_menu_text(key):
+    """托盘菜单第一项文案：未启用快捷键时保持打开 Evo，启用后显示组合键与失败状态。"""
+    if key is None:
+        return "打开 Evo"
+    return f"打开面板 {key.text}" + ("（快捷键没注册上）" if key.error else "")
+
+
+def _wait_and_report_hotkey(key, wait_seconds, log, notify, update_menu, stopped):
+    """等待快捷键注册结果：成功记日志，明确失败才弹托盘通知，超时仍在启动时只记日志不误报失败。"""
+    if key.wait(wait_seconds):
+        log(f"打开面板的快捷键：{key.text}")
+        return
+    if stopped.is_set():
+        return
+    if not key.error:
+        log(f"打开面板的快捷键 {key.text} 等了 {wait_seconds} 秒还没完成注册，先不提示失败")
+        return
+    log(f"打开面板的快捷键 {key.text} 没注册上：{key.error}")
+    notify(
+        f"快捷键 {key.text} 没注册上（{key.error}）。还可以双击桌面图标、或者右键托盘图标打开 Evo。",
+        APP_NAME,
+    )
+    update_menu()
 
 
 # ---------- 运行记录 ----------
@@ -879,13 +938,15 @@ def main():
         notice_check.wake.set()  # 上次读公告过了 5 分钟就再读一次
         panel.open()
 
-    key = hotkey.Hotkey(hotkey_combo(), show_window, log=log)
+    combo = hotkey_combo()
+    key = hotkey.Hotkey(combo, _async_hotkey_action(show_window, log=log), log=log) if combo else None
 
     def shut_down(reason):
         log(reason)
         stop_update_checker.set()
         notice_check.wake.set()  # 读公告的线程在等它，不用等满半小时
-        key.stop()
+        if key is not None:
+            key.stop()
         recorder.quit()
         panel.close()
         icon.stop()
@@ -901,12 +962,8 @@ def main():
                       quit_app=lambda: shut_down("数据文件夹搬好了，正在退出，新位置的 Evo 马上打开……"),
                       relaunch=data_move.relaunch)
 
-    def panel_item_text(_item=None):
-        """托盘菜单第一项：写着现在的快捷键（注册不上时也写出来，别让玩家以为按了没反应是 Evo 的毛病）。"""
-        return f"打开面板 {key.text}" + ("（快捷键没注册上）" if key.error else "")
-
     icon.menu = pystray.Menu(
-        pystray.MenuItem(panel_item_text, lambda _i, _m: show_window(), default=True),
+        pystray.MenuItem(lambda _i=None: _panel_menu_text(key), lambda _i, _m: show_window(), default=True),
         pystray.MenuItem(lambda _m: "继续记录" if recorder.paused else "暂停记录", toggle_pause),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("退出", quit_app),
@@ -917,21 +974,14 @@ def main():
             ic.visible = True
             recorder.start()
             listen_for_show(show_window)  # 再次双击 Evo 时弹出窗口
-            key.start()
-
-            def tell_hotkey():
-                if key.wait(HOTKEY_WAIT):
-                    log(f"打开面板的快捷键：{key.text}")
-                    return
-                if stop_update_checker.is_set():
-                    return
-                reason = key.error or f"等了 {HOTKEY_WAIT} 秒没结果"
-                log(f"打开面板的快捷键 {key.text} 没注册上：{reason}")
-                icon.notify(f"快捷键 {key.text} 没注册上（{reason}）。"
-                            "还可以双击桌面图标、或者右键托盘图标打开 Evo。", APP_NAME)
-                icon.update_menu()
-
-            threading.Thread(target=tell_hotkey, name="hotkey-tell", daemon=True).start()
+            if key is not None:
+                key.start()
+                threading.Thread(
+                    target=_wait_and_report_hotkey,
+                    args=(key, HOTKEY_WAIT, log, icon.notify, icon.update_menu, stop_update_checker),
+                    name="hotkey-tell",
+                    daemon=True,
+                ).start()
             if not args.background:
                 panel.open(window=not args.no_window)  # 先弹出窗口，其余低优后台检查随后并行启动
             start_update_checker(log, icon.notify, stop_update_checker,  # 用户同意了才联网检查新版本
@@ -971,7 +1021,8 @@ def main():
     if not args.background:
         panel.warm()
     icon.run(setup=setup)
-    key.stop()
+    if key is not None:
+        key.stop()
     log("Evo 已退出")
 
 
