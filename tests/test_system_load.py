@@ -140,6 +140,16 @@ def watch_checks():
         "NVIDIA GeForce RTX 5060 Laptop GPU：显存 6.2 / 8.0 GB，3D 90%，视频编码 12%；"
         "Apex：CPU 300% 个核，内存 5.2 GB，显卡 3D 84%；内置 OBS：CPU 8% 个核，内存 420 MB，显卡 3D 6%，视频编码 12%")
 
+    trial_gpu = FakeGpu([])
+    trial = system_load.Watch(root=2, clock=lambda: clock[0], snap=lambda: dict(procs), gpu=trial_gpu,
+                              names=dict, mem=lambda: None, include_external_obs=True)
+    trial.start()
+    at(1310.0, 1005.0, 36.0, 356.0)
+    shared = trial.text()
+    trial.close()
+    out["试录自己的 OBS 时，资源采样包含独立 OBS 进程，结束时释放计数器"] = (
+        "；OBS：CPU 80% 个核，内存 1.3 GB" in shared and trial_gpu.closed)
+
     procs.clear()
     quiet = system_load.Watch(root=2, clock=lambda: clock[0], snap=lambda: {}, gpu=FakeGpu([None]), names=dict,
                               mem=lambda: None)

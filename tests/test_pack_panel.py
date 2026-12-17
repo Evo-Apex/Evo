@@ -1,7 +1,10 @@
 """开箱库升级、保底、备份合并和开箱页（packs.html）的安全检查。"""
 
+import json
 import re
+from collections import Counter
 from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -9,6 +12,7 @@ from fake_game import BLACK, report  # 先设临时数据目录
 
 import app_settings
 import cloud_backup
+import game_accounts
 import pack_ocr
 import pack_storage
 import panel_app
@@ -18,15 +22,126 @@ from pack_counter import PackCounter
 from pack_storage import save_receipt_webp
 
 
+def catalog_checks(out, folder):
+    catalog = json.loads((paths.CONFIG_DIR / "pack_catalog.json").read_text(encoding="utf-8"))
+    theme, mastery = "传奇/武器主题组合包", "武器精通组合包"
+    out["445 种包的保底目录覆盖 88 种常驻包"] = Counter(row[0] for row in catalog.values()) == {
+        "稀有": 2, "史诗": 2, "传说": 2, theme: 53, mastery: 29, None: 357}
+    out["所有三语名称及简称按目录归类，共用简称保留原名"] = all(
+        pack_storage.pack_group(name) == (group if group and name != "全息喷漆" else name)
+        for group, *names in catalog.values() for name in names)
+    db = folder / "catalog.db"
+    stamp = "2026-12-12 12:00:00"
+    with closing(storage.connect(db)) as conn:
+        # 模拟旧版按游戏原名存储的记录和汇总
+        old = "班加罗尔旗帜造型组合包"
+        conn.execute("INSERT INTO pack_batches (recorded_at, quantity, pack_type) VALUES (?, 3, ?)", (stamp, old))
+        conn.execute("INSERT INTO pack_type_counts VALUES (?, 3, 0)", (old,))
+        conn.commit()
+        pack_storage.insert_pack_batch(conn, 2, "传说级狙击枪组合包", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 4, "30-30", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 5, "全息喷漆", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 6, "传说级地平线皮肤组合包", recorded_at=stamp)
+        pending = pack_storage.insert_pack_batch(conn, 1, "变幻", status="pending", recorded_at=stamp)
+        summary = pack_storage.pack_summary(conn, grouped=True)
+        out["历史主题包合并，活动包按名称分列，活动碎片和待核对均不动保底"] = (
+            summary["total"] == 21 and summary["spark_count"] == 10 and summary["heirloom_count"] == 0
+            and summary["pending_count"] == 1
+            and {r["pack_type"]: r["total"] for r in summary["type_counts"]}
+            == {theme: 6, mastery: 4, "全息喷漆": 5, "传说级地平线皮肤组合包": 6}
+            and pack_storage.pack_summary(conn, only_unowned=True, grouped=True) == summary
+            and pack_storage.pack_summary(conn, name_keys={"a"}, grouped=True)["total"] == 0)
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        html = client.get("/packs?type=" + quote(theme)).text
+        out["面板主题筛选含新旧流水，核对可直接选择主题和精通"] = (
+            set(re.findall(r'id="pack-(\d+)"', html)) == {"1", "2", "3", str(pending)}
+            and f'<option value="{theme}"' in html and f'<option value="{mastery}"' in html
+            and "表情动作" not in html and old not in html)
+    with closing(storage.connect(db)) as conn:
+        pack_storage.delete_pack_batch(conn, 1)
+        pack_storage.update_pack_batch(conn, pending, 1, "Bangalore Pack", heirloom=True)
+        pack_storage.insert_pack_batch(conn, 2, "R-301 卡宾枪", recorded_at=stamp)
+        after = pack_storage.pack_summary(conn, grouped=True)
+        out["删除旧原名、核对主题包出碎片后精通包重新累计"] = (
+            after["spark_count"] == 2 and after["spark_total"] == 10 and after["total"] == 21
+            and not conn.execute("SELECT 1 FROM pack_type_counts WHERE total <= 0").fetchone())
+
+    # 复连已缓存 schema 的数据库须照常注册归类函数 且多账号保底 待核对弹窗箱型与旧汇总自愈均成立
+    multi_db = folder / "catalog-multi.db"
+    with closing(storage.connect(multi_db)) as conn:
+        acct_a, acct_b = (game_accounts.allocate_account_id(conn) for _ in range(2))
+        storage.insert_match(conn, {"player_name": "CatA", "ended_at": stamp, "account_id": acct_a})
+        storage.insert_match(conn, {"player_name": "CatB", "ended_at": stamp, "account_id": acct_b})
+        pack_storage.insert_pack_batch(conn, 3, "班加罗尔旗帜造型组合包", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "30-30", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 4, "全息喷漆", account_id=acct_a, player_name="CatA", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "R-301 卡宾枪", account_id=acct_b, player_name="CatB", recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 1, "表情动作", account_id=acct_b, player_name="CatB", heirloom=True, recorded_at=stamp)
+        pack_storage.insert_pack_batch(conn, 2, "表情动作", recorded_at=stamp)
+        pend_legacy = pack_storage.insert_pack_batch(conn, 1, "表情动作", status="pending", account_id=acct_a, player_name="CatA", recorded_at=stamp)
+        # 模拟旧库 pack_batches 存原始英文名而 pack_type_counts 存已归一化中文名 编辑与删除时自动重算不出现负值或孤儿行
+        conn.execute("INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type) VALUES (?, 'CatB', ?, 2, 'rare')",
+                     (stamp, acct_b))
+        legacy_rare_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO pack_batches (recorded_at, player_name, account_id, quantity, pack_type) VALUES (?, 'CatB', ?, 3, 'epic')",
+                     (stamp, acct_b))
+        legacy_epic_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES ('稀有', 2, 1)")
+        conn.execute("INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES ('史诗', 3, 1)")
+        conn.commit()
+    with closing(storage.connect(multi_db)) as conn2:
+        sum_a = pack_storage.pack_summary(conn2, account_id=acct_a, grouped=True)
+        sum_b = pack_storage.pack_summary(conn2, account_id=acct_b, grouped=True)
+        sum_unowned = pack_storage.pack_summary(conn2, only_unowned=True, grouped=True)
+        theme_rows, theme_total = pack_storage.list_pack_batches(conn2, theme, account_id=acct_a)
+        pack_storage.update_pack_batch(conn2, legacy_epic_id, 1, "传说", account_id=acct_b)
+        pack_storage.delete_pack_batch(conn2, legacy_rare_id, account_id=acct_b)
+        no_bad_counts = not conn2.execute("SELECT 1 FROM pack_type_counts WHERE total <= 0 OR pack_type IN ('稀有', '史诗')").fetchone()
+        legendary_total = conn2.execute("SELECT total FROM pack_type_counts WHERE pack_type = '传说'").fetchone()[0]
+    with patch.dict(panel_app.app.config, DB=multi_db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        client.post("/account", data={"token": token, "account": str(acct_a), "next": "/packs"})
+        pend_items = client.get("/packs/pending", headers={"X-Evo-Token": token}).get_json()["items"]
+        bulk_resp = client.post("/packs/pending/bulk-confirm", headers={"X-Evo-Fetch": "1"}, data={
+            "token": token, "pack_type": mastery, "batch_id": [pend_legacy],
+        })
+    with closing(storage.connect(multi_db)) as conn3:
+        sum_a_after = pack_storage.pack_summary(conn3, account_id=acct_a, grouped=True)
+    out["目录保底对齐多账号缓存与待核对弹窗：复连不缺 SQL 函数 按号隔离 弹窗返回归类箱型 旧汇总删改自愈"] = (
+        sum_a["spark_count"] == 5 and sum_a["heirloom_count"] == 0
+        and sum_b["spark_count"] == 5 and sum_b["heirloom_count"] == 1
+        and sum_unowned["total"] == 2 and {r["pack_type"]: r["total"] for r in sum_unowned["type_counts"]} == {theme: 2}
+        and theme_total == 2 and len(theme_rows) == 2 and no_bad_counts and legendary_total == 1
+        and len(pend_items) == 1 and pend_items[0]["pack_type"] == theme
+        and bulk_resp.status_code == 200 and sum_a_after["spark_count"] == 6)
+
+
 def storage_checks(out, folder):
+    with closing(storage.connect(folder / "wishlist.db")) as conn:
+        pack_storage.insert_pack_batch(conn, 1, "稀有")
+        pack_storage.insert_pack_batch(conn, 3, "稀有级心愿单")
+        pack_storage.insert_pack_batch(conn, 2, "史詩級願望清單組合包", source="manual")
+        pending = pack_storage.insert_pack_batch(conn, 1, "传说级心愿单", status="pending")
+        before = pack_storage.pack_summary(conn)
+        pack_storage.update_pack_batch(conn, pending, 1, "Legendary Wishlist Pack")
+        after = pack_storage.pack_summary(conn)
+        out["心愿单并入同品质箱型，待核对不计保底，确认后只计一次"] = (
+            before["total"] == before["spark_count"] == 6 and before["pending_count"] == 1
+            and after["total"] == after["spark_count"] == 7 and after["pending_count"] == 0
+            and {row["pack_type"]: row["total"] for row in after["type_counts"]}
+            == {"稀有": 4, "史诗": 2, "传说": 1})
+
     db = folder / "upgrade.db"
     with closing(storage.connect(db)) as conn:
         storage.insert_match(conn, {"ended_at": "2026-11-01 20:00:00", "kills": 7})
         conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; PRAGMA user_version = 9;")
     with closing(storage.connect(db)) as conn:
         pack_storage.init_pack_tables(conn)
-        out["v9 升到 v10，保留原有对局，重复建表时保留传家宝列"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        out["v9 升到最新版本，保留原有对局，重复建表时保留传家宝列"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
             and storage.get_match(conn, 1)["kills"] == 7 and pack_storage.pack_summary(conn)["total"] == 0
             and any(row["name"] == "heirloom" for row in conn.execute("PRAGMA table_info(pack_batches)")))
         out["简体、繁体、英语的火花箱名归一，活动箱保留活动名"] = (
@@ -121,14 +236,15 @@ def route_v10_checks(out, folder):
     db = folder / "route-v10.db"
     with closing(storage.connect(db)) as conn:
         storage.insert_match(conn, {"ended_at": "2026-11-07 20:00:00", "kills": 3})
-        conn.executescript("DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
+        conn.executescript("ALTER TABLE matches DROP COLUMN favorite; DROP TABLE pack_batches; DROP TABLE pack_type_counts; "
                            "CREATE TABLE match_routes (id INTEGER PRIMARY KEY); PRAGMA user_version = 10;")
     with closing(storage.connect(db)) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         pack_storage.insert_pack_batch(conn, 5, "稀有", recorded_at="2026-12-10 20:00:00")
-        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表，版本号不变，原有对局和路线表都在"] = (
-            {"pack_batches", "pack_type_counts", "match_routes"} <= tables
-            and conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        out["0.5.5b 路线测试版的 v10 库打开时补建开箱表并升到最新结构，原有对局（默认未收藏）和路线表都在"] = (
+            {"pack_batches", "pack_type_counts", "match_routes", "game_accounts", "account_identities"} <= tables
+            and conn.execute("PRAGMA user_version").fetchone()[0] == storage.SCHEMA_VERSION
+            and storage.get_match(conn, 1)["favorite"] == 0
             and storage.get_match(conn, 1)["kills"] == 3 and pack_storage.pack_summary(conn)["spark_count"] == 5)
 
 
@@ -139,12 +255,13 @@ def pity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 100, "稀有", recorded_at=stamp)
         out["保底从已确认的常规箱开始累计"] = (
             pack_storage.pack_summary(conn)["spark_count"] == 100)
-    with patch.object(storage, "SCHEMA_VERSION", 11), \
-         patch.dict(storage.MIGRATIONS, {11: [("加列", "matches", "test_v11_col", "TEXT")]}), \
+    next_ver = storage.SCHEMA_VERSION + 1
+    with patch.object(storage, "SCHEMA_VERSION", next_ver), \
+         patch.dict(storage.MIGRATIONS, {next_ver: [("加列", "matches", "test_next_col", "TEXT")]}), \
          closing(storage.connect(db)) as conn:
-        out["从 v10 打开时实际执行 v11 加列迁移，并更新 user_version"] = (
-            conn.execute("PRAGMA user_version").fetchone()[0] == 11
-            and any(row["name"] == "test_v11_col" and row["type"] == "TEXT"
+        out["从当前版本打开时实际执行下一版加列迁移，并更新 user_version"] = (
+            conn.execute("PRAGMA user_version").fetchone()[0] == next_ver
+            and any(row["name"] == "test_next_col" and row["type"] == "TEXT"
                     for row in conn.execute("PRAGMA table_info(matches)")))
     with closing(storage.connect(db)) as conn:
         drop = pack_storage.insert_pack_batch(conn, 12, "稀有", recorded_at=stamp, heirloom=True)
@@ -159,8 +276,8 @@ def pity_checks(out, folder):
         pack_storage.insert_pack_batch(conn, 2, "哥斯拉", recorded_at=stamp)
         summary = pack_storage.pack_summary(conn)
         scoped = pack_storage.pack_summary(conn, name_keys=["anyone"])
-        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入"] = (
-            summary["spark_count"] == scoped["spark_count"] == 6
+        out["同秒按批次编号排序，表情动作计入新一轮保底，活动箱不计入，未归属不串入其他账号"] = (
+            summary["spark_count"] == 6 and scoped["spark_count"] == 0
             and summary["spark_remaining"] == 494 and summary["spark_percent"] == 1.2
             and summary["spark_total"] == 118 and summary["total"] == 120 and summary["heirloom_count"] == 1)
         pending = pack_storage.insert_pack_batch(conn, None, "稀有", status="pending", heirloom=True)
@@ -255,6 +372,30 @@ def cold_single_checks(out, folder):
             response.status_code == 302 and (summary["pending_count"], summary["total"], summary["spark_count"]) == (0, 1, 1)
             and [(row["pack_type"], row["total"]) for row in summary["type_counts"]] == [("表情动作", 1)])
 
+        single, *bulk = [
+            pack_storage.insert_pack_batch(conn, batch.quantity, batch.pack_type, status=batch.status, reason=batch.reason)
+            for _ in range(3)
+        ]
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        headers = {"X-Evo-Fetch": "1"}
+        items = client.get("/packs/pending", headers={"X-Evo-Token": token}).get_json()["items"]
+        saved = client.post(f"/packs/{single}/edit", headers=headers, data={
+            "token": token, "quantity": "1", "pack_type": "稀有", "expected_heirloom": "0",
+        })
+        confirmed = client.post("/packs/pending/bulk-confirm", headers=headers, data={
+            "token": token, "pack_type": "史诗", "batch_id": bulk,
+        })
+    with closing(storage.connect(db)) as conn:
+        summary = pack_storage.pack_summary(conn)
+        out["#150 冷命中单包在弹窗保留数量 1 和未知箱型，单卡和批量确认后才计入保底"] = (
+            {item["batch_id"] for item in items} == {single, *bulk}
+            and all((item["quantity"], item["pack_type"]) == (1, "未识别类型") for item in items)
+            and saved.get_json()["ok"] and confirmed.get_json()["confirmed_ids"] == bulk
+            and (summary["pending_count"], summary["total"], summary["spark_count"]) == (0, 4, 4)
+            and {row["pack_type"]: row["total"] for row in summary["type_counts"]} == {"表情动作": 1, "稀有": 1, "史诗": 2})
+
 
 def panel_checks(out, folder):
     db = folder / storage.DB_PATH.name
@@ -344,7 +485,7 @@ def panel_checks(out, folder):
                                                 'href="/packs?heirloom=1" class="on"')))
         html = client.get(f"/packs?heirloom=1&open={drop}").text
         out["详情表单预勾选碎片，手动表单的同一选项默认不勾选"] = (
-            html.count('name="heirloom" value="1"') == 2 and html.count('name="heirloom" value="1" checked') == 1)
+            html.count('name="heirloom" value="1"') == 3 and html.count('name="heirloom" value="1" checked') == 1)
         edit = client.post(f"/packs/{drop}/edit", data={key: value for key, value in fields.items() if key != "heirloom"})
         out["详情取消勾选后从传家宝筛选消失"] = (
             edit.status_code == 302 and "没有符合条件的开箱记录" in client.get(edit.location).text)
@@ -390,6 +531,302 @@ def panel_checks(out, folder):
         out["备份中非文本的凭证路径不可读取或删除对应文件"] = (
             client.get(f"/packs/shot/{malformed}/qty").status_code == 404
             and client.post(f"/packs/{malformed}/delete", data={"token": token}).status_code == 302)
+
+
+def pending_modal_checks(out, folder):
+    db = folder / "pack-pending-modal.db"
+    frame = BLACK[:24, :48]
+    qty = save_receipt_webp(frame + 170)
+    reward = save_receipt_webp(frame + 180)
+    outside = paths.DATA_DIR / "pending-outside.webp"
+    outside.write_bytes(paths.data_absolute(qty).read_bytes())
+    with closing(storage.connect(db)) as conn:
+        storage.insert_match(conn, {"player_name": "Pending A", "ended_at": "2026-12-10 20:00:00"})
+        account_a = storage.accounts(conn)[0]["id"]
+        storage.insert_match(conn, {"player_name": "Pending B", "ended_at": "2026-12-10 20:10:00"})
+        storage.accounts(conn)
+        edit_target = pack_storage.insert_pack_batch(
+            conn, None, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending A"
+        )
+        bulk_one = pack_storage.insert_pack_batch(
+            conn, 3, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending A",
+            qty_shot=qty, reward_shot=reward, reason="箱型需要核对", heirloom=True,
+            recorded_at="2026-12-10 20:20:00",
+        )
+        bulk_two = pack_storage.insert_pack_batch(
+            conn, 2, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending A",
+            qty_shot=qty, reward_shot=reward,
+        )
+        no_quantity = pack_storage.insert_pack_batch(
+            conn, None, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending A"
+        )
+        unsafe = pack_storage.insert_pack_batch(
+            conn, 1, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending A",
+            qty_shot=str(outside),
+        )
+        confirmed = pack_storage.insert_pack_batch(conn, 7, "稀有", player_name="Pending A")
+        other_account = pack_storage.insert_pack_batch(
+            conn, 4, pack_storage.UNKNOWN_PACK_TYPE, status="pending", player_name="Pending B"
+        )
+        delete_fetch = pack_storage.insert_pack_batch(conn, 1, "稀有", status="pending", player_name="Pending A")
+        delete_form = pack_storage.insert_pack_batch(conn, 1, "稀有", player_name="Pending A")
+
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        client.post("/account", data={"token": token, "account": str(account_a), "next": "/packs"})
+        missing = client.get("/packs/pending")
+        wrong = client.get("/packs/pending", headers={"X-Evo-Token": "wrong"})
+        query_only = client.get("/packs/pending", query_string={"t": token})
+        token_headers = {"X-Evo-Token": token}
+        response = client.get("/packs/pending", headers=token_headers)
+        data = response.get_json()
+        items = {item["batch_id"]: item for item in data["items"]}
+        expected_pending = {edit_target, bulk_one, bulk_two, no_quantity, unsafe, delete_fetch}
+        out["待核对接口校验口令并按账号返回记录与安全凭证地址"] = (
+            missing.status_code == wrong.status_code == query_only.status_code == 403
+            and response.status_code == 200 and response.headers.get("Cache-Control") == "no-store"
+            and data["pending_count"] == len(expected_pending) and set(items) == expected_pending
+            and confirmed not in items and other_account not in items
+            and items[bulk_one]["recorded_at"] == "2026-12-10 20:20"
+            and items[bulk_one]["player_name"] == "Pending A"
+            and items[bulk_one]["reason"] == "箱型需要核对" and items[bulk_one]["heirloom"] is True
+            and items[bulk_one]["qty_shot_url"] == f"/packs/shot/{bulk_one}/qty"
+            and items[bulk_one]["reward_shot_url"] == f"/packs/shot/{bulk_one}/reward"
+            and items[unsafe]["qty_shot_url"] is None
+        )
+
+        html = client.get("/packs").text
+        out["开箱页渲染单卡核对弹窗与保留降级链接的入口"] = all(marker in html for marker in (
+            'id="pack-review-dialog"', "data-pack-review", 'data-pending-url="/packs/pending"',
+            '"X-Evo-Token": token', 'name="expected_heirloom"', 'href="/packs?pending=1"',
+            "确认这次", 'id="pack-review-bulk"',
+        ))
+
+        fetch_headers = {"X-Evo-Fetch": "1"}
+        invalid_quantity = client.post(
+            f"/packs/{edit_target}/edit",
+            data={"token": token, "quantity": "", "pack_type": "稀有", "expected_heirloom": "0"}, headers=fetch_headers,
+        )
+        unknown_type = client.post(
+            f"/packs/{edit_target}/edit",
+            data={"token": token, "quantity": "5", "pack_type": pack_storage.UNKNOWN_PACK_TYPE,
+                  "expected_heirloom": "0"}, headers=fetch_headers,
+        )
+        missing_edit = client.post(
+            "/packs/999999/edit", data={"token": token, "quantity": "1", "pack_type": "稀有"},
+            headers=fetch_headers,
+        )
+        invalid_expected = [client.post(
+            f"/packs/{edit_target}/edit",
+            data={"token": token, "quantity": "5", "pack_type": "稀有", **extra},
+            headers=fetch_headers,
+        ) for extra in ({}, {"expected_heirloom": "2"})]
+        fields = {"token": token, "quantity": "5", "pack_type": "稀有", "expected_heirloom": "0"}
+        saved = client.post(f"/packs/{edit_target}/edit", data=fields, headers=fetch_headers)
+        regular_edit = client.post(
+            f"/packs/{confirmed}/edit", data={"token": token, "quantity": "8", "pack_type": "稀有"}
+        )
+        out["Ajax 编辑返回 400、404、200 JSON，普通表单仍重定向"] = (
+            invalid_quantity.status_code == unknown_type.status_code == 400
+            and "数量" in invalid_quantity.get_json()["error"] and "箱型" in unknown_type.get_json()["error"]
+            and all(reply.status_code == 400 and "传家宝" in reply.get_json()["error"] for reply in invalid_expected)
+            and missing_edit.status_code == 404 and missing_edit.is_json
+            and saved.status_code == 200 and saved.get_json() == {"ok": True, "message": "已保存开箱记录。"}
+            and regular_edit.status_code == 302
+        )
+
+        stale_edit = client.post(f"/packs/{edit_target}/edit", headers=fetch_headers,
+                                 data={**fields, "quantity": "99", "heirloom": "1", "pending_only": "0"})
+        stale_delete = client.post(f"/packs/{edit_target}/delete", headers=fetch_headers, data={"token": token})
+        with closing(storage.connect(db)) as conn:
+            row = pack_storage.get_pack_batch(conn, edit_target)
+            out["过期弹窗不能覆盖或删除已确认记录，普通表单仍可编辑"] = (
+                all(reply.status_code == 409 and reply.get_json() == {
+                    "ok": False, "stale": True, "error": "刚才那条已经核对过了。",
+                } for reply in (stale_edit, stale_delete))
+                and row is not None and (row["status"], row["quantity"], row["heirloom"]) == ("confirmed", 5, 0)
+                and pack_storage.get_pack_batch(conn, confirmed)["quantity"] == 8
+            )
+            pack_storage.mark_pack_heirloom(conn, unsafe)
+        late = client.post(f"/packs/{unsafe}/edit", headers=fetch_headers, data=fields)
+        refreshed = client.get("/packs/pending", headers=token_headers).get_json()["items"]
+        current = next(item for item in refreshed if item["batch_id"] == unsafe)
+        out["加载后补记碎片，旧表单返回冲突，重新拉取仍有碎片且数量未变"] = (
+            items[unsafe]["heirloom"] is False and late.status_code == 409
+            and late.get_json()["stale"] and "传家宝" in late.get_json()["error"]
+            and current["heirloom"] is True and current["quantity"] == 1
+        )
+
+        missing_delete = client.post("/packs/999999/delete", data={"token": token}, headers=fetch_headers)
+        deleted = client.post(f"/packs/{delete_fetch}/delete", data={"token": token}, headers=fetch_headers)
+        regular_delete = client.post(f"/packs/{delete_form}/delete", data={"token": token})
+        with closing(storage.connect(db)) as conn:
+            fetch_gone = pack_storage.get_pack_batch(conn, delete_fetch) is None
+            form_gone = pack_storage.get_pack_batch(conn, delete_form) is None
+        out["Ajax 删除返回 404、200 JSON，普通表单仍重定向"] = (
+            missing_delete.status_code == 404 and missing_delete.is_json
+            and deleted.status_code == 200
+            and deleted.get_json() == {"ok": True, "message": "已删除开箱记录。"}
+            and regular_delete.status_code == 302 and fetch_gone and form_gone
+        )
+        with closing(storage.connect(db)) as conn:
+            receipt = save_receipt_webp(frame + 190)
+            cleanup = pack_storage.insert_pack_batch(conn, 1, "稀有", status="pending", qty_shot=receipt)
+        with patch.object(Path, "unlink", side_effect=PermissionError("文件被占用")):
+            warning = client.post(f"/packs/{cleanup}/delete", data={"token": token}, headers=fetch_headers)
+        with closing(storage.connect(db)) as conn:
+            out["弹窗删除成功但凭证被占用时返回警告"] = (
+                warning.status_code == 200 and warning.get_json()["ok"] and "截图" in warning.get_json()["warning"]
+                and pack_storage.get_pack_batch(conn, cleanup) is None and paths.data_absolute(receipt).is_file())
+
+        no_csrf = client.post(
+            "/packs/pending/bulk-confirm", data={"pack_type": "传说", "batch_id": str(bulk_one)},
+            headers=fetch_headers,
+        )
+        empty_type = client.post(
+            "/packs/pending/bulk-confirm", data={"token": token, "pack_type": "", "batch_id": str(bulk_one)},
+            headers=fetch_headers,
+        )
+        unknown_bulk = client.post(
+            "/packs/pending/bulk-confirm",
+            data={"token": token, "pack_type": pack_storage.UNKNOWN_PACK_TYPE, "batch_id": str(bulk_one)},
+            headers=fetch_headers,
+        )
+        empty_ids = client.post(
+            "/packs/pending/bulk-confirm", data={"token": token, "pack_type": "传说"}, headers=fetch_headers,
+        )
+        no_eligible = client.post(
+            "/packs/pending/bulk-confirm",
+            data={"token": token, "pack_type": "传说", "batch_ids": f"{no_quantity},{other_account}"},
+            headers=fetch_headers,
+        )
+        with closing(storage.connect(db)) as conn:
+            before = pack_storage.pack_summary(conn, name_keys={storage.name_key("Pending A")})
+            preserved = {
+                batch_id: (pack_storage.get_pack_batch(conn, batch_id)["heirloom"],
+                           pack_storage.get_pack_batch(conn, batch_id)["qty_shot"],
+                           pack_storage.get_pack_batch(conn, batch_id)["reward_shot"])
+                for batch_id in (bulk_one, bulk_two)
+            }
+        bulk = client.post(
+            "/packs/pending/bulk-confirm",
+            data={"token": token, "pack_type": "传说", "batch_id": [bulk_one, bulk_two, no_quantity, confirmed,
+                   other_account, bulk_one], "batch_ids": f"{bulk_two},{no_quantity}"},
+            headers=fetch_headers,
+        )
+        with closing(storage.connect(db)) as conn:
+            rows = {batch_id: pack_storage.get_pack_batch(conn, batch_id)
+                    for batch_id in (bulk_one, bulk_two, no_quantity, confirmed, other_account)}
+            after = pack_storage.pack_summary(conn, name_keys={storage.name_key("Pending A")})
+            type_totals = {row["pack_type"]: row["total"] for row in after["type_counts"]}
+        out["批量确认校验 CSRF 与箱型，隔离账号并跳过无数量或非待核对项"] = (
+            no_csrf.status_code == 403
+            and empty_type.status_code == unknown_bulk.status_code == 400
+            and empty_ids.status_code == no_eligible.status_code == 400
+            and no_eligible.get_json()["error"] == "这些记录已经核对过了，或者还没填数量。"
+            and bulk.status_code == 200 and bulk.get_json()["confirmed"] == 2
+            and bulk.get_json()["confirmed_ids"] == [bulk_one, bulk_two]
+            and no_eligible.get_json()["skipped"] == 2
+            and bulk.get_json()["skipped"] == 3
+            and all(rows[batch_id]["status"] == "confirmed" and rows[batch_id]["pack_type"] == "传说"
+                    for batch_id in (bulk_one, bulk_two))
+            and rows[no_quantity]["status"] == "pending" and rows[confirmed]["status"] == "confirmed"
+            and rows[other_account]["status"] == "pending"
+        )
+        out["批量确认保留每条传家宝与凭证并更新保底和箱型统计"] = (
+            all((rows[batch_id]["heirloom"], rows[batch_id]["qty_shot"], rows[batch_id]["reward_shot"])
+                == preserved[batch_id] for batch_id in (bulk_one, bulk_two))
+            and after["total"] == before["total"] + 5
+            and after["spark_count"] == before["spark_count"] + 2
+            and after["heirloom_count"] == before["heirloom_count"] + 1
+            and after["pending_count"] == before["pending_count"] - 2
+            and type_totals["传说"] == 5
+        )
+        retry = client.post(f"/packs/{unsafe}/edit", headers=fetch_headers,
+                            data={**fields, "quantity": "1", "expected_heirloom": "1", "heirloom": "1"})
+        with closing(storage.connect(db)) as conn:
+            row = pack_storage.get_pack_batch(conn, unsafe)
+            out["重新核对后可确认并保留补记的碎片"] = (
+                retry.status_code == 200 and row["status"] == "confirmed" and row["heirloom"] == 1)
+
+
+def pending_account_checks(out, folder):
+    """待核对弹窗、批量确认按游戏账号编号分开：同名两个号不串，没归属的先认领。"""
+    db = folder / "pending-accounts.db"
+    with closing(storage.connect(db)) as conn:
+        first, second = (game_accounts.allocate_account_id(conn) for _ in range(2))
+        for account_id in (first, second):
+            storage.insert_match(conn, {"player_name": "Twin", "ended_at": "2026-12-10 20:00:00", "account_id": account_id})
+        mine, theirs, nobody = (pack_storage.insert_pack_batch(
+            conn, 1, status="pending", player_name="Twin" if account_id else None, account_id=account_id,
+        ) for account_id in (first, second, None))
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+
+        def seen(account):
+            client.post("/account", data={"token": token, "account": str(account), "next": "/packs"})
+            items = client.get("/packs/pending", headers={"X-Evo-Token": token}).get_json()["items"]
+            return {item["batch_id"]: item["player_name"] for item in items}
+
+        everyone, only_first = seen("all"), seen(first)
+        reply = client.post("/packs/pending/bulk-confirm", headers={"X-Evo-Fetch": "1"}, data={
+            "token": token, "pack_type": "稀有", "batch_id": [mine, theirs, nobody]}).get_json()
+    out["待核对弹窗和批量确认只有当前账号的；全部账号时同名两号、未归属写得出是谁的"] = (
+        set(only_first) == {mine} and set(everyone) == {mine, theirs, nobody}
+        and len(set(everyone.values())) == 3 and everyone[nobody] == "未归属"
+        and reply["confirmed_ids"] == [mine] and reply["skipped"] == 2)
+
+
+def pending_page_checks(out, folder):
+    db = folder / "pending-pages.db"
+    with closing(storage.connect(db)) as conn, pack_storage.pack_transaction(conn):
+        ids = [pack_storage.insert_pack_batch(conn, 1, status="pending") for _ in range(101)]
+    with patch.dict(panel_app.app.config, DB=db, TESTING=True):
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+
+        def page(offset):
+            return client.get("/packs/pending", query_string={"offset": offset},
+                              headers={"X-Evo-Token": token}).get_json()
+
+        first = page(0)
+        second = page(100)
+        out["101 条待核对按最新顺序分页，偏移量容错，页间不重不漏"] = (
+            first["pending_count"] == second["pending_count"] == 101
+            and first["offset"] == 0 and first["has_more"] and len(first["items"]) == 100
+            and second["offset"] == 100 and not second["has_more"] and len(second["items"]) == 1
+            and [item["batch_id"] for item in first["items"] + second["items"]] == ids[::-1]
+            and page(-1) == page("bad") == first and page(10 ** 30)["items"] == [])
+
+        def bulk(selected, **fields):
+            return client.post("/packs/pending/bulk-confirm", headers={"X-Evo-Fetch": "1"},
+                               data={"token": token, "pack_type": "稀有", "batch_id": selected, **fields})
+
+        excess = bulk(list(range(1, 202)))
+        excess_csv = bulk([], batch_ids=",".join(map(str, range(1, 202))))
+        unset = bulk([ids[0]], pack_type="__unset__")
+        out["批量箱型占位值不能当作活动名提交"] = unset.status_code == 400 and "箱型" in unset.get_json()["error"]
+        out["批量超过 200 条直接拒绝，不写入任何记录"] = (
+            excess.status_code == excess_csv.status_code == 400
+            and "200" in excess.get_json()["error"] and page(0) == first)
+        label = '<活动箱 "纪念" & 限定>'
+        loaded = [item["batch_id"] for item in first["items"]]
+        confirmed = bulk(loaded * 2, custom_type=label)
+        remaining = page(0)
+        out["200 个编号按首次出现顺序去重，处理完首页从偏移 0 续载最后一条"] = (
+            confirmed.status_code == 200 and confirmed.get_json()["confirmed_ids"] == loaded
+            and confirmed.get_json()["skipped"] == 0 and remaining["pending_count"] == 1
+            and not remaining["has_more"] and remaining["items"] == second["items"])
+
+        html = client.get("/packs").text
+        options = html.partition('id="pack-review-bulk-type"')[2].partition("</select>")[0]
+        escaped = "&lt;活动箱 &#34;纪念&#34; &amp; 限定&gt;"
+        out["弹窗批量箱型首项默认未选，自定义活动箱的选项值和文字都转义"] = (
+            options.partition(">")[2].lstrip().startswith('<option value="__unset__" selected>选择箱型</option>')
+            and options.count(" selected") == 1 and f'<option value="{escaped}">{escaped}</option>' in options
+            and label not in html)
 
 
 def account_checks(out, folder):
@@ -468,8 +905,9 @@ def account_checks(out, folder):
             named_a = pack_storage.insert_pack_batch(conn, 2, "传说", player_name="Player A", qty_shot=shared)
             unattributed = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="未归属")
         one = client.get("/packs").text
-        out["一个账号时展示所有流水，首个账号承接默认值，只有常规箱计入保底"] = (
+        out["一个账号时展示所有流水且未归属计入保底，不显示未归属横幅，首个账号承接默认值"] = (
             progress(one, 129) and row_ids(one) == {unknown, a, named_a, unattributed}
+            and "未归属开箱记录" not in one
             and pack_storage.pity_bases(db.name) == {str(account_a): 120})
         with closing(storage.connect(db)) as conn:
             match(conn, "Player B", "20:20")
@@ -479,10 +917,13 @@ def account_checks(out, folder):
             event_b = pack_storage.insert_pack_batch(conn, 1, "哥斯拉", player_name="Player B")
         html_b = select(str(account_b))
         html_a = select(str(account_a))
-        out["切换账号隔离记录、所有曾用名、箱型统计和保底，无名流水计入当前账号"] = (
-            row_ids(html_a) == {unknown, a, named_a} and progress(html_a, 129) and "哥斯拉" not in
+        unowned_page = client.get("/packs?unowned=1").text
+        out["切换账号隔离记录、所有曾用名、箱型统计和保底，两号以上显示未归属横幅且绝不串入具体账号"] = (
+            row_ids(html_a) == {a, named_a} and progress(html_a, 126) and "哥斯拉" not in
             html_a.split("箱型分类统计", 1)[1].split("开箱记录", 1)[0]
-            and row_ids(html_b) == {unknown, b, event_b} and progress(html_b, 14)
+            and "未归属开箱记录" in html_a and "return confirm(" in html_a
+            and row_ids(unowned_page) == {unknown, unattributed}
+            and row_ids(html_b) == {b, event_b} and progress(html_b, 11)
             and client.get(f"/packs/shot/{b}/qty").status_code == 404)
         all_html = select("all")
         all_save = save_base("200")
@@ -495,11 +936,13 @@ def account_checks(out, folder):
         saved_b = save_base("200", next="/packs?type=rare")
         manual = client.post("/packs/manual", data={"token": token, "quantity": "1", "pack_type": "稀有"})
         with closing(storage.connect(db)) as conn:
-            row = conn.execute("SELECT player_name FROM pack_batches WHERE source = 'manual'").fetchone()
-        out["手动补记使用当前游戏名，两账号可独立设置初始包数"] = (
+            row = conn.execute("SELECT player_name, account_id FROM pack_batches WHERE source = 'manual'").fetchone()
+        b_after_manual = client.get("/packs").text
+        a_after_switch = select(str(account_a))
+        out["手动补记使用当前账号与游戏名，两账号可独立设置初始包数"] = (
             saved_b.location == "/packs?type=rare" and manual.status_code == 302
-            and row["player_name"] == "Player B" and progress(client.get("/packs").text, 215)
-            and progress(select(str(account_a)), 129))
+            and row["player_name"] == "Player B" and row["account_id"] == account_b
+            and progress(b_after_manual, 212) and progress(a_after_switch, 126))
         drop = client.post("/packs/manual", data={"token": token, "quantity": "5",
                                                  "pack_type": "稀有", "heirloom": "1"})
         after = client.get("/packs").text
@@ -509,7 +952,7 @@ def account_checks(out, folder):
             drop.status_code == save_after_drop.status_code == 302
             and progress(after, 0) and 'name="pity_base"' not in after
             and pack_storage.pity_bases(db.name) == {str(account_a): 120, str(account_b): 200}
-            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 215))
+            and progress(client.get("/packs").text, 2) and progress(select(str(account_b)), 212))
 
         deleted = client.post("/accounts/delete", data={"token": token, "account": str(account_a)}, follow_redirects=True)
         with closing(storage.connect(db)) as conn:
@@ -531,9 +974,9 @@ def account_checks(out, folder):
         with closing(storage.connect(db)) as conn:
             match(conn, "Player D", "20:40")
             account_d = next(row["id"] for row in storage.accounts(conn) if row["name"] == "Player D")
-        out["合并游戏账号后保留目标账号已设置的初始包数，旧编号可重用"] = (
-            account_c == account_d and pack_storage.pity_bases(db.name) == {str(account_b): 200}
-            and progress(select(str(account_d)), 3))
+        out["合并游戏账号后保留目标账号已设置的初始包数 且旧编号单调递增不复用"] = (
+            account_d > account_c and pack_storage.pity_bases(db.name) == {str(account_b): 200}
+            and progress(select(str(account_d)), 0))
 
 
 def backup_base_checks(out, folder):
@@ -566,12 +1009,16 @@ def main():
     out = {}
     folder = paths.DATA_DIR / "pack-panel-tests"
     folder.mkdir()
+    catalog_checks(out, folder)
     storage_checks(out, folder)
     route_v10_checks(out, folder)
     pity_checks(out, folder)
     merge_overlap_checks(out, folder)
     cold_single_checks(out, folder)
     panel_checks(out, folder)
+    pending_modal_checks(out, folder)
+    pending_account_checks(out, folder)
+    pending_page_checks(out, folder)
     account_checks(out, folder)
     backup_base_checks(out, folder)
     return report(out)

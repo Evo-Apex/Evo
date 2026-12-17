@@ -37,6 +37,9 @@ MATE_NAME_DELAY = 2.0
 AFTER_END_SECONDS = 60  # 结算以后这么久之内又看到自己的界面（拿冠军后还能跑几秒），不算新的一局
 
 
+_NOT_GIVEN = object()  # 未传采集循环同帧结论 与已查无 HUD 的 None 区分
+
+
 class InMatchWatcher:
     VOTES = 2  # 同一个传奇认出这么多次才算数
 
@@ -94,7 +97,8 @@ class InMatchWatcher:
     def pending(self):
         return self.started is not None and not self.done
 
-    def update(self, screen, frame, now, *, own_legend=None):
+    def update(self, screen, frame, now, *, own_legend=_NOT_GIVEN):
+        """own_legend：采集循环在同一帧上已经认出来的自己的传奇（live_collect 传；不给就自己认）。"""
         self.saw_game = False
         if screen == "match_start":
             # 新的一局：上一局已经交完；或者手上的数据不是这一局的（靶场里的、自己已经成盒、看到自己的界面已经很久）。
@@ -120,7 +124,8 @@ class InMatchWatcher:
         if screen is not None:
             return
         self.checks += 1
-        own = own_legend or self.hud.own_legend(frame)
+        # 此处有意为之 复用采集循环同帧结果避免双查 始终保持全量 min_margin 比对
+        own = self.hud.own_legend(frame) if own_legend is _NOT_GIVEN else own_legend
         if own is None:
             if self.pending and self.hud.spectating(frame):
                 self.saw_game = True

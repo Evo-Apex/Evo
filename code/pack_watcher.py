@@ -127,7 +127,8 @@ class PackWatcher:
         elif screen.page == "other" and not had_transition and self._last_trace not in (None, ("other",)):
             self._last_trace = ("other",)
 
-    def update(self, frame, now, player_name=None, *, tick=None, in_match=False, screen=None, season_importing=False):
+    def update(self, frame, now, player_name=None, *, account_id=None, resolve_account=None, tick=None, in_match=False,
+               screen=None, season_importing=False):
         if in_match or screen not in (None, "lobby") or season_importing:
             if self.active:
                 self.counter.interrupt(defer_save=True)
@@ -145,8 +146,10 @@ class PackWatcher:
             batch = self.counter.observe(detected, now.timestamp() if tick is None else tick, frame,
                                          mark_heirloom=lambda batch_id: self._mark_heirloom(batch_id, frame, now))
             if batch is not None:
-                # 奖励稳定后再写，沿用确认这次开箱时认到的账号。
-                self.receipt_info = now, player_name
+                if account_id is None and callable(resolve_account):
+                    account_id = resolve_account()
+                # 奖励稳定后再写 沿用确认这次开箱时认到的账号
+                self.receipt_info = now, player_name, account_id
             self._trace(now, detected, was_chooser, had_transition)
         except (OSError, sqlite3.Error) as err:
             self._pack_log(now, f"保存开箱记录失败：{err}")
@@ -159,14 +162,14 @@ class PackWatcher:
             self._pack_log(now, f"保存开箱记录失败：{err}")
 
     def _save(self, batch, reward_frame, quantity_frame):
-        recorded_at, player_name = self.receipt_info
+        recorded_at, player_name, account_id = self.receipt_info
         with pack_storage.pack_transaction(self.conn):
             qty_shot = save_receipt_webp(quantity_frame, self.folder)
             reward_shot = save_receipt_webp(reward_frame, self.folder)
             batch_id = pack_storage.insert_pack_batch(
                 self.conn, batch.quantity, batch.pack_type, status=batch.status, reason=batch.reason,
                 qty_shot=qty_shot, reward_shot=reward_shot, recorded_at=recorded_at, player_name=player_name,
-                heirloom=batch.heirloom, app_version=APP_VERSION,
+                account_id=account_id, heirloom=batch.heirloom, app_version=APP_VERSION,
             )
         self.saved += 1
         kind = "多包" if batch.kind == "batch" else "单包"
@@ -176,7 +179,7 @@ class PackWatcher:
         else:
             self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）")
         if batch.heirloom:
-            self._log_heirloom(recorded_at, batch.status)
+            self._log_heirloom(recorded_at, batch.status, batch.pack_type)
         return batch_id
 
     def _mark_heirloom(self, batch_id, frame, now):
@@ -184,9 +187,14 @@ class PackWatcher:
             reward_shot = save_receipt_webp(frame, self.folder)
             if not pack_storage.mark_pack_heirloom(self.conn, batch_id, reward_shot):
                 return
-            status = pack_storage.get_pack_batch(self.conn, batch_id)["status"]
-        self._log_heirloom(now, status)
+            row = pack_storage.get_pack_batch(self.conn, batch_id)
+        self._log_heirloom(now, row["status"], row["pack_type"])
 
-    def _log_heirloom(self, now, status):
-        message = "保底进度已重置" if status == "confirmed" else "确认这次开箱后将重置保底进度"
+    def _log_heirloom(self, now, status, pack_type):
+        if status != "confirmed":
+            message = "待核对，暂不重置保底进度"
+        elif pack_storage.is_spark_pack(pack_type):
+            message = "保底进度已重置"
+        else:
+            message = "该箱型不计入保底，进度未重置"
         self._pack_log(now, f"开出传家宝碎片，{message}")

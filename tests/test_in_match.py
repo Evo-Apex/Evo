@@ -1181,6 +1181,107 @@ def next_match_checks():
     return out
 
 
+def own_legend_checks():
+    """真实 Hud.own_legend 全量 min_margin 防误判与 InMatchWatcher 同帧结果复用契约。"""
+    out = {}
+    import numpy as np
+
+    import hud as hud_mod
+    import legends as legends_mod
+
+    detector = legends_mod.LegendDetector()
+    if detector.missing or not detector.templates:
+        out["⏭ 没有传奇参照图，跳过"] = True
+        return out
+    keys = sorted(detector.templates)
+    key, other = keys[0], keys[1]
+    cfg = detector.cfg
+    base = cfg["base_resolution"]
+    box = cfg["face_box"]
+
+    def make_frame(gray):
+        frame = np.full((base[1], base[0], 3), 40, np.uint8)
+        x0, y0 = box[0], box[1]
+        frame[y0:y0 + gray.shape[0], x0:x0 + gray.shape[1]] = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return frame
+
+    face_a = legends_mod.load_template(f"legends/{key}")
+    face_b = legends_mod.load_template(f"legends/{other}")
+    frame_a = make_frame(face_a)
+    frame_b = make_frame(face_b)
+    # 构造被 min_margin 拒判的歧义混叠图 校验锁传奇后仍走全量比对不误判假复活
+    blended_gray = None
+    for a in keys:
+        ga = legends_mod.load_template(f"legends/{a}")
+        for b in keys:
+            if b <= a:
+                continue
+            gb = legends_mod.load_template(f"legends/{b}")
+            if ga.shape != gb.shape:
+                continue
+            cand = np.clip(0.55 * ga + 0.45 * gb, 0, 255).astype(np.uint8)
+            fr = make_frame(cand)
+            ranked = detector.scores(fr)
+            if (ranked and ranked[0][0] == a and ranked[0][1] >= cfg["min_similarity"]
+                    and detector.decide(ranked) is None):
+                key, other = a, b
+                frame_a, frame_b, blended_gray = make_frame(ga), make_frame(gb), fr
+                break
+        if blended_gray is not None:
+            break
+
+    real_hud = hud_mod.Hud.__new__(hud_mod.Hud)
+    real_hud.legends = detector
+    real_hud.cfg = load_config("hud.json")
+    real_hud.base = real_hud.cfg["base_resolution"]
+    real_hud.field_rois = {}
+    real_hud.spectating = lambda img, field_rois=None: False
+    out[f"Hud.own_legend 位置参数与关键字 field_rois 兼容且能认出 {key}"] = (
+        real_hud.own_legend(frame_a) == key
+        and real_hud.own_legend(frame_a, {}) == key
+        and real_hud.own_legend(frame_a, field_rois={}) == key)
+
+    conn = storage.connect(":memory:")
+    post = PostMatch(conn, log=lambda *_: None)
+    post.player_name = "Me"
+    watcher = InMatchWatcher(real_hud, post, lambda *_: None, load_config("player_name.json"),
+                             weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0 = datetime(2026, 12, 8, 20, 0, 0)
+    with mock.patch.object(real_hud, "knocked", return_value=False), \
+            mock.patch.object(real_hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(real_hud, "mode_badge", return_value=None), \
+            mock.patch.object(real_hud, "top_snip", return_value="top"), \
+            mock.patch.object(real_hud, "changed", return_value=False), \
+            mock.patch.object(real_hud, "read_top", return_value=({}, {}, set())):
+        watcher.update("match_start", frame_a, t0)
+        watcher.update(None, frame_a, t0 + timedelta(seconds=1))
+        watcher.update(None, frame_a, t0 + timedelta(seconds=2))
+        locked_ok = watcher.legend == key
+        # 锁传奇且成盒后 歧义图块不得绕过 min_margin 触发假复活
+        watcher.dead_at = t0 + timedelta(seconds=5)
+        if blended_gray is not None:
+            watcher.update(None, blended_gray, t0 + timedelta(seconds=6))
+        ambiguous_state = (watcher.dead_at is not None, watcher.saw_game)
+        # 局内直接换传奇首帧即可认出 无 60 帧盲区
+        watcher.dead_at = None
+        watcher.update(None, frame_b, t0 + timedelta(seconds=7))
+        switch_instant = watcher.saw_game
+        # 显式传 own_legend=None 复用采集结果不重复查 HUD 省略则自行识别
+        with mock.patch.object(real_hud, "own_legend", wraps=real_hud.own_legend) as spy_own:
+            watcher.update(None, frame_a, t0 + timedelta(seconds=8), own_legend=None)
+            dedup_calls = spy_own.call_count
+            watcher.update(None, frame_a, t0 + timedelta(seconds=9))
+            direct_calls = spy_own.call_count
+    conn.close()
+    out[f"锁传奇后全量 min_margin 防假复活且局内换传奇即时生效（{ambiguous_state}, switch={switch_instant}）"] = (
+        blended_gray is not None and locked_ok and ambiguous_state == (True, False) and switch_instant)
+    out[f"同帧 own_legend=None 不重复查 HUD 省略时照常自查（calls={(dedup_calls, direct_calls)}）"] = (
+        (dedup_calls, direct_calls) == (0, 1))
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1192,6 +1293,7 @@ def main():
         images = None
     r = rule_checks()
     checks = {
+        **own_legend_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **panel_checks(),

@@ -63,6 +63,9 @@ def match(region, template):
     （2026-10-24 繁体截图：桌面上录像软件黑色的播放器，淘汰画面的参照图比出 1.0）。
     最像的都不到 LOW（所有门槛都比它高）就不用管；够像时只查最像的那个位置平不平（几乎总是不平），
     平的话才把所有平的位置去掉。每帧要比一百多次，这样几乎不多花时间。"""
+    # 此处有意为之 轮廓已是 float32 且后续只读 复用避免每帧重复拷贝
+    region = region.astype(np.float32, copy=False)
+    template = template.astype(np.float32, copy=False)
     result = np.nan_to_num(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED), copy=False, nan=-1.0)
     _, best, _, (x, y) = cv2.minMaxLoc(result)
     h, w = template.shape[:2]
@@ -145,8 +148,10 @@ class ScreenDetector:
         templates = self.templates[name]
         if templates is None:
             return None
-        # 纯色的区域（如黑屏）算不出相似度，当作不像（见 match）
-        return max(float(match(region, t).max()) for t in templates)
+        # 模板大于检查区时 OpenCV 会反过来滑窗给假高分 必须先拦截
+        scores = [float(match(region, t).max()) for t in templates
+                  if t.shape[0] <= region.shape[0] and t.shape[1] <= region.shape[1]]
+        return max(scores, default=-1.0)
 
     def _alike(self, region, name):
         score = self._similarity(region, name)

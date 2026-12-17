@@ -197,9 +197,148 @@ def catch_up_checks():
     return out
 
 
+def classify_checks():
+    """画面没变（截屏沿用上一张）且上下文未变时复用上次结论，直接返回 (结论, 已有结论, 是否复用)。"""
+    out = {}
+
+    class Feed:
+        def __init__(self, fresh):
+            self.fresh = fresh
+
+    calls = []
+
+    def detect(frame):
+        calls.append(frame)
+        return "lobby"
+
+    first = live_collect.classify(Feed(False), False, None, detect, "第一帧", context=("zh", 0), last_context=None)
+    out[f"还没有结论时：即使不是新画面也认一次（{first}）"] = first == ("lobby", True, False) and len(calls) == 1
+    again = live_collect.classify(Feed(False), True, "lobby", detect, "同一帧", context=("zh", 0), last_context=("zh", 0))
+    out[f"画面和上下文都没变：复用上次结论（{again}）"] = again == ("lobby", True, True) and len(calls) == 1
+    fresh = live_collect.classify(Feed(True), True, "lobby", detect, "新帧", context=("zh", 0), last_context=("zh", 0))
+    out[f"有新画面：重新认（{fresh}）"] = fresh == ("lobby", True, False) and len(calls) == 2
+    changed = live_collect.classify(Feed(False), True, "lobby", detect, "校准后帧",
+                                    context=("zh", 1), last_context=("zh", 0))
+    out[f"静态帧上下文变更：缓存失效并重跑（{changed}）"] = changed == ("lobby", True, False) and len(calls) == 3
+    return out
+
+
+def collect_hotpath_checks():
+    """真实 collect() 契约：存活吃鸡奇数首帧不跳过冠军横幅，退出 gc 时 detector 无强引用残留。"""
+    import gc
+    import inspect
+    import threading
+    import weakref
+
+    import screens
+
+    out = {}
+    blank = np.full((1440, 2560, 3), 24, np.uint8)
+    sequence = ["开局", "存活", "冠军", "大厅"]
+    stop = threading.Event()
+    state = {"showing": None, "detector_alive_at_gc": None}
+    detect_calls = []
+    detector_ref = None
+    real_game_screens = screens.GameScreens
+    real_gc_collect = gc.collect
+
+    class FakeCam:
+        width, height, method, label = 2560, 1440, "dxcam", "dxcam"
+        dark = None
+
+        def __init__(self, _log):
+            self.i = 0
+
+        def grab(self, new_frame_only=True):
+            state["showing"] = sequence[self.i]
+            self.i += 1
+            if self.i == len(sequence):
+                stop.set()
+            return blank
+
+        def summary(self):
+            return "dxcam"
+
+        def release(self):
+            pass
+
+    class FakeClock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    class FakeEngine:
+        calls = loads = 0
+        busy = 0.0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def release_if_idle(self):
+            pass
+
+    def make_detector(*args, **kwargs):
+        nonlocal detector_ref
+        det = real_game_screens(*args, **kwargs)
+        detector_ref = weakref.ref(det)
+        return det
+
+    def fake_detect(self, frame):
+        detect_calls.append(state["showing"])
+        return {"开局": "match_start", "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
+
+    def spy_gc_collect():
+        res = real_gc_collect()
+        if detector_ref is not None:
+            state["detector_alive_at_gc"] = detector_ref() is not None
+        return res
+
+    db = DATA_DIR / "live-collect-test" / "hotpath.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
+            mock.patch.object(live_collect, "time", FakeClock()), \
+            mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
+            mock.patch.object(live_collect, "GameScreens", side_effect=make_detector), \
+            mock.patch.object(screens.GameScreens, "detect", fake_detect), \
+            mock.patch.object(live_collect.gc, "collect", side_effect=spy_gc_collect), \
+            mock.patch.object(live_collect.LobbyWatcher, "update"), \
+            mock.patch.object(live_collect, "read_match_start",
+                              return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
+            mock.patch.object(live_collect.Hud, "own_legend",
+                              lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
+            mock.patch.object(live_collect.Hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
+            mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
+            mock.patch.object(live_collect.Hud, "mode_badge", return_value=None), \
+            mock.patch.object(live_collect.Hud, "top_snip", return_value="top"), \
+            mock.patch.object(live_collect.Hud, "changed", return_value=False), \
+            mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
+            mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
+        # 帧序 1=开局 2=存活 3=冠军 奇数帧存活转冠军横幅必须当帧命中
+        live_collect.collect(db_path=db, stop=stop, log=lambda *_: None, match_interval=0.3, game_aspect="16:9")
+
+    conn = storage.connect(db)
+    placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
+    conn.close()
+    co = inspect.unwrap(live_collect.collect).__code__
+    code_vars = co.co_varnames + co.co_cellvars
+    out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
+        placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
+    out[f"collect() 无 champion_skip 且退出 gc 时 detector 已释放（alive={state['detector_alive_at_gc']}）"] = (
+        not hasattr(live_collect, "champion_skip")
+        and "detect_screen" not in code_vars
+        and state["detector_alive_at_gc"] is False)
+    return out
+
+
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
-    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks()})
+    return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
+                   **classify_checks(), **collect_hotpath_checks()})
 
 
 if __name__ == "__main__":
