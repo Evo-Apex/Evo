@@ -192,18 +192,22 @@ class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
     factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）；
-    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）。"""
+    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）；
+    place()：这一局的名次（1 = 吃鸡，PostMatch.place，没读到是 None），拼 MP4 时写进 .json 的 match.place，
+    按条件删整局之前和 champion 事件互相核对（highlights.keep_verdict）。"""
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None, account=None):
+                 engine=obs_engine, mode=None, account=None, place=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
         self.mode = mode
         self.account = account
+        self.place = place
         self.match_account = None
+        self.match_place = None
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
@@ -280,6 +284,8 @@ class MatchRecorder:
                 self._track_knock(hud.knock(frame), tick)
         if self.stop_at is None and (in_match.done or screen in END_SCREENS or screen == "lobby"):
             self.stop_at = tick + self.rules.get("tail_seconds", 3)
+        if self.stop_at is not None:
+            self.note_place()
         if self.stop_at is not None and tick >= self.stop_at:
             self._finish()
             return
@@ -347,6 +353,14 @@ class MatchRecorder:
         self.rules = self.rules or recorder.load_rules()
         return float(self.rules.get("drop_fallback_seconds", 120))
 
+    def note_place(self):
+        """在结算或收尾清空 PostMatch 前锁存本局有效名次 防止退回大厅后丢失。"""
+        if self.rec is None or self.place is None:
+            return
+        place = self.place()
+        if isinstance(place, int) and not isinstance(place, bool) and place >= 1:
+            self.match_place = place
+
     def _match_mode(self, in_match):
         """这一局是什么模式（modes 里的值），不知道返回 None：
         1. 开局横幅读到的（self.mode：排位、匹配、外卡）
@@ -377,7 +391,7 @@ class MatchRecorder:
                 rec, self.rec = self.rec, None
                 self.kp_snips, self.knock_event = [], None
             self.kp_last = {}
-            self.legend_name, self.stop_at, self.match_account = None, None, None
+            self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
             if not self._cancel_pending_start(rec):
                 self._background(lambda: self._abort_after_poll(rec), "录像删掉没勾的模式")
         return False
@@ -467,6 +481,7 @@ class MatchRecorder:
             self.kp_snips = []
         self.state, self.top, self.stop_at = in_match.state, None, None
         self.match_account = self._snapshot_account()
+        self.match_place = None
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
         self.knock_seen, self.knock_x = None, None
         self.kp_last = {}
@@ -567,6 +582,7 @@ class MatchRecorder:
             self.stop_at = None
             self.legend_name = None
             self.match_account = None
+            self.match_place = None
             self.kp_last = {}
             self.knock_seen, self.knock_x = None, None
 
@@ -910,6 +926,7 @@ class MatchRecorder:
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
+        self.note_place()
         with self._lock:
             rec, self.rec = self.rec, None
             self.knock_event = None
@@ -920,10 +937,12 @@ class MatchRecorder:
         if cancelled:
             if cancelled == "cancelled":
                 self.log("录像：这一局在开录完成前就结束了，没录上")
-            self.legend_name, self.stop_at, self.match_account = None, None, None
+            self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
             self.kp_last = {}
             return
         info = {"legend": self.legend_name} if self.legend_name else {}
+        if self.match_place is not None:
+            info["place"] = self.match_place
         acct = self.match_account
         latest = self._snapshot_account()
         if acct is None:
@@ -945,7 +964,7 @@ class MatchRecorder:
                 acct = merged
         if acct:
             info["account"] = acct
-        self.legend_name, self.stop_at, self.match_account = None, None, None
+        self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
             self.kp_last = {}
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")

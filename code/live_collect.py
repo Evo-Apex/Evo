@@ -1403,11 +1403,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             db_name=Path(db_path).name,
         )
 
-    # 录像（设置里打开才录，默认关；见 match_recording.py）。mode：开局横幅读到的模式（设置里"录哪些模式"用）
+    # 录像开关默认关闭 mode 取开局横幅模式 place 取本局名次供删前核对防误删
     recording = match_recording.MatchRecorder(
         log,
         mode=lambda: post.info.get("mode"),
         account=_recording_account_meta,
+        place=post.place,
     )
 
     def season_languages():
@@ -1767,6 +1768,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         step("补读总结页", summary.catch_up)
         step("收对局中那一局", partial(in_match.stop, now))
         step("收大厅、经验值页", other.leave)
+        step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
