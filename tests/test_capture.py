@@ -17,6 +17,7 @@
 运行：python tests/test_capture.py
 """
 
+import ast
 import logging
 import queue
 import subprocess
@@ -550,13 +551,54 @@ def headless_dxcam_checks():
     }
 
 
+def _spec_analysis_list(path, keyword):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Analysis":
+            for kw in node.keywords:
+                if kw.arg == keyword and isinstance(kw.value, ast.List):
+                    return [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
+    return []
+
+
+def backend_checks():
+    """契约测试：open_camera 按 cv2 可用性选择 dxcam 处理器后端，并与打包 spec 保持一致。"""
+    out = {}
+    sentinel = object()
+    create_cv2 = mock.Mock(return_value=sentinel)
+    import cv2  # noqa: F401
+    with fake_game.patch_dxcam_create(create_cv2):
+        cam, notes = capture.open_camera(log=lambda _: None)
+    kwargs_cv2 = create_cv2.call_args.kwargs if create_cv2.call_args else {}
+    out[f"主程序（cv2 可用）：open_camera 传 processor_backend='cv2'（实际 {kwargs_cv2}）"] = (
+        cam is sentinel and notes["截法"] == "dxcam"
+        and create_cv2.call_count == 1
+        and kwargs_cv2 == {"output_color": "BGR", "processor_backend": "cv2"})
+
+    create_numpy = mock.Mock(return_value=sentinel)
+    with mock.patch.dict(sys.modules, {"cv2": None}), fake_game.patch_dxcam_create(create_numpy):
+        cam_np, notes_np = capture.open_camera(log=lambda _: None)
+    kwargs_np = create_numpy.call_args.kwargs if create_numpy.call_args else {}
+    evo_excludes = _spec_analysis_list(ROOT / "tools" / "evo.spec", "excludes")
+    tester_excludes = _spec_analysis_list(ROOT / "tools" / "tester.spec", "excludes")
+    tester_hidden = _spec_analysis_list(ROOT / "tools" / "tester.spec", "hiddenimports")
+    out[f"测试工具（无 cv2）：open_camera 回退 processor_backend='numpy'，且打包配置保持一致（实际 {kwargs_np}）"] = (
+        cam_np is sentinel and notes_np["截法"] == "dxcam"
+        and create_numpy.call_count == 1
+        and kwargs_np == {"output_color": "BGR", "processor_backend": "numpy"}
+        and "cv2" not in evo_excludes
+        and "cv2" in tester_excludes
+        and "dxcam.processor._numpy_kernels" in tester_hidden)
+    return out
+
+
 def main():
     print("截屏（dxcam 建不起来时：双显卡的笔记本设成节能、改用 mss；记录程序、托盘程序、测试工具；截屏卡住时写日志）")
     tmp = Path(fake_game._TEMP) / "capture"
     tmp.mkdir(exist_ok=True)
     remove_test_key()
     try:
-        checks = {**rules_checks(), **open_checks(), **mss_checks(), **recorder_checks(tmp), **tester_checks(),
+        checks = {**rules_checks(), **open_checks(), **backend_checks(), **mss_checks(), **recorder_checks(tmp), **tester_checks(),
                   **fresh_checks(), **black_checks(), **stuck_checks(tmp),
                   **grab_error_checks(), **grab_error_recorder_checks(tmp),
                   **headless_dxcam_checks()}
