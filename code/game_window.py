@@ -16,6 +16,7 @@ MonitorFromWindow、GetClientRect、GetForegroundWindow），显示器的分辨�
 
 import ctypes
 import re
+import sys
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -36,6 +37,7 @@ WINDOWED_CHECKS = 3  # 连续这么多次（托盘程序每 5 秒一次，约 15
 CAPTURE_KEY = "capture_method"
 CAPTURE_SCREEN, CAPTURE_WINDOW = "screen", "window"  # 截整个屏幕（默认，dxcam，再不行 mss）、只抓 Apex 的窗口
 CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW)
+WGC_DEFAULT_BUILD = 26100  # Win11 24H2 起支持 MinUpdateInterval 限频 默认优先 WGC 窗口采集
 RESOLUTION_KEY = "screen_resolution"
 RESOLUTION_AUTO = "auto"
 RESOLUTION_MIN, RESOLUTION_MAX = 640, 15360
@@ -43,12 +45,25 @@ RESOLUTION_PRESETS = ((1920, 1080), (2560, 1440), (2560, 1600), (3440, 1440), (3
 _RESOLUTION_RE = re.compile(r"\s*([0-9]+)\s*[xX×]\s*([0-9]+)\s*")
 
 
-def capture_choice():
-    """设置页选的截屏方式：CAPTURE_SCREEN（默认）或 CAPTURE_WINDOW；没选过、读不到、不认识的都当截整个屏幕。"""
+def default_capture_choice(build=None):
+    """按系统版本返回默认截屏方式：Win11 24H2+ 返回 CAPTURE_WINDOW，旧版或非 Windows 返回 CAPTURE_SCREEN。"""
+    if build is None:
+        get_ver = getattr(sys, "getwindowsversion", None)
+        if get_ver is None:
+            return CAPTURE_SCREEN
+        try:
+            build = get_ver().build
+        except (AttributeError, OSError):
+            return CAPTURE_SCREEN
+    return CAPTURE_WINDOW if build >= WGC_DEFAULT_BUILD else CAPTURE_SCREEN
+
+
+def capture_choice(build=None):
+    """设置页选的截屏方式：已有合法配置时保留用户选择，缺失或无效时回退 default_capture_choice(build)。"""
     import app_settings  # 用到才 import（它要数据文件夹的位置）
 
-    value = app_settings.get(CAPTURE_KEY, CAPTURE_SCREEN)
-    return value if value in CAPTURE_CHOICES else CAPTURE_SCREEN
+    value = app_settings.get(CAPTURE_KEY)
+    return value if value in CAPTURE_CHOICES else default_capture_choice(build)
 
 
 def parse_resolution(value):

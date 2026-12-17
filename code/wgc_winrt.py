@@ -18,10 +18,10 @@ from comtypes import GUID, HRESULT, IUnknown, STDMETHOD
 import game_window
 
 WINDOW_BUILD = 18362  # 按窗口抓（CreateForWindow）要 Windows 10 1903 起
-INTERVAL_BUILD = 26100  # 限频（MinUpdateInterval）要 Windows 11 24H2 起
+INTERVAL_BUILD = game_window.WGC_DEFAULT_BUILD  # 复用系统版本阈值 保持 26100 导出兼容
 B8G8R8A8 = 87  # DirectXPixelFormat_B8G8R8A8UIntNormalized（= DXGI_FORMAT_B8G8R8A8_UNORM）
 POOL_SIZE = 2  # 帧池里几张：取的时候留下最新的一张、空出一格等更新的
-MIN_UPDATE_MS = 100  # 限频：两张之间至少隔多久（Evo 最快 0.3 秒要一张）
+MIN_UPDATE_MS = 250  # 对齐主循环最快 0.3s 采样并留出 FRESH_WAIT 余量
 FRESH_WAIT = 0.05  # 帧池里最新的那张可能是上次取完以后的第一张（最多旧一个截屏间隔）：再等这么久看有没有更新的（秒）
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 
