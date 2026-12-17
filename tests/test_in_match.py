@@ -1322,6 +1322,279 @@ def fill_last_rank_mode_checks():
     }
 
 
+def deleted_match_guard_checks():
+    """删局空值保护契约 存局删除后交接 HUD 及调用 settle 不抛异常 不复活且不写孤儿表"""
+    conn, log = storage.connect(":memory:"), []
+    post = PostMatch(conn, log=log.append)
+    t0 = datetime(2026, 12, 10, 20, 0, 0)
+    mid = storage.insert_match(conn, {
+        "ended_at": f"{t0:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 5, "kills": 2, "assists": 1, "damage": 450,
+    })
+    storage.save_readings(conn, mid, SOURCE_SUMMARY,
+                          {"placement": 5, "kills": 2, "assists": 1, "damage": 450},
+                          f"{t0:%Y-%m-%d %H:%M:%S}")
+    post.on_eliminated(5, 0.99, t0 - timedelta(seconds=10))
+    post.on_xp({"rp_delta": 20, "placement": 5, "kills": 2, "assists": 1,
+                "rank_tier": "黄金", "rank_division": "II", "rank_progress": 200},
+               ["数字未停"], Path("xp_incomplete.png"), t0 - timedelta(seconds=3))
+    post.on_summary_saved(mid, {"placement": 5, "kda": (2, 1, 0), "damage": 450}, t0)
+    storage.delete_match(conn, mid)
+
+    hud = {
+        "started": t0 - timedelta(minutes=10),
+        "ended": t0 - timedelta(seconds=5),
+        "end": "eliminated",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 5, "kills": 2, "assists": 1, "participation": 1, "damage": 450, "rp_delta": 20},
+        "mates": [{"slot": "hud1", "name": "MateAlpha", "legend": "恶灵"}],
+        "modes": {"ranked"},
+        "legend": "罗芭",
+        "weapons": [("r301", 0.0, 45.0)],
+    }
+    hud_err = settle_err = later_err = None
+    try:
+        post.on_hud_final(hud)
+        post.finish()
+    except Exception as e:
+        hud_err = repr(e)
+    try:
+        post.on_summary_later(mid, t0 + timedelta(seconds=2),
+                              [{"slot": "left", "name": "MateSummary", "legend": None}], None, True)
+    except Exception as e:
+        later_err = repr(e)
+    try:
+        settle(conn, mid, log=log.append)
+    except Exception as e:
+        settle_err = repr(e)
+
+    matches_cnt = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    orphan_readings = conn.execute("SELECT COUNT(*) FROM readings WHERE match_id = ?", (mid,)).fetchone()[0]
+    orphan_mates = conn.execute("SELECT COUNT(*) FROM teammates WHERE match_id = ?", (mid,)).fetchone()[0]
+    orphan_weapons = conn.execute("SELECT COUNT(*) FROM weapon_holds WHERE match_id = ?", (mid,)).fetchone()[0]
+    conn.close()
+    state = (hud_err, later_err, settle_err, matches_cnt, orphan_readings, orphan_mates, orphan_weapons,
+             post.match_id is None, post.hud is None)
+    return {
+        f"删局保护：删局后 on_hud_final、finish、on_summary_later、settle 零异常且无复活/孤儿记录（{state}）":
+            state == (None, None, None, 0, 0, 0, 0, True, True),
+    }
+
+
+def stale_hud_handover_checks():
+    """双向过期 HUD 窗口校验与 InMatchWatcher 及时交接契约"""
+    out = {}
+
+    # 场景 a1 存新局后 25 分钟前旧局 HUD 被拒并 新局零污染且 post.hud 为 None
+    conn_a, log_a = storage.connect(":memory:"), []
+    post_a = PostMatch(conn_a, log=log_a.append)
+    t_new = datetime(2026, 12, 10, 21, 0, 0)
+    new_mid = storage.insert_match(conn_a, {
+        "ended_at": f"{t_new:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 4, "kills": 3, "assists": 2, "damage": 800, "legend": "班加罗尔",
+    })
+    storage.save_readings(conn_a, new_mid, SOURCE_SUMMARY,
+                          {"placement": 4, "kills": 3, "assists": 2, "damage": 800},
+                          f"{t_new:%Y-%m-%d %H:%M:%S}")
+    storage.save_teammates(conn_a, new_mid, [{"slot": "left", "name": "NewMate", "legend": None}])
+    post_a.on_summary_saved(new_mid, {"placement": 4, "kda": (3, 2, 0), "damage": 800}, t_new)
+    t_old_end = t_new - timedelta(minutes=25)
+    stale_hud = {
+        "started": t_old_end - timedelta(minutes=10),
+        "ended": t_old_end,
+        "end": "squad_out",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 12, "kills": 0, "assists": 0, "participation": 0, "damage": 50, "rp_delta": -40},
+        "mates": [{"slot": "hud1", "name": "OldMate", "legend": "寻血猎犬"}],
+        "modes": {"ranked"},
+        "legend": "罗芭",
+        "weapons": [("wingman", 0.0, 20.0)],
+    }
+    post_a.on_hud_final(stale_hud)
+    row_a = storage.get_match(conn_a, new_mid)
+    hud_r_a = [r for r in storage.readings_of(conn_a, new_mid) if r["source"] == SOURCE_HUD]
+    mates_a = [(r["slot"], r["name"], r["legend"]) for r in storage.teammates_of(conn_a, new_mid)]
+    weapons_a = storage.weapon_holds_of(conn_a, new_mid)
+    state_a1 = (row_a["kills"], row_a["damage"], row_a["rp_delta"], row_a["legend"],
+                len(hud_r_a), mates_a, len(weapons_a), post_a.hud is None)
+    conn_a.close()
+    out[f"场景a1：新局存后迟到 25 分钟旧 HUD 被拒并且新局零污染（{state_a1}）"] = (
+        state_a1 == (3, 800, None, "班加罗尔", 0, [("left", "NewMate", None)], 0, True)
+    )
+
+    # 场景 a2 同局总结页 2s 后出现 经验值页 180s 后出现时 仍正常并入 HUD
+    conn_a2 = storage.connect(":memory:")
+    post_a2 = PostMatch(conn_a2, log=lambda *_: None)
+    t_end2 = datetime(2026, 12, 10, 22, 0, 0)
+    t_sum2 = t_end2 + timedelta(seconds=2)
+    t_xp2 = t_end2 + timedelta(seconds=180)
+    m2 = storage.insert_match(conn_a2, {
+        "ended_at": f"{t_sum2:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 6, "kills": 2, "assists": 1, "damage": 500,
+    })
+    storage.save_readings(conn_a2, m2, SOURCE_SUMMARY,
+                          {"placement": 6, "kills": 2, "assists": 1, "damage": 500},
+                          f"{t_sum2:%Y-%m-%d %H:%M:%S}")
+    post_a2.on_summary_saved(m2, {"placement": 6, "kda": (2, 1, 0), "damage": 500}, t_sum2)
+    post_a2.on_xp({"rp_delta": 35, "placement": 6, "kills": 2, "assists": 1,
+                    "rank_tier": "黄金", "rank_division": "II", "rank_progress": 200},
+                   [], Path("xp.png"), t_xp2)
+    same_hud = {
+        "started": t_end2 - timedelta(minutes=8),
+        "ended": t_end2,
+        "end": "summary",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 6, "kills": 2, "assists": 1, "participation": 1, "damage": 500, "rp_delta": 35},
+        "mates": [],
+        "modes": {"ranked"},
+        "legend": "恶灵",
+        "weapons": [("r301", 0.0, 30.0)],
+    }
+    post_a2.on_hud_final(same_hud)
+    row_a2 = storage.get_match(conn_a2, m2)
+    weapons_a2 = len(storage.weapon_holds_of(conn_a2, m2))
+    state_a2 = (post_a2.hud is not None, row_a2["participation"], row_a2["legend"], weapons_a2)
+    conn_a2.close()
+    out[f"场景a2：同局总结页 2s 后且经验值页 180s 后出现时正常并入 HUD（{state_a2}）"] = (
+        state_a2 == (True, 1, "恶灵", 1)
+    )
+
+    # 场景 a3 同局淘汰后停留 150s 再进总结页 仍正常并入 HUD 不误丢
+    conn_a3 = storage.connect(":memory:")
+    post_a3 = PostMatch(conn_a3, log=lambda *_: None)
+    t_end3 = datetime(2026, 12, 10, 22, 30, 0)
+    t_sum3 = t_end3 + timedelta(seconds=150)
+    m3 = storage.insert_match(conn_a3, {
+        "ended_at": f"{t_sum3:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 7, "kills": 1, "assists": 1, "damage": 320,
+    })
+    storage.save_readings(conn_a3, m3, SOURCE_SUMMARY,
+                          {"placement": 7, "kills": 1, "assists": 1, "damage": 320},
+                          f"{t_sum3:%Y-%m-%d %H:%M:%S}")
+    post_a3.on_summary_saved(m3, {"placement": 7, "kda": (1, 1, 0), "damage": 320}, t_sum3)
+    post_a3.on_hud_final({
+        "started": t_end3 - timedelta(minutes=6),
+        "ended": t_end3,
+        "end": "eliminated",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 7, "kills": 1, "assists": 1, "participation": 2, "damage": 320, "rp_delta": 10},
+        "mates": [],
+        "modes": {"ranked"},
+        "legend": "寻血猎犬",
+        "weapons": [("r301", 0.0, 20.0)],
+    })
+    row_a3 = storage.get_match(conn_a3, m3)
+    state_a3 = (post_a3.hud is not None, row_a3["participation"], row_a3["legend"],
+                len(storage.weapon_holds_of(conn_a3, m3)))
+    conn_a3.close()
+    out[f"场景a3：同局淘汰后停留 150s 再出总结页仍正常并入 HUD（{state_a3}）"] = (
+        state_a3 == (True, 2, "寻血猎犬", 1)
+    )
+
+    # 场景 b 旧局无总结页先 on_hud_final 25 分钟后新局 on_summary_saved 先收尾旧局不污染新局
+    conn_b = storage.connect(":memory:")
+    post_b = PostMatch(conn_b, log=lambda *_: None)
+    t_old_b = datetime(2026, 12, 10, 23, 0, 0)
+    old_hud_b = {
+        "started": t_old_b - timedelta(minutes=8),
+        "ended": t_old_b,
+        "end": "squad_out",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 9, "kills": 1, "assists": 0, "participation": 2, "damage": 220, "rp_delta": -15},
+        "mates": [
+            {"slot": "hud1", "name": "OldMateB1", "legend": "命脉"},
+            {"slot": "hud2", "name": "OldMateB2", "legend": "寻血猎犬"},
+        ],
+        "modes": {"ranked"},
+        "legend": "瓦尔基里",
+        "weapons": [("flatline", 0.0, 25.0)],
+    }
+    post_b.on_hud_final(old_hud_b)
+    t_new_b = t_old_b + timedelta(minutes=25)
+    new_mid_b = storage.insert_match(conn_b, {
+        "ended_at": f"{t_new_b:%Y-%m-%d %H:%M:%S}", "mode": "pubs",
+        "placement": 3, "kills": 5, "assists": 2, "damage": 1200,
+    })
+    storage.save_readings(conn_b, new_mid_b, SOURCE_SUMMARY,
+                          {"placement": 3, "kills": 5, "assists": 2, "damage": 1200},
+                          f"{t_new_b:%Y-%m-%d %H:%M:%S}")
+    post_b.on_summary_saved(new_mid_b, {"placement": 3, "kda": (5, 2, 0), "damage": 1200}, t_new_b)
+    post_b.finish()
+    total_b = conn_b.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    new_row_b = storage.get_match(conn_b, new_mid_b)
+    new_hud_r_b = [r for r in storage.readings_of(conn_b, new_mid_b) if r["source"] == SOURCE_HUD]
+    new_mates_b = storage.teammates_of(conn_b, new_mid_b)
+    new_weapons_b = storage.weapon_holds_of(conn_b, new_mid_b)
+    old_row_b = conn_b.execute("SELECT placement, kills, participation, rp_delta, legend FROM matches "
+                               "WHERE match_id != ?", (new_mid_b,)).fetchone()
+    old_tuple_b = tuple(old_row_b) if old_row_b else None
+    state_b = (total_b, new_row_b["participation"], new_row_b["rp_delta"], new_row_b["legend"],
+               len(new_hud_r_b), len(new_mates_b), len(new_weapons_b), old_tuple_b)
+    conn_b.close()
+    out[f"场景b：无总结页旧 HUD 滞留 25 分钟后新总结页触发旧局收尾且不并入新局（{state_b}）"] = (
+        state_b == (2, None, None, None, 0, 0, 0, (9, 1, 2, -15, "瓦尔基里"))
+    )
+
+    # 场景 c InMatchWatcher 在 squad_out 超过 HUD_STALE_SECONDS 后遇新局 summary 立刻交接且 60 分钟后回大厅不重复交接
+    engine, legends = mock.Mock(), mock.Mock()
+    legends.identify.return_value = "wraith"
+    legends.name.side_effect = lambda key: {"wraith": "恶灵"}.get(key, key)
+    hud = Hud(engine, legends=legends)
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 1}
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    top = ({"squads_left": 10, "kills": 1, "assists": 0, "participation": 0, "damage": 150, "rp_delta": -20}, {},
+           {"kills", "assists", "participation"})
+    conn_c = storage.connect(":memory:")
+    post_c = PostMatch(conn_c, log=lambda *_: None)
+    post_c.player_name = "Me"
+    watcher = InMatchWatcher(hud, post_c, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0_c = datetime(2026, 12, 11, 10, 0, 0)
+    t_end_c = t0_c + timedelta(minutes=5)
+    t_same_sum_c = t_end_c + timedelta(seconds=10)
+    t_sum_c = t_end_c + timedelta(minutes=25)
+    t_lobby_c = t_sum_c + timedelta(minutes=60)
+    with mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=True), \
+            mock.patch.object(hud, "read_top", return_value=top), \
+            mock.patch.object(post_c, "on_hud_final", wraps=post_c.on_hud_final) as spy_handover, \
+            mock.patch.object(post_c, "finish", wraps=post_c.finish) as spy_finish:
+        watcher.update("match_start", frame, t0_c)
+        watcher.update(None, frame, t0_c + timedelta(seconds=10))
+        watcher.update(None, frame, t0_c + timedelta(seconds=11))
+        watcher.update("squad_out", frame, t_end_c)
+        watcher.update("summary", frame, t_same_sum_c)
+        calls_at_same_summary = spy_handover.call_count
+        done_at_same_summary = watcher.done_at
+        watcher.update("summary", frame, t_sum_c)
+        calls_at_summary = spy_handover.call_count
+        handed_ended_at = spy_handover.call_args.args[0]["ended"] if spy_handover.call_args else None
+        ending_at_summary = watcher.ending
+        done_at_summary = watcher.done_at
+        # 此处有意为之 模拟新局结算页期间偶发误认 HUD 验证 done_at 已推进不误触发 finish
+        watcher.update(None, frame, t_sum_c + timedelta(seconds=2))
+        finish_after_stray = spy_finish.call_count
+        watcher.update("lobby", frame, t_lobby_c)
+        calls_at_lobby = spy_handover.call_count
+    conn_c.close()
+    state_c = (calls_at_same_summary, done_at_same_summary == t_end_c,
+               calls_at_summary, handed_ended_at == t_end_c, ending_at_summary,
+               done_at_summary == t_sum_c, finish_after_stray, calls_at_lobby)
+    out[f"场景c：squad_out 同局 summary 不误交且不改 done_at 超窗遇新局 summary 立刻交接且 60 分钟后回 lobby 不重交（{state_c}）"] = (
+        state_c == (0, True, 1, True, None, True, 0, 1)
+    )
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1336,6 +1609,8 @@ def main():
         **own_legend_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
+        **deleted_match_guard_checks(),
+        **stale_hud_handover_checks(),
         **panel_checks(),
         **hud_mode_checks(),
         f"大厅校准：只缺一局的 RP，用差值补上（{r['fill']}）": r["fill"] == (-45, "大厅校准"),
