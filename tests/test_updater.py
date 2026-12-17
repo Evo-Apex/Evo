@@ -23,12 +23,17 @@
 """
 
 import ctypes
+import datetime
 import hashlib
 import http.server
 import io
+import ipaddress
 import json
 import os
 import shutil
+import socket
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,14 +43,21 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
 import game_detect
 import mirrorchyan
+import net_route
 import panel_app
 import storage
 import update_check
+import update_download
 import update_install
 import update_patch
 import updater
@@ -1236,6 +1248,180 @@ def module_split_checks():
     }
 
 
+def ipv4_fallback_download_checks():
+    """真实入口 update_download.fetch：单线路双栈 dl.evotracker.cn 在 IPv6 握手 RST 后回退 IPv4 下完并过 SHA-256。"""
+    def v6_loopback_ok():
+        try:
+            srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        except OSError:
+            return False
+        try:
+            srv.bind(("::1", 0))
+            srv.listen(1)
+            cli = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            try:
+                cli.settimeout(1.0)
+                cli.connect(("::1", srv.getsockname()[1]))
+                return True
+            except OSError:
+                return False
+            finally:
+                cli.close()
+        except OSError:
+            return False
+        finally:
+            srv.close()
+
+    use_v4_mapped = not v6_loopback_ok()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "dl.evotracker.cn")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    sans = [x509.DNSName("dl.evotracker.cn"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    cert_path = FOLDER / "dl-cert.pem"
+    key_path = FOLDER / "dl-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                           serialization.NoEncryption()))
+    sni_seen = []
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(str(cert_path), str(key_path))
+    server_ctx.sni_callback = lambda _sock, sni, _ctx: sni_seen.append(sni) and None
+    client_ctx = ssl.create_default_context(cafile=str(cert_path))
+
+    v6_sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    if use_v4_mapped:
+        v6_sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        v6_sock.bind(("::", 0))
+        v6_ip = "::ffff:127.0.0.1"
+    else:
+        v6_sock.bind(("::1", 0))
+        v6_ip = "::1"
+    v6_sock.listen(16)
+    v6_port = v6_sock.getsockname()[1]
+    v6_hits = [0]
+
+    def v6_loop():
+        while True:
+            try:
+                conn, _ = v6_sock.accept()
+            except OSError:
+                return
+            v6_hits[0] += 1
+            try:
+                conn.settimeout(1.0)
+                conn.recv(4096)
+            except OSError:
+                pass
+            try:
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            except OSError:
+                pass
+            conn.close()
+
+    threading.Thread(target=v6_loop, daemon=True).start()
+
+    pkg_data = package({**GOOD_FILES, "Evo/payload.bin": os.urandom(512 * 1024)}, stored=True)
+    expected_sha = hashlib.sha256(pkg_data).hexdigest()
+    Handler.files["/Evo-9.9.9-ipv4.zip"] = pkg_data
+    tls_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    tls_server.socket = server_ctx.wrap_socket(tls_server.socket, server_side=True)
+    v4_port = tls_server.server_address[1]
+    threading.Thread(target=tls_server.serve_forever, daemon=True).start()
+
+    real_socket_cls = socket.socket
+    real_getaddrinfo = socket.getaddrinfo
+    real_wrap_socket = ssl.SSLContext.wrap_socket
+    real_no_proxy = os.environ.get("no_proxy")
+
+    def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        if host != "dl.evotracker.cn":
+            return real_getaddrinfo(host, port, family, type, proto, flags)
+        entries = []
+        if family in (0, socket.AF_INET6):
+            entries.append((socket.AF_INET6, socket.SOCK_STREAM, 0, "", (v6_ip, v6_port, 0, 0)))
+        if family in (0, socket.AF_INET):
+            entries.append((socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", v4_port)))
+        if not entries:
+            raise socket.gaierror(11001, "getaddrinfo failed")
+        return entries
+
+    def dual_v6_socket(family=-1, type=-1, proto=-1, fileno=None):
+        sock = real_socket_cls(family, type, proto, fileno)
+        if fileno is None and family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        return sock
+
+    def test_wrap_socket(ctx, sock, server_side=False, do_handshake_on_connect=True,
+                         suppress_ragged_eofs=True, server_hostname=None, session=None):
+        if not server_side and ctx is not client_ctx and server_hostname == "dl.evotracker.cn":
+            ctx = client_ctx
+        return real_wrap_socket(ctx, sock, server_side=server_side,
+                                do_handshake_on_connect=do_handshake_on_connect,
+                                suppress_ragged_eofs=suppress_ragged_eofs,
+                                server_hostname=server_hostname, session=session)
+
+    part_path = FOLDER / "dl-ipv4-fallback.zip.part"
+    logs, mirrors_seen = [], []
+    ok = False
+    try:
+        if use_v4_mapped:
+            socket.socket = dual_v6_socket
+        socket.getaddrinfo = fake_getaddrinfo
+        ssl.SSLContext.wrap_socket = test_wrap_socket
+        os.environ["no_proxy"] = "127.0.0.1,localhost,dl.evotracker.cn"
+        if hasattr(net_route, "_ipv4_prefer"):
+            net_route._ipv4_prefer.clear()
+        with open(part_path, "wb") as f:
+            part = update_download.Part(f, len(pkg_data), threading.Event(), lambda _done: None)
+            try:
+                update_download.fetch(
+                    [f"https://dl.evotracker.cn:{v4_port}/Evo-9.9.9-ipv4.zip"],
+                    part,
+                    app_version="0.8.5",
+                    log=logs.append,
+                    on_mirror=mirrors_seen.append,
+                    retry_pause=0.05,
+                )
+            except OSError:
+                pass
+            ok = (
+                part.done == len(pkg_data)
+                and part.digest.hexdigest() == expected_sha
+                and v6_hits[0] == 1
+                and sni_seen == ["dl.evotracker.cn"]
+                and mirrors_seen == [False]
+                and "dl.evotracker.cn" in getattr(net_route, "_ipv4_prefer", {})
+            )
+    finally:
+        socket.socket = real_socket_cls
+        socket.getaddrinfo = real_getaddrinfo
+        ssl.SSLContext.wrap_socket = real_wrap_socket
+        if real_no_proxy is None:
+            os.environ.pop("no_proxy", None)
+        else:
+            os.environ["no_proxy"] = real_no_proxy
+        if hasattr(net_route, "_ipv4_prefer"):
+            net_route._ipv4_prefer.clear()
+        v6_sock.close()
+        tls_server.shutdown()
+        tls_server.server_close()
+        Handler.files.pop("/Evo-9.9.9-ipv4.zip", None)
+        part_path.unlink(missing_ok=True)
+    return {"单线路双栈 dl.evotracker.cn：IPv6 握手 RST 后回退 IPv4 下完并通过 SHA-256 校验": ok}
+
+
 def main():
     print("一键更新：下载、核对、安装、恢复、面板")
     server, base = start_server()
@@ -1251,6 +1437,7 @@ def main():
         checks.update(switch_checks(base))
         checks.update(mirror_checks(base))
         checks.update(patch_checks(base))
+        checks.update(ipv4_fallback_download_checks())
         checks.update(replace_checks())
         checks.update(after_checks())
         checks.update(panel_checks(base))
