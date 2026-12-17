@@ -16,8 +16,21 @@ export const STATUS_NAMES = { open: "待处理", doing: "处理中", done: "已�
 // 有人举报、还没藏、后台还没点"没问题"的都在这里等人看：该藏就藏，没问题就点"没问题"（以后再有人举报也不再进来）
 export const VIEWS = { open: "没解决的", reported: "被举报的", closed: "解决了的", hidden: "藏起来的", all: "全部" };
 export const LOG_DAYS = 30;
-const PAGE = 200;
-const LOG_CODE = /^[A-Z2-9]{6}$/;
+export const PAGE = 500;
+const LOG_CODE = /^[A-HJ-KM-NP-Z2-9]{6}$/;
+const BATCH_KEYS = new Set(["action", "ids", "status", "reply", "overwrite_reply", "dup_of", "hide"]);
+const MAX_BATCH_IDS = 50;
+const MAX_ID = 2147483647;
+const MAX_DUP_DEPTH = 32;
+const SORT_COLS = {
+  id: { expr: "id", defaultDir: "desc" },
+  kind: { expr: "kind", defaultDir: "asc" },
+  votes: { expr: "votes", defaultDir: "desc" },
+  status: { expr: "status", defaultDir: "asc" },
+  reply: { expr: "(CASE WHEN reply IS NOT NULL AND trim(reply) != '' THEN 1 ELSE 0 END)", defaultDir: "desc" },
+  time: { expr: "coalesce(updated_at, created_at)", defaultDir: "desc" },
+};
+export const FEEDBACK_SORTS = new Set(["default", ...Object.keys(SORT_COLS)]);
 
 function cleanLogCode(raw) {
   return String(raw ?? "").replace(/[\s-]+/g, "").toUpperCase();
@@ -49,8 +62,8 @@ export async function feedbackCounts(env) {
   return counts;
 }
 
-// 一个分页的反馈：没解决的按顶的人数排（多的在前），别的按最后改的时间（新的在前）。kind、q（标题、内容里找）可以筛
-export async function feedbackList(env, { view = "open", kind = "", q = "", allowLogCode = false } = {}) {
+// 按视图筛选与白名单排序返回最多 PAGE 条反馈
+export async function feedbackList(env, { view = "open", kind = "", q = "", allowLogCode = false, sort = "", dir = "" } = {}) {
   const where = [];
   const args = [];
   if (view === "open") where.push(`hidden = 0 AND status IN (${OPEN_STATUSES.map(() => "?").join(", ")})`), args.push(...OPEN_STATUSES);
@@ -70,8 +83,13 @@ export async function feedbackList(env, { view = "open", kind = "", q = "", allo
       args.push(words, words, words.replace(/^#/, ""));
     }
   }
-  const order = view === "open" ? "votes DESC, id DESC" : view === "reported" ? "reports DESC, id DESC"
-    : "coalesce(updated_at, created_at) DESC, id DESC";
+  const sortKey = Object.hasOwn(SORT_COLS, sort) ? sort : "default";
+  const spec = sortKey === "default"
+    ? { expr: view === "open" ? "votes" : view === "reported" ? "reports" : "coalesce(updated_at, created_at)", defaultDir: "desc" }
+    : SORT_COLS[sortKey];
+  const sortDir = dir === "asc" || dir === "desc" ? dir : spec.defaultDir;
+  const sqlDir = sortDir === "asc" ? "ASC" : "DESC";
+  const order = spec.expr === "id" ? `id ${sqlDir}` : `${spec.expr} ${sqlDir}, id ${sqlDir}`;
   const { results } = await db(env).prepare(
     `SELECT * FROM feedback ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order} LIMIT ${PAGE}`,
   ).bind(...args).all();
@@ -88,17 +106,63 @@ async function mustExist(env, n) {
   return row;
 }
 
-// 保存回复和状态。回复空着 = 去掉回复；回复改了才换回复人和时间。状态是"重复"时要写和第几条重复（要真有那一条、不能是自己）
+// 校验重复目标编号存在且不形成环路或指向排除集合
+export async function assertValidDupTarget(env, targetId, excludeIdsSet = new Set()) {
+  if (!Number.isSafeInteger(targetId) || targetId < 1 || targetId > MAX_ID) {
+    throw new Refuse("状态选了\"重复\"：在\"和第几条重复\"里填编号");
+  }
+  if (excludeIdsSet.has(targetId)) {
+    throw new Refuse("不能和自己重复，也不能指向本批处理的反馈");
+  }
+  const seen = new Set();
+  let cur = targetId;
+  for (let step = 0; step < MAX_DUP_DEPTH; step++) {
+    if (seen.has(cur)) {
+      throw new Refuse("重复指向形成了环，请检查后重选目标编号");
+    }
+    seen.add(cur);
+    const row = await db(env).prepare("SELECT id, status, dup_of FROM feedback WHERE id = ?").bind(cur).first();
+    if (!row) {
+      throw new Refuse(step === 0 ? `没有第 ${cur} 条，填的编号不对` : `重复指向链中的第 ${cur} 条不存在`);
+    }
+    if (row.status !== "duplicate" || row.dup_of == null) {
+      return;
+    }
+    const next = Number(row.dup_of);
+    if (!Number.isSafeInteger(next) || next < 1) {
+      throw new Refuse(`第 ${cur} 条的重复指向编号异常`);
+    }
+    if (excludeIdsSet.has(next)) {
+      throw new Refuse("重复指向链会形成闭环，不能指向自己或本批条目");
+    }
+    cur = next;
+  }
+  throw new Refuse("重复指向链超过 32 层，请指向最终主反馈");
+}
+
+function parseDupId(raw) {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_ID ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const cleaned = raw.trim().replace(/^#/, "");
+    if (!/^\d+$/.test(cleaned)) return null;
+    const n = Number(cleaned);
+    return Number.isSafeInteger(n) && n >= 1 && n <= MAX_ID ? n : null;
+  }
+  return null;
+}
+
+// 保存回复与状态 回复留空即清除回复 回复变化才更新回复人与时间 标为重复时须填写有效且不成环的目标编号
 export async function saveFeedback(env, me, n, form, now = Date.now()) {
   const row = await mustExist(env, n);
   const status = form.status ?? row.status;
   if (!STATUSES.includes(status)) throw new Refuse("状态不认识");
   let dup = null;
   if (status === "duplicate") {
-    dup = Number.parseInt(String(form.dup_of ?? "").replace(/^#/, ""), 10);
-    if (!Number.isInteger(dup) || dup < 1) throw new Refuse("状态选了\"重复\"：在\"和第几条重复\"里填编号");
-    if (dup === n) throw new Refuse("不能和自己重复");
-    if (!(await feedbackPost(env, dup))) throw new Refuse(`没有第 ${dup} 条，填的编号不对`);
+    dup = parseDupId(form.dup_of);
+    if (dup === null) throw new Refuse("状态选了\"重复\"：在\"和第几条重复\"里填编号");
+    await assertValidDupTarget(env, dup, new Set([n]));
   }
   const reply = cleanText(form.reply ?? "", REPLY_MAX, true);
   if (reply === null) throw new Refuse(`回复最多 ${REPLY_MAX} 个字`);
@@ -110,6 +174,145 @@ export async function saveFeedback(env, me, n, form, now = Date.now()) {
   ).bind(status, dup, reply || null, reply ? (replyChanged ? me.name : row.reply_by) : null,
          reply ? (replyChanged ? at : row.replied_at) : null, at, n).run();
   return true;
+}
+
+// 批量保存反馈状态与回复或批量隐藏 校验后以单次数据库 batch 原子落库
+export async function batchUpdateFeedback(env, me, payload, now = Date.now()) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Refuse("请求体必须是 JSON 对象");
+  }
+  for (const key of Object.keys(payload)) {
+    if (!BATCH_KEYS.has(key)) throw new Refuse(`不支持的字段: ${key}`);
+  }
+  const { action, ids } = payload;
+  if (action !== "save" && action !== "hide") {
+    throw new Refuse("不支持的批量操作");
+  }
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_BATCH_IDS) {
+    throw new Refuse(`ids 必须为 1 到 ${MAX_BATCH_IDS} 个编号的数组`);
+  }
+  const idSet = new Set();
+  for (const id of ids) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || id > MAX_ID) {
+      throw new Refuse("ids 中包含无效编号");
+    }
+    if (idSet.has(id)) throw new Refuse("duplicate_ids");
+    idSet.add(id);
+  }
+
+  const database = db(env);
+  let status = null;
+  let dup = null;
+  let reply = "";
+  let overwriteReply = false;
+
+  if (action === "save") {
+    if (payload.hide !== undefined) throw new Refuse("save 操作不允许传入 hide");
+    status = payload.status;
+    if (typeof status !== "string" || !STATUSES.includes(status)) {
+      throw new Refuse("状态不认识");
+    }
+    if (payload.reply !== undefined) {
+      if (typeof payload.reply !== "string") throw new Refuse("reply 必须是字符串");
+      const cleaned = cleanText(payload.reply, REPLY_MAX, true);
+      if (cleaned === null) throw new Refuse(`回复最多 ${REPLY_MAX} 个字`);
+      reply = cleaned;
+    }
+    if (payload.overwrite_reply !== undefined) {
+      if (typeof payload.overwrite_reply !== "boolean") throw new Refuse("overwrite_reply 必须是布尔值");
+      overwriteReply = payload.overwrite_reply;
+    }
+    if (status === "duplicate") {
+      dup = parseDupId(payload.dup_of);
+      if (dup === null) throw new Refuse("状态选了\"重复\"：在\"和第几条重复\"里填编号");
+      await assertValidDupTarget(env, dup, idSet);
+    } else if (payload.dup_of !== undefined && payload.dup_of !== null && payload.dup_of !== "") {
+      throw new Refuse("非重复状态不能填 dup_of");
+    }
+  } else {
+    if (payload.hide !== undefined && payload.hide !== true) {
+      throw new Refuse("批量操作仅支持隐藏，不允许批量放出");
+    }
+    if (payload.status !== undefined || payload.reply !== undefined
+        || payload.dup_of !== undefined || payload.overwrite_reply !== undefined) {
+      throw new Refuse("hide 操作不允许传入 status、reply、dup_of 或 overwrite_reply");
+    }
+  }
+
+  const placeholders = ids.map(() => "?").join(", ");
+  const { results } = await database.prepare(
+    `SELECT id, status, dup_of, reply, hidden FROM feedback WHERE id IN (${placeholders})`,
+  ).bind(...ids).all();
+  const byId = new Map(results.map((r) => [r.id, r]));
+
+  const updatedIds = [];
+  const notFound = [];
+  const preservedReply = [];
+  const at = new Date(now).toISOString();
+  const stmts = [];
+
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) {
+      notFound.push(id);
+      continue;
+    }
+    updatedIds.push(id);
+    if (action === "hide") {
+      stmts.push(database.prepare("UPDATE feedback SET hidden = 1, updated_at = ? WHERE id = ?").bind(at, id));
+      continue;
+    }
+    if (!reply) {
+      stmts.push(
+        database.prepare("UPDATE feedback SET status = ?, dup_of = ?, updated_at = ? WHERE id = ?").bind(status, dup, at, id),
+      );
+    } else if (overwriteReply) {
+      stmts.push(
+        database.prepare(
+          `UPDATE feedback
+           SET status = ?, dup_of = ?,
+               reply = ?,
+               reply_by = CASE WHEN coalesce(reply, '') != ? THEN ? ELSE reply_by END,
+               replied_at = CASE WHEN coalesce(reply, '') != ? THEN ? ELSE replied_at END,
+               updated_at = ?
+           WHERE id = ?`,
+        ).bind(status, dup, reply, reply, me.name, reply, at, at, id),
+      );
+    } else {
+      if (Boolean(row.reply && row.reply.trim())) {
+        preservedReply.push(id);
+      }
+      stmts.push(
+        database.prepare(
+          `UPDATE feedback
+           SET status = ?, dup_of = ?,
+               reply = CASE WHEN reply IS NULL OR trim(reply) = '' THEN ? ELSE reply END,
+               reply_by = CASE WHEN reply IS NULL OR trim(reply) = '' THEN ? ELSE reply_by END,
+               replied_at = CASE WHEN reply IS NULL OR trim(reply) = '' THEN ? ELSE replied_at END,
+               updated_at = ?
+           WHERE id = ?`,
+        ).bind(status, dup, reply, me.name, at, at, id),
+      );
+    }
+  }
+
+  if (stmts.length > 0) {
+    await database.batch(stmts);
+  }
+
+  return {
+    ok: true,
+    updated_ids: updatedIds,
+    skipped: {
+      not_found: notFound,
+      preserved_reply: preservedReply,
+    },
+    counts: {
+      updated: updatedIds.length,
+      not_found: notFound.length,
+      preserved_reply: preservedReply.length,
+    },
+  };
 }
 
 // 藏起来（玩家看不到）/ 放出来、没问题（同时记下"看过了，没问题"：不再进「被举报的」）
@@ -133,14 +336,32 @@ export function logExpired(row, now = Date.now()) {
   return now - Date.parse(row.created_at) > LOG_DAYS * 24 * 3600 * 1000;
 }
 
-export async function rawLogMeta(env, rawCode) {
+function parseR2Timestamp(value) {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isNaN(ms) ? Number.NaN : ms;
+  }
+  if (typeof value === "string" && value.trim()) {
+    return Date.parse(value);
+  }
+  return Number.NaN;
+}
+
+function isR2ObjectExpired(obj, now) {
+  let ts = parseR2Timestamp(obj.uploaded);
+  if (!Number.isFinite(ts) && obj.customMetadata?.received) {
+    ts = parseR2Timestamp(obj.customMetadata.received);
+  }
+  return Number.isFinite(ts) && now - ts > LOG_DAYS * 24 * 3600 * 1000;
+}
+
+export async function rawLogMeta(env, rawCode, now = Date.now()) {
   const code = normalizeLogCode(rawCode);
   if (!code || !env.LOGS) return null;
   const head = await env.LOGS.head(`${code}.zip`);
-  if (!head) return null;
-  const uploadedIso = head.uploaded instanceof Date && !Number.isNaN(head.uploaded.getTime())
-    ? head.uploaded.toISOString()
-    : "";
+  if (!head || isR2ObjectExpired(head, now)) return null;
+  const uploadedMs = parseR2Timestamp(head.uploaded);
+  const uploadedIso = Number.isFinite(uploadedMs) ? new Date(uploadedMs).toISOString() : "";
   return {
     code,
     size: head.size == null ? null : Number(head.size),
@@ -149,12 +370,12 @@ export async function rawLogMeta(env, rawCode) {
   };
 }
 
-export async function rawLogFile(env, rawCode) {
+export async function rawLogFile(env, rawCode, now = Date.now()) {
   const code = normalizeLogCode(rawCode);
-  // 此处有意为之 沿用原有 logFile 口径 依赖 R2 存储桶 30 天生命周期自动清理
   if (!code || !env.LOGS) return null;
   const object = await env.LOGS.get(`${code}.zip`);
-  return object ? { code, object } : null;
+  if (!object || isR2ObjectExpired(object, now)) return null;
+  return { code, object };
 }
 
 export async function feedbackByLogCode(env, rawCode) {
@@ -167,7 +388,7 @@ export async function feedbackByLogCode(env, rawCode) {
 }
 
 // 附带的日志：{code, object}；没附、过期了、存储桶里没有了返回 null
-export async function logFile(env, n) {
+export async function logFile(env, n, now = Date.now()) {
   const row = await feedbackPost(env, n);
-  return row?.log_code ? rawLogFile(env, row.log_code) : null;
+  return row?.log_code ? rawLogFile(env, row.log_code, now) : null;
 }

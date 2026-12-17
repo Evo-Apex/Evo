@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { hash, newToken, update } from "./auth.js";
+import { assertValidDupTarget, batchUpdateFeedback, feedbackList, normalizeLogCode, rawLogFile, rawLogMeta } from "./feedback.js";
 import { DAY, FakeBucket, check, makeBrowser } from "./testkit.mjs";
 
 class FakeD1 {
@@ -176,3 +177,80 @@ const bare = makeBrowser({ ...env, STATS: undefined }, () => now);
 bare.jar.cookie = editor.jar.cookie;
 page = await bare.get("/feedback");
 check("没绑统计数据库：说清楚", page.status === 400 && page.text.includes("没有连上统计服务器的数据库"));
+
+// ---------- 新增 31 字符短码 过期校验 环路校验 排序与批量接口单测 ----------
+check("短码正则拒绝 I L O 0 1 并接受 31 字符集",
+  normalizeLogCode("4US85I") === "" && normalizeLogCode("ABCL23") === "" && normalizeLogCode("ABCO23") === ""
+  && normalizeLogCode("ABC023") === "" && normalizeLogCode("ABC123") === "" && normalizeLogCode("k7q-2f9") === "K7Q2F9");
+
+// 日志 30 天主动过期校验 同时覆盖 Date 型 uploaded 与字符串型 uploaded 以及 customMetadata received 与非法日期边界
+await logs.put("EXP33A.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]));
+logs.objects.get("EXP33A.zip").uploaded = new Date(now - 31 * DAY);
+await logs.put("EXP33B.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 2]), {
+  customMetadata: { version: "0.8.4", received: iso(now - 31 * DAY) },
+});
+logs.objects.get("EXP33B.zip").uploaded = undefined;
+await logs.put("EXP33C.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 4]));
+logs.objects.get("EXP33C.zip").uploaded = iso(now - 31 * DAY);
+await logs.put("EXP33D.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 5]), {
+  customMetadata: { version: "0.8.4", received: iso(now - 31 * DAY) },
+});
+logs.objects.get("EXP33D.zip").uploaded = "not-a-date";
+await logs.put("FRSH33.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 3]));
+logs.objects.get("FRSH33.zip").uploaded = iso(now - 5 * DAY);
+check("超过 30 天日志元数据与文件均返回 null",
+  (await rawLogMeta(env, "EXP33A", now)) === null && (await rawLogFile(env, "EXP33A", now)) === null
+  && (await rawLogMeta(env, "EXP33B", now)) === null && (await rawLogFile(env, "EXP33B", now)) === null
+  && (await rawLogMeta(env, "EXP33C", now)) === null && (await rawLogFile(env, "EXP33C", now)) === null
+  && (await rawLogMeta(env, "EXP33D", now)) === null && (await rawLogFile(env, "EXP33D", now)) === null
+  && (await rawLogMeta(env, "FRSH33", now))?.received === iso(now - 5 * DAY)
+  && (await rawLogFile(env, "FRSH33", now))?.code === "FRSH33");
+
+// saveFeedback 重复指向成环校验
+add(10, "bug", "环路起点", { status: "open", votes: 3 });
+add(11, "bug", "环路中间", { status: "open", votes: 8 });
+await editor.post("/feedback/10/save", { status: "duplicate", dup_of: "11" });
+page = await editor.post("/feedback/11/save", { status: "duplicate", dup_of: "10" });
+check("saveFeedback 拒绝 A 指向 B 再指回 A 的环路",
+  page.status === 400 && stats.rows("SELECT status, dup_of FROM feedback WHERE id = 11")[0].status === "open");
+
+// 超过 32 层重复链拒绝校验
+for (let k = 100; k <= 132; k++) {
+  add(k, "bug", `链节点${k}`, { status: k === 100 ? "open" : "duplicate" });
+  if (k > 100) stats.run("UPDATE feedback SET dup_of = ? WHERE id = ?", k - 1, k);
+}
+let deepChainRejected = false;
+try {
+  await assertValidDupTarget(env, 132, new Set([133]));
+} catch (err) {
+  deepChainRejected = err.message.includes("32");
+}
+check("dup_of 超过 32 层链路校验拒绝", deepChainRejected);
+
+// feedbackList 白名单排序与非白名单回退
+const sortedByIdAsc = await feedbackList(env, { view: "all", sort: "id", dir: "asc" });
+const sortedByIdDesc = await feedbackList(env, { view: "all", sort: "id", dir: "desc" });
+const sortedFallback = await feedbackList(env, { view: "open", sort: "invalid;DROP TABLE feedback", dir: "sideways" });
+check("feedbackList 白名单排序与非法值安全回退",
+  sortedByIdAsc[0].id < sortedByIdAsc[sortedByIdAsc.length - 1].id
+  && sortedByIdDesc[0].id > sortedByIdDesc[sortedByIdDesc.length - 1].id
+  && sortedFallback.length > 0 && sortedFallback[0].votes >= sortedFallback[sortedFallback.length - 1].votes);
+
+// batchUpdateFeedback 基础单元校验
+add(20, "idea", "批量一", { status: "open", votes: 2 });
+add(21, "idea", "批量二", { status: "open", votes: 6 });
+stats.run("UPDATE feedback SET reply = ?, reply_by = ?, replied_at = ? WHERE id = 20", "原回复", "老王", iso(now - DAY));
+const batchRes = await batchUpdateFeedback(env, { name: "小李" }, {
+  action: "save",
+  ids: [20, 21, 9999],
+  status: "done",
+  reply: "统一处理",
+  overwrite_reply: false,
+}, now);
+const r20 = stats.rows("SELECT * FROM feedback WHERE id = 20")[0];
+const r21 = stats.rows("SELECT * FROM feedback WHERE id = 21")[0];
+check("batchUpdateFeedback 原子保留已有回复并填充空回复且统计 not_found",
+  batchRes.ok === true && batchRes.counts.updated === 2 && batchRes.counts.not_found === 1 && batchRes.counts.preserved_reply === 1
+  && batchRes.skipped.not_found[0] === 9999 && batchRes.skipped.preserved_reply[0] === 20
+  && r20.status === "done" && r20.reply === "原回复" && r20.reply_by === "老王"
+  && r21.status === "done" && r21.reply === "统一处理" && r21.reply_by === "小李");
