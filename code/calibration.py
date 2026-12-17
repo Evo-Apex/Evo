@@ -342,7 +342,7 @@ def _fill_last_rank(conn, reading, games, previous, log):
         return
     last = games[-1]
     if last["rank_tier"] is not None or not _ranked(last):
-        return  # 已有段位 或非排位及模式未知且无 RP 的局 不补段位
+        return  # 已有段位 非排位局 或模式未知且无 RP 均不补段位
     if previous and previous[-1]["read_at"] >= last["ended_at"]:
         return  # 这一局之后已经回过大厅了，那次才是它结束后的段位
     if seasons.of(last["ended_at"]) != seasons.of(reading["read_at"]):
