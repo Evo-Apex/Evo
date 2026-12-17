@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import track_inflight_waiters
 
 import app_settings
 import panel_app
@@ -290,11 +291,12 @@ def checks():
             lock_free = predator_line._lock.acquire(blocking=False)
             if lock_free:
                 predator_line._lock.release()
+            joined = track_inflight_waiters(predator_line._inflight, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(predator_line.fetch()))
                 t.start()
                 threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in threads:
@@ -319,22 +321,24 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
+            joined = track_inflight_waiters(predator_line._inflight, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(predator_line.fetch()))
                 t.start()
                 err_threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in err_threads:
             t.join(5)
         Handler.entered = Handler.release = None
         Handler.status = 200
+    saved_after_err = predator_line.CACHE_PATH.read_text(encoding="utf-8")
     recovered = predator_line.fetch()
     out["并发异常不死锁、不覆盖有效缓存且后续刷新正常恢复"] = (
         all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
         and len(err_results) == 4 and all(r["ok"] is False and "503" in r["error"] for r in err_results)
-        and predator_line.CACHE_PATH.read_text(encoding="utf-8") == saved_before and recovered == {"ok": True, "error": None})
+        and saved_after_err == saved_before and recovered == {"ok": True, "error": None})
 
     # ---- 不要了、设置页的开关 ----
     settings = client.get("/settings").get_data(as_text=True)
