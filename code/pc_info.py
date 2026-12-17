@@ -220,6 +220,12 @@ def _user32():
         dll.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
         dll.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, _MONITORENUMPROC, wintypes.LPARAM]
         dll.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        dll.EnumDisplaySettingsW.restype = wintypes.BOOL
+        dll.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
+        set_dpi = getattr(dll, "SetThreadDpiAwarenessContext", None)
+        if set_dpi is not None:
+            set_dpi.restype = ctypes.c_void_p
+            set_dpi.argtypes = [ctypes.c_void_p]
         _user32_dll = dll
     return _user32_dll
 
@@ -289,11 +295,30 @@ def monitors():
         scale = round(dpi_x.value / 96 * 100) if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x),
                                                                         ctypes.byref(dpi_y)) == 0 else None
         r = info.rcMonitor
-        found.append({"device": info.szDevice, "rect": [r.left, r.top, r.right, r.bottom],
+        rect = [r.left, r.top, r.right, r.bottom]
+        mode = _DEVMODEW()
+        mode.dmSize = ctypes.sizeof(mode)
+        if user32.EnumDisplaySettingsW(info.szDevice, -1, ctypes.byref(mode)):
+            if mode.dmPelsWidth > 0 and mode.dmPelsHeight > 0:
+                left = int(mode.dmPositionX) if (mode.dmFields & 0x20) else r.left
+                top = int(mode.dmPositionY) if (mode.dmFields & 0x20) else r.top
+                rect = [left, top, left + int(mode.dmPelsWidth), top + int(mode.dmPelsHeight)]
+        found.append({"device": info.szDevice, "rect": rect,
                       "primary": bool(info.dwFlags & 1), "scale": scale})
         return True
 
-    user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(callback), 0)
+    set_dpi = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    old_dpi = None
+    if set_dpi is not None:
+        try:
+            old_dpi = set_dpi(ctypes.c_void_p(-4))
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            old_dpi = None
+    try:
+        user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(callback), 0)
+    finally:
+        if old_dpi and set_dpi is not None:
+            set_dpi(old_dpi)
     try:
         extra = display_paths()
     except OSError:

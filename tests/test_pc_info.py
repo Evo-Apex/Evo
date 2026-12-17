@@ -4,8 +4,10 @@
 """
 
 import ast
+import ctypes
 import sys
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹与 sys.path）
 
@@ -127,10 +129,85 @@ def windows_live_checks():
     }
 
 
+def dpi_physical_checks():
+    """monitors() 必须切到 Per-Monitor V2 并在 finally 恢复，且通过 EnumDisplaySettingsW 获取物理尺寸。"""
+    dpi_log = []
+    old_ctx = ctypes.c_void_p(99)
+
+    class FakeUser32:
+        def SetThreadDpiAwarenessContext(self, ctx):
+            dpi_log.append(ctypes.cast(ctx, ctypes.c_void_p).value)
+            return old_ctx
+
+        def EnumDisplayMonitors(self, _hdc, _clip, cb, data):
+            cb(ctypes.c_void_p(1), None, None, data)
+            return 1
+
+        def GetMonitorInfoW(self, _hmon, info_ptr):
+            info = ctypes.cast(info_ptr, ctypes.POINTER(pc_info._MONITORINFOEXW)).contents
+            info.szDevice = r"\\.\DISPLAY1"
+            info.dwFlags = 1
+            info.rcMonitor.left, info.rcMonitor.top = 0, 0
+            info.rcMonitor.right, info.rcMonitor.bottom = 3200, 1800  # 模拟系统 DPI 锁存导致的虚高尺寸
+            return 1
+
+        def EnumDisplaySettingsW(self, _dev, _num, mode_ptr):
+            mode = ctypes.cast(mode_ptr, ctypes.POINTER(pc_info._DEVMODEW)).contents
+            mode.dmFields = 0x20
+            mode.dmPositionX, mode.dmPositionY = 0, 0
+            mode.dmPelsWidth, mode.dmPelsHeight = 2560, 1440
+            return 1
+
+    fake_shcore = mock.Mock()
+    fake_shcore.GetDpiForMonitor.return_value = 1
+
+    with (mock.patch.object(pc_info, "_user32", return_value=FakeUser32()),
+          mock.patch.object(pc_info, "display_paths", return_value={}),
+          mock.patch("ctypes.WinDLL", return_value=fake_shcore)):
+        mons = pc_info.monitors()
+
+    assert len(mons) == 1, mons
+    assert mons[0]["rect"] == [0, 0, 2560, 1440], ("应采用 EnumDisplaySettingsW 的物理像素尺寸", mons)
+    assert dpi_log == [ctypes.c_void_p(-4).value, 99], ("应先设 Per-Monitor V2 再恢复原上下文", dpi_log)
+    assert "2560×1440" in pc_info.format_monitor_line(1, mons[0])
+
+    class NoDpiUser32(FakeUser32):
+        SetThreadDpiAwarenessContext = None
+
+        def EnumDisplayMonitors(self, _hdc, _clip, cb, data):
+            raise RuntimeError("boom")
+
+    class RestoreCheckUser32(FakeUser32):
+        def EnumDisplayMonitors(self, _hdc, _clip, cb, data):
+            raise RuntimeError("boom")
+
+    dpi_log.clear()
+    try:
+        with (mock.patch.object(pc_info, "_user32", return_value=RestoreCheckUser32()),
+              mock.patch("ctypes.WinDLL", return_value=fake_shcore)):
+            pc_info.monitors()
+    except RuntimeError:
+        pass
+    assert dpi_log == [ctypes.c_void_p(-4).value, 99], ("异常时也应恢复 DPI 上下文", dpi_log)
+
+    with (mock.patch.object(pc_info, "_user32", return_value=NoDpiUser32()),
+          mock.patch("ctypes.WinDLL", return_value=fake_shcore)):
+        try:
+            pc_info.monitors()
+        except RuntimeError:
+            pass
+
+    return {
+        "pc_info.monitors 使用 Per-Monitor V2 并按 EnumDisplaySettingsW 修正物理矩形": True,
+        "pc_info.monitors 异常恢复与无 SetThreadDpiAwarenessContext 时安全回退": True,
+    }
+
+
 def main():
     checks = {}
     checks.update(ast_checks())
     checks.update(format_checks())
+    checks.update(dpi_physical_checks())
     checks.update(windows_live_checks())
     print("pc_info 与 tester_info 单点收口测试")
     return report(checks)

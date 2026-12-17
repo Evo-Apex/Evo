@@ -18,12 +18,16 @@ import logging
 import subprocess
 import sys
 import time
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+import app_settings  # noqa: E402
 import evo_app  # noqa: E402
 import game_window  # noqa: E402
 import panel_app  # noqa: E402
+import panel_common  # noqa: E402
+import panel_recordings  # noqa: E402
 import storage  # noqa: E402
 from recorder import find_window  # noqa: E402
 
@@ -246,6 +250,79 @@ def panel_checks(out):
         and api_off == QUIET and api_small["windowed"] is True and "1600×900" in api_small["windowed_hint"])
 
 
+def resolution_checks(out):
+    dpi_calls = []
+    real_ctx = game_window.physical_pixels
+
+    def tracked_ctx():
+        dpi_calls.append("enter")
+        return real_ctx()
+
+    with (mock.patch.object(game_window, "physical_pixels", side_effect=tracked_ctx),
+          mock.patch.object(game_window, "primary_monitor", return_value={"primary": True, "size": (2560, 1440), "rect": (0, 0, 2560, 1440)}),
+          mock.patch.object(game_window._user32, "GetSystemMetrics", return_value=3200) as metrics_mock):
+        got = game_window.detected_screen_size()
+    out["detected_screen_size 走 Per-Monitor V2 与主显示器物理分辨率，不受 GetSystemMetrics 缩放锁存影响"] = (
+        got == (2560, 1440) and dpi_calls == ["enter"] and not metrics_mock.called)
+
+    def fake_enum(_dev, _mode_num, devmode_ptr):
+        mode = ctypes.cast(devmode_ptr, ctypes.POINTER(game_window.DEVMODEW)).contents
+        mode.dmPelsWidth = 2560
+        mode.dmPelsHeight = 1440
+        return 1
+
+    with (mock.patch.object(game_window, "primary_monitor", return_value=None),
+          mock.patch.object(game_window._user32, "EnumDisplaySettingsW", side_effect=fake_enum)):
+        fallback = game_window.detected_screen_size()
+    with (mock.patch.object(game_window, "primary_monitor", return_value={"primary": True, "size": None, "rect": (0, 0, 0, 0)}),
+          mock.patch.object(game_window._user32, "EnumDisplaySettingsW", return_value=0)):
+        missing = game_window.detected_screen_size()
+    out["detected_screen_size 主显示器读不到时回退 EnumDisplaySettingsW，全失败返回 None"] = (
+        fallback == (2560, 1440) and missing is None)
+
+    valid = {
+        "x": game_window.parse_resolution("2560x1440"),
+        "mul": game_window.parse_resolution("2560×1440"),
+        "space": game_window.parse_resolution(" 2560 × 1440 "),
+        "list": game_window.parse_resolution([1920, 1080]),
+        "tuple": game_window.parse_resolution((3840, 2160)),
+    }
+    invalid = [game_window.parse_resolution(v) for v in (
+        True, False, [True, 1080], ["2560", "1440"], "639x1080", "15361x1080", "2560x639", "2560x15361", "auto", "", None, 123)]
+    out[f"parse_resolution 支持文本/列表/元组并拒绝非法类型与越界值（{valid}）"] = (
+        valid == {"x": (2560, 1440), "mul": (2560, 1440), "space": (2560, 1440), "list": (1920, 1080), "tuple": (3840, 2160)}
+        and all(v is None for v in invalid))
+
+    prev = app_settings.get(game_window.RESOLUTION_KEY)
+    try:
+        app_settings.set_value(game_window.RESOLUTION_KEY, "1920 × 1080")
+        manual_choice = game_window.resolution_choice()
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[]),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=None),
+              panel_app.app.test_request_context()):
+            manual_size = panel_common.screen_size()
+            manual_est = panel_recordings.settings_view()["estimates"]["native|60|standard|h264"]
+        app_settings.set_value(game_window.RESOLUTION_KEY, "bad-value")
+        corrupt_choice = game_window.resolution_choice()
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[]),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=None),
+              panel_app.app.test_request_context()):
+            auto_size = panel_common.screen_size()
+            auto_est = panel_recordings.settings_view()["estimates"]["native|60|standard|h264"]
+        app_settings.set_value(game_window.RESOLUTION_KEY, [True, 1080])
+        bool_choice = game_window.resolution_choice()
+        out["panel_common.screen_size 与录像原画面估算优先手动设置，损坏或 auto 时回退实时检测"] = (
+            manual_choice == "1920x1080" and manual_size == (1920, 1080) and "1920 × 1080" in manual_est
+            and corrupt_choice == "auto" and bool_choice == "auto"
+            and auto_size == (2560, 1440) and "2560 × 1440" in auto_est)
+    finally:
+        app_settings.set_value(game_window.RESOLUTION_KEY, prev)
+
+
 def main():
     print("Apex 的窗口开在哪块显示器上、有没有铺满（真的问 Windows、提示条那句话、窗口模式、日志、托盘程序、总览页）")
     db = panel_app.app.config["DB"]
@@ -261,6 +338,7 @@ def main():
         watch_checks(out)
         tray_checks(out)
         panel_checks(out)
+        resolution_checks(out)
     finally:
         panel_app.app.config["DB"] = db
     return report(out)
