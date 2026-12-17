@@ -35,10 +35,8 @@ import cv2  # noqa: E402
 
 import app_settings  # noqa: E402
 import capture  # noqa: E402
-import game_window  # noqa: E402
 import live_collect  # noqa: E402
 import panel_app  # noqa: E402
-import panel_settings  # noqa: E402
 import recorder  # noqa: E402
 import storage  # noqa: E402
 import wgc_capture  # noqa: E402
@@ -135,17 +133,16 @@ def rules_checks():
 
 
 def choice_checks():
-    """设置页的截屏方式：按系统版本给默认值；选了只抓窗口才只抓；记录中途改了几秒内换过去。"""
+    """设置页的截屏方式：默认截整个屏幕；选了只抓窗口才只抓；记录中途改了几秒内换过去。"""
     out = {}
-    expected_default = game_window.default_capture_choice()
     default = wgc_capture.choice()
     app_settings.set_value(wgc_capture.SETTING_KEY, "window")
     picked = wgc_capture.choice()
     app_settings.set_value(wgc_capture.SETTING_KEY, "乱写的")
     bogus = wgc_capture.choice()
     app_settings.set_value(wgc_capture.SETTING_KEY, wgc_capture.SCREEN)
-    out[f"设置：没选过和不认识的回退系统默认，选了只抓窗口是只抓窗口（{default}、{picked}、{bogus}，默认 {expected_default}）"] = (
-        default == bogus == expected_default and picked == "window")
+    out[f"设置：没选过是截整个屏幕，选了只抓窗口是只抓窗口，不认识的当截整个屏幕（{default}、{picked}、{bogus}）"] = (
+        default == bogus == "screen" and picked == "window")
 
     window = [111]
     opened = len(FakeWindowCamera.opened)
@@ -212,12 +209,9 @@ def choice_checks():
     def broken():
         raise OSError("测试：设置文件读不了")
 
-    cam_old, _, clock_old, _ = make([111], build=22631, prefer=broken)
-    tick(cam_old, clock_old, seconds=6)
-    cam_24h2, _, clock_24h2, _ = make([111], build=26200, prefer=broken)
-    tick(cam_24h2, clock_24h2, seconds=6)
-    out["读设置出错：按系统版本回退默认策略，之后读不了也照旧，不报错"] = (
-        cam_old.method == "dxcam" and cam_24h2.method == "wgc")
+    cam, logs, clock, screens = make([111], prefer=broken)
+    tick(cam, clock, seconds=6)
+    out["读设置出错：当作截整个屏幕，之后读不了也照旧，不报错"] = cam.method == "dxcam"
 
     cam, logs, clock, screens = make([111], prefer="screen")
     opened = len(FakeWindowCamera.opened)
@@ -333,16 +327,16 @@ def camera_checks():
     tick(cam, clock, times=200)  # 60 秒没有新画面，Apex 不在前台（切出去、最小化）
     away = cam.method
     front[0] = True
-    tick(cam, clock, times=20)  # 回到前台 6 秒
+    tick(cam, clock, times=50)  # 回到前台 15 秒
     back = cam.method
-    tick(cam, clock, times=30)
-    out[f"切出去时没有新画面不算；回到前台 8 秒还是没有：退回截整个屏幕、不再用（{logs[-1]}）"] = (
+    tick(cam, clock, times=50)
+    out[f"切出去时没有新画面不算；回到前台 20 秒还是没有：退回截整个屏幕、不再用（{logs[-1]}）"] = (
         away == "wgc" and back == "wgc" and cam.method == "dxcam" and cam.blocked
-        and "已经 8 秒没截到画面（Apex 一直在前台，可能是独占全屏），改成截整个主显示器（dxcam），这次记录不再用只抓窗口" in logs[-1])
+        and "已经 20 秒没截到画面（Apex 一直在前台，可能是独占全屏），改成截整个主显示器（dxcam），这次记录不再用只抓窗口" in logs[-1])
 
-    cam, logs, clock, screens = make([111], frames=[GOOD] + [DARK] * 30 + [GOOD] * 5)
-    tick(cam, clock, times=40)
-    out["全黑一会儿（约 9 秒加载）又有画面：照旧只抓窗口"] = cam.method == "wgc"
+    cam, logs, clock, screens = make([111], frames=[GOOD] + [DARK] * 100 + [GOOD] * 5)
+    tick(cam, clock, times=110)
+    out["全黑一会儿（30 秒以内，比如加载）又有画面：照旧只抓窗口"] = cam.method == "wgc"
 
     cam, logs, clock, screens = make([111])
     cam.reset("对局中很久没看到游戏")
@@ -687,78 +681,41 @@ def module_split_checks():
     }
 
 
-def default_choice_contract_checks():
-    """契约测试：Win11 24H2+ 默认 WGC 窗口采集，旧版默认整屏，显式保存的 screen 不被覆盖。"""
-    out = {}
-    had_key = wgc_capture.SETTING_KEY in app_settings.load()
-    prev = app_settings.get(wgc_capture.SETTING_KEY)
-    try:
-        app_settings.remove(wgc_capture.SETTING_KEY)
-        v24 = panel_settings.capture_view(build=26100)
-        v23 = panel_settings.capture_view(build=22631)
-        v10 = panel_settings.capture_view(build=19045)
-        out["契约：未配置时 Win11 24H2+ 默认 window、Win11 23H2 与 Win10 默认 screen 且设置页一致"] = (
-            game_window.WGC_DEFAULT_BUILD == 26100
-            and game_window.capture_choice(build=26100) == "window"
-            and wgc_capture.choice(build=26100) == "window"
-            and v24["choice"] == "window" and v24["default"] == "window" and v24["window_ok"] is True
-            and game_window.capture_choice(build=22631) == "screen"
-            and wgc_capture.choice(build=22631) == "screen"
-            and v23["choice"] == "screen" and v23["default"] == "screen" and v23["window_ok"] is True
-            and game_window.capture_choice(build=19045) == "screen"
-            and wgc_capture.choice(build=19045) == "screen"
-            and v10["choice"] == "screen" and v10["default"] == "screen" and v10["window_ok"] is False
-        )
-        app_settings.set_value(wgc_capture.SETTING_KEY, game_window.CAPTURE_SCREEN)
-        v24_saved = panel_settings.capture_view(build=26100)
-        out["契约：Win11 24H2+ 显式保存 screen 后不被默认策略覆盖"] = (
-            game_window.capture_choice(build=26100) == "screen"
-            and wgc_capture.choice(build=26100) == "screen"
-            and v24_saved["choice"] == "screen" and v24_saved["default"] == "window"
-        )
-    finally:
-        if had_key:
-            app_settings.set_value(wgc_capture.SETTING_KEY, prev)
-        else:
-            app_settings.remove(wgc_capture.SETTING_KEY)
-    return out
-
-
 def wgc_tuning_contract_checks():
-    """契约测试：WGC 限频 250ms 对齐主循环采样，前台无帧超过 8 秒快速回退至 dxcam 并记日志。"""
+    """契约测试：WGC 限频 250ms 对齐主循环采样，且保持 20 秒无帧回退阈值（前台 8–20 秒内恢复不回退）。"""
     import inspect
 
     out = {}
     default_ms = inspect.signature(wgc_winrt.WgcWindowCamera.__init__).parameters["min_update_ms"].default
-    out["契约：WGC 限频调整为 250ms 且复用 WGC_DEFAULT_BUILD 保持导出兼容"] = (
+    out["契约：WGC 限频调整为 250ms（Win11 24H2+ 生效）且保持 INTERVAL_BUILD 与 FRESH_WAIT 不变"] = (
         wgc_winrt.MIN_UPDATE_MS == 250
         and wgc_capture.MIN_UPDATE_MS == 250
         and default_ms == 250
         and int(default_ms * 10000) == 2500000
         and wgc_winrt.INTERVAL_BUILD == 26100
-        and wgc_winrt.INTERVAL_BUILD == game_window.WGC_DEFAULT_BUILD
         and wgc_winrt.FRESH_WAIT == 0.05
     )
 
-    cam, logs, clock, screens = make([111], build=26100, frames=[GOOD] + [None] * 100, front=lambda: True)
+    cam, _, clock, screens = make([111], build=26100, frames=[GOOD] + [None] * 50 + [GOOD] * 5, front=lambda: True)
     tick(cam, clock, times=1)
-    tick(cam, clock, times=30)
-    before = cam.method
-    tick(cam, clock, times=20)
-    out[f"契约：前台无帧超过 NO_FRAME_SECONDS=8 秒自动回退 dxcam 并记录日志（{logs[-1]}）"] = (
-        wgc_capture.GameCamera.NO_FRAME_SECONDS == 8
-        and before == "wgc"
-        and cam.method == "dxcam"
-        and cam.blocked is not None
-        and "已经 8 秒没截到画面（Apex 一直在前台，可能是独占全屏），改成截整个主显示器（dxcam），这次记录不再用只抓窗口" in logs[-1]
+    tick(cam, clock, times=50)  # 前台连续 15 秒无新画面 位于 8–20 秒区间内
+    mid_method, mid_blocked = cam.method, cam.blocked
+    tick(cam, clock, times=5)  # 画面正常恢复
+    out["契约：NO_FRAME_SECONDS 保持 20 秒，前台 8–20 秒内画面正常恢复不应回退"] = (
+        wgc_capture.GameCamera.NO_FRAME_SECONDS == 20
+        and mid_method == "wgc"
+        and mid_blocked is None
+        and cam.method == "wgc"
+        and cam.blocked is None
+        and cam.front_since is None
+        and screens == []
     )
     return out
 
 
 def main():
-    print("截屏方式（wgc_capture.py）：Win11 24H2+ 默认只抓窗口、旧版默认截整个屏幕；只抓窗口什么时候退回；很久没看到游戏时重建截屏对象")
-    checks = {**module_split_checks(), **rules_checks(), **default_choice_contract_checks(), **wgc_tuning_contract_checks(),
-              **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
+    print("截屏方式（wgc_capture.py）：默认截整个屏幕、可选只抓窗口；只抓窗口什么时候退回；很久没看到游戏时重建截屏对象")
+    checks = {**module_split_checks(), **rules_checks(), **wgc_tuning_contract_checks(), **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
               **no_game_checks(),
               **slow_frame_checks(), **dxcam_log_checks(),
               **collect_threads_checks(), **real_checks()}

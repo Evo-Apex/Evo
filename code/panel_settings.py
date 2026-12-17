@@ -189,15 +189,13 @@ def aspect_view():
 CAPTURE_NAMES = {game_window.CAPTURE_SCREEN: "截整个屏幕", game_window.CAPTURE_WINDOW: "只抓 Apex 的窗口"}
 
 
-def capture_view(build=None):
-    """设置页"截屏方式"（见 wgc_capture.GameCamera）：选了哪种与系统推荐默认值；Windows 10 上只抓窗口有关不掉的黄框，
+def capture_view():
+    """设置页"截屏方式"（2026-12-02 用户定的，见 wgc_capture.GameCamera）：选了哪种；Windows 10 上只抓窗口有关不掉的黄框，
     不能选（recorder.window_capture_has_border，和录像一样），记录程序那时照样截整个屏幕，页面上也显示截整个屏幕。"""
-    has_border = recorder.window_capture_has_border() if build is None else recorder.window_capture_has_border(build)
-    window_ok = not has_border
-    default = game_window.default_capture_choice(build) if window_ok else game_window.CAPTURE_SCREEN
-    choice = game_window.capture_choice(build) if window_ok else game_window.CAPTURE_SCREEN
-    return {"choice": choice, "default": default, "screen": game_window.CAPTURE_SCREEN,
-            "window": game_window.CAPTURE_WINDOW, "window_ok": window_ok}
+    window_ok = not recorder.window_capture_has_border()
+    choice = game_window.capture_choice() if window_ok else game_window.CAPTURE_SCREEN
+    return {"choice": choice, "screen": game_window.CAPTURE_SCREEN, "window": game_window.CAPTURE_WINDOW,
+            "window_ok": window_ok}
 
 
 def language_view():

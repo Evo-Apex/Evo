@@ -103,9 +103,9 @@ def supported(build=None):
     return True, None
 
 
-def choice(build=None):
-    """设置页选的截屏方式：已有配置按配置，未配置时按系统版本返回默认策略（game_window.capture_choice）。"""
-    return game_window.capture_choice(build)
+def choice():
+    """设置页选的截屏方式：SCREEN（默认）或 WINDOW（game_window.capture_choice）。"""
+    return game_window.capture_choice()
 
 
 def game_window_handle():
@@ -131,15 +131,14 @@ class GameCamera:
     prefer、find_window、in_front、clock、build、open_window、open_screen：测试换成假的。"""
 
     CHECK_SECONDS = 5  # 每隔几秒看一眼设置和 Apex 的窗口：截屏方式改了；只抓窗口时窗口换了、没了、出来了
-    NO_FRAME_SECONDS = 8  # 只抓窗口时 Apex 在前台却这么久无有效新画面 这次记录不再用
+    NO_FRAME_SECONDS = 20  # 只抓窗口时，Apex 在前台、却这么久没有一张像样的新画面（没有新画面或全黑）：这次记录不再用
     MAX_FAILURES = 3  # 只抓窗口出错这么多次：这次记录不再用
     SCREEN_ERROR_SECONDS = 5  # 截整个屏幕时 dxcam 这么久每张都出错：先重建一次，还是这样就这次记录改用 mss
 
     def __init__(self, log, restart=True, prefer=None, find_window=None, in_front=None, clock=time.monotonic,
                  build=None, open_window=None, open_screen=None, open_mss=None):
         self.log, self.restart, self.clock = log, restart, clock
-        self._default_choice = game_window.default_capture_choice(build)
-        self.prefer = prefer or (choice if build is None else (lambda: choice(build)))
+        self.prefer = prefer or choice
         self.find_window = find_window or game_window_handle
         self.in_front = in_front or _game_in_front
         self.open_window = open_window or WgcWindowCamera
@@ -159,7 +158,7 @@ class GameCamera:
         self.dark = None  # 刚交出去的那张是不是全黑（算过一次就留着，capture.FreshFrames 直接用，不再扫第二遍）
         self.front_since = self.next_front_check = None  # 没有像样的画面时：Apex 从什么时候起一直在前台
         self.used = set()  # 这次记录用过哪些截法（"本次记录"一行写）
-        self.want = self._default_choice
+        self.want = DEFAULT
         self.want = self._ask()  # 设置页选的截屏方式
         self.next_check = clock() + self.CHECK_SECONDS
         if self.want == WINDOW:
@@ -178,7 +177,7 @@ class GameCamera:
             value = self.prefer()
         except Exception:  # noqa: BLE001 读设置出什么错都不能让截屏停下
             return self.want
-        return value if value in CHOICES else self._default_choice
+        return value if value in CHOICES else DEFAULT
 
     def _apply_choice(self):
         """记录中途设置页改了截屏方式：换过去，写一行日志。"""
