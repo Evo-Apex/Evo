@@ -25,11 +25,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 from decimal import Decimal, InvalidOperation
 
 import app_settings
 import net_route
+import single_flight
 import storage
 from paths import DB_PATH
 
@@ -45,7 +45,7 @@ AMOUNT_MAX = Decimal("100000000")  # 一笔最多一亿元：再大就是填错�
 KINDS = {"in": "收入", "out": "支出"}
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _lock = threading.Lock()
-_inflight = None
+_flight = single_flight.SingleFlight(_lock)
 
 
 def enabled():
@@ -146,7 +146,6 @@ def get(allowed=True, force=False, now=None):
     """打开设置页时调用。allowed：这次能不能联网（开着自动检查，或者玩家点了"读取"）；force：不管 FRESH，重新读。
     返回 {"data": clean() 的（没有是 None）, "fetched": data 是什么时候读的（秒）, "ok": 是不是这次读到的,
     "error": 没读到的原因, "missing": 线上没有这个文件, "off": 开关关着、这次没联网}。"""
-    global _inflight
     now = time.time() if now is None else now
     result = {"data": None, "fetched": None, "ok": False, "error": None, "missing": False, "off": False}
     saved = cached()
@@ -156,59 +155,29 @@ def get(allowed=True, force=False, now=None):
         return {**result, "off": True}
     if saved and not force and 0 <= now - saved["fetched"] < FRESH:
         return {**result, "ok": True}
-    with _lock:
-        flight = _inflight
-        leader = flight is None
-        if leader:
-            # 此处有意为之 锁内仅登记在途槽位并立即放锁
-            flight = {"event": threading.Event(), "result": None}
-            _inflight = flight
-    if not leader:
-        flight["event"].wait()
-        return dict(flight["result"])
-    outcome = None
-    temp = None
+    return _flight.run(lambda: _get(result, now), lambda error: {**result, "error": error})
+
+
+def _get(result, now):
     try:
-        try:
-            raw = _download()
-            data = clean(raw)
-            if data is None:
-                raise ValueError("格式不对")
-        except Missing:
-            forget()
-            outcome = {**result, "data": None, "fetched": None, "missing": True}
-            return dict(outcome)
-        except urllib.error.HTTPError as e:
-            outcome = {**result, "error": f"服务器回了 HTTP {e.code}"}
-            return dict(outcome)
-        except (ValueError, UnicodeDecodeError):
-            outcome = {**result, "error": "文件的格式不对"}
-            return dict(outcome)
-        except OSError as e:
-            outcome = {**result, "error": f"连不上（{net_route.describe(e)}）"}
-            return dict(outcome)
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_name(f"{CACHE_PATH.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-        temp.write_text(json.dumps({"fetched": now, "data": raw}, ensure_ascii=False, separators=(",", ":")),
-                        encoding="utf-8")
-        os.replace(temp, CACHE_PATH)
-        temp = None
-        outcome = {**result, "data": data, "fetched": now, "ok": True}
-        return dict(outcome)
-    finally:
-        if temp is not None:
-            try:
-                temp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if outcome is None:
-            # 此处有意为之 异常兜底唤醒全部等待线程 防止死锁
-            outcome = {**result, "error": "获取数据失败"}
-        flight["result"] = outcome
-        with _lock:
-            if _inflight is flight:
-                _inflight = None
-        flight["event"].set()
+        raw = _download()
+        data = clean(raw)
+        if data is None:
+            raise ValueError("格式不对")
+    except Missing:
+        forget()
+        return {**result, "data": None, "fetched": None, "missing": True}
+    except urllib.error.HTTPError as e:
+        return {**result, "error": f"服务器回了 HTTP {e.code}"}
+    except (ValueError, UnicodeDecodeError):
+        return {**result, "error": "文件的格式不对"}
+    except OSError as e:
+        return {**result, "error": f"连不上（{net_route.describe(e)}）"}
+    try:
+        single_flight.save_json(CACHE_PATH, {"fetched": now, "data": raw})
+    except OSError as e:
+        return {**result, "error": single_flight.save_error(e)}
+    return {**result, "data": data, "fetched": now, "ok": True}
 
 
 def view(result):

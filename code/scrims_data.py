@@ -15,15 +15,14 @@ Eternal 职业训练赛每一局结算后的积分（12-05 起带每局的选手
 
 import gzip
 import json
-import os
 import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 from datetime import datetime
 
 import net_route
+import single_flight
 import storage
 import telemetry
 from paths import DB_PATH
@@ -36,7 +35,7 @@ FORMAT = 1  # 服务器回答的格式版本
 FRESH = 60  # 秒：这么久以内下载过就不重下
 MAX_AGE = 7 * 86400  # 秒：连不上时，存着的最多用这么旧的
 _locks = {"scrims": threading.Lock(), "weekly": threading.Lock()}
-_inflight = {"scrims": None, "weekly": None}
+_flights = {kind: single_flight.SingleFlight(lock) for kind, lock in _locks.items()}
 
 
 def _seconds(text):
@@ -288,67 +287,35 @@ def get(force=False, now=None, kind="scrims"):
     saved = cached(now, kind)
     if saved and not force and 0 <= now - saved["fetched"] < FRESH:
         return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"]}
-    with _locks[kind]:
-        flight = _inflight[kind]
-        leader = flight is None
-        if leader:
-            # 此处有意为之 锁内仅登记在途槽位并立即放锁
-            flight = {"event": threading.Event(), "result": None}
-            _inflight[kind] = flight
-    if not leader:
-        flight["event"].wait()
-        return dict(flight["result"])
-    result = None
-    temp = None
+    return _flights[kind].run(lambda: _fetch(kind, now, saved), lambda error: _failed(error, saved))
+
+
+def _failed(error, saved):
+    if saved:
+        return {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
+    return {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
+            "notices": None, "notices_lag": None}
+
+
+def _fetch(kind, now, saved):
     try:
-        try:
-            answer = _download(kind)
-            got = _read(answer, kind)
-            if got is None:
-                raise ValueError("格式不对")
-        except urllib.error.HTTPError as e:
-            missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
-            error = missing if e.code == 503 else f"服务器暂时取不到（{e.code}）"
-        except (ValueError, EOFError, gzip.BadGzipFile):
-            error = "服务器的回答格式不对"
-        except OSError as e:
-            error = f"连不上服务器（{net_route.describe(e)}）"
-        else:
-            if got["off"]:
-                forget()
-                result = {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
-                          "notices": None, "notices_lag": None}
-                return dict(result)
-            path = _cache_path(kind)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-            temp.write_text(json.dumps({"fetched": now, "answer": answer}, ensure_ascii=False, separators=(",", ":")),
-                            encoding="utf-8")
-            os.replace(temp, path)
-            temp = None
-            result = {**got, "ok": True, "error": None, "fetched": now}
-            return dict(result)
-        if saved:
-            result = {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
-        else:
-            result = {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
-                      "notices": None, "notices_lag": None}
-        return dict(result)
-    finally:
-        if temp is not None:
-            try:
-                temp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if result is None:
-            # 此处有意为之 异常兜底唤醒全部等待线程 防止死锁
-            if saved:
-                result = {**saved["parsed"], "ok": False, "error": "获取数据失败", "fetched": saved["fetched"]}
-            else:
-                result = {"off": False, "feed": None, "ok": False, "error": "获取数据失败", "fetched": None,
-                          "lag": None, "notices": None, "notices_lag": None}
-        flight["result"] = result
-        with _locks[kind]:
-            if _inflight[kind] is flight:
-                _inflight[kind] = None
-        flight["event"].set()
+        answer = _download(kind)
+        got = _read(answer, kind)
+        if got is None:
+            raise ValueError("格式不对")
+    except urllib.error.HTTPError as e:
+        missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
+        return _failed(missing if e.code == 503 else f"服务器暂时取不到（{e.code}）", saved)
+    except (ValueError, EOFError, gzip.BadGzipFile):
+        return _failed("服务器的回答格式不对", saved)
+    except OSError as e:
+        return _failed(f"连不上服务器（{net_route.describe(e)}）", saved)
+    if got["off"]:
+        forget()
+        return {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
+                "notices": None, "notices_lag": None}
+    try:
+        single_flight.save_json(_cache_path(kind), {"fetched": now, "answer": answer})
+    except OSError as e:
+        return _failed(single_flight.save_error(e), saved)
+    return {**got, "ok": True, "error": None, "fetched": now}

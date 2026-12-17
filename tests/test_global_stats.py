@@ -471,7 +471,7 @@ def checks():
             lock_free = global_stats._lock.acquire(blocking=False)
             if lock_free:
                 global_stats._lock.release()
-            joined = track_inflight_waiters(global_stats._inflight, 3)
+            joined = track_inflight_waiters(global_stats._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(global_stats.fetch()))
                 t.start()
@@ -501,7 +501,7 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
-            joined = track_inflight_waiters(global_stats._inflight, 3)
+            joined = track_inflight_waiters(global_stats._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(global_stats.fetch()))
                 t.start()

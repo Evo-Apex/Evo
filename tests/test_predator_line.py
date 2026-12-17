@@ -291,7 +291,7 @@ def checks():
             lock_free = predator_line._lock.acquire(blocking=False)
             if lock_free:
                 predator_line._lock.release()
-            joined = track_inflight_waiters(predator_line._inflight, 3)
+            joined = track_inflight_waiters(predator_line._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(predator_line.fetch()))
                 t.start()
@@ -321,7 +321,7 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
-            joined = track_inflight_waiters(predator_line._inflight, 3)
+            joined = track_inflight_waiters(predator_line._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(predator_line.fetch()))
                 t.start()
