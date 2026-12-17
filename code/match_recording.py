@@ -72,7 +72,7 @@ POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
 # 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
 # 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
 WARM_UP_SECONDS = 60
-MIN_REVIVE_SECONDS = 4.0  # 倒地后不足此秒数即回存活在游戏内物理不可能 按误判撤回倒地事件
+MIN_REVIVE_SECONDS = 3.2  # 倒地后不足此秒数即回存活按误判撤回 低于普通 5 秒与支援位 3.75 秒及直布罗陀护盾内 3.33 秒扶起下限
 BANNER = object()  # 在开局画面试过开录、还不知道是哪一局（见 _new_match）
 TRANSITIONS = {  # (之前的状态, 现在的状态) → 事件
     (STATE_ALIVE, STATE_KNOCKED): "knocked",
@@ -640,13 +640,15 @@ class MatchRecorder:
                     if self.rec is rec and self.knocked_event is ev:
                         self.knocked_event = marked
             else:
+                before_len = len(ev_list) if isinstance(ev_list, list) else 0
                 marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
                 if marked is not None:
                     with self._lock:
                         if ev.get("kind") is None:
                             if isinstance(ev_list, list):
-                                for idx in range(len(ev_list) - 1, -1, -1):
-                                    if ev_list[idx] is marked:
+                                # 仅在本次 rec.mark 新追加区间回滚 兼容返回浅拷贝的实现且不误删旧事件
+                                for idx in range(len(ev_list) - 1, before_len - 1, -1):
+                                    if ev_list[idx] is marked or ev_list[idx] == marked:
                                         del ev_list[idx]
                                         break
                             continue

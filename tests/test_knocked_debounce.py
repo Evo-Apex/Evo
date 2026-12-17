@@ -219,7 +219,7 @@ class KnockedDebounceTest(unittest.TestCase):
             clock[0] = 5.0
             rec_mgr.update(None, im)
 
-            # 1 次真实 5.5 秒倒地再被扶起 应完整保留
+            # 1 次普通 5.5 秒倒地再被扶起 与 1 次直布罗陀护盾内快 33% 约 3.33 秒快速扶起 均应完整保留
             im.state = in_match.STATE_KNOCKED
             clock[0] = 10.0
             rec_mgr.update(None, im)
@@ -227,8 +227,15 @@ class KnockedDebounceTest(unittest.TestCase):
             clock[0] = 15.5
             rec_mgr.update(None, im)
 
-            # 2 次物理不可能的短时误判 0.6 秒与 3.0 秒 均应撤回且不误删第 1 次真实倒地
-            for start_t, dur in ((30.0, 0.6), (40.0, 3.0)):
+            im.state = in_match.STATE_KNOCKED
+            clock[0] = 20.0
+            rec_mgr.update(None, im)
+            im.state = in_match.STATE_ALIVE
+            clock[0] = 23.33
+            rec_mgr.update(None, im)
+
+            # 2 次低于下限的短时误判 0.6 秒与 3.01 秒 均应撤回且不误删前面真实倒地
+            for start_t, dur in ((30.0, 0.6), (40.0, 3.01)):
                 im.state = in_match.STATE_KNOCKED
                 clock[0] = start_t
                 rec_mgr.update(None, im)
@@ -253,7 +260,11 @@ class KnockedDebounceTest(unittest.TestCase):
             rec_mgr.update(None, im)
 
             kinds = [e["kind"] for e in rec.events]
-            self.assertEqual(kinds, ["knocked", "revived", "knocked", "dead", "respawned", "knocked"], rec.events)
+            self.assertEqual(
+                kinds,
+                ["knocked", "revived", "knocked", "revived", "knocked", "dead", "respawned", "knocked"],
+                rec.events,
+            )
             rec_mgr.close()
 
     def test_recorder_retracts_short_false_revive_during_async_start_and_flush(self):
@@ -307,6 +318,49 @@ class KnockedDebounceTest(unittest.TestCase):
                     clock[0] = 7.5
                     rec_mgr.update(None, im)
                     self.assertEqual(rec.events, [], rec.events)
+                    rec_mgr.close()
+
+    def test_flush_early_non_t0_rolls_back_cancelled_mark_even_when_mark_returns_copy(self):
+        for return_copy in (False, True):
+            with self.subTest(return_copy=return_copy):
+                clock = [0.0]
+                gate = threading.Event()
+                with TemporaryDirectory() as tmp:
+                    rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0], gate=gate, use_t0=False)
+                    im = SimpleNamespace(
+                        started=1, active=True, done=False, saw_start=True, state=in_match.STATE_ALIVE,
+                        tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
+                        badge_votes=0, badge_mode=None, ranked_rp_seen=False,
+                    )
+                    clock[0] = 1.0
+                    rec_mgr.update("match_start", im)
+                    rec = made[0]
+                    # 预先放一条早期真实倒地 验证回滚区间只删本次新增不碰旧记录
+                    prior = {"t": 0.5, "kind": "knocked"}
+                    rec.events.append(prior)
+
+                    im.state = in_match.STATE_KNOCKED
+                    clock[0] = 4.0
+                    rec_mgr.update(None, im)
+                    with rec_mgr._lock:
+                        in_flight = list(rec_mgr._starting["events"])
+                        rec_mgr._starting["events"].clear()
+
+                    orig_mark = rec.mark
+
+                    def racing_mark(kind, **info):
+                        marked = orig_mark(kind, **info)
+                        # 模拟 rec.mark 刚追加完但返回前主线程触发短时撤回
+                        im.state = in_match.STATE_ALIVE
+                        clock[0] = 5.0
+                        rec_mgr._unmark_knocked()
+                        return dict(marked) if return_copy else marked
+
+                    rec.mark = racing_mark
+                    rec_mgr._flush_early(rec, in_flight, [], [])
+                    gate.set()
+                    _wait_bg(rec_mgr)
+                    self.assertEqual(rec.events, [prior], rec.events)
                     rec_mgr.close()
 
     def test_end_to_end_replay_of_17_false_knock_intervals_produces_zero_timeline_events(self):
