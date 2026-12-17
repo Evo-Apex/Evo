@@ -11,10 +11,13 @@
 """
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import re
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
@@ -24,6 +27,10 @@ from source_run import POINTER_FILE
 
 ROOT = Path(__file__).resolve().parent.parent  # 项目文件夹（本文件在 tools/ 里）
 DIST = ROOT / "dist" / "Evo"
+KNOWN_FOLDERS = {
+    "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+    "Programs": "A77F5D77-2E2B-44C3-A6A2-ABA601054A51",
+}
 
 
 def _ps_quote(value):
@@ -36,17 +43,39 @@ def _ps_quote(value):
 def make_shortcut(link, target, folder):
     """用 Windows 自带的 WScript.Shell 建快捷方式（.lnk）。"""
     link, target, folder = _ps_quote(link), _ps_quote(target), _ps_quote(folder)
-    ps = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); "
+    ps = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+          "$OutputEncoding = [Console]::OutputEncoding; "
+          f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); "
           f"$s.TargetPath = '{target}'; $s.WorkingDirectory = '{folder}'; $s.IconLocation = '{target},0'; "
           "$s.Description = 'Evo：本地战绩记录 for Apex Legends'; $s.Save()")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True)
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], encoding="utf-8", errors="replace", check=True)
 
 
 def special_folder(name):
     """桌面（Desktop）、开始菜单程序（Programs）这些文件夹的实际位置（桌面可能被 OneDrive 挪过）。"""
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", f"[Environment]::GetFolderPath('{name}')"],
-                         capture_output=True, text=True, check=True)
-    return Path(out.stdout.strip())
+    folder_id = KNOWN_FOLDERS.get(name)
+    if folder_id is None:
+        raise ValueError(f"不支持的系统文件夹：{name}")
+    guid = uuid.UUID(folder_id)
+    buf = (ctypes.c_ubyte * 16).from_buffer_copy(guid.bytes_le)
+    path = ctypes.c_wchar_p()
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                             ctypes.POINTER(ctypes.c_wchar_p)]
+    shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+    hr = shell32.SHGetKnownFolderPath(ctypes.byref(buf), 0, None, ctypes.byref(path))
+    if hr != 0:
+        raise OSError(f"SHGetKnownFolderPath({name}) failed: 0x{hr & 0xFFFFFFFF:08X}")
+    try:
+        value = path.value
+    finally:
+        ole32 = ctypes.WinDLL("ole32")
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        ole32.CoTaskMemFree(path)
+    if not value:
+        raise OSError(f"SHGetKnownFolderPath({name}) returned empty path")
+    return Path(value)
 
 
 def main():
