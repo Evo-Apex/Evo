@@ -253,7 +253,7 @@ def checks():
             lock_free = map_rotation._lock.acquire(blocking=False)
             if lock_free:
                 map_rotation._lock.release()
-            joined = track_inflight_waiters(map_rotation._inflight, 3)
+            joined = track_inflight_waiters(map_rotation._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(map_rotation.fetch()))
                 t.start()
@@ -283,7 +283,7 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
-            joined = track_inflight_waiters(map_rotation._inflight, 3)
+            joined = track_inflight_waiters(map_rotation._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(map_rotation.fetch()))
                 t.start()

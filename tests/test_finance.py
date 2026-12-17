@@ -234,7 +234,7 @@ def checks():
             offline_t.join(2.0)
             offline_done = not offline_t.is_alive()
             threads.append(offline_t)
-            joined = track_inflight_waiters(finance_data._inflight, 3)
+            joined = track_inflight_waiters(finance_data._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
                 t.start()
@@ -266,7 +266,7 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
-            joined = track_inflight_waiters(finance_data._inflight, 3)
+            joined = track_inflight_waiters(finance_data._flight.current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
                 t.start()

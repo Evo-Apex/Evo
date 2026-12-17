@@ -346,7 +346,7 @@ def checks():
             fresh_t.join(2.0)
             fresh_done = not fresh_t.is_alive()
             threads.append(fresh_t)
-            joined = track_inflight_waiters(scrims_data._inflight["scrims"], 3)
+            joined = track_inflight_waiters(scrims_data._flights["scrims"].current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
                 t.start()
@@ -378,7 +378,7 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
-            joined = track_inflight_waiters(scrims_data._inflight["scrims"], 3)
+            joined = track_inflight_waiters(scrims_data._flights["scrims"].current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
                 t.start()
@@ -497,7 +497,7 @@ def weekly_checks():
             weekly_lock_free = scrims_data._locks["weekly"].acquire(blocking=False)
             if weekly_lock_free:
                 scrims_data._locks["weekly"].release()
-            joined = track_inflight_waiters(scrims_data._inflight["weekly"], 3)
+            joined = track_inflight_waiters(scrims_data._flights["weekly"].current, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
                 t.start()

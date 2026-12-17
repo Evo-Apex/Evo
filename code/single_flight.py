@@ -22,21 +22,22 @@ log = logging.getLogger("evo")
 
 
 class SingleFlight:
-    """一个模块（或一种数据）一个。lock：模块原来的锁，只用来护在途槽位。"""
+    """一个模块（或一种数据）一个。lock：模块原来的锁，只用来护在途槽位。
+    current：在途的那一份 {"event", "result"}，没有在下载时是 None（测试用它数有几个调用方在等）。"""
 
     def __init__(self, lock):
         self.lock = lock
-        self._flight = None
+        self.current = None
 
     def run(self, work, fail, wait=WAIT):
         """work()：真正去下载，返回结果字典。fail(error)：出错时的结果字典（error 是给玩家看的原因）。
         返回结果的浅拷贝，每个调用方一份。"""
         with self.lock:
-            flight = self._flight
+            flight = self.current
             leader = flight is None
             if leader:
                 flight = {"event": threading.Event(), "result": None}
-                self._flight = flight
+                self.current = flight
         if not leader:
             if not flight["event"].wait(wait):
                 return dict(fail("等了太久还没下载完"))
@@ -53,8 +54,8 @@ class SingleFlight:
                 result = fail("获取数据失败")
             flight["result"] = result
             with self.lock:
-                if self._flight is flight:
-                    self._flight = None
+                if self.current is flight:
+                    self.current = None
             flight["event"].set()
         return dict(result)
 
