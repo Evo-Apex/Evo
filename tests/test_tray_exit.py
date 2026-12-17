@@ -4,13 +4,14 @@
 """
 
 import ctypes
+import logging
 import sys
 import threading
 import unittest
 from ctypes import wintypes
 from unittest import mock
 
-import fake_game  # noqa: F401 先设置临时数据目录
+import fake_game  # noqa: F401 先设临时数据目录
 import evo_app
 from pystray import Icon
 from pystray._util import win32
@@ -23,8 +24,8 @@ class TrayExitTests(unittest.TestCase):
         self.shutdown = evo_app.TrayShutdown(self.icon, self.recorder, self.panel, self.wake, self.logger)
 
     def test_message_loop(self):
-        # 真的走 Win32 消息循环。第一条消息发起退出，第二条消息放行记录线程。
-        # 若回调自己等记录线程，第二条消息只能等到超时后才收到。
+        # 真走 Win32 消息循环 第一条消息发起退出 第二条消息放行记录线程
+        # 若回调自己等记录线程 第二条消息要等到超时后才收到
         icon = Icon("EvoExitTest")
         self.shutdown.icon = icon
         entered, release = threading.Event(), threading.Event()
@@ -90,8 +91,19 @@ class TrayExitTests(unittest.TestCase):
         self.icon.stop.assert_called_once_with()
         self.assertTrue(self.shutdown._can_exit.is_set())
 
+    def test_hotkey_stopped_before_recorder(self):
+        # 退出时先注销快捷键 收尾期间按快捷键不再打开面板 注销出错也不影响停记录
+        order = []
+        self.shutdown.hotkey = mock.Mock()
+        self.shutdown.hotkey.stop.side_effect = lambda: (order.append("hotkey"), 1 / 0)
+        self.recorder.quit.side_effect = lambda: order.append("recorder")
+        self.shutdown._close("退出")
+        self.assertEqual(order, ["hotkey", "recorder"])
+        self.logger.exception.assert_called_once()
+        self.panel.close.assert_called_once_with()
+
     def test_menu_during_exit(self):
-        # 走 main 真正绑定的菜单和另外两个退出入口，不启动游戏检测、面板、联网或更新。
+        # 走 main 真正绑定的菜单和另外两个退出入口 不启动游戏检测 面板 联网或更新
         import updater
 
         stopped = threading.Event()
@@ -127,10 +139,11 @@ class TrayExitTests(unittest.TestCase):
         self.recorder.quit.assert_called_once_with()
         self.panel.close.assert_called_once_with()
         self.icon.stop.assert_called_once_with()
-        self.logger.info.assert_called_with("Evo 已退出")
+        # 此处有意为之 main 的 log 经 _make_log 走 logger.log 带级别写入
+        self.logger.log.assert_called_with(logging.INFO, "%s", "Evo 已退出")
 
     def test_lost_stop_message(self):
-        # pystray 已把 _running 清掉，实际消息循环还在。第二次 stop() 不会再投递消息。
+        # pystray 已把 _running 清掉 实际消息循环还在 第二次 stop 不会再投递消息
         icon = Icon("EvoLostStopTest")
         self.shutdown.icon = icon
         self.shutdown.STOP_WAIT = 0.2
@@ -144,7 +157,7 @@ class TrayExitTests(unittest.TestCase):
         self.logger.error.assert_not_called()
 
     def test_nested_loop_consumes_quit(self):
-        # 模拟右键菜单的内层消息循环取走 WM_QUIT，外层 GetMessage 还在等。
+        # 模拟右键菜单的内层消息循环取走 WM_QUIT 外层 GetMessage 还在等
         icon = Icon("EvoNestedLoopTest")
         self.shutdown.icon = icon
         self.shutdown.STOP_WAIT = 0.2

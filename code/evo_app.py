@@ -75,7 +75,7 @@ APP_NAME = "Evo"
 _INSTANCE_TAG = hashlib.sha1(str(DATA_DIR).lower().encode("utf-8")).hexdigest()[:12]
 MUTEX_NAME = f"Local\\EvoTracker-{_INSTANCE_TAG}"
 RETRY_AFTER_ERROR = 60  # 记录出错后，至少等这么多秒再重新开始，免得反复出错
-COLLECT_EXIT_WAIT = 100  # 记录子进程存战绩、合成录像。更新和搬家最多等旧 Evo 120 秒
+COLLECT_EXIT_WAIT = 100  # 记录子进程存战绩 合成录像 更新和搬家最多等旧 Evo 120 秒
 PANEL_PORTS = range(5000, 5020)
 HOTKEY_SETTING = "open_hotkey"
 HOTKEY_ENV = "EVO_HOTKEY"
@@ -671,7 +671,7 @@ class Recorder:
         self._quit.set()
         self._wake.set()
         if self._loop_thread is not None:
-            # 外层不能比 _stop_collect 先结束，否则主进程退出时会提前杀掉正在合成录像的子进程。
+            # 外层不能比 _stop_collect 先结束 否则主进程退出会提前杀掉正在合成录像的子进程
             self._loop_thread.join(timeout=COLLECT_EXIT_WAIT + 5)
             if self._loop_thread.is_alive():
                 self.log("退出时等待记录线程超时，继续关闭面板")
@@ -982,9 +982,9 @@ class TrayShutdown:
         self.hotkey = None  # main 里建好快捷键后填上
         self.stopping = threading.Event()
         self._lock = threading.Lock()
-        self._can_exit = threading.Event()  # 收尾完成，或已等到上限
+        self._can_exit = threading.Event()  # 收尾完成 或已等到上限
         self._loop_done = threading.Event()
-        self._tray_thread = threading.get_native_id()  # main 里创建，和 icon.run 在同一个线程
+        self._tray_thread = threading.get_native_id()  # main 里创建 和 icon.run 同一个线程
 
     def request(self, reason):
         with self._lock:
@@ -996,7 +996,7 @@ class TrayShutdown:
 
     def _close(self, reason):
         self.logger.info(reason)
-        self.wake.set()  # 读公告的线程在等它，不用等满半小时
+        self.wake.set()  # 读公告的线程在等它 不用等满半小时
         try:
             self.icon.visible = False  # 收尾期间不再弹出右键菜单
         except Exception:
@@ -1019,7 +1019,7 @@ class TrayShutdown:
             self.hotkey.stop()
 
     def _watch(self):
-        # stop 可能阻塞，也可能已经把 _running 置 False 却没退出。只认 icon.run 实际返回。
+        # stop 可能阻塞 也可能已把 _running 置 False 却没退出 只认 icon.run 实际返回
         if not self._can_exit.wait(self.CLEANUP_WAIT):
             self.logger.error("退出收尾超过 %s 秒，停止等待", self.CLEANUP_WAIT)
             self._can_exit.set()
@@ -1035,7 +1035,7 @@ class TrayShutdown:
     def loop_finished(self):
         self._loop_done.set()
         if self.stopping.is_set():
-            self._can_exit.wait(self.CLEANUP_WAIT)  # 系统提前结束了消息循环时，也要留时间给录像收尾
+            self._can_exit.wait(self.CLEANUP_WAIT)  # 系统提前结束消息循环时 也要留时间给录像收尾
 
 
 def main():
@@ -1159,7 +1159,7 @@ def main():
 
     combo = hotkey_combo()
     key = hotkey.Hotkey(combo, _async_hotkey_action(show_window, log=log), log=log) if combo else None
-    shutdown.hotkey = key  # 退出时先注销快捷键，收尾期间不再弹窗口
+    shutdown.hotkey = key  # 退出时先注销快捷键 收尾期间不再弹窗口
 
     def quit_app(_icon, _item):  # 托盘菜单的"退出"（pystray 只接受 0–2 个参数的函数）
         shutdown.request("正在退出……")
@@ -1239,7 +1239,7 @@ def main():
     finally:
         shutdown.loop_finished()
     if key is not None:
-        key.stop()  # 可以重复调；系统直接结束消息循环时也要注销
+        key.stop()  # 可重复调 系统直接结束消息循环时也要注销
     log("Evo 已退出")
 
 
