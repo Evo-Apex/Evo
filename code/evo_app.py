@@ -194,7 +194,8 @@ def _emit_log(logger, msg, level=None):
     if level is None:
         if "Traceback (most recent call last):" in text:
             level = logging.ERROR
-        elif _WARN_GLYPH.match(text):
+        elif _WARN_GLYPH.match(text) or any(_WARN_GLYPH.match(line) for line in text.splitlines()[1:]):
+            # 此处有意为之 多行块内子行带告警标记时整块升档 WARN 保证按级别筛选不漏总结页异常明细
             level = logging.WARNING
         else:
             level = logging.INFO
