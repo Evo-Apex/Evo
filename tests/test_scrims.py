@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import track_inflight_waiters
 from _bootstrap import panel_css
 
 import esports_data
@@ -342,14 +343,15 @@ def checks():
                 scrims_data._locks["scrims"].release()
             fresh_t = threading.Thread(target=lambda: fresh_box.append(scrims_data.get(kind="scrims")))
             fresh_t.start()
-            fresh_t.join(0.2)
+            fresh_t.join(2.0)
             fresh_done = not fresh_t.is_alive()
             threads.append(fresh_t)
+            joined = track_inflight_waiters(scrims_data._inflight["scrims"], 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
                 t.start()
                 threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in threads:
@@ -376,11 +378,12 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
+            joined = track_inflight_waiters(scrims_data._inflight["scrims"], 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
                 t.start()
                 err_threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in err_threads:
@@ -494,11 +497,12 @@ def weekly_checks():
             weekly_lock_free = scrims_data._locks["weekly"].acquire(blocking=False)
             if weekly_lock_free:
                 scrims_data._locks["weekly"].release()
+            joined = track_inflight_waiters(scrims_data._inflight["weekly"], 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
                 t.start()
                 weekly_threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in weekly_threads:

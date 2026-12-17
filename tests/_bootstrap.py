@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import sys
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 CODE = ROOT / "code"
@@ -44,3 +46,43 @@ def panel_template(name: str) -> str:
         return re.sub(r"\{#-(?:(?!#\}).)*#\}\n?\Z", "", text, flags=re.S)
     text = (templates / name).read_text(encoding="utf-8")
     return re.sub(r'^\{% include "(_[^"]+)" %\}\n', fragment, text, flags=re.M)
+
+
+def wait_until(predicate, timeout: float = 5.0, interval: float = 0.01) -> bool:
+    """轮询等待条件成立，避免测试用短 sleep 硬赌后台线程或磁盘调度耗时。"""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+    return True
+
+
+def join_thread(name: str, timeout: float = 5.0) -> None:
+    """等待指定名称的后台测试线程退出，避免残留线程串扰后续用例。"""
+    current = threading.current_thread()
+    for t in list(threading.enumerate()):
+        if t.name == name and t is not current:
+            t.join(timeout)
+
+
+def track_inflight_waiters(flight, count: int) -> threading.Event:
+    """包装 single-flight 的 flight['event'].wait，待 count 个并发调用方进入等待后置位事件。"""
+    ready = threading.Event()
+    if not isinstance(flight, dict) or not hasattr(flight.get("event"), "wait"):
+        return ready
+    event = flight["event"]
+    orig_wait = event.wait
+    lock = threading.Lock()
+    joined = 0
+
+    def tracked_wait(*args, **kwargs):
+        nonlocal joined
+        with lock:
+            joined += 1
+            if joined >= count:
+                ready.set()
+        return orig_wait(*args, **kwargs)
+
+    event.wait = tracked_wait
+    return ready
