@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import paths
 import process_info
 import storage
 
@@ -30,22 +31,122 @@ FILE_NAME = "usage.json"
 
 ROLES = ("tray", "window", "record")  # 显示的顺序
 ROLE_LABELS = {"tray": "托盘", "window": "窗口", "record": "记录"}
-_marks = {}  # 进程号 → 角色：托盘程序开记录子进程、窗口子进程时记下（mark）
+OBS_NAME = "obs64.exe"
+# 此处有意为之 仅统计 Evo 自身及内置组件 剪除拉起的外部浏览器资源管理器等第三方子树
+OWN_PROCESSES = frozenset({
+    "evo.exe",
+    "python.exe",
+    "pythonw.exe",
+    "msedgewebview2.exe",
+    "ffmpeg.exe",
+    OBS_NAME,
+    "obs-ffmpeg-mux.exe",
+    "obs-nvenc-test.exe",
+    "obs-qsv-test.exe",
+    "obs-amf-test.exe",
+    "enc-amf-test64.exe",
+})
+_marks = {}  # 进程号映射角色与启动时刻 供托盘区分记录与窗口子进程
+_marks_lock = threading.Lock()
 
 
-def mark(pid, role):
-    """托盘程序新开了一个子进程：记下它是记录（record）还是窗口（window）。"""
-    _marks[pid] = role
+def _embedded_obs_exes(environ=None):
+    """内置 OBS 的可执行文件候选规范路径（与 obs_engine.find_dir 口径一致，不重导 obs_engine）。"""
+    env = os.environ if environ is None else environ
+    dirs = [d for d in (env.get("EVO_OBS_DIR"), paths.EXE_DIR / "obs", paths.APP_DIR / "dist" / "obs") if d]
+    return frozenset(paths.norm_path(Path(d) / "bin" / "64bit" / OBS_NAME) for d in dirs)
+
+
+def _is_embedded_obs(proc, exe_path, obs_cache, embedded_exes):
+    path = exe_path(proc.pid) if callable(exe_path) else None
+    matched = bool(path) and paths.norm_path(path) in embedded_exes
+    if obs_cache is not None:
+        # 此处有意为之 exe_path 返回 None 也按启动时刻缓存 False 避免对受保护独立 OBS 每 2 秒重复查路径
+        obs_cache[proc.pid] = (proc.created, matched)
+    return matched
+
+
+def own_descendants(procs, root, exe_path=process_info.image_path, obs_cache=None, obs_exes=None):
+    """root 下面真正属于 Evo 的进程号集合：遇到外部程序（浏览器、资源管理器、玩家独立 OBS 等）即停止向下遍历。"""
+    if root not in procs:
+        return set()
+    if obs_cache is not None:
+        for pid, (created, _) in list(obs_cache.items()):
+            if pid not in procs or procs[pid].created != created:
+                del obs_cache[pid]
+    children = {}
+    for p in procs.values():
+        if p.pid != p.parent:
+            children.setdefault(p.parent, []).append(p)
+    allowed = OWN_PROCESSES | {procs[root].name}
+    embedded_exes = None
+    found, todo = {root}, [procs[root]]
+    while todo:
+        parent = todo.pop()
+        for child in children.get(parent.pid, ()):
+            if child.pid in found or child.created < parent.created:
+                continue
+            if child.name not in allowed:
+                continue
+            if child.name == OBS_NAME:
+                cached = obs_cache.get(child.pid) if obs_cache is not None else None
+                if cached is not None and cached[0] == child.created:
+                    if not cached[1]:
+                        continue
+                else:
+                    if embedded_exes is None:
+                        embedded_exes = (
+                            _embedded_obs_exes()
+                            if obs_exes is None
+                            else frozenset(paths.norm_path(p) for p in obs_exes)
+                        )
+                    if not _is_embedded_obs(child, exe_path, obs_cache, embedded_exes):
+                        continue
+            found.add(child.pid)
+            todo.append(child)
+    return found
+
+
+def mark(pid, role, created=None):
+    """托盘程序新开了一个子进程：记下它是记录（record）还是窗口（window），并尽量即时绑定启动时刻防 PID 复用。"""
+    if role not in ROLES:
+        return
+    if created is None:
+        # 有意为防长跑后 PID 复用错标 仅绑定本进程真实子进程的启动时刻不影响测试假 PID
+        proc = process_info.snapshot().get(pid)
+        if proc is not None and proc.parent == os.getpid():
+            created = proc.created
+    with _marks_lock:
+        _marks[pid] = (role, created)
 
 
 def roles_of(procs, pids, root):
     """pids 里每个进程算哪一部分：往上找到 mark 过的进程就是它的角色，一直找到 root 都没有就算托盘。"""
+    if not pids:
+        return {}
+    with _marks_lock:
+        active = {}
+        for pid, entry in list(_marks.items()):
+            role, created = entry if isinstance(entry, tuple) else (entry, None)
+            if role not in ROLES:
+                del _marks[pid]
+                continue
+            if created is not None:
+                if root in procs and (pid not in procs or procs[pid].created != created):
+                    del _marks[pid]
+                    continue
+                if pid in pids and procs[pid].created == created:
+                    active[pid] = role
+            elif pid in pids:
+                _marks[pid] = (role, procs[pid].created)
+                active[pid] = role
+            # 此处有意为之 未观测到的 created is None 标记暂不清理 兼容测试先 mark 再喂快照 且实盘已在 mark 即时绑定
     out = {root: "tray"}
     for pid in pids:
         chain, cur = [], pid
         while cur not in out:
-            if _marks.get(cur) in ROLES:
-                out[cur] = _marks[cur]
+            if active.get(cur) in ROLES:
+                out[cur] = active[cur]
             elif cur not in pids:  # 不会走到这里（pids 往上总能走到 root），以防万一
                 out[cur] = "tray"
             else:
@@ -77,10 +178,14 @@ class LiveUsage:
 
     MIN_GAP, MAX_GAP = 0.5, 10  # 和上一次隔得太近：沿用上一次算出的 CPU；隔得太久（上次打开页面是很久以前）：不算平均，重新开始
 
-    def __init__(self, root=None, clock=time.monotonic, snap=process_info.snapshot, cpus=None):
+    def __init__(self, root=None, clock=time.monotonic, snap=process_info.snapshot, cpus=None,
+                 exe_path=process_info.image_path, obs_exes=None):
         self.root = os.getpid() if root is None else root
         self.clock, self.snap = clock, snap
         self.cpus = cpus or process_info.logical_cpus()
+        self.exe_path = exe_path
+        self._obs_exes = obs_exes
+        self._obs_cache = {}
         self._last = None  # (时刻, {进程号: (启动时刻, CPU 时间)})
         self._cpu = None  # 上一次算出的 CPU
         self._reading = None  # (时刻, 最近一次 read() 结果)，供页面渲染短时复用
@@ -97,15 +202,20 @@ class LiveUsage:
     def read(self):
         """{"memory": 合计 MB, "cpu": 整台电脑的 %（第一次、隔了很久时是 None）, "parts": {角色: MB（没开着是 None）}}。
         读不到进程列表时返回 None。"""
+        now, procs = self.clock(), self.snap()
         with self._lock:
-            now, procs = self.clock(), self.snap()
-            pids = process_info.descendants(procs, self.root)
-            if not pids:
-                return None
-            roles = roles_of(procs, pids, self.root)
-            parts = {role: None for role in ROLES}
-            for pid in pids:
-                parts[roles[pid]] = (parts[roles[pid]] or 0.0) + procs[pid].memory
+            cache = dict(self._obs_cache)
+        pids = own_descendants(procs, self.root, exe_path=self.exe_path, obs_cache=cache, obs_exes=self._obs_exes)
+        if not pids:
+            return None
+        roles = roles_of(procs, pids, self.root)
+        parts = {role: None for role in ROLES}
+        for pid in pids:
+            parts[roles[pid]] = (parts[roles[pid]] or 0.0) + procs[pid].memory
+        with self._lock:
+            if self._last is not None and now < self._last[0] and self._reading is not None:
+                return self._reading[1]
+            self._obs_cache = cache
             gap = None if self._last is None else now - self._last[0]
             if gap is None or gap > self.MAX_GAP:
                 self._cpu = None
@@ -177,15 +287,22 @@ class MatchMeter:
     """记录子进程里量"对局中 Evo 占多少"：每截一张调用一次 tick，停止记录时调用 finish。见本文件开头。"""
 
     def __init__(self, root=None, log=None, path=None, clock=time.monotonic, snap=process_info.snapshot,
-                 sys_times=process_info.system_times, now=datetime.now, cpus=None):
+                 sys_times=process_info.system_times, now=datetime.now, cpus=None,
+                 exe_path=process_info.image_path, obs_exes=None):
         self.root = os.getpid() if root is None else root  # 托盘程序（记录子进程的父进程）；单独运行时是自己
         self.log = log or (lambda text: None)
         self.path = Path(path or usage_path())
         self.clock, self.snap, self.sys_times, self.now = clock, snap, sys_times, now
         self.cpus = cpus or process_info.logical_cpus()
+        self.exe_path = exe_path
+        self._obs_exes = obs_exes
+        self._obs_cache = {}
         self.cur = None  # 正在量的这一段
         self.pending = None  # 量完了、还没确认记下了一局的那一段：{"saved": 开始时的局数, "record": …}
         self.broken = False  # 量的时候出过错：这次记录不再量（量占用出错不能影响记录）
+
+    def _pids(self, procs):
+        return own_descendants(procs, self.root, exe_path=self.exe_path, obs_cache=self._obs_cache, obs_exes=self._obs_exes)
 
     def tick(self, active, saved):
         """active：现在是不是对局中（in_match.active）；saved：这次记录到现在一共记下了几局。"""
@@ -224,7 +341,7 @@ class MatchMeter:
 
     def _start(self, saved):
         procs = self.snap()
-        pids = process_info.descendants(procs, self.root)
+        pids = self._pids(procs)
         if not pids:
             return
         start = self.clock()
@@ -233,7 +350,7 @@ class MatchMeter:
 
     def _sample(self):
         procs = self.snap()
-        pids = process_info.descendants(procs, self.root)
+        pids = self._pids(procs)
         if pids:
             self.cur["memory"].append(sum(procs[p].memory for p in pids))
         self.cur["next"] += SAMPLE_SECONDS
@@ -244,7 +361,7 @@ class MatchMeter:
         if seconds < MIN_SECONDS:
             return
         procs = self.snap()
-        pids = process_info.descendants(procs, self.root)
+        pids = self._pids(procs)
         if not pids:
             return
         memory = cur["memory"] + [sum(procs[p].memory for p in pids)]

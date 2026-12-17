@@ -13,6 +13,7 @@
 运行：python tests/test_usage.py
 """
 
+import ctypes
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
@@ -38,8 +40,14 @@ def snapshot_checks():
     me = procs.get(os.getpid())
     out["读所有进程：找得到自己，父进程对得上"] = me is not None and me.parent == os.getppid()
     out["名字是小写的 python.exe"] = me is not None and me.name == "python.exe"
-    out["内存是专用工作集（比工作集小，几 MB 到几百 MB）"] = me is not None and 1 < me.memory < min(
-        2000, process_info.memory_mb()[0] + 1)
+    mem_now, mem_peak = process_info.memory_mb()
+    raw_ws = process_info.PROCESS_MEMORY_COUNTERS()
+    raw_ws.cb = ctypes.sizeof(raw_ws)
+    process_info._psapi.GetProcessMemoryInfo(process_info._kernel32.GetCurrentProcess(), ctypes.byref(raw_ws), raw_ws.cb)
+    total_ws_mb = raw_ws.WorkingSetSize / 2**20
+    out[f"内存是专用工作集且 memory_mb 同口径（snap={me.memory:.1f}, now={mem_now:.1f}, peak={mem_peak:.1f}, ws={total_ws_mb:.1f}）"] = (
+        me is not None and 1 < me.memory < 2000 and 1 < mem_now <= mem_peak < 2000
+        and abs(me.memory - mem_now) < 5 and mem_now < total_ws_mb)
     start = me.cpu
     end_at = time.perf_counter() + 0.3
     while time.perf_counter() < end_at:  # 忙 0.3 秒
@@ -68,8 +76,16 @@ class Clock:
 
 def fake_procs(tray_cpu, extra=None):
     procs = {10: Proc(10, 1, "evo.exe", 100, tray_cpu, 40.0)}
-    for pid, (parent, cpu, memory) in (extra or {}).items():
-        procs[pid] = Proc(pid, parent, "x.exe", 100 + pid, cpu, memory)
+    for pid, spec in (extra or {}).items():
+        if len(spec) == 3:
+            parent, cpu, memory = spec
+            name, created = "evo.exe", 100 + pid
+        elif len(spec) == 4:
+            parent, cpu, memory, name = spec
+            created = 100 + pid
+        else:
+            parent, cpu, memory, name, created = spec
+        procs[pid] = Proc(pid, parent, name, created, cpu, memory)
     return procs
 
 
@@ -119,6 +135,57 @@ def live_checks():
         "cpu": "0%", "memory": "38 MB", "parts": "托盘 38 MB · 没在记录"}
     out["CPU 一位小数，读不到写 —"] = (evo_usage.cpu_text(0.94) == "0.9%" and evo_usage.cpu_text(None) == "—"
                                 and evo_usage.now_view(None)["cpu"] == "—")
+    evo_usage._marks.clear()
+
+    # 外部进程子树与独立 OBS 剔除 同时保留内置 OBS WebView2 与 ffmpeg
+    embedded_obs = Path(r"C:\Evo\obs\bin\64bit\obs64.exe")
+    external_obs = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
+    obs_paths = {22: str(embedded_obs), 24: str(external_obs)}
+    obs_lookups = []
+
+    def fake_exe_path(pid):
+        obs_lookups.append(pid)
+        return obs_paths.get(pid)
+
+    filter_procs = fake_procs(1.0, {
+        20: (10, 0.0, 200.0, "evo.exe"),
+        21: (20, 0.0, 10.0, "ffmpeg.exe"),
+        22: (20, 0.0, 120.0, "obs64.exe"),
+        23: (22, 0.0, 15.0, "obs-ffmpeg-mux.exe"),
+        24: (20, 0.0, 700.0, "obs64.exe"),
+        25: (24, 0.0, 50.0, "obs-ffmpeg-mux.exe"),
+        30: (10, 0.0, 30.0, "evo.exe"),
+        31: (30, 0.0, 90.0, "msedgewebview2.exe"),
+        32: (31, 0.0, 400.0, "msedge.exe"),
+        33: (32, 0.0, 80.0, "msedgewebview2.exe"),
+        40: (10, 0.0, 600.0, "chrome.exe"),
+        41: (40, 0.0, 300.0, "chrome.exe"),
+        42: (10, 0.0, 80.0, "explorer.exe"),
+    })
+    evo_usage.mark(20, "record")
+    evo_usage.mark(30, "window")
+    filtered = evo_usage.LiveUsage(root=10, clock=clock, snap=lambda: filter_procs, cpus=16,
+                                   exe_path=fake_exe_path, obs_exes=(embedded_obs,))
+    got_filter = filtered.read()
+    clock.now += 2
+    filtered.read()
+    out[f"剔除外部浏览器资源管理器与独立 OBS 子树且保留内置 OBS/WebView2/ffmpeg（got={got_filter['parts']}, lookups={obs_lookups}）"] = (
+        got_filter["parts"] == {"tray": 40.0, "window": 120.0, "record": 345.0}
+        and got_filter["memory"] == 505.0 and sorted(obs_lookups) == [22, 24])
+    evo_usage._marks.clear()
+
+    # PID 复用时不沿用已退出进程的旧角色标记
+    reuse_state = {"procs": fake_procs(1.0, {20: (10, 0.0, 25.0, "evo.exe", 120)})}
+    evo_usage.mark(20, "record")
+    reuse_live = evo_usage.LiveUsage(root=10, clock=clock, snap=lambda: reuse_state["procs"], cpus=16)
+    before_reuse = reuse_live.read()["parts"]
+    clock.now += 2
+    reuse_state["procs"] = fake_procs(1.0, {20: (10, 0.0, 25.0, "evo.exe", 999)})
+    after_reuse = reuse_live.read()["parts"]
+    out[f"PID 复用不错标旧角色且清理失效标记（before={before_reuse}, after={after_reuse}, marks={dict(evo_usage._marks)}）"] = (
+        before_reuse == {"tray": 40.0, "window": None, "record": 25.0}
+        and after_reuse == {"tray": 65.0, "window": None, "record": None}
+        and 20 not in evo_usage._marks)
     evo_usage._marks.clear()
 
     # 真的开一个子进程：忙 1 秒、占几十 MB
@@ -227,6 +294,30 @@ def meter_checks(folder):
         broken.broken and len(logs) == 1 and "不再量" in logs[0] and not (folder / "broken.json").exists())
     path.write_text("坏的", encoding="utf-8")
     out["文件坏了：当作没有"] = evo_usage.recent(path) == [] and evo_usage.average([]) is None
+
+    # 对局统计同样剔除外部浏览器与玩家独立 OBS 并保留内置 OBS
+    embedded_obs = Path(r"C:\Evo\obs\bin\64bit\obs64.exe")
+    external_obs = Path(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
+    obs_map = {22: str(embedded_obs), 24: str(external_obs)}
+    clean_path = folder / "usage_filtered.json"
+    clean_clock = Clock()
+    clean_extra = {
+        20: (10, 0.0, 200.0, "evo.exe"),
+        22: (20, 0.0, 100.0, "obs64.exe"),
+        24: (20, 0.0, 900.0, "obs64.exe"),
+        40: (10, 0.0, 700.0, "chrome.exe"),
+    }
+    clean_meter = evo_usage.MatchMeter(
+        root=10, path=clean_path, clock=clean_clock, snap=lambda: fake_procs(0.0, clean_extra),
+        sys_times=lambda: (0.0, 0.0), now=lambda: datetime(2026, 11, 15, 21, 0), cpus=16,
+        exe_path=obs_map.get, obs_exes=(embedded_obs,),
+    )
+    clean_meter.tick(True, 0)
+    clean_clock.now += 70
+    clean_meter.tick(False, 1)
+    clean_rows = evo_usage.recent(clean_path)
+    out[f"对局统计剔除外部浏览器与独立 OBS 且保留内置 OBS（rows={clean_rows}）"] = (
+        len(clean_rows) == 1 and clean_rows[0]["memory"] == 340 and clean_rows[0]["memory_peak"] == 340)
     return out
 
 
