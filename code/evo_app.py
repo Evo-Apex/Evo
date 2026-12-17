@@ -31,6 +31,8 @@ import hashlib
 import logging
 import multiprocessing
 import os
+import platform
+import re
 import socket
 import sys
 import threading
@@ -149,15 +151,119 @@ def _wait_and_report_hotkey(key, wait_seconds, log, notify, update_menu, stopped
 
 # ---------- 运行记录 ----------
 
+_LEVEL_LABELS = {
+    logging.DEBUG: "DEBUG",
+    logging.INFO: "INFO",
+    logging.WARNING: "WARN",
+    logging.ERROR: "ERROR",
+    logging.CRITICAL: "ERROR",
+}
+_WARN_GLYPH = re.compile(r"^(\[\d{2}:\d{2}:\d{2}\] | {11})?⚠\s*")
+
+
+class _EvoFormatter(logging.Formatter):
+    """落盘与控制台统一输出 [INFO]/[WARN]/[ERROR]，不修改全局 logging 级别名。"""
+
+    def __init__(self):
+        super().__init__("%(asctime)s [%(evo_level)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+
+    def format(self, record):
+        # 此处有意为之 仅在输出格式化阶段映射 WARN 避免改全局 addLevelName 影响单测对 WARNING 的断言
+        record.evo_level = _LEVEL_LABELS.get(record.levelno, record.levelname)
+        return super().format(record)
+
+
+class _QueueLogHandler(logging.Handler):
+    """把子进程里写进 evo 日志器的记录带真实级别转发回托盘主进程。"""
+
+    def __init__(self, queue):
+        super().__init__(logging.INFO)
+        self.queue = queue
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record):
+        try:
+            self.queue.put(("log", record.levelno, self.format(record)))
+        except Exception:  # noqa: BLE001 子进程日志转发失败不能反向打断主业务
+            pass
+
+
+def _emit_log(logger, msg, level=None):
+    """单点分级写入：带显式级别直写，否则自动识别行首 ⚠ 告警（落盘去重 ⚠）和 Traceback 错误。"""
+    text = str(msg)
+    if level is None:
+        if "Traceback (most recent call last):" in text:
+            level = logging.ERROR
+        elif _WARN_GLYPH.match(text):
+            level = logging.WARNING
+        else:
+            level = logging.INFO
+    if level == logging.WARNING and _WARN_GLYPH.match(text):
+        # 此处有意为之 仅在落盘入口剥离行首 ⚠ 避免与 [WARN] 重复 且不破坏单测内存回调断言
+        text = _WARN_GLYPH.sub(lambda m: m.group(1) or "", text, count=1)
+    logger.log(level, "%s", text)
+
+
+def _make_log(logger):
+    """生成兼容普通单参 log(msg) 回调且支持显式级别路由的日志函数。"""
+    def emit(msg, level=None):
+        _emit_log(logger, msg, level)
+
+    emit._emit_level = emit
+    return emit
+
+
+def _write_log(log, msg, level=None):
+    """优先走带级别路由的日志入口，单测传入普通 list.append 时原样回退单参调用。"""
+    if level is not None and hasattr(log, "_emit_level"):
+        log._emit_level(msg, level)
+    else:
+        log(msg)
+
+
+def _startup_env_summary():
+    """启动时拼一行紧凑环境指纹，排查单份 evo.log 时即可看到系统、分辨率与核心开关。"""
+    import pc_info
+
+    parts = [f"Windows {platform.release()} ({platform.version()})" if platform.system() == "Windows"
+             else platform.platform()]
+    try:
+        monitors = pc_info.monitors()
+        primary = next((m for m in monitors if m.get("primary")), monitors[0] if monitors else None)
+        if primary and len(primary.get("rect", ())) == 4:
+            left, top, right, bottom = primary["rect"]
+            scale = primary.get("scale")
+            dpi = f" {scale}%" if scale else ""
+            hdr = " HDR" if primary.get("hdr") == "开" else ""
+            parts.append(f"主屏 {right - left}×{bottom - top}{dpi}{hdr}")
+    except Exception:  # noqa: BLE001 此处有意为之 启动环境指纹读屏失败时降级省略主屏项 避免阻断主程序启动
+        pass
+    capture_label = "只抓窗口" if game_window.capture_choice() == game_window.CAPTURE_WINDOW else "全屏"
+    parts.append(f"截屏 {capture_label}")
+    cfg = app_settings.load()
+    if cfg.get("recording_enabled"):
+        strategy = cfg.get("recording_strategy") or "evo"
+        codec = cfg.get("recording_codec") or "h264"
+        parts.append(f"录像 开({strategy}/{codec})")
+    else:
+        parts.append("录像 关")
+    parts.append(f"语言 {cfg.get('game_language') or 'auto'}")
+    parts.append(f"比例 {cfg.get('game_aspect') or 'auto'}")
+    return "环境：" + "｜".join(parts)
+
+
 def setup_logging():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("evo")
     logger.setLevel(logging.INFO)
+    formatter = _EvoFormatter()
     handler = RotatingFileHandler(LOG_DIR / "evo.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+    handler.setFormatter(formatter)
     logger.addHandler(handler)
     if sys.stdout is not None:  # 用源码运行时同时打印到终端；打包后没有终端
-        logger.addHandler(logging.StreamHandler(sys.stdout))
+        stream = logging.StreamHandler(sys.stdout)
+        stream.setFormatter(formatter)
+        logger.addHandler(stream)
     return logger
 
 
@@ -234,24 +340,29 @@ def start_update_checker(log, notify, stop, first_delay=UPDATE_FIRST_DELAY):
     def loop():
         if stop.wait(first_delay):
             return
+        last_error = None
         while True:
             if app_settings.get("update_auto") is True:
                 import update_check
 
                 result = update_check.check(attempts=2)  # 网不好时隔几秒再试一次
                 if not result["ok"]:
-                    log(f"检查新版本：没查到（{result['error']}）")
-                elif result["newer"]:
-                    version = result["latest"]["version"]
-                    log(f"检查新版本：发现 {version}" + (f"（{result['note']}）" if result.get("note") else ""))
-                    # 点过"以后再说"的版本、已经提醒过的版本都不再弹通知
-                    if update_check.available() and app_settings.get("update_notified") != version:
-                        notify(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。", "Evo 有新版本")
-                        import messages  # 消息中心也记一条（2026-12-05）
+                    if result["error"] != last_error:
+                        _write_log(log, f"检查新版本：没查到（{result['error']}）", logging.WARNING)
+                    last_error = result["error"]
+                else:
+                    last_error = None
+                    if result["newer"]:
+                        version = result["latest"]["version"]
+                        log(f"检查新版本：发现 {version}" + (f"（{result['note']}）" if result.get("note") else ""))
+                        # 点过"以后再说"的版本、已经提醒过的版本都不再弹通知
+                        if update_check.available() and app_settings.get("update_notified") != version:
+                            notify(f"发现 Evo 新版本 {version}，打开 Evo 查看更新内容。", "Evo 有新版本")
+                            import messages  # 消息中心也记一条（2026-12-05）
 
-                        messages.add("update", f"Evo 新版本 {version}", "打开 Evo 查看更新内容、一键更新。", link="/settings",
-                                     key=f"update:{version}")
-                        app_settings.set_value("update_notified", version)
+                            messages.add("update", f"Evo 新版本 {version}", "打开 Evo 查看更新内容、一键更新。", link="/settings",
+                                         key=f"update:{version}")
+                            app_settings.set_value("update_notified", version)
             if stop.wait(UPDATE_EVERY):
                 return
 
@@ -395,20 +506,25 @@ def start_telemetry(log, stop, first_delay=STATS_FIRST_DELAY):
         if stop.wait(first_delay):
             return
         failed = None
+        last_error = None
         while True:
             try:
                 import telemetry
 
                 result = telemetry.send()
                 if result is not None and not result["ok"]:
-                    log(f"匿名统计：没发出去（{result['error']}），下次再发")
-                elif result is not None and (result["matches"] or result["ping"]):
-                    log(f"匿名统计：发送了 {result['matches']} 局" + ("和今天的日活" if result["ping"] else ""))
+                    if result["error"] != last_error:
+                        _write_log(log, f"匿名统计：没发出去（{result['error']}），下次再发", logging.WARNING)
+                    last_error = result["error"]
+                elif result is not None:
+                    last_error = None
+                    if result["matches"] or result["ping"]:
+                        log(f"匿名统计：发送了 {result['matches']} 局" + ("和今天的日活" if result["ping"] else ""))
                 failed = None
             except Exception as e:  # noqa: BLE001 线程里抛出去就再也不会发了，开关还显示"开"，玩家看不出来（2026-12-06）
                 text, failed = thread_error("匿名统计：发送时出错，下次再试", e, failed)
                 if text:
-                    log(text)
+                    _write_log(log, text, logging.ERROR)
             if stop.wait(STATS_EVERY):
                 return
 
@@ -486,6 +602,12 @@ def collect_process(stop, queue):
     # 识别用不到它的多线程（OpenCV、onnxruntime 也都只用 1 个线程），限成 1 个。
     # 它只在第一次加载 numpy 时读这个变量，所以要在 import live_collect 之前设。
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    evo_logger = logging.getLogger("evo")
+    old_level, old_propagate = evo_logger.level, evo_logger.propagate
+    q_handler = _QueueLogHandler(queue)
+    evo_logger.setLevel(logging.INFO)
+    evo_logger.propagate = False
+    evo_logger.addHandler(q_handler)
     try:
         import live_collect
         from capture import NeedRestart
@@ -499,6 +621,10 @@ def collect_process(stop, queue):
         import traceback
 
         queue.put(("error", traceback.format_exc()))
+    finally:
+        evo_logger.removeHandler(q_handler)
+        evo_logger.setLevel(old_level)
+        evo_logger.propagate = old_propagate
 
 
 class Recorder:
@@ -597,20 +723,23 @@ class Recorder:
             except Empty:
                 continue
             if kind == "log":
-                self.log(rest[0])
+                if len(rest) >= 2 and isinstance(rest[0], int):
+                    _write_log(self.log, rest[1], rest[0])
+                else:
+                    self.log(rest[0])
             elif kind == "status":
                 status[rest[0]] = rest[1]
                 self.on_change()
             elif kind == "restart":
                 if self._restarted:
                     self._last_error = time.monotonic()
-                    self.log(f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试")
+                    _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
                 else:
                     self._restarted = True
-                    self.log(f"{rest[0]}，马上重新开始记录")
+                    _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
             elif kind == "error":
                 self._last_error = time.monotonic()
-                self.log(f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}")
+                _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
         self._wake.set()
 
     def _stop_collect(self):
@@ -624,7 +753,7 @@ class Recorder:
             # 那会让"点安装要等好几分钟"，是产品决定，留给维护者定
             self._proc.join(timeout=100)
             if self._proc.is_alive():
-                self.log("记录子程序 100 秒内没有停下（可能还在转 MP4 或剪高光），强制结束")
+                _write_log(self.log, "记录子程序 100 秒内没有停下（可能还在转 MP4 或剪高光），强制结束", logging.ERROR)
                 self._proc.terminate()
 
     def _set_state(self, state):
@@ -706,6 +835,9 @@ class PanelServer:
                 break
             if kind == "installed":
                 self.log(detail)
+            elif kind == "log":
+                levelno, text = detail
+                _write_log(self.log, text, levelno)
             else:
                 problem = kind, detail
         if problem is None:
@@ -715,9 +847,9 @@ class PanelServer:
         kind, detail = problem
         if kind == "no-webview2":
             self._no_webview2 = True
-            self.log(f"电脑上没有 WebView2（{detail}），改用浏览器打开面板")
+            _write_log(self.log, f"电脑上没有 WebView2（{detail}），改用浏览器打开面板", logging.WARNING)
         else:
-            self.log(f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{detail}")
+            _write_log(self.log, f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{detail}", logging.ERROR)
         webbrowser.open(url)
 
     def _start_server(self):
@@ -734,11 +866,11 @@ class PanelServer:
                     # Werkzeug 把绑定或监听失败的 OSError 转成了 SystemExit(1)。
                     if exc.code != 1 or not isinstance(exc.__context__, OSError):
                         raise
-                    self.log(f"面板端口 {port} 无法监听：{exc.__context__}")
+                    _write_log(self.log, f"面板端口 {port} 无法监听：{exc.__context__}", logging.WARNING)
                 else:
                     break
             else:
-                self.log("打开面板失败：本机端口 5000–5019 均无法监听")
+                _write_log(self.log, "打开面板失败：本机端口 5000–5019 均无法监听", logging.ERROR)
                 return None
             threading.Thread(target=self._server.serve_forever, name="panel", daemon=True).start()
             threading.Thread(target=panel_app.warm_templates, name="panel-templates", daemon=True).start()
@@ -877,12 +1009,16 @@ def main():
 
     hold_app_mutex()
     logger = setup_logging()
-    log = logger.info
+    log = _make_log(logger)
     # 后台线程里没接住的错误也写进日志（打包后没有终端窗口，出了问题只能看日志）
     threading.excepthook = lambda a: logger.error(f"后台线程 {a.thread.name if a.thread else ''} 出错",
                                                   exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     log(f"Evo {storage.APP_VERSION} 启动{'（源码运行）' if not FROZEN else ''}。数据文件夹：{DATA_DIR}；"
         f"把这些进程当作游戏：{'、'.join(args.game)}" + ("；只进托盘、不弹窗口（--background）" if args.background else ""))
+    try:
+        log(_startup_env_summary())
+    except Exception as e:  # noqa: BLE001 启动环境摘要异常不阻断启动
+        logger.warning("启动环境摘要采集失败：%s: %s", type(e).__name__, e)
     if INSTALLED_DATA is not None:
         backup_before_source_run(log)
     data_move.after_start(log)  # 刚搬过数据文件夹：删掉旧位置里搬走的东西，窗口顶部说一次

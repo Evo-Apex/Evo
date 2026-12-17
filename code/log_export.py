@@ -8,6 +8,8 @@ _COLUMN = "  │  "
 # 此处有意为之 faulthandler 无时间戳单独成块 避免崩溃栈挂到前一条日志下
 _START = re.compile(rf"^({_STAMP}) |^(?=Fatal Python error:|Windows fatal exception:)", re.MULTILINE)
 _ENTRY = re.compile(rf"^({_STAMP})({_COLUMN}| )(.*)")
+# 兼容老无级别日志与新 [INFO]/[WARN]/[ERROR] 日志 供分析工具单点剥离级别前缀
+_LEVEL = re.compile(r"^\[(?:DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL)\] ")
 
 
 def _records(source):
@@ -42,7 +44,7 @@ def newest_first(text):
 
 
 def chronological_entries(path):
-    """开发工具只用带时间的首行。识别导出副本的分栏，恢复原先的写入顺序，兼容旧压缩包。"""
+    """开发工具只用带时间的首行。按首条记录的分栏符判定整份日志格式，兼容旧压缩包，假设单文件不混拼新旧格式。"""
     with open(path, encoding="utf-8-sig", errors="replace") as stream:
         newest = None
         rows = []
@@ -51,7 +53,9 @@ def chronological_entries(path):
             if not match:
                 continue
             stamp, separator, message = match.groups()
+            message = _LEVEL.sub("", message, count=1)
             if newest is None:
+                # 此处有意为之 仅按首条记录分栏符判定整份日志格式 假设单文件内不混拼新旧排版
                 newest = separator == _COLUMN
             if newest:
                 rows.append((stamp, message))

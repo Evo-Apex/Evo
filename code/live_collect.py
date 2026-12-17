@@ -131,6 +131,49 @@ def same_match(a, b, min_fields=4, split_kda=False):
     return len(both) >= min_fields and all(a[k] == b[k] for k in both)
 
 
+class ShotErrors:
+    """截图写盘失败按错误类别限频，防止磁盘满或目录被锁时因每帧文件名不同绕过限频并冲穿日志轮转。"""
+
+    def __init__(self, log, clock=time.monotonic, repeat_seconds=GRAB_ERROR_REPEAT_SECONDS):
+        self.log = log
+        self.clock = clock
+        self.repeat_seconds = repeat_seconds
+        self.seen = {}  # 错误类别键映射上次写盘时刻与跳过次数
+
+    @staticmethod
+    def _error_key(err):
+        # 此处有意为之 按异常类型与系统错误码归类 不含动态文件名 防止逐帧路径变化绕过限频并撑爆字典
+        return (
+            type(err).__name__,
+            getattr(err, "errno", None),
+            getattr(err, "winerror", None),
+            getattr(err, "strerror", None) or str(err),
+        )
+
+    def emit(self, text, err=None):
+        if self.log is None:
+            return
+        key = self._error_key(err) if err is not None else text
+        now = self.clock()
+        last = self.seen.get(key)
+        if last is not None and now - last[0] < self.repeat_seconds:
+            last[1] += 1
+            return
+        more = f"（上次写到现在又出现 {last[1]} 次）" if last and last[1] else ""
+        self.seen[key] = [now, 0]
+        self.log(f"{text}{more}")
+
+    def __call__(self, text):
+        self.emit(text)
+
+
+def _log_shot_error(log, text, err):
+    if isinstance(log, ShotErrors):
+        log.emit(text, err)
+    elif log:
+        log(text)
+
+
 def save_png(path, frame, log=None):
     """存一张 PNG，返回存下了没有。
 
@@ -141,20 +184,20 @@ def save_png(path, frame, log=None):
         cv2.imencode(".png", frame)[1].tofile(path)
         return True
     except (OSError, cv2.error) as e:
-        if log:
-            log(f"截图没存下（{e}），跳过这一张")
+        _log_shot_error(log, f"⚠ 截图没存下（{e}），跳过这一张", e)
         return False
 
 
-def _shot(path, frame, log):
+def _shot(path, frame, log, errors=None):
     """建目录 + 存一张截图，返回存下了没有。任何存不下的情况（目录没权限、磁盘满、被独占）都只记一行日志——
     记录程序的主循环只接 KeyboardInterrupt，一处截图失败就把整个过程带走（2026-12-06）。
     save_png 自己已经收口，这里再兜住 mkdir 和别的意外。"""
+    err_log = errors if errors is not None else log
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        return save_png(path, frame, log)
+        return save_png(path, frame, err_log)
     except OSError as e:
-        log(f"截图没存下（{e}），跳过这一张")
+        _log_shot_error(err_log, f"⚠ 截图没存下（{e}），跳过这一张", e)
         return False
 
 
@@ -179,10 +222,11 @@ class SummaryWatcher:
     补全过的局，留在内存里的换成补全时那一帧，先前那一帧也留着：没读准的队友项、名字再拿它补（_use_newer_frame）。"""
 
     def __init__(self, engine, cfg, conn, post, run_dir, log, timeout, names=None, on_read=None, roi_resolver=None,
-                 on_roi_fallback=None):
+                 on_roi_fallback=None, shot_errors=None):
         """on_read(时间)：关键项读全、连续两次相同时调用（总结页读完了的提示音）；没读全就离开、等太久都不调用。"""
         self.engine, self.cfg, self.conn, self.post = engine, cfg, conn, post
         self.run_dir, self.log, self.timeout, self.names = run_dir, log, timeout, names
+        self.shot_errors = shot_errors if shot_errors is not None else ShotErrors(log)
         self.on_read = on_read
         self.roi_resolver = roi_resolver
         self.on_roi_fallback = on_roi_fallback
@@ -339,7 +383,7 @@ class SummaryWatcher:
         # 先入库、再存截图（2026-12-06）：截图存不下（磁盘满、被杀毒软件锁住、目录没权限）时，
         # 以前是这一步的异常把整局一起带走——战绩页看不到这一局，异常还会冲出主循环把记录进程干掉
         match_id = storage.insert_match(self.conn, match)
-        saved = _shot(image_path, frame, self.log)
+        saved = _shot(image_path, frame, self.log, self.shot_errors)
         if not saved:
             # 截图没存下时把这一局的截图位置清空（2026-12-06）：不然战绩页按这个位置去找一个不存在的文件，
             # 显示的是个坏图标。之后又读到同一页、补全数字时如果这次存下了，位置会照原路径写回去
@@ -427,7 +471,7 @@ class SummaryWatcher:
             # 主循环，记录进程整个被带走，连这次补上的项也一起丢了（2026-12-06）。现在失败只记日志，项照样写进库；
             # 截图位置清空（tofile 已经把这一格截断了，留着就是坏图标）。位置照旧记在 self.last_saved_image 里，
             # 以后某一页存下了会照原路径写回去
-            shot_kept = _shot(self.last_saved_image, frame, self.log)
+            shot_kept = _shot(self.last_saved_image, frame, self.log, self.shot_errors)
             if not shot_kept:
                 self.log("           ⚠ 补全时总结页的截图没存下，补上的项照常写进库，截图位置清空")
                 drop_shot(self.last_saved_image)
@@ -779,12 +823,13 @@ class ScreenWatcher:
     读完以后照常清理），离开时的最后一帧只在要读它时存；大厅、开局画面、淘汰画面、冠军横幅不存。"""
 
     def __init__(self, engine, screens, xp_cfg, start_cfg, elim_cfg, post, run_dir, log, keep_all=True,
-                 busy=lambda: False, on_read=None, xp_regions=None):
+                 busy=lambda: False, on_read=None, xp_regions=None, shot_errors=None):
         """busy()：总结页正在读、还没存下。这时经验值页先不读（离开时的最后一帧先留着），等 busy() 不再为真再读。
         on_read(时间)：这一局的经验值页第一次读全（提示音）。"""
         self.engine, self.screens, self.xp_cfg, self.start_cfg = engine, screens, xp_cfg, start_cfg
         self.elim_cfg = elim_cfg
         self.post, self.run_dir, self.log, self.keep_all = post, run_dir, log, keep_all  # 每局结束时可能改（round_end）
+        self.shot_errors = shot_errors if shot_errors is not None else ShotErrors(log)
         self.busy = busy
         self.on_read = on_read
         self.xp_regions = xp_regions
@@ -820,7 +865,7 @@ class ScreenWatcher:
             if screen is not None and self.keep_all:
                 name = f"{screen}_{now:%H%M%S}_enter.png"
                 self.enter_path = screenshots.path_for(self.run_dir, name)
-                if _shot(self.enter_path, frame, self.log):
+                if _shot(self.enter_path, frame, self.log, self.shot_errors):
                     self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}，已存截图")
                 else:
                     self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}，截图没存下")
@@ -849,7 +894,7 @@ class ScreenWatcher:
             if (self.frames > 1) if self.keep_all else read_last:
                 name = f"{self.current}_{last_time:%H%M%S}_leave.png"
                 path = screenshots.path_for(self.run_dir, name)
-                if _shot(path, last_frame, self.log):
+                if _shot(path, last_frame, self.log, self.shot_errors):
                     self.log(f"[{last_time:%H:%M:%S}] 离开{self._label(self.current)}，已存最后一帧")
                 else:
                     self.log(f"[{last_time:%H:%M:%S}] 离开{self._label(self.current)}，截图没存下")
@@ -896,7 +941,7 @@ class ScreenWatcher:
         if self.on_read is not None and self.post.xp_pending():
             self.on_read(now)
         path = screenshots.path_for(self.run_dir, f"xp_{now:%H%M%S}_still.png")
-        saved = _shot(path, frame, self.log)
+        saved = _shot(path, frame, self.log, self.shot_errors)
         reading, problems = read_xp(self.engine, frame, self.xp_cfg, known=known, field_rois=rois)
         first_full = self.post.on_xp(reading, problems, path if saved else None, now)
         self.xp_full = not problems
@@ -1336,9 +1381,10 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     match_interval = hud.cfg["match_interval"] if match_interval is None else match_interval
     cues = SoundCues(log)
     speed = FullSpeed(log)
+    shot_errors = ShotErrors(log)
     summary = SummaryWatcher(engine, load_config("summary.json", lang), conn, post, run_dir, log, summary_timeout,
                              PlayerNameReader(engine, name_cfg), on_read=cues.summary_read, roi_resolver=roi_resolver,
-                             on_roi_fallback=refresh_summary_rois)
+                             on_roi_fallback=refresh_summary_rois, shot_errors=shot_errors)
 
     def screens_busy():
         nonlocal summary
@@ -1347,11 +1393,11 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     other = ScreenWatcher(engine, detector.cfg, load_config("xp.json", lang), load_config("match_start.json", lang),
                           load_config("eliminated.json", lang), post, run_dir, log, keep_all=keep,
                           busy=screens_busy,
-                          on_read=cues.xp_read, xp_regions=xp_regions)
+                          on_read=cues.xp_read, xp_regions=xp_regions, shot_errors=shot_errors)
 
     def save_hud(frame, name):
         path = screenshots.path_for(run_dir, name)
-        _shot(path, frame, log)
+        _shot(path, frame, log, shot_errors)
 
     def keep_screens():
         nonlocal other
