@@ -100,7 +100,9 @@ SCRIMS_POWERED_URL = "https://www.bohedata.site/"  # 页面最底下的署名点
 EVENT_CODE_RE = re.compile(r"\s+[0-9a-f]{6}$")  # "INTL LAN cb8203" 末尾的编号（好读的名字等他给）
 log = logging.getLogger("evo")
 _status = {"at": 0.0, "found": {}}  # 上次查到的：{选手 id: live_status 的结果}
-_status_lock = threading.Lock()  # 同时打开两次页面时只查一次
+_status_lock = threading.Lock()  # 仅保护内存缓存和单飞表读写 不在锁内做网络请求
+_status_gen = 0
+_status_inflight = {}  # 正在锁外查询的选手 id 到唤醒事件映射
 
 
 def day_text(moment, now):
@@ -125,13 +127,69 @@ def view(event, now):
 
 def players_status(players, max_age=STATUS_SECONDS):
     """这些选手现在在不在播：{选手 id: 结果}。max_age 秒内查过、而且这些人都在里面，就用上次的。"""
-    with _status_lock:
-        fresh = 0 <= time.time() - _status["at"] < max_age
-        if not fresh or any(p["id"] not in _status["found"] for p in players):
-            found = live_status.query(players)
-            _status["found"] = {**(_status["found"] if fresh else {}), **found}
-            _status["at"] = time.time()
-        return {p["id"]: _status["found"][p["id"]] for p in players}
+    if not players:
+        return {}
+    unique = list({p["id"]: p for p in players}.values())
+    result = {}
+    while True:
+        with _status_lock:
+            now = time.time()
+            fresh = 0 <= now - _status["at"] < max_age
+            gen = _status_gen
+            snapshot_at = _status["at"]
+            missing = []
+            for p in unique:
+                pid = p["id"]
+                if pid in result:
+                    continue
+                if fresh and pid in _status["found"]:
+                    result[pid] = _status["found"][pid]
+                else:
+                    missing.append(p)
+            if not missing:
+                return {p["id"]: result[p["id"]] for p in players}
+            wait_events = []
+            to_fetch = []
+            seen_events = set()
+            for p in missing:
+                ev = _status_inflight.get(p["id"])
+                if ev is not None:
+                    if id(ev) not in seen_events:
+                        seen_events.add(id(ev))
+                        wait_events.append(ev)
+                else:
+                    to_fetch.append(p)
+            my_event = threading.Event() if to_fetch else None
+            if my_event is not None:
+                for p in to_fetch:
+                    _status_inflight[p["id"]] = my_event
+        if to_fetch:
+            fetched = None
+            try:
+                # 此处有意为之 锁外仅差量查询缺失选手 避免阻塞并发缓存命中和代理保存
+                fetched = live_status.query(to_fetch)
+            finally:
+                with _status_lock:
+                    if fetched is not None and _status_gen == gen:
+                        if fresh:
+                            _status["found"].update(fetched)
+                        else:
+                            if _status["at"] == snapshot_at:
+                                _status["found"] = dict(fetched)
+                            else:
+                                _status["found"].update(fetched)
+                            _status["at"] = time.time()
+                        if _status["at"] == 0.0:
+                            _status["at"] = time.time()
+                    for p in to_fetch:
+                        if _status_inflight.get(p["id"]) is my_event:
+                            del _status_inflight[p["id"]]
+                my_event.set()
+            result.update(fetched)
+        for ev in wait_events:
+            ev.wait()
+        if not wait_events:
+            return {p["id"]: result[p["id"]] for p in players}
 
 
 def safe_image(url):
@@ -240,9 +298,12 @@ def proxy_setting():
             return jsonify(ok=False, text=f"没保存：{e}"), 400
         flash(str(e), "error")
         return redirect(url_for("settings.page") + "#h-follow")
+    global _status_gen
     live_status.retry_twitch()
     with _status_lock:
+        _status_gen += 1
         _status["at"] = 0.0
+        _status["found"] = {}
     follow_alerts.wake.set()
     if on is True:
         msg = "已开启直播独立代理" if state["valid"] else "已开启直播独立代理，还要填代理地址"
@@ -666,7 +727,9 @@ def live():
         out[event_id] = {"live": states.count(live_status.LIVE), "total": len(players),
                          "unknown": states.count(live_status.ERROR)}
     # checked：这些状态是什么时候查的（60 秒内再问用的是上次的，时间也是上次的）
-    return jsonify(events=out, checked=_status["at"] if everyone else time.time(), streamers={s["id"]: status_view(found[s["id"]]) for s in streamers})
+    with _status_lock:
+        checked = (_status["at"] or time.time()) if everyone else time.time()
+    return jsonify(events=out, checked=checked, streamers={s["id"]: status_view(found[s["id"]]) for s in streamers})
 
 
 def status_view(got):
