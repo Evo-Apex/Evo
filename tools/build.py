@@ -97,9 +97,11 @@ def get_webview2_setup():
         urllib.request.urlretrieve(WEBVIEW2_URL, part)
         part.replace(WEBVIEW2_SETUP)
     # 核对数字签名：必须有效、签名的是微软
-    check = ("$s = Get-AuthenticodeSignature -LiteralPath $env:EVO_SIGNED_FILE; "
+    check = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+             "$s = Get-AuthenticodeSignature -LiteralPath $env:EVO_SIGNED_FILE; "
              "Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject")
     out = subprocess.run(["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace",
                          env={**os.environ, "EVO_SIGNED_FILE": str(WEBVIEW2_SETUP)}, check=True).stdout.splitlines()
     status, subject = (out + ["", ""])[:2]
     if status.strip() != "Valid" or "O=Microsoft Corporation" not in subject:

@@ -206,7 +206,8 @@ def self_check(exe):
              "demuxer": "-demuxers", "indev": "-devices", "protocol": "-protocols", "bsf": "-bsfs"}
     missing = []
     for kind, flag in lists.items():
-        text = subprocess.run([str(exe), "-hide_banner", flag], capture_output=True, text=True).stdout
+        text = subprocess.run([str(exe), "-hide_banner", flag], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace").stdout
         words = set(re.findall(r"[A-Za-z0-9_]+", text))
         missing += [f"{kind} {name}" for name in ENABLE[kind] if LISTED_AS.get((kind, name), name) not in words]
     if missing:

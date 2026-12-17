@@ -17,6 +17,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
@@ -53,9 +54,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     requests = []  # 收到的请求：(路径, 请求头)
     status = 200
     body = b"{}"
+    entered = None
+    release = None
 
     def do_GET(self):  # noqa: N802
         self.requests.append((self.path, dict(self.headers)))
+        if self.entered is not None:
+            self.entered.set()
+        if self.release is not None:
+            self.release.wait(5)
         data = self.body if self.status == 200 else b"not found"
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
@@ -202,6 +209,81 @@ def checks():
     missing = card("?load=1")
     out["线上没有这个文件（404）：删掉存着的，卡片标成藏起来（data-finance-missing）"] = (
         "data-finance-missing" in missing and not finance_data.CACHE_PATH.exists() and "¥" not in missing)
+
+    # ---- 并发刷新不持锁、离线读取不阻塞且合并请求 ----
+    Handler.status, Handler.body = 200, json.dumps(GOOD).encode("utf-8")
+    finance_data.get(allowed=True, force=True)
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    lock_free = False
+    offline_done = False
+    offline_box = []
+    results = []
+    threads = []
+    try:
+        leader = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
+        leader.start()
+        threads.append(leader)
+        if entered.wait(5):
+            lock_free = finance_data._lock.acquire(blocking=False)
+            if lock_free:
+                finance_data._lock.release()
+            offline_t = threading.Thread(target=lambda: offline_box.append(finance_data.get(allowed=False)))
+            offline_t.start()
+            offline_t.join(0.2)
+            offline_done = not offline_t.is_alive()
+            threads.append(offline_t)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
+                t.start()
+                threads.append(t)
+            time.sleep(0.05)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    tmps = list(finance_data.CACHE_PATH.parent.glob(f"{finance_data.CACHE_PATH.name}*.tmp"))
+    out["网络阻塞期间不持锁且离线读取立即返回本地缓存"] = (
+        lock_free and offline_done and len(offline_box) == 1
+        and offline_box[0]["off"] is True and offline_box[0]["data"] is not None)
+    out["并发刷新合并为单次请求、返回独立副本且无临时文件残留"] = (
+        len(Handler.requests) == 1 and len(results) == 4
+        and all(r["ok"] is True and r["data"] is not None for r in results)
+        and len({id(r) for r in results}) == 4 and not tmps)
+
+    saved_before = finance_data.CACHE_PATH.read_text(encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.status = 500
+    Handler.entered, Handler.release = entered, release
+    err_results = []
+    err_threads = []
+    try:
+        leader = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
+        leader.start()
+        err_threads.append(leader)
+        if entered.wait(5):
+            for _ in range(3):
+                t = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
+                t.start()
+                err_threads.append(t)
+            time.sleep(0.05)
+    finally:
+        release.set()
+        for t in err_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+        Handler.status = 200
+    saved_after_err = finance_data.CACHE_PATH.read_text(encoding="utf-8")
+    recovered = finance_data.get(allowed=True, force=True)
+    out["并发异常不死锁、保留缓存且后续刷新正常恢复"] = (
+        all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
+        and len(err_results) == 4
+        and all(r["ok"] is False and "500" in (r["error"] or "") and r["data"] is not None for r in err_results)
+        and saved_after_err == saved_before
+        and recovered["ok"] is True and recovered["data"] is not None)
 
     # ---- 设置页 ----
     page = client.get("/settings").get_data(as_text=True)

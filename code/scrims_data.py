@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 
 import net_route
@@ -35,6 +36,7 @@ FORMAT = 1  # 服务器回答的格式版本
 FRESH = 60  # 秒：这么久以内下载过就不重下
 MAX_AGE = 7 * 86400  # 秒：连不上时，存着的最多用这么旧的
 _locks = {"scrims": threading.Lock(), "weekly": threading.Lock()}
+_inflight = {"scrims": None, "weekly": None}
 
 
 def _seconds(text):
@@ -226,7 +228,8 @@ def cached(now=None, kind="scrims"):
     try:
         st = path.stat()
         key = (str(path), st.st_mtime_ns, st.st_size)
-        hit = _MEM_CACHE.get(kind)
+        with _locks[kind]:
+            hit = _MEM_CACHE.get(kind)
         if hit is not None and hit[0] == key:
             _, fetched, parsed = hit
         else:
@@ -235,7 +238,8 @@ def cached(now=None, kind="scrims"):
             parsed = _read(saved.get("answer"), kind)
             if parsed is None:
                 return None
-            _MEM_CACHE[kind] = (key, fetched, parsed)
+            with _locks[kind]:
+                _MEM_CACHE[kind] = (key, fetched, parsed)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not -300 <= now - fetched <= MAX_AGE:
@@ -245,11 +249,13 @@ def cached(now=None, kind="scrims"):
 
 def forget():
     """服务器说不展示了：两份存着的都删掉（积分和每周总结是同一个开关）。"""
-    for path in (CACHE_PATH, WEEKLY_CACHE_PATH):
+    for kind, path in (("scrims", CACHE_PATH), ("weekly", WEEKLY_CACHE_PATH)):
         try:
             path.unlink()
         except OSError:
             pass
+        with _locks[kind]:
+            _MEM_CACHE.pop(kind, None)
 
 
 def _download(kind="scrims"):
@@ -279,10 +285,22 @@ def get(force=False, now=None, kind="scrims"):
     "fetched": feed 是什么时候下载的（秒）, "lag": 服务器多久没从他那里问成功了（秒，不知道是 None）}；积分的还有
     "notices"、"notices_lag"（见 _read）。"""
     now = time.time() if now is None else now
+    saved = cached(now, kind)
+    if saved and not force and 0 <= now - saved["fetched"] < FRESH:
+        return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"]}
     with _locks[kind]:
-        saved = cached(now, kind)
-        if saved and not force and 0 <= now - saved["fetched"] < FRESH:
-            return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"]}
+        flight = _inflight[kind]
+        leader = flight is None
+        if leader:
+            # 此处有意为之 锁内仅登记在途槽位并立即放锁
+            flight = {"event": threading.Event(), "result": None}
+            _inflight[kind] = flight
+    if not leader:
+        flight["event"].wait()
+        return dict(flight["result"])
+    result = None
+    temp = None
+    try:
         try:
             answer = _download(kind)
             got = _read(answer, kind)
@@ -298,16 +316,39 @@ def get(force=False, now=None, kind="scrims"):
         else:
             if got["off"]:
                 forget()
-                return {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
-                        "notices": None, "notices_lag": None}
+                result = {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
+                          "notices": None, "notices_lag": None}
+                return dict(result)
             path = _cache_path(kind)
             path.parent.mkdir(parents=True, exist_ok=True)
-            temp = path.with_name(path.name + ".tmp")
+            temp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
             temp.write_text(json.dumps({"fetched": now, "answer": answer}, ensure_ascii=False, separators=(",", ":")),
                             encoding="utf-8")
             os.replace(temp, path)
-            return {**got, "ok": True, "error": None, "fetched": now}
+            temp = None
+            result = {**got, "ok": True, "error": None, "fetched": now}
+            return dict(result)
         if saved:
-            return {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
-        return {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
-                "notices": None, "notices_lag": None}
+            result = {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
+        else:
+            result = {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
+                      "notices": None, "notices_lag": None}
+        return dict(result)
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if result is None:
+            # 此处有意为之 异常兜底唤醒全部等待线程 防止死锁
+            if saved:
+                result = {**saved["parsed"], "ok": False, "error": "获取数据失败", "fetched": saved["fetched"]}
+            else:
+                result = {"off": False, "feed": None, "ok": False, "error": "获取数据失败", "fetched": None,
+                          "lag": None, "notices": None, "notices_lag": None}
+        flight["result"] = result
+        with _locks[kind]:
+            if _inflight[kind] is flight:
+                _inflight[kind] = None
+        flight["event"].set()
