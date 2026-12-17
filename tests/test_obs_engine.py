@@ -292,6 +292,11 @@ def unit_checks(tmp):
     out["不录声音、录整个屏幕：只有显示器采集（亮着），没有声音源"] = (
         [s["kind"] for s in silent["sources"]] == ["monitor_capture"] and silent["sources"][0].get("visible", True)
         and silent["audio_tracks"] == [] and silent["tracks"] == 1)
+    # 此处有意为之 校验窗口采集 主备源与纯显示器采集均显式开启 force_sdr
+    sdr = {(s["kind"], s.get("visible", True), s["settings"].get("force_sdr"))
+           for p in (plan, silent) for s in p["sources"] if s.get("video")}
+    out[f"开了 HDR 不发灰：窗口采集、显示器采集（亮着与藏着）都强制 SDR（{sorted(sdr)}）"] = (
+        sdr == {("window_capture", True, True), ("monitor_capture", False, True), ("monitor_capture", True, True)})
 
     obs_engine.write_config(fake, {**plan, "adapter": 2})
     with_gpu = (obs_engine.config_dir(fake) / "user.ini").read_text(encoding="utf-8")
@@ -2157,6 +2162,118 @@ def cancellable_start_checks(tmp):
     return out
 
 
+def hdr_sdr_contract_checks(tmp):
+    """真入口验证：EmbeddedRecording.start 在各种采集模式下写出的 Evo.json 采集源均启用 force_sdr。"""
+    out = {}
+    rules = recorder.load_rules()
+    real = {name: getattr(obs_engine, name) for name in (
+        "probe", "adapters", "gpu_luids", "screen_luid", "monitor_of", "primary_monitor", "monitor_device",
+        "launch", "quit_obs", "calm_obs_windows", "window_info", "CAPTURE_CHECK_SECONDS")}
+    real_rec = (recorder.find_window, recorder.window_capture_has_border)
+
+    def read_video_sources(obs_dir):
+        scene = json.loads((obs_engine.config_dir(obs_dir) / "basic" / "scenes" / "Evo.json").read_text(encoding="utf-8"))
+        return [s for s in scene["sources"] if s["id"] in ("window_capture", "monitor_capture")]
+
+    def run_start(name, options, *, border=False, size_zero=False, fail_hevc=False):
+        obs_dir = tmp / f"hdr_obs_{name}"
+        logs_dir = obs_engine.config_dir(obs_dir) / "logs"
+        attempts = {"count": 0, "started": False, "failed_start": False}
+        recorder.window_capture_has_border = lambda: border
+
+        def fake_launch(folder, pipe=None, game_window=None):
+            attempts["count"] += 1
+            attempts["started"] = False
+            attempts["failed_start"] = False
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / f"2026-12-07 10-00-{attempts['count']:02d}.txt").write_text(
+                "00:00:00.100: OBS 33.0.1 (64-bit, windows)\n"
+                "00:00:00.200: Loading up D3D11 on adapter NVIDIA GeForce RTX 5060 Ti (0)\n",
+                encoding="utf-8",
+            )
+            return SimpleNamespace(poll=lambda: None, pid=0)
+
+        def fake_ask(command, timeout=2.0):
+            if command.startswith("size "):
+                return {"width": 0, "height": 0} if size_zero else {"width": 1920, "height": 1080}
+            if command == "start":
+                if fail_hevc and attempts["count"] == 1:
+                    attempts["failed_start"] = True
+                else:
+                    attempts["started"] = True
+                return {"ok": True}
+            if command.startswith("swap "):
+                return {"ok": True}
+            if attempts["failed_start"]:
+                return {"ready": True, "active": False, "started_at": 0, "stopped_at": time.time()}
+            return {"ready": True, "active": True, "started_at": time.time()} if attempts["started"] else {"ready": True}
+
+        obs_engine.launch = fake_launch
+        rec = obs_engine.EmbeddedRecording("ffmpeg.exe", options, tmp / f"hdr_rec_{name}",
+                                           log=lambda *_: None, rules=rules, obs_dir=obs_dir,
+                                           find_pid_name=lambda pid: "r5apex_dx12.exe")
+        rec._ask = fake_ask
+        rec.start(apex_pid=1234)
+        return rec, read_video_sources(obs_dir), attempts["count"]
+
+    try:
+        obs_engine.probe = lambda *a, **k: {
+            "encoders": ["obs_nvenc_h264_tex", "obs_nvenc_hevc_tex"],
+            "started": True, "nvenc": None, "driver": None, "retry": False,
+        }
+        obs_engine.adapters = lambda: [(0, "NVIDIA GeForce RTX 5060 Ti", [111], 0x10DE)]
+        obs_engine.gpu_luids = lambda: (None, None)
+        obs_engine.screen_luid = lambda monitor: None
+        obs_engine.monitor_of = lambda hwnd=None: 111
+        obs_engine.primary_monitor = lambda: ("MON", 1920, 1080)
+        obs_engine.monitor_device = lambda hmonitor: ("MON", 1920, 1080)
+        obs_engine.quit_obs = lambda proc, wait=None: None
+        obs_engine.calm_obs_windows = lambda *a, **k: {}
+        obs_engine.window_info = lambda hwnd: ("Apex Legends", "Respawn001", 1920, 1080)
+        obs_engine.CAPTURE_CHECK_SECONDS = 0.05
+        recorder.find_window = lambda pid: 999
+
+        rec_win, src_win, _ = run_start("win", recorder.Options(source="window", audio=False))
+        win_pairs = [(s["id"], s["settings"].get("force_sdr")) for s in src_win]
+        out[f"真入口 window 模式：Evo.json 中窗口与备用显示器源均设 force_sdr=True（{win_pairs}）"] = (
+            rec_win.capture_mode == "window"
+            and win_pairs == [("window_capture", True), ("monitor_capture", True)]
+        )
+
+        rec_desk, src_desk, _ = run_start("desk", recorder.Options(source="desktop", audio=False))
+        desk_pairs = [(s["id"], s["settings"].get("force_sdr")) for s in src_desk]
+        out[f"真入口 desktop 模式：Evo.json 中显示器源设 force_sdr=True（{desk_pairs}）"] = (
+            rec_desk.capture_mode == "monitor" and desk_pairs == [("monitor_capture", True)]
+        )
+
+        rec_win10, src_win10, _ = run_start("win10", recorder.Options(source="window", audio=False), border=True)
+        win10_pairs = [(s["id"], s["settings"].get("force_sdr")) for s in src_win10]
+        out[f"真入口 Win10 黄框回退：Evo.json 中显示器源设 force_sdr=True（{win10_pairs}）"] = (
+            rec_win10.capture_mode == "monitor" and win10_pairs == [("monitor_capture", True)]
+        )
+
+        rec_swap, src_swap, _ = run_start("swap", recorder.Options(source="window", audio=False), size_zero=True)
+        swap_pairs = [(s["id"], s["settings"].get("force_sdr")) for s in src_swap]
+        out[f"真入口窗口无画面切备用源：capture_mode 切到 monitor 且备用显示器源已设 force_sdr=True（{swap_pairs}）"] = (
+            rec_swap.capture_mode == "monitor"
+            and swap_pairs == [("window_capture", True), ("monitor_capture", True)]
+        )
+
+        rec_retry, src_retry, tries = run_start(
+            "retry", recorder.Options(source="window", codec="hevc", audio=False), fail_hevc=True
+        )
+        retry_pairs = [(s["id"], s["settings"].get("force_sdr")) for s in src_retry]
+        out[f"真入口编码器回退重生成 plan：重试后 Evo.json 仍全部设 force_sdr=True（{tries} 次，{retry_pairs}）"] = (
+            tries == 2 and rec_retry.options.codec == "h264"
+            and retry_pairs == [("window_capture", True), ("monitor_capture", True)]
+        )
+    finally:
+        for name, val in real.items():
+            setattr(obs_engine, name, val)
+        recorder.find_window, recorder.window_capture_has_border = real_rec
+    return out
+
+
 def main():
     print("内置 OBS 录像（录制策略 Evo 的新录法）")
     with tempfile.TemporaryDirectory() as folder:
@@ -2171,6 +2288,7 @@ def main():
         checks.update(async_match_recorder_checks(tmp))
         checks.update(fail_closed_lock_and_probe_checks(tmp))
         checks.update(cancellable_start_checks(tmp))
+        checks.update(hdr_sdr_contract_checks(tmp))
         checks.update(calm_checks())
         checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))

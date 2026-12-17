@@ -1106,12 +1106,14 @@ def make_plan(rules, options, encoder, capture, rec_dir):
     返回 write_config 用的 plan（还带着给 .json 用的码率、音轨）。"""
     canvas = canvas_size(rules["sizes"].get(options.size), capture["size"])
     bps = recorder.bitrate(rules, *canvas, options.fps, options.codec, options.quality, options.kbps)
+    # 此处有意为之 两种采集源均开启强制 SDR 避免 Windows 开启 HDR 时 OBS 按 FP16 压回 SDR 导致发灰
     display = {"kind": "monitor_capture", "name": FALLBACK, "video": True,
-               "settings": {"monitor_id": capture.get("monitor_id") or "", "method": 1, "capture_cursor": False}}
+               "settings": {"monitor_id": capture.get("monitor_id") or "", "method": 1, "capture_cursor": False,
+                            "force_sdr": True}}
     if capture["mode"] == "window":  # 窗口采集为主，显示器采集先藏着：窗口抓不到画面时换过去
         sources = [{"kind": "window_capture", "name": VIDEO, "video": True,
                     "settings": {"window": capture["spec"], "method": 2, "priority": 2, "cursor": False,
-                                 "client_area": True}},
+                                 "client_area": True, "force_sdr": True}},
                    {**display, "visible": False}]
     else:
         sources = [display]
