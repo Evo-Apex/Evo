@@ -938,6 +938,7 @@
     });
     customBox.addEventListener("focusout", function (e) {
       if (select.value !== "custom" || !hasBoth()) return;
+      if (!document.hasFocus()) return;
       var next = e.relatedTarget;
       if (next && (customBox.contains(next) || next === select)) return;
       if (form.requestSubmit) form.requestSubmit();
