@@ -1282,6 +1282,46 @@ def own_legend_checks():
     return out
 
 
+def fill_last_rank_mode_checks():
+    """未知模式且无 RP 的局回大厅时不补排位段位 正常排位或有 RP 的未知模式局照常回填"""
+    from ranks import score
+    t = datetime(2026, 10, 18, 21, 0)
+
+    def run_case(mode, rp_delta):
+        conn = storage.connect(":memory:")
+        log = []
+        mid = storage.insert_match(conn, {
+            "ended_at": f"{t:%Y-%m-%d %H:%M:%S}",
+            "mode": mode,
+            "rp_delta": rp_delta,
+            "player_name": "Me",
+        })
+        reading = {
+            "read_at": f"{t + timedelta(minutes=10):%Y-%m-%d %H:%M:%S}",
+            "player_name": "Me",
+            "rank_tier": "黄金",
+            "rank_division": "IV",
+            "rank_progress": 250,
+            "score": score("黄金", "IV", 250),
+        }
+        storage.save_lobby(conn, reading)
+        calibration.calibrate(conn, reading, log.append)
+        rank = pick(storage.get_match(conn, mid), "rank_tier", "rank_division", "rank_progress")
+        conn.close()
+        return rank, any("没有段位：补上" in line for line in log)
+
+    unknown_no_rp = run_case(None, None)
+    ranked_no_rp = run_case("ranked", None)
+    unknown_with_rp = run_case(None, 25)
+    want = ("黄金", "IV", 250)
+    return {
+        f"大厅最近一局模式未知且无 RP 不补排位段位（{unknown_no_rp}）":
+            unknown_no_rp == ((None, None, None), False),
+        f"大厅最近一局明确排位或未知模式但有 RP 照常回填段位（{ranked_no_rp}, {unknown_with_rp}）":
+            ranked_no_rp == (want, True) and unknown_with_rp == (want, True),
+    }
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1313,6 +1353,7 @@ def main():
             r["fill_chain"] == [("II", 880), ("II", 835), ("II", 870)],
         f"  日志：{r['fill_chain_log']}": len(r["fill_chain_log"]) == 3,
         **rank_fill_checks(),
+        **fill_last_rank_mode_checks(),
         **rp_fix_checks(),
         **quit_squad_checks(),
         **misread_rank_checks(),
