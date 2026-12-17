@@ -28,6 +28,7 @@ from datetime import date
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import join_thread, wait_until
 
 import app_settings
 import evo_app
@@ -440,35 +441,44 @@ def tray_checks(out, base):
     evo_app.NOTICE_EVERY, evo_app.NOTICE_AGAIN, evo_app.NOTICE_GAME_WAIT = 30, 2.5, 0.2
     notes, logs, playing, stop = [], [], [True], threading.Event()
     Handler.requests.clear()
+    notice_check.wake.clear()
     try:
         evo_app.start_notice_checker(logs.append, lambda text, title: notes.append((title, text)), stop,
                                      lambda: playing[0], first_delay=0)
-        time.sleep(1)
+        wait_until(lambda: len(Handler.requests) >= 1 and len(logs) >= 1, timeout=5.0)
+        time.sleep(0.25)
         out["启动后读一次；Apex 开着时不弹托盘通知"] = len(Handler.requests) == 1 and notes == []
         playing[0] = False
-        time.sleep(0.6)
+        wait_until(lambda: len(notes) >= 1 and "公告：用托盘通知提醒了 t-imp" in logs, timeout=5.0)
         out["关了游戏：重要公告用托盘通知提醒一次，普通的、卡片里看过的不弹"] = notes == [("Evo 公告", "重要：今晚维护")]
         out["日志写读到了哪几条、提醒了哪条"] = (
             "公告：现在有 3 条（t-info、t-imp、t-seen）" in logs and "公告：用托盘通知提醒了 t-imp" in logs)
         before = len(Handler.requests)
         notice_check.wake.set()  # 刚读过（不到 NOTICE_AGAIN）：打开窗口不再读
-        time.sleep(0.3)
+        wait_until(lambda: not notice_check.wake.is_set(), timeout=5.0)
+        time.sleep(0.2)
         quick = len(Handler.requests) == before
-        time.sleep(1.1)
+        wait_until(lambda: notice_check.due(evo_app.NOTICE_AGAIN), timeout=5.0)
         notice_check.wake.set()  # 上次读过了 NOTICE_AGAIN：打开窗口时再读一次
-        time.sleep(0.5)
+        wait_until(
+            lambda: len(Handler.requests) >= before + 1 and not notice_check.due(evo_app.NOTICE_AGAIN),
+            timeout=5.0,
+        )
         out["打开窗口：刚读过不再读，上次读过了一会儿再读一次"] = quick and len(Handler.requests) == before + 1
         out["同一条只提醒一次；结果没变时日志不重复写"] = (
             len(notes) == 1 and logs.count("公告：现在有 3 条（t-info、t-imp、t-seen）") == 1)
         app_settings.set_value("update_auto", False)
-        time.sleep(2.7)
+        wait_until(lambda: notice_check.due(evo_app.NOTICE_AGAIN), timeout=5.0)
         before = len(Handler.requests)
         notice_check.wake.set()
-        time.sleep(0.5)
+        wait_until(lambda: not notice_check.wake.is_set(), timeout=5.0)
+        time.sleep(0.2)
         out["中途关掉\"自动检查新版本\"：不再联网"] = len(Handler.requests) == before
     finally:
         stop.set()
         notice_check.wake.set()
+        join_thread("notice-check")
+        notice_check.wake.clear()
         evo_app.NOTICE_EVERY, evo_app.NOTICE_AGAIN, evo_app.NOTICE_GAME_WAIT = saved
 
 
@@ -486,10 +496,12 @@ def tray_error_checks(out):
         raise PermissionError(13, "拒绝访问。", "settings.json")
 
     notice_check.mark_notified = refuse
+    notice_check.wake.clear()
     try:
         evo_app.start_notice_checker(logs.append, lambda text, title: notes.append((title, text)), stop,
                                      lambda: False, first_delay=0)
-        time.sleep(1.2)
+        wait_until(lambda: len(notes) >= 1 and any(line.startswith("公告：检查时出错") for line in logs), timeout=5.0)
+        time.sleep(0.35)
         errors = [line for line in logs if line.startswith("公告：检查时出错")]
         out["记不上\"已提醒\"（settings.json 写不进去）：同一条这次运行只弹一次，不会每分钟弹"] = (
             notes == [("Evo 公告", "重要：写不进设置")])
@@ -498,6 +510,8 @@ def tray_error_checks(out):
     finally:
         stop.set()
         notice_check.wake.set()
+        join_thread("notice-check")
+        notice_check.wake.clear()
         notice_check.mark_notified = real
         evo_app.NOTICE_ERROR_WAIT = saved
 

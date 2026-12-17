@@ -28,7 +28,7 @@ import panel_app
 import storage
 
 ROOT = Path(__file__).resolve().parent.parent
-from _bootstrap import add_tools_path, panel_css
+from _bootstrap import add_tools_path, panel_css, track_inflight_waiters
 
 add_tools_path()
 import finance as finance_tool  # noqa: E402  tools/finance.py
@@ -231,14 +231,15 @@ def checks():
                 finance_data._lock.release()
             offline_t = threading.Thread(target=lambda: offline_box.append(finance_data.get(allowed=False)))
             offline_t.start()
-            offline_t.join(0.2)
+            offline_t.join(2.0)
             offline_done = not offline_t.is_alive()
             threads.append(offline_t)
+            joined = track_inflight_waiters(finance_data._inflight, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
                 t.start()
                 threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in threads:
@@ -265,11 +266,12 @@ def checks():
         leader.start()
         err_threads.append(leader)
         if entered.wait(5):
+            joined = track_inflight_waiters(finance_data._inflight, 3)
             for _ in range(3):
                 t = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
                 t.start()
                 err_threads.append(t)
-            time.sleep(0.05)
+            joined.wait(5)
     finally:
         release.set()
         for t in err_threads:

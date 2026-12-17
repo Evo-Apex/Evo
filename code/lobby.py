@@ -185,7 +185,15 @@ class LobbyWatcher:
         self.max_reads = max_reads or reader.cfg["max_reads"]
         self.reads = 0  # 一共读了几次（统计用）
         self.saved = 0  # 记下了几次大厅读数（统计用）
+        self._blank_streak = 0  # 同环境下连续未读到段位的回大厅次数
+        self._blank_env = None  # 上次未读到段位时的语言与区域指纹
         self._leave()
+
+    @staticmethod
+    def _env_key(frame, cfg, field_rois, user_regions):
+        shape = frame.shape[:2] if hasattr(frame, "shape") else None
+        roi_key = tuple(sorted((k, repr(v)) for k, v in field_rois.items())) if field_rois else None
+        return cfg.get("language"), shape, user_regions, roi_key
 
     def _leave(self):
         self.last, self.tries, self.done, self.blank = None, 0, False, 0
@@ -205,6 +213,8 @@ class LobbyWatcher:
 
     def update(self, screen, frame, now, field_rois=None):
         if screen != "lobby":
+            if screen in ("match_start", "summary", "eliminated", "champion", "xp", "squad_out"):
+                self._blank_streak, self._blank_env = 0, None
             if self.last is not None or self.tries:
                 self._leave()
             return
@@ -218,7 +228,15 @@ class LobbyWatcher:
         give_up = self.reader.cfg.get("give_up_blank_reads")
         if give_up and self.blank >= give_up:
             self.done = True
-            self.log(f"[{now:%H:%M:%S}] 大厅：未读到段位，可能为非排位模式或识别失败，这次不读")
+            env = self._env_key(frame, self.reader.cfg, field_rois, self.user_regions)
+            if env != self._blank_env:
+                self._blank_streak, self._blank_env = 0, env
+            self._blank_streak += 1
+            # 此处有意为之 首次保留完整说明 同环境连读未果改极简回执 避免静默制造卡死错觉
+            if self._blank_streak == 1:
+                self.log(f"[{now:%H:%M:%S}] 大厅：未读到段位，可能为非排位模式或识别失败，这次不读")
+            else:
+                self.log(f"[{now:%H:%M:%S}] 大厅：仍未读到段位（连续第 {self._blank_streak} 次）")
             return
         key = (r["tier"], r["division"], r["progress"]) if r["score"] is not None else None
         if key is not None and self.last is not None and key == self.last[0]:
@@ -230,12 +248,14 @@ class LobbyWatcher:
         self.last = (key, r["name"]) if key is not None else None
         if self.tries >= self.max_reads:
             self.done = True
+            self._blank_streak, self._blank_env = 0, None
             if self.on_official is not None:
                 self.on_official(frame, False)
             self.log(f"[{now:%H:%M:%S}] 大厅：读了 {self.tries} 次，段位和分数没有连续两次一样（最后一次：{describe(r)}），"
                      "这次不记，等下次回大厅")
 
     def _save(self, r, now):
+        self._blank_streak, self._blank_env = 0, None
         if r["name"]:
             self.post.on_player_name(r["name"], now, "大厅")
         reading = {"read_at": f"{now:%Y-%m-%d %H:%M:%S}", "player_name": self.post.player_name or r["name"],

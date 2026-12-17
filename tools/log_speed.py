@@ -36,8 +36,9 @@ def analyse(path):
     last_save = end_at = None  # 最近存下的总结页 (帧时间, 写日志时间)；这一局"对局结束"响的时刻
     for stamp, message in chronological_entries(path):
         at = datetime.fromisoformat(stamp)
-        m = FRAME.match(message)
-        frame, text = m.groups() if m else (None, message)
+        head = message.split("\n", 1)[0]
+        m = FRAME.match(head)
+        frame, text = m.groups() if m else (None, head)
         shot = datetime.fromisoformat(f"{stamp[:10]} {frame}") if frame else None
         late = (at - shot).total_seconds() % 86400 if shot else None  # 跨午夜也对
         if shot and text.startswith(("对局结束（", "对局中的数据（")):
@@ -46,6 +47,8 @@ def analyse(path):
             saves += 1
             save.append(late)
             last_save = (frame, at)
+            if any(line.startswith("           ") and "总结页停留太短" in line for line in message.split("\n")[1:]):
+                short += 1
         elif "总结页停留太短" in text:
             short += 1
         elif text.startswith("提示音：对局结束"):
