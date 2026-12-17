@@ -14,6 +14,7 @@
 运行：python tests/test_telemetry.py
 """
 
+import ctypes
 import http.server
 import json
 import os
@@ -28,6 +29,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import app_settings
 import evo_usage
 import game_aspect
+import game_window
 import panel_app
 import panel_rows
 import pc_info
@@ -492,6 +494,23 @@ def panel_checks(conn):
     return out
 
 
+def screen_size_checks():
+    out = {}
+    prev = app_settings.get(game_window.RESOLUTION_KEY)
+    try:
+        app_settings.set_value(game_window.RESOLUTION_KEY, "1920x1080")
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(ctypes.windll.user32, "GetSystemMetrics", return_value=3200) as metrics_mock,
+              mock.patch.object(game_aspect, "read_video_config", return_value={})):
+            got = telemetry.screen_size()
+            ping = telemetry.ping_payload("2026-10-21")
+        out["telemetry.screen_size 与日活始终读取实时物理分辨率，不受手动覆盖与 GetSystemMetrics 影响"] = (
+            got == (2560, 1440) and ping["screen"] == "2560x1440" and not metrics_mock.called)
+    finally:
+        app_settings.set_value(game_window.RESOLUTION_KEY, prev)
+    return out
+
+
 def main():
     print("匿名统计（同意了才发、只发说好的几项、日活、重发改过的局、Evo 的占用、连不上、面板的提问和设置页）")
     server, base = start_server()
@@ -501,7 +520,7 @@ def main():
     conn = storage.connect()
     try:
         checks = {**send_checks(conn), **usage_checks(), **daily_checks(conn), **profile_checks(),
-                  **source_panel_checks(), **panel_checks(conn)}
+                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks()}
     finally:
         conn.close()
         telemetry.STATS_URL = url

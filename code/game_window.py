@@ -15,6 +15,7 @@ MonitorFromWindow、GetClientRect、GetForegroundWindow），显示器的分辨�
 """
 
 import ctypes
+import re
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -35,6 +36,11 @@ WINDOWED_CHECKS = 3  # 连续这么多次（托盘程序每 5 秒一次，约 15
 CAPTURE_KEY = "capture_method"
 CAPTURE_SCREEN, CAPTURE_WINDOW = "screen", "window"  # 截整个屏幕（默认，dxcam，再不行 mss）、只抓 Apex 的窗口
 CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW)
+RESOLUTION_KEY = "screen_resolution"
+RESOLUTION_AUTO = "auto"
+RESOLUTION_MIN, RESOLUTION_MAX = 640, 15360
+RESOLUTION_PRESETS = ((1920, 1080), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 2160), (1920, 1440), (1920, 1200))
+_RESOLUTION_RE = re.compile(r"\s*([0-9]+)\s*[xX×]\s*([0-9]+)\s*")
 
 
 def capture_choice():
@@ -43,6 +49,37 @@ def capture_choice():
 
     value = app_settings.get(CAPTURE_KEY, CAPTURE_SCREEN)
     return value if value in CAPTURE_CHOICES else CAPTURE_SCREEN
+
+
+def parse_resolution(value):
+    """解析屏幕分辨率设置或输入，合法范围返回 (宽, 高)，否则返回 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        match = _RESOLUTION_RE.fullmatch(value)
+        if not match:
+            return None
+        w, h = int(match.group(1)), int(match.group(2))
+    elif isinstance(value, (list, tuple)) and len(value) == 2:
+        w, h = value
+        if isinstance(w, bool) or isinstance(h, bool) or not isinstance(w, int) or not isinstance(h, int):
+            return None
+    else:
+        return None
+    if not (RESOLUTION_MIN <= w <= RESOLUTION_MAX and RESOLUTION_MIN <= h <= RESOLUTION_MAX):
+        return None
+    return w, h
+
+
+def resolution_choice():
+    """设置页选的屏幕分辨率：auto（默认）或 WxH；没选过、读不到或格式损坏都回退为 auto。"""
+    import app_settings  # 懒导入避免影响仅读显示器的调用方
+
+    value = app_settings.get(RESOLUTION_KEY, RESOLUTION_AUTO)
+    if value == RESOLUTION_AUTO:
+        return RESOLUTION_AUTO
+    parsed = parse_resolution(value)
+    return f"{parsed[0]}x{parsed[1]}" if parsed is not None else RESOLUTION_AUTO
 
 
 class MONITORINFOEXW(ctypes.Structure):
@@ -143,6 +180,33 @@ def window_monitor(hwnd):
 
 def primary_monitor():
     return monitor_info(_user32.MonitorFromPoint(wintypes.POINT(0, 0), MONITOR_DEFAULTTOPRIMARY))
+
+
+def detected_screen_size():
+    """主显示器真实物理分辨率（EnumDisplaySettingsW + Per-Monitor V2），读不到返回 None。"""
+    try:
+        with physical_pixels():
+            mon = primary_monitor()
+            if mon and mon.get("size"):
+                w, h = int(mon["size"][0]), int(mon["size"][1])
+                if w > 0 and h > 0:
+                    return w, h
+            mode = DEVMODEW()
+            mode.dmSize = ctypes.sizeof(DEVMODEW)
+            if _user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(mode)):
+                if mode.dmPelsWidth > 0 and mode.dmPelsHeight > 0:
+                    return int(mode.dmPelsWidth), int(mode.dmPelsHeight)
+    except (AttributeError, OSError):
+        return None
+    return None
+
+
+def effective_screen_size(detected=None):
+    """优先返回设置页有效的手动屏幕分辨率，否则返回实测主显示器物理分辨率。"""
+    parsed = parse_resolution(resolution_choice())
+    if parsed is not None:
+        return parsed
+    return detected if detected is not None else detected_screen_size()
 
 
 def monitor_count():

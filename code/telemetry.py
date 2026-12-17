@@ -54,7 +54,6 @@
 用法：python code/telemetry.py   → 打印会发送的内容（不发送）
 """
 
-import ctypes
 import hashlib
 import json
 import os
@@ -70,6 +69,7 @@ import app_settings
 import evo_usage
 import game_aspect
 import game_lang
+import game_window
 import net_route
 import pc_info
 import storage
@@ -160,13 +160,8 @@ def set_consent(on):
 # ---------- 发送的内容 ----------
 
 def screen_size():
-    """主显示器的实际分辨率（不受 Windows 显示缩放影响，和设置页显示的一样）。读不到返回 None。"""
-    try:
-        user32 = ctypes.windll.user32
-        user32.SetProcessDPIAware()
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    except (AttributeError, OSError):
-        return None
+    """主显示器的实际物理分辨率（不受 Windows 显示缩放和手动覆盖影响）。读不到返回 None。"""
+    return game_window.detected_screen_size()
 
 
 def ping_payload(day):

@@ -220,12 +220,34 @@
 
     <section class="card settings-card" aria-labelledby="h-rec">
       <h2 id="h-rec">识别</h2>
-      <div class="info-grid">
-        <div>
-          <div class="label">屏幕分辨率</div>
-          <div class="info-value">自动检测{% if resolution %}（<span class="num">{{ resolution }}</span>）{% endif %}</div>
+      <form method="post" action="{{ url_for('settings.resolution_setting') }}" class="setting" id="resolution-form" data-autosave>
+        <input type="hidden" name="token" value="{{ token }}">
+        <div class="setting-text">
+          <label class="setting-name" for="resolution-select">屏幕分辨率</label>
+          <div class="setting-desc" id="resolution-desc">自动检测结果：{% if resolution.detected_text %}<span class="num">{{ resolution.detected_text }}</span>（当前主显示器）{% else %}暂未读到主显示器分辨率{% endif %}{% if resolution.mismatch %} · 当前手动设置与检测结果不同，对局识别仍以游戏实际画面为准{% endif %}</div>
+          <div class="setting-desc autosave-status" id="resolution-status" data-autosave-status role="status" aria-live="polite"></div>
         </div>
-      </div>
+        <div class="setting-actions resolution-actions">
+          <select id="resolution-select" name="resolution" aria-describedby="resolution-desc resolution-status">
+            <option value="{{ resolution.auto }}" {{ 'selected' if resolution.choice == resolution.auto }}>自动检测（推荐）</option>
+            {% for one in resolution.options %}
+            <option value="{{ one.value }}" {{ 'selected' if resolution.choice == one.value }}>{{ one.label }}</option>
+            {% endfor %}
+            <option value="{{ resolution.custom }}" {{ 'selected' if resolution.is_custom }}>自定义…</option>
+          </select>
+          <span class="resolution-custom" id="resolution-custom"{{ ' hidden' if not resolution.is_custom }}>
+            <input type="number" id="resolution-width" name="width" min="{{ resolution.min }}" max="{{ resolution.max }}" step="1"
+                   value="{{ resolution.custom_w if resolution.custom_w is not none else '' }}" aria-label="屏幕宽度" placeholder="宽"
+                   {{ 'disabled' if not resolution.is_custom }}>
+            <span aria-hidden="true">×</span>
+            <input type="number" id="resolution-height" name="height" min="{{ resolution.min }}" max="{{ resolution.max }}" step="1"
+                   value="{{ resolution.custom_h if resolution.custom_h is not none else '' }}" aria-label="屏幕高度" placeholder="高"
+                   {{ 'disabled' if not resolution.is_custom }}>
+            <button type="submit" class="btn" id="resolution-save" {{ 'disabled' if not resolution.is_custom }}>保存</button>
+          </span>
+          <noscript><button type="submit" class="btn">保存</button></noscript>
+        </div>
+      </form>
       {# 游戏语言（game_lang.py）：默认自动识别；选了某种语言就只按它认。还没做好的语言显示但不能选（2026-10-24 用户决定）。记录程序每隔几秒看一眼 #}
       <form method="post" action="{{ url_for('settings.game_language_setting') }}" class="setting" id="language-form" data-autosave>
         <input type="hidden" name="token" value="{{ token }}">
@@ -881,6 +903,40 @@
         data-finance-card="{{ url_for('settings.finance_card') }}"
         data-proxy-test="{{ url_for('esports.proxy_test') }}"></script>
 <script>
+  (function () {
+    var form = document.getElementById("resolution-form");
+    var select = document.getElementById("resolution-select");
+    var customBox = document.getElementById("resolution-custom");
+    var widthInput = document.getElementById("resolution-width");
+    var heightInput = document.getElementById("resolution-height");
+    var saveBtn = document.getElementById("resolution-save");
+    var status = document.getElementById("resolution-status");
+    if (!form || !select || !customBox || !widthInput || !heightInput || !saveBtn) return;
+    form.noValidate = true;
+    function setCustom(on) {
+      customBox.hidden = !on;
+      widthInput.disabled = !on;
+      heightInput.disabled = !on;
+      saveBtn.disabled = !on;
+    }
+    setCustom(select.value === "custom");
+    select.addEventListener("change", function (e) {
+      var isCustom = select.value === "custom";
+      setCustom(isCustom);
+      if (isCustom) {
+        e.stopPropagation();
+        if (status) {
+          status.textContent = "";
+          status.classList.remove("update-error", "rec-saved");
+        }
+        widthInput.focus();
+      }
+    });
+    [widthInput, heightInput].forEach(function (input) {
+      input.addEventListener("change", function (e) { e.stopPropagation(); });
+      input.addEventListener("input", function (e) { e.stopPropagation(); });
+    });
+  })();
   {% include "_autosave_js.html" %}
   // 开关（开机自动启动、提示音、保留全部截图、自动检查）：点下去先把圆点滑过去，再提交保存（页面会重新打开）；
   // 带 data-switch-busy 的开关（如「录下每一局」）不抢先翻蓝，提交期间圆点直接变转圈、字换成 data-switch-busy（检测中等），并防连点
