@@ -160,7 +160,7 @@ def resolution_view():
     options = [{"value": f"{w}x{h}", "label": f"{w} × {h}"} for w, h in game_window.RESOLUTION_PRESETS]
     parsed = game_window.parse_resolution(choice)
     is_custom = parsed is not None and parsed not in game_window.RESOLUTION_PRESETS
-    custom_w, custom_h = parsed if parsed else (detected or (None, None))
+    custom_w, custom_h = parsed if is_custom else (None, None)
     return {
         "choice": choice,
         "auto": game_window.RESOLUTION_AUTO,
@@ -233,7 +233,7 @@ def resolution_setting():
         parsed = game_window.parse_resolution(raw)
         if parsed is None or parsed not in game_window.RESOLUTION_PRESETS:
             if autosave():
-                return setting_saved("没保存：宽和高都要填 640 到 15360 之间的整数", error=True)
+                return setting_saved("没保存：不是可选的预设", error=True)
             abort(400)
         saved = f"{parsed[0]}x{parsed[1]}"
         label = f"{parsed[0]} × {parsed[1]}"

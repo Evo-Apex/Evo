@@ -394,7 +394,9 @@ def resolution_panel_checks():
             and "自动检测结果：" in page and "2560 × 1440" in page and "当前主显示器" in page
             and "按 2560 × 1440 算" in page
             and re.search(r'<option value="auto" selected>', page) is not None
-            and 'value="custom"' in page and 'id="resolution-custom" hidden' in page)
+            and 'value="custom"' in page and 'id="resolution-custom" hidden' in page
+            and re.search(r'id="resolution-width"[^>]*value=""', page) is not None
+            and re.search(r'id="resolution-height"[^>]*value=""', page) is not None)
 
         with mock.patch.object(game_window, "detected_screen_size", return_value=None):
             no_det = client.get("/settings").get_data(as_text=True)
@@ -410,7 +412,9 @@ def resolution_panel_checks():
         out["选预设与实测相同时：无不一致提醒"] = (
             r_match.status_code == 200 and r_match.get_json() == {"ok": True, "text": "已保存", "reload": True}
             and '<option value="2560x1440" selected>' in match_page
-            and "当前手动设置与检测结果不同" not in match_page)
+            and "当前手动设置与检测结果不同" not in match_page
+            and re.search(r'id="resolution-width"[^>]*value=""', match_page) is not None
+            and re.search(r'id="resolution-height"[^>]*value=""', match_page) is not None)
 
         r_preset = client.post("/settings/resolution", data={"token": token, "resolution": "1920x1080"},
                                headers={"X-Evo-Fetch": "1"})
@@ -438,20 +442,28 @@ def resolution_panel_checks():
             and re.search(r'id="resolution-custom"\s*>', custom_page) is not None
             and 'value="1920"' in custom_page and 'value="1280"' in custom_page)
 
-        bad_cases = [
+        bad_custom = [
             {"resolution": "custom", "width": "639", "height": "1080"},
             {"resolution": "custom", "width": "15361", "height": "1080"},
             {"resolution": "custom", "width": "abc", "height": "1080"},
             {"resolution": "custom", "width": "", "height": "1080"},
-            {"resolution": "3200x1800"},
         ]
-        bad_fetch = [client.post("/settings/resolution", data={"token": token, **d}, headers={"X-Evo-Fetch": "1"})
-                     for d in bad_cases]
+        bad_presets = [
+            {"resolution": "3200x1800"},
+            {"resolution": "bogus"},
+        ]
+        bad_custom_fetch = [client.post("/settings/resolution", data={"token": token, **d}, headers={"X-Evo-Fetch": "1"})
+                            for d in bad_custom]
+        bad_preset_fetch = [client.post("/settings/resolution", data={"token": token, **d}, headers={"X-Evo-Fetch": "1"})
+                            for d in bad_presets]
         bad_plain = client.post("/settings/resolution", data={"token": token, "resolution": "custom", "width": "100", "height": "100"})
+        bad_plain_preset = client.post("/settings/resolution", data={"token": token, "resolution": "3200x1800"})
         out["非法自定义宽高或未知预设：返回 400 且不覆盖已保存设置"] = (
             all(r.status_code == 400 and r.get_json() == {"ok": False, "text": "没保存：宽和高都要填 640 到 15360 之间的整数", "reload": False}
-                for r in bad_fetch)
-            and bad_plain.status_code == 400
+                for r in bad_custom_fetch)
+            and all(r.status_code == 400 and r.get_json() == {"ok": False, "text": "没保存：不是可选的预设", "reload": False}
+                    for r in bad_preset_fetch)
+            and bad_plain.status_code == 400 and bad_plain_preset.status_code == 400
             and app_settings.get(game_window.RESOLUTION_KEY) == "1920x1280")
 
         r_auto = client.post("/settings/resolution", data={"token": token, "resolution": "auto"},

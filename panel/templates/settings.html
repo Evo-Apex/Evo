@@ -243,7 +243,6 @@
             <input type="number" id="resolution-height" name="height" min="{{ resolution.min }}" max="{{ resolution.max }}" step="1"
                    value="{{ resolution.custom_h if resolution.custom_h is not none else '' }}" aria-label="屏幕高度" placeholder="高"
                    {{ 'disabled' if not resolution.is_custom }}>
-            <button type="submit" class="btn" id="resolution-save" {{ 'disabled' if not resolution.is_custom }}>保存</button>
           </span>
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
@@ -909,15 +908,16 @@
     var customBox = document.getElementById("resolution-custom");
     var widthInput = document.getElementById("resolution-width");
     var heightInput = document.getElementById("resolution-height");
-    var saveBtn = document.getElementById("resolution-save");
     var status = document.getElementById("resolution-status");
-    if (!form || !select || !customBox || !widthInput || !heightInput || !saveBtn) return;
+    if (!form || !select || !customBox || !widthInput || !heightInput) return;
     form.noValidate = true;
     function setCustom(on) {
       customBox.hidden = !on;
       widthInput.disabled = !on;
       heightInput.disabled = !on;
-      saveBtn.disabled = !on;
+    }
+    function hasBoth() {
+      return widthInput.value.trim() !== "" && heightInput.value.trim() !== "";
     }
     setCustom(select.value === "custom");
     select.addEventListener("change", function (e) {
@@ -935,6 +935,13 @@
     [widthInput, heightInput].forEach(function (input) {
       input.addEventListener("change", function (e) { e.stopPropagation(); });
       input.addEventListener("input", function (e) { e.stopPropagation(); });
+    });
+    customBox.addEventListener("focusout", function (e) {
+      if (select.value !== "custom" || !hasBoth()) return;
+      var next = e.relatedTarget;
+      if (next && (customBox.contains(next) || next === select)) return;
+      if (form.requestSubmit) form.requestSubmit();
+      else form.dispatchEvent(new Event("submit", { cancelable: true }));
     });
   })();
   {% include "_autosave_js.html" %}
