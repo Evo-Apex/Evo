@@ -1,0 +1,351 @@
+"""倒地防抖与录像短时误判撤回契约测试。"""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+from types import SimpleNamespace
+import unittest
+
+from _bootstrap import CODE, ensure_path
+
+ensure_path(CODE)
+
+import fake_game  # noqa: F401 先切到临时数据目录避免碰正式配置
+
+import in_match
+import match_recording
+
+
+def _make_watcher(state, logs, weapon_ticks):
+    class _FakeHud:
+        cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
+        legends = SimpleNamespace(name=lambda key: key)
+
+        def own_legend(self, _frame):
+            return state["own"]
+
+        def knocked(self, _frame):
+            return state["knocked"]
+
+        def spectating(self, _frame):
+            return state["spectating"]
+
+        def spectated_legend(self, _frame):
+            return None
+
+        def mate_legends(self, _frame):
+            return [None, None]
+
+        def mode_badge(self, _frame):
+            return None
+
+        def top_snip(self, _frame):
+            return 1
+
+        def changed(self, _a, _b):
+            return False
+
+        def read_top(self, _snip):
+            return {"squads": None, "kills": None, "assists": None, "participation": None, "damage": None, "rp": None}
+
+    post = SimpleNamespace(
+        player_name="P1",
+        on_legend=lambda *_a: None,
+        on_hud_end=lambda *_a: None,
+        on_hud_final=lambda *_a: None,
+        finish=lambda: None,
+    )
+
+    def _mask(_frame):
+        weapon_ticks[0] += 1
+        return None
+
+    weapons = SimpleNamespace(
+        cfg={"gap_seconds": 0},
+        mask=_mask,
+        changed=lambda *_a: False,
+        identify=lambda *_a: (None, 0.0),
+    )
+    return in_match.InMatchWatcher(
+        _FakeHud(), post, logs.append,
+        {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0},
+        weapons=weapons,
+    )
+
+
+class _FakeRec:
+    def __init__(self, clock, gate=None, use_t0=True):
+        self.clock = clock
+        self.gate = gate
+        self.events = []
+        self.hud_changes = []
+        self.out_dir = Path(".")
+        self.ffmpeg = None
+        if use_t0:
+            self.t0 = 0.0
+
+    def start(self, _pid=None, cancel=None):
+        if self.gate is not None:
+            self.gate.wait(5)
+        if hasattr(self, "t0"):
+            self.t0 = self.clock()
+
+    def since_t0(self):
+        return max(0.0, self.clock() - getattr(self, "t0", 0.0))
+
+    def mark(self, kind, **info):
+        ev = {"t": round(self.since_t0(), 3), "kind": kind, **info}
+        self.events.append(ev)
+        return ev
+
+    def hud_change(self):
+        self.hud_changes.append(round(self.since_t0(), 2))
+
+    def poll(self):
+        return True
+
+    def finish(self, _info):
+        return None
+
+    def abort(self):
+        return None
+
+
+def _make_recorder(tmp, clock, *, gate=None, use_t0=True):
+    made = []
+
+    def factory(_ffmpeg, _opts, _out_dir, **_kw):
+        rec = _FakeRec(clock, gate=gate, use_t0=use_t0)
+        made.append(rec)
+        return rec
+
+    rec_mgr = match_recording.MatchRecorder(
+        lambda _msg: None,
+        settings=lambda: {"recording_enabled": True, "recording_size": "1080p", "recording_start": "select"},
+        data_dir=tmp,
+        factory=factory,
+        clock=clock,
+        find_pid=lambda: 1234,
+        engine=SimpleNamespace(
+            look_at_gpus=lambda **_kw: False,
+            warm_up=lambda **_kw: None,
+            recover_leftovers=lambda *_a, **_kw: None,
+        ),
+    )
+    return rec_mgr, made
+
+
+def _wait_bg(rec_mgr):
+    for worker in list(rec_mgr.workers):
+        worker.join(5)
+    rec_mgr._drain_start()
+
+
+class KnockedDebounceTest(unittest.TestCase):
+    def test_in_match_filters_single_frame_flash_and_menu_gap_without_pausing_weapons(self):
+        logs = []
+        weapon_ticks = [0]
+        state = {"own": "pathfinder", "knocked": False, "spectating": False}
+        watcher = _make_watcher(state, logs, weapon_ticks)
+        t0 = datetime(2026, 12, 17, 10, 0, 0)
+
+        watcher.update("match_start", None, t0)
+        watcher.update(None, None, t0 + timedelta(seconds=1.0))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+        self.assertEqual(weapon_ticks[0], 1)
+
+        # 单帧受击红闪不翻态 且武器计时不中断
+        state["knocked"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=1.3))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+        self.assertEqual(weapon_ticks[0], 2)
+        state["knocked"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=1.6))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+
+        # 单帧红闪后插入 ESC 菜单无 HUD 帧 再来一帧红闪不得跨菜单累计成倒地
+        state["knocked"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=5.0))
+        state["own"], state["knocked"] = None, False
+        watcher.update(None, None, t0 + timedelta(seconds=5.3))
+        state["own"], state["knocked"] = "pathfinder", True
+        watcher.update(None, None, t0 + timedelta(seconds=5.6))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+
+        # 连续 2 帧红才确认倒地 倒地中插 1 帧非红闪烁不拆段 随后连续 2 帧非红才回存活
+        watcher.update(None, None, t0 + timedelta(seconds=5.9))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED)
+        w_before = weapon_ticks[0]
+        state["knocked"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=8.0))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED)
+        self.assertEqual(weapon_ticks[0], w_before)
+        state["knocked"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=8.3))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED)
+        state["knocked"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=11.0))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED)
+        watcher.update(None, None, t0 + timedelta(seconds=11.3))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+
+        # 成盒与复活保持立即切换 不延迟
+        state["own"], state["spectating"] = None, True
+        watcher.update(None, None, t0 + timedelta(seconds=20.0))
+        self.assertEqual(watcher.state, in_match.STATE_DEAD)
+        state["own"], state["spectating"] = "pathfinder", False
+        watcher.update(None, None, t0 + timedelta(seconds=25.0))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE)
+
+        knock_logs = [line for line in logs if "存活 → 倒地" in line]
+        self.assertEqual(len(knock_logs), 1, logs)
+
+    def test_recorder_retracts_short_false_revive_preserves_real_revive_and_fast_thirst(self):
+        clock = [0.0]
+        with TemporaryDirectory() as tmp:
+            rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0])
+            im = SimpleNamespace(
+                started=None, active=True, done=False, saw_start=True, state=None,
+                tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
+                badge_votes=0, badge_mode=None, ranked_rp_seen=False,
+            )
+            clock[0] = 1.0
+            rec_mgr.update("match_start", im)
+            _wait_bg(rec_mgr)
+            rec = made[0]
+
+            im.started, im.state = 1, in_match.STATE_ALIVE
+            clock[0] = 5.0
+            rec_mgr.update(None, im)
+
+            # 1 次真实 5.5 秒倒地再被扶起 应完整保留
+            im.state = in_match.STATE_KNOCKED
+            clock[0] = 10.0
+            rec_mgr.update(None, im)
+            im.state = in_match.STATE_ALIVE
+            clock[0] = 15.5
+            rec_mgr.update(None, im)
+
+            # 2 次物理不可能的短时误判 0.6 秒与 3.0 秒 均应撤回且不误删第 1 次真实倒地
+            for start_t, dur in ((30.0, 0.6), (40.0, 3.0)):
+                im.state = in_match.STATE_KNOCKED
+                clock[0] = start_t
+                rec_mgr.update(None, im)
+                im.state = in_match.STATE_ALIVE
+                clock[0] = start_t + dur
+                rec_mgr.update(None, im)
+
+            # 1 次倒地后 0.5 秒被秒补成盒 必须同时保留 knocked 与 dead
+            im.state = in_match.STATE_KNOCKED
+            clock[0] = 60.0
+            rec_mgr.update(None, im)
+            im.state = in_match.STATE_DEAD
+            clock[0] = 60.5
+            rec_mgr.update(None, im)
+
+            # 复活后再倒地直至全队淘汰 局末倒地必须保留
+            im.state = in_match.STATE_ALIVE
+            clock[0] = 80.0
+            rec_mgr.update(None, im)
+            im.state = in_match.STATE_KNOCKED
+            clock[0] = 90.0
+            rec_mgr.update(None, im)
+
+            kinds = [e["kind"] for e in rec.events]
+            self.assertEqual(kinds, ["knocked", "revived", "knocked", "dead", "respawned", "knocked"], rec.events)
+            rec_mgr.close()
+
+    def test_recorder_retracts_short_false_revive_during_async_start_and_flush(self):
+        for use_t0 in (True, False):
+            with self.subTest(use_t0=use_t0):
+                clock = [0.0]
+                gate = threading.Event()
+                with TemporaryDirectory() as tmp:
+                    rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0], gate=gate, use_t0=use_t0)
+                    im = SimpleNamespace(
+                        started=1, active=True, done=False, saw_start=True, state=in_match.STATE_ALIVE,
+                        tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
+                        badge_votes=0, badge_mode=None, ranked_rp_seen=False,
+                    )
+                    clock[0] = 1.0
+                    rec_mgr.update("match_start", im)
+                    rec = made[0]
+
+                    # 1 后台开录未完成时发生短时假倒地与回存活 直接从 job 队列撤回
+                    im.state = in_match.STATE_KNOCKED
+                    clock[0] = 2.0
+                    rec_mgr.update(None, im)
+                    im.state = in_match.STATE_ALIVE
+                    clock[0] = 3.5
+                    rec_mgr.update(None, im)
+
+                    # 2 后台已弹出待回填列表但尚未执行 _flush_early 主线程撤回后应跳过落盘
+                    im.state = in_match.STATE_KNOCKED
+                    clock[0] = 4.0
+                    rec_mgr.update(None, im)
+                    with rec_mgr._lock:
+                        self.assertEqual(len(rec_mgr._starting["events"]), 1)
+                        in_flight = list(rec_mgr._starting["events"])
+                        rec_mgr._starting["events"].clear()
+                    im.state = in_match.STATE_ALIVE
+                    clock[0] = 5.0
+                    rec_mgr.update(None, im)
+                    if use_t0:
+                        rec.t0 = 1.0
+                    rec_mgr._flush_early(rec, in_flight, [], [])
+                    self.assertEqual(rec.events, [], rec.events)
+
+                    # 3 后台先 _flush_early 落盘并改绑 knocked_event 后 主线程再短时回存活应精准撤回
+                    im.state = in_match.STATE_KNOCKED
+                    clock[0] = 6.0
+                    rec_mgr.update(None, im)
+                    gate.set()
+                    _wait_bg(rec_mgr)
+                    self.assertEqual([e["kind"] for e in rec.events], ["knocked"], rec.events)
+                    im.state = in_match.STATE_ALIVE
+                    clock[0] = 7.5
+                    rec_mgr.update(None, im)
+                    self.assertEqual(rec.events, [], rec.events)
+                    rec_mgr.close()
+
+    def test_end_to_end_replay_of_17_false_knock_intervals_produces_zero_timeline_events(self):
+        # 复现实测电力区域 11:25 录像的 17 组误判时长 0.25s 至 3.01s
+        false_intervals = [
+            (332.186, 332.751), (432.824, 434.930), (440.929, 441.241), (487.459, 488.074),
+            (488.988, 489.297), (490.208, 490.470), (502.799, 503.103), (524.146, 524.754),
+            (525.924, 526.842), (528.626, 528.935), (641.916, 644.924), (645.542, 645.788),
+            (646.402, 647.019), (656.595, 656.906), (658.434, 659.040), (675.872, 677.336),
+            (681.576, 681.885),
+        ]
+        clock = [0.0]
+        logs = []
+        weapon_ticks = [0]
+        state = {"own": "pathfinder", "knocked": False, "spectating": False}
+        watcher = _make_watcher(state, logs, weapon_ticks)
+        t0 = datetime(2026, 12, 16, 7, 22, 32)
+        with TemporaryDirectory() as tmp:
+            rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0])
+            watcher.update("match_start", None, t0)
+            rec_mgr.update("match_start", watcher)
+            _wait_bg(rec_mgr)
+            rec = made[0]
+
+            t = 0.3
+            while t <= 683.0:
+                clock[0] = t
+                state["knocked"] = any(lo <= t <= hi for lo, hi in false_intervals)
+                watcher.update(None, None, t0 + timedelta(seconds=t))
+                rec_mgr.update(None, watcher)
+                t += 0.3
+            self.assertEqual(rec.events, [], rec.events)
+            rec_mgr.close()
+
+
+def main():
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(KnockedDebounceTest)
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+
+
+if __name__ == "__main__":
+    unittest.main()

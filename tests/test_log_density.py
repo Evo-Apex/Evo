@@ -178,24 +178,29 @@ class LogDensityTest(unittest.TestCase):
         t0 = datetime(2026, 12, 17, 10, 0, 0)
         watcher.update("match_start", None, t0)
         watcher.update(None, None, t0 + timedelta(seconds=1))
-        # 1 次正常 6 秒倒地再起身 保留完整时间轴与持续秒数 不触发抖动告警
+        # 1 次正常 6 秒倒地再起身 连续 2 帧确认后保留完整时间轴与持续秒数 不触发抖动告警
         state["knocked"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=9.7))
         watcher.update(None, None, t0 + timedelta(seconds=10))
         state["knocked"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=15.7))
         watcher.update(None, None, t0 + timedelta(seconds=16))
         # 1 次倒地后 1 秒即被补成盒 不计入短时起身抖动 随后复活仅输出一条合并记录
         state["knocked"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=19.7))
         watcher.update(None, None, t0 + timedelta(seconds=20))
         state["own"], state["spectating"], state["knocked"] = None, True, False
         watcher.update(None, None, t0 + timedelta(seconds=21))
         state["own"], state["spectating"] = "wraith", False
         watcher.update(None, None, t0 + timedelta(seconds=25))
-        # 4 次不足 3 秒的异常短时抖动 第 3 次触发告警 第 4 次起折叠刷屏
+        # 4 次不足 3 秒的持续多帧异常抖动 第 3 次触发告警 第 4 次起折叠刷屏
         for idx in range(4):
             base = 30 + idx * 3
             state["knocked"] = True
+            watcher.update(None, None, t0 + timedelta(seconds=base - 0.3))
             watcher.update(None, None, t0 + timedelta(seconds=base))
             state["knocked"] = False
+            watcher.update(None, None, t0 + timedelta(seconds=base + 0.7))
             watcher.update(None, None, t0 + timedelta(seconds=base + 1))
         watcher.update("lobby", None, t0 + timedelta(seconds=80))
 

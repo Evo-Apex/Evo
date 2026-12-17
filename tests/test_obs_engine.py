@@ -1456,7 +1456,7 @@ def async_match_recorder_checks(tmp):
         now[0] += 0.3
         timed_update(None)
         started_ok = rec.started.wait(3.0)
-        now[0] += 0.3
+        now[0] += match_recording.MIN_REVIVE_SECONDS + 0.5
         im.state = match_recording.STATE_ALIVE
         timed_update(None)
         # 触发后台 poll，并在 poll 阻塞期间再次跨过 POLL_SECONDS 验证单飞保护

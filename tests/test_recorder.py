@@ -579,9 +579,9 @@ def match_checks(tmp):
     im.started, im.active, im.state, im.legend = 1, True, "存活", 7
     step(m, None, im)
     rec = FakeRecording.made[0] if FakeRecording.made else None
-    for state in ("倒地", "存活", "成盒", "存活"):
+    for state, gap in (("倒地", 0.3), ("存活", 5.0), ("成盒", 0.3), ("存活", 0.3)):
         im.state = state
-        step(m, None, im)
+        step(m, None, im, seconds=gap)
     im.tops = ["a"]
     step(m, None, im)
     step(m, None, im)  # 右上角没变

@@ -36,6 +36,7 @@ SAME_MATCH_SECONDS = 180  # 看到自己的界面以后这么久之内又出现�
 # 会截到前半截（2026-11-04 测试员 16:9 的日志："trigger"记成"trigg"，太短的和总结页对不上，队友的传奇就丢了）
 MATE_NAME_DELAY = 2.0
 AFTER_END_SECONDS = 60  # 结算以后这么久之内又看到自己的界面（拿冠军后还能跑几秒），不算新的一局
+KNOCK_CONFIRM_FRAMES = 2  # 存活与倒地互切需连续同判帧数 过滤单帧受击红闪
 SHORT_KNOCK_SECONDS = 3.0  # 倒地后不足此秒数即起身按异常短时抖动计数
 KNOCK_FLAP_WINDOW = 180.0  # 统计异常短时倒地抖动的滚动窗口秒数
 KNOCK_FLAP_LIMIT = 3  # 窗口内短时倒地起身达此次数即告警并折叠后续抖动日志
@@ -76,6 +77,8 @@ class InMatchWatcher:
         self.started = None  # 这一局第一次看到自己界面的时间
         self.state = None  # 存活 / 倒地 / 成盒
         self.state_at = None  # 当前状态起始时刻
+        self._pending_state = None  # 待确认切换的存活或倒地目标状态
+        self._pending_frames = 0  # 目标状态已连续命中帧数
         self._knocks = 0  # 本局倒地次数统计
         self._short_knocks = 0  # 本局短时倒地起身抖动次数
         self._revives = 0  # 本局复活次数统计
@@ -112,6 +115,7 @@ class InMatchWatcher:
         """own_legend：采集循环在同一帧上已经认出来的自己的传奇（live_collect 传；不给就自己认）。"""
         self.saw_game = False
         if screen == "match_start":
+            self._pending_state, self._pending_frames = None, 0
             # 新的一局：上一局已经交完；或者手上的数据不是这一局的（靶场里的、自己已经成盒、看到自己的界面已经很久）。
             # 刚看到自己的界面、横幅又闪回来（同一局的跳伞阶段）不算
             if self.done or (self.pending and (not self.saw_start or self.dead_at is not None
@@ -140,11 +144,13 @@ class InMatchWatcher:
             self.active = False
             return
         if screen is not None:
+            self._pending_state, self._pending_frames = None, 0
             return
         self.checks += 1
         # 此处有意为之 复用采集循环同帧结果避免双查 始终保持全量 min_margin 比对
         own = self.hud.own_legend(frame) if own_legend is _NOT_GIVEN else own_legend
         if own is None:
+            self._pending_state, self._pending_frames = None, 0
             if self.pending and self.hud.spectating(frame):
                 self.saw_game = True
                 if self.dead_at is None:
@@ -175,12 +181,23 @@ class InMatchWatcher:
         target = STATE_KNOCKED if self.hud.knocked(frame) else STATE_ALIVE
         if self.dead_at is not None:
             self.dead_at, self.spectated = None, {}
+            self._pending_state, self._pending_frames = None, 0
             self._revives += 1
             if target == STATE_KNOCKED:
                 self._knocks += 1
             self.state, self.state_at = target, now
             self.log(f"[{now:%H:%M:%S}] 对局中：成盒 → {target}（被复活了，继续记录）")
+        elif self.state in (STATE_ALIVE, STATE_KNOCKED) and target != self.state:
+            # 此处有意为之 仅对存活与倒地互切要求连续帧确认 首帧立判且成盒复活不延迟
+            if self._pending_state == target:
+                self._pending_frames += 1
+            else:
+                self._pending_state, self._pending_frames = target, 1
+            if self._pending_frames >= KNOCK_CONFIRM_FRAMES:
+                self._pending_state, self._pending_frames = None, 0
+                self._set_state(target, now)
         else:
+            self._pending_state, self._pending_frames = None, 0
             self._set_state(target, now)
         if self.state == STATE_ALIVE:  # 倒地时拿不了武器
             self.weapons.update(frame, now)
@@ -270,6 +287,7 @@ class InMatchWatcher:
         if self.dead_at is not None:
             self.dead_at = None
             self.spectated.clear()
+        self._pending_state, self._pending_frames = None, 0
         if self.state != STATE_ALIVE:
             self.state_at = now
         self.state = STATE_ALIVE
