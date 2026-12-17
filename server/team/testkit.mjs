@@ -30,7 +30,7 @@ export class FakeBucket {
   }
   async head(key) {
     const o = this.objects.get(key);
-    return o ? { etag: o.etag, size: o.bytes.byteLength } : null;
+    return o ? { etag: o.etag, size: o.bytes.byteLength, customMetadata: o.customMetadata, uploaded: o.uploaded } : null;
   }
   async put(key, body, options = {}) {
     const current = this.objects.get(key);

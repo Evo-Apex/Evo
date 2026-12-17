@@ -9,7 +9,7 @@ import {
   saveRooms, teamsOf,
 } from "./data.js";
 import { PLATFORMS, importEvents, importPlayers } from "./esports.js";
-import { VIEWS as FEEDBACK_VIEWS, deleteFeedback, feedbackCounts, feedbackList, feedbackPost, hideFeedback, logExpired, logFile as feedbackLog, saveFeedback } from "./feedback.js";
+import { VIEWS as FEEDBACK_VIEWS, deleteFeedback, feedbackByLogCode, feedbackCounts, feedbackList, feedbackPost, hideFeedback, logExpired, logFile as feedbackLog, normalizeLogCode, rawLogFile, rawLogMeta, saveFeedback } from "./feedback.js";
 import { LOGO_FILE, autoMatches, library, libraryKey, pickLogo, pickMany, removeLogo, search, suggest, teamLogos, uploadLogo } from "./logos.js";
 import { addFromLiquipedia, eventEntries, fillCandidates, fillStreams, teamEntries } from "./lpimport.js";
 import {
@@ -441,8 +441,8 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
       const view = Object.hasOwn(FEEDBACK_VIEWS, v) ? v : "open";
       const kind = url.searchParams.get("kind") ?? "";
       const q = (url.searchParams.get("q") ?? "").slice(0, 40);
-      const [rows, counts] = await Promise.all([feedbackList(env, { view, kind, q }), feedbackCounts(env)]);
       const canLog = hasScope(actor, "feedback:log");
+      const [rows, counts] = await Promise.all([feedbackList(env, { view, kind, q, allowLogCode: canLog }), feedbackCounts(env)]);
       const paged = paginate(rows, url);
       return json({
         ok: true,
@@ -501,6 +501,28 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
         return json({ ok: true });
       }
       return json({ ok: false, error: "not_found" }, 404);
+    }
+    const logMatch = path.match(/^\/api\/hub\/logs\/([^/]+)$/);
+    if (logMatch && method === "GET") {
+      const denied = requireAnyScope(actor, ["feedback:log"]);
+      if (denied) return denied;
+      const code = normalizeLogCode(decodeParam(logMatch[1]));
+      if (!code) return json({ ok: false, error: "invalid_log_code" }, 400);
+      if (url.searchParams.get("meta") === "1") {
+        const meta = await rawLogMeta(env, code);
+        if (!meta) return json({ ok: false, error: "not_found" }, 404);
+        const feedback = await feedbackByLogCode(env, code);
+        return json({ ok: true, ...meta, feedback: feedback || null });
+      }
+      const file = await rawLogFile(env, code);
+      if (!file) return json({ ok: false, error: "not_found" }, 404);
+      return new Response(file.object.body, {
+        headers: {
+          ...SEC_HEADERS,
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="log_${file.code}.zip"`,
+        },
+      });
     }
 
     // 3. Presets & Tips

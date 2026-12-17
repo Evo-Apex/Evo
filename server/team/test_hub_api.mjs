@@ -262,6 +262,20 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   const rUnmasked = await callHub({ path: "/api/hub/feedback?view=open", actor: fbLogger });
   check("feedback exposes log_code with feedback:log", rUnmasked.status === 200 && rUnmasked.json.items[0].log_code === "K7Q2F9" && rUnmasked.json.can_log === true);
 
+  const rLogSearchAllowed = await callHub({ path: "/api/hub/feedback?view=all&q=k7q-2f9", actor: fbLogger });
+  check("feedback search by log_code matches with feedback:log",
+    rLogSearchAllowed.status === 200 && rLogSearchAllowed.json.items.length === 1 && rLogSearchAllowed.json.items[0].id === 1);
+
+  const rLogSearchDenied = await callHub({ path: "/api/hub/feedback?view=all&q=k7q-2f9", actor: fbReader });
+  check("feedback search by log_code returns empty without feedback:log",
+    rLogSearchDenied.status === 200 && rLogSearchDenied.json.items.length === 0 && rLogSearchDenied.json.total === 0);
+
+  const rLinkedMeta = await callHub({ path: "/api/hub/logs/k7q-2f9?meta=1", actor: fbLogger });
+  check("raw log meta returns linked feedback summary without contact",
+    rLinkedMeta.status === 200 && rLinkedMeta.json?.code === "K7Q2F9"
+    && rLinkedMeta.json?.feedback?.id === 1 && rLinkedMeta.json?.feedback?.title === "Crash"
+    && !Object.hasOwn(rLinkedMeta.json?.feedback ?? {}, "contact"));
+
   const rLogDenied = await callHub({ path: "/api/hub/feedback/1/log", actor: fbWriter });
   check("403 on feedback log download without feedback:log", rLogDenied.status === 403);
 
@@ -282,6 +296,37 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   const rHide = await callHub({ method: "POST", path: "/api/hub/feedback/1/hide", actor: fbWriter, body: { hide: true } });
   const rDel = await callHub({ method: "POST", path: "/api/hub/feedback/1/delete", actor: fbWriter, body: {} });
   check("feedback hide and delete succeed", rHide.status === 200 && rDel.status === 200);
+
+  await logsBucket.put("Z9Y8X7.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 8, 7]), {
+    customMetadata: { version: "0.8.3", received: "2026-12-09T05:00:00.000Z" },
+  });
+  const rRawDenied = await callHub({ path: "/api/hub/logs/Z9Y8X7?meta=1", actor: fbWriter });
+  const rRawFileDenied = await callHub({ path: "/api/hub/logs/Z9Y8X7", actor: fbWriter });
+  check("403 on raw log meta and download without feedback:log", rRawDenied.status === 403 && rRawFileDenied.status === 403);
+
+  const rRawBadPath = await callHub({ path: "/api/hub/logs/..%2Ffoo", actor: fbLogger });
+  const rRawBadLen = await callHub({ path: "/api/hub/logs/ABC?meta=1", actor: fbLogger });
+  check("400 on invalid log code",
+    rRawBadPath.status === 400 && rRawBadPath.json?.error === "invalid_log_code"
+    && rRawBadLen.status === 400 && rRawBadLen.json?.error === "invalid_log_code");
+
+  const rRawMissingMeta = await callHub({ path: "/api/hub/logs/AAAAAA?meta=1", actor: fbLogger });
+  const rRawMissingFile = await callHub({ path: "/api/hub/logs/AAAAAA", actor: fbLogger });
+  check("404 on missing raw log",
+    rRawMissingMeta.status === 404 && rRawMissingMeta.json?.error === "not_found"
+    && rRawMissingFile.status === 404 && rRawMissingFile.json?.error === "not_found");
+
+  const rRawMetaOk = await callHub({ path: "/api/hub/logs/Z9Y8X7?meta=1", actor: fbLogger });
+  check("200 raw log meta without feedback row",
+    rRawMetaOk.status === 200 && rRawMetaOk.json?.ok === true && rRawMetaOk.json?.code === "Z9Y8X7"
+    && rRawMetaOk.json?.size === 7 && rRawMetaOk.json?.version === "0.8.3"
+    && rRawMetaOk.json?.received === "2026-12-09T05:00:00.000Z" && rRawMetaOk.json?.feedback === null);
+
+  const rRawFileOk = await callHub({ path: "/api/hub/logs/Z9Y8X7", actor: fbLogger });
+  check("200 zip stream on raw log download",
+    rRawFileOk.status === 200 && rRawFileOk.headers.get("Content-Type") === "application/zip"
+    && rRawFileOk.headers.get("Content-Disposition")?.includes('filename="log_Z9Y8X7.zip"')
+    && rRawFileOk.bytes[0] === 0x50 && rRawFileOk.bytes[1] === 0x4b);
 }
 
 // ---------- 4. Presets & Tips ----------

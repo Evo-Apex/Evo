@@ -250,7 +250,7 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
                                    kind: params.get("kind") ?? "", q: (params.get("q") ?? "").slice(0, 40) });
     const show = async (params, options = {}, status = 200) => {
       const f = filters(params);
-      const [rows, counts] = await Promise.all([feedbackList(env, f), feedbackCounts(env)]);
+      const [rows, counts] = await Promise.all([feedbackList(env, { ...f, allowLogCode: can(me, "edit") }), feedbackCounts(env)]);
       return respond(feedbackPage(me, { rows, counts, now, ...f, ok: params.get("ok") ?? "", ...options }), { status });
     };
     if (path === "/feedback" && method === "GET") {
