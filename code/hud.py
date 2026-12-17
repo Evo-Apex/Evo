@@ -96,13 +96,36 @@ def load_hud_template(name, lang=None):
     return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
-def best_match(region, template):
-    """参照图在 region 里最像的位置：(相似度, x, y)。纯色区域算不出相似度，当作不像。"""
-    if template is None or template.shape[0] > region.shape[0] or template.shape[1] > region.shape[1]:
+def _best_match_outline(region_outline, template_outline):
+    """在已计算轮廓的 region_outline 中匹配预计算模板轮廓：(相似度, x, y)。"""
+    if (region_outline is None or template_outline is None
+            or not region_outline.size or not template_outline.size
+            or template_outline.shape[0] > region_outline.shape[0]
+            or template_outline.shape[1] > region_outline.shape[1]):
         return -1.0, 0, 0
-    result = match(outline(region), outline(template))  # 纯色的位置当作不像（见 screens.match）
+    result = match(region_outline, template_outline)  # 纯色的位置当作不像（见 screens.match）
     _, score, _, (x, y) = cv2.minMaxLoc(result)
     return float(score), x, y
+
+
+def _best_match_region(region, template_outline):
+    """对灰度 region 校验尺寸后计算轮廓并与预计算模板轮廓匹配：(相似度, x, y)。"""
+    if (region is None or template_outline is None
+            or not region.size or not template_outline.size
+            or template_outline.shape[0] > region.shape[0]
+            or template_outline.shape[1] > region.shape[1]):
+        return -1.0, 0, 0
+    return _best_match_outline(outline(region), template_outline)
+
+
+def best_match(region, template):
+    """参照图在 region 里最像的位置：(相似度, x, y)。纯色区域算不出相似度，当作不像。"""
+    if (region is None or template is None
+            or not region.size or not template.size
+            or template.shape[0] > region.shape[0]
+            or template.shape[1] > region.shape[1]):
+        return -1.0, 0, 0
+    return _best_match_outline(outline(region), outline(template))
 
 
 def red_ratio(frame, box, base, anchor=None, pixel_roi=None):
@@ -146,16 +169,21 @@ class Hud:
         mates = self.cfg["teammates"]
         self.mate_templates = self.legends.scaled(mates["scale"])
         self.spectate_template = load_hud_template("spectate", lang)
+        self._spectate_outline = None if self.spectate_template is None else outline(self.spectate_template)
         self.mode_badge_templates = {}
         for mode, spec in self.cfg.get("mode_badges", {}).items():
             template = load_hud_template(f"{mode}_badge", lang)
             if template is not None:
                 self.mode_badge_templates[mode] = template_outlines(template, spec)
         self.knock_template = load_hud_template("knock", lang)  # 中间那一行的"击倒"（录像标事件用）；别的语言还没有
+        self._knock_outline = None if self.knock_template is None else outline(self.knock_template)
         self.knock_assist_template = load_hud_template("knock_assist", lang)  # 它左边的"助攻"（助攻击倒）
+        self._knock_assist_outline = None if self.knock_assist_template is None else outline(self.knock_assist_template)
         self.icon_template = load_hud_template("damage_icon", lang)
+        self._icon_outline = None if self.icon_template is None else outline(self.icon_template)
         icons = self.cfg["top_right"]["kp_row"]["icons"]
         self.kp_templates = {name: load_hud_template(icons[name]["template"], lang) for name in KP_ROW}  # 每一项前面的图标
+        self._kp_outlines = {name: None if tpl is None else outline(tpl) for name, tpl in self.kp_templates.items()}
         self.missing = [n for n, t in (("spectate", self.spectate_template), ("damage_icon", self.icon_template),
                                        *((icons[k]["template"], self.kp_templates[k]) for k in KP_ROW))
                         if t is None]  # 没有参照图的（认不出观战、读不出伤害等）
@@ -178,9 +206,11 @@ class Hud:
 
     def spectating(self, frame, field_rois=None):
         """是不是在观战（成盒以后）：顶部有"观战"标签。"""
+        if self._spectate_outline is None:
+            return False
         s = self.cfg["spectate"]
         gray = gray_crop(frame, s["roi"], self.base, s.get("anchor"), self._roi("spectate", field_rois))
-        score, _, _ = best_match(gray, self.spectate_template)
+        score, _, _ = _best_match_region(gray, self._spectate_outline)
         return score >= s["min_similarity"]
 
     def mode_badge(self, frame):
@@ -198,9 +228,9 @@ class Hud:
         """画面中间那一行"击倒 名字 +150"（自己击倒了对手）："击倒"两个字在横带里的位置（基准 x），没有返回 None。
         这一行跟着名字长短左右挪，所以在一条横带里找（config/hud.json 的 knock）。只给录像标事件用，不进战绩。"""
         k = self.cfg.get("knock")
-        if not k or self.knock_template is None:
+        if not k or self._knock_outline is None:
             return None
-        score, x, _ = best_match(gray_crop(frame, k["band"], self.base, k.get("anchor")), self.knock_template)
+        score, x, _ = _best_match_region(gray_crop(frame, k["band"], self.base, k.get("anchor")), self._knock_outline)
         return x if score >= k["min_similarity"] else None
 
     def knock_assist(self, frame, x):
@@ -209,10 +239,10 @@ class Hud:
         没有参照图时当作不是。"""
         k = self.cfg.get("knock") or {}
         a = k.get("assist")
-        if not a or self.knock_assist_template is None:
+        if not a or self._knock_assist_outline is None:
             return False
         band = gray_crop(frame, k["band"], self.base, k.get("anchor"))
-        score, _, _ = best_match(band[:, max(0, x - a["left"]):x], self.knock_assist_template)
+        score, _, _ = _best_match_region(band[:, max(0, x - a["left"]):x], self._knock_assist_outline)
         return score >= a["min_similarity"]
 
     def spectated_legend(self, frame):
@@ -350,14 +380,20 @@ class Hud:
         """击杀 / 助攻 / 老板分那一行每个图标的左右边（基准坐标），{项: (左, 右)}，没找到的不在里面。
         三个图标从左到右排：后一个找到的位置不在前一个右边，算认错了。"""
         gray = snip.region(row["area"]).gray(row["area"])
+        if not gray.size or not any(
+            tpl is not None and tpl.shape[0] <= gray.shape[0] and tpl.shape[1] <= gray.shape[1]
+            for tpl in self._kp_outlines.values()
+        ):
+            return {}
+        region_outline = outline(gray)
         found, last_right = {}, None
         for name in KP_ROW:
-            template = self.kp_templates[name]
-            score, x, _ = best_match(gray, template)
+            tpl_outline = self._kp_outlines[name]
+            score, x, _ = _best_match_outline(region_outline, tpl_outline)
             left = row["area"][0] + x
             if score < row["min_similarity"] or (last_right is not None and left < last_right):
                 continue
-            found[name] = (left, left + template.shape[1])
+            found[name] = (left, left + tpl_outline.shape[1])
             last_right = found[name][1]
         return found
 
@@ -381,10 +417,12 @@ class Hud:
     def _damage(self, snip, top):
         """伤害：先找到前面的图标，只读图标右边的数字。返回 (值, 置信度, 图标在不在)。
         找不到图标 = 这一格没显示（还没造成伤害）。"""
+        if self._icon_outline is None:
+            return None, None, False
         d = top["damage"]
         cell = d["cell"]
         snip = snip.region(cell)
-        score, x, _ = best_match(snip.gray(cell), self.icon_template)
+        score, x, _ = _best_match_region(snip.gray(cell), self._icon_outline)
         if score < d["min_similarity"]:
             return None, None, False
         left = cell[0] + x + d["template_box"][2] + 1

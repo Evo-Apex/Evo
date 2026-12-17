@@ -1322,6 +1322,128 @@ def fill_last_rank_mode_checks():
     }
 
 
+def hud_outline_cache_checks():
+    """热路径预计算静态模板轮廓与击杀行单次轮廓复用契约 不替身内部逻辑"""
+    import hud as hud_mod
+
+    hud = Hud(None)
+    base_w, base_h = hud.base
+    checks = {}
+
+    def paste(frame, tpl, x, y):
+        h, w = tpl.shape
+        frame[y:y + h, x:x + w] = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+
+    spectate_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    sx, sy, _, _ = hud.cfg["spectate"]["template_box"]
+    paste(spectate_frame, hud.spectate_template, sx, sy)
+
+    knock_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    bx, by, _, _ = hud.cfg["knock"]["band"]
+    knock_dx = 120
+    paste(knock_frame, hud.knock_template, bx + knock_dx, by + 10)
+    assist_w = hud.knock_assist_template.shape[1]
+    paste(knock_frame, hud.knock_assist_template, bx + knock_dx - assist_w - 8, by + 10)
+
+    top_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    top = hud.cfg["top_right"]
+    row = top["kp_row"]
+    want_icons = {}
+    for name in hud_mod.KP_ROW:
+        ix, iy, _, _ = row["icons"][name]["template_box"]
+        tpl = hud.kp_templates[name]
+        paste(top_frame, tpl, ix, iy)
+        want_icons[name] = (ix, ix + tpl.shape[1])
+    dx, dy, _, _ = top["damage"]["template_box"]
+    paste(top_frame, hud.icon_template, dx, dy)
+    snip = hud.top_snip(top_frame)
+
+    with mock.patch("hud.outline", wraps=hud_mod.outline) as spy:
+        spec_hit = hud.spectating(spectate_frame)
+        spec_calls = spy.call_count
+
+        spy.reset_mock()
+        knock_x = hud.knock(knock_frame)
+        knock_calls = spy.call_count
+
+        spy.reset_mock()
+        assist_hit = hud.knock_assist(knock_frame, knock_x)
+        assist_calls = spy.call_count
+
+        spy.reset_mock()
+        zero_hit = hud.knock_assist(knock_frame, 0)
+        zero_calls = spy.call_count
+
+        spy.reset_mock()
+        cells = hud.kp_cells(snip)
+        kp_calls = spy.call_count
+
+        spy.reset_mock()
+        icons = hud._kp_icons(snip, row)
+        icons_calls = spy.call_count
+
+        spy.reset_mock()
+        hud.engine = lambda piece: mock.Mock(txts=("557",), scores=(0.99,))
+        dmg_res = hud._damage(snip, top)
+        dmg_calls = spy.call_count
+
+    checks[f"HUD 热路径各方法单次调用仅触发 1 次 outline 且命中一致（calls={(spec_calls, knock_calls, assist_calls, kp_calls, icons_calls, dmg_calls)}）"] = (
+        spec_hit is True and spec_calls == 1
+        and knock_x == knock_dx and knock_calls == 1
+        and assist_hit is True and assist_calls == 1
+        and cells["kills"] is not None and cells["assists"] is not None and kp_calls == 1
+        and icons == want_icons and icons_calls == 1
+        and dmg_res == (557, 0.99, True) and dmg_calls == 1
+    )
+    checks[f"knock_assist 零宽切片返回 False 且不触发 outline（hit={zero_hit}, calls={zero_calls}）"] = (
+        zero_hit is False and zero_calls == 0
+    )
+    return checks
+
+
+def hud_language_outline_compat_checks():
+    """语言切换刷新预计算轮廓且完整保留原始 uint8 灰度模板与 best_match 外部接口"""
+    import hud as hud_mod
+
+    hud = Hud(None)
+    base_w, base_h = hud.base
+
+    def is_uint8_or_none(tpl):
+        return tpl is None or (isinstance(tpl, np.ndarray) and tpl.dtype == np.uint8 and tpl.ndim == 2)
+
+    lang_ok = True
+    for lang in ("en", "zh-CN"):
+        hud.use_language(lang)
+        gray_ok = all(is_uint8_or_none(t) for t in (
+            hud.spectate_template, hud.knock_template, hud.knock_assist_template, hud.icon_template,
+            *hud.kp_templates.values(),
+        ))
+        frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+        sx, sy, _, _ = hud.cfg["spectate"]["template_box"]
+        h, w = hud.spectate_template.shape
+        frame[sy:sy + h, sx:sx + w] = cv2.cvtColor(hud.spectate_template, cv2.COLOR_GRAY2BGR)
+        with mock.patch("hud.outline", wraps=hud_mod.outline) as spy:
+            hit = hud.spectating(frame)
+            calls = spy.call_count
+        if not (gray_ok and hit is True and calls == 1):
+            lang_ok = False
+
+    top = hud.cfg["top_right"]
+    cell = top["damage"]["cell"]
+    dx, dy, _, _ = top["damage"]["template_box"]
+    frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    h, w = hud.icon_template.shape
+    frame[dy:dy + h, dx:dx + w] = cv2.cvtColor(hud.icon_template, cv2.COLOR_GRAY2BGR)
+    damage_gray = hud.top_snip(frame).region(cell).gray(cell)
+    score, mx, my = hud_mod.best_match(damage_gray, hud.icon_template)
+    ext_ok = score >= top["damage"]["min_similarity"] and (mx, my) == (dx - cell[0], dy - cell[1])
+
+    return {
+        "语言切换刷新轮廓并保持 uint8 灰度模板与 spectating 单次 outline 命中": lang_ok,
+        f"外部调用 best_match(region, hud.icon_template) 兼容正常返回（score={score:.3f}, pos={(mx, my)}）": ext_ok,
+    }
+
+
 def deleted_match_guard_checks():
     """删局空值保护契约 存局删除后交接 HUD 及调用 settle 不抛异常 不复活且不写孤儿表"""
     conn, log = storage.connect(":memory:"), []
@@ -1607,6 +1729,8 @@ def main():
     r = rule_checks()
     checks = {
         **own_legend_checks(),
+        **hud_outline_cache_checks(),
+        **hud_language_outline_compat_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **deleted_match_guard_checks(),
