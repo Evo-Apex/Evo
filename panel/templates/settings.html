@@ -51,6 +51,29 @@
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
       </form>
+      <div class="setting setting-block">
+        <div class="setting-text">
+          <label class="setting-name" for="open-hotkey">打开面板快捷键</label>
+          <div class="setting-desc" id="open-hotkey-desc">留空即关闭，保存后重启 Evo 生效。至少包含 Ctrl、Alt 或 Win，例如 {{ hotkey.default }}。</div>
+          {% if hotkey.env_override %}
+          <div class="setting-desc update-hint" id="open-hotkey-env">
+            {%- if hotkey.env_value %}当前由环境变量 {{ hotkey.env_name }}={{ hotkey.env_value }} 覆盖，重启后仍优先使用环境变量，这里的配置仅作持久化保存。
+            {%- else %}当前由环境变量 {{ hotkey.env_name }} 置空覆盖，重启后仍保持关闭，这里的配置仅作持久化保存。{% endif -%}
+          </div>
+          {% endif %}
+          <form method="post" action="{{ url_for('settings.hotkey_setting') }}" class="proxy-form" id="open-hotkey-form" data-autosave>
+            <input type="hidden" name="token" value="{{ token }}">
+            <div class="proxy-row">
+              <input type="text" id="open-hotkey" name="combo" value="{{ hotkey.combo }}" autocomplete="off" spellcheck="false"
+                     maxlength="64" placeholder="{{ hotkey.default }}"
+                     aria-describedby="open-hotkey-desc{% if hotkey.env_override %} open-hotkey-env{% endif %} open-hotkey-status">
+              <button type="submit" class="btn" name="clear" value="1" id="open-hotkey-clear"{{ ' disabled' if not hotkey.combo }}>关闭</button>
+              <noscript><button type="submit" class="btn">保存</button></noscript>
+            </div>
+            <div class="setting-desc autosave-status" id="open-hotkey-status" data-autosave-status role="status" aria-live="polite"></div>
+          </form>
+        </div>
+      </div>
       {# 开机自动启动（autostart.py）：开关显示 Windows 里实际的状态（任务管理器里关掉了也显示关）；没开成写在开关下面 #}
       <div class="setting">
         <div class="setting-text">
@@ -943,6 +966,17 @@
       if (next && (customBox.contains(next) || next === select)) return;
       if (form.requestSubmit) form.requestSubmit();
       else form.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+  })();
+  (function () {
+    var form = document.getElementById("open-hotkey-form");
+    var input = document.getElementById("open-hotkey");
+    var clearBtn = document.getElementById("open-hotkey-clear");
+    if (!form || !input) return;
+    form.addEventListener("evo-autosaved", function (e) {
+      if (!e.detail || typeof e.detail.combo !== "string") return;
+      input.value = e.detail.combo;
+      if (clearBtn) clearBtn.disabled = !e.detail.combo;
     });
   })();
   {% include "_autosave_js.html" %}

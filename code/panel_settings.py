@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 import threading
 
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
@@ -17,6 +18,7 @@ import game_accounts
 import game_aspect
 import game_lang
 import game_window
+import hotkey
 import installed
 import live_status
 import map_rotation
@@ -105,11 +107,48 @@ def sidebar_setting():
     return redirect(url_for("settings.page"))
 
 
+HOTKEY_SETTING = "open_hotkey"
+HOTKEY_ENV = "EVO_HOTKEY"
+
+
+def hotkey_view():
+    """设置页打开面板快捷键视图 汇总持久化配置 推荐示例与环境变量覆盖状态"""
+    raw = app_settings.get(HOTKEY_SETTING)
+    saved = raw.strip() if isinstance(raw, str) else ""
+    env_override = HOTKEY_ENV in os.environ
+    env_value = os.environ[HOTKEY_ENV].strip() if env_override else ""
+    return {
+        "combo": saved,
+        "default": hotkey.DEFAULT_COMBO,
+        "env_name": HOTKEY_ENV,
+        "env_override": env_override,
+        "env_value": env_value,
+    }
+
+
+@bp.post("/settings/hotkey")
+def hotkey_setting():
+    """打开面板快捷键 留空或点击关闭置空 非空复用 hotkey.parse 与 label 校验规整"""
+    clear = request.form.get("clear") == "1"
+    raw = "" if clear else (request.form.get("combo") or "").strip()
+    if not raw:
+        app_settings.set_value(HOTKEY_SETTING, "")
+        return setting_saved("已关闭，重启 Evo 后生效", combo="")
+    try:
+        mods, vk = hotkey.parse(raw)
+    except hotkey.HotkeyError as e:
+        return setting_saved(str(e), error=True)
+    combo = hotkey.label(mods, vk)
+    app_settings.set_value(HOTKEY_SETTING, combo)
+    return setting_saved("已保存，重启 Evo 后生效", combo=combo)
+
+
 @bp.route("/settings")
 def page():
     # 截图有几张、能删几张这里不数（截图多时要好几秒，整页都等着），页面打开后脚本再取 /settings/shots（_shots.html）
     return render_template(
         "settings.html",
+        hotkey=hotkey_view(),
         resolution=resolution_view(),
         aspect=aspect_view(),
         capture=capture_view(),
