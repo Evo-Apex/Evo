@@ -150,7 +150,7 @@ def stat_cards(rows):
     ]
 
 
-KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 需求 2（2026-12-07 用户要的）：数据页能单独看排位、匹配，含外卡动态列
+KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 数据页 KD 分列支持的模式 含外卡动态列
 SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
 
 
