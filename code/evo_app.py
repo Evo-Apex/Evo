@@ -801,7 +801,7 @@ def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
     cache = Path(cache_dir)
     if not cache.is_dir():
         return False
-    items = [p for p in cache.iterdir() if p.name != "app-shell" and not p.name.startswith("broken-")]
+    items = [p for p in cache.iterdir() if p.name not in ("app-shell", "runtime") and not p.name.startswith("broken-")]
     if not items:
         return False
     stamp = time.strftime("%Y%m%d-%H%M%S")
