@@ -645,6 +645,22 @@ def portable_download_checks():
                     self.send_header("Location", "https://evil.example/a.zip")
                     self.end_headers()
                     return
+                if self.path == "/manifest-old.json":
+                    body = b'{"version": "150.0.0.1", "sources": [{"kind": "zip", "url": "' + f"{base_url}/good.zip".encode() + b'", "sha256": "' + good_sha.encode() + b'", "size": 100}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/manifest-new.json":
+                    body = b'{"version": "160.0.0.1", "sources": [{"kind": "zip", "url": "' + f"{base_url}/good.zip".encode() + b'", "sha256": "' + good_sha.encode() + b'", "size": 100}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 payload = good_bytes if self.path == "/good.zip" else (evil_bytes if self.path == "/evil.zip" else None)
                 if payload is None:
                     self.send_response(404)
@@ -688,6 +704,7 @@ def portable_download_checks():
             ok1, _d1, installed1 = webview2_dl.download_and_install(
                 manifest=manifest_ranged, exe_dir=exe1, data_dir=data1,
                 allowed_hosts=None, workers=12, range_min_bytes=16_384, progress=False,
+                verify_signature=False,
             )
             found1 = webview2.portable_runtime_dir(app_dir=exe1 / "_internal", exe_dir=exe1, data_dir=data1, env={})
             no_leftovers1 = not any(p.name.startswith(".webview2-") for p in exe1.iterdir())
@@ -710,6 +727,7 @@ def portable_download_checks():
             ok_bad, detail_bad, dir_bad = webview2_dl.download_and_install(
                 manifest=bad_sha_manifest, exe_dir=exe2, data_dir=data2,
                 allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+                verify_signature=False,
             )
             tamper_blocked_ok = (
                 not ok_bad
@@ -726,6 +744,7 @@ def portable_download_checks():
                 ok_fb, _d3, installed3 = webview2_dl.download_and_install(
                     manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
                     exe_dir=exe3, data_dir=data3, allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+                    verify_signature=False,
                 )
             found3 = webview2.portable_runtime_dir(app_dir=exe3 / "_internal", exe_dir=exe3, data_dir=data3, env={})
             fallback_data_ok = ok_fb and installed3 == (data3 / "webview" / "runtime").resolve() and found3 == installed3
@@ -738,6 +757,7 @@ def portable_download_checks():
             ok_cancel, detail_cancel, dir_cancel = webview2_dl.download_and_install(
                 manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
                 exe_dir=exe4, data_dir=data4, allowed_hosts=None, cancel=cancel_ev, progress=False,
+                verify_signature=False,
             )
             cancel_ok = not ok_cancel and detail_cancel == "用户取消了组件下载" and dir_cancel is None and not (exe4 / "webview2-runtime").exists()
 
@@ -747,6 +767,7 @@ def portable_download_checks():
             ok_evil, detail_evil, _ = webview2_dl.download_and_install(
                 manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/evil.zip", "sha256": evil_sha, "size": len(evil_bytes)}]},
                 exe_dir=exe5, data_dir=data5, allowed_hosts=None, workers=1, progress=False,
+                verify_signature=False,
             )
             zipslip_ok = not ok_evil and "越界" in detail_evil and not (exe5 / "escape.txt").exists()
 
@@ -781,6 +802,63 @@ def portable_download_checks():
                 net_route.hk_url("https://dl.evotracker.cn/webview2/manifest.json") == "https://dl.cnevo.cn/webview2/manifest.json"
                 and net_route.hk_url("https://dl.evotracker.cn/webview2/webview2-159.0.4402.70-x64.zip") is None
             )
+
+            # 默认开启微软 Authenticode 签名校验 拦截无签名伪造包且放行真实微软签名文件
+            exe_sig, data_sig = root / "exe_sig", root / "data_sig"
+            exe_sig.mkdir()
+            data_sig.mkdir()
+            ok_unsigned, detail_unsigned, dir_unsigned = webview2_dl.download_and_install(
+                manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                exe_dir=exe_sig, data_dir=data_sig, allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+            )
+            real_sys_exe = next(Path(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application").rglob("msedgewebview2.exe"), None) if Path(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application").is_dir() else None
+            real_sig_ok = True
+            if real_sys_exe is not None:
+                webview2_dl.verify_runtime_signature(real_sys_exe)
+            sig_guard_ok = (not ok_unsigned) and dir_unsigned is None and "签名" in detail_unsigned and not (exe_sig / "webview2-runtime").exists() and real_sig_ok
+
+            # 在线 manifest 版本低于内置下限时拒绝降级并退回内置版本 高版本放行
+            old_m = webview2_dl.fetch_manifest(manifest_url=f"{base_url}/manifest-old.json", allowed_hosts=None)
+            new_m = webview2_dl.fetch_manifest(manifest_url=f"{base_url}/manifest-new.json", allowed_hosts=None)
+            manifest_floor_ok = old_m["version"] == webview2_dl.DEFAULT_RUNTIME["version"] and new_m["version"] == "160.0.0.1"
+
+            # 磁盘剩余空间预检 主目录空间不足切数据目录 两边都不足零联网立即报错
+            exe_sp, data_sp = root / "exe_sp", root / "data_sp"
+            exe_sp.mkdir()
+            data_sp.mkdir()
+            with mock.patch.object(webview2_dl, "_free_bytes", side_effect=lambda p: 100 * 1024 * 1024 if Path(p) == exe_sp else 5 * 1024 ** 3):
+                picked_sp = webview2_dl.choose_install_dir(exe_dir=exe_sp, data_dir=data_sp)
+            hits_before = len(range_hits)
+            with mock.patch.object(webview2_dl, "_free_bytes", return_value=200 * 1024 * 1024):
+                ok_sp, detail_sp, dir_sp = webview2_dl.download_and_install(
+                    manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                    exe_dir=exe_sp, data_dir=data_sp, allowed_hosts=None, progress=False,
+                )
+            disk_guard_ok = picked_sp == data_sp / "webview" / "runtime" and (not ok_sp) and dir_sp is None and "空间不足" in detail_sp and len(range_hits) == hits_before
+
+            # 进度窗禁用 WS_EX_TOPMOST 遵循不在游戏上放置顶窗口红线 且清扫临时目录跳过存活进程
+            sweep_root = root / "sweep"
+            sweep_root.mkdir()
+            alive_stage = sweep_root / f".webview2-stage-{os.getpid()}-1-1-0"
+            dead_stage = sweep_root / ".webview2-stage-99999999-1-1-0"
+            alive_stage.mkdir()
+            dead_stage.mkdir()
+            old_ts = 1_600_000_000
+            os.utime(alive_stage, (old_ts, old_ts))
+            os.utime(dead_stage, (old_ts, old_ts))
+            webview2_dl._sweep_stale_temp(sweep_root, max_age=60)
+            topmost_and_sweep_ok = (webview2_dl.PROGRESS_EX_STYLE & 0x00000008) == 0 and alive_stage.is_dir() and not dead_stage.exists()
+
+            # net_route.urlopen 在 backup is None 分支保持原 HTTPException 不改包装类型
+            import http.client as _hc
+            fake_opener = mock.Mock()
+            fake_opener.open.side_effect = _hc.RemoteDisconnected("bye")
+            raw_http_exc_ok = False
+            with mock.patch.object(net_route, "_build_opener", return_value=fake_opener):
+                try:
+                    net_route.urlopen("http://127.0.0.1:9999/no-backup", timeout=3)
+                except _hc.RemoteDisconnected:
+                    raw_http_exc_ok = True
 
             # 多文件真实 CAB 解压输出远超 4KB 管道上限 验证临时文件承接输出绝不死锁
             cab_src = root / "cab_src"
@@ -822,6 +900,11 @@ def portable_download_checks():
         "下载地址白名单仅放行授权 HTTPS 域且拦截 userinfo、非标端口与未授权跳转": allowlist_ok and redirect_blocked_ok,
         "隔离损坏窗口缓存时保留降级目录 DATA_DIR/webview/runtime 不误挪": runtime_preserved_ok,
         "manifest.json 走香港备用线路且大体积 zip 包不走香港中转": hk_route_ok,
+        "落盘前校验微软 Authenticode 签名 拦截无签名伪造包并放行真实签名": sig_guard_ok,
+        "在线 manifest 拒绝低于内置版本的降级清单并放行高版本": manifest_floor_ok,
+        "磁盘空间不足时自动降级有空间目录或下载前零联网直接提示": disk_guard_ok,
+        "进度窗禁用 WS_EX_TOPMOST 且清扫暂存目录跳过存活进程 PID": topmost_and_sweep_ok,
+        "net_route.urlopen 无香港备源分支保持原 HTTPException 异常类型": raw_http_exc_ok,
         "多文件真实 CAB 解压不因标准输出写满管道而死锁": cab_no_deadlock_ok,
     }
 

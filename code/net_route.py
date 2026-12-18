@@ -453,7 +453,7 @@ def urlopen(request, timeout, *, check_redirect=None):
         request = urllib.request.Request(request)
     backup = hk_url(request.full_url)
     if backup is None:
-        return _open(request, timeout, quick=False, check_redirect=check_redirect)
+        return _build_opener(False, check_redirect=check_redirect).open(request, timeout=timeout)
     if prefer_hk():
         try:
             return _open(_moved(request, backup), timeout, check_redirect=check_redirect)

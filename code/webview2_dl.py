@@ -1,10 +1,11 @@
 """免安装版 WebView2 Fixed Version 双源并发下载、校验与原子落盘（纯标准库 + Win32 ctypes，零新依赖）。
 
 - 仅在用户明确点击“是”后才联网；支持 R2 自托管 .zip（12 路 HTTP Range 并发）与微软官方 CDN .cab 双源容灾
-- 强制 SHA-256 校验与主机白名单（含重定向校验），先下 .part 再同盘临时目录解压校验 msedgewebview2.exe 后原子切换
+- 强制 SHA-256 校验、清单版本下限、主机白名单（含重定向校验）与落盘前微软 Authenticode 签名校验
+- 下载前预检磁盘剩余空间，先下 .part 再同盘临时目录解压校验 msedgewebview2.exe 后原子切换
 - 首选落盘到程序目录 EXE_DIR/webview2-runtime（与 ffmpeg、obs 并排，升级不丢、卸载一并清理，不占 C 盘）；
-  仅程序目录不可写时自动降级到 DATA_DIR/webview/runtime
-- 下载期间使用纯 Win32 原生轻量进度窗展示百分比、速度与取消按钮，不依赖 tkinter 或 .NET
+  程序目录不可写或剩余空间不足时自动降级到 DATA_DIR/webview/runtime
+- 下载期间使用纯 Win32 非置顶轻量进度窗展示百分比、速度与取消按钮，不依赖 tkinter 或 .NET
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -48,6 +49,9 @@ CHUNK_SIZE = 128 * 1024
 MIN_SPEED_BPS = 150 * 1024
 SPEED_WINDOW_SECONDS = 12.0
 MAX_RANGE_RETRIES = 2
+MIN_FREE_BYTES = 1600 * 1024 * 1024
+EXPECTED_SIGNER_ORG = "Microsoft Corporation"
+PROGRESS_EX_STYLE = 0
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 # 内置官方固定版兜底清单 读不到在线 manifest.json 时直接使用
@@ -86,6 +90,13 @@ def _is_hex_sha256(value):
     if not isinstance(value, str) or len(value) != 64:
         return False
     return all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _parse_version(text):
+    parts = str(text or "").strip().split(".")
+    if not parts or any(not (p.isascii() and p.isdigit()) for p in parts):
+        return ()
+    return tuple(int(p) for p in parts)
 
 
 def validate_url(url, *, allowed_hosts=ALLOWED_HOSTS):
@@ -133,7 +144,8 @@ def _open_url(req, timeout, *, allowed_hosts=ALLOWED_HOSTS, allow_hk_host=False)
 
 
 def fetch_manifest(*, manifest_url=None, allowed_hosts=ALLOWED_HOSTS, timeout=MANIFEST_TIMEOUT):
-    """拉取在线免安装 WebView2 清单；失败或格式非法时安全退回内置 DEFAULT_RUNTIME。"""
+    """拉取在线免安装 WebView2 清单；失败、格式非法或版本低于内置下限时安全退回 DEFAULT_RUNTIME。"""
+    min_ver = _parse_version(DEFAULT_RUNTIME["version"])
     url = manifest_url if manifest_url is not None else os.environ.get(MANIFEST_ENV, MANIFEST_URL)
     if url and validate_url(url, allowed_hosts=allowed_hosts):
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -145,7 +157,7 @@ def fetch_manifest(*, manifest_url=None, allowed_hosts=ALLOWED_HOSTS, timeout=MA
                 if isinstance(data, dict):
                     version = str(data.get("version") or "").strip()
                     raw_sources = data.get("sources")
-                    if version and isinstance(raw_sources, list):
+                    if version and _parse_version(version) >= min_ver and isinstance(raw_sources, list):
                         valid = [s for s in (validate_source(x, allowed_hosts=allowed_hosts) for x in raw_sources) if s]
                         if valid:
                             return {"version": version, "sources": valid}
@@ -153,6 +165,20 @@ def fetch_manifest(*, manifest_url=None, allowed_hosts=ALLOWED_HOSTS, timeout=MA
             pass
     fallback_sources = [s for s in (validate_source(x, allowed_hosts=allowed_hosts) for x in DEFAULT_RUNTIME["sources"]) if s]
     return {"version": DEFAULT_RUNTIME["version"], "sources": fallback_sources}
+
+
+def _free_bytes(folder):
+    """查询目标目录所在磁盘剩余字节数；无法读取时返回 None。"""
+    probe = Path(folder)
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
 
 
 def _dir_writable(folder):
@@ -168,12 +194,21 @@ def _dir_writable(folder):
         return False
 
 
-def choose_install_dir(*, exe_dir=None, data_dir=None):
-    """优先落盘到程序目录 EXE_DIR/webview2-runtime，不可写时降级到 DATA_DIR/webview/runtime。"""
+def choose_install_dir(*, exe_dir=None, data_dir=None, min_free_bytes=MIN_FREE_BYTES):
+    """优先落盘到程序目录 EXE_DIR/webview2-runtime，不可写或空间不足时降级到 DATA_DIR/webview/runtime。"""
     app_root = Path(EXE_DIR if exe_dir is None else exe_dir)
-    if _dir_writable(app_root):
-        return app_root / PORTABLE_DIR_NAME
     data_root = Path(DATA_DIR if data_dir is None else data_dir)
+    app_writable = _dir_writable(app_root)
+    if app_writable:
+        app_free = _free_bytes(app_root)
+        if min_free_bytes <= 0 or app_free is None or app_free >= min_free_bytes:
+            return app_root / PORTABLE_DIR_NAME
+    if _dir_writable(data_root):
+        data_free = _free_bytes(data_root)
+        if min_free_bytes <= 0 or data_free is None or data_free >= min_free_bytes:
+            return data_root / "webview" / "runtime"
+    if app_writable:
+        return app_root / PORTABLE_DIR_NAME
     return data_root / "webview" / "runtime"
 
 
@@ -460,6 +495,74 @@ def extract_archive(archive_path, kind, stage_dir, *, cancel=None):
     return runtime_dir
 
 
+def verify_runtime_signature(exe_path, *, expected_org=EXPECTED_SIGNER_ORG):
+    """用纯 Win32 WinVerifyTrust 校验 msedgewebview2.exe 的 Authenticode 签名与微软组织身份。"""
+    target = Path(exe_path)
+    if not target.is_file():
+        raise _SourceError(f"待校验文件不存在：{target.name}")
+    if os.name != "nt":
+        return
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+    class _WINTRUST_FILE_INFO(ctypes.Structure):
+        _fields_ = [("cbStruct", wintypes.DWORD), ("pcwszFilePath", wintypes.LPCWSTR), ("hFile", wintypes.HANDLE), ("pgKnownSubject", ctypes.c_void_p)]
+
+    class _WINTRUST_DATA(ctypes.Structure):
+        _fields_ = [
+            ("cbStruct", wintypes.DWORD), ("pPolicyCallbackData", ctypes.c_void_p), ("pSIPClientData", ctypes.c_void_p),
+            ("dwUIChoice", wintypes.DWORD), ("fdwRevocationChecks", wintypes.DWORD), ("dwUnionChoice", wintypes.DWORD),
+            ("pFile", ctypes.POINTER(_WINTRUST_FILE_INFO)), ("dwStateAction", wintypes.DWORD),
+            ("hWVTStateData", wintypes.HANDLE), ("pwszURLReference", wintypes.LPCWSTR),
+            ("dwProvFlags", wintypes.DWORD), ("dwUIContext", wintypes.DWORD), ("pSignatureSettings", ctypes.c_void_p),
+        ]
+
+    class _CRYPT_PROVIDER_CERT(ctypes.Structure):
+        _fields_ = [("cbStruct", wintypes.DWORD), ("pCert", ctypes.c_void_p)]
+
+    wintrust = ctypes.WinDLL("wintrust", use_last_error=True)
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    wintrust.WinVerifyTrust.argtypes = [wintypes.HWND, ctypes.POINTER(_GUID), ctypes.c_void_p]
+    wintrust.WinVerifyTrust.restype = ctypes.c_long
+    wintrust.WTHelperProvDataFromStateData.argtypes = [wintypes.HANDLE]
+    wintrust.WTHelperProvDataFromStateData.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvSignerFromChain.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    wintrust.WTHelperGetProvSignerFromChain.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvCertFromChain.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    wintrust.WTHelperGetProvCertFromChain.restype = ctypes.POINTER(_CRYPT_PROVIDER_CERT)
+    crypt32.CertGetNameStringW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.LPWSTR, wintypes.DWORD]
+    crypt32.CertGetNameStringW.restype = wintypes.DWORD
+
+    action = _GUID(0x00AAC56B, 0xCD44, 0x11D0, (ctypes.c_ubyte * 8)(0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE))
+    fi = _WINTRUST_FILE_INFO(cbStruct=ctypes.sizeof(_WINTRUST_FILE_INFO), pcwszFilePath=str(target.resolve()))
+    # 此处有意为之 用 WTD_CACHE_ONLY_URL_RETRIEVAL 避免国内无吊销服务器网络时阻塞签名校验
+    wd = _WINTRUST_DATA(
+        cbStruct=ctypes.sizeof(_WINTRUST_DATA), dwUIChoice=2, fdwRevocationChecks=0,
+        dwUnionChoice=1, pFile=ctypes.pointer(fi), dwStateAction=1, hWVTStateData=None, dwProvFlags=0x00001000,
+    )
+    status = wintrust.WinVerifyTrust(wintypes.HWND(-1), ctypes.byref(action), ctypes.byref(wd))
+    org = ""
+    try:
+        if status == 0 and wd.hWVTStateData:
+            prov_data = wintrust.WTHelperProvDataFromStateData(wd.hWVTStateData)
+            signer = wintrust.WTHelperGetProvSignerFromChain(prov_data, 0, False, 0) if prov_data else None
+            cert = wintrust.WTHelperGetProvCertFromChain(signer, 0) if signer else None
+            if cert and cert.contents.pCert:
+                oid = ctypes.create_string_buffer(b"2.5.4.10")
+                buf = ctypes.create_unicode_buffer(256)
+                if crypt32.CertGetNameStringW(cert.contents.pCert, 3, 0, oid, buf, 256) > 1:
+                    org = buf.value
+    finally:
+        if wd.hWVTStateData:
+            wd.dwStateAction = 2
+            wintrust.WinVerifyTrust(wintypes.HWND(-1), ctypes.byref(action), ctypes.byref(wd))
+    if status != 0:
+        raise _SourceError(f"组件数字签名无效（0x{status & 0xFFFFFFFF:08X}）")
+    if expected_org and org != expected_org:
+        raise _SourceError(f"组件签名组织不是微软（{org or '未知'}）")
+
+
 def _install_atomically(extracted_dir, target_dir):
     target = Path(target_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -635,8 +738,9 @@ def _run_with_progress_dialog(worker_fn):
         pos_x = work.left + max(0, (work.right - work.left - win_w) // 2)
         pos_y = work.top + max(0, (work.bottom - work.top - win_h) // 2)
         style = 0x00C00000 | 0x00080000
+        # 此处有意为之 进度窗不设 WS_EX_TOPMOST 遵循不在游戏上放置顶窗口红线
         hwnd = user32.CreateWindowExW(
-            0x00000008, class_name, "Evo", style, pos_x, pos_y, win_w, win_h, None, None, hinst, None,
+            PROGRESS_EX_STYLE, class_name, "Evo", style, pos_x, pos_y, win_w, win_h, None, None, hinst, None,
         )
         if not hwnd:
             return worker_fn(lambda *_a: None, cancel)
@@ -693,8 +797,42 @@ def _run_with_progress_dialog(worker_fn):
         user32.UnregisterClassW(class_name, hinst)
 
 
+def _entry_pid(name):
+    """从 .webview2-<pid>-... 或 .webview2-stage-<pid>-... 提取归属进程 PID。"""
+    rest = name[len(".webview2-"):]
+    if rest.startswith("stage-"):
+        rest = rest[len("stage-"):]
+    head = rest.split("-", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def _pid_alive(pid):
+    """检测给定 PID 在 Windows 上是否仍存活；拒绝访问时保守视为存活防误删。"""
+    if pid is None or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name != "nt":
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == 5
+    try:
+        code = wintypes.DWORD(0)
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _sweep_stale_temp(parent_dir, *, max_age=3600):
-    """清扫异常强杀残留的历史 .webview2-*.part 与暂存目录，跳过正在使用的新文件。"""
+    """清扫已退出进程残留的历史 .webview2-*.part 与暂存目录，跳过存活进程与较新文件。"""
     now = time.time()
     try:
         entries = list(Path(parent_dir).iterdir())
@@ -702,6 +840,8 @@ def _sweep_stale_temp(parent_dir, *, max_age=3600):
         return
     for entry in entries:
         if not entry.name.startswith(".webview2-"):
+            continue
+        if _pid_alive(_entry_pid(entry.name)):
             continue
         try:
             if now - entry.stat().st_mtime < max_age:
@@ -718,19 +858,30 @@ def download_and_install(*, manifest=None, manifest_url=None, exe_dir=None, data
                          allowed_hosts=ALLOWED_HOSTS, workers=DEFAULT_WORKERS,
                          range_min_bytes=RANGE_MIN_BYTES, progress=True, cancel=None,
                          on_progress=None, log=None, timeout=READ_TIMEOUT,
-                         speed_window=SPEED_WINDOW_SECONDS, min_speed=MIN_SPEED_BPS):
+                         speed_window=SPEED_WINDOW_SECONDS, min_speed=MIN_SPEED_BPS,
+                         min_free_bytes=MIN_FREE_BYTES, verify_signature=True):
     """下载、校验并原子落盘免安装版 WebView2。返回 (ok, detail, runtime_dir 或 None)。"""
     logger = log if log is not None else logging.getLogger("evo").info
 
     def _run(progress_cb, cancel_ev):
         effective_cancel = cancel if cancel is not None else cancel_ev
         cb = on_progress if on_progress is not None else progress_cb
+        if effective_cancel.is_set():
+            return False, "用户取消了组件下载", None
+        target = choose_install_dir(exe_dir=exe_dir, data_dir=data_dir, min_free_bytes=min_free_bytes)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"无法写入组件目录：{exc}", None
+        free = _free_bytes(target.parent)
+        if min_free_bytes > 0 and free is not None and free < min_free_bytes:
+            need_gb = min_free_bytes / (1024 ** 3)
+            free_mb = free // (1024 * 1024)
+            return False, f"磁盘可用空间不足（需要约 {need_gb:.1f} GB，当前可用 {free_mb} MB），请清理空间后再试", None
         cfg = manifest if manifest is not None else fetch_manifest(manifest_url=manifest_url, allowed_hosts=allowed_hosts)
         sources = [s for s in (validate_source(x, allowed_hosts=allowed_hosts) for x in (cfg.get("sources") or [])) if s]
         if not sources:
             return False, "没有可用的免安装 WebView2 下载源", None
-        target = choose_install_dir(exe_dir=exe_dir, data_dir=data_dir)
-        target.parent.mkdir(parents=True, exist_ok=True)
         _sweep_stale_temp(target.parent)
         errors = []
         for idx, source in enumerate(sources):
@@ -750,6 +901,8 @@ def download_and_install(*, manifest=None, manifest_url=None, exe_dir=None, data
                 if cb is not None:
                     cb("extract", 1, 1, 0.0)
                 extracted = extract_archive(part_path, source["kind"], stage_dir, cancel=effective_cancel)
+                if verify_signature:
+                    verify_runtime_signature(extracted / RUNTIME_EXE)
                 installed = _install_atomically(extracted, target)
                 ver = cfg.get("version") or "fixed"
                 detail = f"免安装版 WebView2 已就绪（版本 {ver}，路径 {installed}）"
