@@ -33,6 +33,7 @@ import multiprocessing
 import os
 import platform
 import re
+import shutil
 import socket
 import sys
 import threading
@@ -784,26 +785,53 @@ def window_process(url, focus, queue):
     return webview2.run_window(url, focus, queue)
 
 
-def _quarantine_webview_cache(cache_dir, log):
-    """WebView2 首次初始化失败时把窗口缓存子项移入 broken 子目录，保留 webview 单一根目录以便搬家与卸载清理。"""
+MAX_BROKEN_BACKUPS = 2
+
+
+def _broken_sort_key(path):
+    """把 broken-YYYYMMDD-HHMMSS[-N] 拆成按时间与数字序号递增的排序键。"""
+    parts = path.name.split("-")
+    stamp = "-".join(parts[1:3]) if len(parts) >= 3 else path.name
+    seq = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
+    return stamp, seq, path.name
+
+
+def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
+    """WebView2 首次初始化失败时把窗口缓存子项移入 broken 子目录，保留 webview 单一根目录并限制历史份数。"""
     cache = Path(cache_dir)
     if not cache.is_dir():
         return False
     items = [p for p in cache.iterdir() if p.name != "app-shell" and not p.name.startswith("broken-")]
     if not items:
         return False
-    backup = cache / f"broken-{time.strftime('%Y%m%d-%H%M%S')}"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    same_sec = [p for p in cache.iterdir() if p.is_dir() and (p.name == f"broken-{stamp}" or p.name.startswith(f"broken-{stamp}-"))]
+    if same_sec:
+        next_seq = max(_broken_sort_key(p)[1] for p in same_sec) + 1
+        backup = cache / f"broken-{stamp}-{next_seq}"
+    else:
+        backup = cache / f"broken-{stamp}"
+    moved = 0
     try:
         backup.mkdir(parents=True, exist_ok=True)
-        moved = 0
         for item in items:
             item.replace(backup / item.name)
             moved += 1
     except OSError as exc:
+        if moved == 0:
+            shutil.rmtree(backup, ignore_errors=True)
         _write_log(log, f"隔离旧 WebView2 缓存失败（{exc}），继续重试", logging.WARNING)
         return False
     if moved:
         log(f"已隔离可能损坏的 WebView2 缓存到 webview/{backup.name}")
+    others = sorted(
+        (p for p in cache.iterdir() if p.is_dir() and p.name.startswith("broken-") and p != backup),
+        key=_broken_sort_key,
+    )
+    keep_old = max(0, keep - 1)
+    stale = others[:-keep_old] if keep_old > 0 else others
+    for old in stale:
+        shutil.rmtree(old, ignore_errors=True)
     return moved > 0
 
 
@@ -949,6 +977,14 @@ class PanelServer:
                 self.on_window_closed()
             return
         kind, detail = problem
+        if kind == "webview2-timeout":
+            # 此处有意为之 慢盘冷启动超时不挪动玩家现有缓存 避免误清登录态 直接切独立窗口兜底
+            with self._lock:
+                self._no_webview2 = True
+                self._webview_broken = True
+            _write_log(self.log, f"WebView2 初始化超时（{detail}），保留现有缓存并改用独立应用窗口或浏览器打开面板", logging.WARNING)
+            self._open_fallback(url)
+            return
         if kind == "webview2-failed":
             has_runtime = webview2.portable_runtime_dir() is not None or webview2.installed_version() is not None
             with self._lock:

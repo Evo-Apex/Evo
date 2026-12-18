@@ -32,11 +32,15 @@ import storage
 import webview2
 from paths import DATA_DIR
 
-INIT_TIMEOUT_SECONDS = 12.0
+INIT_TIMEOUT_SECONDS = 25.0
 
 
 class WebView2InitError(RuntimeError):
     """WebView2 内核初始化失败或超时，需要关闭黑屏窗体并由托盘进程自愈或兜底。"""
+
+    def __init__(self, message, *, timeout=False):
+        super().__init__(message)
+        self.timeout = bool(timeout)
 
 USER_AGENT = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               f"EvoApp/{storage.APP_VERSION}")  # 面板网页看到 EvoApp，就显示自定义标题栏
@@ -122,6 +126,7 @@ class WindowApi:
         self._splash = None
         self._core_ready = threading.Event()
         self._init_error = None
+        self._init_timeout = False
         self._init_lock = threading.Lock()
         self._watchdog = None
 
@@ -285,12 +290,13 @@ class WindowApi:
             timer.cancel()
         return True
 
-    def _fail_init(self, reason, *, abort_if_ready=False):
+    def _fail_init(self, reason, *, abort_if_ready=False, timeout=False):
         """初始化失败或超时后立即退出黑屏窗体，向托盘交还控制权。"""
         with self._init_lock:
             if self._init_error is not None or (abort_if_ready and self._core_ready.is_set()):
                 return
             self._init_error = reason
+            self._init_timeout = bool(timeout)
             timer, self._watchdog = self._watchdog, None
         if timer is not None:
             timer.cancel()
@@ -319,7 +325,7 @@ class WindowApi:
             closed = getattr(events, "closed", None)
             if closed is not None and closed.is_set():
                 return
-        self._fail_init(f"WebView2 初始化超时（超过 {INIT_TIMEOUT_SECONDS:g} 秒未就绪）", abort_if_ready=True)
+        self._fail_init(f"WebView2 初始化超时（超过 {INIT_TIMEOUT_SECONDS:g} 秒未就绪）", abort_if_ready=True, timeout=True)
 
     def _on_core_ready(self, sender, args):
         if not getattr(args, "IsSuccess", True):
@@ -603,8 +609,10 @@ def run(url, focus=None, runtime_path=None):
                       user_agent=USER_AGENT)
     finally:
         api._cancel_watchdog()
-    if api._init_error:
-        raise WebView2InitError(api._init_error)
+    with api._init_lock:
+        init_error, init_timeout = api._init_error, api._init_timeout
+    if init_error:
+        raise WebView2InitError(init_error, timeout=init_timeout)
 
 
 if __name__ == "__main__":

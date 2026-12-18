@@ -330,7 +330,8 @@ def run_window(url, focus, queue):
             else:
                 app_window.run(url, focus)
         except app_window.WebView2InitError as exc:
-            queue.put(("webview2-failed", str(exc)))
+            kind = "webview2-timeout" if getattr(exc, "timeout", False) else "webview2-failed"
+            queue.put((kind, str(exc)))
     except Exception:  # noqa: BLE001
         import traceback
 

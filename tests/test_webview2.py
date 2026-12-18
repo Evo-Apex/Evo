@@ -409,7 +409,7 @@ def blackscreen_and_shell_checks():
     api2._window = SimpleNamespace(destroy=lambda: timed_closed.append("destroy"))
     api2._on_ui = lambda fn: fn()
     api2._on_init_timeout()
-    timeout_escaped = bool(api2._init_error) and "超时" in api2._init_error and timed_closed == ["destroy"]
+    timeout_escaped = bool(api2._init_error) and api2._init_timeout and "超时" in api2._init_error and timed_closed == ["destroy"]
 
     q = queue.Queue()
     with mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
@@ -420,6 +420,16 @@ def blackscreen_and_shell_checks():
     while not q.empty():
         q_msgs.append(q.get())
     init_err_reported = any(kind == "webview2-failed" and "初始化失败" in str(detail) for kind, detail in q_msgs)
+
+    q_to = queue.Queue()
+    with mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+         mock.patch.object(webview2, "available", lambda: True), \
+         mock.patch.object(app_window, "run", side_effect=app_window.WebView2InitError("WebView2 初始化超时", timeout=True)):
+        evo_app.window_process("http://127.0.0.1:5000/", None, q_to)
+    q_to_msgs = []
+    while not q_to.empty():
+        q_to_msgs.append(q_to.get())
+    timeout_reported = any(kind == "webview2-timeout" and "超时" in str(detail) for kind, detail in q_to_msgs)
 
     root = Path(tempfile.mkdtemp(prefix="evo-shell-"))
     try:
@@ -492,6 +502,36 @@ def blackscreen_and_shell_checks():
             and any(p.name.startswith("broken-") and (p / "EBWebView.tmp").is_file() for p in cache_dir.iterdir())
         )
 
+        # 超时不挪动现有缓存 直接切独立应用窗 且 broken 隔离目录最多保留 MAX_BROKEN_BACKUPS 份
+        to_root = root / "timeout_case"
+        to_cache = to_root / "webview"
+        to_cache.mkdir(parents=True)
+        (to_cache / "Cookies").write_bytes(b"login")
+        to_logs, to_spawns, to_shells = [], [], []
+        to_panel = evo_app.PanelServer(to_logs.append)
+        q_timeout = queue.Queue()
+        q_timeout.put(("webview2-timeout", "超过 25 秒未就绪"))
+        with mock.patch.object(evo_app, "DATA_DIR", to_root), \
+             mock.patch.object(to_panel, "_spawn_window", to_spawns.append), \
+             mock.patch.object(to_panel, "_watch_shell", lambda _s: None), \
+             mock.patch.object(app_shell, "launch_app_window", lambda url, _p, **kw: to_shells.append(url) or shell_inst):
+            to_panel._watch_window(FakeProcess(), q_timeout, "http://127.0.0.1:5000/")
+        timeout_keeps_cache_ok = (
+            to_spawns == []
+            and to_shells == ["http://127.0.0.1:5000/"]
+            and (to_cache / "Cookies").is_file()
+            and not any(p.name.startswith("broken-") for p in to_cache.iterdir())
+        )
+
+        prune_dir = root / "prune_webview"
+        prune_dir.mkdir(parents=True)
+        for old_name in ("broken-20260101-000001", "broken-20260102-000001", "broken-20260103-000001"):
+            (prune_dir / old_name).mkdir()
+        (prune_dir / "EBWebView.dat").write_bytes(b"x")
+        evo_app._quarantine_webview_cache(prune_dir, lambda _m: None)
+        remaining_broken = sorted(p.name for p in prune_dir.iterdir() if p.is_dir() and p.name.startswith("broken-"))
+        broken_capped_ok = len(remaining_broken) == evo_app.MAX_BROKEN_BACKUPS and "broken-20260101-000001" not in remaining_broken
+
         # 已出现过窗口后若窗口关闭 即使进程滞留 is_alive 和 focus 也必须返回 False
         ghost = app_shell.AppShell("Edge", SimpleNamespace(pid=999999, poll=lambda: None), root / "ghost")
         ghost._seen_window = True
@@ -527,10 +567,12 @@ def blackscreen_and_shell_checks():
     return {
         "CoreWebView2 初始化失败时主动关闭窗口并记错（不留黑屏）": fail_escaped,
         "WebView2 初始化超时看门狗主动关闭窗口并记错（不留黑屏）": timeout_escaped,
-        "窗口子进程遇到 WebView2InitError 时回报 webview2-failed": init_err_reported,
+        "窗口子进程遇到 WebView2InitError 时分别回报 webview2-failed 与 webview2-timeout": init_err_reported and timeout_reported,
         "Chromium 独立应用窗探测跳过不存在路径并回退到真实已装浏览器": browser_fallback_ok,
         "缺 WebView2 时优先开独立应用窗且二次唤回聚焦旧窗不重复开标签页": shell_dedupe_ok,
         "WebView2 首次初始化失败隔离缓存重试一次 二次仍失败切独立应用窗且再打开不再重拉坏窗": cache_retry_ok,
+        "WebView2 初始化超时保留现有缓存不误挪登录态并直接切独立应用窗": timeout_keeps_cache_ok,
+        f"WebView2 隔离目录超出上限时自动裁剪仅留最近 {evo_app.MAX_BROKEN_BACKUPS} 份（remaining={remaining_broken}）": broken_capped_ok,
         "独立应用窗关闭后即使后台进程滞留也不误判存活或吞掉重开请求": seen_closed_ok,
         "CoreWebView2 就绪后再触发超时看门狗不误关健康窗口": ready_race_ok,
         "非 WebView2 环境下设置页保留浏览按钮且原生选目录接口受口令保护": pick_route_ok,
