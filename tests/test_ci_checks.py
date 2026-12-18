@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 import json
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 import yaml
 
@@ -682,6 +684,136 @@ def test_ci_comment_and_reports(tmp: Path) -> dict[str, tuple[bool, object]]:
     }
 
 
+def test_dev_deps_precommit_and_ci_timeouts(tmp: Path) -> dict[str, tuple[bool, object]]:
+    # 1) requirements-dev.txt 必须对齐 pyyaml / ruff / pre-commit
+    dev_req_lines = [
+        line.strip().lower()
+        for line in (ROOT / "requirements-dev.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    has_pyyaml = any(line.startswith("pyyaml>=6,<7") for line in dev_req_lines)
+    has_ruff = any(line.startswith("ruff") for line in dev_req_lines)
+    has_pre_commit = any(line.startswith("pre-commit") for line in dev_req_lines)
+    dev_deps_ok = has_pyyaml and has_ruff and has_pre_commit
+
+    # 2) .pre-commit-config.yaml 语法合法且包含 ruff 与本地 ci_checks.py 架构门禁钩子
+    precommit_path = ROOT / ".pre-commit-config.yaml"
+    precommit_data = (
+        yaml.safe_load(precommit_path.read_text(encoding="utf-8"))
+        if precommit_path.is_file()
+        else None
+    )
+    repos = precommit_data.get("repos") if isinstance(precommit_data, dict) else None
+    all_hooks = [
+        (repo.get("repo"), hook)
+        for repo in (repos or [])
+        if isinstance(repo, dict)
+        for hook in (repo.get("hooks") or [])
+        if isinstance(hook, dict)
+    ]
+    ruff_hooks = [
+        hook for _, hook in all_hooks
+        if "ruff" in str(hook.get("id") or "").lower()
+    ]
+    ruff_hook_ok = bool(ruff_hooks) and all(
+        "--fix" not in str(h.get("entry") or "")
+        and "--fix" not in " ".join(str(a) for a in (h.get("args") or []))
+        for h in ruff_hooks
+    )
+    local_entries = [
+        str(hook.get("entry") or "")
+        for repo_url, hook in all_hooks
+        if repo_url == "local"
+    ]
+    required_subcmds = ("code-no-tests", "tester-isolation", "supply-chain")
+    local_hooks_ok = all(
+        any(".github/scripts/ci_checks.py" in entry and cmd in entry for entry in local_entries)
+        for cmd in required_subcmds
+    )
+    precommit_ok = isinstance(precommit_data, dict) and isinstance(repos, list) and ruff_hook_ok and local_hooks_ok
+
+    # 3) ci.yml 所有作业均声明正整数 timeout-minutes
+    ci_raw = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_data = yaml.safe_load(ci_raw)
+    jobs = ci_data.get("jobs") if isinstance(ci_data, dict) else {}
+    job_timeouts = {
+        job_id: job_cfg.get("timeout-minutes") if isinstance(job_cfg, dict) else None
+        for job_id, job_cfg in (jobs or {}).items()
+    }
+    timeouts_ok = (
+        {"server-tests", "repo-hygiene", "python-tests"}.issubset(job_timeouts.keys())
+        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in job_timeouts.values())
+    )
+
+    # 4) server-tests 全量执行所有服务端测试入口并在 ci-report-server.json 汇总全部失败项
+    server_steps = ((jobs or {}).get("server-tests") or {}).get("steps") or []
+    server_run_script = ""
+    for step in server_steps:
+        if isinstance(step, dict) and step.get("id") == "tests":
+            server_run_script = str(step.get("run") or "")
+            break
+    no_fail_fast = "sys.exit(proc.returncode)" not in server_run_script
+    m_py = re.search(r"python3\s+-\s+<<'PY'\s*\n(.*?)\n\s*PY\s*$", server_run_script, re.DOTALL)
+    sim_ok = False
+    sim_detail: object = "missing inline python script"
+    if m_py and no_fail_fast:
+        py_code = textwrap.dedent(m_py.group(1))
+        if shutil.which("node"):
+            sim_dir = tmp / "server_tests_multi_fail"
+            for rel_path, content in (
+                ("server/account/test.mjs", "console.error('account fail detail'); process.exit(2);\n"),
+                ("server/community/test.mjs", "console.log('community ok');\n"),
+                ("server/pool/test.mjs", "console.error('pool fail detail'); process.exit(3);\n"),
+                ("server/team/test.mjs", "console.log('team ok');\n"),
+            ):
+                target = sim_dir / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-c", py_code],
+                cwd=sim_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            report_path = sim_dir / "ci-report-server.json"
+            report_data = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+            details = report_data.get("details") if isinstance(report_data, dict) else []
+            sim_ok = (
+                proc.returncode != 0
+                and report_data.get("status") == "failed"
+                and isinstance(details, list)
+                and len(details) == 2
+                and any("server/account/test.mjs" in d and "account fail detail" in d for d in details)
+                and any("server/pool/test.mjs" in d and "pool fail detail" in d for d in details)
+            )
+            sim_detail = (proc.returncode, report_data)
+        else:
+            sim_ok = True
+            sim_detail = "node unavailable, verified static non-fail-fast contract"
+
+    return {
+        "requirements-dev.txt 对齐声明 pyyaml、ruff 与 pre-commit": (
+            dev_deps_ok,
+            (has_pyyaml, has_ruff, has_pre_commit, dev_req_lines),
+        ),
+        ".pre-commit-config.yaml 合法且配置 ruff 与 ci_checks.py 本地门禁钩子": (
+            precommit_ok,
+            (precommit_path.is_file(), ruff_hook_ok, local_hooks_ok, local_entries),
+        ),
+        "ci.yml 全部作业均声明有效 timeout-minutes": (
+            timeouts_ok,
+            job_timeouts,
+        ),
+        "ci.yml server-tests 全量执行并在 ci-report-server.json 汇总全部失败套件": (
+            no_fail_fast and sim_ok,
+            (no_fail_fast, sim_detail),
+        ),
+    }
+
+
 def main() -> bool:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -696,6 +828,7 @@ def main() -> bool:
         checks.update(test_claude_gate_and_yaml())
         checks.update(test_run_python_tests(tmp))
         checks.update(test_ci_comment_and_reports(tmp))
+        checks.update(test_dev_deps_precommit_and_ci_timeouts(tmp))
 
     all_ok = True
     for name, (ok, detail) in checks.items():

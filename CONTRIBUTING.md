@@ -80,6 +80,7 @@ Evo/
   python -m pip install -r requirements-dev.txt
   ```
   `code/` 内模块之间采用同目录直接 `import`（运行时以 `code/` 或通过 `tests/fake_game.py` 加入 `sys.path`）。
+- **提交前本地门禁（pre-commit）**：安装完 `requirements-dev.txt` 后，可在仓库根目录执行一次 `pre-commit install` 启用本地提交前钩子（仅对暂存 Python 改动运行 `ruff` 检查，并复用 `.github/scripts/ci_checks.py` 校验 `code/` 隔离与供应链规则，不被存量无关文件阻断）；也可手动运行 `pre-commit run --files <文件>` 单独校验指定文件。
 - **编辑器**：仓库根目录有 [.editorconfig](.editorconfig)（UTF-8、Python 4 格缩进、网页和配置 2 格），VS Code 装 EditorConfig 扩展即可自动套用。
 - **服务端**：**Node.js >= 24**（使用内置 `node:sqlite`，零第三方 npm 依赖）。
 
