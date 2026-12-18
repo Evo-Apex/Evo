@@ -31,13 +31,16 @@
 </div>
 {% endmacro %}
 
+{% set ns = namespace(names=[]) %}{% for key in kd_cols %}{% set ns.names = ns.names + [kd[key].name] %}{% endfor %}
+{% set kd_title = (ns.names | join(' / ') ~ '分开看') if kd_cols | length > 1 else (kd[kd_cols[0]].name ~ ' KD 与伤害') %}
 <section class="card stats-card stats-kd" aria-labelledby="h-stats-kd">
   <div class="card-head">
-    <h2 id="h-stats-kd">排位 / 匹配分开看</h2>
+    <h2 id="h-stats-kd">{{ kd_title }}</h2>
     <p class="card-note">KD = 击杀总数 ÷ 阵亡数（吃鸡那局不算阵亡）；曲线按对局先后</p>
   </div>
-  <div class="stats-kd-row">
-    {{ kd_card(kd["ranked"]) }}
-    {{ kd_card(kd["pubs"]) }}
+  <div class="stats-kd-row cols-{{ kd_cols | length }}" style="--kd-cols: {{ kd_cols | length }}">
+    {% for key in kd_cols %}
+    {{ kd_card(kd[key]) }}
+    {% endfor %}
   </div>
 </section>

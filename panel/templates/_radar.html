@@ -6,7 +6,7 @@
 <section class="card radar-card radar-{{ size }}" id="radar-card" aria-labelledby="h-radar"
          data-fetch="{{ 1 if radar.fetch else 0 }}" data-src="{{ url_for('radar_fragment', size=size, range=request.args.get('range')) }}">
   <div class="card-head">
-    <h2 id="h-radar">六维图{% if size == 'big' %} · {{ range_label }}{% endif %}</h2>
+    <h2 id="h-radar">六维图{% if size == 'big' %} · {{ range_label }}{% endif %}{% if size == 'small' %} <span class="scope-tag">仅排位</span>{% endif %}</h2>
     {% if radar.state == 'ready' and size == 'big' %}
     <span class="radar-meta">和{{ radar.compare }}的 <span class="num">{{ radar.players }}</span> 名玩家比</span>
     {% elif size == 'small' and radar.state != 'locked' %}

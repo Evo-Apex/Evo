@@ -6,6 +6,7 @@ import json
 import math
 
 import game_lang
+import modes
 import ranks
 import storage
 from panel_common import LEGEND_ICONS, signed, time_text
@@ -149,7 +150,7 @@ def stat_cards(rows):
     ]
 
 
-KD_MODES = ("ranked", "pubs")  # 需求 2（2026-12-07 用户要的）：数据页能单独看排位、匹配
+KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 需求 2（2026-12-07 用户要的）：数据页能单独看排位、匹配，含外卡动态列
 SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
 
 
@@ -276,7 +277,7 @@ def mode_kd(rows):
                                "kd", fmt=lambda n: f"{n:.2f}", decimal=True)  # 允许小数刻度，避免窄幅波动丢刻度
         damages = [r["damage"] for r in picked if r["damage"] is not None]
         out[key] = {
-            "name": {"all": "全部", "ranked": "排位", "pubs": "匹配"}[key],
+            "name": "全部" if key == "all" else modes.LABELS[key],
             "numbers": numbers,
             # 场均伤害在这里算好、带千分位（模板里算会打出 986.6666666666666）
             "avg_damage": f"{sum(damages) / len(damages):,.0f}" if damages else "—",
