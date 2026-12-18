@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import app_settings
 
@@ -53,7 +53,7 @@ HK_HOSTS = {
 # 2026-12-03，promo_data.py）；安装包、补丁包不走
 HK_PATHS = {
     "dl.evotracker.cn": ("/notice.json", "/latest.json", "/esports.json", "/esports_test.json", "/finance.json",
-                         "/esports/logos/", "/promo/"),
+                         "/esports/logos/", "/promo/", "/webview2/manifest.json"),
 }
 HK_PREFER_KEY = "hk_prefer_until"
 HK_REMOTE_KEY = "hk_first"
@@ -208,8 +208,14 @@ def _clear(reason):
     log.info("联网：%s，又能直连 evotracker.cn 了，照常先直连", reason)
 
 
+class RedirectBlocked(urllib.error.URLError):
+    """重定向目标未通过白名单校验，直接中止且不切备用线路重试。"""
+
+
 def _is_unreachable(e):
-    """这个错误算不算"连不上"（换条线路可能就好）：4xx 是服务器正常的回答，不算。"""
+    """这个错误算不算"连不上"（换条线路可能就好）：4xx 与被拦的重定向不算。"""
+    if isinstance(e, RedirectBlocked):
+        return False
     if isinstance(e, urllib.error.HTTPError):
         if e.code < 500:
             return False
@@ -408,39 +414,55 @@ class _QuickHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_QuickHTTPSConnection, req, context=self._context)
 
 
-def _build_opener(quick):
+def _make_redirect_handler(check_redirect):
+    class _CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            resolved = urljoin(req.full_url, newurl)
+            if not check_redirect(resolved):
+                try:
+                    fp.close()
+                except Exception:  # noqa: BLE001 关闭被拦跳转的响应体失败不影响拦截异常抛出
+                    pass
+                raise RedirectBlocked(f"拒绝跳转到未授权地址：{resolved}")
+            return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+    return _CheckedRedirectHandler
+
+
+def _build_opener(quick, check_redirect=None):
     # 有意为每次按当前代理快照构建 opener 避免常驻进程切换系统代理后沿用旧代理
     proxy_handler = urllib.request.ProxyHandler(urllib.request.getproxies())
-    if quick:
-        return urllib.request.build_opener(proxy_handler, _QuickHTTPHandler, _QuickHTTPSHandler)
-    return urllib.request.build_opener(proxy_handler, _DirectHTTPHandler, _DirectHTTPSHandler)
+    handlers = [proxy_handler, _QuickHTTPHandler, _QuickHTTPSHandler] if quick else [proxy_handler, _DirectHTTPHandler, _DirectHTTPSHandler]
+    if check_redirect is not None:
+        handlers.append(_make_redirect_handler(check_redirect))
+    return urllib.request.build_opener(*handlers)
 
 
-def _open(request, timeout, quick=False):
+def _open(request, timeout, quick=False, check_redirect=None):
     """打开一个请求。urllib 自己的 HTTPException（回答乱了，比如被半路改了）也当成连不上（OSError）。"""
     try:
-        return _build_opener(quick).open(request, timeout=timeout)
+        return _build_opener(quick, check_redirect=check_redirect).open(request, timeout=timeout)
     except http.client.HTTPException as e:
         raise urllib.error.URLError(f"回答乱了（{type(e).__name__}）") from e
 
 
-def urlopen(request, timeout):
+def urlopen(request, timeout, *, check_redirect=None):
     """代替 urllib.request.urlopen（见文件开头第 3 条）。返回的和 urlopen 一样；4xx 照样抛 HTTPError；
     两条线路都连不上抛 Unreachable（说的是两边各自的原因）。"""
     if isinstance(request, str):
         request = urllib.request.Request(request)
     backup = hk_url(request.full_url)
     if backup is None:
-        return _build_opener(False).open(request, timeout=timeout)
+        return _open(request, timeout, quick=False, check_redirect=check_redirect)
     if prefer_hk():
         try:
-            return _open(_moved(request, backup), timeout)
+            return _open(_moved(request, backup), timeout, check_redirect=check_redirect)
         except OSError as e:
             if not _is_unreachable(e):
                 raise
             hk_error = labeled(backup, e)
         try:
-            response = _open(request, timeout, quick=True)
+            response = _open(request, timeout, quick=True, check_redirect=check_redirect)
         except OSError as e:
             if not _is_unreachable(e):
                 raise
@@ -448,16 +470,17 @@ def urlopen(request, timeout):
         _clear(hk_error)
         return response
     try:
-        return _open(request, timeout, quick=True)
+        return _open(request, timeout, quick=True, check_redirect=check_redirect)
     except OSError as e:
         if not _is_unreachable(e):
             raise
         direct_error = labeled(request.full_url, e)
     try:
-        response = _open(_moved(request, backup), timeout)
+        response = _open(_moved(request, backup), timeout, check_redirect=check_redirect)
     except OSError as e:
         if not _is_unreachable(e):
-            _mark(direct_error, backup)  # 经香港连到了服务器（4xx 是服务器正常的回答，比如邮箱写错）：照样记下
+            if not isinstance(e, RedirectBlocked):
+                _mark(direct_error, backup)  # 经香港连到了服务器（4xx 是服务器正常的回答，比如邮箱写错）：照样记下
             raise
         raise Unreachable(f"{direct_error}；{labeled(backup, e)}") from e
     _mark(direct_error, backup)
