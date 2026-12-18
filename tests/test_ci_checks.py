@@ -720,14 +720,21 @@ def test_dev_deps_precommit_and_ci_timeouts(tmp: Path) -> dict[str, tuple[bool, 
         and "--fix" not in " ".join(str(a) for a in (h.get("args") or []))
         for h in ruff_hooks
     )
-    local_entries = [
-        str(hook.get("entry") or "")
+    local_hooks = [
+        hook
         for repo_url, hook in all_hooks
         if repo_url == "local"
     ]
+    local_entries = [str(hook.get("entry") or "") for hook in local_hooks]
     required_subcmds = ("code-no-tests", "tester-isolation", "supply-chain")
     local_hooks_ok = all(
-        any(".github/scripts/ci_checks.py" in entry and cmd in entry for entry in local_entries)
+        any(
+            ".github/scripts/ci_checks.py" in str(hook.get("entry") or "")
+            and cmd in str(hook.get("entry") or "")
+            and hook.get("pass_filenames") is False
+            and not hook.get("types")
+            for hook in local_hooks
+        )
         for cmd in required_subcmds
     )
     precommit_ok = isinstance(precommit_data, dict) and isinstance(repos, list) and ruff_hook_ok and local_hooks_ok

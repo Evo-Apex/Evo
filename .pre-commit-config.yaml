@@ -12,13 +12,11 @@ repos:
         entry: python -X utf8 .github/scripts/ci_checks.py code-no-tests
         language: python
         pass_filenames: false
-        types: [python]
       - id: evo-tester-isolation
         name: Check evo_tester isolation
         entry: python -X utf8 .github/scripts/ci_checks.py tester-isolation
         language: python
         pass_filenames: false
-        types: [python]
       - id: evo-supply-chain
         name: Check supply-chain risks
         entry: python -X utf8 .github/scripts/ci_checks.py supply-chain
