@@ -29,7 +29,14 @@ import app_settings
 import process_info
 import splash
 import storage
+import webview2
 from paths import DATA_DIR
+
+INIT_TIMEOUT_SECONDS = 12.0
+
+
+class WebView2InitError(RuntimeError):
+    """WebView2 内核初始化失败或超时，需要关闭黑屏窗体并由托盘进程自愈或兜底。"""
 
 USER_AGENT = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               f"EvoApp/{storage.APP_VERSION}")  # 面板网页看到 EvoApp，就显示自定义标题栏
@@ -112,7 +119,11 @@ class WindowApi:
         self._memory_low = None
         self._synced_window_state = None
         self._memory_target_unsupported = False
-        self._splash = None  # 网页画出来之前盖在窗口上的启动画面（splash.Splash）
+        self._splash = None
+        self._core_ready = threading.Event()
+        self._init_error = None
+        self._init_lock = threading.Lock()
+        self._watchdog = None
 
     def _form(self):
         return self._window.native  # WinForms 的窗口对象
@@ -249,8 +260,74 @@ class WindowApi:
     def _on_resize(self, _sender, _args):
         self._sync_memory_target()
 
+    def _cancel_watchdog(self):
+        with self._init_lock:
+            timer, self._watchdog = self._watchdog, None
+        if timer is not None:
+            timer.cancel()
+
+    def _start_watchdog(self, timeout=INIT_TIMEOUT_SECONDS):
+        self._cancel_watchdog()
+        timer = threading.Timer(timeout, self._on_init_timeout)
+        timer.daemon = True
+        with self._init_lock:
+            self._watchdog = timer
+        timer.start()
+
+    def _mark_ready(self):
+        """在锁内原子标记内核就绪并取消看门狗，防止超时与就绪回调竞态。"""
+        with self._init_lock:
+            if self._init_error is not None:
+                return False
+            self._core_ready.set()
+            timer, self._watchdog = self._watchdog, None
+        if timer is not None:
+            timer.cancel()
+        return True
+
+    def _fail_init(self, reason, *, abort_if_ready=False):
+        """初始化失败或超时后立即退出黑屏窗体，向托盘交还控制权。"""
+        with self._init_lock:
+            if self._init_error is not None or (abort_if_ready and self._core_ready.is_set()):
+                return
+            self._init_error = reason
+            timer, self._watchdog = self._watchdog, None
+        if timer is not None:
+            timer.cancel()
+        logging.getLogger("evo").error("%s", reason)
+        if self._splash is not None:
+            try:
+                self._splash.remove()
+            except Exception:  # noqa: BLE001 关闭失败窗体时不让启动画面异常阻断退出
+                pass
+
+        def close_window():
+            if self._window is not None:
+                self._window.destroy()
+
+        try:
+            self._on_ui(close_window)
+        except Exception:  # noqa: BLE001 窗体句柄未就绪时直接回退 destroy
+            try:
+                close_window()
+            except Exception:  # noqa: BLE001 窗体已释放忽略
+                pass
+
+    def _on_init_timeout(self):
+        if self._window is not None:
+            events = getattr(self._window, "events", None)
+            closed = getattr(events, "closed", None)
+            if closed is not None and closed.is_set():
+                return
+        self._fail_init(f"WebView2 初始化超时（超过 {INIT_TIMEOUT_SECONDS:g} 秒未就绪）", abort_if_ready=True)
+
     def _on_core_ready(self, sender, args):
         if not getattr(args, "IsSuccess", True):
+            exc = getattr(args, "InitializationException", None)
+            detail = f"WebView2 初始化失败：{exc}" if exc else "WebView2 初始化失败（IsSuccess=False）"
+            self._fail_init(detail)
+            return
+        if not self._mark_ready():
             return
         core = getattr(sender, "CoreWebView2", None)
         self._detach_unused_resource_hooks(core)
@@ -461,19 +538,19 @@ def _watch_focus(api, focus):
             logging.getLogger("evo").exception("从托盘恢复 Evo 窗口时出错")
 
 
-def run(url, focus=None):
+def run(url, focus=None, runtime_path=None):
     """打开 Evo 窗口，直到窗口关闭才返回。focus：托盘程序用来"把窗口调到最前"的信号（multiprocessing.Event）。"""
-    # 再确认一次 pywebview 用的是 WebView2：它找不到 WebView2 时会悄悄改用 IE 内核，面板会乱成一堆文字（见 webview2.py）。
-    # 不是的话报错，托盘程序改用浏览器打开
+    if runtime_path:
+        webview.settings["WEBVIEW2_RUNTIME_PATH"] = str(runtime_path)
+    # 此处有意为之 必须先写入 WEBVIEW2_RUNTIME_PATH 再导入 winforms 否则模块级判定不会识别绿色运行时
     from webview.platforms import winforms
 
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
     # 此处有意为之 窗口运行在独立子进程 不影响托盘与对局识别
     process_info.set_low_priority()
-    webview.settings["ALLOW_DOWNLOADS"] = True  # 导出 CSV
+    webview.settings["ALLOW_DOWNLOADS"] = True
     api = WindowApi(url)
-    # 底色（网页画出来之前）和启动画面跟着面板上次的主题，浅色主题时不会先黑一下
     theme = splash.resolve_theme(app_settings.get("window_theme"))
     window = webview.create_window(
         "Evo", url, js_api=api, width=1280, height=860, min_size=(960, 640),
@@ -481,9 +558,9 @@ def run(url, focus=None):
     )
     api._window = window
 
-    def before_show():  # 在窗口线程里、窗口第一次显示之前
+    def before_show():
         form = window.native
-        _native_frame(form)  # 让任务栏第一次看到窗口时就能识别它可以最小化
+        _native_frame(form)
         _set_corners(form, 2)
         if api._panel_origin is not None:
             form.browser.webview.NavigationStarting += api._on_navigation_starting
@@ -492,33 +569,42 @@ def run(url, focus=None):
         form.Resize += api._on_resize
         try:
             api._splash = splash.Splash(form, theme)
-        except Exception:  # noqa: BLE001 画不了就算了，照旧是底色
+        except Exception:  # noqa: BLE001 画不了就算了 照旧是底色
             api._splash = None
+        api._start_watchdog()
+        if webview2.simulated() == "init_fail":
+            timer = threading.Timer(0.4, lambda: api._fail_init("模拟 WebView2 初始化失败（IsSuccess=False）"))
+            timer.daemon = True
+            timer.start()
 
     def shown():
         try:
-            # 一键更新后新版本自己打开时，把窗口调到正在使用的程序前面。
             api._bring_to_front()
         finally:
-            # 窗口已显示，首次置前失败也要继续接收托盘请求。
             if focus is not None:
                 threading.Thread(target=_watch_focus, args=(api, focus), name="focus", daemon=True).start()
 
     def loaded():
-        if api._splash is not None:  # 网页一直没来调 page_shown（出错页等）：过一会儿也拿掉启动画面
+        api._mark_ready()
+        if api._splash is not None:
             timer = threading.Timer(splash.FALLBACK_AFTER_LOAD, api._splash.remove)
-            timer.daemon = True  # 窗口关了就不等它
+            timer.daemon = True
             timer.start()
         try:
             api._hook_fullscreen()
-        except Exception:  # noqa: BLE001 挂不上（WebView2 太旧等）：全屏照旧只铺满窗口，不影响别的
+        except Exception:  # noqa: BLE001 挂不上全屏照旧只铺满窗口 不影响其他功能
             pass
 
     window.events.before_show += before_show
     window.events.shown += shown
     window.events.loaded += loaded
-    webview.start(gui="edgechromium", private_mode=False, storage_path=str(DATA_DIR / "webview"),
-                  user_agent=USER_AGENT)
+    try:
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(DATA_DIR / "webview"),
+                      user_agent=USER_AGENT)
+    finally:
+        api._cancel_watchdog()
+    if api._init_error:
+        raise WebView2InitError(api._init_error)
 
 
 if __name__ == "__main__":

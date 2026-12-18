@@ -343,7 +343,7 @@
             <input type="text" id="move-folder" name="folder" value="{{ move.check.chosen if move.check else '' }}"
                    placeholder="比如 D:\Games" autocomplete="off" spellcheck="false"
                    {% if move.blocked %}disabled aria-describedby="move-blocked"{% endif %}>
-            {% if in_app %}<button type="button" class="btn" data-pick-folder {{ 'disabled' if move.blocked }}>浏览…</button>{% endif %}
+            <button type="button" class="btn" data-pick-folder {{ 'disabled' if move.blocked }}>浏览…</button>
             <button type="submit" class="btn" {{ 'disabled' if move.blocked }}>下一步</button>
           </div>
           {% if move.blocked %}<p class="update-hint" id="move-blocked">{{ move.blocked }}</p>{% endif %}
