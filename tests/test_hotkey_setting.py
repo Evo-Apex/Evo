@@ -59,7 +59,9 @@ def main():
         os.environ.pop("EVO_HOTKEY", None)
 
         out["设置页常规栏展示全局快捷键配置、回显 open_hotkey 并准确区分 EVO_HOTKEY 覆盖提示"] = (
-            "打开面板快捷键" in general_empty
+            hotkey.SETTING_KEY == "open_hotkey"
+            and hotkey.ENV_NAME == "EVO_HOTKEY"
+            and "打开面板快捷键" in general_empty
             and 'action="/settings/hotkey"' in general_empty
             and "data-autosave" in general_empty
             and "data-autosave-status" in general_empty

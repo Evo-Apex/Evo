@@ -107,20 +107,16 @@ def sidebar_setting():
     return redirect(url_for("settings.page"))
 
 
-HOTKEY_SETTING = "open_hotkey"
-HOTKEY_ENV = "EVO_HOTKEY"
-
-
 def hotkey_view():
     """设置页打开面板快捷键视图 汇总持久化配置 推荐示例与环境变量覆盖状态"""
-    raw = app_settings.get(HOTKEY_SETTING)
+    raw = app_settings.get(hotkey.SETTING_KEY)
     saved = raw.strip() if isinstance(raw, str) else ""
-    env_override = HOTKEY_ENV in os.environ
-    env_value = os.environ[HOTKEY_ENV].strip() if env_override else ""
+    env_override = hotkey.ENV_NAME in os.environ
+    env_value = os.environ[hotkey.ENV_NAME].strip() if env_override else ""
     return {
         "combo": saved,
         "default": hotkey.DEFAULT_COMBO,
-        "env_name": HOTKEY_ENV,
+        "env_name": hotkey.ENV_NAME,
         "env_override": env_override,
         "env_value": env_value,
     }
@@ -132,14 +128,14 @@ def hotkey_setting():
     clear = request.form.get("clear") == "1"
     raw = "" if clear else (request.form.get("combo") or "").strip()
     if not raw:
-        app_settings.set_value(HOTKEY_SETTING, "")
+        app_settings.set_value(hotkey.SETTING_KEY, "")
         return setting_saved("已关闭，重启 Evo 后生效", combo="")
     try:
         mods, vk = hotkey.parse(raw)
     except hotkey.HotkeyError as e:
         return setting_saved(str(e), error=True)
     combo = hotkey.label(mods, vk)
-    app_settings.set_value(HOTKEY_SETTING, combo)
+    app_settings.set_value(hotkey.SETTING_KEY, combo)
     return setting_saved("已保存，重启 Evo 后生效", combo=combo)
 
 

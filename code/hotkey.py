@@ -23,6 +23,8 @@ import time
 from ctypes import wintypes
 
 DEFAULT_COMBO = "Ctrl+Alt+E"
+SETTING_KEY = "open_hotkey"
+ENV_NAME = "EVO_HOTKEY"
 HOTKEY_ID = 0xE0E0
 
 WM_HOTKEY = 0x0312
