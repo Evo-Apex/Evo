@@ -33,6 +33,7 @@ import multiprocessing
 import os
 import platform
 import re
+import shutil
 import socket
 import sys
 import threading
@@ -59,6 +60,7 @@ import pystray  # noqa: E402
 from PIL import Image, ImageDraw, ImageOps  # noqa: E402
 
 import app_settings  # noqa: E402
+import app_shell  # noqa: E402
 import autostart  # noqa: E402
 import data_move  # noqa: E402
 import evo_usage  # noqa: E402
@@ -783,17 +785,72 @@ def window_process(url, focus, queue):
     return webview2.run_window(url, focus, queue)
 
 
+MAX_BROKEN_BACKUPS = 2
+
+
+def _broken_sort_key(path):
+    """把 broken-YYYYMMDD-HHMMSS[-N] 拆成按时间与数字序号递增的排序键。"""
+    parts = path.name.split("-")
+    stamp = "-".join(parts[1:3]) if len(parts) >= 3 else path.name
+    seq = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
+    return stamp, seq, path.name
+
+
+def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
+    """WebView2 首次初始化失败时把窗口缓存子项移入 broken 子目录，保留 webview 单一根目录并限制历史份数。"""
+    cache = Path(cache_dir)
+    if not cache.is_dir():
+        return False
+    items = [p for p in cache.iterdir() if p.name != "app-shell" and not p.name.startswith("broken-")]
+    if not items:
+        return False
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    same_sec = [p for p in cache.iterdir() if p.is_dir() and (p.name == f"broken-{stamp}" or p.name.startswith(f"broken-{stamp}-"))]
+    if same_sec:
+        next_seq = max(_broken_sort_key(p)[1] for p in same_sec) + 1
+        backup = cache / f"broken-{stamp}-{next_seq}"
+    else:
+        backup = cache / f"broken-{stamp}"
+    moved = 0
+    try:
+        backup.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            item.replace(backup / item.name)
+            moved += 1
+    except OSError as exc:
+        if moved == 0:
+            shutil.rmtree(backup, ignore_errors=True)
+        _write_log(log, f"隔离旧 WebView2 缓存失败（{exc}），继续重试", logging.WARNING)
+        return False
+    if moved:
+        log(f"已隔离可能损坏的 WebView2 缓存到 webview/{backup.name}")
+    others = sorted(
+        (p for p in cache.iterdir() if p.is_dir() and p.name.startswith("broken-") and p != backup),
+        key=_broken_sort_key,
+    )
+    keep_old = max(0, keep - 1)
+    stale = others[:-keep_old] if keep_old > 0 else others
+    for old in stale:
+        shutil.rmtree(old, ignore_errors=True)
+    return moved > 0
+
+
 class PanelServer:
     """第一次点"打开面板"时，在本程序里启动面板（只接受本机访问），然后在单独的进程里打开 Evo 窗口。
-    窗口已经开着，就把它调到最前面；窗口打不开（比如电脑上没有 WebView2、用户不装），改用浏览器打开。"""
+    窗口已经开着，就把它调到最前面；窗口打不开或没有 WebView2 时，优先改用本机 Edge/Chrome 独立应用窗口，
+    实在没有 Chromium 浏览器才退回系统默认浏览器。"""
 
     def __init__(self, log, on_window_closed=None):
         self.log, self.url, self._server = log, None, None
         self._window, self._focus = None, None
-        self._lock = threading.Lock()  # 双击 exe 和点托盘可能同时要求开窗口
-        self.on_window_closed = on_window_closed or (lambda: None)  # 用户关掉窗口后调用（退出程序时不算）
+        self._shell = None
+        self._lock = threading.Lock()
+        self.on_window_closed = on_window_closed or (lambda: None)
         self._closing = False
-        self._no_webview2 = False  # 这次运行里已经问过要不要装 WebView2、没装上：不再问，直接用浏览器
+        self._no_webview2 = False
+        self._webview_retried = False
+        self._webview_broken = False
+        self._opening_fallback = False
 
     def warm(self):
         """后台预热本地面板服务（与托盘初始化并行，减少冷启动等面板首开的时间）。"""
@@ -804,7 +861,68 @@ class PanelServer:
 
         threading.Thread(target=run, name="panel-warm", daemon=True).start()
 
+    def _spawn_window(self, url):
+        with self._lock:
+            if self._closing:
+                return
+            if self._window is not None and self._window.is_alive():
+                return
+            ctx = multiprocessing.get_context("spawn")
+            focus, queue = ctx.Event(), ctx.Queue()
+            proc = ctx.Process(target=webview2.run_window, args=(url, focus, queue), name="evo-window", daemon=True)
+            proc.start()
+            self._window, self._focus = proc, focus
+        evo_usage.mark(proc.pid, "window")
+        threading.Thread(target=self._watch_window, args=(proc, queue, url), name="window-watch", daemon=True).start()
+
+    def _watch_shell(self, shell):
+        def wait():
+            shell.wait_closed()
+            with self._lock:
+                still_current = self._shell is shell
+                if still_current:
+                    self._shell = None
+                notify = still_current and not self._closing
+            if notify:
+                self.on_window_closed()
+
+        threading.Thread(target=wait, name="shell-watch", daemon=True).start()
+
+    def _open_fallback(self, url, *, request_notice=False):
+        with self._lock:
+            if self._closing or self._opening_fallback:
+                return
+            existing = self._shell
+            self._opening_fallback = True
+        try:
+            if existing is not None and existing.is_alive():
+                if existing.focus():
+                    return
+            if request_notice:
+                import notice_center
+
+                notice_center.request_open()
+            shell = app_shell.launch_app_window(url, DATA_DIR / "webview" / "app-shell")
+            if shell is not None:
+                with self._lock:
+                    closing_now = self._closing
+                    if not closing_now:
+                        self._shell = shell
+                if closing_now:
+                    shell.close()
+                    return
+                self.log(f"已改用独立应用窗口打开面板（{shell.name}）")
+                self._watch_shell(shell)
+                return
+            webbrowser.open(url)
+        finally:
+            with self._lock:
+                self._opening_fallback = False
+
     def open(self, window=True):
+        raise_existing = None
+        use_fallback = False
+        old_shell = None
         with self._lock:
             if self._closing:
                 return None
@@ -812,29 +930,35 @@ class PanelServer:
             if url is None or not window:
                 return url
             if self._window is not None and self._window.is_alive():
-                # Windows 把托盘点击的前台权限给了当前进程，面板在另一个进程里。
-                _user32.AllowSetForegroundWindow(self._window.pid)
-                self._focus.set()  # 已经开着：调到最前面
-                return url
-            import notice_center  # 新开窗口（不是调到前面）：窗口画的第一页弹公告卡片（2026-12-07 用户定的）
-
-            notice_center.request_open()
-            if self._no_webview2 and not webview2.available():  # 用户后来自己装好了，就照常打开窗口
-                webbrowser.open(url)
-                return url
-            ctx = multiprocessing.get_context("spawn")
-            self._focus, queue = ctx.Event(), ctx.Queue()
-            self._window = ctx.Process(target=webview2.run_window, args=(url, self._focus, queue), name="evo-window",
-                                       daemon=True)
-            self._window.start()
-            evo_usage.mark(self._window.pid, "window")
-            threading.Thread(target=self._watch_window, args=(self._window, queue, url), name="window-watch",
-                             daemon=True).start()
+                raise_existing = (self._window.pid, self._focus)
+            else:
+                sim = webview2.simulated()
+                use_fallback = (
+                    (sim == "shell")
+                    or self._webview_broken
+                    or (self._no_webview2 and not webview2.available())
+                )
+                if not use_fallback and self._shell is not None:
+                    old_shell, self._shell = self._shell, None
+        if raise_existing is not None:
+            pid, focus = raise_existing
+            _user32.AllowSetForegroundWindow(pid)
+            focus.set()
             return url
+        if old_shell is not None:
+            old_shell.close()
+        if use_fallback:
+            self._open_fallback(url, request_notice=True)
+            return url
+        import notice_center
+
+        notice_center.request_open()
+        self._spawn_window(url)
+        return url
 
     def _watch_window(self, proc, queue, url):
         problem = None
-        while True:  # 等窗口关闭；中间装好 WebView2 时马上记进日志
+        while True:
             try:
                 kind, detail = queue.get(timeout=1)
             except Empty:
@@ -850,15 +974,46 @@ class PanelServer:
                 problem = kind, detail
         if problem is None:
             if not self._closing:
-                self.on_window_closed()  # 用户关掉了窗口（Evo 还在托盘里）
+                self.on_window_closed()
             return
         kind, detail = problem
+        if kind == "webview2-timeout":
+            # 此处有意为之 慢盘冷启动超时不挪动玩家现有缓存 避免误清登录态 直接切独立窗口兜底
+            with self._lock:
+                self._no_webview2 = True
+                self._webview_broken = True
+            _write_log(self.log, f"WebView2 初始化超时（{detail}），保留现有缓存并改用独立应用窗口或浏览器打开面板", logging.WARNING)
+            self._open_fallback(url)
+            return
+        if kind == "webview2-failed":
+            has_runtime = webview2.portable_runtime_dir() is not None or webview2.installed_version() is not None
+            with self._lock:
+                should_retry = (
+                    not self._closing
+                    and not self._webview_retried
+                    and not webview2.simulated()
+                    and has_runtime
+                )
+                if should_retry:
+                    self._webview_retried = True
+                else:
+                    self._no_webview2 = True
+                    self._webview_broken = True
+            if should_retry:
+                _write_log(self.log, f"WebView2 初始化失败（{detail}），清理窗口缓存后重试一次", logging.WARNING)
+                _quarantine_webview_cache(DATA_DIR / "webview", self.log)
+                self._spawn_window(url)
+                return
+            _write_log(self.log, f"WebView2 初始化失败（{detail}），改用独立应用窗口或浏览器打开面板", logging.ERROR)
+            self._open_fallback(url)
+            return
         if kind == "no-webview2":
-            self._no_webview2 = True
-            _write_log(self.log, f"电脑上没有 WebView2（{detail}），改用浏览器打开面板", logging.WARNING)
+            with self._lock:
+                self._no_webview2 = True
+            _write_log(self.log, f"电脑上没有 WebView2（{detail}），改用独立应用窗口或浏览器打开面板", logging.WARNING)
         else:
-            _write_log(self.log, f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{detail}", logging.ERROR)
-        webbrowser.open(url)
+            _write_log(self.log, f"Evo 窗口打不开，改用独立应用窗口或浏览器打开面板。原因：\n{detail}", logging.ERROR)
+        self._open_fallback(url)
 
     def _start_server(self):
         if self._server is None:
@@ -871,7 +1026,6 @@ class PanelServer:
                 try:
                     self._server = make_server("127.0.0.1", port, panel_app.app, threaded=True)
                 except SystemExit as exc:
-                    # Werkzeug 把绑定或监听失败的 OSError 转成了 SystemExit(1)。
                     if exc.code != 1 or not isinstance(exc.__context__, OSError):
                         raise
                     _write_log(self.log, f"面板端口 {port} 无法监听：{exc.__context__}", logging.WARNING)
@@ -891,12 +1045,16 @@ class PanelServer:
             if self._closing:
                 return
             self._closing = True
-            if self._window is not None and self._window.is_alive():
-                self._window.terminate()
-            if self._server is not None:
-                self._server.shutdown()
-                self._server.server_close()
-        if self._server is not None:
+            win, self._window = self._window, None
+            shell, self._shell = self._shell, None
+            srv = self._server
+        if win is not None and win.is_alive():
+            win.terminate()
+        if shell is not None:
+            shell.close()
+        if srv is not None:
+            srv.shutdown()
+            srv.server_close()
             from panel_recordings import recording_test
 
             recording_test.close()

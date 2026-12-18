@@ -715,17 +715,32 @@
     setTimeout(tick, 500);
   })();
 
-  // 设置页"更改数据位置"的"浏览…"：在 Evo 窗口里弹出 Windows 选文件夹的对话框（app_window.py），选好就直接"下一步"
+  // 设置页"更改数据位置"和"录像目录"的"浏览…"：优先调 Evo 窗口原生对话框，独立应用窗/浏览器下走本机受口令保护的接口
   document.querySelectorAll("[data-pick-folder]").forEach(function (btn) {
     btn.addEventListener("click", function () {
+      var form = btn.closest("form"), input = form && form.querySelector("input[name=folder]");
+      if (!form || !input) return;
       var api = window.pywebview && window.pywebview.api;
-      if (!api || !api.pick_folder) return;
-      var form = btn.closest("form"), input = form.querySelector("input[name=folder]");
-      api.pick_folder(input.value).then(function (folder) {
+      function apply(folder) {
         if (!folder) return;
         input.value = folder;
         form.requestSubmit();
-      });
+      }
+      if (api && api.pick_folder) {
+        api.pick_folder(input.value).then(apply);
+        return;
+      }
+      btn.disabled = true;
+      var body = new FormData();
+      body.append("token", {{ token|tojson }});
+      body.append("start", input.value || "");
+      fetch({{ url_for('data.pick_folder_dialog')|tojson }}, {
+        method: "POST", body: body, headers: { "X-Evo-Fetch": "1" }
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { if (d && d.ok) apply(d.folder); })
+        .catch(function () {})
+        .finally(function () { btn.disabled = false; });
     });
   });
 </script>

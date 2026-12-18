@@ -430,7 +430,7 @@
         <input type="text" id="rec-folder-input" name="folder" value="{{ rec.note.chosen if folder_failed and rec.note.chosen else '' }}"
                placeholder="比如 D:\Evo 录像" autocomplete="off" spellcheck="false"
                aria-describedby="{{ 'rec-note-folder ' if folder_failed }}rec-folder-status">
-        {% if in_app %}<button type="button" class="btn" data-pick-folder>浏览…</button>{% endif %}
+        <button type="button" class="btn" data-pick-folder>浏览…</button>
         <noscript><button type="submit" class="btn">保存</button></noscript>
       </div>
       {% if folder_failed %}{{ note(rec, "folder") }}{% endif %}

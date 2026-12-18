@@ -25,24 +25,34 @@ import logging
 import os
 import subprocess
 import winreg
+from pathlib import Path
 
 from paths import APP_DIR, FROZEN
 
 SETUP_NAME = "MicrosoftEdgeWebview2Setup.exe"
-# 微软的 WebView2 安装程序：打包后在 _internal/webview2 里；用源码运行时用 build.py 下载到 build/webview2 的那一份
+# 微软 WebView2 引导安装程序路径
 SETUP = (APP_DIR / "webview2" if FROZEN else APP_DIR / "build" / "webview2") / SETUP_NAME
-DOWNLOAD_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"  # 自动安装失败时，告诉用户去哪里手动下载
-INSTALL_TIMEOUT = 30 * 60  # 网慢时下载要好几分钟；超过半小时就当作没装上
+DOWNLOAD_PAGE = "https://developer.microsoft.com/microsoft-edge/webview2/"
+INSTALL_TIMEOUT = 30 * 60
+RUNTIME_EXE = "msedgewebview2.exe"
+PORTABLE_DIR_NAME = "webview2-runtime"
+PORTABLE_ENV = "EVO_WEBVIEW2_PATH"
+SIMULATE_ENV = "EVO_WEBVIEW2_SIMULATE"
 
-NET_FOLDERS = ("pythonnet", "clr_loader", "webview")  # 窗口要用的 .NET 程序集都在 _internal 下的这几个文件夹里
-MARK = ":Zone.Identifier"  # Windows 记"这个文件是从网上下载的"的地方
+NET_FOLDERS = ("pythonnet", "clr_loader", "webview")
+MARK = ":Zone.Identifier"
 
-MIN_VERSION = (86, 0, 622, 0)  # pywebview 要求的最低版本
-NET_462 = 394802  # .NET Framework 4.6.2 的 Release 编号
-# 注册表里 WebView2 的编号：正式版，以及 Beta、Dev、Canary 预览版（pywebview 也认这几个）
+MIN_VERSION = (86, 0, 622, 0)
+NET_462 = 394802
+# 注册表 WebView2 正式版与预览版通道键
 CLIENT_KEYS = ("{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",
                "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}", "{65C35B14-6C1D-4122-AC46-7148CC9D6497}")
-# 装给本机所有用户的在 HKLM 的 WOW6432Node 下，只装给当前用户的在 HKCU 下（和 pywebview 一样；Evo 只有 64 位版）
+CHANNEL_FOLDERS = {
+    "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}": ("EdgeWebView",),
+    "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}": ("Edge Beta", "EdgeWebView"),
+    "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}": ("Edge Dev", "EdgeWebView"),
+    "{65C35B14-6C1D-4122-AC46-7148CC9D6497}": ("Edge SxS", "EdgeWebView"),
+}
 CLIENT_PATHS = ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients"),
                 (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\EdgeUpdate\Clients"))
 
@@ -52,15 +62,13 @@ MB_SETFOREGROUND, MB_TOPMOST = 0x10000, 0x40000
 IDYES = 6
 TITLE = "Evo"
 ASK_TEXT = (
-    "Evo 的窗口要用微软的 WebView2 组件显示，这台电脑上没有找到它（精简版 Windows、删掉过 Edge 的电脑常见）。\n\n"
-    "现在安装吗？\n\n"
-    "点“是”：运行微软的 WebView2 安装程序，它会从微软的服务器下载（一百多 MB），装好后自动打开 Evo 窗口。"
-    "Evo 不会发送你的任何数据。\n"
-    "点“否”：先用浏览器打开 Evo 的面板，战绩照常记录。下次打开 Evo 时还会问你。"
+    "电脑里缺少显示窗口所需的 WebView2 组件，现在安装吗？\n\n"
+    "点“是”：运行微软官方安装程序，需联网下载约 160 MB，装好后自动打开 Evo 窗口。Evo 不会上传你的数据。\n"
+    "点“否”：改用独立窗口打开 Evo，战绩照常记录。下次启动时还会提醒你。"
 )
 FAILED_TEXT = (
-    "WebView2 没有装上。\n\n"
-    "先用浏览器打开 Evo 的面板，战绩照常记录。也可以到微软官网下载安装 WebView2（选“常青版引导程序”），装好后重新打开 Evo：\n"
+    "WebView2 没有装上，已改用独立窗口打开 Evo，战绩照常记录。\n\n"
+    "也可以到微软官网下载安装 WebView2 常青版引导程序，装好后重新打开 Evo：\n"
     f"{DOWNLOAD_PAGE}"
 )
 
@@ -81,21 +89,138 @@ def _version(text):
         return (0,)
 
 
-def installed_version():
-    """电脑上 WebView2 的版本号（如 "130.0.2849.80"）；没有、版本太旧、.NET Framework 太旧时返回 None。"""
-    release = _registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full",
-                              "Release")
-    if not isinstance(release, int) or release < NET_462:
+def simulated(env=None):
+    """返回测试模拟模式（missing_file / init_fail / shell），未设置返回空串。"""
+    source = os.environ if env is None else env
+    return str(source.get(SIMULATE_ENV) or "").strip().lower()
+
+
+def _netfx_ok(registry_value=None):
+    reader = _registry_value if registry_value is None else registry_value
+    release = reader(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full", "Release")
+    return isinstance(release, int) and release >= NET_462
+
+
+def _resolve_portable_dir(candidate):
+    """检查候选目录自身或一级子目录里是否存在 msedgewebview2.exe，返回解析后的绝对目录。"""
+    if not candidate:
         return None
-    for root, path in CLIENT_PATHS:
-        for client in CLIENT_KEYS:
-            version = _registry_value(root, rf"{path}\{client}", "pv")
-            if version and _version(version) >= MIN_VERSION:
-                return str(version)
+    folder = Path(candidate)
+    if (folder / RUNTIME_EXE).is_file():
+        return folder.resolve()
+    if folder.is_dir():
+        try:
+            children = sorted((p for p in folder.iterdir() if p.is_dir()), reverse=True)
+        except OSError:
+            return None
+        for child in children:
+            if (child / RUNTIME_EXE).is_file():
+                return child.resolve()
     return None
 
 
+def portable_runtime_dir(*, app_dir=APP_DIR, env=None):
+    """探测绿色 Fixed Version WebView2 目录（环境变量、程序旁或 LOCALAPPDATA），不存在返回 None。"""
+    source = os.environ if env is None else env
+    if simulated(source) == "missing_file":
+        return None
+    candidates = []
+    explicit = source.get(PORTABLE_ENV)
+    if explicit:
+        candidates.append(explicit)
+    candidates.append(Path(app_dir).parent / PORTABLE_DIR_NAME)
+    candidates.append(Path(app_dir) / PORTABLE_DIR_NAME)
+    local_app = source.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Evo" / PORTABLE_DIR_NAME)
+    for item in candidates:
+        found = _resolve_portable_dir(item)
+        if found is not None:
+            return found
+    return None
+
+
+def find_runtime_exe(version, *, location=None, root=None, client=None, env=None, exists=os.path.isfile):
+    """核验注册表记录的 WebView2 版本在磁盘上是否真实存在 msedgewebview2.exe，防假阳性黑屏。"""
+    source = os.environ if env is None else env
+    candidates = []
+    if isinstance(location, str) and location.strip():
+        loc = location.strip().strip('"')
+        candidates.append(os.path.join(loc, version, RUNTIME_EXE))
+        candidates.append(os.path.join(loc, RUNTIME_EXE))
+    channels = CHANNEL_FOLDERS.get(client, ("EdgeWebView",))
+    if root == winreg.HKEY_CURRENT_USER:
+        env_keys = ("LOCALAPPDATA",)
+    elif root == winreg.HKEY_LOCAL_MACHINE:
+        env_keys = ("ProgramFiles(x86)", "ProgramFiles")
+    else:
+        env_keys = ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
+    for env_key in env_keys:
+        base = source.get(env_key)
+        if not base:
+            continue
+        for channel in channels:
+            app_root = os.path.join(base, "Microsoft", channel, "Application")
+            candidates.append(os.path.join(app_root, version, RUNTIME_EXE))
+            candidates.append(os.path.join(app_root, RUNTIME_EXE))
+    for path in candidates:
+        if exists(path):
+            return Path(path)
+    return None
+
+
+def _inspect_details(*, registry_value=None, env=None, exists=os.path.isfile):
+    """返回 (状态码, 可用版本号或 None, 真实可执行文件路径或 None, 诊断文案)。"""
+    reader = _registry_value if registry_value is None else registry_value
+    source = os.environ if env is None else env
+    if simulated(source) == "missing_file":
+        return "stale", None, None, f"模拟：注册表有 WebView2 版本 159.0.0.0，但磁盘缺失 {RUNTIME_EXE}"
+    if not _netfx_ok(reader):
+        return "no_netfx", None, None, ".NET Framework 版本低于 4.6.2 或未安装"
+    stale = []
+    for root, path in CLIENT_PATHS:
+        for client in CLIENT_KEYS:
+            key_path = rf"{path}\{client}"
+            version = reader(root, key_path, "pv")
+            if not version or _version(version) < MIN_VERSION:
+                continue
+            ver_text = str(version)
+            location = reader(root, key_path, "location")
+            exe = find_runtime_exe(ver_text, location=location, root=root, client=client, env=source, exists=exists)
+            if exe is not None:
+                return "ok", ver_text, exe, f"系统 WebView2 可用（版本 {ver_text}，{exe}）"
+            stale.append(ver_text)
+    if stale:
+        return "stale", None, None, f"注册表残留 WebView2 版本 {stale[0]}，但磁盘未找到 {RUNTIME_EXE}"
+    return "missing", None, None, "未检测到已安装的 WebView2 运行时"
+
+
+def _inspect_system(*, registry_value=None, env=None, exists=os.path.isfile):
+    """返回 (可用版本号或 None, 真实可执行文件路径或 None, 诊断文案)。"""
+    _, version, exe, reason = _inspect_details(registry_value=registry_value, env=env, exists=exists)
+    return version, exe, reason
+
+
+def installed_version():
+    """电脑上真实可用的 WebView2 版本号；缺失、版本过旧、.NET 过旧或仅剩注册表残留时返回 None。"""
+    version, _, _ = _inspect_system()
+    return version
+
+
+def diagnose():
+    """返回人类可读的 WebView2 体检结论，供日志排查区分未安装与注册表残留。"""
+    portable = portable_runtime_dir()
+    if portable is not None and _netfx_ok():
+        return f"已找到绿色 WebView2 运行时：{portable}"
+    _, _, reason = _inspect_system()
+    return reason
+
+
 def available():
+    if simulated() == "missing_file":
+        return False
+    if portable_runtime_dir() is not None and _netfx_ok():
+        return True
     return installed_version() is not None
 
 
@@ -165,17 +290,30 @@ class _WindowLogHandler(logging.Handler):
 
 def run_window(url, focus, queue):
     """窗口子进程的轻量入口（放这里避免 multiprocessing spawn 重导 evo_app 里的 pystray/icons 等托盘模块）。
-    电脑上没有 WebView2 时先问用户要不要装；不装、没装上，就让托盘程序改用浏览器打开。"""
+    电脑上没有可用 WebView2 时先问用户要不要装；不装、没装上或初始化黑屏，就让托盘程序切独立应用窗或浏览器。"""
     evo_logger = logging.getLogger("evo")
+    pwv_logger = logging.getLogger("pywebview")
     old_level, old_propagate = evo_logger.level, evo_logger.propagate
+    old_pwv_level, old_pwv_propagate = pwv_logger.level, pwv_logger.propagate
     q_handler = _WindowLogHandler(queue)
+    pwv_handler = _WindowLogHandler(queue)
+    pwv_handler.setLevel(logging.WARNING)
     evo_logger.setLevel(logging.INFO)
     evo_logger.propagate = False
     evo_logger.addHandler(q_handler)
+    pwv_logger.setLevel(logging.WARNING)
+    pwv_logger.propagate = False
+    pwv_logger.addHandler(pwv_handler)
     try:
         if not available():
+            state, _, _, reason = _inspect_details()
+            evo_logger.warning("WebView2 体检未通过：%s", reason)
+            if state == "stale":
+                # 此处有意为之 注册表残留 pv 时微软引导程序必报已安装 直接跳过并切独立窗口
+                queue.put(("no-webview2", f"{reason}，跳过安装程序直接改用独立窗口"))
+                return
             if not ask():
-                queue.put(("no-webview2", "用户选了先不装"))
+                queue.put(("no-webview2", f"用户选了先不装（{reason}）"))
                 return
             ok, detail = install()
             if not ok:
@@ -183,9 +321,17 @@ def run_window(url, focus, queue):
                 queue.put(("no-webview2", detail))
                 return
             queue.put(("installed", detail))
+        portable = portable_runtime_dir()
         import app_window
 
-        app_window.run(url, focus)
+        try:
+            if portable is not None:
+                app_window.run(url, focus, runtime_path=str(portable))
+            else:
+                app_window.run(url, focus)
+        except app_window.WebView2InitError as exc:
+            kind = "webview2-timeout" if getattr(exc, "timeout", False) else "webview2-failed"
+            queue.put((kind, str(exc)))
     except Exception:  # noqa: BLE001
         import traceback
 
@@ -194,8 +340,13 @@ def run_window(url, focus, queue):
         evo_logger.removeHandler(q_handler)
         evo_logger.setLevel(old_level)
         evo_logger.propagate = old_propagate
+        pwv_logger.removeHandler(pwv_handler)
+        pwv_logger.setLevel(old_pwv_level)
+        pwv_logger.propagate = old_pwv_propagate
 
 
 if __name__ == "__main__":
-    print(f"WebView2：{installed_version() or '没有（或版本太旧 / .NET Framework 太旧）'}")
+    print(f"WebView2：{installed_version() or '没有（或注册表残留无文件 / 版本太旧 / .NET Framework 太旧）'}")
+    print(f"体检结论：{diagnose()}")
+    print(f"绿色运行时：{portable_runtime_dir() or '无'}")
     print(f"安装程序：{SETUP}（{'有' if SETUP.exists() else '没有'}）")

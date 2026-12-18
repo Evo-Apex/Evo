@@ -12,6 +12,7 @@ from datetime import date, datetime
 from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
 
 import app_settings
+import app_shell
 import data_move
 import old_data
 import paths
@@ -78,6 +79,14 @@ def old_data_answer():
     except data_move.MoveError as e:
         flash(f"没改成：{e}", "error")
     return back_to_page()
+
+
+@bp.post("/data/pick-folder")
+def pick_folder_dialog():
+    """非 WebView2 环境下弹出 Windows 原生选目录对话框，供设置页数据搬家与录像目录浏览按钮使用。"""
+    start = str(request.form.get("start") or "")
+    chosen = app_shell.pick_folder(start=start)
+    return jsonify({"ok": True, "folder": chosen})
 
 
 @bp.post("/settings/open-folder")

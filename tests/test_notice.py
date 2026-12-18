@@ -409,7 +409,7 @@ def window_checks(out):
     """托盘新开窗口时让第一页弹公告卡片；只待在托盘、窗口已经开着（调到前面）时不弹。不真的开窗口。"""
     server = evo_app.PanelServer(lambda *_: None)
     server._start_server = lambda: "http://127.0.0.1:1/"
-    saved, opened = (evo_app.webview2.available, evo_app.webbrowser.open), []
+    saved, opened = (evo_app.webview2.available, evo_app.webbrowser.open, evo_app.app_shell.launch_app_window), []
     notice_center.take_open_request()
     try:
         server.open(window=False)
@@ -419,11 +419,13 @@ def window_checks(out):
         server.open()
         front = notice_center.take_open_request()
         server._window, server._no_webview2 = None, True
-        evo_app.webview2.available, evo_app.webbrowser.open = (lambda: False), opened.append
+        evo_app.webview2.available = lambda: False
+        evo_app.app_shell.launch_app_window = lambda *a, **k: None
+        evo_app.webbrowser.open = opened.append
         server.open()
         fresh = notice_center.take_open_request()
     finally:
-        evo_app.webview2.available, evo_app.webbrowser.open = saved
+        evo_app.webview2.available, evo_app.webbrowser.open, evo_app.app_shell.launch_app_window = saved
     out["新开窗口时让第一页弹卡片；只待在托盘、窗口开着调到前面时不弹"] = (
         not tray_only and not front and server._focus.is_set() and fresh and opened == ["http://127.0.0.1:1/"])
 
