@@ -877,6 +877,87 @@ def rollback_and_atomic_checks():
         and not (pexe / "data_location.txt").exists()
         and not any(p.name.endswith(".tmp") for p in [*pexe.iterdir(), *plocal.iterdir()])
     )
+
+    # 5. 目标目录已有同路径文件且源文件打开失败：写入前拒绝且回滚不删原有文件
+    import builtins
+
+    src4 = make_data(fresh("rb/conflict/src/Evo Tracker Data"), games=3)
+    exe4 = fresh("rb/conflict/exe")
+    conflict_dir = fresh("rb/conflict/dst/Evo Tracker Data")
+    conflict_file = conflict_dir / "settings.json"
+    conflict_file.write_text('{"keep": true}', encoding="utf-8")
+    real_open = builtins.open
+
+    def fail_src_open(file, *args, **kwargs):
+        if Path(file) == src4 / "settings.json":
+            raise PermissionError("source locked")
+        return real_open(file, *args, **kwargs)
+
+    conflict_check = data_move.check(conflict_dir.parent, src4, exe4)
+    with mock.patch.object(builtins, "open", fail_src_open):
+        try:
+            data_move.move_files(src4, conflict_dir)
+            conflict_failed = False
+        except data_move.MoveError:
+            conflict_failed = True
+    out["已有目录含同路径文件且打开源文件失败：写入前拒绝并保留目标原文件"] = (
+        conflict_check["existing"] is None
+        and conflict_check["problem"] is not None
+        and "同名文件" in conflict_check["problem"]
+        and conflict_failed
+        and conflict_file.is_file()
+        and conflict_file.read_text(encoding="utf-8") == '{"keep": true}'
+        and not (conflict_dir / "data").exists()
+    )
+
+    # 6. 复制途中出现同路径文件且打开源文件失败：回滚仅删本次新建文件，保留目标原文件
+    src5 = make_data(fresh("rb/mid_conflict/src/Evo Tracker Data"), games=3)
+    mid_dir = fresh("rb/mid_conflict/dst/Evo Tracker Data")
+    mid_file = mid_dir / "settings.json"
+    injected = []
+
+    def inject_conflict(_done, _total):
+        if not injected:
+            injected.append(True)
+            mid_file.write_text('{"pre": 1}', encoding="utf-8")
+
+    def fail_src5_open(file, *args, **kwargs):
+        if Path(file) == src5 / "settings.json":
+            raise PermissionError("source locked")
+        return real_open(file, *args, **kwargs)
+
+    with mock.patch.object(builtins, "open", fail_src5_open):
+        try:
+            data_move.move_files(src5, mid_dir, progress=inject_conflict)
+            mid_failed = False
+        except data_move.MoveError:
+            mid_failed = True
+
+    created_marks = []
+    try:
+        data_move_fs.copy_file(
+            src5 / "missing_source.json",
+            mid_file,
+            0,
+            10,
+            None,
+            on_create=lambda: created_marks.append(True),
+        )
+        copy_open_failed = False
+    except OSError:
+        copy_open_failed = True
+
+    out["复制途中目标出现同路径文件且源文件打开失败：回滚仅清本次新建文件并保留原有同路径文件"] = (
+        mid_failed
+        and bool(injected)
+        and mid_file.is_file()
+        and mid_file.read_text(encoding="utf-8") == '{"pre": 1}'
+        and not (mid_dir / "data").exists()
+        and not (mid_dir / "captures").exists()
+        and copy_open_failed
+        and not created_marks
+        and mid_file.read_text(encoding="utf-8") == '{"pre": 1}'
+    )
     return out
 
 

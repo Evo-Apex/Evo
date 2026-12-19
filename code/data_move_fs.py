@@ -142,7 +142,7 @@ def check_target(chosen, current, exe_dir, *, inside_fn=inside, writable_fn=writ
     if not paths.local_absolute(target):
         out["problem"] = "请写成完整的路径，比如 D:\\Games（\\\\?\\、\\\\.\\ 开头的和相对路径不行）"
         return out
-    _, size = collect_files(current)
+    files, size = collect_files(current)
     out["size_mb"] = round(size / 2**20)
     if target.resolve() == current.resolve():
         out["problem"] = "数据已经在这里了"
@@ -155,6 +155,10 @@ def check_target(chosen, current, exe_dir, *, inside_fn=inside, writable_fn=writ
     existing = describe_data(target)
     if existing is not None:
         out["existing"] = existing  # 不合并、不覆盖：让用户选"改用那份"或者取消
+        return out
+    conflict = _first_conflict(target, files)
+    if conflict is not None:
+        out["problem"] = f"目标文件夹里已有同名文件（{conflict}），为避免覆盖请换一个位置"
         return out
     try:
         free = shutil.disk_usage(existing_ancestor(target)).free
@@ -180,16 +184,19 @@ def topmost_missing(path):
     return top
 
 
-def copy_file(src, dest, done, total, progress):
-    with open(src, "rb") as fin, open(dest, "wb") as fout:
-        while True:
-            chunk = fin.read(CHUNK)
-            if not chunk:
-                break
-            fout.write(chunk)
-            done += len(chunk)
-            if progress:
-                progress(done, total)
+def copy_file(src, dest, done, total, progress, *, on_create=None):
+    with open(src, "rb") as fin:
+        with open(dest, "xb") as fout:  # 独占新建 防止覆盖目标已有文件并在源文件打开失败时不触碰目标
+            if on_create:
+                on_create()
+            while True:
+                chunk = fin.read(CHUNK)
+                if not chunk:
+                    break
+                fout.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
     shutil.copystat(src, dest)
     return done
 
@@ -250,6 +257,35 @@ def verify_moved(src, target, files, *, games_fn=games_count):
             raise MoveError(f"核对时发现文件大小对不上：{rel}")
 
 
+def _path_exists(path):
+    try:
+        return path.exists() or path.is_symlink()
+    except OSError:
+        return False
+
+
+def _first_conflict(target, files):
+    """检查目标目录中是否已有与待搬文件同路径的条目 有则返回首个冲突相对路径"""
+    target = Path(target)
+    if not target.exists():
+        return None
+    for rel in files:
+        dest = target / rel
+        if _path_exists(dest):
+            return rel
+        if _is_evo_db(rel):
+            for suffix in SQLITE_TEMP:
+                companion = dest.with_name(dest.stem + suffix)
+                if _path_exists(companion):
+                    return companion.relative_to(target)
+        cur = dest.parent
+        while cur != target and cur.parent != cur:
+            if _path_exists(cur) and not cur.is_dir():
+                return cur.relative_to(target)
+            cur = cur.parent
+    return None
+
+
 def _mkdir_tracked(folder, stop_at, created_dirs):
     """递归建目录并记录本次新建路径 失败清理时只删新建空目录"""
     missing = []
@@ -292,6 +328,9 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
     出错就删掉这次复制的、建的，抛出 MoveError。progress(已复制, 一共)：字节数。"""
     src, target = Path(src), Path(target)
     files, total = collect_files(src)
+    conflict = _first_conflict(target, files)
+    if conflict is not None:
+        raise MoveError(f"目标文件夹里已有同名文件（{conflict}），为避免覆盖已取消搬迁")
     created = topmost_missing(target)  # 这次要新建的最上面一层文件夹（出错时连它一起删掉）；target 已经有了就是 None
     copied, created_dirs = [], []
     if cleanup is not None:
@@ -302,13 +341,20 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
         done = 0
         for rel in files:
             dest = target / rel
+            if _path_exists(dest):
+                raise MoveError(f"目标文件夹里已有同名文件（{rel}），为避免覆盖已取消搬迁")
             _mkdir_tracked(dest.parent, target, created_dirs)
-            copied.append(rel)  # 复制前先登记 失败时可清掉半成品与伴生文件
             if _is_evo_db(rel):
-                backup_db(src / rel, dest)
+                try:
+                    backup_db(src / rel, dest)
+                except BaseException:
+                    if _path_exists(dest) or any(_path_exists(dest.with_name(dest.stem + s)) for s in SQLITE_TEMP):
+                        copied.append(rel)
+                    raise
+                copied.append(rel)
                 done += (src / rel).stat().st_size
             else:
-                done = copy_file(src / rel, dest, done, total, progress)
+                done = copy_file(src / rel, dest, done, total, progress, on_create=lambda r=rel: copied.append(r))
             if progress:
                 progress(done, total)
         if on_verify:
