@@ -330,7 +330,8 @@ def _first_conflict(target, files):
 def _mkdir_tracked(folder, stop_at, created_dirs):
     """递归建目录并记录本次新建路径 失败清理时只删新建空目录"""
     missing = []
-    cur, stop = Path(folder), Path(stop_at)
+    cur = Path(folder)
+    stop = Path(stop_at) if stop_at is not None else None
     while cur != stop and cur.parent != cur and not cur.exists():
         missing.append(cur)
         cur = cur.parent
@@ -342,14 +343,13 @@ def _mkdir_tracked(folder, stop_at, created_dirs):
                 raise
         else:
             created_dirs.append(d)
+    if not Path(folder).is_dir():
+        raise NotADirectoryError(f"路径已存在且不是文件夹：{folder}")
 
 
-def cleanup_target(target, *, created=None, copied=(), created_dirs=()):
+def cleanup_target(target, *, copied=(), created_dirs=()):
     """清理本次搬迁确认在 target 中写入的副本与新建空目录。"""
     target = Path(target)
-    if created is not None:
-        shutil.rmtree(created, ignore_errors=True)
-        return
     for rel in copied:
         dest = target / rel
         try:
@@ -371,13 +371,13 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
     conflict = _first_conflict(target, files)
     if conflict is not None:
         raise MoveError(f"目标文件夹里已有同名文件（{conflict}），为避免覆盖已取消搬迁")
-    created = topmost_missing(target)  # 这次要新建的最上面一层文件夹（出错时连它一起删掉）；target 已经有了就是 None
     copied, created_dirs = [], []
     if cleanup is not None:
         cleanup.clear()
-        cleanup.update(created=created, copied=copied, created_dirs=created_dirs)
+        cleanup.update(copied=copied, created_dirs=created_dirs)
     try:
-        target.mkdir(parents=True, exist_ok=True)
+        # 逐层记录本次新建目录 避免回滚整树删除并发写入的外部文件
+        _mkdir_tracked(target, None, created_dirs)
         done = 0
         for rel in files:
             dest = target / rel
@@ -403,7 +403,7 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
             on_verify()
         verify_fn(src, target, files)
     except Exception as e:
-        cleanup_target(target, created=created, copied=copied, created_dirs=created_dirs)
+        cleanup_target(target, copied=copied, created_dirs=created_dirs)
         if isinstance(e, MoveError):
             raise
         raise MoveError(f"复制时出错：{e}") from e

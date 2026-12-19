@@ -1078,6 +1078,56 @@ def rollback_and_atomic_checks():
         and sidecar_wal2.is_file()
         and sidecar_wal2.read_bytes() == b"foreign-wal-after-publish"
     )
+
+    # 9. 目标路径初始不存在且复制期间外部写入其他文件后失败：回滚仅删本次新建文件与空目录，保留并发写入数据
+    conc_base = fresh("rb/concurrent_new")
+    conc_target = conc_base / "nested" / "Evo Tracker Data"
+    ext_parent = conc_target.parent / "external_parent.txt"
+    ext_root = conc_target / "external_root.txt"
+    ext_sub = conc_target / "data" / "external_sub.txt"
+    conc_injected = []
+
+    def inject_external_files(_done, _total):
+        if not conc_injected and (conc_target / "data").is_dir():
+            conc_injected.append(True)
+            ext_parent.write_text("keep-parent", encoding="utf-8")
+            ext_root.write_text("keep-root", encoding="utf-8")
+            ext_sub.write_text("keep-sub", encoding="utf-8")
+
+    with mock.patch.object(data_move, "verify", side_effect=data_move.MoveError("verify failed")):
+        try:
+            data_move.move_files(src6, conc_target, progress=inject_external_files)
+            conc_failed = False
+        except data_move.MoveError:
+            conc_failed = True
+
+    conc_target2 = conc_base / "nested2" / "Evo Tracker Data"
+    post_cleanup = {}
+    data_move.move_files(src6, conc_target2, cleanup=post_cleanup)
+    ext_after = conc_target2 / "external_after_copy.txt"
+    ext_after.write_text("keep-after-copy", encoding="utf-8")
+    data_move_fs.cleanup_target(conc_target2, **post_cleanup)
+
+    out["目标路径初始不存在且复制期间外部写入文件后失败：回滚仅删本次新建文件与空目录并保留外部数据"] = (
+        conc_failed
+        and bool(conc_injected)
+        and not (conc_target / "data" / "evo.db").exists()
+        and not (conc_target / "settings.json").exists()
+        and not (conc_target / "captures").exists()
+        and not (conc_target / "logs").exists()
+        and not (conc_target / "sounds").exists()
+        and not (conc_target / "packs").exists()
+        and ext_parent.is_file()
+        and ext_parent.read_text(encoding="utf-8") == "keep-parent"
+        and ext_root.is_file()
+        and ext_root.read_text(encoding="utf-8") == "keep-root"
+        and ext_sub.is_file()
+        and ext_sub.read_text(encoding="utf-8") == "keep-sub"
+        and not (conc_target2 / "data").exists()
+        and not (conc_target2 / "settings.json").exists()
+        and ext_after.is_file()
+        and ext_after.read_text(encoding="utf-8") == "keep-after-copy"
+    )
     return out
 
 
