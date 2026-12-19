@@ -207,6 +207,20 @@ def github_release_checks():
     err, gh_calls, _, _ = _run_publish_github(dist, zip_path, setup_path, latest_path)
     out["本地安装程序 .sha256 与二进制不一致时在调用 gh 前抛出 Stop"] = err is not None and not gh_calls
 
+    # 4d. 本地 .sha256 文件名 token 与目标文件不一致时在调用 gh 前抛出 Stop
+    dist, zip_path, setup_path, latest_path, zip_sha, _ = _prepare_dist("bad_zip_sha_name")
+    (dist / f"{publish.ZIP_NAME}.sha256").write_text(
+        f"{zip_sha}  Evo-0.0.0-win64.zip\n", encoding="utf-8", newline="\n"
+    )
+    err, gh_calls, _, _ = _run_publish_github(dist, zip_path, setup_path, latest_path)
+    out["本地压缩包 .sha256 文件名 token 不一致时在调用 gh 前抛出 Stop"] = err is not None and not gh_calls
+
+    # 4e. 本地 .sha256 缺少文件名 token 时在调用 gh 前抛出 Stop
+    dist, zip_path, setup_path, latest_path, _, setup_sha = _prepare_dist("missing_setup_sha_name")
+    (dist / f"{publish.SETUP_NAME}.sha256").write_text(f"{setup_sha}\n", encoding="utf-8", newline="\n")
+    err, gh_calls, _, _ = _run_publish_github(dist, zip_path, setup_path, latest_path)
+    out["本地安装程序 .sha256 缺少文件名 token 时在调用 gh 前抛出 Stop"] = err is not None and not gh_calls
+
     return out
 
 

@@ -619,10 +619,12 @@ def github_release_assets(dist_dir, zip_path, setup_path, zip_sha, setup_sha):
         sha_path = dist_dir / f"{binary.name}.sha256"
         if not sha_path.is_file():
             raise Stop(f"dist 里没有 {sha_path.name}：先重新运行 python tools/publish.py 生成校验文件")
-        parts = sha_path.read_text(encoding="utf-8").split()
-        recorded = parts[0].lower() if parts else ""
-        if recorded != want_sha.lower():
-            raise Stop(f"{sha_path.name} 记录的 SHA-256 和本机 {binary.name} 不一致：请重新打包后再发布")
+        lines = [line.strip() for line in sha_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        parts = lines[0].split(maxsplit=1) if len(lines) == 1 else []
+        recorded = parts[0].lower() if len(parts) == 2 else ""
+        recorded_name = parts[1] if len(parts) == 2 else ""
+        if recorded != want_sha.lower() or recorded_name != binary.name:
+            raise Stop(f"{sha_path.name} 记录的 SHA-256 或文件名和本机 {binary.name} 不一致：请重新打包后再发布")
         checked.append(sha_path)
     sums_path = dist_dir / CHECKSUMS_NAME
     # 强制 LF 换行避免 Windows CRLF 破坏 GNU sha256sum 校验
