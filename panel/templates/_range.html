@@ -20,6 +20,7 @@
     <span>{{ ranges[range_key] if range_pick.on else '自选日期' }}</span>
   </summary>
   <form class="range-pick-pop" method="get" action="{{ url_for(endpoint, **kwargs) }}" aria-label="自选日期">
+    {% if kwargs.get('mode') %}<input type="hidden" name="mode" value="{{ kwargs.get('mode') }}">{% endif %}
     <div class="range-pick-fields">
       <label class="filter"><span class="label">从</span>
         <input type="date" name="from" value="{{ range_pick.from }}" min="{{ range_pick.min }}" max="{{ range_pick.max }}" required></label>
