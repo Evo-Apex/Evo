@@ -399,6 +399,8 @@ def settle(conn, match_id, log=print):
     # 自己中途回了大厅、队伍不满又是负分的局也不用：游戏会免扣（见文件开头"队友退出、掉线的局"）
     champion = got.get("placement", {}).get(SOURCE_CHAMPION) == 1
     hud_rp = got.get("rp_delta", {}).get(SOURCE_HUD)
+    # 提前成盒与吃鸡跳过经验页时只留存中间 RP 仅作排位存在性证据不写最终 rp_delta
+    hud_has_rp = any(got.get(k, {}).get(SOURCE_HUD) is not None for k in ("rp_delta", "rp_at_death", "rp_before_win"))
     short = short_squad(conn, match_id, got, sources)
     distrust = champion or quit_ or short
     order = (SOURCE_XP, SOURCE_LOBBY) if distrust else (SOURCE_XP, SOURCE_HUD, SOURCE_LOBBY)
@@ -408,7 +410,7 @@ def settle(conn, match_id, log=print):
             fields["rp_delta"], fields["rp_source"] = None, None
         why = "自己中途回了大厅" if quit_ else f"队伍不满（对局中只认出 {_hud_mate_count(conn, match_id)} 名队友）"
         log(f"           {why}：右上角的 RP {hud_rp:+d} 不是最终的（游戏一般会免扣），等经验值页、大厅校准（编号 {match_id}）")
-    if row["mode"] is None and source is None and hud_rp is not None:
+    if row["mode"] is None and source is None and hud_has_rp:
         fields["mode"] = modes.RANKED  # 右上角有排位点数：是排位赛（大厅校准只补排位局）
     if source is not None:
         fields["rp_delta"], fields["rp_source"] = value, source
@@ -684,10 +686,10 @@ class PostMatch:
 
     def on_eliminated(self, placement, score, when):
         """淘汰画面读到名次之后调用（见 eliminated.py）。一局只认第一次读到的。"""
-        if self.elim is not None and placement == self.elim[0]:
-            return  # 同一个画面又出现了一次
         if self._late(when):
             self.finish()  # 新的一局（没认出开局画面）：上一局先收尾
+        elif self.elim is not None and placement == self.elim[0]:
+            return  # 同一个画面又出现了一次
         elif self.elim is not None:
             self.log(f"[{when:%H:%M:%S}] 这一局又看到\"排名第 {placement}\"（之前是第 {self.elim[0]}），只认第一次")
             return
@@ -702,7 +704,8 @@ class PostMatch:
 
     def on_champion(self, when, where):
         """认出"捍卫者"（冠军）：拿冠军那一刻的横幅，或者总结页顶部的标题。名次就是第 1。"""
-        if self.champion is None and self._late(when) and where != SOURCE_SUMMARY:
+        # 此处有意为之 仅对非总结页来源按超窗切局 保留总结页标题防误切保护
+        if where != SOURCE_SUMMARY and self._late(when):
             self.finish()
         if self.champion is None:
             self.log(f"[{when:%H:%M:%S}] {where}：捍卫者（冠军），记第 1 名")
@@ -1017,8 +1020,9 @@ class PostMatch:
             now = storage.weapon_holds_of(self.conn, match_id)
             storage.save_weapon_holds(self.conn, match_id, [(w["weapon"], w["start_s"], w["end_s"]) for w in old]
                                       + [(w["weapon"], w["start_s"] + shift, w["end_s"] + shift) for w in now])
-        if row["legend"] is None and prev["legend"]:
-            storage.update_match(self.conn, match_id, {"legend": prev["legend"]})
+        backfill = {key: prev[key] for key in ("legend", "mode", "map") if row[key] is None and prev[key]}
+        if backfill:
+            storage.update_match(self.conn, match_id, backfill)
         storage.delete_match(self.conn, prev["match_id"])
         for ids in (self.saved, self.unnamed, self.unattributed):
             if prev["match_id"] in ids:
