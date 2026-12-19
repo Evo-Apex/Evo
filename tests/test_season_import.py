@@ -223,7 +223,9 @@ def capture_checks():
         gap_rows, gap_sounds, _ = replay(["繁体", "丢帧", "繁体"], "zh-TW")
         retry_rows, retry_sounds, _ = replay(["没有数字", "丢帧", "繁体", "繁体"], "zh-TW")
         expired_rows, expired_sounds, expired_log = replay(["繁体", "到期丢帧", "繁体", "繁体"], "zh-TW")
-        _, degrade_sounds, _ = replay(["完整", "完整", "残缺", "残缺"], "zh-TW")
+        with mock.patch.object(storage, "save_season_pending", wraps=storage.save_season_pending) as save_spy:
+            _, degrade_sounds, _ = replay(["完整", "完整", "残缺", "残缺", "残缺", "残缺"], "zh-TW")
+        degrade_saves = save_spy.call_count
         with closing(storage.connect(fake_game.last_db)) as conn:
             degrade_ranked = [r for r in storage.season_rows(conn) if (r["season"], r["kind"]) == (31, "ranked")]
 
@@ -242,10 +244,11 @@ def capture_checks():
         "倒计时结束时即使丢帧也停止，之后恢复画面也不录入":
             not expired_rows and not expired_sounds
             and any("[16:10:00] 录入历史赛季数据：结束" in line for line in expired_log),
-        f"完整读数后遇到残缺帧：保留完整读数且不重复响提示音（{degrade_sounds}）":
+        f"完整读数后遇到连续残缺帧：保留完整读数、不重复响提示音且不重复查库（{degrade_sounds} / {degrade_saves} 次写库尝试）":
             len(degrade_ranked) == 1
             and all(degrade_ranked[0][k] == full_reading[k] for k in storage.SEASON_FIELDS)
-            and degrade_sounds == ["summary"],
+            and degrade_sounds == ["summary"]
+            and degrade_saves == 4,
     }
 
 
