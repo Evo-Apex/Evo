@@ -683,6 +683,203 @@ def program_dir_checks():
     return out
 
 
+def rollback_and_atomic_checks():
+    """原子写入、指路文件回滚、重启失败回滚与已有目录半成品清理契约。"""
+    import data_move_fs
+
+    out = {}
+
+    # 1. relaunch 失败回滚（普通搬迁 + use_existing）
+    src = make_data(fresh("rb/src/Evo Tracker Data"), games=3)
+    exe, local = fresh("rb/exe"), fresh("rb/local")
+    pre_pointer = f"{src}\n"
+    (exe / "data_location.txt").write_text(pre_pointer, encoding="utf-8")
+    (local / "data_location.txt").write_text(pre_pointer, encoding="utf-8")
+    target = ROOT / "rb" / "dst" / "Evo Tracker Data"
+    patches = as_installed(src, exe, local)
+    for p in patches:
+        p.start()
+    try:
+        calls = []
+
+        def fail_relaunch(_auto):
+            calls.append(("relaunch",))
+            raise OSError("relaunch failed")
+
+        data_move.connect(
+            game_running=lambda: False,
+            hold=lambda on: calls.append(("hold", on)),
+            quit_app=lambda: calls.append(("quit",)),
+            relaunch=fail_relaunch,
+        )
+        data_move.start(target.parent)
+        job = wait_phase(("failed", "restarting"))
+        conn = storage.connect(src / "data" / "evo.db")
+        storage.insert_match(conn, {"placement": 1, "ended_at": "2026-10-29 22:00:00"})
+        conn.close()
+        data_move.after_start(lambda _: None, src)
+        out["relaunch 失败回滚：清标记、复原两份指路文件、清理副本且后续对局不被删"] = (
+            job["phase"] == "failed"
+            and calls == [("hold", True), ("relaunch",), ("hold", False)]
+            and not (target / data_move.MARKER).exists()
+            and not target.parent.exists()
+            and (exe / "data_location.txt").read_text(encoding="utf-8") == pre_pointer
+            and (local / "data_location.txt").read_text(encoding="utf-8") == pre_pointer
+            and games_in(src) == 4
+        )
+        with data_move._lock:
+            data_move._job.clear()
+
+        existing_target = make_data(fresh("rb/existing/Evo Tracker Data"), games=7)
+        calls.clear()
+        data_move.start(existing_target.parent, use_existing=True)
+        job = wait_phase(("failed", "restarting"))
+        out["use_existing=True 且 relaunch 失败：清标记、复原指路文件但不删目标已有数据"] = (
+            job["phase"] == "failed"
+            and calls == [("hold", True), ("relaunch",), ("hold", False)]
+            and not (existing_target / data_move.MARKER).exists()
+            and games_in(existing_target) == 7
+            and (exe / "data_location.txt").read_text(encoding="utf-8") == pre_pointer
+            and (local / "data_location.txt").read_text(encoding="utf-8") == pre_pointer
+        )
+        with data_move._lock:
+            data_move._job.clear()
+    finally:
+        for p in patches:
+            p.stop()
+
+    # 2. write_pointers 第二份指路文件失败时复原第一份（有旧内容 / 原先不存在）
+    real_write_text = Path.write_text
+    exe1, local1 = fresh("rb/p1/exe"), fresh("rb/p1/local")
+    old_ptr = f"{ROOT / 'rb' / 'old_ptr'}\n"
+    new_ptr = ROOT / "rb" / "new_ptr" / "Evo Tracker Data"
+    (exe1 / "data_location.txt").write_text(old_ptr, encoding="utf-8")
+    (local1 / "data_location.txt").write_text(old_ptr, encoding="utf-8")
+
+    def fail_on_dir(fail_dir):
+        def _wrapped(self, *args, **kwargs):
+            if self.parent == fail_dir:
+                raise OSError("local pointer write failed")
+            return real_write_text(self, *args, **kwargs)
+        return _wrapped
+
+    with mock.patch.object(Path, "write_text", fail_on_dir(local1)):
+        try:
+            data_move.write_pointers(new_ptr, exe1, local1)
+            p1_failed = False
+        except OSError:
+            p1_failed = True
+    out["write_pointers 第二份失败（第一份原有内容）：第一份指路文件恢复原内容且无临时文件残留"] = (
+        p1_failed
+        and (exe1 / "data_location.txt").read_text(encoding="utf-8") == old_ptr
+        and (local1 / "data_location.txt").read_text(encoding="utf-8") == old_ptr
+        and not any(p.name.endswith(".tmp") for p in [*exe1.iterdir(), *local1.iterdir()])
+    )
+
+    exe2, local2 = fresh("rb/p2/exe"), fresh("rb/p2/local")
+    with mock.patch.object(Path, "write_text", fail_on_dir(local2)):
+        try:
+            data_move.write_pointers(new_ptr, exe2, local2)
+            p2_failed = False
+        except OSError:
+            p2_failed = True
+    out["write_pointers 第二份失败（第一份原不存在）：第一份指路文件恢复为不存在且无临时文件残留"] = (
+        p2_failed
+        and not (exe2 / "data_location.txt").exists()
+        and not (local2 / "data_location.txt").exists()
+        and not any(p.name.endswith(".tmp") for p in [*exe2.iterdir(), *local2.iterdir()])
+    )
+
+    # 3. 已有空目录中 backup_db 中途失败：清掉半成品库、伴生文件与新建空目录，check 允许重试
+    src3 = make_data(fresh("rb/copy/src/Evo Tracker Data"), games=3)
+    exe3 = fresh("rb/copy/exe")
+    existing_dir = fresh("rb/copy/dst/Evo Tracker Data")
+    (existing_dir / "keep.txt").write_text("user", encoding="utf-8")
+
+    def fail_backup(_src, dest):
+        dest = Path(dest)
+        dest.write_bytes(b"partial-db")
+        dest.with_name(dest.stem + ".db-wal").write_bytes(b"wal")
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with mock.patch.object(data_move_fs, "backup_db", fail_backup):
+        try:
+            data_move.move_files(src3, existing_dir)
+            backup_failed = False
+        except data_move.MoveError:
+            backup_failed = True
+    cleaned_after_fail = (
+        not (existing_dir / "data" / "evo.db").exists()
+        and not (existing_dir / "data" / "evo.db-wal").exists()
+        and not (existing_dir / "data").exists()
+    )
+    checked = data_move.check(existing_dir.parent, src3, exe3)
+    retry_items = data_move.move_files(src3, existing_dir) if checked["existing"] is None else []
+    out["已有目录中 backup_db 中途失败：清掉半成品 evo.db 与伴生文件，check 允许重试并成功"] = (
+        backup_failed
+        and cleaned_after_fail
+        and checked["problem"] is None
+        and checked["existing"] is None
+        and (existing_dir / "keep.txt").read_text(encoding="utf-8") == "user"
+        and "data" in retry_items
+        and games_in(existing_dir) == 3
+    )
+
+    # 4. write_json 与 write_pointers 使用同目录临时文件 + Path.replace，失败清理临时文件
+    adir = fresh("rb/atomic")
+    marker = adir / data_move.MARKER
+    marker.write_text('{"old": 1}', encoding="utf-8")
+    replace_calls = []
+
+    def fail_replace(self, dst):
+        replace_calls.append((self, Path(dst)))
+        raise OSError("replace failed")
+
+    with mock.patch.object(Path, "replace", fail_replace):
+        try:
+            data_move._write_json(marker, {"new": 2})
+            json_failed = False
+        except OSError:
+            json_failed = True
+    out["write_json 原子替换：经同目录临时文件 Path.replace，失败不破坏原文件且清理临时文件"] = (
+        json_failed
+        and len(replace_calls) == 1
+        and replace_calls[0][0].parent == adir
+        and replace_calls[0][0] != marker
+        and replace_calls[0][1] == marker
+        and marker.read_text(encoding="utf-8") == '{"old": 1}'
+        and [p.name for p in adir.iterdir()] == [data_move.MARKER]
+    )
+
+    pexe, plocal = fresh("rb/atomic_ptr/exe"), fresh("rb/atomic_ptr/local")
+    (plocal / "data_location.txt").write_text(old_ptr, encoding="utf-8")
+    ptr_replaces = []
+    real_replace = Path.replace
+
+    def fail_local_replace(self, dst):
+        dst = Path(dst)
+        ptr_replaces.append((self, dst))
+        if dst.parent == plocal:
+            raise OSError("local replace failed")
+        return real_replace(self, dst)
+
+    with mock.patch.object(Path, "replace", fail_local_replace):
+        try:
+            data_move.write_pointers(new_ptr, pexe, plocal)
+            ptr_failed = False
+        except OSError:
+            ptr_failed = True
+    out["write_pointers 原子替换：经同目录临时文件 Path.replace，失败不破坏原文件且清理临时文件"] = (
+        ptr_failed
+        and any(src_p.parent == plocal and src_p != dst_p and dst_p == plocal / "data_location.txt"
+                for src_p, dst_p in ptr_replaces)
+        and (plocal / "data_location.txt").read_text(encoding="utf-8") == old_ptr
+        and not (pexe / "data_location.txt").exists()
+        and not any(p.name.endswith(".tmp") for p in [*pexe.iterdir(), *plocal.iterdir()])
+    )
+    return out
+
+
 def module_split_checks():
     """纯拆分边界契约：data_move_fs 不回导 data_move，共享异常与核心常量一致。"""
     import ast
@@ -709,7 +906,7 @@ def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
     for part in (module_split_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
-                 bad_marker_checks, flow_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
+                 bad_marker_checks, flow_checks, rollback_and_atomic_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
                  program_dir_checks):
         checks.update(part())
     return report(checks)

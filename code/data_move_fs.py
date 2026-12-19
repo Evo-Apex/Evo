@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import account_store
@@ -249,57 +250,143 @@ def verify_moved(src, target, files, *, games_fn=games_count):
             raise MoveError(f"核对时发现文件大小对不上：{rel}")
 
 
-def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_moved):
+def _mkdir_tracked(folder, stop_at, created_dirs):
+    """递归建目录并记录本次新建路径 失败清理时只删新建空目录"""
+    missing = []
+    cur, stop = Path(folder), Path(stop_at)
+    while cur != stop and cur.parent != cur and not cur.exists():
+        missing.append(cur)
+        cur = cur.parent
+    for d in reversed(missing):
+        d.mkdir(exist_ok=True)
+        created_dirs.append(d)
+
+
+def cleanup_target(target, *, created=None, copied=(), created_dirs=()):
+    """清理本次搬迁在 target 中写入的副本、SQLite 伴生文件与新建空目录。"""
+    target = Path(target)
+    if created is not None:
+        shutil.rmtree(created, ignore_errors=True)
+        return
+    for rel in copied:
+        dest = target / rel
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if dest.suffix.lower() == ".db":
+            for suffix in SQLITE_TEMP:
+                try:
+                    dest.with_name(dest.stem + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+    for folder in reversed(created_dirs):
+        try:
+            Path(folder).rmdir()
+        except OSError:
+            pass
+
+
+def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_moved, cleanup=None):
     """把 src 里要搬的东西复制到 target 并核对，返回搬了的顶层项（名字列表，新的 Evo 打开后据此删旧的）。
     出错就删掉这次复制的、建的，抛出 MoveError。progress(已复制, 一共)：字节数。"""
     src, target = Path(src), Path(target)
     files, total = collect_files(src)
     created = topmost_missing(target)  # 这次要新建的最上面一层文件夹（出错时连它一起删掉）；target 已经有了就是 None
-    copied = []
+    copied, created_dirs = [], []
+    if cleanup is not None:
+        cleanup.clear()
+        cleanup.update(created=created, copied=copied, created_dirs=created_dirs)
     try:
         target.mkdir(parents=True, exist_ok=True)
         done = 0
         for rel in files:
             dest = target / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_tracked(dest.parent, target, created_dirs)
+            copied.append(rel)  # 复制前先登记 失败时可清掉半成品与伴生文件
             if _is_evo_db(rel):
                 backup_db(src / rel, dest)
                 done += (src / rel).stat().st_size
             else:
                 done = copy_file(src / rel, dest, done, total, progress)
-            copied.append(rel)
             if progress:
                 progress(done, total)
         if on_verify:
             on_verify()
         verify_fn(src, target, files)
     except Exception as e:
-        if created is not None:
-            shutil.rmtree(created, ignore_errors=True)
-        else:
-            for rel in copied:
-                (target / rel).unlink(missing_ok=True)
+        cleanup_target(target, created=created, copied=copied, created_dirs=created_dirs)
         if isinstance(e, MoveError):
             raise
         raise MoveError(f"复制时出错：{e}") from e
     return sorted({rel.parts[0] for rel in files})
 
 
+_UNREADABLE = object()
+
+
+def _snapshot_file(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNREADABLE
+
+
+def snapshot_pointers(exe_dir, local_dir):
+    """记录程序目录与本地目录指路文件改前状态，供失败回滚恢复。"""
+    exe_pointer = Path(exe_dir) / paths.POINTER_NAME
+    local_pointer = Path(local_dir) / paths.POINTER_NAME
+    return {
+        "exe": (exe_pointer, _snapshot_file(exe_pointer)),
+        "local": (local_pointer, _snapshot_file(local_pointer)),
+    }
+
+
+def restore_pointers(snapshot):
+    """按改前快照恢复指路文件，原先不存在则删除。"""
+    if not snapshot:
+        return
+    for key in ("exe", "local"):
+        entry = snapshot.get(key)
+        if not entry:
+            continue
+        path, content = entry
+        if content is _UNREADABLE:
+            continue
+        try:
+            if content is None:
+                Path(path).unlink(missing_ok=True)
+            else:
+                write_text_atomic(path, content)
+        except OSError:
+            pass
+
+
 def write_pointers(target, exe_dir, local_dir):
     """改指路文件：Evo.exe 旁边的 data_location.txt（程序文件夹写不进去就算了），和 %LOCALAPPDATA%\\Evo 里的那份
     （数据搬回 C 盘默认位置时删掉它）。见 paths.py。"""
     exe_dir, local_dir = Path(exe_dir), Path(local_dir)
+    exe_pointer = exe_dir / paths.POINTER_NAME
+    local_pointer = local_dir / paths.POINTER_NAME
+    snapshot = snapshot_pointers(exe_dir, local_dir)
     text = f"{Path(target)}\n"
+    exe_written = False
     try:
-        (exe_dir / paths.POINTER_NAME).write_text(text, encoding="utf-8")
+        write_text_atomic(exe_pointer, text)
+        exe_written = True
     except OSError:
         pass
-    local = local_dir / paths.POINTER_NAME
-    if Path(target).resolve() == local_dir.resolve():
-        local.unlink(missing_ok=True)
-    else:
-        local_dir.mkdir(parents=True, exist_ok=True)
-        local.write_text(text, encoding="utf-8")
+    try:
+        if Path(target).resolve() == local_dir.resolve():
+            local_pointer.unlink(missing_ok=True)
+        else:
+            write_text_atomic(local_pointer, text)
+    except BaseException:
+        if exe_written:
+            restore_pointers({"exe": snapshot["exe"]})
+        raise
 
 
 def on_network(source):
@@ -398,5 +485,21 @@ def read_json(path):
         return None
 
 
+def write_text_atomic(path, text):
+    """先写同目录临时文件再原子替换，失败时清理临时文件。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def write_json(path, data):
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
