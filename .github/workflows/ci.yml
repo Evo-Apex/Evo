@@ -29,6 +29,7 @@ jobs:
   server-tests:
     name: Server Worker Tests (Node)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,6 +90,7 @@ jobs:
           )
           all_runners = entrypoints + other_tests
           print(f"Running {len(all_runners)} server test entrypoints (covering all {len(list(root.glob('server/*/test*.mjs')))} server/*/test*.mjs files):")
+          failed = []
           for runner in all_runners:
               rel = runner.as_posix()
               print(f"\n==> node {rel}", flush=True)
@@ -100,18 +102,27 @@ jobs:
               if proc.returncode != 0:
                   print(f"FAILED: {rel} (exit {proc.returncode})", file=sys.stderr)
                   combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-20:]
-                  pathlib.Path("ci-report-server.json").write_text(
-                      json.dumps({
-                          "job": "server-tests",
-                          "name": "Server Worker Tests (Node)",
-                          "status": "failed",
-                          "summary": f"{rel} 失败（退出码 {proc.returncode}）",
-                          "duration_sec": round(time.monotonic() - t0, 1),
-                          "details": [f"[失败] {rel}（退出码 {proc.returncode}）：\n" + "\n".join(combined)],
-                      }, ensure_ascii=False, indent=2),
-                      encoding="utf-8",
-                  )
-                  sys.exit(proc.returncode)
+                  failed.append((rel, proc.returncode, combined))
+          if failed:
+              failed_names = ", ".join(rel for rel, _, _ in failed)
+              summary = f"{len(failed)}/{len(all_runners)} 个服务端测试入口失败：{failed_names}"
+              details = [
+                  f"[失败] {rel}（退出码 {rc}）：\n" + "\n".join(tail)
+                  for rel, rc, tail in failed
+              ]
+              print(f"\nServer tests finished with {len(failed)} failure(s): {failed_names}", file=sys.stderr)
+              pathlib.Path("ci-report-server.json").write_text(
+                  json.dumps({
+                      "job": "server-tests",
+                      "name": "Server Worker Tests (Node)",
+                      "status": "failed",
+                      "summary": summary,
+                      "duration_sec": round(time.monotonic() - t0, 1),
+                      "details": details,
+                  }, ensure_ascii=False, indent=2),
+                  encoding="utf-8",
+              )
+              sys.exit(1)
           print("\nAll server test suites passed.")
           pathlib.Path("ci-report-server.json").write_text(
               json.dumps({
@@ -177,6 +188,7 @@ jobs:
   repo-hygiene:
     name: Repo Hygiene & Static Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Record job start time
         run: echo "CI_JOB_START=$(date +%s)" >> "$GITHUB_ENV"

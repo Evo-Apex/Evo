@@ -1,0 +1,24 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: Ruff check (staged Python files)
+        entry: ruff check --no-cache
+        language: system
+        types: [python]
+        files: ^(code|tools|tests|\.github/scripts)/
+      - id: evo-code-no-tests
+        name: Check code/ never imports tests/
+        entry: python -X utf8 .github/scripts/ci_checks.py code-no-tests
+        language: python
+        pass_filenames: false
+      - id: evo-tester-isolation
+        name: Check evo_tester isolation
+        entry: python -X utf8 .github/scripts/ci_checks.py tester-isolation
+        language: python
+        pass_filenames: false
+      - id: evo-supply-chain
+        name: Check supply-chain risks
+        entry: python -X utf8 .github/scripts/ci_checks.py supply-chain
+        language: python
+        pass_filenames: false
