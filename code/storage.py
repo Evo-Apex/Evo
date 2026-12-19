@@ -14,6 +14,7 @@ import argparse
 import csv
 import functools
 import itertools
+import json
 import logging
 import os
 import re
@@ -385,8 +386,8 @@ def recent_matches(conn, limit=20):
 
 
 def _where(mode=None, only_review=False, legend=None, names=None, between=None, account_id=None,
-           *, map_name=None, exclude_note=None, favorites_only=False):
-    """拼 SQL WHERE 条件 account_id 优先于 names 确保同名不同平台账号互不串，同时支持地图、备注和收藏过滤"""
+           *, map_name=None, exclude_note=None, favorites_only=False, match_ids=None):
+    """拼 SQL WHERE 条件 account_id 优先于 names 确保同名不同平台账号互不串，同时支持地图、备注、收藏和指定局号过滤"""
     clauses, params = [], []
     if between is not None:
         clauses.append("ended_at >= ?")
@@ -408,6 +409,11 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None, 
         clauses.append("needs_review = 1")
     if favorites_only:
         clauses.append("favorite = 1")
+    if match_ids is not None:
+        ids = list(match_ids)
+        # 一个 JSON 参数交给 SQLite 的 json_each 展开：缺分局很多时也不会撞上 SQL 变量个数上限，空数组自然是空结果。
+        clauses.append("matches.match_id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(ids))
     if legend:
         clauses.append("legend = ?")
         params.append(legend)
@@ -421,10 +427,10 @@ def _where(mode=None, only_review=False, legend=None, names=None, between=None, 
 
 
 def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, offset=0, names=None, between=None,
-                  account_id=None, *, map_name=None, exclude_note=None, favorites_only=False):
+                  account_id=None, *, map_name=None, exclude_note=None, favorites_only=False, match_ids=None):
     """按条件查询最新的局 返回当前页与总局数"""
     where, params = _where(mode, only_review, legend, names, between, account_id=account_id,
-                           map_name=map_name, exclude_note=exclude_note, favorites_only=favorites_only)
+                           map_name=map_name, exclude_note=exclude_note, favorites_only=favorites_only, match_ids=match_ids)
     rows = conn.execute(
         f"SELECT * FROM matches{where} ORDER BY ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
@@ -434,10 +440,10 @@ def query_matches(conn, mode=None, only_review=False, legend=None, limit=20, off
 
 
 def match_index(conn, match_id, mode=None, only_review=False, legend=None, names=None, between=None, account_id=None,
-                *, map_name=None, exclude_note=None, favorites_only=False):
+                *, map_name=None, exclude_note=None, favorites_only=False, match_ids=None):
     """查询这一局在同条件列表里排第几 不在结果里返回 None"""
     where, params = _where(mode, only_review, legend, names, between, account_id=account_id,
-                           map_name=map_name, exclude_note=exclude_note, favorites_only=favorites_only)
+                           map_name=map_name, exclude_note=exclude_note, favorites_only=favorites_only, match_ids=match_ids)
     row = conn.execute(
         f"SELECT pos FROM ("
         f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY ended_at DESC, match_id DESC) - 1 AS pos"
@@ -480,15 +486,36 @@ def get_match(conn, match_id):
     return conn.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
 
 
-def update_match(conn, match_id, fields):
-    """修改一局的若干列。fields 是字典，键必须是列名。"""
+def _update_match_row(conn, match_id, fields):
+    """在调用方的事务里更新一局（不提交、不碰缓存）；没有可写列时返回 False。"""
     data = {k: v for k, v in fields.items() if k in COLUMNS and k != "match_id"}
     if not data:
-        return
+        return False
     sets = ", ".join(f"{k} = ?" for k in data)
     conn.execute(f"UPDATE matches SET {sets} WHERE match_id = ?", [*data.values(), match_id])
-    conn.commit()
-    game_accounts.invalidate_cache()
+    return True
+
+
+def update_match(conn, match_id, fields):
+    """修改一局的若干列。fields 是字典，键必须是列名。"""
+    if _update_match_row(conn, match_id, fields):
+        conn.commit()
+        game_accounts.invalidate_cache()
+
+
+def update_matches(conn, updates):
+    """在同一个事务里修改多局；updates 是 [(match_id, fields), ...]。任一局失败全部回滚，成功提交后只清一次缓存。"""
+    changed = False
+    try:
+        for match_id, fields in updates:
+            changed = _update_match_row(conn, match_id, fields) or changed
+        if changed:
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    if changed:
+        game_accounts.invalidate_cache()
 
 
 def delete_match(conn, match_id):

@@ -18,6 +18,18 @@
 </a>
 {% endif %}
 
+{% if (estimate_count or accepted_estimate_count) and not only_review %}
+<div class="banner-estimate" id="rp-estimate-banner" role="note">
+  {% if estimate_count %}<span class="rp-est rp-est-demo" aria-hidden="true"><span class="rp-est-value">≈ {{ estimate_total_text }}</span><span class="rp-est-tag">待接受 · {{ estimate_count }} 局</span></span>{% else %}<span class="rp-est rp-est-demo" aria-hidden="true"><span class="rp-est-value">{{ accepted_estimate_total_text }}</span><span class="rp-est-tag">已接受 · {{ accepted_estimate_count }} 局</span></span>{% endif %}
+  <span class="grow">
+    <span class="rp-est-summary">{% if accepted_estimate_count %}<strong>已接受 {{ accepted_estimate_count }} 局，合计 {{ accepted_estimate_total_text }} RP。</strong> {% endif %}{% if estimate_count %}还有 {{ estimate_count }} 局缺实测 RP，待接受的推算合计 <strong>≈ {{ estimate_total_text }} RP</strong>。{% else %}当前没有待接受的缺失 RP 推算。{% endif %}</span>
+    {% if estimate_count %}<span class="rp-est-caveat">带 <strong>≈</strong> 的是本机按计分规则和前后总分推算的参考值，<strong>不是实测；未接受前不计入 RP 合计和统计</strong>。</span>{% endif %}
+  </span>
+  {% if page_estimate_count %}<button type="button" class="btn rp-pick-entry" id="rp-pick-toggle" aria-pressed="false">接受推算</button>{% endif %}
+  <button type="button" class="btn rp-banner-dismiss" id="rp-banner-dismiss" title="关闭这条推算提示，之后可在筛选栏右边重新显示" aria-label="忽略并关闭推算提示">忽略</button>
+</div>
+{% endif %}
+
 <div class="filters">
   {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、只看收藏时看全部，点开别的赛季的一局时看那个赛季，见 match_range）。
      默认看全部时（every_season），"本赛季"也要写进网址，不然点了还是全部 #}
@@ -77,6 +89,10 @@
       <input type="checkbox" name="favorites" value="1" {{ 'checked' if favorites_only }} onchange="this.form.submit()">
       <span>只看收藏</span>
     </label>
+    <label class="check">
+      <input type="checkbox" name="estimated" value="1" {{ 'checked' if only_estimated }} onchange="this.form.submit()">
+      <span>只看推算</span>
+    </label>
     {% if map_filter or stats_only %}
     <label class="check">
       <input type="checkbox" name="stats" value="1" {{ 'checked' if stats_only }} onchange="this.form.submit()">
@@ -87,6 +103,9 @@
 
   {# 导出的总是全部对局（每局有 player_name 列，可以自己按账号筛选）；分账号显示时写明，免得以为只导出这个账号 #}
   <div class="filters-end push-right">
+  {% if (estimate_count or accepted_estimate_count) and not only_review %}
+  <button type="button" class="btn rp-banner-reopen" id="rp-banner-reopen" hidden>显示推算提示</button>
+  {% endif %}
   <a class="btn btn-icon" href="{{ url_for('data.export') }}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
@@ -94,6 +113,18 @@
   {{ page_refresh('刷新战绩') }}
   </div>
 </div>
+
+{% if page_estimate_count %}
+<form method="post" action="{{ url_for('accept_rp_estimates_batch') }}" class="rp-batch-bar" id="rp-batch-form" hidden>
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="next" value="{{ request.full_path }}">
+  <label class="rp-batch-check"><input type="checkbox" id="rp-batch-all"><span>全选本页 {{ page_estimate_count }} 个 ≈</span></label>
+  <button type="button" class="btn rp-batch-high" id="rp-batch-high">只选高置信</button>
+  <span class="rp-batch-count" id="rp-batch-count" aria-live="polite">已选 0 局</span>
+  <button type="submit" class="btn btn-primary rp-batch-submit" id="rp-batch-submit" disabled>确认接受所选</button>
+  <span class="rp-batch-note">勾选后一起确认；只写入选中的局，来源记为“采纳推算”，已计入统计后仍可在详情表单修改。</span>
+</form>
+{% endif %}
 
 <div class="card table-wrap">
 <table class="matches">
@@ -118,7 +149,7 @@
     <tr class="cal-row" title="两次回大厅之间，段位分数的实际变化和 Evo 记下的各局 RP 加起来差的分数（可能是某局 RP 读错、没开 Evo 时打过、升段奖励或降段保护）。不算进 RP 合计">
       <td class="first"><span class="badge cal">校准</span></td>
       <td class="muted">{{ r.time }}</td>
-      <td colspan="6"><span class="cal-title">校准分数</span></td>
+      <td colspan="6"><span class="cal-title">校准分数</span>{% if r.estimate_covered %}<span class="cal-est-note">本段缺实测局的差额已由 ≈ 推算解释（只是参考，不计入实测）</span>{% endif %}</td>
       <td class="right num last rp-{{ r.rp_class }}">{{ r.rp }}</td>
     </tr>
     {% else %}
@@ -138,7 +169,9 @@
       <td class="right num">{{ r.kda }}</td>
       <td class="right num">{{ r.damage }}</td>
       <td class="right num">{{ r.survival }}</td>
-      <td class="right num last rp-{{ r.rp_class }}">{{ r.rp }}</td>
+      <td class="right num last rp-{{ r.rp_class }}">
+        {% if r.rp_estimate %}<span class="rp-pick"><input type="checkbox" name="match_id" value="{{ r.id }}" form="rp-batch-form" data-confidence="{{ r.rp_estimate.confidence }}" aria-label="选择第 {{ r.id }} 号对局的 ≈ 推算（{{ r.rp_estimate.confidence_label }}置信）"><span class="rp-est rp-est-{{ r.rp_estimate.confidence }}" title="{{ r.rp_estimate.title }}"><span class="rp-est-value">{{ r.rp_estimate.value }}</span><span class="rp-est-tag">推算 · {{ r.rp_estimate.confidence_label }}</span></span></span>{% else %}{{ r.rp }}{% endif %}
+      </td>
     </tr>
     {% if is_open %}
     {# 两名队友：列和表头对齐，左边一条连接线表示属于上面这一局（名字悬停时显示 ID） #}
@@ -192,6 +225,23 @@
             {% endif %}
             {% if r.review_note %}<div class="note">{{ r.review_note }}</div>{% endif %}
             <div class="note">玩家名 {{ r.player_name }} · 老板分 {{ r.participation }} · 小队总击杀 {{ r.squad_kills }} · 急救 {{ r.revives }} · 重生 {{ r.respawns }}{% if r.rp_source %} · RP 来自{{ r.rp_source }}{% endif %}{% if r.map_from_rotation %} · 地图按当时的轮换补上{% endif %}</div>
+            {% if r.rp_estimate %}
+            <div class="rp-est-detail rp-est-detail-{{ r.rp_estimate.confidence }}" role="note">
+              <div class="rp-est-detail-head">
+                <span class="rp-est-detail-title">RP 推算参考</span>
+                <span class="rp-est-detail-value">{{ r.rp_estimate.value }}</span>
+                <span class="rp-est-detail-conf">置信度：{{ r.rp_estimate.confidence_label }}</span>
+              </div>
+              <div class="rp-est-detail-reason">{{ r.rp_estimate.reason }}</div>
+              <div class="rp-est-detail-foot">只是本机规则推算，不是游戏实测，未采纳前不计入 RP 合计和统计。忽略则保持为空，也可以在上方表单手动填写。</div>
+              <form method="post" action="{{ url_for('accept_rp_estimate', match_id=r.id) }}" class="rp-est-accept">
+                <input type="hidden" name="token" value="{{ token }}">
+                <input type="hidden" name="next" value="{{ request.full_path }}">
+                <button type="submit" class="btn rp-est-accept-btn">采纳这个推算（{{ r.rp_estimate.confidence_label }}置信）</button>
+                <span class="rp-est-accept-hint">采纳后写入正式 RP（来源：采纳推算）并计入 RP 合计；之后仍可在表单里修改。</span>
+              </form>
+            </div>
+            {% endif %}
           </div>
 
           <div class="edit">
@@ -282,7 +332,7 @@
   {% else %}
     <tr><td colspan="9" class="empty">
       {%- if favorites_only %}没有符合条件的收藏对局
-      {%- elif mode or legend or only_review or map_filter or stats_only %}没有符合条件的对局
+{%- elif mode or legend or only_review or only_estimated or map_filter or stats_only %}没有符合条件的对局
       {%- elif range_key != 'all' %}<div class="range-empty">{{ range_empty_text('matches') }}</div>
       {%- else %}Evo 当前还没有任何对局记录。{% endif -%}
     </td></tr>
@@ -441,6 +491,73 @@
   document.querySelectorAll("button[data-favorite]").forEach(function (btn) {
     btn.addEventListener("click", function () { changeMatchFavorite(btn, false); });
   });
+  // 接受 ≈ 推算：默认收起勾选框和工具栏；点“接受推算”才进入选择模式。只勾当前页的局，未选时确认按钮禁用。
+  (function () {
+    var batch = document.getElementById("rp-batch-form");
+    if (!batch) return;
+    var toggle = document.getElementById("rp-pick-toggle");
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('input[name="match_id"][form="rp-batch-form"]'));
+    var all = document.getElementById("rp-batch-all");
+    var high = document.getElementById("rp-batch-high");
+    var count = document.getElementById("rp-batch-count");
+    var submit = document.getElementById("rp-batch-submit");
+    function refreshSelection() {
+      var picked = boxes.filter(function (box) { return box.checked; }).length;
+      count.textContent = "已选 " + picked + " 局";
+      submit.disabled = picked === 0;
+      submit.textContent = picked ? "确认接受所选（" + picked + " 局）" : "确认接受所选";
+      all.checked = picked > 0 && picked === boxes.length;
+      all.indeterminate = picked > 0 && picked < boxes.length;
+    }
+    function setPicking(on) {
+      document.body.classList.toggle("rp-picking", on);
+      batch.hidden = !on;
+      if (toggle) {
+        toggle.textContent = on ? "退出选择" : "接受推算";
+        toggle.setAttribute("aria-pressed", on ? "true" : "false");
+      }
+      if (!on) boxes.forEach(function (box) { box.checked = false; });
+      refreshSelection();
+    }
+    if (toggle) toggle.addEventListener("click", function () { setPicking(batch.hidden); });
+    boxes.forEach(function (box) { box.addEventListener("change", refreshSelection); });
+    all.addEventListener("change", function () {
+      boxes.forEach(function (box) { box.checked = all.checked; });
+      refreshSelection();
+    });
+    high.addEventListener("click", function () {
+      boxes.forEach(function (box) { box.checked = box.dataset.confidence === "high"; });
+      refreshSelection();
+    });
+    refreshSelection();
+  })();
+  // 蓝色推算提示可忽略：只在本机浏览器记住选择，不写战绩库；筛选栏右边保留一个小入口随时重新显示。
+  (function () {
+    var banner = document.getElementById("rp-estimate-banner");
+    var dismiss = document.getElementById("rp-banner-dismiss");
+    var reopen = document.getElementById("rp-banner-reopen");
+    if (!banner || !dismiss || !reopen) return;
+    var KEY = "evo-rp-estimate-banner-off";
+    function setBannerHidden(hidden, remember) {
+      if (hidden && document.body.classList.contains("rp-picking")) {
+        var toggle = document.getElementById("rp-pick-toggle");
+        if (toggle) toggle.click();  // 收起批量选择并清空勾选，避免留下悬空的工具栏
+      }
+      banner.hidden = hidden;
+      reopen.hidden = !hidden;
+      if (remember) {
+        try {
+          if (hidden) localStorage.setItem(KEY, "1");
+          else localStorage.removeItem(KEY);
+        } catch (e) {}  // 隐私模式等存不了时，至少这次打开有效
+      }
+    }
+    try {
+      if (localStorage.getItem(KEY) === "1") setBannerHidden(true, false);
+    } catch (e) {}
+    dismiss.addEventListener("click", function () { setBannerHidden(true, true); reopen.focus(); });
+    reopen.addEventListener("click", function () { setBannerHidden(false, true); dismiss.focus(); });
+  })();
   // 点整行也能展开/收起（点到行里的链接、按钮、输入框时除外）
   document.querySelectorAll("tr.row[data-href]").forEach(function (tr) {
     tr.addEventListener("click", function (e) {
