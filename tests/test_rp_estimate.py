@@ -4,6 +4,9 @@ from contextlib import closing
 import copy
 from datetime import datetime, timedelta, timezone
 import re
+import sqlite3
+import unittest
+from unittest import mock
 
 from _bootstrap import panel_css
 from fake_game import report
@@ -140,6 +143,67 @@ def phase_checks():
         "分阶段：连续前五次数跨边界延续，奖励金额取各自阶段的表": (
             [streak[i][0] for i in range(1, 7)] == [1, 2, 3, 4, 5, 0] and [streak[i][1] for i in range(1, 7)] == [0, 10, 20, 300, 400, 0]),
     }
+
+
+def optimization_checks():
+    """自动审查的可选优化：推算缓存按库变更失效、超多局号参数、批量事务回滚/一次提交、数据库错误有日志。"""
+    path = storage.DB_PATH.parent / "rp_estimate_cache.db"
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            (path.parent / (path.name + suffix)).unlink()
+        except FileNotFoundError:
+            pass
+    ids, wildcard = build_fixture(path)
+    rp_estimate.clear_estimate_cache()
+    with closing(storage.connect(path)) as conn:
+        stamp = storage.game_accounts.db_change_stamp(conn)
+        with mock.patch.object(rp_estimate, "estimate_missing", wraps=rp_estimate.estimate_missing) as spy:
+            one = rp_estimate.estimate_bundle_cached(conn)
+            two = rp_estimate.estimate_bundle_cached(conn)
+            pop_id = next(iter(two[0]))
+            two[0].pop(pop_id)
+            three = rp_estimate.estimate_bundle_cached(conn)
+            hit_calls, hit_keys = spy.call_count, (len(one[0]), one[1], one[2], len(three[0]))
+            storage.update_match(conn, ids[1], {"rp_delta": 82, "rp_source": "采纳推算", "edited": "rp_delta"})
+            four = rp_estimate.estimate_bundle_cached(conn)
+            miss_calls = spy.call_count
+        cache_ok = (stamp is not None and hit_calls == 1 and hit_keys == (6, 0, 0, 6)
+                    and miss_calls == 2 and ids[1] not in four[0] and len(four[0]) == 5 and four[1:] == (1, 82))
+
+        many_ids = list(ids) + list(range(1000, 6000))
+        where, params = storage._where(match_ids=many_ids)
+        big_rows, big_total = storage.query_matches(conn, limit=50, match_ids=many_ids)
+        checks = {"优化：相同数据库版本直接复用推算快照，返回值是拷贝；写库后立刻失效重算": cache_ok}
+        checks["优化：5006个局号只占一个JSON参数，超过旧999变量上限仍查对6局"] = (
+            "json_each" in where and len(params) == 1 and big_total == 6 and len(big_rows) == 6)
+
+        conn.execute(f"CREATE TEMP TRIGGER rp_fail_second BEFORE UPDATE ON matches WHEN NEW.match_id = {int(ids[1])} BEGIN SELECT RAISE(ABORT, 'rollback-test'); END")
+        raised = False
+        try:
+            storage.update_matches(conn, [(ids[0], {"damage": 111}), (ids[1], {"damage": 222})])
+        except sqlite3.IntegrityError as e:
+            raised = "rollback-test" in str(e)
+        conn.execute("DROP TRIGGER rp_fail_second")
+        rolled = (storage.get_match(conn, ids[0])["damage"], storage.get_match(conn, ids[1])["damage"])
+        with mock.patch.object(storage.game_accounts, "invalidate_cache", wraps=storage.game_accounts.invalidate_cache) as invalid:
+            storage.update_matches(conn, [(ids[0], {"damage": 111}), (ids[1], {"damage": 222})])
+            invalid_calls = invalid.call_count
+        checks["优化：批量更新第二局失败时第一局也回滚，数据保持500/500"] = raised and rolled == (500, 500)
+        checks["优化：批量成功只清一次缓存，两局同时提交"] = invalid_calls == 1 and (
+            storage.get_match(conn, ids[0])["damage"], storage.get_match(conn, ids[1])["damage"]) == (111, 222)
+    with closing(storage.connect(path)) as conn:
+        checks["优化：批量更新重开连接后仍读到两局的新值"] = (
+            storage.get_match(conn, ids[0])["damage"], storage.get_match(conn, ids[1])["damage"]) == (111, 222)
+    panel_app.app.config.update(DB=path, TESTING=True)
+    client = panel_app.app.test_client()
+    with mock.patch.object(rp_estimate, "estimate_bundle_cached", side_effect=sqlite3.OperationalError("test boom")):
+        with unittest.TestCase().assertLogs("evo", level="ERROR") as caught:
+            reply = client.get("/matches?range=all")
+    page = reply.get_data(as_text=True)
+    checks["优化：推算读取遇 sqlite 错误仍返回200显示实测，并写 ERROR 日志含异常"] = (
+        reply.status_code == 200 and f'id="m{ids[0]}"' in page and 'class="banner-estimate"' not in page
+        and any("推算缺失 RP 参考值失败" in line and "OperationalError: test boom" in line for line in caught.output))
+    return checks
 
 
 def main():
@@ -328,6 +392,7 @@ def main():
         overshoot.status_code == 302 and "estimated=1" in overshoot.headers.get("Location", "")
         and "page=1" in overshoot.headers.get("Location", "") and "page=2" not in overshoot.headers.get("Location", ""))
     checks.update(phase_checks())
+    checks.update(optimization_checks())
     return report(checks)
 
 

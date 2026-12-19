@@ -28,6 +28,7 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
+import threading
 
 from paths import CONFIG_DIR
 
@@ -35,6 +36,11 @@ RULES_FILE = CONFIG_DIR / "rp_rules.json"
 CONFIDENCE_LABELS = {"high": "高", "medium": "中", "low": "低"}
 ADOPTED_SOURCE = "采纳推算"  # 玩家在战绩页点“采纳”后写进 matches.rp_source 的来源，和自动推算/游戏实测区分
 _RULES = None
+_RULES_STAMP = None
+_RULES_LOCK = threading.Lock()
+_ESTIMATE_CACHE = {}
+_ESTIMATE_LOCK = threading.Lock()
+_ESTIMATE_MAX = 8
 
 
 _PHASE_FIELDS = ("placement", "kill", "entry_fee", "top5_streak", "full_value_limit", "hud_trust_gap", "residual_cap")
@@ -91,10 +97,15 @@ def load_rules(path=None):
 
 
 def rules():
-    global _RULES
-    if _RULES is None:
-        _RULES = load_rules()
-    return _RULES
+    """当前规则（按配置文件 mtime/大小失效）；配置写坏时抛错，由调用方决定回到无推算。"""
+    global _RULES, _RULES_STAMP
+    st = RULES_FILE.stat()
+    stamp = (str(RULES_FILE), st.st_mtime_ns, st.st_size)
+    with _RULES_LOCK:
+        if _RULES is None or _RULES_STAMP != stamp:
+            table = load_rules()  # 先成功解析再替换，热更新出错不会把旧缓存换成半成品
+            _RULES, _RULES_STAMP = table, stamp
+        return _RULES
 
 
 def _local(utc_text):
@@ -473,3 +484,39 @@ def estimate_missing(conn, account_id=None, table=None):
                                 hud_at_death=md["atd"], adjustment=md["adj"], reason=reason, season=str(key),
                                 ended_at=m.get("ended_at") or "", phase=active["id"], rule_label=active["label"])
     return out
+
+
+def clear_estimate_cache():
+    """清空本进程的推算缓存（测试或诊断用；平时靠库变更指纹和配置戳自动失效）。"""
+    with _ESTIMATE_LOCK:
+        _ESTIMATE_CACHE.clear()
+
+
+def estimate_bundle_cached(conn, account_id=None):
+    """战绩页用：返回 (待接受推算 dict, 已接受局数, 已接受合计)，按数据库和配置版本缓存。
+
+    缓存键是 storage 同款的只读指纹：连接/文件路径、库头变更计数、文件mtime/大小、schema/data_version、
+    game_accounts 缓存代次、账号、规则文件mtime/大小。本进程写库后 invalidate_cache 会换 epoch；
+    其它进程写库后文件指纹变化；WAL/事务中拿不到可信指纹时不缓存，照常现算，避免读到旧值。
+    缓存只存本进程内存，不写库；返回浅拷贝，调用方可安全地只读/增加自己的派生字段。
+    """
+    global _RULES_STAMP
+    table = rules()
+    with _RULES_LOCK:
+        rules_stamp = _RULES_STAMP
+    import game_accounts  # 延迟导入：仅面板缓存需要，公式单测/CLI 仍可独立使用
+    stamp = game_accounts.db_change_stamp(conn)
+    key = (stamp, account_id, rules_stamp) if stamp is not None else None
+    if key is not None:
+        with _ESTIMATE_LOCK:
+            hit = _ESTIMATE_CACHE.get(key)
+        if hit is not None:
+            return dict(hit[0]), hit[1], hit[2]
+    estimates = estimate_missing(conn, account_id=account_id, table=table)
+    accepted_count, accepted_total = adopted_summary(conn, account_id=account_id)
+    if key is not None and game_accounts.db_change_stamp(conn) == stamp:
+        with _ESTIMATE_LOCK:
+            while len(_ESTIMATE_CACHE) >= _ESTIMATE_MAX:
+                _ESTIMATE_CACHE.pop(next(iter(_ESTIMATE_CACHE)))
+            _ESTIMATE_CACHE[key] = (dict(estimates), accepted_count, accepted_total)
+    return estimates, accepted_count, accepted_total

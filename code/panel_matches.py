@@ -3,7 +3,9 @@
 """
 
 import json
+import logging
 import math
+import sqlite3
 from urllib.parse import parse_qsl, urlencode
 
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
@@ -23,6 +25,7 @@ from paths import CONFIG_DIR, data_absolute, in_captures
 from post_match import QUIT_EARLY_NOTE, SOURCE_ROTATION
 
 routes = Routes()  # panel_app 里 routes.register(app)
+log = logging.getLogger("evo")
 
 
 PER_PAGE = 20
@@ -145,10 +148,11 @@ def matches():
     accepted_estimate_count = accepted_estimate_total = 0
     if mode in (None, "ranked"):
         try:
-            estimates = rp_estimate.estimate_missing(db(), account_id=acct_id)
-            accepted_estimate_count, accepted_estimate_total = rp_estimate.adopted_summary(db(), account_id=acct_id)
-        except (OSError, ValueError, KeyError, TypeError):
-            estimates = {}  # 规则配置缺失/写坏时，战绩页照常显示实测值
+            estimates, accepted_estimate_count, accepted_estimate_total = rp_estimate.estimate_bundle_cached(db(), account_id=acct_id)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            # 规则配置缺失/写坏，或读取 readings/大厅等数据库出错：记日志，战绩页照常显示实测值。
+            log.exception("战绩页：推算缺失 RP 参考值失败，本次只显示实测数据")
+            estimates = {}
     if only_estimated:
         filters["match_ids"] = tuple(estimates)
     if open_id is not None and not explicit_page:
@@ -313,10 +317,15 @@ def match_favorite(match_id):
     return {"warning": None, **result}
 
 
-def _adopt_rp_estimate(row, est):
-    """把一局玩家确认的推算写入 matches（只动 RP 三项），调用方负责确认 row.rp_delta 为空、est 来自当前数据。"""
+def _adopted_rp_fields(row, est):
+    """玩家确认的推算要写入的三项（只动 RP），调用方负责确认 row.rp_delta 为空、est 来自当前数据。"""
     edited = {f for f in (row["edited"] or "").split(",") if f} | {"rp_delta"}
-    storage.update_match(db(), row["match_id"], {"rp_delta": est.value, "rp_source": rp_estimate.ADOPTED_SOURCE, "edited": ",".join(sorted(edited))})
+    return {"rp_delta": est.value, "rp_source": rp_estimate.ADOPTED_SOURCE, "edited": ",".join(sorted(edited))}
+
+
+def _adopt_rp_estimate(row, est):
+    """把一局玩家确认的推算写入 matches（只动 RP 三项）；单局用一个短事务。"""
+    storage.update_match(db(), row["match_id"], _adopted_rp_fields(row, est))
 
 
 @routes.post("/matches/<int:match_id>/accept-rp-estimate")
@@ -368,7 +377,7 @@ def accept_rp_estimates_batch():
     if len(ids) > 200:
         abort(400)
     estimates = rp_estimate.estimate_missing(db(), account_id=account_view()["account_id"])
-    accepted, skipped = [], {}
+    accepted, skipped, updates = [], {}, []
     for mid in ids:
         row = storage.get_match(db(), mid)
         if row is None or not match_visible(row):
@@ -381,8 +390,10 @@ def accept_rp_estimates_batch():
         elif (est := estimates.get(mid)) is None or est.value is None:
             skipped["没有可用推算"] = skipped.get("没有可用推算", 0) + 1
         else:
-            _adopt_rp_estimate(row, est)
+            updates.append((row["match_id"], _adopted_rp_fields(row, est)))
             accepted.append(est)
+    if updates:
+        storage.update_matches(db(), updates)  # 所有勾选的合格局同一事务：要么全写入，要么全部回滚
     skipped_text = "、".join(f"{name} {count} 局" for name, count in skipped.items())
     if not accepted:
         flash("没有采纳任何局：" + skipped_text, "error")
