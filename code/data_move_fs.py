@@ -201,10 +201,15 @@ def copy_file(src, dest, done, total, progress, *, on_create=None):
     return done
 
 
-def backup_db(src, dest):
+def backup_db(src, dest, *, exclusive=False, on_create=None):
     """数据库用 SQLite 自己的备份功能复制：就算面板这时正在读，复制出来的也是完整的一份。"""
     source = sqlite3.connect(src)
     try:
+        if exclusive:
+            with open(dest, "xb"):  # 独占新建 防止在存在性检查与打开目标之间覆盖已有库
+                pass
+            if on_create:
+                on_create()
         copy = sqlite3.connect(dest)
         try:
             source.backup(copy)
@@ -294,8 +299,13 @@ def _mkdir_tracked(folder, stop_at, created_dirs):
         missing.append(cur)
         cur = cur.parent
     for d in reversed(missing):
-        d.mkdir(exist_ok=True)
-        created_dirs.append(d)
+        try:
+            d.mkdir()
+        except FileExistsError:
+            if not d.is_dir():
+                raise
+        else:
+            created_dirs.append(d)
 
 
 def cleanup_target(target, *, created=None, copied=(), created_dirs=()):
@@ -343,18 +353,20 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
             dest = target / rel
             if _path_exists(dest):
                 raise MoveError(f"目标文件夹里已有同名文件（{rel}），为避免覆盖已取消搬迁")
-            _mkdir_tracked(dest.parent, target, created_dirs)
             if _is_evo_db(rel):
-                try:
-                    backup_db(src / rel, dest)
-                except BaseException:
-                    if _path_exists(dest) or any(_path_exists(dest.with_name(dest.stem + s)) for s in SQLITE_TEMP):
-                        copied.append(rel)
-                    raise
-                copied.append(rel)
-                done += (src / rel).stat().st_size
-            else:
-                done = copy_file(src / rel, dest, done, total, progress, on_create=lambda r=rel: copied.append(r))
+                for suffix in SQLITE_TEMP:
+                    companion = dest.with_name(dest.stem + suffix)
+                    if _path_exists(companion):
+                        raise MoveError(f"目标文件夹里已有同名文件（{companion.relative_to(target)}），为避免覆盖已取消搬迁")
+            _mkdir_tracked(dest.parent, target, created_dirs)
+            try:
+                if _is_evo_db(rel):
+                    backup_db(src / rel, dest, exclusive=True, on_create=lambda r=rel: copied.append(r))
+                    done += (src / rel).stat().st_size
+                else:
+                    done = copy_file(src / rel, dest, done, total, progress, on_create=lambda r=rel: copied.append(r))
+            except FileExistsError as e:
+                raise MoveError(f"目标文件夹里已有同名文件（{rel}），为避免覆盖已取消搬迁") from e
             if progress:
                 progress(done, total)
         if on_verify:

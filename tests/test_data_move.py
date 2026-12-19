@@ -796,9 +796,12 @@ def rollback_and_atomic_checks():
     existing_dir = fresh("rb/copy/dst/Evo Tracker Data")
     (existing_dir / "keep.txt").write_text("user", encoding="utf-8")
 
-    def fail_backup(_src, dest):
+    def fail_backup(_src, dest, *, exclusive=False, on_create=None):
         dest = Path(dest)
-        dest.write_bytes(b"partial-db")
+        with open(dest, "xb" if exclusive else "wb") as f:
+            if on_create:
+                on_create()
+            f.write(b"partial-db")
         dest.with_name(dest.stem + ".db-wal").write_bytes(b"wal")
         raise sqlite3.OperationalError("disk I/O error")
 
@@ -957,6 +960,65 @@ def rollback_and_atomic_checks():
         and copy_open_failed
         and not created_marks
         and mid_file.read_text(encoding="utf-8") == '{"pre": 1}'
+    )
+
+    # 7. SQLite 目标在存在性检查后、备份打开前出现：独占创建拒绝，不覆盖也不删除原库与伴生文件
+    src6 = make_data(fresh("rb/db_race/src/Evo Tracker Data"), games=3)
+    race_dir = fresh("rb/db_race/dst/Evo Tracker Data")
+    race_db = race_dir / "data" / "evo.db"
+    real_connect = sqlite3.connect
+    race_injected = []
+
+    def connect_with_db_race(database, *args, **kwargs):
+        if Path(str(database)) == src6 / "data" / "evo.db" and not race_injected:
+            race_injected.append(True)
+            conn = real_connect(race_db)
+            try:
+                conn.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, ended_at TEXT)")
+                for i in range(5):
+                    conn.execute("INSERT INTO matches (ended_at) VALUES (?)", (f"2026-12-01 10:0{i}:00",))
+                conn.commit()
+            finally:
+                conn.close()
+        return real_connect(database, *args, **kwargs)
+
+    with mock.patch.object(sqlite3, "connect", connect_with_db_race):
+        try:
+            data_move.move_files(src6, race_dir)
+            race_db_failed = False
+        except data_move.MoveError:
+            race_db_failed = True
+
+    race_dir2 = fresh("rb/db_race2/dst/Evo Tracker Data")
+    race_db2 = race_dir2 / "data" / "evo.db"
+    race_wal2 = race_dir2 / "data" / "evo.db-wal"
+    race_injected2 = []
+
+    def connect_with_non_db_race(database, *args, **kwargs):
+        if Path(str(database)) == src6 / "data" / "evo.db" and not race_injected2:
+            race_injected2.append(True)
+            race_db2.write_bytes(b"external-owner-file")
+            race_wal2.write_bytes(b"external-owner-wal")
+        return real_connect(database, *args, **kwargs)
+
+    with mock.patch.object(sqlite3, "connect", connect_with_non_db_race):
+        try:
+            data_move.move_files(src6, race_dir2)
+            race_non_db_failed = False
+        except data_move.MoveError:
+            race_non_db_failed = True
+
+    out["SQLite 目标在存在性检查后备份打开前出现：不覆盖已有库且失败回滚不删除原文件及伴生文件"] = (
+        race_db_failed
+        and bool(race_injected)
+        and race_db.is_file()
+        and games_in(race_dir) == 5
+        and race_non_db_failed
+        and bool(race_injected2)
+        and race_db2.is_file()
+        and race_db2.read_bytes() == b"external-owner-file"
+        and race_wal2.is_file()
+        and race_wal2.read_bytes() == b"external-owner-wal"
     )
     return out
 
