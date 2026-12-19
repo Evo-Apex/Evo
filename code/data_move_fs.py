@@ -9,6 +9,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -201,20 +202,55 @@ def copy_file(src, dest, done, total, progress, *, on_create=None):
     return done
 
 
+def _publish_exclusive(stage_db, dest, *, on_create=None):
+    """把暂存库独占发布到目标路径 仅在确认由本次创建后触发 on_create"""
+    try:
+        os.link(stage_db, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        with open(stage_db, "rb") as fin:
+            with open(dest, "xb") as fout:
+                if on_create:
+                    on_create()
+                while True:
+                    chunk = fin.read(CHUNK)
+                    if not chunk:
+                        break
+                    fout.write(chunk)
+    else:
+        if on_create:
+            on_create()
+
+
 def backup_db(src, dest, *, exclusive=False, on_create=None):
     """数据库用 SQLite 自己的备份功能复制：就算面板这时正在读，复制出来的也是完整的一份。"""
+    dest = Path(dest)
     source = sqlite3.connect(src)
     try:
         if exclusive:
-            with open(dest, "xb"):  # 独占新建 防止在存在性检查与打开目标之间覆盖已有库
-                pass
-            if on_create:
-                on_create()
-        copy = sqlite3.connect(dest)
-        try:
-            source.backup(copy)
-        finally:
-            copy.close()
+            # 在独占暂存目录内执行热备 避免在目标路径旁生成难以归属的 SQLite 伴生文件
+            stage_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
+            try:
+                stage_db = stage_dir / dest.name
+                copy = sqlite3.connect(stage_db)
+                try:
+                    source.backup(copy)
+                    copy.execute("PRAGMA journal_mode=DELETE")
+                finally:
+                    copy.close()
+                for suffix in SQLITE_TEMP:
+                    if _path_exists(dest.with_name(dest.stem + suffix)):
+                        raise FileExistsError(f"目标已存在 SQLite 伴生文件：{dest.stem + suffix}")
+                _publish_exclusive(stage_db, dest, on_create=on_create)
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+        else:
+            copy = sqlite3.connect(dest)
+            try:
+                source.backup(copy)
+            finally:
+                copy.close()
     finally:
         source.close()
     storage_mod = sys.modules.get("storage")
@@ -309,7 +345,7 @@ def _mkdir_tracked(folder, stop_at, created_dirs):
 
 
 def cleanup_target(target, *, created=None, copied=(), created_dirs=()):
-    """清理本次搬迁在 target 中写入的副本、SQLite 伴生文件与新建空目录。"""
+    """清理本次搬迁确认在 target 中写入的副本与新建空目录。"""
     target = Path(target)
     if created is not None:
         shutil.rmtree(created, ignore_errors=True)
@@ -320,12 +356,6 @@ def cleanup_target(target, *, created=None, copied=(), created_dirs=()):
             dest.unlink(missing_ok=True)
         except OSError:
             pass
-        if dest.suffix.lower() == ".db":
-            for suffix in SQLITE_TEMP:
-                try:
-                    dest.with_name(dest.stem + suffix).unlink(missing_ok=True)
-                except OSError:
-                    pass
     for folder in reversed(created_dirs):
         try:
             Path(folder).rmdir()

@@ -790,22 +790,26 @@ def rollback_and_atomic_checks():
         and not any(p.name.endswith(".tmp") for p in [*exe2.iterdir(), *local2.iterdir()])
     )
 
-    # 3. 已有空目录中 backup_db 中途失败：清掉半成品库、伴生文件与新建空目录，check 允许重试
+    # 3. 已有空目录中 backup_db 中途失败：清掉暂存库、伴生文件与新建空目录，check 允许重试
     src3 = make_data(fresh("rb/copy/src/Evo Tracker Data"), games=3)
     exe3 = fresh("rb/copy/exe")
     existing_dir = fresh("rb/copy/dst/Evo Tracker Data")
     (existing_dir / "keep.txt").write_text("user", encoding="utf-8")
+    real_connect = sqlite3.connect
 
-    def fail_backup(_src, dest, *, exclusive=False, on_create=None):
-        dest = Path(dest)
-        with open(dest, "xb" if exclusive else "wb") as f:
-            if on_create:
-                on_create()
-            f.write(b"partial-db")
-        dest.with_name(dest.stem + ".db-wal").write_bytes(b"wal")
-        raise sqlite3.OperationalError("disk I/O error")
+    class _FailingBackupConn(sqlite3.Connection):
+        def backup(self, target, *args, **kwargs):
+            super().backup(target, pages=1)
+            stage_path = Path(target.execute("PRAGMA database_list").fetchone()[2])
+            stage_path.with_name(stage_path.stem + ".db-wal").write_bytes(b"wal")
+            raise sqlite3.OperationalError("disk I/O error")
 
-    with mock.patch.object(data_move_fs, "backup_db", fail_backup):
+    def fail_backup_connect(database, *args, **kwargs):
+        if Path(str(database)) == src3 / "data" / "evo.db":
+            kwargs.setdefault("factory", _FailingBackupConn)
+        return real_connect(database, *args, **kwargs)
+
+    with mock.patch.object(sqlite3, "connect", fail_backup_connect):
         try:
             data_move.move_files(src3, existing_dir)
             backup_failed = False
@@ -966,7 +970,6 @@ def rollback_and_atomic_checks():
     src6 = make_data(fresh("rb/db_race/src/Evo Tracker Data"), games=3)
     race_dir = fresh("rb/db_race/dst/Evo Tracker Data")
     race_db = race_dir / "data" / "evo.db"
-    real_connect = sqlite3.connect
     race_injected = []
 
     def connect_with_db_race(database, *args, **kwargs):
@@ -1019,6 +1022,61 @@ def rollback_and_atomic_checks():
         and race_db2.read_bytes() == b"external-owner-file"
         and race_wal2.is_file()
         and race_wal2.read_bytes() == b"external-owner-wal"
+    )
+
+    # 8. SQLite 伴生文件在预检后出现且迁移随后失败：回滚只删本次新建库，不删外部伴生文件及其内容
+    sidecar_dir1 = fresh("rb/sidecar_race1/dst/Evo Tracker Data")
+    sidecar_wal1 = sidecar_dir1 / "data" / "evo.db-wal"
+    sidecar_journal1 = sidecar_dir1 / "data" / "evo.db-journal"
+    sidecar_shm1 = sidecar_dir1 / "data" / "evo.db-shm"
+    sidecar_injected1 = []
+
+    def connect_with_sidecar_race(database, *args, **kwargs):
+        if Path(str(database)) == src6 / "data" / "evo.db" and not sidecar_injected1:
+            sidecar_injected1.append(True)
+            sidecar_wal1.write_bytes(b"foreign-wal-v1")
+            sidecar_journal1.write_bytes(b"foreign-journal-v1")
+            sidecar_shm1.write_bytes(b"foreign-shm-v1")
+        return real_connect(database, *args, **kwargs)
+
+    with mock.patch.object(sqlite3, "connect", connect_with_sidecar_race):
+        try:
+            data_move.move_files(src6, sidecar_dir1)
+            sidecar_failed1 = False
+        except data_move.MoveError:
+            sidecar_failed1 = True
+
+    sidecar_dir2 = fresh("rb/sidecar_race2/dst/Evo Tracker Data")
+    sidecar_wal2 = sidecar_dir2 / "data" / "evo.db-wal"
+    sidecar_injected2 = []
+
+    def fail_verify_with_foreign_sidecar(_src, _target, _files):
+        sidecar_injected2.append(True)
+        sidecar_wal2.write_bytes(b"foreign-wal-after-publish")
+        raise data_move.MoveError("verify failed after publish")
+
+    with mock.patch.object(data_move, "verify", fail_verify_with_foreign_sidecar):
+        try:
+            data_move.move_files(src6, sidecar_dir2)
+            sidecar_failed2 = False
+        except data_move.MoveError:
+            sidecar_failed2 = True
+
+    out["SQLite 伴生文件在预检后出现且迁移失败：回滚不误删外部 sidecar 及其内容"] = (
+        sidecar_failed1
+        and bool(sidecar_injected1)
+        and not (sidecar_dir1 / "data" / "evo.db").exists()
+        and sidecar_wal1.is_file()
+        and sidecar_wal1.read_bytes() == b"foreign-wal-v1"
+        and sidecar_journal1.is_file()
+        and sidecar_journal1.read_bytes() == b"foreign-journal-v1"
+        and sidecar_shm1.is_file()
+        and sidecar_shm1.read_bytes() == b"foreign-shm-v1"
+        and sidecar_failed2
+        and bool(sidecar_injected2)
+        and not (sidecar_dir2 / "data" / "evo.db").exists()
+        and sidecar_wal2.is_file()
+        and sidecar_wal2.read_bytes() == b"foreign-wal-after-publish"
     )
     return out
 
