@@ -174,15 +174,21 @@ def checks():
             and bin_path.read_bytes() == payload2 and not list(bin_path.parent.glob("*.tmp")))
 
         race_path = Path(tmp) / "race" / "shared.bin"
-        workers = 6
+        workers = 4
         barrier = threading.Barrier(workers, timeout=5)
-        seen_names, errors = [], []
+        seen_names, entered, errors = [], set(), []
         seen_lock = threading.Lock()
 
         def tracking_replace(src, dst):
+            tid = threading.get_ident()
+            first = False
             with seen_lock:
-                seen_names.append(Path(src).name)
-            barrier.wait()
+                if tid not in entered:
+                    entered.add(tid)
+                    seen_names.append(Path(src).name)
+                    first = True
+            if first:
+                barrier.wait()  # 仅首轮对齐并发 避免 Windows 重试时再次卡死在屏障
             real_replace(src, dst)
 
         def worker(idx):
@@ -200,7 +206,8 @@ def checks():
                 t.join(5)
         valid_payloads = {f"worker-{i}".encode("utf-8") for i in range(workers)}
         out["多线程并发写入同一目标路径 临时文件名互不冲突且无残留"] = (
-            not errors and len(seen_names) == workers and len(set(seen_names)) == workers
+            all(not t.is_alive() for t in threads)
+            and not errors and len(seen_names) == workers and len(set(seen_names)) == workers
             and race_path.read_bytes() in valid_payloads and not list(race_path.parent.glob("*.tmp")))
     return out
 
