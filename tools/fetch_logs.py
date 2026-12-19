@@ -18,12 +18,14 @@ import zipfile
 from collections import deque
 from pathlib import Path
 
+import code_path  # noqa: F401 先把 code 加入模块搜索路径
+from log_export import chronological_entries
+
 ROOT = Path(__file__).resolve().parent.parent
 STATS_DIR = ROOT / "server" / "stats"
 BUCKET = "evo-logs"
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # 同 server/stats/logs.js
 CODE = re.compile(f"^[{CODE_CHARS}]{{6}}$")
-STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 LOG_NAME = r"(?:evo|packs)\.log(?:\.[0-9]+)?"
 
 
@@ -48,16 +50,15 @@ def download(code, dest, local=False):
 
 
 def time_range(path, trial_results=None):
-    """返回日志的起止时间，顺路收集带时间的试录摘要。"""
+    """兼容未排版的原日志和倒序导出的副本，返回起止时间并顺路收集带时间的试录摘要。"""
     first = last = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = STAMP.match(line)
-            if m:
-                first = first or m.group(1)
-                last = m.group(1)
-                if trial_results is not None and line[m.end():].startswith(" 试录结果："):
-                    trial_results.append(line.rstrip())
+    for stamp, message in chronological_entries(path):
+        if first is None or stamp < first:
+            first = stamp
+        if last is None or stamp > last:
+            last = stamp
+        if trial_results is not None and message.startswith("试录结果："):
+            trial_results.append(f"{stamp} {message}")
     return first, last
 
 

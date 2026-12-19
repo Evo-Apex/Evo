@@ -15,7 +15,6 @@ Eternal 职业训练赛每一局结算后的积分（12-05 起带每局的选手
 
 import gzip
 import json
-import os
 import threading
 import time
 import urllib.error
@@ -23,6 +22,7 @@ import urllib.request
 from datetime import datetime
 
 import net_route
+import single_flight
 import storage
 import telemetry
 from paths import DB_PATH
@@ -35,6 +35,7 @@ FORMAT = 1  # 服务器回答的格式版本
 FRESH = 60  # 秒：这么久以内下载过就不重下
 MAX_AGE = 7 * 86400  # 秒：连不上时，存着的最多用这么旧的
 _locks = {"scrims": threading.Lock(), "weekly": threading.Lock()}
+_flights = {kind: single_flight.SingleFlight(lock) for kind, lock in _locks.items()}
 
 
 def _seconds(text):
@@ -226,7 +227,8 @@ def cached(now=None, kind="scrims"):
     try:
         st = path.stat()
         key = (str(path), st.st_mtime_ns, st.st_size)
-        hit = _MEM_CACHE.get(kind)
+        with _locks[kind]:
+            hit = _MEM_CACHE.get(kind)
         if hit is not None and hit[0] == key:
             _, fetched, parsed = hit
         else:
@@ -235,7 +237,8 @@ def cached(now=None, kind="scrims"):
             parsed = _read(saved.get("answer"), kind)
             if parsed is None:
                 return None
-            _MEM_CACHE[kind] = (key, fetched, parsed)
+            with _locks[kind]:
+                _MEM_CACHE[kind] = (key, fetched, parsed)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not -300 <= now - fetched <= MAX_AGE:
@@ -245,11 +248,13 @@ def cached(now=None, kind="scrims"):
 
 def forget():
     """服务器说不展示了：两份存着的都删掉（积分和每周总结是同一个开关）。"""
-    for path in (CACHE_PATH, WEEKLY_CACHE_PATH):
+    for kind, path in (("scrims", CACHE_PATH), ("weekly", WEEKLY_CACHE_PATH)):
         try:
             path.unlink()
         except OSError:
             pass
+        with _locks[kind]:
+            _MEM_CACHE.pop(kind, None)
 
 
 def _download(kind="scrims"):
@@ -279,35 +284,38 @@ def get(force=False, now=None, kind="scrims"):
     "fetched": feed 是什么时候下载的（秒）, "lag": 服务器多久没从他那里问成功了（秒，不知道是 None）}；积分的还有
     "notices"、"notices_lag"（见 _read）。"""
     now = time.time() if now is None else now
-    with _locks[kind]:
-        saved = cached(now, kind)
-        if saved and not force and 0 <= now - saved["fetched"] < FRESH:
-            return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"]}
-        try:
-            answer = _download(kind)
-            got = _read(answer, kind)
-            if got is None:
-                raise ValueError("格式不对")
-        except urllib.error.HTTPError as e:
-            missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
-            error = missing if e.code == 503 else f"服务器暂时取不到（{e.code}）"
-        except (ValueError, EOFError, gzip.BadGzipFile):
-            error = "服务器的回答格式不对"
-        except OSError as e:
-            error = f"连不上服务器（{net_route.describe(e)}）"
-        else:
-            if got["off"]:
-                forget()
-                return {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
-                        "notices": None, "notices_lag": None}
-            path = _cache_path(kind)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temp = path.with_name(path.name + ".tmp")
-            temp.write_text(json.dumps({"fetched": now, "answer": answer}, ensure_ascii=False, separators=(",", ":")),
-                            encoding="utf-8")
-            os.replace(temp, path)
-            return {**got, "ok": True, "error": None, "fetched": now}
-        if saved:
-            return {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
-        return {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
+    saved = cached(now, kind)
+    if saved and not force and 0 <= now - saved["fetched"] < FRESH:
+        return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"]}
+    return _flights[kind].run(lambda: _fetch(kind, now, saved), lambda error: _failed(error, saved))
+
+
+def _failed(error, saved):
+    if saved:
+        return {**saved["parsed"], "ok": False, "error": error, "fetched": saved["fetched"]}
+    return {"off": False, "feed": None, "ok": False, "error": error, "fetched": None, "lag": None,
+            "notices": None, "notices_lag": None}
+
+
+def _fetch(kind, now, saved):
+    try:
+        answer = _download(kind)
+        got = _read(answer, kind)
+        if got is None:
+            raise ValueError("格式不对")
+    except urllib.error.HTTPError as e:
+        missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
+        return _failed(missing if e.code == 503 else f"服务器暂时取不到（{e.code}）", saved)
+    except (ValueError, EOFError, gzip.BadGzipFile):
+        return _failed("服务器的回答格式不对", saved)
+    except OSError as e:
+        return _failed(f"连不上服务器（{net_route.describe(e)}）", saved)
+    if got["off"]:
+        forget()
+        return {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
                 "notices": None, "notices_lag": None}
+    try:
+        single_flight.save_json(_cache_path(kind), {"fetched": now, "answer": answer})
+    except OSError as e:
+        return _failed(single_flight.save_error(e), saved)
+    return {**got, "ok": True, "error": None, "fetched": now}

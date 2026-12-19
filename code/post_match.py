@@ -98,6 +98,7 @@ RECONNECT_WINDOW = timedelta(minutes=15)
 
 MAX_GAP_SECONDS = 600  # 同一局的总结页和经验值页，时间不会相差这么久
 SAME_MATCH_SECONDS = 120  # 总结页、经验值页之后这么久之内看到的淘汰画面等算同一局（新的一局从排队到被淘汰，至少要这么久）
+HUD_STALE_SECONDS = 300  # 淘汰与结算过渡后判定 HUD 过期与滞留交接的统一窗口 秒
 MODE_LABELS = modes.LABELS  # 模式的值 → 显示的名字（modes.py：排位、匹配、外卡、其他）
 MATE_SIMILAR = 0.6  # 对局中和总结页的队友名字这么像就算同一个人（名字里有游戏显示不了的字，两边可能读得不一样）
 # 自己的名字：一个是另一个的开头、短的至少这么多个字（不管空格），才当作被截短了（游戏只截短长名字；
@@ -332,6 +333,9 @@ def recheck_hud_rps(conn):
 def settle(conn, match_id, log=print):
     """按这一局各来源的读数（readings 表）定下名次、击杀、助攻、伤害、老板分、RP，并重写备注、待确认。
     备注里其他来源写的问题（经验值页明细对不上……）保留。"""
+    row = storage.get_match(conn, match_id)
+    if row is None:
+        return
     got, sources = {}, set()  # 项 → {来源: 值}；这一局有哪些来源（没读到的也算，比如总结页上名次没读到）
     for r in storage.readings_of(conn, match_id):
         if r["source"] == SOURCE_ROTATION:  # 不是画面上读的，不算这一局的来源
@@ -339,7 +343,6 @@ def settle(conn, match_id, log=print):
         sources.add(r["source"])
         if r["value"] is not None:
             got.setdefault(r["field"], {})[r["source"]] = r["value"]
-    row = storage.get_match(conn, match_id)
     problems, old_info = _split_notes(row["review_note"])
     fields, notes, filled = {}, [], []
     end = got.get("end_screen", {}).get(SOURCE_HUD)
@@ -396,6 +399,8 @@ def settle(conn, match_id, log=print):
     # 自己中途回了大厅、队伍不满又是负分的局也不用：游戏会免扣（见文件开头"队友退出、掉线的局"）
     champion = got.get("placement", {}).get(SOURCE_CHAMPION) == 1
     hud_rp = got.get("rp_delta", {}).get(SOURCE_HUD)
+    # 提前成盒与吃鸡跳过经验页时只留存中间 RP 仅作排位存在性证据不写最终 rp_delta
+    hud_has_rp = any(got.get(k, {}).get(SOURCE_HUD) is not None for k in ("rp_delta", "rp_at_death", "rp_before_win"))
     short = short_squad(conn, match_id, got, sources)
     distrust = champion or quit_ or short
     order = (SOURCE_XP, SOURCE_LOBBY) if distrust else (SOURCE_XP, SOURCE_HUD, SOURCE_LOBBY)
@@ -405,7 +410,7 @@ def settle(conn, match_id, log=print):
             fields["rp_delta"], fields["rp_source"] = None, None
         why = "自己中途回了大厅" if quit_ else f"队伍不满（对局中只认出 {_hud_mate_count(conn, match_id)} 名队友）"
         log(f"           {why}：右上角的 RP {hud_rp:+d} 不是最终的（游戏一般会免扣），等经验值页、大厅校准（编号 {match_id}）")
-    if row["mode"] is None and source is None and hud_rp is not None:
+    if row["mode"] is None and source is None and hud_has_rp:
         fields["mode"] = modes.RANKED  # 右上角有排位点数：是排位赛（大厅校准只补排位局）
     if source is not None:
         fields["rp_delta"], fields["rp_source"] = value, source
@@ -496,6 +501,10 @@ def _db_file(conn):
     return conn.execute("PRAGMA database_list").fetchone()[2] or None
 
 
+def _valid_place(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+
 class PostMatch:
     def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None):
         self.conn, self.log, self.on_round_end = conn, log, on_round_end
@@ -567,6 +576,23 @@ class PostMatch:
     def info_complete(self):
         return "mode" in self.info and "map" in self.info
 
+    def place(self):
+        """这一局的名次（1 = 吃鸡）；还没读到返回 None。
+
+        2026-12-08：录像拼好 MP4 时把它写进 .json 的 match.place（match_recording 的 place= 接的就是这里），
+        按条件删整局之前拿它和 champion 事件互相核对（highlights.keep_verdict）。优先级对齐
+        PLACEMENT_SOURCES（总结页 / 无错经验值页 / 淘汰画面），冠军横幅与无错赛后第 1 名优先保护。"""
+        if self.champion is not None:
+            return 1
+        summary_values = self.summary[0] if self.summary else None
+        summary_place = _valid_place(summary_values.get("placement")) if isinstance(summary_values, dict) else None
+        xp_values = self.xp[0] if self.xp and not self.xp[1] else None
+        xp_place = _valid_place(xp_values.get("placement")) if isinstance(xp_values, dict) else None
+        elim_place = _valid_place(self.elim[0]) if self.elim is not None else None
+        if summary_place == 1 or xp_place == 1:
+            return 1
+        return next((p for p in (summary_place, xp_place, elim_place) if p is not None), None)
+
     def _pages_time(self):
         """这一局总结页、经验值页最晚出现的时间；都还没有为 None。"""
         pages = [t for t in (self.summary and self.summary[1], self.xp and self.xp[3]) if t]
@@ -576,6 +602,16 @@ class PostMatch:
         """when 比这一局的总结页、经验值页晚了 SAME_MATCH_SECONDS 秒以上：是新的一局（没认出开局画面）。"""
         pages = self._pages_time()
         return pages is not None and (when - pages).total_seconds() > SAME_MATCH_SECONDS
+
+    def _match_exists(self, match_id):
+        return match_id is not None and storage.get_match(self.conn, match_id) is not None
+
+    def _stale_hud(self, hud):
+        # 此处有意为之 取最早结算页时间 避免同局在结算页停留过久后切经验值页误判为过期
+        pages = [t for t in (self.summary and self.summary[1], self.xp and self.xp[3]) if t]
+        earliest = min(pages) if pages else None
+        ended = hud.get("ended")
+        return earliest is not None and ended is not None and (earliest - ended).total_seconds() > HUD_STALE_SECONDS
 
     # ---------- 各个画面交来的数据 ----------
 
@@ -650,26 +686,35 @@ class PostMatch:
 
     def on_eliminated(self, placement, score, when):
         """淘汰画面读到名次之后调用（见 eliminated.py）。一局只认第一次读到的。"""
-        if self.elim is not None and placement == self.elim[0]:
-            return  # 同一个画面又出现了一次
         if self._late(when):
             self.finish()  # 新的一局（没认出开局画面）：上一局先收尾
+        elif self.elim is not None and placement == self.elim[0]:
+            return  # 同一个画面又出现了一次
         elif self.elim is not None:
             self.log(f"[{when:%H:%M:%S}] 这一局又看到\"排名第 {placement}\"（之前是第 {self.elim[0]}），只认第一次")
             return
         self.elim = (placement, score, when)
         if self.match_id is not None:  # 总结页已经存下了（淘汰画面这次比它晚）
+            if not self._match_exists(self.match_id):
+                # 此处有意为之 删局后清空整轮状态防止 finish 复活
+                self.reset()
+                return
             self._save_elim(self.match_id)
             self._settle(self.match_id)
 
     def on_champion(self, when, where):
         """认出"捍卫者"（冠军）：拿冠军那一刻的横幅，或者总结页顶部的标题。名次就是第 1。"""
-        if self.champion is None and self._late(when) and where != SOURCE_SUMMARY:
+        # 此处有意为之 仅对非总结页来源按超窗切局 保留总结页标题防误切保护
+        if where != SOURCE_SUMMARY and self._late(when):
             self.finish()
         if self.champion is None:
             self.log(f"[{when:%H:%M:%S}] {where}：捍卫者（冠军），记第 1 名")
         self.champion = self.champion or when
         if self.match_id is not None:
+            if not self._match_exists(self.match_id):
+                # 此处有意为之 删局后清空整轮状态防止 finish 复活
+                self.reset()
+                return
             self._save_champion(self.match_id)
             self._settle(self.match_id)
 
@@ -684,13 +729,24 @@ class PostMatch:
         mates（[{slot, name, legend}]）、weapons（每一段拿在手上的武器 [(编号, 开始秒, 结束秒)]，见 weapons.WeaponTimer）。"""
         if self._late(hud["started"]):
             self.finish()  # 这些数据比上一局的结算画面还晚：是新的一局
-        self.hud = hud
+        if self._stale_hud(hud):
+            self.log(f"[{hud['ended']:%H:%M:%S}] 对局中的数据已过期（早于本局结算），丢弃，不并入当前这一局")
+            return
         if self.match_id is not None:
-            if hud.get("legend") and storage.get_match(self.conn, self.match_id)["legend"] is None:
+            row = storage.get_match(self.conn, self.match_id)
+            if row is None:
+                self.log(f"           编号 {self.match_id} 已被删除，跳过对局中的数据")
+                # 此处有意为之 整轮 reset 阻断残留 elim champion xp 在 finish 时复活已删战绩
+                self.reset()
+                return
+            self.hud = hud
+            if hud.get("legend") and row["legend"] is None:
                 storage.update_match(self.conn, self.match_id, {"legend": hud["legend"]})
             self._save_hud(self.match_id)
             self._merge_mates(self.match_id)
             self._settle(self.match_id)
+            return
+        self.hud = hud
 
     def _check_hud_mode(self, evidence, match_id):
         """收尾时用独立来源核对 HUD 的模式证据。"""
@@ -720,7 +776,11 @@ class PostMatch:
 
     def on_summary_saved(self, match_id, values, when, player_name=None):
         """总结页存进数据库之后调用（总结页的读数、队友已经记进去了）。player_name：总结页中间卡片上读到的名字（没读到为 None）。"""
-        if self.match_id is not None:  # 没看到开局画面，又来了一局新的总结页：上一局先收尾
+        if self.match_id is not None or (
+            self.hud is not None and self.hud.get("ended") is not None
+            and (when - self.hud["ended"]).total_seconds() > HUD_STALE_SECONDS
+        ):  # 没看到开局画面，又来了一局新的总结页：上一局先收尾
+            # 此处有意为之 滞留超窗的无总结页旧局 HUD 先独立收尾 不并入新总结页
             self.finish()
         self.match_id, self.summary = match_id, (values, when)
         if player_name is not None:
@@ -774,8 +834,16 @@ class PostMatch:
         if name is not None:
             before = self.player_name
             self.on_player_name(name, when, "总结页")
+            if not self._match_exists(match_id):
+                if match_id == self.match_id:
+                    self.reset()
+                return
             if self.player_name != before:  # 第一次认出、或者换了账号：这一局记在新名字下
                 storage.update_match(self.conn, match_id, {"player_name": self.player_name})
+        elif not self._match_exists(match_id):
+            if match_id == self.match_id:
+                self.reset()
+            return
         storage.save_teammates(self.conn, match_id, mates)
         current = match_id == self.match_id
         if current and self.hud is not None:
@@ -927,6 +995,8 @@ class PostMatch:
         if hud.get("end_screen") != "stop" or "rp_at_death" in hud:
             return  # 不是"游戏关了时还活着"
         row = storage.get_match(self.conn, match_id)
+        if row is None:
+            return
         for key in ("mode", "map"):
             if prev[key] and row[key] and prev[key] != row[key]:
                 return
@@ -950,8 +1020,9 @@ class PostMatch:
             now = storage.weapon_holds_of(self.conn, match_id)
             storage.save_weapon_holds(self.conn, match_id, [(w["weapon"], w["start_s"], w["end_s"]) for w in old]
                                       + [(w["weapon"], w["start_s"] + shift, w["end_s"] + shift) for w in now])
-        if row["legend"] is None and prev["legend"]:
-            storage.update_match(self.conn, match_id, {"legend": prev["legend"]})
+        backfill = {key: prev[key] for key in ("legend", "mode", "map") if row[key] is None and prev[key]}
+        if backfill:
+            storage.update_match(self.conn, match_id, backfill)
         storage.delete_match(self.conn, prev["match_id"])
         for ids in (self.saved, self.unnamed, self.unattributed):
             if prev["match_id"] in ids:
@@ -1157,6 +1228,10 @@ class PostMatch:
 
     def _apply(self, reading):
         """把核对通过的经验值页补进这一局：段位、段内进度；RP、名次交给 settle 按优先级定。"""
+        if not self._match_exists(self.match_id):
+            # 此处有意为之 删局后清空整轮状态避免补写孤儿 readings 或在 finish 复活
+            self.reset()
+            return
         fields, note, checked = self._rank_fields(reading, self.match_id, self.xp[3])  # 段数读错的改过来（G1）
         storage.update_match(self.conn, self.match_id, fields)
         if checked:

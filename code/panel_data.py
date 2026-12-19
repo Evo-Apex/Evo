@@ -4,13 +4,15 @@
 
 import base64
 import io
+import logging
 import os
 import threading
 from datetime import date, datetime
 
-from flask import Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
 
 import app_settings
+import app_shell
 import data_move
 import old_data
 import paths
@@ -67,8 +69,6 @@ def data_move_progress():
 @bp.post("/old-data")
 def old_data_answer():
     """页面顶部"找到了你以前的战绩"的回答（old_data.py）：接着用（和设置页"改用那份数据"一样，Evo 会重新打开）/ 不用了。"""
-    import logging
-
     log = logging.getLogger("evo").info
     if request.form.get("use") != "1":
         old_data.decline(log)
@@ -79,6 +79,14 @@ def old_data_answer():
     except data_move.MoveError as e:
         flash(f"没改成：{e}", "error")
     return back_to_page()
+
+
+@bp.post("/data/pick-folder")
+def pick_folder_dialog():
+    """非 WebView2 环境下弹出 Windows 原生选目录对话框，供设置页数据搬家与录像目录浏览按钮使用。"""
+    start = str(request.form.get("start") or "")
+    chosen = app_shell.pick_folder(start=start)
+    return jsonify({"ok": True, "folder": chosen})
 
 
 @bp.post("/settings/open-folder")
@@ -202,7 +210,7 @@ def phone_transfer_action():
         try:
             transfer = phone_transfer.Transfer(ip, adapters[ip][1], payload)
         except (OSError, ImportError):
-            current_app.logger.exception("Failed to start Evo phone transfer")
+            logging.getLogger("evo").exception("手机传战绩：开启传输失败")
             return jsonify(error="暂时无法开启传输，请检查网络，然后重试。"), 503
         _phone_session = (session, transfer)
         svg = base64.b64encode(transfer.svg().encode()).decode("ascii")

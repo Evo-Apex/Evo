@@ -5,7 +5,6 @@
 - 几个显示用的小函数（时间、正负号、文件大小、屏幕分辨率）和传奇头像
 """
 
-import ctypes
 import json
 import threading
 from datetime import date, datetime, timedelta
@@ -15,6 +14,7 @@ from flask import flash, g, jsonify, redirect, request, session, url_for
 import account_store
 import app_settings
 import calibration
+import game_window
 import panel_account
 import storage
 from paths import CONFIG_DIR, PANEL_DIR
@@ -305,13 +305,8 @@ def size_text(n):
 
 
 def screen_size():
-    """主显示器的实际分辨率（不受 Windows 显示缩放影响）。读不到返回 None。"""
-    try:
-        user32 = ctypes.windll.user32
-        user32.SetProcessDPIAware()
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    except (AttributeError, OSError):
-        return None
+    """主显示器的实际分辨率（优先使用设置页手动覆盖，否则读取硬件物理分辨率）。读不到返回 None。"""
+    return game_window.effective_screen_size()
 
 
 # ---- 传奇头像（战绩页、总览页）----

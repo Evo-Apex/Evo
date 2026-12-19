@@ -16,7 +16,6 @@
 """
 
 import base64
-import gzip
 import hashlib
 import os
 import random
@@ -26,6 +25,7 @@ import struct
 import sys
 import time
 import urllib.parse
+import zlib
 
 import live_status
 
@@ -33,6 +33,7 @@ ALPHABET = "Dkdpgh4ZKsQB80/Mfvw36XI1R25+WUAlEi7NLboqYTOPuzmFjJnryx9HVGcaStCe"  #
 HEARTBEAT = 10      # 秒：多久发一个心跳
 SILENCE = 45        # 秒：这么久什么都没收到算断了
 MAX_FRAME = 4 * 1024 * 1024
+MAX_DECOMPRESSED = 4 * 1024 * 1024
 MAX_TEXT = 200      # 一条弹幕最多转这么多字（页面只显示前 60 个）
 QUERY = {"app_name": "douyin_web", "version_code": "180800", "webcast_sdk_version": "1.0.15", "update_version_code": "1.0.15",
          "compress": "gzip", "host": "https://live.douyin.com", "aid": "6383", "live_id": "1", "did_rule": "3", "debug": "false",
@@ -158,6 +159,30 @@ def heartbeat():
     return put(7, b"hb")
 
 
+def _gunzip_capped(data, limit):
+    """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
+    chunks, total, remaining = [], 0, data
+    while remaining:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        room = limit - total + 1
+        chunk = decompressor.decompress(remaining, room)
+        if len(chunk) > limit - total or decompressor.unconsumed_tail:
+            raise ValueError("gzip 解压后太大")
+        if chunk:
+            total += len(chunk)
+            chunks.append(chunk)
+        tail = decompressor.flush()
+        if len(tail) > limit - total:
+            raise ValueError("gzip 解压后太大")
+        if tail:
+            total += len(tail)
+            chunks.append(tail)
+        if not decompressor.eof:
+            raise ValueError("gzip 不完整")
+        remaining = decompressor.unused_data
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
 def read_push(body):
     """服务器发来的一帧 → (弹幕内容的列表, 要回的回执或 None)。读不懂的当作什么都没有。"""
     try:
@@ -166,9 +191,9 @@ def read_push(body):
         if not isinstance(payload, bytes):
             return [], None
         if payload[:2] == b"\x1f\x8b":
-            payload = gzip.decompress(payload)
+            payload = _gunzip_capped(payload, MAX_DECOMPRESSED)
         response = fields(payload)
-    except (ValueError, OSError, EOFError):
+    except (ValueError, OSError, EOFError, zlib.error):
         return [], None
     ack = None
     if first(response, 9):

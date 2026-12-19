@@ -12,6 +12,7 @@
 import gzip
 import json
 import tempfile
+import tracemalloc
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -107,10 +108,14 @@ def main():
     out["读一帧：只要弹幕（WebcastChatMessage）的内容，换行和多余的空格收掉，太长的截短；压没压缩都认"] = (
         texts == ["第一条", "第二条 换行"] and plain == ["没压缩的"] and no_ack is None and long_text == ["长" * douyin_chat.MAX_TEXT])
     ack_fields = douyin_chat.fields(ack or b"")
+    concat_gzip = douyin_chat.put(8, gzip.compress(chat("拼接一")) + gzip.compress(chat("拼接二")))
+    truncated_gzip = douyin_chat.put(8, gzip.compress(chat("截断"))[:-4])
     out["要回执的帧：回执带着这一帧的编号、ack 和服务器给的那一段；读不懂的东西当作什么都没有"] = (
         ack_fields == [(2, 77), (7, b"ack"), (8, b"ext-1")]
         and douyin_chat.read_push(b"\xff\xff\xff") == ([], None) and douyin_chat.read_push(b"") == ([], None)
         and douyin_chat.read_push(douyin_chat.put(8, b"\x1f\x8b not gzip")) == ([], None)
+        and douyin_chat.read_push(concat_gzip) == (["拼接一", "拼接二"], None)
+        and douyin_chat.read_push(truncated_gzip) == ([], None)
         and douyin_chat.heartbeat() == bytes.fromhex("3a026862"))
 
     out["发出去的帧带掩码，短的、中等的、长的长度都写对"] = (
@@ -164,6 +169,30 @@ def main():
         douyin_chat.live_status.PLATFORMS["douyin"]["danmaku_url"] = real_url
     out["配置里把地址去掉：抖音就没有弹幕；没找到这一场（没开播）也不连"] = (
         off and danmaku.supported("douyin") and _raises(lambda: douyin_chat.Feed("888", open_socket=lambda url, headers: fake, inner="")))
+
+    inert_pad = 20 * 1024 * 1024
+    bomb_raw = chat("oversized-gzip-canary") + douyin_chat.put(99, b"\x00" * inert_pad) + douyin_chat.put(9, 1)
+    bomb_frame = douyin_chat.put(2, 1001) + douyin_chat.put(8, gzip.compress(bomb_raw, compresslevel=9))
+    bomb_conn = FakeConnection([hello + server_frame(bomb_frame)])
+    bomb_feed = douyin_chat.Feed(
+        "888",
+        open_socket=lambda url, headers: douyin_chat.Socket(url, headers, connect=lambda host, port: bomb_conn),
+        inner="7300000000000000001",
+        clock=lambda: 0.0,
+    )
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        bomb_batch = next(bomb_feed.texts())
+        _, bomb_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        bomb_feed.close()
+    out["超限 gzip 压缩炸弹：单帧小于 MAX_FRAME 但解压超 MAX_DECOMPRESSED 时拒绝解析且峰值内存受控"] = (
+        len(bomb_frame) < douyin_chat.MAX_FRAME
+        and bomb_batch == []
+        and len(bomb_conn.sent) == 2  # 仅有握手与首条心跳 未回发 ack
+        and bomb_peak < inert_pad // 2)
 
     # ---- 面板 ----
     folder = tempfile.mkdtemp(prefix="evo-douyin-chat-")

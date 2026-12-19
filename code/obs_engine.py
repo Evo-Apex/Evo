@@ -736,6 +736,11 @@ def gpu_for(monitor, found=None):
 POWER_SAVING, HIGH_PERFORMANCE = "1", "2"  # Windows 图形设置里的「节能」「高性能」（capture.GPU_PREF_NAMES）
 QDC_ONLY_ACTIVE_PATHS = 2
 DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
+DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO = 9
+DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL = 11
+DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2 = 15
+COLOR_MODE_HDR = 2
+SDR_WHITE_RANGE = (80, 480)
 
 
 class LUID(ctypes.Structure):
@@ -750,9 +755,28 @@ class DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
                 ("flags", ctypes.c_uint32)]
 
 
+class DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32), ("adapterId", LUID), ("id", ctypes.c_uint32)]
+
+
 class DISPLAYCONFIG_SOURCE_DEVICE_NAME(ctypes.Structure):
     _fields_ = [("type", ctypes.c_uint32), ("size", ctypes.c_uint32), ("adapterId", LUID), ("id", ctypes.c_uint32),
                 ("viewGdiDeviceName", wt.WCHAR * 32)]
+
+
+class DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO(ctypes.Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("value", ctypes.c_uint32),
+                ("colorEncoding", ctypes.c_int32), ("bitsPerColorChannel", ctypes.c_uint32)]
+
+
+class DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2(ctypes.Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("value", ctypes.c_uint32),
+                ("colorEncoding", ctypes.c_int32), ("bitsPerColorChannel", ctypes.c_uint32),
+                ("activeColorMode", ctypes.c_uint32)]
+
+
+class DISPLAYCONFIG_SDR_WHITE_LEVEL(ctypes.Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("SDRWhiteLevel", ctypes.c_uint32)]
 
 
 class MONITORINFOEXW(ctypes.Structure):
@@ -768,35 +792,98 @@ def _luid(value):
     return (value.HighPart << 32) | value.LowPart
 
 
+def _display_user32():
+    """加载独立的 user32 句柄并声明显示查询函数的 64 位参数与返回类型。"""
+    user32 = ctypes.WinDLL("user32")  # 独立句柄 设参数类型不影响全局
+    if isinstance(user32, ctypes.CDLL):
+        user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.c_void_p]
+        user32.GetMonitorInfoW.restype = wt.BOOL
+        user32.GetDisplayConfigBufferSizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                                       ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetDisplayConfigBufferSizes.restype = ctypes.c_long
+        user32.QueryDisplayConfig.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+                                              ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_void_p]
+        user32.QueryDisplayConfig.restype = ctypes.c_long
+        user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+        user32.DisplayConfigGetDeviceInfo.restype = ctypes.c_long
+    return user32
+
+
+def _display_path(user32, monitor):
+    """按 HMONITOR 匹配活动显示路径 DISPLAYCONFIG_PATH_INFO，找不到返回 None。"""
+    info = MONITORINFOEXW()
+    info.cbSize = ctypes.sizeof(info)
+    if not user32.GetMonitorInfoW(wt.HMONITOR(monitor), ctypes.byref(info)):
+        return None
+    n_paths, n_modes = ctypes.c_uint32(), ctypes.c_uint32()
+    if user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), ctypes.byref(n_modes)):
+        return None
+    paths_ = (DISPLAYCONFIG_PATH_INFO * max(1, n_paths.value))()
+    modes = (DISPLAYCONFIG_MODE_INFO * max(1, n_modes.value))()
+    if user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths_, ctypes.byref(n_modes),
+                                 modes, None):
+        return None
+    target_device = info.szDevice.casefold()
+    for path in paths_[:n_paths.value]:
+        name = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
+        name.type, name.size = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, ctypes.sizeof(name)
+        name.adapterId, name.id = path.sourceAdapter, path.sourceId
+        if user32.DisplayConfigGetDeviceInfo(ctypes.byref(name)) == 0 and name.viewGdiDeviceName.casefold() == target_device:
+            return path
+    return None
+
+
 def screen_luid(monitor):
     """真正接着这块显示器（HMONITOR）的显卡的 LUID（QueryDisplayConfig：Windows 自己记的显示路径，不受 DXGI 列法影响）。
     查不出来返回 None。"""
     if not monitor:
         return None
     try:
-        user32 = ctypes.WinDLL("user32")  # 自己加载一份，设参数类型不影响别人
-        info = MONITORINFOEXW()
-        info.cbSize = ctypes.sizeof(info)
-        user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.c_void_p]
-        if not user32.GetMonitorInfoW(wt.HMONITOR(monitor), ctypes.byref(info)):
-            return None
-        n_paths, n_modes = ctypes.c_uint32(), ctypes.c_uint32()
-        if user32.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), ctypes.byref(n_modes)):
-            return None
-        paths_ = (DISPLAYCONFIG_PATH_INFO * max(1, n_paths.value))()
-        modes = (DISPLAYCONFIG_MODE_INFO * max(1, n_modes.value))()
-        if user32.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths_, ctypes.byref(n_modes),
-                                     modes, None):
-            return None
-        for path in paths_[:n_paths.value]:
-            name = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
-            name.type, name.size = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, ctypes.sizeof(name)
-            name.adapterId, name.id = path.sourceAdapter, path.sourceId
-            if user32.DisplayConfigGetDeviceInfo(ctypes.byref(name)) == 0 and name.viewGdiDeviceName == info.szDevice:
-                return _luid(path.sourceAdapter)
-    except (OSError, AttributeError):
+        user32 = _display_user32()
+        path = _display_path(user32, monitor)
+        return _luid(path.sourceAdapter) if path is not None else None
+    except (OSError, AttributeError, ctypes.ArgumentError, ValueError):
         return None
-    return None
+
+
+def _hdr_enabled(user32, adapter_id, target_id):
+    """判断显示目标当前是否启用 HDR（优先查 Win11 24H2+ 区分自动颜色管理，失败再回退旧结构）。"""
+    info2 = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2()
+    info2.header = DISPLAYCONFIG_DEVICE_INFO_HEADER(
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2, ctypes.sizeof(info2), adapter_id, target_id)
+    if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info2)) == 0:
+        return info2.activeColorMode == COLOR_MODE_HDR
+    info1 = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO()
+    info1.header = DISPLAYCONFIG_DEVICE_INFO_HEADER(
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, ctypes.sizeof(info1), adapter_id, target_id)
+    if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info1)) == 0:
+        return bool(info1.value & 2)
+    return False
+
+
+def sdr_white_level(monitor):
+    """读取显示器当前 Windows HDR 的 SDR 内容亮度（80–480 nits）；未开 HDR 或失败返回 None。"""
+    if not monitor:
+        return None
+    try:
+        user32 = _display_user32()
+        path = _display_path(user32, monitor)
+        if path is None or not _hdr_enabled(user32, path.targetAdapter, path.targetId):
+            return None
+        white = DISPLAYCONFIG_SDR_WHITE_LEVEL()
+        white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER(
+            DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, ctypes.sizeof(white), path.targetAdapter, path.targetId)
+        if user32.DisplayConfigGetDeviceInfo(ctypes.byref(white)) != 0 or white.SDRWhiteLevel == 0:
+            return None
+        nits = round(white.SDRWhiteLevel * 80 / 1000)
+        return int(max(SDR_WHITE_RANGE[0], min(SDR_WHITE_RANGE[1], nits)))
+    except (OSError, AttributeError, ctypes.ArgumentError, ValueError):
+        return None
+
+
+def _valid_sdr_white(value):
+    """规范化 SDR 内容亮度值，仅接受 80 到 480 的纯整数，其余返回 None。"""
+    return value if type(value) is int and SDR_WHITE_RANGE[0] <= value <= SDR_WHITE_RANGE[1] else None
 
 
 def gpu_luids():
@@ -1030,6 +1117,9 @@ def write_config(obs_dir, plan):
     (cw, ch), (ow, oh) = plan["canvas"], plan["output"]
     rec_dir = str(plan["rec_dir"] or conf).replace("\\", "\\\\")
     names = "".join(f"Track{i}Name={name}\n" for i, name in sorted(plan["track_names"].items()))
+    sdr_white = _valid_sdr_white(plan.get("sdr_white_level"))
+    # 此处有意为之 同步系统 SDR 内容亮度而非设 force_sdr 保留 OBS 色调映射高光滚降防止过曝
+    sdr_line = f"SdrWhiteLevel={sdr_white}\n" if sdr_white is not None else ""
     (profile / "basic.ini").write_text(f"""[General]
 Name={PROFILE}
 
@@ -1044,7 +1134,7 @@ ScaleType=bicubic
 ColorFormat=NV12
 ColorSpace=709
 ColorRange=Partial
-
+{sdr_line}
 [Audio]
 SampleRate=48000
 ChannelSetup=Stereo
@@ -1137,7 +1227,7 @@ def make_plan(rules, options, encoder, capture, rec_dir):
     return {"canvas": canvas, "output": canvas, "fps": options.fps, "encoder": encoder, "adapter": capture.get("adapter"),
             "encoder_settings": encoder_settings(rules, encoder, bps / 1000, quality=options.quality), "rec_dir": rec_dir,
             "tracks": (1 << max(1, len(tracks))) - 1, "track_names": names, "sources": sources,
-            "bitrate": bps, "audio_tracks": tracks}
+            "bitrate": bps, "audio_tracks": tracks, "sdr_white_level": _valid_sdr_white(capture.get("sdr_white_level"))}
 
 
 # ---------- 启动、关掉 OBS ----------
@@ -1740,13 +1830,13 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 self.log("录像：Windows 10 只抓游戏窗口时屏幕上会有一圈黄框（系统画的，关不掉），改录整个屏幕")
             elif w > 0 and h > 0:
                 return {"mode": "window", "spec": spec, "size": (w, h), "monitor_id": monitor_id, "hmonitor": game,
-                        **obs_gpu(self.obs_dir, game)}
+                        "sdr_white_level": sdr_white_level(game), **obs_gpu(self.obs_dir, game)}
             else:
                 self.log("录像：游戏窗口现在没有大小（最小化了？），改录整个屏幕")
         elif self.options.source == "window":
             self.log("录像：找不到游戏的窗口，改录整个主显示器")
         return {"mode": "monitor", "spec": spec, "size": (mw or 1920, mh or 1080), "monitor_id": monitor_id,
-                "hmonitor": screen, **obs_gpu(self.obs_dir, screen)}
+                "hmonitor": screen, "sdr_white_level": sdr_white_level(screen), **obs_gpu(self.obs_dir, screen)}
 
     def _check_window(self, cancel=None):
         """窗口采集出画面了没有（源的宽度不是 0）；等不到换成显示器采集（藏着的那个），录像不要整局黑屏。"""
@@ -1785,8 +1875,10 @@ class EmbeddedRecording(obs_control.ObsRecording):
                   "mic": f"（{o.mic_device_name or o.mic_device}）" if o.mic_device else ""}  # 选了设备时写上是哪个
         sounds = "和".join(TRACK_NAMES.get(t, t) + device.get(t, "") for t in self.plan["audio_tracks"] if t != "mix")
         gpu = f"显卡 {self.gpu}，" if self.gpu else ""
+        sdr_white = _valid_sdr_white(self.plan.get("sdr_white_level"))
+        hdr = f"，HDR 白点 {sdr_white} nits" if sdr_white is not None else ""
         return (f"录像：开始（内置 OBS {self.version}，{where}，{self.size[0]}×{self.size[1]} {fps:g} 帧，{self.encoder}，{gpu}"
-                f"{self.plan['bitrate'] / 1e6:.0f} Mbps，{f'B 帧 {bf}' if bf else '不开 B 帧'}{'，录' + sounds if sounds else ''}）")
+                f"{self.plan['bitrate'] / 1e6:.0f} Mbps，{f'B 帧 {bf}' if bf else '不开 B 帧'}{'，录' + sounds if sounds else ''}{hdr}）")
 
     def black_hint(self):
         """录出来全黑时日志里接着说的：内置 OBS 用的哪块显卡、录的哪里（排查用），请玩家发日志。"""

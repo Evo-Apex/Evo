@@ -72,6 +72,7 @@ POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
 # 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
 # 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
 WARM_UP_SECONDS = 60
+MIN_REVIVE_SECONDS = 3.2  # 倒地后不足此秒数即回存活按误判撤回 低于普通 5 秒与支援位 3.75 秒及直布罗陀护盾内 3.33 秒扶起下限
 BANNER = object()  # 在开局画面试过开录、还不知道是哪一局（见 _new_match）
 TRANSITIONS = {  # (之前的状态, 现在的状态) → 事件
     (STATE_ALIVE, STATE_KNOCKED): "knocked",
@@ -192,18 +193,22 @@ class MatchRecorder:
     """settings()：读设置（字典）；clock：time.monotonic（测试换）；
     obs_factory：录制策略是 OBS 时建 obs_control.ObsRecording；obs：找 OBS、看开没开、打开它（obs_control，测试换成假的）；
     factory：录制策略"Evo"时建的（内置 OBS 录：obs_engine.EmbeddedRecording）；engine：探编码器、收拾上次没录完的（obs_engine）；
-    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）。"""
+    mode()：开局横幅读到的这一局的模式（PostMatch.info 的 mode，没读到是 None；不给 = 不知道，见 _match_mode）；
+    place()：这一局的名次（1 = 吃鸡，PostMatch.place，没读到是 None），拼 MP4 时写进 .json 的 match.place，
+    按条件删整局之前和 champion 事件互相核对（highlights.keep_verdict）。"""
 
     def __init__(self, log, settings=app_settings.load, data_dir=DATA_DIR, factory=obs_engine.EmbeddedRecording,
                  clock=time.monotonic, find_pid=apex_pid, obs_factory=obs_control.ObsRecording, obs=obs_control,
-                 engine=obs_engine, mode=None, account=None):
+                 engine=obs_engine, mode=None, account=None, place=None):
         self.log, self.settings, self.data_dir = log, settings, Path(data_dir)
         self.factory, self.clock, self.find_pid = factory, clock, find_pid
         self.obs_factory, self.obs = obs_factory, obs
         self.engine = engine
         self.mode = mode
         self.account = account
+        self.place = place
         self.match_account = None
+        self.match_place = None
         self.rec = None
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
@@ -215,6 +220,9 @@ class MatchRecorder:
         self.workers = []  # 后台拼 MP4 的线程
         self._lock = threading.Lock()
         self._starting = None  # 后台开录状态字典 仅在 _lock 下读写
+        self.knock_event = None
+        self.knocked_event = None  # 最近一次待核实的自己倒地事件 供短时误判撤回用
+        self.knocked_at = None  # 最近一次自己倒地的时钟时刻
         self._poll_inflight = False
         self._poll_worker = None
         self.legend_name = None
@@ -280,6 +288,8 @@ class MatchRecorder:
                 self._track_knock(hud.knock(frame), tick)
         if self.stop_at is None and (in_match.done or screen in END_SCREENS or screen == "lobby"):
             self.stop_at = tick + self.rules.get("tail_seconds", 3)
+        if self.stop_at is not None:
+            self.note_place()
         if self.stop_at is not None and tick >= self.stop_at:
             self._finish()
             return
@@ -347,6 +357,18 @@ class MatchRecorder:
         self.rules = self.rules or recorder.load_rules()
         return float(self.rules.get("drop_fallback_seconds", 120))
 
+    def note_place(self):
+        """在结算或收尾清空 PostMatch 前锁存本局有效名次 防止退回大厅后丢失。"""
+        if self.rec is None or not callable(self.place) or self.match_place == 1:
+            return
+        try:
+            place = self.place()
+        except Exception as e:  # noqa: BLE001 名次取不到不拖垮录像
+            self.log(f"录像：获取本局名次出错（{type(e).__name__}: {e}），不影响录像")
+            return
+        if isinstance(place, int) and not isinstance(place, bool) and place >= 1:
+            self.match_place = place
+
     def _match_mode(self, in_match):
         """这一局是什么模式（modes 里的值），不知道返回 None：
         1. 开局横幅读到的（self.mode：排位、匹配、外卡）
@@ -376,8 +398,9 @@ class MatchRecorder:
             with self._lock:
                 rec, self.rec = self.rec, None
                 self.kp_snips, self.knock_event = [], None
+                self.knocked_event, self.knocked_at = None, None
             self.kp_last = {}
-            self.legend_name, self.stop_at, self.match_account = None, None, None
+            self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
             if not self._cancel_pending_start(rec):
                 self._background(lambda: self._abort_after_poll(rec), "录像删掉没勾的模式")
         return False
@@ -464,9 +487,11 @@ class MatchRecorder:
         with self._lock:
             self.rec = rec
             self.knock_event = None
+            self.knocked_event, self.knocked_at = None, None
             self.kp_snips = []
         self.state, self.top, self.stop_at = in_match.state, None, None
         self.match_account = self._snapshot_account()
+        self.match_place = None
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
         self.knock_seen, self.knock_x = None, None
         self.kp_last = {}
@@ -554,6 +579,7 @@ class MatchRecorder:
                 self.rec = None
                 self.kp_snips = []
                 self.knock_event = None
+                self.knocked_event, self.knocked_at = None, None
                 cleared = True
         if error is not None:
             kind, msg = error
@@ -567,6 +593,7 @@ class MatchRecorder:
             self.stop_at = None
             self.legend_name = None
             self.match_account = None
+            self.match_place = None
             self.kp_last = {}
             self.knock_seen, self.knock_x = None, None
 
@@ -595,19 +622,42 @@ class MatchRecorder:
         hud_list = getattr(rec, "hud_changes", None)
         for ts, ev in events:
             with self._lock:
+                if ev.get("kind") is None:
+                    continue
                 snap = dict(ev)
             if has_t0 and isinstance(ev_list, list):
                 marked = {"t": round(max(0.0, ts - rec.t0), 3), **snap}
-                ev_list.append(marked)
-                ev_list.sort(key=lambda item: item.get("t", 0.0))
-            else:
-                marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
-            if marked is not None:
                 with self._lock:
+                    # 后台回填前再次核对撤回标记 与主线程 _unmark_knocked 共享锁避免竞态漏撤
+                    if ev.get("kind") is None:
+                        continue
                     if ev.get("kind") != snap["kind"]:
                         marked["kind"] = ev["kind"]
+                    ev_list.append(marked)
+                    ev_list.sort(key=lambda item: item.get("t", 0.0))
                     if self.rec is rec and self.knock_event is ev:
                         self.knock_event = marked
+                    if self.rec is rec and self.knocked_event is ev:
+                        self.knocked_event = marked
+            else:
+                before_len = len(ev_list) if isinstance(ev_list, list) else 0
+                marked = rec.mark(snap["kind"], **{k: v for k, v in snap.items() if k != "kind"})
+                if marked is not None:
+                    with self._lock:
+                        if ev.get("kind") is None:
+                            if isinstance(ev_list, list):
+                                # 仅在本次 rec.mark 新追加区间回滚 兼容返回浅拷贝的实现且不误删旧事件
+                                for idx in range(len(ev_list) - 1, before_len - 1, -1):
+                                    if ev_list[idx] is marked or ev_list[idx] == marked:
+                                        del ev_list[idx]
+                                        break
+                            continue
+                        if ev.get("kind") != snap["kind"]:
+                            marked["kind"] = ev["kind"]
+                        if self.rec is rec and self.knock_event is ev:
+                            self.knock_event = marked
+                        if self.rec is rec and self.knocked_event is ev:
+                            self.knocked_event = marked
         for ts in hud_changes:
             if has_t0 and isinstance(hud_list, list):
                 hud_list.append(round(max(0.0, ts - rec.t0), 2))
@@ -619,18 +669,51 @@ class MatchRecorder:
                 if self.rec is rec and idx < len(self.kp_snips) and self.kp_snips[idx][1] is snip:
                     self.kp_snips[idx] = (t, snip)
 
-    def _mark(self, kind, **info):
+    def _mark(self, kind, *, track_knocked=False, **info):
         rec = self.rec
         ts = _rec_now(rec)
         with self._lock:
             job = self._starting
             if job is not None and job["rec"] is rec and not job["ok"]:
                 if job["done"].is_set():
+                    if track_knocked:
+                        self.knocked_event, self.knocked_at = None, None
                     return None
                 ev = {"kind": kind, **info}
                 job["events"].append((ts, ev))
+                if track_knocked:
+                    # 同一锁内原子绑定待核实倒地事件 避免后台 _flush_early 抢先出队改绑时漏更新
+                    self.knocked_event, self.knocked_at = ev, self.clock()
                 return ev
-        return rec.mark(kind, **info)
+        ev = rec.mark(kind, **info)
+        if track_knocked:
+            with self._lock:
+                self.knocked_event = ev
+                self.knocked_at = self.clock() if ev is not None else None
+        return ev
+
+    def _unmark_knocked(self):
+        """撤回尚未跨过物理扶起下限的待核实自己倒地事件，兼容后台开录暂存与在途回填。"""
+        with self._lock:
+            ev = self.knocked_event
+            self.knocked_event, self.knocked_at = None, None
+            if ev is None:
+                return False
+            # 标空 kind 通知正在后台 _flush_early 迁移的同一对象放弃落盘
+            ev["kind"] = None
+            job = self._starting
+            if job is not None and job["rec"] is self.rec and not job["ok"]:
+                for idx in range(len(job["events"]) - 1, -1, -1):
+                    if job["events"][idx][1] is ev:
+                        del job["events"][idx]
+                        return True
+            events = getattr(self.rec, "events", None)
+            if isinstance(events, list):
+                for idx in range(len(events) - 1, -1, -1):
+                    if events[idx] is ev:
+                        del events[idx]
+                        return True
+        return False
 
     def _has_event(self, kind):
         with self._lock:
@@ -640,7 +723,7 @@ class MatchRecorder:
                     return False
                 if any(ev["kind"] == kind for _, ev in job["events"]):
                     return True
-        return any(e["kind"] == kind for e in getattr(self.rec, "events", ()))
+            return any(e["kind"] == kind for e in getattr(self.rec, "events", ()))
 
     def _hud_change(self):
         rec = self.rec
@@ -695,8 +778,23 @@ class MatchRecorder:
             self.covered = in_match.started
         if in_match.state != self.state:
             event = TRANSITIONS.get((self.state, in_match.state))
-            if event:
-                self._mark(event)
+            if event == "knocked":
+                self._mark("knocked", track_knocked=True)
+            elif event == "revived":
+                with self._lock:
+                    knocked_at = self.knocked_at
+                # 此处有意为之 倒地后不足物理最快扶起时间即回存活按误判撤回 避免时间轴刷满假标记
+                if knocked_at is not None and self.clock() - knocked_at < MIN_REVIVE_SECONDS:
+                    self._unmark_knocked()
+                else:
+                    with self._lock:
+                        self.knocked_event, self.knocked_at = None, None
+                    self._mark("revived")
+            else:
+                with self._lock:
+                    self.knocked_event, self.knocked_at = None, None
+                if event:
+                    self._mark(event)
             self.state = in_match.state
         if screen == "champion" and not self._has_event("champion"):
             self._mark("champion")
@@ -910,9 +1008,11 @@ class MatchRecorder:
         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
+        self.note_place()
         with self._lock:
             rec, self.rec = self.rec, None
             self.knock_event = None
+            self.knocked_event, self.knocked_at = None, None
             snips, self.kp_snips = self.kp_snips, []
         if self.covered is BANNER:  # 这一局录完了：下一局的横幅再录（结算画面都在收尾的几秒里也不怕，反馈版 #15）
             self.covered = None
@@ -920,10 +1020,12 @@ class MatchRecorder:
         if cancelled:
             if cancelled == "cancelled":
                 self.log("录像：这一局在开录完成前就结束了，没录上")
-            self.legend_name, self.stop_at, self.match_account = None, None, None
+            self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
             self.kp_last = {}
             return
         info = {"legend": self.legend_name} if self.legend_name else {}
+        if self.match_place is not None:
+            info["place"] = self.match_place
         acct = self.match_account
         latest = self._snapshot_account()
         if acct is None:
@@ -945,7 +1047,7 @@ class MatchRecorder:
                 acct = merged
         if acct:
             info["account"] = acct
-        self.legend_name, self.stop_at, self.match_account = None, None, None
+        self.legend_name, self.stop_at, self.match_account, self.match_place = None, None, None, None
         if not self.genuine:  # 没看到开局画面、也没看到结算画面：多半是靶场，不留（不拼 MP4，在后台停下、删掉）
             self.kp_last = {}
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")

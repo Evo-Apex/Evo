@@ -90,6 +90,9 @@ class SeasonPage:
             memo[key] = (piece, texts)
         return texts
 
+    def _min_score(self):
+        return float(self.cfg.get("min_score", 0.0))
+
     def name(self, frame):
         """页面上方的玩家名，读不到返回 None。"""
         spot = self.cfg["name"]
@@ -107,7 +110,8 @@ class SeasonPage:
         before = memo.get("label") if memo is not None else None
         if before is not None and same_piece(before[0], piece, self.cfg["unchanged"]):
             return before[1]
-        raw = "".join(t for t, *_ in self._texts(piece))
+        min_score = self._min_score()
+        raw = "".join(t for t, score, *_ in self._texts(piece) if score >= min_score)
         m = re.match(spec["pattern"], raw)
         ranked = spec["ranked"] if isinstance(spec["ranked"], list) else [spec["ranked"]]  # 繁体有几种读法
         if not m:
@@ -132,8 +136,11 @@ class SeasonPage:
         见 config 的 wrap_gap）。names：名字 → 项。返回 ([(项, 数的文字)], [没归上的数 (文字, x, y)])。
         一个名字只要离它最近的那个数：同一行右边那一项的名字没读出来（繁体"重生隊友次數"读成"重生隊友次数"）时，
         它的数不能挤掉左边那一项的数（2026-11-13 以前"助攻 3,437"被换成了 74），宁可那一项空着、核对时标"没读到"。"""
+        min_score = self._min_score()
         found, spots, rest = [], [], []
-        for text, _, cx, cy in texts:
+        for text, score, cx, cy in texts:
+            if score < min_score:
+                continue
             head = next((n for n in names if text.startswith(n) and text != n), None)
             if head is not None and self._number(text[len(head):]):
                 found.append((names[head], text[len(head):]))
@@ -185,11 +192,15 @@ class SeasonPage:
                 approx.pop(field, None)
 
         blocks = {name: self._read_block(frame, name, dx, memo) for name in ("top", "damage", "kills", "rows")}
+        # 此处有意为之 遮挡检测基于未过滤的原始文本 防止边缘低置信度提示框漏判
         obscured = any(mark in t for texts in blocks.values() for t, *_ in texts for mark in cfg["obscured"])
 
+        min_score = self._min_score()
         columns = cfg["top_columns"]
         width = cfg["blocks"]["top"][2] / len(columns)
-        for text, _, cx, _ in blocks["top"]:
+        for text, score, cx, _ in blocks["top"]:
+            if score < min_score:
+                continue
             number = self._number(text)
             if number:
                 take(columns[min(len(columns) - 1, int(cx // width))], number)

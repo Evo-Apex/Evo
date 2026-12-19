@@ -9,7 +9,7 @@ import modes
 import radar
 import seasons
 import storage
-from panel_charts import (MIN_COMBO_GAMES, MIN_CURVE_GAMES, MIN_MATE_GAMES, PLACE_BUCKETS, combo_table, curve_chart,
+from panel_charts import (KD_MODES, MIN_COMBO_GAMES, MIN_CURVE_GAMES, MIN_MATE_GAMES, PLACE_BUCKETS, combo_table, curve_chart,
                           group_numbers, latest_rank, legend_table, mode_kd, teammate_table, weapon_table)
 from panel_common import LEGEND_ICONS, Routes, account_view, db
 from panel_ranges import (MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, choose_range, mode_rows, mode_scope, picked_dates_redirect,
@@ -57,6 +57,20 @@ def map_table(rows):
     return [{"name": name, **group_numbers(games)} for name, games in ordered]
 
 
+def kd_columns(kd, mode_key):
+    """按当前模式与外卡局数决定数据页 KD 模块展示列。"""
+    if not kd:
+        return ()
+    if mode_key is None:
+        cols = [modes.RANKED, modes.PUBS]
+        if kd[modes.WILDCARD]["numbers"]["games"] > 0:
+            cols.append(modes.WILDCARD)
+        return tuple(cols)
+    if mode_key in KD_MODES:
+        return (mode_key,)
+    return ()
+
+
 @routes.route("/stats")
 @routes.route("/stats/<part>")
 def stats(part=None):
@@ -90,6 +104,8 @@ def stats(part=None):
     weapons, weapon_all = weapon_table(in_range, storage.all_weapon_holds(db(), names, account_id=acct_id)) \
         if part in (None, "weapons") else ([], None)
     show_maps = part is None and range_key == "season" and mode_key in (None, modes.RANKED)
+    kd_data = None if part or not in_range or (mode_key is not None and mode_key not in KD_MODES) else mode_kd(in_range)
+    kd_cols = kd_columns(kd_data, mode_key)
     return render_template(
         "stats.html",
         part=part,
@@ -106,7 +122,8 @@ def stats(part=None):
         in_range_count=len(in_range),
         everyone=group_numbers(in_range),  # 参照：这个范围里的所有对局
         # 排位 / 匹配分开看（2026-12-07 需求 2）：数字卡和两条曲线；只在卡片那页且有对局时算，完整表格页不重复
-        kd=None if part or not in_range else mode_kd(in_range),
+        kd=kd_data if kd_cols else None,
+        kd_cols=kd_cols,
         mates=mates,
         min_mate_games=MIN_MATE_GAMES,
         curves=curves,

@@ -167,9 +167,11 @@ def watch_checks():
     for u in (usage, plain):
         u.mark = (live_collect.perf_counter() - 400, live_collect.process_time())
         u.tick(10, True)
-    out[f"记录程序每 5 分钟：「占用」下面多一行「电脑：」，开始记录时先读一次；不给 Watch 照旧只有一行（{lines}）"] = (
-        shown.started == 1 and len(lines) == 2 and "占用：" in lines[0]
-        and lines[1] == "           电脑：可用内存 2.1 GB（共 15.7 GB）" and len(lines_plain) == 1)
+    out[f"记录程序每 5 分钟：「占用」下面附一行「电脑：」合成单条多行块，开始记录时先读一次；不给 Watch 照旧只有一行（{lines}）"] = (
+        shown.started == 1 and len(lines) == 1
+        and lines[0].splitlines()[0].startswith("占用：")
+        and lines[0].splitlines()[1] == "           电脑：可用内存 2.1 GB（共 15.7 GB）"
+        and len(lines_plain) == 1 and len(lines_plain[0].splitlines()) == 1)
     return out
 
 
@@ -251,7 +253,7 @@ def alert_checks():
         usage.mark = (live_collect.perf_counter() - 400, live_collect.process_time())
         usage.tick(10, True)
     out[f"记录程序：连着两次快满，消息中心记一条，日志里写一句（{lines[-1]}）"] = (
-        len(sent) == 1 and lines[-1] == "           已在消息中心提醒玩家：对局中内存快用完了")
+        len(sent) == 1 and lines[-1].splitlines()[-1] == "           已在消息中心提醒玩家：对局中内存快用完了")
     return out
 
 

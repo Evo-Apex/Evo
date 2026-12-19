@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 import threading
 
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
@@ -17,6 +18,7 @@ import game_accounts
 import game_aspect
 import game_lang
 import game_window
+import hotkey
 import installed
 import live_status
 import map_rotation
@@ -33,7 +35,7 @@ import storage
 import telemetry
 import update_check
 import updater
-from panel_common import autosave, back_to_page, db, db_path, screen_size, setting_saved, size_text
+from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text
 from panel_data import move_view
 from panel_sounds import sound_view
 from paths import CAPTURES_DIR, PANEL_DIR
@@ -105,13 +107,45 @@ def sidebar_setting():
     return redirect(url_for("settings.page"))
 
 
+def hotkey_view():
+    """设置页打开面板快捷键视图 汇总持久化配置 推荐示例与环境变量覆盖状态"""
+    raw = app_settings.get(hotkey.SETTING_KEY)
+    saved = raw.strip() if isinstance(raw, str) else ""
+    env_override = hotkey.ENV_NAME in os.environ
+    env_value = os.environ[hotkey.ENV_NAME].strip() if env_override else ""
+    return {
+        "combo": saved,
+        "default": hotkey.DEFAULT_COMBO,
+        "env_name": hotkey.ENV_NAME,
+        "env_override": env_override,
+        "env_value": env_value,
+    }
+
+
+@bp.post("/settings/hotkey")
+def hotkey_setting():
+    """打开面板快捷键 留空或点击关闭置空 非空复用 hotkey.parse 与 label 校验规整"""
+    clear = request.form.get("clear") == "1"
+    raw = "" if clear else (request.form.get("combo") or "").strip()
+    if not raw:
+        app_settings.set_value(hotkey.SETTING_KEY, "")
+        return setting_saved("已关闭，重启 Evo 后生效", combo="")
+    try:
+        mods, vk = hotkey.parse(raw)
+    except hotkey.HotkeyError as e:
+        return setting_saved(str(e), error=True)
+    combo = hotkey.label(mods, vk)
+    app_settings.set_value(hotkey.SETTING_KEY, combo)
+    return setting_saved("已保存，重启 Evo 后生效", combo=combo)
+
+
 @bp.route("/settings")
 def page():
     # 截图有几张、能删几张这里不数（截图多时要好几秒，整页都等着），页面打开后脚本再取 /settings/shots（_shots.html）
-    size = screen_size()
     return render_template(
         "settings.html",
-        resolution=f"{size[0]} × {size[1]}" if size else None,
+        hotkey=hotkey_view(),
+        resolution=resolution_view(),
         aspect=aspect_view(),
         capture=capture_view(),
         language=language_view(),
@@ -154,6 +188,29 @@ def page():
     )
 
 
+def resolution_view():
+    """设置页"屏幕分辨率"：实测主显示器物理分辨率、当前选项、预设与自定义状态。"""
+    detected = game_window.detected_screen_size()
+    choice = game_window.resolution_choice()
+    options = [{"value": f"{w}x{h}", "label": f"{w} × {h}"} for w, h in game_window.RESOLUTION_PRESETS]
+    parsed = game_window.parse_resolution(choice)
+    is_custom = parsed is not None and parsed not in game_window.RESOLUTION_PRESETS
+    custom_w, custom_h = parsed if is_custom else (None, None)
+    return {
+        "choice": choice,
+        "auto": game_window.RESOLUTION_AUTO,
+        "custom": "custom",
+        "options": options,
+        "is_custom": is_custom,
+        "custom_w": custom_w,
+        "custom_h": custom_h,
+        "min": game_window.RESOLUTION_MIN,
+        "max": game_window.RESOLUTION_MAX,
+        "detected_text": f"{detected[0]} × {detected[1]}" if detected else None,
+        "mismatch": parsed is not None and detected is not None and parsed != detected,
+    }
+
+
 def aspect_view():
     """设置页"游戏画面比例"：选了什么、自动检测出什么（见 game_aspect.py）。文件里没有能用的全屏分辨率时，
     记录程序看游戏画面认（结果写在日志里，这个页面不知道），这里只说会这样认。"""
@@ -181,6 +238,45 @@ def language_view():
     options = [{"value": lang, "name": name, "ready": ready} for lang, name, ready in game_lang.options()]
     return {"choice": game_lang.choice(), "auto": game_lang.AUTO, "options": options,
             "pending": [o["name"] for o in options if not o["ready"]]}
+
+
+def _parse_resolution_int(raw):
+    text = (raw or "").strip()
+    if not text or not text.isascii() or not text.isdigit():
+        return None
+    return int(text)
+
+
+@bp.post("/settings/resolution")
+def resolution_setting():
+    """"屏幕分辨率"：自动检测 / 预设分辨率 / 自定义宽高。记录程序和匿名统计不受此设置影响，录像原画面估算和面板显示使用。"""
+    raw = (request.form.get("resolution") or "").strip()
+    if raw == game_window.RESOLUTION_AUTO:
+        saved = game_window.RESOLUTION_AUTO
+        label = "自动检测"
+    elif raw == "custom":
+        w = _parse_resolution_int(request.form.get("width"))
+        h = _parse_resolution_int(request.form.get("height"))
+        parsed = game_window.parse_resolution((w, h)) if w is not None and h is not None else None
+        if parsed is None:
+            if autosave():
+                return setting_saved("没保存：宽和高都要填 640 到 15360 之间的整数", error=True)
+            abort(400)
+        saved = f"{parsed[0]}x{parsed[1]}"
+        label = f"{parsed[0]} × {parsed[1]}"
+    else:
+        parsed = game_window.parse_resolution(raw)
+        if parsed is None or parsed not in game_window.RESOLUTION_PRESETS:
+            if autosave():
+                return setting_saved("没保存：不是可选的预设", error=True)
+            abort(400)
+        saved = f"{parsed[0]}x{parsed[1]}"
+        label = f"{parsed[0]} × {parsed[1]}"
+    app_settings.set_value(game_window.RESOLUTION_KEY, saved)
+    if autosave():
+        return setting_saved("已保存", reload=True)
+    flash(f"屏幕分辨率已改成\"{label}\"。", "ok")
+    return redirect(url_for("settings.page"))
 
 
 @bp.post("/settings/game-aspect")

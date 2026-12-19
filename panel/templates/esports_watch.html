@@ -558,14 +558,29 @@
     function stopCell(cell) {
       cell.seq++;  // 晚到的回包、事件都不算数了
       stopDanmaku(cell);
-      var player = cell.player;
+      if (cell.onDocClick) {
+        document.removeEventListener("click", cell.onDocClick);
+        cell.onDocClick = null;
+      }
+      var player = cell.player, video = cell.video;
       cell.player = null;
       cell.video = null;
       cell.showSound = null;
       cell.layer = null;
       cell.danmakuBtn = null;
-      if (!player) return;
-      try { player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } catch (e) {}
+      if (player) {
+        try { player.pause(); } catch (e) {}
+        try { player.unload(); } catch (e) {}
+        try { player.detachMediaElement(); } catch (e) {}
+        try { player.destroy(); } catch (e) {}
+      }
+      if (video) {
+        try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+      }
+      var frame = cell.body && cell.body.querySelector("iframe");
+      if (frame) {
+        try { frame.src = "about:blank"; } catch (e) {}
+      }
     }
     function stopAll() { cells.forEach(stopCell); }
 
@@ -1328,10 +1343,12 @@
         if (!menu.hidden) { setMenu(false); qualityBtn.focus(); }
         else if (look && !look.hidden) { setLook(false); lookBtn.focus(); }
       });
-      document.addEventListener("click", function (e) {
+      var onDocClick = function (e) {
         if (!menu.hidden && !quality.contains(e.target)) setMenu(false);
         if (look && !look.hidden && !look.contains(e.target) && !lookBtn.contains(e.target)) setLook(false);
-      });
+      };
+      document.addEventListener("click", onDocClick);
+      cell.onDocClick = onDocClick;
       video.addEventListener("play", showPlay);
       video.addEventListener("pause", showPlay);
       video.addEventListener("playing", function () { wait.hidden = true; syncDanmaku(cell); });
@@ -1416,7 +1433,8 @@
         fillMenu(info);
         // 斗鱼、抖音是 FLV；B站经本机中转来的是接好的 TS 流（info.kind 是 "mpegts"）
         var player = mpegts.createPlayer({ type: info.kind === "mpegts" ? "mpegts" : "flv", isLive: true, url: info.stream },
-          { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: false, autoCleanupSourceBuffer: true, stashInitialSize: 128 });
+          { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: false, autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: 30, autoCleanupMinBackwardDuration: 15, stashInitialSize: 128 });
         cell.player = player;
         player.on(mpegts.Events.ERROR, function (type, detail) { failed(detail || type); });
         // 视频那头结束了（中转接不上了、平台断开了，或者主播下播）：不自动重连，写明白，给一个按钮

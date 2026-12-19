@@ -40,6 +40,7 @@ import json
 import logging
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1395,6 +1396,15 @@ def mic_test_checks(client, token):
         out[f"没有内置 OBS：开始不了，说原因（{no_obs}）"] = no_obs.get("ok") is False and "内置的 OBS" in no_obs.get("error", "")
         nobody = client.post("/settings/recording/mic-test").status_code
         out["没有口令不让开始测试"] = nobody != 200
+        box = section(client.get("/settings").get_data(as_text=True))
+        mic_form = (re.findall(r'<form[^>]*id="rec-mic-form".*?</form>', box, re.S) or [""])[0]
+        css = panel_css()
+        out["麦克风电平条默认隐藏且仅在录音或回放时显示"] = (
+            re.search(r'<div[^>]*class="rec-meter"[^>]*\bhidden\b', mic_form) is not None
+            and 'id="rec-mic-volume"' in mic_form and 'id="rec-mic-volume-value"' in mic_form
+            and 'id="rec-mic-test"' in mic_form and 'id="rec-mic-replay"' in mic_form
+            and re.search(r"\.rec-meter\[hidden\]\s*\{\s*display:\s*none", css) is not None
+            and "setMeterVisible(true)" in box and "setMeterVisible(false)" in box)
     finally:
         FakeMicCheck.error_next = None
         panel_recordings.MIC_CHECK, panel_recordings.MIC_TEST_SECONDS = real
@@ -1441,6 +1451,8 @@ def trial_recording_checks(client, token):
     video_url = "/settings/recording/test-video"
 
     stop_url = url + "/stop"
+    delete_url = url + "/delete"
+    open_url = url + "/open-folder"
 
     def wait_state(*expected):
         deadline = time.monotonic() + 5
@@ -1463,8 +1475,21 @@ def trial_recording_checks(client, token):
           mock.patch.object(obs_engine.system_load, "Watch", return_value=watch),
           mock.patch.object(panel_recordings.log, "info") as log):
         box = section(client.get("/settings").get_data(as_text=True))
+        css = panel_css()
+        test_form = (re.findall(r'<form[^>]*id="rec-test-form".*?</form>', box, re.S) or [""])[0]
         first = client.post(url, data={"token": token})
         out["试录路由已接入设置页"] = first.status_code == 200 and 'id="rec-test-button"' in box
+        out["试录模块按状态切换单行按钮且说明明确仅临时预览"] = (
+            f'data-delete="{delete_url}"' in test_form and f'data-open-folder="{open_url}"' in test_form
+            and "临时预览" in test_form and "不会加入录像库" in test_form
+            and re.search(r'id="rec-test-save"[^>]*hidden', test_form) is not None
+            and re.search(r'id="rec-test-discard"[^>]*hidden', test_form) is not None
+            and re.search(r'id="rec-test-busy"[^>]*disabled[^>]*hidden', test_form) is not None
+            and re.search(r'id="rec-test-open"[^>]*hidden', test_form) is not None
+            and re.search(r'id="rec-test-delete"[^>]*hidden', test_form) is not None
+            and re.search(r"#rec-test-form\s+\.btn\[hidden\]\s*\{\s*display:\s*none", css) is not None
+            and all(label in box for label in ("取消试录", "停止试录", "重新试录", "打开所在目录", "删除试录"))
+            and "video.removeAttribute(\"src\")" in box and "videoLoaded = false" in box)
         if first.status_code != 200:
             return out
         try:
@@ -1477,12 +1502,15 @@ def trial_recording_checks(client, token):
         recording = wait_state("recording")
         time.sleep(0.15)
         still_recording = client.get(url).get_json()
+        delete_busy = client.post(delete_url, data={"token": token}).get_json() or {}
+        open_busy = client.post(open_url, data={"token": token}).get_json() or {}
         unauthorized_stop = client.post(stop_url, data={"keep": "1"}).status_code
         stopped = client.post(stop_url, data={"token": token, "keep": "1"}).get_json() or {}
         first_done = wait_state("done", "error")
         out["试录等待手动停止，提供已录时间，停止接口校验口令"] = (
             recording.get("state") == still_recording.get("state") == "recording"
-            and still_recording.get("elapsed", -1) > 0 and unauthorized_stop == 403 and stopped.get("ok") is True)
+            and still_recording.get("elapsed", -1) > 0 and unauthorized_stop == 403 and stopped.get("ok") is True
+            and delete_busy.get("ok") is False and open_busy.get("ok") is False)
         with client.get(video_url, headers={"Range": "bytes=4-7"}) as clip:
             out["试录关着自动录像也可开始；重复点不会重录；临时视频支持回放和拖动"] = (
                 first.get_json()["ok"] and preparing["state"] == "starting" and not duplicate["ok"]
@@ -1509,6 +1537,31 @@ def trial_recording_checks(client, token):
         out[f"试录回放锁外发文件，空路径和文件占用均返回 404（{(lock_held_during_send, send_status, denied_status, missing_path_status)}）"] = (
             lock_held_during_send == [False] and send_status == 206
             and denied_status == 404 and missing_path_status == 404)
+
+        shell, ole = mock.Mock(), mock.Mock()
+        libraries = {"shell32": shell, "ole32": ole}
+        with (mock.patch("ctypes.OleDLL", side_effect=libraries.__getitem__),
+              mock.patch("os.startfile") as open_dir):
+            open_no_token = client.post(open_url).status_code
+            open_ok = client.post(open_url, data={"token": token}).get_json() or {}
+            parsed = shell.SHParseDisplayName.call_args
+            selected = shell.SHOpenFolderAndSelectItems.call_args
+            shell.SHOpenFolderAndSelectItems.side_effect = OSError("无法选中")
+            open_fallback = client.post(open_url, data={"token": token}).get_json() or {}
+            open_dir_called = open_dir.call_args == mock.call(saved_path.parent.resolve())
+        del_no_token = client.post(delete_url).status_code
+        del_ok = client.post(delete_url, data={"token": token}).get_json() or {}
+        after_del = client.get(url).get_json()
+        after_del_video = client.get(video_url).status_code
+        del_idle = client.post(delete_url, data={"token": token}).get_json() or {}
+        open_idle = client.post(open_url, data={"token": token}).get_json() or {}
+        out["试录完成后可打开所在目录和删除试录，删除后清理临时目录并回到空闲"] = (
+            open_no_token == 403 and open_ok.get("ok") is True
+            and parsed is not None and selected is not None and parsed.args[0].value == str(saved_path.resolve())
+            and open_fallback.get("ok") is True and open_dir_called
+            and del_no_token == 403 and del_ok.get("ok") is True and not chosen[0][3].exists()
+            and after_del == {"state": "idle"} and after_del_video == 404
+            and del_idle.get("ok") is False and open_idle.get("ok") is False)
         own_obs = {"port": 4456, "password": "fake-test-password"}
         settings.update(recording_strategy="obs", recording_obs=own_obs, recording_fps=30)
         second = client.post(url, data={"token": token}).get_json()
@@ -1575,6 +1628,23 @@ def trial_recording_checks(client, token):
         out[f"退出时试录卡住按超时返回且重复关闭不二次阻塞（{(started_hung, entered, round(first_close, 2), round(second_close, 2), still_alive)}）"] = (
             bool(started_hung and started_hung.get("ok")) and entered
             and first_close < 0.8 and second_close < 0.15 and still_alive)
+
+        release.clear()
+        starting_test = panel_recordings.RecordingTest()
+        with mock.patch.object(panel_recordings, "recording_test", starting_test):
+            start_ok = client.post(url, data={"token": token}).get_json() or {}
+            starting_state = client.get(url).get_json()
+            del_starting = client.post(delete_url, data={"token": token}).get_json() or {}
+            open_starting = client.post(open_url, data={"token": token}).get_json() or {}
+            abort_starting = client.post(stop_url, data={"token": token, "keep": "0"}).get_json() or {}
+            release.set()
+            aborted_done = wait_state("discarded", "error")
+            aborted_video = client.get(video_url).status_code
+        out["试录准备阶段可立即取消并丢弃临时目录"] = (
+            start_ok.get("ok") is True and starting_state.get("state") == "starting"
+            and del_starting.get("ok") is False and open_starting.get("ok") is False
+            and abort_starting.get("ok") is True and aborted_done.get("state") == "discarded"
+            and aborted_video == 404 and not starting_test.check.folder.exists())
     return out
 
 
@@ -1694,6 +1764,41 @@ def keep_settings_checks(client, token):
     out["设置页切回全部保留存得上；只录高光模式下整局保留条件藏着"] = (
         back.status_code == 200 and app_settings.get(highlights.KEEP_RULES_KEY)["enabled"] is False
         and re.search(r'<form[^>]*id="rec-keep-form"[^>]*hidden', hl_box) is not None)
+    # 预设只保留吃鸡局 选中存成吃鸡一条且条件勾选区隐藏
+    box = section(client.get("/settings").get_data(as_text=True))
+    form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    wins = client.post("/settings/recording/keep", data={"keep_mode": "wins", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    wins_data = wins.get_json() or {}
+    full_settings_html = client.get("/settings").get_data(as_text=True)
+    box = section(full_settings_html)
+    wins_form = (re.findall(r'<form[^>]*id="rec-keep-form".*?</form>', box, re.S) or [""])[0]
+    scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", full_settings_html, re.S)
+    js_ok = True
+    if shutil.which("node") and scripts:
+        for i, body in enumerate(scripts):
+            res = subprocess.run(["node", "--check", "-"], input=body, text=True, encoding="utf-8",
+                                 capture_output=True, timeout=10)
+            if res.returncode != 0:
+                js_ok = False
+                break
+    out[f"设置页整局保留条件有「只保留吃鸡局」这一项；选它存的是吃鸡一条、条件勾选区藏着、前端 syncRules 同步且语法合法（{wins_data.get('text')}）"] = (
+        '<option value="wins"' in form and "只保留吃鸡局" in form
+        and wins.status_code == 200 and wins_data.get("ok") is True
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": True, "events": ["champion"],
+                                                           "min_kills": 3, "preset": "wins"}
+        and '<option value="wins" selected>只保留吃鸡局</option>' in wins_form
+        and re.search(r'id="rec-keep-options"[^>]*hidden', wins_form) is not None
+        and "吃鸡（冠军）" in wins_data.get("text", "")
+        and "function syncRules(" in full_settings_html
+        and "syncRules(res.data.rules)" in full_settings_html
+        and js_ok)
+    back = client.post("/settings/recording/keep", data={"keep_mode": "all", "min_kills": "3", "token": token},
+                       headers={"X-Evo-Fetch": "1"})
+    out["从吃鸡预设切回全部保留：存成关闭，预设字段不留下"] = (
+        back.status_code == 200
+        and app_settings.get(highlights.KEEP_RULES_KEY) == {"enabled": False,
+                                                           "events": ["champion", "kill"], "min_kills": 3})
     return out
 
 
@@ -2448,6 +2553,9 @@ def checks(extra=None):
     out[f"黑屏的录像：列表卡片缩略图上标'黑屏'（{len(black_cards)} 张），读屏也念'画面是黑的'；有画面的不标"] = (
         len(black_cards) == 2 and all('<span class="rec-tag">黑屏</span>' in c and "，画面是黑的" in c for c in black_cards)
         and "rec-black-note" not in plain and ">黑屏<" not in plain)
+    out["录像播放页：离开页面时通过 pagehide 释放 video 解码缓冲"] = (
+        'window.addEventListener("pagehide", releaseVideo)' in plain
+        and 'video.removeAttribute("src")' in plain)
     out[f"黑屏的播放页：标题旁标'黑屏'，播放器上面一条说明（播放器用 aria-describedby 指着它）。内置 OBS 录的说 Evo 会自动换显卡、"
         f"还黑请去反馈页发日志（{note['内置']}）；玩家自己的 OBS 录的教他看预览、把 OBS 设成节能（{note['自己的']}）"] = (
         all('<span class="rec-tag inline">黑屏</span>' in raw and 'aria-describedby="rec-black-note"' in raw for raw in page.values())

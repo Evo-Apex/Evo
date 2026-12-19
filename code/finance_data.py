@@ -29,6 +29,7 @@ from decimal import Decimal, InvalidOperation
 
 import app_settings
 import net_route
+import single_flight
 import storage
 from paths import DB_PATH
 
@@ -44,6 +45,7 @@ AMOUNT_MAX = Decimal("100000000")  # 一笔最多一亿元：再大就是填错�
 KINDS = {"in": "收入", "out": "支出"}
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _lock = threading.Lock()
+_flight = single_flight.SingleFlight(_lock)
 
 
 def enabled():
@@ -146,34 +148,36 @@ def get(allowed=True, force=False, now=None):
     "error": 没读到的原因, "missing": 线上没有这个文件, "off": 开关关着、这次没联网}。"""
     now = time.time() if now is None else now
     result = {"data": None, "fetched": None, "ok": False, "error": None, "missing": False, "off": False}
-    with _lock:
-        saved = cached()
-        if saved:
-            result.update(data=saved["data"], fetched=saved["fetched"])
-        if not allowed:
-            return {**result, "off": True}
-        if saved and not force and 0 <= now - saved["fetched"] < FRESH:
-            return {**result, "ok": True}
-        try:
-            raw = _download()
-            data = clean(raw)
-            if data is None:
-                raise ValueError("格式不对")
-        except Missing:
-            forget()
-            return {**result, "data": None, "fetched": None, "missing": True}
-        except urllib.error.HTTPError as e:
-            return {**result, "error": f"服务器回了 HTTP {e.code}"}
-        except (ValueError, UnicodeDecodeError):
-            return {**result, "error": "文件的格式不对"}
-        except OSError as e:
-            return {**result, "error": f"连不上（{net_route.describe(e)}）"}
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_name(CACHE_PATH.name + ".tmp")
-        temp.write_text(json.dumps({"fetched": now, "data": raw}, ensure_ascii=False, separators=(",", ":")),
-                        encoding="utf-8")
-        os.replace(temp, CACHE_PATH)
-        return {**result, "data": data, "fetched": now, "ok": True}
+    saved = cached()
+    if saved:
+        result.update(data=saved["data"], fetched=saved["fetched"])
+    if not allowed:
+        return {**result, "off": True}
+    if saved and not force and 0 <= now - saved["fetched"] < FRESH:
+        return {**result, "ok": True}
+    return _flight.run(lambda: _get(result, now), lambda error: {**result, "error": error})
+
+
+def _get(result, now):
+    try:
+        raw = _download()
+        data = clean(raw)
+        if data is None:
+            raise ValueError("格式不对")
+    except Missing:
+        forget()
+        return {**result, "data": None, "fetched": None, "missing": True}
+    except urllib.error.HTTPError as e:
+        return {**result, "error": f"服务器回了 HTTP {e.code}"}
+    except (ValueError, UnicodeDecodeError):
+        return {**result, "error": "文件的格式不对"}
+    except OSError as e:
+        return {**result, "error": f"连不上（{net_route.describe(e)}）"}
+    try:
+        single_flight.save_json(CACHE_PATH, {"fetched": now, "data": raw})
+    except OSError as e:
+        return {**result, "error": single_flight.save_error(e)}
+    return {**result, "data": data, "fetched": now, "ok": True}
 
 
 def view(result):

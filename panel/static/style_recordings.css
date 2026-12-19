@@ -383,6 +383,7 @@
 .rec-recheck { margin-top: 8px; }  /* 检测不过时"重新检测"（2026-11-28） */
 #rec-kbps-row[hidden] { display: none; }  /* 画质没选"自定义"时藏起码率那一行（.setting 的 display: flex 会盖过 hidden） */
 #rec-device-row[hidden] { display: none; }  /* 声音没选"电脑上所有的声音"时藏起"录哪个播放设备"（2026-12-02 起漏了这一条，一直显示） */
+#rec-test-form .btn[hidden] { display: none; }  /* .btn 的 display 会盖过 hidden */
 .rec-recheck .btn { padding: 6px 12px; font-size: 13px; }
 .rec-recheck .btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .rec-limit input[type="number"] { font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: inherit; font-weight: 600;
@@ -394,6 +395,7 @@
 /* 麦克风音量和测试（_settings_recording.html，2026-11-21） */
 #rec-mic-status:empty { display: none; }  /* 没测的时候不写字（2026-11-21 用户删了提示），音量条直接接在名字下面 */
 .rec-meter { width: 180px; max-width: 100%; height: 6px; margin-top: 8px; border-radius: 3px; background: var(--inset); border: 1px solid var(--border); overflow: hidden; }
+.rec-meter[hidden] { display: none; }
 .rec-meter span { display: block; width: 0; height: 100%; background: var(--good); transition: width 0.1s linear; }
 .rec-mic-actions { align-items: center; gap: 12px; }  /* 和提示音的音量滑块一样（.sound-volume） */
 .rec-mic-actions input[type="range"] { width: 160px; min-height: 38px; margin: 0; accent-color: var(--p3-bg); cursor: pointer; }

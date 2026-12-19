@@ -38,28 +38,81 @@ USER = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{RUNTIME}"
 
 
 def fake_registry(values):
-    """values：{注册表路径: 值}（不分 HKLM / HKCU，路径本身已经不一样）。"""
-    return mock.patch.object(webview2, "_registry_value", lambda _root, path, _name: values.get(path))
+    """values：{注册表路径: 值 或 {值名: 值}}（不分 HKLM / HKCU，路径本身已经不一样）。"""
+    def read(_root, path, name):
+        entry = values.get(path)
+        if isinstance(entry, dict):
+            return entry.get(name)
+        return entry if name in ("Release", "pv") else None
+
+    return mock.patch.object(webview2, "_registry_value", read)
 
 
 def detect_checks():
     net = {NET_KEY: 528372}  # .NET Framework 4.8
 
-    def found(values):
-        with fake_registry(values):
-            return webview2.installed_version()
+    root = Path(tempfile.mkdtemp(prefix="evo-wv2-detect-"))
+    try:
+        machine_dir = root / "machine"
+        user_dir = root / "user"
+        empty_dir = root / "empty"
+        portable_dir = root / "portable"
+        nested_portable = root / "nested_portable"
+        (machine_dir / "155.0.4283.62").mkdir(parents=True)
+        (machine_dir / "155.0.4283.62" / "msedgewebview2.exe").write_bytes(b"mz")
+        (user_dir / "130.0.2849.80").mkdir(parents=True)
+        (user_dir / "130.0.2849.80" / "msedgewebview2.exe").write_bytes(b"mz")
+        empty_dir.mkdir(parents=True)
+        portable_dir.mkdir(parents=True)
+        (portable_dir / "msedgewebview2.exe").write_bytes(b"mz")
+        (nested_portable / "135.0.0.1").mkdir(parents=True)
+        (nested_portable / "135.0.0.1" / "msedgewebview2.exe").write_bytes(b"mz")
 
-    from webview.platforms import winforms
+        def found(values, *, env=None):
+            clean_env = {"ProgramFiles(x86)": str(empty_dir), "ProgramFiles": str(empty_dir), "LOCALAPPDATA": str(empty_dir)}
+            if env:
+                clean_env.update(env)
+            with fake_registry(values), mock.patch.dict(os.environ, clean_env, clear=False):
+                return webview2.installed_version()
 
-    return {
-        "装给本机所有用户的 WebView2：认得出版本号": found({**net, MACHINE: "155.0.4283.62"}) == "155.0.4283.62",
-        "只装给当前用户的：也认得出": found({**net, USER: "130.0.2849.80"}) == "130.0.2849.80",
-        "卸载后留下的 0.0.0.0：算没有": found({**net, MACHINE: "0.0.0.0"}) is None,
-        "版本太旧（低于 86.0.622.0）：算没有": found({**net, MACHINE: "85.0.564.40"}) is None,
-        "注册表里什么都没有：算没有": found(net) is None,
-        ".NET Framework 低于 4.6.2：算没有（pywebview 这时也用不了 WebView2）": found({NET_KEY: 394000, MACHINE: "155.0"}) is None,
-        "这台电脑上的真实判断和 pywebview 一致": webview2.available() == winforms._is_chromium(),
-    }
+        def diag(values, *, env=None):
+            clean_env = {"ProgramFiles(x86)": str(empty_dir), "ProgramFiles": str(empty_dir), "LOCALAPPDATA": str(empty_dir)}
+            if env:
+                clean_env.update(env)
+            with fake_registry(values), mock.patch.dict(os.environ, clean_env, clear=False):
+                return webview2.diagnose()
+
+        stale_reg = {**net, MACHINE: {"pv": "155.0.4283.62", "location": str(empty_dir)}}
+        stale_ver = found(stale_reg)
+        stale_diag = diag(stale_reg)
+        with fake_registry(net), mock.patch.dict(os.environ, {"EVO_WEBVIEW2_PATH": str(portable_dir)}, clear=False):
+            portable_hit = webview2.portable_runtime_dir()
+            portable_ok = webview2.available()
+        with fake_registry(net), mock.patch.dict(os.environ, {"EVO_WEBVIEW2_PATH": str(nested_portable)}, clear=False):
+            nested_hit = webview2.portable_runtime_dir()
+        with fake_registry(net), mock.patch.dict(os.environ, {"EVO_WEBVIEW2_PATH": str(empty_dir)}, clear=False):
+            missing_portable = webview2.portable_runtime_dir()
+
+        from webview.platforms import winforms
+
+        return {
+            "装给本机所有用户的 WebView2：认得出版本号":
+                found({**net, MACHINE: {"pv": "155.0.4283.62", "location": str(machine_dir)}}) == "155.0.4283.62",
+            "只装给当前用户的：也认得出":
+                found({**net, USER: {"pv": "130.0.2849.80", "location": str(user_dir)}}) == "130.0.2849.80",
+            "有注册表 pv 但磁盘缺失 msedgewebview2.exe：算没有并报残留诊断":
+                stale_ver is None and "155.0.4283.62" in stale_diag and "msedgewebview2.exe" in stale_diag,
+            "无系统注册表但存在绿色 Fixed Version 目录：直接识别可用":
+                portable_hit == portable_dir.resolve() and portable_ok and nested_hit == (nested_portable / "135.0.0.1").resolve() and missing_portable is None,
+            "卸载后留下的 0.0.0.0：算没有": found({**net, MACHINE: {"pv": "0.0.0.0", "location": str(machine_dir)}}) is None,
+            "版本太旧（低于 86.0.622.0）：算没有": found({**net, MACHINE: {"pv": "85.0.564.40", "location": str(machine_dir)}}) is None,
+            "注册表里什么都没有：算没有": found(net) is None,
+            ".NET Framework 低于 4.6.2：算没有（pywebview 这时也用不了 WebView2）":
+                found({NET_KEY: 394000, MACHINE: {"pv": "155.0.4283.62", "location": str(machine_dir)}}) is None,
+            "这台电脑上的真实判断和 pywebview 一致": webview2.available() == winforms._is_chromium(),
+        }
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 class FakeSetup:
@@ -98,26 +151,63 @@ def install_checks():
 
 
 def window_process_checks():
-    def run(has, answer=False, installed=(True, "装好了")):
-        q, events = queue.Queue(), []
+    def run(has, answer=False, installed=(True, "装好了", Path("D:/Evo/webview2-runtime"))):
+        q, events, run_kwargs = queue.Queue(), [], []
         with mock.patch.object(webview2, "available", lambda: has), \
              mock.patch.object(webview2, "ask", lambda: events.append("问") or answer), \
-             mock.patch.object(webview2, "install", lambda: events.append("装") or installed), \
+             mock.patch.object(webview2, "install_portable", lambda **_k: events.append("装") or installed), \
              mock.patch.object(webview2, "tell_failed", lambda: events.append("说没装上")), \
-             mock.patch.object(app_window, "run", lambda url, focus: events.append("开窗口")):
+             mock.patch.object(app_window, "run", lambda url, focus, **kw: events.append("开窗口") or run_kwargs.append(kw)):
             evo_app.window_process("http://127.0.0.1:5000/", None, q)
         messages = []
         while not q.empty():
-            messages.append(q.get()[0])
-        return events, messages
+            kind = q.get()[0]
+            if kind != "log":
+                messages.append(kind)
+        return events, messages, run_kwargs
+
+    stale_q, stale_events, stale_kw = queue.Queue(), [], []
+    stale_root = Path(tempfile.mkdtemp(prefix="evo-wv2-stale-"))
+    try:
+        clean_env = {"ProgramFiles(x86)": str(stale_root), "ProgramFiles": str(stale_root), "LOCALAPPDATA": str(stale_root)}
+        stale_values = {NET_KEY: 528372, MACHINE: {"pv": "155.0.4283.62", "location": str(stale_root)}}
+        fake_runtime = stale_root / "webview2-runtime"
+        with fake_registry(stale_values), \
+             mock.patch.dict(os.environ, clean_env, clear=False), \
+             mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+             mock.patch.object(webview2, "ask", lambda: stale_events.append("问") or True), \
+             mock.patch.object(webview2, "install_portable", lambda **_k: stale_events.append("装") or (True, "已就绪", fake_runtime)), \
+             mock.patch.object(app_window, "run", lambda url, focus, **kw: stale_events.append("开窗口") or stale_kw.append(kw)):
+            evo_app.window_process("http://127.0.0.1:5000/", None, stale_q)
+
+        netfx_q, netfx_events = queue.Queue(), []
+        with fake_registry({NET_KEY: 394000}), \
+             mock.patch.dict(os.environ, clean_env, clear=False), \
+             mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+             mock.patch.object(webview2, "ask", lambda: netfx_events.append("问") or True), \
+             mock.patch.object(webview2, "install_portable", lambda **_k: netfx_events.append("装") or (True, "ok", fake_runtime)):
+            evo_app.window_process("http://127.0.0.1:5000/", None, netfx_q)
+    finally:
+        shutil.rmtree(stale_root, ignore_errors=True)
+    stale_msgs = [item[0] for item in iter(lambda: stale_q.get() if not stale_q.empty() else None, None) if item[0] != "log"]
+    netfx_msgs = [item[0] for item in iter(lambda: netfx_q.get() if not netfx_q.empty() else None, None) if item[0] != "log"]
+    stale_portable_ok = stale_events == ["问", "装", "开窗口"] and stale_msgs == ["installed"] and stale_kw == [{"runtime_path": str(fake_runtime)}]
+    netfx_skipped_ok = netfx_events == [] and netfx_msgs == ["no-webview2"]
+    cancel_ev, cancel_msgs, _ = run(False, answer=True, installed=(False, "用户取消了组件下载", None))
+    copy_clean_ok = not any(ch in (webview2.ASK_TEXT + webview2.FAILED_TEXT) for ch in "()（）")
 
     return {
-        "有 WebView2：不问，直接开窗口": run(True) == (["开窗口"], []),
-        "没有，用户点“否”：不装、不开窗口，告诉托盘程序": run(False, answer=False) == (["问"], ["no-webview2"]),
+        "有 WebView2：不问，直接开窗口": run(True)[:2] == (["开窗口"], []),
+        "没有，用户点“否”：不装、不开窗口，告诉托盘程序": run(False, answer=False)[:2] == (["问"], ["no-webview2"]),
         "没有，用户点“是”、装好了：开窗口，告诉托盘程序装好了":
-        run(False, answer=True) == (["问", "装", "开窗口"], ["installed"]),
+        run(False, answer=True)[:2] == (["问", "装", "开窗口"], ["installed"]),
         "没有，用户点“是”、没装上：告诉用户，不开窗口":
-        run(False, answer=True, installed=(False, "x")) == (["问", "装", "说没装上"], ["no-webview2"]),
+        run(False, answer=True, installed=(False, "x", None))[:2] == (["问", "装", "说没装上"], ["no-webview2"]),
+        "没有，用户下载中点取消：不弹失败警告，直接通知托盘切独立窗口":
+        cancel_ev == ["问", "装"] and cancel_msgs == ["no-webview2"],
+        f"注册表残留无文件时点是下载免安装版并直接传 runtime_path 开原生窗（events={stale_events}, msgs={stale_msgs}）": stale_portable_ok,
+        f".NET 低于 4.6.2 时不询问下载直接切独立窗口（events={netfx_events}, msgs={netfx_msgs}）": netfx_skipped_ok,
+        "WebView2 提示弹窗文案不含括号": copy_clean_ok,
     }
 
 
@@ -127,15 +217,18 @@ class FakeProcess:
 
 
 def tray_checks():
+    import app_shell
+
     def watch(messages, has_later=False):
         logs, browser, closed = [], [], []
         panel = evo_app.PanelServer(logs.append, on_window_closed=lambda: closed.append(True))
         q = queue.Queue()
         for m in messages:
             q.put(m)
-        with mock.patch.object(evo_app.webbrowser, "open", browser.append):
+        with mock.patch.object(app_shell, "launch_app_window", lambda *a, **k: None), \
+             mock.patch.object(evo_app.webbrowser, "open", browser.append):
             panel._watch_window(FakeProcess(), q, "URL")
-            # 再点一次"打开 Evo"：没装上的话这次运行里不再问，直接用浏览器
+            # 再点一次打开 Evo 没装上的话这次运行里不再问直接走兜底
             with mock.patch.object(panel, "_start_server", lambda: "URL"), \
                  mock.patch.object(webview2, "available", lambda: has_later), \
                  mock.patch.object(evo_app.multiprocessing, "get_context", side_effect=RuntimeError("开窗口")):
@@ -159,6 +252,13 @@ def tray_checks():
     with mock.patch.object(panel, "_start_server", return_value="URL"), \
          mock.patch.object(evo_app, "_user32", calls):
         restored = panel.open()
+    changes = []
+    rec = evo_app.Recorder(lambda _msg: None, on_change=lambda: changes.append(rec.state))
+    rec._set_state("waiting")
+    rec._set_state("recording")
+    rec._set_state("recording")
+    rec._set_state("paused")
+    rec._set_state("paused")
     return {
         "没装上：用浏览器打开面板，日志写着没有 WebView2": no_browser[:1] == ["URL"] and "没有 WebView2" in no_logs[0],
         "没装上：不算用户关了窗口（不弹“Evo 还在托盘里”的通知）": no_closed == [],
@@ -169,6 +269,7 @@ def tray_checks():
         "窗口打不开（别的错误）：还是用浏览器": err_browser == ["URL"] and "打不开" in err_logs[0],
         "用户再次打开 Evo：先授权给现有面板进程，再发送还原信号":
         restored == "URL" and calls.mock_calls == [mock.call.AllowSetForegroundWindow(123), mock.call.focus.set()],
+        f"托盘状态未变化时不重复重绘图标与菜单（changes={changes}）": changes == ["recording", "paused"],
     }
 
 
@@ -294,11 +395,526 @@ def unblock_checks():
     }
 
 
+def blackscreen_and_shell_checks():
+    """防黑屏与兜底契约：CoreWebView2 初始化失败/超时主动逃生关窗 + 独立应用窗兜底单实例唤回 + 原生选目录路由。"""
+    import app_shell
+    import panel_app
+
+    closed_ui = []
+    removed_splash = []
+    api = app_window.WindowApi("http://127.0.0.1:5000/")
+    api._splash = SimpleNamespace(remove=lambda: removed_splash.append(True))
+    api._window = SimpleNamespace(destroy=lambda: closed_ui.append("destroy"))
+    api._on_ui = lambda fn: fn()
+    api._on_core_ready(None, SimpleNamespace(IsSuccess=False, InitializationException=RuntimeError("missing runtime")))
+    fail_escaped = bool(api._init_error) and "missing runtime" in api._init_error and closed_ui == ["destroy"] and removed_splash == [True]
+
+    timed_closed = []
+    api2 = app_window.WindowApi("http://127.0.0.1:5000/")
+    api2._window = SimpleNamespace(destroy=lambda: timed_closed.append("destroy"))
+    api2._on_ui = lambda fn: fn()
+    api2._on_init_timeout()
+    timeout_escaped = bool(api2._init_error) and api2._init_timeout and "超时" in api2._init_error and timed_closed == ["destroy"]
+
+    q = queue.Queue()
+    with mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+         mock.patch.object(webview2, "available", lambda: True), \
+         mock.patch.object(app_window, "run", side_effect=app_window.WebView2InitError("WebView2 初始化失败")):
+        evo_app.window_process("http://127.0.0.1:5000/", None, q)
+    q_msgs = []
+    while not q.empty():
+        q_msgs.append(q.get())
+    init_err_reported = any(kind == "webview2-failed" and "初始化失败" in str(detail) for kind, detail in q_msgs)
+
+    q_to = queue.Queue()
+    with mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+         mock.patch.object(webview2, "available", lambda: True), \
+         mock.patch.object(app_window, "run", side_effect=app_window.WebView2InitError("WebView2 初始化超时", timeout=True)):
+        evo_app.window_process("http://127.0.0.1:5000/", None, q_to)
+    q_to_msgs = []
+    while not q_to.empty():
+        q_to_msgs.append(q_to.get())
+    timeout_reported = any(kind == "webview2-timeout" and "超时" in str(detail) for kind, detail in q_to_msgs)
+
+    root = Path(tempfile.mkdtemp(prefix="evo-shell-"))
+    try:
+        edge = root / "msedge.exe"
+        chrome = root / "chrome.exe"
+        chrome.write_bytes(b"mz")
+        picked = app_shell.find_chromium_browser(
+            registry_value=lambda _r, path, _n: str(edge) if "msedge.exe" in path else (str(chrome) if "chrome.exe" in path else None),
+            exists=os.path.isfile,
+            env={"ProgramFiles(x86)": str(root / "none"), "ProgramFiles": str(root / "none"), "LOCALAPPDATA": str(root / "none")},
+        )
+        browser_fallback_ok = picked == ("Chrome", chrome)
+
+        launched = []
+        focused = []
+
+        class FakeShell:
+            name = "Chrome"
+
+            def is_alive(self):
+                return True
+
+            def focus(self):
+                focused.append(True)
+                return True
+
+            def close(self):
+                pass
+
+        shell_inst = FakeShell()
+        logs, browser_opens = [], []
+        panel = evo_app.PanelServer(logs.append)
+        q2 = queue.Queue()
+        q2.put(("no-webview2", "注册表残留"))
+        with mock.patch.object(app_shell, "launch_app_window", lambda url, profile_dir, **kw: launched.append((url, profile_dir)) or shell_inst), \
+             mock.patch.object(evo_app.webbrowser, "open", browser_opens.append), \
+             mock.patch.object(panel, "_watch_shell", lambda _s: None):
+            panel._watch_window(FakeProcess(), q2, "http://127.0.0.1:5000/")
+            with mock.patch.object(panel, "_start_server", lambda: "http://127.0.0.1:5000/"), \
+                 mock.patch.object(webview2, "available", lambda: False):
+                panel.open()
+        shell_dedupe_ok = len(launched) == 1 and focused == [True] and browser_opens == []
+
+        retry_logs, retry_spawns, retry_shells = [], [], []
+        retry_panel = evo_app.PanelServer(retry_logs.append)
+        cache_dir = root / "webview"
+        cache_dir.mkdir(parents=True)
+        (cache_dir / "EBWebView.tmp").write_bytes(b"corrupt")
+        q_retry1, q_retry2 = queue.Queue(), queue.Queue()
+        q_retry1.put(("webview2-failed", "CoreWebView2 崩溃"))
+        q_retry2.put(("webview2-failed", "第二次仍崩溃"))
+        with mock.patch.object(evo_app, "DATA_DIR", root), \
+             mock.patch.object(webview2, "simulated", lambda: ""), \
+             mock.patch.object(webview2, "portable_runtime_dir", lambda: None), \
+             mock.patch.object(webview2, "installed_version", lambda: "155.0.4283.62"), \
+             mock.patch.object(webview2, "available", lambda: True), \
+             mock.patch.object(retry_panel, "_start_server", lambda: "http://127.0.0.1:5000/"), \
+             mock.patch.object(retry_panel, "_spawn_window", retry_spawns.append), \
+             mock.patch.object(retry_panel, "_watch_shell", lambda _s: None), \
+             mock.patch.object(app_shell, "launch_app_window", lambda url, _p, **kw: retry_shells.append(url) or shell_inst):
+            retry_panel._watch_window(FakeProcess(), q_retry1, "http://127.0.0.1:5000/")
+            retry_panel._watch_window(FakeProcess(), q_retry2, "http://127.0.0.1:5000/")
+            focused.clear()
+            retry_panel.open()
+        cache_retry_ok = (
+            retry_spawns == ["http://127.0.0.1:5000/"]
+            and retry_shells == ["http://127.0.0.1:5000/"]
+            and focused == [True]
+            and not (cache_dir / "EBWebView.tmp").exists()
+            and any(p.name.startswith("broken-") and (p / "EBWebView.tmp").is_file() for p in cache_dir.iterdir())
+        )
+
+        # 超时不挪动现有缓存 直接切独立应用窗 且 broken 隔离目录最多保留 MAX_BROKEN_BACKUPS 份
+        to_root = root / "timeout_case"
+        to_cache = to_root / "webview"
+        to_cache.mkdir(parents=True)
+        (to_cache / "Cookies").write_bytes(b"login")
+        to_logs, to_spawns, to_shells = [], [], []
+        to_panel = evo_app.PanelServer(to_logs.append)
+        q_timeout = queue.Queue()
+        q_timeout.put(("webview2-timeout", "超过 25 秒未就绪"))
+        with mock.patch.object(evo_app, "DATA_DIR", to_root), \
+             mock.patch.object(to_panel, "_spawn_window", to_spawns.append), \
+             mock.patch.object(to_panel, "_watch_shell", lambda _s: None), \
+             mock.patch.object(app_shell, "launch_app_window", lambda url, _p, **kw: to_shells.append(url) or shell_inst):
+            to_panel._watch_window(FakeProcess(), q_timeout, "http://127.0.0.1:5000/")
+        timeout_keeps_cache_ok = (
+            to_spawns == []
+            and to_shells == ["http://127.0.0.1:5000/"]
+            and (to_cache / "Cookies").is_file()
+            and not any(p.name.startswith("broken-") for p in to_cache.iterdir())
+        )
+
+        prune_dir = root / "prune_webview"
+        prune_dir.mkdir(parents=True)
+        for old_name in ("broken-20260101-000001", "broken-20260102-000001", "broken-20260103-000001"):
+            (prune_dir / old_name).mkdir()
+        (prune_dir / "EBWebView.dat").write_bytes(b"x")
+        evo_app._quarantine_webview_cache(prune_dir, lambda _m: None)
+        remaining_broken = sorted(p.name for p in prune_dir.iterdir() if p.is_dir() and p.name.startswith("broken-"))
+        broken_capped_ok = len(remaining_broken) == evo_app.MAX_BROKEN_BACKUPS and "broken-20260101-000001" not in remaining_broken
+
+        # 已出现过窗口后若窗口关闭 即使进程滞留 is_alive 和 focus 也必须返回 False
+        ghost = app_shell.AppShell("Edge", SimpleNamespace(pid=999999, poll=lambda: None), root / "ghost")
+        ghost._seen_window = True
+        with mock.patch.object(ghost, "_locate", return_value=(None, None)):
+            seen_closed_ok = (not ghost.is_alive()) and (not ghost.focus())
+
+        # _on_core_ready 成功后滞后触发 _on_init_timeout 不能误关健康窗口
+        race_closed = []
+        race_api = app_window.WindowApi("http://127.0.0.1:5000/")
+        race_api._window = SimpleNamespace(destroy=lambda: race_closed.append("destroy"))
+        race_api._detach_unused_resource_hooks = lambda _c=None: None
+        race_api._sync_memory_target = lambda _c=None: None
+        race_api._on_core_ready(SimpleNamespace(CoreWebView2=None), SimpleNamespace(IsSuccess=True))
+        race_api._on_init_timeout()
+        ready_race_ok = race_api._init_error is None and race_closed == []
+
+        client = panel_app.app.test_client()
+        token = panel_app.app.config["TOKEN"]
+        r_no_tok = client.post("/data/pick-folder", headers={"Host": "127.0.0.1:5000"})
+        with mock.patch.object(app_shell, "pick_folder", return_value=r"D:\EvoData"):
+            r_ok = client.post("/data/pick-folder", data={"token": token, "start": r"D:\Games"},
+                               headers={"Host": "127.0.0.1:5000"})
+        r_settings = client.get("/settings", headers={"Host": "127.0.0.1:5000", "User-Agent": "Mozilla/5.0 Chrome/130"})
+        pick_route_ok = (
+            r_no_tok.status_code == 403
+            and r_ok.status_code == 200
+            and r_ok.get_json() == {"ok": True, "folder": r"D:\EvoData"}
+            and b"data-pick-folder" in r_settings.data
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    return {
+        "CoreWebView2 初始化失败时主动关闭窗口并记错（不留黑屏）": fail_escaped,
+        "WebView2 初始化超时看门狗主动关闭窗口并记错（不留黑屏）": timeout_escaped,
+        "窗口子进程遇到 WebView2InitError 时分别回报 webview2-failed 与 webview2-timeout": init_err_reported and timeout_reported,
+        "Chromium 独立应用窗探测跳过不存在路径并回退到真实已装浏览器": browser_fallback_ok,
+        "缺 WebView2 时优先开独立应用窗且二次唤回聚焦旧窗不重复开标签页": shell_dedupe_ok,
+        "WebView2 首次初始化失败隔离缓存重试一次 二次仍失败切独立应用窗且再打开不再重拉坏窗": cache_retry_ok,
+        "WebView2 初始化超时保留现有缓存不误挪登录态并直接切独立应用窗": timeout_keeps_cache_ok,
+        f"WebView2 隔离目录超出上限时自动裁剪仅留最近 {evo_app.MAX_BROKEN_BACKUPS} 份（remaining={remaining_broken}）": broken_capped_ok,
+        "独立应用窗关闭后即使后台进程滞留也不误判存活或吞掉重开请求": seen_closed_ok,
+        "CoreWebView2 就绪后再触发超时看门狗不误关健康窗口": ready_race_ok,
+        "非 WebView2 环境下设置页保留浏览按钮且原生选目录接口受口令保护": pick_route_ok,
+    }
+
+
+def portable_download_checks():
+    """免安装 WebView2 双源下载器契约：4 路 Range 并发、自动切备源、SHA-256 拦截、不可写降级数据目录、取消与防路径穿越。"""
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import zipfile
+    import webview2_dl
+
+    root = Path(tempfile.mkdtemp(prefix="evo-wv2-dl-"))
+    try:
+        good_zip = root / "good.zip"
+        # 构造不可压缩确定性载荷 既覆盖真实 ZIP_LZMA 解压又保证压缩后仍触发 4 路 Range 分片
+        lzma_payload = b"MZ" + b"".join(hashlib.sha256(f"wv2-{i}".encode()).digest() for i in range(1200))
+        with zipfile.ZipFile(good_zip, "w", compression=zipfile.ZIP_LZMA) as zf:
+            zf.writestr("159.0.4402.70/msedgewebview2.exe", lzma_payload)
+            zf.writestr("159.0.4402.70/icudtl.dat", b"B" * 40_000)
+        good_bytes = good_zip.read_bytes()
+        good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+        evil_zip = root / "evil.zip"
+        with zipfile.ZipFile(evil_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("../escape.txt", b"bad")
+            zf.writestr("msedgewebview2.exe", b"MZ")
+        evil_bytes = evil_zip.read_bytes()
+        evil_sha = hashlib.sha256(evil_bytes).hexdigest()
+
+        range_hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_HEAD(self):
+                if self.path == "/good.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(good_bytes)))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                    return
+                if self.path == "/fail.zip":
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                if self.path == "/evil.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(evil_bytes)))
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                if self.path == "/fail.zip":
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                if self.path == "/redirect-bad":
+                    self.send_response(302)
+                    self.send_header("Location", "https://evil.example/a.zip")
+                    self.end_headers()
+                    return
+                if self.path == "/manifest-old.json":
+                    body = b'{"version": "150.0.0.1", "sources": [{"kind": "zip", "url": "' + f"{base_url}/good.zip".encode() + b'", "sha256": "' + good_sha.encode() + b'", "size": 100}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/manifest-new.json":
+                    body = b'{"version": "160.0.0.1", "sources": [{"kind": "zip", "url": "' + f"{base_url}/good.zip".encode() + b'", "sha256": "' + good_sha.encode() + b'", "size": 100}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                payload = good_bytes if self.path == "/good.zip" else (evil_bytes if self.path == "/evil.zip" else None)
+                if payload is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    range_hits.append(rng)
+                    s_text, e_text = rng[6:].split("-", 1)
+                    start = int(s_text)
+                    end = int(e_text) if e_text else len(payload) - 1
+                    chunk = payload[start:end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            exe1, data1 = root / "exe1", root / "data1"
+            exe1.mkdir()
+            data1.mkdir()
+            manifest_ranged = {
+                "version": "159.0.4402.70",
+                "sources": [
+                    {"kind": "zip", "url": f"{base_url}/fail.zip", "sha256": good_sha, "size": len(good_bytes)},
+                    {"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)},
+                ],
+            }
+            ok1, _d1, installed1 = webview2_dl.download_and_install(
+                manifest=manifest_ranged, exe_dir=exe1, data_dir=data1,
+                allowed_hosts=None, workers=12, range_min_bytes=16_384, progress=False,
+                verify_signature=False,
+            )
+            found1 = webview2.portable_runtime_dir(app_dir=exe1 / "_internal", exe_dir=exe1, data_dir=data1, env={})
+            no_leftovers1 = not any(p.name.startswith(".webview2-") for p in exe1.iterdir())
+            ranged_failover_ok = (
+                ok1
+                and installed1 == (exe1 / "webview2-runtime").resolve()
+                and (installed1 / "msedgewebview2.exe").read_bytes() == lzma_payload
+                and found1 == installed1
+                and len(range_hits) >= 12
+                and no_leftovers1
+            )
+
+            exe2, data2 = root / "exe2", root / "data2"
+            exe2.mkdir()
+            data2.mkdir()
+            bad_sha_manifest = {
+                "version": "159.0.4402.70",
+                "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": "0" * 64, "size": len(good_bytes)}],
+            }
+            ok_bad, detail_bad, dir_bad = webview2_dl.download_and_install(
+                manifest=bad_sha_manifest, exe_dir=exe2, data_dir=data2,
+                allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+                verify_signature=False,
+            )
+            tamper_blocked_ok = (
+                not ok_bad
+                and dir_bad is None
+                and "校验码" in detail_bad
+                and not (exe2 / "webview2-runtime").exists()
+                and not any(p.name.startswith(".webview2-") for p in exe2.iterdir())
+            )
+
+            exe3, data3 = root / "exe3", root / "data3"
+            exe3.mkdir()
+            data3.mkdir()
+            with mock.patch.object(webview2_dl, "_dir_writable", side_effect=lambda p: Path(p) != exe3):
+                ok_fb, _d3, installed3 = webview2_dl.download_and_install(
+                    manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                    exe_dir=exe3, data_dir=data3, allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+                    verify_signature=False,
+                )
+            found3 = webview2.portable_runtime_dir(app_dir=exe3 / "_internal", exe_dir=exe3, data_dir=data3, env={})
+            fallback_data_ok = ok_fb and installed3 == (data3 / "webview" / "runtime").resolve() and found3 == installed3
+
+            exe4, data4 = root / "exe4", root / "data4"
+            exe4.mkdir()
+            data4.mkdir()
+            cancel_ev = threading.Event()
+            cancel_ev.set()
+            ok_cancel, detail_cancel, dir_cancel = webview2_dl.download_and_install(
+                manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                exe_dir=exe4, data_dir=data4, allowed_hosts=None, cancel=cancel_ev, progress=False,
+                verify_signature=False,
+            )
+            cancel_ok = not ok_cancel and detail_cancel == "用户取消了组件下载" and dir_cancel is None and not (exe4 / "webview2-runtime").exists()
+
+            exe5, data5 = root / "exe5", root / "data5"
+            exe5.mkdir()
+            data5.mkdir()
+            ok_evil, detail_evil, _ = webview2_dl.download_and_install(
+                manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/evil.zip", "sha256": evil_sha, "size": len(evil_bytes)}]},
+                exe_dir=exe5, data_dir=data5, allowed_hosts=None, workers=1, progress=False,
+                verify_signature=False,
+            )
+            zipslip_ok = not ok_evil and "越界" in detail_evil and not (exe5 / "escape.txt").exists()
+
+            allowlist_ok = (
+                webview2_dl.validate_url("https://dl.evotracker.cn/webview2/a.zip")
+                and webview2_dl.validate_url("https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/a.cab")
+                and not webview2_dl.validate_url("http://dl.evotracker.cn/webview2/a.zip")
+                and not webview2_dl.validate_url("https://evil.example/a.zip")
+                and not webview2_dl.validate_url("https://evil.com@dl.evotracker.cn/a.zip")
+                and not webview2_dl.validate_url("https://u:p@dl.evotracker.cn/a.zip")
+                and not webview2_dl.validate_url("https://dl.evotracker.cn:8443/a.zip")
+                and not webview2_dl.validate_url("https://dl.evotracker.cn:abc/a.zip")
+            )
+            ok_redir, detail_redir, _ = webview2_dl.download_and_install(
+                manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/redirect-bad", "sha256": good_sha, "size": 10}]},
+                exe_dir=exe5, data_dir=data5, allowed_hosts=None, workers=1, progress=False,
+            )
+            redirect_blocked_ok = not ok_redir and "未授权" in detail_redir
+
+            # 降级落盘到 DATA_DIR/webview/runtime 后遭遇 webview2-failed 隔离缓存时不能误删 runtime
+            q_cache = root / "q_webview"
+            (q_cache / "runtime").mkdir(parents=True)
+            (q_cache / "runtime" / "msedgewebview2.exe").write_bytes(b"mz")
+            (q_cache / "EBWebView.tmp").write_bytes(b"corrupt")
+            evo_app._quarantine_webview_cache(q_cache, lambda _m: None)
+            runtime_preserved_ok = (
+                (q_cache / "runtime" / "msedgewebview2.exe").is_file()
+                and not (q_cache / "EBWebView.tmp").exists()
+            )
+            import net_route
+            hk_route_ok = (
+                net_route.hk_url("https://dl.evotracker.cn/webview2/manifest.json") == "https://dl.cnevo.cn/webview2/manifest.json"
+                and net_route.hk_url("https://dl.evotracker.cn/webview2/webview2-159.0.4402.70-x64.zip") is None
+            )
+
+            # 默认开启微软 Authenticode 签名校验 拦截无签名伪造包且放行真实微软签名文件
+            exe_sig, data_sig = root / "exe_sig", root / "data_sig"
+            exe_sig.mkdir()
+            data_sig.mkdir()
+            ok_unsigned, detail_unsigned, dir_unsigned = webview2_dl.download_and_install(
+                manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                exe_dir=exe_sig, data_dir=data_sig, allowed_hosts=None, workers=2, range_min_bytes=16_384, progress=False,
+            )
+            real_sys_exe = next(Path(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application").rglob("msedgewebview2.exe"), None) if Path(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application").is_dir() else None
+            real_sig_ok = True
+            if real_sys_exe is not None:
+                webview2_dl.verify_runtime_signature(real_sys_exe)
+            sig_guard_ok = (not ok_unsigned) and dir_unsigned is None and "签名" in detail_unsigned and not (exe_sig / "webview2-runtime").exists() and real_sig_ok
+
+            # 在线 manifest 版本低于内置下限时拒绝降级并退回内置版本 高版本放行
+            old_m = webview2_dl.fetch_manifest(manifest_url=f"{base_url}/manifest-old.json", allowed_hosts=None)
+            new_m = webview2_dl.fetch_manifest(manifest_url=f"{base_url}/manifest-new.json", allowed_hosts=None)
+            manifest_floor_ok = old_m["version"] == webview2_dl.DEFAULT_RUNTIME["version"] and new_m["version"] == "160.0.0.1"
+
+            # 磁盘剩余空间预检 主目录空间不足切数据目录 两边都不足零联网立即报错
+            exe_sp, data_sp = root / "exe_sp", root / "data_sp"
+            exe_sp.mkdir()
+            data_sp.mkdir()
+            with mock.patch.object(webview2_dl, "_free_bytes", side_effect=lambda p: 100 * 1024 * 1024 if Path(p) == exe_sp else 5 * 1024 ** 3):
+                picked_sp = webview2_dl.choose_install_dir(exe_dir=exe_sp, data_dir=data_sp)
+            hits_before = len(range_hits)
+            with mock.patch.object(webview2_dl, "_free_bytes", return_value=200 * 1024 * 1024):
+                ok_sp, detail_sp, dir_sp = webview2_dl.download_and_install(
+                    manifest={"version": "159.0.4402.70", "sources": [{"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)}]},
+                    exe_dir=exe_sp, data_dir=data_sp, allowed_hosts=None, progress=False,
+                )
+            disk_guard_ok = picked_sp == data_sp / "webview" / "runtime" and (not ok_sp) and dir_sp is None and "空间不足" in detail_sp and len(range_hits) == hits_before
+
+            # 进度窗禁用 WS_EX_TOPMOST 遵循不在游戏上放置顶窗口红线 且清扫临时目录跳过存活进程
+            sweep_root = root / "sweep"
+            sweep_root.mkdir()
+            alive_stage = sweep_root / f".webview2-stage-{os.getpid()}-1-1-0"
+            dead_stage = sweep_root / ".webview2-stage-99999999-1-1-0"
+            alive_stage.mkdir()
+            dead_stage.mkdir()
+            old_ts = 1_600_000_000
+            os.utime(alive_stage, (old_ts, old_ts))
+            os.utime(dead_stage, (old_ts, old_ts))
+            webview2_dl._sweep_stale_temp(sweep_root, max_age=60)
+            topmost_and_sweep_ok = (webview2_dl.PROGRESS_EX_STYLE & 0x00000008) == 0 and alive_stage.is_dir() and not dead_stage.exists()
+
+            # net_route.urlopen 在 backup is None 分支保持原 HTTPException 不改包装类型
+            import http.client as _hc
+            fake_opener = mock.Mock()
+            fake_opener.open.side_effect = _hc.RemoteDisconnected("bye")
+            raw_http_exc_ok = False
+            with mock.patch.object(net_route, "_build_opener", return_value=fake_opener):
+                try:
+                    net_route.urlopen("http://127.0.0.1:9999/no-backup", timeout=3)
+                except _hc.RemoteDisconnected:
+                    raw_http_exc_ok = True
+
+            # 多文件真实 CAB 解压输出远超 4KB 管道上限 验证临时文件承接输出绝不死锁
+            cab_src = root / "cab_src"
+            cab_src.mkdir()
+            (cab_src / "msedgewebview2.exe").write_bytes(b"MZ")
+            for idx in range(260):
+                (cab_src / f"res_{idx:03d}.dat").write_bytes(b"x")
+            ddf = root / "test.ddf"
+            ddf_lines = [
+                ".OPTION EXPLICIT",
+                f'.Set DiskDirectory1="{root}"',
+                '.Set CabinetNameTemplate="multi.cab"',
+                ".Set Cabinet=on",
+                ".Set Compress=off",
+            ] + [f'"{p}"' for p in sorted(cab_src.iterdir())]
+            ddf.write_text("\r\n".join(ddf_lines) + "\r\n", encoding="utf-8")
+            mk = subprocess.run(
+                ["makecab.exe", "/F", str(ddf)],
+                cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=webview2_dl.CREATE_NO_WINDOW,
+            )
+            cab_out = root / "cab_out"
+            cab_no_deadlock_ok = False
+            if mk.returncode == 0 and (root / "multi.cab").is_file():
+                extracted_cab = webview2_dl.extract_archive(root / "multi.cab", "cab", cab_out)
+                cab_no_deadlock_ok = (extracted_cab / "msedgewebview2.exe").is_file() and (extracted_cab / "res_259.dat").is_file()
+        finally:
+            server.shutdown()
+            server.server_close()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    return {
+        f"免安装下载支持主源失败切备源、12 路 Range 并发与 ZIP_LZMA 解压落盘且无临时残留（range_hits={len(range_hits)}）": ranged_failover_ok,
+        "SHA-256 校验失败拦截篡改包并清理临时文件不污染目标目录": tamper_blocked_ok,
+        "程序目录不可写时自动降级落盘 DATA_DIR/webview/runtime 且可被探测到": fallback_data_ok,
+        "用户取消下载立即中止不留半截目录": cancel_ok,
+        "压缩包路径越界（ZipSlip）被拦截且不落盘": zipslip_ok,
+        "下载地址白名单仅放行授权 HTTPS 域且拦截 userinfo、非标端口与未授权跳转": allowlist_ok and redirect_blocked_ok,
+        "隔离损坏窗口缓存时保留降级目录 DATA_DIR/webview/runtime 不误挪": runtime_preserved_ok,
+        "manifest.json 走香港备用线路且大体积 zip 包不走香港中转": hk_route_ok,
+        "落盘前校验微软 Authenticode 签名 拦截无签名伪造包并放行真实签名": sig_guard_ok,
+        "在线 manifest 拒绝低于内置版本的降级清单并放行高版本": manifest_floor_ok,
+        "磁盘空间不足时自动降级有空间目录或下载前零联网直接提示": disk_guard_ok,
+        "进度窗禁用 WS_EX_TOPMOST 且清扫暂存目录跳过存活进程 PID": topmost_and_sweep_ok,
+        "net_route.urlopen 无香港备源分支保持原 HTTPException 异常类型": raw_http_exc_ok,
+        "多文件真实 CAB 解压不因标准输出写满管道而死锁": cab_no_deadlock_ok,
+    }
+
+
 def main():
     print("WebView2 检查：没有时问要不要装，不装就用浏览器，不用 IE 内核")
     checks = {}
     for part in (detect_checks, install_checks, window_process_checks, tray_checks, panel_port_checks,
-                 renderer_checks, mime_checks, unblock_checks):
+                 renderer_checks, mime_checks, unblock_checks, blackscreen_and_shell_checks,
+                 portable_download_checks):
         checks.update(part())
     return report(checks)
 

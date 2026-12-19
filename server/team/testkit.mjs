@@ -25,12 +25,12 @@ export class FakeBucket {
   constructor() { this.objects = new Map(); this.version = 0; this.puts = 0; }
   async get(key) {
     const o = this.objects.get(key);
-    return o ? { etag: o.etag, size: o.bytes.byteLength, text: async () => o.body, arrayBuffer: async () => o.bytes.slice().buffer,
-                 body: o.bytes.slice() } : null;
+    return o ? { etag: o.etag, size: o.bytes.byteLength, customMetadata: o.customMetadata, uploaded: o.uploaded,
+                 text: async () => o.body, arrayBuffer: async () => o.bytes.slice().buffer, body: o.bytes.slice() } : null;
   }
   async head(key) {
     const o = this.objects.get(key);
-    return o ? { etag: o.etag, size: o.bytes.byteLength } : null;
+    return o ? { etag: o.etag, size: o.bytes.byteLength, customMetadata: o.customMetadata, uploaded: o.uploaded } : null;
   }
   async put(key, body, options = {}) {
     const current = this.objects.get(key);

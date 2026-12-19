@@ -1449,6 +1449,16 @@ def _select_in_explorer(path):
         ole.CoUninitialize()
 
 
+def _open_file_location(path):
+    """在资源管理器中选中文件，失败时退回打开所在目录；返回是否已精确选中。"""
+    try:
+        _select_in_explorer(path)
+        return True
+    except OSError:
+        os.startfile(path.parent)
+        return False
+
+
 @bp.post("/recordings/show")
 def show():
     """在资源管理器里打开录像文件夹；带 v 时选中那个录像。"""
@@ -1466,10 +1476,7 @@ def show():
             if path is None or not _recording_visible(path):
                 flash("找不到这个录像（可能已经删掉了）。", "error")
                 return redirect(url_for("recordings.page"))
-            try:
-                _select_in_explorer(path)
-            except OSError:
-                os.startfile(path.parent)
+            if not _open_file_location(path):
                 flash("已打开录像所在文件夹，但 Windows 未能选中该文件。", "error")
     except OSError:
         log.warning("录像：打不开录像位置", exc_info=True)
@@ -1706,6 +1713,7 @@ def settings_view():
         # 整局录像按条件保留（2026-12-04）：整局模式下可选只保留吃鸡 / 击杀≥N / 击倒 / 助攻，不满足则自动删整局
         "keep_rules": {
             "enabled": keep["enabled"],
+            "preset": keep.get("preset"),
             "min_kills": keep["min_kills"],
             "min_kills_range": highlights.KEEP_MIN_KILLS_RANGE,
             "events": [{"kind": k, "name": highlights.KEEP_LABELS[k], "css": EVENTS.get(k, ("", ""))[1],
@@ -1870,6 +1878,44 @@ class RecordingTest:
     def stop(self, keep):
         with self.lock:
             return self.check is not None and self.check.stop(keep)
+
+    def delete(self):
+        with self.lock:
+            check = self.check
+            if check is None:
+                return "当前没有可删除的试录"
+            if check.state in ("starting", "recording", "saving"):
+                return "正在试录，请先停止或取消"
+            if check.state != "done" or check.path is None:
+                return "当前没有可删除的试录"
+            folder = check.folder
+            path = check.path
+        # 此处有意为之 锁外等待刚结束的线程退出并删除目录 避免状态刚切为 done 时误判仍在运行或文件锁重试阻塞查询
+        if check.is_alive():
+            check.join(timeout=0.5)
+        if check.is_alive():
+            return "正在试录，请先停止或取消"
+        if not path.is_file():
+            with self.lock:
+                if self.check is check:
+                    self.check = None
+            return "当前没有可删除的试录"
+        for attempt in range(5):
+            try:
+                shutil.rmtree(folder)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                if attempt < 4:
+                    time.sleep(0.05)
+        if folder.exists():
+            # 此处有意为之 Windows 播放句柄释放滞后时跳过残留 留待下次试录或退出清理
+            shutil.rmtree(folder, ignore_errors=True)
+        with self.lock:
+            if self.check is check:
+                self.check = None
+        return None
 
     def close(self, timeout=None):
         wait = RECORD_TEST_CLOSE_TIMEOUT if timeout is None else timeout
@@ -2087,8 +2133,10 @@ def save_highlights():
 
 @bp.post("/settings/recording/keep")
 def save_keep():
-    """整局录像的保留条件（2026-12-04）：keep_mode=all（全部保留）/ filtered（只保留满足任一条件的局）。
-    filtered 时至少要勾一种条件（吃鸡 / 有击杀 / 有击倒 / 有助攻），min_kills 限在 KEEP_MIN_KILLS_RANGE。"""
+    """整局录像的保留条件（2026-12-04）：keep_mode=all（全部保留）/ wins（只保留吃鸡局，2026-12-08）/
+    filtered（只保留满足任一条件的局）。filtered 时至少要勾一种条件（吃鸡 / 有击杀 / 有击倒 / 有助攻），
+    min_kills 限在 KEEP_MIN_KILLS_RANGE。wins 是预设：存成普通规则（enabled=True、events=["champion"]），
+    只多一个 preset 字段记来源——玩家不用先选"满足条件"再手动取消勾"有击杀"。"""
     is_fetch = request.headers.get("X-Evo-Fetch") == "1"
 
     def fail(msg):
@@ -2098,7 +2146,7 @@ def save_keep():
 
     form = request.form
     keep_mode = form.get("keep_mode")
-    if keep_mode not in ("all", "filtered"):
+    if keep_mode not in ("all", "wins", "filtered"):
         return fail("没保存：选项不对，刷新一下页面再试")
     lo, hi = highlights.KEEP_MIN_KILLS_RANGE
     min_kills = form.get("min_kills", type=int)
@@ -2109,12 +2157,20 @@ def save_keep():
     picked = [k for k in highlights.KEEP_EVENTS if form.get(f"keep_{k}") == "1"]
     if keep_mode == "filtered" and not picked:
         return fail("没保存：按条件保留时至少要勾一项")
-    saved = {"enabled": keep_mode == "filtered",
-             "events": picked or list(highlights.KEEP_DEFAULT_EVENTS),
-             "min_kills": min_kills}
+    if keep_mode == "wins":
+        saved = {"enabled": True, "events": list(highlights.KEEP_PRESET_EVENTS["wins"]),
+                 "min_kills": min_kills, "preset": "wins"}
+    else:
+        saved = {"enabled": keep_mode == "filtered",
+                 "events": picked or list(highlights.KEEP_DEFAULT_EVENTS),
+                 "min_kills": min_kills}
     app_settings.set_value(highlights.KEEP_RULES_KEY, saved)
-    text = (f"已保存：从下一局开始只保留满足「{highlights.describe_keep(saved)}」的整局录像"
-            if saved["enabled"] else "已保存：整局录像恢复为全部保留")
+    if keep_mode == "wins":
+        text = f"已保存：从下一局开始只保留{highlights.describe_keep(saved)}的整局录像"
+    elif saved["enabled"]:
+        text = f"已保存：从下一局开始只保留满足「{highlights.describe_keep(saved)}」的整局录像"
+    else:
+        text = "已保存：整局录像恢复为全部保留"
     if is_fetch:
         return jsonify({"ok": True, "text": text, "rules": saved})
     return _done("keep", text)
@@ -2197,6 +2253,30 @@ def stop_record_test():
         return jsonify({"ok": False, "error": "请选择保存或丢弃试录"}), 400
     if not recording_test.stop(keep == "1"):
         return jsonify({"ok": False, "error": "当前没有正在录制的试录"})
+    return jsonify({"ok": True})
+
+
+@bp.post("/settings/recording/test/delete")
+def delete_record_test():
+    problem = recording_test.delete()
+    if problem:
+        return jsonify({"ok": False, "error": problem})
+    return jsonify({"ok": True})
+
+
+@bp.post("/settings/recording/test/open-folder")
+def open_record_test_folder():
+    with recording_test.lock:
+        check = recording_test.check
+        path = check.path if check is not None and check.state == "done" else None
+    # 此处有意为之 锁外校验文件与调资源管理器 避免阻塞试录状态查询
+    if path is None or not path.is_file():
+        return jsonify({"ok": False, "error": "当前没有可打开的试录文件"})
+    try:
+        _open_file_location(path.resolve())
+    except OSError:
+        log.warning("试录：打不开试录所在目录", exc_info=True)
+        return jsonify({"ok": False, "error": "无法打开试录所在目录"})
     return jsonify({"ok": True})
 
 

@@ -109,5 +109,7 @@ if (args[0] === "--build") {
   await import("./test_streamers.mjs");
   console.log(String.fromCharCode(10) + "Signed Hub API");
   await import("./test_hub_api.mjs");
+  console.log(String.fromCharCode(10) + "流式限长表单读取");
+  await import("./test_capped_form.mjs");
   process.exit(summary());
 }

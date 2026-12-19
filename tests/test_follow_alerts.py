@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import join_thread, wait_until
 
 import app_settings
 import esports_data
@@ -254,46 +255,57 @@ def route_checks(out, folder, client):
 
 def thread_checks(out):
     state = {"wanted": False, "game": False, "found": []}
+    counts = {"wanted": 0, "game": 0, "boom": 0}
     checks, notes, logs = [], [], []
     real_wanted, real_check = follow_alerts.wanted, follow_alerts.check
+
+    def wanted():
+        counts["wanted"] += 1
+        return state["wanted"]
+
+    def game_running():
+        counts["game"] += 1
+        return state["game"]
 
     def check(tracker, since_after=None):
         checks.append(since_after)
         if state["found"] == "boom":
+            counts["boom"] += 1
             raise RuntimeError("示例：出错了")
         found, state["found"] = state["found"], []
         return found
 
-    follow_alerts.wanted = lambda: state["wanted"]
+    follow_alerts.wanted = wanted
     follow_alerts.check = check
+    follow_alerts.wake.clear()
     stop = threading.Event()
     try:
-        evo_app.start_follow_checker(logs.append, lambda body, title: notes.append((body, title)), stop, lambda: state["game"],
+        evo_app.start_follow_checker(logs.append, lambda body, title: notes.append((body, title)), stop, game_running,
                                      first_delay=0, every=0.04, game_wait=0.02)
-        time.sleep(0.25)
+        wait_until(lambda: counts["wanted"] >= 2, timeout=5.0)
         idle = len(checks)
         state["wanted"], state["game"] = True, True
         follow_alerts.wake.set()
-        time.sleep(0.25)
+        wait_until(lambda: counts["game"] >= 2, timeout=5.0)
         in_game = len(checks)
         started = time.time()
         state["found"] = [({"name": "甲队1号", "platform": "douyu"}, got("live", time.time(), title="排位"))]
         state["game"] = False
-        time.sleep(0.25)
+        wait_until(lambda: len(checks) >= 2 and len(logs) >= 1, timeout=5.0)
         out["没打开通知时不查；Apex 开着时不查也不弹"] = idle == 0 and in_game == 0
         out["关了游戏马上查一次（带着游戏是什么时候开着的），刚开播的用托盘通知提醒一次，并写进运行记录"] = (
             len(checks) >= 2 and checks[0] is not None and checks[0] <= started and all(c is None for c in checks[1:])
             and notes == [("斗鱼：排位\n打开 Evo 的电竞页可以看", "甲队1号 开播了")]
             and logs == ["关注：甲队1号 开播了，用托盘通知提醒了"])
         state["found"] = "boom"
-        time.sleep(0.25)
+        wait_until(lambda: len(logs) >= 2 and counts["boom"] >= 3, timeout=5.0)
         out["查的时候出了错：只记一笔（原因没变不重复记），线程不停，也不弹通知"] = (
             logs[1:] == ["关注：没查成谁在播（RuntimeError: 示例：出错了）"] and len(notes) == 1)
     finally:
         stop.set()
         follow_alerts.wake.set()
+        join_thread("follow-check")
         follow_alerts.wanted, follow_alerts.check = real_wanted, real_check
-        time.sleep(0.1)
         follow_alerts.wake.clear()
 
 

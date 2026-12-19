@@ -411,13 +411,18 @@
       b.textContent = "正在保存…";
       save.setAttribute("aria-busy", "true");
     });
+    function releaseVideo() {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+    // 此处有意为之 面板动态页已设 no-store 禁用 BFCache 离开时直接释放解码缓冲无需恢复
+    window.addEventListener("pagehide", releaseVideo);
     // 删除：先确认；删之前先让播放器放开文件（正在播放的文件 Windows 删不掉）
     var del = document.getElementById("rec-delete");
     del.addEventListener("submit", function (e) {
       if (!confirm(del.dataset.confirm)) { e.preventDefault(); return; }
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      releaseVideo();
     });
   })();
 </script>

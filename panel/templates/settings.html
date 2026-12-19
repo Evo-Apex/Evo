@@ -51,6 +51,29 @@
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
       </form>
+      <div class="setting setting-block">
+        <div class="setting-text">
+          <label class="setting-name" for="open-hotkey">打开面板快捷键</label>
+          <div class="setting-desc" id="open-hotkey-desc">留空即关闭，保存后重启 Evo 生效。至少包含 Ctrl、Alt 或 Win，例如 {{ hotkey.default }}。</div>
+          {% if hotkey.env_override %}
+          <div class="setting-desc update-hint" id="open-hotkey-env">
+            {%- if hotkey.env_value %}当前由环境变量 {{ hotkey.env_name }}={{ hotkey.env_value }} 覆盖，重启后仍优先使用环境变量，这里的配置仅作持久化保存。
+            {%- else %}当前由环境变量 {{ hotkey.env_name }} 置空覆盖，重启后仍保持关闭，这里的配置仅作持久化保存。{% endif -%}
+          </div>
+          {% endif %}
+          <form method="post" action="{{ url_for('settings.hotkey_setting') }}" class="proxy-form" id="open-hotkey-form" data-autosave>
+            <input type="hidden" name="token" value="{{ token }}">
+            <div class="proxy-row">
+              <input type="text" id="open-hotkey" name="combo" value="{{ hotkey.combo }}" autocomplete="off" spellcheck="false"
+                     maxlength="64" placeholder="{{ hotkey.default }}"
+                     aria-describedby="open-hotkey-desc{% if hotkey.env_override %} open-hotkey-env{% endif %} open-hotkey-status">
+              <button type="submit" class="btn" name="clear" value="1" id="open-hotkey-clear"{{ ' disabled' if not hotkey.combo }}>关闭</button>
+              <noscript><button type="submit" class="btn">保存</button></noscript>
+            </div>
+            <div class="setting-desc autosave-status" id="open-hotkey-status" data-autosave-status role="status" aria-live="polite"></div>
+          </form>
+        </div>
+      </div>
       {# 开机自动启动（autostart.py）：开关显示 Windows 里实际的状态（任务管理器里关掉了也显示关）；没开成写在开关下面 #}
       <div class="setting">
         <div class="setting-text">
@@ -220,12 +243,33 @@
 
     <section class="card settings-card" aria-labelledby="h-rec">
       <h2 id="h-rec">识别</h2>
-      <div class="info-grid">
-        <div>
-          <div class="label">屏幕分辨率</div>
-          <div class="info-value">自动检测{% if resolution %}（<span class="num">{{ resolution }}</span>）{% endif %}</div>
+      <form method="post" action="{{ url_for('settings.resolution_setting') }}" class="setting" id="resolution-form" data-autosave>
+        <input type="hidden" name="token" value="{{ token }}">
+        <div class="setting-text">
+          <label class="setting-name" for="resolution-select">屏幕分辨率</label>
+          <div class="setting-desc" id="resolution-desc">自动检测结果：{% if resolution.detected_text %}<span class="num">{{ resolution.detected_text }}</span>（当前主显示器）{% else %}暂未读到主显示器分辨率{% endif %}{% if resolution.mismatch %} · 当前手动设置与检测结果不同，对局识别仍以游戏实际画面为准{% endif %}</div>
+          <div class="setting-desc autosave-status" id="resolution-status" data-autosave-status role="status" aria-live="polite"></div>
         </div>
-      </div>
+        <div class="setting-actions resolution-actions">
+          <select id="resolution-select" name="resolution" aria-describedby="resolution-desc resolution-status">
+            <option value="{{ resolution.auto }}" {{ 'selected' if resolution.choice == resolution.auto }}>自动检测（推荐）</option>
+            {% for one in resolution.options %}
+            <option value="{{ one.value }}" {{ 'selected' if resolution.choice == one.value }}>{{ one.label }}</option>
+            {% endfor %}
+            <option value="{{ resolution.custom }}" {{ 'selected' if resolution.is_custom }}>自定义…</option>
+          </select>
+          <span class="resolution-custom" id="resolution-custom"{{ ' hidden' if not resolution.is_custom }}>
+            <input type="number" id="resolution-width" name="width" min="{{ resolution.min }}" max="{{ resolution.max }}" step="1"
+                   value="{{ resolution.custom_w if resolution.custom_w is not none else '' }}" aria-label="屏幕宽度" placeholder="宽"
+                   {{ 'disabled' if not resolution.is_custom }}>
+            <span aria-hidden="true">×</span>
+            <input type="number" id="resolution-height" name="height" min="{{ resolution.min }}" max="{{ resolution.max }}" step="1"
+                   value="{{ resolution.custom_h if resolution.custom_h is not none else '' }}" aria-label="屏幕高度" placeholder="高"
+                   {{ 'disabled' if not resolution.is_custom }}>
+          </span>
+          <noscript><button type="submit" class="btn">保存</button></noscript>
+        </div>
+      </form>
       {# 游戏语言（game_lang.py）：默认自动识别；选了某种语言就只按它认。还没做好的语言显示但不能选（2026-10-24 用户决定）。记录程序每隔几秒看一眼 #}
       <form method="post" action="{{ url_for('settings.game_language_setting') }}" class="setting" id="language-form" data-autosave>
         <input type="hidden" name="token" value="{{ token }}">
@@ -322,7 +366,7 @@
             <input type="text" id="move-folder" name="folder" value="{{ move.check.chosen if move.check else '' }}"
                    placeholder="比如 D:\Games" autocomplete="off" spellcheck="false"
                    {% if move.blocked %}disabled aria-describedby="move-blocked"{% endif %}>
-            {% if in_app %}<button type="button" class="btn" data-pick-folder {{ 'disabled' if move.blocked }}>浏览…</button>{% endif %}
+            <button type="button" class="btn" data-pick-folder {{ 'disabled' if move.blocked }}>浏览…</button>
             <button type="submit" class="btn" {{ 'disabled' if move.blocked }}>下一步</button>
           </div>
           {% if move.blocked %}<p class="update-hint" id="move-blocked">{{ move.blocked }}</p>{% endif %}
@@ -881,6 +925,60 @@
         data-finance-card="{{ url_for('settings.finance_card') }}"
         data-proxy-test="{{ url_for('esports.proxy_test') }}"></script>
 <script>
+  (function () {
+    var form = document.getElementById("resolution-form");
+    var select = document.getElementById("resolution-select");
+    var customBox = document.getElementById("resolution-custom");
+    var widthInput = document.getElementById("resolution-width");
+    var heightInput = document.getElementById("resolution-height");
+    var status = document.getElementById("resolution-status");
+    if (!form || !select || !customBox || !widthInput || !heightInput) return;
+    form.noValidate = true;
+    function setCustom(on) {
+      customBox.hidden = !on;
+      widthInput.disabled = !on;
+      heightInput.disabled = !on;
+    }
+    function hasBoth() {
+      return widthInput.value.trim() !== "" && heightInput.value.trim() !== "";
+    }
+    setCustom(select.value === "custom");
+    select.addEventListener("change", function (e) {
+      var isCustom = select.value === "custom";
+      setCustom(isCustom);
+      if (isCustom) {
+        e.stopPropagation();
+        if (status) {
+          status.textContent = "";
+          status.classList.remove("update-error", "rec-saved");
+        }
+        widthInput.focus();
+      }
+    });
+    [widthInput, heightInput].forEach(function (input) {
+      input.addEventListener("change", function (e) { e.stopPropagation(); });
+      input.addEventListener("input", function (e) { e.stopPropagation(); });
+    });
+    customBox.addEventListener("focusout", function (e) {
+      if (select.value !== "custom" || !hasBoth()) return;
+      if (!document.hasFocus()) return;
+      var next = e.relatedTarget;
+      if (next && (customBox.contains(next) || next === select)) return;
+      if (form.requestSubmit) form.requestSubmit();
+      else form.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+  })();
+  (function () {
+    var form = document.getElementById("open-hotkey-form");
+    var input = document.getElementById("open-hotkey");
+    var clearBtn = document.getElementById("open-hotkey-clear");
+    if (!form || !input) return;
+    form.addEventListener("evo-autosaved", function (e) {
+      if (!e.detail || typeof e.detail.combo !== "string") return;
+      input.value = e.detail.combo;
+      if (clearBtn) clearBtn.disabled = !e.detail.combo;
+    });
+  })();
   {% include "_autosave_js.html" %}
   // 开关（开机自动启动、提示音、保留全部截图、自动检查）：点下去先把圆点滑过去，再提交保存（页面会重新打开）；
   // 带 data-switch-busy 的开关（如「录下每一局」）不抢先翻蓝，提交期间圆点直接变转圈、字换成 data-switch-busy（检测中等），并防连点

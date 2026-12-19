@@ -579,9 +579,9 @@ def match_checks(tmp):
     im.started, im.active, im.state, im.legend = 1, True, "存活", 7
     step(m, None, im)
     rec = FakeRecording.made[0] if FakeRecording.made else None
-    for state in ("倒地", "存活", "成盒", "存活"):
+    for state, gap in (("倒地", 0.3), ("存活", 5.0), ("成盒", 0.3), ("存活", 0.3)):
         im.state = state
-        step(m, None, im)
+        step(m, None, im, seconds=gap)
     im.tops = ["a"]
     step(m, None, im)
     step(m, None, im)  # 右上角没变
@@ -1819,6 +1819,15 @@ def keep_filter_checks(tmp):
         and bad["enabled"] is False and bad["min_kills"] == 1
         and custom == {"enabled": True, "events": ["champion", "kill"], "min_kills": 3})
 
+    # 预设只保留吃鸡局 存为普通规则加 preset 字段 勾选固定只有吃鸡
+    wins = highlights.keep_rules({"recording_keep_rules": {"enabled": True, "events": ["champion", "kill"],
+                                                          "min_kills": 3, "preset": "wins"}})
+    out["保留条件预设「只保留吃鸡局」：勾选固定只有吃鸡（不跟上次勾的走），说明写「吃鸡（冠军）」，只有击杀不算满足"] = (
+        wins == {"enabled": True, "events": ["champion"], "min_kills": 3, "preset": "wins"}
+        and highlights.describe_keep(wins) == "吃鸡（冠军）"
+        and highlights.matches_keep([{"kind": "kill", "count": 5}], wins) is False
+        and highlights.matches_keep([{"kind": "champion"}], wins) is True)
+
     out["事件匹配：吃鸡 / 击杀（按 count 累加达到 min_kills）/ 击倒 / 助攻，满足任一项即保留，落地成盒不留"] = (
         highlights.matches_keep([], default) is True
         and highlights.matches_keep([{"kind": "dead"}], custom) is False
@@ -1833,7 +1842,8 @@ def keep_filter_checks(tmp):
     v_drop.parent.mkdir(parents=True, exist_ok=True)
     v_drop.write_bytes(b"mp4")
     v_drop.with_suffix(".jpg").write_bytes(b"jpg")
-    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}]})
+    # 新录旁注里的 match 带名次 名次 5 确定没吃鸡
+    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}], "match": {"legend": "恶灵", "place": 5}})
     v_win = tmp / "keep-win" / "match.mp4"
     v_win.parent.mkdir(parents=True, exist_ok=True)
     v_win.write_bytes(b"mp4")
@@ -1849,15 +1859,79 @@ def keep_filter_checks(tmp):
         and not v_drop.with_suffix(".jpg").exists() and any("没满足保留条件" in x and "整局删了" in x for x in logs)
         and r_win is True and v_win.exists() and r_unfin is True and v_unfinished.exists())
 
+    # 误删保护 删前再核对名次 名次 1 或读不出名次或收藏均留 仅名次大于 1 才删
+    one = tmp / "keep-verdict"
+    one.mkdir(parents=True, exist_ok=True)
+
+    def sidecar(name, meta):
+        video = one / name
+        video.write_bytes(b"mp4")
+        recorder.write_sidecar(video, meta)
+        return video
+
+    dead = [{"t": 30, "kind": "dead"}]
+    v_place1 = sidecar("place1.mp4", {"events": dead, "match": {"legend": "恶灵", "place": 1}})
+    v_noplace = sidecar("noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
+    v_old = sidecar("old.mp4", {"events": dead})
+    v_text = sidecar("text.mp4", {"events": dead, "match": {"place": "1"}})
+    v_place5 = sidecar("place5.mp4", {"events": dead, "match": {"place": 5}})
+    v_fav = sidecar("fav.mp4", {"events": dead, "match": {"place": 9}})
+    v_fav.with_suffix(".favorite").write_bytes(b"")
+    kept = [highlights.prune_unmatched(v, wins, log=logs.append) for v in (v_place1, v_noplace, v_old, v_text, v_fav)]
+    dropped = highlights.prune_unmatched(v_place5, wins, log=logs.append)
+    out["误删保护：名次=1（吃鸡横幅没认出来）、名次读不出来（老 .json）、收藏的都不删；名次>1 才删"] = (
+        kept == [True] * 5 and all(v.exists() for v in (v_place1, v_noplace, v_old, v_text, v_fav))
+        and dropped is False and not v_place5.exists()
+        and any("读不出名次" in x for x in logs) and any("这一局是收藏的，没有按保留条件删" in x for x in logs))
+
+    plain = Path(tmp) / "keep_verdict.mp4"
+    plain.write_bytes(b"")
+    fav = Path(tmp) / "keep_verdict_fav.mp4"
+    fav.write_bytes(b"")
+    fav.with_suffix(".favorite").write_bytes(b"")
+    with mock.patch.object(recorder, "is_favorite", side_effect=PermissionError):
+        fav_err = highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins)
+    kill_only = {"enabled": True, "events": ["kill"], "min_kills": 3}
+    v_ko_noplace = sidecar("ko_noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
+    v_ko_place1 = sidecar("ko_place1.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav = sidecar("ko_fav.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav.with_suffix(".favorite").write_bytes(b"")
+    ko_logs = []
+    ko_drop1 = highlights.prune_unmatched(v_ko_noplace, kill_only, log=ko_logs.append)
+    ko_drop2 = highlights.prune_unmatched(v_ko_place1, kill_only, log=ko_logs.append)
+    ko_keep_fav = highlights.prune_unmatched(v_ko_fav, kill_only, log=ko_logs.append)
+    out["误删保护的判定函数（keep_verdict / sidecar_place）：三态说清楚，读不出来不当作 0，未勾吃鸡不按名次留"] = (
+        highlights.sidecar_place({"match": {"place": 1}}) == 1
+        and highlights.sidecar_place({"match": {"place": 1.0}}) == 1
+        and highlights.sidecar_place({"match": {"place": 0}}) is None
+        and highlights.sidecar_place({"match": {"place": True}}) is None
+        and highlights.sidecar_place({"match": None}) is None
+        and highlights.sidecar_place({}) is None
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 1}}, wins) == (True, None)
+        and highlights.keep_verdict(plain, {"events": dead}, wins)[0] is True
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins) == (False, None)
+        and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 5}}, wins)[0] is True
+        and fav_err == (True, highlights.KEEP_FAVORITE_LOG)
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}, "favorite": None}, wins) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead}, kill_only) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 1}}, kill_only) == (False, None)
+        and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 1}}, kill_only)[0] is True
+        and ko_drop1 is False and not v_ko_noplace.exists()
+        and ko_drop2 is False and not v_ko_place1.exists()
+        and ko_keep_fav is True and v_ko_fav.exists()
+        and not any("读不出名次" in x for x in ko_logs))
+
     # 接进 MatchRecorder：整局模式 + 只留吃鸡或击杀≥2；一局 0 杀没 snips 拼好就删，一局 2 杀读完 snips 后保留
     clock = [0.0]
     settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
                 "recording_keep_rules": {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}}
 
-    def run_one(kills_seq):
+    def run_one(kills_seq, place=8, place_of=None):
+        place_of = (lambda: place) if place_of is None else place_of
         FakeRecording.made, FakeRecording.fail = [], None
         m = match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=tmp / "keep-mr",
-                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
+                                          engine=QUIET_ENGINE, place=place_of)
         im = FakeInMatch()
         cells = {0: np.zeros((28, 26), np.uint8), 1: np.full((28, 26), 255, np.uint8)}
         current = [None]
@@ -1874,8 +1948,9 @@ def keep_filter_checks(tmp):
         video = tmp / "keep-mr" / f"m-{clock[0]:.0f}" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
-        rec.finish = lambda info: video
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": place}})
+        told = []
+        rec.finish = lambda info: (told.append(dict(info)), video)[1]
         for i, k in enumerate(kills_seq):
             current[0] = (i, k)
             im.tops = list(im.tops) + [current[0]]
@@ -1891,13 +1966,18 @@ def keep_filter_checks(tmp):
             clock[0] += 0.3
             m.update("lobby", im)
         m.close()
-        return video
+        return video, told
 
-    hot_drop = run_one([])  # 落地成盒，无击杀变化
-    one_kill = run_one([0, 1])  # 1 杀 < min_kills=2，读完后删
-    two_kills = run_one([0, 2])  # 2 杀 >= min_kills=2，保留
+    hot_drop, _ = run_one([], place=12)
+    one_kill, _ = run_one([0, 1], place=10)
+    two_kills, told = run_one([0, 2], place=7)
     out["接进记录程序：整局按条件保留时，落地成盒拼好即删、1 杀不够门槛读完击杀后删、达到 2 杀保留整局"] = (
         not hot_drop.exists() and not one_kill.exists() and two_kills.exists())
+    none_place, told_none = run_one([0, 2], place=None, place_of=lambda: None)
+    one_place, told_one = run_one([0, 2], place=None, place_of=lambda: 1)
+    out["拼 MP4 时把这一局的名次交给录像（place=1 时 info 带 place=1，读不到时不带这个键）"] = (
+        told[0].get("place") == 7 and "place" not in told_none[0] and told_one[0].get("place") == 1
+        and two_kills.exists() and none_place.exists() and one_place.exists())
 
     # 读一块出错（read_kp 抛异常）不能当作 0 杀：属于"读不出来"，整局留着（原则 4）
     def run_unreadable():
@@ -1924,7 +2004,7 @@ def keep_filter_checks(tmp):
         video = tmp / "keep-mr" / f"m-boom" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": 12}})
         rec.finish = lambda info: video
         for i, k in enumerate([0, 1]):  # 有击杀变化（会截 snips），但每次读都出错
             current[0] = (i, k)
@@ -1950,6 +2030,183 @@ def keep_filter_checks(tmp):
     out["已读到满足条件的击杀时，个别块读不出来也不用整局白留"] = (
         highlights.matches_keep([{"kind": "kill", "count": 2}],
                                 {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}) is True)
+
+    # 真实 PostMatch 与异步开录边界 覆盖刚改名次 退回大厅清空 直接 close 缺名次 取消开录
+    from datetime import datetime
+    import post_match
+    import storage
+
+    conn = storage.connect(":memory:")
+    pm = post_match.PostMatch(conn, log=lambda *_: None)
+    now_dt = datetime(2026, 12, 8, 21, 0, 0)
+    p_init = pm.place()
+    pm.on_eliminated(5, 0.9, now_dt)
+    p_elim = pm.place()
+    pm.on_champion(now_dt, "冠军横幅")
+    p_champ = pm.place()
+    pm.finish(returned_to_lobby=True)
+    mid = storage.insert_match(conn, {"ended_at": "2026-12-08 21:05:00"})
+    pm.on_summary_saved(mid, {"placement": None, "kills": 0, "assists": 0, "damage": 0}, now_dt)
+    p_partial = pm.place()
+    pm.on_summary_upgraded(mid, {"placement": 1, "kills": 0, "assists": 0, "damage": 0}, now_dt)
+    p_upgraded = pm.place()
+    pm.finish(returned_to_lobby=True)
+
+    # 验证 PostMatch place 来源优先级 对齐 PLACEMENT_SOURCES 且总结页与无错经验值页优于淘汰画面
+    pm.on_eliminated(7, 0.9, now_dt)
+    p_elim_only = pm.place()
+    pm.xp = ({"placement": 1}, ["段位不对"], None, now_dt)
+    p_dirty_xp = pm.place()
+    pm.xp = ({"placement": 1}, [], None, now_dt)
+    p_clean_xp = pm.place()
+    pm.summary = ({"placement": 3}, now_dt)
+    p_sum_vs_xp1 = pm.place()
+    pm.xp = None
+    pm.summary = ({"placement": 1}, now_dt)
+    p_sum1_vs_elim7 = pm.place()
+    pm.summary = ({"placement": 4}, now_dt)
+    p_sum4_vs_elim7 = pm.place()
+    pm.finish(returned_to_lobby=True)
+
+    class AsyncSidecarRec:
+        made = []
+
+        def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+            self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+            self.events, self.hud_changes = [], []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.cancel_seen = None
+            self.aborted = False
+            self.clock = lambda: clock[0]
+            self.video = None
+            AsyncSidecarRec.made.append(self)
+
+        def start(self, pid=None, cancel=None):
+            self.cancel_seen = cancel
+            self.entered.set()
+            while not self.release.is_set() and (cancel is None or not cancel.is_set()):
+                time.sleep(0.01)
+            if cancel is not None and cancel.is_set():
+                return
+            self.t0 = clock[0]
+
+        def since_t0(self):
+            return self.clock() - self.t0
+
+        def mark(self, kind, **info):
+            self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+            return self.events[-1]
+
+        def hud_change(self):
+            self.hud_changes.append(round(self.since_t0(), 2))
+
+        def poll(self):
+            pass
+
+        def finish(self, info):
+            self.video.parent.mkdir(parents=True, exist_ok=True)
+            self.video.write_bytes(b"mp4")
+            recorder.write_sidecar(self.video, {"first_frame": 0.0, "events": list(self.events), "match": dict(info)})
+            return self.video
+
+        def abort(self):
+            self.aborted = True
+
+    wins_settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
+                     "recording_keep_rules": dict(wins)}
+
+    def run_async_post(name, setup_post, *, cancel_early=False, reset_before_tail=False, close_direct=False, place_fn=None):
+        AsyncSidecarRec.made = []
+        pm.reset()
+        mr = match_recording.MatchRecorder(
+            logs.append,
+            settings=lambda: dict(wins_settings),
+            data_dir=tmp / "keep-async",
+            factory=AsyncSidecarRec,
+            clock=lambda: clock[0],
+            find_pid=lambda: 1,
+            engine=QUIET_ENGINE,
+            place=pm.place if place_fn is None else place_fn,
+        )
+        im = FakeInMatch()
+        im.hud.knock, im.hud.cfg = (lambda frame: None), {}
+        clock[0] += 0.3
+        im.saw_start = True
+        mr.update("match_start", im)
+        rec = AsyncSidecarRec.made[-1]
+        rec.video = tmp / "keep-async" / f"{name}.mp4"
+        rec.entered.wait(2.0)
+        if cancel_early:
+            im.done, im.active = True, False
+            clock[0] += 0.3
+            mr.update("summary", im)
+            clock[0] += 3.5
+            mr.update("lobby", im)
+            mr.close(wait=5)
+            return rec, rec.video
+        rec.release.set()
+        wait_bg(mr)
+        setup_post(pm)
+        if close_direct:
+            mr.close(wait=5)
+            return rec, rec.video
+        im.done, im.active = True, False
+        clock[0] += 0.3
+        mr.update("summary", im)
+        if reset_before_tail:
+            pm.finish(returned_to_lobby=True)
+        clock[0] += 3.5
+        mr.update("lobby", im)
+        for w in list(mr.workers):
+            w.join(5)
+        mr.close(wait=5)
+        return rec, rec.video
+
+    _, v_lobby_reset = run_async_post(
+        "lobby_reset_win",
+        lambda p: setattr(p, "summary", ({"placement": 1}, now_dt)),
+        reset_before_tail=True,
+    )
+    _, v_direct_close_win = run_async_post(
+        "direct_close_win",
+        lambda p: p.on_champion(now_dt, "冠军横幅"),
+        close_direct=True,
+    )
+    _, v_direct_close_loss = run_async_post(
+        "direct_close_loss",
+        lambda p: p.on_eliminated(5, 0.9, now_dt),
+        close_direct=True,
+    )
+    _, v_missing_place = run_async_post("missing_place", lambda p: None)
+    _, v_lost_match = run_async_post("lost_place5", lambda p: p.on_eliminated(5, 0.9, now_dt))
+    rec_cancelled, v_cancelled = run_async_post("cancelled", lambda p: None, cancel_early=True)
+
+    def boom_place():
+        raise RuntimeError("名次读取失败")
+
+    rec_boom, v_boom = run_async_post("boom_place", lambda p: None, close_direct=True, place_fn=boom_place)
+    seq_places = iter((1, 5, 5, 5))
+    _, v_monotonic_win = run_async_post(
+        "monotonic_win",
+        lambda p: None,
+        place_fn=lambda: next(seq_places, 5),
+    )
+    conn.close()
+    out["真实 PostMatch 与异步开录边界：刚改名次、优先级对齐、异常隔离、第1名不降级与取消开录均不误删"] = (
+        p_init is None and p_elim == 5 and p_champ == 1 and p_partial is None and p_upgraded == 1
+        and p_elim_only == 7 and p_dirty_xp == 7 and p_clean_xp == 1
+        and p_sum_vs_xp1 == 1 and p_sum1_vs_elim7 == 1 and p_sum4_vs_elim7 == 4
+        and v_lobby_reset.exists() and highlights.read_meta(v_lobby_reset)["match"].get("place") == 1
+        and v_direct_close_win.exists() and highlights.read_meta(v_direct_close_win)["match"].get("place") == 1
+        and not v_direct_close_loss.exists()
+        and v_missing_place.exists() and "place" not in highlights.read_meta(v_missing_place)["match"]
+        and not v_lost_match.exists()
+        and rec_cancelled.cancel_seen is not None and rec_cancelled.cancel_seen.is_set()
+        and rec_cancelled.aborted and not v_cancelled.exists()
+        and v_boom.exists() and "place" not in highlights.read_meta(v_boom)["match"]
+        and any("获取本局名次出错" in x for x in logs)
+        and v_monotonic_win.exists() and highlights.read_meta(v_monotonic_win)["match"].get("place") == 1)
 
     return out
 

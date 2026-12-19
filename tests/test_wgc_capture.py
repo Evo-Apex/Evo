@@ -40,6 +40,7 @@ import panel_app  # noqa: E402
 import recorder  # noqa: E402
 import storage  # noqa: E402
 import wgc_capture  # noqa: E402
+import wgc_winrt  # noqa: E402
 
 GOOD = np.full((90, 160, 3), 120, np.uint8)
 DARK = np.zeros((90, 160, 3), np.uint8)
@@ -680,9 +681,41 @@ def module_split_checks():
     }
 
 
+def wgc_tuning_contract_checks():
+    """契约测试：WGC 限频 250ms 对齐主循环采样，且保持 20 秒无帧回退阈值（前台 8–20 秒内恢复不回退）。"""
+    import inspect
+
+    out = {}
+    default_ms = inspect.signature(wgc_winrt.WgcWindowCamera.__init__).parameters["min_update_ms"].default
+    out["契约：WGC 限频调整为 250ms（Win11 24H2+ 生效）且保持 INTERVAL_BUILD 与 FRESH_WAIT 不变"] = (
+        wgc_winrt.MIN_UPDATE_MS == 250
+        and wgc_capture.MIN_UPDATE_MS == 250
+        and default_ms == 250
+        and int(default_ms * 10000) == 2500000
+        and wgc_winrt.INTERVAL_BUILD == 26100
+        and wgc_winrt.FRESH_WAIT == 0.05
+    )
+
+    cam, _, clock, screens = make([111], build=26100, frames=[GOOD] + [None] * 50 + [GOOD] * 5, front=lambda: True)
+    tick(cam, clock, times=1)
+    tick(cam, clock, times=50)  # 前台连续 15 秒无新画面 位于 8–20 秒区间内
+    mid_method, mid_blocked = cam.method, cam.blocked
+    tick(cam, clock, times=5)  # 画面正常恢复
+    out["契约：NO_FRAME_SECONDS 保持 20 秒，前台 8–20 秒内画面正常恢复不应回退"] = (
+        wgc_capture.GameCamera.NO_FRAME_SECONDS == 20
+        and mid_method == "wgc"
+        and mid_blocked is None
+        and cam.method == "wgc"
+        and cam.blocked is None
+        and cam.front_since is None
+        and screens == []
+    )
+    return out
+
+
 def main():
     print("截屏方式（wgc_capture.py）：默认截整个屏幕、可选只抓窗口；只抓窗口什么时候退回；很久没看到游戏时重建截屏对象")
-    checks = {**module_split_checks(), **rules_checks(), **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
+    checks = {**module_split_checks(), **rules_checks(), **wgc_tuning_contract_checks(), **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
               **no_game_checks(),
               **slow_frame_checks(), **dxcam_log_checks(),
               **collect_threads_checks(), **real_checks()}

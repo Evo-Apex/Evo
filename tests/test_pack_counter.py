@@ -455,7 +455,7 @@ def pack_log_rotation_checks(out, folder):
         pack_watcher._append_pack_log(log_path, later, "当前消息2")
     out["Windows 锁住活动日志轮转时仍追加当前消息且不误删旧归档（含毫秒时间戳）"] = (
         log_path.read_text(encoding="utf-8").splitlines() == [
-            "原日志", "2026-12-02 20:00:00.000 当前消息1", "2026-12-02 20:00:00.345 当前消息2",
+            "原日志", "2026-12-02 20:00:00.000 [INFO] 当前消息1", "2026-12-02 20:00:00.345 [INFO] 当前消息2",
         ]
         and all(log_path.with_name(f"{log_path.name}.{idx}").read_text(encoding="utf-8") == f"旧归档{idx}\n"
                 for idx in (1, 2, 3)))
@@ -463,7 +463,7 @@ def pack_log_rotation_checks(out, folder):
     with patch.object(pack_watcher, "PACK_LOG_MAX_BYTES", 1):
         pack_watcher._append_pack_log(log_path, later, "轮转后消息")
     out["活动日志解锁后按顺序轮转，保留最近三份归档"] = (
-        log_path.read_text(encoding="utf-8").splitlines() == ["2026-12-02 20:00:00.345 轮转后消息"]
+        log_path.read_text(encoding="utf-8").splitlines() == ["2026-12-02 20:00:00.345 [INFO] 轮转后消息"]
         and "当前消息2" in log_path.with_name(f"{log_path.name}.1").read_text(encoding="utf-8")
         and log_path.with_name(f"{log_path.name}.2").read_text(encoding="utf-8") == "旧归档1\n"
         and log_path.with_name(f"{log_path.name}.3").read_text(encoding="utf-8") == "旧归档2\n"
