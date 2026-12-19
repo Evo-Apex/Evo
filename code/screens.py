@@ -28,15 +28,26 @@ import cv2
 import numpy as np
 
 import game_lang
+import layout
 from ocr import SMALL_CROP_PARAMS, create_engine, crop, load_config, load_image, read_lines
 
 TEMPLATE_DIR = game_lang.TEMPLATE_DIR
 
 
-def gray_crop(img, box, base, anchor=None, pixel_roi=None):
+def gray_crop(img, box, base, anchor=None, pixel_roi=None, shrink=1):
     """按基准坐标裁一块，缩放成基准分辨率下的大小，转成灰度。anchor：这块界面贴哪条边（见 layout.py）。"""
-    return cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor, pixel_roi=pixel_roi),
-                        cv2.COLOR_BGR2GRAY)
+    if pixel_roi is not None:
+        gray = cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor, pixel_roi=pixel_roi),
+                            cv2.COLOR_BGR2GRAY)
+        return shrunk(gray, shrink)
+    gray = cv2.cvtColor(layout.cut(img, box, base, anchor), cv2.COLOR_BGR2GRAY)
+    _, _, rw, rh = box
+    tw, th = (rw, rh) if shrink == 1 else (max(1, round(rw * shrink)), max(1, round(rh * shrink)))
+    if gray.shape[:2] != (th, tw):
+        # 单通道灰度单次缩放到最终尺寸 缩小用 INTER_AREA 放大用 INTER_CUBIC
+        interp = cv2.INTER_AREA if th <= gray.shape[0] and tw <= gray.shape[1] else cv2.INTER_CUBIC
+        gray = cv2.resize(gray, (tw, th), interpolation=interp)
+    return gray
 
 
 def outline(gray):
@@ -137,12 +148,25 @@ class ScreenDetector:
                 self.confirmed.pop((name, None), None)
         self.roi_overrides = overrides
 
-    def _region(self, frame, name, *, official=False):
+    def _region(self, frame, name, *, official=False, cache=None):
         """检查区域的文字轮廓（缩放成基准尺寸、再按 shrink 缩小）。"""
         spec = self.cfg["screens"][name]
-        gray = gray_crop(frame, spec["roi"], self.cfg["base_resolution"], spec.get("anchor"),
-                         pixel_roi=None if official else self.roi_overrides.get(name))
-        return outline(shrunk(gray, spec.get("shrink", 1)))
+        roi = spec["roi"]
+        base = self.cfg["base_resolution"]
+        anchor = spec.get("anchor")
+        pixel_roi = None if official else self.roi_overrides.get(name)
+        shrink = spec.get("shrink", 1)
+        key = None
+        if cache is not None:
+            anchor_key = tuple(anchor) if isinstance(anchor, list) else anchor
+            pixel_key = tuple(pixel_roi) if isinstance(pixel_roi, list) else pixel_roi
+            key = (tuple(roi), tuple(base), anchor_key, pixel_key, shrink)
+            if key in cache:
+                return cache[key]
+        region = outline(gray_crop(frame, roi, base, anchor, pixel_roi=pixel_roi, shrink=shrink))
+        if key is not None:
+            cache[key] = region
+        return region
 
     def _similarity(self, region, name):
         templates = self.templates[name]
@@ -183,16 +207,16 @@ class ScreenDetector:
         text = compact("".join(t for t, _ in lines))
         return all(any(compact(k) in text for k in keyword.split("|")) for keyword in spec["keywords"])
 
-    def check(self, frame, name):
+    def check(self, frame, name, *, cache=None):
         """这一帧是不是这个画面：外观像了，再读关键字（文字轮廓和上次读到关键字时几乎一样就不再读）。"""
         if name in self.roi_overrides and screen_of(self.cfg, name) in ("summary", "lobby", "xp") \
-                and self._check(frame, name, official=True):
+                and self._check(frame, name, official=True, cache=cache):
             return True  # 先看官方的位置，认不出来再看校准过的
-        return self._check(frame, name)
+        return self._check(frame, name, cache=cache)
 
-    def _check(self, frame, name, *, official=False):
+    def _check(self, frame, name, *, official=False, cache=None):
         key = (name, None) if official else name
-        region = self._region(frame, name, official=official)
+        region = self._region(frame, name, official=official, cache=cache)
         if not self._alike(region, name):
             return False
         if self._same_text(region, key):
@@ -205,8 +229,9 @@ class ScreenDetector:
         return False
 
     def detect(self, frame):
+        cache = {}
         for name in self.cfg["screens"]:
-            if self.check(frame, name):
+            if self.check(frame, name, cache=cache):
                 return screen_of(self.cfg, name)
         return None
 
@@ -268,11 +293,13 @@ class GameScreens:
     def detect(self, frame):
         if self.locked:
             return self.detectors[self.lang].detect(frame)
+        # 同帧跨语言复用只读轮廓缓存 避免重复裁剪缩放和模糊
+        cache = {}
         order = [self.lang] + [lang for lang in self.detectors if lang != self.lang]
         names = dict.fromkeys(name for lang in order for name in self.detectors[lang].cfg["screens"])  # 有的语言多几项
         for name in names:
             matched = [lang for lang in order if name in self.detectors[lang].cfg["screens"]
-                       and self.detectors[lang].check(frame, name)]
+                       and self.detectors[lang].check(frame, name, cache=cache)]
             if not matched:
                 continue
             self.lang = matched[0]

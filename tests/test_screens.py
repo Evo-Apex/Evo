@@ -10,6 +10,7 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -21,9 +22,10 @@ import game_aspect
 import game_lang
 import layout
 import legends
+import ocr
 import screens
 from ocr import load_config
-from screens import ScreenDetector, load_template
+from screens import GameScreens, ScreenDetector, load_template
 
 
 class FakeEngine:
@@ -131,6 +133,130 @@ def check_match_guards(out):
         tiny_results == [-1.0, -1.0, -1.0] and missing_res is None)
 
 
+def check_frame_region_cache(out):
+    """单帧未命中下同帧缓存去重：单语言与未锁定多语言对每个唯一区域仅计算 1 次。"""
+    frame = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+    zh_cfg = load_config("screens.json")
+    match_start_roi = tuple(zh_cfg["screens"]["match_start"]["roi"])
+
+    def unique_count(detectors):
+        keys = set()
+        for det in detectors:
+            base = tuple(det.cfg["base_resolution"])
+            for spec in det.cfg["screens"].values():
+                anchor = spec.get("anchor")
+                anchor_key = tuple(anchor) if isinstance(anchor, list) else anchor
+                keys.add((tuple(spec["roi"]), base, anchor_key, spec.get("shrink", 1)))
+        return len(keys)
+
+    det = ScreenDetector(FakeEngine(""), zh_cfg)
+    single_boxes = []
+    orig_gray_crop = screens.gray_crop
+
+    def record_gray_crop(img, box, *args, **kwargs):
+        single_boxes.append(tuple(box))
+        return orig_gray_crop(img, box, *args, **kwargs)
+
+    with patch.object(screens, "gray_crop", side_effect=record_gray_crop):
+        single_res = det.detect(frame)
+    want_single = unique_count([det])
+    single_ms_calls = single_boxes.count(match_start_roi)
+
+    shared_configs = {lang: zh_cfg for lang in game_lang.languages()}
+    shared_game = GameScreens(FakeEngine(""), configs=shared_configs)
+    shared_boxes = []
+
+    def record_shared(img, box, *args, **kwargs):
+        shared_boxes.append(tuple(box))
+        return orig_gray_crop(img, box, *args, **kwargs)
+
+    with patch.object(screens, "gray_crop", side_effect=record_shared):
+        shared_res = shared_game.detect(frame)
+    want_shared = unique_count(shared_game.detectors.values())
+    shared_ms_calls = shared_boxes.count(match_start_roi)
+
+    full_game = GameScreens(FakeEngine(""))
+    full_boxes = []
+
+    def record_full(img, box, *args, **kwargs):
+        full_boxes.append(tuple(box))
+        return orig_gray_crop(img, box, *args, **kwargs)
+
+    with patch.object(screens, "gray_crop", side_effect=record_full):
+        full_res = full_game.detect(frame)
+    want_full = unique_count(full_game.detectors.values())
+
+    ok = (
+        single_res is None
+        and len(single_boxes) == want_single
+        and single_ms_calls == 1
+        and shared_res is None
+        and len(shared_boxes) == want_shared
+        and shared_ms_calls == 1
+        and full_res is None
+        and len(full_boxes) == want_full
+    )
+    out[
+        f"同帧区域缓存去重（单语言={len(single_boxes)}/{want_single} match_start*={single_ms_calls} "
+        f"共享配置3语={len(shared_boxes)}/{want_shared} match_start*={shared_ms_calls} "
+        f"默认3语={len(full_boxes)}/{want_full}）"
+    ] = ok
+
+
+def check_gray_crop_and_ocr_resize(out):
+    """1080p 原生尺寸跳过 cv2.resize 且 shrink<1 先转单通道灰度再单次缩放。"""
+    rng = np.random.default_rng(7)
+    frame = rng.integers(0, 255, size=(1080, 1920, 3), dtype=np.uint8)
+    cfg = load_config("screens.json")
+    summary_spec = cfg["screens"]["summary"]
+    elim_spec = cfg["screens"]["eliminated"]
+    champ_spec = cfg["screens"]["champion"]
+    orig_resize = cv2.resize
+
+    ocr_resizes = []
+    with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (ocr_resizes.append(src.ndim), orig_resize(src, *a, **kw))[1]):
+        cropped = ocr.crop(frame, summary_spec["roi"], {"base_resolution": [1920, 1080], "upscale": 1},
+                           summary_spec.get("anchor"))
+
+    gray_native_resizes = []
+    with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (gray_native_resizes.append(src.ndim), orig_resize(src, *a, **kw))[1]):
+        native_gray = screens.gray_crop(frame, summary_spec["roi"], [1920, 1080], summary_spec.get("anchor"))
+
+    shrink_ok = True
+    shrink_details = []
+    for name, spec in (("eliminated", elim_spec), ("champion", champ_spec)):
+        calls = []
+        base_gray = cv2.cvtColor(layout.cut(frame, spec["roi"], [1920, 1080], spec.get("anchor")), cv2.COLOR_BGR2GRAY)
+        want_shape = screens.shrunk(base_gray, spec["shrink"]).shape
+        try:
+            with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (calls.append(src.ndim), orig_resize(src, *a, **kw))[1]):
+                got = screens.gray_crop(frame, spec["roi"], [1920, 1080], spec.get("anchor"), shrink=spec["shrink"])
+            item_ok = len(calls) == 1 and calls[0] == 2 and got.shape == want_shape
+            shrink_details.append(f"{name}:calls={calls},shape={got.shape}/{want_shape}")
+        except TypeError as exc:
+            item_ok = False
+            shrink_details.append(f"{name}:TypeError({exc})")
+        shrink_ok = shrink_ok and item_ok
+
+    det = ScreenDetector(FakeEngine(""), cfg)
+    region_calls = []
+    with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (region_calls.append(src.ndim), orig_resize(src, *a, **kw))[1]):
+        det._region(frame, "eliminated")
+
+    ok = (
+        cropped.shape == (summary_spec["roi"][3], summary_spec["roi"][2], 3)
+        and len(ocr_resizes) == 0
+        and native_gray.shape == (summary_spec["roi"][3], summary_spec["roi"][2])
+        and len(gray_native_resizes) == 0
+        and shrink_ok
+        and region_calls == [2]
+    )
+    out[
+        f"原生尺寸跳过缩放与 shrink<1 单通道单次缩放（ocr={len(ocr_resizes)} gray_native={len(gray_native_resizes)} "
+        f"region_elim={region_calls} {', '.join(shrink_details)}）"
+    ] = ok
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # 直接 python tests/test_screens.py 跑时，控制台不是 UTF-8 也能打对勾
     print("判断画面（screens.py）：全语言参照图对齐、单像素平移、比例投票与尺寸守卫")
@@ -140,6 +266,8 @@ def main():
     check_detect_all_langs(out)
     check_aspect_vote_unaffected(out)
     check_match_guards(out)
+    check_frame_region_cache(out)
+    check_gray_crop_and_ocr_resize(out)
     for name, ok in out.items():
         print(f"  {'✅' if ok else '❌'} {name}")
     return all(out.values())
