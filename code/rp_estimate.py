@@ -2,7 +2,8 @@
 
 只做本地、只读计算，不写 matches.rp_delta，不计入 RP 合计/统计/云同步。实测优先（原则 4）：
 - 经验值页/大厅校准已给出的 rp_delta 原样使用，推算只补 rp_delta 为空的排位局；
-- 规则表在 config/rp_rules.json，按赛季生效；没有配置或不在该赛季起止时间的局不出推算值；
+- 规则表在 config/rp_rules.json，按赛季 → 连续生效阶段配置；一局按 ended_at 用它当时的公式，
+  公式中途更新时旧局仍用旧公式、生效时刻起的新局用新公式；没有配置或不在任何阶段内的局不出推算值；
 - 每条推算带置信度（high/medium/low）、公式基准值、HUD 读数和理由，界面用 ≈ 和“推算”标出。
 
 算法（纯标准库，无 OCR、无模型、无网络）：
@@ -15,6 +16,8 @@
 4. 区间残差为 0 直接采用基准推算；正残差按证据强度分配给最有解释力的一局并设上限：
    旧 HUD > 未记录 participation > 冠军未入账奖励 > 公式已高于 HUD > 有击杀/助攻的局。
    负残差优先给冠军（公式可能高估参与分）。分配不了的标 unresolved，不出数值。
+
+分阶段时，连续前五计数和总分锚点在同赛季跨阶段连续；每个阶段的公式、奖励表、入场费、阈值各自独立。
 
 本模块不 import 识别/OCR 模块，面板和测试都能轻量导入。回归/回测见 tests/test_rp_estimate.py。
 """
@@ -34,9 +37,57 @@ ADOPTED_SOURCE = "采纳推算"  # 玩家在战绩页点“采纳”后写进 ma
 _RULES = None
 
 
+_PHASE_FIELDS = ("placement", "kill", "entry_fee", "top5_streak", "full_value_limit", "hud_trust_gap", "residual_cap")
+
+
+def normalize_rules(raw):
+    """把 config 的 seasons 规整成 {赛季: {label,start,end,phases}}；一个阶段配置不全、有空档或重叠都拒绝。
+
+    兼容旧版“一个赛季直接是一段公式”的写法（当作该赛季唯一阶段），新配置推荐显式写 phases。
+    阶段边界按 UTC 保存、比较时转本地时间；边界是左闭右开，公式更新时刻的那一局用新阶段。
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("rp_rules：seasons 必须是对象")
+    out = {}
+    for key, cfg in raw.items():
+        key = str(key)
+        if not isinstance(cfg, dict):
+            raise ValueError(f"rp_rules：赛季 {key} 必须是对象")
+        raw_phases = cfg.get("phases")
+        legacy_flat = raw_phases is None
+        if legacy_flat:  # 旧格式：cfg 自己就是唯一阶段
+            raw_phases = [cfg]
+        if not isinstance(raw_phases, list) or not raw_phases:
+            raise ValueError(f"rp_rules：赛季 {key} 至少要有一个 phases 阶段")
+        phases = []
+        for i, p in enumerate(raw_phases, 1):
+            if not isinstance(p, dict):
+                raise ValueError(f"rp_rules：赛季 {key} 的第 {i} 个阶段必须是对象")
+            missing = [f for f in _PHASE_FIELDS if f not in p]
+            if missing or not p.get("start") or not p.get("end"):
+                raise ValueError(f"rp_rules：赛季 {key} 的第 {i} 个阶段缺少 {', '.join(missing) or 'start/end'}")
+            q = dict(p)
+            q["id"] = str(q.get("id") or (key if legacy_flat else f"{key}.{i}"))
+            q["label"] = str(q.get("label") or q["id"])
+            if _local(q["start"]) >= _local(q["end"]):
+                raise ValueError(f"rp_rules：{q['id']} 的 start 必须早于 end")
+            phases.append(q)
+        phases.sort(key=lambda q: _local(q["start"]))
+        ids = [p["id"] for p in phases]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"rp_rules：赛季 {key} 的阶段 id 重复")
+        for left, right in zip(phases, phases[1:]):
+            if _local(left["end"]) > _local(right["start"]):
+                raise ValueError(f"rp_rules：{left['id']} 与 {right['id']} 的生效时间重叠")
+            if _local(left["end"]) < _local(right["start"]):
+                raise ValueError(f"rp_rules：{left['id']} 与 {right['id']} 之间有空档，请用连续阶段覆盖（含不溯及的生效时刻）")
+        out[key] = {"label": str(cfg.get("label") or f"第{key}赛季"), "start": phases[0]["start"], "end": phases[-1]["end"], "phases": phases}
+    return out
+
+
 def load_rules(path=None):
     data = json.loads(Path(path or RULES_FILE).read_text(encoding="utf-8"))
-    return data["seasons"]
+    return normalize_rules(data["seasons"])
 
 
 def rules():
@@ -52,12 +103,13 @@ def _local(utc_text):
 
 
 def rule_for(stamp, table=None):
-    """这一局（ended_at）所属赛季的规则；不在任何已配置规则的有效期内返回 None。"""
+    """这一局（ended_at）当时生效的阶段规则；不在任何已配置阶段的有效期内返回 None。"""
     if not stamp:
         return None
-    for rule in (table if table is not None else rules()).values():
-        if _local(rule["start"]) <= stamp < _local(rule["end"]):
-            return rule
+    for season in (table if table is not None else rules()).values():
+        for rule in season["phases"]:
+            if _local(rule["start"]) <= stamp < _local(rule["end"]):
+                return rule
     return None
 
 
@@ -71,8 +123,10 @@ class Estimate:
     hud_at_death: int | None
     adjustment: int          # 总分约束归因到本局的修正（正=补，负=减）
     reason: str              # 给玩家看的中文依据（短）
-    season: str              # rules 的 key，如 "31"
+    season: str              # 赛季编号，如 "31"
     ended_at: str = ""       # 这局结束时间（面板用来把推算和校准行窗口对应；不写库）
+    phase: str = ""          # 当时生效的阶段 id，如 "31-original"
+    rule_label: str = ""     # 阶段中文说明，写进推算依据
 
     @property
     def confidence_label(self):
@@ -142,9 +196,15 @@ def _stats(m, xp):
 
 
 def streak_bonus_table(rows, rule):
-    """match_id → (连续前五次数, 奖励分)。名次为空会中断连续计数。"""
-    out, streak, table = {}, 0, rule["top5_streak"]
+    """match_id → (连续前五次数, 奖励分)。名次为空会中断连续计数。
+
+    rule 可以是一段固定规则，也可以是 callable(match)→该局当时生效的阶段规则：
+    赛季中途换公式时，连续次数继续累计，每一局的奖励金额取它自己阶段的 top5_streak 表。
+    """
+    out, streak = {}, 0
     for m in rows:
+        active = rule(m) if callable(rule) else rule
+        table = active["top5_streak"]
         p = m.get("placement")
         streak = streak + 1 if p is not None and p <= 5 else 0
         out[m["match_id"]] = (streak, table[min(streak, len(table) - 1)] if streak else 0)
@@ -173,7 +233,7 @@ def formula_delta(m, xp, bonus, rule, entry_fee=None):
     return int(math.floor(total + 0.5))  # 0.5 分向上取整（实测 +175.5→+176、+269.5→+270）
 
 
-def _score(m, rule):
+def _score(m, rule=None):
     """经验值页段位锚点 → 本赛季连续总分。只在完整可换算时返回。"""
     starts = {"白金": {"IV": 8500, "III": 9250, "II": 10000, "I": 11000}}
     tier = m.get("rank_tier")
@@ -190,14 +250,14 @@ def _lobby_rows(conn, account_id=None):
     return rows
 
 
-def build_anchors(conn, rows, rule, xp=None, account_id=None):
+def build_anchors(conn, rows, season, xp=None, account_id=None):
     """返回 {位置: 总分} 列表，每个元素一段（赛季分段重置会新开一段）。位置 i = 前 i 局之后。
 
-    锚点只取这个赛季 rule 有效期内的：大厅读数和经验值页读到的段位/段内分。
+    锚点取这个赛季全部连续阶段覆盖的有效期内的：大厅读数和经验值页读到的段位/段内分。
     同一位置大厅分变了且中间没有新局 → 视为分段重置，后半段从新分数起算。
     """
     xp = xp if xp is not None else _xp_features(conn)
-    start, end = _local(rule["start"]), _local(rule["end"])
+    start, end = _local(season["start"]), _local(season["end"])
     segments = [{}]
     resets = []
     last_k = last_score = None
@@ -223,7 +283,7 @@ def build_anchors(conn, rows, rule, xp=None, account_id=None):
         x = xp.get(m["match_id"], {})
         if not all(x.get(k) is not None for k in ("rank_tier", "rank_division", "rank_progress")):
             continue
-        s = _score(m, rule)
+        s = _score(m)
         if s is None:
             continue
         seg = len(segments) - 1
@@ -273,13 +333,21 @@ def estimate_missing(conn, account_id=None, table=None):
     all_rows = _ranked_rows(conn, account_id)
     xp, hud = _xp_features(conn), _hud_features(conn)
     out = {}
-    # 不同赛季规则各自分段；没有规则的赛季直接跳过（保持“—”，不改实测）。
-    for key, rule in table.items():
-        start, end = _local(rule["start"]), _local(rule["end"])
-        rows = [m for m in all_rows if (m.get("ended_at") or "") and start <= m["ended_at"] < end]
+    # 每个赛季按完整阶段列表算：每局取 ended_at 当时有效的公式，连续前五和总分锚点跨阶段连续。
+    # 没有配置的赛季直接跳过（保持“—”，不改实测）。
+    for key, season in table.items():
+        rows, rule_by_mid = [], {}
+        spans = [(_local(p["start"]), _local(p["end"]), p) for p in season["phases"]]
+        for m in all_rows:
+            stamp = m.get("ended_at") or ""
+            for start, end, phase in spans:
+                if stamp and start <= stamp < end:
+                    rows.append(m)
+                    rule_by_mid[m["match_id"]] = phase
+                    break
         if not rows:
             continue
-        bonus = streak_bonus_table(rows, rule)
+        bonus = streak_bonus_table(rows, lambda m: rule_by_mid[m["match_id"]])
         observed = {m["match_id"]: m.get("rp_delta") for m in rows}
         unknown = {mid for mid, v in observed.items() if v is None}
         if not unknown:
@@ -289,6 +357,7 @@ def estimate_missing(conn, account_id=None, table=None):
             mid = m["match_id"]
             if mid not in unknown:
                 continue
+            rule = rule_by_mid[mid]
             base = formula_delta(m, xp, bonus[mid][1], rule)
             atd = hud.get(mid, {}).get("rp_at_death")
             note = m.get("review_note") or ""
@@ -316,16 +385,18 @@ def estimate_missing(conn, account_id=None, table=None):
             initial[mid] = val
             k, a, part, part_recorded = _stats(m, xp)
             meta[mid] = dict(base=base, atd=atd, conf=conf, status=status, suspicious=suspicious,
-                             part_recorded=part_recorded, participation=part, k=k or 0, a=a or 0, p=m.get("placement"), adj=0)
+                             part_recorded=part_recorded, participation=part, k=k or 0, a=a or 0, p=m.get("placement"), adj=0,
+                             rule=rule)
         finals = dict(initial)
 
         def cap(md):
+            active = md["rule"]
             p = md["p"]
-            kv = rule["kill"][p] if p is not None and 0 <= p < len(rule["kill"]) else 0
+            kv = active["kill"][p] if p is not None and 0 <= p < len(active["kill"]) else 0
             if md["suspicious"]:
-                return rule["residual_cap"]       # 被复活、免扣等已被总分约束证明的特殊局
+                return active["residual_cap"]     # 被复活、免扣等已被总分约束证明的特殊局
             if md["p"] == 1:
-                return 22                         # 冠军可能未计入的高段位淘汰等奖励
+                return active.get("champion_residual_cap", active["kill"][1])  # 冠军可能未计入的高段位淘汰等奖励
             if not md["part_recorded"]:
                 return kv // 2                    # 一个没记到的参与 = 半个击杀
             if md["atd"] is not None and md["base"] is not None and md["atd"] < md["base"]:
@@ -345,7 +416,7 @@ def estimate_missing(conn, account_id=None, table=None):
             return (bool(md["p"] == 1), md["base"] if md["base"] is not None else -999,
                     md["k"] + md["a"] + 0.5 * (md["participation"] or 0), -mid)
 
-        for anchors in build_anchors(conn, rows, rule, xp, account_id):
+        for anchors in build_anchors(conn, rows, season, xp, account_id):
             ks = sorted(anchors)
             for a, b in zip(ks, ks[1:]):
                 between = rows[a:b]
@@ -358,7 +429,8 @@ def estimate_missing(conn, account_id=None, table=None):
                 residual = required - sum(finals[mid] for mid in unk)
                 if residual == 0:
                     continue
-                if abs(residual) > rule["residual_cap"]:
+                interval_cap = max(meta[mid]["rule"]["residual_cap"] for mid in unk)
+                if abs(residual) > interval_cap:
                     continue                       # 区间本身有别的异常，不硬凑
                 if residual > 0:
                     remaining = residual
@@ -395,5 +467,9 @@ def estimate_missing(conn, account_id=None, table=None):
             if value is not None and not (-200 <= value <= 600):
                 continue
             reason = _explain(status, md["base"], md["atd"], value, md["adj"], md["p"], md)
-            out[mid] = Estimate(mid, value, conf, status, md["base"], md["atd"], md["adj"], reason, str(key), m.get("ended_at") or "")
+            active = md["rule"]
+            reason = f"{reason} 采用规则：{active['label']}。"
+            out[mid] = Estimate(match_id=mid, value=value, confidence=conf, status=status, formula=md["base"],
+                                hud_at_death=md["atd"], adjustment=md["adj"], reason=reason, season=str(key),
+                                ended_at=m.get("ended_at") or "", phase=active["id"], rule_label=active["label"])
     return out

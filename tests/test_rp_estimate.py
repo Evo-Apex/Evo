@@ -1,6 +1,8 @@
 """缺失排位 RP 的纯代码推算：计分公式单测 + 合成数据库 + 战绩页只读展示。"""
 
 from contextlib import closing
+import copy
+from datetime import datetime, timedelta, timezone
 import re
 
 from _bootstrap import panel_css
@@ -12,7 +14,8 @@ import storage
 
 
 def formula_checks():
-    rule = rp_estimate.rules()["31"]
+    season = rp_estimate.rules()["31"]
+    rule = season["phases"][0]
 
     def d(p, k=0, a=0, part=0, bonus=0, fee=48, tier="白金", mid=0):
         m = {"match_id": mid, "placement": p, "kills": k, "assists": a, "participation": part, "rank_tier": tier}
@@ -61,6 +64,82 @@ def build_fixture(path):
         # 非排位局：没有 RP 是正常的，不应出现在推算里
         wildcard = storage.insert_match(conn, {"ended_at": "2026-12-10 11:10:00", "player_name": "Tester", "mode": "wildcard", "placement": 5, "rp_delta": None})
         return ids, wildcard
+
+
+def phase_table(boundary_local):
+    """测试用：把第31赛季切成旧/新两个连续阶段；新阶段改入场费、前五奖励表和冠军残差上限。"""
+    base = copy.deepcopy(rp_estimate.rules()["31"]["phases"][0])
+    boundary_utc = datetime.strptime(boundary_local, "%Y-%m-%d %H:%M:%S").astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old, new = copy.deepcopy(base), copy.deepcopy(base)
+    old.update({"id": "31-old", "label": "第31赛季 · 旧公式", "end": boundary_utc})
+    new.update({"id": "31-new", "label": "第31赛季 · 更新后公式", "start": boundary_utc,
+                "entry_fee": {**base["entry_fee"], "白金": 40}, "top5_streak": [0, 0, 100, 200, 300, 400],
+                "champion_residual_cap": 9})
+    return rp_estimate.normalize_rules({"31": {"label": "测试赛季", "phases": [old, new]}})
+
+
+def phase_checks():
+    """公式中途更新：边界两侧各用当时规则；连续前五计数、总分锚点跨阶段连续；坏配置拒绝加载。"""
+    boundary = "2026-12-10 10:35:00"
+    table = phase_table(boundary)
+    season = table["31"]
+    old, new = season["phases"]
+    path = storage.DB_PATH.parent / "rp_estimate_phases.db"
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            (path.parent / (path.name + suffix)).unlink()
+        except FileNotFoundError:
+            pass
+    with closing(storage.connect(path)) as conn:
+        storage.save_lobby(conn, {"read_at": "2026-12-10 10:00:00", "rank_tier": "白金", "rank_division": "II", "rank_progress": 0, "score": 10000})
+        def insert(ended, placement, kills, tier="白金"):
+            return storage.insert_match(conn, {"ended_at": ended, "player_name": "Tester", "mode": "ranked", "map": "电力区域",
+                                               "legend": "密客", "placement": placement, "kills": kills, "assists": 0, "participation": 0,
+                                               "damage": 500, "survival_time": 500, "rank_tier": tier})
+        old_game = insert("2026-12-10 10:30:00", 1, 1)
+        new_game = insert("2026-12-10 10:40:00", 1, 2)
+        storage.save_lobby(conn, {"read_at": "2026-12-10 10:40:30", "rank_tier": "白金", "rank_division": "II", "rank_progress": 343, "score": 10343})
+        estimates = rp_estimate.estimate_missing(conn, table=table)
+        a, b = estimates[old_game], estimates[new_game]
+        with closing(storage.connect(path)) as read_only:
+            before = [(r["match_id"], r["rp_delta"], r["rp_source"]) for r in read_only.execute("SELECT match_id,rp_delta,rp_source FROM matches WHERE match_id IN (?,?) ORDER BY match_id", (old_game, new_game))]
+    raw = copy.deepcopy(table)
+    def rejected(bad, words):
+        try:
+            rp_estimate.normalize_rules(bad)
+            return False
+        except ValueError as e:
+            return words in str(e)
+    boundary_utc = datetime.fromisoformat(new["start"].replace("Z", "+00:00"))
+    gap = copy.deepcopy(raw); gap["31"]["phases"][1]["start"] = (boundary_utc + timedelta(hours=1)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    overlap = copy.deepcopy(raw); overlap["31"]["phases"][1]["start"] = (boundary_utc - timedelta(minutes=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    missing = copy.deepcopy(raw); missing["31"]["phases"][1].pop("kill")
+    duplicate = copy.deepcopy(raw); duplicate["31"]["phases"][1]["id"] = duplicate["31"]["phases"][0]["id"]
+    legacy_rule = copy.deepcopy(old); legacy_rule.pop("id"); legacy_rule.pop("label")
+    legacy_rule["start"], legacy_rule["end"] = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+    legacy = rp_estimate.normalize_rules({"99": legacy_rule})
+    streak_rows = [{"match_id": i, "placement": p} for i, p in enumerate([1, 2, 3, 4, 5, 6], 1)]
+    streak = rp_estimate.streak_bonus_table(streak_rows, lambda m: old if m["match_id"] <= 3 else new)
+    return {
+        "分阶段：配置必须有连续不重叠的 phases，旧格式单段仍兼容": (
+            [p["id"] for p in season["phases"]] == ["31-old", "31-new"] and len(legacy["99"]["phases"]) == 1 and legacy["99"]["phases"][0]["id"] == "99"
+            and len(rp_estimate.rules()["31"]["phases"]) == 1 and rp_estimate.rules()["31"]["phases"][0]["id"] == "31-original"),
+        "分阶段：有空洞、重叠、缺字段、阶段 id 重复的配置被拒绝": (
+            rejected(gap, "空档") and rejected(overlap, "重叠") and rejected(missing, "缺少 kill") and rejected(duplicate, "id 重复")),
+        "分阶段：边界左闭右开，更新时刻的局用新规则、前一秒仍用旧规则": (
+            rp_estimate.rule_for("2026-12-10 10:34:59", table) is old and rp_estimate.rule_for(boundary, table) is new
+            and rp_estimate.rule_for("2026-12-10 10:35:01", table) is new),
+        "分阶段：老局按旧公式+99，更新后第二局用新入场费与新前五奖励表+229": (
+            a.formula == 99 and b.formula == 229 and a.phase == "31-old" and b.phase == "31-new"
+            and a.rule_label == "第31赛季 · 旧公式" and b.rule_label == "第31赛季 · 更新后公式"
+            and "采用规则：第31赛季 · 旧公式" in a.reason and "采用规则：第31赛季 · 更新后公式" in b.reason),
+        "分阶段：总分锚点跨边界；新阶段冠军上限9先生效、剩余6给老阶段冠军（各用自己的阈值）": (
+            (a.value, a.adjustment, a.confidence, a.status) == (105, 6, "medium", "residual_raised")
+            and (b.value, b.adjustment, b.confidence, b.status) == (238, 9, "medium", "residual_raised")
+            and before == [(old_game, None, None), (new_game, None, None)]),
+        "分阶段：连续前五次数跨边界延续，奖励金额取各自阶段的表": (
+            [streak[i][0] for i in range(1, 7)] == [1, 2, 3, 4, 5, 0] and [streak[i][1] for i in range(1, 7)] == [0, 10, 20, 300, 400, 0]),
+    }
 
 
 def main():
@@ -248,6 +327,7 @@ def main():
     checks["只看推算：筛选后页码超出新末页时回到有效页，不显示假的空末页"] = (
         overshoot.status_code == 302 and "estimated=1" in overshoot.headers.get("Location", "")
         and "page=1" in overshoot.headers.get("Location", "") and "page=2" not in overshoot.headers.get("Location", ""))
+    checks.update(phase_checks())
     return report(checks)
 
 
