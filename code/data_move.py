@@ -269,17 +269,26 @@ def _run(src, target, use_existing, auto):
         _hooks["relaunch"](auto)
         threading.Timer(QUIT_DELAY, _hooks["quit"]).start()
     except Exception as e:  # noqa: BLE001  出错：数据还在原来的位置，接着用
+        failed_pointers = []
         if pointers_touched:
-            data_move_fs.restore_pointers(pointer_snapshot)
+            pointer_results = data_move_fs.restore_pointers(pointer_snapshot)
+            failed_pointers = [info for info in pointer_results.values() if not info["ok"]]
         if marker_written:
             try:
                 (target / MARKER).unlink(missing_ok=True)
             except OSError:
                 pass
-        if not use_existing and move_completed:
+        # 仍有指路可能指向目标时不删副本 避免下次启动指向已清空目录导致数据丢失或分叉
+        if not use_existing and move_completed and not failed_pointers:
             data_move_fs.cleanup_target(target, **move_cleanup)
         error = str(e) if isinstance(e, MoveError) else f"出错了：{e}"
-        log(f"数据文件夹：没搬成（{error}），接着用原来的位置 {src}\n{traceback.format_exc()}")
+        if failed_pointers:
+            failed_desc = "、".join(f"{item['path']}（{item['error']}）" for item in failed_pointers)
+            kept_note = f"已保留目标副本 {target} 以免下次启动指向空目录，" if (not use_existing and move_completed) else ""
+            error = f"{error}；回滚未完成：指路文件未能恢复（{failed_desc}），{kept_note}原数据仍在 {src}"
+            log(f"数据文件夹：没搬成（{error}），指路恢复未完成，原位置 {src}\n{traceback.format_exc()}")
+        else:
+            log(f"数据文件夹：没搬成（{error}），接着用原来的位置 {src}\n{traceback.format_exc()}")
         if auto:
             app_settings.set_value(AUTO_FAILED_KEY, error)
         _hooks["hold"](False)

@@ -1128,6 +1128,113 @@ def rollback_and_atomic_checks():
         and ext_after.is_file()
         and ext_after.read_text(encoding="utf-8") == "keep-after-copy"
     )
+
+    # 10. 指路已更新、重启失败且指路恢复因 OSError 失败：不删仍被引用的目标副本，明确提示恢复未完成与原位置
+    src7 = make_data(fresh("rb/ptr_fail1/src/Evo Tracker Data"), games=3)
+    exe7, local7 = fresh("rb/ptr_fail1/exe"), fresh("rb/ptr_fail1/local")
+    pre_ptr7 = f"{src7}\n"
+    exe7_ptr = exe7 / "data_location.txt"
+    local7_ptr = local7 / "data_location.txt"
+    exe7_ptr.write_text(pre_ptr7, encoding="utf-8")
+    local7_ptr.write_text(pre_ptr7, encoding="utf-8")
+    target7 = ROOT / "rb" / "ptr_fail1" / "dst" / "Evo Tracker Data"
+    patches7 = as_installed(src7, exe7, local7)
+    for p in patches7:
+        p.start()
+    try:
+        lock_exe_replace = [False]
+
+        def fail_relaunch_and_lock_replace(_auto):
+            lock_exe_replace[0] = True
+            raise OSError("relaunch failed")
+
+        def locked_exe_replace(self, dst):
+            dst_path = Path(dst)
+            if lock_exe_replace[0] and dst_path == exe7_ptr:
+                raise PermissionError("exe pointer locked")
+            return real_replace(self, dst)
+
+        data_move.connect(
+            game_running=lambda: False,
+            hold=lambda _on: None,
+            quit_app=lambda: None,
+            relaunch=fail_relaunch_and_lock_replace,
+        )
+        with mock.patch.object(Path, "replace", locked_exe_replace):
+            data_move.start(target7.parent)
+            job7 = wait_phase(("failed",))
+        resolved7, source7 = paths.resolve_data_dir(environ={}, frozen=True, exe_dir=exe7, local_dir=local7, create=False)
+        out["指路恢复原子替换因 OSError 失败：保留被指向的目标副本、删标记并提示恢复未完成与原位置"] = (
+            job7["phase"] == "failed"
+            and "回滚未完成" in job7["error"]
+            and str(exe7_ptr) in job7["error"]
+            and str(src7) in job7["error"]
+            and paths.read_pointer(exe7_ptr) == target7
+            and local7_ptr.read_text(encoding="utf-8") == pre_ptr7
+            and resolved7 == target7
+            and source7 == "program"
+            and not (target7 / data_move.MARKER).exists()
+            and games_in(target7) == 3
+            and (target7 / "settings.json").is_file()
+            and games_in(src7) == 3
+        )
+        with data_move._lock:
+            data_move._job.clear()
+    finally:
+        for p in patches7:
+            p.stop()
+
+    src8 = make_data(fresh("rb/ptr_fail2/src/Evo Tracker Data"), games=3)
+    exe8, local8 = fresh("rb/ptr_fail2/exe"), fresh("rb/ptr_fail2/local")
+    exe8_ptr = exe8 / "data_location.txt"
+    local8_ptr = local8 / "data_location.txt"
+    target8 = ROOT / "rb" / "ptr_fail2" / "dst" / "Evo Tracker Data"
+    real_unlink = Path.unlink
+    patches8 = as_installed(src8, exe8, local8)
+    for p in patches8:
+        p.start()
+    try:
+        lock_exe_unlink = [False]
+
+        def fail_relaunch_and_lock_unlink(_auto):
+            lock_exe_unlink[0] = True
+            raise OSError("relaunch failed")
+
+        def locked_exe_unlink(self, *args, **kwargs):
+            if lock_exe_unlink[0] and Path(self) == exe8_ptr:
+                raise PermissionError("exe pointer unlink locked")
+            return real_unlink(self, *args, **kwargs)
+
+        data_move.connect(
+            game_running=lambda: False,
+            hold=lambda _on: None,
+            quit_app=lambda: None,
+            relaunch=fail_relaunch_and_lock_unlink,
+        )
+        with mock.patch.object(Path, "unlink", locked_exe_unlink):
+            data_move.start(target8.parent)
+            job8 = wait_phase(("failed",))
+        resolved8, source8 = paths.resolve_data_dir(environ={}, frozen=True, exe_dir=exe8, local_dir=local8, create=False)
+        out["原指路不存在且回滚删除因 OSError 失败：保留被指向的目标副本、删标记并提示恢复未完成与原位置"] = (
+            job8["phase"] == "failed"
+            and "回滚未完成" in job8["error"]
+            and str(exe8_ptr) in job8["error"]
+            and str(src8) in job8["error"]
+            and exe8_ptr.is_file()
+            and paths.read_pointer(exe8_ptr) == target8
+            and not local8_ptr.exists()
+            and resolved8 == target8
+            and source8 == "program"
+            and not (target8 / data_move.MARKER).exists()
+            and games_in(target8) == 3
+            and (target8 / "settings.json").is_file()
+            and games_in(src8) == 3
+        )
+        with data_move._lock:
+            data_move._job.clear()
+    finally:
+        for p in patches8:
+            p.stop()
     return out
 
 

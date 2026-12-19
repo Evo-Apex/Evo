@@ -433,23 +433,29 @@ def snapshot_pointers(exe_dir, local_dir):
 
 
 def restore_pointers(snapshot):
-    """按改前快照恢复指路文件，原先不存在则删除。"""
+    """按改前快照恢复每份指路文件，原先不存在则删除，返回各指路恢复结果。"""
+    results = {}
     if not snapshot:
-        return
+        return results
     for key in ("exe", "local"):
         entry = snapshot.get(key)
         if not entry:
             continue
         path, content = entry
+        path = Path(path)
         if content is _UNREADABLE:
+            results[key] = {"path": path, "ok": False, "error": "改前无法读取原指路文件"}
             continue
         try:
             if content is None:
-                Path(path).unlink(missing_ok=True)
-            else:
+                path.unlink(missing_ok=True)
+            elif _snapshot_file(path) != content:
                 write_text_atomic(path, content)
-        except OSError:
-            pass
+        except OSError as e:
+            results[key] = {"path": path, "ok": False, "error": str(e)}
+        else:
+            results[key] = {"path": path, "ok": True, "error": None}
+    return results
 
 
 def write_pointers(target, exe_dir, local_dir):
