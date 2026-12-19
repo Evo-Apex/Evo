@@ -89,7 +89,7 @@ def save_edit_clip_checks():
     """只录高光模式下整局已删除：高光片段二次裁剪写入 highlights/、防编号冲突、保留血缘与免清理保护。"""
     out = {}
     with tempfile.TemporaryDirectory(prefix="evo-clip-edit-") as td:
-        base = Path(td)
+        base = Path(td).resolve()
         month = "2026-12"
         stem = "2026-12-19_120000_排位_恶灵"
         clip = _write_clip(
@@ -155,7 +155,7 @@ def merge_clips_engine_checks():
     if not hasattr(highlights, "merge_clips"):
         return {"highlights.merge_clips 存在": False}
     with tempfile.TemporaryDirectory(prefix="evo-clip-merge-") as td:
-        base = Path(td)
+        base = Path(td).resolve()
         month = "2026-12"
         stem = "2026-12-19_130000_排位_恶灵"
         c1 = _write_clip(
@@ -170,6 +170,22 @@ def merge_clips_engine_checks():
         )
         other_match = _write_clip(base, "2026-12-19_140000_排位_恶灵", month, "击杀1", duration=10.0)
         bad_codec = _write_clip(base, stem, month, "击杀2", index=2, duration=10.0, encoder="av1_nvenc", codec="av1")
+        missing_audio = _write_clip(base, stem, month, "击杀3", index=3, duration=10.0)
+        missing_audio_meta = highlights.read_meta(missing_audio)
+        missing_audio_meta.pop("audio", None)
+        missing_audio.with_suffix(".json").write_text(json.dumps(missing_audio_meta, ensure_ascii=False), encoding="utf-8")
+        no_of_dir = _write_clip(base, stem, month, "击杀4", index=4, duration=10.0)
+        no_of_dir_meta = highlights.read_meta(no_of_dir)
+        no_of_dir_meta["highlight"].pop("of_dir", None)
+        no_of_dir.with_suffix(".json").write_text(json.dumps(no_of_dir_meta, ensure_ascii=False), encoding="utf-8")
+        full_video = base / month / f"{stem}.mp4"
+        full_video.parent.mkdir(parents=True, exist_ok=True)
+        full_video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x01" * 1024)
+        full_video.with_suffix(".json").write_text(json.dumps({
+            "version": 1, "video": full_video.name, "duration": 500.0,
+            "options": {"codec": "h264", "fps": 60}, "encoder": "h264_nvenc",
+            "size": [1920, 1080], "audio": {"tracks": ["游戏声音", "麦克风"]},
+        }, ensure_ascii=False), encoding="utf-8")
 
         calls = []
         concat_text = {}
@@ -209,20 +225,24 @@ def merge_clips_engine_checks():
             and recorder.kept(merged) is True
         )
 
-        # 错误边界：不足 2 段、超过上限、跨对局、编码参数不一致、ffmpeg 失败不残留 .part
+        # 错误边界：不足 2 段、超过上限、重复片段、非片段整局、无 of_dir 归属不明、跨对局、编码/元数据不一致
         errs = {}
         for label, vids in [
             ("one", [c1]),
             ("too_many", [c1] * (highlights.EDIT_MAX_PIECES + 1)),
+            ("duplicate", [c1, c1]),
+            ("full_video", [c1, full_video]),
+            ("no_of_dir", [c1, no_of_dir]),
             ("cross_match", [c1, other_match]),
             ("incompatible", [c1, bad_codec]),
+            ("missing_audio", [c1, missing_audio]),
         ]:
             try:
                 highlights.merge_clips("ffmpeg", vids, log=lambda _: None)
                 errs[label] = None
             except highlights.HighlightError as e:
                 errs[label] = str(e)
-        out[f"merge_clips 拦截不足 2 段/超上限/跨对局/编码不兼容（{errs}）"] = all(errs.values())
+        out[f"merge_clips 拦截不足 2 段/超上限/重复/非片段/缺归属/跨对局/编码与元数据不兼容（{errs}）"] = all(errs.values())
 
         fail_err = None
         with (mock.patch.object(recorder, "run_ffmpeg", side_effect=_fake_ffmpeg_runner([], fail_concat=True)),
@@ -243,7 +263,7 @@ def watch_and_merge_route_checks():
     """播放页高光快速剪辑、合并按钮与 POST /recordings/merge 路由契约检查。"""
     out = {}
     with tempfile.TemporaryDirectory(prefix="evo-watch-merge-") as td:
-        base = Path(td)
+        base = Path(td).resolve()
         month = "2026-12"
         stem = "2026-12-19_150000_排位_恶灵"
         other_stem = "2026-12-19_160000_排位_恶灵"

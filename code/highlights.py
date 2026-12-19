@@ -635,19 +635,18 @@ def _ffconcat_line(path):
 
 
 def _compatible_clips(metas):
-    # 对比编码器 分辨率 编码格式 帧率与音轨数 不一致时提前拦下
-    def mismatch(values):
-        seen = [v for v in values if v is not None]
-        return len(seen) > 1 and any(v != seen[0] for v in seen[1:])
+    # 对比编码器 分辨率 编码格式 帧率与音轨数 含部分缺失字段不一致时提前拦下
+    def clip_key(m):
+        opts = m.get("options") if isinstance(m.get("options"), dict) else {}
+        size = tuple(m["size"]) if isinstance(m.get("size"), list) else m.get("size")
+        encoder = m.get("encoder") if isinstance(m.get("encoder"), str) and m.get("encoder") else None
+        audio = m.get("audio") if isinstance(m.get("audio"), dict) else None
+        tracks = audio.get("tracks") if audio and isinstance(audio.get("tracks"), list) else None
+        track_count = len(tracks) if tracks is not None else None
+        return (encoder, size, opts.get("codec"), opts.get("fps"), track_count)
 
-    encoders = [m.get("encoder") for m in metas if isinstance(m.get("encoder"), str) and m.get("encoder")]
-    sizes = [tuple(m["size"]) if isinstance(m.get("size"), list) else m.get("size")
-             for m in metas if m.get("size") is not None]
-    codecs = [(m.get("options") or {}).get("codec") for m in metas if isinstance(m.get("options"), dict)]
-    fps_list = [(m.get("options") or {}).get("fps") for m in metas if isinstance(m.get("options"), dict)]
-    track_counts = [len((m.get("audio") or {}).get("tracks") or [])
-                    for m in metas if isinstance(m.get("audio"), dict) and "tracks" in m["audio"]]
-    if any(mismatch(vals) for vals in (encoders, sizes, codecs, fps_list, track_counts)):
+    keys = [clip_key(m) for m in metas]
+    if any(k != keys[0] for k in keys[1:]):
         raise HighlightError("所选片段的编码参数或分辨率不一致，无法无损合并")
 
 
@@ -745,11 +744,18 @@ def merge_clips(ffmpeg, videos, log=print):
     if len(videos) > EDIT_MAX_PIECES:
         raise HighlightError(f"最多合并 {EDIT_MAX_PIECES} 段")
     paths = [Path(v).resolve() for v in videos]
+    if len(set(paths)) != len(paths):
+        raise HighlightError("不能重复合并同一个片段")
     for p in paths:
         if not p.is_file():
             raise HighlightError(f"找不到片段（{p.name}）")
     metas = [read_meta(p) or {} for p in paths]
+    for p, m in zip(paths, metas):
+        if not is_clip(m):
+            raise HighlightError(f"只能合并高光或剪辑片段（{p.name}）")
     groups = [recorder.group_path(p, m) for p, m in zip(paths, metas)]
+    if any(g == p for g, p in zip(groups, paths)):
+        raise HighlightError("无法确认片段所属的对局，无法合并")
     full = groups[0]
     if any(g != full for g in groups[1:]):
         raise HighlightError("只能合并同一局的片段")
