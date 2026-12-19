@@ -204,56 +204,61 @@ def check_frame_region_cache(out):
 
 
 def check_gray_crop_and_ocr_resize(out):
-    """1080p 原生尺寸跳过 cv2.resize 且 shrink<1 先转单通道灰度再单次缩放。"""
+    """1080p 原生尺寸跳过 cv2.resize 且 1080p/1440p/非16:9 及 shrink<1 输出与旧缩放路径逐像素一致。"""
     rng = np.random.default_rng(7)
-    frame = rng.integers(0, 255, size=(1080, 1920, 3), dtype=np.uint8)
+    frame_1080 = rng.integers(0, 255, size=(1080, 1920, 3), dtype=np.uint8)
     cfg = load_config("screens.json")
+    base = cfg["base_resolution"]
     summary_spec = cfg["screens"]["summary"]
-    elim_spec = cfg["screens"]["eliminated"]
-    champ_spec = cfg["screens"]["champion"]
     orig_resize = cv2.resize
 
     ocr_resizes = []
     with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (ocr_resizes.append(src.ndim), orig_resize(src, *a, **kw))[1]):
-        cropped = ocr.crop(frame, summary_spec["roi"], {"base_resolution": [1920, 1080], "upscale": 1},
+        cropped = ocr.crop(frame_1080, summary_spec["roi"], {"base_resolution": base, "upscale": 1},
                            summary_spec.get("anchor"))
 
     gray_native_resizes = []
     with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (gray_native_resizes.append(src.ndim), orig_resize(src, *a, **kw))[1]):
-        native_gray = screens.gray_crop(frame, summary_spec["roi"], [1920, 1080], summary_spec.get("anchor"))
-
-    shrink_ok = True
-    shrink_details = []
-    for name, spec in (("eliminated", elim_spec), ("champion", champ_spec)):
-        calls = []
-        base_gray = cv2.cvtColor(layout.cut(frame, spec["roi"], [1920, 1080], spec.get("anchor")), cv2.COLOR_BGR2GRAY)
-        want_shape = screens.shrunk(base_gray, spec["shrink"]).shape
-        try:
-            with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (calls.append(src.ndim), orig_resize(src, *a, **kw))[1]):
-                got = screens.gray_crop(frame, spec["roi"], [1920, 1080], spec.get("anchor"), shrink=spec["shrink"])
-            item_ok = len(calls) == 1 and calls[0] == 2 and got.shape == want_shape
-            shrink_details.append(f"{name}:calls={calls},shape={got.shape}/{want_shape}")
-        except TypeError as exc:
-            item_ok = False
-            shrink_details.append(f"{name}:TypeError({exc})")
-        shrink_ok = shrink_ok and item_ok
+        native_gray = screens.gray_crop(frame_1080, summary_spec["roi"], base, summary_spec.get("anchor"))
 
     det = ScreenDetector(FakeEngine(""), cfg)
     region_calls = []
     with patch.object(cv2, "resize", side_effect=lambda src, *a, **kw: (region_calls.append(src.ndim), orig_resize(src, *a, **kw))[1]):
-        det._region(frame, "eliminated")
+        det._region(frame_1080, "eliminated")
+
+    def legacy_gray_and_region(img, spec):
+        roi = spec["roi"]
+        piece = layout.cut(img, roi, base, spec.get("anchor"))
+        resized = cv2.resize(piece, (roi[2], roi[3]), interpolation=cv2.INTER_CUBIC)
+        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+        return gray, screens.outline(screens.shrunk(gray, spec.get("shrink", 1)))
+
+    mismatches = []
+    frames = {
+        "1080p": frame_1080,
+        "1440p": rng.integers(0, 255, size=(1440, 2560, 3), dtype=np.uint8),
+        "16:10": rng.integers(0, 255, size=(1200, 1920, 3), dtype=np.uint8),
+    }
+    for label, img in frames.items():
+        for name in ("summary", "eliminated", "champion"):
+            spec = cfg["screens"][name]
+            want_gray, want_region = legacy_gray_and_region(img, spec)
+            got_gray = screens.gray_crop(img, spec["roi"], base, spec.get("anchor"))
+            got_region = det._region(img, name)
+            if not (np.array_equal(got_gray, want_gray) and np.array_equal(got_region, want_region)):
+                mismatches.append(f"{label}/{name}")
 
     ok = (
         cropped.shape == (summary_spec["roi"][3], summary_spec["roi"][2], 3)
         and len(ocr_resizes) == 0
         and native_gray.shape == (summary_spec["roi"][3], summary_spec["roi"][2])
         and len(gray_native_resizes) == 0
-        and shrink_ok
         and region_calls == [2]
+        and not mismatches
     )
     out[
-        f"原生尺寸跳过缩放与 shrink<1 单通道单次缩放（ocr={len(ocr_resizes)} gray_native={len(gray_native_resizes)} "
-        f"region_elim={region_calls} {', '.join(shrink_details)}）"
+        f"原生尺寸跳过缩放且多分辨率与 shrink<1 逐像素等价（ocr={len(ocr_resizes)} gray_native={len(gray_native_resizes)} "
+        f"region_elim={region_calls} mismatches={mismatches or '无'}）"
     ] = ok
 
 

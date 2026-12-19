@@ -28,26 +28,15 @@ import cv2
 import numpy as np
 
 import game_lang
-import layout
 from ocr import SMALL_CROP_PARAMS, create_engine, crop, load_config, load_image, read_lines
 
 TEMPLATE_DIR = game_lang.TEMPLATE_DIR
 
 
-def gray_crop(img, box, base, anchor=None, pixel_roi=None, shrink=1):
+def gray_crop(img, box, base, anchor=None, pixel_roi=None):
     """按基准坐标裁一块，缩放成基准分辨率下的大小，转成灰度。anchor：这块界面贴哪条边（见 layout.py）。"""
-    if pixel_roi is not None:
-        gray = cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor, pixel_roi=pixel_roi),
-                            cv2.COLOR_BGR2GRAY)
-        return shrunk(gray, shrink)
-    gray = cv2.cvtColor(layout.cut(img, box, base, anchor), cv2.COLOR_BGR2GRAY)
-    _, _, rw, rh = box
-    tw, th = (rw, rh) if shrink == 1 else (max(1, round(rw * shrink)), max(1, round(rh * shrink)))
-    if gray.shape[:2] != (th, tw):
-        # 单通道灰度单次缩放到最终尺寸 缩小用 INTER_AREA 放大用 INTER_CUBIC
-        interp = cv2.INTER_AREA if th <= gray.shape[0] and tw <= gray.shape[1] else cv2.INTER_CUBIC
-        gray = cv2.resize(gray, (tw, th), interpolation=interp)
-    return gray
+    return cv2.cvtColor(crop(img, box, {"base_resolution": base, "upscale": 1}, anchor, pixel_roi=pixel_roi),
+                        cv2.COLOR_BGR2GRAY)
 
 
 def outline(gray):
@@ -163,7 +152,8 @@ class ScreenDetector:
             key = (tuple(roi), tuple(base), anchor_key, pixel_key, shrink)
             if key in cache:
                 return cache[key]
-        region = outline(gray_crop(frame, roi, base, anchor, pixel_roi=pixel_roi, shrink=shrink))
+        gray = gray_crop(frame, roi, base, anchor, pixel_roi=pixel_roi)
+        region = outline(shrunk(gray, shrink))
         if key is not None:
             cache[key] = region
         return region
