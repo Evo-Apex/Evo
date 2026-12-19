@@ -3,6 +3,7 @@
    style_页面.css，在下面按顺序加一行。@import 必须写在所有规则前面。 */
 @import url("style_base.css");  /* 公共：颜色变量、字体、Evo 窗口标题栏、侧边栏、提示和弹窗、筛选栏、按钮、表格、分页 */
 @import url("style_overview.css");  /* 总览页 */
+@import url("style_fortune.css");  /* 总览页的今日运势（只用自己的类名） */
 @import url("style_stats.css");  /* 数据页 */
 @import url("style_settings.css");  /* 设置页（含一键更新、更改数据位置、收支公示、账户页的微信小程序） */
 @import url("style_motion.css");  /* 动效，和几页在内容区变窄时的排法 */
