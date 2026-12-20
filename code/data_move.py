@@ -191,10 +191,10 @@ def verify(src, target, files):
     data_move_fs.verify_moved(src, target, files, games_fn=_games)
 
 
-def move_files(src, target, progress=None, on_verify=None):
+def move_files(src, target, progress=None, on_verify=None, cleanup=None):
     """把 src 里要搬的东西复制到 target 并核对，返回搬了的顶层项（名字列表，新的 Evo 打开后据此删旧的）。
     出错就删掉这次复制的、建的，抛出 MoveError。progress(已复制, 一共)：字节数。"""
-    return data_move_fs.move_files(src, target, progress=progress, on_verify=on_verify, verify_fn=verify)
+    return data_move_fs.move_files(src, target, progress=progress, on_verify=on_verify, verify_fn=verify, cleanup=cleanup)
 
 
 def write_pointers(target, exe_dir=None, local_dir=None):
@@ -243,6 +243,11 @@ def _set(**fields):
 def _run(src, target, use_existing, auto):
     _hooks["hold"](True)
     log = _log()
+    move_cleanup = {}
+    move_completed = False
+    marker_written = False
+    pointers_touched = False
+    pointer_snapshot = None
     try:
         if use_existing:
             items = []
@@ -250,18 +255,40 @@ def _run(src, target, use_existing, auto):
         else:
             log(f"数据文件夹：开始从 {src} 搬到 {target}")
             items = move_files(src, target, progress=lambda done, total: _set(done=done, total=total),
-                               on_verify=lambda: _set(phase="verifying"))
+                               on_verify=lambda: _set(phase="verifying"), cleanup=move_cleanup)
+            move_completed = True
+        marker_written = True
         _write_json(target / MARKER, {"from": str(src), "items": items, "keep_old": use_existing, "auto": auto,
                                       "recordings": recordings_in(src),  # 现在就数：新的 Evo 不去连 NAS 上的旧位置
                                       "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
+        pointer_snapshot = data_move_fs.snapshot_pointers(paths.EXE_DIR, paths.LOCAL_DIR)
+        pointers_touched = True
         write_pointers(target)
         _set(phase="restarting")
         log(f"数据文件夹：已经{'搬' if not use_existing else '改'}到 {target}，重新打开 Evo")
         _hooks["relaunch"](auto)
         threading.Timer(QUIT_DELAY, _hooks["quit"]).start()
     except Exception as e:  # noqa: BLE001  出错：数据还在原来的位置，接着用
+        failed_pointers = []
+        if pointers_touched:
+            pointer_results = data_move_fs.restore_pointers(pointer_snapshot)
+            failed_pointers = [info for info in pointer_results.values() if not info["ok"]]
+        if marker_written:
+            try:
+                (target / MARKER).unlink(missing_ok=True)
+            except OSError:
+                pass
+        # 仍有指路可能指向目标时不删副本 避免下次启动指向已清空目录导致数据丢失或分叉
+        if not use_existing and move_completed and not failed_pointers:
+            data_move_fs.cleanup_target(target, **move_cleanup)
         error = str(e) if isinstance(e, MoveError) else f"出错了：{e}"
-        log(f"数据文件夹：没搬成（{error}），接着用原来的位置 {src}\n{traceback.format_exc()}")
+        if failed_pointers:
+            failed_desc = "、".join(f"{item['path']}（{item['error']}）" for item in failed_pointers)
+            kept_note = f"已保留目标副本 {target} 以免下次启动指向空目录，" if (not use_existing and move_completed) else ""
+            error = f"{error}；回滚未完成：指路文件未能恢复（{failed_desc}），{kept_note}原数据仍在 {src}"
+            log(f"数据文件夹：没搬成（{error}），指路恢复未完成，原位置 {src}\n{traceback.format_exc()}")
+        else:
+            log(f"数据文件夹：没搬成（{error}），接着用原来的位置 {src}\n{traceback.format_exc()}")
         if auto:
             app_settings.set_value(AUTO_FAILED_KEY, error)
         _hooks["hold"](False)
@@ -285,8 +312,7 @@ def remember_location(log, data_dir=None, source=None, local_dir=None, frozen=No
     if old is not None and _same_path(old, data_dir):
         return False
     try:
-        local_dir.mkdir(parents=True, exist_ok=True)
-        local.write_text(f"{data_dir}\n", encoding="utf-8")
+        data_move_fs.write_text_atomic(local, f"{data_dir}\n")
     except OSError as e:
         log(f"没能把数据文件夹的位置记进 {local}（{e}）：换了程序文件夹时可能要在设置页手动选回这份数据")
         return False
