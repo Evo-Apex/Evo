@@ -24,7 +24,7 @@ from collections import deque
 from datetime import timedelta
 
 import modes
-from hud import TOP_FIELDS, TOP_LABELS, Hud
+from hud import TOP_FIELDS, TOP_LABELS
 from post_match import HUD_STALE_SECONDS
 from storage import name_key
 from weapons import WeaponDetector, WeaponTimer
@@ -44,12 +44,10 @@ KNOCK_FLAP_LIMIT = 3  # 窗口内短时倒地起身达此次数即告警并折�
 MATE_INITIAL_PROBES = 10  # 空队友槽位开局维持原采样频率的连续探测次数
 MATE_BACKOFF_STEPS = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # 空队友槽位持续未命中后的退避间隔秒数
 BADGE_INITIAL_PROBES = 5  # 模式圆标开局维持 1 秒间隔的连续探测次数
-BADGE_BACKOFF_STEPS = (2.0, 4.0, 8.0, 16.0, 30.0)  # 模式圆标持续未命中后的退避间隔秒数
-BADGE_MAX_MISSES = 10  # 模式圆标连续未命中达此次数后本局收敛停止轮询
+BADGE_BACKOFF_STEPS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 模式圆标持续未命中后的退避间隔秒数 收敛后每 60 秒低频巡检
 
 
 _NOT_GIVEN = object()  # 未传采集循环同帧结论 与已查无 HUD 的 None 区分
-_HUD_MATE_LEGENDS = Hud.mate_legends  # 记录默认批量方法引用 兼容仅替换 mate_legends 的既有测试替身
 
 
 class InMatchWatcher:
@@ -214,8 +212,7 @@ class InMatchWatcher:
             self.weapons.update(frame, now)
         self._vote_own(own, now)
         self._vote_mates(frame, now)
-        if (self.badge_votes < self.VOTES and self.badge_misses < BADGE_MAX_MISSES
-                and (self.badge_next_at is None or now >= self.badge_next_at)):
+        if self.badge_votes < self.VOTES and (self.badge_next_at is None or now >= self.badge_next_at):
             self.badge_checked_at = now
             mode = self.hud.mode_badge(frame)
             if mode is None:
@@ -288,28 +285,13 @@ class InMatchWatcher:
     def _mate_done(self, slot):
         return self.mates[slot] is not None and len(self.mate_names[slot]) >= 3
 
-    def _use_slot_mate_legend(self):
-        mate_legend = getattr(self.hud, "mate_legend", None)
-        if not callable(mate_legend):
-            return False
-        mate_legends = getattr(self.hud, "mate_legends", None)
-        func = getattr(mate_legends, "__func__", mate_legends)
-        # 兼容仅替换 mate_legends 的测试替身 真实 Hud 与自定义 mate_legend 均走单槽接口
-        if isinstance(self.hud, Hud) and func is not _HUD_MATE_LEGENDS and "mate_legend" not in getattr(self.hud, "__dict__", ()):
-            return False
-        return True
-
     def _vote_mates(self, frame, now):
         due = [slot for slot in range(len(self.mates))
                if not self._mate_done(slot) and (self.mate_next_at[slot] is None or now >= self.mate_next_at[slot])]
         if not due:
             return
-        if self._use_slot_mate_legend():
-            results = [(slot, self.hud.mate_legend(frame, slot)) for slot in due]
-        else:
-            all_keys = self.hud.mate_legends(frame)
-            results = [(slot, all_keys[slot] if slot < len(all_keys) else None) for slot in due]
-        for slot, key in results:
+        for slot in due:
+            key = self.hud.mate_legend(frame, slot)
             if key is None:
                 self.mate_misses[slot] += 1
                 if self.mate_misses[slot] >= MATE_INITIAL_PROBES:
