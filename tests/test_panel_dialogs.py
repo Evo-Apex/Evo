@@ -1,6 +1,9 @@
 """面板统一确认与提示弹窗契约测试"""
 
+import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +29,192 @@ def _native_dialog_hits():
                 if pattern.search(line):
                     hits.append(f"{path.relative_to(ROOT)}:{lineno}")
     return hits
+
+
+def _extract_script(html, marker, end_marker="</script>"):
+    idx = html.find(marker)
+    if idx < 0:
+        return ""
+    end = html.find(end_marker, idx)
+    return html[idx:end] if end > idx else ""
+
+
+def _verify_settings_switch_cancel(settings_on):
+    dialog_js = _extract_script(settings_on, "// 全站统一确认与提示弹窗")
+    switch_js = _extract_script(
+        settings_on,
+        'document.querySelectorAll(".switch").forEach',
+        'document.querySelectorAll("form[data-switch-busy]")',
+    )
+    if not dialog_js or not switch_js:
+        return False
+    node = shutil.which("node")
+    if not node:
+        return 'addEventListener("submit"' in switch_js and "e.defaultPrevented" in switch_js
+    runner = r"""
+const { runInNewContext } = require("node:vm");
+const [dialogJs, switchJs] = JSON.parse(process.argv[1]);
+
+function makeEl(tag, init = {}) {
+  const listeners = new Map();
+  const attrs = new Map(Object.entries(init.attrs || {}));
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: init.id || "",
+    textContent: init.textContent || "",
+    hidden: Boolean(init.hidden),
+    disabled: Boolean(init.disabled),
+    className: init.className || "",
+    dataset: Object.assign({}, init.dataset || {}),
+    isConnected: true,
+    open: false,
+    returnValue: "",
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? "cap" : "bub"}`;
+      if (!listeners.has(key)) listeners.set(key, []);
+      listeners.get(key).push(fn);
+    },
+    removeEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? "cap" : "bub"}`;
+      const list = listeners.get(key);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    _emit(type, event, capture = false) {
+      const list = (listeners.get(`${type}:${capture ? "cap" : "bub"}`) || []).slice();
+      for (const fn of list) fn.call(el, event);
+    },
+    getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+    setAttribute(name, val) { attrs.set(name, String(val)); },
+    hasAttribute(name) { return attrs.has(name); },
+    focus() { doc.activeElement = el; },
+    querySelector: init.querySelector || (() => null),
+    closest: init.closest || (() => null),
+    getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 100 }),
+  };
+  return el;
+}
+
+const titleEl = makeEl("h2", { id: "evo-dialog-title" });
+const descEl = makeEl("p", { id: "evo-dialog-desc" });
+const cancelBtn = makeEl("button", { id: "evo-dialog-cancel" });
+const okBtn = makeEl("button", { id: "evo-dialog-ok" });
+const dialog = makeEl("dialog", { id: "evo-dialog" });
+dialog.showModal = () => { dialog.open = true; };
+dialog.close = (val) => {
+  dialog.returnValue = val == null ? "" : String(val);
+  dialog.open = false;
+  dialog._emit("close", { type: "close", target: dialog }, false);
+};
+
+let submitted = 0;
+const stateEl = makeEl("span", { textContent: "已开启" });
+const form = makeEl("form", {
+  dataset: {
+    evoConfirm: "确定关闭自动识别本机 Steam / EA 账号吗？",
+    evoConfirmTitle: "关闭平台账号自动识别",
+    evoConfirmOk: "确认关闭",
+    evoConfirmDanger: "1",
+  },
+});
+const sw = makeEl("button", {
+  attrs: { "aria-checked": "true" },
+  querySelector: (sel) => (sel === ".switch-state" ? stateEl : null),
+  closest: (sel) => (sel === "form" ? form : null),
+});
+sw.form = form;
+
+function dispatchSubmit(submitter) {
+  const ev = {
+    type: "submit",
+    target: form,
+    submitter: submitter || null,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+  };
+  doc._emit("submit", ev, true);
+  form._emit("submit", ev, false);
+  if (!ev.defaultPrevented) submitted += 1;
+}
+
+form.requestSubmit = (submitter) => dispatchSubmit(submitter);
+form.submit = () => { submitted += 1; };
+
+const byId = {
+  "evo-dialog": dialog,
+  "evo-dialog-title": titleEl,
+  "evo-dialog-desc": descEl,
+  "evo-dialog-cancel": cancelBtn,
+  "evo-dialog-ok": okBtn,
+};
+const doc = makeEl("document");
+doc.activeElement = sw;
+doc.getElementById = (id) => byId[id] || null;
+doc.querySelectorAll = (sel) => (sel === ".switch" ? [sw] : []);
+
+const ctx = { document: doc, window: {}, Promise };
+ctx.window = ctx;
+runInNewContext(dialogJs + "\n" + switchJs, ctx);
+
+function clickSwitch() {
+  sw._emit("click", { type: "click", target: sw }, false);
+  dispatchSubmit(sw);
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+(async () => {
+  clickSwitch();
+  await flush();
+  const opened1 = dialog.open === true;
+  cancelBtn._emit("click", { type: "click", target: cancelBtn }, false);
+  await flush();
+  const afterCancel = {
+    submitted,
+    checked: sw.getAttribute("aria-checked"),
+    text: stateEl.textContent,
+  };
+
+  clickSwitch();
+  await flush();
+  const opened2 = dialog.open === true;
+  const whileOpen = {
+    checked: sw.getAttribute("aria-checked"),
+    text: stateEl.textContent,
+  };
+  okBtn._emit("click", { type: "click", target: okBtn }, false);
+  await flush();
+  const afterOk = {
+    submitted,
+    checked: sw.getAttribute("aria-checked"),
+    text: stateEl.textContent,
+  };
+
+  const ok = (
+    opened1
+    && afterCancel.submitted === 0
+    && afterCancel.checked === "true"
+    && afterCancel.text === "已开启"
+    && opened2
+    && whileOpen.checked === "true"
+    && whileOpen.text === "已开启"
+    && afterOk.submitted === 1
+    && afterOk.checked === "false"
+    && afterOk.text === "已关闭"
+  );
+  process.stdout.write(JSON.stringify({ ok, opened1, afterCancel, opened2, whileOpen, afterOk }));
+  process.exit(ok ? 0 : 1);
+})();
+"""
+    res = subprocess.run(
+        [node, "-e", runner, json.dumps([dialog_js, switch_js])],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    return res.returncode == 0
 
 
 def run():
@@ -56,6 +245,8 @@ def run():
         and "data-evo-confirm=" in on_block
         and 'data-evo-confirm-danger="1"' in on_block
     )
+
+    out["设置页平台账号自动识别关闭确认取消后仍显示已开启且确认后切为已关闭"] = _verify_settings_switch_cancel(settings_on)
 
     watch_html = (ROOT / "panel" / "templates" / "recordings_watch.html").read_text(encoding="utf-8")
     del_block = watch_html.split('getElementById("rec-delete")', 1)[1]
