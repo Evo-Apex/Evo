@@ -55,14 +55,20 @@ def _render_artifacts():
         js_resp = client.get("/static/settings.js")
         settings_js = js_resp.get_data(as_text=True)
         js_resp.close()
-        return settings_html, overview_html, settings_js
+        base_css_resp = client.get("/static/style_base.css")
+        base_css = base_css_resp.get_data(as_text=True)
+        base_css_resp.close()
+        settings_css_resp = client.get("/static/style_settings.css")
+        settings_css = settings_css_resp.get_data(as_text=True)
+        settings_css_resp.close()
+        return settings_html, overview_html, settings_js, base_css, settings_css
     finally:
         panel_app.app.config["DB"] = old_db
         app_settings.set_value(telemetry.CONSENT_KEY, old_consent)
         app_settings.set_value("update_auto", old_auto)
 
 
-def contract_checks(settings_html, overview_html, settings_js):
+def contract_checks(settings_html, overview_html, settings_js, base_css, settings_css):
     radar_script = _extract_script_containing(overview_html, 'document.getElementById("radar-card")')
     nc_block_m = re.search(r'<dialog class="dialog nc-dialog".*?</script>', overview_html, re.S)
     nc_block = nc_block_m.group(0) if nc_block_m else ""
@@ -70,6 +76,10 @@ def contract_checks(settings_html, overview_html, settings_js):
     shots_ok = (
         "function loadShotsUsage" in settings_js
         and "data-shots-retry" in settings_js
+        and "shots-retry-btn" in settings_js
+        and "btn.style.marginLeft" not in settings_js
+        and "btn.style.padding" not in settings_js
+        and ".shots-retry-btn" in settings_css
         and "重新打开这一页再试" not in settings_js
         and 'setAttribute("aria-busy", "true")' in settings_js
         and 'role' in settings_js
@@ -91,11 +101,13 @@ def contract_checks(settings_html, overview_html, settings_js):
         and "reply.ok" in radar_script
         and radar_script.find("reply.ok") < radar_script.find("reply.json()")
     )
+    btn_hidden_css_ok = bool(re.search(r"\.btn\[hidden\]\s*\{[^}]*display\s*:\s*none\b", base_css))
     notice_ok = (
         bool(nc_block)
         and 'id="nc-p-log"' in nc_block
         and "data-nc-log-retry" in nc_block
-        and 'class="btn"' in nc_block
+        and bool(re.search(r'<button[^>]*class="btn"[^>]*data-nc-log-retry[^>]*\bhidden\b', nc_block))
+        and btn_hidden_css_ok
         and 'role="status"' in nc_block
         and 'aria-live="polite"' in nc_block
         and 'setAttribute("aria-busy", "true")' in nc_block
@@ -385,6 +397,8 @@ async function testSettings() {
   const shotsFailOk = (
     !uFail.hasAttribute("aria-busy")
     && !!uRetry && uRetry.type === "button" && uRetry.className.includes("btn")
+    && uRetry.className.includes("shots-retry-btn")
+    && !uRetry.style.marginLeft && !uRetry.style.padding
     && !uFail.textContent.includes("重新打开这一页再试")
   );
   shotsMode = "ok";
@@ -537,6 +551,7 @@ async function testNoticeCenter() {
 
   let logCalls = 0;
   let logMode = "fail";
+  let resolveFirstLog = null;
   const doc = makeDoc(root);
   const win = {
     document: doc,
@@ -545,7 +560,11 @@ async function testNoticeCenter() {
     fetch(url) {
       if (url === "/notice-center/log") {
         logCalls += 1;
-        if (logMode === "fail") return Promise.resolve({ ok: false, status: 500, text: async () => "err" });
+        if (logMode === "fail") {
+          return new Promise((resolve) => {
+            resolveFirstLog = () => resolve({ ok: false, status: 500, text: async () => "err" });
+          });
+        }
         return Promise.resolve({ ok: true, status: 200, text: async () => "<div class='nc-ver'>v1.0.0</div>" });
       }
       return Promise.resolve({ ok: true, status: 200, text: async () => "" });
@@ -555,6 +574,13 @@ async function testNoticeCenter() {
 
   vm.runInNewContext(payload.nc_script, win);
   tLog.click();
+  const logLoadingHiddenOk = (
+    logCalls === 1
+    && pLog.getAttribute("aria-busy") === "true"
+    && retryBtn.hidden === true
+    && retryBtn.disabled === true
+  );
+  if (resolveFirstLog) resolveFirstLog();
   await flush();
   const logFailOk = (
     logCalls === 1
@@ -573,7 +599,7 @@ async function testNoticeCenter() {
     && !pLog.dataset.src
     && pLog.innerHTML.includes("v1.0.0")
   );
-  return { logFailOk, logRecoverOk };
+  return { logLoadingHiddenOk, logFailOk, logRecoverOk };
 }
 
 (async () => {
@@ -593,6 +619,7 @@ async function testNoticeCenter() {
 def runtime_checks(overview_html, settings_js):
     node = shutil.which("node")
     if not node:
+        print("  ⏭ 跳过：电脑上没有 Node.js，异步卡片脚本运行时契约没跑")
         return {}
     radar_script = _extract_script_containing(overview_html, 'document.getElementById("radar-card")')
     nc_script = _extract_script_containing(overview_html, 'document.getElementById("nc-dialog")')
@@ -622,9 +649,9 @@ def runtime_checks(overview_html, settings_js):
 
 def main():
     print("异步卡片原位重试与非破坏性错误渲染（截图统计、收支公示、六维图、更新日志）")
-    settings_html, overview_html, settings_js = _render_artifacts()
+    settings_html, overview_html, settings_js, base_css, settings_css = _render_artifacts()
     results = {
-        **contract_checks(settings_html, overview_html, settings_js),
+        **contract_checks(settings_html, overview_html, settings_js, base_css, settings_css),
         **runtime_checks(overview_html, settings_js),
     }
     return report(results)

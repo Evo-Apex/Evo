@@ -379,10 +379,8 @@
             el.textContent = "没统计出来 ";
             var btn = document.createElement("button");
             btn.type = "button";
-            btn.className = "btn";
+            btn.className = "btn shots-retry-btn";
             btn.setAttribute("data-shots-retry", "");
-            btn.style.marginLeft = "8px";
-            btn.style.padding = "2px 10px";
             btn.textContent = "重试";
             btn.addEventListener("click", loadShotsUsage);
             el.appendChild(btn);
