@@ -260,7 +260,7 @@
               </label>
             </form>
             <div class="actions">
-              <form method="post" action="{{ url_for('delete', match_id=r.id) }}"
+              <form method="post" action="{{ url_for('delete', match_id=r.id) }}" data-busy="正在删除…"
                     data-evo-confirm="确定删除第 {{ r.id }} 号对局吗？{{ '它的截图也会一起删除，' if r.evidence_recorded and not keep_shots }}删除后无法恢复。"
                     data-evo-confirm-title="删除对局" data-evo-confirm-ok="删除" data-evo-confirm-danger="1">
                 <input type="hidden" name="token" value="{{ token }}">
