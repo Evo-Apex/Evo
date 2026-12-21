@@ -261,8 +261,12 @@
     for (const theme of ["dark", "light"]) {
       document.documentElement.dataset.theme = theme;
       const style = getComputedStyle(document.activeElement);
-      check(style.outlineStyle === "solid" && parseFloat(style.outlineOffset) > 0 && style.outlineColor !== style.backgroundColor,
-            theme + " 主题下主按钮的手柄选框与底色可区分");
+      check(style.boxShadow !== "none" && style.outlineStyle === "none",
+            theme + " 主题下主按钮有独立的手柄选区");
+      tick(1); tick();
+      check(on("button:last-child.pad-focus") && !main.querySelector(".btn-primary.pad-focus"),
+            theme + " 主题下移动选区后主按钮不再高亮");
+      tick(-1); tick();
     }
     result.textContent += "\n全部通过";
   }, { once: true });
