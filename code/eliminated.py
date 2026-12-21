@@ -24,12 +24,19 @@ def read_eliminated(engine, img, cfg):
     spec = cfg["placement"]
     lines = read_lines(engine, img, spec["roi"], cfg, spec.get("anchor"))
     low, high = spec["range"]
+    replace = cfg.get("replace", {})
+    replace_chars = "".join(re.escape(k) for k, v in replace.items() if len(k) == 1 and v.isdigit())
+    # 先匹配前缀再清洗数字组 避免全局替换破坏英文前缀中的 l 或 I
+    pattern = spec["pattern"].replace(r"\d", f"[0-9{replace_chars}]") if replace_chars else spec["pattern"]
     for text, score in lines:
-        for wrong, right in cfg["replace"].items():
-            text = text.replace(wrong, right)
-        m = re.search(spec["pattern"], text.replace(" ", ""))
-        if m and score >= cfg["min_score"] and low <= int(m[1]) <= high:
-            return {"placement": int(m[1]), "raw": text, "score": score}
+        m = re.search(pattern, text.replace(" ", ""), re.IGNORECASE)
+        if not m:
+            continue
+        digits = m[1]
+        for wrong, right in replace.items():
+            digits = digits.replace(wrong, right)
+        if digits.isascii() and digits.isdigit() and score >= cfg["min_score"] and low <= int(digits) <= high:
+            return {"placement": int(digits), "raw": text, "score": score}
     return {"placement": None, "raw": " ".join(t for t, _ in lines), "score": max((s for _, s in lines), default=None)}
 
 
