@@ -62,7 +62,7 @@ class LobbyCalibrationTests(unittest.TestCase):
         frame = np.full((*size[::-1], 3), 32, np.uint8)
         engine = MarkerOCR()
         engine.mark(frame, entries["lobby_screen"], "模式选择")
-        engine.mark(frame, entries["lobby_panel"], ("白金Ⅱ", "200/750 RP"))
+        engine.mark(frame, entries["lobby_panel"], ("白金Ⅱ", "200/1000 RP"))
         engine.mark(frame, entries["lobby_emblem"], "Ⅱ")
         chosen = entries["lobby_name"]["alternates"][0]
         engine.mark(frame, chosen, "SyntheticPilot", left=0.04)
@@ -104,7 +104,7 @@ class LobbyCalibrationTests(unittest.TestCase):
         frame = np.full((*size[::-1], 3), 32, np.uint8)
         engine = MarkerOCR()
         engine.mark(frame, boxes["lobby_screen"], "模式选择")
-        engine.mark(frame, boxes["lobby_panel"], ("白金I", "200/750 RP"))
+        engine.mark(frame, boxes["lobby_panel"], ("白金I", "200/1000 RP"))
         x, y, w, h = boxes["lobby_emblem"]["pixel_roi"]
         shifted = {"pixel_roi": (x, y - 41, w, h)}
         engine.mark(frame, shifted, "Ⅰ")
@@ -119,8 +119,8 @@ class LobbyCalibrationTests(unittest.TestCase):
         boxes = official_lobby_boxes(size, aspect=16 / 9, bars=NO_BARS)
         for tier, progress, expected, derived in (
             ("大师", "1127 RP", "auto", ["lobby_name"]),
-            ("白金Ⅰ", "200/750 RP", "auto", ["lobby_emblem", "lobby_name"]),
-            ("白金", "200/750 RP", "assisted", []),
+            ("白金Ⅰ", "200/1000 RP", "auto", ["lobby_emblem", "lobby_name"]),
+            ("白金", "200/1000 RP", "assisted", []),
         ):
             with self.subTest(tier=tier):
                 frame = np.full((*size[::-1], 3), 32, np.uint8)

@@ -14,6 +14,7 @@
 
 import glob
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -153,11 +154,78 @@ def map_checks(engine):
             (start["mode"], start["map"]) == ("ranked", "电力区域")}
 
 
+def _read_lobby(panel, emblem=None, lang="zh-CN"):
+    """不用截图：直接经 LobbyReader.read 走真实语言配置解析段位与段内分数。"""
+    class _FakeLobbyReader(LobbyReader):
+        def __init__(self, lines, mark, cfg):
+            super().__init__(lambda _img: SimpleNamespace(boxes=None, txts=None, scores=None), cfg)
+            self._panel_lines, self._emblem_mark = lines, mark
+
+        def _lines(self, frame, spec, pixel_roi=None):
+            if spec is self.cfg["panel"]:
+                return [(text, 0.95) for text in self._panel_lines]
+            return [(self._emblem_mark, 0.95)] if self._emblem_mark else []
+
+    reader = _FakeLobbyReader(panel, emblem, load_config("lobby.json", lang))
+    r = reader.read(np.zeros((1080, 1920, 3), np.uint8))
+    return r["tier"], r["division"], r["progress"], r["score"]
+
+
+def lobby_progress_validation_checks():
+    """不用截图：大厅段内分数校验、箭头差值提取、同行合并文本与分母上界拦截。"""
+    zh_arrow = _read_lobby(["白银II", "436750 RP", "▶ 314 RP"], "II", "zh-CN")
+    tw_arrow = _read_lobby(["白銀II", "436750 RP", "▶ 314 RP"], "II", "zh-TW")
+    en_arrow = _read_lobby(["Silver II", "436750 RP", "> 314 RP"], "II", "en")
+    merged = _read_lobby(["白银II", "436750 RP ▶ 314 RP"], "II", "zh-CN")
+    contradict = _read_lobby(["白银II", "6897750 RP", "▶ 69 RP"], "II", "zh-CN")
+    over_max = _read_lobby(["白银II", "1436/750 RP"], "II", "zh-CN")
+    silver4_bad = _read_lobby(["白银IV", "688/750 RP"], "IV", "zh-CN")
+    plat3_bad = _read_lobby(["白金III", "850/1000 RP"], "III", "zh-CN")
+    unknown_div = _read_lobby(["白银", "688/750 RP"], None, "zh-CN")
+    edge_zero = _read_lobby(["白银II", "0/750 RP"], "II", "zh-CN")
+    edge_full = _read_lobby(["白银II", "750/750 RP"], "II", "zh-CN")
+    return {
+        f"简中/繁中/英文带 ▶ 或 > 前缀差值核对（{zh_arrow}、{tw_arrow}、{en_arrow}）":
+            zh_arrow == tw_arrow == en_arrow == ("白银", "II", 436, 4436),
+        f"同行合并文本 '436750 RP ▶ 314 RP' 拆出 436 且活动文案不误匹配（{merged}）":
+            merged == ("白银", "II", 436, 4436)
+            and split_progress(["436750 RP ▶ 314 RP"], 750) == 436
+            and split_progress(["活动奖励436750RP▶314RP"], 750) is None,
+        f"矛盾 remaining 拒绝放行单候选（{contradict}）":
+            split_progress(["6897750RP"], 750, [69]) is None
+            and split_progress(["1500RP"], 500, [120]) is None
+            and contradict[2:] == (None, None),
+        f"分子越界、分母失配与未知段数全部拒绝（{over_max}、{silver4_bad}、{plat3_bad}、{unknown_div}）":
+            over_max[2:] == silver4_bad[2:] == plat3_bad[2:] == unknown_div[2:] == (None, None),
+        f"段内分数边界值 0 与满分合法放行（{edge_zero}、{edge_full}）":
+            edge_zero == ("白银", "II", 0, 4000) and edge_full == ("白银", "II", 750, 4750),
+    }
+
+
+def lobby_master_score_checks():
+    """不用截图：大师与猎杀者总分在多行整分下优先选取不低于 16000 的真实总分。"""
+    multi_plain = _read_lobby(["大师", "62 RP", "16523 RP"], None, "zh-CN")
+    multi_arrow = _read_lobby(["大师", "▶ 62 RP", "16523 RP"], None, "zh-CN")
+    en_master = _read_lobby(["Master", "> 62 RP", "16523 RP"], None, "en")
+    multi_small = _read_lobby(["大师", "62 RP", "120 RP"], None, "zh-CN")
+    single_small = _read_lobby(["大师", "523 RP"], None, "zh-CN")
+    return {
+        f"大师多行整分优先选真实总分 16523（{multi_plain}、{multi_arrow}、{en_master}）":
+            multi_plain == multi_arrow == en_master == ("大师", None, 16523, 16523),
+        f"大师存在多个小于 16000 的整分时留空不误记（{multi_small}）":
+            multi_small == ("大师", None, None, None),
+        f"大师单个小数值兼容旧回退（{single_small}）":
+            single_small == ("大师", None, 523, 16523),
+    }
+
+
 def main():
     print("测试员 11-04 的截图（第 31 赛季，16:9 和 4:3）")
     checks = text_checks()
     checks.update(merge_checks())
     checks.update(own_name_checks())
+    checks.update(lobby_progress_validation_checks())
+    checks.update(lobby_master_score_checks())
     missing = [str(f) for f in FOLDERS.values() if not f.is_dir()]
     if missing:
         print(f"  ⏭ 跳过截图部分：找不到 {'、'.join(missing)}（截图不在仓库里）")
