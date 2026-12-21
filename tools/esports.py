@@ -48,6 +48,7 @@ from pathlib import Path
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import esports_data
 import live_status
+from csv_table import read_csv_table
 from release import DIST, Stop
 
 ROOT = code_path.ROOT
@@ -112,34 +113,7 @@ def now_beijing():
 def read_table(path, columns, extra=()):
     """读一张 CSV，返回 [(行号, {列名: 内容}), ...]（空行跳过）。GBK（中文 Windows 上 Excel 默认存的）、UTF-8
     （带不带 BOM）、UTF-16（Excel 的"Unicode 文本"）都认。extra：可以有、也可以没有的列（接在 columns 后面；没有就当作空的）。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        raise Stop(f"找不到 {path}（先运行 python tools/esports.py --init 建示例表）") from None
-    encodings = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "gb18030")
-    for encoding in encodings:
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        raise Stop(f"{path.name} 读不出来：用 Excel 另存为「CSV UTF-8（逗号分隔）」再试")
-    first = text.split("\n", 1)[0]
-    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in first and "," not in first else ","))
-    header = [cell.strip() for cell in rows[0]] if rows else []
-    while header and not header[-1]:
-        header.pop()
-    if header[:len(columns)] != columns or header[len(columns):] != list(extra)[:len(header) - len(columns)]:
-        raise Stop(f"{path.name} 第 1 行（表头）要是：{','.join(columns)}"
-                   + (f"（后面可以再加：{','.join(extra)}）" if extra else "") + f"\n    现在是：{','.join(header)}")
-    names = [*columns, *extra]
-    out = []
-    for number, row in enumerate(rows[1:], start=2):
-        cells = [" ".join(cell.split()) for cell in row] + [""] * len(names)
-        if any(cells):
-            out.append((number, dict(zip(names, cells))))
-    return out
+    return read_csv_table(path, columns, extra=extra, init_cmd="python tools/esports.py --init")
 
 
 def parse_time(text):
