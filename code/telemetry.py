@@ -93,6 +93,7 @@ EDITED_FIELDS = frozenset((*MATCH_FIELDS, "participation"))  # 旧版统计服�
 MATE_FIELDS = ("kills", "assists", "knockdowns", "damage")  # 队友每局发的数字（没有名字和 ID）
 COUNT_AFTER = game_lang.load("weapons.json")["count_after_seconds"]  # 武器只算第一次拿到武器多少秒以后的（同数据页）
 _lock = threading.Lock()  # 托盘的定时发送和设置页的按钮可能同时来，一次只让一个发
+_sending = False  # 仅在 _lock 内读写的纯内存单飞在途标记
 # 每天的使用情况、来源问卷（2026-11-30）
 DAILY_PATH = DB_PATH.parent / "telemetry_daily.json"  # {日期: {"pages": {页面: [秒数, 打开次数]}, "live": {平台: 秒数}, "jump": {平台: 次数},
 #                                                      "promo": {赞助编号: [侧边栏展示, 侧边栏点击, 总览页展示, 总览页点击, 关掉]}}}
@@ -539,7 +540,12 @@ def send(db_path=DB_PATH, now=None):
     "error", "at"}，有联网时记进设置。"""
     if consent() is not True:
         return None
-    with _lock:
+    global _sending
+    with _lock:  # 锁内只检查和置位单飞标记 IO 全部在锁外执行
+        if _sending:
+            return None
+        _sending = True
+    try:
         now = now or datetime.now()
         install, today = install_id(), now.strftime("%Y-%m-%d")
         daily_start(today)
@@ -588,6 +594,9 @@ def send(db_path=DB_PATH, now=None):
             result.update(ok=False, error=str(e))
         app_settings.set_value(LAST_KEY, result)
         return result
+    finally:
+        with _lock:
+            _sending = False
 
 
 # ---------- 开发时看 ----------
