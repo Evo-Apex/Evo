@@ -136,13 +136,13 @@ class PackWatcher:
     def update(self, frame, now, player_name=None, *, account_id=None, resolve_account=None, tick=None, in_match=False,
                screen=None, season_importing=False):
         if in_match or screen not in (None, "lobby") or season_importing:
-            if self.active:
-                self.counter.interrupt(defer_save=True)
+            if self.active or (in_match and self.counter.latched is not None):
+                self.counter.interrupt(defer_save=True, clear_latch=in_match)
                 self._last_trace = None
             return
         if screen == "lobby":
             # 大厅由实战采集认定，直接结束开箱选择。
-            if self.active or self.counter.pending is not None:
+            if self.active or self.counter.pending is not None or self.counter.latched is not None:
                 self.finish(now)
             return
         try:
