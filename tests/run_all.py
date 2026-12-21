@@ -146,6 +146,7 @@ TESTS["赞助位（清单格式、下载和核对图片、挑哪一条、关掉�
 TESTS["电竞页的训练赛积分和每周总结（下载、60 秒内不重下、子页、选手、赛事通知、排序）"] = "test_scrims"
 TESTS["总览页的猎杀线（谁能看到、先问一句、下载、卡片）"] = "test_predator_line"
 TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py）"] = "test_finance"
+TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 
 
