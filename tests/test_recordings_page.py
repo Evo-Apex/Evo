@@ -1300,10 +1300,11 @@ def highlight_thumb_and_view_checks(client, base, conn):
     with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg"), \
             mock.patch.object(recorder, "make_thumbnail", side_effect=fake_make_thumb), \
             mock.patch.object(recorder, "thumbnail_time", wraps=recorder.thumbnail_time) as spy_time:
-        resp = client.get("/recordings/thumb", query_string={"v": rid})
+        with client.get("/recordings/thumb", query_string={"v": rid}) as resp:
+            thumb_status = resp.status_code
     passed_events = spy_time.call_args.args[0] if spy_time.called else []
     out[f"按需补截 /recordings/thumb 保留事件 kind 并命中高光帧（at={captured}）"] = (
-        resp.status_code == 200
+        thumb_status == 200
         and any(e.get("kind") == "kill" for e in passed_events)
         and captured == [44.0]
     )
