@@ -124,26 +124,13 @@ def describe(data):
 
 def online():
     """线上现在的文件（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes  # 用到 R2 时才引入（只检查表、--out 不需要）
-    body = remote_bytes(f"{DL}/{NAME}")
-    try:
-        return json.loads(body.decode("utf-8")) if body is not None else None
-    except ValueError:
-        return None
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    return remote_json(NAME)
 
 
 def upload(data):
-    from publish import BUCKET, DL, remote_bytes, wrangler
-    local = DIST / NAME
-    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_bytes(body)
-    print(f"\n上传到 R2：{DL}/{NAME}（{len(body) / 1024:.1f} KB）")
-    wrangler("r2", "object", "put", f"{BUCKET}/{NAME}", "--file", str(local), "--remote",
-             "--cache-control", "no-cache", "--content-type", CONTENT_TYPE)
-    if remote_bytes(f"{DL}/{NAME}") != body:
-        raise Stop(f"{DL}/{NAME} 和本机的 {local} 不一样")
-    print("    ✅ 下载回来核对过，一样")
+    from publish import upload_r2_json
+    upload_r2_json(NAME, data, DIST / NAME, content_type=CONTENT_TYPE)
 
 
 def init(path):

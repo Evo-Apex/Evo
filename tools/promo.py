@@ -164,29 +164,17 @@ def describe(data):
 
 def online():
     """线上现在的清单（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes
-    body = remote_bytes(f"{DL}/{PREFIX}/{NAME}")
-    try:
-        return json.loads(body.decode("utf-8")) if body is not None else None
-    except ValueError:
-        return None
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    return remote_json(f"{PREFIX}/{NAME}")
 
 
 def upload(data, images):
     """先传图片、再传清单（反过来的话玩家可能读到清单、图片还没有），每个都下载回来核对。"""
-    from publish import BUCKET, DL, remote_bytes, wrangler
+    from publish import upload_r2_json, upload_r2_object
     local = DIST / "promo"
-    local.mkdir(parents=True, exist_ok=True)
-    files = [(name, body, TYPES[name.rsplit(".", 1)[1]]) for name, body in images.items()]
-    files.append((NAME, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"), "application/json; charset=utf-8"))
-    for name, body, content_type in files:
-        (local / name).write_bytes(body)
-        print(f"\n上传到 R2：{DL}/{PREFIX}/{name}（{len(body) / 1024:.1f} KB）")
-        wrangler("r2", "object", "put", f"{BUCKET}/{PREFIX}/{name}", "--file", str(local / name), "--remote",
-                 "--cache-control", "no-cache", "--content-type", content_type)
-        if remote_bytes(f"{DL}/{PREFIX}/{name}") != body:
-            raise Stop(f"{DL}/{PREFIX}/{name} 和本机的 {local / name} 不一样")
-        print("    ✅ 下载回来核对过，一样")
+    for name, body in images.items():
+        upload_r2_object(f"{PREFIX}/{name}", body, local / name, TYPES[name.rsplit(".", 1)[1]])
+    upload_r2_json(f"{PREFIX}/{NAME}", data, local / NAME)
 
 
 def init(path):

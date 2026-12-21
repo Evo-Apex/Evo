@@ -407,28 +407,20 @@ def describe(data, now=None):
 
 def online(name):
     """线上现在的文件（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes  # 用到 R2 时才引入（只检查表、--out 不需要）
-    body = remote_bytes(f"{DL}/{name}")
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    data = remote_json(name)
+    if data is None:
+        return None
     try:
-        data = json.loads(body.decode("utf-8")) if body is not None else None
         esports_data.clean(data)
-    except (ValueError, esports_data.EsportsError):
+    except esports_data.EsportsError:
         return None
     return data
 
 
 def upload(data, name):
-    from publish import BUCKET, DL, remote_bytes, wrangler
-    local = DIST / name
-    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_bytes(body)
-    print(f"\n上传到 R2：{DL}/{name}（{len(body) / 1024:.1f} KB）")
-    wrangler("r2", "object", "put", f"{BUCKET}/{name}", "--file", str(local), "--remote",
-             "--cache-control", "no-cache", "--content-type", CONTENT_TYPE)
-    if remote_bytes(f"{DL}/{name}") != body:
-        raise Stop(f"{DL}/{name} 和本机的 {local} 不一样")
-    print("    ✅ 下载回来核对过，一样")
+    from publish import upload_r2_json
+    upload_r2_json(name, data, DIST / name, content_type=CONTENT_TYPE)
 
 
 def confirm(args, data, name):
