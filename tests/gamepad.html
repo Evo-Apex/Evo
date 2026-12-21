@@ -213,6 +213,39 @@
     check(on('[href="#hot"]'), "双列卡片左移返回传奇热度");
     tick(-1); tick();
     check(on(".nav a.active"), "首列再左移回到当前导航项");
+    main.innerHTML = `<div style="display:flex;gap:16px;align-items:start">
+      <section class="card" style="width:320px;padding-top:160px"><button>发送验证码</button></section>
+      <section class="card games" style="width:320px;height:90px">游戏账号</section></div>`;
+    main.querySelector("button").focus();
+    tick(1); tick();
+    check(on(".games"), "账户页右移进入游戏账号");
+    tick(-1); tick();
+    check(on("main button"), "游戏账号直接左移到相邻账户卡里的按钮");
+    const nav = document.querySelector(".nav a.active");
+    nav.classList.remove("active");
+    nav.id = "acct-chip";
+    tick(-1); tick();
+    check(on("#acct-chip"), "账户页没有高亮导航项时能向左回到账户入口");
+    nav.removeAttribute("id");
+    nav.classList.add("active");
+    main.innerHTML = `<section class="card" style="height:165px;text-align:right">
+        <button>本赛季</button><details style="display:inline-block"><summary>自选日期</summary><button>查看</button></details></section>
+      <div class="card pool-strip"><a href="#pool">Evo Pool</a></div>
+      <div class="ov-mode-bar"><button>全部</button><button>排位</button></div>
+      <div class="stat-row" style="display:flex">
+        <div class="card stat" style="width:340px">场均名次</div><div class="card stat" style="width:340px">场均击杀</div>
+      </div>
+      <section class="card maps-card" style="height:100px"><button>显示地图</button></section>
+      <section class="card" style="height:160px">赛季倒计时</section>`;
+    main.querySelector("button").focus();
+    for (const selector of [".pool-strip a", ".ov-mode-bar button", ".stat", ".maps-card button"]) {
+      tick(0, 1); tick();
+      check(on(selector), "本赛季逐行下移到 " + selector);
+    }
+    tick(0, -1); tick(); tick(1); tick();
+    check(on(".stat:last-child"), "统计小卡之间可以横移");
+    tick(0, -1); tick();
+    check(on(".ov-mode-bar button"), "右侧统计小卡向上不会跳过统计模式");
     main.innerHTML = `<div class="rec-empty" style="width:650px;text-align:center">
       <a href="#obs">在设置里选用 OBS 方案</a><br>请点击<a href="#feedback">反馈页</a>进行反馈！<br>
       <a class="btn btn-primary" href="#h-video" style="margin-top:12px">去设置里打开录像</a></div>`;

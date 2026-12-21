@@ -6,7 +6,7 @@
   const controls = "a[href], button:not(.win-btn), input:is([type=checkbox],[type=radio]), select:not([multiple]), summary, [role=button][tabindex]";
   const popup = '#acct-chip[aria-expanded=true], #usage-open[aria-expanded=true], #pool-open[aria-expanded=true], .rec-more[aria-expanded=true]';
   const filterLinks = ".filters .seg a[href]";
-  const readOnlyCard = "main section.card:not(:has(a, button, input, select, summary, .card, [role=button]))";
+  const readOnlyCard = "main :is(section.card, .stat-row > .card):not(:has(a, button, input, select, summary, .card, [role=button]))";
   const targets = controls + ", " + readOnlyCard;
   function region(el) {
     return el.matches(".peek-more, .map-match-link") ? el.closest(".peek-card, tr") || el : el;
@@ -24,6 +24,7 @@
   function eligible(el) {
     return el && el.matches(targets) && !el.matches(":disabled") &&
       !el.closest('[hidden], [inert], [aria-hidden=true], [aria-disabled=true], [aria-busy=true]') &&
+      !el.closest("details:not([open]) > :not(summary)") &&
       el.getClientRects().length && getComputedStyle(el).visibility === "visible";
   }
 
@@ -60,6 +61,7 @@
     if (!dx && !dy) return focus(current);
     const area = region(current);
     const from = area.getBoundingClientRect();
+    const group = area.closest(".card, .ov-mode-bar");
     const acrossCards = dx && area.matches(".card, tr");
     // 侧栏导航项向右直接进入内容区，避免斜跳到上方的消息或主题按钮。
     const enterMain = dx > 0 && current.matches(".nav a, #acct-chip");
@@ -67,14 +69,17 @@
     for (const el of items) {
       if (enterMain && !el.closest("main")) continue;
       if (dy && !!current.closest("#side") !== !!el.closest("#side")) continue;
-      const to = region(el).getBoundingClientRect();
+      const target = region(el);
+      const to = target.getBoundingClientRect();
       const x = to.x + to.width / 2 - from.x - from.width / 2;
       const y = to.y + to.height / 2 - from.y - from.height / 2;
       const forward = dx * x + dy * y;
       if (forward <= 2) continue;
-      // 优先同一行或同一列，避免侧栏上下移动时跳进右侧卡片。
-      const gap = dx ? Math.max(0, to.top - from.bottom, from.top - to.bottom)
-        : Math.max(0, to.left - from.right, from.left - to.right);
+      // 跨卡时按整卡判定是否同行、同列，卡内按钮可能靠边，不能因此跳过相邻一行。
+      const other = target.closest(".card, .ov-mode-bar");
+      const box = other && other !== group && (dy || acrossCards) ? other.getBoundingClientRect() : to;
+      const gap = dx ? Math.max(0, box.top - from.bottom, from.top - box.bottom)
+        : Math.max(0, box.left - from.right, from.left - box.right);
       // 整卡左右只走同一排，不能斜跳到筛选栏。最左侧再向左回到当前导航项。
       if (acrossCards && (gap || el.closest("#side"))) continue;
       // 上下按边缘间距选取，宽卡片的中心或右下角链接可能离当前选区很远。
@@ -82,8 +87,8 @@
       const score = distance + 4 * gap + Math.abs(dx ? y : x) * (dy && !gap ? 0.04 : 0.4);
       if (score < cost) { best = el; cost = score; }
     }
-    if (acrossCards && dx < 0 && best === current) {
-      best = items.find(el => el.matches(".nav a.active")) || current;
+    if (dx < 0 && ((acrossCards && best === current) || (area.closest("main") && best.closest("#side")))) {
+      best = items.find(el => el.matches(".nav a.active")) || items.find(el => el.id === "acct-chip") || current;
     }
     focus(best);
   }
