@@ -59,10 +59,12 @@ class PackCounter:
         self.rules = self.cfg["counter"]
         self.save = save
         self.pending = None
+        self.interrupt()
+
+    def _reset_latch(self):
         self.latched = None
         self.latched_remaining: int | None = None
         self.latched_label: str | None = None
-        self.interrupt()
 
     def _reset_selection(self):
         self.chooser = False
@@ -131,6 +133,7 @@ class PackCounter:
     def interrupt(self, *, defer_save=False):
         """离开或取消开箱选择时清掉读数，已经看到奖励的批次照常保存。"""
         self._reset_selection()
+        self._reset_latch()
         self.interval = self.cfg["probe_interval"]
         if not defer_save:
             self.flush()
@@ -194,9 +197,7 @@ class PackCounter:
         if screen.page == "chooser":
             if not self.chooser:
                 self._reset_selection()
-                self.latched = None
-                self.latched_remaining = None
-                self.latched_label = None
+                self._reset_latch()
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame

@@ -120,6 +120,45 @@ def counter_checks(out):
         len(found) == 1 and found[0].status == "pending"
         and found[0].quantity is None and found[0].pack_type == "史诗")
 
+    # 离开开箱页触发 interrupt 后必须清零跨会话锁存 否则下次直接开单包与传家宝会被静默丢弃
+    saved_single = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: saved_single.append(b))
+    for tick, scr in (
+        (0.0, Screen("chooser", 1, "稀有")),
+        (0.1, animation),
+        (0.5, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (0.7, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (1.0, outside),
+    ):
+        counter.observe(scr, tick)
+    latch_cleared = (
+        counter.latched is None
+        and counter.latched_remaining is None
+        and counter.latched_label is None
+    )
+    counter.observe(Screen("single", remaining=0, heirloom=True, single_label="史诗级组合包"), 2.0)
+    counter.observe(Screen("single", remaining=0, heirloom=True, single_label="史诗级组合包"), 2.2)
+    counter.finish()
+    out["单包结束后离开开箱页，再直接见单包碎片奖励页仍生成第二批并保留碎片标记"] = (
+        latch_cleared
+        and [(b.quantity, b.pack_type, b.status, b.heirloom) for b in saved_single]
+        == [(1, "稀有", "confirmed", False), (1, UNKNOWN, "pending", True)])
+
+    # 多包结束后调用 interrupt 再直接冷启动见多包奖励页 必须生成第二条待核对批次
+    saved_batch = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: saved_batch.append(b))
+    for tick, scr in ((0.0, start), (0.1, hold), (0.2, animation), (0.5, batch), (0.7, batch)):
+        counter.observe(scr, tick)
+    counter.interrupt()
+    batch_latch_cleared = counter.latched is None
+    counter.observe(batch, 2.0)
+    counter.observe(batch, 2.2)
+    counter.finish()
+    out["多包结束后中断会话，再直接见冷启动多包奖励页仍生成第二条待核对批次"] = (
+        batch_latch_cleared
+        and [(b.quantity, b.pack_type, b.status) for b in saved_batch]
+        == [(5, "史诗", "confirmed"), (None, UNKNOWN, "pending")])
+
 
 def single_rearm_checks(out):
     animation = Screen("other")
