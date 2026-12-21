@@ -34,8 +34,8 @@ def _make_watcher(state, logs, weapon_ticks):
         def spectated_legend(self, _frame):
             return None
 
-        def mate_legends(self, _frame):
-            return [None, None]
+        def mate_legend(self, _frame, _slot):
+            return None
 
         def mode_badge(self, _frame):
             return None

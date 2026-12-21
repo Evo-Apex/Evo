@@ -142,8 +142,8 @@ class LogDensityTest(unittest.TestCase):
             def spectated_legend(self, _frame):
                 return None
 
-            def mate_legends(self, _frame):
-                return [None, None]
+            def mate_legend(self, _frame, _slot):
+                return None
 
             def mode_badge(self, _frame):
                 return None
