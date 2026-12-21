@@ -215,10 +215,22 @@
     check(on(".nav a.active"), "首列再左移回到当前导航项");
     main.innerHTML = `<div class="rec-empty" style="width:650px;text-align:center">
       <a href="#obs">在设置里选用 OBS 方案</a><br>请点击<a href="#feedback">反馈页</a>进行反馈！<br>
-      <button style="margin-top:12px">去设置里打开录像</button></div>`;
-    main.querySelector("button").focus();
+      <a class="btn btn-primary" href="#h-video" style="margin-top:12px">去设置里打开录像</a></div>`;
+    main.querySelector(".btn-primary").focus();
     tick(0, -1); tick();
     check(on('[href="#feedback"]'), "从录像设置向上可选中反馈页");
+    tick(0, 1); tick();
+    check(on('[href="#h-video"].pad-focus'), "从反馈页向下可选中录像设置");
+    main.innerHTML = '<div><button class="btn btn-primary">自动检查</button> <button class="btn">不用了</button></div>';
+    main.querySelector("button:last-child").focus();
+    tick(-1); tick();
+    check(on(".btn-primary.pad-focus"), "从不用了向左可选中自动检查");
+    for (const theme of ["dark", "light"]) {
+      document.documentElement.dataset.theme = theme;
+      const style = getComputedStyle(document.activeElement);
+      check(style.outlineStyle === "solid" && parseFloat(style.outlineOffset) > 0 && style.outlineColor !== style.backgroundColor,
+            theme + " 主题下主按钮的手柄选框与底色可区分");
+    }
     result.textContent += "\n全部通过";
   }, { once: true });
   answer(true);

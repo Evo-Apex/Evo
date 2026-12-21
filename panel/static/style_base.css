@@ -130,6 +130,8 @@ a { color: inherit; text-decoration: none; }
 
 /* 手柄选区沿用主题色。内描边避免被侧栏或弹窗的滚动边界裁掉。 */
 html body .pad-focus:focus { outline: 3px solid var(--accent); outline-offset: -3px; }
+/* 主按钮底色就是主题色，选框留出间隔并跟随深浅主题。 */
+html body .btn-primary.pad-focus:focus { outline-color: var(--text); outline-offset: 2px; }
 html body :is(.peek-card:has(.peek-more.pad-focus), tr:has(.map-match-link.pad-focus)) {
   outline: 3px solid var(--accent); outline-offset: -3px;
 }
