@@ -154,7 +154,7 @@ def map_checks(engine):
             (start["mode"], start["map"]) == ("ranked", "电力区域")}
 
 
-def _read_lobby(panel, emblem=None, lang="zh-CN"):
+def _read_lobby(panel, emblem=None, lang="zh-CN", cfg=None):
     """不用截图：直接经 LobbyReader.read 走真实语言配置解析段位与段内分数。"""
     class _FakeLobbyReader(LobbyReader):
         def __init__(self, lines, mark, cfg):
@@ -166,7 +166,7 @@ def _read_lobby(panel, emblem=None, lang="zh-CN"):
                 return [(text, 0.95) for text in self._panel_lines]
             return [(self._emblem_mark, 0.95)] if self._emblem_mark else []
 
-    reader = _FakeLobbyReader(panel, emblem, load_config("lobby.json", lang))
+    reader = _FakeLobbyReader(panel, emblem, cfg or load_config("lobby.json", lang))
     r = reader.read(np.zeros((1080, 1920, 3), np.uint8))
     return r["tier"], r["division"], r["progress"], r["score"]
 
@@ -176,6 +176,9 @@ def lobby_progress_validation_checks():
     zh_arrow = _read_lobby(["白银II", "436750 RP", "▶ 314 RP"], "II", "zh-CN")
     tw_arrow = _read_lobby(["白銀II", "436750 RP", "▶ 314 RP"], "II", "zh-TW")
     en_arrow = _read_lobby(["Silver II", "436750 RP", "> 314 RP"], "II", "en")
+    custom_cfg = load_config("lobby.json", "zh-CN")
+    custom_cfg["patterns"] = {**custom_cfg["patterns"], "arrows": "→"}
+    custom_arrow = _read_lobby(["白银II", "436750 RP → 314 RP"], "II", cfg=custom_cfg)
     merged = _read_lobby(["白银II", "436750 RP ▶ 314 RP"], "II", "zh-CN")
     contradict = _read_lobby(["白银II", "6897750 RP", "▶ 69 RP"], "II", "zh-CN")
     over_max = _read_lobby(["白银II", "1436/750 RP"], "II", "zh-CN")
@@ -187,6 +190,8 @@ def lobby_progress_validation_checks():
     return {
         f"简中/繁中/英文带 ▶ 或 > 前缀差值核对（{zh_arrow}、{tw_arrow}、{en_arrow}）":
             zh_arrow == tw_arrow == en_arrow == ("白银", "II", 436, 4436),
+        f"配置 patterns.arrows 驱动箭头差值与同行切分（{custom_arrow}）":
+            custom_arrow == ("白银", "II", 436, 4436),
         f"同行合并文本 '436750 RP ▶ 314 RP' 拆出 436 且活动文案不误匹配（{merged}）":
             merged == ("白银", "II", 436, 4436)
             and split_progress(["436750 RP ▶ 314 RP"], 750) == 436
