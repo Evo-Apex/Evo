@@ -1072,7 +1072,7 @@ def spectator_ownership_checks():
                                {}, {"kills", "assists", "participation", "damage"})
         own_snips = iter(("before", "after"))
         with mock.patch.object(hud, "knocked", return_value=False), \
-                mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+                mock.patch.object(hud, "mate_legend", return_value=None), \
                 mock.patch.object(hud, "mode_badge", return_value=None), \
                 mock.patch.object(hud, "top_snip", side_effect=lambda frame:
                                   "spectator" if frame is spectating else next(own_snips)) as snip, \
@@ -1136,7 +1136,7 @@ def next_match_checks():
             return conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
 
         with mock.patch.object(hud, "knocked", return_value=False), \
-                mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+                mock.patch.object(hud, "mate_legend", return_value=None), \
                 mock.patch.object(hud, "mode_badge", return_value=None), \
                 mock.patch.object(hud, "top_snip", return_value="top"), \
                 mock.patch.object(hud, "changed", return_value=True), \
@@ -1250,7 +1250,7 @@ def own_legend_checks():
     watcher.weapons.result.return_value = []
     t0 = datetime(2026, 12, 8, 20, 0, 0)
     with mock.patch.object(real_hud, "knocked", return_value=False), \
-            mock.patch.object(real_hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(real_hud, "mate_legend", return_value=None), \
             mock.patch.object(real_hud, "mode_badge", return_value=None), \
             mock.patch.object(real_hud, "top_snip", return_value="top"), \
             mock.patch.object(real_hud, "changed", return_value=False), \
@@ -1683,7 +1683,7 @@ def stale_hud_handover_checks():
     t_sum_c = t_end_c + timedelta(minutes=25)
     t_lobby_c = t_sum_c + timedelta(minutes=60)
     with mock.patch.object(hud, "knocked", return_value=False), \
-            mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
             mock.patch.object(hud, "mode_badge", return_value=None), \
             mock.patch.object(hud, "top_snip", return_value="top"), \
             mock.patch.object(hud, "changed", return_value=True), \
@@ -1717,6 +1717,186 @@ def stale_hud_handover_checks():
     return out
 
 
+def mate_slot_skip_and_backoff_checks():
+    """队友按槽位完成态跳过 空槽指数退避 中途重连恢复与单槽接口兼容契约"""
+    out = {}
+    cfg = load_config("hud.json")
+    slot_faces = [tuple(s["face"]) for s in cfg["teammates"]["slots"]]
+    slot_map = {face: idx for idx, face in enumerate(slot_faces)}
+    slot_state = {0: "horizon", 1: None}
+    slot_calls = [0, 0]
+
+    def fake_identify(frame, face_box=None, templates=None, min_sim=None, min_margin=None, pixel_roi=None):
+        if face_box is None:
+            return "wraith"
+        idx = slot_map[tuple(face_box)]
+        slot_calls[idx] += 1
+        return slot_state[idx]
+
+    legends = mock.Mock()
+    legends.scaled.return_value = {}
+    legends.identify.side_effect = fake_identify
+    legends.name.side_effect = lambda key: {"wraith": "恶灵", "horizon": "地平线", "pathfinder": "探路者"}.get(key, key)
+    hud = Hud(None, legends=legends, cfg=cfg)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    # 校验单槽接口存在且 mate_legends 与 mate_legend 返回一致
+    slot_api_ok = (
+        callable(getattr(hud, "mate_legend", None))
+        and hud.mate_legend(frame, 0) == "horizon"
+        and hud.mate_legend(frame, 1) is None
+        and hud.mate_legends(frame) == ["horizon", None]
+    )
+    out["Hud.mate_legend 单槽识别接口可用且与 mate_legends 返回一致"] = slot_api_ok
+
+    slot_calls[:] = [0, 0]
+    post = mock.Mock(player_name="Me")
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0}
+    watcher = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0 = datetime(2026, 12, 18, 20, 0, 0)
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=lambda _f, s: f"name_{s}"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        watcher.update("match_start", frame, t0)
+        # 模拟 15 分钟双排对局 每 0.3 秒一帧共 3000 帧
+        for step in range(3000):
+            watcher.update(None, frame, t0 + timedelta(seconds=step * 0.3))
+        duo_calls = tuple(slot_calls)
+        duo_done = (watcher.mates[0], len(watcher.mate_names[0]), watcher.mates[1], len(watcher.mate_names[1]))
+    out[f"15 分钟双排：slot 0 集齐传奇与 3 块名字后跳过识别，slot 1 退避收敛（calls={duo_calls}, state={duo_done}）"] = (
+        duo_done == ("horizon", 3, None, 0) and duo_calls[0] <= 15 and duo_calls[1] <= 60
+    )
+
+    # 模拟中局第 10 分钟队友重连：slot 1 命中后立即清零退避并在 3 秒内完成 2 票确认与 3 块名字采集
+    slot_calls[:] = [0, 0]
+    slot_state[1] = None
+    watcher2 = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher2.weapons = mock.Mock()
+    watcher2.weapons.result.return_value = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=lambda _f, s: f"name_{s}"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        watcher2.update("match_start", frame, t0)
+        for step in range(3000):
+            elapsed = step * 0.3
+            if elapsed >= 600.0:
+                slot_state[1] = "pathfinder"
+            watcher2.update(None, frame, t0 + timedelta(seconds=elapsed))
+        reconn_calls = tuple(slot_calls)
+        reconn_done = (watcher2.mates[0], len(watcher2.mate_names[0]), watcher2.mates[1], len(watcher2.mate_names[1]))
+    out[f"中局队友重连：slot 1 命中后立即退出退避补齐传奇与 3 块名字并停止扫描（calls={reconn_calls}, state={reconn_done}）"] = (
+        reconn_done == ("horizon", 3, "pathfinder", 3) and reconn_calls[0] <= 15 and reconn_calls[1] <= 60
+    )
+    return out
+
+
+def mode_badge_backoff_and_converge_checks():
+    """排位无圆标退避收敛 正常外卡/遮挡恢复双票确认及新局重置契约"""
+    out = {}
+    legends = mock.Mock()
+    legends.scaled.return_value = {}
+    legends.identify.return_value = "wraith"
+    legends.name.side_effect = lambda key: key
+    hud = Hud(None, legends=legends)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    post = mock.Mock(player_name="Me")
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0}
+    t0 = datetime(2026, 12, 18, 21, 0, 0)
+
+    def make_watcher():
+        w = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+        w.weapons = mock.Mock()
+        w.weapons.result.return_value = []
+        return w
+
+    # 场景 1：15 分钟排位赛全程无圆标 调用次数退避至 <= 30 次且收敛后保持 60 秒低频巡检
+    w_ranked = make_watcher()
+    ranked_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "mode_badge", side_effect=lambda _f: ranked_times.append(cur_sec[0]) or None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        w_ranked.update("match_start", frame, t0)
+        for step in range(3000):
+            cur_sec[0] = step * 0.3
+            w_ranked.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+    steady_gap = ranked_times[-1] - ranked_times[-2] if len(ranked_times) >= 2 else 0.0
+    out[f"15 分钟排位无圆标：mode_badge 退避收敛并保持 60 秒低频巡检（count={len(ranked_times)}, gap={steady_gap:.1f}s, last={ranked_times[-1]:.1f}s）"] = (
+        len(ranked_times) <= 30 and steady_gap >= 60.0 and ranked_times[-1] >= 840.0 and w_ranked.badge_votes == 0
+    )
+
+    # 场景 2：正常外卡对局 2 秒内双票锁定 随后停止轮询
+    w_wild = make_watcher()
+    wild_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "mode_badge", side_effect=lambda _f: wild_times.append(cur_sec[0]) or "wildcard"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        w_wild.update("match_start", frame, t0)
+        for step in range(100):
+            cur_sec[0] = step * 0.3
+            w_wild.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+    out[f"正常外卡对局：2 秒内完成 2 票锁定并停止轮询（times={wild_times}, mode={w_wild.badge_mode}, votes={w_wild.badge_votes}）"] = (
+        len(wild_times) == 2 and wild_times[-1] <= 2.0 and w_wild.badge_mode == "wildcard" and w_wild.badge_votes == 2
+    )
+
+    # 场景 3 开局遮挡超过 65 秒并在 120 秒后露出外卡圆标 仍由 60 秒低频巡检恢复双票锁定 新局重置恢复 1 秒探测
+    w_occluded = make_watcher()
+    occ_times = []
+    next_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        with mock.patch.object(
+            hud, "mode_badge",
+            side_effect=lambda _f: (occ_times.append(cur_sec[0]), "wildcard" if cur_sec[0] >= 120.0 else None)[1],
+        ):
+            w_occluded.update("match_start", frame, t0)
+            for step in range(800):
+                cur_sec[0] = step * 0.3
+                w_occluded.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+        occ_ok = (
+            w_occluded.badge_mode == "wildcard" and w_occluded.badge_votes == 2
+            and len(occ_times) >= 2 and occ_times[-2] >= 120.0 and (occ_times[-1] - occ_times[-2]) <= 1.5
+        )
+        # 结束本局并开启新局 验证退避与状态全部清零
+        t_next = t0 + timedelta(minutes=5)
+        w_occluded.update("eliminated", frame, t_next)
+        w_occluded.update("match_start", frame, t_next + timedelta(seconds=5))
+        with mock.patch.object(
+            hud, "mode_badge",
+            side_effect=lambda _f: (next_times.append(cur_sec[0]), "pubs")[1],
+        ):
+            for step in range(20):
+                cur_sec[0] = step * 0.3
+                w_occluded.update(None, frame, t_next + timedelta(seconds=10 + cur_sec[0]))
+        reset_ok = (
+            len(next_times) == 2 and next_times[-1] <= 2.0
+            and w_occluded.badge_mode == "pubs" and w_occluded.badge_votes == 2
+        )
+    out[f"开局遮挡 120 秒后低频巡检恢复确认与新局重置恢复 1 秒探测（occ={occ_times[-2:]}, next={next_times}, ok={(occ_ok, reset_ok)}）"] = (
+        occ_ok and reset_ok
+    )
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1735,6 +1915,8 @@ def main():
         **next_match_checks(),
         **deleted_match_guard_checks(),
         **stale_hud_handover_checks(),
+        **mate_slot_skip_and_backoff_checks(),
+        **mode_badge_backoff_and_converge_checks(),
         **panel_checks(),
         **hud_mode_checks(),
         f"大厅校准：只缺一局的 RP，用差值补上（{r['fill']}）": r["fill"] == (-45, "大厅校准"),
