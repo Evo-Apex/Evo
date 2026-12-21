@@ -51,7 +51,12 @@
         <a href="{{ fav_href }}"{% if favorites_only %} class="on" aria-current="page"{% endif %}>只看收藏</a>
       </div>
       {% endif %}
-      {% if items %}<button type="button" class="btn" id="rec-select-btn" aria-controls="rec-bulk-bar" hidden>批量删除</button>
+      {% if items %}
+      <div class="seg rec-view-switch" id="rec-view-switch" role="group" aria-label="录像视图" hidden>
+        <button type="button" class="rec-view-btn on" data-view="card" aria-pressed="true">卡片</button>
+        <button type="button" class="rec-view-btn" data-view="compact" aria-pressed="false">列表</button>
+      </div>
+      <button type="button" class="btn" id="rec-select-btn" aria-controls="rec-bulk-bar" hidden>批量删除</button>
       <button type="button" class="btn rec-range-btn" id="rec-range-btn" aria-label="按日期清理这一段录像" hidden>按日期清理…</button>{% endif %}
       <form method="post" action="{{ url_for('recordings.show') }}">
         <input type="hidden" name="token" value="{{ token }}">
@@ -192,9 +197,36 @@
                  data-size="{{ r.group_size }}" data-clips="{{ r.clips | length - r.edit_count }}" data-edits="{{ r.edit_count }}"
                  aria-label="{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}">
         </label>
-        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}" tabindex="-1" aria-hidden="true">
+        <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}"{% if r.black %} data-black="1"{% endif %} tabindex="-1" aria-hidden="true">
           <img src="{{ url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
                onerror="this.classList.add('missing')">
+          <div class="rec-data-cover{{ ' rec-data-cover-' ~ r.badge if r.badge }}" aria-hidden="true">
+            <div class="rec-dc-top">
+              {% if r.match %}
+              <span class="badge {{ r.badge }}">{{ '#' ~ r.match.placement if r.match.placement else '—' }}</span>
+              {% else %}
+              <span class="badge p-none">—</span>
+              {% endif %}
+              <span class="rec-dc-legend">{{ r.title }}</span>
+            </div>
+            <div class="rec-dc-metrics">
+              {% if r.match %}
+              <span class="rec-dc-stat"><span class="rec-dc-k">击杀</span><span class="rec-dc-v num">{{ r.match.kills if r.match.kills is not none else '—' }}</span></span>
+              <span class="rec-dc-stat"><span class="rec-dc-k">伤害</span><span class="rec-dc-v num">{{ '{:,}'.format(r.match.damage) if r.match.damage is not none else '—' }}</span></span>
+              {% else %}
+              <span class="rec-dc-stat"><span class="rec-dc-k">时长</span><span class="rec-dc-v num">{{ r.clock }}</span></span>
+              <span class="rec-dc-stat"><span class="rec-dc-k">{% if r.only_clips %}高光{% else %}事件{% endif %}</span><span class="rec-dc-v num">{{ (r.clips | length ~ ' 段') if r.only_clips else r.event_summary.total }}</span></span>
+              {% endif %}
+            </div>
+            <div class="rec-dc-meta">
+              {% if r.match and (r.match.mode or r.match.map) %}
+              <span class="rec-dc-place">{{ [r.match.mode, r.match.map] | select | join(' · ') }}</span>
+              {% else %}
+              <span class="rec-dc-place">{{ r.when }}</span>
+              {% endif %}
+              <span class="num">{% if r.clips %}高光 {{ r.clips | length }} 段{% else %}{{ r.event_summary.total }} 事件{% endif %}</span>
+            </div>
+          </div>
           <span class="rec-play" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"></path></svg>
           </span>
@@ -214,8 +246,9 @@
             {% else %}
             <span class="muted">没对上战绩</span>
             {% endif %}
+            <span class="rec-compact-clock num">{{ r.clock }}</span>
             {% if r.clips %}<span class="rec-events-count rec-clip-count">高光 <span class="num">{{ r.clips | length }}</span> 段</span>
-            {% else %}<span class="rec-events-count">{{ r.events | length }} 个事件</span>{% endif %}
+            {% else %}<span class="rec-events-count">{{ r.event_summary.total }} 个事件</span>{% endif %}
           </div>
         </div>
         <div class="rec-card-actions">
@@ -339,6 +372,33 @@
 </dialog>
 
 <script>
+  (function () {
+    var list = document.getElementById("rec-list");
+    var bar = document.getElementById("rec-view-switch");
+    if (!list || !bar) return;
+    var btns = Array.prototype.slice.call(bar.querySelectorAll(".rec-view-btn"));
+    function apply(mode) {
+      var compact = mode === "compact";
+      list.classList.toggle("rec-compact", compact);
+      btns.forEach(function (b) {
+        var on = b.dataset.view === (compact ? "compact" : "card");
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+    var saved = "card";
+    try { saved = localStorage.getItem("evo-rec-view") || "card"; } catch (e) {}
+    bar.hidden = false;
+    apply(saved);
+    btns.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var mode = b.dataset.view === "compact" ? "compact" : "card";
+        apply(mode);
+        try { localStorage.setItem("evo-rec-view", mode); } catch (e) {}
+      });
+    });
+  })();
+
   (function () {
     var list = document.getElementById("rec-list");
     var start = document.getElementById("rec-select-btn");
