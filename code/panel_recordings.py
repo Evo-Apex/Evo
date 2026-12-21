@@ -1173,7 +1173,7 @@ def waveform():
     if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
         abort(400)
     path = resolve(request.args.get("v"))
-    if path is None:
+    if path is None or not _video_visible_fast(path):
         abort(404)
     meta = highlights.read_meta(path)
     duration = (meta.get("duration") if isinstance(meta, dict) else None) or recorder.mp4_duration(path) or None
@@ -1191,7 +1191,7 @@ def waveform_cancel():
     if not re.fullmatch(r"[0-9a-f]{32}", request_id):
         abort(400)
     path = resolve(request.form.get("v"))
-    if path is not None:
+    if path is not None and _video_visible_fast(path):
         recording_waveform.cancel(path, request_id=request_id)
     return "", 204
 

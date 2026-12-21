@@ -672,12 +672,15 @@ console.log("JS_OK");
 
 def test_panel_integration(tmp):
     if sys.platform != "win32":
-        print("  ⏭ 跳过：面板依赖 Windows 系统接口，4 项路由测试只在 Windows 运行")
+        print("  ⏭ 跳过：面板依赖 Windows 系统接口，5 项路由测试只在 Windows 运行")
         return {}
 
+    import game_accounts
     import panel_app
     import panel_recordings
+    import platform_account
     import recorder
+    import recording_accounts
     import storage
 
     out = {}
@@ -761,6 +764,78 @@ def test_panel_integration(tmp):
             r_del = client.post("/recordings/delete", data={"token": token, "v": vid}, headers=headers)
             out["面板集成：删除录像同步清除对应本地波形缓存"] = (
                 exists_before and r_del.status_code in (302, 303) and not video.exists() and not cp.exists()
+            )
+
+            # 5) 多账号隔离：选中账号 B 时，账号 A 的录像波形与取消均按单文件快路径拒访，不扫全目录
+            id_a = platform_account.PlatformIdentity(
+                platform="steam",
+                identity_key=platform_account.hash_identity("steam", "76561198000090001"),
+                persona_hint="WfA",
+                source="test",
+            )
+            id_b = platform_account.PlatformIdentity(
+                platform="steam",
+                identity_key=platform_account.hash_identity("steam", "76561198000090002"),
+                persona_hint="WfB",
+                source="test",
+            )
+            conn = storage.connect(db)
+            try:
+                acct_a = game_accounts.resolve_platform_account(conn, id_a, player_name="WfA")
+                acct_b = game_accounts.resolve_platform_account(conn, id_b, player_name="WfB")
+                storage.insert_match(conn, {
+                    "started_at": "2026-12-14 13:00:00", "ended_at": "2026-12-14 13:05:00",
+                    "player_name": "WfA", "account_id": acct_a, "mode": "ranked",
+                    "map": "世界边缘", "legend": "恶灵", "placement": 1, "kills": 3, "damage": 900,
+                })
+                storage.insert_match(conn, {
+                    "started_at": "2026-12-14 14:00:00", "ended_at": "2026-12-14 14:05:00",
+                    "player_name": "WfB", "account_id": acct_b, "mode": "ranked",
+                    "map": "奥林匹斯", "legend": "寻血猎犬", "placement": 4, "kills": 2, "damage": 600,
+                })
+            finally:
+                conn.close()
+            meta_a = recording_accounts.build_account_meta(acct_a, identity=id_a, player_name="WfA", db_name=db.name)
+            meta_b = recording_accounts.build_account_meta(acct_b, identity=id_b, player_name="WfB", db_name=db.name)
+            vid_a_path = month / "2026-12-14_130000_排位_恶灵.mp4"
+            vid_b_path = month / "2026-12-14_140000_排位_恶灵.mp4"
+            for vp, m_acct in ((vid_a_path, meta_a), (vid_b_path, meta_b)):
+                vp.write_bytes(b"\x00" * 4096)
+                vp.with_suffix(".json").write_text(json.dumps({
+                    "version": 1, "video": vp.name, "started": "2026-12-14T13:00:00",
+                    "duration": 120.0, "match": {"legend": "恶灵", "account": m_acct},
+                    "events": [], "outages": [],
+                }, ensure_ascii=False), encoding="utf-8")
+            vid_a = f"2026-12/{vid_a_path.stem}"
+            vid_b = f"2026-12/{vid_b_path.stem}"
+            recording_accounts._clear_video_owner_cache()
+            client.post("/account", data={"token": token, "account": str(acct_b), "next": "/recordings"}, headers=headers)
+            with mock.patch.object(panel_recordings, "entries", side_effect=AssertionError("不应全目录扫描")), \
+                    mock.patch.object(
+                        recording_waveform, "get_waveform",
+                        return_value={"ok": True, "step": 0.05, "duration": 120.0, "peaks": fake_peaks, "cached": False},
+                    ) as get_wf_iso, \
+                    mock.patch.object(recording_waveform, "cancel", return_value=True) as cancel_iso:
+                r_other = client.get(f"/recordings/waveform?v={vid_a}&t={token}&request_id={request_id}", headers=headers)
+                r_own = client.get(f"/recordings/waveform?v={vid_b}&t={token}&request_id={request_id}", headers=headers)
+                r_cancel_other = client.post(
+                    "/recordings/waveform/cancel",
+                    data={"token": token, "v": vid_a, "request_id": request_id},
+                    headers=headers,
+                )
+                r_cancel_own = client.post(
+                    "/recordings/waveform/cancel",
+                    data={"token": token, "v": vid_b, "request_id": request_id},
+                    headers=headers,
+                )
+            out["面板集成：波形与取消接口遵循多账号可见性隔离（走单文件快路径）"] = (
+                r_other.status_code == 404
+                and r_own.status_code == 200
+                and get_wf_iso.call_count == 1
+                and get_wf_iso.call_args.args[0] == vid_b_path.resolve()
+                and r_cancel_other.status_code == 204
+                and r_cancel_own.status_code == 204
+                and cancel_iso.call_args_list == [mock.call(vid_b_path.resolve(), request_id=request_id)]
             )
     finally:
         panel_app.app.config["DB"] = prev_db
