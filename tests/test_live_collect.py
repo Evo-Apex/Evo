@@ -310,7 +310,7 @@ def collect_hotpath_checks():
                               return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
             mock.patch.object(live_collect.Hud, "own_legend",
                               lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
-            mock.patch.object(live_collect.Hud, "mate_legends", return_value=[None, None]), \
+            mock.patch.object(live_collect.Hud, "mate_legend", return_value=None), \
             mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
             mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
             mock.patch.object(live_collect.Hud, "mode_badge", return_value=None), \
