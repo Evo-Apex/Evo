@@ -512,7 +512,7 @@
       clearAutoCollapse();
       var poolOpen = document.getElementById("pool-open");
       if (!autoSeconds || collapsed() || document.hidden || side.matches(":hover") ||
-          (keyboardFocus && side.contains(document.activeElement)) ||
+          ((keyboardFocus || document.activeElement.matches(".pad-focus")) && side.contains(document.activeElement)) ||
           document.getElementById("usage-open").getAttribute("aria-expanded") === "true" ||
           (poolOpen && poolOpen.getAttribute("aria-expanded") === "true")) return;
       autoTimer = setTimeout(function () { hideTip(); setCollapsed(true); }, autoSeconds * 1000);
@@ -857,6 +857,7 @@
   })();
 </script>
 {% if in_app %}
+<script defer src="{{ url_for('static', filename='gamepad.js') }}"></script>
 <script>
   // Evo 窗口的标题栏按钮、拖动、改大小：交给 app_window.py 里的 WindowApi
   (function () {

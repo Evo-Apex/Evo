@@ -127,6 +127,15 @@ a { color: inherit; text-decoration: none; }
 /* 只让标题栏下面的内容滚动（滚动条不会压到标题栏上），隐藏原生竖向滚动条以免占位和遮挡右侧缩放边 */
 .in-app body { position: fixed; top: 34px; left: 0; right: 0; bottom: 0; overflow-y: auto; scrollbar-width: none; user-select: none; }
 .in-app body::-webkit-scrollbar { display: none; }
+
+/* 手柄选区沿用主题色。内描边避免被侧栏或弹窗的滚动边界裁掉。 */
+html body .pad-focus:focus { outline: 3px solid var(--accent); outline-offset: -3px; }
+html body :is(.peek-card:has(.peek-more.pad-focus), tr:has(.map-match-link.pad-focus)) {
+  outline: 3px solid var(--accent); outline-offset: -3px;
+}
+html body :is(.peek-more, .map-match-link).pad-focus:focus { outline: none; }
+.dialog.pad-options { padding: 12px; width: min(360px, 90vw); }
+.pad-options .btn { display: flex; width: 100%; min-height: 40px; margin: 4px 0; }
 .in-app input, .in-app select, .in-app .setting-path { user-select: text; }
 .titlebar { position: fixed; top: 0; left: 0; right: 0; height: 34px; display: flex; align-items: stretch;
   background: var(--titlebar-bg); border-bottom: 1px solid var(--border); z-index: 1000; }

@@ -59,6 +59,10 @@ def main():
     client = panel_app.app.test_client()
 
     pages = {url: client.get(url).get_data(as_text=True) for url in PAGES}
+    desktop = client.get("/", headers={"User-Agent": "EvoApp/test"}).get_data(as_text=True)
+    out["手柄脚本只在 Evo 桌面窗口加载"] = (
+        "/static/gamepad.js" in desktop and all("/static/gamepad.js" not in html for html in pages.values())
+        and client.get("/static/gamepad.js").status_code == 200)
     sides = {url: side_of(html) for url, html in pages.items()}
     out["每一页都有侧边栏：标志、导航、Evo 占用、展开 / 收起按钮"] = all(
         'class="brand"' in s and '<nav class="nav"' in s and 'id="usage-top"' in s and 'id="side-toggle"' in s
