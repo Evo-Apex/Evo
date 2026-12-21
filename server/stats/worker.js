@@ -390,7 +390,7 @@ async function remove(body, env) {
 // 定时任务每小时只读这一小时收到的局（received_at 有索引）和这些局所在的那几行（catchUp）：重发的局换掉旧的那一项，那一天的
 // 部分和减去这名玩家原来的、加上新的（都是整数，加减没有误差）。每天第一次运行时把各天的部分和加起来，得到"全部 / 近 7 天 /
 // 本赛季"（assemble）：每一项的算法和原来的 SQL 一样，结果一模一样（2026-11-19 用线上数据的副本核对过，见 docs/底座.md"匿名统计"）。
-// 每天还挑一天从 matches 从头重算、和存着的比（verifyDay），对不上就换成重算的、记在状态里：万一增量算漏了什么，也会自己纠正。
+// 每天还挑一天从 matches 从头重算、和存着的比（verifyDay），对不上就加进要重建的日子、记在状态里：万一增量算漏了什么，也会自己纠正。
 // 第一次、DAYS_VERSION 改了时从头重建（rebuildDays，每小时建 REBUILD_DAYS 天，建完以前照旧给上一次的汇总）；
 // /v1/delete 删了数据时只重建这个编号打过的那几天
 // 汇总格式版本须与客户端 global_stats.FORMAT 一致。
@@ -401,10 +401,19 @@ const DAYS_STATE = "v1_days";  // summary 表里记增量算到哪了的那一�
 const DAYS_DIRTY = "v1_dirty";  // /v1/delete 删过数据：body 是要重建的日子（JSON 数组），下一个小时重建
 const DAYS_VERSION = 2;  // summary_pairs、summary_days 的格式或者算法改了就加 1：部署以后下一个小时从头重建（2：分出外卡、其他，2026-11-28）
 const OVERLAP = 10 * 60 * 1000;  // 每次往前多读 10 分钟收到的局，和正在写进来的请求错开（同一局再算一遍，结果不变）
-// 一次最多读这么多新收到的局（Evo 出新版本、大家重发旧局时会多），剩下的下一个小时接着读，读完才出汇总。
-// 一个请求的局收到时间都一样（最多 100 局），所以每次都能往前读
+// 一次别带太多（2026-12-21）：D1 一次调用（一句查询或一个 batch，参数加返回值）最多 32 MiB，中文 JSON 一个字符约 2.3 字节，
+// 约 1400 万个字符就到了；一个 Worker 实例的内存最多 128 MB，还要分给同时进来的上传、下载。一天的部分和到 12 月约 120 万个
+// 字符（每名玩家一份，一天五六千人）。原来增量时把一批新局所在的几天（一批 1 万局常散在十几天里）放进一次写入、出汇总时
+// 一次读回所有日子：12-10 以后都超了 32 MiB（线上报 "Serialized RPC arguments or return values are limited to 32MiB"，
+// 增量那次 3641 万字节），定时任务每次都在这里失败、什么都没存，汇总停了 11 天。现在每一步都一天一天地做、做完就扔，
+// 每次和 D1 来回不超过 CALL_CHARS 个字符，内存也只和一天有关、和多少天无关
+const CALL_CHARS = 4 * 1024 * 1024;
+// 一批最多读这么多新收到的局（Evo 出新版本、大家重发旧局时会多），一次运行最多读 CATCH_UP_BATCHES 批，
+// 剩下的下一个小时接着读，读完才出汇总。一个请求的局收到时间都一样（最多 100 局），所以每批都能往前读
 const MAX_CHANGED = 10000;
-const REBUILD_DAYS = 4;  // 重建时每小时建几天（一天约 5 千局；建的这一次不做别的，免得一次算太久）
+const CATCH_UP_BATCHES = 8;  // 平时一小时只有几千局，一批就读完；积压时（比如汇总停过）一小时追 8 万局，一批的 CPU 约 1 秒
+const REBUILD_DAYS = 4;  // 重建时每小时建几天（12 月一天 7–9 万局；建的这一次不做别的，免得一次算太久）
+const PAGE_ROWS = 20000;  // 从 matches 从头算一天（重建、核对）时一次读这么多局（约 300 万个字符）：按编号排好读，读完一名玩家的局就算掉
 const VERIFY_HOUR = 12;  // 每天 UTC 几点以后核对（和出汇总错开，每次运行算的东西少一些）
 const PARAM_SIZE = 500 * 1024;  // 一句 SQL 带的 JSON 最长多少（写 summary_pairs 时分成几句）
 const RECENT_DAYS = 7;
@@ -602,13 +611,37 @@ function putPair(day, id, before, after) {
   else delete day.t[id];
 }
 
-// 从 matches 里一天的局从头算：{pairs: {编号: {k: snapshot}}, body: 那一天的部分和}
-function buildDay(rows) {
-  const pairs = {};
-  for (const r of rows) (pairs[r.id] ??= {})[r.k] = snapshot(r);
+// 从 matches 里一天的局从头算，返回那一天的部分和。按编号排好、一页一页地读（PAGE_ROWS 局），读完一名玩家的局就算进去，
+// 不把一整天的局都留在内存里（12 月一天 9 万局）。onPage(这一页读完了的玩家 [[编号, {k: snapshot}], ...])：拿去写 summary_pairs。
+// 钉住 matches_day 索引：按 day 找到这一天的局再排序（每页都排一遍，读的行数 = 这一天的局数 × 页数）；不钉的话，
+// SQLite 也可能顺着主键 (id, k) 去扫整张表（2026-12-21 线上 EXPLAIN 看过，现在两种写法都走 matches_day）
+async function buildDay(db, day, onPage) {
   const body = emptyDay();
-  for (const [id, games] of Object.entries(pairs)) putPair(body, id, null, pairParts(games));
-  return { pairs, body };
+  let id = "";
+  let k = "";
+  let cur = null;
+  let games = {};
+  for (;;) {
+    const rows = (await db.prepare(
+      `SELECT ${GAME_COLUMNS} FROM matches INDEXED BY matches_day
+       WHERE day IS ?1 AND (id > ?2 OR (id = ?2 AND k > ?3)) ORDER BY id, k LIMIT ?4`,
+    ).bind(day === "" ? null : day, id, k, PAGE_ROWS).all()).results;
+    const end = rows.length < PAGE_ROWS;
+    const done = [];
+    for (const r of rows) {
+      if (r.id !== cur) {
+        if (cur !== null) done.push([cur, games]);
+        cur = r.id;
+        games = {};
+      }
+      games[r.k] = snapshot(r);
+    }
+    if (end && cur !== null) done.push([cur, games]);  // 最后一名玩家：没有下一页了，他的局都读到了
+    for (const [who, g] of done) putPair(body, who, null, pairParts(g));
+    if (onPage && done.length) await onPage(done);
+    if (end) return body;
+    ({ id, k } = rows.at(-1));  // 下一页从这一局后面接着读（同一名玩家的局可能跨两页，读全了才算他的）
+  }
 }
 
 const isEmptyDay = (body) => !Object.keys(body.g).length && !Object.keys(body.p).length && !Object.keys(body.t).length;
@@ -630,14 +663,15 @@ function compareNames(a, b) {
   return 0;
 }
 
-// 各天的部分和（Map 日期 → body，没有日期的局是 ""）→ 全体玩家的汇总
-function assemble(days, now) {
+// 各天的部分和（没有日期的局是 ""）→ 全体玩家的汇总：add(日期, body) 一天一天地加（加完那一天的 body 就可以扔了，
+// 不用把所有日子同时放在内存里），finish() 出汇总。加的先后不影响结果（都是整数相加，最后都排好序）
+function assembler(now) {
   const today = Date.parse(now.toISOString().slice(0, 10) + "T00:00:00Z");
   const recentFrom = new Date(today - (RECENT_DAYS - 1) * 86400000).toISOString().slice(0, 10);
   // 先把"近 7 天、本赛季"两个标记一样的日子加在一起（它们算进的汇总份数一样），再分到各份汇总里，少做很多遍加法
   const classes = new Map();  // "近 7 天|本赛季" → {recent, season, g: {模式|段位组: 全体的}, p: {模式|段位组: {编号: 这名玩家的}}}
   const latestTier = {};  // 编号 → [最近一局排位的日期, 那天的段位]
-  for (const [day, body] of days) {
+  const add = (day, body) => {
     // 和原来 SQL 里的 day >= ? 一样：没有日期的局两样都是 NULL（只算进"全部"）
     const recent = day === "" ? null : day >= recentFrom ? 1 : 0;
     const season = day === "" ? null : day >= SEASON.from ? 1 : 0;
@@ -660,13 +694,19 @@ function assemble(days, now) {
         if (list.length && (!latestTier[id] || day > latestTier[id][0])) latestTier[id] = [day, list];
       }
     }
-  }
+  };
+  return { add, finish: () => finishSummary(classes, latestTier, recentFrom, now) };
+}
+
+function finishSummary(classes, latestTier, recentFrom, now) {
   // 每份汇总的和（数组，各位见 LEGEND_FIELDS 等）；组合多记一个 order：原来 SQL 出来的先后（见 G_ORDER）
   const legends = emptySlices();
   const combos = emptySlices();
   const weapons = emptySlices();
-  const people = emptySlices();
   const weaponGames = {};
+  // 每名玩家的场均：哪些（"近 7 天|本赛季"那一类, 模式|段位组）算进哪份汇总。一份一份地合（peopleOf），合完这一份算好就扔，
+  // 不同时留 21 份（一名玩家会算进十来份，同时留着要多占好几十 MB，2026-12-21）
+  const sources = Object.fromEntries(Object.keys(legends).map((key) => [key, []]));
   for (const C of classes.values()) {
     for (const mg of new Set([...Object.keys(C.g), ...Object.keys(C.p)])) {
       const [m, g] = mg.split("|");
@@ -674,6 +714,7 @@ function assemble(days, now) {
       const G = C.g[mg];
       const P = C.p[mg] ?? {};
       for (const key of sliceKeys({ m, g: g || null, recent: C.recent, season: C.season })) {
+        sources[key].push(P);
         if (G) {
           mergeVectors(legends[key], G.l);
           mergeVectors(weapons[key], G.w);
@@ -690,14 +731,21 @@ function assemble(days, now) {
             }
           }
         }
-        for (const [id, Q] of Object.entries(P)) mergePerson(people[key], id, Q);
       }
     }
   }
+  // 这一份汇总里每名玩家的和 {编号: {s, l}}：只有一处来源时直接用它（下面只读不改），几处时合成一份新的
+  const peopleOf = (key) => {
+    if (sources[key].length === 1) return sources[key][0];
+    const out = {};
+    for (const P of sources[key]) for (const [id, Q] of Object.entries(P)) mergePerson(out, id, Q);
+    return out;
+  };
 
   // 下面每一项的算法和原来一样（原来是带名字的一行，现在是数组：n = v[0]……见 LEGEND_FIELDS 等）
   const slices = {};
   for (const key of Object.keys(legends)) {
+    const people = peopleOf(key);
     // 名单外的传奇、带名单外传奇的组合不列（见 KNOWN_LEGENDS）；选用率、选取率的分母也不算它们，真传奇的数字不受影响
     for (const name of Object.keys(legends[key])) if (!KNOWN_LEGENDS.has(name)) delete legends[key][name];
     for (const names of Object.keys(combos[key])) {
@@ -705,7 +753,7 @@ function assemble(days, now) {
     }
     const picks = Object.values(legends[key]).reduce((sum, l) => sum + l[0], 0);
     const squads = Object.values(combos[key]).reduce((sum, c) => sum + c[0], 0);
-    const ids = Object.values(people[key]).map((p) => p.s);
+    const ids = Object.values(people).map((p) => p.s);
     const held = Object.values(weapons[key]).reduce((sum, w) => sum + w[1], 0);
     // 组合：局数多的在前，一样多时场均名次小的在前，再一样时照原来 SQL 出来的先后（order、再按名字）
     const comboList = Object.entries(combos[key]).map(([names, c]) => [names, c, ratio(c[2], c[1], 2)]);
@@ -732,7 +780,7 @@ function assemble(days, now) {
         top5: points(ids.filter((p) => enough(p[1])).map((p) => p[4] / p[1]), 4),
         kp: points(ids.filter((p) => enough(p[11]) && p[13] > 0).map((p) => Math.min(1, p[12] / p[13])), 4),
         // 英雄池：每个编号用了几个传奇（局数占 POOL_SHARE 以上的），局数太少的编号不算
-        pool: points(Object.values(people[key]).map((p) => Object.values(p.l))
+        pool: points(Object.values(people).map((p) => Object.values(p.l))
           .filter((ns) => enough(ns.reduce((a, b) => a + b, 0)))
           .map((ns) => {
             const total = ns.reduce((a, b) => a + b, 0);
@@ -783,11 +831,6 @@ function saveDay(db, day, body) {
       .bind(day, JSON.stringify(body));
 }
 
-// matches 里一天的局（没有日期的局是 ""）：用 day 的索引，只读那一天的行
-function dayRows(db, day) {
-  return db.prepare(`SELECT ${GAME_COLUMNS} FROM matches WHERE day IS ?1`).bind(day === "" ? null : day);
-}
-
 // 写 summary_pairs：[[日期, 编号, {k: snapshot}], ...]，几百行合成一句（一句带的 JSON 不超过 PARAM_SIZE）
 function savePairs(db, rows) {
   const out = [];
@@ -813,25 +856,24 @@ function savePairs(db, rows) {
   return out;
 }
 
-// 从 matches 重建一天：summary_pairs 里那一天的整个换掉、summary_days 那一行换掉（返回要写的几句）
-function replaceDay(db, day, rows) {
-  const { pairs, body } = buildDay(rows);
-  return [db.prepare("DELETE FROM summary_pairs WHERE day = ?").bind(day),
-          ...savePairs(db, Object.entries(pairs).map(([id, games]) => [day, id, games])), saveDay(db, day, body)];
+// 从 matches 重建一天：summary_pairs 里那一天的整个换掉（一页一页地写）、summary_days 那一行换掉。
+// 中途停了的话，这一天还在 state.todo 里（建完才从里面拿掉），下次从头再建；有要建的日子时不增量、不出汇总（见 refreshSummary）
+async function replaceDay(db, day) {
+  await db.prepare("DELETE FROM summary_pairs WHERE day = ?").bind(day).run();
+  const body = await buildDay(db, day, (done) => db.batch(savePairs(db, done.map(([id, games]) => [day, id, games]))));
+  await saveDay(db, day, body).run();
 }
 
-// 读 summary_pairs 里这几名玩家这几天的行：[[日期, 编号], ...] → Map("日期\t编号" → {k: snapshot})。按主键一行一行找
+// 读 summary_pairs 里这几名玩家这几天的行：[[日期, 编号], ...] → Map("日期\t编号" → {k: snapshot})。按主键一行一行找；
+// 500 名玩家一次（一次带回的数据不会太多，见 CALL_CHARS）
 async function loadPairs(db, keys) {
-  const reads = [];
+  const out = new Map();
   for (let i = 0; i < keys.length; i += 500) {
-    reads.push(db.prepare(
+    const rows = (await db.prepare(
       `SELECT p.day, p.id, p.games FROM json_each(?1) AS j CROSS JOIN summary_pairs AS p
        ON p.day = json_extract(j.value, '$[0]') AND p.id = json_extract(j.value, '$[1]')`,
-    ).bind(JSON.stringify(keys.slice(i, i + 500))));
-  }
-  const out = new Map();
-  if (reads.length) {
-    for (const r of await db.batch(reads)) for (const row of r.results) out.set(`${row.day}\t${row.id}`, JSON.parse(row.games));
+    ).bind(JSON.stringify(keys.slice(i, i + 500))).all()).results;
+    for (const row of rows) out.set(`${row.day}\t${row.id}`, JSON.parse(row.games));
   }
   return out;
 }
@@ -860,16 +902,17 @@ async function startRebuild(db, now) {
   return state;
 }
 
-// 重建 state.todo 里前 n 天
+// 重建 state.todo 里前 n 天：一天一天地建，建完一天就从 todo 里拿掉、存一次状态
 async function rebuildDays(db, state, n, now) {
-  const todo = state.todo.slice(0, n);
-  const results = await db.batch(todo.map((day) => dayRows(db, day)));
-  state.todo = state.todo.slice(todo.length);
-  await db.batch([...todo.flatMap((day, i) => replaceDay(db, day, results[i].results)), saveState(db, state, now)]);
+  for (const day of state.todo.slice(0, n)) {
+    await replaceDay(db, day);
+    state.todo = state.todo.slice(1);
+    await saveState(db, state, now).run();
+  }
 }
 
-// 增量：读上次以后收到的局（往前多读 OVERLAP；上次没读完时从停下的地方接着读，一次最多 MAX_CHANGED 局），
-// 换掉 summary_pairs 里这几名玩家这几天的，更新那几天的部分和。received_at 有索引，只读这几行
+// 增量：读上次以后收到的一批局（往前多读 OVERLAP；上次没读完时从停下的地方接着读，一批最多 MAX_CHANGED 局），
+// 按日子分好，一天一天地换掉 summary_pairs 里这几名玩家的、更新那一天的部分和。received_at 有索引，只读这几行
 async function catchUp(db, state, now) {
   const before = JSON.stringify(state);
   const since = state.more || !state.mark ? state.mark : new Date(Date.parse(state.mark) - OVERLAP).toISOString();
@@ -877,34 +920,58 @@ async function catchUp(db, state, now) {
     `SELECT ${GAME_COLUMNS}, received_at FROM matches WHERE received_at >= ?1 ORDER BY received_at LIMIT ?2`,
   ).bind(since, MAX_CHANGED).all()).results;
   state.more = changed.length === MAX_CHANGED;
-  const last = changed[changed.length - 1]?.received_at ?? "";
+  const last = changed.at(-1)?.received_at ?? "";
   if (last > state.mark) state.mark = last;
-  const groups = new Map();  // "日期\t编号" → {day, id, games: 新收到的局 {k: snapshot}}
+  const byDay = new Map();  // 日期 → Map(编号 → 新收到的局 {k: snapshot})
   for (const r of changed) {
     const day = r.day ?? "";
-    const key = `${day}\t${r.id}`;
-    if (!groups.has(key)) groups.set(key, { day, id: r.id, games: {} });
-    groups.get(key).games[r.k] = snapshot(r);
+    if (!byDay.has(day)) byDay.set(day, new Map());
+    const people = byDay.get(day);
+    if (!people.has(r.id)) people.set(r.id, {});
+    people.get(r.id)[r.k] = snapshot(r);
   }
-  const old = await loadPairs(db, [...groups.values()].map((g) => [g.day, g.id]));
-  const changes = [...groups].filter(([key, g]) => {
-    const stored = old.get(key);
-    return !stored || !Object.entries(g.games).every(([k, s]) => same(stored[k], s));  // 和存着的一样（重发了没改的局）就不用动
-  });
-  const days = await loadDays(db, [...new Set(changes.map(([, g]) => g.day))]);
-  const pairs = [];
-  for (const [key, g] of changes) {
-    const stored = old.get(key) ?? null;
-    const after = { ...stored, ...g.games };
-    if (!days.has(g.day)) days.set(g.day, emptyDay());
-    putPair(days.get(g.day), g.id, stored && pairParts(stored), pairParts(after));
-    pairs.push([g.day, g.id, after]);
+  let wrote = false;
+  for (const [day, people] of byDay) {
+    if (await catchUpDay(db, day, people)) wrote = true;
+    byDay.delete(day);  // 这一天做完了，不再留着
   }
-  if (!pairs.length && JSON.stringify(state) === before) return;
-  await db.batch([...savePairs(db, pairs), ...[...days].map(([day, body]) => saveDay(db, day, body)), saveState(db, state, now)]);
+  if (!wrote && JSON.stringify(state) === before) return;
+  // 状态最后才存：中途停了的话下次再读这一批，已经写好的那几天和存着的一样，不会算两遍
+  await saveState(db, state, now).run();
 }
 
-// 核对：两天以前的日子轮着挑一天（最近两天一直在变），从 matches 从头算，和增量算出来的比；对不上就换成重算的
+// 增量里的一天：换掉这几名玩家这一天的 summary_pairs，那一天的部分和减去他们原来的、加上新的。这几名玩家的行和
+// 到这时为止的部分和在一个事务里写，对得上（下次再读到同样的局，和存着的一样就跳过）。同一天改了的人多（大家重发旧局）时
+// 分几个事务写，每次带的玩家的行不超过 CALL_CHARS 的一半（另一半留给那一天的部分和）。返回写了没有
+async function catchUpDay(db, day, people) {
+  const old = await loadPairs(db, [...people.keys()].map((id) => [day, id]));
+  // 和存着的一样（重发了没改的局）就不用动
+  const changes = [...people].filter(([id, games]) => {
+    const stored = old.get(`${day}\t${id}`);
+    return !stored || !Object.entries(games).every(([k, s]) => same(stored[k], s));
+  });
+  if (!changes.length) return false;
+  const body = (await loadDays(db, [day])).get(day) ?? emptyDay();
+  let pairs = [];
+  let chars = 0;
+  for (const [id, games] of changes) {
+    const stored = old.get(`${day}\t${id}`) ?? null;
+    const after = { ...stored, ...games };
+    putPair(body, id, stored && pairParts(stored), pairParts(after));
+    pairs.push([day, id, after]);
+    chars += JSON.stringify(after).length;
+    if (chars > CALL_CHARS / 2) {
+      await db.batch([...savePairs(db, pairs), saveDay(db, day, body)]);
+      pairs = [];
+      chars = 0;
+    }
+  }
+  if (pairs.length) await db.batch([...savePairs(db, pairs), saveDay(db, day, body)]);
+  return true;
+}
+
+// 核对：两天以前的日子轮着挑一天（最近两天一直在变），从 matches 从头算，和增量算出来的比；对不上就加进要重建的日子，
+// 下一个小时重建（和删除数据一样，建好以前不增量、不出汇总）
 async function verifyDay(db, state, now) {
   const today = now.toISOString().slice(0, 10);
   const until = new Date(Date.parse(today) - 2 * 86400000).toISOString().slice(0, 10);
@@ -913,16 +980,34 @@ async function verifyDay(db, state, now) {
     ?? (await db.prepare(next).bind("\u0000", until).first())?.day  // 轮完一遍：从头（没有日期的 "" 也在内）
     ?? (await db.prepare("SELECT day FROM summary_days WHERE day = ''").first())?.day;
   state.verified = today;
-  const writes = [];
   if (pick !== undefined) {
-    const [rows, stored] = await db.batch([dayRows(db, pick), db.prepare("SELECT body FROM summary_days WHERE day = ?").bind(pick)]);
-    if (!same(buildDay(rows.results).body, JSON.parse(stored.results[0]?.body ?? "null") ?? emptyDay())) {
+    const stored = (await loadDays(db, [pick])).get(pick) ?? emptyDay();
+    if (!same(await buildDay(db, pick), stored)) {
       state.fixed += 1;
-      writes.push(...replaceDay(db, pick, rows.results));
+      state.todo = [...new Set([...state.todo, pick])];
     }
     state.checked = pick;
   }
-  await db.batch([...writes, saveState(db, state, now)]);
+  await saveState(db, state, now).run();
+}
+
+// 读 summary_days 里所有日子、出汇总：先只看每天多大，一次读进不超过 CALL_CHARS 个字符的几天，加进总数就扔
+async function assembleAll(db, now) {
+  const sum = assembler(now);
+  const sizes = (await db.prepare("SELECT day, length(body) AS size FROM summary_days ORDER BY day").all()).results;
+  for (let i = 0; i < sizes.length;) {
+    const days = [];
+    let bytes = 0;
+    while (i < sizes.length && (!days.length || bytes + sizes[i].size <= CALL_CHARS)) {
+      days.push(sizes[i].day);
+      bytes += sizes[i].size;
+      i += 1;
+    }
+    const rows = (await db.prepare("SELECT day, body FROM summary_days WHERE day IN (SELECT value FROM json_each(?1))")
+      .bind(JSON.stringify(days)).all()).results;
+    for (const r of rows) sum.add(r.day, JSON.parse(r.body));
+  }
+  return sum.finish();
 }
 
 // 定时任务（每小时）、还没算过时的 GET /v1/summary 叫它。force：一次做完（不分几个小时）、不管今天出过没有。
@@ -949,17 +1034,18 @@ async function refreshSummary(env, force) {
     await rebuildDays(db, state, force ? state.todo.length : REBUILD_DAYS, now);
     if (!force) return null;  // 这一次只重建；建完以后下一个小时接着增量读、出汇总
   }
+  let batches = 0;
   do {
     await catchUp(db, state, now);
-  } while (force && state.more);
+    batches += 1;
+  } while (state.more && (force || batches < CATCH_UP_BATCHES));
   if (state.more) return null;  // 新收到的局没读完：下一个小时接着读，读完再出汇总
   if (!force && head[SUMMARY_NAME]?.made_at.slice(0, 10) === today) {
     if (now.getUTCHours() >= VERIFY_HOUR && state.verified !== today) await verifyDay(db, state, now);
     return null;
   }
   // 每天第一次：各天的部分和加起来，出汇总
-  const rows = (await db.prepare("SELECT day, body FROM summary_days").all()).results;
-  const made = JSON.stringify(assemble(new Map(rows.map((r) => [r.day, JSON.parse(r.body)])), now));
+  const made = JSON.stringify(await assembleAll(db, now));
   await saveRow(db, SUMMARY_NAME, made, now.toISOString(), state.mark || null).run();
   return made;
 }
