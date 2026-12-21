@@ -146,7 +146,7 @@ while ((state(db)?.todo.length ?? 1) > 0 && runs < 20) {
   if (state(db).todo.length) check(JSON.parse(db.rows("SELECT body FROM summary WHERE name = 'v1'")[0].body).old, `重建第 ${runs} 次：还有 ${state(db).todo.length} 天没建，汇总照旧是原来的`);
   fakeNow += 3600 * 1000;
 }
-check(runs === Math.ceil(DAYS.length / 4), `一共 ${DAYS.length} 天（含没有日期的），每小时建 4 天，${runs} 次建完`);
+check(runs === Math.ceil(DAYS.length / 8), `一共 ${DAYS.length} 天（含没有日期的），每小时建 8 天，${runs} 次建完`);
 await cron(env);
 check(summaryOf(db) === (await reference()), "建完的下一个小时出汇总：和从头建的一字不差");
 const madeAt = db.rows("SELECT made_at FROM summary WHERE name = 'v1'")[0].made_at;
@@ -201,7 +201,8 @@ const goneDays = db.rows("SELECT DISTINCT day FROM summary_pairs WHERE id = ?", 
 await worker.fetch(new Request("https://stats.test/v1/delete", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ id: gone }) }), env, {});
 for (const key of [...games.keys()]) if (key.startsWith(gone)) games.delete(key);
-check(!db.rows("SELECT 1 FROM summary_pairs WHERE id = ?", gone).length, "删除时马上从 summary_pairs 删掉这个编号");
+check(!db.rows("SELECT 1 FROM summary_pairs WHERE id = ? UNION ALL SELECT 1 FROM summary_people WHERE id = ?", gone, gone).length,
+      "删除时马上从 summary_pairs、summary_people 删掉这个编号");
 fakeNow = RealDate.parse("2026-11-20T01:07:00Z");
 runs = 0;
 do {
@@ -209,19 +210,21 @@ do {
   runs += 1;
   fakeNow += 3600 * 1000;
 } while (state(db).todo.length && runs < 10);
-check(runs === Math.ceil(goneDays / 4), `只重建这个编号打过的 ${goneDays} 天（${runs} 次）`);
-check(!db.rows("SELECT 1 FROM summary_days WHERE instr(body, ?) > 0", gone).length && !db.rows("SELECT 1 FROM summary WHERE name = 'v1_dirty'").length,
-      "各天的部分和里也没有这个编号了，删除标记清掉了");
+check(runs === Math.ceil(goneDays / 8), `只重建这个编号打过的 ${goneDays} 天（${runs} 次）`);
+check(!db.rows("SELECT 1 FROM summary_days WHERE instr(body, ?) > 0", gone).length
+      && !db.rows("SELECT 1 FROM summary_people WHERE id = ?", gone).length && !db.rows("SELECT 1 FROM summary WHERE name = 'v1_dirty'").length,
+      "各天的部分和、每名玩家的部分和里也没有这个编号了，删除标记清掉了");
 db.db.prepare("DELETE FROM summary WHERE name = 'v1'").run();  // 让下一次 GET 现出一次
 const after = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), env, {})).text()), made_at: null });
 check(after === (await reference()), "删除以后的汇总和从头建的一字不差");
 
-// ---------- 核对：某天的部分和被改错，UTC 12 点以后那一次发现并换掉 ----------
+// ---------- 核对：某天的部分和被改错，UTC 12 点以后那一次发现，下一个小时重建 ----------
 const day = "2026-11-12";
-const body = JSON.parse(db.rows("SELECT body FROM summary_days WHERE day = ?", day)[0].body);
-const someone = Object.keys(body.p)[0];
-Object.values(body.p[someone])[0].s[1] += 2;
-db.db.prepare("UPDATE summary_days SET body = ? WHERE day = ?").run(JSON.stringify(body), day);
+const wrong = db.rows("SELECT id, body FROM summary_people WHERE day = ? ORDER BY id LIMIT 1", day)[0];
+const someone = wrong.id;
+const body = JSON.parse(wrong.body);
+Object.values(body.p)[0].s[1] += 2;  // 改错一名玩家那天的数
+db.db.prepare("UPDATE summary_people SET body = ? WHERE day = ? AND id = ?").run(JSON.stringify(body), day, someone);
 const s = state(db);
 db.db.prepare("UPDATE summary SET body = ? WHERE name = 'v1_days'").run(JSON.stringify({ ...s, checked: "2026-11-08", verified: "" }));
 fakeNow = RealDate.parse("2026-11-20T11:07:00Z");
@@ -233,9 +236,19 @@ check(state(db).fixed === 1 && state(db).checked === day && state(db).todo.inclu
       `12 点以后核对了 ${day}，发现不对、加进要重建的日子（fixed = 1）`);
 await cron(env);
 check(state(db).checked === day && !state(db).todo.length, "同一天只核对一次；下一次运行把那一天重建了");
-check(JSON.parse(db.rows("SELECT body FROM summary_days WHERE day = ?", day)[0].body).p[someone] !== undefined
-      && db.rows("SELECT body FROM summary_days WHERE day = ?", day)[0].body !== JSON.stringify(body),
-      "重建以后那一天的部分和不再是改错的那份");
+const rebuiltRow = db.rows("SELECT body FROM summary_people WHERE day = ? AND id = ?", day, someone)[0]?.body;
+check(rebuiltRow && rebuiltRow !== JSON.stringify(body), "重建以后那名玩家那天的数不再是改错的那份");
+// 存着的多出一行（这一天没打过的编号）也算不对：下一天核对 2026-11-13
+const extra = "f".repeat(32);
+db.db.prepare("INSERT INTO summary_people (day, id, body) VALUES ('2026-11-13', ?, ?)").run(extra, rebuiltRow);
+fakeNow = RealDate.parse("2026-11-21T00:07:00Z");
+await cron(env);  // 这一天第一次：出汇总
+fakeNow = RealDate.parse("2026-11-21T12:07:00Z");
+await cron(env);
+check(state(db).fixed === 2 && state(db).checked === "2026-11-13" && state(db).todo.includes("2026-11-13"),
+      "下一天核对 2026-11-13：多出一行没打过的编号，也发现了（fixed = 2）");
+await cron(env);
+check(!db.rows("SELECT 1 FROM summary_people WHERE id = ?", extra).length, "重建以后多出的那一行没了");
 db.db.prepare("DELETE FROM summary WHERE name = 'v1'").run();
 const fixed = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), env, {})).text()), made_at: null });
 check(fixed === (await reference()), "换掉以后的汇总和从头建的一字不差");
@@ -485,8 +498,9 @@ check(Object.entries(aspects).every(([a, code]) => (a === "32:9" ? code === 400 
   check(bigDay > 40000 && edge.length === 2 && edge[0].id === edge[1].id,
         `从头建时 ${BIG_DAY} 有 ${bigDay} 局、分三页读，第一页最后一名玩家的局跨到了第二页`);
   const CALL_CHARS = 4 * 1024 * 1024;
-  const bytes = ref.DB.rows("SELECT SUM(length(body)) AS n FROM summary_days")[0].n;
-  check(bytes > CALL_CHARS, `各天的部分和合计 ${(bytes / 1e6).toFixed(1)} 百万个字符，出汇总时分几次读进来`);
+  const peopleRows = ref.DB.rows("SELECT COUNT(*) AS n FROM summary_people")[0].n;
+  const dayChars = ref.DB.rows("SELECT MAX(length(body)) AS n FROM summary_days")[0].n;
+  check(peopleRows > 2 * 10000, `每名玩家每天一行共 ${peopleRows} 行，出汇总时分几页读（一页 1 万行）；一天全体的部分和最多 ${dayChars} 个字符`);
 
   // 大家同时重发同一天的旧局（比如 Evo 出新版本）：一批 1 万局都在同一天、2500 名玩家，这一天要写的玩家的行超过一次能带的，分几次写
   const resend = [];
