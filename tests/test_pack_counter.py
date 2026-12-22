@@ -635,6 +635,78 @@ def account_resolve_error_checks(out, folder):
             and watcher.receipt_info is None)
 
 
+def receipt_outside_transaction_checks(out, folder):
+    now = datetime(2026, 12, 2, 20, 0)
+    frame = BLACK[::16, ::16].copy()
+
+    # 记账保存路径 真实 save_receipt_webp 必须在 SQLite 写事务之外执行
+    save_shots_dir = folder / "tx-save-shots"
+    save_log = folder / "tx-save-packs.log"
+    save_in_tx = []
+    with closing(storage.connect(folder / "tx-save.db")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=save_shots_dir, log_path=save_log)
+
+        def spy_save(img, target=None, *args, **kwargs):
+            save_in_tx.append(conn.in_transaction)
+            return save_receipt_webp(img, target, *args, **kwargs)
+
+        pages = (Screen("chooser", 1, "稀有"), Screen("other"), Screen("single"), Screen("single"))
+        with patch.object(pack_watcher, "save_receipt_webp", side_effect=spy_save), \
+             patch.object(watcher.detector, "read", side_effect=pages):
+            for i in range(4):
+                watcher.update(frame + i * 24, now + timedelta(seconds=i * 0.2), player_name="TxPlayer", tick=i * 0.2)
+            watcher.finish(now + timedelta(seconds=1.0))
+        row = pack_storage.get_pack_batch(conn, 1)
+        shots = [paths.data_absolute(row[key]) for key in ("qty_shot", "reward_shot")] if row else []
+        log_text = save_log.read_text(encoding="utf-8") if save_log.is_file() else ""
+        out["记账写入凭证时不在 SQLite 写事务内，落盘文件、数据库字段与日志不变"] = (
+            save_in_tx == [False, False]
+            and not conn.in_transaction
+            and row is not None
+            and (row["quantity"], row["pack_type"], row["status"], row["player_name"]) == (1, "稀有", "confirmed", "TxPlayer")
+            and len(shots) == 2 and shots[0] != shots[1]
+            and all(p.parent == save_shots_dir and p.is_file() and p.read_bytes()[8:12] == b"WEBP" for p in shots)
+            and "已记账：+1 稀有（单包，已确认，凭证：数量图+奖励图）" in log_text)
+
+    # 晚到碎片补记路径 真实 save_receipt_webp 必须在 SQLite 写事务之外执行
+    heirloom_shots_dir = folder / "tx-heirloom-shots"
+    heirloom_log = folder / "tx-heirloom-packs.log"
+    heirloom_in_tx = []
+    with closing(storage.connect(folder / "tx-heirloom.db")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=heirloom_shots_dir, log_path=heirloom_log)
+        normal_seq = (
+            (0.0, Screen("chooser", 1, "稀有")),
+            (0.16, Screen("other")),
+            (1.00, Screen("single")),
+            (1.20, Screen("single")),
+            (1.80, Screen("single")),
+        )
+        for at, page in normal_seq:
+            with patch.object(watcher.detector, "read", return_value=page):
+                watcher.update(frame + 32, now + timedelta(seconds=at), tick=at)
+        before = pack_storage.get_pack_batch(conn, 1)
+
+        def spy_heirloom(img, target=None, *args, **kwargs):
+            heirloom_in_tx.append(conn.in_transaction)
+            return save_receipt_webp(img, target, *args, **kwargs)
+
+        with patch.object(pack_watcher, "save_receipt_webp", side_effect=spy_heirloom), \
+             patch.object(watcher.detector, "read", return_value=Screen("single", heirloom=True)):
+            watcher.update(frame + 128, now + timedelta(seconds=2.00), tick=2.00)
+        after = pack_storage.get_pack_batch(conn, 1)
+        shot = paths.data_absolute(after["reward_shot"]) if after and after["reward_shot"] else None
+        log_text = heirloom_log.read_text(encoding="utf-8") if heirloom_log.is_file() else ""
+        out["晚到碎片补记写入凭证时不在 SQLite 写事务内，落盘文件、数据库字段与日志不变"] = (
+            heirloom_in_tx == [False]
+            and not conn.in_transaction
+            and before is not None and before["heirloom"] == 0
+            and after is not None and after["heirloom"] == 1
+            and after["reward_shot"] != before["reward_shot"]
+            and after["reward_shot"] == save_receipt_webp(frame + 128, heirloom_shots_dir)
+            and shot is not None and shot.parent == heirloom_shots_dir and shot.read_bytes()[8:12] == b"WEBP"
+            and "开出传家宝碎片，保底进度已重置" in log_text)
+
+
 def main():
     print("开箱状态机、采集桥接和日志")
     out = {}
@@ -647,6 +719,7 @@ def main():
     late_heirloom_checks(out, folder)
     pack_log_rotation_checks(out, folder)
     account_resolve_error_checks(out, folder)
+    receipt_outside_transaction_checks(out, folder)
     return report(out)
 
 
