@@ -66,6 +66,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -88,6 +89,7 @@ import paths
 import recorder
 import recording_accounts
 import recording_move
+import recording_waveform
 import storage
 from panel_common import LEGEND_ICONS, account_view, db_path, match_visible, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
@@ -1170,7 +1172,40 @@ def thumb():
     return send_file(jpg, mimetype="image/jpeg", max_age=0)
 
 
+@bp.route("/recordings/waveform")
+def waveform():
+    """录像播放页时间轴与快速剪辑的音频峰值包络（recording_waveform.py）：无音轨或异常返回 ok=false，由页面静默降级。"""
+    if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
+        abort(403)
+    request_id = request.args.get("request_id")
+    if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
+    path = resolve(request.args.get("v"))
+    if path is None or not _video_visible_fast(path):
+        abort(404)
+    meta = highlights.read_meta(path)
+    duration = (meta.get("duration") if isinstance(meta, dict) else None) or recorder.mp4_duration(path) or None
+    data = recording_waveform.get_waveform(path, _ffmpeg(), duration=duration, data_dir=DATA_DIR,
+                                           request_id=request_id)
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.post("/recordings/waveform/cancel")
+def waveform_cancel():
+    """离页仅撤销该次请求，避免旧页面的延迟通知中断新页面。"""
+    request_id = request.form.get("request_id", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
+    path = resolve(request.form.get("v"))
+    if path is not None and _video_visible_fast(path):
+        recording_waveform.cancel(path, request_id=request_id)
+    return "", 204
+
+
 def _delete_video(video):
+    recording_waveform.delete_cache(video, DATA_DIR)
     video.unlink()
     for extra in (video.with_suffix(".json"), video.with_suffix(".jpg")):
         try:

@@ -45,7 +45,6 @@ import sys
 import tempfile
 import threading
 import time
-import wave
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -86,6 +85,13 @@ def card_has_size(card, size):
         re.search(rf'<p class="rec-sub">[^<]*<span class="num rec-size">{size}</span></p>', card) is not None
         and title is not None
         and re.search(rf'<span class="sr-only">[^<]*，{size}(?:，|</span>)', title[0]) is not None)
+
+
+def track_marks(raw, track_id):
+    """只取一条轨的标记，避免把隐藏轨道的按钮也算进来。"""
+    track = re.search(rf'<div [^>]*id="{track_id}"[^>]*>(.*?)</div>', raw, re.S)
+    return re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>.*?</button>',
+                      track[1] if track else "", re.S)
 
 
 def make_recording(base, started, name, duration, events=(), outages=(), legend="班加罗尔", sidecar=True):
@@ -2725,7 +2731,9 @@ def checks(extra=None):
     out["播放页顶部：当前整局录像的文件大小是 12 MB"] = (
         re.search(r'<p class="note">[^\n]* · <span class="num">2:00</span> · <span class="num">12 MB</span></p>', raw)
         is not None)
-    marks = re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>', raw)
+    marks = track_marks(raw, "rec-track")
+    out["全片剪辑轨与观看轨的四个标记、位置、读屏文案及图标一致"] = (
+        len(marks) == 4 and track_marks(raw, "rec-lane-marks") == marks)
     out["播放页：播放器不自动播放、先只读时长；网址带 t= 时从那一刻开始"] = (
         "<video" in raw and "autoplay" not in raw and 'preload="metadata"' in raw and 'data-start="61.5"' in raw)
     out[f"时间轴：认得的事件才标（4 个，按时间），位置按时长算（60 秒在 50%），按钮念得出名字和时刻；一下子两个击杀写'×2'（{marks[:2]}）"] = (
@@ -2752,7 +2760,9 @@ def checks(extra=None):
         {"t": 170.6, "kind": "assist", "assists": 1, "count": 1}, {"t": 381.8, "kind": "knocked"},
         {"t": 382.1, "kind": "assist_knock"}, {"t": 500, "kind": "dead"}])
     raw = client.get("/recordings/watch", query_string={"v": f"{close.parent.name}/{close.stem}"}).get_data(as_text=True)
-    marks = re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>.*?</button>', raw, re.S)
+    marks = track_marks(raw, "rec-track")
+    out["全片剪辑轨与观看轨的合并标记和计数一致"] = (
+        len(marks) == 3 and track_marks(raw, "rec-lane-marks") == marks)
     groups = [m for m in marks if "rec-mark-group" in m]
     listed = text("".join(re.findall(r'<ol class="rec-events".*?</ol>', raw, re.S)))
     first, second = (groups + ["", ""])[:2]
@@ -2764,9 +2774,9 @@ def checks(extra=None):
         and "ev-knocked" in opening and "ev-assist-knock" not in opening and '>2</span>' in second
         and 'data-label="6:21 倒地 · 6:22 助攻击倒"' in second and 'data-t="381.8"' in second
         and "2 个事件：倒地 6:21，助攻击倒 6:22" in second)
+    event_buttons = re.findall(r'<button type="button" class="rec-event [^"]*"[^>]*>.*?</button>', raw, re.S)
     out["每个标记、下面列表的每一项都有图标（不只靠颜色分）"] = (
-        all(m.count('class="ev-icon"') == 1 for m in marks)
-        and raw.count('class="ev-icon"') == len(marks) + 6)
+        len(event_buttons) == 6 and all(m.count('class="ev-icon"') == 1 for m in marks + event_buttons))
     out[f"下面的事件列表照样一条一条列，助攻击倒有自己的名字（{listed}）"] = (
         listed.count("助攻击倒") == 1 and listed.count(":") == 6 and "6:22 助攻击倒" in listed)
     for extra in (close, close.with_suffix(".json"), close.with_suffix(".jpg")):
