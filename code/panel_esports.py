@@ -68,6 +68,7 @@ import watch_douyin
 import watch_douyu
 import watch_proxy
 import watch_twitch
+from panel_common import switch_saved
 from paths import CONFIG_DIR, PANEL_DIR
 
 bp = Blueprint("esports", __name__)
@@ -286,8 +287,8 @@ def _follow_context():
 @bp.post("/esports/proxy")
 def proxy_setting():
     """设置页"直播独立代理"（Issue #17）：保存开关与 HTTP 代理地址，只影响 Evo 的境外直播平台请求，不改系统代理。
-    开关照旧提交、跳回这一栏；代理地址改了就存（页面脚本带 X-Evo-Fetch: 1，回 {ok, text}，结果写在那一行下面，
-    同 panel_common.setting_saved；docs/面板.md"改了就存"）。话越短越好（2026-12-05"文字说明越少越好"）。"""
+    开关与代理地址均支持页面脚本带 X-Evo-Fetch: 1 无刷新保存（开关结果推入顶部浮动 Toast，代理地址结果写在那一行下面，
+    同 panel_common.setting_saved；docs/面板.md"改了就存"）；无脚本时照旧提交、跳回这一栏。话越短越好（2026-12-05"文字说明越少越好"）。"""
     on = (request.form.get("on") == "1") if "on" in request.form else None
     address = request.form.get("url") if "url" in request.form else None
     is_fetch = request.headers.get("X-Evo-Fetch") == "1"
@@ -318,7 +319,7 @@ def proxy_setting():
             msg = "已保存" if state["enabled"] else "已保存，打开上面的开关才生效"
         log.info("直播代理：更新地址为 %s", state["display"] or "（空）")
     if is_fetch:
-        return jsonify(ok=True, text=msg, proxy={k: state[k] for k in ("enabled", "valid", "display")})
+        return jsonify(ok=True, text=msg, on=state["enabled"], proxy={k: state[k] for k in ("enabled", "valid", "display")})
     flash(msg, "ok")
     return redirect(url_for("settings.page") + "#h-follow")
 
@@ -357,9 +358,9 @@ def follow_notify():
     log.info("关注：开播通知%s", "打开了（托盘里的 Evo 每 5 分钟查一次关注的主播，Apex 开着时不查）" if on else "关掉了（不在后台查了）")
     follow_alerts.wake.set()
     if request.form.get("next"):
-        flash("已开启：关注的主播开播时用 Windows 通知提醒你。Evo 开着时每 5 分钟问一次直播平台，只问你关注的主播；Apex 开着时不问。"
-              if on else "已关闭开播通知，Evo 不再在后台查关注的主播。", "ok")
-        return redirect(url_for("settings.page"))
+        msg = ("已开启：关注的主播开播时用 Windows 通知提醒你。Evo 开着时每 5 分钟问一次直播平台，只问你关注的主播；Apex 开着时不问。"
+               if on else "已关闭开播通知，Evo 不再在后台查关注的主播。")
+        return switch_saved(msg, on, redirect_to=url_for("settings.page"))
     saved = esports_data.cached()
     return jsonify(ok=True, **follow_view(saved["data"] if saved else None))
 
