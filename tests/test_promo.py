@@ -331,12 +331,24 @@ def tool_checks():
 
     good = ["acc_2612", "都放", "acc.png", "某某加速器", "Apex 专线", "新用户免费试用", "https://example.com/apex", "", "2026-12-10",
             "2026-12-31", ">=0.8.2", ""]
-    items, images = promo_tool.check(write([good]), folder)
+    csv_rows = write([good])
+    items, images = promo_tool.check(csv_rows, folder)
     data = promo_tool.build(items)
     shown = promo.clean(data)
     out["工具：好的一行 → Evo 读得出来（两个位置、标签默认广告、SHA-256 对得上、权重 1）"] = (
         len(shown) == 1 and shown[0]["slots"] == ["side", "card"] and shown[0]["tag"] == "广告" and shown[0]["weight"] == 1
         and shown[0]["sha256"] == hashlib.sha256(images["acc.png"]).hexdigest() and shown[0]["until"] == "2026-12-31")
+    tsv_text = "\t".join(promo_tool.COLUMNS) + "\n" + "\t".join(good) + "\n"
+    tsv_ok = True
+    for label, raw in (("utf-16", tsv_text.encode("utf-16")), ("utf-8", tsv_text.encode("utf-8"))):
+        tsv_path = folder / f"赞助-{label}.csv"
+        tsv_path.write_bytes(raw)
+        try:
+            if promo_tool.read_table(tsv_path) != csv_rows:
+                tsv_ok = False
+        except Stop:
+            tsv_ok = False
+    out["工具：UTF-16 BOM 与 UTF-8 制表符分隔表解析结果与逗号分隔一致"] = tsv_ok
     bad = [["Bad", "到处", "square.png", "", "标题" * 11, "", "http://x.com", "特价", "12-10", "", "新版", "0"],
            ["acc_2612", "侧边栏", "missing.png", "示例赞助商", "", "", "https://x.com", "", "", "", "", ""]]
     try:

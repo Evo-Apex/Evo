@@ -263,6 +263,33 @@ def detect_checks():
         (auto, too_soon, manual, back) == (4 / 3, 4 / 3, 1.6, 4 / 3) and len(log) == 3 and "4:3" in log[0]
         and "设置页手动选的 16:10" in log[1])
     out["停止记录后换算回\"和截图一样\""] = layout.game_aspect() is None
+
+    truncated = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n'
+        '\t"setting.defaultres"\t\t"2560"\n\t"setting.defaultresheight"\t\t"1600"\n\t"setting.tail'
+    ).encode("utf-16")[:-1]
+    VIDEO_CONFIG.write_bytes(truncated)
+    truncated_aspect = game_aspect.from_video_config()[0]
+    truncated_watcher = game_aspect.AspectWatcher(lambda _: None, clock=lambda: 0.0)
+    truncated_watcher.check(frame)
+    truncated_live = layout.game_aspect()
+    truncated_watcher.reset()
+    out["视频设置文件（UTF-16 奇数长度半截）：不抛异常且保留已完整落盘的 16:10 分辨率"] = (
+        truncated_aspect == 1.6 and truncated_live == 1.6)
+
+    surrogate_after = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n'
+        '\t"setting.defaultres"\t\t"2560"\n\t"setting.defaultresheight"\t\t"1600"\n'
+    ).encode("utf-16") + b"\x00\xd8" + '}\n'.encode("utf-16-le")
+    VIDEO_CONFIG.write_bytes(surrogate_after)
+    surrogate_valid = game_aspect.from_video_config()[0]
+    surrogate_in_res = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n\t"setting.defaultres"\t\t"25'
+    ).encode("utf-16") + b"\x00\xd8" + '60"\n\t"setting.defaultresheight"\t\t"1600"\n}\n'.encode("utf-16-le")
+    VIDEO_CONFIG.write_bytes(surrogate_in_res)
+    surrogate_broken = game_aspect.from_video_config()
+    out["视频设置文件（UTF-16 孤立高代理字节）：有效键值在前保留分辨率，落在分辨率数值中安全降级"] = (
+        surrogate_valid == 1.6 and surrogate_broken == (None, "Apex 的视频设置文件里没有分辨率"))
     VIDEO_CONFIG.unlink()
     return out
 

@@ -13,12 +13,12 @@ Eternal 职业训练赛每一局结算后的积分（12-05 起带每局的选手
 测试时把 telemetry.STATS_URL 换成本机的测试地址（或者设环境变量 EVO_STATS_URL）。规则见 docs/面板.md"训练赛积分"。
 """
 
-import gzip
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime
 
 import net_route
@@ -262,8 +262,7 @@ def _download(kind="scrims"):
     request = urllib.request.Request(url, headers={"User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
     try:
         with net_route.urlopen(request, timeout=TIMEOUT) as response:
-            raw = response.read(MAX_SIZE + 1)
-            gzipped = response.headers.get("Content-Encoding") == "gzip"
+            body = net_route.read_capped(response, MAX_SIZE)
     except urllib.error.HTTPError as e:
         if e.code == 503:  # 服务器开着、还没从他那里取到过（刚部署）：照原样抛，get() 写"服务器还没有训练赛积分"
             raise
@@ -273,9 +272,7 @@ def _download(kind="scrims"):
         raise problem from e
     except OSError as e:
         raise net_route.unreachable(url, e) from e
-    if len(raw) > MAX_SIZE:
-        raise ValueError("太大")
-    return json.loads((gzip.decompress(raw) if gzipped else raw).decode("utf-8"))
+    return json.loads(body.decode("utf-8"))
 
 
 def get(force=False, now=None, kind="scrims"):
@@ -306,7 +303,7 @@ def _fetch(kind, now, saved):
     except urllib.error.HTTPError as e:
         missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
         return _failed(missing if e.code == 503 else f"服务器暂时取不到（{e.code}）", saved)
-    except (ValueError, EOFError, gzip.BadGzipFile):
+    except (ValueError, EOFError, zlib.error):
         return _failed("服务器的回答格式不对", saved)
     except OSError as e:
         return _failed(f"连不上服务器（{net_route.describe(e)}）", saved)

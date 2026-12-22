@@ -1,8 +1,9 @@
 # Claude 自动审查 PR（2026-12-04 加的，改用 Claude Agent SDK）
 #
-# 开 PR、草稿转成可审、重新打开、有新提交时自动审；维护者也可在 Actions 页点 Run workflow：
+# 仅在维护者给非草稿、非机器人 PR 添加 `ai-review` 标签时触发单次审查；普通开 PR 与后续推送均不自动触发（节省 Anthropic 额度）。
+# 维护者也可在 Actions 页点 Run workflow：
 # - 填具体 PR 编号（如 41）：手动审查该 PR（即使该提交审过也可重审）
-# - 留空（或填 all）：一键批量审查当前所有未审过最新提交的非草稿 Open PR（每次最多 3 个并发）
+# - 留空（或填 all）：一键批量审查当前所有已带 `ai-review` 标签且未审过最新提交的非草稿 Open PR（每次最多 3 个并发）
 #
 # 用官方 Claude Agent SDK（Python，Sonnet 5.5）读改动，在 PR 里留中文评论：
 # 一条总结评论 + 最多 10 条具体到行的行内评论。只是参考，不批准、不拦合并，合不合照旧由维护者决定。
@@ -24,18 +25,18 @@ name: Claude 审查 PR
 on:
   pull_request_target:
     branches: [main, beta]
-    types: [opened, reopened, ready_for_review, synchronize, labeled]
+    types: [labeled]
   workflow_dispatch:
     inputs:
       pr_number:
-        description: "要审查的 PR 编号（如 41）；留空则一键审查全部未审过的非草稿 Open PR"
+        description: "要审查的 PR 编号（如 41）；留空则一键审查全部已带 ai-review 标签且未审过最新提交的非草稿 Open PR"
         required: false
         default: ""
         type: string
 
 permissions: {}
 
-# 同一个 PR 连着推几次，只审最后一次；批量审查独立分组，不互相取消
+# 同一个 PR 重复打标只审最后一次；批量审查独立分组，非 ai-review 标签用独立 noop 组避免取消正在跑的审查
 concurrency:
   group: claude-review-${{ github.event.action == 'labeled' && github.event.label.name != 'ai-review' && format('noop-{0}', github.run_id) || github.event.pull_request.number || inputs.pr_number || 'all' }}
   cancel-in-progress: true
@@ -43,13 +44,14 @@ concurrency:
 jobs:
   resolve:
     name: 解析待审查 PR
-    # 自动触发时：草稿不审（转成可审时再审），机器人提的不审；手动触发直接执行
+    # 仅维护者手动给非草稿非机器人 PR 打 ai-review 标签，或手动触发 workflow_dispatch 时执行
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (
         github.event.pull_request.draft == false &&
         github.event.pull_request.user.type != 'Bot' &&
-        (github.event.action != 'labeled' || github.event.label.name == 'ai-review')
+        github.event.action == 'labeled' &&
+        github.event.label.name == 'ai-review'
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -88,8 +90,6 @@ jobs:
           import subprocess
           import sys
 
-          TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
-
           def parse_label_names(raw):
               if isinstance(raw, dict):
                   raw = raw.get("nodes") or []
@@ -106,11 +106,12 @@ jobs:
               return names
 
           def should_auto_review(author_association, labels, event_action, label_name=None):
-              if event_action == "labeled" and label_name != "ai-review":
-                  return False
-              if (author_association or "").strip().upper() in TRUSTED_ASSOCIATIONS:
-                  return True
-              return "ai-review" in labels
+              _ = author_association
+              if event_action == "labeled":
+                  return label_name == "ai-review" and "ai-review" in labels
+              if event_action == "batch":
+                  return "ai-review" in labels
+              return False
 
           def write_outputs(items):
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
@@ -131,7 +132,7 @@ jobs:
               pr_labels = parse_label_names(json.loads(os.environ.get("PR_LABELS_JSON") or "[]"))
               event_label = (os.environ.get("EVENT_LABEL") or "").strip() or None
               if not should_auto_review(author_assoc, pr_labels, event_action, event_label):
-                  print("::notice title=Claude 审查::首次外部贡献者 PR 需维护者添加 ai-review 标签或手动触发后再审查，防止刷取额度。")
+                  print("::notice title=Claude 审查::当前仅支持添加 ai-review 标签或手动触发审查，已跳过本次事件。")
                   write_outputs([])
                   sys.exit(0)
               write_outputs([{
@@ -158,7 +159,7 @@ jobs:
               print(f"手动审查单个 PR #{pr['number']}（目标分支 {pr['baseRefName']}）")
               sys.exit(0)
 
-          # 留空或填 all：列出全部未审过最新提交的非草稿 Open PR
+          # 留空或填 all：列出全部已带 ai-review 标签且未审过最新提交的非草稿 Open PR
           out = subprocess.check_output(
               [
                   "gh", "pr", "list",
@@ -185,7 +186,7 @@ jobs:
               assoc = str(pr.get("authorAssociation") or "")
               labels = parse_label_names(pr.get("labels") or [])
               if not should_auto_review(assoc, labels, "batch"):
-                  print(f"跳过首次外部贡献者 PR #{num}（需 ai-review 标签或手动指定编号审查）")
+                  print(f"跳过未带 ai-review 标签的 PR #{num}（需打标或手动指定编号审查）")
                   continue
 
               head_sha = str(pr.get("headRefOid") or "")
@@ -216,7 +217,7 @@ jobs:
 
           print(f"本次将批量审查 {len(selected)} 个 PR：{[x['number'] for x in selected]}")
           if not selected:
-              print("::notice title=Claude 审查::当前所有非草稿 Open PR 的最新提交都已审查过，无需重复审查。")
+              print("::notice title=Claude 审查::当前所有已带 ai-review 标签的非草稿 Open PR 均已审查过最新提交，无需重复审查。")
           write_outputs(selected)
           PY
 
