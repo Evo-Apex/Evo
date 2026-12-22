@@ -59,10 +59,12 @@ class PackCounter:
         self.rules = self.cfg["counter"]
         self.save = save
         self.pending = None
+        self.interrupt(clear_latch=True)
+
+    def _reset_latch(self):
         self.latched = None
         self.latched_remaining: int | None = None
         self.latched_label: str | None = None
-        self.interrupt()
 
     def _reset_selection(self):
         self.chooser = False
@@ -128,16 +130,19 @@ class PackCounter:
             and self.reward_remaining > self.latched_remaining
         )
 
-    def interrupt(self, *, defer_save=False):
+    def interrupt(self, *, defer_save=False, clear_latch=False):
         """离开或取消开箱选择时清掉读数，已经看到奖励的批次照常保存。"""
         self._reset_selection()
+        if clear_latch:
+            # 仅在确认会话结束时清零锁存 避免单帧 outside 或短暂切屏抖动导致同页重复记账
+            self._reset_latch()
         self.interval = self.cfg["probe_interval"]
         if not defer_save:
             self.flush()
 
     def finish(self):
         """结束采集时保存已经确认过奖励画面的批次。"""
-        self.interrupt()
+        self.interrupt(clear_latch=True)
 
     def flush(self):
         """交给保存函数，成功后才清掉待保存的批次。"""
@@ -194,9 +199,7 @@ class PackCounter:
         if screen.page == "chooser":
             if not self.chooser:
                 self._reset_selection()
-                self.latched = None
-                self.latched_remaining = None
-                self.latched_label = None
+                self._reset_latch()
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame

@@ -136,13 +136,13 @@ class PackWatcher:
     def update(self, frame, now, player_name=None, *, account_id=None, resolve_account=None, tick=None, in_match=False,
                screen=None, season_importing=False):
         if in_match or screen not in (None, "lobby") or season_importing:
-            if self.active:
-                self.counter.interrupt(defer_save=True)
+            if self.active or (in_match and self.counter.latched is not None):
+                self.counter.interrupt(defer_save=True, clear_latch=in_match)
                 self._last_trace = None
             return
         if screen == "lobby":
             # 大厅由实战采集认定，直接结束开箱选择。
-            if self.active or self.counter.pending is not None:
+            if self.active or self.counter.pending is not None or self.counter.latched is not None:
                 self.finish(now)
             return
         try:
@@ -180,14 +180,14 @@ class PackWatcher:
         else:
             # 异常空值兜底 不换算单调时钟 tick 避免错乱壁钟时间
             recorded_at, player_name, account_id = datetime.now(), None, None
-        with pack_storage.pack_transaction(self.conn):
-            qty_shot = save_receipt_webp(quantity_frame, self.folder)
-            reward_shot = save_receipt_webp(reward_frame, self.folder)
-            batch_id = pack_storage.insert_pack_batch(
-                self.conn, batch.quantity, batch.pack_type, status=batch.status, reason=batch.reason,
-                qty_shot=qty_shot, reward_shot=reward_shot, recorded_at=recorded_at, player_name=player_name,
-                account_id=account_id, heirloom=batch.heirloom, app_version=APP_VERSION,
-            )
+        # 凭证编码与落盘留在写事务外 避免持 SQLite 写锁做图像压缩与磁盘 IO
+        qty_shot = save_receipt_webp(quantity_frame, self.folder)
+        reward_shot = save_receipt_webp(reward_frame, self.folder)
+        batch_id = pack_storage.insert_pack_batch(
+            self.conn, batch.quantity, batch.pack_type, status=batch.status, reason=batch.reason,
+            qty_shot=qty_shot, reward_shot=reward_shot, recorded_at=recorded_at, player_name=player_name,
+            account_id=account_id, heirloom=batch.heirloom, app_version=APP_VERSION,
+        )
         # 事务提交后再清空 保证锁冲突重试时沿用原批次元数据
         self.receipt_info = None
         self.saved += 1
@@ -203,8 +203,9 @@ class PackWatcher:
         return batch_id
 
     def _mark_heirloom(self, batch_id, frame, now):
+        # 凭证编码与落盘留在写事务外 避免持 SQLite 写锁做图像压缩与磁盘 IO
+        reward_shot = save_receipt_webp(frame, self.folder)
         with pack_storage.pack_transaction(self.conn):
-            reward_shot = save_receipt_webp(frame, self.folder)
             if not pack_storage.mark_pack_heirloom(self.conn, batch_id, reward_shot):
                 return
             row = pack_storage.get_pack_batch(self.conn, batch_id)

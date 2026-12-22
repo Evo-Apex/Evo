@@ -447,12 +447,20 @@ def _badge(placement):
     return "p1" if placement == 1 else "p2" if placement <= 3 else "p3" if placement <= 10 else "p4"
 
 
+def _event_summary(events):
+    kills = sum(e.get("count", 1) for e in events if e.get("kind") == "kill")
+    knocks = sum(e.get("count", 1) for e in events if e.get("kind") == "knock")
+    champion = any(e.get("kind") == "champion" for e in events)
+    return {"total": len(events), "kills": kills, "knocks": knocks, "champion": champion}
+
+
 def _decorate(r):
-    """模板要用的几项：传奇小头像、名次徽章、副标题。"""
+    """模板要用的几项：传奇小头像、名次徽章、副标题、事件摘要计数。"""
     m = r["match"]
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
     r["subtitle"] = " · ".join(x for x in ((m or {}).get("mode"), (m or {}).get("map"), r["when"]) if x)
+    r["event_summary"] = _event_summary(r["events"])
     return r
 
 
@@ -1159,7 +1167,7 @@ def thumb():
         ffmpeg = recorder.find_ffmpeg(DATA_DIR)
         item = load(path)
         if not ffmpeg or not recorder.make_thumbnail(
-                ffmpeg, path, recorder.thumbnail_time([{"t": e["t"]} for e in item["events"]], item["duration"])):
+                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
             abort(404)
     return send_file(jpg, mimetype="image/jpeg", max_age=0)
 

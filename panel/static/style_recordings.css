@@ -1,6 +1,12 @@
 /* 录像页。由 style.css 引入（@import），顺序见那里。 */
 /* ---------- 录像页（recordings.html、recordings_watch.html；panel_recordings.py，2026-11-20） ---------- */
 .rec-head-side { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.rec-view-switch[hidden] { display: none; }
+.rec-view-btn { font: inherit; padding: 8px 14px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.rec-view-btn + .rec-view-btn { border-left: 1px solid var(--border); }
+.rec-view-btn.on { background: var(--nav-on-bg); color: var(--nav-on-text); }
+.rec-view-btn:hover:not(.on) { color: var(--text); }
+.rec-view-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
 /* 标题和刷新按钮一块：右边那组按钮换到下一行时，刷新留在标题这一行的最右边 */
 .rec-head-title { flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .rec-empty p { margin: 0; }
@@ -22,7 +28,24 @@
 /* 缩略图 16:9：图片还没出来、截不到时照样占好位置（不让下面的字跳） */
 .rec-thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: var(--inset); overflow: hidden; }
 .rec-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.rec-thumb img.missing { visibility: hidden; }
+.rec-thumb img.missing, .rec-thumb[data-black="1"] img { visibility: hidden; }
+.rec-data-cover { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: space-between; gap: 6px;
+  padding: 34px 12px 28px; background: var(--inset); border-left: 3px solid var(--dc-accent, var(--border)); color: var(--text); }
+.rec-thumb img.missing + .rec-data-cover, .rec-thumb[data-black="1"] .rec-data-cover { display: flex; }
+.rec-data-cover-p1 { --dc-accent: var(--p1-bg); }
+.rec-data-cover-p2 { --dc-accent: var(--p2-bg); }
+.rec-data-cover-p3 { --dc-accent: var(--p3-bg); }
+.rec-data-cover-p4 { --dc-accent: var(--muted); }
+.rec-dc-top { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 92px; }
+.rec-dc-top .badge { flex: none; width: auto; min-width: 36px; padding: 2px 7px; font-size: 12px; line-height: 1.3; border-radius: 0; }
+.rec-dc-legend { font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-dc-metrics { display: flex; align-items: baseline; gap: 16px; }
+.rec-dc-stat { display: inline-flex; align-items: baseline; gap: 5px; }
+.rec-dc-k { font-size: 12px; color: var(--muted); }
+.rec-dc-v { font-size: 20px; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; }
+.rec-dc-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 48px; font-size: 12px; color: var(--muted); }
+.rec-dc-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-compact-clock { display: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rec-play { position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   padding-left: 3px; background: rgba(0, 0, 0, 0.55); color: #FFFFFF; opacity: 0; transition: opacity 0.15s; }
 .rec-card:hover .rec-play { opacity: 1; }
@@ -74,6 +97,34 @@
 .rec-list.selecting .rec-card:has(.rec-check:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .rec-list.selecting .rec-tag { left: 40px; }
 .rec-list.selecting .rec-play { display: none; }
+/* 紧凑战绩列表视图：切换 .rec-list.rec-compact 为高密度单行布局 */
+.rec-list.rec-compact .rec-grid { display: flex; flex-direction: column; gap: 6px; }
+.rec-list.rec-compact .rec-card { flex-direction: row; align-items: center; gap: 12px; padding: 6px 10px 6px 8px; border-radius: 0; }
+.rec-list.rec-compact .rec-thumb { flex: none; width: 96px; height: 54px; }
+.rec-list.rec-compact .rec-play { width: 26px; height: 26px; padding-left: 2px; }
+.rec-list.rec-compact .rec-play svg { width: 14px; height: 14px; }
+.rec-list.rec-compact .rec-duration { display: none; }
+.rec-list.rec-compact .rec-tag { left: auto; top: auto; right: 4px; bottom: 4px; padding: 1px 5px; font-size: 10px; }
+.rec-list.rec-compact .rec-data-cover { padding: 4px 6px; justify-content: center; gap: 2px; }
+.rec-list.rec-compact .rec-dc-top { padding-right: 0; flex-direction: column; align-items: flex-start; gap: 2px; }
+.rec-list.rec-compact .rec-dc-top .badge { min-width: 28px; padding: 1px 5px; font-size: 11px; }
+.rec-list.rec-compact .rec-dc-legend { font-size: 11px; max-width: 100%; }
+.rec-list.rec-compact .rec-dc-metrics, .rec-list.rec-compact .rec-dc-meta { display: none; }
+.rec-list.rec-compact .rec-body { flex: 1 1 auto; min-width: 0; padding: 0; display: grid;
+  grid-template-columns: minmax(160px, 1.15fr) minmax(240px, 1.5fr); align-items: center; gap: 2px 16px; }
+.rec-list.rec-compact .rec-title { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-list.rec-compact .rec-sub { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-list.rec-compact .rec-stats { grid-column: 2; grid-row: 1 / 3; flex-wrap: nowrap; gap: 12px; font-size: 13px; white-space: nowrap; }
+.rec-list.rec-compact .rec-stats .badge { flex: none; border-radius: 0; }
+.rec-list.rec-compact .rec-compact-clock { display: inline; }
+.rec-list.rec-compact .rec-card-actions { position: static; flex: none; margin-left: auto; gap: 6px; }
+.rec-list.rec-compact .rec-favorite .fav-star, .rec-list.rec-compact .rec-more { width: 34px; height: 34px; border-radius: 0; }
+.rec-list.selecting.rec-compact .rec-card { padding-left: 38px; }
+.rec-list.selecting.rec-compact .rec-check { left: 10px; top: 50%; transform: translateY(-50%); }
+@container page (max-width: 720px) {
+  .rec-list.rec-compact .rec-body { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .rec-list.rec-compact .rec-stats { grid-column: 1; grid-row: auto; flex-wrap: wrap; gap: 4px 10px; }
+}
 .rec-bulk-bar { position: sticky; bottom: 12px; z-index: 5; margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px 16px; padding: 10px 12px 10px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.22); animation: evo-rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }

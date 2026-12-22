@@ -1286,7 +1286,6 @@ def range_delete_checks(client, token, base, conn):
     return out
 
 
-
 def recording_move_checks(client, token):
     """契约测试：隐藏旁车防搬丢提示，以及旧录像后台一键安全迁移全链路与异常边界。"""
     out = {}
@@ -1460,6 +1459,74 @@ def recording_move_checks(client, token):
         app_settings.set_value(panel_recordings.ENABLED_KEY, orig_enabled)
         app_settings.set_value("recording_dir", orig_dir)
         shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def highlight_thumb_and_view_checks(client, base, conn):
+    """按需补截透传事件 kind 与录像列表页纯 CSS 数据封面兜底、紧凑列表视图切换契约测试。"""
+    out = {}
+    started = NOW - timedelta(hours=3)
+    video = make_recording(
+        base, started, "高光封面_恶灵", 120, legend="恶灵",
+        events=[{"t": 18.0, "kind": "knock"}, {"t": 45.0, "kind": "kill"}, {"t": 90.0, "kind": "dead"}],
+    )
+    video.with_suffix(".jpg").unlink()  # 触发 /recordings/thumb 按需补截
+    rid = f"{video.parent.name}/{video.stem}"
+    captured = []
+
+    def fake_make_thumb(ffmpeg, path, at):
+        captured.append(at)
+        Path(path).with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0thumb")
+        return True
+
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fake_make_thumb), \
+            mock.patch.object(recorder, "thumbnail_time", wraps=recorder.thumbnail_time) as spy_time:
+        with client.get("/recordings/thumb", query_string={"v": rid}) as resp:
+            thumb_status = resp.status_code
+    passed_events = spy_time.call_args.args[0] if spy_time.called else []
+    out[f"按需补截 /recordings/thumb 保留事件 kind 并命中高光帧（at={captured}）"] = (
+        thumb_status == 200
+        and any(e.get("kind") == "kill" for e in passed_events)
+        and captured == [44.0]
+    )
+
+    black_video = make_recording(base, started - timedelta(minutes=20), "黑屏_班加罗尔", 90, legend="班加罗尔",
+                                 events=[{"t": 30.0, "kind": "knock"}])
+    meta_path = black_video.with_suffix(".json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["black"] = True
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    ghost_full = base / started.strftime("%Y-%m") / f"{started - timedelta(minutes=40):%Y-%m-%d_%H%M%S}_仅高光_恶灵.mp4"
+    only_clip = make_clip(ghost_full, "击杀1", 1, 1, 10.0, 26.0, started=started - timedelta(minutes=40),
+                          events=[{"t": 8.0, "kind": "kill"}])
+
+    mid = storage.insert_match(conn, {
+        "player_name": "Me",
+        "ended_at": f"{started + timedelta(seconds=120):%Y-%m-%d %H:%M:%S}",
+        "placement": 1, "kills": 7, "damage": 2150, "mode": "ranked", "map": "世界尽头", "legend": "恶灵",
+    })
+    raw = client.get("/recordings").get_data(as_text=True)
+    css = panel_css()
+    matched_card = (re.findall(rf'<li data-group="{re.escape(rid)}">.*?</li>', raw, re.S) or [""])[0]
+    black_rid = f"{black_video.parent.name}/{black_video.stem}"
+    black_card = (re.findall(rf'<li data-group="{re.escape(black_rid)}">.*?</li>', raw, re.S) or [""])[0]
+    clip_gid = f"{ghost_full.parent.name}/{ghost_full.stem}"
+    clip_card = (re.findall(rf'<li data-group="{re.escape(clip_gid)}">.*?</li>', raw, re.S) or [""])[0]
+    out["录像列表页渲染纯 CSS 数据封面兜底 .rec-data-cover（含战绩卡、无战绩黑屏卡、只有高光卡）与紧凑视图切换入口"] = (
+        'class="rec-data-cover' in matched_card
+        and "#1" in matched_card and "2,150" in matched_card and "世界尽头" in matched_card
+        and 'data-black="1"' in black_card and 'class="rec-data-cover' in black_card
+        and 'class="rec-data-cover' in clip_card and "只有高光" in clip_card
+        and 'id="rec-view-switch"' in raw and 'data-view="card"' in raw and 'data-view="compact"' in raw
+        and "evo-rec-view" in raw and ".rec-list.rec-compact" in css and ".rec-data-cover" in css
+    )
+    conn.execute("DELETE FROM matches WHERE match_id = ?", (mid,))
+    conn.commit()
+    for v in (video, black_video, only_clip):
+        for extra in (v, v.with_suffix(".json"), v.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
     return out
 
 
@@ -2821,6 +2888,7 @@ def checks(extra=None):
     out.update(filter_checks(client, token, base))
     out.update(filter_match_checks(client, token, base, conn))
     out.update(filter_back_checks(client, token, base))
+    out.update(highlight_thumb_and_view_checks(client, base, conn))
     out.update(right_click_checks(client, token, base))
     out.update(range_delete_checks(client, token, base, conn))
 
