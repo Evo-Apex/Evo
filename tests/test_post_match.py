@@ -229,5 +229,10 @@ class PostMatchContractTest(unittest.TestCase):
             conn.close()
 
 
+def main() -> bool:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(PostMatchContractTest)
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+
+
 if __name__ == "__main__":
     unittest.main()
