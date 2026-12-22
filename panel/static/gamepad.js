@@ -23,7 +23,7 @@
 
   function eligible(el) {
     return el && el.matches(targets) && !el.matches(":disabled") &&
-      !el.closest('[hidden], [inert], [aria-hidden=true], [aria-disabled=true], [aria-busy=true]') &&
+      !el.closest('#evo-toasts, [hidden], [inert], [aria-hidden=true], [aria-disabled=true], [aria-busy=true]') &&
       !el.closest("details:not([open]) > :not(summary)") &&
       el.getClientRects().length && getComputedStyle(el).visibility === "visible";
   }
@@ -121,6 +121,8 @@
   }
 
   function confirmSelection() {
+    // 设置开关异步保存时，重复确认不能把焦点移到其他按钮。
+    if (selected === document.activeElement && selected?.closest("[aria-busy=true]") && scope().contains(selected)) return;
     if (selected !== document.activeElement || !eligible(selected) || !scope().contains(selected) || !visible(selected)) {
       return move(0, 0);
     }

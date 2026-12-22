@@ -268,6 +268,25 @@
             theme + " 主题下移动选区后主按钮不再高亮");
       tick(-1); tick();
     }
+    main.innerHTML = `<button style="position:fixed;left:300px;top:140px">上方</button>
+      <button style="position:fixed;left:300px;top:300px">下方</button>`;
+    document.body.insertAdjacentHTML("beforeend", `<div id="evo-toasts">
+      <button class="toast-close" style="position:fixed;left:300px;top:215px">关闭</button></div>`);
+    main.firstElementChild.focus();
+    tick(0, 1); tick();
+    check(on("main > button:last-child"), "向下跳过浮动提示的关闭按钮");
+    tick(0, -1); tick();
+    check(on("main > button:first-child"), "向上跳过浮动提示的关闭按钮");
+    let submits = 0;
+    const sw = main.lastElementChild;
+    sw.onclick = () => { submits++; sw.setAttribute("aria-busy", "true"); };
+    tick(0, 1); tick();
+    tick(0, 0, true); tick();
+    tick(0, 0, true); tick();
+    check(submits === 1 && document.activeElement === sw, "设置保存期间再次确认不重复提交或跳走");
+    sw.removeAttribute("aria-busy");
+    tick(0, 0, true); tick();
+    check(submits === 2, "保存结束后可再次确认");
     result.textContent += "\n全部通过";
   }, { once: true });
   answer(true);
