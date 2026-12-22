@@ -417,13 +417,18 @@
       </form>
     </div>
   </div>
-  <details class="move-data" id="rec-folder" {{ 'open' if folder_failed }}>
+  {% set folder_open = folder_failed or (rec.move and rec.move.phase in ('copying', 'verifying', 'failed')) %}
+  <details class="move-data" id="rec-folder" {{ 'open' if folder_open }}>
     <summary>更改保存位置…</summary>
-    <p class="setting-desc">已经录好的不会搬过去，还留在原来的地方。</p>
+    <p class="setting-desc">默认仅更改新录像的保存位置，已经录好的不会搬过去，还留在原来的地方。</p>
+    <p class="banner-warn rec-limit-note" id="rec-sidecar-warning"><span class="grow">若手动搬运旧录像，请直接搬运整个 <code>YYYY-MM</code>（按月份）和 <code>highlights</code> 文件夹（内含隐藏的 <code>.json</code> 与 <code>.favorite</code> 文件），切勿仅复制 <code>.mp4</code>，否则事件时间轴、高光关联与收藏标记会丢失。</span></p>
     {# 改了就存（2026-11-28）："浏览…"选好、粘贴、填完按回车或点别处；存好了页面重新打开，结果写在上面"保存位置"那一行（rec-folder-saved），
-       不能用写在输入框下面 #}
+       不能用写在输入框下面；勾选"同时搬迁现有旧录像"时改走预检与后台一键安全迁移 #}
     <form method="post" action="{{ url_for('recordings.save_folder') }}" class="move-form" id="rec-folder-form" data-autosave
-          data-autosave-done="rec-folder-saved">
+          data-autosave-done="rec-folder-saved"
+          data-move-check="{{ url_for('recordings.check_recording_move') }}"
+          data-move-start="{{ url_for('recordings.start_recording_move') }}"
+          data-move-progress="{{ url_for('recordings.recording_move_progress') }}">
       <input type="hidden" name="token" value="{{ token }}">
       <label class="label" for="rec-folder-input">存到哪个文件夹</label>
       <div class="move-input">
@@ -436,6 +441,25 @@
       {% if folder_failed %}{{ note(rec, "folder") }}{% endif %}
       <div class="setting-desc autosave-status" id="rec-folder-status" data-autosave-status role="status" aria-live="polite"></div>
     </form>
+    <label class="setting-desc" for="rec-move-existing" style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;">
+      <input type="checkbox" id="rec-move-existing" value="1">
+      <span>同时搬迁现有旧录像（推荐，自动保留隐藏的 .json、.jpg 与 .favorite 旁车）</span>
+    </label>
+    <div class="move-check" id="rec-move-panel" role="status" aria-live="polite"
+         data-phase="{{ rec.move.phase if rec.move else 'idle' }}"{{ ' hidden' if not (rec.move and rec.move.phase in ('copying', 'verifying', 'failed')) }}>
+      <p id="rec-move-summary">
+        {%- if rec.move and rec.move.phase in ('copying', 'verifying') -%}
+          正在迁移旧录像到 <span class="move-path">{{ rec.move.target }}</span>（{{ rec.move.percent }}%）…
+        {%- elif rec.move and rec.move.phase == 'failed' -%}
+          <span class="update-error">迁移未完成：{{ rec.move.error }}</span>
+        {%- endif -%}
+      </p>
+      <div class="rec-meter" id="rec-move-meter" aria-hidden="true"{{ ' hidden' if not (rec.move and rec.move.phase in ('copying', 'verifying')) }}><span id="rec-move-bar" style="width:{{ rec.move.percent if rec.move else 0 }}%"></span></div>
+      <div class="setting-actions move-actions" id="rec-move-actions" hidden>
+        <button type="button" class="btn btn-primary" id="rec-move-start-btn">开始迁移</button>
+        <button type="button" class="btn-text" id="rec-move-cancel-btn">取消</button>
+      </div>
+    </div>
     {% if rec.custom_folder %}
     <form method="post" action="{{ url_for('recordings.save_folder') }}" class="rec-reset">
       <input type="hidden" name="token" value="{{ token }}">
@@ -880,6 +904,165 @@
         if (!video.hidden) say("试录已完成，视频无法回放", true);
       });
       poll(seq);
+    })();
+    // 旧录像一键安全迁移：仅在勾选"同时搬迁现有旧录像"时拦截表单提交走预检与后台迁移，未勾选时保持原有改了就存
+    (function () {
+      var form = document.getElementById("rec-folder-form");
+      var input = document.getElementById("rec-folder-input");
+      var box = document.getElementById("rec-move-existing");
+      var panel = document.getElementById("rec-move-panel");
+      var summary = document.getElementById("rec-move-summary");
+      var meter = document.getElementById("rec-move-meter");
+      var bar = document.getElementById("rec-move-bar");
+      var actions = document.getElementById("rec-move-actions");
+      var startBtn = document.getElementById("rec-move-start-btn");
+      var cancelBtn = document.getElementById("rec-move-cancel-btn");
+      if (!form || !input || !box || !panel || !summary || !meter || !bar || !actions || !startBtn || !cancelBtn) return;
+      var tokenEl = form.querySelector('input[name="token"]');
+      var pollTimer = null, pendingFolder = "", checkSeq = 0;
+
+      function setSummary(text, isError) {
+        summary.textContent = text;
+        summary.classList.toggle("update-error", Boolean(isError));
+        summary.classList.toggle("rec-saved", !isError && text.indexOf("迁移完成") === 0);
+        panel.setAttribute("role", isError ? "alert" : "status");
+      }
+
+      function hidePanel() {
+        panel.hidden = true;
+        meter.hidden = true;
+        actions.hidden = true;
+        pendingFolder = "";
+      }
+
+      function postForm(url, folder) {
+        var body = new FormData();
+        if (tokenEl) body.append("token", tokenEl.value);
+        body.append("folder", folder);
+        return fetch(url, { method: "POST", body: body, headers: { "X-Evo-Fetch": "1" } })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok && d.ok !== false, data: d }; }); });
+      }
+
+      function runCheck() {
+        var folder = input.value.trim();
+        if (!folder) {
+          panel.hidden = false;
+          meter.hidden = true;
+          actions.hidden = true;
+          setSummary("请先填写或浏览选择目标文件夹", true);
+          return;
+        }
+        var seq = ++checkSeq;
+        panel.hidden = false;
+        meter.hidden = true;
+        actions.hidden = true;
+        setSummary("正在检查目标目录与待迁移录像…", false);
+        postForm(form.dataset.moveCheck, folder)
+          .then(function (res) {
+            if (seq !== checkSeq) return;
+            var d = res.data || {};
+            if (!res.ok) {
+              setSummary("不能迁移到这里：" + (d.blocked || d.problem || d.error || "预检未通过"), true);
+              return;
+            }
+            pendingFolder = folder;
+            var msg = "将把 " + (d.video_count || 0) + " 个录像（共 " + (d.file_count || 0) + " 个文件，含隐藏旁车，约 "
+              + (d.total_text || "0 MB") + "）安全迁移到 " + d.target;
+            if (d.free_text) msg += "（目标盘剩余 " + d.free_text + "）";
+            msg += "。全部复制校验通过后再切换保存位置并清理旧文件。";
+            setSummary(msg, false);
+            actions.hidden = false;
+            startBtn.disabled = false;
+          })
+          .catch(function () {
+            if (seq !== checkSeq) return;
+            setSummary("预检失败：Evo 没有回答", true);
+          });
+      }
+
+      function pollProgress() {
+        clearTimeout(pollTimer);
+        fetch(form.dataset.moveProgress, { headers: { "X-Evo-Fetch": "1" } })
+          .then(function (r) { return r.json(); })
+          .then(function (st) {
+            panel.hidden = false;
+            actions.hidden = true;
+            var phase = st.phase || "idle";
+            var pct = st.percent || 0;
+            if (phase === "copying" || phase === "verifying") {
+              meter.hidden = false;
+              bar.style.width = pct + "%";
+              var label = phase === "verifying" ? "正在校验文件与隐藏旁车" : "正在复制旧录像";
+              setSummary(label + "（" + (st.done_files || 0) + " / " + (st.total_files || 0) + " 个文件，" + pct + "%）…", false);
+              pollTimer = setTimeout(pollProgress, 400);
+              return;
+            }
+            meter.hidden = true;
+            if (phase === "done") {
+              var msg = "迁移完成：已迁移 " + (st.moved_files || 0) + " 个文件到 " + (st.target || "");
+              if (st.skipped && st.skipped.length) {
+                msg += "。以下旧文件因正被占用暂未删除，可稍后手动清理：" + st.skipped.slice(0, 3).join("、")
+                  + (st.skipped.length > 3 ? " 等 " + st.skipped.length + " 项" : "");
+                setSummary(msg, false);
+              } else {
+                setSummary(msg + "，正在刷新页面…", false);
+                setTimeout(function () { location.reload(); }, 1200);
+              }
+              return;
+            }
+            if (phase === "failed") {
+              setSummary("迁移未完成：" + (st.error || "发生错误，原录像已保留"), true);
+            }
+          })
+          .catch(function () {
+            pollTimer = setTimeout(pollProgress, 1000);
+          });
+      }
+
+      function intercept(e) {
+        if (!box.checked) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        runCheck();
+      }
+      form.addEventListener("submit", intercept, true);
+      form.addEventListener("change", function (e) { if (box.checked && e.target === input) intercept(e); }, true);
+      form.addEventListener("keydown", function (e) { if (box.checked && e.key === "Enter" && e.target === input) intercept(e); }, true);
+      form.addEventListener("input", function (e) { if (box.checked && e.target === input && e.inputType === "insertFromPaste") { e.stopImmediatePropagation(); } }, true);
+
+      box.addEventListener("change", function () {
+        if (box.checked) {
+          if (input.value.trim()) runCheck();
+        } else if (panel.dataset.phase === "idle") {
+          hidePanel();
+        }
+      });
+      cancelBtn.addEventListener("click", hidePanel);
+      startBtn.addEventListener("click", function () {
+        if (!pendingFolder) return;
+        startBtn.disabled = true;
+        actions.hidden = true;
+        meter.hidden = false;
+        bar.style.width = "0%";
+        setSummary("正在启动后台迁移…", false);
+        postForm(form.dataset.moveStart, pendingFolder)
+          .then(function (res) {
+            if (!res.ok) {
+              meter.hidden = true;
+              setSummary("无法开始迁移：" + ((res.data && res.data.error) || "请稍后再试"), true);
+              return;
+            }
+            pollProgress();
+          })
+          .catch(function () {
+            meter.hidden = true;
+            setSummary("无法开始迁移：Evo 没有回答", true);
+          });
+      });
+
+      if (panel.dataset.phase === "copying" || panel.dataset.phase === "verifying") {
+        pollProgress();
+      }
     })();
   </script>
 </section>

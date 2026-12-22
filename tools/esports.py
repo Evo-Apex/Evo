@@ -48,6 +48,7 @@ from pathlib import Path
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import esports_data
 import live_status
+from csv_table import read_csv_table
 from release import DIST, Stop
 
 ROOT = code_path.ROOT
@@ -112,34 +113,7 @@ def now_beijing():
 def read_table(path, columns, extra=()):
     """读一张 CSV，返回 [(行号, {列名: 内容}), ...]（空行跳过）。GBK（中文 Windows 上 Excel 默认存的）、UTF-8
     （带不带 BOM）、UTF-16（Excel 的"Unicode 文本"）都认。extra：可以有、也可以没有的列（接在 columns 后面；没有就当作空的）。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        raise Stop(f"找不到 {path}（先运行 python tools/esports.py --init 建示例表）") from None
-    encodings = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "gb18030")
-    for encoding in encodings:
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        raise Stop(f"{path.name} 读不出来：用 Excel 另存为「CSV UTF-8（逗号分隔）」再试")
-    first = text.split("\n", 1)[0]
-    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in first and "," not in first else ","))
-    header = [cell.strip() for cell in rows[0]] if rows else []
-    while header and not header[-1]:
-        header.pop()
-    if header[:len(columns)] != columns or header[len(columns):] != list(extra)[:len(header) - len(columns)]:
-        raise Stop(f"{path.name} 第 1 行（表头）要是：{','.join(columns)}"
-                   + (f"（后面可以再加：{','.join(extra)}）" if extra else "") + f"\n    现在是：{','.join(header)}")
-    names = [*columns, *extra]
-    out = []
-    for number, row in enumerate(rows[1:], start=2):
-        cells = [" ".join(cell.split()) for cell in row] + [""] * len(names)
-        if any(cells):
-            out.append((number, dict(zip(names, cells))))
-    return out
+    return read_csv_table(path, columns, extra=extra, init_cmd="python tools/esports.py --init")
 
 
 def parse_time(text):
@@ -433,28 +407,20 @@ def describe(data, now=None):
 
 def online(name):
     """线上现在的文件（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes  # 用到 R2 时才引入（只检查表、--out 不需要）
-    body = remote_bytes(f"{DL}/{name}")
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    data = remote_json(name)
+    if data is None:
+        return None
     try:
-        data = json.loads(body.decode("utf-8")) if body is not None else None
         esports_data.clean(data)
-    except (ValueError, esports_data.EsportsError):
+    except esports_data.EsportsError:
         return None
     return data
 
 
 def upload(data, name):
-    from publish import BUCKET, DL, remote_bytes, wrangler
-    local = DIST / name
-    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_bytes(body)
-    print(f"\n上传到 R2：{DL}/{name}（{len(body) / 1024:.1f} KB）")
-    wrangler("r2", "object", "put", f"{BUCKET}/{name}", "--file", str(local), "--remote",
-             "--cache-control", "no-cache", "--content-type", CONTENT_TYPE)
-    if remote_bytes(f"{DL}/{name}") != body:
-        raise Stop(f"{DL}/{name} 和本机的 {local} 不一样")
-    print("    ✅ 下载回来核对过，一样")
+    from publish import upload_r2_json
+    upload_r2_json(name, data, DIST / name, content_type=CONTENT_TYPE)
 
 
 def confirm(args, data, name):

@@ -524,6 +524,113 @@
     });
   })();
 
+  // 设置页开关无刷新切换 原地更新状态并将结果推送到顶部浮动 Toast 保持滚动位置不变
+  (function () {
+    document.querySelectorAll("form[data-switch-toast]").forEach(function (form) {
+      var sw = form.querySelector(".switch[type=submit]");
+      var field = form.querySelector("input[data-switch-value]");
+      if (!sw || !field) return;
+      var stateEl = sw.querySelector(".switch-state");
+      var busy = false;
+      function applyState(on) {
+        sw.setAttribute("aria-checked", on ? "true" : "false");
+        if (stateEl) stateEl.textContent = on ? "已开启" : "已关闭";
+        field.value = on ? "0" : "1";
+      }
+      function syncSideEffects(kind, res) {
+        if (kind === "telemetry") {
+          if (typeof res.on !== "boolean") return;
+          var row = form.closest(".setting");
+          var textBox = row && row.querySelector(".setting-text");
+          if (!textBox) return;
+          var offNote = textBox.querySelector(".stats-status");
+          if (res.on && offNote) offNote.remove();
+          else if (!res.on && !offNote) {
+            offNote = document.createElement("div");
+            offNote.className = "setting-desc stats-status";
+            offNote.textContent = "已关闭：不发送任何数据";
+            textBox.appendChild(offNote);
+          }
+        } else if (kind === "platform-account") {
+          if (typeof res.on !== "boolean") return;
+          if (res.on && form.dataset.switchConfirmOff) {
+            form.dataset.evoConfirm = form.dataset.switchConfirmOff;
+            form.dataset.evoConfirmTitle = "关闭平台账号自动识别";
+            form.dataset.evoConfirmOk = "确认关闭";
+            form.dataset.evoConfirmDanger = "1";
+          } else {
+            delete form.dataset.evoConfirm;
+            delete form.dataset.evoConfirmTitle;
+            delete form.dataset.evoConfirmOk;
+            delete form.dataset.evoConfirmDanger;
+          }
+        } else if (kind === "esports-proxy" && res.proxy) {
+          var statusEl = document.getElementById("esports-proxy-status");
+          if (!statusEl) return;
+          clearTimeout(statusEl._fade);
+          var missing = !!(res.proxy.enabled && !res.proxy.valid);
+          if (missing) {
+            statusEl.textContent = "还没填代理地址，Twitch 连不上";
+            statusEl.classList.add("update-error");
+            statusEl.classList.remove("rec-saved");
+            statusEl.setAttribute("role", "alert");
+          } else if (statusEl.classList.contains("update-error")) {
+            statusEl.textContent = "";
+            statusEl.classList.remove("update-error");
+            statusEl.setAttribute("role", "status");
+          }
+        } else if (kind === "autostart") {
+          var autoRow = form.closest(".setting");
+          var rowText = autoRow && autoRow.querySelector(".setting-text");
+          if (!rowText) return;
+          var errEl = document.getElementById("autostart-error");
+          if (res.ok && typeof res.on === "boolean") {
+            if (errEl) errEl.remove();
+            if (sw.getAttribute("aria-describedby") === "autostart-error") sw.removeAttribute("aria-describedby");
+            if (res.on) rowText.querySelectorAll("[data-autostart-hint]").forEach(function (el) { el.remove(); });
+          } else if (res.failed) {
+            if (!errEl) {
+              errEl = document.createElement("div");
+              errEl.className = "setting-desc update-error";
+              errEl.id = "autostart-error";
+              errEl.setAttribute("role", "alert");
+              rowText.appendChild(errEl);
+            }
+            errEl.textContent = res.failed;
+            sw.setAttribute("aria-describedby", "autostart-error");
+          }
+        }
+      }
+      form.addEventListener("submit", function (e) {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        if (busy || sw.disabled) return;
+        busy = true;
+        sw.setAttribute("aria-busy", "true");
+        fetch(form.action, { method: "POST", body: new FormData(form), headers: { "X-Evo-Fetch": "1" } })
+          .then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok && d.ok !== false, data: d }; }, function () {
+              return { ok: false, data: { text: r.status === 403 ? "没保存：Evo 重新打开过，请刷新这一页再改" : "没保存" } };
+            });
+          })
+          .then(function (res) {
+            var data = res.data || {};
+            if (typeof data.on === "boolean") applyState(data.on);
+            syncSideEffects(form.dataset.switchToast, { ok: res.ok, on: data.on, proxy: data.proxy, failed: data.failed });
+            var text = data.text || data.error || (res.ok ? "已保存" : "没保存");
+            if (window.evoToast) window.evoToast(text, res.ok ? "ok" : "error");
+          })
+          .catch(function () {
+            if (window.evoToast) window.evoToast("没保存：Evo 没有回答", "error");
+          })
+          .finally(function () {
+            busy = false;
+            sw.removeAttribute("aria-busy");
+          });
+      });
+    });
+  })();
+
   // 删截图提交反馈
   var cleanForm = document.getElementById("clean-form");
   if (cleanForm) {

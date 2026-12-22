@@ -35,7 +35,7 @@ import storage
 import telemetry
 import update_check
 import updater
-from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text
+from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text, switch_saved
 from panel_data import move_view
 from panel_sounds import sound_view
 from paths import CAPTURES_DIR, PANEL_DIR
@@ -336,15 +336,16 @@ def autostart_setting():
         autostart.snooze()
     if not ok:
         problem = autostart.FAILED_ON if on else autostart.FAILED_OFF
+        if autosave():
+            return switch_saved(problem, autostart.status()["on"], error=True, failed=problem)
         if request.form.get("inline") == "1":
             session["autostart_failed"] = problem
         else:
             flash(problem, "error")
-    elif on:
-        flash("已开启开机自动启动：开机后 Evo 会在托盘里运行（不弹出窗口），打游戏时自动记录。", "ok")
-    else:
-        flash("开机时不会自动启动 Evo。需要时可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+        return back_to_page()
+    text = ("已开启开机自动启动：开机后 Evo 会在托盘里运行（不弹出窗口），打游戏时自动记录。" if on
+            else "开机时不会自动启动 Evo。需要时可以在\"设置\"里打开。")
+    return switch_saved(text, on, status=autostart.status())
 
 
 @bp.post("/settings/autostart/remind")
@@ -395,12 +396,12 @@ def telemetry_setting():
     telemetry.set_consent(on)
     if on:
         threading.Thread(target=telemetry.send, name="telemetry-now", daemon=True).start()
-        flash("已开启匿名统计：Evo 开着时每小时发送一次同意以后的新对局。谢谢你帮助改进 Evo！", "ok")
+        text = "已开启匿名统计：Evo 开着时每小时发送一次同意以后的新对局。谢谢你帮助改进 Evo！"
     elif was is None:
-        flash("好的，不发送。以后可以在\"设置\"里打开。", "ok")
+        text = "好的，不发送。以后可以在\"设置\"里打开。"
     else:
-        flash("已关闭匿名统计，不会再发送任何数据。", "ok")
-    return back_to_page()
+        text = "已关闭匿名统计，不会再发送任何数据。"
+    return switch_saved(text, on)
 
 
 @bp.post("/settings/telemetry/source")
@@ -459,8 +460,8 @@ def maps_setting():
     打开以后才联网下载地图轮换（2026-10-28 用户决定先问）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(map_rotation.SETTING_KEY, on)
-    flash("总览页会显示各模式现在的地图。" if on else "好的，总览页不显示地图，也不下载地图轮换。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示各模式现在的地图。" if on else "好的，总览页不显示地图，也不下载地图轮换。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
 
 
 SEASON_CD_KEY = "show_season_countdown"  # 总览页的赛季倒计时：没有 / True = 显示（默认），False = 不显示（2026-12-03 用户要的开关）
@@ -481,8 +482,8 @@ def season_countdown_setting():
     """设置页"常规"里的"总览页显示赛季倒计时"（2026-12-03 用户要的，和猎杀线一样的开关；纯离线，默认开）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(SEASON_CD_KEY, on)
-    flash("总览页会显示赛季倒计时。" if on else "好的，总览页不显示赛季倒计时。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示赛季倒计时。" if on else "好的，总览页不显示赛季倒计时。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
 
 
 @bp.post("/settings/predator")
@@ -491,8 +492,8 @@ def predator_setting():
     打开以后才联网下载猎杀线，所有账号都显示（没问过时只有钻石以上的账号出现卡片，见 predator_line.py）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(predator_line.SETTING_KEY, on)
-    flash("总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
 
 
 @bp.post("/settings/platform-account")
@@ -505,13 +506,13 @@ def platform_account_setting():
     was_unanswered = platform_account.consent() is None
     platform_account.set_enabled(on)
     if on:
-        flash("已开启自动识别本机 Steam / EA 账号（仅本机只读；登录了 Evo 账户时会跟着云备份上传）。", "ok")
+        text = "已开启自动识别本机 Steam / EA 账号（仅本机只读；登录了 Evo 账户时会跟着云备份上传）。"
     else:
         removed = game_accounts.clear_identities(db())
         if was_unanswered and removed == 0:
-            flash("好的，暂不开启本机 Steam / EA 账号识别，以后可以在「设置」里打开。", "ok")
+            text = "好的，暂不开启本机 Steam / EA 账号识别，以后可以在「设置」里打开。"
         elif removed > 0:
-            flash("已关闭自动识别本机 Steam / EA 账号，并清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响），后续仅按游戏内玩家名区分。", "ok")
+            text = "已关闭自动识别本机 Steam / EA 账号，并清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响），后续仅按游戏内玩家名区分。"
         else:
-            flash("已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。", "ok")
-    return back_to_page()
+            text = "已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。"
+    return switch_saved(text, on)

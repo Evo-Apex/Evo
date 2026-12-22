@@ -660,7 +660,7 @@
       if (e.persisted) try { sessionStorage.removeItem("evo-rec-watched"); } catch (err) {}
     });
     if (keep) { scroller.scrollTop = top; return; }
-    if (!fromWatch || !watched || document.querySelector(".flash")) return;  // 有提示消息（如刚删掉）时照旧从顶部看起，和 base.html 一样
+    if (!fromWatch || !watched) return;  // 提示改为视口顶部浮动后不再因存在提示强行跳回顶部
     scroller.scrollTop = top;
     var card = Array.prototype.filter.call(document.querySelectorAll(".rec-grid > li"), function (li) {
       return li.dataset.group === watched;
