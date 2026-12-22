@@ -25,9 +25,10 @@ def read_eliminated(engine, img, cfg):
     lines = read_lines(engine, img, spec["roi"], cfg, spec.get("anchor"))
     low, high = spec["range"]
     replace = cfg.get("replace", {})
-    replace_chars = "".join(re.escape(k) for k, v in replace.items() if len(k) == 1 and v.isdigit())
-    # 先匹配前缀再清洗数字组 避免全局替换破坏英文前缀中的 l 或 I
-    pattern = spec["pattern"].replace(r"\d", f"[0-9{replace_chars}]") if replace_chars else spec["pattern"]
+    replace_chars = [re.escape(k) for k, v in replace.items() if len(k) == 1 and v.isdigit()]
+    # 先匹配前缀再清洗数字组 避免全局替换破坏英文前缀中的 l 或 I 并用分支避免字符类元字符歧义
+    digit_pattern = f"(?:[0-9]|{'|'.join(replace_chars)})" if replace_chars else r"\d"
+    pattern = spec["pattern"].replace(r"\d", digit_pattern)
     for text, score in lines:
         m = re.search(pattern, text.replace(" ", ""), re.IGNORECASE)
         if not m:

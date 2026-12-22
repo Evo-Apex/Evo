@@ -23,7 +23,10 @@ from layout import cut
 from ocr import SMALL_CROP_PARAMS, create_engine, crop, load_config, load_image, read_lines
 
 CONFIG_NAME = "xp.json"
-ROMAN = {"Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III", "Ⅳ": "IV", "Ⅴ": "V", "1": "I", "l": "I", "|": "I", "!": "I", "！": "I"}
+ROMAN = {
+    "Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III", "Ⅳ": "IV", "Ⅴ": "V",
+    "1": "I", "l": "I", "|": "I", "!": "I", "！": "I", "i": "I", "v": "V",
+}
 
 
 def normalize(text):
@@ -98,7 +101,7 @@ def current_rank(next_text, names=None):
         return None
     start, _, shown = min(found)  # 最靠前的段位名；同一位置取最长的
     tier = names[shown]
-    roman = "".join(ROMAN.get(c, c) for c in text[start + len(keys[shown]):]).upper()  # 先容错映射再转大写 兼容小写罗马数字与 l 误读
+    roman = "".join(ROMAN.get(c, c) for c in text[start + len(keys[shown]):])
     t = tiers.index(tier)
 
     def top_of_previous():  # 当前是上一个段位的最高段（不分段的段位没有段）

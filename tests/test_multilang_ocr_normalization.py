@@ -1,5 +1,6 @@
 """多语言淘汰名次、经验页进度与冠军横幅字符规范化及大小写容错的离线契约测试（不依赖本地截图）。"""
 
+from contextlib import ExitStack
 import ctypes
 import sys
 import unittest
@@ -14,16 +15,17 @@ import numpy as np
 
 
 def _import_modules():
-    if sys.platform != "win32":
-        # 非 Windows 环境仅在导入前补齐系统依赖桩 避免脱离 Windows 无法复核解析契约
-        if not hasattr(ctypes, "WinDLL"):
-            ctypes.WinDLL = mock.MagicMock(return_value=mock.MagicMock())
-        sys.modules.setdefault("winreg", mock.MagicMock())
-    import eliminated
-    import ocr
-    import ranks
-    import summary_page
-    import xp_page
+    with ExitStack() as stack:
+        if sys.platform != "win32" and not hasattr(ctypes, "WinDLL"):
+            # 非 Windows 环境仅在导入期间临时打桩 退出后恢复避免污染同进程其他测试
+            stack.enter_context(
+                mock.patch.object(ctypes, "WinDLL", mock.MagicMock(return_value=mock.MagicMock()), create=True)
+            )
+        import eliminated
+        import ocr
+        import ranks
+        import summary_page
+        import xp_page
 
     return eliminated, ocr, ranks, summary_page, xp_page
 
@@ -131,6 +133,12 @@ class MultilangOcrNormalizationTests(unittest.TestCase):
                 got = eliminated.read_eliminated(_engine_returning([text], [score]), self.frame, cfg)
                 self.assertIsNone(got["placement"])
 
+        meta_replace_cfg = {**self.elim_en, "replace": {"-": "1", "^": "2", "]": "3"}}
+        for text, expected in (("Placed #-7", 17), ("Placed #^0", 20), ("Placed #]0", 30), ("Placed #a7", None)):
+            with self.subTest(entry="read_eliminated_meta_replace", text=text):
+                got = eliminated.read_eliminated(_engine_returning([text], [0.98]), self.frame, meta_replace_cfg)
+                self.assertEqual(got["placement"], expected)
+
         for cfg, old_next, ambiguous_next in (
             (self.xp_en, "NEXT RANK: PLATINUM I", "PLATINUM I"),
             (self.xp_tw, "下個排名:白金1", "白銀Ⅱ"),
@@ -154,6 +162,17 @@ class MultilangOcrNormalizationTests(unittest.TestCase):
         ):
             with self.subTest(entry="current_rank_transition", next_text=transition_text):
                 self.assertIsNone(xp_page.current_rank(transition_text, names))
+
+        for bad_suffix, names in (
+            ("50 RP ▶ Platinum v", self.names_en),
+            ("50 RP ▶ Platinum ix", self.names_en),
+            ("50 RP ▶ Platinum ivx", self.names_en),
+            ("50 RP ▶ Platinum abc", self.names_en),
+            ("50 RP ▶ Platinum \u0131", self.names_en),
+            ("50 RP ▶ 白金 v", self.names_tw),
+        ):
+            with self.subTest(entry="current_rank_invalid_suffix", next_text=bad_suffix):
+                self.assertIsNone(xp_page.current_rank(bad_suffix, names))
 
         self.assertFalse(summary_page.is_champion(_engine_returning(["SQUAD ELIMINATED"]), self.frame, self.summary_en))
         self.assertFalse(summary_page.is_champion(_engine_returning([]), self.frame, self.summary_en))
