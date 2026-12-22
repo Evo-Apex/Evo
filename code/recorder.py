@@ -10,6 +10,7 @@
 import ctypes
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -445,11 +446,23 @@ def black_video(ffmpeg, video, duration, samples=BLACK_SAMPLES):
     return {"black": True, "frames": read} if read * 2 >= samples else None
 
 
+THUMB_PRIORITY = ("champion", "kill", "knock")
+
+
 def thumbnail_time(events, duration):
-    """缩略图截哪一刻：最后一个事件的前 1 秒（冠军、成盒那一下），没有事件取 40% 处。"""
-    if events:
-        return max(0.0, events[-1]["t"] - 1)
-    return (duration or 0) * 0.4
+    """缩略图截哪一刻：优先取冠军、击杀、击倒中最高优先级类别的最后一次事件前 1 秒，否则取末次事件前 1 秒，无事件取 40% 处。"""
+    valid = [
+        e for e in (events or ())
+        if isinstance(e, dict) and isinstance(e.get("t"), (int, float))
+        and not isinstance(e.get("t"), bool) and math.isfinite(e["t"])
+    ]
+    for kind in THUMB_PRIORITY:
+        hits = [e["t"] for e in valid if e.get("kind") == kind]
+        if hits:
+            return max(0.0, hits[-1] - 1.0)
+    if valid:
+        return max(0.0, valid[-1]["t"] - 1.0)
+    return max(0.0, (duration or 0) * 0.4)
 
 
 def safe_name(text):
