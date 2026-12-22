@@ -15,11 +15,11 @@
 测试时把 telemetry.STATS_URL 换成本机的测试地址（或者设环境变量 EVO_STATS_URL）。
 """
 
-import gzip
 import json
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from datetime import date, datetime, timedelta
 
 import game_lang
@@ -104,16 +104,12 @@ def _fetch(now):
             "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
         try:
             with net_route.urlopen(request, timeout=TIMEOUT) as response:
-                raw = response.read(MAX_SIZE + 1)
-                gzipped = response.headers.get("Content-Encoding") == "gzip"
+                return net_route.read_capped(response, MAX_SIZE)
         except OSError as e:
             problem = net_route.unreachable(url, e)
             if problem is None:  # 服务器回了 4xx：换条线路也一样
                 raise
             raise problem from e
-        if len(raw) > MAX_SIZE:
-            raise ValueError("太大")
-        return gzip.decompress(raw) if gzipped else raw
 
     try:
         # 正式地址连不上时经国内备用线路取同一份（net_route，2026-11-19 用户决定；cloud_relay.py 只在开发者电脑上）
@@ -124,7 +120,7 @@ def _fetch(now):
         summary = json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as e:
         return {"ok": False, "error": f"统计服务器出错了（{e.code}）"}
-    except (ValueError, EOFError, gzip.BadGzipFile):
+    except (ValueError, EOFError, zlib.error):
         return {"ok": False, "error": "统计服务器的回答格式不对"}
     except OSError as e:
         return {"ok": False, "error": f"连不上统计服务器（{net_route.describe(e)}）"}
