@@ -140,6 +140,39 @@ def remote_bytes(url):
         raise
 
 
+def remote_json(key, *, ignore_invalid=True):
+    """读取 R2 上的 JSON 对象；不存在返回 None，ignore_invalid 为真时解码失败也返回 None。"""
+    body = remote_bytes(f"{DL}/{key}")
+    if body is None:
+        return None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        if ignore_invalid:
+            return None
+        raise
+
+
+def upload_r2_object(key, body, local, content_type, *, cache_control="no-cache"):
+    """落盘并上传单个对象到 R2，随后回读逐字节核对，不一致抛 Stop。"""
+    local = Path(local)
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_bytes(body)
+    url = f"{DL}/{key}"
+    print(f"\n上传到 R2：{url}（{len(body) / 1024:.1f} KB）")
+    wrangler("r2", "object", "put", f"{BUCKET}/{key}", "--file", str(local), "--remote",
+             "--cache-control", cache_control, "--content-type", content_type)
+    if remote_bytes(url) != body:
+        raise Stop(f"{url} 和本机的 {local} 不一样")
+    print("    ✅ 下载回来核对过，一样")
+
+
+def upload_r2_json(key, data, local, *, content_type="application/json; charset=utf-8", cache_control="no-cache"):
+    """序列化 JSON 并上传到 R2 且回读逐字节核对。"""
+    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+    upload_r2_object(key, body, local, content_type, cache_control=cache_control)
+
+
 def remote_info(url):
     """线上有这个文件就返回 (大小, MD5)，没有返回 None。R2 的 ETag 就是文件的 MD5（一次传完的文件）。"""
     try:

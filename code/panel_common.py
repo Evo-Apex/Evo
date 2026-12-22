@@ -147,6 +147,14 @@ def setting_saved(text, error=False, anchor="", reload=False, page="settings.pag
     return redirect(url_for(page) + anchor)
 
 
+def switch_saved(text, on, error=False, redirect_to=None, **extra):
+    """设置页开关无刷新保存时回 JSON 给顶部浮动 Toast 否则照旧 flash 并跳回原页"""
+    if autosave():
+        return jsonify({"ok": not error, "text": text, "on": bool(on), **extra}), (400 if error else 200)
+    flash(text, "error" if error else "ok")
+    return redirect(redirect_to) if redirect_to is not None else back_to_page()
+
+
 def back_to_page():
     """页面顶部的提问、提示条上的按钮点完后，回到原来的页面。只允许跳回本面板的几个页面。"""
     base, _, query = request.form.get("next", "").partition("?")

@@ -2,10 +2,11 @@
 每一声什么时候响见 live_collect.SoundCues，声音文件见 sounds.py。
 """
 
-from flask import Blueprint, abort, flash, jsonify, redirect, request, session, url_for
+from flask import Blueprint, abort, jsonify, redirect, request, session, url_for
 
 import app_settings
 import sounds
+from panel_common import switch_saved
 
 bp = Blueprint("sounds", __name__)
 
@@ -44,9 +45,9 @@ def sounds_setting():
     """"提示音"开关（默认开）。记录程序每次要响时看一眼，所以马上生效。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(sounds.SETTING_KEY, on)
-    flash("已开启提示音：对局结束、总结页读完了、经验值页读完了各响一声。" if on
-          else "已关闭提示音。", "ok")
-    return redirect(url_for("settings.page"))
+    text = ("已开启提示音：对局结束、总结页读完了、经验值页读完了各响一声。" if on
+            else "已关闭提示音。")
+    return switch_saved(text, on, redirect_to=url_for("settings.page"))
 
 
 @bp.post("/settings/sound-pack")

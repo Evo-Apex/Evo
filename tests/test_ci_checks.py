@@ -206,20 +206,29 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
         for item in labels_data
     )
 
-    workflow_data = yaml.safe_load((ROOT / ".github" / "workflows" / "claude_review.yml").read_text(encoding="utf-8"))
+    workflow_raw = (ROOT / ".github" / "workflows" / "claude_review.yml").read_text(encoding="utf-8")
+    workflow_data = yaml.safe_load(workflow_raw)
     # PyYAML parses bare `on:` as boolean True
     on_block = workflow_data.get("on", workflow_data.get(True, {}))
     pr_types = (on_block.get("pull_request_target") or {}).get("types") or []
+    resolve_if = str(((workflow_data.get("jobs") or {}).get("resolve") or {}).get("if") or "")
     review_steps = ((workflow_data.get("jobs") or {}).get("review") or {}).get("steps") or []
     checkout_with = (review_steps[0].get("with") or {}) if review_steps else {}
 
     gate_cases = [
         ("NONE", [], "opened", None, False),
         ("FIRST_TIME_CONTRIBUTOR", [], "opened", None, False),
+        ("OWNER", [], "opened", None, False),
+        ("OWNER", ["ai-review"], "opened", None, False),
+        ("CONTRIBUTOR", ["ai-review"], "synchronize", None, False),
+        ("OWNER", ["bug"], "labeled", "bug", False),
         ("FIRST_TIME_CONTRIBUTOR", ["bug"], "labeled", "bug", False),
         ("FIRST_TIME_CONTRIBUTOR", ["ai-review"], "labeled", "ai-review", True),
-        ("OWNER", [], "opened", None, True),
-        ("CONTRIBUTOR", [], "synchronize", None, True),
+        ("OWNER", ["ai-review"], "labeled", "ai-review", True),
+        ("OWNER", [], "labeled", "ai-review", False),
+        ("OWNER", [], "batch", None, False),
+        ("OWNER", ["ai-review"], "batch", None, True),
+        ("FIRST_TIME_CONTRIBUTOR", ["ai-review"], "batch", None, True),
     ]
     gate_results = [
         (assoc, labels, action, label, ci_checks.should_auto_review(assoc, labels, action, label)[0], expected)
@@ -291,11 +300,15 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
 
     return {
         "labels.yml 包含 ai-review 标签且 YAML 合法": (has_ai_review_label, labels_data),
-        "claude_review.yml 合法且保留 labeled 触发与安全检出约束": (
+        "claude_review.yml 合法且仅保留 ai-review 打标与手动触发及安全检出约束": (
             isinstance(workflow_data, dict)
-            and "labeled" in pr_types
+            and pr_types == ["labeled"]
+            and "github.event.action == 'labeled'" in resolve_if
+            and "github.event.label.name == 'ai-review'" in resolve_if
+            and "action != 'labeled'" not in resolve_if
+            and "TRUSTED_ASSOCIATIONS" not in workflow_raw
             and checkout_with.get("persist-credentials") is False,
-            (pr_types, checkout_with),
+            (pr_types, resolve_if, checkout_with),
         ),
         "ci.yml 合法且不含 pull_request_target 或 secrets.": (ci_safe, (ci_on, list((ci_data or {}).get("jobs", {})))),
         "ci.yml 配置 beta push 合后兜底（保留 CHANGELOG/代码触发）、分事件 concurrency 且 ci_comment 仅响应 PR": (
