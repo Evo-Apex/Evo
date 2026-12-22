@@ -1638,6 +1638,98 @@ assert.equal(calibrationHistory.redo().readings.get('damage'), 1250);
                 self.assertEqual(imported_profile["profile_id"], saved["profile_id"])
                 self.assertFalse(any(field["verified"] for field in imported_profile["fields"].values()))
 
+    def test_unofficial_aspect_page_calibration_fills_game_aspect_and_activates_resolver(self):
+        from ui_calibration.resolver import count_inapplicable_profiles
+
+        self.enterContext(patch("screens.load_template", return_value=None))
+        scenarios = (
+            ("3:2", (2256, 1504), 3 / 2, None),
+            ("16:11", (2560, 1440), 16 / 11, str(16 / 11)),
+        )
+        pages = (
+            ("lobby", "zh-CN", official_lobby_boxes,
+             {"lobby_screen": "模式选择", "lobby_panel": ("大师", "1127 RP")}, "lobby_panel"),
+            ("xp", "en", official_xp_boxes, NUMBERS, "rp_shown"),
+            ("hud", "zh-CN", official_hud_boxes, {"hud_squads_left": "13"}, "hud_squads_left"),
+        )
+        for label, size, expected_ratio, form_aspect in scenarios:
+            for page, lang, getter, labels, checked_name in pages:
+                with self.subTest(aspect=label, page=page):
+                    store = ProfileStore()
+                    for existing in store.list_profiles(page):
+                        store.delete(existing.profile_id)
+                    engine = MarkerOCR()
+                    boxes = getter(size, lang, expected_ratio, NO_BARS)
+                    frame = np.full((*size[::-1], 3), 32, np.uint8)
+                    for name, text in labels.items():
+                        engine.mark(frame, boxes[name], text, top=0.23)
+                    if page == "hud":
+                        cfg = game_lang.load("legends.json")
+                        template = next(iter(LegendDetector(cfg).raw.values()))
+                        paste_template(frame, template, cfg["face_box"], cfg["base_resolution"],
+                                       cfg["anchor"], expected_ratio)
+                    worker = lambda payload, **_: execute_request(payload, engine=engine)
+                    with patch.dict(self.app.config, UI_CAL_WORKER=worker):
+                        env = {"page_type": page, "language": lang}
+                        if form_aspect is not None:
+                            env["aspect"] = form_aspect
+                        uploaded = self.result(self.upload(cv2.imencode(".png", frame)[1].tobytes(), **env))
+                        env["image_id"] = uploaded["image_id"]
+                        auto = self.result(self.post("/auto-calibrate", **env))
+                        self.assertEqual(auto["mode"], "auto", auto["warnings"])
+                        profile = auto["profile"]
+                        self.assertEqual(profile["game_aspect"], round(expected_ratio, 6))
+                        self.assertTrue(profile["profile_id"].startswith(f"{page}-"), profile["profile_id"])
+                        saved = self.result(self.post("/profile/save", profile=json.dumps(profile)))["profile"]
+                        self.assertEqual(saved["game_aspect"], round(expected_ratio, 6))
+
+                        resolver = RoiResolver(store)
+                        resolved = getattr(resolver, f"resolve_{page}")(size, lang, expected_ratio)
+                        self.assertTrue(resolved.active, f"{label} {page} 配置保存后未被激活")
+                        self.assertEqual(count_inapplicable_profiles(store, size, expected_ratio), 0)
+
+                        rois = {name: reading["pixel_roi"] for name, reading in auto["validation"]["fields"].items()}
+                        confirmed = json.dumps({checked_name: rois[checked_name]})
+                        first_confirm = self.result(self.post("/auto-calibrate", **env, confirmed_fields=confirmed))
+                        saved_confirmed = self.result(
+                            self.post("/profile/save", profile=json.dumps(first_confirm["profile"]))
+                        )["profile"]
+                        rerun = self.result(self.post("/auto-calibrate", **env))
+                        self.assertEqual(rerun["profile"]["profile_id"], saved_confirmed["profile_id"])
+                        self.assertEqual(rerun["profile"]["game_aspect"], round(expected_ratio, 6))
+                        self.assertIn(checked_name, rerun["preserved_fields"])
+                        self.assertTrue(rerun["profile"]["fields"][checked_name]["user_confirmed"])
+
+    def test_official_aspect_page_calibration_keeps_game_aspect_none(self):
+        self.enterContext(patch("screens.load_template", return_value=None))
+        for page, lang, getter, labels, form_aspect, ratio in (
+            ("lobby", "zh-CN", official_lobby_boxes,
+             {"lobby_screen": "模式选择", "lobby_panel": ("大师", "1127 RP")}, None, 16 / 9),
+            ("xp", "en", official_xp_boxes, NUMBERS, "4:3", 4 / 3),
+            ("hud", "zh-CN", official_hud_boxes, {"hud_squads_left": "13"}, "4:3", 4 / 3),
+        ):
+            with self.subTest(page=page, aspect=form_aspect or "16:9"):
+                engine = MarkerOCR()
+                boxes = getter(SIZE, lang, ratio, NO_BARS)
+                frame = np.full((*SIZE[::-1], 3), 32, np.uint8)
+                for name, text in labels.items():
+                    engine.mark(frame, boxes[name], text, top=0.23)
+                if page == "hud":
+                    cfg = game_lang.load("legends.json")
+                    template = next(iter(LegendDetector(cfg).raw.values()))
+                    paste_template(frame, template, cfg["face_box"], cfg["base_resolution"], cfg["anchor"], ratio)
+                worker = lambda payload, **_: execute_request(payload, engine=engine)
+                with patch.dict(self.app.config, UI_CAL_WORKER=worker):
+                    env = {"page_type": page, "language": lang}
+                    if form_aspect is not None:
+                        env["aspect"] = form_aspect
+                    uploaded = self.result(self.upload(cv2.imencode(".png", frame)[1].tobytes(), **env))
+                    env["image_id"] = uploaded["image_id"]
+                    auto = self.result(self.post("/auto-calibrate", **env))
+                    self.assertEqual(auto["mode"], "auto", auto["warnings"])
+                    self.assertIsNone(auto["profile"]["game_aspect"])
+                    self.assertTrue(auto["profile"]["profile_id"].startswith(f"{page}-"))
+
     def test_pack_reward_calibrate_try_read_and_save(self):
         from pack_vision import PackScreenDetector
 
