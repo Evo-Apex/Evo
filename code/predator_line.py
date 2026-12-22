@@ -18,12 +18,12 @@
 测试时把 telemetry.STATS_URL 换成本机的测试地址（或者设环境变量 EVO_STATS_URL）。
 """
 
-import gzip
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 
 import app_settings
@@ -128,23 +128,19 @@ def _fetch(now):
             "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
         try:
             with net_route.urlopen(request, timeout=TIMEOUT) as response:
-                raw = response.read(MAX_SIZE + 1)
-                gzipped = response.headers.get("Content-Encoding") == "gzip"
+                return net_route.read_capped(response, MAX_SIZE)
         except OSError as e:
             problem = net_route.unreachable(url, e)
             if problem is None:  # 服务器回了 4xx：换条线路也一样
                 raise
             raise problem from e
-        if len(raw) > MAX_SIZE:
-            raise ValueError("太大")
-        return gzip.decompress(raw) if gzipped else raw
 
     try:
         body, _via, _age = net_route.get("predator", primary, official=telemetry.STATS_URL == telemetry.DEFAULT_STATS_URL)
         answer = json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as e:
         return {"ok": False, "error": f"服务器暂时取不到（{e.code}）"}
-    except (ValueError, EOFError, gzip.BadGzipFile):
+    except (ValueError, EOFError, zlib.error):
         return {"ok": False, "error": "服务器的回答格式不对"}
     except OSError as e:
         return {"ok": False, "error": f"连不上服务器（{net_route.describe(e)}）"}

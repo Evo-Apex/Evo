@@ -122,7 +122,7 @@ def read_video_config(path=None):
         raw = Path(path or VIDEO_CONFIG).read_bytes()
     except OSError:
         return None
-    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
+    text = raw.decode("utf-16", "replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
     out = {}
     for line in text.splitlines():
         parts = [p for p in line.strip().split('"') if p.strip()]

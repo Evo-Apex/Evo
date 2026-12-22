@@ -15,6 +15,7 @@
 """
 
 import argparse
+from functools import lru_cache
 import re
 import sys
 from pathlib import Path
@@ -64,26 +65,43 @@ def pick_tier(tiers, emblem):
 
 SUFFIX = r"[^\dA-Za-z]*(?:RP|排位点数)"  # 数字后面的"RP"，中间可能多读出一个点
 BODY = re.compile(rf"(\d[\d/\\|lI.]*?){SUFFIX}")  # "436/750"这一串：斜杠可能读成 7、1、l、I、|、点
+DEFAULT_ARROWS = "▶▸►>»"  # 配置缺省时的默认箭头字符集
+FRACTION = re.compile(r"(\d{1,5})/(\d{2,5})")  # 从 progress 命中段同步提取分子与分母
 
 
-def split_progress(lines, size, remaining=()):
+@lru_cache(maxsize=8)
+def _arrow_patterns(arrows=DEFAULT_ARROWS):
+    chars = re.escape(arrows or DEFAULT_ARROWS)
+    return (
+        re.compile(rf"[{chars}](\d{{1,5}})(?:RP|排位点数)"),
+        re.compile(rf"[{chars}]"),
+    )
+
+
+def split_progress(lines, size, remaining=(), arrows=DEFAULT_ARROWS):
     """段内分数那一行的斜杠读错了时（4:3 压扁的画面常见："436/750.RP""6817750 RP"），用这一段的满分拆开。
     lines：段位那一栏读到的每一行（去掉空格）；size：这一段满分（白银 750，ranks.division_size）；
     remaining：右边"▶ 314 RP"（离下一段还差多少）读到的数，有的话用来核对：分数 + 还差多少 = 满分。
     拆不出、拆出两种又没法核对时返回 None（宁可读不到，也不要读错）。"""
     if not size:
         return None
+    arrow_remaining, arrow_split = _arrow_patterns(arrows)
     tail = str(size)
-    for line in lines:
-        m = BODY.fullmatch(line)
+    compact_lines = [line.replace(" ", "") for line in lines]
+    expected = set(remaining)
+    for compact in compact_lines:
+        expected.update(int(x) for x in arrow_remaining.findall(compact))
+    for compact in compact_lines:
+        left = arrow_split.split(compact, maxsplit=1)[0]
+        m = BODY.fullmatch(left)
         if not m or not m[1].endswith(tail) or len(m[1]) <= len(tail):
             continue
         head = m[1][:-len(tail)]
         # 斜杠没读出来（"436750"），或者读成了一个别的字（"6817750"的 7）
         values = {int(h) for h in (head, head[:-1]) if h.isdigit() and int(h) < size}
-        checked = {v for v in values for r in remaining if v + r == size}
-        if checked:
-            values = checked
+        if expected:
+            # 此处有意为之 存在差值时强制核对 核对失败宁可返回 None 也不放行矛盾候选
+            values = {v for v in values if (size - v) in expected}
         if len(values) == 1:
             return values.pop()
     return None
@@ -112,9 +130,13 @@ class LobbyReader:
         out = {"name": None, "tier": None, "division": None, "progress": None, "score": None,
                "text_division": None, "emblem": None}
         panel, patterns = c["panel"], c["patterns"]
+        arrow_chars = patterns.get("arrows") or DEFAULT_ARROWS
+        arrow_remaining, _ = _arrow_patterns(arrow_chars)
         names = ranks.tier_names(c.get("language"))
         lines = []  # 这一栏读到的每一行（去掉空格）：段内分数那一行格式对不上时再拆一遍，见下面
-        wholes = []  # 只有一个分数的那几行（"16523 排位点数""▶ 62 RP"），见下面
+        progresses = []  # 形如分子分母的候选列表 待确定段位与段数后核验分母与上界
+        remaining = []  # 带箭头前缀的右侧差值
+        wholes = []  # 无箭头整分 兼作大师总分与漏读箭头时的差值核对
         tiers = []  # 以段位名开头的每一行：(段位, 文字里的段)，见 pick_tier
         panel_roi = rois.get("lobby_panel")
         panel_lines = self._lines(frame, panel) if panel_roi is None else self._lines(frame, panel, panel_roi)
@@ -126,9 +148,11 @@ class LobbyReader:
                 continue
             compact = text.replace(" ", "")
             lines.append(compact)
-            m = re.search(patterns["progress"], compact)
-            if m and out["progress"] is None:
-                out["progress"] = int(m[1])
+            for m in re.finditer(patterns["progress"], compact):
+                fm = FRACTION.search(m[0])
+                if fm:
+                    progresses.append((int(fm[1]), int(fm[2])))
+            remaining.extend(int(x) for x in arrow_remaining.findall(compact))
             m = re.match(patterns["whole_progress"], compact)
             if m:
                 wholes.append(int(m[1]))
@@ -144,16 +168,22 @@ class LobbyReader:
         picked = pick_tier(tiers, out["emblem"])
         if picked:
             out["tier"], out["text_division"] = picked
-        if out["progress"] is None and out["tier"] is not None and not ranks.has_divisions(out["tier"]):
-            # 大师、猎杀者不分段，可能只写一个分数。分段的段位不用它：第 31 赛季起"688/750 RP"右边还有
-            # "▶ 62 RP"（离下一段还差多少），"▶"没读出来时就是"62RP"
-            out["progress"] = wholes[0] if wholes else None
         if out["tier"] is not None:
             if ranks.has_divisions(out["tier"]):
                 out["division"] = out["emblem"] or out["text_division"]
-                if out["progress"] is None:  # 斜杠读错了（4:3 常见）：用这一段的满分和右边"还差多少"拆开
-                    out["progress"] = split_progress(lines, ranks.division_size(out["tier"], out["division"]),
-                                                     wholes)
+                size = ranks.division_size(out["tier"], out["division"])
+                if size is not None:
+                    out["progress"] = next((p for p, denom in progresses if denom == size and 0 <= p <= size), None)
+                    if out["progress"] is None:  # 斜杠读错了（4:3 常见）：用这一段的满分和右边"还差多少"拆开
+                        out["progress"] = split_progress(lines, size, remaining + wholes, arrows=arrow_chars)
+            else:
+                floor = ranks.score(out["tier"], None, 0)
+                totals = [v for v in wholes if floor is not None and v >= floor]
+                if totals:
+                    out["progress"] = max(totals)
+                elif len(wholes) == 1:
+                    # 此处有意为之 仅单条整分兼容旧回退 多条小数值留空避免误把差值当总分
+                    out["progress"] = wholes[0]
             out["score"] = ranks.score(out["tier"], out["division"], out["progress"])
         name_spots = self._spots(c["name"])
         name_regions = [(spot, None) for spot in name_spots]
