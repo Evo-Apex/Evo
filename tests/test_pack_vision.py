@@ -352,9 +352,10 @@ def saved_title_checks(out, folder):
         for i, frame in enumerate((chooser, blank, reward, reward)):
             watcher.update(frame, now + timedelta(seconds=i / 10), tick=i / 10)
         watcher.finish(now + timedelta(seconds=1))
-        row = conn.execute("SELECT quantity, status FROM pack_batches").fetchone()
-        out["异常帧之后观察器仍按正常选择、动画和两张奖励帧确认开箱"] = (
-            row is not None and tuple(row) == (1, "confirmed"))
+        row = conn.execute("SELECT quantity, status, qty_shot, reward_shot FROM pack_batches").fetchone()
+        out["异常帧之后仍核对出开启 1 包，选择页缺箱型时留两张凭证待核对"] = (
+            row is not None and row[:2] == (1, "pending") and row["qty_shot"] != row["reward_shot"]
+            and all(shot and (paths.DATA_DIR / shot).is_file() for shot in row[2:]))
 
 
 def currency_checks(out):

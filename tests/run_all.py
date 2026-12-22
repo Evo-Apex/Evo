@@ -133,6 +133,7 @@ TESTS["Evo 账户本机库隔离（主库归属持久化、跨账户防串传、
 PACK_TESTS = {
     "开箱视觉（OCR、按钮、奖励页、传家宝）": "test_pack_vision",
     "开箱计数（状态机、采集、凭证和独立日志）": "test_pack_counter",
+    "开箱库存池、活动名称和历史汇总": "test_pack_storage",
     "开箱流水（数据库升级、账号保底、删除账号、备份合并和面板安全）": "test_pack_panel",
 }
 TESTS.update(PACK_TESTS)
@@ -269,7 +270,7 @@ def all_tests():
     """要跑的全部组：TESTS 在前，tests/ 里没登记的 test_*.py 排在后面，名字取文件开头说明的第一句。"""
     tests, known = dict(TESTS), set(TESTS.values())
     for path in sorted(HERE.glob("test_*.py")):
-        # test_packs.py 是三组开箱测试的手动入口，三组各自纳入筛选。
+        # test_packs.py 是开箱测试的手动入口，各组分别纳入筛选。
         if path.stem not in known and path.stem != "test_packs":
             doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
             name = doc.splitlines()[0].split("：")[0] if doc else path.stem

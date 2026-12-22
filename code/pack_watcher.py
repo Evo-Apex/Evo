@@ -136,13 +136,13 @@ class PackWatcher:
     def update(self, frame, now, player_name=None, *, account_id=None, resolve_account=None, tick=None, in_match=False,
                screen=None, season_importing=False):
         if in_match or screen not in (None, "lobby") or season_importing:
-            if self.active:
+            if self.active or self.counter.pending is not None or self.counter.pending_extra:
                 self.counter.interrupt(defer_save=True)
                 self._last_trace = None
             return
         if screen == "lobby":
             # 大厅由实战采集认定，直接结束开箱选择。
-            if self.active or self.counter.pending is not None:
+            if self.active or self.counter.pending is not None or self.counter.pending_extra:
                 self.finish(now)
             return
         try:
@@ -150,7 +150,7 @@ class PackWatcher:
                 self._frame_size = (int(frame.shape[1]), int(frame.shape[0]))
             was_chooser = self.counter.chooser
             had_transition = self.counter.transition is not None
-            detected = self.detector.read(frame)
+            detected = self.detector.read(frame, single_hint=self.counter.chaining_single)
             batch = self.counter.observe(detected, now.timestamp() if tick is None else tick, frame,
                                          mark_heirloom=lambda batch_id: self._mark_heirloom(batch_id, frame, now))
             if batch is not None:
@@ -189,15 +189,23 @@ class PackWatcher:
                 account_id=account_id, heirloom=batch.heirloom, app_version=APP_VERSION,
             )
         # 事务提交后再清空 保证锁冲突重试时沿用原批次元数据
-        self.receipt_info = None
+        # 补记先于当前包入库，两者共用确认时的账号和时间，当前包提交成功后再清空。
+        extra = bool(self.counter.pending_extra and self.counter.pending_extra[0].batch is batch)
+        if not extra:
+            self.receipt_info = None
         self.saved += 1
         kind = "多包" if batch.kind == "batch" else "单包"
         shots = "+".join(name for name, ok in (("数量图", bool(qty_shot)), ("奖励图", bool(reward_shot))) if ok) or "无截图"
         acct = f"｜账号 #{account_id}" if account_id is not None else ""
+        if extra:
+            self._pack_log(recorded_at, f"库存核账：{batch.reason}{acct}",
+                           level="INFO" if batch.status == "confirmed" else "WARN")
         if batch.status == "confirmed":
             self._pack_log(recorded_at, f"已记账：+{batch.quantity} {batch.pack_type}（{kind}，已确认，凭证：{shots}）{acct}")
         else:
-            self._pack_log(recorded_at, f"待核对：{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）{acct}", level="WARN")
+            quantity = f"+{batch.quantity} " if batch.quantity is not None else ""
+            self._pack_log(recorded_at, f"待核对：{quantity}{batch.pack_type}（{kind}）— {batch.reason}（凭证：{shots}）{acct}",
+                           level="WARN")
         if batch.heirloom:
             self._log_heirloom(recorded_at, batch.status, batch.pack_type)
         return batch_id

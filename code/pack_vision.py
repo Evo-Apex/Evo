@@ -126,6 +126,16 @@ class PackScreenDetector:
         self.fast_path_hits, self.fallback_hits = 0, 0
         self.last_discovered_rois = {}
         self._last_single_label = None
+        self._last_single_anchor = None
+        self._last_frame_size = None
+        self.generic_pack_labels = {compact_text(label) for label in self.cfg.get("generic_pack_labels", ())}
+
+    def _single_anchor(self, frame, anchor):
+        if anchor is not None:
+            return anchor
+        height, width = frame.shape[:2]
+        ref_width, ref_height = self.cfg["reference"]
+        return _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
 
     def scores(self, frame):
         scores = {}
@@ -295,12 +305,9 @@ class PackScreenDetector:
         return True
 
     def _single_caption(self, frame, anchor_roi=None):
-        height, width = frame.shape[:2]
+        height = frame.shape[0]
         rules = self.cfg["single"]
-        if anchor_roi is None:
-            ref_width, ref_height = self.cfg["reference"]
-            anchor_roi = _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
-        area = _crop_box(frame, anchor_roi)
+        area = _crop_box(frame, self._single_anchor(frame, anchor_roi))
         if not area.size:
             return None
         split = min(area.shape[0], round(rules["upper_height"] * height))
@@ -331,10 +338,8 @@ class PackScreenDetector:
         rules = self.cfg["single"].get("remaining")
         if not rules:
             return None
-        height, width = frame.shape[:2]
-        if anchor_roi is None:
-            ref_width, ref_height = self.cfg["reference"]
-            anchor_roi = _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
+        height = frame.shape[0]
+        anchor_roi = self._single_anchor(frame, anchor_roi)
         anchor_left, anchor_top, _, anchor_height = anchor_roi
         anchor = _crop_box(frame, anchor_roi)
         split = min(anchor.shape[0], round(self.cfg["single"]["upper_height"] * height))
@@ -411,6 +416,9 @@ class PackScreenDetector:
         activity = self.patterns["activity_text"].fullmatch(label)
         name = activity["name"].strip(noise) if activity else label
         # 沿用带分隔符的活动标题简写 若短名撞上常驻保底别名则保留完整标题防误算保底
+        # 新增的复数别名用于单包库存，选择页仍过滤独立的英文通名，保留目录中的心愿单箱名。
+        if compact.endswith("PACKS") and self.patterns["english_controls"].fullmatch(label):
+            return UNKNOWN, False
         known = match_pack_label(label)
         if known is not None:
             if activity and re.search("[|丨｜]", label):
@@ -674,12 +682,16 @@ class PackScreenDetector:
             return self.read_calibration_roi(frame, name, roi) is not None
         return False
 
-    def read(self, frame, *, bars=None, aspect=None):
+    def read(self, frame, *, bars=None, aspect=None, single_hint=False):
         self.last_discovered_rois.clear()
         self._last_single_label = None
         self.reader.release_if_idle()
         if frame is None or min(frame.shape[:2]) < self.cfg["frame"]["min_side"]:
             return Screen("other")
+        size = frame.shape[1], frame.shape[0]
+        if size != self._last_frame_size:
+            self._last_single_anchor = None
+            self._last_frame_size = size
         rois = {}
         heirloom_rois = {}
         single_anchor = None
@@ -697,9 +709,17 @@ class PackScreenDetector:
                     single_anchor = rois.get("pack_single_anchor")
         calibrator = self.auto_calibrator
         # 官方区域读得出来的画面不用校准，读法和没有校准时一样（多试的那几步会慢，还会漏记）
-        size = frame.shape[1], frame.shape[0]
         if calibrator is not None and not calibrator.pack_calibrating(size, aspect):
             calibrator = None
+        if detected.page == "other":
+            if single_hint and self._last_single_anchor is not None \
+                    and self._saved_single(frame, self._last_single_anchor):
+                single_anchor = self._last_single_anchor
+                detected = Screen(
+                    "single",
+                    heirloom=has_heirloom(frame, "single", self.reader, self.cfg),
+                )
+                self.fast_path_hits += 1
         if detected.page == "other":
             self.fallback_hits += 1
             detected = self._read_standard(frame, missing_title=calibrator is not None and not
@@ -713,6 +733,8 @@ class PackScreenDetector:
             calibrator.maybe_calibrate_pack(frame, self, detected, bars=bars, aspect=aspect)
         if detected.page == "single":
             anchor = self.last_discovered_rois.get("pack_single_anchor", single_anchor)
+            if anchor is not None:
+                self._last_single_anchor = anchor
             label = self._last_single_label or self._single_caption(frame, anchor)
             return replace(detected, remaining=self._single_remaining(frame, anchor), single_label=label)
         return detected
