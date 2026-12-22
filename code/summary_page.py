@@ -163,7 +163,7 @@ def is_champion(engine, img, cfg, memo=None, roi_overrides=None):
     if before is not None and "unchanged" in cfg and same_piece(before[0], piece, cfg["unchanged"]):
         return before[1]
     result = engine(piece)
-    found = any(name in text for text in result.txts or () for name in names)
+    found = any(name.lower() in text.lower() for text in result.txts or () for name in names)
     if memo is not None:
         memo["banner"] = (piece, found)
     return found

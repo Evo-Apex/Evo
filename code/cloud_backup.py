@@ -77,12 +77,12 @@ def make_archive(db_path=None):
     storage.connect(db_path).close()
     with tempfile.TemporaryDirectory(prefix="evo-backup-") as folder:
         copy = Path(folder) / "evo.db"
-        source = sqlite3.connect(db_path)
+        source = sqlite3.connect(db_path, timeout=storage.SQLITE_TIMEOUT)
         try:
             storage.backup_db(source, copy)
         finally:
             source.close()
-        check = sqlite3.connect(copy)
+        check = sqlite3.connect(copy, timeout=storage.SQLITE_TIMEOUT)
         try:
             # 去掉仅限本机的归属元数据并整理副本 防本机元信息进云端且哈希稳定
             check.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")
@@ -247,7 +247,7 @@ def _unpack(data, folder):
 def _check(db_file):
     """核对下载的数据库：打得开、完整性检查通过、有对局表。返回几局。"""
     try:
-        conn = sqlite3.connect(db_file)
+        conn = sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)
         try:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise AccountError("下载的备份不完整（数据库检查没通过）")
@@ -299,13 +299,13 @@ def restore(device, day, db_path=None):
             now_me = account.state()
             if now_me is None or now_me["id"] != acct_id:
                 raise AccountError("登录状态已变更，请重试", code="signed_out")
-        with closing(sqlite3.connect(db_file)) as copy, copy:
+        with closing(sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)) as copy, copy:
             copy.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")  # 主库归谁只看这台电脑的，不跟着备份走
         saved = db_path.with_name(f"{db_path.name}.bak-restore-{datetime.now():%Y%m%d-%H%M%S}")
         live = sqlite3.connect(db_path, timeout=15)
         try:
             storage.backup_db(live, saved)
-            source = sqlite3.connect(db_file)
+            source = sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)
             try:
                 source.backup(live)
             finally:

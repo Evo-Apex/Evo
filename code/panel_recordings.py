@@ -66,6 +66,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -87,6 +88,8 @@ import obs_engine
 import paths
 import recorder
 import recording_accounts
+import recording_move
+import recording_waveform
 import storage
 from panel_common import LEGEND_ICONS, account_view, db_path, match_visible, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
@@ -146,6 +149,7 @@ SOURCE_NAMES = {"window": "只录 Apex 的窗口", "desktop": "录整个屏幕"}
 DEVICE_HINT = "建议选择和你的游戏、语音软件一样的输出设备"
 PLAYBACK_DEVICES = None  # 测试用：换掉列播放设备（默认 obs_engine.playback_devices）
 MICROPHONES = None  # 测试用：换掉列麦克风（默认 obs_engine.microphones）
+RECORDING_BUSY = None  # 测试用：替换录像活跃检查（默认检查试录与对局录像）
 MIC_TEST_SECONDS = 5  # 测试麦克风录几秒（2026-11-21 用户要的，像 Zoom 那样：录一段、按滑块的音量放给自己听）
 MIC_TEST_DIR = Path(tempfile.gettempdir())  # 测试录音只放临时文件夹：每次一个新文件（上一段可能还被播放占着，Windows 删不掉），
 # 旧的能删就删，面板关掉时再删一遍
@@ -443,12 +447,20 @@ def _badge(placement):
     return "p1" if placement == 1 else "p2" if placement <= 3 else "p3" if placement <= 10 else "p4"
 
 
+def _event_summary(events):
+    kills = sum(e.get("count", 1) for e in events if e.get("kind") == "kill")
+    knocks = sum(e.get("count", 1) for e in events if e.get("kind") == "knock")
+    champion = any(e.get("kind") == "champion" for e in events)
+    return {"total": len(events), "kills": kills, "knocks": knocks, "champion": champion}
+
+
 def _decorate(r):
-    """模板要用的几项：传奇小头像、名次徽章、副标题。"""
+    """模板要用的几项：传奇小头像、名次徽章、副标题、事件摘要计数。"""
     m = r["match"]
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
     r["subtitle"] = " · ".join(x for x in ((m or {}).get("mode"), (m or {}).get("map"), r["when"]) if x)
+    r["event_summary"] = _event_summary(r["events"])
     return r
 
 
@@ -1155,12 +1167,45 @@ def thumb():
         ffmpeg = recorder.find_ffmpeg(DATA_DIR)
         item = load(path)
         if not ffmpeg or not recorder.make_thumbnail(
-                ffmpeg, path, recorder.thumbnail_time([{"t": e["t"]} for e in item["events"]], item["duration"])):
+                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
             abort(404)
     return send_file(jpg, mimetype="image/jpeg", max_age=0)
 
 
+@bp.route("/recordings/waveform")
+def waveform():
+    """录像播放页时间轴与快速剪辑的音频峰值包络（recording_waveform.py）：无音轨或异常返回 ok=false，由页面静默降级。"""
+    if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
+        abort(403)
+    request_id = request.args.get("request_id")
+    if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
+    path = resolve(request.args.get("v"))
+    if path is None or not _video_visible_fast(path):
+        abort(404)
+    meta = highlights.read_meta(path)
+    duration = (meta.get("duration") if isinstance(meta, dict) else None) or recorder.mp4_duration(path) or None
+    data = recording_waveform.get_waveform(path, _ffmpeg(), duration=duration, data_dir=DATA_DIR,
+                                           request_id=request_id)
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.post("/recordings/waveform/cancel")
+def waveform_cancel():
+    """离页仅撤销该次请求，避免旧页面的延迟通知中断新页面。"""
+    request_id = request.form.get("request_id", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        abort(400)
+    path = resolve(request.form.get("v"))
+    if path is not None and _video_visible_fast(path):
+        recording_waveform.cancel(path, request_id=request_id)
+    return "", 204
+
+
 def _delete_video(video):
+    recording_waveform.delete_cache(video, DATA_DIR)
     video.unlink()
     for extra in (video.with_suffix(".json"), video.with_suffix(".jpg")):
         try:
@@ -1756,6 +1801,7 @@ def settings_view():
         "count": len(videos), "used": size_text(used), "free": _free_text(base),
         **protected_space,
         "folder": str(base), "custom_folder": bool(app_settings.get("recording_dir")),
+        "move": recording_move.state(),
         "note": note if isinstance(note, dict) else None,
     }
 
@@ -2331,5 +2377,59 @@ def save_folder():
     text = "改回默认位置了" if request.form.get("reset") else "保存了"
     text += "：从下一局开始存到这里"
     if left:
-        text += f"。原来的 {left} 个录像没有搬，还在 {old}；想在录像页里看，把里面按月份分的文件夹搬到新位置"
+        text += (f"。原来的 {left} 个录像没有搬，还在 {old}；若手动搬运，请直接搬运整个 YYYY-MM（按月份）和 highlights 文件夹"
+                 "（含隐藏的 .json、.favorite 旁车文件），切勿只复制 .mp4，否则事件时间轴、高光关联与收藏标记会丢失")
     return _done("folder", text, reload=True)
+
+
+def _recording_busy_reason():
+    """正在试录、对局录像或已有迁移任务进行中时返回拒绝原因，否则返回 None。"""
+    if RECORDING_BUSY is not None:
+        return RECORDING_BUSY()
+    if recording_test.status().get("state") in ("starting", "recording", "saving"):
+        return "正在试录，请先停止试录后再迁移录像"
+    hooks = getattr(data_move, "_hooks", None)
+    if app_settings.get(ENABLED_KEY) and hooks is not None and hooks["game_running"]():
+        return "正在运行游戏且已开启录像，请等对局结束并关闭游戏后再迁移"
+    if recording_move.busy():
+        return "正在迁移录像，请稍候"
+    return None
+
+
+def _move_target_from_request():
+    if request.form.get("reset"):
+        return str(DATA_DIR / "recordings")
+    return (request.form.get("folder") or "").strip().strip('"')
+
+
+@bp.post("/settings/recording/move/check")
+def check_recording_move():
+    """预检旧录像迁移：返回待搬迁文件数、总大小、目标盘余量、冲突与忙碌状态。"""
+    raw = _move_target_from_request()
+    info = recording_move.check(raw, current=folder(), exe_dir=EXE_DIR)
+    blocked = _recording_busy_reason()
+    info["blocked"] = blocked
+    info["total_text"] = size_text(info["total_bytes"]) if info["total_bytes"] else "0 MB"
+    info["free_text"] = size_text(info["free_bytes"]) if info["free_bytes"] is not None else None
+    ok = not info["problem"] and not blocked
+    return jsonify({"ok": ok, **info}), (200 if ok else 400)
+
+
+@bp.post("/settings/recording/move/start")
+def start_recording_move():
+    """启动后台旧录像迁移；正在录像或试录中直接拒绝。"""
+    blocked = _recording_busy_reason()
+    if blocked:
+        return jsonify({"ok": False, "error": blocked}), 409
+    raw = _move_target_from_request()
+    try:
+        state = recording_move.start(raw, current=folder(), exe_dir=EXE_DIR, default_dir=DATA_DIR / "recordings")
+    except recording_move.MoveError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "state": state})
+
+
+@bp.get("/settings/recording/move/progress")
+def recording_move_progress():
+    """轮询旧录像后台迁移进度。"""
+    return jsonify(recording_move.state())

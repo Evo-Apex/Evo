@@ -32,6 +32,7 @@ log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.7"
 SCHEMA_VERSION = 12  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
+SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 降低多线程与子进程并发读写冲突
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -319,51 +320,55 @@ def connect(db_path=DB_PATH):
     设置 10 秒 busy_timeout，降低面板多线程与记录子进程并发读写时的锁冲突。"""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=10.0)
-    conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
-    conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
-    pack_storage.register_pack_functions(conn)
-    conn.execute("PRAGMA busy_timeout = 10000")
-    user_ver = _version(conn)
-    schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
-    cache_key = _schema_cache_key(db_path, user_ver, schema_ver)
-    if cache_key is not None:
-        with _SCHEMA_LOCK:
-            if cache_key in _READY_SCHEMAS:
-                return conn
-    if user_ver < SCHEMA_VERSION:
-        _upgrade(conn, db_path=db_path)
-    # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
-    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到；首次就绪后缓存跳过重复 PRAGMA/DDL。
-    missing_pack_tables = not (
-        game_accounts._has_table(conn, "pack_batches")
-        and game_accounts._has_table(conn, "pack_type_counts")
-    )
-    missing_account_schema = not (
-        game_accounts._has_table(conn, "game_accounts")
-        and game_accounts._has_table(conn, "account_identities")
-        and game_accounts._has_column(conn, "matches", "account_id")
-        and game_accounts._has_column(conn, "lobby_readings", "account_id")
-        and game_accounts._has_column(conn, "season_stats", "account_id")
-        and game_accounts._has_column(conn, "pack_batches", "account_id")
-    )
-    missing_indexes = not (
-        game_accounts._has_index(conn, "idx_matches_ended_at")
-        and game_accounts._has_index(conn, "idx_matches_account_ended")
-    )
-    if missing_pack_tables:
-        pack_storage.init_pack_tables(conn)
-    if missing_pack_tables or missing_account_schema or missing_indexes:
-        game_accounts.init_tables(conn)
-    if missing_account_schema:
-        sync_names(conn)
-        game_accounts.backfill_legacy_accounts(conn)
-    post_key = _schema_cache_key(db_path, _version(conn), conn.execute("PRAGMA schema_version").fetchone()[0])
-    if post_key is not None:
-        with _SCHEMA_LOCK:
-            if len(_READY_SCHEMAS) >= _READY_MAX:
-                _READY_SCHEMAS.pop(next(iter(_READY_SCHEMAS)))
-            _READY_SCHEMAS[post_key] = True
+    conn = sqlite3.connect(db_path, timeout=SQLITE_TIMEOUT)
+    try:
+        conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
+        conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
+        pack_storage.register_pack_functions(conn)
+        conn.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT * 1000)}")
+        user_ver = _version(conn)
+        schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
+        cache_key = _schema_cache_key(db_path, user_ver, schema_ver)
+        if cache_key is not None:
+            with _SCHEMA_LOCK:
+                if cache_key in _READY_SCHEMAS:
+                    return conn
+        if user_ver < SCHEMA_VERSION:
+            _upgrade(conn, db_path=db_path)
+        # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
+        # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到；首次就绪后缓存跳过重复 PRAGMA/DDL。
+        missing_pack_tables = not (
+            game_accounts._has_table(conn, "pack_batches")
+            and game_accounts._has_table(conn, "pack_type_counts")
+        )
+        missing_account_schema = not (
+            game_accounts._has_table(conn, "game_accounts")
+            and game_accounts._has_table(conn, "account_identities")
+            and game_accounts._has_column(conn, "matches", "account_id")
+            and game_accounts._has_column(conn, "lobby_readings", "account_id")
+            and game_accounts._has_column(conn, "season_stats", "account_id")
+            and game_accounts._has_column(conn, "pack_batches", "account_id")
+        )
+        missing_indexes = not (
+            game_accounts._has_index(conn, "idx_matches_ended_at")
+            and game_accounts._has_index(conn, "idx_matches_account_ended")
+        )
+        if missing_pack_tables:
+            pack_storage.init_pack_tables(conn)
+        if missing_pack_tables or missing_account_schema or missing_indexes:
+            game_accounts.init_tables(conn)
+        if missing_account_schema:
+            sync_names(conn)
+            game_accounts.backfill_legacy_accounts(conn)
+        post_key = _schema_cache_key(db_path, _version(conn), conn.execute("PRAGMA schema_version").fetchone()[0])
+        if post_key is not None:
+            with _SCHEMA_LOCK:
+                if len(_READY_SCHEMAS) >= _READY_MAX:
+                    _READY_SCHEMAS.pop(next(iter(_READY_SCHEMAS)))
+                _READY_SCHEMAS[post_key] = True
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -651,7 +656,7 @@ def readings_of(conn, match_id, field=None):
 
 def backup_db(conn, path):
     """把整个数据库备份到 path（用 SQLite 自带的备份功能，数据库正在使用时也能安全备份）。"""
-    target = sqlite3.connect(path)
+    target = sqlite3.connect(path, timeout=SQLITE_TIMEOUT)
     try:
         conn.backup(target)
     finally:

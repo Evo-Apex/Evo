@@ -2447,11 +2447,48 @@ def async_start_backfill_checks(tmp):
     return out
 
 
+def thumbnail_time_checks():
+    """thumbnail_time 高光优先策略与兼容回退契约测试。"""
+    out = {}
+    champ = [
+        {"t": 18.0, "kind": "knock"},
+        {"t": 42.0, "kind": "kill"},
+        {"t": 95.0, "kind": "champion"},
+        {"t": 98.0, "kind": "dead"},
+    ]
+    kills = [
+        {"t": 15.0, "kind": "knock"},
+        {"t": 30.0, "kind": "kill"},
+        {"t": 62.5, "kind": "kill"},
+        {"t": 88.0, "kind": "knocked"},
+        {"t": 95.0, "kind": "dead"},
+    ]
+    knocks = [
+        {"t": 12.0, "kind": "knock"},
+        {"t": 48.0, "kind": "knock"},
+        {"t": 70.0, "kind": "dead"},
+    ]
+    out["缩略图选帧：按 champion > kill > knock 优先取该类末次事件前 1 秒，不被后续倒地/成盒覆盖"] = (
+        recorder.thumbnail_time(champ, 120) == 94.0
+        and recorder.thumbnail_time(kills, 120) == 61.5
+        and recorder.thumbnail_time(knocks, 120) == 47.0
+    )
+    out["缩略图选帧：无进攻/夺冠事件回退末事件、无事件回退 40% 时长、不足 1 秒钳制 0.0、兼容缺 kind 旧格式"] = (
+        recorder.thumbnail_time([{"t": 20.0, "kind": "knocked"}, {"t": 55.0, "kind": "dead"}], 120) == 54.0
+        and recorder.thumbnail_time([], 100) == 40.0
+        and recorder.thumbnail_time(None, 0) == 0.0
+        and recorder.thumbnail_time([{"t": 0.4, "kind": "kill"}], 60) == 0.0
+        and recorder.thumbnail_time([{"t": 14.0}, {"t": 26.0}], 100) == 25.0
+    )
+    return out
+
+
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
+        checks.update(thumbnail_time_checks())
         checks.update(favorite_checks(tmp))
         checks.update(ffmpeg_checks())
         checks.update(find_ffmpeg_checks(tmp))

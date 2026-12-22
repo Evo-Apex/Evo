@@ -119,6 +119,7 @@ def _execute_page(payload, img, engine):
     from ui_calibration.hud_calibrate import auto_calibrate_hud
     from ui_calibration.lobby_calibrate import auto_calibrate_lobby
     from ui_calibration.models import CalibrationProfile, FieldCalibration
+    from ui_calibration.page_calibrate import tag_auto_profile
     from ui_calibration.page_validator import field_result, read_page_fields
     from ui_calibration.resolver import OFFICIAL_PAGE_BOXES, matches_environment, unmap_box
     from ui_calibration.xp_calibrate import auto_calibrate_xp
@@ -139,10 +140,11 @@ def _execute_page(payload, img, engine):
                                      warnings=result.warnings).to_dict()
     profile = result.profile
     size = profile.resolution
+    target_aspect = aspect if aspect is not None else size[0] / size[1]
     candidates = (payload.get("existing_profile"), *payload.get("alternate_profiles", ()))
     profiles = (CalibrationProfile.from_dict(data) for data in candidates if data is not None)
     existing = next((item for item in profiles if matches_environment(
-        item, page, size, language, aspect, result.bars, profile.official_fingerprint)), None)
+        item, page, size, language, target_aspect, result.bars, profile.official_fingerprint)), None)
     unlocked = set(payload.get("unconfirmed_fields", ()))
     preserved = {name: item for name, item in existing.fields.items()
                  if item.user_confirmed and name not in unlocked and name in profile.fields} if existing else {}
@@ -176,7 +178,8 @@ def _execute_page(payload, img, engine):
     uncertain = [name for name, field in readings.items() if field["status"] != "ok" and name not in optional]
     verified = profile.verified and not uncertain and not problems
     profile_id = existing.profile_id if existing else payload.get("profile_id") or f"{page}-{uuid4().hex}"
-    profile = replace(profile, profile_id=profile_id,
+    # 沿用校准中心 profile_id 命名规则 仅复用 tag_auto_profile 回填非官方比例 game_aspect
+    profile = replace(tag_auto_profile(profile, target_aspect), profile_id=profile_id,
                       created_at=existing.created_at if existing else datetime.now(timezone.utc).isoformat(),
                       source="assisted" if preserved or not verified else "auto", verified=verified,
                       metadata={**profile.metadata, "derived_fields": sorted(derived)})

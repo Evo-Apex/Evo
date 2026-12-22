@@ -19,7 +19,7 @@ import paths
 import phone_transfer
 import screenshots
 import storage
-from panel_common import back_to_page, db, db_path, size_text
+from panel_common import back_to_page, db, db_path, size_text, switch_saved
 from paths import CAPTURES_DIR
 
 bp = Blueprint("data", __name__)
@@ -119,10 +119,10 @@ def keep_shots_setting():
     on = request.form.get("keep") == "1"
     app_settings.set_value(screenshots.KEEP_ALL_KEY, on)
     if on:
-        flash("已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。", "ok")
+        text = "已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。"
     else:
-        flash("已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。", "ok")
-    return redirect(url_for("settings.page"))
+        text = "已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。"
+    return switch_saved(text, on, redirect_to=url_for("settings.page"))
 
 
 @bp.post("/settings/clean-shots")

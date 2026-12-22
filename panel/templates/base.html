@@ -287,10 +287,6 @@
   </form>
 </section>
 {% endif %}
-{% for category, message in get_flashed_messages(with_categories=true) %}
-<div class="flash flash-{{ category }}" role="status">{{ message }}</div>
-{% endfor %}
-
 {% block content %}{% endblock %}
 </main>
 <script>
@@ -502,6 +498,10 @@
     document.addEventListener("submit", function (e) {
       var form = e.target;
       if (!form || form.tagName !== "FORM") return;
+      if (e.submitter && e.submitter.getAttribute && e.submitter.getAttribute("aria-busy") === "true") {
+        e.preventDefault();
+        return;
+      }
       var msg = form.dataset.evoConfirm;
       if (!msg && form.dataset.evoConfirmFrom) {
         var src = document.getElementById(form.dataset.evoConfirmFrom);
@@ -534,6 +534,174 @@
 </script>
 
 </div>
+{# 全站顶部浮动 Toast 栈 放在 main 与 wrap 外面避免进页动画 transform 影响 fixed 定位 服务端保留原 .flash 标记兼容无脚本降级与既有测试 #}
+<div id="evo-toasts" class="toast-stack" role="region" aria-label="操作提示">
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <div class="flash flash-{{ category }}" role="status">{{ message }}</div>
+  {% endfor %}
+</div>
+<script>
+  // 全站顶部浮动 Toast 栈 新提示插到栈顶并平滑下挤旧提示 成功信息 3s 错误 5s 从左往右填色倒计时 悬停或聚焦暂停
+  (function () {
+    var stack = document.getElementById("evo-toasts");
+    if (!stack) return;
+    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    var MAX_TOASTS = 5;
+
+    function normalizeKind(kind) {
+      return kind === "error" || kind === "info" ? kind : "ok";
+    }
+
+    function liveItems() {
+      return Array.prototype.filter.call(stack.children, function (el) {
+        return el.classList && el.classList.contains("flash") && !el.dataset.toastClosing;
+      });
+    }
+
+    function flipMove(items, beforeTops) {
+      if (reduce.matches) return;
+      items.forEach(function (el, idx) {
+        var prev = beforeTops[idx];
+        if (prev == null || !el.isConnected) return;
+        var dy = prev - el.getBoundingClientRect().top;
+        if (Math.abs(dy) >= 0.5 && el.animate) {
+          el.animate(
+            [{ transform: "translateY(" + dy + "px)" }, { transform: "translateY(0)" }],
+            { duration: 200, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+          );
+        }
+      });
+    }
+
+    function dismiss(el, restoreFocus) {
+      if (!el || el.dataset.toastClosing) return;
+      el.dataset.toastClosing = "1";
+      if (el._toastClear) el._toastClear();
+      function finish() {
+        if (!el.isConnected) return;
+        var wasFocused = el.contains(document.activeElement);
+        var siblings = liveItems();
+        var beforeTops = siblings.map(function (item) { return item.getBoundingClientRect().top; });
+        el.remove();
+        flipMove(siblings, beforeTops);
+        if (wasFocused) {
+          var nextBtn = stack.querySelector(".flash:not([data-toast-closing]) .toast-close");
+          if (nextBtn) nextBtn.focus();
+          else if (restoreFocus && restoreFocus.isConnected && typeof restoreFocus.focus === "function") restoreFocus.focus();
+        }
+      }
+      if (reduce.matches) {
+        finish();
+        return;
+      }
+      el.classList.add("toast-leaving");
+      var done = false;
+      function once() {
+        if (done) return;
+        done = true;
+        el.removeEventListener("animationend", onEnd);
+        finish();
+      }
+      function onEnd(e) {
+        if (e.target === el && e.animationName === "evo-toast-out") once();
+      }
+      el.addEventListener("animationend", onEnd);
+      setTimeout(once, 220);
+    }
+
+    function hydrate(el, kind, durationMs, opener) {
+      if (el.dataset.toastReady) return;
+      el.dataset.toastReady = "1";
+      var ms = Number(durationMs) > 0 ? Number(durationMs) : (kind === "error" ? 5000 : 3000);
+      el.style.setProperty("--toast-ms", ms + "ms");
+      if (!el.querySelector(".toast-text")) {
+        var body = document.createElement("span");
+        body.className = "toast-text";
+        while (el.firstChild) body.appendChild(el.firstChild);
+        el.appendChild(body);
+      }
+      var closeBtn = el.querySelector(".toast-close");
+      if (!closeBtn) {
+        closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "toast-close";
+        closeBtn.setAttribute("aria-label", "关闭提示");
+        closeBtn.textContent = "×";
+        el.appendChild(closeBtn);
+      }
+      var remaining = ms, startedAt = 0, timer = null, paused = false;
+      function clearTimer() {
+        clearTimeout(timer);
+        timer = null;
+      }
+      el._toastClear = clearTimer;
+      function arm() {
+        if (el.dataset.toastClosing) return;
+        clearTimer();
+        paused = false;
+        el.classList.remove("toast-paused");
+        startedAt = performance.now();
+        timer = setTimeout(function () { dismiss(el, opener); }, remaining);
+      }
+      function pause() {
+        if (el.dataset.toastClosing || paused) return;
+        paused = true;
+        clearTimer();
+        remaining = Math.max(0, remaining - (performance.now() - startedAt));
+        el.classList.add("toast-paused");
+      }
+      function resume() {
+        if (el.dataset.toastClosing || !paused) return;
+        if (el.matches(":hover, :focus-within")) return;
+        if (remaining <= 0) { dismiss(el, opener); return; }
+        arm();
+      }
+      closeBtn.addEventListener("click", function () { dismiss(el, opener); });
+      el.addEventListener("pointerenter", pause);
+      el.addEventListener("pointerleave", resume);
+      el.addEventListener("focusin", pause);
+      el.addEventListener("focusout", function () { setTimeout(resume, 0); });
+      el.classList.add("toast-armed");
+      if (el.matches(":hover, :focus-within")) {
+        paused = true;
+        el.classList.add("toast-paused");
+      } else {
+        arm();
+      }
+    }
+
+    window.evoToast = function (text, kind, opts) {
+      if (!text) return null;
+      var k = normalizeKind(kind);
+      var o = opts || {};
+      var opener = document.activeElement;
+      var existing = liveItems();
+      var beforeTops = existing.map(function (item) { return item.getBoundingClientRect().top; });
+      var el = document.createElement("div");
+      el.className = "flash flash-" + k;
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", k === "error" ? "assertive" : "polite");
+      var body = document.createElement("span");
+      body.className = "toast-text";
+      body.textContent = String(text);
+      el.appendChild(body);
+      stack.prepend(el);
+      flipMove(existing, beforeTops);
+      hydrate(el, k, o.duration, opener);
+      var current = liveItems();
+      while (current.length > MAX_TOASTS) {
+        dismiss(current.pop(), null);
+      }
+      return el;
+    };
+
+    Array.prototype.slice.call(stack.querySelectorAll(".flash")).forEach(function (el) {
+      var kind = el.classList.contains("flash-error") ? "error"
+        : (el.classList.contains("flash-info") ? "info" : "ok");
+      hydrate(el, kind, null, null);
+    });
+  })();
+</script>
 <script>
   // 主题选择："dark" / "light"（记住你的选择），或 "system"（跟随 Windows 的深浅色）
   window.evoTheme = function () {
@@ -710,8 +878,8 @@
     try {
       var saved = JSON.parse(sessionStorage.getItem("evo-scroll") || "null");
       sessionStorage.removeItem("evo-scroll");
-      // 有提示消息（如"已保存"）时照旧从顶部看起，免得看不到提示
-      if (saved && saved[0] === spot(location.href) && !document.querySelector(".flash")) scroller.scrollTop = saved[1];
+      // 提示改为视口顶部浮动后不占文档流 不再因存在提示强行跳回页面顶部
+      if (saved && saved[0] === spot(location.href)) scroller.scrollTop = saved[1];
     } catch (e) {}
   })();
 

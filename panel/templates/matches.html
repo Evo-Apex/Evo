@@ -360,11 +360,11 @@
         sessionStorage.removeItem("evo-matches-back");
         sessionStorage.removeItem("evo-scroll");
       } catch (e) {}
-      if (!document.querySelector(".flash")) scroller.scrollTop = Number(saved.top) || 0;
+      scroller.scrollTop = Number(saved.top) || 0;
       return;
     }
     try { sessionStorage.removeItem("evo-matches-back"); } catch (e) {}
-    if (!fromWatch || document.querySelector(".flash")) return;
+    if (!fromWatch) return;
     if (!location.search && saved.url !== here) {
       try { sessionStorage.setItem("evo-matches-back", JSON.stringify({ url: saved.url, top: saved.top, resume: saved.resume, pending: 1 })); } catch (e) {}
       location.replace(saved.url);
@@ -464,7 +464,7 @@
   });
   // 展开了某一局：截图加载完后，平滑地滚动到刚好能看到展开的全部内容（队友，和打开了的详情；已经看得到就不动）
   var expanded = document.querySelectorAll(".mate-row, .mate-foot, .detail-row");
-  if (expanded.length && !document.querySelector(".flash")) {
+  if (expanded.length) {
     window.addEventListener("load", function () {
       expanded[expanded.length - 1].scrollIntoView({ block: "nearest", behavior: reduceMotion.matches ? "auto" : "smooth" });
     });

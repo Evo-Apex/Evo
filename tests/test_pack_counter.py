@@ -120,6 +120,75 @@ def counter_checks(out):
         len(found) == 1 and found[0].status == "pending"
         and found[0].quantity is None and found[0].pack_type == "史诗")
 
+    # 确认会话结束后必须清零跨会话锁存 否则下次直接开单包与传家宝会被静默丢弃
+    saved_single = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: saved_single.append(b))
+    for tick, scr in (
+        (0.0, Screen("chooser", 1, "稀有")),
+        (0.1, animation),
+        (0.5, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (0.7, Screen("single", remaining=0, single_label="史诗级组合包")),
+    ):
+        counter.observe(scr, tick)
+    counter.finish()
+    latch_cleared = (
+        counter.latched is None
+        and counter.latched_remaining is None
+        and counter.latched_label is None
+    )
+    counter.observe(Screen("single", remaining=0, heirloom=True, single_label="史诗级组合包"), 2.0)
+    counter.observe(Screen("single", remaining=0, heirloom=True, single_label="史诗级组合包"), 2.2)
+    counter.finish()
+    out["单包结束后确认退出会话，再直接见单包碎片奖励页仍生成第二批并保留碎片标记"] = (
+        latch_cleared
+        and [(b.quantity, b.pack_type, b.status, b.heirloom) for b in saved_single]
+        == [(1, "稀有", "confirmed", False), (1, UNKNOWN, "pending", True)])
+
+    # 多包结束后确认退出会话 再直接冷启动见多包奖励页 必须生成第二条待核对批次
+    saved_batch = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: saved_batch.append(b))
+    for tick, scr in ((0.0, start), (0.1, hold), (0.2, animation), (0.5, batch), (0.7, batch)):
+        counter.observe(scr, tick)
+    counter.finish()
+    batch_latch_cleared = counter.latched is None
+    counter.observe(batch, 2.0)
+    counter.observe(batch, 2.2)
+    counter.finish()
+    out["多包结束后确认退出会话，再直接见冷启动多包奖励页仍生成第二条待核对批次"] = (
+        batch_latch_cleared
+        and [(b.quantity, b.pack_type, b.status) for b in saved_batch]
+        == [(5, "史诗", "confirmed"), (None, UNKNOWN, "pending")])
+
+    # 同页停留中途插入一次 outside 抖动再回到同一奖励页 保留锁存且不重复生成批次
+    jitter_single = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: jitter_single.append(b))
+    for tick, scr in (
+        (0.0, Screen("chooser", 1, "稀有")),
+        (0.1, animation),
+        (0.5, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (0.7, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (1.0, outside),
+        (1.2, Screen("single", remaining=0, single_label="史诗级组合包")),
+        (1.4, Screen("single", remaining=0, single_label="史诗级组合包")),
+    ):
+        counter.observe(scr, tick)
+    single_still_latched = counter.latched == "single"
+    counter.finish()
+
+    jitter_batch = []
+    counter = PackCounter(load_packs_config(), lambda b, *_: jitter_batch.append(b))
+    for tick, scr in (
+        (0.0, start), (0.1, hold), (0.2, animation),
+        (0.5, batch), (0.7, batch), (1.0, outside), (1.2, batch), (1.4, batch),
+    ):
+        counter.observe(scr, tick)
+    batch_still_latched = counter.latched == "batch"
+    counter.finish()
+    out["同页中途插入一次 outside 再回来不重复生成批次"] = (
+        single_still_latched and batch_still_latched
+        and [(b.quantity, b.pack_type, b.status) for b in jitter_single] == [(1, "稀有", "confirmed")]
+        and [(b.quantity, b.pack_type, b.status) for b in jitter_batch] == [(5, "史诗", "confirmed")])
+
 
 def single_rearm_checks(out):
     animation = Screen("other")
@@ -321,6 +390,34 @@ def watcher_checks(out, folder):
             watcher.finish(now)
     out["保存开箱记录异常也只写 packs.log，不向主日志发送开箱行"] = (
         "保存开箱记录失败：磁盘只读" in err_log.read_text(encoding="utf-8") and not main_logs)
+
+    # 短暂切换非大厅 screen 保留锁存防止重复记账 返回大厅与进入对局时清零锁存
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=folder / "latch-watcher", log_path=folder / "latch.log")
+        with patch.object(watcher.detector, "read", side_effect=(
+            Screen("chooser", 1, "稀有"), Screen("other"), Screen("single"), Screen("single"), Screen("single"),
+        )):
+            for i, dt in enumerate((0.0, 0.1, 0.5, 0.7, 1.5)):
+                watcher.update(frame + i * 16, now + timedelta(seconds=dt), tick=dt)
+        watcher.update(frame, now + timedelta(seconds=1.6), screen="summary", tick=1.6)
+        kept_on_summary = watcher.counter.latched == "single"
+        with patch.object(watcher.detector, "read", side_effect=(Screen("single"), Screen("single"))):
+            watcher.update(frame, now + timedelta(seconds=1.8), tick=1.8)
+            watcher.update(frame, now + timedelta(seconds=2.0), tick=2.0)
+        no_dup_after_summary = watcher.saved == 1
+        # 离开奖励页待机使 active 降为 False 后 进入对局仍清零锁存
+        with patch.object(watcher.detector, "read", return_value=Screen("outside")):
+            watcher.update(frame, now + timedelta(seconds=2.2), tick=2.2)
+        watcher.update(frame, now + timedelta(seconds=2.4), in_match=True, tick=2.4)
+        cleared_on_match = watcher.counter.latched is None
+        with patch.object(watcher.detector, "read", side_effect=(Screen("batch"), Screen("batch"), Screen("outside"))):
+            watcher.update(frame, now + timedelta(seconds=3.0), tick=3.0)
+            watcher.update(frame, now + timedelta(seconds=3.2), tick=3.2)
+            watcher.update(frame, now + timedelta(seconds=3.4), tick=3.4)
+        watcher.update(frame, now + timedelta(seconds=3.6), screen="lobby", tick=3.6)
+        cleared_on_lobby = watcher.counter.latched is None and watcher.saved == 2
+    out["短暂切屏保留锁存防同页重复记账，返回大厅与进入对局清零锁存"] = (
+        kept_on_summary and no_dup_after_summary and cleared_on_match and cleared_on_lobby)
 
 
 def cold_reward_checks(out, folder):
@@ -538,6 +635,78 @@ def account_resolve_error_checks(out, folder):
             and watcher.receipt_info is None)
 
 
+def receipt_outside_transaction_checks(out, folder):
+    now = datetime(2026, 12, 2, 20, 0)
+    frame = BLACK[::16, ::16].copy()
+
+    # 记账保存路径 真实 save_receipt_webp 必须在 SQLite 写事务之外执行
+    save_shots_dir = folder / "tx-save-shots"
+    save_log = folder / "tx-save-packs.log"
+    save_in_tx = []
+    with closing(storage.connect(folder / "tx-save.db")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=save_shots_dir, log_path=save_log)
+
+        def spy_save(img, target=None, *args, **kwargs):
+            save_in_tx.append(conn.in_transaction)
+            return save_receipt_webp(img, target, *args, **kwargs)
+
+        pages = (Screen("chooser", 1, "稀有"), Screen("other"), Screen("single"), Screen("single"))
+        with patch.object(pack_watcher, "save_receipt_webp", side_effect=spy_save), \
+             patch.object(watcher.detector, "read", side_effect=pages):
+            for i in range(4):
+                watcher.update(frame + i * 24, now + timedelta(seconds=i * 0.2), player_name="TxPlayer", tick=i * 0.2)
+            watcher.finish(now + timedelta(seconds=1.0))
+        row = pack_storage.get_pack_batch(conn, 1)
+        shots = [paths.data_absolute(row[key]) for key in ("qty_shot", "reward_shot")] if row else []
+        log_text = save_log.read_text(encoding="utf-8") if save_log.is_file() else ""
+        out["记账写入凭证时不在 SQLite 写事务内，落盘文件、数据库字段与日志不变"] = (
+            save_in_tx == [False, False]
+            and not conn.in_transaction
+            and row is not None
+            and (row["quantity"], row["pack_type"], row["status"], row["player_name"]) == (1, "稀有", "confirmed", "TxPlayer")
+            and len(shots) == 2 and shots[0] != shots[1]
+            and all(p.parent == save_shots_dir and p.is_file() and p.read_bytes()[8:12] == b"WEBP" for p in shots)
+            and "已记账：+1 稀有（单包，已确认，凭证：数量图+奖励图）" in log_text)
+
+    # 晚到碎片补记路径 真实 save_receipt_webp 必须在 SQLite 写事务之外执行
+    heirloom_shots_dir = folder / "tx-heirloom-shots"
+    heirloom_log = folder / "tx-heirloom-packs.log"
+    heirloom_in_tx = []
+    with closing(storage.connect(folder / "tx-heirloom.db")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=heirloom_shots_dir, log_path=heirloom_log)
+        normal_seq = (
+            (0.0, Screen("chooser", 1, "稀有")),
+            (0.16, Screen("other")),
+            (1.00, Screen("single")),
+            (1.20, Screen("single")),
+            (1.80, Screen("single")),
+        )
+        for at, page in normal_seq:
+            with patch.object(watcher.detector, "read", return_value=page):
+                watcher.update(frame + 32, now + timedelta(seconds=at), tick=at)
+        before = pack_storage.get_pack_batch(conn, 1)
+
+        def spy_heirloom(img, target=None, *args, **kwargs):
+            heirloom_in_tx.append(conn.in_transaction)
+            return save_receipt_webp(img, target, *args, **kwargs)
+
+        with patch.object(pack_watcher, "save_receipt_webp", side_effect=spy_heirloom), \
+             patch.object(watcher.detector, "read", return_value=Screen("single", heirloom=True)):
+            watcher.update(frame + 128, now + timedelta(seconds=2.00), tick=2.00)
+        after = pack_storage.get_pack_batch(conn, 1)
+        shot = paths.data_absolute(after["reward_shot"]) if after and after["reward_shot"] else None
+        log_text = heirloom_log.read_text(encoding="utf-8") if heirloom_log.is_file() else ""
+        out["晚到碎片补记写入凭证时不在 SQLite 写事务内，落盘文件、数据库字段与日志不变"] = (
+            heirloom_in_tx == [False]
+            and not conn.in_transaction
+            and before is not None and before["heirloom"] == 0
+            and after is not None and after["heirloom"] == 1
+            and after["reward_shot"] != before["reward_shot"]
+            and after["reward_shot"] == save_receipt_webp(frame + 128, heirloom_shots_dir)
+            and shot is not None and shot.parent == heirloom_shots_dir and shot.read_bytes()[8:12] == b"WEBP"
+            and "开出传家宝碎片，保底进度已重置" in log_text)
+
+
 def main():
     print("开箱状态机、采集桥接和日志")
     out = {}
@@ -550,6 +719,7 @@ def main():
     late_heirloom_checks(out, folder)
     pack_log_rotation_checks(out, folder)
     account_resolve_error_checks(out, folder)
+    receipt_outside_transaction_checks(out, folder)
     return report(out)
 
 

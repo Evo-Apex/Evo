@@ -37,7 +37,9 @@
 .btn:active, .icon-btn:active { transform: translateY(1px); }
 
 /* 3. 新出现的东西：展开的详情、提示消息；弹窗从下往上淡入，背后的遮罩淡入 */
-.detail, .flash { animation: evo-drop 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.detail { animation: evo-drop 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.flash { animation: evo-drop 200ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.toast-stack .flash.toast-leaving { animation: evo-toast-out 160ms ease-in forwards; }
 .mate-row, .mate-foot { animation: evo-drop 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }  /* 队友两行依次落下 */
 .mate-row + .mate-row { animation-delay: 40ms; }
 .mate-foot { animation-delay: 80ms; }
@@ -62,6 +64,8 @@
 @keyframes evo-fade-in { from { opacity: 0; } }
 @keyframes evo-rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes evo-drop { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes evo-toast-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes evo-toast-out { to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
 @keyframes evo-pop { from { opacity: 0; transform: scale(0.3); } }
 @keyframes evo-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 

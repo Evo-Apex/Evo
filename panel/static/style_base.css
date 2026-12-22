@@ -313,6 +313,33 @@ a.partner-btn { max-width: 100%; text-decoration: none; }
 .flash { padding: 10px 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); }
 .flash-ok { color: var(--good); }
 .flash-error { color: var(--bad); border-color: var(--danger-border); }
+.flash-info { color: var(--info-text); border-color: var(--info-border); }
+/* 全站顶部浮动 Toast 栈 相对主内容区顶部居中 避开客户端 34px 标题栏与侧边栏 */
+.toast-stack { position: fixed; top: 14px; left: 0; right: 0; z-index: 900; display: flex; flex-direction: column;
+  align-items: center; gap: 8px; padding: 0 20px; pointer-events: none; }
+.in-app .toast-stack { top: 48px; }
+body:has(.side) .toast-stack { left: var(--side-w); }
+.toast-stack .flash { --toast-fill: color-mix(in srgb, var(--good) 16%, transparent); --toast-ms: 3000ms;
+  position: relative; overflow: hidden; display: flex; align-items: flex-start; gap: 12px;
+  width: fit-content; min-width: min(300px, 100%); max-width: min(680px, 100%); padding: 10px 12px 10px 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34); pointer-events: auto; }
+[data-theme="light"] .toast-stack .flash { box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12); }
+.toast-stack .flash-ok { border-color: color-mix(in srgb, var(--good) 32%, var(--border)); }
+.toast-stack .flash-error { --toast-fill: color-mix(in srgb, var(--bad) 18%, transparent); --toast-ms: 5000ms; }
+.toast-stack .flash-info { --toast-fill: color-mix(in srgb, var(--info-text) 16%, transparent); }
+[data-theme="light"] .toast-stack .flash-ok { --toast-fill: color-mix(in srgb, var(--good) 11%, transparent); }
+[data-theme="light"] .toast-stack .flash-error { --toast-fill: color-mix(in srgb, var(--bad) 14%, transparent); }
+[data-theme="light"] .toast-stack .flash-info { --toast-fill: color-mix(in srgb, var(--info-text) 14%, transparent); }
+.toast-stack .flash::before { content: ""; position: absolute; inset: 0; z-index: 0; background: var(--toast-fill);
+  transform-origin: left center; transform: scaleX(0); pointer-events: none; }
+.toast-stack .flash.toast-armed::before { animation: evo-toast-fill var(--toast-ms) linear forwards; }
+.toast-stack .flash.toast-paused::before { animation-play-state: paused; }
+.toast-text { position: relative; z-index: 1; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.toast-close { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin: -2px -4px -2px 0; padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: inherit; font-size: 16px; line-height: 1; opacity: 0.86; cursor: pointer; }
+.toast-close:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+.toast-close:focus-visible { opacity: 1; outline: 2px solid currentColor; outline-offset: 2px; }
 .banner-warn { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--warn-border); background: var(--warn-bg); border-radius: 6px; color: var(--warn-text); }
 /* 有新版本的提示条：蓝色，和"待确认"的黄色分开 */
 .banner-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--info-border);

@@ -26,6 +26,7 @@ ITEMS = ("data", "captures", "logs", "settings.json", "sounds", "packs")
 SQLITE_TEMP = (".db-journal", ".db-wal", ".db-shm")  # 数据库的临时文件：数据库用备份功能复制，这些不要
 CHUNK = 1024 * 1024
 DELETE_RETRY = 10  # 秒：旧的刚退出时文件可能还被占着几秒，删不掉就重试
+SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 避免搬迁与校验时因默认 5 秒过早锁超时
 
 
 class MoveError(Exception):
@@ -82,7 +83,7 @@ def describe_data(folder):
     if not db.is_file():
         return None
     try:
-        conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)
+        conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
         try:
             games, last = conn.execute("SELECT COUNT(*), MAX(ended_at) FROM matches").fetchone()
         finally:
@@ -226,14 +227,14 @@ def _publish_exclusive(stage_db, dest, *, on_create=None):
 def backup_db(src, dest, *, exclusive=False, on_create=None):
     """数据库用 SQLite 自己的备份功能复制：就算面板这时正在读，复制出来的也是完整的一份。"""
     dest = Path(dest)
-    source = sqlite3.connect(src)
+    source = sqlite3.connect(src, timeout=SQLITE_TIMEOUT)
     try:
         if exclusive:
             # 在独占暂存目录内执行热备 避免在目标路径旁生成难以归属的 SQLite 伴生文件
             stage_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
             try:
                 stage_db = stage_dir / dest.name
-                copy = sqlite3.connect(stage_db)
+                copy = sqlite3.connect(stage_db, timeout=SQLITE_TIMEOUT)
                 try:
                     source.backup(copy)
                     copy.execute("PRAGMA journal_mode=DELETE")
@@ -246,7 +247,7 @@ def backup_db(src, dest, *, exclusive=False, on_create=None):
             finally:
                 shutil.rmtree(stage_dir, ignore_errors=True)
         else:
-            copy = sqlite3.connect(dest)
+            copy = sqlite3.connect(dest, timeout=SQLITE_TIMEOUT)
             try:
                 source.backup(copy)
             finally:
@@ -262,7 +263,7 @@ def backup_db(src, dest, *, exclusive=False, on_create=None):
 
 
 def games_count(db):
-    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
     try:
         return conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
     finally:
@@ -270,7 +271,7 @@ def games_count(db):
 
 
 def db_integrity(db):
-    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
     try:
         return conn.execute("PRAGMA integrity_check").fetchone()[0]
     finally:

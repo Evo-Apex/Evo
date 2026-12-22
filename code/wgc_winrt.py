@@ -166,6 +166,8 @@ def client_box(bounds, client, size):
     client：客户区在屏幕上的位置；size：抓到的画面 (宽, 高)。都是实际像素。读不到客户区时给整张。
     全屏、无边框窗口时客户区就是整张；窗口模式时去掉标题栏和边框。"""
     w, h = size
+    if w <= 0 or h <= 0:
+        return 0, 0, 0, 0
     if client is None or bounds is None:
         return 0, 0, w, h
     left, top = max(0, client[0] - bounds[0]), max(0, client[1] - bounds[1])
@@ -226,6 +228,8 @@ class WgcWindowCamera:
         interop.CreateForWindow(hwnd, byref(IGraphicsCaptureItem._iid_), byref(self.item))
         size = SizeInt32()
         self.item.get_Size(byref(size))
+        if size.Width <= 0 or size.Height <= 0:
+            raise ValueError(f"窗口初始捕获尺寸无效：{size.Width}×{size.Height}")
         self.pool_size = (size.Width, size.Height)
         statics = _factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", IDirect3D11CaptureFramePoolStatics2)
         self.pool = POINTER(IDirect3D11CaptureFramePool)()
@@ -249,7 +253,10 @@ class WgcWindowCamera:
     def _client_size(self):
         with game_window.physical_pixels():
             inner = game_window.client_rect(self.hwnd)
-        return None if inner is None else (inner[2] - inner[0], inner[3] - inner[1])
+        if inner is None:
+            return None
+        w, h = inner[2] - inner[0], inner[3] - inner[1]
+        return (w, h) if w > 0 and h > 0 else None
 
     def _take(self):
         frame = POINTER(IDirect3D11CaptureFrame)()
@@ -293,12 +300,16 @@ class WgcWindowCamera:
         d3d = self._d3d
         content = SizeInt32()
         frame.get_ContentSize(byref(content))
+        if content.Width <= 0 or content.Height <= 0:
+            return None
         surface = POINTER(IDirect3DSurface)()
         frame.get_Surface(byref(surface))
         texture = POINTER(d3d.ID3D11Texture2D)()
         surface.QueryInterface(IDirect3DDxgiInterfaceAccess).GetInterface(byref(d3d.ID3D11Texture2D._iid_), byref(texture))
         desc = d3d.D3D11_TEXTURE2D_DESC()
         texture.GetDesc(byref(desc))
+        if desc.Width <= 0 or desc.Height <= 0:
+            return None
         if self.staging_size != (desc.Width, desc.Height):  # 拷到内存用的那张，跟着大小换
             staging = d3d.D3D11_TEXTURE2D_DESC()
             ctypes.memmove(byref(staging), byref(desc), ctypes.sizeof(desc))
@@ -315,6 +326,8 @@ class WgcWindowCamera:
         cw, ch = min(content.Width, desc.Width), min(content.Height, desc.Height)
         with game_window.physical_pixels():
             left, top, w, h = client_box(_window_bounds(self.hwnd), game_window.client_rect(self.hwnd), (cw, ch))
+        if w <= 0 or h <= 0:
+            return None
         surf = self.staging.QueryInterface(d3d.IDXGISurface)
         rect = d3d.DXGI_MAPPED_RECT()
         surf.Map(byref(rect), 1)  # 1 = 读；会等显卡拷完

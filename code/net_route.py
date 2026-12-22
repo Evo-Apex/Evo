@@ -34,6 +34,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import app_settings
@@ -121,6 +122,91 @@ def unreachable(url, e):
     if isinstance(e, urllib.error.HTTPError) and e.code < 500:
         return None
     return Unreachable(labeled(url, e))
+
+
+def gunzip_capped(data, limit):
+    """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
+    if limit < 0:
+        raise ValueError("limit 不能为负")
+    chunks, total, remaining = [], 0, data
+    while remaining:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        room = limit - total + 1
+        chunk = decompressor.decompress(remaining, room)
+        if len(chunk) > limit - total or decompressor.unconsumed_tail:
+            raise ValueError("gzip 解压后太大")
+        if chunk:
+            total += len(chunk)
+            chunks.append(chunk)
+        tail = decompressor.flush()
+        if len(tail) > limit - total:
+            raise ValueError("gzip 解压后太大")
+        if tail:
+            total += len(tail)
+            chunks.append(tail)
+        if not decompressor.eof:
+            raise ValueError("gzip 不完整")
+        remaining = decompressor.unused_data
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def read_capped(response, limit, chunk_size=65536):
+    """按块读取 HTTP 响应体并在 gzip 场景边读边解压；压缩态或解压态超限立即抛 ValueError。"""
+    if limit < 0:
+        raise ValueError("limit 不能为负")
+    if chunk_size <= 0:
+        raise ValueError("chunk_size 必须大于 0")
+    headers = getattr(response, "headers", None)
+    encoding = (headers.get("Content-Encoding") or "").strip().lower() if headers else ""
+    gzipped = encoding == "gzip"
+    chunks = []
+    raw_total = 0
+    out_total = 0
+    decompressor = None
+    while True:
+        # 有意为每次至多读剩余上限加 1 字节 避免小上限场景多读网络数据
+        to_read = min(chunk_size, limit - raw_total + 1)
+        part = response.read(to_read)
+        if not part:
+            break
+        raw_total += len(part)
+        if raw_total > limit:
+            raise ValueError("响应体太大")
+        if not gzipped:
+            chunks.append(part)
+            continue
+        pending = part
+        while pending:
+            if decompressor is None:
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            room = limit - out_total + 1
+            out = decompressor.decompress(pending, room)
+            if len(out) > limit - out_total or decompressor.unconsumed_tail:
+                raise ValueError("gzip 解压后太大")
+            if out:
+                out_total += len(out)
+                chunks.append(out)
+            if decompressor.eof:
+                tail = decompressor.flush()
+                if len(tail) > limit - out_total:
+                    raise ValueError("gzip 解压后太大")
+                if tail:
+                    out_total += len(tail)
+                    chunks.append(tail)
+                pending = decompressor.unused_data
+                decompressor = None
+            else:
+                pending = b""
+    if decompressor is not None:
+        tail = decompressor.flush()
+        if len(tail) > limit - out_total:
+            raise ValueError("gzip 解压后太大")
+        if tail:
+            out_total += len(tail)
+            chunks.append(tail)
+        if not decompressor.eof:
+            raise ValueError("gzip 不完整")
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 def _relay():
