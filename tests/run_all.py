@@ -378,6 +378,27 @@ def quick_tests(tests, changes=None):
     return picked, "\n".join(lines)
 
 
+def result_to_exit_code(result):
+    """将测试模块 main() 的返回值转为子进程退出码：0 通过、SKIP_CODE 跳过、其余非 0 失败。
+
+    显式区分 bool 与 int 退出码，避免返回整数 0 被误判为失败或返回 1 被误判为通过：
+    - None → SKIP_CODE（跳过）
+    - bool → True 为 0（通过），False 为 1（失败）
+    - int（非 bool）→ 0 为 0（通过），SKIP_CODE 为 SKIP_CODE（跳过），其余非 0 统一为 1（失败）
+    - 其它类型 → 打印错误到 stderr 并返回 1（失败）
+    """
+    if result is None:
+        return SKIP_CODE
+    if isinstance(result, bool):  # 先判 bool 再判 int 避免 bool 继承 int 误入整数分支
+        return 0 if result else 1
+    if isinstance(result, int):
+        if result == 0:
+            return 0
+        return SKIP_CODE if result == SKIP_CODE else 1
+    print(f"[ERROR] 测试 main() 返回了不支持的类型 {type(result).__name__}: {result!r}", file=sys.stderr)
+    return 1
+
+
 def run_one(module):
     """子进程里跑一组，返回退出码。"""
     import importlib
@@ -385,8 +406,7 @@ def run_one(module):
     import fake_game  # noqa: F401  要在项目代码之前导入（设置临时数据文件夹）
     import cv2
     cv2.setNumThreads(1)  # 几组同时跑：每组只用一个核，免得 OpenCV 在每个进程里都开满线程、互相抢（读出来的结果一样）
-    ok = importlib.import_module(module).main()
-    return SKIP_CODE if ok is None else (0 if ok else 1)
+    return result_to_exit_code(importlib.import_module(module).main())
 
 
 def run_group(module):
@@ -431,6 +451,8 @@ def main(argv=None):
     # 输出被管道接走时（| tail、release.py）Windows 默认是 GBK，打不出 ✅：和 fake_game 一样改成 UTF-8
     # （以前主进程 import 了 fake_game，顺带改了；现在主进程不 import 各组）
     sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     one = option(argv, ("--one",))
     if one:
         return run_one(one)
