@@ -56,11 +56,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     requests = []  # 收到的请求：(路径, 内容)
     status = 200
     new_server = True  # False：老的服务器（不认识 daily，回答里没有 "daily"）
+    entered = None
+    release = None
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         data = json.loads(body.decode("utf-8"))
         self.requests.append((self.path, data, self.headers.get("User-Agent")))
+        entered, release = self.entered, self.release
+        if entered is not None:
+            entered.set()
+        if release is not None:
+            release.wait(timeout=5)
         answer = {"ok": self.status == 200}
         if self.new_server:
             answer["daily"] = len(data.get("daily", []))
@@ -588,6 +595,104 @@ def batch_query_checks(conn):
     return out
 
 
+def concurrency_checks(conn):
+    """契约测试：send() 在网络 IO 期间不持有 _lock 并发调用非阻塞返回 None 且失败后正确复位单飞标记"""
+    out = {}
+    telemetry.set_consent(True)
+    app_settings.set_value(telemetry.SINCE_KEY, SINCE)
+    app_settings.set_value(telemetry.PING_KEY, None)
+    app_settings.set_value(telemetry.MISSED_KEY, None)
+    telemetry.SENT_PATH.unlink(missing_ok=True)
+    Handler.requests.clear()
+    Handler.status = 200
+    Handler.new_server = True
+    mid1 = add_match(conn, "2026-10-20 21:00:00")
+    mid2 = None
+    entered = threading.Event()
+    release = threading.Event()
+    t1 = None
+    t2 = None
+    try:
+        Handler.entered, Handler.release = entered, release
+        box1, box2 = {}, {}
+
+        def run1():
+            box1["result"] = telemetry.send(now=NOW)
+
+        def run2():
+            box2["result"] = telemetry.send(now=NOW)
+
+        t1 = threading.Thread(target=run1)
+        t1.start()
+        in_flight = entered.wait(timeout=3)
+        lock_free = telemetry._lock.acquire(blocking=False)
+        if lock_free:
+            telemetry._lock.release()
+        t2 = threading.Thread(target=run2)
+        t2.start()
+        t2.join(timeout=0.5)
+        second_non_blocking = not t2.is_alive()
+        release.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        Handler.entered, Handler.release = None, None
+        res1 = box1.get("result")
+        out["并发去重与锁外 IO：慢速请求期间 _lock 可立即获取 并发调用非阻塞返回 None 且仅发 1 次请求"] = (
+            in_flight and lock_free and second_non_blocking and box2.get("result") is None
+            and len(Handler.requests) == 1 and isinstance(res1, dict) and res1.get("ok") is True
+        )
+
+        # 服务端拒绝与异常退出后单飞标记必须复位 后续调用可正常补发并落盘
+        day2 = NOW + timedelta(days=1)
+        mid2 = add_match(conn, "2026-10-21 15:00:00")
+        Handler.requests.clear()
+        Handler.status = 500
+        fail_res = telemetry.send(now=day2)
+        lock_free_500 = telemetry._lock.acquire(blocking=False)
+        if lock_free_500:
+            telemetry._lock.release()
+        flag_reset_500 = getattr(telemetry, "_sending", None) is False
+
+        unexpected_raised = False
+        try:
+            telemetry.send(db_path=storage.DB_PATH.parent, now=day2)
+        except Exception:  # noqa: BLE001 验证未预期异常后单飞标记仍会复位
+            unexpected_raised = True
+        lock_free_exc = telemetry._lock.acquire(blocking=False)
+        if lock_free_exc:
+            telemetry._lock.release()
+        flag_reset_exc = getattr(telemetry, "_sending", None) is False
+
+        Handler.status = 200
+        Handler.requests.clear()
+        retry_res = telemetry.send(now=day2)
+        last_saved = app_settings.get(telemetry.LAST_KEY)
+        sent_data = json.loads(telemetry.SENT_PATH.read_text(encoding="utf-8")) if telemetry.SENT_PATH.exists() else {}
+        retry_key = telemetry.match_key(telemetry.install_id(), storage.get_match(conn, mid2))
+        out["失败与异常回收：HTTP 500 与未预期异常后 _lock 空闲 _sending 复位 且下次调用正常补发落盘"] = (
+            isinstance(fail_res, dict) and fail_res.get("ok") is False
+            and lock_free_500 and flag_reset_500
+            and unexpected_raised and lock_free_exc and flag_reset_exc
+            and isinstance(retry_res, dict) and retry_res.get("ok") is True
+            and retry_res.get("matches") == 1 and retry_res.get("ping") is True
+            and len(Handler.requests) == 1
+            and isinstance(last_saved, dict) and last_saved.get("ok") is True
+            and retry_key in sent_data
+        )
+    finally:
+        release.set()
+        Handler.entered, Handler.release = None, None
+        Handler.status = 200
+        if t1 is not None:
+            t1.join(timeout=5)
+        if t2 is not None:
+            t2.join(timeout=5)
+        storage.delete_match(conn, mid1)
+        if mid2 is not None:
+            storage.delete_match(conn, mid2)
+    return out
+
+
 def main():
     print("匿名统计（同意了才发、只发说好的几项、日活、重发改过的局、Evo 的占用、连不上、面板的提问和设置页）")
     server, base = start_server()
@@ -597,7 +702,8 @@ def main():
     conn = storage.connect()
     try:
         checks = {**send_checks(conn), **usage_checks(), **daily_checks(conn), **profile_checks(),
-                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks(), **batch_query_checks(conn)}
+                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks(), **batch_query_checks(conn),
+                  **concurrency_checks(conn)}
     finally:
         conn.close()
         telemetry.STATS_URL = url
