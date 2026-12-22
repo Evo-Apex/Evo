@@ -2,3 +2,9 @@
 # systemd 会把行尾的 \r 当成文件名的一部分（relay.conf 读不到口令）。见 server/relay/README.md
 server/relay/** text eol=lf
 server/relay-cn/** text eol=lf
+
+# 组合包同步按字节比较，运行时还会核对目录的 SHA-256。
+config/pack_catalog.json text eol=lf
+config/pack_icon_manifest.json text eol=lf
+config/pack_icon_index.npz binary linguist-generated=true
+docs/pack_pity_rules.csv text eol=lf

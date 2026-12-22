@@ -1,6 +1,7 @@
 """开箱状态机、采集桥接和日志"""
 
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
@@ -463,7 +464,8 @@ def single_hint_checks(out):
     with patch.object(detector, "_read_standard", side_effect=discover) as standard, \
          patch.object(detector, "_saved_single", return_value=True) as saved_single, \
          patch.object(detector, "_single_caption", return_value="APEX组合包"), \
-         patch.object(detector, "_single_remaining", return_value=48):
+         patch.object(detector, "_single_remaining", return_value=48), \
+         patch.object(detector, "_single_icon", return_value=None):
         first = detector.read(frame)
         hinted = detector.read(frame, single_hint=True)
         smaller = detector.read(frame[::2, ::2], single_hint=True)
@@ -841,6 +843,64 @@ def account_resolve_error_checks(out, folder):
             and watcher.receipt_info is None)
 
 
+def icon_chain_checks(out):
+    base = Screen("single", remaining=5, single_label="活动组合包", icon_pack_type="史诗", icon_pity=True)
+    event = replace(base, icon_pack_type="哥斯拉", icon_pity=False)
+    unclear = replace(base, icon_pack_type=None, icon_pity=None, icon_ambiguous=True)
+    animation = Screen("other")
+
+    def latch(first):
+        counter = PackCounter(load_packs_config())
+        counter.observe(first, 0)
+        counter.observe(first, .2)
+        return counter
+
+    def resume(counter, after):
+        counter.observe(animation, 1)
+        counter.observe(after, 12)
+        return counter.observe(after, 12.2)
+
+    for later in (event, replace(event, icon_pack_type=None), unclear):
+        counter = latch(base)
+        counter.observe(later, .4)
+        counter.observe(base, .6)
+        counter.observe(base, .8)
+        revoked = (counter.latched_icon_ambiguous and counter.latched_icon_type is None
+                   and counter.latched_icon_pity is None)
+        item = resume(counter, replace(base, remaining=3))
+        title = later.icon_pack_type or ("歧义" if later.icon_ambiguous else "无名称非保底")
+        out[f"锁存后同页出现{title}图标，不能重新自动确认或补记"] = (
+            revoked and item.pending and counter.last_reconciled.pending and not counter.latched_icon_ambiguous)
+
+    counter = latch(event)
+    counter.observe(replace(base, single_label="传说级组合包", icon_pack_type=None, icon_pity=None), .4)
+    counter.observe(event, .6)
+    replaced = counter.latched_icon_type is None and counter.latched_label == "传说级组合包"
+    item = resume(counter, replace(event, remaining=4))
+    out["锁存后明确 OCR 覆盖图标，后续泛称不撤销文字"] = replaced and not item.pending and item.pack_type == "传说"
+
+    for pity in (False, None):
+        wrong = replace(base, icon_pity=pity)
+        counter = latch(wrong)
+        item = resume(counter, replace(wrong, remaining=3))
+        chooser = replace(wrong, page="chooser", pack_type="活动组合包")
+        out[f"图标史诗与保底值 {pity} 不符，选择、连开和补记均不自动确认"] = (
+            item.pending and counter.last_reconciled.pending
+            and counter._clear_pack_type(chooser) == UNKNOWN)
+
+    for after in (event, replace(base, icon_pack_type="传说"), unclear,
+                  replace(base, icon_pack_type=None, icon_pity=None)):
+        counter = latch(base)
+        item = resume(counter, replace(after, remaining=3))
+        extra = counter.last_reconciled
+        out[f"相同泛称转为{after.icon_pack_type or ('歧义' if after.icon_ambiguous else '缺失')}图标不自动补包"] = (
+            item.pack_type == "史诗" and not item.pending and (extra is None or extra.pending))
+    counter = latch(base)
+    resume(counter, replace(base, remaining=3))
+    extra = counter.last_reconciled
+    out["泛称下两页同一明确品质图标仍可核账"] = extra and not extra.pending and extra.pack_type == "史诗"
+
+
 def main():
     print("开箱状态机、采集桥接和日志")
     out = {}
@@ -849,6 +909,7 @@ def main():
     counter_checks(out)
     single_rearm_checks(out)
     single_bundle_checks(out)
+    icon_chain_checks(out)
     single_hint_checks(out)
     watcher_checks(out, folder)
     cold_reward_checks(out, folder)

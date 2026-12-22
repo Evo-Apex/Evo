@@ -61,6 +61,9 @@ class PackCounter:
         self.latched_remaining: int | None = None
         self.latched_at: float | None = None
         self.latched_label: str | None = None
+        self.latched_icon_type: str | None = None
+        self.latched_icon_pity: bool | None = None
+        self.latched_icon_ambiguous = False
         self.chain_anchor_confirmed = False
         self._chaining_single = False
         self.generic_pack_labels = {
@@ -98,6 +101,11 @@ class PackCounter:
         self.reward_label_candidate = None
         self.reward_label_count = 0
         self.reward_label_conflict = False
+        self.reward_icon_type = None
+        self.reward_icon_pity = None
+        self.reward_icon_ambiguous = False
+        self.reward_icon_candidate = None
+        self.reward_icon_count = 0
         self.single_gap = None
 
     def _clear_latch(self):
@@ -105,6 +113,9 @@ class PackCounter:
         self.latched_remaining = None
         self.latched_at = None
         self.latched_label = None
+        self.latched_icon_type = None
+        self.latched_icon_pity = None
+        self.latched_icon_ambiguous = False
         self.chain_anchor_confirmed = False
         self._chaining_single = False
 
@@ -138,13 +149,26 @@ class PackCounter:
             return None
         return pack_storage.match_pack_label(label)
 
-    def _pool_changed(self, label):
-        return bool(self.latched_label and label and not self._same_pack_pool(self.latched_label, label))
+    @staticmethod
+    def _valid_icon(name, pity, ambiguous):
+        return bool(not ambiguous and name and type(pity) is bool and pack_storage.is_spark_pack(name) is pity)
+
+    def _pool_changed(self, label, icon_type, icon_pity):
+        if self.latched_label and label and not self._same_pack_pool(self.latched_label, label):
+            return True
+        return bool(self.latched_icon_type and icon_type and (
+            self.latched_icon_type != icon_type or self.latched_icon_pity is not icon_pity))
 
     def _same_single_pool(self):
-        # 两页泛称相同也不能证明同池。
-        return bool(self._known_label(self.latched_label) and self._known_label(self.reward_label)
-                    and self._same_pack_pool(self.latched_label, self.reward_label))
+        """泛称相同不能证明同池。主题与精通图标也不能区分具体包。"""
+        if self.latched_icon_ambiguous or self.reward_icon_ambiguous:
+            return False
+        if self._known_label(self.latched_label) and self._known_label(self.reward_label):
+            return self._same_pack_pool(self.latched_label, self.reward_label)
+        return (self.latched_icon_type == self.reward_icon_type
+                and self.latched_icon_pity is self.reward_icon_pity
+                and self.latched_icon_type not in (pack_storage.THEME, pack_storage.MASTERY)
+                and self._valid_icon(self.reward_icon_type, self.reward_icon_pity, self.reward_icon_ambiguous))
 
     def _single_elapsed(self, at):
         if self.latched_at is not None:
@@ -159,7 +183,7 @@ class PackCounter:
     def _return_remaining_valid(self, screen, at):
         if self.latched_remaining is None or screen.remaining is None:
             return True
-        if self._pool_changed(screen.single_label):
+        if self._pool_changed(screen.single_label, screen.icon_pack_type, screen.icon_pity):
             return True
         drop = self.latched_remaining - screen.remaining
         return drop <= self._single_max_drop(at)
@@ -167,19 +191,54 @@ class PackCounter:
     def _clear_pack_type(self, screen):
         label = screen.pack_type
         generic = "".join(label.split()).upper() in self.generic_pack_labels
+        if (label == self.unknown_type or generic) and self._valid_icon(
+                screen.icon_pack_type, screen.icon_pity, screen.icon_ambiguous):
+            return screen.icon_pack_type
         return self.unknown_type if generic else label
 
+    def _track_icon(self, screen):
+        prior_pity = self.latched_icon_pity if self.latched == "single" and self.single_gap is None else None
+        if prior_pity is None:
+            prior_pity = self.reward_icon_pity
+        # 非保底图标可能由多个活动共用，没有唯一展示名仍能否定保底属性。
+        if (screen.icon_ambiguous or (prior_pity is not None and screen.icon_pity is not None
+                                      and screen.icon_pity is not prior_pity)):
+            self.reward_icon_ambiguous = True
+            self.reward_icon_type = None
+            self.reward_icon_pity = None
+            self.reward_icon_count = 0
+            return
+        if not screen.icon_pack_type or self.reward_icon_ambiguous:
+            self.reward_icon_count = 0
+            return
+        candidate = (screen.icon_pack_type, screen.icon_pity)
+        if candidate != self.reward_icon_candidate:
+            self.reward_icon_candidate = candidate
+            self.reward_icon_count = 1
+        else:
+            self.reward_icon_count += 1
+        if self.reward_icon_count >= 2:
+            self.reward_icon_type, self.reward_icon_pity = candidate
+
     def _update_latched_single(self, screen):
-        """同页补读，明确箱名优先于泛称。"""
+        """同页补读。明确文字优先，图标冲突持续到切页。"""
         if self._known_label(screen.single_label):
             self.latched_label = screen.single_label
+            self.latched_icon_type = self.latched_icon_pity = None
         elif not self._known_label(self.latched_label):
             self._track_single(screen)
             if self.latched_label is None and self.reward_label is not None:
                 self.latched_label = self.reward_label
+            if self.reward_icon_ambiguous:
+                self.latched_icon_ambiguous = True
+                self.latched_icon_type = self.latched_icon_pity = None
+            elif not self.latched_icon_ambiguous and self.reward_icon_type is not None:
+                self.latched_icon_type = self.reward_icon_type
+                self.latched_icon_pity = self.reward_icon_pity
 
     def _track_single(self, screen):
         """连续两帧同名才确认箱名，库存只在同一个候选箱名内合并。"""
+        self._track_icon(screen)
         label = screen.single_label
         if label is None:
             self.reward_label_count = 0
@@ -364,7 +423,10 @@ class PackCounter:
             return None
         if screen.page == "single" and self.single_gap is not None:
             # 上一页按钮描述这次打开的包，先核对当前包和漏记数量，再切换锁存页。
-            batch = self._completed(screen.page, at, chained_label=self.latched_label)
+            batch = self._completed(
+                screen.page, at, chained_label=self.latched_label, chained_icon_type=self.latched_icon_type,
+                chained_icon_pity=self.latched_icon_pity, chained_icon_ambiguous=self.latched_icon_ambiguous,
+            )
             self._reconcile_single(at)
         else:
             batch = self._completed(screen.page, at)
@@ -372,6 +434,9 @@ class PackCounter:
         self.latched_remaining = self.reward_remaining
         self.latched_at = at
         self.latched_label = self.reward_label
+        self.latched_icon_type = self.reward_icon_type
+        self.latched_icon_pity = self.reward_icon_pity
+        self.latched_icon_ambiguous = self.reward_icon_ambiguous
         self.chain_anchor_confirmed = screen.page == "single" and self.latched_remaining is not None
         self.transition = None
         return replace(batch, heirloom=self.reward_heirloom)
@@ -387,14 +452,18 @@ class PackCounter:
             return False
         self.latched_remaining = screen.remaining
         self.latched_label = screen.single_label
+        self.latched_icon_type = self.latched_icon_pity = None
+        self.latched_icon_ambiguous = False
         self.latched_at = at
         self.chain_anchor_confirmed = True
         self.single_gap = None
         return True
 
-    def _chained_type(self, label):
+    def _chained_type(self, label, icon_type, icon_pity, icon_ambiguous):
         if self._known_label(label):
             return pack_storage.pack_group(label)
+        if self._valid_icon(icon_type, icon_pity, icon_ambiguous):
+            return icon_type
         return None
 
     def _reconcile_single(self, at):
@@ -405,9 +474,10 @@ class PackCounter:
         elapsed = self._single_elapsed(at)
         if not 2 <= drop <= self._single_max_drop(at) or elapsed > self.rules.get("single_max_reconcile_gap", 60.0):
             return
-        if self._pool_changed(self.reward_label):
+        if self._pool_changed(self.reward_label, self.reward_icon_type, self.reward_icon_pity):
             return
-        pack_type = self._chained_type(self.latched_label)
+        pack_type = self._chained_type(self.latched_label, self.latched_icon_type,
+                                       self.latched_icon_pity, self.latched_icon_ambiguous)
         step = self.rules.get("single_max_reconcile_step_sec", 11.5)
         strong = (
             drop <= self.rules.get("single_max_reconcile_drop", 6)
@@ -435,7 +505,7 @@ class PackCounter:
         if self.reward_remaining_invalid:
             return False
         rearm_gap = self.rules.get("single_rearm_gap", 3.0)
-        if self._pool_changed(self.reward_label):
+        if self._pool_changed(self.reward_label, self.reward_icon_type, self.reward_icon_pity):
             # 开完一种包后按钮会自动切到下一种包（如 1 史诗级组合包 -> 22 APEX 组合包），
             # 即使都属于主题包，也不能跨库存池比较剩余数，改按动画时长放行。
             return self.single_gap >= rearm_gap
@@ -495,13 +565,15 @@ class PackCounter:
             clear_frame = self.locked.frame
         self.locked = Selection(amount, pack_type, at, clear_frame)
 
-    def _completed(self, page, at, *, chained_label=None):
+    def _completed(self, page, at, *, chained_label=None, chained_icon_type=None,
+                   chained_icon_pity=None, chained_icon_ambiguous=False):
         self.quantity_frame = None
         if self.transition is None:
             if page == "single":
-                pack_type = self._chained_type(chained_label)
+                pack_type = self._chained_type(chained_label, chained_icon_type, chained_icon_pity, chained_icon_ambiguous)
                 if pack_type:
-                    return Batch(at, 1, pack_type, "已按上一页连开按钮核对箱型。", page)
+                    source = "按钮" if self._known_label(chained_label) else "按钮图标"
+                    return Batch(at, 1, pack_type, f"已按上一页连开{source}核对箱型。", page)
                 return Batch(at, 1, self.unknown_type, "只看到单包奖励，缺少开箱前的箱型。", page, pending=True)
             return Batch(at, None, self.unknown_type, "只看到奖励，缺少开箱前的数量。", page, pending=True)
         selected = self.transition.selection
