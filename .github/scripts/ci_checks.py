@@ -31,8 +31,6 @@ TESTER_FORBIDDEN = frozenset({
     "pystray",
 })
 
-TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
-
 DIFF_RUFF_SELECT = "E9,F63,F7,F821,F822,F823,F811,F401,F841,E711,E712"
 FULL_RUFF_SELECT = "E9,F63,F7"
 RUFF_TARGETS = ("code", "tools", "tests", ".github/scripts")
@@ -963,15 +961,19 @@ def should_auto_review(
     event_action: str,
     label_name: str | None = None,
 ) -> tuple[bool, str]:
-    """判断 PR 是否允许自动触发 Claude 审查。"""
-    if event_action == "labeled" and label_name != "ai-review":
-        return False, f"忽略非 ai-review 标签事件（{label_name or ''}）"
-    assoc = (author_association or "").strip().upper()
-    if assoc in TRUSTED_ASSOCIATIONS:
-        return True, f"信任作者关联（{assoc}）"
-    if "ai-review" in labels:
-        return True, "PR 已带 ai-review 标签"
-    return False, "首次外部贡献者 PR 需维护者添加 ai-review 标签或手动触发后再审查"
+    """判断 PR 是否允许触发 Claude 审查（仅 ai-review 打标事件或批量扫描已打标 PR 放行）。"""
+    _ = author_association
+    if event_action == "labeled":
+        if label_name != "ai-review":
+            return False, f"忽略非 ai-review 标签事件（{label_name or ''}）"
+        if "ai-review" not in labels:
+            return False, "PR 当前未带 ai-review 标签"
+        return True, "维护者已添加 ai-review 标签"
+    if event_action == "batch":
+        if "ai-review" in labels:
+            return True, "PR 已带 ai-review 标签"
+        return False, "未带 ai-review 标签的 PR 在批量审查中跳过"
+    return False, f"已关闭非打标自动审查（{event_action or 'unknown'}），需维护者添加 ai-review 标签或手动触发"
 
 
 def _build_parser() -> argparse.ArgumentParser:

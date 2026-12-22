@@ -272,6 +272,7 @@
 
 {% include "_recordings_watch_edit_drag.html" %}
 {% include "_recordings_watch_edit_keys.html" %}
+{% include "_recordings_watch_merge.html" %}
     // 保存高光：要几秒（整局里找关键帧、一段一段地切），按钮先变成"正在保存…"，不让再点
     var save = document.getElementById("rec-save-clips");
     if (save) save.addEventListener("submit", function () {
@@ -289,9 +290,17 @@
     window.addEventListener("pagehide", releaseVideo);
     // 删除：先确认；删之前先让播放器放开文件（正在播放的文件 Windows 删不掉）
     var del = document.getElementById("rec-delete");
-    del.addEventListener("submit", function (e) {
-      if (!confirm(del.dataset.confirm)) { e.preventDefault(); return; }
+    del.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var ok = await window.evoConfirm({
+        title: "删除录像",
+        message: del.dataset.confirm,
+        confirmText: "删除",
+        danger: true
+      });
+      if (!ok) return;
       releaseVideo();
+      del.submit();
     });
   })();
 </script>
