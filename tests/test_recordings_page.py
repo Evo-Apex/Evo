@@ -1491,6 +1491,31 @@ def highlight_thumb_and_view_checks(client, base, conn):
         and captured == [44.0]
     )
 
+    fail_video = make_recording(base, started - timedelta(minutes=10), "缺解码_恶灵", 90, legend="恶灵", events=[])
+    fail_video.with_suffix(".jpg").unlink()
+    fail_rid = f"{fail_video.parent.name}/{fail_video.stem}"
+    fail_calls = []
+
+    def fail_then_ok(ffmpeg, path, at):
+        fail_calls.append(ffmpeg)
+        if len(fail_calls) >= 2:
+            Path(path).with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0recovered")
+            return Path(path).with_suffix(".jpg")
+        return None
+
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg-old"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fail_then_ok):
+        r_fail_1 = client.get("/recordings/thumb", query_string={"v": fail_rid}).status_code
+        r_fail_2 = client.get("/recordings/thumb", query_string={"v": fail_rid}).status_code
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg-new"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fail_then_ok):
+        with client.get("/recordings/thumb", query_string={"v": fail_rid}) as r_ok_after:
+            r_recovered = r_ok_after.status_code
+    fail_cache_tuple = (r_fail_1, r_fail_2, r_recovered, fail_calls)
+    out[f"/recordings/thumb 补截失败后同文件与同 ffmpeg 不重复空跑，换新 ffmpeg 自动重试恢复（{fail_cache_tuple}）"] = (
+        fail_cache_tuple == (404, 404, 200, ["ffmpeg-old", "ffmpeg-new"])
+    )
+
     black_video = make_recording(base, started - timedelta(minutes=20), "黑屏_班加罗尔", 90, legend="班加罗尔",
                                  events=[{"t": 30.0, "kind": "knock"}])
     meta_path = black_video.with_suffix(".json")
@@ -1524,7 +1549,7 @@ def highlight_thumb_and_view_checks(client, base, conn):
     )
     conn.execute("DELETE FROM matches WHERE match_id = ?", (mid,))
     conn.commit()
-    for v in (video, black_video, only_clip):
+    for v in (video, fail_video, black_video, only_clip):
         for extra in (v, v.with_suffix(".json"), v.with_suffix(".jpg")):
             extra.unlink(missing_ok=True)
     return out
@@ -2430,9 +2455,10 @@ def settings_checks(client, token, base):
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
                                                             "encoders": machine["encoders"], "why": None,
                                                             "h264": "obs_nvenc_h264_tex", "hevc": "obs_nvenc_hevc_tex", "av1": None})
-        full_h264 = client.get("/settings").get_data(as_text=True)
-        box_h264 = section(full_h264)
-        box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
+        with mock.patch.object(recorder, "ffmpeg_supports_decoder", return_value=False):
+            full_h264 = client.get("/settings").get_data(as_text=True)
+            box_h264 = section(full_h264)
+            box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
         out[f"默认 H.264 时 H.265 降级提示 hidden，切到 hevc 保存后显示且脚本绑定切换（{said_hevc}）"] = (
             'id="rec-codec-hevc-note" hidden' in box_h264
             and said_hevc.startswith("status:保存了")
@@ -2441,6 +2467,11 @@ def settings_checks(client, token, base):
             and 'id="rec-codec-hevc-note" hidden' not in box_hevc
             and 'getElementById("rec-codec-hevc-note")' in full_h264
             and 'hevcNote.hidden = f.codec.value !== "hevc"' in full_h264)
+        with mock.patch.object(recorder, "ffmpeg_supports_decoder", return_value=True):
+            box_hevc_ready = section(client.get("/settings").get_data(as_text=True))
+        out["当前 ffmpeg 已带 hevc 解码器时设置页自动隐藏 H.265 降级提示"] = (
+            'id="rec-codec-hevc-note"' not in box_hevc_ready
+        )
         note(client, "/settings/recording/quality", good, token)  # 改回 H.264
         machine["encoders"] = ["obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,

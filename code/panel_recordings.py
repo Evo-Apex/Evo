@@ -1157,6 +1157,62 @@ def video():
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
 
+_THUMB_FAIL_LOCK = threading.Lock()
+_THUMB_FAIL_CACHE = {}  # 按视频与 ffmpeg 文件指纹缓存补截失败时间
+_THUMB_FAIL_TTL = 600.0
+_THUMB_FAIL_MAX = 512
+
+
+def _thumb_fail_key(video, ffmpeg):
+    try:
+        vst = video.stat()
+    except OSError:
+        return None
+    try:
+        fres = Path(ffmpeg).resolve()
+        fst = fres.stat()
+        ff_sig = (str(fres), fst.st_mtime_ns, fst.st_size)
+    except OSError:
+        ff_sig = (str(ffmpeg), 0, 0)
+    return (str(video), vst.st_mtime_ns, vst.st_size, ff_sig)
+
+
+def _is_thumb_failed(key):
+    if key is None:
+        return False
+    now = time.monotonic()
+    with _THUMB_FAIL_LOCK:
+        at = _THUMB_FAIL_CACHE.get(key)
+        if at is None:
+            return False
+        if now - at < _THUMB_FAIL_TTL:
+            return True
+        _THUMB_FAIL_CACHE.pop(key, None)
+        return False
+
+
+def _mark_thumb_failed(key):
+    if key is None:
+        return
+    now = time.monotonic()
+    with _THUMB_FAIL_LOCK:
+        _THUMB_FAIL_CACHE.pop(key, None)
+        if len(_THUMB_FAIL_CACHE) >= _THUMB_FAIL_MAX:
+            expired = [k for k, at in _THUMB_FAIL_CACHE.items() if now - at >= _THUMB_FAIL_TTL]
+            for k in expired:
+                _THUMB_FAIL_CACHE.pop(k, None)
+            if len(_THUMB_FAIL_CACHE) >= _THUMB_FAIL_MAX:
+                _THUMB_FAIL_CACHE.pop(next(iter(_THUMB_FAIL_CACHE)))
+        _THUMB_FAIL_CACHE[key] = now
+
+
+def _clear_thumb_failed(video):
+    target = str(video)
+    with _THUMB_FAIL_LOCK:
+        for k in [k for k in _THUMB_FAIL_CACHE if k[0] == target]:
+            _THUMB_FAIL_CACHE.pop(k, None)
+
+
 @bp.route("/recordings/thumb")
 def thumb():
     path = resolve(request.args.get("v"))
@@ -1165,10 +1221,17 @@ def thumb():
     jpg = path.with_suffix(".jpg")
     if not jpg.exists():  # 录完时没截成（或者是以前的录像）：现在截一张存着
         ffmpeg = recorder.find_ffmpeg(DATA_DIR)
-        item = load(path)
-        if not ffmpeg or not recorder.make_thumbnail(
-                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
+        if not ffmpeg:
             abort(404)
+        fail_key = _thumb_fail_key(path, ffmpeg)
+        if _is_thumb_failed(fail_key):
+            abort(404)
+        item = load(path)
+        if not recorder.make_thumbnail(
+                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
+            _mark_thumb_failed(fail_key)
+            abort(404)
+        _clear_thumb_failed(path)
     return send_file(jpg, mimetype="image/jpeg", max_age=0)
 
 
@@ -1205,6 +1268,7 @@ def waveform_cancel():
 
 
 def _delete_video(video):
+    _clear_thumb_failed(video)
     recording_waveform.delete_cache(video, DATA_DIR)
     video.unlink()
     for extra in (video.with_suffix(".json"), video.with_suffix(".jpg")):
@@ -1790,6 +1854,7 @@ def settings_view():
         "codecs": [{"value": k, "name": CODEC_NAMES.get(k, k), "ready": found is None or bool(found.get(k)),
                     "why": f"这台电脑的显卡编不了 {CODEC_NAMES.get(k, k)}{CODEC_NEEDS.get(k, '')}"}
                    for k in rules["encoders"]],
+        "hevc_decode_ready": recorder.ffmpeg_supports_decoder(ffmpeg, "hevc"),
         "audio_sources": [{"value": k, "name": AUDIO_SOURCE_NAMES.get(k, k)} for k in recorder.AUDIO_SOURCES],
         "devices": device_options(settings) if enabled and strategy == "evo" else [], "device_hint": DEVICE_HINT,
         "mics": mic_options(settings) if enabled and strategy == "evo" else [],  # 录哪个麦克风（反馈版 #19）
