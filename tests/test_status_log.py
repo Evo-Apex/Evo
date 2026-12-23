@@ -242,6 +242,28 @@ class StatusLogTest(unittest.TestCase):
         self.assertEqual(len(self.logs), 3)
         self.assertEqual(self.logs[-1], "00:00:00 [INFO] 在 #43(预计) 编号局内（开局画面）｜进局｜离开开箱（共计 选1 动0 单0 多0）")
 
+    def test_pack_lines_go_to_pack_log_only(self):
+        # 真实开箱观察器带 _pack_log 时 开箱相关行只进 packs.log 主日志不出现开箱字样
+        pack_lines = []
+        self.packs._pack_log = lambda now, message, level="INFO": pack_lines.append((level, message))
+        self.match.active = True
+        self.frame("match_start")
+        self.match.active = False
+        self.tracker.on_match_saved(42)
+        self.frame("chooser", 1)
+        self.assertEqual(self.logs[-1], "00:00:00 [INFO] 在局外｜离开 #42(预计)｜入库 #42")
+        self.assertEqual(pack_lines[-1], ("INFO", "在局外（进入开箱：开箱选择页）"))
+        self.frame("transition", 6)
+        self.assertEqual(pack_lines[-1], ("INFO", "在局外（开箱：选1 动1 单0 多0）"))
+        self.frame("lobby", 7)
+        self.assertEqual(self.logs[-1], "00:00:00 [INFO] 在局外（识别到：大厅）")
+        self.assertEqual(pack_lines[-1], ("INFO", "离开开箱（共计 选1 动1 单0 多0）"))
+        self.frame("single", 8)
+        self.tracker.finish(NOW)
+        self.assertEqual(pack_lines[-1], ("INFO", "在局外（识别到：单包奖励页）｜停止记录｜离开开箱（共计 选0 动0 单1 多0）"))
+        for line in self.logs:
+            self.assertFalse(any(word in line for word in ("开箱", "传家宝", "已记账", "奖励页")), line)
+
     def test_sequence_real_id_and_direct_next_match(self):
         self.conn.execute("DELETE FROM matches")
         self.sql.clear()

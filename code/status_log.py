@@ -84,6 +84,7 @@ class StatusTracker:
         self._cached_next_id = None
         self._idle_since = None
         self._paused = False
+        self._packs = None
         try:
             self.cfg = load_config() if config is None else config
             if not isinstance(self.cfg, dict):
@@ -161,6 +162,7 @@ class StatusTracker:
     def observe(self, screen, in_match, packs, seasons, post, *, now=None, tick=None, fresh=True, active_frame=True):
         if not self.enabled:
             return
+        self._packs = packs
         try:
             self._observe(screen, in_match, packs, seasons, post, now=now, tick=tick, fresh=fresh,
                           active_frame=active_frame)
@@ -310,7 +312,7 @@ class StatusTracker:
             formats["pack_item"].format(label=labels[scene], count=counts[scene])
             for scene in self.pack_scenes)
 
-    def _message(self, key, event, seconds, leaving_pack):
+    def _message(self, key, event, seconds, leaving_pack, split=False):
         tag, scene, status, legend, mode = key
         cfg = self.cfg
         formats, states, events = cfg["formats"], cfg["states"], cfg["events"]
@@ -328,30 +330,54 @@ class StatusTracker:
             state = states[kind].format(scene=label)
         counts = self._counts(self._window) if event == "pack" else ""
         text = events[event].format(state=state, tag=match, scene=label, seconds=seconds, counts=counts)
-        if not tag and current:
-            text = events["leave"].format(state=text, tag=match)
-        if leaving_pack:
-            text = events["pack_leave"].format(state=text, counts=self._counts(self._total))
-        if self._saved:
-            saved = formats["separator"].join(self._tag(("confirmed", mid)) for mid in self._saved)
-            text = events["saved"].format(state=text, saved=saved, tag=match)
-        return text
+        leave = not tag and current
+        saved = formats["separator"].join(self._tag(("confirmed", mid)) for mid in self._saved)
+        if not split:
+            if leave:
+                text = events["leave"].format(state=text, tag=match)
+            if leaving_pack:
+                text = events["pack_leave"].format(state=text, counts=self._counts(self._total))
+            if saved:
+                text = events["saved"].format(state=text, saved=saved, tag=match)
+            return text, None
+        # 此处有意为之 开箱相关的行只进 packs.log 主日志只留局号和入库
+        if not tag and scene in self.pack_scenes:
+            pack, main = text, None
+            if leaving_pack:
+                pack = events["pack_leave"].format(state=pack, counts=self._counts(self._total))
+            if leave or saved:
+                main = events["change"].format(state=states["outside_plain"])
+        else:
+            main = text
+            pack = events["pack_total"].format(counts=self._counts(self._total)) if leaving_pack else None
+        if main is not None:
+            if leave:
+                main = events["leave"].format(state=main, tag=match)
+            if saved:
+                main = events["saved"].format(state=main, saved=saved, tag=match)
+        return main, pack
+
+    def _emit(self, body, now):
+        logger = getattr(self.log, "__self__", self.log)
+        if hasattr(self.log, "_emit_level"):
+            self.log._emit_level(body, self.level)
+        elif isinstance(logger, (logging.Logger, logging.LoggerAdapter)):
+            logger.log(self.level, "%s", body)
+        elif self.cfg["inline_time_level"]:
+            self.log(self.format_line(now or datetime.now(), body))
+        else:
+            self.log(body)
 
     def _publish(self, key, event, now, seconds=None):
         try:
             leaving_pack = bool(self._total) and (
                 key[0] is not None or key[1] not in self.pack_scenes or event == "finish")
-            text = self._message(key, event, seconds, leaving_pack)
-            body = self.cfg["formats"]["body"].format(message=text)
-            logger = getattr(self.log, "__self__", self.log)
-            if hasattr(self.log, "_emit_level"):
-                self.log._emit_level(body, self.level)
-            elif isinstance(logger, (logging.Logger, logging.LoggerAdapter)):
-                logger.log(self.level, "%s", body)
-            elif self.cfg["inline_time_level"]:
-                self.log(self.format_line(now or datetime.now(), body))
-            else:
-                self.log(body)
+            sink = getattr(self._packs, "_pack_log", None)
+            text, pack = self._message(key, event, seconds, leaving_pack, split=callable(sink))
+            if text is not None:
+                self._emit(self.cfg["formats"]["body"].format(message=text), now)
+            if pack is not None:
+                sink(now or datetime.now(), self.cfg["formats"]["body"].format(message=pack), level=self.cfg["level"])
             if event == "pack" or leaving_pack:
                 self._window.clear()
             if leaving_pack:
@@ -375,3 +401,4 @@ class StatusTracker:
         finally:
             self.enabled = False
             self.conn = None
+            self._packs = None

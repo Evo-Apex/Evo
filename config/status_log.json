@@ -24,7 +24,8 @@
   "states": {
     "in_match": "在 {tag} 编号局内（{status}{legend}{mode}）",
     "outside": "在局外（识别到：{scene}）",
-    "waiting": "在局外（{scene}）"
+    "waiting": "在局外（{scene}）",
+    "outside_plain": "在局外"
   },
   "match_tags": {
     "confirmed": "#{number}",
@@ -77,6 +78,7 @@
     "pack_enter": "在局外（进入开箱：{scene}）",
     "pack": "在局外（开箱：{counts}）",
     "pack_leave": "{state}｜离开开箱（共计 {counts}）",
+    "pack_total": "离开开箱（共计 {counts}）",
     "paused": "{state}｜画面静止，暂停打点",
     "resumed": "{state}｜恢复画面",
     "finish": "{state}｜停止记录"
