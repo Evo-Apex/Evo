@@ -241,7 +241,7 @@ class Hud:
         return self.legends.identify(frame, pixel_roi=self._roi("own_legend", field_rois))
 
     def knocked(self, frame, field_rois=None):
-        """自己倒地了没有（左下角自己那一行的边框和名字变红）。只在认得出自己传奇的截图上问。"""
+        """自己倒地了没有（左下角自己那一行的边框和名字变红，且白血条纯白占比低于门槛）。只在认得出自己传奇的截图上问。"""
         k = self.cfg["knocked"]
         border_roi = self._roi("knocked_border", field_rois)
         name_roi = self._roi("knocked_name", field_rois)
