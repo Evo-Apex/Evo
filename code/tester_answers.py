@@ -13,6 +13,7 @@
 
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def evo_matches(path, start, end):
     if path is None:
         return []
     out = []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         has_readings = "readings" in _tables(conn)
         for row in conn.execute("SELECT * FROM matches ORDER BY match_id"):
             match = dict(row)
@@ -110,7 +111,7 @@ def lobby_readings(path, start, end):
     """[start, end] 里 Evo 在大厅读到的段位和分数，按时间从早到晚：[{read_at, rank_tier, rank_division, rank_progress, score}]。"""
     if path is None:
         return []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         if "lobby_readings" not in _tables(conn):
             return []
         rows = conn.execute("SELECT read_at, rank_tier, rank_division, rank_progress, score FROM lobby_readings "
@@ -128,7 +129,7 @@ def season_rows(path, start, end):
     """[start, end] 里 Evo 读到的赛季数据（待核对的、核对后保存的），按读到的时间。"""
     if path is None:
         return []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         if "season_stats" not in _tables(conn):
             return []
         rows = conn.execute("SELECT * FROM season_stats ORDER BY read_at, stat_id").fetchall()

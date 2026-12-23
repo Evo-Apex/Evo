@@ -24,6 +24,7 @@
         }
         var sum = pieces.reduce(function (a, q) { return a + q[1] - q[0]; }, 0);
         total.textContent = "共 " + pieces.length + " 段 · " + clock(sum);
+        scheduleWaveformPaint();
       }
 
       function selectPiece(i, seek) {
@@ -65,11 +66,15 @@
       }
       function open(on) {
         panel.hidden = !on;
+        track.hidden = on;
         laneWrap.hidden = !on;
         toggle.setAttribute("aria-expanded", String(on));
         toggle.classList.toggle("active", on);
         if (!on) { stopPreview(); say(""); }
-        else if (pieces.length && selected === null) { selected = 0; fitView(pieces[0], false); }
+        else {
+          if (pieces.length && selected === null) { selected = 0; fitView(pieces[0], false); }
+          ensureWaveform();
+        }
         render();
       }
       // 快捷键 I / O 及“设为当前”按钮：选中某段时直接把起点 / 终点拉到当前播放位置；还没有段时按 I 立即新建一段

@@ -45,7 +45,7 @@ import { addFromLiquipedia, eventEntries, fillCandidates, fillStreams, teamEntri
 import { logoHref, logoPage, logosPage } from "./pages_logos.js";
 import { LOGO_FILE, autoMatches, library, libraryKey, pickLogo, pickMany, removeLogo, search, suggest, teamLogos, uploadLogo } from "./logos.js";
 import { manualProPage, newProPage, proHref, proPage, prosPage, teamProfilePage } from "./pages_pros.js";
-import { statsPage } from "./pages_stats.js";
+import { staleBanner, statsPage } from "./pages_stats.js";
 import { VIEWS, deleteFeedback, feedbackCounts, feedbackList, hideFeedback, logFile as feedbackLog, saveFeedback } from "./feedback.js";
 import { feedbackPage } from "./pages_feedback.js";
 import { VIEWS as PRESET_VIEWS, authorAction, presetAction, presetCounts, presetList } from "./presets.js";
@@ -235,8 +235,10 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     const [playerItems, eventItems, recent, last, idx, no, ov, mp] = await Promise.all([players(bucket), events(bucket), recentLog(bucket, 8),
       published(bucket), index(bucket), rejects(bucket), overrides(bucket), manualPros(bucket)]);
     const pend = pending(playerItems, idx, no, ov, mp);
-    const dayStats = (await daily(bucket)).days[isoDay(now + 8 * 3600 * 1000 - 24 * 3600 * 1000)];  // 北京时间的昨天
-    return respond(homePage(me, { now, recent, banner: publishBanner(me, await unpublished(env, now), now), stats: { dau: dayStats?.dau ?? null,
+    const doc = await daily(bucket);
+    const dayStats = doc.days[isoDay(now + 8 * 3600 * 1000 - 24 * 3600 * 1000)];  // 北京时间的昨天
+    const stale = me.role === "admin" ? staleBanner(doc, now) : "";  // 停更提醒：别人帮不上忙，首页上只给管理员看
+    return respond(homePage(me, { now, recent, banner: stale + publishBanner(me, await unpublished(env, now), now), stats: { dau: dayStats?.dau ?? null,
       players: playerItems.length, teams: teamsOf(playerItems).size,
       events: eventItems.length, published: last, lpPlayers: Object.values(idx.players).filter((x) => !x.missing).length,
       pending: pendingCount(pend) } }));

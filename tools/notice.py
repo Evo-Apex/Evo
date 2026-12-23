@@ -26,7 +26,7 @@ from datetime import datetime
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import notice_check
 import update_check
-from publish import BUCKET, DL, remote_bytes, wrangler
+from publish import DL, remote_json, upload_r2_object
 from release import DIST, Stop
 
 NAME = "notice.json"
@@ -70,17 +70,11 @@ def _describe_notices(data):
 
 def online():
     """线上（R2）现在的公告；没有这个文件返回 None。"""
-    data = remote_bytes(R2_URL)
-    return json.loads(data.decode("utf-8")) if data is not None else None
+    return remote_json(NAME, ignore_invalid=False)
 
 
 def upload(local):
-    print(f"\n上传到 R2：{R2_URL}")
-    wrangler("r2", "object", "put", f"{BUCKET}/{NAME}", "--file", str(LOCAL), "--remote",
-             "--cache-control", "no-cache", "--content-type", CONTENT_TYPE)
-    if remote_bytes(R2_URL) != local:
-        raise Stop(f"{R2_URL} 和本机的 {LOCAL} 不一样")
-    print("    ✅ 下载回来核对过，一样")
+    upload_r2_object(NAME, local, LOCAL, CONTENT_TYPE)
 
 
 def main():
@@ -119,9 +113,7 @@ def main():
         if not args.yes and input("\n确认上传吗？输入 y 上传：").strip().lower() != "y":
             print("没有上传")
             return 1
-        LOCAL.parent.mkdir(parents=True, exist_ok=True)
         local = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-        LOCAL.write_bytes(local)
         upload(local)
         print("\n发好了：开着\"自动检查新版本\"的 Evo 最慢约半小时内看到" + ("（已撤下）" if args.clear else ""))
         return 0

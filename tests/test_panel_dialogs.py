@@ -266,5 +266,9 @@ def run():
     return out
 
 
+def main() -> bool:
+    return report(run())
+
+
 if __name__ == "__main__":
-    sys.exit(0 if report(run()) else 1)
+    raise SystemExit(0 if main() else 1)

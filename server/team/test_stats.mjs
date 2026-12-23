@@ -277,3 +277,35 @@ const empty = { DATA: new FakeBucket(), PUBLIC: new FakeBucket() };
 await empty.DATA.put("members.json", env.DATA.objects.get("members.json").body);
 page = await makeBrowser(empty, () => now).go("GET", "/stats");
 check("没登录 → 登录页（写着 Evo 后台）", page.status === 401 && page.text.includes("<h1>Evo 后台</h1>"));
+
+// ---------- 停更提醒：「全体玩家」汇总、后台自己的数超过 2 天没更新，「数据」页和管理员的首页顶上写出来 ----------
+{
+  const admin = await join("管理", "admin");
+  const saved = env.DATA.objects.get(DAILY).body;
+  const HEAD = "天没更新了</b>";
+  const looks = async (madeAt, computedAt) => {  // 两个时间改成这样以后，三个页面上的提醒
+    await env.DATA.put(DAILY, JSON.stringify({ ...JSON.parse(saved), computedAt, tiers: madeAt === null ? null : { ...JSON.parse(saved).tiers, madeAt: iso(madeAt) } }));
+    const pages = await Promise.all([viewer.get("/stats"), admin.get("/"), viewer.get("/")]);
+    return pages.map((p) => p.text.match(/<b>([^<]*天没更新了)<\/b>/)?.[1] ?? "");
+  };
+  check("汇总 47 小时前出的（2 天以内）：不提醒", (await looks(now - 47 * HOUR, now)).join("") === "");
+  check("汇总 49 小时前出的：「数据」页（谁都看得到）和管理员的首页提醒，别人的首页不提醒",
+    JSON.stringify(await looks(now - 49 * HOUR, now)) === JSON.stringify(["「全体玩家」汇总 2 天没更新了", "「全体玩家」汇总 2 天没更新了", ""]));
+  check("后台自己的定时任务停了 3 天：抄来的汇总时间也旧了，说成后台的数据停了，不说汇总停了",
+    JSON.stringify(await looks(now - 4 * DAY, now - 3 * DAY)) === JSON.stringify(["后台的数据 3 天没更新了", "后台的数据 3 天没更新了", ""]));
+  check("还没出过汇总、还没算过：不提醒", (await looks(null, now)).join("") === "" && (await looks(null, 0)).join("") === "");
+  await env.DATA.put(DAILY, saved);
+
+  // 整个过程走一遍：汇总停在原来那份、定时任务照常跑 → 提醒；汇总更新了、定时任务抄到新时间 → 提醒没了
+  const before = now;
+  now = Date.UTC(2026, 11, 1, 4, 0);  // 汇总是 11-19 07:08（UTC）出的
+  await rollup(env, now);
+  const stopped = await admin.get("/stats");
+  check("汇总停了 11 天、定时任务照常跑：「数据」页写着停了几天、停在哪天（北京时间）",
+    stopped.text.includes(`<b>「全体玩家」汇总 11 ${HEAD}`) && stopped.text.includes("停在 11-19 15:08（北京时间）") && stopped.text.includes('role="status"'));
+  stats.run("UPDATE summary SET made_at = ? WHERE name = 'v1'", iso(now));
+  now += EVERY;
+  await rollup(env, now);
+  check("汇总恢复以后，定时任务抄到新的时间，提醒自己没了", !(await admin.get("/stats")).text.includes(HEAD) && !(await admin.get("/")).text.includes(HEAD));
+  now = before;
+}

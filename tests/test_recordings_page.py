@@ -45,7 +45,6 @@ import sys
 import tempfile
 import threading
 import time
-import wave
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -60,6 +59,7 @@ import panel_matches
 import obs_engine
 import panel_recordings
 import recorder
+import recording_move
 import storage
 
 NOW = datetime.now().replace(microsecond=0)
@@ -85,6 +85,13 @@ def card_has_size(card, size):
         re.search(rf'<p class="rec-sub">[^<]*<span class="num rec-size">{size}</span></p>', card) is not None
         and title is not None
         and re.search(rf'<span class="sr-only">[^<]*，{size}(?:，|</span>)', title[0]) is not None)
+
+
+def track_marks(raw, track_id):
+    """只取一条轨的标记，避免把隐藏轨道的按钮也算进来。"""
+    track = re.search(rf'<div [^>]*id="{track_id}"[^>]*>(.*?)</div>', raw, re.S)
+    return re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>.*?</button>',
+                      track[1] if track else "", re.S)
 
 
 def make_recording(base, started, name, duration, events=(), outages=(), legend="班加罗尔", sidecar=True):
@@ -1279,6 +1286,274 @@ def range_delete_checks(client, token, base, conn):
     return out
 
 
+def recording_move_checks(client, token):
+    """契约测试：隐藏旁车防搬丢提示，以及旧录像后台一键安全迁移全链路与异常边界。"""
+    out = {}
+    orig_dir = app_settings.get("recording_dir")
+    orig_exe = panel_recordings.EXE_DIR
+    orig_enabled = app_settings.get(panel_recordings.ENABLED_KEY)
+    orig_busy = panel_recordings.RECORDING_BUSY
+    work = Path(tempfile.mkdtemp(prefix="evo-rec-move-test-"))
+    try:
+        src = work / "src_recordings"
+        dst = work / "dst_recordings"
+        alt = work / "alt_recordings"
+        alt.mkdir()
+        panel_recordings.EXE_DIR = work / "program"
+        app_settings.set_value(panel_recordings.ENABLED_KEY, True)
+        app_settings.set_value("recording_dir", str(src))
+
+        full = make_recording(src, NOW - timedelta(hours=2), "搬迁整局", 180)
+        fav = full.with_suffix(".favorite")
+        fav.write_bytes(b"match:42")
+        clip = make_clip(full, "击杀1", 1, 1, 10, 22, folder=src / "highlights")
+        temp_dir = src / "_recording_obs"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        (temp_dir / "temp.mkv").write_bytes(b"temp-data")
+        (src / ".evo-recordings.lock").write_bytes(b"")
+
+        # 1. 设置页模板与 save_folder() 提示同时涵盖 YYYY-MM、highlights 与隐藏 .json / .favorite 旁车
+        with (mock.patch.object(recorder, "find_ffmpeg", return_value="fake-ffmpeg"),
+              mock.patch.object(panel_recordings, "_obs_dir", return_value=None)):
+            settings_html = client.get("/settings").get_data(as_text=True)
+        folder_block = re.search(r'<details class="move-data" id="rec-folder".*?</details>', settings_html, re.S)
+        block_text = folder_block[0] if folder_block else ""
+        out["更改保存位置折叠区同时提醒 YYYY-MM、highlights 与隐藏 .json/.favorite 旁车，并提供一键搬迁勾选项"] = (
+            "YYYY-MM" in block_text and "highlights" in block_text
+            and ".json" in block_text and ".favorite" in block_text and ".mp4" in block_text
+            and 'id="rec-move-existing"' in block_text and "同时搬迁现有旧录像" in block_text)
+
+        r_switch = client.post("/settings/recording/folder",
+                               data={"folder": str(alt), "token": token},
+                               headers={"X-Evo-Fetch": "1"})
+        switch_msg = (r_switch.get_json() or {}).get("text", "")
+        out["save_folder 切换目录提示同时涵盖 YYYY-MM、highlights 与隐藏 .json/.favorite 防丢警告"] = (
+            r_switch.status_code == 200 and "YYYY-MM" in switch_msg and "highlights" in switch_msg
+            and ".json" in switch_msg and ".favorite" in switch_msg and ".mp4" in switch_msg)
+        app_settings.set_value("recording_dir", str(src))
+
+        # 2. 预检统计、冲突拦截、空间不足拦截与录像活跃拒绝
+        r_check = client.post("/settings/recording/move/check",
+                              data={"folder": str(dst), "token": token},
+                              headers={"X-Evo-Fetch": "1"})
+        check_data = r_check.get_json() or {}
+        out["预检接口准确统计 YYYY-MM 与 highlights 内的视频和隐藏旁车文件（跳过 _ 临时目录和锁文件）"] = (
+            r_check.status_code == 200 and check_data.get("ok") is True
+            and check_data.get("video_count") == 2 and check_data.get("file_count") == 7
+            and check_data.get("total_bytes", 0) > 0)
+
+        conflict_dst = work / "conflict_dst"
+        conflict_file = conflict_dst / full.relative_to(src)
+        conflict_file.parent.mkdir(parents=True, exist_ok=True)
+        conflict_file.write_bytes(b"existing")
+        r_conflict = client.post("/settings/recording/move/check",
+                                 data={"folder": str(conflict_dst), "token": token},
+                                 headers={"X-Evo-Fetch": "1"})
+        out["目标目录存在同名录像文件时预检提前拦截且不覆盖"] = (
+            r_conflict.status_code == 400 and (r_conflict.get_json() or {}).get("ok") is False
+            and "已有同名" in ((r_conflict.get_json() or {}).get("problem") or "")
+            and conflict_file.read_bytes() == b"existing")
+
+        low_space = recording_move.check(
+            str(dst), current=src, exe_dir=panel_recordings.EXE_DIR,
+            free_fn=lambda _p: 1024,
+        )
+        out["目标盘空间不足时预检拦截并保留源文件"] = (
+            "空间不够" in (low_space.get("problem") or "") and full.is_file() and fav.is_file())
+
+        panel_recordings.RECORDING_BUSY = lambda: "正在试录，请先停止试录后再迁移录像"
+        r_busy = client.post("/settings/recording/move/start",
+                             data={"folder": str(dst), "token": token},
+                             headers={"X-Evo-Fetch": "1"})
+        panel_recordings.RECORDING_BUSY = None
+        out["正在试录或录像中时拒绝启动迁移（409）"] = (
+            r_busy.status_code == 409 and (r_busy.get_json() or {}).get("ok") is False
+            and "试录" in ((r_busy.get_json() or {}).get("error") or ""))
+
+        # 3. 复制中途异常：保留全部源文件并清理目标半成品
+        fail_dst = work / "fail_dst"
+        seen = []
+
+        def flaky_copy(s, d, done, total, on_create):
+            seen.append(s.name)
+            if len(seen) >= 2:
+                with open(d, "wb") as fout:
+                    on_create()
+                    fout.write(b"partial")
+                raise OSError("模拟磁盘写入失败")
+            with open(s, "rb") as fin, open(d, "xb") as fout:
+                on_create()
+                data = fin.read()
+                fout.write(data)
+            return done + len(data)
+
+        failed_ok = False
+        try:
+            recording_move.migrate(src, fail_dst, default_dir=panel_recordings.DATA_DIR / "recordings",
+                                   same_drive=False, copy_fn=flaky_copy)
+        except recording_move.MoveError:
+            failed_ok = True
+        out["复制中途异常时保留全部源文件、不改配置并清理目标半成品"] = (
+            failed_ok and full.is_file() and full.with_suffix(".json").is_file() and fav.is_file()
+            and clip.is_file() and app_settings.get("recording_dir") == str(src)
+            and not fail_dst.exists())
+
+        # 4. 正常后台一键安全迁移：跨文件校验字节数、恢复隐藏属性、切换配置并清理旧文件
+        expected = {
+            rel: (src / rel).read_bytes()
+            for rel in (
+                full.relative_to(src),
+                full.with_suffix(".json").relative_to(src),
+                full.with_suffix(".jpg").relative_to(src),
+                fav.relative_to(src),
+                clip.relative_to(src),
+                clip.with_suffix(".json").relative_to(src),
+                clip.with_suffix(".jpg").relative_to(src),
+            )
+        }
+        hidden_calls = []
+        with mock.patch.object(recorder, "set_hidden", side_effect=lambda p, h=True: hidden_calls.append((Path(p), h)) or True):
+            r_start = client.post("/settings/recording/move/start",
+                                  data={"folder": str(dst), "token": token},
+                                  headers={"X-Evo-Fetch": "1"})
+            deadline = time.monotonic() + 10
+            prog = {}
+            while time.monotonic() < deadline:
+                prog = client.get("/settings/recording/move/progress").get_json() or {}
+                if prog.get("phase") in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+        hidden_rel = {p.relative_to(dst) for p, h in hidden_calls if h}
+        want_hidden = {rel for rel in expected if rel.suffix.lower() in {".json", ".jpg", ".favorite"}}
+        out["后台一键安全迁移完整搬迁 YYYY-MM 与 highlights 及全部隐藏旁车、恢复隐藏属性并清理旧文件"] = (
+            r_start.status_code == 200 and prog.get("phase") == "done" and prog.get("moved_files") == 7
+            and not prog.get("skipped")
+            and all((dst / rel).is_file() and (dst / rel).read_bytes() == raw for rel, raw in expected.items())
+            and want_hidden.issubset(hidden_rel)
+            and not (dst / "_recording_obs").exists()
+            and (src / "_recording_obs" / "temp.mkv").is_file()
+            and app_settings.get("recording_dir") == str(dst)
+            and not full.exists() and not clip.exists())
+
+        # 5. 旧文件占用删不掉时记录 skipped 而不回滚新位置
+        dst2 = work / "dst2_recordings"
+        locked_target = dst / full.relative_to(src)
+        real_unlink = Path.unlink
+
+        def guarded_unlink(self, *args, **kwargs):
+            if self == locked_target:
+                raise PermissionError("file in use")
+            return real_unlink(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", guarded_unlink):
+            res2 = recording_move.migrate(dst, dst2, default_dir=panel_recordings.DATA_DIR / "recordings", same_drive=False)
+        out["旧文件占用删不掉时保留新目录生效并记录跳过条目不回滚"] = (
+            app_settings.get("recording_dir") == str(dst2)
+            and (dst2 / full.relative_to(src)).is_file()
+            and full.relative_to(src).as_posix() in res2["skipped"])
+        recording_move.dismiss()
+    finally:
+        recording_move.dismiss()
+        panel_recordings.EXE_DIR = orig_exe
+        panel_recordings.RECORDING_BUSY = orig_busy
+        app_settings.set_value(panel_recordings.ENABLED_KEY, orig_enabled)
+        app_settings.set_value("recording_dir", orig_dir)
+        shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def highlight_thumb_and_view_checks(client, base, conn):
+    """按需补截透传事件 kind 与录像列表页纯 CSS 数据封面兜底、紧凑列表视图切换契约测试。"""
+    out = {}
+    started = NOW - timedelta(hours=3)
+    video = make_recording(
+        base, started, "高光封面_恶灵", 120, legend="恶灵",
+        events=[{"t": 18.0, "kind": "knock"}, {"t": 45.0, "kind": "kill"}, {"t": 90.0, "kind": "dead"}],
+    )
+    video.with_suffix(".jpg").unlink()  # 触发 /recordings/thumb 按需补截
+    rid = f"{video.parent.name}/{video.stem}"
+    captured = []
+
+    def fake_make_thumb(ffmpeg, path, at):
+        captured.append(at)
+        Path(path).with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0thumb")
+        return True
+
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fake_make_thumb), \
+            mock.patch.object(recorder, "thumbnail_time", wraps=recorder.thumbnail_time) as spy_time:
+        with client.get("/recordings/thumb", query_string={"v": rid}) as resp:
+            thumb_status = resp.status_code
+    passed_events = spy_time.call_args.args[0] if spy_time.called else []
+    out[f"按需补截 /recordings/thumb 保留事件 kind 并命中高光帧（at={captured}）"] = (
+        thumb_status == 200
+        and any(e.get("kind") == "kill" for e in passed_events)
+        and captured == [44.0]
+    )
+
+    fail_video = make_recording(base, started - timedelta(minutes=10), "缺解码_恶灵", 90, legend="恶灵", events=[])
+    fail_video.with_suffix(".jpg").unlink()
+    fail_rid = f"{fail_video.parent.name}/{fail_video.stem}"
+    fail_calls = []
+
+    def fail_then_ok(ffmpeg, path, at):
+        fail_calls.append(ffmpeg)
+        if len(fail_calls) >= 2:
+            Path(path).with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xe0recovered")
+            return Path(path).with_suffix(".jpg")
+        return None
+
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg-old"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fail_then_ok):
+        r_fail_1 = client.get("/recordings/thumb", query_string={"v": fail_rid}).status_code
+        r_fail_2 = client.get("/recordings/thumb", query_string={"v": fail_rid}).status_code
+    with mock.patch.object(recorder, "find_ffmpeg", return_value="ffmpeg-new"), \
+            mock.patch.object(recorder, "make_thumbnail", side_effect=fail_then_ok):
+        with client.get("/recordings/thumb", query_string={"v": fail_rid}) as r_ok_after:
+            r_recovered = r_ok_after.status_code
+    fail_cache_tuple = (r_fail_1, r_fail_2, r_recovered, fail_calls)
+    out[f"/recordings/thumb 补截失败后同文件与同 ffmpeg 不重复空跑，换新 ffmpeg 自动重试恢复（{fail_cache_tuple}）"] = (
+        fail_cache_tuple == (404, 404, 200, ["ffmpeg-old", "ffmpeg-new"])
+    )
+
+    black_video = make_recording(base, started - timedelta(minutes=20), "黑屏_班加罗尔", 90, legend="班加罗尔",
+                                 events=[{"t": 30.0, "kind": "knock"}])
+    meta_path = black_video.with_suffix(".json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["black"] = True
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    ghost_full = base / started.strftime("%Y-%m") / f"{started - timedelta(minutes=40):%Y-%m-%d_%H%M%S}_仅高光_恶灵.mp4"
+    only_clip = make_clip(ghost_full, "击杀1", 1, 1, 10.0, 26.0, started=started - timedelta(minutes=40),
+                          events=[{"t": 8.0, "kind": "kill"}])
+
+    mid = storage.insert_match(conn, {
+        "player_name": "Me",
+        "ended_at": f"{started + timedelta(seconds=120):%Y-%m-%d %H:%M:%S}",
+        "placement": 1, "kills": 7, "damage": 2150, "mode": "ranked", "map": "世界尽头", "legend": "恶灵",
+    })
+    raw = client.get("/recordings").get_data(as_text=True)
+    css = panel_css()
+    matched_card = (re.findall(rf'<li data-group="{re.escape(rid)}">.*?</li>', raw, re.S) or [""])[0]
+    black_rid = f"{black_video.parent.name}/{black_video.stem}"
+    black_card = (re.findall(rf'<li data-group="{re.escape(black_rid)}">.*?</li>', raw, re.S) or [""])[0]
+    clip_gid = f"{ghost_full.parent.name}/{ghost_full.stem}"
+    clip_card = (re.findall(rf'<li data-group="{re.escape(clip_gid)}">.*?</li>', raw, re.S) or [""])[0]
+    out["录像列表页渲染纯 CSS 数据封面兜底 .rec-data-cover（含战绩卡、无战绩黑屏卡、只有高光卡）与紧凑视图切换入口"] = (
+        'class="rec-data-cover' in matched_card
+        and "#1" in matched_card and "2,150" in matched_card and "世界尽头" in matched_card
+        and 'data-black="1"' in black_card and 'class="rec-data-cover' in black_card
+        and 'class="rec-data-cover' in clip_card and "只有高光" in clip_card
+        and 'id="rec-view-switch"' in raw and 'data-view="card"' in raw and 'data-view="compact"' in raw
+        and "evo-rec-view" in raw and ".rec-list.rec-compact" in css and ".rec-data-cover" in css
+    )
+    conn.execute("DELETE FROM matches WHERE match_id = ?", (mid,))
+    conn.commit()
+    for v in (video, fail_video, black_video, only_clip):
+        for extra in (v, v.with_suffix(".json"), v.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
+    return out
+
 
 def main():
     print("录像页（列表、播放、删除、批量删除、筛选、右键删除、按日期清理、战绩页的看录像按钮；设置页的\"录像\"一栏）")
@@ -2180,9 +2455,10 @@ def settings_checks(client, token, base):
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
                                                             "encoders": machine["encoders"], "why": None,
                                                             "h264": "obs_nvenc_h264_tex", "hevc": "obs_nvenc_hevc_tex", "av1": None})
-        full_h264 = client.get("/settings").get_data(as_text=True)
-        box_h264 = section(full_h264)
-        box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
+        with mock.patch.object(recorder, "ffmpeg_supports_decoder", return_value=False):
+            full_h264 = client.get("/settings").get_data(as_text=True)
+            box_h264 = section(full_h264)
+            box_hevc, said_hevc = note(client, "/settings/recording/quality", {**good, "codec": "hevc"}, token)
         out[f"默认 H.264 时 H.265 降级提示 hidden，切到 hevc 保存后显示且脚本绑定切换（{said_hevc}）"] = (
             'id="rec-codec-hevc-note" hidden' in box_h264
             and said_hevc.startswith("status:保存了")
@@ -2191,6 +2467,11 @@ def settings_checks(client, token, base):
             and 'id="rec-codec-hevc-note" hidden' not in box_hevc
             and 'getElementById("rec-codec-hevc-note")' in full_h264
             and 'hevcNote.hidden = f.codec.value !== "hevc"' in full_h264)
+        with mock.patch.object(recorder, "ffmpeg_supports_decoder", return_value=True):
+            box_hevc_ready = section(client.get("/settings").get_data(as_text=True))
+        out["当前 ffmpeg 已带 hevc 解码器时设置页自动隐藏 H.265 降级提示"] = (
+            'id="rec-codec-hevc-note"' not in box_hevc_ready
+        )
         note(client, "/settings/recording/quality", good, token)  # 改回 H.264
         machine["encoders"] = ["obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"obs": str(FAKE_OBS), "version": panel_recordings.CHECK_VERSION,
@@ -2481,7 +2762,9 @@ def checks(extra=None):
     out["播放页顶部：当前整局录像的文件大小是 12 MB"] = (
         re.search(r'<p class="note">[^\n]* · <span class="num">2:00</span> · <span class="num">12 MB</span></p>', raw)
         is not None)
-    marks = re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>', raw)
+    marks = track_marks(raw, "rec-track")
+    out["全片剪辑轨与观看轨的四个标记、位置、读屏文案及图标一致"] = (
+        len(marks) == 4 and track_marks(raw, "rec-lane-marks") == marks)
     out["播放页：播放器不自动播放、先只读时长；网址带 t= 时从那一刻开始"] = (
         "<video" in raw and "autoplay" not in raw and 'preload="metadata"' in raw and 'data-start="61.5"' in raw)
     out[f"时间轴：认得的事件才标（4 个，按时间），位置按时长算（60 秒在 50%），按钮念得出名字和时刻；一下子两个击杀写'×2'（{marks[:2]}）"] = (
@@ -2508,7 +2791,9 @@ def checks(extra=None):
         {"t": 170.6, "kind": "assist", "assists": 1, "count": 1}, {"t": 381.8, "kind": "knocked"},
         {"t": 382.1, "kind": "assist_knock"}, {"t": 500, "kind": "dead"}])
     raw = client.get("/recordings/watch", query_string={"v": f"{close.parent.name}/{close.stem}"}).get_data(as_text=True)
-    marks = re.findall(r'<button type="button" class="rec-mark [^"]*"[^>]*>.*?</button>', raw, re.S)
+    marks = track_marks(raw, "rec-track")
+    out["全片剪辑轨与观看轨的合并标记和计数一致"] = (
+        len(marks) == 3 and track_marks(raw, "rec-lane-marks") == marks)
     groups = [m for m in marks if "rec-mark-group" in m]
     listed = text("".join(re.findall(r'<ol class="rec-events".*?</ol>', raw, re.S)))
     first, second = (groups + ["", ""])[:2]
@@ -2520,9 +2805,9 @@ def checks(extra=None):
         and "ev-knocked" in opening and "ev-assist-knock" not in opening and '>2</span>' in second
         and 'data-label="6:21 倒地 · 6:22 助攻击倒"' in second and 'data-t="381.8"' in second
         and "2 个事件：倒地 6:21，助攻击倒 6:22" in second)
+    event_buttons = re.findall(r'<button type="button" class="rec-event [^"]*"[^>]*>.*?</button>', raw, re.S)
     out["每个标记、下面列表的每一项都有图标（不只靠颜色分）"] = (
-        all(m.count('class="ev-icon"') == 1 for m in marks)
-        and raw.count('class="ev-icon"') == len(marks) + 6)
+        len(event_buttons) == 6 and all(m.count('class="ev-icon"') == 1 for m in marks + event_buttons))
     out[f"下面的事件列表照样一条一条列，助攻击倒有自己的名字（{listed}）"] = (
         listed.count("助攻击倒") == 1 and listed.count(":") == 6 and "6:22 助攻击倒" in listed)
     for extra in (close, close.with_suffix(".json"), close.with_suffix(".jpg")):
@@ -2621,6 +2906,7 @@ def checks(extra=None):
         and "看第" in rows.get(linked, ""))
 
     out.update(settings_checks(client, token, base))
+    out.update(recording_move_checks(client, token))
     out.update(encoder_check_checks(client, token))
     out.update(clip_checks(client, token, base, conn))
     out.update(edit_page_checks(client, token, base))
@@ -2633,6 +2919,7 @@ def checks(extra=None):
     out.update(filter_checks(client, token, base))
     out.update(filter_match_checks(client, token, base, conn))
     out.update(filter_back_checks(client, token, base))
+    out.update(highlight_thumb_and_view_checks(client, base, conn))
     out.update(right_click_checks(client, token, base))
     out.update(range_delete_checks(client, token, base, conn))
 

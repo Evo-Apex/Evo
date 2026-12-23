@@ -10,21 +10,31 @@
 运行：python tests/test_net_route.py
 """
 
+import base64
+import gc
+import gzip
+import http.server
 import json
 import os
 import socket
 import ssl
+import threading
 import time
+import tracemalloc
 import urllib.error
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
+import cloud_relay
+import cloud_sync
 import esports_data
 import global_stats
 import map_rotation
 import net_route
 import notice_check
+import predator_line
+import scrims_data
 import telemetry
 
 os.environ["no_proxy"] = "127.0.0.1,localhost"  # 电脑上设了代理时，本机的地址也直接连
@@ -207,6 +217,160 @@ def stats_checks(out):
             app_settings.set_value(key, None)
 
 
+def capped_gzip_checks(out):
+    now = int(time.time())
+    maps_obj = {"v": 1, "now": now, "modes": {
+        "pubs": {"current": {"map": "Storm Point", "code": "storm_point_rotation", "event": None,
+                             "start": now - 600, "end": now + 3000}, "next": None}}}
+    pred_obj = {"v": 1, "pc": {"val": 20000, "found": 750, "masters": 3000, "updated": now - 60},
+                "points": [[now - 3600, 19900], [now, 20000]], "fetched": now - 30, "now": now}
+    scrims_obj = {"v": 1, "off": False, "lag": 10, "feed": {"sessions": []}}
+    summary_obj = {"v": 1, "slices": {}, "tiers": {}}
+
+    maps_json = json.dumps(maps_obj).encode("utf-8")
+    pred_json = json.dumps(pred_obj).encode("utf-8")
+    scrims_json = json.dumps(scrims_obj).encode("utf-8")
+    summary_json = json.dumps(summary_obj).encode("utf-8")
+
+    payloads = {
+        "/v1/maps": (gzip.compress(b" " * (4 * 1024 * 1024) + maps_json), "gzip"),
+        "/v1/predator": (gzip.compress(b" " * (4 * 1024 * 1024) + pred_json), "gzip"),
+        "/v1/scrims": (gzip.compress(b" " * (8 * 1024 * 1024) + scrims_json), "gzip"),
+        "/v1/summary": (gzip.compress(b" " * (16 * 1024 * 1024) + summary_json), "gzip"),
+        "/v1/maps-ok": (gzip.compress(maps_json[:20]) + gzip.compress(maps_json[20:]), "GZIP"),
+        "/v1/maps-corrupt": (b"\x1f\x8b\x08\x00corrupt-gzip-body", "gzip"),
+    }
+    route_override = {"/v1/maps": "/v1/maps"}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            key = route_override.get(self.path, self.path)
+            body, enc = payloads[key]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", enc)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    old_stats_url, old_default = telemetry.STATS_URL, telemetry.DEFAULT_STATS_URL
+    old_relay = net_route._relay
+    old_urlopen = net_route.urlopen
+    old_post = cloud_sync._post
+    old_token = cloud_sync._token["value"]
+
+    telemetry.STATS_URL = base
+    telemetry.DEFAULT_STATS_URL = base
+    relay = FakeRelay({"maps": maps_json}, age=0)
+    net_route._relay = lambda: relay
+    app_settings.set_value(map_rotation.SETTING_KEY, True)
+    app_settings.set_value(predator_line.SETTING_KEY, True)
+    app_settings.set_value(telemetry.CONSENT_KEY, True)
+    for p in (map_rotation.CACHE_PATH, predator_line.CACHE_PATH, scrims_data.CACHE_PATH, global_stats.CACHE_PATH):
+        p.unlink(missing_ok=True)
+    scrims_data.forget()
+
+    try:
+        maps_bomb = map_rotation.fetch()
+        pred_bomb = predator_line.fetch()
+        scrims_bomb = scrims_data.get(force=True)
+
+        gc.collect()
+        tracemalloc.start()
+        try:
+            summary_bomb = global_stats.fetch()
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        out["四个统计 HTTP 入口均拒绝高压缩比超限 gzip 响应且不误切备用线路"] = (
+            not maps_bomb["ok"] and "格式不对" in maps_bomb["error"]
+            and not pred_bomb["ok"] and "格式不对" in pred_bomb["error"]
+            and not scrims_bomb["ok"] and "格式不对" in scrims_bomb["error"]
+            and not summary_bomb["ok"] and "格式不对" in summary_bomb["error"]
+            and relay.asked == [])
+        out["global_stats.fetch 拒绝 16 MiB gzip 炸弹时峰值内存低于 12 MiB"] = (
+            not summary_bomb["ok"] and peak < 12 * 1024 * 1024)
+
+        # cloud_relay.fetch 拒绝高压缩比超限 gzip、超长 base64 与损坏 gzip
+        bomb_b64 = base64.b64encode(payloads["/v1/maps"][0]).decode("ascii")
+        oversized_b64 = "A" * ((cloud_relay.MAX_SIZES["maps"] + 2) // 3 * 4 + 4) if hasattr(cloud_relay, "MAX_SIZES") else "A" * (90 * 1024)
+        corrupt_b64 = base64.b64encode(b"\x1f\x8b\x08\x00bad").decode("ascii")
+        relay_errors = []
+        for gz_val in (bomb_b64, oversized_b64, corrupt_b64):
+            def fake_post(path, body, headers=None, _gz=gz_val):
+                if path.endswith("/signin/anonymously"):
+                    return {"token_type": "Bearer", "access_token": "t", "expires_in": 7200}
+                return {"ok": True, "name": body.get("name"), "gz": _gz, "at": 1000, "now": 1000}
+            cloud_sync._post = fake_post
+            cloud_sync._token["value"] = None
+            try:
+                cloud_relay.fetch("maps")
+                relay_errors.append("OK")
+            except net_route.Unreachable as e:
+                relay_errors.append(str(e))
+        out["cloud_relay.fetch 拒绝超限 gzip、超长 base64 与损坏 gzip"] = (
+            relay_errors == ["备用线路：回答的格式不对"] * 3)
+
+        # 大小写不敏感 Content-Encoding: GZIP 与多段拼接 gzip 正常解码
+        route_override["/v1/maps"] = "/v1/maps-ok"
+        maps_ok = map_rotation.fetch()
+        out["流式读取支持大小写不敏感 Content-Encoding: GZIP 与多段 gzip 成员"] = maps_ok["ok"]
+
+        # 损坏 gzip 走格式错误不误切备用线路
+        route_override["/v1/maps"] = "/v1/maps-corrupt"
+        relay.asked.clear()
+        maps_corrupt = map_rotation.fetch()
+        out["损坏 gzip 返回格式错误且不误切备用线路"] = (
+            not maps_corrupt["ok"] and "格式不对" in maps_corrupt["error"] and relay.asked == [])
+
+        # 流式读取中途断连（OSError）仍准确触发 net_route.unreachable 并回退备用线路
+        class DroppingResponse:
+            headers = {"Content-Encoding": "gzip"}
+
+            def __init__(self):
+                self._n = 0
+
+            def read(self, size=-1):
+                self._n += 1
+                if self._n == 1:
+                    return gzip.compress(maps_json)[:12]
+                raise ConnectionResetError(10054, "connection reset during stream")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        relay.asked.clear()
+        net_route.urlopen = lambda req, timeout, **kw: DroppingResponse()
+        maps_fallback = map_rotation.fetch()
+        out["流式读取中途发生 OSError 仍触发 net_route.unreachable 并回退备用线路"] = (
+            maps_fallback["ok"] and relay.asked == ["maps"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        net_route.urlopen = old_urlopen
+        net_route._relay = old_relay
+        cloud_sync._post = old_post
+        cloud_sync._token["value"] = old_token
+        telemetry.STATS_URL, telemetry.DEFAULT_STATS_URL = old_stats_url, old_default
+        for p in (map_rotation.CACHE_PATH, predator_line.CACHE_PATH, scrims_data.CACHE_PATH, global_stats.CACHE_PATH):
+            p.unlink(missing_ok=True)
+        scrims_data.forget()
+        for key in (map_rotation.SETTING_KEY, predator_line.SETTING_KEY, telemetry.CONSENT_KEY, cloud_sync.DEVICE_KEY):
+            app_settings.set_value(key, None)
+
+
 def main():
     print("联网出错的原因、国内备用线路的入口（net_route.py）")
     out = {}
@@ -215,6 +379,7 @@ def main():
     notice_checks(out)
     esports_checks(out)
     stats_checks(out)
+    capped_gzip_checks(out)
     return report(out)
 
 

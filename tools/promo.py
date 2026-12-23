@@ -31,7 +31,6 @@ Evo 开着"自动检查新版本"时，打开页面几秒后读（30 分钟内�
 import argparse
 import csv
 import hashlib
-import io
 import json
 import shutil
 import sys
@@ -39,6 +38,7 @@ from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import promo_data
+from csv_table import read_csv_table
 from release import DIST, Stop
 
 FOLDER = code_path.ROOT.parent / "运营" / "promo"
@@ -55,32 +55,12 @@ MIN_WIDTH = 368  # 侧边栏小卡 184 像素宽，高分屏要两倍
 
 def read_table(path):
     """读表，返回 [(行号, {列名: 内容}), ...]（空行跳过）。GBK、UTF-8（带不带 BOM）、UTF-16 都认。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        raise Stop(f"找不到 {path}（先运行 python tools/promo.py --init 建示例表）") from None
-    for encoding in ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "gb18030"):
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        raise Stop(f"{path.name} 读不出来：用 Excel 另存为「CSV UTF-8（逗号分隔）」再试")
-    rows = list(csv.reader(io.StringIO(text, newline="")))
-    header = [cell.strip() for cell in rows[0]] if rows else []
-    while header and not header[-1]:
-        header.pop()
-    if header != COLUMNS:
-        raise Stop(f"{path.name} 第 1 行（表头）要是：{','.join(COLUMNS)}\n    现在是：{','.join(header)}")
-    out = []
-    for number, row in enumerate(rows[1:], start=2):
-        cells = [" ".join(cell.split()) for cell in row] + [""] * len(COLUMNS)
-        if any(c.strip() for c in row[len(COLUMNS):]):
-            raise Stop(f"{path.name} 第 {number} 行多了一列（文字里有英文逗号时，整格用英文双引号括起来，或者改成中文逗号）")
-        if any(cells[:len(COLUMNS)]):
-            out.append((number, dict(zip(COLUMNS, cells))))
-    return out
+    return read_csv_table(
+        path,
+        COLUMNS,
+        init_cmd="python tools/promo.py --init",
+        extra_col_hint="文字里有英文逗号时，整格用英文双引号括起来，或者改成中文逗号",
+    )
 
 
 def image_size(body):
@@ -184,29 +164,17 @@ def describe(data):
 
 def online():
     """线上现在的清单（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes
-    body = remote_bytes(f"{DL}/{PREFIX}/{NAME}")
-    try:
-        return json.loads(body.decode("utf-8")) if body is not None else None
-    except ValueError:
-        return None
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    return remote_json(f"{PREFIX}/{NAME}")
 
 
 def upload(data, images):
     """先传图片、再传清单（反过来的话玩家可能读到清单、图片还没有），每个都下载回来核对。"""
-    from publish import BUCKET, DL, remote_bytes, wrangler
+    from publish import upload_r2_json, upload_r2_object
     local = DIST / "promo"
-    local.mkdir(parents=True, exist_ok=True)
-    files = [(name, body, TYPES[name.rsplit(".", 1)[1]]) for name, body in images.items()]
-    files.append((NAME, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"), "application/json; charset=utf-8"))
-    for name, body, content_type in files:
-        (local / name).write_bytes(body)
-        print(f"\n上传到 R2：{DL}/{PREFIX}/{name}（{len(body) / 1024:.1f} KB）")
-        wrangler("r2", "object", "put", f"{BUCKET}/{PREFIX}/{name}", "--file", str(local / name), "--remote",
-                 "--cache-control", "no-cache", "--content-type", content_type)
-        if remote_bytes(f"{DL}/{PREFIX}/{name}") != body:
-            raise Stop(f"{DL}/{PREFIX}/{name} 和本机的 {local / name} 不一样")
-        print("    ✅ 下载回来核对过，一样")
+    for name, body in images.items():
+        upload_r2_object(f"{PREFIX}/{name}", body, local / name, TYPES[name.rsplit(".", 1)[1]])
+    upload_r2_json(f"{PREFIX}/{NAME}", data, local / NAME)
 
 
 def init(path):
