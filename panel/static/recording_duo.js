@@ -2,11 +2,13 @@
 (function () {
   "use strict";
 
+  const MAX_SECONDS = 300;
+
   function reviewWindow(durationA, durationB, start, length, offset) {
     // 只容忍秒数加减产生的浮点误差（例如 0.1 + 19.8 + 30 > 49.9）。
     const epsilon = 1e-9;
     if (![durationA, durationB, start, length, offset].every(Number.isFinite) ||
-        start < 0 || length < 30 || length > 90 || start + length > durationA + epsilon) return null;
+        start < 0 || length < 30 || length > MAX_SECONDS || start + length > durationA + epsilon) return null;
     // B 晚开录时偏移为正。不能为凑满 30 秒把用户的选段往外扩。
     const a = Math.max(start, offset);
     const b = a - offset;
@@ -170,7 +172,7 @@
     if (!player) return;
     const span = reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, offset.valueAsNumber);
     // 按用户选定的时长限制起点，不在拖动到片尾时改写时长。
-    if (length.valueAsNumber >= 30 && length.valueAsNumber <= 90) {
+    if (length.valueAsNumber >= 30 && length.valueAsNumber <= MAX_SECONDS) {
       start.max = byId("start-bar").max = Math.max(0, a.duration - length.valueAsNumber);
     }
     byId("start-bar").value = start.value;
@@ -180,7 +182,7 @@
       status.textContent = "共同区间 " + clock(span.duration) + "　A " + clock(span.a) + " – " +
         clock(span.a + span.duration) + "　B " + clock(span.b) + " – " + clock(span.b + span.duration);
     } else {
-      status.textContent = "请在 A 内选取 30–90 秒，并调整偏移，确保双方共同覆盖至少 30 秒。";
+      status.textContent = "请在 A 内选取 30 秒至 5 分钟，并调整偏移，确保双方共同覆盖至少 30 秒。";
     }
   }
 

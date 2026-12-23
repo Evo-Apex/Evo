@@ -12,9 +12,17 @@ test("按 A 的选段取两路交集，不放宽 30 秒下限", () => {
   assert.equal(reviewWindow(120, 49.9, 0.1, 60, -19.8).duration, 30);
   assert.equal(reviewWindow(120, 49.899999, 0.1, 60, -19.8), null);
   for (const args of [[90, 30, 0, 30, 0.01], [90, 30, 0, 30, -0.01], [90, 29.99, 0, 30, 0],
-    [120, 120, 0, 91, 0], [120, 120, -1, 30, 0], [120, 120, 91, 30, 0], [90, 90, 0, 30, NaN]]) {
+    [600, 600, 0, 300.01, 0], [120, 120, -1, 30, 0], [120, 120, 91, 30, 0], [90, 90, 0, 30, NaN]]) {
     assert.equal(reviewWindow(...args), null);
   }
+});
+
+test("允许 90 秒以上至 5 分钟的选段，按真实共同区间截短", () => {
+  assert.equal(reviewWindow(120, 120, 0, 91, 0).duration, 91);
+  assert.deepEqual(reviewWindow(365, 340, 65, 300, 25), { a: 65, b: 40, duration: 300 });
+  assert.equal(reviewWindow(365, 340, 65, 300, 0).duration, 275);
+  assert.equal(reviewWindow(365, 340, 0, 300, 270.01), null);
+  assert.equal(reviewWindow(600, 600, 0, 301, 0), null);
 });
 
 class Media extends EventTarget {

@@ -62,6 +62,7 @@ def main():
         and 'id="duo-exit" href="/recordings?favorites=1"' in html and 'id="duo-page"' in html
         and 'id="side"' not in html and 'id="duo-fullscreen"' in html and "recording_duo.js" in html
         and client.get("/recordings/duo?unowned=1").status_code == 404)
+    out["复盘时长输入上限为 5 分钟"] = 'max="300" step="1" id="duo-length"' in html
     out["偏移微调和键盘操作提示"] = (
         all(f'data-duo-step="{step}"' in html for step in (-1, -0.1, 0.1, 1))
         and 'aria-keyshortcuts="Space"' in html and 'aria-keyshortcuts="ArrowLeft ArrowRight"' in html)
