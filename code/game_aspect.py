@@ -42,21 +42,19 @@ app_settings 用到时才 import：测试工具（evo_tester.py）只读视频�
 （它一 import 就会在程序旁边建数据文件夹）。
 """
 
-import ctypes
 import json
 import math
 import os
 import sys
 import time
-import uuid
 from collections import Counter
 from collections.abc import Iterable
-from ctypes import wintypes
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
 import layout
+import win_folders
 
 SETTING_KEY = "game_aspect"
 AUTO = "auto"
@@ -83,20 +81,7 @@ CONFIG_FILE = ((Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__
 
 def _saved_games():
     """Windows 的"保存的游戏"文件夹（一般是 C:\\Users\\<用户名>\\Saved Games，用户可能挪过位置，所以问系统）。"""
-    try:
-        guid = uuid.UUID("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4")  # FOLDERID_SavedGames
-        buf = (ctypes.c_ubyte * 16).from_buffer_copy(guid.bytes_le)
-        path = ctypes.c_wchar_p()
-        shell32 = ctypes.WinDLL("shell32")
-        shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
-                                                 ctypes.POINTER(ctypes.c_wchar_p)]
-        if shell32.SHGetKnownFolderPath(ctypes.byref(buf), 0, None, ctypes.byref(path)) == 0:
-            found = Path(path.value)
-            ctypes.WinDLL("ole32").CoTaskMemFree(path)
-            return found
-    except (OSError, AttributeError, ValueError):
-        pass
-    return Path.home() / "Saved Games"
+    return win_folders.known_folder(win_folders.FOLDERID_SAVED_GAMES) or (Path.home() / "Saved Games")
 
 
 # 测试时用 EVO_VIDEOCONFIG 指到临时文件夹，免得读到开发者电脑上真实的游戏设置

@@ -14,15 +14,12 @@ dxcam 用不了时一样换 mss），截到的就是 Evo 看到的样子。
 """
 
 import csv
-import ctypes
 import io
 import shutil
 import sys
 import time
-import uuid
 import zipfile
 from collections import Counter
-from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +27,7 @@ import numpy as np
 from PIL import Image
 
 import capture
+import win_folders
 from game_aspect import ASPECTS
 from game_detect import GAME_PROCESSES
 from layout import Mapping
@@ -553,26 +551,9 @@ def make_zip(folder, zip_path):
     return zip_path
 
 
-def _known_folder(guid):
-    """Windows 的特殊文件夹（如桌面，可能被挪到 OneDrive 里），查不到返回 None。"""
-    try:
-        buf = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(guid).bytes_le)
-        path = ctypes.c_wchar_p()
-        shell32 = ctypes.WinDLL("shell32")
-        shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
-                                                 ctypes.POINTER(ctypes.c_wchar_p)]
-        if shell32.SHGetKnownFolderPath(ctypes.byref(buf), 0, None, ctypes.byref(path)) == 0:
-            found = Path(path.value)
-            ctypes.WinDLL("ole32").CoTaskMemFree(path)
-            return found if found.is_dir() else None
-    except (OSError, AttributeError, ValueError):
-        pass
-    return None
-
-
 def default_out_dir():
     """压缩包默认放在桌面；没有桌面就放在本程序旁边。"""
-    desktop = _known_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")  # FOLDERID_Desktop
+    desktop = win_folders.known_folder(win_folders.FOLDERID_DESKTOP, must_exist=True)
     if desktop is not None:
         return desktop
     return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path.cwd()
