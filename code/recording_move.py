@@ -154,29 +154,6 @@ def _required_bytes(total, same_drive):
     return int(total * SPACE_RATIO) + SPACE_RESERVE
 
 
-def _path_exists(path):
-    try:
-        return path.exists() or path.is_symlink()
-    except OSError:
-        return False
-
-
-def _first_conflict(target, files):
-    target = Path(target)
-    if not target.exists():
-        return None
-    for rel in files:
-        dest = target / rel
-        if _path_exists(dest):
-            return rel
-        cur = dest.parent
-        while cur != target and cur.parent != cur:
-            if _path_exists(cur) and not cur.is_dir():
-                return cur.relative_to(target)
-            cur = cur.parent
-    return None
-
-
 def _format_mb(n):
     return max(1, round(n / 2**20))
 
@@ -222,7 +199,7 @@ def check(chosen, current, exe_dir=None, *, free_fn=None, inside_fn=None, writab
     out["video_count"] = videos
     out["total_bytes"] = total
 
-    conflict = _first_conflict(target, files)
+    conflict = data_move_fs.first_conflict(target, files, check_sqlite_companions=False)
     if conflict is not None:
         out["problem"] = f"目标文件夹里已有同名录像或旁车文件（{conflict.as_posix()}），为避免覆盖请换一个位置"
         return out
@@ -247,43 +224,6 @@ def check(chosen, current, exe_dir=None, *, free_fn=None, inside_fn=None, writab
     return out
 
 
-def _mkdir_tracked(folder, stop_at, created_dirs):
-    missing = []
-    cur = Path(folder)
-    stop = Path(stop_at) if stop_at is not None else None
-    while cur != stop and cur.parent != cur and not cur.exists():
-        missing.append(cur)
-        cur = cur.parent
-    for d in reversed(missing):
-        try:
-            d.mkdir()
-        except FileExistsError:
-            if not d.is_dir():
-                raise
-        else:
-            created_dirs.append(d)
-    if not Path(folder).is_dir():
-        raise NotADirectoryError(f"路径已存在且不是文件夹：{folder}")
-
-
-def _copy_chunked(src_file, dest_file, done, total, on_progress, cancel_event, on_create):
-    with open(src_file, "rb") as fin:
-        with open(dest_file, "xb") as fout:
-            on_create()
-            while True:
-                if cancel_event.is_set():
-                    raise MoveError("已取消迁移，原录像未改动")
-                chunk = fin.read(CHUNK)
-                if not chunk:
-                    break
-                fout.write(chunk)
-                done += len(chunk)
-                if on_progress:
-                    on_progress(done, total)
-    shutil.copystat(src_file, dest_file)
-    return done
-
-
 def _transfer_file(src_file, dest_file, done, total, *, same_drive, on_progress, cancel_event, on_create, free_fn=None):
     if same_drive:
         try:
@@ -303,7 +243,16 @@ def _transfer_file(src_file, dest_file, done, total, *, same_drive, on_progress,
             if on_progress:
                 on_progress(done, total)
             return done
-    return _copy_chunked(src_file, dest_file, done, total, on_progress, cancel_event, on_create)
+    return data_move_fs.copy_file(
+        src_file,
+        dest_file,
+        done,
+        total,
+        on_progress,
+        on_create=on_create,
+        cancel_event=cancel_event,
+        cancel_message="已取消迁移，原录像未改动",
+    )
 
 
 def _verify_and_hide(src, target, files, cancel_event):
@@ -353,21 +302,21 @@ def migrate(src, target, *, default_dir=None, same_drive=None, cancel_event=None
     src, target = Path(src), Path(target)
     cancel_ev = cancel_event or threading.Event()
     files, total, _ = collect_files(src)
-    conflict = _first_conflict(target, files)
+    conflict = data_move_fs.first_conflict(target, files, check_sqlite_companions=False)
     if conflict is not None:
         raise MoveError(f"目标文件夹里已有同名录像或旁车文件（{conflict.as_posix()}），为避免覆盖已取消迁移")
     use_same_drive = _same_drive(src, target) if same_drive is None else same_drive
     copied, created_dirs = [], []
     try:
-        _mkdir_tracked(target, None, created_dirs)
+        data_move_fs.mkdir_tracked(target, None, created_dirs)
         done = 0
         for idx, rel in enumerate(files, 1):
             if cancel_ev.is_set():
                 raise MoveError("已取消迁移，原录像未改动")
             dest = target / rel
-            if _path_exists(dest):
+            if data_move_fs.path_exists(dest):
                 raise MoveError(f"目标文件夹里已有同名录像或旁车文件（{rel.as_posix()}），为避免覆盖已取消迁移")
-            _mkdir_tracked(dest.parent, target, created_dirs)
+            data_move_fs.mkdir_tracked(dest.parent, target, created_dirs)
             try:
                 if copy_fn is not None:
                     done = copy_fn(src / rel, dest, done, total, lambda r=rel: copied.append(r))
