@@ -467,7 +467,7 @@ export function noteList(kind, title, items, show = 5) {
 
 const BEIJING = 8 * 3600 * 1000;
 
-function beijing(ms) {
+export function beijing(ms) {
   return new Date(ms + BEIJING).toISOString().slice(0, 16).replace("T", " ");
 }
 

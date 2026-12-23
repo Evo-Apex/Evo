@@ -611,18 +611,53 @@ def _guid(text):
     return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
-def playback_devices():
+_DEVICE_CACHE_LOCK = threading.Lock()
+_DEVICE_CACHE = {}
+_DEVICE_CACHE_TTL = 30.0
+
+
+def clear_device_cache():
+    """清空音频设备枚举缓存，供热插拔刷新或测试使用。"""
+    with _DEVICE_CACHE_LOCK:
+        _DEVICE_CACHE.clear()
+
+
+def peek_audio_devices(flow, role):
+    """仅读取未过期的音频设备内存缓存，冷态返回 None，不触发 COM 枚举。"""
+    now = time.monotonic()
+    with _DEVICE_CACHE_LOCK:
+        entry = _DEVICE_CACHE.get((flow, role))
+        if entry is not None and (now - entry[0]) < _DEVICE_CACHE_TTL:
+            return [dict(d) for d in entry[1]]
+    return None
+
+
+def _cached_audio_devices(flow, role, fresh=False):
+    # 测试替换 _audio_devices 时绕过缓存 保持实时可见
+    if _audio_devices is not _REAL_AUDIO_DEVICES:
+        return _audio_devices(flow, role)
+    if not fresh:
+        cached = peek_audio_devices(flow, role)
+        if cached is not None:
+            return cached
+    found = _audio_devices(flow, role)
+    with _DEVICE_CACHE_LOCK:
+        _DEVICE_CACHE[(flow, role)] = (time.monotonic(), tuple(dict(d) for d in found))
+    return found
+
+
+def playback_devices(fresh=False):
     """正在用的播放设备 [{"id": 设备 ID（OBS 的 wasapi_output_capture 的 device_id 就是它）, "name": 名字,
     "default": 是不是 Windows 默认的}]，按 Windows 列的顺序。只读 Windows 的音频设备列表（MMDevice 接口），不录、不改；
     设置页列给玩家选、开录时核对选的还在不在（2026-12-02）。只在本机用，不进匿名统计。出错返回 []（或读到的那几个）。"""
-    return _audio_devices(0, 0)  # eRender；OBS 录默认播放设备用 eConsole（Windows 声音设置里的"默认设备"）
+    return _cached_audio_devices(0, 0, fresh=fresh)
 
 
-def microphones():
+def microphones(fresh=False):
     """正在用的麦克风，和 playback_devices 一样（id 就是 OBS 的 wasapi_input_capture 的 device_id；反馈版 #19，2026-12-05）。
     "default" 是 Windows 的"默认通信设备"：OBS 的 device_id "default" 录麦克风时用的是它（OBS 33.0.1 源码
     plugins/win-wasapi/win-wasapi.cpp：输入用 eCommunications、输出用 eConsole），设置页写"现在是：…"要和 OBS 真录的对上。"""
-    return _audio_devices(1, 2)  # eCapture、eCommunications
+    return _cached_audio_devices(1, 2, fresh=fresh)
 
 
 def _audio_devices(flow, role):
@@ -665,6 +700,9 @@ def _audio_devices(flow, role):
         if hr in (0, 1):  # S_OK、S_FALSE：这一次初始化了，要配一次
             ole32.CoUninitialize()
     return out
+
+
+_REAL_AUDIO_DEVICES = _audio_devices
 
 
 def _device_id(ole32, device):

@@ -1,0 +1,182 @@
+"""经验值页孤立 V 到 IV 纠偏与剩余 RP 反推/互校的离线契约测试（不依赖本地截图）。"""
+
+from contextlib import ExitStack
+import ctypes
+import sys
+import unittest
+from unittest import mock
+
+from _bootstrap import CODE, ensure_path
+
+ensure_path(CODE)
+
+
+def _import_modules():
+    with ExitStack() as stack:
+        if sys.platform != "win32" and not hasattr(ctypes, "WinDLL"):
+            # 非 Windows 环境仅在导入期间临时打桩 退出后恢复避免污染同进程其他测试
+            stack.enter_context(
+                mock.patch.object(ctypes, "WinDLL", mock.MagicMock(return_value=mock.MagicMock()), create=True)
+            )
+        import ocr
+        import ranks
+        import xp_page
+
+    return ocr, ranks, xp_page
+
+
+ocr, ranks, xp_page = _import_modules()
+
+
+def _base_known(next_rank, progress="", lang="zh-CN"):
+    if lang == "zh-CN":
+        return {
+            "rp_shown": "+30",
+            "combat_total": "20 排位点数",
+            "bonus_total": "10 排位点数",
+            "placement_total": "0 排位点数",
+            "kills": "1 20 排位点数",
+            "assists": "0 0 排位点数",
+            "placement": "第5 20 排位点数",
+            "entry_fee": "-20 排位点数",
+            "next_rank": next_rank,
+            "progress": progress,
+        }
+    return {
+        "rp_shown": "+30",
+        "combat_total": "20 RP",
+        "bonus_total": "10 RP",
+        "placement_total": "0 RP",
+        "kills": "1 20 RP",
+        "assists": "0 0 RP",
+        "placement": "#5 20 RP",
+        "entry_fee": "-20 RP",
+        "next_rank": next_rank,
+        "progress": progress,
+    }
+
+
+class XpPageRankAndProgressTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg_cn = ocr.load_config(xp_page.CONFIG_NAME, "zh-CN")
+        cls.cfg_tw = ocr.load_config(xp_page.CONFIG_NAME, "zh-TW")
+        cls.cfg_en = ocr.load_config(xp_page.CONFIG_NAME, "en")
+        cls.names_tw = ranks.tier_names("zh-TW")
+        cls.names_en = ranks.tier_names("en")
+
+    def test_isolated_v_correction_and_progress_inference(self):
+        """孤立 V 纠偏为 IV 以及剩余 RP 反推空进度与修正丢位误读。"""
+        v_cases = [
+            ("黄金 V", None, ("白银", "I")),
+            ("黄金Ⅴ", None, ("白银", "I")),
+            ("277 排位点数 ▶ 黄金 V", None, ("白银", "I")),
+            ("50 RP ▶ 黃金Ⅴ", self.names_tw, ("白银", "I")),
+            ("Gold V", self.names_en, ("白银", "I")),
+            ("50 RP ▶ Gold v", self.names_en, ("白银", "I")),
+        ]
+        for next_text, names, expected in v_cases:
+            with self.subTest(entry="current_rank_v_to_iv", next_text=next_text):
+                self.assertEqual(xp_page.current_rank(next_text, names), expected)
+
+        # 空进度时由下一段位剩余 RP 反推
+        reading, problems = xp_page.read_xp(None, None, self.cfg_cn, known=_base_known("32 RP ▶ 黄金 III", ""))
+        self.assertEqual(problems, [])
+        self.assertEqual((reading["rank_tier"], reading["rank_division"], reading["rank_progress"]), ("黄金", "IV", 718))
+
+        # 孤立 V 纠偏 + 排位点数写法组合反推（白银 I 跨度 750）
+        reading, problems = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("277 排位点数 ▶ 黄金 V", "")
+        )
+        self.assertEqual(problems, [])
+        self.assertEqual((reading["rank_tier"], reading["rank_division"], reading["rank_progress"]), ("白银", "I", 473))
+
+        # 英文与繁体空进度反推（含 O 误读与千位逗号）
+        reading_en, problems_en = xp_page.read_xp(
+            None, None, self.cfg_en, known=_base_known("5O RP ▶ PLATINUM I", "", lang="en")
+        )
+        self.assertEqual(problems_en, [])
+        self.assertEqual(
+            (reading_en["rank_tier"], reading_en["rank_division"], reading_en["rank_progress"]),
+            ("白金", "II", 950),
+        )
+        reading_tw, problems_tw = xp_page.read_xp(
+            None, None, self.cfg_tw, known=_base_known("1，000 RP ▶ 鑽石 III", "", lang="zh-TW")
+        )
+        self.assertEqual(problems_tw, [])
+        self.assertEqual(
+            (reading_tw["rank_tier"], reading_tw["rank_division"], reading_tw["rank_progress"]),
+            ("钻石", "IV", 0),
+        )
+
+        # 丢位误读：78 排位点数 + 32 RP != 750，且 78 为 718 丢位子序列，自动修正为 718 不静默落库 78
+        reading_dropped, problems_dropped = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("32 RP ▶ 黄金 III", "78排位点数")
+        )
+        self.assertEqual(problems_dropped, [])
+        self.assertEqual(reading_dropped["rank_progress"], 718)
+
+    def test_boundaries_and_non_divisioned_tiers_preserved(self):
+        """无小段位段位、非法后缀、冲突不可判与越界剩余值不误触发。"""
+        for next_text, names in (
+            ("大师 V", None),
+            ("Apex 猎杀者 V", None),
+            ("Master V", self.names_en),
+            ("Apex Predator V", self.names_en),
+            ("菜鸟 V", None),
+            ("黄金 VI", None),
+            ("0 RP ▶ 黄金 V", None),
+        ):
+            with self.subTest(entry="current_rank_rejected", next_text=next_text):
+                self.assertIsNone(xp_page.current_rank(next_text, names))
+
+        # 正常 progress + remaining == span 保持不变
+        reading_ok, problems_ok = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("32 RP ▶ 黄金 III", "718 排位点数")
+        )
+        self.assertEqual(problems_ok, [])
+        self.assertEqual(reading_ok["rank_progress"], 718)
+
+        # 非丢位冲突与双向丢位歧义均置空不误落库，同时不阻塞 RP/名次入库
+        for next_text, prog_text in (
+            ("82 RP ▶ 黄金 III", "718 排位点数"),
+            ("72 RP ▶ 黄金 III", "78 排位点数"),
+        ):
+            with self.subTest(entry="conflict_fail_closed", next_text=next_text, prog_text=prog_text):
+                reading_bad, problems_bad = xp_page.read_xp(
+                    None, None, self.cfg_cn, known=_base_known(next_text, prog_text)
+                )
+                self.assertEqual(problems_bad, [])
+                self.assertIsNone(reading_bad["rank_progress"])
+                self.assertEqual(reading_bad["rp_delta"], 30)
+
+        # 大师（无小段位）不触发 division_size 反推或互校
+        reading_master, problems_master = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("32 RP ▶ Apex 猎杀者", "203 排位点数")
+        )
+        self.assertEqual(problems_master, [])
+        self.assertEqual((reading_master["rank_tier"], reading_master["rank_division"], reading_master["rank_progress"]),
+                         ("大师", None, 203))
+
+        # 异常大或非正剩余值忽略反推，不污染正常 progress 也不产生负数进度
+        reading_huge, _ = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("9999 RP ▶ 黄金 III", "200 排位点数")
+        )
+        self.assertEqual(reading_huge["rank_progress"], 200)
+        reading_huge_empty, _ = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("9999 RP ▶ 黄金 III", "")
+        )
+        self.assertIsNone(reading_huge_empty["rank_progress"])
+        reading_neg, _ = xp_page.read_xp(
+            None, None, self.cfg_cn, known=_base_known("-10 RP ▶ 黄金 III", "200 排位点数")
+        )
+        self.assertEqual(reading_neg["rank_progress"], 200)
+
+
+def main():
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)

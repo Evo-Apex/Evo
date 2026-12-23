@@ -104,6 +104,12 @@ def main():
         settings.find('id="season-import"') > settings.find('id="h-rec"') > 0
         and "正在录入" in text(settings) and "当前有 2 项待核对" in text(settings) and "结束录入" in settings
         and "去核对 →" in settings and any("等待读取游戏数据页" in msg for _, msg in flashes(settings)))
+    # 契约断言 录入激活态脚本保存并清理 3 秒轮询句柄 编辑态到期切换状态文案
+    out["编辑态录入到期：保存并清理 3 秒轮询句柄，更新 .season-live 文案"] = (
+        re.search(r"var\s+poll\s*=\s*setInterval\s*\(", settings) is not None
+        and "clearInterval(tick)" in settings and "clearInterval(poll)" in settings
+        and 'querySelector(".season-live")' in settings
+        and "录入已结束（当前修改已保留，保存或刷新后可重新开始录入）" in settings)
     status = client.get("/seasons/status").get_json()
     out[f"录入中页面每隔几秒问的：开着、还剩几秒、2 项待核对（{status}）"] = (
         status["active"] and status["pending"] == 2 and status["remaining"] > 500)
@@ -131,6 +137,14 @@ def main():
         and all(reasons.get(why, "").startswith("击杀 429 ÷ 阵亡 353 = 1.22") for _, why in invalid))
     out["数字带千位逗号（和游戏里一样）"] = 'value="169,379"' in bad_card
     out["\"保存全部没问题的（1 项）\""] = "保存全部没问题的（1 项）" in html
+    # 契约断言 赛季 15 项表单提交前校验覆盖小数模式 千分位逗号清洗与阻止非法提交
+    out["赛季 15 项表单提交前校验：覆盖 decimal 规则、千分位逗号清洗与 preventDefault 拦截"] = (
+        "form.season-grid" in html
+        and '"decimal"' in html
+        and "[,，]" in html
+        and "preventDefault()" in html
+        and "setCustomValidity" in html
+        and "reportValidity()" in html)
 
     r = client.post("/seasons/save-clean", data={"token": token, "next": "/seasons"})
     conn = storage.connect(db)

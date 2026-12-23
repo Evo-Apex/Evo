@@ -391,7 +391,7 @@ def query_checks(out):
                + [player("bad", room="1/../x"), player("ks", platform="kuaishou", room="1")])
     found = live_status.query(players, get)
     urls = [url for url, _, _ in calls]
-    out["同时最多 4 个请求"] = 1 < peak[0] <= 4
+    out["全局并发受 CONFIG.parallel 上限约束"] = 1 < peak[0] <= live_status.CONFIG["parallel"]
     out["B站一次请求查完所有房间"] = (
         len([u for u in urls if "bilibili.com" in u]) == 1
         and all(f"room_ids={room}" in next(u for u in urls if "bilibili.com" in u) for room in ("6", "1", "300", "999")))
@@ -903,6 +903,118 @@ def streamer_checks(out):
         and {**kept, "streamers": None, "updated": ""} == {**tool.build(members[:3], matches, {}, []), "streamers": None, "updated": ""})
 
 
+def swr_and_stream_checks(out, server):
+    port = server.server_address[1]
+    esports_data.URL = f"http://127.0.0.1:{port}/esports.json"
+    Handler.requests.clear()
+    Handler.reply = (200, json.dumps(file(events=[event("swr1")])).encode("utf-8"))
+    esports_data.CACHE_PATH.unlink(missing_ok=True)
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
+    cold = esports_data.get_cached_or_refresh()
+    esports_data.wait_refresh(timeout=5)
+    warm = esports_data.get_cached_or_refresh()
+    saved = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
+    saved["fetched_at"] -= 120
+    esports_data.CACHE_PATH.write_text(json.dumps(saved), encoding="utf-8")
+    Handler.requests.clear()
+    Handler.reply = (500, b"boom")
+    t0 = time.monotonic()
+    stale = esports_data.get_cached_or_refresh()
+    elapsed = time.monotonic() - t0
+    esports_data.wait_refresh(timeout=5)
+    backoff = esports_data.get_cached_or_refresh()
+    out["esports_data SWR 冷启动与过期命中立即返回 失败进入退避且 refresh_state 可观测"] = (
+        (cold["data"], cold["refreshing"]) == (None, True)
+        and warm["ok"] is True and warm["refreshing"] is False and warm["data"]["events"][0]["id"] == "swr1"
+        and elapsed < 0.2 and stale.get("stale") is True and stale["refreshing"] is True
+        and backoff["ok"] is False and backoff["refreshing"] is False and bool(backoff["error"])
+        and len(Handler.requests) == 1
+        and isinstance(esports_data.refresh_state()["fetched_at"], float))
+    Handler.reply = (200, json.dumps(file(events=[event("swr2")])).encode("utf-8"))
+    esports_data.CACHE_PATH.unlink(missing_ok=True)
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
+    with mock.patch.object(esports_data, "_write_cache", side_effect=RuntimeError("write-boom")):
+        esports_data.get_cached_or_refresh(force=True)
+        esports_data.wait_refresh(timeout=5)
+    after_boom = esports_data.refresh_state()
+    out["esports_data 写盘异常时 finally 必清理 running 状态且唤醒 wait_refresh"] = (
+        after_boom["refreshing"] is False and after_boom["error"] == "write-boom")
+
+    live_status._douyin_inner.clear()
+    live_status._douyin_since.clear()
+    live_status._douyin_enter_skip[0] = 0.0
+    douyin_calls = []
+
+    def stream_get(url, headers, limit=None, until=None, cookies=False, **more):
+        if "douyu.com" in url:
+            time.sleep(0.12)
+            return raw(DOUYU_LIVE)
+        if "bilibili.com" in url:
+            return raw(BILI)
+        douyin_calls.append((url, more.get("timeout")))
+        raise live_status.StatusError("连不上（超时）")
+
+    order = [p for p, _ in live_status.query_iter([
+        player("b1", platform="bilibili", room="6"),
+        player("d1", platform="douyu", room="100"),
+        player("tt", platform="douyin", room="800"),
+    ], stream_get, fast=True)]
+    out["query_iter fast 先吐快批 B站 且抖音超时不超过 5s 并跳过网页回退"] = (
+        order.index("bilibili") < order.index("douyu")
+        and any("web/enter" in u or u == live_status.PLATFORMS["douyin"]["home_url"] for u, _ in douyin_calls)
+        and all(t is not None and t <= 5 for _, t in douyin_calls)
+        and not any("live.douyin.com/800" in u for u, _ in douyin_calls)
+        and live_status._douyin_enter_skip[0] == 0.0
+        and live_status._platform_sem("douyu") is live_status._platform_sem("douyu"))
+    live_status._douyin_enter_skip[0] = 0.0
+    cookie_errs = []
+
+    def mutate_cookies():
+        for i in range(100):
+            try:
+                live_status._has_ttwid()
+            except Exception as e:  # noqa: BLE001
+                cookie_errs.append(e)
+
+    ts = [threading.Thread(target=mutate_cookies) for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    out["抖音 _douyin_lock 保护并发 Cookie 检查无异常"] = not cookie_errs
+
+    douyu_done = threading.Event()
+
+    def starve_get(url, headers, limit=None, until=None, cookies=False, **more):
+        if "douyu.com" in url:
+            return raw(DOUYU_LIVE)
+        douyu_done.wait(timeout=1.5)
+        raise live_status.StatusError("慢抖音")
+
+    starve_players = [
+        *[player(f"dy{i}", platform="douyin", room=str(700 + i)) for i in range(14)],
+        player("du1", platform="douyu", room="101"),
+        player("du2", platform="douyu", room="102"),
+    ]
+    starve_order = []
+    starve_rooms = {}
+    t_starve = time.monotonic()
+    for plat, rmap in live_status.query_iter(starve_players, starve_get, fast=True):
+        starve_order.append(plat)
+        for room, res in rmap.items():
+            starve_rooms[(plat, room)] = res
+        if starve_order.count("douyu") == 2:
+            douyu_done.set()
+    out["慢抖音房间数大于线程池容量时不阻塞斗鱼等快平台调度"] = (
+        starve_order[:2] == ["douyu", "douyu"]
+        and time.monotonic() - t_starve < 1.2
+        and len(starve_rooms) == 16
+        and starve_rooms[("douyu", "101")]["state"] == "live"
+        and starve_rooms[("douyu", "102")]["state"] == "live")
+
+
 def main():
     print("赛事数据（赛事文件的格式和下载、查开播状态、Twitch、抖音签名、发赛事数据的脚本）")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -914,6 +1026,7 @@ def main():
         download_checks(out, server)
         parse_checks(out)
         query_checks(out)
+        swr_and_stream_checks(out, server)
         twitch_checks(out)
         twitch_data_checks(out)
         sign_checks(out)

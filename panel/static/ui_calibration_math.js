@@ -114,17 +114,31 @@ export function calibrationSource(entries) {
 export class HistoryStack {
   #snapshots = [];
   #index = -1;
+  #savedIndex = -1;
 
   push(snapshot) {
+    if (this.#savedIndex > this.#index) this.#savedIndex = -1;
     this.#snapshots.splice(this.#index + 1);
     this.#snapshots.push(structuredClone(snapshot));
     // 第一份是初始状态，另留最近 50 步可撤销的改动。
-    if (this.#snapshots.length > 51) this.#snapshots.shift();
+    if (this.#snapshots.length > 51) {
+      this.#snapshots.shift();
+      if (this.#savedIndex >= 0) this.#savedIndex -= 1;
+    }
     this.#index = this.#snapshots.length - 1;
   }
 
   replace(snapshot) {
+    if (this.#index < 0) return;
     this.#snapshots[this.#index] = structuredClone(snapshot);
+  }
+
+  markSaved() {
+    this.#savedIndex = this.#index;
+  }
+
+  isDirty() {
+    return this.#index >= 0 && this.#index !== this.#savedIndex;
   }
 
   undo() {

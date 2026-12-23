@@ -45,7 +45,11 @@ import process_info
 import recorder
 
 # 合成测试录像用的显卡编码器（按 N 卡、A 卡、Intel 试，用第一个编得了的），和内置 OBS 录的一样开 B 帧、每 2 秒一个关键帧
-TEST_ENCODERS = {"h264": ["h264_nvenc", "h264_amf", "h264_qsv"], "av1": ["av1_nvenc", "av1_amf", "av1_qsv"]}
+TEST_ENCODERS = {
+    "h264": ["h264_nvenc", "h264_amf", "h264_qsv"],
+    "hevc": ["hevc_nvenc", "hevc_amf", "hevc_qsv"],
+    "av1": ["av1_nvenc", "av1_amf", "av1_qsv"],
+}
 # 每个厂家多加的：B 帧（和 config 的 b_frames 一样）；N 卡强制的关键帧要做成 IDR（不然 MP4 里不算关键帧，剪高光找不到）
 B_FRAMES = {"nvenc": ["-bf", "3", "-b_ref_mode", "middle", "-forced-idr", "1"], "amf": ["-bf", "2"], "qsv": []}
 
@@ -1790,6 +1794,20 @@ def black_checks(ffmpeg, tmp):
     if av1 is not None:
         out["AV1 的全黑录像也看得出来"] = recorder.black_video(ffmpeg, av1, 12.0) == {
             "black": True, "frames": recorder.BLACK_SAMPLES}
+    hevc_black = make("black_hevc", "color=c=black:", "hevc")
+    hevc_pat = make("pattern_hevc", "testsrc2=", "hevc")
+    if hevc_black is not None and hevc_pat is not None and recorder.ffmpeg_supports_decoder(ffmpeg, "hevc"):
+        hevc_thumb = recorder.make_thumbnail(ffmpeg, hevc_pat, 4.0)
+        hevc_got = (
+            recorder.black_video(ffmpeg, hevc_black, 12.0),
+            recorder.black_video(ffmpeg, hevc_pat, 12.0),
+            bool(hevc_thumb and hevc_thumb.read_bytes().startswith(b"\xff\xd8")),
+        )
+        out[f"H.265 录像支持缩略图与黑屏检测（{hevc_got}）"] = (
+            hevc_got[0] == {"black": True, "frames": recorder.BLACK_SAMPLES}
+            and hevc_got[1] == {"black": False, "frames": 1}
+            and hevc_got[2]
+        )
     return out
 
 
@@ -2447,11 +2465,111 @@ def async_start_backfill_checks(tmp):
     return out
 
 
+def thumbnail_time_checks():
+    """thumbnail_time 高光优先策略与兼容回退契约测试。"""
+    out = {}
+    champ = [
+        {"t": 18.0, "kind": "knock"},
+        {"t": 42.0, "kind": "kill"},
+        {"t": 95.0, "kind": "champion"},
+        {"t": 98.0, "kind": "dead"},
+    ]
+    kills = [
+        {"t": 15.0, "kind": "knock"},
+        {"t": 30.0, "kind": "kill"},
+        {"t": 62.5, "kind": "kill"},
+        {"t": 88.0, "kind": "knocked"},
+        {"t": 95.0, "kind": "dead"},
+    ]
+    knocks = [
+        {"t": 12.0, "kind": "knock"},
+        {"t": 48.0, "kind": "knock"},
+        {"t": 70.0, "kind": "dead"},
+    ]
+    out["缩略图选帧：按 champion > kill > knock 优先取该类末次事件前 1 秒，不被后续倒地/成盒覆盖"] = (
+        recorder.thumbnail_time(champ, 120) == 94.0
+        and recorder.thumbnail_time(kills, 120) == 61.5
+        and recorder.thumbnail_time(knocks, 120) == 47.0
+    )
+    out["缩略图选帧：无进攻/夺冠事件回退末事件、无事件回退 40% 时长、不足 1 秒钳制 0.0、兼容缺 kind 旧格式"] = (
+        recorder.thumbnail_time([{"t": 20.0, "kind": "knocked"}, {"t": 55.0, "kind": "dead"}], 120) == 54.0
+        and recorder.thumbnail_time([], 100) == 40.0
+        and recorder.thumbnail_time(None, 0) == 0.0
+        and recorder.thumbnail_time([{"t": 0.4, "kind": "kill"}], 60) == 0.0
+        and recorder.thumbnail_time([{"t": 14.0}, {"t": 26.0}], 100) == 25.0
+    )
+    return out
+
+
+def hevc_support_checks(tmp):
+    """精简 ffmpeg HEVC 编译项、解码器按文件指纹缓存探测及缺解码器首帧早退契约测试。"""
+    import importlib.util
+
+    out = {}
+    bf_path = Path(__file__).resolve().parent.parent / "tools" / "build_ffmpeg.py"
+    spec = importlib.util.spec_from_file_location("_evo_build_ffmpeg_check", bf_path)
+    bf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bf)
+    enable = bf.ENABLE
+    cfg = set(bf.CONFIGURE)
+    cfg_tuple = (
+        "hevc" in enable["decoder"],
+        "hevc" in enable["parser"],
+        "hevc_mp4toannexb" in enable["bsf"],
+        {"hevc_nvenc", "hevc_amf", "hevc_qsv"}.issubset(set(enable["encoder"])),
+        "--enable-gpl" not in cfg and "--enable-nonfree" not in cfg,
+    )
+    out[f"tools/build_ffmpeg.py 已启用 HEVC 解码/解析/bsf 与三家硬件编码且保持 LGPL（{cfg_tuple}）"] = all(cfg_tuple)
+
+    fake_ff = tmp / "fake_ffmpeg.exe"
+    fake_ff.write_bytes(b"v1")
+    old_stdout = b"Decoders:\n ------\n VFS..D h264                 H.264\n V....D libdav1d             AV1\n"
+    new_stdout = old_stdout + b" VFS..D hevc                 HEVC (High Efficiency Video Coding)\n"
+    probe_calls = []
+
+    def fake_subproc(cmd, **_kwargs):
+        probe_calls.append(cmd)
+        payload = old_stdout if Path(cmd[0]).stat().st_size == 2 else new_stdout
+        return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr=b"")
+
+    with mock.patch.object(recorder.subprocess, "run", side_effect=fake_subproc):
+        miss_missing = recorder.ffmpeg_supports_decoder(str(tmp / "nope.exe"), "hevc")
+        old_1 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+        old_2 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+        old_h264 = recorder.ffmpeg_supports_decoder(str(fake_ff), "h264")
+        fake_ff.write_bytes(b"v2-upgraded")
+        new_1 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+    probe_tuple = (miss_missing, old_1, old_2, old_h264, new_1, len(probe_calls))
+    out[f"ffmpeg_supports_decoder 按文件指纹缓存且换新 ffmpeg 自动失效（{probe_tuple}）"] = (
+        probe_tuple == (False, False, False, True, True, 2)
+    )
+
+    no_dec_calls = []
+    with mock.patch.object(
+        recorder, "run_ffmpeg",
+        side_effect=lambda *a, **k: (no_dec_calls.append(a[1]), (-22, "Decoding requested, but no decoder found for: hevc"))[1],
+    ):
+        res_no_dec = recorder.black_video(str(fake_ff), tmp / "hevc.mp4", 60.0)
+    generic_calls = []
+    with mock.patch.object(
+        recorder, "run_ffmpeg",
+        side_effect=lambda *a, **k: (generic_calls.append(a[1]), (1, "temporary seek error"))[1],
+    ):
+        res_generic = recorder.black_video(str(fake_ff), tmp / "other.mp4", 60.0, samples=4)
+    black_tuple = (res_no_dec, len(no_dec_calls), res_generic, len(generic_calls))
+    out[f"black_video 遇缺解码器首帧早退不空跑 8 帧，普通抽帧失败仍继续采样（{black_tuple}）"] = (
+        black_tuple == (None, 1, None, 4)
+    )
+    return out
+
+
 def main():
     print("录像共用的部分、剪高光、接进记录程序")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
+        checks.update(thumbnail_time_checks())
+        checks.update(hevc_support_checks(tmp))
         checks.update(favorite_checks(tmp))
         checks.update(ffmpeg_checks())
         checks.update(find_ffmpeg_checks(tmp))

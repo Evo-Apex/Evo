@@ -21,10 +21,12 @@ import functools
 import hashlib
 import io
 import mimetypes
+import os
 import re
 import secrets
 import socket
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
@@ -36,6 +38,7 @@ import app_settings
 import autostart
 import data_move
 import evo_usage
+import game_accounts
 import installed
 import messages
 import notice_center
@@ -74,6 +77,7 @@ from panel_ranges import DEFAULT_RANGE
 from panel_settings import FEEDBACK_GROUP, season_countdown, sidebar_auto_seconds
 from panel_update import notice_center_view
 from paths import PANEL_DIR
+from ui_calibration import state as ui_cal_state
 
 # 面板文件的类型写死：Flask 按 Windows 注册表判断文件类型，有的软件会把 .css 改成 text/plain，
 # WebView2 和浏览器就不用这个样式表，面板只剩一堆没排好的文字
@@ -171,6 +175,8 @@ def _build_style_bundle():
 
 
 _STYLE_BUNDLE, ASSET_TAG = _build_style_bundle()
+# 此处有意为之 写入 jinja globals 使未带 with context 的宏也能读到 asset_tag
+app.jinja_env.globals["asset_tag"] = ASSET_TAG
 
 
 @app.after_request
@@ -178,6 +184,8 @@ def cache_fonts(response):
     """静态资源缓存与防旧页滞留：
     - 字体和带当前版本指纹 ?v=<ASSET_TAG> 的静态资源长期缓存，切页不反复 304 阻塞渲染或闪图标
     - 动态 HTML 加 no-store，避免无后退按钮的 WebView2 窗口把历史页面留在 BFCache 里抬高内存"""
+    if request.method == "POST" and request.endpoint in ("settings.autostart_setting", "settings.autostart_remind"):
+        invalidate_autostart_cache()
     versioned = request.args.get("v") == ASSET_TAG and (
         request.path.startswith("/static/") or request.path == "/app-icon.png"
     )
@@ -254,7 +262,7 @@ def template_globals():
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
         "asset_tag": ASSET_TAG,
         "token": app.config["TOKEN"],
-        "cal_onboarding": panel_ui_calibration.build_calibration_status(),
+        "cal_onboarding": _calibration_status_cached(),
         "sidebar_auto_seconds": sidebar_auto_seconds(),
         "is_demo": is_demo_db(),
         "db_name": db_path().name,
@@ -293,7 +301,7 @@ def template_globals():
         # 侧边栏的账户块和菜单（_side.html）：登录了的 Evo 账户和头像（panel_account.me_view；不联网）
         "me": panel_account.me_view(),
         # 侧边栏的铃铛（消息中心，2026-12-05）：没读的消息有几条（只读本机文件，还没有消息时是 0）
-        "unread_messages": messages.unread(),
+        "unread_messages": _unread_messages_cached(),
         # 侧边栏下面的「Evo 占用」（_usage.html，每一页都有）、总览页的「赛季倒计时」（_season_countdown.html）：用到时才算
         "usage_card": usage_card,
         "season_countdown": season_countdown,
@@ -313,10 +321,123 @@ def activity_page():
     return "stats_all" if name == "stats" and request.args.get("view") == "all" else name
 
 
+_AUTOSTART_CACHE_TTL = 5.0
+_AUTOSTART_DEFAULT_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_AUTOSTART_DEFAULT_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+_autostart_cache = None
+_autostart_epoch = 0
+_autostart_lock = threading.Lock()
+_unread_cache = None
+_unread_lock = threading.Lock()
+_cal_status_cache = None
+_cal_status_lock = threading.Lock()
+
+
+def invalidate_autostart_cache():
+    """清空开机自启提示短 TTL 缓存并递增代数防在途旧值写回"""
+    global _autostart_cache, _autostart_epoch
+    with _autostart_lock:
+        _autostart_epoch += 1
+        _autostart_cache = None
+
+
 def ask_autostart():
     """首页要不要问"开机自动启动"（2026-12-02 用户定的）：没开着、没推迟、没点过"永远不再提醒我"（见 autostart.remind_state）。
     不问返回 None；要问返回 {"snoozed": 推迟过没有}。"""
-    return autostart.remind_state()
+    global _autostart_cache
+    # 此处有意为之 重定向注册表键时直读 确保隔离测试与自定义键位实时生效
+    if autostart.RUN_KEY != _AUTOSTART_DEFAULT_RUN or autostart.APPROVED_KEY != _AUTOSTART_DEFAULT_APPROVED:
+        return autostart.remind_state()
+    if autostart.unavailable() or app_settings.get(autostart.NEVER_KEY):
+        return None
+    after = app_settings.get(autostart.REMIND_KEY)
+    if isinstance(after, (int, float)) and autostart.time.time() < after:
+        return None
+    key = (autostart.EXE, autostart.RUN_KEY, autostart.APPROVED_KEY, after is not None)
+    now_mono = time.monotonic()
+    with _autostart_lock:
+        epoch = _autostart_epoch
+        if _autostart_cache is not None and _autostart_cache[0] == key and 0 <= now_mono - _autostart_cache[1] < _AUTOSTART_CACHE_TTL:
+            return dict(_autostart_cache[2]) if _autostart_cache[2] is not None else None
+    result = autostart.remind_state()
+    with _autostart_lock:
+        if _autostart_epoch == epoch:
+            _autostart_cache = (key, now_mono, dict(result) if result is not None else None)
+    return result
+
+
+def _unread_messages_cached():
+    """按消息库主文件与 WAL 指纹缓存未读数 无变化时跳过打开 SQLite"""
+    global _unread_cache
+    path = messages.PATH
+    if not path.is_file():
+        with _unread_lock:
+            _unread_cache = None
+        return 0
+    stamp = game_accounts.file_change_stamp(str(path))
+    if stamp is None:
+        return messages.unread()
+    key = (os.path.normcase(str(path)), stamp)
+    now_mono = time.monotonic()
+    with _unread_lock:
+        if _unread_cache is not None and _unread_cache[0] == key and 0 <= now_mono - _unread_cache[2] < 60.0:
+            return _unread_cache[1]
+    count = messages.unread()
+    post_stamp = game_accounts.file_change_stamp(str(path))
+    if post_stamp == stamp:
+        with _unread_lock:
+            _unread_cache = (key, count, now_mono)
+    return count
+
+
+def _stat_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _calibration_stamp():
+    """按校准状态 健康记录和配置目录文件指纹生成缓存键"""
+    state_path = ui_cal_state._path(None)
+    cal_root = panel_ui_calibration.ProfileStore().root
+    health_path = cal_root / "health.json"
+    profiles_dir = cal_root / "profiles"
+    entries = []
+    try:
+        with os.scandir(profiles_dir) as it:
+            for entry in it:
+                if entry.name.lower().endswith(".json"):
+                    st = entry.stat(follow_symlinks=False)
+                    entries.append((entry.name, st.st_ino, st.st_mtime_ns, st.st_size))
+    except OSError:
+        entries = None
+    else:
+        entries.sort()
+    return (
+        os.path.normcase(str(state_path)),
+        _stat_sig(state_path),
+        os.path.normcase(str(health_path)),
+        _stat_sig(health_path),
+        os.path.normcase(str(profiles_dir)),
+        tuple(entries) if entries is not None else None,
+    )
+
+
+def _calibration_status_cached():
+    """无校准文件变动时复用状态结果 避免每次切页扫描目录"""
+    global _cal_status_cache
+    stamp = _calibration_stamp()
+    with _cal_status_lock:
+        if _cal_status_cache is not None and _cal_status_cache[0] == stamp:
+            return _cal_status_cache[1]
+    status = panel_ui_calibration.build_calibration_status()
+    post_stamp = _calibration_stamp()
+    if post_stamp == stamp:
+        with _cal_status_lock:
+            _cal_status_cache = (stamp, status)
+    return status
 
 
 panel_seasons.account_names = lambda: account_view()["names"]  # "赛季"页面也只看选中的账号
@@ -414,7 +535,7 @@ def usage_card():
 @app.get("/usage")
 def usage_now():
     """右上角「Evo 占用」（evo_usage.py）：页面开着时每 2 秒问一次，回格式化好的文字 {"cpu", "memory", "parts"}。"""
-    return jsonify(evo_usage.now_view(evo_usage.live().read()))
+    return jsonify(evo_usage.now_view(evo_usage.cached(max_age=1.5)))
 
 
 # ---------- 设置页 ----------

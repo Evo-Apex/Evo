@@ -82,6 +82,8 @@ def page_checks():
     mates = "".join(re.findall(r'<tr class="mate-row.*?</tr>', matches, re.S))
     icons = re.findall(r'<span class="legend-icon[^"]*"[^>]*>', overview + matches)
     response = client.get("/static/legends/wraith.svg")
+    tag = panel_app.ASSET_TAG
+    ver_response = client.get(f"/static/legends/wraith.svg?v={tag}")
     return {
         "战绩页：自己的传奇前有头像": "legends/wraith.svg" in matches.split('class="mate-row')[0],
         "战绩页：队友的传奇前有头像，没认出的留空位": "legends/gibraltar.svg" in mates and 'legend-icon blank' in mates,
@@ -90,6 +92,11 @@ def page_checks():
         and recent.count("legend-icon blank") == 2,
         "头像都是装饰（aria-hidden，读屏软件只读名字）": bool(icons) and all('aria-hidden="true"' in t for t in icons),
         "面板能提供图标文件": response.status_code == 200 and response.mimetype == "image/svg+xml",
+        f"传奇图标带版本指纹并命中 immutable 强缓存（cc={ver_response.headers.get('Cache-Control')}）": (
+            f"legends/wraith.svg?v={tag}" in recent
+            and ver_response.status_code == 200
+            and "immutable" in ver_response.headers.get("Cache-Control", "")
+        ),
     }
 
 

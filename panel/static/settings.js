@@ -3,6 +3,7 @@
   "use strict";
   var scriptEl = document.getElementById("settings-script");
   var cfg = scriptEl ? scriptEl.dataset : {};
+  var sig = window.__evoPageSignal;
 
   // 左边的分类：点了先把侧边栏收起（等收好，内容区宽度定了），再平滑滚到那一栏，焦点放到那一栏的标题上（读屏、键盘接着往下走）；
   // 地址栏换成 #那一栏（刷新还在这里，不多一条"后退"记录）。滚动时高亮正在看的那一栏；首帧延后到 rAF 避免解析期同步强制回流。
@@ -35,14 +36,18 @@
       mark(pick);
     }
     function scheduleSpy() { if (!queued) { queued = true; requestAnimationFrame(spy); } }
-    scrollTarget.addEventListener("scroll", scheduleSpy, { passive: true });
-    window.addEventListener("resize", scheduleSpy);
-    if (window.ResizeObserver) new ResizeObserver(scheduleSpy).observe(document.querySelector(".settings-main"));
+    scrollTarget.addEventListener("scroll", scheduleSpy, sig ? { passive: true, signal: sig } : { passive: true });
+    window.addEventListener("resize", scheduleSpy, sig ? { signal: sig } : undefined);
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(scheduleSpy);
+      ro.observe(document.querySelector(".settings-main"));
+      if (Array.isArray(window.__evoPageCleanup)) window.__evoPageCleanup.push(function () { ro.disconnect(); });
+    }
     ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
       window.addEventListener(type, function (e) {
         if (type === "pointerdown" && nav.contains(e.target)) return;
         if (held) { held = null; scheduleSpy(); }
-      }, { passive: true });
+      }, sig ? { passive: true, signal: sig } : { passive: true });
     });
     items.forEach(function (it) {
       it.link.addEventListener("click", function (e) {
@@ -228,7 +233,7 @@
     function syncThemeSelect() { themeSelect.value = evoTheme(); }
     syncThemeSelect();
     themeSelect.addEventListener("change", function () { evoSetTheme(themeSelect.value); });
-    document.addEventListener("evo-theme", syncThemeSelect);
+    document.addEventListener("evo-theme", syncThemeSelect, sig ? { signal: sig } : undefined);
   }
 
   (function () {
@@ -480,7 +485,7 @@
         var opener = document.querySelector("[data-finance-open]");
         if (opener) opener.focus();
       }
-    });
+    }, sig ? { signal: sig } : undefined);
     load(false);
   })();
 
@@ -524,6 +529,113 @@
     });
   })();
 
+  // 设置页开关无刷新切换 原地更新状态并将结果推送到顶部浮动 Toast 保持滚动位置不变
+  (function () {
+    document.querySelectorAll("form[data-switch-toast]").forEach(function (form) {
+      var sw = form.querySelector(".switch[type=submit]");
+      var field = form.querySelector("input[data-switch-value]");
+      if (!sw || !field) return;
+      var stateEl = sw.querySelector(".switch-state");
+      var busy = false;
+      function applyState(on) {
+        sw.setAttribute("aria-checked", on ? "true" : "false");
+        if (stateEl) stateEl.textContent = on ? "已开启" : "已关闭";
+        field.value = on ? "0" : "1";
+      }
+      function syncSideEffects(kind, res) {
+        if (kind === "telemetry") {
+          if (typeof res.on !== "boolean") return;
+          var row = form.closest(".setting");
+          var textBox = row && row.querySelector(".setting-text");
+          if (!textBox) return;
+          var offNote = textBox.querySelector(".stats-status");
+          if (res.on && offNote) offNote.remove();
+          else if (!res.on && !offNote) {
+            offNote = document.createElement("div");
+            offNote.className = "setting-desc stats-status";
+            offNote.textContent = "已关闭：不发送任何数据";
+            textBox.appendChild(offNote);
+          }
+        } else if (kind === "platform-account") {
+          if (typeof res.on !== "boolean") return;
+          if (res.on && form.dataset.switchConfirmOff) {
+            form.dataset.evoConfirm = form.dataset.switchConfirmOff;
+            form.dataset.evoConfirmTitle = "关闭平台账号自动识别";
+            form.dataset.evoConfirmOk = "确认关闭";
+            form.dataset.evoConfirmDanger = "1";
+          } else {
+            delete form.dataset.evoConfirm;
+            delete form.dataset.evoConfirmTitle;
+            delete form.dataset.evoConfirmOk;
+            delete form.dataset.evoConfirmDanger;
+          }
+        } else if (kind === "esports-proxy" && res.proxy) {
+          var statusEl = document.getElementById("esports-proxy-status");
+          if (!statusEl) return;
+          clearTimeout(statusEl._fade);
+          var missing = !!(res.proxy.enabled && !res.proxy.valid);
+          if (missing) {
+            statusEl.textContent = "还没填代理地址，Twitch 连不上";
+            statusEl.classList.add("update-error");
+            statusEl.classList.remove("rec-saved");
+            statusEl.setAttribute("role", "alert");
+          } else if (statusEl.classList.contains("update-error")) {
+            statusEl.textContent = "";
+            statusEl.classList.remove("update-error");
+            statusEl.setAttribute("role", "status");
+          }
+        } else if (kind === "autostart") {
+          var autoRow = form.closest(".setting");
+          var rowText = autoRow && autoRow.querySelector(".setting-text");
+          if (!rowText) return;
+          var errEl = document.getElementById("autostart-error");
+          if (res.ok && typeof res.on === "boolean") {
+            if (errEl) errEl.remove();
+            if (sw.getAttribute("aria-describedby") === "autostart-error") sw.removeAttribute("aria-describedby");
+            if (res.on) rowText.querySelectorAll("[data-autostart-hint]").forEach(function (el) { el.remove(); });
+          } else if (res.failed) {
+            if (!errEl) {
+              errEl = document.createElement("div");
+              errEl.className = "setting-desc update-error";
+              errEl.id = "autostart-error";
+              errEl.setAttribute("role", "alert");
+              rowText.appendChild(errEl);
+            }
+            errEl.textContent = res.failed;
+            sw.setAttribute("aria-describedby", "autostart-error");
+          }
+        }
+      }
+      form.addEventListener("submit", function (e) {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        if (busy || sw.disabled) return;
+        busy = true;
+        sw.setAttribute("aria-busy", "true");
+        fetch(form.action, { method: "POST", body: new FormData(form), headers: { "X-Evo-Fetch": "1" } })
+          .then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok && d.ok !== false, data: d }; }, function () {
+              return { ok: false, data: { text: r.status === 403 ? "没保存：Evo 重新打开过，请刷新这一页再改" : "没保存" } };
+            });
+          })
+          .then(function (res) {
+            var data = res.data || {};
+            if (typeof data.on === "boolean") applyState(data.on);
+            syncSideEffects(form.dataset.switchToast, { ok: res.ok, on: data.on, proxy: data.proxy, failed: data.failed });
+            var text = data.text || data.error || (res.ok ? "已保存" : "没保存");
+            if (window.evoToast) window.evoToast(text, res.ok ? "ok" : "error");
+          })
+          .catch(function () {
+            if (window.evoToast) window.evoToast("没保存：Evo 没有回答", "error");
+          })
+          .finally(function () {
+            busy = false;
+            sw.removeAttribute("aria-busy");
+          });
+      });
+    });
+  })();
+
   // 删截图提交反馈
   var cleanForm = document.getElementById("clean-form");
   if (cleanForm) {
@@ -535,4 +647,211 @@
       btn.textContent = "正在删除…";
     });
   }
+
+  // 录像栏异步探针与设备刷新 首屏冷态仅发一次请求回填编码器 设备与 OBS 状态
+  (function () {
+    var recSection = document.querySelector('section[aria-labelledby="h-video"]');
+    var recTitle = document.getElementById("h-video");
+    if (!recSection || !recTitle || !cfg.recordingProbe) return;
+    var probing = false;
+
+    ["rec-device", "rec-mic-device"].forEach(function (id) {
+      var sel = document.getElementById(id);
+      if (sel) sel.addEventListener("change", function () { sel.dataset.userPicked = "1"; });
+    });
+
+    function fillDeviceSelect(select, list, emptyLabel) {
+      if (!select || !Array.isArray(list)) return;
+      var selectedOpt = select.selectedOptions && select.selectedOptions[0];
+      // 区分冷态占位项与真实选择 确保 value="" 的 Windows 默认选项不被异步回填覆盖
+      var hadRealValue = select.dataset.userPicked === "1"
+        || (!select.hasAttribute("aria-busy") && !(selectedOpt && selectedOpt.disabled));
+      var prev = select.value;
+      select.textContent = "";
+      if (!list.length) {
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.disabled = true;
+        placeholder.selected = true;
+        placeholder.textContent = emptyLabel || "未检测到设备";
+        select.appendChild(placeholder);
+        select.removeAttribute("aria-busy");
+        return;
+      }
+      list.forEach(function (one) {
+        var opt = document.createElement("option");
+        opt.value = one.value;
+        opt.textContent = one.name;
+        if (one.selected) opt.selected = true;
+        select.appendChild(opt);
+      });
+      if (hadRealValue && Array.prototype.some.call(select.options, function (o) { return o.value === prev; })) {
+        select.value = prev;
+      }
+      select.removeAttribute("aria-busy");
+    }
+
+    function applyCodecs(codecs) {
+      var select = document.getElementById("rec-codec");
+      if (!select || !Array.isArray(codecs)) return;
+      var why = document.getElementById("rec-codec-why");
+      var reasons = [];
+      codecs.forEach(function (one) {
+        var opt = select.querySelector('option[value="' + one.value + '"]');
+        if (!opt) return;
+        var decodeBlocked = opt.dataset.decodeUnsupported === "1";
+        if (!one.ready) {
+          opt.disabled = true;
+          opt.textContent = one.name + "（不能选）";
+          if (one.why) reasons.push(one.why);
+          if (decodeBlocked && opt.dataset.decodeWhy) reasons.push(opt.dataset.decodeWhy);
+        } else if (decodeBlocked) {
+          // 此处有意为之 探针返回显卡支持时仍保留 WebView2 解码不可用的禁用状态
+          opt.disabled = true;
+          opt.textContent = one.name + "（不能选）";
+          if (opt.dataset.decodeWhy) reasons.push(opt.dataset.decodeWhy);
+        } else {
+          opt.disabled = false;
+          opt.textContent = one.name;
+        }
+      });
+      if (why) {
+        why.textContent = "";
+        reasons.forEach(function (r, idx) {
+          if (idx > 0) why.appendChild(document.createElement("br"));
+          why.appendChild(document.createTextNode(r));
+        });
+      }
+      var cur = select.selectedOptions && select.selectedOptions[0];
+      if (cur && cur.disabled) {
+        var first = select.querySelector("option:not([disabled])");
+        if (first) {
+          select.value = first.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+    }
+
+    function applyProbe(data) {
+      if (!data || !data.ok) return;
+      var encEl = document.getElementById("rec-encoder-status");
+      if (encEl) {
+        encEl.removeAttribute("aria-busy");
+        if (data.encoder) {
+          encEl.textContent = "这台电脑用 " + data.encoder + "编码";
+          encEl.hidden = false;
+        } else {
+          encEl.textContent = "";
+          encEl.hidden = true;
+        }
+      }
+      var blockedEl = document.getElementById("rec-blocked");
+      var toggleBtn = recSection.querySelector('form[action="/settings/recording"] .switch[type=submit]');
+      if (data.blocked) {
+        if (!blockedEl) {
+          var host = recSection.querySelector(".setting-text");
+          if (host) {
+            blockedEl = document.createElement("div");
+            blockedEl.className = "setting-desc update-hint";
+            blockedEl.id = "rec-blocked";
+            host.appendChild(blockedEl);
+          }
+        }
+        if (blockedEl) {
+          var msg = data.blocked;
+          if (data.recheck && !recSection.querySelector(".rec-recheck") && msg.indexOf("重新检测") === -1) {
+            msg += "（可刷新页面后重新检测）";
+          }
+          blockedEl.textContent = msg;
+        }
+        if (toggleBtn && !data.enabled) toggleBtn.disabled = true;
+      } else {
+        if (blockedEl) blockedEl.remove();
+        if (toggleBtn) toggleBtn.disabled = false;
+      }
+      applyCodecs(data.codecs);
+      var devSel = document.getElementById("rec-device");
+      if (devSel && Array.isArray(data.devices)) fillDeviceSelect(devSel, data.devices, "未检测到播放设备");
+      var micSel = document.getElementById("rec-mic-device");
+      if (micSel && Array.isArray(data.mics)) fillDeviceSelect(micSel, data.mics, "未检测到麦克风");
+      var obsEl = document.getElementById("rec-obs-status");
+      if (obsEl && data.obs) {
+        obsEl.removeAttribute("aria-busy");
+        obsEl.textContent = data.obs.text || "";
+        obsEl.classList.toggle("rec-saved", !!data.obs.ok);
+        obsEl.classList.toggle("update-hint", !data.obs.ok);
+      }
+      var limitDesc = document.getElementById("rec-limit-desc");
+      if (limitDesc && typeof data.count === "number" && data.used) {
+        function numSpan(val) {
+          var s = document.createElement("span");
+          s.className = "num";
+          s.textContent = String(val);
+          return s;
+        }
+        limitDesc.textContent = "";
+        limitDesc.appendChild(document.createTextNode("当前有 "));
+        limitDesc.appendChild(numSpan(data.count));
+        limitDesc.appendChild(document.createTextNode(" 个录像，共 "));
+        limitDesc.appendChild(numSpan(data.used));
+        limitDesc.appendChild(document.createTextNode("，收藏占用 "));
+        limitDesc.appendChild(numSpan(data.favorite_used || "0 MB"));
+        if (data.free) limitDesc.appendChild(document.createTextNode("，" + data.free));
+        limitDesc.appendChild(document.createTextNode("。超过上限时，录完一局从最旧的删起，跳过收藏和快速剪辑"));
+      }
+    }
+
+    function runProbe(fresh, triggerBtn) {
+      if (probing) return;
+      probing = true;
+      var oldLabel = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "刷新中…";
+      }
+      var url = cfg.recordingProbe + (fresh ? "?fresh=1" : "");
+      fetch(url, { cache: "no-store" })
+        .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+        .then(applyProbe)
+        .catch(function () {
+          var encEl = document.getElementById("rec-encoder-status");
+          if (encEl && encEl.hasAttribute("aria-busy")) {
+            encEl.removeAttribute("aria-busy");
+            encEl.textContent = "检测失败，请点重新检测";
+          }
+          var obsEl = document.getElementById("rec-obs-status");
+          if (obsEl && obsEl.hasAttribute("aria-busy")) {
+            obsEl.removeAttribute("aria-busy");
+            obsEl.textContent = "暂时无法获取 OBS 状态";
+          }
+          ["rec-device", "rec-mic-device"].forEach(function (id) {
+            var sel = document.getElementById(id);
+            if (sel && sel.hasAttribute("aria-busy")) {
+              sel.removeAttribute("aria-busy");
+              var opt = sel.selectedOptions && sel.selectedOptions[0];
+              if (opt && opt.disabled) opt.textContent = "检测失败，请点刷新设备";
+            }
+          });
+          if (triggerBtn) {
+            if (window.evoToast) window.evoToast("刷新设备失败，请稍后重试", "error");
+          }
+        })
+        .finally(function () {
+          probing = false;
+          recTitle.dataset.probePending = "0";
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = oldLabel || "刷新设备";
+          }
+        });
+    }
+
+    recSection.querySelectorAll("[data-refresh-devices]").forEach(function (btn) {
+      btn.addEventListener("click", function () { runProbe(true, btn); });
+    });
+
+    if (recTitle.dataset.probePending === "1") {
+      runProbe(false, null);
+    }
+  })();
 })();

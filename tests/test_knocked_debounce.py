@@ -11,9 +11,13 @@ from _bootstrap import CODE, ensure_path
 
 ensure_path(CODE)
 
+import numpy as np
+
 import fake_game  # noqa: F401 先切到临时数据目录避免碰正式配置
 
+import hud
 import in_match
+import layout
 import match_recording
 
 
@@ -394,6 +398,187 @@ class KnockedDebounceTest(unittest.TestCase):
                 t += 0.3
             self.assertEqual(rec.events, [], rec.events)
             rec_mgr.close()
+
+    def test_hud_knocked_white_health_bar_veto_official_and_custom_rois(self):
+        detector = hud.Hud(None, legends=SimpleNamespace(scaled=lambda _s: {}))
+        k = detector.cfg["knocked"]
+        base = detector.base
+        anchor = k.get("anchor")
+
+        def _paint(img, box, color):
+            x0, y0, x1, y1 = box
+            img[y0:y1, x0:x1] = color
+
+        def _sample(img, hp_roi=None, field_rois=None):
+            b_roi = None if field_rois is None else field_rois.get("hud_knocked_border")
+            n_roi = None if field_rois is None else field_rois.get("hud_knocked_name")
+            b_red = hud.red_ratio(img, k["border"], base, anchor, b_roi)
+            n_red = hud.red_ratio(img, k["name"], base, anchor, n_roi)
+            hp_white = hud.white_ratio(img, k["health_bar"], base, anchor, hp_roi)
+            return b_red, n_red, hp_white, detector.knocked(img, field_rois)
+
+        # 官方 16:9 与 4:3 布局下红框红名配白血条必须否决 配黑或黄红失血条正常判倒地
+        for shape in ((1080, 1920, 3), (1440, 1920, 3)):
+            mapping = layout.Mapping(shape, base, anchor)
+            frame = np.zeros(shape, dtype=np.uint8)
+            _paint(frame, mapping.box(k["border"]), (0, 0, 255))
+            _paint(frame, mapping.box(k["name"]), (0, 0, 255))
+            _paint(frame, mapping.box(k["health_bar"]), (245, 245, 245))
+            b_red, n_red, hp_white, got = _sample(frame)
+            self.assertFalse(got, (shape, b_red, n_red, hp_white, got))
+
+            _paint(frame, mapping.box(k["health_bar"]), (0, 0, 0))
+            b_red, n_red, hp_white, got = _sample(frame)
+            self.assertTrue(got, (shape, b_red, n_red, hp_white, got))
+
+            _paint(frame, mapping.box(k["health_bar"]), (0, 200, 255))
+            b_red, n_red, hp_white, got = _sample(frame)
+            self.assertTrue(got, (shape, b_red, n_red, hp_white, got))
+
+        # 自定义缩放偏移双框按线性推算血条否决 仅单框时跳过否决宁可不误杀
+        frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        sx, sy, ox, oy = 1.25, 1.25, 40, -30
+        b_roi = (
+            round(k["border"][0] * sx + ox), round(k["border"][1] * sy + oy),
+            round(k["border"][2] * sx), round(k["border"][3] * sy),
+        )
+        n_roi = (
+            round(k["name"][0] * sx + ox), round(k["name"][1] * sy + oy),
+            round(k["name"][2] * sx), round(k["name"][3] * sy),
+        )
+        hp_box = (
+            round(k["health_bar"][0] * sx + ox), round(k["health_bar"][1] * sy + oy),
+            round(k["health_bar"][2] * sx), round(k["health_bar"][3] * sy),
+        )
+        _paint(frame, (b_roi[0], b_roi[1], b_roi[0] + b_roi[2], b_roi[1] + b_roi[3]), (0, 0, 255))
+        _paint(frame, (n_roi[0], n_roi[1], n_roi[0] + n_roi[2], n_roi[1] + n_roi[3]), (0, 0, 255))
+        _paint(frame, (hp_box[0], hp_box[1], hp_box[0] + hp_box[2], hp_box[1] + hp_box[3]), (245, 245, 245))
+        custom_rois = {"hud_knocked_border": b_roi, "hud_knocked_name": n_roi}
+        b_red, n_red, hp_white, got = _sample(frame, hp_roi=hp_box, field_rois=custom_rois)
+        self.assertFalse(got, (b_red, n_red, hp_white, got))
+
+        _paint(frame, (hp_box[0], hp_box[1], hp_box[0] + hp_box[2], hp_box[1] + hp_box[3]), (0, 0, 200))
+        b_red, n_red, hp_white, got = _sample(frame, hp_roi=hp_box, field_rois=custom_rois)
+        self.assertTrue(got, (b_red, n_red, hp_white, got))
+
+        # 仅给单框时跳过白血条否决 即使血条区域纯白也不得误拒
+        partial_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        mapping = layout.Mapping(partial_frame.shape, base, anchor)
+        _paint(partial_frame, mapping.box(k["border"]), (0, 0, 255))
+        _paint(partial_frame, mapping.box(k["name"]), (0, 0, 255))
+        _paint(partial_frame, mapping.box(k["health_bar"]), (245, 245, 245))
+        partial_rois = {"hud_knocked_border": (k["border"][0], k["border"][1], k["border"][2], k["border"][3])}
+        b_red, n_red, hp_white, got = _sample(partial_frame, field_rois=partial_rois)
+        self.assertTrue(got, (b_red, n_red, hp_white, got))
+
+    def test_in_match_weapon_holding_vetoes_low_hp_red_flash_without_duplicate_mask(self):
+        logs = []
+        state = {"own": "pathfinder", "knocked": True, "spectating": False, "armed": True}
+        mask_calls = [0]
+
+        class _FakeHud:
+            cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
+            legends = SimpleNamespace(name=lambda key: key)
+
+            def own_legend(self, _frame):
+                return state["own"]
+
+            def knocked(self, _frame):
+                return state["knocked"]
+
+            def spectating(self, _frame):
+                return state["spectating"]
+
+            def spectated_legend(self, _frame):
+                return None
+
+            def mate_legend(self, _frame, _slot):
+                return None
+
+            def mode_badge(self, _frame):
+                return None
+
+            def top_snip(self, _frame):
+                return 1
+
+            def changed(self, _a, _b):
+                return False
+
+            def read_top(self, _snip):
+                return {"squads": None, "kills": None, "assists": None, "participation": None, "damage": None, "rp": None}
+
+        post = SimpleNamespace(
+            player_name="P1",
+            on_legend=lambda *_a: None,
+            on_hud_end=lambda *_a: None,
+            on_hud_final=lambda *_a: None,
+            finish=lambda: None,
+        )
+
+        def _mask(_frame):
+            mask_calls[0] += 1
+            if state.get("mask_none"):
+                return None
+            return np.full((4, 4), 255 if state["armed"] else 0, dtype=np.uint8)
+
+        weapons = SimpleNamespace(
+            cfg={"gap_seconds": 2.0},
+            mask=_mask,
+            changed=lambda a, b: a is None or b is None or not np.array_equal(a, b),
+            identify=lambda m: ("car", 0.92) if int(np.count_nonzero(m)) > 0 else (None, 0.0),
+        )
+        watcher = in_match.InMatchWatcher(
+            _FakeHud(), post, logs.append,
+            {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0},
+            weapons=weapons,
+        )
+        t0 = datetime(2026, 12, 23, 10, 0, 0)
+        watcher.update("match_start", None, t0)
+
+        # 1HP 残血持枪连续红闪 5 帧 始终保持存活且同帧只算一次 mask
+        for i in range(5):
+            watcher.update(None, None, t0 + timedelta(seconds=1.0 + i * 0.3))
+            self.assertEqual(watcher.state, in_match.STATE_ALIVE, (i, watcher.state, mask_calls[0]))
+        self.assertEqual(mask_calls[0], 5, mask_calls[0])
+        self.assertEqual(len(watcher.weapons.result()), 1, watcher.weapons.result())
+
+        # 插入菜单空窗后继续红闪持枪 不得滞留假倒地
+        state["own"] = None
+        watcher.update(None, None, t0 + timedelta(seconds=2.8))
+        state["own"] = "pathfinder"
+        for i in range(3):
+            watcher.update(None, None, t0 + timedelta(seconds=3.1 + i * 0.3))
+            self.assertEqual(watcher.state, in_match.STATE_ALIVE, (i, watcher.state))
+        self.assertFalse(any("存活 → 倒地" in line for line in logs), logs)
+
+        # mask 为 None 且红闪时同帧单次采样且不得拿陈旧持枪状态错误续时
+        prev_hold_end = watcher.weapons.holds[-1][2]
+        prev_calls = mask_calls[0]
+        state["mask_none"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=4.5))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE, (watcher.state, watcher.weapons.holds))
+        self.assertEqual(mask_calls[0], prev_calls + 1, (mask_calls[0], prev_calls))
+        self.assertEqual(watcher.weapons.holds[-1][2], prev_hold_end, (watcher.weapons.holds[-1][2], prev_hold_end))
+        state["mask_none"] = False
+        state["knocked"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=4.7))
+        state["knocked"] = True
+
+        # 切换为无枪后连续 2 帧红才正常进入倒地
+        state["armed"] = False
+        watcher.update(None, None, t0 + timedelta(seconds=5.0))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE, watcher.state)
+        watcher.update(None, None, t0 + timedelta(seconds=5.3))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED, watcher.state)
+        self.assertEqual(sum("存活 → 倒地" in line for line in logs), 1, logs)
+
+        # 已在倒地态切回持枪即使红闪持续也不得锁死 连续 2 帧恢复存活
+        state["armed"] = True
+        watcher.update(None, None, t0 + timedelta(seconds=6.0))
+        self.assertEqual(watcher.state, in_match.STATE_KNOCKED, watcher.state)
+        watcher.update(None, None, t0 + timedelta(seconds=6.3))
+        self.assertEqual(watcher.state, in_match.STATE_ALIVE, watcher.state)
+        self.assertEqual(sum("倒地 → 存活" in line for line in logs), 1, logs)
 
 
 def main():

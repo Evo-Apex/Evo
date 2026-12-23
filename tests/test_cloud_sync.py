@@ -635,7 +635,7 @@ def idle_fingerprint_guard_checks(conn):
 
 
 def idle_heartbeat_and_wal_fallback_checks(conn):
-    """契约测试：空闲快路径保留 30 分钟解绑心跳，且检测到 -wal 时 fail-closed 回退全量扫描"""
+    """契约测试：WAL 空闲快路径保留 30 分钟解绑心跳，且外部写入 WAL 时立即失效指纹并重扫同步"""
     out = {}
     Cloud.reset()
     for key in KEYS:
@@ -643,7 +643,6 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
     cloud_sync.SENT_PATH.unlink(missing_ok=True)
     real_connect = storage.connect
     real_pending = cloud_sync.pending
-    wal_path = storage.DB_PATH.parent / (storage.DB_PATH.name + "-wal")
     counts = {"connect": 0, "pending": 0}
 
     def counted_connect(*args, **kwargs):
@@ -657,7 +656,6 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
     def cleanup():
         storage.connect = real_connect
         cloud_sync.pending = real_pending
-        wal_path.unlink(missing_ok=True)
         conn.execute("DELETE FROM weapon_holds")
         conn.execute("DELETE FROM teammates")
         conn.execute("DELETE FROM matches")
@@ -689,7 +687,7 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
             and [a for a, _ in Cloud.calls] == ["hello"]
         )
 
-        # 重新绑定并同步完成后出现 -wal 文件 fail-closed 回退建连与 pending
+        # 重新绑定并同步完成后通过未 checkpoint 的 WAL 写入新局 空闲指纹立即失效并重扫上传
         storage.connect = real_connect
         cloud_sync.pending = real_pending
         Cloud.bound = True
@@ -699,19 +697,88 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
 
         storage.connect = counted_connect
         cloud_sync.pending = counted_pending
-        wal_path.write_bytes(b"")
+        add_match(conn, "2026-10-27 10:15:00")
         Cloud.calls.clear()
         counts["connect"] = counts["pending"] = 0
         wal_res = cloud_sync.sync()
         wal_ok = (
-            wal_res["ok"] and counts["connect"] >= 1 and counts["pending"] == 1 and not Cloud.calls
+            wal_res["ok"] and counts["connect"] >= 1 and counts["pending"] == 1
+            and any(a == "upload" for a, _ in Cloud.calls)
         )
 
-        out["空闲快路径边界：零建连保留 30 分钟解绑心跳且存在 -wal 时 fail-closed 回退扫描"] = (
+        out["空闲快路径边界：WAL 下零建连保留 30 分钟解绑心跳且新写入 WAL 立即失效重扫"] = (
             heartbeat_ok and wal_ok
         )
     finally:
         cleanup()
+    return out
+
+
+def bind_dialog_feedback_checks():
+    """契约测试：微信绑定弹窗保留 HTTP 状态码实现 403 停机保护，历史对局提交具备防重入忙碌态与失败原位提示"""
+    out = {}
+    Cloud.reset()
+    for key in KEYS:
+        app_settings.set_value(key, None)
+    cloud_sync.SENT_PATH.unlink(missing_ok=True)
+    client = panel_app.app.test_client()
+    with client.get("/account") as resp:
+        html = resp.get_data(as_text=True)
+
+    after_dialog = html.split('id="cloud-bind-dialog"')[1]
+    dialog_html = after_dialog.split("</dialog>")[0]
+    old_step_html = dialog_html.split('data-step="old"')[1].split('data-step="done"')[0]
+    script_block = after_dialog.split("<script>")[1].split("</script>")[0]
+    post_body = script_block.split("function post(url, fields)")[1].split("var unbindBtn")[0]
+    poll_body = script_block.split("function poll(mine)")[1].split("function start()")[0]
+    start_body = script_block.split("function start()")[1].split("function answer(upload)")[0]
+    answer_body = script_block.split("function answer(upload)")[1].split("bindBtn.addEventListener")[0]
+
+    expired_msg = "Evo 重新打开过，请刷新这一页再试"
+    post_keeps_status = ".status = r.status" in post_body and "throw new Error()" not in post_body
+    poll_403_block = poll_body.split(".catch(")[1] if ".catch(" in poll_body else ""
+    poll_403_stops = (
+        "status === 403" in poll_403_block
+        and "stop();" in poll_403_block
+        and "wait.hidden = true" in poll_403_block
+        and (expired_msg in script_block)
+        and "return;" in poll_403_block
+        and "连不上 Evo，正在重试…" in poll_403_block
+        and "poll(mine);" in poll_403_block
+    )
+    start_403_block = start_body.split(".catch(")[1] if ".catch(" in start_body else ""
+    start_403_stops = (
+        "status === 403" in start_403_block
+        and 'step("qr", [])' in start_403_block
+        and "return;" in start_403_block
+    )
+    out["微信绑定弹窗：post() 保留 HTTP 状态码且 poll()/start() 遇 403 立即停机提示刷新"] = (
+        post_keeps_status and poll_403_stops and start_403_stops
+    )
+
+    old_step_has_error = (
+        'id="cloud-old-error"' in old_step_html
+        and 'role="alert"' in old_step_html
+        and "hidden" in old_step_html
+    )
+    answer_no_finally_reload = ".finally(" not in answer_body
+    answer_guarded_feedback = (
+        "if (answering) return;" in answer_body
+        and "answering = true;" in answer_body
+        and "answering = false;" in answer_body
+        and "aria-busy" in script_block
+        and "正在上传…" in script_block
+        and "正在保存…" in script_block
+        and "s && s.ok !== false" in answer_body
+        and "location.reload();" in answer_body
+        and "oldError.textContent" in answer_body
+        and "oldError.hidden = false" in answer_body
+        and "say(" in answer_body
+        and "status === 403" in answer_body
+    )
+    out["微信绑定弹窗：历史对局提交具备防连点忙碌态与原位失败提示且仅成功时刷新"] = (
+        old_step_has_error and answer_no_finally_reload and answer_guarded_feedback
+    )
     return out
 
 
@@ -731,6 +798,7 @@ def main():
             **batch_query_checks(conn),
             **idle_fingerprint_guard_checks(conn),
             **idle_heartbeat_and_wal_fallback_checks(conn),
+            **bind_dialog_feedback_checks(),
         }
     finally:
         conn.close()

@@ -234,7 +234,7 @@ def collect_hotpath_checks():
 
     out = {}
     blank = np.full((1440, 2560, 3), 24, np.uint8)
-    sequence = ["开局", "存活", "冠军", "大厅"]
+    sequence = ["开局", "存活", "冠军", "大厅", None, None, "大厅", "大厅"]
     stop = threading.Event()
     state = {"showing": None, "detector_alive_at_gc": None}
     detect_calls = []
@@ -252,9 +252,10 @@ def collect_hotpath_checks():
         def grab(self, new_frame_only=True):
             state["showing"] = sequence[self.i]
             self.i += 1
+            state["frame"] = self.i
             if self.i == len(sequence):
                 stop.set()
-            return blank
+            return blank if state["showing"] is not None else None
 
         def summary(self):
             return "dxcam"
@@ -299,9 +300,16 @@ def collect_hotpath_checks():
 
     db = DATA_DIR / "live-collect-test" / "hotpath.db"
     db.parent.mkdir(parents=True, exist_ok=True)
+    checkpoints = []
+
+    def record_checkpoint(line):
+        if "[INFO] 在" in line:
+            checkpoints.append((state["frame"], line.split("[INFO] ", 1)[1]))
+
     with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
             mock.patch.object(live_collect, "time", FakeClock()), \
             mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
             mock.patch.object(live_collect, "GameScreens", side_effect=make_detector), \
             mock.patch.object(screens.GameScreens, "detect", fake_detect), \
             mock.patch.object(live_collect.gc, "collect", side_effect=spy_gc_collect), \
@@ -319,7 +327,7 @@ def collect_hotpath_checks():
             mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
             mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
         # 帧序 1=开局 2=存活 3=冠军 奇数帧存活转冠军横幅必须当帧命中
-        live_collect.collect(db_path=db, stop=stop, log=lambda *_: None, match_interval=0.3, game_aspect="16:9")
+        live_collect.collect(db_path=db, stop=stop, log=record_checkpoint, match_interval=0.3, game_aspect="16:9")
 
     conn = storage.connect(db)
     placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
@@ -328,6 +336,11 @@ def collect_hotpath_checks():
     code_vars = co.co_varnames + co.co_cellvars
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
+    out[f"跳过总结页时立即报入库，第三张大厅新帧才切页（{checkpoints}）"] = (
+        checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+                        (3, "在局外（识别到：冠军横幅）｜离开 #1(预计)"),
+                        (4, "在局外（识别到：冠军横幅）｜入库 #1"),
+                        (8, "在局外（识别到：大厅）")])
     out[f"collect() 无 champion_skip 且退出 gc 时 detector 已释放（alive={state['detector_alive_at_gc']}）"] = (
         not hasattr(live_collect, "champion_skip")
         and "detect_screen" not in code_vars
@@ -335,10 +348,252 @@ def collect_hotpath_checks():
     return out
 
 
+def foreground_pause_checks():
+    """真实 collect 契约：dxcam 切出主屏前台跳过抓屏并保留缓冲，尾录倒计时按时收尾，切回后正常落库。"""
+    import threading
+
+    import screens
+
+    blank = np.full((1440, 2560, 3), 24, np.uint8)
+    ticks = [
+        ("开局", True),
+        ("存活", True),
+        ("切出大厅", False),
+        ("切出开局", False),
+        ("冠军", True),
+        ("大厅", True),
+    ]
+    stop = threading.Event()
+    state = {"showing": None, "idx": 0}
+    grab_labels = []
+    detect_calls = []
+    tail_ticks = [0]
+    logs = []
+
+    class FakeCam:
+        width, height, method, label = 2560, 1440, "dxcam", "dxcam"
+        dark = None
+
+        def __init__(self, _log):
+            pass
+
+        def grab(self, new_frame_only=True):
+            grab_labels.append(state["showing"])
+            return blank
+
+        def summary(self):
+            return "dxcam"
+
+        def release(self):
+            pass
+
+    class FakeClock:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    class FakeEngine:
+        calls = loads = 0
+        busy = 0.0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def release_if_idle(self):
+            pass
+
+    def fake_fg_check(_self):
+        label, fg = ticks[state["idx"]]
+        state["showing"] = label
+        state["idx"] += 1
+        if state["idx"] == len(ticks):
+            stop.set()
+        return fg
+
+    def fake_detect(self, frame):
+        detect_calls.append(state["showing"])
+        return {"开局": "match_start", "切出大厅": "lobby", "切出开局": "match_start",
+                "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
+
+    db = DATA_DIR / "live-collect-test" / "fg-pause.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.unlink(missing_ok=True)
+    with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
+            mock.patch.object(live_collect, "time", FakeClock()), \
+            mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", fake_fg_check), \
+            mock.patch.object(live_collect.match_recording.MatchRecorder, "tick_tail",
+                              side_effect=lambda *a, **kw: tail_ticks.__setitem__(0, tail_ticks[0] + 1)), \
+            mock.patch.object(screens.GameScreens, "detect", fake_detect), \
+            mock.patch.object(live_collect.LobbyWatcher, "update"), \
+            mock.patch.object(live_collect, "read_match_start",
+                              return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
+            mock.patch.object(live_collect.Hud, "own_legend",
+                              lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
+            mock.patch.object(live_collect.Hud, "mate_legend", return_value=None), \
+            mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
+            mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
+            mock.patch.object(live_collect.Hud, "mode_badge", return_value=None), \
+            mock.patch.object(live_collect.Hud, "top_snip", return_value="top"), \
+            mock.patch.object(live_collect.Hud, "changed", return_value=False), \
+            mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
+            mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
+        live_collect.collect(db_path=db, stop=stop, log=logs.append, match_interval=0.3, game_aspect="16:9")
+
+    conn = storage.connect(db)
+    placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
+    conn.close()
+    pause_logs = [line for line in logs if "整屏截屏暂停识别" in line]
+    resume_logs = [line for line in logs if "游戏回到前台，恢复识别" in line]
+    return {
+        f"dxcam 切出跳过抓屏推进尾录并保留缓冲切回正常落库（placements={placements}, grab={grab_labels}, detect={detect_calls}, tail={tail_ticks[0]}, pause={len(pause_logs)}, resume={len(resume_logs)}）":
+            placements == [1] and "切出大厅" not in grab_labels and "切出开局" not in grab_labels
+            and "切出大厅" not in detect_calls and "切出开局" not in detect_calls
+            and tail_ticks[0] == 2 and "冠军" in detect_calls and len(pause_logs) == 1 and len(resume_logs) == 1,
+    }
+
+
+def squad_out_debounce_and_recover_checks():
+    """真实 collect 契约：单帧 squad_out 防抖、连续 2 帧 squad_out 正常结算、伪 eliminated 连看 3 帧存活自愈。"""
+    import threading
+
+    import screens
+
+    def run_seq(name, sequence):
+        stop = threading.Event()
+        state = {"showing": None}
+        blank = np.full((1440, 2560, 3), 24, np.uint8)
+        played = []
+        logs = []
+        pack_in_match = []
+        probe_calls = []
+
+        class FakeCam:
+            width, height, method, label = 2560, 1440, "dxcam", "dxcam"
+            dark = None
+
+            def __init__(self, _log):
+                self.i = 0
+
+            def grab(self, new_frame_only=True):
+                item = sequence[self.i]
+                self.i += 1
+                if self.i == len(sequence):
+                    stop.set()
+                if item == "旧帧":
+                    return None
+                state["showing"] = item
+                return blank
+
+            def summary(self):
+                return "dxcam"
+
+            def release(self):
+                pass
+
+        class FakeClock:
+            now = 1000.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        class FakeEngine:
+            calls = loads = 0
+            busy = 0.0
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def release_if_idle(self):
+                pass
+
+        def fake_detect(self, frame):
+            return {"开局": "match_start", "伪小队": "squad_out", "伪淘汰": "eliminated",
+                    "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
+
+        def spy_packs(self, frame, now, **kwargs):
+            pack_in_match.append((state["showing"], kwargs.get("in_match")))
+
+        def spy_probe(self, frame, **kwargs):
+            probe_calls.append(state["showing"])
+            return None
+
+        db = DATA_DIR / "live-collect-test" / f"{name}.db"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.unlink(missing_ok=True)
+        import contextlib
+        with contextlib.ExitStack() as stack:
+            for ctx in (
+                mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam),
+                mock.patch.object(live_collect, "time", FakeClock()),
+                mock.patch.object(live_collect, "LazyEngine", FakeEngine),
+                mock.patch.object(live_collect.game_window, "game_pid", return_value=None),
+                mock.patch.object(live_collect.game_window, "screen_shows_game", return_value=None),
+                mock.patch.object(screens.GameScreens, "detect", fake_detect),
+                mock.patch.object(live_collect.LobbyWatcher, "update"),
+                mock.patch.object(live_collect.PackWatcher, "update", spy_packs),
+                mock.patch.object(live_collect.LiveCalibrationManager, "maybe_calibrate_lobby", spy_probe),
+                mock.patch.object(live_collect.LiveCalibrationManager, "maybe_calibrate_xp", spy_probe),
+                mock.patch.object(live_collect.sounds, "play", side_effect=lambda ev: played.append(ev) or True),
+                mock.patch.object(live_collect, "read_match_start",
+                                  return_value={"mode": "ranked", "map": None, "raw_map": ""}),
+                mock.patch.object(live_collect, "read_eliminated",
+                                  return_value={"placement": 12, "score": 0.9, "raw": "12"}),
+                mock.patch.object(live_collect.Hud, "own_legend",
+                                  lambda hud, frame: "wraith" if state["showing"] == "存活" else None),
+                mock.patch.object(live_collect.Hud, "mate_legend", return_value=None),
+                mock.patch.object(live_collect.Hud, "knocked", return_value=False),
+                mock.patch.object(live_collect.Hud, "spectating", return_value=False),
+                mock.patch.object(live_collect.Hud, "mode_badge", return_value=None),
+                mock.patch.object(live_collect.Hud, "top_snip", return_value="top"),
+                mock.patch.object(live_collect.Hud, "changed", return_value=False),
+                mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"),
+                mock.patch.object(live_collect.Hud, "read_name", return_value="Me"),
+            ):
+                stack.enter_context(ctx)
+            live_collect.collect(db_path=db, stop=stop, log=logs.append, match_interval=0.3, game_aspect="16:9")
+        conn = storage.connect(db)
+        rows = conn.execute("SELECT placement FROM matches ORDER BY match_id").fetchall()
+        conn.close()
+        return [r["placement"] for r in rows], played, logs, pack_in_match, probe_calls
+
+    # 单帧 squad_out 后紧跟静止旧帧不得击穿 2 帧防抖 也不得落黑洞
+    seq_single = ["开局", "存活", "伪小队", "旧帧", "存活", "存活"]
+    p1, played1, logs1, packs1, probes1 = run_seq("sq-single", seq_single)
+    alive_packs1 = [im for lbl, im in packs1 if lbl == "存活"]
+
+    # 连续 2 帧新鲜 squad_out 正常结算并响 match_end
+    seq_double = ["开局", "存活", "伪小队", "伪小队", "大厅"]
+    _, played2, logs2, _, _ = run_seq("sq-double", seq_double)
+
+    # 伪 eliminated 后连看 3 帧存活自愈 恢复 active 并压制未知页探测 最终按冠军收尾
+    seq_recover = ["开局", "存活", "伪淘汰", "存活", "存活", "存活", "存活", "冠军", "大厅"]
+    p3, _, logs3, packs3, probes3 = run_seq("elim-recover", seq_recover)
+    alive_packs3 = [im for lbl, im in packs3 if lbl == "存活"]
+    recovered_logs = [line for line in logs3 if "撤销误判的对局结束" in line]
+
+    return {
+        f"单帧 squad_out 防抖不响提示音且不进探测黑洞（played={played1}, alive_packs={alive_packs1}, probes={probes1}）":
+            "match_end" not in played1 and alive_packs1 and all(alive_packs1) and probes1 == [],
+        f"连续 2 帧 squad_out 正常触发 match_end（played={played2}）":
+            "match_end" in played2,
+        f"伪 eliminated 后连看 3 帧存活自愈并压制后台探测（placements={p3}, recovered={len(recovered_logs)}, alive_packs={alive_packs3}, probes={probes3}）":
+            p3 == [1] and len(recovered_logs) == 1 and alive_packs3 and all(alive_packs3) and "存活" not in probes3,
+    }
+
+
 def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
-                   **classify_checks(), **collect_hotpath_checks()})
+                   **classify_checks(), **collect_hotpath_checks(),
+                   **foreground_pause_checks(), **squad_out_debounce_and_recover_checks()})
 
 
 if __name__ == "__main__":

@@ -372,11 +372,22 @@ def panel_checks(folder):
     others = [top(url)[0] for url in ("/matches", "/stats", "/seasons", "/settings")]
     out["每一页都有（战绩、数据、赛季、设置）"] = all('id="usage-open"' in b and "最近 3 局对局中" in b for b in others)
     out["数字每 2 秒变：不用 aria-live"] = "aria-live" not in box
-    first = client.get("/usage").get_json()
-    time.sleep(0.6)
+    evo_usage.live()._reading = None
+    real_snap = evo_usage.live().snap
+    snap_calls = []
+
+    def counting_route_snap():
+        snap_calls.append(1)
+        return real_snap()
+
+    with mock.patch.object(evo_usage.live(), "snap", side_effect=counting_route_snap):
+        first = client.get("/usage").get_json()
+        repeated = client.get("/usage").get_json()
+    time.sleep(2.1)
     now = client.get("/usage").get_json()
-    out["/usage：回现在的 CPU、内存、分开的文字"] = (
-        set(now) == {"cpu", "memory", "parts"} and now["memory"].endswith(" MB") and now["cpu"].endswith("%")
+    out[f"/usage 走 evo_usage.cached 短缓存且过期后刷新 CPU（snaps={len(snap_calls)}, now={now}）"] = (
+        len(snap_calls) == 1 and first == repeated
+        and set(now) == {"cpu", "memory", "parts"} and now["memory"].endswith(" MB") and now["cpu"].endswith("%")
         and first["parts"].startswith("托盘"))
     out["脚本每 2 秒问一次 /usage，窗口最小化时不问；点了展开、点外面和 Esc 收起"] = (
         "setInterval(update, 2000)" in html and 'document.visibilityState !== "visible"' in html

@@ -64,10 +64,10 @@ def invalidate_cache():
         rec_mod._clear_video_owner_cache()
 
 
-def _file_stamp(path_str):
-    """读取 SQLite 头变更计数与 inode 供跨连接/跨进程缓存校验；WAL 存在时返回 None 强制回退连库。"""
-    if os.path.exists(path_str + "-wal") or os.path.exists(path_str + "-shm"):
-        return None
+def file_change_stamp(path_str):
+    """读取主库头 0 字节归一 WAL 与 shm 双镜像头指纹 供跨连接或跨进程缓存校验"""
+    wal_path = path_str + "-wal"
+    shm_path = path_str + "-shm"
     try:
         st = os.stat(path_str)
         with open(path_str, "rb") as f:
@@ -75,9 +75,44 @@ def _file_stamp(path_str):
         change_counter = header[24:28] if len(header) >= 28 else b""
     except OSError:
         return None
-    if os.path.exists(path_str + "-wal") or os.path.exists(path_str + "-shm"):
+    try:
+        with open(wal_path, "rb") as wf:
+            wal_st = os.fstat(wf.fileno())
+            wal_size = wal_st.st_size
+            wal_header = wf.read(32) if wal_size > 0 else b""
+    except FileNotFoundError:
+        wal_size = 0
+        wal_header = b""
+    except OSError:
         return None
-    return st.st_ino, change_counter, st.st_mtime_ns, st.st_size
+    if wal_size == 0:
+        # 此处有意为之 只读打开生成的 0 字节 WAL 不含事务帧 归一避免误伤零连库缓存
+        wal_stamp = (0, 0, b"", b"")
+    else:
+        try:
+            with open(shm_path, "rb") as sf:
+                shm_hdr = sf.read(96)
+        except OSError:
+            # 此处有意为之 有未落盘 WAL 帧但 shm 缺失或不可读时返回 None 回退连库
+            return None
+        if len(shm_hdr) != 96 or shm_hdr[:48] != shm_hdr[48:96]:
+            return None
+        wal_stamp = (wal_st.st_ino, wal_size, wal_header, shm_hdr[:48])
+    try:
+        st_after = os.stat(path_str)
+        with open(path_str, "rb") as f2:
+            header_after = f2.read(28)
+        counter_after = header_after[24:28] if len(header_after) >= 28 else b""
+    except OSError:
+        return None
+    if (st_after.st_ino != st.st_ino or st_after.st_mtime_ns != st.st_mtime_ns
+            or st_after.st_size != st.st_size or counter_after != change_counter):
+        # 此处有意为之 读窗口内主库被 checkpoint 或替换时返回 None 回退连库
+        return None
+    return (st.st_ino, change_counter, st.st_mtime_ns, st.st_size, *wal_stamp)
+
+
+_file_stamp = file_change_stamp
 
 
 def db_change_stamp(conn):

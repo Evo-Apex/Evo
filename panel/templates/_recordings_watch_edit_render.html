@@ -1,9 +1,10 @@
-    // 快速剪辑（2026-11-26：独立剪辑轨拖拉选段 + 选中段局部放大微调条 + 画面实时联动）
+    // 快速剪辑（2026-11-26：全片剪辑轨拖拉选段 + 选中段局部放大微调条 + 画面实时联动）
     (function () {
       var panel = document.getElementById("rec-edit");
       if (!panel) return;
       var toggle = document.getElementById("rec-edit-toggle");
       var laneWrap = document.getElementById("rec-lane-wrap"), lane = document.getElementById("rec-lane");
+      var laneWf = document.getElementById("rec-lane-wf"), lanePlayed = document.getElementById("rec-lane-played");
       var laneHead = document.getElementById("rec-lane-head");
       var list = document.getElementById("rec-edit-list"), empty = document.getElementById("rec-edit-empty");
       var status = document.getElementById("rec-edit-status"), error = document.getElementById("rec-edit-error");
@@ -14,6 +15,7 @@
       var exportBtn = document.getElementById("rec-edit-export");
       // 局部放大微调条元素
       var zoomBox = document.getElementById("rec-zoom"), zoomTrack = document.getElementById("rec-zoom-track");
+      var zoomWf = document.getElementById("rec-zoom-wf"), zoomWfStatus = document.getElementById("rec-zoom-wf-status");
       var zoomKfs = document.getElementById("rec-zoom-kfs"), zoomEvs = document.getElementById("rec-zoom-evs");
       var zoomSeg = document.getElementById("rec-zoom-seg"), zoomBody = document.getElementById("rec-zoom-body");
       var handleStart = document.getElementById("rec-handle-start"), handleEnd = document.getElementById("rec-handle-end");
@@ -40,6 +42,48 @@
       var pieces = [], selected = null, preview = null, ours = false;
       var view = { lo: 0, hi: 60, factor: 1 };
       var activeDrag = null;  // 剪辑轨 / 放大条上的拖拽状态
+
+      function paintEditWaveforms() {
+        if (!wfApi) return;
+        var dur = length();
+        if (laneWf) {
+          if (panel.hidden || wf.status !== "ready" || !wf.data || !(dur > 0)) {
+            wfApi.clearWaveform(laneWf);
+          } else {
+            wfApi.paintTimelineTrack(laneWf, {
+              wave: wf.data,
+              view: { lo: 0, hi: dur },
+              segments: pieces,
+              topZoneCss: 4,
+              overlays: wf.overlays,
+              candidates: wf.candidates
+            });
+          }
+        }
+        if (zoomWf) {
+          var p = selected !== null ? pieces[selected] : null;
+          if (panel.hidden || zoomBox.hidden || !p || wf.status !== "ready" || !wf.data) {
+            wfApi.clearWaveform(zoomWf);
+          } else {
+            wfApi.paintTimelineTrack(zoomWf, {
+              wave: wf.data,
+              view: view,
+              segments: [p],
+              topZoneCss: 4,
+              overlays: wf.overlays,
+              candidates: wf.candidates
+            });
+          }
+        }
+      }
+      onWaveformPaint = paintEditWaveforms;
+      onWaveformStatus = function (st) {
+        if (zoomWfStatus) zoomWfStatus.hidden = st !== "loading";
+      };
+      onWaveformStatus(wf.status);
+      if (typeof ResizeObserver === "function" && zoomTrack) {
+        new ResizeObserver(scheduleWaveformPaint).observe(zoomTrack);
+      }
 
       function round3(x) { return Math.round(x * 1000) / 1000; }
       function fine(s) {  // 2:01.5：剪的时候看到十分之一秒
@@ -103,7 +147,9 @@
       }
       function paintPlayheads(t) {
         if (panel.hidden) return;
-        laneHead.style.left = pct(t);
+        var f = length() ? Math.max(0, Math.min(1, t / length())) : 0;
+        if (lanePlayed) lanePlayed.style.transform = "scaleX(" + f + ")";
+        laneHead.style.left = (f * 100) + "%";
         if (selected !== null && pieces[selected] && view.hi > view.lo) {
           if (t >= view.lo && t <= view.hi) {
             zoomHead.hidden = false;
@@ -164,15 +210,19 @@
             zoomKfs.appendChild(kfFrag);
           }
         }
-        // 视野内的事件图标
+        // 视野内的事件图标（居中叠在轨道内并完整落在选区框里面，支持悬停提示与点击定位）
         zoomEvs.innerHTML = "";
         var evFrag = document.createDocumentFragment();
         events.forEach(function (ev) {
           if (ev.t < lo || ev.t > hi) return;
-          var dot = document.createElement("span");
+          var pos = ((ev.t - lo) / span * 100) + "%";
+          var dot = document.createElement("button");
+          dot.type = "button";
           dot.className = "rec-zoom-ev " + ev.css;
-          dot.style.left = ((ev.t - lo) / span * 100) + "%";
-          dot.title = ev.label;
+          dot.style.left = pos;
+          dot.dataset.t = String(ev.t);
+          dot.dataset.label = ev.label;
+          dot.setAttribute("aria-label", "定位到 " + ev.label);
           if (ev.icon) dot.appendChild(ev.icon.cloneNode(true));
           evFrag.appendChild(dot);
         });
@@ -197,11 +247,13 @@
         endPrevBtn.disabled = p[1] - 0.1 <= p[0] + minLen;
         endNextBtn.disabled = p[1] >= dur - 0.05;
         paintPlayheads(scrubWant !== null ? scrubWant : video.currentTime);
+        scheduleWaveformPaint();
       }
 
       function renderLane() {
+        track.hidden = !panel.hidden;
         laneWrap.hidden = panel.hidden;
-        if (panel.hidden) return;
+        if (panel.hidden) { scheduleWaveformPaint(); return; }
         lane.classList.toggle("has-pieces", pieces.length > 0);
         lane.querySelectorAll(".rec-cut").forEach(function (n) { n.remove(); });
         var frag = document.createDocumentFragment();
@@ -219,6 +271,7 @@
         });
         lane.insertBefore(frag, laneHead);
         paintPlayheads(scrubWant !== null ? scrubWant : video.currentTime);
+        scheduleWaveformPaint();
       }
 
       function renderList() {

@@ -583,7 +583,8 @@ def replay_recording(video, db_path=None, aspect=None, tail_seconds=TAIL_SECONDS
         clock.camera = camera  # FakeClock.sleep 记每次等了多久时要看 camera.current
         # 和 tests/fake_game.py 的 run_collect 一样：dxcam.create 换成假摄像头，live_collect 里的 time 换成假时钟
         with mock.patch.object(dxcam, "create", lambda **kw: camera), \
-                mock.patch.object(live_collect, "time", clock):
+                mock.patch.object(live_collect, "time", clock), \
+                mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True):
             live_collect.collect(db_path=db, stop=stop, log=log_lines.append, game_aspect=aspect,
                                  status=status, keep_all=False)
     except Exception:  # noqa: BLE001 一段录像出错不能影响后面的：记下来，报告里写出来

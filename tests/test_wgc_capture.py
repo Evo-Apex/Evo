@@ -25,7 +25,9 @@ import logging
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 from fake_game import _TEMP, report  # 要在项目代码之前导入（设置临时数据文件夹）
@@ -897,9 +899,264 @@ def window_gone_log_contract_checks():
     return out
 
 
+def client_box_positive_size_contract_checks():
+    """契约测试：client_box 收口零/负尺寸输入，_client_size 过滤退化尺寸，WgcWindowCamera.__init__ 拒绝非正初始尺寸。"""
+    out = {}
+    bounds = (0, 0, 1920, 1080)
+    cases = [
+        (bounds, bounds, (0, 0)),
+        (bounds, bounds, (-1, 0)),
+        (bounds, bounds, (1920, 0)),
+        (bounds, None, (0, 1080)),
+        (None, None, (-10, -20)),
+    ]
+    results = [wgc_winrt.client_box(b, c, s) for b, c, s in cases]
+    out[f"契约：client_box 对零/负尺寸输入统一返回 (0, 0, 0, 0) 不透传负宽高（{results}）"] = (
+        all(r == (0, 0, 0, 0) for r in results)
+    )
+
+    cam = wgc_winrt.WgcWindowCamera.__new__(wgc_winrt.WgcWindowCamera)
+    cam.hwnd = 111
+    with (
+        mock.patch.object(wgc_winrt.game_window, "physical_pixels", return_value=nullcontext()),
+        mock.patch.object(wgc_winrt.game_window, "client_rect", side_effect=[
+            (100, 100, 100, 100),
+            (200, 200, 100, 300),
+            (10, 20, 1610, 920),
+        ]),
+    ):
+        zero_client = cam._client_size()
+        neg_client = cam._client_size()
+        good_client = cam._client_size()
+    out[f"契约：_client_size 对零/负客户区返回 None 不覆盖 pool_size，正尺寸正常返回（{zero_client} / {neg_client} / {good_client}）"] = (
+        zero_client is None and neg_client is None and good_client == (1600, 900)
+    )
+
+    # WgcWindowCamera.__init__ 在初始 item.get_Size 非正时于 CreateFreeThreaded 之前抛 ValueError
+    class _FakePtr:
+        def QueryInterface(self, _iface):
+            return SimpleNamespace(SetMultithreadProtected=lambda _flag: None)
+
+    fake_d3d = SimpleNamespace(
+        ID3D11Device=object,
+        ID3D11DeviceContext=object,
+        ID3D11Multithread=object,
+        IDXGIDevice=object,
+    )
+    fake_d3d11 = SimpleNamespace(
+        D3D11CreateDevice=lambda *args: 0,
+        CreateDirect3D11DeviceFromDXGIDevice=lambda *args: 0,
+    )
+    init_results = []
+    for bad_w, bad_h in ((0, 0), (-1, 100)):
+        create_pool_calls = []
+
+        def _fake_factory(class_name, _iface):
+            if class_name.endswith("GraphicsCaptureItem"):
+                def _create_for_window(_hwnd, _iid, item_ptr):
+                    def _get_size(size_out):
+                        size_out.Width, size_out.Height = bad_w, bad_h
+                        return 0
+                    item_ptr.get_Size = _get_size
+                    return 0
+                return SimpleNamespace(CreateForWindow=_create_for_window)
+            def _create_free_threaded(*args):
+                create_pool_calls.append(args)
+                return 0
+            return SimpleNamespace(CreateFreeThreaded=_create_free_threaded)
+
+        with (
+            mock.patch.object(wgc_winrt, "_load_d3d", return_value=fake_d3d),
+            mock.patch.object(wgc_winrt, "_d3d11", fake_d3d11),
+            mock.patch.object(wgc_winrt, "_factory", side_effect=_fake_factory),
+            mock.patch.object(wgc_winrt, "POINTER", side_effect=lambda _cls: _FakePtr),
+            mock.patch.object(wgc_winrt, "byref", side_effect=lambda obj: obj),
+        ):
+            raised = None
+            try:
+                wgc_winrt.WgcWindowCamera(111)
+            except Exception as exc:  # noqa: BLE001 捕获断言异常类型
+                raised = exc
+        init_results.append((isinstance(raised, ValueError), len(create_pool_calls)))
+    out[f"契约：WgcWindowCamera.__init__ 遇到非正初始尺寸抛 ValueError 且不调用 CreateFreeThreaded（{init_results}）"] = (
+        init_results == [(True, 0), (True, 0)]
+    )
+    return out
+
+
+def zero_size_frame_guard_contract_checks():
+    """契约测试：_copy 对 content/desc/client_box 零尺寸帧平滑返回 None 且 GameCamera.grab 不计错不回退。"""
+    out = {}
+
+    class _FakePtr:
+        pass
+
+    class _FakeDesc:
+        def __init__(self):
+            self.Width = 0
+            self.Height = 0
+
+    def _make_cam(pool_size=(1920, 1080), staging_size=(1920, 1080)):
+        calls = {"get_surface": 0, "create_tex": 0, "copy_res": 0, "recreate": 0, "map": 0}
+        fake_surf = SimpleNamespace(
+            Map=lambda _rect, _flags: calls.__setitem__("map", calls["map"] + 1) or 0,
+            Unmap=lambda: 0,
+        )
+        cam = wgc_winrt.WgcWindowCamera.__new__(wgc_winrt.WgcWindowCamera)
+        cam.hwnd = 111
+        cam.fresh_wait = 0
+        cam.notes = []
+        cam.width, cam.height = 1920, 1080
+        cam.pool_size = pool_size
+        cam.staging_size = staging_size
+        cam.wrt_device = object()
+        cam.device = SimpleNamespace(
+            CreateTexture2D=lambda *_args: calls.__setitem__("create_tex", calls["create_tex"] + 1) or 0,
+        )
+        cam.context = SimpleNamespace(
+            CopyResource=lambda *_args: calls.__setitem__("copy_res", calls["copy_res"] + 1) or 0,
+        )
+        cam.pool = SimpleNamespace(
+            Recreate=lambda *_args: calls.__setitem__("recreate", calls["recreate"] + 1) or 0,
+        )
+        cam.staging = SimpleNamespace(QueryInterface=lambda _iface: fake_surf)
+        cam._d3d = SimpleNamespace(
+            ID3D11Texture2D=SimpleNamespace(_iid_=object()),
+            D3D11_TEXTURE2D_DESC=_FakeDesc,
+            D3D11_USAGE_STAGING=3,
+            D3D11_CPU_ACCESS_READ=0x20000,
+            IDXGISurface=object(),
+            DXGI_MAPPED_RECT=lambda: SimpleNamespace(pBits=None, Pitch=0),
+        )
+        return cam, calls
+
+    def _make_frame(content_size, desc_size, calls):
+        def _get_content_size(out_size):
+            out_size.Width, out_size.Height = content_size
+            return 0
+
+        def _get_surface(surface_ptr):
+            calls["get_surface"] += 1
+
+            def _get_interface(_iid, tex_ptr):
+                def _get_desc(desc_out):
+                    desc_out.Width, desc_out.Height = desc_size
+                    return 0
+                tex_ptr.GetDesc = _get_desc
+                return 0
+
+            surface_ptr.QueryInterface = lambda _iface: SimpleNamespace(GetInterface=_get_interface)
+            return 0
+
+        return SimpleNamespace(get_ContentSize=_get_content_size, get_Surface=_get_surface)
+
+    # 路径一：content 零尺寸
+    cam1, calls1 = _make_cam()
+    frame1 = _make_frame((0, 0), (1920, 1080), calls1)
+    with (
+        mock.patch.object(wgc_winrt, "POINTER", side_effect=lambda _cls: _FakePtr),
+        mock.patch.object(wgc_winrt, "byref", side_effect=lambda obj: obj),
+    ):
+        got1 = cam1._copy(frame1)
+    out[f"契约：_copy 遇到 content 零尺寸直接返回 None 且跳过下游 D3D/Recreate/Map（{calls1}）"] = (
+        got1 is None
+        and calls1 == {"get_surface": 0, "create_tex": 0, "copy_res": 0, "recreate": 0, "map": 0}
+        and (cam1.width, cam1.height) == (1920, 1080)
+    )
+
+    # 路径二：desc 零尺寸
+    cam2, calls2 = _make_cam()
+    frame2 = _make_frame((1920, 1080), (0, 0), calls2)
+    with (
+        mock.patch.object(wgc_winrt, "POINTER", side_effect=lambda _cls: _FakePtr),
+        mock.patch.object(wgc_winrt, "byref", side_effect=lambda obj: obj),
+    ):
+        got2 = cam2._copy(frame2)
+    out[f"契约：_copy 遇到 desc 零尺寸直接返回 None 且不调用 CreateTexture2D/Recreate/Map（{calls2}）"] = (
+        got2 is None
+        and calls2["create_tex"] == 0
+        and calls2["copy_res"] == 0
+        and calls2["recreate"] == 0
+        and calls2["map"] == 0
+        and (cam2.width, cam2.height) == (1920, 1080)
+    )
+
+    # 路径三：client_box 返回零尺寸客户区
+    cam3, calls3 = _make_cam()
+    frame3 = _make_frame((1920, 1080), (1920, 1080), calls3)
+    with (
+        mock.patch.object(wgc_winrt, "POINTER", side_effect=lambda _cls: _FakePtr),
+        mock.patch.object(wgc_winrt, "byref", side_effect=lambda obj: obj),
+        mock.patch.object(wgc_winrt.game_window, "physical_pixels", return_value=nullcontext()),
+        mock.patch.object(wgc_winrt.game_window, "client_rect", return_value=(0, 0, 0, 0)),
+        mock.patch.object(wgc_winrt, "_window_bounds", return_value=(0, 0, 1920, 1080)),
+        mock.patch.object(wgc_winrt, "client_box", return_value=(0, 0, 0, 0)),
+    ):
+        got3 = cam3._copy(frame3)
+    out[f"契约：_copy 遇到客户区零尺寸直接返回 None，不调用 Map 且保留原 width/height（{calls3}）"] = (
+        got3 is None
+        and calls3["create_tex"] == 0
+        and calls3["recreate"] == 0
+        and calls3["map"] == 0
+        and (cam3.width, cam3.height) == (1920, 1080)
+    )
+
+    # 路径四：真实 GameCamera.grab -> WgcWindowCamera.grab -> _copy 链路不计错、不回退且归还帧
+    cam4, calls4 = _make_cam()
+    queued = [
+        _make_frame((0, 0), (1920, 1080), calls4),
+        None,
+        _make_frame((1920, 1080), (1920, 0), calls4),
+        None,
+    ]
+    closed = []
+    cam4._take = lambda: queued.pop(0) if queued else None
+    cam4._close = closed.append
+    cam4.release = lambda: None
+    logs, clock, screens = [], Clock(), []
+
+    def _open_screen(_log, _restart):
+        screens.append(FakeScreen())
+        return screens[-1], {"截法": "dxcam"}
+
+    fake_user32 = SimpleNamespace(IsWindow=lambda _hwnd: 1, IsIconic=lambda _hwnd: 0)
+    with (
+        mock.patch.object(wgc_winrt, "_user32", fake_user32),
+        mock.patch.object(wgc_winrt, "POINTER", side_effect=lambda _cls: _FakePtr),
+        mock.patch.object(wgc_winrt, "byref", side_effect=lambda obj: obj),
+    ):
+        game_cam = wgc_capture.GameCamera(
+            logs.append,
+            prefer=lambda: wgc_capture.WINDOW,
+            find_window=lambda: 111,
+            in_front=lambda: True,
+            clock=clock,
+            build=26200,
+            open_window=lambda _hwnd: cam4,
+            open_screen=_open_screen,
+        )
+        g1 = tick(game_cam, clock)
+        g2 = tick(game_cam, clock)
+    out[f"契约：GameCamera.grab 遇到瞬态零尺寸帧平滑返回 None，failures 保持 0、不回退全屏且归还帧（failures={game_cam.failures} closed={len(closed)}）"] = (
+        g1 is None
+        and g2 is None
+        and game_cam.failures == 0
+        and game_cam.fallbacks == 0
+        and game_cam.method == "wgc"
+        and game_cam.blocked is None
+        and screens == []
+        and len(closed) == 2
+        and calls4["create_tex"] == 0
+        and calls4["recreate"] == 0
+        and calls4["map"] == 0
+    )
+    return out
+
+
 def main():
     print("截屏方式（wgc_capture.py）：默认截整个屏幕、可选只抓窗口；只抓窗口什么时候退回；很久没看到游戏时重建截屏对象")
-    checks = {**module_split_checks(), **rules_checks(), **wgc_tuning_contract_checks(),
+    checks = {**module_split_checks(), **rules_checks(), **client_box_positive_size_contract_checks(),
+              **zero_size_frame_guard_contract_checks(), **wgc_tuning_contract_checks(),
               **switch_single_find_contract_checks(), **window_gone_log_contract_checks(),
               **choice_checks(), **panel_checks(), **camera_checks(), **screen_error_checks(),
               **no_game_checks(),

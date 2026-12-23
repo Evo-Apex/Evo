@@ -156,30 +156,6 @@ def heartbeat():
     return put(7, b"hb")
 
 
-def _gunzip_capped(data, limit):
-    """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
-    chunks, total, remaining = [], 0, data
-    while remaining:
-        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        room = limit - total + 1
-        chunk = decompressor.decompress(remaining, room)
-        if len(chunk) > limit - total or decompressor.unconsumed_tail:
-            raise ValueError("gzip 解压后太大")
-        if chunk:
-            total += len(chunk)
-            chunks.append(chunk)
-        tail = decompressor.flush()
-        if len(tail) > limit - total:
-            raise ValueError("gzip 解压后太大")
-        if tail:
-            total += len(tail)
-            chunks.append(tail)
-        if not decompressor.eof:
-            raise ValueError("gzip 不完整")
-        remaining = decompressor.unused_data
-    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
-
-
 def read_push(body):
     """服务器发来的一帧 → (弹幕内容的列表, 要回的回执或 None)。读不懂的当作什么都没有。"""
     try:
@@ -188,7 +164,7 @@ def read_push(body):
         if not isinstance(payload, bytes):
             return [], None
         if payload[:2] == b"\x1f\x8b":
-            payload = _gunzip_capped(payload, MAX_DECOMPRESSED)
+            payload = live_status.gunzip_capped(payload, MAX_DECOMPRESSED)
         response = fields(payload)
     except (ValueError, OSError, EOFError, zlib.error):
         return [], None

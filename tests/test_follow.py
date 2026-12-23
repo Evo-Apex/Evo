@@ -218,7 +218,7 @@ def partner_checks(client):
             and 'aria-haspopup="dialog"' in button,
         "点了弹出小程序码：弹窗里有码（读屏写着是什么）、扫码说明、关闭按钮":
             f'src="/static/{panel_app.PARTNER_QR}"' in dialog and 'alt="派圈助手的小程序码"' in dialog and "扫一扫" in dialog
-            and "data-partner-close" in dialog and 'querySelectorAll("[data-partner-open]")' in overview,
+            and "data-partner-close" in dialog and 'closest("[data-partner-open]")' in overview,
         "右上角不再有这个按钮（总览、战绩、数据、全体玩家、设置页）": all(
             "partner" not in page.split("</header>")[0] for page in [overview, *others]),
         "设置页鸣谢卡片里的派圈助手照样能弹出小程序码": 'id="partner-dialog"' in others[-1]

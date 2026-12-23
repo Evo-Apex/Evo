@@ -61,13 +61,15 @@ async function post(endpoint, params) {
 }
 
 async function run(message, action) {
-  if (busy || gesture) return;
+  if (busy || gesture) return false;
   finishCoordinates();
   busy = true;
   notify(message);
   renderControls();
+  let ok = false;
   try {
     await action();
+    ok = true;
   } catch (error) {
     notify(error.message || "操作失败，请重试", "bad");
   } finally {
@@ -75,6 +77,11 @@ async function run(message, action) {
     if (work) showEnvironment(work.env);
     render();
   }
+  return ok;
+}
+
+function hasUnsavedChanges() {
+  return Boolean(work && (history.isDirty() || (numberEdit && currentBox() !== numberEdit.original)));
 }
 
 function environment() {
@@ -179,6 +186,7 @@ function openWorkspace(width, height, env, data, profile, loadedPicture) {
   diagnosis = null;
   history = new HistoryStack();
   commit();
+  history.markSaved();
   if (!sameStage) fitView();
 }
 
@@ -216,7 +224,9 @@ function uploadPicture(file) {
     notify("请选择 PNG、JPG 或 WEBP 截图", "bad");
     return;
   }
-  loadPicture("upload", { file });
+  guardUnsaved({
+    onProceed: () => loadPicture("upload", { file }),
+  });
 }
 
 async function loadDefaults(width, height, env, profile = null) {
@@ -460,6 +470,7 @@ function renderControls() {
   ui("defaults").disabled = !edit || !Object.keys(work.data.official_boxes).length;
   ui("reset").disabled = !edit;
   ui("save").disabled = ui("test-all").disabled = !edit || !fields.length;
+  ui("dirty").hidden = !hasUnsavedChanges();
   ui("save-annotated").disabled = busy || !picture || !image.complete || !image.naturalWidth;
   ui("undo").disabled = !edit || !history.canUndo();
   ui("redo").disabled = !edit || !history.canRedo();
@@ -660,13 +671,46 @@ function endGesture(event, cancelled = false) {
   render();
 }
 
-function confirmAction(title, message, buttonText, action) {
-  pendingConfirmation = action;
+function confirmAction(title, message, buttonText, action, options = {}) {
+  const { saveText = "", onSave = null, onCancel = null } = options;
+  pendingConfirmation = { onConfirm: action, onSave, onCancel };
   ui("dialog-title").textContent = title;
   ui("dialog-text").textContent = message;
   ui("dialog-confirm").textContent = buttonText;
+  const saveButton = ui("dialog-save");
+  saveButton.textContent = saveText || "保存并继续";
+  saveButton.hidden = !saveText || !onSave;
   dialog.returnValue = "";
   dialog.showModal();
+}
+
+function guardUnsaved({
+  title = "有未保存的校准修改",
+  message = "当前画布上的识别框尚未保存，继续操作将丢失这些修改。",
+  confirmText = "放弃修改并继续",
+  saveText = "保存并继续",
+  onProceed,
+  onCancel = null,
+}) {
+  if (busy || dialog.open || gesture) {
+    onCancel?.();
+    return;
+  }
+  finishCoordinates();
+  if (!hasUnsavedChanges()) {
+    onProceed();
+    return;
+  }
+  const canSave = canEdit() && fields.length > 0;
+  confirmAction(title, message, confirmText, onProceed, {
+    saveText: canSave ? saveText : "",
+    onSave: canSave ? async () => {
+      const ok = await saveProfile();
+      if (ok) onProceed();
+      else onCancel?.();
+    } : null,
+    onCancel,
+  });
 }
 
 function restoreOfficial() {
@@ -781,8 +825,8 @@ function calibrationField(box) {
 }
 
 function saveProfile() {
-  if (!canEdit() || !fields.length) return;
-  run("正在保存校准配置…", async () => {
+  if (!canEdit() || !fields.length) return Promise.resolve(false);
+  return run("正在保存校准配置…", async () => {
     const { width, height, env, data } = work;
     const entries = Object.fromEntries(fields.map((box) => [box.name, calibrationField(box)]));
     const previous = profiles.get(profileId);
@@ -813,6 +857,8 @@ function saveProfile() {
     const saved = await post("save", { profile: JSON.stringify(profile) });
     profileId = saved.profile.profile_id;
     profiles.set(profileId, saved.profile);
+    history.replace(snapshot());
+    history.markSaved();
     notify(`已保存${verified ? "" : "草稿"} · 备份 ${saved.backups_count} 份`, "good");
   });
 }
@@ -851,7 +897,7 @@ function resetProfiles() {
   });
 }
 
-function exportProfile() {
+function downloadProfile() {
   if (!profiles.has(profileId)) return;
   const url = new URL(boot.urls.export.replace("__profile__", encodeURIComponent(profileId)), location.href);
   url.searchParams.set("t", boot.token);
@@ -859,6 +905,17 @@ function exportProfile() {
   link.href = url.href;
   link.download = `${profileId}.json`;
   link.click();
+}
+
+function exportProfile() {
+  if (!profiles.has(profileId)) return;
+  guardUnsaved({
+    title: "导出前有未保存修改",
+    message: "当前画布上的修改尚未保存，直接导出将只包含上次保存的版本。",
+    confirmText: "仅导出上次保存版本",
+    saveText: "保存并导出",
+    onProceed: downloadProfile,
+  });
 }
 
 function rectOverlapArea(a, b) {
@@ -1017,42 +1074,65 @@ for (const name of ["draw", "pan"]) {
 
 ui("image-file").addEventListener("change", ({ target }) => readFile(target, uploadPicture));
 ui("profile-file").addEventListener("change", ({ target }) => readFile(target, (file) => {
-  run("正在导入校准配置…", async () => {
-    const { profile } = await post("import", { file });
-    profiles.set(profile.profile_id, profile);
-    await activateProfile(profile);
+  guardUnsaved({
+    onProceed: () => run("正在导入校准配置…", async () => {
+      const { profile } = await post("import", { file });
+      profiles.set(profile.profile_id, profile);
+      await activateProfile(profile);
+    }),
   });
 }));
 ui("match").addEventListener("change", ({ target }) => {
-  if (target.value) loadPicture("match", { match_id: target.value });
+  const matchId = target.value;
   target.value = "";
+  if (!matchId) return;
+  guardUnsaved({
+    onProceed: () => loadPicture("match", { match_id: matchId }),
+  });
 });
 ui("profiles").addEventListener("change", ({ target }) => {
-  const profile = profiles.get(target.value);
-  if (profile) run("正在打开校准配置…", () => activateProfile(profile));
-  else target.value = profileId || "";
+  const targetId = target.value;
+  const profile = profiles.get(targetId);
+  if (!profile) {
+    target.value = profileId || "";
+    return;
+  }
+  guardUnsaved({
+    onProceed: () => {
+      const next = profiles.get(targetId) ?? profile;
+      run("正在打开校准配置…", () => activateProfile(next));
+    },
+    onCancel: () => { target.value = profileId || ""; },
+  });
 });
 for (const name of ["page-type", "language", "aspect"]) {
   ui(name).addEventListener("change", () => {
     const env = environment();
     if (!work || !canUse(env)) { renderControls(); return; }
-    run("正在载入识别框…", async () => {
-      const { width, height } = work;
-      if (!picture) {
-        work = null;
-        stage.hidden = true;
-        ui("empty").hidden = false;
-        ui("size").textContent = ui("cursor").textContent = "";
-        ui("scale").textContent = placeholder;
-        fields = [];
-        selected = profileId = null;
-        notify("");
-        return;
-      }
-      const frame = { resolution: [width, height], content_rect: work.data.content_rect };
-      const data = await loadDefaults(width, height, env, frame);
-      openWorkspace(width, height, env, data, data.editor_profile, picture);
-      notify(data.editor_profile ? `已载入配置 ${profileId}` : "已切换截图环境", "good");
+    guardUnsaved({
+      onProceed: () => run("正在载入识别框…", async () => {
+        const { width, height } = work;
+        if (!picture) {
+          work = null;
+          stage.hidden = true;
+          ui("empty").hidden = false;
+          ui("size").textContent = ui("cursor").textContent = "";
+          ui("scale").textContent = placeholder;
+          fields = [];
+          selected = profileId = null;
+          history = new HistoryStack();
+          notify("");
+          return;
+        }
+        const frame = { resolution: [width, height], content_rect: work.data.content_rect };
+        const data = await loadDefaults(width, height, env, frame);
+        openWorkspace(width, height, env, data, data.editor_profile, picture);
+        notify(data.editor_profile ? `已载入配置 ${profileId}` : "已切换截图环境", "good");
+      }),
+      onCancel: () => {
+        if (work) showEnvironment(work.env);
+        renderControls();
+      },
     });
   });
 }
@@ -1095,6 +1175,7 @@ coords.forEach((input, index) => {
     renderConfirmation(box);
     renderReading(box);
     renderBoxes();
+    ui("dirty").hidden = !hasUnsavedChanges();
   });
   input.addEventListener("change", () => {
     finishCoordinates();
@@ -1104,9 +1185,17 @@ coords.forEach((input, index) => {
 });
 
 dialog.addEventListener("close", () => {
-  const action = pendingConfirmation;
+  const pending = pendingConfirmation;
   pendingConfirmation = null;
-  if (dialog.returnValue === "confirm") action?.();
+  ui("dialog-save").hidden = true;
+  if (!pending) return;
+  if (dialog.returnValue === "save" && pending.onSave) {
+    pending.onSave();
+  } else if (dialog.returnValue === "confirm") {
+    pending.onConfirm?.();
+  } else {
+    pending.onCancel?.();
+  }
 });
 
 viewport.addEventListener("pointerdown", beginGesture);
@@ -1136,7 +1225,7 @@ viewport.addEventListener("drop", (event) => {
   event.preventDefault();
   viewport.classList.remove("is-drop");
   const [file] = event.dataTransfer.files;
-  if (file && !busy) uploadPicture(file);
+  if (file && !busy && !dialog.open) uploadPicture(file);
 });
 
 document.addEventListener("paste", (event) => {
@@ -1153,19 +1242,32 @@ document.addEventListener("paste", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (dialog.open || event.defaultPrevented || event.target.closest("input,select,textarea,[contenteditable]")) return;
+  if (dialog.open || event.defaultPrevented) return;
   const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && key === "s") {
+    if (!work) return;
+    event.preventDefault();
+    if (canEdit() && fields.length) saveProfile();
+    return;
+  }
+  if (event.target?.closest?.("input,select,textarea,[contenteditable]")) return;
   if (key === "delete" && canEdit() && selected) {
     event.preventDefault();
     removeBox();
   } else if (event.ctrlKey && !event.altKey && (key === "z" || key === "y") && canEdit()) {
     event.preventDefault();
     restoreStep(key === "y" || event.shiftKey ? "redo" : "undo");
-  } else if (event.code === "Space" && work && !event.target.closest("button,a")) {
+  } else if (event.code === "Space" && work && !event.target?.closest?.("button,a")) {
     event.preventDefault();
     space = true;
     renderControls();
   }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (!hasUnsavedChanges()) return;
+  event.preventDefault();
+  event.returnValue = "";
 });
 
 function releaseSpace() {
