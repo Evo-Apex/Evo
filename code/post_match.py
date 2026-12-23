@@ -506,8 +506,9 @@ def _valid_place(value):
 
 
 class PostMatch:
-    def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None):
+    def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None, on_match_saved=None):
         self.conn, self.log, self.on_round_end = conn, log, on_round_end
+        self.on_match_saved = on_match_saved
         self.inserted = 0  # 由这里新记下的局数（没有总结页的局）
         self.info = {}  # 开局画面读到的这一局的模式、地图，对局中认出的传奇
         self.unknown_maps = set()  # 开局画面上读到、但不在已知地图名单里的文字
@@ -1194,6 +1195,8 @@ class PostMatch:
             self.unnamed.append(match_id)
         if self.account_id is None:
             self.unattributed.append(match_id)
+        if self.on_match_saved is not None:
+            self.on_match_saved(match_id)
 
     def _use_xp(self):
         if self.xp_done or self.xp is None or self.xp[1] or self.match_id is None:

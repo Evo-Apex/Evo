@@ -90,6 +90,7 @@ from player_name import PlayerNameReader
 from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
 from process_info import memory_mb, set_full_speed, set_low_priority
 from screens import GameScreens
+from status_log import StatusTracker
 from summary_page import (KEY_FIELDS, detect_mode, is_champion, read_summary, show, skip_fields, summary_problems,
                           summary_readings, summary_to_match)
 from teammates import describe, read_teammates
@@ -1276,6 +1277,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
     conn = storage.connect(db_path)
+    checkpoints = StatusTracker(log, conn)
     if calibration.clear_old_flags(conn):  # 以前大厅校准对不上标的待确认（2026-11-11 起改成战绩页显示校准行）
         log("以前因为大厅校准对不上标成待确认的局，已经取消（现在战绩页单独显示一行校准分数）")
     for line in calibration.drop_misreads(conn):  # 以前读错的大厅读数（前后一样、夹在中间不一样的）：删掉
@@ -1328,7 +1330,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 f"（腾出 {done.freed / 2 ** 20:.0f} MB）")
 
     name_cfg = load_config("player_name.json")
-    post = PostMatch(conn, log=log, name_slip=name_cfg["slip_similarity"], on_round_end=round_end)
+    post = PostMatch(conn, log=log, name_slip=name_cfg["slip_similarity"], on_round_end=round_end,
+                     on_match_saved=checkpoints.on_match_saved)
 
     # clock 用 lambda 包一层：测试时会把本文件的 time 换成假时钟
     engine = LazyEngine(SMALL_CROP_PARAMS, MODEL_IDLE_SECONDS, clock=lambda: time.monotonic(), log=log)
@@ -1443,7 +1446,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         return other.keep_all
 
     in_match = InMatchWatcher(hud, post, log, name_cfg, save=save_hud,
-                              keep_all=keep_screens, before_hand_over=before_hud_hand_over)
+                              keep_all=keep_screens, before_hand_over=before_hud_hand_over,
+                              before_next_match=checkpoints.before_next_match)
     lobby = LobbyWatcher(LobbyReader(engine, load_config("lobby.json", lang)), post, conn, log,
                          on_official=partial(note_official, "lobby"))
     seasons = SeasonWatcher(engine, conn, post, log)  # 录入历史赛季数据（设置页的按钮）
@@ -1612,6 +1616,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
             except Exception as e:  # 切换分辨率、切出游戏等情况，跳过这一次
                 grab_errors.error(e, tick, datetime.now())  # 同一种错 1 分钟只写一次
+                feed.fresh = False
                 frame = None
             else:
                 grab_errors.ok(datetime.now())
@@ -1831,12 +1836,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if action:
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")
+            saved = total()
+            checkpoints.observe(last_screen if frame is not None else None, in_match, packs, seasons, post,
+                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark)
             engine.release_if_idle()
             usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
-            meter.tick(in_match.active, total(), match_id=latest_match_id)
+            meter.tick(in_match.active, saved, match_id=latest_match_id)
 
             if status is not None:
-                status["saved"] = total()
+                status["saved"] = saved
             if (on_summary and summary.waiting) or on_xp or seasons.showing:
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
             elif in_match.active:
@@ -1873,6 +1881,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         step("收大厅、经验值页", other.leave)
         step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
+        step("收状态打点", partial(checkpoints.finish, now))
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("放掉留着的对局截图", live_cal.discard_hud_frames)
@@ -1905,7 +1914,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
-        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal  # 释放识别模型和截屏
+        del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal, checkpoints  # 释放识别模型和截屏
         gc.collect()
     if status is not None:
         status["saved"] = saved
