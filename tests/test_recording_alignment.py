@@ -18,6 +18,9 @@ import recorder
 import recording_alignment_media as media
 from recording_alignment import AlignmentError, Event, Sound, compare, energy, events, sound_offset
 
+# Windows 临时目录可能含 8.3 短名。和面板一样，传给分析器前先解析成完整路径。
+RECORDING_DIR = _TEMP.resolve()
+
 
 def feed(shift=0):
     return [Event("feed", t - shift, bits) for t, bits in [(5, 0xAAAAAAAAAAAA), (15, 0x555555555555)]]
@@ -138,7 +141,7 @@ class Alignment(unittest.TestCase):
         # 在子进程真正启动后才取消或超时。两条路径都要 kill 并收完管道。
         for cancel in (True, False):
             worker = media.Analysis("ffmpeg", Stop())
-            video = make_recording(_TEMP, NOW, f"取消{cancel}", 90)
+            video = make_recording(RECORDING_DIR, NOW, f"取消{cancel}", 90)
             src = media.Source(video, media.revision(video), 0, 90, None)
             with patch.object(media.recording_waveform, "_spawn_ffmpeg") as spawn:
                 proc = spawn.return_value.__enter__.return_value
@@ -163,8 +166,8 @@ class Alignment(unittest.TestCase):
         exe = recorder.find_ffmpeg()
         if not exe or b"libx264" not in subprocess.check_output([exe, "-hide_banner", "-encoders"], timeout=10):
             self.skipTest("生成合成 MP4 需要带 libx264 的 FFmpeg")
-        a = make_recording(_TEMP, NOW, "A", 45)
-        b = make_recording(_TEMP, NOW - timedelta(seconds=7), "B", 50)
+        a = make_recording(RECORDING_DIR, NOW, "A", 45)
+        b = make_recording(RECORDING_DIR, NOW - timedelta(seconds=7), "B", 50)
         fixture(a, 0, "1920:1080", 30, 45, "navy")
         fixture(b, -7.4, "1280:720", 24, 50, "maroon")
         worker = media.Analysis(exe, Stop())
