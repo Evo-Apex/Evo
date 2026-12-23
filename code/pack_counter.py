@@ -2,11 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-
-def _min_remaining(previous, current):
-    if previous is None:
-        return current
-    return previous if current is None else min(previous, current)
+import pack_storage
 
 
 @dataclass(frozen=True)
@@ -51,7 +47,7 @@ class Transition:
 
 
 class PackCounter:
-    """每次观察一张已识别的截图，连续两次看到同一奖励页才生成一批。"""
+    """按奖励页和库存核对开箱批次，强证据连开时允许单帧确认。"""
 
     def __init__(self, cfg, save=None):
         self.cfg = cfg
@@ -59,12 +55,20 @@ class PackCounter:
         self.rules = self.cfg["counter"]
         self.save = save
         self.pending = None
+        self.pending_extra: list[Pending] = []
+        self.last_reconciled: Batch | None = None
+        self.generic_pack_labels = {
+            "".join(label.split()).upper() for label in cfg.get("generic_pack_labels", ())
+        }
         self.interrupt(clear_latch=True)
 
     def _reset_latch(self):
         self.latched = None
         self.latched_remaining: int | None = None
+        self.latched_at: float | None = None
         self.latched_label: str | None = None
+        self.chain_anchor_confirmed = False
+        self._chaining_single = False
 
     def _reset_selection(self):
         self.chooser = False
@@ -89,29 +93,102 @@ class PackCounter:
         self.reward_heirloom = False
         self.heirloom_frame = None
         self.reward_remaining = None
+        self.reward_remaining_candidate = None
+        self.reward_remaining_count = 0
+        self.reward_remaining_invalid = False
         self.reward_label = None
         self.reward_label_candidate = None
         self.reward_label_count = 0
         self.reward_label_conflict = False
         self.single_gap = None
 
+    @property
+    def chaining_single(self):
+        """是否仍在已确认单包奖励后的连续开箱动画窗口内。"""
+        return self._chaining_single
+
+    def _track_remaining(self, remaining, *, reset=False):
+        """优先采用连续两帧一致的库存，不让单帧更小值覆盖已有候选。"""
+        if reset:
+            self.reward_remaining = None
+            self.reward_remaining_candidate = None
+            self.reward_remaining_count = 0
+        if remaining is None:
+            return
+        if remaining == self.reward_remaining_candidate:
+            self.reward_remaining_count += 1
+        else:
+            self.reward_remaining_candidate = remaining
+            self.reward_remaining_count = 1
+        if self.reward_remaining is None or self.reward_remaining_count >= 2:
+            self.reward_remaining = remaining
+
+    @staticmethod
+    def _same_pack_pool(left, right):
+        return bool(left and right and pack_storage.pack_pool_key(left) == pack_storage.pack_pool_key(right))
+
+    def _known_label(self, label):
+        if not label or "".join(label.split()).upper() in self.generic_pack_labels:
+            return None
+        return pack_storage.match_pack_label(label)
+
+    def _pool_changed(self, label):
+        return bool(self.latched_label and label and not self._same_pack_pool(self.latched_label, label))
+
+    def _same_single_pool(self):
+        # 两页泛称相同也不能证明同池。
+        return bool(self._known_label(self.latched_label) and self._known_label(self.reward_label)
+                    and self._same_pack_pool(self.latched_label, self.reward_label))
+
+    def _single_elapsed(self, at):
+        if self.latched_at is not None:
+            return max(0.0, at - self.latched_at)
+        return max(0.0, self.single_gap or 0.0)
+
+    def _single_max_drop(self, at):
+        elapsed = self._single_elapsed(at)
+        minimum = self.rules.get("single_min_anim_sec", 5.5)
+        return max(1, int((elapsed + 1.5) // minimum))
+
+    def _return_remaining_valid(self, screen, at):
+        if self.latched_remaining is None or screen.remaining is None:
+            return True
+        if self._pool_changed(screen.single_label):
+            return True
+        drop = self.latched_remaining - screen.remaining
+        return drop <= self._single_max_drop(at)
+
+    def _clear_pack_type(self, screen):
+        label = screen.pack_type
+        generic = "".join(label.split()).upper() in self.generic_pack_labels
+        return self.unknown_type if generic else label
+
+    def _update_latched_single(self, screen):
+        """同页补读，明确箱名优先于泛称。"""
+        if self._known_label(screen.single_label):
+            self.latched_label = screen.single_label
+        elif not self._known_label(self.latched_label):
+            self._track_single(screen)
+            if self.latched_label is None and self.reward_label is not None:
+                self.latched_label = self.reward_label
+
     def _track_single(self, screen):
         """连续两帧同名才确认箱名，库存只在同一个候选箱名内合并。"""
         label = screen.single_label
         if label is None:
             self.reward_label_count = 0
-            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            self._track_remaining(screen.remaining)
             return
         if label != self.reward_label_candidate:
             if self.reward_label_candidate is not None:
                 self.reward_label_conflict = True
-                self.reward_remaining = screen.remaining
+                self._track_remaining(screen.remaining, reset=True)
             else:
-                self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+                self._track_remaining(screen.remaining)
             self.reward_label_candidate = label
             self.reward_label_count = 1
         else:
-            self.reward_remaining = _min_remaining(self.reward_remaining, screen.remaining)
+            self._track_remaining(screen.remaining)
             self.reward_label_count += 1
         if self.reward_label_count >= 2:
             self.reward_label = label
@@ -136,6 +213,8 @@ class PackCounter:
         if clear_latch:
             # 仅在确认会话结束时清零锁存 避免单帧 outside 或短暂切屏抖动导致同页重复记账
             self._reset_latch()
+        else:
+            self._chaining_single = False
         self.interval = self.cfg["probe_interval"]
         if not defer_save:
             self.flush()
@@ -146,6 +225,10 @@ class PackCounter:
 
     def flush(self):
         """交给保存函数，成功后才清掉待保存的批次。"""
+        while self.pending_extra:
+            extra = self.pending_extra[0]
+            self.save(extra.batch, extra.reward_frame, extra.quantity_frame)
+            self.pending_extra.pop(0)
         if self.pending is not None:
             pending = self.pending
             batch_id = self.save(pending.batch, pending.reward_frame, pending.quantity_frame)
@@ -155,6 +238,7 @@ class PackCounter:
 
     def observe(self, screen, at, frame=None, *, mark_heirloom=None):
         """接收画面识别结果和采集时间，有新批次时返回 Batch。"""
+        self.last_reconciled = None
         if screen.page == "outside":
             self.interrupt()
             return None
@@ -179,9 +263,16 @@ class PackCounter:
 
         active = self.chooser or self.transition is not None
         batch = self._observe(screen, at, frame)
+        self._chaining_single = (
+            self.latched == "single"
+            and self.latched_remaining != 0
+            and self.reward_left_at is not None
+            and at - self.reward_left_at <= self.rules.get("single_chain_window", 28.0)
+        )
         if screen.page == "chooser":
             self.interval = self.cfg["chooser_interval"]
-        elif active or screen.page in ("single", "batch") or self._awaiting_next_single(at):
+        elif (active or self._chaining_single or screen.page == "batch"
+              or screen.page == "single" and self.latched_remaining != 0):
             self.interval = self.cfg["reward_interval"]
         else:
             self.interval = self.cfg["probe_interval"]
@@ -203,8 +294,9 @@ class PackCounter:
                 self.chooser = True
             if frame is not None:
                 self.last_chooser_frame = frame
-            if screen.pack_type != self.unknown_type:
-                self.last_chooser_type = screen.pack_type
+            clear_type = self._clear_pack_type(screen)
+            if clear_type != self.unknown_type:
+                self.last_chooser_type = clear_type
             self._choose(screen, at, frame)
             return None
         if self.chooser:
@@ -234,49 +326,116 @@ class PackCounter:
         self.reward_left_at = None
         if self.latched == screen.page and self.single_gap is None:
             if screen.page == "single":
-                self.latched_remaining = _min_remaining(self.latched_remaining, screen.remaining)
-                if self.latched_label is None:
-                    self._track_single(screen)
-                    if self.reward_label is not None:
-                        self.latched_label = self.reward_label
+                if self.latched_remaining is None:
+                    self.latched_remaining = screen.remaining
+                elif screen.remaining == self.latched_remaining - 1:
+                    self.latched_remaining = screen.remaining
+                self.latched_at = at
+                self._update_latched_single(screen)
             return None
         if screen.page == "single":
+            if self.single_gap is not None and not self._return_remaining_valid(screen, at):
+                self.reward_remaining_invalid = True
+                screen = replace(screen, remaining=None)
+            elif screen.remaining is not None:
+                self.reward_remaining_invalid = False
             self._track_single(screen)
         if screen.page in ("batch", "single"):
             self.reward_heirloom = self.reward_heirloom or screen.heirloom
             if screen.heirloom and frame is not None:
                 self.heirloom_frame = frame
+        if not same_reward and self._fast_single(screen, at):
+            return Batch(
+                at, 1, pack_storage.pack_group(screen.single_label),
+                "已按连续单包强证据快速核对。", "single", heirloom=screen.heirloom,
+            )
         if not same_reward or at - previous[1] > self.rules["result_gap"]:
             return None
         if self.single_gap is not None and self._wait_for_single_label():
             return None
         if self.single_gap is not None and not self._next_single():
-            self.latched_remaining = _min_remaining(self.latched_remaining, self.reward_remaining)
             if self.latched_label is None and self.reward_label is not None:
                 self.latched_label = self.reward_label
+            if self.reward_remaining_invalid:
+                return None
             self._reset_reward()
             return None
+        if screen.page == "single" and self.single_gap is not None:
+            # 上一页按钮描述这次打开的包，先核对当前包和漏记数量，再切换锁存页。
+            batch = self._completed(screen.page, at, chained_label=self.latched_label)
+            self._reconcile_single(at)
+        else:
+            batch = self._completed(screen.page, at)
         self.latched = screen.page
         self.latched_remaining = self.reward_remaining
+        self.latched_at = at
         self.latched_label = self.reward_label
-        batch = replace(self._completed(screen.page, at), heirloom=self.reward_heirloom)
+        self.chain_anchor_confirmed = screen.page == "single" and self.latched_remaining is not None
         self.transition = None
-        return batch
+        return replace(batch, heirloom=self.reward_heirloom)
 
-    def _awaiting_next_single(self, at):
-        # 单包奖励页上能直接点下一包：动画期间照样快看，下一包的奖励页停得短也不漏
-        return self.reward_left_at is not None and at - self.reward_left_at <= self.rules["match_window"]
+    def _fast_single(self, screen, at):
+        if not (self.latched == "single" and self.chain_anchor_confirmed and self.single_gap is not None
+                and self.single_gap >= self.rules.get("single_fast_confirm_min_gap", 4.5)
+                and self.latched_label and screen.single_label and not self.reward_label_conflict
+                and self._same_pack_pool(self.latched_label, screen.single_label)
+                and pack_storage.is_spark_pack(screen.single_label)
+                and self.latched_remaining is not None and screen.remaining is not None
+                and screen.remaining >= 0 and screen.remaining == self.latched_remaining - 1):
+            return False
+        self.latched_remaining = screen.remaining
+        self.latched_label = screen.single_label
+        self.latched_at = at
+        self.chain_anchor_confirmed = True
+        self.single_gap = None
+        return True
+
+    def _chained_type(self, label):
+        if self._known_label(label):
+            return pack_storage.pack_group(label)
+        return None
+
+    def _reconcile_single(self, at):
+        previous, current = self.latched_remaining, self.reward_remaining
+        if not self.chain_anchor_confirmed or previous is None or current is None:
+            return
+        drop = previous - current
+        elapsed = self._single_elapsed(at)
+        if not 2 <= drop <= self._single_max_drop(at) or elapsed > self.rules.get("single_max_reconcile_gap", 60.0):
+            return
+        if self._pool_changed(self.reward_label):
+            return
+        pack_type = self._chained_type(self.latched_label)
+        step = self.rules.get("single_max_reconcile_step_sec", 11.5)
+        strong = (
+            drop <= self.rules.get("single_max_reconcile_drop", 6)
+            and elapsed <= drop * step
+            and pack_type is not None and self._same_single_pool()
+            and self.reward_remaining_count >= 2
+        )
+        if strong:
+            reason = (
+                f"快速连开按库存核账补齐（{previous}→{current}，其中 {drop - 1} 包未完整抓到奖励页，"
+                "请留意是否出过传家宝）。"
+            )
+        else:
+            pack_type = pack_type or self.unknown_type
+            reason = (
+                f"库存从 {previous} 降至 {current}，中间可能漏记 {drop - 1} 包，"
+                "请核对数量、箱型及是否出过传家宝。"
+            )
+        batch = Batch(at, drop - 1, pack_type, reason, "single", pending=not strong)
+        self.last_reconciled = batch
+        if self.save is not None:
+            self.pending_extra.append(Pending(batch, None, None))
 
     def _next_single(self):
+        if self.reward_remaining_invalid:
+            return False
         rearm_gap = self.rules.get("single_rearm_gap", 3.0)
-        label_changed = (
-            self.latched_label is not None
-            and self.reward_label is not None
-            and self.reward_label != self.latched_label
-        )
-        if label_changed:
+        if self._pool_changed(self.reward_label):
             # 开完一种包后按钮会自动切到下一种包（如 1 史诗级组合包 -> 22 APEX 组合包），
-            # 不能再拿跨箱型的剩余数比较大小，改按动画时长放行。
+            # 即使都属于主题包，也不能跨库存池比较剩余数，改按动画时长放行。
             return self.single_gap >= rearm_gap
         if self.latched_remaining is not None and self.reward_remaining is not None:
             return self.reward_remaining < self.latched_remaining
@@ -286,12 +445,13 @@ class PackCounter:
         return self.selected is not None and at - self.selected.at <= self.rules["number_freshness"]
 
     def _choose(self, screen, at, frame):
+        pack_type = self._clear_pack_type(screen)
         prior = self.locked or self.selected
         type_changed = (
             prior is not None
-            and screen.pack_type != self.unknown_type
+            and pack_type != self.unknown_type
             and prior.pack_type != self.unknown_type
-            and screen.pack_type != prior.pack_type
+            and pack_type != prior.pack_type
         )
         if screen.selection_changed or type_changed:
             self.selected = self.locked = self.last_hold_at = self.hold_count = None
@@ -300,8 +460,7 @@ class PackCounter:
                 # 选择和长按之间可能碰上短暂的识别遗漏。
                 return
             self.locked = self.last_hold_at = self.hold_count = None
-            pack_type = screen.pack_type
-            if pack_type == self.unknown_type and self._fresh(at) and screen.quantity == self.selected.quantity:
+            if pack_type == self.unknown_type and self._fresh(at):
                 pack_type = self.selected.pack_type
             self.selected = Selection(screen.quantity, pack_type, at, frame)
             return
@@ -312,7 +471,7 @@ class PackCounter:
         self.last_hold_at = at
         selected = self.selected if self._fresh(at) else None
         prior = self.locked or selected
-        pack_type = screen.pack_type if screen.pack_type != self.unknown_type or prior is None else prior.pack_type
+        pack_type = pack_type if pack_type != self.unknown_type or prior is None else prior.pack_type
 
         if screen.quantity is None:
             if prior is not None and (self.hold_count is None or self.hold_count == prior.quantity):
@@ -334,10 +493,13 @@ class PackCounter:
             clear_frame = self.locked.frame
         self.locked = Selection(amount, pack_type, at, clear_frame)
 
-    def _completed(self, page, at):
+    def _completed(self, page, at, *, chained_label=None):
         self.quantity_frame = None
         if self.transition is None:
             if page == "single":
+                pack_type = self._chained_type(chained_label)
+                if pack_type:
+                    return Batch(at, 1, pack_type, "已按上一页连开按钮核对箱型。", page)
                 return Batch(at, 1, self.unknown_type, "只看到单包奖励，缺少开箱前的箱型。", page, pending=True)
             return Batch(at, None, self.unknown_type, "只看到奖励，缺少开箱前的数量。", page, pending=True)
         selected = self.transition.selection
@@ -345,9 +507,13 @@ class PackCounter:
             self.quantity_frame = self.transition.fallback_frame
             return Batch(at, None, self.transition.fallback_type, "开箱前的数量没有稳定读到。", page, pending=True)
         self.quantity_frame = selected.frame
+        pack_type = selected.pack_type if selected.pack_type != self.unknown_type else self.transition.fallback_type
         valid_size = selected.quantity == 1 if page == "single" else selected.quantity > 1
         if not valid_size:
-            return Batch(at, None, selected.pack_type, "结果页与开箱前的读数无法核对。", page, pending=True)
+            return Batch(at, None, pack_type, "结果页与开箱前的读数无法核对。", page, pending=True)
         if not self.transition.animation_seen:
-            return Batch(at, None, selected.pack_type, "画面跳过了开箱过程。", page, pending=True)
-        return Batch(at, selected.quantity, selected.pack_type, "已核对开启数量和奖励画面。", page)
+            return Batch(at, None, pack_type, "画面跳过了开箱过程。", page, pending=True)
+        if pack_type == self.unknown_type:
+            return Batch(at, selected.quantity, self.unknown_type, "已核对开启数量，但未识别出箱型，请核对箱型。",
+                         page, pending=True)
+        return Batch(at, selected.quantity, pack_type, "已核对开启数量和奖励画面。", page)

@@ -127,46 +127,96 @@ def save_receipt_webp(frame, folder=None, max_width=960, quality=72) -> str | No
     return Path(paths.data_relative(path)).as_posix()
 
 
+_HAN = r"[\u3400-\u4dbf\u4e00-\u9fff]"
+_HAN_SPACE = re.compile(rf"(?<={_HAN})\s+(?=\w)|(?<=\w)\s+(?={_HAN})")
+
+
 @cache
-def _pack_type_aliases():
+def _pack_labels():
     aliases = json.loads((CONFIG_DIR / "packs.json").read_text(encoding="utf-8"))["type_aliases"]
     catalog = json.loads((CONFIG_DIR / "pack_catalog.json").read_text(encoding="utf-8"))
-    # 同一个简称可能同时指常驻和活动包 例如全息喷漆 有歧义就保留原名 不算保底
-    groups = {}
-    for group, *names in catalog.values():
+    # 同一个简称可能同时指常驻和活动包（例如全息喷漆）。有歧义就保留原名，不算保底。
+    groups, pools, display_names = {}, {}, {}
+    for pack_id, (group, *names) in catalog.items():
         for name in names:
+            if group is None and " " in name:
+                display_names[_HAN_SPACE.sub("", name)] = name
             short = re.sub(r"(?:组合包|組合包| Packs?)$", "", name, flags=re.I)
             for text in (name, short):
                 key = "".join(text.split()).upper()
                 if key and key != "APEX":
                     groups.setdefault(key, set()).add(group)
+                    pools.setdefault(key, set()).add(pack_id)
     for key, choices in groups.items():
         if len(choices) != 1 or None in choices:
             aliases[key] = None
         else:
             aliases.setdefault(key, next(iter(choices)))
-    return aliases
+    unique_pools = {key: next(iter(ids)) for key, ids in pools.items() if len(ids) == 1}
+    return aliases, unique_pools, display_names
+
+
+def pack_pool_key(label):
+    """普通品质共用同品质库存，主题、精通等按具体包区分。共用简称不猜具体包。"""
+    key = "".join(label.split()).upper()
+    aliases, pools, _ = _pack_labels()
+    group = aliases.get(key)
+    if group in ("稀有", "史诗", "传说"):
+        return group
+    return pools.get(key, key)
+
+
+@cache
+def _event_short_names():
+    catalog = json.loads((CONFIG_DIR / "pack_catalog.json").read_text(encoding="utf-8"))
+    names = {}
+    for group, *items in catalog.values():
+        if group is not None:
+            continue
+        for item in items:
+            short = re.sub(r"(?:组合包|組合包)$", "", item).strip()
+            key = "".join(short.split()).upper()
+            if len(key) >= 6 and re.fullmatch(r"[\u3400-\u4dbf\u4e00-\u9fff]+", key):
+                names.setdefault(key, short)
+    return tuple(names.items())
+
+
+def _fuzzy_event_short_name(key):
+    if len(key) < 6 or not re.fullmatch(r"[\u3400-\u4dbf\u4e00-\u9fff]+", key):
+        return None
+    matches = set()
+    for target_key, canonical in _event_short_names():
+        if target_key.startswith(key) and len(target_key) - len(key) == 1:
+            matches.add(canonical)
+        elif len(target_key) == len(key) and sum(a != b for a, b in zip(target_key, key)) == 1:
+            matches.add(canonical)
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def match_pack_label(name):
-    """只匹配完整箱名或明确简称。表中不计保底的包保留原文，未命中交给活动名识别。"""
+    """优先匹配完整箱名或明确简称，较长的中文活动短名允许唯一的近似匹配。"""
     key = "".join(name.split()).upper()
-    aliases = _pack_type_aliases()
+    aliases, _, _ = _pack_labels()
     if key in aliases:
-        return aliases[key] or name
-    return None
+        return aliases[key] or _HAN_SPACE.sub("", name)
+    return _fuzzy_event_short_name(key)
 
 
 def normalize_pack_type(pack_type):
     """统一三语和旧版包名，活动包保留自己的名字。"""
     name = pack_type.strip() if isinstance(pack_type, str) else ""
-    return match_pack_label(name) or name or UNKNOWN_PACK_TYPE
+    # 活动短名撞上保底别名时视觉层会保留完整标题，前缀也按原样保留。
+    if re.search("[|丨｜]", name):
+        return re.sub(r"(?<=[|丨｜]).*", lambda m: _HAN_SPACE.sub("", m[0]), name)
+    return match_pack_label(name) or _HAN_SPACE.sub("", name) or UNKNOWN_PACK_TYPE
 
 
 def pack_group(pack_type):
     """旧版表情动作记录保留原值，面板和新识别统一按主题包归类。"""
     kind = normalize_pack_type(pack_type)
-    return THEME if kind == "表情动作" else kind
+    # 存储时去掉 OCR 插入的空格，面板仍按目录排版（如「Apex 激流」）。
+    _, _, display_names = _pack_labels()
+    return THEME if kind == "表情动作" else display_names.get(kind, kind)
 
 
 def is_spark_pack(pack_type):
@@ -192,6 +242,9 @@ def pack_transaction(conn):
 
 
 def _add_pack_count(conn, pack_type, delta):
+    # 旧流水保留原名。重算前扣原桶，重算后扣归一化的桶。
+    if delta < 0 and not conn.execute("SELECT 1 FROM pack_type_counts WHERE pack_type = ?", (pack_type,)).fetchone():
+        pack_type = normalize_pack_type(pack_type)
     conn.execute("""
         INSERT INTO pack_type_counts (pack_type, total, counts_for_spark) VALUES (?, ?, ?)
         ON CONFLICT(pack_type) DO UPDATE SET total = total + excluded.total,
@@ -210,7 +263,7 @@ def rebuild_pack_type_counts(conn):
             WHERE status = 'confirmed' AND quantity IS NOT NULL GROUP BY pack_type
         """)
         for pack_type, total in rows:
-            _add_pack_count(conn, pack_type, total)
+            _add_pack_count(conn, normalize_pack_type(pack_type), total)
 
 
 def _invalidate_account_cache():

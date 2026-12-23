@@ -14,7 +14,7 @@ import pack_storage
 import pack_watcher
 import paths
 import storage
-from pack_counter import PackCounter
+from pack_counter import Batch, PackCounter
 from pack_ocr import UNKNOWN, Screen, load_packs_config
 from pack_storage import save_receipt_webp
 from pack_vision import PackScreenDetector
@@ -35,6 +35,20 @@ def counter_checks(out):
     result = replay(start, hold, animation, batch, batch, batch)
     out["多包长按、动画和两次奖励图对上才确认数量"] = (
         [(b.quantity, b.pack_type, b.status) for b in result] == [(5, "史诗", "confirmed")])
+    for label, quantity, reward in (("里程碑组合包", 1, single), ("活动组合包", 5, batch)):
+        save = Mock()
+        counter = PackCounter(load_packs_config(), save)
+        counter.observe(Screen("chooser", quantity, label), 0, "数量图")
+        if quantity > 1:
+            counter.observe(Screen("chooser", quantity, label, holding=True), .1, "长按图")
+        counter.observe(animation, .2)
+        counter.observe(reward, .5)
+        item = counter.observe(reward, .7, "奖励图")
+        counter.finish()
+        out[f"选择页只读到{label}时保留数量和两张凭证，箱型待核对"] = (
+            item is not None and (item.quantity, item.pack_type, item.status) == (quantity, UNKNOWN, "pending")
+            and item.reason == "已核对开启数量，但未识别出箱型，请核对箱型。"
+            and save.call_count == 1 and save.call_args.args == (item, "奖励图", "数量图"))
     event = "哥斯拉"
     result = replay(Screen("chooser", 2, event), Screen("chooser", None, UNKNOWN, holding=True),
                     animation, batch, batch)
@@ -245,7 +259,63 @@ def single_rearm_checks(out):
         counter.finish()
         out[f"跨箱型连开 {before}{before_label} → {gap}秒 → {after}{after_label}，共 {expected} 批"] = (
             [(item.quantity, item.pack_type, item.status) for item in saved]
-            == [(1, "史诗", "confirmed")] + [(1, UNKNOWN, "pending")] * (expected - 1))
+            == [(1, "史诗", "confirmed")] + [(1, "史诗", "confirmed")] * (expected - 1))
+
+    def run_single_chain(first_screen, *next_screens, selection=None):
+        batches = []
+        counter = PackCounter(load_packs_config())
+        tick = 0.0
+        if selection is not None:
+            counter.observe(selection, tick)
+            counter.observe(animation, tick + .1)
+            tick += .5
+        for index, screen in enumerate((first_screen, *next_screens)):
+            if index:
+                counter.observe(animation, tick)
+                counter.observe(animation, tick + 3.0)
+                tick += 3.5
+            for offset in (0, .2):
+                if item := counter.observe(screen, tick + offset):
+                    batches.append(item)
+            tick += .5
+        return batches
+
+    for before, after, gap in ((1, 1, 3), (2, 1, 6), (4, 1, 18), (12, 1, 6)):
+        first = Screen("single", remaining=before, single_label="恶灵组合包")
+        second = Screen("single", remaining=after, single_label="动力小子组合包")
+        saved = []
+        counter = PackCounter(load_packs_config(), lambda item, *_: saved.append(item))
+        for tick, screen in ((0, Screen("chooser", 1, pack_storage.THEME)), (.1, animation),
+                             (.5, first), (.7, first), (1, animation)):
+            counter.observe(screen, tick)
+        fast = counter.observe(second, 1 + gap)
+        returned = counter.observe(second, 1.2 + gap)
+        remaining = counter.latched_remaining
+        counter.finish()
+        out[f"恶灵 {before} → 动力小子 {after}，相隔 {gap} 秒，换池等两帧且不核账"] = (
+            fast is None and returned is not None and counter.last_reconciled is None
+            and remaining == after
+            and [(b.quantity, b.pack_type, b.status) for b in saved] == [(1, pack_storage.THEME, "confirmed")] * 2)
+
+    epic_button = Screen("single", remaining=1, single_label="史诗级组合包")
+    rare_22 = Screen("single", remaining=22, single_label="APEX组合包")
+    rare_21 = Screen("single", remaining=21, single_label="APEX组合包")
+    result = run_single_chain(
+        epic_button, rare_22, rare_21, selection=Screen("chooser", 1, "传说"))
+    out["选择传说后按史诗、稀有按钮三连开，三批依次按开箱前箱型确认"] = (
+        [(item.quantity, item.pack_type, item.status) for item in result]
+        == [(1, "传说", "confirmed"), (1, "史诗", "confirmed"), (1, "稀有", "confirmed")])
+
+    result = run_single_chain(epic_button, rare_22, rare_21)
+    out["冷命中首包待核对，后续两包按各自上一页按钮箱型确认"] = (
+        [(item.quantity, item.pack_type, item.status) for item in result]
+        == [(1, UNKNOWN, "pending"), (1, "史诗", "confirmed"), (1, "稀有", "confirmed")])
+
+    milestone = Screen("single", remaining=1, single_label="里程碑组合包")
+    result = run_single_chain(milestone, rare_22)
+    out["里程碑泛称按钮连开不自动归类或计入保底"] = (
+        [(item.quantity, item.pack_type, item.status) for item in result]
+        == [(1, UNKNOWN, "pending"), (1, UNKNOWN, "pending")])
 
     def replay_labels(returned):
         saved = []
@@ -260,7 +330,7 @@ def single_rearm_checks(out):
         return [(item.quantity, item.pack_type, item.status) for item in saved]
 
     one_batch = [(1, "史诗", "confirmed")]
-    two_batches = [*one_batch, (1, UNKNOWN, "pending")]
+    two_batches = [*one_batch, (1, "史诗", "confirmed")]
     out["返回首帧箱名错字、第二帧恢复时不把同一包重复记账"] = replay_labels((
         Screen("single", remaining=1, single_label="史诗极组合包"),
         Screen("single", remaining=1, single_label="史诗级组合包"),
@@ -277,6 +347,46 @@ def single_rearm_checks(out):
         Screen("single", remaining=22, single_label="APEX组合包"),
     )) == two_batches
 
+    result = replay_labels((
+        Screen("single", remaining=1, single_label="史诗级组合包"),
+        Screen("single", remaining=1, single_label="史诗级组合包"),
+    ))
+    out["同库存遮挡六秒后返回同一单包页不重复记账"] = result == one_batch
+
+    counter = PackCounter(load_packs_config())
+    first = Screen("single", remaining=1, single_label="史诗级组合包")
+    counter.observe(first, 0)
+    cold = counter.observe(first, .2)
+    counter.finish()
+    after_lobby = counter.observe(rare_22, 4.0)
+    after_lobby = counter.observe(rare_22, 4.2) or after_lobby
+    out["返回大厅后再冷命中，不串用旧的连开按钮箱名"] = (
+        cold is not None and cold.pack_type == UNKNOWN and cold.status == "pending"
+        and after_lobby is not None and after_lobby.pack_type == UNKNOWN
+        and after_lobby.status == "pending")
+
+    cfg = load_packs_config()
+    counter = PackCounter(cfg)
+    counter.observe(Screen("single", remaining=5, single_label="APEX组合包"), 0.0)
+    counter.observe(Screen("single", remaining=5, single_label="APEX组合包"), 0.16)
+    counter.observe(Screen("other"), 1.0)
+    during_chain = counter.interval
+    counter.observe(Screen("other"), 8.0)
+    mid_chain = counter.interval
+    counter.observe(Screen("other"), 1.0 + cfg["counter"]["single_chain_window"] + .5)
+    after_timeout = counter.interval
+    resumed_at = 2.0 + cfg["counter"]["single_chain_window"]
+    counter.observe(Screen("single", remaining=4, single_label="APEX组合包"), resumed_at)
+    counter.observe(Screen("single", remaining=4, single_label="APEX组合包"), resumed_at + .16)
+    counter.observe(Screen("other"), resumed_at + 1.0)
+    before_outside = counter.interval
+    counter.observe(Screen("outside"), resumed_at + 1.5)
+    after_outside_iv = counter.interval
+    out["单包连开动画窗口内保持 0.16 秒高频，超时或回大厅立即退回空闲频率"] = (
+        during_chain == mid_chain == before_outside == cfg["reward_interval"]
+        and after_timeout == after_outside_iv == cfg["probe_interval"])
+
+
     cfg = load_packs_config()
     counter = PackCounter(cfg)
     for tick, screen in ((0, Screen("chooser", 1, "史诗")), (.1, animation), (.5, single), (.7, single), (1, animation)):
@@ -285,6 +395,152 @@ def single_rearm_checks(out):
     counter.observe(animation, 2 + cfg["counter"]["match_window"])
     out["单包奖励页之后等下一包时照样快看，过了配对时限才放慢"] = (
         waiting == cfg["reward_interval"] and counter.interval == cfg["probe_interval"])
+
+
+def single_bundle_checks(out):
+    cfg = load_packs_config()
+    animation = Screen("other")
+    rare = "APEX组合包"
+
+    def armed_counter(remaining):
+        saved = []
+
+        def save(batch, reward_frame, quantity_frame):
+            saved.append((batch, reward_frame, quantity_frame))
+            return len(saved)
+
+        counter = PackCounter(cfg, save)
+        first = Screen("single", remaining=remaining, single_label=rare)
+        counter.observe(Screen("chooser", 1, "稀有"), 0.0, "数量图")
+        counter.observe(animation, .1)
+        counter.observe(first, .5, "锚点奖励")
+        counter.observe(first, .7, "锚点奖励")
+        counter.observe(first, 1.3, "锚点奖励")
+        saved.clear()
+        return counter, saved
+
+    counter, saved = armed_counter(51)
+    sequence = (
+        (2.0, animation, None),
+        (7.0, Screen("single", remaining=50, single_label=rare), "奖励-50"),
+        (7.2, animation, None),
+        (12.2, Screen("single", remaining=49, single_label=rare), "奖励-49"),
+        (12.4, animation, None),
+        (17.4, Screen("single", remaining=48, single_label=rare), "奖励-48"),
+        (17.6, animation, None),
+        (22.6, Screen("single", single_label=rare), "奖励-47-漏数字"),
+        (22.8, animation, None),
+        (28.8, Screen("single", remaining=46, single_label=rare), "奖励-46-a"),
+        (28.96, Screen("single", remaining=46, single_label=rare), "奖励-46-b"),
+        (29.2, animation, None),
+        (34.2, Screen("single", remaining=45, single_label=rare), "奖励-45"),
+    )
+    returned = []
+    for tick, screen, frame in sequence:
+        if batch := counter.observe(screen, tick, frame):
+            returned.append(batch)
+    counter.finish()
+    batches = [item[0] for item in saved]
+    out["6 包快速连开含单帧确认与漏页核账，共记 6 包且不重复、不待核对"] = (
+        sum(batch.quantity or 0 for batch in batches) == 6
+        and len(batches) == 6 and all(batch.status == "confirmed" for batch in batches)
+        and len(returned) == 5)
+    out["单帧 48 保留真实奖励图，漏掉的 47 以无截图核账批次排在 46 当前包之前"] = (
+        any(batch.quantity == 1 and frame == "奖励-48" for batch, frame, _ in saved)
+        and [(batch.quantity, frame) for batch, frame, _ in saved[3:5]]
+        == [(1, None), (1, "奖励-46-b")])
+
+    for before, after, gap, expected_extra in ((54, 51, 23.0, 2), (2, 0, 16.0, 1)):
+        counter, saved = armed_counter(before)
+        counter.observe(animation, 2.0)
+        current = Screen("single", remaining=after, single_label=rare)
+        counter.observe(current, 2.0 + gap, f"奖励-{after}-a")
+        batch = counter.observe(current, 2.16 + gap, f"奖励-{after}-b")
+        stopped_at_zero = not counter.chaining_single and counter.interval == cfg["probe_interval"]
+        counter.finish()
+        out[f"库存 {before}→{after} 在物理窗口内补 {expected_extra} 包并确认当前包"] = (
+            batch is not None and sum(item[0].quantity for item in saved) == expected_extra + 1
+            and saved[0][0].quantity == expected_extra and saved[0][1:] == (None, None)
+            and all(item[0].status == "confirmed" for item in saved)
+            and counter.last_reconciled == saved[0][0])
+        if after == 0:
+            out["库存核账落到 0 后立即退出单包连开高频"] = stopped_at_zero
+
+    counter, saved = armed_counter(49)
+    counter.observe(animation, 2.0)
+    bad = Screen("single", remaining=40, single_label=rare)
+    counter.observe(bad, 9.0, "异常-40-a")
+    counter.observe(bad, 9.16, "异常-40-b")
+    clean_anchor = counter.latched_remaining == 49 and not saved
+    counter.observe(animation, 9.3)
+    real = counter.observe(Screen("single", remaining=48, single_label=rare), 14.3, "真实-48")
+    final_remaining = counter.latched_remaining
+    counter.finish()
+    out["7 秒内 49→40 被物理下界拒绝且不毒化锚点，随后真实 48 正常确认"] = (
+        clean_anchor and real is not None and real.quantity == 1 and real.status == "confirmed"
+        and len(saved) == 1 and saved[0][1] == "真实-48" and final_remaining == 48)
+
+    counter, saved = armed_counter(54)
+    counter.observe(animation, 2.0)
+    late = Screen("single", remaining=51, single_label=rare)
+    counter.observe(late, 42.0, "晚-51-a")
+    counter.observe(late, 42.16, "晚-51-b")
+    counter.finish()
+    extra, current = (item[0] for item in saved)
+    out["核账跨度超过逐包合理上界时补齐批次降为待核对，不计入自动保底"] = (
+        (extra.quantity, extra.status, current.quantity, current.status) == (2, "pending", 1, "confirmed")
+        and "可能漏记 2 包" in extra.reason)
+
+    counter, saved = armed_counter(5)
+    counter.observe(animation, 2.0)
+    changed = Screen("single", remaining=2, single_label="APEX组合包")
+    # 把锚点改成另一种明确箱型，验证跨箱型只记当前看到的一包。
+    counter.latched_label = "史诗级组合包"
+    counter.observe(changed, 8.0, "跨型-a")
+    counter.observe(changed, 8.16, "跨型-b")
+    counter.finish()
+    out["5 史诗切到 2 稀有不按库存差值补账"] = (
+        len(saved) == 1 and saved[0][0].quantity == 1 and counter.last_reconciled is None)
+
+    counter, saved = armed_counter(49)
+    counter.observe(animation, 2.0)
+    fast = Screen("single", remaining=48, single_label=rare)
+    first = counter.observe(fast, 7.0, "快速-48")
+    repeats = [counter.observe(fast, tick, f"停留-{tick}") for tick in (7.16, 7.32, 7.48)]
+    shiny = counter.observe(Screen("single", remaining=48, single_label=rare, heirloom=True), 7.5, "迟到碎片")
+    counter.finish()
+    out["单帧强确认后停留不重复记账，迟到碎片仍回填同一批"] = (
+        first is not None and all(item is None for item in (*repeats, shiny)) and len(saved) == 1
+        and saved[0][0].heirloom and saved[0][1] == "迟到碎片")
+
+
+def single_hint_checks(out):
+    detector = PackScreenDetector(None)
+    frame = BLACK.copy()
+    anchor = (900, 1100, 500, 180)
+
+    discovered = False
+
+    def discover(_frame, **_kwargs):
+        nonlocal discovered
+        if discovered:
+            return Screen("other")
+        discovered = True
+        detector.last_discovered_rois["pack_single_anchor"] = anchor
+        return Screen("single")
+
+    with patch.object(detector, "_read_standard", side_effect=discover) as standard, \
+         patch.object(detector, "_saved_single", return_value=True) as saved_single, \
+         patch.object(detector, "_single_caption", return_value="APEX组合包"), \
+         patch.object(detector, "_single_remaining", return_value=48):
+        first = detector.read(frame)
+        hinted = detector.read(frame, single_hint=True)
+        smaller = detector.read(frame[::2, ::2], single_hint=True)
+    out["single_hint 用最近单包锚点直接命中并跳过全屏标准搜索"] = (
+        first.page == hinted.page == "single" and standard.call_count == 2 and saved_single.call_count == 1)
+    out["画面分辨率变化时清空最近单包锚点并回落标准识别"] = (
+        smaller.page == "other" and detector._last_frame_size == (1280, 720)
+        and detector._last_single_anchor is None)
 
 
 def watcher_checks(out, folder):
@@ -302,6 +558,12 @@ def watcher_checks(out, folder):
             out["对局、结算、赛季录入、已认出大厅时不进入开箱识别"] = read.call_count == 0 and not watcher.active
         watcher.update(BLACK, now)
         out["记录程序的开箱观察器不在空白画面加载 OCR"] = engine.loads == 0
+
+        watcher.counter._chaining_single = True
+        with patch.object(watcher.detector, "read", return_value=Screen("other")) as hinted_read:
+            watcher.update(frame, now)
+        out["观察器在单包连开态向视觉检测传入 single_hint"] = (
+            hinted_read.call_args.kwargs == {"single_hint": True})
 
         with patch.object(watcher.detector, "read", side_effect=(Screen("chooser", 1, "稀有"),
                           Screen("other"), Screen("single"), Screen("single"), Screen("single", heirloom=True),
@@ -357,12 +619,53 @@ def watcher_checks(out, folder):
             and pack_log_text.count("开出传家宝碎片，保底进度已重置") == 1
             and not logs)
 
+    reconcile_log = folder / "reconcile-packs.log"
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=folder, log_path=reconcile_log)
+        watcher.receipt_info = now, "测试账号", None
+        watcher._save(Batch(now.timestamp(), 2, "稀有", "强闭环", "single"), None, None)
+        watcher._save(Batch(now.timestamp(), 2, "稀有", "弱闭环", "single", pending=True), None, None)
+        rows = conn.execute("SELECT quantity, status FROM pack_batches ORDER BY batch_id").fetchall()
+    reconcile_text = reconcile_log.read_text(encoding="utf-8")
+    out["单包核账多包记录按确认状态写清数量、状态与无截图凭证"] = (
+        [tuple(row) for row in rows] == [(2, "confirmed"), (2, "pending")]
+        and "已记账：+2 稀有（单包，已确认，凭证：无截图）" in reconcile_text
+        and "待核对：+2 稀有（单包）— 弱闭环（凭证：无截图）" in reconcile_text)
+
+    with closing(storage.connect(":memory:")) as conn:
+        watcher = PackWatcher(None, conn, Mock(), folder=folder, log_path=reconcile_log)
+        first = Screen("single", remaining=5, single_label="APEX组合包")
+        last = Screen("single", remaining=2, single_label="APEX组合包")
+        pages = (Screen("chooser", 1, "稀有"), Screen("other"), first, first, Screen("other"), last, last)
+        with patch.object(watcher.detector, "read", side_effect=pages):
+            for tick in (0, .1, .5, .7, 1, 19, 19.2):
+                watcher.update(frame, now + timedelta(seconds=tick), player_name="测试账号", account_id=101, tick=tick)
+        insert = pack_storage.insert_pack_batch
+
+        def fail_current(conn, quantity, *args, **kwargs):
+            if quantity == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return insert(conn, quantity, *args, **kwargs)
+
+        with patch.object(pack_storage, "insert_pack_batch", side_effect=fail_current):
+            watcher.finish(now + timedelta(seconds=20))
+        retry = watcher.receipt_info == (now + timedelta(seconds=19.2), "测试账号", 101)
+        watcher.finish(now + timedelta(seconds=21))
+        rows = conn.execute(
+            "SELECT quantity, recorded_at, player_name, account_id FROM pack_batches ORDER BY batch_id"
+        ).fetchall()
+        out["库存补记与当前包共用账号和时间，当前包重试不重复补记且提交后清空账号"] = (
+            retry and watcher.receipt_info is None and len(rows) == 3
+            and [tuple(row) for row in rows[1:]] == [
+                (n, "2026-12-02 20:00:19", "测试账号", 101) for n in (2, 1)]
+            and "库存核账：" in reconcile_log.read_text(encoding="utf-8"))
+
     screens = {"选择": Screen("chooser", 1, "稀有"), "动画": Screen("other"), "奖励": Screen("single")}
     for heirloom in (False, True):
         screens["奖励"] = Screen("single", heirloom=heirloom)
         log_path = paths.LOG_DIR / "packs.log"
         log_path.unlink(missing_ok=True)
-        with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]):
+        with patch.object(PackScreenDetector, "read", side_effect=lambda _, **kw: screens[FakeCamera.showing]):
             _, sleeps, log = run_collect(["选择", "动画", "奖励", "奖励"], lambda _: BLACK)
         with closing(storage.connect(fake_game.last_db)) as conn:
             row = pack_storage.get_pack_batch(conn, 1)
@@ -374,7 +677,7 @@ def watcher_checks(out, folder):
             and pack_log.count("开出传家宝碎片，保底进度已重置") == int(heirloom)
             and not any(word in line for line in log for word in ("开箱", "传家宝", "已记账", "奖励页")))
 
-    with patch.object(PackScreenDetector, "read", side_effect=lambda _: screens[FakeCamera.showing]) as read:
+    with patch.object(PackScreenDetector, "read", side_effect=lambda _, **kw: screens[FakeCamera.showing]) as read:
         run_collect(["选择", "动画", "奖励", "缓存"], lambda name: None if name == "缓存" else BLACK)
     with closing(storage.connect(fake_game.last_db)) as conn:
         out["沿用一次缓存奖励图不会满足两张新帧的核对条件"] = (
@@ -714,6 +1017,8 @@ def main():
     folder.mkdir()
     counter_checks(out)
     single_rearm_checks(out)
+    single_bundle_checks(out)
+    single_hint_checks(out)
     watcher_checks(out, folder)
     cold_reward_checks(out, folder)
     late_heirloom_checks(out, folder)
