@@ -32,7 +32,7 @@ from paths import DB_PATH
 
 log = logging.getLogger("evo")
 
-APP_VERSION = "0.8.8"
+APP_VERSION = "0.8.9"
 SCHEMA_VERSION = 12  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
 SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 降低多线程与子进程并发读写冲突
 
