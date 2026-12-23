@@ -156,7 +156,7 @@ def window_process_checks():
         with mock.patch.object(webview2, "available", lambda: has), \
              mock.patch.object(webview2, "ask", lambda: events.append("问") or answer), \
              mock.patch.object(webview2, "install_portable", lambda **_k: events.append("装") or installed), \
-             mock.patch.object(webview2, "tell_failed", lambda: events.append("说没装上")), \
+             mock.patch.object(webview2, "tell_failed", lambda detail="", **_k: events.append("说没装上")), \
              mock.patch.object(app_window, "run", lambda url, focus, **kw: events.append("开窗口") or run_kwargs.append(kw)):
             evo_app.window_process("http://127.0.0.1:5000/", None, q)
         messages = []
@@ -1229,12 +1229,293 @@ def suspend_and_settings_checks():
     }
 
 
+def download_feedback_and_error_checks():
+    """免安装下载失败原因透传、非置顶弹窗、一键打开下载页与切源/签名/滚动进度条契约。"""
+    import ctypes
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import zipfile
+    import webview2_dl
+
+    # 1. _message 禁用 MB_TOPMOST run_window 透传 detail 给 tell_failed 且点是打开微软下载页
+    msg_calls = []
+
+    def fake_msgbox(_hwnd, text, title, flags):
+        msg_calls.append((text, title, flags))
+        return webview2.IDYES
+
+    fake_user32 = SimpleNamespace(MessageBoxW=fake_msgbox)
+    with mock.patch.object(webview2, "ctypes", SimpleNamespace(windll=SimpleNamespace(user32=fake_user32))):
+        webview2._message("测试提示", webview2.MB_OK | webview2.MB_ICONWARNING)
+        opened_yes = []
+        sample_reason = "磁盘可用空间不足（需要约 1.6 GB，当前可用 200 MB），请清理空间后再试"
+        webview2.tell_failed(sample_reason, open_url=opened_yes.append)
+        opened_default = []
+        with mock.patch.object(webview2.webbrowser, "open", opened_default.append):
+            webview2.tell_failed()
+        long_reason = "网络错误\n" + ("超长细节" * 80)
+        webview2.tell_failed(long_reason, open_url=lambda _u: None)
+
+    no_calls = []
+
+    def fake_msgbox_no(_hwnd, text, title, flags):
+        no_calls.append((text, title, flags))
+        return 7
+
+    with mock.patch.object(webview2, "ctypes", SimpleNamespace(windll=SimpleNamespace(user32=SimpleNamespace(MessageBoxW=fake_msgbox_no)))):
+        opened_no = []
+        webview2.tell_failed("校验失败", open_url=opened_no.append)
+
+    forwarded_details = []
+    q_fail = queue.Queue()
+    with mock.patch.object(webview2, "available", lambda: False), \
+         mock.patch.object(webview2, "_inspect_details", lambda: ("missing", None, None, "未安装")), \
+         mock.patch.object(webview2, "ask", lambda: True), \
+         mock.patch.object(webview2, "install_portable", lambda **_k: (False, sample_reason, None)), \
+         mock.patch.object(webview2, "tell_failed", lambda detail="", **_k: forwarded_details.append(detail)):
+        webview2.run_window("http://127.0.0.1:5000/", None, q_fail)
+
+    no_topmost_ok = (
+        len(msg_calls) == 4
+        and all((flags & webview2.MB_TOPMOST) == 0 and (flags & webview2.MB_SETFOREGROUND) != 0 for _, _, flags in msg_calls)
+        and (msg_calls[1][2] & webview2.MB_YESNO) == webview2.MB_YESNO
+        and (msg_calls[1][2] & webview2.MB_ICONWARNING) == webview2.MB_ICONWARNING
+    )
+    detail_and_open_ok = (
+        sample_reason in msg_calls[1][0]
+        and webview2.DOWNLOAD_PAGE in msg_calls[1][0]
+        and opened_yes == [webview2.DOWNLOAD_PAGE]
+        and opened_default == [webview2.DOWNLOAD_PAGE]
+        and msg_calls[2][0] == webview2.FAILED_TEXT
+        and "\n" not in msg_calls[3][0].split("失败原因：", 1)[1].split("\n", 1)[0]
+        and "…" in msg_calls[3][0].split("失败原因：", 1)[1].split("\n", 1)[0]
+        and opened_no == []
+        and forwarded_details == [sample_reason]
+        and not any(ch in (webview2.ASK_TEXT + webview2.FAILED_TEXT) for ch in "()（）")
+    )
+
+    # 2. 双源切源上报 switch 与签名阶段上报 signature 并验证进度窗 PBS_MARQUEE 状态机
+    root = Path(tempfile.mkdtemp(prefix="evo-wv2-fb-"))
+    try:
+        good_zip = root / "good.zip"
+        with zipfile.ZipFile(good_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("159.0.4402.70/msedgewebview2.exe", b"MZ" + b"A" * 1024)
+        good_bytes = good_zip.read_bytes()
+        good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_HEAD(self):
+                if self.path == "/good.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(good_bytes)))
+                    self.end_headers()
+                    return
+                self.send_response(500)
+                self.end_headers()
+
+            def do_GET(self):
+                if self.path == "/good.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(good_bytes)))
+                    self.end_headers()
+                    self.wfile.write(good_bytes)
+                    return
+                self.send_response(500)
+                self.end_headers()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            exe_dir, data_dir = root / "exe", root / "data"
+            exe_dir.mkdir()
+            data_dir.mkdir()
+            recorded_phases = []
+            sig_targets = []
+            manifest = {
+                "version": "159.0.4402.70",
+                "sources": [
+                    {"kind": "zip", "url": f"{base_url}/fail.zip", "sha256": good_sha, "size": len(good_bytes)},
+                    {"kind": "zip", "url": f"{base_url}/good.zip", "sha256": good_sha, "size": len(good_bytes)},
+                ],
+            }
+            with mock.patch.object(webview2_dl, "verify_runtime_signature", lambda path: sig_targets.append(Path(path).name)):
+                ok_dl, _, _ = webview2_dl.download_and_install(
+                    manifest=manifest, exe_dir=exe_dir, data_dir=data_dir,
+                    allowed_hosts=None, workers=1, progress=False,
+                    on_progress=lambda phase, *_a: recorded_phases.append(phase),
+                    verify_signature=True,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    phase_order_ok = (
+        ok_dl
+        and sig_targets == ["msedgewebview2.exe"]
+        and "switch" in recorded_phases
+        and "signature" in recorded_phases
+        and recorded_phases.index("switch") < recorded_phases.index("verify") < recorded_phases.index("extract") < recorded_phases.index("signature")
+        and webview2_dl._format_progress_text("switch", 0, 0, 0.0) == "当前线路不可用或较慢，正在切换备用下载源…"
+        and webview2_dl._format_progress_text("signature", 1, 1, 0.0) == "正在校验组件数字签名，请稍候…"
+    )
+
+    # 模拟 Win32 控件与消息循环 验证 _run_with_progress_dialog 的 PBS_MARQUEE 与 PBM_SETMARQUEE 切换状态机
+    class _FakeFn:
+        def __init__(self, fn):
+            self._fn = fn
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self._fn(*args)
+
+    msg_q = queue.Queue()
+    step_done = threading.Event()
+    created_windows = []
+    bar_msgs = []
+    label_texts = []
+    wnd_proc_holder = {}
+    destroyed = {"value": False}
+    hwnd_main, hwnd_label, hwnd_bar, hwnd_btn = 100, 101, 102, 103
+
+    def fake_register(wc_ptr):
+        wnd_proc_holder["fn"] = wc_ptr._obj.lpfnWndProc
+        return 1
+
+    def fake_create(ex_style, cls_name, text, style, *_rest):
+        created_windows.append((cls_name, ex_style, style, text))
+        if cls_name == "STATIC":
+            return hwnd_label
+        if cls_name == "msctls_progress32":
+            return hwnd_bar
+        if cls_name == "BUTTON":
+            return hwnd_btn
+        return hwnd_main
+
+    def fake_send(hwnd, msg, wparam, lparam):
+        if hwnd == hwnd_bar:
+            bar_msgs.append((msg, int(wparam), int(lparam)))
+        return 0
+
+    def fake_post(hwnd, msg, wparam, lparam):
+        msg_q.put((hwnd, msg, wparam, lparam))
+        return 1
+
+    def fake_get_msg(msg_ptr, _hwnd, _min, _max):
+        item = msg_q.get(timeout=5)
+        if item is None:
+            return 0
+        m = msg_ptr._obj
+        m.hwnd, m.message, m.wParam, m.lParam = item
+        return 1
+
+    def fake_dispatch(msg_ptr):
+        m = msg_ptr._obj
+        wnd_proc_holder["fn"](m.hwnd, m.message, m.wParam, m.lParam)
+        if m.message in (0x8001, 0x0111):
+            step_done.set()
+        return 0
+
+    def fake_destroy(hwnd):
+        if not destroyed["value"]:
+            destroyed["value"] = True
+            wnd_proc_holder["fn"](hwnd, 0x0002, 0, 0)
+        return 1
+
+    fake_user32_dl = SimpleNamespace(
+        RegisterClassExW=_FakeFn(fake_register),
+        UnregisterClassW=_FakeFn(lambda *_a: 1),
+        CreateWindowExW=_FakeFn(fake_create),
+        DefWindowProcW=_FakeFn(lambda *_a: 0),
+        SendMessageW=_FakeFn(fake_send),
+        PostMessageW=_FakeFn(fake_post),
+        SetWindowTextW=_FakeFn(lambda _h, txt: label_texts.append(txt) or 1),
+        EnableWindow=_FakeFn(lambda *_a: 1),
+        ShowWindow=_FakeFn(lambda *_a: 1),
+        UpdateWindow=_FakeFn(lambda *_a: 1),
+        IsWindow=_FakeFn(lambda _h: 0 if destroyed["value"] else 1),
+        DestroyWindow=_FakeFn(fake_destroy),
+        PostQuitMessage=_FakeFn(lambda _c: msg_q.put(None)),
+        GetMessageW=_FakeFn(fake_get_msg),
+        TranslateMessage=_FakeFn(lambda *_a: 1),
+        DispatchMessageW=_FakeFn(fake_dispatch),
+        SystemParametersInfoW=_FakeFn(lambda *_a: 1),
+        LoadCursorW=_FakeFn(lambda *_a: 1),
+    )
+    fake_gdi32 = SimpleNamespace(GetStockObject=_FakeFn(lambda *_a: 1))
+    fake_kernel32 = SimpleNamespace(GetModuleHandleW=_FakeFn(lambda *_a: 1))
+    fake_comctl32 = SimpleNamespace(InitCommonControlsEx=_FakeFn(lambda *_a: 1))
+    dll_map = {"user32": fake_user32_dl, "gdi32": fake_gdi32, "kernel32": fake_kernel32, "comctl32": fake_comctl32}
+
+    def dialog_worker(on_progress, cancel_ev):
+        for args in (
+            ("download", 50, 100, 1024 * 1024),
+            ("switch", 0, 0, 0.0),
+            ("download", 25, 100, 2 * 1024 * 1024),
+            ("download", 10, 0, 1024 * 1024),
+            ("download", 80, 100, 2 * 1024 * 1024),
+            ("verify", 100, 100, 0.0),
+            ("extract", 1, 1, 0.0),
+            ("signature", 1, 1, 0.0),
+        ):
+            step_done.clear()
+            on_progress(*args)
+            step_done.wait(timeout=2)
+        step_done.clear()
+        fake_post(hwnd_main, 0x0111, 2, 0)
+        step_done.wait(timeout=2)
+        return True, f"cancelled={cancel_ev.is_set()}", None
+
+    with mock.patch.object(webview2_dl.os, "name", "nt"), \
+         mock.patch.object(ctypes, "WinDLL", side_effect=lambda name, **_k: dll_map[name]):
+        dlg_ok, dlg_detail, _ = webview2_dl._run_with_progress_dialog(dialog_worker)
+
+    bar_created = next((item for item in created_windows if item[0] == "msctls_progress32"), None)
+    bar_style_ok = bar_created is not None and (bar_created[2] & 0x08) == 0x08
+    pbm_setpos = 0x0402
+    pbm_setmarquee = 0x040A
+    relevant_msgs = [(m, wp) for m, wp, _lp in bar_msgs if m in (pbm_setpos, pbm_setmarquee)]
+    marquee_seq_ok = (
+        dlg_ok
+        and dlg_detail == "cancelled=True"
+        and bar_style_ok
+        and relevant_msgs == [
+            (pbm_setpos, 500),
+            (pbm_setmarquee, 1),
+            (pbm_setmarquee, 0),
+            (pbm_setpos, 250),
+            (pbm_setmarquee, 1),
+            (pbm_setmarquee, 0),
+            (pbm_setpos, 800),
+            (pbm_setmarquee, 1),
+            (pbm_setmarquee, 0),
+        ]
+        and "当前线路不可用或较慢，正在切换备用下载源…" in label_texts
+        and "正在校验组件完整性…" in label_texts
+        and "正在解压免安装 WebView2 组件，请稍候…" in label_texts
+        and "正在校验组件数字签名，请稍候…" in label_texts
+    )
+
+    return {
+        "免安装下载失败透传中文原因、禁用弹窗强置顶并支持点是打开微软下载页": no_topmost_ok and detail_and_open_ok,
+        "双源切源与签名阶段上报中文文案并在不确定阶段启用原生滚动进度条": phase_order_ok and marquee_seq_ok,
+    }
+
+
 def main():
     print("WebView2 检查：没有时问要不要装，不装就用浏览器，不用 IE 内核")
     checks = {}
     for part in (detect_checks, install_checks, window_process_checks, tray_checks, panel_port_checks,
                  renderer_checks, mime_checks, unblock_checks, blackscreen_and_shell_checks,
-                 portable_download_checks, suspend_and_settings_checks):
+                 portable_download_checks, suspend_and_settings_checks, download_feedback_and_error_checks):
         checks.update(part())
     return report(checks)
 
