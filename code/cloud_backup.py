@@ -23,6 +23,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tarfile
 import tempfile
@@ -53,6 +54,8 @@ CHECK_EVERY = 30 * 60
 EVERY_HOURS = 3
 MAX_ARCHIVE = 50 * 1024 * 1024                   # 同服务器的 MAX_BACKUP
 UPLOAD_TIMEOUT = 120
+_stamp_lock = threading.Lock()  # 保护空闲指纹缓存 仅做纯内存字典读写
+_idle_stamps = {}  # 账户编号与规范化库路径到上次确认无变更时的指纹
 
 
 def _extras(db_path):
@@ -63,6 +66,44 @@ def _extras(db_path):
             "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
+def _extras_bytes(db_path):
+    return json.dumps(_extras(db_path), ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _stamp_key(db_path):
+    """规范化库路径作为空闲指纹缓存键 支持多账户独立库隔离"""
+    try:
+        resolved = str(Path(db_path).resolve())
+    except OSError:
+        resolved = str(db_path)
+    return os.path.normcase(resolved)
+
+
+def _idle_fingerprint(db_path, acct_id, before_hash, db_stamp=None):
+    """不打开 SQLite 连接组合库文件状态与 extras 摘要和上次哈希 任一缺失返回 None fail-closed"""
+    if not before_hash:
+        return None
+    if db_stamp is None:
+        db_stamp = game_accounts.path_change_stamp(db_path)
+    if db_stamp is None:
+        return None
+    extras_digest = hashlib.sha256(_extras_bytes(db_path)).hexdigest()
+    return (db_stamp, extras_digest, acct_id, before_hash)
+
+
+def _record_idle_stamp(cache_key, db_path, acct_id, expected_hash, pre_db_stamp, expected_extras_digest):
+    """仅当快照或上传期间库文件与 extras 均未变化时写回缓存 否则清除防掩盖并发写入"""
+    post_db_stamp = game_accounts.path_change_stamp(db_path)
+    if pre_db_stamp is not None and post_db_stamp == pre_db_stamp:
+        post_stamp = _idle_fingerprint(db_path, acct_id, expected_hash, db_stamp=post_db_stamp)
+        if post_stamp is not None and post_stamp[1] == expected_extras_digest:
+            with _stamp_lock:
+                _idle_stamps[cache_key] = post_stamp
+            return
+    with _stamp_lock:
+        _idle_stamps.pop(cache_key, None)
+
+
 def _resolve_db(db_path, account_id=None):
     if db_path is not None:
         return Path(db_path)
@@ -71,8 +112,8 @@ def _resolve_db(db_path, account_id=None):
     return account_store.active_db()
 
 
-def make_archive(db_path=None):
-    """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+def _prepare_snapshot(db_path):
+    """复制并清理本地归属元数据后计算内容摘要 返回原始库字节、extras 字节与元信息字典"""
     db_path = _resolve_db(db_path)
     storage.connect(db_path).close()
     with tempfile.TemporaryDirectory(prefix="evo-backup-") as folder:
@@ -88,13 +129,18 @@ def make_archive(db_path=None):
             check.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")
             check.commit()
             check.execute("VACUUM")
-            matches, last = check.execute("SELECT COUNT(*), MAX(COALESCE(ended_at, started_at)) FROM matches").fetchone()
+            matches, last_at = check.execute("SELECT COUNT(*), MAX(COALESCE(ended_at, started_at)) FROM matches").fetchone()
             schema = check.execute("PRAGMA user_version").fetchone()[0]
         finally:
             check.close()
         raw = copy.read_bytes()
-    extras = json.dumps(_extras(db_path), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    extras = _extras_bytes(db_path)
     digest = hashlib.sha256(raw + b"\0" + extras).hexdigest()
+    return raw, extras, {"hash": digest, "matches": matches or 0, "last": last_at or "", "schema": schema}
+
+
+def _compress_snapshot(raw, extras):
+    """将数据库快照与 extras 打包为确定性 tar.gz 字节"""
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w") as tar:
@@ -102,7 +148,13 @@ def make_archive(db_path=None):
                 info = tarfile.TarInfo(name)
                 info.size, info.mtime = len(data), 0
                 tar.addfile(info, io.BytesIO(data))
-    return buffer.getvalue(), {"hash": digest, "matches": matches or 0, "last": last or "", "schema": schema}
+    return buffer.getvalue()
+
+
+def make_archive(db_path=None):
+    """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+    raw, extras, info = _prepare_snapshot(db_path)
+    return _compress_snapshot(raw, extras), info
 
 
 def last(account_id=None):
@@ -149,6 +201,12 @@ def clear_last(account_id=None):
             return data
 
         app_settings.update_value(LAST_BY_ACCOUNT_KEY, _drop)
+    with _stamp_lock:
+        if account_id is None:
+            _idle_stamps.clear()
+        else:
+            for key in [k for k in _idle_stamps if k[0] == account_id]:
+                _idle_stamps.pop(key, None)
 
 
 def backup_now(force=False, db_path=None):
@@ -161,10 +219,23 @@ def backup_now(force=False, db_path=None):
     dev_id = account.device_id()
     db_path = _resolve_db(db_path, acct_id)
     account_store.assert_db_belongs_to(acct_id, db_path)
-    data, info = make_archive(db_path)
     before = last(acct_id)
-    if not force and before and before.get("hash") == info["hash"]:
-        return {"ok": True, "skipped": True, "matches": info["matches"], "size": len(data)}
+    before_hash = before.get("hash") if isinstance(before, dict) else None
+    cache_key = (acct_id, _stamp_key(db_path))
+    pre_db_stamp = game_accounts.path_change_stamp(db_path)
+    if not force and before_hash:
+        stamp = _idle_fingerprint(db_path, acct_id, before_hash, db_stamp=pre_db_stamp)
+        if stamp is not None:
+            with _stamp_lock:
+                hit = _idle_stamps.get(cache_key) == stamp
+            if hit:
+                return {"ok": True, "skipped": True, "matches": before.get("matches", 0), "size": before.get("size", 0)}
+    raw, extras, info = _prepare_snapshot(db_path)
+    extras_digest = hashlib.sha256(extras).hexdigest()
+    if not force and before_hash == info["hash"]:
+        _record_idle_stamp(cache_key, db_path, acct_id, before_hash, pre_db_stamp, extras_digest)
+        return {"ok": True, "skipped": True, "matches": info["matches"], "size": before.get("size", 0)}
+    data = _compress_snapshot(raw, extras)
     if len(data) > MAX_ARCHIVE:
         raise AccountError(account.ERRORS["too_big"], code="too_big")
     reply = account.call("PUT", "/v1/backup", data=data, timeout=UPLOAD_TIMEOUT, account_id=acct_id, headers={
@@ -173,6 +244,7 @@ def backup_now(force=False, db_path=None):
         "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"])})
     _save_last(acct_id, {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
                          "matches": info["matches"], "size": len(data), "day": reply.get("day")})
+    _record_idle_stamp(cache_key, db_path, acct_id, info["hash"], pre_db_stamp, extras_digest)
     return {"ok": True, "matches": info["matches"], "size": len(data)}
 
 
