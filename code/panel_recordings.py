@@ -123,6 +123,7 @@ DEFAULT_LIMIT_GB = 30  # 和 match_recording.DEFAULT_LIMIT_GB 一样（那个文
 
 # ---- 设置页"录像"一栏 ----
 ENABLED_KEY = "recording_enabled"  # 和 match_recording.SETTING 一样
+DUO_KEY = "recording_duo"
 CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHECK_VERSION, "encoders": OBS 列出的视频编码器,
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
@@ -334,6 +335,18 @@ def _thumb_url(rid, thumb_mtime):
     return f"{base}&t={thumb_mtime}" if thumb_mtime is not None else base
 
 
+def _duo_full(video, meta):
+    """只接收有 Evo 旁注的整局。旧版没有记录录制模式，不用今天的设置推断过去。"""
+    match = meta.get("match") if meta else None
+    obs = meta.get("obs") if meta else None
+    return (isinstance(match, dict) and meta.get("video") == video.name
+            and not (isinstance(obs, dict) and obs.get("stopped_early"))
+            and recorder.MONTH_DIR.fullmatch(video.parent.name) is not None
+            and "_未完成" not in video.stem and not recorder.CLIP_SUFFIX.search(video.stem)
+            and "highlight" not in meta and not meta.get("black") and not meta.get("outages")
+            and meta.get(highlights.MODE_KEY, "full") == "full" and match.get(highlights.MODE_KEY, "full") == "full")
+
+
 def load(video, *, video_stat=None, thumb_mtime=None):
     """一个录像的信息（字典）。"""
     st = video_stat if video_stat is not None else video.stat()
@@ -402,6 +415,7 @@ def load(video, *, video_stat=None, thumb_mtime=None):
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
         "protect_group": protect_group, "is_edit": is_edit,
+        "duo_full": _duo_full(video, meta),
         "thumb_mtime": thumb_mtime, "thumb_url": _thumb_url(rid, thumb_mtime),
         "clip": clip, "group": group,
     }
@@ -799,7 +813,7 @@ def _fast_account_context():
     return stamp, resolver, view.get("account_id"), iso
 
 
-def _video_visible_fast(path):
+def _video_visible_fast(path, *, allow_unowned=True):
     """单文件快速权限复核 供缩略图与视频流高频路由使用 未归属非外部录像放行便于 unowned 查看"""
     if path is None:
         return False
@@ -810,7 +824,7 @@ def _video_visible_fast(path):
     if foreign:
         return False
     if acct_id is None:
-        return True
+        return allow_unowned or target_id is None
     return target_id is None or acct_id == target_id
 
 
@@ -884,7 +898,7 @@ def page():
     limit = limit_gb()
     default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
-                           shortcut=shortcut,
+                           shortcut=shortcut, duo_enabled=not only_unowned and app_settings.get(DUO_KEY) is True,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
                            purge=_purge_plan(shown) if filtering(cond) else None,
@@ -1211,6 +1225,16 @@ def _jpg_mtime(video):
         return None
 
 
+@bp.get("/recordings/duo")
+def duo():
+    """独立复盘页按当前账号重新取候选，列表筛选仅用于返回。"""
+    if app_settings.get(DUO_KEY) is not True or request.args.get("unowned") == "1":
+        abort(404)
+    cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
+    candidates = [c for c in cards if c["duo_full"] and not c["only_clips"]]
+    return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args())
+
+
 @bp.route("/recordings/watch")
 def watch():
     video = resolve(request.args.get("v"))
@@ -1331,11 +1355,123 @@ def merge_clips():
     return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}", **list_args())})
 
 
+def _duo_file(rid, *, analyze=False):
+    """Range 与分析共用相同的整局、路径和当前账号检查。"""
+    if (app_settings.get(DUO_KEY) is not True
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or "")):
+        abort(404)
+    path = resolve(rid)
+    if (not path or path != folder().resolve() / f"{rid}.mp4"
+            or path.with_suffix(".json").is_symlink()):
+        abort(404)
+    if analyze:
+        if not paths.local_drive_absolute(path):
+            abort(404)
+        import recording_alignment_media as media
+
+        stamp = media.revision(path)
+    meta = highlights.read_meta(path)
+    if not _duo_full(path, meta) or not _video_visible_fast(path, allow_unowned=False):
+        abort(404)
+    if analyze:
+        if media.revision(path) != stamp:
+            abort(409)
+        return path, meta, stamp
+    return path
+
+
+class _DuoJob:
+    """面板只保留最近一项，不排队，不持久化音画特征。"""
+
+    def __init__(self, key, sources, ffmpeg):
+        self.key = key
+        self.id = secrets.token_hex(16)
+        self.cancel = threading.Event()
+        self.result = None
+        self.thread = threading.Thread(target=self._run, args=(sources, ffmpeg), name="duo-align", daemon=True)
+
+    def _run(self, sources, ffmpeg):
+        import recording_alignment_media as media
+
+        try:
+            a, b = (media.source(*item) for item in sources)
+            self.result = media.Analysis(ffmpeg, self.cancel).run(a, b, *self.key[-2:])
+        except media.AlignmentError as exc:
+            self.result = {"error": str(exc)}
+        except Exception:
+            # 不把 FFmpeg 命令、路径或旁注带到日志或页面。
+            self.result = {"error": "无法分析这两份录像，请检查文件或手动调整。"}
+
+
+_duo_lock = threading.Lock()
+_duo_job = None
+
+
+def stop_duo_alignment():
+    with _duo_lock:
+        job = _duo_job
+        if job:
+            job.cancel.set()
+    if job:
+        job.thread.join(timeout=2)
+
+
+atexit.register(stop_duo_alignment)
+
+
+@bp.post("/recordings/duo/align")
+def duo_align():
+    """POST 由面板统一验口令。开始和每次取结果时都复核两份录像。"""
+    global _duo_job
+    form = request.form
+    job_id = form.get("job")
+    if form.get("cancel") == "1":
+        with _duo_lock:
+            if _duo_job and job_id == _duo_job.id:
+                _duo_job.cancel.set()
+        return jsonify(cancelled=True)
+    start, length = form.get("start", type=float), form.get("length", type=float)
+    if (start is None or length is None or not 0 <= start < float("inf") or not 30 <= length <= 300
+            or form.get("a") == form.get("b")):
+        abort(400)
+    import recording_alignment_media as media
+
+    try:
+        sources = [_duo_file(form.get(side), analyze=True) for side in ("a", "b")]
+        if sources[0][0].samefile(sources[1][0]):
+            abort(400)
+    except (OSError, media.AlignmentError):
+        abort(404)
+    key = (db_path(), account_view()["account_id"], tuple((p, stamp) for p, _, stamp in sources), start, length)
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        return jsonify(error="找不到 FFmpeg，请手动调整。")
+    with _duo_lock:
+        job = _duo_job
+        if job_id:
+            if not job or job.id != job_id or job.key != key or job.cancel.is_set():
+                abort(409)
+            return jsonify(job.result or {"job": job.id})
+        if job and job.thread.is_alive():
+            return jsonify(error="上一项分析还未结束，请稍后重试。")
+        if job and job.key == key and not job.cancel.is_set() and job.result and "offset" in job.result:
+            return jsonify(job.result)
+        _duo_job = _DuoJob(key, sources, ffmpeg)
+        _duo_job.thread.start()
+        return jsonify(job=_duo_job.id)
+
+
 @bp.route("/recordings/video")
 def video():
-    path = resolve(request.args.get("v"))
-    if path is None or not _video_visible_fast(path):
-        abort(404)
+    rid = request.args.get("v")
+    if request.args.get("duo") == "1":
+        if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
+            abort(404)
+        path = _duo_file(rid)
+    else:
+        path = resolve(rid)
+        if path is None or not _video_visible_fast(path):
+            abort(404)
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
 
@@ -2121,7 +2257,7 @@ def settings_view():
                         "on": k in keep["events"]} for k in highlights.KEEP_EVENTS],
         },
         "shown": bool(ffmpeg) or enabled,  # 没带 ffmpeg（GitHub 上的源码没编过）：没开着就整栏不显示（开着时照样显示，能关掉）
-        "enabled": enabled, "blocked": blocked,
+        "enabled": enabled, "blocked": blocked, "duo": settings.get(DUO_KEY) is True,
         "encoder_pending": encoder_pending,
         "devices_pending": devices_pending,
         "mics_pending": mics_pending,
@@ -2430,6 +2566,15 @@ def toggle():
             return _done("toggle", "无法开启：" + (found.get("why") or "这台电脑上没有能用的显卡硬件编码器"), error=True)
     app_settings.set_value(ENABLED_KEY, on)
     return _done("toggle", "已开启" if on else "已关闭")
+
+
+@bp.post("/settings/recording/duo")
+def toggle_duo():
+    on = request.form.get("on") == "1"
+    app_settings.set_value(DUO_KEY, on)
+    if not on:
+        stop_duo_alignment()
+    return _done("duo", "已开启" if on else "已关闭")
 
 
 @bp.post("/settings/recording/recheck")
