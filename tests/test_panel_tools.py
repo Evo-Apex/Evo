@@ -22,6 +22,7 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -92,6 +93,7 @@ def checks():
         steam_nicknames._accounts(source) == {"1": '中文 "昵称"', "2": '中文 "昵称"', "3": "另一位"})
     with TemporaryDirectory() as directory:
         out.update(local_config_checks(client, Path(directory)))
+    out.update(apex_settings_frontend_checks())
 
     page = client.get("/tools/launch-options")
     html = page.get_data(as_text=True)
@@ -367,6 +369,338 @@ def link_checks(root):
         except ConfigError:
             ok = False
         out[f"本机配置：路径里有 Windows 短文件名（{Path(short).parent.name}）时照常读，不误判成链接"] = ok
+    return out
+
+
+def _run_apex_settings_node_contract(case_code):
+    node = shutil.which("node")
+    if not node:
+        return None, "未找到 node"
+    harness = r"""
+import assert from "node:assert/strict";
+
+function createHarness() {
+  const byId = new Map();
+  const named = new Map();
+  const listeners = (target) => {
+    const map = new Map();
+    target.addEventListener = (type, fn) => {
+      if (!map.has(type)) map.set(type, []);
+      map.get(type).push(fn);
+    };
+    target.dispatch = (type, event = {}) => {
+      const fns = map.get(type) || [];
+      return Promise.all(fns.map((fn) => fn(event)));
+    };
+  };
+  const makeEl = (tag, props = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      children: [],
+      dataset: {},
+      classList: { add() {}, remove() {} },
+      _value: "",
+      defaultValue: "",
+      textContent: "",
+      disabled: false,
+      options: [],
+      setAttribute() {},
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n && typeof n === "object") n.parentElement = this;
+          this.children.push(n);
+        }
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        this.options = [];
+        this.append(...nodes);
+      },
+      add(opt) { this.options.push(opt); },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.tagName === sel.toUpperCase()) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      get firstChild() {
+        return {
+          get textContent() { return el.textContent; },
+          set textContent(v) { el.textContent = v; },
+        };
+      },
+      get value() { return this._value; },
+      set value(v) { this._value = v === undefined || v === null ? "" : String(v); },
+      get valueAsNumber() {
+        return this._value === "" ? Number.NaN : Number(this._value);
+      },
+      ...props,
+    };
+    listeners(el);
+    if (el.id) byId.set(el.id, el);
+    return el;
+  };
+
+  const groups = {
+    video: makeEl("div"),
+    controls: makeEl("div"),
+    audio: makeEl("div"),
+  };
+  const nameInput = makeEl("input", { name: "name", type: "text" });
+  const bindingsInput = makeEl("textarea", { name: "bindings" });
+  named.set("name", nameInput);
+  named.set("bindings", bindingsInput);
+
+  const registerTree = (node) => {
+    if (node?.name) named.set(node.name, node);
+    for (const child of node?.children || []) registerTree(child);
+  };
+  for (const container of Object.values(groups)) {
+    const origAppend = container.append.bind(container);
+    container.append = (...nodes) => {
+      origAppend(...nodes);
+      for (const n of nodes) registerTree(n);
+    };
+  }
+
+  const form = makeEl("form", {
+    id: "apex-plan",
+    dataset: {
+      configUrl: "/tools/apex-settings/local/game/action",
+      token: "test-token",
+      appliedFields: JSON.stringify(["fov", "mouseSens", "masterVolume", "reticle"]),
+    },
+    _valid: true,
+    reportValidity() { return this._valid; },
+    reset() {
+      for (const input of named.values()) input.value = input.defaultValue || "";
+    },
+    querySelector(sel) {
+      const m = sel.match(/^\[data-apex-fields="([^"]+)"\]$/);
+      return m ? groups[m[1]] : null;
+    },
+    querySelectorAll() { return []; },
+    elements: {
+      namedItem(key) { return named.get(key) || null; },
+      get bindings() { return bindingsInput; },
+    },
+  });
+
+  makeEl("select", { id: "apex-plan-history" });
+  makeEl("select", { id: "apex-plan-preset" });
+  makeEl("input", { id: "apex-plan-file", files: [] });
+  makeEl("textarea", { id: "apex-plan-output" });
+  const status = makeEl("p", { id: "apex-plan-status" });
+  makeEl("p", { id: "apex-plan-file-status" });
+  makeEl("p", { id: "apex-plan-copy-status" });
+  makeEl("p", { id: "apex-plan-rgb" });
+  const reticle = makeEl("input", {
+    id: "apex-reticle", type: "color", _value: "#80ff40", defaultValue: "#80ff40",
+    dataset: { default: "true" },
+  });
+  makeEl("input", {
+    id: "apex-laser", type: "color", _value: "#ff3030", defaultValue: "#ff3030",
+    dataset: { default: "true" },
+  });
+  const readBtn = makeEl("button", { id: "apex-config-read" });
+  const applyBtn = makeEl("button", { id: "apex-config-apply" });
+  const dialog = makeEl("dialog", {
+    id: "apex-config-dialog",
+    open: false,
+    returnValue: "",
+    showModal() { this.open = true; },
+    async closeWith(val) {
+      this.open = false;
+      this.returnValue = val;
+      await this.dispatch("close");
+    },
+  });
+  makeEl("ul", { id: "apex-config-diff" });
+
+  const importBtn = makeEl("button");
+  globalThis.Option = class Option {
+    constructor(text, value) { this.textContent = text; this.value = value; }
+  };
+  globalThis.localStorage = { getItem() { return "[]"; }, setItem() {} };
+  globalThis.window = { addEventListener() {} };
+  globalThis.document = {
+    getElementById(id) { return byId.get(id) || null; },
+    querySelector(sel) { return sel.includes("import") ? importBtn : null; },
+    querySelectorAll() { return []; },
+    createElement(tag) { return makeEl(tag); },
+  };
+
+  const pendingFetches = [];
+  globalThis.fetch = (url, opts) => new Promise((resolve, reject) => {
+    const action = url.split("/").pop();
+    const body = Object.fromEntries(new URLSearchParams(opts?.body || ""));
+    pendingFetches.push({
+      action,
+      body,
+      ok(payload) { resolve({ ok: true, async json() { return payload; } }); },
+      fail(payload, statusCode = 400) {
+        resolve({ ok: false, status: statusCode, async json() { return payload; } });
+      },
+      reject,
+    });
+  });
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  return { form, named, status, reticle, readBtn, applyBtn, dialog, pendingFetches, flush };
+}
+
+const h = createHarness();
+await import("./panel/static/tools_apex_settings.js");
+""" + case_code
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", harness],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    return res.returncode == 0, (res.stderr or res.stdout).strip()
+
+
+def apex_settings_frontend_checks():
+    out = {}
+    if not shutil.which("node"):
+        print("  ⏭ 跳过：本机未找到 node，跳过游戏设置方案前端契约测试")
+        return out
+
+    case_read_oob = r"""
+// 表单存在越界值时仍可读取本机配置并保留非应用字段
+h.named.get("fov").value = "999";
+h.named.get("mouseDpi").value = "800";
+h.named.get("name").value = "测试方案";
+
+const firstClick = h.readBtn.dispatch("click");
+assert.equal(h.pendingFetches.length, 1, "越界输入不应阻断读取请求");
+assert.equal(h.pendingFetches[0].action, "read");
+h.pendingFetches.shift().ok({
+  values: { fov: 104, mouseSens: 1.5 },
+  colors: { reticle: "#00ff88" },
+});
+await firstClick;
+
+assert.equal(h.named.get("fov").value, "104");
+assert.equal(h.named.get("mouseSens").value, "1.5");
+assert.equal(h.named.get("mouseDpi").value, "800");
+assert.equal(h.named.get("name").value, "测试方案");
+assert.equal(h.reticle.value, "#00ff88");
+assert.equal(h.reticle.dataset.default, "false");
+assert.equal(h.status.textContent, "已读取当前游戏设置");
+assert.equal(String(h.status.dataset.error), "false");
+
+// 读取中途修改表单仍应拦截覆盖
+h.named.get("fov").value = "999";
+const secondClick = h.readBtn.dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+h.named.get("name").value = "中途改名";
+h.pendingFetches.shift().ok({ values: { fov: 90 }, colors: {} });
+await secondClick;
+
+assert.equal(h.named.get("fov").value, "999");
+assert.equal(h.status.textContent, "表单刚被修改，请重新读取当前设置");
+assert.equal(String(h.status.dataset.error), "true");
+"""
+    ok_read, _ = _run_apex_settings_node_contract(case_read_oob)
+    out["游戏设置方案前端：表单存在越界值时仍可读取当前设置并保留中途改表拦截"] = bool(ok_read)
+
+    case_lock_and_status = r"""
+// 1. 读取期间输出等待提示且互斥禁用双按钮
+const readDone = h.readBtn.dispatch("click");
+assert.equal(h.readBtn.disabled, true);
+assert.equal(h.applyBtn.disabled, true);
+assert.ok(h.status.textContent.includes("正在读取"), "读取中应显示等待提示");
+assert.equal(h.pendingFetches.length, 1);
+h.pendingFetches.shift().ok({ values: { fov: 100 }, colors: {} });
+await readDone;
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+
+// 2. 前置校验未通过时不进入忙碌态且不发请求
+h.form._valid = false;
+await h.applyBtn.dispatch("click");
+assert.equal(h.pendingFetches.length, 0);
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+h.form._valid = true;
+
+// 3. 预览期间互斥禁用双按钮并显示等待提示，取消弹窗后清理提示且不触发写盘
+const previewCancel = h.applyBtn.dispatch("click");
+assert.equal(h.readBtn.disabled, true);
+assert.equal(h.applyBtn.disabled, true);
+assert.ok(h.status.textContent.includes("正在生成"), "预览中应显示等待提示");
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(h.pendingFetches[0].action, "preview");
+h.pendingFetches.shift().ok({
+  preview: "tok-cancel",
+  changes: [{ key: "fov", before: 90, after: 100 }],
+});
+await previewCancel;
+assert.equal(h.dialog.open, true);
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+assert.ok(!h.status.textContent.includes("正在生成"));
+await h.dialog.closeWith("cancel");
+assert.equal(h.pendingFetches.length, 0);
+assert.equal(h.status.textContent, "");
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+
+// 4. 确认应用写盘期间互斥禁用双按钮并显示等待提示，成功后解锁
+const previewApply = h.applyBtn.dispatch("click");
+h.pendingFetches.shift().ok({
+  preview: "tok-ok",
+  changes: [{ key: "fov", before: 90, after: 100 }],
+});
+await previewApply;
+const applyDone = h.dialog.closeWith("allow");
+assert.equal(h.readBtn.disabled, true);
+assert.equal(h.applyBtn.disabled, true);
+assert.ok(h.status.textContent.includes("正在应用"), "写盘中应显示等待提示");
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(h.pendingFetches[0].action, "apply");
+h.pendingFetches.shift().ok({ backup: "data/apex-config-backups/b1" });
+await applyDone;
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+assert.ok(h.status.textContent.includes("已应用"));
+assert.ok(h.status.textContent.includes("data/apex-config-backups/b1"));
+
+// 5. 写盘失败与读取失败路径均正确解锁并提示错误
+const previewFail = h.applyBtn.dispatch("click");
+h.pendingFetches.shift().ok({
+  preview: "tok-fail",
+  changes: [{ key: "fov", before: 90, after: 100 }],
+});
+await previewFail;
+const applyFailDone = h.dialog.closeWith("allow");
+assert.equal(h.readBtn.disabled, true);
+assert.equal(h.applyBtn.disabled, true);
+h.pendingFetches.shift().fail({ error: "游戏正在运行" }, 400);
+await applyFailDone;
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+assert.equal(h.status.textContent, "游戏正在运行");
+assert.equal(String(h.status.dataset.error), "true");
+
+const readFailDone = h.readBtn.dispatch("click");
+assert.equal(h.readBtn.disabled, true);
+assert.equal(h.applyBtn.disabled, true);
+h.pendingFetches.shift().fail({ error: "读取失败" }, 500);
+await readFailDone;
+assert.equal(h.readBtn.disabled, false);
+assert.equal(h.applyBtn.disabled, false);
+assert.equal(h.status.textContent, "读取失败");
+assert.equal(String(h.status.dataset.error), "true");
+"""
+    ok_lock, _ = _run_apex_settings_node_contract(case_lock_and_status)
+    out["游戏设置方案前端：读取、预览与确认应用全程输出等待提示并互斥锁定双按钮"] = bool(ok_lock)
     return out
 
 
