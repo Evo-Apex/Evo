@@ -910,11 +910,9 @@ def swr_and_stream_checks(out, server):
     Handler.reply = (200, json.dumps(file(events=[event("swr1")])).encode("utf-8"))
     esports_data.CACHE_PATH.unlink(missing_ok=True)
     with esports_data._refresh_lock:
-        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0)
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
     cold = esports_data.get_cached_or_refresh()
-    deadline = time.monotonic() + 5
-    while esports_data.refresh_state()["refreshing"] and time.monotonic() < deadline:
-        time.sleep(0.01)
+    esports_data.wait_refresh(timeout=5)
     warm = esports_data.get_cached_or_refresh()
     saved = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
     saved["fetched_at"] -= 120
@@ -924,8 +922,7 @@ def swr_and_stream_checks(out, server):
     t0 = time.monotonic()
     stale = esports_data.get_cached_or_refresh()
     elapsed = time.monotonic() - t0
-    while esports_data.refresh_state()["refreshing"] and time.monotonic() < deadline:
-        time.sleep(0.01)
+    esports_data.wait_refresh(timeout=5)
     backoff = esports_data.get_cached_or_refresh()
     out["esports_data SWR 冷启动与过期命中立即返回 失败进入退避且 refresh_state 可观测"] = (
         (cold["data"], cold["refreshing"]) == (None, True)
@@ -934,6 +931,16 @@ def swr_and_stream_checks(out, server):
         and backoff["ok"] is False and backoff["refreshing"] is False and bool(backoff["error"])
         and len(Handler.requests) == 1
         and isinstance(esports_data.refresh_state()["fetched_at"], float))
+    Handler.reply = (200, json.dumps(file(events=[event("swr2")])).encode("utf-8"))
+    esports_data.CACHE_PATH.unlink(missing_ok=True)
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
+    with mock.patch.object(esports_data, "_write_cache", side_effect=RuntimeError("write-boom")):
+        esports_data.get_cached_or_refresh(force=True)
+        esports_data.wait_refresh(timeout=5)
+    after_boom = esports_data.refresh_state()
+    out["esports_data 写盘异常时 finally 必清理 running 状态且唤醒 wait_refresh"] = (
+        after_boom["refreshing"] is False and after_boom["error"] == "write-boom")
 
     live_status._douyin_inner.clear()
     live_status._douyin_since.clear()

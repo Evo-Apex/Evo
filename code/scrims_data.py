@@ -38,8 +38,8 @@ _locks = {"scrims": threading.Lock(), "weekly": threading.Lock()}
 _flights = {kind: single_flight.SingleFlight(lock) for kind, lock in _locks.items()}
 FAIL_BACKOFF = 30.0
 _refresh_state = {
-    "scrims": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "thread": None},
-    "weekly": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "thread": None},
+    "scrims": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
+    "weekly": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
 }
 
 
@@ -280,22 +280,30 @@ def _download(kind="scrims"):
     return json.loads(body.decode("utf-8"))
 
 
-def _run_refresh(kind):
-    now = time.time()
-    saved = cached(now, kind)
-    res = _flights[kind].run(lambda: _fetch(kind, now, saved), lambda error: _failed(error, saved))
-    error = None if res.get("ok") else res.get("error")
-    with _locks[kind]:
-        st = _refresh_state[kind]
-        st["running"] = False
-        st["thread"] = None
-        st["error"] = error
-        st["failed_at"] = time.time() if error is not None else 0.0
+def _run_refresh(kind, done):
+    error = None
+    try:
+        now = time.time()
+        saved = cached(now, kind)
+        res = _flights[kind].run(lambda: _fetch(kind, now, saved), lambda err: _failed(err, saved))
+        error = None if res.get("ok") else res.get("error")
+    except Exception as e:  # noqa: BLE001
+        error = str(e)
+    finally:
+        with _locks[kind]:
+            st = _refresh_state[kind]
+            st["running"] = False
+            if st["done"] is done:
+                st["done"] = None
+            st["error"] = error
+            st["failed_at"] = time.time() if error is not None else 0.0
+        done.set()
 
 
 def _start_refresh(kind, force=False):
     ts = time.time()
-    t = threading.Thread(target=_run_refresh, args=(kind,), name=f"scrims-refresh-{kind}", daemon=True)
+    done = threading.Event()
+    t = threading.Thread(target=_run_refresh, args=(kind, done), name=f"scrims-refresh-{kind}", daemon=True)
     with _locks[kind]:
         st = _refresh_state[kind]
         if st["running"]:
@@ -303,23 +311,25 @@ def _start_refresh(kind, force=False):
         if not force and st["error"] is not None and 0 <= ts - st["failed_at"] < FAIL_BACKOFF:
             return False
         st["running"] = True
-        st["thread"] = t
+        st["done"] = done
     try:
         t.start()
     except RuntimeError:
         with _locks[kind]:
             st = _refresh_state[kind]
             st["running"] = False
-            st["thread"] = None
+            if st["done"] is done:
+                st["done"] = None
+        done.set()
         return False
     return True
 
 
 def wait_refresh(kind="scrims", timeout=25):
     with _locks[kind]:
-        t = _refresh_state[kind]["thread"]
-    if t is not None:
-        t.join(timeout=timeout)
+        done = _refresh_state[kind]["done"]
+    if done is not None:
+        done.wait(timeout=timeout)
 
 
 def get_cached_or_refresh(force=False, now=None, kind="scrims"):

@@ -280,7 +280,7 @@ def _fetch_routed(url=None, timeout=TIMEOUT):
 _MEM_CACHE = None  # ((path_str, mtime_ns, size), parsed_dict)
 FAIL_BACKOFF = 30.0
 _refresh_lock = threading.Lock()
-_refresh_state = {"running": False, "error": None, "failed_at": 0.0}
+_refresh_state = {"running": False, "error": None, "failed_at": 0.0, "done": None}
 
 
 def cached():
@@ -316,38 +316,57 @@ def _write_cache(now, data, via):
     return None
 
 
-def _run_refresh():
+def _run_refresh(done):
     error = None
     try:
-        data, via = _fetch_routed()
-    except EsportsError as e:
-        error = str(e)
+        try:
+            data, via = _fetch_routed()
+        except EsportsError as e:
+            error = str(e)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+        else:
+            error = _write_cache(time.time(), data, via)
     except Exception as e:  # noqa: BLE001
         error = str(e)
-    else:
-        error = _write_cache(time.time(), data, via)
-    with _refresh_lock:
-        _refresh_state["running"] = False
-        _refresh_state["error"] = error
-        _refresh_state["failed_at"] = time.time() if error is not None else 0.0
+    finally:
+        with _refresh_lock:
+            _refresh_state["running"] = False
+            if _refresh_state["done"] is done:
+                _refresh_state["done"] = None
+            _refresh_state["error"] = error
+            _refresh_state["failed_at"] = time.time() if error is not None else 0.0
+        done.set()
 
 
 def _start_refresh(force=False):
     now = time.time()
-    t = threading.Thread(target=_run_refresh, name="esports-refresh", daemon=True)
+    done = threading.Event()
+    t = threading.Thread(target=_run_refresh, args=(done,), name="esports-refresh", daemon=True)
     with _refresh_lock:
         if _refresh_state["running"]:
             return True
         if not force and _refresh_state["error"] is not None and 0 <= now - _refresh_state["failed_at"] < FAIL_BACKOFF:
             return False
         _refresh_state["running"] = True
+        _refresh_state["done"] = done
     try:
         t.start()
     except RuntimeError:
         with _refresh_lock:
             _refresh_state["running"] = False
+            if _refresh_state["done"] is done:
+                _refresh_state["done"] = None
+        done.set()
         return False
     return True
+
+
+def wait_refresh(timeout=25):
+    with _refresh_lock:
+        done = _refresh_state["done"]
+    if done is not None:
+        done.wait(timeout=timeout)
 
 
 def refresh_state():

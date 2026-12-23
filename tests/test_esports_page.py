@@ -44,9 +44,7 @@ def roster():
 
 
 def wait_esports_refresh(timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while esports_data.refresh_state()["refreshing"] and time.monotonic() < deadline:
-        time.sleep(0.01)
+    esports_data.wait_refresh(timeout=timeout)
 
 
 def serve(folder, events, players=None, streamers=None):
@@ -57,7 +55,7 @@ def serve(folder, events, players=None, streamers=None):
     esports_data.URL = str(path)
     esports_data.CACHE_PATH.unlink(missing_ok=True)
     with esports_data._refresh_lock:
-        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0)
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
     with panel_esports._status_lock:
         panel_esports._status.update(at=0.0, found={})
         panel_esports._status_item_at.clear()
@@ -335,7 +333,7 @@ def main():
         "这次没连上" not in stale and "这次没连上" in offline and "可能不是最新的" in offline and "示例联赛" in offline)
     esports_data.CACHE_PATH.unlink()
     with esports_data._refresh_lock:
-        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0)
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
     client.get("/esports")
     wait_esports_refresh()
     nothing = text(client.get("/esports").get_data(as_text=True))

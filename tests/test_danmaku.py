@@ -200,6 +200,7 @@ def main():
         failed = client.get("/esports/danmaku/douyu-88").get_json()
         serve({"douyu": False})
         client.get("/esports")
+        esports_data.wait_refresh()
         switched = client.get("/esports/danmaku/douyu-88").status_code
     finally:
         danmaku.info = real_info
