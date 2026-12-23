@@ -2433,16 +2433,22 @@ def settings_checks(client, token, base):
         _, said = note(client, "/settings/recording/quality", {**good, "codec": "vvc"}, token)
         out[f"配置里没有的编码格式（vvc）：不保存（{said}）"] = (
             said.startswith("alert:没保存：选项不对") and app_settings.get("recording_codec") == "h264")
-        # 以前（Evo 自己用 ffmpeg 录时）检测的结果不算：打开设置页时重新检测一次；这台电脑编得了 AV1 时能选、保存
+        # 旧版 ffmpeg 检测结果作废 首屏设置页绝不阻塞启动内置 OBS 由异步探针完成重检
         machine["encoders"] = ["obs_nvenc_av1_tex", "obs_nvenc_h264_tex", "obs_x264"]
         app_settings.set_value(panel_recordings.CHECK_KEY, {"ffmpeg": "ffmpeg.exe", "version": 3, "h264": "h264_nvenc", "av1": None})
         tried.clear()
+        cold_box = section(client.get("/settings").get_data(as_text=True))
+        probe_resp = client.get("/settings/recording-probe")
+        probe_data = probe_resp.get_json() or {}
         box = section(client.get("/settings").get_data(as_text=True))
         codec = re.findall(r'<option value="av1"[^>]*>[^<]*</option>', box)
         why = re.findall(r'id="rec-codec-why">([^<]*)<', box)
-        out[f"以前用 ffmpeg 检测的结果不算：打开设置页问内置 OBS 重新检测（{tried}），编得了 AV1 就能选（{codec}），"
+        out[f"以前用 ffmpeg 检测的结果不算：打开设置页不阻塞启动内置 OBS，由 /settings/recording-probe 重新检测（{tried}），编得了 AV1 就能选（{codec}），"
             f"编不了的 H.265 仍写原因（{why}）"] = (
-            tried == [True] and (app_settings.get(panel_recordings.CHECK_KEY) or {}).get("av1") == "obs_nvenc_av1_tex"
+            'data-probe-pending="1"' in cold_box and "正在检测显卡硬件编码器" in cold_box
+            and probe_resp.status_code == 200 and probe_data.get("ok") is True
+            and probe_resp.headers.get("Cache-Control") == "no-store"
+            and tried == [True] and (app_settings.get(panel_recordings.CHECK_KEY) or {}).get("av1") == "obs_nvenc_av1_tex"
             and len(codec) == 1 and "disabled" not in codec[0]
             and why and "H.265（要 GTX 900" in why[0])
         box, said = note(client, "/settings/recording/quality", {**good, "codec": "av1"}, token)
@@ -2686,6 +2692,215 @@ def encoder_check_checks(client, token):
     return out
 
 
+def entries_cache_and_thumb_checks(client, token, base):
+    """契约测试 录像目录索引快照缓存与缩略图强缓存"""
+    out = {}
+    cache_dir = own_folder("evo-rec-cache-")
+    vid = make_recording(cache_dir, NOW - timedelta(hours=1), "缓存测试", 90)
+    no_jpg = make_recording(cache_dir, NOW - timedelta(hours=2), "无缩略图", 60)
+    no_jpg.with_suffix(".jpg").unlink()
+    rid = f"{vid.parent.name}/{vid.stem}"
+    no_jpg_id = f"{no_jpg.parent.name}/{no_jpg.stem}"
+    jpg_mtime = vid.with_suffix(".jpg").stat().st_mtime_ns
+    real_load, real_hide = panel_recordings.load, recorder.hide_sidecars
+    load_calls, hide_calls = [], []
+
+    def spy_load(video, **kw):
+        load_calls.append(Path(video).name)
+        return real_load(video, **kw)
+
+    def spy_hide(videos):
+        hide_calls.append(len(videos))
+        return real_hide(videos)
+
+    panel_recordings._invalidate_entries_cache()
+    try:
+        with (mock.patch.object(panel_recordings, "load", side_effect=spy_load),
+              mock.patch.object(recorder, "hide_sidecars", side_effect=spy_hide)):
+            first_items = panel_recordings.entries()
+            first_counts = (len(load_calls), len(hide_calls))
+            second_items = panel_recordings.entries()
+            client.get("/recordings")
+            with panel_app.app.test_request_context("/matches"):
+                panel_recordings.match_links([])
+            hit_counts = (len(load_calls), len(hide_calls))
+            by_id = {r["id"]: r for r in second_items}
+            client.post("/recordings/favorite", data={"token": token, "g": rid, "favorite": "1"})
+            load_calls.clear()
+            hide_calls.clear()
+            after_fav = panel_recordings.entries()
+            after_fav_counts = (len(load_calls), len(hide_calls))
+        first_thumb = client.get("/recordings/thumb", query_string={"v": rid, "t": str(jpg_mtime)})
+        bare_thumb = client.get("/recordings/thumb", query_string={"v": rid})
+        wrong_thumb = client.get("/recordings/thumb", query_string={"v": rid, "t": "123"})
+        unicode_thumb = client.get("/recordings/thumb", query_string={"v": rid, "t": "²"})
+        cc_hit = first_thumb.headers.get("Cache-Control", "")
+        cc_bare = bare_thumb.headers.get("Cache-Control", "")
+        cc_wrong = wrong_thumb.headers.get("Cache-Control", "")
+        cc_unicode = unicode_thumb.headers.get("Cache-Control", "")
+        unicode_status = unicode_thumb.status_code
+        first_thumb.close()
+        bare_thumb.close()
+        wrong_thumb.close()
+        unicode_thumb.close()
+        out[f"录像目录索引缓存：首次加载 {first_counts}，连续访问 /recordings 与 match_links 零重复 load/hide_sidecars（{hit_counts}），写操作后自动重扫（{after_fav_counts}）"] = (
+            first_counts == (2, 1) and hit_counts == (2, 1) and after_fav_counts == (2, 1)
+            and len(first_items) == len(after_fav) == 2
+            and first_items is not second_items)
+        out[f"缩略图强缓存：带匹配 t 返回 private immutable（{cc_hit}），不带/不匹配/Unicode 非 ASCII 数字均不 500 且返回短期缓存（{cc_bare} / {cc_wrong} / {unicode_status}:{cc_unicode}），thumb_url 正确携带或省略 t"] = (
+            cc_hit == "private, max-age=31536000, immutable"
+            and "immutable" not in cc_bare and "max-age=300" in cc_bare
+            and "immutable" not in cc_wrong and "max-age=300" in cc_wrong
+            and unicode_status == 200 and "immutable" not in cc_unicode and "max-age=300" in cc_unicode
+            and by_id[rid]["thumb_url"].endswith(f"&t={jpg_mtime}")
+            and "?t=" not in by_id[no_jpg_id]["thumb_url"] and "&t=" not in by_id[no_jpg_id]["thumb_url"])
+        clip = make_clip(vid, "剪辑1", 1, 1, 0, 10, started=NOW - timedelta(hours=1))
+        clip_meta = json.loads(clip.with_suffix(".json").read_text(encoding="utf-8"))
+        clip_meta["highlight"]["kind"] = "kill"
+        clip.with_suffix(".json").write_text(json.dumps(clip_meta, ensure_ascii=False), encoding="utf-8")
+        clip_jpg_mtime = clip.with_suffix(".jpg").stat().st_mtime_ns
+        loaded_clip = panel_recordings.load(clip, thumb_mtime=clip_jpg_mtime)
+        watch_raw = client.get("/recordings/watch", query_string={"v": rid}).get_data(as_text=True)
+        out[f"播放页侧边栏高光缩略图带时间戳且 load 的 is_edit 不误回退文件名（{loaded_clip['is_edit']}）"] = (
+            f"&amp;t={clip_jpg_mtime}" in watch_raw
+            and loaded_clip["full_path"] != clip and loaded_clip["is_edit"] is False)
+    finally:
+        drop_folder()
+        panel_recordings._invalidate_entries_cache()
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    return out
+
+
+def settings_probe_async_checks(client, token, base):
+    """契约测试 设置页冷态零阻塞与异步探针刷新"""
+    import panel_data
+    out = {}
+    probe_dir = own_folder("evo-rec-probe-")
+    make_recording(probe_dir, NOW - timedelta(hours=3), "存在性检查", 60)
+    real_find, real_probe, real_dir = recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir
+    real_pb, real_mic = panel_recordings.PLAYBACK_DEVICES, panel_recordings.MICROPHONES
+    real_obs_audio = obs_engine._audio_devices
+    probe_calls, audio_calls = [], []
+
+    def fake_probe(obs_dir, log=print, timeout=None, fresh=False):
+        probe_calls.append(fresh)
+        return {"encoders": ["obs_nvenc_h264_tex", "obs_x264"], "driver": None, "started": True}
+
+    def fake_audio(flow, role):
+        audio_calls.append((flow, role))
+        if flow == 0:
+            return [{"id": "{pb-1}", "name": "耳机播放", "default": True}]
+        return [{"id": "{mic-1}", "name": "桌麦", "default": True}]
+
+    old_enabled = app_settings.get(panel_recordings.ENABLED_KEY)
+    old_check = app_settings.get(panel_recordings.CHECK_KEY)
+    old_strategy = app_settings.get(panel_recordings.obs_control.STRATEGY_KEY)
+    try:
+        recorder.find_ffmpeg = lambda *_, **__: "ffmpeg.exe"
+        panel_recordings._obs_dir = lambda: FAKE_OBS
+        obs_engine.probe = fake_probe
+        panel_recordings.PLAYBACK_DEVICES = None
+        panel_recordings.MICROPHONES = None
+        obs_engine._audio_devices = fake_audio
+        obs_engine.clear_device_cache()
+        app_settings.set_value(panel_recordings.obs_control.STRATEGY_KEY, "evo")
+        app_settings.set_value(panel_recordings.ENABLED_KEY, True)
+        app_settings.set_value(panel_recordings.CHECK_KEY, None)
+
+        cold_html = client.get("/settings").get_data(as_text=True)
+        cold_box = section(cold_html)
+        cold_probes, cold_audios = list(probe_calls), list(audio_calls)
+        r_probe = client.get("/settings/recording-probe")
+        d_probe = r_probe.get_json() or {}
+        after_first = (list(probe_calls), list(audio_calls))
+        r_refresh = client.get("/settings/recording-probe?fresh=1")
+        d_refresh = r_refresh.get_json() or {}
+        after_fresh = (list(probe_calls), list(audio_calls))
+        has_vid = panel_recordings.has_videos(probe_dir)
+        no_vid = panel_recordings.has_videos(probe_dir / "missing")
+        with panel_app.app.test_request_context("/settings"):
+            move_v = panel_data.move_view()
+        # 并发冷态探针单飞锁 只启动一次内置 OBS
+        app_settings.set_value(panel_recordings.CHECK_KEY, None)
+        singleflight_calls = []
+        entered_event = threading.Event()
+        release_event = threading.Event()
+
+        def slow_probe(obs_dir, log=print, timeout=None, fresh=False):
+            singleflight_calls.append(fresh)
+            entered_event.set()
+            release_event.wait(2)
+            return {"encoders": ["obs_nvenc_h264_tex", "obs_x264"], "driver": None, "started": True}
+
+        obs_engine.probe = slow_probe
+        sf_results = []
+        def call_probe():
+            with panel_app.app.test_client() as tc:
+                sf_results.append(tc.get("/settings/recording-probe").status_code)
+
+        t1 = threading.Thread(target=call_probe)
+        t2 = threading.Thread(target=call_probe)
+        t1.start()
+        entered_event.wait(2)
+        t2.start()
+        time.sleep(0.05)
+        release_event.set()
+        t1.join(5)
+        t2.join(5)
+        # 音频设备缓存命中与 fresh 穿透
+        obs_engine.clear_device_cache()
+        obs_engine._audio_devices = real_obs_audio
+        obs_engine._DEVICE_CACHE[(0, 0)] = (time.monotonic(), ({"id": "{c-1}", "name": "缓存耳机", "default": True},))
+        ttl_hit = obs_engine.playback_devices()
+        obs_engine._audio_devices = fake_audio
+        obs_engine._REAL_AUDIO_DEVICES = fake_audio
+        try:
+            audio_calls.clear()
+            ttl_hit_real = obs_engine.playback_devices()
+            ttl_fresh_real = obs_engine.playback_devices(fresh=True)
+        finally:
+            obs_engine._REAL_AUDIO_DEVICES = real_obs_audio
+            obs_engine._audio_devices = real_obs_audio
+        js_path = Path(panel_app.__file__).resolve().parent.parent / "panel" / "static" / "settings.js"
+        js_text = js_path.read_text(encoding="utf-8")
+        js_ok = True
+        if shutil.which("node"):
+            res = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True,
+                                 encoding="utf-8", timeout=10)
+            js_ok = res.returncode == 0
+        out[f"设置页首屏零阻塞：冷态不起 obs64.exe 也不枚举音频（{cold_probes}/{cold_audios}），探针回填并持久化后 fresh=1 只刷音频不重探编码器（{after_first} -> {after_fresh}）"] = (
+            cold_probes == [] and cold_audios == []
+            and 'data-probe-pending="1"' in cold_box and "正在检测显卡硬件编码器" in cold_box
+            and 'id="rec-devices-refresh"' in cold_box and 'id="rec-mics-refresh"' in cold_box
+            and r_probe.status_code == 200 and d_probe.get("encoder") == "NVIDIA 显卡"
+            and len(d_probe.get("devices") or []) == 2 and len(d_probe.get("mics") or []) == 2
+            and r_refresh.status_code == 200 and len(d_refresh.get("devices") or []) == 2
+            and after_first == ([True], [(0, 0), (1, 2)])
+            and after_fresh == ([True], [(0, 0), (1, 2), (0, 0), (1, 2)])
+            and has_vid is True and no_vid is False and isinstance(move_v.get("videos"), bool)
+            and "decodeUnsupported" in cold_html and "decodeWhy" in cold_html
+            and "decodeUnsupported" in js_text and "hadRealValue" in js_text
+            and js_ok)
+        out[f"冷态并发探针单飞锁只启动一次 OBS（{singleflight_calls} / {sf_results}），音频缓存命中 TTL 且 fresh 穿透（{ttl_hit[0]['id']} / {ttl_hit_real[0]['id']} / {ttl_fresh_real[0]['id']} / {audio_calls}）"] = (
+            singleflight_calls == [True] and sf_results == [200, 200]
+            and ttl_hit[0]["id"] == "{c-1}"
+            and ttl_hit_real[0]["id"] == "{c-1}"
+            and ttl_fresh_real[0]["id"] == "{pb-1}"
+            and audio_calls == [(0, 0)])
+    finally:
+        recorder.find_ffmpeg, obs_engine.probe, panel_recordings._obs_dir = real_find, real_probe, real_dir
+        panel_recordings.PLAYBACK_DEVICES, panel_recordings.MICROPHONES = real_pb, real_mic
+        obs_engine._audio_devices = real_obs_audio
+        obs_engine.clear_device_cache()
+        app_settings.set_value(panel_recordings.ENABLED_KEY, old_enabled)
+        app_settings.set_value(panel_recordings.CHECK_KEY, old_check)
+        app_settings.set_value(panel_recordings.obs_control.STRATEGY_KEY, old_strategy)
+        drop_folder()
+        panel_recordings._invalidate_entries_cache()
+        shutil.rmtree(probe_dir, ignore_errors=True)
+    return out
+
+
 def checks(extra=None):
     out = dict(extra or {})
     folder = Path(tempfile.mkdtemp(prefix="evo-recordings-"))
@@ -2922,6 +3137,8 @@ def checks(extra=None):
     out.update(highlight_thumb_and_view_checks(client, base, conn))
     out.update(right_click_checks(client, token, base))
     out.update(range_delete_checks(client, token, base, conn))
+    out.update(entries_cache_and_thumb_checks(client, token, base))
+    out.update(settings_probe_async_checks(client, token, base))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()

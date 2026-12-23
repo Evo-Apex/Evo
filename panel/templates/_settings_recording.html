@@ -11,12 +11,12 @@
 {%- endmacro %}
 {% if rec.shown %}
 <section class="card settings-card" aria-labelledby="h-video">
-  <h2 id="h-video" class="rec-settings-title">录像 <span class="tag-beta">实验</span></h2>
+  <h2 id="h-video" class="rec-settings-title" data-probe-pending="{{ '1' if rec.probe_pending else '0' }}">录像 <span class="tag-beta">实验</span></h2>
   <div class="setting">
     <div class="setting-text">
       <div class="setting-name" id="rec-name">录下每一局</div>
       {% if rec.strategy == 'evo' %}{# 用 OBS 录时编码器、抓法都由 OBS 管，不写 #}
-      {% if rec.encoder and rec.enabled %}<div class="setting-desc">这台电脑用 {{ rec.encoder }}编码</div>{% endif %}
+      {% if rec.enabled %}<div class="setting-desc" id="rec-encoder-status"{% if rec.encoder_pending %} aria-busy="true"{% elif not rec.encoder %} hidden{% endif %}>{% if rec.encoder %}这台电脑用 {{ rec.encoder }}编码{% elif rec.encoder_pending %}正在检测显卡硬件编码器…{% endif %}</div>{% endif %}
       {% if rec.win10_note and rec.enabled %}<div class="setting-desc">{{ rec.win10_note }}</div>{% endif %}{# Windows 10 上改用桌面复制（2026-11-29） #}
       {% endif %}
       {% if rec.blocked %}<div class="setting-desc update-hint" id="rec-blocked">{{ rec.blocked }}</div>{% endif %}
@@ -54,7 +54,7 @@
       {% endif %}
       {% if rec.strategy == 'obs' %}
       <div class="setting-desc" id="rec-obs-desc">使用自己的 OBS 软件录制：画质、声音和其他参数请直接在 OBS 里设置</div>{# 2026-11-29 用户改的说法 #}
-      <div class="setting-desc {{ 'rec-saved' if rec.obs.ok else 'update-hint' }}" id="rec-obs-status">{{ rec.obs.text }}</div>
+      <div class="setting-desc {{ 'rec-saved' if rec.obs.ok else 'update-hint' }}" id="rec-obs-status"{% if rec.obs_pending %} aria-busy="true"{% endif %}>{{ rec.obs.text }}</div>
       {% endif %}
       {{ note(rec, "strategy") }}
       <div class="setting-desc autosave-status" id="rec-strategy-status" data-autosave-status role="status" aria-live="polite"></div>
@@ -306,15 +306,18 @@
     </div>
     {# 录哪个播放设备（2026-12-02 用户要的）：只在"电脑上所有的声音"时显示（页面脚本跟着声音那一项藏、显示），
        和画质一起保存；下面那句是用户选的说法 #}
-    {% if rec.devices %}
+    {% if rec.devices or rec.devices_pending %}
     <div class="setting" id="rec-device-row" {{ 'hidden' if rec.current.audio_source != 'system' }}>
       <div class="setting-text">
         <label class="setting-name" for="rec-device">录哪个播放设备</label>
         <div class="setting-desc" id="rec-device-hint">{{ rec.device_hint }}</div>
       </div>
-      <select id="rec-device" name="audio_device" aria-describedby="rec-device-hint">
-        {% for one in rec.devices %}<option value="{{ one.value }}" {{ 'selected' if one.selected }}>{{ one.name }}</option>{% endfor %}
-      </select>
+      <div class="setting-actions inline">
+        <select id="rec-device" name="audio_device" aria-describedby="rec-device-hint"{% if rec.devices_pending %} aria-busy="true"{% endif %}>
+          {% if rec.devices %}{% for one in rec.devices %}<option value="{{ one.value }}" {{ 'selected' if one.selected }}>{{ one.name }}</option>{% endfor %}{% else %}<option value="" disabled selected>正在检测播放设备…</option>{% endif %}
+        </select>
+        <button type="button" class="btn-text rec-device-refresh" id="rec-devices-refresh" data-refresh-devices>刷新设备</button>
+      </div>
     </div>
     {% endif %}
     <div class="setting">
@@ -347,16 +350,19 @@
     </div>
     {# 麦克风设备（反馈版 #19，2026-12-05 用户定的：一直显示，开关关着也能选、能测；不写说明；名字原来是"录哪个麦克风"，用户改的）：改了就存，
        下面的"测试"录这里选的那个。设备名字很长，和"录哪个播放设备"一样上下排 #}
-    {% if rec.mics %}
+    {% if rec.mics or rec.mics_pending %}
     <form method="post" action="{{ url_for('recordings.save_mic_device') }}" class="setting" id="rec-mic-device-row" data-autosave>
       <input type="hidden" name="token" value="{{ token }}">
       <div class="setting-text">
         <label class="setting-name" for="rec-mic-device">设备</label>
         <div class="setting-desc autosave-status" id="rec-mic-device-status" data-autosave-status role="status" aria-live="polite"></div>
       </div>
-      <select id="rec-mic-device" name="device">
-        {% for one in rec.mics %}<option value="{{ one.value }}" {{ 'selected' if one.selected }}>{{ one.name }}</option>{% endfor %}
-      </select>
+      <div class="setting-actions inline">
+        <select id="rec-mic-device" name="device"{% if rec.mics_pending %} aria-busy="true"{% endif %}>
+          {% if rec.mics %}{% for one in rec.mics %}<option value="{{ one.value }}" {{ 'selected' if one.selected }}>{{ one.name }}</option>{% endfor %}{% else %}<option value="" disabled selected>正在检测麦克风…</option>{% endif %}
+        </select>
+        <button type="button" class="btn-text rec-device-refresh" id="rec-mics-refresh" data-refresh-devices>刷新设备</button>
+      </div>
       <noscript><button type="submit" class="btn">保存</button></noscript>
     </form>
     {% endif %}
@@ -627,10 +633,14 @@
       ].forEach(function (one) {
         if (video.canPlayType(one[1])) return;
         var option = select.querySelector('option[value="' + one[0] + '"]');
-        if (!option || option.disabled) return;
-        option.disabled = true;
-        option.textContent = option.textContent + "（不能选）";
-        if (why) why.textContent = [why.textContent, one[2]].filter(Boolean).join("；");
+        if (!option) return;
+        option.dataset.decodeUnsupported = "1";
+        option.dataset.decodeWhy = one[2];
+        if (!option.disabled) {
+          option.disabled = true;
+          option.textContent = option.textContent + "（不能选）";
+          if (why) why.textContent = [why.textContent, one[2]].filter(Boolean).join("；");
+        }
         if (select.value === one[0]) {
           var first = select.querySelector("option:not([disabled])");
           if (first) { select.value = first.value; select.dispatchEvent(new Event("change", {bubbles: true})); }
