@@ -323,6 +323,81 @@ def resolution_checks(out):
         app_settings.set_value(game_window.RESOLUTION_KEY, prev)
 
 
+def foreground_gate_checks(out):
+    """主屏前台守卫 screen_shows_game 与 ScreenForegroundGate 快路径 最小化 双屏 异常兜底契约"""
+    def fake_owner(pid_map):
+        def _fill(hwnd, ptr):
+            ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = pid_map.get(hwnd, 0)
+            return 1
+        return _fill
+
+    primary_mon = {"primary": True, "size": (2560, 1440), "rect": (0, 0, 2560, 1440)}
+    second_mon = {"primary": False, "size": (1920, 1080), "rect": (2560, 0, 4480, 1080)}
+    clock_now = [10.0]
+
+    # 1. 游戏未开 返回 None 且缓存周期内不重复扫进程
+    with (mock.patch.object(game_window, "game_pid", return_value=None) as pid_mock,
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=100)):
+        direct_none = game_window.screen_shows_game()
+        gate = game_window.ScreenForegroundGate(refresh_seconds=2.0, clock=lambda: clock_now[0])
+        g1 = gate.check()
+        clock_now[0] = 10.5
+        g2 = gate.check()
+        none_calls = pid_mock.call_count
+    out[f"主屏前台守卫：游戏未开返回 None 且缓存期内不重扫（direct={direct_none}, g={g1}/{g2}, calls={none_calls}）"] = (
+        direct_none is None and g1 is None and g2 is None and none_calls == 2)
+
+    # 2. 前台即游戏 快路径复用缓存 PID 不重复扫进程
+    with (mock.patch.object(game_window, "game_pid", return_value=4242) as pid_mock,
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=500),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({500: 4242})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        gate = game_window.ScreenForegroundGate(refresh_seconds=2.0, clock=lambda: clock_now[0])
+        clock_now[0] = 20.0
+        r1 = gate.check()
+        clock_now[0] = 25.0
+        r2 = gate.check()
+        fast_calls = pid_mock.call_count
+    out[f"主屏前台守卫：前台为游戏时快路径复用 PID 零重扫（r={r1}/{r2}, calls={fast_calls}）"] = (
+        r1 is True and r2 is True and fast_calls == 1)
+
+    # 3. 主屏被外部窗口盖住 返回 False
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=primary_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        covered = game_window.screen_shows_game()
+    out[f"主屏前台守卫：主屏被外部窗口盖住返回 False（got={covered}）"] = covered is False
+
+    # 4. 游戏最小化 即使前台窗口在副屏也返回 False
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=second_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=1)):
+        minimized = game_window.screen_shows_game()
+    out[f"主屏前台守卫：游戏最小化返回 False（got={minimized}）"] = minimized is False
+
+    # 5. 双屏 前台在副屏且游戏未最小化 返回 True
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=second_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        dual_ok = game_window.screen_shows_game()
+    out[f"主屏前台守卫：双屏前台在副屏且游戏未最小化返回 True（got={dual_ok}）"] = dual_ok is True
+
+    # 6. 系统调用异常 fail-open 返回 None
+    with mock.patch.object(game_window, "game_pid", side_effect=OSError("boom")):
+        err_open = game_window.screen_shows_game()
+    out[f"主屏前台守卫：系统调用异常 fail-open 返回 None（got={err_open}）"] = err_open is None
+
+
 def main():
     print("Apex 的窗口开在哪块显示器上、有没有铺满（真的问 Windows、提示条那句话、窗口模式、日志、托盘程序、总览页）")
     db = panel_app.app.config["DB"]
@@ -339,6 +414,7 @@ def main():
         tray_checks(out)
         panel_checks(out)
         resolution_checks(out)
+        foreground_gate_checks(out)
     finally:
         panel_app.app.config["DB"] = db
     return report(out)

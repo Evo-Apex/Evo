@@ -572,6 +572,7 @@ class PostMatch:
         self.champion = None  # 认出"捍卫者"（冠军）的时间
         self.hud = None  # 这一局对局中最后的读数（见 in_match.py 的 InMatchWatcher._hand_over）
         self.hud_end = None  # 对局中看到这一局结束的时间（读数要等回到大厅、下一局开局时才交来）
+        self._reopened_hud_end = None
 
     def info_complete(self):
         return "mode" in self.info and "map" in self.info
@@ -743,6 +744,11 @@ class PostMatch:
         started、ended（时间）、end（怎么结束的：eliminated / champion / summary / xp / lobby / next / stop）、
         saw_start（看到了这一局的开局画面）、own_dead（结束时自己已经成盒）、values（右上角各项，没有的为 None）、
         mates（[{slot, name, legend}]）、weapons（每一段拿在手上的武器 [(编号, 开始秒, 结束秒)]，见 weapons.WeaponTimer）。"""
+        if (self._reopened_hud_end is not None and not hud.get("saw_start")
+                and hud.get("ended") == self._reopened_hud_end):
+            # 此处有意为之 丢弃已命中重开经验值页去重的延迟交接幽灵 HUD
+            self._reopened_hud_end = None
+            return
         if self._late(hud["started"]):
             self.finish()  # 这些数据比上一局的结算画面还晚：是新的一局
         if self._stale_hud(hud):
@@ -884,6 +890,13 @@ class PostMatch:
             self._upgrade_xp_rank(reading, problems, when)
             return False
         if self._reopened_xp(reading, problems):
+            if all(x is None for x in (self.match_id, self.elim, self.champion)) and not self.info:
+                # 此处有意为之 命中重开经验值页去重时清除残留幽灵 HUD 与延迟交接标记 防 finish 再落库仅 HUD 局
+                if self.hud_end is not None:
+                    self._reopened_hud_end = self.hud_end
+                    self.hud_end = None
+                if self.hud is not None and not self.hud.get("saw_start"):
+                    self.hud = None
             self.log(f"[{when:%H:%M:%S}] 回到了上一局的经验值页（在大厅里打开的），不重复记")
             return False
         if (self.xp is not None and not self.xp[1] and not problems
@@ -979,16 +992,28 @@ class PostMatch:
             and (any(h["values"].get(k) is not None for k in HUD_FIELDS) or h["mates"])
 
     def _reopened_xp(self, reading, problems):
-        """是不是在大厅里重新打开了上一局的经验值页：这一轮还没有别的数据（真正只有经验值页的局前面有对局中的数据，
-        读数还没交来时至少看到了结束），读到的项（至少一项）都和上一次用过的一样。"""
-        if self.last_xp is None or any(x is not None for x in (self.match_id, self.hud, self.hud_end, self.elim,
-                                                                self.champion)):
+        """是不是在大厅里重新打开了上一局的经验值页：纯净空轮按已读项与上次一致拦截；
+        若仅伴随无开局证据的幽灵 HUD 或孤立 hud_end，则在无读数问题且 RP、名次、完整段位总分与所有非空项全一致时同样拦截。"""
+        if self.last_xp is None:
             return False
-        if not self.info and all(self.last_xp.get(k) is not None and self.last_xp[k] == reading.get(k)
-                                 for k in ("kills", "assists")) and _rank_retry(self.last_xp, reading, problems):
-            return True  # 上次只缺段位；重新打开时读全也不是新的一局
+        if all(x is None for x in (self.match_id, self.hud, self.hud_end, self.elim, self.champion)):
+            if not self.info and all(self.last_xp.get(k) is not None and self.last_xp[k] == reading.get(k)
+                                     for k in ("kills", "assists")) and _rank_retry(self.last_xp, reading, problems):
+                return True  # 上次只缺段位；重新打开时读全也不是新的一局
+            read = {k: reading[k] for k in XP_FIELDS if reading[k] is not None}
+            return bool(read) and all(self.last_xp[k] == v for k, v in read.items())
+        # 此处有意为之 仅在无开局证据的幽灵 HUD 或孤立 hud_end 下按总分和全字段强重合去重
+        if (any(x is not None for x in (self.match_id, self.elim, self.champion)) or self.info
+                or (self.hud is not None and self.hud.get("saw_start"))):
+            return False
+        if problems or reading.get("rp_delta") is None or reading.get("placement") is None:
+            return False
+        cur_score = ranks.score(*(reading.get(k) for k in RANK_FIELDS))
+        last_score = ranks.score(*(self.last_xp.get(k) for k in RANK_FIELDS))
+        if cur_score is None or last_score is None or cur_score != last_score:
+            return False
         read = {k: reading[k] for k in XP_FIELDS if reading[k] is not None}
-        return bool(read) and all(self.last_xp[k] == v for k, v in read.items())
+        return bool(read) and all(self.last_xp.get(k) == v for k, v in read.items())
 
     def _merge_reconnect(self, match_id):
         """掉线重连（2026-12-02 用户定的）：游戏关了（停止记录）时还活着的那一局，RECONNECT_WINDOW 以内又认出了同样的队友、

@@ -204,7 +204,8 @@ def run_collect(frames, picture, remember_aspect=False, **options):
     if not remember_aspect:
         (db.parent / game_aspect.MEMORY_NAME).unlink(missing_ok=True)
     with patch_dxcam_create(lambda **kw: camera), \
-            mock.patch.object(live_collect, "time", clock):
+            mock.patch.object(live_collect, "time", clock), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True):
         live_collect.collect(db_path=db, stop=stop, log=log.append, **options)
     conn = storage.connect(db)
     rows = conn.execute("SELECT * FROM matches ORDER BY match_id").fetchall()

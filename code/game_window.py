@@ -16,6 +16,7 @@ MonitorFromWindow、GetClientRect、GetForegroundWindow），显示器的分辨�
 
 import ctypes
 import re
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -293,6 +294,9 @@ def panel_view(look=None, read_mode=None):
             "windowed": small, "windowed_hint": windowed_hint(screen) if small else ""}
 
 
+_UNSET = object()
+
+
 def game_in_front(names=game_detect.GAME_PROCESSES):
     """Apex 在不在前台（前台窗口归不归 Apex 的进程）：True / False；游戏没开返回 None。只问 Windows，不打开游戏进程。"""
     pid = game_pid(names)
@@ -304,6 +308,62 @@ def game_in_front(names=game_detect.GAME_PROCESSES):
     owner = wintypes.DWORD()
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
     return owner.value == pid
+
+
+def screen_shows_game(names=game_detect.GAME_PROCESSES, *, pid=_UNSET, hwnd=None):
+    """主显示器是否仍可能露出 Apex 画面 True 放行 False 暂停 None 游戏未运行或读不到放行"""
+    try:
+        if pid is _UNSET:
+            pid = game_pid(names)
+        if not pid:
+            return None
+        fg = _user32.GetForegroundWindow()
+        if fg:
+            owner = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(fg, ctypes.byref(owner))
+            if owner.value == pid:
+                return True
+        apex_hwnd = hwnd if hwnd is not None else find_window(pid)
+        if apex_hwnd and _user32.IsIconic(apex_hwnd):
+            return False
+        if not fg:
+            return False
+        mon = window_monitor(fg)
+        if mon is None or mon["primary"]:
+            return False
+        # 此处有意为之 双屏玩家前台在副屏且游戏未最小化时主屏仍露出游戏
+        return True
+    except (AttributeError, OSError):
+        return None
+
+
+class ScreenForegroundGate:
+    """整屏采集循环用的低开销主屏前台守卫 缓存进程号与句柄减少快照扫描"""
+
+    def __init__(self, names=game_detect.GAME_PROCESSES, refresh_seconds=2.0, clock=time.monotonic):
+        self.names = names
+        self.refresh_seconds = refresh_seconds
+        self.clock = clock
+        self._pid = None
+        self._hwnd = None
+        self._next_refresh = None
+
+    def check(self):
+        try:
+            fg = _user32.GetForegroundWindow()
+            if fg and self._pid is not None:
+                owner = wintypes.DWORD()
+                _user32.GetWindowThreadProcessId(fg, ctypes.byref(owner))
+                if owner.value == self._pid:
+                    return True
+            now = self.clock()
+            if self._next_refresh is None or now >= self._next_refresh:
+                self._pid = game_pid(self.names)
+                self._hwnd = find_window(self._pid) if self._pid else None
+                self._next_refresh = now + self.refresh_seconds
+            return screen_shows_game(self.names, pid=self._pid, hwnd=self._hwnd)
+        except (AttributeError, OSError):
+            return None
 
 
 class ScreenWatch:

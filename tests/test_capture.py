@@ -252,6 +252,7 @@ def recorder_checks(tmp):
     logs = []
     with fake_game.patch_dxcam_create(mock.Mock(side_effect=UNSUPPORTED)), mock.patch.object(capture, "program_exe", lambda: EXE), \
             mock.patch.object(capture, "MssCamera", lambda: camera), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
             mock.patch.object(live_collect, "time", fake_game.FakeClock(camera)):
         live_collect.collect(db_path=tmp / "mss.db", stop=stop, log=logs.append)
     text = "\n".join(logs)
@@ -460,6 +461,7 @@ def grab_error_recorder_checks(tmp):
     with fake_game.patch_dxcam_create(lambda **kw: camera), \
             mock.patch.object(wgc_capture.GameCamera, "SCREEN_ERROR_SECONDS", 10 ** 6), \
             mock.patch.object(live_collect.game_window, "game_in_front", lambda: True), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
             mock.patch.object(live_collect, "time", fake_game.FakeClock(camera)):
         live_collect.collect(db_path=tmp / "grab_error.db", stop=stop, log=logs.append)
     text = "\n".join(logs)
@@ -479,6 +481,7 @@ def stuck_checks(tmp):
     logs = []
     with fake_game.patch_dxcam_create(lambda **kw: camera), \
             mock.patch.object(live_collect.game_window, "game_in_front", lambda: True), \
+            mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
             mock.patch.object(live_collect, "time", fake_game.FakeClock(camera)):
         live_collect.collect(db_path=tmp / "stuck.db", stop=stop, log=logs.append)
     text = "\n".join(logs)

@@ -330,6 +330,68 @@ class PostMatchContractTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_reopened_xp_ghost_hud_dedup(self):
+        """契约 5：重开上一局经验值页伴随无开局证据幽灵 HUD 或孤立 hud_end 时不重复入库，新局不被误拦。"""
+        conn = storage.connect(":memory:")
+        try:
+            t0 = datetime(2026, 12, 20, 21, 0, 0)
+            stamp = f"{t0:%Y-%m-%d %H:%M:%S}"
+            xp_same = {
+                "rp_delta": 42,
+                "placement": 7,
+                "kills": 2,
+                "assists": 1,
+                "rank_tier": "白金",
+                "rank_division": "II",
+                "rank_progress": 637,
+                "raw": {},
+            }
+
+            # 第 1 局经总结页与经验值页正常落库
+            pm = post_match.PostMatch(conn, log=lambda *_: None)
+            m1_id = storage.insert_match(conn, {"placement": 7, "kills": 2, "ended_at": stamp})
+            storage.save_readings(conn, m1_id, post_match.SOURCE_SUMMARY, {"placement": 7, "kills": 2}, stamp)
+            pm.on_summary_saved(m1_id, {"placement": 7, "kills": 2}, t0)
+            pm.on_xp(xp_same, [], None, t0 + timedelta(seconds=5))
+            pm.finish(returned_to_lobby=True)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
+
+            # 真实采集时序 先 on_hud_end 再 on_xp 去重 随后回大厅延迟 on_hud_final 不得落库幽灵局
+            t_reopen = t0 + timedelta(minutes=2)
+            pm.on_hud_end(t_reopen)
+            self.assertFalse(pm.on_xp(dict(xp_same), [], None, t_reopen + timedelta(seconds=2)))
+            self.assertIsNone(pm.hud_end)
+            pm.on_hud_final(_hud_payload(t_reopen - timedelta(seconds=10), t_reopen, end="xp"))
+            self.assertIsNone(pm.hud)
+            pm.finish(returned_to_lobby=True)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
+
+            # 已有无开局证据幽灵 HUD 且 end 为 summary 命中去重同样清除不落库
+            t_reopen2 = t0 + timedelta(minutes=4)
+            pm.hud = _hud_payload(t_reopen2 - timedelta(seconds=10), t_reopen2, end="summary")
+            self.assertFalse(pm.on_xp(dict(xp_same), [], None, t_reopen2 + timedelta(seconds=1)))
+            self.assertIsNone(pm.hud)
+            pm.finish(returned_to_lobby=True)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
+
+            # 有新局开局信息 info 时不误拦截
+            t_new_info = t0 + timedelta(minutes=10)
+            xp_path = storage.DB_PATH.parent / "xp_reopen_test.png"
+            pm.info = {"mode": modes.RANKED}
+            pm.hud_end = t_new_info
+            pm.on_xp({**xp_same, "rp_delta": 42}, [], xp_path, t_new_info + timedelta(seconds=2))
+            pm.finish(returned_to_lobby=True)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 2)
+
+            # 段位总分变化的新局不被误拦截
+            t_new_score = t0 + timedelta(minutes=20)
+            pm.hud_end = t_new_score
+            pm.on_xp({**xp_same, "rank_progress": 679}, [], xp_path, t_new_score + timedelta(seconds=2))
+            pm.finish(returned_to_lobby=True)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 3)
+        finally:
+            conn.close()
+
 
 def main() -> bool:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PostMatchContractTest)
