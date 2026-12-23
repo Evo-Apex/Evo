@@ -14,6 +14,8 @@
 import json
 import re
 import tempfile
+import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -41,6 +43,12 @@ def roster():
     return out
 
 
+def wait_esports_refresh(timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while esports_data.refresh_state()["refreshing"] and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 def serve(folder, events, players=None, streamers=None):
     """把赛事文件写到临时文件夹，让 Evo 读它；清掉上次存下的和查过的开播状态。"""
     path = Path(folder) / "esports.json"
@@ -48,8 +56,21 @@ def serve(folder, events, players=None, streamers=None):
                                 "events": events, **({"streamers": streamers} if streamers is not None else {})}), encoding="utf-8")
     esports_data.URL = str(path)
     esports_data.CACHE_PATH.unlink(missing_ok=True)
-    panel_esports._status.update(at=0.0, found={})
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0)
+    with panel_esports._status_lock:
+        panel_esports._status.update(at=0.0, found={})
+        panel_esports._status_item_at.clear()
+        panel_esports._last_live_ids.clear()
     return path
+
+
+def get_loaded(client):
+    html = client.get("/esports").get_data(as_text=True)
+    if 'id="es-boot-skel"' in html:
+        wait_esports_refresh()
+        html = client.get("/esports").get_data(as_text=True)
+    return html
 
 
 def text(html):
@@ -78,6 +99,14 @@ def main():
               event("done", NOW - timedelta(days=1, hours=5), name="昨天的联赛"),
               event("old", NOW - timedelta(days=9), name="上上周的联赛")]
     serve(folder, events)
+    boot_html = client.get("/esports").get_data(as_text=True)
+    boot_state = client.get("/esports/bootstrap").get_json()
+    wait_esports_refresh()
+    boot_done = client.get("/esports/bootstrap").get_json()
+    out["冷启动无缓存渲染骨架并经 /esports/bootstrap 轮询状态"] = (
+        'id="es-boot-skel"' in boot_html and "/esports/bootstrap" in boot_html
+        and boot_done["loaded"] is True and boot_done["refreshing"] is False
+        and set(boot_state) == {"loaded", "refreshing", "error"})
     raw = client.get("/esports").get_data(as_text=True)
     nav = re.findall(r'<nav class="nav".*?</nav>', raw, re.S)[0]
     out["导航里「电竞」在「开箱」后面，打开电竞页时这项是选中的"] = (
@@ -122,7 +151,8 @@ def main():
         counts = client.get("/esports/live").get_json()
         again = client.get("/esports/live").get_json()
         out["几位选手在播：每场赛事只数它名单里的选手，没查到的单独数；名单里开直播的选手一次查完（同一个人只查一次），\"主播\"一块用"] = (
-            counts["events"] == {"live1": {"live": 3, "total": 6, "unknown": 1}, "live2": {"live": 1, "total": 3, "unknown": 1}}
+            counts["events"] == {"live1": {"live": 3, "total": 6, "unknown": 1, "checked": 6},
+                                 "live2": {"live": 1, "total": 3, "unknown": 1, "checked": 3}}
             and sorted(counts["streamers"]) == sorted(asked[0]) and counts["streamers"]["huya-1"]["state"] == "offline"
             and len(asked) == 1 and sorted(asked[0]) == sorted(f"{p}-{n}" for p in ("douyu", "bilibili", "huya") for n in (1, 2, 3)))
         out["60 秒内再问不重查"] = again == counts and len(asked) == 1
@@ -131,8 +161,9 @@ def main():
         out["过了 60 秒再问会重查"] = len(asked) == 2
     finally:
         live_status.query = real_query
-    out["页面上给\"几位选手在播\"留了位置（先写\"正在看谁在播…\"），由脚本问 /esports/live 填上"] = (
-        raw.count('data-es-count="live') == 2 and "正在看谁在播…" in first and 'fetch("/esports/live"' in raw)
+    out["页面上给\"几位选手在播\"留了位置（先写\"正在看谁在播…\"），由脚本优先问 /esports/live-stream 并回退 /esports/live"] = (
+        raw.count('data-es-count="live') == 2 and "正在看谁在播…" in first
+        and '"/esports/live-stream"' in raw and '"/esports/live"' in raw)
 
     watch = client.get("/esports/live1/watch")
     gone = client.get("/esports/no-such/watch")
@@ -143,17 +174,17 @@ def main():
         and "没有找到这场赛事" in client.get("/esports").get_data(as_text=True))
 
     serve(folder, [event("soon", NOW + timedelta(hours=3))])
-    quiet = client.get("/esports").get_data(as_text=True)
+    quiet = get_loaded(client)
     soon = NOW + timedelta(hours=3)
-    out["没有正在进行的：写下一场什么时候开始；没有最近结束的就不显示那一块，也不问几位选手在播（只有\"主播\"一块问一次）"] = (
+    out["没有正在进行的：写下一场什么时候开始；没有最近结束的就不显示那一块，共用单次流式请求"] = (
         f"现在没有正在进行的赛事，下一场 {panel_esports.day_text(soon, NOW)} {soon:%H:%M} 开始。" in text(quiet)
-        and section(quiet, "即将开始") and not section(quiet, "最近结束") and "data-es-count" not in quiet
-        and quiet.count('fetch("/esports/live"') == 1)
+        and section(quiet, "即将开始") and not section(quiet, "最近结束") and 'data-es-count="' not in quiet
+        and quiet.count('"/esports/live-stream"') == 1)
 
     # ---- 主播名单（2026-11-19）----
     silent = [{"id": "none-0123456789ab", "name": "不播的", "team": "甲队", "platform": "none", "room": ""}]
     serve(folder, [event("soon", NOW + timedelta(hours=3))], players=silent)
-    nobody = client.get("/esports").get_data(as_text=True)
+    nobody = get_loaded(client)
     out["名单里没有开直播的选手：没有\"主播\"这一块，也不问谁在播"] = (
         "h-es-streamers" not in nobody and 'id="es-st-grid"' not in nobody and "/esports/live" not in nobody and section(nobody, "即将开始") != "")
     streamers = [{"id": "douyu-901", "name": "大主播", "platform": "douyu", "room": "901"},
@@ -161,14 +192,14 @@ def main():
                  {"id": "bilibili-1", "name": "也是选手", "platform": "bilibili", "room": "1"},
                  {"id": "douyin-abc", "name": "四主播", "platform": "douyin", "room": "abc"}]
     serve(folder, [event("live1", NOW - timedelta(hours=1), name="职业联赛 第 3 周")], players=[], streamers=streamers)
-    only_extra = client.get("/esports").get_data(as_text=True)
+    only_extra = get_loaded(client)
     extra_cards = re.findall(r'<a class="card es-st".*?</a>', only_extra, re.S)
     out["另外加的主播（streamers）也列出来：照写的顺序，没有队名；名字只当纯文字"] = (
         [re.search(r'data-streamer="([^"]+)"', c).group(1) for c in extra_cards] == [s["id"] for s in streamers]
         and all('data-team=""' in c and "es-st-team" not in c for c in extra_cards)
         and "<i>二主播</i>" not in only_extra and "&lt;i&gt;二主播&lt;/i&gt;" in only_extra)
     serve(folder, [event("live1", NOW - timedelta(hours=1), name="职业联赛 第 3 周")], streamers=streamers)
-    with_list = client.get("/esports").get_data(as_text=True)
+    with_list = get_loaded(client)
     block = re.search(r'<section class="es-section" aria-labelledby="h-es-streamers">.*?</section>', with_list, re.S)
     block = block.group(0) if block else ""
     cards = re.findall(r'<a class="card es-st".*?</a>', block, re.S)
@@ -178,12 +209,12 @@ def main():
         and len(cards) == 12 and ids == [p["id"] for p in roster()] + ["douyu-901", "huya-902", "douyin-abc"]
         and "甲队1号 甲队 斗鱼" in text(cards[0]) and 'data-team="乙队"' in cards[3] and "大主播 斗鱼" in text(cards[9])
         and "赛事、队伍和每位选手的直播间由 Evo 统一维护。" in text(with_list))
-    out["每一格带着两个去处：在 Evo 里看（主播的看直播页）和他在平台上的直播间；名单先藏着、写\"正在看谁在播…\"，有\"刷新\"和收起没开播的那一栏，由脚本问 /esports/live"] = (
+    out["主播网格默认可见无 hidden 骨架脉冲就位 附只看开播与开播置顶按钮并共用 /esports/live-stream"] = (
         'data-watch="/esports/streamers?p=douyu-901"' in cards[9] and 'data-room="https://www.douyu.com/901"' in cards[9]
         and 'data-room="https://live.douyin.com/abc"' in cards[11] and 'id="es-st-count"' in block and "正在看谁在播…" in text(block)
-        and '<ul class="es-st-grid" id="es-st-grid" hidden>' in block and '<details class="es-st-more" id="es-st-more" hidden>' in block
-        and 'id="es-st-none" hidden' in block
-        and 'id="es-st-refresh"' in block and with_list.count('fetch("/esports/live"') == 2) if len(cards) == 12 else False
+        and '<ul class="es-st-grid" id="es-st-grid">' in block and 'es-skel-pill' in block
+        and 'id="es-st-only-live"' in block and 'id="es-st-pin-live"' in block
+        and 'id="es-st-refresh"' in block and with_list.count('"/esports/live-stream"') == 1) if len(cards) == 12 else False
     asked.clear()
 
     def streamer_query(players):
@@ -204,19 +235,109 @@ def main():
         == {"douyu-901": "live", "huya-902": "error", "bilibili-1": "live", "douyin-abc": "offline", "douyu-1": "live", "huya-3": "offline"}
         and got["streamers"]["douyu-901"]["title"] == "今晚上分" and got["streamers"]["douyu-901"]["avatar"] == "https://example.com/a.jpg"
         and got["streamers"]["huya-902"]["avatar"] == "" and len(asked) == 1 and len(asked[0]) == len(set(asked[0])) == 12
-        and got["events"]["live1"] == {"live": 2, "total": 6, "unknown": 0} and isinstance(got["checked"], float))
+        and got["events"]["live1"] == {"live": 2, "total": 6, "unknown": 0, "checked": 6} and isinstance(got["checked"], float))
+    reordered = get_loaded(client)
+    re_cards = re.findall(r'data-streamer="([^"]+)"', reordered)
+    out["记住上次开播顺序：下次渲染 /esports 时在播主播排到前面"] = (
+        set(re_cards[:3]) == {"douyu-901", "bilibili-1", "douyu-1"})
+    real_iter = live_status.query_iter
+    with panel_esports._status_lock:
+        panel_esports._status.update(at=0.0, found={})
+
+    def fake_iter(players, get=None, fast=False):
+        yield "bilibili", {"1": live_status.result("live", title="快批")}
+        yield "douyu", {"901": live_status.result("offline")}
+
+    live_status.query_iter = fake_iter
+    try:
+        nd = client.get("/esports/live-stream")
+        lines = [json.loads(line) for line in nd.get_data(as_text=True).splitlines() if line.strip()]
+    finally:
+        live_status.query_iter = real_iter
+    out["/esports/live-stream 返回 NDJSON 流式分批结果并以 done true 收尾"] = (
+        nd.mimetype == "application/x-ndjson" and "charset=utf-8" in nd.content_type.lower()
+        and len(lines) == 3
+        and lines[0]["done"] is False and "bilibili-1" in lines[0]["streamers"]
+        and lines[0]["events"]["live1"]["checked"] == 1
+        and lines[1]["done"] is False and "douyu-901" in lines[1]["streamers"]
+        and lines[2]["done"] is True and isinstance(lines[2]["checked"], float))
+
+    with panel_esports._status_lock:
+        panel_esports._status.update(at=0.0, found={})
+        panel_esports._status_item_at.clear()
+
+    def skip_iter(players, get=None, fast=False):
+        yield "douyin", {"abc": live_status.result("error", error=live_status.DOUYIN_FAST_SKIP_MSG)}
+
+    live_status.query_iter = skip_iter
+    try:
+        skip_nd = client.get("/esports/live-stream?fresh=1")
+        skip_lines = [json.loads(line) for line in skip_nd.get_data(as_text=True).splitlines() if line.strip()]
+    finally:
+        live_status.query_iter = real_iter
+    with panel_esports._status_lock:
+        skip_cached = "douyin-abc" in panel_esports._status["found"]
+        skip_at = panel_esports._status["at"]
+    out["/esports/live-stream 跳过快查回退错误不污染 60s 缓存且 ?fresh=1 不回显旧包"] = (
+        not skip_cached and skip_at == 0.0 and skip_lines[-1]["done"] is True)
+
+    with panel_esports._status_lock:
+        panel_esports._status.update(at=time.time() - 120, found={"old-x": live_status.result("live")})
+        panel_esports._status_item_at.clear()
+        panel_esports._status_item_at["old-x"] = panel_esports._status["at"]
+    entered = threading.Event()
+    release = threading.Event()
+    call_count = [0]
+
+    def shared_iter(players, get=None, fast=False):
+        call_count[0] += 1
+        entered.set()
+        release.wait(2)
+        for p in players:
+            yield p["platform"], {str(p["room"]): live_status.result("live", title="ok")}
+
+    live_status.query_iter = shared_iter
+    panel_esports._DEFAULT_LIVE_QUERY = live_status.query
+    res_a, res_b = [], []
+    p_shared = [{"id": "douyu-901", "platform": "douyu", "room": "901"}]
+    t_a = threading.Thread(target=lambda: res_a.append(panel_esports.players_status(p_shared)))
+    t_b = threading.Thread(target=lambda: res_b.append(panel_esports.players_status(p_shared)))
+    try:
+        t_a.start()
+        entered.wait(2)
+        t_b.start()
+        time.sleep(0.05)
+        release.set()
+        t_a.join(3)
+        t_b.join(3)
+    finally:
+        release.set()
+        live_status.query_iter = real_iter
+    with panel_esports._status_lock:
+        kept_old = "old-x" in panel_esports._status["found"]
+    out["players_status 共享槽唤醒方直读结果不重查且清理过期旧项"] = (
+        call_count[0] == 1
+        and res_a[0]["douyu-901"]["state"] == "live"
+        and res_b[0]["douyu-901"]["state"] == "live"
+        and not kept_old)
     serve(folder, [event("soon", NOW + timedelta(hours=3))])  # 换回没有主播的赛程，下面接着看"没连上"
-    client.get("/esports")
+    get_loaded(client)
 
     esports_data.URL = str(Path(folder) / "没有这个文件.json")
     stale = text(client.get("/esports").get_data(as_text=True))  # 60 秒内：还用刚才存下的，不算没连上
     cache = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
     cache["fetched_at"] -= 3600
     esports_data.CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
+    client.get("/esports")
+    wait_esports_refresh()
     offline = text(client.get("/esports").get_data(as_text=True))
     out["读到过、这次没连上：显示上次的赛程，并说明可能不是最新的"] = (
         "这次没连上" not in stale and "这次没连上" in offline and "可能不是最新的" in offline and "示例联赛" in offline)
     esports_data.CACHE_PATH.unlink()
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0)
+    client.get("/esports")
+    wait_esports_refresh()
     nothing = text(client.get("/esports").get_data(as_text=True))
     out["一次都没读到过：写\"赛事信息没有读到\"和\"再试一次\"，不显示三块"] = (
         "赛事信息没有读到" in nothing and "再试一次" in nothing and "正在进行" not in nothing
