@@ -158,7 +158,7 @@ def check_target(chosen, current, exe_dir, *, inside_fn=inside, writable_fn=writ
     if existing is not None:
         out["existing"] = existing  # 不合并、不覆盖：让用户选"改用那份"或者取消
         return out
-    conflict = _first_conflict(target, files)
+    conflict = first_conflict(target, files)
     if conflict is not None:
         out["problem"] = f"目标文件夹里已有同名文件（{conflict}），为避免覆盖请换一个位置"
         return out
@@ -186,12 +186,14 @@ def topmost_missing(path):
     return top
 
 
-def copy_file(src, dest, done, total, progress, *, on_create=None):
+def copy_file(src, dest, done, total, progress, *, on_create=None, cancel_event=None, cancel_message="已取消搬迁"):
     with open(src, "rb") as fin:
         with open(dest, "xb") as fout:  # 独占新建 防止覆盖目标已有文件并在源文件打开失败时不触碰目标
             if on_create:
                 on_create()
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise MoveError(cancel_message)
                 chunk = fin.read(CHUNK)
                 if not chunk:
                     break
@@ -241,7 +243,7 @@ def backup_db(src, dest, *, exclusive=False, on_create=None):
                 finally:
                     copy.close()
                 for suffix in SQLITE_TEMP:
-                    if _path_exists(dest.with_name(dest.stem + suffix)):
+                    if path_exists(dest.with_name(dest.stem + suffix)):
                         raise FileExistsError(f"目标已存在 SQLite 伴生文件：{dest.stem + suffix}")
                 _publish_exclusive(stage_db, dest, on_create=on_create)
             finally:
@@ -299,36 +301,37 @@ def verify_moved(src, target, files, *, games_fn=games_count):
             raise MoveError(f"核对时发现文件大小对不上：{rel}")
 
 
-def _path_exists(path):
+def path_exists(path):
+    path = Path(path)
     try:
         return path.exists() or path.is_symlink()
     except OSError:
         return False
 
 
-def _first_conflict(target, files):
+def first_conflict(target, files, *, check_sqlite_companions=True):
     """检查目标目录中是否已有与待搬文件同路径的条目 有则返回首个冲突相对路径"""
     target = Path(target)
     if not target.exists():
         return None
     for rel in files:
         dest = target / rel
-        if _path_exists(dest):
+        if path_exists(dest):
             return rel
-        if _is_evo_db(rel):
+        if check_sqlite_companions and _is_evo_db(rel):
             for suffix in SQLITE_TEMP:
                 companion = dest.with_name(dest.stem + suffix)
-                if _path_exists(companion):
+                if path_exists(companion):
                     return companion.relative_to(target)
         cur = dest.parent
         while cur != target and cur.parent != cur:
-            if _path_exists(cur) and not cur.is_dir():
+            if path_exists(cur) and not cur.is_dir():
                 return cur.relative_to(target)
             cur = cur.parent
     return None
 
 
-def _mkdir_tracked(folder, stop_at, created_dirs):
+def mkdir_tracked(folder, stop_at, created_dirs):
     """递归建目录并记录本次新建路径 失败清理时只删新建空目录"""
     missing = []
     cur = Path(folder)
@@ -346,6 +349,11 @@ def _mkdir_tracked(folder, stop_at, created_dirs):
             created_dirs.append(d)
     if not Path(folder).is_dir():
         raise NotADirectoryError(f"路径已存在且不是文件夹：{folder}")
+
+
+_path_exists = path_exists
+_first_conflict = first_conflict
+_mkdir_tracked = mkdir_tracked
 
 
 def cleanup_target(target, *, copied=(), created_dirs=()):
@@ -369,7 +377,7 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
     出错就删掉这次复制的、建的，抛出 MoveError。progress(已复制, 一共)：字节数。"""
     src, target = Path(src), Path(target)
     files, total = collect_files(src)
-    conflict = _first_conflict(target, files)
+    conflict = first_conflict(target, files)
     if conflict is not None:
         raise MoveError(f"目标文件夹里已有同名文件（{conflict}），为避免覆盖已取消搬迁")
     copied, created_dirs = [], []
@@ -378,18 +386,18 @@ def move_files(src, target, progress=None, on_verify=None, *, verify_fn=verify_m
         cleanup.update(copied=copied, created_dirs=created_dirs)
     try:
         # 逐层记录本次新建目录 避免回滚整树删除并发写入的外部文件
-        _mkdir_tracked(target, None, created_dirs)
+        mkdir_tracked(target, None, created_dirs)
         done = 0
         for rel in files:
             dest = target / rel
-            if _path_exists(dest):
+            if path_exists(dest):
                 raise MoveError(f"目标文件夹里已有同名文件（{rel}），为避免覆盖已取消搬迁")
             if _is_evo_db(rel):
                 for suffix in SQLITE_TEMP:
                     companion = dest.with_name(dest.stem + suffix)
-                    if _path_exists(companion):
+                    if path_exists(companion):
                         raise MoveError(f"目标文件夹里已有同名文件（{companion.relative_to(target)}），为避免覆盖已取消搬迁")
-            _mkdir_tracked(dest.parent, target, created_dirs)
+            mkdir_tracked(dest.parent, target, created_dirs)
             try:
                 if _is_evo_db(rel):
                     backup_db(src / rel, dest, exclusive=True, on_create=lambda r=rel: copied.append(r))

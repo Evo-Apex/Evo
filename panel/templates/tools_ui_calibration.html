@@ -207,8 +207,9 @@
     </div>
     <p class="ui-cal-status" id="ui-cal-status" role="status" aria-live="polite" aria-atomic="true"></p>
     <div class="ui-cal-actions">
+      <span class="ui-cal-badge" id="ui-cal-dirty" data-tone="warn" hidden>未保存修改</span>
       <button type="button" class="btn" id="ui-cal-save-annotated" disabled>保存标注图</button>
-      <button type="button" class="btn btn-primary" id="ui-cal-save" disabled>保存校准配置</button>
+      <button type="button" class="btn btn-primary" id="ui-cal-save" aria-keyshortcuts="Control+S" disabled>保存校准配置</button>
     </div>
   </footer>
 
@@ -219,6 +220,7 @@
       <div class="ui-cal-actions">
         <button class="btn" value="cancel" autofocus>取消</button>
         <button class="btn btn-danger" id="ui-cal-dialog-confirm" value="confirm">确认</button>
+        <button class="btn btn-primary" id="ui-cal-dialog-save" value="save" hidden>保存并继续</button>
       </div>
     </form>
   </dialog>

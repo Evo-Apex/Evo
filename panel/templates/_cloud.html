@@ -84,6 +84,7 @@
     <div data-step="old" hidden>
       <p class="cloud-ok">绑定成功</p>
       <p class="dialog-desc">绑定前记录的 <span class="num" id="cloud-old-count"></span> 局要不要也传上去？回答之前只传绑定以后的对局，以后也可以在账户页的这一块回答。</p>
+      <p class="cloud-error" id="cloud-old-error" role="alert" hidden></p>
     </div>
     <div data-step="done" hidden>
       <p class="cloud-ok">绑定成功</p>
@@ -118,12 +119,17 @@
 <script>
   (function () {
     var token = "{{ token }}", headers = { "X-Evo-Fetch": "1" }, miniName = {{ cloud.mini_name|tojson }};
+    var TOKEN_EXPIRED = "Evo 重新打开过，请刷新这一页再试";
     function post(url, fields) {
       var body = new FormData();
       body.append("token", token);
       Object.keys(fields || {}).forEach(function (k) { body.append(k, fields[k]); });
       return fetch(url, { method: "POST", body: body, headers: headers }).then(function (r) {
-        if (!r.ok) throw new Error();
+        if (!r.ok) {
+          var err = new Error("HTTP " + r.status);
+          err.status = r.status;
+          throw err;
+        }
         return r.json();
       });
     }
@@ -142,9 +148,12 @@
     if (!bindBtn || !dialog) return;
     var qrBox = document.getElementById("cloud-qr"), wait = document.getElementById("cloud-wait");
     var countdown = document.getElementById("cloud-countdown"), error = document.getElementById("cloud-error");
+    var oldError = document.getElementById("cloud-old-error");
+    var oldNoBtn = dialog.querySelector('[data-cloud-action="old-no"]');
+    var oldYesBtn = dialog.querySelector('[data-cloud-action="old-yes"]');
     var status = document.getElementById("cloud-status"), closeBtn = dialog.querySelector("[data-cloud-close]");
     var title = document.getElementById("h-cloud-bind");
-    var pollTimer = null, tickTimer = null, endAt = 0, bound = false, run = 0;
+    var pollTimer = null, tickTimer = null, endAt = 0, bound = false, run = 0, answering = false;
 
     function say(text) { status.textContent = text; }
     function step(name, actions) {
@@ -152,6 +161,7 @@
       dialog.querySelectorAll("[data-cloud-action]").forEach(function (el) {
         el.hidden = (actions || []).indexOf(el.dataset.cloudAction) < 0;
       });
+      if (name === "old") { oldError.hidden = true; oldError.textContent = ""; }
       closeBtn.textContent = name === "qr" || name === "expired" ? "取消" : "以后再说";
       closeBtn.hidden = name === "done";
     }
@@ -184,8 +194,15 @@
             step("done", ["done"]);
             say("绑定成功");
           }
-        }).catch(function () {
+        }).catch(function (err) {
           if (mine !== run) return;
+          if (err && err.status === 403) {
+            stop();
+            wait.hidden = true;
+            fail(TOKEN_EXPIRED);
+            say(TOKEN_EXPIRED);
+            return;
+          }
           fail("连不上 Evo，正在重试…");
           poll(mine);
         });
@@ -227,15 +244,61 @@
         say(s.image ? "小程序码已生成，5 分钟内有效。用微信扫一扫"
           : "二维码已生成，5 分钟内有效。要在小程序「" + miniName + "」里点扫码绑定，微信的扫一扫扫不了");
         poll(mine);
-      }).catch(function () {
+      }).catch(function (err) {
         if (mine !== run) return;
         qrBox.innerHTML = '<span class="cloud-qr-wait">没有生成二维码</span>';
+        if (err && err.status === 403) {
+          fail(TOKEN_EXPIRED);
+          say(TOKEN_EXPIRED);
+          step("qr", []);
+          return;
+        }
         fail("连不上 Evo，请稍后再试");
         step("qr", ["retry"]);
       });
     }
+    function setOldBusy(busy, upload) {
+      [oldNoBtn, oldYesBtn].forEach(function (btn) {
+        if (busy) {
+          if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+          btn.disabled = true;
+          btn.setAttribute("aria-busy", "true");
+        } else {
+          if (btn.dataset.label) btn.textContent = btn.dataset.label;
+          btn.disabled = false;
+          btn.setAttribute("aria-busy", "false");
+        }
+      });
+      if (busy) {
+        var active = upload ? oldYesBtn : oldNoBtn;
+        active.textContent = upload ? "正在上传…" : "正在保存…";
+      }
+    }
     function answer(upload) {
-      post("{{ url_for('cloud.old') }}", { upload: upload ? "1" : "0" }).finally(function () { location.reload(); });
+      if (answering) return;
+      answering = true;
+      oldError.hidden = true;
+      oldError.textContent = "";
+      setOldBusy(true, upload);
+      post("{{ url_for('cloud.old') }}", { upload: upload ? "1" : "0" }).then(function (s) {
+        if (s && s.ok !== false) {
+          location.reload();
+          return;
+        }
+        answering = false;
+        setOldBusy(false, upload);
+        var msg = (s && s.error) ? s.error : "保存失败：连不上 Evo，请重试";
+        oldError.textContent = msg;
+        oldError.hidden = false;
+        say(msg);
+      }).catch(function (err) {
+        answering = false;
+        setOldBusy(false, upload);
+        var msg = err && err.status === 403 ? TOKEN_EXPIRED : "保存失败：连不上 Evo，请重试";
+        oldError.textContent = msg;
+        oldError.hidden = false;
+        say(msg);
+      });
     }
 
     bindBtn.addEventListener("click", function () {
@@ -249,8 +312,8 @@
     });
     closeBtn.addEventListener("click", function () { dialog.close(); });
     dialog.querySelector('[data-cloud-action="retry"]').addEventListener("click", start);
-    dialog.querySelector('[data-cloud-action="old-no"]').addEventListener("click", function () { answer(false); });
-    dialog.querySelector('[data-cloud-action="old-yes"]').addEventListener("click", function () { answer(true); });
+    oldNoBtn.addEventListener("click", function () { answer(false); });
+    oldYesBtn.addEventListener("click", function () { answer(true); });
     dialog.querySelector('[data-cloud-action="done"]').addEventListener("click", function () { dialog.close(); });
   })();
 </script>

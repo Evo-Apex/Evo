@@ -12,7 +12,7 @@ export function configRequest(owner) {
 }
 
 // 游戏设置：预览改动（_apex_config_dialog.html 的弹窗），玩家点"确认应用"才写。Steam 启动项只读，不用这个
-export function localConfig(owner, notify) {
+export function localConfig(owner, notify, onBusyChange = () => {}) {
   const dialog = document.getElementById("apex-config-dialog");
   const diff = document.getElementById("apex-config-diff");
   const request = configRequest(owner);
@@ -32,19 +32,28 @@ export function localConfig(owner, notify) {
     }
     pending = result.preview;
     dialog.returnValue = "";
+    notify("请确认要应用的改动");
     dialog.showModal();
   }
 
   dialog.addEventListener("close", async () => {
     const token = pending;
     pending = undefined;
-    if (dialog.returnValue !== "allow" || !token) return;
+    if (dialog.returnValue !== "allow" || !token) {
+      if (token) notify("");
+      return;
+    }
     writing = true;
+    onBusyChange?.(true);
+    notify("正在应用游戏设置，请稍等...");
     try {
       const result = await request("apply", { preview: token });
       notify(`已应用。原文件备份在 ${result.backup}`);
     } catch (error) { notify(error.message, true); }
-    finally { writing = false; }
+    finally {
+      writing = false;
+      onBusyChange?.(false);
+    }
   });
 
   return { request, preview };

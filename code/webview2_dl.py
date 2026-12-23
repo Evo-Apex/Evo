@@ -52,6 +52,10 @@ MAX_RANGE_RETRIES = 2
 MIN_FREE_BYTES = 1600 * 1024 * 1024
 EXPECTED_SIGNER_ORG = "Microsoft Corporation"
 PROGRESS_EX_STYLE = 0
+PBS_MARQUEE = 0x08
+PBM_SETMARQUEE = 0x040A
+MARQUEE_INTERVAL_MS = 30
+INDETERMINATE_PHASES = frozenset({"switch", "verify", "extract", "signature"})
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 # 内置官方固定版兜底清单 读不到在线 manifest.json 时直接使用
@@ -584,11 +588,22 @@ def _install_atomically(extracted_dir, target_dir):
     return target.resolve()
 
 
+def _progress_bar_state(phase, done, total):
+    if phase in INDETERMINATE_PHASES or (phase == "download" and total <= 0):
+        return True, 0
+    pos = min(1000, max(0, int(done * 1000 / total))) if total > 0 else 0
+    return False, pos
+
+
 def _format_progress_text(phase, done, total, speed):
+    if phase == "switch":
+        return "当前线路不可用或较慢，正在切换备用下载源…"
     if phase == "verify":
         return "正在校验组件完整性…"
     if phase == "extract":
         return "正在解压免安装 WebView2 组件，请稍候…"
+    if phase == "signature":
+        return "正在校验组件数字签名，请稍候…"
     if phase == "cancel":
         return "正在取消下载…"
     done_mb = done / (1024 * 1024)
@@ -682,25 +697,41 @@ def _run_with_progress_dialog(worker_fn):
 
     cancel = threading.Event()
     ui_lock = threading.Lock()
-    ui_state = {"text": "正在连接下载源…", "pos": 0, "result": None}
-    controls = {"hwnd": None, "label": None, "bar": None, "btn": None}
+    ui_state = {"text": "正在连接下载源…", "pos": 0, "marquee": False, "result": None}
+    controls = {"hwnd": None, "label": None, "bar": None, "btn": None, "marquee": False}
+
+    def set_marquee(active):
+        if not controls["bar"] or controls["marquee"] == active:
+            return
+        user32.SendMessageW(
+            controls["bar"],
+            PBM_SETMARQUEE,
+            1 if active else 0,
+            MARQUEE_INTERVAL_MS if active else 0,
+        )
+        controls["marquee"] = active
 
     def wnd_proc(hwnd, msg, wparam, lparam):
         if msg == wm_app_update:
             if cancel.is_set():
                 return 0
             with ui_lock:
-                text, pos = ui_state["text"], ui_state["pos"]
+                text, pos, marquee = ui_state["text"], ui_state["pos"], ui_state["marquee"]
             if controls["label"]:
                 user32.SetWindowTextW(controls["label"], text)
             if controls["bar"]:
-                user32.SendMessageW(controls["bar"], pbm_setpos, pos, 0)
+                if marquee:
+                    set_marquee(True)
+                else:
+                    set_marquee(False)
+                    user32.SendMessageW(controls["bar"], pbm_setpos, pos, 0)
             return 0
         if msg == wm_app_done:
             user32.DestroyWindow(hwnd)
             return 0
         if msg == wm_command and (wparam & 0xFFFF) == id_cancel:
             cancel.set()
+            set_marquee(False)
             if controls["btn"]:
                 user32.EnableWindow(controls["btn"], False)
             if controls["label"]:
@@ -708,6 +739,7 @@ def _run_with_progress_dialog(worker_fn):
             return 0
         if msg == wm_close:
             cancel.set()
+            set_marquee(False)
             if controls["btn"]:
                 user32.EnableWindow(controls["btn"], False)
             if controls["label"]:
@@ -751,7 +783,7 @@ def _run_with_progress_dialog(worker_fn):
             0, "STATIC", ui_state["text"], ws_child_vis, 20, 18, 412, 26, hwnd, None, hinst, None,
         )
         controls["bar"] = user32.CreateWindowExW(
-            0, "msctls_progress32", "", ws_child_vis, 20, 52, 412, 22, hwnd, None, hinst, None,
+            0, "msctls_progress32", "", ws_child_vis | PBS_MARQUEE, 20, 52, 412, 22, hwnd, None, hinst, None,
         )
         controls["btn"] = user32.CreateWindowExW(
             0, "BUTTON", "取消", ws_child_vis, 344, 86, 88, 28, hwnd, wintypes.HMENU(id_cancel), hinst, None,
@@ -767,10 +799,11 @@ def _run_with_progress_dialog(worker_fn):
         def on_progress(phase, done, total, speed):
             if cancel.is_set():
                 return
-            pos = 1000 if phase in ("verify", "extract") else (min(1000, int(done * 1000 / total)) if total > 0 else 0)
+            marquee, pos = _progress_bar_state(phase, done, total)
             with ui_lock:
                 ui_state["text"] = _format_progress_text(phase, done, total, speed)
                 ui_state["pos"] = pos
+                ui_state["marquee"] = marquee
             user32.PostMessageW(hwnd, wm_app_update, 0, 0)
 
         def run_worker():
@@ -902,6 +935,8 @@ def download_and_install(*, manifest=None, manifest_url=None, exe_dir=None, data
                     cb("extract", 1, 1, 0.0)
                 extracted = extract_archive(part_path, source["kind"], stage_dir, cancel=effective_cancel)
                 if verify_signature:
+                    if cb is not None:
+                        cb("signature", 1, 1, 0.0)
                     verify_runtime_signature(extracted / RUNTIME_EXE)
                 installed = _install_atomically(extracted, target)
                 ver = cfg.get("version") or "fixed"
@@ -912,6 +947,8 @@ def download_and_install(*, manifest=None, manifest_url=None, exe_dir=None, data
                 return False, "用户取消了组件下载", None
             except _SourceError as exc:
                 errors.append(f"{source['kind']}({urllib.parse.urlparse(source['url']).hostname})：{exc}")
+                if has_next and cb is not None and not effective_cancel.is_set():
+                    cb("switch", 0, 0, 0.0)
             except OSError as exc:
                 errors.append(f"落盘失败：{exc}")
             finally:
