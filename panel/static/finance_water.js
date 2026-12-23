@@ -238,5 +238,6 @@
     reduce.addEventListener("change", still);
     draw();
     wake();
+    if (Array.isArray(window.__evoPageCleanup)) window.__evoPageCleanup.push(stop);
   };
 })();
