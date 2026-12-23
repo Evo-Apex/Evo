@@ -123,6 +123,7 @@ DEFAULT_LIMIT_GB = 30  # 和 match_recording.DEFAULT_LIMIT_GB 一样（那个文
 
 # ---- 设置页"录像"一栏 ----
 ENABLED_KEY = "recording_enabled"  # 和 match_recording.SETTING 一样
+DUO_KEY = "recording_duo"
 CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHECK_VERSION, "encoders": OBS 列出的视频编码器,
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
@@ -334,6 +335,18 @@ def _thumb_url(rid, thumb_mtime):
     return f"{base}&t={thumb_mtime}" if thumb_mtime is not None else base
 
 
+def _duo_full(video, meta):
+    """只接收有 Evo 旁注的整局。旧版没有记录录制模式，不用今天的设置推断过去。"""
+    match = meta.get("match") if meta else None
+    obs = meta.get("obs") if meta else None
+    return (isinstance(match, dict) and meta.get("video") == video.name
+            and not (isinstance(obs, dict) and obs.get("stopped_early"))
+            and recorder.MONTH_DIR.fullmatch(video.parent.name) is not None
+            and "_未完成" not in video.stem and not recorder.CLIP_SUFFIX.search(video.stem)
+            and "highlight" not in meta and not meta.get("black")
+            and meta.get(highlights.MODE_KEY, "full") == "full" and match.get(highlights.MODE_KEY, "full") == "full")
+
+
 def load(video, *, video_stat=None, thumb_mtime=None):
     """一个录像的信息（字典）。"""
     st = video_stat if video_stat is not None else video.stat()
@@ -402,6 +415,7 @@ def load(video, *, video_stat=None, thumb_mtime=None):
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
         "protect_group": protect_group, "is_edit": is_edit,
+        "duo_full": _duo_full(video, meta),
         "thumb_mtime": thumb_mtime, "thumb_url": _thumb_url(rid, thumb_mtime),
         "clip": clip, "group": group,
     }
@@ -799,7 +813,7 @@ def _fast_account_context():
     return stamp, resolver, view.get("account_id"), iso
 
 
-def _video_visible_fast(path):
+def _video_visible_fast(path, *, allow_unowned=True):
     """单文件快速权限复核 供缩略图与视频流高频路由使用 未归属非外部录像放行便于 unowned 查看"""
     if path is None:
         return False
@@ -810,7 +824,7 @@ def _video_visible_fast(path):
     if foreign:
         return False
     if acct_id is None:
-        return True
+        return allow_unowned or target_id is None
     return target_id is None or acct_id == target_id
 
 
@@ -884,7 +898,7 @@ def page():
     limit = limit_gb()
     default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
-                           shortcut=shortcut,
+                           shortcut=shortcut, duo_enabled=not only_unowned and app_settings.get(DUO_KEY) is True,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
                            purge=_purge_plan(shown) if filtering(cond) else None,
@@ -1211,6 +1225,16 @@ def _jpg_mtime(video):
         return None
 
 
+@bp.get("/recordings/duo")
+def duo():
+    """独立复盘页按当前账号重新取候选，列表筛选仅用于返回。"""
+    if app_settings.get(DUO_KEY) is not True or request.args.get("unowned") == "1":
+        abort(404)
+    cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
+    candidates = [c for c in cards if c["duo_full"] and not c["only_clips"]]
+    return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args())
+
+
 @bp.route("/recordings/watch")
 def watch():
     video = resolve(request.args.get("v"))
@@ -1333,8 +1357,21 @@ def merge_clips():
 
 @bp.route("/recordings/video")
 def video():
-    path = resolve(request.args.get("v"))
-    if path is None or not _video_visible_fast(path):
+    rid = request.args.get("v")
+    duo = request.args.get("duo") == "1"
+    if duo:
+        # 两路都走这条 Range 路由。先限制为月份目录下的单个录像 id，再核对实际文件和旁注。
+        if (app_settings.get(DUO_KEY) is not True
+                or not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode())
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or "")):
+            abort(404)
+    path = resolve(rid)
+    if path is None:
+        abort(404)
+    if duo and (path != folder().resolve() / f"{rid}.mp4"
+                or path.with_suffix(".json").is_symlink() or not _duo_full(path, highlights.read_meta(path))):
+        abort(404)
+    if not _video_visible_fast(path, allow_unowned=not duo):
         abort(404)
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
@@ -2121,7 +2158,7 @@ def settings_view():
                         "on": k in keep["events"]} for k in highlights.KEEP_EVENTS],
         },
         "shown": bool(ffmpeg) or enabled,  # 没带 ffmpeg（GitHub 上的源码没编过）：没开着就整栏不显示（开着时照样显示，能关掉）
-        "enabled": enabled, "blocked": blocked,
+        "enabled": enabled, "blocked": blocked, "duo": settings.get(DUO_KEY) is True,
         "encoder_pending": encoder_pending,
         "devices_pending": devices_pending,
         "mics_pending": mics_pending,
@@ -2430,6 +2467,13 @@ def toggle():
             return _done("toggle", "无法开启：" + (found.get("why") or "这台电脑上没有能用的显卡硬件编码器"), error=True)
     app_settings.set_value(ENABLED_KEY, on)
     return _done("toggle", "已开启" if on else "已关闭")
+
+
+@bp.post("/settings/recording/duo")
+def toggle_duo():
+    on = request.form.get("on") == "1"
+    app_settings.set_value(DUO_KEY, on)
+    return _done("duo", "已开启" if on else "已关闭")
 
 
 @bp.post("/settings/recording/recheck")
