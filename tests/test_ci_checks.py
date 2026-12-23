@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
+import ast
 import json
 import re
 import shutil
@@ -834,6 +835,210 @@ def test_dev_deps_precommit_and_ci_timeouts(tmp: Path) -> dict[str, tuple[bool, 
     }
 
 
+def test_run_all_contract(tmp: Path) -> dict[str, tuple[bool, object]]:
+    import contextlib
+    import importlib.util
+    import io
+
+    # 直接加载真实 tests/run_all.py 顶层仅依赖标准库 可在 ci_only 无 cv2 环境下直测契约
+    run_all_path = ROOT / "tests" / "run_all.py"
+    spec = importlib.util.spec_from_file_location("_evo_run_all_under_test", run_all_path)
+    assert spec is not None and spec.loader is not None
+    run_all_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_all_mod)
+
+    # 真实 result_to_exit_code 按类型严格映射 0 通过 3 跳过 其余非 0 失败并兼容 bool 与 None
+    has_mapper = callable(getattr(run_all_mod, "result_to_exit_code", None))
+    mapper_cases = [
+        (0, 0),
+        (1, 1),
+        (3, 3),
+        (2, 1),
+        (-1, 1),
+        (256, 1),
+        (True, 0),
+        (False, 1),
+        (None, 3),
+        ("ok", 1),
+        ([1], 1),
+    ]
+    err_buf = io.StringIO()
+    with contextlib.redirect_stderr(err_buf):
+        mapper_results = (
+            [(val, run_all_mod.result_to_exit_code(val), exp) for val, exp in mapper_cases]
+            if has_mapper
+            else []
+        )
+    mapper_err = err_buf.getvalue()
+    mapper_ok = (
+        has_mapper
+        and all(actual == exp for _, actual, exp in mapper_results)
+        and "str" in mapper_err
+        and "list" in mapper_err
+    )
+
+    run_all_tree = ast.parse(run_all_path.read_text(encoding="utf-8-sig"), filename=str(run_all_path))
+    run_one_fn = next(
+        (n for n in run_all_tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_one"),
+        None,
+    )
+    run_one_wired = run_one_fn is not None and any(
+        isinstance(n, ast.Return)
+        and isinstance(n.value, ast.Call)
+        and isinstance(n.value.func, ast.Name)
+        and n.value.func.id == "result_to_exit_code"
+        for n in ast.walk(run_one_fn)
+    )
+
+    # 轻量 run_all 桩复用真实 result_to_exit_code 避免在 ci_only 无 cv2 环境下触发重依赖
+    stub_run_all = (
+        "import importlib, importlib.util, sys\n"
+        f"_spec = importlib.util.spec_from_file_location('_real_run_all', {str(run_all_path)!r})\n"
+        "_mod = importlib.util.module_from_spec(_spec)\n"
+        "_spec.loader.exec_module(_mod)\n"
+        "if len(sys.argv) >= 3 and sys.argv[1] == '--one':\n"
+        "    ok = importlib.import_module(sys.argv[2]).main()\n"
+        "    raise SystemExit(_mod.result_to_exit_code(ok))\n"
+        "raise SystemExit(2)\n"
+    )
+
+    # 1) main() 返回 None 计入跳过而非通过 且排除聚合入口 test_packs.py
+    skip_repo = tmp / "py_run_all_skip"
+    (skip_repo / "tests").mkdir(parents=True)
+    (skip_repo / "tests" / "run_all.py").write_text(stub_run_all, encoding="utf-8")
+    (skip_repo / "tests" / "test_skip_none.py").write_text(
+        "def main():\n"
+        "    return None\n"
+        "if __name__ == '__main__':\n"
+        "    raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    (skip_repo / "tests" / "test_packs.py").write_text(
+        "def main():\n"
+        "    raise AssertionError('test_packs should be excluded in full mode')\n",
+        encoding="utf-8",
+    )
+    skip_rep = tmp / "run_all_skip_report.json"
+    rc_skip = ci_checks.run_python_tests(skip_repo, workers=2, timeout=30, report_json=skip_rep)
+    skip_data = json.loads(skip_rep.read_text(encoding="utf-8")) if skip_rep.exists() else {}
+    skip_summary = str(skip_data.get("summary") or "")
+    skip_none_ok = (
+        rc_skip == 0
+        and skip_data.get("status") == "passed"
+        and skip_summary == "0 通过，1 跳过，0 失败"
+    )
+
+    # 整数退出码 0 通过 3 跳过 1 失败并兼容 bool
+    int_pass_repo = tmp / "py_run_all_int_pass"
+    (int_pass_repo / "tests").mkdir(parents=True)
+    (int_pass_repo / "tests" / "run_all.py").write_text(stub_run_all, encoding="utf-8")
+    (int_pass_repo / "tests" / "test_int_zero.py").write_text(
+        "def main():\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    (int_pass_repo / "tests" / "test_int_skip.py").write_text(
+        "def main():\n"
+        "    return 3\n",
+        encoding="utf-8",
+    )
+    (int_pass_repo / "tests" / "test_bool_true.py").write_text(
+        "def main():\n"
+        "    return True\n",
+        encoding="utf-8",
+    )
+    int_pass_rep = tmp / "run_all_int_pass_report.json"
+    rc_int_pass = ci_checks.run_python_tests(int_pass_repo, workers=2, timeout=30, report_json=int_pass_rep)
+    int_pass_data = json.loads(int_pass_rep.read_text(encoding="utf-8")) if int_pass_rep.exists() else {}
+    int_pass_ok = (
+        rc_int_pass == 0
+        and int_pass_data.get("status") == "passed"
+        and int_pass_data.get("summary") == "2 通过，1 跳过，0 失败"
+    )
+
+    int_fail_repo = tmp / "py_run_all_int_fail"
+    (int_fail_repo / "tests").mkdir(parents=True)
+    (int_fail_repo / "tests" / "run_all.py").write_text(stub_run_all, encoding="utf-8")
+    (int_fail_repo / "tests" / "test_int_one.py").write_text(
+        "def main():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    int_fail_rep = tmp / "run_all_int_fail_report.json"
+    rc_int_fail = ci_checks.run_python_tests(int_fail_repo, workers=1, timeout=30, report_json=int_fail_rep)
+    int_fail_data = json.loads(int_fail_rep.read_text(encoding="utf-8")) if int_fail_rep.exists() else {}
+    int_fail_ok = (
+        rc_int_fail == 1
+        and int_fail_data.get("status") == "failed"
+        and any("test_int_one.py" in item for item in (int_fail_data.get("details") or []))
+    )
+
+    # 2) 缺少顶层 main() 的测试在 run_all --one 契约下必须失败
+    no_main_repo = tmp / "py_run_all_no_main"
+    (no_main_repo / "tests").mkdir(parents=True)
+    (no_main_repo / "tests" / "run_all.py").write_text(stub_run_all, encoding="utf-8")
+    (no_main_repo / "tests" / "test_no_main.py").write_text(
+        "if __name__ == '__main__':\n"
+        "    raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    no_main_rep = tmp / "run_all_no_main_report.json"
+    rc_no_main = ci_checks.run_python_tests(no_main_repo, workers=2, timeout=30, report_json=no_main_rep)
+    no_main_data = json.loads(no_main_rep.read_text(encoding="utf-8")) if no_main_rep.exists() else {}
+    no_main_ok = (
+        rc_no_main == 1
+        and no_main_data.get("status") == "failed"
+        and any("test_no_main.py" in item for item in (no_main_data.get("details") or []))
+    )
+
+    # 3) 无 run_all.py 轻量模式下仍识别 SKIP_CODE = 3 退出码为跳过
+    lite_repo = tmp / "py_lite_skip"
+    (lite_repo / "tests").mkdir(parents=True)
+    (lite_repo / "tests" / "test_exit_skip.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    lite_rep = tmp / "lite_skip_report.json"
+    rc_lite = ci_checks.run_python_tests(lite_repo, workers=2, timeout=30, report_json=lite_rep)
+    lite_data = json.loads(lite_rep.read_text(encoding="utf-8")) if lite_rep.exists() else {}
+    lite_skip_ok = rc_lite == 0 and lite_data.get("summary") == "0 通过，1 跳过，0 失败"
+
+    # 4) 当前仓库全部 tests/test_*.py 均须具备顶层 def main() 入口
+    missing_main: list[str] = []
+    for path in sorted((ROOT / "tests").glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+        has_main = any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main"
+            for node in tree.body
+        )
+        if not has_main:
+            missing_main.append(path.name)
+
+    return {
+        "run_all.result_to_exit_code 按类型区分 int 退出码与 bool/None 且 run_one 已接入": (
+            mapper_ok and run_one_wired,
+            (mapper_results, run_one_wired),
+        ),
+        "run-python-tests 经 run_all --one 将 main() 返回 None 计为跳过且排除 test_packs.py": (
+            skip_none_ok,
+            (rc_skip, skip_data),
+        ),
+        "run-python-tests 经 run_all --one 将整数 0 判通过、3 判跳过、1 判失败并兼容 bool": (
+            int_pass_ok and int_fail_ok,
+            (rc_int_pass, int_pass_data, rc_int_fail, int_fail_data),
+        ),
+        "run-python-tests 经 run_all --one 拦截缺少顶层 main() 的测试": (
+            no_main_ok,
+            (rc_no_main, no_main_data),
+        ),
+        "run-python-tests 轻量无 run_all.py 模式仍识别退出码 3 为跳过": (
+            lite_skip_ok,
+            (rc_lite, lite_data),
+        ),
+        "当前仓库全部 tests/test_*.py 均具备顶层 main() 入口": (
+            missing_main == [],
+            missing_main,
+        ),
+    }
+
+
 def main() -> bool:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -847,6 +1052,7 @@ def main() -> bool:
         checks.update(test_ruff(tmp))
         checks.update(test_claude_gate_and_yaml())
         checks.update(test_run_python_tests(tmp))
+        checks.update(test_run_all_contract(tmp))
         checks.update(test_ci_comment_and_reports(tmp))
         checks.update(test_dev_deps_precommit_and_ci_timeouts(tmp))
 

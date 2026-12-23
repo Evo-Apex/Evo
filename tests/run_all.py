@@ -150,6 +150,7 @@ TESTS["总览页的猎杀线（谁能看到、先问一句、下载、卡片）"
 TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py）"] = "test_finance"
 TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
+TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
 
 
 CORE_MODEL_MODULES = frozenset({
@@ -163,7 +164,7 @@ CORE_MODEL_MODULES = frozenset({
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts", "recording_waveform",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通
 FAKE_GAME_MODEL = {"run_collect", "FakeCamera", "FakeClock", "shot", "load", "SHOTS", "screen_ready", "MissingShots",
@@ -379,6 +380,27 @@ def quick_tests(tests, changes=None):
     return picked, "\n".join(lines)
 
 
+def result_to_exit_code(result):
+    """将测试模块 main() 的返回值转为子进程退出码：0 通过、SKIP_CODE 跳过、其余非 0 失败。
+
+    显式区分 bool 与 int 退出码，避免返回整数 0 被误判为失败或返回 1 被误判为通过：
+    - None → SKIP_CODE（跳过）
+    - bool → True 为 0（通过），False 为 1（失败）
+    - int（非 bool）→ 0 为 0（通过），SKIP_CODE 为 SKIP_CODE（跳过），其余非 0 统一为 1（失败）
+    - 其它类型 → 打印错误到 stderr 并返回 1（失败）
+    """
+    if result is None:
+        return SKIP_CODE
+    if isinstance(result, bool):  # 先判 bool 再判 int 避免 bool 继承 int 误入整数分支
+        return 0 if result else 1
+    if isinstance(result, int):
+        if result == 0:
+            return 0
+        return SKIP_CODE if result == SKIP_CODE else 1
+    print(f"[ERROR] 测试 main() 返回了不支持的类型 {type(result).__name__}: {result!r}", file=sys.stderr)
+    return 1
+
+
 def run_one(module):
     """子进程里跑一组，返回退出码。"""
     import importlib
@@ -386,8 +408,7 @@ def run_one(module):
     import fake_game  # noqa: F401  要在项目代码之前导入（设置临时数据文件夹）
     import cv2
     cv2.setNumThreads(1)  # 几组同时跑：每组只用一个核，免得 OpenCV 在每个进程里都开满线程、互相抢（读出来的结果一样）
-    ok = importlib.import_module(module).main()
-    return SKIP_CODE if ok is None else (0 if ok else 1)
+    return result_to_exit_code(importlib.import_module(module).main())
 
 
 def run_group(module):
@@ -432,6 +453,8 @@ def main(argv=None):
     # 输出被管道接走时（| tail、release.py）Windows 默认是 GBK，打不出 ✅：和 fake_game 一样改成 UTF-8
     # （以前主进程 import 了 fake_game，顺带改了；现在主进程不 import 各组）
     sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     one = option(argv, ("--one",))
     if one:
         return run_one(one)

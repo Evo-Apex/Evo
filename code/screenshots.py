@@ -242,22 +242,42 @@ def _delete(conn, folders, protect=frozenset()):
     """删掉这些文件夹里可以删的截图，总结页截图转成 JPG（protect 里的都不动）；不待确认的局，截图在这些文件夹里、
     不是总结页截图、又不在 protect 里的，数据库里的截图位置清空（战绩页就不再显示"识别截图"）；转成 JPG 的，
     截图位置改成 JPG。删不掉、转不了的（比如正被别的程序打开）留着。返回 Cleaned。"""
-    folders = {folder.resolve() for folder in folders}
-    other_refs = _other_db_refs(conn, _png_names(folders))
+    folders = sorted({Path(folder).resolve() for folder in folders})
+    if not folders:
+        return Cleaned(0, 0, 0)
+    png_paths = [path for folder in folders for path in sorted(folder.rglob("*.png"))]
+    png_names_lower = {path.name.lower() for path in png_paths}
+    folder_names_lower = {folder.name.lower() for folder in folders}
+    other_refs = _other_db_refs(conn, png_names_lower)
     if other_refs is None:
         return Cleaned(0, 0, 0)
     guarded = set(protect) | other_refs
+    needed = set(guarded)
     used = {}  # 截图（绝对路径）→ 用它的局
     clearable = {}  # 截图 → 删掉以后要把哪些局的截图位置清空（删不掉的不能清，见下面）
     for row in conn.execute("SELECT match_id, evidence_path, needs_review FROM matches "
-                            "WHERE evidence_path IS NOT NULL").fetchall():
+                            "WHERE evidence_path IS NOT NULL"):
+        parts = [p for p in row["evidence_path"].replace("\\", "/").lower().split("/") if p]
+        # 纯内存按文件名与目标目录名预过滤 避免对无关历史战绩逐条 resolve
+        if not parts or (parts[-1] not in png_names_lower and not any(p in folder_names_lower for p in parts[:-1])):
+            continue
         path = data_absolute(row["evidence_path"]).resolve()
         used.setdefault(path, []).append(row["match_id"])
-        if not row["needs_review"] and any(path.is_relative_to(folder) for folder in folders) \
+        if row["needs_review"]:
+            needed.add(path)
+        elif any(path.is_relative_to(folder) for folder in folders) \
                 and path not in guarded and not is_summary(path):
             clearable.setdefault(path, []).append(row["match_id"])
+    to_delete, to_convert = [], []
+    for path in png_paths:
+        resolved = path.resolve()
+        if is_summary(path):
+            if resolved not in guarded:
+                to_convert.append((path, resolved))
+        elif resolved not in needed:
+            to_delete.append(path)
     deleted = converted = freed = 0
-    for path in removable(conn, folders, guarded, other_refs):
+    for path in to_delete:
         try:
             size = path.stat().st_size
             path.unlink()
@@ -265,6 +285,7 @@ def _delete(conn, folders, protect=frozenset()):
             continue  # 删不掉（正被别的程序打开）：留着文件，数据库里的位置也不清，下次再试
         deleted += 1
         freed += size
+    updates = []
     # 清数据库里的截图位置——只清那些硬盘上确实已经没有的（2026-12-06）：
     # ① 上面删成功的；② 本来就不在的（玩家手动删过、上次删了一半）。删不掉的那些留着位置，
     # 否则文件还在、战绩页却打不开，成了谁也清不掉的孤儿。
@@ -272,15 +293,19 @@ def _delete(conn, folders, protect=frozenset()):
         if path.exists():
             continue
         for match_id in match_ids:
-            storage.update_match(conn, match_id, {"evidence_path": None})
-    for path in convertible(folders, guarded):
+            updates.append((None, match_id))
+    for path, resolved in to_convert:
         saved = to_jpg(path)
         if saved is None:
             continue
         converted += 1
         freed += saved
-        for match_id in used.get(path.resolve(), []):
-            storage.update_match(conn, match_id, {"evidence_path": data_relative(path.with_suffix(".jpg"))})
+        jpg_rel = data_relative(path.with_suffix(".jpg"))
+        for match_id in used.get(resolved, []):
+            updates.append((jpg_rel, match_id))
+    if updates:
+        conn.executemany("UPDATE matches SET evidence_path = ? WHERE match_id = ?", updates)
+        conn.commit()
     return Cleaned(deleted, converted, freed)
 
 
