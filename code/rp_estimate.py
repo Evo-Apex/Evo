@@ -6,16 +6,15 @@
   公式中途更新时旧局仍用旧公式、生效时刻起的新局用新公式；没有配置或不在任何阶段内的局不出推算值；
 - 每条推算带置信度（high/medium/low）、公式基准值、HUD 读数和理由，界面用 ≈ 和“推算”标出。
 
-算法（纯标准库，无 OCR、无模型、无网络）：
+算法（纯标准库，无 OCR、无网络）：
 1. 官方公式：本局 RP = 名次分 + 击杀/助攻/参与分 + 连续前五奖励 − 参赛花费。
    经验值页的计分击杀/助攻优先（没有时用总结页）；参与算半个击杀；超过配置的次数后减半。
-2. 局内 HUD 是成盒那一刻的暂定值：通常不高于最终结算；略高（≤ hud_trust_gap）当作 Evo 漏记的参与/奖励分；
-   低很多是队友后来提高了名次，按最终名次公式算；高出 hud_trust_gap 视为被复活前的旧读数，不信。
+2. 成盒 HUD 是暂定值。略高于公式时参考 HUD，超过 hud_trust_gap 时视为可疑。
+   HUD 低于公式时先取最终名次公式。两者不一致、缺参与次数或缺少前后总分时不标高置信。
 3. 战绩页的段位总分锚点来自大厅读数和带段位/段内分的经验值页。每两个相邻锚点之间
    “中间各局 RP 之和 = 两个锚点的总分差”是硬约束；赛季重置（同一位置大厅分突变）分段处理。
-4. 区间残差为 0 直接采用基准推算；正残差按证据强度分配给最有解释力的一局并设上限：
-   旧 HUD > 未记录 participation > 冠军未入账奖励 > 公式已高于 HUD > 有击杀/助攻的局。
-   负残差优先给冠军（公式可能高估参与分）。分配不了的标 unresolved，不出数值。
+4. 先核对公式、成盒读数与可解释的修正。仍有多种分法时，按逐局信息分摊剩余差额并标低置信。
+   单局缺分直接用差值。只在两端总分已知时分摊，且不修改任何已有分数。
 
 分阶段时，连续前五计数和总分锚点在同赛季跨阶段连续；每个阶段的公式、奖励表、入场费、阈值各自独立。
 
@@ -23,18 +22,22 @@
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
 import threading
 
 from paths import CONFIG_DIR
+import seasons
 
 RULES_FILE = CONFIG_DIR / "rp_rules.json"
 CONFIDENCE_LABELS = {"high": "高", "medium": "中", "low": "低"}
 ADOPTED_SOURCE = "采纳推算"  # 玩家在战绩页点“采纳”后写进 matches.rp_source 的来源，和自动推算/游戏实测区分
+RP_RANGE = (-200, 600)  # 和 calibration.RP_RANGE 一致，避免引入识别模块
 _RULES = None
 _RULES_STAMP = None
 _RULES_LOCK = threading.Lock()
@@ -47,7 +50,7 @@ _PHASE_FIELDS = ("placement", "kill", "entry_fee", "top5_streak", "full_value_li
 
 
 def normalize_rules(raw):
-    """把 config 的 seasons 规整成 {赛季: {label,start,end,phases}}；一个阶段配置不全、有空档或重叠都拒绝。
+    """规整每个赛季的段位基分和计分阶段；一个阶段配置不全、有空档或重叠都拒绝。
 
     兼容旧版“一个赛季直接是一段公式”的写法（当作该赛季唯一阶段），新配置推荐显式写 phases。
     阶段边界按 UTC 保存、比较时转本地时间；边界是左闭右开，公式更新时刻的那一局用新阶段。
@@ -87,7 +90,19 @@ def normalize_rules(raw):
                 raise ValueError(f"rp_rules：{left['id']} 与 {right['id']} 的生效时间重叠")
             if _local(left["end"]) < _local(right["start"]):
                 raise ValueError(f"rp_rules：{left['id']} 与 {right['id']} 之间有空档，请用连续阶段覆盖（含不溯及的生效时刻）")
-        out[key] = {"label": str(cfg.get("label") or f"第{key}赛季"), "start": phases[0]["start"], "end": phases[-1]["end"], "phases": phases}
+        starts = cfg.get("rank_starts", {})
+        if not isinstance(starts, dict) or any(
+            not isinstance(divisions, dict) or any(type(v) is not int or v < 0 for v in divisions.values())
+            for divisions in starts.values()
+        ):
+            raise ValueError(f"rp_rules：赛季 {key} 的 rank_starts 应按段位、小段配置非负整数起点")
+        split = seasons.SEASON_META.get(int(key), {}).get("split2_start") if key.isdecimal() else None
+        out[key] = {
+            "label": str(cfg.get("label") or f"第{key}赛季"),
+            "start": phases[0]["start"], "end": phases[-1]["end"], "phases": phases,
+            "rank_starts": starts,
+            "split_local": datetime.fromtimestamp(split).strftime(seasons.STAMP) if split else None,
+        }
     return out
 
 
@@ -129,7 +144,7 @@ class Estimate:
     match_id: int
     value: int | None
     confidence: str          # high / medium / low / none
-    status: str              # formula_hud_agree / formula_after_teammate_improved / ...
+    status: str              # formula_hud_agree / formula_above_hud / ...
     formula: int | None      # 按最终名次的基础公式值
     hud_at_death: int | None
     adjustment: int          # 总分约束归因到本局的修正（正=补，负=减）
@@ -138,6 +153,7 @@ class Estimate:
     ended_at: str = ""       # 这局结束时间（面板用来把推算和校准行窗口对应；不写库）
     phase: str = ""          # 当时生效的阶段 id，如 "31-original"
     rule_label: str = ""     # 阶段中文说明，写进推算依据
+    account_id: int | None = None  # “全部账号”视图里只核对属于同一账号的校准行
 
     @property
     def confidence_label(self):
@@ -160,7 +176,9 @@ def _select_dicts(conn, sql, params=()):
 
 
 def _ranked_rows(conn, account_id=None):
-    rows = _select_dicts(conn, "SELECT * FROM matches WHERE mode='ranked' ORDER BY ended_at, match_id")
+    # 与 calibration._ranked 保持相同口径。模式未知但有 RP 的局只参与扣除已知得分。
+    rows = _select_dicts(conn, """SELECT * FROM matches
+        WHERE mode='ranked' OR (mode IS NULL AND rp_delta IS NOT NULL) ORDER BY ended_at, match_id""")
     if account_id is not None and rows and "account_id" in rows[0]:
         rows = [r for r in rows if r.get("account_id") == account_id]
     return rows
@@ -225,8 +243,7 @@ def streak_bonus_table(rows, rule):
 def formula_delta(m, xp, bonus, rule, entry_fee=None):
     """按官方计分表和规则配置算最终名次的基准 RP 变化。输入不足返回 None（不猜）。"""
     p = m.get("placement")
-    placement, kill = rule["placement"], rule["kill"]
-    if p is None or not 1 <= p < len(placement):
+    if p is None or not 1 <= p < len(rule["placement"]):
         return None
     k, a, part, _ = _stats(m, xp)
     if k is None or a is None:
@@ -236,29 +253,34 @@ def formula_delta(m, xp, bonus, rule, entry_fee=None):
         if tier not in rule["entry_fee"]:
             return None
         entry_fee = rule["entry_fee"][tier]
-    units = k + a + 0.5 * (part or 0)
-    val = kill[p]
+    return _points(p, k + a + 0.5 * (part or 0), bonus, entry_fee, rule)
+
+
+def _points(p, units, bonus, entry_fee, rule):
+    val = rule["kill"][p]
     limit = rule["full_value_limit"]
     combat = val * min(units, limit) + val * 0.5 * max(0.0, units - limit)
-    total = placement[p] + combat + bonus - entry_fee
+    total = rule["placement"][p] + combat + bonus - entry_fee
     return int(math.floor(total + 0.5))  # 0.5 分向上取整（实测 +175.5→+176、+269.5→+270）
 
 
-def _score(m, rule=None):
-    """经验值页段位锚点 → 本赛季连续总分。只在完整可换算时返回。"""
-    starts = {"白金": {"IV": 8500, "III": 9250, "II": 10000, "I": 11000}}
-    tier = m.get("rank_tier")
-    if tier not in starts or m.get("rank_division") not in starts[tier] or m.get("rank_progress") is None:
+def _score(xp, starts):
+    """只用经验值页的读数和本赛季的小段起点换算总分。"""
+    base = starts.get(xp.get("rank_tier"), {}).get(xp.get("rank_division"))
+    progress = xp.get("rank_progress")
+    if base is None or progress is None:
         return None
-    return starts[tier][m["rank_division"]] + m["rank_progress"]
+    return base + progress
 
 
 def _lobby_rows(conn, account_id=None):
-    sql = "SELECT reading_id,read_at,score,account_id FROM lobby_readings WHERE score IS NOT NULL ORDER BY read_at,reading_id" if _has_column(conn, "lobby_readings", "account_id") else "SELECT reading_id,read_at,score FROM lobby_readings WHERE score IS NOT NULL ORDER BY read_at,reading_id"
-    rows = _select_dicts(conn, sql)
-    if account_id is not None and rows and "account_id" in rows[0]:
-        rows = [r for r in rows if r.get("account_id") == account_id]
-    return rows
+    owner = "account_id" if _has_column(conn, "lobby_readings", "account_id") else "NULL AS account_id"
+    sql = f"SELECT reading_id,read_at,score,{owner} FROM lobby_readings WHERE score IS NOT NULL"
+    params = ()
+    if account_id is not None and owner == "account_id":
+        sql += " AND account_id = ?"
+        params = (account_id,)
+    return _select_dicts(conn, sql + " ORDER BY read_at,reading_id", params)
 
 
 def build_anchors(conn, rows, season, xp=None, account_id=None):
@@ -268,81 +290,408 @@ def build_anchors(conn, rows, season, xp=None, account_id=None):
     同一位置大厅分变了且中间没有新局 → 视为分段重置，后半段从新分数起算。
     """
     xp = xp if xp is not None else _xp_features(conn)
+    return _anchors(rows, season, xp, _lobby_rows(conn, account_id))
+
+
+def _anchors(rows, season, xp, lobby):
     start, end = _local(season["start"]), _local(season["end"])
-    segments = [{}]
-    resets = []
-    last_k = last_score = None
-    for r in _lobby_rows(conn, account_id):
-        if not (start <= r["read_at"] < end):
+    # 计分阶段可以连续，赛段重置前后的总分不能相减，即使重置当时没回大厅。
+    split = season.get("split_local")
+    bounds = [start, split, end] if split and start < split < end else [start, end]
+    stamps = [m["ended_at"] for m in rows]  # _ranked_rows 已按结束时间排序
+    result = []
+    for left, right in zip(bounds, bounds[1:]):
+        segments = [{}]
+        resets = []
+        for r in lobby:
+            if not left <= r["read_at"] < right:
+                continue
+            k = bisect_right(stamps, r["read_at"])
+            if k in segments[-1] and segments[-1][k] != r["score"]:
+                segments.append({})
+                resets.append(k)
+            segments[-1][k] = r["score"]
+        halls = [sorted(s) for s in segments]
+        for i, m in enumerate(rows, 1):
+            if left <= m["ended_at"] < right:
+                s = _score(xp.get(m["match_id"], {}), season["rank_starts"])
+                if s is not None:
+                    # 大厅和经验值页在相同位置时以大厅为准。重置前结束的那局归上一段。
+                    segments[bisect_right(resets, i - 1)].setdefault(i, s)
+        for anchors, hard in zip(segments, halls):
+            if anchors:
+                _prefer_lobbies(rows, anchors, hard)
+                result.append(anchors)
+    return result
+
+
+def _prefer_lobbies(rows, anchors, halls):
+    """中间经验值页把已知 RP 算成差额或导致无解时，回到这一对大厅的总差。"""
+    if len(halls) < 2 or len(halls) == len(anchors):
+        return
+    keys = sorted(anchors)
+    for left, right in zip(halls, halls[1:]):
+        sub = keys[bisect_right(keys, left) - 1:bisect_right(keys, right)]
+        if len(sub) == 2:
             continue
-        k = sum(1 for m in rows if m["ended_at"] <= r["read_at"])
-        if last_k is not None and k == last_k and r["score"] != last_score:
-            segments.append({k: r["score"]})
-            resets.append(k)
-            last_score = r["score"]
-            continue
-        if segments[-1].get(k) == r["score"] or (last_k == k and last_score == r["score"]):
-            continue
-        if k in segments[-1] and segments[-1][k] != r["score"]:
-            continue
-        segments[-1][k] = r["score"]
-        last_k, last_score = k, r["score"]
-    for i, m in enumerate(rows, 1):
-        stamp = m.get("ended_at") or ""
-        if not (start <= stamp < end):
-            continue
-        x = xp.get(m["match_id"], {})
-        if not all(x.get(k) is not None for k in ("rank_tier", "rank_division", "rank_progress")):
-            continue
-        s = _score(m)
-        if s is None:
-            continue
-        seg = len(segments) - 1
-        for idx, reset_pos in enumerate(resets):
-            if i <= reset_pos:
-                seg = idx
+        for a, b in zip(sub, sub[1:]):
+            scores = [m.get("rp_delta") for m in rows[a:b]]
+            missing = scores.count(None)
+            gap = anchors[b] - anchors[a] - sum(v for v in scores if v is not None)
+            if not RP_RANGE[0] * missing <= gap <= RP_RANGE[1] * missing:
+                for pos in sub[1:-1]:
+                    del anchors[pos]
                 break
-        segments[seg].setdefault(i, s)
-    return [s for s in segments if s]
 
 
-def _explain(status, base, atd, value, adjustment, placement, md=None):
+def _explain(status, base, atd, value, adjustment, placement):
     def sg(x):
         return "—" if x is None else f"{x:+d}"
     if status == "early_quit_zero":
-        return "开局退出、没有对局数据；总分核对这一局为 0（未扣分）。"
+        return "开局退出，区间仅缺这一局，前后总分核对为 0。"
     if status == "hud_only_missing_placement":
-        return f"名次没读到；按成盒时的 HUD {sg(atd)}，并与前后总分核对。"
+        return f"公式所需数据不全，参考成盒时的 HUD {sg(atd)}。"
     if status == "hud_raised_missing_stat":
-        return f"成盒时 HUD {sg(atd)}，比基础公式 {sg(base)} 高 {atd - base}；按 HUD 吸收漏记的参与分/奖励分。"
-    if status == "formula_after_teammate_improved":
-        return f"成盒时 HUD {sg(atd)} 是当时名次的暂定值；队友后来把队伍名次提高到第{placement}名，按最终名次公式为 {sg(base)}。"
+        return f"成盒时 HUD {sg(atd)} 比基础公式 {sg(base)} 高 {atd - base} 分，可能含漏记的参与分或奖励，暂取 HUD。"
+    if status == "formula_above_hud":
+        return f"成盒时 HUD {sg(atd)} 低于最终第{placement}名的公式值 {sg(base)}。可能是队友提升了名次，也可能是计分数据有差异。"
     if status == "formula_hud_agree":
-        return f"第{placement}名按计分公式为 {sg(base)}，与成盒时 HUD 一致，且符合前后总分差。"
+        return f"第{placement}名按计分公式为 {sg(base)}，与成盒时 HUD 一致。"
     if status == "formula_hud_suspicious":
-        return f"成盒时 HUD {sg(atd)} 明显高于最终名次公式 {sg(base)}，像是被复活前的旧读数；基础按公式 {sg(base)}。"
+        return f"成盒时 HUD {sg(atd)} 明显高于最终名次公式 {sg(base)}，可能是被复活前的旧读数，暂取公式值。"
     if status == "formula_champion_pre_win_only":
-        return f"冠军按最终名次公式为 {sg(base)}；夺冠前 HUD 只是当时第2名的暂定值。"
+        return f"冠军按最终名次公式为 {sg(base)}，夺冠前的 HUD 不能当作结算分。"
     if status == "formula_no_hud":
-        return f"按第{placement}名公式为 {sg(base)}，没有局内 HUD；由前后段位总分核对。"
+        return f"按第{placement}名公式为 {sg(base)}，没有局内 HUD。"
     if status == "residual_raised":
-        if md is not None and md.get("p") == 1:
-            return f"冠军基础公式 {sg(base)}；这一段总分还多 {sg(adjustment)}，最可能是未计入的高段位淘汰等奖励，推算 {sg(value)}。"
-        if md is not None and (not md.get("part_recorded") or (md.get("atd") is not None and md.get("base") is not None and md.get("atd") < md.get("base"))):
-            return f"基础公式 {sg(base)}；这一段总分还差 {sg(adjustment)}，与漏记的 1 次参与分（半个击杀）吻合，推算 {sg(value)}。"
-        return f"基础公式 {sg(base)}；这一段总分还差 {sg(adjustment)}，最可能是未计入的击杀高段位奖励，推算 {sg(value)}。"
+        return (f"按区间总分将 {sg(value - adjustment)} 修正 {sg(adjustment)}，推算 {sg(value)}。"
+                "差额可能来自高段位淘汰奖励、参与分或入场费变化。")
+    if status == "hud_reconciled":
+        return f"公式为 {sg(base)}，比成盒 HUD 多 {-adjustment} 分。改用这局 HUD {sg(atd)} 后，区间合计与总分差相符。"
     if status == "residual_lowered":
-        return f"基础公式 {sg(base)}；这一段总分比公式高 {sg(adjustment)}，优先视为冠军/参与分多记，推算 {sg(value)}。"
+        return f"区间仅缺这一局，按前后总分差修正 {sg(adjustment)}，推算 {sg(value)}。"
     if status == "residual_suspicious":
-        return f"旧 HUD {sg(atd)} 与公式 {sg(base)} 都不合理（疑似复活前的旧读数）；由这一段总分约束反推本局为 {sg(value)}，置信度低。"
+        return f"成盒时 HUD {sg(atd)} 与公式 {sg(base)} 差距较大。按区间总分推算为 {sg(value)}，置信度低。"
     return f"按规则与总分锚点推算为 {sg(value)}。"
+
+
+def _correction_limit(md):
+    """估算一局通常能解释多少正差额，不用这个经验阈值否决两端的实测总分。"""
+    rule, p = md["rule"], md["p"]
+    price = rule["kill"][p] if p is not None and 1 <= p < len(rule["kill"]) else 0
+    if md["suspicious"]:
+        return rule["residual_cap"]
+    if p == 1:
+        return rule.get("champion_residual_cap", price)
+    if not md["part_recorded"] or (md["atd"] is not None and md["base"] is not None and md["atd"] < md["base"]):
+        return price // 2
+    k, a, _ = md["stats"]
+    events = (k or 0) + (a or 0)
+    return max(2, round(price * 0.15 * events)) if events else 0
+
+
+def _reconcile(ids, required, values, meta):
+    """先沿用有明确依据的修正，返回还需要近似分摊的局号。"""
+    if any(values[i] is None for i in ids):
+        return ids
+    residual = required - sum(values[i] for i in ids)
+    if not residual:
+        return []
+    if residual > 0 and any(meta[i]["team"] is not None and not meta[i]["part_recorded"] for i in ids):
+        return ids  # 漏读参与时，先利用小队击杀，不按冠军额外奖励归因
+    caps = {i: meta[i]["rule"]["residual_cap"] for i in ids}
+    if abs(residual) > max(caps.values()):
+        return ids
+    if residual < 0:
+        matches = [i for i in ids if meta[i]["atd"] == values[i] + residual]
+        candidates = matches or ids
+        if len(candidates) != 1 or -residual > caps[candidates[0]]:
+            return ids
+        i = candidates[0]
+        values[i] += residual
+        meta[i].update(adj=residual, status="hud_reconciled" if matches else "residual_lowered",
+                       conf="medium" if abs(residual) <= 12 else "low")
+        return []
+    limits = {i: min(_correction_limit(meta[i]), caps[i]) for i in ids}
+    total = sum(limits.values())
+    if residual > total:
+        return ids
+    pending = []
+    for i, limit in limits.items():
+        least = max(0, residual - (total - limit))
+        most = min(residual, limit)
+        if least != most:
+            pending.append(i)
+        elif least:
+            values[i] += least
+            meta[i].update(adj=least, status="residual_raised",
+                           conf="low" if meta[i]["suspicious"] or least > 12 else "medium")
+    return pending
+
+
+def _apportion(total, guesses):
+    """按不确定程度分摊差额。先按比例取整，再按余数补尾差，触及单局边界后重新分配。"""
+    lo, hi = RP_RANGE
+    if not lo * len(guesses) <= total <= hi * len(guesses):
+        return None
+    result = {i: min(hi, max(lo, v)) for i, (v, _) in guesses.items()}
+    diff = total - sum(result.values())
+    if not diff:
+        return result
+    sign, limit = (1, hi) if diff > 0 else (-1, lo)
+    left = abs(diff)
+    while left:
+        active = [i for i in result if result[i] != limit]
+        denom = sum(guesses[i][1] for i in active)
+        parts = {i: divmod(left * guesses[i][1], denom) for i in active}
+        for i, (amount, _) in parts.items():
+            take = min(amount, abs(limit - result[i]))
+            result[i] += sign * take
+            left -= take
+        for i in sorted(active, key=lambda i: parts[i][1], reverse=True):
+            if not left:
+                break
+            if result[i] != limit:
+                result[i] += sign
+                left -= 1
+    return result
+
+
+def _fee_shift(md, units):
+    """用成盒分和可能的成盒名次核对特殊入场费。多种费用都能解释时保留常规费用。"""
+    rule, fee, hud = md["rule"], md["fee"], md["atd"]
+    rates = rule.get("entry_fee_adjustments", ())
+    if not rates or not fee:
+        return 0
+    shifts = {(fee * (100 + rate) + 50) // 100 - fee for rate in (0, *rates)}
+    possible = set()
+    for place in range(md["p"], len(rule["placement"])):
+        score = _points(place, units, md["bonus"] if place <= 5 else 0, fee, rule)
+        if score - hud in shifts:
+            possible.add(score - hud)
+    if len(possible) == 1:
+        return possible.pop()
+    # 成盒分甚至低于常规门票能解释的最低值，可能有加收且战斗数据不全。
+    if -fee - max(shifts) <= hud < -fee:
+        return max(shifts)
+    return 0
+
+
+def _rough_score(md, initial):
+    """估计分摊起点和不确定程度。缺一项的影响随该名次的击杀分值变化，不补写战斗数据。"""
+    p, rule, hud = md["p"], md["rule"], md["atd"]
+    k, a, part = md["stats"]
+    if md["status"] == "early_quit_zero":
+        return 0, 1, "开局退出，暂以 0 为参考"
+    fee, bonus = md["fee"], md["bonus"]
+    units = (k or 0) + (a or 0) + (part or 0) / 2
+    if not p or not 1 <= p < len(rule["placement"]):
+        if fee is not None and any(s is not None for s in md["stats"]):
+            # 不指定一个虚构名次。用所有名次的参考分及跨度，保留战斗数据带来的差异。
+            scores = [_points(place, units, 0, fee, rule) for place in range(1, len(rule["placement"]))]
+            weight = max(50, round(((max(scores) - min(scores)) / len(scores)) ** 2))
+            if hud is not None:
+                return hud, weight // 2, "名次缺失，参考成盒 HUD 和战斗数据"
+            return round(sum(scores) / len(scores)), weight, "名次缺失，参考已读战斗数据在各名次的平均分"
+        if hud is not None:
+            return hud, 64, "名次缺失，参考成盒 HUD"
+        return 0, 100, "没有可用的名次或单局分数"
+    if fee is None:
+        if hud is not None:
+            return hud, 64, "段位缺失，参考成盒 HUD"
+        # 多局缺段位时以各局的毛分保留分差，入场费留待总分一起扣除。
+        return _points(p, units, bonus, 0, rule), 100, f"段位缺失，参考第{p}名和已读战斗数据"
+    missing = [name for name, n in zip(("击杀", "助攻", "参与"), (k, a, part)) if n is None]
+    if missing:
+        team = md["team"]
+        known = (k or 0) + (a or 0) + (part or 0)
+        unit_weight = (k is None) + (a is None) + 0.5 * (part is None)
+        # 小队总击杀扣除已知次数。没有小队数时，每项取平均一次的线性近似，第一名约两次，末名为零。
+        has_team = team is not None and team >= known
+        if has_team:
+            units += (team - known) * unit_weight / len(missing)
+            value = _points(p, units, bonus, fee, rule)
+            weight, basis = 4, "参考小队总击杀"
+        else:
+            last = len(rule["placement"]) - 1
+            count = 2 * (last - p) / (last - 1)
+            value = _points(p, units + count * unit_weight, bonus, fee, rule)
+            # 同一项漏读带来的分数方差正比于每次分值的平方。以有统计、无 HUD 的局为 4。
+            weight = max(4, round(rule["kill"][p] ** 2 * unit_weight / 8))
+            basis = f"参考第{p}名和已读战斗数据"
+        basis = f"缺{'、'.join(missing)}，{basis}"
+        # 冠军的成盒分尚未结算。击杀和助攻都没读到时，早期 HUD 也不能证明是零杀零助。
+        if p == 1 or (not has_team and k is None and a is None):
+            if not has_team and hud is not None and hud > value:
+                return hud, weight, f"缺{'、'.join(missing)}，成盒 HUD 仅作分摊起点"
+            return value, weight, basis
+    else:
+        value, weight, basis = initial, 4, f"参考第{p}名的公式分"
+    if hud is None or md["suspicious"]:
+        return value, weight, basis
+    minimum = _points(p, units, bonus, fee, rule)
+    if hud == minimum:
+        return hud, 2, "成盒 HUD 与已读数据相符"
+    if a and hud == _points(p, units - 1, bonus, fee, rule):
+        return hud, 2, "成盒 HUD 与少计一次助攻相符"
+    if hud >= minimum:
+        return hud, 2 if hud >= value else max(4, weight // 2), "参考成盒 HUD"
+    shift = _fee_shift(md, units)
+    if shift:
+        return max(hud, value - shift), weight, f"成盒 HUD 提示入场费可能变动 {shift:+d} RP"
+    return value, weight, basis
+
+
+@lru_cache(maxsize=128)
+def _combat_weights(mean, paces, limit):
+    """估计战斗次数的分布。每次事件按 1/3 参与、2/3 击杀或助攻折成一个或两个半单位。"""
+    mass = [0.0] * (limit + 1)
+    for pace in paces:
+        rate = mean * pace
+        # 复合泊松递推，同一名次混合不同战斗节奏。权重只比较同一局，无需归一化。
+        prev, current = 0.0, math.exp(-rate)
+        mass[0] += current
+        for n in range(1, limit + 1):
+            prev, current = current, rate * (current + 4 * prev) / (3 * n)
+            mass[n] += current
+    return tuple(mass)
+
+
+def _placement_scores(md, reference):
+    """先合并相同 RP 的概率，再按与原分摊的距离降权，用对数避免多局连乘下溢。"""
+    rule, tier, p, fee = md["rule"], md["tier"], md["p"], md["fee"]
+    prior = rule["placement_prior"]
+    # 每淘汰一队，存活的队伍平分这轮期望战斗机会。
+    mean = prior["base_events"] + prior["events_per_squad"] * sum(1 / i for i in range(p, len(rule["placement"]) - 1))
+    weights = _combat_weights(mean, tuple(prior["paces"]), prior["max_half_units"])
+    fees = []
+    for rate in rule.get("entry_fee_adjustments", ()):
+        if tier in prior["discount_tiers" if rate < 0 else "surcharge_tiers"]:
+            fees.append(((fee * (100 + rate) + 50) // 100, prior["fee_probability"]))
+    fees.append((fee, 1 - len(fees) * prior["fee_probability"]))
+    rates = prior["bonus_percent"].get(tier, ())
+    scores = {}
+    for half, weight in enumerate(weights):
+        events = min(half // 2, rule["full_value_limit"])
+        chance = 1 - (1 - prior["bonus_probability"]) ** events if rates else 0
+        bonuses = [(0, 1 - chance)]
+        if chance:
+            bonuses.extend((r, chance / len(rates)) for r in rates)
+        for rate, prob in bonuses:
+            extra = rule["kill"][p] * rate / 100
+            for cost, share in fees:
+                score = _points(p, half / 2, md["bonus"] + extra, cost, rule)
+                if RP_RANGE[0] <= score <= RP_RANGE[1]:
+                    scores[score] = scores.get(score, 0) + weight * prob * share
+    # 参考分只用于排序。偏离一次击杀分保留约 61% 权重，两次保留约 14%。
+    scale = rule["kill"][p]
+    return {s: math.log(w) - 0.5 * ((s - reference) / scale) ** 2 for s, w in scores.items() if w > 0}
+
+
+def _likely_scores(rows, total):
+    """每个小计仅保留对数权重之和最大的组合，最后一局直接查所缺分数。"""
+    if not all(rows):
+        return None
+    low, high = sum(map(min, rows)), sum(map(max, rows))
+    if not low <= total <= high:
+        return None
+    best = {0: (0.0, ())}
+    for row in rows[:-1]:
+        low -= min(row)
+        high -= max(row)
+        next_best = {}
+        for subtotal, (weight, path) in best.items():
+            for value, log_weight in row.items():
+                score = subtotal + value
+                if total - high <= score <= total - low:
+                    new = weight + log_weight
+                    if score not in next_best or new > next_best[score][0]:
+                        next_best[score] = (new, (*path, value))
+        best = next_best
+    choices = ((weight + rows[-1][total - s], (*path, total - s))
+               for s, (weight, path) in best.items() if total - s in rows[-1])
+    return max(choices, default=(0, None))[1]
+
+
+def _placement_split(reference, total, meta):
+    """仅在缺分局都只剩名次时使用通用概率，已读到的战斗数据和 HUD 优先。"""
+    if len(reference) < 2:
+        return None
+    for i in reference:
+        md = meta[i]
+        prior = md["rule"].get("placement_prior")
+        p = md["p"]
+        if (not prior or len(reference) > prior["max_games"] or md["fee"] is None or md["atd"] is not None
+                or md["team"] is not None or any(v is not None for v in md["stats"])
+                or not p or not 1 <= p < len(md["rule"]["placement"]) or not md["rule"]["kill"][p]):
+            return None
+    rows = [_placement_scores(meta[i], value) for i, value in reference.items()]
+    scores = _likely_scores(rows, total)
+    return dict(zip(reference, scores)) if scores else None
+
+
+def _fill_gap(ids, required, values, meta):
+    """把没有唯一分法的区间补到指定总分。超出物理范围时整段放弃，不提供部分对账结果。"""
+    if len(ids) == 1 and required == 0 and meta[ids[0]]["status"] == "early_quit_zero":
+        values[ids[0]] = 0
+    pending = _reconcile(ids, required, values, meta)
+    if pending:
+        guesses = {i: _rough_score(meta[i], values[i]) for i in pending}
+        # 公式、成盒分、完整统计三者一致的局先保持原值。若其余局填不下，才一起分摊。
+        flexible = {i for i in pending if not (meta[i]["status"] == "formula_hud_agree" and meta[i]["part_recorded"])}
+        rest = required - sum(values[i] for i in ids if i not in flexible)
+        if not flexible or not RP_RANGE[0] * len(flexible) <= rest <= RP_RANGE[1] * len(flexible):
+            flexible = set(pending)
+            rest = required - sum(values[i] for i in ids if i not in flexible)
+        reference = _apportion(rest, {i: (v, w) for i, (v, w, _) in guesses.items() if i in flexible})
+        if reference is None:
+            return False
+        discrete = _placement_split(reference, rest, meta)
+        split = discrete or reference
+        for i in ids:
+            if i not in split and meta[i]["conf"] == "high":
+                meta[i]["conf"] = "medium"
+                meta[i]["reason"] = "成盒 HUD 与公式相符，保留该值。同区间其他局需要分摊，单局仍有偏差的可能。"
+        even = len(split) > 1 and all(meta[i]["status"] == "unresolved_missing_inputs" and meta[i]["p"] is None
+                                     and all(s is None for s in meta[i]["stats"]) for i in split)
+        for i, value in split.items():
+            before, _, basis = guesses[i]
+            if len(ids) == 1:
+                reason = f"区间只缺这一局，前后总分扣除已知 RP 后剩 {value:+d}。"
+                status = "anchor_difference"
+            else:
+                if discrete:
+                    basis = f"第{meta[i]['p']}名，结合名次和战斗次数的通用概率，从离散候选中优先选接近参考分的组合"
+                method = "均摊" if even else "分摊"
+                reason = (f"区间缺 {len(ids)} 局，合计应为 {required:+d} RP。{basis}，"
+                          f"按总分差{method}为 {value:+d}。合计已对齐，单局可能有偏差。")
+                status = "approx_split"
+            meta[i].update(conf="low", status=status, adj=value - before, reason=reason)
+            values[i] = value
+    return all(RP_RANGE[0] <= values[i] <= RP_RANGE[1] for i in ids)
 
 
 def estimate_missing(conn, account_id=None, table=None):
     """返回所有 rp_delta 为空的排位局的只读推算 {match_id: Estimate}。不执行任何写库。"""
     table = table if table is not None else rules()
-    all_rows = _ranked_rows(conn, account_id)
+    games, lobby = _ranked_rows(conn, account_id), _lobby_rows(conn, account_id)
+    owners = {r["account_id"] for rows in (games, lobby) for r in rows if r.get("account_id") is not None}
+    # 单账号下，早期未归属的大厅也可核对该账号。多账号时不能把空账号当通配符。
+    sole = next(iter(owners)) if len(owners) == 1 else None
+    groups, lobbies = {}, {}
+    for m in games:
+        groups.setdefault(m.get("account_id") or sole, []).append(m)
+    for r in lobby:
+        lobbies.setdefault(r["account_id"] or sole, []).append(r)
     xp, hud = _xp_features(conn), _hud_features(conn)
+    out = {}
+    for owner, rows in groups.items():
+        out.update(_estimate_account(owner, rows, lobbies.get(owner, ()), table, xp, hud))
+    return out
+
+
+def _estimate_account(account_id, all_rows, lobby, table, xp, hud):
+    """按同一账号的时间线计算。局号在库中唯一，经验值页和 HUD 可共用索引。"""
     out = {}
     # 每个赛季按完整阶段列表算：每局取 ended_at 当时有效的公式，连续前五和总分锚点跨阶段连续。
     # 没有配置的赛季直接跳过（保持“—”，不改实测）。
@@ -374,7 +723,7 @@ def estimate_missing(conn, account_id=None, table=None):
             note = m.get("review_note") or ""
             suspicious = False
             if "开局就退出了" in note and m.get("placement") is None:
-                val, status, conf = 0, "early_quit_zero", "high"
+                val, status, conf = None, "early_quit_zero", "high"  # 只有前后总分能单独证明时才填 0
             elif base is None:
                 if atd is not None:
                     val, status, conf = atd, "hud_only_missing_placement", "medium"
@@ -386,85 +735,36 @@ def estimate_missing(conn, account_id=None, table=None):
                 else:
                     val, status, conf, suspicious = base, "formula_hud_suspicious", "low", True
             elif atd is not None and atd < base:
-                val, status, conf = base, "formula_after_teammate_improved", "high"
+                val, status, conf = base, "formula_above_hud", "medium"
             elif atd is not None:
                 val, status, conf = base, "formula_hud_agree", "high"
             elif m.get("placement") == 1:
-                val, status, conf = base, "formula_champion_pre_win_only", "high"
+                val, status, conf = base, "formula_champion_pre_win_only", "medium"
             else:
                 val, status, conf = base, "formula_no_hud", "medium"
             initial[mid] = val
             k, a, part, part_recorded = _stats(m, xp)
             meta[mid] = dict(base=base, atd=atd, conf=conf, status=status, suspicious=suspicious,
-                             part_recorded=part_recorded, participation=part, k=k or 0, a=a or 0, p=m.get("placement"), adj=0,
-                             rule=rule)
+                             part_recorded=part_recorded, stats=(k, a, part), p=m.get("placement"), adj=0,
+                             rule=rule, team=m.get("squad_kills"), bonus=bonus[mid][1],
+                             tier=m.get("rank_tier"), fee=rule["entry_fee"].get(m.get("rank_tier")))
         finals = dict(initial)
-
-        def cap(md):
-            active = md["rule"]
-            p = md["p"]
-            kv = active["kill"][p] if p is not None and 0 <= p < len(active["kill"]) else 0
-            if md["suspicious"]:
-                return active["residual_cap"]     # 被复活、免扣等已被总分约束证明的特殊局
-            if md["p"] == 1:
-                return active.get("champion_residual_cap", active["kill"][1])  # 冠军可能未计入的高段位淘汰等奖励
-            if not md["part_recorded"]:
-                return kv // 2                    # 一个没记到的参与 = 半个击杀
-            if md["atd"] is not None and md["base"] is not None and md["atd"] < md["base"]:
-                return kv // 2                    # 公式已经高于 HUD 时，可能仍漏记参与
-            if md["k"] + md["a"] > 0:
-                return max(2, int(round(kv * 0.15 * (md["k"] + md["a"]))))
-            return 0
-
-        def pos_priority(mid):
-            md = meta[mid]
-            return (md["suspicious"], not md["part_recorded"], bool(md["p"] == 1),
-                    bool(md["atd"] is not None and md["base"] is not None and md["atd"] < md["base"]),
-                    md["k"] + md["a"] + 0.5 * (md["participation"] or 0), -mid)
-
-        def neg_priority(mid):
-            md = meta[mid]
-            return (bool(md["p"] == 1), md["base"] if md["base"] is not None else -999,
-                    md["k"] + md["a"] + 0.5 * (md["participation"] or 0), -mid)
-
-        for anchors in build_anchors(conn, rows, season, xp, account_id):
-            ks = sorted(anchors)
-            for a, b in zip(ks, ks[1:]):
-                between = rows[a:b]
-                unk = [m["match_id"] for m in between if m["match_id"] in unknown]
-                if not unk:
+        unresolved, checked = set(), set()
+        for anchors in _anchors(rows, season, xp, lobby):
+            positions = sorted(anchors)
+            for a, b in zip(positions, positions[1:]):
+                group = [m["match_id"] for m in rows[a:b]]
+                missing = [i for i in group if i in unknown]
+                if not missing:
                     continue
-                required = anchors[b] - anchors[a] - sum(observed[m["match_id"]] for m in between if observed[m["match_id"]] is not None)
-                if any(finals.get(mid) is None for mid in unk):
-                    continue                       # 输入不足的局不参与分配，避免把别人的分挪过来
-                residual = required - sum(finals[mid] for mid in unk)
-                if residual == 0:
-                    continue
-                interval_cap = max(meta[mid]["rule"]["residual_cap"] for mid in unk)
-                if abs(residual) > interval_cap:
-                    continue                       # 区间本身有别的异常，不硬凑
-                if residual > 0:
-                    remaining = residual
-                    for mid in sorted(unk, key=pos_priority, reverse=True):
-                        take = min(remaining, cap(meta[mid]))
-                        if take <= 0:
-                            continue
-                        finals[mid] += take
-                        meta[mid]["adj"] += take
-                        meta[mid]["status"] = "residual_raised"
-                        meta[mid]["conf"] = "low" if meta[mid]["suspicious"] else ("medium" if take <= 12 else "low")
-                        remaining -= take
-                        if remaining == 0:
-                            break
+                required = anchors[b] - anchors[a] - sum(observed[i] for i in group if i not in unknown)
+                if _fill_gap(missing, required, finals, meta):
+                    checked.update(missing)
                 else:
-                    mid = max(unk, key=neg_priority)
-                    finals[mid] += residual
-                    meta[mid]["adj"] += residual
-                    meta[mid]["status"] = "residual_lowered"
-                    meta[mid]["conf"] = "medium" if abs(residual) <= 12 else "low"
+                    unresolved.update(missing)
         for m in rows:
             mid = m["match_id"]
-            if mid not in unknown:
+            if mid not in unknown or mid in unresolved:
                 continue
             md = meta[mid]
             value = finals[mid]
@@ -475,14 +775,21 @@ def estimate_missing(conn, account_id=None, table=None):
             if status == "residual_raised" and md["suspicious"]:
                 status = "residual_suspicious"
             conf = md["conf"]
-            if value is not None and not (-200 <= value <= 600):
+            if not RP_RANGE[0] <= value <= RP_RANGE[1]:
                 continue
-            reason = _explain(status, md["base"], md["atd"], value, md["adj"], md["p"], md)
+            reason = md.get("reason") or _explain(status, md["base"], md["atd"], value, md["adj"], md["p"])
+            if not md["part_recorded"] and md["base"] is not None and "reason" not in md:
+                conf = "medium" if mid in checked and conf != "low" else "low"
+                reason += "参与次数缺失，基础公式未计参与分。"
+            if mid not in checked:
+                conf = "medium" if conf == "high" else "low"
+                reason += "缺少前后总分核对。"
             active = md["rule"]
             reason = f"{reason} 采用规则：{active['label']}。"
             out[mid] = Estimate(match_id=mid, value=value, confidence=conf, status=status, formula=md["base"],
                                 hud_at_death=md["atd"], adjustment=md["adj"], reason=reason, season=str(key),
-                                ended_at=m.get("ended_at") or "", phase=active["id"], rule_label=active["label"])
+                                ended_at=m.get("ended_at") or "", phase=active["id"], rule_label=active["label"],
+                                account_id=account_id)
     return out
 
 

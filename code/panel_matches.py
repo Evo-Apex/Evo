@@ -102,7 +102,8 @@ def calibration_view(c):
     return {"kind": "calibration", "id": None, "read_at": c["read_at"], "time": time_text(c["read_at"]),
             "rp": signed(c["delta"]), "rp_class": "good" if c["delta"] >= 0 else "bad",
             # 只给同页的 ≈ 推算核对用（模板不显示带下划线的字段）
-            "_delta": c["delta"], "_before": c["before"]["read_at"], "_after": c["after"]["read_at"]}
+            "_account_id": c.get("account_id"), "_delta": c["delta"],
+            "_before": c["before"]["read_at"], "_after": c["after"]["read_at"]}
 
 
 def merge_calibration(rows, raw, cals, above, last_page):
@@ -211,7 +212,8 @@ def matches():
             # 免得同一页上面显示 ≈ 推算、下面还留一行看不出缘由的“校准分数”。不改校准本身的数值和缓存。
             for r in rows:
                 if r.get("kind") == "calibration":
-                    covered = sum(e.value for e in estimates.values() if e.value is not None and r["_before"] < e.ended_at <= r["_after"])
+                    covered = sum(e.value for e in estimates.values() if e.value is not None
+                                  and e.account_id == r["_account_id"] and r["_before"] < e.ended_at <= r["_after"])
                     r["estimate_covered"] = bool(covered and covered == r["_delta"])
 
     return render_template(
