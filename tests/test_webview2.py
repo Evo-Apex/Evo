@@ -909,12 +909,332 @@ def portable_download_checks():
     }
 
 
+def suspend_and_settings_checks():
+    """验证非直播页最小化条件挂起、WebView2 内置设置瘦身与公开门面隔离。"""
+    import threading
+    import types
+
+    win_state = SimpleNamespace(Normal=0, Minimized=1, Maximized=2)
+    mem_level = SimpleNamespace(Normal="Normal", Low="Low")
+    fake_modules = {
+        "System": types.ModuleType("System"),
+        "System.Windows": types.ModuleType("System.Windows"),
+        "System.Windows.Forms": types.ModuleType("System.Windows.Forms"),
+        "Microsoft": types.ModuleType("Microsoft"),
+        "Microsoft.Web": types.ModuleType("Microsoft.Web"),
+        "Microsoft.Web.WebView2": types.ModuleType("Microsoft.Web.WebView2"),
+        "Microsoft.Web.WebView2.Core": types.ModuleType("Microsoft.Web.WebView2.Core"),
+    }
+    fake_modules["System"].Action = lambda fn: fn
+    fake_modules["System.Windows.Forms"].FormWindowState = win_state
+    fake_modules["Microsoft.Web.WebView2.Core"].CoreWebView2MemoryUsageTargetLevel = mem_level
+
+    class FakeAwaiter:
+        def __init__(self, result=True, error=None, deferred=False):
+            self._result = result
+            self._error = error
+            self._deferred = deferred
+            self._cb = None
+
+        def OnCompleted(self, cb):  # noqa: N802
+            if self._deferred:
+                self._cb = cb
+            else:
+                cb()
+
+        def complete(self):
+            if self._cb is not None:
+                cb, self._cb = self._cb, None
+                cb()
+
+        def GetResult(self):  # noqa: N802
+            if self._error is not None:
+                raise self._error
+            return self._result
+
+    class FakeTask:
+        def __init__(self, result=True, error=None, deferred=False):
+            self.awaiter = FakeAwaiter(result=result, error=error, deferred=deferred)
+
+        def GetAwaiter(self):  # noqa: N802
+            return self.awaiter
+
+    class FakeSettings:
+        def __init__(self, fail_attr=None):
+            self.fail_attr = fail_attr
+            self.values = {}
+
+        def __setattr__(self, name, value):
+            if name in ("fail_attr", "values"):
+                super().__setattr__(name, value)
+                return
+            if name == self.fail_attr:
+                raise AttributeError(name)
+            self.values[name] = value
+
+    class FakeCore:
+        def __init__(self, source="http://127.0.0.1:5000/matches", playing=False, fail_suspend=False,
+                     settings=None, suspend_result=True, task_error=None, deferred=False):
+            self.Source = source
+            self.IsDocumentPlayingAudio = playing
+            self.IsSuspended = False
+            self.MemoryUsageTargetLevel = None
+            self.Settings = settings if settings is not None else FakeSettings()
+            self.fail_suspend = fail_suspend
+            self.suspend_result = suspend_result
+            self.task_error = task_error
+            self.deferred = deferred
+            self.wv = None
+            self.last_task = None
+            self.visible_at_suspend = None
+            self.suspend_calls = 0
+            self.resume_calls = 0
+            self.suspended_event = threading.Event()
+
+        def TrySuspendAsync(self):  # noqa: N802
+            if self.fail_suspend:
+                raise NotImplementedError("unsupported")
+            if self.wv is not None:
+                self.visible_at_suspend = self.wv.Visible
+                if self.wv.Visible:
+                    raise RuntimeError("HRESULT 0x8007139F ERROR_INVALID_STATE")
+            self.suspend_calls += 1
+            self.last_task = FakeTask(result=self.suspend_result, error=self.task_error, deferred=self.deferred)
+            if self.task_error is None and self.suspend_result:
+                self.IsSuspended = True
+                self.suspended_event.set()
+            return self.last_task
+
+        def Resume(self):  # noqa: N802
+            self.resume_calls += 1
+            self.IsSuspended = False
+
+    def make_api(core, state=0):
+        wv = SimpleNamespace(CoreWebView2=core, Visible=True, Reload=lambda: None)
+        core.wv = wv
+        form = SimpleNamespace(
+            WindowState=state,
+            IsDisposed=False,
+            Disposing=False,
+            Visible=True,
+            Handle=SimpleNamespace(ToInt64=lambda: 1),
+            browser=SimpleNamespace(webview=wv),
+        )
+        closed = threading.Event()
+        api = app_window.WindowApi("http://127.0.0.1:5000/")
+        api._window = SimpleNamespace(native=form, events=SimpleNamespace(closed=closed))
+        api._on_ui = lambda fn: fn()
+        return api, form, closed
+
+    watch_urls = [
+        "/esports/live1/watch",
+        "http://127.0.0.1:5000/esports/live1/watch",
+        "/esports/streamers",
+        "/esports/streamers/",
+        "/recordings/watch?v=1",
+        "http://127.0.0.1:5000/ESPORTS/LIVE1/WATCH",
+    ]
+    non_watch_urls = [
+        "/",
+        "/matches",
+        "/recordings",
+        "/esports",
+        "/settings",
+        "",
+        None,
+        "/matches?next=/watch",
+    ]
+    url_ok = all(app_window._is_watch_url(u) for u in watch_urls) and not any(
+        app_window._is_watch_url(u) for u in non_watch_urls
+    )
+
+    with mock.patch.dict(sys.modules, fake_modules):
+        # 非直播页最小化先降水位 再经定时器延迟挂起 还原时恢复
+        core_bg = FakeCore("http://127.0.0.1:5000/matches")
+        api_bg, form_bg, _ = make_api(core_bg, state=win_state.Normal)
+        with mock.patch.object(app_window, "SUSPEND_DELAY_SECONDS", 0.05):
+            api_bg._sync_memory_target(core_bg)
+            form_bg.WindowState = win_state.Minimized
+            api_bg._sync_memory_target()
+            before_delay_ok = core_bg.MemoryUsageTargetLevel == "Low" and core_bg.suspend_calls == 0
+            waited = core_bg.suspended_event.wait(timeout=1.5)
+            after_delay_ok = (
+                waited and core_bg.suspend_calls == 1 and api_bg._suspended is True
+                and core_bg.visible_at_suspend is False and form_bg.browser.webview.Visible is False
+            )
+            form_bg.WindowState = win_state.Normal
+            api_bg._sync_memory_target()
+            restored_ok = (
+                core_bg.MemoryUsageTargetLevel == "Normal"
+                and core_bg.resume_calls == 1
+                and api_bg._suspended is False
+                and form_bg.browser.webview.Visible is True
+            )
+            api_bg._cancel_suspend_timer()
+        non_watch_cycle_ok = before_delay_ok and after_delay_ok and restored_ok
+
+        # Task 返回 False 故障或挂起在途提前还原与旧代次回调均安全回退可见性
+        core_false = FakeCore("http://127.0.0.1:5000/matches", suspend_result=False)
+        api_false, form_false, _ = make_api(core_false, state=win_state.Minimized)
+        api_false._try_suspend_on_ui(core_false)
+        false_ok = (
+            api_false._suspended is False and api_false._suspend_unsupported is False
+            and form_false.browser.webview.Visible is True
+        )
+        core_fault = FakeCore("http://127.0.0.1:5000/matches", task_error=RuntimeError("transient COM"))
+        api_fault, form_fault, _ = make_api(core_fault, state=win_state.Minimized)
+        api_fault._try_suspend_on_ui(core_fault)
+        fault_ok = (
+            api_fault._suspended is False and api_fault._suspend_unsupported is False
+            and form_fault.browser.webview.Visible is True
+        )
+        core_race = FakeCore("http://127.0.0.1:5000/matches", deferred=True)
+        api_race, form_race, _ = make_api(core_race, state=win_state.Minimized)
+        api_race._schedule_suspend(delay=10.0)
+        old_gen = api_race._suspend_gen
+        api_race._try_suspend_on_ui(core_race, gen=old_gen)
+        form_race.WindowState = win_state.Normal
+        api_race._resume_if_suspended(core_race)
+        core_race.last_task.awaiter.complete()
+        race_ok = (
+            api_race._suspended is False and form_race.browser.webview.Visible is True
+            and core_race.resume_calls >= 1
+        )
+        core_stale = FakeCore("http://127.0.0.1:5000/matches")
+        api_stale, _, _ = make_api(core_stale, state=win_state.Minimized)
+        api_stale._schedule_suspend(delay=10.0)
+        stale_gen = api_stale._suspend_gen
+        api_stale._cancel_suspend_timer()
+        api_stale._try_suspend_on_ui(core_stale, gen=stale_gen)
+        stale_ok = core_stale.suspend_calls == 0 and api_stale._suspended is False
+        async_and_gen_ok = false_ok and fault_ok and race_ok and stale_ok
+
+        # 内存水位切换不支持时 挂起与恢复仍可独立运行
+        core_dec = FakeCore("http://127.0.0.1:5000/matches")
+        api_dec, form_dec, _ = make_api(core_dec, state=win_state.Minimized)
+        api_dec._memory_target_unsupported = True
+        with mock.patch.object(app_window, "SUSPEND_DELAY_SECONDS", 0.05):
+            api_dec._sync_memory_target()
+            dec_sus = core_dec.suspended_event.wait(timeout=1.5) and core_dec.suspend_calls == 1
+            form_dec.WindowState = win_state.Normal
+            api_dec._sync_memory_target()
+            dec_res = core_dec.resume_calls == 1 and api_dec._suspended is False
+            api_dec._cancel_suspend_timer()
+        decoupled_ok = dec_sus and dec_res
+
+        # 直播页 录像播放页 与有声页最小化仅降水位 不调用 TrySuspendAsync
+        guarded_ok = True
+        for src, playing in (
+            ("http://127.0.0.1:5000/esports/live1/watch", False),
+            ("http://127.0.0.1:5000/esports/streamers", False),
+            ("http://127.0.0.1:5000/recordings/watch?v=1", False),
+            ("http://127.0.0.1:5000/matches", True),
+        ):
+            c = FakeCore(src, playing=playing)
+            a, _, _ = make_api(c, state=win_state.Minimized)
+            a._sync_memory_target(c)
+            a._cancel_suspend_timer()
+            a._try_suspend_on_ui(c)
+            guarded_ok = guarded_ok and c.MemoryUsageTargetLevel == "Low" and c.suspend_calls == 0
+
+        # 延迟到达前提前还原或开始导航 会取消待挂起定时器
+        core_early = FakeCore("http://127.0.0.1:5000/matches")
+        api_early, form_early, _ = make_api(core_early, state=win_state.Minimized)
+        with mock.patch.object(app_window, "SUSPEND_DELAY_SECONDS", 0.15):
+            api_early._sync_memory_target(core_early)
+            form_early.WindowState = win_state.Normal
+            api_early._sync_memory_target()
+            cancelled_on_restore = api_early._suspend_timer is None
+            form_early.WindowState = win_state.Minimized
+            api_early._sync_memory_target()
+            api_early._on_navigation_starting(None, None)
+            cancelled_on_nav = api_early._suspend_timer is None
+        early_not_suspended = not core_early.suspended_event.wait(timeout=0.25) and core_early.suspend_calls == 0
+        early_cancel_ok = cancelled_on_restore and cancelled_on_nav and early_not_suspended
+
+        # TrySuspendAsync 抛异常时自动熔断 不再抛异常也不重复尝试
+        core_err = FakeCore("http://127.0.0.1:5000/matches", fail_suspend=True)
+        api_err, _, _ = make_api(core_err, state=win_state.Minimized)
+        api_err._try_suspend_on_ui(core_err)
+        api_err._schedule_suspend(delay=0.01)
+        fuse_ok = api_err._suspend_unsupported is True and api_err._suspended is False and api_err._suspend_timer is None
+
+        # _bring_to_front 先恢复渲染进程再执行后续唤回动作
+        events = []
+        core_front = FakeCore("http://127.0.0.1:5000/matches")
+        api_front, _, _ = make_api(core_front, state=win_state.Normal)
+        api_front._suspended = True
+        real_resume = core_front.Resume
+        core_front.Resume = lambda: (events.append("resume"), real_resume())
+        with mock.patch.object(app_window._user32, "IsIconic", lambda _h: (events.append("iconic"), False)[1]), \
+             mock.patch.object(app_window._user32, "SetForegroundWindow", lambda _h: True):
+            api_front._bring_to_front()
+        front_resume_ok = events == ["resume", "iconic"] and api_front._suspended is False
+
+        # _configure_settings 关闭 4 项开关 单属性失败不影响其余项且只执行一次
+        expected_settings = {
+            "IsStatusBarEnabled": False,
+            "AreDefaultScriptDialogsEnabled": False,
+            "IsSwipeNavigationEnabled": False,
+            "IsPinchZoomEnabled": False,
+        }
+        s_all = FakeSettings()
+        core_s1 = FakeCore(settings=s_all)
+        api_s1, _, _ = make_api(core_s1)
+        api_s1._configure_settings(core_s1)
+        first_all_ok = all(s_all.values.get(k) is False for k in expected_settings)
+        s_all.values["IsStatusBarEnabled"] = True
+        api_s1._configure_settings(core_s1)
+        once_ok = s_all.values["IsStatusBarEnabled"] is True
+        s_partial = FakeSettings(fail_attr="IsSwipeNavigationEnabled")
+        core_s2 = FakeCore(settings=s_partial)
+        api_s2, _, _ = make_api(core_s2)
+        api_s2._configure_settings(core_s2)
+        settings_ok = (
+            api_s1._settings_configured is True
+            and first_all_ok
+            and once_ok
+            and api_s2._settings_configured is True
+            and s_partial.values == {k: False for k in expected_settings if k != "IsSwipeNavigationEnabled"}
+        )
+
+    # 校验公开门面未泄露新增内部方法与状态
+    facade = app_window._build_js_api_facade(app_window.WindowApi("http://127.0.0.1:5000/"))
+    facade_names = {name for name in dir(facade) if not name.startswith("__")}
+    internal_names = {
+        "_configure_settings",
+        "_cancel_suspend_timer",
+        "_schedule_suspend",
+        "_resume_if_suspended",
+        "_run_delayed_suspend",
+        "_try_suspend_on_ui",
+        "_suspend_timer",
+        "_suspended",
+        "_suspend_unsupported",
+        "_settings_configured",
+    }
+    facade_clean_ok = facade_names == set(app_window._PUBLIC_JS_API_METHODS) and facade_names.isdisjoint(internal_names)
+
+    return {
+        "_is_watch_url 准确识别直播与录像播放页并排除普通页面": url_ok,
+        "非直播页最小化先降内存水位并延迟挂起 还原时取消挂起并恢复": non_watch_cycle_ok,
+        "异步 Task 返回 False 故障 竞态还原与过期代次回调均恢复可见性": async_and_gen_ok,
+        "低内存水位不支持时挂起与恢复闭环仍独立工作": decoupled_ok,
+        "直播页 主播看直播 录像播放页 与有声页最小化仅降水位不挂起": guarded_ok,
+        "延迟到达前还原或开始导航会取消待挂起定时器且不误挂起": early_cancel_ok,
+        "TrySuspendAsync 抛出异常时自动熔断并保持窗体稳定": fuse_ok,
+        "托盘唤回 _bring_to_front 先恢复渲染进程": front_resume_ok,
+        "_configure_settings 关闭 4 项无用内置开关且容忍单属性缺失": settings_ok,
+        "公开 JS API 门面未泄露新增内部挂起与设置方法": facade_clean_ok,
+    }
+
+
 def main():
     print("WebView2 检查：没有时问要不要装，不装就用浏览器，不用 IE 内核")
     checks = {}
     for part in (detect_checks, install_checks, window_process_checks, tray_checks, panel_port_checks,
                  renderer_checks, mime_checks, unblock_checks, blackscreen_and_shell_checks,
-                 portable_download_checks):
+                 portable_download_checks, suspend_and_settings_checks):
         checks.update(part())
     return report(checks)
 
