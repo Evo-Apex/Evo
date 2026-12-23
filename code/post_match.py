@@ -593,6 +593,17 @@ class PostMatch:
             return 1
         return next((p for p in (summary_place, xp_place, elim_place) if p is not None), None)
 
+    def _locked_placement(self):
+        """赛后结算来源已确认的有效名次 未锁定时返回 None"""
+        if self.champion is not None:
+            return 1
+        summary_values = self.summary[0] if self.summary else None
+        summary_place = _valid_place(summary_values.get("placement")) if isinstance(summary_values, dict) else None
+        if summary_place is not None:
+            return summary_place
+        xp_values = self.xp[0] if self.xp and not self.xp[1] else None
+        return _valid_place(xp_values.get("placement")) if isinstance(xp_values, dict) else None
+
     def _pages_time(self):
         """这一局总结页、经验值页最晚出现的时间；都还没有为 None。"""
         pages = [t for t in (self.summary and self.summary[1], self.xp and self.xp[3]) if t]
@@ -692,6 +703,11 @@ class PostMatch:
             return  # 同一个画面又出现了一次
         elif self.elim is not None:
             self.log(f"[{when:%H:%M:%S}] 这一局又看到\"排名第 {placement}\"（之前是第 {self.elim[0]}），只认第一次")
+            return
+        locked = self._locked_placement()
+        if locked is not None and placement != locked:
+            # 此处有意为之 保留同排名切回实况核对 仅忽略赛后已锁定名次后的异名次观战淘汰横幅
+            self.log(f"[{when:%H:%M:%S}] 赛后结算已确认第 {locked} 名，忽略迟到的淘汰画面第 {placement} 名")
             return
         self.elim = (placement, score, when)
         if self.match_id is not None:  # 总结页已经存下了（淘汰画面这次比它晚）
