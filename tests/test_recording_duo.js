@@ -92,3 +92,64 @@ test("同步定位、漂移校正、共同等待、等待时暂停、片尾与�
   b.dispatchEvent(new Event("canplay"));
   assert.ok(!tick && a.paused && b.paused);
 });
+
+// 在隔离的页面里驱动真实事件处理器，故意让旧请求最后返回。
+test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const nodes = {}, requests = [];
+  const media = [new Media(), new Media()];
+  for (const v of media) {
+    v.duration = 120;
+    v.removeAttribute = v.load = () => {};
+  }
+  const get = id => nodes[id] ??= {
+    dataset: {}, selectedOptions: [{ dataset: { id } }],
+    get valueAsNumber() { return Number(this.value); },
+    querySelectorAll: selector => selector === "video" ? media : [step]
+  };
+  const step = { dataset: { duoStep: "0.1" } };
+  const document = Object.assign(new EventTarget(), { getElementById: id => get(id.slice(4)) });
+  const window = Object.assign(new EventTarget(), { __evoPageCleanup: [] });
+  vm.runInNewContext(fs.readFileSync(require.resolve("../panel/static/recording_duo.js"), "utf8"), {
+    document, window, AbortController, AbortSignal, URLSearchParams, setTimeout, clearTimeout,
+    cancelAnimationFrame() {}, fetch: () => new Promise(resolve => requests.push(resolve))
+  });
+  const reply = async data => {
+    requests.shift()({ ok: true, json: async () => data });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  get("a").value = "A";
+  get("b").value = "B";
+  get("b").onchange();
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  get("start").value = 12;
+  get("start").oninput();
+  get("align").onclick();
+  step.onclick();
+  await reply({ offset: 3 });
+  assert.equal(get("offset").value, .1);
+  get("align").onclick();
+  await reply({ offset: -7.412345, method: "画面" });
+  assert.equal(get("offset").value, -7.412345);
+  assert.ok(Math.abs(media[1].currentTime - 19.412345) < 1e-6);
+  step.onclick();
+  assert.equal(get("offset").value, -7.312345);
+  for (const response of [{ error: "证据不足" }, { offset: 110 }]) {
+    get("align").onclick();
+    await reply(response);
+    assert.equal(get("offset").value, -7.312345);
+    assert.equal(get("transport").disabled, false);
+  }
+  get("align").onclick();
+  get("b").value = "C";
+  get("b").onchange();
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  await reply({ offset: 1 });
+  assert.equal(get("offset").value, 0);
+  get("align").onclick();
+  get("align").onclick();
+  await reply({ offset: 1 });
+  assert.equal(get("offset").value, 0);
+  window.__evoPageCleanup[0]();
+});
