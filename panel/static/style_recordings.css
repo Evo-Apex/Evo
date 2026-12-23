@@ -38,6 +38,9 @@
 .rec-duo input[type=number] { width: 7em; }
 .duo-trim { padding-top: 14px; border-top: 1px solid var(--border); }
 .duo-offset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rec-duo #duo-offset { width: 9em; }
+.rec-duo .duo-align { justify-content: flex-start; margin-top: 10px; }
+.duo-align .note { flex: 1 1 18em; margin: 0; }
 .duo-offset .btn { min-width: 44px; padding: 8px; }
 @container duo (max-width: 800px) {
   #duo-transport .duo-row, .duo-trim { justify-content: flex-start; }

@@ -77,6 +77,7 @@ ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后�
         "gfxcapture", "ddagrab",  # 抓画面：Windows Graphics Capture（只抓游戏窗口）、桌面复制
         "hwdownload", "hwmap", "format",  # 显卡里的画面拿到内存（量大小）、Intel 编码前换格式、换像素格式
         "settb", "setpts", "showinfo",  # 时间戳 = 抓到的时刻；读第一帧的时刻、画面大小
+        "fps", "split", "crop", "hstack", "vstack",  # 双人复盘按媒体时间只取界面区域
         "scale", "null", "anull", "aresample", "aformat",  # 缩略图缩小；ffmpeg 自己插的格式转换
         "color", "testsrc2", "realtime",  # 测试画面（检测编码器、tests/test_recorder.py）
         "loop",  # 检测编码器：抓一张真的画面，重复成几十帧交给编码器（画面不变时 Windows 不出新帧，2026-11-28）
@@ -87,12 +88,13 @@ ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后�
         "hevc_nvenc", "hevc_amf", "hevc_qsv",  # H.265 硬件编码 复用现有三家显卡接口不增外部依赖
         "av1_nvenc", "av1_amf", "av1_qsv",  # AV1（2026-11-26）：RTX 40、RX 7000、Arc 及以后的显卡才编得了
         "aac",  # 游戏声音
+        "rawvideo",  # 双人复盘的灰度小图经管道交给本机分析
         "mjpeg",  # 缩略图 .jpg
         "wrapped_avframe", "pcm_s16le",  # -f null 和测试里读声音
     ],
     "decoder": ["h264", "hevc", "libdav1d", "aac", "pcm_s16le", "pcm_f32le",
                 "wrapped_avframe"],  # wrapped_avframe：测试里 -f lavfi -i testsrc2 出来的画面
-    "muxer": ["mpegts", "matroska", "mp4", "mov", "null", "image2", "pcm_s16le"],  # pcm_s16le：测试里 -f s16le 读声音
+    "muxer": ["mpegts", "matroska", "mp4", "mov", "null", "image2", "rawvideo", "pcm_s16le"],  # pcm_s16le：测试里 -f s16le 读声音
     "demuxer": ["mpegts", "matroska", "concat", "mov", "wav"],  # matroska、concat：AV1 的分段 .mkv 按拼接列表接起来
     "indev": ["lavfi"],  # 测试里 -f lavfi -i testsrc2
     "protocol": ["file", "concat", "pipe"],  # concat:：H.264 分段的 .ts 首尾相连地读

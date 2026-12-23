@@ -189,6 +189,10 @@ def main():
                 return response.status_code
 
         first_status = duo_status(vid_1)
+        out["自动对齐不接受另一个账号或未归属的录像"] = all(
+            client.post("/recordings/duo/align", data={"token": token, "a": _group_id(vid_1),
+                        "b": _group_id(other), "start": 0, "length": 30}).status_code == 404
+            for other in (vid_2, vid_unowned))
         select(acct_2)
         out["双人复盘只列当前账号的整局，切换账号后每路 Range 都重新检查归属"] = (
             _group_id(vid_1) in duo_html and _group_id(vid_2) not in duo_html

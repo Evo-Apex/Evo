@@ -147,6 +147,70 @@
   const status = byId("status"), audio = byId("audio");
   let player, state, pending, loadTimer, dragging;
 
+  const align = byId("align"), result = byId("result");
+  const hint = result.textContent;
+  let analysis;
+
+  function request(data) {
+    return fetch(align.dataset.url, {
+      method: "POST", body: new URLSearchParams({ token: align.dataset.token, ...data }),
+      keepalive: !!data.cancel, signal: AbortSignal.timeout(10000)
+    });
+  }
+
+  function cancelJob(job) {
+    if (job) request({ job, cancel: 1 }).catch(() => {});
+  }
+
+  function resetAnalysis(message = hint) {
+    if (analysis) {
+      clearTimeout(analysis.timer);
+      cancelJob(analysis.job);
+      analysis = null;
+    }
+    align.textContent = "自动对齐";
+    result.textContent = message;
+  }
+
+  async function analyze(task) {
+    try {
+      const response = await request(task.params);
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      // 开始请求还没返回任务号时也可以退出或修改选段。
+      if (task !== analysis) return cancelJob(data.job);
+      if (data.job) {
+        task.job = task.params.job = data.job;
+        task.timer = setTimeout(() => analyze(task), 300);
+        return;
+      }
+      analysis = null;
+      if (data.error) return resetAnalysis(data.error);
+      if (!reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, data.offset)) {
+        return resetAnalysis("对齐后共同录像不足 30 秒，已保留原偏移。");
+      }
+      offset.value = data.offset;
+      updateWindow(true);
+      result.textContent = "已按" + data.method + "对齐，B 偏移 " + data.offset + " 秒。仍可手动微调。";
+    } catch {
+      if (task === analysis) resetAnalysis("无法完成分析，请检查录像和账号后重试。已保留原偏移。");
+    }
+  }
+
+  align.onclick = () => {
+    if (analysis) return resetAnalysis("已取消，保留原偏移。");
+    const from = start.valueAsNumber, seconds = length.valueAsNumber;
+    if (!reviewWindow(a.duration, a.duration, from, seconds, 0)) {
+      return resetAnalysis("请在 A 的录像内选择 30 秒至 5 分钟。");
+    }
+    player.command({ playing: false });
+    align.textContent = "取消对齐";
+    result.textContent = "正在分析两份录像…";
+    const [first, second] = choices.map(c => c.selectedOptions[0].dataset.id);
+    analysis = { params: { a: first, b: second, start: from, length: seconds } };
+    analyze(analysis);
+  };
+
   function clock(time) {
     const tenths = Math.round(time * 10);
     return Math.floor(tenths / 600) + ":" + String(Math.floor(tenths / 10) % 60).padStart(2, "0") + "." + tenths % 10;
@@ -169,6 +233,7 @@
   }
 
   function updateWindow(previewStart = false) {
+    resetAnalysis();
     if (!player) return;
     const span = reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, offset.valueAsNumber);
     // 按用户选定的时长限制起点，不在拖动到片尾时改写时长。
@@ -187,6 +252,7 @@
   }
 
   function release() {
+    resetAnalysis();
     clearTimeout(loadTimer);
     pending?.abort();
     player?.destroy();

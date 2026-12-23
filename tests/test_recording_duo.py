@@ -3,8 +3,10 @@
 import json
 import shutil
 import subprocess
+import threading
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from fake_game import report
 from test_recordings_page import NOW, make_clip, make_recording
@@ -12,6 +14,8 @@ from test_recordings_page import NOW, make_clip, make_recording
 import app_settings
 import panel_app
 import panel_recordings
+import recorder
+import recording_alignment_media as media
 import storage
 
 
@@ -46,7 +50,8 @@ def main():
     meta = json.loads(sidecar.read_text(encoding="utf-8"))
     meta["obs"] = {"stopped_early": True}
     sidecar.write_text(json.dumps(meta), encoding="utf-8")
-    excluded = [only, interrupted, make_clip(a, "击杀1", 1, 1, 10, 50, folder=base / "highlights"),
+    outage = make_recording(base, NOW, "断录", 90, outages=[{"t": 15}])
+    excluded = [outage, only, interrupted, make_clip(a, "击杀1", 1, 1, 10, 50, folder=base / "highlights"),
                 make_clip(b, "剪辑1", 1, 1, 10, 50), make_recording(base, NOW, "未完成", 90),
                 make_recording(base, NOW, "无旁注", 90, sidecar=False)]
     out["默认关闭，不载入播放器脚本，修改设置需要口令"] = (
@@ -74,7 +79,49 @@ def main():
         and all(read(rid(v))[0] == 404 for v in excluded)
         and all(read(key)[0] == 404 for key in ("../a", "2026-01/a:b", "2026-01/../x", "C:\\video", "2026-01/a\0"))
         and read(rid(a), "")[0] == 404)
+    endpoint = "/recordings/duo/align"
+
+    def align(**changes):
+        return client.post(endpoint, data={"token": token, "a": rid(a), "b": rid(b), "start": 0, "length": 30, **changes})
+
+    out["自动对齐同样限制口令、整局、时间和文件路径"] = (
+        align(token="").status_code == 403 and align(b=rid(a)).status_code == 400
+        and all(align(b=rid(v)).status_code == 404 for v in excluded)
+        and all(align(b=v).status_code == 404 for v in ("../a", "2026-01/a:b", "C:\\bad", "2026-01/a\0"))
+        and all(align(length=n).status_code == 400 for n in ("nan", "inf", 29.99, 301))
+        and all(align(start=n).status_code == 400 for n in ("nan", "inf", -1)))
+    started = threading.Event()
+
+    def wait_for_cancel(worker, *args):
+        started.set()
+        worker.cancel.wait(3)
+        worker.check()
+
+    with (patch.object(panel_recordings, "_ffmpeg", return_value="ffmpeg"),
+          patch.object(recorder, "mp4_duration", return_value=90),
+          patch.object(media.Analysis, "run", wait_for_cancel)):
+        job = align().json["job"]
+        out["分析不阻塞页面、任务不排队、可取消"] = (
+            started.wait(2) and client.get("/recordings/duo").status_code == 200
+            and align(job=job).json == {"job": job} and "error" in align().json
+            and align(job=job, cancel=1).json["cancelled"] and align(job=job).status_code == 409)
+        panel_recordings._duo_job.thread.join(2)
+    with (patch.object(panel_recordings, "_ffmpeg", return_value="ffmpeg"),
+          patch.object(recorder, "mp4_duration", return_value=90),
+          patch.object(media.Analysis, "run", return_value={"offset": -7.4, "method": "画面"}) as run):
+        job = align().json["job"]
+        panel_recordings._duo_job.thread.join(2)
+        out["结果只给原选段，相同请求不重复解码"] = (
+            align(job=job).json["offset"] == -7.4 and align(job=job, start=1).status_code == 409
+            and align().json["offset"] == -7.4 and run.call_count == 1)
+        b.write_bytes(b"changed")
+        out["文件被替换时旧结果失效"] = align(job=job).status_code == 409
+        job = align().json["job"]
+        panel_recordings._duo_job.thread.join(2)
+        b.with_suffix(".json").unlink()
+        out["分析期间旁注失效"] = align(job=job).status_code == 404
     b.unlink()
+    out["分析期间文件消失"] = align(job=job).status_code == 404
     out["打开后录像被清理，后续请求返回 404"] = read(rid(b))[0] == 404
     client.post(setting, data={"on": 0, "token": token})
     out["关闭后旧地址失效，普通播放仍然可用"] = (

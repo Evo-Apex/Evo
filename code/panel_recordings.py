@@ -343,7 +343,7 @@ def _duo_full(video, meta):
             and not (isinstance(obs, dict) and obs.get("stopped_early"))
             and recorder.MONTH_DIR.fullmatch(video.parent.name) is not None
             and "_未完成" not in video.stem and not recorder.CLIP_SUFFIX.search(video.stem)
-            and "highlight" not in meta and not meta.get("black")
+            and "highlight" not in meta and not meta.get("black") and not meta.get("outages")
             and meta.get(highlights.MODE_KEY, "full") == "full" and match.get(highlights.MODE_KEY, "full") == "full")
 
 
@@ -1355,24 +1355,123 @@ def merge_clips():
     return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}", **list_args())})
 
 
+def _duo_file(rid, *, analyze=False):
+    """Range 与分析共用相同的整局、路径和当前账号检查。"""
+    if (app_settings.get(DUO_KEY) is not True
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or "")):
+        abort(404)
+    path = resolve(rid)
+    if (not path or path != folder().resolve() / f"{rid}.mp4"
+            or path.with_suffix(".json").is_symlink()):
+        abort(404)
+    if analyze:
+        if not paths.local_drive_absolute(path):
+            abort(404)
+        import recording_alignment_media as media
+
+        stamp = media.revision(path)
+    meta = highlights.read_meta(path)
+    if not _duo_full(path, meta) or not _video_visible_fast(path, allow_unowned=False):
+        abort(404)
+    if analyze:
+        if media.revision(path) != stamp:
+            abort(409)
+        return path, meta, stamp
+    return path
+
+
+class _DuoJob:
+    """面板只保留最近一项，不排队，不持久化音画特征。"""
+
+    def __init__(self, key, sources, ffmpeg):
+        self.key = key
+        self.id = secrets.token_hex(16)
+        self.cancel = threading.Event()
+        self.result = None
+        self.thread = threading.Thread(target=self._run, args=(sources, ffmpeg), name="duo-align", daemon=True)
+
+    def _run(self, sources, ffmpeg):
+        import recording_alignment_media as media
+
+        try:
+            a, b = (media.source(*item) for item in sources)
+            self.result = media.Analysis(ffmpeg, self.cancel).run(a, b, *self.key[-2:])
+        except media.AlignmentError as exc:
+            self.result = {"error": str(exc)}
+        except Exception:
+            # 不把 FFmpeg 命令、路径或旁注带到日志或页面。
+            self.result = {"error": "无法分析这两份录像，请检查文件或手动调整。"}
+
+
+_duo_lock = threading.Lock()
+_duo_job = None
+
+
+def stop_duo_alignment():
+    with _duo_lock:
+        job = _duo_job
+        if job:
+            job.cancel.set()
+    if job:
+        job.thread.join(timeout=2)
+
+
+atexit.register(stop_duo_alignment)
+
+
+@bp.post("/recordings/duo/align")
+def duo_align():
+    """POST 由面板统一验口令。开始和每次取结果时都复核两份录像。"""
+    global _duo_job
+    form = request.form
+    job_id = form.get("job")
+    if form.get("cancel") == "1":
+        with _duo_lock:
+            if _duo_job and job_id == _duo_job.id:
+                _duo_job.cancel.set()
+        return jsonify(cancelled=True)
+    start, length = form.get("start", type=float), form.get("length", type=float)
+    if (start is None or length is None or not 0 <= start < float("inf") or not 30 <= length <= 300
+            or form.get("a") == form.get("b")):
+        abort(400)
+    import recording_alignment_media as media
+
+    try:
+        sources = [_duo_file(form.get(side), analyze=True) for side in ("a", "b")]
+        if sources[0][0].samefile(sources[1][0]):
+            abort(400)
+    except (OSError, media.AlignmentError):
+        abort(404)
+    key = (db_path(), account_view()["account_id"], tuple((p, stamp) for p, _, stamp in sources), start, length)
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        return jsonify(error="找不到 FFmpeg，请手动调整。")
+    with _duo_lock:
+        job = _duo_job
+        if job_id:
+            if not job or job.id != job_id or job.key != key or job.cancel.is_set():
+                abort(409)
+            return jsonify(job.result or {"job": job.id})
+        if job and job.thread.is_alive():
+            return jsonify(error="上一项分析还未结束，请稍后重试。")
+        if job and job.key == key and not job.cancel.is_set() and job.result and "offset" in job.result:
+            return jsonify(job.result)
+        _duo_job = _DuoJob(key, sources, ffmpeg)
+        _duo_job.thread.start()
+        return jsonify(job=_duo_job.id)
+
+
 @bp.route("/recordings/video")
 def video():
     rid = request.args.get("v")
-    duo = request.args.get("duo") == "1"
-    if duo:
-        # 两路都走这条 Range 路由。先限制为月份目录下的单个录像 id，再核对实际文件和旁注。
-        if (app_settings.get(DUO_KEY) is not True
-                or not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode())
-                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or "")):
+    if request.args.get("duo") == "1":
+        if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
             abort(404)
-    path = resolve(rid)
-    if path is None:
-        abort(404)
-    if duo and (path != folder().resolve() / f"{rid}.mp4"
-                or path.with_suffix(".json").is_symlink() or not _duo_full(path, highlights.read_meta(path))):
-        abort(404)
-    if not _video_visible_fast(path, allow_unowned=not duo):
-        abort(404)
+        path = _duo_file(rid)
+    else:
+        path = resolve(rid)
+        if path is None or not _video_visible_fast(path):
+            abort(404)
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
 
@@ -2473,6 +2572,8 @@ def toggle():
 def toggle_duo():
     on = request.form.get("on") == "1"
     app_settings.set_value(DUO_KEY, on)
+    if not on:
+        stop_duo_alignment()
     return _done("duo", "已开启" if on else "已关闭")
 
 

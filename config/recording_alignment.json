@@ -1,0 +1,39 @@
+{
+  "_说明": "仅用于两份本地录像的赛后对齐。基准像素按 layout.Mapping 贴边换算。子区域坐标相对各自裁片，时间单位为秒。",
+  "base": [1920, 1080],
+  "fps": 30,
+  "tiles": {
+    "clock": [148, 232, 144, 48],
+    "counts": [1584, 24, 216, 48],
+    "feed": [1512, 108, 360, 20]
+  },
+  "regions": {
+    "ring": [83, 7, 18, 18],
+    "closing": [121, 21, 15, 15],
+    "squads": [14, 18, 21, 15],
+    "players": [177, 20, 20, 11],
+    "icon": [162, 20, 5, 5],
+    "panel": [172, 19, 4, 7]
+  },
+  "digits": {
+    "contrast": 75, "bright": 155, "min_ink": 0.10, "max_ink": 0.74,
+    "change": 0.095, "stable": 0.075, "difference": 0.12, "tick_error": 0.075
+  },
+  "players": {
+    "dark": 55, "contrast": 50, "floor": 30, "change": 0.105, "min_std": 0.9,
+    "noise": 0.09, "difference": 0.24, "peak": 1, "gap": 0.3
+  },
+  "feed": {
+    "bright": 125, "clip": 80, "change": 0.42, "stable": 0.26, "contrast": 2.4,
+    "similarity": 0.40, "gap": 0.35
+  },
+  "audio": {
+    "gain": 1100, "correlation": 0.45, "margin": 0.06, "separation": 0.24,
+    "guard": 0.3, "drift": 0.04, "early_peak": 0.85, "early_part": 0.70, "early_drift": 0.012
+  },
+  "match": {
+    "radius": 2, "bits": 16, "span": 3, "ticks": 4, "spread": 0.065,
+    "core": 0.026, "outlier": 0.042, "limit": 0.084, "drift": 0.04,
+    "audio_gap": 0.25, "early_gap": 0.018
+  }
+}
