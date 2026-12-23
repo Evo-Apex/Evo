@@ -69,3 +69,4 @@ dl.cnevo.cn {
 }
 
 import /etc/caddy/evotracker.caddy
+import /etc/caddy/doc.caddy

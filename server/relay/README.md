@@ -43,6 +43,7 @@ ssh -i ~/.ssh/evo_hk root@47.242.57.106 "sed -n 's/^EVO_RELAY_SECRET=//p' /etc/c
 |---|---|
 | `/etc/caddy/Caddyfile` | `server/relay/Caddyfile` |
 | `/etc/caddy/evotracker.caddy` | `server/relay/evotracker.caddy`，只配置官网。同步修改官网仓库的 `_headers` 时注意保持两边的响应头一致 |
+| `/etc/caddy/doc.caddy` | [evo-doc 的 deploy/doc.caddy](https://github.com/Evo-Apex/evo-doc/blob/main/deploy/doc.caddy)，只为 `doc.evotracker.cn` 提供 `/srv/evo-doc/current` 下的静态文件。文档由独立的 GitHub Actions 流程更新 |
 | `/etc/systemd/system/caddy.service.d/relay.conf` | `server/relay/relay.conf` |
 | `/etc/caddy/relay.env`（口令 `EVO_RELAY_SECRET=…`，64 位十六进制，只有 root 能读） | 不进仓库 |
 | `/etc/caddy/Caddyfile.default`（装 Caddy 时自带的，留着备查） | — |
@@ -51,7 +52,7 @@ Caddy 是从它官方的软件源装的（`dl.cloudsmith.io/public/caddy/stable`
 
 ## 改了 Caddyfile 以后部署
 
-只更新网页用 `python tools/deploy_site.py`，不用重新加载 Caddy。改服务器配置前先备份并对比线上两份配置，保留线上独有的改动。只传实际修改的文件，首次配置时先上传 `evotracker.caddy`，否则主配置找不到它。校验失败时恢复备份。
+只更新官网用 `python tools/deploy_site.py`，更新文档站向 `evo-doc` 的 `main` 提交。两者都不用重新加载 Caddy。改服务器配置前先备份并对比线上配置，保留线上独有的改动。只传实际修改的文件。首次配置时先上传 `evotracker.caddy` 和 `doc.caddy`，否则主配置找不到它们。校验失败时恢复备份。
 
 在 `E:\Evo-Apex\Evo` 里（不用开 `.venv`）：
 
