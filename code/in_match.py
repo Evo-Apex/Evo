@@ -187,7 +187,11 @@ class InMatchWatcher:
             self.started = now
             self.log(f"[{now:%H:%M:%S}] 对局中：看到自己的界面，开始记录右上角")
         self.active = True
-        target = STATE_KNOCKED if self.hud.knocked(frame) else STATE_ALIVE
+        checked_weapon = self.hud.knocked(frame)
+        if checked_weapon:
+            target = STATE_ALIVE if self.weapons.holding(frame) else STATE_KNOCKED
+        else:
+            target = STATE_ALIVE
         if self.dead_at is not None:
             self.dead_at, self.spectated = None, {}
             self._pending_state, self._pending_frames = None, 0
@@ -209,7 +213,7 @@ class InMatchWatcher:
             self._pending_state, self._pending_frames = None, 0
             self._set_state(target, now)
         if self.state == STATE_ALIVE:  # 倒地时拿不了武器
-            self.weapons.update(frame, now)
+            self.weapons.update(frame, now, checked=checked_weapon)
         self._vote_own(own, now)
         self._vote_mates(frame, now)
         if self.badge_votes < self.VOTES and (self.badge_next_at is None or now >= self.badge_next_at):

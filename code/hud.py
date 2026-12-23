@@ -142,6 +142,50 @@ def red_ratio(frame, box, base, anchor=None, pixel_roi=None):
     return float(np.mean((r > 150) & (r > g * 1.8) & (r > b * 1.8)))
 
 
+def white_ratio(frame, box, base, anchor=None, pixel_roi=None):
+    """box 里中性纯白像素占比 用于倒地白血条存活否决"""
+    if pixel_roi is None:
+        piece = cut(frame, box, base, anchor)
+    else:
+        img_h, img_w = frame.shape[:2]
+        x, y, w, h = pixel_roi
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(img_w, x + w), min(img_h, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        piece = frame[y0:y1, x0:x1]
+    if piece.size == 0:
+        return 0.0
+    lo = piece.min(axis=2).astype(np.int32)
+    hi = piece.max(axis=2).astype(np.int32)
+    return float(np.mean((lo > 185) & (hi - lo < 40)))
+
+
+def _knocked_health_roi(frame_shape, k, border_roi, name_roi):
+    """按边框与名字自定义框线性推算血条像素框 无法可靠推算返回 False 跳过否决"""
+    if border_roi is None and name_roi is None:
+        return None
+    if border_roi is None or name_roi is None:
+        return False
+    dx_base = k["name"][0] - k["border"][0]
+    bh_base = k["border"][3]
+    if name_roi[0] <= border_roi[0] or border_roi[3] <= 0 or dx_base <= 0 or bh_base <= 0:
+        return False
+    hb = k["health_bar"]
+    sx = (name_roi[0] - border_roi[0]) / dx_base
+    sy = border_roi[3] / bh_base
+    x = round(border_roi[0] + (hb[0] - k["border"][0]) * sx)
+    y = round(border_roi[1] + (hb[1] - k["border"][1]) * sy)
+    w = max(1, round(hb[2] * sx))
+    h = max(1, round(hb[3] * sy))
+    img_h, img_w = frame_shape[:2]
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(img_w, x + w), min(img_h, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
 def clean_number(text, replace):
     for wrong, right in replace.items():
         text = text.replace(wrong, right)
@@ -199,10 +243,17 @@ class Hud:
     def knocked(self, frame, field_rois=None):
         """自己倒地了没有（左下角自己那一行的边框和名字变红）。只在认得出自己传奇的截图上问。"""
         k = self.cfg["knocked"]
-        return red_ratio(frame, k["border"], self.base, k.get("anchor"),
-                         self._roi("knocked_border", field_rois)) >= k["border_red"] and \
-            red_ratio(frame, k["name"], self.base, k.get("anchor"),
-                      self._roi("knocked_name", field_rois)) >= k["name_red"]
+        border_roi = self._roi("knocked_border", field_rois)
+        name_roi = self._roi("knocked_name", field_rois)
+        if not (red_ratio(frame, k["border"], self.base, k.get("anchor"), border_roi) >= k["border_red"]
+                and red_ratio(frame, k["name"], self.base, k.get("anchor"), name_roi) >= k["name_red"]):
+            return False
+        if k.get("health_bar") is None or k.get("health_white") is None:
+            return True
+        hp_roi = _knocked_health_roi(frame.shape, k, border_roi, name_roi)
+        if hp_roi is False:
+            return True
+        return white_ratio(frame, k["health_bar"], self.base, k.get("anchor"), hp_roi) < k["health_white"]
 
     def spectating(self, frame, field_rois=None):
         """是不是在观战（成盒以后）：顶部有"观战"标签。"""

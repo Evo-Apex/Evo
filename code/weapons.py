@@ -121,13 +121,29 @@ class WeaponTimer:
         self.last_mask = None  # 上一次认的那张图标
         self.current = None  # 上一次认出的武器（认不出为 None）
         self.identified = 0  # 这一局认了几次（统计用）
+        self._mask_ok = False
 
-    def update(self, frame, now):
+    def _refresh(self, frame):
         mask = self.detector.mask(frame)
+        if mask is None:
+            self._mask_ok = False
+            return False
         if self.detector.changed(mask, self.last_mask):
             self.current, _ = self.detector.identify(mask)
             self.last_mask = mask
             self.identified += 1
+        self._mask_ok = True
+        return True
+
+    def holding(self, frame):
+        """当前帧右下角是否识别出持枪 用于倒地误判存活否决"""
+        if not self._refresh(frame):
+            return False
+        return self.current is not None
+
+    def update(self, frame, now, *, checked=False):
+        if not (self._mask_ok if checked else self._refresh(frame)):
+            return
         if self.current is None:
             return
         last = self.holds[-1] if self.holds else None
