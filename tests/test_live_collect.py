@@ -515,7 +515,7 @@ def squad_out_debounce_and_recover_checks():
                 pass
 
         def fake_detect(self, frame):
-            return {"开局": "match_start", "伪小队": "squad_out", "伪淘汰": "eliminated",
+            return {"开局": "match_start", "伪小队": "squad_out", "观战和返回大厅": "squad_out", "伪淘汰": "eliminated",
                     "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
 
         def spy_packs(self, frame, now, **kwargs):
@@ -550,7 +550,9 @@ def squad_out_debounce_and_recover_checks():
                                   lambda hud, frame: "wraith" if state["showing"] == "存活" else None),
                 mock.patch.object(live_collect.Hud, "mate_legend", return_value=None),
                 mock.patch.object(live_collect.Hud, "knocked", return_value=False),
-                mock.patch.object(live_collect.Hud, "spectating", return_value=False),
+                mock.patch.object(live_collect.Hud, "spectating",
+                                  lambda hud, frame: state["showing"] == "观战和返回大厅"),
+                mock.patch.object(live_collect.Hud, "spectated_legend", return_value=None),
                 mock.patch.object(live_collect.Hud, "mode_badge", return_value=None),
                 mock.patch.object(live_collect.Hud, "top_snip", return_value="top"),
                 mock.patch.object(live_collect.Hud, "changed", return_value=False),
@@ -573,6 +575,10 @@ def squad_out_debounce_and_recover_checks():
     seq_double = ["开局", "存活", "伪小队", "伪小队", "大厅"]
     _, played2, logs2, _, _ = run_seq("sq-double", seq_double)
 
+    # 英文排位 651–652 帧：全队淘汰后先出现观战标签和返回大厅按钮，下一张才显示名次。
+    seq_spectate = ["开局", "存活", "观战和返回大厅", "旧帧", "伪淘汰", "大厅"]
+    _, played4, logs4, _, _ = run_seq("sq-spectate", seq_spectate)
+
     # 伪 eliminated 后连看 3 帧存活自愈 恢复 active 并压制未知页探测 最终按冠军收尾
     seq_recover = ["开局", "存活", "伪淘汰", "存活", "存活", "存活", "存活", "冠军", "大厅"]
     p3, _, logs3, packs3, probes3 = run_seq("elim-recover", seq_recover)
@@ -584,6 +590,9 @@ def squad_out_debounce_and_recover_checks():
             "match_end" not in played1 and alive_packs1 and all(alive_packs1) and probes1 == [],
         f"连续 2 帧 squad_out 正常触发 match_end（played={played2}）":
             "match_end" in played2,
+        "待确认的返回大厅按钮和观战标签同帧出现，不把自己记成先成盒":
+            played4.count("match_end") == 1 and not any("→ 成盒" in line for line in logs4)
+            and any("自己最后是存活" in line for line in logs4),
         f"伪 eliminated 后连看 3 帧存活自愈并压制后台探测（placements={p3}, recovered={len(recovered_logs)}, alive_packs={alive_packs3}, probes={probes3}）":
             p3 == [1] and len(recovered_logs) == 1 and alive_packs3 and all(alive_packs3) and "存活" not in probes3,
     }
