@@ -25,6 +25,7 @@ import ctypes
 import logging
 import os
 import subprocess
+import webbrowser
 import winreg
 from pathlib import Path
 
@@ -67,9 +68,10 @@ ASK_TEXT = (
     "点“是”：自动下载免安装版组件，约 320 MB，完成后直接打开 Evo 窗口。不改系统设置，也不会上传你的数据。\n"
     "点“否”：改用独立窗口打开 Evo，战绩照常记录。下次启动时还会提醒你。"
 )
+FAILED_DETAIL_MAX_LEN = 220
 FAILED_TEXT = (
     "WebView2 组件没有下载成功，已改用独立窗口打开 Evo，战绩照常记录。\n\n"
-    "下次启动时可以再试，也可以到微软官网手动安装 WebView2 常青版引导程序：\n"
+    "下次启动时可以再试，是否现在打开微软官网手动下载 WebView2 常青版引导程序？\n"
     f"{DOWNLOAD_PAGE}"
 )
 
@@ -234,7 +236,22 @@ def available():
 
 
 def _message(text, flags):
-    return ctypes.windll.user32.MessageBoxW(None, text, TITLE, flags | MB_SETFOREGROUND | MB_TOPMOST)
+    # 此处有意为之 不传 MB_TOPMOST 遵循不在游戏上放置顶窗口红线
+    return ctypes.windll.user32.MessageBoxW(None, text, TITLE, flags | MB_SETFOREGROUND)
+
+
+def _format_failed_text(detail=""):
+    cleaned = " ".join(str(detail or "").split())
+    if not cleaned:
+        return FAILED_TEXT
+    if len(cleaned) > FAILED_DETAIL_MAX_LEN:
+        cleaned = cleaned[: FAILED_DETAIL_MAX_LEN - 1].rstrip() + "…"
+    return (
+        "WebView2 组件没有下载成功，已改用独立窗口打开 Evo，战绩照常记录。\n\n"
+        f"失败原因：{cleaned}\n\n"
+        "下次启动时可以再试，是否现在打开微软官网手动下载 WebView2 常青版引导程序？\n"
+        f"{DOWNLOAD_PAGE}"
+    )
 
 
 def ask():
@@ -242,8 +259,14 @@ def ask():
     return _message(ASK_TEXT, MB_YESNO | MB_ICONQUESTION) == IDYES
 
 
-def tell_failed():
-    _message(FAILED_TEXT, MB_OK | MB_ICONWARNING)
+def tell_failed(detail="", *, open_url=None):
+    """提示免安装组件下载失败并展示具体原因，点“是”时打开微软官方下载页。"""
+    opener = webbrowser.open if open_url is None else open_url
+    if _message(_format_failed_text(detail), MB_YESNO | MB_ICONWARNING) == IDYES:
+        try:
+            opener(DOWNLOAD_PAGE)
+        except Exception:  # noqa: BLE001 打开浏览器失败不能阻断独立窗口兜底
+            pass
 
 
 def install():
@@ -335,7 +358,7 @@ def run_window(url, focus, queue):
             ok, detail, installed_dir = install_portable(log=evo_logger.info)
             if not ok:
                 if detail != "用户取消了组件下载":
-                    tell_failed()
+                    tell_failed(detail)
                 queue.put(("no-webview2", detail))
                 return
             queue.put(("installed", detail))

@@ -199,7 +199,7 @@ import { localConfig } from "./tools_apex_config.js";
     return plan;
   }
 
-  function currentPlan() {
+  function readFormSnapshot() {
     const values = {};
     for (const key of Object.keys(fields)) {
       const input = form.elements.namedItem(key);
@@ -209,8 +209,12 @@ import { localConfig } from "./tools_apex_config.js";
     for (const [key, { input }] of Object.entries(colors)) {
       if (input.dataset.default !== "true") pickedColors[key] = input.value;
     }
-    return validate({ format, version: 1, name: form.elements.namedItem("name").value, values, colors: pickedColors,
-      bindings: form.elements.bindings.value, launch: snapshotLaunch });
+    return { format, version: 1, name: form.elements.namedItem("name").value, values, colors: pickedColors,
+      bindings: form.elements.bindings.value, launch: snapshotLaunch };
+  }
+
+  function currentPlan() {
+    return validate(readFormSnapshot());
   }
 
   function rgb(hex) {
@@ -300,6 +304,19 @@ import { localConfig } from "./tools_apex_config.js";
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function hasFormContent() {
+    if (form.elements.namedItem("name").value.trim()) return true;
+    if (form.elements.bindings.value.trim()) return true;
+    if (snapshotLaunch.trim()) return true;
+    for (const key of Object.keys(fields)) {
+      if (form.elements.namedItem(key).value.trim()) return true;
+    }
+    for (const { input } of Object.values(colors)) {
+      if (input.dataset.default !== "true") return true;
+    }
+    return false;
+  }
+
   const actions = {
     save() {
       const plan = currentPlan();
@@ -318,12 +335,23 @@ import { localConfig } from "./tools_apex_config.js";
       history.value = entry.id;
       return "已载入方案";
     },
-    delete() {
-      if (!confirm("删除选中的方案？")) return;
+    async delete() {
+      if (!await window.evoConfirm({
+        title: "删除方案",
+        message: "删除选中的方案？",
+        confirmText: "删除",
+        danger: true,
+      })) return;
       writeHistory(readHistory().filter(({ id }) => id !== history.value));
       return "已删除方案";
     },
-    clear() {
+    async clear() {
+      if (hasFormContent() && !await window.evoConfirm({
+        title: "清空当前表单",
+        message: "确定清空当前表单里已填写的配置与备注吗？未保存的内容将丢失。",
+        confirmText: "清空",
+        danger: true,
+      })) return;
       displayPlan({ name: "", values: {}, colors: {}, bindings: "", launch: "" });
       refreshHistory(readHistory());
       return "已清空当前表单";
@@ -403,39 +431,84 @@ import { localConfig } from "./tools_apex_config.js";
     void importFile(files[0]);
   });
 
-  const config = localConfig(form, tell);
+  const readButton = document.getElementById("apex-config-read");
+  const applyButton = document.getElementById("apex-config-apply");
+  let localPending = false;
+  let applyWriting = false;
+
+  function syncLocalButtons() {
+    const busy = localPending || applyWriting;
+    readButton.disabled = busy;
+    applyButton.disabled = busy;
+  }
+
+  const config = localConfig(form, tell, (busy) => {
+    applyWriting = busy;
+    syncLocalButtons();
+  });
   const appliedFields = JSON.parse(form.dataset.appliedFields);
   for (const key of Object.keys(fields)) {
     if (!appliedFields.includes(key)) form.elements.namedItem(key).closest("label").firstChild.textContent += "（仅方案）";
   }
 
-  function localAction(id, work) {
-    const button = document.getElementById(id);
+  function localAction(button, pendingMessage, work, prepare) {
     button.addEventListener("click", async () => {
-      button.disabled = true;
-      try { await work(); }
+      if (localPending || applyWriting) return;
+      let prepared;
+      try {
+        if (prepare) {
+          prepared = prepare();
+          if (prepared === undefined) return;
+        }
+      } catch (error) {
+        tell(error.message, true);
+        return;
+      }
+      localPending = true;
+      syncLocalButtons();
+      if (pendingMessage) tell(pendingMessage);
+      try { await work(prepared); }
       catch (error) { tell(error.message, true); }
-      finally { button.disabled = false; }
+      finally {
+        localPending = false;
+        syncLocalButtons();
+      }
     });
   }
 
-  localAction("apex-config-read", async () => {
-    const before = currentPlan();
+  localAction(readButton, "正在读取当前设置...", async () => {
+    const before = readFormSnapshot();
     const local = await config.request("read");
-    const plan = currentPlan();
-    if (JSON.stringify(before) !== JSON.stringify(plan)) throw new Error("表单刚被修改，请重新读取当前设置");
-    for (const key of appliedFields) delete plan.values[key];
-    displayPlan(validate({ ...plan, values: { ...plan.values, ...local.values }, colors: local.colors }));
+    const current = readFormSnapshot();
+    if (JSON.stringify(before) !== JSON.stringify(current)) throw new Error("表单刚被修改，请重新读取当前设置");
+    const validatedLocal = validate({
+      format,
+      version: 1,
+      name: "",
+      values: local.values || {},
+      colors: local.colors || {},
+      bindings: "",
+      launch: "",
+    });
+    const mergedValues = { ...current.values };
+    for (const key of appliedFields) delete mergedValues[key];
+    Object.assign(mergedValues, validatedLocal.values);
+    displayPlan({ ...current, values: mergedValues, colors: validatedLocal.colors });
     tell("已读取当前游戏设置");
   });
 
-  localAction("apex-config-apply", async () => {
+  localAction(applyButton, "正在生成改动预览...", async (requested) => {
+    await config.preview(requested, (key) => fields[key]?.label || `${colors[key].label}颜色`);
+  }, () => {
     if (!form.reportValidity()) return;
     const plan = currentPlan();
     const requested = Object.fromEntries(Object.entries({ ...plan.values, ...plan.colors })
       .filter(([key]) => appliedFields.includes(key)));
-    if (!Object.keys(requested).length) return tell("先填写可应用的游戏设置", true);
-    await config.preview(requested, (key) => fields[key]?.label || `${colors[key].label}颜色`);
+    if (!Object.keys(requested).length) {
+      tell("先填写可应用的游戏设置", true);
+      return;
+    }
+    return requested;
   });
   refreshHistory(readHistory());
   render();

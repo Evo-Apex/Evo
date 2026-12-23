@@ -19,7 +19,7 @@ import paths
 import phone_transfer
 import screenshots
 import storage
-from panel_common import back_to_page, db, db_path, size_text
+from panel_common import back_to_page, db, db_path, size_text, switch_saved
 from paths import CAPTURES_DIR
 
 bp = Blueprint("data", __name__)
@@ -27,10 +27,12 @@ bp = Blueprint("data", __name__)
 
 def move_view():
     """设置页"战绩数据"一栏的"更改位置"（data_move.py）：能不能改、上次检查的结果（检查后回到这一页时显示）。"""
+    import panel_recordings
+
     checked = session.pop("move_check", None)
     auto = data_move.auto_target()
     return {"blocked": data_move.blocker(), "check": checked, "name": paths.DATA_NAME,
-            "videos": data_move.recordings_in(paths.DATA_DIR),  # 有录像时说一句"录像不搬，也不删"
+            "videos": panel_recordings.has_videos(paths.DATA_DIR / "recordings"),
             "legacy": paths.DATA_SOURCE == "legacy", "auto_target": str(auto) if auto else None,
             "auto_failed": app_settings.get(data_move.AUTO_FAILED_KEY)}
 
@@ -119,10 +121,10 @@ def keep_shots_setting():
     on = request.form.get("keep") == "1"
     app_settings.set_value(screenshots.KEEP_ALL_KEY, on)
     if on:
-        flash("已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。", "ok")
+        text = "已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。"
     else:
-        flash("已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。", "ok")
-    return redirect(url_for("settings.page"))
+        text = "已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。"
+    return switch_saved(text, on, redirect_to=url_for("settings.page"))
 
 
 @bp.post("/settings/clean-shots")

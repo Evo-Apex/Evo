@@ -13,12 +13,12 @@ Eternal 职业训练赛每一局结算后的积分（12-05 起带每局的选手
 测试时把 telemetry.STATS_URL 换成本机的测试地址（或者设环境变量 EVO_STATS_URL）。规则见 docs/面板.md"训练赛积分"。
 """
 
-import gzip
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime
 
 import net_route
@@ -36,6 +36,11 @@ FRESH = 60  # 秒：这么久以内下载过就不重下
 MAX_AGE = 7 * 86400  # 秒：连不上时，存着的最多用这么旧的
 _locks = {"scrims": threading.Lock(), "weekly": threading.Lock()}
 _flights = {kind: single_flight.SingleFlight(lock) for kind, lock in _locks.items()}
+FAIL_BACKOFF = 30.0
+_refresh_state = {
+    "scrims": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
+    "weekly": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
+}
 
 
 def _seconds(text):
@@ -262,8 +267,7 @@ def _download(kind="scrims"):
     request = urllib.request.Request(url, headers={"User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
     try:
         with net_route.urlopen(request, timeout=TIMEOUT) as response:
-            raw = response.read(MAX_SIZE + 1)
-            gzipped = response.headers.get("Content-Encoding") == "gzip"
+            body = net_route.read_capped(response, MAX_SIZE)
     except urllib.error.HTTPError as e:
         if e.code == 503:  # 服务器开着、还没从他那里取到过（刚部署）：照原样抛，get() 写"服务器还没有训练赛积分"
             raise
@@ -273,9 +277,87 @@ def _download(kind="scrims"):
         raise problem from e
     except OSError as e:
         raise net_route.unreachable(url, e) from e
-    if len(raw) > MAX_SIZE:
-        raise ValueError("太大")
-    return json.loads((gzip.decompress(raw) if gzipped else raw).decode("utf-8"))
+    return json.loads(body.decode("utf-8"))
+
+
+def _run_refresh(kind, done):
+    error = None
+    try:
+        now = time.time()
+        saved = cached(now, kind)
+        res = _flights[kind].run(lambda: _fetch(kind, now, saved), lambda err: _failed(err, saved))
+        error = None if res.get("ok") else res.get("error")
+    except Exception as e:  # noqa: BLE001
+        error = str(e)
+    finally:
+        with _locks[kind]:
+            st = _refresh_state[kind]
+            st["running"] = False
+            if st["done"] is done:
+                st["done"] = None
+            st["error"] = error
+            st["failed_at"] = time.time() if error is not None else 0.0
+        done.set()
+
+
+def _start_refresh(kind, force=False):
+    ts = time.time()
+    done = threading.Event()
+    t = threading.Thread(target=_run_refresh, args=(kind, done), name=f"scrims-refresh-{kind}", daemon=True)
+    with _locks[kind]:
+        st = _refresh_state[kind]
+        if st["running"]:
+            return True
+        if not force and st["error"] is not None and 0 <= ts - st["failed_at"] < FAIL_BACKOFF:
+            return False
+        st["running"] = True
+        st["done"] = done
+    try:
+        t.start()
+    except RuntimeError:
+        with _locks[kind]:
+            st = _refresh_state[kind]
+            st["running"] = False
+            if st["done"] is done:
+                st["done"] = None
+        done.set()
+        return False
+    return True
+
+
+def wait_refresh(kind="scrims", timeout=25):
+    with _locks[kind]:
+        done = _refresh_state[kind]["done"]
+    if done is not None:
+        done.wait(timeout=timeout)
+
+
+def get_cached_or_refresh(force=False, now=None, kind="scrims"):
+    """非阻塞 SWR 读取：命中未过期直接返回；过期或无缓存立刻返回旧值/空值并单飞后台刷新（失败 30s 退避）。"""
+    now = time.time() if now is None else now
+    saved = cached(now, kind)
+    if saved and not force and 0 <= now - saved["fetched"] < FRESH:
+        return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"], "refreshing": False}
+    with _locks[kind]:
+        st = _refresh_state[kind]
+        last_err = st["error"]
+        failed_at = st["failed_at"]
+        is_off = st["off"]
+        off_at = st["off_at"]
+    if not saved and not force and is_off and 0 <= time.time() - off_at < FRESH:
+        return {"off": True, "feed": None, "ok": True, "error": None, "fetched": off_at, "lag": None,
+                "notices": None, "notices_lag": None, "refreshing": False}
+    refreshing = _start_refresh(kind, force=force)
+    with _locks[kind]:
+        last_err = _refresh_state[kind]["error"]
+        failed_at = _refresh_state[kind]["failed_at"]
+    in_backoff = last_err is not None and 0 <= time.time() - failed_at < FAIL_BACKOFF
+    if saved:
+        failed = in_backoff and not refreshing
+        return {**saved["parsed"], "ok": not failed, "error": last_err if failed else None,
+                "fetched": saved["fetched"], "stale": True, "refreshing": refreshing}
+    return {"off": False, "feed": None, "ok": False, "error": last_err, "fetched": None, "lag": None,
+            "notices": None, "notices_lag": None, "refreshing": refreshing}
 
 
 def get(force=False, now=None, kind="scrims"):
@@ -306,16 +388,30 @@ def _fetch(kind, now, saved):
     except urllib.error.HTTPError as e:
         missing = "服务器还没有训练赛积分" if kind == "scrims" else "服务器还没有每周总结"
         return _failed(missing if e.code == 503 else f"服务器暂时取不到（{e.code}）", saved)
-    except (ValueError, EOFError, gzip.BadGzipFile):
+    except (ValueError, EOFError, zlib.error):
         return _failed("服务器的回答格式不对", saved)
     except OSError as e:
         return _failed(f"连不上服务器（{net_route.describe(e)}）", saved)
     if got["off"]:
         forget()
+        for name in ("scrims", "weekly"):
+            with _locks[name]:
+                _refresh_state[name].update(off=True, off_at=now, error=None, failed_at=0.0)
         return {"off": True, "feed": None, "ok": True, "error": None, "fetched": now, "lag": None,
                 "notices": None, "notices_lag": None}
+    path = _cache_path(kind)
     try:
-        single_flight.save_json(_cache_path(kind), {"fetched": now, "answer": answer})
+        single_flight.save_json(path, {"fetched": now, "answer": answer})
     except OSError as e:
         return _failed(single_flight.save_error(e), saved)
+    try:
+        st = path.stat()
+    except OSError:
+        st = None
+    if st is not None:
+        key = (str(path), st.st_mtime_ns, st.st_size)
+        with _locks[kind]:
+            _MEM_CACHE[kind] = (key, now, got)
+    with _locks[kind]:
+        _refresh_state[kind].update(off=False, off_at=0.0, error=None, failed_at=0.0)
     return {**got, "ok": True, "error": None, "fetched": now}

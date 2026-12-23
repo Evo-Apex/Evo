@@ -506,6 +506,23 @@ def panel_checks():
     out["立即备份、列出云端的备份"] = backed["ok"] and listed["ok"] and len(listed["backups"]) >= 1
     page = client.get("/account").get_data(as_text=True)
     out["备份完：页面顶部说已备份，\"上次备份\"写着时间"] = "已备份到云端" in page and "今天 " in page
+    restore_dialog = re.search(r'id="restore-dialog".*?</dialog>', page, re.S)
+    out["云端恢复弹窗：含原位重试按钮，列表拉取校验 r.ok/403 并按请求序号防竞态"] = (
+        restore_dialog is not None
+        and 'id="restore-retry" hidden>重试</button>' in restore_dialog.group(0)
+        and "function loadBackups()" in page
+        and "var seq = ++loadSeq;" in page
+        and "if (seq !== loadSeq || !restoreDialog.open) return;" in page
+        and "if (!r.ok)" in page
+        and "r.status === 403" in page
+        and "restoreRetry.hidden = false;" in page)
+    out["云端恢复弹窗：dialog() 忙碌态拦截关闭与 Esc，恢复提交期间锁定并在失败后解锁"] = (
+        'd.dataset.busy === "1"' in page
+        and 'd.addEventListener("cancel", function (e) { if (isBusy()) e.preventDefault(); });' in page
+        and "function setRestoreBusy(on)" in page
+        and 'restoreDialog.dataset.busy = "1"' in page
+        and "setRestoreBusy(true);" in page
+        and "setRestoreBusy(false);" in page)
 
     form = re.search(r'<form[^>]*id="nick-form"[^>]*>.*?</form>', page, re.S).group(0)
     out["改昵称：写 30 天只能改一次（别的说明不写）；不再改了就存，点'保存'（先弹确认框）"] = (

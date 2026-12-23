@@ -184,9 +184,10 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 
 /* ---------- 排位 / 匹配分开看：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2） ---------- */
 .stats-kd { margin-bottom: 16px; }
-.stats-kd-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-/* 窄了就变成一列（和别的卡片一致：按内容区宽度算，不按窗口） */
-@container page (max-width: 820px) { .stats-kd-row { grid-template-columns: 1fr; } }
+.stats-kd-row { display: grid; grid-template-columns: repeat(var(--kd-cols, 2), minmax(0, 1fr)); gap: 16px; }
+/* 窄了就逐步折行（和别的卡片一致：按内容区宽度算，不按窗口） */
+@container page (max-width: 1020px) { .stats-kd-row.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container page (max-width: 820px) { .stats-kd-row, .stats-kd-row.cols-3 { grid-template-columns: 1fr; } }
 .stats-kd-col { min-width: 0; }
 .stats-kd-mode { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .stats-kd-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

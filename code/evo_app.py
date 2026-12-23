@@ -79,8 +79,8 @@ MUTEX_NAME = f"Local\\EvoTracker-{_INSTANCE_TAG}"
 RETRY_AFTER_ERROR = 60  # 记录出错后，至少等这么多秒再重新开始，免得反复出错
 COLLECT_EXIT_WAIT = 100  # 记录子进程存战绩 合成录像 更新和搬家最多等旧 Evo 120 秒
 PANEL_PORTS = range(5000, 5020)
-HOTKEY_SETTING = "open_hotkey"
-HOTKEY_ENV = "EVO_HOTKEY"
+HOTKEY_SETTING = hotkey.SETTING_KEY
+HOTKEY_ENV = hotkey.ENV_NAME
 HOTKEY_WAIT = 3
 
 
@@ -620,7 +620,7 @@ def collect_process(stop, queue):
         from capture import NeedRestart
 
         try:
-            live_collect.collect(stop=stop, log=lambda msg: queue.put(("log", msg)), status=_QueueStatus(queue),
+            live_collect.collect(stop=stop, log=_make_log(evo_logger), status=_QueueStatus(queue),
                                  usage_root=os.getppid())  # 对局中的占用：从托盘程序算起（连同窗口）
         except NeedRestart as e:  # 刚把 Evo 设成「节能」（capture.py）：新开的记录程序才生效
             queue.put(("restart", str(e)))

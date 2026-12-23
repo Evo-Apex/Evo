@@ -51,6 +51,29 @@
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
       </form>
+      <div class="setting setting-block">
+        <div class="setting-text">
+          <label class="setting-name" for="open-hotkey">打开面板快捷键</label>
+          <div class="setting-desc" id="open-hotkey-desc">留空即关闭，保存后重启 Evo 生效。至少包含 Ctrl、Alt 或 Win，例如 {{ hotkey.default }}。</div>
+          {% if hotkey.env_override %}
+          <div class="setting-desc update-hint" id="open-hotkey-env">
+            {%- if hotkey.env_value %}当前由环境变量 {{ hotkey.env_name }}={{ hotkey.env_value }} 覆盖，重启后仍优先使用环境变量，这里的配置仅作持久化保存。
+            {%- else %}当前由环境变量 {{ hotkey.env_name }} 置空覆盖，重启后仍保持关闭，这里的配置仅作持久化保存。{% endif -%}
+          </div>
+          {% endif %}
+          <form method="post" action="{{ url_for('settings.hotkey_setting') }}" class="proxy-form" id="open-hotkey-form" data-autosave>
+            <input type="hidden" name="token" value="{{ token }}">
+            <div class="proxy-row">
+              <input type="text" id="open-hotkey" name="combo" value="{{ hotkey.combo }}" autocomplete="off" spellcheck="false"
+                     maxlength="64" placeholder="{{ hotkey.default }}"
+                     aria-describedby="open-hotkey-desc{% if hotkey.env_override %} open-hotkey-env{% endif %} open-hotkey-status">
+              <button type="submit" class="btn" name="clear" value="1" id="open-hotkey-clear"{{ ' disabled' if not hotkey.combo }}>关闭</button>
+              <noscript><button type="submit" class="btn">保存</button></noscript>
+            </div>
+            <div class="setting-desc autosave-status" id="open-hotkey-status" data-autosave-status role="status" aria-live="polite"></div>
+          </form>
+        </div>
+      </div>
       {# 开机自动启动（autostart.py）：开关显示 Windows 里实际的状态（任务管理器里关掉了也显示关）；没开成写在开关下面 #}
       <div class="setting">
         <div class="setting-text">
@@ -58,15 +81,15 @@
           {# 平时不写说明（2026-11-07 用户删了）；开关用不了时写原因（在压缩包里直接打开、用源码运行） #}
           {% if autostart.blocked %}<div class="setting-desc">{{ autostart.blocked }}</div>{% endif %}
           {% if autostart.off_in_windows %}
-          <div class="setting-desc">在 Windows 的"启动应用"里被关掉了，打开这里的开关会重新开启</div>
+          <div class="setting-desc" data-autostart-hint>在 Windows 的"启动应用"里被关掉了，打开这里的开关会重新开启</div>
           {% elif autostart.other and not autostart.blocked %}
-          <div class="setting-desc">开机时打开的是另一个位置的 Evo：<span class="move-path">{{ autostart.other }}</span>。打开这里的开关会改成现在这个</div>
+          <div class="setting-desc" data-autostart-hint>开机时打开的是另一个位置的 Evo：<span class="move-path">{{ autostart.other }}</span>。打开这里的开关会改成现在这个</div>
           {% endif %}
           {% if autostart.failed %}<div class="setting-desc update-error" id="autostart-error" role="alert">{{ autostart.failed }}</div>{% endif %}
         </div>
-        <form method="post" action="{{ url_for('settings.autostart_setting') }}">
+        <form method="post" action="{{ url_for('settings.autostart_setting') }}" data-switch-toast="autostart">
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="on" value="{{ '0' if autostart.on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if autostart.on else '1' }}" data-switch-value>
           <input type="hidden" name="inline" value="1">
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if autostart.on else 'false' }}"
@@ -82,10 +105,10 @@
         <div class="setting-text">
           <div class="setting-name" id="maps-name">总览页显示当前地图</div>
         </div>
-        <form method="post" action="{{ url_for('settings.maps_setting') }}">
+        <form method="post" action="{{ url_for('settings.maps_setting') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
-          <input type="hidden" name="on" value="{{ '0' if maps_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if maps_on else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if maps_on else 'false' }}"
                   aria-labelledby="maps-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -99,10 +122,10 @@
         <div class="setting-text">
           <div class="setting-name" id="predator-name">总览页显示猎杀线</div>
         </div>
-        <form method="post" action="{{ url_for('settings.predator_setting') }}">
+        <form method="post" action="{{ url_for('settings.predator_setting') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
-          <input type="hidden" name="on" value="{{ '0' if predator_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if predator_on else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if predator_on else 'false' }}"
                   aria-labelledby="predator-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -115,10 +138,10 @@
         <div class="setting-text">
           <div class="setting-name" id="season-cd-name">总览页显示赛季倒计时</div>
         </div>
-        <form method="post" action="{{ url_for('settings.season_countdown_setting') }}">
+        <form method="post" action="{{ url_for('settings.season_countdown_setting') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
-          <input type="hidden" name="on" value="{{ '0' if season_cd_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if season_cd_on else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if season_cd_on else 'false' }}"
                   aria-labelledby="season-cd-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -138,9 +161,9 @@
         <div class="setting-text">
           <div class="setting-name" id="sounds-name">对局结束时的提示音</div>
         </div>
-        <form method="post" action="{{ url_for('sounds.sounds_setting') }}">
+        <form method="post" action="{{ url_for('sounds.sounds_setting') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="on" value="{{ '0' if sounds_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if sounds_on else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if sounds_on else 'false' }}"
                   aria-labelledby="sounds-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -412,9 +435,9 @@
             {%- endif %}
           </div>
         </div>
-        <form method="post" action="{{ url_for('data.keep_shots_setting') }}">
+        <form method="post" action="{{ url_for('data.keep_shots_setting') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="keep" value="{{ '0' if keep_shots else '1' }}">
+          <input type="hidden" name="keep" value="{{ '0' if keep_shots else '1' }}" data-switch-value>
           {% set keep_on = keep_shots or shots_locked %}
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if keep_on else 'false' }}"
                   aria-labelledby="keep-shots-name" {{ 'disabled' if shots_locked }}>
@@ -428,8 +451,9 @@
           <div class="setting-name">删除已识别完的截图</div>
           {{ clean_desc(None, shots_locked) }}
         </div>
-        <form method="post" action="{{ url_for('data.clean_shots') }}" id="clean-form"
-              onsubmit="return confirm(document.getElementById('clean-btn').dataset.confirm)">
+        <form method="post" action="{{ url_for('data.clean_shots') }}" id="clean-form" data-busy="正在清理…"
+              data-evo-confirm-from="clean-btn" data-evo-confirm-title="删除已识别完的截图"
+              data-evo-confirm-ok="删除截图" data-evo-confirm-danger="1">
           <input type="hidden" name="token" value="{{ token }}">
           {{ clean_button(None, shots_locked) }}
         </form>
@@ -440,10 +464,13 @@
           <div class="setting-name" id="platform-account-name">自动识别本机 Steam / EA 账号</div>
           <div class="setting-desc">默认关闭。开启后只在本机只读查看当前登录的 Steam / EA 客户端账号；不存账号编号原文，只存一串对照用的编码（登录了 Evo 账户时会跟着云备份上传）。关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）</div>
         </div>
-        <form method="post" action="{{ url_for('settings.platform_account_setting') }}">
+        <form method="post" action="{{ url_for('settings.platform_account_setting') }}" data-switch-toast="platform-account"
+              data-switch-confirm-off="确定关闭自动识别本机 Steam / EA 账号吗？&#10;关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）。"{% if platform_account_on %}
+              data-evo-confirm="确定关闭自动识别本机 Steam / EA 账号吗？&#10;关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）。"
+              data-evo-confirm-title="关闭平台账号自动识别" data-evo-confirm-ok="确认关闭" data-evo-confirm-danger="1"{% endif %}>
           <input type="hidden" name="token" value="{{ token }}">
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
-          <input type="hidden" name="on" value="{{ '0' if platform_account_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if platform_account_on else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if platform_account_on else 'false' }}"
                   aria-labelledby="platform-account-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -456,8 +483,9 @@
           <div class="setting-name">清空所有战绩</div>
           <div class="setting-desc">清空前会自动备份一份数据库；截图不会删除</div>
         </div>
-        <form method="post" action="{{ url_for('data.clear_data') }}"
-              onsubmit="return confirm('确定清空全部 {{ total }} 局战绩吗？\n清空前会自动备份一份数据库。')">
+        <form method="post" action="{{ url_for('data.clear_data') }}" data-busy="正在清空…"
+              data-evo-confirm="确定清空全部 {{ total }} 局战绩吗？&#10;清空前会自动备份一份数据库。"
+              data-evo-confirm-title="清空所有战绩" data-evo-confirm-ok="清空数据" data-evo-confirm-danger="1">
           <input type="hidden" name="token" value="{{ token }}">
           <button type="submit" class="btn btn-danger" {{ 'disabled' if not total }}>清空数据</button>
         </form>
@@ -474,9 +502,9 @@
           <div class="setting-desc">Evo 会将数据用于改进识别和统计（对局数据、电脑配置、使用情况，详见隐私政策）</div>
           {% if not stats_on %}<div class="setting-desc stats-status">已关闭：不发送任何数据</div>{% endif %}
         </div>
-        <form method="post" action="{{ url_for('settings.telemetry_setting') }}">
+        <form method="post" action="{{ url_for('settings.telemetry_setting') }}" data-switch-toast="telemetry">
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="on" value="{{ '0' if stats_on else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if stats_on else '1' }}" data-switch-value>
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if stats_on else 'false' }}"
                   aria-labelledby="stats-name">
@@ -499,9 +527,9 @@
           <div class="setting-name" id="follow-notify-name">关注的主播开播时通知我</div>
           <div class="setting-desc">打开以后，Evo 每 <span class="num">5</span> 分钟向直播平台问一次，只问你在电竞页关注的主播；Apex 开着时不问也不提醒，关了游戏再补。{% if not esports_follow.count %}你还没有关注任何人：在电竞页点主播旁边的星星。{% else %}现在关注了 <span class="num">{{ esports_follow.count }}</span> 位。{% endif %}</div>
         </div>
-        <form method="post" action="{{ url_for('esports.follow_notify') }}">
+        <form method="post" action="{{ url_for('esports.follow_notify') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="on" value="{{ '0' if esports_follow.notify else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if esports_follow.notify else '1' }}" data-switch-value>
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if esports_follow.notify else 'false' }}"
                   aria-labelledby="follow-notify-name">
@@ -514,9 +542,9 @@
         <div class="setting-text">
           <div class="setting-name" id="esports-proxy-name">直播独立代理</div>
         </div>
-        <form method="post" action="{{ url_for('esports.proxy_setting') }}">
+        <form method="post" action="{{ url_for('esports.proxy_setting') }}" data-switch-toast="esports-proxy">
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="on" value="{{ '0' if esports_proxy.enabled else '1' }}">
+          <input type="hidden" name="on" value="{{ '0' if esports_proxy.enabled else '1' }}" data-switch-value>
           <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if esports_proxy.enabled else 'false' }}"
                   aria-labelledby="esports-proxy-name">
             <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
@@ -551,9 +579,9 @@
         <div class="setting-text">
           <div class="setting-name" id="update-auto-name">自动检查新版本</div>
         </div>
-        <form method="post" action="{{ url_for('updates.update_auto') }}">
+        <form method="post" action="{{ url_for('updates.update_auto') }}" data-switch-toast>
           <input type="hidden" name="token" value="{{ token }}">
-          <input type="hidden" name="auto" value="{{ '0' if update_auto else '1' }}">
+          <input type="hidden" name="auto" value="{{ '0' if update_auto else '1' }}" data-switch-value>
           <input type="hidden" name="next" value="{{ url_for('settings.page') }}">
           <button type="submit" class="switch" id="update-switch" role="switch"
                   aria-checked="{{ 'true' if update_auto else 'false' }}" aria-labelledby="update-auto-name">
@@ -900,7 +928,8 @@
         data-max-seconds="{{ sound.max_seconds }}"
         data-shots-usage="{{ url_for('data.shots_usage') }}"
         data-finance-card="{{ url_for('settings.finance_card') }}"
-        data-proxy-test="{{ url_for('esports.proxy_test') }}"></script>
+        data-proxy-test="{{ url_for('esports.proxy_test') }}"
+        data-recording-probe="{{ url_for('recordings.recording_probe') }}"></script>
 <script>
   (function () {
     var form = document.getElementById("resolution-form");
@@ -945,12 +974,26 @@
       else form.dispatchEvent(new Event("submit", { cancelable: true }));
     });
   })();
+  (function () {
+    var form = document.getElementById("open-hotkey-form");
+    var input = document.getElementById("open-hotkey");
+    var clearBtn = document.getElementById("open-hotkey-clear");
+    if (!form || !input) return;
+    form.addEventListener("evo-autosaved", function (e) {
+      if (!e.detail || typeof e.detail.combo !== "string") return;
+      input.value = e.detail.combo;
+      if (clearBtn) clearBtn.disabled = !e.detail.combo;
+    });
+  })();
   {% include "_autosave_js.html" %}
-  // 开关（开机自动启动、提示音、保留全部截图、自动检查）：点下去先把圆点滑过去，再提交保存（页面会重新打开）；
+  // 开关提交未被确认弹窗拦截时再切换圆点与文案 避免取消二次确认后状态错乱
   // 带 data-switch-busy 的开关（如「录下每一局」）不抢先翻蓝，提交期间圆点直接变转圈、字换成 data-switch-busy（检测中等），并防连点
   document.querySelectorAll(".switch").forEach(function (sw) {
     if (sw.hasAttribute("data-switch-busy")) return;
-    sw.addEventListener("click", function () {
+    var form = sw.form || sw.closest("form");
+    if (!form) return;
+    form.addEventListener("submit", function (e) {
+      if (e.defaultPrevented) return;
       var on = sw.getAttribute("aria-checked") !== "true";
       sw.setAttribute("aria-checked", on ? "true" : "false");
       sw.querySelector(".switch-state").textContent = on ? "已开启" : "已关闭";

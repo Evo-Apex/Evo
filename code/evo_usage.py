@@ -22,6 +22,7 @@ from pathlib import Path
 
 import paths
 import process_info
+import single_flight
 import storage
 
 KEEP = 10  # 最近几局（用户定的）
@@ -192,8 +193,7 @@ class LiveUsage:
         self._lock = threading.Lock()  # 页面是多线程的
 
     def cached(self, max_age=2.0):
-        """页面渲染侧边栏卡片用：max_age 秒内已有采样直接复用，避免每次切页同步等 NtQuerySystemInformation。
-        /usage 轮询仍调 read() 实时采样。"""
+        """短缓存采样 供侧边栏卡片与 /usage 轮询复用 避免 max_age 秒内重复系统快照"""
         with self._lock:
             if self._reading is not None and 0 <= self.clock() - self._reading[0] < max_age:
                 return self._reading[1]
@@ -239,6 +239,11 @@ def live():
     return _live
 
 
+def cached(max_age=2.0):
+    """模块级短缓存采样 避免 max_age 秒内重复扫描进程"""
+    return live().cached(max_age=max_age)
+
+
 # ---------- 对局中（记录子进程）----------
 
 def usage_path(db_path=storage.DB_PATH):
@@ -258,18 +263,7 @@ def recent(path=None):
 
 def _save(path, rows):
     """先写到临时文件再换过去：页面正好在读时不会读到写了一半的文件。换不过去（别的进程正开着）就重试几次。"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps({"matches": rows[-KEEP:]}, ensure_ascii=False, indent=1), encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(temp, path)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.1)
+    single_flight.save_json(Path(path), {"matches": rows[-KEEP:]})
 
 
 def average(rows):

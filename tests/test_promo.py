@@ -24,12 +24,14 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
 import panel_app
 import promo_data as promo
+import single_flight
 import storage
 import telemetry
 
@@ -140,6 +142,37 @@ def refresh_checks():
     out["清单撤下了（404）：存着的清单和图片全删，什么都不显示"] = (
         got["missing"] and not promo.LIST_PATH.exists() and not list(promo.CACHE_DIR.glob("*.png"))
         and promo.candidates("side") == [])
+
+    real_replace = os.replace
+    tries = []
+
+    def busy_once(src, dst):
+        tries.append(Path(src).name)
+        if len(tries) == 1:
+            raise PermissionError(13, "另一个程序正在使用此文件")
+        real_replace(src, dst)
+
+    serve([item()], images={"acc.png": IMAGE})
+    with mock.patch.object(os, "replace", busy_once), mock.patch.object(single_flight, "REPLACE_WAIT", 0):
+        got = promo.refresh(force=True, now=2000)
+    retry_ok = (
+        got["ok"] and len(tries) == 3 and (promo.CACHE_DIR / f"{SHA}.png").read_bytes() == IMAGE
+        and json.loads(promo.LIST_PATH.read_text(encoding="utf-8"))["fetched"] == 2000
+        and not list(promo.CACHE_DIR.glob("*.tmp")))
+
+    def always_busy(src, dst):
+        raise PermissionError(13, "另一个程序正在使用此文件")
+
+    persist_failed = False
+    with mock.patch.object(os, "replace", always_busy), mock.patch.object(single_flight, "REPLACE_WAIT", 0):
+        try:
+            promo.refresh(force=True, now=3000)
+        except OSError:
+            persist_failed = True
+    out["赞助图片与清单写盘遇短暂 PermissionError 重试成功 持续失败清理临时文件且不动原清单"] = (
+        retry_ok and persist_failed
+        and json.loads(promo.LIST_PATH.read_text(encoding="utf-8"))["fetched"] == 2000
+        and not list(promo.CACHE_DIR.glob("*.tmp")))
     return out
 
 
@@ -298,12 +331,24 @@ def tool_checks():
 
     good = ["acc_2612", "都放", "acc.png", "某某加速器", "Apex 专线", "新用户免费试用", "https://example.com/apex", "", "2026-12-10",
             "2026-12-31", ">=0.8.2", ""]
-    items, images = promo_tool.check(write([good]), folder)
+    csv_rows = write([good])
+    items, images = promo_tool.check(csv_rows, folder)
     data = promo_tool.build(items)
     shown = promo.clean(data)
     out["工具：好的一行 → Evo 读得出来（两个位置、标签默认广告、SHA-256 对得上、权重 1）"] = (
         len(shown) == 1 and shown[0]["slots"] == ["side", "card"] and shown[0]["tag"] == "广告" and shown[0]["weight"] == 1
         and shown[0]["sha256"] == hashlib.sha256(images["acc.png"]).hexdigest() and shown[0]["until"] == "2026-12-31")
+    tsv_text = "\t".join(promo_tool.COLUMNS) + "\n" + "\t".join(good) + "\n"
+    tsv_ok = True
+    for label, raw in (("utf-16", tsv_text.encode("utf-16")), ("utf-8", tsv_text.encode("utf-8"))):
+        tsv_path = folder / f"赞助-{label}.csv"
+        tsv_path.write_bytes(raw)
+        try:
+            if promo_tool.read_table(tsv_path) != csv_rows:
+                tsv_ok = False
+        except Stop:
+            tsv_ok = False
+    out["工具：UTF-16 BOM 与 UTF-8 制表符分隔表解析结果与逗号分隔一致"] = tsv_ok
     bad = [["Bad", "到处", "square.png", "", "标题" * 11, "", "http://x.com", "特价", "12-10", "", "新版", "0"],
            ["acc_2612", "侧边栏", "missing.png", "示例赞助商", "", "", "https://x.com", "", "", "", "", ""]]
     try:

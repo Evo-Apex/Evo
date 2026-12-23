@@ -88,11 +88,11 @@
     {% if share %}<div class="share-corner">{{ share_button('分享') }}</div>{% endif %}
     {% if account_view.all %}
     {# 选了"全部账号"：几个账号的段位混在一起没有意义 #}
-    <div class="label">当前段位</div>
+    <div class="label">当前段位 <span class="scope-tag">仅排位</span></div>
     <div class="rank-empty">段位按账号分开。在右上角选一个账号，就能看到它的段位。</div>
     {% elif rank %}
     {# 自选日期：这段时间里最后读到的段位（不一定是现在的） #}
-    <div class="label">{{ '上赛季结束时的段位' if range_key == 'last' else ('这段时间最后的段位' if custom else '当前段位') }} · 截至 {{ rank.as_of }}</div>
+    <div class="label">{{ '上赛季结束时的段位' if range_key == 'last' else ('这段时间最后的段位' if custom else '当前段位') }} · 截至 {{ rank.as_of }} <span class="scope-tag">仅排位</span></div>
     <div class="rank-head">
       {% if rank.icon %}
       <div class="rank-emblem tier-{{ rank.tier_class }}" aria-hidden="true">
@@ -108,13 +108,13 @@
       </div>
     </div>
     {% elif range_key == 'last' %}
-    <div class="label">上赛季结束时的段位</div>
+    <div class="label">上赛季结束时的段位 <span class="scope-tag">仅排位</span></div>
     <div class="rank-empty">上赛季没有读到段位。</div>
     {% elif custom %}
-    <div class="label">这段时间最后的段位</div>
+    <div class="label">这段时间最后的段位 <span class="scope-tag">仅排位</span></div>
     <div class="rank-empty">{{ ranges[range_key] }} 没有读到段位。</div>
     {% else %}
-    <div class="label">当前段位</div>
+    <div class="label">当前段位 <span class="scope-tag">仅排位</span></div>
     {# 赛季：只看这个赛季读到的段位（新赛季刚开始、还没回过大厅时是空的） #}
     <div class="rank-empty">{{ '本赛季还没有读到段位。回到大厅，或者' if range_key == 'season' else '还没有段位数据。' }}每局结束后切到经验值页、等数字停下再离开，这里就会显示段位。</div>
     {% endif %}
@@ -130,8 +130,8 @@
 
   <section class="card chart-card" aria-label="RP 走势">
     <div class="card-head">
-      <h2>RP 走势</h2>
-      {{ range_seg('overview') }}
+      <h2>RP 走势 <span class="scope-tag">仅排位</span></h2>
+      {{ range_seg('overview', mode=mode_key) }}
     </div>
     {% if account_view.all %}
     <div class="chart-empty">RP 走势按账号分开。在右上角选一个账号查看。</div>
@@ -169,6 +169,17 @@
   <span>帮助我快速校准模型！</span>
 </div>
 
+{% set range_arg = none if range_key == default_range else range_key %}
+<div class="ov-mode-bar">
+  <span class="label">统计模式</span>
+  <div class="seg" role="group" aria-label="模式">
+    <a href="{{ url_for('overview', range=range_arg) }}" class="{{ 'on' if not mode_key }}">全部</a>
+    {% for key, name in modes.items() %}
+    <a href="{{ url_for('overview', range=range_arg, mode=key) }}" class="{{ 'on' if mode_key == key }}"{% if mode_titles[key] %} title="{{ mode_titles[key] }}"{% endif %}>{{ name }}</a>
+    {% endfor %}
+  </div>
+</div>
+
 <div class="stat-row">
   {% for s in stats %}
   <div class="card stat">
@@ -193,7 +204,7 @@
       <a class="muted small" href="{{ url_for('matches', range={'last': 'last', '30': 'all', 'all': 'all'}.get(range_key, 'all' if custom else none)) }}">查看全部 →</a>
     </div>
     {% if not recent %}
-    <div class="range-empty">{{ range_empty_text('overview') }}</div>
+    <div class="range-empty">{{ range_empty_text('overview', mode=mode_key) }}</div>
     {% else %}
     <ul class="recent">
       {% for r in recent %}
@@ -224,7 +235,7 @@
 
   {% if legends %}
   <section class="card legend-card" aria-label="传奇表现">
-    <div class="card-head"><h2>传奇表现 · {{ ranges[range_key] }}</h2></div>
+    <div class="card-head"><h2>传奇表现 · {{ ranges[range_key] }}{% if mode_key %} · {{ modes[mode_key] }}{% endif %}</h2></div>
     <div class="legend-list">
       {% for l in legends %}
       <div class="legend-item">

@@ -23,12 +23,14 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tarfile
 import tempfile
 import threading
 import time
 import urllib.parse
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +54,8 @@ CHECK_EVERY = 30 * 60
 EVERY_HOURS = 3
 MAX_ARCHIVE = 50 * 1024 * 1024                   # 同服务器的 MAX_BACKUP
 UPLOAD_TIMEOUT = 120
+_stamp_lock = threading.Lock()  # 保护空闲指纹缓存 仅做纯内存字典读写
+_idle_stamps = {}  # 账户编号与规范化库路径到上次确认无变更时的指纹
 
 
 def _extras(db_path):
@@ -62,6 +66,44 @@ def _extras(db_path):
             "pack_pity_base": pack_storage.pity_bases(db_path.name)}
 
 
+def _extras_bytes(db_path):
+    return json.dumps(_extras(db_path), ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _stamp_key(db_path):
+    """规范化库路径作为空闲指纹缓存键 支持多账户独立库隔离"""
+    try:
+        resolved = str(Path(db_path).resolve())
+    except OSError:
+        resolved = str(db_path)
+    return os.path.normcase(resolved)
+
+
+def _idle_fingerprint(db_path, acct_id, before_hash, db_stamp=None):
+    """不打开 SQLite 连接组合库文件状态与 extras 摘要和上次哈希 任一缺失返回 None fail-closed"""
+    if not before_hash:
+        return None
+    if db_stamp is None:
+        db_stamp = game_accounts.path_change_stamp(db_path)
+    if db_stamp is None:
+        return None
+    extras_digest = hashlib.sha256(_extras_bytes(db_path)).hexdigest()
+    return (db_stamp, extras_digest, acct_id, before_hash)
+
+
+def _record_idle_stamp(cache_key, db_path, acct_id, expected_hash, pre_db_stamp, expected_extras_digest):
+    """仅当快照或上传期间库文件与 extras 均未变化时写回缓存 否则清除防掩盖并发写入"""
+    post_db_stamp = game_accounts.path_change_stamp(db_path)
+    if pre_db_stamp is not None and post_db_stamp == pre_db_stamp:
+        post_stamp = _idle_fingerprint(db_path, acct_id, expected_hash, db_stamp=post_db_stamp)
+        if post_stamp is not None and post_stamp[1] == expected_extras_digest:
+            with _stamp_lock:
+                _idle_stamps[cache_key] = post_stamp
+            return
+    with _stamp_lock:
+        _idle_stamps.pop(cache_key, None)
+
+
 def _resolve_db(db_path, account_id=None):
     if db_path is not None:
         return Path(db_path)
@@ -70,30 +112,35 @@ def _resolve_db(db_path, account_id=None):
     return account_store.active_db()
 
 
-def make_archive(db_path=None):
-    """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+def _prepare_snapshot(db_path):
+    """复制并清理本地归属元数据后计算内容摘要 返回原始库字节、extras 字节与元信息字典"""
     db_path = _resolve_db(db_path)
     storage.connect(db_path).close()
     with tempfile.TemporaryDirectory(prefix="evo-backup-") as folder:
         copy = Path(folder) / "evo.db"
-        source = sqlite3.connect(db_path)
+        source = sqlite3.connect(db_path, timeout=storage.SQLITE_TIMEOUT)
         try:
             storage.backup_db(source, copy)
         finally:
             source.close()
-        check = sqlite3.connect(copy)
+        check = sqlite3.connect(copy, timeout=storage.SQLITE_TIMEOUT)
         try:
             # 去掉仅限本机的归属元数据并整理副本 防本机元信息进云端且哈希稳定
             check.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")
             check.commit()
             check.execute("VACUUM")
-            matches, last = check.execute("SELECT COUNT(*), MAX(COALESCE(ended_at, started_at)) FROM matches").fetchone()
+            matches, last_at = check.execute("SELECT COUNT(*), MAX(COALESCE(ended_at, started_at)) FROM matches").fetchone()
             schema = check.execute("PRAGMA user_version").fetchone()[0]
         finally:
             check.close()
         raw = copy.read_bytes()
-    extras = json.dumps(_extras(db_path), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    extras = _extras_bytes(db_path)
     digest = hashlib.sha256(raw + b"\0" + extras).hexdigest()
+    return raw, extras, {"hash": digest, "matches": matches or 0, "last": last_at or "", "schema": schema}
+
+
+def _compress_snapshot(raw, extras):
+    """将数据库快照与 extras 打包为确定性 tar.gz 字节"""
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w") as tar:
@@ -101,7 +148,13 @@ def make_archive(db_path=None):
                 info = tarfile.TarInfo(name)
                 info.size, info.mtime = len(data), 0
                 tar.addfile(info, io.BytesIO(data))
-    return buffer.getvalue(), {"hash": digest, "matches": matches or 0, "last": last or "", "schema": schema}
+    return buffer.getvalue()
+
+
+def make_archive(db_path=None):
+    """把数据库复制一份、打成 tar.gz。返回 (压缩包的字节, 信息 {"hash", "matches", "last", "schema"})。"""
+    raw, extras, info = _prepare_snapshot(db_path)
+    return _compress_snapshot(raw, extras), info
 
 
 def last(account_id=None):
@@ -148,6 +201,12 @@ def clear_last(account_id=None):
             return data
 
         app_settings.update_value(LAST_BY_ACCOUNT_KEY, _drop)
+    with _stamp_lock:
+        if account_id is None:
+            _idle_stamps.clear()
+        else:
+            for key in [k for k in _idle_stamps if k[0] == account_id]:
+                _idle_stamps.pop(key, None)
 
 
 def backup_now(force=False, db_path=None):
@@ -160,10 +219,23 @@ def backup_now(force=False, db_path=None):
     dev_id = account.device_id()
     db_path = _resolve_db(db_path, acct_id)
     account_store.assert_db_belongs_to(acct_id, db_path)
-    data, info = make_archive(db_path)
     before = last(acct_id)
-    if not force and before and before.get("hash") == info["hash"]:
-        return {"ok": True, "skipped": True, "matches": info["matches"], "size": len(data)}
+    before_hash = before.get("hash") if isinstance(before, dict) else None
+    cache_key = (acct_id, _stamp_key(db_path))
+    pre_db_stamp = game_accounts.path_change_stamp(db_path)
+    if not force and before_hash:
+        stamp = _idle_fingerprint(db_path, acct_id, before_hash, db_stamp=pre_db_stamp)
+        if stamp is not None:
+            with _stamp_lock:
+                hit = _idle_stamps.get(cache_key) == stamp
+            if hit:
+                return {"ok": True, "skipped": True, "matches": before.get("matches", 0), "size": before.get("size", 0)}
+    raw, extras, info = _prepare_snapshot(db_path)
+    extras_digest = hashlib.sha256(extras).hexdigest()
+    if not force and before_hash == info["hash"]:
+        _record_idle_stamp(cache_key, db_path, acct_id, before_hash, pre_db_stamp, extras_digest)
+        return {"ok": True, "skipped": True, "matches": info["matches"], "size": before.get("size", 0)}
+    data = _compress_snapshot(raw, extras)
     if len(data) > MAX_ARCHIVE:
         raise AccountError(account.ERRORS["too_big"], code="too_big")
     reply = account.call("PUT", "/v1/backup", data=data, timeout=UPLOAD_TIMEOUT, account_id=acct_id, headers={
@@ -172,6 +244,7 @@ def backup_now(force=False, db_path=None):
         "X-Evo-Last": str(info["last"])[:32], "X-Evo-Version": storage.APP_VERSION, "X-Evo-Schema": str(info["schema"])})
     _save_last(acct_id, {"hash": info["hash"], "at": datetime.now().isoformat(timespec="seconds"),
                          "matches": info["matches"], "size": len(data), "day": reply.get("day")})
+    _record_idle_stamp(cache_key, db_path, acct_id, info["hash"], pre_db_stamp, extras_digest)
     return {"ok": True, "matches": info["matches"], "size": len(data)}
 
 
@@ -246,7 +319,7 @@ def _unpack(data, folder):
 def _check(db_file):
     """核对下载的数据库：打得开、完整性检查通过、有对局表。返回几局。"""
     try:
-        conn = sqlite3.connect(db_file)
+        conn = sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)
         try:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise AccountError("下载的备份不完整（数据库检查没通过）")
@@ -298,13 +371,13 @@ def restore(device, day, db_path=None):
             now_me = account.state()
             if now_me is None or now_me["id"] != acct_id:
                 raise AccountError("登录状态已变更，请重试", code="signed_out")
-        with closing(sqlite3.connect(db_file)) as copy, copy:
+        with closing(sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)) as copy, copy:
             copy.execute(f"DROP TABLE IF EXISTS {account_store.META_TABLE}")  # 主库归谁只看这台电脑的，不跟着备份走
         saved = db_path.with_name(f"{db_path.name}.bak-restore-{datetime.now():%Y%m%d-%H%M%S}")
         live = sqlite3.connect(db_path, timeout=15)
         try:
             storage.backup_db(live, saved)
-            source = sqlite3.connect(db_file)
+            source = sqlite3.connect(db_file, timeout=storage.SQLITE_TIMEOUT)
             try:
                 source.backup(live)
             finally:
@@ -346,13 +419,17 @@ def _columns(conn, schema, table):
     return [r[1] for r in conn.execute(f"PRAGMA {schema}.table_info({table})")]
 
 
-def _copy_row(conn, table, row, columns, overrides=None):
-    values = {c: row[c] for c in columns}
-    values.update(overrides or {})
-    names = list(values)
-    cursor = conn.execute(f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
-                          [values[n] for n in names])
-    return cursor.lastrowid
+def _common_columns(conn, table, exclude=()):
+    src_cols = _columns(conn, "src", table)
+    if not src_cols:
+        return []
+    main_cols = set(_columns(conn, "main", table))
+    excluded = set(exclude)
+    return [c for c in src_cols if c in main_cols and c not in excluded]
+
+
+def _insert_sql(table, cols):
+    return f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
 
 
 def _merge_names(conn):
@@ -374,54 +451,76 @@ def _merge_tables(conn, mapping=None):
         return homes.get(storage.name_key(row["player_name"] or ""), mapping.get(aid))
 
     counts = {"matches": 0, "lobby": 0, "seasons": 0, "packs": 0}
-    match_cols = [c for c in _columns(conn, "src", "matches") if c in _columns(conn, "main", "matches") and c != "match_id"]
+    match_cols = _common_columns(conn, "matches", exclude=("match_id",))
+    has_match_account = "account_id" in match_cols
+    match_sql = _insert_sql("main.matches", match_cols) if match_cols else None
     have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
-    children = {t: [c for c in _columns(conn, "src", t) if c in _columns(conn, "main", t)] for t in CHILD_TABLES
-                if _columns(conn, "src", t)}
-    for row in conn.execute("SELECT * FROM src.matches ORDER BY COALESCE(ended_at, started_at), match_id").fetchall():
-        if _match_key(row) in have:
-            continue  # 这台电脑已经有这一局：以这台电脑为准，不动
-        have.add(_match_key(row))
-        overrides = {"account_id": _mapped_account(row)} if "account_id" in match_cols else None
-        new_id = _copy_row(conn, "main.matches", row, match_cols, overrides)
-        counts["matches"] += 1
-        for table, cols in children.items():
-            for child in conn.execute(f"SELECT * FROM src.{table} WHERE match_id = ?", (row["match_id"],)).fetchall():
-                _copy_row(conn, f"main.{table}", child, [c for c in cols if c != "match_id"], {"match_id": new_id})
-    lobby_cols = [c for c in _columns(conn, "src", "lobby_readings")
-                  if c in _columns(conn, "main", "lobby_readings") and c != "reading_id"]
-    seen = {(r["read_at"], r["player_name"] or "") for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
-    for row in conn.execute("SELECT * FROM src.lobby_readings ORDER BY read_at").fetchall():
-        key = (row["read_at"], row["player_name"] or "")
-        if key not in seen:
-            seen.add(key)
-            overrides = {"account_id": _mapped_account(row)} if "account_id" in lobby_cols else None
-            _copy_row(conn, "main.lobby_readings", row, lobby_cols, overrides)
-            counts["lobby"] += 1
-    if _columns(conn, "src", "season_stats"):
-        season_cols = [c for c in _columns(conn, "src", "season_stats")
-                       if c in _columns(conn, "main", "season_stats") and c != "stat_id"]
+    id_map = {}
+    if match_sql:
+        for row in conn.execute("SELECT * FROM src.matches ORDER BY COALESCE(ended_at, started_at), match_id").fetchall():
+            key = _match_key(row)
+            if key in have:
+                continue  # 这台电脑已经有这一局：以这台电脑为准，不动
+            have.add(key)
+            acct = _mapped_account(row) if has_match_account else None
+            vals = [acct if c == "account_id" else row[c] for c in match_cols]
+            id_map[row["match_id"]] = conn.execute(match_sql, vals).lastrowid
+            counts["matches"] += 1
+    if id_map:
+        for table in CHILD_TABLES:
+            common = _common_columns(conn, table)
+            if "match_id" not in common:
+                continue
+            cols = [c for c in common if c != "match_id"]
+            child_sql = _insert_sql(f"main.{table}", [*cols, "match_id"])
+            batch = []
+            for child in conn.execute(f"SELECT * FROM src.{table}"):
+                new_id = id_map.get(child["match_id"])
+                if new_id is not None:
+                    batch.append([*(child[c] for c in cols), new_id])
+            if batch:
+                conn.executemany(child_sql, batch)
+    lobby_cols = _common_columns(conn, "lobby_readings", exclude=("reading_id",))
+    if lobby_cols:
+        has_lobby_account = "account_id" in lobby_cols
+        seen = {(r["read_at"], r["player_name"] or "") for r in conn.execute("SELECT read_at, player_name FROM main.lobby_readings")}
+        lobby_batch = []
+        for row in conn.execute("SELECT * FROM src.lobby_readings ORDER BY read_at"):
+            key = (row["read_at"], row["player_name"] or "")
+            if key not in seen:
+                seen.add(key)
+                acct = _mapped_account(row) if has_lobby_account else None
+                lobby_batch.append([acct if c == "account_id" else row[c] for c in lobby_cols])
+        if lobby_batch:
+            conn.executemany(_insert_sql("main.lobby_readings", lobby_cols), lobby_batch)
+            counts["lobby"] = len(lobby_batch)
+    season_cols = _common_columns(conn, "season_stats", exclude=("stat_id",))
+    if season_cols:
 
         def _season_key(r, acct_id):
             owner = acct_id if acct_id is not None else (r["player_name"] or "")
             return (owner, r["season"], r["kind"], r["status"])
 
-        seen = {_season_key(r, _row_account(r))
-                for r in conn.execute("SELECT player_name, account_id, season, kind, status FROM main.season_stats")}
-        seen_plain = {(r["player_name"], r["season"], r["kind"], r["status"])
-                      for r in conn.execute("SELECT player_name, season, kind, status FROM main.season_stats")}
+        seen = set()
+        seen_plain = set()
+        for r in conn.execute("SELECT player_name, account_id, season, kind, status FROM main.season_stats"):
+            seen.add(_season_key(r, _row_account(r)))
+            seen_plain.add((r["player_name"], r["season"], r["kind"], r["status"]))
         src_seasons = conn.execute("SELECT * FROM src.season_stats ORDER BY read_at").fetchall()
         plains = [(r["player_name"], r["season"], r["kind"], r["status"]) for r in src_seasons]
+        plain_counts = Counter(plains)
+        season_batch = []
         for row, plain in zip(src_seasons, plains):
             acct = _mapped_account(row)
             key = _season_key(row, acct)
             # 名字、赛季、种类都一样就是同一项，不看归哪个号；云端那份里同名两个号各有一行时才按号分
-            if key not in seen and not (plain in seen_plain and (acct is None or plains.count(plain) == 1)):
+            if key not in seen and not (plain in seen_plain and (acct is None or plain_counts[plain] == 1)):
                 seen.add(key)
                 seen_plain.add(plain)
-                overrides = {"account_id": acct} if "account_id" in season_cols else None
-                _copy_row(conn, "main.season_stats", row, season_cols, overrides)
-                counts["seasons"] += 1
+                season_batch.append([acct if c == "account_id" else row[c] for c in season_cols])
+        if season_batch:
+            conn.executemany(_insert_sql("main.season_stats", season_cols), season_batch)
+            counts["seasons"] = len(season_batch)
     counts["packs"] = pack_storage.merge_pack_batches(conn, account_of=_mapped_account)
     return counts
 

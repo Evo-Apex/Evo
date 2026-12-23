@@ -801,9 +801,11 @@ function openPage(isOnboarding, hasCenter = false, hasAspectAlert = false) {
         self.assertIn('<link rel="stylesheet" href="/static/ui_calibration.css">', html)
         for name in ("upload", "match", "page-type", "language", "aspect", "defaults", "viewport", "draw", "pan", "zoom-in",
                      "zoom-out", "fit", "actual-size", "binding", "x", "y", "w", "h", "test-field", "test-all", "problems",
-                     "auto", "recalibrate-field", "confirmed", "diagnosis",
-                     "save", "undo", "redo", "reset", "profiles", "delete-profile", "export", "import", "dialog"):
+                     "auto", "recalibrate-field", "confirmed", "diagnosis", "dirty",
+                     "save", "undo", "redo", "reset", "profiles", "delete-profile", "export", "import", "dialog",
+                     "dialog-save"):
             self.assertIn(f'id="ui-cal-{name}"', html)
+        self.assertIn('id="ui-cal-save" aria-keyshortcuts="Control+S"', html)
         nav = re.search(r'<nav class="nav".*?</nav>', html, re.S)[0]
         self.assertRegex(nav, r'<a (?=[^>]*href="/tools")(?=[^>]*class="active)(?=[^>]*aria-current="true")[^>]*>')
         self.assertEqual(len(panel_app.NAV), 9)
@@ -971,6 +973,387 @@ assert.deepEqual(revoked, [objectUrls[0][0]]);
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
 
     @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
+    def test_unsaved_guard_save_and_continue_and_export(self):
+        """编辑后切配置或导出弹出三态确认，保存成功串联继续，失败保留画布并回滚控件，不可保存或删除隐藏第三按钮。"""
+        script = r"""
+import assert from 'node:assert/strict';
+
+function element() {
+  const attrs = new Map(), events = new Map(), children = [];
+  return {
+    dataset: {}, style: {}, events, children, clientWidth: 600, clientHeight: 350, hidden: false, disabled: false,
+    value: '', textContent: '',
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute: (key, value) => attrs.set(key, value), getAttribute: (key) => attrs.get(key),
+    querySelector: () => ({ focus() {} }),
+    querySelectorAll: () => [],
+    append: (...items) => children.push(...items),
+    replaceChildren: (...items) => children.splice(0, children.length, ...items),
+    addEventListener: (event, callback) => events.set(event, callback),
+    focus() {},
+    get firstElementChild() { return children[0]; },
+    get options() { return children; },
+  };
+}
+
+const elements = new Map(), downloads = [], requests = [], dialogs = [];
+const ui = (key) => {
+  if (!elements.has(key)) elements.set(key, element());
+  return elements.get(key);
+};
+globalThis.location = new URL('http://localhost:5000');
+globalThis.window = element();
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.document = {
+  ...element(),
+  getElementById: (id) => ui(id.replace('ui-cal-', '')),
+  createElementNS: () => element(),
+  createElement: (tag) => {
+    const item = element();
+    if (tag === 'a') item.click = () => downloads.push([item.href, item.download]);
+    return item;
+  },
+};
+
+const dialog = ui('dialog');
+dialog.open = false;
+dialog.returnValue = '';
+dialog.showModal = () => {
+  dialog.open = true;
+  dialogs.push({
+    title: ui('dialog-title').textContent,
+    confirmText: ui('dialog-confirm').textContent,
+    saveText: ui('dialog-save').textContent,
+    saveHidden: Boolean(ui('dialog-save').hidden),
+  });
+};
+const closeDialog = (value) => {
+  dialog.open = false;
+  dialog.returnValue = value;
+  dialog.events.get('close')?.();
+};
+
+const routes = {
+  upload: '/image/upload',
+  defaults: '/defaults',
+  save: '/profile/save',
+  reset: '/profile/reset',
+  export: '/profile/export/__profile__',
+};
+const makeProfile = (id) => ({
+  profile_id: id,
+  page_type: 'summary',
+  language: 'en',
+  game_aspect: 1.7778,
+  resolution: [1920, 1080],
+  content_rect: [0, 0, 1920, 1080],
+  verified: true,
+  metadata: {},
+  fields: {
+    damage: {
+      normalized_roi: [0.2, 0.2, 0.1, 0.05],
+      source: 'manual',
+      user_confirmed: true,
+      verified: true,
+      confidence: 0.99,
+    },
+  },
+});
+const p1 = makeProfile('prof-1');
+const p2 = makeProfile('prof-2');
+const boxes = { damage: { label: '伤害', pixel_roi: [384, 216, 192, 54], base_transform: [0, 0, 1, 1] } };
+ui('bootstrap').textContent = JSON.stringify({
+  token: 'evo-token',
+  urls: routes,
+  pageTypes: [['summary', '战绩总结页', true]],
+  languages: [['en', 'English']],
+  aspects: { '16:9': 1.7778 },
+  summaryFields: [{ name: 'damage', label: '伤害' }],
+  packFields: [],
+  extraPageFields: {},
+  profiles: [p1, p2],
+  recentMatches: [],
+});
+ui('page-type').value = 'summary';
+ui('language').value = 'en';
+ui('aspect').value = 'auto';
+
+let failNextSave = false;
+globalThis.fetch = async (url, { body }) => {
+  requests.push(url);
+  if (url === routes.upload) {
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true, width: 1920, height: 1080, image_id: 'img-1', url: '/image/img-1',
+        profiles: [p1, p2], editor_profile: p1, content_rect: [0, 0, 1920, 1080],
+        base_transform: [0, 0, 1, 1], game_aspect: 1.7778, official_boxes: boxes,
+      }),
+    };
+  }
+  if (url === routes.save) {
+    if (failNextSave) {
+      failNextSave = false;
+      return { ok: false, status: 500, json: async () => ({ ok: false, error: '磁盘写入失败' }) };
+    }
+    const saved = JSON.parse(body.get('profile'));
+    return { ok: true, json: async () => ({ ok: true, profile: saved, backups_count: 1 }) };
+  }
+  if (url === routes.defaults) {
+    const pid = body.get('profile_id');
+    const editor = pid === 'prof-2' ? p2 : p1;
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true, profiles: [p1, p2], editor_profile: editor, content_rect: [0, 0, 1920, 1080],
+        base_transform: [0, 0, 1, 1], game_aspect: 1.7778, official_boxes: boxes,
+      }),
+    };
+  }
+  throw new Error(`unexpected fetch ${url}`);
+};
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+await import('./panel/static/ui_calibration.js');
+// 上传截图载入 prof-1，初始无未保存修改
+const screenshot = new File(['png'], 'shot.png', { type: 'image/png' });
+ui('image-file').files = [screenshot];
+ui('image-file').events.get('change')({ target: ui('image-file') });
+await settle();
+assert.equal(ui('dirty').hidden, true);
+assert.equal(ui('profiles').value, 'prof-1');
+
+// 添加一个识别框产生未保存修改
+ui('add').events.get('click')();
+assert.equal(ui('dirty').hidden, false);
+
+// 1) 切配置选取消：回滚下拉框且不发请求
+const reqCountBeforeCancel = requests.length;
+ui('profiles').value = 'prof-2';
+ui('profiles').events.get('change')({ target: ui('profiles') });
+assert.equal(dialogs.length, 1);
+assert.equal(dialogs[0].saveHidden, false);
+closeDialog('cancel');
+await settle();
+assert.equal(requests.length, reqCountBeforeCancel);
+assert.equal(ui('profiles').value, 'prof-1');
+assert.equal(ui('dirty').hidden, false);
+
+// 2) 切配置选“保存并继续”，保存失败时中止切换、保留画布编辑并回滚下拉框
+failNextSave = true;
+ui('profiles').value = 'prof-2';
+ui('profiles').events.get('change')({ target: ui('profiles') });
+assert.equal(dialogs.length, 2);
+closeDialog('save');
+await settle();
+assert.equal(requests.at(-1), routes.save);
+assert.equal(ui('profiles').value, 'prof-1');
+assert.equal(ui('dirty').hidden, false);
+assert.equal(ui('fields').children.length, 2);
+assert.match(ui('status').textContent, /磁盘写入失败/);
+
+// 3) 切配置选“保存并继续”，保存成功后串联切换到 prof-2
+const reqLenBeforeSaveSwitch = requests.length;
+ui('profiles').value = 'prof-2';
+ui('profiles').events.get('change')({ target: ui('profiles') });
+closeDialog('save');
+await settle();
+assert.deepEqual(requests.slice(reqLenBeforeSaveSwitch), [routes.save, routes.defaults]);
+assert.equal(ui('profiles').value, 'prof-2');
+assert.equal(ui('dirty').hidden, true);
+
+// 4) 编辑后点击导出配置：选“保存并导出”先发 /profile/save 再触发下载
+ui('add').events.get('click')();
+assert.equal(ui('dirty').hidden, false);
+const reqLenBeforeExport = requests.length;
+ui('export').events.get('click')();
+assert.equal(dialogs.at(-1).saveText, '保存并导出');
+assert.equal(dialogs.at(-1).saveHidden, false);
+closeDialog('save');
+await settle();
+assert.deepEqual(requests.slice(reqLenBeforeExport), [routes.save]);
+assert.equal(downloads.length, 1);
+assert.equal(downloads[0][1], 'prof-2.json');
+assert.equal(ui('dirty').hidden, true);
+
+// 5) 再次编辑后点击导出配置：选“仅导出上次保存版本”直接下载且不发保存请求
+ui('add').events.get('click')();
+const reqLenBeforeOldExport = requests.length;
+ui('export').events.get('click')();
+closeDialog('confirm');
+await settle();
+assert.equal(requests.length, reqLenBeforeOldExport);
+assert.equal(downloads.length, 2);
+assert.equal(ui('dirty').hidden, false);
+
+// 6) 删除配置保持原有两态弹窗（隐藏第三按钮）
+ui('delete-profile').events.get('click')();
+assert.equal(dialogs.at(-1).saveHidden, true);
+closeDialog('cancel');
+
+// 7) 删除全部识别框后不可保存，切配置弹窗自动隐藏第三按钮
+while (ui('fields').children.length > 0) {
+  ui('fields').children[0].children[0].events.get('click')();
+  ui('delete-box').events.get('click')();
+}
+assert.equal(ui('dirty').hidden, false);
+ui('profiles').value = 'prof-1';
+ui('profiles').events.get('change')({ target: ui('profiles') });
+assert.equal(dialogs.at(-1).saveHidden, true);
+closeDialog('cancel');
+assert.equal(ui('profiles').value, 'prof-2');
+"""
+        done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+
+    @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
+    def test_unsaved_guard_beforeunload_ctrl_s_and_env_switch(self):
+        """未保存修改触发 beforeunload、环境切换取消回滚，坐标输入框内 Ctrl+S 快捷保存并清脏标。"""
+        script = r"""
+import assert from 'node:assert/strict';
+
+function element() {
+  const attrs = new Map(), events = new Map(), children = [];
+  return {
+    dataset: {}, style: {}, events, children, clientWidth: 600, clientHeight: 350, hidden: false, disabled: false,
+    value: '', textContent: '',
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute: (key, value) => attrs.set(key, value), getAttribute: (key) => attrs.get(key),
+    querySelector: () => ({ focus() {} }),
+    querySelectorAll: () => [],
+    append: (...items) => children.push(...items),
+    replaceChildren: (...items) => children.splice(0, children.length, ...items),
+    addEventListener: (event, callback) => events.set(event, callback),
+    focus() {},
+    get options() { return children; },
+  };
+}
+
+const elements = new Map(), requests = [], dialogs = [];
+const ui = (key) => {
+  if (!elements.has(key)) elements.set(key, element());
+  return elements.get(key);
+};
+globalThis.location = new URL('http://localhost:5000');
+globalThis.window = element();
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.document = {
+  ...element(),
+  getElementById: (id) => ui(id.replace('ui-cal-', '')),
+  createElementNS: () => element(),
+  createElement: () => element(),
+};
+
+const dialog = ui('dialog');
+dialog.open = false;
+dialog.returnValue = '';
+dialog.showModal = () => { dialog.open = true; dialogs.push(ui('dialog-title').textContent); };
+const closeDialog = (value) => {
+  dialog.open = false;
+  dialog.returnValue = value;
+  dialog.events.get('close')?.();
+};
+
+const routes = { upload: '/image/upload', save: '/profile/save', defaults: '/defaults', match: '/image/from-match' };
+const boxes = { damage: { label: '伤害', pixel_roi: [100, 100, 120, 40], base_transform: [0, 0, 1, 1] } };
+ui('bootstrap').textContent = JSON.stringify({
+  token: 'evo-token',
+  urls: routes,
+  pageTypes: [['summary', '战绩总结页', true], ['pack', '开箱页', true]],
+  languages: [['en', 'English'], ['zh_cn', '简体中文']],
+  aspects: { '16:9': 1.7778 },
+  summaryFields: [{ name: 'damage', label: '伤害' }],
+  packFields: [{ name: 'pack_count', label: '剩余数量' }],
+  extraPageFields: {},
+  profiles: [],
+  recentMatches: [{ match_id: 'm1', ended_at: '2026-01-01' }],
+});
+ui('page-type').value = 'summary';
+ui('language').value = 'en';
+ui('aspect').value = 'auto';
+
+globalThis.fetch = async (url, { body }) => {
+  requests.push(url);
+  if (url === routes.upload) {
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true, width: 1920, height: 1080, image_id: 'img-1', url: '/image/img-1',
+        profiles: [], editor_profile: null, content_rect: [0, 0, 1920, 1080],
+        base_transform: [0, 0, 1, 1], game_aspect: 1.7778, official_boxes: boxes,
+      }),
+    };
+  }
+  if (url === routes.save) {
+    const saved = JSON.parse(body.get('profile'));
+    return { ok: true, json: async () => ({ ok: true, profile: saved, backups_count: 1 }) };
+  }
+  throw new Error(`unexpected fetch ${url}`);
+};
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+await import('./panel/static/ui_calibration.js');
+const beforeunload = window.events.get('beforeunload');
+assert.ok(beforeunload, 'beforeunload listener should be registered');
+
+// 未修改时 beforeunload 不拦截
+let unloadPrevented = false;
+const cleanUnload = { preventDefault() { unloadPrevented = true; }, returnValue: undefined };
+beforeunload(cleanUnload);
+assert.equal(unloadPrevented, false);
+
+// 载入截图后仍为干净态
+const screenshot = new File(['png'], 'shot.png', { type: 'image/png' });
+ui('image-file').files = [screenshot];
+ui('image-file').events.get('change')({ target: ui('image-file') });
+await settle();
+assert.equal(ui('dirty').hidden, true);
+
+// 修改识别框后变为脏态，beforeunload 拦截
+ui('add').events.get('click')();
+assert.equal(ui('dirty').hidden, false);
+const dirtyUnload = { preventDefault() { unloadPrevented = true; }, returnValue: undefined };
+beforeunload(dirtyUnload);
+assert.equal(unloadPrevented, true);
+assert.equal(dirtyUnload.returnValue, '');
+
+// 切换页面类型取消后，下拉框回滚为原值 summary
+ui('page-type').value = 'pack';
+ui('page-type').events.get('change')({ target: ui('page-type') });
+assert.equal(dialogs.length, 1);
+closeDialog('cancel');
+await settle();
+assert.equal(ui('page-type').value, 'summary');
+assert.deepEqual(requests, [routes.upload]);
+
+// 坐标输入框内按 Ctrl+S 快捷保存并清除脏标
+let keyPrevented = false;
+const coordInputTarget = { closest: (selector) => selector.includes('input') ? ui('x') : null };
+document.events.get('keydown')({
+  key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false,
+  target: coordInputTarget,
+  preventDefault() { keyPrevented = true; },
+});
+await settle();
+assert.equal(keyPrevented, true);
+assert.deepEqual(requests, [routes.upload, routes.save]);
+assert.equal(ui('dirty').hidden, true);
+
+// 保存后 beforeunload 不再拦截
+unloadPrevented = false;
+beforeunload({ preventDefault() { unloadPrevented = true; }, returnValue: undefined });
+assert.equal(unloadPrevented, false);
+"""
+        done = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+
+    @unittest.skipUnless(shutil.which("node"), "没有 Node.js")
     def test_javascript_math(self):
         """Node 检查 ES Module 语法、坐标精度、八个手柄和撤销历史。"""
         for path in [*sorted(STATIC.glob("ui_calibration*.js")), STATIC / "calibration_notices.js"]:
@@ -1027,6 +1410,41 @@ assert.ok(!history.canRedo());
 for (let step = 0; step < 60; step++) history.push(step);
 for (let step = 58; step >= 9; step--) assert.equal(history.undo(), step);
 assert.ok(!history.canUndo());
+
+const tracked = new HistoryStack();
+assert.equal(tracked.isDirty(), false);
+tracked.push({ step: 0 });
+tracked.markSaved();
+assert.equal(tracked.isDirty(), false);
+tracked.replace({ step: 0, reading: 'ok' });
+assert.equal(tracked.isDirty(), false);
+tracked.push({ step: 1 });
+assert.equal(tracked.isDirty(), true);
+tracked.replace({ step: 1, reading: 'ok' });
+assert.equal(tracked.isDirty(), true);
+tracked.undo();
+assert.equal(tracked.isDirty(), false);
+tracked.redo();
+assert.equal(tracked.isDirty(), true);
+tracked.markSaved();
+assert.equal(tracked.isDirty(), false);
+tracked.undo();
+assert.equal(tracked.isDirty(), true);
+// 分支覆盖后原已保存快照失效
+tracked.push({ step: 2 });
+assert.equal(tracked.isDirty(), true);
+// 51 步淘汰：savedIndex=0 在第 51 次 push 后被移出队列，撤回栈底仍为脏态
+const evicted = new HistoryStack();
+evicted.push('base');
+evicted.markSaved();
+for (let i = 1; i <= 50; i++) evicted.push(i);
+assert.equal(evicted.isDirty(), true);
+for (let i = 0; i < 50; i++) evicted.undo();
+assert.equal(evicted.isDirty(), false);
+for (let i = 0; i < 50; i++) evicted.redo();
+evicted.push(51);
+for (let i = 0; i < 50; i++) evicted.undo();
+assert.equal(evicted.isDirty(), true);
 
 const damage = { name: 'damage', rect: [10, 10, 40, 20], source: 'assisted', uncertain: true, confirmed: false,
   saved: { anchor: 'center_card', anchor_offset: [7, 9], verified: false } };
@@ -1637,6 +2055,98 @@ assert.equal(calibrationHistory.redo().readings.get('damage'), 1250);
                 self.assertFalse(imported_profile["verified"])
                 self.assertEqual(imported_profile["profile_id"], saved["profile_id"])
                 self.assertFalse(any(field["verified"] for field in imported_profile["fields"].values()))
+
+    def test_unofficial_aspect_page_calibration_fills_game_aspect_and_activates_resolver(self):
+        from ui_calibration.resolver import count_inapplicable_profiles
+
+        self.enterContext(patch("screens.load_template", return_value=None))
+        scenarios = (
+            ("3:2", (2256, 1504), 3 / 2, None),
+            ("16:11", (2560, 1440), 16 / 11, str(16 / 11)),
+        )
+        pages = (
+            ("lobby", "zh-CN", official_lobby_boxes,
+             {"lobby_screen": "模式选择", "lobby_panel": ("大师", "1127 RP")}, "lobby_panel"),
+            ("xp", "en", official_xp_boxes, NUMBERS, "rp_shown"),
+            ("hud", "zh-CN", official_hud_boxes, {"hud_squads_left": "13"}, "hud_squads_left"),
+        )
+        for label, size, expected_ratio, form_aspect in scenarios:
+            for page, lang, getter, labels, checked_name in pages:
+                with self.subTest(aspect=label, page=page):
+                    store = ProfileStore()
+                    for existing in store.list_profiles(page):
+                        store.delete(existing.profile_id)
+                    engine = MarkerOCR()
+                    boxes = getter(size, lang, expected_ratio, NO_BARS)
+                    frame = np.full((*size[::-1], 3), 32, np.uint8)
+                    for name, text in labels.items():
+                        engine.mark(frame, boxes[name], text, top=0.23)
+                    if page == "hud":
+                        cfg = game_lang.load("legends.json")
+                        template = next(iter(LegendDetector(cfg).raw.values()))
+                        paste_template(frame, template, cfg["face_box"], cfg["base_resolution"],
+                                       cfg["anchor"], expected_ratio)
+                    worker = lambda payload, **_: execute_request(payload, engine=engine)
+                    with patch.dict(self.app.config, UI_CAL_WORKER=worker):
+                        env = {"page_type": page, "language": lang}
+                        if form_aspect is not None:
+                            env["aspect"] = form_aspect
+                        uploaded = self.result(self.upload(cv2.imencode(".png", frame)[1].tobytes(), **env))
+                        env["image_id"] = uploaded["image_id"]
+                        auto = self.result(self.post("/auto-calibrate", **env))
+                        self.assertEqual(auto["mode"], "auto", auto["warnings"])
+                        profile = auto["profile"]
+                        self.assertEqual(profile["game_aspect"], round(expected_ratio, 6))
+                        self.assertTrue(profile["profile_id"].startswith(f"{page}-"), profile["profile_id"])
+                        saved = self.result(self.post("/profile/save", profile=json.dumps(profile)))["profile"]
+                        self.assertEqual(saved["game_aspect"], round(expected_ratio, 6))
+
+                        resolver = RoiResolver(store)
+                        resolved = getattr(resolver, f"resolve_{page}")(size, lang, expected_ratio)
+                        self.assertTrue(resolved.active, f"{label} {page} 配置保存后未被激活")
+                        self.assertEqual(count_inapplicable_profiles(store, size, expected_ratio), 0)
+
+                        rois = {name: reading["pixel_roi"] for name, reading in auto["validation"]["fields"].items()}
+                        confirmed = json.dumps({checked_name: rois[checked_name]})
+                        first_confirm = self.result(self.post("/auto-calibrate", **env, confirmed_fields=confirmed))
+                        saved_confirmed = self.result(
+                            self.post("/profile/save", profile=json.dumps(first_confirm["profile"]))
+                        )["profile"]
+                        rerun = self.result(self.post("/auto-calibrate", **env))
+                        self.assertEqual(rerun["profile"]["profile_id"], saved_confirmed["profile_id"])
+                        self.assertEqual(rerun["profile"]["game_aspect"], round(expected_ratio, 6))
+                        self.assertIn(checked_name, rerun["preserved_fields"])
+                        self.assertTrue(rerun["profile"]["fields"][checked_name]["user_confirmed"])
+
+    def test_official_aspect_page_calibration_keeps_game_aspect_none(self):
+        self.enterContext(patch("screens.load_template", return_value=None))
+        for page, lang, getter, labels, form_aspect, ratio in (
+            ("lobby", "zh-CN", official_lobby_boxes,
+             {"lobby_screen": "模式选择", "lobby_panel": ("大师", "1127 RP")}, None, 16 / 9),
+            ("xp", "en", official_xp_boxes, NUMBERS, "4:3", 4 / 3),
+            ("hud", "zh-CN", official_hud_boxes, {"hud_squads_left": "13"}, "4:3", 4 / 3),
+        ):
+            with self.subTest(page=page, aspect=form_aspect or "16:9"):
+                engine = MarkerOCR()
+                boxes = getter(SIZE, lang, ratio, NO_BARS)
+                frame = np.full((*SIZE[::-1], 3), 32, np.uint8)
+                for name, text in labels.items():
+                    engine.mark(frame, boxes[name], text, top=0.23)
+                if page == "hud":
+                    cfg = game_lang.load("legends.json")
+                    template = next(iter(LegendDetector(cfg).raw.values()))
+                    paste_template(frame, template, cfg["face_box"], cfg["base_resolution"], cfg["anchor"], ratio)
+                worker = lambda payload, **_: execute_request(payload, engine=engine)
+                with patch.dict(self.app.config, UI_CAL_WORKER=worker):
+                    env = {"page_type": page, "language": lang}
+                    if form_aspect is not None:
+                        env["aspect"] = form_aspect
+                    uploaded = self.result(self.upload(cv2.imencode(".png", frame)[1].tobytes(), **env))
+                    env["image_id"] = uploaded["image_id"]
+                    auto = self.result(self.post("/auto-calibrate", **env))
+                    self.assertEqual(auto["mode"], "auto", auto["warnings"])
+                    self.assertIsNone(auto["profile"]["game_aspect"])
+                    self.assertTrue(auto["profile"]["profile_id"].startswith(f"{page}-"))
 
     def test_pack_reward_calibrate_try_read_and_save(self):
         from pack_vision import PackScreenDetector

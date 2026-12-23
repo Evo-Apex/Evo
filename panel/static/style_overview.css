@@ -10,6 +10,10 @@ code { font-family: Consolas, monospace; font-size: 13px; padding: 1px 6px; bord
 .list-card .range-empty { padding: 24px 0 12px; }
 .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .card-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.scope-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--inset); color: var(--muted); font-size: 11px; font-weight: 500; line-height: 1.5; vertical-align: middle; }
+.ov-mode-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.ov-mode-bar .seg { flex-wrap: wrap; }
 
 .ov-top { display: grid; grid-template-columns: minmax(300px, 410px) minmax(0, 1fr); gap: 20px; }
 .rank-card, .chart-card, .list-card, .legend-card { padding: 24px; }

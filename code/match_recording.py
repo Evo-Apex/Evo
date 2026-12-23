@@ -286,6 +286,8 @@ class MatchRecorder:
                 self._watch_knock(x, x is not None and hud.knock_assist(frame, x), hud.cfg.get("knock") or {}, tick)
             else:
                 self._track_knock(hud.knock(frame), tick)
+        if self.stop_at is not None and in_match.pending and in_match.active and screen is None:
+            self.stop_at = None
         if self.stop_at is None and (in_match.done or screen in END_SCREENS or screen == "lobby"):
             self.stop_at = tick + self.rules.get("tail_seconds", 3)
         if self.stop_at is not None:
@@ -296,6 +298,13 @@ class MatchRecorder:
         if self._starting is None and tick >= self.next_poll:
             self.next_poll = tick + POLL_SECONDS
             self._poll(self.rec)
+
+    def tick_tail(self):
+        """整屏暂停识别期间仅推进已进入尾录倒计时的停录 不截桌面帧也不开新录"""
+        if self.rec is not None and self.stop_at is not None:
+            self.note_place()
+            if self.clock() >= self.stop_at:
+                self._finish()
 
     def close(self, wait=300):
         """停止记录时：还在录的这一局拼完；等后台拼 MP4 的线程做完（最多 wait 秒）。还没读的击杀那一行现在读

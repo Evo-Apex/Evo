@@ -18,15 +18,22 @@ evotracker.cn"），公告、赛程、地图轮换、全体玩家都取不到。
 """
 
 import base64
-import gzip
 import sys
 import time
+import zlib
 
 import app_settings
 import cloud_sync
 import net_route
 
-NAMES = ("notice", "esports", "maps", "summary", "predator")
+MAX_SIZES = {
+    "notice": 64 * 1024,
+    "esports": 1_000_000,
+    "maps": 64 * 1024,
+    "summary": 4 * 1024 * 1024,
+    "predator": 256 * 1024,
+}
+NAMES = tuple(MAX_SIZES)
 PREFER_KEY = "relay_prefer_until"
 PREFER_SECONDS = 30 * 60
 
@@ -59,9 +66,16 @@ def fetch(name):
         reply = cloud_sync.call("public", name=name)
     except cloud_sync.CloudError as e:
         raise net_route.Unreachable(f"备用线路：{e}") from e
+    limit = MAX_SIZES[name]
     try:
-        body = gzip.decompress(base64.b64decode(reply["gz"], validate=True))
-    except (KeyError, TypeError, ValueError, OSError, EOFError) as e:
+        gz = reply["gz"]
+        if not isinstance(gz, str) or len(gz) > (limit + 2) // 3 * 4:
+            raise ValueError("太大")
+        raw = base64.b64decode(gz, validate=True)
+        if len(raw) > limit:
+            raise ValueError("太大")
+        body = net_route.gunzip_capped(raw, limit)
+    except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error) as e:
         raise net_route.Unreachable("备用线路：回答的格式不对") from e
     at, now = reply.get("at"), reply.get("now")
     numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (at, now))

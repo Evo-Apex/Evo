@@ -12,6 +12,7 @@
 
 import argparse
 import csv
+import ctypes
 import functools
 import itertools
 import json
@@ -27,12 +28,14 @@ from pathlib import Path
 import game_accounts
 import modes
 import pack_storage
+import paths
 from paths import DB_PATH
 
 log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.7"
 SCHEMA_VERSION = 12  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
+SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 降低多线程与子进程并发读写冲突
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -315,56 +318,92 @@ def _upgrade(conn, db_path=None):
         raise
 
 
+def _is_network_path(path):
+    """判断路径是否位于 SMB/NAS 共享或映射网络盘"""
+    norm = paths.norm_path(path)
+    if norm.startswith("\\\\"):
+        return True
+    if os.name == "nt":
+        drive = os.path.splitdrive(norm)[0]
+        if len(drive) == 2 and drive[1] == ":":
+            try:
+                return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4
+            except (AttributeError, OSError):
+                return False
+    return False
+
+
+def _enable_wal(conn, db_path):
+    """本机非内存非只读库启用 WAL 与 NORMAL 同步 网络盘与异常降级继续"""
+    raw = str(db_path)
+    if not raw or raw == ":memory:" or (raw.lower().startswith("file:") and "mode=ro" in raw.lower()):
+        return
+    if _is_network_path(db_path):
+        return
+    try:
+        row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+        if row and str(row[0]).lower() == "wal":
+            conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.OperationalError:
+        # 此处有意为之 只读盘或特殊文件系统不支持 WAL 时降级继续 损坏库抛 DatabaseError 不在此捕获
+        pass
+
+
 def connect(db_path=DB_PATH):
     """打开数据库；第一次用时自动建表，旧版本的数据库自动升级。
     设置 10 秒 busy_timeout，降低面板多线程与记录子进程并发读写时的锁冲突。"""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=10.0)
-    conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
-    conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
-    pack_storage.register_pack_functions(conn)
-    conn.execute("PRAGMA busy_timeout = 10000")
-    user_ver = _version(conn)
-    schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
-    cache_key = _schema_cache_key(db_path, user_ver, schema_ver)
-    if cache_key is not None:
-        with _SCHEMA_LOCK:
-            if cache_key in _READY_SCHEMAS:
-                return conn
-    if user_ver < SCHEMA_VERSION:
-        _upgrade(conn, db_path=db_path)
-    # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
-    # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到；首次就绪后缓存跳过重复 PRAGMA/DDL。
-    missing_pack_tables = not (
-        game_accounts._has_table(conn, "pack_batches")
-        and game_accounts._has_table(conn, "pack_type_counts")
-    )
-    missing_account_schema = not (
-        game_accounts._has_table(conn, "game_accounts")
-        and game_accounts._has_table(conn, "account_identities")
-        and game_accounts._has_column(conn, "matches", "account_id")
-        and game_accounts._has_column(conn, "lobby_readings", "account_id")
-        and game_accounts._has_column(conn, "season_stats", "account_id")
-        and game_accounts._has_column(conn, "pack_batches", "account_id")
-    )
-    missing_indexes = not (
-        game_accounts._has_index(conn, "idx_matches_ended_at")
-        and game_accounts._has_index(conn, "idx_matches_account_ended")
-    )
-    if missing_pack_tables:
-        pack_storage.init_pack_tables(conn)
-    if missing_pack_tables or missing_account_schema or missing_indexes:
-        game_accounts.init_tables(conn)
-    if missing_account_schema:
-        sync_names(conn)
-        game_accounts.backfill_legacy_accounts(conn)
-    post_key = _schema_cache_key(db_path, _version(conn), conn.execute("PRAGMA schema_version").fetchone()[0])
-    if post_key is not None:
-        with _SCHEMA_LOCK:
-            if len(_READY_SCHEMAS) >= _READY_MAX:
-                _READY_SCHEMAS.pop(next(iter(_READY_SCHEMAS)))
-            _READY_SCHEMAS[post_key] = True
+    conn = sqlite3.connect(db_path, timeout=SQLITE_TIMEOUT)
+    try:
+        conn.row_factory = sqlite3.Row  # 让查询结果可以按列名取值，比如 row["kills"]
+        conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
+        pack_storage.register_pack_functions(conn)
+        conn.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT * 1000)}")
+        _enable_wal(conn, db_path)
+        user_ver = _version(conn)
+        schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
+        cache_key = _schema_cache_key(db_path, user_ver, schema_ver)
+        if cache_key is not None:
+            with _SCHEMA_LOCK:
+                if cache_key in _READY_SCHEMAS:
+                    return conn
+        if user_ver < SCHEMA_VERSION:
+            _upgrade(conn, db_path=db_path)
+        # 开箱表在不在不看版本号：2026-11-07 的 0.5.5b 行进路线测试版把库标成了 10，却没有开箱表。
+        # 半升级库补齐后顺手回填 account_id 免历史行全 NULL 查不到；首次就绪后缓存跳过重复 PRAGMA/DDL。
+        missing_pack_tables = not (
+            game_accounts._has_table(conn, "pack_batches")
+            and game_accounts._has_table(conn, "pack_type_counts")
+        )
+        missing_account_schema = not (
+            game_accounts._has_table(conn, "game_accounts")
+            and game_accounts._has_table(conn, "account_identities")
+            and game_accounts._has_column(conn, "matches", "account_id")
+            and game_accounts._has_column(conn, "lobby_readings", "account_id")
+            and game_accounts._has_column(conn, "season_stats", "account_id")
+            and game_accounts._has_column(conn, "pack_batches", "account_id")
+        )
+        missing_indexes = not (
+            game_accounts._has_index(conn, "idx_matches_ended_at")
+            and game_accounts._has_index(conn, "idx_matches_account_ended")
+        )
+        if missing_pack_tables:
+            pack_storage.init_pack_tables(conn)
+        if missing_pack_tables or missing_account_schema or missing_indexes:
+            game_accounts.init_tables(conn)
+        if missing_account_schema:
+            sync_names(conn)
+            game_accounts.backfill_legacy_accounts(conn)
+        post_key = _schema_cache_key(db_path, _version(conn), conn.execute("PRAGMA schema_version").fetchone()[0])
+        if post_key is not None:
+            with _SCHEMA_LOCK:
+                if len(_READY_SCHEMAS) >= _READY_MAX:
+                    _READY_SCHEMAS.pop(next(iter(_READY_SCHEMAS)))
+                _READY_SCHEMAS[post_key] = True
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -678,7 +717,7 @@ def readings_of(conn, match_id, field=None):
 
 def backup_db(conn, path):
     """把整个数据库备份到 path（用 SQLite 自带的备份功能，数据库正在使用时也能安全备份）。"""
-    target = sqlite3.connect(path)
+    target = sqlite3.connect(path, timeout=SQLITE_TIMEOUT)
     try:
         conn.backup(target)
     finally:
@@ -732,12 +771,31 @@ def _same_season_row(a, b):
     return False
 
 
+def _season_row_quality(row):
+    """待核对赛季记录质量 优先保留非空字段更多且校验问题更少的读数"""
+    if isinstance(row, sqlite3.Row):
+        keys = set(row.keys())
+        non_null = sum(1 for k in SEASON_FIELDS if k in keys and row[k] is not None)
+        note = row["review_note"] if "review_note" in keys else None
+    else:
+        non_null = sum(1 for k in SEASON_FIELDS if row.get(k) is not None)
+        note = row.get("review_note")
+    problems = sum(1 for line in (note or "").splitlines() if line.strip())
+    return (non_null, -problems)
+
+
 def save_season_pending(conn, row):
-    """记录程序读到历史赛季一项 存成待核对 已有同类待核对则替换"""
+    """记录程序读到历史赛季一项 存成待核对 已有同类待核对时拒绝降级覆盖"""
     inherited_acct = row.get("account_id") or _unique_season_acct(conn, row.get("player_name"))
     row = {**row, "account_id": inherited_acct}
-    for old in conn.execute("SELECT stat_id, account_id, player_name, season, kind FROM season_stats WHERE status = 'pending'"):
-        if _same_season_row(old, row):
+    cols = ", ".join(("stat_id", "account_id", "player_name", "season", "kind", "review_note", *SEASON_FIELDS))
+    matches = [old for old in conn.execute(f"SELECT {cols} FROM season_stats WHERE status = 'pending'")
+               if _same_season_row(old, row)]
+    if matches:
+        best_old = max(matches, key=_season_row_quality)
+        if _season_row_quality(row) < _season_row_quality(best_old):
+            return None
+        for old in matches:
             if inherited_acct is None and old["account_id"] is not None:
                 inherited_acct = old["account_id"]
             conn.execute("DELETE FROM season_stats WHERE stat_id = ?", (old["stat_id"],))

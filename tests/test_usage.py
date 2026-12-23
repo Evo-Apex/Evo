@@ -22,12 +22,14 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import evo_usage
 import panel_app
 import process_info
+import single_flight
 import storage
 from process_info import Proc
 
@@ -318,6 +320,18 @@ def meter_checks(folder):
     clean_rows = evo_usage.recent(clean_path)
     out[f"对局统计剔除外部浏览器与独立 OBS 且保留内置 OBS（rows={clean_rows}）"] = (
         len(clean_rows) == 1 and clean_rows[0]["memory"] == 340 and clean_rows[0]["memory_peak"] == 340)
+
+    def always_busy(src, dst):
+        raise PermissionError(13, "另一个程序正在使用此文件")
+
+    save_failed = False
+    with mock.patch.object(os, "replace", always_busy), mock.patch.object(single_flight, "REPLACE_WAIT", 0):
+        try:
+            evo_usage._save(str(clean_path), clean_rows + [dict(clean_rows[0], memory=999)])
+        except PermissionError:
+            save_failed = True
+    out["占用落盘持续 PermissionError 时清理临时文件且保留旧数据"] = (
+        save_failed and evo_usage.recent(clean_path) == clean_rows and not list(folder.glob("*.tmp")))
     return out
 
 
@@ -358,11 +372,22 @@ def panel_checks(folder):
     others = [top(url)[0] for url in ("/matches", "/stats", "/seasons", "/settings")]
     out["每一页都有（战绩、数据、赛季、设置）"] = all('id="usage-open"' in b and "最近 3 局对局中" in b for b in others)
     out["数字每 2 秒变：不用 aria-live"] = "aria-live" not in box
-    first = client.get("/usage").get_json()
-    time.sleep(0.6)
+    evo_usage.live()._reading = None
+    real_snap = evo_usage.live().snap
+    snap_calls = []
+
+    def counting_route_snap():
+        snap_calls.append(1)
+        return real_snap()
+
+    with mock.patch.object(evo_usage.live(), "snap", side_effect=counting_route_snap):
+        first = client.get("/usage").get_json()
+        repeated = client.get("/usage").get_json()
+    time.sleep(2.1)
     now = client.get("/usage").get_json()
-    out["/usage：回现在的 CPU、内存、分开的文字"] = (
-        set(now) == {"cpu", "memory", "parts"} and now["memory"].endswith(" MB") and now["cpu"].endswith("%")
+    out[f"/usage 走 evo_usage.cached 短缓存且过期后刷新 CPU（snaps={len(snap_calls)}, now={now}）"] = (
+        len(snap_calls) == 1 and first == repeated
+        and set(now) == {"cpu", "memory", "parts"} and now["memory"].endswith(" MB") and now["cpu"].endswith("%")
         and first["parts"].startswith("托盘"))
     out["脚本每 2 秒问一次 /usage，窗口最小化时不问；点了展开、点外面和 Esc 收起"] = (
         "setInterval(update, 2000)" in html and 'document.visibilityState !== "visible"' in html

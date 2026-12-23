@@ -117,6 +117,99 @@ def tool_checks():
     return out
 
 
+def r2_publish_checks(base_url):
+    import subprocess
+    import sys
+    import tempfile
+    from unittest import mock
+
+    out = {}
+    import publish  # noqa: E402  按需加载以验证 R2 共享边界函数
+
+    has_helpers = hasattr(publish, "upload_r2_object") and hasattr(publish, "remote_json")
+    if not has_helpers:
+        out["发布工具：upload_r2_object 落盘并传 no-cache 与 content-type，回读不一致抛 Stop"] = False
+        out["发布工具：remote_json 按 ignore_invalid 控制非法 JSON 返回 None 或抛 ValueError"] = False
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="evo-r2-check-", dir=storage.DB_PATH.parent))
+        local = tmp / "sub" / "finance.json"
+        body = b'{"ok": 1}\n'
+        calls = []
+        Handler.status, Handler.body = 200, body
+        with mock.patch.object(publish, "DL", base_url), \
+                mock.patch.object(publish, "wrangler", lambda *args, **_kw: calls.append(args)):
+            publish.upload_r2_object("finance.json", body, local, finance_tool.CONTENT_TYPE)
+            ok_args = (
+                len(calls) == 1
+                and calls[0] == ("r2", "object", "put", f"{publish.BUCKET}/finance.json", "--file", str(local),
+                                 "--remote", "--cache-control", "no-cache", "--content-type", finance_tool.CONTENT_TYPE)
+                and local.read_bytes() == body
+            )
+            Handler.body = b'{"ok": 2}\n'
+            mismatch_stopped = False
+            try:
+                publish.upload_r2_object("finance.json", body, local, finance_tool.CONTENT_TYPE)
+            except Stop as e:
+                mismatch_stopped = "不一样" in str(e)
+            Handler.body = b"not json"
+            ignored = publish.remote_json("finance.json", ignore_invalid=True) is None
+            strict_raised = False
+            try:
+                publish.remote_json("finance.json", ignore_invalid=False)
+            except ValueError:
+                strict_raised = True
+        out["发布工具：upload_r2_object 落盘并传 no-cache 与 content-type，回读不一致抛 Stop"] = ok_args and mismatch_stopped
+        out["发布工具：remote_json 按 ignore_invalid 控制非法 JSON 返回 None 或抛 ValueError"] = ignored and strict_raised
+
+    # 离线模式在独立子进程中执行 确认 --check 与 --out 不加载 tools/publish.py
+    work = Path(tempfile.mkdtemp(prefix="evo-offline-lazy-", dir=storage.DB_PATH.parent))
+    fin_csv = work / "收支.csv"
+    fin_csv.write_text("类型,名称,金额,备注\n支出,域名,38,一年\n", encoding="utf-8-sig")
+    fin_out = work / "finance.json"
+    promo_csv = work / "赞助.csv"
+    promo_csv.write_text(
+        "编号,位置,图片,赞助商,标题,说明,链接,标签,开始,结束,版本,权重\n"
+        "acc_2612,都放,acc.png,某某加速器,Apex 专线,说明,https://example.com/apex,广告,,,,1\n",
+        encoding="utf-8-sig",
+    )
+    import cv2
+    import numpy as np
+    cv2.imwrite(str(work / "acc.png"), np.full((368, 736, 3), 128, np.uint8))
+    promo_out = work / "promo-out"
+    from datetime import datetime
+    today = datetime.now().strftime("%Y-%m-%d")
+    esp_dir = work / "esports"
+    esp_dir.mkdir()
+    (esp_dir / "选手库.csv").write_text("选手,战队,平台,房间号,Liquipedia页面名\nA,TeamA,斗鱼,12345,\n", encoding="utf-8-sig")
+    (esp_dir / "赛程.csv").write_text(
+        f"名称,类型,阶段,开始,结束,队伍\n周赛,联赛,决赛,{today} 19:00,{today} 22:00,TeamA\n",
+        encoding="utf-8-sig",
+    )
+    esp_out = work / "esports.json"
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]); mod = __import__(sys.argv[2]); "
+        "sys.argv = [sys.argv[2] + '.py', *sys.argv[3:]]; rc = mod.main(); "
+        "assert rc == 0, rc; assert 'publish' not in sys.modules, 'publish loaded'"
+    )
+    cases = [
+        ("finance", "--check", "--file", str(fin_csv)),
+        ("finance", "--out", str(fin_out), "--file", str(fin_csv)),
+        ("promo", "--check", "--file", str(promo_csv)),
+        ("promo", "--out", str(promo_out), "--file", str(promo_csv)),
+        ("esports", "--out", str(esp_out), "--dir", str(esp_dir)),
+    ]
+    lazy_ok = True
+    for mod_name, *cli_args in cases:
+        res = subprocess.run(
+            [sys.executable, "-c", probe, str(ROOT / "tools"), mod_name, *cli_args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            lazy_ok = False
+    out["发布工具：finance/promo/esports 离线 --check 与 --out 不加载 publish 模块"] = lazy_ok
+    return out
+
+
 def checks():
     out = {}
     client = panel_app.app.test_client()
@@ -317,7 +410,8 @@ def main():
     storage.connect(db).close()
     panel_app.app.config["DB"] = str(db)
     try:
-        return report({**checks(), **tool_checks()})
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        return report({**checks(), **tool_checks(), **r2_publish_checks(base_url)})
     finally:
         finance_data.URL = old_url
         server.shutdown()

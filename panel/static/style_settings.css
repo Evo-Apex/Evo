@@ -107,6 +107,7 @@
 .setting-text { min-width: 0; }
 .setting-name { display: block; font-weight: 500; }  /* 有的是 label（点名字选中旁边的控件），也要单独占一行 */
 .setting-desc { color: var(--muted); font-size: 13px; }
+.shots-retry-btn { margin-left: 8px; padding: 2px 10px; }
 .setting-path { color: var(--muted); font-size: 12px; font-family: Consolas, monospace; margin-top: 2px; word-break: break-all; }
 .setting-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .setting-actions.inline { flex-wrap: nowrap; flex-shrink: 0; }  /* 下拉框和"保存"按钮并排，不换行（说明文字长时让文字那一栏变窄） */

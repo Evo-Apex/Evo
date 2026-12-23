@@ -6,7 +6,7 @@
 // 11-20 加了段位识别（排位局里读到段位的比例，按天、按版本）和段位分布（照抄统计服务器汇总里的那份，不跟着范围变）。
 // 11-30 加了"玩家画像"（匿名统计新加的电脑配置、页面时长、看直播、开局时段、来源问卷，见 audienceCards）。
 
-import { ago, escape, layout } from "./pages.js";
+import { ago, beijing, escape, layout } from "./pages.js";
 import { isoDay, series, usageByVersion } from "./statsroll.js";
 
 const HOUR = 3600 * 1000;
@@ -344,7 +344,24 @@ function tierReadTable(rows) {
       ${line("合计", sum(list), ' class="sum"')}</tbody></table></div>`;
 }
 
-export function statsPage(me, { doc, range, now, banner = "" }) {
+// 停更提醒（「数据」页、管理员的首页顶上）：「全体玩家」汇总超过 STALE_DAYS 天没出新的就写出来。统计服务器不开日志，
+// 汇总停了不会有别的地方提醒。只看 daily.json 里现成的两个时间，不读数据库：tiers.madeAt 是定时任务抄来的汇总生成时间，
+// computedAt 是定时任务自己上次算的时间。先看后者：定时任务停了，抄来的时间也会跟着变旧，这时候不能说成汇总停了
+export const STALE_DAYS = 2;  // 汇总每天出一份，定时任务最多晚 3 小时抄到；中间结果从头重建时晚十来个小时，都不到 2 天
+
+export function staleBanner(doc, now) {
+  const age = (ms) => (Number.isFinite(ms) && ms > 0 ? (now - ms) / DAY : 0);  // 没有这个时间（还没算过、还没出过汇总）：不提醒
+  const madeAt = Date.parse(doc.tiers?.madeAt ?? "");
+  const [ms, title, text] = age(doc.computedAt) > STALE_DAYS
+    ? [doc.computedAt, "后台的数据", "正常每 3 小时算一次。在恢复以前，「全体玩家」汇总有没有更新也看不出来。"]
+    : [madeAt, "「全体玩家」汇总", "玩家在 Evo 里看到的还是那天的数。正常每天北京时间早上 8 点多出一份。"];
+  if (!(age(ms) > STALE_DAYS)) return "";
+  return `<div class="note note-error banner" role="status"><div class="banner-text"><b>${title} ${Math.floor(age(ms))} 天没更新了</b>
+    <p class="small">停在 ${beijing(ms).slice(5)}（北京时间）。${text}</p></div></div>`;
+}
+
+export function statsPage(me, { doc, range, now }) {
+  const banner = staleBanner(doc, now);
   const today = isoDay(now + 8 * HOUR);  // 北京时间的今天（玩家大多在国内）
   const yesterday = isoDay(now + 8 * HOUR - DAY);
   const first = doc.first;

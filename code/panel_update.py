@@ -13,7 +13,7 @@ import notice_check
 import storage
 import update_check
 import updater
-from panel_common import back_to_page, setting_saved
+from panel_common import back_to_page, setting_saved, switch_saved
 
 bp = Blueprint("updates", __name__)
 
@@ -26,10 +26,10 @@ def update_auto():
     if on:
         # 马上在后台查一次新版本、读一次公告（最多几秒），页面不用等；托盘程序之后每 8 小时查新版本、每 30 分钟读公告
         threading.Thread(target=check_now, name="update-check-now", daemon=True).start()
-        flash("已开启自动检查：Evo 开着时每 8 小时检查一次新版本、每 30 分钟看一次有没有公告。", "ok")
+        text = "已开启自动检查：Evo 开着时每 8 小时检查一次新版本、每 30 分钟看一次有没有公告。"
     else:
-        flash("已关闭自动检查，也不再显示公告。需要时可以在设置页手动检查更新。", "ok")
-    return back_to_page()
+        text = "已关闭自动检查，也不再显示公告。需要时可以在设置页手动检查更新。"
+    return switch_saved(text, on)
 
 
 def check_now():

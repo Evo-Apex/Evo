@@ -64,7 +64,7 @@ def in_range(value, bounds):
 def field_value(name, text, spec, cfg, *, strict=False):
     """按字段格式解析，伤害允许 OCR 把千位逗号读成点。"""
     text = clean(text, cfg["replace"])
-    if strict and name == "damage" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+    if name == "damage" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
         text = text.replace(".", "")
     if strict:
         pattern = {"integer": r"\d+", "duration": r"\d{1,2}:\d{2}", "kda": r"\d{1,2}/\d{1,2}/\d{1,2}"}
@@ -163,7 +163,7 @@ def is_champion(engine, img, cfg, memo=None, roi_overrides=None):
     if before is not None and "unchanged" in cfg and same_piece(before[0], piece, cfg["unchanged"]):
         return before[1]
     result = engine(piece)
-    found = any(name in text for text in result.txts or () for name in names)
+    found = any(name.lower() in text.lower() for text in result.txts or () for name in names)
     if memo is not None:
         memo["banner"] = (piece, found)
     return found

@@ -31,8 +31,6 @@ TESTER_FORBIDDEN = frozenset({
     "pystray",
 })
 
-TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
-
 DIFF_RUFF_SELECT = "E9,F63,F7,F821,F822,F823,F811,F401,F841,E711,E712"
 FULL_RUFF_SELECT = "E9,F63,F7"
 RUFF_TARGETS = ("code", "tools", "tests", ".github/scripts")
@@ -57,6 +55,9 @@ CI_SKIPPED_TESTS = frozenset({
     "test_tester.py",           # 缺 captures/ 且涉及截屏
     "test_wgc_capture.py",      # 需交互式桌面 WGC 句柄
 })
+
+TEST_SKIP_CODE = 3
+CI_EXCLUDED_AGGREGATE_TESTS = frozenset({"test_packs.py"})
 
 CI_CONTRACT_TESTS: tuple[str, ...] = (
     "test_ci_checks.py",
@@ -401,11 +402,21 @@ def _classify_python_test_scope(
     return "skip", "未涉及代码或配置，跳过 Python 单测"
 
 
-def _run_single_python_test(root: Path, test_path: Path, timeout: int) -> tuple[str, int, str]:
-    env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "PYTHONUTF8": "1"}
+def _run_single_python_test(
+    root: Path,
+    test_path: Path,
+    timeout: int,
+    *,
+    use_run_all: bool = False,
+) -> tuple[str, int, str]:
+    env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    if use_run_all:
+        cmd = [sys.executable, str(root / "tests" / "run_all.py"), "--one", test_path.stem]
+    else:
+        cmd = [sys.executable, str(test_path)]
     try:
         proc = subprocess.run(
-            [sys.executable, str(test_path)],
+            cmd,
             cwd=root,
             env=env,
             capture_output=True,
@@ -516,16 +527,21 @@ def run_python_tests(
         )
         return 0
 
+    use_run_all = mode == "full" and (tests_dir / "run_all.py").is_file()
     if mode == "ci_only":
         to_run = [tests_dir / name for name in CI_CONTRACT_TESTS if (tests_dir / name).is_file()]
-        skipped_count = 0
+        static_skipped_count = 0
     else:
-        all_files = sorted(tests_dir.glob("test_*.py"))
+        # 排除手动聚合入口 test_packs.py 与 tests/run_all.py 保持一致
+        all_files = [
+            p for p in sorted(tests_dir.glob("test_*.py"))
+            if p.name not in CI_EXCLUDED_AGGREGATE_TESTS
+        ]
         to_run = [p for p in all_files if p.name not in CI_SKIPPED_TESTS]
-        skipped_count = len(all_files) - len(to_run)
+        static_skipped_count = len(all_files) - len(to_run)
 
     if not to_run:
-        summary = f"0 项测试运行（{skipped_count} 跳过）"
+        summary = f"0 项测试运行（{static_skipped_count} 跳过）"
         print(f"OK: {summary}")
         _write_python_test_report(
             report_json,
@@ -537,15 +553,21 @@ def run_python_tests(
         return 0
 
     passed: list[str] = []
+    runtime_skipped: list[str] = []
     failed: list[tuple[str, int, str]] = []
     by_name = {p.name: p for p in to_run}
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = {pool.submit(_run_single_python_test, root, path, timeout): path.name for path in to_run}
+        futures = {
+            pool.submit(_run_single_python_test, root, path, timeout, use_run_all=use_run_all): path.name
+            for path in to_run
+        }
         for future in as_completed(futures):
             name, rc, output = future.result()
             if rc == 0:
                 passed.append(name)
+            elif rc == TEST_SKIP_CODE:
+                runtime_skipped.append(name)
             else:
                 failed.append((name, rc, output))
 
@@ -554,20 +576,28 @@ def run_python_tests(
     if failed and workers > 1 and len(failed) <= 5:
         still_failed: list[tuple[str, int, str]] = []
         for name, _rc, _out in sorted(failed):
-            r_name, r_rc, r_out = _run_single_python_test(root, by_name[name], timeout)
+            r_name, r_rc, r_out = _run_single_python_test(root, by_name[name], timeout, use_run_all=use_run_all)
             if r_rc == 0:
                 retried_passed.append(r_name)
                 passed.append(r_name)
                 print(f"::warning title=并发抖动复跑通过::{r_name} 在并发阶段失败，但串行无竞争复跑 1 次通过。")
+            elif r_rc == TEST_SKIP_CODE:
+                runtime_skipped.append(r_name)
+                print(f"::warning title=并发抖动复跑跳过::{r_name} 在并发阶段失败，但串行无竞争复跑返回跳过（exit {TEST_SKIP_CODE}）。")
             else:
                 still_failed.append((r_name, r_rc, r_out))
         failed = still_failed
 
+    total_skipped = static_skipped_count + len(runtime_skipped)
+    if runtime_skipped:
+        print(f"Runtime skipped ({len(runtime_skipped)}): {', '.join(sorted(runtime_skipped))}")
+
     retry_note = f"（含 {len(retried_passed)} 项串行复跑通过）" if retried_passed else ""
     if mode == "ci_only":
-        summary = f"仅运行 CI 契约测试：{len(passed)} 通过{retry_note}，{len(failed)} 失败"
+        skip_part = f"，{total_skipped} 跳过" if total_skipped else ""
+        summary = f"仅运行 CI 契约测试：{len(passed)} 通过{retry_note}{skip_part}，{len(failed)} 失败"
     else:
-        summary = f"{len(passed)} 通过{retry_note}，{skipped_count} 跳过，{len(failed)} 失败"
+        summary = f"{len(passed)} 通过{retry_note}，{total_skipped} 跳过，{len(failed)} 失败"
     print(f"Python tests summary: {summary}")
 
     details: list[str] = []
@@ -963,15 +993,19 @@ def should_auto_review(
     event_action: str,
     label_name: str | None = None,
 ) -> tuple[bool, str]:
-    """判断 PR 是否允许自动触发 Claude 审查。"""
-    if event_action == "labeled" and label_name != "ai-review":
-        return False, f"忽略非 ai-review 标签事件（{label_name or ''}）"
-    assoc = (author_association or "").strip().upper()
-    if assoc in TRUSTED_ASSOCIATIONS:
-        return True, f"信任作者关联（{assoc}）"
-    if "ai-review" in labels:
-        return True, "PR 已带 ai-review 标签"
-    return False, "首次外部贡献者 PR 需维护者添加 ai-review 标签或手动触发后再审查"
+    """判断 PR 是否允许触发 Claude 审查（仅 ai-review 打标事件或批量扫描已打标 PR 放行）。"""
+    _ = author_association
+    if event_action == "labeled":
+        if label_name != "ai-review":
+            return False, f"忽略非 ai-review 标签事件（{label_name or ''}）"
+        if "ai-review" not in labels:
+            return False, "PR 当前未带 ai-review 标签"
+        return True, "维护者已添加 ai-review 标签"
+    if event_action == "batch":
+        if "ai-review" in labels:
+            return True, "PR 已带 ai-review 标签"
+        return False, "未带 ai-review 标签的 PR 在批量审查中跳过"
+    return False, f"已关闭非打标自动审查（{event_action or 'unknown'}），需维护者添加 ai-review 标签或手动触发"
 
 
 def _build_parser() -> argparse.ArgumentParser:

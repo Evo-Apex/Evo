@@ -24,8 +24,9 @@
 {% endmacro %}
 
 {% macro delete_form(c, next) %}
-<form method="post" action="{{ url_for('seasons.delete', stat_id=c.id) }}"
-      onsubmit='return confirm({{ ("确定删除“" ~ c.title ~ "”吗？删除后无法恢复（可以再录一次）。") | tojson }})'>
+<form method="post" action="{{ url_for('seasons.delete', stat_id=c.id) }}" data-busy="正在删除…"
+      data-evo-confirm="{{ '确定删除“' ~ c.title ~ '”吗？删除后无法恢复（可以再录一次）。' }}"
+      data-evo-confirm-title="删除历史赛季" data-evo-confirm-ok="删除" data-evo-confirm-danger="1">
   <input type="hidden" name="token" value="{{ token }}">
   <input type="hidden" name="next" value="{{ next }}">
   <button type="submit" class="btn">删除</button>
@@ -50,7 +51,7 @@
 <section class="season-section" id="pending" aria-labelledby="h-pending">
   <div class="card-head">
     <h2 id="h-pending">待核对 <span class="num muted">{{ pending | length }}</span></h2>
-    <form method="post" action="{{ url_for('seasons.save_clean') }}">
+    <form method="post" action="{{ url_for('seasons.save_clean') }}" data-busy="正在保存…">
       <input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="next" value="{{ here }}">
       <button type="submit" class="btn btn-primary" {{ 'disabled' if not clean }}>保存全部没问题的（{{ clean }} 项）</button>
@@ -158,4 +159,64 @@
 
 {% block scripts %}
 {{ import_script() }}
+<script>
+  // 提交前复刻后端 _form_values 规则 单格格式错误时原地拦截避免丢失其余已改数值
+  (function () {
+    var INT_RE = /^\d+$/;
+    var DEC_RE = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+    var NEG_RE = /^-\s*(?:\d+(?:\.\d*)?|\.\d+)$/;
+    function labelOf(input) {
+      var box = input.closest(".field");
+      var el = box && box.querySelector(".label");
+      if (!el) return input.name || "该项";
+      var first = el.firstChild && el.firstChild.nodeType === 3 ? el.firstChild.textContent : el.textContent;
+      return (first || input.name || "该项").trim();
+    }
+    function clearClientError(input) {
+      input.setCustomValidity("");
+      if (!input.dataset.clientInvalid) return;
+      delete input.dataset.clientInvalid;
+      // 保留后端交叉核对的黄框与无障碍提示 仅清除前端格式校验加上的状态
+      if (!input.hasAttribute("aria-describedby")) {
+        input.classList.remove("warn");
+        input.removeAttribute("aria-invalid");
+      }
+    }
+    function checkInput(input) {
+      var text = input.value.trim().replace(/[,，]/g, "");
+      if (!text) return "";
+      var decimal = input.getAttribute("inputmode") === "decimal";
+      var label = labelOf(input);
+      if (NEG_RE.test(text)) return "「" + label + "」不能是负数";
+      if (decimal ? !DEC_RE.test(text) : !INT_RE.test(text)) {
+        return decimal ? "「" + label + "」要填非负数字（如 537.71）" : "「" + label + "」要填非负整数（如 315）";
+      }
+      return "";
+    }
+    document.querySelectorAll("form.season-grid").forEach(function (form) {
+      form.addEventListener("input", function (e) {
+        if (e.target && e.target.matches('input[type="text"]')) clearClientError(e.target);
+      });
+      form.addEventListener("submit", function (e) {
+        var firstBad = null;
+        form.querySelectorAll('input[type="text"]').forEach(function (input) {
+          var problem = checkInput(input);
+          if (!problem) {
+            clearClientError(input);
+            return;
+          }
+          input.dataset.clientInvalid = "1";
+          input.classList.add("warn");
+          input.setAttribute("aria-invalid", "true");
+          input.setCustomValidity(problem);
+          if (!firstBad) firstBad = input;
+        });
+        if (firstBad) {
+          e.preventDefault();
+          firstBad.reportValidity();
+        }
+      });
+    });
+  })();
+</script>
 {% endblock %}

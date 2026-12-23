@@ -64,7 +64,9 @@
 {% include "_side.html" %}
 {% endblock %}
 
-<main class="page{{ ' page-enter' if switch.enter }}">
+<script src="{{ url_for('static', filename='pjax_shell.js', v=asset_tag) }}"></script>
+<main class="page{{ ' page-enter' if switch.enter }}" data-activity-page="{{ activity_page or '' }}">
+<script>window.__evoBeginPageScope && window.__evoBeginPageScope();</script>
 {% block calibration_notices %}
 {% if cal_onboarding.should_show_onboarding or cal_onboarding.resolution_changed or cal_onboarding.prompt_pack_after_match %}
 {% include "_calibration_notices.html" %}
@@ -287,11 +289,8 @@
   </form>
 </section>
 {% endif %}
-{% for category, message in get_flashed_messages(with_categories=true) %}
-<div class="flash flash-{{ category }}" role="status">{{ message }}</div>
-{% endfor %}
-
 {% block content %}{% endblock %}
+<script>window.__evoEndPageScope && window.__evoEndPageScope();</script>
 </main>
 <script>
   // 侧边栏下面的「Evo 占用」（_usage.html）：点了在侧边栏右边展开（再点、点外面、Esc 收起）；每 2 秒问一次 /usage 换上新的数字，
@@ -346,9 +345,9 @@
 <script>
   (function () {
     var dialog = document.getElementById("partner-dialog");
-    // 总览页"关注我"那一栏、设置页鸣谢卡片里的"派圈助手"（data-partner-open）都弹这个窗口
-    document.querySelectorAll("[data-partner-open]").forEach(function (btn) {
-      btn.addEventListener("click", function () { dialog.showModal(); });
+    // 总览页"关注我"那一栏、设置页鸣谢卡片里的"派圈助手"（data-partner-open）走事件委托弹出窗口
+    document.addEventListener("click", function (e) {
+      if (e.target.closest && e.target.closest("[data-partner-open]")) dialog.showModal();
     });
     dialog.querySelector("[data-partner-close]").addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });  // 点弹窗外面（背景）
@@ -416,8 +415,296 @@
 </script>
 {% endif %}
 {% include "_notice_center.html" %}
+{# 全站统一的确认与提示弹窗 放在 main 外面避免进页动画 transform 影响定位 #}
+<dialog class="dialog evo-dialog" id="evo-dialog" aria-labelledby="evo-dialog-title" aria-describedby="evo-dialog-desc">
+  <div class="evo-dialog-body">
+    <h2 id="evo-dialog-title" tabindex="-1"></h2>
+    <p id="evo-dialog-desc" class="dialog-desc evo-dialog-desc"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="evo-dialog-cancel">取消</button>
+      <button type="button" class="btn btn-primary" id="evo-dialog-ok">确定</button>
+    </div>
+  </div>
+</dialog>
+<script>
+  // 全站统一确认与提示弹窗 串行队列防重入 全程 textContent 写入防 XSS
+  (function () {
+    var dialog = document.getElementById("evo-dialog");
+    if (!dialog) return;
+    var titleEl = document.getElementById("evo-dialog-title");
+    var descEl = document.getElementById("evo-dialog-desc");
+    var cancelBtn = document.getElementById("evo-dialog-cancel");
+    var okBtn = document.getElementById("evo-dialog-ok");
+    var queue = Promise.resolve();
+
+    function showDialog(mode, opts) {
+      return new Promise(function (resolve) {
+        var isAlert = mode === "alert";
+        var prevFocus = document.activeElement;
+        var settled = false;
+        titleEl.textContent = opts.title || (isAlert ? "提示" : "请确认");
+        var msg = opts.message == null ? "" : String(opts.message);
+        descEl.textContent = msg;
+        descEl.hidden = !msg;
+        okBtn.textContent = opts.confirmText || (isAlert ? "知道了" : "确定");
+        okBtn.className = opts.danger ? "btn btn-danger" : "btn btn-primary";
+        cancelBtn.textContent = opts.cancelText || "取消";
+        cancelBtn.hidden = isAlert;
+
+        function finish(value) {
+          if (settled) return;
+          settled = true;
+          okBtn.removeEventListener("click", onOk);
+          cancelBtn.removeEventListener("click", onCancel);
+          dialog.removeEventListener("click", onBackdrop);
+          dialog.removeEventListener("close", onClose);
+          if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+            prevFocus.focus();
+          }
+          resolve(isAlert ? undefined : Boolean(value));
+        }
+        function onOk() { dialog.close("ok"); }
+        function onCancel() { dialog.close(""); }
+        function onBackdrop(e) {
+          if (e.target !== dialog) return;
+          var r = dialog.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+            dialog.close("");
+          }
+        }
+        function onClose() { finish(dialog.returnValue === "ok"); }
+
+        okBtn.addEventListener("click", onOk);
+        cancelBtn.addEventListener("click", onCancel);
+        dialog.addEventListener("click", onBackdrop);
+        dialog.addEventListener("close", onClose);
+        dialog.returnValue = "";
+        dialog.showModal();
+        // 危险操作将初始焦点放到标题 避免误按回车直接确认
+        if (!isAlert && opts.danger) titleEl.focus();
+        else okBtn.focus();
+      });
+    }
+
+    function enqueue(mode, input) {
+      var opts = typeof input === "string" ? { message: input } : (input || {});
+      var run = function () { return showDialog(mode, opts); };
+      var next = queue.then(run, run);
+      queue = next.then(function () {}, function () {});
+      return next;
+    }
+
+    window.evoConfirm = function (options) { return enqueue("confirm", options); };
+    window.evoAlert = function (options) { return enqueue("alert", options); };
+
+    // 捕获阶段拦截声明式确认表单 取消时不触发冒泡阶段的按钮禁用与提交逻辑
+    document.addEventListener("submit", function (e) {
+      var form = e.target;
+      if (!form || form.tagName !== "FORM") return;
+      if (e.submitter && e.submitter.getAttribute && e.submitter.getAttribute("aria-busy") === "true") {
+        e.preventDefault();
+        return;
+      }
+      var msg = form.dataset.evoConfirm;
+      if (!msg && form.dataset.evoConfirmFrom) {
+        var src = document.getElementById(form.dataset.evoConfirmFrom);
+        msg = src && src.dataset.confirm;
+      }
+      if (!msg) return;
+      if (form.dataset.evoConfirmed === "1") {
+        delete form.dataset.evoConfirmed;
+        return;
+      }
+      e.preventDefault();
+      if (form.dataset.evoConfirming === "1") return;
+      form.dataset.evoConfirming = "1";
+      var submitter = e.submitter && e.submitter.isConnected && !e.submitter.disabled ? e.submitter : null;
+      window.evoConfirm({
+        title: form.dataset.evoConfirmTitle || "",
+        message: msg,
+        confirmText: form.dataset.evoConfirmOk || "",
+        cancelText: form.dataset.evoConfirmCancel || "",
+        danger: form.dataset.evoConfirmDanger === "1"
+      }).then(function (ok) {
+        delete form.dataset.evoConfirming;
+        if (!ok) return;
+        form.dataset.evoConfirmed = "1";
+        if (form.requestSubmit) form.requestSubmit(submitter || undefined);
+        else form.submit();
+      });
+    }, true);
+  })();
+</script>
 
 </div>
+{# 全站顶部浮动 Toast 栈 放在 main 与 wrap 外面避免进页动画 transform 影响 fixed 定位 服务端保留原 .flash 标记兼容无脚本降级与既有测试 #}
+<div id="evo-toasts" class="toast-stack" role="region" aria-label="操作提示">
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <div class="flash flash-{{ category }}" role="status">{{ message }}</div>
+  {% endfor %}
+</div>
+<script>
+  // 全站顶部浮动 Toast 栈 新提示插到栈顶并平滑下挤旧提示 成功信息 3s 错误 5s 从左往右填色倒计时 悬停或聚焦暂停
+  (function () {
+    var stack = document.getElementById("evo-toasts");
+    if (!stack) return;
+    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    var MAX_TOASTS = 5;
+
+    function normalizeKind(kind) {
+      return kind === "error" || kind === "info" ? kind : "ok";
+    }
+
+    function liveItems() {
+      return Array.prototype.filter.call(stack.children, function (el) {
+        return el.classList && el.classList.contains("flash") && !el.dataset.toastClosing;
+      });
+    }
+
+    function flipMove(items, beforeTops) {
+      if (reduce.matches) return;
+      items.forEach(function (el, idx) {
+        var prev = beforeTops[idx];
+        if (prev == null || !el.isConnected) return;
+        var dy = prev - el.getBoundingClientRect().top;
+        if (Math.abs(dy) >= 0.5 && el.animate) {
+          el.animate(
+            [{ transform: "translateY(" + dy + "px)" }, { transform: "translateY(0)" }],
+            { duration: 200, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+          );
+        }
+      });
+    }
+
+    function dismiss(el, restoreFocus) {
+      if (!el || el.dataset.toastClosing) return;
+      el.dataset.toastClosing = "1";
+      if (el._toastClear) el._toastClear();
+      function finish() {
+        if (!el.isConnected) return;
+        var wasFocused = el.contains(document.activeElement);
+        var siblings = liveItems();
+        var beforeTops = siblings.map(function (item) { return item.getBoundingClientRect().top; });
+        el.remove();
+        flipMove(siblings, beforeTops);
+        if (wasFocused) {
+          var nextBtn = stack.querySelector(".flash:not([data-toast-closing]) .toast-close");
+          if (nextBtn) nextBtn.focus();
+          else if (restoreFocus && restoreFocus.isConnected && typeof restoreFocus.focus === "function") restoreFocus.focus();
+        }
+      }
+      if (reduce.matches) {
+        finish();
+        return;
+      }
+      el.classList.add("toast-leaving");
+      var done = false;
+      function once() {
+        if (done) return;
+        done = true;
+        el.removeEventListener("animationend", onEnd);
+        finish();
+      }
+      function onEnd(e) {
+        if (e.target === el && e.animationName === "evo-toast-out") once();
+      }
+      el.addEventListener("animationend", onEnd);
+      setTimeout(once, 220);
+    }
+
+    function hydrate(el, kind, durationMs, opener) {
+      if (el.dataset.toastReady) return;
+      el.dataset.toastReady = "1";
+      var ms = Number(durationMs) > 0 ? Number(durationMs) : (kind === "error" ? 5000 : 3000);
+      el.style.setProperty("--toast-ms", ms + "ms");
+      if (!el.querySelector(".toast-text")) {
+        var body = document.createElement("span");
+        body.className = "toast-text";
+        while (el.firstChild) body.appendChild(el.firstChild);
+        el.appendChild(body);
+      }
+      var closeBtn = el.querySelector(".toast-close");
+      if (!closeBtn) {
+        closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "toast-close";
+        closeBtn.setAttribute("aria-label", "关闭提示");
+        closeBtn.textContent = "×";
+        el.appendChild(closeBtn);
+      }
+      var remaining = ms, startedAt = 0, timer = null, paused = false;
+      function clearTimer() {
+        clearTimeout(timer);
+        timer = null;
+      }
+      el._toastClear = clearTimer;
+      function arm() {
+        if (el.dataset.toastClosing) return;
+        clearTimer();
+        paused = false;
+        el.classList.remove("toast-paused");
+        startedAt = performance.now();
+        timer = setTimeout(function () { dismiss(el, opener); }, remaining);
+      }
+      function pause() {
+        if (el.dataset.toastClosing || paused) return;
+        paused = true;
+        clearTimer();
+        remaining = Math.max(0, remaining - (performance.now() - startedAt));
+        el.classList.add("toast-paused");
+      }
+      function resume() {
+        if (el.dataset.toastClosing || !paused) return;
+        if (el.matches(":hover, :focus-within")) return;
+        if (remaining <= 0) { dismiss(el, opener); return; }
+        arm();
+      }
+      closeBtn.addEventListener("click", function () { dismiss(el, opener); });
+      el.addEventListener("pointerenter", pause);
+      el.addEventListener("pointerleave", resume);
+      el.addEventListener("focusin", pause);
+      el.addEventListener("focusout", function () { setTimeout(resume, 0); });
+      el.classList.add("toast-armed");
+      if (el.matches(":hover, :focus-within")) {
+        paused = true;
+        el.classList.add("toast-paused");
+      } else {
+        arm();
+      }
+    }
+
+    window.evoToast = function (text, kind, opts) {
+      if (!text) return null;
+      var k = normalizeKind(kind);
+      var o = opts || {};
+      var opener = document.activeElement;
+      var existing = liveItems();
+      var beforeTops = existing.map(function (item) { return item.getBoundingClientRect().top; });
+      var el = document.createElement("div");
+      el.className = "flash flash-" + k;
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", k === "error" ? "assertive" : "polite");
+      var body = document.createElement("span");
+      body.className = "toast-text";
+      body.textContent = String(text);
+      el.appendChild(body);
+      stack.prepend(el);
+      flipMove(existing, beforeTops);
+      hydrate(el, k, o.duration, opener);
+      var current = liveItems();
+      while (current.length > MAX_TOASTS) {
+        dismiss(current.pop(), null);
+      }
+      return el;
+    };
+
+    Array.prototype.slice.call(stack.querySelectorAll(".flash")).forEach(function (el) {
+      var kind = el.classList.contains("flash-error") ? "error"
+        : (el.classList.contains("flash-info") ? "info" : "ok");
+      hydrate(el, kind, null, null);
+    });
+  })();
+</script>
 <script>
   // 主题选择："dark" / "light"（记住你的选择），或 "system"（跟随 Windows 的深浅色）
   window.evoTheme = function () {
@@ -501,6 +788,14 @@
     window.evoAutoCollapseSide = function () {
       return collapsed() ? Promise.resolve() : setCollapsed(true, null, true);
     };
+    window.__evoRestoreAutoSide = function () {
+      try {
+        if (!localStorage.getItem("evo-side-auto")) return;
+        localStorage.removeItem("evo-side-auto");
+        localStorage.removeItem("evo-side");
+      } catch (e) { return; }
+      if (collapsed()) setCollapsed(false).then(armAutoCollapse);
+    };
 
     // 只有图标的地方（收起时的每一项，和展开时标志右边的主题按钮）：鼠标指上去、用键盘移过去时在右边显示名字。
     // 一块 fixed 的提示放到那一项右边（挂在每一项上会被会滚动的侧边栏裁掉）；点了、移开、滚动时收起
@@ -512,7 +807,7 @@
       clearAutoCollapse();
       var poolOpen = document.getElementById("pool-open");
       if (!autoSeconds || collapsed() || document.hidden || side.matches(":hover") ||
-          (keyboardFocus && side.contains(document.activeElement)) ||
+          ((keyboardFocus || document.activeElement.matches(".pad-focus")) && side.contains(document.activeElement)) ||
           document.getElementById("usage-open").getAttribute("aria-expanded") === "true" ||
           (poolOpen && poolOpen.getAttribute("aria-expanded") === "true")) return;
       autoTimer = setTimeout(function () { hideTip(); setCollapsed(true); }, autoSeconds * 1000);
@@ -594,48 +889,71 @@
     try {
       var saved = JSON.parse(sessionStorage.getItem("evo-scroll") || "null");
       sessionStorage.removeItem("evo-scroll");
-      // 有提示消息（如"已保存"）时照旧从顶部看起，免得看不到提示
-      if (saved && saved[0] === spot(location.href) && !document.querySelector(".flash")) scroller.scrollTop = saved[1];
+      // 提示改为视口顶部浮动后不占文档流 不再因存在提示强行跳回页面顶部
+      if (saved && saved[0] === spot(location.href)) scroller.scrollTop = saved[1];
     } catch (e) {}
   })();
 
-  // 要等一会儿的按钮（检查更新、立即更新、安装并重新启动）：点下去先变灰、写"正在…"，免得以为没反应或点两次
-  document.querySelectorAll("form[data-busy]").forEach(function (form) {
-    form.addEventListener("submit", function (e) {
-      if (e.defaultPrevented) return;
-      var btn = form.querySelector("button[type=submit]");
-      btn.disabled = true;
-      btn.setAttribute("aria-busy", "true");
-      btn.textContent = form.dataset.busy;
-    });
+  // 要等一会儿的按钮（检查更新、删除、云同步等）冒泡阶段统一处理 避免抢在页面确认框前锁定
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!form || !form.matches || !form.matches("form[data-busy]")) return;
+    if (e.defaultPrevented) return;
+    var btn = e.submitter || form.querySelector("button[type=submit]");
+    if (!btn && form.id) {
+      var fid = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(form.id) : form.id.replace(/["\\]/g, "\\$&");
+      btn = document.querySelector('button[type=submit][form="' + fid + '"]');
+    }
+    if (!btn) return;
+    if (btn.name) {
+      var hidden = form.querySelector("input[type=hidden][data-busy-submitter]");
+      if (!hidden) {
+        hidden = document.createElement("input");
+        hidden.type = "hidden";
+        hidden.setAttribute("data-busy-submitter", "1");
+        form.appendChild(hidden);
+      }
+      hidden.name = btn.name;
+      hidden.value = btn.value || "";
+    }
+    if (!btn.hasAttribute("data-busy-orig")) btn.setAttribute("data-busy-orig", btn.textContent);
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    if (form.dataset.busy) btn.textContent = form.dataset.busy;
   });
 
-  // 刷新按钮（_page_refresh.html）：重新打开这一页（网址不变，筛选留着；滚动位置由上面的同页滚动记忆还回去）。
-  // Evo 窗口没有浏览器的转圈，点下去图标先转起来（aria-busy），转着时再点不算
-  document.querySelectorAll("[data-page-refresh]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      if (btn.getAttribute("aria-busy") === "true") return;
-      btn.setAttribute("aria-busy", "true");
-      location.reload();
-    });
+  // 刷新按钮 走事件委托保证切页替换内容后依然生效
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-page-refresh]");
+    if (!btn || btn.getAttribute("aria-busy") === "true") return;
+    btn.setAttribute("aria-busy", "true");
+    location.reload();
   });
   window.addEventListener("pageshow", function () {  // 从后退缓存里回来的页面不该还在转
     document.querySelectorAll("[data-page-refresh][aria-busy]").forEach(function (btn) { btn.removeAttribute("aria-busy"); });
+    document.querySelectorAll("[data-busy-orig]").forEach(function (btn) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.textContent = btn.getAttribute("data-busy-orig");
+      btn.removeAttribute("data-busy-orig");
+    });
+    document.querySelectorAll("input[type=hidden][data-busy-submitter]").forEach(function (el) { el.remove(); });
   });
 
-  // 数据页可以点整张卡片或地图行，键盘和读屏软件用里面的链接
-  document.querySelectorAll(".peek-more, .map-match-link").forEach(function (link) {
-    link.closest(".peek-card, tr").addEventListener("click", function (e) {
-      if (!e.target.closest("a")) link.click();
-    });
+  // 数据页可以点整张卡片或地图行 走事件委托兼容切页替换
+  document.addEventListener("click", function (e) {
+    var row = e.target.closest && e.target.closest(".peek-card, tr");
+    if (!row || (e.target.closest && e.target.closest("a"))) return;
+    var link = row.querySelector(".peek-more, .map-match-link");
+    if (link) link.click();
   });
 
-  // 安装并重新启动：先让窗口告诉 Windows"允许接下来打开的程序到最前面"，装好后新窗口才不会被别的程序挡住（app_window.py）
-  document.querySelectorAll("form[data-allow-foreground]").forEach(function (form) {
-    form.addEventListener("submit", function () {
-      var api = window.pywebview && window.pywebview.api;
-      if (api && api.allow_foreground) api.allow_foreground();
-    });
+  // 安装并重新启动 走事件委托通知窗口允许新程序到最前面
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!form || !form.matches || !form.matches("form[data-allow-foreground]")) return;
+    var api = window.pywebview && window.pywebview.api;
+    if (api && api.allow_foreground) api.allow_foreground();
   });
 
   // 一键更新正在下载 / 解压（或已下载好但因 Apex 运行暂时不能装）：定时问进度；阶段、版本或拦住状态变了就重新打开这一页
@@ -715,33 +1033,33 @@
     setTimeout(tick, 500);
   })();
 
-  // 设置页"更改数据位置"和"录像目录"的"浏览…"：优先调 Evo 窗口原生对话框，独立应用窗/浏览器下走本机受口令保护的接口
-  document.querySelectorAll("[data-pick-folder]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var form = btn.closest("form"), input = form && form.querySelector("input[name=folder]");
-      if (!form || !input) return;
-      var api = window.pywebview && window.pywebview.api;
-      function apply(folder) {
-        if (!folder) return;
-        input.value = folder;
-        form.requestSubmit();
-      }
-      if (api && api.pick_folder) {
-        api.pick_folder(input.value).then(apply);
-        return;
-      }
-      btn.disabled = true;
-      var body = new FormData();
-      body.append("token", {{ token|tojson }});
-      body.append("start", input.value || "");
-      fetch({{ url_for('data.pick_folder_dialog')|tojson }}, {
-        method: "POST", body: body, headers: { "X-Evo-Fetch": "1" }
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (d) { if (d && d.ok) apply(d.folder); })
-        .catch(function () {})
-        .finally(function () { btn.disabled = false; });
-    });
+  // 浏览文件夹 走事件委托兼容切页替换
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-pick-folder]");
+    if (!btn) return;
+    var form = btn.closest("form"), input = form && form.querySelector("input[name=folder]");
+    if (!form || !input) return;
+    var api = window.pywebview && window.pywebview.api;
+    function apply(folder) {
+      if (!folder) return;
+      input.value = folder;
+      form.requestSubmit();
+    }
+    if (api && api.pick_folder) {
+      api.pick_folder(input.value).then(apply);
+      return;
+    }
+    btn.disabled = true;
+    var body = new FormData();
+    body.append("token", {{ token|tojson }});
+    body.append("start", input.value || "");
+    fetch({{ url_for('data.pick_folder_dialog')|tojson }}, {
+      method: "POST", body: body, headers: { "X-Evo-Fetch": "1" }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.ok) apply(d.folder); })
+      .catch(function () {})
+      .finally(function () { btn.disabled = false; });
   });
 </script>
 {% if activity_page %}
@@ -759,7 +1077,7 @@
       sessionStorage.setItem("evo-act-page", page);
     } catch (e) {}
     var spent = 0, since = null, jumps = {}, promos = {};
-    function active() { return document.visibilityState === "visible" && document.hasFocus(); }
+    function active() { return !!page && document.visibilityState === "visible" && document.hasFocus(); }
     function tick() {
       var now = Date.now();
       if (since !== null) spent += now - since;
@@ -767,6 +1085,7 @@
     }
     function flush(leaving) {
       tick();
+      if (!page) { spent = 0; jumps = {}; promos = {}; return; }
       var seconds = Math.floor(spent / 1000), live = window.evoLiveSeconds ? window.evoLiveSeconds() : null;
       var hasJump = Object.keys(jumps).length > 0, hasPromo = Object.keys(promos).length > 0;
       if (!seconds && !opened && !live && !hasJump && !hasPromo) return;
@@ -791,6 +1110,22 @@
     window.addEventListener("pagehide", function () { flush(true); });
     setInterval(function () { flush(false); }, 60000);
     tick();
+    window.__evoSetActivityPage = function (nextPage) {
+      flush(true);
+      page = nextPage || "";
+      spent = 0;
+      since = null;
+      jumps = {};
+      promos = {};
+      opened = false;
+      if (!page) return;
+      opened = true;
+      try {
+        opened = sessionStorage.getItem("evo-act-page") !== page;
+        sessionStorage.setItem("evo-act-page", page);
+      } catch (e) {}
+      tick();
+    };
     window.evoActivity = {
       jump: function (platform) { jumps[platform] = (jumps[platform] || 0) + 1; },
       promo: function (id, at) {  // 编号是清单里写的（如 "constructor" 也合写法），不借用对象自带的属性
@@ -816,23 +1151,35 @@
     {% if promo_auto() %}setTimeout(function () { post({{ url_for('promo.refresh')|tojson }}); }, 3000);{% endif %}
     var FIRST = { side: 0, card: 2 };
     function count(id, at) { if (window.evoActivity && window.evoActivity.promo) window.evoActivity.promo(id, at); }
-    document.querySelectorAll("[data-promo]").forEach(function (box) {
-      var id = box.dataset.promo, at = FIRST[box.dataset.promoSlot];
-      if (at === undefined) return;
-      if (box.getClientRects().length) count(id, at);
-      box.querySelectorAll("[data-promo-link]").forEach(function (link) {
-        link.addEventListener("click", function () { count(id, at + 1); });
+    function syncPromos(scope) {
+      (scope || document).querySelectorAll("[data-promo]").forEach(function (box) {
+        var id = box.dataset.promo, at = FIRST[box.dataset.promoSlot];
+        if (at !== undefined && box.getClientRects().length) count(id, at);
       });
-      var x = box.querySelector("[data-promo-close]");
-      if (x) x.addEventListener("click", function () {
-        count(id, 4);
+    }
+    window.__evoSyncPromos = syncPromos;
+    syncPromos(document);
+    document.addEventListener("click", function (e) {
+      var link = e.target.closest && e.target.closest("[data-promo-link]");
+      if (link) {
+        var lb = link.closest("[data-promo]");
+        var lat = lb && FIRST[lb.dataset.promoSlot];
+        if (lat !== undefined) count(lb.dataset.promo, lat + 1);
+      }
+      var x = e.target.closest && e.target.closest("[data-promo-close]");
+      if (x) {
+        var xb = x.closest("[data-promo]");
+        if (!xb) return;
+        var id = xb.dataset.promo, xat = FIRST[xb.dataset.promoSlot];
+        if (xat !== undefined) count(id, 4);
         post({{ url_for('promo.close')|tojson }}, { id: id });
-        box.remove();
-      });
+        xb.remove();
+      }
     });
   })();
 </script>
 {% if in_app %}
+<script defer src="{{ url_for('static', filename='gamepad.js') }}"></script>
 <script>
   // Evo 窗口的标题栏按钮、拖动、改大小：交给 app_window.py 里的 WindowApi
   (function () {
@@ -872,6 +1219,10 @@
   })();
 </script>
 {% endif %}
+<div id="evo-page-tail">
+<script>window.__evoBeginPageScope && window.__evoBeginPageScope();</script>
 {% block scripts %}{% endblock %}
+<script>window.__evoEndPageScope && window.__evoEndPageScope();</script>
+</div>
 </body>
 </html>

@@ -80,6 +80,7 @@ Evo/
   python -m pip install -r requirements-dev.txt
   ```
   `code/` 内模块之间采用同目录直接 `import`（运行时以 `code/` 或通过 `tests/fake_game.py` 加入 `sys.path`）。
+- **提交前本地门禁（pre-commit）**：安装完 `requirements-dev.txt` 后，可在仓库根目录执行一次 `pre-commit install` 启用本地提交前钩子（仅对暂存 Python 改动运行 `ruff` 检查，并复用 `.github/scripts/ci_checks.py` 校验 `code/` 隔离与供应链规则，不被存量无关文件阻断）；其中 `ruff` 钩子使用 `language: system`，需在已安装开发依赖并激活 `.venv` 的环境中运行；也可手动运行 `pre-commit run --files <文件>` 单独校验指定文件。
 - **编辑器**：仓库根目录有 [.editorconfig](.editorconfig)（UTF-8、Python 4 格缩进、网页和配置 2 格），VS Code 装 EditorConfig 扩展即可自动套用。
 - **服务端**：**Node.js >= 24**（使用内置 `node:sqlite`，零第三方 npm 依赖）。
 
@@ -139,7 +140,7 @@ node server/team/test.mjs
    - 一个 PR 尽量聚焦一件逻辑改动，不要把无关格式化、重构或本地临时文件混入同一提交。
 5. **AI 辅助贡献规范**：
    - 允许借助 AI 工具辅助编写代码或排查问题，但提交者本人应对 PR 负全责：请人工逐行核对全部 diff，确保没有虚构符号、未验证的假设或冗余改动，并在 PR 模板中如实记录真实执行过的命令与输出。
-6. **自动审查**：PR 打开或有新提交后，会有 Claude 自动审查留一条「🤖 Claude 自动审查」评论和几条行内评论（草稿 PR 不审）。它只是参考，可以照着改，也可以在评论里说明为什么不改；合不合并由维护者决定。
+6. **按需 Claude 审查**：普通开 PR 与后续推送默认不自动触发 Claude 审查；仅当维护者为非草稿 PR 添加 `ai-review` 标签或在 Actions 页手动触发时，才会运行并留下「🤖 Claude 自动审查」总结评论与行内建议。它只是参考，可以照着改，也可以在评论里说明为什么不改；合不合并由维护者决定。
 
 ---
 
@@ -152,6 +153,7 @@ node server/team/test.mjs
 | `bug` | 程序出错、崩溃、战绩记错或没记（「问题反馈」表单自动加） |
 | `enhancement` | 新功能、改进建议（「功能建议」表单自动加） |
 | `waiting-screenshots` | 识别适配在等玩家补完整、未裁剪的截图（维护者手动加；没有真实截图不改识别规则） |
+| `ai-review` | 维护者手动添加后触发一次该 PR 的 Claude 审查（未打标 PR 不自动审查） |
 
 仓库里原有的 `documentation`、`duplicate`、`good first issue`、`help wanted`、`wontfix` 等照常可用。
 

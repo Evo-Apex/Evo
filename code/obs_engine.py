@@ -63,6 +63,7 @@ LOCK_SECONDS = 60  # 等别的进程用完 OBS 的设置文件最多等多久
 CALM_SECONDS = 8  # 启动内置 OBS 以后这么久里看着它：别在任务栏上闪、别抢游戏的前台（calm_obs_windows，反馈版 #26）
 CALM_STEP = 0.05
 LEFTOVER_SUFFIX = "_未完成"  # Evo 崩了、OBS 录到一半的文件转成 MP4 时名字后面加的（和 Evo 自己录时拼回来的一样）
+HANDLED_MARKER_SUFFIX = ".done"  # 已入库或已丢弃但删除失败的原文件墓碑后缀 防止下次被 recover_leftovers 复活
 # OBS 的 N 卡插件编译用的 NVENC 版本 → 要的最低驱动（NVIDIA 的 Video Codec SDK 说明）。OBS 33.0.1 是 13.0：驱动 570 以上
 # （2026-11-30 查的；Evo 自己的精简版 ffmpeg 当初特意用 12.1 的头文件，531.61 就行）
 NVENC_MIN_DRIVER = {"13.0": "570.0", "12.2": "551.76", "12.1": "531.61", "12.0": "522.25"}
@@ -610,18 +611,53 @@ def _guid(text):
     return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
-def playback_devices():
+_DEVICE_CACHE_LOCK = threading.Lock()
+_DEVICE_CACHE = {}
+_DEVICE_CACHE_TTL = 30.0
+
+
+def clear_device_cache():
+    """清空音频设备枚举缓存，供热插拔刷新或测试使用。"""
+    with _DEVICE_CACHE_LOCK:
+        _DEVICE_CACHE.clear()
+
+
+def peek_audio_devices(flow, role):
+    """仅读取未过期的音频设备内存缓存，冷态返回 None，不触发 COM 枚举。"""
+    now = time.monotonic()
+    with _DEVICE_CACHE_LOCK:
+        entry = _DEVICE_CACHE.get((flow, role))
+        if entry is not None and (now - entry[0]) < _DEVICE_CACHE_TTL:
+            return [dict(d) for d in entry[1]]
+    return None
+
+
+def _cached_audio_devices(flow, role, fresh=False):
+    # 测试替换 _audio_devices 时绕过缓存 保持实时可见
+    if _audio_devices is not _REAL_AUDIO_DEVICES:
+        return _audio_devices(flow, role)
+    if not fresh:
+        cached = peek_audio_devices(flow, role)
+        if cached is not None:
+            return cached
+    found = _audio_devices(flow, role)
+    with _DEVICE_CACHE_LOCK:
+        _DEVICE_CACHE[(flow, role)] = (time.monotonic(), tuple(dict(d) for d in found))
+    return found
+
+
+def playback_devices(fresh=False):
     """正在用的播放设备 [{"id": 设备 ID（OBS 的 wasapi_output_capture 的 device_id 就是它）, "name": 名字,
     "default": 是不是 Windows 默认的}]，按 Windows 列的顺序。只读 Windows 的音频设备列表（MMDevice 接口），不录、不改；
     设置页列给玩家选、开录时核对选的还在不在（2026-12-02）。只在本机用，不进匿名统计。出错返回 []（或读到的那几个）。"""
-    return _audio_devices(0, 0)  # eRender；OBS 录默认播放设备用 eConsole（Windows 声音设置里的"默认设备"）
+    return _cached_audio_devices(0, 0, fresh=fresh)
 
 
-def microphones():
+def microphones(fresh=False):
     """正在用的麦克风，和 playback_devices 一样（id 就是 OBS 的 wasapi_input_capture 的 device_id；反馈版 #19，2026-12-05）。
     "default" 是 Windows 的"默认通信设备"：OBS 的 device_id "default" 录麦克风时用的是它（OBS 33.0.1 源码
     plugins/win-wasapi/win-wasapi.cpp：输入用 eCommunications、输出用 eConsole），设置页写"现在是：…"要和 OBS 真录的对上。"""
-    return _audio_devices(1, 2)  # eCapture、eCommunications
+    return _cached_audio_devices(1, 2, fresh=fresh)
 
 
 def _audio_devices(flow, role):
@@ -664,6 +700,9 @@ def _audio_devices(flow, role):
         if hr in (0, 1):  # S_OK、S_FALSE：这一次初始化了，要配一次
             ole32.CoUninitialize()
     return out
+
+
+_REAL_AUDIO_DEVICES = _audio_devices
 
 
 def _device_id(ole32, device):
@@ -1936,8 +1975,24 @@ class EmbeddedRecording(obs_control.ObsRecording):
             return self.lost_reason
         return None
 
+    def _on_source_unlink_failed(self, source, err):
+        """内置 OBS 原文件重试删除仍失败时写入 .done 墓碑，仅限 _recording_obs 内部文件。"""
+        target = Path(source)
+        try:
+            in_rec_dir = target.parent == self.rec_dir or target.parent.resolve() == self.rec_dir.resolve()
+        except OSError:
+            in_rec_dir = target.parent == self.rec_dir
+        if in_rec_dir:
+            reason = str(err.strerror or err) if err is not None else ""
+            _mark_source_handled(target, reason=reason, log=self.log)
+
     def _newest_file(self):
-        files = [p for p in self.rec_dir.glob("*") if p.is_file()] if self.rec_dir.exists() else []
+        if not self.rec_dir.exists():
+            return None
+        files = [
+            p for p in self.rec_dir.glob("*")
+            if p.is_file() and not _is_handled_marker(p) and not _handled_marker(p).exists()
+        ]
         return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
     def _stop(self):
@@ -2199,23 +2254,85 @@ class RecordingCheck(threading.Thread):
 
 # ---------- Evo 崩了以后 ----------
 
+def _handled_marker(source):
+    """返回原文件对应的已处理墓碑路径（<source.name>.done）。"""
+    target = Path(source)
+    return target.with_name(target.name + HANDLED_MARKER_SUFFIX)
+
+
+def _is_handled_marker(path):
+    """判断路径是否为 .done 已处理墓碑标记。"""
+    return Path(path).name.endswith(HANDLED_MARKER_SUFFIX)
+
+
+def _mark_source_handled(source, reason="", log=None):
+    """为删除失败的内置 OBS 原文件写入 .done 墓碑，不持 config_lock，写入失败仅记日志。"""
+    target = Path(source)
+    marker = _handled_marker(target)
+    payload = json.dumps(
+        {
+            "handled_at": datetime.now().isoformat(timespec="seconds"),
+            "source": target.name,
+            "reason": str(reason or ""),
+        },
+        ensure_ascii=False,
+    )
+    try:
+        marker.write_text(payload, encoding="utf-8")
+        return marker
+    except OSError as e:
+        if log is not None:
+            log(f"录像：写入原文件已处理标记失败（{e.strerror or e}），还在 {marker}")
+        return None
+
+
 def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
     """Evo 崩了、被结束时内置 OBS 录到一半的文件（录像文件夹里的 _recording_obs）：转成 MP4 放进月份文件夹
     （名字照开始的时刻、后面加"_未完成"，旁边一个只有基本信息的 .json，没有事件），转好了删掉原文件；空文件直接删掉。
+    已带 .done 墓碑的源文件跳过转封装并在锁释放后清理，孤立的 .done 标记顺手回收。
     记录程序第一次开录以后在后台做一次：before 是这一局开录前的时刻（time.time），这以后还在写的（就是这一局）不动。
     返回转好的 MP4。"""
     folder = Path(out_dir) / TEMP_DIR_NAME
     done = []
     for source in sorted(folder.glob("*")) if folder.exists() else []:
-        if not source.is_file() or (before is not None and source.stat().st_mtime >= before):
+        if not source.is_file():
             continue
-        if source.stat().st_size == 0:
-            source.unlink(missing_ok=True)
+        if _is_handled_marker(source):
+            origin = source.with_name(source.name.removesuffix(HANDLED_MARKER_SUFFIX))
+            if not origin.exists():
+                try:
+                    source.unlink(missing_ok=True)
+                except OSError as e:
+                    log(f"录像：孤立残留标记删不掉（{e.strerror or e}），还在 {source}")
+            continue
+        try:
+            stat = source.stat()
+        except OSError:
+            continue
+        if before is not None and stat.st_mtime >= before:
+            continue
+        marker = _handled_marker(source)
+        if marker.exists():
+            removed, err = obs_control.unlink_with_retry(source)
+            if removed:
+                try:
+                    marker.unlink(missing_ok=True)
+                except OSError as e:
+                    log(f"录像：残留标记删不掉（{e.strerror or e}），还在 {marker}")
+            else:
+                # 此处有意为之 原文件仍被占用时保留墓碑 确保后续会话继续跳过不复活
+                log(f"录像：已处理的原文件仍删不掉（{err.strerror or err}），保留标记继续跳过 {source}")
+            continue
+        if stat.st_size == 0:
+            try:
+                source.unlink(missing_ok=True)
+            except OSError as e:
+                log(f"录像：空的残留文件删不掉（{e.strerror or e}），还在 {source}")
             continue
         try:
             started = datetime.strptime(source.stem, "%Y-%m-%d %H-%M-%S")
         except ValueError:
-            started = datetime.fromtimestamp(source.stat().st_mtime)
+            started = datetime.fromtimestamp(stat.st_mtime)
         month = Path(out_dir) / started.strftime("%Y-%m")
         month.mkdir(parents=True, exist_ok=True)
         out = month / f"{started:%Y-%m-%d_%H%M%S}{LEFTOVER_SUFFIX}.mp4"
@@ -2231,7 +2348,10 @@ def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
                 "options": {"engine": "obs"}, "obs": {"embedded": True, "file": source.name, "unfinished": True}}
         recorder.write_sidecar(out, meta)
         recorder.make_thumbnail(ffmpeg, out, min(5.0, duration / 2))
-        source.unlink(missing_ok=True)
+        removed, unlink_err = obs_control.unlink_with_retry(source)
+        if not removed:
+            log(f"录像：恢复后的原文件删不掉（{unlink_err.strerror or unlink_err}），还在 {source}")
+            _mark_source_handled(source, reason=str(unlink_err.strerror or unlink_err), log=log)
         log(f"录像：上次没录完的拼好了 {out}（{duration:.0f} 秒）")
         done.append(out)
     return done
