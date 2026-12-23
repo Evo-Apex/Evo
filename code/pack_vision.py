@@ -9,6 +9,7 @@ import numpy as np
 
 import layout
 from pack_heirloom import has_heirloom
+from pack_icons import PackIconMatcher, _resolve_rules
 from pack_ocr import (
     UNKNOWN as UNKNOWN,
     Button as Button,
@@ -99,6 +100,12 @@ def _scaled_box(frame, bounds, x, y, sx, sy):
     return x0, y0, x1 - x0, y1 - y0
 
 
+def _icon_fields(icon):
+    if icon is None:
+        return {}
+    return dict(icon_pack_type=icon.pack_group, icon_pity=icon.counts_toward_pity, icon_ambiguous=icon.ambiguous)
+
+
 def is_pack_calibration_frame(detected, rois):
     """检查页面及校准所需的开箱证据是否齐备。"""
     return (detected.page in ("batch", "single") or
@@ -109,7 +116,7 @@ def is_pack_calibration_frame(detected, rois):
 class PackScreenDetector:
     """先比画面锚点，再用 OCR 核对标题、按钮和包名。"""
 
-    def __init__(self, engine=None, *, roi_resolver=None, auto_calibrator=None):
+    def __init__(self, engine=None, *, roi_resolver=None, auto_calibrator=None, icon_matcher=None):
         self.cfg = load_packs_config()
         width, height = self.cfg["fingerprint"]["size"]
         self.templates = {
@@ -128,7 +135,11 @@ class PackScreenDetector:
         self._last_single_label = None
         self._last_single_anchor = None
         self._last_frame_size = None
+        self.icon_matcher = icon_matcher or PackIconMatcher()
         self.generic_pack_labels = {compact_text(label) for label in self.cfg.get("generic_pack_labels", ())}
+
+    def _needs_icon(self, label):
+        return not label or compact_text(label) in self.generic_pack_labels or match_pack_label(label) is None
 
     def _single_anchor(self, frame, anchor):
         if anchor is not None:
@@ -136,6 +147,43 @@ class PackScreenDetector:
         height, width = frame.shape[:2]
         ref_width, ref_height = self.cfg["reference"]
         return _scaled_box(frame, self.cfg["anchors"]["single"], 0, 0, width / ref_width, height / ref_height)
+
+    def _single_icon(self, frame, anchor, label):
+        rules = self.cfg.get("icon_fallback")
+        if not isinstance(rules, dict) or not rules.get("enabled") or not self._needs_icon(label):
+            return None
+        rules = _resolve_rules(rules)
+        if rules is None:
+            return None
+        _, top, _, depth = self._single_anchor(frame, anchor)
+        height, width = frame.shape[:2]
+        # 按钮位置随屏宽变化，图标裁框随屏高变化。文字左边界会随箱名移动。
+        left = width // 2 + round(rules["single_button_left"] * width)
+        crop = _scaled_crop(frame, rules["single_left_area"], left, top + depth // 2, height, height)
+        ref_width, ref_height = self.cfg["reference"]
+        stretch = width * ref_height / (height * ref_width)
+        if stretch > 1 and crop.size:
+            # 超宽画面中的按钮图案横向拉伸，匹配前恢复参考比例。
+            crop = cv2.resize(crop, (max(1, round(crop.shape[1] / stretch)), crop.shape[0]),
+                              interpolation=cv2.INTER_AREA)
+        return self.icon_matcher.match_crop(crop, rules=rules, mask_chamfer=True) if crop.size else None
+
+    def _chooser_icon(self, frame, pack_type):
+        rules = self.cfg.get("icon_fallback")
+        if not isinstance(rules, dict) or not rules.get("enabled") or not rules.get("chooser_enabled"):
+            return None
+        if pack_type != UNKNOWN and compact_text(pack_type) not in self.generic_pack_labels:
+            return None
+        rules = _resolve_rules(rules)
+        if rules is None:
+            return None
+        height, width = frame.shape[:2]
+        content_width = min(width, round(height * 16 / 9))
+        content_left = (width - content_width) // 2
+        x0, y0, x1, y1 = rules["chooser_card_area"]
+        crop = crop_pixels(frame, content_left + round(x0 * content_width), round(y0 * height),
+                           content_left + round(x1 * content_width), round(y1 * height))
+        return self.icon_matcher.match_crop(crop, rules=rules) if crop.size else None
 
     def scores(self, frame):
         scores = {}
@@ -508,8 +556,8 @@ class PackScreenDetector:
         if pack_type == UNKNOWN and (rois is None or amount is not None or held):
             self.last_discovered_rois["pack_button"] = left, top, width, depth
             pack_type = self._pack_type(frame, button)
-        return Screen("chooser", quantity, pack_type, held,
-                      selection_changed=selection_changed)
+        icon = self._chooser_icon(frame, pack_type)
+        return Screen("chooser", quantity, pack_type, held, selection_changed=selection_changed, **_icon_fields(icon))
 
     def _read_standard(self, frame, missing_title=False, missing_single=False):
         height, width = frame.shape[:2]
@@ -736,5 +784,7 @@ class PackScreenDetector:
             if anchor is not None:
                 self._last_single_anchor = anchor
             label = self._last_single_label or self._single_caption(frame, anchor)
-            return replace(detected, remaining=self._single_remaining(frame, anchor), single_label=label)
+            icon = self._single_icon(frame, anchor, label)
+            return replace(detected, remaining=self._single_remaining(frame, anchor), single_label=label,
+                           **_icon_fields(icon))
         return detected

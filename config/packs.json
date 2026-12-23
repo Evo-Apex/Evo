@@ -38,6 +38,23 @@
     "里程碑组合包", "里程碑組合包", "活动组合包", "活動組合包", "收集组合包", "收集組合包",
     "MILESTONEPACK", "MILESTONEPACKS", "EVENTPACK", "EVENTPACKS", "COLLECTIONPACK", "COLLECTIONPACKS"
   ],
+  "icon_fallback": {
+    "enabled": true,
+    "chooser_enabled": false,
+    "min_score": 0.88,
+    "min_margin": 0.025,
+    "min_pity_margin": 0.04,
+    "strong_intensity": 80.0,
+    "min_strong_fraction": 0.01,
+    "max_mask_fraction": 0.75,
+    "stretch_retry_divisor": 1.34,
+    "single_button_left": -0.154,
+    "single_left_area": [-0.003, -0.040, 0.092, 0.040],
+    "single_chamfer": 0.38,
+    "border_fraction": 0.04,
+    "border_coverage": 0.8,
+    "chooser_card_area": [0.048, 0.168, 0.084, 0.222]
+  },
   "type_aliases": {
     "普通": "稀有",
     "普通（蓝色）": "稀有",
