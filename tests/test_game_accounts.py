@@ -926,12 +926,18 @@ def review_round2_checks(out, folder):
         storage.delete_lobby_reading(conn, rid)
         e3 = game_accounts._CACHE_EPOCH
 
-        # WAL 模式存在 -wal/-shm 时 path_change_stamp 退回 None，强制连库走 PRAGMA data_version
+        # WAL 模式存在 -wal 时 path_change_stamp 仍返回有效指纹且未 checkpoint 写入立即变更
         conn.execute("PRAGMA journal_mode=WAL")
+        wal_stamp_before = game_accounts.path_change_stamp(db_cache)
         conn.execute("INSERT INTO matches (started_at, ended_at, player_name, mode) VALUES (?, ?, ?, ?)",
                      ("2026-12-10 10:25:00", "2026-12-10 10:30:00", "CacheWal", "ranked"))
         conn.commit()
-        wal_stamp = game_accounts.path_change_stamp(db_cache)
+        wal_stamp_after = game_accounts.path_change_stamp(db_cache)
+        wal_stamp_ok = (
+            wal_stamp_before is not None
+            and wal_stamp_after is not None
+            and wal_stamp_after != wal_stamp_before
+        )
         conn.execute("PRAGMA journal_mode=DELETE")
 
         # 数据搬迁 backup_db 覆盖目标库后立即失效 schema 缓存与账号缓存
@@ -955,8 +961,8 @@ def review_round2_checks(out, folder):
             sess_p = game_accounts.PlatformSession(conn, detector=lambda: id_e2, clock=lambda: 100.0)
             p_acct, p_ident, _ = sess_p.refresh(in_match=False, force=True, player_name=None)
             resolved_e2 = sess_p.ensure_resolved("TwinPending")
-    out["并发写入不投毒账号缓存、开箱/大厅/搬迁写入立刻失效缓存、WAL 模式安全回退连库且暂挂同名新号不串号"] = (
-        no_poison and e1 > e0 and e2 > e1 and e3 > e2 and wal_stamp is None
+    out["并发写入不投毒账号缓存、开箱/大厅/搬迁写入立刻失效缓存、WAL 模式感知未 checkpoint 写入且暂挂同名新号不串号"] = (
+        no_poison and e1 > e0 and e2 > e1 and e3 > e2 and wal_stamp_ok
         and e_move_after > e_move_before and schema_cleared
         and p_acct is None and p_ident == id_e2
         and resolved_e2 is not None and resolved_e2 != a_e1

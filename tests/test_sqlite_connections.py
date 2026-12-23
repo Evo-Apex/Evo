@@ -240,14 +240,44 @@ def sqlite_timeout_checks(folder):
     return out
 
 
+def wal_mode_checks(folder):
+    """契约 3：磁盘库启用 WAL 与 NORMAL 同步 内存库保持 memory"""
+    out = {}
+    wal_db = folder / "wal_contract.db"
+    with closing(storage.connect(wal_db)) as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        sync = conn.execute("PRAGMA synchronous").fetchone()[0]
+    out[f"storage.connect 磁盘库启用 WAL 与 NORMAL 同步（mode={mode} sync={sync}）"] = (
+        str(mode).lower() == "wal" and sync == 1
+    )
+    with closing(storage.connect(":memory:")) as mem:
+        mem_mode = mem.execute("PRAGMA journal_mode").fetchone()[0]
+    out[f"storage.connect 内存库跳过 WAL（mode={mem_mode}）"] = str(mem_mode).lower() == "memory"
+
+    net_db = folder / "net_skip.db"
+    with closing(sqlite3.connect(net_db)) as net_conn:
+        with mock.patch.object(storage.ctypes.windll.kernel32, "GetDriveTypeW", return_value=4):
+            remote_detected = storage._is_network_path(net_db)
+            storage._enable_wal(net_conn, net_db)
+        net_mode = net_conn.execute("PRAGMA journal_mode").fetchone()[0]
+    unc_detected = storage._is_network_path(r"\\nas\share\evo.db")
+    out[f"UNC 与映射网络盘跳过 WAL（unc={unc_detected} remote={remote_detected} mode={net_mode}）"] = (
+        unc_detected and remote_detected and str(net_mode).lower() == "delete"
+    )
+    return out
+
+
 def main():
     cleanup_dir = _TEMP / "cleanup"
     timeout_dir = _TEMP / "timeouts"
+    wal_dir = _TEMP / "wal"
     cleanup_dir.mkdir(parents=True, exist_ok=True)
     timeout_dir.mkdir(parents=True, exist_ok=True)
+    wal_dir.mkdir(parents=True, exist_ok=True)
     checks = {}
     checks.update(connection_cleanup_checks(cleanup_dir))
     checks.update(sqlite_timeout_checks(timeout_dir))
+    checks.update(wal_mode_checks(wal_dir))
 
     failed = []
     for name, ok in checks.items():

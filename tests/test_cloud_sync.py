@@ -635,7 +635,7 @@ def idle_fingerprint_guard_checks(conn):
 
 
 def idle_heartbeat_and_wal_fallback_checks(conn):
-    """契约测试：空闲快路径保留 30 分钟解绑心跳，且检测到 -wal 时 fail-closed 回退全量扫描"""
+    """契约测试：WAL 空闲快路径保留 30 分钟解绑心跳，且外部写入 WAL 时立即失效指纹并重扫同步"""
     out = {}
     Cloud.reset()
     for key in KEYS:
@@ -643,7 +643,6 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
     cloud_sync.SENT_PATH.unlink(missing_ok=True)
     real_connect = storage.connect
     real_pending = cloud_sync.pending
-    wal_path = storage.DB_PATH.parent / (storage.DB_PATH.name + "-wal")
     counts = {"connect": 0, "pending": 0}
 
     def counted_connect(*args, **kwargs):
@@ -657,7 +656,6 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
     def cleanup():
         storage.connect = real_connect
         cloud_sync.pending = real_pending
-        wal_path.unlink(missing_ok=True)
         conn.execute("DELETE FROM weapon_holds")
         conn.execute("DELETE FROM teammates")
         conn.execute("DELETE FROM matches")
@@ -689,7 +687,7 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
             and [a for a, _ in Cloud.calls] == ["hello"]
         )
 
-        # 重新绑定并同步完成后出现 -wal 文件 fail-closed 回退建连与 pending
+        # 重新绑定并同步完成后通过未 checkpoint 的 WAL 写入新局 空闲指纹立即失效并重扫上传
         storage.connect = real_connect
         cloud_sync.pending = real_pending
         Cloud.bound = True
@@ -699,15 +697,16 @@ def idle_heartbeat_and_wal_fallback_checks(conn):
 
         storage.connect = counted_connect
         cloud_sync.pending = counted_pending
-        wal_path.write_bytes(b"")
+        add_match(conn, "2026-10-27 10:15:00")
         Cloud.calls.clear()
         counts["connect"] = counts["pending"] = 0
         wal_res = cloud_sync.sync()
         wal_ok = (
-            wal_res["ok"] and counts["connect"] >= 1 and counts["pending"] == 1 and not Cloud.calls
+            wal_res["ok"] and counts["connect"] >= 1 and counts["pending"] == 1
+            and any(a == "upload" for a, _ in Cloud.calls)
         )
 
-        out["空闲快路径边界：零建连保留 30 分钟解绑心跳且存在 -wal 时 fail-closed 回退扫描"] = (
+        out["空闲快路径边界：WAL 下零建连保留 30 分钟解绑心跳且新写入 WAL 立即失效重扫"] = (
             heartbeat_ok and wal_ok
         )
     finally:

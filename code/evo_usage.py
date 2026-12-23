@@ -193,8 +193,7 @@ class LiveUsage:
         self._lock = threading.Lock()  # 页面是多线程的
 
     def cached(self, max_age=2.0):
-        """页面渲染侧边栏卡片用：max_age 秒内已有采样直接复用，避免每次切页同步等 NtQuerySystemInformation。
-        /usage 轮询仍调 read() 实时采样。"""
+        """短缓存采样 供侧边栏卡片与 /usage 轮询复用 避免 max_age 秒内重复系统快照"""
         with self._lock:
             if self._reading is not None and 0 <= self.clock() - self._reading[0] < max_age:
                 return self._reading[1]
@@ -238,6 +237,11 @@ def live():
     if _live is None:
         _live = LiveUsage()
     return _live
+
+
+def cached(max_age=2.0):
+    """模块级短缓存采样 避免 max_age 秒内重复扫描进程"""
+    return live().cached(max_age=max_age)
 
 
 # ---------- 对局中（记录子进程）----------
