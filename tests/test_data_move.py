@@ -713,7 +713,8 @@ def rollback_and_atomic_checks():
             relaunch=fail_relaunch,
         )
         data_move.start(target.parent)
-        job = wait_phase(("failed", "restarting"))
+        # restarting 在调用 fail_relaunch 之前就写入。等撤销搬迁并恢复指路文件后再核对。
+        job = wait_phase(("failed",))
         conn = storage.connect(src / "data" / "evo.db")
         storage.insert_match(conn, {"placement": 1, "ended_at": "2026-10-29 22:00:00"})
         conn.close()
@@ -733,7 +734,7 @@ def rollback_and_atomic_checks():
         existing_target = make_data(fresh("rb/existing/Evo Tracker Data"), games=7)
         calls.clear()
         data_move.start(existing_target.parent, use_existing=True)
-        job = wait_phase(("failed", "restarting"))
+        job = wait_phase(("failed",))
         out["use_existing=True 且 relaunch 失败：清标记、复原指路文件但不删目标已有数据"] = (
             job["phase"] == "failed"
             and calls == [("hold", True), ("relaunch",), ("hold", False)]
