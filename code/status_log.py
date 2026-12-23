@@ -28,7 +28,7 @@ def _outside_scene(screen, packs, seasons):
         return screen
     if seasons.on:
         return "season" if seasons.showing else "season_waiting"
-    # 锁存的奖励用于防止重复记账，离页后仍可能存在。只看当前帧结果。
+    # 锁存奖励只为防重复记账 离页后可能还在 这里只看当前帧
     counter = packs.counter
     if counter.chooser:
         return "chooser"
@@ -71,7 +71,7 @@ class StatusTracker:
 
     def __init__(self, log, conn=None, *, config=None):
         self.log, self.conn = log, conn
-        # 局号标签为 None 表示局外。只留不可变的显示字段，不持有画面和观察器。
+        # 局号标签 None 即局外 只留不可变显示字段 不持有画面和观察器
         self._last = (None, None, None, None, None)
         self._deadline = None
         self._step = 0
@@ -233,7 +233,7 @@ class StatusTracker:
                 if self._deadline is None or self._deadline - tick > self.match_interval:
                     self._deadline = tick + self.match_interval
                 if tick >= self._deadline:
-                    # 按进局时刻对齐。晚到的帧只报一次最新态，不能把每次晚到的零头累积到下一拍。
+                    # 此处有意为之 按进局时刻对齐 晚到的帧只报一次最新态 不把零头累积到下一拍
                     elapsed = tick - self._deadline
                     self._deadline += (int(elapsed / self.match_interval) + 1) * self.match_interval
                     event = "snapshot"
@@ -284,7 +284,7 @@ class StatusTracker:
             self._window[scene] += 1
             self._total[scene] += 1
 
-        # 开箱内部换页只计数，不重启窗口，否则连续开包时永远到不了汇总时间。
+        # 此处有意为之 开箱内部换页只计数不重启窗口 否则连续开包永远到不了汇总时间
         if changed and not (packing and was_packing):
             self._step = 0
             self._deadline = tick + intervals[0]

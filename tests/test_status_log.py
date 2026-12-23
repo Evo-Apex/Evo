@@ -402,7 +402,7 @@ class StatusLogTest(unittest.TestCase):
         self.assertTrue(queue.empty())
 
     def test_idle_and_black_screen_pause_and_resume(self):
-        # 局外切出或画面静止超过 stale_pause_seconds 后暂停，后续数小时零写入，恢复画面后重新计时。
+        # 局外切出或画面静止超过 stale_pause_seconds 后暂停 之后数小时零写入 恢复画面后重新计时
         self.frame("lobby", tick=0)
         self.frame("lobby", tick=1, fresh=False)
         self.frame("lobby", tick=5, fresh=False)
@@ -417,7 +417,7 @@ class StatusLogTest(unittest.TestCase):
         self.frame("lobby", tick=3606, fresh=True)
         self.assertEqual(self.logs[-1], "00:00:00 [INFO] 在局外（识别到：大厅）｜5s")
 
-        # 局内切屏黑屏：暂停后零刷屏，暂停期间若有入库仍立即补记，恢复时不连发积压快照。
+        # 局内切屏黑屏 暂停后零刷屏 暂停期间有入库仍立即补记 恢复时不连发积压快照
         self.logs.clear()
         self.match.active, self.match.state = True, STATE_ALIVE
         self.frame("match_start", tick=0)
@@ -438,7 +438,7 @@ class StatusLogTest(unittest.TestCase):
         self.frame(tick=2005, active_frame=True)
         self.assertEqual(self.logs[-1], "00:00:00 [INFO] 在 #48 编号局内（存活）")
 
-        # 开箱页静止挂机：暂停时不误报离开开箱，恢复并离页后仍输出完整累计。
+        # 开箱页静止挂机 暂停时不误报离开开箱 恢复并离页后仍输出完整累计
         self.logs.clear()
         self.match.active = False
         self.frame("chooser", tick=0)
@@ -463,7 +463,7 @@ class StatusLogTest(unittest.TestCase):
         self.assertEqual(self.logs, ["00:00:00 [INFO] 在 #42(预计) 编号局内（存活｜恶灵）｜进局"])
         for t in (4.9, 5, 19.9, 20, 49.9, 50, 109.9, 110, 169.9, 170):
             self.frame(tick=t)
-        # 5s / +15s / +30s / +60s / +60s，共 1 进局 + 5 快照，不按 5s 固定刷屏。
+        # 依次 5s 15s 30s 60s 60s 共 1 条进局 5 条快照 不按 5s 固定刷屏
         self.assertEqual(len(self.logs), 6)
 
     def test_season_stale_frames_no_flip_flop(self):
@@ -472,12 +472,12 @@ class StatusLogTest(unittest.TestCase):
         self.frame(tick=0)
         self.assertEqual(self.logs, ["00:00:00 [INFO] 在局外（识别到：赛季数据录入页）"])
         for i in range(1, 20):
-            # 模拟 live_collect 在非新帧调用 seasons.skip_frame() 把 showing 置 False。
+            # 模拟 live_collect 在非新帧调 seasons.skip_frame 把 showing 置 False
             self.seasons.showing = False
             self.frame(tick=i * 0.3, fresh=False)
             self.seasons.showing = True
             self.frame(tick=i * 0.3 + 0.1, fresh=True)
-        # 5s 时最多只有 1 条正常心跳，绝无 season ↔ season_waiting 往返刷屏。
+        # 5s 时最多 1 条正常心跳 不出现 season 与 season_waiting 往返刷屏
         self.assertTrue(all("等待数据页" not in line for line in self.logs))
         self.assertLessEqual(len(self.logs), 2)
 
@@ -488,7 +488,7 @@ class StatusLogTest(unittest.TestCase):
         post = PostMatch(conn, log=lambda _msg: None, on_match_saved=self.tracker.on_match_saved)
         post.account_id = 1
         post.on_summary_saved(match_id, {}, NOW)
-        post.set_account_id(2)  # 切号会清空 post.saved，但回调已在落库时直推给 tracker。
+        post.set_account_id(2)  # 切号会清空 post.saved 但回调在落库时已直推给 tracker
         self.assertEqual(post.saved, [])
         self.frame("summary", tick=1)
         self.assertEqual(self.logs[-1], f"00:00:00 [INFO] 在局外（识别到：结算总结页）｜入库 #{match_id}")
@@ -505,17 +505,17 @@ class StatusLogTest(unittest.TestCase):
         self.match.active = True
         self.frame("match_start", tick=20)
         self.assertIn("#49(预计)", self.logs[-1])
-        self.assertEqual(len(self.sql), 3)  # 首次 SELECT + 测试 INSERT + 失效后 SELECT
+        self.assertEqual(len(self.sql), 3)  # 首次 SELECT 加测试 INSERT 加失效后 SELECT
 
     def test_defensive_config_clock_and_safe_disable(self):
-        # 极简 {"enabled": false} 静默关闭，不误报 WARNING，不留数据库连接。
+        # 只写 enabled false 时静默关闭 不误报 WARNING 不留数据库连接
         with mock.patch.object(logging.getLogger("evo"), "warning") as warn:
             tracker = StatusTracker(self.logs.append, self.conn, config={"enabled": False})
         self.assertFalse(tracker.enabled)
         self.assertIsNone(tracker.conn)
         warn.assert_not_called()
 
-        # 极端小间隔、非法类型、字符串场景列表全部安全禁用且不抛 OverflowError。
+        # 极小间隔 非法类型 字符串场景列表都安全禁用 不抛 OverflowError
         for bad in ({"match_interval_seconds": 1e-308}, {"match_interval_seconds": 0.1},
                     {"stale_pause_seconds": -1}, {"debounce_scenes": "lobby"},
                     {"pack_scenes": "chooser"}, {"scenes": []}):
@@ -524,7 +524,7 @@ class StatusLogTest(unittest.TestCase):
             self.assertFalse(tracker.enabled)
             self.assertIsNone(tracker.conn)
 
-        # OSError 禁用时不把本机完整文件路径和用户名写进日志。
+        # OSError 禁用时不把本机完整路径和用户名写进日志
         with self.assertLogs("evo", level="WARNING") as cap:
             self.tracker._disable(FileNotFoundError(2, "No such file or directory",
                                                     r"C:\Users\secret_user\status_log.json"))
@@ -532,7 +532,7 @@ class StatusLogTest(unittest.TestCase):
         self.assertNotIn(r"C:\Users", cap.output[0])
         self.assertIsNone(self.tracker.conn)
 
-        # NaN 和回退时钟不崩溃、不刷屏、不卡死；inline_time_level 遵循 formats.body；finish 释放 conn。
+        # NaN 和回退时钟不崩溃不刷屏不卡死 inline_time_level 遵循 formats.body finish 释放 conn
         cfg = self.cfg | {"formats": self.cfg["formats"] | {"body": "BODY:{message}"}}
         self.logs.clear()
         self.tracker = StatusTracker(self.logs.append, self.conn, config=cfg)
@@ -542,7 +542,7 @@ class StatusLogTest(unittest.TestCase):
         with mock.patch.object(status_log.time, "monotonic", return_value=101.0):
             self.frame(tick=float("nan"))
         self.assertEqual(len(self.logs), 1)
-        self.frame(tick=10)  # 时钟回退：重新锚定到 15，而不是卡死到 105
+        self.frame(tick=10)  # 时钟回退时重新锚定到 15 不卡死到 105
         self.frame(tick=14.9)
         self.assertEqual(len(self.logs), 1)
         self.frame(tick=15)
@@ -550,7 +550,7 @@ class StatusLogTest(unittest.TestCase):
         self.tracker.finish(NOW)
         self.assertIsNone(self.tracker.conn)
 
-        # 运行期未预期异常由 observe 捕获并自动降级，绝不拖垮采集循环。
+        # 运行期意外异常由 observe 捕获并自动降级 不拖垮采集循环
         self.tracker = StatusTracker(self.logs.append, self.conn, config=self.cfg)
         with self.assertLogs("evo", level="WARNING"):
             self.tracker.observe(None, object(), self.packs, self.seasons, self.post, tick=0, now=NOW)
