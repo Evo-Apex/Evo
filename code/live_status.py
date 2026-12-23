@@ -33,7 +33,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 import abogus
@@ -360,12 +361,16 @@ _platform_sems_lock = threading.Lock()
 _platform_sems = {}
 
 
+def _platform_limit(platform):
+    plat_limits = CONFIG.get("platform_parallel") if isinstance(CONFIG.get("platform_parallel"), dict) else {}
+    return max(1, _int(plat_limits.get(platform)) or 4)
+
+
 def _platform_sem(platform):
     with _platform_sems_lock:
         sem = _platform_sems.get(platform)
         if sem is None:
-            plat_limits = CONFIG.get("platform_parallel") if isinstance(CONFIG.get("platform_parallel"), dict) else {}
-            sem = threading.BoundedSemaphore(max(1, _int(plat_limits.get(platform)) or 4))
+            sem = threading.BoundedSemaphore(_platform_limit(platform))
             _platform_sems[platform] = sem
         return sem
 
@@ -648,11 +653,44 @@ def query_iter(players, get=None, fast=False):
 
     if jobs:
         workers = max(1, _int(CONFIG.get("parallel")) or 4)
+        queues = {}
+        for job in jobs:
+            queues.setdefault(job[0], deque()).append(job)
+        plat_order = list(queues)
+        limits = {p: _platform_limit(p) for p in plat_order}
+        active = {p: 0 for p in plat_order}
+        cursor = 0
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
-            futures = [pool.submit(run, job) for job in jobs]
-            for fut in as_completed(futures):
-                yield fut.result()
+            inflight = {}
+
+            def fill():
+                nonlocal cursor
+                while len(inflight) < workers:
+                    picked = None
+                    for step in range(len(plat_order)):
+                        p = plat_order[(cursor + step) % len(plat_order)]
+                        if queues[p] and active[p] < limits[p]:
+                            picked = p
+                            cursor = (cursor + step + 1) % len(plat_order)
+                            break
+                    if picked is None:
+                        break
+                    job = queues[picked].popleft()
+                    active[picked] += 1
+                    inflight[pool.submit(run, job)] = picked
+
+            fill()
+            while inflight:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                ready = []
+                for fut in done:
+                    p = inflight.pop(fut)
+                    active[p] -= 1
+                    ready.append(fut)
+                fill()
+                for fut in ready:
+                    yield fut.result()
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 

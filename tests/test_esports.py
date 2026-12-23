@@ -985,6 +985,35 @@ def swr_and_stream_checks(out, server):
         t.join(5)
     out["抖音 _douyin_lock 保护并发 Cookie 检查无异常"] = not cookie_errs
 
+    douyu_done = threading.Event()
+
+    def starve_get(url, headers, limit=None, until=None, cookies=False, **more):
+        if "douyu.com" in url:
+            return raw(DOUYU_LIVE)
+        douyu_done.wait(timeout=1.5)
+        raise live_status.StatusError("慢抖音")
+
+    starve_players = [
+        *[player(f"dy{i}", platform="douyin", room=str(700 + i)) for i in range(14)],
+        player("du1", platform="douyu", room="101"),
+        player("du2", platform="douyu", room="102"),
+    ]
+    starve_order = []
+    starve_rooms = {}
+    t_starve = time.monotonic()
+    for plat, rmap in live_status.query_iter(starve_players, starve_get, fast=True):
+        starve_order.append(plat)
+        for room, res in rmap.items():
+            starve_rooms[(plat, room)] = res
+        if starve_order.count("douyu") == 2:
+            douyu_done.set()
+    out["慢抖音房间数大于线程池容量时不阻塞斗鱼等快平台调度"] = (
+        starve_order[:2] == ["douyu", "douyu"]
+        and time.monotonic() - t_starve < 1.2
+        and len(starve_rooms) == 16
+        and starve_rooms[("douyu", "101")]["state"] == "live"
+        and starve_rooms[("douyu", "102")]["state"] == "live")
+
 
 def main():
     print("赛事数据（赛事文件的格式和下载、查开播状态、Twitch、抖音签名、发赛事数据的脚本）")
