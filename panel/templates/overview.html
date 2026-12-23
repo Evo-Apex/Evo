@@ -73,6 +73,26 @@
 </a>
 {% endif %}
 
+{% if christmas_until %}
+<div class="christmas-background" aria-hidden="true">
+  {% for flakes in [
+    [(0.4, 16), (0.2, 35), (0.6, 68), (0.2, 86), (14, 15), (21, 8), (30, 25), (37, 17), (42, 30),
+     (48, 23), (52, 12), (58, 28), (63, 17), (67, 22), (72, 12), (76, 26), (84, 16), (93, 23),
+     (99.5, 16), (99.2, 43), (99.6, 60), (99.4, 86)],
+    [(0.1, 50), (0.3, 77), (25, 21), (44, 12), (56, 26), (70, 27), (82, 11), (95, 19), (99.2, 34), (99.4, 71)]
+  ] %}
+  <div class="christmas-snow{{ ' christmas-snow-near' if loop.last }}">
+    {% for x, y in flakes %}<span style="--x: {{ x }}%; --y: {{ y }}%"></span>{% endfor %}
+  </div>
+  {% endfor %}
+</div>
+<header class="christmas-greeting">
+  <h1>圣诞快乐</h1>
+  {# 由 ImageGen 为 Evo 生成的原创插画，随项目按 AGPL-3.0 发布。 #}
+  <img class="christmas-scene" src="{{ url_for('static', filename='christmas-scene.webp') }}" alt="" width="720" height="328">
+</header>
+{% endif %}
+
 {% if not total %}
 <div class="card empty-card">
   Evo 当前还没有任何对局记录。
@@ -130,7 +150,7 @@
 
   <section class="card chart-card" aria-label="RP 走势">
     <div class="card-head">
-      <h2>RP 走势 <span class="scope-tag">仅排位</span></h2>
+      <h2{% if christmas_until %} class="christmas-rp-title"{% endif %}>RP 走势 <span class="scope-tag">仅排位</span>{% if christmas_until %}<span class="christmas-holly" aria-hidden="true"></span>{% endif %}</h2>
       {{ range_seg('overview', mode=mode_key) }}
     </div>
     {% if account_view.all %}
@@ -199,7 +219,7 @@
 
   <section class="card list-card" aria-label="最近对局">
     <div class="card-head">
-      <h2>最近对局</h2>
+      <h2>最近对局{% if christmas_until %}<span class="christmas-spark" aria-hidden="true"></span>{% endif %}</h2>
       {# 战绩页没有"近 30 局"、自选日期、今天：近 30 局、自选日期、全部都去全部赛季，今天去本赛季（最新的局在最前面） #}
       <a class="muted small" href="{{ url_for('matches', range={'last': 'last', '30': 'all', 'all': 'all'}.get(range_key, 'all' if custom else none)) }}">查看全部 →</a>
     </div>
@@ -288,6 +308,47 @@
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
   })();
+
+  {% if christmas_until %}
+  // 和看直播页共用进程检测，游戏关了、页面看得见、系统允许动效时才飘雪。
+  (function () {
+    const snow = document.querySelector('.christmas-background');
+    if (!snow || !document.documentElement.hasAttribute('data-christmas')) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+    let checking = false, stopped = false;
+    function canSnow() { return !stopped && document.visibilityState === 'visible' && motion.matches; }
+    async function check() {
+      if (!canSnow()) {
+        snow.classList.remove('is-snowing');
+        return;
+      }
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await fetch('{{ url_for("esports.game") }}', {cache: 'no-store'});
+        const running = response.ok ? (await response.json()).running : null;
+        snow.classList.toggle('is-snowing', running === false && canSnow());
+      } catch (e) {
+        snow.classList.remove('is-snowing');
+      } finally {
+        checking = false;
+      }
+    }
+    check();
+    const timer = setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    motion.addEventListener('change', check);
+    function stop() {
+      stopped = true;
+      clearInterval(timer);
+      snow.classList.remove('is-snowing');
+      document.removeEventListener('visibilitychange', check);
+      motion.removeEventListener('change', check);
+    }
+    document.addEventListener('christmas-end', stop, {once: true});
+    window.__evoPageCleanup.push(stop);
+  })();
+  {% endif %}
 </script>
 {% if predator and not predator.ask %}
 <script>

@@ -36,6 +36,11 @@
 {%- endmacro %}
 <header class="side" id="side">
   <div class="side-head">
+    {% if christmas_until %}
+    <span class="side-holiday-lights" aria-hidden="true">
+      {% for color in ('red', 'gold', 'blue', 'green', 'gold', 'red', 'green') %}<span data-light="{{ color }}"></span>{% endfor %}
+    </span>
+    {% endif %}
     <div class="brand">
       <img src="{{ url_for('app_icon', v=asset_tag) }}" alt="" width="30" height="30">
       <span class="brand-name">EVO</span>
@@ -67,7 +72,9 @@
     <button type="button" class="acct-chip" id="acct-chip" aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu"
             aria-label="账户：{{ chip_name }}{{ '，正在看 ' ~ current_name if chip_sub }}"
             data-tip="{{ chip_name }}{{ '：' ~ current_name if chip_sub }}">
-      {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
+      {% if christmas_until %}<span class="acct-chip-avatar" aria-hidden="true">{% endif %}
+        {% if me %}{{ avatar(me) }}{% else %}{{ empty_avatar() }}{% endif %}
+      {% if christmas_until %}<span class="acct-chip-hat"></span></span>{% endif %}
       <span class="acct-chip-text">
         <span class="acct-chip-name">{{ chip_name }}</span>
         {% if chip_sub %}<span class="acct-chip-sub num">{{ current_name }}</span>{% endif %}

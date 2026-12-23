@@ -243,6 +243,13 @@ def nav_items():
     return NAV
 
 
+def christmas_until():
+    """只在本机 2026 年圣诞期间返回装扮截止时间（毫秒）。"""
+    if "20261223" <= time.strftime("%Y%m%d") < "20261228":
+        return int(time.mktime((2026, 12, 28, 0, 0, 0, 0, 0, -1))) * 1000
+    return 0
+
+
 @app.context_processor
 def template_globals():
     offer = update_check.available()
@@ -261,6 +268,7 @@ def template_globals():
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
         "asset_tag": ASSET_TAG,
+        "christmas_until": christmas_until(),
         "token": app.config["TOKEN"],
         "cal_onboarding": _calibration_status_cached(),
         "sidebar_auto_seconds": sidebar_auto_seconds(),
