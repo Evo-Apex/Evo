@@ -179,6 +179,23 @@ def main():
             and "data-evo-confirm=" in html_1
         )
 
+        app_settings.set_value(panel_recordings.DUO_KEY, True)
+        select(acct_1)
+        duo_html = client.get("/recordings/duo").text.split('id="duo-choices"')[1].split('</div>')[0]
+
+        def duo_status(video):
+            with client.get("/recordings/video", query_string={"v": _group_id(video), "duo": 1, "t": token},
+                            headers={"Range": "bytes=0-15"}) as response:
+                return response.status_code
+
+        first_status = duo_status(vid_1)
+        select(acct_2)
+        out["双人复盘只列当前账号的整局，切换账号后每路 Range 都重新检查归属"] = (
+            _group_id(vid_1) in duo_html and _group_id(vid_2) not in duo_html
+            and _group_id(vid_unowned) not in duo_html and first_status == 206
+            and duo_status(vid_1) == 404 and duo_status(vid_2) == 206 and duo_status(vid_unowned) == 404)
+        app_settings.set_value(panel_recordings.DUO_KEY, False)
+
         # 未归属录像在选中具体账号时直达路由 watch video thumb 必须放行 便于 unowned 视图观看
         select(acct_2)
         unowned_watch = client.get(f"/recordings/watch?v={_group_id(vid_unowned)}")

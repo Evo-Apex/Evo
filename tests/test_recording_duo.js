@@ -1,0 +1,86 @@
+// node --test tests/test_recording_duo.js（无需浏览器或真实录像）。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { reviewWindow, createPlayer } = require("../panel/static/recording_duo.js");
+
+test("按 A 的选段取两路交集，不放宽 30 秒下限", () => {
+  assert.deepEqual(reviewWindow(100, 60, 10, 90, 20), { a: 20, b: 0, duration: 60 });
+  assert.deepEqual(reviewWindow(100, 60, 10, 90, -20), { a: 10, b: 30, duration: 30 });
+  assert.deepEqual(reviewWindow(30, 30, 0, 30, 0), { a: 0, b: 0, duration: 30 });
+  assert.equal(reviewWindow(32.3, 32.3, 2.3, 30, 0).duration, 30);
+  assert.equal(reviewWindow(32.3, 32.299, 2.3, 30, 0), null);
+  assert.equal(reviewWindow(120, 49.9, 0.1, 60, -19.8).duration, 30);
+  assert.equal(reviewWindow(120, 49.899999, 0.1, 60, -19.8), null);
+  for (const args of [[90, 30, 0, 30, 0.01], [90, 30, 0, 30, -0.01], [90, 29.99, 0, 30, 0],
+    [120, 120, 0, 91, 0], [120, 120, -1, 30, 0], [120, 120, 91, 30, 0], [90, 90, 0, 30, NaN]]) {
+    assert.equal(reviewWindow(...args), null);
+  }
+});
+
+class Media extends EventTarget {
+  currentTime = 0;
+  readyState = 4;
+  paused = true;
+  pause() { this.paused = true; }
+  play() { this.paused = false; return Promise.resolve(); }
+}
+
+test("同步定位、漂移校正、共同等待、等待时暂停、片尾与退出", t => {
+  let tick, state;
+  global.requestAnimationFrame = fn => { tick = fn; return 1; };
+  global.cancelAnimationFrame = () => { tick = null; };
+  const a = new Media(), b = new Media();
+  const player = createPlayer(a, b, s => { state = s; }, assert.fail);
+  t.after(() => {
+    player.destroy();
+    delete global.requestAnimationFrame;
+    delete global.cancelAnimationFrame;
+  });
+  player.setWindow({ a: 20, b: 3, duration: 40 });
+  player.command({ rate: 9, pos: 10 });
+  player.command({ pos: NaN });
+  assert.deepEqual([state.pos, state.rate], [0, 1]);
+  player.command({ pos: 8, rate: 1.5 });
+  assert.deepEqual([a.currentTime, b.currentTime, a.paused, b.paused], [28, 11, true, true]);
+  // 清空偏移再键入负数，保留暂停时 A 的画面。改起点则直接预览新选段。
+  player.setWindow(null);
+  player.setWindow({ a: 20, b: 21, duration: 40 });
+  assert.deepEqual([a.currentTime, b.currentTime, state.pos], [28, 29, 8]);
+  player.setWindow({ a: 10, b: 11, duration: 40 }, 10);
+  assert.deepEqual([a.currentTime, b.currentTime, state.pos], [10, 11, 0]);
+  player.setWindow({ a: 20, b: 3, duration: 40 }, 28);
+  player.command({ playing: true });
+  assert.equal(a.playbackRate, 1.5);
+  b.currentTime -= 0.04;
+  tick();
+  assert.ok(b.playbackRate > 1.5);
+  b.currentTime -= 0.3;
+  tick();
+  assert.equal(b.currentTime, 11);
+  b.readyState = 2;
+  b.dispatchEvent(new Event("waiting"));
+  assert.ok(state.waiting && a.paused && b.paused);
+  player.command({ pos: 15 });
+  b.readyState = 4;
+  b.dispatchEvent(new Event("canplay"));
+  assert.ok(!state.waiting && !a.paused && !b.paused);
+  assert.equal(b.currentTime, 18);
+  a.readyState = 2;
+  tick();
+  player.command({ playing: false });
+  a.readyState = 4;
+  a.dispatchEvent(new Event("canplay"));
+  assert.ok(a.paused && b.paused && !tick);
+  player.command({ playing: true });
+  a.currentTime = 60.02;
+  tick();
+  assert.deepEqual([a.currentTime, b.currentTime, state.pos, state.playing], [60, 43, 40, false]);
+  player.setWindow(null);
+  player.command({ playing: true });
+  assert.ok(!tick && a.paused && b.paused);
+  player.setWindow({ a: 0, b: 0, duration: 30 });
+  player.command({ playing: true });
+  player.destroy();
+  b.dispatchEvent(new Event("canplay"));
+  assert.ok(!tick && a.paused && b.paused);
+});
