@@ -1596,6 +1596,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     next_lang_check = time.monotonic()  # 下一次看设置页"游戏语言"的时刻
     roi_environment = None
     hud_after_results = False
+    fg_gate = game_window.ScreenForegroundGate(clock=lambda: time.monotonic())
+    fg_paused = False
+    squad_out_streak = 0
     try:
         last_screen, have_screen, screen_key = None, False, None
         detecting_screen = False
@@ -1612,6 +1615,27 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             tick = time.monotonic()
             slow.start()
             on_summary = on_xp = False
+            fg_ok = fg_gate.check() if camera.method != "wgc" else True
+            if fg_ok is False:
+                now = datetime.now()
+                if not fg_paused:
+                    fg_paused = True
+                    log(f"[{now:%H:%M:%S}] 游戏不在主屏前台，整屏截屏暂停识别（保留当前缓冲）")
+                seasons.skip_frame()
+                last_screen, have_screen, screen_key = None, False, None
+                squad_out_streak = 0
+                live_cal.reset_page_probe_baseline()
+                live_cal.reset_probe_baseline()
+                if speed.on:
+                    speed.update(None, True)
+                recording.tick_tail()
+                engine.release_if_idle()
+                usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
+                meter.tick(in_match.active, total(), match_id=latest_match_id)
+                if status is not None:
+                    status["saved"] = total()
+                time.sleep(max(0, interval - (time.monotonic() - tick)))
+                continue
             try:
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
             except Exception as e:  # 切换分辨率、切出游戏等情况，跳过这一次
@@ -1633,6 +1657,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             seasons.check_mode(now, refresh)
             if frame is None or not feed.fresh:
                 seasons.skip_frame()
+            if fg_paused:
+                fg_paused = False
+                log(f"[{now:%H:%M:%S}] 游戏回到前台，恢复识别")
             if frame is not None:
                 frames += 1
                 size = frame.shape[1::-1]
@@ -1679,6 +1706,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if own_legend is not None:
                     # 此处有意为之 认出自己 HUD 时跳过画面检测 清空缓存上下文防后续静态帧复用假 None
                     screen, have_screen, screen_key = None, False, None
+                    squad_out_streak = 0
                 else:
                     detecting_screen = True
                     try:
@@ -1689,6 +1717,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         detecting_screen = False
                     if not reused:
                         screen_key = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
+                    if (screen == "squad_out" and in_match.active
+                            and in_match.votes and in_match.state != STATE_DEAD):
+                        # 此处有意为之 仅在已认出局内存活 HUD 后要求连续两张新帧确认 squad_out 防单帧误判与旧帧击穿
+                        if feed.fresh:
+                            squad_out_streak += 1
+                        if squad_out_streak < 2:
+                            screen, have_screen, screen_key = None, False, None
+                    elif feed.fresh:
+                        squad_out_streak = 0
                 last_screen = screen
                 if detector.lang != lang:
                     lang = detector.lang
@@ -1712,9 +1749,10 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 can_sample_hud = screen is None and feed.fresh and not seasons.on and not packs.active
                 if can_sample_hud and match_updated:
                     sampled_hud = sample_hud(frame, now, tick, game_ratio, bars)
+                hud_busy = in_match.active or (screen is None and in_match.saw_game)
                 lobby_rois = None
                 calibrated_xp_rois = None
-                if not in_match.active and not sampled_hud and feed.fresh and not seasons.on and not packs.active:
+                if not hud_busy and not sampled_hud and feed.fresh and not seasons.on and not packs.active:
                     if screen is None:
                         if found := probe_unknown_page(frame, game_ratio, bars, tick):
                             screen, language, rois = found
@@ -1735,9 +1773,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                             set_screen_roi(lang, calibrated, "lobby_screen")
                             lobby_rois = calibrated.field_rois
                             lobby.user_regions = calibrated.user_saved or not roi_resolver.official_first
-                if screen is not None or in_match.active or sampled_hud or seasons.on or packs.active:
+                if screen is not None or hud_busy or sampled_hud or seasons.on or packs.active:
                     live_cal.reset_page_probe_baseline()
-                if in_match.active or sampled_hud:
+                if hud_busy or sampled_hud:
                     live_cal.reset_probe_baseline()
                     live_cal.restart_probes()
                 elif feed.fresh and not seasons.on and (screen is not None or not packs.active):
@@ -1754,7 +1792,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     fitted = apply_fitted_geometry(size)
                     game_ratio, bars = layout.game_aspect(), layout.bars()
                 on_summary, on_xp = screen == "summary", screen == "xp"
-                speed.update(screen, in_match.active)  # 读结算画面、大厅时不让 Windows 降频
+                speed.update(screen, hud_busy)  # 读结算画面、大厅时不让 Windows 降频
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if not in_match.active:
                     acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
@@ -1819,7 +1857,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 # 两次奖励画面必须是新截到的，缓存帧不能参与开箱核对。
                 if feed.fresh:
                     packs.update(frame, now, player_name=post.player_name, account_id=post.account_id,
-                                 resolve_account=_resolve_pack_account, tick=tick, in_match=in_match.active,
+                                 resolve_account=_resolve_pack_account, tick=tick,
+                                 in_match=in_match.active or in_match.saw_game,
                                  screen=screen, season_importing=seasons.on)
                 slow.lap("数据页、画面比例和开箱")
                 if screen is not None:
