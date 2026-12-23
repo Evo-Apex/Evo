@@ -411,6 +411,7 @@
     <div class="setting-desc acct-status" id="restore-status" role="status" aria-live="polite">正在问云端…</div>
     <div class="dialog-actions">
       <button type="button" class="btn" data-close>取消</button>
+      <button type="button" class="btn" id="restore-retry" hidden>重试</button>
       <button type="button" class="btn" id="restore-ok" data-way="replace" disabled>整份换成这份</button>
       <button type="button" class="btn btn-primary" id="merge-ok" data-way="merge" disabled>合并进来</button>
     </div>
@@ -450,8 +451,10 @@
     function dialog(id, opener) {
       var d = document.getElementById(id);
       if (!d) return null;
-      d.querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", function () { d.close(); }); });
-      d.addEventListener("click", function (e) { if (e.target === d) d.close(); });
+      var isBusy = function () { return d.dataset.busy === "1"; };
+      d.querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", function () { if (!isBusy()) d.close(); }); });
+      d.addEventListener("click", function (e) { if (e.target === d && !isBusy()) d.close(); });
+      d.addEventListener("cancel", function (e) { if (isBusy()) e.preventDefault(); });
       d.addEventListener("close", function () { if (opener) opener.focus(); });
       return d;
     }
@@ -575,30 +578,55 @@
     });
 
     var restoreOpen = document.getElementById("restore-open"), restoreDialog = dialog("restore-dialog", restoreOpen);
-    if (restoreOpen) {
+    if (restoreOpen && restoreDialog) {
       var list = document.getElementById("restore-list"), restoreOk = document.getElementById("restore-ok");
       var mergeOk = document.getElementById("merge-ok"), restoreStatus = document.getElementById("restore-status");
+      var restoreRetry = document.getElementById("restore-retry"), restoreClose = restoreDialog.querySelector("[data-close]");
+      var loadSeq = 0, restoring = false;
       function ready(on) { restoreOk.disabled = !on; mergeOk.disabled = !on; }
-      restoreOpen.addEventListener("click", function () {
+      function setRestoreBusy(on) {
+        restoring = on;
+        if (on) restoreDialog.dataset.busy = "1";
+        else delete restoreDialog.dataset.busy;
+        if (restoreClose) restoreClose.disabled = on;
+        restoreRetry.disabled = on;
+        list.querySelectorAll('input[type="radio"]').forEach(function (input) { input.disabled = on; });
+      }
+      function loadBackups() {
+        var seq = ++loadSeq;
         list.textContent = "";
         ready(false);
+        restoreRetry.hidden = true;
         say(restoreStatus, "正在问云端…");
-        restoreDialog.showModal();
-        document.getElementById("h-restore").focus();
-        fetch("{{ url_for('account.backups') }}", { headers: { "X-Evo-Fetch": "1" } }).then(function (r) { return r.json(); })
-          .catch(function () { return { ok: false, text: "Evo 没有回答" }; })
+        fetch("{{ url_for('account.backups') }}", { headers: { "X-Evo-Fetch": "1" } }).then(function (r) {
+          if (!r.ok) {
+            return r.json().then(function (d) {
+              return { ok: false, text: r.status === 403 ? "Evo 重新打开过，请刷新这一页再试" : ((d && d.text) || "Evo 没有回答") };
+            }, function () {
+              return { ok: false, text: r.status === 403 ? "Evo 重新打开过，请刷新这一页再试" : "Evo 没有回答" };
+            });
+          }
+          return r.json().catch(function () { return { ok: false, text: "Evo 没有回答" }; });
+        }, function () { return { ok: false, text: "Evo 没有回答" }; })
           .then(function (d) {
-            if (!d.ok) { say(restoreStatus, d.text, true); return; }
-            if (!d.backups.length) { say(restoreStatus, "云端还没有备份：在有战绩的电脑上登录、点\"立即备份\""); return; }
+            if (seq !== loadSeq || !restoreDialog.open) return;
+            if (!d || !d.ok) {
+              say(restoreStatus, (d && d.text) || "Evo 没有回答", true);
+              restoreRetry.hidden = false;
+              return;
+            }
+            var backups = Array.isArray(d.backups) ? d.backups : [];
+            if (!backups.length) { say(restoreStatus, "云端还没有备份：在有战绩的电脑上登录、点\"立即备份\""); return; }
+            list.textContent = "";
             say(restoreStatus, "选一份，再选合并进来还是整份换成它");
-            d.backups.forEach(function (b, i) {
+            backups.forEach(function (b, i) {
               var li = document.createElement("li"), label = document.createElement("label");
               label.className = "restore-item";
               var input = document.createElement("input");
               input.type = "radio";
               input.name = "restore";
               input.value = b.device + "|" + b.day;
-              input.addEventListener("change", function () { ready(true); });
+              input.addEventListener("change", function () { if (!restoring) ready(true); });
               var main = document.createElement("span");
               main.className = "restore-main";
               var title = document.createElement("span");
@@ -618,10 +646,21 @@
               if (i === 0) { input.checked = true; ready(true); }
             });
           });
+      }
+      restoreDialog.addEventListener("close", function () { loadSeq += 1; });
+      restoreOpen.addEventListener("click", function () {
+        restoreDialog.showModal();
+        document.getElementById("h-restore").focus();
+        loadBackups();
+      });
+      restoreRetry.addEventListener("click", function () {
+        if (restoring) return;
+        loadBackups();
       });
       // 合并进来（cloud_backup.merge）/ 整份换成这份（cloud_backup.restore）：换掉本机已有的战绩之前再确认一次
       [mergeOk, restoreOk].forEach(function (btn) {
         btn.addEventListener("click", async function () {
+          if (restoring) return;
           var picked = list.querySelector("input:checked");
           if (!picked) return;
           var merging = btn.dataset.way === "merge", total = {{ total|tojson }};
@@ -631,14 +670,17 @@
             confirmText: "确认替换",
             danger: true
           })) return;
+          if (restoring || !restoreDialog.open) return;
           var parts = picked.value.split("|"), other = merging ? restoreOk : mergeOk;
+          setRestoreBusy(true);
           other.disabled = true;
           busy(btn, true, merging ? "正在合并…" : "正在恢复…");
           say(restoreStatus, merging ? "正在下载、核对、合并…" : "正在下载、核对、恢复…");
           post(merging ? "{{ url_for('account.merge') }}" : "{{ url_for('account.restore') }}", { device: parts[0], day: parts[1] }).then(function (d) {
             if (d.ok) { location.reload(); return; }
+            setRestoreBusy(false);
             busy(btn, false);
-            other.disabled = false;
+            other.disabled = !list.querySelector("input:checked");
             say(restoreStatus, d.text, true);
           });
         });
