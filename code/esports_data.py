@@ -54,6 +54,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -277,6 +278,9 @@ def _fetch_routed(url=None, timeout=TIMEOUT):
 
 
 _MEM_CACHE = None  # ((path_str, mtime_ns, size), parsed_dict)
+FAIL_BACKOFF = 30.0
+_refresh_lock = threading.Lock()
+_refresh_state = {"running": False, "error": None, "failed_at": 0.0, "done": None}
 
 
 def cached():
@@ -285,11 +289,14 @@ def cached():
     try:
         st = CACHE_PATH.stat()
         key = (str(CACHE_PATH), st.st_mtime_ns, st.st_size)
-        if _MEM_CACHE is not None and _MEM_CACHE[0] == key:
-            return _MEM_CACHE[1]
+        with _refresh_lock:
+            hit = _MEM_CACHE
+        if hit is not None and hit[0] == key:
+            return hit[1]
         saved = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
         parsed = {"fetched_at": float(saved["fetched_at"]), "data": clean(saved["data"]), "via": saved.get("via")}
-        _MEM_CACHE = (key, parsed)
+        with _refresh_lock:
+            _MEM_CACHE = (key, parsed)
         return parsed
     except (OSError, ValueError, KeyError, TypeError, EsportsError):
         return None
@@ -301,9 +308,96 @@ def _write_cache(now, data, via):
     try:
         single_flight.save_json(CACHE_PATH, payload)
         st = CACHE_PATH.stat()
-        _MEM_CACHE = ((str(CACHE_PATH), st.st_mtime_ns, st.st_size), payload)
-    except OSError:
-        pass
+    except OSError as e:
+        return single_flight.save_error(e)
+    key = (str(CACHE_PATH), st.st_mtime_ns, st.st_size)
+    with _refresh_lock:
+        _MEM_CACHE = (key, payload)
+    return None
+
+
+def _run_refresh(done):
+    error = None
+    try:
+        try:
+            data, via = _fetch_routed()
+        except EsportsError as e:
+            error = str(e)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+        else:
+            error = _write_cache(time.time(), data, via)
+    except Exception as e:  # noqa: BLE001
+        error = str(e)
+    finally:
+        with _refresh_lock:
+            _refresh_state["running"] = False
+            if _refresh_state["done"] is done:
+                _refresh_state["done"] = None
+            _refresh_state["error"] = error
+            _refresh_state["failed_at"] = time.time() if error is not None else 0.0
+        done.set()
+
+
+def _start_refresh(force=False):
+    now = time.time()
+    done = threading.Event()
+    t = threading.Thread(target=_run_refresh, args=(done,), name="esports-refresh", daemon=True)
+    with _refresh_lock:
+        if _refresh_state["running"]:
+            return True
+        if not force and _refresh_state["error"] is not None and 0 <= now - _refresh_state["failed_at"] < FAIL_BACKOFF:
+            return False
+        _refresh_state["running"] = True
+        _refresh_state["done"] = done
+    try:
+        t.start()
+    except RuntimeError:
+        with _refresh_lock:
+            _refresh_state["running"] = False
+            if _refresh_state["done"] is done:
+                _refresh_state["done"] = None
+        done.set()
+        return False
+    return True
+
+
+def wait_refresh(timeout=25):
+    with _refresh_lock:
+        done = _refresh_state["done"]
+    if done is not None:
+        done.wait(timeout=timeout)
+
+
+def refresh_state():
+    """只读查询后台刷新状态：{"refreshing", "error", "fetched_at"}。"""
+    saved = cached()
+    with _refresh_lock:
+        return {"refreshing": _refresh_state["running"],
+                "error": _refresh_state["error"],
+                "fetched_at": saved["fetched_at"] if saved else None}
+
+
+def get_cached_or_refresh(force=False, fresh=FRESH_SECONDS):
+    """非阻塞 SWR 读取：命中未过期直接返回；过期或无缓存立刻返回旧值/空值并单飞后台刷新（失败 30s 退避）。"""
+    saved = cached()
+    if saved and saved["via"] == net_route.RELAY:
+        fresh = max(fresh, RELAY_FRESH)
+    now = time.time()
+    if saved and not force and 0 <= now - saved["fetched_at"] < fresh:
+        return {"data": saved["data"], "ok": True, "error": None,
+                "fetched_at": saved["fetched_at"], "refreshing": False}
+    refreshing = _start_refresh(force=force)
+    with _refresh_lock:
+        last_err = _refresh_state["error"]
+        failed_at = _refresh_state["failed_at"]
+    in_backoff = last_err is not None and 0 <= time.time() - failed_at < FAIL_BACKOFF
+    if saved:
+        failed = in_backoff and not refreshing
+        return {"data": saved["data"], "ok": not failed, "error": last_err if failed else None,
+                "fetched_at": saved["fetched_at"], "stale": True, "refreshing": refreshing}
+    return {"data": None, "ok": False, "error": last_err,
+            "fetched_at": None, "refreshing": refreshing}
 
 
 def get(force=False, fresh=FRESH_SECONDS):
@@ -321,6 +415,9 @@ def get(force=False, fresh=FRESH_SECONDS):
                 "fetched_at": saved["fetched_at"] if saved else None}
     now = time.time()
     _write_cache(now, data, via)
+    with _refresh_lock:
+        _refresh_state["error"] = None
+        _refresh_state["failed_at"] = 0.0
     return {"data": data, "ok": True, "error": None, "fetched_at": now}
 
 

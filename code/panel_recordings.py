@@ -73,6 +73,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
@@ -178,10 +179,62 @@ def folder():
     return Path(app_settings.get("recording_dir") or DATA_DIR / "recordings")
 
 
+_ENTRIES_CACHE_LOCK = threading.Lock()
+_ENTRIES_CACHE = {}
+_ENCODER_PROBE_LOCK = threading.Lock()
+_OBS_DESC_LOCK = threading.Lock()
+_OBS_DESC_CACHE = {}
+_OBS_DESC_TTL = 15.0
+_REAL_OBS_DESCRIBE = obs_control.describe
+_REAL_OBS_RUNNING = obs_control.running
+_REAL_OBS_FIND_EXE = obs_control.find_exe
+_REAL_VIDEOS_FN = None
+
+
+def _invalidate_entries_cache():
+    """清空录像目录索引缓存 供写入口调用"""
+    with _ENTRIES_CACHE_LOCK:
+        _ENTRIES_CACHE.clear()
+
+
+def _invalidate_obs_desc_cache():
+    """清空 OBS 状态短缓存"""
+    with _OBS_DESC_LOCK:
+        _OBS_DESC_CACHE.clear()
+
+
+def has_videos(base):
+    """快速判断录像目录内是否存在任意非临时 mp4 文件"""
+    base = Path(base)
+    if not base.is_dir():
+        return False
+    root = base.resolve()
+    try:
+        with os.scandir(base) as top:
+            for parent in top:
+                if parent.name.startswith(recorder.TEMP_PREFIX):
+                    continue
+                try:
+                    if not parent.is_dir(follow_symlinks=False):
+                        continue
+                    parent_path = Path(parent.path)
+                    if parent_path.resolve() != root / parent.name:
+                        continue
+                    with os.scandir(parent_path) as sub:
+                        for entry in sub:
+                            if entry.name.lower().endswith(".mp4") and entry.is_file(follow_symlinks=False):
+                                return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    return False
+
+
 def visible():
     """用过录像吗：设置里打开了录像，或者文件夹里已经有录像。没用过时战绩页不扫录像文件夹（match_links）。
     以前导航上的"录像"也看它，2026-12-01 起录像页常驻侧边栏（panel_app.nav_items）。"""
-    return bool(app_settings.get("recording_enabled")) or any(_videos(folder()))
+    return bool(app_settings.get("recording_enabled")) or has_videos(folder())
 
 
 def _videos(base):
@@ -189,6 +242,60 @@ def _videos(base):
         return []
     # 按月份分文件夹里的整局录像 + 「highlights」文件夹里的片段（都是一层子文件夹）；_ 开头的临时文件夹不算
     return recorder.video_files(base)
+
+
+_REAL_VIDEOS_FN = _videos
+
+
+def _scan_library(base):
+    """单次扫描录像目录 收集快照 mp4 文件信息 缩略图时间戳与收藏标记集合"""
+    base = Path(base)
+    if not base.is_dir():
+        return (), [], frozenset()
+    root = base.resolve()
+    snap = []
+    videos = []
+    fav_paths = set()
+    try:
+        with os.scandir(base) as top:
+            parents = sorted(top, key=lambda e: e.name)
+    except OSError:
+        return (), [], frozenset()
+    for parent in parents:
+        if parent.name.startswith(recorder.TEMP_PREFIX):
+            continue
+        try:
+            if not parent.is_dir(follow_symlinks=False):
+                continue
+            parent_path = Path(parent.path)
+            if parent_path.resolve() != root / parent.name:
+                continue
+            with os.scandir(parent_path) as sub:
+                children = sorted(sub, key=lambda e: e.name)
+        except OSError:
+            continue
+        jpg_mtimes = {}
+        mp4s = []
+        for entry in children:
+            name_low = entry.name.lower()
+            if not name_low.endswith((".mp4", ".json", ".favorite", ".jpg")):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            snap.append((parent.name, entry.name, st.st_mtime_ns, st.st_size))
+            if name_low.endswith(".mp4"):
+                mp4s.append((Path(entry.path), st))
+            elif name_low.endswith(".jpg"):
+                jpg_mtimes[os.path.normcase(entry.name[:-4])] = st.st_mtime_ns
+            elif name_low.endswith(".favorite"):
+                fav_paths.add(os.path.normcase(str(Path(entry.path))))
+        for video_path, st in mp4s:
+            videos.append((video_path, st, jpg_mtimes.get(os.path.normcase(video_path.stem))))
+    return tuple(snap), videos, frozenset(fav_paths)
 
 
 def clock(seconds):
@@ -210,7 +317,7 @@ def when_text(dt):
     return f"{dt:%m-%d %H:%M}"
 
 
-def _started(video, meta):
+def _started(video, meta, mtime=None):
     if meta.get("started"):
         try:
             return datetime.fromisoformat(meta["started"])
@@ -219,16 +326,23 @@ def _started(video, meta):
     try:
         return datetime.strptime(video.stem[:17], "%Y-%m-%d_%H%M%S")
     except ValueError:
-        return datetime.fromtimestamp(video.stat().st_mtime)
+        return datetime.fromtimestamp(video.stat().st_mtime if mtime is None else mtime)
 
 
-def load(video):
+def _thumb_url(rid, thumb_mtime):
+    base = f"/recordings/thumb?v={quote(rid, safe='/')}"
+    return f"{base}&t={thumb_mtime}" if thumb_mtime is not None else base
+
+
+def load(video, *, video_stat=None, thumb_mtime=None):
     """一个录像的信息（字典）。"""
+    st = video_stat if video_stat is not None else video.stat()
+    size = st.st_size
     sidecar_stat = recording_accounts._sidecar_stat(video)
     meta = highlights.read_meta(video)
     if not isinstance(meta, dict):
         meta = {}
-    started = _started(video, meta)
+    started = _started(video, meta, mtime=st.st_mtime)
     duration = meta.get("duration") or recorder.mp4_duration(video) or 0
     if not isinstance(duration, (int, float)):
         duration = 0
@@ -255,7 +369,8 @@ def load(video):
     match_meta = meta.get("match") if isinstance(meta.get("match"), dict) else {}
     legend = match_meta.get("legend")
     # 高光片段 开始时刻和哪一局都按整局算
-    hl = meta["highlight"] if highlights.is_clip(meta) and isinstance(meta.get("highlight"), dict) else None
+    hl_raw = meta.get("highlight") if isinstance(meta.get("highlight"), dict) else None
+    hl = meta["highlight"] if highlights.is_clip(meta) and hl_raw is not None else None
     span = (hl.get("of_duration") if hl and isinstance(hl.get("of_duration"), (int, float)) else None) or duration
     clip = None
     if hl:
@@ -268,19 +383,26 @@ def load(video):
                 "range": f"{len(pieces)} 段" if edit else f"{clock(start)}–{clock(stop)}",
                 "kinds": list(dict.fromkeys(e["css"] for e in events))}
     full = recorder.group_path(video, meta)
+    fn_group, fn_kind = recorder.filename_group(video)
+    edit_meta = bool(hl_raw and hl_raw.get("kind") == recorder.KEEP_KIND)
+    is_edit = edit_meta or (full == video and fn_kind == recorder.EDIT_NAME)
+    protect_group = full if full != video else fn_group
     group = f"{full.parent.name}/{full.stem}"
+    rid = f"{video.parent.name}/{video.stem}"
     first_frame = meta.get("first_frame") if isinstance(meta.get("first_frame"), (int, float)) else 0
     return {
-        "id": f"{video.parent.name}/{video.stem}", "path": video, "started": started,
+        "id": rid, "path": video, "started": started,
         "end": started + timedelta(seconds=first_frame + span),
         "when": when_text(started), "duration": duration, "clock": clock(duration),
-        "size": video.stat().st_size, "size_text": size_text(video.stat().st_size),
+        "size": size, "size_text": size_text(size),
         "legend": legend, "title": legend or "录像", "unfinished": "_未完成" in video.stem,
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
         "embedded": bool(isinstance(meta.get("obs"), dict) and meta["obs"].get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
         "events": events, "marks": marks, "outages": outages, "match": None,
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
+        "protect_group": protect_group, "is_edit": is_edit,
+        "thumb_mtime": thumb_mtime, "thumb_url": _thumb_url(rid, thumb_mtime),
         "clip": clip, "group": group,
     }
 
@@ -333,17 +455,53 @@ def group_marks(events, duration):
             for g in groups]
 
 
+def _entries_with_favorites():
+    """带目录快照内存缓存读取录像条目与收藏标记集合 锁内仅做纯内存读写"""
+    base = folder()
+    if _videos is not _REAL_VIDEOS_FN:
+        videos = _videos(base)
+        recorder.hide_sidecars(videos)
+        items = []
+        for video in videos:
+            try:
+                items.append(load(video))
+            except FileNotFoundError:
+                continue
+        items.sort(key=lambda r: r["started"], reverse=True)
+        favs = frozenset(
+            os.path.normcase(str(v.with_suffix(".favorite")))
+            for v in videos
+            if v.with_suffix(".favorite").exists()
+        )
+        return items, favs
+
+    resolved_key = os.path.normcase(str(base.resolve())) if base.exists() else os.path.normcase(str(base))
+    today = date.today()
+    snapshot, video_entries, fav_paths = _scan_library(base)
+    with _ENTRIES_CACHE_LOCK:
+        cached = _ENTRIES_CACHE.get(resolved_key)
+        if cached is not None and cached[0] == snapshot and cached[1] == today:
+            return [dict(item) for item in cached[2]], cached[3]
+
+    # 快照变化后在锁外补藏旧旁车并重读元数据
+    recorder.hide_sidecars([v for v, _, _ in video_entries])
+    items = []
+    for video_path, st, thumb_mtime in video_entries:
+        try:
+            items.append(load(video_path, video_stat=st, thumb_mtime=thumb_mtime))
+        except FileNotFoundError:
+            continue
+    items.sort(key=lambda r: r["started"], reverse=True)
+    frozen = tuple(dict(item) for item in items)
+    with _ENTRIES_CACHE_LOCK:
+        _ENTRIES_CACHE[resolved_key] = (snapshot, today, frozen, fav_paths)
+    return items, fav_paths
+
+
 def entries():
     """全部录像，从新到旧。以前录的旁边还没隐藏的 .json、.jpg 顺便藏起来（反馈版 #12，2026-12-01 用户定的）。"""
-    videos = _videos(folder())
-    recorder.hide_sidecars(videos)
-    items = []
-    for video in videos:
-        try:
-            items.append(load(video))
-        except FileNotFoundError:
-            continue  # 后台可能在列出文件后清掉这一局
-    return sorted(items, key=lambda r: r["started"], reverse=True)
+    items, _ = _entries_with_favorites()
+    return items
 
 
 def _db():
@@ -699,7 +857,8 @@ def page():
     view = account_view()
     pre_epoch = recording_accounts.video_cache_epoch()
     pre_stamp = game_accounts.path_change_stamp(db_path())
-    items = attach_matches(entries())
+    raw_items, fav_paths = _entries_with_favorites()
+    items = attach_matches(raw_items)
     cond = read_filters()
     favorites_only = _favorites_filter() is not None
     only_unowned = bool(view["accounts"]) and request.args.get("unowned") == "1"
@@ -746,7 +905,7 @@ def page():
                            choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
                            enabled=bool(app_settings.get("recording_enabled")),
                            favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
-                           **_protected_space((item["path"] for item in items), limit, one_match_bytes()))
+                           **_protected_space_from_items(items, fav_paths, limit, one_match_bytes()))
 
 
 @bp.post("/recordings/claim-unowned")
@@ -779,6 +938,7 @@ def claim_unowned():
         flash("认领未归属录像失败：录像目录可能正忙或无写入权限，请稍后重试。", "error")
         return redirect(list_back())
     if moved:
+        _invalidate_entries_cache()
         notes = []
         if busy:
             notes.append(f"{len(busy)} 局正被其他程序占用，已跳过未改写")
@@ -902,10 +1062,21 @@ def export_json():
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
-def _protected_space(videos, limit, match):
-    """收藏和快速剪辑占了多少。它们清理时不删，所以再加上新录的一局（match，字节）就超过上限时，新录的那局录完会被删：
-    这时就提醒（protected_at_limit），不等收藏和剪辑自己占满上限（2026-12-08 审 #84）。"""
-    favorite, protected = recorder.protected_usage(videos)
+def _protected_space_from_items(items, fav_paths, limit, match):
+    """基于缓存条目与扫描收藏集合统计保护空间 避免重复读取 json 与 stat"""
+    favorite = protected = 0
+    for r in items:
+        v = r["path"]
+        g = r.get("protect_group") or v
+        is_fav = (
+            os.path.normcase(str(v.with_suffix(".favorite"))) in fav_paths
+            or (g != v and os.path.normcase(str(g.with_suffix(".favorite"))) in fav_paths)
+        )
+        if not (is_fav or r.get("is_edit")):
+            continue
+        protected += r["size"]
+        if is_fav:
+            favorite += r["size"]
     cap = limit * 2 ** 30
     return {"favorite_used": size_text(favorite), "protected_used": size_text(protected), "match_size": size_text(match),
             "protected_at_limit": protected > 0 and protected + match >= cap, "protected_over": protected >= cap}
@@ -958,6 +1129,7 @@ def _set_group_favorite(group, enabled, *, match_id=None, remove_owner=None):
         if remove_owner is not None and recorder.favorite_owner(full) != remove_owner:
             return False
         recorder.set_favorite(full, enabled, match_id=match_id)
+        _invalidate_entries_cache()
         return True
 
 
@@ -1032,16 +1204,23 @@ def _full_path(item):
     return folder() / f"{item['group']}.mp4"
 
 
+def _jpg_mtime(video):
+    try:
+        return video.with_suffix(".jpg").stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 @bp.route("/recordings/watch")
 def watch():
     video = resolve(request.args.get("v"))
     if video is None or not _recording_visible(video):
         flash(RECORDING_GONE, "error")
         return redirect(url_for("recordings.page", **list_args()))
-    item = _decorate(attach_matches([load(video)])[0])
+    item = _decorate(attach_matches([load(video, thumb_mtime=_jpg_mtime(video))])[0])
     start = request.args.get("t", type=float)
     full = _full_path(item)
-    clips = [load(c) for c in highlights.existing(full)]
+    clips = [load(c, thumb_mtime=_jpg_mtime(c)) for c in highlights.existing(full)]
     note = session.pop(CLIP_NOTE_KEY, None)
     return render_template("recordings_watch.html", item=item, lead=EVENT_LEAD, list_args=list_args(),
                            start=start if start is not None and 0 <= start < item["duration"] else None,
@@ -1090,6 +1269,7 @@ def save_clips():
         return done(f"没存成：{e}", error=True)
     if not clips:
         return done("这一局没有设置页里勾选的事件，没有存", error=True)
+    _invalidate_entries_cache()
     seconds = sum(recorder.mp4_duration(c) or 0 for c in clips)
     return done(f"存好了 {len(clips)} 段高光（共 {clock(seconds)}，{size_text(sum(c.stat().st_size for c in clips))}）")
 
@@ -1110,6 +1290,7 @@ def save_edit():
         out = highlights.save_edit(_ffmpeg(), path, pieces, log=lambda line: None)
     except highlights.HighlightError as e:
         return jsonify({"ok": False, "error": f"没剪成：{e}"}), 400
+    _invalidate_entries_cache()
     seconds = recorder.mp4_duration(out) or 0
     count = len(pieces)
     session[CLIP_NOTE_KEY] = {"text": f"剪好了：{count} 段接成一个视频（{clock(seconds)}，{size_text(out.stat().st_size)}）。"
@@ -1143,6 +1324,7 @@ def merge_clips():
         out = highlights.merge_clips(_ffmpeg(), paths, log=lambda line: None)
     except highlights.HighlightError as e:
         return jsonify({"ok": False, "error": f"没合上：{e}"}), 400
+    _invalidate_entries_cache()
     seconds = recorder.mp4_duration(out) or 0
     session[CLIP_NOTE_KEY] = {"text": f"合并好了：{len(paths)} 段接成一个视频（{clock(seconds)}，{size_text(out.stat().st_size)}）。"
                                       "剪辑的不会因为硬盘超过上限被自动删掉", "error": False}
@@ -1157,19 +1339,96 @@ def video():
     return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
 
+_THUMB_FAIL_LOCK = threading.Lock()
+_THUMB_FAIL_CACHE = {}  # 按视频与 ffmpeg 文件指纹缓存补截失败时间
+_THUMB_FAIL_TTL = 600.0
+_THUMB_FAIL_MAX = 512
+
+
+def _thumb_fail_key(video, ffmpeg):
+    try:
+        vst = video.stat()
+    except OSError:
+        return None
+    try:
+        fres = Path(ffmpeg).resolve()
+        fst = fres.stat()
+        ff_sig = (str(fres), fst.st_mtime_ns, fst.st_size)
+    except OSError:
+        ff_sig = (str(ffmpeg), 0, 0)
+    return (str(video), vst.st_mtime_ns, vst.st_size, ff_sig)
+
+
+def _is_thumb_failed(key):
+    if key is None:
+        return False
+    now = time.monotonic()
+    with _THUMB_FAIL_LOCK:
+        at = _THUMB_FAIL_CACHE.get(key)
+        if at is None:
+            return False
+        if now - at < _THUMB_FAIL_TTL:
+            return True
+        _THUMB_FAIL_CACHE.pop(key, None)
+        return False
+
+
+def _mark_thumb_failed(key):
+    if key is None:
+        return
+    now = time.monotonic()
+    with _THUMB_FAIL_LOCK:
+        _THUMB_FAIL_CACHE.pop(key, None)
+        if len(_THUMB_FAIL_CACHE) >= _THUMB_FAIL_MAX:
+            expired = [k for k, at in _THUMB_FAIL_CACHE.items() if now - at >= _THUMB_FAIL_TTL]
+            for k in expired:
+                _THUMB_FAIL_CACHE.pop(k, None)
+            if len(_THUMB_FAIL_CACHE) >= _THUMB_FAIL_MAX:
+                _THUMB_FAIL_CACHE.pop(next(iter(_THUMB_FAIL_CACHE)))
+        _THUMB_FAIL_CACHE[key] = now
+
+
+def _clear_thumb_failed(video):
+    target = str(video)
+    with _THUMB_FAIL_LOCK:
+        for k in [k for k in _THUMB_FAIL_CACHE if k[0] == target]:
+            _THUMB_FAIL_CACHE.pop(k, None)
+
+
 @bp.route("/recordings/thumb")
 def thumb():
     path = resolve(request.args.get("v"))
     if path is None or not _video_visible_fast(path):
         abort(404)
     jpg = path.with_suffix(".jpg")
-    if not jpg.exists():  # 录完时没截成（或者是以前的录像）：现在截一张存着
+    try:
+        jpg_stat = jpg.stat()
+    except FileNotFoundError:
         ffmpeg = recorder.find_ffmpeg(DATA_DIR)
-        item = load(path)
-        if not ffmpeg or not recorder.make_thumbnail(
-                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
+        if not ffmpeg:
             abort(404)
-    return send_file(jpg, mimetype="image/jpeg", max_age=0)
+        fail_key = _thumb_fail_key(path, ffmpeg)
+        if _is_thumb_failed(fail_key):
+            abort(404)
+        item = load(path)
+        if not recorder.make_thumbnail(
+                ffmpeg, path, recorder.thumbnail_time(item["events"], item["duration"])):
+            _mark_thumb_failed(fail_key)
+            abort(404)
+        _clear_thumb_failed(path)
+        _invalidate_entries_cache()
+        try:
+            jpg_stat = jpg.stat()
+        except OSError:
+            abort(404)
+    except OSError:
+        abort(404)
+    req_t = (request.args.get("t") or "").strip()
+    if req_t and req_t.isascii() and req_t.isdigit() and int(req_t) == jpg_stat.st_mtime_ns:
+        resp = send_file(jpg, mimetype="image/jpeg", max_age=31536000, conditional=True)
+        resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return resp
+    return send_file(jpg, mimetype="image/jpeg", max_age=300, conditional=True)
 
 
 @bp.route("/recordings/waveform")
@@ -1205,6 +1464,7 @@ def waveform_cancel():
 
 
 def _delete_video(video):
+    _clear_thumb_failed(video)
     recording_waveform.delete_cache(video, DATA_DIR)
     video.unlink()
     for extra in (video.with_suffix(".json"), video.with_suffix(".jpg")):
@@ -1213,6 +1473,7 @@ def _delete_video(video):
         except OSError:
             pass  # 只剩一个小文件：列表只看 MP4
     recording_accounts._clear_video_owner_cache()
+    _invalidate_entries_cache()
 
 
 def _clear_empty_favorite(full):
@@ -1607,14 +1868,26 @@ def check_log_text(found, rules):
             + nvenc + skipped)
 
 
-def encoders(obs_dir, run=False):
-    """记着的检测结果（内置 OBS 换了地方、检测的做法变了、配置里多了一种编码格式的不算）；没有时 run=True 就现在检测，
-    否则返回 None（不知道）。"""
+def _read_cached_encoders(obs_dir):
     found = app_settings.get(CHECK_KEY)
     if (isinstance(found, dict) and found.get("obs") == str(obs_dir) and found.get("version") == CHECK_VERSION
             and all(c in found for c in recorder.load_rules()["encoders"])):
         return found
-    return check_encoders(obs_dir) if run and obs_dir else None
+    return None
+
+
+def encoders(obs_dir, run=False):
+    """记着的检测结果（内置 OBS 换了地方、检测的做法变了、配置里多了一种编码格式的不算）；没有时 run=True 就现在检测，
+    否则返回 None（不知道）。"""
+    found = _read_cached_encoders(obs_dir)
+    if found is not None or not (run and obs_dir):
+        return found
+    with _ENCODER_PROBE_LOCK:
+        # 获锁后重检持久化结果 防止冷态并发探针重复启动内置 OBS
+        found = _read_cached_encoders(obs_dir)
+        if found is not None:
+            return found
+        return check_encoders(obs_dir)
 
 
 def no_encoder_why(found):
@@ -1706,17 +1979,67 @@ def _free_text(base):
     return f"{base.drive.rstrip(':')} 盘还剩 {size_text(free)}" if base.drive else None
 
 
+def _obs_desc_stubbed():
+    return (
+        obs_control.describe is not _REAL_OBS_DESCRIBE
+        or obs_control.running is not _REAL_OBS_RUNNING
+        or obs_control.find_exe is not _REAL_OBS_FIND_EXE
+    )
+
+
+def _obs_desc_key(obs_conf, settings):
+    if obs_conf is None:
+        return None
+    raw_conf = (settings or {}).get(obs_control.CONF_KEY)
+    exe = str(raw_conf.get("exe") or "") if isinstance(raw_conf, dict) else ""
+    return (obs_conf.get("port"), obs_conf.get("password"), exe)
+
+
+def _peek_obs_describe(obs_conf, settings=None):
+    key = _obs_desc_key(obs_conf, settings)
+    if key is None:
+        return None
+    now = time.monotonic()
+    with _OBS_DESC_LOCK:
+        entry = _OBS_DESC_CACHE.get(key)
+        if entry is not None and (now - entry[0]) < _OBS_DESC_TTL:
+            return dict(entry[1])
+    return None
+
+
+def _obs_describe(obs_conf, settings=None, fresh=False):
+    """在 panel 层缓存 obs_control.describe 15 秒 避免冷启或重复进设置页阻塞握手"""
+    if obs_conf is None or _obs_desc_stubbed():
+        return obs_control.describe(obs_conf, settings=settings)
+    key = _obs_desc_key(obs_conf, settings)
+    if not fresh:
+        cached = _peek_obs_describe(obs_conf, settings=settings)
+        if cached is not None:
+            return cached
+    result = obs_control.describe(obs_conf, settings=settings)
+    with _OBS_DESC_LOCK:
+        _OBS_DESC_CACHE[key] = (time.monotonic(), dict(result))
+    return result
+
+
+def _codec_options(rules, found):
+    return [{"value": k, "name": CODEC_NAMES.get(k, k), "ready": found is None or bool(found.get(k)),
+             "why": f"这台电脑的显卡编不了 {CODEC_NAMES.get(k, k)}{CODEC_NEEDS.get(k, '')}"}
+            for k in rules["encoders"]]
+
+
 @bp.app_template_global("recording_settings")
 def settings_view():
-    """设置页"录像"一栏要显示的（_settings_recording.html）。打开着、还没检测过编码器时现在检测一次（启动一次内置 OBS，约 1–6 秒）。"""
+    """设置页"录像"一栏要显示的（_settings_recording.html）。首屏只读缓存，绝不同步启动内置 OBS。"""
     rules = recorder.load_rules()
     settings = app_settings.load()
     enabled = bool(settings.get(ENABLED_KEY))
     strategy = obs_control.strategy(settings)
     ffmpeg = _ffmpeg()  # 录完转 MP4、剪高光、缩略图要用
     obs_dir = _obs_dir()  # 录制策略"Evo"用内置 OBS 录（2026-11-30）
-    # 用玩家自己的 OBS 录（2026-11-29）：编码器在他的 OBS 里设，不用检测
-    found = encoders(obs_dir, run=enabled and bool(ffmpeg)) if obs_dir and strategy == "evo" else None  # 没有 ffmpeg 反正录不了：不探
+    # 首屏渲染只读持久化缓存 冷态交由前端异步请求 recording_probe
+    found = encoders(obs_dir, run=False) if obs_dir and strategy == "evo" else None
+    encoder_pending = bool(enabled and ffmpeg and obs_dir and strategy == "evo" and found is None)
     blocked = None
     if not ffmpeg:
         blocked = "找不到录像要用的组件（ffmpeg）"
@@ -1740,15 +2063,48 @@ def settings_view():
     shown_labels = labels[f"{opts['size']}|{opts['fps']}|{opts['codec']}"]
     custom = opts["quality"] == recorder.CUSTOM
     base = folder()
-    videos = _videos(base)
-    used = sum(v.stat().st_size for v in videos)
-    protected_space = _protected_space(videos, limit, one_match_bytes(rules, native))
+    items, fav_paths = _entries_with_favorites()
+    used = sum(r["size"] for r in items)
+    protected_space = _protected_space_from_items(items, fav_paths, limit, one_match_bytes(rules, native))
     note = session.pop(NOTE_KEY, None)
     picked = highlights.choices(settings, rules)
     keep = highlights.keep_rules(settings)
     obs_conf = obs_control.saved_conf(settings)
     window_ok = not recorder.window_capture_has_border()
     source_choice = opts["source"] if window_ok else "desktop"
+    devices_pending = mics_pending = obs_pending = False
+    devices = mics = []
+    if enabled and strategy == "evo":
+        if PLAYBACK_DEVICES is not None:
+            devices = device_options(settings)
+        else:
+            cached_dev = obs_engine.peek_audio_devices(0, 0)
+            if cached_dev is not None:
+                devices = device_options(settings, found=cached_dev)
+            else:
+                devices_pending = True
+        if MICROPHONES is not None:
+            mics = mic_options(settings)
+        else:
+            cached_mic = obs_engine.peek_audio_devices(1, 2)
+            if cached_mic is not None:
+                mics = mic_options(settings, found=cached_mic)
+            else:
+                mics_pending = True
+    obs_state = None
+    if strategy == "obs":
+        if obs_conf is None or _obs_desc_stubbed():
+            obs_state = _obs_describe(obs_conf, settings=settings)
+        else:
+            cached_obs = _peek_obs_describe(obs_conf, settings=settings)
+            if cached_obs is not None:
+                obs_state = cached_obs
+            elif not obs_control.running():
+                obs_state = _obs_describe(obs_conf, settings=settings)
+            else:
+                obs_pending = True
+                obs_state = {"ok": False, "text": "正在检测 OBS 连接状态…"}
+    probe_pending = bool(encoder_pending or devices_pending or mics_pending or obs_pending)
     return {
         # 剪高光（2026-11-21）：录制模式、高光包括哪些事件、每种事件前后录几秒（滑块）
         "mode": highlights.mode(settings), "modes": [{"value": k, "name": MODE_NAMES.get(k, k)} for k in highlights.MODES],
@@ -1766,6 +2122,11 @@ def settings_view():
         },
         "shown": bool(ffmpeg) or enabled,  # 没带 ffmpeg（GitHub 上的源码没编过）：没开着就整栏不显示（开着时照样显示，能关掉）
         "enabled": enabled, "blocked": blocked,
+        "encoder_pending": encoder_pending,
+        "devices_pending": devices_pending,
+        "mics_pending": mics_pending,
+        "obs_pending": obs_pending,
+        "probe_pending": probe_pending,
         # 录制策略（2026-11-29）：选 OBS 时画质、声音、麦克风那几项不显示（OBS 里设置），下面写 OBS 连没连上
         "strategy": strategy, "strategies": [{"value": k, "name": STRATEGY_NAMES.get(k, k)} for k in obs_control.STRATEGIES],
         "start": recorder.start_point(settings), "start_desc": START_DESCS[recorder.start_point(settings)],
@@ -1774,7 +2135,7 @@ def settings_view():
         "game_modes": [{"value": k, "name": modes.LABELS[k], "on": k in recorder.wanted_modes(settings)}
                        for k in recorder.CHOOSABLE_MODES],
         "modes_desc": MODES_DESC,
-        "obs": obs_control.describe(obs_conf, settings=settings) if strategy == "obs" else None,
+        "obs": obs_state,
         "obs_read": obs_conf is not None,
         "encoder": f"{family_name(encoder)} 显卡" if encoder else None,
         "win10_note": WIN10_NOTE if not window_ok else None,
@@ -1787,18 +2148,17 @@ def settings_view():
         "fps": rules["fps"],
         "qualities": [{"value": k, "name": shown_labels[k]} for k in [*rules["bits_per_pixel"], recorder.CUSTOM]],
         "quality_labels": labels, "kbps_choices": rules["custom_kbps"], "custom": custom,
-        "codecs": [{"value": k, "name": CODEC_NAMES.get(k, k), "ready": found is None or bool(found.get(k)),
-                    "why": f"这台电脑的显卡编不了 {CODEC_NAMES.get(k, k)}{CODEC_NEEDS.get(k, '')}"}
-                   for k in rules["encoders"]],
+        "codecs": _codec_options(rules, found),
+        "hevc_decode_ready": recorder.ffmpeg_supports_decoder(ffmpeg, "hevc"),
         "audio_sources": [{"value": k, "name": AUDIO_SOURCE_NAMES.get(k, k)} for k in recorder.AUDIO_SOURCES],
-        "devices": device_options(settings) if enabled and strategy == "evo" else [], "device_hint": DEVICE_HINT,
-        "mics": mic_options(settings) if enabled and strategy == "evo" else [],  # 录哪个麦克风（反馈版 #19）
+        "devices": devices, "device_hint": DEVICE_HINT,
+        "mics": mics,  # 录哪个麦克风（反馈版 #19）
         "mic_volume_range": recorder.MIC_VOLUME, "mic_test_seconds": MIC_TEST_SECONDS,
         "current": opts, "estimates": estimates,
         "estimate": estimates.get(f"{recorder.CUSTOM}|{opts['kbps']}" if custom
                                   else f"{opts['size']}|{opts['fps']}|{opts['quality']}|{opts['codec']}"),
         "limit": f"{limit:g}", "limit_range": LIMIT_RANGE,
-        "count": len(videos), "used": size_text(used), "free": _free_text(base),
+        "count": len(items), "used": size_text(used), "free": _free_text(base),
         **protected_space,
         "folder": str(base), "custom_folder": bool(app_settings.get("recording_dir")),
         "move": recording_move.state(),
@@ -1806,12 +2166,70 @@ def settings_view():
     }
 
 
-def _playback_devices():
-    return (PLAYBACK_DEVICES or obs_engine.playback_devices)()
+@bp.get("/settings/recording-probe")
+def recording_probe():
+    """设置页录像栏异步探针 一次性回填编码器 音频设备 OBS 状态与最新空间占用"""
+    fresh = request.args.get("fresh") == "1"
+    rules = recorder.load_rules()
+    settings = app_settings.load()
+    enabled = bool(settings.get(ENABLED_KEY))
+    strategy = obs_control.strategy(settings)
+    ffmpeg = _ffmpeg()
+    obs_dir = _obs_dir()
+    found = encoders(obs_dir, run=enabled and bool(ffmpeg)) if obs_dir and strategy == "evo" else None
+    blocked = None
+    if not ffmpeg:
+        blocked = "找不到录像要用的组件（ffmpeg）"
+    elif not obs_dir and strategy == "evo":
+        blocked = NO_OBS
+    elif found and not found.get(recorder.FALLBACK_CODEC):
+        blocked = no_encoder_why(found)
+    encoder = found.get(recorder.FALLBACK_CODEC) if found else None
+    devices = mics = []
+    if enabled and strategy == "evo":
+        dev_list = _playback_devices(fresh=fresh)
+        mic_list = _microphones(fresh=fresh)
+        devices = device_options(settings, found=dev_list)
+        mics = mic_options(settings, found=mic_list)
+    obs_conf = obs_control.saved_conf(settings)
+    obs_state = _obs_describe(obs_conf, settings=settings, fresh=fresh) if strategy == "obs" else None
+    base = folder()
+    limit = limit_gb()
+    native = screen_size() or (1920, 1080)
+    items, fav_paths = _entries_with_favorites()
+    used = sum(r["size"] for r in items)
+    protected_space = _protected_space_from_items(items, fav_paths, limit, one_match_bytes(rules, native))
+    resp = jsonify({
+        "ok": True,
+        "strategy": strategy,
+        "enabled": enabled,
+        "encoder": f"{family_name(encoder)} 显卡" if encoder else None,
+        "encoder_pending": False,
+        "blocked": blocked,
+        "recheck": bool(blocked and ffmpeg and obs_dir),
+        "codecs": _codec_options(rules, found),
+        "devices": devices,
+        "mics": mics,
+        "obs": obs_state,
+        "count": len(items),
+        "used": size_text(used),
+        "free": _free_text(base),
+        **protected_space,
+    })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
-def _microphones():
-    return (MICROPHONES or obs_engine.microphones)()
+def _playback_devices(fresh=False):
+    if PLAYBACK_DEVICES is not None:
+        return PLAYBACK_DEVICES()
+    return obs_engine.playback_devices(fresh=fresh)
+
+
+def _microphones(fresh=False):
+    if MICROPHONES is not None:
+        return MICROPHONES()
+    return obs_engine.microphones(fresh=fresh)
 
 
 def device_options(settings, found=None):
@@ -2090,6 +2508,7 @@ def read_obs():
     if found is None:
         return _done("obs", "没找到 OBS 的设置：装了 OBS 吗？要 28 以上的版本（2022 年 8 月以后的）", error=True)
     app_settings.set_value(obs_control.CONF_KEY, found["conf"])
+    _invalidate_obs_desc_cache()
     if found["version"] is not None:
         return _done("obs", f"读到了，已连上 OBS {found['version']}".rstrip())
     if not found["enabled"]:
@@ -2352,7 +2771,7 @@ def save_limit():
     if gb is None or not lo <= gb <= hi:
         return _done("limit", f"没保存：要填 {lo} 到 {hi} 之间的数", error=True)
     app_settings.set_value("recording_limit_gb", int(gb) if gb == int(gb) else gb)
-    used = sum(v.stat().st_size for v in _videos(folder()))
+    used = sum(r["size"] for r in entries())
     # 画质下面那一行"硬盘上限 30 GB 约能存 38 局"按上限算：改了就存时页面重新打开一次（reload）
     if used > gb * 2 ** 30:  # 现在不删（和平时一样，录完一局才删）：先说清楚
         return _done("limit", f"保存了。现在的录像共 {size_text(used)}，超过了上限：录完下一局时会从最旧的删起，跳过已收藏的录像和快速剪辑", reload=True)
@@ -2373,6 +2792,7 @@ def save_folder():
         app_settings.set_value("recording_dir", None if _same(raw, DATA_DIR / "recordings") else str(Path(raw)))
     if _same(old, folder()):
         return _done("folder", "保存位置没变")
+    _invalidate_entries_cache()
     left = len(_videos(old))
     text = "改回默认位置了" if request.form.get("reset") else "保存了"
     text += "：从下一局开始存到这里"
@@ -2426,6 +2846,7 @@ def start_recording_move():
         state = recording_move.start(raw, current=folder(), exe_dir=EXE_DIR, default_dir=DATA_DIR / "recordings")
     except recording_move.MoveError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
+    _invalidate_entries_cache()
     return jsonify({"ok": True, "state": state})
 
 

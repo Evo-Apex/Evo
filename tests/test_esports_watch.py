@@ -456,6 +456,7 @@ def main():
         and client.get(play_url("/esports/play/douyu-999")).status_code == 404)
     serve(folder)
     home = client.get("/esports").get_data(as_text=True)
+    esports_data.wait_refresh()
     out["别的页面照旧有侧边栏（导航和主题按钮）"] = '<nav class="nav"' in home and 'id="theme-toggle"' in home and 'id="side"' in home
     # ---- Twitch（2026-11-25）----
     now = datetime.now().astimezone()
@@ -565,6 +566,7 @@ def main():
     # ---- 状态缓存锁收缩与差量查询契约测试 ----
     serve(folder, main=[{"id": "bilibili-900", "name": "官方直播", "platform": "bilibili", "room": "900"}])
     client.get("/esports")
+    esports_data.wait_refresh()
     delta_asked = []
 
     def delta_query(players):
@@ -589,6 +591,7 @@ def main():
 
     serve(folder, main=[{"id": "bilibili-900", "name": "官方直播", "platform": "bilibili", "room": "900"}])
     client.get("/esports")
+    esports_data.wait_refresh()
     entered = threading.Event()
     release = threading.Event()
 

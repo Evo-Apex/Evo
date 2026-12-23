@@ -247,6 +247,7 @@ def main():
     esports_data.URL = str(path)
     esports_data.CACHE_PATH.unlink(missing_ok=True)
     client.get("/esports")
+    esports_data.wait_refresh()
     made = []
 
     class FakeFeed:

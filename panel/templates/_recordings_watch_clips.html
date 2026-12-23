@@ -27,7 +27,7 @@
       <li data-clip-id="{{ c.id }}" data-clip-name="{{ c.clip.name }}" data-clip-dur="{{ c.duration }}">
         <a class="rec-clip{{ ' current' if now }}" href="{{ url_for('recordings.watch', v=c.id, **list_args) }}"{% if now %} aria-current="page"{% endif %}>
           <span class="rec-clip-thumb">
-            <img src="{{ url_for('recordings.thumb', v=c.id) }}" alt="" width="240" height="135" loading="lazy" onerror="this.classList.add('missing')">
+            <img src="{{ c.thumb_url or url_for('recordings.thumb', v=c.id) }}" alt="" width="240" height="135" loading="lazy" onerror="this.classList.add('missing')">
             <span class="rec-duration num">{{ c.clock }}</span>
             {% if can_merge %}<span class="rec-clip-pick num" aria-hidden="true"></span>{% endif %}
             {% if now %}<span class="rec-tag rec-clip-now">正在放</span>{% endif %}

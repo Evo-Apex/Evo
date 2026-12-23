@@ -198,7 +198,7 @@
                  aria-label="{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}">
         </label>
         <a class="rec-thumb" href="{{ url_for('recordings.watch', v=r.id, **list_args) }}"{% if r.black %} data-black="1"{% endif %} tabindex="-1" aria-hidden="true">
-          <img src="{{ url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
+          <img src="{{ r.thumb_url or url_for('recordings.thumb', v=r.id) }}" alt="" width="480" height="270" loading="lazy"
                onerror="this.classList.add('missing')">
           <div class="rec-data-cover{{ ' rec-data-cover-' ~ r.badge if r.badge }}" aria-hidden="true">
             <div class="rec-dc-top">

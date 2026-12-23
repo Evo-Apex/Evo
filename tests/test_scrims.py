@@ -28,7 +28,6 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 from _bootstrap import track_inflight_waiters
@@ -259,6 +258,8 @@ def checks():
     page()
     Handler.status = 500
     age_cache(3600)
+    page()
+    scrims_data.wait_refresh("scrims")
     offline = text(page())
     out["存着的超过 60 秒、这次没连上：用存着的，顶上说明可能不是最新的"] = (
         "这次没连上" in offline and "White Grim Reaper" in offline)
@@ -267,15 +268,21 @@ def checks():
 
     Handler.status = 503
     scrims_data.CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     missing = text(page())
     out["服务器还没有：写\"训练赛积分没有读到\"和原因、\"再试一次\"，没有署名"] = (
         "训练赛积分没有读到" in missing and "服务器还没有训练赛积分" in missing and "再试一次" in missing and "Powered by" not in missing)
 
     # ---- 服务器说不展示了（合作暂停、终止、他要求下线）----
     Handler.status, Handler.body = 200, answer(now)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     page()
     Handler.body = json.dumps({"v": 1, "off": True}).encode("utf-8")
     age_cache(120)
+    page()
+    scrims_data.wait_refresh("scrims")
     off = page()
     out["服务器回 off：删掉存着的，写\"暂时不展示\"，没有积分、没有署名"] = (
         not scrims_data.CACHE_PATH.exists() and "训练赛积分暂时不展示" in text(off) and "White Grim Reaper" not in off
@@ -291,6 +298,8 @@ def checks():
 
     # ---- 12-05：选手、赛事通知、下一场 ----
     scrims_data.CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(off=False, off_at=0.0, error=None, failed_at=0.0)
     Handler.status, Handler.body = 200, answer(now, players=True, notices={"feed": notices(now), "ok_at": now - 60})
     rich = page()
     rich_rows = between(rich, "<tbody>", "</tbody>")
@@ -398,6 +407,20 @@ def checks():
         and all(r["ok"] is False and "500" in (r["error"] or "") and r["feed"] is not None for r in err_results)
         and saved_after_err == saved_before
         and recovered["ok"] is True and recovered["feed"] is not None)
+    with scrims_data._locks["scrims"]:
+        cached_entry = scrims_data._MEM_CACHE.get("scrims")
+    st_now = scrims_data.CACHE_PATH.stat()
+    age_cache(120)
+    Handler.requests.clear()
+    t0 = time.monotonic()
+    swr = scrims_data.get_cached_or_refresh(kind="scrims")
+    elapsed = time.monotonic() - t0
+    scrims_data.wait_refresh("scrims")
+    out["scrims_data _fetch 落盘后回填 _MEM_CACHE 且过期 SWR 立即返回"] = (
+        cached_entry is not None
+        and cached_entry[0] == (str(scrims_data.CACHE_PATH), st_now.st_mtime_ns, st_now.st_size)
+        and elapsed < 0.2 and swr.get("stale") is True and swr["refreshing"] is True
+        and len(Handler.requests) == 1)
     return out
 
 
@@ -412,6 +435,8 @@ def weekly_checks():
     Handler.status, Handler.weekly_body, Handler.gzip = 200, weekly_answer(now), True
     Handler.requests.clear()
     scrims_data.WEEKLY_CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["weekly"]:
+        scrims_data._refresh_state["weekly"].update(off=False, off_at=0.0, error=None, failed_at=0.0)
     first = page()
     words = text(first)
     out["打开时下载一次 GET /v1/scrims/weekly，只带 Evo 的版本号；60 秒内不重下"] = (
@@ -470,12 +495,18 @@ def weekly_checks():
         "每周总结没有读到" in missing and "服务器还没有每周总结" in missing and "Powered by" not in missing)
     Handler.status, Handler.body = 200, answer(now)
     Handler.weekly_body = weekly_answer(now)
+    with scrims_data._locks["weekly"]:
+        scrims_data._refresh_state["weekly"].update(error=None, failed_at=0.0)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     client.get("/esports/scrims")
     page()
     saved = json.loads(scrims_data.WEEKLY_CACHE_PATH.read_text(encoding="utf-8"))
     saved["fetched"] -= 120
     scrims_data.WEEKLY_CACHE_PATH.write_text(json.dumps(saved), encoding="utf-8")
     Handler.weekly_body = json.dumps({"v": 1, "off": True}).encode("utf-8")
+    page()
+    scrims_data.wait_refresh("weekly")
     off = page()
     out["服务器回 off：积分和每周总结存着的都删掉，写\"暂时不展示\""] = (
         "每周总结暂时不展示" in text(off) and not scrims_data.WEEKLY_CACHE_PATH.exists() and not scrims_data.CACHE_PATH.exists()

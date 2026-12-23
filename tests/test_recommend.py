@@ -171,6 +171,8 @@ def page_checks(folder):
     esports_data.URL = str(path)
     esports_data.CACHE_PATH.unlink(missing_ok=True)
     Handler.requests.clear()
+    client.get("/esports")
+    esports_data.wait_refresh()
     page = client.get("/esports").get_data(as_text=True)
     live = re.search(r'<h2 id="h-es-live">.*?</div>', page, re.S)
     live = live.group(0) if live else ""

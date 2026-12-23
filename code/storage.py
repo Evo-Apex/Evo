@@ -12,6 +12,7 @@
 
 import argparse
 import csv
+import ctypes
 import functools
 import itertools
 import logging
@@ -26,6 +27,7 @@ from pathlib import Path
 import game_accounts
 import modes
 import pack_storage
+import paths
 from paths import DB_PATH
 
 log = logging.getLogger("evo")
@@ -315,6 +317,37 @@ def _upgrade(conn, db_path=None):
         raise
 
 
+def _is_network_path(path):
+    """判断路径是否位于 SMB/NAS 共享或映射网络盘"""
+    norm = paths.norm_path(path)
+    if norm.startswith("\\\\"):
+        return True
+    if os.name == "nt":
+        drive = os.path.splitdrive(norm)[0]
+        if len(drive) == 2 and drive[1] == ":":
+            try:
+                return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4
+            except (AttributeError, OSError):
+                return False
+    return False
+
+
+def _enable_wal(conn, db_path):
+    """本机非内存非只读库启用 WAL 与 NORMAL 同步 网络盘与异常降级继续"""
+    raw = str(db_path)
+    if not raw or raw == ":memory:" or (raw.lower().startswith("file:") and "mode=ro" in raw.lower()):
+        return
+    if _is_network_path(db_path):
+        return
+    try:
+        row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+        if row and str(row[0]).lower() == "wal":
+            conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.OperationalError:
+        # 此处有意为之 只读盘或特殊文件系统不支持 WAL 时降级继续 损坏库抛 DatabaseError 不在此捕获
+        pass
+
+
 def connect(db_path=DB_PATH):
     """打开数据库；第一次用时自动建表，旧版本的数据库自动升级。
     设置 10 秒 busy_timeout，降低面板多线程与记录子进程并发读写时的锁冲突。"""
@@ -326,6 +359,7 @@ def connect(db_path=DB_PATH):
         conn.create_function("name_key", 1, lambda name: name_key(name) if isinstance(name, str) else None, deterministic=True)
         pack_storage.register_pack_functions(conn)
         conn.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT * 1000)}")
+        _enable_wal(conn, db_path)
         user_ver = _version(conn)
         schema_ver = conn.execute("PRAGMA schema_version").fetchone()[0]
         cache_key = _schema_cache_key(db_path, user_ver, schema_ver)

@@ -568,6 +568,126 @@ def concurrent_sync_checks():
     }
 
 
+def wal_stamp_and_settings_checks():
+    """契约：WAL 未 checkpoint 写入必使 _file_stamp 失效且无写命中缓存 以及 app_settings.get 标量不整表 deepcopy"""
+    import copy
+    from unittest import mock
+    import app_settings
+    import game_accounts
+
+    wal_path = FOLDER / "wal_stamp.db"
+    wal_path.unlink(missing_ok=True)
+    c1 = storage.connect(wal_path)
+    storage.insert_match(c1, {"player_name": "WalOne", "ended_at": "2026-10-10 10:00:00"})
+    stamp_before = game_accounts.path_change_stamp(wal_path)
+    stamp_repeat = game_accounts.path_change_stamp(wal_path)
+    # 第二连接打开读事务保持 WAL 写入停留在 -wal 不被 checkpoint 回主库
+    c_reader = sqlite3.connect(wal_path, timeout=10.0)
+    c_reader.execute("BEGIN")
+    c_reader.execute("SELECT COUNT(*) FROM matches").fetchone()
+    c1.execute("INSERT INTO matches (player_name, ended_at) VALUES (?, ?)", ("WalTwo", "2026-10-10 10:05:00"))
+    c1.commit()
+    stamp_after_wal = game_accounts.path_change_stamp(wal_path)
+    c_reader.rollback()
+    c_reader.close()
+    c1.close()
+
+    # 0 字节 WAL 与无 WAL 指纹归一
+    zero_db = FOLDER / "zero_wal.db"
+    zero_db.unlink(missing_ok=True)
+    zero_db.with_name("zero_wal.db-wal").unlink(missing_ok=True)
+    zero_db.with_name("zero_wal.db-shm").unlink(missing_ok=True)
+    c_zero = storage.connect(zero_db)
+    storage.insert_match(c_zero, {"player_name": "ZeroWal", "ended_at": "2026-10-10 09:00:00"})
+    c_zero.close()
+    zero_wal_file = zero_db.with_name("zero_wal.db-wal")
+    zero_wal_file.unlink(missing_ok=True)
+    stamp_no_wal = game_accounts.file_change_stamp(str(zero_db))
+    zero_wal_file.write_bytes(b"")
+    stamp_zero_wal = game_accounts.file_change_stamp(str(zero_db))
+    zero_wal_file.unlink(missing_ok=True)
+
+    # 未截断 WAL 同大小二次写入 依赖 shm WalIndexHdr 双镜像识别变更
+    c_restart = storage.connect(wal_path)
+    c_restart.execute("INSERT INTO matches (player_name, ended_at) VALUES (?, ?)", ("WalThree", "2026-10-10 10:10:00"))
+    c_restart.commit()
+    c_restart.execute("PRAGMA wal_checkpoint(RESTART)")
+    c_restart.execute("UPDATE matches SET kills = 1 WHERE player_name = 'WalThree'")
+    c_restart.commit()
+    wal_size_1 = wal_path.with_name("wal_stamp.db-wal").stat().st_size
+    stamp_reused_1 = game_accounts.file_change_stamp(str(wal_path))
+    c_restart.execute("PRAGMA wal_checkpoint(RESTART)")
+    c_restart.execute("UPDATE matches SET kills = 2 WHERE player_name = 'WalThree'")
+    c_restart.commit()
+    wal_size_2 = wal_path.with_name("wal_stamp.db-wal").stat().st_size
+    stamp_reused_2 = game_accounts.file_change_stamp(str(wal_path))
+    c_restart.close()
+
+    # ask_autostart 并发失效代数校验 在途旧值不得写回覆盖最新状态
+    panel_app.invalidate_autostart_cache()
+    orig_state = {"val": {"snoozed": False}}
+    in_read = threading.Event()
+    proceed = threading.Event()
+
+    def slow_remind():
+        in_read.set()
+        proceed.wait(timeout=2)
+        return dict(orig_state["val"])
+
+    with (
+        mock.patch.object(panel_app.autostart, "RUN_KEY", panel_app._AUTOSTART_DEFAULT_RUN),
+        mock.patch.object(panel_app.autostart, "APPROVED_KEY", panel_app._AUTOSTART_DEFAULT_APPROVED),
+        mock.patch.object(panel_app.autostart, "unavailable", return_value=None),
+        mock.patch.object(panel_app.app_settings, "get", return_value=None),
+        mock.patch.object(panel_app.autostart, "remind_state", side_effect=slow_remind),
+    ):
+        res_holder = []
+        th = threading.Thread(target=lambda: res_holder.append(panel_app.ask_autostart()))
+        th.start()
+        in_read.wait(timeout=2)
+        panel_app.invalidate_autostart_cache()
+        proceed.set()
+        th.join(timeout=2)
+        cache_after_race = panel_app._autostart_cache
+
+    # app_settings.get 标量直返零 deepcopy 可变容器深拷贝隔离
+    tmp_settings = FOLDER / "shallow_settings.json"
+    with mock.patch.object(app_settings, "SETTINGS_PATH", tmp_settings):
+        app_settings.set_value("flag", True)
+        app_settings.set_value("nested", {"items": [1, 2]})
+        app_settings.get("flag")
+        calls = []
+        real_deepcopy = copy.deepcopy
+
+        def spy_deepcopy(obj, *args, **kwargs):
+            calls.append(type(obj).__name__)
+            return real_deepcopy(obj, *args, **kwargs)
+
+        with mock.patch.object(copy, "deepcopy", side_effect=spy_deepcopy):
+            got_flag = app_settings.get("flag")
+            scalar_copies = list(calls)
+            got_nested = app_settings.get("nested")
+            got_nested["items"].append(3)
+            nested_again = app_settings.get("nested")
+    return {
+        "stamp_ok": (
+            stamp_before is not None and stamp_before == stamp_repeat and stamp_after_wal != stamp_before
+            and stamp_no_wal is not None and stamp_no_wal == stamp_zero_wal
+            and stamp_reused_1 is not None and stamp_reused_2 is not None and stamp_reused_1 != stamp_reused_2
+        ),
+        "stamp_tuple": (
+            stamp_before == stamp_repeat,
+            stamp_after_wal != stamp_before,
+            stamp_no_wal == stamp_zero_wal,
+            (wal_size_1, wal_size_2),
+            stamp_reused_1 != stamp_reused_2,
+        ),
+        "autostart_ok": res_holder == [{"snoozed": False}] and cache_after_race is None,
+        "settings_ok": got_flag is True and scalar_copies == [] and nested_again == {"items": [1, 2]},
+        "settings_tuple": (got_flag, scalar_copies, nested_again),
+    }
+
+
 def main():
     print("多账号：账号对照表、新玩家名的弹窗、切换账号")
     t = table_checks()
@@ -576,6 +696,7 @@ def main():
     s = switch_checks()
     d = delete_checks()
     c = concurrent_sync_checks()
+    w = wal_stamp_and_settings_checks()
     return report({
         f"第一个名字自动成为账号，只差空格的算同一个名字（{t['first']}）": t["first"] == [("Imperial Hzd", 2, True)],
         f"1 / l / I 只差 OCR 易混字符时自动归到同一账号，原始识别名都保留（{t['ambiguous']}）":
@@ -648,6 +769,9 @@ def main():
         **mixup_checks(),
         f"storage.connect 设置 10s busy_timeout 且 8 线程并发 sync_names 零报错（timeout={c['busy_timeout']}ms，err={c['errors']}）":
             c["busy_timeout"] == 10000 and not c["errors"] and c["names"] == [f"SyncUser{i}" for i in range(6)],
+        f"WAL 指纹含 0 字节归一与未截断复用 shm 双镜像头变更（{w['stamp_tuple']}）": w["stamp_ok"],
+        "ask_autostart 并发失效时在途旧值不写回缓存": w["autostart_ok"],
+        f"app_settings.get 标量不整表 deepcopy 且可变容器保持写隔离（{w['settings_tuple']}）": w["settings_ok"],
     })
 
 

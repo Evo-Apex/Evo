@@ -33,6 +33,12 @@ import webview2
 from paths import DATA_DIR
 
 INIT_TIMEOUT_SECONDS = 25.0
+SUSPEND_DELAY_SECONDS = 20.0
+
+
+def _is_watch_url(url):
+    path = (urlsplit(str(url or "")).path or "").lower()
+    return "/watch" in path or path.rstrip("/") == "/esports/streamers"
 
 
 class WebView2InitError(RuntimeError):
@@ -122,6 +128,13 @@ class WindowApi:
         self._memory_low = None
         self._synced_window_state = None
         self._memory_target_unsupported = False
+        self._suspend_timer = None
+        self._suspend_lock = threading.Lock()
+        self._suspend_gen = 0
+        self._suspended = False
+        self._wv_hidden_for_suspend = False
+        self._suspend_unsupported = False
+        self._settings_configured = False
         self._splash = None
         self._core_ready = threading.Event()
         self._init_error = None
@@ -228,38 +241,216 @@ class WindowApi:
             pass
         self._resource_hooks_detached = True
 
-    def _sync_memory_target(self, core=None):
-        """最小化时通知 WebView2 切换低内存水位释放闲置缓存，还原时切回正常。在窗口线程里调。"""
-        if self._memory_target_unsupported:
+    def _configure_settings(self, core=None):
+        """关闭窗口面板用不到的 WebView2 内置功能 仅在窗口线程配置一次。"""
+        if self._settings_configured:
             return
+        if core is None:
+            if self._window is None or getattr(self._window, "native", None) is None:
+                return
+            browser = getattr(self._form(), "browser", None)
+            wv = getattr(browser, "webview", None)
+            core = getattr(wv, "CoreWebView2", None)
+        settings = getattr(core, "Settings", None) if core is not None else None
+        if settings is None:
+            return
+        for attr in (
+            "IsStatusBarEnabled",
+            "AreDefaultScriptDialogsEnabled",
+            "IsSwipeNavigationEnabled",
+            "IsPinchZoomEnabled",
+        ):
+            try:
+                setattr(settings, attr, False)
+            except Exception:  # noqa: BLE001 旧版运行时缺省单个设置项时继续配置其余项
+                pass
+        self._settings_configured = True
+
+    def _webview_control(self):
+        if self._window is None or getattr(self._window, "native", None) is None:
+            return None
+        form = self._form()
+        if getattr(form, "IsDisposed", False) or getattr(form, "Disposing", False):
+            return None
+        return getattr(getattr(form, "browser", None), "webview", None)
+
+    def _restore_wv_visible(self, wv=None):
+        if not self._wv_hidden_for_suspend:
+            return
+        wv = wv or self._webview_control()
+        if wv is not None:
+            try:
+                wv.Visible = True
+            except Exception:  # noqa: BLE001 控件已销毁时忽略可见性恢复失败
+                pass
+        self._wv_hidden_for_suspend = False
+
+    def _handle_suspend_error(self, exc, wv=None):
+        self._restore_wv_visible(wv)
+        if isinstance(exc, (AttributeError, NotImplementedError)) or "0x80004001" in str(exc).lower():
+            self._suspend_unsupported = True
+            logging.getLogger("evo").info("WebView2 不支持后台挂起，已跳过：%s", exc)
+        else:
+            logging.getLogger("evo").info("WebView2 后台挂起未完成：%s", exc)
+
+    def _cancel_suspend_timer(self):
+        with self._suspend_lock:
+            self._suspend_gen += 1
+            timer, self._suspend_timer = self._suspend_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _schedule_suspend(self, delay=None):
+        if self._suspend_unsupported:
+            return
+        wait = SUSPEND_DELAY_SECONDS if delay is None else delay
+        with self._suspend_lock:
+            self._suspend_gen += 1
+            gen = self._suspend_gen
+            timer = threading.Timer(wait, self._run_delayed_suspend, args=(gen,))
+            timer.daemon = True
+            old, self._suspend_timer = self._suspend_timer, timer
+        if old is not None:
+            old.cancel()
+        timer.start()
+
+    def _resume_if_suspended(self, core=None):
+        self._cancel_suspend_timer()
+        wv = self._webview_control()
+        if core is None and wv is not None:
+            core = getattr(wv, "CoreWebView2", None)
+        if core is not None and (self._suspended or bool(getattr(core, "IsSuspended", False))):
+            try:
+                core.Resume()
+            except Exception as e:  # noqa: BLE001 恢复渲染进程失败不崩窗 仅记日志
+                logging.getLogger("evo").info("WebView2 恢复渲染进程失败：%s", e)
+            self._suspended = False
+        elif core is not None:
+            self._suspended = False
+        self._restore_wv_visible(wv)
+
+    def _run_delayed_suspend(self, gen=None):
+        if self._window is None:
+            return
+        events = getattr(self._window, "events", None)
+        closed = getattr(events, "closed", None)
+        if closed is not None and closed.is_set():
+            return
+        with self._suspend_lock:
+            if gen is not None and gen != self._suspend_gen:
+                return
+        try:
+            self._on_ui(lambda: self._try_suspend_on_ui(gen=gen))
+        except Exception:  # noqa: BLE001 窗口已销毁或句柄失效时静默退出
+            pass
+
+    def _try_suspend_on_ui(self, core=None, gen=None):
+        if self._suspend_unsupported or self._window is None:
+            return
+        with self._suspend_lock:
+            if gen is not None and gen != self._suspend_gen:
+                return
+        form = self._form()
+        if getattr(form, "IsDisposed", False) or getattr(form, "Disposing", False):
+            return
+        from System.Windows.Forms import FormWindowState
+
+        if getattr(form, "WindowState", None) != FormWindowState.Minimized:
+            return
+        wv = self._webview_control()
+        core = core or (getattr(wv, "CoreWebView2", None) if wv is not None else None)
+        if core is None:
+            return
+        url = str(getattr(core, "Source", "") or "")
+        if _is_watch_url(url) or bool(getattr(core, "IsDocumentPlayingAudio", False)):
+            return
+        if self._suspended or bool(getattr(core, "IsSuspended", False)):
+            self._suspended = True
+            return
+        # 此处有意为之 WebView2 要求先隐藏控件使控制器 IsVisible 为 False 再调用 TrySuspendAsync
+        if wv is not None and getattr(wv, "Visible", True):
+            try:
+                wv.Visible = False
+                self._wv_hidden_for_suspend = True
+            except Exception as e:  # noqa: BLE001 隐藏控件失败时放弃挂起避免触发无效状态异常
+                self._handle_suspend_error(e, wv)
+                return
+        try:
+            task = core.TrySuspendAsync()
+        except Exception as e:  # noqa: BLE001 同步调用失败时恢复可见性并按错误类型决定是否熔断
+            self._handle_suspend_error(e, wv)
+            return
+        if task is not None and hasattr(task, "GetAwaiter"):
+            try:
+                from System import Action
+
+                awaiter = task.GetAwaiter()
+
+                def finish():
+                    try:
+                        ok = bool(awaiter.GetResult())
+                    except Exception as exc:  # noqa: BLE001 观察异步挂起异常并恢复控件可见性
+                        self._handle_suspend_error(exc, wv)
+                        return
+                    with self._suspend_lock:
+                        stale = gen is not None and gen != self._suspend_gen
+                    if stale:
+                        if ok:
+                            try:
+                                core.Resume()
+                            except Exception as exc:  # noqa: BLE001 竞态还原补发恢复失败仅记日志
+                                logging.getLogger("evo").info("WebView2 竞态恢复失败：%s", exc)
+                        self._restore_wv_visible(wv)
+                        return
+                    if ok:
+                        self._suspended = True
+                    else:
+                        self._restore_wv_visible(wv)
+
+                awaiter.OnCompleted(Action(finish))
+            except Exception as e:  # noqa: BLE001 挂接异步回调失败时恢复可见性不悬空状态
+                self._handle_suspend_error(e, wv)
+            return
+        ok = True if task is None else bool(task)
+        if ok:
+            self._suspended = True
+        else:
+            self._restore_wv_visible(wv)
+
+    def _sync_memory_target(self, core=None):
+        """最小化时切换低内存水位并延迟条件挂起非直播页 还原时取消挂起并恢复。在窗口线程里调。"""
         form = self._form()
         if getattr(form, "IsDisposed", False) or getattr(form, "Disposing", False):
             return
         state = getattr(form, "WindowState", None)
-        if core is None and self._memory_low is not None and state == self._synced_window_state:
+        if core is None and self._synced_window_state is not None and state == self._synced_window_state:
             return
         browser = getattr(form, "browser", None)
         wv = getattr(browser, "webview", None)
         core = core or getattr(wv, "CoreWebView2", None)
         if core is None:
             return
-        try:
-            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
-            from System.Windows.Forms import FormWindowState
+        from System.Windows.Forms import FormWindowState
 
-            low = state == FormWindowState.Minimized
-            if self._memory_low is low:
-                self._synced_window_state = state
-                return
-            # 此处有意为之 仅降 WebView2 内存水位不调用 TrySuspendAsync 避免中断后台直播音频与弹幕
-            core.MemoryUsageTargetLevel = (
-                CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
-            )
-            self._memory_low = low
-            self._synced_window_state = state
-        except Exception as e:  # noqa: BLE001 旧版 WebView2 运行时抛出 COM 或 NotImplemented 异常时熔断重试并记一次日志
-            self._memory_target_unsupported = True
-            logging.getLogger("evo").info("WebView2 不支持低内存水位切换，已跳过：%s", e)
+        low = state == FormWindowState.Minimized
+        if not self._memory_target_unsupported:
+            try:
+                from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel
+
+                if self._memory_low is not low:
+                    # 此处有意为之 内存水位与条件挂起解耦 直播与有声页仅降水位不挂起
+                    core.MemoryUsageTargetLevel = (
+                        CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
+                    )
+                    self._memory_low = low
+            except Exception as e:  # noqa: BLE001 旧版 WebView2 运行时抛出 COM 或 NotImplemented 异常时熔断重试并记一次日志
+                self._memory_target_unsupported = True
+                logging.getLogger("evo").info("WebView2 不支持低内存水位切换，已跳过：%s", e)
+        self._synced_window_state = state
+        if low:
+            self._schedule_suspend()
+        else:
+            self._resume_if_suspended(core)
 
     def _on_resize(self, _sender, _args):
         self._sync_memory_target()
@@ -336,6 +527,7 @@ class WindowApi:
             return
         core = getattr(sender, "CoreWebView2", None)
         self._detach_unused_resource_hooks(core)
+        self._configure_settings(core)
         self._sync_memory_target(core)
         if core is not None and not self._fullscreen_hooked:
             try:
@@ -346,7 +538,7 @@ class WindowApi:
 
     def _hook_fullscreen(self):
         """网页加载好以后（WebView2 已经建好）挂上全屏事件，只挂一次。CoreWebView2 只能在窗口线程里碰。"""
-        if self._fullscreen_hooked and self._resource_hooks_detached:
+        if self._fullscreen_hooked and self._resource_hooks_detached and self._settings_configured:
             return
 
         def go():
@@ -354,6 +546,7 @@ class WindowApi:
             if core is None:
                 return
             self._detach_unused_resource_hooks(core)
+            self._configure_settings(core)
             if not self._fullscreen_hooked:
                 core.ContainsFullScreenElementChanged += self._on_fullscreen_changed
                 self._fullscreen_hooked = True
@@ -445,6 +638,7 @@ class WindowApi:
 
     def _on_navigation_starting(self, sender, args):
         self._retry_panel = False
+        self._cancel_suspend_timer()
 
     def _on_navigation_completed(self, sender, args):
         self._retry_panel = False
@@ -454,6 +648,7 @@ class WindowApi:
 
     def _bring_to_front(self):
         def go():
+            self._resume_if_suspended()
             form = self._form()
             hwnd = form.Handle.ToInt64()
             if _user32.IsIconic(hwnd):
@@ -672,6 +867,7 @@ def run(url, focus=None, runtime_path=None):
                       user_agent=USER_AGENT)
     finally:
         api._cancel_watchdog()
+        api._cancel_suspend_timer()
     with api._init_lock:
         init_error, init_timeout = api._init_error, api._init_timeout
     if init_error:
