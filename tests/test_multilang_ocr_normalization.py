@@ -99,6 +99,8 @@ class MultilangOcrNormalizationTests(unittest.TestCase):
             ("50 RP ▶ Platinum iv", self.names_en, ("黄金", "I")),
             ("50 RP ▶ Platinum IⅤ", self.names_en, ("黄金", "I")),
             ("50 RP ▶ 白金 iⅤ", self.names_tw, ("黄金", "I")),
+            ("50 RP ▶ Platinum v", self.names_en, ("黄金", "I")),
+            ("50 RP ▶ 白金 v", self.names_tw, ("黄金", "I")),
             ("50 RP ▶ Platinum l", self.names_en, ("白金", "II")),
         ]
         for next_text, names, expected in rank_cases:
@@ -164,12 +166,12 @@ class MultilangOcrNormalizationTests(unittest.TestCase):
                 self.assertIsNone(xp_page.current_rank(transition_text, names))
 
         for bad_suffix, names in (
-            ("50 RP ▶ Platinum v", self.names_en),
+            ("50 RP ▶ Platinum vi", self.names_en),
             ("50 RP ▶ Platinum ix", self.names_en),
             ("50 RP ▶ Platinum ivx", self.names_en),
             ("50 RP ▶ Platinum abc", self.names_en),
             ("50 RP ▶ Platinum \u0131", self.names_en),
-            ("50 RP ▶ 白金 v", self.names_tw),
+            ("50 RP ▶ 白金 vi", self.names_tw),
         ):
             with self.subTest(entry="current_rank_invalid_suffix", next_text=bad_suffix):
                 self.assertIsNone(xp_page.current_rank(bad_suffix, names))

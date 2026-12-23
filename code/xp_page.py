@@ -114,10 +114,54 @@ def current_rank(next_text, names=None):
         if ranks.has_divisions(tier):  # 分段的段位却没读到段数（"I"很细，常被漏掉）：不猜，留空（回大厅时用大厅的段位补）
             return None
         return top_of_previous()  # 下一段位不分段（如大师）
+    if roman == "V" and ranks.has_divisions(tier):
+        # 有小段位的大段不存在 V 孤立 V 由漏读细竖线 I 产生 纠偏为 IV
+        roman = "IV"
     if roman not in divisions:
         return None
     d = divisions.index(roman)
     return (tier, divisions[d - 1]) if d > 0 else top_of_previous()
+
+
+def remaining_rp(next_text):
+    """从下一段位行左侧提取距下一段位还差的非负 RP（如 '32 RP ▶ 黄金 III' → 32）；旧写法或读不出返回 None。"""
+    if not next_text:
+        return None
+    m = re.match(r"^\s*([0-9Oo,，]+)\s*(?:RP|排位[点點])", next_text, re.IGNORECASE)
+    if not m:
+        return None
+    digits = m.group(1).replace("O", "0").replace("o", "0").replace(",", "").replace("，", "")
+    return int(digits) if digits.isdigit() else None
+
+
+def _is_dropped_digits(short_val, full_val):
+    """判断 short_val 是否是 full_val 漏读至少一位数字后的严格子序列（如 78 之于 718）。"""
+    if short_val < 0 or full_val < 0:
+        return False
+    short_s, full_s = str(short_val), str(full_val)
+    if len(short_s) >= len(full_s):
+        return False
+    it = iter(full_s)
+    return all(ch in it for ch in short_s)
+
+
+def _resolve_progress(progress, rank, next_text):
+    """结合当前小段跨度与下一段位剩余 RP 反推缺失进度并互校丢位误读。"""
+    if rank is None:
+        return None
+    span = ranks.division_size(rank[0], rank[1])
+    remaining = remaining_rp(next_text)
+    if span is None or remaining is None or not (0 < remaining <= span):
+        return progress
+    inferred = span - remaining
+    if progress is None:
+        return inferred
+    if progress + remaining == span:
+        return progress
+    # 仅在 progress 单向匹配 inferred 丢位子序列时修正 其余冲突置空避免误落库
+    if _is_dropped_digits(progress, inferred) and not _is_dropped_digits(remaining, span - progress):
+        return inferred
+    return None
 
 
 def read_field(engine, img, name, spec, cfg, pixel_roi=None):
@@ -232,6 +276,7 @@ def read_xp(engine, img, cfg, known=None, field_rois=None):
         problems.append(f"名次：没读到（OCR 原文：{raw['placement'] or '无'}）")
 
     rank = current_rank(raw["next_rank"], ranks.tier_names(cfg.get("language"))) if raw["next_rank"] else None
+    rank_progress = _resolve_progress(progress, rank, raw["next_rank"])
     kills, assists = count_points("kills"), count_points("assists")
     result = {
         "rp_delta": rp,
@@ -241,7 +286,7 @@ def read_xp(engine, img, cfg, known=None, field_rois=None):
         "assists": assists[0] if assists else None,
         "rank_tier": rank[0] if rank else None,
         "rank_division": rank[1] if rank else None,
-        "rank_progress": progress if rank else None,
+        "rank_progress": rank_progress,
         "raw": raw,
     }
     return result, problems
