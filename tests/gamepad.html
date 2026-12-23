@@ -1,0 +1,294 @@
+<!doctype html>
+<html class="in-app" lang="zh-CN">
+<meta charset="utf-8">
+<title>Evo 手柄导航自测</title>
+<link rel="stylesheet" href="../panel/static/style_base.css">
+<style>
+  body { display: flex; height: 90vh; overflow: auto; }
+  .nav, main { display: grid; flex: none; width: 180px; align-content: start; gap: 12px; padding: 12px; }
+  main { height: 1600px; }
+  nav a, button, select { height: 36px; }
+</style>
+<nav class="nav" id="side"><a class="active" href="#a">总览</a><a href="#b">战绩</a></nav>
+<main>
+  <button id="open" style="margin-left:44px">打开</button>
+  <button disabled>不可选</button>
+  <button hidden>隐藏</button>
+  <button id="save">保存</button>
+  <select><option>一</option><option>二</option></select>
+</main>
+<dialog><button>取消</button><button>确定</button>
+  <div class="sched-scroll" style="height:60px;overflow:auto"><div style="height:600px"></div></div>
+</dialog>
+<pre id="result">测试未完成</pre>
+<script>
+  // 仅在本地测试页提供标准手柄样本，不发送系统输入，不访问玩家数据。
+  const pad = { index: 1, connected: true, mapping: "standard", axes: [0, 0, 0, 0],
+    buttons: [{ pressed: false }, { pressed: false }] };
+  let focused = true, hidden = false, next, time = 0, count = 0;
+  document.hasFocus = () => focused;
+  Object.defineProperties(document, {
+    hidden: { get: () => hidden },
+    visibilityState: { get: () => hidden ? "hidden" : "visible" }
+  });
+  navigator.getGamepads = () => [null, pad.connected ? pad : null];
+  window.requestAnimationFrame = fn => { next = fn; return 1; };
+  window.cancelAnimationFrame = () => { next = null; };
+  const result = document.querySelector("#result");
+  const dialog = document.querySelector("dialog");
+  document.querySelector("#open").onclick = () => dialog.showModal();
+  document.querySelector("#save").onclick = () => count++;
+  function tick(x = 0, y = 0, a = false, b = false, scroll = 0, dt = 20) {
+    pad.axes = [x, y, 0, scroll];
+    pad.buttons[0].pressed = a;
+    pad.buttons[1].pressed = b;
+    const run = next;
+    next = null;
+    run?.(time += dt);
+  }
+  function check(ok, name) {
+    if (!ok) { result.textContent += "\n失败 " + name; throw Error(name); }
+    result.textContent += "\n通过 " + name;
+  }
+  function on(selector) { return document.activeElement.matches(selector); }
+  const filters = document.createElement("div");
+  filters.className = "filters";
+  filters.style.cssText = "position:fixed;left:220px;top:140px";
+  filters.innerHTML = '<div class="seg"><a href="?padFilter=1">赛季</a></div><div class="seg"><a id="mode" href="?padFilter=1">模式</a></div>';
+  document.querySelector("main").append(filters);
+</script>
+<script src="../panel/static/gamepad.js"></script>
+<script>
+  result.textContent = "";
+  window.dispatchEvent(new Event("gamepadconnected"));
+  tick();
+  if (location.search !== "?padFilter=1") {
+    document.querySelector("#mode").focus();
+    tick(0, 0, true); tick(); tick(0, 0, true);
+  } else {
+    check(on("#mode") && document.activeElement.matches(".pad-focus"), "A 切换筛选后留在原分组");
+    filters.remove();
+    document.dispatchEvent(new Event("pointerdown"));
+    runChecks();
+  }
+
+  async function runChecks() {
+  tick(); tick(0.1, 0.2);
+  check(on("body"), "摇杆漂移不移动焦点");
+  tick(0, 1); tick();
+  check(on('a[href="#b"]'), "左杆沿侧栏向下");
+  const bell = document.createElement("button");
+  bell.style.cssText = "position:fixed;left:134px;width:30px;height:26px";
+  bell.style.top = document.activeElement.getBoundingClientRect().top - 32 + "px";
+  document.querySelector("nav").append(bell);
+  tick(1); tick();
+  check(on("#save"), "右移进入内容区并跳过禁用项");
+  bell.remove();
+  tick(0.71, 0.75); tick(-0.72, 0.70); tick();
+  check(on("select"), "斜推时主轴短暂变化不连跳");
+  bell.style.top = document.activeElement.getBoundingClientRect().bottom + 10 + "px";
+  document.querySelector("nav").append(bell);
+  tick(0, 1); tick();
+  check(on("select"), "内容区向下不跳回侧栏");
+  bell.remove();
+  tick(0, -1); tick();
+  tick(0, 0, true); tick(0, 0, true); tick();
+  check(count === 1, "长按 A 只执行一次");
+  tick(0, -1); tick(); tick(0, 0, true); tick();
+  check(dialog.open, "A 打开弹窗");
+  tick(0, 0, false, false, 1); tick();
+  check(dialog.querySelector(".sched-scroll").scrollTop > 0 && !document.body.scrollTop, "右杆滚动弹窗内部列表");
+  tick(-1); tick();
+  check(dialog.contains(document.activeElement), "弹窗内不穿透");
+  dialog.addEventListener("cancel", e => e.preventDefault(), { once: true });
+  tick(0, 0, false, true); tick();
+  check(dialog.open, "不能绕过禁止取消的弹窗");
+  tick(0, 0, false, true); tick();
+  check(!dialog.open, "B 取消弹窗");
+  tick(0, 1); tick();
+  check(on("#save"), "关闭后回到原操作区");
+  const select = document.querySelector("select");
+  let changes = 0;
+  select.onchange = () => changes++;
+  tick(0, 1); tick(); tick(0, 0, true); tick(); tick(0, 1); tick();
+  tick(0, 0, false, true); tick();
+  check(on("select") && select.selectedIndex === 0 && !changes, "B 取消选择不保存");
+  tick(0, 0, true); tick(); tick(0, 1); tick(); tick(0, 0, true); tick();
+  check(select.selectedIndex === 1 && changes === 1, "A 只提交一次下拉选项");
+  tick(0, -1); tick(0, -1, false, false, 0, 250);
+  check(on("#save"), "短推不会连跳");
+  tick(0, -1, false, false, 0, 150); tick();
+  check(on("#open"), "持续推杆可连移");
+  tick(0, 1); tick();
+  focused = false;
+  window.dispatchEvent(new Event("blur"));
+  tick(0, 0, true);
+  check(!next && count === 1, "失焦停止轮询");
+  focused = true;
+  window.dispatchEvent(new Event("focus"));
+  tick(0, 0, true); tick(0, 0, true); tick();
+  check(count === 1, "回前台按住的 A 无效");
+  tick(0, 0, false, false, 1); tick(0, 0, false, false, 1);
+  check(document.body.scrollTop > 0, "右杆滚动");
+  tick(0, 0, false, false, -1); tick(0, 0, false, false, -1);
+  check(document.body.scrollTop < 2, "右杆反向滚回");
+  tick(0, 0, true); tick();
+  check(count === 1 && on("#save"), "失焦后首次确认只定位");
+  for (let i = 0; i < 16; i++) tick(0, 0, false, false, 1);
+  tick(0, 0, true); tick();
+  check(count === 1, "滚出可视区的按钮不能被 A 误触");
+  document.body.scrollTop = 0;
+  document.querySelector("#save").focus();
+  hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  tick(0, 0, true);
+  check(!next && count === 1 && !document.querySelector(".pad-focus"), "最小化停止处理输入");
+  hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  tick(); tick(0, 0, true); tick();
+  check(count === 1 && on("#save"), "恢复窗口可重新定位");
+  pad.connected = false;
+  window.dispatchEvent(new Event("gamepaddisconnected"));
+  tick();
+  check(!next && !document.querySelector(".pad-focus"), "断连停止且清除选区");
+  pad.connected = true;
+  pad.mapping = "";
+  window.dispatchEvent(new Event("gamepadconnected"));
+  tick(); tick(0, 1);
+  check(!next && !document.querySelector(".pad-focus"), "不猜测非标准手柄映射");
+  pad.mapping = "standard";
+  window.dispatchEvent(new Event("gamepadconnected"));
+  tick(0, 0, true); tick();
+  check(count === 1 && !document.querySelector(".pad-focus"), "重连时不接受按住的按键");
+  history.pushState({}, "", "#clean");
+  const returned = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
+  tick(0, 0, false, true); tick();
+  await returned;
+  check(!location.hash, "无未保存修改时 B 直接返回上一页");
+  history.pushState({}, "", "#next");
+  const edit = document.createElement("div");
+  edit.className = "edit";
+  edit.innerHTML = '<form class="form-grid" data-changed="1"></form>';
+  document.body.append(edit);
+  let requests = 0, answer, options;
+  window.evoConfirm = opts => {
+    requests++;
+    options = opts;
+    return new Promise(resolve => { answer = resolve; });
+  };
+  tick(0, 0, false, true); tick(); tick(0, 0, false, true); tick();
+  check(requests === 1 && options.danger && options.confirmText === "放弃修改",
+        "未保存时连按 B 只发起一次危险操作确认");
+  answer(false);
+  await Promise.resolve();
+  check(location.hash === "#next" && edit.querySelector("[data-changed]"), "取消后保留未保存的战绩");
+  tick(0, 0, false, true); tick();
+  check(requests === 2, "取消后可以重新请求返回");
+  window.addEventListener("popstate", () => {
+    check(!location.hash, "确认放弃后 B 返回上一页");
+    edit.remove();
+    delete window.evoConfirm;
+    const main = document.querySelector("main");
+    main.style.width = "730px";
+    main.innerHTML = `<div><button style="width:95px">本赛季</button><button style="margin-left:300px">匹配</button></div>
+      <section class="card peek-card" style="width:700px;height:330px;display:flex;justify-content:end;align-items:end"><a href="#details" class="peek-more">查看全部</a></section>
+      <section class="card stats-card" style="height:110px">你在 Evo 玩家中</section>
+      <details><summary>更多</summary></details>`;
+    main.querySelector("button").focus();
+    tick(0, 1); tick();
+    check(on(".peek-more"), "本赛季向下先选中整张传奇热度卡");
+    tick(1); tick();
+    check(on(".peek-more"), "单列卡片右移不跳回筛选栏");
+    tick(0, 1); tick();
+    check(on(".stats-card"), "纯数据卡也可框选");
+    main.innerHTML = `<div><button>本赛季</button><button style="margin-left:150px">匹配</button></div>
+      <div style="display:flex;gap:16px">
+        <section class="card peek-card" style="width:330px;height:260px"><a href="#hot" class="peek-more">传奇热度</a></section>
+        <section class="card peek-card" style="width:330px;height:260px"><a href="#combo" class="peek-more">热门组合</a></section>
+      </div>`;
+    main.querySelector("button").focus();
+    tick(0, 1); tick(); tick(1); tick();
+    check(on('[href="#combo"]'), "双列卡片右移进入同排的热门组合");
+    tick(-1); tick();
+    check(on('[href="#hot"]'), "双列卡片左移返回传奇热度");
+    tick(-1); tick();
+    check(on(".nav a.active"), "首列再左移回到当前导航项");
+    main.innerHTML = `<div style="display:flex;gap:16px;align-items:start">
+      <section class="card" style="width:320px;padding-top:160px"><button>发送验证码</button></section>
+      <section class="card games" style="width:320px;height:90px">游戏账号</section></div>`;
+    main.querySelector("button").focus();
+    tick(1); tick();
+    check(on(".games"), "账户页右移进入游戏账号");
+    tick(-1); tick();
+    check(on("main button"), "游戏账号直接左移到相邻账户卡里的按钮");
+    const nav = document.querySelector(".nav a.active");
+    nav.classList.remove("active");
+    nav.id = "acct-chip";
+    tick(-1); tick();
+    check(on("#acct-chip"), "账户页没有高亮导航项时能向左回到账户入口");
+    nav.removeAttribute("id");
+    nav.classList.add("active");
+    main.innerHTML = `<section class="card" style="height:165px;text-align:right">
+        <button>本赛季</button><details style="display:inline-block"><summary>自选日期</summary><button>查看</button></details></section>
+      <div class="card pool-strip"><a href="#pool">Evo Pool</a></div>
+      <div class="ov-mode-bar"><button>全部</button><button>排位</button></div>
+      <div class="stat-row" style="display:flex">
+        <div class="card stat" style="width:340px">场均名次</div><div class="card stat" style="width:340px">场均击杀</div>
+      </div>
+      <section class="card maps-card" style="height:100px"><button>显示地图</button></section>
+      <section class="card" style="height:160px">赛季倒计时</section>`;
+    main.querySelector("button").focus();
+    for (const selector of [".pool-strip a", ".ov-mode-bar button", ".stat", ".maps-card button"]) {
+      tick(0, 1); tick();
+      check(on(selector), "本赛季逐行下移到 " + selector);
+    }
+    tick(0, -1); tick(); tick(1); tick();
+    check(on(".stat:last-child"), "统计小卡之间可以横移");
+    tick(0, -1); tick();
+    check(on(".ov-mode-bar button"), "右侧统计小卡向上不会跳过统计模式");
+    main.innerHTML = `<div class="rec-empty" style="width:650px;text-align:center">
+      <a href="#obs">在设置里选用 OBS 方案</a><br>请点击<a href="#feedback">反馈页</a>进行反馈！<br>
+      <a class="btn btn-primary" href="#h-video" style="margin-top:12px">去设置里打开录像</a></div>`;
+    main.querySelector(".btn-primary").focus();
+    tick(0, -1); tick();
+    check(on('[href="#feedback"]'), "从录像设置向上可选中反馈页");
+    tick(0, 1); tick();
+    check(on('[href="#h-video"].pad-focus'), "从反馈页向下可选中录像设置");
+    main.innerHTML = '<div><button class="btn btn-primary">自动检查</button> <button class="btn">不用了</button></div>';
+    main.querySelector("button:last-child").focus();
+    tick(-1); tick();
+    check(on(".btn-primary.pad-focus"), "从不用了向左可选中自动检查");
+    for (const theme of ["dark", "light"]) {
+      document.documentElement.dataset.theme = theme;
+      const style = getComputedStyle(document.activeElement);
+      check(style.boxShadow !== "none" && style.outlineStyle === "none",
+            theme + " 主题下主按钮有独立的手柄选区");
+      tick(1); tick();
+      check(on("button:last-child.pad-focus") && !main.querySelector(".btn-primary.pad-focus"),
+            theme + " 主题下移动选区后主按钮不再高亮");
+      tick(-1); tick();
+    }
+    main.innerHTML = `<button style="position:fixed;left:300px;top:140px">上方</button>
+      <button style="position:fixed;left:300px;top:300px">下方</button>`;
+    document.body.insertAdjacentHTML("beforeend", `<div id="evo-toasts">
+      <button class="toast-close" style="position:fixed;left:300px;top:215px">关闭</button></div>`);
+    main.firstElementChild.focus();
+    tick(0, 1); tick();
+    check(on("main > button:last-child"), "向下跳过浮动提示的关闭按钮");
+    tick(0, -1); tick();
+    check(on("main > button:first-child"), "向上跳过浮动提示的关闭按钮");
+    let submits = 0;
+    const sw = main.lastElementChild;
+    sw.onclick = () => { submits++; sw.setAttribute("aria-busy", "true"); };
+    tick(0, 1); tick();
+    tick(0, 0, true); tick();
+    tick(0, 0, true); tick();
+    check(submits === 1 && document.activeElement === sw, "设置保存期间再次确认不重复提交或跳走");
+    sw.removeAttribute("aria-busy");
+    tick(0, 0, true); tick();
+    check(submits === 2, "保存结束后可再次确认");
+    result.textContent += "\n全部通过";
+  }, { once: true });
+  answer(true);
+  }
+</script>

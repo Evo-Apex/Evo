@@ -15,6 +15,7 @@
 """
 
 import argparse
+from functools import lru_cache
 import re
 import sys
 from pathlib import Path
@@ -64,26 +65,43 @@ def pick_tier(tiers, emblem):
 
 SUFFIX = r"[^\dA-Za-z]*(?:RP|排位点数)"  # 数字后面的"RP"，中间可能多读出一个点
 BODY = re.compile(rf"(\d[\d/\\|lI.]*?){SUFFIX}")  # "436/750"这一串：斜杠可能读成 7、1、l、I、|、点
+DEFAULT_ARROWS = "▶▸►>»"  # 配置缺省时的默认箭头字符集
+FRACTION = re.compile(r"(\d{1,5})/(\d{2,5})")  # 从 progress 命中段同步提取分子与分母
 
 
-def split_progress(lines, size, remaining=()):
+@lru_cache(maxsize=8)
+def _arrow_patterns(arrows=DEFAULT_ARROWS):
+    chars = re.escape(arrows or DEFAULT_ARROWS)
+    return (
+        re.compile(rf"[{chars}](\d{{1,5}})(?:RP|排位点数)"),
+        re.compile(rf"[{chars}]"),
+    )
+
+
+def split_progress(lines, size, remaining=(), arrows=DEFAULT_ARROWS):
     """段内分数那一行的斜杠读错了时（4:3 压扁的画面常见："436/750.RP""6817750 RP"），用这一段的满分拆开。
     lines：段位那一栏读到的每一行（去掉空格）；size：这一段满分（白银 750，ranks.division_size）；
     remaining：右边"▶ 314 RP"（离下一段还差多少）读到的数，有的话用来核对：分数 + 还差多少 = 满分。
     拆不出、拆出两种又没法核对时返回 None（宁可读不到，也不要读错）。"""
     if not size:
         return None
+    arrow_remaining, arrow_split = _arrow_patterns(arrows)
     tail = str(size)
-    for line in lines:
-        m = BODY.fullmatch(line)
+    compact_lines = [line.replace(" ", "") for line in lines]
+    expected = set(remaining)
+    for compact in compact_lines:
+        expected.update(int(x) for x in arrow_remaining.findall(compact))
+    for compact in compact_lines:
+        left = arrow_split.split(compact, maxsplit=1)[0]
+        m = BODY.fullmatch(left)
         if not m or not m[1].endswith(tail) or len(m[1]) <= len(tail):
             continue
         head = m[1][:-len(tail)]
         # 斜杠没读出来（"436750"），或者读成了一个别的字（"6817750"的 7）
         values = {int(h) for h in (head, head[:-1]) if h.isdigit() and int(h) < size}
-        checked = {v for v in values for r in remaining if v + r == size}
-        if checked:
-            values = checked
+        if expected:
+            # 此处有意为之 存在差值时强制核对 核对失败宁可返回 None 也不放行矛盾候选
+            values = {v for v in values if (size - v) in expected}
         if len(values) == 1:
             return values.pop()
     return None
@@ -112,9 +130,13 @@ class LobbyReader:
         out = {"name": None, "tier": None, "division": None, "progress": None, "score": None,
                "text_division": None, "emblem": None}
         panel, patterns = c["panel"], c["patterns"]
+        arrow_chars = patterns.get("arrows") or DEFAULT_ARROWS
+        arrow_remaining, _ = _arrow_patterns(arrow_chars)
         names = ranks.tier_names(c.get("language"))
         lines = []  # 这一栏读到的每一行（去掉空格）：段内分数那一行格式对不上时再拆一遍，见下面
-        wholes = []  # 只有一个分数的那几行（"16523 排位点数""▶ 62 RP"），见下面
+        progresses = []  # 形如分子分母的候选列表 待确定段位与段数后核验分母与上界
+        remaining = []  # 带箭头前缀的右侧差值
+        wholes = []  # 无箭头整分 兼作大师总分与漏读箭头时的差值核对
         tiers = []  # 以段位名开头的每一行：(段位, 文字里的段)，见 pick_tier
         panel_roi = rois.get("lobby_panel")
         panel_lines = self._lines(frame, panel) if panel_roi is None else self._lines(frame, panel, panel_roi)
@@ -126,9 +148,11 @@ class LobbyReader:
                 continue
             compact = text.replace(" ", "")
             lines.append(compact)
-            m = re.search(patterns["progress"], compact)
-            if m and out["progress"] is None:
-                out["progress"] = int(m[1])
+            for m in re.finditer(patterns["progress"], compact):
+                fm = FRACTION.search(m[0])
+                if fm:
+                    progresses.append((int(fm[1]), int(fm[2])))
+            remaining.extend(int(x) for x in arrow_remaining.findall(compact))
             m = re.match(patterns["whole_progress"], compact)
             if m:
                 wholes.append(int(m[1]))
@@ -144,16 +168,22 @@ class LobbyReader:
         picked = pick_tier(tiers, out["emblem"])
         if picked:
             out["tier"], out["text_division"] = picked
-        if out["progress"] is None and out["tier"] is not None and not ranks.has_divisions(out["tier"]):
-            # 大师、猎杀者不分段，可能只写一个分数。分段的段位不用它：第 31 赛季起"688/750 RP"右边还有
-            # "▶ 62 RP"（离下一段还差多少），"▶"没读出来时就是"62RP"
-            out["progress"] = wholes[0] if wholes else None
         if out["tier"] is not None:
             if ranks.has_divisions(out["tier"]):
                 out["division"] = out["emblem"] or out["text_division"]
-                if out["progress"] is None:  # 斜杠读错了（4:3 常见）：用这一段的满分和右边"还差多少"拆开
-                    out["progress"] = split_progress(lines, ranks.division_size(out["tier"], out["division"]),
-                                                     wholes)
+                size = ranks.division_size(out["tier"], out["division"])
+                if size is not None:
+                    out["progress"] = next((p for p, denom in progresses if denom == size and 0 <= p <= size), None)
+                    if out["progress"] is None:  # 斜杠读错了（4:3 常见）：用这一段的满分和右边"还差多少"拆开
+                        out["progress"] = split_progress(lines, size, remaining + wholes, arrows=arrow_chars)
+            else:
+                floor = ranks.score(out["tier"], None, 0)
+                totals = [v for v in wholes if floor is not None and v >= floor]
+                if totals:
+                    out["progress"] = max(totals)
+                elif len(wholes) == 1:
+                    # 此处有意为之 仅单条整分兼容旧回退 多条小数值留空避免误把差值当总分
+                    out["progress"] = wholes[0]
             out["score"] = ranks.score(out["tier"], out["division"], out["progress"])
         name_spots = self._spots(c["name"])
         name_regions = [(spot, None) for spot in name_spots]
@@ -185,7 +215,15 @@ class LobbyWatcher:
         self.max_reads = max_reads or reader.cfg["max_reads"]
         self.reads = 0  # 一共读了几次（统计用）
         self.saved = 0  # 记下了几次大厅读数（统计用）
+        self._blank_streak = 0  # 同环境下连续未读到段位的回大厅次数
+        self._blank_env = None  # 上次未读到段位时的语言与区域指纹
         self._leave()
+
+    @staticmethod
+    def _env_key(frame, cfg, field_rois, user_regions):
+        shape = frame.shape[:2] if hasattr(frame, "shape") else None
+        roi_key = tuple(sorted((k, repr(v)) for k, v in field_rois.items())) if field_rois else None
+        return cfg.get("language"), shape, user_regions, roi_key
 
     def _leave(self):
         self.last, self.tries, self.done, self.blank = None, 0, False, 0
@@ -205,6 +243,8 @@ class LobbyWatcher:
 
     def update(self, screen, frame, now, field_rois=None):
         if screen != "lobby":
+            if screen in ("match_start", "summary", "eliminated", "champion", "xp", "squad_out"):
+                self._blank_streak, self._blank_env = 0, None
             if self.last is not None or self.tries:
                 self._leave()
             return
@@ -218,7 +258,15 @@ class LobbyWatcher:
         give_up = self.reader.cfg.get("give_up_blank_reads")
         if give_up and self.blank >= give_up:
             self.done = True
-            self.log(f"[{now:%H:%M:%S}] 大厅：未读到段位，可能为非排位模式或识别失败，这次不读")
+            env = self._env_key(frame, self.reader.cfg, field_rois, self.user_regions)
+            if env != self._blank_env:
+                self._blank_streak, self._blank_env = 0, env
+            self._blank_streak += 1
+            # 此处有意为之 首次保留完整说明 同环境连读未果改极简回执 避免静默制造卡死错觉
+            if self._blank_streak == 1:
+                self.log(f"[{now:%H:%M:%S}] 大厅：未读到段位，可能为非排位模式或识别失败，这次不读")
+            else:
+                self.log(f"[{now:%H:%M:%S}] 大厅：仍未读到段位（连续第 {self._blank_streak} 次）")
             return
         key = (r["tier"], r["division"], r["progress"]) if r["score"] is not None else None
         if key is not None and self.last is not None and key == self.last[0]:
@@ -230,15 +278,18 @@ class LobbyWatcher:
         self.last = (key, r["name"]) if key is not None else None
         if self.tries >= self.max_reads:
             self.done = True
+            self._blank_streak, self._blank_env = 0, None
             if self.on_official is not None:
                 self.on_official(frame, False)
             self.log(f"[{now:%H:%M:%S}] 大厅：读了 {self.tries} 次，段位和分数没有连续两次一样（最后一次：{describe(r)}），"
                      "这次不记，等下次回大厅")
 
     def _save(self, r, now):
+        self._blank_streak, self._blank_env = 0, None
         if r["name"]:
             self.post.on_player_name(r["name"], now, "大厅")
         reading = {"read_at": f"{now:%Y-%m-%d %H:%M:%S}", "player_name": self.post.player_name or r["name"],
+                   "account_id": self.post.account_id,
                    "rank_tier": r["tier"], "rank_division": r["division"], "rank_progress": r["progress"],
                    "score": r["score"]}
         storage.save_lobby(self.conn, reading)

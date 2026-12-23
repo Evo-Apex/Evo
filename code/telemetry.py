@@ -54,7 +54,6 @@
 用法：python code/telemetry.py   → 打印会发送的内容（不发送）
 """
 
-import ctypes
 import hashlib
 import json
 import os
@@ -70,6 +69,7 @@ import app_settings
 import evo_usage
 import game_aspect
 import game_lang
+import game_window
 import net_route
 import pc_info
 import storage
@@ -93,6 +93,7 @@ EDITED_FIELDS = frozenset((*MATCH_FIELDS, "participation"))  # 旧版统计服�
 MATE_FIELDS = ("kills", "assists", "knockdowns", "damage")  # 队友每局发的数字（没有名字和 ID）
 COUNT_AFTER = game_lang.load("weapons.json")["count_after_seconds"]  # 武器只算第一次拿到武器多少秒以后的（同数据页）
 _lock = threading.Lock()  # 托盘的定时发送和设置页的按钮可能同时来，一次只让一个发
+_sending = False  # 仅在 _lock 内读写的纯内存单飞在途标记
 # 每天的使用情况、来源问卷（2026-11-30）
 DAILY_PATH = DB_PATH.parent / "telemetry_daily.json"  # {日期: {"pages": {页面: [秒数, 打开次数]}, "live": {平台: 秒数}, "jump": {平台: 次数},
 #                                                      "promo": {赞助编号: [侧边栏展示, 侧边栏点击, 总览页展示, 总览页点击, 关掉]}}}
@@ -160,13 +161,8 @@ def set_consent(on):
 # ---------- 发送的内容 ----------
 
 def screen_size():
-    """主显示器的实际分辨率（不受 Windows 显示缩放影响，和设置页显示的一样）。读不到返回 None。"""
-    try:
-        user32 = ctypes.windll.user32
-        user32.SetProcessDPIAware()
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    except (AttributeError, OSError):
-        return None
+    """主显示器的实际物理分辨率（不受 Windows 显示缩放和手动覆盖影响）。读不到返回 None。"""
+    return game_window.detected_screen_size()
 
 
 def ping_payload(day):
@@ -269,19 +265,21 @@ def match_key(install, row):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
-def weapon_payload(conn, match_id):
+def weapon_payload(conn, match_id, holds=None):
     """一局每把武器拿在手上几秒（取整），只算第一次拿到武器 COUNT_AFTER 秒以后的，和数据页"最常用武器"一样。
     这一局没记下武器（0.4.0 以前的局、一把都没认出）是 None；记下了、但那以后一秒都没有是 {}。"""
-    holds = storage.weapon_holds_of(conn, match_id)
+    if holds is None:
+        holds = storage.weapon_holds_of(conn, match_id)
     if not holds:
         return None
     seconds = storage.counted_weapon_seconds(holds, COUNT_AFTER).get(match_id, {})
     return {w: round(s) for w, s in sorted(seconds.items()) if round(s) > 0}
 
 
-def match_payload(conn, row, install):
+def match_payload(conn, row, install, mates=None, holds=None):
     """一局要发的内容（只有这些项）。"""
-    mates = storage.teammates_of(conn, row["match_id"])[:2]
+    match_id = row["match_id"]
+    mates = (storage.teammates_of(conn, match_id) if mates is None else mates)[:2]
     edited = sorted({f for f in (row["edited"] or "").split(",") if f in EDITED_FIELDS})
     return {"k": match_key(install, row), "day": (row["ended_at"] or "")[:10] or None, "version": row["app_version"],
             "mode": row["mode"], "map": row["map"], "legend": row["legend"], "mates": [m["legend"] for m in mates],
@@ -291,7 +289,7 @@ def match_payload(conn, row, install):
             "tier": row["rank_tier"], "rp_source": row["rp_source"], "review": bool(row["needs_review"]),
             "edited": edited,
             # 武器（2026-10-28 用户决定）：老的统计服务器会把这一项丢掉，Evo 却算发过了，所以服务器要先更新
-            "weapons": weapon_payload(conn, row["match_id"])}
+            "weapons": weapon_payload(conn, match_id, holds=holds)}
 
 
 def usage_payload(install, row):
@@ -343,11 +341,18 @@ def pending(conn, install, sent, now=None):
     cutoff = ((now or datetime.now()) - timedelta(minutes=SETTLE_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
     rows = conn.execute("SELECT * FROM matches WHERE ended_at >= ? AND ended_at <= ? ORDER BY ended_at, match_id",
                         (since, cutoff)).fetchall()
+    # 开局就退出 什么数据都没有的局不发
+    stats_rows = [row for row in rows if in_stats(row)]
+    if not stats_rows:
+        return []
+    match_ids = [row["match_id"] for row in stats_rows]
+    min_id, max_id = min(match_ids), max(match_ids)
+    mates_map = storage.teammates_by_match(conn, min_id, max_id)
+    holds_map = storage.weapon_holds_by_match(conn, min_id, max_id)
     out = []
-    for row in rows:
-        if not in_stats(row):
-            continue  # 开局就退出、什么数据都没有的局不发（2026-12-02 用户定的：不算平均数，"全体玩家"也不该算它）
-        payload = match_payload(conn, row, install)
+    for row in stats_rows:
+        mid = row["match_id"]
+        payload = match_payload(conn, row, install, mates=mates_map.get(mid, ()), holds=holds_map.get(mid, ()))
         digest = _digest(payload)
         if sent.get(payload["k"]) != digest:
             out.append((digest, payload))
@@ -535,7 +540,12 @@ def send(db_path=DB_PATH, now=None):
     "error", "at"}，有联网时记进设置。"""
     if consent() is not True:
         return None
-    with _lock:
+    global _sending
+    with _lock:  # 锁内只检查和置位单飞标记 IO 全部在锁外执行
+        if _sending:
+            return None
+        _sending = True
+    try:
         now = now or datetime.now()
         install, today = install_id(), now.strftime("%Y-%m-%d")
         daily_start(today)
@@ -584,6 +594,9 @@ def send(db_path=DB_PATH, now=None):
             result.update(ok=False, error=str(e))
         app_settings.set_value(LAST_KEY, result)
         return result
+    finally:
+        with _lock:
+            _sending = False
 
 
 # ---------- 开发时看 ----------

@@ -31,6 +31,7 @@ from unittest import mock
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import account
+import account_store
 import app_settings
 import cloud_backup
 import game_detect
@@ -290,6 +291,8 @@ def _raises(action, text):
 
 def backup_checks():
     out = {}
+    # 清掉前段测试留下的主库归属 模拟新机器首次登录
+    account_store.release_primary_owner(account_store.primary_owner())
     db = storage.DB_PATH
     conn = storage.connect(db)
     for i in range(3):
@@ -419,6 +422,7 @@ def panel_checks():
     import panel_app
 
     out = {}
+    account_store.release_primary_owner(account_store.primary_owner())
     panel_app.app.config.update(DB=storage.DB_PATH, TESTING=True)
     token = panel_app.app.config["TOKEN"]
     client = panel_app.app.test_client()
@@ -502,6 +506,23 @@ def panel_checks():
     out["立即备份、列出云端的备份"] = backed["ok"] and listed["ok"] and len(listed["backups"]) >= 1
     page = client.get("/account").get_data(as_text=True)
     out["备份完：页面顶部说已备份，\"上次备份\"写着时间"] = "已备份到云端" in page and "今天 " in page
+    restore_dialog = re.search(r'id="restore-dialog".*?</dialog>', page, re.S)
+    out["云端恢复弹窗：含原位重试按钮，列表拉取校验 r.ok/403 并按请求序号防竞态"] = (
+        restore_dialog is not None
+        and 'id="restore-retry" hidden>重试</button>' in restore_dialog.group(0)
+        and "function loadBackups()" in page
+        and "var seq = ++loadSeq;" in page
+        and "if (seq !== loadSeq || !restoreDialog.open) return;" in page
+        and "if (!r.ok)" in page
+        and "r.status === 403" in page
+        and "restoreRetry.hidden = false;" in page)
+    out["云端恢复弹窗：dialog() 忙碌态拦截关闭与 Esc，恢复提交期间锁定并在失败后解锁"] = (
+        'd.dataset.busy === "1"' in page
+        and 'd.addEventListener("cancel", function (e) { if (isBusy()) e.preventDefault(); });' in page
+        and "function setRestoreBusy(on)" in page
+        and 'restoreDialog.dataset.busy = "1"' in page
+        and "setRestoreBusy(true);" in page
+        and "setRestoreBusy(false);" in page)
 
     form = re.search(r'<form[^>]*id="nick-form"[^>]*>.*?</form>', page, re.S).group(0)
     out["改昵称：写 30 天只能改一次（别的说明不写）；不再改了就存，点'保存'（先弹确认框）"] = (
@@ -542,8 +563,10 @@ def _game(conn, name, day, damage, started="20:00:00", ended="20:20:00"):
 
 
 def _wipe(conn):
-    for table in ("matches", "teammates", "readings", "weapon_holds", "lobby_readings", "season_stats", "player_names"):
+    for table in ("matches", "teammates", "readings", "weapon_holds", "lobby_readings", "season_stats",
+                  "player_names", "account_identities", "game_accounts"):
         conn.execute(f"DELETE FROM {table}")
+    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'game_accounts'")
     conn.commit()
 
 
@@ -600,6 +623,7 @@ def merge_checks():
     storage.answer_name(o, "Alt")  # 另一台电脑上小号是单独一个已确认的账号
     o.close()
 
+    account_store.release_primary_owner(account_store.primary_owner())
     Server.codes["me@qq.com"] = "123456"
     me = account.login("me@qq.com", "123456")
     device = "c" * 32

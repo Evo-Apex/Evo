@@ -58,12 +58,19 @@ def pack_image(size, page):
     return frame if size == QHD else cv2.resize(frame, size)
 
 
+def verified_fields(page, field):
+    extra = {"summary": ("placement", "damage", "kda"), "lobby": ("lobby_panel",),
+             "xp": ("rp_shown", "combat_total", "bonus_total", "placement_total"), "hud": ("hud_damage",)}
+    return {key: replace(field, field=key) for key in (field.field, *extra[page])}
+
+
 def mock_summary(frame, *, language, **kwargs):
     size = frame.shape[1], frame.shape[0]
     roi = (100, 120, 220, 35)
     field = FieldCalibration("screen_summary", image_to_normalized(roi, size), roi, source="auto", verified=True)
     now = "2026-12-09T00:00:00+00:00"
-    profile = CalibrationProfile(f"summary-{size[0]}x{size[1]}", size, (0, 0, *size), {field.field: field}, now, now,
+    profile = CalibrationProfile(f"summary-{size[0]}x{size[1]}", size, (0, 0, *size),
+                                 verified_fields("summary", field), now, now,
                                  language=language, source="auto", verified=True,
                                  official_fingerprint=official_summary_fingerprint(language))
     return SimpleNamespace(mode="auto", profile=profile)
@@ -116,8 +123,8 @@ class LiveAutoTests(unittest.TestCase):
                            fields={name: replace(anchor, field=name) for name in fields})
 
         for page, name in (("lobby", "lobby_screen"), ("summary", "screen_summary")):
-            self.store.save(profile(page, name))
-        hud_profile = profile("hud", "hud_own_legend", "hud_top_right")
+            self.store.save(profile(page, *verified_fields(page, replace(anchor, field=name))))
+        hud_profile = profile("hud", "hud_own_legend", "hud_top_right", "hud_damage")
         self.assertFalse(self.resolver.resolve_hud(size, language, ratio).active)
         legends = LegendDetector()
         key, portrait = next(iter(legends.raw.items()))
@@ -193,7 +200,7 @@ class LiveAutoTests(unittest.TestCase):
                     "开局": "match_start", "出局": "squad_out", "大厅": "lobby"}.get(FakeCamera.showing)),
                 patch.object(live_collect, "read_match_start", return_value={"mode": "ranked", "map": None, "raw_map": ""}),
                 patch.object(live_collect.Hud, "own_legend", lambda hud, frame: key if hud.field_rois else None),
-                patch.object(live_collect.Hud, "mate_legends", return_value=[key, None]),
+                patch.object(live_collect.Hud, "mate_legend", lambda hud, frame, slot, field_rois=None: key if slot == 0 else None),
                 patch.object(live_collect.Hud, "own_name_snip", return_value="Player"),
                 patch.object(live_collect.Hud, "mate_name_snip", return_value="Teammate"),
                 patch.object(live_collect.Hud, "read_name", lambda hud, snip, *args: snip),
@@ -332,7 +339,7 @@ class LiveAutoTests(unittest.TestCase):
         for page, name in pages:
             candidate = replace(seed, page_type=page, profile_id=f"auto-{page}-2560x1440-en",
                                 official_fingerprint=PAGE_FINGERPRINTS[page]("en"),
-                                fields={name: replace(anchor, field=name)}, metadata={"fitted_aspect": 4 / 3})
+                                fields=verified_fields(page, replace(anchor, field=name)), metadata={"fitted_aspect": 4 / 3})
             path = self.store.save(candidate)
             old_files[path] = path.read_bytes()
             candidates[page] = SimpleNamespace(mode="auto", profile=candidate)
@@ -543,17 +550,17 @@ class LiveAutoTests(unittest.TestCase):
                                                 self.resolver.resolve_pack(size))
 
             for page, field in (("summary", "screen_summary"), ("lobby", "lobby_screen"), ("xp", "xp_screen")):
-                save(page, field)
+                save(page, *verified_fields(page, replace(anchor, field=field)))
             save("pack", "pack_button")
             if reward_first:
                 save("pack", "pack_button", "pack_reward_grid")
-            save("hud", "hud_own_legend")
+            save("hud", "hud_own_legend", "hud_damage")
             self.assertTrue(build_calibration_status(self.store, self.state_path)["core_ready"])
             if not reward_first:
                 status = build_calibration_status(self.store, self.state_path)
                 self.assertFalse(status["full_ready"])
                 save("pack", "pack_button", "pack_single_anchor")
-            save("hud", "hud_own_legend")
+            save("hud", "hud_own_legend", "hud_damage")
             status = build_calibration_status(self.store, self.state_path)
             self.assertTrue(status["pack_any_reward_ready"])
             self.assertTrue(status["full_ready"])
@@ -728,7 +735,7 @@ class LiveAutoTests(unittest.TestCase):
         for page, name in (("lobby", "lobby_screen"), ("xp", "xp_screen"), ("hud", "hud_own_legend")):
             profile = mock_summary(frame, language="en").profile
             field = replace(profile.fields["screen_summary"], field=name)
-            self.store.save(replace(profile, profile_id=f"status-{page}", page_type=page, fields={name: field},
+            self.store.save(replace(profile, profile_id=f"status-{page}", page_type=page, fields=verified_fields(page, field),
                                     official_fingerprint=PAGE_FINGERPRINTS[page]("en")))
         pack = self.store.load("auto-pack-1920x1080")
         seed = pack.fields["pack_title"]

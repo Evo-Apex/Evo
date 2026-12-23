@@ -54,8 +54,8 @@
 - Python 3.13，依赖装在根目录的 `.venv`；下面的 `python` 都指 `.venv\Scripts\python.exe`（AI 助手运行命令时写这个路径）
 - 程序代码在 `code/`（互相 import 直接写模块名，如 `import storage`）；开发脚本在 `tools/`（先 `import code_path`）；测试在 `tests/`；服务器在 `server/`（Cloudflare Workers + D1 / R2）；素材在 `assets/`
 - 连 evotracker.cn 一律用 `net_route.urlopen`（有香港备用线路）：新功能的地址加进 `net_route.HK_HOSTS` / `HK_PATHS` 和 `server/relay/Caddyfile`；新 Worker 要按 IP 限速时用 `server/relay/client_ip.js`。细节见 `docs/底座.md`「香港备用线路」
-- 改数据库表结构：`SCHEMA_VERSION` 加 1，在 `MIGRATIONS` 里写升级步骤，只加列、加表
-- 更新日志：`python tools/changelog.py --draft / --auto / --sync / --check`（`--auto` 只起草 `release/更新内容.txt`）；发版 `python tools/release.py` → `python tools/publish.py`，见 `docs/底座.md`「发布」
+- 改数据库表结构：`SCHEMA_VERSION` 加 1，在 `MIGRATIONS` 里写升级步骤，只加列、加表；升级时给新加的列回填已有行的值，不算违背
+- 更新日志：`python tools/changelog.py --draft / --auto / --sync / --check`（`--auto` 只起草 `release/更新内容.txt`）；发版 `python tools/release.py` → `python tools/publish.py`，见 `docs/底座.md`「发布」。修改 `tools/build_ffmpeg.py` 后需重跑 `python tools/build_ffmpeg.py` 更新 `dist/ffmpeg` 与 `evo_sources.json`，否则 `tools/build.py` 的指纹与 `self_check` 双重守卫会阻断打包（可本地运行 `python tests/test_tools_encoding.py` 验证打包守卫）
 
 ## 测试
 

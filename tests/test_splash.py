@@ -12,6 +12,7 @@
 """
 
 import ctypes
+import inspect
 import re
 import threading
 from ctypes import wintypes
@@ -309,6 +310,7 @@ def focus_checks():
         window.events.shown.set()
 
     with mock.patch.object(winforms, "renderer", "edgechromium"), \
+         mock.patch.object(app_window.process_info, "set_low_priority") as low_prio, \
          mock.patch.object(app_window.webview, "create_window", return_value=window), \
          mock.patch.object(app_window.webview, "start", side_effect=show), \
          mock.patch.object(app_window.WindowApi, "_bring_to_front"), \
@@ -316,7 +318,93 @@ def focus_checks():
         thread.return_value.start.side_effect = lambda: order.append("监听托盘")
         app_window.run("http://127.0.0.1:5000/", focus)
 
-    return {"启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"]}
+    return {
+        "启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"],
+        "窗口进程启动时设为低于正常优先级": low_prio.call_count == 1,
+    }
+
+
+def memory_target_checks():
+    levels = []
+
+    class FakeCore:
+        @property
+        def MemoryUsageTargetLevel(self):
+            return levels[-1] if levels else None
+
+        @MemoryUsageTargetLevel.setter
+        def MemoryUsageTargetLevel(self, value):
+            levels.append(value)
+
+    class TrackingForm:
+        def __init__(self, core_obj):
+            self.WindowState = 0
+            self.browser_reads = 0
+            self._browser = SimpleNamespace(webview=SimpleNamespace(CoreWebView2=core_obj))
+
+        @property
+        def browser(self):
+            self.browser_reads += 1
+            return self._browser
+
+    fake_forms = SimpleNamespace(FormWindowState=SimpleNamespace(Normal=0, Minimized=1, Maximized=2))
+    fake_wv2 = SimpleNamespace(CoreWebView2MemoryUsageTargetLevel=SimpleNamespace(Normal="normal", Low="low"))
+    core = FakeCore()
+    form = TrackingForm(core)
+    api = app_window.WindowApi()
+    api._window = SimpleNamespace(native=form)
+    with mock.patch.dict("sys.modules", {
+        "System": SimpleNamespace(), "System.Windows": SimpleNamespace(),
+        "System.Windows.Forms": fake_forms,
+        "Microsoft": SimpleNamespace(), "Microsoft.Web": SimpleNamespace(),
+        "Microsoft.Web.WebView2": SimpleNamespace(), "Microsoft.Web.WebView2.Core": fake_wv2,
+    }):
+        api._on_resize(form, None)
+        reads_after_init = form.browser_reads
+        api._on_resize(form, None)
+        api._on_resize(form, None)
+        reads_after_drag = form.browser_reads
+        form.WindowState = 1
+        api._on_resize(form, None)
+        api._on_resize(form, None)
+        form.WindowState = 0
+        api._on_resize(form, None)
+
+    # 旧版运行时抛 COM 或 NotImplemented 等非 AttributeError 异常时 仅记一次日志并熔断后续重试
+    set_attempts = []
+
+    class BrokenCore:
+        @property
+        def MemoryUsageTargetLevel(self):
+            return None
+
+        @MemoryUsageTargetLevel.setter
+        def MemoryUsageTargetLevel(self, value):
+            set_attempts.append(value)
+            raise RuntimeError("ICoreWebView2_19 not implemented")
+
+    broken_form = TrackingForm(BrokenCore())
+    broken_api = app_window.WindowApi()
+    broken_api._window = SimpleNamespace(native=broken_form)
+    with mock.patch.dict("sys.modules", {
+        "System": SimpleNamespace(), "System.Windows": SimpleNamespace(),
+        "System.Windows.Forms": fake_forms,
+        "Microsoft": SimpleNamespace(), "Microsoft.Web": SimpleNamespace(),
+        "Microsoft.Web.WebView2": SimpleNamespace(), "Microsoft.Web.WebView2.Core": fake_wv2,
+    }), mock.patch.object(app_window.logging, "getLogger") as get_logger:
+        broken_api._on_resize(broken_form, None)
+        broken_form.WindowState = 1
+        broken_api._on_resize(broken_form, None)
+        broken_form.WindowState = 0
+        broken_api._on_resize(broken_form, None)
+        info_calls = get_logger.return_value.info.call_count
+
+    return {
+        f"最小化切换 WebView2 低内存水位、正常态拖动短路不重复查 CoreWebView2、还原恢复正常（levels={levels}, reads={reads_after_init}->{reads_after_drag}）":
+        levels == ["normal", "low", "normal"] and reads_after_init == reads_after_drag,
+        f"旧版 WebView2 抛运行时异常时仅记一次日志并熔断后续重试（attempts={len(set_attempts)}, logs={info_calls}, unsupported={broken_api._memory_target_unsupported}）":
+        len(set_attempts) == 1 and info_calls == 1 and broken_api._memory_target_unsupported,
+    }
 
 
 def restore_checks():
@@ -404,12 +492,101 @@ def navigation_recovery_checks():
     }
 
 
+def js_api_facade_checks():
+    from webview.event import Event
+    from webview.platforms import winforms
+
+    expected_methods = {
+        "begin_drag",
+        "begin_resize",
+        "toggle_maximize",
+        "is_maximized",
+        "platform_login",
+        "page_shown",
+        "remember_theme",
+        "minimize",
+        "close",
+        "pick_folder",
+        "save_image",
+        "allow_foreground",
+    }
+    forbidden_attrs = (
+        "_fail_init",
+        "_on_init_timeout",
+        "_start_watchdog",
+        "_cancel_watchdog",
+        "_mark_ready",
+        "_sync_memory_target",
+        "_on_resize",
+        "_window",
+        "_init_lock",
+    )
+
+    window = mock.Mock(native=None)
+    window.events.before_show = Event(window, True)
+    window.events.shown = Event(window, True)
+    window.events.loaded = Event(window, True)
+    window.create_file_dialog.return_value = ("D:/EvoData",)
+    captured = {}
+
+    def fake_create_window(*args, **kwargs):
+        captured["js_api"] = kwargs.get("js_api")
+        return window
+
+    writes = []
+    stored = {"window_theme": "dark"}
+    forwarded = {}
+
+    def fake_start(*args, **kwargs):
+        js_api = captured["js_api"]
+        js_api.remember_theme("light")
+        js_api.page_shown("system")
+        js_api.minimize()
+        js_api.close()
+        forwarded["folder"] = js_api.pick_folder("C:/")
+        forwarded["minimize"] = window.minimize.call_count
+        forwarded["close"] = window.destroy.call_count
+
+    with mock.patch.object(winforms, "renderer", "edgechromium"), \
+         mock.patch.object(app_window.process_info, "set_low_priority"), \
+         mock.patch.object(app_window.app_settings, "get", lambda k, d=None: stored.get(k, d)), \
+         mock.patch.object(app_window.app_settings, "set_value",
+                           lambda k, v: (writes.append((k, v)), stored.__setitem__(k, v))), \
+         mock.patch.object(app_window.webview, "create_window", side_effect=fake_create_window), \
+         mock.patch.object(app_window.webview, "start", side_effect=fake_start):
+        app_window.run("http://127.0.0.1:5000/")
+
+    js_api = captured["js_api"]
+    exposed = {name for name in dir(js_api) if not (name.startswith("__") and name.endswith("__"))}
+    ref_api = app_window.WindowApi()
+    no_private_or_dict = (
+        exposed == expected_methods
+        and not any(hasattr(js_api, name) for name in forbidden_attrs)
+        and not hasattr(js_api, "__dict__")
+        and not isinstance(js_api, app_window.WindowApi)
+    )
+    forwarding_ok = (
+        writes == [("window_theme", "light"), ("window_theme", "system")]
+        and forwarded == {"folder": "D:/EvoData", "minimize": 1, "close": 1}
+        and all(
+            inspect.signature(getattr(js_api, name)) == inspect.signature(getattr(ref_api, name))
+            for name in expected_methods
+        )
+    )
+    return {
+        "js_api 门面仅暴露 12 个公开桥接方法，不暴露下划线内部方法、状态属性、__dict__ 或 WindowApi 实例":
+        no_private_or_dict,
+        "js_api 门面正常转发公开方法至底层 WindowApi 并保留签名与返回值": forwarding_ok,
+    }
+
+
 def main():
     print("Evo 窗口的启动画面：网页出来之前不是一块黑")
     checks = {}
     for part in (style_checks, theme_checks, layout_checks, font_checks, draw_checks, api_checks, focus_checks):
         checks.update(part())
-    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks):
+    for part in (restore_checks, maximized_client_checks, navigation_recovery_checks, memory_target_checks,
+                 js_api_facade_checks):
         checks.update(part())
     return report(checks)
 

@@ -23,6 +23,7 @@ import json
 import re
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ import live_status
 import panel_app
 import panel_esports
 import storage
+import watch_proxy
 
 NOW = datetime.now().astimezone().replace(microsecond=0)
 TEAMS = ("甲队", "<b>乙队</b>", "丙队")
@@ -454,6 +456,7 @@ def main():
         and client.get(play_url("/esports/play/douyu-999")).status_code == 404)
     serve(folder)
     home = client.get("/esports").get_data(as_text=True)
+    esports_data.wait_refresh()
     out["别的页面照旧有侧边栏（导航和主题按钮）"] = '<nav class="nav"' in home and 'id="theme-toggle"' in home and 'id="side"' in home
     # ---- Twitch（2026-11-25）----
     now = datetime.now().astimezone()
@@ -552,6 +555,109 @@ def main():
     out["补丁工具：原版的两处都换掉、加上说明；mpegts.js 版本变了找不到要改的地方 → 报错、一处都不改"] = (
         patched.startswith(mpegts_patch.HEADER) and mpegts_patch.NEW in patched and mpegts_patch.NEW2 in patched
         and mpegts_patch.OLD not in patched and unknown is not None and "版本变了" in unknown)
+    out["看直播页：收紧 mpegts 回溯缓冲并在停播切流时移除全局点击监听、分步销毁播放器与清空视频和 iframe"] = (
+        "autoCleanupMaxBackwardDuration: 30" in raw
+        and "autoCleanupMinBackwardDuration: 15" in raw
+        and 'document.removeEventListener("click", cell.onDocClick)' in raw
+        and "try { player.destroy(); } catch (e) {}" in raw
+        and 'video.removeAttribute("src")' in raw
+        and 'frame.src = "about:blank"' in raw)
+
+    # ---- 状态缓存锁收缩与差量查询契约测试 ----
+    serve(folder, main=[{"id": "bilibili-900", "name": "官方直播", "platform": "bilibili", "room": "900"}])
+    client.get("/esports")
+    esports_data.wait_refresh()
+    delta_asked = []
+
+    def delta_query(players):
+        delta_asked.append([p["id"] for p in players])
+        return {p["id"]: live_status.result("live" if p["id"] == "bilibili-900" else "offline") for p in players}
+
+    real_query = live_status.query
+    try:
+        live_status.query = delta_query
+        client.get("/esports/live")
+        warm_at = panel_esports._status["at"]
+        time.sleep(0.02)
+        got_delta = client.get("/esports/live/status").get_json()
+        after_at = panel_esports._status["at"]
+    finally:
+        live_status.query = real_query
+        panel_esports._status.update(at=0.0, found={})
+    out["有效缓存内部分选手缺失时仅差量查询缺失子集，返回全部状态且不延长旧缓存时间戳"] = (
+        len(delta_asked) == 2 and len(delta_asked[0]) == 9 and delta_asked[1] == ["bilibili-900"]
+        and len(got_delta["players"]) == 10 and got_delta["players"]["bilibili-900"]["state"] == "live"
+        and after_at == warm_at)
+
+    serve(folder, main=[{"id": "bilibili-900", "name": "官方直播", "platform": "bilibili", "room": "900"}])
+    client.get("/esports")
+    esports_data.wait_refresh()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_miss_query(players):
+        entered.set()
+        release.wait(timeout=0.6)
+        return {p["id"]: live_status.result("live", title="慢查询结果") for p in players}
+
+    real_query = live_status.query
+    try:
+        live_status.query = lambda players: {p["id"]: live_status.result("offline") for p in players}
+        client.get("/esports/live")
+        live_status.query = slow_miss_query
+        a_res = {}
+
+        def run_miss():
+            c = panel_app.app.test_client()
+            resp = c.get("/esports/live/status")
+            a_res["code"] = resp.status_code
+            a_res["data"] = resp.get_json()
+
+        t_a = threading.Thread(target=run_miss)
+        t_a.start()
+        entered_ok = entered.wait(timeout=2.0)
+        hit_done = threading.Event()
+        hit_res = {}
+
+        def run_hit():
+            c = panel_app.app.test_client()
+            resp = c.get("/esports/live")
+            hit_res["code"] = resp.status_code
+            hit_done.set()
+
+        t_hit = threading.Thread(target=run_hit)
+        t_hit.start()
+        hit_fast = hit_done.wait(timeout=0.25)
+
+        proxy_done = threading.Event()
+        proxy_res = {}
+
+        def run_proxy():
+            c = panel_app.app.test_client()
+            resp = c.post("/esports/proxy", data={"token": panel_app.app.config["TOKEN"], "on": "0"},
+                          headers={"X-Evo-Fetch": "1"})
+            proxy_res["code"] = resp.status_code
+            proxy_res["data"] = resp.get_json()
+            proxy_done.set()
+
+        t_proxy = threading.Thread(target=run_proxy)
+        t_proxy.start()
+        proxy_fast = proxy_done.wait(timeout=0.25)
+        release.set()
+        t_a.join(timeout=2.0)
+        t_hit.join(timeout=2.0)
+        t_proxy.join(timeout=2.0)
+        stale_skipped = panel_esports._status["at"] == 0.0 and panel_esports._status["found"] == {}
+    finally:
+        release.set()
+        live_status.query = real_query
+        watch_proxy.save(enabled_flag=False, address="")
+        panel_esports._status.update(at=0.0, found={})
+    out["慢网络查询期间并发缓存命中与代理保存不被阻塞，且代理失效后旧查询不回写缓存"] = (
+        entered_ok and hit_fast and hit_res.get("code") == 200
+        and proxy_fast and proxy_res.get("code") == 200 and proxy_res.get("data", {}).get("ok") is True
+        and a_res.get("code") == 200 and "bilibili-900" in a_res.get("data", {}).get("players", {})
+        and stale_skipped)
     return report(out)
 
 

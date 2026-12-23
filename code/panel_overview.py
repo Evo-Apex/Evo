@@ -15,8 +15,9 @@ import seasons
 import storage
 from panel_charts import latest_rank, legend_bars, rank_card, rank_score, rp_chart, rp_sum, stat_cards
 from panel_common import Routes, account_view, db, time_text
-from panel_ranges import (RANGES, choose_range, custom_dates, day_start, picked_dates_redirect, range_ended, range_pick,
-                          range_scope, range_season, range_titles, ranges_shown, today_matches)
+from panel_ranges import (MODES, MODE_TITLES, RANGES, choose_mode, choose_range, custom_dates, day_start, mode_rows,
+                          picked_dates_redirect, range_ended, range_pick, range_scope, range_season, range_titles,
+                          ranges_shown, today_matches)
 from panel_rows import view
 from panel_share import SHARE_RANGES, share_options, share_player
 from panel_stats import radar_card
@@ -55,12 +56,14 @@ def overview():
     if moved:
         return moved
     range_key = choose_range(request.args)
+    mode_key = choose_mode(request.args)
     account = account_view()
-    names = account["names"]
-    rows = storage.all_matches(db(), names)
-    lobby = storage.lobby_readings(db(), names)  # 每次回大厅读到的段位（总分以它为准）
+    names, acct_id = account["names"], account["account_id"]
+    rows = storage.all_matches(db(), names, account_id=acct_id)
+    lobby = storage.lobby_readings(db(), names, account_id=acct_id)  # 每次回大厅读到的段位 总分以它为准
     # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
     in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
+    mode_in_range = mode_rows(in_range, mode_key)
     today = today_summary(today_matches(rows), account)
     predator = predator_line.card(*predator_inputs(rows, lobby))  # 猎杀线：钻石以上的账号默认出现（先问一句再联网）
     # 分享：今日战绩、概况（近 30 局 / 全部，页面是赛季时用近 30 局）。"全部账号"时不能分享（几个账号的段位混在一起）
@@ -90,6 +93,9 @@ def overview():
         ranges=ranges_shown(range_key),
         range_titles=range_titles(range_key),
         range_pick=range_pick(range_key, rows),  # 范围按钮旁边的"自选日期"
+        mode_key=mode_key,
+        modes=MODES,
+        mode_titles=MODE_TITLES,
         custom=custom,
         dated=dated,
         season_label=seasons.label(range_season(range_key)) if range_season(range_key) else None,
@@ -97,12 +103,12 @@ def overview():
         chart=chart,
         range_rp=rp_sum(in_range),
         today=today,
-        stats=stat_cards(in_range),
+        stats=stat_cards(mode_in_range),
         recent=[view(r) for r in reversed(in_range[-5:])],
-        legends=legend_bars(in_range),
+        legends=legend_bars(mode_in_range),
         radar=radar_card(rank_rows, in_range, rank_lobby),
         in_range_count=len(in_range),
-        review_count=storage.count_review(db(), names),
+        review_count=storage.count_review(db(), names, account_id=acct_id),
         total=len(rows),
         share=share,
         follow=FOLLOW_LINKS,
@@ -120,10 +126,9 @@ def predator_inputs(rows, lobby):
     if view["all"]:
         tiers = []
         for a in view["accounts"]:
-            raw_names = set(a["raw"])
-            keys = {storage.name_key(n) for n in a["raw"]}
-            a_rows = [r for r in rows if r["player_name"] in raw_names]
-            a_lobby = [r for r in lobby if r["player_name"] and storage.name_key(r["player_name"]) in keys]
+            # 按 account_id 在内存里分账号 同名两号靠编号分开不混算
+            a_rows = [r for r in rows if "account_id" in r.keys() and r["account_id"] == a["id"]]
+            a_lobby = [r for r in lobby if "account_id" in r.keys() and r["account_id"] == a["id"]]
             found = latest_rank(a_rows, a_lobby)
             if found and found[0] in ranks.TIERS:
                 tiers.append(found[0])
@@ -153,7 +158,8 @@ def game_screen():
 def overview_today():
     account = account_view()
     since = f"{day_start(datetime.now()):%Y-%m-%d %H:%M:%S}"
-    rows, _ = storage.query_matches(db(), names=account["names"], between=(since, None), limit=-1)
+    rows, _ = storage.query_matches(db(), names=account["names"], account_id=account["account_id"],
+                                    between=(since, None), limit=-1)
     return jsonify(today_summary(rows, account)), {"Cache-Control": "no-store"}
 
 
@@ -172,8 +178,10 @@ def refresh_predator():
     """总览页的猎杀线（predator_line.py）：页面打开时没下载过、离上次超过 30 分钟时下载一次。
     回 {"ok", "error", "html": 重新画好的猎杀线卡片}（下载不成时也画：用存着的，下面写原因）。"""
     result = predator_line.fetch()
-    names = account_view()["names"]
-    _tier, rank = predator_inputs(storage.all_matches(db(), names), storage.lobby_readings(db(), names))
+    acct = account_view()
+    names, acct_id = acct["names"], acct["account_id"]
+    _tier, rank = predator_inputs(storage.all_matches(db(), names, account_id=acct_id),
+                                  storage.lobby_readings(db(), names, account_id=acct_id))
     html = render_template("_predator.html", predator=predator_line.view(predator_line.cached(), rank),
                            error=None if result["ok"] else result["error"])
     return jsonify({**result, "html": html})

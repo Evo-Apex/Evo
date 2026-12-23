@@ -10,11 +10,13 @@
 import ctypes
 import glob
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -49,6 +51,12 @@ EDIT_NAME = "剪辑"
 CLIP_SUFFIX = re.compile(r"_(" + "|".join(map(re.escape, (*CLIP_NAMES.values(), EDIT_NAME))) + r")[1-9][0-9]*$")
 CREATE_NO_WINDOW = 0x08000000
 _FFMPEG_SLOTS = threading.BoundedSemaphore(2)  # 限制同时跑的 ffmpeg 个数，防局末收尾与缩略图并发抢核/抢盘
+_DECODER_CACHE_LOCK = threading.Lock()
+_DECODER_CACHE = {}
+_DECODER_CACHE_MAX = 16
+_DECODER_FAIL_TTL = 60.0
+_DECODER_LINE = re.compile(r"^\s*[VAS.][F.][S.][X.][B.][D.]\s+([A-Za-z0-9_]+)\b")
+_NO_DECODER_RE = re.compile(r"no decoder found|decoder\b[^\n]*\bnot found|unknown decoder", re.I)
 SIDECAR_TRIES, SIDECAR_WAIT = 4, 0.02  # 换 .json 时碰到别人正在读它：隔 20 毫秒再试，最多 4 次（见 _replace）
 
 
@@ -109,6 +117,54 @@ def run_ffmpeg(ffmpeg, args, timeout=30, cwd=None):
             proc.communicate()
             raise
     return proc.returncode, stderr.decode("utf-8", "replace")
+
+
+def ffmpeg_supports_decoder(ffmpeg, codec):
+    """检查给定 ffmpeg 可执行文件是否编译了指定解码器，结果按文件指纹缓存。"""
+    if not ffmpeg or not codec:
+        return False
+    # 此处有意为之 仅认磁盘真实文件不查 PATH 避免单测假路径串读宿主 ffmpeg
+    try:
+        resolved = Path(ffmpeg).resolve()
+        st = resolved.stat()
+    except OSError:
+        return False
+    key = (str(resolved), st.st_mtime_ns, st.st_size)
+    now = time.monotonic()
+    with _DECODER_CACHE_LOCK:
+        entry = _DECODER_CACHE.get(key)
+        if entry is not None:
+            decoders, expires = entry
+            if expires is None or now < expires:
+                return bool(decoders and str(codec).strip().lower() in decoders)
+            _DECODER_CACHE.pop(key, None)
+    parsed = None
+    try:
+        proc = subprocess.run(
+            [str(resolved), "-hide_banner", "-decoders"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+            creationflags=CREATE_NO_WINDOW | process_info.BELOW_NORMAL_PRIORITY_CLASS,
+        )
+        if proc.returncode == 0:
+            text = proc.stdout.decode("utf-8", "replace")
+            found = frozenset(
+                m.group(1).lower()
+                for line in text.splitlines()
+                if (m := _DECODER_LINE.match(line))
+            )
+            if found:
+                parsed = found
+    except (OSError, subprocess.TimeoutExpired):
+        parsed = None
+    expires = None if parsed is not None else (time.monotonic() + _DECODER_FAIL_TTL)
+    with _DECODER_CACHE_LOCK:
+        _DECODER_CACHE.pop(key, None)
+        if len(_DECODER_CACHE) >= _DECODER_CACHE_MAX:
+            _DECODER_CACHE.pop(next(iter(_DECODER_CACHE)))
+        _DECODER_CACHE[key] = (parsed, expires)
+    return bool(parsed and str(codec).strip().lower() in parsed)
 
 
 SOURCE_KEY = "recording_source"
@@ -324,6 +380,29 @@ def is_hidden(path):
     return attrs != INVALID_FILE_ATTRIBUTES and bool(attrs & FILE_ATTRIBUTE_HIDDEN)
 
 
+def trial_description(video):
+    """试录摘要用成片的旁注，反映实际录到的规格以及黑屏、中途停止。"""
+    try:
+        meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    duration = meta.get("duration") or mp4_duration(video)
+    detail = [f"{duration:.1f} 秒"] if duration else []
+    size = meta.get("size")
+    if size:
+        detail.append(f"{size[0]}×{size[1]}")
+    if meta.get("encoder"):
+        detail.append(meta["encoder"])
+    detail.append(f"{video.stat().st_size / 2**20:.1f} MB")
+    if (meta.get("obs") or {}).get("stopped_early"):
+        detail.append("中途停止")
+    if meta.get("black"):
+        detail.append("画面全黑")
+    return " · ".join(detail)
+
+
 def write_sidecar(video, meta):
     """写录像旁边同名的 .json（事件、选项……），写完设成隐藏（#12）。已经是隐藏的先去掉隐藏再写：Windows 上覆盖写
     一个隐藏文件会被拒绝（PermissionError）。返回 .json 的路径。
@@ -389,14 +468,21 @@ BLACK_MEAN = 24  # 一帧的平均亮度（0–255）不到这个
 BLACK_STDEV = 3.0  # 而且亮度的标准差不到这个，算黑的
 
 
-def frame_luma(ffmpeg, video, at):
-    """录像 at 秒附近那个关键帧的亮度 (平均, 标准差)（0–255，ffmpeg 的 showinfo 算的：Evo 带的精简 ffmpeg 里有它，
-    没有输出原始画面的格式）；读不出返回 None。只解关键帧（-skip_frame nokey、不精确跳转），一帧零点几秒。"""
+def _probe_frame_luma(ffmpeg, video, at):
+    """抽单帧亮度并标记明确缺解码器，供 black_video 首帧早退避免空跑。"""
     code, err = run_ffmpeg(ffmpeg, ["-loglevel", "info", "-skip_frame", "nokey", "-noaccurate_seek",
                                     "-ss", f"{max(0.0, at):.2f}", "-i", str(video), "-map", "0:v:0", "-frames:v", "1",
                                     "-vf", "scale=320:-2,showinfo", "-f", "null", "-"], timeout=60)
     m = re.search(r"mean:\[(\d+(?:\.\d+)?)[^\]]*\]\s*stdev:\[(\d+(?:\.\d+)?)", err or "")
-    return (float(m.group(1)), float(m.group(2))) if code == 0 and m else None
+    if code == 0 and m:
+        return (float(m.group(1)), float(m.group(2))), False
+    return None, bool(code not in (0, None) and _NO_DECODER_RE.search(err or ""))
+
+
+def frame_luma(ffmpeg, video, at):
+    """录像 at 秒附近那个关键帧的亮度 (平均, 标准差)（0–255，ffmpeg 的 showinfo 算的：Evo 带的精简 ffmpeg 里有它，
+    没有输出原始画面的格式）；读不出返回 None。只解关键帧（-skip_frame nokey、不精确跳转），一帧零点几秒。"""
+    return _probe_frame_luma(ffmpeg, video, at)[0]
 
 
 def is_black(luma):
@@ -407,12 +493,14 @@ def is_black(luma):
 def black_video(ffmpeg, video, duration, samples=BLACK_SAMPLES):
     """录像是不是整段全黑：在中间 90% 里均匀抽 samples 帧，碰到一帧不黑马上说不是（正常的录像只读一帧）；
     读出来的不少于一半、每帧都黑才算黑。返回 {"black": True / False, "frames": 读出来几帧}；
-    没有 ffmpeg、读不出来（Evo 带的 ffmpeg 解不了 HEVC：玩家自己的 OBS 录 HEVC 时）返回 None。"""
+    没有 ffmpeg、ffmpeg 缺少对应解码器或读不出来返回 None。"""
     if not ffmpeg or not duration or duration <= 0:
         return None
     read = 0
     for i in range(samples):
-        luma = frame_luma(ffmpeg, video, duration * (0.05 + 0.9 * (i + 0.5) / samples))
+        luma, unsupported = _probe_frame_luma(ffmpeg, video, duration * (0.05 + 0.9 * (i + 0.5) / samples))
+        if unsupported:
+            return None
         if luma is None:
             continue
         read += 1
@@ -421,11 +509,23 @@ def black_video(ffmpeg, video, duration, samples=BLACK_SAMPLES):
     return {"black": True, "frames": read} if read * 2 >= samples else None
 
 
+THUMB_PRIORITY = ("champion", "kill", "knock")
+
+
 def thumbnail_time(events, duration):
-    """缩略图截哪一刻：最后一个事件的前 1 秒（冠军、成盒那一下），没有事件取 40% 处。"""
-    if events:
-        return max(0.0, events[-1]["t"] - 1)
-    return (duration or 0) * 0.4
+    """缩略图截哪一刻：优先取冠军、击杀、击倒中最高优先级类别的最后一次事件前 1 秒，否则取末次事件前 1 秒，无事件取 40% 处。"""
+    valid = [
+        e for e in (events or ())
+        if isinstance(e, dict) and isinstance(e.get("t"), (int, float))
+        and not isinstance(e.get("t"), bool) and math.isfinite(e["t"])
+    ]
+    for kind in THUMB_PRIORITY:
+        hits = [e["t"] for e in valid if e.get("kind") == kind]
+        if hits:
+            return max(0.0, hits[-1] - 1.0)
+    if valid:
+        return max(0.0, valid[-1]["t"] - 1.0)
+    return max(0.0, (duration or 0) * 0.4)
 
 
 def safe_name(text):
@@ -493,17 +593,39 @@ def is_favorite(full):
     return True
 
 
-def set_favorite(full, enabled):
+def favorite_owner(full):
+    """返回自动收藏的战绩编号。旧标记、手动收藏或无法识别的内容都不能由战绩页移除。"""
+    marker = Path(full).with_suffix(".favorite")
+    if marker.is_symlink():
+        return None
+    try:
+        with marker.open("rb") as f:
+            match = re.fullmatch(rb"match:([0-9]+)", f.read(64))
+    except FileNotFoundError:
+        return None
+    return int(match[1]) if match else None
+
+
+def set_favorite(full, enabled, *, match_id=None):
     """调用方持有 library_lock：收藏标记独立于会被赛后识别更新的 .json。"""
     marker = Path(full).with_suffix(".favorite")
     if not enabled:
         marker.unlink(missing_ok=True)
         return
     try:
-        with marker.open("xb"):
-            pass
+        with marker.open("xb") as f:
+            if match_id is not None:
+                f.write(f"match:{match_id}".encode("ascii"))
     except FileExistsError:
-        return
+        if match_id is not None or favorite_owner(full) is None:
+            return
+        # 明确选择保留录像后转为手动收藏，原子替换，始终保有标记。
+        with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as f:
+            temp = Path(f.name)
+        try:
+            _replace(temp, marker)
+        finally:
+            temp.unlink(missing_ok=True)
     set_hidden(marker)
 
 

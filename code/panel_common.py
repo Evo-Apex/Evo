@@ -5,16 +5,16 @@
 - 几个显示用的小函数（时间、正负号、文件大小、屏幕分辨率）和传奇头像
 """
 
-import ctypes
 import json
 import threading
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
+import account_store
 import app_settings
 import calibration
+import game_window
 import panel_account
 import storage
 from paths import CONFIG_DIR, PANEL_DIR
@@ -106,15 +106,28 @@ def _ensure_calibrated(conn, db_key):
 
 def db():
     if "db" not in g:
-        db_key = app.config["DB"]
-        g.db = storage.connect(db_key)
+        target = db_path()
+        db_key = target
+        g.db = storage.connect(target)
         if db_key not in _CLEARED:  # 以前大厅校准对不上标的待确认：取消（现在战绩页显示校准行）
             _ensure_calibrated(g.db, db_key)
     return g.db
 
 
 def db_path():
-    return Path(app.config["DB"]).resolve()
+    """返回当前请求实际使用的数据库绝对路径 跟随登录的 Evo 账户自动隔离"""
+    try:
+        if "db_path" in g:
+            return g.db_path
+    except RuntimeError:
+        return account_store.active_db(app.config["DB"]).resolve()
+    resolved = account_store.active_db(app.config["DB"]).resolve()
+    g.db_path = resolved
+    return resolved
+
+
+def is_demo_db():
+    return account_store.is_demo_db(db_path())
 
 
 # ---------- 设置页改了就存、按钮点完跳回原来的页面 ----------
@@ -134,6 +147,14 @@ def setting_saved(text, error=False, anchor="", reload=False, page="settings.pag
     return redirect(url_for(page) + anchor)
 
 
+def switch_saved(text, on, error=False, redirect_to=None, **extra):
+    """设置页开关无刷新保存时回 JSON 给顶部浮动 Toast 否则照旧 flash 并跳回原页"""
+    if autosave():
+        return jsonify({"ok": not error, "text": text, "on": bool(on), **extra}), (400 if error else 200)
+    flash(text, "error" if error else "ok")
+    return redirect(redirect_to) if redirect_to is not None else back_to_page()
+
+
 def back_to_page():
     """页面顶部的提问、提示条上的按钮点完后，回到原来的页面。只允许跳回本面板的几个页面。"""
     base, _, query = request.form.get("next", "").partition("?")
@@ -144,6 +165,19 @@ def back_to_page():
 
 # ---------- 多账号 ----------
 
+def selected_account_id(accounts, db_name):
+    """纯内存计算当前请求选中的账号编号（与 account_view 同一口径，供缩略图路由零连库复用）。"""
+    if len(accounts) < 2:
+        return None
+    choice = session.get("account")
+    if choice is None:
+        choice = panel_account.default_view_for(db_name)
+    if choice == "all":
+        return None
+    current = next((a for a in accounts if a["id"] == choice), None) or max(accounts, key=lambda a: a["last"])
+    return current["id"]
+
+
 def account_view():
     """现在看的是哪个账号（每次网页请求算一次）。返回字典：
     accounts（所有账号）、current（看的账号；None = 不分账号）、all（选了"全部账号"）、
@@ -153,7 +187,7 @@ def account_view():
     if "account_view" in g:
         return g.account_view
     everyone = display_accounts(storage.accounts(db()))
-    view = {"accounts": everyone, "current": None, "all": False, "names": None}
+    view = {"accounts": everyone, "current": None, "all": False, "names": None, "account_id": None}
     if len(everyone) >= 2:
         choice = session.get("account")
         if choice is None:  # 这个窗口里还没选过：账户页"打开 Evo 时先看"（没设就是最近玩过的）
@@ -161,10 +195,25 @@ def account_view():
         if choice == "all":
             view["all"] = True
         else:
-            current = next((a for a in everyone if a["id"] == choice), None) or max(everyone, key=lambda a: a["last"])
-            view.update(current=current, names=current["raw"])
+            target_id = selected_account_id(everyone, db_path().name)
+            current = next((a for a in everyone if a["id"] == target_id), None)
+            if current is not None:
+                view.update(current=current, names=current["raw"], account_id=current["id"])
     g.account_view = view
     return view
+
+
+def match_visible(row):
+    """按当前账号视图复核这局是否可见 与列表同一规则"""
+    if row is None:
+        return False
+    acct_id = account_view()["account_id"]
+    if acct_id is None:
+        return True
+    try:
+        return "account_id" in row.keys() and row["account_id"] == acct_id
+    except (TypeError, AttributeError):
+        return False
 
 
 def account_display_names():
@@ -177,13 +226,40 @@ def account_display_names():
 
 
 def display_accounts(accounts):
-    """给账号加 display_name；识别名 name、names、raw 保持原样，继续用于匹配和筛选。"""
+    """给账号加 display_name 多个未自定义展示名的同名账号附带平台标签便于区分"""
     custom = account_display_names()
-    return [{**a, "display_name": custom.get(str(a["id"])) or a["name"]} for a in accounts]
+    base_labels = {a["id"]: custom.get(str(a["id"])) or a["name"] for a in accounts}
+    counts = {}
+    for label in base_labels.values():
+        counts[label] = counts.get(label, 0) + 1
+    label_platforms = {}
+    for a in accounts:
+        label = base_labels[a["id"]]
+        for ident in a.get("identities") or ():
+            label_platforms[(label, ident["platform"])] = label_platforms.get((label, ident["platform"]), 0) + 1
+    out = []
+    for a in accounts:
+        label = base_labels[a["id"]]
+        if counts[label] > 1 and str(a["id"]) not in custom:
+            idents = a.get("identities") or []
+            if idents:
+                first = idents[0]
+                if label_platforms.get((label, first["platform"]), 0) > 1:
+                    label = f"{label}（{first['label']} · {first['short']}）"
+                else:
+                    label = f"{label}（{first['label']}）"
+            else:
+                label = f"{label}（#{a['id']}）"
+        out.append({**a, "display_name": label})
+    return out
 
 
-def display_player_name(name):
-    """一个识别名在界面上应显示的账号名；找不到所属账号时照原样显示。"""
+def display_player_name(name, account_id=None):
+    """一个识别名在界面上应显示的账号名 找不到所属账号时照原样显示"""
+    if account_id is not None:
+        for account in account_view()["accounts"]:
+            if account["id"] == account_id:
+                return account["display_name"]
     if not name:
         return name
     key = storage.name_key(name)
@@ -237,13 +313,8 @@ def size_text(n):
 
 
 def screen_size():
-    """主显示器的实际分辨率（不受 Windows 显示缩放影响）。读不到返回 None。"""
-    try:
-        user32 = ctypes.windll.user32
-        user32.SetProcessDPIAware()
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    except (AttributeError, OSError):
-        return None
+    """主显示器的实际分辨率（优先使用设置页手动覆盖，否则读取硬件物理分辨率）。读不到返回 None。"""
+    return game_window.effective_screen_size()
 
 
 # ---- 传奇头像（战绩页、总览页）----

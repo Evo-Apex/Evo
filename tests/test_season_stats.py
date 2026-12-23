@@ -35,6 +35,9 @@
 
 import csv
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from fake_game import SHOTS, report  # 要在项目代码之前导入（设置临时数据文件夹）
 
@@ -127,6 +130,56 @@ def rule_checks():
     found, left = page._by_line(texts, page.cfg["rows"])
     out[f"下面六行：右边那一项的名字没读出来时，它的数不挤掉左边那一项的数，自己空着（{found}，没归上 {left}）"] = (
         sorted(found) == [("assists", "3,437"), ("knockdowns", "5,594")] and [t for t, *_ in left] == ["74"])
+
+    def ocr_result(items, up=2):
+        boxes = [[[cx * up, cy * up]] * 4 for _, _, cx, cy in items]
+        return SimpleNamespace(
+            boxes=np.asarray(boxes, dtype=float) if boxes else None,
+            txts=[text for text, *_ in items],
+            scores=[score for _, score, *_ in items],
+        )
+
+    queue = iter([
+        [("第30赛季：排位", 0.14, 120, 20)],
+        [("残影", 0.12, 30, 20), ("第30赛季：排位", 0.95, 120, 20)],
+        [("315", 0.95, 80, 40), ("99999", 0.13, 80, 40), ("888", 0.12, 260, 40), ("81", 0.95, 460, 40)],
+        [("888888", 0.11, 120, 30), ("169,379", 0.95, 120, 60), ("最高7,777", 0.15, 120, 120),
+         ("平均", 0.95, 40, 160), ("537.71", 0.95, 160, 160)],
+        [("429", 0.95, 120, 60), ("阵亡999", 0.14, 120, 120)],
+        [("助攻", 0.13, 25, 78), ("9,999", 0.12, 237, 78), ("击倒", 0.95, 25, 51), ("557", 0.95, 236, 51)],
+        [("315", 0.95, 80, 40), ("胜率:5.79%", 0.14, 260, 40)],
+        [],
+        [],
+        [],
+    ])
+    fake_page = SeasonPage(lambda img: ocr_result(next(queue)))
+    blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    low_label = fake_page.label(blank)
+    mixed_label = fake_page.label(blank)
+    reading = fake_page.read(blank)
+    covered = fake_page.read(blank)
+    want_values = {"games": 315, "top5": 81, "damage": 169379, "damage_avg": 537.71, "kills": 429, "knockdowns": 557}
+    out[f"min_score 过滤：label/read 拒绝低置信度噪声并保留低置信度遮挡判定（label={low_label}，values={reading['values']}，obscured={covered['obscured']}）"] = (
+        low_label == (None, None, None, "")
+        and mixed_label == (30, "ranked", "排位", "第30赛季：排位")
+        and not reading["obscured"] and reading["values"] == want_values
+        and covered["obscured"] and covered["values"] == {"games": 315})
+
+    edge_texts = [
+        ("最高击杀", 0.79, 25, 24), ("19", 0.95, 236, 24),
+        ("击倒", 0.8, 25, 51), ("557", 0.8, 236, 51),
+        ("助攻", 0.95, 25, 78), ("426", 0.79, 237, 78),
+        ("最长连胜4", 0.79, 330, 24), ("急救队友次数127", 0.8, 330, 51),
+    ]
+    found_edge, left_edge = page._by_line(edge_texts, page.cfg["rows"])
+    cfg_no_min = {k: v for k, v in page.cfg.items() if k != "min_score"}
+    fallback_page = SeasonPage(lambda img: None, cfg=cfg_no_min)
+    found_fb, left_fb = fallback_page._by_line(
+        [("击倒", 0.12, 25, 51), ("557", 0.0, 236, 51)], cfg_no_min["rows"])
+    out[f"_by_line 置信度边界：跳过 <0.8、放行 ==0.8，缺 min_score 时回退 0.0（edge={found_edge}，left={left_edge}，fb={found_fb}）"] = (
+        sorted(found_edge) == [("knockdowns", "557"), ("revives", "127")]
+        and [t for t, *_ in left_edge] == ["19"]
+        and found_fb == [("knockdowns", "557")] and left_fb == [])
     return out
 
 

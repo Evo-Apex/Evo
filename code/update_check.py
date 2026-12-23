@@ -106,6 +106,30 @@ def _test_url(parsed):
     return TEST_HOST is not None and parsed.scheme in ("http", "https") and parsed.hostname == TEST_HOST
 
 
+def safe_redirect(url, *, allow_hk=False):
+    """校验更新请求的重定向目标：拒绝含凭据、非标准端口、明文降级或越权主机跳转。"""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    parsed = _parse(url.strip())
+    if parsed is None:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if TEST_HOST is not None:
+        return parsed.scheme in ("http", "https") and host == TEST_HOST.lower()
+    hosts = DOWNLOAD_HOSTS | MIRROR_HOSTS
+    if allow_hk:
+        hosts = hosts | {"dl.cnevo.cn"}
+    return parsed.scheme == "https" and host in hosts and port in (None, 443)
+
+
 def safe_mirror(url):
     """国内线路的地址：COS 存储桶（MIRROR_HOSTS）的 https，最外层的一个 zip 文件，不带参数、端口。"""
     parsed = _parse(url)
@@ -167,7 +191,8 @@ def fetch_latest(timeout=TIMEOUT):
             errors.append((url, e))
     reasons = "；".join(f"{net_route.host_label(url)}：{e}" for url, e in errors)
     if any(e.unreachable for _url, e in errors):
-        raise UpdateError(f"连不上更新服务器（{reasons}）", unreachable=True)
+        cause = next((e.__cause__ for _url, e in errors if isinstance(e.__cause__, net_route.RedirectBlocked)), None)
+        raise UpdateError(f"连不上更新服务器（{reasons}）", unreachable=True) from cause
     raise UpdateError(f"更新服务器返回的版本信息格式不对（{reasons}）")
 
 
@@ -175,7 +200,11 @@ def _fetch_latest(url, timeout):
     request = urllib.request.Request(
         url, headers={"User-Agent": f"Evo/{APP_VERSION}", "Cache-Control": "no-cache"})
     try:
-        with net_route.urlopen(request, timeout=timeout) as response:
+        with net_route.urlopen(
+            request,
+            timeout=timeout,
+            check_redirect=lambda target: safe_redirect(target, allow_hk=True),
+        ) as response:
             body = response.read(MAX_BYTES)
     except OSError as e:
         raise UpdateError(net_route.describe(e), unreachable=True) from e
@@ -213,11 +242,13 @@ def check(timeout=TIMEOUT, attempts=1):
             break
         except UpdateError as e:
             error = e
-    asking.join(timeout + 5)
     note = None
-    if latest is None and mirror.get("answer"):
-        latest = from_mirror(mirror["answer"])  # latest.json 读不到：用 Mirror酱 查到的
-        note = f"latest.json 没读到（{error}），用的是 Mirror酱 查到的版本"
+    if latest is None:
+        # 此处有意为之 主源成功时不等待后台镜像线程
+        asking.join(timeout + 5)
+        if mirror.get("answer"):
+            latest = from_mirror(mirror["answer"])  # latest.json 读不到：用 Mirror酱 查到的
+            note = f"latest.json 没读到（{error}），用的是 Mirror酱 查到的版本"
     if latest is None:
         result = {"ok": False, "error": str(error), "checked_at": checked_at}
     else:

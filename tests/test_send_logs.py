@@ -1,6 +1,6 @@
 """设置页「发送日志」/「导出日志文件」（send_logs.py、面板的 /settings/send-logs、/settings/save-logs）。不用截图，不联网：统计服务器由本机的小服务器冒充。
 
-- 打包：带上 evo.log、packs.log 和轮换备份，路径里的 Windows 用户名换成 ***；info.txt / info.json 有版本、系统、
+- 打包：evo.log、packs.log 和轮换备份按记录倒序，路径里的 Windows 用户名换成 ***；info.txt / info.json 有版本、系统、
   显卡、显示器、Apex 视频设置、几项设置（Mirror酱 的 CDK、匿名编号、设备编号、关注的主播不带；OBS 的连接密码这类键名像密码的项，
   嵌套的也算，只留设没设）；写了问题描述才有 feedback.txt；太大时从最旧的日志开始丢
 - 发出去：POST /v1/logs，类型是 application/zip、带版本号，内容就是压缩包；回短码。发得太频繁（429）、太大（413）、
@@ -219,6 +219,50 @@ def pack_checks(info):
     return out
 
 
+def layout_checks(info):
+    """本地导出、发送和反馈共用的 ZIP 只重排 Evo 的日志，原文件和去重指纹不变。"""
+    out = {}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        original = {}
+        expected = {}
+        for module in ("evo", "packs"):
+            ms = ".123" if module == "packs" else ""
+            for suffix in ("", ".1"):
+                name = f"{module}.log{suffix}"
+                raw = (f"2026-12-17 08:00:00{ms} 之前\r\n"
+                       f"2026-12-17 08:00:01{ms} 最新\r\n  C:\\Users\\测试用户名\\file.py\r\n")
+                original[name] = raw.encode()
+                expected[name] = (f"2026-12-17 08:00:01{ms}  │  最新\r\n  C:\\Users\\***\\file.py\r\n"
+                                  f"2026-12-17 08:00:00{ms}  │  之前\r\n").encode()
+                (root / name).write_bytes(original[name])
+        obs = root / "obs-studio"
+        native = "2026-12-17 08:00:00 开始\n2026-12-17 08:00:01 结束\n".encode()
+        for sub in ("logs", "crashes"):
+            (obs / sub).mkdir(parents=True)
+            (obs / sub / "obs.txt").write_bytes(native)
+        logs = send_logs.log_files(root)
+        before = send_logs.content_fingerprint(logs, [])
+        data, files = send_logs.build_zip(log_dir=root, info=info, obs_folder=obs)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            packed = {name: zf.read(f"evo_logs/{name}") for name in original}
+            out["主日志、开箱和备份按记录倒序，毫秒、续行、换行和脱敏正确"] = packed == expected
+            out["日志文件清单按导出后实际字节数统计"] = all(
+                dict(files)[name] == len(payload) for name, payload in packed.items())
+            out["OBS 日志和崩溃报告保留原格式"] = all(
+                zf.read(f"obs_{sub}/obs.txt") == native for sub in ("logs", "crashes"))
+            out["压缩包里说明了日志顺序"] = "从新到旧" in zf.read("info.txt").decode("utf-8-sig")
+        exported = root / "exported.log"
+        exported.write_bytes(packed["packs.log"])
+        out["下载工具读取原日志和倒序副本得到相同时间范围，保留毫秒"] = (
+            fetch_logs.time_range(exported) == fetch_logs.time_range(root / "packs.log")
+            == ("2026-12-17 08:00:00.123", "2026-12-17 08:00:01.123"))
+        out["导出前后原始日志和去重指纹不变"] = (
+            all((root / name).read_bytes() == raw for name, raw in original.items())
+            and send_logs.content_fingerprint(logs, []) == before)
+    return out
+
+
 def info_checks():
     settings = json.loads(send_logs.SETTINGS_PATH.read_text(encoding="utf-8")) if send_logs.SETTINGS_PATH.is_file() else {}
     for key, value in {**SECRET_SETTINGS, **KEPT_SETTINGS, **PASSWORD_SETTINGS}.items():
@@ -431,11 +475,43 @@ def _panel_checks(base):
     return out
 
 
-def fetch_checks():
+def fetch_checks(info):
     out = {"下载脚本：短码大小写、空格、横线都认；有 I、L、O、0、1 或位数不对的不认": (
         fetch_logs.normalize(" krn8-j5 ") == "KRN8J5" and fetch_logs.normalize("K7Q2F9") == "K7Q2F9"
         and fetch_logs.normalize("O0IL11") is None and fetch_logs.normalize("K7Q2F") is None
         and fetch_logs.normalize("K7Q2F9X") is None)}
+    old = "2026-12-10 10:00:00 试录结果：Evo 内置 OBS · 失败：找不到 ffmpeg"
+    new = "2026-12-10 10:05:00 试录结果：OBS · 成功 · 10.0 秒 · 电脑：可用内存 8.0 GB"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        logs = folder / "source"
+        logs.mkdir()
+        (logs / "evo.log.1").write_text(old + "\n", encoding="utf-8")
+        (logs / "evo.log").write_text(new + "\n", encoding="utf-8")
+        data, _ = send_logs.build_zip(log_dir=logs, info=info, obs_folder=folder / "no-obs")
+        with zipfile.ZipFile(io.BytesIO(data)) as zipped:
+            zipped.extractall(folder)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            fetch_logs.report(folder)
+        text = output.getvalue()
+        out["试录摘要跟着 evo.log 导出；开发工具列出轮换日志和当前日志里的结果"] = (
+            old in text and new in text and text.index(old) < text.index(new))
+        # 同文件内多条倒序试录摘要经 fetch_logs.report 仍按旧到新输出且超 10 条保留最新
+        many = [f"2026-12-10 10:{i:02d}:00 试录结果：第 {i:02d} 次 · 成功" for i in range(12)]
+        (logs / "evo.log.1").unlink()
+        (logs / "evo.log").write_text("\n".join(many) + "\n", encoding="utf-8")
+        data_many, _ = send_logs.build_zip(log_dir=logs, info=info, obs_folder=folder / "no-obs")
+        many_dir = folder / "many"
+        many_dir.mkdir()
+        with zipfile.ZipFile(io.BytesIO(data_many)) as zipped:
+            zipped.extractall(many_dir)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out_many:
+            fetch_logs.report(many_dir)
+        many_text = out_many.getvalue()
+        out["倒序单文件多条试录摘要仍按旧到新恢复且超过 10 条时保留最新 10 条"] = (
+            many[0] not in many_text and many[1] not in many_text
+            and all(item in many_text for item in many[2:])
+            and [many_text.index(item) for item in many[2:]] == sorted(many_text.index(item) for item in many[2:]))
 
     def download(_code, dest, _local):
         with zipfile.ZipFile(dest, "w") as zf:
@@ -461,10 +537,11 @@ def main():
     try:
         checks, info = info_checks()
         checks.update(pack_checks(info))
+        checks.update(layout_checks(info))
         checks.update(upload_checks(base))
         checks.update(desktop_checks())
         checks.update(panel_checks(base))
-        checks.update(fetch_checks())
+        checks.update(fetch_checks(info))
     finally:
         telemetry.STATS_URL = url
         server.shutdown()

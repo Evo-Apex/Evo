@@ -10,10 +10,11 @@
 - 传奇表现列出每个传奇（不是前 3 个 + 其他），按局数从多到少；没认出传奇的局写明几局
 - 第一行"所有对局"（参照）和总览页的统计数字一样
 - 范围（近 30 局 / 全部）、多账号都和总览页一样筛选
+- 地图表现和战绩地图筛选对账（panel/templates/_stats_maps.html、panel/templates/matches.html）
 - 和队友一起的 RP 走势（2026-11-01）：每行最后是小曲线 + 累计 RP（只算读到了 RP 的排位局，读不到的跳过不当 0；
   一起打满 5 局排位才画线）；完整表格页上面是大图（横轴是一起打的第几局，前 5 个人一人一种颜色，颜色跟着人走）
 
-- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_legends.html`、`_stats_mates.html`、`_stats_tabs.html`、`_stats_weapons.html`
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_kd.html`、`_stats_legends.html`、`_stats_mates.html`、`_stats_tabs.html`、`_stats_weapons.html`
 
 运行：python tests/test_stats_page.py
 """
@@ -22,14 +23,20 @@ import json
 import re
 import tempfile
 from datetime import datetime, timedelta
+from html import unescape
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import panel_app
+import seasons
+import panel_matches
 import panel_ranges
 import panel_charts
 import storage
+from post_match import QUIT_EARLY_NOTE, XP_ONLY_NOTE
 
 FOLDER = Path(tempfile.mkdtemp(prefix="evo-stats-", dir=storage.DB_PATH.parent.parent))  # 在测试的临时数据文件夹里
 
@@ -85,7 +92,7 @@ def new_db(name):
 
 def table_rows(page, table):
     """一张表（mates-table / legends-table）表身的每一行：各格的文字（去掉标签、多余空白）。第一行是"所有对局"。"""
-    found = re.search(rf'<table class="stats-table {table}">.*?<tbody>(.*?)</tbody>', page, re.S)
+    found = re.search(rf'<table class="stats-table {table}"[^>]*>.*?<tbody>(.*?)</tbody>', page, re.S)
     if not found:
         return []
     return [[" ".join(re.sub(r"<[^>]+>", " ", c).split()) for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
@@ -227,6 +234,164 @@ def mode_parity_checks(path):
     return {"内存筛选和战绩页的 SQL 筛选逐档一样（认不出的模式值算进其他）": same and weird_in_other}
 
 
+@patch.object(seasons, "SEASONS", [(98, "1999-01-01 00:00:00"), (99, "2000-01-01 00:00:00")])
+def map_checks():
+    path = FOLDER / "maps.db"
+    conn = storage.connect(path)
+    start = datetime.fromisoformat(seasons.bounds(seasons.current())[0])
+    map_name = "世界尽头"
+    legacy_map = "旧地图 A&B"
+
+    def game(minute, **fields):
+        return storage.insert_match(conn, {
+            "ended_at": f"{start + timedelta(minutes=minute):%Y-%m-%d %H:%M:%S}",
+            "player_name": "DemoMain", "mode": "ranked", "map": map_name, "legend": "罗芭",
+            **fields,
+        })
+
+    ids = [
+        game(1, placement=5, kills=0, damage=0, rp_delta=0, legend="恶灵"),
+        game(2, placement=6, kills=4, rp_delta=60),
+        game(3, placement=10, damage=600),
+        game(4, placement=11, kills=8, rp_delta=-30, review_note=XP_ONLY_NOTE),
+        game(5, needs_review=1),
+        *(game(i) for i in range(6, 24)),
+    ]
+    abandoned = game(24, rp_delta=-99, review_note=f"备注；{QUIT_EARLY_NOTE}")
+    unknown = [game(25, map=None), game(26, map="", rp_delta=0, kills=0, damage=0)]
+    game(27, map=legacy_map)
+    pubs = game(28, mode="pubs", placement=1, kills=99, damage=9999)
+    last = game(-1, placement=1, kills=99, damage=9999)
+    alt = game(29, player_name="DemoAlt", placement=1, kills=99, damage=9999)
+    for minute, score in [(30, 12400), (31, 12450)]:
+        storage.save_lobby(conn, {"player_name": "DemoMain", "score": score, "rank_tier": "钻石",
+                                  "read_at": f"{start + timedelta(minutes=minute):%Y-%m-%d %H:%M:%S}"})
+    for name in ("DemoMain", "DemoAlt"):
+        storage.answer_name(conn, name)
+    account_ids = {a["name"]: a["id"] for a in storage.accounts(conn)}
+    conn.close()
+
+    panel_app.app.config.update(DB=path, TESTING=True)
+    client = panel_app.app.test_client()
+
+    def get(url, **kwargs):
+        return client.get(url, **kwargs).get_data(as_text=True)
+
+    def href(page, label):
+        link = re.search(rf'<a\b[^>]*href="([^"]+)"[^>]*>\s*{re.escape(label)}\s*(?:</a>|<svg\b)', page)
+        return unescape(link[1]) if link else ""
+
+    def match_ids(page):
+        return [int(n) for n in re.findall(r'<tr id="m(\d+)"', page)]
+
+    with client.session_transaction() as session:
+        session["account"] = account_ids["DemoMain"]
+    stats_page = get("/stats")
+    summary = table_rows(stats_page, "maps-table")
+    target = href(stats_page, map_name)
+    unknown_target = href(stats_page, "地图未知")
+    first = get(target) if target else ""
+    second_url = href(first, "下一页")
+    second = get(second_url) if second_url else ""
+    opened = get(f"{target}&open={ids[0]}") if target else ""
+    detail_url = href(opened, "详情与修改")
+    details = get(detail_url) if detail_url else ""
+    boundary = get(f"{target}&open={ids[-panel_matches.PER_PAGE]}") if target else ""
+    query = {"range": "season", "mode": "ranked", "map": map_name}
+    manual = get("/matches", query_string=query)
+    history = href(first, "上赛季")
+
+    checks = {
+        "地图表现按局数排序，各指标展示独立样本数并计入真实 0":
+            [[unescape(cell) for cell in row] for row in summary] == [
+                [map_name, "23", "+10 3 局", "75% 4 局", "25% 4 局", "300 2 局", "2.0 2 局", ""],  # 最后一格是箭头
+                ["地图未知", "2", "+0 1 局", "— 0 局", "— 0 局", "0 1 局", "0.0 1 局", ""],
+                [legacy_map, "1", "— 0 局", "— 0 局", "— 0 局", "— 0 局", "— 0 局", ""],
+            ],
+        "打开地图后，战绩两页合计与汇总一致，排除退出局和校准行":
+            match_ids(first) + match_ids(second) == ids[::-1]
+            and "共 23 局" in first and "共 23 局" in second
+            and "校准分数" not in first + second and abandoned in match_ids(manual)
+            and "校准分数" in get("/matches?range=season&mode=ranked"),
+        "翻页和查看详情保留筛选，直接打开一局也按筛选后的顺序定位":
+            parse_qs(urlsplit(detail_url).query) == {
+                "range": ["season"], "mode": ["ranked"], "map": [map_name],
+                "stats": ["1"], "page": ["2"], "open": [str(ids[0])], "detail": ["1"],
+            } and match_ids(details) == ids[:3][::-1] and "收起详情" in details
+            and 'class="mate-row' in boundary and match_ids(boundary) == ids[3:][::-1],
+        "地图筛选能叠加赛季、模式、传奇和待确认":
+            bool(history) and match_ids(get(history)) == [last]
+            and match_ids(get("/matches", query_string={**query, "mode": "pubs"})) == [pubs]
+            and match_ids(get("/matches", query_string={**query, "legend": "恶灵"})) == [ids[0]]
+            and match_ids(get("/matches", query_string={**query, "review": "1"})) == [ids[4]],
+        "地图未知同时匹配空字符串和 NULL，历史地图也能从表格打开":
+            bool(unknown_target) and match_ids(get(unknown_target)) == unknown[::-1]
+            and bool(href(stats_page, "旧地图 A&amp;B"))
+            and "共 1 局" in get(href(stats_page, "旧地图 A&amp;B")),
+        "地图表现只显示本赛季排位":
+            "maps-table" in get("/stats?mode=ranked")
+            and all("maps-table" not in get(f"/stats?{args}") for args in ("mode=pubs", "range=last", "range=all")),
+    }
+    switched = client.post("/account", data={
+        "token": panel_app.app.config["TOKEN"], "account": str(account_ids["DemoAlt"]), "next": second_url,
+    })
+    alt_stats = get("/stats")
+    alt_target = href(alt_stats, map_name)
+    checks["切换账号后清除地图筛选，只汇总并打开该账号的对局"] = (
+        switched.location == "/matches?range=season&mode=ranked" and bool(alt_target)
+        and match_ids(get(alt_target)) == [alt]
+    )
+    checks["样本齐全时沿用统计局数，只标注缺记录的指标"] = table_rows(alt_stats, "maps-table") == [
+        [map_name, "1", "— 0 局", "100%", "100%", "9,999", "99.0", ""],
+    ]
+    with client.session_transaction() as session:
+        session["account"] = "all"
+    checks["全部账号视图不汇总地图表现"] = "maps-table" not in get("/stats")
+
+    # 战绩页顶部写的是全部待确认的局数：从地图表进来时点"去确认"，也要看到全部
+    with client.session_transaction() as session:
+        session["account"] = account_ids["DemoMain"]
+    other = storage.connect(path)
+    pending = storage.insert_match(other, {"ended_at": f"{start - timedelta(minutes=2):%Y-%m-%d %H:%M:%S}",
+                                           "player_name": "DemoMain", "mode": "pubs", "map": legacy_map, "needs_review": 1})
+    other.close()
+    page = get(target)
+    banner = re.search(r'<a class="banner-warn" href="([^"]+)"', page)
+    checks["带着地图筛选点「去确认」，看到的和写的局数一样"] = (
+        "有 2 局识别结果不确定" in page and bool(banner)
+        and match_ids(get(unescape(banner[1]))) == [ids[4], pending])
+    return checks
+
+
+def duos_checks():
+    """双人赛有 30 支小队（淘汰画面、右上角的剩余小队数都读得到第 21–30 名）：这些局照样算进场均名次、前五率、胜率。"""
+    path = FOLDER / "duos.db"
+    conn = storage.connect(path)
+    for minute, place in enumerate([1, 4, 21, 30]):
+        storage.insert_match(conn, {"ended_at": f"2026-12-10 20:{minute:02d}:00", "mode": "pubs", "placement": place})
+    n = panel_charts.group_numbers(storage.all_matches(conn))
+
+    # 战绩页改别的项：表单会把名次一起交上来，第 21–30 名也要存得下
+    client, token = panel_app.app.test_client(), panel_app.app.config["TOKEN"]
+    last = max(r["match_id"] for r in storage.all_matches(conn))  # 第 30 名那局
+    before = panel_app.app.config["DB"]
+    panel_app.app.config["DB"] = path
+    try:
+        def save(placement):
+            return client.post(f"/matches/{last}/update", data={"token": token, "placement": placement, "kills": "3", "next": "/matches"},
+                               follow_redirects=True).get_data(as_text=True)
+        saved, kept = save("30"), dict(storage.get_match(conn, last))
+        refused, after = save("31"), dict(storage.get_match(conn, last))
+    finally:
+        panel_app.app.config["DB"] = before
+    conn.close()
+    return {"双人赛第 21–30 名也算进场均名次、前十率、前五率、胜率":
+            (n["avg_place"], n["top10"], n["top5"], n["win_rate"], n["samples"]["placement"]) == ("14.0", "50%", "50%", "25%", 4),
+            "双人赛第 30 名的局，战绩页能改能存；第 31 名不收":
+            "没有保存" not in saved and (kept["placement"], kept["kills"]) == (30, 3)
+            and "名次应在 1 到 30 之间" in refused and after["placement"] == 30}
+
+
 def kd_checks():
     """排位 / 匹配分开看 KD、场均伤害和两条曲线（2026-12-07 需求 2）。
 
@@ -320,9 +485,45 @@ def kd_checks():
         s["account"] = mine
     page = client.get("/stats?range=all").get_data(as_text=True)
     out["数据页有这块、两颗 KD 都对"] = ("排位 / 匹配分开看" in page and "3.00" in page and "3.20" in page)
+    out["无外卡对局时保持排位与匹配两列布局"] = (
+        'class="stats-kd-row cols-2"' in page
+        and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', page) == ["排位", "匹配"])
     out["这块在筛选按钮下面（不挡着筛选）"] = page.index("排位 / 匹配分开看") > page.index("统计范围")
     out["完整表格页不重复摆这一块"] = (
         "排位 / 匹配分开看" not in client.get("/stats/weapons?range=all").get_data(as_text=True))
+
+    # 外卡对局：4 局 1 次吃鸡，击杀 6+3+2+1=12，阵亡 3 → KD 4.00，场均伤害 (1800+900+600+300)/4 = 900
+    wild_rows = (("wildcard", 1, 6, 1800), ("wildcard", 4, 3, 900),
+                 ("wildcard", 7, 2, 600), ("wildcard", 10, 1, 300))
+    for i, (mode, place, kills, damage) in enumerate(wild_rows):
+        storage.insert_match(db, {"ended_at": f"2026-11-25 1{i}:00:00", "mode": mode, "placement": place,
+                                  "kills": kills, "damage": damage, "player_name": "测试玩家", "needs_review": 0})
+    storage.insert_match(db, {"ended_at": "2026-11-25 18:00:00", "mode": "other", "placement": 5,
+                              "kills": 2, "damage": 500, "player_name": "测试玩家", "needs_review": 0})
+    data_wild = panel_charts.mode_kd(storage.all_matches(db, ["测试玩家"]))
+    out[f"外卡 mode_kd 统计与曲线正确（KD {data_wild['wildcard']['numbers']['kd']}，均伤 {data_wild['wildcard']['avg_damage']}）"] = (
+        data_wild["wildcard"]["name"] == "外卡"
+        and data_wild["wildcard"]["numbers"]["kd"] == "4.00"
+        and data_wild["wildcard"]["numbers"]["games"] == 4
+        and data_wild["wildcard"]["avg_damage"] == "900"
+        and bool(data_wild["wildcard"]["damage"]) and bool(data_wild["wildcard"]["kd"]))
+    page_3col = client.get("/stats?range=all").get_data(as_text=True)
+    out["存在外卡对局时全部模式动态呈现排位、匹配与外卡三列"] = (
+        'class="stats-kd-row cols-3"' in page_3col
+        and "排位 / 匹配 / 外卡分开看" in page_3col
+        and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', page_3col) == ["排位", "匹配", "外卡"]
+        and "4.00" in page_3col)
+    page_wild_only = client.get("/stats?range=all&mode=wildcard").get_data(as_text=True)
+    out["选中外卡模式时仅展示外卡单列且包含有效统计与曲线"] = (
+        'class="stats-kd-row cols-1"' in page_wild_only
+        and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', page_wild_only) == ["外卡"]
+        and "4.00" in page_wild_only and "外卡伤害曲线" in page_wild_only and "外卡KD 曲线" in page_wild_only)
+    page_ranked_only = client.get("/stats?range=all&mode=ranked").get_data(as_text=True)
+    page_other_only = client.get("/stats?range=all&mode=other").get_data(as_text=True)
+    out["选中排位模式仅展示排位单列，选中其他模式不画空 KD 模块"] = (
+        'class="stats-kd-row cols-1"' in page_ranked_only
+        and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', page_ranked_only) == ["排位"]
+        and 'id="h-stats-kd"' not in page_other_only)
     db.close()
     return out
 
@@ -343,12 +544,16 @@ def main():
     everything = "".join(client.get(f"/stats/{part}?range=all").get_data(as_text=True) for part in ("mates", "legends"))
     recent_mates = client.get("/stats/mates?range=30").get_data(as_text=True)
     overview_all = client.get("/?range=all").get_data(as_text=True)
+    overview_ranked = client.get("/?range=all&mode=ranked").get_data(as_text=True)
+    overview_pubs = client.get("/?range=all&mode=pubs").get_data(as_text=True)
+    overview_wild = client.get("/?range=all&mode=wildcard").get_data(as_text=True)
+    overview_other = client.get("/?range=all&mode=other").get_data(as_text=True)
+    overview_custom_redirect = client.get("/?from=2026-11-01&to=2026-11-05&mode=wildcard")
     stats_wild = client.get("/stats?range=all&mode=wildcard").get_data(as_text=True)
     stats_other = client.get("/stats?range=all&mode=other").get_data(as_text=True)
     stats_pubs = client.get("/stats?range=all&mode=pubs").get_data(as_text=True)
     stats_ranked = client.get("/stats?range=all&mode=ranked").get_data(as_text=True)
     stats_all = client.get("/stats?range=all").get_data(as_text=True)
-    overview_wild = client.get("/?range=all&mode=wildcard").get_data(as_text=True)
     # 战绩页也用同一套模式筛选（排位 / 匹配 / 外卡 / 其他），SQL 里的筛选在 storage._where。
     # 每页 20 局、这个夹具 48 局，所以看"共 N 局"那个总数，不看当前页的行数
     matches_total = {}
@@ -401,6 +606,27 @@ def main():
     many_full = panel_app.app.test_client().get("/stats/legends").get_data(as_text=True)
     combos = combo_checks()
     panel_app.app.config["DB"] = path
+
+    def ov_stat_values(html):
+        return dict(re.findall(
+            r'<div class="card stat">\s*<div class="label">([^<]+)</div>\s*<div class="stat-value num"[^>]*>([^<]+)</div>',
+            html, re.S))
+
+    def ov_legend_names(html):
+        sec = re.search(r'<section class="card legend-card".*?</section>', html, re.S)
+        return re.findall(r'<span class="legend-name[^"]*">.*?</span>([^<]+)</span>', sec[0], re.S) if sec else []
+
+    overview_mode_ok = all(
+        ov_stat_values(page) == {s["label"]: s["value"] for s in panel_charts.stat_cards(panel_ranges.mode_rows(rows, key))}
+        for key, page in ((None, overview_all), ("ranked", overview_ranked), ("pubs", overview_pubs),
+                          ("wildcard", overview_wild), ("other", overview_other)))
+    overview_legend_ok = (
+        ov_legend_names(overview_pubs) == ["恶灵"]
+        and set(ov_legend_names(overview_wild)) == {"罗芭", "寻血猎犬"}
+        and ov_legend_names(overview_other) == ["命脉"])
+    overview_ranked_scope_tags = all(
+        page.count('<span class="scope-tag">仅排位</span>') == 3
+        for page in (overview_all, overview_wild, overview_pubs))
 
     checks = {
         "导航按总览、战绩、录像、数据、开箱、电竞、工具、反馈、设置排序":
@@ -464,8 +690,14 @@ def main():
         "六维图只算排位：全部、排位时有；选了匹配、外卡、其他时没有（不画空卡片）":
             all('id="radar-card"' in html for html in (stats_all, stats_ranked))
             and not any('id="radar-card"' in html for html in (stats_pubs, stats_wild, stats_other)),
-        "总览页没有模式筛选，旧的 mode 参数仍按所选范围汇总":
-            'aria-label="模式"' not in overview_all and 'aria-label="模式"' not in overview_wild
+        "总览页支持模式筛选，联动统计横栏与传奇表现，切换范围和自选日期保留 mode，且排位专属模块标示仅排位":
+            re.findall(r">([^<>]+)</a>", re.findall(r'aria-label="模式">(.*?)</div>', overview_all, re.S)[0])
+            == ["全部", "排位", "匹配", "外卡", "其他"]
+            and overview_mode_ok and overview_legend_ok and overview_ranked_scope_tags
+            and 'href="/?range=30&amp;mode=wildcard"' in overview_wild
+            and '<input type="hidden" name="mode" value="wildcard">' in overview_wild
+            and overview_custom_redirect.status_code == 302
+            and parse_qs(urlsplit(overview_custom_redirect.location).query) == {"range": ["2026-11-01~2026-11-05"], "mode": ["wildcard"]}
             and "RP 走势" in overview_wild and "radar" in overview_wild.lower()
             and 'data-url="/share/overview.svg?range=all"' in overview_wild,
         "按模式筛：排位、匹配、外卡、其他加起来是全部；没认出模式的那局算其他":
@@ -484,6 +716,8 @@ def main():
         **mode_parity_checks(path),
         **combos,
         **curve_checks(everything, cards, recent_mates, ref),
+        **map_checks(),
+        **duos_checks(),
         **kd_checks(),
     }
     return report(checks)

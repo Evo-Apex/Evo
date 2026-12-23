@@ -21,18 +21,20 @@ config/watch.json 里的 room_pattern）：esports.json 被人改了也只能让
       python code/live_status.py Twitch imperialhal__   → 查 Twitch（在中国大陆要能访问国外网站）
 """
 
-import gzip
 import http.cookiejar
 import json
 import re
 import secrets
 import string
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+import zlib
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 import abogus
@@ -350,76 +352,163 @@ def check_bilibili(rooms, get):
         return parse_bilibili(get(url, _headers("bilibili")), rooms)
 
 
-_douyin_inner = {}  # 抖音房间号 → 正在播的那一场的内部房间号（只在内存里）
-_douyin_since = {}  # 抖音房间号 → (内部房间号, 这一场的开播时刻)：enter 接口不给开播时间，每一场问一次 reflow 记下
-_douyin_enter_skip = [0.0]  # 这个时刻以前不问 enter 接口（刚才没问到：连不上、空回包），先走原来开网页的办法
+_douyin_lock = threading.Lock()  # 保护抖音游客 Cookie 检查和内存状态读写
+_douyin_inner = {}  # 抖音房间号到正在播场次的内部房间号映射
+_douyin_since = {}  # 抖音房间号到内部房间号和开播时刻映射
+_douyin_enter_skip = [0.0]  # 低于该时刻跳过 enter 接口回退网页
+DOUYIN_FAST_SKIP_MSG = "抖音快查跳过网页回退"
+_platform_sems_lock = threading.Lock()
+_platform_sems = {}
 
 
-def check_douyin(rooms, get):
+def _platform_limit(platform):
+    plat_limits = CONFIG.get("platform_parallel") if isinstance(CONFIG.get("platform_parallel"), dict) else {}
+    return max(1, _int(plat_limits.get(platform)) or 4)
+
+
+def _platform_sem(platform):
+    with _platform_sems_lock:
+        sem = _platform_sems.get(platform)
+        if sem is None:
+            sem = threading.BoundedSemaphore(_platform_limit(platform))
+            _platform_sems[platform] = sem
+        return sem
+
+
+def _has_ttwid():
+    cookie_lock = getattr(_cookies, "_cookies_lock", None)
+    with _douyin_lock:
+        if cookie_lock is not None:
+            with cookie_lock:
+                return any(cookie.name == "ttwid" for cookie in _cookies)
+        return any(cookie.name == "ttwid" for cookie in _cookies)
+
+
+def check_douyin(rooms, get, fast=False):
     """先问 room/web/enter（2026-11-20，照 PureLive 的办法：在播约 9 KB，没开播 1–80 KB）；没问到（连不上、空回包、
-    回的不认识）这个房间走原来的两步（_douyin_by_page），连不上、空回包时 enter_retry_seconds 秒以内不再试 enter。"""
+    回的不认识）这个房间走原来的两步（_douyin_by_page），连不上、空回包时 enter_retry_seconds 秒以内不再试 enter。
+    fast=True 时缩短单次请求超时上限至 5s 并跳过约 1 MB 整页 HTML 回退。"""
     out = {}
     for room in rooms:
-        if time.time() >= _douyin_enter_skip[0]:
+        with _douyin_lock:
+            skip_until = _douyin_enter_skip[0]
+        if time.time() >= skip_until:
             try:
-                out[room] = _douyin_by_enter(room, get)
+                out[room] = _douyin_by_enter(room, get, fast=fast)
                 continue
             except StatusError:
-                pass
+                if fast:
+                    out[room] = result(ERROR, error=DOUYIN_FAST_SKIP_MSG)
+                    continue
+        elif fast:
+            with _douyin_lock:
+                inner = _douyin_inner.get(room)
+            if inner is not None:
+                try:
+                    found = _douyin_room(inner, get, fast=True)
+                    if found["state"] != LIVE:
+                        with _douyin_lock:
+                            _douyin_inner.pop(room, None)
+                    out[room] = found
+                except StatusError as e:
+                    out[room] = result(ERROR, error=str(e))
+            else:
+                out[room] = result(ERROR, error=DOUYIN_FAST_SKIP_MSG)
+            continue
         out[room] = _douyin_by_page(room, get)
     return out
 
 
-def _douyin_by_enter(room, get):
+def _douyin_by_enter(room, get, fast=False):
     try:
-        body = douyin_enter(room, get)
+        body = douyin_enter(room, get, fast=fast)
     except StatusError:
-        _douyin_enter_skip[0] = time.time() + (_int(PLATFORMS["douyin"].get("enter_retry_seconds")) or 600)
+        if not fast:
+            retry = _int(PLATFORMS["douyin"].get("enter_retry_seconds")) or 600
+            with _douyin_lock:
+                _douyin_enter_skip[0] = time.time() + retry
         raise
     found, inner = parse_douyin_enter(body)
     if found["state"] != LIVE or inner is None:
-        _douyin_inner.pop(room, None)
-        _douyin_since.pop(room, None)
-        return found
-    _douyin_inner[room] = inner
-    if _douyin_since.get(room, (None, None))[0] != inner:  # 新的一场：问一次开播时间（问不到就先不写，下次再问）
-        try:
-            _douyin_since[room] = (inner, _douyin_room(inner, get)["since"])
-        except StatusError:
+        with _douyin_lock:
+            _douyin_inner.pop(room, None)
             _douyin_since.pop(room, None)
-    found["since"] = _douyin_since.get(room, (None, None))[1]
+        return found
+    with _douyin_lock:
+        _douyin_inner[room] = inner
+        need_since = _douyin_since.get(room, (None, None))[0] != inner
+    if need_since:  # 新的一场 问一次开播时间
+        try:
+            since = _douyin_room(inner, get, fast=fast)["since"]
+        except StatusError:
+            with _douyin_lock:
+                _douyin_since.pop(room, None)
+        else:
+            with _douyin_lock:
+                _douyin_since[room] = (inner, since)
+    with _douyin_lock:
+        found["since"] = _douyin_since.get(room, (None, None))[1]
     return found
 
 
 def _douyin_by_page(room, get):
     """原来的办法（enter 问不到时用）：在播的房间记着它这一场的内部房间号，下次只问接口（约 70 KB）；没在播的每次都要
     开直播间网页（约 1 MB，内部房间号在网页的最后）才知道有没有开新的一场。记着的那一场结束了：这次算没开播，下次再开网页。"""
-    inner = _douyin_inner.pop(room, None)
+    with _douyin_lock:
+        inner = _douyin_inner.pop(room, None)
     if inner is None:
         inner = douyin_inner(room, get)
         if inner is None:
             return result(MISSING)
     found = _douyin_room(inner, get)
     if found["state"] == LIVE:
-        _douyin_inner[room] = inner
+        with _douyin_lock:
+            _douyin_inner[room] = inner
     return found
 
 
-def douyin_enter(room, get=None):
+def gunzip_capped(data, limit):
+    """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
+    chunks, total, remaining = [], 0, data
+    while remaining:
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        room = limit - total + 1
+        chunk = decompressor.decompress(remaining, room)
+        if len(chunk) > limit - total or decompressor.unconsumed_tail:
+            raise ValueError("gzip 解压后太大")
+        if chunk:
+            total += len(chunk)
+            chunks.append(chunk)
+        tail = decompressor.flush()
+        if len(tail) > limit - total:
+            raise ValueError("gzip 解压后太大")
+        if tail:
+            total += len(tail)
+            chunks.append(tail)
+        if not decompressor.eof:
+            raise ValueError("gzip 不完整")
+        remaining = decompressor.unused_data
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def douyin_enter(room, get=None, fast=False):
     """问抖音的 room/web/enter（这个房间现在在不在播），返回回包（解开 gzip 以后的）。要先有游客 Cookie（ttwid）：
     没有就开一下首页，读到响应头就停。连不上、空回包（被拦）抛 StatusError。"""
     cfg, get = PLATFORMS["douyin"], get or fetch
+    kw = {"cookies": True}
+    if fast:
+        kw["timeout"] = min(5, _int(CONFIG.get("timeout")) or 10)
     with watch_proxy.scope("douyin"):
-        if not any(cookie.name == "ttwid" for cookie in _cookies):
+        if not _has_ttwid():
             get(cfg["home_url"], {**_headers("douyin"), "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-                limit=1, cookies=True)
+                limit=1, **kw)
         token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(107))
         query = urllib.parse.urlencode([*map(tuple, cfg["enter_params"]), ("web_rid", room), ("msToken", token)])
-        body = get(f"{cfg['enter_url']}?{query}", {**_headers("douyin"), "Accept-Encoding": "gzip"}, cookies=True)
+        body = get(f"{cfg['enter_url']}?{query}", {**_headers("douyin"), "Accept-Encoding": "gzip"}, **kw)
     if body[:2] == b"\x1f\x8b":
         try:
-            body = gzip.decompress(body)
-        except (OSError, EOFError) as e:
+            body = gunzip_capped(body, MAX_BYTES)
+        except (ValueError, OSError, EOFError, zlib.error) as e:
             raise StatusError("抖音回的东西解不开") from e
     if not body:
         raise StatusError("抖音没回东西（可能被拦住了）")
@@ -428,7 +517,8 @@ def douyin_enter(room, get=None):
 
 def douyin_known(room):
     """查开播状态时记着的、这个房间正在播的那一场的内部房间号；没记着返回 None（取视频地址时先用它，watch_douyin.py）。"""
-    return _douyin_inner.get(str(room))
+    with _douyin_lock:
+        return _douyin_inner.get(str(room))
 
 
 def douyin_inner(room, get=None):
@@ -441,18 +531,21 @@ def douyin_inner(room, get=None):
     return parse_douyin_page(page)
 
 
-def douyin_info(inner, get=None):
+def douyin_info(inner, get=None, fast=False):
     """用内部房间号问抖音的房间接口，返回回包（开播状态、主播、各档清晰度的视频地址都在里面）。"""
     cfg = PLATFORMS["douyin"]
     token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(107))
     params = [*cfg["info_params"], ("room_id", inner), ("msToken", token)]
     url = abogus.signed_url(cfg["info_url"], params, cfg["user_agent"])
+    kw = {"cookies": True}
+    if fast:
+        kw["timeout"] = min(5, _int(CONFIG.get("timeout")) or 10)
     with watch_proxy.scope("douyin"):
-        return (get or fetch)(url, _headers("douyin"), cookies=True)
+        return (get or fetch)(url, _headers("douyin"), **kw)
 
 
-def _douyin_room(inner, get):
-    return parse_douyin_room(douyin_info(inner, get))
+def _douyin_room(inner, get, fast=False):
+    return parse_douyin_room(douyin_info(inner, get, fast=fast))
 
 
 def retry_twitch():
@@ -517,21 +610,23 @@ CHECKERS = {"douyu": check_douyu, "huya": check_huya, "bilibili": check_bilibili
             "twitch": check_twitch}
 
 
-def query(players, get=None):
-    """查一批选手的直播间。players：[{"id", "platform", "room"}, ...]（esports.json 里的选手就是这样）。
-    返回 {选手 id: 结果}。同一个房间只查一次；某个平台出错只影响它自己的房间（state 是 "error"）。
-    config 里写了 batch_size 的平台一次查多个房间（B站 30、Twitch 100），别的平台一个一个问。
-    get：测试时换掉联网的那个函数。"""
+def query_iter(players, get=None, fast=False):
+    """流式查一批选手直播间：按平台 BoundedSemaphore 限流，每完成一个 job 立即产出 (platform, {room: result})。"""
     get = get or fetch
-    wanted = {}  # (平台, 房间号) → 结果
+    wanted = {}  # 平台房间键到结果映射
+    invalid = {}  # 平台到非法房间错误映射
     for player in players:
         key = (player.get("platform"), str(player.get("room")))
         if key[0] not in CHECKERS or not room_ok(key[0], key[1]):
-            wanted[key] = result(ERROR, error="平台或房间号写得不对")
+            err = result(ERROR, error="平台或房间号写得不对")
+            wanted[key] = err
+            invalid.setdefault(key[0], {})[key[1]] = err
         else:
             wanted.setdefault(key, None)
+    for platform, room_map in invalid.items():
+        yield platform, room_map
     todo = sorted(key for key, value in wanted.items() if value is None)
-    jobs = []  # [(平台, [房间号, ...]), ...]：todo 按平台、房间号排好序，一次查多个的平台把相邻的房间号攒成一批
+    jobs = []  # 按平台和房间号排序后攒成批次任务
     for platform, room in todo:
         size = _int(PLATFORMS[platform].get("batch_size"))
         if size > 0 and jobs and jobs[-1][0] == platform and len(jobs[-1][1]) < size:
@@ -541,18 +636,74 @@ def query(players, get=None):
 
     def run(job):
         platform, rooms = job
+        sem = _platform_sem(platform)
+        sem.acquire()
         try:
-            return CHECKERS[platform](rooms, get)
+            if platform == "douyin":
+                found = CHECKERS[platform](rooms, get, fast=fast)
+            else:
+                found = CHECKERS[platform](rooms, get)
         except StatusError as e:
-            return {room: result(ERROR, error=str(e)) for room in rooms}
-        except Exception as e:  # noqa: BLE001  平台回了没见过的东西：只当这次没查到，不让页面出错
-            return {room: result(ERROR, error=f"{type(e).__name__}: {e}") for room in rooms}
+            found = {room: result(ERROR, error=str(e)) for room in rooms}
+        except Exception as e:  # noqa: BLE001 平台回异常数据时仅标当前批次失败
+            found = {room: result(ERROR, error=f"{type(e).__name__}: {e}") for room in rooms}
+        finally:
+            sem.release()
+        return platform, {room: found.get(room) or result(ERROR, error="没有查到") for room in rooms}
 
     if jobs:
-        with ThreadPoolExecutor(max_workers=max(1, _int(CONFIG.get("parallel")) or 4)) as pool:
-            for (platform, rooms), found in zip(jobs, pool.map(run, jobs)):
-                for room in rooms:
-                    wanted[(platform, room)] = found.get(room) or result(ERROR, error="没有查到")
+        workers = max(1, _int(CONFIG.get("parallel")) or 4)
+        queues = {}
+        for job in jobs:
+            queues.setdefault(job[0], deque()).append(job)
+        plat_order = list(queues)
+        limits = {p: _platform_limit(p) for p in plat_order}
+        active = {p: 0 for p in plat_order}
+        cursor = 0
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
+            inflight = {}
+
+            def fill():
+                nonlocal cursor
+                while len(inflight) < workers:
+                    picked = None
+                    for step in range(len(plat_order)):
+                        p = plat_order[(cursor + step) % len(plat_order)]
+                        if queues[p] and active[p] < limits[p]:
+                            picked = p
+                            cursor = (cursor + step + 1) % len(plat_order)
+                            break
+                    if picked is None:
+                        break
+                    job = queues[picked].popleft()
+                    active[picked] += 1
+                    inflight[pool.submit(run, job)] = picked
+
+            fill()
+            while inflight:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                ready = []
+                for fut in done:
+                    p = inflight.pop(fut)
+                    active[p] -= 1
+                    ready.append(fut)
+                fill()
+                for fut in ready:
+                    yield fut.result()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def query(players, get=None):
+    """查一批选手的直播间。players：[{"id", "platform", "room"}, ...]（esports.json 里的选手就是这样）。
+    返回 {选手 id: 结果}。同一个房间只查一次；某个平台出错只影响它自己的房间（state 是 "error"）。
+    config 里写了 batch_size 的平台一次查多个房间（B站 30、Twitch 100），别的平台一个一个问。
+    get：测试时换掉联网的那个函数。"""
+    wanted = {}
+    for platform, room_map in query_iter(players, get=get, fast=False):
+        for room, res in room_map.items():
+            wanted[(platform, room)] = res
     return {player.get("id"): wanted[(player.get("platform"), str(player.get("room")))] for player in players}
 
 

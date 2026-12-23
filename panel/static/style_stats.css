@@ -1,6 +1,6 @@
 /* 数据页。由 style.css 引入（@import），顺序见那里。 */
 /* ---------- 数据页 ----------
-   表格比战绩页的松一些、没有悬停（行不能点）；第一行"所有对局"是参照，字色淡一级 */
+   表格比战绩页的松一些；第一行"所有对局"是参照，字色淡一级 */
 .stats-card { padding: 24px; }
 table.stats-table { width: 100%; border-collapse: collapse; }
 .mates-table { min-width: 560px; }
@@ -23,6 +23,18 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-table tbody tr { border-top: 1px solid var(--row-border); }
 .stats-table tbody th { font-weight: 500; }
 .stats-table .right { text-align: right; }
+.maps-table tbody tr { cursor: pointer; }
+.maps-table tbody tr:is(:hover, :focus-within) { background: var(--nav-on-bg); }
+/* 这张表上下、左右都居中（用户 2026-12-15 定的），别的表照旧文字靠左、数字靠右 */
+.stats-table.maps-table :is(th, td) { vertical-align: middle; text-align: center; }
+.stats-table.maps-table :is(th, td):first-child { padding-left: 12px; }
+/* 整行都能点：和卡片右下角的「查看全部 →」一样用箭头表示，地图名不做成蓝色链接。右边留 4 像素给箭头移动，不然会冒出横向滚动条 */
+.maps-table td.map-go { width: 14px; padding-right: 4px; padding-left: 16px; color: var(--muted); }
+.maps-table .map-go .peek-arrow { display: block; }
+.maps-table tbody tr:is(:hover, :focus-within) .map-go { color: var(--text); }
+.maps-table tbody tr:is(:hover, :focus-within) .peek-arrow { transform: translateX(2px); }
+.maps-table tbody tr:has(.map-match-link:focus-visible) { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
+.map-match-link:focus-visible { outline: none; }  /* 焦点框画在整行上 */
 .stats-table .ref-row, .stats-table .ref-row th { color: var(--muted); font-weight: 400; }
 .stats-name { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -172,9 +184,10 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 
 /* ---------- 排位 / 匹配分开看：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2） ---------- */
 .stats-kd { margin-bottom: 16px; }
-.stats-kd-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-/* 窄了就变成一列（和别的卡片一致：按内容区宽度算，不按窗口） */
-@container page (max-width: 820px) { .stats-kd-row { grid-template-columns: 1fr; } }
+.stats-kd-row { display: grid; grid-template-columns: repeat(var(--kd-cols, 2), minmax(0, 1fr)); gap: 16px; }
+/* 窄了就逐步折行（和别的卡片一致：按内容区宽度算，不按窗口） */
+@container page (max-width: 1020px) { .stats-kd-row.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container page (max-width: 820px) { .stats-kd-row, .stats-kd-row.cols-3 { grid-template-columns: 1fr; } }
 .stats-kd-col { min-width: 0; }
 .stats-kd-mode { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .stats-kd-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

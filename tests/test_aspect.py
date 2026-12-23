@@ -25,6 +25,7 @@ import random
 import re
 import time
 from collections import Counter
+from unittest import mock
 
 import fake_game
 from fake_game import SHOTS, _TEMP, load, report, run_collect  # 要在项目代码之前导入
@@ -33,8 +34,10 @@ import numpy as np
 
 import app_settings
 import game_aspect
+import game_window
 import layout
 import panel_app
+import panel_recordings
 import storage
 from eliminated import read_eliminated
 from hud import KP_ROW, Hud
@@ -260,6 +263,33 @@ def detect_checks():
         (auto, too_soon, manual, back) == (4 / 3, 4 / 3, 1.6, 4 / 3) and len(log) == 3 and "4:3" in log[0]
         and "设置页手动选的 16:10" in log[1])
     out["停止记录后换算回\"和截图一样\""] = layout.game_aspect() is None
+
+    truncated = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n'
+        '\t"setting.defaultres"\t\t"2560"\n\t"setting.defaultresheight"\t\t"1600"\n\t"setting.tail'
+    ).encode("utf-16")[:-1]
+    VIDEO_CONFIG.write_bytes(truncated)
+    truncated_aspect = game_aspect.from_video_config()[0]
+    truncated_watcher = game_aspect.AspectWatcher(lambda _: None, clock=lambda: 0.0)
+    truncated_watcher.check(frame)
+    truncated_live = layout.game_aspect()
+    truncated_watcher.reset()
+    out["视频设置文件（UTF-16 奇数长度半截）：不抛异常且保留已完整落盘的 16:10 分辨率"] = (
+        truncated_aspect == 1.6 and truncated_live == 1.6)
+
+    surrogate_after = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n'
+        '\t"setting.defaultres"\t\t"2560"\n\t"setting.defaultresheight"\t\t"1600"\n'
+    ).encode("utf-16") + b"\x00\xd8" + '}\n'.encode("utf-16-le")
+    VIDEO_CONFIG.write_bytes(surrogate_after)
+    surrogate_valid = game_aspect.from_video_config()[0]
+    surrogate_in_res = (
+        '"VideoConfig"\n{\n\t"setting.fullscreen"\t\t"1"\n\t"setting.defaultres"\t\t"25'
+    ).encode("utf-16") + b"\x00\xd8" + '60"\n\t"setting.defaultresheight"\t\t"1600"\n}\n'.encode("utf-16-le")
+    VIDEO_CONFIG.write_bytes(surrogate_in_res)
+    surrogate_broken = game_aspect.from_video_config()
+    out["视频设置文件（UTF-16 孤立高代理字节）：有效键值在前保留分辨率，落在分辨率数值中安全降级"] = (
+        surrogate_valid == 1.6 and surrogate_broken == (None, "Apex 的视频设置文件里没有分辨率"))
     VIDEO_CONFIG.unlink()
     return out
 
@@ -329,6 +359,145 @@ def guess_watcher_checks():
     return out
 
 
+def custom_aspect_verify_checks():
+    """非标准全屏比例 16:11 核对不误切到 16:10，真切 16:9 照常纠偏，恢复 16:11 后可自愈清缓存，且过滤非法比例值。"""
+    out = {}
+    frame = np.zeros((1440, 2560, 3), np.uint8)
+    mem_a = _TEMP / "verify_mem_a.json"
+    mem_b = _TEMP / "verify_mem_b.json"
+    mem_bad = _TEMP / "verify_mem_bad.json"
+
+    class _FakeLegends:
+        cfg = {"aspect_margin": 0.15}
+
+        def scores(self, _frame):
+            return []
+
+        def decide(self, _ranked):
+            return None
+
+    class _FakeScreen:
+        cfg = {"aspect_margin": 0.08, "min_similarity": 0.5, "screens": {"xp": {"label": "经验值页"}}}
+        templates = {"xp": object()}
+
+        def __init__(self, table):
+            self.table = table
+
+        def similarity(self, _frame, _name):
+            aspect = layout.game_aspect()
+            for key, score in self.table.items():
+                if aspect is not None and abs(aspect - key) < layout.SAME_ASPECT:
+                    return score
+            return 0.0
+
+    watcher = None
+    try:
+        write_video_config(1, 2304, 1584)
+        mem_a.unlink(missing_ok=True)
+        mem_b.unlink(missing_ok=True)
+        mem_bad.unlink(missing_ok=True)
+
+        table_a = {16 / 11: 0.92, 16 / 10: 0.78, 4 / 3: 0.68, 16 / 9: 0.45, 5 / 4: 0.40}
+        guess_a = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_a)])
+        cands_default = guess_a.candidates(frame)
+        cands_current = guess_a.candidates(frame, current=16 / 11)
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_a, bars=None, memory=mem_a)
+        watcher.check(frame)
+        seen_a = []
+        for screen in ("xp", "summary", "xp", "lobby"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_a.append(layout.game_aspect())
+        loaded_a = game_aspect.load_memory(mem_a)
+        state_a = (
+            any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_default),
+            any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_current),
+            seen_a,
+            loaded_a,
+        )
+        out[f"16:11 拉伸核对保持当前比例且不写缓存：{state_a}"] = (
+            not state_a[0] and state_a[1]
+            and all(x is not None and abs(x - 16 / 11) < layout.SAME_ASPECT for x in seen_a)
+            and loaded_a == {}
+        )
+        watcher.reset()
+
+        table_b = {16 / 9: 0.95, 16 / 10: 0.70, 16 / 11: 0.55, 4 / 3: 0.45, 5 / 4: 0.40}
+        guess_b = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_b)])
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_b, bars=None, memory=mem_b)
+        watcher.check(frame)
+        seen_b = []
+        for screen in ("xp", "summary", "xp"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_b.append(layout.game_aspect())
+        loaded_b = game_aspect.load_memory(mem_b)
+        mem_aspects = [v["aspect"] for v in loaded_b.values()]
+        state_b = (seen_b, mem_aspects)
+        out[f"16:11 配置下实际 16:9 画面经 3 票自动纠偏并写缓存：{state_b}"] = (
+            abs(seen_b[-1] - 16 / 9) < layout.SAME_ASPECT
+            and len(mem_aspects) == 1 and abs(mem_aspects[0] - 16 / 9) < layout.SAME_ASPECT
+        )
+        watcher.reset()
+
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher([].append, clock=lambda: clock[0], guess=guess_a, bars=None, memory=mem_b)
+        watcher.check(frame)
+        init_c = layout.game_aspect()
+        seen_c = []
+        for screen in ("xp", "summary", "xp"):
+            clock[0] += game_aspect.GUESS_SECONDS
+            watcher.verify(frame, screen)
+            seen_c.append(layout.game_aspect())
+        loaded_c = game_aspect.load_memory(mem_b)
+        state_c = (init_c, seen_c, loaded_c)
+        out[f"命中旧缓存后画面恢复 16:11 时纳入文件比例自愈并删缓存：{state_c}"] = (
+            init_c is not None and abs(init_c - 16 / 9) < layout.SAME_ASPECT
+            and seen_c[-1] is not None and abs(seen_c[-1] - 16 / 11) < layout.SAME_ASPECT
+            and loaded_c == {}
+        )
+
+        bad_vals = (float("inf"), float("nan"), True, "16:10", -1.0, 0.0, 10 ** 400)
+        bad_cands_ok = (
+            all(guess_a.candidates(frame, current=v) == cands_default for v in bad_vals)
+            and all(guess_a.candidates(frame, extra=v) == cands_default
+                    for v in (*bad_vals, b"16:10", bytearray(b"16:10"), np.array(1.5)))
+            and guess_a.candidates(frame, extra=16 / 11) == cands_current
+            and guess_a.candidates(frame, extra=np.array([16 / 11, 4 / 3])) == cands_current
+        )
+        corrupt_shapes = []
+        for raw in ('{"remembered": null}', '{"remembered": []}', '{"remembered": "bad"}'):
+            mem_bad.write_text(raw, encoding="utf-8")
+            corrupt_shapes.append(game_aspect.load_memory(mem_bad))
+        huge = "1" + "0" * 400
+        mem_bad.write_text(
+            '{"remembered": {'
+            '"bool": {"aspect": true, "seen": "大厅", "at": "2026-12-17 00:00:00"}, '
+            '"inf": {"aspect": Infinity, "seen": "大厅", "at": "2026-12-17 00:00:00"}, '
+            f'"huge": {{"aspect": {huge}, "seen": "大厅", "at": "2026-12-17 00:00:00"}}, '
+            '"no_seen": {"aspect": 1.5, "at": "2026-12-17 00:00:00"}, '
+            '"bad_at": {"aspect": 1.5, "seen": "大厅", "at": null}, '
+            '"ok": {"aspect": 1.5, "seen": "大厅", "at": "2026-12-17 00:00:00"}'
+            '}}',
+            encoding="utf-8",
+        )
+        loaded_bad = game_aspect.load_memory(mem_bad)
+        want_ok = {"ok": {"aspect": 1.5, "seen": "大厅", "at": "2026-12-17 00:00:00"}}
+        out[f"非法比例值及损坏缓存结构均安全过滤：{(bad_cands_ok, corrupt_shapes, loaded_bad)}"] = (
+            bad_cands_ok and corrupt_shapes == [{}, {}, {}] and loaded_bad == want_ok
+        )
+    finally:
+        if watcher is not None:
+            watcher.reset()
+        VIDEO_CONFIG.unlink(missing_ok=True)
+        mem_a.unlink(missing_ok=True)
+        mem_b.unlink(missing_ok=True)
+        mem_bad.unlink(missing_ok=True)
+    return out
+
+
 def panel_checks():
     out = {}
     panel_app.app.config["DB"] = str(_TEMP / "panel.db")
@@ -365,6 +534,117 @@ def panel_checks():
     VIDEO_CONFIG.unlink()
     page = client.get("/settings").get_data(as_text=True)
     out["没有视频设置文件：设置页说记录时看游戏画面认"] = "没找到 Apex 的视频设置文件，记录时看游戏画面认" in page
+    return out
+
+
+def resolution_panel_checks():
+    out = {}
+    panel_app.app.config["DB"] = str(_TEMP / "panel.db")
+    storage.connect(panel_app.app.config["DB"]).close()
+    client, token = panel_app.app.test_client(), panel_app.app.config["TOKEN"]
+    prev = app_settings.get(game_window.RESOLUTION_KEY)
+    prev_rec_enabled = app_settings.get("recording_enabled")
+    prev_rec_size = app_settings.get("recording_size")
+    try:
+        app_settings.set_value(game_window.RESOLUTION_KEY, "auto")
+        app_settings.set_value("recording_enabled", True)
+        app_settings.set_value("recording_size", "native")
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value="ffmpeg.exe"),
+              mock.patch.object(panel_recordings, "_obs_dir", return_value=None),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[])):
+            page = client.get("/settings").get_data(as_text=True)
+        out["设置页：屏幕分辨率改为右对齐表单行（无 info-grid），默认自动检测并显示实测物理分辨率"] = (
+            'id="resolution-form"' in page and 'id="resolution-select"' in page and 'class="info-grid"' not in page
+            and "自动检测结果：" in page and "2560 × 1440" in page and "当前主显示器" in page
+            and "按 2560 × 1440 算" in page
+            and re.search(r'<option value="auto" selected>', page) is not None
+            and 'value="custom"' in page and 'id="resolution-custom" hidden' in page
+            and re.search(r'id="resolution-width"[^>]*value=""', page) is not None
+            and re.search(r'id="resolution-height"[^>]*value=""', page) is not None)
+
+        with mock.patch.object(game_window, "detected_screen_size", return_value=None):
+            no_det = client.get("/settings").get_data(as_text=True)
+        out["设置页：未读到主显示器时给出提示文案"] = "暂未读到主显示器分辨率" in no_det
+
+        out["屏幕分辨率接口没带口令：拒绝"] = (
+            client.post("/settings/resolution", data={"resolution": "auto"}).status_code == 403)
+
+        r_match = client.post("/settings/resolution", data={"token": token, "resolution": "2560x1440"},
+                              headers={"X-Evo-Fetch": "1"})
+        with mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)):
+            match_page = client.get("/settings").get_data(as_text=True)
+        out["选预设与实测相同时：无不一致提醒"] = (
+            r_match.status_code == 200 and r_match.get_json() == {"ok": True, "text": "已保存", "reload": True}
+            and '<option value="2560x1440" selected>' in match_page
+            and "当前手动设置与检测结果不同" not in match_page
+            and re.search(r'id="resolution-width"[^>]*value=""', match_page) is not None
+            and re.search(r'id="resolution-height"[^>]*value=""', match_page) is not None)
+
+        r_preset = client.post("/settings/resolution", data={"token": token, "resolution": "1920x1080"},
+                               headers={"X-Evo-Fetch": "1"})
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value="ffmpeg.exe"),
+              mock.patch.object(panel_recordings, "_obs_dir", return_value=None),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[])):
+            mismatch_page = client.get("/settings").get_data(as_text=True)
+        out["选预设 1920×1080：autosave 回 reload=True，与实测不同时出现提醒且录像估算按 1920×1080"] = (
+            r_preset.status_code == 200 and r_preset.get_json() == {"ok": True, "text": "已保存", "reload": True}
+            and app_settings.get(game_window.RESOLUTION_KEY) == "1920x1080"
+            and "当前手动设置与检测结果不同，对局识别仍以游戏实际画面为准" in mismatch_page
+            and "按 1920 × 1080 算" in mismatch_page)
+
+        r_custom = client.post("/settings/resolution",
+                               data={"token": token, "resolution": "custom", "width": "1920", "height": "1280"},
+                               headers={"X-Evo-Fetch": "1"})
+        with mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)):
+            custom_page = client.get("/settings").get_data(as_text=True)
+        out["自定义 1920×1280：保存成功，刷新后选中自定义并展开输入框回填宽高"] = (
+            r_custom.status_code == 200 and r_custom.get_json() == {"ok": True, "text": "已保存", "reload": True}
+            and app_settings.get(game_window.RESOLUTION_KEY) == "1920x1280"
+            and '<option value="custom" selected>' in custom_page
+            and re.search(r'id="resolution-custom"\s*>', custom_page) is not None
+            and 'value="1920"' in custom_page and 'value="1280"' in custom_page)
+
+        bad_custom = [
+            {"resolution": "custom", "width": "639", "height": "1080"},
+            {"resolution": "custom", "width": "15361", "height": "1080"},
+            {"resolution": "custom", "width": "abc", "height": "1080"},
+            {"resolution": "custom", "width": "", "height": "1080"},
+        ]
+        bad_presets = [
+            {"resolution": "3200x1800"},
+            {"resolution": "bogus"},
+        ]
+        bad_custom_fetch = [client.post("/settings/resolution", data={"token": token, **d}, headers={"X-Evo-Fetch": "1"})
+                            for d in bad_custom]
+        bad_preset_fetch = [client.post("/settings/resolution", data={"token": token, **d}, headers={"X-Evo-Fetch": "1"})
+                            for d in bad_presets]
+        bad_plain = client.post("/settings/resolution", data={"token": token, "resolution": "custom", "width": "100", "height": "100"})
+        bad_plain_preset = client.post("/settings/resolution", data={"token": token, "resolution": "3200x1800"})
+        out["非法自定义宽高或未知预设：返回 400 且不覆盖已保存设置"] = (
+            all(r.status_code == 400 and r.get_json() == {"ok": False, "text": "没保存：宽和高都要填 640 到 15360 之间的整数", "reload": False}
+                for r in bad_custom_fetch)
+            and all(r.status_code == 400 and r.get_json() == {"ok": False, "text": "没保存：不是可选的预设", "reload": False}
+                    for r in bad_preset_fetch)
+            and bad_plain.status_code == 400 and bad_plain_preset.status_code == 400
+            and app_settings.get(game_window.RESOLUTION_KEY) == "1920x1280")
+
+        r_auto = client.post("/settings/resolution", data={"token": token, "resolution": "auto"},
+                             headers={"X-Evo-Fetch": "1"})
+        with mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)):
+            auto_page = client.get("/settings").get_data(as_text=True)
+        out["切回自动检测：保存 auto，隐藏自定义输入框且无不一致提醒"] = (
+            r_auto.status_code == 200 and r_auto.get_json() == {"ok": True, "text": "已保存", "reload": True}
+            and app_settings.get(game_window.RESOLUTION_KEY) == "auto"
+            and 'id="resolution-custom" hidden' in auto_page
+            and "当前手动设置与检测结果不同" not in auto_page)
+    finally:
+        app_settings.set_value(game_window.RESOLUTION_KEY, prev)
+        app_settings.set_value("recording_enabled", prev_rec_enabled)
+        app_settings.set_value("recording_size", prev_rec_size)
     return out
 
 
@@ -506,7 +786,8 @@ def replay_checks(folder, w, h, want_rows, ratio, guess=False):
 
 def main():
     print("游戏画面比例（16:9 / 16:10 / 4:3 / 5:4 / 21:9）和黑边")
-    checks = {**layout_checks(), **bars_checks(), **detect_checks(), **guess_watcher_checks(), **panel_checks()}
+    checks = {**layout_checks(), **bars_checks(), **detect_checks(), **guess_watcher_checks(), **panel_checks(),
+              **resolution_panel_checks(), **custom_aspect_verify_checks()}
     checks.update({f"第 31 赛季：{k}": v for k, v in s31_checks().items()})
     if not (ASPECT_16_10.is_dir() and ASPECT_4_3.is_dir()):
         print(f"  ⏭ 跳过截图部分：找不到 {ASPECT_16_10} 或 {ASPECT_4_3}（截图不在仓库里）")

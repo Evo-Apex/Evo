@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 import threading
 
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
@@ -13,14 +14,17 @@ from flask import Blueprint, abort, flash, jsonify, redirect, render_template, r
 import app_settings
 import autostart
 import finance_data
+import game_accounts
 import game_aspect
 import game_lang
 import game_window
+import hotkey
 import installed
 import live_status
 import map_rotation
 import mirrorchyan
 import panel_esports
+import platform_account
 import predator_line
 import recorder  # game_window 本来就带上了它（找窗口），不多占内存
 import screenshots
@@ -31,7 +35,7 @@ import storage
 import telemetry
 import update_check
 import updater
-from panel_common import autosave, back_to_page, db, db_path, screen_size, setting_saved, size_text
+from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text, switch_saved
 from panel_data import move_view
 from panel_sounds import sound_view
 from paths import CAPTURES_DIR, PANEL_DIR
@@ -103,13 +107,45 @@ def sidebar_setting():
     return redirect(url_for("settings.page"))
 
 
+def hotkey_view():
+    """设置页打开面板快捷键视图 汇总持久化配置 推荐示例与环境变量覆盖状态"""
+    raw = app_settings.get(hotkey.SETTING_KEY)
+    saved = raw.strip() if isinstance(raw, str) else ""
+    env_override = hotkey.ENV_NAME in os.environ
+    env_value = os.environ[hotkey.ENV_NAME].strip() if env_override else ""
+    return {
+        "combo": saved,
+        "default": hotkey.DEFAULT_COMBO,
+        "env_name": hotkey.ENV_NAME,
+        "env_override": env_override,
+        "env_value": env_value,
+    }
+
+
+@bp.post("/settings/hotkey")
+def hotkey_setting():
+    """打开面板快捷键 留空或点击关闭置空 非空复用 hotkey.parse 与 label 校验规整"""
+    clear = request.form.get("clear") == "1"
+    raw = "" if clear else (request.form.get("combo") or "").strip()
+    if not raw:
+        app_settings.set_value(hotkey.SETTING_KEY, "")
+        return setting_saved("已关闭，重启 Evo 后生效", combo="")
+    try:
+        mods, vk = hotkey.parse(raw)
+    except hotkey.HotkeyError as e:
+        return setting_saved(str(e), error=True)
+    combo = hotkey.label(mods, vk)
+    app_settings.set_value(hotkey.SETTING_KEY, combo)
+    return setting_saved("已保存，重启 Evo 后生效", combo=combo)
+
+
 @bp.route("/settings")
 def page():
     # 截图有几张、能删几张这里不数（截图多时要好几秒，整页都等着），页面打开后脚本再取 /settings/shots（_shots.html）
-    size = screen_size()
     return render_template(
         "settings.html",
-        resolution=f"{size[0]} × {size[1]}" if size else None,
+        hotkey=hotkey_view(),
+        resolution=resolution_view(),
         aspect=aspect_view(),
         capture=capture_view(),
         language=language_view(),
@@ -120,6 +156,7 @@ def page():
         maps_on=map_rotation.enabled(),
         predator_on=predator_line.enabled(),
         season_cd_on=season_countdown_on(),
+        platform_account_on=platform_account.enabled(),
         sound=sound_view(),
         data_dir=db_path().parent,
         db_file=db_path().name,
@@ -151,6 +188,29 @@ def page():
     )
 
 
+def resolution_view():
+    """设置页"屏幕分辨率"：实测主显示器物理分辨率、当前选项、预设与自定义状态。"""
+    detected = game_window.detected_screen_size()
+    choice = game_window.resolution_choice()
+    options = [{"value": f"{w}x{h}", "label": f"{w} × {h}"} for w, h in game_window.RESOLUTION_PRESETS]
+    parsed = game_window.parse_resolution(choice)
+    is_custom = parsed is not None and parsed not in game_window.RESOLUTION_PRESETS
+    custom_w, custom_h = parsed if is_custom else (None, None)
+    return {
+        "choice": choice,
+        "auto": game_window.RESOLUTION_AUTO,
+        "custom": "custom",
+        "options": options,
+        "is_custom": is_custom,
+        "custom_w": custom_w,
+        "custom_h": custom_h,
+        "min": game_window.RESOLUTION_MIN,
+        "max": game_window.RESOLUTION_MAX,
+        "detected_text": f"{detected[0]} × {detected[1]}" if detected else None,
+        "mismatch": parsed is not None and detected is not None and parsed != detected,
+    }
+
+
 def aspect_view():
     """设置页"游戏画面比例"：选了什么、自动检测出什么（见 game_aspect.py）。文件里没有能用的全屏分辨率时，
     记录程序看游戏画面认（结果写在日志里，这个页面不知道），这里只说会这样认。"""
@@ -178,6 +238,45 @@ def language_view():
     options = [{"value": lang, "name": name, "ready": ready} for lang, name, ready in game_lang.options()]
     return {"choice": game_lang.choice(), "auto": game_lang.AUTO, "options": options,
             "pending": [o["name"] for o in options if not o["ready"]]}
+
+
+def _parse_resolution_int(raw):
+    text = (raw or "").strip()
+    if not text or not text.isascii() or not text.isdigit():
+        return None
+    return int(text)
+
+
+@bp.post("/settings/resolution")
+def resolution_setting():
+    """"屏幕分辨率"：自动检测 / 预设分辨率 / 自定义宽高。记录程序和匿名统计不受此设置影响，录像原画面估算和面板显示使用。"""
+    raw = (request.form.get("resolution") or "").strip()
+    if raw == game_window.RESOLUTION_AUTO:
+        saved = game_window.RESOLUTION_AUTO
+        label = "自动检测"
+    elif raw == "custom":
+        w = _parse_resolution_int(request.form.get("width"))
+        h = _parse_resolution_int(request.form.get("height"))
+        parsed = game_window.parse_resolution((w, h)) if w is not None and h is not None else None
+        if parsed is None:
+            if autosave():
+                return setting_saved("没保存：宽和高都要填 640 到 15360 之间的整数", error=True)
+            abort(400)
+        saved = f"{parsed[0]}x{parsed[1]}"
+        label = f"{parsed[0]} × {parsed[1]}"
+    else:
+        parsed = game_window.parse_resolution(raw)
+        if parsed is None or parsed not in game_window.RESOLUTION_PRESETS:
+            if autosave():
+                return setting_saved("没保存：不是可选的预设", error=True)
+            abort(400)
+        saved = f"{parsed[0]}x{parsed[1]}"
+        label = f"{parsed[0]} × {parsed[1]}"
+    app_settings.set_value(game_window.RESOLUTION_KEY, saved)
+    if autosave():
+        return setting_saved("已保存", reload=True)
+    flash(f"屏幕分辨率已改成\"{label}\"。", "ok")
+    return redirect(url_for("settings.page"))
 
 
 @bp.post("/settings/game-aspect")
@@ -237,15 +336,16 @@ def autostart_setting():
         autostart.snooze()
     if not ok:
         problem = autostart.FAILED_ON if on else autostart.FAILED_OFF
+        if autosave():
+            return switch_saved(problem, autostart.status()["on"], error=True, failed=problem)
         if request.form.get("inline") == "1":
             session["autostart_failed"] = problem
         else:
             flash(problem, "error")
-    elif on:
-        flash("已开启开机自动启动：开机后 Evo 会在托盘里运行（不弹出窗口），打游戏时自动记录。", "ok")
-    else:
-        flash("开机时不会自动启动 Evo。需要时可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+        return back_to_page()
+    text = ("已开启开机自动启动：开机后 Evo 会在托盘里运行（不弹出窗口），打游戏时自动记录。" if on
+            else "开机时不会自动启动 Evo。需要时可以在\"设置\"里打开。")
+    return switch_saved(text, on, status=autostart.status())
 
 
 @bp.post("/settings/autostart/remind")
@@ -296,12 +396,12 @@ def telemetry_setting():
     telemetry.set_consent(on)
     if on:
         threading.Thread(target=telemetry.send, name="telemetry-now", daemon=True).start()
-        flash("已开启匿名统计：Evo 开着时每小时发送一次同意以后的新对局。谢谢你帮助改进 Evo！", "ok")
+        text = "已开启匿名统计：Evo 开着时每小时发送一次同意以后的新对局。谢谢你帮助改进 Evo！"
     elif was is None:
-        flash("好的，不发送。以后可以在\"设置\"里打开。", "ok")
+        text = "好的，不发送。以后可以在\"设置\"里打开。"
     else:
-        flash("已关闭匿名统计，不会再发送任何数据。", "ok")
-    return back_to_page()
+        text = "已关闭匿名统计，不会再发送任何数据。"
+    return switch_saved(text, on)
 
 
 @bp.post("/settings/telemetry/source")
@@ -360,8 +460,8 @@ def maps_setting():
     打开以后才联网下载地图轮换（2026-10-28 用户决定先问）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(map_rotation.SETTING_KEY, on)
-    flash("总览页会显示各模式现在的地图。" if on else "好的，总览页不显示地图，也不下载地图轮换。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示各模式现在的地图。" if on else "好的，总览页不显示地图，也不下载地图轮换。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
 
 
 SEASON_CD_KEY = "show_season_countdown"  # 总览页的赛季倒计时：没有 / True = 显示（默认），False = 不显示（2026-12-03 用户要的开关）
@@ -382,8 +482,8 @@ def season_countdown_setting():
     """设置页"常规"里的"总览页显示赛季倒计时"（2026-12-03 用户要的，和猎杀线一样的开关；纯离线，默认开）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(SEASON_CD_KEY, on)
-    flash("总览页会显示赛季倒计时。" if on else "好的，总览页不显示赛季倒计时。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示赛季倒计时。" if on else "好的，总览页不显示赛季倒计时。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
 
 
 @bp.post("/settings/predator")
@@ -392,5 +492,27 @@ def predator_setting():
     打开以后才联网下载猎杀线，所有账号都显示（没问过时只有钻石以上的账号出现卡片，见 predator_line.py）。"""
     on = request.form.get("on") == "1"
     app_settings.set_value(predator_line.SETTING_KEY, on)
-    flash("总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。", "ok")
-    return back_to_page()
+    text = "总览页会显示猎杀线。" if on else "好的，总览页不显示猎杀线，也不下载。以后可以在\"设置\"里打开。"
+    return switch_saved(text, on)
+
+
+@bp.post("/settings/platform-account")
+def platform_account_setting():
+    """Steam 与 EA 平台账号识别开关 默认关闭 关闭时清空已保存的平台绑定哈希"""
+    raw = request.form.get("on")
+    if raw not in ("0", "1"):
+        abort(400)
+    on = raw == "1"
+    was_unanswered = platform_account.consent() is None
+    platform_account.set_enabled(on)
+    if on:
+        text = "已开启自动识别本机 Steam / EA 账号（仅本机只读；登录了 Evo 账户时会跟着云备份上传）。"
+    else:
+        removed = game_accounts.clear_identities(db())
+        if was_unanswered and removed == 0:
+            text = "好的，暂不开启本机 Steam / EA 账号识别，以后可以在「设置」里打开。"
+        elif removed > 0:
+            text = "已关闭自动识别本机 Steam / EA 账号，并清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响），后续仅按游戏内玩家名区分。"
+        else:
+            text = "已关闭自动识别本机 Steam / EA 账号，后续仅按游戏内玩家名区分。"
+    return switch_saved(text, on)

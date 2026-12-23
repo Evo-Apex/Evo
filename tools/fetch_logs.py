@@ -15,14 +15,17 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import deque
 from pathlib import Path
+
+import code_path  # noqa: F401 先把 code 加入模块搜索路径
+from log_export import chronological_entries
 
 ROOT = Path(__file__).resolve().parent.parent
 STATS_DIR = ROOT / "server" / "stats"
 BUCKET = "evo-logs"
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # 同 server/stats/logs.js
 CODE = re.compile(f"^[{CODE_CHARS}]{{6}}$")
-STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 LOG_NAME = r"(?:evo|packs)\.log(?:\.[0-9]+)?"
 
 
@@ -46,20 +49,21 @@ def download(code, dest, local=False):
     return True
 
 
-def time_range(path):
-    """日志里第一行和最后一行带时间的那一行的时间：(开始, 结束)；没有返回 (None, None)。"""
+def time_range(path, trial_results=None):
+    """兼容未排版的原日志和倒序导出的副本，返回起止时间并顺路收集带时间的试录摘要。"""
     first = last = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = STAMP.match(line)
-            if m:
-                first = first or m.group(1)
-                last = m.group(1)
+    for stamp, message in chronological_entries(path):
+        if first is None or stamp < first:
+            first = stamp
+        if last is None or stamp > last:
+            last = stamp
+        if trial_results is not None and message.startswith("试录结果："):
+            trial_results.append(f"{stamp} {message}")
     return first, last
 
 
 def report(folder):
-    """打印解压出来的东西：问题描述、info.txt、每个日志的时间范围。"""
+    """打印问题描述、电脑信息、日志时间范围和最近的试录结果。"""
     folder = Path(folder)
     note = folder / "feedback.txt"
     print("\n[问题描述]")
@@ -70,11 +74,16 @@ def report(folder):
     logs = sorted((path for path in (folder / "evo_logs").glob("*.log*") if re.fullmatch(LOG_NAME, path.name)),
                   key=lambda p: -int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0)
     print("\n[日志]（从旧到新）")
+    trials = deque(maxlen=10)
     for path in logs:
-        start, end = time_range(path)
+        start, end = time_range(path, trials)
         print(f"  {path.name}：{start or '-'} 到 {end or '-'}（{path.stat().st_size // 1024} KB）")
     if not logs:
         print("  （没有日志文件）")
+    if trials:
+        print("\n[最近的试录结果]")
+        for line in trials:
+            print("  " + line)
 
 
 def main():

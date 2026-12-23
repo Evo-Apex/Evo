@@ -45,7 +45,11 @@ import process_info
 import recorder
 
 # 合成测试录像用的显卡编码器（按 N 卡、A 卡、Intel 试，用第一个编得了的），和内置 OBS 录的一样开 B 帧、每 2 秒一个关键帧
-TEST_ENCODERS = {"h264": ["h264_nvenc", "h264_amf", "h264_qsv"], "av1": ["av1_nvenc", "av1_amf", "av1_qsv"]}
+TEST_ENCODERS = {
+    "h264": ["h264_nvenc", "h264_amf", "h264_qsv"],
+    "hevc": ["hevc_nvenc", "hevc_amf", "hevc_qsv"],
+    "av1": ["av1_nvenc", "av1_amf", "av1_qsv"],
+}
 # 每个厂家多加的：B 帧（和 config 的 b_frames 一样）；N 卡强制的关键帧要做成 IDR（不然 MP4 里不算关键帧，剪高光找不到）
 B_FRAMES = {"nvenc": ["-bf", "3", "-b_ref_mode", "middle", "-forced-idr", "1"], "amf": ["-bf", "2"], "qsv": []}
 
@@ -537,6 +541,13 @@ class FakeRecording:
         self.aborted = True
 
 
+def wait_bg(m):
+    """等待 MatchRecorder 的后台开录与轮询线程完成并回收状态。"""
+    for w in list(m.workers):
+        w.join(5)
+    m._drain_start()
+
+
 def match_checks(tmp):
     import match_recording
     out = {}
@@ -555,6 +566,7 @@ def match_checks(tmp):
         if screen == "match_start":  # 和 InMatchWatcher 一样（它先看这一张）：这一局看到了开局画面
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     # 开关关着：开局画面、自己的界面都不录
     m, im = make(), FakeInMatch()
@@ -571,9 +583,9 @@ def match_checks(tmp):
     im.started, im.active, im.state, im.legend = 1, True, "存活", 7
     step(m, None, im)
     rec = FakeRecording.made[0] if FakeRecording.made else None
-    for state in ("倒地", "存活", "成盒", "存活"):
+    for state, gap in (("倒地", 0.3), ("存活", 5.0), ("成盒", 0.3), ("存活", 0.3)):
         im.state = state
-        step(m, None, im)
+        step(m, None, im, seconds=gap)
     im.tops = ["a"]
     step(m, None, im)
     step(m, None, im)  # 右上角没变
@@ -918,6 +930,7 @@ def mode_filter_checks(tmp):
         if screen == "match_start":
             im.saw_start = True
         m.update(screen, im)
+        wait_bg(m)
 
     def play(m, im, mode, legend_at=21):
         """一局：开局画面（第二张起横幅读出了模式）、认出左下角、打到结算画面。"""
@@ -1405,6 +1418,7 @@ def match_highlight_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True  # InMatchWatcher 看到开局画面
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / f"hl-match-{len(calls)}-{clock[0]:.0f}" / "match.mp4"
@@ -1567,6 +1581,7 @@ def backlog_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state, im.done = name, True, "存活", False
         rec = FakeRecording.made[-1]
         video = data / "recordings" / f"{name}.mp4"
@@ -1779,6 +1794,20 @@ def black_checks(ffmpeg, tmp):
     if av1 is not None:
         out["AV1 的全黑录像也看得出来"] = recorder.black_video(ffmpeg, av1, 12.0) == {
             "black": True, "frames": recorder.BLACK_SAMPLES}
+    hevc_black = make("black_hevc", "color=c=black:", "hevc")
+    hevc_pat = make("pattern_hevc", "testsrc2=", "hevc")
+    if hevc_black is not None and hevc_pat is not None and recorder.ffmpeg_supports_decoder(ffmpeg, "hevc"):
+        hevc_thumb = recorder.make_thumbnail(ffmpeg, hevc_pat, 4.0)
+        hevc_got = (
+            recorder.black_video(ffmpeg, hevc_black, 12.0),
+            recorder.black_video(ffmpeg, hevc_pat, 12.0),
+            bool(hevc_thumb and hevc_thumb.read_bytes().startswith(b"\xff\xd8")),
+        )
+        out[f"H.265 录像支持缩略图与黑屏检测（{hevc_got}）"] = (
+            hevc_got[0] == {"black": True, "frames": recorder.BLACK_SAMPLES}
+            and hevc_got[1] == {"black": False, "frames": 1}
+            and hevc_got[2]
+        )
     return out
 
 
@@ -1808,6 +1837,15 @@ def keep_filter_checks(tmp):
         and bad["enabled"] is False and bad["min_kills"] == 1
         and custom == {"enabled": True, "events": ["champion", "kill"], "min_kills": 3})
 
+    # 预设只保留吃鸡局 存为普通规则加 preset 字段 勾选固定只有吃鸡
+    wins = highlights.keep_rules({"recording_keep_rules": {"enabled": True, "events": ["champion", "kill"],
+                                                          "min_kills": 3, "preset": "wins"}})
+    out["保留条件预设「只保留吃鸡局」：勾选固定只有吃鸡（不跟上次勾的走），说明写「吃鸡（冠军）」，只有击杀不算满足"] = (
+        wins == {"enabled": True, "events": ["champion"], "min_kills": 3, "preset": "wins"}
+        and highlights.describe_keep(wins) == "吃鸡（冠军）"
+        and highlights.matches_keep([{"kind": "kill", "count": 5}], wins) is False
+        and highlights.matches_keep([{"kind": "champion"}], wins) is True)
+
     out["事件匹配：吃鸡 / 击杀（按 count 累加达到 min_kills）/ 击倒 / 助攻，满足任一项即保留，落地成盒不留"] = (
         highlights.matches_keep([], default) is True
         and highlights.matches_keep([{"kind": "dead"}], custom) is False
@@ -1822,7 +1860,8 @@ def keep_filter_checks(tmp):
     v_drop.parent.mkdir(parents=True, exist_ok=True)
     v_drop.write_bytes(b"mp4")
     v_drop.with_suffix(".jpg").write_bytes(b"jpg")
-    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}]})
+    # 新录旁注里的 match 带名次 名次 5 确定没吃鸡
+    recorder.write_sidecar(v_drop, {"events": [{"t": 30, "kind": "dead"}], "match": {"legend": "恶灵", "place": 5}})
     v_win = tmp / "keep-win" / "match.mp4"
     v_win.parent.mkdir(parents=True, exist_ok=True)
     v_win.write_bytes(b"mp4")
@@ -1838,15 +1877,79 @@ def keep_filter_checks(tmp):
         and not v_drop.with_suffix(".jpg").exists() and any("没满足保留条件" in x and "整局删了" in x for x in logs)
         and r_win is True and v_win.exists() and r_unfin is True and v_unfinished.exists())
 
+    # 误删保护 删前再核对名次 名次 1 或读不出名次或收藏均留 仅名次大于 1 才删
+    one = tmp / "keep-verdict"
+    one.mkdir(parents=True, exist_ok=True)
+
+    def sidecar(name, meta):
+        video = one / name
+        video.write_bytes(b"mp4")
+        recorder.write_sidecar(video, meta)
+        return video
+
+    dead = [{"t": 30, "kind": "dead"}]
+    v_place1 = sidecar("place1.mp4", {"events": dead, "match": {"legend": "恶灵", "place": 1}})
+    v_noplace = sidecar("noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
+    v_old = sidecar("old.mp4", {"events": dead})
+    v_text = sidecar("text.mp4", {"events": dead, "match": {"place": "1"}})
+    v_place5 = sidecar("place5.mp4", {"events": dead, "match": {"place": 5}})
+    v_fav = sidecar("fav.mp4", {"events": dead, "match": {"place": 9}})
+    v_fav.with_suffix(".favorite").write_bytes(b"")
+    kept = [highlights.prune_unmatched(v, wins, log=logs.append) for v in (v_place1, v_noplace, v_old, v_text, v_fav)]
+    dropped = highlights.prune_unmatched(v_place5, wins, log=logs.append)
+    out["误删保护：名次=1（吃鸡横幅没认出来）、名次读不出来（老 .json）、收藏的都不删；名次>1 才删"] = (
+        kept == [True] * 5 and all(v.exists() for v in (v_place1, v_noplace, v_old, v_text, v_fav))
+        and dropped is False and not v_place5.exists()
+        and any("读不出名次" in x for x in logs) and any("这一局是收藏的，没有按保留条件删" in x for x in logs))
+
+    plain = Path(tmp) / "keep_verdict.mp4"
+    plain.write_bytes(b"")
+    fav = Path(tmp) / "keep_verdict_fav.mp4"
+    fav.write_bytes(b"")
+    fav.with_suffix(".favorite").write_bytes(b"")
+    with mock.patch.object(recorder, "is_favorite", side_effect=PermissionError):
+        fav_err = highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins)
+    kill_only = {"enabled": True, "events": ["kill"], "min_kills": 3}
+    v_ko_noplace = sidecar("ko_noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
+    v_ko_place1 = sidecar("ko_place1.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav = sidecar("ko_fav.mp4", {"events": dead, "match": {"place": 1}})
+    v_ko_fav.with_suffix(".favorite").write_bytes(b"")
+    ko_logs = []
+    ko_drop1 = highlights.prune_unmatched(v_ko_noplace, kill_only, log=ko_logs.append)
+    ko_drop2 = highlights.prune_unmatched(v_ko_place1, kill_only, log=ko_logs.append)
+    ko_keep_fav = highlights.prune_unmatched(v_ko_fav, kill_only, log=ko_logs.append)
+    out["误删保护的判定函数（keep_verdict / sidecar_place）：三态说清楚，读不出来不当作 0，未勾吃鸡不按名次留"] = (
+        highlights.sidecar_place({"match": {"place": 1}}) == 1
+        and highlights.sidecar_place({"match": {"place": 1.0}}) == 1
+        and highlights.sidecar_place({"match": {"place": 0}}) is None
+        and highlights.sidecar_place({"match": {"place": True}}) is None
+        and highlights.sidecar_place({"match": None}) is None
+        and highlights.sidecar_place({}) is None
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 1}}, wins) == (True, None)
+        and highlights.keep_verdict(plain, {"events": dead}, wins)[0] is True
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins) == (False, None)
+        and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 5}}, wins)[0] is True
+        and fav_err == (True, highlights.KEEP_FAVORITE_LOG)
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}, "favorite": None}, wins) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead}, kill_only) == (False, None)
+        and highlights.keep_verdict(plain, {"events": dead, "match": {"place": 1}}, kill_only) == (False, None)
+        and highlights.keep_verdict(fav, {"events": dead, "match": {"place": 1}}, kill_only)[0] is True
+        and ko_drop1 is False and not v_ko_noplace.exists()
+        and ko_drop2 is False and not v_ko_place1.exists()
+        and ko_keep_fav is True and v_ko_fav.exists()
+        and not any("读不出名次" in x for x in ko_logs))
+
     # 接进 MatchRecorder：整局模式 + 只留吃鸡或击杀≥2；一局 0 杀没 snips 拼好就删，一局 2 杀读完 snips 后保留
     clock = [0.0]
     settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
                 "recording_keep_rules": {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}}
 
-    def run_one(kills_seq):
+    def run_one(kills_seq, place=8, place_of=None):
+        place_of = (lambda: place) if place_of is None else place_of
         FakeRecording.made, FakeRecording.fail = [], None
         m = match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=tmp / "keep-mr",
-                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1, engine=QUIET_ENGINE)
+                                          factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
+                                          engine=QUIET_ENGINE, place=place_of)
         im = FakeInMatch()
         cells = {0: np.zeros((28, 26), np.uint8), 1: np.full((28, 26), 255, np.uint8)}
         current = [None]
@@ -1857,13 +1960,15 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-{clock[0]:.0f}" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
-        rec.finish = lambda info: video
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": place}})
+        told = []
+        rec.finish = lambda info: (told.append(dict(info)), video)[1]
         for i, k in enumerate(kills_seq):
             current[0] = (i, k)
             im.tops = list(im.tops) + [current[0]]
@@ -1879,13 +1984,18 @@ def keep_filter_checks(tmp):
             clock[0] += 0.3
             m.update("lobby", im)
         m.close()
-        return video
+        return video, told
 
-    hot_drop = run_one([])  # 落地成盒，无击杀变化
-    one_kill = run_one([0, 1])  # 1 杀 < min_kills=2，读完后删
-    two_kills = run_one([0, 2])  # 2 杀 >= min_kills=2，保留
+    hot_drop, _ = run_one([], place=12)
+    one_kill, _ = run_one([0, 1], place=10)
+    two_kills, told = run_one([0, 2], place=7)
     out["接进记录程序：整局按条件保留时，落地成盒拼好即删、1 杀不够门槛读完击杀后删、达到 2 杀保留整局"] = (
         not hot_drop.exists() and not one_kill.exists() and two_kills.exists())
+    none_place, told_none = run_one([0, 2], place=None, place_of=lambda: None)
+    one_place, told_one = run_one([0, 2], place=None, place_of=lambda: 1)
+    out["拼 MP4 时把这一局的名次交给录像（place=1 时 info 带 place=1，读不到时不带这个键）"] = (
+        told[0].get("place") == 7 and "place" not in told_none[0] and told_one[0].get("place") == 1
+        and two_kills.exists() and none_place.exists() and one_place.exists())
 
     # 读一块出错（read_kp 抛异常）不能当作 0 杀：属于"读不出来"，整局留着（原则 4）
     def run_unreadable():
@@ -1906,12 +2016,13 @@ def keep_filter_checks(tmp):
         clock[0] += 0.3
         im.saw_start = True
         m.update("match_start", im)
+        wait_bg(m)
         im.started, im.active, im.state = 3, True, "存活"
         rec = FakeRecording.made[-1]
         video = tmp / "keep-mr" / f"m-boom" / "match.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
-        recorder.write_sidecar(video, {"first_frame": 0.0, "events": []})
+        recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": 12}})
         rec.finish = lambda info: video
         for i, k in enumerate([0, 1]):  # 有击杀变化（会截 snips），但每次读都出错
             current[0] = (i, k)
@@ -1938,6 +2049,517 @@ def keep_filter_checks(tmp):
         highlights.matches_keep([{"kind": "kill", "count": 2}],
                                 {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}) is True)
 
+    # 真实 PostMatch 与异步开录边界 覆盖刚改名次 退回大厅清空 直接 close 缺名次 取消开录
+    from datetime import datetime
+    import post_match
+    import storage
+
+    conn = storage.connect(":memory:")
+    pm = post_match.PostMatch(conn, log=lambda *_: None)
+    now_dt = datetime(2026, 12, 8, 21, 0, 0)
+    p_init = pm.place()
+    pm.on_eliminated(5, 0.9, now_dt)
+    p_elim = pm.place()
+    pm.on_champion(now_dt, "冠军横幅")
+    p_champ = pm.place()
+    pm.finish(returned_to_lobby=True)
+    mid = storage.insert_match(conn, {"ended_at": "2026-12-08 21:05:00"})
+    pm.on_summary_saved(mid, {"placement": None, "kills": 0, "assists": 0, "damage": 0}, now_dt)
+    p_partial = pm.place()
+    pm.on_summary_upgraded(mid, {"placement": 1, "kills": 0, "assists": 0, "damage": 0}, now_dt)
+    p_upgraded = pm.place()
+    pm.finish(returned_to_lobby=True)
+
+    # 验证 PostMatch place 来源优先级 对齐 PLACEMENT_SOURCES 且总结页与无错经验值页优于淘汰画面
+    pm.on_eliminated(7, 0.9, now_dt)
+    p_elim_only = pm.place()
+    pm.xp = ({"placement": 1}, ["段位不对"], None, now_dt)
+    p_dirty_xp = pm.place()
+    pm.xp = ({"placement": 1}, [], None, now_dt)
+    p_clean_xp = pm.place()
+    pm.summary = ({"placement": 3}, now_dt)
+    p_sum_vs_xp1 = pm.place()
+    pm.xp = None
+    pm.summary = ({"placement": 1}, now_dt)
+    p_sum1_vs_elim7 = pm.place()
+    pm.summary = ({"placement": 4}, now_dt)
+    p_sum4_vs_elim7 = pm.place()
+    pm.finish(returned_to_lobby=True)
+
+    class AsyncSidecarRec:
+        made = []
+
+        def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+            self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+            self.events, self.hud_changes = [], []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.cancel_seen = None
+            self.aborted = False
+            self.clock = lambda: clock[0]
+            self.video = None
+            AsyncSidecarRec.made.append(self)
+
+        def start(self, pid=None, cancel=None):
+            self.cancel_seen = cancel
+            self.entered.set()
+            while not self.release.is_set() and (cancel is None or not cancel.is_set()):
+                time.sleep(0.01)
+            if cancel is not None and cancel.is_set():
+                return
+            self.t0 = clock[0]
+
+        def since_t0(self):
+            return self.clock() - self.t0
+
+        def mark(self, kind, **info):
+            self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+            return self.events[-1]
+
+        def hud_change(self):
+            self.hud_changes.append(round(self.since_t0(), 2))
+
+        def poll(self):
+            pass
+
+        def finish(self, info):
+            self.video.parent.mkdir(parents=True, exist_ok=True)
+            self.video.write_bytes(b"mp4")
+            recorder.write_sidecar(self.video, {"first_frame": 0.0, "events": list(self.events), "match": dict(info)})
+            return self.video
+
+        def abort(self):
+            self.aborted = True
+
+    wins_settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
+                     "recording_keep_rules": dict(wins)}
+
+    def run_async_post(name, setup_post, *, cancel_early=False, reset_before_tail=False, close_direct=False, place_fn=None):
+        AsyncSidecarRec.made = []
+        pm.reset()
+        mr = match_recording.MatchRecorder(
+            logs.append,
+            settings=lambda: dict(wins_settings),
+            data_dir=tmp / "keep-async",
+            factory=AsyncSidecarRec,
+            clock=lambda: clock[0],
+            find_pid=lambda: 1,
+            engine=QUIET_ENGINE,
+            place=pm.place if place_fn is None else place_fn,
+        )
+        im = FakeInMatch()
+        im.hud.knock, im.hud.cfg = (lambda frame: None), {}
+        clock[0] += 0.3
+        im.saw_start = True
+        mr.update("match_start", im)
+        rec = AsyncSidecarRec.made[-1]
+        rec.video = tmp / "keep-async" / f"{name}.mp4"
+        rec.entered.wait(2.0)
+        if cancel_early:
+            im.done, im.active = True, False
+            clock[0] += 0.3
+            mr.update("summary", im)
+            clock[0] += 3.5
+            mr.update("lobby", im)
+            mr.close(wait=5)
+            return rec, rec.video
+        rec.release.set()
+        wait_bg(mr)
+        setup_post(pm)
+        if close_direct:
+            mr.close(wait=5)
+            return rec, rec.video
+        im.done, im.active = True, False
+        clock[0] += 0.3
+        mr.update("summary", im)
+        if reset_before_tail:
+            pm.finish(returned_to_lobby=True)
+        clock[0] += 3.5
+        mr.update("lobby", im)
+        for w in list(mr.workers):
+            w.join(5)
+        mr.close(wait=5)
+        return rec, rec.video
+
+    _, v_lobby_reset = run_async_post(
+        "lobby_reset_win",
+        lambda p: setattr(p, "summary", ({"placement": 1}, now_dt)),
+        reset_before_tail=True,
+    )
+    _, v_direct_close_win = run_async_post(
+        "direct_close_win",
+        lambda p: p.on_champion(now_dt, "冠军横幅"),
+        close_direct=True,
+    )
+    _, v_direct_close_loss = run_async_post(
+        "direct_close_loss",
+        lambda p: p.on_eliminated(5, 0.9, now_dt),
+        close_direct=True,
+    )
+    _, v_missing_place = run_async_post("missing_place", lambda p: None)
+    _, v_lost_match = run_async_post("lost_place5", lambda p: p.on_eliminated(5, 0.9, now_dt))
+    rec_cancelled, v_cancelled = run_async_post("cancelled", lambda p: None, cancel_early=True)
+
+    def boom_place():
+        raise RuntimeError("名次读取失败")
+
+    rec_boom, v_boom = run_async_post("boom_place", lambda p: None, close_direct=True, place_fn=boom_place)
+    seq_places = iter((1, 5, 5, 5))
+    _, v_monotonic_win = run_async_post(
+        "monotonic_win",
+        lambda p: None,
+        place_fn=lambda: next(seq_places, 5),
+    )
+    conn.close()
+    out["真实 PostMatch 与异步开录边界：刚改名次、优先级对齐、异常隔离、第1名不降级与取消开录均不误删"] = (
+        p_init is None and p_elim == 5 and p_champ == 1 and p_partial is None and p_upgraded == 1
+        and p_elim_only == 7 and p_dirty_xp == 7 and p_clean_xp == 1
+        and p_sum_vs_xp1 == 1 and p_sum1_vs_elim7 == 1 and p_sum4_vs_elim7 == 4
+        and v_lobby_reset.exists() and highlights.read_meta(v_lobby_reset)["match"].get("place") == 1
+        and v_direct_close_win.exists() and highlights.read_meta(v_direct_close_win)["match"].get("place") == 1
+        and not v_direct_close_loss.exists()
+        and v_missing_place.exists() and "place" not in highlights.read_meta(v_missing_place)["match"]
+        and not v_lost_match.exists()
+        and rec_cancelled.cancel_seen is not None and rec_cancelled.cancel_seen.is_set()
+        and rec_cancelled.aborted and not v_cancelled.exists()
+        and v_boom.exists() and "place" not in highlights.read_meta(v_boom)["match"]
+        and any("获取本局名次出错" in x for x in logs)
+        and v_monotonic_win.exists() and highlights.read_meta(v_monotonic_win)["match"].get("place") == 1)
+
+    return out
+
+
+def async_start_backfill_checks(tmp):
+    """契约测试：开录阻塞时不阻塞主循环；启动窗口期事件按 rec.t0 对齐回填；取消与 close 安全收敛。"""
+    import match_recording
+
+    out = {}
+    unix_now = [1000.0]
+
+    class BlockingRec:
+        made = []
+        fail_msg = None
+
+        def __init__(self, ffmpeg, options, out_dir, log=None, rules=None):
+            self.ffmpeg, self.options, self.out_dir = ffmpeg, options, Path(out_dir)
+            self.clock = lambda: unix_now[0]
+            self.events, self.hud_changes = [], []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.cancel_seen = None
+            self.aborted = False
+            self.finished = None
+            self.fail_msg = BlockingRec.fail_msg
+            BlockingRec.made.append(self)
+
+        def start(self, pid=None, cancel=None):
+            self.cancel_seen = cancel
+            self.entered.set()
+            if self.fail_msg:
+                self.release.wait(5.0)
+                raise recorder.RecordingUnavailable(self.fail_msg)
+            if cancel is not None:
+                while not self.release.is_set() and not cancel.is_set():
+                    cancel.wait(0.02)
+                if cancel.is_set():
+                    return
+            else:
+                self.release.wait(5.0)
+            self.t0 = 1002.0
+
+        def since_t0(self):
+            return self.clock() - self.t0
+
+        def mark(self, kind, **info):
+            self.events.append({"t": round(self.since_t0(), 3), "kind": kind, **info})
+            return self.events[-1]
+
+        def hud_change(self):
+            self.hud_changes.append(round(self.since_t0(), 2))
+
+        def poll(self):
+            pass
+
+        def finish(self, info):
+            self.finished = info
+            return None
+
+        def abort(self):
+            self.aborted = True
+
+    def make_im():
+        im = FakeInMatch()
+        cells = {"a": np.zeros((8, 8), np.uint8), "b": np.full((8, 8), 255, np.uint8)}
+        im.hud.kp_snip = lambda frame: frame
+        im.hud.kp_cells = lambda snip: {"kills": cells[snip]}
+        im.hud.knock = lambda frame: None
+        im.hud.knock_assist = lambda frame, x: False
+        im.hud.cfg = {"knock": {"rearm_seconds": 0.6, "moved": 20}}
+        return im
+
+    # 1. 主循环非阻塞 + 早段事件按真实 rec.t0 对齐回填（含滑入帧原位改写 assist_knock 与 kp_snips）
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [100.0]
+    unix_now[0] = 1000.0
+    logs = []
+    m = match_recording.MatchRecorder(
+        logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_backfill",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im = make_im()
+    im.saw_start = True
+    dts = []
+
+    def timed(screen, frame=None):
+        t0 = time.monotonic()
+        m.update(screen, im, frame=frame)
+        dts.append(time.monotonic() - t0)
+
+    timed("match_start")
+    rec = BlockingRec.made[-1]
+    entered = rec.entered.wait(2.0)
+
+    im.started, im.active, im.state = 1, True, "存活"
+    clock[0] += 0.3
+    unix_now[0] = 1000.5
+    timed(None)
+
+    # 早于 t0(1002.0) 的倒地 + 右上角变化 + kp_snip -> 应截断为 0.0
+    im.state = "倒地"
+    im.tops = ["t1"]
+    clock[0] += 0.3
+    unix_now[0] = 1001.0
+    timed(None, frame="a")
+
+    # 晚于 t0(1002.0) 的击倒，下一帧原位改写为 assist_knock -> 时刻应保留首帧 1003.5 - 1002.0 = 1.5
+    knock_val = [300, False]
+    im.hud.knock = lambda frame: knock_val[0]
+    im.hud.knock_assist = lambda frame, x: knock_val[1]
+    clock[0] += 0.3
+    unix_now[0] = 1003.5
+    timed(None, frame="a")
+    knock_val[:] = [300, True]
+    clock[0] += 0.3
+    unix_now[0] = 1003.8
+    timed(None, frame="a")
+    knock_val[:] = [None, False]
+
+    # 成盒 + 第二次右上角变化 + kp_snip -> 时刻应为 1005.0 - 1002.0 = 3.0
+    im.state = "成盒"
+    im.tops = ["t1", "t2"]
+    clock[0] += 0.3
+    unix_now[0] = 1005.0
+    timed(None, frame="b")
+
+    # 模拟 start() 在 1012.0 才完成，验证回填使用事件真实时刻而非 flush 时刻(10.0)
+    unix_now[0] = 1012.0
+    rec.release.set()
+    wait_bg(m)
+    max_dt = max(dts)
+    ev_pairs = [(e["kind"], e.get("t")) for e in rec.events]
+    kp_ts = [round(t, 3) for t, _ in m.kp_snips]
+    m.close(wait=5)
+    out[f"异步开录非阻塞且早段事件按 t0 对齐回填（max_dt={max_dt * 1000:.1f}ms, events={ev_pairs}, "
+        f"hud={rec.hud_changes}, kp={kp_ts}）"] = (
+        entered and max_dt < 0.2
+        and ev_pairs == [("knocked", 0.0), ("assist_knock", 1.5), ("dead", 3.0)]
+        and rec.hud_changes == [0.0, 3.0]
+        and kp_ts == [0.0, 3.0]
+        and not any(w.is_alive() for w in m.workers)
+    )
+
+    # 2. 启动中命中未勾选模式：立即置位 cancel、后台 abort、不阻塞且不漏线程
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [200.0]
+    mode_box = [None]
+    mode_logs = []
+    m2 = match_recording.MatchRecorder(
+        mode_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select", "recording_modes": ["ranked"]},
+        data_dir=tmp / "async_mode_cancel",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+        mode=lambda: mode_box[0],
+    )
+    im2 = make_im()
+    im2.saw_start = True
+    m2.update("match_start", im2)
+    rec2 = BlockingRec.made[-1]
+    rec2.entered.wait(2.0)
+    mode_box[0] = "pubs"
+    clock[0] += 0.3
+    t0 = time.monotonic()
+    m2.update(None, im2)
+    dt_mode = time.monotonic() - t0
+    m2.close(wait=5)
+    out[f"启动中命中未勾选模式：触发 cancel 提前退出并后台 abort（dt={dt_mode * 1000:.1f}ms）"] = (
+        dt_mode < 0.2 and rec2.cancel_seen is not None and rec2.cancel_seen.is_set()
+        and rec2.aborted and rec2.finished is None
+        and not any("录不了" in line for line in mode_logs)
+        and not any(w.is_alive() for w in m2.workers)
+    )
+
+    # 3. 启动中调用 close()：触发 cancel、有限时间内退出并后台 abort，不留孤儿线程
+    BlockingRec.made, BlockingRec.fail_msg = [], None
+    clock = [300.0]
+    close_logs = []
+    m3 = match_recording.MatchRecorder(
+        close_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_close_cancel",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im3 = make_im()
+    im3.saw_start = True
+    m3.update("match_start", im3)
+    rec3 = BlockingRec.made[-1]
+    rec3.entered.wait(2.0)
+    t0 = time.monotonic()
+    m3.close(wait=5)
+    dt_close = time.monotonic() - t0
+    out[f"启动中调用 close：触发 cancel 快速收敛并 abort（close={dt_close * 1000:.1f}ms）"] = (
+        dt_close < 1.0 and rec3.cancel_seen is not None and rec3.cancel_seen.is_set()
+        and rec3.aborted and rec3.finished is None
+        and not any("录不了" in line for line in close_logs)
+        and not any(w.is_alive() for w in m3.workers)
+    )
+
+    # 4. 后台抛出 RecordingUnavailable：主循环下一帧通过 _say_once 记一次日志并清空状态
+    BlockingRec.made, BlockingRec.fail_msg = [], "没有可用的硬件编码器"
+    clock = [400.0]
+    fail_logs = []
+    m4 = match_recording.MatchRecorder(
+        fail_logs.append,
+        settings=lambda: {"recording_enabled": True, "recording_start": "select"},
+        data_dir=tmp / "async_fail",
+        factory=BlockingRec,
+        clock=lambda: clock[0],
+        find_pid=lambda: 1234,
+        engine=QUIET_ENGINE,
+    )
+    im4 = make_im()
+    im4.saw_start = True
+    m4.update("match_start", im4)
+    rec4 = BlockingRec.made[-1]
+    rec4.entered.wait(2.0)
+    rec4.release.set()
+    for w in list(m4.workers):
+        w.join(5)
+    clock[0] += 0.3
+    m4.update(None, im4)
+    m4.close(wait=5)
+    out[f"后台开录抛出 RecordingUnavailable：主循环非阻塞消费并单次记录日志（{fail_logs}）"] = (
+        m4.rec is None and sum("没有可用的硬件编码器" in line for line in fail_logs) == 1
+        and not any(w.is_alive() for w in m4.workers)
+    )
+    return out
+
+
+def thumbnail_time_checks():
+    """thumbnail_time 高光优先策略与兼容回退契约测试。"""
+    out = {}
+    champ = [
+        {"t": 18.0, "kind": "knock"},
+        {"t": 42.0, "kind": "kill"},
+        {"t": 95.0, "kind": "champion"},
+        {"t": 98.0, "kind": "dead"},
+    ]
+    kills = [
+        {"t": 15.0, "kind": "knock"},
+        {"t": 30.0, "kind": "kill"},
+        {"t": 62.5, "kind": "kill"},
+        {"t": 88.0, "kind": "knocked"},
+        {"t": 95.0, "kind": "dead"},
+    ]
+    knocks = [
+        {"t": 12.0, "kind": "knock"},
+        {"t": 48.0, "kind": "knock"},
+        {"t": 70.0, "kind": "dead"},
+    ]
+    out["缩略图选帧：按 champion > kill > knock 优先取该类末次事件前 1 秒，不被后续倒地/成盒覆盖"] = (
+        recorder.thumbnail_time(champ, 120) == 94.0
+        and recorder.thumbnail_time(kills, 120) == 61.5
+        and recorder.thumbnail_time(knocks, 120) == 47.0
+    )
+    out["缩略图选帧：无进攻/夺冠事件回退末事件、无事件回退 40% 时长、不足 1 秒钳制 0.0、兼容缺 kind 旧格式"] = (
+        recorder.thumbnail_time([{"t": 20.0, "kind": "knocked"}, {"t": 55.0, "kind": "dead"}], 120) == 54.0
+        and recorder.thumbnail_time([], 100) == 40.0
+        and recorder.thumbnail_time(None, 0) == 0.0
+        and recorder.thumbnail_time([{"t": 0.4, "kind": "kill"}], 60) == 0.0
+        and recorder.thumbnail_time([{"t": 14.0}, {"t": 26.0}], 100) == 25.0
+    )
+    return out
+
+
+def hevc_support_checks(tmp):
+    """精简 ffmpeg HEVC 编译项、解码器按文件指纹缓存探测及缺解码器首帧早退契约测试。"""
+    import importlib.util
+
+    out = {}
+    bf_path = Path(__file__).resolve().parent.parent / "tools" / "build_ffmpeg.py"
+    spec = importlib.util.spec_from_file_location("_evo_build_ffmpeg_check", bf_path)
+    bf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bf)
+    enable = bf.ENABLE
+    cfg = set(bf.CONFIGURE)
+    cfg_tuple = (
+        "hevc" in enable["decoder"],
+        "hevc" in enable["parser"],
+        "hevc_mp4toannexb" in enable["bsf"],
+        {"hevc_nvenc", "hevc_amf", "hevc_qsv"}.issubset(set(enable["encoder"])),
+        "--enable-gpl" not in cfg and "--enable-nonfree" not in cfg,
+    )
+    out[f"tools/build_ffmpeg.py 已启用 HEVC 解码/解析/bsf 与三家硬件编码且保持 LGPL（{cfg_tuple}）"] = all(cfg_tuple)
+
+    fake_ff = tmp / "fake_ffmpeg.exe"
+    fake_ff.write_bytes(b"v1")
+    old_stdout = b"Decoders:\n ------\n VFS..D h264                 H.264\n V....D libdav1d             AV1\n"
+    new_stdout = old_stdout + b" VFS..D hevc                 HEVC (High Efficiency Video Coding)\n"
+    probe_calls = []
+
+    def fake_subproc(cmd, **_kwargs):
+        probe_calls.append(cmd)
+        payload = old_stdout if Path(cmd[0]).stat().st_size == 2 else new_stdout
+        return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr=b"")
+
+    with mock.patch.object(recorder.subprocess, "run", side_effect=fake_subproc):
+        miss_missing = recorder.ffmpeg_supports_decoder(str(tmp / "nope.exe"), "hevc")
+        old_1 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+        old_2 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+        old_h264 = recorder.ffmpeg_supports_decoder(str(fake_ff), "h264")
+        fake_ff.write_bytes(b"v2-upgraded")
+        new_1 = recorder.ffmpeg_supports_decoder(str(fake_ff), "hevc")
+    probe_tuple = (miss_missing, old_1, old_2, old_h264, new_1, len(probe_calls))
+    out[f"ffmpeg_supports_decoder 按文件指纹缓存且换新 ffmpeg 自动失效（{probe_tuple}）"] = (
+        probe_tuple == (False, False, False, True, True, 2)
+    )
+
+    no_dec_calls = []
+    with mock.patch.object(
+        recorder, "run_ffmpeg",
+        side_effect=lambda *a, **k: (no_dec_calls.append(a[1]), (-22, "Decoding requested, but no decoder found for: hevc"))[1],
+    ):
+        res_no_dec = recorder.black_video(str(fake_ff), tmp / "hevc.mp4", 60.0)
+    generic_calls = []
+    with mock.patch.object(
+        recorder, "run_ffmpeg",
+        side_effect=lambda *a, **k: (generic_calls.append(a[1]), (1, "temporary seek error"))[1],
+    ):
+        res_generic = recorder.black_video(str(fake_ff), tmp / "other.mp4", 60.0, samples=4)
+    black_tuple = (res_no_dec, len(no_dec_calls), res_generic, len(generic_calls))
+    out[f"black_video 遇缺解码器首帧早退不空跑 8 帧，普通抽帧失败仍继续采样（{black_tuple}）"] = (
+        black_tuple == (None, 1, None, 4)
+    )
     return out
 
 
@@ -1946,6 +2568,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         checks = pure_checks(tmp)
+        checks.update(thumbnail_time_checks())
+        checks.update(hevc_support_checks(tmp))
         checks.update(favorite_checks(tmp))
         checks.update(ffmpeg_checks())
         checks.update(find_ffmpeg_checks(tmp))
@@ -1956,6 +2580,7 @@ def main():
         checks.update(mode_filter_checks(tmp))
         checks.update(match_highlight_checks(tmp))
         checks.update(keep_filter_checks(tmp))
+        checks.update(async_start_backfill_checks(tmp))
         checks.update(backlog_checks(tmp))
         checks.update(sidecar_checks(tmp))
         checks.update(knock_checks())

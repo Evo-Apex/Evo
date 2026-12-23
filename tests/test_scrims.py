@@ -28,9 +28,9 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import track_inflight_waiters
 from _bootstrap import panel_css
 
 import esports_data
@@ -135,9 +135,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     body = b"{}"
     weekly_body = b"{}"  # /v1/scrims/weekly 回的
     gzip = False  # 像 Cloudflare 那样：请求说收 gzip 就压缩了回
+    entered = None
+    release = None
 
     def do_GET(self):  # noqa: N802
         self.requests.append((self.path, dict(self.headers)))
+        if self.entered is not None:
+            self.entered.set()
+        if self.release is not None:
+            self.release.wait(5)
         body = self.weekly_body if self.path.startswith("/v1/scrims/weekly") else self.body
         data = body if self.status == 200 else b'{"ok": false, "error": "not ready"}'
         zipped = self.gzip and "gzip" in self.headers.get("Accept-Encoding", "")
@@ -252,6 +258,8 @@ def checks():
     page()
     Handler.status = 500
     age_cache(3600)
+    page()
+    scrims_data.wait_refresh("scrims")
     offline = text(page())
     out["存着的超过 60 秒、这次没连上：用存着的，顶上说明可能不是最新的"] = (
         "这次没连上" in offline and "White Grim Reaper" in offline)
@@ -260,15 +268,21 @@ def checks():
 
     Handler.status = 503
     scrims_data.CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     missing = text(page())
     out["服务器还没有：写\"训练赛积分没有读到\"和原因、\"再试一次\"，没有署名"] = (
         "训练赛积分没有读到" in missing and "服务器还没有训练赛积分" in missing and "再试一次" in missing and "Powered by" not in missing)
 
     # ---- 服务器说不展示了（合作暂停、终止、他要求下线）----
     Handler.status, Handler.body = 200, answer(now)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     page()
     Handler.body = json.dumps({"v": 1, "off": True}).encode("utf-8")
     age_cache(120)
+    page()
+    scrims_data.wait_refresh("scrims")
     off = page()
     out["服务器回 off：删掉存着的，写\"暂时不展示\"，没有积分、没有署名"] = (
         not scrims_data.CACHE_PATH.exists() and "训练赛积分暂时不展示" in text(off) and "White Grim Reaper" not in off
@@ -284,6 +298,8 @@ def checks():
 
     # ---- 12-05：选手、赛事通知、下一场 ----
     scrims_data.CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(off=False, off_at=0.0, error=None, failed_at=0.0)
     Handler.status, Handler.body = 200, answer(now, players=True, notices={"feed": notices(now), "ok_at": now - 60})
     rich = page()
     rich_rows = between(rich, "<tbody>", "</tbody>")
@@ -314,6 +330,97 @@ def checks():
     old_chips = between(old_notices, '<ul class="sc-events"', "</ul>")
     out["赛事通知 3 小时没更新：不用它的状态，照旧按时间猜（最新那场半小时前打完一局算进行中）"] = (
         old_chips.count("es-live-dot") == 1 and old_chips.index("es-live-dot") < old_chips.index("ETERNAL_303_old111"))
+
+    # ---- 并发刷新不持锁、新鲜缓存不阻塞且合并请求 ----
+    Handler.status, Handler.body = 200, answer(now)
+    scrims_data.get(force=True, kind="scrims")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    lock_free = False
+    fresh_done = False
+    fresh_box = []
+    results = []
+    threads = []
+    try:
+        leader = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
+        leader.start()
+        threads.append(leader)
+        if entered.wait(5):
+            lock_free = scrims_data._locks["scrims"].acquire(blocking=False)
+            if lock_free:
+                scrims_data._locks["scrims"].release()
+            fresh_t = threading.Thread(target=lambda: fresh_box.append(scrims_data.get(kind="scrims")))
+            fresh_t.start()
+            fresh_t.join(2.0)
+            fresh_done = not fresh_t.is_alive()
+            threads.append(fresh_t)
+            joined = track_inflight_waiters(scrims_data._flights["scrims"].current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: results.append(scrims_data.get(force=True, kind="scrims")))
+                t.start()
+                threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    tmps = list(scrims_data.CACHE_PATH.parent.glob(f"{scrims_data.CACHE_PATH.name}*.tmp"))
+    out["训练赛下载阻塞期间不持锁且新鲜缓存读取立即返回"] = (
+        lock_free and fresh_done and len(fresh_box) == 1
+        and fresh_box[0]["ok"] is True and fresh_box[0]["feed"] is not None)
+    out["训练赛并发刷新合并为单次请求、返回独立副本且无临时文件残留"] = (
+        len(Handler.requests) == 1 and len(results) == 4
+        and all(r["ok"] is True and r["feed"] is not None for r in results)
+        and len({id(r) for r in results}) == 4 and not tmps)
+
+    saved_before = scrims_data.CACHE_PATH.read_text(encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.status = 500
+    Handler.entered, Handler.release = entered, release
+    err_results = []
+    err_threads = []
+    try:
+        leader = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
+        leader.start()
+        err_threads.append(leader)
+        if entered.wait(5):
+            joined = track_inflight_waiters(scrims_data._flights["scrims"].current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: err_results.append(scrims_data.get(force=True, kind="scrims")))
+                t.start()
+                err_threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in err_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+        Handler.status = 200
+    saved_after_err = scrims_data.CACHE_PATH.read_text(encoding="utf-8")
+    recovered = scrims_data.get(force=True, kind="scrims")
+    out["训练赛并发异常不死锁、保留缓存且后续刷新正常恢复"] = (
+        all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
+        and len(err_results) == 4
+        and all(r["ok"] is False and "500" in (r["error"] or "") and r["feed"] is not None for r in err_results)
+        and saved_after_err == saved_before
+        and recovered["ok"] is True and recovered["feed"] is not None)
+    with scrims_data._locks["scrims"]:
+        cached_entry = scrims_data._MEM_CACHE.get("scrims")
+    st_now = scrims_data.CACHE_PATH.stat()
+    age_cache(120)
+    Handler.requests.clear()
+    t0 = time.monotonic()
+    swr = scrims_data.get_cached_or_refresh(kind="scrims")
+    elapsed = time.monotonic() - t0
+    scrims_data.wait_refresh("scrims")
+    out["scrims_data _fetch 落盘后回填 _MEM_CACHE 且过期 SWR 立即返回"] = (
+        cached_entry is not None
+        and cached_entry[0] == (str(scrims_data.CACHE_PATH), st_now.st_mtime_ns, st_now.st_size)
+        and elapsed < 0.2 and swr.get("stale") is True and swr["refreshing"] is True
+        and len(Handler.requests) == 1)
     return out
 
 
@@ -328,6 +435,8 @@ def weekly_checks():
     Handler.status, Handler.weekly_body, Handler.gzip = 200, weekly_answer(now), True
     Handler.requests.clear()
     scrims_data.WEEKLY_CACHE_PATH.unlink(missing_ok=True)
+    with scrims_data._locks["weekly"]:
+        scrims_data._refresh_state["weekly"].update(off=False, off_at=0.0, error=None, failed_at=0.0)
     first = page()
     words = text(first)
     out["打开时下载一次 GET /v1/scrims/weekly，只带 Evo 的版本号；60 秒内不重下"] = (
@@ -386,16 +495,56 @@ def weekly_checks():
         "每周总结没有读到" in missing and "服务器还没有每周总结" in missing and "Powered by" not in missing)
     Handler.status, Handler.body = 200, answer(now)
     Handler.weekly_body = weekly_answer(now)
+    with scrims_data._locks["weekly"]:
+        scrims_data._refresh_state["weekly"].update(error=None, failed_at=0.0)
+    with scrims_data._locks["scrims"]:
+        scrims_data._refresh_state["scrims"].update(error=None, failed_at=0.0)
     client.get("/esports/scrims")
     page()
     saved = json.loads(scrims_data.WEEKLY_CACHE_PATH.read_text(encoding="utf-8"))
     saved["fetched"] -= 120
     scrims_data.WEEKLY_CACHE_PATH.write_text(json.dumps(saved), encoding="utf-8")
     Handler.weekly_body = json.dumps({"v": 1, "off": True}).encode("utf-8")
+    page()
+    scrims_data.wait_refresh("weekly")
     off = page()
     out["服务器回 off：积分和每周总结存着的都删掉，写\"暂时不展示\""] = (
         "每周总结暂时不展示" in text(off) and not scrims_data.WEEKLY_CACHE_PATH.exists() and not scrims_data.CACHE_PATH.exists()
         and "Powered by" not in off)
+
+    # ---- 每周总结并发刷新不持锁且合并请求 ----
+    Handler.status, Handler.weekly_body = 200, weekly_answer(now)
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    weekly_lock_free = False
+    weekly_results = []
+    weekly_threads = []
+    try:
+        leader = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
+        leader.start()
+        weekly_threads.append(leader)
+        if entered.wait(5):
+            weekly_lock_free = scrims_data._locks["weekly"].acquire(blocking=False)
+            if weekly_lock_free:
+                scrims_data._locks["weekly"].release()
+            joined = track_inflight_waiters(scrims_data._flights["weekly"].current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: weekly_results.append(scrims_data.get(force=True, kind="weekly")))
+                t.start()
+                weekly_threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in weekly_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    weekly_tmps = list(scrims_data.WEEKLY_CACHE_PATH.parent.glob(f"{scrims_data.WEEKLY_CACHE_PATH.name}*.tmp"))
+    out["每周总结并发刷新不持锁、合并为单次请求且无临时文件残留"] = (
+        weekly_lock_free and [p for p, _ in Handler.requests] == ["/v1/scrims/weekly"]
+        and len(weekly_results) == 4
+        and all(r["ok"] is True and r["feed"] is not None for r in weekly_results)
+        and len({id(r) for r in weekly_results}) == 4 and not weekly_tmps)
     return out
 
 

@@ -7,10 +7,14 @@
   const form = onboarding?.querySelector("form");
   const dismiss = form?.querySelector("[data-cal-dismiss]");
   const error = onboarding?.querySelector("[data-cal-error]");
+  const wizard = center?.querySelector("[data-cal-center-wizard]");
+  const start = center?.querySelector("[data-cal-start-wizard]");
+  const stop = center?.querySelector("[data-cal-stop-wizard]");
+  const wizardError = center?.querySelector("[data-cal-wizard-error]");
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let resolutionAlert = notices.querySelector("[data-cal-res-alert]");
   let aspectAlert = notices.querySelector("[data-cal-aspect-alert]");
-  let timer, pollRequest, dismissing = false;
+  let timer, pollRequest, submitting = false;
 
   function visible(notice) {
     return notice && !notice.hidden && !notice.inert && notice.getClientRects().length > 0;
@@ -42,6 +46,47 @@
     if (element.textContent !== value) element.textContent = value;
   }
 
+  function updateWizard(status) {
+    if (!wizard || !start) return;
+    const active = Boolean(status.guided_calibration_active);
+    const needed = Boolean(status.wizard_needed);
+    if (start.form) start.form.hidden = !needed;
+    start.disabled = active || !needed;
+    start.setAttribute("aria-expanded", String(active));
+    if (!active && document.activeElement === stop) {
+      if (needed) start.focus();
+      else {
+        center.tabIndex = -1;
+        center.focus({ preventScroll: true });
+      }
+    }
+    wizard.hidden = !active;
+    notices.toggleAttribute("data-cal-guided", active);
+    const wizardSteps = Array.isArray(status.wizard_steps) ? status.wizard_steps : [];
+    const doneCount = wizardSteps.filter((step) => step.done).length;
+    const totalCount = wizardSteps.length;
+    const count = wizard.querySelector("[data-cal-wizard-count]");
+    if (count) setText(count, `${doneCount} / ${totalCount}`);
+    const progress = wizard.querySelector("[data-cal-wizard-progress]");
+    if (progress) {
+      progress.max = totalCount;
+      progress.value = doneCount;
+      progress.hidden = doneCount === 0;
+    }
+    const steps = new Map(wizardSteps.map((step) => [step.key, step]));
+    wizard.querySelectorAll("[data-cal-wizard-step]").forEach((row) => {
+      const step = steps.get(row.dataset.calWizardStep);
+      if (!step) return;
+      const { done, current } = step;
+      row.classList.toggle("is-ready", done);
+      if (current) row.setAttribute("aria-current", "step");
+      else row.removeAttribute("aria-current");
+      row.querySelector("[data-cal-wizard-check]").hidden = !done;
+    });
+    const complete = wizard.querySelector("[data-cal-wizard-complete]");
+    if (complete) complete.hidden = !status.wizard_completed;
+  }
+
   function update(status) {
     const size = status.current_screen_size?.join("×") || "—";
     packPrompt.hidden = !status.prompt_pack_after_match;
@@ -49,10 +94,9 @@
       setText(center.querySelector("[data-cal-center-resolution]"), size);
       setText(center.querySelector("[data-cal-center-event]"), status.last_event || "—");
       const aspect = center.querySelector("[data-cal-center-aspect]");
-      const supported = Boolean(status.official_aspect_supported);
-      aspect.hidden = !status.detected_aspect_label;
-      aspect.classList.toggle("is-ready", supported);
-      setText(aspect, supported ? "官方已适配" : `非官方比例 ${status.detected_aspect_label || "—"}`);
+      aspect.parentElement.dataset.ratioTone = status.ratio_source_tone;
+      setText(aspect, status.ratio_source_label);
+      updateWizard(status);
       center.querySelectorAll("[data-cal-center-page]").forEach((page) => {
         const key = page.dataset.calCenterPage;
         const ready = Boolean(status[`${key}_ready`]);
@@ -73,6 +117,7 @@
         }
       });
     }
+    if (wizard && status.guided_calibration_active) return;
     if (status.needs_ranked_calibration) {
       if (!aspectAlert || aspectAlert.inert) {
         const template = notices.querySelector("[data-cal-aspect-template]");
@@ -126,7 +171,7 @@
 
   function schedulePoll() {
     clearTimeout(timer);
-    if (!pollRequest && !dismissing && canPoll()) timer = setTimeout(poll, 5000);
+    if (!pollRequest && !submitting && canPoll()) timer = setTimeout(poll, 5000);
   }
 
   async function poll() {
@@ -143,32 +188,45 @@
     }
   }
 
-  form?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (dismissing) return;
-    dismissing = true;
-    dismiss.disabled = true;
-    error.textContent = "";
-    clearTimeout(timer);
-    pollRequest?.abort();
-    try {
-      update(await requestStatus(form.action, {
-        method: "POST",
-        headers: { "X-Evo-Fetch": "1" },
-        body: new URLSearchParams(new FormData(form)),
-      }));
-    } catch {
-      error.textContent = "没能关闭提示，请重试。";
-    } finally {
-      dismiss.disabled = false;
-      dismissing = false;
-      schedulePoll();
-    }
-  });
+  function bindStatusForm(statusForm, button, errorOutput, message, nextFocus) {
+    statusForm?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (submitting) return;
+      submitting = true;
+      button.disabled = true;
+      errorOutput.textContent = "";
+      errorOutput.hidden = true;
+      clearTimeout(timer);
+      pollRequest?.abort();
+      try {
+        update(await requestStatus(statusForm.action, {
+          method: "POST",
+          headers: { "X-Evo-Fetch": "1" },
+          body: new URLSearchParams(new FormData(statusForm)),
+        }));
+        nextFocus?.focus();
+      } catch {
+        errorOutput.hidden = false;
+        errorOutput.textContent = message;
+      } finally {
+        button.disabled = button === start && (!wizard?.hidden || start.form?.hidden);
+        submitting = false;
+        schedulePoll();
+      }
+    });
+  }
 
+  bindStatusForm(form, dismiss, error, "没能关闭提示，请重试。");
+  bindStatusForm(start?.form, start, wizardError, "没能开启校准向导，请重试。", stop);
+  bindStatusForm(stop?.form, stop, wizardError, "没能结束校准向导，请重试。", start);
+
+  const pageSig = typeof window !== "undefined" ? window.__evoPageSignal : undefined;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") pollRequest?.abort();
     schedulePoll();
-  });
+  }, pageSig ? { signal: pageSig } : undefined);
+  if (typeof window !== "undefined" && Array.isArray(window.__evoPageCleanup)) {
+    window.__evoPageCleanup.push(() => { clearTimeout(timer); pollRequest?.abort(); });
+  }
   schedulePoll();
 })();

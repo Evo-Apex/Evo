@@ -16,6 +16,7 @@
 """
 
 import ctypes
+import logging
 import os
 import re
 import time
@@ -192,9 +193,10 @@ class GpuCounters:
                     gpus.setdefault(luid, {"dedicated": 0, "shared": 0, "engines": {}})["engines"] = engines
             self.primed = True
             return {"gpus": gpus, "pids": pids}
-        except Exception:  # noqa: BLE001  读计数器出了想不到的错：以后不再读，日志里少写这几项
+        except Exception as e:  # noqa: BLE001 读计数器出错仅告警一次后停用 不影响记录
             self.close()
             self.broken = True
+            logging.getLogger("evo").warning("显卡性能计数器读取出错，本次记录不再采样：%s: %s", type(e).__name__, e)
             return None
 
     def close(self):
@@ -316,12 +318,13 @@ def snapshot_text(gpu=None):
 
 class Watch:
     """每 5 分钟日志里那一行"电脑："（live_collect.Usage）：内存、显存这一刻的，显卡占用、Apex 和内置 OBS 的
-    CPU 是上次到这次的平均。内置 OBS 认的是本进程启动的 obs64.exe（玩家自己开的 OBS 不算）。"""
+    CPU 是上次到这次的平均。默认只统计本进程启动的 OBS，试录用户自己的 OBS 时也计入独立进程。"""
 
     def __init__(self, root=None, clock=time.monotonic, snap=process_info.snapshot, gpu=None, names=gpu_names,
-                 mem=memory):
+                 mem=memory, include_external_obs=False):
         self.root = os.getpid() if root is None else root
         self.clock, self.snap, self.names, self.mem = clock, snap, names, mem
+        self.include_external_obs = include_external_obs
         self.gpu = gpu if gpu is not None else GpuCounters()
         self.cpu = {}  # 上次的 {进程号: CPU 秒}
         self.at = None
@@ -334,10 +337,14 @@ class Watch:
         """先读一次（显卡占用、CPU 要两次之间才有平均）。"""
         self.text()
 
+    def close(self):
+        """短时间采样结束后释放性能计数器。"""
+        self.gpu.close()
+
     def _who(self, procs):
-        mine = process_info.descendants(procs, self.root)
+        obs_pids = procs if self.include_external_obs else process_info.descendants(procs, self.root)
         game = [p for p in procs.values() if p.name in GAME_NAMES]
-        obs = [procs[pid] for pid in mine if procs[pid].name == OBS_NAME]
+        obs = [procs[pid] for pid in obs_pids if procs[pid].name == OBS_NAME]
         return game, obs
 
     def _proc_text(self, label, found, pids, seconds):
@@ -374,14 +381,16 @@ class Watch:
             mem = self.mem()
             self.full = pressure(mem, read["gpus"] if read else {}, self._names or {})
             self.recording = bool(obs)
+            obs_label = "OBS" if self.include_external_obs else "内置 OBS"
             parts = [memory_text(mem), gpus_text(read["gpus"], self._names or {}) if read else "",
-                     self._proc_text("Apex", game, pids, seconds), self._proc_text("内置 OBS", obs, pids, seconds)]
+                     self._proc_text("Apex", game, pids, seconds), self._proc_text(obs_label, obs, pids, seconds)]
             self.cpu = {p.pid: p.cpu for p in game + obs}
             self.at = now
             parts = [p for p in parts if p]
             return ("电脑：" + "；".join(parts)) if parts else ""
-        except Exception:  # noqa: BLE001  量电脑负担出错不能影响记录：以后不再写这一行
+        except Exception as e:  # noqa: BLE001 量电脑负担出错仅告警一次后停用 不影响记录
             self.broken = True
             self.full = {}
             self.gpu.close()
+            logging.getLogger("evo").warning("电脑负担监控出错，本次记录不再采样：%s: %s", type(e).__name__, e)
             return ""

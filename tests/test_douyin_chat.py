@@ -11,7 +11,10 @@
 
 import gzip
 import json
+import socket
+import ssl
 import tempfile
+import tracemalloc
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,9 +23,11 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import danmaku
 import douyin_chat
 import esports_data
+import live_status
 import panel_app
 import panel_esports
 import storage
+import twitch_chat
 
 NOW = datetime.now().astimezone().replace(microsecond=0)
 
@@ -52,7 +57,7 @@ class FakeConnection:
     """假的网络连接：recv() 照顺序给 chunks 里的东西（给完了算超时），sendall() 记下来。"""
 
     def __init__(self, chunks):
-        self.chunks, self.sent, self.closed = list(chunks), [], False
+        self.chunks, self.sent, self.timeouts, self.closed = list(chunks), [], [], False
 
     def sendall(self, data):
         self.sent.append(bytes(data))
@@ -63,7 +68,7 @@ class FakeConnection:
         return self.chunks.pop(0)
 
     def settimeout(self, seconds):
-        pass
+        self.timeouts.append(seconds)
 
     def close(self):
         self.closed = True
@@ -107,10 +112,14 @@ def main():
     out["读一帧：只要弹幕（WebcastChatMessage）的内容，换行和多余的空格收掉，太长的截短；压没压缩都认"] = (
         texts == ["第一条", "第二条 换行"] and plain == ["没压缩的"] and no_ack is None and long_text == ["长" * douyin_chat.MAX_TEXT])
     ack_fields = douyin_chat.fields(ack or b"")
+    concat_gzip = douyin_chat.put(8, gzip.compress(chat("拼接一")) + gzip.compress(chat("拼接二")))
+    truncated_gzip = douyin_chat.put(8, gzip.compress(chat("截断"))[:-4])
     out["要回执的帧：回执带着这一帧的编号、ack 和服务器给的那一段；读不懂的东西当作什么都没有"] = (
         ack_fields == [(2, 77), (7, b"ack"), (8, b"ext-1")]
         and douyin_chat.read_push(b"\xff\xff\xff") == ([], None) and douyin_chat.read_push(b"") == ([], None)
         and douyin_chat.read_push(douyin_chat.put(8, b"\x1f\x8b not gzip")) == ([], None)
+        and douyin_chat.read_push(concat_gzip) == (["拼接一", "拼接二"], None)
+        and douyin_chat.read_push(truncated_gzip) == ([], None)
         and douyin_chat.heartbeat() == bytes.fromhex("3a026862"))
 
     out["发出去的帧带掩码，短的、中等的、长的长度都写对"] = (
@@ -142,6 +151,40 @@ def main():
         and douyin_chat.take_frame(line.sent[1])[1:3] == (10, b"ping!") and _raises(sock.poll) and sock.poll.__self__.buffer is not None)
     sock.close()
 
+    # 契约 抖音 TLS 包装失败释放底层句柄且握手前设超时
+    raw_tls = FakeConnection([])
+
+    class _FailContext:
+        def wrap_socket(self, raw, server_hostname=None):
+            raise OSError("tls handshake failed")
+
+    orig_create_conn, orig_ssl_ctx = socket.create_connection, ssl.create_default_context
+    socket.create_connection = lambda addr, timeout=None: raw_tls
+    ssl.create_default_context = lambda: _FailContext()
+    try:
+        tls_failed = _raises(lambda: douyin_chat.Socket("wss://example.invalid/push/", {}, timeout=7))
+    finally:
+        socket.create_connection, ssl.create_default_context = orig_create_conn, orig_ssl_ctx
+    hs_conn = FakeConnection([hello])
+    hs_sock = douyin_chat.Socket("wss://example.invalid/push/", {}, timeout=7, connect=lambda host, port: hs_conn)
+    hs_sock.close()
+    out["抖音 Socket：TLS 包装失败时关闭原始套接字句柄，且握手前调用 settimeout(timeout)"] = (
+        tls_failed and raw_tls.closed and hs_conn.timeouts == [7])
+
+    # 契约 Twitch 单帧超过自身 1 MiB 上限时拒绝解析且非 443 端口 Host 附带端口
+    tw_oversize = bytes([0x81, 127]) + (twitch_chat.MAX_FRAME + 1).to_bytes(8, "big")
+    tw_conn = FakeConnection([hello, tw_oversize])
+    tw_sock = twitch_chat.Socket("wss://example.invalid:8443/irc", {}, timeout=6, connect=lambda host, port: tw_conn)
+    tw_hs_timeouts = list(tw_conn.timeouts)
+    tw_rejected = False
+    try:
+        tw_sock.poll()
+    except twitch_chat.ChatError:
+        tw_rejected = True
+    tw_sock.close()
+    out["Twitch Socket：单帧超 1 MiB MAX_FRAME 即拒绝解析，且非 443 端口 Host 头附带端口"] = (
+        tw_rejected and tw_hs_timeouts == [6] and b"Host: example.invalid:8443\r\n" in tw_conn.sent[0])
+
     clock = [0.0]
     fake = FakeSocket([[push([chat("甲")], need_ack=True)], [], [push([chat("乙"), chat("丙")])], []])
     feed = douyin_chat.Feed("888", open_socket=lambda url, headers: fake, inner="7300000000000000001", clock=lambda: clock[0])
@@ -165,6 +208,57 @@ def main():
     out["配置里把地址去掉：抖音就没有弹幕；没找到这一场（没开播）也不连"] = (
         off and danmaku.supported("douyin") and _raises(lambda: douyin_chat.Feed("888", open_socket=lambda url, headers: fake, inner="")))
 
+    inert_pad = 20 * 1024 * 1024
+    bomb_raw = chat("oversized-gzip-canary") + douyin_chat.put(99, b"\x00" * inert_pad) + douyin_chat.put(9, 1)
+    bomb_frame = douyin_chat.put(2, 1001) + douyin_chat.put(8, gzip.compress(bomb_raw, compresslevel=9))
+    bomb_conn = FakeConnection([hello + server_frame(bomb_frame)])
+    bomb_feed = douyin_chat.Feed(
+        "888",
+        open_socket=lambda url, headers: douyin_chat.Socket(url, headers, connect=lambda host, port: bomb_conn),
+        inner="7300000000000000001",
+        clock=lambda: 0.0,
+    )
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    try:
+        bomb_batch = next(bomb_feed.texts())
+        _, bomb_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        bomb_feed.close()
+    out["超限 gzip 压缩炸弹：单帧小于 MAX_FRAME 但解压超 MAX_DECOMPRESSED 时拒绝解析且峰值内存受控"] = (
+        len(bomb_frame) < douyin_chat.MAX_FRAME
+        and bomb_batch == []
+        and len(bomb_conn.sent) == 2  # 仅有握手与首条心跳 未回发 ack
+        and bomb_peak < inert_pad // 2)
+
+    gunzip = getattr(live_status, "gunzip_capped", None)
+    gunzip_ok = False
+    if callable(gunzip):
+        gunzip_calls = []
+
+        def _spy_gunzip(data, limit):
+            gunzip_calls.append(limit)
+            return gunzip(data, limit)
+
+        live_status.gunzip_capped = _spy_gunzip
+        try:
+            reused_texts, reused_ack = douyin_chat.read_push(push([chat("复用校验")]))
+        finally:
+            live_status.gunzip_capped = gunzip
+        gunzip_ok = (
+            gunzip(b"", 16) == b""
+            and gunzip(gzip.compress(b"hello"), 16) == b"hello"
+            and gunzip(gzip.compress(b"part1-") + gzip.compress(b"part2"), 16) == b"part1-part2"
+            and gunzip(gzip.compress(b"12345678"), 8) == b"12345678"
+            and _raises_type(lambda: gunzip(gzip.compress(b"123456789"), 8), ValueError)
+            and _raises_type(lambda: gunzip(gzip.compress(b"truncated")[:-4], 64), ValueError)
+            and not hasattr(douyin_chat, "_gunzip_capped")
+            and reused_texts == ["复用校验"]
+            and reused_ack is None
+            and gunzip_calls == [douyin_chat.MAX_DECOMPRESSED])
+    out["公共 gunzip_capped：live_status 暴露有界解压且 douyin_chat 直接复用无重复定义"] = gunzip_ok
+
     # ---- 面板 ----
     folder = tempfile.mkdtemp(prefix="evo-douyin-chat-")
     db = Path(folder) / "evo.db"
@@ -181,6 +275,7 @@ def main():
     esports_data.URL = str(path)
     esports_data.CACHE_PATH.unlink(missing_ok=True)
     client.get("/esports")
+    esports_data.wait_refresh()
     made = []
 
     class FakeFeed:
@@ -231,9 +326,13 @@ def main():
 
 
 def _raises(action):
+    return _raises_type(action, douyin_chat.ChatError)
+
+
+def _raises_type(action, exc_type):
     try:
         action()
-    except douyin_chat.ChatError:
+    except exc_type:
         return True
     return False
 

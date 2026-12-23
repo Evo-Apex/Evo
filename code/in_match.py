@@ -21,9 +21,11 @@
 """
 
 from collections import deque
+from datetime import timedelta
 
 import modes
 from hud import TOP_FIELDS, TOP_LABELS
+from post_match import HUD_STALE_SECONDS
 from storage import name_key
 from weapons import WeaponDetector, WeaponTimer
 
@@ -35,6 +37,19 @@ SAME_MATCH_SECONDS = 180  # 看到自己的界面以后这么久之内又出现�
 # 会截到前半截（2026-11-04 测试员 16:9 的日志："trigger"记成"trigg"，太短的和总结页对不上，队友的传奇就丢了）
 MATE_NAME_DELAY = 2.0
 AFTER_END_SECONDS = 60  # 结算以后这么久之内又看到自己的界面（拿冠军后还能跑几秒），不算新的一局
+FALSE_END_RECOVER_SECONDS = 15  # 伪结算后这么久之内连续看到自己存活界面则撤销误判
+FALSE_END_RECOVER_FRAMES = 3  # 撤销伪结算所需的连续存活帧数
+KNOCK_CONFIRM_FRAMES = 2  # 存活与倒地互切需连续同判帧数 过滤单帧受击红闪
+SHORT_KNOCK_SECONDS = 3.0  # 倒地后不足此秒数即起身按异常短时抖动计数
+KNOCK_FLAP_WINDOW = 180.0  # 统计异常短时倒地抖动的滚动窗口秒数
+KNOCK_FLAP_LIMIT = 3  # 窗口内短时倒地起身达此次数即告警并折叠后续抖动日志
+MATE_INITIAL_PROBES = 10  # 空队友槽位开局维持原采样频率的连续探测次数
+MATE_BACKOFF_STEPS = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)  # 空队友槽位持续未命中后的退避间隔秒数
+BADGE_INITIAL_PROBES = 5  # 模式圆标开局维持 1 秒间隔的连续探测次数
+BADGE_BACKOFF_STEPS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 模式圆标持续未命中后的退避间隔秒数 收敛后每 60 秒低频巡检
+
+
+_NOT_GIVEN = object()  # 未传采集循环同帧结论 与已查无 HUD 的 None 区分
 
 
 class InMatchWatcher:
@@ -68,6 +83,15 @@ class InMatchWatcher:
         self.saw_start = saw_start  # 这一局看到了开局画面（靶场没有开局画面）
         self.started = None  # 这一局第一次看到自己界面的时间
         self.state = None  # 存活 / 倒地 / 成盒
+        self.state_at = None  # 当前状态起始时刻
+        self._pending_state = None  # 待确认切换的存活或倒地目标状态
+        self._pending_frames = 0  # 目标状态已连续命中帧数
+        self._knocks = 0  # 本局倒地次数统计
+        self._short_knocks = 0  # 本局短时倒地起身抖动次数
+        self._revives = 0  # 本局复活次数统计
+        self._short_knock_times = []  # 滚动窗口内短时倒地起身时刻
+        self._knock_muted = False  # 倒地抖动告警后本局折叠后续存活与倒地刷屏
+        self._knock_suppressed = 0  # 告警后被折叠的存活与倒地日志条数
         self.dead_at = None  # 成盒的时间（被复活后清掉）
         self.spectated = {}  # 成盒以后观战的人用的传奇（编号 → 次数）：是队友 = 队友还活着；不是 = 自己是最后一个
         self.votes, self.legend = {}, None
@@ -76,10 +100,14 @@ class InMatchWatcher:
         self.mate_names = [[], []]  # 两名队友的名字那一条（最多 3 块）
         self.mate_seen = [None, None]  # 每个队友位置第一次认出传奇的时间：过了 MATE_NAME_DELAY 秒才裁名字
         self.mate_early = [[], []]  # 那之前裁的（最多 3 块）：没等到就结束了（刚认出队友就退出）才用
+        self.mate_misses = [0, 0]  # 各队友槽位连续未命中次数
+        self.mate_next_at = [None, None]  # 各队友槽位下次允许探测时刻
         self.own_names = []  # 自己的名字那一条
         self.tops = deque(maxlen=self.keep)  # 右上角
         self._hud_replay = None  # 校准后的末帧读数，交局时补齐缺项
         self.badge_checked_at = None
+        self.badge_next_at = None  # 模式圆标下次允许检查时刻
+        self.badge_misses = 0  # 模式圆标连续未命中次数
         self.badge_mode = None
         self.badge_votes = 0
         self.ranked_rp_seen = False
@@ -89,14 +117,17 @@ class InMatchWatcher:
         self.done = False  # 这一局已经结束了
         self.done_at = None
         self.ending = None  # 怎么结束的（见 _END_TEXT）；还没读、没交给 PostMatch 时才有
+        self._recover_frames = 0
 
     @property
     def pending(self):
         return self.started is not None and not self.done
 
-    def update(self, screen, frame, now, *, own_legend=None):
+    def update(self, screen, frame, now, *, own_legend=_NOT_GIVEN):
+        """own_legend：采集循环在同一帧上已经认出来的自己的传奇（live_collect 传；不给就自己认）。"""
         self.saw_game = False
         if screen == "match_start":
+            self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
             # 新的一局：上一局已经交完；或者手上的数据不是这一局的（靶场里的、自己已经成盒、看到自己的界面已经很久）。
             # 刚看到自己的界面、横幅又闪回来（同一局的跳伞阶段）不算
             if self.done or (self.pending and (not self.saw_start or self.dead_at is not None
@@ -111,17 +142,28 @@ class InMatchWatcher:
             self.saw_start = self.active = True
             return
         if screen in END_SCREENS or screen == "lobby":
+            self._recover_frames = 0
             if self.pending:
                 self._end(now, screen)
-            if screen == "lobby":
+            stale_end = (
+                self.done and self.ending is not None and self.done_at is not None
+                and (now - self.done_at).total_seconds() > HUD_STALE_SECONDS
+            )
+            if screen == "lobby" or stale_end:
                 self._hand_over(now)
+            if stale_end and screen != "lobby":
+                # 此处有意为之 仅在旧局超窗交接后推进 done_at 避免新局结算页期间偶发误认 HUD 立即触发 finish
+                self.done_at = now
             self.active = False
             return
         if screen is not None:
+            self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
             return
         self.checks += 1
-        own = own_legend or self.hud.own_legend(frame)
+        # 此处有意为之 复用采集循环同帧结果避免双查 始终保持全量 min_margin 比对
+        own = self.hud.own_legend(frame) if own_legend is _NOT_GIVEN else own_legend
         if own is None:
+            self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
             if self.pending and self.hud.spectating(frame):
                 self.saw_game = True
                 if self.dead_at is None:
@@ -135,34 +177,96 @@ class InMatchWatcher:
             return
         self.saw_game = True
         if self.done:  # 结算之后又看到了自己的界面：过了一会儿才算新的一局（没认出开局画面）
-            if (now - self.done_at).total_seconds() <= AFTER_END_SECONDS:
-                return
-            self._hand_over(now)
-            # 上一局到这里彻底结束：马上存下，不等回大厅、下一局开局画面（打完直接进下一局时这两个可能都没认出，以前要等到
-            # 这一局也打完才存，中间电脑重启、Evo 被关就丢了：2026-12-05 群友日志，见 docs/对局全流程图.md 第 6 步）
-            self.post.finish()
-            if self.before_next_match is not None:
-                self.before_next_match()
-            self._reset(saw_start=False)
-            self.post.on_legend(None, now)
+            elapsed = (now - self.done_at).total_seconds()
+            if elapsed <= AFTER_END_SECONDS:
+                can_recover = (
+                    self.ending in ("squad_out", "eliminated")
+                    and elapsed <= FALSE_END_RECOVER_SECONDS
+                    and getattr(self.post, "match_id", None) is None
+                    and getattr(self.post, "xp", None) is None
+                    and getattr(self.post, "champion", None) is None
+                )
+                if can_recover:
+                    self._recover_frames += 1
+                    if self._recover_frames >= FALSE_END_RECOVER_FRAMES:
+                        prev_ending, prev_done_at = self.ending, self.done_at
+                        self.done, self.done_at, self.ending = False, None, None
+                        self._recover_frames = 0
+                        self.active = True
+                        if (getattr(self.post, "hud_end", None) is not None
+                                and getattr(self.post, "match_id", None) is None):
+                            self.post.hud_end = None
+                        elim = getattr(self.post, "elim", None)
+                        if (prev_ending == "eliminated" and elim is not None and prev_done_at is not None
+                                and prev_done_at - timedelta(seconds=2) <= elim[2] <= now):
+                            self.post.elim = None
+                        self.log(f"[{now:%H:%M:%S}] 对局中：连续看到自己界面，撤销误判的对局结束，恢复记录")
+                    else:
+                        return
+                else:
+                    self._recover_frames = 0
+                    return
+            else:
+                self._recover_frames = 0
+                self._hand_over(now)
+                # 上一局到这里彻底结束：马上存下，不等回大厅、下一局开局画面（打完直接进下一局时这两个可能都没认出，以前要等到
+                # 这一局也打完才存，中间电脑重启、Evo 被关就丢了：2026-12-05 群友日志，见 docs/对局全流程图.md 第 6 步）
+                self.post.finish()
+                if self.before_next_match is not None:
+                    self.before_next_match()
+                self._reset(saw_start=False)
+                self.post.on_legend(None, now)
         if self.started is None:
             self.started = now
             self.log(f"[{now:%H:%M:%S}] 对局中：看到自己的界面，开始记录右上角")
         self.active = True
+        checked_weapon = self.hud.knocked(frame)
+        if checked_weapon:
+            target = STATE_ALIVE if self.weapons.holding(frame) else STATE_KNOCKED
+        else:
+            target = STATE_ALIVE
         if self.dead_at is not None:
             self.dead_at, self.spectated = None, {}
-            self.log(f"[{now:%H:%M:%S}] 对局中：被复活了，继续记录")
-        self._set_state(STATE_KNOCKED if self.hud.knocked(frame) else STATE_ALIVE, now)
+            self._pending_state, self._pending_frames = None, 0
+            self._revives += 1
+            if target == STATE_KNOCKED:
+                self._knocks += 1
+            self.state, self.state_at = target, now
+            self.log(f"[{now:%H:%M:%S}] 对局中：成盒 → {target}（被复活了，继续记录）")
+        elif self.state in (STATE_ALIVE, STATE_KNOCKED) and target != self.state:
+            # 此处有意为之 仅对存活与倒地互切要求连续帧确认 首帧立判且成盒复活不延迟
+            if self._pending_state == target:
+                self._pending_frames += 1
+            else:
+                self._pending_state, self._pending_frames = target, 1
+            if self._pending_frames >= KNOCK_CONFIRM_FRAMES:
+                self._pending_state, self._pending_frames = None, 0
+                self._set_state(target, now)
+        else:
+            self._pending_state, self._pending_frames = None, 0
+            self._set_state(target, now)
         if self.state == STATE_ALIVE:  # 倒地时拿不了武器
-            self.weapons.update(frame, now)
+            self.weapons.update(frame, now, checked=checked_weapon)
         self._vote_own(own, now)
         self._vote_mates(frame, now)
-        if self.badge_votes < self.VOTES and (self.badge_checked_at is None
-                                             or (now - self.badge_checked_at).total_seconds() >= 1):
+        if self.badge_votes < self.VOTES and (self.badge_next_at is None or now >= self.badge_next_at):
             self.badge_checked_at = now
             mode = self.hud.mode_badge(frame)
-            self.badge_votes = self.badge_votes + 1 if mode is not None and mode == self.badge_mode else int(mode is not None)
-            self.badge_mode = mode
+            if mode is None:
+                self.badge_votes = 0
+                self.badge_mode = None
+                self.badge_misses += 1
+                if self.badge_misses < BADGE_INITIAL_PROBES:
+                    delay = 1.0
+                else:
+                    step = min(self.badge_misses - BADGE_INITIAL_PROBES, len(BADGE_BACKOFF_STEPS) - 1)
+                    delay = BADGE_BACKOFF_STEPS[step]
+                self.badge_next_at = now + timedelta(seconds=delay)
+            else:
+                self.badge_votes = self.badge_votes + 1 if mode == self.badge_mode else 1
+                self.badge_mode = mode
+                self.badge_misses = 0
+                self.badge_next_at = now + timedelta(seconds=1.0)
         if self.post.player_name is None and len(self.own_names) < self.max_names:
             self.own_names.append(self.hud.own_name_snip(frame, self.name_place["roi"], self.name_place.get("anchor")))
         snip = self.hud.top_snip(frame)
@@ -180,9 +284,32 @@ class InMatchWatcher:
 
     def _set_state(self, state, now):
         if state != self.state:
-            if self.state is not None or state != STATE_ALIVE:
-                self.log(f"[{now:%H:%M:%S}] 对局中：{self.state or '开始'} → {state}")
-            self.state = state
+            prev = self.state
+            dur = max(0.0, (now - self.state_at).total_seconds()) if prev == STATE_KNOCKED and self.state_at is not None else None
+            if state == STATE_KNOCKED:
+                self._knocks += 1
+            short_flap = prev == STATE_KNOCKED and state == STATE_ALIVE and dur is not None and dur < SHORT_KNOCK_SECONDS
+            if short_flap:
+                self._short_knocks += 1
+                self._short_knock_times = [t for t in self._short_knock_times
+                                           if (now - t).total_seconds() <= KNOCK_FLAP_WINDOW]
+                self._short_knock_times.append(now)
+            if prev is not None or state != STATE_ALIVE:
+                knock_toggle = {prev, state} == {STATE_ALIVE, STATE_KNOCKED}
+                # 此处有意为之 正常倒地全程保留时间戳与持续秒数 仅在窗口内反复短时抖动触发告警后折叠后续刷屏
+                if knock_toggle and self._knock_muted:
+                    self._knock_suppressed += 1
+                else:
+                    extra = ""
+                    if dur is not None:
+                        extra = f"（持续 {dur:.1f} 秒）" if dur < 10 else f"（持续 {dur:.0f} 秒）"
+                    self.log(f"[{now:%H:%M:%S}] 对局中：{prev or '开始'} → {state}{extra}")
+                    if short_flap and len(self._short_knock_times) >= KNOCK_FLAP_LIMIT:
+                        self._knock_muted = True
+                        self.log(f"[{now:%H:%M:%S}] ⚠ 对局中：倒地判定异常抖动（{KNOCK_FLAP_WINDOW / 60:.0f} 分钟内 "
+                                 f"{len(self._short_knock_times)} 次不足 {SHORT_KNOCK_SECONDS:g} 秒的倒地/起身，"
+                                 "多为左下角偏红误判，本局后续存活↔倒地改为局末汇总）")
+            self.state, self.state_at = state, now
 
     def _vote_own(self, key, now):
         if self.legend is not None:
@@ -192,12 +319,24 @@ class InMatchWatcher:
             self.legend = key
             self.post.on_legend(self.hud.legends.name(key), now)
 
+    def _mate_done(self, slot):
+        return self.mates[slot] is not None and len(self.mate_names[slot]) >= 3
+
     def _vote_mates(self, frame, now):
-        if all(m is not None for m in self.mates) and all(len(n) >= 3 for n in self.mate_names):
+        due = [slot for slot in range(len(self.mates))
+               if not self._mate_done(slot) and (self.mate_next_at[slot] is None or now >= self.mate_next_at[slot])]
+        if not due:
             return
-        for slot, key in enumerate(self.hud.mate_legends(frame)):
+        for slot in due:
+            key = self.hud.mate_legend(frame, slot)
             if key is None:
+                self.mate_misses[slot] += 1
+                if self.mate_misses[slot] >= MATE_INITIAL_PROBES:
+                    step = min(self.mate_misses[slot] - MATE_INITIAL_PROBES, len(MATE_BACKOFF_STEPS) - 1)
+                    self.mate_next_at[slot] = now + timedelta(seconds=MATE_BACKOFF_STEPS[step])
                 continue
+            self.mate_misses[slot] = 0
+            self.mate_next_at[slot] = None
             self.mate_seen[slot] = self.mate_seen[slot] or now
             later = (now - self.mate_seen[slot]).total_seconds() >= MATE_NAME_DELAY
             snips = self.mate_names[slot] if later else self.mate_early[slot]
@@ -218,6 +357,9 @@ class InMatchWatcher:
         if self.dead_at is not None:
             self.dead_at = None
             self.spectated.clear()
+        self._pending_state, self._pending_frames = None, 0
+        if self.state != STATE_ALIVE:
+            self.state_at = now
         self.state = STATE_ALIVE
 
     def replay_hud_frame(self, frame, *, field_rois):
@@ -328,11 +470,25 @@ class InMatchWatcher:
         top = "，".join(f"{TOP_LABELS[k]} {'-' if values[k] is None else values[k]}" for k in TOP_FIELDS)
         mate_text = "、".join(f"{m['name'] or '名字没读到'}（{m['legend'] or '传奇认不出'}）" for m in mates) or "没认出"
         weapons = self.weapons.result()
-        self.log(f"[{now:%H:%M:%S}] 对局中的数据（{ended:%H:%M:%S} 结束，{_END_TEXT.get(end, end)}）：右上角最后读到 {top}；"
-                 f"自己最后是{self.state or '-'}；队友 {mate_text}；武器 {self._weapon_text(weapons)}")
+        stat_bits = []
+        if self._knocks:
+            stat_bits.append(f"倒地 {self._knocks} 次")
+        if self._short_knocks:
+            stat_bits.append(f"其中 <{SHORT_KNOCK_SECONDS:g}s 抖动 {self._short_knocks} 次")
+        if self._revives:
+            stat_bits.append(f"复活 {self._revives} 次")
+        if self._knock_suppressed:
+            stat_bits.append(f"折叠抖动日志 {self._knock_suppressed} 条")
+        state_extra = f"（{'、'.join(stat_bits)}）" if stat_bits else ""
+        summary_lines = [
+            f"[{now:%H:%M:%S}] 对局中的数据（{ended:%H:%M:%S} 结束，{_END_TEXT.get(end, end)}）："
+            f"右上角最后读到 {top}｜自己最后是{self.state or '-'}{state_extra}｜"
+            f"队友 {mate_text}｜武器 {self._weapon_text(weapons)}"
+        ]
         if last_one:
             watched = "、".join(self.hud.legends.name(k) for k in self.spectated)
-            self.log(f"           成盒以后观战的是 {watched}，不是队友：自己是小队最后一个被淘汰的，右上角最后的名次、RP 就是最终的")
+            summary_lines.append(f"           成盒以后观战的是 {watched}，不是队友：自己是小队最后一个被淘汰的，右上角最后的名次、RP 就是最终的")
+        self.log("\n".join(summary_lines))
         hud_modes = set()
         if self.badge_votes >= self.VOTES:
             hud_modes.add(self.badge_mode)

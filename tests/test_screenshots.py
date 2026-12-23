@@ -472,6 +472,100 @@ def gone_checks():
             "截图删不掉（PermissionError）：文件留着，数据库里的截图位置也留着": retained}
 
 
+def delete_contract_checks():
+    """单次扫描目录 预过滤路径解析与缺失/删不掉边界契约检查"""
+    tmp = Path(tempfile.mkdtemp(prefix="evo-delete-contract-", dir=storage.DB_PATH.parent.parent))
+    conn = storage.connect(tmp / "contract.db")
+    locked = None
+    try:
+        run_dir = CAPTURES_DIR / "live" / "20261220_180000"
+        (run_dir / "xp").mkdir(parents=True, exist_ok=True)
+        (run_dir / "summary").mkdir(parents=True, exist_ok=True)
+        normal = run_dir / "xp" / "xp_180001_leave.png"
+        normal.write_bytes(b"x" * 256)
+        summary = image(run_dir / "summary" / "01_180005.png", 7)
+        review = run_dir / "xp" / "xp_180009_leave.png"
+        review.write_bytes(b"y" * 256)
+
+        conn.executemany(
+            "INSERT INTO matches (ended_at, evidence_path) VALUES (?, ?)",
+            [("2025-01-01 00:00:00", f"captures\\live\\202501{i % 28 + 1:02d}_000000\\summary\\{i:05d}.jpg")
+             for i in range(2000)],
+        )
+        conn.commit()
+        normal_id = storage.insert_match(conn, {"ended_at": "2026-12-20 18:00:01",
+                                                "evidence_path": data_relative(normal)})
+        summary_id = storage.insert_match(conn, {"ended_at": "2026-12-20 18:00:05",
+                                                 "evidence_path": data_relative(summary)})
+        review_id = storage.insert_match(conn, {"ended_at": "2026-12-20 18:00:09", "needs_review": 1,
+                                                "review_note": "名次：没读到",
+                                                "evidence_path": data_relative(review)})
+
+        real_resolve, real_rglob = Path.resolve, Path.rglob
+        counts = {"resolve": 0, "rglob": 0}
+
+        def count_resolve(self, *args, **kwargs):
+            counts["resolve"] += 1
+            return real_resolve(self, *args, **kwargs)
+
+        def count_rglob(self, *args, **kwargs):
+            counts["rglob"] += 1
+            return real_rglob(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", count_resolve), mock.patch.object(Path, "rglob", count_rglob):
+            res = screenshots.tidy(conn, run_dir)
+
+        perf_ok = (
+            res.deleted == 1 and res.converted == 1
+            and counts["resolve"] <= 30 and counts["rglob"] == 1
+            and not normal.exists() and storage.get_match(conn, normal_id)["evidence_path"] is None
+            and not summary.exists() and summary.with_suffix(".jpg").is_file()
+            and storage.get_match(conn, summary_id)["evidence_path"] == data_relative(summary.with_suffix(".jpg"))
+            and review.exists() and storage.get_match(conn, review_id)["evidence_path"] == data_relative(review)
+        )
+
+        bound_dir = CAPTURES_DIR / "live" / "20261220_190000"
+        (bound_dir / "xp").mkdir(parents=True, exist_ok=True)
+        (bound_dir / "hud").mkdir(parents=True, exist_ok=True)
+        missing = bound_dir / "xp" / "xp_190001_missing.png"
+        missing.unlink(missing_ok=True)
+        locked = bound_dir / "hud" / "hud_190002_locked.png"
+        locked.write_bytes(b"z" * 128)
+        hist_path = "captures\\live\\20250201_000000\\xp\\xp_hist.png"
+
+        missing_id = storage.insert_match(conn, {"ended_at": "2026-12-20 19:00:01",
+                                                 "evidence_path": data_relative(missing)})
+        locked_id = storage.insert_match(conn, {"ended_at": "2026-12-20 19:00:02",
+                                                "evidence_path": data_relative(locked)})
+        hist_id = storage.insert_match(conn, {"ended_at": "2025-02-01 00:00:00",
+                                              "evidence_path": hist_path})
+
+        real_unlink = Path.unlink
+
+        def fail_locked(self, missing_ok=False):
+            if self == locked:
+                raise OSError("locked by another process")
+            return real_unlink(self, missing_ok=missing_ok)
+
+        with mock.patch.object(Path, "unlink", fail_locked):
+            screenshots.tidy(conn, bound_dir)
+
+        boundary_ok = (
+            storage.get_match(conn, missing_id)["evidence_path"] is None
+            and locked.exists()
+            and storage.get_match(conn, locked_id)["evidence_path"] == data_relative(locked)
+            and storage.get_match(conn, hist_id)["evidence_path"] == hist_path
+        )
+    finally:
+        conn.close()
+        if locked is not None:
+            locked.unlink(missing_ok=True)
+    return {
+        "单局清理只扫一次目录并按文件名预过滤：2000 条历史战绩下 resolve 与 rglob 不随历史量膨胀": perf_ok,
+        "缺失文件仍清空位置 删除失败保留位置 其他历史目录记录不受影响": boundary_ok,
+    }
+
+
 def main():
     print("截图留不留")
     checks = jpg_checks()
@@ -481,6 +575,7 @@ def main():
     checks.update(organize_checks())
     checks.update(rule_checks())
     checks.update(gone_checks())
+    checks.update(delete_contract_checks())
     try:
         folder = shot(NIGHT + "/01_213331.png").parent
     except MissingShots as e:
@@ -513,7 +608,7 @@ def main():
             if r["evidence_path"] and screenshots.is_summary(r["evidence_path"]) else
             (r["needs_review"] or r["evidence_path"] is None) for r in rows)
         and sum(1 for r in rows if r["evidence_path"] and r["evidence_path"].endswith(".jpg")) == len(summaries),
-        "第 1 局名次先没读到、经验值页补上后取消待确认：总结页截图转成 JPG 留着": "名次：没读到" in log[at + 1]
+        "第 1 局名次先没读到、经验值页补上后取消待确认：总结页截图转成 JPG 留着": "名次：没读到" in log[at]
         and rows[0]["needs_review"] == 0 and first not in left and jpg_name(first) in left
         and rows[0]["evidence_path"].endswith(jpg_name(first)),
         "日志里写了识别完删了几张、转了几张": any("总结页截图" in line and "转成 JPG" in line for line in log),

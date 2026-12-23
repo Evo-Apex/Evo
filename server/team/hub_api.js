@@ -1,6 +1,7 @@
 // Signed JSON API for external hub integration (/api/hub/*).
 // Stateless HMAC-SHA256 request authentication with timestamp, nonce replay protection, and scoped actor model.
 
+import { readCappedBytes } from "../relay/body.js";
 import { Refuse } from "./auth.js";
 import {
   addEvent, addPlayer, deleteEvent, deletePlayer, events, forgetRooms, importEventRows, importPlayerRows,
@@ -8,7 +9,7 @@ import {
   saveRooms, teamsOf,
 } from "./data.js";
 import { PLATFORMS, importEvents, importPlayers } from "./esports.js";
-import { VIEWS as FEEDBACK_VIEWS, deleteFeedback, feedbackCounts, feedbackList, feedbackPost, hideFeedback, logExpired, logFile as feedbackLog, saveFeedback } from "./feedback.js";
+import { FEEDBACK_SORTS, VIEWS as FEEDBACK_VIEWS, batchUpdateFeedback, deleteFeedback, feedbackByLogCode, feedbackCounts, feedbackList, feedbackPost, hideFeedback, logExpired, logFile as feedbackLog, normalizeLogCode, rawLogFile, rawLogMeta, saveFeedback } from "./feedback.js";
 import { LOGO_FILE, autoMatches, library, libraryKey, pickLogo, pickMany, removeLogo, search, suggest, teamLogos, uploadLogo } from "./logos.js";
 import { addFromLiquipedia, eventEntries, fillCandidates, fillStreams, teamEntries } from "./lpimport.js";
 import {
@@ -219,9 +220,9 @@ async function verifyRequest(request, env, url, now, ctx = null) {
   }
 
   const rawBody = request.method === "GET" || request.method === "HEAD"
-    ? new ArrayBuffer(0)
-    : await request.arrayBuffer();
-  if (rawBody.byteLength > MAX_BODY_BYTES) {
+    ? new Uint8Array(0)
+    : await readCappedBytes(request, MAX_BODY_BYTES);
+  if (rawBody === null) {
     throw new Refuse("提交的内容太长了");
   }
 
@@ -293,9 +294,9 @@ function decodeParam(raw) {
   }
 }
 
-function paginate(rows, url, defaultSize = 50) {
+function paginate(rows, url, defaultSize = 50, maxSize = 200) {
   const page = Math.max(1, Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1);
-  const size = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get("page_size") ?? String(defaultSize), 10) || defaultSize));
+  const size = Math.min(maxSize, Math.max(1, Number.parseInt(url.searchParams.get("page_size") ?? String(defaultSize), 10) || defaultSize));
   const total = rows.length;
   const items = rows.slice((page - 1) * size, page * size);
   return { items, page, total };
@@ -440,9 +441,17 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
       const view = Object.hasOwn(FEEDBACK_VIEWS, v) ? v : "open";
       const kind = url.searchParams.get("kind") ?? "";
       const q = (url.searchParams.get("q") ?? "").slice(0, 40);
-      const [rows, counts] = await Promise.all([feedbackList(env, { view, kind, q }), feedbackCounts(env)]);
+      const sort = url.searchParams.get("sort") ?? "";
+      const dir = url.searchParams.get("dir") ?? "";
+      if ((sort !== "" && !FEEDBACK_SORTS.has(sort)) || (dir !== "" && dir !== "asc" && dir !== "desc")) {
+        return json({ ok: false, error: "invalid_sort" }, 400);
+      }
       const canLog = hasScope(actor, "feedback:log");
-      const paged = paginate(rows, url);
+      const [rows, counts] = await Promise.all([
+        feedbackList(env, { view, kind, q, allowLogCode: canLog, sort, dir }),
+        feedbackCounts(env),
+      ]);
+      const paged = paginate(rows, url, 50, 500);
       return json({
         ok: true,
         items: paged.items.map((item) => ({
@@ -450,6 +459,9 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
           has_log: Boolean(item.log_code),
           log_expired: item.log_code ? logExpired(item, now) : false,
           log_code: canLog ? (item.log_code ?? null) : null,
+          has_contact: Boolean(item.contact),
+          contact: canLog ? (item.contact ?? null) : null,
+          author: canLog ? (item.author ?? null) : null,
         })),
         counts,
         views: FEEDBACK_VIEWS,
@@ -459,6 +471,15 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
         can_log: canLog,
       });
     }
+    if (path === "/api/hub/feedback/batch" && method === "POST") {
+      const denied = requireAnyScope(actor, ["feedback:write"]);
+      if (denied) return denied;
+      if (rawBody.byteLength > 32 * 1024) {
+        throw new Refuse("批量请求体不能超过 32KB");
+      }
+      const result = await batchUpdateFeedback(env, me, body(), now);
+      return json(result);
+    }
     const fbMatch = path.match(/^\/api\/hub\/feedback\/(\d{1,9})\/(save|hide|delete|log)$/);
     if (fbMatch) {
       const n = Number(fbMatch[1]);
@@ -466,7 +487,7 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
       if (action === "log" && method === "GET") {
         const denied = requireAnyScope(actor, ["feedback:log"]);
         if (denied) return denied;
-        const file = await feedbackLog(env, n);
+        const file = await feedbackLog(env, n, now);
         if (!file) return json({ ok: false, error: "not_found" }, 404);
         return new Response(file.object.body, {
           headers: {
@@ -500,6 +521,30 @@ export async function hubApi(request, env, url, now = Date.now(), ctx = null) {
         return json({ ok: true });
       }
       return json({ ok: false, error: "not_found" }, 404);
+    }
+    const logMatch = path.match(/^\/api\/hub\/logs\/([^/]+)$/);
+    if (logMatch && method === "GET") {
+      const denied = requireAnyScope(actor, ["feedback:log"]);
+      if (denied) return denied;
+      const code = normalizeLogCode(decodeParam(logMatch[1]));
+      if (!code) return json({ ok: false, error: "invalid_log_code" }, 400);
+      if (url.searchParams.get("meta") === "1") {
+        const meta = await rawLogMeta(env, code, now);
+        if (!meta) return json({ ok: false, error: "not_found" }, 404);
+        // 此处有意为之 仅具备反馈读取或编辑权限时返回关联反馈摘要 避免仅有日志权限者越权读取隐藏反馈标题
+        const canReadFb = hasAnyScope(actor, ["feedback:read", "feedback:write"]);
+        const feedback = canReadFb ? await feedbackByLogCode(env, code) : null;
+        return json({ ok: true, ...meta, feedback: feedback || null });
+      }
+      const file = await rawLogFile(env, code, now);
+      if (!file) return json({ ok: false, error: "not_found" }, 404);
+      return new Response(file.object.body, {
+        headers: {
+          ...SEC_HEADERS,
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="log_${file.code}.zip"`,
+        },
+      });
     }
 
     // 3. Presets & Tips

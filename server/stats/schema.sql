@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS summary (
 );
 
 -- 全体玩家汇总的中间结果（2026-11-19 改成按天增量算，见 worker.js 的"全体玩家的汇总"）。都由 worker.js 从 matches 算出来。
--- 要从头重建：把 summary 表里 v1_days 那一行删掉，下一个小时的定时任务清空这两张表、从头建（只清空这两张表不行）
+-- 要从头重建：把 summary 表里 v1_days 那一行删掉，下一个小时的定时任务清空这三张表、从头建（只清空这三张表不行）
 -- 每名玩家每天一行：那天他每一局里汇总用得到的几项（JSON {对局编号 k: [...]}，见 worker.js 的 snapshot）
 CREATE TABLE IF NOT EXISTS summary_pairs (
   day TEXT NOT NULL,  -- 对局的日期（没有日期的局是 ''）
@@ -122,8 +122,16 @@ CREATE TABLE IF NOT EXISTS summary_pairs (
   games TEXT NOT NULL,
   PRIMARY KEY (day, id)
 );
--- 每天一行：那天全体的部分和（JSON，见 worker.js 的 pairParts）
+-- 每天一行：那天全体的部分和（JSON {g: ...}，见 worker.js 的 pairParts；一天最多约 20 万个字符）
 CREATE TABLE IF NOT EXISTS summary_days (
   day TEXT PRIMARY KEY,
   body TEXT NOT NULL
+);
+-- 每名玩家每天一行：那天他自己的和、英雄池、排位的段位（JSON {p, t}，见 worker.js 的 peopleRow）。2026-12-21 从 summary_days 拆出来：
+-- 原来都在那一天的一行里，随人数涨，12 月一天约 120 万个字符，一天活跃到约 8000 人就超过 D1 一行最多 2 MB
+CREATE TABLE IF NOT EXISTS summary_people (
+  day TEXT NOT NULL,  -- 对局的日期（没有日期的局是 ''）
+  id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (day, id)
 );

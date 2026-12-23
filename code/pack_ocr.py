@@ -35,6 +35,9 @@ class Screen:
     heirloom: bool = False
     remaining: int | None = None
     single_label: str | None = None
+    icon_pack_type: str | None = None
+    icon_pity: bool | None = None
+    icon_ambiguous: bool = False
 
 
 @dataclass(frozen=True)

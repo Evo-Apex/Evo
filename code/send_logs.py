@@ -5,7 +5,8 @@
 - 只存到本地（「导出日志文件」，/settings/save-logs，2026-12-10 用户要的）：同一个 build_zip 打包，存到桌面、
   在资源管理器里选中，不上传；文件名 EVOLogs-日期.zip（本地日期，纯 ASCII），同一天再导出是 -2、-3…，不覆盖。
 - 发什么（压缩包，build_zip）：
-  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，照原样（玩家和队友的游戏名、ID 照原样发，弹窗里写明），
+  - evo_logs/：logs\\evo.log、logs\\packs.log 和两者的轮换备份，按写入顺序从新到旧排列（保留游戏名和 ID）；
+    试录结果摘要写在 evo.log 里，一并带上，
     只把路径里的 Windows 用户名换成 ***（C:\\Users\\张三\\… → C:\\Users\\***\\…）
   - info.txt / info.json：Evo 版本、Windows 版本、显示器、显卡、Apex 视频设置里的分辨率、兼容性设置、
     Evo 设置里和识别、录像、更新有关的几项（SETTING_KEYS，Mirror酱 的 CDK、匿名编号、设备编号这些不带；
@@ -23,7 +24,6 @@
         python code/send_logs.py --send     → 真的发出去（EVO_STATS_URL 可以换成本机的测试服务器）
 """
 
-import ctypes
 import hashlib
 import io
 import json
@@ -37,16 +37,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 import zipfile
-from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
 import evo_usage
+import log_export
 import net_route
 import storage
 import telemetry
+import win_folders
 from paths import DATA_DIR, FROZEN, LOG_DIR
 
 log = logging.getLogger("evo")
@@ -237,6 +237,8 @@ def render_info(info, files, obs_files=()):
         lines.append(f"  Windows 图形设置：{evo['Windows 图形设置']}")
     lines += [f"  {k} = {json.dumps(v, ensure_ascii=False)}" for k, v in evo["设置"].items()]
     lines.append("  日志：" + ("、".join(f"{name}（{size // 1024} KB）" for name, size in files) or "一个都没有"))
+    if files:
+        lines.append("  每份 Evo 日志从新到旧排列，异常栈按原顺序保留。更早的记录见 .1、.2 等备份。")
     lines.append("  内置 OBS 的日志：" + ("、".join(f"{name}（{size // 1024} KB）" for name, size in obs_files)
                                       or "没有（没开过录像，或者录制策略不是 Evo）"))
     usage = info.get("对局中 Evo 的占用")
@@ -285,9 +287,12 @@ def _write_zip(logs, info, note, obs_logs=()):
                 except OSError:
                     continue
                 name = path.name if folder else f"obs_{path.parent.name}/{path.name}"  # obs_logs/、obs_crashes/
-                zf.writestr(f"{folder}/{name}" if folder else name,
-                            mask_user(raw.decode("utf-8", errors="replace")).encode("utf-8"))
-                into.append((name, len(raw)))
+                text = mask_user(raw.decode("utf-8", errors="replace"))
+                if folder == "evo_logs":
+                    text = log_export.newest_first(text)
+                payload = text.encode("utf-8")
+                zf.writestr(f"{folder}/{name}" if folder else name, payload)
+                into.append((name, len(payload)))
         zf.writestr("info.json", json.dumps(info, ensure_ascii=False, indent=2))
         zf.writestr("info.txt", "\ufeff" + render_info(info, files, obs_files))
         if note:
@@ -343,20 +348,9 @@ def upload(data, url=None, timeout=TIMEOUT):
 
 def desktop_dir():
     """桌面文件夹（用户可能挪过位置、或者在 OneDrive 里，所以问系统）；问不到用 用户文件夹\\Desktop，再不行用用户文件夹。"""
-    try:
-        guid = uuid.UUID("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")  # FOLDERID_Desktop
-        buf = (ctypes.c_ubyte * 16).from_buffer_copy(guid.bytes_le)
-        path = ctypes.c_wchar_p()
-        shell32 = ctypes.WinDLL("shell32")
-        shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
-                                                 ctypes.POINTER(ctypes.c_wchar_p)]
-        if shell32.SHGetKnownFolderPath(ctypes.byref(buf), 0, None, ctypes.byref(path)) == 0:
-            found = Path(path.value)
-            ctypes.WinDLL("ole32").CoTaskMemFree(path)
-            if found.is_dir():
-                return found
-    except (OSError, AttributeError, ValueError):
-        pass
+    found = win_folders.known_folder(win_folders.FOLDERID_DESKTOP, must_exist=True)
+    if found is not None:
+        return found
     fallback = Path.home() / "Desktop"
     return fallback if fallback.is_dir() else Path.home()
 

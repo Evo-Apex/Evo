@@ -13,6 +13,7 @@
 
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,7 +31,10 @@ NO_LOG_SECONDS = 180  # 日志里找不到这一局开局时：从最后一次�
 BEFORE_MATCH_SECONDS = 60  # 找到开局、找不到开局前的大厅时：开局前这么多秒算这一局
 LOBBY_EVERY = 10  # 对局之间的大厅每隔这么多秒留一张
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-LOG_EVENT = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[\d\d:\d\d:\d\d\] (进入大厅|大厅：|进入开局画面|对局中：)")
+LOG_EVENT = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (?:\[(?:DEBUG|INFO|WARN|WARNING|ERROR|CRITICAL)\] )?\[\d\d:\d\d:\d\d\] "
+    r"(进入大厅|大厅：|进入开局画面|对局中：)"
+)
 FRAME_TIME = re.compile(r"^(?:\d+_)?(\d{2})(\d{2})(\d{2})_")  # frames/0001_213005_…、full/213005_…
 
 
@@ -68,7 +72,7 @@ def evo_matches(path, start, end):
     if path is None:
         return []
     out = []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         has_readings = "readings" in _tables(conn)
         for row in conn.execute("SELECT * FROM matches ORDER BY match_id"):
             match = dict(row)
@@ -107,7 +111,7 @@ def lobby_readings(path, start, end):
     """[start, end] 里 Evo 在大厅读到的段位和分数，按时间从早到晚：[{read_at, rank_tier, rank_division, rank_progress, score}]。"""
     if path is None:
         return []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         if "lobby_readings" not in _tables(conn):
             return []
         rows = conn.execute("SELECT read_at, rank_tier, rank_division, rank_progress, score FROM lobby_readings "
@@ -125,7 +129,7 @@ def season_rows(path, start, end):
     """[start, end] 里 Evo 读到的赛季数据（待核对的、核对后保存的），按读到的时间。"""
     if path is None:
         return []
-    with _connect(path) as conn:
+    with closing(_connect(path)) as conn:
         if "season_stats" not in _tables(conn):
             return []
         rows = conn.execute("SELECT * FROM season_stats ORDER BY read_at, stat_id").fetchall()

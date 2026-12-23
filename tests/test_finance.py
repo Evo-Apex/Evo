@@ -27,7 +27,7 @@ import panel_app
 import storage
 
 ROOT = Path(__file__).resolve().parent.parent
-from _bootstrap import add_tools_path, panel_css
+from _bootstrap import add_tools_path, panel_css, track_inflight_waiters
 
 add_tools_path()
 import finance as finance_tool  # noqa: E402  tools/finance.py
@@ -53,9 +53,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     requests = []  # 收到的请求：(路径, 请求头)
     status = 200
     body = b"{}"
+    entered = None
+    release = None
 
     def do_GET(self):  # noqa: N802
         self.requests.append((self.path, dict(self.headers)))
+        if self.entered is not None:
+            self.entered.set()
+        if self.release is not None:
+            self.release.wait(5)
         data = self.body if self.status == 200 else b"not found"
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
@@ -107,6 +113,99 @@ def tool_checks():
     out["工具：表头不对停下"] = "表头" in problems("类型,名称,金额\n收入,a,1\n")
     out["工具：多出一列（备注里的英文逗号没括起来）停下"] = "多了一列" in problems("类型,名称,金额,备注\n收入,a,1,b,c\n")
     table.unlink()
+    return out
+
+
+def r2_publish_checks(base_url):
+    import subprocess
+    import sys
+    import tempfile
+    from unittest import mock
+
+    out = {}
+    import publish  # noqa: E402  按需加载以验证 R2 共享边界函数
+
+    has_helpers = hasattr(publish, "upload_r2_object") and hasattr(publish, "remote_json")
+    if not has_helpers:
+        out["发布工具：upload_r2_object 落盘并传 no-cache 与 content-type，回读不一致抛 Stop"] = False
+        out["发布工具：remote_json 按 ignore_invalid 控制非法 JSON 返回 None 或抛 ValueError"] = False
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="evo-r2-check-", dir=storage.DB_PATH.parent))
+        local = tmp / "sub" / "finance.json"
+        body = b'{"ok": 1}\n'
+        calls = []
+        Handler.status, Handler.body = 200, body
+        with mock.patch.object(publish, "DL", base_url), \
+                mock.patch.object(publish, "wrangler", lambda *args, **_kw: calls.append(args)):
+            publish.upload_r2_object("finance.json", body, local, finance_tool.CONTENT_TYPE)
+            ok_args = (
+                len(calls) == 1
+                and calls[0] == ("r2", "object", "put", f"{publish.BUCKET}/finance.json", "--file", str(local),
+                                 "--remote", "--cache-control", "no-cache", "--content-type", finance_tool.CONTENT_TYPE)
+                and local.read_bytes() == body
+            )
+            Handler.body = b'{"ok": 2}\n'
+            mismatch_stopped = False
+            try:
+                publish.upload_r2_object("finance.json", body, local, finance_tool.CONTENT_TYPE)
+            except Stop as e:
+                mismatch_stopped = "不一样" in str(e)
+            Handler.body = b"not json"
+            ignored = publish.remote_json("finance.json", ignore_invalid=True) is None
+            strict_raised = False
+            try:
+                publish.remote_json("finance.json", ignore_invalid=False)
+            except ValueError:
+                strict_raised = True
+        out["发布工具：upload_r2_object 落盘并传 no-cache 与 content-type，回读不一致抛 Stop"] = ok_args and mismatch_stopped
+        out["发布工具：remote_json 按 ignore_invalid 控制非法 JSON 返回 None 或抛 ValueError"] = ignored and strict_raised
+
+    # 离线模式在独立子进程中执行 确认 --check 与 --out 不加载 tools/publish.py
+    work = Path(tempfile.mkdtemp(prefix="evo-offline-lazy-", dir=storage.DB_PATH.parent))
+    fin_csv = work / "收支.csv"
+    fin_csv.write_text("类型,名称,金额,备注\n支出,域名,38,一年\n", encoding="utf-8-sig")
+    fin_out = work / "finance.json"
+    promo_csv = work / "赞助.csv"
+    promo_csv.write_text(
+        "编号,位置,图片,赞助商,标题,说明,链接,标签,开始,结束,版本,权重\n"
+        "acc_2612,都放,acc.png,某某加速器,Apex 专线,说明,https://example.com/apex,广告,,,,1\n",
+        encoding="utf-8-sig",
+    )
+    import cv2
+    import numpy as np
+    cv2.imwrite(str(work / "acc.png"), np.full((368, 736, 3), 128, np.uint8))
+    promo_out = work / "promo-out"
+    from datetime import datetime
+    today = datetime.now().strftime("%Y-%m-%d")
+    esp_dir = work / "esports"
+    esp_dir.mkdir()
+    (esp_dir / "选手库.csv").write_text("选手,战队,平台,房间号,Liquipedia页面名\nA,TeamA,斗鱼,12345,\n", encoding="utf-8-sig")
+    (esp_dir / "赛程.csv").write_text(
+        f"名称,类型,阶段,开始,结束,队伍\n周赛,联赛,决赛,{today} 19:00,{today} 22:00,TeamA\n",
+        encoding="utf-8-sig",
+    )
+    esp_out = work / "esports.json"
+    probe = (
+        "import sys; sys.path.insert(0, sys.argv[1]); mod = __import__(sys.argv[2]); "
+        "sys.argv = [sys.argv[2] + '.py', *sys.argv[3:]]; rc = mod.main(); "
+        "assert rc == 0, rc; assert 'publish' not in sys.modules, 'publish loaded'"
+    )
+    cases = [
+        ("finance", "--check", "--file", str(fin_csv)),
+        ("finance", "--out", str(fin_out), "--file", str(fin_csv)),
+        ("promo", "--check", "--file", str(promo_csv)),
+        ("promo", "--out", str(promo_out), "--file", str(promo_csv)),
+        ("esports", "--out", str(esp_out), "--dir", str(esp_dir)),
+    ]
+    lazy_ok = True
+    for mod_name, *cli_args in cases:
+        res = subprocess.run(
+            [sys.executable, "-c", probe, str(ROOT / "tools"), mod_name, *cli_args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            lazy_ok = False
+    out["发布工具：finance/promo/esports 离线 --check 与 --out 不加载 publish 模块"] = lazy_ok
     return out
 
 
@@ -203,6 +302,83 @@ def checks():
     out["线上没有这个文件（404）：删掉存着的，卡片标成藏起来（data-finance-missing）"] = (
         "data-finance-missing" in missing and not finance_data.CACHE_PATH.exists() and "¥" not in missing)
 
+    # ---- 并发刷新不持锁、离线读取不阻塞且合并请求 ----
+    Handler.status, Handler.body = 200, json.dumps(GOOD).encode("utf-8")
+    finance_data.get(allowed=True, force=True)
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    lock_free = False
+    offline_done = False
+    offline_box = []
+    results = []
+    threads = []
+    try:
+        leader = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
+        leader.start()
+        threads.append(leader)
+        if entered.wait(5):
+            lock_free = finance_data._lock.acquire(blocking=False)
+            if lock_free:
+                finance_data._lock.release()
+            offline_t = threading.Thread(target=lambda: offline_box.append(finance_data.get(allowed=False)))
+            offline_t.start()
+            offline_t.join(2.0)
+            offline_done = not offline_t.is_alive()
+            threads.append(offline_t)
+            joined = track_inflight_waiters(finance_data._flight.current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: results.append(finance_data.get(allowed=True, force=True)))
+                t.start()
+                threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    tmps = list(finance_data.CACHE_PATH.parent.glob(f"{finance_data.CACHE_PATH.name}*.tmp"))
+    out["网络阻塞期间不持锁且离线读取立即返回本地缓存"] = (
+        lock_free and offline_done and len(offline_box) == 1
+        and offline_box[0]["off"] is True and offline_box[0]["data"] is not None)
+    out["并发刷新合并为单次请求、返回独立副本且无临时文件残留"] = (
+        len(Handler.requests) == 1 and len(results) == 4
+        and all(r["ok"] is True and r["data"] is not None for r in results)
+        and len({id(r) for r in results}) == 4 and not tmps)
+
+    saved_before = finance_data.CACHE_PATH.read_text(encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.status = 500
+    Handler.entered, Handler.release = entered, release
+    err_results = []
+    err_threads = []
+    try:
+        leader = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
+        leader.start()
+        err_threads.append(leader)
+        if entered.wait(5):
+            joined = track_inflight_waiters(finance_data._flight.current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: err_results.append(finance_data.get(allowed=True, force=True)))
+                t.start()
+                err_threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in err_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+        Handler.status = 200
+    saved_after_err = finance_data.CACHE_PATH.read_text(encoding="utf-8")
+    recovered = finance_data.get(allowed=True, force=True)
+    out["并发异常不死锁、保留缓存且后续刷新正常恢复"] = (
+        all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
+        and len(err_results) == 4
+        and all(r["ok"] is False and "500" in (r["error"] or "") and r["data"] is not None for r in err_results)
+        and saved_after_err == saved_before
+        and recovered["ok"] is True and recovered["data"] is not None)
+
     # ---- 设置页 ----
     page = client.get("/settings").get_data(as_text=True)
     section = re.search(r'<section class="card finance-card".*?</section>', page, re.S)
@@ -233,7 +409,8 @@ def main():
     storage.connect(db).close()
     panel_app.app.config["DB"] = str(db)
     try:
-        return report({**checks(), **tool_checks()})
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        return report({**checks(), **tool_checks(), **r2_publish_checks(base_url)})
     finally:
         finance_data.URL = old_url
         server.shutdown()

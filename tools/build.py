@@ -6,8 +6,9 @@
 3. 用 PyInstaller 按 evo.spec 打包（文件夹模式：一个很小的 Evo.exe + _internal 文件夹）
 4. 放入许可证：Evo 自己的 AGPL-3.0 许可证；pystray 的 LGPL 许可证（以及它引用的 GPL 全文）
 5. 放进录像用的精简版 ffmpeg（WITH_FFMPEG；先 python tools/build_ffmpeg.py 编好，在 dist/ffmpeg）：
-   Evo\\ffmpeg\\ 里是 ffmpeg.exe、它的许可证、BUILD.txt（源码地址、怎么编的）。0.7.0 起正式版也带（2026-11-21 用户定的：
-   录像直接做正式版，设置页照旧标"实验"、默认关）；不带时设置页找不到 ffmpeg 就不显示"录像"一栏
+   Evo\\ffmpeg\\ 里是 ffmpeg.exe、它的许可证、BUILD.txt（源码地址、怎么编的）、evo_sources.json（源码指纹）。
+   打包前校验源码指纹（build_ffmpeg.stale）与二进制能力/驱动下限（build_ffmpeg.self_check），过期或缺失即停下。
+   0.7.0 起正式版也带（2026-11-21 用户定的：录像直接做正式版，设置页照旧标"实验"、默认关）；不带时设置页找不到 ffmpeg 就不显示"录像"一栏
 6. 放进录像用的精简版 OBS（2026-11-30 用户定的：录制策略"Evo"用内置 OBS 录，见 docs/录像.md"内置 OBS"；
    先 python tools/obs_lite.py 做好，在 dist/obs）：Evo\\obs\\ 里是精简版 OBS（约 99 MB，压缩以后约 40 MB）。
    不带 obs\\config（开发电脑上测试留下的设置、日志）：玩家电脑上 Evo 每局重写设置、OBS 写日志，这些文件进了压缩包和
@@ -97,9 +98,11 @@ def get_webview2_setup():
         urllib.request.urlretrieve(WEBVIEW2_URL, part)
         part.replace(WEBVIEW2_SETUP)
     # 核对数字签名：必须有效、签名的是微软
-    check = ("$s = Get-AuthenticodeSignature -LiteralPath $env:EVO_SIGNED_FILE; "
+    check = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+             "$s = Get-AuthenticodeSignature -LiteralPath $env:EVO_SIGNED_FILE; "
              "Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject")
     out = subprocess.run(["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace",
                          env={**os.environ, "EVO_SIGNED_FILE": str(WEBVIEW2_SETUP)}, check=True).stdout.splitlines()
     status, subject = (out + ["", ""])[:2]
     if status.strip() != "Valid" or "O=Microsoft Corporation" not in subject:
@@ -123,8 +126,14 @@ def with_ffmpeg():
 
 def add_ffmpeg():
     """放进录像用的精简版 ffmpeg（和它的许可证、BUILD.txt）。"""
-    if not (FFMPEG_BUILD / "ffmpeg.exe").exists():
+    exe = FFMPEG_BUILD / "ffmpeg.exe"
+    if not exe.exists():
         raise SystemExit(f"{APP_VERSION} 要带录像用的 ffmpeg，但 {FFMPEG_BUILD} 里没有：先 python tools/build_ffmpeg.py")
+    import build_ffmpeg  # 和本文件都在 tools 目录里
+    why = build_ffmpeg.stale(FFMPEG_BUILD)
+    if why:
+        raise SystemExit(f"录像用的 ffmpeg 编译脚本改过了、dist/ffmpeg 还是旧的（{why}）：先运行 python tools/build_ffmpeg.py")
+    build_ffmpeg.self_check(exe)
     shutil.copytree(FFMPEG_BUILD, DIST / "ffmpeg")
     with open(DIST / "licenses" / "README.txt", "a", encoding="utf-8") as f:
         f.write(FFMPEG_NOTE)

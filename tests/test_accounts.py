@@ -232,9 +232,12 @@ def switch_checks():
                                                            "display_name": "我的主号"}, follow_redirects=True)
     renamed_page = renamed.get_data(as_text=True)
     main_match = storage.query_matches(conn, names=["Main"])[0][0]["match_id"]
+    # 分享卡按当前游戏账号视图复核 用独立 client 切到主号再取
+    share_client = panel_app.app.test_client()
+    share_client.post("/account", data={"token": token, "account": str(ids["Main"]), "next": "/matches"})
     out["display_name"] = ("账号展示名已改为 我的主号" in renamed_page and
                            'value="我的主号"' in renamed_page and "游戏里的名字：Main" in renamed_page and
-                           "我的主号" in client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
+                           "我的主号" in share_client.get(f"/share/match/{main_match}.svg").get_data(as_text=True) and
                            summary(conn) == [("Main", 3, True), ("Alt", 2, True)])
 
     def legends(page):
@@ -362,6 +365,169 @@ def delete_checks():
     return out
 
 
+def mixup_checks():
+    """多账号串数据的两个路径（2026-12-07）。
+
+    ① `PostMatch._last_match`：session 里还没认出名字时，以前不分账号，会把"只有经验值页"的局并进
+       别的账号最近一局（大号打完退出 → 换小号登、小号首局只有经验值页 → 小号 RP 写进大号那局）。
+    ② `on_player_name` 的换号分支：以前只写日志，之前记在错名字下的局不动，挂在幽灵账号上。
+    """
+    import datetime
+
+    import post_match
+
+    out = {}
+    mixup_db = FOLDER / "mixup.db"
+    mixup_db.unlink(missing_ok=True)
+    conn = storage.connect(mixup_db)
+
+    def add(name, when, *, account_id=None, kills=1, assists=0):
+        return storage.insert_match(conn, {"ended_at": when, "mode": "ranked", "placement": 5, "kills": kills,
+                                           "assists": assists, "damage": 500, "player_name": name,
+                                           "account_id": account_id, "needs_review": 0})
+
+    big = add("大号", "2026-12-07 10:00:00")
+    small = add(None, "2026-12-07 10:30:00")   # 名字还没认出来的局
+
+    class FakePost(post_match.PostMatch):
+        """只借 _last_match / on_player_name 的逻辑，不跑完整 PostMatch。"""
+
+        name_slip = 0.8  # 和 PostMatch 的默认值一致（"很像"的门槛）
+
+        def __init__(self):
+            self.conn = conn
+            self.player_name = None
+            self.account_id = None
+            self.saved, self.unnamed = [], []
+            self.log = lambda *a, **k: None
+
+    job = FakePost()
+    when = datetime.datetime(2026, 12, 7, 10, 31, 0)
+    got = job._last_match(when)
+    out[f"还不知道玩家名时：只认名字也空着的那一局（拿到 {got and got['match_id']}，应为 {small}）"] = (
+        got is not None and got["match_id"] == small)
+
+    job.player_name = "小号"
+    got = job._last_match(when)
+    out[f"认出是小号以后：并进名字空着的那局、不碰大号（拿到 {got and got['match_id']}，应为 {small}）"] = (
+        got is not None and got["match_id"] == small)
+    # 把"名字空着"那局也填上大号，这时就没有能并的了
+    storage.update_match(conn, small, {"player_name": "大号"})
+    out["都是别的账号的局：一局都不并（返回 None）"] = job._last_match(when) is None
+
+    # 未锁平台账号时换号保留旧局防错位污染 已锁同一平台账号且非大厅来源才回改误读旧名
+    acct_main = storage.accounts(conn)[0]["id"]
+    unswitched = add("大号", "2026-12-07 10:50:00", account_id=acct_main)
+    job_unlocked = FakePost()
+    job_unlocked.player_name = "大号"
+    job_unlocked.saved = [unswitched]
+    job_unlocked.on_player_name("小号", datetime.datetime(2026, 12, 7, 10, 55, 0), "总结页")
+    out["未锁平台账号换号：旧局保留原名不跨号覆写"] = (
+        storage.get_match(conn, unswitched)["player_name"] == "大号"
+        and storage.get_match(conn, unswitched)["account_id"] == acct_main)
+
+    wrong = add("读错的名字", "2026-12-07 11:00:00", account_id=acct_main)
+    other_acct = add("读错的名字", "2026-12-07 11:00:10", account_id=acct_main + 99)
+    job2 = FakePost()
+    job2.account_id = acct_main
+    job2.player_name = "读错的名字"
+    job2.saved = [wrong, other_acct]
+    job2.on_player_name("大厅误读", datetime.datetime(2026, 12, 7, 11, 0, 30), "大厅")
+    lobby_kept = storage.get_match(conn, wrong)["player_name"] == "读错的名字"
+    job2.player_name = "读错的名字"
+    job2.on_player_name("真名字", datetime.datetime(2026, 12, 7, 11, 1, 0), "总结页")
+    out[f"已锁平台账号纠错：总结页改同账号旧名 大厅与他号不动（{storage.get_match(conn, wrong)['player_name']}）"] = (
+        lobby_kept
+        and storage.get_match(conn, wrong)["player_name"] == "真名字"
+        and storage.get_match(conn, other_acct)["player_name"] == "读错的名字"
+        and storage.get_match(conn, big)["player_name"] == "大号")
+
+    # 单账号已建档库下未知名字不得被 sole 兜底绕过严格核对
+    sole_conn = storage.connect(":memory:")
+    sole_m1 = storage.insert_match(sole_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                               "placement": 5, "kills": 3, "assists": 2, "damage": 900,
+                                               "player_name": "大号", "needs_review": 0})
+    storage.accounts(sole_conn)
+    pm_sole = post_match.PostMatch(sole_conn, log=lambda *_: None)
+    t_sole = datetime.datetime(2026, 12, 10, 10, 5, 0)
+    smurf_xp = {"rp_delta": 15, "placement": 5, "kills": 0, "assists": 0,
+                "rank_tier": "青铜", "rank_division": "IV", "rank_progress": 100}
+    sole_strict_none = pm_sole._last_match(t_sole) is None
+    sole_smurf_rejected = not pm_sole._xp_of_last_match(smurf_xp, [], t_sole)
+    sole_m1_untouched = storage.get_match(sole_conn, sole_m1)["rp_delta"] is None
+    out["单账号已建档库未知名字：严格匹配不走 sole 小号低击杀 XP 不写入大号"] = (
+        sole_strict_none and sole_smurf_rejected and sole_m1_untouched)
+    sole_conn.close()
+
+    # 多账号未知名字重开经验值页 覆盖已有 old 计分击杀少于总结页 首次补写缺项拦截 与旧无名局不遮蔽最新局
+    xp_conn = storage.connect(":memory:")
+    storage.insert_match(xp_conn, {"ended_at": "2026-12-10 09:30:00", "mode": "ranked",
+                                   "placement": 3, "kills": None, "assists": None, "damage": None,
+                                   "player_name": None, "needs_review": 0})
+    storage.insert_match(xp_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                   "placement": 5, "kills": 2, "assists": 1, "damage": 500,
+                                   "player_name": "Alpha", "needs_review": 0})
+    a2 = storage.insert_match(xp_conn, {"ended_at": "2026-12-10 11:00:00", "mode": "ranked",
+                                        "placement": 3, "kills": 5, "assists": 2, "damage": 800,
+                                        "player_name": "Beta", "needs_review": 0})
+    accts = {a["name"]: a["id"] for a in storage.accounts(xp_conn)}
+    storage.save_readings(xp_conn, a2, post_match.SOURCE_XP,
+                          {"rp_delta": 120, "placement": 3, "kills": 4, "assists": 2,
+                           "rank_tier": "白银", "rank_division": "II", "rank_progress": 300},
+                          "2026-12-10 11:00:30")
+    t_reopen = datetime.datetime(2026, 12, 10, 11, 5, 0)
+    pm_unknown = post_match.PostMatch(xp_conn, log=lambda *_: None)
+    no_place = {"rp_delta": 120, "placement": None, "kills": 4, "assists": 2,
+                "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    miss_kills = {"rp_delta": 120, "placement": 3, "kills": None, "assists": 2,
+                  "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    diff_kills = {"rp_delta": 120, "placement": 3, "kills": 0, "assists": 2,
+                  "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    same_xp = {"rp_delta": 120, "placement": 3, "kills": 4, "assists": 2,
+               "rank_tier": "白银", "rank_division": "II", "rank_progress": 300}
+    miss_rejected = not pm_unknown._xp_of_last_match(no_place, [], t_reopen)
+    miss_k_rejected = not pm_unknown._xp_of_last_match(miss_kills, [], t_reopen)
+    diff_rejected = not pm_unknown._xp_of_last_match(diff_kills, [], t_reopen)
+    exact_reused = pm_unknown._xp_of_last_match(same_xp, [], t_reopen)
+    pm_locked = post_match.PostMatch(xp_conn, log=lambda *_: None)
+    pm_locked.set_account_id(accts["Alpha"])
+    locked_isolated = not pm_locked._xp_of_last_match(same_xp, [], t_reopen)
+    out[f"多账号未知名字放宽核对：旧 XP 计分击杀少于总结页能复用 缺项冲突拒绝 锁号不跨号（{(miss_rejected, miss_k_rejected, diff_rejected, exact_reused, locked_isolated)}）"] = (
+        miss_rejected and miss_k_rejected and diff_rejected and exact_reused and locked_isolated)
+    xp_conn.close()
+
+    # 多账号首次补写 XP 时 淘汰局缺击杀或 XP 漏读击杀均不得跨号写库
+    attach_conn = storage.connect(":memory:")
+    storage.insert_match(attach_conn, {"ended_at": "2026-12-10 10:00:00", "mode": "ranked",
+                                       "placement": 5, "kills": 2, "assists": 1, "damage": 500,
+                                       "player_name": "Alpha", "needs_review": 0})
+    elim_only = storage.insert_match(attach_conn, {"ended_at": "2026-12-10 11:00:00", "mode": "ranked",
+                                                   "placement": 5, "kills": None, "assists": None, "damage": None,
+                                                   "player_name": "Beta", "needs_review": 0})
+    storage.accounts(attach_conn)
+    pm_att = post_match.PostMatch(attach_conn, log=lambda *_: None)
+    t_att = datetime.datetime(2026, 12, 10, 11, 5, 0)
+    full_xp = {"rp_delta": 120, "placement": 5, "kills": 3, "assists": 2,
+               "rank_tier": "黄金", "rank_division": "III", "rank_progress": 200}
+    elim_rejected = not pm_att._xp_of_last_match(full_xp, [], t_att)
+    storage.update_match(attach_conn, elim_only, {"kills": 3, "assists": 2})
+    partial_xp = {"rp_delta": 120, "placement": 5, "kills": None, "assists": None,
+                  "rank_tier": "黄金", "rank_division": "III", "rank_progress": 200}
+    partial_rejected = not pm_att._xp_of_last_match(partial_xp, [], t_att)
+    exact_attached = pm_att._xp_of_last_match(full_xp, [], t_att)
+    out["多账号未知名字首次补写 XP：任一方缺击杀助攻必拒绝 三项全等才补写"] = (
+        elim_rejected and partial_rejected and exact_attached
+        and storage.get_match(attach_conn, elim_only)["rp_delta"] == 120)
+    attach_conn.close()
+
+    # 直接回归 test_player_name.rule_checks 避免缺本地截图时漏跑换号契约
+    import test_player_name
+    out["玩家名换号规则回归：换号后前 3 局保持原名"] = (
+        test_player_name.rule_checks() == [test_player_name.ME] * 3 + ["Yukinoshita"])
+    conn.close()
+    return out
+
+
 def concurrent_sync_checks():
     """storage.connect 启用 10s busy_timeout，多线程并发 sync_names 不触发 UNIQUE 冲突或锁超时。"""
     path = FOLDER / "concurrent_sync.db"
@@ -402,6 +568,126 @@ def concurrent_sync_checks():
     }
 
 
+def wal_stamp_and_settings_checks():
+    """契约：WAL 未 checkpoint 写入必使 _file_stamp 失效且无写命中缓存 以及 app_settings.get 标量不整表 deepcopy"""
+    import copy
+    from unittest import mock
+    import app_settings
+    import game_accounts
+
+    wal_path = FOLDER / "wal_stamp.db"
+    wal_path.unlink(missing_ok=True)
+    c1 = storage.connect(wal_path)
+    storage.insert_match(c1, {"player_name": "WalOne", "ended_at": "2026-10-10 10:00:00"})
+    stamp_before = game_accounts.path_change_stamp(wal_path)
+    stamp_repeat = game_accounts.path_change_stamp(wal_path)
+    # 第二连接打开读事务保持 WAL 写入停留在 -wal 不被 checkpoint 回主库
+    c_reader = sqlite3.connect(wal_path, timeout=10.0)
+    c_reader.execute("BEGIN")
+    c_reader.execute("SELECT COUNT(*) FROM matches").fetchone()
+    c1.execute("INSERT INTO matches (player_name, ended_at) VALUES (?, ?)", ("WalTwo", "2026-10-10 10:05:00"))
+    c1.commit()
+    stamp_after_wal = game_accounts.path_change_stamp(wal_path)
+    c_reader.rollback()
+    c_reader.close()
+    c1.close()
+
+    # 0 字节 WAL 与无 WAL 指纹归一
+    zero_db = FOLDER / "zero_wal.db"
+    zero_db.unlink(missing_ok=True)
+    zero_db.with_name("zero_wal.db-wal").unlink(missing_ok=True)
+    zero_db.with_name("zero_wal.db-shm").unlink(missing_ok=True)
+    c_zero = storage.connect(zero_db)
+    storage.insert_match(c_zero, {"player_name": "ZeroWal", "ended_at": "2026-10-10 09:00:00"})
+    c_zero.close()
+    zero_wal_file = zero_db.with_name("zero_wal.db-wal")
+    zero_wal_file.unlink(missing_ok=True)
+    stamp_no_wal = game_accounts.file_change_stamp(str(zero_db))
+    zero_wal_file.write_bytes(b"")
+    stamp_zero_wal = game_accounts.file_change_stamp(str(zero_db))
+    zero_wal_file.unlink(missing_ok=True)
+
+    # 未截断 WAL 同大小二次写入 依赖 shm WalIndexHdr 双镜像识别变更
+    c_restart = storage.connect(wal_path)
+    c_restart.execute("INSERT INTO matches (player_name, ended_at) VALUES (?, ?)", ("WalThree", "2026-10-10 10:10:00"))
+    c_restart.commit()
+    c_restart.execute("PRAGMA wal_checkpoint(RESTART)")
+    c_restart.execute("UPDATE matches SET kills = 1 WHERE player_name = 'WalThree'")
+    c_restart.commit()
+    wal_size_1 = wal_path.with_name("wal_stamp.db-wal").stat().st_size
+    stamp_reused_1 = game_accounts.file_change_stamp(str(wal_path))
+    c_restart.execute("PRAGMA wal_checkpoint(RESTART)")
+    c_restart.execute("UPDATE matches SET kills = 2 WHERE player_name = 'WalThree'")
+    c_restart.commit()
+    wal_size_2 = wal_path.with_name("wal_stamp.db-wal").stat().st_size
+    stamp_reused_2 = game_accounts.file_change_stamp(str(wal_path))
+    c_restart.close()
+
+    # ask_autostart 并发失效代数校验 在途旧值不得写回覆盖最新状态
+    panel_app.invalidate_autostart_cache()
+    orig_state = {"val": {"snoozed": False}}
+    in_read = threading.Event()
+    proceed = threading.Event()
+
+    def slow_remind():
+        in_read.set()
+        proceed.wait(timeout=2)
+        return dict(orig_state["val"])
+
+    with (
+        mock.patch.object(panel_app.autostart, "RUN_KEY", panel_app._AUTOSTART_DEFAULT_RUN),
+        mock.patch.object(panel_app.autostart, "APPROVED_KEY", panel_app._AUTOSTART_DEFAULT_APPROVED),
+        mock.patch.object(panel_app.autostart, "unavailable", return_value=None),
+        mock.patch.object(panel_app.app_settings, "get", return_value=None),
+        mock.patch.object(panel_app.autostart, "remind_state", side_effect=slow_remind),
+    ):
+        res_holder = []
+        th = threading.Thread(target=lambda: res_holder.append(panel_app.ask_autostart()))
+        th.start()
+        in_read.wait(timeout=2)
+        panel_app.invalidate_autostart_cache()
+        proceed.set()
+        th.join(timeout=2)
+        cache_after_race = panel_app._autostart_cache
+
+    # app_settings.get 标量直返零 deepcopy 可变容器深拷贝隔离
+    tmp_settings = FOLDER / "shallow_settings.json"
+    with mock.patch.object(app_settings, "SETTINGS_PATH", tmp_settings):
+        app_settings.set_value("flag", True)
+        app_settings.set_value("nested", {"items": [1, 2]})
+        app_settings.get("flag")
+        calls = []
+        real_deepcopy = copy.deepcopy
+
+        def spy_deepcopy(obj, *args, **kwargs):
+            calls.append(type(obj).__name__)
+            return real_deepcopy(obj, *args, **kwargs)
+
+        with mock.patch.object(copy, "deepcopy", side_effect=spy_deepcopy):
+            got_flag = app_settings.get("flag")
+            scalar_copies = list(calls)
+            got_nested = app_settings.get("nested")
+            got_nested["items"].append(3)
+            nested_again = app_settings.get("nested")
+    return {
+        "stamp_ok": (
+            stamp_before is not None and stamp_before == stamp_repeat and stamp_after_wal != stamp_before
+            and stamp_no_wal is not None and stamp_no_wal == stamp_zero_wal
+            and stamp_reused_1 is not None and stamp_reused_2 is not None and stamp_reused_1 != stamp_reused_2
+        ),
+        "stamp_tuple": (
+            stamp_before == stamp_repeat,
+            stamp_after_wal != stamp_before,
+            stamp_no_wal == stamp_zero_wal,
+            (wal_size_1, wal_size_2),
+            stamp_reused_1 != stamp_reused_2,
+        ),
+        "autostart_ok": res_holder == [{"snoozed": False}] and cache_after_race is None,
+        "settings_ok": got_flag is True and scalar_copies == [] and nested_again == {"items": [1, 2]},
+        "settings_tuple": (got_flag, scalar_copies, nested_again),
+    }
+
+
 def main():
     print("多账号：账号对照表、新玩家名的弹窗、切换账号")
     t = table_checks()
@@ -410,6 +696,7 @@ def main():
     s = switch_checks()
     d = delete_checks()
     c = concurrent_sync_checks()
+    w = wal_stamp_and_settings_checks()
     return report({
         f"第一个名字自动成为账号，只差空格的算同一个名字（{t['first']}）": t["first"] == [("Imperial Hzd", 2, True)],
         f"1 / l / I 只差 OCR 易混字符时自动归到同一账号，原始识别名都保留（{t['ambiguous']}）":
@@ -479,8 +766,12 @@ def main():
         f"删除小号：它的截图删了，主号的还在（小号、主号：{d['shots']}）；删前备份了数据库": d["shots"] == (False, True) and d["backup"],
         f"正在看的账号删了：页面照常打开（状态码 {d['view']}）": d["view"] == 200,
         f"以后在小号上再打：当成新名字，等回答（{d['again']}）": d["again"] == [("Main", 2, True), ("Alt", 1, False)],
+        **mixup_checks(),
         f"storage.connect 设置 10s busy_timeout 且 8 线程并发 sync_names 零报错（timeout={c['busy_timeout']}ms，err={c['errors']}）":
             c["busy_timeout"] == 10000 and not c["errors"] and c["names"] == [f"SyncUser{i}" for i in range(6)],
+        f"WAL 指纹含 0 字节归一与未截断复用 shm 双镜像头变更（{w['stamp_tuple']}）": w["stamp_ok"],
+        "ask_autostart 并发失效时在途旧值不写回缓存": w["autostart_ok"],
+        f"app_settings.get 标量不整表 deepcopy 且可变容器保持写隔离（{w['settings_tuple']}）": w["settings_ok"],
     })
 
 

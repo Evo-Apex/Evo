@@ -22,11 +22,13 @@ import time
 from datetime import datetime, timezone
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from _bootstrap import track_inflight_waiters
 
 import app_settings
 import panel_app
 import panel_charts
 import predator_line
+import seasons
 import storage
 import telemetry
 
@@ -48,9 +50,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     requests = []  # 收到的请求：(路径, 请求头)
     status = 200
     body = json.dumps(answer(int(time.time()))).encode("utf-8")
+    entered = None
+    release = None
 
     def do_GET(self):  # noqa: N802
         self.requests.append((self.path, dict(self.headers)))
+        entered, release = self.entered, self.release
+        if entered is not None:
+            entered.set()
+        if release is not None:
+            release.wait(10)
         data = self.body if self.status == 200 else b'{"ok": false, "error": "not ready"}'
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
@@ -133,8 +142,18 @@ def checks():
         "predator-card" in overview(make_db("predator-plat.db", [("Me", "白金", "I", 300)])))
 
     # ---- 下载 ----
+    # 页面按电脑现在的时间画，测试的点是最近 10 天的。赛季表换成测试自己的：用 config/seasons.json 的话，
+    # 换赛段、换赛季以后的十来天，赛段开始以前的点不画（本来就该这样），测试过不过就看今天是几号
     Handler.requests.clear()
-    result = client.post("/predator/refresh", data={"token": token}).get_json()
+    real_meta = seasons.SEASON_META
+    try:
+        seasons.SEASON_META = {}  # 这 10 天里没有换赛段
+        result = client.post("/predator/refresh", data={"token": token}).get_json()
+        # 10 分钟前刚换赛段（2026-12-15 18:00Z Split 2 开始时碰上的）
+        seasons.SEASON_META = {31: {"start": 1, "split2_start": int(time.time()) - 600, "end": None, "end_estimated": True}}
+        new_split = card(overview())
+    finally:
+        seasons.SEASON_META = real_meta
     saved = predator_line.cached()
     out["下载：只有 GET /v1/predator，不带编号；存进数据文件夹"] = (
         result["ok"] and [r[0] for r in Handler.requests] == ["/v1/predator"]
@@ -152,6 +171,8 @@ def checks():
         len(bars) == predator_line.DAYS_SHOWN and "is-today" in bars[-1]
         and re.search(r'title="今天：\+\d+（[\d,]+）"', result["html"]) is not None
         and 'role="img" aria-label="最近每天猎杀线的变化：' in result["html"])
+    out["刚换赛段：猎杀线照样显示，上个赛段的每天涨了多少不画"] = (
+        f"PC 猎杀线 {val:,}" in text(new_split) and "predator-bar" not in new_split and "近 7 天平均" not in new_split)
     out["下载以后总览页不再自动下载（30 分钟内）"] = 'data-fetch="1"' not in card(overview())
 
     # ---- 算出来的（固定的时间） ----
@@ -254,6 +275,70 @@ def checks():
     no_games = overview(empty)
     out["没有对局时也显示（打开了的话），还差写\"还没读到这个账号的段位分数\""] = (
         "还没有任何对局记录" in no_games and "还没读到这个账号的段位分数" in card(no_games))
+
+    # ---- 并发刷新不持锁且合并请求 ----
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.entered, Handler.release = entered, release
+    lock_free = False
+    results = []
+    threads = []
+    try:
+        leader = threading.Thread(target=lambda: results.append(predator_line.fetch()))
+        leader.start()
+        threads.append(leader)
+        if entered.wait(5):
+            lock_free = predator_line._lock.acquire(blocking=False)
+            if lock_free:
+                predator_line._lock.release()
+            joined = track_inflight_waiters(predator_line._flight.current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: results.append(predator_line.fetch()))
+                t.start()
+                threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+    tmps = list(predator_line.CACHE_PATH.parent.glob(f"{predator_line.CACHE_PATH.name}*.tmp"))
+    out["网络阻塞期间不持锁"] = lock_free
+    out["并发刷新合并为单次请求、返回独立副本且无临时文件残留"] = (
+        len(Handler.requests) == 1 and len(results) == 4
+        and all(r == {"ok": True, "error": None} for r in results)
+        and len({id(r) for r in results}) == 4 and not tmps)
+
+    saved_before = predator_line.CACHE_PATH.read_text(encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    Handler.requests.clear()
+    Handler.status = 503
+    Handler.entered, Handler.release = entered, release
+    err_results = []
+    err_threads = []
+    try:
+        leader = threading.Thread(target=lambda: err_results.append(predator_line.fetch()))
+        leader.start()
+        err_threads.append(leader)
+        if entered.wait(5):
+            joined = track_inflight_waiters(predator_line._flight.current, 3)
+            for _ in range(3):
+                t = threading.Thread(target=lambda: err_results.append(predator_line.fetch()))
+                t.start()
+                err_threads.append(t)
+            joined.wait(5)
+    finally:
+        release.set()
+        for t in err_threads:
+            t.join(5)
+        Handler.entered = Handler.release = None
+        Handler.status = 200
+    saved_after_err = predator_line.CACHE_PATH.read_text(encoding="utf-8")
+    recovered = predator_line.fetch()
+    out["并发异常不死锁、不覆盖有效缓存且后续刷新正常恢复"] = (
+        all(not t.is_alive() for t in err_threads) and len(Handler.requests) == 2
+        and len(err_results) == 4 and all(r["ok"] is False and "503" in r["error"] for r in err_results)
+        and saved_after_err == saved_before and recovered == {"ok": True, "error": None})
 
     # ---- 不要了、设置页的开关 ----
     settings = client.get("/settings").get_data(as_text=True)

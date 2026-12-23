@@ -61,13 +61,15 @@ async function post(endpoint, params) {
 }
 
 async function run(message, action) {
-  if (busy || gesture) return;
+  if (busy || gesture) return false;
   finishCoordinates();
   busy = true;
   notify(message);
   renderControls();
+  let ok = false;
   try {
     await action();
+    ok = true;
   } catch (error) {
     notify(error.message || "操作失败，请重试", "bad");
   } finally {
@@ -75,6 +77,11 @@ async function run(message, action) {
     if (work) showEnvironment(work.env);
     render();
   }
+  return ok;
+}
+
+function hasUnsavedChanges() {
+  return Boolean(work && (history.isDirty() || (numberEdit && currentBox() !== numberEdit.original)));
 }
 
 function environment() {
@@ -179,6 +186,7 @@ function openWorkspace(width, height, env, data, profile, loadedPicture) {
   diagnosis = null;
   history = new HistoryStack();
   commit();
+  history.markSaved();
   if (!sameStage) fitView();
 }
 
@@ -216,7 +224,9 @@ function uploadPicture(file) {
     notify("请选择 PNG、JPG 或 WEBP 截图", "bad");
     return;
   }
-  loadPicture("upload", { file });
+  guardUnsaved({
+    onProceed: () => loadPicture("upload", { file }),
+  });
 }
 
 async function loadDefaults(width, height, env, profile = null) {
@@ -365,9 +375,13 @@ function renderCoordinates(box, skip = -1) {
   });
 }
 
+function displayReading(result) {
+  return result?.value == null ? placeholder : (result.display_value ?? String(result.value));
+}
+
 function renderReading(box) {
   const { result } = statusFor(box);
-  ui("value").textContent = result?.value == null ? placeholder : (result.display_value ?? String(result.value));
+  ui("value").textContent = displayReading(result);
   ui("raw").textContent = result?.raw || placeholder;
   const score = result ? result.score : box.saved?.confidence;
   ui("confidence").textContent = Number.isFinite(score) ? `${(score * 100).toFixed(1)}%` : placeholder;
@@ -456,6 +470,8 @@ function renderControls() {
   ui("defaults").disabled = !edit || !Object.keys(work.data.official_boxes).length;
   ui("reset").disabled = !edit;
   ui("save").disabled = ui("test-all").disabled = !edit || !fields.length;
+  ui("dirty").hidden = !hasUnsavedChanges();
+  ui("save-annotated").disabled = busy || !picture || !image.complete || !image.naturalWidth;
   ui("undo").disabled = !edit || !history.canUndo();
   ui("redo").disabled = !edit || !history.canRedo();
   ui("draw").setAttribute("aria-pressed", String(mode === "draw"));
@@ -655,13 +671,46 @@ function endGesture(event, cancelled = false) {
   render();
 }
 
-function confirmAction(title, message, buttonText, action) {
-  pendingConfirmation = action;
+function confirmAction(title, message, buttonText, action, options = {}) {
+  const { saveText = "", onSave = null, onCancel = null } = options;
+  pendingConfirmation = { onConfirm: action, onSave, onCancel };
   ui("dialog-title").textContent = title;
   ui("dialog-text").textContent = message;
   ui("dialog-confirm").textContent = buttonText;
+  const saveButton = ui("dialog-save");
+  saveButton.textContent = saveText || "保存并继续";
+  saveButton.hidden = !saveText || !onSave;
   dialog.returnValue = "";
   dialog.showModal();
+}
+
+function guardUnsaved({
+  title = "有未保存的校准修改",
+  message = "当前画布上的识别框尚未保存，继续操作将丢失这些修改。",
+  confirmText = "放弃修改并继续",
+  saveText = "保存并继续",
+  onProceed,
+  onCancel = null,
+}) {
+  if (busy || dialog.open || gesture) {
+    onCancel?.();
+    return;
+  }
+  finishCoordinates();
+  if (!hasUnsavedChanges()) {
+    onProceed();
+    return;
+  }
+  const canSave = canEdit() && fields.length > 0;
+  confirmAction(title, message, confirmText, onProceed, {
+    saveText: canSave ? saveText : "",
+    onSave: canSave ? async () => {
+      const ok = await saveProfile();
+      if (ok) onProceed();
+      else onCancel?.();
+    } : null,
+    onCancel,
+  });
 }
 
 function restoreOfficial() {
@@ -776,8 +825,8 @@ function calibrationField(box) {
 }
 
 function saveProfile() {
-  if (!canEdit() || !fields.length) return;
-  run("正在保存校准配置…", async () => {
+  if (!canEdit() || !fields.length) return Promise.resolve(false);
+  return run("正在保存校准配置…", async () => {
     const { width, height, env, data } = work;
     const entries = Object.fromEntries(fields.map((box) => [box.name, calibrationField(box)]));
     const previous = profiles.get(profileId);
@@ -808,6 +857,8 @@ function saveProfile() {
     const saved = await post("save", { profile: JSON.stringify(profile) });
     profileId = saved.profile.profile_id;
     profiles.set(profileId, saved.profile);
+    history.replace(snapshot());
+    history.markSaved();
     notify(`已保存${verified ? "" : "草稿"} · 备份 ${saved.backups_count} 份`, "good");
   });
 }
@@ -846,7 +897,7 @@ function resetProfiles() {
   });
 }
 
-function exportProfile() {
+function downloadProfile() {
   if (!profiles.has(profileId)) return;
   const url = new URL(boot.urls.export.replace("__profile__", encodeURIComponent(profileId)), location.href);
   url.searchParams.set("t", boot.token);
@@ -854,6 +905,143 @@ function exportProfile() {
   link.href = url.href;
   link.download = `${profileId}.json`;
   link.click();
+}
+
+function exportProfile() {
+  if (!profiles.has(profileId)) return;
+  guardUnsaved({
+    title: "导出前有未保存修改",
+    message: "当前画布上的修改尚未保存，直接导出将只包含上次保存的版本。",
+    confirmText: "仅导出上次保存版本",
+    saveText: "保存并导出",
+    onProceed: downloadProfile,
+  });
+}
+
+function rectOverlapArea(a, b) {
+  const x = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
+  const y = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+  return x * y;
+}
+
+function pickAnnotatedLabelPos(rect, labelW, labelH, margin, width, height, allBoxes, placed) {
+  const [x, y, w, h] = rect;
+  const clampX = (val) => Math.max(0, Math.min(val, width - labelW));
+  const clampY = (val) => Math.max(0, Math.min(val, height - labelH));
+  const candidates = [];
+  const pushIfValid = (lx, ly) => {
+    if (lx < 0 || ly < 0 || lx + labelW > width || ly + labelH > height) return;
+    candidates.push([lx, ly]);
+  };
+  // 优先紧贴框外四个方向 依次尝试上 右 左 下
+  pushIfValid(clampX(x), y - margin - labelH);
+  pushIfValid(x + w + margin, clampY(y + (h - labelH) / 2));
+  pushIfValid(x - margin - labelW, clampY(y + (h - labelH) / 2));
+  pushIfValid(clampX(x), y + h + margin);
+  // 备选侧边对齐与水平右对齐
+  pushIfValid(x + w + margin, clampY(y));
+  pushIfValid(x + w + margin, clampY(y + h - labelH));
+  pushIfValid(x - margin - labelW, clampY(y));
+  pushIfValid(x - margin - labelW, clampY(y + h - labelH));
+  pushIfValid(clampX(x + w - labelW), y - margin - labelH);
+  pushIfValid(clampX(x + w - labelW), y + h + margin);
+  // 框内部边角与兜底夹紧位置 用于大图或极端窄边
+  candidates.push(
+    [clampX(x + margin), clampY(y + margin)],
+    [clampX(x + w - margin - labelW), clampY(y + h - margin - labelH)],
+    [clampX(x), clampY(y - margin - labelH)],
+    [clampX(x), clampY(y + h + margin)],
+  );
+
+  let best = candidates[0];
+  let bestScore = Infinity;
+  for (const [lx, ly] of candidates) {
+    const candidate = [lx, ly, labelW, labelH];
+    let boxOverlap = 0;
+    for (const boxRect of allBoxes) boxOverlap += rectOverlapArea(candidate, boxRect);
+    let labelOverlap = 0;
+    for (const prev of placed) labelOverlap += rectOverlapArea(candidate, prev);
+    const score = boxOverlap * 10 + labelOverlap;
+    if (score === 0) return [lx, ly];
+    if (score < bestScore) {
+      bestScore = score;
+      best = [lx, ly];
+    }
+  }
+  return best;
+}
+
+function annotatedFilename() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_` +
+    `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `${work.env.page_type}_${image.naturalWidth}x${image.naturalHeight}_${stamp}.png`;
+}
+
+function annotatedPng() {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new Error("无法创建标注画布");
+  context.drawImage(image, 0, 0);
+
+  const fontSize = Math.max(12, Math.round(Math.min(width, height) / 50));
+  const line = Math.max(1, Math.round(fontSize / 7));
+  for (const { rect } of fields) {
+    context.strokeStyle = "#101318";
+    context.lineWidth = line * 2.5;
+    context.strokeRect(...rect);
+    context.strokeStyle = "#ffdf4d";
+    context.lineWidth = line;
+    context.strokeRect(...rect);
+  }
+
+  const padding = Math.max(2, Math.round(fontSize / 4));
+  const labelHeight = Math.min(height, fontSize + 2 * padding);
+  const margin = Math.max(line, 2);
+  const allBoxes = fields.map(({ rect }) => rect);
+  const placed = [];
+  context.font = `600 ${fontSize}px "Microsoft YaHei", "Segoe UI", sans-serif`;
+  context.textBaseline = "middle";
+  for (const box of fields) {
+    const reading = displayReading(readings.get(readingKey(box)));
+    const text = `${labelFor(box.name)}: ${reading}`;
+    const labelWidth = Math.min(width, Math.ceil(context.measureText(text).width) + 2 * padding);
+    const [left, top] = pickAnnotatedLabelPos(box.rect, labelWidth, labelHeight, margin, width, height, allBoxes, placed);
+    placed.push([left, top, labelWidth, labelHeight]);
+    context.fillStyle = "rgba(16, 19, 24, 0.85)";
+    context.fillRect(left, top, labelWidth, labelHeight);
+    context.fillStyle = "#fff";
+    context.fillText(text, left + padding, top + labelHeight / 2, labelWidth - 2 * padding);
+  }
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("无法生成 PNG 标注图"));
+    }, "image/png");
+  });
+}
+
+function saveAnnotated() {
+  if (!work || !picture || !image.complete || !image.naturalWidth) return;
+  run("正在生成标注图…", async () => {
+    const file = await annotatedPng();
+    const filename = annotatedFilename();
+    const url = URL.createObjectURL(file);
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    notify(`标注图已生成 · ${filename}`, "good");  // Evo 窗口里接着弹“另存为”，玩家可能点取消，不说“已下载”
+  });
 }
 
 const onClick = (id, action) => ui(id).addEventListener("click", action);
@@ -866,6 +1054,7 @@ onClick("test-field", () => testBoxes(false));
 onClick("test-all", () => testBoxes(true));
 onClick("undo", () => restoreStep("undo"));
 onClick("redo", () => restoreStep("redo"));
+onClick("save-annotated", saveAnnotated);
 onClick("save", saveProfile);
 onClick("reset", resetProfiles);
 onClick("delete-profile", deleteProfile);
@@ -885,42 +1074,65 @@ for (const name of ["draw", "pan"]) {
 
 ui("image-file").addEventListener("change", ({ target }) => readFile(target, uploadPicture));
 ui("profile-file").addEventListener("change", ({ target }) => readFile(target, (file) => {
-  run("正在导入校准配置…", async () => {
-    const { profile } = await post("import", { file });
-    profiles.set(profile.profile_id, profile);
-    await activateProfile(profile);
+  guardUnsaved({
+    onProceed: () => run("正在导入校准配置…", async () => {
+      const { profile } = await post("import", { file });
+      profiles.set(profile.profile_id, profile);
+      await activateProfile(profile);
+    }),
   });
 }));
 ui("match").addEventListener("change", ({ target }) => {
-  if (target.value) loadPicture("match", { match_id: target.value });
+  const matchId = target.value;
   target.value = "";
+  if (!matchId) return;
+  guardUnsaved({
+    onProceed: () => loadPicture("match", { match_id: matchId }),
+  });
 });
 ui("profiles").addEventListener("change", ({ target }) => {
-  const profile = profiles.get(target.value);
-  if (profile) run("正在打开校准配置…", () => activateProfile(profile));
-  else target.value = profileId || "";
+  const targetId = target.value;
+  const profile = profiles.get(targetId);
+  if (!profile) {
+    target.value = profileId || "";
+    return;
+  }
+  guardUnsaved({
+    onProceed: () => {
+      const next = profiles.get(targetId) ?? profile;
+      run("正在打开校准配置…", () => activateProfile(next));
+    },
+    onCancel: () => { target.value = profileId || ""; },
+  });
 });
 for (const name of ["page-type", "language", "aspect"]) {
   ui(name).addEventListener("change", () => {
     const env = environment();
     if (!work || !canUse(env)) { renderControls(); return; }
-    run("正在载入识别框…", async () => {
-      const { width, height } = work;
-      if (!picture) {
-        work = null;
-        stage.hidden = true;
-        ui("empty").hidden = false;
-        ui("size").textContent = ui("cursor").textContent = "";
-        ui("scale").textContent = placeholder;
-        fields = [];
-        selected = profileId = null;
-        notify("");
-        return;
-      }
-      const frame = { resolution: [width, height], content_rect: work.data.content_rect };
-      const data = await loadDefaults(width, height, env, frame);
-      openWorkspace(width, height, env, data, data.editor_profile, picture);
-      notify(data.editor_profile ? `已载入配置 ${profileId}` : "已切换截图环境", "good");
+    guardUnsaved({
+      onProceed: () => run("正在载入识别框…", async () => {
+        const { width, height } = work;
+        if (!picture) {
+          work = null;
+          stage.hidden = true;
+          ui("empty").hidden = false;
+          ui("size").textContent = ui("cursor").textContent = "";
+          ui("scale").textContent = placeholder;
+          fields = [];
+          selected = profileId = null;
+          history = new HistoryStack();
+          notify("");
+          return;
+        }
+        const frame = { resolution: [width, height], content_rect: work.data.content_rect };
+        const data = await loadDefaults(width, height, env, frame);
+        openWorkspace(width, height, env, data, data.editor_profile, picture);
+        notify(data.editor_profile ? `已载入配置 ${profileId}` : "已切换截图环境", "good");
+      }),
+      onCancel: () => {
+        if (work) showEnvironment(work.env);
+        renderControls();
+      },
     });
   });
 }
@@ -963,6 +1175,7 @@ coords.forEach((input, index) => {
     renderConfirmation(box);
     renderReading(box);
     renderBoxes();
+    ui("dirty").hidden = !hasUnsavedChanges();
   });
   input.addEventListener("change", () => {
     finishCoordinates();
@@ -972,9 +1185,17 @@ coords.forEach((input, index) => {
 });
 
 dialog.addEventListener("close", () => {
-  const action = pendingConfirmation;
+  const pending = pendingConfirmation;
   pendingConfirmation = null;
-  if (dialog.returnValue === "confirm") action?.();
+  ui("dialog-save").hidden = true;
+  if (!pending) return;
+  if (dialog.returnValue === "save" && pending.onSave) {
+    pending.onSave();
+  } else if (dialog.returnValue === "confirm") {
+    pending.onConfirm?.();
+  } else {
+    pending.onCancel?.();
+  }
 });
 
 viewport.addEventListener("pointerdown", beginGesture);
@@ -1004,23 +1225,49 @@ viewport.addEventListener("drop", (event) => {
   event.preventDefault();
   viewport.classList.remove("is-drop");
   const [file] = event.dataTransfer.files;
-  if (file && !busy) uploadPicture(file);
+  if (file && !busy && !dialog.open) uploadPicture(file);
+});
+
+document.addEventListener("paste", (event) => {
+  if (event.defaultPrevented || busy || dialog.open || gesture ||
+      event.target?.closest?.("input,select,textarea,[contenteditable]")) return;
+  for (const item of event.clipboardData?.items ?? []) {
+    if (!item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (!file) continue;
+    event.preventDefault();
+    uploadPicture(file);
+    break;
+  }
 });
 
 document.addEventListener("keydown", (event) => {
-  if (dialog.open || event.defaultPrevented || event.target.closest("input,select,textarea,[contenteditable]")) return;
+  if (dialog.open || event.defaultPrevented) return;
   const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && key === "s") {
+    if (!work) return;
+    event.preventDefault();
+    if (canEdit() && fields.length) saveProfile();
+    return;
+  }
+  if (event.target?.closest?.("input,select,textarea,[contenteditable]")) return;
   if (key === "delete" && canEdit() && selected) {
     event.preventDefault();
     removeBox();
   } else if (event.ctrlKey && !event.altKey && (key === "z" || key === "y") && canEdit()) {
     event.preventDefault();
     restoreStep(key === "y" || event.shiftKey ? "redo" : "undo");
-  } else if (event.code === "Space" && work && !event.target.closest("button,a")) {
+  } else if (event.code === "Space" && work && !event.target?.closest?.("button,a")) {
     event.preventDefault();
     space = true;
     renderControls();
   }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (!hasUnsavedChanges()) return;
+  event.preventDefault();
+  event.returnValue = "";
 });
 
 function releaseSpace() {
@@ -1043,6 +1290,7 @@ viewport.addEventListener("keydown", (event) => {
   paintView();
 });
 
+image.addEventListener("load", renderControls);
 image.addEventListener("error", () => {
   if (!picture) return;
   picture = null;

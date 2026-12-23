@@ -8,7 +8,10 @@ from urllib.parse import parse_qsl, urlencode
 
 from flask import Blueprint, abort, flash, redirect, request, session, url_for
 
+import game_accounts
 import panel_packs
+import panel_recordings
+import recording_accounts
 import screenshots
 import storage
 from panel_common import (ACCOUNT_DISPLAY_NAME_MAX, BACK_PAGES, back_to_page, db, db_path, display_accounts,
@@ -17,76 +20,94 @@ from panel_common import (ACCOUNT_DISPLAY_NAME_MAX, BACK_PAGES, back_to_page, db
 bp = Blueprint("game_accounts", __name__)
 
 
+def _reassign_recordings(source_id, target_id):
+    """账号合并后同步把已归属/手动认领到旧账号的本库录像 sidecar 改挂到目标账号。"""
+    target = next((a for a in storage.accounts(db()) if a["id"] == target_id), None)
+    if target is not None:
+        cur_db = db_path()
+        recording_accounts.reassign_account(
+            panel_recordings.folder(), source_id, target,
+            db_name=cur_db.name, isolated=recording_accounts.is_isolated_db(cur_db),
+        )
+
+
 @bp.post("/accounts/answer")
 def answer_name():
-    """回答弹窗"是不是同一个人"：account = 要合并到的账号编号（同一个人改了名），或 "new"（另一个账号）。
-    这个待确认账号的几种写法（只差空格、战队标签、1 / l / I）一起处理（storage.answer_account），弹窗问的局数也是它们加起来的。"""
+    """回答弹窗是不是同一个人 兼容按 source_id 匹配 0 局待确认平台账号"""
     name, choice = request.form.get("name", ""), request.form.get("account", "")
+    source_id = request.form.get("source_id", type=int)
     everyone = display_accounts(storage.accounts(db()))
-    new = next((a for a in everyone if not a["confirmed"] and
-                any(storage.name_key(n) == storage.name_key(name) for n in a["names"])), None)
-    if new is None:  # 已经回答过了（比如开着两个窗口）
+    new = next((a for a in everyone if not a["confirmed"] and source_id is not None and a["id"] == source_id), None)
+    if new is None and name:
+        new = next((a for a in everyone if not a["confirmed"] and
+                    any(storage.name_key(n) == storage.name_key(name) for n in a["names"])), None)
+    if new is None:  # 已经回答过了
         return back_to_page()
+    label = name or new["display_name"]
     if choice == "new":
         storage.answer_account(db(), new["id"])
-        flash(f"已记为另一个账号：{name}（{new['games']} 局）", "ok")
+        flash(f"已记为另一个账号：{label}（{new['games']} 局）", "ok")
         return back_to_page()
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)
     if target is None:
         flash("没有保存：请选一项", "error")
         return back_to_page()
     storage.answer_account(db(), new["id"], target["id"])
+    _reassign_recordings(new["id"], target["id"])
     set_account_display_name(new["id"], None)
     panel_packs.retire_pity_base(db_path().name, new["id"], everyone, into=target["id"])
-    flash(f"已合并：{name} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
+    flash(f"已合并：{label} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
     return back_to_page()
 
 
 @bp.post("/account")
 def select_account():
     """右上角切换账号：account = 账号编号或 "all"（全部账号）。记在这个窗口的会话里，关掉窗口后下次打开看最近玩过的账号。
-    回到原来的页面，去掉页码、展开的那一局和传奇筛选（换了账号，这些可能对不上了）。"""
+    回到原来的页面，去掉页码、展开的那一局和按账号查的传奇、地图筛选。"""
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
     if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
         base = url_for("overview")
-    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend")}
+    args = {k: v for k, v in parse_qsl(query) if k not in ("page", "open", "detail", "legend", "map", "stats")}
     return redirect(base + ("?" + urlencode(args) if args else ""))
 
 
 @bp.post("/accounts/move")
 def move_name():
-    """账户页"游戏账号"（原来设置页的"账号"一栏）：把一个名字改到别的账号下（account = 账号编号），或拆成单独一个账号（account = "new"）。
-    弹窗里选错了，在这里改回来。还没回答的待确认账号：几种写法一起处理，同弹窗（storage.answer_account）。"""
+    """账户页把名字或待确认账号改到别的账号下 支持按 source_id 处理 0 局平台账号"""
     name, choice = request.form.get("name", ""), request.form.get("account", "")
+    source_id = request.form.get("source_id", type=int)
     everyone = display_accounts(storage.accounts(db()))
-    owner = next((a for a in everyone if any(storage.name_key(n) == storage.name_key(name) for n in a["names"])), None)
+    owner = next((a for a in everyone if source_id is not None and a["id"] == source_id), None)
+    if owner is None and name:
+        owner = next((a for a in everyone if any(storage.name_key(n) == storage.name_key(name) for n in a["names"])), None)
     if owner is None:
         abort(400)
     whole = not owner["confirmed"]
-    label = "、".join(owner["names"]) if whole else name
+    label = "、".join(owner["names"]) if (whole and owner["names"]) else (name or owner["display_name"])
     if choice == "new":
         if len(owner["names"]) == 1 and owner["confirmed"]:
-            flash(f"{name} 本来就是单独一个账号，没有改动", "ok")
+            flash(f"{label} 本来就是单独一个账号，没有改动", "ok")
         elif whole:
             storage.answer_account(db(), owner["id"])
             flash(f"已把 {label} 记为单独一个账号", "ok")
         else:
-            storage.answer_name(db(), name)
+            storage.answer_name(db(), name, source_id=owner["id"])
             flash(f"已把 {name} 拆成单独一个账号", "ok")
         return redirect(url_for("account.page"))
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)  # 只能并到已确认的账号
     if target is None:
         flash("没有保存：要并到的账号不存在", "error")
     elif target["id"] == owner["id"]:
-        flash(f"{name} 本来就在这个账号下，没有改动", "ok")
+        flash(f"{label} 本来就在这个账号下，没有改动", "ok")
     else:
         if whole:
             storage.answer_account(db(), owner["id"], target["id"])
         else:
-            storage.answer_name(db(), name, target["id"])
+            storage.answer_name(db(), name, target["id"], source_id=owner["id"])
         if not any(a["id"] == owner["id"] for a in storage.accounts(db())):
+            _reassign_recordings(owner["id"], target["id"])
             set_account_display_name(owner["id"], None)
             panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
@@ -137,6 +158,30 @@ def delete_account():
     ) if n)
     flash(f"已删除账号 {target['display_name']} 的 {counts['matches']} 局战绩{also}" + ("和这些局的截图" if shots else "")
           + f"。删除前的数据备份在 {backup}", "ok")
+    return redirect(url_for("account.page"))
+
+
+@bp.post("/accounts/merge")
+def merge_accounts():
+    """把两个游戏账号档案合并为一个 支持 Steam 与 EA 跨端手动合二为一"""
+    everyone = display_accounts(storage.accounts(db()))
+    src_raw, dst_raw = request.form.get("source", ""), request.form.get("target", "")
+    source = next((a for a in everyone if str(a["id"]) == src_raw), None)
+    target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == dst_raw), None)
+    if source is None or target is None or source["id"] == target["id"]:
+        flash("没有合并：请选择两个不同的游戏账号", "error")
+        return redirect(url_for("account.page"))
+    backup = db_path().with_name(f"{db_path().name}.bak-merge-account-{datetime.now():%Y%m%d-%H%M%S}")
+    storage.backup_db(db(), backup)
+    if not game_accounts.merge_accounts(db(), source["id"], target["id"]):
+        flash("没有合并：账号状态已变化，请刷新重试", "error")
+        return redirect(url_for("account.page"))
+    _reassign_recordings(source["id"], target["id"])
+    set_account_display_name(source["id"], None)
+    panel_packs.retire_pity_base(db_path().name, source["id"], everyone, into=target["id"])
+    if session.get("account") == source["id"]:
+        session["account"] = target["id"]
+    flash(f"已将账号 {source['display_name']} 合并到 {target['display_name']}（合并前已自动备份）", "ok")
     return redirect(url_for("account.page"))
 
 

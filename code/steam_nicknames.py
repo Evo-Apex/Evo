@@ -5,6 +5,8 @@ from pathlib import Path
 
 import winreg
 
+from apex_config_files import _refuse_links
+
 
 MAX_BYTES = 1024 * 1024
 TOKEN = re.compile(r'\s+|//[^\r\n]*|[{}]|"(?:\\[^\r\n]|[^"\\\r\n])*"')
@@ -68,6 +70,8 @@ def login_list():
             continue
         path = Path(folder) / "config" / "loginusers.vdf"
         try:
+            # 拒绝符号链接与目录联接 保持报错上抛给工具页明确提示而非悄悄当找不到
+            _refuse_links(path)
             with path.open("rb") as file:
                 raw = file.read(MAX_BYTES + 1)
         except FileNotFoundError:

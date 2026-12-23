@@ -289,6 +289,7 @@
     // status：上次问到的 {选手 id: {state, title, avatar, since}}，还没问到是 null；sel：正在看的选手；
     // closed：点了"关闭直播"；apexOk：点了"继续看"（Apex 关掉以后重新算）
     var st = {status: null, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
+              refreshing: false,
               apex: false, apexOk: false, lastTry: 0,
               layout: 1, focus: 0,  // 多屏同看：几格、选中的是第几格（播放器在各自的格子里，见 makeCell）
               grid: false,  // 4 格时：是不是四宫格（2×2，四格一样大）；不是就是四屏（一大三小）
@@ -558,14 +559,29 @@
     function stopCell(cell) {
       cell.seq++;  // 晚到的回包、事件都不算数了
       stopDanmaku(cell);
-      var player = cell.player;
+      if (cell.onDocClick) {
+        document.removeEventListener("click", cell.onDocClick);
+        cell.onDocClick = null;
+      }
+      var player = cell.player, video = cell.video;
       cell.player = null;
       cell.video = null;
       cell.showSound = null;
       cell.layer = null;
       cell.danmakuBtn = null;
-      if (!player) return;
-      try { player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } catch (e) {}
+      if (player) {
+        try { player.pause(); } catch (e) {}
+        try { player.unload(); } catch (e) {}
+        try { player.detachMediaElement(); } catch (e) {}
+        try { player.destroy(); } catch (e) {}
+      }
+      if (video) {
+        try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+      }
+      var frame = cell.body && cell.body.querySelector("iframe");
+      if (frame) {
+        try { frame.src = "about:blank"; } catch (e) {}
+      }
     }
     function stopAll() { cells.forEach(stopCell); }
 
@@ -692,7 +708,19 @@
       var key, build;
       if (!st.status) {
         key = st.failed ? "failed" : "loading";
-        build = function () { return st.failed ? message("没查到谁在播", "可能是网络连不上，一分钟后会再试。") : message("正在看谁在播…"); };
+        build = function () {
+          if (!st.failed) return message("正在看谁在播…");
+          var box = message("没查到谁在播", "可能是网络连不上，一分钟后会再试。");
+          var again = el("button", "watch-primary", "重试");
+          again.type = "button";
+          again.addEventListener("click", function () {
+            again.disabled = true;
+            again.textContent = "正在重试…";
+            refresh(true);
+          });
+          box.append(again);
+          return box;
+        };
       } else if (st.closed) {
         key = "closed:" + (p ? p.id : "") + ":" + live;
         build = function () {
@@ -1328,10 +1356,12 @@
         if (!menu.hidden) { setMenu(false); qualityBtn.focus(); }
         else if (look && !look.hidden) { setLook(false); lookBtn.focus(); }
       });
-      document.addEventListener("click", function (e) {
+      var onDocClick = function (e) {
         if (!menu.hidden && !quality.contains(e.target)) setMenu(false);
         if (look && !look.hidden && !look.contains(e.target) && !lookBtn.contains(e.target)) setLook(false);
-      });
+      };
+      document.addEventListener("click", onDocClick);
+      cell.onDocClick = onDocClick;
       video.addEventListener("play", showPlay);
       video.addEventListener("pause", showPlay);
       video.addEventListener("playing", function () { wait.hidden = true; syncDanmaku(cell); });
@@ -1416,7 +1446,8 @@
         fillMenu(info);
         // 斗鱼、抖音是 FLV；B站经本机中转来的是接好的 TS 流（info.kind 是 "mpegts"）
         var player = mpegts.createPlayer({ type: info.kind === "mpegts" ? "mpegts" : "flv", isLive: true, url: info.stream },
-          { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: false, autoCleanupSourceBuffer: true, stashInitialSize: 128 });
+          { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: false, autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: 30, autoCleanupMinBackwardDuration: 15, stashInitialSize: 128 });
         cell.player = player;
         player.on(mpegts.Events.ERROR, function (type, detail) { failed(detail || type); });
         // 视频那头结束了（中转接不上了、平台断开了，或者主播下播）：不自动重连，写明白，给一个按钮
@@ -1440,7 +1471,14 @@
     function loggedIn(platform) { return !!(st.accounts[platform] && st.accounts[platform].logged_in); }
     function post(url, fields) {  // 改东西的请求都要带面板的口令
       return fetch(url, { method: "POST", body: new URLSearchParams(Object.assign({ token: data.token }, fields || {})) })
-        .then(function (r) { return r.json(); });
+        .then(function (r) {
+          if (!r.ok) {
+            var err = new Error("http " + r.status);
+            err.status = r.status;
+            throw err;
+          }
+          return r.json();
+        });
     }
     var login = { platform: null, name: "", key: null, timer: null };
     var loginDialog = $("login-dialog");
@@ -1521,10 +1559,16 @@
         login.timer = setTimeout(loginWaitWindow, 2000);
       }).catch(function () { loginShow("登录窗口没有打开，再试一次。", { refresh: true }); });
     }
+    function resetLogoutBtn() {
+      var btn = $("login-logout");
+      btn.disabled = false;
+      btn.textContent = "退出登录";
+    }
     function openLogin(platform, name) {
       var inWindow = optionalLogin(platform);
       login.platform = platform;
       login.name = name;
+      resetLogoutBtn();
       $("h-login").textContent = name + (inWindow ? "登录" : "扫码登录");
       $("login-refresh").textContent = inWindow ? "重新打开登录窗口" : "换一个二维码";
       $("login-note").textContent = "登录以后能在 Evo 里看" + name + "的原画。登录信息只存在这台电脑上（加密保存），Evo 只用它向" + name + "要播放地址。";
@@ -1534,13 +1578,35 @@
     $("login-close").addEventListener("click", function () { loginDialog.close(); });
     $("login-refresh").addEventListener("click", function () { if (optionalLogin(login.platform)) loginWindow(); else loginQr(); });
     $("login-logout").addEventListener("click", function () {
-      post(data.login[login.platform].logout).catch(function () { return null; }).then(function () {
-        st.accounts[login.platform] = { logged_in: false, name: "" };
-        loginDialog.close();
-        render();  // 回到平台官方的播放器
+      var platform = login.platform, btn = $("login-logout");
+      if (!platform || !data.login[platform] || btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "正在退出…";
+      post(data.login[platform].logout).then(function (r) {
+        if (r && r.ok) {
+          st.accounts[platform] = { logged_in: false, name: "" };
+          if (loginDialog.open && login.platform === platform) {
+            resetLogoutBtn();
+            loginDialog.close();
+          }
+          render();  // 回到平台官方的播放器
+          return;
+        }
+        if (loginDialog.open && login.platform === platform) {
+          resetLogoutBtn();
+          loginShow("退出登录失败，本地登录状态未清除，请重试。", { logout: true });
+        }
+      }).catch(function (err) {
+        if (loginDialog.open && login.platform === platform) {
+          resetLogoutBtn();
+          var text = err && err.status === 403
+            ? "退出登录失败：面板口令已过期，请刷新页面后重试。"
+            : "退出登录失败：连不上 Evo 或服务异常，本地登录状态未清除，请重试。";
+          loginShow(text, { logout: true });
+        }
       });
     });
-    loginDialog.addEventListener("close", function () { clearTimeout(login.timer); login.key = null; });
+    loginDialog.addEventListener("close", function () { clearTimeout(login.timer); login.key = null; resetLogoutBtn(); });
     loginDialog.addEventListener("click", function (e) { if (e.target === loginDialog) loginDialog.close(); });  // 点弹窗外面
     $("watch-login").addEventListener("click", function () {
       var p = st.sel ? byId[st.sel] : null;
@@ -1607,25 +1673,30 @@
 
     // retry：Twitch 连不上时玩家点了"重试"（2026-11-25）：服务器忘掉刚才的"连不上"、马上重查，不用 50 秒内查过的
     function refresh(retry) {
+      if (st.refreshing) return;
+      st.refreshing = true;
       st.lastTry = Date.now();
       fetch(data.status_url + (retry ? (data.status_url.indexOf("?") < 0 ? "?" : "&") + "retry=1" : ""), { cache: "no-store" })
         .then(function (r) {
           if (r.status === 404) { location.reload(); throw new Error("gone"); }  // 这场赛事（主播名单）从赛程里拿掉了：回电竞页
+          if (!r.ok) throw new Error("http " + r.status);
           return r.json();
         })
         .then(function (r) {
+          if (!r || typeof r.players !== "object" || !r.players || Array.isArray(r.players)) throw new Error("bad status");
           st.status = r.players;
-          st.platforms = r.platforms;
+          if (r.platforms && typeof r.platforms === "object") st.platforms = r.platforms;
           st.failed = false;
+          st.refreshing = false;
           if (retry) redrawDown();
           autoSelect();
           render();
         })
-        .catch(function () { st.failed = true; if (retry) redrawDown(); render(); });
+        .catch(function () { st.refreshing = false; st.failed = true; redrawDown(); render(); });
     }
-    // 重试完了：显示"连不上 Twitch"的那几格重画（还是连不上时"正在重试…"的按钮要变回来），正在播的格子不动
+    // 重试完了：显示首屏失败或"连不上 Twitch"的那几格重画（还是失败时"正在重试…"的按钮要变回来），正在播的格子不动
     function redrawDown() {
-      cells.forEach(function (c) { if (/:down$/.test(c.key || "")) c.key = null; });
+      cells.forEach(function (c) { if (c.key === "failed" || /:down$/.test(c.key || "")) c.key = null; });
     }
     function checkGame() {
       fetch(data.game_url, { cache: "no-store" })

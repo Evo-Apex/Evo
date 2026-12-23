@@ -25,6 +25,7 @@
 // 测试：node server/team/test.mjs
 // 部署：cd server/team && wrangler deploy（第一次先 wrangler r2 bucket create evo-team）
 
+import { readCappedBytes } from "../relay/body.js";
 import {
   Refuse, acceptInvite, can, cancelInvite, clearCookie, createInvite, findInvite, load, logout, removeMember,
   sessionCookie, setRole, validId, whoami,
@@ -44,7 +45,7 @@ import { addFromLiquipedia, eventEntries, fillCandidates, fillStreams, teamEntri
 import { logoHref, logoPage, logosPage } from "./pages_logos.js";
 import { LOGO_FILE, autoMatches, library, libraryKey, pickLogo, pickMany, removeLogo, search, suggest, teamLogos, uploadLogo } from "./logos.js";
 import { manualProPage, newProPage, proHref, proPage, prosPage, teamProfilePage } from "./pages_pros.js";
-import { statsPage } from "./pages_stats.js";
+import { staleBanner, statsPage } from "./pages_stats.js";
 import { VIEWS, deleteFeedback, feedbackCounts, feedbackList, hideFeedback, logFile as feedbackLog, saveFeedback } from "./feedback.js";
 import { feedbackPage } from "./pages_feedback.js";
 import { VIEWS as PRESET_VIEWS, authorAction, presetAction, presetCounts, presetList } from "./presets.js";
@@ -57,7 +58,7 @@ import { recommendOk, recommendPage, streamersPage } from "./pages_streamers.js"
 import { createPoolKey, poolApi, poolKeys, revokePoolKey } from "./poolkeys.js";
 import { hubApi } from "./hub_api.js";
 import { poolPage } from "./pages_pool.js";
-import { MAX_NOTICES, fromForm as noticeForm, live as liveNotices, publishNotice, withdrawNotice } from "./notices.js";
+import { fromForm as noticeForm, live as liveNotices, publishNotice, withdrawNotice } from "./notices.js";
 import { noticesPage } from "./pages_notices.js";
 import { daily, isoDay, rollup } from "./statsroll.js";
 import { createPro, deletePro, manualPros, onLiquipedia, savePro, visible } from "./manualpros.js";
@@ -68,6 +69,7 @@ import {
 } from "./lpsync.js";
 
 const MAX_FORM = 64 * 1024;  // 从 Excel 粘贴一大张表也够
+const MAX_LOGO_FORM = 200 * 1024;
 
 const SECURITY = {
   // 图片：本站、上传前的预览（blob:）、下载服务器上的队徽
@@ -94,10 +96,16 @@ function sameOrigin(request) {
   return origin !== null && origin === new URL(request.url).origin;
 }
 
+async function readCappedFormData(request, max, message) {
+  const bytes = await readCappedBytes(request, max);
+  if (bytes === null) throw new Refuse(message);
+  const contentType = request.headers.get("Content-Type");
+  const headers = contentType ? { "Content-Type": contentType } : {};
+  return new Response(bytes, { headers }).formData();
+}
+
 async function readForm(request) {
-  const length = Number(request.headers.get("Content-Length") ?? 0);
-  if (length > MAX_FORM) throw new Refuse("提交的内容太长了");
-  const form = await request.formData();
+  const form = await readCappedFormData(request, MAX_FORM, "提交的内容太长了");
   const get = (key) => {
     const value = form.get(key);
     return typeof value === "string" ? value : "";
@@ -107,11 +115,9 @@ async function readForm(request) {
 
 // 选手、赛事的表单：每一项原样拿出来（勾选的队伍是一串）
 async function readFields(request) {
-  const length = Number(request.headers.get("Content-Length") ?? 0);
-  if (length > MAX_FORM) throw new Refuse("提交的内容太长了：一次少粘贴一些");
   const out = { teams: [] };
   if (!/^(application\/x-www-form-urlencoded|multipart\/form-data)/.test(request.headers.get("Content-Type") ?? "")) return out;
-  const form = await request.formData();
+  const form = await readCappedFormData(request, MAX_FORM, "提交的内容太长了：一次少粘贴一些");
   const lists = { main_platform: [], main_room: [], main_name: [], forget: [], d: [], del: [] };
   for (const [key, value] of form.entries()) {
     if (typeof value !== "string") continue;
@@ -229,8 +235,10 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     const [playerItems, eventItems, recent, last, idx, no, ov, mp] = await Promise.all([players(bucket), events(bucket), recentLog(bucket, 8),
       published(bucket), index(bucket), rejects(bucket), overrides(bucket), manualPros(bucket)]);
     const pend = pending(playerItems, idx, no, ov, mp);
-    const dayStats = (await daily(bucket)).days[isoDay(now + 8 * 3600 * 1000 - 24 * 3600 * 1000)];  // 北京时间的昨天
-    return respond(homePage(me, { now, recent, banner: publishBanner(me, await unpublished(env, now), now), stats: { dau: dayStats?.dau ?? null,
+    const doc = await daily(bucket);
+    const dayStats = doc.days[isoDay(now + 8 * 3600 * 1000 - 24 * 3600 * 1000)];  // 北京时间的昨天
+    const stale = me.role === "admin" ? staleBanner(doc, now) : "";  // 停更提醒：别人帮不上忙，首页上只给管理员看
+    return respond(homePage(me, { now, recent, banner: stale + publishBanner(me, await unpublished(env, now), now), stats: { dau: dayStats?.dau ?? null,
       players: playerItems.length, teams: teamsOf(playerItems).size,
       events: eventItems.length, published: last, lpPlayers: Object.values(idx.players).filter((x) => !x.missing).length,
       pending: pendingCount(pend) } }));
@@ -250,7 +258,7 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
                                    kind: params.get("kind") ?? "", q: (params.get("q") ?? "").slice(0, 40) });
     const show = async (params, options = {}, status = 200) => {
       const f = filters(params);
-      const [rows, counts] = await Promise.all([feedbackList(env, f), feedbackCounts(env)]);
+      const [rows, counts] = await Promise.all([feedbackList(env, { ...f, allowLogCode: can(me, "edit") }), feedbackCounts(env)]);
       return respond(feedbackPage(me, { rows, counts, now, ...f, ok: params.get("ok") ?? "", ...options }), { status });
     };
     if (path === "/feedback" && method === "GET") {
@@ -267,17 +275,18 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     if (!can(me, "edit")) return action[2] === "log" ? respond(messagePage("不能下载", "日志只有管理员和编辑能下载。", me), { status: 403 }) : readOnly();
     if (action[2] === "log") {
       if (method !== "GET") return notFound();
-      const file = await feedbackLog(env, n);
+      const file = await feedbackLog(env, n, now);
       if (!file) return respond(messagePage("没有日志", "这条反馈没附日志，或者日志已经过了 30 天被删掉了。", me), { status: 404 });
       return new Response(file.object.body, { headers: { ...SECURITY, "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="feedback${n}_${file.code}.zip"` } });
     }
     if (method !== "POST") return notFound();
-    const form = await readFields(request);
-    const params = new URLSearchParams(form.back ?? "");
-    const f = filters(params);
-    const to = (ok) => `/feedback?${new URLSearchParams({ view: f.view, ...(f.kind ? { kind: f.kind } : {}), ...(f.q ? { q: f.q } : {}), ok })}`;
+    let params = new URLSearchParams();
     try {
+      const form = await readFields(request);
+      params = new URLSearchParams(form.back ?? "");
+      const f = filters(params);
+      const to = (ok) => `/feedback?${new URLSearchParams({ view: f.view, ...(f.kind ? { kind: f.kind } : {}), ...(f.q ? { q: f.q } : {}), ok })}`;
       if (action[2] === "save") return redirect(`${to(await saveFeedback(env, me, n, form, now) ? "saved" : "nochange")}#f${n}`);
       if (action[2] === "hide" || action[2] === "show") {
         await hideFeedback(env, n, action[2] === "hide", now);
@@ -311,9 +320,10 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     if (!one && !author) return notFound();
     if (method !== "POST") return notFound();
     if (!can(me, "edit")) return readOnly();
-    const form = await readFields(request);
-    const view = viewOf(form.back);
+    let view = "pending";
     try {
+      const form = await readFields(request);
+      view = viewOf(form.back);
       if (one) await presetAction(env, Number(one[1]), one[2]);
       else await authorAction(env, author[1], author[2]);
       const action = one ? one[2] : author[2];
@@ -344,9 +354,10 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     if (!one && !author) return notFound();
     if (method !== "POST") return notFound();
     if (!can(me, "edit")) return readOnly();
-    const form = await readFields(request);
-    const view = viewOf(form.back);
+    let view = "pending";
     try {
+      const form = await readFields(request);
+      view = viewOf(form.back);
       if (one) await tipAction(env, Number(one[1]), one[2]);
       else await authorAction(env, author[1], author[2]);
       const action = one ? one[2] : author[2];
@@ -376,10 +387,12 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     const one = path.match(/^\/recommend\/(\d{1,9})\/(approve|have|reject)$/);
     if (!one || method !== "POST") return notFound();
     if (!can(me, "edit")) return readOnly();
-    const form = await readFields(request);
-    const view = viewOf(form.back);
+    let form = {};
+    let view = "pending";
     const n = Number(one[1]);
     try {
+      form = await readFields(request);
+      view = viewOf(form.back);
       // 通过：先加进选手库或主播名单（不对就不标），再把这条和同一个房间别人的推荐标成通过
       let added = null;
       if (one[2] === "approve") {
@@ -497,8 +510,7 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
     let team = "";
     try {
       if (path === "/logo/upload") {
-        if (Number(request.headers.get("Content-Length") ?? 0) > 200 * 1024) throw new Refuse("图片太大了：最多 60 KB（网页上会自动缩，缩不下来就换一张）");
-        const form = await request.formData();
+        const form = await readCappedFormData(request, MAX_LOGO_FORM, "图片太大了：最多 60 KB（网页上会自动缩，缩不下来就换一张）");
         team = String(form.get("team") ?? "");
         const file = form.get("file");
         await uploadLogo(env, me, team, file && typeof file !== "string" ? await file.arrayBuffer() : null, now);
@@ -512,6 +524,7 @@ export async function handle(request, env, now = Date.now(), ctx = null) {
       return redirect(logoHref(team, `&ok=${path === "/logo/remove" ? "unlogo" : "logo"}`));
     } catch (error) {
       if (!(error instanceof Refuse)) throw error;
+      if (!team) return respond(messagePage("没有保存", error.message, me), { status: 400 });
       return show(team, { error: error.message }, 400);
     }
   }

@@ -111,6 +111,10 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "网友 11-26 征集的截图（16:9 简体、繁体，16:10：外卡横幅、繁体'擊倒'、繁体剩余小队数，每张认对画面）": "test_adapt_1126",
          "训练小模型的素材和网页（分堆、考卷、训练用哪些答案、小模型读数、核对和成绩网页）": "test_train_data",
          "设置页「发送日志」/「导出日志」（打包、用户名换掉、发出去、出错、导出到桌面、按钮和接口）": "test_send_logs",
+         "导出日志排版（倒序、毫秒、异常栈、原生崩溃块和分析工具兼容）": "test_log_export",
+         "日志底座（三档级别、子进程转发、环境指纹、写盘限频与新旧解析兼容）": "test_log_foundation",
+         "日志降噪与提密（多行父子块、状态/大厅/OCR 降噪、局号关联与开箱线索）": "test_log_density",
+         "倒地防抖与录像短时误判撤回（连续帧确认、武器不中断、物理扶起下限与后台回填竞态）": "test_knocked_debounce",
          "反馈版（反馈编号、页面和入口、列表和缓存、发帖、顶 / 举报 / 删、连不上）": "test_feedback",
          "工具页和启动项（侧边栏、卡片、清单、页面、感谢、本机配置读写、页面时长）": "test_panel_tools",
          "面板启动时挑端口（被占用的端口不硬绑、默认端口被占往后挑、全占满说一句、--port 被占报错）": "test_panel_port",
@@ -125,9 +129,12 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
 TESTS["云同步（二维码、绑定、上传、重传、删除、连不上、手机上解绑、账户页）"] = "test_cloud_sync"
 TESTS["国内备用线路（经派圈助手的云环境取公开文件、记住连不上、两边都不行时说两边的原因）"] = "test_cloud_relay"
 TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、退出、注销、备份、没变不传、恢复、坏的备份、合并、账户页、侧边栏的账户块）"] = "test_account"
+TESTS["Evo 账户本机库隔离（主库归属持久化、跨账户防串传、微信云同步分库、截图跨库保护）"] = "test_account_store"
 PACK_TESTS = {
     "开箱视觉（OCR、按钮、奖励页、传家宝）": "test_pack_vision",
+    "组合包图标（同步、冲突隔离、轻量匹配和文字优先）": "test_pack_icons",
     "开箱计数（状态机、采集、凭证和独立日志）": "test_pack_counter",
+    "开箱库存池、活动名称和历史汇总": "test_pack_storage",
     "开箱流水（数据库升级、账号保底、删除账号、备份合并和面板安全）": "test_pack_panel",
 }
 TESTS.update(PACK_TESTS)
@@ -141,7 +148,9 @@ TESTS["赞助位（清单格式、下载和核对图片、挑哪一条、关掉�
 TESTS["电竞页的训练赛积分和每周总结（下载、60 秒内不重下、子页、选手、赛事通知、排序）"] = "test_scrims"
 TESTS["总览页的猎杀线（谁能看到、先问一句、下载、卡片）"] = "test_predator_line"
 TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py）"] = "test_finance"
+TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
+TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
 
 
 CORE_MODEL_MODULES = frozenset({
@@ -149,12 +158,13 @@ CORE_MODEL_MODULES = frozenset({
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
-    "season_import", "ocr",
-    "pack_ocr", "pack_heirloom", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
+    "season_import", "ocr", "status_log",
+    "pack_ocr", "pack_heirloom", "pack_icons", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
+    "game_accounts", "platform_account",  # 账号识别和落库归属
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts", "recording_waveform",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通
 FAKE_GAME_MODEL = {"run_collect", "FakeCamera", "FakeClock", "shot", "load", "SHOTS", "screen_ready", "MissingShots",
@@ -262,7 +272,7 @@ def all_tests():
     """要跑的全部组：TESTS 在前，tests/ 里没登记的 test_*.py 排在后面，名字取文件开头说明的第一句。"""
     tests, known = dict(TESTS), set(TESTS.values())
     for path in sorted(HERE.glob("test_*.py")):
-        # test_packs.py 是三组开箱测试的手动入口，三组各自纳入筛选。
+        # test_packs.py 是开箱测试的手动入口，各组分别纳入筛选。
         if path.stem not in known and path.stem != "test_packs":
             doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
             name = doc.splitlines()[0].split("：")[0] if doc else path.stem
@@ -370,6 +380,27 @@ def quick_tests(tests, changes=None):
     return picked, "\n".join(lines)
 
 
+def result_to_exit_code(result):
+    """将测试模块 main() 的返回值转为子进程退出码：0 通过、SKIP_CODE 跳过、其余非 0 失败。
+
+    显式区分 bool 与 int 退出码，避免返回整数 0 被误判为失败或返回 1 被误判为通过：
+    - None → SKIP_CODE（跳过）
+    - bool → True 为 0（通过），False 为 1（失败）
+    - int（非 bool）→ 0 为 0（通过），SKIP_CODE 为 SKIP_CODE（跳过），其余非 0 统一为 1（失败）
+    - 其它类型 → 打印错误到 stderr 并返回 1（失败）
+    """
+    if result is None:
+        return SKIP_CODE
+    if isinstance(result, bool):  # 先判 bool 再判 int 避免 bool 继承 int 误入整数分支
+        return 0 if result else 1
+    if isinstance(result, int):
+        if result == 0:
+            return 0
+        return SKIP_CODE if result == SKIP_CODE else 1
+    print(f"[ERROR] 测试 main() 返回了不支持的类型 {type(result).__name__}: {result!r}", file=sys.stderr)
+    return 1
+
+
 def run_one(module):
     """子进程里跑一组，返回退出码。"""
     import importlib
@@ -377,8 +408,7 @@ def run_one(module):
     import fake_game  # noqa: F401  要在项目代码之前导入（设置临时数据文件夹）
     import cv2
     cv2.setNumThreads(1)  # 几组同时跑：每组只用一个核，免得 OpenCV 在每个进程里都开满线程、互相抢（读出来的结果一样）
-    ok = importlib.import_module(module).main()
-    return SKIP_CODE if ok is None else (0 if ok else 1)
+    return result_to_exit_code(importlib.import_module(module).main())
 
 
 def run_group(module):
@@ -423,6 +453,8 @@ def main(argv=None):
     # 输出被管道接走时（| tail、release.py）Windows 默认是 GBK，打不出 ✅：和 fake_game 一样改成 UTF-8
     # （以前主进程 import 了 fake_game，顺带改了；现在主进程不 import 各组）
     sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     one = option(argv, ("--one",))
     if one:
         return run_one(one)

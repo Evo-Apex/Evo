@@ -4,20 +4,22 @@
 
 import base64
 import io
+import logging
 import os
 import threading
 from datetime import date, datetime
 
-from flask import Blueprint, Response, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
 
 import app_settings
+import app_shell
 import data_move
 import old_data
 import paths
 import phone_transfer
 import screenshots
 import storage
-from panel_common import back_to_page, db, db_path, size_text
+from panel_common import back_to_page, db, db_path, size_text, switch_saved
 from paths import CAPTURES_DIR
 
 bp = Blueprint("data", __name__)
@@ -25,10 +27,12 @@ bp = Blueprint("data", __name__)
 
 def move_view():
     """设置页"战绩数据"一栏的"更改位置"（data_move.py）：能不能改、上次检查的结果（检查后回到这一页时显示）。"""
+    import panel_recordings
+
     checked = session.pop("move_check", None)
     auto = data_move.auto_target()
     return {"blocked": data_move.blocker(), "check": checked, "name": paths.DATA_NAME,
-            "videos": data_move.recordings_in(paths.DATA_DIR),  # 有录像时说一句"录像不搬，也不删"
+            "videos": panel_recordings.has_videos(paths.DATA_DIR / "recordings"),
             "legacy": paths.DATA_SOURCE == "legacy", "auto_target": str(auto) if auto else None,
             "auto_failed": app_settings.get(data_move.AUTO_FAILED_KEY)}
 
@@ -67,8 +71,6 @@ def data_move_progress():
 @bp.post("/old-data")
 def old_data_answer():
     """页面顶部"找到了你以前的战绩"的回答（old_data.py）：接着用（和设置页"改用那份数据"一样，Evo 会重新打开）/ 不用了。"""
-    import logging
-
     log = logging.getLogger("evo").info
     if request.form.get("use") != "1":
         old_data.decline(log)
@@ -79,6 +81,14 @@ def old_data_answer():
     except data_move.MoveError as e:
         flash(f"没改成：{e}", "error")
     return back_to_page()
+
+
+@bp.post("/data/pick-folder")
+def pick_folder_dialog():
+    """非 WebView2 环境下弹出 Windows 原生选目录对话框，供设置页数据搬家与录像目录浏览按钮使用。"""
+    start = str(request.form.get("start") or "")
+    chosen = app_shell.pick_folder(start=start)
+    return jsonify({"ok": True, "folder": chosen})
 
 
 @bp.post("/settings/open-folder")
@@ -111,10 +121,10 @@ def keep_shots_setting():
     on = request.form.get("keep") == "1"
     app_settings.set_value(screenshots.KEEP_ALL_KEY, on)
     if on:
-        flash("已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。", "ok")
+        text = "已开启\"保留全部截图\"：从下一局开始，每局的截图都会留着。"
     else:
-        flash("已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。", "ok")
-    return redirect(url_for("settings.page"))
+        text = "已关闭\"保留全部截图\"：从下一局开始识别完就删，总结页截图转成 JPG 留着。之前存下的截图不会自动删。"
+    return switch_saved(text, on, redirect_to=url_for("settings.page"))
 
 
 @bp.post("/settings/clean-shots")
@@ -202,7 +212,7 @@ def phone_transfer_action():
         try:
             transfer = phone_transfer.Transfer(ip, adapters[ip][1], payload)
         except (OSError, ImportError):
-            current_app.logger.exception("Failed to start Evo phone transfer")
+            logging.getLogger("evo").exception("手机传战绩：开启传输失败")
             return jsonify(error="暂时无法开启传输，请检查网络，然后重试。"), 503
         _phone_session = (session, transfer)
         svg = base64.b64encode(transfer.svg().encode()).decode("ascii")

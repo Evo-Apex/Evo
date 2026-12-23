@@ -116,6 +116,12 @@ def read_teammates(engine, img, cfg, mode=None, fallback=None, *, roi_overrides=
                 def read(roi):
                     options = {"pixel_roi": roi, "strict": True} if roi is not None else {}
                     r = read_field(engine, frame, name, spec, cfg, False, **options)
+                    # 官方框放大后读全了但置信度低，按配置里的基准尺寸复核。三项必须完全一致。
+                    if roi is None and name == "kda" and r["status"] == "low_score" and cfg["upscale"] > 1:
+                        retry_cfg = {**cfg, "upscale": 1}
+                        retry = read_field(engine, frame, name, spec, retry_cfg, False, strict=True)
+                        if retry["status"] == "ok" and retry["value"] == r["value"]:
+                            return retry["value"]
                     return r["value"] if r["status"] == "ok" else None
 
                 return _read_with_margin(read, box, prefix + name not in (roi_overrides or {}))

@@ -25,7 +25,6 @@ Evo 开着"自动检查新版本"时，玩家打开设置页就会读（10 分�
 
 import argparse
 import csv
-import io
 import json
 import re
 import sys
@@ -35,6 +34,7 @@ from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import finance_data
+from csv_table import read_csv_table
 from release import DIST, Stop
 
 TABLE = code_path.ROOT.parent / "运营" / "finance" / "收支.csv"  # 2026-12-03 起在仓库旁边的「运营」文件夹
@@ -49,34 +49,12 @@ AMOUNT_RE = re.compile(r"\d+(\.\d{1,2})?")
 
 def read_table(path):
     """读表，返回 [(行号, {列名: 内容}), ...]（空行跳过）。GBK、UTF-8（带不带 BOM）、UTF-16 都认。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        raise Stop(f"找不到 {path}（先运行 python tools/finance.py --init 建示例表）") from None
-    encodings = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "gb18030")
-    for encoding in encodings:
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        raise Stop(f"{path.name} 读不出来：用 Excel 另存为「CSV UTF-8（逗号分隔）」再试")
-    first = text.split("\n", 1)[0]
-    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in first and "," not in first else ","))
-    header = [cell.strip() for cell in rows[0]] if rows else []
-    while header and not header[-1]:
-        header.pop()
-    if header != COLUMNS:
-        raise Stop(f"{path.name} 第 1 行（表头）要是：{','.join(COLUMNS)}\n    现在是：{','.join(header)}")
-    out = []
-    for number, row in enumerate(rows[1:], start=2):
-        cells = [" ".join(cell.split()) for cell in row] + [""] * len(COLUMNS)
-        if any(c.strip() for c in row[len(COLUMNS):]):
-            raise Stop(f"{path.name} 第 {number} 行多了一列（备注里有英文逗号时，整格用英文双引号括起来，或者改成中文逗号）")
-        if any(cells[:len(COLUMNS)]):
-            out.append((number, dict(zip(COLUMNS, cells))))
-    return out
+    return read_csv_table(
+        path,
+        COLUMNS,
+        init_cmd="python tools/finance.py --init",
+        extra_col_hint="备注里有英文逗号时，整格用英文双引号括起来，或者改成中文逗号",
+    )
 
 
 def parse_amount(text):
@@ -146,26 +124,13 @@ def describe(data):
 
 def online():
     """线上现在的文件（没有、格式不对返回 None）。"""
-    from publish import DL, remote_bytes  # 用到 R2 时才引入（只检查表、--out 不需要）
-    body = remote_bytes(f"{DL}/{NAME}")
-    try:
-        return json.loads(body.decode("utf-8")) if body is not None else None
-    except ValueError:
-        return None
+    from publish import remote_json  # 用到 R2 时才引入 离线检查与预览不加载
+    return remote_json(NAME)
 
 
 def upload(data):
-    from publish import BUCKET, DL, remote_bytes, wrangler
-    local = DIST / NAME
-    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_bytes(body)
-    print(f"\n上传到 R2：{DL}/{NAME}（{len(body) / 1024:.1f} KB）")
-    wrangler("r2", "object", "put", f"{BUCKET}/{NAME}", "--file", str(local), "--remote",
-             "--cache-control", "no-cache", "--content-type", CONTENT_TYPE)
-    if remote_bytes(f"{DL}/{NAME}") != body:
-        raise Stop(f"{DL}/{NAME} 和本机的 {local} 不一样")
-    print("    ✅ 下载回来核对过，一样")
+    from publish import upload_r2_json
+    upload_r2_json(NAME, data, DIST / NAME, content_type=CONTENT_TYPE)
 
 
 def init(path):

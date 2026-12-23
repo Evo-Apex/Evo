@@ -262,6 +262,29 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   const rUnmasked = await callHub({ path: "/api/hub/feedback?view=open", actor: fbLogger });
   check("feedback exposes log_code with feedback:log", rUnmasked.status === 200 && rUnmasked.json.items[0].log_code === "K7Q2F9" && rUnmasked.json.can_log === true);
 
+  const rLogSearchAllowed = await callHub({ path: "/api/hub/feedback?view=all&q=k7q-2f9", actor: fbLogger });
+  check("feedback search by log_code matches with feedback:log",
+    rLogSearchAllowed.status === 200 && rLogSearchAllowed.json.items.length === 1 && rLogSearchAllowed.json.items[0].id === 1);
+
+  const rLogSearchDenied = await callHub({ path: "/api/hub/feedback?view=all&q=k7q-2f9", actor: fbReader });
+  check("feedback search by log_code returns empty without feedback:log",
+    rLogSearchDenied.status === 200 && rLogSearchDenied.json.items.length === 0 && rLogSearchDenied.json.total === 0);
+
+  const rShortWordNoLogHit = await callHub({ path: "/api/hub/feedback?view=all&q=K7Q", actor: fbLogger });
+  check("3-char keyword does not substring-match log_code",
+    rShortWordNoLogHit.status === 200 && rShortWordNoLogHit.json.items.length === 0);
+
+  const rLinkedMeta = await callHub({ path: "/api/hub/logs/k7q-2f9?meta=1", actor: fbLogger });
+  check("raw log meta returns linked feedback summary without contact",
+    rLinkedMeta.status === 200 && rLinkedMeta.json?.code === "K7Q2F9"
+    && rLinkedMeta.json?.feedback?.id === 1 && rLinkedMeta.json?.feedback?.title === "Crash"
+    && !Object.hasOwn(rLinkedMeta.json?.feedback ?? {}, "contact"));
+
+  const fbLogOnly = { login: "fblo", name: "FB LogOnly", role: "writer", scopes: ["feedback:log"] };
+  const rLogOnlyMeta = await callHub({ path: "/api/hub/logs/k7q-2f9?meta=1", actor: fbLogOnly });
+  check("raw log meta omits linked feedback summary without feedback:read or write",
+    rLogOnlyMeta.status === 200 && rLogOnlyMeta.json?.code === "K7Q2F9" && rLogOnlyMeta.json?.feedback === null);
+
   const rLogDenied = await callHub({ path: "/api/hub/feedback/1/log", actor: fbWriter });
   check("403 on feedback log download without feedback:log", rLogDenied.status === 403);
 
@@ -282,6 +305,235 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   const rHide = await callHub({ method: "POST", path: "/api/hub/feedback/1/hide", actor: fbWriter, body: { hide: true } });
   const rDel = await callHub({ method: "POST", path: "/api/hub/feedback/1/delete", actor: fbWriter, body: {} });
   check("feedback hide and delete succeed", rHide.status === 200 && rDel.status === 200);
+
+  await logsBucket.put("Z9Y8X7.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 8, 7]), {
+    customMetadata: { version: "0.8.3", received: "2026-12-09T05:00:00.000Z" },
+  });
+  const rRawDenied = await callHub({ path: "/api/hub/logs/Z9Y8X7?meta=1", actor: fbWriter });
+  const rRawFileDenied = await callHub({ path: "/api/hub/logs/Z9Y8X7", actor: fbWriter });
+  check("403 on raw log meta and download without feedback:log", rRawDenied.status === 403 && rRawFileDenied.status === 403);
+
+  const rRawBadPath = await callHub({ path: "/api/hub/logs/..%2Ffoo", actor: fbLogger });
+  const rRawBadLen = await callHub({ path: "/api/hub/logs/ABC?meta=1", actor: fbLogger });
+  check("400 on invalid log code",
+    rRawBadPath.status === 400 && rRawBadPath.json?.error === "invalid_log_code"
+    && rRawBadLen.status === 400 && rRawBadLen.json?.error === "invalid_log_code");
+
+  const rRawMissingMeta = await callHub({ path: "/api/hub/logs/AAAAAA?meta=1", actor: fbLogger });
+  const rRawMissingFile = await callHub({ path: "/api/hub/logs/AAAAAA", actor: fbLogger });
+  check("404 on missing raw log",
+    rRawMissingMeta.status === 404 && rRawMissingMeta.json?.error === "not_found"
+    && rRawMissingFile.status === 404 && rRawMissingFile.json?.error === "not_found");
+
+  const rRawMetaOk = await callHub({ path: "/api/hub/logs/Z9Y8X7?meta=1", actor: fbLogger });
+  check("200 raw log meta without feedback row",
+    rRawMetaOk.status === 200 && rRawMetaOk.json?.ok === true && rRawMetaOk.json?.code === "Z9Y8X7"
+    && rRawMetaOk.json?.size === 7 && rRawMetaOk.json?.version === "0.8.3"
+    && rRawMetaOk.json?.received === "2026-12-09T05:00:00.000Z" && rRawMetaOk.json?.feedback === null);
+
+  const rRawFileOk = await callHub({ path: "/api/hub/logs/Z9Y8X7", actor: fbLogger });
+  check("200 zip stream on raw log download",
+    rRawFileOk.status === 200 && rRawFileOk.headers.get("Content-Type") === "application/zip"
+    && rRawFileOk.headers.get("Content-Disposition")?.includes('filename="log_Z9Y8X7.zip"')
+    && rRawFileOk.bytes[0] === 0x50 && rRawFileOk.bytes[1] === 0x4b);
+
+  // A8: 31-char log code rejection (I/L/O/0/1) & 30-day R2 expiry check
+  const rRejectI = await callHub({ path: "/api/hub/logs/4US85I?meta=1", actor: fbLogger });
+  const rRejectL = await callHub({ path: "/api/hub/logs/ABCL23", actor: fbLogger });
+  const rRejectO = await callHub({ path: "/api/hub/logs/ABCO23?meta=1", actor: fbLogger });
+  const rReject01 = await callHub({ path: "/api/hub/logs/ABC012?meta=1", actor: fbLogger });
+  check("400 invalid_log_code on excluded chars I/L/O/0/1",
+    rRejectI.status === 400 && rRejectI.json?.error === "invalid_log_code"
+    && rRejectL.status === 400 && rRejectL.json?.error === "invalid_log_code"
+    && rRejectO.status === 400 && rRejectO.json?.error === "invalid_log_code"
+    && rReject01.status === 400 && rReject01.json?.error === "invalid_log_code");
+
+  await logsBucket.put("EXP33A.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]));
+  logsBucket.objects.get("EXP33A.zip").uploaded = new Date(now - 31 * DAY);
+  await logsBucket.put("EXP33B.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 2]), {
+    customMetadata: { version: "0.8.3", received: iso(now - 31 * DAY) },
+  });
+  logsBucket.objects.get("EXP33B.zip").uploaded = undefined;
+  await logsBucket.put("EXP33C.zip", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 3]));
+  logsBucket.objects.get("EXP33C.zip").uploaded = iso(now - 31 * DAY);
+  const rExpMetaA = await callHub({ path: "/api/hub/logs/EXP33A?meta=1", actor: fbLogger });
+  const rExpFileA = await callHub({ path: "/api/hub/logs/EXP33A", actor: fbLogger });
+  const rExpMetaB = await callHub({ path: "/api/hub/logs/EXP33B?meta=1", actor: fbLogger });
+  const rExpFileB = await callHub({ path: "/api/hub/logs/EXP33B", actor: fbLogger });
+  const rExpMetaC = await callHub({ path: "/api/hub/logs/EXP33C?meta=1", actor: fbLogger });
+  const rExpFileC = await callHub({ path: "/api/hub/logs/EXP33C", actor: fbLogger });
+  check("404 on expired R2 log meta and download (>30d Date/string uploaded or customMetadata.received)",
+    rExpMetaA.status === 404 && rExpFileA.status === 404
+    && rExpMetaB.status === 404 && rExpFileB.status === 404
+    && rExpMetaC.status === 404 && rExpFileC.status === 404);
+
+  // A2: contact & author masking + A7/module 1: sort, dir, page_size=500, and POST /api/hub/feedback/batch
+  statsDb.run(
+    "INSERT INTO feedback (id, kind, title, body, version, author, contact, created_at, updated_at, status, votes, reports, hidden, reply, reply_by, replied_at) VALUES (10, 'bug', 'Alpha crash', 'b1', '0.8.3', 'author-secret-10', '135792468', ?, ?, 'open', 20, 0, 0, 'Existing reply', 'OldMod', ?)",
+    iso(now - 4 * DAY), iso(now - 2 * DAY), iso(now - 2 * DAY),
+  );
+  statsDb.run(
+    "INSERT INTO feedback (id, kind, title, body, version, author, contact, created_at, updated_at, status, votes, reports, hidden) VALUES (11, 'idea', 'Beta idea', 'b2', '0.8.3', 'author-secret-11', NULL, ?, ?, 'open', 5, 0, 0)",
+    iso(now - 3 * DAY), iso(now - 3 * DAY),
+  );
+  statsDb.run(
+    "INSERT INTO feedback (id, kind, title, body, version, author, contact, created_at, updated_at, status, votes, reports, hidden, log_code) VALUES (12, 'other', 'Gamma note', 'b3', '0.8.3', 'author-secret-12', '246813579', ?, ?, 'doing', 12, 0, 0, 'EXP33A')",
+    iso(now - 1 * DAY), iso(now - 1 * DAY),
+  );
+
+  const rExpiredFbLog = await callHub({ path: "/api/hub/feedback/12/log", actor: fbLogger });
+  check("404 on feedback/:id/log when R2 log expired >30d", rExpiredFbLog.status === 404);
+
+  const rNoLogMask = await callHub({ path: "/api/hub/feedback?view=open&sort=id&dir=asc", actor: fbWriter });
+  const m10 = rNoLogMask.json.items.find((x) => x.id === 10);
+  const m11 = rNoLogMask.json.items.find((x) => x.id === 11);
+  check("A2: without feedback:log masks contact and author while exposing has_contact",
+    rNoLogMask.status === 200
+    && m10.has_contact === true && m10.contact === null && m10.author === null
+    && m11.has_contact === false && m11.contact === null && m11.author === null);
+
+  const rWithLogMask = await callHub({ path: "/api/hub/feedback?view=open&sort=id&dir=asc", actor: fbLogger });
+  const u10 = rWithLogMask.json.items.find((x) => x.id === 10);
+  check("A2: with feedback:log exposes contact and author",
+    rWithLogMask.status === 200 && u10.has_contact === true && u10.contact === "135792468" && u10.author === "author-secret-10");
+
+  // Sorting whitelist + invalid_sort 400
+  const rSortVotesAsc = await callHub({ path: "/api/hub/feedback?view=open&sort=votes&dir=asc", actor: fbReader });
+  const rSortKindAsc = await callHub({ path: "/api/hub/feedback?view=open&sort=kind", actor: fbReader });
+  const rSortReplyDesc = await callHub({ path: "/api/hub/feedback?view=open&sort=reply&dir=desc", actor: fbReader });
+  const rSortTimeAsc = await callHub({ path: "/api/hub/feedback?view=open&sort=time&dir=asc", actor: fbReader });
+  const rBadSort = await callHub({ path: "/api/hub/feedback?view=open&sort=bogus", actor: fbReader });
+  const rBadDir = await callHub({ path: "/api/hub/feedback?view=open&sort=id&dir=sideways", actor: fbReader });
+  check("sort/dir whitelist orders correctly and rejects invalid sort/dir with 400 invalid_sort",
+    rSortVotesAsc.json.items.map((x) => x.id).join(",") === "11,12,10"
+    && rSortKindAsc.json.items[0].kind === "bug" && rSortKindAsc.json.items[2].kind === "other"
+    && rSortReplyDesc.json.items[0].id === 10
+    && rSortTimeAsc.json.items.map((x) => x.id).join(",") === "11,10,12"
+    && rBadSort.status === 400 && rBadSort.json?.error === "invalid_sort"
+    && rBadDir.status === 400 && rBadDir.json?.error === "invalid_sort");
+
+  // page_size=500 returns >200 items
+  for (let i = 100; i < 310; i++) {
+    statsDb.run(
+      "INSERT INTO feedback (id, kind, title, body, version, author, created_at, status, votes, reports, hidden) VALUES (?, 'bug', ?, '', '0.8.3', 'bulk', ?, 'open', 1, 0, 0)",
+      i, `Bulk item ${i}`, iso(now - 5 * DAY),
+    );
+  }
+  const rPage500 = await callHub({ path: "/api/hub/feedback?view=open&page_size=500", actor: fbReader });
+  check("GET /api/hub/feedback page_size=500 returns all 213 open rows (>200)",
+    rPage500.status === 200 && rPage500.json.total === 213 && rPage500.json.items.length === 213);
+
+  // Batch endpoint auth & validation gates
+  const rBatchForbidden = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbReader, body: { action: "hide", ids: [10] } });
+  const rBatchNonObj = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: "[1,2]", headers: { "Content-Type": "application/json" } });
+  const rBatchOver32K = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: [10], reply: "x".repeat(33 * 1024) } });
+  const rBatchUnknownKey = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: [10], extra: true } });
+  const rBatchDupIds = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: [10, 10] } });
+  const rBatchOver50 = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: Array.from({ length: 51 }, (_, i) => i + 100) } });
+  const rBatchBadIdType = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: ["10"] } });
+  const rBatchHideFalse = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: [10], hide: false } });
+  const rBatchHideExtra = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "hide", ids: [10], status: "done" } });
+  const rBatchSaveHide = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "save", ids: [10], status: "done", hide: true } });
+  const rBatchBadDupField = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "save", ids: [10], status: "done", dup_of: 11 } });
+  check("batch endpoint enforces auth, 32KB cap, object JSON, and strict parameter validation",
+    rBatchForbidden.status === 403
+    && rBatchNonObj.status === 400
+    && rBatchOver32K.status === 400
+    && rBatchUnknownKey.status === 400
+    && rBatchDupIds.status === 400 && rBatchDupIds.json?.error === "duplicate_ids"
+    && rBatchOver50.status === 400
+    && rBatchBadIdType.status === 400
+    && rBatchHideFalse.status === 400
+    && rBatchHideExtra.status === 400
+    && rBatchSaveHide.status === 400
+    && rBatchBadDupField.status === 400);
+
+  // Batch duplicate self-target / cycle guard (A5)
+  const rBatchSelfDup = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "save", ids: [10, 11], status: "duplicate", dup_of: 11 } });
+  check("batch rejects dup_of targeting an id inside ids", rBatchSelfDup.status === 400);
+  await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "save", ids: [12], status: "duplicate", dup_of: 11 } });
+  const rBatchCycle = await callHub({ method: "POST", path: "/api/hub/feedback/batch", actor: fbWriter, body: { action: "save", ids: [11], status: "duplicate", dup_of: 12 } });
+  check("batch rejects dup_of creating A -> B -> A cycle", rBatchCycle.status === 400);
+
+  // Batch save with overwrite_reply: false preserves #10 reply and fills #11 reply, reports not_found
+  const rBatchSavePreserve = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: fbWriter,
+    body: { action: "save", ids: [10, 11, 99999], status: "done", reply: "Batch reply", overwrite_reply: false },
+  });
+  const row10AfterPreserve = statsDb.db.prepare("SELECT status, reply, reply_by FROM feedback WHERE id = 10").get();
+  const row11AfterPreserve = statsDb.db.prepare("SELECT status, reply, reply_by FROM feedback WHERE id = 11").get();
+  check("batch save overwrite_reply=false preserves existing reply, fills empty reply, and reports not_found",
+    rBatchSavePreserve.status === 200 && rBatchSavePreserve.json?.ok === true
+    && rBatchSavePreserve.json.updated_ids.join(",") === "10,11"
+    && rBatchSavePreserve.json.skipped.not_found.join(",") === "99999"
+    && rBatchSavePreserve.json.skipped.preserved_reply.join(",") === "10"
+    && rBatchSavePreserve.json.counts.updated === 2
+    && rBatchSavePreserve.json.counts.not_found === 1
+    && rBatchSavePreserve.json.counts.preserved_reply === 1
+    && row10AfterPreserve.status === "done" && row10AfterPreserve.reply === "Existing reply" && row10AfterPreserve.reply_by === "OldMod"
+    && row11AfterPreserve.status === "done" && row11AfterPreserve.reply === "Batch reply" && row11AfterPreserve.reply_by === "FB Writer");
+
+  // Batch save with overwrite_reply: true overwrites #10 reply
+  const rBatchSaveOverwrite = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: fbWriter,
+    body: { action: "save", ids: [10], status: "wontfix", reply: "Overwritten reply", overwrite_reply: true },
+  });
+  const row10AfterOverwrite = statsDb.db.prepare("SELECT status, reply, reply_by, replied_at FROM feedback WHERE id = 10").get();
+  check("batch save overwrite_reply=true overwrites existing reply",
+    rBatchSaveOverwrite.status === 200 && rBatchSaveOverwrite.json.counts.preserved_reply === 0
+    && row10AfterOverwrite.status === "wontfix" && row10AfterOverwrite.reply === "Overwritten reply" && row10AfterOverwrite.reply_by === "FB Writer");
+
+  // Regression: status-only save (empty/missing reply) does not clear reply even with overwrite_reply: true and reports preserved_reply=0
+  now += 60 * 1000;
+  const oldRepliedAt = row10AfterOverwrite.replied_at;
+  const rBatchStatusOnlyOverwrite = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: { login: "other-ed", name: "Other Editor", role: "writer", scopes: ["feedback:write"] },
+    body: { action: "save", ids: [10], status: "done", reply: "   ", overwrite_reply: true },
+  });
+  const rBatchStatusOnlyKeep = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: { login: "other-ed", name: "Other Editor", role: "writer", scopes: ["feedback:write"] },
+    body: { action: "save", ids: [10], status: "doing" },
+  });
+  const row10AfterStatusOnly = statsDb.db.prepare("SELECT status, reply, reply_by, replied_at FROM feedback WHERE id = 10").get();
+  check("batch status-only save never clears reply and keeps preserved_reply=0",
+    rBatchStatusOnlyOverwrite.status === 200 && rBatchStatusOnlyOverwrite.json.counts.preserved_reply === 0
+    && rBatchStatusOnlyKeep.status === 200 && rBatchStatusOnlyKeep.json.counts.preserved_reply === 0
+    && row10AfterStatusOnly.status === "doing" && row10AfterStatusOnly.reply === "Overwritten reply"
+    && row10AfterStatusOnly.reply_by === "FB Writer" && row10AfterStatusOnly.replied_at === oldRepliedAt);
+
+  // Regression: overwrite_reply=true with identical reply text keeps original reply_by and replied_at
+  now += 60 * 1000;
+  const rBatchSameReply = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: { login: "other-ed", name: "Other Editor", role: "writer", scopes: ["feedback:write"] },
+    body: { action: "save", ids: [10], status: "done", reply: "Overwritten reply", overwrite_reply: true },
+  });
+  const row10AfterSameReply = statsDb.db.prepare("SELECT status, reply, reply_by, replied_at FROM feedback WHERE id = 10").get();
+  check("batch overwrite_reply=true with identical reply preserves reply_by and replied_at",
+    rBatchSameReply.status === 200
+    && row10AfterSameReply.status === "done" && row10AfterSameReply.reply === "Overwritten reply"
+    && row10AfterSameReply.reply_by === "FB Writer" && row10AfterSameReply.replied_at === oldRepliedAt);
+
+  // Batch hide
+  const rBatchHide = await callHub({
+    method: "POST",
+    path: "/api/hub/feedback/batch",
+    actor: fbWriter,
+    body: { action: "hide", ids: [10, 11, 88888] },
+  });
+  const hiddenCount = statsDb.db.prepare("SELECT COUNT(*) AS n FROM feedback WHERE id IN (10, 11) AND hidden = 1").get().n;
+  check("batch hide sets hidden=1 for found ids and skips missing",
+    rBatchHide.status === 200 && rBatchHide.json.updated_ids.join(",") === "10,11"
+    && rBatchHide.json.skipped.not_found.join(",") === "88888" && hiddenCount === 2);
 }
 
 // ---------- 4. Presets & Tips ----------
@@ -492,5 +744,95 @@ const FULL_MAINTAINER = { login: "bob-maint", name: "Bob Maintainer", role: "mai
   check(
     `nonce cleanup offloaded to ctx.waitUntil without blocking response (status=${rWaitUntil.status}, registered=${waitUntilPromises.length}, stillPresentOnReturn=${stillPresentOnReturn}, deletedAfterWaitUntil=${deletedAfterWaitUntil})`,
     rWaitUntil.status === 200 && waitUntilPromises.length === 1 && stillPresentOnReturn && deletedAfterWaitUntil,
+  );
+}
+
+// ---------- 10. Streaming Body Size Cap ----------
+{
+  const makeOversizedStreamRequest = (extraHeaders = {}) => {
+    let chunksPulled = 0;
+    let bytesPulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (chunksPulled >= 16) {
+          controller.close();
+          return;
+        }
+        chunksPulled += 1;
+        bytesPulled += 65536;
+        controller.enqueue(new Uint8Array(65536).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request(`${ORIGIN}/api/hub/overview`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Ts": String(Math.floor(now / 1000)),
+        "X-Hub-Nonce": `cap-stream-nonce-${String(nonceSeq++).padStart(6, "0")}`,
+        "X-Hub-Actor": b64url(JSON.stringify({ login: "probe", role: "viewer", scopes: [] })),
+        "X-Hub-Sig": "0".repeat(64),
+        ...extraHeaders,
+      },
+      body: stream,
+      duplex: "half",
+    });
+    return { req, stats: () => ({ chunksPulled, bytesPulled, cancelled }) };
+  };
+
+  const chunked = makeOversizedStreamRequest();
+  const resChunked = await handle(chunked.req, env, now);
+  const jsonChunked = await resChunked.json();
+  const stChunked = chunked.stats();
+  check(
+    `oversized chunked stream rejected early without full buffering (status=${resChunked.status}, bytesPulled=${stChunked.bytesPulled}, cancelled=${stChunked.cancelled})`,
+    resChunked.status === 400 && jsonChunked?.error === "提交的内容太长了"
+    && stChunked.bytesPulled <= 393216 && stChunked.cancelled === true,
+  );
+
+  const explicitLen = makeOversizedStreamRequest({ "Content-Length": String(1024 * 1024) });
+  const resExplicit = await handle(explicitLen.req, env, now);
+  const jsonExplicit = await resExplicit.json();
+  const stExplicit = explicitLen.stats();
+  check(
+    `oversized explicit Content-Length stream cancelled immediately (status=${resExplicit.status}, bytesPulled=${stExplicit.bytesPulled}, cancelled=${stExplicit.cancelled})`,
+    resExplicit.status === 400 && jsonExplicit?.error === "提交的内容太长了"
+    && stExplicit.bytesPulled <= 65536 && stExplicit.cancelled === true,
+  );
+
+  // Exact 256 KiB boundary succeeds; 256 KiB + 1 byte is rejected
+  const MAX_BODY = 256 * 1024;
+  const noticeActor = { login: "noticer", name: "Notice Admin", role: "writer", scopes: ["notices:write"] };
+  const baseStr = JSON.stringify({ level: "info", text: "Boundary ok", pad: "" });
+  const padLen = MAX_BODY - new TextEncoder().encode(baseStr).byteLength;
+  const exactPayload = JSON.stringify({ level: "info", text: "Boundary ok", pad: "a".repeat(padLen) });
+  check("exact boundary payload is 256 KiB", new TextEncoder().encode(exactPayload).byteLength === MAX_BODY);
+
+  const rExact = await callHub({
+    method: "POST",
+    path: "/api/hub/notices/preview",
+    actor: noticeActor,
+    body: exactPayload,
+    headers: { "Content-Type": "application/json" },
+  });
+  check(
+    `exact 256 KiB signed POST succeeds (status=${rExact.status}, ok=${rExact.json?.ok})`,
+    rExact.status === 200 && rExact.json?.ok === true && rExact.json?.notice?.text === "Boundary ok",
+  );
+
+  const overOnePayload = JSON.stringify({ level: "info", text: "Boundary ok", pad: "a".repeat(padLen + 1) });
+  const rOverOne = await callHub({
+    method: "POST",
+    path: "/api/hub/notices/preview",
+    actor: noticeActor,
+    body: overOnePayload,
+    headers: { "Content-Type": "application/json" },
+  });
+  check(
+    `256 KiB + 1 byte POST rejected (status=${rOverOne.status}, error=${rOverOne.json?.error})`,
+    rOverOne.status === 400 && rOverOne.json?.error === "提交的内容太长了",
   );
 }

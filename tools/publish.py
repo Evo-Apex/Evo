@@ -26,7 +26,7 @@
   4. 改官网：site/index.html 下载区的常规下载（安装程序，2026-11-30 起）、免安装版（压缩包）、国内下载链接、
      版本号、大小、两个 SHA-256（SITE_FIELDS）；
      site/changelog.html 最上面加这一版（内容来自 latest.json，也就是 release/更新内容.txt），"最新"标签挪过来
-  5. 上传官网（Cloudflare Pages）；线上已经是新版本就跳过
+  5. 官网先备份到 Cloudflare Pages，再部署到香港；线上已经是新版本就跳过
   6. 打开 evotracker.cn，确认安装程序、免安装版的链接和 SHA-256 已经是新的，更新日志页有这一版
 第二段（--github，2026-11-01 用户决定：多一个下载的地方；2026-11-04 起在 --live 之前）：
   10. 把压缩包和安装程序传到 GitHub Releases（标签 v<版本号>，说明是更新内容和 SHA-256）。要先 git push origin main。
@@ -61,6 +61,7 @@ from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import changelog
+import deploy_site
 import mirrorchyan
 import release
 import release_card
@@ -74,7 +75,6 @@ SITE = ROOT.parent / "site"  # 官网仓库：Evo 仓库旁边的 site（E:\Evo-
 INDEX = SITE / "index.html"
 CHANGELOG = SITE / "changelog.html"
 BUCKET = "evotracker"         # R2 存储桶，公开地址是 dl.evotracker.cn
-PAGES_PROJECT = "evotracker"  # Cloudflare Pages 项目，网址是 evotracker.cn
 DL = "https://dl.evotracker.cn"
 SITE_URL = "https://evotracker.cn/"
 CHANGELOG_URL = f"{SITE_URL}changelog"
@@ -94,6 +94,7 @@ MIRROR_LINK = re.compile(r'(<a\s[^>]*\bdata-mirror\b[^>]*\bhref=")([^"]*)(")')
 PAUSED_HREF = "#cn-mirror"  # 国内下载链接打开的 Mirror酱 说明窗口（site/index.html 最下面）；窗口里还有一个海外下载链接
 GITHUB_REPO = "Evo-Apex/Evo"
 TAG = f"v{APP_VERSION}"
+CHECKSUMS_NAME = "SHA256SUMS.txt"
 
 
 def step(n, text):
@@ -137,6 +138,39 @@ def remote_bytes(url):
         if e.code == 404:
             return None
         raise
+
+
+def remote_json(key, *, ignore_invalid=True):
+    """读取 R2 上的 JSON 对象；不存在返回 None，ignore_invalid 为真时解码失败也返回 None。"""
+    body = remote_bytes(f"{DL}/{key}")
+    if body is None:
+        return None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        if ignore_invalid:
+            return None
+        raise
+
+
+def upload_r2_object(key, body, local, content_type, *, cache_control="no-cache"):
+    """落盘并上传单个对象到 R2，随后回读逐字节核对，不一致抛 Stop。"""
+    local = Path(local)
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_bytes(body)
+    url = f"{DL}/{key}"
+    print(f"\n上传到 R2：{url}（{len(body) / 1024:.1f} KB）")
+    wrangler("r2", "object", "put", f"{BUCKET}/{key}", "--file", str(local), "--remote",
+             "--cache-control", cache_control, "--content-type", content_type)
+    if remote_bytes(url) != body:
+        raise Stop(f"{url} 和本机的 {local} 不一样")
+    print("    ✅ 下载回来核对过，一样")
+
+
+def upload_r2_json(key, data, local, *, content_type="application/json; charset=utf-8", cache_control="no-cache"):
+    """序列化 JSON 并上传到 R2 且回读逐字节核对。"""
+    body = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+    upload_r2_object(key, body, local, content_type, cache_control=cache_control)
 
 
 def remote_info(url):
@@ -474,15 +508,13 @@ def publish(dry_run, changelog_ok):
     update_site(digest, size, setup_sha, dry_run)
     update_changelog(entry, dry_run)
 
-    step(5, "上传官网（Cloudflare Pages）")
+    step(5, "备份到 Cloudflare Pages，部署香港官网")
     if site_is_new(digest):
         print("    线上的官网已经是新版本，跳过")
-    elif dry_run:
-        print(f"    （试运行）会在 {SITE} 里运行 wrangler pages deploy . --project-name {PAGES_PROJECT} --branch main")
     else:
-        # 在官网仓库里传：Cloudflare 上记下的是官网仓库的提交（刚改的下载区、更新日志还没提交，所以带 --commit-dirty）
-        wrangler("pages", "deploy", ".", "--project-name", PAGES_PROJECT, "--branch", "main", "--commit-dirty=true", cwd=SITE)
-        print(f"    传好了。官网仓库（{SITE}）里刚改的下载区、更新日志还没提交：发完版在那里提交一次")
+        deploy_site.deploy(SITE, dry_run=dry_run)
+        if not dry_run:
+            print(f"    传好了。官网仓库（{SITE}）里刚改的下载区、更新日志还没提交：发完版在那里提交一次")
 
     step(6, "确认官网已经是新版本")
     if dry_run:
@@ -611,6 +643,35 @@ def github_sha256(name):
     return url, got.hexdigest()
 
 
+def github_release_assets(dist_dir, zip_path, setup_path, zip_sha, setup_sha):
+    """校验本地 .sha256 文件并生成 SHA256SUMS.txt，返回要上传和回验的 (文件名, 路径, SHA-256) 清单。"""
+    checked = []
+    for binary, want_sha in ((zip_path, zip_sha), (setup_path, setup_sha)):
+        sha_path = dist_dir / f"{binary.name}.sha256"
+        if not sha_path.is_file():
+            raise Stop(f"dist 里没有 {sha_path.name}：先重新运行 python tools/publish.py 生成校验文件")
+        lines = [line.strip() for line in sha_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        parts = lines[0].split(maxsplit=1) if len(lines) == 1 else []
+        recorded = parts[0].lower() if len(parts) == 2 else ""
+        recorded_name = parts[1] if len(parts) == 2 else ""
+        if recorded != want_sha.lower() or recorded_name != binary.name:
+            raise Stop(f"{sha_path.name} 记录的 SHA-256 或文件名和本机 {binary.name} 不一致：请重新打包后再发布")
+        checked.append(sha_path)
+    sums_path = dist_dir / CHECKSUMS_NAME
+    # 强制 LF 换行避免 Windows CRLF 破坏 GNU sha256sum 校验
+    sums_path.write_text(
+        f"{zip_sha}  {zip_path.name}\n{setup_sha}  {setup_path.name}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return [
+        (zip_path.name, zip_path, zip_sha),
+        (setup_path.name, setup_path, setup_sha),
+        *((p.name, p, sha256(p)) for p in checked),
+        (sums_path.name, sums_path, sha256(sums_path)),
+    ]
+
+
 def publish_github():
     step(10, "传到 GitHub Releases")
     if not (ZIP.is_file() and LATEST.is_file()):
@@ -618,7 +679,7 @@ def publish_github():
     latest = json.loads(LATEST.read_text(encoding="utf-8"))
     if latest.get("version") != APP_VERSION:
         raise Stop(f"dist/latest.json 写的是 {latest.get('version')}，不是 {APP_VERSION}：先运行 python tools/publish.py")
-    setup_sha = need_setup()
+    need_setup()
     # 2026-11-04 起在 --live 之前传（Mirror酱 从 GitHub Releases 拿压缩包）：只要第一段做完了，R2 和官网已经是这个版本
     on_r2 = all(remote_info(f"{DL}/{p.name}") == (p.stat().st_size, md5(p)) for p in (ZIP, SETUP))
     if not on_r2 or not site_is_new(sha256(ZIP)):
@@ -630,7 +691,8 @@ def publish_github():
     if "origin/main" not in git("branch", "-r", "--contains", full):
         raise Stop(f"压缩包的提交 {commit} 还没推到 GitHub：先 git push origin main（推之前查一遍没有小程序的文件）")
     digest = sha256(ZIP)
-    files = [(ZIP_NAME, ZIP, digest), (SETUP_NAME, SETUP, setup_sha)]  # Mirror酱 的 Actions 只拿 Evo-*-win64.zip
+    setup_sha = sha256(SETUP)
+    files = github_release_assets(DIST, ZIP, SETUP, digest, setup_sha)  # Mirror酱 的 Actions 只拿 Evo-*-win64.zip
     try:
         assets = json.loads(gh("release", "view", TAG, "--repo", GITHUB_REPO, "--json", "assets"))["assets"]
     except subprocess.CalledProcessError:
@@ -638,9 +700,9 @@ def publish_github():
     if assets is None:
         notes = DIST / f"github-notes-{APP_VERSION}.md"
         notes.write_text(github_notes(latest, digest, setup_sha), encoding="utf-8")
-        print(f"    新建 {TAG}（提交 {commit}），上传 {ZIP_NAME}（{ZIP.stat().st_size / 2**20:.0f} MB）"
-              f"和 {SETUP_NAME}（{SETUP.stat().st_size / 2**20:.0f} MB）…", flush=True)
-        gh("release", "create", TAG, str(ZIP), str(SETUP), "--repo", GITHUB_REPO, "--target", full,
+        print(f"    新建 {TAG}（提交 {commit}），上传 {ZIP_NAME}（{ZIP.stat().st_size / 2**20:.0f} MB）、"
+              f"{SETUP_NAME}（{SETUP.stat().st_size / 2**20:.0f} MB）及校验文件…", flush=True)
+        gh("release", "create", TAG, *(str(path) for _, path, _ in files), "--repo", GITHUB_REPO, "--target", full,
            "--title", f"Evo {APP_VERSION} 预览版", "--notes-file", str(notes))
     else:
         have = {a["name"] for a in assets}
@@ -649,7 +711,7 @@ def publish_github():
             print(f"    {TAG} 已经有了，补传 {'、'.join(p.name for p in missing)} …", flush=True)
             gh("release", "upload", TAG, *map(str, missing), "--repo", GITHUB_REPO)
         else:
-            print(f"    {TAG}、{ZIP_NAME}、{SETUP_NAME} 已经在 GitHub 上了")
+            print(f"    {TAG} 的全部资产（{'、'.join(name for name, _, _ in files)}）已经在 GitHub 上了")
     for name, _, want in files:
         print(f"    下载 {name} 回来核对 SHA-256 …", flush=True)
         url, got = github_sha256(name)

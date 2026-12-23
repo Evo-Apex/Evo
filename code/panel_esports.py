@@ -1,7 +1,7 @@
 """Evo 窗口的"电竞"页面（赛事列表；0.6.0、0.6.1 里导航上叫"赛事"，2026-11-19 用户改的名）和看直播页（2026-11-17 用户定的：导航在"赛季"和"设置"之间）：赛事列表，点进去看选手的第一视角直播。
 
 赛事页 /esports（esports.html）
-- 打开这一页时下载一次 esports.json（esports_data.get，60 秒内不重下）；没读到时用上次存下的，并在顶部说明
+- 打开这一页时走非阻塞 SWR（esports_data.get_cached_or_refresh，60 秒内直接返回缓存，过期或无缓存后台单飞刷新）；没读到时用上次存下的，并在顶部说明
 - 三块：正在进行（每场一张卡片：进行中、类型、开始时间、名称、阶段和队伍数、几位选手在播、"看直播"按钮）、
   即将开始（一行一场，右边"看名单和直播"按钮：2026-11-17 用户要求没开始也能点进去，选手赛前练习、打排位也值得看）、
   最近结束（最近 7 天，灰色，右边"已结束"，不能点）。
@@ -68,6 +68,7 @@ import watch_douyin
 import watch_douyu
 import watch_proxy
 import watch_twitch
+from panel_common import switch_saved
 from paths import CONFIG_DIR, PANEL_DIR
 
 bp = Blueprint("esports", __name__)
@@ -100,7 +101,20 @@ SCRIMS_POWERED_URL = "https://www.bohedata.site/"  # 页面最底下的署名点
 EVENT_CODE_RE = re.compile(r"\s+[0-9a-f]{6}$")  # "INTL LAN cb8203" 末尾的编号（好读的名字等他给）
 log = logging.getLogger("evo")
 _status = {"at": 0.0, "found": {}}  # 上次查到的：{选手 id: live_status 的结果}
-_status_lock = threading.Lock()  # 同时打开两次页面时只查一次
+_status_item_at = {}  # 单选手写入时间戳 仅受 _status_lock 保护
+_status_lock = threading.Lock()  # 仅保护内存缓存和单飞表读写 不在锁内做网络请求
+_status_gen = 0
+_status_inflight = {}  # 正在锁外查询的平台房间键到共享槽映射
+_last_live_ids = set()  # 上次查到在播的主播 id 集合 仅受 _status_lock 保护
+_DEFAULT_LIVE_QUERY = live_status.query
+
+
+def _update_last_live_locked(found):
+    for pid, info in found.items():
+        if info.get("state") == live_status.LIVE:
+            _last_live_ids.add(pid)
+        elif info.get("state") in (live_status.OFFLINE, live_status.MISSING):
+            _last_live_ids.discard(pid)
 
 
 def day_text(moment, now):
@@ -123,15 +137,146 @@ def view(event, now):
                 state, f"{day_text(start, now)} {start:%H:%M} 开始")}
 
 
+def _merge_status_locked(found, fresh, snapshot_at, write_at):
+    if not fresh and _status["at"] == snapshot_at:
+        stale_keys = [k for k in _status["found"] if _status_item_at.get(k, 0.0) <= snapshot_at]
+        for k in stale_keys:
+            _status["found"].pop(k, None)
+            _status_item_at.pop(k, None)
+    _status["found"].update(found)
+    for pid in found:
+        _status_item_at[pid] = write_at
+    if not fresh or _status["at"] == 0.0:
+        _status["at"] = write_at
+    _update_last_live_locked(found)
+
+
 def players_status(players, max_age=STATUS_SECONDS):
     """这些选手现在在不在播：{选手 id: 结果}。max_age 秒内查过、而且这些人都在里面，就用上次的。"""
-    with _status_lock:
-        fresh = 0 <= time.time() - _status["at"] < max_age
-        if not fresh or any(p["id"] not in _status["found"] for p in players):
-            found = live_status.query(players)
-            _status["found"] = {**(_status["found"] if fresh else {}), **found}
-            _status["at"] = time.time()
-        return {p["id"]: _status["found"][p["id"]] for p in players}
+    if not players:
+        return {}
+    unique = list({p["id"]: p for p in players}.values())
+    result = {}
+    timed_out = set()
+    while True:
+        with _status_lock:
+            now = time.time()
+            fresh = 0 <= now - _status["at"] < max_age
+            gen = _status_gen
+            snapshot_at = _status["at"]
+            missing = []
+            for p in unique:
+                pid = p["id"]
+                if pid in result:
+                    continue
+                item_at = _status_item_at.get(pid)
+                item_fresh = fresh and (item_at is None or 0 <= now - item_at < max_age)
+                if item_fresh and pid in _status["found"]:
+                    result[pid] = _status["found"][pid]
+                elif pid in timed_out:
+                    result[pid] = live_status.result(live_status.ERROR, error="查询超时")
+                else:
+                    missing.append(p)
+            if not missing:
+                return {p["id"]: result[p["id"]] for p in players}
+            wait_slots = []
+            to_fetch = []
+            by_slot = {}
+            my_slots = {}
+            for p in missing:
+                rkey = (p.get("platform"), str(p.get("room")))
+                slot = _status_inflight.get(rkey)
+                if slot is not None and rkey not in my_slots:
+                    if id(slot) not in by_slot:
+                        bucket = [p["id"]]
+                        by_slot[id(slot)] = bucket
+                        wait_slots.append((bucket, slot))
+                    else:
+                        by_slot[id(slot)].append(p["id"])
+                else:
+                    if rkey not in my_slots:
+                        slot = {"event": threading.Event(), "result": None}
+                        my_slots[rkey] = slot
+                        _status_inflight[rkey] = slot
+                    to_fetch.append(p)
+        if to_fetch:
+            fetched = {}
+            failed = False
+            by_room = {}
+            for p in to_fetch:
+                by_room.setdefault((p.get("platform"), str(p.get("room"))), []).append(p)
+            try:
+                # 此处有意为之 锁外按房间差量查询并流式唤醒 避免大查询锁死小查询
+                if live_status.query is _DEFAULT_LIVE_QUERY:
+                    for platform, room_map in live_status.query_iter(to_fetch):
+                        batch_found = {}
+                        done_events = []
+                        write_at = time.time()
+                        for room, res in room_map.items():
+                            rkey = (platform, room)
+                            for p in by_room.get(rkey, ()):
+                                batch_found[p["id"]] = res
+                        fetched.update(batch_found)
+                        with _status_lock:
+                            if batch_found and _status_gen == gen:
+                                _status["found"].update(batch_found)
+                                for pid in batch_found:
+                                    _status_item_at[pid] = write_at
+                                _update_last_live_locked(batch_found)
+                            for room, res in room_map.items():
+                                rkey = (platform, room)
+                                slot = my_slots.pop(rkey, None)
+                                if slot is not None:
+                                    slot["result"] = res
+                                    if _status_inflight.get(rkey) is slot:
+                                        del _status_inflight[rkey]
+                                    done_events.append(slot["event"])
+                        for ev in done_events:
+                            ev.set()
+                else:
+                    got = live_status.query(to_fetch)
+                    if got is not None:
+                        fetched = got
+            except Exception:  # noqa: BLE001
+                failed = True
+            finally:
+                write_at = time.time()
+                done_events = []
+                with _status_lock:
+                    if not failed and _status_gen == gen:
+                        _merge_status_locked(fetched, fresh, snapshot_at, write_at)
+                    leftover = list(my_slots.items())
+                    my_slots.clear()
+                    for rkey, slot in leftover:
+                        room_players = by_room.get(rkey, ())
+                        slot_res = next((fetched[p["id"]] for p in room_players if p["id"] in fetched), None)
+                        if slot_res is None:
+                            slot_res = live_status.result(live_status.ERROR, error="查询失败")
+                        slot["result"] = slot_res
+                        if _status_inflight.get(rkey) is slot:
+                            del _status_inflight[rkey]
+                        done_events.append(slot["event"])
+                for ev in done_events:
+                    ev.set()
+            if fetched:
+                result.update(fetched)
+            for p in to_fetch:
+                if p["id"] not in result:
+                    result[p["id"]] = live_status.result(live_status.ERROR, error="查询失败")
+        if wait_slots:
+            deadline = time.monotonic() + 6.0
+            for pids, slot in wait_slots:
+                remaining = max(0.0, deadline - time.monotonic())
+                if slot["event"].wait(timeout=remaining):
+                    with _status_lock:
+                        shared = slot["result"]
+                    if shared is not None:
+                        for pid in pids:
+                            result[pid] = shared
+                else:
+                    timed_out.update(pids)
+        else:
+            return {p["id"]: result[p["id"]] for p in players}
 
 
 def safe_image(url):
@@ -228,8 +373,8 @@ def _follow_context():
 @bp.post("/esports/proxy")
 def proxy_setting():
     """设置页"直播独立代理"（Issue #17）：保存开关与 HTTP 代理地址，只影响 Evo 的境外直播平台请求，不改系统代理。
-    开关照旧提交、跳回这一栏；代理地址改了就存（页面脚本带 X-Evo-Fetch: 1，回 {ok, text}，结果写在那一行下面，
-    同 panel_common.setting_saved；docs/面板.md"改了就存"）。话越短越好（2026-12-05"文字说明越少越好"）。"""
+    开关与代理地址均支持页面脚本带 X-Evo-Fetch: 1 无刷新保存（开关结果推入顶部浮动 Toast，代理地址结果写在那一行下面，
+    同 panel_common.setting_saved；docs/面板.md"改了就存"）；无脚本时照旧提交、跳回这一栏。话越短越好（2026-12-05"文字说明越少越好"）。"""
     on = (request.form.get("on") == "1") if "on" in request.form else None
     address = request.form.get("url") if "url" in request.form else None
     is_fetch = request.headers.get("X-Evo-Fetch") == "1"
@@ -240,9 +385,14 @@ def proxy_setting():
             return jsonify(ok=False, text=f"没保存：{e}"), 400
         flash(str(e), "error")
         return redirect(url_for("settings.page") + "#h-follow")
+    global _status_gen
     live_status.retry_twitch()
     with _status_lock:
+        _status_gen += 1
         _status["at"] = 0.0
+        _status["found"] = {}
+        _status_item_at.clear()
+        _last_live_ids.clear()
     follow_alerts.wake.set()
     if on is True:
         msg = "已开启直播独立代理" if state["valid"] else "已开启直播独立代理，还要填代理地址"
@@ -257,7 +407,7 @@ def proxy_setting():
             msg = "已保存" if state["enabled"] else "已保存，打开上面的开关才生效"
         log.info("直播代理：更新地址为 %s", state["display"] or "（空）")
     if is_fetch:
-        return jsonify(ok=True, text=msg, proxy={k: state[k] for k in ("enabled", "valid", "display")})
+        return jsonify(ok=True, text=msg, on=state["enabled"], proxy={k: state[k] for k in ("enabled", "valid", "display")})
     flash(msg, "ok")
     return redirect(url_for("settings.page") + "#h-follow")
 
@@ -296,29 +446,41 @@ def follow_notify():
     log.info("关注：开播通知%s", "打开了（托盘里的 Evo 每 5 分钟查一次关注的主播，Apex 开着时不查）" if on else "关掉了（不在后台查了）")
     follow_alerts.wake.set()
     if request.form.get("next"):
-        flash("已开启：关注的主播开播时用 Windows 通知提醒你。Evo 开着时每 5 分钟问一次直播平台，只问你关注的主播；Apex 开着时不问。"
-              if on else "已关闭开播通知，Evo 不再在后台查关注的主播。", "ok")
-        return redirect(url_for("settings.page"))
+        msg = ("已开启：关注的主播开播时用 Windows 通知提醒你。Evo 开着时每 5 分钟问一次直播平台，只问你关注的主播；Apex 开着时不问。"
+               if on else "已关闭开播通知，Evo 不再在后台查关注的主播。")
+        return switch_saved(msg, on, redirect_to=url_for("settings.page"))
     saved = esports_data.cached()
     return jsonify(ok=True, **follow_view(saved["data"] if saved else None))
 
 
 @bp.route("/esports")
 def page():
-    got = esports_data.get()
+    got = esports_data.get_cached_or_refresh()
     now = datetime.now().astimezone()
     data = got["data"]
     found = esports_data.groups(data, now) if data else {"live": [], "upcoming": [], "recent": []}
     read_at = datetime.fromtimestamp(got["fetched_at"]).astimezone() if got["fetched_at"] else None
+    streamers = [{**member(s, s.get("team", "")), "watch": url_for("esports.streamers", p=s["id"])}
+                 for s in esports_data.streamers(data)]
+    with _status_lock:
+        last_live = set(_last_live_ids)
+    if last_live:
+        streamers.sort(key=lambda s: 0 if s["id"] in last_live else 1)
     return render_template(
-        "esports.html", loaded=data is not None, stale=data is not None and not got["ok"],
+        "esports.html", loaded=data is not None, refreshing=bool(got.get("refreshing")),
+        stale=data is not None and not got["ok"],
         read_at=f"{day_text(read_at, now)} {read_at:%H:%M}" if read_at else None,
         live=[view(e, now) for e in found["live"]], upcoming=[view(e, now) for e in found["upcoming"]],
         recent=[view(e, now) for e in found["recent"]],
-        # 主播名单（赛程文件里有才有这一块）：先照名单的顺序画出来，谁在播由页面里的脚本问 /esports/live
-        streamers=[{**member(s, s.get("team", "")), "watch": url_for("esports.streamers", p=s["id"])}
-                   for s in esports_data.streamers(data)],
+        streamers=streamers,
         follow=follow_config(data), rec=recommend_config())
+
+
+@bp.get("/esports/bootstrap")
+def bootstrap():
+    """冷启动骨架页轮询接口：{"loaded", "refreshing", "error"}。"""
+    st = esports_data.refresh_state()
+    return jsonify(loaded=st["fetched_at"] is not None, refreshing=st["refreshing"], error=st["error"])
 
 
 # ---------- 训练赛积分（电竞页的子页，2026-12-01，和 APEX DATA TOOLBOX · 薄荷佬合作）----------
@@ -507,10 +669,14 @@ def scrims_view(got, logos, selected, now):
 
 @bp.route("/esports/scrims")
 def scrims():
-    """电竞页的子页「训练赛积分」（esports_scrims.html）：打开时下载一次（scrims_data.get，60 秒内不重下），
-    不在后台定时下载。网址里的 e 选看哪一场。队徽用电竞页赛程文件里存着的（不为它另外下载）。"""
+    """电竞页的子页「训练赛积分」（esports_scrims.html）：打开时走非阻塞 SWR（scrims_data.get_cached_or_refresh，
+    60 秒内直接返回缓存，过期后台单飞刷新；仅首次无缓存等待单飞完成）。网址里的 e 选看哪一场。队徽用电竞页赛程文件里存着的（不为它另外下载）。"""
     now = datetime.now().astimezone()
-    got = scrims_data.get()
+    got = scrims_data.get_cached_or_refresh()
+    if got["feed"] is None and not got["off"] and got.get("refreshing"):
+        # 此处有意为之 模板无自动轮询 仅首次无缓存等待单飞完成
+        scrims_data.wait_refresh("scrims")
+        got = scrims_data.get_cached_or_refresh()
     if got["error"]:
         log.info("训练赛积分：没下载到（%s）%s", got["error"], "，先用上次存下的" if got["feed"] else "")
     return render_template("esports_scrims.html", **scrims_view(got, team_logos(), request.args.get("e", ""), now))
@@ -639,19 +805,111 @@ def weekly_view(got, logos, args, now):
 
 @bp.route("/esports/weekly")
 def weekly():
-    """电竞页的子页「每周总结」（esports_weekly.html）：Eternal 职业训练赛每周的队伍、选手、英雄榜。打开时下载一次
-    （scrims_data.get(kind="weekly")，60 秒内不重下），不在后台下载。选周、地图、榜和排序都写在网址里（weekly_view）。"""
+    """电竞页的子页「每周总结」（esports_weekly.html）：Eternal 职业训练赛每周的队伍、选手、英雄榜。打开时走非阻塞 SWR
+    （scrims_data.get_cached_or_refresh(kind="weekly")，60 秒内直接返回缓存，过期后台单飞刷新；仅首次无缓存等待单飞完成）。
+    选周、地图、榜和排序都写在网址里（weekly_view）。"""
     now = datetime.now().astimezone()
-    got = scrims_data.get(kind="weekly")
+    got = scrims_data.get_cached_or_refresh(kind="weekly")
+    if got["feed"] is None and not got["off"] and got.get("refreshing"):
+        # 此处有意为之 模板无自动轮询 仅首次无缓存等待单飞完成
+        scrims_data.wait_refresh("weekly")
+        got = scrims_data.get_cached_or_refresh(kind="weekly")
     if got["error"]:
         log.info("每周总结：没下载到（%s）%s", got["error"], "，先用上次存下的" if got["feed"] else "")
     return render_template("esports_weekly.html", **weekly_view(got, team_logos(), request.args, now))
 
 
+def _events_summary(rosters, known):
+    out = {}
+    for event_id, players in rosters.items():
+        states = [known[p["id"]]["state"] for p in players if p["id"] in known]
+        out[event_id] = {"live": states.count(live_status.LIVE), "total": len(players),
+                         "unknown": states.count(live_status.ERROR), "checked": len(states)}
+    return out
+
+
+@bp.get("/esports/live-stream")
+def live_stream():
+    """流式输出开播状态 NDJSON：先吐已缓存结果，再按批次吐 query_iter(fast=True) 增量结果。"""
+    data = esports_data.cached()
+    data = data["data"] if data else None
+    events = esports_data.groups(data)["live"] if data else []
+    rosters = {event["id"]: esports_data.streaming(esports_data.event_players(data, event)) for event in events}
+    streamers = esports_data.streamers(data)
+    everyone = list({p["id"]: p for players in [*rosters.values(), streamers] for p in players}.values())
+    streamer_ids = {s["id"] for s in streamers}
+    force_fresh = request.args.get("fresh") == "1"
+    with _status_lock:
+        now = time.time()
+        is_fresh = 0 <= now - _status["at"] < STATUS_SECONDS
+        gen = _status_gen
+        cached_found = {} if force_fresh else {p["id"]: _status["found"][p["id"]] for p in everyone if p["id"] in _status["found"]}
+    if force_fresh or not is_fresh:
+        todo = everyone
+    else:
+        todo = [p for p in everyone if p["id"] not in cached_found]
+    by_room = {}
+    for p in todo:
+        by_room.setdefault((p.get("platform"), str(p.get("room"))), []).append(p)
+
+    def generate():
+        known = dict(cached_found)
+        had_fast_skip = False
+        try:
+            if known:
+                first_streamers = {sid: status_view(known[sid]) for sid in streamer_ids if sid in known}
+                yield json.dumps({"streamers": first_streamers, "events": _events_summary(rosters, known),
+                                  "done": False}, ensure_ascii=False) + "\n"
+            if todo:
+                it = live_status.query_iter(todo, fast=True)
+                try:
+                    for platform, room_map in it:
+                        batch_found = {}
+                        persist_found = {}
+                        for room, res in room_map.items():
+                            is_skip = (res.get("state") == live_status.ERROR
+                                       and res.get("error") == live_status.DOUYIN_FAST_SKIP_MSG)
+                            if is_skip:
+                                had_fast_skip = True
+                            for p in by_room.get((platform, room), ()):
+                                batch_found[p["id"]] = res
+                                if not is_skip:
+                                    persist_found[p["id"]] = res
+                        if not batch_found:
+                            continue
+                        known.update(batch_found)
+                        if persist_found:
+                            write_at = time.time()
+                            with _status_lock:
+                                if _status_gen == gen:
+                                    _status["found"].update(persist_found)
+                                    for pid in persist_found:
+                                        _status_item_at[pid] = write_at
+                                    _update_last_live_locked(persist_found)
+                        batch_streamers = {sid: status_view(res) for sid, res in batch_found.items() if sid in streamer_ids}
+                        yield json.dumps({"streamers": batch_streamers, "events": _events_summary(rosters, known),
+                                          "done": False}, ensure_ascii=False) + "\n"
+                finally:
+                    it.close()
+                if not had_fast_skip:
+                    with _status_lock:
+                        if _status_gen == gen:
+                            _status["at"] = time.time()
+            with _status_lock:
+                checked = (_status["at"] or time.time()) if everyone else time.time()
+            yield json.dumps({"done": True, "checked": checked,
+                              "events": _events_summary(rosters, known)}, ensure_ascii=False) + "\n"
+        except (GeneratorExit, BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    return Response(generate(), content_type="application/x-ndjson; charset=utf-8",
+                    headers={"Cache-Control": "no-store"})
+
+
 @bp.get("/esports/live")
 def live():
     """正在进行的每场赛事有几位选手在播，和主播名单里每一位在不在播：
-    {"events": {赛事 id: {"live": 在播, "total": 名单里几位, "unknown": 没查到的}},
+    {"events": {赛事 id: {"live": 在播, "total": 名单里几位, "unknown": 没查到的, "checked": 已查到的}},
      "streamers": {主播 id: {"state", "loop", "title", "avatar", "since"}}, "checked": 查的时间}。"""
     data = esports_data.cached()
     data = data["data"] if data else None
@@ -660,13 +918,11 @@ def live():
     streamers = esports_data.streamers(data)
     everyone = list({p["id"]: p for players in [*rosters.values(), streamers] for p in players}.values())
     found = players_status(everyone) if everyone else {}
-    out = {}
-    for event_id, players in rosters.items():
-        states = [found[p["id"]]["state"] for p in players]
-        out[event_id] = {"live": states.count(live_status.LIVE), "total": len(players),
-                         "unknown": states.count(live_status.ERROR)}
+    out = _events_summary(rosters, found)
     # checked：这些状态是什么时候查的（60 秒内再问用的是上次的，时间也是上次的）
-    return jsonify(events=out, checked=_status["at"] if everyone else time.time(), streamers={s["id"]: status_view(found[s["id"]]) for s in streamers})
+    with _status_lock:
+        checked = (_status["at"] or time.time()) if everyone else time.time()
+    return jsonify(events=out, checked=checked, streamers={s["id"]: status_view(found[s["id"]]) for s in streamers})
 
 
 def status_view(got):

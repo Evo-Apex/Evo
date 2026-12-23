@@ -918,6 +918,41 @@ def lobby_misread_checks():
     storage.insert_match(other, {"ended_at": "2026-11-05 20:40:00", "mode": "ranked", "rp_delta": -50, "player_name": "Me"})
     out["B. 中间打过排位的、三次都不一样的：不删"] = (calibration.drop_misreads(other) == []
                                               and len(storage.lobby_readings(other)) == 5)
+    # 交替误读 已删记录不再充当下一组 before 锚点 防止把合法读数级联删掉
+    alt = storage.connect(":memory:")
+    for when, val in (("2026-11-06 20:00:00", 1000), ("2026-11-06 20:01:00", 999),
+                      ("2026-11-06 20:02:00", 1000), ("2026-11-06 20:03:00", 999)):
+        storage.save_lobby(alt, {"read_at": when, "player_name": "Me", "rank_tier": "黄金", "rank_division": "II",
+                                 "rank_progress": val, "score": val})
+    alt_dropped = calibration.drop_misreads(alt)
+    alt_left = [r["score"] for r in storage.lobby_readings(alt)]
+    out[f"B. 交替误读 1000 → 999 → 1000 → 999：只删第 2 条 999，保留合法第 3 条 1000（{alt_left}）"] = (
+        len(alt_dropped) == 1 and alt_left == [1000, 1000, 999])
+    # 常规单次夹心与连续交替误读全部清理 相邻两条不同误读维持不删
+    single = storage.connect(":memory:")
+    for when, val in (("2026-11-07 19:00:00", 1000), ("2026-11-07 19:01:00", 999), ("2026-11-07 19:02:00", 1000)):
+        storage.save_lobby(single, {"read_at": when, "player_name": "Me", "rank_tier": "黄金", "rank_division": "II",
+                                    "rank_progress": val, "score": val})
+    single_dropped = calibration.drop_misreads(single)
+    single_left = [r["score"] for r in storage.lobby_readings(single)]
+    wave = storage.connect(":memory:")
+    for when, val in (("2026-11-07 20:00:00", 1000), ("2026-11-07 20:01:00", 999),
+                      ("2026-11-07 20:02:00", 1000), ("2026-11-07 20:03:00", 999),
+                      ("2026-11-07 20:04:00", 1000)):
+        storage.save_lobby(wave, {"read_at": when, "player_name": "Me", "rank_tier": "黄金", "rank_division": "II",
+                                  "rank_progress": val, "score": val})
+    wave_dropped = calibration.drop_misreads(wave)
+    wave_left = [r["score"] for r in storage.lobby_readings(wave)]
+    pair = storage.connect(":memory:")
+    for when, val in (("2026-11-08 20:00:00", 1000), ("2026-11-08 20:01:00", 999),
+                      ("2026-11-08 20:02:00", 998), ("2026-11-08 20:03:00", 1000)):
+        storage.save_lobby(pair, {"read_at": when, "player_name": "Me", "rank_tier": "黄金", "rank_division": "II",
+                                  "rank_progress": val, "score": val})
+    out[f"B. 常规夹心与连续交替误读全部删掉，相邻不同误读不删（{single_left} / {wave_left}）"] = (
+        len(single_dropped) == 1 and single_left == [1000, 1000]
+        and len(wave_dropped) == 2 and wave_left == [1000, 1000, 1000]
+        and calibration.drop_misreads(pair) == []
+        and [r["score"] for r in storage.lobby_readings(pair)] == [1000, 999, 998, 1000])
     return out
 
 
@@ -1072,7 +1107,7 @@ def spectator_ownership_checks():
                                {}, {"kills", "assists", "participation", "damage"})
         own_snips = iter(("before", "after"))
         with mock.patch.object(hud, "knocked", return_value=False), \
-                mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+                mock.patch.object(hud, "mate_legend", return_value=None), \
                 mock.patch.object(hud, "mode_badge", return_value=None), \
                 mock.patch.object(hud, "top_snip", side_effect=lambda frame:
                                   "spectator" if frame is spectating else next(own_snips)) as snip, \
@@ -1136,7 +1171,7 @@ def next_match_checks():
             return conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
 
         with mock.patch.object(hud, "knocked", return_value=False), \
-                mock.patch.object(hud, "mate_legends", return_value=[None, None]), \
+                mock.patch.object(hud, "mate_legend", return_value=None), \
                 mock.patch.object(hud, "mode_badge", return_value=None), \
                 mock.patch.object(hud, "top_snip", return_value="top"), \
                 mock.patch.object(hud, "changed", return_value=True), \
@@ -1181,6 +1216,722 @@ def next_match_checks():
     return out
 
 
+def own_legend_checks():
+    """真实 Hud.own_legend 全量 min_margin 防误判与 InMatchWatcher 同帧结果复用契约。"""
+    out = {}
+    import numpy as np
+
+    import hud as hud_mod
+    import legends as legends_mod
+
+    detector = legends_mod.LegendDetector()
+    if detector.missing or not detector.templates:
+        out["⏭ 没有传奇参照图，跳过"] = True
+        return out
+    keys = sorted(detector.templates)
+    key, other = keys[0], keys[1]
+    cfg = detector.cfg
+    base = cfg["base_resolution"]
+    box = cfg["face_box"]
+
+    def make_frame(gray):
+        frame = np.full((base[1], base[0], 3), 40, np.uint8)
+        x0, y0 = box[0], box[1]
+        frame[y0:y0 + gray.shape[0], x0:x0 + gray.shape[1]] = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        return frame
+
+    face_a = legends_mod.load_template(f"legends/{key}")
+    face_b = legends_mod.load_template(f"legends/{other}")
+    frame_a = make_frame(face_a)
+    frame_b = make_frame(face_b)
+    # 构造被 min_margin 拒判的歧义混叠图 校验锁传奇后仍走全量比对不误判假复活
+    blended_gray = None
+    for a in keys:
+        ga = legends_mod.load_template(f"legends/{a}")
+        for b in keys:
+            if b <= a:
+                continue
+            gb = legends_mod.load_template(f"legends/{b}")
+            if ga.shape != gb.shape:
+                continue
+            cand = np.clip(0.55 * ga + 0.45 * gb, 0, 255).astype(np.uint8)
+            fr = make_frame(cand)
+            ranked = detector.scores(fr)
+            if (ranked and ranked[0][0] == a and ranked[0][1] >= cfg["min_similarity"]
+                    and detector.decide(ranked) is None):
+                key, other = a, b
+                frame_a, frame_b, blended_gray = make_frame(ga), make_frame(gb), fr
+                break
+        if blended_gray is not None:
+            break
+
+    real_hud = hud_mod.Hud.__new__(hud_mod.Hud)
+    real_hud.legends = detector
+    real_hud.cfg = load_config("hud.json")
+    real_hud.base = real_hud.cfg["base_resolution"]
+    real_hud.field_rois = {}
+    real_hud.spectating = lambda img, field_rois=None: False
+    out[f"Hud.own_legend 位置参数与关键字 field_rois 兼容且能认出 {key}"] = (
+        real_hud.own_legend(frame_a) == key
+        and real_hud.own_legend(frame_a, {}) == key
+        and real_hud.own_legend(frame_a, field_rois={}) == key)
+
+    conn = storage.connect(":memory:")
+    post = PostMatch(conn, log=lambda *_: None)
+    post.player_name = "Me"
+    watcher = InMatchWatcher(real_hud, post, lambda *_: None, load_config("player_name.json"),
+                             weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0 = datetime(2026, 12, 8, 20, 0, 0)
+    with mock.patch.object(real_hud, "knocked", return_value=False), \
+            mock.patch.object(real_hud, "mate_legend", return_value=None), \
+            mock.patch.object(real_hud, "mode_badge", return_value=None), \
+            mock.patch.object(real_hud, "top_snip", return_value="top"), \
+            mock.patch.object(real_hud, "changed", return_value=False), \
+            mock.patch.object(real_hud, "read_top", return_value=({}, {}, set())):
+        watcher.update("match_start", frame_a, t0)
+        watcher.update(None, frame_a, t0 + timedelta(seconds=1))
+        watcher.update(None, frame_a, t0 + timedelta(seconds=2))
+        locked_ok = watcher.legend == key
+        # 锁传奇且成盒后 歧义图块不得绕过 min_margin 触发假复活
+        watcher.dead_at = t0 + timedelta(seconds=5)
+        if blended_gray is not None:
+            watcher.update(None, blended_gray, t0 + timedelta(seconds=6))
+        ambiguous_state = (watcher.dead_at is not None, watcher.saw_game)
+        # 局内直接换传奇首帧即可认出 无 60 帧盲区
+        watcher.dead_at = None
+        watcher.update(None, frame_b, t0 + timedelta(seconds=7))
+        switch_instant = watcher.saw_game
+        # 显式传 own_legend=None 复用采集结果不重复查 HUD 省略则自行识别
+        with mock.patch.object(real_hud, "own_legend", wraps=real_hud.own_legend) as spy_own:
+            watcher.update(None, frame_a, t0 + timedelta(seconds=8), own_legend=None)
+            dedup_calls = spy_own.call_count
+            watcher.update(None, frame_a, t0 + timedelta(seconds=9))
+            direct_calls = spy_own.call_count
+    conn.close()
+    out[f"锁传奇后全量 min_margin 防假复活且局内换传奇即时生效（{ambiguous_state}, switch={switch_instant}）"] = (
+        blended_gray is not None and locked_ok and ambiguous_state == (True, False) and switch_instant)
+    out[f"同帧 own_legend=None 不重复查 HUD 省略时照常自查（calls={(dedup_calls, direct_calls)}）"] = (
+        (dedup_calls, direct_calls) == (0, 1))
+    return out
+
+
+def fill_last_rank_mode_checks():
+    """未知模式且无 RP 的局回大厅时不补排位段位 正常排位或有 RP 的未知模式局照常回填"""
+    from ranks import score
+    t = datetime(2026, 10, 18, 21, 0)
+
+    def run_case(mode, rp_delta):
+        conn = storage.connect(":memory:")
+        log = []
+        mid = storage.insert_match(conn, {
+            "ended_at": f"{t:%Y-%m-%d %H:%M:%S}",
+            "mode": mode,
+            "rp_delta": rp_delta,
+            "player_name": "Me",
+        })
+        reading = {
+            "read_at": f"{t + timedelta(minutes=10):%Y-%m-%d %H:%M:%S}",
+            "player_name": "Me",
+            "rank_tier": "黄金",
+            "rank_division": "IV",
+            "rank_progress": 250,
+            "score": score("黄金", "IV", 250),
+        }
+        storage.save_lobby(conn, reading)
+        calibration.calibrate(conn, reading, log.append)
+        rank = pick(storage.get_match(conn, mid), "rank_tier", "rank_division", "rank_progress")
+        conn.close()
+        return rank, any("没有段位：补上" in line for line in log)
+
+    unknown_no_rp = run_case(None, None)
+    ranked_no_rp = run_case("ranked", None)
+    unknown_with_rp = run_case(None, 25)
+    want = ("黄金", "IV", 250)
+    return {
+        f"大厅最近一局模式未知且无 RP 不补排位段位（{unknown_no_rp}）":
+            unknown_no_rp == ((None, None, None), False),
+        f"大厅最近一局明确排位或未知模式但有 RP 照常回填段位（{ranked_no_rp}, {unknown_with_rp}）":
+            ranked_no_rp == (want, True) and unknown_with_rp == (want, True),
+    }
+
+
+def hud_outline_cache_checks():
+    """热路径预计算静态模板轮廓与击杀行单次轮廓复用契约 不替身内部逻辑"""
+    import hud as hud_mod
+
+    hud = Hud(None)
+    base_w, base_h = hud.base
+    checks = {}
+
+    def paste(frame, tpl, x, y):
+        h, w = tpl.shape
+        frame[y:y + h, x:x + w] = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+
+    spectate_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    sx, sy, _, _ = hud.cfg["spectate"]["template_box"]
+    paste(spectate_frame, hud.spectate_template, sx, sy)
+
+    knock_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    bx, by, _, _ = hud.cfg["knock"]["band"]
+    knock_dx = 120
+    paste(knock_frame, hud.knock_template, bx + knock_dx, by + 10)
+    assist_w = hud.knock_assist_template.shape[1]
+    paste(knock_frame, hud.knock_assist_template, bx + knock_dx - assist_w - 8, by + 10)
+
+    top_frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    top = hud.cfg["top_right"]
+    row = top["kp_row"]
+    want_icons = {}
+    for name in hud_mod.KP_ROW:
+        ix, iy, _, _ = row["icons"][name]["template_box"]
+        tpl = hud.kp_templates[name]
+        paste(top_frame, tpl, ix, iy)
+        want_icons[name] = (ix, ix + tpl.shape[1])
+    dx, dy, _, _ = top["damage"]["template_box"]
+    paste(top_frame, hud.icon_template, dx, dy)
+    snip = hud.top_snip(top_frame)
+
+    with mock.patch("hud.outline", wraps=hud_mod.outline) as spy:
+        spec_hit = hud.spectating(spectate_frame)
+        spec_calls = spy.call_count
+
+        spy.reset_mock()
+        knock_x = hud.knock(knock_frame)
+        knock_calls = spy.call_count
+
+        spy.reset_mock()
+        assist_hit = hud.knock_assist(knock_frame, knock_x)
+        assist_calls = spy.call_count
+
+        spy.reset_mock()
+        zero_hit = hud.knock_assist(knock_frame, 0)
+        zero_calls = spy.call_count
+
+        spy.reset_mock()
+        cells = hud.kp_cells(snip)
+        kp_calls = spy.call_count
+
+        spy.reset_mock()
+        icons = hud._kp_icons(snip, row)
+        icons_calls = spy.call_count
+
+        spy.reset_mock()
+        hud.engine = lambda piece: mock.Mock(txts=("557",), scores=(0.99,))
+        dmg_res = hud._damage(snip, top)
+        dmg_calls = spy.call_count
+
+    checks[f"HUD 热路径各方法单次调用仅触发 1 次 outline 且命中一致（calls={(spec_calls, knock_calls, assist_calls, kp_calls, icons_calls, dmg_calls)}）"] = (
+        spec_hit is True and spec_calls == 1
+        and knock_x == knock_dx and knock_calls == 1
+        and assist_hit is True and assist_calls == 1
+        and cells["kills"] is not None and cells["assists"] is not None and kp_calls == 1
+        and icons == want_icons and icons_calls == 1
+        and dmg_res == (557, 0.99, True) and dmg_calls == 1
+    )
+    checks[f"knock_assist 零宽切片返回 False 且不触发 outline（hit={zero_hit}, calls={zero_calls}）"] = (
+        zero_hit is False and zero_calls == 0
+    )
+    return checks
+
+
+def hud_language_outline_compat_checks():
+    """语言切换刷新预计算轮廓且完整保留原始 uint8 灰度模板与 best_match 外部接口"""
+    import hud as hud_mod
+
+    hud = Hud(None)
+    base_w, base_h = hud.base
+
+    def is_uint8_or_none(tpl):
+        return tpl is None or (isinstance(tpl, np.ndarray) and tpl.dtype == np.uint8 and tpl.ndim == 2)
+
+    lang_ok = True
+    for lang in ("en", "zh-CN"):
+        hud.use_language(lang)
+        gray_ok = all(is_uint8_or_none(t) for t in (
+            hud.spectate_template, hud.knock_template, hud.knock_assist_template, hud.icon_template,
+            *hud.kp_templates.values(),
+        ))
+        frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+        sx, sy, _, _ = hud.cfg["spectate"]["template_box"]
+        h, w = hud.spectate_template.shape
+        frame[sy:sy + h, sx:sx + w] = cv2.cvtColor(hud.spectate_template, cv2.COLOR_GRAY2BGR)
+        with mock.patch("hud.outline", wraps=hud_mod.outline) as spy:
+            hit = hud.spectating(frame)
+            calls = spy.call_count
+        if not (gray_ok and hit is True and calls == 1):
+            lang_ok = False
+
+    top = hud.cfg["top_right"]
+    cell = top["damage"]["cell"]
+    dx, dy, _, _ = top["damage"]["template_box"]
+    frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    h, w = hud.icon_template.shape
+    frame[dy:dy + h, dx:dx + w] = cv2.cvtColor(hud.icon_template, cv2.COLOR_GRAY2BGR)
+    damage_gray = hud.top_snip(frame).region(cell).gray(cell)
+    score, mx, my = hud_mod.best_match(damage_gray, hud.icon_template)
+    ext_ok = score >= top["damage"]["min_similarity"] and (mx, my) == (dx - cell[0], dy - cell[1])
+
+    return {
+        "语言切换刷新轮廓并保持 uint8 灰度模板与 spectating 单次 outline 命中": lang_ok,
+        f"外部调用 best_match(region, hud.icon_template) 兼容正常返回（score={score:.3f}, pos={(mx, my)}）": ext_ok,
+    }
+
+
+def deleted_match_guard_checks():
+    """删局空值保护契约 存局删除后交接 HUD 及调用 settle 不抛异常 不复活且不写孤儿表"""
+    conn, log = storage.connect(":memory:"), []
+    post = PostMatch(conn, log=log.append)
+    t0 = datetime(2026, 12, 10, 20, 0, 0)
+    mid = storage.insert_match(conn, {
+        "ended_at": f"{t0:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 5, "kills": 2, "assists": 1, "damage": 450,
+    })
+    storage.save_readings(conn, mid, SOURCE_SUMMARY,
+                          {"placement": 5, "kills": 2, "assists": 1, "damage": 450},
+                          f"{t0:%Y-%m-%d %H:%M:%S}")
+    post.on_eliminated(5, 0.99, t0 - timedelta(seconds=10))
+    post.on_xp({"rp_delta": 20, "placement": 5, "kills": 2, "assists": 1,
+                "rank_tier": "黄金", "rank_division": "II", "rank_progress": 200},
+               ["数字未停"], Path("xp_incomplete.png"), t0 - timedelta(seconds=3))
+    post.on_summary_saved(mid, {"placement": 5, "kda": (2, 1, 0), "damage": 450}, t0)
+    storage.delete_match(conn, mid)
+
+    hud = {
+        "started": t0 - timedelta(minutes=10),
+        "ended": t0 - timedelta(seconds=5),
+        "end": "eliminated",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 5, "kills": 2, "assists": 1, "participation": 1, "damage": 450, "rp_delta": 20},
+        "mates": [{"slot": "hud1", "name": "MateAlpha", "legend": "恶灵"}],
+        "modes": {"ranked"},
+        "legend": "罗芭",
+        "weapons": [("r301", 0.0, 45.0)],
+    }
+    hud_err = settle_err = later_err = None
+    try:
+        post.on_hud_final(hud)
+        post.finish()
+    except Exception as e:
+        hud_err = repr(e)
+    try:
+        post.on_summary_later(mid, t0 + timedelta(seconds=2),
+                              [{"slot": "left", "name": "MateSummary", "legend": None}], None, True)
+    except Exception as e:
+        later_err = repr(e)
+    try:
+        settle(conn, mid, log=log.append)
+    except Exception as e:
+        settle_err = repr(e)
+
+    matches_cnt = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    orphan_readings = conn.execute("SELECT COUNT(*) FROM readings WHERE match_id = ?", (mid,)).fetchone()[0]
+    orphan_mates = conn.execute("SELECT COUNT(*) FROM teammates WHERE match_id = ?", (mid,)).fetchone()[0]
+    orphan_weapons = conn.execute("SELECT COUNT(*) FROM weapon_holds WHERE match_id = ?", (mid,)).fetchone()[0]
+    conn.close()
+    state = (hud_err, later_err, settle_err, matches_cnt, orphan_readings, orphan_mates, orphan_weapons,
+             post.match_id is None, post.hud is None)
+    return {
+        f"删局保护：删局后 on_hud_final、finish、on_summary_later、settle 零异常且无复活/孤儿记录（{state}）":
+            state == (None, None, None, 0, 0, 0, 0, True, True),
+    }
+
+
+def stale_hud_handover_checks():
+    """双向过期 HUD 窗口校验与 InMatchWatcher 及时交接契约"""
+    out = {}
+
+    # 场景 a1 存新局后 25 分钟前旧局 HUD 被拒并 新局零污染且 post.hud 为 None
+    conn_a, log_a = storage.connect(":memory:"), []
+    post_a = PostMatch(conn_a, log=log_a.append)
+    t_new = datetime(2026, 12, 10, 21, 0, 0)
+    new_mid = storage.insert_match(conn_a, {
+        "ended_at": f"{t_new:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 4, "kills": 3, "assists": 2, "damage": 800, "legend": "班加罗尔",
+    })
+    storage.save_readings(conn_a, new_mid, SOURCE_SUMMARY,
+                          {"placement": 4, "kills": 3, "assists": 2, "damage": 800},
+                          f"{t_new:%Y-%m-%d %H:%M:%S}")
+    storage.save_teammates(conn_a, new_mid, [{"slot": "left", "name": "NewMate", "legend": None}])
+    post_a.on_summary_saved(new_mid, {"placement": 4, "kda": (3, 2, 0), "damage": 800}, t_new)
+    t_old_end = t_new - timedelta(minutes=25)
+    stale_hud = {
+        "started": t_old_end - timedelta(minutes=10),
+        "ended": t_old_end,
+        "end": "squad_out",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 12, "kills": 0, "assists": 0, "participation": 0, "damage": 50, "rp_delta": -40},
+        "mates": [{"slot": "hud1", "name": "OldMate", "legend": "寻血猎犬"}],
+        "modes": {"ranked"},
+        "legend": "罗芭",
+        "weapons": [("wingman", 0.0, 20.0)],
+    }
+    post_a.on_hud_final(stale_hud)
+    row_a = storage.get_match(conn_a, new_mid)
+    hud_r_a = [r for r in storage.readings_of(conn_a, new_mid) if r["source"] == SOURCE_HUD]
+    mates_a = [(r["slot"], r["name"], r["legend"]) for r in storage.teammates_of(conn_a, new_mid)]
+    weapons_a = storage.weapon_holds_of(conn_a, new_mid)
+    state_a1 = (row_a["kills"], row_a["damage"], row_a["rp_delta"], row_a["legend"],
+                len(hud_r_a), mates_a, len(weapons_a), post_a.hud is None)
+    conn_a.close()
+    out[f"场景a1：新局存后迟到 25 分钟旧 HUD 被拒并且新局零污染（{state_a1}）"] = (
+        state_a1 == (3, 800, None, "班加罗尔", 0, [("left", "NewMate", None)], 0, True)
+    )
+
+    # 场景 a2 同局总结页 2s 后出现 经验值页 180s 后出现时 仍正常并入 HUD
+    conn_a2 = storage.connect(":memory:")
+    post_a2 = PostMatch(conn_a2, log=lambda *_: None)
+    t_end2 = datetime(2026, 12, 10, 22, 0, 0)
+    t_sum2 = t_end2 + timedelta(seconds=2)
+    t_xp2 = t_end2 + timedelta(seconds=180)
+    m2 = storage.insert_match(conn_a2, {
+        "ended_at": f"{t_sum2:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 6, "kills": 2, "assists": 1, "damage": 500,
+    })
+    storage.save_readings(conn_a2, m2, SOURCE_SUMMARY,
+                          {"placement": 6, "kills": 2, "assists": 1, "damage": 500},
+                          f"{t_sum2:%Y-%m-%d %H:%M:%S}")
+    post_a2.on_summary_saved(m2, {"placement": 6, "kda": (2, 1, 0), "damage": 500}, t_sum2)
+    post_a2.on_xp({"rp_delta": 35, "placement": 6, "kills": 2, "assists": 1,
+                    "rank_tier": "黄金", "rank_division": "II", "rank_progress": 200},
+                   [], Path("xp.png"), t_xp2)
+    same_hud = {
+        "started": t_end2 - timedelta(minutes=8),
+        "ended": t_end2,
+        "end": "summary",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 6, "kills": 2, "assists": 1, "participation": 1, "damage": 500, "rp_delta": 35},
+        "mates": [],
+        "modes": {"ranked"},
+        "legend": "恶灵",
+        "weapons": [("r301", 0.0, 30.0)],
+    }
+    post_a2.on_hud_final(same_hud)
+    row_a2 = storage.get_match(conn_a2, m2)
+    weapons_a2 = len(storage.weapon_holds_of(conn_a2, m2))
+    state_a2 = (post_a2.hud is not None, row_a2["participation"], row_a2["legend"], weapons_a2)
+    conn_a2.close()
+    out[f"场景a2：同局总结页 2s 后且经验值页 180s 后出现时正常并入 HUD（{state_a2}）"] = (
+        state_a2 == (True, 1, "恶灵", 1)
+    )
+
+    # 场景 a3 同局淘汰后停留 150s 再进总结页 仍正常并入 HUD 不误丢
+    conn_a3 = storage.connect(":memory:")
+    post_a3 = PostMatch(conn_a3, log=lambda *_: None)
+    t_end3 = datetime(2026, 12, 10, 22, 30, 0)
+    t_sum3 = t_end3 + timedelta(seconds=150)
+    m3 = storage.insert_match(conn_a3, {
+        "ended_at": f"{t_sum3:%Y-%m-%d %H:%M:%S}", "mode": "ranked",
+        "placement": 7, "kills": 1, "assists": 1, "damage": 320,
+    })
+    storage.save_readings(conn_a3, m3, SOURCE_SUMMARY,
+                          {"placement": 7, "kills": 1, "assists": 1, "damage": 320},
+                          f"{t_sum3:%Y-%m-%d %H:%M:%S}")
+    post_a3.on_summary_saved(m3, {"placement": 7, "kda": (1, 1, 0), "damage": 320}, t_sum3)
+    post_a3.on_hud_final({
+        "started": t_end3 - timedelta(minutes=6),
+        "ended": t_end3,
+        "end": "eliminated",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 7, "kills": 1, "assists": 1, "participation": 2, "damage": 320, "rp_delta": 10},
+        "mates": [],
+        "modes": {"ranked"},
+        "legend": "寻血猎犬",
+        "weapons": [("r301", 0.0, 20.0)],
+    })
+    row_a3 = storage.get_match(conn_a3, m3)
+    state_a3 = (post_a3.hud is not None, row_a3["participation"], row_a3["legend"],
+                len(storage.weapon_holds_of(conn_a3, m3)))
+    conn_a3.close()
+    out[f"场景a3：同局淘汰后停留 150s 再出总结页仍正常并入 HUD（{state_a3}）"] = (
+        state_a3 == (True, 2, "寻血猎犬", 1)
+    )
+
+    # 场景 b 旧局无总结页先 on_hud_final 25 分钟后新局 on_summary_saved 先收尾旧局不污染新局
+    conn_b = storage.connect(":memory:")
+    post_b = PostMatch(conn_b, log=lambda *_: None)
+    t_old_b = datetime(2026, 12, 10, 23, 0, 0)
+    old_hud_b = {
+        "started": t_old_b - timedelta(minutes=8),
+        "ended": t_old_b,
+        "end": "squad_out",
+        "saw_start": True,
+        "own_dead": False,
+        "values": {"squads_left": 9, "kills": 1, "assists": 0, "participation": 2, "damage": 220, "rp_delta": -15},
+        "mates": [
+            {"slot": "hud1", "name": "OldMateB1", "legend": "命脉"},
+            {"slot": "hud2", "name": "OldMateB2", "legend": "寻血猎犬"},
+        ],
+        "modes": {"ranked"},
+        "legend": "瓦尔基里",
+        "weapons": [("flatline", 0.0, 25.0)],
+    }
+    post_b.on_hud_final(old_hud_b)
+    t_new_b = t_old_b + timedelta(minutes=25)
+    new_mid_b = storage.insert_match(conn_b, {
+        "ended_at": f"{t_new_b:%Y-%m-%d %H:%M:%S}", "mode": "pubs",
+        "placement": 3, "kills": 5, "assists": 2, "damage": 1200,
+    })
+    storage.save_readings(conn_b, new_mid_b, SOURCE_SUMMARY,
+                          {"placement": 3, "kills": 5, "assists": 2, "damage": 1200},
+                          f"{t_new_b:%Y-%m-%d %H:%M:%S}")
+    post_b.on_summary_saved(new_mid_b, {"placement": 3, "kda": (5, 2, 0), "damage": 1200}, t_new_b)
+    post_b.finish()
+    total_b = conn_b.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    new_row_b = storage.get_match(conn_b, new_mid_b)
+    new_hud_r_b = [r for r in storage.readings_of(conn_b, new_mid_b) if r["source"] == SOURCE_HUD]
+    new_mates_b = storage.teammates_of(conn_b, new_mid_b)
+    new_weapons_b = storage.weapon_holds_of(conn_b, new_mid_b)
+    old_row_b = conn_b.execute("SELECT placement, kills, participation, rp_delta, legend FROM matches "
+                               "WHERE match_id != ?", (new_mid_b,)).fetchone()
+    old_tuple_b = tuple(old_row_b) if old_row_b else None
+    state_b = (total_b, new_row_b["participation"], new_row_b["rp_delta"], new_row_b["legend"],
+               len(new_hud_r_b), len(new_mates_b), len(new_weapons_b), old_tuple_b)
+    conn_b.close()
+    out[f"场景b：无总结页旧 HUD 滞留 25 分钟后新总结页触发旧局收尾且不并入新局（{state_b}）"] = (
+        state_b == (2, None, None, None, 0, 0, 0, (9, 1, 2, -15, "瓦尔基里"))
+    )
+
+    # 场景 c InMatchWatcher 在 squad_out 超过 HUD_STALE_SECONDS 后遇新局 summary 立刻交接且 60 分钟后回大厅不重复交接
+    engine, legends = mock.Mock(), mock.Mock()
+    legends.identify.return_value = "wraith"
+    legends.name.side_effect = lambda key: {"wraith": "恶灵"}.get(key, key)
+    hud = Hud(engine, legends=legends)
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 1}
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    top = ({"squads_left": 10, "kills": 1, "assists": 0, "participation": 0, "damage": 150, "rp_delta": -20}, {},
+           {"kills", "assists", "participation"})
+    conn_c = storage.connect(":memory:")
+    post_c = PostMatch(conn_c, log=lambda *_: None)
+    post_c.player_name = "Me"
+    watcher = InMatchWatcher(hud, post_c, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0_c = datetime(2026, 12, 11, 10, 0, 0)
+    t_end_c = t0_c + timedelta(minutes=5)
+    t_same_sum_c = t_end_c + timedelta(seconds=10)
+    t_sum_c = t_end_c + timedelta(minutes=25)
+    t_lobby_c = t_sum_c + timedelta(minutes=60)
+    with mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=True), \
+            mock.patch.object(hud, "read_top", return_value=top), \
+            mock.patch.object(post_c, "on_hud_final", wraps=post_c.on_hud_final) as spy_handover, \
+            mock.patch.object(post_c, "finish", wraps=post_c.finish) as spy_finish:
+        watcher.update("match_start", frame, t0_c)
+        watcher.update(None, frame, t0_c + timedelta(seconds=10))
+        watcher.update(None, frame, t0_c + timedelta(seconds=11))
+        watcher.update("squad_out", frame, t_end_c)
+        watcher.update("summary", frame, t_same_sum_c)
+        calls_at_same_summary = spy_handover.call_count
+        done_at_same_summary = watcher.done_at
+        watcher.update("summary", frame, t_sum_c)
+        calls_at_summary = spy_handover.call_count
+        handed_ended_at = spy_handover.call_args.args[0]["ended"] if spy_handover.call_args else None
+        ending_at_summary = watcher.ending
+        done_at_summary = watcher.done_at
+        # 此处有意为之 模拟新局结算页期间偶发误认 HUD 验证 done_at 已推进不误触发 finish
+        watcher.update(None, frame, t_sum_c + timedelta(seconds=2))
+        finish_after_stray = spy_finish.call_count
+        watcher.update("lobby", frame, t_lobby_c)
+        calls_at_lobby = spy_handover.call_count
+    conn_c.close()
+    state_c = (calls_at_same_summary, done_at_same_summary == t_end_c,
+               calls_at_summary, handed_ended_at == t_end_c, ending_at_summary,
+               done_at_summary == t_sum_c, finish_after_stray, calls_at_lobby)
+    out[f"场景c：squad_out 同局 summary 不误交且不改 done_at 超窗遇新局 summary 立刻交接且 60 分钟后回 lobby 不重交（{state_c}）"] = (
+        state_c == (0, True, 1, True, None, True, 0, 1)
+    )
+    return out
+
+
+def mate_slot_skip_and_backoff_checks():
+    """队友按槽位完成态跳过 空槽指数退避 中途重连恢复与单槽接口兼容契约"""
+    out = {}
+    cfg = load_config("hud.json")
+    slot_faces = [tuple(s["face"]) for s in cfg["teammates"]["slots"]]
+    slot_map = {face: idx for idx, face in enumerate(slot_faces)}
+    slot_state = {0: "horizon", 1: None}
+    slot_calls = [0, 0]
+
+    def fake_identify(frame, face_box=None, templates=None, min_sim=None, min_margin=None, pixel_roi=None):
+        if face_box is None:
+            return "wraith"
+        idx = slot_map[tuple(face_box)]
+        slot_calls[idx] += 1
+        return slot_state[idx]
+
+    legends = mock.Mock()
+    legends.scaled.return_value = {}
+    legends.identify.side_effect = fake_identify
+    legends.name.side_effect = lambda key: {"wraith": "恶灵", "horizon": "地平线", "pathfinder": "探路者"}.get(key, key)
+    hud = Hud(None, legends=legends, cfg=cfg)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    # 校验单槽接口存在且 mate_legends 与 mate_legend 返回一致
+    slot_api_ok = (
+        callable(getattr(hud, "mate_legend", None))
+        and hud.mate_legend(frame, 0) == "horizon"
+        and hud.mate_legend(frame, 1) is None
+        and hud.mate_legends(frame) == ["horizon", None]
+    )
+    out["Hud.mate_legend 单槽识别接口可用且与 mate_legends 返回一致"] = slot_api_ok
+
+    slot_calls[:] = [0, 0]
+    post = mock.Mock(player_name="Me")
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0}
+    watcher = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher.weapons = mock.Mock()
+    watcher.weapons.result.return_value = []
+    t0 = datetime(2026, 12, 18, 20, 0, 0)
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=lambda _f, s: f"name_{s}"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        watcher.update("match_start", frame, t0)
+        # 模拟 15 分钟双排对局 每 0.3 秒一帧共 3000 帧
+        for step in range(3000):
+            watcher.update(None, frame, t0 + timedelta(seconds=step * 0.3))
+        duo_calls = tuple(slot_calls)
+        duo_done = (watcher.mates[0], len(watcher.mate_names[0]), watcher.mates[1], len(watcher.mate_names[1]))
+    out[f"15 分钟双排：slot 0 集齐传奇与 3 块名字后跳过识别，slot 1 退避收敛（calls={duo_calls}, state={duo_done}）"] = (
+        duo_done == ("horizon", 3, None, 0) and duo_calls[0] <= 15 and duo_calls[1] <= 60
+    )
+
+    # 模拟中局第 10 分钟队友重连：slot 1 命中后立即清零退避并在 3 秒内完成 2 票确认与 3 块名字采集
+    slot_calls[:] = [0, 0]
+    slot_state[1] = None
+    watcher2 = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+    watcher2.weapons = mock.Mock()
+    watcher2.weapons.result.return_value = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=lambda _f, s: f"name_{s}"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        watcher2.update("match_start", frame, t0)
+        for step in range(3000):
+            elapsed = step * 0.3
+            if elapsed >= 600.0:
+                slot_state[1] = "pathfinder"
+            watcher2.update(None, frame, t0 + timedelta(seconds=elapsed))
+        reconn_calls = tuple(slot_calls)
+        reconn_done = (watcher2.mates[0], len(watcher2.mate_names[0]), watcher2.mates[1], len(watcher2.mate_names[1]))
+    out[f"中局队友重连：slot 1 命中后立即退出退避补齐传奇与 3 块名字并停止扫描（calls={reconn_calls}, state={reconn_done}）"] = (
+        reconn_done == ("horizon", 3, "pathfinder", 3) and reconn_calls[0] <= 15 and reconn_calls[1] <= 60
+    )
+    return out
+
+
+def mode_badge_backoff_and_converge_checks():
+    """排位无圆标退避收敛 正常外卡/遮挡恢复双票确认及新局重置契约"""
+    out = {}
+    legends = mock.Mock()
+    legends.scaled.return_value = {}
+    legends.identify.return_value = "wraith"
+    legends.name.side_effect = lambda key: key
+    hud = Hud(None, legends=legends)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    post = mock.Mock(player_name="Me")
+    names = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0}
+    t0 = datetime(2026, 12, 18, 21, 0, 0)
+
+    def make_watcher():
+        w = InMatchWatcher(hud, post, lambda *_: None, names, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+        w.weapons = mock.Mock()
+        w.weapons.result.return_value = []
+        return w
+
+    # 场景 1：15 分钟排位赛全程无圆标 调用次数退避至 <= 30 次且收敛后保持 60 秒低频巡检
+    w_ranked = make_watcher()
+    ranked_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "mode_badge", side_effect=lambda _f: ranked_times.append(cur_sec[0]) or None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        w_ranked.update("match_start", frame, t0)
+        for step in range(3000):
+            cur_sec[0] = step * 0.3
+            w_ranked.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+    steady_gap = ranked_times[-1] - ranked_times[-2] if len(ranked_times) >= 2 else 0.0
+    out[f"15 分钟排位无圆标：mode_badge 退避收敛并保持 60 秒低频巡检（count={len(ranked_times)}, gap={steady_gap:.1f}s, last={ranked_times[-1]:.1f}s）"] = (
+        len(ranked_times) <= 30 and steady_gap >= 60.0 and ranked_times[-1] >= 840.0 and w_ranked.badge_votes == 0
+    )
+
+    # 场景 2：正常外卡对局 2 秒内双票锁定 随后停止轮询
+    w_wild = make_watcher()
+    wild_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "mode_badge", side_effect=lambda _f: wild_times.append(cur_sec[0]) or "wildcard"), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        w_wild.update("match_start", frame, t0)
+        for step in range(100):
+            cur_sec[0] = step * 0.3
+            w_wild.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+    out[f"正常外卡对局：2 秒内完成 2 票锁定并停止轮询（times={wild_times}, mode={w_wild.badge_mode}, votes={w_wild.badge_votes}）"] = (
+        len(wild_times) == 2 and wild_times[-1] <= 2.0 and w_wild.badge_mode == "wildcard" and w_wild.badge_votes == 2
+    )
+
+    # 场景 3 开局遮挡超过 65 秒并在 120 秒后露出外卡圆标 仍由 60 秒低频巡检恢复双票锁定 新局重置恢复 1 秒探测
+    w_occluded = make_watcher()
+    occ_times = []
+    next_times = []
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mate_legend", return_value=None), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        cur_sec = [0.0]
+        with mock.patch.object(
+            hud, "mode_badge",
+            side_effect=lambda _f: (occ_times.append(cur_sec[0]), "wildcard" if cur_sec[0] >= 120.0 else None)[1],
+        ):
+            w_occluded.update("match_start", frame, t0)
+            for step in range(800):
+                cur_sec[0] = step * 0.3
+                w_occluded.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+        occ_ok = (
+            w_occluded.badge_mode == "wildcard" and w_occluded.badge_votes == 2
+            and len(occ_times) >= 2 and occ_times[-2] >= 120.0 and (occ_times[-1] - occ_times[-2]) <= 1.5
+        )
+        # 结束本局并开启新局 验证退避与状态全部清零
+        t_next = t0 + timedelta(minutes=5)
+        w_occluded.update("eliminated", frame, t_next)
+        w_occluded.update("match_start", frame, t_next + timedelta(seconds=5))
+        with mock.patch.object(
+            hud, "mode_badge",
+            side_effect=lambda _f: (next_times.append(cur_sec[0]), "pubs")[1],
+        ):
+            for step in range(20):
+                cur_sec[0] = step * 0.3
+                w_occluded.update(None, frame, t_next + timedelta(seconds=10 + cur_sec[0]))
+        reset_ok = (
+            len(next_times) == 2 and next_times[-1] <= 2.0
+            and w_occluded.badge_mode == "pubs" and w_occluded.badge_votes == 2
+        )
+    out[f"开局遮挡 120 秒后低频巡检恢复确认与新局重置恢复 1 秒探测（occ={occ_times[-2:]}, next={next_times}, ok={(occ_ok, reset_ok)}）"] = (
+        occ_ok and reset_ok
+    )
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1192,8 +1943,15 @@ def main():
         images = None
     r = rule_checks()
     checks = {
+        **own_legend_checks(),
+        **hud_outline_cache_checks(),
+        **hud_language_outline_compat_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
+        **deleted_match_guard_checks(),
+        **stale_hud_handover_checks(),
+        **mate_slot_skip_and_backoff_checks(),
+        **mode_badge_backoff_and_converge_checks(),
         **panel_checks(),
         **hud_mode_checks(),
         f"大厅校准：只缺一局的 RP，用差值补上（{r['fill']}）": r["fill"] == (-45, "大厅校准"),
@@ -1211,6 +1969,7 @@ def main():
             r["fill_chain"] == [("II", 880), ("II", 835), ("II", 870)],
         f"  日志：{r['fill_chain_log']}": len(r["fill_chain_log"]) == 3,
         **rank_fill_checks(),
+        **fill_last_rank_mode_checks(),
         **rp_fix_checks(),
         **quit_squad_checks(),
         **misread_rank_checks(),

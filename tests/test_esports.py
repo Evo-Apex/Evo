@@ -28,14 +28,17 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import abogus
 import esports_data
 import live_status
+import single_flight
 import storage
 
 os.environ["no_proxy"] = "127.0.0.1,localhost"  # 电脑上设了代理时，本机的测试服务器也直接连
@@ -208,6 +211,32 @@ def download_checks(out, server):
         out["地址可以换成本机的一个文件（在本机看效果用）"] = (
             esports_data.fetch(str(local))["events"][0]["id"] == "local")
 
+    real_replace = os.replace
+    tries = []
+
+    def busy_twice(src, dst):
+        tries.append(Path(src).name)
+        if len(tries) <= 2:
+            raise PermissionError(13, "另一个程序正在使用此文件")
+        real_replace(src, dst)
+
+    Handler.reply = (200, json.dumps(file(events=[event("e_retry")])).encode("utf-8"))
+    with mock.patch.object(os, "replace", busy_twice), mock.patch.object(single_flight, "REPLACE_WAIT", 0):
+        esports_data.get(force=True)
+    saved_after_retry = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
+
+    def always_busy(src, dst):
+        raise PermissionError(13, "另一个程序正在使用此文件")
+
+    Handler.reply = (200, json.dumps(file(events=[event("e_fail")])).encode("utf-8"))
+    with mock.patch.object(os, "replace", always_busy), mock.patch.object(single_flight, "REPLACE_WAIT", 0):
+        esports_data.get(force=True)
+    saved_after_fail = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
+    leftovers = list(esports_data.CACHE_PATH.parent.glob("*.tmp"))
+    out["写缓存遇短暂 PermissionError 重试成功 持续失败清理临时文件且不动旧缓存"] = (
+        len(tries) == 3 and saved_after_retry["data"]["events"][0]["id"] == "e_retry"
+        and saved_after_fail["data"]["events"][0]["id"] == "e_retry" and not leftovers)
+
 
 # 平台的回包：只留用到的字段，样子照 2026-11-17 实际问到的
 DOUYU_LIVE = {"room": {"room_id": 100, "room_name": "示例标题", "nickname": "示例主播", "show_status": 1, "videoLoop": 0,
@@ -362,7 +391,7 @@ def query_checks(out):
                + [player("bad", room="1/../x"), player("ks", platform="kuaishou", room="1")])
     found = live_status.query(players, get)
     urls = [url for url, _, _ in calls]
-    out["同时最多 4 个请求"] = 1 < peak[0] <= 4
+    out["全局并发受 CONFIG.parallel 上限约束"] = 1 < peak[0] <= live_status.CONFIG["parallel"]
     out["B站一次请求查完所有房间"] = (
         len([u for u in urls if "bilibili.com" in u]) == 1
         and all(f"room_ids={room}" in next(u for u in urls if "bilibili.com" in u) for room in ("6", "1", "300", "999")))
@@ -419,6 +448,56 @@ def query_checks(out):
     odd = live_status.query([{"id": "1", "platform": "douyin", "room": "a.b"}, {"id": "2", "platform": "huya", "room": "lck"}],
                             get=lambda *args, **more: (_ for _ in ()).throw(AssertionError("不该联网")))
     out["房间号写得不对的不去问平台"] = all(found["state"] == live_status.ERROR for found in odd.values())
+    bomb = gzip.compress(b"\x00" * (20 * 1024 * 1024), compresslevel=9)
+    bomb_err = None
+    tracemalloc.start()
+    try:
+        live_status.douyin_enter("800", get=lambda url, *a, **kw: bomb if "web/enter" in url else b"")
+    except live_status.StatusError as e:
+        bomb_err = str(e)
+    finally:
+        _, bomb_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    trunc_err = None
+    try:
+        trunc = gzip.compress(raw(DOUYIN_ENTER))[:-4]
+        live_status.douyin_enter("800", get=lambda url, *a, **kw: trunc if "web/enter" in url else b"")
+    except live_status.StatusError as e:
+        trunc_err = str(e)
+    joined_over_err = None
+    try:
+        joined_over = gzip.compress(b"a" * 600_000) + gzip.compress(b"b" * 500_000)
+        live_status.douyin_enter("800", get=lambda url, *a, **kw: joined_over if "web/enter" in url else b"")
+    except live_status.StatusError as e:
+        joined_over_err = str(e)
+    out["抖音的 enter 回包解压超过上限（或 gzip 截断）：立刻拒收并抛 StatusError，不分配全量内存"] = (
+        len(bomb) < live_status.MAX_BYTES
+        and bomb_err is not None and "解不开" in bomb_err
+        and bomb_peak < 4 * live_status.MAX_BYTES
+        and trunc_err is not None and "解不开" in trunc_err
+        and joined_over_err is not None and "解不开" in joined_over_err)
+    payload = raw(DOUYIN_ENTER)
+    mid = len(payload) // 2
+    multi_ok = gzip.compress(payload[:mid]) + gzip.compress(payload[mid:])
+    unpacked = live_status.douyin_enter("800", get=lambda url, *a, **kw: multi_ok if "web/enter" in url else b"")
+    live_status._douyin_inner.clear()
+    live_status._douyin_since.clear()
+    live_status._douyin_enter_skip[0] = 0.0
+
+    def bomb_then_page(url, headers, limit=None, until=None, cookies=False):
+        if "web/enter" in url:
+            return bomb
+        if "live.douyin.com" in url:
+            return DOUYIN_PAGE
+        return raw(DOUYIN_ROOM)
+
+    fallback_bomb = live_status.check_douyin(["800"], bomb_then_page)
+    skipped_after_bomb = live_status._douyin_enter_skip[0] > time.time() + 60
+    live_status._douyin_inner.clear()
+    live_status._douyin_since.clear()
+    live_status._douyin_enter_skip[0] = 0.0
+    out["抖音的 enter 合法拼接多段 gzip 正常解开；超限抛错后自动冷却并回退网页路径"] = (
+        unpacked == payload and fallback_bomb["800"]["state"] == "live" and skipped_after_bomb)
 
 
 def twitch_checks(out):
@@ -824,6 +903,118 @@ def streamer_checks(out):
         and {**kept, "streamers": None, "updated": ""} == {**tool.build(members[:3], matches, {}, []), "streamers": None, "updated": ""})
 
 
+def swr_and_stream_checks(out, server):
+    port = server.server_address[1]
+    esports_data.URL = f"http://127.0.0.1:{port}/esports.json"
+    Handler.requests.clear()
+    Handler.reply = (200, json.dumps(file(events=[event("swr1")])).encode("utf-8"))
+    esports_data.CACHE_PATH.unlink(missing_ok=True)
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
+    cold = esports_data.get_cached_or_refresh()
+    esports_data.wait_refresh(timeout=5)
+    warm = esports_data.get_cached_or_refresh()
+    saved = json.loads(esports_data.CACHE_PATH.read_text(encoding="utf-8"))
+    saved["fetched_at"] -= 120
+    esports_data.CACHE_PATH.write_text(json.dumps(saved), encoding="utf-8")
+    Handler.requests.clear()
+    Handler.reply = (500, b"boom")
+    t0 = time.monotonic()
+    stale = esports_data.get_cached_or_refresh()
+    elapsed = time.monotonic() - t0
+    esports_data.wait_refresh(timeout=5)
+    backoff = esports_data.get_cached_or_refresh()
+    out["esports_data SWR 冷启动与过期命中立即返回 失败进入退避且 refresh_state 可观测"] = (
+        (cold["data"], cold["refreshing"]) == (None, True)
+        and warm["ok"] is True and warm["refreshing"] is False and warm["data"]["events"][0]["id"] == "swr1"
+        and elapsed < 0.2 and stale.get("stale") is True and stale["refreshing"] is True
+        and backoff["ok"] is False and backoff["refreshing"] is False and bool(backoff["error"])
+        and len(Handler.requests) == 1
+        and isinstance(esports_data.refresh_state()["fetched_at"], float))
+    Handler.reply = (200, json.dumps(file(events=[event("swr2")])).encode("utf-8"))
+    esports_data.CACHE_PATH.unlink(missing_ok=True)
+    with esports_data._refresh_lock:
+        esports_data._refresh_state.update(running=False, error=None, failed_at=0.0, done=None)
+    with mock.patch.object(esports_data, "_write_cache", side_effect=RuntimeError("write-boom")):
+        esports_data.get_cached_or_refresh(force=True)
+        esports_data.wait_refresh(timeout=5)
+    after_boom = esports_data.refresh_state()
+    out["esports_data 写盘异常时 finally 必清理 running 状态且唤醒 wait_refresh"] = (
+        after_boom["refreshing"] is False and after_boom["error"] == "write-boom")
+
+    live_status._douyin_inner.clear()
+    live_status._douyin_since.clear()
+    live_status._douyin_enter_skip[0] = 0.0
+    douyin_calls = []
+
+    def stream_get(url, headers, limit=None, until=None, cookies=False, **more):
+        if "douyu.com" in url:
+            time.sleep(0.12)
+            return raw(DOUYU_LIVE)
+        if "bilibili.com" in url:
+            return raw(BILI)
+        douyin_calls.append((url, more.get("timeout")))
+        raise live_status.StatusError("连不上（超时）")
+
+    order = [p for p, _ in live_status.query_iter([
+        player("b1", platform="bilibili", room="6"),
+        player("d1", platform="douyu", room="100"),
+        player("tt", platform="douyin", room="800"),
+    ], stream_get, fast=True)]
+    out["query_iter fast 先吐快批 B站 且抖音超时不超过 5s 并跳过网页回退"] = (
+        order.index("bilibili") < order.index("douyu")
+        and any("web/enter" in u or u == live_status.PLATFORMS["douyin"]["home_url"] for u, _ in douyin_calls)
+        and all(t is not None and t <= 5 for _, t in douyin_calls)
+        and not any("live.douyin.com/800" in u for u, _ in douyin_calls)
+        and live_status._douyin_enter_skip[0] == 0.0
+        and live_status._platform_sem("douyu") is live_status._platform_sem("douyu"))
+    live_status._douyin_enter_skip[0] = 0.0
+    cookie_errs = []
+
+    def mutate_cookies():
+        for i in range(100):
+            try:
+                live_status._has_ttwid()
+            except Exception as e:  # noqa: BLE001
+                cookie_errs.append(e)
+
+    ts = [threading.Thread(target=mutate_cookies) for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    out["抖音 _douyin_lock 保护并发 Cookie 检查无异常"] = not cookie_errs
+
+    douyu_done = threading.Event()
+
+    def starve_get(url, headers, limit=None, until=None, cookies=False, **more):
+        if "douyu.com" in url:
+            return raw(DOUYU_LIVE)
+        douyu_done.wait(timeout=1.5)
+        raise live_status.StatusError("慢抖音")
+
+    starve_players = [
+        *[player(f"dy{i}", platform="douyin", room=str(700 + i)) for i in range(14)],
+        player("du1", platform="douyu", room="101"),
+        player("du2", platform="douyu", room="102"),
+    ]
+    starve_order = []
+    starve_rooms = {}
+    t_starve = time.monotonic()
+    for plat, rmap in live_status.query_iter(starve_players, starve_get, fast=True):
+        starve_order.append(plat)
+        for room, res in rmap.items():
+            starve_rooms[(plat, room)] = res
+        if starve_order.count("douyu") == 2:
+            douyu_done.set()
+    out["慢抖音房间数大于线程池容量时不阻塞斗鱼等快平台调度"] = (
+        starve_order[:2] == ["douyu", "douyu"]
+        and time.monotonic() - t_starve < 1.2
+        and len(starve_rooms) == 16
+        and starve_rooms[("douyu", "101")]["state"] == "live"
+        and starve_rooms[("douyu", "102")]["state"] == "live")
+
+
 def main():
     print("赛事数据（赛事文件的格式和下载、查开播状态、Twitch、抖音签名、发赛事数据的脚本）")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -835,6 +1026,7 @@ def main():
         download_checks(out, server)
         parse_checks(out)
         query_checks(out)
+        swr_and_stream_checks(out, server)
         twitch_checks(out)
         twitch_data_checks(out)
         sign_checks(out)

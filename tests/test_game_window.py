@@ -18,12 +18,16 @@ import logging
 import subprocess
 import sys
 import time
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+import app_settings  # noqa: E402
 import evo_app  # noqa: E402
 import game_window  # noqa: E402
 import panel_app  # noqa: E402
+import panel_common  # noqa: E402
+import panel_recordings  # noqa: E402
 import storage  # noqa: E402
 from recorder import find_window  # noqa: E402
 
@@ -246,6 +250,154 @@ def panel_checks(out):
         and api_off == QUIET and api_small["windowed"] is True and "1600×900" in api_small["windowed_hint"])
 
 
+def resolution_checks(out):
+    dpi_calls = []
+    real_ctx = game_window.physical_pixels
+
+    def tracked_ctx():
+        dpi_calls.append("enter")
+        return real_ctx()
+
+    with (mock.patch.object(game_window, "physical_pixels", side_effect=tracked_ctx),
+          mock.patch.object(game_window, "primary_monitor", return_value={"primary": True, "size": (2560, 1440), "rect": (0, 0, 2560, 1440)}),
+          mock.patch.object(game_window._user32, "GetSystemMetrics", return_value=3200) as metrics_mock):
+        got = game_window.detected_screen_size()
+    out["detected_screen_size 走 Per-Monitor V2 与主显示器物理分辨率，不受 GetSystemMetrics 缩放锁存影响"] = (
+        got == (2560, 1440) and dpi_calls == ["enter"] and not metrics_mock.called)
+
+    def fake_enum(_dev, _mode_num, devmode_ptr):
+        mode = ctypes.cast(devmode_ptr, ctypes.POINTER(game_window.DEVMODEW)).contents
+        mode.dmPelsWidth = 2560
+        mode.dmPelsHeight = 1440
+        return 1
+
+    with (mock.patch.object(game_window, "primary_monitor", return_value=None),
+          mock.patch.object(game_window._user32, "EnumDisplaySettingsW", side_effect=fake_enum)):
+        fallback = game_window.detected_screen_size()
+    with (mock.patch.object(game_window, "primary_monitor", return_value={"primary": True, "size": None, "rect": (0, 0, 0, 0)}),
+          mock.patch.object(game_window._user32, "EnumDisplaySettingsW", return_value=0)):
+        missing = game_window.detected_screen_size()
+    out["detected_screen_size 主显示器读不到时回退 EnumDisplaySettingsW，全失败返回 None"] = (
+        fallback == (2560, 1440) and missing is None)
+
+    valid = {
+        "x": game_window.parse_resolution("2560x1440"),
+        "mul": game_window.parse_resolution("2560×1440"),
+        "space": game_window.parse_resolution(" 2560 × 1440 "),
+        "list": game_window.parse_resolution([1920, 1080]),
+        "tuple": game_window.parse_resolution((3840, 2160)),
+    }
+    invalid = [game_window.parse_resolution(v) for v in (
+        True, False, [True, 1080], ["2560", "1440"], "639x1080", "15361x1080", "2560x639", "2560x15361", "auto", "", None, 123)]
+    out[f"parse_resolution 支持文本/列表/元组并拒绝非法类型与越界值（{valid}）"] = (
+        valid == {"x": (2560, 1440), "mul": (2560, 1440), "space": (2560, 1440), "list": (1920, 1080), "tuple": (3840, 2160)}
+        and all(v is None for v in invalid))
+
+    prev = app_settings.get(game_window.RESOLUTION_KEY)
+    try:
+        app_settings.set_value(game_window.RESOLUTION_KEY, "1920 × 1080")
+        manual_choice = game_window.resolution_choice()
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[]),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=None),
+              panel_app.app.test_request_context()):
+            manual_size = panel_common.screen_size()
+            manual_est = panel_recordings.settings_view()["estimates"]["native|60|standard|h264"]
+        app_settings.set_value(game_window.RESOLUTION_KEY, "bad-value")
+        corrupt_choice = game_window.resolution_choice()
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(panel_recordings, "PLAYBACK_DEVICES", return_value=[]),
+              mock.patch.object(panel_recordings, "MICROPHONES", return_value=[]),
+              mock.patch.object(panel_recordings, "_ffmpeg", return_value=None),
+              panel_app.app.test_request_context()):
+            auto_size = panel_common.screen_size()
+            auto_est = panel_recordings.settings_view()["estimates"]["native|60|standard|h264"]
+        app_settings.set_value(game_window.RESOLUTION_KEY, [True, 1080])
+        bool_choice = game_window.resolution_choice()
+        out["panel_common.screen_size 与录像原画面估算优先手动设置，损坏或 auto 时回退实时检测"] = (
+            manual_choice == "1920x1080" and manual_size == (1920, 1080) and "1920 × 1080" in manual_est
+            and corrupt_choice == "auto" and bool_choice == "auto"
+            and auto_size == (2560, 1440) and "2560 × 1440" in auto_est)
+    finally:
+        app_settings.set_value(game_window.RESOLUTION_KEY, prev)
+
+
+def foreground_gate_checks(out):
+    """主屏前台守卫 screen_shows_game 与 ScreenForegroundGate 快路径 最小化 双屏 异常兜底契约"""
+    def fake_owner(pid_map):
+        def _fill(hwnd, ptr):
+            ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = pid_map.get(hwnd, 0)
+            return 1
+        return _fill
+
+    primary_mon = {"primary": True, "size": (2560, 1440), "rect": (0, 0, 2560, 1440)}
+    second_mon = {"primary": False, "size": (1920, 1080), "rect": (2560, 0, 4480, 1080)}
+    clock_now = [10.0]
+
+    # 1. 游戏未开 返回 None 且缓存周期内不重复扫进程
+    with (mock.patch.object(game_window, "game_pid", return_value=None) as pid_mock,
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=100)):
+        direct_none = game_window.screen_shows_game()
+        gate = game_window.ScreenForegroundGate(refresh_seconds=2.0, clock=lambda: clock_now[0])
+        g1 = gate.check()
+        clock_now[0] = 10.5
+        g2 = gate.check()
+        none_calls = pid_mock.call_count
+    out[f"主屏前台守卫：游戏未开返回 None 且缓存期内不重扫（direct={direct_none}, g={g1}/{g2}, calls={none_calls}）"] = (
+        direct_none is None and g1 is None and g2 is None and none_calls == 2)
+
+    # 2. 前台即游戏 快路径复用缓存 PID 不重复扫进程
+    with (mock.patch.object(game_window, "game_pid", return_value=4242) as pid_mock,
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=500),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({500: 4242})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        gate = game_window.ScreenForegroundGate(refresh_seconds=2.0, clock=lambda: clock_now[0])
+        clock_now[0] = 20.0
+        r1 = gate.check()
+        clock_now[0] = 25.0
+        r2 = gate.check()
+        fast_calls = pid_mock.call_count
+    out[f"主屏前台守卫：前台为游戏时快路径复用 PID 零重扫（r={r1}/{r2}, calls={fast_calls}）"] = (
+        r1 is True and r2 is True and fast_calls == 1)
+
+    # 3. 主屏被外部窗口盖住 返回 False
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=primary_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        covered = game_window.screen_shows_game()
+    out[f"主屏前台守卫：主屏被外部窗口盖住返回 False（got={covered}）"] = covered is False
+
+    # 4. 游戏最小化 即使前台窗口在副屏也返回 False
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=second_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=1)):
+        minimized = game_window.screen_shows_game()
+    out[f"主屏前台守卫：游戏最小化返回 False（got={minimized}）"] = minimized is False
+
+    # 5. 双屏 前台在副屏且游戏未最小化 返回 True
+    with (mock.patch.object(game_window, "game_pid", return_value=4242),
+          mock.patch.object(game_window, "find_window", return_value=500),
+          mock.patch.object(game_window, "window_monitor", return_value=second_mon),
+          mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999),
+          mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: 8888})),
+          mock.patch.object(game_window._user32, "IsIconic", return_value=0)):
+        dual_ok = game_window.screen_shows_game()
+    out[f"主屏前台守卫：双屏前台在副屏且游戏未最小化返回 True（got={dual_ok}）"] = dual_ok is True
+
+    # 6. 系统调用异常 fail-open 返回 None
+    with mock.patch.object(game_window, "game_pid", side_effect=OSError("boom")):
+        err_open = game_window.screen_shows_game()
+    out[f"主屏前台守卫：系统调用异常 fail-open 返回 None（got={err_open}）"] = err_open is None
+
+
 def main():
     print("Apex 的窗口开在哪块显示器上、有没有铺满（真的问 Windows、提示条那句话、窗口模式、日志、托盘程序、总览页）")
     db = panel_app.app.config["DB"]
@@ -261,6 +413,8 @@ def main():
         watch_checks(out)
         tray_checks(out)
         panel_checks(out)
+        resolution_checks(out)
+        foreground_gate_checks(out)
     finally:
         panel_app.app.config["DB"] = db
     return report(out)

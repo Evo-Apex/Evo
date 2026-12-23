@@ -14,6 +14,7 @@
 运行：python tests/test_telemetry.py
 """
 
+import ctypes
 import http.server
 import json
 import os
@@ -28,6 +29,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import app_settings
 import evo_usage
 import game_aspect
+import game_window
 import panel_app
 import panel_rows
 import pc_info
@@ -54,11 +56,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     requests = []  # 收到的请求：(路径, 内容)
     status = 200
     new_server = True  # False：老的服务器（不认识 daily，回答里没有 "daily"）
+    entered = None
+    release = None
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         data = json.loads(body.decode("utf-8"))
         self.requests.append((self.path, data, self.headers.get("User-Agent")))
+        entered, release = self.entered, self.release
+        if entered is not None:
+            entered.set()
+        if release is not None:
+            release.wait(timeout=5)
         answer = {"ok": self.status == 200}
         if self.new_server:
             answer["daily"] = len(data.get("daily", []))
@@ -492,6 +501,198 @@ def panel_checks(conn):
     return out
 
 
+def screen_size_checks():
+    out = {}
+    prev = app_settings.get(game_window.RESOLUTION_KEY)
+    try:
+        app_settings.set_value(game_window.RESOLUTION_KEY, "1920x1080")
+        with (mock.patch.object(game_window, "detected_screen_size", return_value=(2560, 1440)),
+              mock.patch.object(ctypes.windll.user32, "GetSystemMetrics", return_value=3200) as metrics_mock,
+              mock.patch.object(game_aspect, "read_video_config", return_value={})):
+            got = telemetry.screen_size()
+            ping = telemetry.ping_payload("2026-10-21")
+        out["telemetry.screen_size 与日活始终读取实时物理分辨率，不受手动覆盖与 GetSystemMetrics 影响"] = (
+            got == (2560, 1440) and ping["screen"] == "2560x1440" and not metrics_mock.called)
+    finally:
+        app_settings.set_value(game_window.RESOLUTION_KEY, prev)
+    return out
+
+
+def batch_query_checks(conn):
+    """契约测试：telemetry.pending() 查询次数恒为 O(1) 且负载摘要与武器三态语义完全一致"""
+    out = {}
+    app_settings.set_value(telemetry.SINCE_KEY, SINCE)
+    install = "0" * 32
+    after = telemetry.COUNT_AFTER
+
+    def seed(count):
+        ids = []
+        for i in range(count):
+            mid = storage.insert_match(conn, {
+                "ended_at": f"2026-10-20 {13 + i // 60:02d}:{i % 60:02d}:00", "player_name": "测试玩家甲",
+                "mode": "ranked", "map": "世界边缘", "legend": "恶灵", "placement": 3, "kills": 4,
+                "assists": 1, "knockdowns": 5, "participation": 2, "damage": 1234, "rp_delta": 56,
+                "rp_source": "经验值页", "rank_tier": "钻石", "rank_division": "II", "rank_progress": 868,
+                "needs_review": 0, "review_note": None,
+            })
+            if i % 4 != 3:
+                storage.save_teammates(conn, mid, [
+                    {"slot": "hud1", "name": "队友甲", "player_id": "0123", "legend": "命脉", "kills": 2,
+                     "assists": 1, "knockdowns": 3, "damage": 640},
+                    {"slot": "hud2", "name": "队友乙", "player_id": "0456", "legend": None},
+                ])
+            if i % 3 == 0:
+                storage.save_weapon_holds(conn, mid, [("r301", 0.0, after + 40.0), ("p2020", after + 40.0, after + 40.3)])
+            elif i % 3 == 1:
+                storage.save_weapon_holds(conn, mid, [("r99", 0.0, after - 1.0)])
+            ids.append(mid)
+        return ids
+
+    def measure():
+        sqls = []
+        conn.set_trace_callback(sqls.append)
+        try:
+            res = telemetry.pending(conn, install, {}, now=NOW)
+        finally:
+            conn.set_trace_callback(None)
+        return len(sqls), res
+
+    def cleanup():
+        conn.execute("DELETE FROM weapon_holds")
+        conn.execute("DELETE FROM teammates")
+        conn.execute("DELETE FROM matches")
+        conn.commit()
+
+    try:
+        cleanup()
+        ids_5 = seed(5)
+        q5, p5 = measure()
+        expected_5 = []
+        for mid in ids_5:
+            payload = telemetry.match_payload(conn, storage.get_match(conn, mid), install)
+            expected_5.append((telemetry._digest(payload), payload))
+
+        cleanup()
+        ids_40 = seed(40)
+        q40, p40 = measure()
+        expected_40 = []
+        for mid in ids_40:
+            payload = telemetry.match_payload(conn, storage.get_match(conn, mid), install)
+            expected_40.append((telemetry._digest(payload), payload))
+
+        by_key = {payload["k"]: payload for _, payload in p5}
+        tri_state_ok = (
+            by_key[expected_5[0][1]["k"]]["weapons"] == {"r301": 40} == expected_5[0][1]["weapons"]
+            and by_key[expected_5[1][1]["k"]]["weapons"] == {} == expected_5[1][1]["weapons"]
+            and by_key[expected_5[2][1]["k"]]["weapons"] is None and expected_5[2][1]["weapons"] is None
+        )
+        out["批量预加载：pending() SQL 查询次数恒为 O(1)（不超过 3 次且不随局数增长）且负载与武器三态语义完全一致"] = (
+            q5 <= 3 and q40 <= 3 and q5 == q40
+            and p5 == expected_5 and p40 == expected_40 and tri_state_ok
+        )
+    finally:
+        cleanup()
+    return out
+
+
+def concurrency_checks(conn):
+    """契约测试：send() 在网络 IO 期间不持有 _lock 并发调用非阻塞返回 None 且失败后正确复位单飞标记"""
+    out = {}
+    telemetry.set_consent(True)
+    app_settings.set_value(telemetry.SINCE_KEY, SINCE)
+    app_settings.set_value(telemetry.PING_KEY, None)
+    app_settings.set_value(telemetry.MISSED_KEY, None)
+    telemetry.SENT_PATH.unlink(missing_ok=True)
+    Handler.requests.clear()
+    Handler.status = 200
+    Handler.new_server = True
+    mid1 = add_match(conn, "2026-10-20 21:00:00")
+    mid2 = None
+    entered = threading.Event()
+    release = threading.Event()
+    t1 = None
+    t2 = None
+    try:
+        Handler.entered, Handler.release = entered, release
+        box1, box2 = {}, {}
+
+        def run1():
+            box1["result"] = telemetry.send(now=NOW)
+
+        def run2():
+            box2["result"] = telemetry.send(now=NOW)
+
+        t1 = threading.Thread(target=run1)
+        t1.start()
+        in_flight = entered.wait(timeout=3)
+        lock_free = telemetry._lock.acquire(blocking=False)
+        if lock_free:
+            telemetry._lock.release()
+        t2 = threading.Thread(target=run2)
+        t2.start()
+        t2.join(timeout=0.5)
+        second_non_blocking = not t2.is_alive()
+        release.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        Handler.entered, Handler.release = None, None
+        res1 = box1.get("result")
+        out["并发去重与锁外 IO：慢速请求期间 _lock 可立即获取 并发调用非阻塞返回 None 且仅发 1 次请求"] = (
+            in_flight and lock_free and second_non_blocking and box2.get("result") is None
+            and len(Handler.requests) == 1 and isinstance(res1, dict) and res1.get("ok") is True
+        )
+
+        # 服务端拒绝与异常退出后单飞标记必须复位 后续调用可正常补发并落盘
+        day2 = NOW + timedelta(days=1)
+        mid2 = add_match(conn, "2026-10-21 15:00:00")
+        Handler.requests.clear()
+        Handler.status = 500
+        fail_res = telemetry.send(now=day2)
+        lock_free_500 = telemetry._lock.acquire(blocking=False)
+        if lock_free_500:
+            telemetry._lock.release()
+        flag_reset_500 = getattr(telemetry, "_sending", None) is False
+
+        unexpected_raised = False
+        try:
+            telemetry.send(db_path=storage.DB_PATH.parent, now=day2)
+        except Exception:  # noqa: BLE001 验证未预期异常后单飞标记仍会复位
+            unexpected_raised = True
+        lock_free_exc = telemetry._lock.acquire(blocking=False)
+        if lock_free_exc:
+            telemetry._lock.release()
+        flag_reset_exc = getattr(telemetry, "_sending", None) is False
+
+        Handler.status = 200
+        Handler.requests.clear()
+        retry_res = telemetry.send(now=day2)
+        last_saved = app_settings.get(telemetry.LAST_KEY)
+        sent_data = json.loads(telemetry.SENT_PATH.read_text(encoding="utf-8")) if telemetry.SENT_PATH.exists() else {}
+        retry_key = telemetry.match_key(telemetry.install_id(), storage.get_match(conn, mid2))
+        out["失败与异常回收：HTTP 500 与未预期异常后 _lock 空闲 _sending 复位 且下次调用正常补发落盘"] = (
+            isinstance(fail_res, dict) and fail_res.get("ok") is False
+            and lock_free_500 and flag_reset_500
+            and unexpected_raised and lock_free_exc and flag_reset_exc
+            and isinstance(retry_res, dict) and retry_res.get("ok") is True
+            and retry_res.get("matches") == 1 and retry_res.get("ping") is True
+            and len(Handler.requests) == 1
+            and isinstance(last_saved, dict) and last_saved.get("ok") is True
+            and retry_key in sent_data
+        )
+    finally:
+        release.set()
+        Handler.entered, Handler.release = None, None
+        Handler.status = 200
+        if t1 is not None:
+            t1.join(timeout=5)
+        if t2 is not None:
+            t2.join(timeout=5)
+        storage.delete_match(conn, mid1)
+        if mid2 is not None:
+            storage.delete_match(conn, mid2)
+    return out
+
+
 def main():
     print("匿名统计（同意了才发、只发说好的几项、日活、重发改过的局、Evo 的占用、连不上、面板的提问和设置页）")
     server, base = start_server()
@@ -501,7 +702,8 @@ def main():
     conn = storage.connect()
     try:
         checks = {**send_checks(conn), **usage_checks(), **daily_checks(conn), **profile_checks(),
-                  **source_panel_checks(), **panel_checks(conn)}
+                  **source_panel_checks(), **panel_checks(conn), **screen_size_checks(), **batch_query_checks(conn),
+                  **concurrency_checks(conn)}
     finally:
         conn.close()
         telemetry.STATS_URL = url

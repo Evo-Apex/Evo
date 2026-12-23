@@ -17,24 +17,37 @@ globalThis.Date = class extends RealDate {
 const worker = (await import("./worker.js")).default;
 const schema = readFileSync(new URL("./schema.sql", import.meta.url), "utf-8");
 
-// D1 的样子：prepare().bind().all() / first() / run()、batch()（一个事务）
+// 一次和 D1 来回带了多少个字符（参数加返回值）：D1 一次最多 32 MiB，2026-12-21 汇总就是撞了这个停的（见 worker.js 的 CALL_CHARS）
+const chars = (v) => (typeof v === "string" ? v.length : Array.isArray(v) ? v.reduce((n, x) => n + chars(x), 0)
+  : v && typeof v === "object" ? Object.values(v).reduce((n, x) => n + chars(x), 0) : 0);
+
+// D1 的样子：prepare().bind().all() / first() / run()、batch()（一个事务）。顺便记下一次来回最多带了多少个字符（maxCall）、
+// 每天的部分和写了几次（dayWrites）
 class FakeD1 {
   constructor() {
     this.db = new DatabaseSync(":memory:");
     this.db.exec(schema);
+    this.maxCall = 0;
+    this.dayWrites = {};
+  }
+  note(n) {
+    if (n > this.maxCall) this.maxCall = n;
   }
   prepare(sql) {
     const db = this.db;
+    const d1 = this;
     const make = (args) => ({
+      args,
       bind: (...more) => make(more),
       exec() {
         const stmt = db.prepare(sql);
+        if (/^\s*INSERT INTO summary_days/i.test(sql)) d1.dayWrites[args[0]] = (d1.dayWrites[args[0]] ?? 0) + 1;
         if (/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) return { results: [], meta: { changes: Number(stmt.run(...args).changes) } };
         return { results: stmt.all(...args).map((r) => ({ ...r })), meta: {} };
       },
-      async all() { return this.exec(); },
-      async run() { return this.exec(); },
-      async first() { return this.exec().results[0] ?? null; },
+      async all() { const out = this.exec(); d1.note(chars(args) + chars(out.results)); return out; },
+      async run() { d1.note(chars(args)); return this.exec(); },
+      async first() { const out = this.exec(); d1.note(chars(args) + chars(out.results)); return out.results[0] ?? null; },
     });
     return make([]);
   }
@@ -43,6 +56,7 @@ class FakeD1 {
     try {
       const out = list.map((s) => s.exec());
       this.db.exec("COMMIT");
+      this.note(chars(list.map((s) => s.args)) + chars(out.map((r) => r.results)));
       return out;
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -132,7 +146,7 @@ while ((state(db)?.todo.length ?? 1) > 0 && runs < 20) {
   if (state(db).todo.length) check(JSON.parse(db.rows("SELECT body FROM summary WHERE name = 'v1'")[0].body).old, `重建第 ${runs} 次：还有 ${state(db).todo.length} 天没建，汇总照旧是原来的`);
   fakeNow += 3600 * 1000;
 }
-check(runs === Math.ceil(DAYS.length / 4), `一共 ${DAYS.length} 天（含没有日期的），每小时建 4 天，${runs} 次建完`);
+check(runs === Math.ceil(DAYS.length / 8), `一共 ${DAYS.length} 天（含没有日期的），每小时建 8 天，${runs} 次建完`);
 await cron(env);
 check(summaryOf(db) === (await reference()), "建完的下一个小时出汇总：和从头建的一字不差");
 const madeAt = db.rows("SELECT made_at FROM summary WHERE name = 'v1'")[0].made_at;
@@ -187,7 +201,8 @@ const goneDays = db.rows("SELECT DISTINCT day FROM summary_pairs WHERE id = ?", 
 await worker.fetch(new Request("https://stats.test/v1/delete", { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ id: gone }) }), env, {});
 for (const key of [...games.keys()]) if (key.startsWith(gone)) games.delete(key);
-check(!db.rows("SELECT 1 FROM summary_pairs WHERE id = ?", gone).length, "删除时马上从 summary_pairs 删掉这个编号");
+check(!db.rows("SELECT 1 FROM summary_pairs WHERE id = ? UNION ALL SELECT 1 FROM summary_people WHERE id = ?", gone, gone).length,
+      "删除时马上从 summary_pairs、summary_people 删掉这个编号");
 fakeNow = RealDate.parse("2026-11-20T01:07:00Z");
 runs = 0;
 do {
@@ -195,19 +210,21 @@ do {
   runs += 1;
   fakeNow += 3600 * 1000;
 } while (state(db).todo.length && runs < 10);
-check(runs === Math.ceil(goneDays / 4), `只重建这个编号打过的 ${goneDays} 天（${runs} 次）`);
-check(!db.rows("SELECT 1 FROM summary_days WHERE instr(body, ?) > 0", gone).length && !db.rows("SELECT 1 FROM summary WHERE name = 'v1_dirty'").length,
-      "各天的部分和里也没有这个编号了，删除标记清掉了");
+check(runs === Math.ceil(goneDays / 8), `只重建这个编号打过的 ${goneDays} 天（${runs} 次）`);
+check(!db.rows("SELECT 1 FROM summary_days WHERE instr(body, ?) > 0", gone).length
+      && !db.rows("SELECT 1 FROM summary_people WHERE id = ?", gone).length && !db.rows("SELECT 1 FROM summary WHERE name = 'v1_dirty'").length,
+      "各天的部分和、每名玩家的部分和里也没有这个编号了，删除标记清掉了");
 db.db.prepare("DELETE FROM summary WHERE name = 'v1'").run();  // 让下一次 GET 现出一次
 const after = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), env, {})).text()), made_at: null });
 check(after === (await reference()), "删除以后的汇总和从头建的一字不差");
 
-// ---------- 核对：某天的部分和被改错，UTC 12 点以后那一次发现并换掉 ----------
+// ---------- 核对：某天的部分和被改错，UTC 12 点以后那一次发现，下一个小时重建 ----------
 const day = "2026-11-12";
-const body = JSON.parse(db.rows("SELECT body FROM summary_days WHERE day = ?", day)[0].body);
-const someone = Object.keys(body.p)[0];
-Object.values(body.p[someone])[0].s[1] += 2;
-db.db.prepare("UPDATE summary_days SET body = ? WHERE day = ?").run(JSON.stringify(body), day);
+const wrong = db.rows("SELECT id, body FROM summary_people WHERE day = ? ORDER BY id LIMIT 1", day)[0];
+const someone = wrong.id;
+const body = JSON.parse(wrong.body);
+Object.values(body.p)[0].s[1] += 2;  // 改错一名玩家那天的数
+db.db.prepare("UPDATE summary_people SET body = ? WHERE day = ? AND id = ?").run(JSON.stringify(body), day, someone);
 const s = state(db);
 db.db.prepare("UPDATE summary SET body = ? WHERE name = 'v1_days'").run(JSON.stringify({ ...s, checked: "2026-11-08", verified: "" }));
 fakeNow = RealDate.parse("2026-11-20T11:07:00Z");
@@ -215,9 +232,23 @@ await cron(env);
 check(state(db).fixed === 0, "UTC 12 点以前不核对");
 fakeNow = RealDate.parse("2026-11-20T12:07:00Z");
 await cron(env);
-check(state(db).fixed === 1 && state(db).checked === day, `12 点以后核对了 ${day}，发现不对、换掉了（fixed = 1）`);
+check(state(db).fixed === 1 && state(db).checked === day && state(db).todo.includes(day),
+      `12 点以后核对了 ${day}，发现不对、加进要重建的日子（fixed = 1）`);
 await cron(env);
-check(state(db).checked === day, "同一天只核对一次");
+check(state(db).checked === day && !state(db).todo.length, "同一天只核对一次；下一次运行把那一天重建了");
+const rebuiltRow = db.rows("SELECT body FROM summary_people WHERE day = ? AND id = ?", day, someone)[0]?.body;
+check(rebuiltRow && rebuiltRow !== JSON.stringify(body), "重建以后那名玩家那天的数不再是改错的那份");
+// 存着的多出一行（这一天没打过的编号）也算不对：下一天核对 2026-11-13
+const extra = "f".repeat(32);
+db.db.prepare("INSERT INTO summary_people (day, id, body) VALUES ('2026-11-13', ?, ?)").run(extra, rebuiltRow);
+fakeNow = RealDate.parse("2026-11-21T00:07:00Z");
+await cron(env);  // 这一天第一次：出汇总
+fakeNow = RealDate.parse("2026-11-21T12:07:00Z");
+await cron(env);
+check(state(db).fixed === 2 && state(db).checked === "2026-11-13" && state(db).todo.includes("2026-11-13"),
+      "下一天核对 2026-11-13：多出一行没打过的编号，也发现了（fixed = 2）");
+await cron(env);
+check(!db.rows("SELECT 1 FROM summary_people WHERE id = ?", extra).length, "重建以后多出的那一行没了");
 db.db.prepare("DELETE FROM summary WHERE name = 'v1'").run();
 const fixed = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), env, {})).text()), made_at: null });
 check(fixed === (await reference()), "换掉以后的汇总和从头建的一字不差");
@@ -409,6 +440,111 @@ check(Object.entries(aspects).every(([a, code]) => (a === "32:9" ? code === 400 
   }), { DB: new FakeD1() }, {});
   check(res.status === 400 && cancelled && pulled <= 10,
         `不带 Content-Length 的超大请求体在超限时立即截断（status=${res.status}, pulled=${pulled}, cancelled=${cancelled}）`);
+}
+
+// ---------- 量大的时候：一批 1 万局、一次运行最多 8 批，从头算一天一页 2 万局，出汇总一次读 4 MB（2026-12-21）----------
+// 汇总停过 11 天以后加的：原来一次把要用的几天（出汇总时是所有日子）都读进内存，超过了 Worker 的 128 MB。现在一天一天地做，
+// 这里造一份够大的数据（约 8.6 万局，有一天 4.2 万局），让"一次运行读不完、下一个小时接着读""一天分三页读、同一名玩家的局
+// 跨两页""出汇总分几次读"都真的发生，再和同一份数据从头建的比：增量走 catchUp、从头建走分页的 buildDay，是两条路。
+// 内存本身在这里量不出来（提交说明里有用线上数据量的数）。数字和 worker.js 的 MAX_CHANGED、CATCH_UP_BATCHES、PAGE_ROWS、ASSEMBLE_BYTES 一样
+{
+  const BIG_DAY = "2026-11-18";
+  const OTHER_DAYS = ["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-09", "2026-11-10", "2026-11-11",
+                      "2026-11-14", "2026-11-15", "2026-11-16", null];
+  const big = { DB: new FakeD1() };  // 增量：先有状态，局再一批批进来
+  const ref = { DB: new FakeD1() };  // 同一份数据从头建
+  fakeNow = RealDate.parse("2026-11-19T00:07:00Z");
+  await cron(big);  // 空库：建好状态，出一份空的汇总（11-19 的）
+  // 编号、对局编号按序号造（上面的 rand 造这么多会开始重复，撞在一起的局互相覆盖）
+  const people = Array.from({ length: 2500 }, (_, i) => (0xe0000 + i).toString(16).padStart(32, "0"));
+  const byId = new Map();
+  for (let i = 0; i < 86000; i++) {
+    const id = people[i % people.length];
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push({ ...randomGame(i < 42000 ? BIG_DAY : pick(OTHER_DAYS)), k: i.toString(16).padStart(20, "0") });
+  }
+  // 每个请求的收到时间不一样（一个请求最多 100 局，线上也是这样），两个库收到的一模一样
+  fakeNow = RealDate.parse("2026-11-20T00:15:00Z");
+  for (const [id, list] of byId) {
+    for (let i = 0; i < list.length; i += 100) {
+      for (const env of [big, ref]) {
+        const res = await worker.fetch(new Request("https://stats.test/v1/report", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, version: "0.8.7", matches: list.slice(i, i + 100) }),
+        }), env, {});
+        if (!res.ok) throw new Error(await res.text());
+      }
+      fakeNow += 1000;
+    }
+  }
+  const total = big.DB.rows("SELECT COUNT(*) AS n FROM matches")[0].n;
+  fakeNow = RealDate.parse("2026-11-20T01:07:00Z");
+  await cron(big);
+  const first = state(big.DB);
+  const read = big.DB.rows("SELECT COUNT(*) AS n FROM matches WHERE received_at <= ?", first.mark)[0].n;
+  // 每批从上一批最后那个请求的收到时间接着读（>=，那个请求的局再读一遍），所以 8 批推进到 8 万局差一点
+  check(total === 86000 && first.more && read > 79000 && read <= 80000
+        && big.DB.rows("SELECT made_at FROM summary WHERE name = 'v1'")[0].made_at.startsWith("2026-11-19"),
+        `${total} 局一次运行读不完：读了 8 批（读到第 ${read} 局），没读完不出汇总`);
+  fakeNow = RealDate.parse("2026-11-20T02:07:00Z");
+  await cron(big);
+  check(!state(big.DB).more && big.DB.rows("SELECT made_at FROM summary WHERE name = 'v1'")[0].made_at.startsWith("2026-11-20T02"),
+        "下一个小时接着读完，出了当天的汇总");
+  const res = await worker.fetch(new Request("https://stats.test/v1/summary"), ref, {});
+  const fromScratch = JSON.stringify({ ...JSON.parse(await res.text()), made_at: null });
+  check(summaryOf(big.DB) === fromScratch, "分好几批增量算的，和同一份数据分页从头建的一字不差");
+  const edge = ref.DB.rows(`SELECT id FROM matches WHERE day = ? ORDER BY id, k LIMIT 2 OFFSET ${20000 - 1}`, BIG_DAY);
+  const bigDay = ref.DB.rows("SELECT COUNT(*) AS n FROM matches WHERE day = ?", BIG_DAY)[0].n;
+  check(bigDay > 40000 && edge.length === 2 && edge[0].id === edge[1].id,
+        `从头建时 ${BIG_DAY} 有 ${bigDay} 局、分三页读，第一页最后一名玩家的局跨到了第二页`);
+  const CALL_CHARS = 4 * 1024 * 1024;
+  const peopleRows = ref.DB.rows("SELECT COUNT(*) AS n FROM summary_people")[0].n;
+  const dayChars = ref.DB.rows("SELECT MAX(length(body)) AS n FROM summary_days")[0].n;
+  check(peopleRows > 2 * 10000, `每名玩家每天一行共 ${peopleRows} 行，出汇总时分几页读（一页 1 万行）；一天全体的部分和最多 ${dayChars} 个字符`);
+
+  // 大家同时重发同一天的旧局（比如 Evo 出新版本）：一批 1 万局都在同一天、2500 名玩家，这一天要写的玩家的行超过一次能带的，分几次写
+  const resend = [];
+  for (const [id, list] of byId) {
+    const mine = list.filter((g) => g.day === BIG_DAY).slice(0, 4).map((g) => ({ ...g, placement: g.placement === 1 ? 2 : 1 }));
+    resend.push([id, mine]);
+    for (const g of mine) list[list.indexOf(list.find((x) => x.k === g.k))] = g;
+  }
+  fakeNow = RealDate.parse("2026-11-20T02:30:00Z");
+  for (const [id, mine] of resend) {
+    const res = await worker.fetch(new Request("https://stats.test/v1/report", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, version: "0.8.7", matches: mine }),
+    }), big, {});
+    if (!res.ok) throw new Error(await res.text());
+    fakeNow += 1000;
+  }
+  const writesBefore = big.DB.dayWrites[BIG_DAY] ?? 0;
+  fakeNow = RealDate.parse("2026-11-20T03:07:00Z");
+  await cron(big);
+  const writes = big.DB.dayWrites[BIG_DAY] - writesBefore;
+  big.DB.db.prepare("DELETE FROM summary WHERE name = 'v1'").run();  // 让下一次 GET 现出一份
+  const after = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), big, {})).text()),
+                                 made_at: null });
+  const fresh = { DB: new FakeD1() };  // 重发以后的数据从头建
+  fakeNow = RealDate.parse("2026-11-20T03:10:00Z");
+  for (const [id, list] of byId) {
+    for (let i = 0; i < list.length; i += 100) {
+      const res = await worker.fetch(new Request("https://stats.test/v1/report", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, version: "0.8.7", matches: list.slice(i, i + 100) }),
+      }), fresh, {});
+      if (!res.ok) throw new Error(await res.text());
+      fakeNow += 1000;  // 每个请求的收到时间不一样（一样的局超过一批就永远读不过去，线上碰不到：一个请求最多 100 局）
+    }
+  }
+  fakeNow = RealDate.parse("2026-11-20T03:07:00Z");  // 和上面 big 出汇总的是同一个时刻（"近 7 天"从哪天算起一样）
+  const rebuilt = JSON.stringify({ ...JSON.parse(await (await worker.fetch(new Request("https://stats.test/v1/summary"), fresh, {})).text()),
+                                   made_at: null });
+  check(writes >= 2 && after === rebuilt,
+        `同一天 1 万局重发：${BIG_DAY} 的部分和分 ${writes} 次写，结果和从头建的一字不差`);
+  const most = Math.max(big.DB.maxCall, ref.DB.maxCall, fresh.DB.maxCall);
+  check(most <= CALL_CHARS + 64 * 1024,
+        `每次和数据库来回最多带 ${(most / 1e6).toFixed(2)} 百万个字符，不超过 ${(CALL_CHARS / 1e6).toFixed(2)} 百万（D1 一次最多 32 MiB）`);
 }
 
 console.log(failed ? `\n${failed} 项不通过` : "\n全部通过");

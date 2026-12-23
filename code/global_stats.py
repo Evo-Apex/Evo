@@ -15,17 +15,17 @@
 测试时把 telemetry.STATS_URL 换成本机的测试地址（或者设环境变量 EVO_STATS_URL）。
 """
 
-import gzip
 import json
-import os
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from datetime import date, datetime, timedelta
 
 import game_lang
 import modes
 import net_route
+import single_flight
 import storage
 import telemetry
 from paths import DB_PATH
@@ -51,6 +51,7 @@ WEAPONS = game_lang.load("weapons.json")  # 武器的名字、只算第一次拿
 PEOPLE = (("place", "场均名次", 2, True), ("win", "胜率", 4, False), ("kills", "场均击杀", 2, False),
           ("damage", "场均伤害", 0, False))
 _lock = threading.Lock()  # 页面自动下载和刷新按钮可能同时来，一次只下载一个
+_flight = single_flight.SingleFlight(_lock)
 
 
 def allowed():
@@ -92,46 +93,45 @@ def fetch(now=None):
     """下载一次汇总，存进数据文件夹。没开匿名统计时不联网。返回 {"ok", "error"}。"""
     if not allowed():
         return {"ok": False, "error": "没有开启匿名统计"}
-    with _lock:
-        url = f"{telemetry.STATS_URL}/v1/summary"
+    return _flight.run(lambda: _fetch(now), lambda error: {"ok": False, "error": error})
 
-        def primary():
-            request = urllib.request.Request(url, headers={
-                "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
-            try:
-                with net_route.urlopen(request, timeout=TIMEOUT) as response:
-                    raw = response.read(MAX_SIZE + 1)
-                    gzipped = response.headers.get("Content-Encoding") == "gzip"
-            except OSError as e:
-                problem = net_route.unreachable(url, e)
-                if problem is None:  # 服务器回了 4xx：换条线路也一样
-                    raise
-                raise problem from e
-            if len(raw) > MAX_SIZE:
-                raise ValueError("太大")
-            return gzip.decompress(raw) if gzipped else raw
 
+def _fetch(now):
+    url = f"{telemetry.STATS_URL}/v1/summary"
+
+    def primary():
+        request = urllib.request.Request(url, headers={
+            "User-Agent": f"Evo/{storage.APP_VERSION}", "Accept-Encoding": "gzip"})
         try:
-            # 正式地址连不上时经国内备用线路取同一份（net_route，2026-11-19 用户决定；cloud_relay.py 只在开发者电脑上）
-            body, _via, _age = net_route.get("summary", primary,
-                                             official=telemetry.STATS_URL == telemetry.DEFAULT_STATS_URL)
-            if len(body) > MAX_SIZE:
-                raise ValueError("太大")
-            summary = json.loads(body.decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            return {"ok": False, "error": f"统计服务器出错了（{e.code}）"}
-        except (ValueError, EOFError, gzip.BadGzipFile):
-            return {"ok": False, "error": "统计服务器的回答格式不对"}
+            with net_route.urlopen(request, timeout=TIMEOUT) as response:
+                return net_route.read_capped(response, MAX_SIZE)
         except OSError as e:
-            return {"ok": False, "error": f"连不上统计服务器（{net_route.describe(e)}）"}
-        if not _valid(summary):
-            return {"ok": False, "error": "统计服务器的回答格式不对"}
-        data = {"fetched_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"), "summary": summary}
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = CACHE_PATH.with_name(CACHE_PATH.name + ".tmp")
-        temp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        os.replace(temp, CACHE_PATH)
-        return {"ok": True, "error": None}
+            problem = net_route.unreachable(url, e)
+            if problem is None:  # 服务器回了 4xx：换条线路也一样
+                raise
+            raise problem from e
+
+    try:
+        # 正式地址连不上时经国内备用线路取同一份（net_route，2026-11-19 用户决定；cloud_relay.py 只在开发者电脑上）
+        body, _via, _age = net_route.get("summary", primary,
+                                         official=telemetry.STATS_URL == telemetry.DEFAULT_STATS_URL)
+        if len(body) > MAX_SIZE:
+            raise ValueError("太大")
+        summary = json.loads(body.decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "error": f"统计服务器出错了（{e.code}）"}
+    except (ValueError, EOFError, zlib.error):
+        return {"ok": False, "error": "统计服务器的回答格式不对"}
+    except OSError as e:
+        return {"ok": False, "error": f"连不上统计服务器（{net_route.describe(e)}）"}
+    if not _valid(summary):
+        return {"ok": False, "error": "统计服务器的回答格式不对"}
+    data = {"fetched_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"), "summary": summary}
+    try:
+        single_flight.save_json(CACHE_PATH, data)
+    except OSError as e:
+        return {"ok": False, "error": single_flight.save_error(e)}
+    return {"ok": True, "error": None}
 
 
 # ---------- 页面上显示的 ----------
