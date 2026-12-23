@@ -5,6 +5,7 @@
 
 import ctypes
 from datetime import datetime, timedelta
+from pathlib import Path
 import sys
 import unittest
 from unittest import mock
@@ -225,6 +226,107 @@ class PostMatchContractTest(unittest.TestCase):
             self.assertEqual(len(champ_rows), 2)
             self.assertEqual([r["placement"] for r in champ_rows], [1, 1])
             self.assertEqual(champ_rows[1]["ended_at"], f"{t_c1:%Y-%m-%d %H:%M:%S}")
+        finally:
+            conn.close()
+
+    def test_late_spectate_eliminated_ignored_after_locked_placement(self):
+        """契约 3：赛后总结页或无错经验值页锁定有效名次后，观战期迟到的他队淘汰横幅被忽略且不触发待确认。"""
+        conn = storage.connect(":memory:")
+        try:
+            t0 = datetime(2026, 12, 18, 22, 0, 0)
+
+            # 子场景 A：总结页与无错经验值页均已确认第 3 名后，22 秒时收到他队第 2 名淘汰横幅
+            logs_a = []
+            pm_a = post_match.PostMatch(conn, log=logs_a.append)
+            t_sum = t0
+            m_a = storage.insert_match(conn, {"placement": 3, "ended_at": f"{t_sum:%Y-%m-%d %H:%M:%S}"})
+            storage.save_readings(
+                conn, m_a, post_match.SOURCE_SUMMARY, {"placement": 3}, f"{t_sum:%Y-%m-%d %H:%M:%S}",
+            )
+            pm_a.on_summary_saved(m_a, {"placement": 3}, t_sum)
+            xp_a = {
+                "rp_delta": 120, "placement": 3, "kills": 3, "assists": 2,
+                "rank_tier": "钻石", "rank_division": "II", "rank_progress": 340,
+            }
+            pm_a.on_xp(xp_a, [], Path("xp_a.png"), t_sum + timedelta(seconds=10))
+
+            pm_a.on_eliminated(2, 0.92, t_sum + timedelta(seconds=22))
+            self.assertIsNone(pm_a.elim)
+            row_a = storage.get_match(conn, m_a)
+            self.assertEqual(row_a["placement"], 3)
+            self.assertEqual(row_a["needs_review"], 0)
+            sources_a = {r["source"] for r in storage.readings_of(conn, m_a)}
+            self.assertNotIn(post_match.SOURCE_ELIM, sources_a)
+            self.assertTrue(any("忽略迟到的淘汰画面第 2 名" in line for line in logs_a))
+
+            # 子场景 B：仅无错经验值页已确认第 4 名后，20 秒时收到他队第 3 名淘汰横幅再 finish
+            t_xp = t0 + timedelta(minutes=30)
+            pm_b = post_match.PostMatch(conn, log=lambda *_: None)
+            xp_b = {
+                "rp_delta": 85, "placement": 4, "kills": 2, "assists": 1,
+                "rank_tier": "钻石", "rank_division": "II", "rank_progress": 425,
+            }
+            pm_b.on_xp(xp_b, [], Path("xp_b.png"), t_xp)
+            pm_b.on_eliminated(3, 0.90, t_xp + timedelta(seconds=20))
+            self.assertIsNone(pm_b.elim)
+            pm_b.finish()
+
+            rows_b = conn.execute(
+                "SELECT * FROM matches WHERE match_id > ? ORDER BY match_id", (m_a,),
+            ).fetchall()
+            self.assertEqual(len(rows_b), 1)
+            row_b = rows_b[0]
+            self.assertEqual(row_b["placement"], 4)
+            self.assertEqual(row_b["needs_review"], 0)
+            note_b = row_b["review_note"] or ""
+            self.assertNotIn("名次对不上", note_b)
+            self.assertNotIn("淘汰画面", note_b)
+            sources_b = {r["source"] for r in storage.readings_of(conn, row_b["match_id"])}
+            self.assertNotIn(post_match.SOURCE_ELIM, sources_b)
+        finally:
+            conn.close()
+
+    def test_eliminated_still_backfills_missing_summary_and_splits_late_new_match(self):
+        """契约 4：总结页缺名次时淘汰画面仍可正常回填，超窗新局淘汰画面仍先切旧局再记录新局。"""
+        conn = storage.connect(":memory:")
+        try:
+            t0 = datetime(2026, 12, 18, 23, 0, 0)
+
+            # 子场景 A：总结页已存库但 placement=None，迟到的淘汰画面正常回填名次
+            pm_fill = post_match.PostMatch(conn, log=lambda *_: None)
+            m_fill = storage.insert_match(conn, {"placement": None, "ended_at": f"{t0:%Y-%m-%d %H:%M:%S}"})
+            storage.save_readings(
+                conn, m_fill, post_match.SOURCE_SUMMARY, {"placement": None}, f"{t0:%Y-%m-%d %H:%M:%S}",
+            )
+            pm_fill.on_summary_saved(m_fill, {"placement": None}, t0)
+            pm_fill.on_eliminated(12, 0.91, t0 + timedelta(seconds=15))
+
+            row_fill = storage.get_match(conn, m_fill)
+            self.assertEqual(row_fill["placement"], 12)
+            self.assertEqual(row_fill["needs_review"], 0)
+            self.assertEqual(pm_fill.elim[0], 12)
+
+            # 子场景 B：总结页已确认第 3 名且超过 SAME_MATCH_SECONDS 后收到新局淘汰画面，旧局不变且新局正常记录
+            t_prev = t0 + timedelta(minutes=20)
+            pm_split = post_match.PostMatch(conn, log=lambda *_: None)
+            m_prev = storage.insert_match(conn, {"placement": 3, "ended_at": f"{t_prev:%Y-%m-%d %H:%M:%S}"})
+            storage.save_readings(
+                conn, m_prev, post_match.SOURCE_SUMMARY, {"placement": 3}, f"{t_prev:%Y-%m-%d %H:%M:%S}",
+            )
+            pm_split.on_summary_saved(m_prev, {"placement": 3}, t_prev)
+
+            t_next = t_prev + timedelta(seconds=post_match.SAME_MATCH_SECONDS + 30)
+            pm_split.on_eliminated(8, 0.90, t_next)
+            self.assertIsNone(pm_split.match_id)
+            self.assertIsNotNone(pm_split.elim)
+            self.assertEqual(pm_split.elim[0], 8)
+            self.assertEqual(storage.get_match(conn, m_prev)["placement"], 3)
+            pm_split.finish()
+
+            rows_split = conn.execute(
+                "SELECT placement, needs_review FROM matches WHERE match_id >= ? ORDER BY match_id", (m_prev,),
+            ).fetchall()
+            self.assertEqual([(r["placement"], r["needs_review"]) for r in rows_split], [(3, 0), (8, 0)])
         finally:
             conn.close()
 
