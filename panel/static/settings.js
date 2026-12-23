@@ -38,7 +38,11 @@
     function scheduleSpy() { if (!queued) { queued = true; requestAnimationFrame(spy); } }
     scrollTarget.addEventListener("scroll", scheduleSpy, sig ? { passive: true, signal: sig } : { passive: true });
     window.addEventListener("resize", scheduleSpy, sig ? { signal: sig } : undefined);
-    if (window.ResizeObserver) new ResizeObserver(scheduleSpy).observe(document.querySelector(".settings-main"));
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(scheduleSpy);
+      ro.observe(document.querySelector(".settings-main"));
+      if (Array.isArray(window.__evoPageCleanup)) window.__evoPageCleanup.push(function () { ro.disconnect(); });
+    }
     ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
       window.addEventListener(type, function (e) {
         if (type === "pointerdown" && nav.contains(e.target)) return;

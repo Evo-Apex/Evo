@@ -220,12 +220,12 @@
   bindStatusForm(start?.form, start, wizardError, "没能开启校准向导，请重试。", stop);
   bindStatusForm(stop?.form, stop, wizardError, "没能结束校准向导，请重试。", start);
 
-  const pageSig = window.__evoPageSignal;
+  const pageSig = typeof window !== "undefined" ? window.__evoPageSignal : undefined;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") pollRequest?.abort();
     schedulePoll();
   }, pageSig ? { signal: pageSig } : undefined);
-  if (Array.isArray(window.__evoPageCleanup)) {
+  if (typeof window !== "undefined" && Array.isArray(window.__evoPageCleanup)) {
     window.__evoPageCleanup.push(() => { clearTimeout(timer); pollRequest?.abort(); });
   }
   schedulePoll();
