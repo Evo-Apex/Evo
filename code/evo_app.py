@@ -620,7 +620,7 @@ def collect_process(stop, queue):
         from capture import NeedRestart
 
         try:
-            live_collect.collect(stop=stop, log=lambda msg: queue.put(("log", msg)), status=_QueueStatus(queue),
+            live_collect.collect(stop=stop, log=_make_log(evo_logger), status=_QueueStatus(queue),
                                  usage_root=os.getppid())  # 对局中的占用：从托盘程序算起（连同窗口）
         except NeedRestart as e:  # 刚把 Evo 设成「节能」（capture.py）：新开的记录程序才生效
             queue.put(("restart", str(e)))

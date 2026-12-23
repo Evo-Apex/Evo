@@ -156,7 +156,7 @@ CORE_MODEL_MODULES = frozenset({
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
-    "season_import", "ocr",
+    "season_import", "ocr", "status_log",
     "pack_ocr", "pack_heirloom", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
     "game_accounts", "platform_account",  # 账号识别和落库归属
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块

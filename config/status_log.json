@@ -1,0 +1,84 @@
+{
+  "enabled": true,
+  "level": "INFO",
+  "match_interval_seconds": 5,
+  "outside_intervals_seconds": [5, 15, 30, 60],
+  "pack_intervals_seconds": [5, 15, 30, 60],
+  "backoff_mode": "clamp",
+  "stable_frames": 3,
+  "stale_pause_seconds": 15,
+  "debounce_scenes": ["lobby", "waiting", "unknown", "season_waiting"],
+  "pack_scenes": ["chooser", "transition", "single", "batch"],
+  "time_format": "%H:%M:%S",
+  "inline_time_level": true,
+  "formats": {
+    "line": "{time} [{level}] {message}",
+    "body": "{message}",
+    "separator": "、",
+    "status": "{status}",
+    "legend": "｜{legend}",
+    "mode": "｜{mode}",
+    "pack_item": "{label}{count}",
+    "pack_separator": " "
+  },
+  "states": {
+    "in_match": "在 {tag} 编号局内（{status}{legend}{mode}）",
+    "outside": "在局外（识别到：{scene}）",
+    "waiting": "在局外（{scene}）"
+  },
+  "match_tags": {
+    "confirmed": "#{number}",
+    "estimated": "#{number}(预计)",
+    "session": "#{number}(本次局次，无库)"
+  },
+  "scenes": {
+    "match_start": "开局画面",
+    "hud": "对局中",
+    "eliminated": "淘汰画面",
+    "squad_out": "小队已淘汰（返回大厅）",
+    "champion": "冠军横幅",
+    "summary": "结算总结页",
+    "xp": "经验值页",
+    "lobby": "大厅",
+    "chooser": "开箱选择页",
+    "transition": "开箱进入动画",
+    "single": "单包奖励页",
+    "batch": "多包奖励页",
+    "season": "赛季数据录入页",
+    "season_waiting": "赛季数据录入，等待数据页",
+    "waiting": "等待识别画面",
+    "unknown": "未知画面"
+  },
+  "statuses": {
+    "存活": "存活",
+    "倒地": "倒地",
+    "成盒": "成盒观战",
+    "unstable": "存活或倒地待确认"
+  },
+  "pack_labels": {
+    "chooser": "选",
+    "transition": "动",
+    "single": "单",
+    "batch": "多"
+  },
+  "modes": {
+    "ranked": "排位",
+    "pubs": "匹配",
+    "wildcard": "外卡",
+    "other": "其他"
+  },
+  "events": {
+    "enter": "{state}｜进局",
+    "leave": "{state}｜离开 {tag}",
+    "saved": "{state}｜入库 {saved}",
+    "change": "{state}",
+    "snapshot": "{state}",
+    "heartbeat": "{state}｜{seconds:g}s",
+    "pack_enter": "在局外（进入开箱：{scene}）",
+    "pack": "在局外（开箱：{counts}）",
+    "pack_leave": "{state}｜离开开箱（共计 {counts}）",
+    "paused": "{state}｜画面静止，暂停打点",
+    "resumed": "{state}｜恢复画面",
+    "finish": "{state}｜停止记录"
+  }
+}

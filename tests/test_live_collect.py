@@ -234,7 +234,7 @@ def collect_hotpath_checks():
 
     out = {}
     blank = np.full((1440, 2560, 3), 24, np.uint8)
-    sequence = ["开局", "存活", "冠军", "大厅"]
+    sequence = ["开局", "存活", "冠军", "大厅", None, None, "大厅", "大厅"]
     stop = threading.Event()
     state = {"showing": None, "detector_alive_at_gc": None}
     detect_calls = []
@@ -252,9 +252,10 @@ def collect_hotpath_checks():
         def grab(self, new_frame_only=True):
             state["showing"] = sequence[self.i]
             self.i += 1
+            state["frame"] = self.i
             if self.i == len(sequence):
                 stop.set()
-            return blank
+            return blank if state["showing"] is not None else None
 
         def summary(self):
             return "dxcam"
@@ -299,6 +300,12 @@ def collect_hotpath_checks():
 
     db = DATA_DIR / "live-collect-test" / "hotpath.db"
     db.parent.mkdir(parents=True, exist_ok=True)
+    checkpoints = []
+
+    def record_checkpoint(line):
+        if "[INFO] 在" in line:
+            checkpoints.append((state["frame"], line.split("[INFO] ", 1)[1]))
+
     with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
             mock.patch.object(live_collect, "time", FakeClock()), \
             mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
@@ -319,7 +326,7 @@ def collect_hotpath_checks():
             mock.patch.object(live_collect.Hud, "own_name_snip", return_value="Me"), \
             mock.patch.object(live_collect.Hud, "read_name", return_value="Me"):
         # 帧序 1=开局 2=存活 3=冠军 奇数帧存活转冠军横幅必须当帧命中
-        live_collect.collect(db_path=db, stop=stop, log=lambda *_: None, match_interval=0.3, game_aspect="16:9")
+        live_collect.collect(db_path=db, stop=stop, log=record_checkpoint, match_interval=0.3, game_aspect="16:9")
 
     conn = storage.connect(db)
     placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
@@ -328,6 +335,11 @@ def collect_hotpath_checks():
     code_vars = co.co_varnames + co.co_cellvars
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
+    out[f"跳过总结页时立即报入库，第三张大厅新帧才切页（{checkpoints}）"] = (
+        checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+                        (3, "在局外（识别到：冠军横幅）｜离开 #1(预计)"),
+                        (4, "在局外（识别到：冠军横幅）｜入库 #1"),
+                        (8, "在局外（识别到：大厅）")])
     out[f"collect() 无 champion_skip 且退出 gc 时 detector 已释放（alive={state['detector_alive_at_gc']}）"] = (
         not hasattr(live_collect, "champion_skip")
         and "detect_screen" not in code_vars
