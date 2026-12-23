@@ -28,7 +28,8 @@ REPLACE_WAIT = 0.05  # 每次之间等多久（秒）：别的进程读完就关
 log = logging.getLogger("evo")
 
 
-def load():
+def _load_cached():
+    """内部只读缓存读取 命中直接返回缓存 dict 引用 调用方不得原地修改"""
     global _cache
     path = SETTINGS_PATH
     try:
@@ -41,7 +42,7 @@ def load():
     with _cache_lock:
         hit = _cache[5] if _cache is not None and _cache[:5] == key else None
     if hit is not None:
-        return copy.deepcopy(hit)
+        return hit
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError:
@@ -62,14 +63,20 @@ def load():
         with _cache_lock:
             _cache = None
         return {}
-    snapshot = copy.deepcopy(data)
     with _cache_lock:
-        _cache = (*key, snapshot)
+        _cache = (*key, data)
     return data
 
 
+def load():
+    return copy.deepcopy(_load_cached())
+
+
 def get(key, default=None):
-    return load().get(key, default)
+    value = _load_cached().get(key, default)
+    if isinstance(value, (dict, list)):
+        return copy.deepcopy(value)
+    return value
 
 
 def _write_temp(temp, text):
