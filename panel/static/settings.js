@@ -3,6 +3,7 @@
   "use strict";
   var scriptEl = document.getElementById("settings-script");
   var cfg = scriptEl ? scriptEl.dataset : {};
+  var sig = window.__evoPageSignal;
 
   // 左边的分类：点了先把侧边栏收起（等收好，内容区宽度定了），再平滑滚到那一栏，焦点放到那一栏的标题上（读屏、键盘接着往下走）；
   // 地址栏换成 #那一栏（刷新还在这里，不多一条"后退"记录）。滚动时高亮正在看的那一栏；首帧延后到 rAF 避免解析期同步强制回流。
@@ -35,14 +36,14 @@
       mark(pick);
     }
     function scheduleSpy() { if (!queued) { queued = true; requestAnimationFrame(spy); } }
-    scrollTarget.addEventListener("scroll", scheduleSpy, { passive: true });
-    window.addEventListener("resize", scheduleSpy);
+    scrollTarget.addEventListener("scroll", scheduleSpy, sig ? { passive: true, signal: sig } : { passive: true });
+    window.addEventListener("resize", scheduleSpy, sig ? { signal: sig } : undefined);
     if (window.ResizeObserver) new ResizeObserver(scheduleSpy).observe(document.querySelector(".settings-main"));
     ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
       window.addEventListener(type, function (e) {
         if (type === "pointerdown" && nav.contains(e.target)) return;
         if (held) { held = null; scheduleSpy(); }
-      }, { passive: true });
+      }, sig ? { passive: true, signal: sig } : { passive: true });
     });
     items.forEach(function (it) {
       it.link.addEventListener("click", function (e) {
@@ -228,7 +229,7 @@
     function syncThemeSelect() { themeSelect.value = evoTheme(); }
     syncThemeSelect();
     themeSelect.addEventListener("change", function () { evoSetTheme(themeSelect.value); });
-    document.addEventListener("evo-theme", syncThemeSelect);
+    document.addEventListener("evo-theme", syncThemeSelect, sig ? { signal: sig } : undefined);
   }
 
   (function () {
@@ -480,7 +481,7 @@
         var opener = document.querySelector("[data-finance-open]");
         if (opener) opener.focus();
       }
-    });
+    }, sig ? { signal: sig } : undefined);
     load(false);
   })();
 

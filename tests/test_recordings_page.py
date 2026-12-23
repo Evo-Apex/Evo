@@ -2924,7 +2924,7 @@ def checks(extra=None):
     refresh_tag = (re.findall(r'<button[^>]*aria-label="刷新录像"[^>]*>', raw) or [""])[0]
     out["点了刷新图标转圈（aria-busy，样式是公共的 .refresh-btn），按钮上不写内联 onclick"] = (
         "data-page-refresh" in refresh_tag and "onclick" not in refresh_tag
-        and re.search(r'\[data-page-refresh\]"\)\.forEach.*?setAttribute\("aria-busy", "true"\);\s*location\.reload\(\)',
+        and re.search(r'closest\("\[data-page-refresh\]"\).*?setAttribute\("aria-busy", "true"\);\s*location\.reload\(\)',
                       raw, re.S) is not None
         and '.refresh-btn[aria-busy="true"] svg' in panel_css())
     intro = text(re.findall(r'<div class="rec-intro">.*?</div>', raw, re.S)[0]) if 'class="rec-intro"' in raw else ""

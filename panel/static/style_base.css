@@ -632,3 +632,14 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 /* ---------- 分页 ---------- */
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; color: var(--muted); font-size: 13px; }
 .pager-buttons { display: flex; gap: 4px; }
+
+/* ---------- 切页骨架 ---------- */
+.pjax-skel { display: flex; flex-direction: column; gap: 16px; padding: 4px 0; }
+.pjax-skel-bar, .pjax-skel-card { border-radius: 8px; border: 1px solid var(--border); background: var(--card); animation: pjax-pulse 1.2s ease-in-out infinite; }
+.pjax-skel-bar { width: 180px; height: 28px; }
+.pjax-skel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.pjax-skel-card { height: 140px; }
+@keyframes pjax-pulse { 0%, 100% { opacity: 0.9; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  .pjax-skel-bar, .pjax-skel-card { animation: none; }
+}

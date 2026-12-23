@@ -87,5 +87,7 @@
   retry.onclick = () => start(ip.options.length === 0);
   ip.onchange = () => start();
   dialog.addEventListener("close", cancel);
-  window.addEventListener("pagehide", cancel);
+  const pageSig = window.__evoPageSignal;
+  window.addEventListener("pagehide", cancel, pageSig ? { signal: pageSig } : undefined);
+  if (Array.isArray(window.__evoPageCleanup)) window.__evoPageCleanup.push(cancel);
 })();
