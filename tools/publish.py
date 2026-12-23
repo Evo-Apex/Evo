@@ -26,7 +26,7 @@
   4. 改官网：site/index.html 下载区的常规下载（安装程序，2026-11-30 起）、免安装版（压缩包）、国内下载链接、
      版本号、大小、两个 SHA-256（SITE_FIELDS）；
      site/changelog.html 最上面加这一版（内容来自 latest.json，也就是 release/更新内容.txt），"最新"标签挪过来
-  5. 上传官网（Cloudflare Pages）；线上已经是新版本就跳过
+  5. 官网先备份到 Cloudflare Pages，再部署到香港；线上已经是新版本就跳过
   6. 打开 evotracker.cn，确认安装程序、免安装版的链接和 SHA-256 已经是新的，更新日志页有这一版
 第二段（--github，2026-11-01 用户决定：多一个下载的地方；2026-11-04 起在 --live 之前）：
   10. 把压缩包和安装程序传到 GitHub Releases（标签 v<版本号>，说明是更新内容和 SHA-256）。要先 git push origin main。
@@ -61,6 +61,7 @@ from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import changelog
+import deploy_site
 import mirrorchyan
 import release
 import release_card
@@ -74,7 +75,6 @@ SITE = ROOT.parent / "site"  # 官网仓库：Evo 仓库旁边的 site（E:\Evo-
 INDEX = SITE / "index.html"
 CHANGELOG = SITE / "changelog.html"
 BUCKET = "evotracker"         # R2 存储桶，公开地址是 dl.evotracker.cn
-PAGES_PROJECT = "evotracker"  # Cloudflare Pages 项目，网址是 evotracker.cn
 DL = "https://dl.evotracker.cn"
 SITE_URL = "https://evotracker.cn/"
 CHANGELOG_URL = f"{SITE_URL}changelog"
@@ -475,15 +475,13 @@ def publish(dry_run, changelog_ok):
     update_site(digest, size, setup_sha, dry_run)
     update_changelog(entry, dry_run)
 
-    step(5, "上传官网（Cloudflare Pages）")
+    step(5, "备份到 Cloudflare Pages，部署香港官网")
     if site_is_new(digest):
         print("    线上的官网已经是新版本，跳过")
-    elif dry_run:
-        print(f"    （试运行）会在 {SITE} 里运行 wrangler pages deploy . --project-name {PAGES_PROJECT} --branch main")
     else:
-        # 在官网仓库里传：Cloudflare 上记下的是官网仓库的提交（刚改的下载区、更新日志还没提交，所以带 --commit-dirty）
-        wrangler("pages", "deploy", ".", "--project-name", PAGES_PROJECT, "--branch", "main", "--commit-dirty=true", cwd=SITE)
-        print(f"    传好了。官网仓库（{SITE}）里刚改的下载区、更新日志还没提交：发完版在那里提交一次")
+        deploy_site.deploy(SITE, dry_run=dry_run)
+        if not dry_run:
+            print(f"    传好了。官网仓库（{SITE}）里刚改的下载区、更新日志还没提交：发完版在那里提交一次")
 
     step(6, "确认官网已经是新版本")
     if dry_run:

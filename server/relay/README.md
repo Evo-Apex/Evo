@@ -4,9 +4,9 @@
 
 ## 服务器
 
-- 阿里云轻量应用服务器，中国香港，**通用型**（BGP 中国优化线路，不是国际型），2 vCPU / 2 GiB / 40 GiB，Ubuntu 24.04，56 元 / 月、自动续费（2026-12-04 用户买的）
+- 阿里云轻量应用服务器，中国香港，2 vCPU / 4 GiB / 40 GiB，Ubuntu 24.04
 - 公网 IP `47.242.57.106`；域名 `cnevo.cn`（阿里云注册、阿里云解析，一条 A 记录：主机记录 `*` → 这个 IP）
-- **只做转发**（用户定的）：不在上面跑别的东西
+- 同一台 Caddy 按域名分开处理备用线路和官网。`evotracker.cn`、`www.evotracker.cn` 在 Cloudflare 使用仅 DNS 的 A 记录指向上述 IP，直接读取 `/srv/evotracker/current`。下载和战绩服务保持原来的地址。
 - 登录：只能用钥匙（密码登录关着），钥匙只在开发电脑上（`%USERPROFILE%\.ssh\evo_hk`，阿里云控制台里绑的公钥叫 `evo-hk`）
 
 ```powershell
@@ -42,6 +42,7 @@ ssh -i ~/.ssh/evo_hk root@47.242.57.106 "sed -n 's/^EVO_RELAY_SECRET=//p' /etc/c
 | 服务器上 | 仓库里 |
 |---|---|
 | `/etc/caddy/Caddyfile` | `server/relay/Caddyfile` |
+| `/etc/caddy/evotracker.caddy` | `server/relay/evotracker.caddy`，只配置官网。同步修改官网仓库的 `_headers` 时注意保持两边的响应头一致 |
 | `/etc/systemd/system/caddy.service.d/relay.conf` | `server/relay/relay.conf` |
 | `/etc/caddy/relay.env`（口令 `EVO_RELAY_SECRET=…`，64 位十六进制，只有 root 能读） | 不进仓库 |
 | `/etc/caddy/Caddyfile.default`（装 Caddy 时自带的，留着备查） | — |
@@ -50,9 +51,12 @@ Caddy 是从它官方的软件源装的（`dl.cloudsmith.io/public/caddy/stable`
 
 ## 改了 Caddyfile 以后部署
 
+只更新网页用 `python tools/deploy_site.py`，不用重新加载 Caddy。改服务器配置前先备份并对比线上两份配置，保留线上独有的改动。只传实际修改的文件，首次配置时先上传 `evotracker.caddy`，否则主配置找不到它。校验失败时恢复备份。
+
 在 `E:\Evo-Apex\Evo` 里（不用开 `.venv`）：
 
 ```powershell
+scp -i $HOME\.ssh\evo_hk server\relay\evotracker.caddy root@47.242.57.106:/etc/caddy/evotracker.caddy
 scp -i $HOME\.ssh\evo_hk server\relay\Caddyfile root@47.242.57.106:/etc/caddy/Caddyfile
 ```
 
