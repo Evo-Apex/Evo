@@ -162,6 +162,11 @@ def main():
         and '/esports/game' in holiday and "running === false && canSnow()" in holiday
         and holiday.count('data-light="') == 7 and 'prefers-reduced-motion: no-preference' in holiday
         and 'holiday-light-glow' in panel_css() and 'christmas-fall' in panel_css())
+    watch_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_watch.css").read_text(encoding="utf-8")
+    rec_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_recordings.css").read_text(encoding="utf-8")
+    out["观看页暂停侧栏彩灯动画以降低视频合成开销"] = (
+        "html:has(.watch-wrap) .side-holiday-lights span { animation: none; }" in watch_css
+        and "html:has(.rec-watch) .side-holiday-lights span { animation: none; }" in rec_css)
 
     conn = storage.connect(db)
     storage.insert_match(conn, {"player_name": "AltAccount", "ended_at": "2026-11-16 20:00:00", "mode": "ranked"})

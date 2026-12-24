@@ -1555,6 +1555,132 @@ def highlight_thumb_and_view_checks(client, base, conn):
     return out
 
 
+def stream_video_checks(client, base):
+    from werkzeug.http import http_date
+
+    out = {}
+    big_dir = base / "2026-12"
+    big_dir.mkdir(parents=True, exist_ok=True)
+    big_path = big_dir / "stream_big.mp4"
+    big_data = (bytes(range(256)) * 2400)[:600 * 1024]  # 600 KB > 512 KB
+    big_path.write_bytes(big_data)
+    big_size = len(big_data)
+    empty_path = big_dir / "stream_empty.mp4"
+    empty_path.write_bytes(b"")
+    st = big_path.stat()
+    etag = f'"{st.st_mtime_ns:x}-{big_size:x}"'
+    weak_etag = f"W/{etag}"
+    last_mod = http_date(int(st.st_mtime))
+    older_date = http_date(int(st.st_mtime) - 60)
+
+    def get_vid(path, method="GET", headers=None, buffered=True):
+        with mock.patch.object(panel_recordings, "resolve", return_value=path), \
+             mock.patch.object(panel_recordings, "_video_visible_fast", return_value=True):
+            return client.open("/recordings/video", query_string={"v": "2026-12/stream"},
+                               method=method, headers=headers or {}, buffered=buffered)
+
+    # 200 全量与 256 KB 分块
+    r200 = get_vid(big_path, buffered=False)
+    try:
+        chunks = [ch for ch in r200.response if ch]
+        full_body = b"".join(chunks)
+    finally:
+        r200.close()
+    out["录像流式输出：200 返回完整内容、256 KB 分块与缓存/Range 响应头"] = (
+        r200.status_code == 200
+        and full_body == big_data
+        and [len(c) for c in chunks] == [262144, 262144, big_size - 524288]
+        and r200.headers.get("Accept-Ranges") == "bytes"
+        and r200.headers.get("Cache-Control") == "private, max-age=60"
+        and r200.headers.get("ETag") == etag
+        and r200.headers.get("Last-Modified") == last_mod
+        and r200.headers.get("Content-Length") == str(big_size))
+
+    # 单段 Range
+    r_se = get_vid(big_path, headers={"Range": "bytes=10-25"})
+    r_open = get_vid(big_path, headers={"Range": f"bytes={big_size - 100}-"})
+    r_suf = get_vid(big_path, headers={"Range": "bytes=-50"})
+    r_clamp = get_vid(big_path, headers={"Range": f"bytes={big_size - 20}-999999999"})
+    r_multi = get_vid(big_path, headers={"Range": "bytes=0-9, 20-29"})
+    r_unit = get_vid(big_path, headers={"Range": "items=0-9"})
+    out["录像流式输出：单段 Range（起止、开区间、后缀、越界截断）回 206，多段与非 bytes 单位回 200"] = (
+        r_se.status_code == 206 and r_se.data == big_data[10:26]
+        and r_se.headers.get("Content-Range") == f"bytes 10-25/{big_size}"
+        and r_open.status_code == 206 and r_open.data == big_data[-100:]
+        and r_suf.status_code == 206 and r_suf.data == big_data[-50:]
+        and r_clamp.status_code == 206 and r_clamp.data == big_data[-20:]
+        and r_clamp.headers.get("Content-Range") == f"bytes {big_size - 20}-{big_size - 1}/{big_size}"
+        and r_multi.status_code == 200 and len(r_multi.data) == big_size
+        and r_unit.status_code == 200 and len(r_unit.data) == big_size)
+
+    # 非法 Range -> 416（且不打开文件）；0 字节无 Range -> 200 Content-Length: 0
+    bad_ranges = ["bytes=9999999-", "bytes=10-5", "bytes=-0", "bytes=abc-def", "bytes=²-5"]
+    real_open = Path.open
+    opened_files = []
+
+    def tracking_open(self, *args, **kwargs):
+        if self in (big_path, empty_path):
+            opened_files.append(self)
+        return real_open(self, *args, **kwargs)
+
+    with mock.patch.object(Path, "open", tracking_open):
+        bad_resps = [get_vid(big_path, headers={"Range": h}) for h in bad_ranges]
+        empty_range = get_vid(empty_path, headers={"Range": "bytes=0-0"})
+        empty_full = get_vid(empty_path)
+        head_full = get_vid(big_path, method="HEAD")
+        head_range = get_vid(big_path, method="HEAD", headers={"Range": "bytes=10-25"})
+    out["录像流式输出：非法 Range 与空文件 Range 回 416；空文件 200；HEAD 保留 Content-Length 且零文件打开"] = (
+        all(r.status_code == 416 and r.headers.get("Content-Range") == f"bytes */{big_size}" for r in bad_resps)
+        and empty_range.status_code == 416 and empty_range.headers.get("Content-Range") == "bytes */0"
+        and empty_full.status_code == 200 and empty_full.headers.get("Content-Length") == "0" and empty_full.data == b""
+        and head_full.status_code == 200 and head_full.headers.get("Content-Length") == str(big_size) and head_full.data == b""
+        and head_range.status_code == 206 and head_range.headers.get("Content-Length") == "16"
+        and head_range.headers.get("Content-Range") == f"bytes 10-25/{big_size}" and head_range.data == b""
+        and opened_files == [])
+
+    # 条件请求 304（含 If-None-Match 不匹配时忽略 If-Modified-Since）
+    inm_strong = get_vid(big_path, headers={"If-None-Match": etag})
+    inm_weak = get_vid(big_path, headers={"If-None-Match": weak_etag})
+    inm_star = get_vid(big_path, headers={"If-None-Match": "*"})
+    inm_miss_ims_hit = get_vid(big_path, headers={"If-None-Match": '"deadbeef"', "If-Modified-Since": last_mod})
+    ims_hit = get_vid(big_path, headers={"If-Modified-Since": last_mod})
+    ims_old = get_vid(big_path, headers={"If-Modified-Since": older_date})
+    out["录像流式输出：If-None-Match（强/弱/*）与 If-Modified-Since 正确回 304，INM 不匹配时优先于 IMS"] = (
+        inm_strong.status_code == 304 and inm_weak.status_code == 304 and inm_star.status_code == 304
+        and inm_miss_ims_hit.status_code == 200 and ims_hit.status_code == 304 and ims_old.status_code == 200)
+
+    # If-Range：强 ETag 匹配 206、弱 ETag/不匹配 200；日期精确匹配 206、不匹配 200
+    ir_strong = get_vid(big_path, headers={"Range": "bytes=0-9", "If-Range": etag})
+    ir_weak = get_vid(big_path, headers={"Range": "bytes=0-9", "If-Range": weak_etag})
+    ir_miss = get_vid(big_path, headers={"Range": "bytes=0-9", "If-Range": '"nope"'})
+    ir_date_ok = get_vid(big_path, headers={"Range": "bytes=0-9", "If-Range": last_mod})
+    ir_date_old = get_vid(big_path, headers={"Range": "bytes=0-9", "If-Range": older_date})
+    out["录像流式输出：If-Range 强 ETag / 精确日期回 206，弱 ETag 或不匹配回 200"] = (
+        ir_strong.status_code == 206 and ir_strong.data == big_data[:10]
+        and ir_weak.status_code == 200 and len(ir_weak.data) == big_size
+        and ir_miss.status_code == 200 and len(ir_miss.data) == big_size
+        and ir_date_ok.status_code == 206 and ir_date_ok.data == big_data[:10]
+        and ir_date_old.status_code == 200 and len(ir_date_old.data) == big_size)
+
+    # 中途断开与未开始消费即关闭：Windows 文件句柄必须立即释放以便 unlink
+    r_mid = get_vid(big_path, buffered=False)
+    it = iter(r_mid.response)
+    first_chunk = next(it)
+    r_mid.close()
+    r_unstarted = get_vid(big_path, buffered=False)
+    r_unstarted.close()
+    unlinked_ok = False
+    try:
+        big_path.unlink()
+        unlinked_ok = not big_path.exists()
+    finally:
+        big_path.unlink(missing_ok=True)
+        empty_path.unlink(missing_ok=True)
+    out["录像流式输出：中途断开与未消费即关闭都立即释放文件句柄，可直接 unlink"] = (
+        len(first_chunk) == 262144 and unlinked_ok)
+    return out
+
+
 def main():
     print("录像页（列表、播放、删除、批量删除、筛选、右键删除、按日期清理、战绩页的看录像按钮；设置页的\"录像\"一栏）")
     real_border = recorder.window_capture_has_border
@@ -3066,9 +3192,18 @@ def checks(extra=None):
     out[f"黑屏的录像：列表卡片缩略图上标'黑屏'（{len(black_cards)} 张），读屏也念'画面是黑的'；有画面的不标"] = (
         len(black_cards) == 2 and all('<span class="rec-tag">黑屏</span>' in c and "，画面是黑的" in c for c in black_cards)
         and "rec-black-note" not in plain and ">黑屏<" not in plain)
-    out["录像播放页：离开页面时通过 pagehide 释放 video 解码缓冲"] = (
+    out["录像播放页：离开页面时通过 pagehide 释放 video 解码缓冲，并清理观察器且用 translate3d 移动播放头"] = (
         'window.addEventListener("pagehide", releaseVideo)' in plain
-        and 'video.removeAttribute("src")' in plain)
+        and 'video.removeAttribute("src")' in plain
+        and "detachObservers" in plain
+        and "cancelAnimationFrame(wf.raf)" in plain
+        and "resizeObserver.observe(track)" in plain
+        and "if (track.clientWidth > 0) trackWidth = track.clientWidth" in plain
+        and "if (trackWidth <= 0) trackWidth = track.clientWidth" in plain
+        and "lastNow = now ? now.textContent : \"\"" in plain
+        and 'head.style.transform = "translate3d("' in plain
+        and "head.style.left =" not in plain
+        and "label !== lastNow" in plain)
     out[f"黑屏的播放页：标题旁标'黑屏'，播放器上面一条说明（播放器用 aria-describedby 指着它）。内置 OBS 录的说 Evo 会自动换显卡、"
         f"还黑请去反馈页发日志（{note['内置']}）；玩家自己的 OBS 录的教他看预览、把 OBS 设成节能（{note['自己的']}）"] = (
         all('<span class="rec-tag inline">黑屏</span>' in raw and 'aria-describedby="rec-black-note"' in raw for raw in page.values())
@@ -3159,6 +3294,7 @@ def checks(extra=None):
     out.update(range_delete_checks(client, token, base, conn))
     out.update(entries_cache_and_thumb_checks(client, token, base))
     out.update(settings_probe_async_checks(client, token, base))
+    out.update(stream_video_checks(client, base))
 
     r = client.post("/recordings/delete", data={"v": rid})
     still = new.exists()

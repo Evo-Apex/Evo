@@ -658,6 +658,13 @@ def main():
         and proxy_fast and proxy_res.get("code") == 200 and proxy_res.get("data", {}).get("ok") is True
         and a_res.get("code") == 200 and "bilibili-900" in a_res.get("data", {}).get("players", {})
         and stale_skipped)
+    root = Path(__file__).resolve().parent.parent
+    watch_html = (root / "panel" / "templates" / "esports_watch.html").read_text(encoding="utf-8")
+    out["弹幕复用单个 TextDecoder，保留安全播放器参数"] = (
+        "var chatDecoder = null;" in watch_html
+        and watch_html.count("new TextDecoder()") == 1
+        and "enableWorker: false" in watch_html
+        and "liveBufferLatencyChasing: false" in watch_html)
     return report(out)
 
 

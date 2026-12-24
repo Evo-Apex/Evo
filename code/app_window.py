@@ -17,6 +17,7 @@
 import base64
 import ctypes
 import logging
+import os
 import sys
 import threading
 from ctypes import wintypes
@@ -26,6 +27,8 @@ from urllib.parse import urlsplit
 import webview
 
 import app_settings
+import evo_usage
+import game_detect
 import process_info
 import splash
 import storage
@@ -34,6 +37,74 @@ from paths import DATA_DIR
 
 INIT_TIMEOUT_SECONDS = 25.0
 SUSPEND_DELAY_SECONDS = 20.0
+PRIORITY_WATCH_INTERVAL = 5.0
+
+
+class _PriorityWatcher:
+    """按 Apex 是否运行动态切换 Evo 窗口及其自有子进程（WebView2 等）的优先级。"""
+
+    def __init__(self, *, root=None, interval=PRIORITY_WATCH_INTERVAL, game_running=None,
+                 snapshot=None, own_descendants=None, set_priority=None, set_process_priority=None):
+        self._root = os.getpid() if root is None else root
+        self._interval = interval
+        self._game_running = game_detect.game_running if game_running is None else game_running
+        self._snapshot = process_info.snapshot if snapshot is None else snapshot
+        self._own_descendants = evo_usage.own_descendants if own_descendants is None else own_descendants
+        self._set_priority = process_info.set_priority if set_priority is None else set_priority
+        self._set_process_priority = process_info.set_process_priority if set_process_priority is None else set_process_priority
+        self._self_priority = None
+        self._applied = {}
+        self._stop = threading.Event()
+        self._thread = None
+
+    def sync_once(self):
+        running = bool(self._game_running())
+        target = process_info.BELOW_NORMAL_PRIORITY_CLASS if running else process_info.NORMAL_PRIORITY_CLASS
+        if self._self_priority != target:
+            if self._set_priority(target):
+                self._self_priority = target
+        procs = self._snapshot()
+        if not procs:
+            return target
+        # 此处有意为之 传 exe_path=None 确保不会对 OBS 或任何外部进程调用 OpenProcess
+        desc = self._own_descendants(procs, self._root, exe_path=None)
+        for pid in list(self._applied):
+            if pid not in desc:
+                del self._applied[pid]
+        for pid in desc:
+            if pid == self._root:
+                continue
+            proc = procs.get(pid)
+            if proc is None or proc.name in game_detect.GAME_PROCESSES:
+                continue
+            key = (proc.created, target)
+            if self._applied.get(pid) == key:
+                continue
+            self._set_process_priority(pid, target)
+            # 此处有意为之 即使受限子进程返回 False 也记录键 避免稳态每 5 秒重复 OpenProcess
+            self._applied[pid] = key
+        return target
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+
+        def _loop():
+            while not self._stop.wait(self._interval):
+                try:
+                    self.sync_once()
+                except Exception:  # noqa: BLE001 优先级同步异常不影响窗口运行
+                    logging.getLogger("evo").debug("同步窗口进程优先级失败", exc_info=True)
+
+        self._thread = threading.Thread(target=_loop, name="priority-watch", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
 
 
 def _is_watch_url(url):
@@ -811,8 +882,9 @@ def run(url, focus=None, runtime_path=None):
 
     if winforms.renderer != "edgechromium":
         raise RuntimeError(f"没有可用的 WebView2，pywebview 要改用 {winforms.renderer}")
-    # 此处有意为之 窗口运行在独立子进程 不影响托盘与对局识别
-    process_info.set_low_priority()
+    # 此处有意为之 窗口运行在独立子进程 按 Apex 是否运行动态调整自身及 WebView2 子进程优先级
+    priority_watcher = _PriorityWatcher()
+    priority_watcher.sync_once()
     webview.settings["ALLOW_DOWNLOADS"] = True
     api = WindowApi(url)
     theme = splash.resolve_theme(app_settings.get("window_theme"))
@@ -863,9 +935,11 @@ def run(url, focus=None, runtime_path=None):
     window.events.shown += shown
     window.events.loaded += loaded
     try:
+        priority_watcher.start()
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(DATA_DIR / "webview"),
                       user_agent=USER_AGENT)
     finally:
+        priority_watcher.stop()
         api._cancel_watchdog()
         api._cancel_suspend_timer()
     with api._init_lock:
