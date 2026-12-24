@@ -148,44 +148,91 @@
   let player, state, pending, loadTimer, dragging;
 
   const align = byId("align"), result = byId("result");
+  const match = byId("match"), matches = byId("matches");
   const hint = result.textContent;
+  let selectedA;
   let analysis;
 
-  function request(data) {
-    return fetch(align.dataset.url, {
+  function request(data, button = align) {
+    return fetch(button.dataset.url, {
       method: "POST", body: new URLSearchParams({ token: align.dataset.token, ...data }),
       keepalive: !!data.cancel, signal: AbortSignal.timeout(10000)
     });
   }
 
-  function cancelJob(job) {
-    if (job) request({ job, cancel: 1 }).catch(() => {});
+  function cancelJob(job, button) {
+    if (job) request({ job, cancel: 1 }, button).catch(() => {});
   }
 
   function resetAnalysis(message = hint) {
     if (analysis) {
       clearTimeout(analysis.timer);
-      cancelJob(analysis.job);
+      cancelJob(analysis.job, analysis.button);
       analysis = null;
     }
+    matches.hidden = true;
+    matches.textContent = "";
+    match.textContent = "自动查找同局录像";
+    match.disabled = align.disabled = false;
     align.textContent = "自动对齐";
     result.textContent = message;
   }
 
+  function showMatches(data) {
+    const messages = {
+      none: "当前没有找到可参与复盘的同局整局录像。",
+      clips: "未找到可用整局。双人复盘仅支持整局录像，高光和剪辑不可用。",
+      short: "双方共同录像不足 30 秒，请重新选段。",
+      unconfirmed: "音画证据不足或冲突，无法确认同局。可手动选择 B 并调整偏移。",
+      partial: (data.timeout ? "搜索超时" : "搜索未完成") + "，尚有 " + (data.total - data.checked) +
+        " 份未核对成功。可手动选择或重试。",
+      multiple: "有多份通过核对的录像，请选择要预览的 B。"
+    };
+    resetAnalysis(messages[data.state]);
+    for (const item of data.matches) {
+      const option = [...choices[1].options].find(o => o.dataset.id === item.id);
+      if (!option) {
+        result.textContent = "录像列表已变化，请刷新后重试。";
+        continue;
+      }
+      function preview() {
+        choices[1].value = option.value;
+        select({ ...item, versions: [data.version, item.version] });
+      }
+      if (data.state === "unique") return preview();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.textContent = option.textContent + " · " + item.method + " · A " +
+        clock(item.a) + " – " + clock(item.a + item.duration);
+      button.onclick = preview;
+      matches.append(button);
+      matches.hidden = false;
+    }
+  }
+
   async function analyze(task) {
     try {
-      const response = await request(task.params);
-      if (!response.ok) throw new Error();
+      const response = await request(task.params, task.button);
+      if (!response.ok) {
+        if (task === analysis && task.button === match && [404, 409].includes(response.status)) {
+          return fail("录像或权限已变化，或查找已失效。请重新选择。");
+        }
+        throw new Error();
+      }
       const data = await response.json();
       // 开始请求还没返回任务号时也可以退出或修改选段。
-      if (task !== analysis) return cancelJob(data.job);
+      if (task !== analysis) return cancelJob(data.job, task.button);
       if (data.job) {
+        if (data.total) result.textContent = "正在核对候选，已核对 " + data.checked + " / " + data.total + " 份…";
         task.job = task.params.job = data.job;
         task.timer = setTimeout(() => analyze(task), 300);
         return;
       }
-      analysis = null;
+      if (data.stale) return fail(data.error);
       if (data.error) return resetAnalysis(data.error);
+      analysis = null;
+      if (task.button === match) return showMatches(data);
       if (!reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, data.offset)) {
         return resetAnalysis("对齐后共同录像不足 30 秒，已保留原偏移。");
       }
@@ -197,19 +244,24 @@
     }
   }
 
-  align.onclick = () => {
+  function begin(button) {
     if (analysis) return resetAnalysis("已取消，保留原偏移。");
     const from = start.valueAsNumber, seconds = length.valueAsNumber;
     if (!reviewWindow(a.duration, a.duration, from, seconds, 0)) {
       return resetAnalysis("请在 A 的录像内选择 30 秒至 5 分钟。");
     }
-    player.command({ playing: false });
-    align.textContent = "取消对齐";
-    result.textContent = "正在分析两份录像…";
-    const [first, second] = choices.map(c => c.selectedOptions[0].dataset.id);
-    analysis = { params: { a: first, b: second, start: from, length: seconds } };
+    player?.command({ playing: false });
+    const search = button === match;
+    resetAnalysis(search ? "正在筛选整局录像…" : "正在分析两份录像…");
+    button.textContent = search ? "取消查找" : "取消对齐";
+    (search ? align : match).disabled = true;
+    const params = { a: choices[0].selectedOptions[0].dataset.id, start: from, length: seconds };
+    if (!search) params.b = choices[1].selectedOptions[0].dataset.id;
+    analysis = { params, button };
     analyze(analysis);
-  };
+  }
+  match.onclick = () => begin(match);
+  align.onclick = () => begin(align);
 
   function clock(time) {
     const tenths = Math.round(time * 10);
@@ -234,13 +286,21 @@
 
   function updateWindow(previewStart = false) {
     resetAnalysis();
-    if (!player) return;
-    const span = reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, offset.valueAsNumber);
     // 按用户选定的时长限制起点，不在拖动到片尾时改写时长。
     if (length.valueAsNumber >= 30 && length.valueAsNumber <= MAX_SECONDS) {
       start.max = byId("start-bar").max = Math.max(0, a.duration - length.valueAsNumber);
     }
     byId("start-bar").value = start.value;
+    if (!player) {
+      if (reviewWindow(a.duration, a.duration, start.valueAsNumber, length.valueAsNumber, 0)) {
+        a.currentTime = start.valueAsNumber;
+        status.textContent = "已选择 A，可自动查找或手动选择 B。";
+      } else {
+        status.textContent = "请在 A 的录像内选择 30 秒至 5 分钟。";
+      }
+      return;
+    }
+    const span = reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, offset.valueAsNumber);
     byId("transport").disabled = fullscreen.disabled = !span;
     player.setWindow(span, previewStart ? span?.a : a.currentTime);
     if (span) {
@@ -274,40 +334,54 @@
     byId("retry").hidden = false;
   }
 
-  function select() {
+  function select(found = null) {
     release();
     byId("retry").hidden = true;
     const [first, second] = choices.map(c => c.value);
-    if (!first || !second || first === second) {
-      status.textContent = "请选择两份不同的整局录像。";
+    if (!first) {
+      selectedA = null;
+      status.textContent = "请选择视角 A 的整局录像。";
       return;
     }
-    status.textContent = "正在载入两份录像…";
+    if (first === second) choices[1].value = "";
+    const pair = !!choices[1].value;
+    const videos = pair ? media : [a];
+    status.textContent = pair ? "正在载入两份录像…" : "正在载入 A…";
     pending = new AbortController();
     const options = { signal: pending.signal };
     loadTimer = setTimeout(() => fail("载入超时，请检查文件后重试。"), 15000);
+    let ready = false;
     function loaded() {
-      if (player || !media.every(v => v.readyState >= 1)) return;
+      if (ready || !videos.every(v => v.readyState >= 1)) return;
+      ready = true;
       clearTimeout(loadTimer);
-      if (!media.every(v => Number.isFinite(v.duration) && v.duration >= 30)) {
-        fail("两份录像都需要至少 30 秒，请重新选择。");
+      if (!videos.every(v => Number.isFinite(v.duration) && v.duration >= 30)) {
+        fail("每份录像都需要至少 30 秒，请重新选择。");
         return;
       }
       screens.hidden = byId("controls").hidden = false;
-      fullscreen.hidden = !document.fullscreenEnabled;
-      start.value = offset.value = 0;
-      length.value = Math.min(60, Math.floor(a.duration), Math.floor(b.duration));
-      player = createPlayer(a, b, render, fail);
-      updateWindow();
+      fullscreen.hidden = !pair || !document.fullscreenEnabled;
+      b.hidden = align.hidden = byId("adjust").hidden = byId("transport").hidden = !pair;
+      if (first !== selectedA) {
+        selectedA = first;
+        start.value = 0;
+        length.value = Math.min(60, Math.floor(a.duration), pair ? Math.floor(b.duration) : Infinity);
+      }
+      offset.value = found?.offset ?? 0;
+      if (pair) player = createPlayer(a, b, render, fail);
+      updateWindow(true);
+      if (found && state?.duration) {
+        result.textContent = "已按" + found.method + "对齐，B 偏移 " + found.offset + " 秒。请确认画面后播放。";
+      }
     }
-    media.forEach((v, i) => {
+    videos.forEach((v, i) => {
       v.addEventListener("loadedmetadata", loaded, options);
       v.addEventListener("error", () => fail((i ? "B" : "A") + " 载入失败，请检查录像权限、文件和解码支持。"), options);
-      v.src = choices[i].value;
+      v.src = choices[i].value + (found ? "&version=" + found.versions[i] : "");
     });
   }
 
-  for (const choice of choices) choice.onchange = select;
+  for (const choice of choices) choice.onchange = () => select();
   start.oninput = () => updateWindow(true);
   length.oninput = offset.oninput = () => updateWindow();
   byId("start-bar").oninput = function () {
@@ -342,7 +416,7 @@
     b.muted = audio.value !== "b";
   };
   byId("swap").onclick = () => page.classList.toggle("duo-reversed");
-  byId("retry").onclick = select;
+  byId("retry").onclick = () => select();
   const scope = { signal: window.__evoPageSignal };
   document.addEventListener("keydown", e => {
     if (!state?.duration || dragging || e.defaultPrevented || e.isComposing ||

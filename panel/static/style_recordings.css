@@ -40,6 +40,7 @@
 .duo-offset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rec-duo #duo-offset { width: 9em; }
 .rec-duo .duo-align { justify-content: flex-start; margin-top: 10px; }
+#duo-matches .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .duo-align .note { flex: 1 1 18em; margin: 0; }
 .duo-offset .btn { min-width: 44px; padding: 8px; }
 @container duo (max-width: 800px) {

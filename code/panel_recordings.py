@@ -62,6 +62,7 @@
 
 import atexit
 import ctypes
+import hmac
 import json
 import logging
 import os
@@ -75,8 +76,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
-                   session, url_for)
+from flask import (Blueprint, Response, abort, copy_current_request_context, current_app, flash, g, jsonify, redirect,
+                   render_template, request, send_file, session, url_for)
+from werkzeug.exceptions import HTTPException
 
 import account_store
 import app_settings
@@ -321,8 +323,10 @@ def when_text(dt):
 def _started(video, meta, mtime=None):
     if meta.get("started"):
         try:
-            return datetime.fromisoformat(meta["started"])
-        except ValueError:
+            started = datetime.fromisoformat(meta["started"])
+            # 战绩和旧录像使用本机时间。列表排序和关联不能混用两种 datetime。
+            return started.astimezone().replace(tzinfo=None) if started.tzinfo else started
+        except (ValueError, TypeError, OverflowError, OSError):
             pass
     try:
         return datetime.strptime(video.stem[:17], "%Y-%m-%d_%H%M%S")
@@ -415,7 +419,8 @@ def load(video, *, video_stat=None, thumb_mtime=None):
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
         "protect_group": protect_group, "is_edit": is_edit,
-        "duo_full": _duo_full(video, meta),
+        "duo_full": _duo_full(video, meta), "duo_stamp": (st.st_size, st.st_mtime_ns, sidecar_stat),
+        "duo_highlights": meta.get(highlights.MODE_KEY) == "highlights" or match_meta.get(highlights.MODE_KEY) == "highlights",
         "thumb_mtime": thumb_mtime, "thumb_url": _thumb_url(rid, thumb_mtime),
         "clip": clip, "group": group,
     }
@@ -1225,6 +1230,10 @@ def _jpg_mtime(video):
         return None
 
 
+def _duo_clips(card):
+    return card["only_clips"] or card["clips"] or card["duo_highlights"]
+
+
 @bp.get("/recordings/duo")
 def duo():
     """独立复盘页按当前账号重新取候选，列表筛选仅用于返回。"""
@@ -1232,7 +1241,8 @@ def duo():
         abort(404)
     cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
     candidates = [c for c in cards if c["duo_full"] and not c["only_clips"]]
-    return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args())
+    return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args(),
+                           has_clips=any(map(_duo_clips, cards)))
 
 
 @bp.route("/recordings/watch")
@@ -1380,27 +1390,92 @@ def _duo_file(rid, *, analyze=False):
     return path
 
 
+_duo_secret = secrets.token_bytes()
+_snapshot_lock = threading.Lock()
+
+
+def _duo_version(path, stamp):
+    # 与面板口令分开。即使任务已被替换，预览的后续 Range 也只能读原账号和原文件版本。
+    key = db_path(), account_view()["account_id"], path, stamp
+    return hmac.digest(_duo_secret, repr(key).encode(), "sha256").hex()
+
+
+def _search_file(rid):
+    import recording_alignment_media as media
+
+    # 只在取快照时试锁。不能在解码期间阻止清理录像。
+    path, meta, stamp = _duo_file(rid, analyze=True)
+    with _snapshot_lock, recorder.library_lock(path):
+        if media.revision(path) != stamp:
+            abort(409)
+    return path, meta, stamp
+
+
 class _DuoJob:
     """面板只保留最近一项，不排队，不持久化音画特征。"""
 
-    def __init__(self, key, sources, ffmpeg):
+    def __init__(self, key, sources, ffmpeg, previous=None):
         self.key = key
         self.id = secrets.token_hex(16)
         self.cancel = threading.Event()
         self.result = None
-        self.thread = threading.Thread(target=self._run, args=(sources, ffmpeg), name="duo-align", daemon=True)
+        self.progress = {}
+        self.verified = {}
+        search = len(sources) == 1
+        run = copy_current_request_context(self._run) if search else self._run
+        self.thread = threading.Thread(target=run, args=(sources, ffmpeg, previous), name="duo-align", daemon=True)
 
-    def _run(self, sources, ffmpeg):
+    def _progress(self, checked, total):
+        self.progress = {"checked": checked, "total": total}
+
+    def _search(self, sources, ffmpeg, previous):
+        import recording_alignment_media as media
+        import recording_matching as matching
+
+        worker = media.Analysis(ffmpeg, self.cancel, timeout=matching.SEARCH["seconds"])
+        a = media.source(*sources[0])
+        cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
+        worker.check()
+        rid_a = request.form["a"]
+        source = next((c for c in cards if c["id"] == rid_a and c["duo_full"]), None)
+        if source is None or (db_path(), account_view()["account_id"]) != self.key[:2]:
+            return {"error": "录像或账号已变化，请重新选择。", "stale": True}
+        rest = {c["id"]: c for c in cards if c is not source and c["account_id"] == source["account_id"]}
+        q = matching.query(a, source, *self.key[-2:])
+        ids, short = matching.candidates(q, rest.values())
+
+        def resolve_candidate(rid):
+            try:
+                path, meta, stamp = _search_file(rid)
+                video, side = stamp
+                if rest[rid]["duo_stamp"] != (video[2], video[3], (side[1], side[3], side[2])):
+                    abort(409)
+                return media.source(path, meta, stamp)
+            except HTTPException:
+                raise media.AlignmentError("候选录像不可用。") from None
+
+        result, self.verified = matching.search(worker, a, q, ids, short, resolve_candidate, self._progress, previous)
+        if result["state"] == "none" and (source["clips"] or any(map(_duo_clips, rest.values()))):
+            result["state"] = "clips"
+        result["version"] = _duo_version(a.path, a.revision)
+        for item, b in zip(result["matches"], self.verified, strict=True):
+            item["version"] = _duo_version(b.path, b.revision)
+        return result
+
+    def _run(self, sources, ffmpeg, previous):
         import recording_alignment_media as media
 
         try:
+            if len(sources) == 1:
+                self.result = self._search(sources, ffmpeg, previous)
+                return
             a, b = (media.source(*item) for item in sources)
             self.result = media.Analysis(ffmpeg, self.cancel).run(a, b, *self.key[-2:])
         except media.AlignmentError as exc:
             self.result = {"error": str(exc)}
         except Exception:
             # 不把 FFmpeg 命令、路径或旁注带到日志或页面。
-            self.result = {"error": "无法分析这两份录像，请检查文件或手动调整。"}
+            self.result = {"error": "无法完成分析，请检查文件或手动调整。"}
 
 
 _duo_lock = threading.Lock()
@@ -1419,9 +1494,18 @@ def stop_duo_alignment():
 atexit.register(stop_duo_alignment)
 
 
+@bp.post("/recordings/duo/match")
+def duo_match():
+    return _duo_analyze(search=True)
+
+
 @bp.post("/recordings/duo/align")
 def duo_align():
-    """POST 由面板统一验口令。开始和每次取结果时都复核两份录像。"""
+    return _duo_analyze(search=False)
+
+
+def _duo_analyze(*, search):
+    """POST 由面板统一验口令。搜索与手动指定的两路分析共享一个槽位。"""
     global _duo_job
     form = request.form
     job_id = form.get("job")
@@ -1432,15 +1516,30 @@ def duo_align():
         return jsonify(cancelled=True)
     start, length = form.get("start", type=float), form.get("length", type=float)
     if (start is None or length is None or not 0 <= start < float("inf") or not 30 <= length <= 300
-            or form.get("a") == form.get("b")):
+            or form.get("a") == form.get("b") or (search and "b" in form)):
         abort(400)
     import recording_alignment_media as media
 
+    def cancel_stale():
+        with _duo_lock:
+            if search and _duo_job and _duo_job.id == job_id:
+                _duo_job.cancel.set()
+
     try:
-        sources = [_duo_file(form.get(side), analyze=True) for side in ("a", "b")]
-        if sources[0][0].samefile(sources[1][0]):
-            abort(400)
+        if search:
+            if account_view()["all"]:
+                cancel_stale()
+                return jsonify(error="请先切换到一个具体的游戏账号再查找。", stale=bool(job_id))
+            sources = [_search_file(form.get("a"))]
+        else:
+            sources = [_duo_file(form.get(side), analyze=True) for side in ("a", "b")]
+            if sources[0][0].samefile(sources[1][0]):
+                abort(400)
+    except HTTPException:
+        cancel_stale()
+        raise
     except (OSError, media.AlignmentError):
+        cancel_stale()
         abort(404)
     key = (db_path(), account_view()["account_id"], tuple((p, stamp) for p, _, stamp in sources), start, length)
     ffmpeg = _ffmpeg()
@@ -1448,17 +1547,37 @@ def duo_align():
         return jsonify(error="找不到 FFmpeg，请手动调整。")
     with _duo_lock:
         job = _duo_job
-        if job_id:
-            if not job or job.id != job_id or job.key != key or job.cancel.is_set():
+        if not job_id:
+            if job and job.thread.is_alive():
+                return jsonify(error="上一项分析还未结束，请稍后重试。")
+            previous = {}
+            if job and job.key == key and not job.cancel.is_set() and job.result:
+                if "offset" in job.result:
+                    return jsonify(job.result)
+                previous = job.verified
+            _duo_job = _DuoJob(key, sources, ffmpeg, previous)
+            _duo_job.thread.start()
+            return jsonify(job=_duo_job.id)
+        if not job or job.id != job_id or job.cancel.is_set():
+            abort(409)
+        if job.key != key:
+            if search and job.key[:3] != key[:3]:
+                job.cancel.set()
+            abort(409)
+        result = job.result
+        if result is None:
+            return jsonify(job=job.id, **job.progress)
+    try:
+        for item in result.get("matches", []):
+            path, _, stamp = _search_file(item["id"])
+            if _duo_version(path, stamp) != item["version"]:
                 abort(409)
-            return jsonify(job.result or {"job": job.id})
-        if job and job.thread.is_alive():
-            return jsonify(error="上一项分析还未结束，请稍后重试。")
-        if job and job.key == key and not job.cancel.is_set() and job.result and "offset" in job.result:
-            return jsonify(job.result)
-        _duo_job = _DuoJob(key, sources, ffmpeg)
-        _duo_job.thread.start()
-        return jsonify(job=_duo_job.id)
+    except (OSError, media.AlignmentError):
+        abort(409)
+    with _duo_lock:
+        if job is not _duo_job or job.cancel.is_set():
+            abort(409)
+        return jsonify(result)
 
 
 @bp.route("/recordings/video")
@@ -1467,7 +1586,18 @@ def video():
     if request.args.get("duo") == "1":
         if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
             abort(404)
-        path = _duo_file(rid)
+        version = request.args.get("version")
+        if version is None:
+            path = _duo_file(rid)
+        else:
+            import recording_alignment_media as media
+
+            try:
+                path, _, stamp = _duo_file(rid, analyze=True)
+                if version != _duo_version(path, stamp):
+                    abort(409)
+            except (OSError, media.AlignmentError):
+                abort(404)
     else:
         path = resolve(rid)
         if path is None or not _video_visible_fast(path):
