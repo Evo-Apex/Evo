@@ -65,6 +65,7 @@ def select_account():
     """右上角切换账号：account = 账号编号或 "all"（全部账号）。记在这个窗口的会话里，关掉窗口后下次打开看最近玩过的账号。
     回到原来的页面，去掉页码、展开的那一局和按账号查的传奇、地图筛选。"""
     choice = request.form.get("account", "")
+    panel_recordings.stop_duo_room()
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
     base, _, query = request.form.get("next", "").partition("?")
     if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
@@ -151,6 +152,7 @@ def delete_account():
     panel_packs.retire_pity_base(db_path().name, target["id"], everyone)
     panel_packs.discard_receipts(db(), receipts)
     shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)  # 局已经删了：别的局还在用的截图照样不删
+    panel_recordings.stop_duo_room()
     if session.get("account") == target["id"]:  # 正在看的就是它：换回默认（最近玩过的账号）
         session.pop("account")
     also = "".join(f"、{n} {what}" for n, what in (
@@ -179,6 +181,7 @@ def merge_accounts():
     _reassign_recordings(source["id"], target["id"])
     set_account_display_name(source["id"], None)
     panel_packs.retire_pity_base(db_path().name, source["id"], everyone, into=target["id"])
+    panel_recordings.stop_duo_room()
     if session.get("account") == source["id"]:
         session["account"] = target["id"]
     flash(f"已将账号 {source['display_name']} 合并到 {target['display_name']}（合并前已自动备份）", "ok")
