@@ -13,6 +13,7 @@
 
 import json
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -213,6 +214,366 @@ def main():
         and '<ul class="es-st-grid" id="es-st-grid">' in block and 'es-skel-pill' in block
         and 'id="es-st-only-live"' in block and 'id="es-st-pin-live"' in block
         and 'id="es-st-refresh"' in block and with_list.count('"/esports/live-stream"') == 1) if len(cards) == 12 else False
+    pick_ids = re.findall(r'<button type="button" class="es-st-pick" data-pick="([^"]+)" aria-pressed="false"', block)
+    out["空主播名单不渲染搜索框与多视角选择器 主播名单渲染搜索框 12 个选择圆点与底部选择栏"] = (
+        'id="es-st-search"' not in nobody and 'id="es-pick-bar"' not in nobody and "es-st-pick" not in nobody
+        and 'id="es-st-search"' in block and len(pick_ids) == 12 and pick_ids == ids
+        and all(mark in block for mark in ('id="es-pick-bar"', 'id="es-pick-count"', 'id="es-pick-clear"',
+                                            'id="es-pick-go"', 'href="/esports/custom/watch"')))
+    es_tpl = (Path(__file__).resolve().parent.parent / "panel" / "templates" / "esports.html").read_text(encoding="utf-8")
+    es_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_esports.css").read_text(encoding="utf-8")
+    out["模板与样式具备 PJAX 生命周期清理 精准卡片选择 无 innerHTML 外链图标 无骨架无限动画 头像宽高与无 content-visibility"] = (
+        "__evoPageSignal" in es_tpl and "__evoPageCleanup" in es_tpl
+        and 'li.querySelector(".es-st")' in es_tpl and "li.firstElementChild" not in es_tpl
+        and "innerHTML = EXTERNAL" not in es_tpl and "extIcon.cloneNode(true)" in es_tpl
+        and "img.width = 36;" in es_tpl and "img.height = 36;" in es_tpl
+        and '(node.dataset.src || "") === src' in es_tpl and "favGrid.hidden = mine.length === 0;" not in es_tpl
+        and "syncPickCard(" in es_tpl and "syncPickBar();" in es_tpl and "buf += decoder.decode();" in es_tpl
+        and "var(--input-border)" in es_css and "var(--select-bg)" in es_css and "box-sizing: border-box;" in es_css
+        and "es-skel-pulse" not in es_css and "content-visibility" not in es_css)
+    js_scripts = []
+    live_js_path = None
+    for label, page_html in (("boot", boot_html), ("list", with_list)):
+        for attrs, code in re.findall(r"<script([^>]*)>(.*?)</script>", page_html, re.S):
+            if "src=" in attrs or "application/json" in attrs:
+                continue
+            js_path = Path(folder) / f"check_{label}_{len(js_scripts)}.js"
+            js_path.write_text(code, encoding="utf-8")
+            proc = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, encoding="utf-8")
+            js_scripts.append((label, proc.returncode, proc.stderr.strip(), code))
+            if label == "list" and "evo-esports-custom-ids" in code:
+                live_js_path = js_path
+    out["冷启动与主播页全部内联脚本通过 node 语法校验"] = (
+        len(js_scripts) >= 3 and all(rc == 0 for _, rc, _, _ in js_scripts))
+    vm_driver = Path(folder) / "verify_esports_vm.js"
+    vm_driver.write_text(r'''
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const streamerIds = JSON.parse(process.argv[3]);
+
+function makeEl(tag, attrs = {}) {
+  const classes = new Set((attrs.className || "").split(/\s+/).filter(Boolean));
+  const listeners = {};
+  const attrMap = Object.assign({}, attrs.attrMap || {});
+  const node = {
+    tagName: tag.toUpperCase(),
+    id: attrs.id || "",
+    dataset: Object.assign({}, attrs.dataset || {}),
+    children: [],
+    parentNode: null,
+    hidden: !!attrs.hidden,
+    disabled: false,
+    textContent: attrs.textContent || "",
+    innerHTML: "",
+    href: attrs.href || "",
+    target: "",
+    rel: "",
+    title: "",
+    value: "",
+    offsetParent: {},
+    appendCalls: 0,
+    focused: false,
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, on) { const next = on === undefined ? !classes.has(c) : !!on; if (next) classes.add(c); else classes.delete(c); return next; },
+      contains(c) { return classes.has(c); }
+    },
+    setAttribute(k, v) { attrMap[k] = String(v); if (k === "href") node.href = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrMap, k) ? attrMap[k] : null; },
+    removeAttribute(k) { delete attrMap[k]; },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    dispatch(type, evt) {
+      const e = Object.assign({ type, target: node, prevented: false, stopped: false,
+        preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }, evt || {});
+      let cur = node;
+      while (cur) {
+        for (const fn of (cur._listeners[type] || [])) {
+          fn(e);
+          if (e.stopped) break;
+        }
+        if (e.stopped) break;
+        cur = cur.parentNode;
+      }
+      return e;
+    },
+    _listeners: listeners,
+    appendChild(child) {
+      node.appendCalls++;
+      if (child.tagName === "#FRAGMENT") {
+        const moved = child.children.slice();
+        child.children.length = 0;
+        for (const m of moved) node.appendChild(m);
+        return child;
+      }
+      if (child.parentNode) {
+        const i = child.parentNode.children.indexOf(child);
+        if (i >= 0) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    append(...items) {
+      for (const it of items) {
+        if (it && typeof it === "object") node.appendChild(it);
+        else node.textContent += String(it);
+      }
+    },
+    contains(other) {
+      let cur = other;
+      while (cur) { if (cur === node) return true; cur = cur.parentNode; }
+      return false;
+    },
+    focus() { node.focused = true; },
+    cloneNode(deep) {
+      const copy = makeEl(tag, { id: node.id, className: Array.from(classes).join(" "), dataset: node.dataset, attrMap, textContent: node.textContent });
+      if (deep) { for (const ch of node.children) copy.appendChild(ch.cloneNode(true)); }
+      return copy;
+    },
+    matches(sel) {
+      if (sel === ".es-st") return classes.has("es-st");
+      if (sel === ".es-st-pick[data-pick]") return classes.has("es-st-pick") && !!node.dataset.pick;
+      if (sel === "[data-state]") return "state" in node.dataset;
+      if (sel === "[data-title]") return "title" in node.dataset;
+      if (sel === "[data-avatar]") return "avatar" in node.dataset;
+      if (sel === "[data-es-count]") return "esCount" in node.dataset;
+      return false;
+    },
+    closest(sel) {
+      let cur = node;
+      while (cur) { if (cur.matches && cur.matches(sel)) return cur; cur = cur.parentNode; }
+      return null;
+    },
+    querySelector(sel) {
+      for (const ch of node.children) {
+        if (ch.matches && ch.matches(sel)) return ch;
+        const deep = ch.querySelector ? ch.querySelector(sel) : null;
+        if (deep) return deep;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      for (const ch of node.children) {
+        if (ch.matches && ch.matches(sel)) out.push(ch);
+        if (ch.querySelectorAll) out.push(...ch.querySelectorAll(sel));
+      }
+      return out;
+    }
+  };
+  return node;
+}
+
+const byId = {};
+const reg = (el) => { if (el.id) byId[el.id] = el; return el; };
+const mainRoot = makeEl("div", { className: "es-main" });
+const favSection = reg(makeEl("section", { id: "es-fav", hidden: true }));
+const favGrid = reg(makeEl("ul", { id: "es-fav-grid", hidden: true }));
+const stGrid = reg(makeEl("ul", { id: "es-st-grid" }));
+const searchInput = reg(makeEl("input", { id: "es-st-search" }));
+const noneEl = reg(makeEl("p", { id: "es-st-none", hidden: true }));
+const countEl = reg(makeEl("span", { id: "es-st-count" }));
+const btnRefresh = reg(makeEl("button", { id: "es-st-refresh" }));
+const btnOnly = reg(makeEl("button", { id: "es-st-only-live" }));
+const btnPin = reg(makeEl("button", { id: "es-st-pin-live" }));
+const pickBar = reg(makeEl("div", { id: "es-pick-bar", hidden: true }));
+const pickCount = reg(makeEl("span", { id: "es-pick-count", textContent: "0" }));
+const pickHint = reg(makeEl("span", { id: "es-pick-hint", hidden: true }));
+const pickClear = reg(makeEl("button", { id: "es-pick-clear" }));
+const pickGo = reg(makeEl("a", { id: "es-pick-go", href: "/esports/custom/watch" }));
+favSection.appendChild(favGrid);
+mainRoot.appendChild(favSection);
+mainRoot.appendChild(searchInput);
+mainRoot.appendChild(stGrid);
+mainRoot.appendChild(pickBar);
+pickBar.appendChild(pickCount);
+pickBar.appendChild(pickHint);
+pickBar.appendChild(pickClear);
+pickBar.appendChild(pickGo);
+
+const pickButtons = {};
+const cardEls = {};
+streamerIds.forEach((id, idx) => {
+  const li = makeEl("li");
+  const pick = makeEl("button", { className: "es-st-pick", dataset: { pick: id } });
+  const star = makeEl("button", { className: "fav-star es-st-star", dataset: { follow: id } });
+  const card = makeEl("a", {
+    className: "card es-st",
+    dataset: { streamer: id, name: "主播" + idx, initial: "主", team: idx < 3 ? "Alpha" : "Beta",
+               platform: idx % 2 ? "bilibili" : "douyu", watch: "/esports/streamers?p=" + id, room: "https://example.com/" + id }
+  });
+  const av = makeEl("span", { dataset: { avatar: "" } });
+  const ti = makeEl("span", { dataset: { title: "" } });
+  const st = makeEl("span", { dataset: { state: "" } });
+  card.appendChild(av); card.appendChild(ti); card.appendChild(st);
+  li.appendChild(pick); li.appendChild(star); li.appendChild(card);
+  stGrid.appendChild(li);
+  pickButtons[id] = pick;
+  cardEls[id] = card;
+});
+
+const store = { "evo-esports-custom-ids": JSON.stringify([streamerIds[0], "stale-id", streamerIds[0], 123, streamerIds[1]]) };
+const sessionStorage = {
+  getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+  setItem(k, v) { store[k] = String(v); }
+};
+const rafQueue = new Map();
+let rafSeq = 0;
+const timers = new Map();
+let timerSeq = 0;
+const abortCtrl = new AbortController();
+let readerCancelled = false;
+const fetchedUrls = [];
+let rejectRead = null, readCount = 0;
+const firstLine = JSON.stringify({ done: false, streamers: {
+  [streamerIds[2]]: { state: "live", title: "排位冲分", since: Math.floor(Date.now() / 1000) - 120, avatar: "" },
+  [streamerIds[3]]: { state: "offline", title: "", since: null, avatar: "" }
+}, events: {} }) + "\n";
+const fakeReader = {
+  read() {
+    readCount++;
+    if (readCount === 1) return Promise.resolve({ done: false, value: firstLine });
+    return new Promise((_, rej) => { rejectRead = rej; });
+  },
+  cancel() { readerCancelled = true; if (rejectRead) rejectRead(Object.assign(new Error("aborted"), { name: "AbortError" })); return Promise.resolve(); }
+};
+const doc = {
+  activeElement: null,
+  getElementById(id) { return byId[id] || null; },
+  querySelector(sel) { return sel === ".es-main" ? mainRoot : null; },
+  querySelectorAll(sel) { return sel === "[data-es-count]" ? [] : []; },
+  createElement(tag) { return makeEl(tag); },
+  createElementNS(_ns, tag) { return makeEl(tag); },
+  createDocumentFragment() { return makeEl("#FRAGMENT"); }
+};
+const win = {
+  __evoPageSignal: abortCtrl.signal,
+  __evoPageCleanup: [],
+  evoFollow: { state: { ids: [streamerIds[0]] }, has(id) { return id === streamerIds[0]; } },
+  esFavRender: null,
+  esRegroup: null
+};
+const ctx = {
+  window: win, document: doc, sessionStorage, Map, Set, Array, Object, JSON, Date, String, Math, Promise, Error,
+  ReadableStream: function () {}, TextDecoder: function () { this.decode = (v) => String(v || ""); },
+  encodeURIComponent,
+  requestAnimationFrame(fn) { const id = ++rafSeq; rafQueue.set(id, fn); return id; },
+  cancelAnimationFrame(id) { rafQueue.delete(id); },
+  setTimeout(fn) { const id = ++timerSeq; timers.set(id, fn); return id; },
+  clearTimeout(id) { timers.delete(id); },
+  fetch(url, opts) {
+    fetchedUrls.push({ url, hasSignal: !!(opts && opts.signal) });
+    return Promise.resolve({ ok: true, body: { getReader() { return fakeReader; } } });
+  }
+};
+vm.runInNewContext(code, ctx);
+
+(async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const flushRaf = () => { const fns = Array.from(rafQueue.values()); rafQueue.clear(); fns.forEach(fn => fn()); };
+  flushRaf();
+  assert.strictEqual(cardEls[streamerIds[2]].classList.contains("live"), true);
+  assert.strictEqual(cardEls[streamerIds[3]].classList.contains("off"), true);
+  assert.deepStrictEqual(JSON.parse(store["evo-esports-custom-ids"]), [streamerIds[0], streamerIds[1]]);
+  assert.strictEqual(pickCount.textContent, "2");
+  assert.strictEqual(pickBar.hidden, false);
+  assert.strictEqual(pickGo.href, "/esports/custom/watch?ids=" + encodeURIComponent(streamerIds[0]) + "," + encodeURIComponent(streamerIds[1]));
+
+  const flushTimers = () => { const fns = Array.from(timers.values()); timers.clear(); fns.forEach(fn => fn()); };
+
+  favGrid.appendCalls = 0; stGrid.appendCalls = 0;
+  win.esRegroup();
+  assert.strictEqual(favGrid.appendCalls, 0);
+  assert.strictEqual(stGrid.appendCalls, 0);
+  assert.strictEqual(favSection.hidden, false);
+
+  searchInput.value = "排位冲分";
+  searchInput.dispatch("input");
+  flushTimers();
+  assert.strictEqual(cardEls[streamerIds[2]].parentNode.hidden, false);
+  assert.strictEqual(cardEls[streamerIds[3]].parentNode.hidden, true);
+  assert.strictEqual(favSection.hidden, true);
+  assert.strictEqual(favGrid.hidden, true);
+  win.esRegroup();
+  assert.strictEqual(favSection.hidden, true);
+  assert.strictEqual(favGrid.hidden, true);
+
+  searchInput.value = "主播5";
+  searchInput.dispatch("input");
+  flushTimers();
+  assert.strictEqual(favSection.hidden, true);
+  assert.strictEqual(favGrid.hidden, true);
+  assert.strictEqual(cardEls[streamerIds[5]].parentNode.hidden, false);
+  assert.strictEqual(cardEls[streamerIds[4]].parentNode.hidden, true);
+
+  searchInput.value = "zzz-no-match";
+  searchInput.dispatch("input");
+  flushTimers();
+  assert.strictEqual(noneEl.hidden, false);
+  assert.strictEqual(noneEl.textContent, "没有匹配的主播");
+
+  searchInput.value = "";
+  searchInput.dispatch("input");
+  assert.strictEqual(noneEl.hidden, true);
+  assert.strictEqual(favSection.hidden, false);
+
+  const ev1 = pickButtons[streamerIds[2]].dispatch("click");
+  assert.strictEqual(ev1.prevented, true);
+  assert.strictEqual(ev1.stopped, true);
+  for (let i = 3; i < 9; i++) pickButtons[streamerIds[i]].dispatch("click");
+  assert.strictEqual(pickCount.textContent, "9");
+  pickButtons[streamerIds[9]].dispatch("click");
+  assert.strictEqual(pickCount.textContent, "9");
+  assert.strictEqual(pickHint.hidden, false);
+  assert.strictEqual(pickHint.textContent, "最多选择 9 位主播");
+  assert.strictEqual(JSON.parse(store["evo-esports-custom-ids"]).length, 9);
+
+  pickButtons[streamerIds[2]].dispatch("click");
+  assert.strictEqual(pickCount.textContent, "8");
+  assert.strictEqual(pickButtons[streamerIds[2]].getAttribute("aria-pressed"), "false");
+  assert.strictEqual(cardEls[streamerIds[2]].parentNode.classList.contains("picked"), false);
+  assert.strictEqual(cardEls[streamerIds[3]].parentNode.classList.contains("picked"), true);
+  assert.strictEqual(JSON.parse(store["evo-esports-custom-ids"]).includes(streamerIds[2]), false);
+  assert.strictEqual(pickGo.href.includes(encodeURIComponent(streamerIds[2])), false);
+  pickButtons[streamerIds[2]].dispatch("click");
+  assert.strictEqual(pickCount.textContent, "9");
+  assert.strictEqual(pickButtons[streamerIds[2]].getAttribute("aria-pressed"), "true");
+  assert.strictEqual(cardEls[streamerIds[2]].parentNode.classList.contains("picked"), true);
+
+  stGrid.appendCalls = 0;
+  btnPin.dispatch("click");
+  assert.strictEqual(stGrid.children[0].querySelector(".es-st").dataset.streamer, streamerIds[2]);
+  assert.strictEqual(cardEls[streamerIds[2]].parentNode.classList.contains("picked"), true);
+  stGrid.appendCalls = 0;
+  btnPin.dispatch("click");
+  assert.strictEqual(stGrid.appendCalls, 0);
+
+  pickClear.dispatch("click");
+  assert.strictEqual(pickCount.textContent, "0");
+  assert.strictEqual(pickBar.hidden, true);
+  assert.deepStrictEqual(JSON.parse(store["evo-esports-custom-ids"]), []);
+
+  assert.strictEqual(fetchedUrls.length, 1);
+  assert.strictEqual(fetchedUrls[0].hasSignal, true);
+  assert.strictEqual(fetchedUrls[0].url, "/esports/live-stream");
+  abortCtrl.abort();
+  win.__evoPageCleanup.forEach(fn => fn());
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(readerCancelled, true);
+  assert.strictEqual(win.esRegroup, null);
+  assert.strictEqual(fetchedUrls.some(u => u.url === "/esports/live"), false);
+})().catch((err) => { console.error(err); process.exit(1); });
+''', encoding="utf-8")
+    vm_proc = subprocess.run(["node", str(vm_driver), str(live_js_path), json.dumps(ids)],
+                             capture_output=True, text=True, encoding="utf-8") if live_js_path else None
+    out["Node vm 行为验证搜索过滤 多视角上限 9 与缓存清理 regroup 无冗余重排 PJAX 清理不回退"] = (
+        vm_proc is not None and vm_proc.returncode == 0)
     asked.clear()
 
     def streamer_query(players):

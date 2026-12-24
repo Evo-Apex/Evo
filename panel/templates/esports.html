@@ -157,6 +157,7 @@
     <h2 id="h-es-streamers">主播</h2>
     <span class="es-count" id="es-st-count" role="status" aria-atomic="true">正在看谁在播…</span>
     <span class="es-st-tools">
+      <input type="search" class="es-st-search" id="es-st-search" placeholder="搜索主播、队伍、平台…" aria-label="搜索主播" autocomplete="off" spellcheck="false">
       <button type="button" class="es-st-tool" id="es-st-only-live" aria-pressed="false">只看开播</button>
       <button type="button" class="es-st-tool" id="es-st-pin-live">开播置顶</button>
       <button type="button" class="btn-text es-st-refresh" id="es-st-refresh">刷新</button>
@@ -166,6 +167,7 @@
   <ul class="es-st-grid" id="es-st-grid">
     {% for s in streamers %}
     <li>
+      <button type="button" class="es-st-pick" data-pick="{{ s.id }}" aria-pressed="false" aria-label="选择 {{ s.name }} 加入多视角" title="加入多视角"><span class="es-st-pick-dot" aria-hidden="true"></span></button>
       {# 右边的星星：关注（和卡片这个链接并排，不放在链接里面） #}
       {{ star(s.id, s.name, "es-st-star") }}
       <a class="card es-st" href="{{ s.watch }}" data-streamer="{{ s.id }}" data-name="{{ s.name }}" data-initial="{{ s.initial }}"
@@ -180,6 +182,12 @@
     </li>
     {% endfor %}
   </ul>
+  <div class="card es-pick-bar" id="es-pick-bar" role="region" aria-label="多视角选择栏" hidden>
+    <span class="es-pick-info">已选 <span class="num" id="es-pick-count">0</span> / 9 位</span>
+    <span class="es-pick-hint" id="es-pick-hint" role="status" aria-live="polite" hidden></span>
+    <button type="button" class="btn-text es-pick-clear" id="es-pick-clear">清空</button>
+    <a id="es-pick-go" class="watch-btn es-pick-go" href="/esports/custom/watch">进入多视角</a>
+  </div>
 </section>
 {% endif %}
 
@@ -359,12 +367,17 @@
     }
 
     var grid = document.getElementById("es-st-grid"), favGrid = document.getElementById("es-fav-grid");
+    var favSection = document.getElementById("es-fav"), searchInput = document.getElementById("es-st-search");
     var none = document.getElementById("es-st-none"), count = document.getElementById("es-st-count");
     var btnRefresh = document.getElementById("es-st-refresh"), btnOnly = document.getElementById("es-st-only-live");
     var btnPin = document.getElementById("es-st-pin-live");
+    var pickBar = document.getElementById("es-pick-bar"), pickCount = document.getElementById("es-pick-count");
+    var pickHint = document.getElementById("es-pick-hint"), pickClear = document.getElementById("es-pick-clear");
+    var pickGo = document.getElementById("es-pick-go"), mainRoot = document.querySelector(".es-main");
     var pageSignal = window.__evoPageSignal || null;
-    var activeReader = null, rafId = 0, disposed = false;
-    var cardById = new Map(), cards = [], failedAvatars = new Set();
+    var activeReader = null, rafId = 0, searchTimer = null, pickHintTimer = null, disposed = false;
+    var cardById = new Map(), cards = [], searchTextById = new Map(), failedAvatars = new Set();
+    var MAX_PICK = 9, PICK_KEY = "evo-esports-custom-ids", pickedIds = [];
     function collectCards(list) {
       if (!list) return;
       Array.prototype.forEach.call(list.querySelectorAll(".es-st"), function (c) {
@@ -374,8 +387,16 @@
     }
     collectCards(favGrid);
     collectCards(grid);
+    function buildSearchText(card, liveTitle) {
+      var parts = [card.dataset.name || "", card.dataset.team || "", card.dataset.platform || ""];
+      if (liveTitle) parts.push(liveTitle);
+      return parts.join(" ").toLowerCase();
+    }
+    cards.forEach(function (card) {
+      searchTextById.set(card.dataset.streamer, buildSearchText(card, ""));
+    });
     var known = {}, seenIds = {}, lastEvents = null, lastChecked = null, finished = false, onlyLive = false, activeRun = 0, sawAny = false;
-    var pendingStreamers = Object.create(null), pendingEvents = null, hasPending = false, lastCountKey = "";
+    var pendingStreamers = Object.create(null), pendingEvents = null, hasPending = false, lastCountKey = "", searchTerms = [];
     var extIcon = (function () {
       var ns = "http://www.w3.org/2000/svg";
       var svg = document.createElementNS(ns, "svg");
@@ -413,6 +434,8 @@
           if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
           rafId = 0;
         }
+        clearTimeout(searchTimer); searchTimer = null;
+        clearTimeout(pickHintTimer); pickHintTimer = null;
         if (window.esRegroup === regroup) window.esRegroup = null;
       });
     }
@@ -444,6 +467,7 @@
       var state = card.querySelector("[data-state]"), title = card.querySelector("[data-title]");
       var name = card.dataset.name + (card.dataset.team ? "（" + card.dataset.team + "）" : ""), platform = card.dataset.platform;
       var m = live ? minutes(info.since) : null;
+      searchTextById.set(card.dataset.streamer, buildSearchText(card, live ? (info.title || "") : ""));
       state.classList.remove("es-st-skel");
       card.classList.toggle("live", live);
       card.classList.toggle("off", !live);
@@ -467,18 +491,55 @@
       }
       return live ? "live" : knownState ? "offline" : "error";
     }
+    function parseQuery(raw) {
+      var q = String(raw || "").trim().toLowerCase();
+      return q ? q.split(/\s+/) : [];
+    }
+    function cardMatches(card, isLive) {
+      if (onlyLive && !isLive) return false;
+      if (!searchTerms.length) return true;
+      var hay = searchTextById.get(card.dataset.streamer) || "";
+      for (var i = 0; i < searchTerms.length; i++) {
+        if (hay.indexOf(searchTerms[i]) < 0) return false;
+      }
+      return true;
+    }
     function applyFilter() {
       if (!grid) return;
-      var totalLive = 0;
+      var favVisible = 0, totalVisible = 0;
       cards.forEach(function (card) {
         var info = known[card.dataset.streamer];
         var isLive = !!info && info.state === "live";
-        if (isLive) totalLive++;
+        var show = cardMatches(card, isLive);
         var li = card.parentNode;
-        var hide = onlyLive && !isLive;
+        var hide = !show;
         if (li && li.hidden !== hide) li.hidden = hide;
+        if (show) {
+          totalVisible++;
+          if (favGrid && favGrid.contains(li)) favVisible++;
+        }
       });
-      if (none) none.hidden = !(onlyLive && finished && totalLive === 0);
+      var hasFavs = !!(window.evoFollow && window.evoFollow.state && window.evoFollow.state.ids.length > 0);
+      var filtering = onlyLive || searchTerms.length > 0;
+      if (favGrid) favGrid.hidden = favVisible === 0;
+      if (favSection) favSection.hidden = !hasFavs || (filtering && favVisible === 0);
+      if (none) {
+        if (searchTerms.length > 0 && totalVisible === 0) {
+          none.textContent = "没有匹配的主播";
+          none.hidden = false;
+        } else if (onlyLive && finished && totalVisible === 0) {
+          none.textContent = "现在没有人在播。";
+          none.hidden = false;
+        } else {
+          none.hidden = true;
+        }
+      }
+    }
+    function runSearchNow() {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      searchTerms = parseQuery(searchInput ? searchInput.value : "");
+      applyFilter();
     }
     function updateCount(failed) {
       if (!count) return;
@@ -525,7 +586,6 @@
       var mine = [], rest = [];
       cards.forEach(function (card) { (followed(card) ? mine : rest).push(card); });
       var movedFav = fill(favGrid, mine);
-      favGrid.hidden = mine.length === 0;
       var movedGrid = fill(grid, rest);
       applyFilter();
       if ((movedFav || movedGrid) && focused && (grid.contains(focused) || favGrid.contains(focused)) && focused.offsetParent) focused.focus();
@@ -547,6 +607,58 @@
       }
       byLive(favGrid);
       byLive(grid);
+    }
+    function savePicked() {
+      try { sessionStorage.setItem(PICK_KEY, JSON.stringify(pickedIds)); } catch (_) {}
+    }
+    function loadPicked() {
+      var raw = null;
+      try { raw = JSON.parse(sessionStorage.getItem(PICK_KEY) || "[]"); } catch (_) { raw = []; }
+      if (!Array.isArray(raw)) raw = [];
+      var seen = new Set(), clean = [];
+      raw.forEach(function (id) {
+        if (typeof id !== "string" || !cardById.has(id) || seen.has(id) || clean.length >= MAX_PICK) return;
+        seen.add(id);
+        clean.push(id);
+      });
+      pickedIds = clean;
+      savePicked();
+    }
+    function hidePickHint() {
+      clearTimeout(pickHintTimer);
+      pickHintTimer = null;
+      if (pickHint) { pickHint.hidden = true; pickHint.textContent = ""; }
+    }
+    function showPickHint(text) {
+      if (!pickHint) return;
+      clearTimeout(pickHintTimer);
+      pickHint.textContent = text;
+      pickHint.hidden = false;
+      pickHintTimer = setTimeout(function () {
+        pickHintTimer = null;
+        if (pickHint) { pickHint.hidden = true; pickHint.textContent = ""; }
+      }, 3000);
+    }
+    function syncPickCard(card, on) {
+      if (!card) return;
+      var li = card.parentNode;
+      if (!li) return;
+      li.classList.toggle("picked", on);
+      var btn = li.querySelector(".es-st-pick[data-pick]");
+      if (btn) {
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.setAttribute("aria-label", (on ? "取消选择 " : "选择 ") + card.dataset.name + (on ? "，移出多视角" : " 加入多视角"));
+        btn.title = on ? "移出多视角" : "加入多视角";
+      }
+    }
+    function syncPickBar() {
+      if (pickCount) pickCount.textContent = String(pickedIds.length);
+      if (pickBar) pickBar.hidden = pickedIds.length === 0;
+      if (pickGo) {
+        pickGo.href = pickedIds.length
+          ? "/esports/custom/watch?ids=" + pickedIds.map(encodeURIComponent).join(",")
+          : "/esports/custom/watch";
+      }
     }
     function flushPending() {
       if (rafId) {
@@ -711,6 +823,50 @@
         runFallback(runId);
       });
     }
+    if (searchInput) {
+      searchInput.addEventListener("input", function () {
+        if (!searchInput.value.trim()) { runSearchNow(); return; }
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(runSearchNow, 60);
+      });
+      searchInput.addEventListener("search", runSearchNow);
+    }
+    if (mainRoot && grid) {
+      mainRoot.addEventListener("click", function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest(".es-st-pick[data-pick]") : null;
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var id = btn.dataset.pick;
+        if (!cardById.has(id)) return;
+        var idx = pickedIds.indexOf(id);
+        if (idx >= 0) {
+          pickedIds.splice(idx, 1);
+          hidePickHint();
+          syncPickCard(cardById.get(id), false);
+        } else {
+          if (pickedIds.length >= MAX_PICK) {
+            showPickHint("最多选择 9 位主播");
+            return;
+          }
+          pickedIds.push(id);
+          hidePickHint();
+          syncPickCard(cardById.get(id), true);
+        }
+        savePicked();
+        syncPickBar();
+      });
+    }
+    if (pickClear) {
+      pickClear.addEventListener("click", function () {
+        var prevIds = pickedIds.slice();
+        pickedIds = [];
+        hidePickHint();
+        prevIds.forEach(function (id) { syncPickCard(cardById.get(id), false); });
+        savePicked();
+        syncPickBar();
+      });
+    }
     if (btnRefresh) btnRefresh.addEventListener("click", function () {
       lastCountKey = "";
       if (count) count.textContent = "正在看谁在播…";
@@ -723,6 +879,11 @@
     });
     if (btnPin) btnPin.addEventListener("click", pinLiveTop);
     window.esRegroup = regroup;
+    if (grid) {
+      loadPicked();
+      pickedIds.forEach(function (id) { syncPickCard(cardById.get(id), true); });
+      syncPickBar();
+    }
     regroup();
     if (window.esFavRender) window.esFavRender();
     ask(false);
