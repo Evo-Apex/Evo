@@ -21,12 +21,15 @@
 import html
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from flask import render_template
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 from _bootstrap import panel_css
@@ -665,6 +668,831 @@ def main():
         and watch_html.count("new TextDecoder()") == 1
         and "enableWorker: false" in watch_html
         and "liveBufferLatencyChasing: false" in watch_html)
+
+    # 自定义备选多视角模板渲染与转义校验
+    custom_members = [
+        {"id": "douyu-901", "name": "<b>主播甲</b>", "team": "<script>team</script>", "platform": "douyu",
+         "platform_name": "斗鱼", "room": "901", "initial": "主", "off": False, "main": False,
+         "url": "https://www.douyu.com/901", "play": "/esports/play/douyu-901",
+         "danmaku": "/esports/danmaku/douyu-901", "embed": None},
+        {"id": "bilibili-903", "name": "主播乙", "team": "乙队", "platform": "bilibili",
+         "platform_name": "B站", "room": "903", "initial": "乙", "off": False, "main": False,
+         "url": "https://live.bilibili.com/903", "play": "/esports/play/bilibili-903",
+         "danmaku": "/esports/danmaku/bilibili-903",
+         "embed": "https://www.bilibili.com/blackboard/live/live-activity-player.html?cid=903&quality=1"},
+    ]
+    custom_seed = {
+        "douyu-901": {"state": "live", "loop": False, "title": "测试标题", "since": 1794900000, "avatar": "",
+                      "unreachable": False}
+    }
+    custom_page_data = {
+        "solo": True, "custom": True, "noun": "主播", "players": custom_members,
+        "custom_ids": ["douyu-901", "bilibili-903"], "custom_status_base": "/esports/custom/status",
+        "esports_url": "/esports", "selected": "douyu-901", "status_seed": custom_seed,
+        "status_url": "/esports/custom/status?ids=douyu-901,bilibili-903", "game_url": "/esports/game",
+        "failed_url": "/esports/failed/", "mpegts_url": "/static/vendor/mpegts.js",
+        "platforms": {"douyu": True, "huya": True, "bilibili": True, "douyin": True, "twitch": True},
+        "accounts": {}, "login": {}, "token": panel_app.app.config["TOKEN"], "follow": {"ids": []},
+    }
+    with panel_app.app.test_request_context("/esports/custom?ids=douyu-901,bilibili-903&p=douyu-901"):
+        custom_html = render_template(
+            "esports_watch.html", solo=True, custom=True, noun="主播", teams=[],
+            team_count=len(custom_members), total=len(custom_members), selected="douyu-901",
+            event={"name": "自选多视角", "stage": f"{len(custom_members)} 位", "state": None, "mark": None},
+            members=custom_members, rec=None, page_data=custom_page_data,
+        )
+    out["自选多视角纯备选侧栏渲染与 HTML 转义"] = (
+        "watch-suggest" not in custom_html
+        and 'id="watch-fav"' not in custom_html
+        and 'data-filter="live"' not in custom_html
+        and 'id="watch-mates"' not in custom_html
+        and 'class="watch-row-rm"' in custom_html
+        and 'id="watch-menu"' in custom_html
+        and "自选主播" in custom_html
+        and "右键可移出" in custom_html
+        and "<b>主播甲</b>" not in custom_html
+        and "<script>team</script>" not in custom_html
+        and "&lt;b&gt;主播甲&lt;/b&gt;" in custom_html
+        and "&lt;script&gt;team&lt;/script&gt;" in custom_html
+        and 'id="watch-stage"' in custom_html
+        and 'class="watch-custom-empty"' in custom_html
+    )
+
+    watch_css = (root / "panel" / "static" / "style_watch.css").read_text(encoding="utf-8")
+    dm_item_rule = re.search(r"\.watch-danmaku-item\s*\{[^}]*\}", watch_css)
+    out["看直播样式移除弹幕 will-change 且无重渲染属性并包含右键菜单样式"] = (
+        dm_item_rule is not None
+        and "will-change" not in dm_item_rule.group(0)
+        and "content-visibility" not in watch_css
+        and "backdrop-filter" not in watch_css
+        and ".watch-menu" in watch_css
+        and ".watch-row-rm" in watch_css
+        and "html:has(.watch-wrap) .side-holiday-lights span { animation: none; }" in watch_css
+    )
+
+    # 非 JSON 脚本语法检查与 Node VM 行为验证
+    node_bin = shutil.which("node")
+    script_blocks = [
+        body for attrs, body in re.findall(r"<script([^>]*)>(.*?)</script>", custom_html, re.S)
+        if "application/json" not in attrs and body.strip()
+    ]
+    syntax_ok = bool(node_bin) and len(script_blocks) >= 2
+    if syntax_ok:
+        for idx, code in enumerate(script_blocks):
+            tmp_js = Path(folder) / f"watch_check_{idx}.js"
+            tmp_js.write_text(code, encoding="utf-8")
+            res = subprocess.run([node_bin, "--check", str(tmp_js)], capture_output=True, text=True, timeout=10)
+            syntax_ok = syntax_ok and res.returncode == 0
+    out["看直播页内联脚本通过 node --check"] = syntax_ok
+
+    # 提取主内联脚本并在轻量 DOM 桩下验证核心交互
+    main_js = next((b for b in script_blocks if 'getElementById("watch-data")' in b), "")
+    vm_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const scriptCode = fs.readFileSync(process.argv[2], "utf8");
+
+function runScenario(opts) {
+  const fetchCalls = [];
+  const replaceCalls = [];
+  const sessionMap = {};
+  const localMap = {};
+  const clearedTimers = [];
+  const createdTimers = [];
+  const createdImgs = [];
+  const listeners = { docCapture: {}, doc: {}, win: {} };
+  let fakeNow = 1000000;
+  let sortCalls = 0;
+
+  function makeClassList(el) {
+    const set = new Set();
+    return {
+      add: (...cs) => cs.forEach((c) => c && set.add(c)),
+      remove: (...cs) => cs.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : !!force;
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+      toString: () => Array.from(set).join(" "),
+      _set: set,
+    };
+  }
+
+  function makeEl(tag, id) {
+    const el = {
+      tagName: String(tag || "DIV").toUpperCase(),
+      id: id || "",
+      className: "",
+      _text: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      value: "",
+      href: "",
+      title: "",
+      src: "",
+      dataset: {},
+      style: {},
+      attrs: {},
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      listeners: {},
+      clientWidth: 800,
+      clientHeight: 450,
+      offsetWidth: 100,
+      offsetHeight: 36,
+      addEventListener(type, fn) {
+        (this.listeners[type] = this.listeners[type] || []).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!this.listeners[type]) return;
+        this.listeners[type] = this.listeners[type].filter((f) => f !== fn);
+      },
+      dispatch(type, evt) {
+        const e = Object.assign({
+          type, target: this, stopped: false,
+          preventDefault() {},
+          stopPropagation() { this.stopped = true; },
+          stopImmediatePropagation() { this.stopped = true; },
+        }, evt || {});
+        let cur = this;
+        while (cur && !e.stopped) {
+          (cur.listeners && cur.listeners[type] || []).forEach((fn) => {
+            if (!e.stopped) fn.call(cur, e);
+          });
+          cur = cur.parentNode;
+        }
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+        if (k === "id") this.id = String(v);
+        if (k === "data-row") this.dataset.row = String(v);
+        if (k === "data-player") this.dataset.player = String(v);
+        if (k === "data-remove") this.dataset.remove = String(v);
+        if (k === "data-layout") this.dataset.layout = String(v);
+        if (k === "data-grid") this.dataset.grid = String(v);
+      },
+      getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+      append(...nodes) {
+        nodes.forEach((n) => {
+          if (n && typeof n === "object") {
+            if (n.tagName === "FRAGMENT") {
+              n.children.slice().forEach((c) => this.appendChild(c));
+              n.children = [];
+            } else this.appendChild(n);
+          } else {
+            this._text += String(n);
+          }
+        });
+      },
+      appendChild(n) {
+        if (n.parentNode) n.parentNode.children = n.parentNode.children.filter((c) => c !== n);
+        n.parentNode = this;
+        this.children.push(n);
+        return n;
+      },
+      insertBefore(n, ref) {
+        if (n.parentNode) n.parentNode.children = n.parentNode.children.filter((c) => c !== n);
+        n.parentNode = this;
+        const i = ref ? this.children.indexOf(ref) : -1;
+        if (i >= 0) this.children.splice(i, 0, n); else this.children.push(n);
+        return n;
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        this._text = "";
+        this.append(...nodes);
+      },
+      remove() {
+        if (this.parentNode) {
+          this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+          this.parentNode = null;
+        }
+        this.isConnected = false;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === ".watch-p-row" && cur.classList.contains("watch-p-row")) return cur;
+          if (sel === ".watch-row-rm" && cur.classList.contains("watch-row-rm")) return cur;
+          if (sel === "details" && cur.tagName === "DETAILS") return cur;
+          if (sel === ".watch-controls" && cur.classList.contains("watch-controls")) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      getBoundingClientRect() { return { left: 20, top: 40, bottom: 80, right: 220, width: 200, height: 40 }; },
+      focus() { doc.activeElement = this; },
+      matches() { return false; },
+      pause() {},
+      load() {},
+      play() { return Promise.resolve(); },
+      currentTime: 0,
+      get childElementCount() { return this.children.length; },
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (node, directOnly) => {
+          node.children.forEach((c) => {
+            if (matchSel(c, sel, node)) res.push(c);
+            if (!directOnly) walk(c, false);
+          });
+        };
+        if (sel.startsWith(":scope > ")) walk(this, true);
+        else walk(this, false);
+        return res;
+      },
+    };
+    el.classList = makeClassList(el);
+    Object.defineProperty(el, "className", {
+      get: () => el.classList.toString(),
+      set: (v) => {
+        el.classList._set.clear();
+        String(v || "").split(/\s+/).filter(Boolean).forEach((c) => el.classList._set.add(c));
+      },
+    });
+    return el;
+  }
+
+  function matchSel(el, sel, root) {
+    if (sel.startsWith(":scope > ")) return el.parentNode === root && matchSel(el, sel.slice(9), root);
+    if (sel === ".watch-team-box") return el.classList.contains("watch-team-box");
+    if (sel === ".watch-p") return el.classList.contains("watch-p");
+    if (sel === ".watch-p-row") return el.classList.contains("watch-p-row");
+    if (sel === ".watch-row-rm") return el.classList.contains("watch-row-rm");
+    if (sel === ".watch-players") return el.classList.contains("watch-players");
+    if (sel === ".watch-custom-back") return el.classList.contains("watch-custom-back");
+    if (sel === ".watch-cell") return el.classList.contains("watch-cell");
+    if (sel === ".watch-cell-btn") return el.classList.contains("watch-cell-btn");
+    if (sel === ".watch-player") return el.classList.contains("watch-player");
+    if (sel === ".watch-video") return el.classList.contains("watch-video");
+    if (sel === "button") return el.tagName === "BUTTON";
+    if (sel === ".watch-msg-title") return el.classList.contains("watch-msg-title");
+    if (sel === "iframe") return el.tagName === "IFRAME";
+    if (sel === "[data-avatar]") return el.hasAttribute("data-avatar");
+    if (sel === "[data-time]") return el.hasAttribute("data-time");
+    if (sel === "[data-act=\"remove\"]") return el.getAttribute("data-act") === "remove";
+    if (sel === "[data-layout]") return el.hasAttribute("data-layout");
+    if (sel === "[data-filter]") return el.hasAttribute("data-filter");
+    if (sel === "[data-main-more]") return el.hasAttribute("data-main-more");
+    if (sel === ".watch-team-logo img") return el.tagName === "IMG" && el.parentNode && el.parentNode.classList.contains("watch-team-logo");
+    if (sel === "#watch-list .watch-p") return el.classList.contains("watch-p");
+    if (sel === "#watch-list .watch-p-row") return el.classList.contains("watch-p-row");
+    if (sel.startsWith('#watch-list .watch-p-row[data-row="')) {
+      const m = sel.match(/data-row="([^"]+)"/);
+      return !!m && el.classList.contains("watch-p-row") && el.dataset.row === m[1].replace(/\\/g, "");
+    }
+    if (sel.startsWith('.watch-p[data-player="')) {
+      const m = sel.match(/data-player="([^"]+)"/);
+      return !!m && el.classList.contains("watch-p") && el.dataset.player === m[1].replace(/\\/g, "");
+    }
+    if (sel === "#watch-list > details[data-team]:not([data-main])") return false;
+    return false;
+  }
+
+  const byIdEl = {};
+  function reg(tag, id, cls) {
+    const e = makeEl(tag, id);
+    if (cls) e.className = cls;
+    if (id) byIdEl[id] = e;
+    return e;
+  }
+
+  const rootWatch = reg("div", "watch", "watch");
+  const stageBox = makeEl("div");
+  stageBox.className = "watch-stage-box n1";
+  const screen = reg("div", "watch-screen", "watch-screen");
+  stageBox.appendChild(screen);
+  rootWatch.appendChild(stageBox);
+  reg("span", "watch-stage", "watch-stage");
+  reg("div", "watch-info", "watch-info");
+  reg("span", "watch-avatar", "es-avatar watch-avatar");
+  reg("span", "watch-name", "watch-name");
+  reg("span", "watch-team", "watch-team");
+  reg("span", "watch-live-title", "watch-live-title");
+  reg("span", "watch-room-dot", "es-dot");
+  reg("span", "watch-room-text");
+  reg("a", "watch-danmu");
+  reg("a", "watch-gift");
+  reg("a", "watch-go");
+  reg("span", "watch-go-text");
+  reg("button", "watch-follow");
+  reg("button", "watch-login");
+  reg("div", "watch-wall-row");
+  reg("button", "watch-wall-full");
+  reg("div", "watch-edge");
+  const side = reg("aside", "watch-side", "watch-side");
+  reg("span", "watch-count", "watch-count");
+  reg("p", "watch-unreachable", "watch-offline-note");
+  const listWrap = reg("div", "watch-list", "watch-list");
+  side.appendChild(listWrap);
+  const soloBox = makeEl("div");
+  soloBox.className = "watch-team-box watch-solo";
+  soloBox.setAttribute("data-solo", "");
+  const playersBox = makeEl("div");
+  playersBox.className = "watch-players";
+  const origAppendChild = playersBox.appendChild.bind(playersBox);
+  playersBox.appendChild = function (n) {
+    sortCalls++;
+    return origAppendChild(n);
+  };
+  opts.pageData.players.forEach((p) => {
+    const row = makeEl("div");
+    row.className = "watch-p-row";
+    row.setAttribute("data-row", p.id);
+    const btn = makeEl("button");
+    btn.className = "watch-p";
+    btn.setAttribute("data-player", p.id);
+    const av = makeEl("span");
+    av.className = "es-avatar";
+    av.setAttribute("data-avatar", "");
+    av.textContent = p.initial;
+    const tm = makeEl("span");
+    tm.className = "watch-p-time num";
+    tm.setAttribute("data-time", "");
+    tm.textContent = "…";
+    btn.append(av, tm);
+    const rm = makeEl("button");
+    rm.className = "watch-row-rm";
+    rm.setAttribute("data-remove", p.id);
+    row.append(btn, rm);
+    origAppendChild(row);
+  });
+  soloBox.appendChild(playersBox);
+  listWrap.appendChild(soloBox);
+  const emptyBox = reg("div", "watch-custom-empty", "watch-custom-empty");
+  emptyBox.hidden = opts.pageData.players.length > 0;
+  const backLink = makeEl("a");
+  backLink.className = "btn watch-custom-back";
+  backLink.textContent = "返回电竞页";
+  emptyBox.appendChild(backLink);
+  listWrap.appendChild(emptyBox);
+  reg("p", "watch-none", "watch-empty");
+  const menuEl = reg("div", "watch-menu", "watch-menu");
+  menuEl.hidden = true;
+  const menuBtn = makeEl("button");
+  menuBtn.className = "watch-menu-item";
+  menuBtn.setAttribute("data-act", "remove");
+  menuEl.appendChild(menuBtn);
+  rootWatch.appendChild(menuEl);
+  rootWatch.appendChild(side);
+  const sideToggle = reg("button", "watch-side-toggle");
+  sideToggle.dataset.name = "主播栏";
+  reg("div", "watch-failed");
+  reg("span", "watch-failed-text");
+  reg("button", "watch-failed-retry");
+  reg("div", "watch-embed-login");
+  reg("span", "watch-embed-login-text");
+  reg("button", "watch-embed-login-go");
+  reg("button", "watch-embed-login-close");
+  reg("div", "watch-apex");
+  reg("button", "watch-apex-keep");
+  reg("button", "watch-apex-close");
+  reg("dialog", "login-dialog");
+  reg("button", "login-close");
+  reg("button", "login-refresh");
+  reg("button", "login-logout");
+  reg("h2", "h-login");
+  reg("p", "login-status");
+  reg("p", "login-note");
+  reg("div", "login-qr-box");
+  reg("img", "login-qr");
+  const dataNode = reg("script", "watch-data");
+  dataNode.textContent = JSON.stringify(opts.pageData);
+
+  const layoutBtns = [
+    ["1", ""],
+    ["2", ""],
+  ].map(([l, g]) => {
+    const b = makeEl("button");
+    b.setAttribute("data-layout", l);
+    if (g) b.setAttribute("data-grid", g);
+    return b;
+  });
+
+  const headEl = makeEl("head");
+  const origHeadAppend = headEl.appendChild.bind(headEl);
+  headEl.appendChild = function (n) {
+    origHeadAppend(n);
+    if (opts.onScriptAppend && n.tagName === "SCRIPT") opts.onScriptAppend(n);
+    return n;
+  };
+  const doc = {
+    head: headEl,
+    visibilityState: "visible",
+    activeElement: null,
+    fullscreenElement: null,
+    getElementById: (id) => byIdEl[id] || null,
+    createElement: (tag) => {
+      const e = makeEl(tag);
+      if (String(tag).toLowerCase() === "img") createdImgs.push(e);
+      return e;
+    },
+    createElementNS: (_ns, tag) => makeEl(tag),
+    createDocumentFragment: () => makeEl("FRAGMENT"),
+    querySelector: (sel) => {
+      if (sel === ".watch-stage-box") return stageBox;
+      return listWrap.querySelector(sel) || rootWatch.querySelector(sel);
+    },
+    querySelectorAll: (sel) => {
+      if (sel === "[data-layout]") return layoutBtns;
+      if (sel === ".watch-team-box") return [soloBox];
+      if (sel === ".watch-p") return listWrap.querySelectorAll(".watch-p");
+      if (sel === "#watch-list .watch-p") return listWrap.querySelectorAll(".watch-p");
+      if (sel === "#watch-list .watch-p-row") return listWrap.querySelectorAll(".watch-p-row");
+      if (sel === "#watch-list > details[data-team]:not([data-main])") return [];
+      return [];
+    },
+    addEventListener: (t, fn, capture) => {
+      const bucket = capture ? listeners.docCapture : listeners.doc;
+      (bucket[t] = bucket[t] || []).push(fn);
+    },
+    removeEventListener: (t, fn) => {
+      if (listeners.doc[t]) listeners.doc[t] = listeners.doc[t].filter((f) => f !== fn);
+      if (listeners.docCapture[t]) listeners.docCapture[t] = listeners.docCapture[t].filter((f) => f !== fn);
+    },
+  };
+  function dispatchDoc(type, evt) {
+    let immStopped = false;
+    const e = Object.assign({
+      type,
+      target: doc,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() { immStopped = true; },
+    }, evt || {});
+    (listeners.docCapture[type] || []).forEach((fn) => {
+      if (!immStopped) fn.call(doc, e);
+    });
+    (listeners.doc[type] || []).forEach((fn) => {
+      if (!immStopped) fn.call(doc, e);
+    });
+    return { immStopped };
+  }
+
+  let timerSeq = 1;
+  const pendingFetches = [];
+  const origDate = Date;
+  function FakeDate() { return new origDate(fakeNow); }
+  FakeDate.now = () => fakeNow;
+  const win = {
+    document: doc,
+    Date: FakeDate,
+    location: { pathname: opts.pathname || "/esports/custom" },
+    history: { replaceState: (_s, _t, u) => replaceCalls.push(u) },
+    sessionStorage: {
+      getItem: (k) => (k in sessionMap ? sessionMap[k] : null),
+      setItem: (k, v) => { sessionMap[k] = String(v); },
+    },
+    localStorage: {
+      getItem: (k) => (k in localMap ? localMap[k] : null),
+      setItem: (k, v) => { localMap[k] = String(v); },
+    },
+    CSS: { escape: (s) => String(s) },
+    ResizeObserver: undefined,
+    Intl: undefined,
+    evoFollow: {
+      state: { ids: [] },
+      paint() {},
+      paintAll() {},
+      onChange() {},
+      onFail() {},
+    },
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame: () => {},
+    performance: { now: () => 1000 },
+    addEventListener: (t, fn) => { (listeners.win[t] = listeners.win[t] || []).push(fn); },
+    setTimeout: (fn, ms) => {
+      const id = timerSeq++;
+      createdTimers.push({ id, ms, fn });
+      return id;
+    },
+    clearTimeout: (id) => { if (id) clearedTimers.push(id); },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    fetch: (url) => {
+      fetchCalls.push(url);
+      if (opts.onFetch) {
+        const mockResp = opts.onFetch(url);
+        if (mockResp) return Promise.resolve(mockResp);
+      }
+      return new Promise((resolve) => pendingFetches.push({ url, resolve }));
+    },
+    URLSearchParams,
+    innerWidth: 1280,
+    innerHeight: 720,
+  };
+  win.window = win;
+  const ctx = vm.createContext(win);
+  vm.runInContext(scriptCode, ctx);
+
+  return {
+    doc, win, side, menuEl, menuBtn, rootWatch, byIdEl, screen, listWrap, layoutBtns,
+    fetchCalls, replaceCalls, sessionMap, createdTimers, clearedTimers, createdImgs, pendingFetches,
+    dispatchDoc,
+    advanceNow: (ms) => { fakeNow += ms; },
+    getSortCalls: () => sortCalls,
+    resetSortCalls: () => { sortCalls = 0; },
+    flushFetch: (idx, payload) => pendingFetches[idx].resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) }),
+    waitTicks: () => new Promise((r) => setTimeout(r, 15)),
+  };
+}
+
+(async () => {
+  const mkPlayer = (id, name, plat) => ({
+    id, name, team: "测试队", platform: plat, platform_name: plat === "bilibili" ? "B站" : "斗鱼",
+    room: id.split("-")[1], initial: name[0], off: false, main: false,
+    url: plat === "bilibili" ? "https://live.bilibili.com/903" : "https://www.douyu.com/901",
+    play: "/esports/play/" + id, danmaku: "/esports/danmaku/" + id,
+    embed: plat === "bilibili" ? "https://www.bilibili.com/blackboard/live/live-activity-player.html?cid=903&quality=1" : null,
+  });
+
+  // 场景 1: 已命中 status_seed 的 B站主播首屏立即播放，不显示加载文案
+  const s1 = runScenario({
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["bilibili-903", "douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "bilibili-903",
+      status_seed: { "bilibili-903": { state: "live", loop: false, title: "开播了", since: 1794900000, avatar: "https://example.com/a.jpg", unreachable: false } },
+      status_url: "/esports/custom/status?ids=bilibili-903,douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: { bilibili: { start: "/s", poll: "/p", logout: "/l", state: "/st" } }, token: "tok", follow: { ids: [] },
+    },
+  });
+  const seededImmediate = s1.screen.querySelectorAll("iframe").length === 1
+    && s1.screen.textContent.indexOf("正在看谁在播…") < 0
+    && s1.createdImgs.length >= 1
+    && s1.createdImgs.every((img) => img.loading === "lazy" && img.decoding === "async")
+    && s1.sessionMap["evo-esports-custom-ids"] === '["bilibili-903","douyu-901"]';
+
+  // 切换布局和选中不触发全量 sortRows 且保留 ids 参数
+  s1.resetSortCalls();
+  s1.layoutBtns[1].dispatch("click");
+  s1.listWrap.querySelectorAll(".watch-p")[1].dispatch("click");
+  const activeOnlyOk = s1.getSortCalls() === 0
+    && s1.replaceCalls[s1.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901&p=douyu-901";
+  // 切换回单屏验证 syncUrl 保留 ids 和 p
+  s1.layoutBtns[0].dispatch("click");
+  const layoutBackUrlOk = s1.replaceCalls[s1.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901&p=douyu-901";
+  const layoutUrlOk = s1.replaceCalls.length >= 2;
+
+  // 场景 2: 未命中 status_seed 的选中主播首屏仍显示正在看谁在播直到 refresh 完成
+  const s2 = runScenario({
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["bilibili-903", "douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "douyu-901",
+      status_seed: { "bilibili-903": { state: "live", loop: false, title: "乙", since: 1794900000, avatar: "", unreachable: false } },
+      status_url: "/esports/custom/status?ids=bilibili-903,douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  const unseededWaits = s2.screen.textContent.indexOf("正在看谁在播…") >= 0
+    && s2.byIdEl["watch-live-title"].textContent === "…";
+  s2.flushFetch(0, {
+    players: {
+      "bilibili-903": { state: "live", loop: false, title: "乙", since: 1794900000, avatar: "", unreachable: false },
+      "douyu-901": { state: "live", loop: false, title: "甲开播", since: 1794900000, avatar: "", unreachable: false },
+    },
+    platforms: { douyu: true, bilibili: true },
+  });
+  await s2.waitTicks();
+  const unseededHydrated = s2.byIdEl["watch-live-title"].textContent === "甲开播";
+
+  // 场景 3: removeCustom 清空播放格并更新 session 与 URL 与人数 全空后停止轮询且忽略在途旧回包
+  const playingIframe = s1.screen.querySelectorAll("iframe")[0];
+  const rmBtn1 = s1.listWrap.querySelectorAll(".watch-p-row")[0].querySelector(".watch-row-rm");
+  rmBtn1.dispatch("click");
+  const afterOneRm = s1.sessionMap["evo-esports-custom-ids"] === '["douyu-901"]'
+    && s1.byIdEl["watch-stage"].textContent === "1 位"
+    && s1.listWrap.querySelectorAll(".watch-p-row").length === 1
+    && s1.replaceCalls[s1.replaceCalls.length - 1] === "?ids=douyu-901&p=douyu-901"
+    && (!playingIframe || playingIframe.src === "about:blank");
+  const rmBtn2 = s1.listWrap.querySelectorAll(".watch-p-row")[0].querySelector(".watch-row-rm");
+  rmBtn2.dispatch("click");
+  const fetchCountAfterEmpty = s1.fetchCalls.length;
+  // 模拟移空前发出的在途 refresh 晚到回包 不得恢复已移出主播
+  s1.flushFetch(0, {
+    players: {
+      "bilibili-903": { state: "live", loop: false, title: "旧", since: 1794900000, avatar: "", unreachable: false },
+      "douyu-901": { state: "live", loop: false, title: "旧", since: 1794900000, avatar: "", unreachable: false },
+    },
+    platforms: { douyu: true, bilibili: true },
+  });
+  await s1.waitTicks();
+  const afterAllRm = s1.sessionMap["evo-esports-custom-ids"] === "[]"
+    && s1.byIdEl["watch-stage"].textContent === "0 位"
+    && s1.byIdEl["watch-custom-empty"].hidden === false
+    && s1.replaceCalls[s1.replaceCalls.length - 1] === "/esports/custom"
+    && s1.screen.textContent.indexOf("备选列表已清空") >= 0
+    && s1.screen.textContent.indexOf("返回电竞页") >= 0
+    && s1.fetchCalls.length === fetchCountAfterEmpty;
+
+  // 场景 4: 移除正在播放的主播时单次 syncUrl 且更新 status_url 且清空格并支持 focusCell 与 clearCell
+  const s3 = runScenario({
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["bilibili-903", "douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "bilibili-903",
+      status_seed: { "bilibili-903": { state: "live", loop: false, title: "直播中", since: 1794900000, avatar: "", unreachable: false } },
+      status_url: "/esports/custom/status?ids=bilibili-903,douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: { bilibili: { start: "/s", poll: "/p", logout: "/l", state: "/st" } }, token: "tok", follow: { ids: [] },
+    },
+  });
+  s3.flushFetch(0, {
+    players: {
+      "bilibili-903": { state: "live", loop: false, title: "乙", since: 1794900000, avatar: "", unreachable: false },
+      "douyu-901": { state: "live", loop: false, title: "甲", since: 1794900000, avatar: "", unreachable: false },
+    },
+    platforms: { douyu: true, bilibili: true },
+  });
+  await s3.waitTicks();
+  // 双屏模式下测试 focusCell 与 clearCell 保留 ids 参数
+  s3.layoutBtns[1].dispatch("click");
+  s3.replaceCalls.length = 0;
+  const s3Cells = s3.screen.querySelectorAll(".watch-cell");
+  s3Cells[1].dispatch("click");
+  const focusCellUrlOk = s3.replaceCalls[s3.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901";
+  s3Cells[0].dispatch("click");
+  const clearCloseBtn = s3Cells[0].querySelectorAll(".watch-cell-btn")[1];
+  clearCloseBtn.dispatch("click");
+  const clearCellUrlOk = s3.replaceCalls[s3.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901";
+  // 恢复选中并测试移除正在播放的主播仅触发 1 次 replaceState 且更新 status_url
+  s3.listWrap.querySelectorAll(".watch-p")[0].dispatch("click");
+  const s3Iframe = s3.screen.querySelectorAll("iframe")[0];
+  s3.replaceCalls.length = 0;
+  s3.listWrap.querySelectorAll(".watch-p-row")[0].querySelector(".watch-row-rm").dispatch("click");
+  const s3SingleReplace = s3.replaceCalls.length === 1;
+  s3.advanceNow(61000);
+  s3.dispatchDoc("visibilitychange");
+  const statusUrlUpdated = s3.fetchCalls[s3.fetchCalls.length - 1] === "/esports/custom/status?ids=douyu-901";
+  const removePlayingOk = !!s3Iframe
+    && s3Iframe.src === "about:blank"
+    && s3SingleReplace
+    && s3.replaceCalls[0] === "?ids=douyu-901"
+    && s3.sessionMap["evo-esports-custom-ids"] === '["douyu-901"]'
+    && statusUrlUpdated
+    && focusCellUrlOk
+    && clearCellUrlOk;
+
+  // 场景 5: 全屏键盘右键菜单焦点保持与 Escape 捕获阶段拦截与回车移出后焦点顺延
+  const s4 = runScenario({
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["bilibili-903", "douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "bilibili-903",
+      status_seed: {
+        "bilibili-903": { state: "live", loop: false, title: "乙", since: 1794900000, avatar: "", unreachable: false },
+        "douyu-901": { state: "live", loop: false, title: "甲", since: 1794900000, avatar: "", unreachable: false },
+      },
+      status_url: "/esports/custom/status?ids=bilibili-903,douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: { bilibili: { start: "/s", poll: "/p", logout: "/l", state: "/st" } }, token: "tok", follow: { ids: [] },
+    },
+  });
+  let bubbleEscHit = false;
+  s4.doc.addEventListener("keydown", (e) => { if (e.key === "Escape") bubbleEscHit = true; });
+  s4.doc.fullscreenElement = s4.rootWatch;
+  s4.side.classList.add("open");
+  const s4FirstBtn = s4.listWrap.querySelectorAll(".watch-p")[0];
+  s4FirstBtn.focus();
+  s4FirstBtn.dispatch("keydown", { key: "F10", shiftKey: true });
+  const menuOpened = s4.menuEl.hidden === false && s4.doc.activeElement === s4.menuBtn;
+  s4.side.dispatch("focusout", { relatedTarget: s4.menuBtn });
+  const fullscreenSideStayedOpen = s4.side.classList.contains("open") && s4.menuEl.hidden === false;
+  const escRes = s4.dispatchDoc("keydown", { key: "Escape" });
+  const escClosedAndRestored = s4.menuEl.hidden === true
+    && s4.doc.activeElement === s4FirstBtn
+    && escRes.immStopped === true
+    && bubbleEscHit === false;
+  s4FirstBtn.dispatch("keydown", { key: "F10", shiftKey: true });
+  s4.menuBtn.dispatch("click");
+  const nextRowBtn = s4.listWrap.querySelectorAll(".watch-p")[0];
+  const menuRemoveFocusMoved = s4.listWrap.querySelectorAll(".watch-p-row").length === 1
+    && s4.doc.activeElement === nextRowBtn;
+
+  // 场景 6: 非自选模式 syncUrl 维持原格式 ?p= 与 location.pathname
+  const sNormal = runScenario({
+    pathname: "/esports/live/watch",
+    pageData: {
+      solo: true, custom: false, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      selected: "bilibili-903",
+      status_seed: { "bilibili-903": { state: "live", loop: false, title: "乙", since: 1794900000, avatar: "", unreachable: false } },
+      status_url: "/esports/live/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: { bilibili: { start: "/s", poll: "/p", logout: "/l", state: "/st" } }, token: "tok", follow: { ids: [] },
+    },
+  });
+  sNormal.listWrap.querySelectorAll(".watch-p")[0].dispatch("click");
+  const normalSelectUrlOk = sNormal.replaceCalls[sNormal.replaceCalls.length - 1] === "?p=bilibili-903";
+  sNormal.layoutBtns[1].dispatch("click");
+  const nCells = sNormal.screen.querySelectorAll(".watch-cell");
+  nCells[0].querySelectorAll(".watch-cell-btn")[1].dispatch("click");
+  const normalClearUrlOk = sNormal.replaceCalls[sNormal.replaceCalls.length - 1] === "/esports/live/watch";
+
+  // 场景 7: showBar 250ms 节流与 stallTimer 在 removeCustom 时被 clearTimeout 清理
+  const sTimer = runScenario({
+    onScriptAppend: (scriptEl) => {
+      if (scriptEl.onload) scriptEl.onload();
+    },
+    onFetch: (url) => {
+      if (url.indexOf("/esports/play/douyu-901") === 0) {
+        return {
+          ok: true, status: 200,
+          json: () => Promise.resolve({
+            ok: true, kind: "flv", stream: "http://127.0.0.1/s", applied: "0", logged: false,
+            qualities: [{ id: "0", name: "原画" }, { id: "1", name: "蓝光" }],
+          }),
+        };
+      }
+      return null;
+    },
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "douyu-901",
+      status_seed: { "douyu-901": { state: "live", loop: false, title: "甲", since: 1794900000, avatar: "", unreachable: false } },
+      status_url: "/esports/custom/status?ids=douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  sTimer.win.mpegts = {
+    Events: { ERROR: "error", LOADING_COMPLETE: "complete" },
+    getFeatureList: () => ({ mseLivePlayback: true }),
+    createPlayer: () => ({ on() {}, attachMediaElement() {}, load() {}, pause() {}, unload() {}, detachMediaElement() {}, destroy() {} }),
+  };
+  await sTimer.waitTicks();
+  const pBox = sTimer.screen.querySelector(".watch-player");
+  const pVideo = sTimer.screen.querySelector(".watch-video");
+  pBox.dispatch("mousemove");
+  const tCountBefore = sTimer.createdTimers.length;
+  sTimer.advanceNow(50);
+  pBox.dispatch("mousemove");
+  const throttleSkipped = sTimer.createdTimers.length === tCountBefore;
+  sTimer.advanceNow(300);
+  pBox.dispatch("mousemove");
+  const throttleAllowed = sTimer.createdTimers.length === tCountBefore + 1;
+  pVideo.currentTime = 10;
+  pVideo.dispatch("waiting");
+  sTimer.advanceNow(1000);
+  pVideo.dispatch("waiting");
+  sTimer.advanceNow(1000);
+  pVideo.dispatch("waiting");
+  const stallTimerEntry = sTimer.createdTimers.filter((t) => t.ms === 10000).pop();
+  sTimer.listWrap.querySelectorAll(".watch-p-row")[0].querySelector(".watch-row-rm").dispatch("click");
+  const stallTimerCleared = !!stallTimerEntry && sTimer.clearedTimers.indexOf(stallTimerEntry.id) >= 0;
+
+  const result = {
+    seededImmediate, layoutUrlOk, activeOnlyOk, layoutBackUrlOk, unseededWaits, unseededHydrated,
+    afterOneRm, afterAllRm, removePlayingOk,
+    menuOpened, fullscreenSideStayedOpen, escClosedAndRestored, menuRemoveFocusMoved,
+    normalSelectUrlOk, normalClearUrlOk,
+    throttleSkipped, throttleAllowed, stallTimerCleared,
+  };
+  console.log(JSON.stringify(result));
+  if (!Object.values(result).every(Boolean)) process.exit(1);
+})();
+"""
+    vm_ok = False
+    if node_bin and main_js:
+        main_js_path = Path(folder) / "watch_main.js"
+        main_js_path.write_text(main_js, encoding="utf-8")
+        vm_path = Path(folder) / "watch_vm.js"
+        vm_path.write_text(vm_harness, encoding="utf-8")
+        vm_res = subprocess.run([node_bin, str(vm_path), str(main_js_path)], capture_output=True, text=True, timeout=15)
+        vm_ok = vm_res.returncode == 0
+        if not vm_ok:
+            print("VM 校验失败:", vm_res.stdout, vm_res.stderr)
+    out["Node VM 验证首屏直出与未命中等待及 URL 同步与移出清空与轻量高亮"] = vm_ok
     return report(out)
 
 

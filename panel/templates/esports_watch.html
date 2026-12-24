@@ -17,17 +17,18 @@
 {% block calibration_notices %}{% endblock %}
 
 {% block content %}
+{% set is_custom = custom|default(false) %}
 <div class="watch" id="watch">
   {# 右边一栏收起过（顶上那一行最右边的按钮，记在这台电脑上）：画出来之前就收起，不先闪一下 #}
   <script>try { if (localStorage.getItem("evo-watch-side") === "0") document.currentScript.parentNode.classList.add("side-off"); } catch (e) {}</script>
   <div class="watch-main">
     <div class="watch-head">
-      <a class="watch-back" href="{{ url_for('esports.page') }}">
+      <a class="watch-back" href="{{ page_data.esports_url or url_for('esports.page') }}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>电竞
       </a>
       <span class="watch-sep" aria-hidden="true"></span>
       <h1 class="watch-title es-ell">{{ event.name }}</h1>
-      {% if event.stage %}<span class="watch-stage">{{ event.stage }}</span>{% endif %}
+      {% if event.stage %}<span class="watch-stage" id="watch-stage">{{ event.stage }}</span>{% endif %}
       {# 没开始的赛事也能进来看选手赛前的直播：这里写什么时候开始，不写"进行中" #}
       {% if event.state == 'live' %}
       <span class="es-live-tag watch-mark"><span class="es-live-dot" aria-hidden="true"></span>{{ event.mark }}</span>
@@ -116,10 +117,12 @@
       </button>
     </div>
 
+    {% if not is_custom %}
     <div class="watch-mates" id="watch-mates" hidden>
       <span class="watch-mates-label" id="watch-mates-label">同队视角</span>
       <span class="watch-mates-list" id="watch-mates-list" role="group" aria-labelledby="watch-mates-label"></span>
     </div>
+    {% endif %}
 
     {# 最下面一行（2026-11-21 用户要的）：Evo 的标志、标语"APEX 爱好者"（用户写的原文；11-22 用户跟着启动画面从"爱好家"改成"爱好者"）和官网的网址。
        内容矮时贴着这一栏的底，内容高了（多屏）跟在后面。网址用系统浏览器打开。
@@ -146,6 +149,13 @@
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
       </div>
+      {% if is_custom %}
+      <div class="watch-side-title">
+        <h2 id="h-watch-teams">自选主播</h2>
+        <span class="watch-count" id="watch-count" role="status" aria-atomic="true">正在看谁在播…</span>
+      </div>
+      <p class="watch-custom-hint">右键可移出</p>
+      {% else %}
       <div class="watch-side-title">
         <h2 id="h-watch-teams">{{ "主播" if solo else "队伍" }}</h2>
         {# 一句完整的话，到了以后读屏软件念一次 #}
@@ -162,11 +172,13 @@
         <button type="button" aria-pressed="false" data-filter="live">有人在播的</button>
       </div>
       {% endif %}
+      {% endif %}
     </div>
     {# 名单里有 Twitch 的选手、Twitch 又连不上时显示这一行（2026-11-25；连上了就藏起来，脚本管）。
        Twitch 在中国大陆上不去，玩家要自己开着能访问国外网站的工具，Evo 不提供代理 #}
     <p class="watch-offline-note" id="watch-unreachable" role="status" hidden>连不上 Twitch：在国内要能访问国外网站</p>
     <div class="watch-list" id="watch-list">
+      {% if not is_custom %}
       {# 我关注的（2026-11-20 用户要的）：名单里有关注的人时，最上面多这一组，里面的几行是脚本从下面抄上来的
          （renderFav；关注、取消以后马上跟着变）。不算进"在播 N / M"，筛选"在播的"时没人在播就收起来 #}
       <details class="watch-team-box watch-fav-box" id="watch-fav" data-fav open hidden>
@@ -178,11 +190,26 @@
         </summary>
         <div class="watch-players" id="watch-fav-list"></div>
       </details>
+      {% endif %}
       {% if solo %}
       {# 主播名单：不分队伍，一列到底；在播的由脚本点亮、排到前面 #}
       <div class="watch-team-box watch-solo" data-solo>
         <div class="watch-players">
           {% for p in members %}
+          {% if is_custom %}
+          <div class="watch-p-row" data-row="{{ p.id }}">
+          <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
+            <span class="es-avatar" data-avatar aria-hidden="true">{{ p.initial }}</span>
+            <span class="watch-p-id">
+              <span class="watch-p-name es-ell">{{ p.name }}</span>
+              {% if p.team %}<span class="watch-p-team es-ell">{{ p.team }}</span>{% endif %}
+            </span>
+            <span class="watch-p-plat"><span class="es-dot pf-{{ p.platform }}" aria-hidden="true"></span>{{ p.platform_name }}</span>
+            <span class="watch-p-time num" data-time>…</span>
+          </button>
+          <button type="button" class="watch-row-rm" data-remove="{{ p.id }}" aria-label="移出 {{ p.name }}" title="移出备选列表">×</button>
+          </div>
+          {% else %}
           {# 一行：选这位来看的按钮 + 右边的星星（关注）。两个按钮并排，不能一个套一个 #}
           <div class="watch-p-row" data-row="{{ p.id }}">
           <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
@@ -193,6 +220,7 @@
           </button>
           {{ star(p.id, p.name, "watch-star") }}
           </div>
+          {% endif %}
           {% endfor %}
         </div>
       </div>
@@ -240,9 +268,15 @@
         </div>
       </details>
       {% endfor %}
+      {% if is_custom %}
+      <div class="watch-custom-empty" id="watch-custom-empty"{% if members %} hidden{% endif %}>
+        <p class="watch-empty">备选列表已清空</p>
+        <a class="btn watch-custom-back" href="{{ page_data.esports_url or url_for('esports.page') }}">返回电竞页</a>
+      </div>
+      {% endif %}
       <p class="watch-empty" id="watch-none" hidden>现在没有{{ "主播" if solo else "队伍" }}在播。</p>
       {# 主播名单最下面一行（2026-12-08，反馈版 #136，用户定的字）：点了是推荐主播的弹窗（_esports_recommend.html） #}
-      {% if solo %}
+      {% if solo and not is_custom %}
       <button type="button" class="watch-suggest" data-recommend aria-haspopup="dialog">没找到你的爱播？<span>点击这里推荐主播</span></button>
       {% endif %}
     </div>
@@ -257,6 +291,11 @@
   </aside>
   {# 多屏全屏时屏幕最右边窄窄的一条（看不见）：鼠标碰到它，右边一栏滑出来（2026-12-08 用户要的） #}
   <div class="watch-edge" id="watch-edge" aria-hidden="true"></div>
+  {% if is_custom %}
+  <div class="watch-menu" id="watch-menu" role="menu" aria-label="备选主播操作" hidden>
+    <button type="button" class="watch-menu-item" role="menuitem" data-act="remove">移出备选列表</button>
+  </div>
+  {% endif %}
 </div>
 {# 平台的扫码登录（现在只有 B站；panel_esports.py 的 /esports/login/…）：二维码是 Evo 的后台向平台要来、自己画的，
    白底（扫码要）。登录信息只存在这台电脑上，不交给这个页面 #}
@@ -275,7 +314,7 @@
 </dialog>
 <script type="application/json" id="watch-data">{{ page_data|tojson }}</script>
 {{ follow_dialog(page_data.follow) }}
-{% if solo %}{{ recommend_dialog(rec) }}{% endif %}
+{% if solo and not is_custom and rec %}{{ recommend_dialog(rec) }}{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -286,6 +325,16 @@
     data.players.forEach(function (p) { byId[p.id] = p; });
     function $(id) { return document.getElementById(id); }
     var noun = data.noun || "选手";  // 页面上怎么称呼名单里的人：赛事是"选手"，主播名单是"主播"
+    var isCustom = !!data.custom;
+    var CUSTOM_STORE_KEY = "evo-esports-custom-ids";
+    var customStatusBase = data.custom_status_base || "/esports/custom/status";
+    var esportsUrl = data.esports_url || "/esports";
+    var seenCustom = {};
+    var customIds = isCustom ? (Array.isArray(data.custom_ids) ? data.custom_ids : data.players.map(function (p) { return p.id; })).filter(function (id) {
+      if (typeof id !== "string" || !byId[id] || seenCustom[id]) return false;
+      seenCustom[id] = true;
+      return true;
+    }) : [];
     function isPlainObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
     var seedStatus = isPlainObj(data.status_seed) && Object.keys(data.status_seed).length > 0 ? Object.assign({}, data.status_seed) : null;
     // status：上次问到的 {选手 id: {state, title, avatar, since}}，还没问到是 null；sel：正在看的选手；
@@ -302,6 +351,22 @@
               embedHintClosed: {},  // 关掉过"未登录无法切换清晰度"提示条的平台
               accounts: data.accounts || {}};  // 要登录才能看高画质的平台：{平台: {logged_in, name}}
     function hasStatus(id) { return !!st.status && Object.prototype.hasOwnProperty.call(st.status, id); }
+    function saveCustomIds() {
+      if (!isCustom) return;
+      try { sessionStorage.setItem(CUSTOM_STORE_KEY, JSON.stringify(customIds)); } catch (e) {}
+    }
+    function syncUrl() {
+      var next;
+      if (isCustom) {
+        var qs = [];
+        if (customIds.length) qs.push("ids=" + customIds.map(encodeURIComponent).join(","));
+        if (st.sel) qs.push("p=" + encodeURIComponent(st.sel));
+        next = qs.length ? "?" + qs.join("&") : location.pathname;
+      } else {
+        next = st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname;
+      }
+      try { history.replaceState(null, "", next); } catch (e) {}
+    }
     function saved(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } }
     function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
     function wantedQuality(platform) {
@@ -443,7 +508,7 @@
         var list = box.querySelector(".watch-players"), rows = Array.prototype.slice.call(list.querySelectorAll(":scope > .watch-p-row"));
         if (box.hasAttribute("data-solo")) {
           // 主播名单：在播的在前、再按名字（sortRows）；"在播的"只留在播的那几位。一行 = 选人的按钮 + 星星（data-row 是这位的 id）
-          rows.forEach(function (row) { row.hidden = st.filter === "live" && !!st.status && !isLive(row.dataset.row); });
+          rows.forEach(function (row) { row.hidden = !isCustom && st.filter === "live" && !!st.status && !isLive(row.dataset.row); });
           sortRows(list, rows);
         } else {
           if (!main && !fav) sortRows(list, rows);  // 每支队里的选手也一样（主舞台的几路照下面自己的排法）
@@ -478,10 +543,12 @@
           more.querySelector("[data-more-text]").textContent = (st.mainOpen ? "收起没开播的 " : "没开播的 ") + quiet + " 路";
           more.setAttribute("aria-expanded", st.mainOpen ? "true" : "false");
         }
-        box.hidden = (st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
+        box.hidden = (isCustom && !customIds.length) || (!isCustom && st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
         if (!box.hidden && !fav) shown++;
       });
-      $("watch-none").hidden = shown > 0;
+      var customEmpty = $("watch-custom-empty");
+      if (customEmpty) customEmpty.hidden = customIds.length > 0;
+      $("watch-none").hidden = isCustom || shown > 0;
       renderListActive();
       // Twitch 连不上（网络层失败：未开独立代理时提示在国内要能访问国外网站；开了独立代理时明确提示代理不可用）
       var downBar = $("watch-unreachable");
@@ -503,7 +570,9 @@
     // ---------- 关注（2026-11-20 用户要的；window.evoFollow 在 _esports_follow.html）----------
     // 名单最上面"我关注的"一组：把名单里关注的那几行抄一份上来（主舞台的直播间不算）；关注、取消以后重画
     function renderFav() {
-      var list = $("watch-fav-list"), rows = [];
+      var list = $("watch-fav-list");
+      if (!list) return;
+      var rows = [];
       // 按名字排（2026-12-08 用户要的，和下面的名单一样认拼音首字母；原来是关注的先后）
       window.evoFollow.state.ids.slice().sort(function (a, b) { return byName(nameOf(a), nameOf(b)); }).forEach(function (id) {
         var p = byId[id];
@@ -657,14 +726,20 @@
     function focusCell(index) {
       st.focus = index;
       st.sel = cells[index].id;
-      try { history.replaceState(null, "", st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname); } catch (e) {}
+      syncUrl();
       render();
       applyAudio();
     }
-    function clearCell(cell) {
+    function clearCell(cell, skipRender) {
       cell.id = null;
+      cell.key = null;
+      stopCell(cell);
       if (cell.index === st.focus) st.sel = null;
-      render();
+      if (!skipRender) {
+        syncUrl();
+        render();
+        applyAudio();
+      }
     }
     function setLayout(count, grid) {
       while (cells.length < count) {
@@ -691,7 +766,7 @@
         recent = recent.filter(function (cell) { return cells.indexOf(cell) >= 0; });
         st.focus = cells.indexOf(keep.indexOf(was) >= 0 ? was : keep[0]);  // 选中的那一格留下了就还是它
         st.sel = cells[st.focus].id;
-        try { history.replaceState(null, "", st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname); } catch (e) {}
+        syncUrl();
       }
       st.layout = count;
       st.grid = count === 4 && !!grid;
@@ -764,6 +839,15 @@
             again.addEventListener("click", function () { st.closed = false; render(); });
             box.append(again);
           }
+          return box;
+        };
+      } else if (isCustom && !customIds.length) {
+        key = "custom-empty";
+        build = function () {
+          var box = message("备选列表已清空");
+          var back = el("a", "watch-primary watch-custom-back", "返回电竞页");
+          back.href = esportsUrl;
+          box.append(back);
           return box;
         };
       } else if (st.partialSeed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
@@ -858,7 +942,8 @@
     function renderInfo() {
       var p = st.sel ? byId[st.sel] : null, s = p ? info(p.id) : null, live = !!p && isLive(p.id);
       $("watch-info").hidden = !p;
-      $("watch-mates").hidden = !p || !!data.solo;  // 主播名单没有"同队"
+      var matesBox = $("watch-mates");
+      if (matesBox) matesBox.hidden = !p || !!data.solo;  // 主播名单没有"同队"
       if (!p) return;
       setAvatar($("watch-avatar"), p, live ? s : null);
       $("watch-name").textContent = p.name;
@@ -889,6 +974,7 @@
         }
       }
 
+      if (!matesBox || data.solo) return;
       $("watch-mates-label").textContent = p.main ? "主舞台" : "同队视角";
       // 主舞台最多 24 路：这一行只列在播的（没开播的在右边那一栏里收着）；队伍照旧把同队的都列出来
       var mates = data.players.filter(function (x) {
@@ -908,7 +994,7 @@
         return btn;
       });
       $("watch-mates-list").replaceChildren.apply($("watch-mates-list"), mates);
-      if (!mates.length) $("watch-mates").hidden = true;
+      if (!mates.length) matesBox.hidden = true;
     }
 
     function renderStage() {
@@ -1775,7 +1861,7 @@
       st.closed = false;
       var box = document.querySelector('.watch-p[data-player="' + CSS.escape(id) + '"]');
       if (box && box.closest("details")) box.closest("details").open = true;
-      try { history.replaceState(null, "", "?p=" + encodeURIComponent(id)); } catch (e) {}
+      syncUrl();
       if (!skipRender) {
         render();
         applyAudio();
@@ -1792,18 +1878,41 @@
 
     // retry：Twitch 连不上时玩家点了"重试"（2026-11-25）：服务器忘掉刚才的"连不上"、马上重查，不用 50 秒内查过的
     function refresh(retry) {
+      if (isCustom && !customIds.length) {
+        st.partialSeed = false;
+        st.failed = false;
+        if (!st.status) st.status = {};
+        return;
+      }
       if (st.refreshing) return;
       st.refreshing = true;
       st.lastTry = Date.now();
       fetch(data.status_url + (retry ? (data.status_url.indexOf("?") < 0 ? "?" : "&") + "retry=1" : ""), { cache: "no-store" })
         .then(function (r) {
-          if (r.status === 404) { location.reload(); throw new Error("gone"); }  // 这场赛事（主播名单）从赛程里拿掉了：回电竞页
+          if (r.status === 404) {
+            if (isCustom && !customIds.length) return null;
+            location.reload();
+            throw new Error("gone");  // 这场赛事（主播名单）从赛程里拿掉了：回电竞页
+          }
           if (!r.ok) throw new Error("http " + r.status);
           return r.json();
         })
         .then(function (r) {
+          if (isCustom && !customIds.length) {
+            st.partialSeed = false;
+            st.failed = false;
+            st.refreshing = false;
+            return;
+          }
           if (!r || typeof r.players !== "object" || !r.players || Array.isArray(r.players)) throw new Error("bad status");
-          st.status = r.players;
+          var nextStatus = r.players;
+          if (isCustom) {
+            nextStatus = {};
+            Object.keys(r.players).forEach(function (id) {
+              if (byId[id]) nextStatus[id] = r.players[id];
+            });
+          }
+          st.status = nextStatus;
           st.partialSeed = false;
           if (r.platforms && typeof r.platforms === "object") st.platforms = r.platforms;
           st.failed = false;
@@ -1812,7 +1921,18 @@
           autoSelect();
           render(true);
         })
-        .catch(function () { st.refreshing = false; st.partialSeed = false; st.failed = true; redrawDown(); render(true); });
+        .catch(function () {
+          st.refreshing = false;
+          st.partialSeed = false;
+          if (isCustom && !customIds.length) {
+            st.failed = false;
+            render(true);
+            return;
+          }
+          st.failed = true;
+          redrawDown();
+          render(true);
+        });
     }
     // 重试完了：显示首屏失败或"连不上 Twitch"的那几格重画（还是失败时"正在重试…"的按钮要变回来），正在播的格子不动
     function redrawDown() {
@@ -1856,8 +1976,130 @@
     // 右边一栏藏在屏幕右边外面：鼠标移到屏幕最右边就滑出来，像平时一样点人换直播；
     // 鼠标离开这一栏（或者用键盘离开）就收回去，退出全屏时也收好
     var side = $("watch-side"), sideTimer = 0;
+    var menuEl = $("watch-menu"), menuBtn = menuEl ? menuEl.querySelector('[data-act="remove"]') : null;
+    var menuTargetId = null, menuOpener = null;
+    function openMenu(id, x, y, opener) {
+      if (!menuEl || !isCustom || !byId[id]) return;
+      menuTargetId = id;
+      menuOpener = opener || null;
+      menuEl.hidden = false;
+      var w = menuEl.offsetWidth || 136, h = menuEl.offsetHeight || 40;
+      var vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+      menuEl.style.left = Math.max(8, Math.min(x, vw - w - 8)) + "px";
+      menuEl.style.top = Math.max(8, Math.min(y, vh - h - 8)) + "px";
+      if (menuBtn && menuBtn.focus) menuBtn.focus();
+    }
+    function closeMenu(restoreFocus) {
+      if (!menuEl || menuEl.hidden) return;
+      menuEl.hidden = true;
+      var opener = menuOpener;
+      menuTargetId = null;
+      menuOpener = null;
+      if (restoreFocus && opener && opener.isConnected && opener.focus) opener.focus();
+    }
+    function removeCustom(id, restoreNextFocus) {
+      if (!isCustom || !byId[id]) return;
+      closeMenu(false);
+      var row = document.querySelector('#watch-list .watch-p-row[data-row="' + CSS.escape(id) + '"]');
+      var hadFocus = !!restoreNextFocus || (!!row && row.contains(document.activeElement));
+      var nextFocusBtn = null;
+      if (hadFocus) {
+        var allRows = Array.prototype.slice.call(document.querySelectorAll("#watch-list .watch-p-row"));
+        var idx = allRows.indexOf(row);
+        var neighbor = allRows[idx + 1] || allRows[idx - 1];
+        if (neighbor) nextFocusBtn = neighbor.querySelector(".watch-p");
+      }
+      var cleared = false;
+      cells.forEach(function (cell) {
+        if (cell.id === id) {
+          clearCell(cell, true);
+          cleared = true;
+        }
+      });
+      if (st.sel === id) st.sel = null;
+      data.players = data.players.filter(function (p) { return p.id !== id; });
+      delete byId[id];
+      customIds = customIds.filter(function (x) { return x !== id; });
+      if (st.status) delete st.status[id];
+      delete st.playFailed[id];
+      delete st.unreachable[id];
+      if (row) row.remove();
+      data.status_url = customIds.length ? customStatusBase + "?ids=" + customIds.map(encodeURIComponent).join(",") : "";
+      var stageEl = $("watch-stage");
+      if (stageEl) stageEl.textContent = customIds.length + " 位";
+      saveCustomIds();
+      if (!customIds.length) {
+        st.partialSeed = false;
+        st.failed = false;
+        st.closed = false;
+        if (!st.status) st.status = {};
+      }
+      syncUrl();
+      render(true);
+      if (cleared) applyAudio();
+      if (hadFocus) {
+        var target = nextFocusBtn && nextFocusBtn.isConnected ? nextFocusBtn : document.querySelector(".watch-custom-back");
+        if (target && target.focus) target.focus();
+      }
+    }
+    if (isCustom && menuEl) {
+      var listEl = $("watch-list");
+      listEl.addEventListener("contextmenu", function (e) {
+        var row = e.target.closest && e.target.closest(".watch-p-row");
+        if (!row || !row.dataset.row || !byId[row.dataset.row]) return;
+        e.preventDefault();
+        openMenu(row.dataset.row, e.clientX, e.clientY, row.querySelector(".watch-p") || row);
+      });
+      listEl.addEventListener("keydown", function (e) {
+        if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+        var row = e.target.closest && e.target.closest(".watch-p-row");
+        if (!row || !row.dataset.row || !byId[row.dataset.row]) return;
+        e.preventDefault();
+        var rect = row.getBoundingClientRect();
+        openMenu(row.dataset.row, rect.left + 24, rect.bottom - 4, row.querySelector(".watch-p") || row);
+      });
+      listEl.addEventListener("click", function (e) {
+        var rm = e.target.closest && e.target.closest(".watch-row-rm");
+        if (!rm) return;
+        e.stopPropagation();
+        removeCustom(rm.dataset.remove);
+      });
+      listEl.addEventListener("scroll", function () { closeMenu(false); }, { passive: true });
+      if (menuBtn) {
+        menuBtn.addEventListener("click", function () {
+          var id = menuTargetId;
+          closeMenu(false);
+          if (id) removeCustom(id, true);
+        });
+      }
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && !menuEl.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          closeMenu(true);
+        }
+      }, true);
+      document.addEventListener("pointerdown", function (e) {
+        if (!menuEl.hidden && !menuEl.contains(e.target)) closeMenu(false);
+      });
+      document.addEventListener("click", function (e) {
+        if (!menuEl.hidden && !menuEl.contains(e.target)) closeMenu(false);
+      });
+      document.addEventListener("contextmenu", function (e) {
+        var row = e.target.closest && e.target.closest("#watch-list .watch-p-row");
+        if (!menuEl.hidden && !menuEl.contains(e.target) && !row) closeMenu(false);
+      });
+      window.addEventListener("scroll", function () { closeMenu(false); }, { passive: true });
+      window.addEventListener("resize", function () { closeMenu(false); }, { passive: true });
+      window.addEventListener("blur", function () { closeMenu(false); });
+    }
     function wallFull() { return document.fullscreenElement === watchBox; }
-    function slideSide(on) { clearTimeout(sideTimer); side.classList.toggle("open", on); }
+    function slideSide(on) {
+      clearTimeout(sideTimer);
+      if (!on) closeMenu(false);
+      side.classList.toggle("open", on);
+    }
     $("watch-wall-full").addEventListener("click", function () {
       if (document.fullscreenElement) { document.exitFullscreen(); return; }
       if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
@@ -1866,6 +2108,7 @@
     side.addEventListener("mouseenter", function () { clearTimeout(sideTimer); });
     function hideSideSoon() {
       if (!wallFull() || !side.classList.contains("open")) return;
+      if (menuEl && !menuEl.hidden) return;
       clearTimeout(sideTimer);
       sideTimer = setTimeout(function () { slideSide(false); }, 300);
     }
@@ -1876,7 +2119,7 @@
     window.addEventListener("blur", function () { if (wallFull()) slideSide(false); });
     side.addEventListener("focusin", function () { if (wallFull()) slideSide(true); });
     side.addEventListener("focusout", function (e) {
-      if (wallFull() && !side.contains(e.relatedTarget) && !side.matches(":hover")) slideSide(false);
+      if (wallFull() && !side.contains(e.relatedTarget) && !(menuEl && menuEl.contains(e.relatedTarget)) && !side.matches(":hover")) slideSide(false);
     });
     document.addEventListener("fullscreenchange", function () { if (!wallFull()) slideSide(false); });
     document.querySelectorAll("[data-main-more]").forEach(function (btn) {  // 主舞台里"没开播的 N 路"
@@ -1936,6 +2179,10 @@
     Array.prototype.slice.call(document.querySelectorAll("#watch-list > details[data-team]:not([data-main])")).sort(function (a, b) {
       return byName(a.querySelector(".watch-team-name").textContent.trim(), b.querySelector(".watch-team-name").textContent.trim());
     }).forEach(function (box) { $("watch-list").insertBefore(box, $("watch-none")); });
+    if (isCustom) {
+      saveCustomIds();
+      if (!customIds.length && !st.status) st.status = {};
+    }
     renderFav();
     cells.push(makeCell(0));
     screen.appendChild(cells[0].node);
