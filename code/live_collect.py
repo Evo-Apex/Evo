@@ -111,6 +111,7 @@ NO_GAME_ASK_SECONDS = 30  # 那时最多每隔这么久问一次 Apex 在不在�
 NO_GAME_GAP_SECONDS = 5  # 两张之间隔得比这还久（Evo 自己卡住、没在看画面）：这一段最多算这么多秒"没看到游戏"
 SLOW_FRAME_SECONDS = 10  # 处理一张画面超过这么久：日志写一行慢在哪几步（见 SlowFrames）
 USAGE_EVERY_SECONDS = 300  # 每隔这么久在日志里写一行 CPU、内存占用
+HEARTBEAT_SECONDS = 25  # 采集主循环心跳间隔（供托盘程序检测卡住的子进程）
 
 
 def same_match(a, b, min_fields=4, split_kda=False):
@@ -744,7 +745,8 @@ class NoGameWatch:
         self.watched = 0.0  # 从那以后真正在看画面、却没看到游戏的秒数
         self.skipped = 0.0  # 这中间 Evo 自己卡住、没在看画面的秒数（不算进 watched，写进日志）
         self.losses_at_seen = 0  # 那时 dxcam 访问丢失了几次
-        self.acted = False
+        self.resets = 0
+        self.next_watched = NO_GAME_MINUTES * 60
         self.next_ask = None
 
     def update(self, saw, active, tick, now, losses=0, label=""):
@@ -753,13 +755,16 @@ class NoGameWatch:
         if saw or self.seen is None:
             self.seen = self.last = tick
             self.watched = self.skipped = 0.0
-            self.losses_at_seen, self.acted, self.next_ask = losses, False, None
+            self.losses_at_seen = losses
+            self.resets = 0
+            self.next_watched = NO_GAME_MINUTES * 60
+            self.next_ask = None
             return None
         gap = max(0.0, tick - self.last)
         self.last = tick
         self.watched += min(gap, NO_GAME_GAP_SECONDS)
         self.skipped += max(0.0, gap - NO_GAME_GAP_SECONDS)
-        if not active or self.acted or self.watched < NO_GAME_MINUTES * 60:
+        if not active or self.watched < self.next_watched:
             return None
         if self.next_ask is not None and tick < self.next_ask:
             return None
@@ -770,13 +775,17 @@ class NoGameWatch:
             front = None
         if front is not True:  # 切出去了：本来就看不到游戏
             return None
-        self.acted = True
+        self.next_watched = self.watched + NO_GAME_MINUTES * 60
         lost = losses > self.losses_at_seen
+        escalate = lost or self.resets >= 1
+        if not escalate:
+            self.resets += 1
         skipped = f"；中间 Evo 自己卡住、没在看画面的 {self.skipped / 60:.0f} 分钟没算进去" if self.skipped >= 60 else ""
+        reason = "；这中间截屏访问丢失过" if lost else ("；重建截屏后仍未恢复" if escalate else "")
         self.log(f"[{now:%H:%M:%S}] ⚠ 对局中已经 {self.watched / 60:.0f} 分钟没看到游戏（没认出自己的界面、观战，"
                  f"也没认出任何画面），Apex 却在前台：截到的可能不是游戏画面（截屏：{label}"
-                 f"{'；这中间截屏访问丢失过' if lost else ''}{skipped}）")
-        return "restart" if lost else "reset"
+                 f"{reason}{skipped}）")
+        return "restart" if escalate else "reset"
 
 
 class SlowFrames:
@@ -1598,7 +1607,16 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     hud_after_results = False
     fg_gate = game_window.ScreenForegroundGate(clock=lambda: time.monotonic())
     fg_paused = False
+    fg_pause_at = None
     squad_out_pending = False
+    last_heartbeat = time.monotonic()
+
+    def emit_heartbeat(now_tick, force=False):
+        nonlocal last_heartbeat
+        if status is not None and (force or now_tick - last_heartbeat >= HEARTBEAT_SECONDS):
+            last_heartbeat = now_tick
+            status["heartbeat"] = now_tick
+
     try:
         last_screen, have_screen, screen_key = None, False, None
         detecting_screen = False
@@ -1610,6 +1628,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             return in_match.active and not detecting_screen and not finishing_xp and last_screen is None
 
         engine.warn_if = _warn_mid_match
+        emit_heartbeat(time.monotonic(), force=True)
 
         while keep_going():
             tick = time.monotonic()
@@ -1620,6 +1639,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 now = datetime.now()
                 if not fg_paused:
                     fg_paused = True
+                    fg_pause_at = tick
                     log(f"[{now:%H:%M:%S}] 游戏不在主屏前台，整屏截屏暂停识别（保留当前缓冲）")
                 seasons.skip_frame()
                 last_screen, have_screen, screen_key = None, False, None
@@ -1634,6 +1654,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 meter.tick(in_match.active, total(), match_id=latest_match_id)
                 if status is not None:
                     status["saved"] = total()
+                emit_heartbeat(tick)
                 time.sleep(max(0, interval - (time.monotonic() - tick)))
                 continue
             try:
@@ -1659,6 +1680,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 seasons.skip_frame()
             if fg_paused:
                 fg_paused = False
+                if fg_pause_at is not None:
+                    last_seen += max(0.0, tick - fg_pause_at)
+                    fg_pause_at = None
                 log(f"[{now:%H:%M:%S}] 游戏回到前台，恢复识别")
             if frame is not None:
                 frames += 1
@@ -1865,18 +1889,18 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                                  in_match=in_match.active or in_match.saw_game,
                                  screen=screen, season_importing=seasons.on)
                 slow.lap("数据页、画面比例和开箱")
-                if screen is not None:
+                if screen is not None or in_match.saw_game:
                     last_seen, warned = tick, False
-                elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60 and not in_match.active:
+                elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60:
                     log(f"⚠ 已经 {NO_SCREEN_WARNING_MINUTES} 分钟没认出任何画面（大厅、开局、淘汰画面、冠军横幅、总结页、"
                         "经验值页）。如果这段时间打完过对局，可能是游戏更新了界面：用 python code/screens.py 截图.png 检查，"
                         "必要时重新生成参照图")
                     warned = True
                 action = no_game.update(screen is not None or in_match.saw_game, in_match.active, tick, now,
                                         dx_warnings.losses, camera.label)
-                if action == "restart" and camera.method != "wgc":
-                    raise capture.NeedRestart("截屏：访问丢失以后很久没看到游戏，新开记录程序重新找显卡")
-                if action:
+                if action == "restart":
+                    raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
+                if action == "reset":
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")
             saved = total()
@@ -1888,6 +1912,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
 
             if status is not None:
                 status["saved"] = saved
+            emit_heartbeat(tick)
             if (on_summary and summary.waiting) or on_xp or seasons.showing:
                 wait = fast  # 在总结页等数字读全时、经验值页上（离开前最后一帧要尽量是动画播完的）、录入模式里停在数据页时，检查得快一些
             elif in_match.active:
