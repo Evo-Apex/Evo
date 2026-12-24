@@ -1598,7 +1598,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     hud_after_results = False
     fg_gate = game_window.ScreenForegroundGate(clock=lambda: time.monotonic())
     fg_paused = False
-    squad_out_streak = 0
+    squad_out_pending = False
     try:
         last_screen, have_screen, screen_key = None, False, None
         detecting_screen = False
@@ -1623,7 +1623,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     log(f"[{now:%H:%M:%S}] 游戏不在主屏前台，整屏截屏暂停识别（保留当前缓冲）")
                 seasons.skip_frame()
                 last_screen, have_screen, screen_key = None, False, None
-                squad_out_streak = 0
+                squad_out_pending = False
                 live_cal.reset_page_probe_baseline()
                 live_cal.reset_probe_baseline()
                 if speed.on:
@@ -1703,10 +1703,11 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 own_legend = hud.own_legend(frame) if checked_own else None
                 hud_seen = hud_seen or own_legend is not None
                 context = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
+                confirm_squad_out = False
                 if own_legend is not None:
                     # 此处有意为之 认出自己 HUD 时跳过画面检测 清空缓存上下文防后续静态帧复用假 None
                     screen, have_screen, screen_key = None, False, None
-                    squad_out_streak = 0
+                    squad_out_pending = False
                 else:
                     detecting_screen = True
                     try:
@@ -1719,13 +1720,16 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         screen_key = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
                     if (screen == "squad_out" and in_match.active
                             and in_match.votes and in_match.state != STATE_DEAD):
-                        # 此处有意为之 仅在已认出局内存活 HUD 后要求连续两张新帧确认 squad_out 防单帧误判与旧帧击穿
-                        if feed.fresh:
-                            squad_out_streak += 1
-                        if squad_out_streak < 2:
+                        # 首帧的观战标签也可能是全队淘汰后的，不据此判定自己先成盒。旧帧不算确认。
+                        if not feed.fresh or not squad_out_pending:
+                            squad_out_pending = squad_out_pending or feed.fresh
                             screen, have_screen, screen_key = None, False, None
+                        else:
+                            squad_out_pending = False
                     elif feed.fresh:
-                        squad_out_streak = 0
+                        # 直接切到赛后页面也能确认上一帧的返回大厅按钮。保留页面本身供后续读取。
+                        confirm_squad_out = squad_out_pending and screen in ("summary", "xp")
+                        squad_out_pending = False
                 last_screen = screen
                 if detector.lang != lang:
                     lang = detector.lang
@@ -1738,7 +1742,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 match_updated = False
                 if screen in END_SCREENS and in_match.active:
                     # 赛后画面先结束对局，当帧即可参与校准探测。
-                    in_match.update(screen, frame, now)
+                    in_match.update("squad_out" if confirm_squad_out else screen, frame, now)
                     match_updated = True
                 elif screen is None and not in_match.active and feed.fresh and not seasons.on and not packs.active:
                     # 没认出开局横幅时先查自己的 HUD，进入对局的这帧也不能跑校准 OCR。
@@ -1817,7 +1821,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if left_results:
                     finish_hud_calibration()
                     hud_after_results = False
-                if not match_updated:
+                if not match_updated and not squad_out_pending:
                     if checked_own:
                         in_match.update(screen, frame, now, own_legend=own_legend)
                     else:

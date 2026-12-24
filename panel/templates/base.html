@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 {# 所有页面共用的外框（各页 extends 它）：自己的标题栏、左边的侧边栏（导航、切换账号、Evo 占用、主题，_side.html）、顶部的提示条（更新、搬数据、新玩家名……）、公告卡片（_notice_center.html）、共用的脚本 -#}
-<html lang="zh-CN"{% if in_app %} class="in-app"{% endif %}>
+<html lang="zh-CN"{% if in_app %} class="in-app"{% endif %}{% if christmas_until %} data-christmas{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -64,6 +64,30 @@
 {% include "_side.html" %}
 {% endblock %}
 
+{% if christmas_until %}
+<script>
+  {# 跨过零点只撤装饰，不刷新玩家正在编辑的页面。 #}
+  (function () {
+    const end = {{ christmas_until }};
+    let timer;
+    function sync() {
+      clearTimeout(timer);
+      const left = end - Date.now();
+      if (left > 0) {
+        timer = setTimeout(sync, Math.min(left, 3600000));
+        return;
+      }
+      document.documentElement.removeAttribute('data-christmas');
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('pageshow', sync);
+      document.dispatchEvent(new Event('christmas-end'));
+    }
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('pageshow', sync);
+    sync();
+  })();
+</script>
+{% endif %}
 <script src="{{ url_for('static', filename='pjax_shell.js', v=asset_tag) }}"></script>
 <main class="page{{ ' page-enter' if switch.enter }}" data-activity-page="{{ activity_page or '' }}">
 <script>window.__evoBeginPageScope && window.__evoBeginPageScope();</script>

@@ -713,7 +713,7 @@ def rollback_and_atomic_checks():
             relaunch=fail_relaunch,
         )
         data_move.start(target.parent)
-        # restarting 在调用 relaunch 前就已发布。等失败回滚结束，再检查文件和下一局写入。
+        # restarting 在调用 fail_relaunch 之前就写入。等撤销搬迁并恢复指路文件后再核对。
         job = wait_phase(("failed",))
         conn = storage.connect(src / "data" / "evo.db")
         storage.insert_match(conn, {"placement": 1, "ended_at": "2026-10-29 22:00:00"})

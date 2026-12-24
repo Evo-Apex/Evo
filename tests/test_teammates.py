@@ -375,6 +375,52 @@ def panel_checks():
     }
 
 
+def kda_retry_checks():
+    """原框置信度低时，只有不同缩放的高置信度一致读数才可用于队友卡片。"""
+    from types import SimpleNamespace
+
+    import game_lang
+    import numpy as np
+    import summary_page
+    import teammates
+
+    cfg = game_lang.load("summary.json", "zh-CN")
+    cfg["teammates"]["offsets"] = {"right": cfg["teammates"]["offsets"]["right"]}
+    img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    width = cfg["fields"]["kda"]["roi"][2]
+
+    def read(first, second=None):
+        calls = []
+
+        def engine(piece):
+            calls.append(piece.shape[1])
+            text, score = first if len(calls) == 1 else second
+            return SimpleNamespace(txts=[text], scores=[score])
+
+        def field(engine, img, name, *args, **kwargs):
+            if name == "kda":
+                return summary_page.read_field(engine, img, name, *args, **kwargs)
+            return {"status": "not_found", "value": None}
+
+        with (patch.object(teammates, "read_field", side_effect=field),
+              patch.object(teammates, "read_name", return_value="TestMate"),
+              patch.object(teammates, "read_player_id", return_value=None)):
+            mate, = teammates.read_teammates(engine, img, cfg)
+        return tuple(mate[k] for k in ("kills", "assists", "knockdowns")), calls
+
+    low = ("3/3/3", 0.84131)
+    high = ("3/3/3", 0.92892)
+    empty = (None, None, None)
+    return {
+        "队友 KDA 同框换缩放再读，置信度达标且三项一致才采用":
+            read(low, high) == ((3, 3, 3), [width * cfg["upscale"], width]),
+        "队友 KDA 补读只有一项不一致也全部留空": read(low, ("3/3/8", 0.99))[0] == empty,
+        "队友 KDA 两次读数一致但都低于阈值仍留空": read(low, low)[0] == empty,
+        "队友 KDA 正常时只读一次": read(high) == ((3, 3, 3), [width * cfg["upscale"]]),
+        "队友 KDA 原图格式不符时不换缩放猜数字": read(("3/33", 0.99)) == (empty, [width * cfg["upscale"]]),
+    }
+
+
 def calibration_checks():
     import game_lang
     import layout
@@ -434,6 +480,7 @@ def main():
     print("队友（总结页左右两张卡片）")
     ok = report(storage_checks())
     ok &= report(panel_checks())
+    ok &= report(kda_retry_checks())
     ok &= report(calibration_checks())
     shots = screenshot_checks()
     if shots is None:

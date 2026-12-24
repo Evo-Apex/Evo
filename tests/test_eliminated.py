@@ -157,15 +157,18 @@ def rule_checks():
     p.finish()
     out["xp_next"] = matches(p)
 
-    log = []  # 下一局只有经验值页，对局中的数据要回到大厅才交来（先读结算画面）、离开经验值页时还没到，读数碰巧和上一局一样：照常记
-    p = post(log)
-    summary_match(p, 2, t0)
-    p.on_xp(xp_reading(2), [], Path("xp.png"), t0 + timedelta(seconds=15))
-    p.finish()
-    p.on_hud_end(t0 + timedelta(minutes=20))
-    p.on_xp(xp_reading(2), [], Path("xp2.png"), t0 + timedelta(minutes=20, seconds=30))
-    p.finish()
-    out["xp_hud_later"] = matches(p)
+    # 只有结束信号时，重开上一局和真正的新局可能只差段内分。两局均加 181 分，94 → 275。
+    for key, progress in (("xp_hud_reopen", 94), ("xp_hud_later", 275)):
+        log = []
+        p = post(log)
+        summary_match(p, 2, t0)
+        p.on_xp(xp_reading(2), [], Path("xp.png"), t0 + timedelta(seconds=15))
+        p.finish()
+        p.on_hud_end(t0 + timedelta(minutes=20))
+        second = {**xp_reading(2), "rank_progress": progress}
+        p.on_xp(second, [], Path("xp2.png"), t0 + timedelta(minutes=20, seconds=30))
+        p.finish()
+        out[key] = (matches(p), sum("上一局的经验值页" in line for line in log))
     return out
 
 
@@ -222,8 +225,10 @@ def main():
             r["xp_reopen"] == ([(2, 0, None), (15, 0, XP_ONLY_NOTE)], ["回到了上一局的经验值页（在大厅里打开的），不重复记"] * 2),
         f"下一局真的只有经验值页（前面有淘汰画面），读数碰巧和上一局一样：照常记（{r['xp_next']}）":
             r["xp_next"] == [(2, 0, None), (2, 0, XP_ONLY_NOTE)],
-        f"下一局只有经验值页、对局中的数据还没交来（只知道结束了），读数碰巧和上一局一样：照常记（{r['xp_hud_later']}）":
-            r["xp_hud_later"] == [(2, 0, None), (2, 0, XP_ONLY_NOTE)],
+        f"只有结束信号，经验值页读数完全相同：不重复记，日志提醒一次（{r['xp_hud_reopen']}）":
+            r["xp_hud_reopen"] == ([(2, 0, None)], 1),
+        f"只有结束信号，经验值页段内分变了：照常记新局（{r['xp_hud_later']}）":
+            r["xp_hud_later"] == ([(2, 0, None), (2, 0, XP_ONLY_NOTE)], 0),
     })
     if not ok:
         print("\n  记录程序的日志（总结页 + 淘汰画面）：")
