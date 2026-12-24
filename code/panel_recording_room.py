@@ -13,9 +13,10 @@ import recording_alignment_media as media
 import recording_matching as matching
 from recording_alignment import AlignmentError
 from recording_room import LEASE, Room
+from recording_room_media import Clip
 from recording_room_match import extract, require, span
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _active = None
 _attempts = []
 
@@ -58,6 +59,7 @@ class Session:
         self.cancel = threading.Event()
         self.last = monotonic()
         self.choices = {}
+        self.clip = None
         self.total = 0
         self.selected = self.thread = self.output = None
 
@@ -143,6 +145,8 @@ class Session:
             self.selected = None
             room.state = "inspecting"
             self.start(_inspect, rid, self.choices.get(rid))
+        elif op == "signal":
+            room.signal(form.get("sdp"))
         elif op == "join":
             room.join(form.get("code", ""))
         elif op == "approve":
@@ -184,6 +188,8 @@ class Session:
         r = self.room
         result = dict(key=self.key, host=r.host, state=r.state, code=r.code, game=r.game,
                       mine=r.mine, theirs=r.theirs, result=r.result, busy=self.thread is not None)
+        if r.state == "ready":
+            result.update(channel=r.sid + r.guest, sdp=r.remote_sdp)
         if r.query:
             result.update(start=r.query.start, length=r.query.length, time=r.query.origin+r.query.start)
         if r.offer:
@@ -198,10 +204,32 @@ class Session:
         return result
 
 
+def _media(session, op, form):
+    # 时间、声音策略只取服务端的最终决定。字节位置不能映射为更小的原片区间。
+    room = session.room
+    require(room.state == "ready" and room.local_sdp and room.remote_sdp)
+    start = room.result["a" if room.host else "b"]
+    duration = room.result["duration"]
+    end = round(start + duration, 6)
+    _, source, track = authorize_chunk(session.key, start, end, game=room.mine)
+    require(not room.mine or track is not None)
+    if op == "prepare":
+        if session.clip is None:
+            session.clip = Clip(session.cancel)
+        return session.clip.prepare(panel._ffmpeg(), source, start, duration)
+    require(session.clip is not None)
+    data = session.clip.read(form.get("offset", type=int), form.get("length", type=int))
+    authorize_chunk(session.key, start, end, game=room.mine)
+    return data
+
+
 def stop():
     with _lock:
+        clip = _active.clip if _active else None
         if _active:
             _active.close()
+    if clip and clip.thread:
+        clip.thread.join(timeout=2)
 
 
 def handle():
@@ -226,6 +254,8 @@ def handle():
                 threading.Thread(target=_active.expire, name="duo-expiry", daemon=True).start()
             elif not _active or key != _active.key:
                 return dict(error="会话已失效，请重新加入。")
+            elif op in ("prepare", "block"):
+                return _media(_active, op, form)
             elif op in ("leave", "reject"):
                 _active.close("reject" if op == "reject" and _active.room.state == "request" else "leave")
                 return dict(state="closed")

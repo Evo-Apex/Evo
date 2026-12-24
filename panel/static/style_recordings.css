@@ -584,6 +584,14 @@
 
 /* 仅双端实验面板使用。 */
 .rec-duo .room-nav, #room .duo-row { justify-content: flex-start; margin-top: 14px; }
+#room[data-state="ready"] > .duo-pair { grid-template-columns: minmax(0, 1fr); }
+#room[data-state="ready"] .room-steps { padding: 12px; }
+#room[data-state="ready"] #room-bounds, #room[data-state="ready"] #room-library { display: none; }
+#room-volume { width: 6em; }
+#room-progress { overflow-wrap: anywhere; }
+#room-review #duo-screens video { margin-top: 6px; max-height: 54vh; }
+#room-review #duo-screens.reversed > :first-child { order: 1; }
+.rec-duo:fullscreen #room > .note, .rec-duo:fullscreen .room-nav { display: none; }
 .room-steps { padding: 18px; border: 1px solid var(--border); border-radius: 10px; }
 .room-steps h3 { font-size: 17px; margin: 0; }
 .room-steps label { margin-top: 12px; }

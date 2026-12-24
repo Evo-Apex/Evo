@@ -29,6 +29,7 @@ class Room:
         self.mine = self.theirs = None
         self.game = self.audio = False
         self.closed = False
+        self.local_sdp = self.remote_sdp = None
 
     def _send(self, op, data=None):
         require(not self.closed and monotonic() < self.expires)
@@ -99,6 +100,7 @@ class Room:
                 self._send(reason)
             except (OSError, ValueError, AlignmentError):
                 pass
+        self.local_sdp = self.remote_sdp = None
         self.closed = True
         self.state = "closed"
         self.code = ""
@@ -168,6 +170,21 @@ class Room:
         self.received = seq
         self.last_rx = monotonic()
 
+    def signal(self, sdp, *, incoming=False):
+        # 一次协商，收集完成的候选随 SDP 发送。仅允许一个数据连接，房主发起。
+        require(self.state == "ready" and isinstance(sdp, str) and sdp.isascii()
+                and len(sdp) <= 32768 and sdp.startswith("v=0\r\n")
+                and sdp.count("\nm=") == 1 and "\nm=application " in sdp
+                and "webrtc-datachannel" in sdp and "a=fingerprint:" in sdp)
+        if incoming:
+            require((not self.host or self.local_sdp) and self.remote_sdp in (None, sdp))
+            self.remote_sdp = sdp
+        else:
+            require((self.host or self.remote_sdp) and self.local_sdp in (None, sdp))
+            if not self.local_sdp:
+                self._send("signal", sdp)
+                self.local_sdp = sdp
+
     def _apply(self, op, data):
         if op == "denied":
             raise AlignmentError("邀请码错误、已过期或房间已满。")
@@ -175,6 +192,9 @@ class Room:
             raise AlignmentError("房主拒绝了加入请求。")
         if op == "leave":
             raise AlignmentError("对方已退出，授权已撤销。")
+        if op == "signal":
+            self.signal(data, incoming=True)
+            return
         if op == "ping":
             return
         if op == "approve" and self.state == "pending":

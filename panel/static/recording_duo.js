@@ -21,7 +21,7 @@
     const pair = [a, b];
     const listeners = new AbortController();
     let span = null, pos = 0, rate = 1, playing = false, running = false;
-    let frame, timeout, generation = 0;
+    let frame, timeout, generation = 0, correction = 0;
 
     function paint() {
       render({ pos, playing, rate, waiting: playing && !running, duration: span?.duration || 0 });
@@ -29,6 +29,7 @@
 
     function stop() {
       generation++;
+      correction = 0;
       cancelAnimationFrame(frame);
       clearTimeout(timeout);
       running = false;
@@ -94,7 +95,8 @@
       const drift = span.b + pos - b.currentTime;
       if (Math.abs(drift) > 0.12) return cue();
       const trim = Math.abs(drift) < 0.015 ? 0 : Math.max(-0.05, Math.min(0.05, drift));
-      if (Math.abs(b.playbackRate - rate - trim) > 0.002) b.playbackRate = rate + trim;
+      const speed = rate + correction + trim;
+      if (Math.abs(b.playbackRate - speed) > 0.002) b.playbackRate = speed;
       paint();
       frame = requestAnimationFrame(tick);
     }
@@ -110,6 +112,11 @@
     }
     return {
       command,
+      correct(delta) {
+        if (!running || !Number.isFinite(delta)) return;
+        correction = Math.abs(delta) < .012 ? 0 : Math.max(-.06, Math.min(.06, delta * .8));
+        if (Math.abs(a.playbackRate - rate - correction) > .002) a.playbackRate = rate + correction;
+      },
       // 输入负号或清空偏移会短暂失去有效区间，A 暂停的原片时间仍可用。
       setWindow(next, time = a.currentTime) {
         span = next;
@@ -133,6 +140,11 @@
 
   if (typeof document === "undefined") {
     module.exports = { reviewWindow, createPlayer };
+    return;
+  }
+
+  if (document.getElementById("room")?.dataset.mode) {
+    window.createDuoPlayer = createPlayer;
     return;
   }
 

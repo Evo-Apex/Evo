@@ -1,6 +1,6 @@
 <section id="room" data-mode="{{ room }}" data-url="{{ url_for('recordings.duo_room') }}"
          data-video="{{ url_for('recordings.video', duo=1, t=token) }}" data-token="{{ token }}">
-  <p class="note">仅供同机双端验证 · 邀请最长有效 15 分钟。双方确认后停在就绪状态，暂不传输视频或声音。</p>
+  <p class="note">仅供同机双端验证 · 邀请最长有效 15 分钟。双方确认后直连互传选段。画面可能含聊天，游戏声可能含语音。撤销无法收回已发内容。</p>
   <div class="duo-pair">
     <div class="room-steps">
       <h3 id="room-status" role="status"></h3>
@@ -40,5 +40,38 @@
       </div>
     </div>
   </div>
+  <p id="room-progress" class="num" hidden></p>
+  <div id="room-review" hidden>
+    <div class="duo-pair" id="duo-screens">
+      {% for title in ['A · 房主', 'B · 队友'] %}
+      <div><strong>{{ title }}</strong>
+        <video aria-label="{{ title }}" muted playsinline preload="auto" disablepictureinpicture></video>
+      </div>
+      {% endfor %}
+    </div>
+    <fieldset id="duo-transport" disabled>
+      <div class="duo-row">
+        <button type="button" class="btn btn-primary" id="room-toggle">播放</button>
+        <button type="button" class="btn" id="room-home">回到起点</button>
+        <input id="duo-seek" aria-label="共同进度（秒）" type="range" min="0" step="0.01" value="0">
+        <span id="room-clock" class="num"></span>
+        <label>倍速
+          <select id="room-rate">
+            {% for rate in [0.5, 1, 1.5, 2] %}<option value="{{ rate }}" {{ 'selected' if rate == 1 }}>{{ rate }}×</option>{% endfor %}
+          </select>
+        </label>
+        <label>监听
+          <select id="room-listen">
+            <option value="mute">静音</option><option value="a">房主游戏声</option><option value="b">队友游戏声</option>
+          </select>
+        </label>
+        <label>音量<input id="room-volume" type="range" min="0" max="1" step=".05" value="1"></label>
+        <button type="button" class="btn" id="room-swap">交换左右</button>
+      </div>
+    </fieldset>
+  </div>
 </section>
+<script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_peer.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_sync.js', v=asset_tag) }}"></script>
 <script src="{{ url_for('static', filename='recording_room.js', v=asset_tag) }}"></script>

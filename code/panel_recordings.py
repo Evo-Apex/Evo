@@ -1255,7 +1255,10 @@ def duo_room():
         abort(404)
     import panel_recording_room
 
-    return jsonify(panel_recording_room.handle()), {"Cache-Control": "no-store"}
+    result = panel_recording_room.handle()
+    if isinstance(result, bytes):
+        return result, {"Cache-Control": "no-store", "Content-Type": "application/octet-stream"}
+    return jsonify(result), {"Cache-Control": "no-store"}
 
 
 @bp.route("/recordings/watch")

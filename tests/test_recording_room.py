@@ -352,12 +352,17 @@ class Panel(unittest.TestCase):
         self.peer.pump()
 
     def test_default_and_token(self):
+        """_recording_room.html 和传输脚本都只随实验房间加载。"""
         with patch.dict(self.app.config, DUO_LINK=None):
-            self.assertNotIn("recording_room.js", self.client.get("/recordings/duo?room=host").text)
+            page = self.client.get("/recordings/duo?room=host").text
+            self.assertNotIn("recording_room.js", page)
+            self.assertNotIn("recording_peer.js", page)
             self.assertEqual(self.client.post("/recordings/duo/room", data={"token": self.app.config["TOKEN"]}).status_code, 404)
         self.assertEqual(self.client.post("/recordings/duo/room").status_code, 403)
         with patch.object(panel, "entries", side_effect=AssertionError):
-            self.assertIn("recording_room.js", self.client.get("/recordings/duo?room=guest").text)
+            page = self.client.get("/recordings/duo?room=guest").text
+            for script in ("recording_room.js", "recording_peer.js", "recording_sync.js", "recording_duo.js"):
+                self.assertIn(script, page)
 
     def test_expired_and_reopened(self):
         self.ready()
@@ -395,6 +400,53 @@ class Panel(unittest.TestCase):
         self.assertFalse(data["hasGame"])
         self.assertIn("error", self.post("create", version=data["version"], start=10, length=30, game=1))
         self.assertFalse(self.link.ops())
+
+    def signal(self):
+        sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 test\r\n"
+        self.assertEqual(self.post("signal", sdp=sdp)["state"], "ready")
+        self.peer.pump()
+        self.assertEqual(self.peer.remote_sdp, sdp)
+        self.peer.signal(sdp)
+        self.assertEqual(self.post("poll")["sdp"], sdp)
+        self.assertEqual(self.post("signal", sdp=sdp)["sdp"], sdp)
+        self.assertEqual(self.link.ops().count("signal"), 1)
+        self.assertRaises(AlignmentError, self.peer.signal, sdp + "m=audio 9 RTP/AVP 0\r\n")
+
+    def test_block_authorization(self):
+        self.assertIn("error", self.post("block", offset=0, length=1))
+        self.ready()
+        self.signal()
+        with patch.object(api.Clip, "prepare", return_value=dict(preparing=True)) as prep:
+            self.post("prepare", start=0, length=360, game=1)
+            _, src, start, duration = prep.call_args.args
+            self.assertEqual((src.game, start, duration), (None, 10, 90))
+        clip = api._active.clip
+        with patch.object(clip, "read", return_value=b"part"), patch.object(
+                api, "authorize_chunk", wraps=api.authorize_chunk) as check:
+            data = dict(token=self.app.config["TOKEN"], op="block", key=self.key, offset=0, length=4)
+            response = self.client.post("/recordings/duo/room", data=data)
+            self.assertEqual(response.data, b"part")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(check.call_count, 2)
+            for args, kwargs in check.call_args_list:
+                self.assertEqual((args, kwargs), ((self.key, 10, 100), {"game": False}))
+        with patch.object(clip, "read", side_effect=lambda *_: self.peer.close() or b"part"):
+            self.assertIn("error", self.post("block", offset=4, length=4))
+        self.assertIsNone(api._active)
+        self.assertTrue(clip.cancel.is_set())
+
+    def test_prepare_requires_connection_setup(self):
+        self.ready()
+        with patch.object(api.Clip, "prepare", side_effect=AssertionError) as prep:
+            self.assertIn("error", self.post("prepare"))
+            prep.assert_not_called()
+
+    def test_changed_before_block(self):
+        self.ready()
+        self.signal()
+        update(self.video, first_frame=2)
+        self.assertIn("error", self.post("block", offset=0, length=1))
+        self.assertIsNone(api._active)
 
     def test_gate(self):
         self.ready()

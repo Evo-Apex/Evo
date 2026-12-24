@@ -76,6 +76,7 @@ ENABLE = {  # configure 的 --enable-<种类>=…（--disable-everything 以后�
     "filter": [
         "gfxcapture", "ddagrab",  # 抓画面：Windows Graphics Capture（只抓游戏窗口）、桌面复制
         "hwdownload", "hwmap", "format",  # 显卡里的画面拿到内存（量大小）、Intel 编码前换格式、换像素格式
+        "trim", "atrim", "asetpts",  # 双人复盘先截断授权范围，再编码
         "settb", "setpts", "showinfo",  # 时间戳 = 抓到的时刻；读第一帧的时刻、画面大小
         "fps", "split", "crop", "hstack", "vstack",  # 双人复盘按媒体时间只取界面区域
         "scale", "null", "anull", "aresample", "aformat",  # 缩略图缩小；ffmpeg 自己插的格式转换

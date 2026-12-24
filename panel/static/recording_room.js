@@ -1,4 +1,4 @@
-// 房间只显示本机静音预览。下一步由后端状态决定，页面不能设置状态或指定对方文件。
+// 确认前只显示本机静音预览。下一步由后端状态决定，页面不能设置状态或指定对方文件。
 (() => {
   const steps = {
     host: ["请选择一份整局录像"], guest: ["输入房主发来的邀请码", "join", "申请加入"],
@@ -32,10 +32,39 @@
   const video = el("video"), file = el("file"), game = el("game"), code = el("code");
   const start = el("start"), length = el("length"), button = el("next");
   let s, busy = false, timer, generation = 0, begin, end;
-  const send = (op, key, values = {}) => fetch(url, {
+  let peer;
+  const send = (op, key, values = {}, signal) => fetch(url, {
+    signal,
     method: "POST", body: new URLSearchParams({ token, key: key || "", op, ...values }),
     keepalive: op === "leave",
   });
+
+  function connect(session) {
+    clearVideo();
+    const status = text => { el("status").textContent = text; };
+    const counts = new Map();
+    const progress = (name, bytes, total) => {
+      const now = performance.now();
+      const first = counts.get(name)?.first ?? now;
+      const mb = n => (n / 1048576).toFixed(2);
+      const speed = now - first >= 500 ? " · " + mb(bytes * 1000 / (now - first)) + " MiB/s" : "";
+      counts.set(name, { first, text: name + " " + mb(bytes) + " / " + mb(total) + " MiB" + speed });
+      el("progress").textContent = [...counts.values()].map(item => item.text).join("　");
+      el("progress").hidden = false;
+    };
+    async function request(op, values, signal) {
+      const res = await send(op, session.key, values, signal);
+      if (!res.ok) throw Error();
+      if (op === "block" && res.headers.get("Content-Type") === "application/octet-stream") return res.arrayBuffer();
+      const data = await res.json();
+      if (data.error) throw Object.assign(Error(), { safe: data.error });
+      return data;
+    }
+    const ticket = generation;
+    const fail = text => { if (generation === ticket) reset(text); };
+    peer = window.duoPeer.connect(session, request, status, progress,
+      (...args) => window.loadDuoReview(session, ...args, status, fail), fail);
+  }
 
   function clearVideo() {
     video.pause();
@@ -46,6 +75,10 @@
 
   function reset(message, closing = false) {
     ++generation;
+    peer?.close();
+    peer = null;
+    el("progress").hidden = true;
+    el("progress").textContent = "";
     clearTimeout(timer);
     if (s?.key) send("leave", s.key).catch(() => {});
     clearVideo();
@@ -83,6 +116,7 @@
     const final = op === "share";
     const changed = old?.state !== state || old?.mine !== s.mine;
     root.dataset.state = state;
+    if (state === "ready" && peer) return peer.accept(s.sdp);
     el("status").textContent = title;
     game.disabled = start.disabled = length.disabled = false;
     button.hidden = !op;
@@ -133,6 +167,11 @@
     if (result && state !== "verifying") hint = (s.mine == null ? "本人待确认" : "本人已确认" + (s.mine ? "画面及独立游戏声" : "仅画面")) +
       (s.theirs == null ? " · 对方待确认" : " · 对方已确认") + "。修改录像或选段请先撤销并退出。";
     el("hint").textContent = hint;
+    if (state === "ready") {
+      if (!window.RTCPeerConnection || !window.crypto?.subtle) return reset("当前面板不支持安全直连，请使用本地复盘。");
+      connect(s);
+      peer.accept(s.sdp);
+    }
   }
 
   async function run(op) {
@@ -164,7 +203,8 @@
       }
       if (data.error || data.state === "closed") return reset(data.error || "已退出房间。");
       render(data);
-      timer = setTimeout(() => run("poll"), s.busy ? 300 : 1500);
+      if (ticket === generation) timer = setTimeout(() => run("poll"),
+        s.busy || (s.state === "ready" && !s.sdp) ? 300 : 1500);
     } catch {
       if (ticket === generation) reset("无法连接本机面板，请重试。");
     } finally {
