@@ -1,0 +1,44 @@
+<section id="room" data-mode="{{ room }}" data-url="{{ url_for('recordings.duo_room') }}"
+         data-video="{{ url_for('recordings.video', duo=1, t=token) }}" data-token="{{ token }}">
+  <p class="note">仅供同机双端验证 · 邀请最长有效 15 分钟。双方确认后停在就绪状态，暂不传输视频或声音。</p>
+  <div class="duo-pair">
+    <div class="room-steps">
+      <h3 id="room-status" role="status"></h3>
+      <p id="room-query" class="note"></p>
+      <div class="duo-row" id="room-invite" hidden>
+        <label>邀请码 <input id="room-code" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="8 位数字"></label>
+        <button type="button" class="btn" id="room-copy" hidden>复制</button>
+      </div>
+      <label id="room-library" hidden>本机整局
+        <select id="room-file">
+          <option value="">请选择录像</option>
+          {% if room == "host" %}
+          {% for item in duo_items %}<option value="{{ item.id }}">{{ item.path.stem }} · {{ item.clock }}</option>{% endfor %}
+          {% endif %}
+        </select>
+      </label>
+      <div class="duo-row" id="room-trim" hidden>
+        <label>起点（秒）<input type="number" id="room-start" min="0" step="0.000001"></label>
+        <label>时长（秒）<input type="number" id="room-length" min="30" max="300" step="0.000001"></label>
+      </div>
+      <p id="room-bounds" class="num"></p>
+      <label id="room-track" hidden>分享范围
+        <select id="room-game"><option value="0">仅画面</option><option value="1">画面及独立游戏声</option></select>
+      </label>
+      <p class="note" id="room-hint"></p>
+      <div class="duo-row">
+        <button type="button" id="room-next" class="btn btn-primary" hidden></button>
+        <button type="button" id="room-reject" class="btn" hidden>拒绝加入</button>
+        <button type="button" id="room-leave" class="btn" hidden>撤销并退出</button>
+      </div>
+    </div>
+    <div id="room-preview" hidden>
+      <video id="room-video" muted playsinline preload="metadata" disablepictureinpicture></video>
+      <div class="duo-row">
+        <button type="button" class="btn" id="room-play">预览选段</button>
+        <span class="note">本机静音预览</span>
+      </div>
+    </div>
+  </div>
+</section>
+<script src="{{ url_for('static', filename='recording_room.js', v=asset_tag) }}"></script>

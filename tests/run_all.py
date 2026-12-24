@@ -162,6 +162,7 @@ CORE_MODEL_MODULES = frozenset({
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
 RECORDING_MODULES = frozenset({
+    "recording_room", "recording_room_match", "panel_recording_room",
     "recording_alignment", "recording_alignment_media", "recording_matching",
     "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts", "recording_waveform",
 })

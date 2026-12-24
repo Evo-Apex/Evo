@@ -14,6 +14,17 @@
     <h2 id="duo-title">双人复盘 <span class="tag-beta">实验</span></h2>
     <button type="button" class="btn" id="duo-fullscreen" hidden>全屏复盘</button>
   </div>
+  {% set room = request.args.get('room') if room_lab else none %}
+  {% if room_lab %}
+  <nav class="duo-row room-nav" aria-label="复盘方式">
+    {% for mode, title in [('', '本地复盘'), ('host', '创建房间'), ('guest', '加入房间')] %}
+    <a class="btn {{ 'btn-primary' if (room or '') == mode }}" href="{{ url_for('recordings.duo', room=mode, **list_args) }}">{{ title }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+  {% if room in ('host', 'guest') %}
+  {% include "_recording_room.html" %}
+  {% else %}
   <p class="note">先选 A 和复盘片段，再自动查找或手动选择 B。仅查找本机当前账号的整局录像，无法判断是否来自不同玩家。</p>
   {% if not duo_items and has_clips %}
   <p class="banner-warn">当前没有可用的整局录像。双人复盘仅支持整局录像，不能使用高光或剪辑。</p>
@@ -83,6 +94,9 @@
   <p id="duo-status" class="num" role="status"></p>
   <p class="note">选取 30–300 秒（最长 5 分钟）。B 晚开录填正数，早开录填负数。默认音轨可能含人声。空格播放或暂停，← / → 后退或前进 5 秒。</p>
   <button type="button" class="btn" id="duo-retry" hidden>重新载入</button>
+  {% endif %}
 </section>
+{% if room not in ('host', 'guest') %}
 <script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
+{% endif %}
 {% endblock %}

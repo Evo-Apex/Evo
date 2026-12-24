@@ -69,6 +69,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -1239,10 +1240,22 @@ def duo():
     """独立复盘页按当前账号重新取候选，列表筛选仅用于返回。"""
     if app_settings.get(DUO_KEY) is not True or request.args.get("unowned") == "1":
         abort(404)
-    cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
+    lab = current_app.config.get("DUO_LINK") is not None
+    cards = []
+    if not lab or request.args.get("room") != "guest":
+        cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
     candidates = [c for c in cards if c["duo_full"] and not c["only_clips"]]
     return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args(),
-                           has_clips=any(map(_duo_clips, cards)))
+                           has_clips=any(map(_duo_clips, cards)), room_lab=lab)
+
+
+@bp.post("/recordings/duo/room")
+def duo_room():
+    if current_app.config.get("DUO_LINK") is None:
+        abort(404)
+    import panel_recording_room
+
+    return jsonify(panel_recording_room.handle()), {"Cache-Control": "no-store"}
 
 
 @bp.route("/recordings/watch")
@@ -1480,15 +1493,29 @@ class _DuoJob:
 
 _duo_lock = threading.Lock()
 _duo_job = None
+_room_thread = None
+
+
+def _analysis_busy():
+    return (_duo_job and _duo_job.thread.is_alive()) or (_room_thread and _room_thread.is_alive())
+
+
+def stop_duo_room():
+    room = sys.modules.get("panel_recording_room")
+    if room is not None:
+        room.stop()
 
 
 def stop_duo_alignment():
+    stop_duo_room()
     with _duo_lock:
         job = _duo_job
         if job:
             job.cancel.set()
     if job:
         job.thread.join(timeout=2)
+    if _room_thread is not None:
+        _room_thread.join(timeout=2)
 
 
 atexit.register(stop_duo_alignment)
@@ -1548,7 +1575,7 @@ def _duo_analyze(*, search):
     with _duo_lock:
         job = _duo_job
         if not job_id:
-            if job and job.thread.is_alive():
+            if _analysis_busy():
                 return jsonify(error="上一项分析还未结束，请稍后重试。")
             previous = {}
             if job and job.key == key and not job.cancel.is_set() and job.result:

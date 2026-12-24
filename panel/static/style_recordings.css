@@ -581,3 +581,17 @@
 }
 @media (prefers-reduced-motion: reduce) { .rec-hl-chip, .rec-hl-row, .rec-hl-chevron, .rec-hl-row input[type="range"]::-webkit-slider-thumb { transition: none; } }
 
+
+/* 仅双端实验面板使用。 */
+.rec-duo .room-nav, #room .duo-row { justify-content: flex-start; margin-top: 14px; }
+.room-steps { padding: 18px; border: 1px solid var(--border); border-radius: 10px; }
+.room-steps h3 { font-size: 17px; margin: 0; }
+.room-steps label { margin-top: 12px; }
+.room-steps .duo-row label { margin-top: 0; }
+.room-steps p { overflow-wrap: anywhere; line-height: 1.6; }
+#room-code { color: var(--text); background: var(--select-bg); font: inherit; letter-spacing: .12em;
+  border: 1px solid var(--border); border-radius: 6px; padding: 8px; width: 9em; }
+#room .btn { white-space: normal; }
+@container duo (max-width: 810px) {
+  #room .duo-pair { grid-template-columns: minmax(0, 1fr); }
+}
