@@ -38,6 +38,7 @@ import esports_data
 import game_detect
 import live_status
 import panel_app
+import panel_common
 import panel_esports
 import storage
 import watch_proxy
@@ -107,11 +108,11 @@ def main():
 
     raw = client.get("/esports/live/watch").get_data(as_text=True)
     words = text(raw)
-    head = re.findall(r'<div class="watch-head">.*?</div>', raw, re.S)[0]
+    head = raw[raw.index('<div class="watch-head">'):raw.index('<div class="watch-apex"')]
     out["占满窗口、没有侧边栏（导航、主题按钮），有\"← 赛事\"能回去；写着赛事名、阶段和\"进行中\""] = (
         '<nav class="nav"' not in raw and 'id="theme-toggle"' not in raw and 'id="side"' not in raw
         and 'class="wrap watch-wrap"' in raw
-        and 'href="/esports"' in head and text(head).split() == ["电竞", "职业联赛", "第", "3", "周", "B", "组对", "C", "组", "进行中", "单屏", "双屏", "三屏", "四屏", "四宫格"]
+        and 'href="/esports"' in head and text(head).split() == ["电竞", "职业联赛", "第", "3", "周", "B", "组对", "C", "组", "进行中", "单屏", "双屏", "三屏", "四屏", "四宫格", "多屏全屏"]
         and "es-live-tag" in head)
     out["多屏同看：顶上有\"单屏 / 双屏 / 三屏 / 四屏 / 四宫格\"（默认单屏）；播放器那一块的格子由脚本画，每格问播放地址时带着是第几格"] = (
         [(m, on) for m, on in re.findall(r'aria-pressed="(true|false)" data-layout="(\d)"', head)]
@@ -120,12 +121,14 @@ def main():
         and '<div class="watch-stage-box n1">' in raw and 'id="watch-screen"></div>' in raw and "function makeCell(index)" in raw
         and 'p.play + "?s=" + cell.slot' in raw and 'data-filter="all"' in raw and '"[data-filter]"' in raw)
     css = panel_css()
-    out["三屏（一大两小）、四屏（一大三小）：选中的那一格是大屏（只换样式里的位置，格子不动）；点小格子控制条上的按钮不换"] = (
-        ".watch-stage-box.n3 .watch-cell.focus { grid-column: 1; grid-row: 1 / span 2; }" in css
-        and ".watch-stage-box.n3 { aspect-ratio: 8 / 3; }" in css
-        and ".watch-stage-box.n4:not(.grid) .watch-cell.focus { grid-column: 1; grid-row: 1 / span 3; }" in css
-        and ".watch-stage-box.n4:not(.grid) { aspect-ratio: 64 / 27; }" in css
-        and ".watch-stage-box:is(.n3, .n4:not(.grid)) .watch-cell:not(.focus) { grid-column: 2; }" in css
+    out["三屏（一大两小）、四屏（一大三小）：主位格是大屏（只换样式里的位置，格子不动）；点小格子控制条上的按钮不换"] = (
+        ".watch-stage-box.n3 .watch-cell.main-slot { grid-column: 1; grid-row: 1 / span 2; }" in css
+        and ".watch-stage-box.n3 { aspect-ratio: 8 / 3; max-width: calc(var(--multi-h) * 8 / 3); }" in css
+        and ".watch-stage-box.n4:not(.grid) .watch-cell.main-slot { grid-column: 1; grid-row: 1 / span 3; }" in css
+        and ".watch-stage-box.n4:not(.grid) { aspect-ratio: 64 / 27; max-width: calc(var(--multi-h) * 64 / 27); }" in css
+        and ".watch-stage-box:is(.n3, .n4:not(.grid)) .watch-cell:not(.main-slot) { grid-column: 2; }" in css
+        and ".watch-stage-box.n4.grid { max-width: calc(var(--multi-h) * 16 / 9); }" in css
+        and ".watch-stage-box.n2 { aspect-ratio: 32 / 9; max-width: calc(var(--multi-h) * 32 / 9); }" in css
         and "function big() { return st.layout === 3 || (st.layout === 4 && !st.grid); }" in raw
         and 'if (big() && e.target.closest && e.target.closest(".watch-controls")) return;' in raw
         and 'big() ? "换到大屏" : "选这一格"' in raw)
@@ -143,19 +146,20 @@ def main():
     out["控制条上播放 / 暂停旁边有\"刷新\"：这一格重新连（四屏的小格子收起来）"] = (
         'bar.append(playBtn, reloadBtn, muteBtn, volume, el("span", "grow"));' in raw
         and 'reloadBtn.addEventListener("click", function () { cell.key = null; render(); });' in raw
-        and ".watch-stage-box.n4:not(.grid) .watch-cell:not(.focus) :is(.watch-mute-btn, .watch-reload-btn) { display: none; }" in css)
+        and ".watch-stage-box.n4:not(.grid) .watch-cell:not(.main-slot) :is(.watch-mute-btn, .watch-reload-btn) { display: none; }" in css)
     out["多屏时点哪一格的全屏，就只放大那一格（并选中它，声音跟过去）；单屏是整个看直播区全屏（2026-12-08 起，能从右边拉出名单）"] = (
         "var target = multi() ? cell.node : watchBox;" in raw
         and 'var stageBox = document.querySelector(".watch-stage-box"), screen = $("watch-screen"), watchBox = $("watch");' in raw
-        and "if (multi() && st.focus !== cell.index) focusCell(cell.index);" in raw
+        and "if (multi() && (st.focus !== cell.index || st.audio !== cell.index)) focusCell(cell.index);" in raw
         and ".watch-cell:fullscreen { width: 100vw; height: 100vh; background: #050506; }" in css
         and ".watch-cell:fullscreen .watch-cell-tools, .watch-stage-box.multi .watch-cell:fullscreen::after { display: none; }" in css
         and ".watch-stage-box:fullscreen {" not in css and "stageBox.requestFullscreen()" not in raw)
-    wall_row = re.search(r'<div class="watch-wall-row" id="watch-wall-row" hidden>.*?</div>', raw, re.S)
-    out["多屏全屏（2026-12-08）：播放器下面那一排按钮下面，只在多屏时有；整块照原来的比例放大、居中"] = (
-        wall_row is not None and 'id="watch-wall-full"' in wall_row.group(0) and "多屏全屏" in wall_row.group(0)
-        and raw.index('id="watch-info"') < raw.index('id="watch-wall-row"') < raw.index('id="watch-mates"')
-        and '$("watch-wall-row").hidden = !multi();' in raw
+    wall_btn = re.search(r'<button type="button" class="watch-wall-btn" id="watch-wall-full"[^>]*>.*?</button>', head, re.S)
+    out["多屏全屏按钮位于顶栏布局组与侧栏按钮之间 仅多屏时显示 整块按比例放大居中"] = (
+        wall_btn is not None and "多屏全屏" in wall_btn.group(0)
+        and head.index("watch-layout") < head.index('id="watch-wall-full"') < head.index('id="watch-side-toggle"')
+        and "watch-wall-row" not in raw
+        and 'if (wallBtn) wallBtn.hidden = !multi();' in raw
         and "if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();" in raw
         and ".watch:fullscreen .watch-main > :not(.watch-stage-box) { display: none; }" in css
         and ".watch:fullscreen .watch-stage-box.n2 { --wall-w: 32; }" in css and ".watch:fullscreen .watch-stage-box.n3 { --wall-w: 24; }" in css
@@ -192,15 +196,16 @@ def main():
         and 'save("evo-watch-side", on ? "1" : "0");' in raw
         and ".watch.side-off:not(:fullscreen) .watch-side { display: none; }" in css
         and ".watch.side-off:not(:fullscreen) .watch-stage-box:not(:fullscreen) { align-self: center; --stage-h: max(270px, calc(100vh - 110px)); }" in css)
-    out["多屏只有选中的那一格有声音（四屏的大屏也是）"] = (
-        "cell.video.muted = off || (multi() && cell.index !== st.focus);" in raw)
-    out["换成更少的格子（2026-12-08）：先留最近当过主屏（有声音）的格子，现在有声音的那一格最先；空格子最后；留下的不挪、接着播"] = (
+    out["多屏只有主声道那一格有声音（四屏的大屏也是）"] = (
+        "cell.video.muted = off || (multi() && cell !== main);" in raw)
+    out["换成更少的格子：先留最近当过主声道的格子 空格子最后 留下的不挪接着播"] = (
         "var recent = [];" in raw and "function noteFocus() {" in raw
+        and "var now = audioCell();" in raw
         and "if (now) recent = [now].concat(recent.filter(function (cell) { return cell !== now && cells.indexOf(cell) >= 0; }));" in raw
         and "return (cell.id ? 0 : 2000) + (r >= 0 ? r : 1000 + cell.index);" in raw
         and "var keep = cells.slice().sort(function (a, b) { return rank(a) - rank(b); }).slice(0, count);" in raw
         and "if (keep.indexOf(cell) < 0) { stopCell(cell); cell.node.remove(); }" in raw
-        and "st.focus = cells.indexOf(keep.indexOf(was) >= 0 ? was : keep[0]);" in raw
+        and "var nextAudio = keep.indexOf(wasAudio) >= 0 ? wasAudio : keep[0];" in raw
         and "cells.pop()" not in raw)
     out["每一格占着后台固定的一路中转（?s=，不跟着排第几变）：格子挪了位置也不会和别的格子抢同一路"] = (
         "var cell = { index: index, slot: freeSlot(), id: null," in raw
@@ -720,7 +725,7 @@ def main():
 
     watch_css = (root / "panel" / "static" / "style_watch.css").read_text(encoding="utf-8")
     dm_item_rule = re.search(r"\.watch-danmaku-item\s*\{[^}]*\}", watch_css)
-    out["看直播样式移除弹幕 will-change 且无重渲染属性并包含右键菜单样式"] = (
+    out["看直播样式移除弹幕 will-change 且无重渲染属性 多屏视口自适应并隐藏主区底部品牌"] = (
         dm_item_rule is not None
         and "will-change" not in dm_item_rule.group(0)
         and "content-visibility" not in watch_css
@@ -728,6 +733,67 @@ def main():
         and ".watch-menu" in watch_css
         and ".watch-row-rm" in watch_css
         and "html:has(.watch-wrap) .side-holiday-lights span { animation: none; }" in watch_css
+        and ".watch-stage-box.n2, .watch-stage-box.n3, .watch-stage-box.n4 { max-width: none; }" not in watch_css
+        and ".watch-stage-box.n4.grid { max-width: calc(var(--multi-h) * 16 / 9); }" in watch_css
+        and ".watch.watch-is-multi:not(:fullscreen) .watch-brand { display: none; }" in watch_css
+        and ".watch.watch-is-multi .watch-side-brand { display: flex;" in watch_css
+        and ".watch-stage-box.n3 .watch-cell.main-slot" in watch_css
+        and ".watch-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 32px; }" in watch_css
+        and ".watch.watch-is-multi:not(:fullscreen) .watch-info { gap: 8px 10px; flex-wrap: wrap; min-height: 40px; }" in watch_css
+        and ".watch.watch-is-multi:not(:fullscreen) .watch-who { flex: 1 1 160px; min-width: 140px; }" in watch_css
+        and len(re.findall(r"@media \(max-width:", watch_css)) == 1
+    )
+
+    back_results = {}
+    back_statuses = {}
+    for target in (
+        "/esports/custom/watch?ids=a,b&p=a",
+        "/esports/streamers",
+        "/esports/ev1/watch",
+        "/esports/scrims",
+        "/esports/weekly",
+        "//evil.com",
+        "/esports/../settings",
+        "https://evil.com/esports/ev1/watch",
+        "/esports/bad!id/watch",
+        "/esports/custom/watch?ids=a\r\nX-Test: 1",
+        "/esports/ev1/watch?p=a\x00b",
+    ):
+        with panel_app.app.test_request_context("/", method="POST", data={"next": target}):
+            resp = panel_common.back_to_page()
+            back_statuses[target] = resp.status_code
+            back_results[target] = resp.headers.get("Location")
+    out["back_to_page 白名单放行观看与电竞子页 拒绝外部路径穿越及控制字符跳回首页"] = (
+        back_results["/esports/custom/watch?ids=a,b&p=a"] == "/esports/custom/watch?ids=a,b&p=a"
+        and back_results["/esports/streamers"] == "/esports/streamers"
+        and back_results["/esports/ev1/watch"] == "/esports/ev1/watch"
+        and back_results["/esports/scrims"] == "/esports/scrims"
+        and back_results["/esports/weekly"] == "/esports/weekly"
+        and back_results["//evil.com"] == "/"
+        and back_results["/esports/../settings"] == "/"
+        and back_results["https://evil.com/esports/ev1/watch"] == "/"
+        and back_results["/esports/bad!id/watch"] == "/"
+        and back_statuses["/esports/custom/watch?ids=a\r\nX-Test: 1"] == 302
+        and back_results["/esports/custom/watch?ids=a\r\nX-Test: 1"] == "/"
+        and back_statuses["/esports/ev1/watch?p=a\x00b"] == 302
+        and back_results["/esports/ev1/watch?p=a\x00b"] == "/"
+    )
+
+    with panel_app.app.test_request_context("/esports/custom/watch"):
+        suppressed_watch = render_template(
+            "esports_watch.html", solo=True, custom=True, noun="主播", teams=[],
+            team_count=0, total=0, selected=None,
+            event={"name": "自选多视角", "stage": "0 位", "state": None, "mark": None},
+            members=[], rec=None, page_data=custom_page_data,
+            ask_telemetry=True, ask_platform_account=True,
+        )
+    with panel_app.app.test_request_context("/"):
+        shown_overview = render_template("base.html", ask_telemetry=True, ask_platform_account=True)
+    out["观看页隐藏全局询问卡片 总览页照常显示"] = (
+        'id="h-ask-stats"' not in suppressed_watch
+        and 'id="h-ask-platform-account"' not in suppressed_watch
+        and 'id="h-ask-stats"' in shown_overview
+        and 'id="h-ask-platform-account"' in shown_overview
     )
 
     # 非 JSON 脚本语法检查与 Node VM 行为验证
@@ -755,8 +821,8 @@ const scriptCode = fs.readFileSync(process.argv[2], "utf8");
 function runScenario(opts) {
   const fetchCalls = [];
   const replaceCalls = [];
-  const sessionMap = {};
-  const localMap = {};
+  const sessionMap = Object.assign({}, opts.sessionMap || {});
+  const localMap = Object.assign({}, opts.localMap || {});
   const clearedTimers = [];
   const createdTimers = [];
   const createdImgs = [];
@@ -998,7 +1064,6 @@ function runScenario(opts) {
   reg("span", "watch-go-text");
   reg("button", "watch-follow");
   reg("button", "watch-login");
-  reg("div", "watch-wall-row");
   reg("button", "watch-wall-full");
   reg("div", "watch-edge");
   const side = reg("aside", "watch-side", "watch-side");
@@ -1083,6 +1148,9 @@ function runScenario(opts) {
   const layoutBtns = [
     ["1", ""],
     ["2", ""],
+    ["3", ""],
+    ["4", ""],
+    ["4", "1"],
   ].map(([l, g]) => {
     const b = makeEl("button");
     b.setAttribute("data-layout", l);
@@ -1207,8 +1275,8 @@ function runScenario(opts) {
   vm.runInContext(scriptCode, ctx);
 
   return {
-    doc, win, side, menuEl, menuBtn, rootWatch, byIdEl, screen, listWrap, layoutBtns,
-    fetchCalls, replaceCalls, sessionMap, createdTimers, clearedTimers, createdImgs, pendingFetches,
+    doc, win, side, menuEl, menuBtn, rootWatch, stageBox, byIdEl, screen, listWrap, layoutBtns,
+    fetchCalls, replaceCalls, sessionMap, localMap, createdTimers, clearedTimers, createdImgs, pendingFetches,
     dispatchDoc,
     advanceNow: (ms) => { fakeNow += ms; },
     getSortCalls: () => sortCalls,
@@ -1332,12 +1400,13 @@ function runScenario(opts) {
     platforms: { douyu: true, bilibili: true },
   });
   await s3.waitTicks();
-  // 双屏模式下测试 focusCell 与 clearCell 保留 ids 参数
+  // 双屏模式下测试 focusCell 与 clearCell 保留 ids 参数（扩容后红框已在空格 1 先点格 0 再点空格 1 验证不静音）
   s3.layoutBtns[1].dispatch("click");
   s3.replaceCalls.length = 0;
   const s3Cells = s3.screen.querySelectorAll(".watch-cell");
+  s3Cells[0].dispatch("click");
   s3Cells[1].dispatch("click");
-  const focusCellUrlOk = s3.replaceCalls[s3.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901";
+  const focusCellUrlOk = s3.replaceCalls[s3.replaceCalls.length - 1] === "?ids=bilibili-903,douyu-901&p=bilibili-903";
   s3Cells[0].dispatch("click");
   const clearCloseBtn = s3Cells[0].querySelectorAll(".watch-cell-btn")[1];
   clearCloseBtn.dispatch("click");
@@ -1496,6 +1565,169 @@ function runScenario(opts) {
     && pfCellText.indexOf("没查到谁在播") >= 0
     && pfCellText.indexOf("重试") >= 0;
 
+  // 场景 9: 扩容与点选自动跳下一个空格子 声音主位按 2A 规则切换 三屏保持大屏在主位格
+  const mkMultiPlayers = (n) => Array.from({ length: n }, (_, i) => mkPlayer("bilibili-90" + (i + 1), "主播" + (i + 1), "bilibili"));
+  const mp = mkMultiPlayers(5);
+  const seedAll = {};
+  mp.forEach((p) => { seedAll[p.id] = { state: "live", loop: false, title: p.name, since: 1794900000, avatar: "", unreachable: false }; });
+  const sAuto = runScenario({
+    pathname: "/esports/ev1/watch",
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp, selected: "bilibili-901",
+      status_seed: seedAll, status_url: "/esports/ev1/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  // 单屏(0=A) -> 四宫格: 红框自动跳到空格 1 声音与 watch-info 留在 A
+  sAuto.layoutBtns[4].dispatch("click");
+  let aCells = sAuto.screen.querySelectorAll(".watch-cell");
+  const autoExpandOk = aCells.length === 4
+    && aCells[0].classList.contains("focus") === false
+    && aCells[1].classList.contains("focus") === true
+    && sAuto.byIdEl["watch-name"].textContent === "主播1"
+    && sAuto.rootWatch.classList.contains("watch-is-multi") === true;
+  // 点 B -> 填入格 1 声音切 B 红框跳格 2
+  const aBtns = sAuto.listWrap.querySelectorAll(".watch-p");
+  aBtns[1].dispatch("click");
+  aCells = sAuto.screen.querySelectorAll(".watch-cell");
+  const autoPickBOk = aCells[1].classList.contains("focus") === false
+    && aCells[2].classList.contains("focus") === true
+    && sAuto.byIdEl["watch-name"].textContent === "主播2";
+  // 点 C -> 填格 2 声音 C 红框跳格 3
+  aBtns[2].dispatch("click");
+  aCells = sAuto.screen.querySelectorAll(".watch-cell");
+  const autoPickCOk = aCells[3].classList.contains("focus") === true
+    && sAuto.byIdEl["watch-name"].textContent === "主播3";
+  // 点 D -> 填格 3 声音 D 满格后红框停在格 3
+  aBtns[3].dispatch("click");
+  aCells = sAuto.screen.querySelectorAll(".watch-cell");
+  const autoPickDOk = aCells[3].classList.contains("focus") === true
+    && sAuto.byIdEl["watch-name"].textContent === "主播4";
+  // 点已在格 0 的 A -> 聚焦格 0 声音切 A 不重复开播
+  aBtns[0].dispatch("click");
+  aCells = sAuto.screen.querySelectorAll(".watch-cell");
+  const autoFocusExistingOk = aCells[0].classList.contains("focus") === true
+    && sAuto.byIdEl["watch-name"].textContent === "主播1"
+    && JSON.parse(sAuto.sessionMap["evo-watch-slots:/esports/ev1/watch"]).slots.filter((x) => x === "bilibili-901").length === 1;
+  // 三屏从单屏扩容时 main-slot 留在已播 A 红框落在空小格 1
+  const sBig = runScenario({
+    pathname: "/esports/ev2/watch",
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp, selected: "bilibili-901",
+      status_seed: seedAll, status_url: "/esports/ev2/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  sBig.layoutBtns[2].dispatch("click");
+  const bCells = sBig.screen.querySelectorAll(".watch-cell");
+  const bigSlotOk = bCells.length === 3
+    && bCells[0].classList.contains("main-slot") === true
+    && bCells[0].classList.contains("focus") === false
+    && bCells[0].querySelectorAll(".watch-cell-btn")[0].hidden === false
+    && bCells[1].classList.contains("main-slot") === false
+    && bCells[1].classList.contains("focus") === true
+    && bCells[1].querySelectorAll(".watch-cell-btn")[0].hidden === true;
+
+  // 场景 10: 布局与格位持久化恢复 3A 规则 容量不足降级不覆盖全局偏好 非法浮点索引安全回退 URL 选中不覆盖焦点
+  const mp9 = mkMultiPlayers(9);
+  const seed9 = {};
+  mp9.forEach((p) => { seed9[p.id] = { state: "live", loop: false, title: p.name, since: 1794900000, avatar: "", unreachable: false }; });
+  const savedLayoutStr = JSON.stringify({ count: 4, grid: true });
+  const sRestore = runScenario({
+    pathname: "/esports/ev9/watch",
+    localMap: { "evo-watch-layout": savedLayoutStr },
+    sessionMap: { "evo-watch-slots:/esports/ev9/watch": JSON.stringify({ slots: ["bilibili-901", "bilibili-902", "bilibili-903", "bilibili-904"], focus: 2, audio: 1 }) },
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp9, selected: null,
+      status_seed: seed9, status_url: "/esports/ev9/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  let rCells = sRestore.screen.querySelectorAll(".watch-cell");
+  const restoreFullOk = rCells.length === 4
+    && sRestore.stageBox.classList.contains("grid") === true
+    && sRestore.byIdEl["watch-name"].textContent === "主播2"
+    && rCells[2].classList.contains("focus") === true;
+  // 已占用格 focus=2 且 audio=1 时 点击格 2 应立即切换声音到主播 3
+  rCells[2].dispatch("click");
+  const clickFocusDiffAudioOk = sRestore.byIdEl["watch-name"].textContent === "主播3"
+    && rCells[2].classList.contains("focus") === true;
+  // 扩容时若 focus!=audio 应保留原主声道与 watch-info 并把红框跳至空格
+  const sExpandKeep = runScenario({
+    pathname: "/esports/evk/watch",
+    localMap: { "evo-watch-layout": JSON.stringify({ count: 2, grid: false }) },
+    sessionMap: { "evo-watch-slots:/esports/evk/watch": JSON.stringify({ slots: ["bilibili-901", "bilibili-902"], focus: 1, audio: 0 }) },
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp9, selected: null,
+      status_seed: seed9, status_url: "/esports/evk/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  sExpandKeep.layoutBtns[4].dispatch("click");
+  const ekCells = sExpandKeep.screen.querySelectorAll(".watch-cell");
+  const expandKeepAudioOk = ekCells.length === 4
+    && sExpandKeep.byIdEl["watch-name"].textContent === "主播1"
+    && ekCells[2].classList.contains("focus") === true
+    && ekCells[1].classList.contains("focus") === false;
+  // 非法浮点 audio 和 focus 启动不崩溃且安全回退
+  const sFloat = runScenario({
+    pathname: "/esports/evf/watch",
+    localMap: { "evo-watch-layout": savedLayoutStr },
+    sessionMap: { "evo-watch-slots:/esports/evf/watch": JSON.stringify({ slots: ["bilibili-901", "bilibili-902", "bilibili-903", "bilibili-904"], focus: 0.5, audio: 1.5 }) },
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp9, selected: null,
+      status_seed: seed9, status_url: "/esports/evf/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  const fCells = sFloat.screen.querySelectorAll(".watch-cell");
+  const floatSafeBootOk = fCells.length === 4
+    && sFloat.byIdEl["watch-name"].textContent === "主播1"
+    && fCells[0].classList.contains("focus") === true;
+  // 满格恢复时显式 URL 参数 p 应同步聚焦到对应格不被旧 focus 覆盖
+  const sUrlFull = runScenario({
+    pathname: "/esports/evu/watch",
+    localMap: { "evo-watch-layout": savedLayoutStr },
+    sessionMap: { "evo-watch-slots:/esports/evu/watch": JSON.stringify({ slots: ["bilibili-901", "bilibili-902", "bilibili-903", "bilibili-904"], focus: 2, audio: 1 }) },
+    pageData: {
+      solo: true, custom: false, noun: "主播", players: mp9, selected: "bilibili-904",
+      status_seed: seed9, status_url: "/esports/evu/status", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  const uCells = sUrlFull.screen.querySelectorAll(".watch-cell");
+  const urlFullFocusOk = uCells.length === 4
+    && sUrlFull.byIdEl["watch-name"].textContent === "主播4"
+    && uCells[3].classList.contains("focus") === true
+    && uCells[2].classList.contains("focus") === false;
+  const sDowngrade = runScenario({
+    pathname: "/esports/custom/watch",
+    localMap: { "evo-watch-layout": savedLayoutStr },
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-901", "主播1", "bilibili"), mkPlayer("bilibili-902", "主播2", "bilibili")],
+      custom_ids: ["bilibili-901", "bilibili-902"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "bilibili-901",
+      status_seed: {
+        "bilibili-901": { state: "live", loop: false, title: "1", since: 1794900000, avatar: "", unreachable: false },
+        "bilibili-902": { state: "live", loop: false, title: "2", since: 1794900000, avatar: "", unreachable: false },
+      },
+      status_url: "/esports/custom/status?ids=bilibili-901,bilibili-902", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  const dCells = sDowngrade.screen.querySelectorAll(".watch-cell");
+  const downgradeOk = dCells.length === 2
+    && sDowngrade.stageBox.classList.contains("grid") === false
+    && sDowngrade.localMap["evo-watch-layout"] === savedLayoutStr;
+
   const result = {
     seededImmediate, layoutUrlOk, activeOnlyOk, layoutBackUrlOk, unseededWaits, unseededHydrated,
     afterOneRm, afterAllRm, removePlayingOk,
@@ -1503,6 +1735,8 @@ function runScenario(opts) {
     normalSelectUrlOk, normalClearUrlOk,
     throttleSkipped, throttleAllowed, stallTimerCleared,
     partialSeedFailOk,
+    autoExpandOk, autoPickBOk, autoPickCOk, autoPickDOk, autoFocusExistingOk, bigSlotOk,
+    restoreFullOk, clickFocusDiffAudioOk, expandKeepAudioOk, floatSafeBootOk, urlFullFocusOk, downgradeOk,
   };
   console.log(JSON.stringify(result));
   if (!Object.values(result).every(Boolean)) process.exit(1);

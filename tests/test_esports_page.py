@@ -219,9 +219,19 @@ def main():
         'id="es-st-search"' not in nobody and 'id="es-pick-bar"' not in nobody and "es-st-pick" not in nobody
         and 'id="es-st-search"' in block and len(pick_ids) == 12 and pick_ids == ids
         and all(mark in block for mark in ('id="es-pick-bar"', 'id="es-pick-count"', 'id="es-pick-clear"',
-                                            'id="es-pick-go"', 'href="/esports/custom/watch"')))
+                                            'id="es-pick-go"', 'href="/esports/custom/watch"',
+                                            '<span class="num"><span id="es-pick-count">0</span><span class="es-pick-max"> / 9</span></span>')))
     es_tpl = (Path(__file__).resolve().parent.parent / "panel" / "templates" / "esports.html").read_text(encoding="utf-8")
     es_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_esports.css").read_text(encoding="utf-8")
+    out["勾选圆点放大为 18px 并使用白色 SVG 对勾 底部选择栏带悬浮边框阴影"] = (
+        "width: 18px; height: 18px;" in es_css
+        and "padding-left: 38px;" in es_css
+        and "stroke='%23FFFFFF'" in es_css
+        and "es-st-pick-dot::after" not in es_css
+        and "border-color: var(--accent);" in es_css
+        and "margin-top: 16px;" in es_css
+        and "box-shadow: 0 8px 24px rgb(0 0 0 / 0.22);" in es_css
+        and "backdrop-filter" not in es_css)
     out["模板与样式具备 PJAX 生命周期清理 精准卡片选择 无 innerHTML 外链图标 无骨架无限动画 头像宽高与无 content-visibility"] = (
         "__evoPageSignal" in es_tpl and "__evoPageCleanup" in es_tpl
         and 'li.querySelector(".es-st")' in es_tpl and "li.firstElementChild" not in es_tpl

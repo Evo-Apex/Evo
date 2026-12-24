@@ -15,6 +15,7 @@
 {% block wrap_class %} watch-wrap{% endblock %}
 {% block top %}{% endblock %}
 {% block calibration_notices %}{% endblock %}
+{% block ask_cards %}{% endblock %}
 
 {% block content %}
 {% set is_custom = custom|default(false) %}
@@ -44,6 +45,9 @@
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
       </div>
+      <button type="button" class="watch-wall-btn" id="watch-wall-full" title="多屏全屏" aria-label="多屏全屏" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
+      </button>
       {# 收起 / 展开右边那一栏（2026-11-22 用户要的）：收起以后播放器那一块变大。两个图标按状态显示一个（样式表），名字由脚本写 #}
       {% set side_name = "主播栏" if solo else "队伍栏" %}
       <button type="button" class="watch-side-toggle" id="watch-side-toggle" aria-controls="watch-side" aria-expanded="true" title="收起右边的{{ side_name }}" aria-label="收起右边的{{ side_name }}" data-name="{{ side_name }}">
@@ -107,14 +111,6 @@
       <a class="btn watch-link" id="watch-go" target="_blank" rel="noopener noreferrer">
         <span id="watch-go-text">去平台看</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"></path><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>
       </a>
-    </div>
-
-    {# 多屏全屏（2026-12-08 用户要的，位置也是用户框的："去X看"那一排下面、靠右）：整个多屏一起全屏，格子的摆法不变；
-       全屏时鼠标移到屏幕最右边，右边一栏滑出来，可以换人。每格控制条上的全屏照旧只放大那一格（2026-11-22 用户要的）。只在多屏时有 #}
-    <div class="watch-wall-row" id="watch-wall-row" hidden>
-      <button type="button" class="btn watch-link" id="watch-wall-full">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
-      </button>
     </div>
 
     {% if not is_custom %}
@@ -342,7 +338,7 @@
     var st = {status: seedStatus, partialSeed: !!seedStatus, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
               refreshing: false,
               apex: false, apexOk: false, lastTry: 0,
-              layout: 1, focus: 0,  // 多屏同看：几格、选中的是第几格（播放器在各自的格子里，见 makeCell）
+              layout: 1, focus: 0, audio: 0,  // 多屏同看：几格、红框目标格、当前有声音与主屏格
               grid: false,  // 4 格时：是不是四宫格（2×2，四格一样大）；不是就是四屏（一大三小）
               mainOpen: false,  // 主舞台那一栏里没开播的几路：点开了没有
               playFailed: {},  // Evo 自己的播放器：哪些人没播成
@@ -369,6 +365,42 @@
     }
     function saved(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } }
     function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+    var LAYOUT_KEY = "evo-watch-layout";
+    var SLOTS_KEY = "evo-watch-slots:" + (isCustom ? "custom" : location.pathname);
+    function saveLayout() {
+      save(LAYOUT_KEY, JSON.stringify({ count: st.layout, grid: !!st.grid }));
+    }
+    function loadLayout() {
+      try {
+        var raw = JSON.parse(saved(LAYOUT_KEY, "null"));
+        if (!raw || typeof raw !== "object") return { count: 1, grid: false };
+        var c = parseInt(raw.count, 10);
+        if (!(c >= 1 && c <= 4)) c = 1;
+        return { count: c, grid: c === 4 && !!raw.grid };
+      } catch (e) { return { count: 1, grid: false }; }
+    }
+    function saveSlots() {
+      try {
+        sessionStorage.setItem(SLOTS_KEY, JSON.stringify({
+          slots: cells.map(function (c) { return c.id || null; }),
+          focus: st.focus,
+          audio: st.audio
+        }));
+      } catch (e) {}
+    }
+    function loadSlots() {
+      try {
+        var raw = JSON.parse(sessionStorage.getItem(SLOTS_KEY) || "null");
+        return raw && typeof raw === "object" ? raw : null;
+      } catch (e) { return null; }
+    }
+    function syncLayoutButtons() {
+      document.querySelectorAll("[data-layout]").forEach(function (btn) {
+        var on = btn.dataset.layout === String(st.layout) && !!btn.dataset.grid === st.grid;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
     function wantedQuality(platform) {
       return Object.prototype.hasOwnProperty.call(st.quality, platform) ? st.quality[platform] : saved("evo-watch-q-" + platform, "");
     }
@@ -606,6 +638,17 @@
     var recent = [];  // 当过选中那一格（主屏、有声音）的格子，最近的在前：换成更少的格子时先留它们
     function multi() { return st.layout > 1; }
     function big() { return st.layout === 3 || (st.layout === 4 && !st.grid); }  // 三屏、四屏：有一个大屏，点小格子就把它换到大屏
+    function audioCell() {
+      if (!cells.length) return null;
+      if (cells[st.audio] && cells[st.audio].id) return cells[st.audio];
+      if (cells[st.focus] && cells[st.focus].id) return cells[st.focus];
+      var filled = cells.find(function (c) { return !!c.id; });
+      return filled || cells[st.focus] || cells[0];
+    }
+    function activePlayer() {
+      var c = audioCell();
+      return c && c.id ? byId[c.id] : null;
+    }
     function freeSlot() {
       for (var s = 0; s < 4; s++) {
         if (!cells.some(function (cell) { return cell.slot === s; })) return s;
@@ -613,7 +656,7 @@
       return 0;
     }
     function noteFocus() {
-      var now = cells[st.focus];
+      var now = audioCell();
       if (now) recent = [now].concat(recent.filter(function (cell) { return cell !== now && cells.indexOf(cell) >= 0; }));
     }
     function makeCell(index) {
@@ -643,7 +686,7 @@
       cell.node.addEventListener("click", function (e) {
         // 三屏、四屏：点小格子的画面就把它换到大屏；点它控制条上的按钮（暂停、清晰度……）不换，免得画面跳走
         if (big() && e.target.closest && e.target.closest(".watch-controls")) return;
-        if (multi() && st.focus !== cell.index) focusCell(cell.index);
+        if (multi() && (st.focus !== cell.index || (cell.id && st.audio !== cell.index))) focusCell(cell.index);
       });
       return cell;
     }
@@ -714,68 +757,95 @@
         if (link) window.evoActivity.jump(link.dataset.jump);
       }, true);
     }
-    // 声音：玩家没点静音时，只有选中的那一格出声
+    // 声音：玩家没点静音时，只有当前主声道格子出声
     function applyAudio() {
       var off = saved("evo-watch-muted", "0") === "1";
+      var main = audioCell();
       cells.forEach(function (cell) {
         if (!cell.video) return;
-        cell.video.muted = off || (multi() && cell.index !== st.focus);
+        cell.video.muted = off || (multi() && cell !== main);
         if (cell.showSound) cell.showSound();
       });
-      syncAllDanmaku();  // 弹幕跟着选中的那一格
+      syncAllDanmaku();  // 弹幕跟着当前主声道格子
     }
     function focusCell(index) {
+      if (!cells[index]) return;
       st.focus = index;
-      st.sel = cells[index].id;
+      if (cells[index].id) {
+        st.audio = index;
+        st.sel = cells[index].id;
+      } else {
+        var ac = audioCell();
+        st.audio = ac ? ac.index : index;
+        st.sel = ac && ac.id ? ac.id : null;
+      }
+      saveSlots();
       syncUrl();
       render();
       applyAudio();
     }
     function clearCell(cell, skipRender) {
+      var wasAudio = cell.index === st.audio || cell.id === st.sel;
       cell.id = null;
       cell.key = null;
       stopCell(cell);
-      if (cell.index === st.focus) st.sel = null;
+      if (wasAudio || cell.index === st.focus) {
+        var ac = audioCell();
+        st.audio = ac ? ac.index : st.focus;
+        st.sel = ac && ac.id ? ac.id : null;
+      }
+      saveSlots();
       if (!skipRender) {
         syncUrl();
         render();
         applyAudio();
       }
     }
-    function setLayout(count, grid) {
+    function setLayout(count, grid, opts) {
+      opts = opts || {};
+      var prevCount = cells.length;
       while (cells.length < count) {
         var cell = makeCell(cells.length);
         cells.push(cell);
         screen.appendChild(cell.node);
       }
       // 换成更少的格子（2026-12-08 用户要的："优先保留最近切换到主屏的窗口，比如从三屏切换到单屏，肯定是要切换到目前有声音的那个屏幕"）：
-      // 先留放着人的格子，按最近当过主屏的先后（现在有声音的那一格最先）；没当过主屏的按原来的先后；空格子最后。
+      // 先留放着人的格子，按最近当过主声道的先后（现在有声音的那一格最先）；没当过主声道的按原来的先后；空格子最后。
       // 留下的照原来的先后排、不挪动（挪了嵌入的平台播放器会重新加载），画面接着播；别的停掉
-      if (cells.length > count) {
+      if (prevCount > count) {
         noteFocus();
         var rank = function (cell) {
           var r = recent.indexOf(cell);
           return (cell.id ? 0 : 2000) + (r >= 0 ? r : 1000 + cell.index);
         };
         var keep = cells.slice().sort(function (a, b) { return rank(a) - rank(b); }).slice(0, count);
-        var was = cells[st.focus];
+        var wasAudio = audioCell();
+        var wasFocus = cells[st.focus];
         cells.forEach(function (cell) {
           if (keep.indexOf(cell) < 0) { stopCell(cell); cell.node.remove(); }
         });
         cells = cells.filter(function (cell) { return keep.indexOf(cell) >= 0; });
         cells.forEach(function (cell, i) { cell.index = i; });
         recent = recent.filter(function (cell) { return cells.indexOf(cell) >= 0; });
-        st.focus = cells.indexOf(keep.indexOf(was) >= 0 ? was : keep[0]);  // 选中的那一格留下了就还是它
-        st.sel = cells[st.focus].id;
+        var nextAudio = keep.indexOf(wasAudio) >= 0 ? wasAudio : keep[0];
+        st.audio = cells.indexOf(nextAudio);
+        st.focus = keep.indexOf(wasFocus) >= 0 ? cells.indexOf(wasFocus) : st.audio;
+        var ac = audioCell();
+        st.audio = ac ? ac.index : st.focus;
+        st.sel = ac && ac.id ? ac.id : null;
         syncUrl();
+      } else if (count > prevCount && cells[st.focus] && cells[st.focus].id) {
+        var acExpand = audioCell();
+        st.audio = acExpand ? acExpand.index : st.focus;
+        st.sel = acExpand && acExpand.id ? acExpand.id : null;
+        var firstEmpty = cells.findIndex(function (c) { return !c.id; });
+        if (firstEmpty >= 0) st.focus = firstEmpty;
       }
       st.layout = count;
       st.grid = count === 4 && !!grid;
-      document.querySelectorAll("[data-layout]").forEach(function (btn) {
-        var on = btn.dataset.layout === String(count) && !!btn.dataset.grid === st.grid;
-        btn.classList.toggle("on", on);
-        btn.setAttribute("aria-pressed", on ? "true" : "false");
-      });
+      if (!opts.noPersist) saveLayout();
+      saveSlots();
+      syncLayoutButtons();
       render();
       applyAudio();
     }
@@ -928,6 +998,9 @@
         stopCell(cell);
         cell.body.replaceChildren(build());
       }
+      var mainCell = audioCell();
+      var isMain = big() && cell === mainCell;
+      cell.node.classList.toggle("main-slot", isMain);
       cell.node.classList.toggle("focus", multi() && focused);
       cell.chips.hidden = !(live && !st.closed);
       if (!cell.chips.hidden) {
@@ -936,15 +1009,15 @@
         // 房间号在下面那一行，选中这一格就看得到）
         cell.text.textContent = p.name + " · " + (canEmbed(p) && !canPlay(p) ? p.platform_name + "官方播放器" : p.platform_name);
       }
-      cell.pick.hidden = !multi() || focused;
-      cell.pick.title = big() ? "换到大屏（声音跟着这一格）" : "选中这一格（声音跟着这一格）";
+      cell.pick.hidden = !multi() || (focused && (!cell.id || cell === mainCell));
+      cell.pick.title = big() && cell.id && cell !== mainCell ? "换到大屏（声音跟着这一格）" : "选中这一格（声音跟着这一格）";
       cell.pick.setAttribute("aria-label", cell.pick.title);
       cell.close.hidden = !multi() || !cell.id;
     }
 
-    // 播放器下面那一行（名字、登录、三个去平台的按钮）和同队视角：跟着选中的那一格
+    // 播放器下面那一行（名字、登录、三个去平台的按钮）和同队视角：跟着当前有声音的主屏格
     function renderInfo() {
-      var p = st.sel ? byId[st.sel] : null, s = p ? info(p.id) : null, live = !!p && isLive(p.id);
+      var p = activePlayer(), s = p ? info(p.id) : null, live = !!p && isLive(p.id);
       $("watch-info").hidden = !p;
       var matesBox = $("watch-mates");
       if (matesBox) matesBox.hidden = !p || !!data.solo;  // 主播名单没有"同队"
@@ -1003,8 +1076,10 @@
 
     function renderStage() {
       noteFocus();
+      watchBox.classList.toggle("watch-is-multi", multi());
       stageBox.className = "watch-stage-box n" + st.layout + (multi() ? " multi" : "") + (st.grid ? " grid" : "");
-      $("watch-wall-row").hidden = !multi();
+      var wallBtn = $("watch-wall-full");
+      if (wallBtn) wallBtn.hidden = !multi();
       cells.forEach(renderCell);
       renderInfo();
     }
@@ -1249,10 +1324,11 @@
         if (content) shoot(cell, content, color);
       });
     }
-    // 这一格现在该不该连着弹幕：开关开着、是 Evo 自己的播放器在播、（多屏时）是选中的那一格
+    // 这一格现在该不该连着弹幕：开关开着、是 Evo 自己的播放器在播、（多屏时）是当前主声道格
     function syncDanmaku(cell) {
       var p = cell.id ? byId[cell.id] : null;
-      var want = !!p && !!p.danmaku && !!cell.layer && /^play:/.test(cell.key || "") && danmakuOn() && (!multi() || cell.index === st.focus);
+      var main = audioCell();
+      var want = !!p && !!p.danmaku && !!cell.layer && /^play:/.test(cell.key || "") && danmakuOn() && (!multi() || cell === main);
       if (cell.danmakuBtn) {
         cell.danmakuBtn.setAttribute("aria-pressed", danmakuOn() ? "true" : "false");
         cell.danmakuBtn.title = danmakuOn() ? "关掉弹幕" : "打开弹幕";
@@ -1377,7 +1453,8 @@
       var video = el("video", "watch-video");
       video.playsInline = true;
       video.volume = Math.min(1, Math.max(0, parseInt(saved("evo-watch-volume", "70"), 10) / 100 || 0));
-      video.muted = saved("evo-watch-muted", "0") === "1" || (multi() && cell.index !== st.focus);  // 多屏：没选中的格子静音
+      var audioNow = audioCell();
+      video.muted = saved("evo-watch-muted", "0") === "1" || (multi() && cell !== audioNow);  // 多屏：非主声道格静音
       var wait = el("div", "watch-wait", "正在连接" + p.platform_name + "…");
       wait.setAttribute("role", "status");
       var hint = el("button", "watch-hint");  // 一句提示：自动播放没有声音、有点卡
@@ -1543,7 +1620,7 @@
         var target = multi() ? cell.node : watchBox;
         if (!target.requestFullscreen) return;
         target.requestFullscreen();
-        if (multi() && st.focus !== cell.index) focusCell(cell.index);
+        if (multi() && (st.focus !== cell.index || st.audio !== cell.index)) focusCell(cell.index);
       });
       qualityBtn.addEventListener("click", function () { setMenu(menu.hidden); });
       if (lookBtn) lookBtn.addEventListener("click", function () { setLook(look.hidden); });
@@ -1823,8 +1900,8 @@
     }
     // 登录了、却退回了官方播放器：在播放器上面说明
     function renderFailed() {
-      var p = st.sel ? byId[st.sel] : null;
-      var show = !!p && /^embed:/.test(cells[st.focus].key || "") && !!st.playFailed[p.id] && !!data.login[p.platform] && loggedIn(p.platform);
+      var c = audioCell(), p = c && c.id ? byId[c.id] : null;
+      var show = !!p && /^embed:/.test((c && c.key) || "") && !!st.playFailed[p.id] && !!data.login[p.platform] && loggedIn(p.platform);
       $("watch-failed").hidden = !show;
       if (show) $("watch-failed-text").textContent = p.platform_name + "原画没播成（" + st.playFailed[p.id] + "），现在用的是" + p.platform_name + "官方播放器，最高 720p。";
     }
@@ -1834,8 +1911,8 @@
       return !!st.embedHintClosed[platform] || saved("evo-watch-embed-hint-" + platform, "") === "closed";
     }
     function renderEmbedLogin() {
-      var p = st.sel ? byId[st.sel] : null;
-      var show = !!p && /^embed:/.test(cells[st.focus].key || "") && !!data.login[p.platform] && !loggedIn(p.platform) && !embedHintClosed(p.platform);
+      var c = audioCell(), p = c && c.id ? byId[c.id] : null;
+      var show = !!p && /^embed:/.test((c && c.key) || "") && !!data.login[p.platform] && !loggedIn(p.platform) && !embedHintClosed(p.platform);
       $("watch-embed-login").hidden = !show;
       if (show) {
         $("watch-embed-login-text").textContent = "未登录" + p.platform_name + "时用的是官方播放器，无法切换清晰度（最高 720p）。扫码登录后即可切原画和清晰度。";
@@ -1859,12 +1936,25 @@
 
     function select(id, skipRender) {
       var shown = cells.findIndex(function (cell) { return cell.id === id; });
-      if (shown >= 0) st.focus = shown;  // 已经在别的格子里放着：选中那一格，不放两遍
-      else cells[st.focus].id = id;
+      if (shown >= 0) {
+        st.focus = shown;  // 已经在别的格子里放着：选中并切换到那一格声音，不放两遍
+        st.audio = shown;
+      } else {
+        var target = cells[st.focus] ? st.focus : 0;
+        cells[target].id = id;
+        st.audio = target;
+        if (multi()) {
+          var nextEmpty = cells.findIndex(function (c) { return !c.id; });
+          st.focus = nextEmpty >= 0 ? nextEmpty : target;
+        } else {
+          st.focus = target;
+        }
+      }
       st.sel = id;
       st.closed = false;
       var box = document.querySelector('.watch-p[data-player="' + CSS.escape(id) + '"]');
       if (box && box.closest("details")) box.closest("details").open = true;
+      saveSlots();
       syncUrl();
       if (!skipRender) {
         render();
@@ -2040,6 +2130,7 @@
         st.closed = false;
         if (!st.status) st.status = {};
       }
+      saveSlots();
       syncUrl();
       render(true);
       if (cleared) applyAudio();
@@ -2106,10 +2197,13 @@
       if (!on) closeMenu(false);
       side.classList.toggle("open", on);
     }
-    $("watch-wall-full").addEventListener("click", function () {
-      if (document.fullscreenElement) { document.exitFullscreen(); return; }
-      if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
-    });
+    var wallFullBtn = $("watch-wall-full");
+    if (wallFullBtn) {
+      wallFullBtn.addEventListener("click", function () {
+        if (document.fullscreenElement) { document.exitFullscreen(); return; }
+        if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
+      });
+    }
     $("watch-edge").addEventListener("mouseenter", function () { if (wallFull()) slideSide(true); });
     side.addEventListener("mouseenter", function () { clearTimeout(sideTimer); });
     function hideSideSoon() {
@@ -2190,10 +2284,65 @@
       if (!customIds.length && !st.status) st.status = {};
     }
     renderFav();
-    cells.push(makeCell(0));
-    screen.appendChild(cells[0].node);
-    cells[0].id = st.sel;
-    if (st.status && !st.sel) autoSelect(true);
+    var savedLayout = loadLayout();
+    var cap = isCustom ? customIds.length : data.players.filter(function (p) { return !p.off; }).length;
+    var effectiveCount = cap > 0 ? Math.min(savedLayout.count, cap) : 1;
+    var effectiveGrid = effectiveCount === 4 && !!savedLayout.grid;
+    st.layout = effectiveCount;
+    st.grid = effectiveGrid;
+    for (var ci = 0; ci < effectiveCount; ci++) {
+      var bootCell = makeCell(ci);
+      cells.push(bootCell);
+      screen.appendChild(bootCell.node);
+    }
+    syncLayoutButtons();
+    var savedState = loadSlots();
+    var usedIds = {};
+    if (savedState && Array.isArray(savedState.slots)) {
+      for (var si = 0; si < Math.min(savedState.slots.length, effectiveCount); si++) {
+        var sid = savedState.slots[si];
+        if (typeof sid === "string" && byId[sid] && !byId[sid].off && !usedIds[sid]) {
+          cells[si].id = sid;
+          usedIds[sid] = true;
+        }
+      }
+    }
+    var urlSelected = data.selected && byId[data.selected] && !byId[data.selected].off ? data.selected : null;
+    if (urlSelected) {
+      var foundIdx = cells.findIndex(function (c) { return c.id === urlSelected; });
+      if (foundIdx >= 0) {
+        st.audio = foundIdx;
+        st.sel = urlSelected;
+      } else {
+        var placeIdx = cells.findIndex(function (c) { return !c.id; });
+        if (placeIdx < 0) placeIdx = 0;
+        cells[placeIdx].id = urlSelected;
+        st.audio = placeIdx;
+        st.sel = urlSelected;
+      }
+    } else if (savedState && Number.isInteger(savedState.audio) && savedState.audio >= 0 && savedState.audio < effectiveCount && cells[savedState.audio].id) {
+      st.audio = savedState.audio;
+      st.sel = cells[st.audio].id;
+    } else {
+      var firstOcc = cells.findIndex(function (c) { return !!c.id; });
+      if (firstOcc >= 0) {
+        st.audio = firstOcc;
+        st.sel = cells[firstOcc].id;
+      } else {
+        st.audio = 0;
+        st.sel = null;
+      }
+    }
+    var anyOcc = cells.some(function (c) { return !!c.id; });
+    var firstEmptyBoot = cells.findIndex(function (c) { return !c.id; });
+    if (effectiveCount > 1 && anyOcc && firstEmptyBoot >= 0) {
+      st.focus = firstEmptyBoot;
+    } else if (!urlSelected && savedState && Number.isInteger(savedState.focus) && savedState.focus >= 0 && savedState.focus < effectiveCount) {
+      st.focus = savedState.focus;
+    } else {
+      st.focus = st.audio;
+    }
+    if (!anyOcc && !urlSelected && st.status) autoSelect(true);
     if (st.sel) {
       var first = document.querySelector('.watch-p[data-player="' + CSS.escape(st.sel) + '"]');
       if (first && first.closest("details")) first.closest("details").open = true;
