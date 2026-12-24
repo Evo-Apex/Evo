@@ -439,13 +439,13 @@ def groups(items):
 
 
 def group_marks(events, duration):
-    """时间轴上的标记：events（按时间排好）里挨得很近的（和前一个相隔不到 GROUP_GAP 的时长、至少 GROUP_MIN_SECONDS 秒）
+    """时间轴上的标记：events（按时间排好）里挨得很近的（和组内第一个相隔不到 GROUP_GAP 的时长、至少 GROUP_MIN_SECONDS 秒）
     合成一个。每个标记 {"t": 第一个的时刻, "left": 位置, "events": [...], "css": 画哪个事件（MARK_PRIORITY 里最靠前的），
     "label": 悬停写的}。"""
     gap = max(GROUP_MIN_SECONDS, (duration or 0) * GROUP_GAP)
     groups = []
     for e in events:
-        if groups and e["t"] - groups[-1][-1]["t"] <= gap:
+        if groups and e["t"] - groups[-1][0]["t"] <= gap:  # 按组首锚点判距 避免相邻事件链式滚雪球并保持单图标防重叠
             groups[-1].append(e)
         else:
             groups.append([e])

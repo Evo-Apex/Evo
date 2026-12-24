@@ -3174,6 +3174,46 @@ def checks(extra=None):
     for extra in (close, close.with_suffix(".json"), close.with_suffix(".jpg")):
         extra.unlink(missing_ok=True)
 
+    # 链式相邻事件按组首锚点判距 不滚雪球合并到第一个标记 841s 时 gap 约 20.184s
+    def _mark_ev(t, kind="knocked", label="倒地", css="ev-knocked"):
+        return {"kind": kind, "count": 1, "t": t, "clock": panel_recordings.clock(t),
+                "label": label, "css": css, "left": t / 841 * 100}
+
+    chain_gap = max(panel_recordings.GROUP_MIN_SECONDS, 841 * panel_recordings.GROUP_GAP)
+    chain_groups = panel_recordings.group_marks([_mark_ev(t) for t in (673, 685, 697, 709, 721)], 841)
+    out["时间轴标记分组：每隔 12s 连续事件按组首锚点拆成 3 组且不滚雪球合并"] = (
+        [[e["t"] for e in g["events"]] for g in chain_groups] == [[673, 685], [697, 709], [721]]
+        and all(g["events"][-1]["t"] - g["events"][0]["t"] <= chain_gap for g in chain_groups)
+        and all(b["t"] - a["t"] > chain_gap for a, b in zip(chain_groups, chain_groups[1:])))
+
+    short_groups = panel_recordings.group_marks(
+        [_mark_ev(t) for t in (1.0, 1.8, 2.6)], 20)
+    out["时间轴标记分组：短视频按 GROUP_MIN_SECONDS 锚点边界拆分，空列表和无时长安全处理"] = (
+        [[e["t"] for e in g["events"]] for g in short_groups] == [[1.0, 1.8], [2.6]]
+        and panel_recordings.group_marks([], 841) == []
+        and [[e["t"] for e in g["events"]] for g in panel_recordings.group_marks(
+            [_mark_ev(1.0), _mark_ev(1.8), _mark_ev(2.6)], 0)] == [[1.0, 1.8], [2.6]]
+        and [[e["t"] for e in g["events"]] for g in panel_recordings.group_marks(
+            [_mark_ev(1.0), _mark_ev(1.8), _mark_ev(2.6)], None)] == [[1.0, 1.8], [2.6]])
+
+    # 14 01 连续交战簇 15 个事件 按组首锚点拆为 673 处的 6 个和 694 处的 9 个
+    burst_events = [{"t": 673, "kind": "respawned"}] + [
+        {"t": t, "kind": "revived" if i % 2 else "knocked"}
+        for i, t in enumerate((691, 691, 692, 692, 693, 694, 694, 698, 699, 701, 701, 701, 702, 703))]
+    burst = make_recording(base, NOW - timedelta(minutes=49), "连续簇", 841, events=burst_events)
+    try:
+        burst_raw = client.get("/recordings/watch", query_string={"v": f"{burst.parent.name}/{burst.stem}"}).get_data(as_text=True)
+        burst_marks = track_marks(burst_raw, "rec-track")
+        burst_lane = track_marks(burst_raw, "rec-lane-marks")
+        b1, b2 = (burst_marks + ["", ""])[:2]
+        out[f"连续交战簇播放页：15 个事件按组首锚点拆成 2 个标记（6 个在 673、9 个在 694），观看轨和剪辑轨一致（{len(burst_marks)} 个）"] = (
+            len(burst_marks) == 2 and burst_lane == burst_marks
+            and 'data-t="673"' in b1 and "ev-respawned" in b1.split(">")[0] and ">6</span>" in b1
+            and 'data-t="694"' in b2 and "ev-knocked" in b2.split(">")[0] and ">9</span>" in b2)
+    finally:
+        for extra in (burst, burst.with_suffix(".json"), burst.with_suffix(".jpg")):
+            extra.unlink(missing_ok=True)
+
     # 录完抽帧看出整段全黑（.json 里 black，2026-12-05 方案 D）：列表标"黑屏"，播放页标题旁标、播放器上面说为什么、怎么办
     dark = {}
     for who, embedded in (("内置", True), ("自己的", False)):
