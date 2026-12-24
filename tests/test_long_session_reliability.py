@@ -1,4 +1,4 @@
-"""长会话采集可靠性回归测试：覆盖恢复死胡同与托盘采集心跳看门狗。"""
+"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗与自动校准退化。"""
 
 import queue
 import tempfile
@@ -16,6 +16,13 @@ import fake_game  # noqa: F401 必须先于业务模块导入，切换至临时�
 import capture
 import evo_app
 import live_collect
+import modes
+import post_match
+import storage
+import ui_calibration.live_auto as live_auto
+from ui_calibration.models import CalibrationProfile, FieldCalibration
+from ui_calibration.profile_store import ProfileStore
+from ui_calibration.resolver import FAILURE_THRESHOLD, PAGE_FINGERPRINTS, RoiResolver
 import wgc_capture
 
 
@@ -51,6 +58,25 @@ class _FakeProc:
     def kill(self):
         self.killed = True
         self.alive = False
+
+
+def _make_profile(profile_id, page_type, fields, *, resolution=(2560, 1440), language="zh-CN",
+                  game_aspect=16 / 9, source="auto"):
+    now = datetime(2026, 12, 20, 12, 0, 0).isoformat()
+    return CalibrationProfile(
+        profile_id=profile_id,
+        page_type=page_type,
+        resolution=resolution,
+        language=language,
+        official_fingerprint=PAGE_FINGERPRINTS[page_type](language),
+        source=source,
+        verified=True,
+        fields={name: FieldCalibration(name, roi, roi, source=source, verified=True) for name, roi in fields.items()},
+        created_at=now,
+        updated_at=now,
+        game_aspect=game_aspect,
+        content_rect=(0, 0, resolution[0], resolution[1]),
+    )
 
 
 class LongSessionReliabilityTests(unittest.TestCase):
@@ -342,6 +368,235 @@ class LongSessionReliabilityTests(unittest.TestCase):
         self.assertTrue(hung.terminated)
         self.assertEqual(rec._last_error, 500.0)
         self.assertTrue(rec._restarted)
+
+
+    # ---------- 3. 自动校准失败退化 ----------
+
+    def test_xp_and_lobby_calibration_degradation_and_aspect_reset(self):
+        store = ProfileStore(self.tmp / "cal")
+        xp_prof = _make_profile("xp-bad", "xp", {"xp_screen": (0.1, 0.1, 0.2, 0.1)})
+        lobby_prof = _make_profile("lobby-bad", "lobby", {"lobby_panel": (0.1, 0.1, 0.2, 0.2)})
+        store.save(xp_prof)
+        store.save(lobby_prof)
+        resolver = RoiResolver(store=store, official_first=False, clock=lambda: 0.0)
+        cal = live_auto.LiveCalibrationManager(store=store, resolver=resolver, engine=None,
+                                                 state_path=self.tmp / "cal_state.json", clock=lambda: 0.0)
+        cal._learned_aspect = 16 / 9
+        cal.target_aspect = 16 / 9
+
+        # 经验值页：前 2 次失败不暂停，第 3 次暂停并清掉 _learned_aspect
+        for i in range(FAILURE_THRESHOLD - 1):
+            self.assertFalse(resolver.record_result(("xp-bad",), False, revision=resolver.revision))
+        # 读对一次会清零连续失败
+        self.assertFalse(resolver.record_result(("xp-bad",), True, revision=resolver.revision))
+        for i in range(FAILURE_THRESHOLD - 1):
+            self.assertFalse(resolver.record_result(("xp-bad",), False, revision=resolver.revision))
+        self.assertTrue(resolver.record_result(("xp-bad",), False, revision=resolver.revision))
+        cal.on_profile_suspended(("xp-bad",))
+        self.assertIn("xp-bad", resolver.suspended_profiles)
+        # 仍有 lobby-bad 支持 16/9，此时不应清掉
+        self.assertIsNotNone(cal._learned_aspect)
+
+        # lobby-bad 也停用后，已学比例应清空
+        for _ in range(FAILURE_THRESHOLD):
+            triggered = resolver.record_result(("lobby-bad",), False, revision=resolver.revision)
+        self.assertTrue(triggered)
+        cal.on_profile_suspended(("lobby-bad",))
+        self.assertIsNone(cal._learned_aspect)
+        self.assertIsNone(cal.target_aspect)
+
+    def test_screen_watcher_xp_quick_skip_does_not_count_failure(self):
+        reports = []
+        conn = storage.connect(self.tmp / "sw.db")
+        post = post_match.PostMatch(conn, log=lambda _m: None)
+        watcher = live_collect.ScreenWatcher(
+            engine=lambda _img, **_kw: SimpleNamespace(txts=(), scores=(), boxes=None),
+            screens={"screens": {"xp": {"label": "经验值页"}}},
+            xp_cfg={"still": {"seconds": 1.0, "max_reads": 3, "retry_seconds": 1.0},
+                    "fields": {"progress": {}}, "numbers": {}},
+            start_cfg={}, elim_cfg={}, post=post, run_dir=self.tmp,
+            log=lambda _m: None, keep_all=False,
+            xp_regions=lambda _f, _env, probe=False, exiting=False: {"xp_screen": (0, 0, 10, 10)},
+        )
+        watcher.xp_profile_ids = ("xp-1",)
+        watcher.xp_profile_revision = "rev1"
+        watcher.on_xp_profile = lambda ids, ok, rev=None: reports.append((ids, ok, rev))
+        watcher.current = "xp"
+        watcher.last = (np.zeros((100, 100, 3), dtype=np.uint8), datetime(2026, 12, 20, 12, 0, 0))
+        watcher.xp_full = False
+        watcher.xp_cal_ok = None  # 未在数字稳定后尝试过
+        with mock.patch.object(live_collect, "read_xp", return_value=({"rp_delta": None}, ["未读全"])):
+            watcher.leave()
+        self.assertEqual(reports, [])
+        conn.close()
+
+    def test_screen_watcher_xp_rp_ok_but_read_xp_problems_reports_failure(self):
+        reports = []
+        conn = storage.connect(self.tmp / "sw_rp.db")
+        self.addCleanup(conn.close)
+        post = post_match.PostMatch(conn, log=lambda _m: None)
+        watcher = live_collect.ScreenWatcher(
+            engine=lambda _img, **_kw: SimpleNamespace(txts=(), scores=(), boxes=None),
+            screens={"screens": {"xp": {"label": "经验值页"}}},
+            xp_cfg={"still": {"seconds": 0.0, "max_reads": 3, "retry_seconds": 0.0},
+                    "fields": {"progress": {}}, "numbers": {}},
+            start_cfg={}, elim_cfg={}, post=post, run_dir=self.tmp,
+            log=lambda _m: None, keep_all=False,
+            xp_regions=lambda _f, _env, probe=False, exiting=False: {"xp_screen": (0, 0, 10, 10)},
+        )
+        watcher.xp_user_regions = True
+        watcher.xp_profile_ids = ("xp-1",)
+        watcher.xp_profile_revision = "rev1"
+        watcher.on_xp_profile = lambda ids, ok, rev=None: reports.append((ids, ok, rev))
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        when = datetime(2026, 12, 20, 12, 0, 0)
+        watcher.current = "xp"
+        watcher.last = (frame, when)
+        watcher.still = ((), 0.0)
+        with mock.patch.object(live_collect, "numbers_snapshot", return_value=()), \
+                mock.patch.object(live_collect, "numbers_moved", return_value=False), \
+                mock.patch.object(live_collect, "read_rp", return_value=(40, {})), \
+                mock.patch.object(live_collect, "read_xp", return_value=({"rp_delta": 40, "placement": None}, ["名次：没读到"])), \
+                mock.patch.object(live_collect, "_shot", return_value=False):
+            watcher._watch_xp(frame, when)
+            watcher.xp_full = True  # 直接走 leave 的非 held 汇报路径
+            watcher.leave()
+        self.assertEqual(reports, [(("xp-1",), False, "rev1")])
+
+    def test_collect_lobby_calibration_degradation_ranked_vs_pubs(self):
+        store = ProfileStore(self.tmp / "cal_lobby")
+        lobby_prof = _make_profile("lobby-p1", "lobby", {"lobby_panel": (0.1, 0.1, 0.2, 0.2)},
+                                   resolution=(1920, 1080))
+        store.save(lobby_prof)
+        resolver = RoiResolver(store=store, official_first=False, clock=lambda: 0.0)
+
+        def _run_lobby_sequence(events):
+            clock = _FakeClock(0.0)
+            black = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            stop = threading.Event()
+            idx = [0]
+
+            class _Cam:
+                method, label, width, height, dark = "dxcam", "dxcam", 1920, 1080, False
+
+                def grab(self, new_frame_only=True):
+                    return black
+
+                def reset(self, why):
+                    pass
+
+                def release(self):
+                    pass
+
+                def summary(self):
+                    return "截屏用了 dxcam"
+
+            seq = list(events)
+
+            def _detect(_f):
+                if idx[0] >= len(seq):
+                    stop.set()
+                    return None
+                scr, _mode, _kind = seq[idx[0]]
+                idx[0] += 1
+                return scr
+
+            class _FakeLobby:
+                def __init__(self, reader, post, conn, log, on_official=None):
+                    self.reader = reader
+                    self.reader.cfg = {"give_up_blank_reads": 2, "max_reads": 6, "language": "zh-CN"}
+                    self.post, self.conn, self.log = post, conn, log
+                    self.max_reads = 6
+                    self.user_regions = False
+                    self.reads = self.saved = self.tries = self.blank = 0
+                    self.done = self.calibrated = False
+
+                def update(self, screen, frame, now, field_rois=None):
+                    if screen != "lobby":
+                        self.done = self.calibrated = False
+                        self.tries = self.blank = 0
+                        return
+                    _scr, mode, kind = seq[idx[0] - 1]
+                    if mode is not None:
+                        self.post.info["mode"] = mode
+                    if kind == "blank":
+                        self.blank = 2
+                        self.done = True
+                    elif kind == "max_reads":
+                        self.tries = self.max_reads
+                        self.done = True
+                    elif kind == "ok":
+                        self.saved += 1
+                        self.calibrated = True
+                        self.done = True
+
+            fake_det = SimpleNamespace(
+                lang="zh-CN", locked=True, choice="zh-CN", detectors={"zh-CN": SimpleNamespace(cfg={})},
+                cfg={"screens": {"lobby": {"label": "大厅"}, "match_start": {"label": "开局画面"}}}, missing=[], looked_alike=0, unchanged=0,
+                use_choice=lambda *a: None, set_roi_overrides=lambda *a: None, detect=_detect,
+            )
+            fake_in_match = SimpleNamespace(
+                active=False, saw_game=False, ending=None, state=None, votes=0,
+                checks=0, top_reads=0, name_reads=0, done=False, hud=None,
+                started=None, legend=None, tops=[], pending=False, _knock_muted=False,
+                update=lambda *a, **kw: None, stop=lambda *a, **kw: None,
+                replay_hud_frame=lambda *a, **kw: None, note_calibration_alive=lambda *a, **kw: None,
+            )
+            logs = []
+            real_post = post_match.PostMatch
+
+            def _make_post(*a, **kw):
+                pm = real_post(*a, **kw)
+                pm_holder[0] = pm
+                return pm
+
+            pm_holder = [None]
+            orig_detect = _detect
+
+            def _detect_with_mode(f):
+                scr = orig_detect(f)
+                if idx[0] > 0 and idx[0] <= len(seq) and pm_holder[0] is not None:
+                    _, mode, _ = seq[idx[0] - 1]
+                    if mode is not None:
+                        pm_holder[0].info["mode"] = mode
+                return scr
+
+            fake_det.detect = _detect_with_mode
+            with mock.patch.object(live_collect.wgc_capture, "GameCamera", return_value=_Cam()), \
+                    mock.patch.object(live_collect, "GameScreens", return_value=fake_det), \
+                    mock.patch.object(live_collect, "InMatchWatcher", return_value=fake_in_match), \
+                    mock.patch.object(live_collect, "LobbyWatcher", _FakeLobby), \
+                    mock.patch.object(live_collect, "PostMatch", _make_post), \
+                    mock.patch.object(live_collect, "RoiResolver", lambda *a, **kw: resolver), \
+                    mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
+                    mock.patch.object(live_collect, "time", clock):
+                live_collect.collect(db_path=self.tmp / "lobby_cal.db", stop=stop, log=logs.append, interval=0.1)
+            return logs
+
+        # 1) 匹配局 give_up_blank_reads 不误停用排位大厅配置
+        _run_lobby_sequence([
+            ("lobby", modes.PUBS, "blank"), ("match_start", None, None),
+            ("lobby", modes.PUBS, "blank"), ("match_start", None, None),
+            ("lobby", modes.PUBS, "blank"),
+        ])
+        self.assertNotIn("lobby-p1", resolver.suspended_profiles)
+
+        # 2) max_reads 耗尽记一次失败，随后校准成功清零连续失败
+        _run_lobby_sequence([
+            ("lobby", None, "max_reads"), ("match_start", None, None),
+            ("lobby", None, "max_reads"), ("match_start", None, None),
+            ("lobby", None, "ok"),
+        ])
+        self.assertNotIn("lobby-p1", resolver.suspended_profiles)
+
+        # 3) 排位局连续 3 次 give_up_blank_reads -> 暂停使用 lobby-p1
+        logs = _run_lobby_sequence([
+            ("lobby", modes.RANKED, "blank"), ("match_start", None, None),
+            ("lobby", modes.RANKED, "blank"), ("match_start", None, None),
+            ("lobby", modes.RANKED, "blank"),
+        ])
+        self.assertIn("lobby-p1", resolver.suspended_profiles)
+        self.assertTrue(any("大厅" in line and "已暂停使用" in line for line in logs), logs)
 
 
 def main():
