@@ -90,6 +90,7 @@ WINDOW_LOGINS = {"douyu": douyu_login}
 RATE_RE = re.compile(r"-?\d{1,5}|[a-z0-9_]{1,16}")  # 清晰度：斗鱼、B站是编号，抖音是档名（origin、uhd、hd……），
 # Twitch 是 GROUP-ID（chunked、720p60、480p30……）
 SLOTS = ("0", "1", "2", "3")  # 多屏同看：页面上最多 4 格，每格一路中转
+CUSTOM_MAX = 9  # 自选多视角最多勾选主播数
 _playing = {}  # 格子 → 正在中转的那一路（每格一次只播一路：这一格开新的一路就停掉它上一路）
 _chats = {}    # 格子 → 正在转的那一路抖音弹幕（同上，每格一次只转一路）
 _playing_lock = threading.Lock()
@@ -1081,6 +1082,39 @@ def _esports_data_swr(fresh=esports_data.FRESH_SECONDS):
     return data
 
 
+def _custom_streamers(data, raw_ids):
+    if not data or not raw_ids:
+        return []
+    picked, seen = [], set()
+    for part in str(raw_ids).split(","):
+        pid = part.strip()
+        if not pid or pid in seen or not esports_data.ID_RE.fullmatch(pid):
+            continue
+        seen.add(pid)
+        found = esports_data.find_stream(data, pid)
+        if found is None or found.get("platform") == esports_data.NO_STREAM:
+            continue
+        picked.append(found)
+        if len(picked) >= CUSTOM_MAX:
+            break
+    return picked
+
+
+def _status_seed(members):
+    if not members:
+        return {}
+    with _status_lock:
+        _sync_status_at_locked()
+        now = time.time()
+        snapshot_at = _status["at"]
+        raw_hits = {
+            m["id"]: _status["found"][m["id"]]
+            for m in members
+            if m["id"] in _status["found"] and 0 <= now - _status_item_at.get(m["id"], snapshot_at) < STATUS_SECONDS
+        }
+    return {pid: status_view(got) for pid, got in raw_hits.items()}
+
+
 def status_view(got):
     """一个直播间的开播状态里给页面的那几项（头像只要 https 的）。unreachable：连不上这个平台（现在只有 Twitch），
     页面据此写"连不上"、名单上方说一句"在国内要能访问国外网站"。"""
@@ -1088,7 +1122,7 @@ def status_view(got):
             "avatar": safe_image(got["avatar"]), "unreachable": bool(got.get("unreachable"))}
 
 
-def watch_page_data(data, members, selected, status_url):
+def watch_page_data(data, members, selected, status_url, custom=False):
     """看直播页里的脚本要的东西（赛事的和主播的一样）。"""
     proxy = watch_proxy.view()
     return {"players": members, "platforms": data["platforms"], "selected": selected,
@@ -1098,6 +1132,9 @@ def watch_page_data(data, members, selected, status_url):
             "follow": follow_config(data),  # 关注（星星按钮、名单最上面"我关注的"一组）
             "proxy": {"enabled": proxy["enabled"], "valid": proxy["valid"], "display": proxy["display"],
                       "settings_url": url_for("settings.page") + "#h-follow"},
+            "custom": bool(custom),  # 是否自选多视角视图
+            "max_custom": CUSTOM_MAX,  # 自选多视角主播上限
+            "status_seed": _status_seed(members),  # 缓存内未过期的状态首屏直出
             # 账号登录态只读本地缓存 避免打开看直播页同步联网阻塞
             "accounts": {key: module.account(check=False) for key, module in {**LOGINS, **WINDOW_LOGINS}.items()},
             # window：登录是可选的、在另开的小窗口里登录（斗鱼）；没有这一项的是扫码登录、登录了才用 Evo 自己的播放器（B站）
@@ -1119,9 +1156,9 @@ def streamers():
     wanted = request.args.get("p")
     selected = wanted if wanted in ids else None
     return render_template(
-        "esports_watch.html", solo=True, noun="主播", teams=[], team_count=len(members), total=len(members), selected=selected,
+        "esports_watch.html", solo=True, custom=False, noun="主播", teams=[], team_count=len(members), total=len(members), selected=selected,
         event={"name": "主播", "stage": "", "state": None, "mark": None}, members=members, rec=recommend_config(),
-        page_data={**watch_page_data(data, members, selected, url_for("esports.streamers_status")), "solo": True, "noun": "主播"})
+        page_data={**watch_page_data(data, members, selected, url_for("esports.streamers_status"), custom=False), "solo": True, "noun": "主播"})
 
 
 @bp.get("/esports/streamers/status")
@@ -1132,6 +1169,39 @@ def streamers_status():
     if not streamers:
         return jsonify(error="gone"), 404
     found = players_status(streamers, _status_age())
+    return jsonify(checked=time.time(), platforms=data["platforms"],
+                   players={pid: status_view(got) for pid, got in found.items()})
+
+
+@bp.route("/esports/custom/watch")
+def custom_watch():
+    data = _esports_data_swr()
+    picked = _custom_streamers(data, request.args.get("ids", ""))
+    if not picked:
+        flash("请先勾选至少一位主播。", "error")
+        return redirect(url_for("esports.page"))
+    members = [member(s, s.get("team", "")) for s in picked]
+    member_ids = {m["id"] for m in members}
+    wanted = request.args.get("p")
+    selected = wanted if wanted in member_ids else None
+    clean_ids = [m["id"] for m in members]
+    status_url = url_for("esports.custom_status", ids=",".join(clean_ids))
+    return render_template(
+        "esports_watch.html", solo=True, custom=True, noun="主播", teams=[], team_count=len(members), total=len(members),
+        selected=selected, event={"name": "自选多视角", "stage": f"{len(members)} 位", "state": None, "mark": None},
+        members=members, rec=None,
+        page_data={**watch_page_data(data, members, selected, status_url, custom=True),
+                   "solo": True, "noun": "主播", "custom_ids": clean_ids,
+                   "custom_status_base": url_for("esports.custom_status"), "esports_url": url_for("esports.page")})
+
+
+@bp.get("/esports/custom/status")
+def custom_status():
+    data = _esports_data_swr(fresh=WATCH_DATA_SECONDS)
+    picked = _custom_streamers(data, request.args.get("ids", ""))
+    if not picked:
+        return jsonify(error="gone"), 404
+    found = players_status(picked, _status_age())
     return jsonify(checked=time.time(), platforms=data["platforms"],
                    players={pid: status_view(got) for pid, got in found.items()})
 
@@ -1157,11 +1227,11 @@ def watch(event_id):
     wanted = request.args.get("p")
     selected = wanted if wanted in ids else None
     return render_template(
-        "esports_watch.html", solo=False, noun="选手", event=view(event, datetime.now().astimezone()), teams=teams,
+        "esports_watch.html", solo=False, custom=False, noun="选手", event=view(event, datetime.now().astimezone()), teams=teams,
         team_count=sum(not team["main"] for team in teams),  # "全部 N 支"只数队伍，不数主舞台
         total=len(ids), selected=selected,
         page_data={**watch_page_data(data, [player for team in teams for player in team["players"]], selected,
-                                     url_for("esports.status", event_id=event["id"])), "solo": False, "noun": "选手"})
+                                     url_for("esports.status", event_id=event["id"]), custom=False), "solo": False, "noun": "选手"})
 
 
 @bp.get("/esports/<event_id>/status")
