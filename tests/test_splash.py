@@ -297,30 +297,234 @@ def focus_checks():
     from webview.event import Event
     from webview.platforms import winforms
 
-    window = mock.Mock()
-    window.events.before_show = Event(window, True)
-    window.events.shown = Event(window, True)
-    window.events.loaded = Event(window, True)
-    focus = threading.Event()
-    focus.set()  # 窗口还在启动时，托盘已经要求把窗口调到前台
-    order = []
+    def run_once(game_on):
+        window = mock.Mock()
+        window.events.before_show = Event(window, True)
+        window.events.shown = Event(window, True)
+        window.events.loaded = Event(window, True)
+        focus = threading.Event()
+        focus.set()  # 窗口还在启动时，托盘已经要求把窗口调到前台
+        order = []
+        prio_calls = []
 
-    def show(*args, **kwargs):
-        order.append("显示窗口")
-        window.events.shown.set()
+        def show(*args, **kwargs):
+            order.append("显示窗口")
+            window.events.shown.set()
 
-    with mock.patch.object(winforms, "renderer", "edgechromium"), \
-         mock.patch.object(app_window.process_info, "set_low_priority") as low_prio, \
-         mock.patch.object(app_window.webview, "create_window", return_value=window), \
-         mock.patch.object(app_window.webview, "start", side_effect=show), \
-         mock.patch.object(app_window.WindowApi, "_bring_to_front"), \
-         mock.patch.object(app_window.threading, "Thread") as thread:
-        thread.return_value.start.side_effect = lambda: order.append("监听托盘")
-        app_window.run("http://127.0.0.1:5000/", focus)
+        watcher = mock.Mock()
+        watcher.sync_once.side_effect = lambda: prio_calls.append(
+            app_window.process_info.BELOW_NORMAL_PRIORITY_CLASS
+            if game_on else app_window.process_info.NORMAL_PRIORITY_CLASS)
+
+        real_thread = app_window.threading.Thread
+
+        def fake_thread(*args, **kwargs):
+            if kwargs.get("name") == "focus":
+                t = mock.Mock()
+                t.start.side_effect = lambda: order.append("监听托盘")
+                return t
+            return real_thread(*args, **kwargs)
+
+        with mock.patch.object(winforms, "renderer", "edgechromium"), \
+             mock.patch.object(app_window, "_PriorityWatcher", return_value=watcher), \
+             mock.patch.object(app_window.webview, "create_window", return_value=window), \
+             mock.patch.object(app_window.webview, "start", side_effect=show), \
+             mock.patch.object(app_window.WindowApi, "_bring_to_front"), \
+             mock.patch.object(app_window.threading, "Thread", side_effect=fake_thread):
+            app_window.run("http://127.0.0.1:5000/", focus)
+        return order, prio_calls, watcher
+
+    order_off, prio_off, watcher_off = run_once(False)
+    order_on, prio_on, watcher_on = run_once(True)
+
+    # 真实 _PriorityWatcher 接入 app_window.run：验证按游戏运行状态设启动优先级
+    real_prio = {}
+    for label, running in (("off", False), ("on", True)):
+        w = mock.Mock()
+        w.events.before_show = Event(w, True)
+        w.events.shown = Event(w, True)
+        w.events.loaded = Event(w, True)
+        seen = []
+        with mock.patch.object(winforms, "renderer", "edgechromium"), \
+             mock.patch.object(app_window.game_detect, "game_running", return_value=running), \
+             mock.patch.object(app_window.process_info, "snapshot", return_value={}), \
+             mock.patch.object(app_window.process_info, "set_priority", side_effect=lambda p: seen.append(p) or True), \
+             mock.patch.object(app_window.webview, "create_window", return_value=w), \
+             mock.patch.object(app_window.webview, "start"):
+            app_window.run("http://127.0.0.1:5000/")
+        real_prio[label] = seen
 
     return {
-        "启动时已有托盘信号，也要等窗口显示后才开始监听": order == ["显示窗口", "监听托盘"],
-        "窗口进程启动时设为低于正常优先级": low_prio.call_count == 1,
+        "启动时已有托盘信号，也要等窗口显示后才开始监听": order_off == ["显示窗口", "监听托盘"] and order_on == ["显示窗口", "监听托盘"],
+        "窗口进程启动和退出时正确驱动 PriorityWatcher 同步与停止": (
+            watcher_off.sync_once.call_count == 1 and watcher_off.start.call_count == 1 and watcher_off.stop.call_count == 1
+            and watcher_on.sync_once.call_count == 1 and watcher_on.start.call_count == 1 and watcher_on.stop.call_count == 1
+            and prio_off == [app_window.process_info.NORMAL_PRIORITY_CLASS]
+            and prio_on == [app_window.process_info.BELOW_NORMAL_PRIORITY_CLASS]),
+        "启动时 Apex 未运行设为 NORMAL，运行中设为 BELOW_NORMAL": (
+            real_prio["off"] == [app_window.process_info.NORMAL_PRIORITY_CLASS]
+            and real_prio["on"] == [app_window.process_info.BELOW_NORMAL_PRIORITY_CLASS]),
+    }
+
+
+def priority_checks():
+    Proc = app_window.process_info.Proc
+    normal = app_window.process_info.NORMAL_PRIORITY_CLASS
+    below = app_window.process_info.BELOW_NORMAL_PRIORITY_CLASS
+
+    state = {"running": False, "procs": {}}
+    self_calls, proc_calls, exe_args = [], [], []
+
+    def fake_own(procs, root, exe_path=None):
+        exe_args.append(exe_path)
+        return app_window.evo_usage.own_descendants(procs, root, exe_path=exe_path)
+
+    def make_procs(extra=None):
+        procs = {
+            100: Proc(100, 1, "python.exe", 10, 0.0, 10.0),
+            101: Proc(101, 100, "msedgewebview2.exe", 20, 0.0, 10.0),
+            # 外部/游戏进程（即使挂在子进程树下也不能打开）
+            200: Proc(200, 100, "r5apex.exe", 30, 0.0, 10.0),
+            201: Proc(201, 100, "r5apex_dx12.exe", 31, 0.0, 10.0),
+            202: Proc(202, 100, "chrome.exe", 32, 0.0, 10.0),
+            203: Proc(203, 100, "msedge.exe", 33, 0.0, 10.0),
+            204: Proc(204, 100, "obs64.exe", 34, 0.0, 10.0),
+            # 非后代进程
+            300: Proc(300, 1, "msedgewebview2.exe", 40, 0.0, 10.0),
+        }
+        if extra:
+            procs.update(extra)
+        return procs
+
+    watcher = app_window._PriorityWatcher(
+        root=100,
+        interval=0.05,
+        game_running=lambda: state["running"],
+        snapshot=lambda: state["procs"],
+        own_descendants=fake_own,
+        set_priority=lambda p: (self_calls.append(p), True)[1],
+        set_process_priority=lambda pid, p: (proc_calls.append((pid, p)), True)[1],
+    )
+    state["procs"] = make_procs()
+    # off -> 稳态无重复调用 -> 新子进程加入 -> on -> PID 复用 -> 子进程退出清理 -> off
+    r1 = watcher.sync_once()
+    r2 = watcher.sync_once()
+    state["procs"] = make_procs({102: Proc(102, 101, "msedgewebview2.exe", 50, 0.0, 10.0)})
+    r3 = watcher.sync_once()
+    state["running"] = True
+    r4 = watcher.sync_once()
+    r5 = watcher.sync_once()
+    # PID 102 复用（created 变更）
+    state["procs"] = make_procs({102: Proc(102, 101, "msedgewebview2.exe", 99, 0.0, 10.0)})
+    r6 = watcher.sync_once()
+    # PID 102 退出：应从 _applied 移除
+    state["procs"] = make_procs()
+    watcher.sync_once()
+    pruned = 102 not in watcher._applied
+    state["running"] = False
+    r7 = watcher.sync_once()
+
+    touched_pids = {pid for pid, _ in proc_calls}
+    principle1_ok = (
+        all(arg is None for arg in exe_args)
+        and touched_pids.isdisjoint({100, 200, 201, 202, 203, 204, 300})
+        and touched_pids == {101, 102}
+    )
+
+    # 防御性检查：即使 own_descendants 意外返回游戏进程名，也不得调用 set_process_priority
+    game_guard_calls = []
+    guard_watcher = app_window._PriorityWatcher(
+        root=100,
+        game_running=lambda: True,
+        snapshot=lambda: {
+            100: Proc(100, 1, "python.exe", 10, 0.0, 10.0),
+            200: Proc(200, 100, "r5apex.exe", 20, 0.0, 10.0),
+            201: Proc(201, 100, "r5apex_dx12.exe", 21, 0.0, 10.0),
+        },
+        own_descendants=lambda _p, _r, exe_path=None: {100, 200, 201},
+        set_priority=lambda _p: True,
+        set_process_priority=lambda pid, p: game_guard_calls.append((pid, p)) or True,
+    )
+    guard_watcher.sync_once()
+
+    # process_info.set_process_priority 句柄关闭与非法 PID 检查
+    fake_k32 = mock.Mock()
+    fake_k32.OpenProcess.return_value = 777
+    fake_k32.SetPriorityClass.return_value = 1
+    with mock.patch.object(app_window.process_info, "_kernel32", fake_k32):
+        ok_res = app_window.process_info.set_process_priority(1234, below)
+        bad_results = [
+            app_window.process_info.set_process_priority(bad, below)
+            for bad in (False, True, 0, -5, "abc", None)
+        ]
+        open_calls_after_bad = fake_k32.OpenProcess.call_count
+        closed_on_ok = fake_k32.CloseHandle.call_args_list == [mock.call(777)]
+        fake_k32.SetPriorityClass.side_effect = OSError("denied")
+        err_res = app_window.process_info.set_process_priority(1234, normal)
+        closed_on_err = fake_k32.CloseHandle.call_args_list == [mock.call(777), mock.call(777)]
+
+    # set_low_priority 保持兼容，委派给 set_priority(BELOW_NORMAL_PRIORITY_CLASS)
+    with mock.patch.object(app_window.process_info, "set_priority") as set_prio:
+        app_window.process_info.set_low_priority()
+        compat_ok = set_prio.call_args_list == [mock.call(below)]
+
+    # 瞬时快照为空时不清空 _applied；受限子进程返回 False 也记录避免稳态每 5 秒重试；set_priority 失败下次重试
+    self_results = [False, True]
+    self_attempts, denied_attempts = [], []
+    edge_state = {"running": False, "procs": {100: Proc(100, 1, "python.exe", 10, 0.0, 10.0),
+                                              105: Proc(105, 100, "msedgewebview2.exe", 55, 0.0, 10.0)}}
+    edge_watcher = app_window._PriorityWatcher(
+        root=100,
+        game_running=lambda: edge_state["running"],
+        snapshot=lambda: edge_state["procs"],
+        own_descendants=app_window.evo_usage.own_descendants,
+        set_priority=lambda p: (self_attempts.append(p), self_results.pop(0))[1],
+        set_process_priority=lambda pid, p: (denied_attempts.append((pid, p)), False)[1],
+    )
+    edge_watcher.sync_once()
+    applied_after_denied = dict(edge_watcher._applied)
+    edge_state["procs"] = {}
+    edge_watcher.sync_once()  # 瞬时空快照：不得清空 _applied
+    applied_after_empty = dict(edge_watcher._applied)
+    edge_state["procs"] = {100: Proc(100, 1, "python.exe", 10, 0.0, 10.0),
+                           105: Proc(105, 100, "msedgewebview2.exe", 55, 0.0, 10.0)}
+    edge_watcher.sync_once()  # 恢复快照：受限子进程不重调，自身因上次失败重试一次并成功
+    self_after_retry = edge_watcher._self_priority
+
+    # TypeError 同样被 set_priority / set_process_priority 兜住返回 False
+    type_k32 = mock.Mock()
+    type_k32.OpenProcess.return_value = 888
+    type_k32.SetPriorityClass.side_effect = TypeError("bad type")
+    with mock.patch.object(app_window.process_info, "_kernel32", type_k32):
+        type_err_self = app_window.process_info.set_priority(normal)
+        type_err_proc = app_window.process_info.set_process_priority(1234, normal)
+        type_err_closed = type_k32.CloseHandle.call_args_list == [mock.call(888)]
+
+    return {
+        "PriorityWatcher 按 Apex off->on->off 切换且稳态零重复调用": (
+            (r1, r2, r3, r4, r5, r6, r7) == (normal, normal, normal, below, below, below, normal)
+            and self_calls == [normal, below, normal]
+            and proc_calls == [
+                (101, normal),
+                (102, normal),
+                (101, below),
+                (102, below),
+                (102, below),
+                (101, normal),
+            ]
+            and pruned),
+        "PriorityWatcher 绝不打开游戏进程/chrome/msedge/obs64/非后代进程（exe_path=None + 游戏进程名兜底拦截）": (
+            principle1_ok and game_guard_calls == []),
+        "PriorityWatcher 空快照保留 _applied、受限子进程稳态不重试、自身失败下次重试": (
+            applied_after_denied == {105: (55, normal)}
+            and applied_after_empty == applied_after_denied
+            and denied_attempts == [(105, normal)]
+            and self_attempts == [normal, normal]
+            and self_after_retry == normal),
+        "process_info.set_process_priority 校验非法 PID、finally 必关句柄、兜住 TypeError 且 set_low_priority 向后兼容": (
+            ok_res is True and bad_results == [False] * 6 and open_calls_after_bad == 1
+            and closed_on_ok and err_res is False and closed_on_err and compat_ok
+            and type_err_self is False and type_err_proc is False and type_err_closed),
     }
 
 
@@ -548,7 +752,7 @@ def js_api_facade_checks():
         forwarded["close"] = window.destroy.call_count
 
     with mock.patch.object(winforms, "renderer", "edgechromium"), \
-         mock.patch.object(app_window.process_info, "set_low_priority"), \
+         mock.patch.object(app_window, "_PriorityWatcher"), \
          mock.patch.object(app_window.app_settings, "get", lambda k, d=None: stored.get(k, d)), \
          mock.patch.object(app_window.app_settings, "set_value",
                            lambda k, v: (writes.append((k, v)), stored.__setitem__(k, v))), \
@@ -586,7 +790,7 @@ def main():
     for part in (style_checks, theme_checks, layout_checks, font_checks, draw_checks, api_checks, focus_checks):
         checks.update(part())
     for part in (restore_checks, maximized_client_checks, navigation_recovery_checks, memory_target_checks,
-                 js_api_facade_checks):
+                 js_api_facade_checks, priority_checks):
         checks.update(part())
     return report(checks)
 
