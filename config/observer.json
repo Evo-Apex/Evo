@@ -43,7 +43,7 @@
       "champion": {
         "enabled": true,
         "anchor": "top",
-        "roi": [560, 120, 800, 160],
+        "roi": [560, 330, 800, 330],
         "template": "observer/champion_zh_tw.png",
         "min_similarity": 0.35,
         "keywords": ["冠軍", "冠军", "CHAMPION"]

@@ -55,6 +55,8 @@ class ObserverModeTest(unittest.TestCase):
         self.assertAlmostEqual(cfg["name_ocr"]["interval_seconds"], 1.0)
         self.assertAlmostEqual(cfg["name_ocr"]["fallback_min_score"], 0.85)
         self.assertAlmostEqual(cfg["session"]["alt_tab_debounce_seconds"], 30.0)
+        self.assertEqual(cfg["session"]["end_screens"]["champion"]["roi"], [560, 330, 800, 330])
+        self.assertEqual(cfg["session"]["end_screens"]["champion"]["anchor"], "top")
         self.assertEqual(cfg["session"]["end_screens"]["bottom_rank1"]["roi"], [870, 957, 180, 56])
         self.assertEqual(raw["detection"]["min_debug_keywords"], 2)
 
@@ -259,9 +261,16 @@ class ObserverModeTest(unittest.TestCase):
         )
 
     def test_sidecar_contract_and_zero_pollution(self):
+        import tempfile
+        from pathlib import Path
+
         base = {
             "duration": 120.0,
             "account": {"label": "PersonalMain", "fp": "abcdef123456"},
+            "match": {
+                "map": "World's Edge",
+                "account": {"label": "NestedPersonal", "fp": "999999"},
+            },
             "events": [
                 {"t": 10.0, "kind": "knock"},
                 {"t": 12.0, "kind": "camera_view", "name": "PlayerAlpha"},
@@ -276,17 +285,36 @@ class ObserverModeTest(unittest.TestCase):
         self.assertIs(meta["observer"], True)
         self.assertEqual(meta["camera_views"], views)
         self.assertNotIn("account", meta)
+        self.assertNotIn("account", meta["match"])
         self.assertEqual([e["kind"] for e in meta["events"]], ["knock", "assist_knock", "champion"])
         self.assertTrue(observer_mode.is_observer_meta(meta))
+        self.assertTrue(observer_mode.is_observer_meta({"match": {"observer": True}}))
         self.assertTrue(observer_mode.should_skip_personal_match_attach(meta))
         self.assertFalse(observer_mode.is_observer_meta({"duration": 100.0}))
         self.assertFalse(observer_mode.should_skip_personal_match_attach({"observer": False}))
 
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            self.assertIsNone(observer_mode.read_observer_runtime_status(data_dir))
+            payload = {"state": "recording", "current_player": "PlayerAlpha", "debounce_remaining": 0.0}
+            observer_mode.write_observer_runtime_status(data_dir, payload)
+            loaded = observer_mode.read_observer_runtime_status(data_dir)
+            self.assertEqual(loaded, payload)
+            observer_mode.write_observer_runtime_status(data_dir, None)
+            self.assertIsNone(observer_mode.read_observer_runtime_status(data_dir))
+
     def test_edition_switch_and_lightweight_import(self):
-        self.assertTrue(observer_mode.is_ob_edition_enabled(environ={}))
-        self.assertFalse(observer_mode.is_ob_edition_enabled(environ={"EVO_OBSERVER_MODE": "0"}))
-        self.assertTrue(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": False}, environ={"EVO_OBSERVER_MODE": "1"}))
-        self.assertFalse(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": False}, environ={}))
+        # 源码运行默认关闭 仅显式 env 或设置启用
+        self.assertFalse(observer_mode.is_ob_edition_enabled(environ={}, frozen=False))
+        self.assertTrue(observer_mode.is_ob_edition_enabled(environ={"EVO_OBSERVER_MODE": "1"}, frozen=False))
+        self.assertTrue(observer_mode.is_ob_edition_enabled(environ={"EVO_OB_EDITION": "1"}, frozen=False))
+        self.assertTrue(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": True}, environ={}, frozen=False))
+        self.assertFalse(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": True}, environ={"EVO_OBSERVER_MODE": "0"}, frozen=False))
+        # 冻结版默认开启 显式关闭后失效
+        self.assertTrue(observer_mode.is_ob_edition_enabled(environ={}, frozen=True))
+        self.assertFalse(observer_mode.is_ob_edition_enabled(environ={"EVO_OBSERVER_MODE": "0"}, frozen=True))
+        self.assertTrue(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": False}, environ={"EVO_OBSERVER_MODE": "1"}, frozen=True))
+        self.assertFalse(observer_mode.is_ob_edition_enabled(settings={"observer_mode_enabled": False}, environ={}, frozen=True))
 
         code = f"import sys, observer_mode; print(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
         out = subprocess.run([sys.executable, "-c", code], cwd=CODE, capture_output=True, text=True, encoding="utf-8", check=True)
