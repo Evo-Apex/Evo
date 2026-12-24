@@ -694,7 +694,7 @@ def main():
         "platforms": {"douyu": True, "huya": True, "bilibili": True, "douyin": True, "twitch": True},
         "accounts": {}, "login": {}, "token": panel_app.app.config["TOKEN"], "follow": {"ids": []},
     }
-    with panel_app.app.test_request_context("/esports/custom?ids=douyu-901,bilibili-903&p=douyu-901"):
+    with panel_app.app.test_request_context("/esports/custom/watch?ids=douyu-901,bilibili-903&p=douyu-901"):
         custom_html = render_template(
             "esports_watch.html", solo=True, custom=True, noun="主播", teams=[],
             team_count=len(custom_members), total=len(custom_members), selected="douyu-901",
@@ -1158,7 +1158,7 @@ function runScenario(opts) {
   const win = {
     document: doc,
     Date: FakeDate,
-    location: { pathname: opts.pathname || "/esports/custom" },
+    location: { pathname: opts.pathname || "/esports/custom/watch" },
     history: { replaceState: (_s, _t, u) => replaceCalls.push(u) },
     sessionStorage: {
       getItem: (k) => (k in sessionMap ? sessionMap[k] : null),
@@ -1306,7 +1306,7 @@ function runScenario(opts) {
   const afterAllRm = s1.sessionMap["evo-esports-custom-ids"] === "[]"
     && s1.byIdEl["watch-stage"].textContent === "0 位"
     && s1.byIdEl["watch-custom-empty"].hidden === false
-    && s1.replaceCalls[s1.replaceCalls.length - 1] === "/esports/custom"
+    && s1.replaceCalls[s1.replaceCalls.length - 1] === "/esports/custom/watch"
     && s1.screen.textContent.indexOf("备选列表已清空") >= 0
     && s1.screen.textContent.indexOf("返回电竞页") >= 0
     && s1.fetchCalls.length === fetchCountAfterEmpty;
@@ -1471,12 +1471,38 @@ function runScenario(opts) {
   sTimer.listWrap.querySelectorAll(".watch-p-row")[0].querySelector(".watch-row-rm").dispatch("click");
   const stallTimerCleared = !!stallTimerEntry && sTimer.clearedTimers.indexOf(stallTimerEntry.id) >= 0;
 
+  // 场景 8: 部分 status_seed 加 refresh 失败时未命中主播显示没查到且播放格带重试按钮
+  const sPartialFail = runScenario({
+    pageData: {
+      solo: true, custom: true, noun: "主播",
+      players: [mkPlayer("bilibili-903", "乙主播", "bilibili"), mkPlayer("douyu-901", "甲主播", "douyu")],
+      custom_ids: ["bilibili-903", "douyu-901"], custom_status_base: "/esports/custom/status",
+      esports_url: "/esports", selected: "douyu-901",
+      status_seed: { "bilibili-903": { state: "offline", loop: false, title: "", since: null, avatar: "", unreachable: false } },
+      status_url: "/esports/custom/status?ids=bilibili-903,douyu-901", game_url: "/esports/game",
+      failed_url: "/esports/failed/", mpegts_url: "/static/vendor/mpegts.js",
+      platforms: { douyu: true, bilibili: true }, accounts: {}, login: {}, token: "tok", follow: { ids: [] },
+    },
+  });
+  sPartialFail.pendingFetches[0].resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+  await sPartialFail.waitTicks();
+  const pfBtns = sPartialFail.listWrap.querySelectorAll(".watch-p");
+  const pfSeededTime = pfBtns[0].querySelector("[data-time]").textContent;
+  const pfUnseededTime = pfBtns[1].querySelector("[data-time]").textContent;
+  const pfCellText = sPartialFail.screen.textContent;
+  const partialSeedFailOk = pfSeededTime === "未开播"
+    && pfUnseededTime === "没查到"
+    && sPartialFail.byIdEl["watch-live-title"].textContent === "没查到"
+    && pfCellText.indexOf("没查到谁在播") >= 0
+    && pfCellText.indexOf("重试") >= 0;
+
   const result = {
     seededImmediate, layoutUrlOk, activeOnlyOk, layoutBackUrlOk, unseededWaits, unseededHydrated,
     afterOneRm, afterAllRm, removePlayingOk,
     menuOpened, fullscreenSideStayedOpen, escClosedAndRestored, menuRemoveFocusMoved,
     normalSelectUrlOk, normalClearUrlOk,
     throttleSkipped, throttleAllowed, stallTimerCleared,
+    partialSeedFailOk,
   };
   console.log(JSON.stringify(result));
   if (!Object.values(result).every(Boolean)) process.exit(1);

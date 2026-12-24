@@ -417,6 +417,10 @@
       return svg;
     })();
     function isAborted() { return disposed || !!(pageSignal && pageSignal.aborted); }
+    function cancelReader(reader) {
+      if (!reader) return;
+      try { Promise.resolve(reader.cancel()).catch(function () {}); } catch (_) {}
+    }
     function fetchOpts() {
       var o = { cache: "no-store" };
       if (pageSignal) o.signal = pageSignal;
@@ -427,7 +431,7 @@
         disposed = true;
         activeRun++;
         if (activeReader) {
-          try { activeReader.cancel(); } catch (_) {}
+          cancelReader(activeReader);
           activeReader = null;
         }
         if (rafId) {
@@ -750,7 +754,7 @@
     function ask(fresh) {
       if (isAborted()) return;
       if (activeReader) {
-        try { activeReader.cancel(); } catch (_) {}
+        cancelReader(activeReader);
         activeReader = null;
       }
       if (rafId) {
@@ -781,7 +785,7 @@
           return reader.read().then(function (chunk) {
             if (isAborted() || runId !== activeRun) {
               if (activeReader === reader) activeReader = null;
-              try { reader.cancel(); } catch (_) {}
+              cancelReader(reader);
               return;
             }
             if (chunk.done) {

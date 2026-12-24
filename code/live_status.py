@@ -415,7 +415,8 @@ def _ensure_ttwid(get, cfg, kw):
                     _douyin_ttwid_slot = None
             slot["event"].set()
     else:
-        if not slot["event"].wait(timeout=kw.get("timeout")):
+        wait_timeout = kw.get("timeout") or _int(CONFIG.get("timeout")) or 10
+        if not slot["event"].wait(timeout=wait_timeout):
             raise StatusError("抖音预热超时")
         err = slot["error"]
         if err is not None:

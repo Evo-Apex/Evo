@@ -1085,13 +1085,14 @@ def _esports_data_swr(fresh=esports_data.FRESH_SECONDS):
 def _custom_streamers(data, raw_ids):
     if not data or not raw_ids:
         return []
+    by_id = {s["id"]: s for s in esports_data.streamers(data)}
     picked, seen = [], set()
     for part in str(raw_ids).split(","):
         pid = part.strip()
         if not pid or pid in seen or not esports_data.ID_RE.fullmatch(pid):
             continue
         seen.add(pid)
-        found = esports_data.find_stream(data, pid)
+        found = by_id.get(pid)
         if found is None or found.get("platform") == esports_data.NO_STREAM:
             continue
         picked.append(found)

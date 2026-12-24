@@ -497,7 +497,8 @@
           setAvatar(btn.querySelector("[data-avatar]"), p, live ? s : null);
           var time = btn.querySelector("[data-time]");
           // Twitch 连不上（在国内要能访问国外网站）：写"连不上"（悬停说明），别的没查到照旧写"没查到"
-          time.textContent = p.off ? p.platform_name : (!st.status || (st.partialSeed && !hasStatus(id))) ? "…" : live ? clock(s.since)
+          time.textContent = p.off ? p.platform_name : (!st.status || (st.partialSeed && !hasStatus(id))) ? "…"
+            : (st.failed && !hasStatus(id)) ? "没查到" : live ? clock(s.since)
             : s && s.unreachable ? "连不上" : s && s.state === "error" ? "没查到" : "未开播";
           if (s && s.unreachable) time.title = "Twitch 在国内要能访问国外网站";
           else if (live) time.title = spoken(s.since);
@@ -814,21 +815,21 @@
       var focused = cell.index === st.focus;
       var anyLive = data.players.some(function (x) { return isLive(x.id); });
       var key, build;
+      function failedBox() {
+        var box = message("没查到谁在播", "可能是网络连不上，一分钟后会再试。");
+        var again = el("button", "watch-primary", "重试");
+        again.type = "button";
+        again.addEventListener("click", function () {
+          again.disabled = true;
+          again.textContent = "正在重试…";
+          refresh(true);
+        });
+        box.append(again);
+        return box;
+      }
       if (!st.status) {
         key = st.failed ? "failed" : "loading";
-        build = function () {
-          if (!st.failed) return message("正在看谁在播…");
-          var box = message("没查到谁在播", "可能是网络连不上，一分钟后会再试。");
-          var again = el("button", "watch-primary", "重试");
-          again.type = "button";
-          again.addEventListener("click", function () {
-            again.disabled = true;
-            again.textContent = "正在重试…";
-            refresh(true);
-          });
-          box.append(again);
-          return box;
-        };
+        build = function () { return st.failed ? failedBox() : message("正在看谁在播…"); };
       } else if (st.closed) {
         key = "closed:" + (p ? p.id : "") + ":" + live;
         build = function () {
@@ -853,6 +854,9 @@
       } else if (st.partialSeed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
         key = "loading";
         build = function () { return message("正在看谁在播…"); };
+      } else if (st.failed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
+        key = "failed";
+        build = failedBox;
       } else if (!p && multi()) {
         // 多屏时空着的格子：选中的那一格等着右边点人，别的格子给一个"选这一格"的按钮
         key = "empty:" + focused + ":" + anyLive + ":" + st.layout + ":" + st.grid;
@@ -948,7 +952,7 @@
       setAvatar($("watch-avatar"), p, live ? s : null);
       $("watch-name").textContent = p.name;
       $("watch-team").textContent = p.team;
-      $("watch-live-title").textContent = live ? (s.title || "") : (st.partialSeed && !hasStatus(p.id)) ? "…" : s && s.unreachable ? "连不上" : "未开播";
+      $("watch-live-title").textContent = live ? (s.title || "") : (st.partialSeed && !hasStatus(p.id)) ? "…" : (st.failed && !hasStatus(p.id)) ? "没查到" : s && s.unreachable ? "连不上" : "未开播";
       $("watch-room-dot").className = "es-dot pf-" + p.platform;
       $("watch-room-text").textContent = canEmbed(p) && !canPlay(p) ? p.platform_name + "官方播放器 · 房间 " + p.room : p.platform_name + " 房间 " + p.room;
       [["watch-danmu", "发弹幕"], ["watch-gift", "送礼物"], ["watch-go", "看直播"]].forEach(function (pair) {
@@ -983,7 +987,7 @@
         if (!isLive(m.id)) {
           var off = el("span", "watch-mate dis");
           var ms = info(m.id);
-          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : (!st.status || (st.partialSeed && !hasStatus(m.id))) ? "…" : ms && ms.unreachable ? "连不上" : "未开播"));
+          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : (!st.status || (st.partialSeed && !hasStatus(m.id))) ? "…" : (st.failed && !hasStatus(m.id)) ? "没查到" : ms && ms.unreachable ? "连不上" : "未开播"));
           return off;
         }
         var btn = el("button", "watch-mate" + (m.id === p.id ? " on" : ""));
@@ -1104,8 +1108,8 @@
       if (!take) return;
       var frag = document.createDocumentFragment(), placed = [];
       for (var j = 0; j < take; j++) {
-        var entry = queue[j], row = freeRows[j];
-        var item = el("span", "watch-danmaku-item", String(entry.text).slice(0, 60));
+        var entry = queue[j], row = freeRows[j], text = entry.text;
+        var item = el("span", "watch-danmaku-item", String(text).slice(0, 60));
         item.style.fontSize = size + "px";
         item.style.top = (8 + row * line) + "px";
         if (entry.color) item.style.color = entry.color;
@@ -1918,8 +1922,10 @@
           st.failed = false;
           st.refreshing = false;
           if (retry) redrawDown();
-          autoSelect();
+          var picked = !st.sel;
+          autoSelect(true);
           render(true);
+          if (picked && st.sel) applyAudio();
         })
         .catch(function () {
           st.refreshing = false;

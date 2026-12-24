@@ -229,6 +229,9 @@ def main():
         and "img.width = 36;" in es_tpl and "img.height = 36;" in es_tpl
         and '(node.dataset.src || "") === src' in es_tpl and "favGrid.hidden = mine.length === 0;" not in es_tpl
         and "syncPickCard(" in es_tpl and "syncPickBar();" in es_tpl and "buf += decoder.decode();" in es_tpl
+        and "function cancelReader(reader)" in es_tpl
+        and "Promise.resolve(reader.cancel()).catch(" in es_tpl
+        and es_tpl.count(".cancel()") == 1
         and "var(--input-border)" in es_css and "var(--select-bg)" in es_css and "box-sizing: border-box;" in es_css
         and "es-skel-pulse" not in es_css and "content-visibility" not in es_css)
     js_scripts = []
@@ -438,7 +441,7 @@ const fakeReader = {
     if (readCount === 1) return Promise.resolve({ done: false, value: firstLine });
     return new Promise((_, rej) => { rejectRead = rej; });
   },
-  cancel() { readerCancelled = true; if (rejectRead) rejectRead(Object.assign(new Error("aborted"), { name: "AbortError" })); return Promise.resolve(); }
+  cancel() { readerCancelled = true; if (rejectRead) rejectRead(Object.assign(new Error("aborted"), { name: "AbortError" })); return Promise.reject(new Error("already aborted")); }
 };
 const doc = {
   activeElement: null,
@@ -469,6 +472,8 @@ const ctx = {
     return Promise.resolve({ ok: true, body: { getReader() { return fakeReader; } } });
   }
 };
+const unhandled = [];
+process.on("unhandledRejection", (e) => { unhandled.push(e); });
 vm.runInNewContext(code, ctx);
 
 (async () => {
@@ -568,6 +573,8 @@ vm.runInNewContext(code, ctx);
   assert.strictEqual(readerCancelled, true);
   assert.strictEqual(win.esRegroup, null);
   assert.strictEqual(fetchedUrls.some(u => u.url === "/esports/live"), false);
+  await Promise.resolve();
+  assert.strictEqual(unhandled.length, 0);
 })().catch((err) => { console.error(err); process.exit(1); });
 ''', encoding="utf-8")
     vm_proc = subprocess.run(["node", str(vm_driver), str(live_js_path), json.dumps(ids)],

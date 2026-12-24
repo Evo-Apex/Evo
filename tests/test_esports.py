@@ -1426,6 +1426,11 @@ def custom_and_perf_checks(out):
         cs_json = cs_resp.get_json()
         live_status._twitch_down[0] = time.time() + 999
         cs_retry = client.get("/esports/custom/status?ids=douyu-102,douyu-100&retry=1")
+        data_with_main = {
+            "players": many_players,
+            "events": [{**live_ev, "main": [{"id": "main-999", "name": "主舞台", "platform": "douyu", "room": "999"}]}],
+        }
+        custom_no_main = panel_esports._custom_streamers(data_with_main, "main-999,douyu-100")
         out["custom/watch 与 custom/status 完整契约 去重过滤上限9 选角与 retry=1"] = (
             empty_w.status_code == 302 and "/esports" in empty_w.headers.get("Location", "")
             and "请先勾选至少一位主播。" in empty_follow
@@ -1446,6 +1451,7 @@ def custom_and_perf_checks(out):
             and cs_resp.status_code == 200 and cs_retry.status_code == 200
             and set(cs_json["players"]) == {"douyu-102", "douyu-100"}
             and cs_asked == [["douyu-100"], ["douyu-102", "douyu-100"]]
+            and [s["id"] for s in custom_no_main] == ["douyu-100"]
             and live_status._twitch_down[0] == 0.0)
     finally:
         esports_data.URL = real_url
