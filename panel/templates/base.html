@@ -1261,5 +1261,6 @@
 {% block scripts %}{% endblock %}
 <script>window.__evoEndPageScope && window.__evoEndPageScope();</script>
 </div>
+<script defer src="{{ url_for('static', filename='table_scroll.js', v=asset_tag) }}"></script>
 </body>
 </html>
