@@ -15,19 +15,21 @@
 {% block wrap_class %} watch-wrap{% endblock %}
 {% block top %}{% endblock %}
 {% block calibration_notices %}{% endblock %}
+{% block ask_cards %}{% endblock %}
 
 {% block content %}
+{% set is_custom = custom|default(false) %}
 <div class="watch" id="watch">
   {# 右边一栏收起过（顶上那一行最右边的按钮，记在这台电脑上）：画出来之前就收起，不先闪一下 #}
   <script>try { if (localStorage.getItem("evo-watch-side") === "0") document.currentScript.parentNode.classList.add("side-off"); } catch (e) {}</script>
   <div class="watch-main">
     <div class="watch-head">
-      <a class="watch-back" href="{{ url_for('esports.page') }}">
+      <a class="watch-back" href="{{ page_data.esports_url or url_for('esports.page') }}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>电竞
       </a>
       <span class="watch-sep" aria-hidden="true"></span>
       <h1 class="watch-title es-ell">{{ event.name }}</h1>
-      {% if event.stage %}<span class="watch-stage">{{ event.stage }}</span>{% endif %}
+      {% if event.stage %}<span class="watch-stage" id="watch-stage">{{ event.stage }}</span>{% endif %}
       {# 没开始的赛事也能进来看选手赛前的直播：这里写什么时候开始，不写"进行中" #}
       {% if event.state == 'live' %}
       <span class="es-live-tag watch-mark"><span class="es-live-dot" aria-hidden="true"></span>{{ event.mark }}</span>
@@ -43,6 +45,9 @@
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
       </div>
+      <button type="button" class="watch-wall-btn" id="watch-wall-full" title="多屏全屏" aria-label="多屏全屏" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
+      </button>
       {# 收起 / 展开右边那一栏（2026-11-22 用户要的）：收起以后播放器那一块变大。两个图标按状态显示一个（样式表），名字由脚本写 #}
       {% set side_name = "主播栏" if solo else "队伍栏" %}
       <button type="button" class="watch-side-toggle" id="watch-side-toggle" aria-controls="watch-side" aria-expanded="true" title="收起右边的{{ side_name }}" aria-label="收起右边的{{ side_name }}" data-name="{{ side_name }}">
@@ -108,18 +113,12 @@
       </a>
     </div>
 
-    {# 多屏全屏（2026-12-08 用户要的，位置也是用户框的："去X看"那一排下面、靠右）：整个多屏一起全屏，格子的摆法不变；
-       全屏时鼠标移到屏幕最右边，右边一栏滑出来，可以换人。每格控制条上的全屏照旧只放大那一格（2026-11-22 用户要的）。只在多屏时有 #}
-    <div class="watch-wall-row" id="watch-wall-row" hidden>
-      <button type="button" class="btn watch-link" id="watch-wall-full">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
-      </button>
-    </div>
-
+    {% if not is_custom %}
     <div class="watch-mates" id="watch-mates" hidden>
       <span class="watch-mates-label" id="watch-mates-label">同队视角</span>
       <span class="watch-mates-list" id="watch-mates-list" role="group" aria-labelledby="watch-mates-label"></span>
     </div>
+    {% endif %}
 
     {# 最下面一行（2026-11-21 用户要的）：Evo 的标志、标语"APEX 爱好者"（用户写的原文；11-22 用户跟着启动画面从"爱好家"改成"爱好者"）和官网的网址。
        内容矮时贴着这一栏的底，内容高了（多屏）跟在后面。网址用系统浏览器打开。
@@ -146,6 +145,13 @@
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
       </div>
+      {% if is_custom %}
+      <div class="watch-side-title">
+        <h2 id="h-watch-teams">自选主播</h2>
+        <span class="watch-count" id="watch-count" role="status" aria-atomic="true">正在看谁在播…</span>
+      </div>
+      <p class="watch-custom-hint">右键可移出</p>
+      {% else %}
       <div class="watch-side-title">
         <h2 id="h-watch-teams">{{ "主播" if solo else "队伍" }}</h2>
         {# 一句完整的话，到了以后读屏软件念一次 #}
@@ -162,11 +168,13 @@
         <button type="button" aria-pressed="false" data-filter="live">有人在播的</button>
       </div>
       {% endif %}
+      {% endif %}
     </div>
     {# 名单里有 Twitch 的选手、Twitch 又连不上时显示这一行（2026-11-25；连上了就藏起来，脚本管）。
        Twitch 在中国大陆上不去，玩家要自己开着能访问国外网站的工具，Evo 不提供代理 #}
     <p class="watch-offline-note" id="watch-unreachable" role="status" hidden>连不上 Twitch：在国内要能访问国外网站</p>
     <div class="watch-list" id="watch-list">
+      {% if not is_custom %}
       {# 我关注的（2026-11-20 用户要的）：名单里有关注的人时，最上面多这一组，里面的几行是脚本从下面抄上来的
          （renderFav；关注、取消以后马上跟着变）。不算进"在播 N / M"，筛选"在播的"时没人在播就收起来 #}
       <details class="watch-team-box watch-fav-box" id="watch-fav" data-fav open hidden>
@@ -178,11 +186,26 @@
         </summary>
         <div class="watch-players" id="watch-fav-list"></div>
       </details>
+      {% endif %}
       {% if solo %}
       {# 主播名单：不分队伍，一列到底；在播的由脚本点亮、排到前面 #}
       <div class="watch-team-box watch-solo" data-solo>
         <div class="watch-players">
           {% for p in members %}
+          {% if is_custom %}
+          <div class="watch-p-row" data-row="{{ p.id }}">
+          <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
+            <span class="es-avatar" data-avatar aria-hidden="true">{{ p.initial }}</span>
+            <span class="watch-p-id">
+              <span class="watch-p-name es-ell">{{ p.name }}</span>
+              {% if p.team %}<span class="watch-p-team es-ell">{{ p.team }}</span>{% endif %}
+            </span>
+            <span class="watch-p-plat"><span class="es-dot pf-{{ p.platform }}" aria-hidden="true"></span>{{ p.platform_name }}</span>
+            <span class="watch-p-time num" data-time>…</span>
+          </button>
+          <button type="button" class="watch-row-rm" data-remove="{{ p.id }}" aria-label="移出 {{ p.name }}" title="移出备选列表">×</button>
+          </div>
+          {% else %}
           {# 一行：选这位来看的按钮 + 右边的星星（关注）。两个按钮并排，不能一个套一个 #}
           <div class="watch-p-row" data-row="{{ p.id }}">
           <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
@@ -193,6 +216,7 @@
           </button>
           {{ star(p.id, p.name, "watch-star") }}
           </div>
+          {% endif %}
           {% endfor %}
         </div>
       </div>
@@ -240,9 +264,15 @@
         </div>
       </details>
       {% endfor %}
+      {% if is_custom %}
+      <div class="watch-custom-empty" id="watch-custom-empty"{% if members %} hidden{% endif %}>
+        <p class="watch-empty">备选列表已清空</p>
+        <a class="btn watch-custom-back" href="{{ page_data.esports_url or url_for('esports.page') }}">返回电竞页</a>
+      </div>
+      {% endif %}
       <p class="watch-empty" id="watch-none" hidden>现在没有{{ "主播" if solo else "队伍" }}在播。</p>
       {# 主播名单最下面一行（2026-12-08，反馈版 #136，用户定的字）：点了是推荐主播的弹窗（_esports_recommend.html） #}
-      {% if solo %}
+      {% if solo and not is_custom %}
       <button type="button" class="watch-suggest" data-recommend aria-haspopup="dialog">没找到你的爱播？<span>点击这里推荐主播</span></button>
       {% endif %}
     </div>
@@ -257,6 +287,11 @@
   </aside>
   {# 多屏全屏时屏幕最右边窄窄的一条（看不见）：鼠标碰到它，右边一栏滑出来（2026-12-08 用户要的） #}
   <div class="watch-edge" id="watch-edge" aria-hidden="true"></div>
+  {% if is_custom %}
+  <div class="watch-menu" id="watch-menu" role="menu" aria-label="备选主播操作" hidden>
+    <button type="button" class="watch-menu-item" role="menuitem" data-act="remove">移出备选列表</button>
+  </div>
+  {% endif %}
 </div>
 {# 平台的扫码登录（现在只有 B站；panel_esports.py 的 /esports/login/…）：二维码是 Evo 的后台向平台要来、自己画的，
    白底（扫码要）。登录信息只存在这台电脑上，不交给这个页面 #}
@@ -275,7 +310,7 @@
 </dialog>
 <script type="application/json" id="watch-data">{{ page_data|tojson }}</script>
 {{ follow_dialog(page_data.follow) }}
-{% if solo %}{{ recommend_dialog(rec) }}{% endif %}
+{% if solo and not is_custom and rec %}{{ recommend_dialog(rec) }}{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -286,12 +321,24 @@
     data.players.forEach(function (p) { byId[p.id] = p; });
     function $(id) { return document.getElementById(id); }
     var noun = data.noun || "选手";  // 页面上怎么称呼名单里的人：赛事是"选手"，主播名单是"主播"
+    var isCustom = !!data.custom;
+    var CUSTOM_STORE_KEY = "evo-esports-custom-ids";
+    var customStatusBase = data.custom_status_base || "/esports/custom/status";
+    var esportsUrl = data.esports_url || "/esports";
+    var seenCustom = {};
+    var customIds = isCustom ? (Array.isArray(data.custom_ids) ? data.custom_ids : data.players.map(function (p) { return p.id; })).filter(function (id) {
+      if (typeof id !== "string" || !byId[id] || seenCustom[id]) return false;
+      seenCustom[id] = true;
+      return true;
+    }) : [];
+    function isPlainObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+    var seedStatus = isPlainObj(data.status_seed) && Object.keys(data.status_seed).length > 0 ? Object.assign({}, data.status_seed) : null;
     // status：上次问到的 {选手 id: {state, title, avatar, since}}，还没问到是 null；sel：正在看的选手；
     // closed：点了"关闭直播"；apexOk：点了"继续看"（Apex 关掉以后重新算）
-    var st = {status: null, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
+    var st = {status: seedStatus, partialSeed: !!seedStatus, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
               refreshing: false,
               apex: false, apexOk: false, lastTry: 0,
-              layout: 1, focus: 0,  // 多屏同看：几格、选中的是第几格（播放器在各自的格子里，见 makeCell）
+              layout: 1, focus: 0, audio: 0,  // 多屏同看：几格、红框目标格、当前有声音与主屏格
               grid: false,  // 4 格时：是不是四宫格（2×2，四格一样大）；不是就是四屏（一大三小）
               mainOpen: false,  // 主舞台那一栏里没开播的几路：点开了没有
               playFailed: {},  // Evo 自己的播放器：哪些人没播成
@@ -299,8 +346,61 @@
               quality: {},  // 内存兜底记录每个平台选中的清晰度（localStorage 不可用时也能切）
               embedHintClosed: {},  // 关掉过"未登录无法切换清晰度"提示条的平台
               accounts: data.accounts || {}};  // 要登录才能看高画质的平台：{平台: {logged_in, name}}
+    function hasStatus(id) { return !!st.status && Object.prototype.hasOwnProperty.call(st.status, id); }
+    function saveCustomIds() {
+      if (!isCustom) return;
+      try { sessionStorage.setItem(CUSTOM_STORE_KEY, JSON.stringify(customIds)); } catch (e) {}
+    }
+    function syncUrl() {
+      var next;
+      if (isCustom) {
+        var qs = [];
+        if (customIds.length) qs.push("ids=" + customIds.map(encodeURIComponent).join(","));
+        if (st.sel) qs.push("p=" + encodeURIComponent(st.sel));
+        next = qs.length ? "?" + qs.join("&") : location.pathname;
+      } else {
+        next = st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname;
+      }
+      try { history.replaceState(null, "", next); } catch (e) {}
+    }
     function saved(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } }
     function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+    var LAYOUT_KEY = "evo-watch-layout";
+    var SLOTS_KEY = "evo-watch-slots:" + (isCustom ? "custom" : location.pathname);
+    function saveLayout() {
+      save(LAYOUT_KEY, JSON.stringify({ count: st.layout, grid: !!st.grid }));
+    }
+    function loadLayout() {
+      try {
+        var raw = JSON.parse(saved(LAYOUT_KEY, "null"));
+        if (!raw || typeof raw !== "object") return { count: 1, grid: false };
+        var c = parseInt(raw.count, 10);
+        if (!(c >= 1 && c <= 4)) c = 1;
+        return { count: c, grid: c === 4 && !!raw.grid };
+      } catch (e) { return { count: 1, grid: false }; }
+    }
+    function saveSlots() {
+      try {
+        sessionStorage.setItem(SLOTS_KEY, JSON.stringify({
+          slots: cells.map(function (c) { return c.id || null; }),
+          focus: st.focus,
+          audio: st.audio
+        }));
+      } catch (e) {}
+    }
+    function loadSlots() {
+      try {
+        var raw = JSON.parse(sessionStorage.getItem(SLOTS_KEY) || "null");
+        return raw && typeof raw === "object" ? raw : null;
+      } catch (e) { return null; }
+    }
+    function syncLayoutButtons() {
+      document.querySelectorAll("[data-layout]").forEach(function (btn) {
+        var on = btn.dataset.layout === String(st.layout) && !!btn.dataset.grid === st.grid;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
     function wantedQuality(platform) {
       return Object.prototype.hasOwnProperty.call(st.quality, platform) ? st.quality[platform] : saved("evo-watch-q-" + platform, "");
     }
@@ -391,10 +491,26 @@
       if (!src) { node.textContent = p.initial; return; }
       var img = document.createElement("img");
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.referrerPolicy = "no-referrer";
       img.addEventListener("error", function () { node.dataset.src = ""; node.textContent = p.initial; });
       img.src = src;
       node.appendChild(img);
+    }
+
+    function renderListActive() {
+      var activeIds = {};
+      cells.forEach(function (cell) {
+        if (cell.id) activeIds[cell.id] = true;
+      });
+      document.querySelectorAll("#watch-list .watch-p").forEach(function (btn) {
+        var id = btn.dataset.player;
+        var sel = id === st.sel;
+        btn.classList.toggle("sel", sel);
+        btn.classList.toggle("playing", !sel && !!activeIds[id]);
+        btn.setAttribute("aria-pressed", sel ? "true" : "false");
+      });
     }
 
     var MAIN_FOLD = 4;  // 主舞台多于这么多路时，没开播的收起来（一两路的官方直播照旧都列着）
@@ -402,17 +518,19 @@
       var liveTotal = 0, shown = 0;
       document.querySelectorAll(".watch-team-box").forEach(function (box) {
         var n = 0;
+        var hasUnseeded = false;
         box.querySelectorAll(".watch-p").forEach(function (btn) {
           var id = btn.dataset.player, p = byId[id], s = info(id), live = isLive(id);
+          if (!p) return;
           if (live) n++;
+          if (st.partialSeed && !hasStatus(id)) hasUnseeded = true;
           btn.disabled = !live;
           btn.classList.toggle("live", live);
-          btn.classList.toggle("sel", id === st.sel);
-          btn.setAttribute("aria-pressed", id === st.sel ? "true" : "false");
           setAvatar(btn.querySelector("[data-avatar]"), p, live ? s : null);
           var time = btn.querySelector("[data-time]");
           // Twitch 连不上（在国内要能访问国外网站）：写"连不上"（悬停说明），别的没查到照旧写"没查到"
-          time.textContent = p.off ? p.platform_name : !st.status ? "…" : live ? clock(s.since)
+          time.textContent = p.off ? p.platform_name : (!st.status || (st.partialSeed && !hasStatus(id))) ? "…"
+            : (st.failed && !hasStatus(id)) ? "没查到" : live ? clock(s.since)
             : s && s.unreachable ? "连不上" : s && s.state === "error" ? "没查到" : "未开播";
           if (s && s.unreachable) time.title = "Twitch 在国内要能访问国外网站";
           else if (live) time.title = spoken(s.since);
@@ -423,14 +541,14 @@
         var list = box.querySelector(".watch-players"), rows = Array.prototype.slice.call(list.querySelectorAll(":scope > .watch-p-row"));
         if (box.hasAttribute("data-solo")) {
           // 主播名单：在播的在前、再按名字（sortRows）；"在播的"只留在播的那几位。一行 = 选人的按钮 + 星星（data-row 是这位的 id）
-          rows.forEach(function (row) { row.hidden = st.filter === "live" && !!st.status && !isLive(row.dataset.row); });
+          rows.forEach(function (row) { row.hidden = !isCustom && st.filter === "live" && !!st.status && !isLive(row.dataset.row); });
           sortRows(list, rows);
         } else {
           if (!main && !fav) sortRows(list, rows);  // 每支队里的选手也一样（主舞台的几路照下面自己的排法）
           var tag = box.querySelector("[data-team-live]");
           tag.textContent = "";
           tag.classList.toggle("on", n > 0);
-          if (!st.status) tag.textContent = "…";
+          if (!st.status || (st.partialSeed && n === 0 && hasUnseeded)) tag.textContent = "…";
           else if (n > 0) tag.append(el("span", "es-live-dot"), el("span", "num", n), main ? " 路在播" : " 人在播");
           else tag.textContent = main ? "没在播" : "没人在播";
         }
@@ -458,10 +576,13 @@
           more.querySelector("[data-more-text]").textContent = (st.mainOpen ? "收起没开播的 " : "没开播的 ") + quiet + " 路";
           more.setAttribute("aria-expanded", st.mainOpen ? "true" : "false");
         }
-        box.hidden = (st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
+        box.hidden = (isCustom && !customIds.length) || (!isCustom && st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
         if (!box.hidden && !fav) shown++;
       });
-      $("watch-none").hidden = shown > 0;
+      var customEmpty = $("watch-custom-empty");
+      if (customEmpty) customEmpty.hidden = customIds.length > 0;
+      $("watch-none").hidden = isCustom || shown > 0;
+      renderListActive();
       // Twitch 连不上（网络层失败：未开独立代理时提示在国内要能访问国外网站；开了独立代理时明确提示代理不可用）
       var downBar = $("watch-unreachable");
       downBar.hidden = !data.players.some(function (x) {
@@ -482,7 +603,9 @@
     // ---------- 关注（2026-11-20 用户要的；window.evoFollow 在 _esports_follow.html）----------
     // 名单最上面"我关注的"一组：把名单里关注的那几行抄一份上来（主舞台的直播间不算）；关注、取消以后重画
     function renderFav() {
-      var list = $("watch-fav-list"), rows = [];
+      var list = $("watch-fav-list");
+      if (!list) return;
+      var rows = [];
       // 按名字排（2026-12-08 用户要的，和下面的名单一样认拼音首字母；原来是关注的先后）
       window.evoFollow.state.ids.slice().sort(function (a, b) { return byName(nameOf(a), nameOf(b)); }).forEach(function (id) {
         var p = byId[id];
@@ -515,6 +638,17 @@
     var recent = [];  // 当过选中那一格（主屏、有声音）的格子，最近的在前：换成更少的格子时先留它们
     function multi() { return st.layout > 1; }
     function big() { return st.layout === 3 || (st.layout === 4 && !st.grid); }  // 三屏、四屏：有一个大屏，点小格子就把它换到大屏
+    function audioCell() {
+      if (!cells.length) return null;
+      if (cells[st.audio] && cells[st.audio].id) return cells[st.audio];
+      if (cells[st.focus] && cells[st.focus].id) return cells[st.focus];
+      var filled = cells.find(function (c) { return !!c.id; });
+      return filled || cells[st.focus] || cells[0];
+    }
+    function activePlayer() {
+      var c = audioCell();
+      return c && c.id ? byId[c.id] : null;
+    }
     function freeSlot() {
       for (var s = 0; s < 4; s++) {
         if (!cells.some(function (cell) { return cell.slot === s; })) return s;
@@ -522,7 +656,7 @@
       return 0;
     }
     function noteFocus() {
-      var now = cells[st.focus];
+      var now = audioCell();
       if (now) recent = [now].concat(recent.filter(function (cell) { return cell !== now && cells.indexOf(cell) >= 0; }));
     }
     function makeCell(index) {
@@ -552,13 +686,25 @@
       cell.node.addEventListener("click", function (e) {
         // 三屏、四屏：点小格子的画面就把它换到大屏；点它控制条上的按钮（暂停、清晰度……）不换，免得画面跳走
         if (big() && e.target.closest && e.target.closest(".watch-controls")) return;
-        if (multi() && st.focus !== cell.index) focusCell(cell.index);
+        if (multi() && (st.focus !== cell.index || (cell.id && st.audio !== cell.index))) focusCell(cell.index);
       });
       return cell;
     }
     function stopCell(cell) {
       cell.seq++;  // 晚到的回包、事件都不算数了
       stopDanmaku(cell);
+      if (cell.clearIdle) {
+        cell.clearIdle();
+        cell.clearIdle = null;
+      }
+      clearTimeout(cell.stallTimer);
+      cell.stallTimer = null;
+      if (cell.layerObserver) {
+        try { cell.layerObserver.disconnect(); } catch (e) {}
+        cell.layerObserver = null;
+      }
+      cell.layerW = 0;
+      cell.layerH = 0;
       if (cell.onDocClick) {
         document.removeEventListener("click", cell.onDocClick);
         cell.onDocClick = null;
@@ -611,62 +757,95 @@
         if (link) window.evoActivity.jump(link.dataset.jump);
       }, true);
     }
-    // 声音：玩家没点静音时，只有选中的那一格出声
+    // 声音：玩家没点静音时，只有当前主声道格子出声
     function applyAudio() {
       var off = saved("evo-watch-muted", "0") === "1";
+      var main = audioCell();
       cells.forEach(function (cell) {
         if (!cell.video) return;
-        cell.video.muted = off || (multi() && cell.index !== st.focus);
+        cell.video.muted = off || (multi() && cell !== main);
         if (cell.showSound) cell.showSound();
       });
-      syncAllDanmaku();  // 弹幕跟着选中的那一格
+      syncAllDanmaku();  // 弹幕跟着当前主声道格子
     }
     function focusCell(index) {
+      if (!cells[index]) return;
       st.focus = index;
-      st.sel = cells[index].id;
-      try { history.replaceState(null, "", st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname); } catch (e) {}
+      if (cells[index].id) {
+        st.audio = index;
+        st.sel = cells[index].id;
+      } else {
+        var ac = audioCell();
+        st.audio = ac ? ac.index : index;
+        st.sel = ac && ac.id ? ac.id : null;
+      }
+      saveSlots();
+      syncUrl();
       render();
       applyAudio();
     }
-    function clearCell(cell) {
+    function clearCell(cell, skipRender) {
+      var wasAudio = cell.index === st.audio || cell.id === st.sel;
       cell.id = null;
-      if (cell.index === st.focus) st.sel = null;
-      render();
+      cell.key = null;
+      stopCell(cell);
+      if (wasAudio || cell.index === st.focus) {
+        var ac = audioCell();
+        st.audio = ac ? ac.index : st.focus;
+        st.sel = ac && ac.id ? ac.id : null;
+      }
+      saveSlots();
+      if (!skipRender) {
+        syncUrl();
+        render();
+        applyAudio();
+      }
     }
-    function setLayout(count, grid) {
+    function setLayout(count, grid, opts) {
+      opts = opts || {};
+      var prevCount = cells.length;
       while (cells.length < count) {
         var cell = makeCell(cells.length);
         cells.push(cell);
         screen.appendChild(cell.node);
       }
       // 换成更少的格子（2026-12-08 用户要的："优先保留最近切换到主屏的窗口，比如从三屏切换到单屏，肯定是要切换到目前有声音的那个屏幕"）：
-      // 先留放着人的格子，按最近当过主屏的先后（现在有声音的那一格最先）；没当过主屏的按原来的先后；空格子最后。
+      // 先留放着人的格子，按最近当过主声道的先后（现在有声音的那一格最先）；没当过主声道的按原来的先后；空格子最后。
       // 留下的照原来的先后排、不挪动（挪了嵌入的平台播放器会重新加载），画面接着播；别的停掉
-      if (cells.length > count) {
+      if (prevCount > count) {
         noteFocus();
         var rank = function (cell) {
           var r = recent.indexOf(cell);
           return (cell.id ? 0 : 2000) + (r >= 0 ? r : 1000 + cell.index);
         };
         var keep = cells.slice().sort(function (a, b) { return rank(a) - rank(b); }).slice(0, count);
-        var was = cells[st.focus];
+        var wasAudio = audioCell();
+        var wasFocus = cells[st.focus];
         cells.forEach(function (cell) {
           if (keep.indexOf(cell) < 0) { stopCell(cell); cell.node.remove(); }
         });
         cells = cells.filter(function (cell) { return keep.indexOf(cell) >= 0; });
         cells.forEach(function (cell, i) { cell.index = i; });
         recent = recent.filter(function (cell) { return cells.indexOf(cell) >= 0; });
-        st.focus = cells.indexOf(keep.indexOf(was) >= 0 ? was : keep[0]);  // 选中的那一格留下了就还是它
-        st.sel = cells[st.focus].id;
-        try { history.replaceState(null, "", st.sel ? "?p=" + encodeURIComponent(st.sel) : location.pathname); } catch (e) {}
+        var nextAudio = keep.indexOf(wasAudio) >= 0 ? wasAudio : keep[0];
+        st.audio = cells.indexOf(nextAudio);
+        st.focus = keep.indexOf(wasFocus) >= 0 ? cells.indexOf(wasFocus) : st.audio;
+        var ac = audioCell();
+        st.audio = ac ? ac.index : st.focus;
+        st.sel = ac && ac.id ? ac.id : null;
+        syncUrl();
+      } else if (count > prevCount && cells[st.focus] && cells[st.focus].id) {
+        var acExpand = audioCell();
+        st.audio = acExpand ? acExpand.index : st.focus;
+        st.sel = acExpand && acExpand.id ? acExpand.id : null;
+        var firstEmpty = cells.findIndex(function (c) { return !c.id; });
+        if (firstEmpty >= 0) st.focus = firstEmpty;
       }
       st.layout = count;
       st.grid = count === 4 && !!grid;
-      document.querySelectorAll("[data-layout]").forEach(function (btn) {
-        var on = btn.dataset.layout === String(count) && !!btn.dataset.grid === st.grid;
-        btn.classList.toggle("on", on);
-        btn.setAttribute("aria-pressed", on ? "true" : "false");
-      });
+      if (!opts.noPersist) saveLayout();
+      saveSlots();
+      syncLayoutButtons();
       render();
       applyAudio();
     }
@@ -706,21 +885,21 @@
       var focused = cell.index === st.focus;
       var anyLive = data.players.some(function (x) { return isLive(x.id); });
       var key, build;
+      function failedBox() {
+        var box = message("没查到谁在播", "可能是网络连不上，一分钟后会再试。");
+        var again = el("button", "watch-primary", "重试");
+        again.type = "button";
+        again.addEventListener("click", function () {
+          again.disabled = true;
+          again.textContent = "正在重试…";
+          refresh(true);
+        });
+        box.append(again);
+        return box;
+      }
       if (!st.status) {
         key = st.failed ? "failed" : "loading";
-        build = function () {
-          if (!st.failed) return message("正在看谁在播…");
-          var box = message("没查到谁在播", "可能是网络连不上，一分钟后会再试。");
-          var again = el("button", "watch-primary", "重试");
-          again.type = "button";
-          again.addEventListener("click", function () {
-            again.disabled = true;
-            again.textContent = "正在重试…";
-            refresh(true);
-          });
-          box.append(again);
-          return box;
-        };
+        build = function () { return st.failed ? failedBox() : message("正在看谁在播…"); };
       } else if (st.closed) {
         key = "closed:" + (p ? p.id : "") + ":" + live;
         build = function () {
@@ -733,6 +912,21 @@
           }
           return box;
         };
+      } else if (isCustom && !customIds.length) {
+        key = "custom-empty";
+        build = function () {
+          var box = message("备选列表已清空");
+          var back = el("a", "watch-primary watch-custom-back", "返回电竞页");
+          back.href = esportsUrl;
+          box.append(back);
+          return box;
+        };
+      } else if (st.partialSeed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
+        key = "loading";
+        build = function () { return message("正在看谁在播…"); };
+      } else if (st.failed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
+        key = "failed";
+        build = failedBox;
       } else if (!p && multi()) {
         // 多屏时空着的格子：选中的那一格等着右边点人，别的格子给一个"选这一格"的按钮
         key = "empty:" + focused + ":" + anyLive + ":" + st.layout + ":" + st.grid;
@@ -804,6 +998,9 @@
         stopCell(cell);
         cell.body.replaceChildren(build());
       }
+      var mainCell = audioCell();
+      var isMain = big() && cell === mainCell;
+      cell.node.classList.toggle("main-slot", isMain);
       cell.node.classList.toggle("focus", multi() && focused);
       cell.chips.hidden = !(live && !st.closed);
       if (!cell.chips.hidden) {
@@ -812,22 +1009,23 @@
         // 房间号在下面那一行，选中这一格就看得到）
         cell.text.textContent = p.name + " · " + (canEmbed(p) && !canPlay(p) ? p.platform_name + "官方播放器" : p.platform_name);
       }
-      cell.pick.hidden = !multi() || focused;
-      cell.pick.title = big() ? "换到大屏（声音跟着这一格）" : "选中这一格（声音跟着这一格）";
+      cell.pick.hidden = !multi() || (focused && (!cell.id || cell === mainCell));
+      cell.pick.title = big() && cell.id && cell !== mainCell ? "换到大屏（声音跟着这一格）" : "选中这一格（声音跟着这一格）";
       cell.pick.setAttribute("aria-label", cell.pick.title);
       cell.close.hidden = !multi() || !cell.id;
     }
 
-    // 播放器下面那一行（名字、登录、三个去平台的按钮）和同队视角：跟着选中的那一格
+    // 播放器下面那一行（名字、登录、三个去平台的按钮）和同队视角：跟着当前有声音的主屏格
     function renderInfo() {
-      var p = st.sel ? byId[st.sel] : null, s = p ? info(p.id) : null, live = !!p && isLive(p.id);
+      var p = activePlayer(), s = p ? info(p.id) : null, live = !!p && isLive(p.id);
       $("watch-info").hidden = !p;
-      $("watch-mates").hidden = !p || !!data.solo;  // 主播名单没有"同队"
+      var matesBox = $("watch-mates");
+      if (matesBox) matesBox.hidden = !p || !!data.solo;  // 主播名单没有"同队"
       if (!p) return;
       setAvatar($("watch-avatar"), p, live ? s : null);
       $("watch-name").textContent = p.name;
       $("watch-team").textContent = p.team;
-      $("watch-live-title").textContent = live ? (s.title || "") : s && s.unreachable ? "连不上" : "未开播";
+      $("watch-live-title").textContent = live ? (s.title || "") : (st.partialSeed && !hasStatus(p.id)) ? "…" : (st.failed && !hasStatus(p.id)) ? "没查到" : s && s.unreachable ? "连不上" : "未开播";
       $("watch-room-dot").className = "es-dot pf-" + p.platform;
       $("watch-room-text").textContent = canEmbed(p) && !canPlay(p) ? p.platform_name + "官方播放器 · 房间 " + p.room : p.platform_name + " 房间 " + p.room;
       [["watch-danmu", "发弹幕"], ["watch-gift", "送礼物"], ["watch-go", "看直播"]].forEach(function (pair) {
@@ -853,6 +1051,7 @@
         }
       }
 
+      if (!matesBox || data.solo) return;
       $("watch-mates-label").textContent = p.main ? "主舞台" : "同队视角";
       // 主舞台最多 24 路：这一行只列在播的（没开播的在右边那一栏里收着）；队伍照旧把同队的都列出来
       var mates = data.players.filter(function (x) {
@@ -861,7 +1060,7 @@
         if (!isLive(m.id)) {
           var off = el("span", "watch-mate dis");
           var ms = info(m.id);
-          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : !st.status ? "…" : ms && ms.unreachable ? "连不上" : "未开播"));
+          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : (!st.status || (st.partialSeed && !hasStatus(m.id))) ? "…" : (st.failed && !hasStatus(m.id)) ? "没查到" : ms && ms.unreachable ? "连不上" : "未开播"));
           return off;
         }
         var btn = el("button", "watch-mate" + (m.id === p.id ? " on" : ""));
@@ -872,13 +1071,15 @@
         return btn;
       });
       $("watch-mates-list").replaceChildren.apply($("watch-mates-list"), mates);
-      if (!mates.length) $("watch-mates").hidden = true;
+      if (!mates.length) matesBox.hidden = true;
     }
 
     function renderStage() {
       noteFocus();
+      watchBox.classList.toggle("watch-is-multi", multi());
       stageBox.className = "watch-stage-box n" + st.layout + (multi() ? " multi" : "") + (st.grid ? " grid" : "");
-      $("watch-wall-row").hidden = !multi();
+      var wallBtn = $("watch-wall-full");
+      if (wallBtn) wallBtn.hidden = !multi();
       cells.forEach(renderCell);
       renderInfo();
     }
@@ -948,31 +1149,73 @@
       var calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       return saved("evo-watch-danmaku", calm ? "0" : "1") === "1";
     }
+    function measureLayer(cell) {
+      if (!cell.layer) { cell.layerW = 0; cell.layerH = 0; return; }
+      cell.layerW = cell.layer.clientWidth || 0;
+      cell.layerH = cell.layer.clientHeight || 0;
+    }
+    window.addEventListener("resize", function () {
+      cells.forEach(function (cell) { if (cell.layer) measureLayer(cell); });
+    }, { passive: true });
+    // 批量刷新弹幕：先一次性插入文档片段，再集中读取宽度，最后统一启动动画避免逐条读写交错
+    function flushDanmaku(cell) {
+      cell.dmRaf = 0;
+      var layer = cell.layer, queue = cell.dmQueue;
+      if (!layer || !queue || !queue.length) { cell.dmQueue = []; return; }
+      cell.dmQueue = [];
+      if (document.visibilityState !== "visible") return;
+      var roomLeft = 80 - layer.childElementCount;
+      if (roomLeft <= 0) return;
+      var width = cell.layerW, height = cell.layerH;
+      if (!width || !height) {
+        measureLayer(cell);
+        width = cell.layerW;
+        height = cell.layerH;
+      }
+      if (!width || !height) return;
+      // 字号跟着画面宽度（14–24），再乘玩家调的百分比，最小 12；显示区域：从上往下占画面的几分之几
+      var size = Math.max(12, Math.round(Math.max(14, Math.min(24, Math.round(width / 40))) * dm.size / 100)), line = Math.round(size * 1.45);
+      var rows = Math.max(1, Math.floor((height * DM_AREAS[dm.area - 1] / 100 - 8) / line)), now = performance.now();
+      cell.rows = cell.rows || [];
+      var freeRows = [];
+      for (var i = 0; i < rows; i++) { if (!(cell.rows[i] > now)) freeRows.push(i); }
+      var take = Math.min(queue.length, freeRows.length, roomLeft);
+      if (!take) return;
+      var frag = document.createDocumentFragment(), placed = [];
+      for (var j = 0; j < take; j++) {
+        var entry = queue[j], row = freeRows[j], text = entry.text;
+        var item = el("span", "watch-danmaku-item", String(text).slice(0, 60));
+        item.style.fontSize = size + "px";
+        item.style.top = (8 + row * line) + "px";
+        if (entry.color) item.style.color = entry.color;
+        frag.appendChild(item);
+        placed.push({ item: item, row: row });
+      }
+      layer.appendChild(frag);
+      var owns = placed.map(function (p) { return p.item.offsetWidth; });
+      var duration = DM_SPEEDS[dm.speed - 1];
+      placed.forEach(function (p, idx) {
+        var own = owns[idx], speed = (width + own) / duration;
+        cell.rows[p.row] = now + (own + 24) / speed;  // 这一条的尾巴进了画面、再留一点空，这一行才能放下一条
+        var run = p.item.animate([{ transform: "translateX(" + width + "px)" }, { transform: "translateX(" + (-own) + "px)" }],
+                                 { duration: duration, easing: "linear" });
+        run.onfinish = run.oncancel = function () { p.item.remove(); };
+      });
+    }
     // 一条弹幕飘过去：分几行，挑一行前一条已经走远了的；都占着就不显示这一条（太密了看不清）
     function shoot(cell, text, color) {
       var layer = cell.layer;
       if (!layer || !text) return;
       // 窗口最小化、切走时动画是停着的，飘不完的弹幕会越攒越多：看不见就不放；同时在飘的也有上限
       if (document.visibilityState !== "visible" || layer.childElementCount >= 80) return;
-      var width = layer.clientWidth, height = layer.clientHeight;
-      if (!width || !height) return;
-      // 字号跟着画面宽度（14–24），再乘玩家调的百分比，最小 12；显示区域：从上往下占画面的几分之几
-      var size = Math.max(12, Math.round(Math.max(14, Math.min(24, Math.round(width / 40))) * dm.size / 100)), line = Math.round(size * 1.45);
-      var rows = Math.max(1, Math.floor((height * DM_AREAS[dm.area - 1] / 100 - 8) / line)), now = performance.now();
-      cell.rows = cell.rows || [];
-      var row = -1;
-      for (var i = 0; i < rows; i++) { if (!(cell.rows[i] > now)) { row = i; break; } }
-      if (row < 0) return;
-      var item = el("span", "watch-danmaku-item", String(text).slice(0, 60));
-      item.style.fontSize = size + "px";
-      item.style.top = (8 + row * line) + "px";
-      if (color) item.style.color = color;
-      layer.appendChild(item);
-      var own = item.offsetWidth, duration = DM_SPEEDS[dm.speed - 1], speed = (width + own) / duration;
-      cell.rows[row] = now + (own + 24) / speed;  // 这一条的尾巴进了画面、再留一点空，这一行才能放下一条
-      var run = item.animate([{ transform: "translateX(" + width + "px)" }, { transform: "translateX(" + (-own) + "px)" }],
-                             { duration: duration, easing: "linear" });
-      run.onfinish = run.oncancel = function () { item.remove(); };
+      if (!cell.dmQueue) cell.dmQueue = [];
+      if (cell.dmQueue.length >= 80) return;
+      cell.dmQueue.push({ text: text, color: color });
+      if (typeof window.requestAnimationFrame === "function") {
+        if (!cell.dmRaf) cell.dmRaf = window.requestAnimationFrame(function () { flushDanmaku(cell); });
+      } else {
+        flushDanmaku(cell);
+      }
     }
     function douyuPacket(text) {
       var body = new TextEncoder().encode(text), length = body.length + 9;  // 长度不算自己那 4 个字节
@@ -1046,6 +1289,11 @@
       var live = cell.chat;
       cell.chat = null;
       cell.rows = [];
+      if (cell.dmRaf && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(cell.dmRaf);
+      }
+      cell.dmRaf = 0;
+      cell.dmQueue = [];
       if (cell.layer) cell.layer.replaceChildren();
       if (!live) return;
       clearInterval(live.beat);
@@ -1076,10 +1324,11 @@
         if (content) shoot(cell, content, color);
       });
     }
-    // 这一格现在该不该连着弹幕：开关开着、是 Evo 自己的播放器在播、（多屏时）是选中的那一格
+    // 这一格现在该不该连着弹幕：开关开着、是 Evo 自己的播放器在播、（多屏时）是当前主声道格
     function syncDanmaku(cell) {
       var p = cell.id ? byId[cell.id] : null;
-      var want = !!p && !!p.danmaku && !!cell.layer && /^play:/.test(cell.key || "") && danmakuOn() && (!multi() || cell.index === st.focus);
+      var main = audioCell();
+      var want = !!p && !!p.danmaku && !!cell.layer && /^play:/.test(cell.key || "") && danmakuOn() && (!multi() || cell === main);
       if (cell.danmakuBtn) {
         cell.danmakuBtn.setAttribute("aria-pressed", danmakuOn() ? "true" : "false");
         cell.danmakuBtn.title = danmakuOn() ? "关掉弹幕" : "打开弹幕";
@@ -1204,7 +1453,8 @@
       var video = el("video", "watch-video");
       video.playsInline = true;
       video.volume = Math.min(1, Math.max(0, parseInt(saved("evo-watch-volume", "70"), 10) / 100 || 0));
-      video.muted = saved("evo-watch-muted", "0") === "1" || (multi() && cell.index !== st.focus);  // 多屏：没选中的格子静音
+      var audioNow = audioCell();
+      video.muted = saved("evo-watch-muted", "0") === "1" || (multi() && cell !== audioNow);  // 多屏：非主声道格静音
       var wait = el("div", "watch-wait", "正在连接" + p.platform_name + "…");
       wait.setAttribute("role", "status");
       var hint = el("button", "watch-hint");  // 一句提示：自动播放没有声音、有点卡
@@ -1238,6 +1488,20 @@
       layer.setAttribute("aria-hidden", "true");
       layer.style.opacity = String(dm.opacity / 100);
       cell.layer = layer;
+      cell.layerW = 0;
+      cell.layerH = 0;
+      if (window.ResizeObserver) {
+        cell.layerObserver = new ResizeObserver(function (entries) {
+          var rect = entries && entries.length && entries[entries.length - 1].contentRect;
+          if (rect) {
+            cell.layerW = Math.round(rect.width);
+            cell.layerH = Math.round(rect.height);
+          } else {
+            measureLayer(cell);
+          }
+        });
+        cell.layerObserver.observe(layer);
+      }
       var danmakuBtn = null, lookBtn = null, look = null;  // 开关、"弹幕设置"的按钮、设置面板
       if (p.danmaku) {
         danmakuBtn = cell.danmakuBtn = el("button", "watch-ctl watch-danmaku-btn", "弹");
@@ -1305,7 +1569,7 @@
       // 控制条平时藏着（2026-11-22 用户要的，和各直播平台一样；做法照 PureLive）：鼠标在画面上一动就出来，
       // 4 秒没动或者鼠标移出画面就淡出去，鼠标指针也跟着藏起来（样式表的 .ui-on）。
       // 暂停了、还没连上或者断了、清晰度菜单或弹幕设置开着、鼠标停在控制条上、用键盘选到了控制条上的按钮时一直显示
-      var idle = null;
+      var idle = null, lastBarMove = 0;
       function holdBar() {
         return video.paused || !wait.hidden || !menu.hidden || (!!look && !look.hidden)
           || bar.matches(":hover") || !!bar.querySelector(":focus-visible");
@@ -1316,11 +1580,15 @@
         if (holdBar()) { idle = setTimeout(hideBar, 1000); return; }  // 等这些情况过去再藏
         box.classList.remove("ui-on");
       }
-      function showBar() {
+      function showBar(e) {
+        var now = Date.now();
+        if (e && e.type === "mousemove" && box.classList.contains("ui-on") && now - lastBarMove < 250) return;
+        if (e && e.type === "mousemove") lastBarMove = now;
         box.classList.add("ui-on");
         clearTimeout(idle);
         idle = setTimeout(hideBar, 4000);
       }
+      cell.clearIdle = function () { clearTimeout(idle); idle = null; };
       box.addEventListener("mousemove", showBar);
       box.addEventListener("mouseleave", hideBar);
       bar.addEventListener("focusin", showBar);
@@ -1352,7 +1620,7 @@
         var target = multi() ? cell.node : watchBox;
         if (!target.requestFullscreen) return;
         target.requestFullscreen();
-        if (multi() && st.focus !== cell.index) focusCell(cell.index);
+        if (multi() && (st.focus !== cell.index || st.audio !== cell.index)) focusCell(cell.index);
       });
       qualityBtn.addEventListener("click", function () { setMenu(menu.hidden); });
       if (lookBtn) lookBtn.addEventListener("click", function () { setLook(look.hidden); });
@@ -1380,7 +1648,11 @@
         if (stalls.length >= 3 && menu.querySelectorAll("button").length > 1) {
           stalls = [];
           say("有点卡？右下角可以换低一档的清晰度");
-          setTimeout(function () { if (hint.textContent.indexOf("有点卡") === 0) hint.hidden = true; }, 10000);
+          clearTimeout(cell.stallTimer);
+          cell.stallTimer = setTimeout(function () {
+            cell.stallTimer = null;
+            if (hint.textContent.indexOf("有点卡") === 0) hint.hidden = true;
+          }, 10000);
         }
       });
       showSound();
@@ -1628,8 +1900,8 @@
     }
     // 登录了、却退回了官方播放器：在播放器上面说明
     function renderFailed() {
-      var p = st.sel ? byId[st.sel] : null;
-      var show = !!p && /^embed:/.test(cells[st.focus].key || "") && !!st.playFailed[p.id] && !!data.login[p.platform] && loggedIn(p.platform);
+      var c = audioCell(), p = c && c.id ? byId[c.id] : null;
+      var show = !!p && /^embed:/.test((c && c.key) || "") && !!st.playFailed[p.id] && !!data.login[p.platform] && loggedIn(p.platform);
       $("watch-failed").hidden = !show;
       if (show) $("watch-failed-text").textContent = p.platform_name + "原画没播成（" + st.playFailed[p.id] + "），现在用的是" + p.platform_name + "官方播放器，最高 720p。";
     }
@@ -1639,8 +1911,8 @@
       return !!st.embedHintClosed[platform] || saved("evo-watch-embed-hint-" + platform, "") === "closed";
     }
     function renderEmbedLogin() {
-      var p = st.sel ? byId[st.sel] : null;
-      var show = !!p && /^embed:/.test(cells[st.focus].key || "") && !!data.login[p.platform] && !loggedIn(p.platform) && !embedHintClosed(p.platform);
+      var c = audioCell(), p = c && c.id ? byId[c.id] : null;
+      var show = !!p && /^embed:/.test((c && c.key) || "") && !!data.login[p.platform] && !loggedIn(p.platform) && !embedHintClosed(p.platform);
       $("watch-embed-login").hidden = !show;
       if (show) {
         $("watch-embed-login-text").textContent = "未登录" + p.platform_name + "时用的是官方播放器，无法切换清晰度（最高 720p）。扫码登录后即可切原画和清晰度。";
@@ -1653,51 +1925,110 @@
       $("watch-apex").hidden = !(st.apex && !st.apexOk && playing);
     }
 
-    function render() { renderList(); renderStage(); renderApex(); renderFailed(); renderEmbedLogin(); }
+    function render(fullList) {
+      if (fullList) renderList();
+      else renderListActive();
+      renderStage();
+      renderApex();
+      renderFailed();
+      renderEmbedLogin();
+    }
 
-    function select(id) {
+    function select(id, skipRender) {
       var shown = cells.findIndex(function (cell) { return cell.id === id; });
-      if (shown >= 0) st.focus = shown;  // 已经在别的格子里放着：选中那一格，不放两遍
-      else cells[st.focus].id = id;
+      if (shown >= 0) {
+        st.focus = shown;  // 已经在别的格子里放着：选中并切换到那一格声音，不放两遍
+        st.audio = shown;
+      } else {
+        var target = cells[st.focus] ? st.focus : 0;
+        cells[target].id = id;
+        st.audio = target;
+        if (multi()) {
+          var nextEmpty = cells.findIndex(function (c) { return !c.id; });
+          st.focus = nextEmpty >= 0 ? nextEmpty : target;
+        } else {
+          st.focus = target;
+        }
+      }
       st.sel = id;
       st.closed = false;
       var box = document.querySelector('.watch-p[data-player="' + CSS.escape(id) + '"]');
       if (box && box.closest("details")) box.closest("details").open = true;
-      try { history.replaceState(null, "", "?p=" + encodeURIComponent(id)); } catch (e) {}
-      render();
-      applyAudio();
+      saveSlots();
+      syncUrl();
+      if (!skipRender) {
+        render();
+        applyAudio();
+      }
     }
 
     // 还没选人（也没点"关闭直播"）：自动选第一位在播的，先挑能在窗口里播的
-    function autoSelect() {
+    function autoSelect(skipRender) {
       if (st.sel || st.closed || !st.status) return;
       var live = data.players.filter(function (p) { return isLive(p.id); });
       var pick = live.filter(function (p) { return canPlay(p) || canEmbed(p); })[0] || live[0];
-      if (pick) select(pick.id);
+      if (pick) select(pick.id, skipRender);
     }
 
     // retry：Twitch 连不上时玩家点了"重试"（2026-11-25）：服务器忘掉刚才的"连不上"、马上重查，不用 50 秒内查过的
     function refresh(retry) {
+      if (isCustom && !customIds.length) {
+        st.partialSeed = false;
+        st.failed = false;
+        if (!st.status) st.status = {};
+        return;
+      }
       if (st.refreshing) return;
       st.refreshing = true;
       st.lastTry = Date.now();
       fetch(data.status_url + (retry ? (data.status_url.indexOf("?") < 0 ? "?" : "&") + "retry=1" : ""), { cache: "no-store" })
         .then(function (r) {
-          if (r.status === 404) { location.reload(); throw new Error("gone"); }  // 这场赛事（主播名单）从赛程里拿掉了：回电竞页
+          if (r.status === 404) {
+            if (isCustom && !customIds.length) return null;
+            location.reload();
+            throw new Error("gone");  // 这场赛事（主播名单）从赛程里拿掉了：回电竞页
+          }
           if (!r.ok) throw new Error("http " + r.status);
           return r.json();
         })
         .then(function (r) {
+          if (isCustom && !customIds.length) {
+            st.partialSeed = false;
+            st.failed = false;
+            st.refreshing = false;
+            return;
+          }
           if (!r || typeof r.players !== "object" || !r.players || Array.isArray(r.players)) throw new Error("bad status");
-          st.status = r.players;
+          var nextStatus = r.players;
+          if (isCustom) {
+            nextStatus = {};
+            Object.keys(r.players).forEach(function (id) {
+              if (byId[id]) nextStatus[id] = r.players[id];
+            });
+          }
+          st.status = nextStatus;
+          st.partialSeed = false;
           if (r.platforms && typeof r.platforms === "object") st.platforms = r.platforms;
           st.failed = false;
           st.refreshing = false;
           if (retry) redrawDown();
-          autoSelect();
-          render();
+          var picked = !st.sel;
+          autoSelect(true);
+          render(true);
+          if (picked && st.sel) applyAudio();
         })
-        .catch(function () { st.refreshing = false; st.failed = true; redrawDown(); render(); });
+        .catch(function () {
+          st.refreshing = false;
+          st.partialSeed = false;
+          if (isCustom && !customIds.length) {
+            st.failed = false;
+            render(true);
+            return;
+          }
+          st.failed = true;
+          redrawDown();
+          render(true);
+        });
     }
     // 重试完了：显示首屏失败或"连不上 Twitch"的那几格重画（还是失败时"正在重试…"的按钮要变回来），正在播的格子不动
     function redrawDown() {
@@ -1741,16 +2072,143 @@
     // 右边一栏藏在屏幕右边外面：鼠标移到屏幕最右边就滑出来，像平时一样点人换直播；
     // 鼠标离开这一栏（或者用键盘离开）就收回去，退出全屏时也收好
     var side = $("watch-side"), sideTimer = 0;
+    var menuEl = $("watch-menu"), menuBtn = menuEl ? menuEl.querySelector('[data-act="remove"]') : null;
+    var menuTargetId = null, menuOpener = null;
+    function openMenu(id, x, y, opener) {
+      if (!menuEl || !isCustom || !byId[id]) return;
+      menuTargetId = id;
+      menuOpener = opener || null;
+      menuEl.hidden = false;
+      var w = menuEl.offsetWidth || 136, h = menuEl.offsetHeight || 40;
+      var vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+      menuEl.style.left = Math.max(8, Math.min(x, vw - w - 8)) + "px";
+      menuEl.style.top = Math.max(8, Math.min(y, vh - h - 8)) + "px";
+      if (menuBtn && menuBtn.focus) menuBtn.focus();
+    }
+    function closeMenu(restoreFocus) {
+      if (!menuEl || menuEl.hidden) return;
+      menuEl.hidden = true;
+      var opener = menuOpener;
+      menuTargetId = null;
+      menuOpener = null;
+      if (restoreFocus && opener && opener.isConnected && opener.focus) opener.focus();
+    }
+    function removeCustom(id, restoreNextFocus) {
+      if (!isCustom || !byId[id]) return;
+      closeMenu(false);
+      var row = document.querySelector('#watch-list .watch-p-row[data-row="' + CSS.escape(id) + '"]');
+      var hadFocus = !!restoreNextFocus || (!!row && row.contains(document.activeElement));
+      var nextFocusBtn = null;
+      if (hadFocus) {
+        var allRows = Array.prototype.slice.call(document.querySelectorAll("#watch-list .watch-p-row"));
+        var idx = allRows.indexOf(row);
+        var neighbor = allRows[idx + 1] || allRows[idx - 1];
+        if (neighbor) nextFocusBtn = neighbor.querySelector(".watch-p");
+      }
+      var cleared = false;
+      cells.forEach(function (cell) {
+        if (cell.id === id) {
+          clearCell(cell, true);
+          cleared = true;
+        }
+      });
+      if (st.sel === id) st.sel = null;
+      data.players = data.players.filter(function (p) { return p.id !== id; });
+      delete byId[id];
+      customIds = customIds.filter(function (x) { return x !== id; });
+      if (st.status) delete st.status[id];
+      delete st.playFailed[id];
+      delete st.unreachable[id];
+      if (row) row.remove();
+      data.status_url = customIds.length ? customStatusBase + "?ids=" + customIds.map(encodeURIComponent).join(",") : "";
+      var stageEl = $("watch-stage");
+      if (stageEl) stageEl.textContent = customIds.length + " 位";
+      saveCustomIds();
+      if (!customIds.length) {
+        st.partialSeed = false;
+        st.failed = false;
+        st.closed = false;
+        if (!st.status) st.status = {};
+      }
+      saveSlots();
+      syncUrl();
+      render(true);
+      if (cleared) applyAudio();
+      if (hadFocus) {
+        var target = nextFocusBtn && nextFocusBtn.isConnected ? nextFocusBtn : document.querySelector(".watch-custom-back");
+        if (target && target.focus) target.focus();
+      }
+    }
+    if (isCustom && menuEl) {
+      var listEl = $("watch-list");
+      listEl.addEventListener("contextmenu", function (e) {
+        var row = e.target.closest && e.target.closest(".watch-p-row");
+        if (!row || !row.dataset.row || !byId[row.dataset.row]) return;
+        e.preventDefault();
+        openMenu(row.dataset.row, e.clientX, e.clientY, row.querySelector(".watch-p") || row);
+      });
+      listEl.addEventListener("keydown", function (e) {
+        if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+        var row = e.target.closest && e.target.closest(".watch-p-row");
+        if (!row || !row.dataset.row || !byId[row.dataset.row]) return;
+        e.preventDefault();
+        var rect = row.getBoundingClientRect();
+        openMenu(row.dataset.row, rect.left + 24, rect.bottom - 4, row.querySelector(".watch-p") || row);
+      });
+      listEl.addEventListener("click", function (e) {
+        var rm = e.target.closest && e.target.closest(".watch-row-rm");
+        if (!rm) return;
+        e.stopPropagation();
+        removeCustom(rm.dataset.remove);
+      });
+      listEl.addEventListener("scroll", function () { closeMenu(false); }, { passive: true });
+      if (menuBtn) {
+        menuBtn.addEventListener("click", function () {
+          var id = menuTargetId;
+          closeMenu(false);
+          if (id) removeCustom(id, true);
+        });
+      }
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && !menuEl.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          closeMenu(true);
+        }
+      }, true);
+      document.addEventListener("pointerdown", function (e) {
+        if (!menuEl.hidden && !menuEl.contains(e.target)) closeMenu(false);
+      });
+      document.addEventListener("click", function (e) {
+        if (!menuEl.hidden && !menuEl.contains(e.target)) closeMenu(false);
+      });
+      document.addEventListener("contextmenu", function (e) {
+        var row = e.target.closest && e.target.closest("#watch-list .watch-p-row");
+        if (!menuEl.hidden && !menuEl.contains(e.target) && !row) closeMenu(false);
+      });
+      window.addEventListener("scroll", function () { closeMenu(false); }, { passive: true });
+      window.addEventListener("resize", function () { closeMenu(false); }, { passive: true });
+      window.addEventListener("blur", function () { closeMenu(false); });
+    }
     function wallFull() { return document.fullscreenElement === watchBox; }
-    function slideSide(on) { clearTimeout(sideTimer); side.classList.toggle("open", on); }
-    $("watch-wall-full").addEventListener("click", function () {
-      if (document.fullscreenElement) { document.exitFullscreen(); return; }
-      if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
-    });
+    function slideSide(on) {
+      clearTimeout(sideTimer);
+      if (!on) closeMenu(false);
+      side.classList.toggle("open", on);
+    }
+    var wallFullBtn = $("watch-wall-full");
+    if (wallFullBtn) {
+      wallFullBtn.addEventListener("click", function () {
+        if (document.fullscreenElement) { document.exitFullscreen(); return; }
+        if (multi() && watchBox.requestFullscreen) watchBox.requestFullscreen();
+      });
+    }
     $("watch-edge").addEventListener("mouseenter", function () { if (wallFull()) slideSide(true); });
     side.addEventListener("mouseenter", function () { clearTimeout(sideTimer); });
     function hideSideSoon() {
       if (!wallFull() || !side.classList.contains("open")) return;
+      if (menuEl && !menuEl.hidden) return;
       clearTimeout(sideTimer);
       sideTimer = setTimeout(function () { slideSide(false); }, 300);
     }
@@ -1761,7 +2219,7 @@
     window.addEventListener("blur", function () { if (wallFull()) slideSide(false); });
     side.addEventListener("focusin", function () { if (wallFull()) slideSide(true); });
     side.addEventListener("focusout", function (e) {
-      if (wallFull() && !side.contains(e.relatedTarget) && !side.matches(":hover")) slideSide(false);
+      if (wallFull() && !side.contains(e.relatedTarget) && !(menuEl && menuEl.contains(e.relatedTarget)) && !side.matches(":hover")) slideSide(false);
     });
     document.addEventListener("fullscreenchange", function () { if (!wallFull()) slideSide(false); });
     document.querySelectorAll("[data-main-more]").forEach(function (btn) {  // 主舞台里"没开播的 N 路"
@@ -1821,15 +2279,75 @@
     Array.prototype.slice.call(document.querySelectorAll("#watch-list > details[data-team]:not([data-main])")).sort(function (a, b) {
       return byName(a.querySelector(".watch-team-name").textContent.trim(), b.querySelector(".watch-team-name").textContent.trim());
     }).forEach(function (box) { $("watch-list").insertBefore(box, $("watch-none")); });
+    if (isCustom) {
+      saveCustomIds();
+      if (!customIds.length && !st.status) st.status = {};
+    }
     renderFav();
-    cells.push(makeCell(0));
-    screen.appendChild(cells[0].node);
-    cells[0].id = st.sel;
+    var savedLayout = loadLayout();
+    var cap = isCustom ? customIds.length : data.players.filter(function (p) { return !p.off; }).length;
+    var effectiveCount = cap > 0 ? Math.min(savedLayout.count, cap) : 1;
+    var effectiveGrid = effectiveCount === 4 && !!savedLayout.grid;
+    st.layout = effectiveCount;
+    st.grid = effectiveGrid;
+    for (var ci = 0; ci < effectiveCount; ci++) {
+      var bootCell = makeCell(ci);
+      cells.push(bootCell);
+      screen.appendChild(bootCell.node);
+    }
+    syncLayoutButtons();
+    var savedState = loadSlots();
+    var usedIds = {};
+    if (savedState && Array.isArray(savedState.slots)) {
+      for (var si = 0; si < Math.min(savedState.slots.length, effectiveCount); si++) {
+        var sid = savedState.slots[si];
+        if (typeof sid === "string" && byId[sid] && !byId[sid].off && !usedIds[sid]) {
+          cells[si].id = sid;
+          usedIds[sid] = true;
+        }
+      }
+    }
+    var urlSelected = data.selected && byId[data.selected] && !byId[data.selected].off ? data.selected : null;
+    if (urlSelected) {
+      var foundIdx = cells.findIndex(function (c) { return c.id === urlSelected; });
+      if (foundIdx >= 0) {
+        st.audio = foundIdx;
+        st.sel = urlSelected;
+      } else {
+        var placeIdx = cells.findIndex(function (c) { return !c.id; });
+        if (placeIdx < 0) placeIdx = 0;
+        cells[placeIdx].id = urlSelected;
+        st.audio = placeIdx;
+        st.sel = urlSelected;
+      }
+    } else if (savedState && Number.isInteger(savedState.audio) && savedState.audio >= 0 && savedState.audio < effectiveCount && cells[savedState.audio].id) {
+      st.audio = savedState.audio;
+      st.sel = cells[st.audio].id;
+    } else {
+      var firstOcc = cells.findIndex(function (c) { return !!c.id; });
+      if (firstOcc >= 0) {
+        st.audio = firstOcc;
+        st.sel = cells[firstOcc].id;
+      } else {
+        st.audio = 0;
+        st.sel = null;
+      }
+    }
+    var anyOcc = cells.some(function (c) { return !!c.id; });
+    var firstEmptyBoot = cells.findIndex(function (c) { return !c.id; });
+    if (effectiveCount > 1 && anyOcc && firstEmptyBoot >= 0) {
+      st.focus = firstEmptyBoot;
+    } else if (!urlSelected && savedState && Number.isInteger(savedState.focus) && savedState.focus >= 0 && savedState.focus < effectiveCount) {
+      st.focus = savedState.focus;
+    } else {
+      st.focus = st.audio;
+    }
+    if (!anyOcc && !urlSelected && st.status) autoSelect(true);
     if (st.sel) {
       var first = document.querySelector('.watch-p[data-player="' + CSS.escape(st.sel) + '"]');
       if (first && first.closest("details")) first.closest("details").open = true;
     }
-    render();
+    render(true);
     refresh();
     checkGame();
     setInterval(tick, 5000);
