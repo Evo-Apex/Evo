@@ -36,6 +36,7 @@
       {% elif event.mark %}
       <span class="es-tag watch-mark">{{ event.mark }}</span>
       {% endif %}
+      {% if ob_edition %}{% include "_observer_bar.html" ignore missing %}{% endif %}
       {# 多屏同看（2026-11-19 用户要的）：播放器那一块分成 1 / 2 / 4 格，每格一路；选中的那一格有声音，右边点人就放进选中的那一格。
          三屏（2026-11-20 用户要的，三屏；按钮上写"三屏"也是用户定的）：3 格，选中的那一格是大的 #}
       <div class="watch-seg watch-layout" role="group" aria-label="同时看几路直播">
@@ -188,11 +189,34 @@
       </details>
       {% endif %}
       {% if solo %}
-      {# 主播名单：不分队伍，一列到底；在播的由脚本点亮、排到前面 #}
-      <div class="watch-team-box watch-solo" data-solo>
+      {% if is_custom %}
+      {% set ob_members = members | selectattr('role', 'equalto', 'ob') | list %}
+      {% set player_members = members | rejectattr('role', 'equalto', 'ob') | list %}
+      {% if ob_members %}
+      <div class="watch-team-box watch-solo watch-ob-group" data-solo data-ob-group="ob">
+        <div class="watch-custom-group-title">OB 视角</div>
         <div class="watch-players">
-          {% for p in members %}
-          {% if is_custom %}
+          {% for p in ob_members %}
+          <div class="watch-p-row" data-row="{{ p.id }}">
+          <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
+            <span class="es-avatar" data-avatar aria-hidden="true">{{ p.initial }}</span>
+            <span class="watch-p-id">
+              <span class="watch-p-name es-ell"><span class="watch-ob-badge">OB</span>{{ p.name }}</span>
+              {% if p.team %}<span class="watch-p-team es-ell">{{ p.team }}</span>{% endif %}
+            </span>
+            <span class="watch-p-plat"><span class="es-dot pf-{{ p.platform }}" aria-hidden="true"></span>{{ p.platform_name }}</span>
+            <span class="watch-p-time num" data-time>…</span>
+          </button>
+          <button type="button" class="watch-row-rm" data-remove="{{ p.id }}" aria-label="移出 {{ p.name }}" title="移出备选列表">×</button>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% if player_members %}
+      <div class="watch-team-box watch-solo watch-player-group" data-solo data-ob-group="player">
+        <div class="watch-custom-group-title">焦点队伍 / 选手</div>
+        <div class="watch-players">
+          {% for p in player_members %}
           <div class="watch-p-row" data-row="{{ p.id }}">
           <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
             <span class="es-avatar" data-avatar aria-hidden="true">{{ p.initial }}</span>
@@ -205,7 +229,35 @@
           </button>
           <button type="button" class="watch-row-rm" data-remove="{{ p.id }}" aria-label="移出 {{ p.name }}" title="移出备选列表">×</button>
           </div>
-          {% else %}
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      {% else %}
+      <div class="watch-team-box watch-solo" data-solo>
+        <div class="watch-players">
+          {% for p in members %}
+          <div class="watch-p-row" data-row="{{ p.id }}">
+          <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
+            <span class="es-avatar" data-avatar aria-hidden="true">{{ p.initial }}</span>
+            <span class="watch-p-id">
+              <span class="watch-p-name es-ell">{{ p.name }}</span>
+              {% if p.team %}<span class="watch-p-team es-ell">{{ p.team }}</span>{% endif %}
+            </span>
+            <span class="watch-p-plat"><span class="es-dot pf-{{ p.platform }}" aria-hidden="true"></span>{{ p.platform_name }}</span>
+            <span class="watch-p-time num" data-time>…</span>
+          </button>
+          <button type="button" class="watch-row-rm" data-remove="{{ p.id }}" aria-label="移出 {{ p.name }}" title="移出备选列表">×</button>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      {% else %}
+      {# 主播名单：不分队伍，一列到底；在播的由脚本点亮、排到前面 #}
+      <div class="watch-team-box watch-solo" data-solo>
+        <div class="watch-players">
+          {% for p in members %}
           {# 一行：选这位来看的按钮 + 右边的星星（关注）。两个按钮并排，不能一个套一个 #}
           <div class="watch-p-row" data-row="{{ p.id }}">
           <button type="button" class="watch-p" data-player="{{ p.id }}" aria-pressed="false" disabled>
@@ -216,10 +268,10 @@
           </button>
           {{ star(p.id, p.name, "watch-star") }}
           </div>
-          {% endif %}
           {% endfor %}
         </div>
       </div>
+      {% endif %}
       {% endif %}
       {% for team in teams %}
       {# 主舞台（赛程里这场赛事写了播导播视角的直播间才有）：排在最前面，默认展开，和队伍一样的一栏 #}
@@ -576,7 +628,7 @@
           more.querySelector("[data-more-text]").textContent = (st.mainOpen ? "收起没开播的 " : "没开播的 ") + quiet + " 路";
           more.setAttribute("aria-expanded", st.mainOpen ? "true" : "false");
         }
-        box.hidden = (isCustom && !customIds.length) || (!isCustom && st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
+        box.hidden = (isCustom && (!customIds.length || !box.querySelector(".watch-p"))) || (!isCustom && st.filter === "live" && !!st.status && n === 0) || (fav && !box.querySelector(".watch-p"));
         if (!box.hidden && !fav) shown++;
       });
       var customEmpty = $("watch-custom-empty");
@@ -596,7 +648,7 @@
       }
       var count = $("watch-count");
       count.textContent = "";
-      if (st.status) count.append("在播 ", el("span", "num watch-count-live", liveTotal), " / ", el("span", "num", data.players.filter(function (x) { return !x.main && !x.off; }).length), data.solo ? " 位" : " 人");
+      if (st.status) count.append("在播 ", el("span", "num watch-count-live", liveTotal), " / ", el("span", "num", data.players.filter(function (x) { return (isCustom || !x.main) && !x.off; }).length), data.solo ? " 位" : " 人");
       else count.textContent = st.failed ? "没查到谁在播" : "正在看谁在播…";
     }
 
@@ -2286,8 +2338,10 @@
     renderFav();
     var savedLayout = loadLayout();
     var cap = isCustom ? customIds.length : data.players.filter(function (p) { return !p.off; }).length;
-    var effectiveCount = cap > 0 ? Math.min(savedLayout.count, cap) : 1;
-    var effectiveGrid = effectiveCount === 4 && !!savedLayout.grid;
+    var reqGrid = isCustom && Number.isInteger(data.initial_grid) && data.initial_grid >= 2 && data.initial_grid <= 4
+      ? data.initial_grid : 0;
+    var effectiveCount = cap > 0 ? Math.min(reqGrid || savedLayout.count, cap) : 1;
+    var effectiveGrid = effectiveCount === 4 && (reqGrid === 4 || (!reqGrid && !!savedLayout.grid));
     st.layout = effectiveCount;
     st.grid = effectiveGrid;
     for (var ci = 0; ci < effectiveCount; ci++) {
@@ -2304,6 +2358,18 @@
         if (typeof sid === "string" && byId[sid] && !byId[sid].off && !usedIds[sid]) {
           cells[si].id = sid;
           usedIds[sid] = true;
+        }
+      }
+    }
+    if (reqGrid >= 2 && customIds.length) {
+      var fillCursor = 0;
+      for (var fi = 0; fi < effectiveCount; fi++) {
+        if (cells[fi].id) continue;
+        while (fillCursor < customIds.length && usedIds[customIds[fillCursor]]) fillCursor++;
+        if (fillCursor < customIds.length) {
+          var fid = customIds[fillCursor++];
+          cells[fi].id = fid;
+          usedIds[fid] = true;
         }
       }
     }

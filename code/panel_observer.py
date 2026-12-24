@@ -6,12 +6,15 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import sys
 
 from flask import Blueprint, jsonify, request
 
 import app_settings
 import observer_mode
+import observer_rooms
 import observer_testlab
 import paths
 
@@ -111,6 +114,10 @@ def test_window_start():
     process_name = str(request.form.get("process_name") or "").strip()
     if hwnd <= 0 or pid <= 0:
         return jsonify(ok=False, error="请选择有效的可见视频窗口"), 400
+    if pid == os.getpid():
+        return jsonify(ok=False, error="不允许绑定 Evo 自身进程窗口"), 400
+    if sys.platform == "win32" and not observer_testlab.is_hwnd_valid(hwnd):
+        return jsonify(ok=False, error="目标窗口已关闭或句柄无效，请刷新窗口列表"), 400
     try:
         target = observer_testlab.write_test_target(
             paths.DATA_DIR,
@@ -132,3 +139,78 @@ def test_window_stop():
         return blocked
     observer_testlab.clear_test_target(paths.DATA_DIR)
     return jsonify(ok=True, target=None)
+
+
+@bp.get("/observer/rooms")
+def observer_rooms_list():
+    """只读返回自定义 OB 与焦点直播间列表及导出文本"""
+    blocked = _guard_ob()
+    if blocked is not None:
+        return blocked
+    rooms = observer_rooms.load_rooms(paths.DATA_DIR)
+    return jsonify(
+        ok=True,
+        rooms=rooms,
+        text=observer_rooms.export_rooms_text(rooms),
+        json_text=observer_rooms.export_rooms_json(rooms),
+    )
+
+
+@bp.post("/observer/rooms/add")
+def observer_rooms_add():
+    """按 5 平台纯本地白名单解析并新增或更新自定义直播间"""
+    blocked = _guard_ob()
+    if blocked is not None:
+        return blocked
+    raw_url = request.form.get("url", "")
+    name = request.form.get("name", "")
+    role = request.form.get("role", "ob")
+    try:
+        room, rooms = observer_rooms.add_room(raw_url, name, role=role, data_dir=paths.DATA_DIR)
+    except (ValueError, OSError) as err:
+        return jsonify(ok=False, error=str(err)), 400
+    return jsonify(
+        ok=True,
+        room=room,
+        rooms=rooms,
+        text=observer_rooms.export_rooms_text(rooms),
+    )
+
+
+@bp.post("/observer/rooms/delete")
+def observer_rooms_delete():
+    """按 ID 删除自定义直播间"""
+    blocked = _guard_ob()
+    if blocked is not None:
+        return blocked
+    room_id = request.form.get("id", "")
+    try:
+        deleted, rooms = observer_rooms.delete_room(room_id, data_dir=paths.DATA_DIR)
+    except OSError as err:
+        return jsonify(ok=False, error=str(err)), 400
+    return jsonify(
+        ok=True,
+        deleted=deleted,
+        rooms=rooms,
+        text=observer_rooms.export_rooms_text(rooms),
+    )
+
+
+@bp.post("/observer/rooms/import")
+def observer_rooms_import():
+    """批量导入纯文本或 JSON 格式的 OB 轮班名单"""
+    blocked = _guard_ob()
+    if blocked is not None:
+        return blocked
+    content = request.form.get("content", "")
+    replace = request.form.get("replace", "").strip().lower() in ("1", "true", "on", "yes")
+    try:
+        rooms, errors = observer_rooms.import_rooms_text(content, replace=replace, data_dir=paths.DATA_DIR)
+    except (ValueError, OSError) as err:
+        return jsonify(ok=False, error=str(err)), 400
+    return jsonify(
+        ok=True,
+        rooms=rooms,
+        errors=errors,
+        text=observer_rooms.export_rooms_text(rooms),
+    )
