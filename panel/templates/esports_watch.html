@@ -286,9 +286,11 @@
     data.players.forEach(function (p) { byId[p.id] = p; });
     function $(id) { return document.getElementById(id); }
     var noun = data.noun || "选手";  // 页面上怎么称呼名单里的人：赛事是"选手"，主播名单是"主播"
+    function isPlainObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+    var seedStatus = isPlainObj(data.status_seed) && Object.keys(data.status_seed).length > 0 ? Object.assign({}, data.status_seed) : null;
     // status：上次问到的 {选手 id: {state, title, avatar, since}}，还没问到是 null；sel：正在看的选手；
     // closed：点了"关闭直播"；apexOk：点了"继续看"（Apex 关掉以后重新算）
-    var st = {status: null, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
+    var st = {status: seedStatus, partialSeed: !!seedStatus, platforms: data.platforms, sel: data.selected, closed: false, filter: "all", failed: false,
               refreshing: false,
               apex: false, apexOk: false, lastTry: 0,
               layout: 1, focus: 0,  // 多屏同看：几格、选中的是第几格（播放器在各自的格子里，见 makeCell）
@@ -299,6 +301,7 @@
               quality: {},  // 内存兜底记录每个平台选中的清晰度（localStorage 不可用时也能切）
               embedHintClosed: {},  // 关掉过"未登录无法切换清晰度"提示条的平台
               accounts: data.accounts || {}};  // 要登录才能看高画质的平台：{平台: {logged_in, name}}
+    function hasStatus(id) { return !!st.status && Object.prototype.hasOwnProperty.call(st.status, id); }
     function saved(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } }
     function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
     function wantedQuality(platform) {
@@ -391,10 +394,26 @@
       if (!src) { node.textContent = p.initial; return; }
       var img = document.createElement("img");
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.referrerPolicy = "no-referrer";
       img.addEventListener("error", function () { node.dataset.src = ""; node.textContent = p.initial; });
       img.src = src;
       node.appendChild(img);
+    }
+
+    function renderListActive() {
+      var activeIds = {};
+      cells.forEach(function (cell) {
+        if (cell.id) activeIds[cell.id] = true;
+      });
+      document.querySelectorAll("#watch-list .watch-p").forEach(function (btn) {
+        var id = btn.dataset.player;
+        var sel = id === st.sel;
+        btn.classList.toggle("sel", sel);
+        btn.classList.toggle("playing", !sel && !!activeIds[id]);
+        btn.setAttribute("aria-pressed", sel ? "true" : "false");
+      });
     }
 
     var MAIN_FOLD = 4;  // 主舞台多于这么多路时，没开播的收起来（一两路的官方直播照旧都列着）
@@ -402,17 +421,18 @@
       var liveTotal = 0, shown = 0;
       document.querySelectorAll(".watch-team-box").forEach(function (box) {
         var n = 0;
+        var hasUnseeded = false;
         box.querySelectorAll(".watch-p").forEach(function (btn) {
           var id = btn.dataset.player, p = byId[id], s = info(id), live = isLive(id);
+          if (!p) return;
           if (live) n++;
+          if (st.partialSeed && !hasStatus(id)) hasUnseeded = true;
           btn.disabled = !live;
           btn.classList.toggle("live", live);
-          btn.classList.toggle("sel", id === st.sel);
-          btn.setAttribute("aria-pressed", id === st.sel ? "true" : "false");
           setAvatar(btn.querySelector("[data-avatar]"), p, live ? s : null);
           var time = btn.querySelector("[data-time]");
           // Twitch 连不上（在国内要能访问国外网站）：写"连不上"（悬停说明），别的没查到照旧写"没查到"
-          time.textContent = p.off ? p.platform_name : !st.status ? "…" : live ? clock(s.since)
+          time.textContent = p.off ? p.platform_name : (!st.status || (st.partialSeed && !hasStatus(id))) ? "…" : live ? clock(s.since)
             : s && s.unreachable ? "连不上" : s && s.state === "error" ? "没查到" : "未开播";
           if (s && s.unreachable) time.title = "Twitch 在国内要能访问国外网站";
           else if (live) time.title = spoken(s.since);
@@ -430,7 +450,7 @@
           var tag = box.querySelector("[data-team-live]");
           tag.textContent = "";
           tag.classList.toggle("on", n > 0);
-          if (!st.status) tag.textContent = "…";
+          if (!st.status || (st.partialSeed && n === 0 && hasUnseeded)) tag.textContent = "…";
           else if (n > 0) tag.append(el("span", "es-live-dot"), el("span", "num", n), main ? " 路在播" : " 人在播");
           else tag.textContent = main ? "没在播" : "没人在播";
         }
@@ -462,6 +482,7 @@
         if (!box.hidden && !fav) shown++;
       });
       $("watch-none").hidden = shown > 0;
+      renderListActive();
       // Twitch 连不上（网络层失败：未开独立代理时提示在国内要能访问国外网站；开了独立代理时明确提示代理不可用）
       var downBar = $("watch-unreachable");
       downBar.hidden = !data.players.some(function (x) {
@@ -559,6 +580,18 @@
     function stopCell(cell) {
       cell.seq++;  // 晚到的回包、事件都不算数了
       stopDanmaku(cell);
+      if (cell.clearIdle) {
+        cell.clearIdle();
+        cell.clearIdle = null;
+      }
+      clearTimeout(cell.stallTimer);
+      cell.stallTimer = null;
+      if (cell.layerObserver) {
+        try { cell.layerObserver.disconnect(); } catch (e) {}
+        cell.layerObserver = null;
+      }
+      cell.layerW = 0;
+      cell.layerH = 0;
       if (cell.onDocClick) {
         document.removeEventListener("click", cell.onDocClick);
         cell.onDocClick = null;
@@ -733,6 +766,9 @@
           }
           return box;
         };
+      } else if (st.partialSeed && ((p && !hasStatus(p.id)) || (!p && !anyLive))) {
+        key = "loading";
+        build = function () { return message("正在看谁在播…"); };
       } else if (!p && multi()) {
         // 多屏时空着的格子：选中的那一格等着右边点人，别的格子给一个"选这一格"的按钮
         key = "empty:" + focused + ":" + anyLive + ":" + st.layout + ":" + st.grid;
@@ -827,7 +863,7 @@
       setAvatar($("watch-avatar"), p, live ? s : null);
       $("watch-name").textContent = p.name;
       $("watch-team").textContent = p.team;
-      $("watch-live-title").textContent = live ? (s.title || "") : s && s.unreachable ? "连不上" : "未开播";
+      $("watch-live-title").textContent = live ? (s.title || "") : (st.partialSeed && !hasStatus(p.id)) ? "…" : s && s.unreachable ? "连不上" : "未开播";
       $("watch-room-dot").className = "es-dot pf-" + p.platform;
       $("watch-room-text").textContent = canEmbed(p) && !canPlay(p) ? p.platform_name + "官方播放器 · 房间 " + p.room : p.platform_name + " 房间 " + p.room;
       [["watch-danmu", "发弹幕"], ["watch-gift", "送礼物"], ["watch-go", "看直播"]].forEach(function (pair) {
@@ -861,7 +897,7 @@
         if (!isLive(m.id)) {
           var off = el("span", "watch-mate dis");
           var ms = info(m.id);
-          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : !st.status ? "…" : ms && ms.unreachable ? "连不上" : "未开播"));
+          off.append(m.name, el("span", "watch-mate-sub", m.off ? m.platform_name : (!st.status || (st.partialSeed && !hasStatus(m.id))) ? "…" : ms && ms.unreachable ? "连不上" : "未开播"));
           return off;
         }
         var btn = el("button", "watch-mate" + (m.id === p.id ? " on" : ""));
@@ -948,31 +984,73 @@
       var calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       return saved("evo-watch-danmaku", calm ? "0" : "1") === "1";
     }
+    function measureLayer(cell) {
+      if (!cell.layer) { cell.layerW = 0; cell.layerH = 0; return; }
+      cell.layerW = cell.layer.clientWidth || 0;
+      cell.layerH = cell.layer.clientHeight || 0;
+    }
+    window.addEventListener("resize", function () {
+      cells.forEach(function (cell) { if (cell.layer) measureLayer(cell); });
+    }, { passive: true });
+    // 批量刷新弹幕：先一次性插入文档片段，再集中读取宽度，最后统一启动动画避免逐条读写交错
+    function flushDanmaku(cell) {
+      cell.dmRaf = 0;
+      var layer = cell.layer, queue = cell.dmQueue;
+      if (!layer || !queue || !queue.length) { cell.dmQueue = []; return; }
+      cell.dmQueue = [];
+      if (document.visibilityState !== "visible") return;
+      var roomLeft = 80 - layer.childElementCount;
+      if (roomLeft <= 0) return;
+      var width = cell.layerW, height = cell.layerH;
+      if (!width || !height) {
+        measureLayer(cell);
+        width = cell.layerW;
+        height = cell.layerH;
+      }
+      if (!width || !height) return;
+      // 字号跟着画面宽度（14–24），再乘玩家调的百分比，最小 12；显示区域：从上往下占画面的几分之几
+      var size = Math.max(12, Math.round(Math.max(14, Math.min(24, Math.round(width / 40))) * dm.size / 100)), line = Math.round(size * 1.45);
+      var rows = Math.max(1, Math.floor((height * DM_AREAS[dm.area - 1] / 100 - 8) / line)), now = performance.now();
+      cell.rows = cell.rows || [];
+      var freeRows = [];
+      for (var i = 0; i < rows; i++) { if (!(cell.rows[i] > now)) freeRows.push(i); }
+      var take = Math.min(queue.length, freeRows.length, roomLeft);
+      if (!take) return;
+      var frag = document.createDocumentFragment(), placed = [];
+      for (var j = 0; j < take; j++) {
+        var entry = queue[j], row = freeRows[j];
+        var item = el("span", "watch-danmaku-item", String(entry.text).slice(0, 60));
+        item.style.fontSize = size + "px";
+        item.style.top = (8 + row * line) + "px";
+        if (entry.color) item.style.color = entry.color;
+        frag.appendChild(item);
+        placed.push({ item: item, row: row });
+      }
+      layer.appendChild(frag);
+      var owns = placed.map(function (p) { return p.item.offsetWidth; });
+      var duration = DM_SPEEDS[dm.speed - 1];
+      placed.forEach(function (p, idx) {
+        var own = owns[idx], speed = (width + own) / duration;
+        cell.rows[p.row] = now + (own + 24) / speed;  // 这一条的尾巴进了画面、再留一点空，这一行才能放下一条
+        var run = p.item.animate([{ transform: "translateX(" + width + "px)" }, { transform: "translateX(" + (-own) + "px)" }],
+                                 { duration: duration, easing: "linear" });
+        run.onfinish = run.oncancel = function () { p.item.remove(); };
+      });
+    }
     // 一条弹幕飘过去：分几行，挑一行前一条已经走远了的；都占着就不显示这一条（太密了看不清）
     function shoot(cell, text, color) {
       var layer = cell.layer;
       if (!layer || !text) return;
       // 窗口最小化、切走时动画是停着的，飘不完的弹幕会越攒越多：看不见就不放；同时在飘的也有上限
       if (document.visibilityState !== "visible" || layer.childElementCount >= 80) return;
-      var width = layer.clientWidth, height = layer.clientHeight;
-      if (!width || !height) return;
-      // 字号跟着画面宽度（14–24），再乘玩家调的百分比，最小 12；显示区域：从上往下占画面的几分之几
-      var size = Math.max(12, Math.round(Math.max(14, Math.min(24, Math.round(width / 40))) * dm.size / 100)), line = Math.round(size * 1.45);
-      var rows = Math.max(1, Math.floor((height * DM_AREAS[dm.area - 1] / 100 - 8) / line)), now = performance.now();
-      cell.rows = cell.rows || [];
-      var row = -1;
-      for (var i = 0; i < rows; i++) { if (!(cell.rows[i] > now)) { row = i; break; } }
-      if (row < 0) return;
-      var item = el("span", "watch-danmaku-item", String(text).slice(0, 60));
-      item.style.fontSize = size + "px";
-      item.style.top = (8 + row * line) + "px";
-      if (color) item.style.color = color;
-      layer.appendChild(item);
-      var own = item.offsetWidth, duration = DM_SPEEDS[dm.speed - 1], speed = (width + own) / duration;
-      cell.rows[row] = now + (own + 24) / speed;  // 这一条的尾巴进了画面、再留一点空，这一行才能放下一条
-      var run = item.animate([{ transform: "translateX(" + width + "px)" }, { transform: "translateX(" + (-own) + "px)" }],
-                             { duration: duration, easing: "linear" });
-      run.onfinish = run.oncancel = function () { item.remove(); };
+      if (!cell.dmQueue) cell.dmQueue = [];
+      if (cell.dmQueue.length >= 80) return;
+      cell.dmQueue.push({ text: text, color: color });
+      if (typeof window.requestAnimationFrame === "function") {
+        if (!cell.dmRaf) cell.dmRaf = window.requestAnimationFrame(function () { flushDanmaku(cell); });
+      } else {
+        flushDanmaku(cell);
+      }
     }
     function douyuPacket(text) {
       var body = new TextEncoder().encode(text), length = body.length + 9;  // 长度不算自己那 4 个字节
@@ -1046,6 +1124,11 @@
       var live = cell.chat;
       cell.chat = null;
       cell.rows = [];
+      if (cell.dmRaf && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(cell.dmRaf);
+      }
+      cell.dmRaf = 0;
+      cell.dmQueue = [];
       if (cell.layer) cell.layer.replaceChildren();
       if (!live) return;
       clearInterval(live.beat);
@@ -1238,6 +1321,20 @@
       layer.setAttribute("aria-hidden", "true");
       layer.style.opacity = String(dm.opacity / 100);
       cell.layer = layer;
+      cell.layerW = 0;
+      cell.layerH = 0;
+      if (window.ResizeObserver) {
+        cell.layerObserver = new ResizeObserver(function (entries) {
+          var rect = entries && entries.length && entries[entries.length - 1].contentRect;
+          if (rect) {
+            cell.layerW = Math.round(rect.width);
+            cell.layerH = Math.round(rect.height);
+          } else {
+            measureLayer(cell);
+          }
+        });
+        cell.layerObserver.observe(layer);
+      }
       var danmakuBtn = null, lookBtn = null, look = null;  // 开关、"弹幕设置"的按钮、设置面板
       if (p.danmaku) {
         danmakuBtn = cell.danmakuBtn = el("button", "watch-ctl watch-danmaku-btn", "弹");
@@ -1305,7 +1402,7 @@
       // 控制条平时藏着（2026-11-22 用户要的，和各直播平台一样；做法照 PureLive）：鼠标在画面上一动就出来，
       // 4 秒没动或者鼠标移出画面就淡出去，鼠标指针也跟着藏起来（样式表的 .ui-on）。
       // 暂停了、还没连上或者断了、清晰度菜单或弹幕设置开着、鼠标停在控制条上、用键盘选到了控制条上的按钮时一直显示
-      var idle = null;
+      var idle = null, lastBarMove = 0;
       function holdBar() {
         return video.paused || !wait.hidden || !menu.hidden || (!!look && !look.hidden)
           || bar.matches(":hover") || !!bar.querySelector(":focus-visible");
@@ -1316,11 +1413,15 @@
         if (holdBar()) { idle = setTimeout(hideBar, 1000); return; }  // 等这些情况过去再藏
         box.classList.remove("ui-on");
       }
-      function showBar() {
+      function showBar(e) {
+        var now = Date.now();
+        if (e && e.type === "mousemove" && box.classList.contains("ui-on") && now - lastBarMove < 250) return;
+        if (e && e.type === "mousemove") lastBarMove = now;
         box.classList.add("ui-on");
         clearTimeout(idle);
         idle = setTimeout(hideBar, 4000);
       }
+      cell.clearIdle = function () { clearTimeout(idle); idle = null; };
       box.addEventListener("mousemove", showBar);
       box.addEventListener("mouseleave", hideBar);
       bar.addEventListener("focusin", showBar);
@@ -1380,7 +1481,11 @@
         if (stalls.length >= 3 && menu.querySelectorAll("button").length > 1) {
           stalls = [];
           say("有点卡？右下角可以换低一档的清晰度");
-          setTimeout(function () { if (hint.textContent.indexOf("有点卡") === 0) hint.hidden = true; }, 10000);
+          clearTimeout(cell.stallTimer);
+          cell.stallTimer = setTimeout(function () {
+            cell.stallTimer = null;
+            if (hint.textContent.indexOf("有点卡") === 0) hint.hidden = true;
+          }, 10000);
         }
       });
       showSound();
@@ -1653,9 +1758,16 @@
       $("watch-apex").hidden = !(st.apex && !st.apexOk && playing);
     }
 
-    function render() { renderList(); renderStage(); renderApex(); renderFailed(); renderEmbedLogin(); }
+    function render(fullList) {
+      if (fullList) renderList();
+      else renderListActive();
+      renderStage();
+      renderApex();
+      renderFailed();
+      renderEmbedLogin();
+    }
 
-    function select(id) {
+    function select(id, skipRender) {
       var shown = cells.findIndex(function (cell) { return cell.id === id; });
       if (shown >= 0) st.focus = shown;  // 已经在别的格子里放着：选中那一格，不放两遍
       else cells[st.focus].id = id;
@@ -1664,16 +1776,18 @@
       var box = document.querySelector('.watch-p[data-player="' + CSS.escape(id) + '"]');
       if (box && box.closest("details")) box.closest("details").open = true;
       try { history.replaceState(null, "", "?p=" + encodeURIComponent(id)); } catch (e) {}
-      render();
-      applyAudio();
+      if (!skipRender) {
+        render();
+        applyAudio();
+      }
     }
 
     // 还没选人（也没点"关闭直播"）：自动选第一位在播的，先挑能在窗口里播的
-    function autoSelect() {
+    function autoSelect(skipRender) {
       if (st.sel || st.closed || !st.status) return;
       var live = data.players.filter(function (p) { return isLive(p.id); });
       var pick = live.filter(function (p) { return canPlay(p) || canEmbed(p); })[0] || live[0];
-      if (pick) select(pick.id);
+      if (pick) select(pick.id, skipRender);
     }
 
     // retry：Twitch 连不上时玩家点了"重试"（2026-11-25）：服务器忘掉刚才的"连不上"、马上重查，不用 50 秒内查过的
@@ -1690,14 +1804,15 @@
         .then(function (r) {
           if (!r || typeof r.players !== "object" || !r.players || Array.isArray(r.players)) throw new Error("bad status");
           st.status = r.players;
+          st.partialSeed = false;
           if (r.platforms && typeof r.platforms === "object") st.platforms = r.platforms;
           st.failed = false;
           st.refreshing = false;
           if (retry) redrawDown();
           autoSelect();
-          render();
+          render(true);
         })
-        .catch(function () { st.refreshing = false; st.failed = true; redrawDown(); render(); });
+        .catch(function () { st.refreshing = false; st.partialSeed = false; st.failed = true; redrawDown(); render(true); });
     }
     // 重试完了：显示首屏失败或"连不上 Twitch"的那几格重画（还是失败时"正在重试…"的按钮要变回来），正在播的格子不动
     function redrawDown() {
@@ -1825,11 +1940,12 @@
     cells.push(makeCell(0));
     screen.appendChild(cells[0].node);
     cells[0].id = st.sel;
+    if (st.status && !st.sel) autoSelect(true);
     if (st.sel) {
       var first = document.querySelector('.watch-p[data-player="' + CSS.escape(st.sel) + '"]');
       if (first && first.closest("details")) first.closest("details").open = true;
     }
-    render();
+    render(true);
     refresh();
     checkGame();
     setInterval(tick, 5000);
