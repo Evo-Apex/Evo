@@ -7,6 +7,7 @@
 
 import gc
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -50,6 +51,15 @@ def create_engine(extra_params=None):
 SLOW_LOAD_MS = 1000  # 毫秒 首次以外加载超过此阈值必记日志
 DEGRADED_LOAD_RATIO = 2.5  # 相对首载耗时的明显退化倍率
 DEGRADED_LOAD_MIN_MS = 600  # 毫秒 触发退化提示的最低耗时下限
+ERROR_LOG_REPEAT_SECONDS = 60
+@dataclass(frozen=True)
+class _EmptyResult:
+    txts: tuple = ()
+    scores: tuple = ()
+    boxes: object = None
+
+
+_EMPTY_RESULT = _EmptyResult()
 
 
 class LazyEngine:
@@ -63,9 +73,17 @@ class LazyEngine:
         self.log = log or (lambda message: None)
         self.warn_if = warn_if
         self._engine, self._last_used = None, 0.0
+        self._last_error_log = {}
         self.first_load_ms = None  # 首次加载耗时毫秒数 供后续热降频退化比对
         self.loads = self.releases = self.calls = 0  # 加载释放识别次数统计
-        self.busy = 0.0  # 识别一共用了几秒（真实时间，统计用：笔记本上可能比台式机慢 10 倍以上）
+        self.busy = 0.0  # 识别一共用了几秒（真实时间，统计用，笔记本上可能比台式机慢 10 倍以上）
+
+    def _log_error(self, key, message):
+        now = self.clock()
+        last = self._last_error_log.get(key)
+        if last is None or now - last >= ERROR_LOG_REPEAT_SECONDS:
+            self._last_error_log[key] = now
+            self.log(message)
 
     @property
     def loaded(self):
@@ -74,7 +92,12 @@ class LazyEngine:
     def __call__(self, img, **kwargs):
         if self._engine is None:
             start = time.perf_counter()
-            self._engine = create_engine(self.params)
+            try:
+                self._engine = create_engine(self.params)
+            except Exception as e:  # noqa: BLE001 加载失败不让采集主循环退出，返回空结果并节流记日志
+                self._engine = None
+                self._log_error("load", f"⚠ 加载识别模型出错（{type(e).__name__}: {e}），跳过本次识别")
+                return _EMPTY_RESULT
             self.loads += 1
             ms = (time.perf_counter() - start) * 1000
             if self.first_load_ms is None:
@@ -93,6 +116,21 @@ class LazyEngine:
         start = time.perf_counter()
         try:
             return self._engine(img, **kwargs)
+        except Exception as e:  # noqa: BLE001 退化小块直接返回空结果，其他异常重建引擎重试一次
+            if type(e).__name__ == "ResizeImgError":
+                return _EMPTY_RESULT
+            self._engine = None
+            self._log_error("infer", f"⚠ 识别引擎出错（{type(e).__name__}: {e}），重建模型重试一次")
+            try:
+                self._engine = create_engine(self.params)
+                self.loads += 1
+                return self._engine(img, **kwargs)
+            except Exception as e2:  # noqa: BLE001
+                if type(e2).__name__ == "ResizeImgError":
+                    return _EMPTY_RESULT
+                self._engine = None
+                self._log_error("retry", f"⚠ 识别引擎重建重试仍失败（{type(e2).__name__}: {e2}），跳过本次识别")
+                return _EMPTY_RESULT
         finally:
             self.busy += time.perf_counter() - start
 
