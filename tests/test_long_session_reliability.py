@@ -1,5 +1,6 @@
-"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗、自动校准退化与 OCR/SQLite 容错。"""
+"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗、自动校准退化、OCR/SQLite 容错与小窗容忍。"""
 
+import ctypes
 import queue
 import sqlite3
 import tempfile
@@ -16,6 +17,7 @@ import fake_game  # noqa: F401 必须先于业务模块导入，切换至临时�
 
 import capture
 import evo_app
+import game_window
 import live_collect
 import modes
 import ocr
@@ -173,18 +175,26 @@ class LongSessionReliabilityTests(unittest.TestCase):
             def summary(self):
                 return "截屏用了 dxcam"
 
+        resume_warn_count = [None]
+        orig_sleep = clock.sleep
+
+        def _advancing_sleep(seconds):
+            orig_sleep(seconds)
+            if steps[0] == 1:
+                clock.t += 50 * 60  # 切出暂停期间流逝 50 分钟
+            elif steps[0] == 2:
+                clock.t += 10  # 回到前台后过 10 秒
+            elif steps[0] == 3:
+                resume_warn_count[0] = sum("已经 45 分钟没认出任何画面" in line for line in logs)
+                clock.t += 46 * 60  # 回到前台后再过 46 分钟（即使 in_match.active=True 且 saw_game=False）
+
+        clock.sleep = _advancing_sleep
+
         def _fg_check():
             steps[0] += 1
             if steps[0] == 1:
                 return False
-            if steps[0] == 2:
-                clock.t += 50 * 60  # 切出 50 分钟
-                return True
-            if steps[0] == 3:
-                clock.t += 10  # 回来后仅过 10 秒：不应误报 45 分钟告警
-                return True
-            if steps[0] == 4:
-                clock.t += 46 * 60  # 回到前台后再过 46 分钟：应触发告警（即使 in_match.active=True 且 saw_game=False）
+            if steps[0] <= 4:
                 return True
             stop.set()
             return True
@@ -206,12 +216,16 @@ class LongSessionReliabilityTests(unittest.TestCase):
                 mock.patch.object(live_collect, "GameScreens", return_value=fake_det), \
                 mock.patch.object(live_collect, "InMatchWatcher", return_value=fake_in_match), \
                 mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", side_effect=_fg_check), \
+                mock.patch.object(live_collect.game_window.ScreenForegroundGate, "pause_description",
+                                  return_value="前台 chrome.exe，占比 100%×100%"), \
                 mock.patch.object(live_collect, "NoGameWatch", lambda log: SimpleNamespace(
                     update=lambda *a, **kw: None)), \
                 mock.patch.object(live_collect, "time", clock):
             live_collect.collect(db_path=self.tmp / "warn.db", stop=stop, log=logs.append, interval=1.0)
         warnings = [line for line in logs if "已经 45 分钟没认出任何画面" in line]
+        self.assertEqual(resume_warn_count[0], 0, logs)
         self.assertEqual(len(warnings), 1, logs)
+        self.assertTrue(any("前台 chrome.exe，占比 100%×100%" in line for line in logs), logs)
 
     def test_grab_screen_keeps_error_timer_across_none_frames_and_clears_after_grace(self):
         clock = _FakeClock(100.0)
@@ -663,6 +677,49 @@ class LongSessionReliabilityTests(unittest.TestCase):
         self.assertEqual(calls[0], 3)
         self.assertEqual(sleeps, [0.1, 0.25])
         self.assertTrue(logs)
+
+
+    # ---------- 5. ScreenForegroundGate 4B ----------
+
+    def test_foreground_gate_4b_overlay_tolerance_and_diagnostics(self):
+        primary_mon = {"primary": True, "size": (2560, 1440), "rect": (0, 0, 2560, 1440)}
+
+        def fake_owner(pid_map):
+            def _fill(hwnd, ptr):
+                ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value = pid_map.get(hwnd, 0)
+                return 1
+            return _fill
+
+        def _check(rect, *, visible=1, iconic=0, fg_pid=8888):
+            detail = {}
+            with mock.patch.object(game_window, "game_pid", return_value=4242), \
+                    mock.patch.object(game_window, "find_window", return_value=500), \
+                    mock.patch.object(game_window, "window_monitor", return_value=primary_mon), \
+                    mock.patch.object(game_window, "window_rect", return_value=rect), \
+                    mock.patch.object(game_window._user32, "GetForegroundWindow", return_value=999), \
+                    mock.patch.object(game_window._user32, "GetWindowThreadProcessId", side_effect=fake_owner({999: fg_pid})), \
+                    mock.patch.object(game_window._user32, "IsIconic", return_value=iconic), \
+                    mock.patch.object(game_window._user32, "IsWindowVisible", return_value=visible):
+                res = game_window.screen_shows_game(detail=detail)
+            return res, detail
+
+        # 不可见 / 零面积 / <25%×25% 小弹窗不暂停
+        self.assertIs(_check((0, 0, 1000, 1000), visible=0)[0], True)
+        self.assertIs(_check((10, 10, 10, 10))[0], True)
+        self.assertIs(_check((0, 0, 400, 200))[0], True)
+        # 宽 >=25% 或全屏窗口必须暂停，且诊断不含窗口标题
+        res_wide, d_wide = _check((0, 0, 768, 144))  # 30% × 10%
+        self.assertIs(res_wide, False)
+        self.assertEqual(d_wide["ratio"], (30, 10))
+        res_min, d_min = _check((0, 0, 200, 100), iconic=1)
+        self.assertIs(res_min, False)
+        self.assertTrue(d_min["minimized"])
+
+        gate = game_window.ScreenForegroundGate()
+        gate.last_pause = {"minimized": False, "fg_pid": 8888, "ratio": (100, 100)}
+        with mock.patch.object(game_window.game_detect, "processes", return_value=[(8888, "chrome.exe")]):
+            desc = gate.pause_description()
+        self.assertEqual(desc, "前台 chrome.exe，占比 100%×100%")
 
 
     def test_collect_emits_heartbeat_and_survives_persistent_db_lock(self):

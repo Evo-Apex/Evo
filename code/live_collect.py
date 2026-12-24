@@ -1786,7 +1786,11 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if not fg_paused:
                     fg_paused = True
                     fg_pause_at = tick
-                    log(f"[{now:%H:%M:%S}] 游戏不在主屏前台，整屏截屏暂停识别（保留当前缓冲）")
+                    if status is not None:
+                        status["fg_paused"] = True
+                    desc = fg_gate.pause_description()
+                    why = f"（{desc}）" if desc else ""
+                    log(f"[{now:%H:%M:%S}] 游戏不在主屏前台{why}，整屏截屏暂停识别（保留当前缓冲）")
                 seasons.skip_frame()
                 last_screen, have_screen, screen_key = None, False, None
                 squad_out_pending = False
@@ -1829,6 +1833,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if fg_pause_at is not None:
                     last_seen += max(0.0, tick - fg_pause_at)
                     fg_pause_at = None
+                if status is not None:
+                    status["fg_paused"] = False
                 log(f"[{now:%H:%M:%S}] 游戏回到前台，恢复识别")
             if frame is not None:
                 frames += 1
@@ -2171,6 +2177,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                f"（腾出 {tidied['freed'] / 2 ** 20:.0f} MB）" if tidied["deleted"] or tidied["converted"] or not keep else ""))
         del engine, detector, camera, feed, summary, other, in_match, hud, lobby, aspect, cues, speed, seasons, packs, live_cal, checkpoints  # 释放识别模型和截屏
         gc.collect()
+        if status is not None:
+            status["fg_paused"] = False
     if status is not None:
         status["saved"] = saved
     return saved

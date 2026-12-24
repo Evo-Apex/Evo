@@ -1370,6 +1370,8 @@ def main():
             return
         state = recorder.state
         text = tips[state] + (f"（已记 {recorder.saved} 局）" if recorder.saved else "")
+        if state == "recording" and recorder.status.get("fg_paused"):
+            text += " · 切出已暂停"
         icon.icon = icons[state]
         icon.title = f"{APP_NAME} · {text}"
         icon.update_menu()
