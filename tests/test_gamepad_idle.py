@@ -146,7 +146,8 @@ def main():
     node = shutil.which("node")
     if not node:
         return report({"Node.js 可用": False})
-    res = subprocess.run([node, "-e", NODE_PROBE, str(GAMEPAD_JS)], capture_output=True, text=True, timeout=15)
+    res = subprocess.run([node, "-e", NODE_PROBE, str(GAMEPAD_JS)], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=15)
     data = json.loads(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else {}
     return report({
         "闲置未满 3 秒保持 rAF 轮询": data.get("stillRafAt2900") is True,

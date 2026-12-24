@@ -451,7 +451,8 @@ vm.runInNewContext(script, ctx);
   console.log(JSON.stringify({ normalCount, recWatchCount, esportsWatchCount, playingCount, resumedCount }));
 })();
 """
-            res = subprocess.run([node, "-e", probe_js, match.group(1)], capture_output=True, text=True, timeout=10)
+            res = subprocess.run([node, "-e", probe_js, match.group(1)], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=10)
             data = json.loads(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else {}
             out[f"/usage 轮询脚本节流（普通 2s、观看页 10s、播放中暂停、切回恢复 2s；{data}）"] = (
                 data == {"normalCount": 3, "recWatchCount": 2, "esportsWatchCount": 2, "playingCount": 0, "resumedCount": 1})
