@@ -2393,6 +2393,26 @@ def settings_checks(client, token, base):
         css = panel_css()
         out["只录 Apex 的声音时'录哪个播放设备'真的看不见（样式表 #rec-device-row[hidden] 是 display: none）"] = (
             re.search(r"#rec-device-row\[hidden\]\s*\{\s*display:\s*none", css) is not None)
+        # 播放设备与麦克风设备下拉框包进 .setting-actions.inline 后 仍须受控收缩不冲出卡片右边界
+        actions_rule = re.search(
+            r"#rec-device-row\s*>\s*\.setting-actions\s*,\s*#rec-mic-device-row\s*>\s*\.setting-actions\s*\{([^}]*)\}",
+            css,
+        )
+        select_rule = re.search(
+            r"#rec-device-row\s+select\s*,\s*#rec-mic-device-row\s+select\s*\{([^}]*)\}",
+            css,
+        )
+        refresh_rule = re.search(
+            r"#rec-device-row\s+\.rec-device-refresh\s*,\s*#rec-mic-device-row\s+\.rec-device-refresh\s*\{([^}]*)\}",
+            css,
+        )
+        a_body = actions_rule.group(1) if actions_rule else ""
+        s_body = select_rule.group(1) if select_rule else ""
+        r_body = refresh_rule.group(1) if refresh_rule else ""
+        out[f"播放与麦克风设备操作区和下拉框允许收缩截断且刷新按钮不折行（actions={bool(actions_rule)}, select={bool(select_rule)}, refresh={bool(refresh_rule)}）"] = (
+            "min-width: 0" in a_body and "max-width: 100%" in a_body and "flex: 0 1 auto" in a_body
+            and "min-width: 0" in s_body and "max-width: 560px" in s_body
+            and "text-overflow: ellipsis" in s_body and "white-space: nowrap" in r_body)
         box, said = note(client, "/settings/recording/quality", {**good, "audio_source": "system", "audio_device": "{dev-headset}"}, token)
         out[f"选耳机本身：存下设备 ID 和名字，页面上选着（{said}）"] = (
             said.startswith("status:保存了")

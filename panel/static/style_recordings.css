@@ -14,7 +14,14 @@
 /* 麦克风设备（2026-12-05，反馈版 #19）一样 */
 #rec-device-row, #rec-mic-device-row { flex-wrap: wrap; gap: 8px 20px; }
 #rec-device-row > .setting-text, #rec-mic-device-row > .setting-text { flex: 1 1 100%; }
-#rec-device-row > select, #rec-mic-device-row > select { flex: 1 1 auto; width: 100%; max-width: 560px; min-width: 0; }
+/* 播放设备与麦克风设备行内操作区需允许在卡片宽度内收缩 防止长设备名连带刷新按钮冲破右侧边框 */
+#rec-device-row > .setting-actions, #rec-mic-device-row > .setting-actions {
+  flex: 0 1 auto; width: 100%; max-width: 100%; min-width: 0; align-items: center; justify-content: flex-start; gap: 12px;
+}
+#rec-device-row select, #rec-mic-device-row select {
+  flex: 1 1 0; max-width: 560px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+#rec-device-row .rec-device-refresh, #rec-mic-device-row .rec-device-refresh { flex: 0 0 auto; white-space: nowrap; }
 /* 没开过录像时的试验阶段提示（2026-12-01 用户要的）：标题、一段说明（正文颜色，不用灰字，读得清）、主按钮，居中 */
 .rec-intro { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .rec-intro-title { color: var(--text); font-size: 16px; font-weight: 600; }
