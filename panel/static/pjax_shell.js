@@ -79,7 +79,7 @@
         d.title = doc.title; curKey = fullPath; syncNav(pkg.u.pathname, fullPath);
         if (w.evoToast && doc.querySelectorAll) doc.querySelectorAll("#evo-toasts .flash").forEach(function (el) { var k = el.classList.contains("flash-error") ? "error" : (el.classList.contains("flash-info") ? "info" : "ok"); w.evoToast((el.textContent || "").trim(), k); });
         if (push) { history.pushState({ pjax: 1 }, "", pkg.u.href + (pkg.u.hash ? "" : reqHash)); var anchor = hash ? d.getElementById(hash.slice(1)) : null; if (anchor && anchor.scrollIntoView) anchor.scrollIntoView(); else (d.documentElement.classList.contains("in-app") ? d.body : d.scrollingElement || d.documentElement).scrollTop = 0; }
-        if (w.__evoSetActivityPage) w.__evoSetActivityPage(nextAct); if (w.__evoSyncPromos) w.__evoSyncPromos(cm);
+        if (w.__evoSetActivityPage) w.__evoSetActivityPage(nextAct); if (w.__evoSyncPromos) w.__evoSyncPromos(cm); if (w.__evoSyncTableScroll) w.__evoSyncTableScroll(cm);
         jobs.reduce(function (p, j) { return p.then(function () { return runScript(j[0], j[1], seq, j[2]); }); }, Promise.resolve());
       })
       .catch(function (e) { oCT(skelTimer); if (navAbort === ctrl) navAbort = null; if (!e || e.name !== "AbortError") location.assign(rawUrl); });
