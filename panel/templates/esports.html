@@ -213,23 +213,40 @@
   (function () {
     var skel = document.getElementById("es-boot-skel"), errBox = document.getElementById("es-boot-error");
     var errText = document.getElementById("es-boot-err-text"), started = Date.now(), url = "{{ url_for('esports.bootstrap') }}";
+    var pageSignal = window.__evoPageSignal || null, pollTimer = null, disposed = false;
+    function isStopped() { return disposed || !!(pageSignal && pageSignal.aborted); }
+    if (Array.isArray(window.__evoPageCleanup)) {
+      window.__evoPageCleanup.push(function () {
+        disposed = true;
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      });
+    }
     function fail(msg) {
+      if (isStopped()) return;
       if (skel) skel.hidden = true;
       if (msg && errText) errText.textContent = String(msg).replace(/[。.]+$/, "") + "。";
       if (errBox) errBox.hidden = false;
     }
     function poll() {
+      if (isStopped()) return;
       if (Date.now() - started >= 25000) { fail("加载超时"); return; }
-      fetch(url, { cache: "no-store" })
+      var opts = { cache: "no-store" };
+      if (pageSignal) opts.signal = pageSignal;
+      fetch(url, opts)
         .then(function (r) { return r.json(); })
         .then(function (r) {
+          if (isStopped()) return;
           if (r && r.loaded) { location.reload(); return; }
           if (!r || !r.refreshing) { fail(r && r.error); return; }
-          setTimeout(poll, 1200);
+          pollTimer = setTimeout(poll, 1200);
         })
-        .catch(function () { fail("可能是网络连不上"); });
+        .catch(function (e) {
+          if (isStopped() || (e && e.name === "AbortError")) return;
+          fail("可能是网络连不上");
+        });
     }
-    setTimeout(poll, 1200);
+    pollTimer = setTimeout(poll, 1200);
   })();
 </script>
 {% endif %}
@@ -243,7 +260,15 @@
     function $(id) { return document.getElementById(id); }
     function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
     var section = $("es-fav"), idle = $("es-fav-idle"), box = $("es-fav-events-box"), list = $("es-fav-events");
-    var sw = $("es-fav-notify"), msg = $("es-fav-msg"), hideMsg = null;
+    var sw = $("es-fav-notify"), msg = $("es-fav-msg"), hideMsg = null, disposed = false;
+    if (Array.isArray(window.__evoPageCleanup)) {
+      window.__evoPageCleanup.push(function () {
+        disposed = true;
+        clearTimeout(hideMsg);
+        hideMsg = null;
+        if (window.esFavRender === render) window.esFavRender = null;
+      });
+    }
     function eventRow(e) {
       var live = e.state === "live", li = el("li", "es-row es-fav-row");
       var when = el("div"), time = el("time", "es-row-time num", e.time);
@@ -268,6 +293,7 @@
       return li;
     }
     function render() {
+      if (disposed) return;
       section.hidden = cfg.ids.length === 0;
       var on = cfg.notify === true;
       sw.setAttribute("aria-checked", on ? "true" : "false");
@@ -293,6 +319,7 @@
     });
     F.onChange(render);
     F.onFail(function (text) {
+      if (disposed) return;
       $("es-fav-msg-text").textContent = text;
       msg.hidden = false;
       clearTimeout(hideMsg);
@@ -335,23 +362,80 @@
     var none = document.getElementById("es-st-none"), count = document.getElementById("es-st-count");
     var btnRefresh = document.getElementById("es-st-refresh"), btnOnly = document.getElementById("es-st-only-live");
     var btnPin = document.getElementById("es-st-pin-live");
-    var cards = grid ? Array.prototype.slice.call(grid.querySelectorAll(".es-st")) : [];
+    var pageSignal = window.__evoPageSignal || null;
+    var activeReader = null, rafId = 0, disposed = false;
+    var cardById = new Map(), cards = [], failedAvatars = new Set();
+    function collectCards(list) {
+      if (!list) return;
+      Array.prototype.forEach.call(list.querySelectorAll(".es-st"), function (c) {
+        var id = c.dataset.streamer;
+        if (id && !cardById.has(id)) { cardById.set(id, c); cards.push(c); }
+      });
+    }
+    collectCards(favGrid);
+    collectCards(grid);
     var known = {}, seenIds = {}, lastEvents = null, lastChecked = null, finished = false, onlyLive = false, activeRun = 0, sawAny = false;
-    var EXTERNAL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"></path><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>';
+    var pendingStreamers = Object.create(null), pendingEvents = null, hasPending = false, lastCountKey = "";
+    var extIcon = (function () {
+      var ns = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "14");
+      svg.setAttribute("height", "14");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      ["M14 4h6v6M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"].forEach(function (d) {
+        var p = document.createElementNS(ns, "path");
+        p.setAttribute("d", d);
+        svg.appendChild(p);
+      });
+      return svg;
+    })();
+    function isAborted() { return disposed || !!(pageSignal && pageSignal.aborted); }
+    function fetchOpts() {
+      var o = { cache: "no-store" };
+      if (pageSignal) o.signal = pageSignal;
+      return o;
+    }
+    if (Array.isArray(window.__evoPageCleanup)) {
+      window.__evoPageCleanup.push(function () {
+        disposed = true;
+        activeRun++;
+        if (activeReader) {
+          try { activeReader.cancel(); } catch (_) {}
+          activeReader = null;
+        }
+        if (rafId) {
+          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (window.esRegroup === regroup) window.esRegroup = null;
+      });
+    }
     function followed(card) { return !!window.evoFollow && window.evoFollow.has(card.dataset.streamer); }
     function minutes(since) { return since ? Math.max(0, Math.floor((Date.now() / 1000 - since) / 60)) : null; }
     function el(cls, text) { var n = document.createElement("span"); n.className = cls; if (text !== undefined) n.textContent = text; return n; }
     function avatar(node, card, src) {
-      if (node.dataset.src === src) return;
+      if (src && failedAvatars.has(src)) src = "";
+      if ((node.dataset.src || "") === src) return;
       node.dataset.src = src;
       node.textContent = "";
       if (!src) { node.textContent = card.dataset.initial; return; }
       var img = document.createElement("img");
       img.alt = "";
+      img.width = 36;
+      img.height = 36;
       img.loading = "lazy";
       img.decoding = "async";
       img.referrerPolicy = "no-referrer";
-      img.addEventListener("error", function () { node.dataset.src = ""; node.textContent = card.dataset.initial; });
+      img.addEventListener("error", function () {
+        failedAvatars.add(src);
+        if (node.dataset.src === src) { node.dataset.src = ""; node.textContent = card.dataset.initial; }
+      });
       img.src = src;
       node.appendChild(img);
     }
@@ -377,7 +461,7 @@
         card.href = card.dataset.room;
         card.target = "_blank";
         card.rel = "noopener noreferrer";
-        state.innerHTML = EXTERNAL;
+        state.appendChild(extIcon.cloneNode(true));
         card.setAttribute("aria-label", name + (knownState ? "，未开播" : "，没查到在不在播") + "，用浏览器打开" + platform + "直播间");
         card.title = "用浏览器打开 " + card.dataset.name + " 的" + platform + "直播间";
       }
@@ -390,7 +474,9 @@
         var info = known[card.dataset.streamer];
         var isLive = !!info && info.state === "live";
         if (isLive) totalLive++;
-        card.parentNode.hidden = onlyLive && !isLive;
+        var li = card.parentNode;
+        var hide = onlyLive && !isLive;
+        if (li && li.hidden !== hide) li.hidden = hide;
       });
       if (none) none.hidden = !(onlyLive && finished && totalLive === 0);
     }
@@ -403,72 +489,120 @@
         if (Object.prototype.hasOwnProperty.call(seenIds, id)) seenCount++;
         if (info && info.state === "live") liveCount++;
       });
-      count.textContent = "";
+      var key, hhmm = "";
       if (failed && seenCount === 0) {
-        count.textContent = "没查到谁在播，可能是网络连不上";
-        return;
-      }
-      if (finished && lastChecked) {
+        key = "err";
+      } else if (finished && lastChecked) {
         var at = new Date(lastChecked * 1000);
-        count.append("在播 ", el("num", liveCount), " / ", String(cards.length), " 位，",
-                     el("num", String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0")), " 查的");
+        hhmm = String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0");
+        key = "done:" + liveCount + ":" + cards.length + ":" + hhmm;
+      } else {
+        key = "prog:" + seenCount + ":" + cards.length + ":" + liveCount;
+      }
+      if (key === lastCountKey) return;
+      lastCountKey = key;
+      count.textContent = "";
+      if (key === "err") {
+        count.textContent = "没查到谁在播，可能是网络连不上";
+      } else if (finished && lastChecked) {
+        count.append("在播 ", el("num", liveCount), " / ", String(cards.length), " 位，", el("num", hhmm), " 查的");
       } else {
         count.append("正在看谁在播…（已查 ", el("num", seenCount), " / ", String(cards.length), "，在播 ", el("num", liveCount), "）");
       }
     }
     function fill(list, wanted) {
-      if (!list) return;
-      var now = Array.prototype.map.call(list.children, function (li) { return li.firstElementChild; });
-      if (now.length === wanted.length && wanted.every(function (card, i) { return card === now[i]; })) return;
+      if (!list) return false;
+      var now = Array.prototype.map.call(list.children, function (li) { return li.querySelector(".es-st"); });
+      if (now.length === wanted.length && wanted.every(function (card, i) { return card === now[i]; })) return false;
       var frag = document.createDocumentFragment();
       wanted.forEach(function (card) { frag.appendChild(card.parentNode); });
       list.appendChild(frag);
+      return true;
     }
     function regroup() {
       if (!grid || !favGrid) return;
       var focused = document.activeElement;
       var mine = [], rest = [];
       cards.forEach(function (card) { (followed(card) ? mine : rest).push(card); });
-      fill(favGrid, mine);
+      var movedFav = fill(favGrid, mine);
       favGrid.hidden = mine.length === 0;
-      fill(grid, rest);
+      var movedGrid = fill(grid, rest);
       applyFilter();
-      if (focused && (grid.contains(focused) || favGrid.contains(focused)) && focused.offsetParent) focused.focus();
+      if ((movedFav || movedGrid) && focused && (grid.contains(focused) || favGrid.contains(focused)) && focused.offsetParent) focused.focus();
     }
     function pinLiveTop() {
       if (!grid || !favGrid) return;
       function byLive(list) {
         var items = Array.prototype.slice.call(list.children);
-        items.sort(function (a, b) {
+        var sorted = items.slice().sort(function (a, b) {
           var ca = a.querySelector(".es-st"), cb = b.querySelector(".es-st");
           var la = ca && known[ca.dataset.streamer] && known[ca.dataset.streamer].state === "live" ? 0 : 1;
           var lb = cb && known[cb.dataset.streamer] && known[cb.dataset.streamer].state === "live" ? 0 : 1;
           return la - lb;
         });
+        if (sorted.every(function (li, i) { return li === items[i]; })) return;
         var frag = document.createDocumentFragment();
-        items.forEach(function (li) { frag.appendChild(li); });
+        sorted.forEach(function (li) { frag.appendChild(li); });
         list.appendChild(frag);
       }
       byLive(favGrid);
       byLive(grid);
     }
-    function applyBatch(streamers, events) {
-      sawAny = true;
-      if (events) { lastEvents = events; updateEvents(events, false); }
-      if (streamers && cards.length) {
-        cards.forEach(function (card) {
-          var id = card.dataset.streamer;
-          if (Object.prototype.hasOwnProperty.call(streamers, id)) {
-            known[id] = streamers[id];
-            seenIds[id] = true;
-            paint(card, streamers[id]);
-          }
+    function flushPending() {
+      if (rafId) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (isAborted()) {
+        pendingStreamers = Object.create(null);
+        pendingEvents = null;
+        hasPending = false;
+        return;
+      }
+      if (!hasPending) return;
+      var batch = pendingStreamers, ev = pendingEvents;
+      pendingStreamers = Object.create(null);
+      pendingEvents = null;
+      hasPending = false;
+      if (ev) { lastEvents = ev; updateEvents(ev, false); }
+      var keys = Object.keys(batch);
+      if (keys.length && cardById.size) {
+        var touched = false;
+        keys.forEach(function (id) {
+          var card = cardById.get(id);
+          if (!card) return;
+          known[id] = batch[id];
+          seenIds[id] = true;
+          paint(card, batch[id]);
+          touched = true;
         });
-        applyFilter();
-        updateCount(false);
+        if (touched) {
+          applyFilter();
+          updateCount(false);
+        }
+      }
+    }
+    function applyBatch(streamers, events) {
+      if (isAborted()) return;
+      sawAny = true;
+      if (events) pendingEvents = events;
+      if (streamers) {
+        Object.keys(streamers).forEach(function (id) {
+          if (cardById.has(id)) pendingStreamers[id] = streamers[id];
+        });
+      }
+      hasPending = true;
+      if (!rafId) {
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(flushPending);
+        } else {
+          flushPending();
+        }
       }
     }
     function finalize(checked, events) {
+      if (isAborted()) return;
+      flushPending();
       finished = true;
       lastChecked = checked || (Date.now() / 1000);
       if (events) lastEvents = events;
@@ -485,15 +619,16 @@
       if (btnRefresh) btnRefresh.disabled = false;
     }
     function runFallback(runId) {
-      return fetch(fallbackUrl, { cache: "no-store" })
+      if (isAborted() || runId !== activeRun) return;
+      return fetch(fallbackUrl, fetchOpts())
         .then(function (r) { if (!r.ok) throw new Error("fallback failed"); return r.json(); })
         .then(function (r) {
-          if (runId !== activeRun) return;
+          if (isAborted() || runId !== activeRun) return;
           applyBatch(r.streamers || {}, r.events || {});
           finalize(r.checked, r.events || {});
         })
-        .catch(function () {
-          if (runId !== activeRun) return;
+        .catch(function (e) {
+          if (isAborted() || runId !== activeRun || (e && e.name === "AbortError")) return;
           finished = true;
           updateEvents(null, true);
           updateCount(true);
@@ -501,6 +636,19 @@
         });
     }
     function ask(fresh) {
+      if (isAborted()) return;
+      if (activeReader) {
+        try { activeReader.cancel(); } catch (_) {}
+        activeReader = null;
+      }
+      if (rafId) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      pendingStreamers = Object.create(null);
+      pendingEvents = null;
+      hasPending = false;
+      if (fresh) failedAvatars.clear();
       var runId = ++activeRun;
       finished = false;
       sawAny = false;
@@ -512,13 +660,21 @@
         runFallback(runId);
         return;
       }
-      fetch(url, { cache: "no-store" }).then(function (res) {
+      fetch(url, fetchOpts()).then(function (res) {
+        if (isAborted() || runId !== activeRun) return;
         if (!res.ok || !res.body || !res.body.getReader) throw new Error("stream unavailable");
         var reader = res.body.getReader(), decoder = new TextDecoder("utf-8"), buf = "";
+        activeReader = reader;
         function pump() {
           return reader.read().then(function (chunk) {
-            if (runId !== activeRun) { try { reader.cancel(); } catch (_) {} return; }
+            if (isAborted() || runId !== activeRun) {
+              if (activeReader === reader) activeReader = null;
+              try { reader.cancel(); } catch (_) {}
+              return;
+            }
             if (chunk.done) {
+              if (activeReader === reader) activeReader = null;
+              buf += decoder.decode();
               if (buf.trim()) handleLine(buf.trim());
               if (!finished) {
                 if (!sawAny) {
@@ -549,12 +705,14 @@
           applyBatch(msg.streamers, msg.events);
         }
         return pump();
-      }).catch(function () {
-        if (runId !== activeRun) return;
+      }).catch(function (e) {
+        if (activeReader && runId === activeRun) activeReader = null;
+        if (isAborted() || runId !== activeRun || (e && e.name === "AbortError")) return;
         runFallback(runId);
       });
     }
     if (btnRefresh) btnRefresh.addEventListener("click", function () {
+      lastCountKey = "";
       if (count) count.textContent = "正在看谁在播…";
       ask(true);
     });
