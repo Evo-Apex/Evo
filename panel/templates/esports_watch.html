@@ -46,6 +46,11 @@
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
       </div>
+      <div class="watch-seg watch-dual-layout" id="watch-dual-head" role="group" aria-label="双屏排版" hidden>
+        <button type="button" class="on" aria-pressed="true" data-dual="side">左右</button>
+        <button type="button" aria-pressed="false" data-dual="stack">上下</button>
+        <button type="button" aria-pressed="false" data-dual="focus" title="一大一小，点副屏一键换到大屏">一大一小</button>
+      </div>
       <button type="button" class="watch-wall-btn" id="watch-wall-full" title="多屏全屏" aria-label="多屏全屏" hidden>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path><path d="M8.5 8.5h7v7h-7zM12 8.5v7M8.5 12h7"></path></svg>多屏全屏
       </button>
@@ -145,6 +150,11 @@
         <button type="button" aria-pressed="false" data-layout="3">三屏</button>
         <button type="button" aria-pressed="false" data-layout="4">四屏</button>
         <button type="button" aria-pressed="false" data-layout="4" data-grid="1" title="四格一样大（2×2）">四宫格</button>
+      </div>
+      <div class="watch-seg watch-side-dual" id="watch-dual-side" role="group" aria-label="双屏排版" hidden>
+        <button type="button" class="on" aria-pressed="true" data-dual="side">左右</button>
+        <button type="button" aria-pressed="false" data-dual="stack">上下</button>
+        <button type="button" aria-pressed="false" data-dual="focus" title="一大一小，点副屏一键换到大屏">一大一小</button>
       </div>
       {% if is_custom %}
       <div class="watch-side-title">
@@ -392,6 +402,8 @@
               apex: false, apexOk: false, lastTry: 0,
               layout: 1, focus: 0, audio: 0,  // 多屏同看：几格、红框目标格、当前有声音与主屏格
               grid: false,  // 4 格时：是不是四宫格（2×2，四格一样大）；不是就是四屏（一大三小）
+              dualMode: "side",  // 双屏排版：side 左右 / stack 上下 / focus 一大一小
+              dualSplit: 50,  // 双屏主分界比例 25-75
               mainOpen: false,  // 主舞台那一栏里没开播的几路：点开了没有
               playFailed: {},  // Evo 自己的播放器：哪些人没播成
               unreachable: {},  // 哪些人是连不上平台（现在只有 Twitch：在国内要能访问国外网站）
@@ -418,7 +430,29 @@
     function saved(key, fallback) { try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } }
     function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
     var LAYOUT_KEY = "evo-watch-layout";
+    var DUAL_MODE_KEY = "evo-watch-dual-mode";
+    var DUAL_SPLIT_KEY = "evo-watch-dual-split";
+    var DUAL_MIN = 25, DUAL_MAX = 75;
     var SLOTS_KEY = "evo-watch-slots:" + (isCustom ? "custom" : location.pathname);
+    function defaultDualSplit(mode) { return mode === "focus" ? 70 : 50; }
+    function clampDualSplit(v, mode) {
+      var n = Number(v);
+      if (!Number.isFinite(n)) return defaultDualSplit(mode || st.dualMode);
+      return Math.round(Math.min(DUAL_MAX, Math.max(DUAL_MIN, n)) * 10) / 10;
+    }
+    function loadDualMode() {
+      var m = saved(DUAL_MODE_KEY, "side");
+      return m === "stack" || m === "focus" ? m : "side";
+    }
+    function loadDualSplit(mode) {
+      var raw = saved(DUAL_SPLIT_KEY, "");
+      if (raw === "") return defaultDualSplit(mode);
+      return clampDualSplit(parseFloat(raw), mode);
+    }
+    function saveDualState() {
+      save(DUAL_MODE_KEY, st.dualMode);
+      save(DUAL_SPLIT_KEY, String(st.dualSplit));
+    }
     function saveLayout() {
       save(LAYOUT_KEY, JSON.stringify({ count: st.layout, grid: !!st.grid }));
     }
@@ -449,6 +483,18 @@
     function syncLayoutButtons() {
       document.querySelectorAll("[data-layout]").forEach(function (btn) {
         var on = btn.dataset.layout === String(st.layout) && !!btn.dataset.grid === st.grid;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      syncDualButtons();
+    }
+    function syncDualButtons() {
+      var isDual = st.layout === 2;
+      var dualHead = $("watch-dual-head"), dualSide = $("watch-dual-side");
+      if (dualHead) dualHead.hidden = !isDual;
+      if (dualSide) dualSide.hidden = !isDual;
+      document.querySelectorAll("[data-dual]").forEach(function (btn) {
+        var on = btn.dataset.dual === st.dualMode;
         btn.classList.toggle("on", on);
         btn.setAttribute("aria-pressed", on ? "true" : "false");
       });
@@ -689,7 +735,131 @@
     var cells = [];
     var recent = [];  // 当过选中那一格（主屏、有声音）的格子，最近的在前：换成更少的格子时先留它们
     function multi() { return st.layout > 1; }
-    function big() { return st.layout === 3 || (st.layout === 4 && !st.grid); }  // 三屏、四屏：有一个大屏，点小格子就把它换到大屏
+    function big() { return st.layout === 3 || (st.layout === 4 && !st.grid) || (st.layout === 2 && st.dualMode === "focus"); }  // 三屏 四屏 双屏一大一小：有一个大屏，点小格子就把它换到大屏
+    var dualResizer = el("div", "watch-dual-resizer");
+    dualResizer.setAttribute("role", "separator");
+    dualResizer.setAttribute("tabindex", "0");
+    dualResizer.setAttribute("aria-label", "拖动调整双屏比例，双击恢复默认");
+    dualResizer.setAttribute("aria-valuemin", String(DUAL_MIN));
+    dualResizer.setAttribute("aria-valuemax", String(DUAL_MAX));
+    dualResizer.setAttribute("aria-valuenow", String(st.dualSplit));
+    dualResizer.setAttribute("aria-orientation", "vertical");
+    dualResizer.title = "拖动调整双屏比例，双击恢复默认";
+    dualResizer.hidden = true;
+    screen.appendChild(dualResizer);
+    var dualResizing = false, dualPointerId = null;
+    function applyDualMetrics() {
+      var isDual = st.layout === 2;
+      dualResizer.hidden = !isDual;
+      if (!isDual) {
+        if (stageBox.style && stageBox.style.removeProperty) {
+          stageBox.style.removeProperty("--dual-split");
+          stageBox.style.removeProperty("--dual-major");
+        }
+        return;
+      }
+      var pct = clampDualSplit(st.dualSplit, st.dualMode);
+      st.dualSplit = pct;
+      var major = Math.max(pct, 100 - pct) / 100;
+      if (stageBox.style && stageBox.style.setProperty) {
+        stageBox.style.setProperty("--dual-split", pct + "%");
+        stageBox.style.setProperty("--dual-major", String(major));
+      }
+      dualResizer.setAttribute("aria-orientation", st.dualMode === "stack" ? "horizontal" : "vertical");
+      dualResizer.setAttribute("aria-valuenow", String(Math.round(pct)));
+    }
+    function setDualSplit(pct, opts) {
+      opts = opts || {};
+      st.dualSplit = clampDualSplit(pct, st.dualMode);
+      applyDualMetrics();
+      if (!opts.noSave) save(DUAL_SPLIT_KEY, String(st.dualSplit));
+    }
+    function setDualMode(mode, opts) {
+      opts = opts || {};
+      var next = mode === "stack" || mode === "focus" ? mode : "side";
+      var changed = next !== st.dualMode;
+      st.dualMode = next;
+      if (changed && !opts.keepSplit) st.dualSplit = defaultDualSplit(next);
+      if (!opts.noPersist) saveDualState();
+      syncDualButtons();
+      if (st.layout === 2) renderStage();
+    }
+    function onDualPointerMove(e) {
+      if (!dualResizing || st.layout !== 2) return;
+      var rect = screen.getBoundingClientRect ? screen.getBoundingClientRect() : null;
+      if (!rect) return;
+      var pct;
+      if (st.dualMode === "stack") {
+        if (!(rect.height > 0)) return;
+        pct = (e.clientY - rect.top) / rect.height * 100;
+      } else {
+        if (!(rect.width > 0)) return;
+        pct = (e.clientX - rect.left) / rect.width * 100;
+      }
+      setDualSplit(pct, { noSave: true });
+    }
+    function endDualResize() {
+      if (!dualResizing) return;
+      dualResizing = false;
+      stageBox.classList.remove("is-resizing");
+      dualResizer.classList.remove("dragging");
+      if (dualPointerId !== null && dualResizer.releasePointerCapture) {
+        try { dualResizer.releasePointerCapture(dualPointerId); } catch (e) {}
+      }
+      dualPointerId = null;
+      if (window.removeEventListener) {
+        window.removeEventListener("pointermove", onDualPointerMove);
+        window.removeEventListener("pointerup", endDualResize);
+        window.removeEventListener("pointercancel", endDualResize);
+        window.removeEventListener("blur", endDualResize);
+      }
+      save(DUAL_SPLIT_KEY, String(st.dualSplit));
+    }
+    dualResizer.addEventListener("pointerdown", function (e) {
+      if (st.layout !== 2) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (e.preventDefault) e.preventDefault();
+      dualResizing = true;
+      dualPointerId = e.pointerId !== undefined ? e.pointerId : null;
+      stageBox.classList.add("is-resizing");
+      dualResizer.classList.add("dragging");
+      if (dualPointerId !== null && dualResizer.setPointerCapture) {
+        try { dualResizer.setPointerCapture(dualPointerId); } catch (err) {}
+      }
+      window.addEventListener("pointermove", onDualPointerMove);
+      window.addEventListener("pointerup", endDualResize);
+      window.addEventListener("pointercancel", endDualResize);
+      window.addEventListener("blur", endDualResize);
+    });
+    dualResizer.addEventListener("pointermove", onDualPointerMove);
+    dualResizer.addEventListener("pointerup", endDualResize);
+    dualResizer.addEventListener("pointercancel", endDualResize);
+    dualResizer.addEventListener("lostpointercapture", endDualResize);
+    dualResizer.addEventListener("dblclick", function () {
+      if (st.layout !== 2) return;
+      setDualSplit(defaultDualSplit(st.dualMode));
+    });
+    dualResizer.addEventListener("keydown", function (e) {
+      if (st.layout !== 2) return;
+      var step = 0;
+      if (st.dualMode === "stack") {
+        if (e.key === "ArrowUp") step = -5;
+        else if (e.key === "ArrowDown") step = 5;
+      } else {
+        if (e.key === "ArrowLeft") step = -5;
+        else if (e.key === "ArrowRight") step = 5;
+      }
+      if (e.key === "Home") {
+        if (e.preventDefault) e.preventDefault();
+        setDualSplit(DUAL_MIN);
+      } else if (e.key === "End") {
+        if (e.preventDefault) e.preventDefault();
+        setDualSplit(DUAL_MAX);
+      } else if (step !== 0) {
+        if (e.preventDefault) e.preventDefault();
+        setDualSplit(st.dualSplit + step);
+      }
+    });
     function audioCell() {
       if (!cells.length) return null;
       if (cells[st.audio] && cells[st.audio].id) return cells[st.audio];
@@ -981,7 +1151,7 @@
         build = failedBox;
       } else if (!p && multi()) {
         // 多屏时空着的格子：选中的那一格等着右边点人，别的格子给一个"选这一格"的按钮
-        key = "empty:" + focused + ":" + anyLive + ":" + st.layout + ":" + st.grid;
+        key = "empty:" + focused + ":" + anyLive + ":" + st.layout + ":" + st.grid + ":" + (st.layout === 2 ? st.dualMode : "");
         build = function () {
           if (focused) return message("这一格是空的", anyLive ? "在右边点一位在播的" + noun + "，就放进这一格。" : "现在没有" + noun + "在播。");
           var box = message("这一格是空的");
@@ -1128,8 +1298,11 @@
 
     function renderStage() {
       noteFocus();
+      if (st.layout !== 2) endDualResize();
       watchBox.classList.toggle("watch-is-multi", multi());
-      stageBox.className = "watch-stage-box n" + st.layout + (multi() ? " multi" : "") + (st.grid ? " grid" : "");
+      stageBox.className = "watch-stage-box n" + st.layout + (multi() ? " multi" : "") + (st.grid ? " grid" : "")
+        + (st.layout === 2 ? " dual-" + st.dualMode : "") + (dualResizing ? " is-resizing" : "");
+      applyDualMetrics();
       var wallBtn = $("watch-wall-full");
       if (wallBtn) wallBtn.hidden = !multi();
       cells.forEach(renderCell);
@@ -2119,6 +2292,9 @@
     document.querySelectorAll("[data-layout]").forEach(function (btn) {
       btn.addEventListener("click", function () { setLayout(parseInt(btn.dataset.layout, 10), !!btn.dataset.grid); });
     });
+    document.querySelectorAll("[data-dual]").forEach(function (btn) {
+      btn.addEventListener("click", function () { setDualMode(btn.dataset.dual); });
+    });
     // 多屏全屏（2026-12-08 用户要的）：整个看直播区（#watch）全屏，屏幕上只有多屏那一块，格子照原来的摆法放大
     // （样式表 .watch:fullscreen）。单屏点控制条上的全屏也是这样全屏（2026-12-08）。
     // 右边一栏藏在屏幕右边外面：鼠标移到屏幕最右边就滑出来，像平时一样点人换直播；
@@ -2344,6 +2520,8 @@
     var effectiveGrid = effectiveCount === 4 && (reqGrid === 4 || (!reqGrid && !!savedLayout.grid));
     st.layout = effectiveCount;
     st.grid = effectiveGrid;
+    st.dualMode = loadDualMode();
+    st.dualSplit = loadDualSplit(st.dualMode);
     for (var ci = 0; ci < effectiveCount; ci++) {
       var bootCell = makeCell(ci);
       cells.push(bootCell);
