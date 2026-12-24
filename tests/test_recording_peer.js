@@ -144,3 +144,162 @@ test("冲突操作、旧状态、迟到等待与越权控制", () => {
     assert.throws(() => a.sync.receive("intent", { id: 9, base: 1, change }));
   }
 });
+
+const stream = require("../panel/static/recording_stream.js");
+
+test("首段、非整秒尾段、远跳和缓存淘汰按共同时间轴调度", () => {
+  for (const duration of [30, 30.123456, 90, 180, 299.999999, 300]) {
+    const parts = stream.timeline(duration);
+    assert.deepEqual(parts[0], { lo: 0, hi: 1.6 });
+    assert.equal(parts.at(-1).hi, duration);
+    for (const [i, part] of parts.entries()) {
+      assert.ok(part.hi - part.lo > .39999);
+      if (i) assert.equal(part.lo, parts[i-1].hi);
+    }
+  }
+  const parts = stream.timeline(300);
+  const i = parts.findIndex(p => p.hi > 200);
+  const local = new Set([0, 1]), remote = new Set([0, 1]);
+  assert.equal(stream.nextPart(parts, i, i+4, local, remote), i);
+  assert.equal(stream.nextPart(parts, 0, 1, local, remote), -1);
+  remote.delete(0);
+  assert.equal(stream.nextPart(parts, 0, 1, local, remote), 0);
+  const buffered = { length: 2, start: i => [0, 200][i], end: i => [3, 201][i] };
+  assert.equal(stream.ahead({ buffered }, 4), 0);
+  assert.equal(stream.ahead({ buffered }, 200.25), .75);
+});
+
+function box(type, body = Buffer.alloc(0)) {
+  const bytes = Buffer.alloc(8);
+  bytes.writeUInt32BE(body.length + 8);
+  bytes.write(type, 4);
+  return Buffer.concat([bytes, body]);
+}
+const fragment = Buffer.concat([box("ftyp"), box("moov", Buffer.from("avc1avcC\x01\x64\x00\x2a")),
+  box("moof"), box("mdat", Buffer.alloc(6000))]);
+
+test("实际初始化信息决定 MIME，拒绝异常封装、未授权声音和旧代分段", () => {
+  assert.equal(stream.supports({}, false), false);
+  assert.equal(stream.supports({ MediaSource: { isTypeSupported: () => false } }, true), false);
+  assert.equal(stream.mime(fragment, false), 'video/mp4; codecs="avc1.64002a"');
+  assert.throws(() => stream.mime(fragment, true));
+  const audio = Buffer.concat([box("ftyp"), box("moov", Buffer.from("avc1avcC\x01\x64\x00\x2amp4a")),
+    box("moof"), box("mdat", Buffer.alloc(8))]);
+  assert.equal(stream.mime(audio, true), 'video/mp4; codecs="avc1.64002a, mp4a.40.2"');
+  assert.throws(() => stream.mime(audio, false));
+  for (const bad of [fragment.subarray(0, 40), fragment.subarray(8), Buffer.alloc(12)])
+    assert.throws(() => stream.mime(bad, false));
+  const parts = stream.timeline(30);
+  const m = { ...info, ...parts[0], index: 0, serial: 1, unit, rate: 850 };
+  stream.checkPart(m, parts, 0);
+  assert.throws(() => stream.checkPart(m, parts, 1));
+  for (const bad of [{ index: -1 }, { index: 20 }, { hi: 300 }, { lo: -.1 }, { rate: 0 },
+    { size: 4194304 }, { serial: 1.2 }, { extra: 1 }])
+    assert.throws(() => stream.checkPart({ ...m, ...bad }, parts, 0));
+});
+
+test("两个发送方向独立降档，按已确认的传输耗时保守恢复，受倍速和限速约束", () => {
+  const [a,b] = [stream.quality(), stream.quality()];
+  const ack = (abr, speed) => abr.ack(600000, 4800 / speed, 3.2, 250, 8, 1, false, 0);
+  for (let i = 0; i < 6; i++) { ack(a, 20); ack(b, 3); }
+  assert.equal(a.choose(0, 1), 2400);
+  assert.equal(b.choose(0, 1), 1500);
+  assert.equal(b.choose(2, 1), 850);
+  assert.equal(b.choose(2, 2), 420);
+  ack(a, 1);
+  assert.equal(a.choose(0, 1), 420);
+  ack(a, 20);
+  assert.equal(a.choose(0, 1), 420);
+  for (let i = 0; i < 6; i++) ack(a, 20);
+  assert.equal(a.choose(0, 1), 2400);
+  a.stall();
+  assert.equal(a.choose(0, 1), 1500);
+});
+
+test("限速按字节计费，修改立即唤醒，撤销中止等待，长时间空闲没有积攒额度", async () => {
+  const token = new AbortController();
+  let t = 0;
+  const pace = stream.pacer(() => t);
+  pace.set(1);
+  pace.charge(4096);
+  const pending = pace.wait(token.signal);
+  pace.set(2);
+  await pending;
+  t = 60000;
+  pace.charge(4096);
+  const waiting = pace.wait(token.signal);
+  token.abort();
+  await assert.rejects(waiting);
+});
+
+test("流式首播只需首段，暂停双方媒体后禁止预取，恢复直接定位新段", async t => {
+  const save = { MediaSource: global.MediaSource, document: global.document };
+  t.after(() => Object.assign(global, save));
+  const nodes = new Map(), calls = [], sent = [], messages = [], ticks = [];
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  class Source extends EventTarget {
+    static isTypeSupported() { return true; }
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event("sourceopen")));
+    }
+    addSourceBuffer() {
+      return Object.assign(new EventTarget(), {
+        buffered: { length: 1, start: () => 0, end: () => 300 },
+        appendBuffer() { queueMicrotask(() => this.dispatchEvent(new Event("updateend"))); }
+      });
+    }
+  }
+  global.MediaSource = Source;
+  const node = name => {
+    if (!nodes.has(name)) nodes.set(name, Object.assign(new EventTarget(), { value: "0" }));
+    return nodes.get(name);
+  };
+  global.document = { getElementById: node, querySelectorAll: () => [{ buffered: { length: 0 } }] };
+  t.mock.method(global, "setInterval", fn => { ticks.push(fn); return 1; });
+  t.mock.method(global, "clearInterval", () => {});
+  const parts = stream.timeline(300);
+  let scheduler;
+  const tx = stream.start({ host: true, mine: false, theirs: false, channel: "room", result: { duration: 300 } }, {
+    send: (type, value) => messages.push([type, value]), guard: fn => fn, status() {},
+    load(sources, send, signal, controller) {
+      scheduler = controller;
+      return { loaded: new Promise(() => {}), destroy() {} };
+    },
+    signal: abort.signal, max: () => unit, media: { bufferedAmount: 0, send: data => sent.push(data) },
+    async request(op, data) {
+      calls.push([op, data.index]);
+      if (op === "prepare") return { ...parts[data.index], size: fragment.length, rate: data.rate,
+        hash: createHash("sha256").update(fragment).digest("hex") };
+      return fragment.subarray(data.offset, data.offset + data.length);
+    }
+  });
+  tx.control("want", 0);
+  await ticks[0]();
+  const meta = JSON.parse(sent[0]);
+  assert.equal(meta.index, 0);
+  assert.equal(sent.length, 3);
+  await ticks[0]();
+  assert.equal(sent.length, 3);
+  assert.throws(() => tx.control("ack", { ...meta }));
+  tx.control("ack", { serial: meta.serial, hash: meta.hash, size: meta.size });
+  tx.control("pauseTransfer", true);
+  scheduler.schedule(200, 1, true);
+  tx.control("want", 63);
+  await ticks[0]();
+  assert.equal(sent.length, 3);
+  assert.ok(messages.some(([op, value]) => op === "paused" && value));
+  node("room-pause-transfer").dispatchEvent(new Event("click"));
+  tx.control("paused", true);
+  tx.control("pauseTransfer", false);
+  assert.equal(scheduler.frozen(), true);
+  node("room-pause-transfer").dispatchEvent(new Event("click"));
+  tx.control("paused", false);
+  assert.equal(scheduler.frozen(), false);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  await ticks[0]();
+  assert.deepEqual(calls.filter(([op]) => op === "prepare"), [["prepare",0], ["prepare",63]]);
+  assert.throws(() => tx.control("want", 300));
+  tx.destroy();
+});

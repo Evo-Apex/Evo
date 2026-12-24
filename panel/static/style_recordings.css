@@ -588,6 +588,9 @@
 #room[data-state="ready"] .room-steps { padding: 12px; }
 #room[data-state="ready"] #room-bounds, #room[data-state="ready"] #room-library { display: none; }
 #room-volume { width: 6em; }
+#room #room-transfer[hidden] { display: none; }
+#room-transfer { flex-wrap: wrap; align-items: center; }
+#room-transfer-state { overflow-wrap: anywhere; }
 #room-progress { overflow-wrap: anywhere; }
 #room-review #duo-screens video { margin-top: 6px; max-height: 54vh; }
 #room-review #duo-screens.reversed > :first-child { order: 1; }

@@ -40,12 +40,13 @@
         offset += length;
         return offset === info.size;
       },
-      async finish() {
+      async finish(raw = false) {
         valid(buffer && offset === info.size);
         const bytes = buffer;
         buffer = null;
         const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
         valid(hash === info.hash);
+        if (raw) return { bytes, hash };
         return { blob: new Blob([bytes], { type: "video/mp4" }), hash };
       }
     };
@@ -127,7 +128,7 @@
     }
 
     async function prepare() {
-      status("正在准备录像…");
+      status("当前环境不支持流式播放，正在准备完整选段…");
       let info;
       do {
         info = await request("prepare", {}, signal);
@@ -148,12 +149,25 @@
       await ready();
     }
 
+    let stream, remoteCapability, whole = false, wholeReady = false;
+    const supported = !!window.duoStream?.supports(window, s.mine || s.theirs);
+    function negotiate() {
+      if (!opened || remoteCapability === undefined) return;
+      if (supported && remoteCapability) {
+        stream = window.duoStream.start(s, { media, max, send, request, signal, load, status, guard });
+      } else {
+        whole = true;
+        send("whole", null);
+        if (wholeReady) guard(prepare)();
+      }
+    }
     function open() {
       if (opened || signal.aborted || pc.connectionState !== "connected" ||
           [control, media].some(c => c.readyState !== "open")) return;
       opened = true;
       last = performance.now();
-      guard(prepare)();
+      send("stream", supported);
+      negotiate();
     }
     media.onopen = control.onopen = open;
     media.onclose = control.onclose = media.onerror = control.onerror = lost;
@@ -163,6 +177,8 @@
     };
     let size, received = 0;
     media.onmessage = guard(async ({ data }) => {
+      if (stream) return stream.receive(data);
+      valid(whole);
       if (typeof data === "string") {
         valid(!receiving && data.length < 512);
         receiving = true;
@@ -194,6 +210,18 @@
       last = performance.now();
       if (m.type === "beat" && m.value === null) return;
       if (m.type === "leave" && m.value === null) return stop("队友已退出，复盘已结束。");
+      if (m.type === "stream") {
+        valid(remoteCapability === undefined && typeof m.value === "boolean");
+        remoteCapability = m.value;
+        return negotiate();
+      }
+      if (stream) return stream.control(m.type, m.value);
+      if (m.type === "whole") {
+        valid(remoteCapability !== undefined && !(remoteCapability && supported) && !wholeReady && m.value === null);
+        wholeReady = true;
+        if (whole) guard(prepare)();
+        return;
+      }
       if (m.type === "ready") {
         valid(localHash && m.value === localHash && !verified);
         verified = true;
@@ -230,7 +258,8 @@
       }
       if (now - last > 6000) return lost();
       if ([sentSince, pendingSince].some(t => t && now - t > 30000)) return stop("录像传输停滞，请重新建房。");
-      if (!(localReady && verified) && now - started > 480000) return stop("准备或传输超时，请缩短选段。");
+      if (!stream && !wholeReady && now - started > 30000) return lost();
+      if (!stream && !(localReady && verified) && now - started > 480000) return stop("准备或传输超时，请缩短选段。");
       send("beat", null);
     }, 1000);
     status("正在建立直连…");
@@ -243,6 +272,7 @@
       clearInterval(watchdog);
       clearTimeout(timer);
       gathering?.();
+      stream?.destroy();
       sync?.destroy();
       incoming = mine = other = sync = null;
       control.onmessage = media.onmessage = pc.onicegatheringstatechange = null;
@@ -252,7 +282,7 @@
     } };
   }
 
-  const api = { connect, keys, valid, receiver, transmit, packet };
+  const api = { connect, keys, valid, drain, receiver, transmit, packet };
   if (typeof module !== "undefined") module.exports = api;
   else window.duoPeer = api;
 })();

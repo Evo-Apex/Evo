@@ -13,7 +13,7 @@ import recording_alignment_media as media
 import recording_matching as matching
 from recording_alignment import AlignmentError
 from recording_room import LEASE, Room
-from recording_room_media import Clip
+from recording_room_media import BLOCK, RATES, Clip, segment
 from recording_room_match import extract, require, span
 
 _lock = threading.RLock()
@@ -59,7 +59,9 @@ class Session:
         self.cancel = threading.Event()
         self.last = monotonic()
         self.choices = {}
-        self.clip = None
+        self.clip = self.encoder = self.task = None
+        self.parts = {}
+        self.serial = 0
         self.total = 0
         self.selected = self.thread = self.output = None
 
@@ -73,6 +75,8 @@ class Session:
     def close(self, reason="leave"):
         global _active
         self.cancel.set()
+        self.parts.clear()
+        self.clip = None
         if _active is self:
             _active = None
         self.room.close(reason)
@@ -204,10 +208,72 @@ class Session:
         return result
 
 
+def _part(session, op, form):
+    """一个生产者。代号只用于丢弃迟到的面板请求，授权始终来自当前房间。"""
+    room = session.room
+    serial = form.get("serial", type=int)
+    require(serial is not None and 0 < serial < 2**31)
+    if serial < session.serial:
+        return dict(stale=True)
+    index = form.get("index", type=int)
+    duration = room.result["duration"]
+    lo, hi = segment(index, duration)
+    origin = room.result["a" if room.host else "b"]
+    start, end = round(origin + lo, 6), round(origin + hi, 6)
+    _, src, track = authorize_chunk(session.key, start, end, game=room.mine)
+    require(not room.mine or track is not None)
+    if op == "cancelPart":
+        session.serial = serial + 1
+        if session.clip:
+            session.clip.done.set()
+        session.task = None
+        return dict(cancelled=True)
+    if op == "prepare":
+        rate = form.get("rate", type=int)
+        require(rate in RATES)
+        if serial > session.serial or session.task is None:
+            session.serial = serial
+            session.task = None
+            if session.clip:
+                session.clip.done.set()
+                if session.clip.thread and session.clip.thread.is_alive():
+                    return dict(preparing=True)
+            session.clip = None
+            session.task = (index, rate)
+        require(session.task == (index, rate))
+        if index not in session.parts:
+            if session.clip is None:
+                session.clip = Clip(session.cancel, (rate, not lo, hi == duration), session.encoder)
+                session.clip.deadline = min(room.expires, monotonic() + 30)
+            info = session.clip.prepare(panel._ffmpeg(), src, start, round(hi - lo, 6))
+            if info.get("preparing"):
+                return info
+            authorize_chunk(session.key, start, end, game=room.mine)
+            session.encoder = session.clip.encoder
+            data = session.clip.encoded
+            while sum(len(item[1]) for item in session.parts.values()) + len(data) > 24 * 1024**2:
+                del session.parts[next(iter(session.parts))]
+            session.parts[index] = (dict(info, rate=rate, lo=lo, hi=hi), data)
+        session.parts[index] = session.parts.pop(index)
+        return session.parts[index][0]
+    require(serial == session.serial and session.task and session.task[0] == index and index in session.parts)
+    info, data = session.parts[index]
+    offset, length = form.get("offset", type=int), form.get("length", type=int)
+    require(offset is not None and length is not None and 0 <= offset < info["size"]
+            and 0 < length <= min(BLOCK, info["size"] - offset))
+    block = data[offset:offset + length]
+    authorize_chunk(session.key, start, end, game=room.mine)
+    return block
+
+
 def _media(session, op, form):
     # 时间、声音策略只取服务端的最终决定。字节位置不能映射为更小的原片区间。
     room = session.room
     require(room.state == "ready" and room.local_sdp and room.remote_sdp)
+    if "serial" in form:
+        require(session.serial or session.clip is None)
+        return _part(session, op, form)
+    require(not session.serial and op != "cancelPart")
     start = room.result["a" if room.host else "b"]
     duration = room.result["duration"]
     end = round(start + duration, 6)
@@ -254,7 +320,7 @@ def handle():
                 threading.Thread(target=_active.expire, name="duo-expiry", daemon=True).start()
             elif not _active or key != _active.key:
                 return dict(error="会话已失效，请重新加入。")
-            elif op in ("prepare", "block"):
+            elif op in ("prepare", "block", "cancelPart"):
                 return _media(_active, op, form)
             elif op in ("leave", "reject"):
                 _active.close("reject" if op == "reject" and _active.room.state == "request" else "leave")

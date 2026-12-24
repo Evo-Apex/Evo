@@ -63,7 +63,7 @@
     const ticket = generation;
     const fail = text => { if (generation === ticket) reset(text); };
     peer = window.duoPeer.connect(session, request, status, progress,
-      (...args) => window.loadDuoReview(session, ...args, status, fail), fail);
+      (sources, control, signal, stream) => window.loadDuoReview(session, sources, control, signal, status, fail, stream), fail);
   }
 
   function clearVideo() {
@@ -204,7 +204,7 @@
       if (data.error || data.state === "closed") return reset(data.error || "已退出房间。");
       render(data);
       if (ticket === generation) timer = setTimeout(() => run("poll"),
-        s.busy || (s.state === "ready" && !s.sdp) ? 300 : 1500);
+        s.busy || (s.state === "ready" && !s.sdp) || (s.state === "confirm" && s.mine != null) ? 180 : 1500);
     } catch {
       if (ticket === generation) reset("无法连接本机面板，请重试。");
     } finally {

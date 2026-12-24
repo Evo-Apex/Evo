@@ -361,7 +361,7 @@ class Panel(unittest.TestCase):
         self.assertEqual(self.client.post("/recordings/duo/room").status_code, 403)
         with patch.object(panel, "entries", side_effect=AssertionError):
             page = self.client.get("/recordings/duo?room=guest").text
-            for script in ("recording_room.js", "recording_peer.js", "recording_sync.js", "recording_duo.js"):
+            for script in ("recording_room.js", "recording_peer.js", "recording_stream.js", "recording_sync.js", "recording_duo.js"):
                 self.assertIn(script, page)
 
     def test_expired_and_reopened(self):
@@ -434,6 +434,44 @@ class Panel(unittest.TestCase):
             self.assertIn("error", self.post("block", offset=4, length=4))
         self.assertIsNone(api._active)
         self.assertTrue(clip.cancel.is_set())
+
+    def test_segment_authorization_and_cancel(self):
+        self.ready()
+        self.signal()
+        request = dict(index=2, serial=1, rate=850)
+        with patch.object(api.Clip, "prepare", return_value=dict(preparing=True)) as prep:
+            self.assertTrue(self.post("prepare", **request)["preparing"])
+            _, src, start, duration = prep.call_args.args
+            self.assertEqual((src.game, start, duration), (None, 14.8, 3.2))
+        clip = api._active.clip
+        clip.encoded, clip.encoder = b"part", "h264_amf"
+        clip.info = dict(size=4, hash="a"*64)
+        with patch.object(api, "authorize_chunk", wraps=api.authorize_chunk) as check:
+            self.assertEqual(self.post("prepare", **request)["lo"], 4.8)
+            self.assertEqual(check.call_count, 2)
+            data = dict(token=self.app.config["TOKEN"], op="block", key=self.key, offset=0, length=4, **request)
+            self.assertEqual(self.client.post("/recordings/duo/room", data=data).data, b"part")
+            self.assertEqual(check.call_count, 4)
+            for args, kwargs in check.call_args_list:
+                self.assertEqual((args, kwargs), ((self.key, 14.8, 18), {"game": False}))
+        self.assertTrue(self.post("cancelPart", **request)["cancelled"])
+        self.assertTrue(clip.done.is_set())
+        self.assertTrue(self.post("prepare", **request)["stale"])
+        request["serial"] = 2
+        with patch.object(api.Clip, "prepare", side_effect=AssertionError):
+            self.assertEqual(self.post("prepare", **request)["size"], 4)
+        session = api._active
+        session.room.expires = 0
+        self.assertIn("error", self.post("block", offset=0, length=4, **request))
+        self.assertFalse(session.parts)
+        self.assertTrue(session.cancel.is_set())
+
+    def test_part_outside_consent(self):
+        self.ready()
+        self.signal()
+        with patch.object(api.Clip, "prepare", side_effect=AssertionError) as prep:
+            self.assertIn("error", self.post("prepare", index=29, serial=1, rate=420))
+            prep.assert_not_called()
 
     def test_prepare_requires_connection_setup(self):
         self.ready()

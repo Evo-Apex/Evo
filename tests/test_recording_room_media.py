@@ -113,6 +113,62 @@ class Transfer(unittest.TestCase):
             self.assertGreaterEqual(len(result.stdout), 899 * 64)
             self.assertLess(max(result.stdout), 15)
 
+    def test_segment_grid(self):
+        for duration in (30, 30.001, 31.999999, 90, 180, 299.987654, 300):
+            start, index = 0, 0
+            while start < duration:
+                lo, hi = media.segment(index, duration)
+                self.assertEqual(lo, start)
+                self.assertLessEqual(hi, duration)
+                self.assertGreaterEqual(hi - lo, .399999)
+                if hi < duration:
+                    self.assertAlmostEqual((hi-lo)*30, 96 if index else 48)
+                    self.assertAlmostEqual((hi-lo)*48000/1024, 150 if index else 75)
+                start, index = hi, index + 1
+            self.assertRaises(AlignmentError, media.segment, index, duration)
+        for index in (-1, True, 1.2, None, 95):
+            self.assertRaises(AlignmentError, media.segment, index, 300)
+
+    def test_fragments(self):
+        exe = recorder.find_ffmpeg()
+        if not exe or b"libx264" not in subprocess.check_output([exe, "-hide_banner", "-encoders"], timeout=10):
+            self.skipTest("合成分段需带 libx264 的完整 FFmpeg")
+        path = make_recording(_TEMP.resolve(), NOW, "fragment", 33)
+        subprocess.run([exe, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=blue:s=320x180:r=24:d=33", "-f", "lavfi", "-i", "anullsrc=r=48000:d=33",
+                        "-c:v", "libx264", "-c:a", "aac", path], check=True, timeout=30)
+        for index, track in ((0, 0), (1, 0), (9, 0), (1, None)):
+            lo, hi = media.segment(index, 30.543211)
+            src = replace(source(path), game=track)
+            part = (media.RATES[index % 4], not lo, hi == 30.543211)
+            clip = media.Clip(threading.Event(), part)
+            start = round(.750001 + lo, 6)
+            args = media.command(exe, src, start, hi-lo, "libx264", path, part)
+            if track is not None:
+                audio = args[args.index("-af")+1]
+                left = round((start-int(start))*1e6)
+                right = left + round((hi-lo)*1e6)
+                self.assertIn(f"start={left+1000*part[1]}us:end={right-1000*part[2]}us", audio)
+            with patch.object(media, "ENCODERS", ("libx264",)):
+                clip.prepare(exe, src, start, hi-lo)
+                clip.thread.join(10)
+            self.assertFalse(clip.thread.is_alive())
+            self.assertTrue(clip.info, clip.error)
+            self.assertEqual(hashlib.sha256(clip.encoded).hexdigest(), clip.info["hash"])
+            self.assertLess(clip.encoded.index(b"moov"), clip.encoded.index(b"moof"))
+            out = _TEMP / "single.mp4"
+            out.write_bytes(clip.encoded)
+            result = subprocess.run([exe, "-v", "error", "-xerror", "-i", out, "-vf", "scale=8:8",
+                                     "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+                                    capture_output=True, check=True, timeout=20)
+            self.assertAlmostEqual(len(result.stdout) / 192 / 30, hi-lo, delta=.05)
+            self.assertGreater(min(result.stdout[2::3]), 220)
+            self.assertEqual(b"mp4a" in clip.encoded, track is not None)
+            if track is not None:
+                pcm = subprocess.check_output([exe, "-v", "error", "-i", out, "-vn", "-ac", "1",
+                                               "-f", "s16le", "pipe:1"], timeout=20)
+                self.assertAlmostEqual(len(pcm)/96000, hi-lo, delta=.024)
+
     def test_peer_js(self):
         """test_recording_peer.js 直接测试 recording_peer.js 和 recording_sync.js。"""
         if not shutil.which("node"):

@@ -5,13 +5,14 @@
   const rates = [.5, 1, 1.5, 2];
   const clock = () => performance.now();
 
-  function controller(host, duration, player, views, send, show, fail) {
+  function controller(host, duration, player, views, send, show, fail, stream) {
     const position = pos => Number.isFinite(pos) && pos >= 0 && pos <= duration;
     const sequence = n => Number.isSafeInteger(n) && n > 0;
     const intent = change => keys(change, ["pos"]) && position(change.pos) ||
       keys(change, ["playing"]) && typeof change.playing === "boolean" ||
       keys(change, ["rate"]) && rates.includes(change.rate);
-    const decoded = () => views.every(v => !v.seeking && (v.readyState >= 3 || v.ended));
+    const decoded = () => views.every(v => !v.seeking && (v.readyState >= 3 || v.ended)) &&
+      (!stream || stream.lead() >= Math.min(duration - current() - .075, (state.hold ? .6 : .1) * state.rate));
     let state = { rev: 0, pos: 0, rate: 1, playing: false, hold: false };
     let active = false, local = false, peer = false, stalled = 0, since = 0;
     let remoteId = 0, serial = 0, lastBeat = 0, delay = 0, probe = 0, lastProbe = -Infinity;
@@ -23,6 +24,7 @@
       since = clock();
       stalled = 0;
       local = peer = false;
+      stream?.schedule(next.pos, next.rate, true, next.hold);
       player.command({ ...state, playing: state.playing && !state.hold });
       show(state);
       if (host) send("state", state);
@@ -92,8 +94,12 @@
         lastProbe = probe = now;
         send("ping", probe);
       }
+      if (stream) {
+        stream.schedule(state.hold || !state.playing ? state.pos : current(), state.rate, false);
+        if (stream.frozen()) since = now;
+      }
       if (state.hold) {
-        if (now - since > 15000) return fail("双方等待解码超时，请重新建房。");
+        if (now - since > (stream ? 45000 : 15000)) return fail("双方等待解码超时，请重新建房。");
         if (!local && decoded()) {
           local = true;
           if (!host) send("decoded", state.rev);
@@ -102,7 +108,7 @@
         return;
       }
       if (!state.playing) return;
-      if (views.some(v => v.ended) || current() >= duration) {
+      if (views.some(v => v.ended) || current() >= duration - (stream ? .04 : 0)) {
         if (host) publish({ pos: duration });
         return;
       }
@@ -125,7 +131,7 @@
     return { start() { active = true; if (host) publish({ pos: 0 }); }, command, receive, tick };
   }
 
-  function load(s, blobs, send, signal, status, fail) {
+  function load(s, blobs, send, signal, status, fail, stream) {
     const el = id => document.getElementById("room-" + id);
     const duo = id => document.getElementById("duo-" + id);
     const views = [...duo("screens").querySelectorAll("video")];
@@ -146,7 +152,7 @@
       rate.value = state.rate;
       status(state.hold ? "正在等待双方缓冲…" : playing ? "同步复盘中" :
         state.pos === duration ? "播放结束，可重新播放" : "双方已准备播放");
-    }, fail);
+    }, fail, stream);
 
     seek.max = duration;
     listen.value = "mute";
@@ -174,11 +180,15 @@
     });
     on(seek, "pointercancel", () => { dragging = false; });
     el("review").hidden = false;
-    const timeout = setTimeout(() => fail("载入复盘视频超时。"), 20000);
+    const timeout = stream ? null : setTimeout(() => fail("载入复盘视频超时。"), 20000);
     const loaded = Promise.all(views.map((v, i) => new Promise(resolve => {
       on(v, "error", () => fail("无法播放视频，请检查 H.264 解码支持。"));
+      let initialized = false;
       on(v, "canplay", () => {
+        if (initialized) return;
+        if (stream && v.readyState < 3) return;
         if (!(Math.abs(v.duration - duration) < .081 && v.videoWidth > 0)) return fail("复盘视频时长或画面异常。");
+        initialized = true;
         resolve();
       });
       v.src = urls[i];

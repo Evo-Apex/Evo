@@ -40,6 +40,17 @@
       </div>
     </div>
   </div>
+  <div class="duo-row" id="room-transfer" hidden>
+    <label>上传上限
+      <select id="room-cap">
+        <option value="auto">自动</option>
+        {% for cap in [1, 2, 3, 4, 8, 16, 20] %}<option value="{{ cap }}">{{ cap }} Mbps</option>{% endfor %}
+        <option value="0">不限速</option>
+      </select>
+    </label>
+    <button type="button" class="btn" id="room-pause-transfer">暂停传输</button>
+    <span class="note num" id="room-transfer-state"></span>
+  </div>
   <p id="room-progress" class="num" hidden></p>
   <div id="room-review" hidden>
     <div class="duo-pair" id="duo-screens">
@@ -73,5 +84,6 @@
 </section>
 <script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
 <script src="{{ url_for('static', filename='recording_peer.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_stream.js', v=asset_tag) }}"></script>
 <script src="{{ url_for('static', filename='recording_sync.js', v=asset_tag) }}"></script>
 <script src="{{ url_for('static', filename='recording_room.js', v=asset_tag) }}"></script>
