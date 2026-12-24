@@ -983,13 +983,18 @@
       packet.set(body, 12);  // 最后一个字节是 0
       return packet;
     }
+    var chatDecoder = null;
+    function decodeUtf8(bytes) {
+      if (!chatDecoder) chatDecoder = new TextDecoder();
+      return chatDecoder.decode(bytes);
+    }
     function douyuValue(text) { return text.replace(/@S/g, "/").replace(/@A/g, "@"); }
     function douyuRead(cell, buffer) {  // 一帧里可能有几个包
-      var view = new DataView(buffer), bytes = new Uint8Array(buffer), offset = 0, decoder = new TextDecoder();
+      var view = new DataView(buffer), bytes = new Uint8Array(buffer), offset = 0;
       while (offset + 12 <= bytes.length) {
         var length = view.getUint32(offset, true);
         if (length < 9 || offset + 4 + length > bytes.length) break;
-        var text = decoder.decode(bytes.subarray(offset + 12, offset + 4 + length - 1));
+        var text = decodeUtf8(bytes.subarray(offset + 12, offset + 4 + length - 1));
         offset += 4 + length;
         if (text.indexOf("type@=chatmsg/") !== 0) continue;
         var fields = {};
@@ -1013,7 +1018,7 @@
       return packet;
     }
     function biliRead(cell, chat, bytes, depth) {
-      var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset = 0, decoder = new TextDecoder();
+      var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), offset = 0;
       while (offset + 16 <= bytes.length) {
         var length = view.getUint32(offset), head = view.getUint16(offset + 4), version = view.getUint16(offset + 6), op = view.getUint32(offset + 8);
         if (length < head || head < 16 || offset + length > bytes.length) break;
@@ -1028,7 +1033,7 @@
           })(body.slice());
         } else if (version === 0 || version === 1) {
           try {
-            var note = JSON.parse(decoder.decode(body));
+            var note = JSON.parse(decodeUtf8(body));
             if (typeof note.cmd === "string" && note.cmd.indexOf("DANMU_MSG") === 0 && Array.isArray(note.info)) {
               var color = Array.isArray(note.info[0]) ? note.info[0][3] : 0;
               shoot(cell, String(note.info[1] || ""), color > 0 && color !== 16777215 ? "#" + ("000000" + Number(color).toString(16)).slice(-6) : "");
