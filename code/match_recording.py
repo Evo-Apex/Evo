@@ -1184,7 +1184,16 @@ class MatchRecorder:
                 rec.abort()
                 return
             try:
-                _start_recording(rec, self.find_pid(), cancel)
+                target_pid = None
+                try:
+                    import observer_testlab
+                except ImportError:
+                    observer_testlab = None
+                if observer_testlab is not None:
+                    target = observer_testlab.get_active_test_target(data_dir=self.data_dir, settings=settings)
+                    if target is not None:
+                        target_pid = target["pid"]
+                _start_recording(rec, target_pid if target_pid is not None else self.find_pid(), cancel)
             except recorder.RecordingUnavailable as e:
                 with self._lock:
                     cancelled = job["cancelled"] or cancel.is_set()

@@ -22,6 +22,7 @@ from paths import CONFIG_DIR
 
 CONFIG_NAME = "observer.json"
 RUNTIME_STATUS_FILENAME = "observer_runtime.json"
+RUNTIME_STATUS_THROTTLE_SECONDS = 2.0
 DEFAULT_BASE_RESOLUTION = (1920, 1080)
 DEFAULT_DEBUG_KEYWORDS = ("NAME", "POS", "ANG", "VEL")
 DEFAULT_PREFIX_PATTERN = r"^NAME\s*[:：;.,|\s]*"
@@ -683,6 +684,8 @@ class ObserverSession:
         self.started_iso: str | None = None
         self._ocr_lock = threading.Lock()
         self._status_error_logged = False
+        self._last_status_key: tuple[bool, str, str | None] | None = None
+        self._last_status_write_at: float | None = None
 
     @property
     def is_active(self) -> bool:
@@ -702,21 +705,35 @@ class ObserverSession:
 
         return _locked
 
-    def _sync_runtime_status(self, tick: float, *, active: bool | None = None) -> None:
+    def _sync_runtime_status(self, tick: float, *, active: bool | None = None, force: bool = False) -> bool:
         is_act = self.sm.is_recording if active is None else bool(active)
+        state = self.sm.state
+        current_player = self.worker.current_player() if (is_act and self.worker is not None) else None
+        status_key = (is_act, state, current_player)
+        ts = float(tick)
+        if (
+            not force
+            and self._last_status_key == status_key
+            and self._last_status_write_at is not None
+            and (ts - self._last_status_write_at) < RUNTIME_STATUS_THROTTLE_SECONDS
+        ):
+            return False
         payload = {
             "active": is_act,
-            "state": self.sm.state,
+            "state": state,
             "started_at": self.started_iso if is_act else None,
-            "current_player": self.worker.current_player() if (is_act and self.worker is not None) else None,
-            "debounce_remaining": self.debounce_remaining(tick) if is_act else 0.0,
+            "current_player": current_player,
+            "debounce_remaining": self.debounce_remaining(ts) if is_act else 0.0,
         }
+        self._last_status_key = status_key
+        self._last_status_write_at = ts
         try:
             write_observer_runtime_status(self.data_dir, payload)
         except OSError as err:
             if not self._status_error_logged:
                 self._status_error_logged = True
                 self.log(f"赛事 OB：写入运行态状态文件失败（{err}），不影响录制")
+        return True
 
     def _finish_session(self, recording, tick: float, end_reason: str | None) -> None:
         worker, self.worker = self.worker, None
@@ -726,7 +743,7 @@ class ObserverSession:
         self.started_iso = None
         if recording is not None and getattr(recording, "observer_active", False):
             recording.finish_observer(camera_views=camera_views, end_reason=end_reason)
-        self._sync_runtime_status(tick, active=False)
+        self._sync_runtime_status(tick, active=False, force=True)
 
     def on_foreground_lost(self, tick: float, recording) -> ObserverAction:
         """切屏失焦无帧推进防抖 ≤30s 维持不断录并刷新防抖剩余秒数 >30s 收尾"""
@@ -852,6 +869,8 @@ class ObserverSession:
         camera_views = worker.close(end_t=elapsed, timeout=5.0) if worker is not None else []
         self.started_at = None
         self.started_iso = None
+        self._last_status_key = None
+        self._last_status_write_at = None
         if recording is not None and getattr(recording, "observer_active", False):
             recording.finish_observer(camera_views=camera_views, end_reason=act.reason or reason)
         write_observer_runtime_status(self.data_dir, None)
