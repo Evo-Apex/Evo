@@ -14,7 +14,7 @@ from threading import Event
 import layout
 import recorder
 import recording_waveform
-from recording_alignment import FPS, MATCH, RULES, AlignmentError, compare, energy, events, sound_offset
+from recording_alignment import FPS, MATCH, RULES, AlignmentError, EvidenceError, compare, energy, events, sound_offset
 
 
 @dataclass(frozen=True)
@@ -36,10 +36,16 @@ def revision(path):
     return stamp(path), stamp(path.with_suffix(".json"))
 
 
+class CoverageError(AlignmentError):
+    """候选无法覆盖至少 30 秒。"""
+
+
 def source(path, meta, stamp):
     duration = recorder.mp4_duration(path)
-    if not duration or not isfinite(duration) or duration < 30:
-        raise AlignmentError("无法读取完整的录像时长，或录像不足 30 秒。")
+    if duration and isfinite(duration) and duration < 30:
+        raise CoverageError("录像不足 30 秒。")
+    if not duration or not isfinite(duration):
+        raise AlignmentError("无法读取完整的录像时长。")
     try:
         started = datetime.fromisoformat(meta["started"]).timestamp()
         first = float(meta.get("first_frame", 0))
@@ -60,7 +66,7 @@ def windows(a, b, start, length):
     rough = round(b.start - a.start, 6)
     lo, hi = max(start, rough), min(start + length, rough + b.duration)
     if hi - lo < 30 - MATCH["radius"] - 1e-9:
-        raise AlignmentError("根据开录时间，共同录像不足 30 秒，请检查选段或手动调整。")
+        raise CoverageError("根据开录时间，共同录像不足 30 秒，请检查选段或手动调整。")
     if hi - lo <= 60:
         return [(lo, max(0, lo - rough), hi - lo)]
     return [(t, max(0, t - rough), 30) for t in (lo, hi - 30)]
@@ -101,6 +107,23 @@ class Analysis:
         self.ffmpeg = ffmpeg
         self.cancel = cancel
         self.deadline = time.monotonic() + timeout
+        self.reference = None
+        self.features = {}
+
+    def _extract(self, fn, src, *args):
+        # 只在同一次搜索复用 A 的同版本、同原片窗口。两路中只有 A 写入。
+        if src != self.reference:
+            return fn(src, *args)
+        self.check()
+        if revision(src.path) != src.revision:
+            raise AlignmentError("录像已变化，请重新选择。")
+        key = (src, fn.__name__, *args)
+        if key not in self.features:
+            value = fn(src, *args)
+            if value is not None and len(self.features) < 12:
+                self.features[key] = value
+            return value
+        return self.features[key]
 
     def check(self):
         if self.cancel.is_set():
@@ -170,9 +193,9 @@ class Analysis:
         segments = windows(a, b, start, length)
         with ThreadPoolExecutor(max_workers=2) as pool:
             def pair(fn, args, times, seconds):
-                return tuple(pool.map(fn, (a, b), args, times, (seconds, seconds)))
+                return tuple(pool.map(self._extract, (fn, fn), (a, b), args, times, (seconds, seconds)))
 
-            sizes, tracks = zip(*pool.map(self._run, (a, b)))
+            sizes, tracks = zip(*pool.map(self._extract, (self._run, self._run), (a, b)))
             sounds = []
             for x, y, seconds in segments:
                 sound = None
@@ -199,10 +222,10 @@ class Analysis:
                 methods.append(method)
             self.check()
         if max(offsets) - min(offsets) > MATCH["drift"] + 1e-6:
-            raise AlignmentError("选段首尾偏移冲突，请检查录像是否中断。")
+            raise EvidenceError("选段首尾偏移冲突，请检查录像是否中断。")
         if any(revision(src.path) != src.revision for src in (a, b)):
             raise AlignmentError("录像已变化，请重新选择。")
         offset = round(median(offsets), 6)
         if min(start + length, offset + b.duration) - max(start, offset) < 30 - 1e-9:
-            raise AlignmentError("对齐后共同录像不足 30 秒，请重新选段。")
+            raise CoverageError("对齐后共同录像不足 30 秒，请重新选段。")
         return {"offset": offset, "method": "画面" if "画面" in methods else methods[0]}

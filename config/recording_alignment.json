@@ -31,6 +31,7 @@
     "gain": 1100, "correlation": 0.45, "margin": 0.06, "separation": 0.24,
     "guard": 0.3, "drift": 0.04, "early_peak": 0.85, "early_part": 0.70, "early_drift": 0.012
   },
+  "search": {"limit": 8, "seconds": 60},
   "match": {
     "radius": 2, "bits": 16, "span": 3, "ticks": 4, "spread": 0.065,
     "core": 0.026, "outlier": 0.042, "limit": 0.084, "drift": 0.04,

@@ -22,6 +22,10 @@ class AlignmentError(Exception):
     """只携带可直接显示的失败原因，不带路径或解码日志。"""
 
 
+class EvidenceError(AlignmentError):
+    """已完成核对，但证据不足或冲突。"""
+
+
 class Event(NamedTuple):
     kind: str
     time: float
@@ -196,7 +200,7 @@ def _pairs(left, right, early):
     second = Counter(b for _, b in hits)
     unique = [(a, a.time - b.time) for a, b in hits if first[a] == second[b] == 1]
     if early and len(unique) != len(hits):
-        raise AlignmentError("局部画面事件重复。")
+        raise EvidenceError("局部画面事件重复。")
     return unique
 
 
@@ -210,7 +214,7 @@ def compare(left, right, sound=None, *, early=False):
                    (a.kind != b.kind or (a.bits ^ b.bits).bit_count() > MATCH["bits"])
                    for a in anchors for b in anchors)
     if not (separate or clock):
-        raise AlignmentError("共同画面事件不足，请换一段或手动调整。")
+        raise EvidenceError("共同画面事件不足，请换一段或手动调整。")
     shifts = [d for _, d in pairs]
     offset = float(median(shifts))
     errors = [abs(d - offset) for d in shifts]
@@ -219,15 +223,15 @@ def compare(left, right, sound=None, *, early=False):
         if (len(core) < 3 or core[-1].time - core[0].time < MATCH["span"]
                 or not any(e.kind not in CLOCK for e in core) or max(errors) > MATCH["limit"]
                 or sum(err > MATCH["outlier"] for err in errors) > 1):
-            raise AlignmentError("画面事件的时间偏移冲突，请检查是否同局或有断录。")
+            raise EvidenceError("画面事件的时间偏移冲突，请检查是否同局或有断录。")
     gap = abs(offset - sound.offset) if sound else float("inf")
     if early and (not sound or not sound.strong or not anchors or len({e.kind for e, _ in pairs}) < 2
                   or gap > MATCH["early_gap"] or max(abs(d - sound.offset) for d in shifts) > MATCH["drift"]):
-        raise AlignmentError("局部证据不足。")
+        raise EvidenceError("局部证据不足。")
     if not anchors:
         if not sound or not sound.strong:
-            raise AlignmentError("只有重复倒计时，缺少独立事件或稳定的游戏声。")
+            raise EvidenceError("只有重复倒计时，缺少独立事件或稳定的游戏声。")
         if gap > MATCH["audio_gap"]:
-            raise AlignmentError("游戏声与倒计时冲突，请手动调整。")
+            raise EvidenceError("游戏声与倒计时冲突，请手动调整。")
     # 声音可以有延迟，不用声音修正可靠画面。
     return offset, "画面与游戏声" if gap <= MATCH["audio_gap"] else "画面"

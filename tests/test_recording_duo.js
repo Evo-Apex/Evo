@@ -94,7 +94,7 @@ test("同步定位、漂移校正、共同等待、等待时暂停、片尾与�
 });
 
 // 在隔离的页面里驱动真实事件处理器，故意让旧请求最后返回。
-test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async () => {
+function setupPage() {
   const vm = require("node:vm");
   const fs = require("node:fs");
   const nodes = {}, requests = [];
@@ -104,21 +104,28 @@ test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async
     v.removeAttribute = v.load = () => {};
   }
   const get = id => nodes[id] ??= {
+    children: [], append(child) { this.children.push(child); },
     dataset: {}, selectedOptions: [{ dataset: { id } }],
     get valueAsNumber() { return Number(this.value); },
     querySelectorAll: selector => selector === "video" ? media : [step]
   };
   const step = { dataset: { duoStep: "0.1" } };
-  const document = Object.assign(new EventTarget(), { getElementById: id => get(id.slice(4)) });
+  const document = Object.assign(new EventTarget(), { createElement: () => ({}), getElementById: id => get(id.slice(4)) });
   const window = Object.assign(new EventTarget(), { __evoPageCleanup: [] });
   vm.runInNewContext(fs.readFileSync(require.resolve("../panel/static/recording_duo.js"), "utf8"), {
     document, window, AbortController, AbortSignal, URLSearchParams, setTimeout, clearTimeout,
-    cancelAnimationFrame() {}, fetch: () => new Promise(resolve => requests.push(resolve))
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
+    fetch: (url, options) => new Promise(resolve => requests.push({ resolve, body: options.body }))
   });
   const reply = async data => {
-    requests.shift()({ ok: true, json: async () => data });
+    requests.shift().resolve({ ok: true, json: async () => data });
     await new Promise(resolve => setImmediate(resolve));
   };
+  return { get, media, reply, requests, step, window };
+}
+
+test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async () => {
+  const { get, media, reply, step, window } = setupPage();
   get("a").value = "A";
   get("b").value = "B";
   get("b").onchange();
@@ -152,4 +159,78 @@ test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async
   await reply({ offset: 1 });
   assert.equal(get("offset").value, 0);
   window.__evoPageCleanup[0]();
+});
+
+test("只选 A 即可查找，保留选段和原片偏移，失败后可手动播放", async () => {
+  const { get, media, requests, reply, window } = setupPage();
+  const load = () => media[0].dispatchEvent(new Event("loadedmetadata"));
+  const item = { id: "b", version: "vb", offset: -7.412345, method: "画面", a: 12, duration: 90 };
+  const found = { state: "unique", version: "va", matches: [item] };
+  get("b").options = [{ value: "B", dataset: { id: "b" } }];
+  get("a").value = "A";
+  get("a").onchange();
+  load();
+  assert.equal(get("controls").hidden, false);
+  assert.equal(get("transport").hidden, true);
+  get("start").value = 12;
+  get("start").oninput();
+  get("length").value = 90;
+  get("length").oninput();
+  for (const action of ["start", "length", "match"]) {
+    get("match").onclick();
+    assert.equal(requests[0].body.has("b"), false);
+    if (action === "match") get("match").onclick();
+    else get(action).oninput();
+    await reply(found);
+    assert.ok(!get("b").value);
+  }
+  get("match").onclick();
+  await reply(found);
+  load();
+  assert.equal(get("b").value, "B");
+  assert.equal(media[1].src, "B&version=vb");
+  assert.deepEqual([+get("start").value, +get("length").value, +get("offset").value], [12, 90, -7.412345]);
+  assert.ok(Math.abs(media[1].currentTime - 19.412345) < 1e-6);
+  assert.equal(requests.length, 0);
+  get("match").onclick();
+  await reply({ state: "unconfirmed", matches: [] });
+  get("play").onclick();
+  assert.ok(!media[0].paused && !media[1].paused);
+  get("play").onclick();
+  get("align").onclick();
+  await reply({ offset: 1.2, method: "画面" });
+  assert.equal(get("offset").value, 1.2);
+  window.__evoPageCleanup[0]();
+});
+
+test("多个或尚未查完的候选由用户选择，旧回复不能覆盖新的录像", async () => {
+  const { get, media, reply, window } = setupPage();
+  const load = () => media[0].dispatchEvent(new Event("loadedmetadata"));
+  get("a").value = "A";
+  get("a").onchange();
+  load();
+  get("b").options = ["B", "C"].map(id => ({ value: id, dataset: { id } }));
+  const hits = ["B", "C"].map((id, i) => ({ id, offset: i + 1, version: id, a: 3, duration: 55 }));
+  get("match").onclick();
+  await reply({ state: "partial", matches: hits.slice(0, 1), total: 2, checked: 1 });
+  assert.ok(!get("b").value && get("result").textContent.includes("未完成"));
+  get("match").onclick();
+  await reply({ state: "multiple", matches: hits, version: "va" });
+  assert.ok(!get("b").value);
+  get("matches").children.at(-1).onclick();
+  load();
+  assert.equal(get("b").value, "C");
+  assert.equal(get("offset").value, 2);
+  for (const side of ["a", "b"]) {
+    get("match").onclick();
+    get(side).value = "new-" + side;
+    get(side).onchange();
+    load();
+    await reply({ state: "unique", matches: hits.slice(0, 1) });
+    assert.notEqual(get("b").value, "B");
+  }
+  get("match").onclick();
+  window.__evoPageCleanup[0]();
+  await reply({ state: "unique", matches: hits.slice(0, 1) });
+  assert.equal(get("controls").hidden, true);
 });
