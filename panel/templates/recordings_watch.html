@@ -293,19 +293,8 @@
         try { navigator.sendBeacon(box.dataset.waveformCancelUrl, body); } catch (e) {}
       }
     }
-    window.addEventListener("pagehide", cancelWaveform);
-    window.addEventListener("pageshow", function (e) { if (e.persisted) ensureWaveform(); });
-    if (typeof ResizeObserver === "function") {
-      new ResizeObserver(scheduleWaveformPaint).observe(box);
-    } else {
-      window.addEventListener("resize", scheduleWaveformPaint);
-    }
-    if (typeof MutationObserver === "function") {
-      new MutationObserver(scheduleWaveformPaint).observe(document.documentElement, {
-        attributes: true, attributeFilter: ["data-theme"]
-      });
-    }
-
+    var trackWidth = track.clientWidth, lastNow = now ? now.textContent : "";
+    var resizeObserver = null, themeObserver = null;
     function clock(s) {
       s = Math.max(0, Math.floor(s));
       var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
@@ -316,16 +305,52 @@
       video.currentTime = Math.max(0, Math.min(t, length() - 0.1));
       if (play) video.play().catch(function () {});
     }
-    // 播放的位置：已放过的一段（scaleX，不改宽度，不重新排版）和竖线；拖的时候画手指着的位置，不画播放器的
+    // 播放的位置：已放过的一段（scaleX）和竖线（translate3d，避免触发重排）；拖的时候画手指着的位置，不画播放器的
     var drag = null, scrubWant = null, onPaint = null;
     function paintAt(t) {
       var f = length() ? Math.max(0, Math.min(1, t / length())) : 0;
+      if (trackWidth <= 0) trackWidth = track.clientWidth;
+      var w = trackWidth;
       played.style.transform = "scaleX(" + f + ")";
-      head.style.left = (f * 100) + "%";
-      now.textContent = clock(t);
+      head.style.transform = "translate3d(" + (f * w) + "px, 0, 0)";
+      var label = clock(t);
+      if (label !== lastNow) { lastNow = label; now.textContent = label; }
       if (onPaint) onPaint(t);
     }
     function paint() { paintAt(scrubWant !== null ? scrubWant : video.currentTime); }
+    function onTrackResize() {
+      if (track.clientWidth > 0) trackWidth = track.clientWidth;
+      paint();
+      scheduleWaveformPaint();
+    }
+    function attachObservers() {
+      if (typeof ResizeObserver === "function") {
+        if (!resizeObserver) {
+          resizeObserver = new ResizeObserver(onTrackResize);
+          resizeObserver.observe(box);
+          resizeObserver.observe(track);
+        }
+      } else {
+        window.addEventListener("resize", onTrackResize);
+      }
+      if (typeof MutationObserver === "function" && !themeObserver) {
+        themeObserver = new MutationObserver(scheduleWaveformPaint);
+        themeObserver.observe(document.documentElement, {
+          attributes: true, attributeFilter: ["data-theme"]
+        });
+      }
+    }
+    function detachObservers() {
+      if (wf.raf) { cancelAnimationFrame(wf.raf); wf.raf = 0; }
+      if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+      else window.removeEventListener("resize", onTrackResize);
+      if (themeObserver) { themeObserver.disconnect(); themeObserver = null; }
+    }
+    window.addEventListener("pagehide", function () { cancelWaveform(); detachObservers(); });
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) { attachObservers(); onTrackResize(); ensureWaveform(); }
+    });
+    attachObservers();
     function scrubVideo(t) {
       var clamped = Math.max(0, Math.min(t, Math.max(0, length() - 0.05)));
       scrubWant = clamped;
@@ -344,6 +369,7 @@
       paint();
     });
     video.addEventListener("loadedmetadata", function () {
+      trackWidth = track.clientWidth;
       if (box.dataset.start) jump(parseFloat(box.dataset.start), false);
       paint();
       scheduleWaveformPaint();

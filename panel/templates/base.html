@@ -332,9 +332,22 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && !panel.hidden) { setOpen(false); btn.focus(); }
     });
-    var busy = false;
+    var busy = false, lastPoll = 0;
+    function isWatchPage() {
+      return location.pathname.indexOf("/recordings/watch") === 0 || /(^|\/)watch(\/|$)/.test(location.pathname);
+    }
+    function videoPlaying() {
+      var list = document.querySelectorAll("video");
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].paused && !list[i].ended) return true;
+      }
+      return false;
+    }
     function update() {
-      if (busy || document.visibilityState !== "visible") return;
+      if (busy || document.visibilityState !== "visible" || videoPlaying()) return;
+      var now = Date.now();
+      if (isWatchPage() && lastPoll && now - lastPoll < 10000) return;
+      lastPoll = now;
       busy = true;
       fetch("{{ url_for('usage_now') }}")
         .then(function (r) { return r.json(); })
