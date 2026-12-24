@@ -1,4 +1,4 @@
-"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗、自动校准退化、OCR/SQLite 容错与小窗容忍。"""
+"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗、自动校准退化、OCR/SQLite 容错、小窗容忍、连续仅经验值页去重与击杀缓存上限。"""
 
 import ctypes
 import queue
@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -19,6 +19,7 @@ import capture
 import evo_app
 import game_window
 import live_collect
+import match_recording
 import modes
 import ocr
 import post_match
@@ -62,6 +63,20 @@ class _FakeProc:
     def kill(self):
         self.killed = True
         self.alive = False
+
+
+def _xp_reading(rp_delta, placement, kills=1, assists=0, tier="白银", division="II", progress=200):
+    return {
+        "rp_delta": rp_delta,
+        "rp_shown": rp_delta,
+        "placement": placement,
+        "kills": kills,
+        "assists": assists,
+        "rank_tier": tier,
+        "rank_division": division,
+        "rank_progress": progress,
+        "raw": {},
+    }
 
 
 def _make_profile(profile_id, page_type, fields, *, resolution=(2560, 1440), language="zh-CN",
@@ -721,6 +736,95 @@ class LongSessionReliabilityTests(unittest.TestCase):
             desc = gate.pause_description()
         self.assertEqual(desc, "前台 chrome.exe，占比 100%×100%")
 
+    # ---------- 6. 连续局仅经验值页不丢 ----------
+
+    def test_consecutive_xp_only_and_reopen_dedup(self):
+        conn = storage.connect(self.tmp / "pm.db")
+        self.addCleanup(conn.close)
+        logs = []
+        pm = post_match.PostMatch(conn, log=logs.append)
+        t0 = datetime(2026, 12, 20, 18, 0, 0)
+
+        # Match 1: 总结页 + 经验值页 (xp_done=True)
+        mid1 = storage.insert_match(conn, {"ended_at": f"{t0:%Y-%m-%d %H:%M:%S}", "placement": 5})
+        pm.on_summary_saved(mid1, {"placement": 5, "kda": (2, 1, 2), "damage": 600}, t0)
+        pm.on_xp(_xp_reading(40, 5, kills=2, assists=1, progress=200), [], self.tmp / "x1.png", t0 + timedelta(seconds=5))
+        self.assertTrue(pm.xp_done)
+
+        # Match 2: 75 秒后快速热坠仅经验值页（不同 RP/名次）-> 应先收尾 Match 1 并记录 Match 2
+        t2 = t0 + timedelta(seconds=80)
+        pm.on_xp(_xp_reading(-35, 18, kills=0, assists=0, progress=165), [], self.tmp / "x2.png", t2)
+        self.assertIsNone(pm.match_id)
+
+        # Match 3: 再过 150 秒又一局仅经验值页 -> 应保存 Match 2 并记录 Match 3
+        t3 = t2 + timedelta(seconds=150)
+        pm.on_xp(_xp_reading(90, 2, kills=4, assists=2, progress=255), [], self.tmp / "x3.png", t3)
+        pm.finish()
+
+        # 超过 120s 重开同一张 Match 3 经验值页 -> 仍然去重不新增第 4 局
+        t3_reopen = t3 + timedelta(seconds=150)
+        pm.on_xp(_xp_reading(90, 2, kills=4, assists=2, progress=255), [], self.tmp / "x3r.png", t3_reopen)
+        pm.finish()
+
+        rows = conn.execute("SELECT placement, rp_delta FROM matches ORDER BY match_id").fetchall()
+        self.assertEqual([(r["placement"], r["rp_delta"]) for r in rows], [(5, 40), (18, -35), (2, 90)])
+
+    def test_xp_duplicate_and_conflict_always_log(self):
+        conn = storage.connect(self.tmp / "pm_log.db")
+        self.addCleanup(conn.close)
+        logs = []
+        pm = post_match.PostMatch(conn, log=logs.append)
+        t0 = datetime(2026, 12, 20, 19, 0, 0)
+        mid1 = storage.insert_match(conn, {"ended_at": f"{t0:%Y-%m-%d %H:%M:%S}", "placement": 3})
+        pm.on_summary_saved(mid1, {"placement": 3, "kda": (1, 0, 1), "damage": 300}, t0)
+        pm.on_xp(_xp_reading(55, 3, progress=200), [], self.tmp / "xl1.png", t0 + timedelta(seconds=2))
+        pm.on_xp(_xp_reading(55, 3, progress=200), [], self.tmp / "xl2.png", t0 + timedelta(seconds=10))
+        self.assertTrue(any("跳过重复读数" in line for line in logs), logs)
+
+    def test_empty_failed_xp_after_120s_does_not_split_match(self):
+        conn = storage.connect(self.tmp / "pm_empty.db")
+        self.addCleanup(conn.close)
+        logs = []
+        pm = post_match.PostMatch(conn, log=logs.append)
+        t0 = datetime(2026, 12, 20, 20, 0, 0)
+        pm.on_xp(_xp_reading(45, 4, kills=2, assists=1, progress=200), [], self.tmp / "e1.png", t0)
+        empty = {"rp_delta": None, "rp_shown": None, "placement": None, "kills": None, "assists": None,
+                 "rank_tier": None, "rank_division": None, "rank_progress": None, "raw": {}}
+        pm.on_xp(empty, ["没读到 RP"], self.tmp / "e2.png", t0 + timedelta(seconds=180))
+        pm.finish()
+        rows = conn.execute("SELECT placement, rp_delta FROM matches ORDER BY match_id").fetchall()
+        self.assertEqual([(r["placement"], r["rp_delta"]) for r in rows], [(4, 45)])
+
+    # ---------- 7. MatchRecorder.pending 全局上限 ----------
+
+    def test_match_recorder_pending_cap_preserves_mp4s_and_logs_once(self):
+        logs = []
+        mr = match_recording.MatchRecorder(logs.append, settings=lambda: {}, data_dir=self.tmp)
+        mr.rules = {"kills": {"max_pending_snips": 800}}
+        jobs = []
+        for i in range(8):
+            snips = [(float(j), object()) for j in range(150)]
+            job = {
+                "snips": snips,
+                "next": 0,
+                "values": [],
+                "path": self.tmp / f"m{i}.mp4",
+                "finished": threading.Event(),
+                "keep_only": None,
+                "keep_rules": None,
+                "ffmpeg": None,
+                "out_dir": self.tmp,
+                "limit": 30,
+            }
+            jobs.append(job)
+            mr.pending.append(job)
+            mr._trim_pending()
+        total = sum(len(j["snips"]) for j in mr.pending)
+        self.assertLessEqual(total, 800)
+        # 被淘汰的旧任务 snips 未被原地清空，避免后台 work() 误删原 MP4
+        self.assertEqual(len(jobs[0]["snips"]), 150)
+        trim_logs = [line for line in logs if "待读击杀缓存超过上限" in line]
+        self.assertEqual(len(trim_logs), 1, logs)
 
     def test_collect_emits_heartbeat_and_survives_persistent_db_lock(self):
         clock = _FakeClock(0.0)
