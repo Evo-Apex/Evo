@@ -473,15 +473,16 @@ class ObserverTestLabContractTest(unittest.TestCase):
                 self.assertEqual(resp.status_code, 400)
                 self.assertFalse(resp.get_json()["ok"])
 
-            with client.post(
-                "/observer/test/window/start",
-                data={"token": token, "hwnd": "7777", "pid": "8888", "title": "<script>alert(1)</script>"},
-                base_url="http://127.0.0.1",
-            ) as resp:
-                self.assertEqual(resp.status_code, 200)
-                data = resp.get_json()
-                self.assertTrue(data["ok"])
-                self.assertEqual(data["target"]["hwnd"], 7777)
+            with patch.object(observer_testlab, "is_hwnd_valid", return_value=True):
+                with client.post(
+                    "/observer/test/window/start",
+                    data={"token": token, "hwnd": "7777", "pid": "8888", "title": "<script>alert(1)</script>"},
+                    base_url="http://127.0.0.1",
+                ) as resp:
+                    self.assertEqual(resp.status_code, 200)
+                    data = resp.get_json()
+                    self.assertTrue(data["ok"])
+                    self.assertEqual(data["target"]["hwnd"], 7777)
 
             with client.post(
                 "/observer/test/window/stop",
@@ -527,6 +528,16 @@ class ObserverTestLabContractTest(unittest.TestCase):
         )
         loaded = [m for m in out.stdout.strip().split(",") if m]
         self.assertEqual(loaded, [], f"子进程导入 {import_stmt} 不得加载重型库: {loaded}")
+
+    def test_6_default_ocr_fn_uses_create_engine_with_small_crop_params(self):
+        # 延迟导入 ocr 保持测试文件顶层零重依赖 同时校验真实工厂名与小框参数
+        import ocr
+
+        sentinel = object()
+        with patch.object(ocr, "create_engine", return_value=sentinel) as mock_create:
+            engine = observer_testlab._default_ocr_fn()
+        self.assertIs(engine, sentinel)
+        mock_create.assert_called_once_with(ocr.SMALL_CROP_PARAMS)
 
 
 def main() -> bool:

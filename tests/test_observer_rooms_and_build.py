@@ -419,10 +419,12 @@ class TestLightweightTopLevelImports(unittest.TestCase):
             f"loaded = [m for m in {list(HEAVY_MODULES)!r} if m in sys.modules]; "
             "print(json.dumps(loaded))"
         )
+        existing_pypath = os.environ.get("PYTHONPATH", "").strip()
+        pypath = f"{CODE}{os.pathsep}{existing_pypath}" if existing_pypath else str(CODE)
         proc = subprocess.run(
             [sys.executable, "-c", probe],
             cwd=str(ROOT),
-            env={**os.environ, "PYTHONPATH": os.environ.get("PYTHONPATH", str(CODE)), "EVO_DATA_DIR": _TEST_DATA_DIR},
+            env={**os.environ, "PYTHONPATH": pypath, "EVO_DATA_DIR": _TEST_DATA_DIR},
             capture_output=True,
             text=True,
             encoding="utf-8",

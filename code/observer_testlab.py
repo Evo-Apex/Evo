@@ -144,7 +144,7 @@ def _default_ocr_fn():
     """延迟加载项目共享 RapidOCR 引擎 保持模块顶层零重依赖"""
     import ocr
 
-    return ocr.OcrEngine()
+    return ocr.create_engine(ocr.SMALL_CROP_PARAMS)
 
 
 def write_test_sidecar(recordings_dir: str | Path, mp4_path: Path, report: dict) -> Path:
