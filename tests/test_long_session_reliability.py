@@ -1,6 +1,7 @@
-"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗与自动校准退化。"""
+"""长会话采集可靠性回归测试：覆盖恢复死胡同、心跳看门狗、自动校准退化与 OCR/SQLite 容错。"""
 
 import queue
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -17,6 +18,7 @@ import capture
 import evo_app
 import live_collect
 import modes
+import ocr
 import post_match
 import storage
 import ui_calibration.live_auto as live_auto
@@ -597,6 +599,132 @@ class LongSessionReliabilityTests(unittest.TestCase):
         ])
         self.assertIn("lobby-p1", resolver.suspended_profiles)
         self.assertTrue(any("大厅" in line and "已暂停使用" in line for line in logs), logs)
+
+
+    # ---------- 4. OCR 与 SQLite 瞬态容错 ----------
+
+    def test_ocr_idle_constant_preserved_and_lazy_engine_recovers(self):
+        self.assertEqual(live_collect.MODEL_IDLE_SECONDS, 120)
+        clock = _FakeClock(10.0)
+        logs = []
+        attempts = [0]
+
+        def _make_engine(_params):
+            def _run(_img, **_kw):
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    raise RuntimeError("transient onnx error")
+                return SimpleNamespace(txts=("OK",), scores=(0.99,), boxes=None)
+            return _run
+
+        eng = ocr.LazyEngine(idle_seconds=120, clock=clock.monotonic, log=logs.append)
+        with mock.patch.object(ocr, "create_engine", side_effect=_make_engine):
+            res = eng(np.zeros((10, 10, 3), dtype=np.uint8))
+        self.assertEqual(res.txts, ("OK",))
+        self.assertEqual(attempts[0], 2)
+        self.assertTrue(any("重建模型重试一次" in line for line in logs), logs)
+
+        # create_engine 持续失败时安全返回空结果且日志节流
+        logs.clear()
+        eng2 = ocr.LazyEngine(idle_seconds=120, clock=clock.monotonic, log=logs.append)
+        with mock.patch.object(ocr, "create_engine", side_effect=RuntimeError("boom")):
+            r1 = eng2(np.zeros((10, 10, 3), dtype=np.uint8))
+            clock.t += 10.0
+            r2 = eng2(np.zeros((10, 10, 3), dtype=np.uint8))
+        self.assertEqual(r1.txts, ())
+        self.assertEqual(r2.txts, ())
+        self.assertEqual(len([line for line in logs if "加载识别模型出错" in line]), 1, logs)
+
+        # ResizeImgError 不重建引擎
+        eng3 = ocr.LazyEngine(idle_seconds=120, clock=clock.monotonic, log=logs.append)
+        ResizeImgError = type("ResizeImgError", (Exception,), {})
+        with mock.patch.object(ocr, "create_engine", return_value=mock.Mock(side_effect=ResizeImgError("tiny"))) as ce:
+            r3 = eng3(np.zeros((1, 1, 3), dtype=np.uint8))
+        self.assertEqual(r3.txts, ())
+        self.assertEqual(ce.call_count, 1)
+
+    def test_retrying_connection_survives_transient_lock(self):
+        calls = [0]
+        sleeps = []
+        logs = []
+
+        class _FakeConn:
+            def execute(self, sql, params=()):
+                calls[0] += 1
+                if calls[0] <= 2:
+                    raise sqlite3.OperationalError("database is locked")
+                return "ok"
+
+            def rollback(self):
+                pass
+
+        proxy = live_collect._RetryingConnection(_FakeConn(), log=logs.append, sleep=sleeps.append, clock=lambda: 1.0)
+        self.assertEqual(proxy.execute("SELECT 1"), "ok")
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(sleeps, [0.1, 0.25])
+        self.assertTrue(logs)
+
+
+    def test_collect_emits_heartbeat_and_survives_persistent_db_lock(self):
+        clock = _FakeClock(0.0)
+        black = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        stop = threading.Event()
+        q = queue.Queue()
+        st = evo_app._QueueStatus(q)
+        step = [0]
+
+        class _Cam:
+            method = "dxcam"
+            label = "dxcam"
+            width, height = 1920, 1080
+            dark = False
+
+            def grab(self, new_frame_only=True):
+                return black
+
+            def reset(self, why):
+                pass
+
+            def release(self):
+                pass
+
+            def summary(self):
+                return "截屏用了 dxcam"
+
+        def _detect(_f):
+            step[0] += 1
+            if step[0] == 1:
+                clock.t += 30.0
+                return "lobby"
+            if step[0] == 2:
+                clock.t += 30.0
+                return None
+            stop.set()
+            return None
+
+        def _busy_lobby(self, screen, frame, now, field_rois=None):
+            if screen == "lobby":
+                raise sqlite3.OperationalError("database is locked")
+
+        fake_det = SimpleNamespace(
+            lang="zh-CN", locked=True, choice="zh-CN", detectors={"zh-CN": SimpleNamespace(cfg={})},
+            cfg={"screens": {"lobby": {"label": "大厅"}, "match_start": {"label": "开局画面"}}}, missing=[], looked_alike=0, unchanged=0,
+            use_choice=lambda *a: None, set_roi_overrides=lambda *a: None, detect=_detect,
+        )
+        logs = []
+        with mock.patch.object(live_collect.wgc_capture, "GameCamera", return_value=_Cam()), \
+                mock.patch.object(live_collect, "GameScreens", return_value=fake_det), \
+                mock.patch.object(live_collect.LobbyWatcher, "update", _busy_lobby), \
+                mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", return_value=True), \
+                mock.patch.object(live_collect, "time", clock):
+            live_collect.collect(db_path=self.tmp / "hb_lock.db", stop=stop, log=logs.append,
+                                 status=st, interval=1.0)
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        hb_events = [e for e in events if e[0] == "heartbeat"]
+        self.assertGreaterEqual(len(hb_events), 2, events)
+        self.assertTrue(any("数据库持续被占用" in line for line in logs), logs)
 
 
 def main():

@@ -112,6 +112,83 @@ NO_GAME_GAP_SECONDS = 5  # 两张之间隔得比这还久（Evo 自己卡住、�
 SLOW_FRAME_SECONDS = 10  # 处理一张画面超过这么久：日志写一行慢在哪几步（见 SlowFrames）
 USAGE_EVERY_SECONDS = 300  # 每隔这么久在日志里写一行 CPU、内存占用
 HEARTBEAT_SECONDS = 25  # 采集主循环心跳间隔（供托盘程序检测卡住的子进程）
+DB_LOCK_RETRIES = (0.1, 0.25, 0.5)  # 数据库被暂时占用时的退避重试间隔
+DB_LOCK_LOG_REPEAT_SECONDS = 30  # 数据库占用告警节流间隔
+
+
+def _is_sqlite_busy(err):
+    if not isinstance(err, sqlite3.OperationalError):
+        return False
+    msg = str(err).lower()
+    return "locked" in msg or "busy" in msg
+
+
+class _RetryingConnection:
+    """包装 sqlite3.Connection，对短暂锁冲突做有界退避重试，非锁错误立即抛出。"""
+
+    def __init__(self, conn, log=None, retries=DB_LOCK_RETRIES, sleep=None, clock=None):
+        self._conn = conn
+        self._log = log or (lambda _msg: None)
+        self._retries = retries
+        self._sleep = sleep if sleep is not None else (lambda s: time.sleep(s))
+        self._clock = clock if clock is not None else (lambda: time.monotonic())
+        self._last_warn = None
+
+    def _warn(self, message):
+        now = self._clock()
+        if self._last_warn is None or now - self._last_warn >= DB_LOCK_LOG_REPEAT_SECONDS:
+            self._last_warn = now
+            self._log(message)
+
+    def _call(self, name, *args, **kwargs):
+        fn = getattr(self._conn, name)
+        for attempt in range(len(self._retries) + 1):
+            try:
+                return fn(*args, **kwargs)
+            except sqlite3.OperationalError as err:
+                if not _is_sqlite_busy(err) or attempt >= len(self._retries):
+                    raise
+                delay = self._retries[attempt]
+                self._warn(f"⚠ 数据库暂时被占用（{err}），{delay:.2f}s 后重试（第 {attempt + 1} 次）")
+                self._sleep(delay)
+
+    def execute(self, *args, **kwargs):
+        return self._call("execute", *args, **kwargs)
+
+    def executemany(self, *args, **kwargs):
+        return self._call("executemany", *args, **kwargs)
+
+    def executescript(self, *args, **kwargs):
+        return self._call("executescript", *args, **kwargs)
+
+    def commit(self):
+        return self._call("commit")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.commit()
+        else:
+            self._conn.rollback()
+        return False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _connect_with_retry(db_path, log):
+    for attempt in range(len(DB_LOCK_RETRIES) + 1):
+        try:
+            raw = storage.connect(db_path)
+            return _RetryingConnection(raw, log=log, clock=lambda: time.monotonic())
+        except sqlite3.OperationalError as err:
+            if not _is_sqlite_busy(err) or attempt >= len(DB_LOCK_RETRIES):
+                raise
+            delay = DB_LOCK_RETRIES[attempt]
+            log(f"⚠ 打开数据库时暂时被占用（{err}），{delay:.2f}s 后重试（第 {attempt + 1} 次）")
+            time.sleep(delay)
 
 
 def same_match(a, b, min_fields=4, split_kda=False):
@@ -1320,7 +1397,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     meter = evo_usage.MatchMeter(usage_root, log, evo_usage.usage_path(db_path))  # 用真的时钟：CPU 占用要按真的时间算
     run_dir = CAPTURES_DIR / "live" / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
-    conn = storage.connect(db_path)
+    conn = _connect_with_retry(db_path, log)
     checkpoints = StatusTracker(log, conn)
     if calibration.clear_old_flags(conn):  # 以前大厅校准对不上标的待确认（2026-11-11 起改成战绩页显示校准行）
         log("以前因为大厅校准对不上标成待确认的局，已经取消（现在战绩页单独显示一行校准分数）")
@@ -1659,12 +1736,32 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     lobby_ranked = False
     squad_out_pending = False
     last_heartbeat = time.monotonic()
+    last_db_lock_log = None
 
     def emit_heartbeat(now_tick, force=False):
         nonlocal last_heartbeat
         if status is not None and (force or now_tick - last_heartbeat >= HEARTBEAT_SECONDS):
             last_heartbeat = now_tick
             status["heartbeat"] = now_tick
+
+    def _log_db_busy(err):
+        nonlocal last_db_lock_log
+        now_tick = time.monotonic()
+        if last_db_lock_log is None or now_tick - last_db_lock_log >= DB_LOCK_LOG_REPEAT_SECONDS:
+            last_db_lock_log = now_tick
+            log(f"⚠ 数据库持续被占用（{err}），跳过本帧写入，继续记录")
+
+    def _guard_db(fn, *args, **kwargs):
+        try:
+            fn(*args, **kwargs)
+            return True
+        except sqlite3.OperationalError as err:
+            if not _is_sqlite_busy(err):
+                raise
+            if getattr(conn, "in_transaction", False):
+                conn.rollback()
+            _log_db_busy(err)
+            return False
 
     try:
         last_screen, have_screen, screen_key = None, False, None
@@ -1815,12 +1912,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 match_updated = False
                 if screen in END_SCREENS and in_match.active:
                     # 赛后画面先结束对局，当帧即可参与校准探测。
-                    in_match.update("squad_out" if confirm_squad_out else screen, frame, now)
+                    _guard_db(in_match.update, "squad_out" if confirm_squad_out else screen, frame, now)
                     match_updated = True
                 elif screen is None and not in_match.active and feed.fresh and not seasons.on and not packs.active:
                     # 没认出开局横幅时先查自己的 HUD，进入对局的这帧也不能跑校准 OCR。
-                    summary.update(False, frame, now)
-                    in_match.update(screen, frame, now)
+                    _guard_db(summary.update, False, frame, now)
+                    _guard_db(in_match.update, screen, frame, now)
                     match_updated = True
                 sampled_hud = False
                 can_sample_hud = screen is None and feed.fresh and not seasons.on and not packs.active
@@ -1883,11 +1980,13 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 speed.update(screen, hud_busy)  # 读结算画面、大厅时不让 Windows 降频
                 cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if not in_match.active:
-                    acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
-                    if acct_id != post.account_id:  # 关掉开关或探测落空变 None 时清旧号旧名
-                        _sync_post_account(acct_id)
+                    def _refresh_account():
+                        acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
+                        if acct_id != post.account_id:  # 关掉开关或探测落空变 None 时清旧号旧名
+                            _sync_post_account(acct_id)
+                    _guard_db(_refresh_account)
                 if on_summary or not match_updated:
-                    summary.update(on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
+                    _guard_db(summary.update, on_summary, frame, now)  # 没读全就离开时先存总结页，再交对局中的数据
                 if summary.saved != hud_counted:  # 又存下一局：这一局里认出过自己的传奇没有（看对局界面的区域好不好用）
                     if hud_profiles:
                         if roi_resolver.record_result(hud_profiles, hud_seen):
@@ -1899,7 +1998,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     hud_seen, hud_counted = False, summary.saved
                 slow.lap("总结页")
                 if screen in ("match_start", "lobby"):
-                    summary.catch_up()  # 存总结页时先留着的队友、名字：回到大厅、下一局开局时读，在交对局中的数据之前
+                    _guard_db(summary.catch_up)  # 存总结页时先留着的队友、名字：回到大厅、下一局开局时读，在交对局中的数据之前
                     slow.lap("队友和名字")
                 hud_after_results |= on_summary or on_xp
                 left_results = not summary.waiting and not (on_summary or on_xp) and hud_after_results
@@ -1908,9 +2007,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     hud_after_results = False
                 if not match_updated and not squad_out_pending:
                     if checked_own:
-                        in_match.update(screen, frame, now, own_legend=own_legend)
+                        _guard_db(in_match.update, screen, frame, now, own_legend=own_legend)
                     else:
-                        in_match.update(screen, frame, now)
+                        _guard_db(in_match.update, screen, frame, now)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
                 slow.lap("对局中的数据")
@@ -1934,7 +2033,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         roi_resolver.note_official("xp", image.shape[1::-1], ratio, ok, context=ctx))
                 finishing_xp = other.current == "xp" or other.held is not None
                 try:
-                    other.update(None if on_summary else screen, frame, now, calibrated_xp_rois=calibrated_xp_rois)
+                    _guard_db(other.update, None if on_summary else screen, frame, now,
+                              calibrated_xp_rois=calibrated_xp_rois)
                 finally:
                     finishing_xp = False
                 if left_results or screen in ("lobby", "match_start"):
@@ -1948,8 +2048,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         lobby_tried = (lobby_resolved.profile_ids, roi_resolver.revision,
                                        lobby.user_regions, "lobby_panel" in lobby_rois)
                 was_done, saved_before = lobby.done, lobby.saved
-                lobby.update(screen, frame, now, field_rois=lobby_rois)
-                if not was_done and lobby.done and lobby_tried:
+                lobby_ok = _guard_db(lobby.update, screen, frame, now, field_rois=lobby_rois)
+                if lobby_ok and not was_done and lobby.done and lobby_tried:
                     profile_ids, rev, user_regions, has_panel = lobby_tried
                     if lobby.saved > saved_before:
                         result = True if lobby.calibrated else (False if user_regions else None)
@@ -1965,16 +2065,16 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         report_profile_result("大厅", profile_ids, result, revision=rev)
                 slow.lap("大厅")
                 if seasons.on and feed.fresh:
-                    seasons.update(screen, frame, now, in_match.active, season_languages())
+                    _guard_db(seasons.update, screen, frame, now, in_match.active, season_languages())
                 if not in_match.active and not fitted:
                     aspect.verify(frame, screen, False)
                     watched_geometry = layout.game_aspect(), layout.bars()
                 # 两次奖励画面必须是新截到的，缓存帧不能参与开箱核对。
                 if feed.fresh:
-                    packs.update(frame, now, player_name=post.player_name, account_id=post.account_id,
-                                 resolve_account=_resolve_pack_account, tick=tick,
-                                 in_match=in_match.active or in_match.saw_game,
-                                 screen=screen, season_importing=seasons.on)
+                    _guard_db(packs.update, frame, now, player_name=post.player_name, account_id=post.account_id,
+                              resolve_account=_resolve_pack_account, tick=tick,
+                              in_match=in_match.active or in_match.saw_game,
+                              screen=screen, season_importing=seasons.on)
                 slow.lap("数据页、画面比例和开箱")
                 if screen is not None or in_match.saw_game:
                     last_seen, warned = tick, False
