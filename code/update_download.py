@@ -6,6 +6,7 @@
 
 import hashlib
 import http.client
+import ipaddress
 import os
 import re
 import shutil
@@ -240,13 +241,52 @@ def check_response(line, response, part, log):
         raise _LineFailed(f"下载服务器的回应不对（HTTP {response.status}），请稍后再试，或者去官网下载")
 
 
-def pull(line, part, can_switch, *, app_version, log, speed_window=SPEED_WINDOW, min_speed=MIN_SPEED):
+def safe_mirror_redirect(url):
+    """校验 Mirror酱 下载重定向目标：仅允许公网 HTTPS（或测试同主机），拒绝凭据、非标准端口与内网地址。"""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host_name = (parsed.hostname or "").lower()
+    if not host_name:
+        return False
+    if mirrorchyan.TEST_HOST is not None:
+        return parsed.scheme in ("http", "https") and host_name == mirrorchyan.TEST_HOST.lower()
+    if parsed.scheme != "https" or port not in (None, 443):
+        return False
+    bare = host_name.rstrip(".")
+    if bare == "localhost" or bare.endswith(".localhost"):
+        return False
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return "%" not in bare
+    return ip.is_global
+
+
+def pull(
+    line,
+    part,
+    can_switch,
+    *,
+    app_version,
+    log,
+    speed_window=SPEED_WINDOW,
+    min_speed=MIN_SPEED,
+    check_redirect=None,
+):
     """用这条线路从 part.done 接着下到下完。每 speed_window 秒算一次速度，太慢、而且 can_switch() 时抛出 _TooSlow。"""
     headers = {"User-Agent": f"Evo/{app_version}"}
     if part.done:
         headers["Range"] = f"bytes={part.done}-"
     request = urllib.request.Request(line["url"], headers=headers)
-    with net_route.urlopen(request, timeout=READ_TIMEOUT) as response:  # 此处有意为之 补丁与安装包不在 HK_PATHS 只走直连与 IPv4 回退
+    guard = check_redirect or update_check.safe_redirect
+    with net_route.urlopen(request, timeout=READ_TIMEOUT, check_redirect=guard) as response:  # 此处有意为之 补丁与安装包不在 HK_PATHS 只走直连与 IPv4 回退
         check_response(line, response, part, log)
         window, got = time.monotonic(), 0
         while block := response.read(CHUNK):
@@ -274,6 +314,7 @@ def fetch(
     speed_window=SPEED_WINDOW,
     min_speed=MIN_SPEED,
     retry_pause=RETRY_PAUSE,
+    check_redirect=None,
 ):
     """用各条线路（按顺序：国内线路 COS，最后是 dl.evotracker.cn）下载到下完，换线路时接着下。
     每条线路最多用 MAX_TURNS 次；都用完了还没下完，抛出最后一次的错误。"""
@@ -301,7 +342,11 @@ def fetch(
                 log=log,
                 speed_window=speed_window,
                 min_speed=min_speed,
+                check_redirect=check_redirect,
             )
+        except net_route.RedirectBlocked as e:
+            line["turns"] = MAX_TURNS  # 禁止重定向的线路不再重试
+            error = e
         except urllib.error.HTTPError as e:
             if 400 <= e.code < 500:
                 line["turns"] = MAX_TURNS  # 这条线路上没有这个文件：不用再试它
@@ -325,6 +370,7 @@ def download_file(
     speed_window=SPEED_WINDOW,
     min_speed=MIN_SPEED,
     retry_pause=RETRY_PAUSE,
+    check_redirect=None,
 ):
     """用各条线路（info 的 mirrors 和 url）把这个文件下载到 path，核对大小和 SHA-256。
     上次下载好了、只是没解压成（_update 里有留着的那份）：核对一遍直接拿来用，不再下载。"""
@@ -346,6 +392,7 @@ def download_file(
             speed_window=speed_window,
             min_speed=min_speed,
             retry_pause=retry_pause,
+            check_redirect=check_redirect,
         )
     if progress.done != info["size"] or progress.digest.hexdigest() != info["sha256"]:
         raise UpdateError("下载的文件不完整或被改动过（SHA-256 对不上），请重试")
@@ -451,6 +498,7 @@ def mirror_get(
         speed_window=speed_window,
         min_speed=min_speed,
         retry_pause=retry_pause,
+        check_redirect=safe_mirror_redirect,
     )
 
 

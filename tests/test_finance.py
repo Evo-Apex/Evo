@@ -17,7 +17,6 @@ import json
 import os
 import re
 import threading
-import time
 from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）

@@ -13,26 +13,30 @@
    "内置 OBS"），ffmpeg 只转 MP4、剪高光、截缩略图：抓画面的 gfxcapture、ddagrab、loop 和 A 卡那行补丁录像不用了，
    以后可以去掉（显卡编码器测试里合成测试录像还要用：tests/test_recorder.py、test_obs.py）
 4. 结果放 dist/ffmpeg/：ffmpeg.exe、licenses/（ffmpeg 的 LGPL 和静态链进去的库的许可证）、BUILD.txt（版本、源码地址、
-   configure 参数：LGPL 要求拿到程序的人也能拿到源码、能自己重新编）
-5. 自检：ENABLE 里列的都在 ffmpeg.exe 里
+   configure 参数：LGPL 要求拿到程序的人也能拿到源码、能自己重新编）、evo_sources.json（本脚本的 SHA-256：build.py 打包时对一下，改了脚本忘了重编就停下，见 stale）
+5. 自检：ENABLE 里列的都在 ffmpeg.exe 里，通过后再写入 evo_sources.json
 带 H.264、H.265（HEVC）和 AV1（AV1 2026-11-26 加回来，用户定的：ffmpeg 的 TS 读写里没有 AV1，AV1 录的时候分段写成 MKV，见 docs/录像.md
 定下来的第 6 条；H.265 补齐内置 hevc 解码器/解析器、hevc_mp4toannexb 与三家显卡硬件编码器，支持缩略图与黑屏检测）。AV1 要解码器 libdav1d（截缩略图、读第一帧的时刻要解码；MSYS2 包 dav1d，BSD 许可，静态链进去）
 build.py 打测试版时把 dist/ffmpeg 复制进 Evo\\ffmpeg（recorder.find_ffmpeg 找得到它）。
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "build" / "ffmpeg"  # 源码、编译的中间文件（build/ 不进 git）
 OUT = ROOT / "dist" / "ffmpeg"  # 编好的（dist/ 不进 git）
 MSYS2 = Path(os.environ.get("MSYS2_ROOT", r"E:\msys64"))
+FINGERPRINT_NAME = "evo_sources.json"  # 编译产物与当前脚本的 SHA-256 指纹文件 供 build.py 打包核验
+FINGERPRINT_FILES = [Path(__file__)]
 
 VERSION = "9.0.2"  # 和第 0 步实测用的 Gyan 版一样
 SOURCE_URL = f"https://ffmpeg.org/releases/ffmpeg-{VERSION}.tar.xz"
@@ -143,6 +147,23 @@ def sha256(path):
         for block in iter(lambda: f.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def fingerprint(files=None):
+    """{文件名: SHA-256}：记录构建脚本指纹（files 只给测试换）。"""
+    return {Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in (files or FINGERPRINT_FILES)}
+
+
+def stale(ffmpeg_dir, files=None):
+    """dist/ffmpeg 是不是要重编：返回原因（"没有记源码的指纹"、"改过了：build_ffmpeg.py"），不用重编返回 None。
+    build.py 打包时调用：改了本脚本却忘了重编，发出去的还是旧 ffmpeg。"""
+    try:
+        saved = json.loads((Path(ffmpeg_dir) / FINGERPRINT_NAME).read_text(encoding="utf-8")).get("files")
+    except (OSError, ValueError, AttributeError):
+        return "没有记源码的指纹（旧的精简版）"
+    now = fingerprint(files)
+    changed = sorted(name for name in now if not isinstance(saved, dict) or saved.get(name) != now[name])
+    return f"改过了：{'、'.join(changed)}" if changed else None
 
 
 def download(url, path, digest):
@@ -260,6 +281,10 @@ def main():
         + "configure 参数：\n  " + "\n  ".join(args) + "\n", encoding="utf-8")
     print("5. 自检")
     self_check(OUT / "ffmpeg.exe")
+    (OUT / FINGERPRINT_NAME).write_text(
+        json.dumps({"made": date.today().isoformat(), "files": fingerprint()}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )
     size = (OUT / "ffmpeg.exe").stat().st_size
     print(f"\n完成：{OUT / 'ffmpeg.exe'}（{size / 2 ** 20:.1f} MB）")
 

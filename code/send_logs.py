@@ -24,7 +24,6 @@
         python code/send_logs.py --send     → 真的发出去（EVO_STATS_URL 可以换成本机的测试服务器）
 """
 
-import ctypes
 import hashlib
 import io
 import json
@@ -38,9 +37,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import uuid
 import zipfile
-from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +46,7 @@ import log_export
 import net_route
 import storage
 import telemetry
+import win_folders
 from paths import DATA_DIR, FROZEN, LOG_DIR
 
 log = logging.getLogger("evo")
@@ -350,20 +348,9 @@ def upload(data, url=None, timeout=TIMEOUT):
 
 def desktop_dir():
     """桌面文件夹（用户可能挪过位置、或者在 OneDrive 里，所以问系统）；问不到用 用户文件夹\\Desktop，再不行用用户文件夹。"""
-    try:
-        guid = uuid.UUID("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")  # FOLDERID_Desktop
-        buf = (ctypes.c_ubyte * 16).from_buffer_copy(guid.bytes_le)
-        path = ctypes.c_wchar_p()
-        shell32 = ctypes.WinDLL("shell32")
-        shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
-                                                 ctypes.POINTER(ctypes.c_wchar_p)]
-        if shell32.SHGetKnownFolderPath(ctypes.byref(buf), 0, None, ctypes.byref(path)) == 0:
-            found = Path(path.value)
-            ctypes.WinDLL("ole32").CoTaskMemFree(path)
-            if found.is_dir():
-                return found
-    except (OSError, AttributeError, ValueError):
-        pass
+    found = win_folders.known_folder(win_folders.FOLDERID_DESKTOP, must_exist=True)
+    if found is not None:
+        return found
     fallback = Path.home() / "Desktop"
     return fallback if fallback.is_dir() else Path.home()
 

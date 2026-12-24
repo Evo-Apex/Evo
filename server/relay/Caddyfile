@@ -2,7 +2,7 @@
 #
 # 阿里云香港的轻量服务器（47.242.57.106，Ubuntu 24.04）上的 Caddy：有的国内网络按域名拦 evotracker.cn，
 # Evo 连不上时改连 *.cnevo.cn，这里原样转给 evotracker.cn 上对应的服务器（Cloudflare）。
-# - 只转下面这几个子域名；别的子域名、直接用 IP 访问都没有证书、不转发（不是开放代理）
+# - 只转下面这几个 cnevo.cn 子域名。官网单独提供静态文件，不经过转发。
 # - dl.cnevo.cn 只转 Evo 读的几个小文件，安装包、补丁包不走这里（用户定的）
 # - 每个请求带上玩家的真实 IP（X-Evo-Client-IP）和口令（X-Evo-Relay）：Worker 按 CF-Connecting-IP 限速，
 #   经这里来的都是这台服务器的 IP；Worker 只在口令对上时才认 X-Evo-Client-IP。口令在服务器的
@@ -67,3 +67,6 @@ dl.cnevo.cn {
 		respond 404
 	}
 }
+
+import /etc/caddy/evotracker.caddy
+import /etc/caddy/doc.caddy

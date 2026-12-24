@@ -68,6 +68,7 @@ SETTING = "recording_enabled"
 DEFAULT_LIMIT_GB = 30
 PENDING_DIR = "recording_pending"  # 数据文件夹里：停止记录时还没读完击杀的几局（下次记录时接着读，见 _save_pending）
 CLOSE_SECONDS = 30  # 停止记录时最多读多久（config 的 kills.close_seconds；托盘等记录程序 100 秒就强制结束它）
+MAX_PENDING_SNIPS = 800  # 连续多局未回大厅时待读击杀块全局上限（约 32 MB）
 POLL_SECONDS = 1.0  # 多久看一次 ffmpeg 还在不在录
 # 内置 OBS 在后台先探编码器：第一次认出大厅时探，开始记录这么久还没认出大厅也探。以前一开始记录（看到 Apex 启动）就探：
 # 那几秒显卡正忙，N 卡插件的检测程序（只等 2.5 秒）会超时（2026-12-02 反馈版 #71，见 obs_engine.UNSURE_NVENC）
@@ -229,6 +230,7 @@ class MatchRecorder:
         self.recovered = False  # 上次没拼完的已经拼过了（每次记录只做一次）
         self.kp_snips, self.kp_last = [], {}  # 这一局击杀 / 助攻那一行变了的时候存下的 (时刻, 小块)；{项: 上一块存下时那一格的白字}
         self.pending = []  # 录完了、还没读击杀数的几局（回到大厅后读，见 _read_kills；上次没读完的先读，见 _load_pending）
+        self._pending_trimmed_logged = False
         self.hud = None  # 读击杀数用（InMatchWatcher 的 hud，停止记录时还要用）
         self.keep_only = None  # 这一局的录制模式是"只录高光"时：勾了哪些事件、前后几秒（highlights.choices）
         self.keep_rules = None  # 整局录像开启了按条件保留时：规则字典（highlights.keep_rules），否则 None
@@ -286,6 +288,8 @@ class MatchRecorder:
                 self._watch_knock(x, x is not None and hud.knock_assist(frame, x), hud.cfg.get("knock") or {}, tick)
             else:
                 self._track_knock(hud.knock(frame), tick)
+        if self.stop_at is not None and in_match.pending and in_match.active and screen is None:
+            self.stop_at = None
         if self.stop_at is None and (in_match.done or screen in END_SCREENS or screen == "lobby"):
             self.stop_at = tick + self.rules.get("tail_seconds", 3)
         if self.stop_at is not None:
@@ -296,6 +300,13 @@ class MatchRecorder:
         if self._starting is None and tick >= self.next_poll:
             self.next_poll = tick + POLL_SECONDS
             self._poll(self.rec)
+
+    def tick_tail(self):
+        """整屏暂停识别期间仅推进已进入尾录倒计时的停录 不截桌面帧也不开新录"""
+        if self.rec is not None and self.stop_at is not None:
+            self.note_place()
+            if self.clock() >= self.stop_at:
+                self._finish()
 
     def close(self, wait=300):
         """停止记录时：还在录的这一局拼完；等后台拼 MP4 的线程做完（最多 wait 秒）。还没读的击杀那一行现在读
@@ -891,6 +902,8 @@ class MatchRecorder:
         if job["next"] < len(job["snips"]) or not job["finished"].is_set():
             return
         self.pending.pop(0)
+        if not self.pending:
+            self._pending_trimmed_logged = False
         self._drop_saved(job)
         if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
             return
@@ -992,7 +1005,37 @@ class MatchRecorder:
                                  "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f})
         if self.pending:
             self.rules = self.rules or recorder.load_rules()
+            self._trim_pending()
             self.log(f"录像：上次还有 {len(self.pending)} 局的击杀没读完，回到大厅时接着读")
+
+    def _max_pending_snips(self):
+        raw = (self.rules or {}).get("kills", {}).get("max_pending_snips", MAX_PENDING_SNIPS)
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            return MAX_PENDING_SNIPS
+        return limit if limit > 0 else MAX_PENDING_SNIPS
+
+    def _trim_pending(self):
+        limit = self._max_pending_snips()
+        total = sum(len(job["snips"]) for job in self.pending)
+        dropped_jobs = 0
+        while total > limit and len(self.pending) > 1:
+            dropped = self.pending.pop(0)
+            total -= len(dropped["snips"])
+            dropped_jobs += 1
+            self._drop_saved(dropped)
+        trimmed_single = False
+        if len(self.pending) == 1 and len(self.pending[0]["snips"]) > limit and self.pending[0]["next"] == 0:
+            self.pending[0]["snips"] = self.pending[0]["snips"][-limit:]
+            trimmed_single = True
+        if (dropped_jobs or trimmed_single) and not self._pending_trimmed_logged:
+            self._pending_trimmed_logged = True
+            if dropped_jobs:
+                self.log(f"录像：连续多局未回大厅，待读击杀缓存超过上限（{limit} 块），"
+                         f"已跳过最早 {dropped_jobs} 局的击杀识别（原录像保留），保留最近 {len(self.pending)} 局")
+            else:
+                self.log(f"录像：待读击杀缓存超过上限（{limit} 块），已仅保留最新 {limit} 块（原录像保留）")
 
     def _drop_saved(self, job):
         if job.get("saved"):
@@ -1062,6 +1105,7 @@ class MatchRecorder:
         self.kp_last = {}
         if job["snips"]:
             self.pending.append(job)
+            self._trim_pending()
 
         def work():
             try:

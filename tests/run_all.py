@@ -132,7 +132,9 @@ TESTS["Evo 账户和云备份（登录、钥匙失效、改昵称、换邮箱、
 TESTS["Evo 账户本机库隔离（主库归属持久化、跨账户防串传、微信云同步分库、截图跨库保护）"] = "test_account_store"
 PACK_TESTS = {
     "开箱视觉（OCR、按钮、奖励页、传家宝）": "test_pack_vision",
+    "组合包图标（同步、冲突隔离、轻量匹配和文字优先）": "test_pack_icons",
     "开箱计数（状态机、采集、凭证和独立日志）": "test_pack_counter",
+    "开箱库存池、活动名称和历史汇总": "test_pack_storage",
     "开箱流水（数据库升级、账号保底、删除账号、备份合并和面板安全）": "test_pack_panel",
 }
 TESTS.update(PACK_TESTS)
@@ -156,8 +158,8 @@ CORE_MODEL_MODULES = frozenset({
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
-    "season_import", "ocr",
-    "pack_ocr", "pack_heirloom", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
+    "season_import", "ocr", "status_log",
+    "pack_ocr", "pack_heirloom", "pack_icons", "pack_vision", "pack_rewards", "pack_counter", "pack_watcher",
     "game_accounts", "platform_account",  # 账号识别和落库归属
     "ui_calibration",  # 包括 page_calibrate 和大厅、经验值页、对局界面的校准模块
 })
@@ -272,7 +274,7 @@ def all_tests():
     """要跑的全部组：TESTS 在前，tests/ 里没登记的 test_*.py 排在后面，名字取文件开头说明的第一句。"""
     tests, known = dict(TESTS), set(TESTS.values())
     for path in sorted(HERE.glob("test_*.py")):
-        # test_packs.py 是三组开箱测试的手动入口，三组各自纳入筛选。
+        # test_packs.py 是开箱测试的手动入口，各组分别纳入筛选。
         if path.stem not in known and path.stem != "test_packs":
             doc = (ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))) or "").strip()
             name = doc.splitlines()[0].split("：")[0] if doc else path.stem

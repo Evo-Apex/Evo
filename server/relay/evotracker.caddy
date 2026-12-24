@@ -1,0 +1,35 @@
+evotracker.cn, www.evotracker.cn {
+	root * /srv/evotracker/current
+	encode gzip
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+	header /fonts/* Cache-Control "public, max-age=31536000, immutable"
+	header /img/* Cache-Control "public, max-age=86400"
+	@fresh path /style.css /bind.css / /index* /changelog* /privacy* /bind /bind.html /404*
+	header @fresh Cache-Control "public, max-age=0, must-revalidate"
+	@query expression `{http.request.uri.query} != ""`
+	handle @query {
+		redir /index.html /?{query} 308
+		redir /privacy.html /privacy?{query} 308
+		redir /changelog.html /changelog?{query} 308
+		redir /bind.html /bind?{query} 308
+		try_files {path} {path}.html
+		file_server
+	}
+	handle {
+		redir /index.html / 308
+		redir /privacy.html /privacy 308
+		redir /changelog.html /changelog 308
+		redir /bind.html /bind 308
+		try_files {path} {path}.html
+		file_server
+	}
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
+}

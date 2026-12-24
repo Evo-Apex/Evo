@@ -143,6 +143,30 @@ def main():
     out["没登录（2026-12-08 用户定的：左上角不放登录）：账户块写游戏账号名、不写\"未登录\"，菜单里没有登录那一块"] = (
         'class="acct-chip-name">ImperialHzd<' in one and "未登录" not in one and "用邮箱登录" not in one
         and 'class="acct-menu-head"' not in one and "关闭登录提示" not in one and 'aria-label="账户：ImperialHzd"' in one)
+    with mock.patch.object(panel_app, "christmas_until", return_value=1798416000000):
+        holiday = client.get("/").get_data(as_text=True)
+        holiday_sides = [side_of(client.get(url).get_data(as_text=True)) for url in PAGES]
+    with mock.patch.object(panel_app, "christmas_until", return_value=0):
+        ordinary = client.get("/").get_data(as_text=True)
+    with mock.patch.object(panel_app.time, "strftime", side_effect=["20261222", "20261223", "20261227", "20261228", "20271225"]):
+        out["圣诞装扮只在 2026 年 12 月 23 至 27 日显示，过期不再轮询"] = (
+            [bool(panel_app.christmas_until()) for _ in range(5)] == [False, True, True, False, False]
+            and all(mark not in ordinary for mark in ("christmas-", "side-holiday-lights", "/esports/game", "acct-chip-hat")))
+    out["圣诞帽只放在账户按钮的头像旁边，对读屏软件隐藏"] = all(
+        s.count('class="acct-chip-hat"') == 1
+        and re.search(r'id="acct-chip"[^>]*>\s*<span class="acct-chip-avatar" aria-hidden="true">', s)
+        for s in holiday_sides)
+    out["总览显示圣诞雪景，侧栏彩灯跟随系统动效设置"] = (
+        'class="christmas-greeting"' in holiday and 'christmas-scene.webp' in holiday
+        and 'class="christmas-background" aria-hidden="true"' in holiday
+        and '/esports/game' in holiday and "running === false && canSnow()" in holiday
+        and holiday.count('data-light="') == 7 and 'prefers-reduced-motion: no-preference' in holiday
+        and 'holiday-light-glow' in panel_css() and 'christmas-fall' in panel_css())
+    watch_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_watch.css").read_text(encoding="utf-8")
+    rec_css = (Path(__file__).resolve().parent.parent / "panel" / "static" / "style_recordings.css").read_text(encoding="utf-8")
+    out["观看页暂停侧栏彩灯动画以降低视频合成开销"] = (
+        "html:has(.watch-wrap) .side-holiday-lights span { animation: none; }" in watch_css
+        and "html:has(.rec-watch) .side-holiday-lights span { animation: none; }" in rec_css)
 
     conn = storage.connect(db)
     storage.insert_match(conn, {"player_name": "AltAccount", "ended_at": "2026-11-16 20:00:00", "mode": "ranked"})

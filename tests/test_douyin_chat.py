@@ -23,6 +23,7 @@ from fake_game import report  # 要在项目代码之前导入（设置临时数
 import danmaku
 import douyin_chat
 import esports_data
+import live_status
 import panel_app
 import panel_esports
 import storage
@@ -231,6 +232,33 @@ def main():
         and len(bomb_conn.sent) == 2  # 仅有握手与首条心跳 未回发 ack
         and bomb_peak < inert_pad // 2)
 
+    gunzip = getattr(live_status, "gunzip_capped", None)
+    gunzip_ok = False
+    if callable(gunzip):
+        gunzip_calls = []
+
+        def _spy_gunzip(data, limit):
+            gunzip_calls.append(limit)
+            return gunzip(data, limit)
+
+        live_status.gunzip_capped = _spy_gunzip
+        try:
+            reused_texts, reused_ack = douyin_chat.read_push(push([chat("复用校验")]))
+        finally:
+            live_status.gunzip_capped = gunzip
+        gunzip_ok = (
+            gunzip(b"", 16) == b""
+            and gunzip(gzip.compress(b"hello"), 16) == b"hello"
+            and gunzip(gzip.compress(b"part1-") + gzip.compress(b"part2"), 16) == b"part1-part2"
+            and gunzip(gzip.compress(b"12345678"), 8) == b"12345678"
+            and _raises_type(lambda: gunzip(gzip.compress(b"123456789"), 8), ValueError)
+            and _raises_type(lambda: gunzip(gzip.compress(b"truncated")[:-4], 64), ValueError)
+            and not hasattr(douyin_chat, "_gunzip_capped")
+            and reused_texts == ["复用校验"]
+            and reused_ack is None
+            and gunzip_calls == [douyin_chat.MAX_DECOMPRESSED])
+    out["公共 gunzip_capped：live_status 暴露有界解压且 douyin_chat 直接复用无重复定义"] = gunzip_ok
+
     # ---- 面板 ----
     folder = tempfile.mkdtemp(prefix="evo-douyin-chat-")
     db = Path(folder) / "evo.db"
@@ -298,9 +326,13 @@ def main():
 
 
 def _raises(action):
+    return _raises_type(action, douyin_chat.ChatError)
+
+
+def _raises_type(action, exc_type):
     try:
         action()
-    except douyin_chat.ChatError:
+    except exc_type:
         return True
     return False
 

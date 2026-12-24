@@ -100,3 +100,64 @@ code { font-family: Consolas, monospace; font-size: 13px; padding: 1px 6px; bord
   -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
 @media (forced-colors: active) { .follow-icon { forced-color-adjust: none; background: CanvasText; } }
 
+
+[data-christmas] .page:has(> .christmas-background) { position: relative; isolation: isolate; }
+.christmas-background {
+  --christmas-warm: rgb(224 158 69 / .17);
+  --christmas-snow: #E2F5ED;
+  position: absolute;
+  z-index: -1;
+  inset: 0 -12px;
+  max-height: min(78vh, 560px);
+  pointer-events: none;
+  overflow: clip;
+  background: radial-gradient(ellipse 150px 125px at calc(100% - 155px) 135px, var(--christmas-warm), transparent),
+              radial-gradient(ellipse 40% 145px at 55% 150px, color-mix(in srgb, var(--good) 9%, transparent), transparent);
+}
+[data-theme="light"] .christmas-background { --christmas-warm: rgb(229 163 67 / .19); --christmas-snow: #327D6B; }
+.christmas-greeting {
+  position: relative;
+  min-height: 110px;
+  display: flex;
+  align-items: center;
+  padding-right: 45%;
+  color: #F9F1E3;
+}
+[data-theme="light"] .christmas-greeting { color: #143D33; }
+.christmas-greeting h1 { margin: 0; font-size: clamp(27px, 3vw, 38px); line-height: 1.15; }
+.christmas-greeting h1::after { content: ""; display: block; width: 34px; height: 2px; margin-top: 10px;
+  background: linear-gradient(to right, var(--warn-text), transparent); }
+.christmas-scene { position: absolute; z-index: -1; top: -12px; right: 0; width: min(53%, 430px); height: auto;
+  max-height: 148px; object-fit: contain; object-position: right top; pointer-events: none;
+  opacity: .64; mask-image: linear-gradient(black 67%, transparent); }
+[data-theme="light"] .christmas-scene { opacity: .54; }
+.christmas-snow-near span {
+  clip-path: polygon(36% 0, 64% 0, 64% 36%, 100% 36%, 100% 64%, 64% 64%, 64% 100%, 36% 100%, 36% 64%, 0 64%, 0 36%, 36% 36%);
+}
+.christmas-snow { --snow-opacity: .31; position: absolute; inset: 0; color: var(--christmas-snow); opacity: var(--snow-opacity);
+  mask-image: linear-gradient(black 50%, transparent); }
+.christmas-snow span { position: absolute; left: var(--x); top: var(--y); width: 3px; height: 3px; background: currentColor; }
+.christmas-snow-near { --snow-opacity: .49; }
+.christmas-snow-near span { width: 9px; height: 9px; }
+.christmas-rp-title { position: relative; }
+.christmas-holly { position: absolute; top: -11px; right: -5px; isolation: isolate; width: 24px; height: 14px;
+  background: radial-gradient(circle at 10px 8px, var(--accent) 2px, transparent 2.5px),
+              radial-gradient(circle at 15px 9px, var(--accent) 2px, transparent 2.5px); }
+.christmas-holly::before, .christmas-holly::after { content: ""; position: absolute; z-index: -1; top: 4px;
+  width: 12px; height: 6px; border-radius: 90% 12%; background: var(--good); }
+.christmas-holly::before { left: 0; transform: rotate(30deg); }
+.christmas-holly::after { right: 0; transform: rotate(-30deg); }
+.christmas-spark { display: inline-block; width: 10px; height: 10px; margin-left: 8px; vertical-align: middle;
+  background: var(--warn-text); clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%); }
+/* 两层雪错开淡入淡出，循环交接时雪花不会跳回去。 */
+@media (prefers-reduced-motion: no-preference) {
+  .christmas-background.is-snowing .christmas-snow { animation: christmas-fall 8s linear infinite;
+    --snow-start: translate(-10px, -24px); --snow-end: translate(10px, 24px); }
+  .christmas-background.is-snowing .christmas-snow-near { animation-duration: 6s; animation-delay: -3s;
+    --snow-start: translate(-18px, -42px); --snow-end: translate(18px, 42px); }
+  @keyframes christmas-fall {
+    from { opacity: 0; transform: var(--snow-start); }
+    15%, 85% { opacity: var(--snow-opacity); }
+    to { opacity: 0; transform: var(--snow-end); }
+  }
+}

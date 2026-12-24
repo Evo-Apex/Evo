@@ -713,7 +713,8 @@ def rollback_and_atomic_checks():
             relaunch=fail_relaunch,
         )
         data_move.start(target.parent)
-        job = wait_phase(("failed", "restarting"))
+        # restarting 在调用 fail_relaunch 之前就写入。等撤销搬迁并恢复指路文件后再核对。
+        job = wait_phase(("failed",))
         conn = storage.connect(src / "data" / "evo.db")
         storage.insert_match(conn, {"placement": 1, "ended_at": "2026-10-29 22:00:00"})
         conn.close()
@@ -733,7 +734,7 @@ def rollback_and_atomic_checks():
         existing_target = make_data(fresh("rb/existing/Evo Tracker Data"), games=7)
         calls.clear()
         data_move.start(existing_target.parent, use_existing=True)
-        job = wait_phase(("failed", "restarting"))
+        job = wait_phase(("failed",))
         out["use_existing=True 且 relaunch 失败：清标记、复原指路文件但不删目标已有数据"] = (
             job["phase"] == "failed"
             and calls == [("hold", True), ("relaunch",), ("hold", False)]
@@ -1260,10 +1261,167 @@ def module_split_checks():
     }
 
 
+def shared_fs_helper_checks():
+    """Red-on-base 契约：data_move_fs 公开通用迁移辅助函数，recording_move 直接复用不再重复定义。"""
+    import ast
+    import threading
+    import data_move_fs
+    import recording_move
+
+    out = {}
+    base = fresh("shared_helpers")
+
+    # 1. data_move_fs 公开 path_exists / first_conflict / mkdir_tracked / copy_file 契约
+    has_public = all(
+        callable(getattr(data_move_fs, name, None))
+        for name in ("path_exists", "first_conflict", "mkdir_tracked", "copy_file")
+    )
+    if has_public:
+        # 1a. path_exists 识别普通文件与悬空符号链接
+        real_file = base / "real.bin"
+        real_file.write_bytes(b"ok")
+        dangling = base / "dangling.link"
+        try:
+            os.symlink(base / "missing_target", dangling)
+            dangling_ok = data_move_fs.path_exists(dangling)
+        except OSError:
+            with mock.patch.object(Path, "is_symlink", return_value=True):
+                dangling_ok = data_move_fs.path_exists(dangling)
+        path_exists_ok = (
+            data_move_fs.path_exists(real_file)
+            and not data_move_fs.path_exists(base / "not_here")
+            and dangling_ok
+        )
+
+        # 1b. first_conflict 支持 check_sqlite_companions 开关
+        wal_dir = base / "wal_case"
+        (wal_dir / "data").mkdir(parents=True)
+        (wal_dir / "data" / "evo.db-wal").write_bytes(b"wal")
+        db_rel = [Path("data/evo.db")]
+        conflict_with_wal = data_move_fs.first_conflict(wal_dir, db_rel, check_sqlite_companions=True)
+        conflict_without_wal = data_move_fs.first_conflict(wal_dir, db_rel, check_sqlite_companions=False)
+        first_conflict_ok = (
+            conflict_with_wal == Path("data/evo.db-wal")
+            and conflict_without_wal is None
+        )
+
+        # 1c. mkdir_tracked 仅记录新建目录，cleanup_target 不误删既有父目录
+        mk_root = base / "mk_case"
+        pre_dir = mk_root / "existing"
+        pre_dir.mkdir(parents=True)
+        created_dirs = []
+        data_move_fs.mkdir_tracked(pre_dir / "a" / "b", mk_root, created_dirs)
+        data_move_fs.cleanup_target(mk_root, created_dirs=created_dirs)
+        mkdir_ok = (
+            created_dirs == [pre_dir / "a", pre_dir / "a" / "b"]
+            and pre_dir.is_dir()
+            and not (pre_dir / "a").exists()
+        )
+
+        # 1d. copy_file 支持 cancel_event 中断与自定义文案，且不覆盖已有目标文件
+        src_file = base / "src.mp4"
+        src_file.write_bytes(b"a" * 32)
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        cancel_dest = base / "cancel_dest.mp4"
+        created_cancel = []
+        cancel_err = None
+        try:
+            data_move_fs.copy_file(
+                src_file,
+                cancel_dest,
+                0,
+                32,
+                None,
+                on_create=lambda: created_cancel.append(True),
+                cancel_event=cancel_ev,
+                cancel_message="已取消迁移，原录像未改动",
+            )
+        except data_move_fs.MoveError as e:
+            cancel_err = str(e)
+        finally:
+            data_move_fs.cleanup_target(base, copied=[Path("cancel_dest.mp4")] if created_cancel else ())
+
+        existing_dest = base / "existing_dest.mp4"
+        existing_dest.write_bytes(b"keep-me")
+        created_existing = []
+        existing_blocked = False
+        try:
+            data_move_fs.copy_file(
+                src_file,
+                existing_dest,
+                0,
+                32,
+                None,
+                on_create=lambda: created_existing.append(True),
+                cancel_event=cancel_ev,
+                cancel_message="已取消迁移，原录像未改动",
+            )
+        except FileExistsError:
+            existing_blocked = True
+
+        copy_cancel_ok = (
+            cancel_err == "已取消迁移，原录像未改动"
+            and bool(created_cancel)
+            and not cancel_dest.exists()
+            and existing_blocked
+            and not created_existing
+            and existing_dest.read_bytes() == b"keep-me"
+        )
+    else:
+        path_exists_ok = first_conflict_ok = mkdir_ok = copy_cancel_ok = False
+
+    out["共享辅助契约：data_move_fs 公开 path_exists/first_conflict/mkdir_tracked 与可取消 copy_file 且不覆盖已有目标"] = (
+        has_public and path_exists_ok and first_conflict_ok and mkdir_ok and copy_cancel_ok
+    )
+
+    # 2. recording_move 不再重复定义底层辅助函数，并保留取消迁移文案与回滚行为
+    rec_tree = ast.parse(Path(recording_move.__file__).read_text(encoding="utf-8"), filename="recording_move.py")
+    rec_defs = {node.name for node in rec_tree.body if isinstance(node, ast.FunctionDef)}
+    no_dups = (
+        not (rec_defs & {"_path_exists", "_first_conflict", "_mkdir_tracked", "_copy_chunked"})
+        and not hasattr(recording_move, "_path_exists")
+        and not hasattr(recording_move, "_mkdir_tracked")
+    )
+
+    rec_src = base / "rec_src"
+    rec_dst = base / "rec_dst"
+    (rec_src / "2026-12").mkdir(parents=True)
+    rec_video = rec_src / "2026-12" / "clip.mp4"
+    rec_video.write_bytes(b"v" * 64)
+    rec_cancel = threading.Event()
+    rec_cancel_err = None
+
+    def cancel_on_progress(_done, _total, _n, _total_n):
+        rec_cancel.set()
+
+    # 写入大于 CHUNK 的第二块或分块前触发取消：缩小 CHUNK 以便快速覆盖分块边界取消
+    with mock.patch.object(data_move_fs, "CHUNK", 16):
+        try:
+            recording_move.migrate(
+                rec_src,
+                rec_dst,
+                default_dir=base / "default_rec",
+                same_drive=False,
+                cancel_event=rec_cancel,
+                on_progress=cancel_on_progress,
+            )
+        except recording_move.MoveError as e:
+            rec_cancel_err = str(e)
+
+    out["共享辅助契约：recording_move 移除重复定义并复用 data_move_fs 保持取消文案与回滚"] = (
+        no_dups
+        and rec_cancel_err == "已取消迁移，原录像未改动"
+        and rec_video.is_file()
+        and not rec_dst.exists()
+    )
+    return out
+
+
 def main():
     print("数据文件夹（放在哪里、搬家）")
     checks = {}
-    for part in (module_split_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
+    for part in (module_split_checks, shared_fs_helper_checks, resolve_checks, pointer_checks, check_checks, path_checks, missing_drive_checks, move_checks, after_start_checks,
                  bad_marker_checks, flow_checks, rollback_and_atomic_checks, auto_checks, relaunch_checks, source_run_checks, panel_checks,
                  program_dir_checks):
         checks.update(part())

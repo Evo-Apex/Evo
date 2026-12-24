@@ -51,26 +51,39 @@
     var left = parseInt(box.dataset.remaining, 10) || 0;
     var shown = parseInt(box.dataset.pending, 10) || 0;
     var latest = parseInt(box.dataset.latestPending, 10) || 0;
+    var live = box.querySelector(".season-live");
     var clock = box.querySelector(".season-clock");
     var count = document.getElementById("season-import-count");
     var dirty = false;
+    var ended = false;
     document.addEventListener("input", function (e) { if (e.target.closest("form")) dirty = true; });
     function mmss(s) { return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+    // 统一到期收口 同时停掉 1 秒倒计时与 3 秒轮询 避免编辑态继续空轮询
+    function finish() {
+      if (ended) return;
+      ended = true;
+      clearInterval(tick);
+      clearInterval(poll);
+      if (!dirty) { window.location.reload(); return; }
+      box.dataset.active = "";
+      if (live) live.textContent = "录入已结束（当前修改已保留，保存或刷新后可重新开始录入）";
+    }
     var tick = setInterval(function () {
       left = Math.max(0, left - 1);
       if (clock) clock.textContent = mmss(left);
-      if (left === 0) { clearInterval(tick); if (!dirty) window.location.reload(); }
+      if (left === 0) finish();
     }, 1000);
-    setInterval(function () {
+    var poll = setInterval(function () {
       fetch(box.dataset.status, { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) {
+        if (ended) return;
         left = s.remaining;
-        if (!s.active && !dirty) { window.location.reload(); return; }
         if (s.pending !== shown || s.latest_pending !== latest) {
           if (!dirty) { window.location.reload(); return; }
           if (count) count.textContent = "当前有 " + s.pending + " 项待核对（修改完成后刷新页面，查看最新读数）";
           shown = s.pending;
           latest = s.latest_pending;
         }
+        if (!s.active) { finish(); return; }
       }).catch(function () {});
     }, 3000);
   })();

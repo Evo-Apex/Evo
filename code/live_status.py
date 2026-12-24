@@ -467,7 +467,7 @@ def _douyin_by_page(room, get):
     return found
 
 
-def _gunzip_capped(data, limit):
+def gunzip_capped(data, limit):
     """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
     chunks, total, remaining = [], 0, data
     while remaining:
@@ -507,7 +507,7 @@ def douyin_enter(room, get=None, fast=False):
         body = get(f"{cfg['enter_url']}?{query}", {**_headers("douyin"), "Accept-Encoding": "gzip"}, **kw)
     if body[:2] == b"\x1f\x8b":
         try:
-            body = _gunzip_capped(body, MAX_BYTES)
+            body = gunzip_capped(body, MAX_BYTES)
         except (ValueError, OSError, EOFError, zlib.error) as e:
             raise StatusError("抖音回的东西解不开") from e
     if not body:

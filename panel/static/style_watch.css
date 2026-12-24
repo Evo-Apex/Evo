@@ -20,6 +20,7 @@
 .wrap.watch-wrap { max-width: none; padding: 0; gap: 0; height: 100vh; }
 .in-app .wrap.watch-wrap { height: 100%; }
 .in-app body:has(.watch-wrap) { overflow: hidden; scrollbar-gutter: auto; }  /* 两栏各自滚动，不给整页留滚动条的位置 */
+html:has(.watch-wrap) .side-holiday-lights span { animation: none; }
 .watch-wrap > .page { flex: 1; min-height: 0; gap: 0; }
 .watch-wrap > .page > :not(.watch):not(script):not(dialog) { margin: 12px 20px 0; }  /* 顶部的提示条（更新、公告……）照样显示；弹窗不算（它要居中） */
 .watch { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }

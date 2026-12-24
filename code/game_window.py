@@ -16,6 +16,7 @@ MonitorFromWindow、GetClientRect、GetForegroundWindow），显示器的分辨�
 
 import ctypes
 import re
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -31,6 +32,7 @@ SM_CMONITORS = 80
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 FILL_SLACK = 2  # 游戏画面和主显示器每条边差几个像素以内都算铺满
 WINDOWED_CHECKS = 3  # 连续这么多次（托盘程序每 5 秒一次，约 15 秒）都没铺满才写日志：游戏刚启动时窗口大小可能还在变
+OVERLAY_MAX_RATIO = 0.25  # 游戏未最小化时，主屏前台小窗宽高均低于屏幕该比例视为悬浮通知不暂停
 # 设置页"截屏方式"（2026-12-02 用户定的，记录程序怎么用见 wgc_capture.GameCamera）。放在这里而不是 wgc_capture.py：
 # 设置页（面板进程）要读写它，wgc_capture 一 import 就带上 OpenCV、dxcam，面板用不着
 CAPTURE_KEY = "capture_method"
@@ -117,6 +119,10 @@ _user32.ClientToScreen.restype = wintypes.BOOL
 _user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 _user32.IsIconic.restype = wintypes.BOOL
 _user32.IsIconic.argtypes = [wintypes.HWND]
+_user32.IsWindowVisible.restype = wintypes.BOOL
+_user32.IsWindowVisible.argtypes = [wintypes.HWND]
+_user32.GetWindowRect.restype = wintypes.BOOL
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _user32.GetForegroundWindow.restype = wintypes.HWND
 _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -154,6 +160,21 @@ def monitor_info(hmonitor):
         size = (mode.dmPelsWidth, mode.dmPelsHeight)
     r = info.rcMonitor
     return {"primary": bool(info.dwFlags & MONITORINFOF_PRIMARY), "size": size, "rect": (r.left, r.top, r.right, r.bottom)}
+
+
+def window_rect(hwnd):
+    """窗口外框在屏幕上的位置 (左, 上, 右, 下)；读不到返回 None。"""
+    rect = wintypes.RECT()
+    if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    return (rect.left, rect.top, rect.right, rect.bottom)
+
+
+def process_name(pid):
+    """按进程号查小写进程名（只用 Toolhelp32 进程快照，不打开外部进程）。"""
+    if not pid:
+        return None
+    return next((name for p, name in game_detect.processes() if p == pid), None)
 
 
 def client_rect(hwnd):
@@ -293,6 +314,9 @@ def panel_view(look=None, read_mode=None):
             "windowed": small, "windowed_hint": windowed_hint(screen) if small else ""}
 
 
+_UNSET = object()
+
+
 def game_in_front(names=game_detect.GAME_PROCESSES):
     """Apex 在不在前台（前台窗口归不归 Apex 的进程）：True / False；游戏没开返回 None。只问 Windows，不打开游戏进程。"""
     pid = game_pid(names)
@@ -304,6 +328,106 @@ def game_in_front(names=game_detect.GAME_PROCESSES):
     owner = wintypes.DWORD()
     _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
     return owner.value == pid
+
+
+def screen_shows_game(names=game_detect.GAME_PROCESSES, *, pid=_UNSET, hwnd=None, detail=None):
+    """主显示器是否仍可能露出 Apex 画面 True 放行 False 暂停 None 游戏未运行或读不到放行"""
+    try:
+        if pid is _UNSET:
+            pid = game_pid(names)
+        if not pid:
+            return None
+        fg = _user32.GetForegroundWindow()
+        owner_val = None
+        if fg:
+            owner = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(fg, ctypes.byref(owner))
+            owner_val = owner.value
+            if owner_val == pid:
+                return True
+        apex_hwnd = hwnd if hwnd is not None else find_window(pid)
+        if apex_hwnd and _user32.IsIconic(apex_hwnd):
+            if detail is not None:
+                detail.update(minimized=True, fg_pid=owner_val, ratio=None)
+            return False
+        if not fg:
+            if detail is not None:
+                detail.update(minimized=False, fg_pid=None, ratio=None)
+            return False
+        with physical_pixels():
+            mon = window_monitor(fg)
+            rect = window_rect(fg) if (mon is not None and mon["primary"]) else None
+        ratio = None
+        if mon is not None and mon["primary"] and rect is not None:
+            if apex_hwnd and not _user32.IsWindowVisible(fg):
+                return True
+            w, h = rect[2] - rect[0], rect[3] - rect[1]
+            if apex_hwnd and (w <= 0 or h <= 0):
+                return True
+            mon_w = mon["rect"][2] - mon["rect"][0]
+            mon_h = mon["rect"][3] - mon["rect"][1]
+            if (mon_w <= 0 or mon_h <= 0) and mon.get("size"):
+                mon_w, mon_h = mon["size"]
+            if mon_w > 0 and mon_h > 0:
+                if apex_hwnd and w < mon_w * OVERLAY_MAX_RATIO and h < mon_h * OVERLAY_MAX_RATIO:
+                    return True
+                ratio = (max(0, round(w * 100 / mon_w)), max(0, round(h * 100 / mon_h)))
+        if mon is None or mon["primary"]:
+            if detail is not None:
+                detail.update(minimized=False, fg_pid=owner_val, ratio=ratio)
+            return False
+        # 此处有意为之 双屏玩家前台在副屏且游戏未最小化时主屏仍露出游戏
+        return True
+    except (AttributeError, OSError):
+        return None
+
+
+class ScreenForegroundGate:
+    """整屏采集循环用的低开销主屏前台守卫 缓存进程号与句柄减少快照扫描"""
+
+    def __init__(self, names=game_detect.GAME_PROCESSES, refresh_seconds=2.0, clock=time.monotonic):
+        self.names = names
+        self.refresh_seconds = refresh_seconds
+        self.clock = clock
+        self._pid = None
+        self._hwnd = None
+        self._next_refresh = None
+        self.last_pause = None
+
+    def check(self):
+        try:
+            fg = _user32.GetForegroundWindow()
+            if fg and self._pid is not None:
+                owner = wintypes.DWORD()
+                _user32.GetWindowThreadProcessId(fg, ctypes.byref(owner))
+                if owner.value == self._pid:
+                    self.last_pause = None
+                    return True
+            now = self.clock()
+            if self._next_refresh is None or now >= self._next_refresh:
+                self._pid = game_pid(self.names)
+                self._hwnd = find_window(self._pid) if self._pid else None
+                self._next_refresh = now + self.refresh_seconds
+            detail = {}
+            shown = screen_shows_game(self.names, pid=self._pid, hwnd=self._hwnd, detail=detail)
+            self.last_pause = detail if shown is False else None
+            return shown
+        except (AttributeError, OSError):
+            self.last_pause = None
+            return None
+
+    def pause_description(self):
+        """格式化最近一次暂停原因（仅查进程快照，不读窗口标题、不打开外部进程）。"""
+        if self.last_pause is None:
+            return ""
+        info = self.last_pause
+        name = process_name(info.get("fg_pid")) or "未知进程"
+        parts = ["游戏已最小化"] if info.get("minimized") else []
+        parts.append(f"前台 {name}")
+        ratio = info.get("ratio")
+        if ratio is not None:
+            parts.append(f"占比 {ratio[0]}%×{ratio[1]}%")
+        return "，".join(parts)
 
 
 class ScreenWatch:
