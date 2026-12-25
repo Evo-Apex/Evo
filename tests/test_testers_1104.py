@@ -23,7 +23,7 @@ from fake_game import SHOTS, load, report  # 要在项目代码之前导入
 import layout
 import ranks
 from hud import Hud
-from in_match import MATE_NAME_DELAY, InMatchWatcher
+from in_match import MATE_NAME_DELAY, MATE_NAME_STEP, InMatchWatcher
 from layout import Mapping
 from lobby import LobbyReader, split_progress
 from match_start import read_match_start
@@ -121,9 +121,12 @@ def mate_name_checks(engine):
     watcher = InMatchWatcher(hud, None, lambda *_: None, load_config("player_name.json"))
     t0 = datetime(2026, 11, 4, 16, 24, 43)
     seen = []
-    for k in range(10):  # 0–2.7 秒：前 2.1 秒只露出前半截，2.1 秒那张露出一大半，之后完整
+    times = [timedelta(seconds=0.3 * k) for k in range(7)] + [
+        timedelta(seconds=2.1) + timedelta(seconds=MATE_NAME_STEP) * i for i in range(3)
+    ]
+    for k, dt in enumerate(times):  # 前 2.1 秒只露出前半截 2.1 秒露出一大半 之后按 MATE_NAME_STEP 间隔采满完整帧
         frame = half if k < 7 else reveal(hud, full, 80) if k == 7 else full
-        watcher._vote_mates(frame, t0 + timedelta(seconds=0.3 * k))
+        watcher._vote_mates(frame, t0 + dt)
         seen.append(sum(len(n) for n in watcher.mate_names))
     got = [m["name"] for m in watcher._read_mates()]
     return {
