@@ -113,6 +113,29 @@ def feedback_guard_checks() -> dict[str, bool]:
             and 'vote.setAttribute("aria-busy", "true")' in html
             and "delete voting[n];" in html
         ),
+        "feedback.html 拆分群号与正则、校验 HTTP 状态码并保护 load 序号与发帖即时确认": (
+            'var FEEDBACK_GROUP = "{{ feedback_group }}"' in html
+            and "QQ_RE = /^[1-9][0-9]{4,11}$/" in html
+            and "QQ_RE.test(v)" in html
+            and "+ FEEDBACK_GROUP +" in html
+            and "var QQ =" not in html
+            and "QQ = /" not in html
+            and "function readJson(r)" in html
+            and "if (!r.ok)" in html
+            and "r.status === 403" in html
+            and ".then(readJson)" in html
+            and "var loadSeq = 0;" in html
+            and "if (seq !== loadSeq) return;" in html
+            and bool(re.search(r"function finish\(res\)\s*\{.*?dialog\.close\(\);\s*say\([^\n]+\);\s*load\(true", html, re.DOTALL))
+            and bool(re.search(r"if \(data\)\s*\{\s*say\(", html, re.DOTALL))
+            and bool(re.search(r"post\(URLS\.post,\s*fields\)\.then\(finish,\s*function\s*\(err\)\s*\{[^}]*err\.error", html, re.DOTALL))
+        ),
+        "feedback.html 四条发帖入口均具备 busy 防重入拦截": (
+            bool(re.search(r"function sendWithLog\(\)\s*\{\s*if \(busy\) return;", html))
+            and bool(re.search(r'form\.addEventListener\("submit",\s*function\s*\(e\)\s*\{\s*e\.preventDefault\(\);\s*if \(busy\) return;', html))
+            and bool(re.search(r'\[data-fb-retry\][^\n]*addEventListener\("click",\s*function\s*\(\)\s*\{\s*if \(busy\) return;', html))
+            and bool(re.search(r'\[data-fb-nolog\][^\n]*addEventListener\("click",\s*function\s*\(\)\s*\{\s*if \(busy\) return;', html))
+        ),
     }
 
 
