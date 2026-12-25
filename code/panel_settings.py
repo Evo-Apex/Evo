@@ -221,16 +221,21 @@ def aspect_view():
             "detected": game_aspect.name(found) if found else None, "why": why}
 
 
-CAPTURE_NAMES = {game_window.CAPTURE_SCREEN: "截整个屏幕", game_window.CAPTURE_WINDOW: "只抓 Apex 的窗口"}
+CAPTURE_NAMES = {
+    game_window.CAPTURE_SCREEN: "截整个屏幕",
+    game_window.CAPTURE_WINDOW: "只抓 Apex 的窗口",
+    game_window.CAPTURE_OBS: "从 OBS 截屏",
+}
 
 
 def capture_view():
-    """设置页"截屏方式"（2026-12-02 用户定的，见 wgc_capture.GameCamera）：选了哪种；Windows 10 上只抓窗口有关不掉的黄框，
-    不能选（recorder.window_capture_has_border，和录像一样），记录程序那时照样截整个屏幕，页面上也显示截整个屏幕。"""
+    """设置页"截屏方式"（见 wgc_capture.GameCamera）：选了哪种；Windows 10 上只抓窗口有关不掉的黄框，
+    不能选（recorder.window_capture_has_border），但「从 OBS 截屏」在 Win10/Win11 下都可选。"""
     window_ok = not recorder.window_capture_has_border()
-    choice = game_window.capture_choice() if window_ok else game_window.CAPTURE_SCREEN
+    raw = game_window.capture_choice()
+    choice = game_window.CAPTURE_SCREEN if (raw == game_window.CAPTURE_WINDOW and not window_ok) else raw
     return {"choice": choice, "screen": game_window.CAPTURE_SCREEN, "window": game_window.CAPTURE_WINDOW,
-            "window_ok": window_ok}
+            "obs": game_window.CAPTURE_OBS, "window_ok": window_ok}
 
 
 def language_view():
@@ -295,8 +300,8 @@ def game_aspect_setting():
 
 @bp.post("/settings/capture-method")
 def capture_method_setting():
-    """"截屏方式"：截整个屏幕 / 只抓 Apex 的窗口（game_window.CAPTURE_CHOICES）。记录程序每隔几秒看一眼设置，几秒内换过去。
-    Windows 10 上只抓窗口不能选（页面上也是灰的）。"""
+    """"截屏方式"：截整个屏幕 / 只抓 Apex 的窗口 / 从 OBS 截屏（game_window.CAPTURE_CHOICES）。记录程序每隔几秒看一眼设置，几秒内换过去。
+    Windows 10 上只抓窗口不能选（页面上也是灰的），从 OBS 截屏在 Win10/Win11 都可选。"""
     value = request.form.get("method")
     if value not in game_window.CAPTURE_CHOICES:
         abort(400)
@@ -304,6 +309,16 @@ def capture_method_setting():
         return setting_saved("没改：Windows 10 上只抓窗口时屏幕上会有一圈黄框（系统画的，关不掉）", error=True)
     app_settings.set_value(game_window.CAPTURE_KEY, value)
     if autosave():
+        if value == game_window.CAPTURE_OBS:
+            import obs_capture
+            import obs_control
+
+            if obs_control.running():
+                probe = obs_capture.probe_status(timeout=0.6)
+                if probe["ok"]:
+                    return setting_saved(f"已保存：{probe['hint']}，正在记录的话几秒内就换过去")
+                return setting_saved(f"已保存：{probe['hint']}，连上后自动切换（未连上时先截整个屏幕）")
+            return setting_saved("已保存：当前未检测到 OBS 运行，打开 OBS 后会自动切换（未连上时先截整个屏幕）")
         return setting_saved("已保存：正在记录的话，几秒内就换过去")
     flash(f"截屏方式已改成\"{CAPTURE_NAMES[value]}\"：正在记录的话，几秒内就换过去。", "ok")
     return redirect(url_for("settings.page"))

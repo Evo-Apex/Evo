@@ -99,6 +99,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "测试工具（截屏、找 Evo、诊断信息、打包、看压缩包）": "test_tester",
          "截屏（dxcam 建不起来时：双显卡的笔记本设成节能、改用 mss）": "test_capture",
          "截屏方式（默认截整个屏幕、可选只抓 Apex 的窗口、中途改了换过去；只抓窗口用不了时退回；很久没看到游戏时重建）": "test_wgc_capture",
+         "OBS WebSocket 抓帧（自动匹配 Apex 游戏捕获源、断链退回 dxcam、前台守卫豁免与设置页切换）": "test_obs_capture",
          "Apex 开在副屏上（Evo 只截主显示器）：总览页的提示条、日志": "test_game_window",
          "按赛季看（本赛季 / 上赛季：总览页、数据页、战绩页）": "test_season_ranges",
          "游戏里的数据页（认出、读两栏、核对，录入历史赛季数据用）": "test_season_stats",
@@ -154,7 +155,7 @@ TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下
 
 
 CORE_MODEL_MODULES = frozenset({
-    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "capture", "layout", "game_aspect",
+    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "obs_capture", "capture", "layout", "game_aspect",
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",

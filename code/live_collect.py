@@ -1705,7 +1705,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         in_match.name_place = names["places"]["hud"]
         lobby.reader.cfg = load_config("lobby.json", lang)
 
-    log(f"开始记录｜{'游戏窗口' if camera.method == 'wgc' else '屏幕'} {camera.width}x{camera.height}（截屏：{camera.label}）"
+    target_kind = "OBS 游戏源" if camera.method == "obs" else ("游戏窗口" if camera.method == "wgc" else "屏幕")
+    log(f"开始记录｜{target_kind} {camera.width}x{camera.height}（截屏：{camera.label}）"
         f"｜频率 {match_interval:g}s/{interval:g}s｜库 {Path(db_path).resolve()}")
     if len(detector.detectors) > 1:
         log(f"认得出的游戏语言：{'、'.join(game_lang.label(x) for x in detector.detectors)}（认出第一个画面时定下来）")
@@ -1780,7 +1781,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             tick = time.monotonic()
             slow.start()
             on_summary = on_xp = False
-            fg_ok = fg_gate.check() if camera.method != "wgc" else True
+            fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
             if fg_ok is False:
                 now = datetime.now()
                 if not fg_paused:
@@ -2092,7 +2093,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 action = no_game.update(screen is not None or in_match.saw_game, in_match.active, tick, now,
                                         dx_warnings.losses, camera.label)
                 if action == "restart":
-                    raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
+                    if camera.method == "obs":
+                        log("⚠ OBS 截屏重建后仍未看到游戏画面，请检查 OBS 中 Apex 游戏捕获源是否可见或已捕获到画面")
+                        camera.reset("对局中很久没看到游戏")
+                        slow.lap("重建截屏")
+                    else:
+                        raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
                 if action == "reset":
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")
