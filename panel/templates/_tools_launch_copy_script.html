@@ -13,8 +13,9 @@
     var msgUndo = document.getElementById("lo-msg-undo"), msgLogin = document.getElementById("lo-msg-login");
     var mineBox = document.getElementById("lo-mine"), mineList = document.getElementById("lo-mine-list");
     var mineCount = document.getElementById("lo-mine-count");
-    var sort = "hot", loaded = false, undoState = null, msgTimer = 0;
+    var sort = "hot", loaded = false, undoState = null, msgTimer = 0, loadSeq = 0;
     var data = { presets: [], me: null, signed_in: {{ 'true' if signed_in else 'false' }} };
+    var voting = {}, deleting = {};
 
     function el(tag, cls, text) {
       var e = document.createElement(tag);
@@ -22,11 +23,26 @@
       if (text !== undefined) e.textContent = text;
       return e;
     }
+    function readResponse(r) {
+      if (r.status === 403) return { ok: false, status: 403, error: "页面口令已过期，请刷新页面后再试" };
+      return r.json().then(function (d) { return d && typeof d === "object" ? d : null; }, function () { return null; }).then(function (d) {
+        if (!r.ok) {
+          return {
+            ok: false,
+            status: r.status,
+            code: d && d.code,
+            offline: d && d.offline,
+            error: (d && d.error) || ("请求失败（HTTP " + r.status + "），请稍后再试")
+          };
+        }
+        return d || { ok: false, status: r.status, error: "后台返回了无法识别的响应，请稍后再试" };
+      });
+    }
     function post(url, fields) {
       var body = new FormData();
       body.append("token", TOKEN);
       Object.keys(fields || {}).forEach(function (k) { body.append(k, fields[k]); });
-      return fetch(url, { method: "POST", body: body }).then(function (r) { return r.json(); });
+      return fetch(url, { method: "POST", body: body }).then(readResponse);
     }
     function say(text, opts) {
       opts = opts || {};
@@ -59,12 +75,14 @@
 
     // ---- 列表 ----
     function load(force) {
+      var seq = ++loadSeq;
       loaded = true;
       stateBox.hidden = false;
       stateBox.setAttribute("aria-busy", "true");
       stateText.textContent = "正在读取别的玩家分享的方案…";
       retry.hidden = true;
-      fetch(URLS.list + "?sort=" + sort + (force ? "&force=1&t=" + encodeURIComponent(TOKEN) : "")).then(function (r) { return r.json(); }).then(function (res) {
+      fetch(URLS.list + "?sort=" + sort + (force ? "&force=1&t=" + encodeURIComponent(TOKEN) : "")).then(readResponse).then(function (res) {
+        if (seq !== loadSeq) return;
         stateBox.setAttribute("aria-busy", "false");
         if (!res.ok) {
           cards.textContent = "";
@@ -75,6 +93,7 @@
         data = res;
         draw();
       }, function () {
+        if (seq !== loadSeq) return;
         stateBox.setAttribute("aria-busy", "false");
         stateText.textContent = "没读到（Evo 窗口和后台断开了），过一会儿再试";
         retry.hidden = false;
@@ -114,9 +133,25 @@
       var my = data.me && data.me.votes ? data.me.votes[p.id] : 0;
       b.setAttribute("aria-pressed", my === value ? "true" : "false");
       b.setAttribute("aria-label", (value > 0 ? "赞" : "踩") + "（现在 " + n.textContent + " 人）");
-      if (own) { b.disabled = true; b.title = "自己的方案不能投"; }
+      if (own) { b.dataset.own = "1"; b.disabled = true; b.title = "自己的方案不能投"; }
+      else if (voting[p.id]) { b.disabled = true; b.setAttribute("aria-busy", "true"); }
       b.addEventListener("click", function () { vote(p, value); });
       return b;
+    }
+
+    function setVoteBusy(id, busy) {
+      cards.querySelectorAll(".lo-card").forEach(function (card) {
+        if (String(card.dataset.preset) !== String(id)) return;
+        card.querySelectorAll(".lo-vote").forEach(function (b) {
+          if (busy) {
+            b.disabled = true;
+            b.setAttribute("aria-busy", "true");
+          } else {
+            b.removeAttribute("aria-busy");
+            b.disabled = b.dataset.own === "1";
+          }
+        });
+      });
     }
 
     function draw() {
@@ -131,6 +166,7 @@
       }
       data.presets.forEach(function (p) {
         var li = el("li", "card lo-card");
+        li.dataset.preset = p.id;
         var head = el("div", "lo-card-head");
         head.appendChild(el("h3", "lo-card-title", p.title));
         if (mineIds[p.id]) head.appendChild(el("span", "lo-tag", "我的"));
@@ -169,20 +205,35 @@
         notes.push((p.signed ? "署名" : "匿名") + " · 赞 " + p.up + " · 踩 " + p.down);
         text.appendChild(el("span", "lo-mine-note" + (p.state ? " is-warn" : ""), notes.join("；")));
         li.appendChild(text);
-        var del = el("button", "btn btn-danger lo-mine-del", "删除");
+        var del = el("button", "btn btn-danger lo-mine-del", deleting[p.id] ? "删除中…" : "删除");
         del.type = "button";
         del.setAttribute("aria-label", "删除：" + (p.name || p.title));
+        if (deleting[p.id]) { del.disabled = true; del.setAttribute("aria-busy", "true"); }
         del.addEventListener("click", async function () {
+          if (deleting[p.id]) return;
           if (!await window.evoConfirm({
             title: "删除启动项方案",
             message: "确定删除「" + (p.name || p.title) + "」吗？赞和踩也会一起没了。",
             confirmText: "删除",
             danger: true
           })) return;
+          if (deleting[p.id]) return;
+          deleting[p.id] = true;
+          del.disabled = true;
+          del.setAttribute("aria-busy", "true");
+          del.textContent = "删除中…";
           post(URLS.base + p.id + "/delete").then(function (res) {
-            if (!res.ok) return say("没删掉：" + res.error);
+            if (!res.ok) return say("没删掉：" + (res.error || "请稍后再试"));
+            delete deleting[p.id];
             say("删掉了");
             load(true);
+          }).catch(function () {
+            say("没删掉（Evo 窗口和后台断开了），过一会儿再试");
+          }).finally(function () {
+            delete deleting[p.id];
+            del.disabled = false;
+            del.removeAttribute("aria-busy");
+            del.textContent = "删除";
           });
         });
         li.appendChild(del);
@@ -192,17 +243,26 @@
 
     function vote(p, value) {
       if (!data.signed_in) return say("登录 Evo 账户以后才能点赞、点踩", { login: true });
+      if (voting[p.id]) return;
       var my = (data.me && data.me.votes && data.me.votes[p.id]) || 0;
       var next = my === value ? 0 : value;  // 再点一下取消
+      voting[p.id] = true;
+      setVoteBusy(p.id, true);
       post(URLS.base + p.id + "/vote", { value: next }).then(function (res) {
-        if (!res.ok) return say("没投上：" + res.error, { login: res.code === "signed_out" });
+        if (!res.ok) return say("没投上：" + (res.error || "请稍后再试"), { login: res.code === "signed_out" });
         p.up = res.up;
         p.down = res.down;
         if (data.me) {
           data.me.votes = data.me.votes || {};
           if (next) data.me.votes[p.id] = next; else delete data.me.votes[p.id];
         }
+        delete voting[p.id];
         draw();
+      }).catch(function () {
+        say("没投上（Evo 窗口和后台断开了），过一会儿再试");
+      }).finally(function () {
+        delete voting[p.id];
+        setVoteBusy(p.id, false);
       });
     }
 
