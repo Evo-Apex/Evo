@@ -981,8 +981,10 @@ const h = createDom();
 new Function(SCRIPT_JS)();
 """ + case_code
     harness = harness.replace("__SCRIPT_JS__", json.dumps(script_js))
+    # 经 stdin 传入脚本 避免超长命令行触发 Windows WinError 206
     res = subprocess.run(
-        [node, "--input-type=module", "-e", harness],
+        [node, "--input-type=module", "-"],
+        input=harness,
         cwd=ROOT,
         capture_output=True,
         text=True,
