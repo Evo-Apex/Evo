@@ -247,6 +247,17 @@ def _extra_aspects(extra):
     return (extra,)
 
 
+def _screen_similarity(detector, frame, name):
+    """比例投票优先按官方布局比对，兼容未声明 official 参数的轻量测试替身。"""
+    try:
+        return detector.similarity(frame, name, official=True)
+    except TypeError as exc:
+        if "official" not in str(exc):
+            raise
+        # 此处有意为之 仅在替身签名不支持 official 关键字时回退双参调用
+        return detector.similarity(frame, name)
+
+
 class AspectGuess:
     """看游戏画面认比例（视频设置文件里没有能用的全屏分辨率时，见本文件开头）。vote(截图) 把截图按几种比例
     （截图本身的、16:9、16:10、4:3、5:4，以及当前比例与视频设置文件里的比例）各比一次外观，不用识别引擎：
@@ -307,7 +318,7 @@ class AspectGuess:
         for aspect in aspects:
             layout.set_game_aspect(aspect)
             for one, (d, name, _) in zip(sims, checks):
-                one[aspect] = d.similarity(frame, name)
+                one[aspect] = _screen_similarity(d, frame, name)
         votes = {}
         for one, (d, name, spec) in zip(sims, checks):
             best = self._best(one, d.cfg["aspect_margin"])
