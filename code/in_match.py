@@ -36,6 +36,7 @@ SAME_MATCH_SECONDS = 180  # 看到自己的界面以后这么久之内又出现�
 # 认出队友的传奇以后过这么久才裁名字：第 31 赛季起左下角队友的名字是逐字出来的动画，刚出现时每 0.3 秒一张
 # 会截到前半截（2026-11-04 测试员 16:9 的日志："trigger"记成"trigg"，太短的和总结页对不上，队友的传奇就丢了）
 MATE_NAME_DELAY = 2.0
+MATE_NAME_STEP = 5.0  # 队友延迟名字切片最小采样间隔秒数 分散到跨多秒窗口避免短时遮挡全空
 AFTER_END_SECONDS = 60  # 结算以后这么久之内又看到自己的界面（拿冠军后还能跑几秒），不算新的一局
 FALSE_END_RECOVER_SECONDS = 15  # 伪结算后这么久之内连续看到自己存活界面则撤销误判
 FALSE_END_RECOVER_FRAMES = 3  # 撤销伪结算所需的连续存活帧数
@@ -99,6 +100,7 @@ class InMatchWatcher:
         self.mates = [None, None]  # 两名队友的传奇（编号）
         self.mate_names = [[], []]  # 两名队友的名字那一条（最多 3 块）
         self.mate_seen = [None, None]  # 每个队友位置第一次认出传奇的时间：过了 MATE_NAME_DELAY 秒才裁名字
+        self.mate_name_at = [None, None]  # 各队友槽位最近一次写入 mate_names 时刻
         self.mate_early = [[], []]  # 那之前裁的（最多 3 块）：没等到就结束了（刚认出队友就退出）才用
         self.mate_misses = [0, 0]  # 各队友槽位连续未命中次数
         self.mate_next_at = [None, None]  # 各队友槽位下次允许探测时刻
@@ -339,14 +341,25 @@ class InMatchWatcher:
             self.mate_next_at[slot] = None
             self.mate_seen[slot] = self.mate_seen[slot] or now
             later = (now - self.mate_seen[slot]).total_seconds() >= MATE_NAME_DELAY
-            snips = self.mate_names[slot] if later else self.mate_early[slot]
-            if len(snips) < 3:
-                snips.append(self.hud.mate_name_snip(frame, slot))
+            if later:
+                if (len(self.mate_names[slot]) < 3
+                        and (self.mate_name_at[slot] is None
+                             or (now - self.mate_name_at[slot]).total_seconds() >= MATE_NAME_STEP)):
+                    self.mate_names[slot].append(self.hud.mate_name_snip(frame, slot))
+                    self.mate_name_at[slot] = now
+            elif len(self.mate_early[slot]) < 3:
+                self.mate_early[slot].append(self.hud.mate_name_snip(frame, slot))
             if self.mates[slot] is None:
                 votes = self.mate_votes[slot]
                 votes[key] = votes.get(key, 0) + 1
                 if votes[key] >= self.VOTES:
                     self.mates[slot] = key
+            if self.mates[slot] is not None and not self._mate_done(slot):
+                # 传奇已锁定且当前窗口无需再裁切片时推迟下次探测 避免冷却期内空转比对头像
+                if not later and len(self.mate_early[slot]) >= 3:
+                    self.mate_next_at[slot] = self.mate_seen[slot] + timedelta(seconds=MATE_NAME_DELAY)
+                elif later and self.mate_name_at[slot] is not None:
+                    self.mate_next_at[slot] = self.mate_name_at[slot] + timedelta(seconds=MATE_NAME_STEP)
 
     def note_calibration_alive(self, now):
         """官方框没认出头像时，用采样的存活证据把缓冲归到当前这一局。"""
@@ -417,8 +430,10 @@ class InMatchWatcher:
         left = self.hud.cfg["teammates"]["name_left"]
         for slot in range(2):
             # 几块都读：取读到次数最多的，一样多取长的（有一块赶上了动画、只读到前半截也不怕）
-            snips = self.mate_names[slot] or self.mate_early[slot]
-            reads = [n for n in (self.hud.read_name(s, left) for s in snips) if n]
+            reads = [n for n in (self.hud.read_name(s, left) for s in self.mate_names[slot]) if n]
+            if not reads and self.mate_early[slot]:
+                # 延迟切片全部读空时回退早期切片 避免短暂遮挡导致整局丢队友名
+                reads = [n for n in (self.hud.read_name(s, left) for s in self.mate_early[slot]) if n]
             name = max(reads, key=lambda n: (reads.count(n), len(name_key(n)))) if reads else None
             key = self.mates[slot]
             if self._hud_replay is not None:
@@ -509,7 +524,7 @@ class InMatchWatcher:
             self.save(self.last_frame, name)
             self.log(f"           保留全部截图：存下最后一张自己的界面（{name}），用来核对右上角、队友的区域")
         self.tops.clear()  # 读完就放掉，省内存
-        self.own_names, self.mate_names, self.last_frame = [], [[], []], None
+        self.own_names, self.mate_names, self.mate_early, self.last_frame = [], [[], []], [[], []], None
 
 
     def _weapon_text(self, holds):
