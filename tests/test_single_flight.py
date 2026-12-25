@@ -209,6 +209,73 @@ def checks():
             all(not t.is_alive() for t in threads)
             and not errors and len(seen_names) == workers and len(set(seen_names)) == workers
             and race_path.read_bytes() in valid_payloads and not list(race_path.parent.glob("*.tmp")))
+
+        st_ref = path.stat()
+        bg_lock = threading.Lock()
+        bg_state = {"running": False, "error": None, "failed_at": 0.0, "done": None, "off": False}
+        refresher = single_flight.BackgroundRefresh(bg_lock, bg_state, name="test-bg-refresh", fail_backoff=30.0)
+        bg_entered, bg_release = threading.Event(), threading.Event()
+        bg_calls = []
+
+        def bg_work():
+            bg_calls.append(1)
+            bg_entered.set()
+            bg_release.wait(5)
+            return None
+
+        first_started = refresher.start(bg_work)
+        bg_entered.wait(5)
+        second_started = refresher.start(lambda: bg_calls.append(2) or None)
+        waited_ok = []
+        waiter = threading.Thread(target=lambda: (refresher.wait(timeout=5), waited_ok.append(True)))
+        waiter.start()
+        time.sleep(0.02)
+        bg_release.set()
+        waiter.join(5)
+        after_ok = (bg_state["running"], bg_state["done"], bg_state["error"], bg_state["off"])
+
+        refresher.start(lambda: "上游超时")
+        refresher.wait(timeout=5)
+        err_before, in_backoff_before = refresher.backoff_error()
+        blocked_by_backoff = refresher.start(lambda: None)
+        forced_started = refresher.start(lambda: None, force=True)
+        refresher.wait(timeout=5)
+        err_after_force, in_backoff_after_force = refresher.backoff_error()
+
+        refresher.start(lambda: "临时错误")
+        refresher.wait(timeout=5)
+        refresher.clear_error()
+        err_after_clear, in_backoff_after_clear = refresher.backoff_error()
+
+        out["BackgroundRefresh 单飞合并与 wait 唤醒 失败 30 秒退避 force 穿透 clear_error 与 stat_key 契约"] = (
+            single_flight.stat_key(path) == (str(path), st_ref.st_mtime_ns, st_ref.st_size)
+            and first_started is True and second_started is True and bg_calls == [1]
+            and waited_ok == [True] and not waiter.is_alive()
+            and after_ok == (False, None, None, False)
+            and err_before == "上游超时" and in_backoff_before is True and blocked_by_backoff is False
+            and forced_started is True and err_after_force is None and in_backoff_after_force is False
+            and err_after_clear is None and in_backoff_after_clear is False)
+
+        def boom_work():
+            raise RuntimeError("写盘炸了")
+
+        refresher.start(boom_work, force=True)
+        refresher.wait(timeout=5)
+        after_exc = (bg_state["running"], bg_state["done"], bg_state["error"], bg_state["failed_at"] > 0)
+
+        captured_done = []
+
+        def fail_thread_start(self):
+            captured_done.append(self._args[-1])
+            raise RuntimeError("can't start new thread")
+
+        with mock.patch.object(single_flight.threading.Thread, "start", fail_thread_start):
+            start_failed = refresher.start(lambda: None, force=True)
+        out["BackgroundRefresh 工作异常或 Thread.start 抛 RuntimeError 时必清理 running/done 并唤醒等待方"] = (
+            after_exc == (False, None, "写盘炸了", True)
+            and start_failed is False
+            and bg_state["running"] is False and bg_state["done"] is None
+            and len(captured_done) == 1 and captured_done[0].is_set())
     return out
 
 
