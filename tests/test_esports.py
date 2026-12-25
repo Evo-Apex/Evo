@@ -43,6 +43,7 @@ import bili_login
 import douyu_login
 import esports_data
 import live_status
+import net_route
 import panel_app
 import panel_esports
 import single_flight
@@ -505,6 +506,19 @@ def query_checks(out):
     live_status._douyin_enter_skip[0] = 0.0
     out["抖音的 enter 合法拼接多段 gzip 正常解开；超限抛错后自动冷却并回退网页路径"] = (
         unpacked == payload and fallback_bomb["800"]["state"] == "live" and skipped_after_bomb)
+    out["live_status.gunzip_capped 直接复用并重导出 net_route.gunzip_capped"] = (
+        live_status.gunzip_capped is net_route.gunzip_capped)
+    neg_cases = [(b"", -1), (gzip.compress(b"a"), -1), (gzip.compress(b"a"), -2)]
+    neg_msgs = []
+    for sample, bad_limit in neg_cases:
+        try:
+            live_status.gunzip_capped(sample, bad_limit)
+        except ValueError as e:
+            neg_msgs.append(str(e))
+        else:
+            neg_msgs.append("")
+    out["live_status.gunzip_capped 传入负 limit 时统一抛 ValueError（limit 不能为负）"] = (
+        len(neg_msgs) == len(neg_cases) and all("limit 不能为负" in msg for msg in neg_msgs))
 
 
 def twitch_checks(out):
