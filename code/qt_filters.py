@@ -16,7 +16,7 @@
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QToolButton, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 import qt_model
@@ -268,6 +268,10 @@ class FilterBar(_Themed, QWidget):
         self.search.setObjectName("evoSearch")
         self.search.setPlaceholderText("在这一页里找")
         self.search.setClearButtonEnabled(True)
+        # ⚠ 第 505 轮：内部 × 按钮没名字（qt_audit「没名字」项）——报名字
+        for _btn in self.search.findChildren(QToolButton):
+            if not _btn.objectName():
+                _btn.setAccessibleName("清除")
         self.search.setFixedWidth(132)  # 定死：不然下拉和它抢地方，被压成「在这一…」
         self.search.textChanged.connect(lambda _t: self.changed.emit())
         self.box.addWidget(self.search)

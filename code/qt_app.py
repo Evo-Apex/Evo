@@ -1763,13 +1763,18 @@ def build(argv=None):
 
     qt_cursor.install(app)
 
+    #: ⚠ 第 504 轮：`storage.connect(None)` 炸 `Path(None)` TypeError——不写 --db 时
+    #: args.db 是 None，conn 恒 None、连库那五页（总览/战绩/录像/数据/开箱）全落
+    #: ComingPage 占位「这一页还没搬到 Qt 壳里」。解析成 storage.DB_PATH（paths 那边
+    #: DATA_DIR/data/evo.db，跟托盘 evo_app 同一条路）再连。
+    db = args.db or str(storage.DB_PATH)
     conn = None
     try:
-        conn = storage.connect(args.db)
+        conn = storage.connect(db)
     except Exception as exc:  # noqa: BLE001 库打不开也要能开窗（表格显示空的）
         log.warning("数据库打不开：%s", exc)
 
-    window = EvoWindow(conn=conn, panel_base=args.panel_url, db_path=args.db)
+    window = EvoWindow(conn=conn, panel_base=args.panel_url, db_path=db)
     window.apply_theme(args.theme if args.theme in qt_theme.THEMES else qt_theme.load_theme())
     return app, window
 

@@ -260,8 +260,14 @@ def launch(exe):
         _log()(f"要打开的 OBS（{exe}）不像 OBS，不打开")
         return False
     args = [str(exe), "--minimize-to-tray"] + (["--portable"] if portable_root(exe) else [])
+    #: ⚠ 第 508 轮：QT_QPA_* 不能跟着 OBS 走——Evo 壳 offscreen 跑测试时
+    #: launch() 不传 env 就把 os.environ 全量带过去，OBS 的 Qt 只有 minimal/
+    #: windows 两个插件，弹「no Qt platform plugin could be initialized」
+    #: （2026-12-26 用户截图那张）。同 obs_engine.launch_env 一个口径。
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("QT_QPA_")}
     try:
-        subprocess.Popen(args, cwd=str(Path(exe).parent), creationflags=flags,
+        subprocess.Popen(args, cwd=str(Path(exe).parent), creationflags=flags, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     except OSError:
         return False

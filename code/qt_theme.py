@@ -2092,6 +2092,25 @@ QWidget#evoKdRow { background: transparent; border: none; }
    `style_esports.css:21` `.es-count { font-size: 13px; color: var(--muted) }`；
    `muted` 属性只是把字色的依据记在控件身上 */
 QLabel#evoEsLoading { font-size: 13px; color: $muted; }
+
+/* ⚠ 第 506 轮（qt_qss 表 1 清账）：那 12 个「只吃通用」的名字——全是无障碍
+   宿主/状态件，网页那边是 div/span 没自己的视觉规则（组宿主网页就是 role="group"
+   的 div；两条 role=status 横幅走 `.banner-info` 族、wf-status 只有一条字号）。
+   壳里 QWidget/QFrame/QLabel 挂名字给读屏，QSS 表 1 就判「没规则」。逐条补依据 */
+/* 组宿主 × 9（问答来源/编辑模式/缩放/同队/反馈类型/反馈排序/开箱批量/数据模式
+   /数据段位）：网页就是透明 div，壳里跟着透明——背景透、边框无，读屏进组念名字 */
+QWidget#evoAskActionsGroup, QWidget#evoCalModeGroup, QWidget#evoCalZoomGroup,
+QWidget#evoDetailMatesGroup, QWidget#evoFbKindGroup, QWidget#evoFbSortGroup,
+QWidget#evoPacksReviewBulk, QWidget#evoStatsModeGroup, QWidget#evoStatsRangeGroup {
+  background: transparent; border: none;
+}
+/* 电竞页收藏提示（`esports.html:81` `#es-fav-msg.banner-info`）：
+   `.banner-info` 族（style_base.css）——`--info-bg` 底、圆角 6 */
+QFrame#evoEsMsg { background: $info_bg; border: none; border-radius: 6px; }
+/* 反馈页横幅（`feedback.html` `#fb-msg.banner-info`）：同一族 */
+QFrame#evoFbMsg { background: $info_bg; border: none; border-radius: 6px; }
+/* 剪辑波形状态（`style_recordings.css:377` `.rec-zoom-wf-status { font-size: 12px }`） */
+QLabel#evoRecZoomWfStatus { font-size: 12px; background: transparent; }
 """
 
 TEMPLATE = Template(_BASE_QSS)

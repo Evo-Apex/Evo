@@ -26,6 +26,9 @@ _JINJA = re.compile(r"\{\{[^}]+\}\}")
 _ARIA = re.compile(r'\baria-label="([^"]{2,100})"')
 
 
+#: ⚠ 第 506 轮清账 12 条：壳把它们全实现了（corpus 命中）——关注列表区/侧栏小程序卡/
+#: 准星预览/校准提示区 ×2/反馈搜索/搬数据进度/收支明细/校准画布/百分位/事件列表头/
+#: 训练赛列表。f-string 拼同一句话的不算命中，删了照样进 known。
 KNOWN_OK = {
     "X X 局的段位": "对局段——f-string（ranges/count）",
     "X · X，用浏": "数据伙伴链接——f-string（name/author）",
@@ -47,23 +50,14 @@ KNOWN_OK = {
     "六维图：你和X玩": "六维图说明——f-string（compare 玩家名）",
     "关掉这条X（X）": "推广卡关闭——f-string + promo_data.close",
     "关注 X": "关注按钮——f-string「关注 {name}」拼的",
-    "关注了、不开直播": "关注列表区（壳关注页）",
-    "关注我、官方合作": "侧栏小程序卡（壳 overview 推荐位）",
     "取消选择第 ' ": "JS 字符串拼 aria（取消选择第 N 段）",
-    "在深色、中间色和": "准星预览说明（壳工具页长描述）",
     "屏幕宽度": "自选分辨率宽——壳设置页自绘输入框",
     "屏幕高度": "自选分辨率高——同上",
     "录像操作：X，X": "录像操作——card_tip 走 AccessibleDescriptionRole（第 207 轮）+ 委托「…」热区",
-    "待适配页面": "校准提示区（壳校准页还没画那一块）",
-    "待重新校准区域": "校准提示区（壳校准页还没画那一块）",
     "搜索主播": "主播搜索框（壳占位符）",
-    "搜索反馈": "反馈搜索框（壳占位符）",
-    "搬数据的进度": "搬数据进度——壳在迁移对话框里报",
-    "收支明细": "收支明细区（壳财务块）",
     "收藏录像：X，X": "收藏星——第 207 轮 RecordingModel.AccessibleTextRole 整卡 + 委托星热区",
     "收藏第 X 号对": "收藏——第 207 轮 MatchModel.AccessibleTextRole（星在徽章格，editorEvent 收点击）",
     "收起右边的X": "收起侧栏——f-string「收起右边的{side_name}」",
-    "校准画布": "CalibCanvas 自己那句「校准用原始截图」（CAL_IMAGE_ARIA）",
     "消息X": "铃铛未读数——f-string「消息{n}条没读」",
     "看名单和直播：X": "赛事行——f-string（队名/日期/时间）",
     "看第 X 号对局": "看录像——_tooltip REC_TIP + 第 207 轮 MatchModel.AccessibleTextRole「看第 N 号对局的录像」",
@@ -71,10 +65,7 @@ KNOWN_OK = {
     "第 ' + n ": "merge chip 调序——MERGE_UP/DOWN_ARIA 常量 {count} 格式（qt_clips :242-244）",
     "第 X 名 X，": "贡献者链接——f-string（第 N 名/merged）；贡献者链接（另一档）——同上",
     "账户：XX": "账户 chip——f-string（chip_name/current_name）",
-    "超过 X% 的玩": "百分位——f-string「超过 {beat}%」",
     "这局没有成绩": "空成绩格（壳画「—」）",
-    "这局的事件（点了": "事件列表头——f-string",
-    "选一场训练赛": "训练赛列表区（壳 scrims 页）",
     "选中第 ' + ": "JS 字符串拼 aria（选中第 N 段）",
     "选择 X 加入多": "加入多视角——f-string「选择 {name}」",
 }

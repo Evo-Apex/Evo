@@ -95,6 +95,15 @@ MOVE_SIZE_TINY = "不到 1 MB"
 MOVE_FREE = "，那个盘还剩 {0} GB"
 
 
+def _name_clear_button(edit):
+    """⚠ 第 505 轮（qt_audit「没名字」项）：`setClearButtonEnabled(True)` 造出来的那颗 ×
+    是 Qt 内部的 QToolButton——没 objectName、没 accessibleName、文本空，审计一颗不落
+    全标（设置页 text/hotkey 十行就是十颗）。顺手报名字。"""
+    for btn in edit.findChildren(QToolButton):
+        if not btn.objectName():
+            btn.setAccessibleName("清除")
+
+
 def move_text(target, size_mb=None, free_gb=None):
     """`:368` 那一句（壳里是搬之前那颗 toast）。
 
@@ -1429,6 +1438,7 @@ class SettingRow(_Themed, QWidget):
                     pass
             edit.setPlaceholderText(hint)
             edit.setClearButtonEnabled(True)
+            _name_clear_button(edit)
             edit.setToolTip(tip)
             edit.editingFinished.connect(
                 lambda key=self.key, edit=edit: self.pressed.emit(f"{key}={edit.text()}"))
@@ -1448,6 +1458,7 @@ class SettingRow(_Themed, QWidget):
             edit.setFixedWidth(260)   # 网页那个框 260 左右（`:67` 那一族同一个宽度）
             edit.setPlaceholderText(str(view.get("default") or _hotkey.DEFAULT_COMBO))
             edit.setClearButtonEnabled(True)
+            _name_clear_button(edit)
             edit.setToolTip("至少包含 Ctrl、Alt 或 Win，例如 Ctrl+Alt+E。留空即关闭")
             edit.editingFinished.connect(
                 lambda key=self.key, edit=edit: self.pressed.emit(f"{key}={edit.text()}"))
