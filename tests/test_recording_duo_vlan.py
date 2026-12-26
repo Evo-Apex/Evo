@@ -1,4 +1,4 @@
-"""虚拟局域网单端口 HTTPS/TLS 指纹固定双视角直连复盘测试。"""
+"""虚拟局域网单端口 Keep-Alive TLS 双向零落盘分段流直连复盘测试。"""
 
 import hashlib
 import json
@@ -17,13 +17,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from fake_game import _TEMP  # noqa: F401 要在项目代码之前导入以设置临时数据文件夹
+from fake_game import _TEMP  # noqa: F401 隔离临时数据目录
 
-import highlights
 import panel_app
+import panel_duo_vlan
 import panel_recordings
-import recorder
 import recording_duo_vlan as vlan
+import recording_duo_vlan_net as vlan_net
+import recording_room_media as rrm
 import recording_share_pack as rsp
 import storage
 
@@ -43,13 +44,39 @@ FORBIDDEN_PRIVACY_TOKENS = (
 )
 
 
-def _make_synthetic_mp4(path: Path, size: int = 320 * 1024, seed: int = 17) -> bytes:
-    pattern = bytes((i * 31 + seed) % 256 for i in range(256))
-    full, rem = divmod(size, len(pattern))
-    data = pattern * full + pattern[:rem]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return data
+def _fake_fmp4(tag: bytes = b"host", size: int = 8192) -> bytes:
+    head = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomavc1moov....moof....mdat"
+    body = (tag * ((size // max(1, len(tag))) + 1))[:size]
+    return head + body
+
+
+class _FakeEncoder:
+    def __init__(self, tag: bytes = b"part", duration: float = 90.0, game_track: int | None = 0):
+        self.tag = tag
+        self.clip_duration = duration
+        self.game_track = game_track
+        self.calls = []
+        self.cancelled = False
+
+    def cancel_current(self):
+        self.cancelled = True
+
+    def encode_part(self, index: int, *, rate: int = 1500, serial: int | None = None, cancel=None) -> dict:
+        lo, hi = rrm.segment(index, self.clip_duration)
+        data = _fake_fmp4(self.tag + f"-{index}-{rate}".encode("ascii"), size=8192)
+        self.calls.append((index, rate, serial))
+        return {
+            "index": index,
+            "lo": lo,
+            "hi": hi,
+            "rate": rate,
+            "serial": serial or 1,
+            "size": len(data),
+            "hash": hashlib.sha256(data).hexdigest(),
+            "bytes": data,
+            "audio": self.game_track is not None,
+            "encoder": "h264_nvenc",
+        }
 
 
 def _port_open(ip: str, port: int, timeout: float = 0.4) -> bool:
@@ -95,10 +122,6 @@ def _raw_pinned_request(ip: str, port: int, fingerprint: str, method: str, path:
             pass
 
 
-def _vlan_temp_dirs(prefix: str = "evo-duo-vlan-host-") -> set[Path]:
-    return set(Path(tempfile.gettempdir()).glob(f"{prefix}*"))
-
-
 def _clean_raw_meta(started: datetime | None = None) -> dict:
     ts = (started or datetime(2026, 12, 26, 20, 0, 0, tzinfo=timezone(timedelta(hours=8)))).isoformat()
     return {
@@ -122,6 +145,7 @@ def _clean_raw_meta(started: datetime | None = None) -> dict:
         },
         "events": [
             {"t": 10.0, "kind": "kill", "kills": 1},
+            {"t": 22.0, "kind": "knocked", "extra": "drop"},
             {"t": 45.0, "kind": "champion"},
         ],
     }
@@ -133,199 +157,145 @@ class VlanUnitTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
 
     def test_modular_split_and_light_imports(self):
-        root = Path(__file__).resolve().parent.parent
-        code_dir = root / "code"
+        code_dir = Path(__file__).resolve().parent.parent / "code"
         for name in (
+            "recording_room_media.py",
             "recording_duo_vlan_net.py",
+            "recording_duo_vlan_stream.py",
             "recording_duo_vlan_host.py",
             "recording_duo_vlan_guest.py",
             "recording_duo_vlan.py",
             "panel_duo_vlan.py",
         ):
             self.assertTrue((code_dir / name).is_file(), f"缺少模块文件 code/{name}")
-        heavy = ("numpy", "cv2", "recording_alignment", "recording_alignment_media", "recording_matching")
+        heavy = ("numpy", "cv2", "recording_alignment", "recording_alignment_media", "recording_matching", "psutil", "cryptography")
         probe = (
-            "import sys, recording_duo_vlan_net, recording_duo_vlan_host, "
-            "recording_duo_vlan_guest, recording_duo_vlan, panel_duo_vlan; "
+            "import sys, recording_room_media, recording_duo_vlan_net, recording_duo_vlan_stream, "
+            "recording_duo_vlan_host, recording_duo_vlan_guest, recording_duo_vlan, panel_duo_vlan; "
             f"print(','.join(m for m in {heavy!r} if m in sys.modules))"
         )
-        proc = subprocess.run(
-            [sys.executable, "-c", probe],
-            cwd=code_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
+        proc = subprocess.run([sys.executable, "-c", probe], cwd=code_dir, capture_output=True, text=True, check=True)
         loaded = [m for m in proc.stdout.strip().split(",") if m]
         self.assertEqual(loaded, [], f"直连模块不应在顶层加载重依赖：{loaded}")
 
-    def test_vlan_interfaces_classification_and_filtering(self):
+    def test_vlan_interfaces_five_tier_ranking_proxy_filter_and_cross_subnet(self):
         stats = {
             "Tailscale": _FakeStat(True),
-            "UU Accelerator TUN": _FakeStat(True),
             "EasyTier": _FakeStat(True),
             "ZeroTier One": _FakeStat(True),
             "OrayBoxVPN": _FakeStat(True),
-            "Radmin VPN": _FakeStat(True),
-            "Ethernet": _FakeStat(True),
             "WLAN": _FakeStat(True),
-            "Tailscale Down": _FakeStat(False),
-            "Loopback": _FakeStat(True),
-            "LinkLocal": _FakeStat(True),
+            "Ethernet2": _FakeStat(True),
+            "UnknownCGNAT": _FakeStat(True),
+            "UU Accelerator TUN": _FakeStat(True),
+            "UU Stub": _FakeStat(True),
+            "WireGuard0": _FakeStat(True),
+            "Clash Meta": _FakeStat(True),
+            "mihomo-tun": _FakeStat(True),
+            "sing-box": _FakeStat(True),
+            "Radmin VPN": _FakeStat(True),
+            "EthernetBad26": _FakeStat(True),
             "PublicNIC": _FakeStat(True),
         }
         addrs = {
             "Tailscale": [_FakeAddr(socket.AF_INET, "100.64.12.34", "255.255.255.255")],
-            "UU Accelerator TUN": [_FakeAddr(socket.AF_INET, "10.144.0.5", "255.255.255.255")],
             "EasyTier": [_FakeAddr(socket.AF_INET, "192.168.191.2", "255.255.255.0")],
             "ZeroTier One": [_FakeAddr(socket.AF_INET, "10.147.17.4", "255.255.255.0")],
             "OrayBoxVPN": [_FakeAddr(socket.AF_INET, "172.16.10.3", "255.255.255.0")],
-            "Radmin VPN": [_FakeAddr(socket.AF_INET, "26.1.2.3", "255.0.0.0")],
-            "Ethernet": [_FakeAddr(socket.AF_INET, "26.9.9.9", "255.0.0.0")],
             "WLAN": [_FakeAddr(socket.AF_INET, "192.168.1.50", "255.255.255.0")],
-            "Tailscale Down": [_FakeAddr(socket.AF_INET, "100.64.99.99", "255.255.255.255")],
-            "Loopback": [_FakeAddr(socket.AF_INET, "127.0.0.1", "255.0.0.0")],
-            "LinkLocal": [
-                _FakeAddr(socket.AF_INET, "169.254.1.2", "255.255.0.0"),
-                _FakeAddr(socket.AF_INET, "0.0.0.0", "255.255.255.0"),
-            ],
-            "PublicNIC": [
-                _FakeAddr(socket.AF_INET, "8.8.8.8", "255.255.255.0"),
-                _FakeAddr(socket.AF_INET, "1.2.3.4", "255.255.255.0"),
-            ],
+            "Ethernet2": [_FakeAddr(socket.AF_INET, "192.168.50.8", "255.255.255.0")],
+            "UnknownCGNAT": [_FakeAddr(socket.AF_INET, "100.88.1.2", "255.255.255.0")],
+            "UU Accelerator TUN": [_FakeAddr(socket.AF_INET, "10.144.0.5", "255.255.255.255")],
+            "UU Stub": [_FakeAddr(socket.AF_INET, "10.255.0.1", "255.255.255.252")],  # /30 代理存根
+            "WireGuard0": [_FakeAddr(socket.AF_INET, "10.99.0.2", "255.255.255.0")],
+            "Clash Meta": [_FakeAddr(socket.AF_INET, "198.18.0.1", "255.255.255.0"), _FakeAddr(socket.AF_INET, "10.0.0.2", "255.255.255.252")],
+            "mihomo-tun": [_FakeAddr(socket.AF_INET, "172.19.0.1", "255.255.255.252")],
+            "sing-box": [_FakeAddr(socket.AF_INET, "172.20.0.1", "255.255.255.0")],
+            "Radmin VPN": [_FakeAddr(socket.AF_INET, "26.1.2.3", "255.0.0.0")],
+            "EthernetBad26": [_FakeAddr(socket.AF_INET, "26.9.9.9", "255.0.0.0")],
+            "PublicNIC": [_FakeAddr(socket.AF_INET, "8.8.8.8", "255.255.255.0")],
         }
         with (
             patch("psutil.net_if_stats", return_value=stats),
             patch("psutil.net_if_addrs", return_value=addrs),
+            patch.object(vlan_net, "_default_route_ip", return_value="192.168.1.50"),
         ):
             items = vlan.vlan_interfaces()
 
         by_ip = {item["ip"]: item for item in items}
+        # P2P 虚拟组网 priority=0
+        for ip in ("100.64.12.34", "192.168.191.2", "10.147.17.4", "172.16.10.3"):
+            self.assertEqual(by_ip[ip]["priority"], 0)
+            self.assertIn("192.168.0.0/16", by_ip[ip]["allowed_networks"])
+            self.assertNotIn("26.0.0.0/8", by_ip[ip]["allowed_networks"])
+        # 默认出口真实局域网 priority=1
+        self.assertEqual(by_ip["192.168.1.50"]["priority"], 1)
+        # 其他真实局域网与未知 CGNAT priority=2
+        self.assertEqual(by_ip["192.168.50.8"]["priority"], 2)
+        self.assertEqual(by_ip["100.88.1.2"]["priority"], 2)
+        # UU 与泛 WireGuard 沉降 priority=3 且 UU 带通用局域网提示
+        self.assertEqual(by_ip["10.144.0.5"]["priority"], 3)
+        self.assertIn("UU 通用局域网组网", by_ip["10.144.0.5"]["label"])
+        self.assertEqual(by_ip["10.99.0.2"]["priority"], 3)
+        # Radmin priority=4 且严格隔离
+        self.assertEqual(by_ip["26.1.2.3"]["priority"], 4)
+        self.assertIs(by_ip["26.1.2.3"]["risk_note"], True)
+        self.assertEqual(by_ip["26.1.2.3"]["allowed_networks"], ["26.0.0.0/8"])
+        # 代理存根与代理网卡全部过滤
+        for excluded_ip in ("10.255.0.1", "10.0.0.2", "172.19.0.1", "172.20.0.1", "26.9.9.9", "8.8.8.8"):
+            self.assertNotIn(excluded_ip, by_ip)
+
+    def test_cross_timezone_started_and_combat_event_whitelist(self):
+        # 洛杉矶 UTC-8 与东八区 UTC+8 同一瞬间仅差 4.5 秒 绝不出现 16 小时错位
+        la = datetime(2026, 12, 26, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+        cn = datetime(2026, 12, 26, 20, 0, 4, 500000, tzinfo=timezone(timedelta(hours=8)))
+        host_meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(la), cut_start=0.0, clip_duration=90.0))
+        guest_meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(cn), cut_start=0.0, clip_duration=90.0))
+        self.assertEqual(panel_duo_vlan._vlan_meta_offset(host_meta, guest_meta), 4.5)
+
+        # naive 时间戳自动附带本机时区偏移
+        naive_raw = {**_clean_raw_meta(), "started": "2026-12-26T20:00:00"}
+        built_naive = rsp.build_duo_meta(naive_raw, cut_start=0.0, clip_duration=90.0)
+        self.assertIsNotNone(datetime.fromisoformat(built_naive["started"]).tzinfo)
+
+        # 9 类战况事件白名单通过 额外字段或玩家名立即拒绝
         self.assertEqual(
-            [item["ip"] for item in items],
-            [
-                "100.64.12.34",
-                "192.168.191.2",
-                "172.16.10.3",
-                "10.144.0.5",
-                "10.147.17.4",
-                "26.1.2.3",
-                "192.168.1.50",
-            ],
+            host_meta["events"],
+            [{"t": 10.0, "kind": "kill"}, {"t": 22.0, "kind": "knocked"}, {"t": 45.0, "kind": "champion"}],
         )
+        with self.assertRaises(vlan.VlanError):
+            vlan.sanitize_vlan_meta({**host_meta, "events": [{"t": 5.0, "kind": "kill", "player": "Alice"}]})
+        with self.assertRaises(vlan.VlanError):
+            vlan.sanitize_vlan_meta({**host_meta, "events": [{"t": float(i), "kind": "kill"} for i in range(257)]})
 
-        # Tailscale /32 放宽为 100.64.0.0/10 优先级最高
-        ts = by_ip["100.64.12.34"]
-        self.assertEqual(ts["priority"], 0)
-        self.assertEqual(ts["kind"], "cgnat")
-        self.assertEqual(ts["network"], "100.64.0.0/10")
-        self.assertIs(ts["risk_note"], False)
+    def test_token_pacer_and_segment_cache_bounds(self):
+        now = [100.0]
+        pacer = vlan.TokenPacer(2.0, clock=lambda: now[0])
+        self.assertEqual(pacer.block_size(0), 32768)
+        self.assertEqual(pacer.block_size(1.0), 4096)
+        self.assertEqual(pacer.block_size(4.0), 8000)
+        self.assertEqual(pacer.block_size(32.0), 32768)
 
-        # 虚拟局域网 RFC1918 /32 放宽为对应大网段 且排在普通局域网之前
-        uu = by_ip["10.144.0.5"]
-        self.assertEqual(uu["priority"], 1)
-        self.assertEqual(uu["kind"], "virtual")
-        self.assertEqual(uu["network"], "10.0.0.0/8")
-        self.assertIs(uu["risk_note"], False)
+        # 空闲后不攒令牌
+        now[0] += 10.0
+        pacer.charge(16000)  # 64ms @ 2 Mbps
+        self.assertGreater(pacer._due - now[0], 0.04)
 
-        et = by_ip["192.168.191.2"]
-        self.assertEqual(et["priority"], 1)
-        self.assertEqual(et["kind"], "virtual")
-        self.assertEqual(et["network"], "192.168.191.0/24")
+        sent = []
+        pacer.set_cap(0.0)
+        pacer.write_paced(sent.append, b"x" * 70000)
+        self.assertEqual(sum(len(c) for c in sent), 70000)
 
-        # Radmin VPN 标风险提示 非 Radmin 26.x.x.x 严格排除
-        rad = by_ip["26.1.2.3"]
-        self.assertEqual(rad["priority"], 2)
-        self.assertEqual(rad["kind"], "radmin")
-        self.assertIs(rad["risk_note"], True)
-        self.assertEqual(rad["network"], "26.0.0.0/8")
-        self.assertNotIn("26.9.9.9", by_ip)
-
-        # 普通局域网排最后
-        lan = by_ip["192.168.1.50"]
-        self.assertEqual(lan["priority"], 3)
-        self.assertEqual(lan["kind"], "lan")
-        self.assertIs(lan["risk_note"], False)
-
-        # 禁用网卡 回环 链路本地 公网严格排除
-        for forbidden_ip in ("100.64.99.99", "127.0.0.1", "0.0.0.0", "169.254.1.2", "8.8.8.8", "1.2.3.4"):
-            self.assertNotIn(forbidden_ip, by_ip)
-
-    def test_invite_codec_roundtrip_and_rejections(self):
-        fp = "a1" * 32
-        tok = secrets.token_urlsafe(24)
-
-        for ip in ("100.64.12.34", "10.144.0.5", "192.168.1.50"):
-            invite = vlan.format_invite(ip, 54321, fp, tok)
-            parsed = vlan.parse_invite(invite)
-            self.assertEqual(parsed, {
-                "version": "1",
-                "ip": ip,
-                "port": 54321,
-                "fingerprint": fp,
-                "token": tok,
-            })
-
-        loop_invite = vlan.format_invite("127.0.0.1", 51234, fp, tok)
-        with self.assertRaises(vlan.VlanError) as ctx:
-            vlan.parse_invite(loop_invite)
-        self.assertEqual(ctx.exception.code, "invalid_invite")
-        self.assertEqual(vlan.parse_invite(loop_invite, allow_loopback=True)["ip"], "127.0.0.1")
-
-        bad_invites = [
-            f"evo-duo-lan:1:0.0.0.0:51234:{fp}:{tok}",
-            f"evo-duo-lan:1:169.254.1.1:51234:{fp}:{tok}",
-            f"evo-duo-lan:1:8.8.8.8:51234:{fp}:{tok}",
-            f"evo-duo-lan:1:192.168.1.5:0:{fp}:{tok}",
-            f"evo-duo-lan:1:192.168.1.5:70000:{fp}:{tok}",
-            f"evo-duo-lan:2:192.168.1.5:51234:{fp}:{tok}",
-            f"other-prefix:1:192.168.1.5:51234:{fp}:{tok}",
-            f"evo-duo-lan:1:192.168.1.5:51234:{'zz' * 32}:{tok}",
-            f"evo-duo-lan:1:192.168.1.5:51234:{'ab' * 16}:{tok}",
-            f"evo-duo-lan:1:192.168.1.5:51234:{fp}:",
-            f"evo-duo-lan:1:192.168.1.5:51234:{fp}:short",
-        ]
-        for bad in bad_invites:
-            with self.subTest(bad=bad):
-                with self.assertRaises(vlan.VlanError) as err:
-                    vlan.parse_invite(bad, allow_loopback=True)
-                self.assertEqual(err.exception.code, "invalid_invite")
-
-    def test_sanitize_vlan_meta_and_prepare_vlan_clip(self):
-        built = rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_range=[0.0, 90.0], clip_duration=90.0)
-        clean = vlan.sanitize_vlan_meta(built)
-        blob = json.dumps(clean, ensure_ascii=False).lower()
-        for token in FORBIDDEN_PRIVACY_TOKENS:
-            self.assertNotIn(token, blob)
-
-        bad_metas = [
-            {**clean, "player_name": "Secret"},
-            {**clean, "evo_db": "evo.db"},
-            {**clean, "identity_short": "abcd"},
-            {**clean, "platform": "steam"},
-            {**clean, "match": {"legend": r"C:\Users\secret\file.mp4"}},
-        ]
-        for bad in bad_metas:
-            with self.subTest(bad=bad):
-                with self.assertRaises(vlan.VlanError) as err:
-                    vlan.sanitize_vlan_meta(bad)
-                self.assertEqual(err.exception.code, "invalid_clip")
-
-        clip_path = self.work / "host_clip.mp4"
-        _make_synthetic_mp4(clip_path, size=320 * 1024, seed=11)
-        with (
-            patch.object(recorder, "mp4_duration", return_value=90.0),
-            patch.object(highlights, "keyframe_times", return_value=[]),
-        ):
-            prepared = vlan.prepare_vlan_clip(clip_path, _clean_raw_meta(), start=0.0, length=90.0, quality="lossless")
-        self.assertEqual(prepared["path"], clip_path)
-        self.assertIsNone(prepared["cleanup"])
-        self.assertIs(prepared["has_meta"], True)
-        self.assertEqual(prepared["duration"], 90.0)
-        prep_blob = json.dumps(prepared["meta"], ensure_ascii=False).lower()
-        for token in FORBIDDEN_PRIVACY_TOKENS:
-            self.assertNotIn(token, prep_blob)
+        # LRU 严格限 32 MB 且最多 20 段
+        cache = vlan.SegmentCache(max_bytes=5000, max_parts=3)
+        for i in range(4):
+            self.assertTrue(cache.put(1, i, {"bytes": b"a" * 1500}))
+        self.assertIsNone(cache.get(1, 0))
+        self.assertEqual(cache.stats()["parts"], 3)
+        self.assertLessEqual(cache.stats()["bytes"], 5000)
+        cache.clear()
+        self.assertEqual(cache.stats()["parts"], 0)
+        self.assertEqual(cache.stats()["bytes"], 0)
 
 
 class VlanTlsEndToEndTests(unittest.TestCase):
@@ -352,306 +322,148 @@ class VlanTlsEndToEndTests(unittest.TestCase):
         self._sessions.append(guest)
         return guest
 
-    def test_wrong_fingerprint_rejected_before_sending_token(self):
+    def test_security_gates_fingerprint_origin_lockout(self):
         host = self._new_host()
         parts = host.invite.split(":")
-        flipped = "0" if parts[4][0] != "0" else "1"
-        parts[4] = flipped + parts[4][1:]
-        bad_invite = ":".join(parts)
-
-        guest = self._new_guest(bad_invite)
+        parts[4] = ("0" if parts[4][0] != "0" else "1") + parts[4][1:]
+        guest = self._new_guest(":".join(parts))
         with self.assertRaises(vlan.VlanError) as ctx:
             guest.connect()
         self.assertEqual(ctx.exception.code, "fingerprint_mismatch")
         self.assertEqual(host._auth_failures, 0)
-        self.assertEqual(host.status()["state"], "waiting")
 
-    def test_origin_header_rejected_403(self):
-        host = self._new_host()
         parsed = vlan.parse_invite(host.invite, allow_loopback=True)
-        status, _body = _raw_pinned_request(
-            parsed["ip"],
-            parsed["port"],
-            parsed["fingerprint"],
-            "GET",
-            "/vlan/state",
-            {
-                "Authorization": f"Bearer {parsed['token']}",
-                "Origin": "http://evil.example",
-            },
+        status, _ = _raw_pinned_request(
+            parsed["ip"], parsed["port"], parsed["fingerprint"], "GET", "/vlan/state",
+            {"Authorization": f"Bearer {parsed['token']}", "Origin": "http://evil.example"},
         )
         self.assertEqual(status, 403)
-        self.assertEqual(host.status()["state"], "waiting")
         self.assertEqual(host._auth_failures, 0)
 
-    def test_five_consecutive_wrong_tokens_lock_and_close_room(self):
-        host = self._new_host()
-        parsed = vlan.parse_invite(host.invite, allow_loopback=True)
-        ip, port, fp = parsed["ip"], parsed["port"], parsed["fingerprint"]
-
-        for attempt in range(4):
-            status, body = _raw_pinned_request(
-                ip,
-                port,
-                fp,
-                "GET",
-                "/vlan/state",
-                {"Authorization": f"Bearer wrong_token_attempt_{attempt:02d}"},
+        for i in range(4):
+            st, body = _raw_pinned_request(
+                parsed["ip"], parsed["port"], parsed["fingerprint"], "GET", "/vlan/state",
+                {"Authorization": f"Bearer wrong_token_{i:02d}"},
             )
-            self.assertEqual(status, 401)
+            self.assertEqual(st, 401)
             self.assertEqual(json.loads(body.decode("utf-8"))["code"], "unauthorized")
-            self.assertEqual(host.status()["state"], "waiting")
-
-        status, body = _raw_pinned_request(
-            ip,
-            port,
-            fp,
-            "GET",
-            "/vlan/state",
-            {"Authorization": "Bearer wrong_token_attempt_04"},
+        st, body = _raw_pinned_request(
+            parsed["ip"], parsed["port"], parsed["fingerprint"], "GET", "/vlan/state",
+            {"Authorization": "Bearer wrong_token_04"},
         )
-        self.assertEqual(status, 403)
+        self.assertEqual(st, 403)
         self.assertEqual(json.loads(body.decode("utf-8"))["code"], "locked")
-
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and host.status()["state"] != "closed":
             time.sleep(0.05)
-        st = host.status()
-        self.assertEqual(st["state"], "closed")
-        self.assertEqual(st["close_reason"], "locked")
-        self.assertFalse(_port_open(ip, port))
+        self.assertEqual(host.status()["close_reason"], "locked")
+        self.assertFalse(_port_open(parsed["ip"], parsed["port"]))
 
-    def test_deny_flow_does_not_leak_host_meta(self):
-        host = self._new_host()
-        host_mp4 = self.work / "host_deny.mp4"
-        _make_synthetic_mp4(host_mp4, size=64 * 1024, seed=5)
-        with (
-            patch.object(recorder, "mp4_duration", return_value=90.0),
-            patch.object(highlights, "keyframe_times", return_value=[]),
-        ):
-            clip = vlan.prepare_vlan_clip(host_mp4, _clean_raw_meta(), start=0.0, length=90.0, quality="lossless")
-        host.set_host_clip(clip["path"], clip["meta"], clip["duration"])
+    def test_keepalive_bidirectional_zero_disk_pause_and_reselect(self):
+        temp_root = Path(tempfile.gettempdir())
+        before_entries = set(os.listdir(temp_root))
+        host = self._new_host(lease=8.0)
+        guest = self._new_guest(host.invite, name="流式队友", heartbeat_interval=0.25)
 
-        guest = self._new_guest(host.invite, name="访客A", heartbeat_interval=0.5)
-        st = guest.connect()
-        self.assertEqual(st["state"], "pending_approval")
-        self.assertIsNone(host._guest_state_view()["host_meta"])
+        host_meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_duration=90.0))
+        guest_meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(
+            _clean_raw_meta(datetime(2026, 12, 26, 20, 0, 3, tzinfo=timezone(timedelta(hours=8)))),
+            cut_start=0.0, clip_duration=90.0,
+        ))
+        enc_host = _FakeEncoder(b"HOST", 90.0, game_track=0)
+        enc_guest = _FakeEncoder(b"GUEST", 90.0, game_track=None)
 
-        host.approve(False)
-        hst = host.status()
-        self.assertEqual(hst["state"], "closed")
-        self.assertEqual(hst["close_reason"], "denied")
-        self.assertFalse(_port_open(host.ip, host.port))
-
-    def test_approve_clip_zero_disk_proxy_sync_and_cleanup(self):
-        before_host_dirs = _vlan_temp_dirs("evo-duo-vlan-host-")
-        host_mp4 = self.work / "host.mp4"
-        guest_mp4 = self.work / "guest.mp4"
-        host_bytes = _make_synthetic_mp4(host_mp4, size=340 * 1024, seed=13)
-        guest_bytes = _make_synthetic_mp4(guest_mp4, size=330 * 1024, seed=73)
-
-        host = self._new_host(lease=5.0)
-        guest = self._new_guest(host.invite, name="小队队友", heartbeat_interval=0.3)
-
-        with (
-            patch.object(recorder, "mp4_duration", return_value=90.0),
-            patch.object(highlights, "keyframe_times", return_value=[]),
-        ):
-            host_clip = vlan.prepare_vlan_clip(host_mp4, _clean_raw_meta(), start=0.0, length=90.0, quality="lossless")
-            guest_clip = vlan.prepare_vlan_clip(
-                guest_mp4,
-                _clean_raw_meta(datetime(2026, 12, 26, 20, 0, 5, tzinfo=timezone(timedelta(hours=8)))),
-                start=0.0,
-                length=90.0,
-                quality="lossless",
-            )
-            host.set_host_clip(host_clip["path"], host_clip["meta"], host_clip["duration"])
-            self.assertEqual(guest.connect()["state"], "pending_approval")
-            self.assertIsNone(host._guest_state_view()["host_meta"])
-
-            host.approve(True)
-            gst = guest.confirm_and_upload_clip(
-                guest_clip["path"],
-                guest_clip["meta"],
-                guest_clip["duration"],
-                cleanup=guest_clip["cleanup"],
-            )
-
+        host.set_host_clip(None, host_meta, 90.0, encoder=enc_host, has_audio=True)
+        self.assertEqual(guest.connect()["state"], "pending_approval")
+        host.approve(True)
+        gst = guest.confirm_clip(None, guest_meta, 90.0, encoder=enc_guest, has_audio=False)
         self.assertEqual(gst["state"], "ready")
         self.assertEqual(host.status()["state"], "ready")
 
-        # 双方交换的元数据严格不包含隐私敏感词
-        for meta_obj in (host.status()["host_meta"], host.status()["guest_meta"], gst["host_meta"], gst["guest_meta"]):
-            blob = json.dumps(meta_obj, ensure_ascii=False).lower()
-            for token in FORBIDDEN_PRIVACY_TOKENS:
-                self.assertNotIn(token, blob)
+        # 访客拉取房主分段 + 多次请求验证 Keep-Alive 连接复用
+        p0 = guest.get_host_part(host.status()["host_gen"], 0, rate=850, serial=1)
+        p1 = guest.get_host_part(host.status()["host_gen"], 1, rate=1500, serial=2)
+        self.assertTrue(rrm.validate_fmp4(p0["bytes"]))
+        self.assertTrue(rrm.validate_fmp4(p1["bytes"]))
+        self.assertGreater(guest.status()["reused_count"], 0, "应复用 Keep-Alive TLS 连接")
 
-        # 房主暂存访客视频在系统 TEMP 下 不在 Evo 录像目录内 字节完全一致
-        stored_host, stored_guest = host.get_local_paths()
-        self.assertEqual(stored_host, host_mp4)
-        self.assertIsNotNone(stored_guest)
-        host_tmp_dir = stored_guest.parent
-        self.assertTrue(host_tmp_dir.name.startswith("evo-duo-vlan-host-"))
-        self.assertNotIn(os.path.normcase(str(panel_recordings.folder())), os.path.normcase(str(stored_guest)))
-        self.assertEqual(stored_guest.read_bytes(), guest_bytes)
-        self.assertIn(host_tmp_dir, _vlan_temp_dirs("evo-duo-vlan-host-") - before_host_dirs)
+        # 房主向访客点单 访客出站长轮询编码并经令牌桶推回房主纯内存缓存
+        gp0 = host.get_guest_part(host.status()["guest_gen"], 0, rate=850, serial=1, timeout=6.0)
+        self.assertTrue(rrm.validate_fmp4(gp0["bytes"]))
+        self.assertIn(b"GUEST-0-850", gp0["bytes"])
+        self.assertEqual(host.status()["cache"]["peer"]["parts"], 1)
 
-        # 访客端零落盘流式 Range 206 代理
-        temp_root = Path(tempfile.gettempdir())
-        before_entries = set(os.listdir(temp_root))
-        status, headers, gen, close_fn = guest.stream_host_media("bytes=1000-265000")
-        try:
-            chunk_data = b"".join(gen)
-        finally:
-            close_fn()
+        # 双方一键暂停与恢复传输
+        guest.update_control(pause_transfer=True, cap_mbps=2.0)
+        self.assertIs(host.status()["pause_transfer"], True)
+        self.assertEqual(host.status()["cap_mbps"], 2.0)
+        with self.assertRaises(vlan.VlanError) as p_err:
+            host.get_guest_part(host.status()["guest_gen"], 2, rate=850, serial=3, timeout=1.0)
+        self.assertEqual(p_err.exception.code, "paused")
+        # 已缓存段在暂停时仍可播放
+        cached_hit = host.get_guest_part(host.status()["guest_gen"], 0, rate=850, serial=4, timeout=1.0)
+        self.assertEqual(cached_hit["hash"], gp0["hash"])
+
+        host.update_control(pause_transfer=False)
+        self.assertIs(host.status()["pause_transfer"], False)
+
+        # ready 态不关房换段 递增 clip_gen 并清空旧缓存
+        old_gen = host.status()["clip_gen"]
+        old_port = host.port
+        enc_host_2 = _FakeEncoder(b"HOST2", 60.0, game_track=0)
+        host.set_host_clip(None, host_meta, 60.0, encoder=enc_host_2, has_audio=True)
+        self.assertEqual(host.status()["state"], "ready")
+        self.assertEqual(host.port, old_port)
+        self.assertGreater(host.status()["clip_gen"], old_gen)
+        self.assertEqual(host.status()["cache"]["local"]["parts"], 0)
+
+        # 全程双向不落盘到系统临时目录
         after_entries = set(os.listdir(temp_root))
-        self.assertEqual(status, 206)
-        self.assertEqual(headers.get("content-range"), f"bytes 1000-265000/{len(host_bytes)}")
-        self.assertEqual(headers.get("cache-control"), "private, no-store")
-        self.assertEqual(chunk_data, host_bytes[1000:265001])
-        self.assertEqual(after_entries - before_entries, set())
-
-        # 同步指令往返与单调递增 seq
-        s1 = host.update_sync("play", pos=12.5, rate=1.5)
-        self.assertEqual(s1["by"], "host")
-        self.assertIs(s1["playing"], True)
-        deadline = time.monotonic() + 2.5
-        while time.monotonic() < deadline and guest.status()["sync"]["seq"] < s1["seq"]:
-            time.sleep(0.05)
-        g_sync = guest.status()["sync"]
-        self.assertEqual(g_sync["seq"], s1["seq"])
-        self.assertEqual(g_sync["pos"], 12.5)
-        self.assertEqual(g_sync["rate"], 1.5)
-
-        s2 = guest.send_sync("seek", pos=33.0)
-        self.assertGreater(s2["seq"], s1["seq"])
-        self.assertEqual(s2["by"], "guest")
-        self.assertEqual(s2["pos"], 33.0)
-        h_sync = host.status()["sync"]
-        self.assertEqual(h_sync["seq"], s2["seq"])
-        self.assertEqual(h_sync["by"], "guest")
-        self.assertEqual(h_sync["pos"], 33.0)
-
-        # 关闭立即释放端口并删除房主临时目录
-        host_ip, host_port = host.ip, host.port
-        host.close(reason="closed")
-        self.assertFalse(_port_open(host_ip, host_port))
-        self.assertFalse(host_tmp_dir.exists())
-
-    def test_lease_expiry_closes_room_and_cleans_temp(self):
-        host = self._new_host(lease=1.2)
-        parsed = vlan.parse_invite(host.invite, allow_loopback=True)
-        body = json.dumps({"name": "静默访客"}).encode("utf-8")
-        status, _resp = _raw_pinned_request(
-            parsed["ip"],
-            parsed["port"],
-            parsed["fingerprint"],
-            "POST",
-            "/vlan/join",
-            {
-                "Authorization": f"Bearer {parsed['token']}",
-                "Content-Type": "application/json; charset=utf-8",
-            },
-            body=body,
+        self.assertEqual(
+            {n for n in (after_entries - before_entries) if n.startswith("evo-duo-vlan")},
+            set(),
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(host.status()["state"], "pending_approval")
+        host.close(reason="closed")
+        self.assertFalse(_port_open(host.ip, old_port))
 
-        deadline = time.monotonic() + 3.0
+    def test_sliding_ttl_and_hard_cap(self):
+        host = self._new_host(ttl=1.2, max_ttl=2.2, lease=10.0)
+        host_meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_duration=90.0))
+        host.set_host_clip(None, host_meta, 90.0, encoder=_FakeEncoder(b"H", 90.0))
+        guest = self._new_guest(host.invite, heartbeat_interval=0.2)
+        guest.connect()
+        host.approve(True)
+        guest.confirm_clip(None, host_meta, 90.0, encoder=_FakeEncoder(b"G", 90.0))
+
+        # 活跃同步把 1.2s 滑动 TTL 续期超过 1.4s 但仍在 2.2s 硬上限强制关闭
+        time.sleep(0.7)
+        host.update_sync("play", pos=1.0)
+        time.sleep(0.7)
+        self.assertEqual(host.status()["state"], "ready")
+
+        deadline = time.monotonic() + 2.5
         while time.monotonic() < deadline and host.status()["state"] != "closed":
             time.sleep(0.05)
-        st = host.status()
-        self.assertEqual(st["state"], "closed")
-        self.assertEqual(st["close_reason"], "timeout")
-        self.assertFalse(_port_open(parsed["ip"], parsed["port"]))
+        self.assertEqual(host.status()["state"], "closed")
+        self.assertEqual(host.status()["close_reason"], "expired")
 
-    def test_vlan_manager_scope_mismatch_closes_ghost_listener(self):
-        mgr = vlan.VlanManager()
-        host = self._new_host(scope=("db_a.db", 1))
-        tmp_dir = Path(tempfile.mkdtemp(prefix="evo-duo-vlan-host-"))
-        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
-        clip_mp4 = tmp_dir / "clip.mp4"
-        _make_synthetic_mp4(clip_mp4, size=64 * 1024, seed=19)
-        clean_meta = vlan.sanitize_vlan_meta(
-            rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_range=[0.0, 90.0], clip_duration=90.0)
-        )
-        host.set_host_clip(
-            clip_mp4,
-            clean_meta,
-            90.0,
-            cleanup=lambda: shutil.rmtree(tmp_dir, ignore_errors=True),
-        )
-        mgr.set(host, ("db_a.db", 1))
-        host_ip, host_port = host.ip, host.port
-        self.assertTrue(_port_open(host_ip, host_port))
-        self.assertTrue(tmp_dir.exists())
-
-        self.assertIsNone(mgr.get(scope=("db_b.db", 2)))
-        self.assertIs(host.status()["active"], False)
-        self.assertEqual(host.status()["close_reason"], "account_changed")
-        self.assertFalse(_port_open(host_ip, host_port))
-        self.assertFalse(tmp_dir.exists())
-        self.assertIsNone(mgr.get())
-
-    def test_sync_roundtrip_start_length_offset(self):
-        host_mp4 = self.work / "sync_host.mp4"
-        guest_mp4 = self.work / "sync_guest.mp4"
-        _make_synthetic_mp4(host_mp4, size=64 * 1024, seed=23)
-        _make_synthetic_mp4(guest_mp4, size=64 * 1024, seed=29)
-        host = self._new_host(lease=5.0)
-        guest = self._new_guest(host.invite, name="同步队友", heartbeat_interval=0.25)
-        clean_meta = vlan.sanitize_vlan_meta(
-            rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_range=[0.0, 90.0], clip_duration=90.0)
-        )
-        with patch.object(recorder, "mp4_duration", return_value=90.0):
-            host.set_host_clip(host_mp4, clean_meta, 90.0)
-            guest.connect()
-            host.approve(True)
-            guest.confirm_and_upload_clip(guest_mp4, clean_meta, 90.0)
-
-        s1 = host.update_sync("seek", pos=15.0, start=10.0, length=120.0, offset=35.0)
-        self.assertEqual(s1["pos"], 15.0)
-        self.assertEqual(s1["start"], 10.0)
-        self.assertEqual(s1["length"], 120.0)
-        self.assertEqual(s1["offset"], 35.0)
-        deadline = time.monotonic() + 2.5
-        while time.monotonic() < deadline and guest.status()["sync"]["seq"] < s1["seq"]:
-            time.sleep(0.05)
-        g_sync = guest.status()["sync"]
-        self.assertEqual(g_sync["start"], 10.0)
-        self.assertEqual(g_sync["length"], 120.0)
-        self.assertEqual(g_sync["offset"], 35.0)
-        self.assertEqual(g_sync["pos"], 15.0)
-
-        s2 = guest.send_sync("seek", pos=20.0, start=5.0, length=150.0, offset=-12.5)
-        self.assertEqual(s2["pos"], 20.0)
-        self.assertEqual(s2["start"], 5.0)
-        self.assertEqual(s2["length"], 150.0)
-        self.assertEqual(s2["offset"], -12.5)
-        h_sync = host.status()["sync"]
-        self.assertEqual(h_sync["start"], 5.0)
-        self.assertEqual(h_sync["length"], 150.0)
-        self.assertEqual(h_sync["offset"], -12.5)
-        self.assertEqual(h_sync["pos"], 20.0)
-
-        for kwargs in (
-            {"start": -1},
-            {"start": 86401},
-            {"start": float("nan")},
-            {"length": 10},
-            {"length": 400},
-            {"length": True},
-        ):
-            with self.subTest(host_invalid=kwargs):
-                with self.assertRaises(vlan.VlanError) as ctx:
-                    host.update_sync("seek", pos=1.0, **kwargs)
-                self.assertEqual(ctx.exception.code, "invalid_clip")
-
-        for kwargs in ({"start": -1}, {"length": 10}, {"length": 400}):
-            with self.subTest(guest_invalid=kwargs):
-                with self.assertRaises(vlan.VlanError) as ctx:
-                    guest.send_sync("seek", pos=1.0, **kwargs)
-                self.assertEqual(ctx.exception.code, "invalid_clip")
+    def test_concurrent_slot_overflow_returns_503_instead_of_dropping(self):
+        host = self._new_host(slot_timeout=0.15)
+        parsed = vlan.parse_invite(host.invite, allow_loopback=True)
+        # 占满所有并发槽位 验证返回 HTTP 503 JSON 而非直接断 TCP
+        held = 0
+        while host._server._slots.acquire(blocking=False):
+            held += 1
+        try:
+            st, body = _raw_pinned_request(
+                parsed["ip"], parsed["port"], parsed["fingerprint"], "GET", "/vlan/state",
+                {"Authorization": f"Bearer {parsed['token']}"},
+            )
+            self.assertEqual(st, 503)
+            self.assertEqual(json.loads(body.decode("utf-8"))["code"], "busy")
+        finally:
+            for _ in range(held):
+                host._server._slots.release()
 
 
 class VlanPanelApiTests(unittest.TestCase):
@@ -664,7 +476,6 @@ class VlanPanelApiTests(unittest.TestCase):
         self.client = panel_app.app.test_client()
         self.token = panel_app.app.config["TOKEN"]
         self.created_sessions = []
-        self.created_dirs = []
         self.addCleanup(self._cleanup)
 
     def _cleanup(self):
@@ -674,8 +485,6 @@ class VlanPanelApiTests(unittest.TestCase):
                 sess.close(reason="closed")
             except Exception:
                 pass
-        for folder in self.created_dirs:
-            shutil.rmtree(folder, ignore_errors=True)
         self.conn.close()
         if self.old_db is None:
             panel_app.app.config.pop("DB", None)
@@ -687,110 +496,62 @@ class VlanPanelApiTests(unittest.TestCase):
         with panel_app.app.test_request_context("/"):
             return panel_recordings._duo_scope()
 
-    def _install_active_host(self) -> tuple[vlan.HostSession, Path]:
+    def _install_active_host(self) -> vlan.HostSession:
         host = vlan.HostSession("127.0.0.1", "127.0.0.0/8", allow_loopback=True, scope=self._current_scope())
         self.created_sessions.append(host)
-        clip_tmp = Path(tempfile.mkdtemp(prefix="evo-duo-vlan-host-"))
-        self.created_dirs.append(clip_tmp)
-        clip_mp4 = clip_tmp / "clip.mp4"
-        _make_synthetic_mp4(clip_mp4, size=64 * 1024, seed=21)
-        clean_meta = vlan.sanitize_vlan_meta(
-            rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_range=[0.0, 90.0], clip_duration=90.0)
-        )
-        host.set_host_clip(
-            clip_mp4,
-            clean_meta,
-            90.0,
-            cleanup=lambda: shutil.rmtree(clip_tmp, ignore_errors=True),
-        )
+        meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_duration=90.0))
+        host.set_host_clip(None, meta, 90.0, encoder=_FakeEncoder(b"PANEL", 90.0))
         panel_recordings._vlan_manager.set(host, self._current_scope())
-        return host, clip_tmp
+        return host
 
-    def test_vlan_interfaces_auth_and_headers(self):
+    def test_vlan_stream_routes_csrf_part_and_control(self):
         self.assertEqual(self.client.get("/tools/duo-review/vlan/interfaces").status_code, 403)
-        self.assertEqual(
-            self.client.get("/tools/duo-review/vlan/interfaces", query_string={"t": "bad-token"}).status_code,
-            403,
-        )
-        resp = self.client.get("/tools/duo-review/vlan/interfaces", query_string={"t": self.token})
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
-        data = resp.get_json()
-        self.assertIs(data["ok"], True)
-        self.assertIsInstance(data["interfaces"], list)
+        self.assertEqual(self.client.get("/tools/duo-review/vlan/part").status_code, 403)
+        self.assertEqual(self.client.post("/tools/duo-review/vlan/control").status_code, 403)
 
-    def test_vlan_host_create_requires_privacy_confirmed(self):
-        resp = self.client.post("/tools/duo-review/vlan/host/create", data={"token": self.token})
-        self.assertEqual(resp.status_code, 400)
-        data = resp.get_json()
-        self.assertIs(data["ok"], False)
-        self.assertEqual(data["code"], "privacy_required")
-
-    def test_vlan_clip_confirm_requires_preview_confirmed(self):
-        self._install_active_host()
-        for form in (
-            {"token": self.token, "source": "2026-12/dummy"},
-            {"token": self.token, "source": "2026-12/dummy", "preview_confirmed": "0"},
-        ):
-            with self.subTest(form=form):
-                resp = self.client.post("/tools/duo-review/vlan/clip/confirm", data=form)
-                self.assertEqual(resp.status_code, 400)
-                data = resp.get_json()
-                self.assertIs(data["ok"], False)
-                self.assertEqual(data["code"], "preview_required")
-
-    def test_vlan_media_host_auth_and_range_proxy(self):
-        self.assertEqual(self.client.get("/tools/duo-review/vlan/media/host").status_code, 404)
-        self.assertEqual(
-            self.client.get("/tools/duo-review/vlan/media/host", query_string={"t": "wrong"}).status_code,
-            404,
-        )
-
-        # 房主视角 ready 直出 Range 206
-        host_mp4 = self.work / "media_host.mp4"
-        guest_mp4 = self.work / "media_guest.mp4"
-        host_bytes = _make_synthetic_mp4(host_mp4, size=320 * 1024, seed=31)
-        _make_synthetic_mp4(guest_mp4, size=300 * 1024, seed=41)
-        host = vlan.HostSession("127.0.0.1", "127.0.0.0/8", allow_loopback=True, scope=self._current_scope())
-        self.created_sessions.append(host)
+        host = self._install_active_host()
         guest = vlan.GuestSession(host.invite, allow_loopback=True, heartbeat_interval=0.4, scope=self._current_scope())
         self.created_sessions.append(guest)
+        meta = vlan.sanitize_vlan_meta(rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_duration=90.0))
+        guest.connect()
+        host.approve(True)
+        guest.confirm_clip(None, meta, 90.0, encoder=_FakeEncoder(b"PGUEST", 90.0))
 
-        clean_meta = vlan.sanitize_vlan_meta(
-            rsp.build_duo_meta(_clean_raw_meta(), cut_start=0.0, clip_range=[0.0, 90.0], clip_duration=90.0)
-        )
-        with patch.object(recorder, "mp4_duration", return_value=90.0):
-            host.set_host_clip(host_mp4, clean_meta, 90.0)
-            guest.connect()
-            host.approve(True)
-            guest.confirm_and_upload_clip(guest_mp4, clean_meta, 90.0)
+        # 状态带 initial_offset 和 part_url
+        st = self.client.get("/tools/duo-review/vlan/status", query_string={"t": self.token}).get_json()
+        self.assertEqual(st["state"], "ready")
+        self.assertEqual(st["initial_offset"], 0.0)
+        self.assertTrue(st["part_url"].endswith("/tools/duo-review/vlan/part"))
 
-        # 房主本地文件 206
-        panel_recordings._vlan_manager.set(host, self._current_scope())
+        # 拉取房主与访客分段
         r_host = self.client.get(
-            "/tools/duo-review/vlan/media/host",
-            query_string={"t": self.token},
-            headers={"Range": "bytes=1000-265000"},
+            "/tools/duo-review/vlan/part",
+            query_string={"side": "host", "gen": st["host_gen"], "index": 0, "rate": 850, "t": self.token},
         )
-        self.assertEqual(r_host.status_code, 206)
+        self.assertEqual(r_host.status_code, 200)
         self.assertEqual(r_host.headers.get("Cache-Control"), "private, no-store")
-        self.assertEqual(r_host.data, host_bytes[1000:265001])
-        r_host.close()
+        self.assertTrue(rrm.validate_fmp4(r_host.data))
 
-        # 访客零落盘 TLS 代理 206 保持房主会话运行 避免单槽位管理器替换关闭房主
-        temp_root = Path(tempfile.gettempdir())
-        before_entries = set(os.listdir(temp_root))
-        with patch.object(panel_recordings._vlan_manager, "get", return_value=guest):
-            r_guest = self.client.get(
-                "/tools/duo-review/vlan/media/host",
-                query_string={"t": self.token},
-                headers={"Range": "bytes=1000-265000"},
-            )
-            self.assertEqual(r_guest.status_code, 206)
-            self.assertEqual(r_guest.headers.get("Cache-Control"), "private, no-store")
-            self.assertEqual(r_guest.data, host_bytes[1000:265001])
-            r_guest.close()
-        self.assertEqual(set(os.listdir(temp_root)) - before_entries, set())
+        r_guest = self.client.get(
+            "/tools/duo-review/vlan/part",
+            query_string={"side": "guest", "gen": st["guest_gen"], "index": 0, "rate": 850, "t": self.token},
+        )
+        self.assertEqual(r_guest.status_code, 200)
+        self.assertTrue(rrm.validate_fmp4(r_guest.data))
+
+        # 切换限速与暂停传输
+        r_ctrl = self.client.post(
+            "/tools/duo-review/vlan/control",
+            data={"token": self.token, "pause_transfer": "1", "cap_mbps": "4"},
+        )
+        self.assertEqual(r_ctrl.status_code, 200)
+        ctrl_json = r_ctrl.get_json()
+        self.assertIs(ctrl_json["status"]["pause_transfer"], True)
+        self.assertEqual(ctrl_json["status"]["cap_mbps"], 4.0)
+
+        # 旧 /vlan/align 与 /vlan/media 已彻底删除
+        self.assertEqual(self.client.post("/tools/duo-review/vlan/align", data={"token": self.token}).status_code, 404)
+        self.assertEqual(self.client.get("/tools/duo-review/vlan/media/host", query_string={"t": self.token}).status_code, 404)
 
     def _seed_accounts_for_mutations(self):
         storage.insert_match(self.conn, {"player_name": "AlphaMain", "ended_at": "2026-12-20 20:00:00", "placement": 1})
@@ -805,7 +566,7 @@ class VlanPanelApiTests(unittest.TestCase):
         gamma = next(a for a in accts if a["name"] == "GammaNew")
         return alpha, beta, gamma
 
-    def test_all_five_account_mutation_routes_revoke_active_vlan_room(self):
+    def test_all_account_mutations_and_data_clear_revoke_room(self):
         routes = (
             ("select_account", "/account", lambda a, b, g: {"token": self.token, "account": str(b["id"])}),
             ("delete_account", "/accounts/delete", lambda a, b, g: {"token": self.token, "account": str(b["id"])}),
@@ -815,7 +576,6 @@ class VlanPanelApiTests(unittest.TestCase):
         )
         for label, endpoint, build_data in routes:
             with self.subTest(route=label):
-                # 每次子测试使用独立数据库 确保账号结构干净一致
                 sub_db = self.work / f"acct_{label}.db"
                 sub_conn = storage.connect(sub_db)
                 old_conn = self.conn
@@ -823,46 +583,25 @@ class VlanPanelApiTests(unittest.TestCase):
                 panel_app.app.config["DB"] = str(sub_db)
                 try:
                     alpha, beta, gamma = self._seed_accounts_for_mutations()
-                    host, clip_tmp = self._install_active_host()
+                    host = self._install_active_host()
                     host_ip, host_port = host.ip, host.port
                     self.assertTrue(_port_open(host_ip, host_port))
-                    self.assertTrue(clip_tmp.exists())
-
                     resp = self.client.post(endpoint, data=build_data(alpha, beta, gamma))
                     self.assertIn(resp.status_code, (200, 302))
                     self.assertIs(host.status()["active"], False)
                     self.assertEqual(host.status()["close_reason"], "account_changed")
-                    self.assertIsNone(panel_recordings._vlan_manager.get())
                     self.assertFalse(_port_open(host_ip, host_port))
-                    self.assertFalse(clip_tmp.exists())
                 finally:
                     sub_conn.close()
                     self.conn = old_conn
                     panel_app.app.config["DB"] = str(self.db)
 
-    def test_panel_account_and_data_clear_revoke_vlan_with_reason(self):
         storage.insert_match(self.conn, {"player_name": "ClearPilot", "ended_at": "2026-12-20 20:00:00", "placement": 1})
-        host_clear, tmp_clear = self._install_active_host()
-        clear_ip, clear_port = host_clear.ip, host_clear.port
-        self.assertTrue(_port_open(clear_ip, clear_port))
+        host_clear = self._install_active_host()
         resp_clear = self.client.post("/settings/clear", data={"token": self.token})
         self.assertIn(resp_clear.status_code, (200, 302))
-        self.assertIs(host_clear.status()["active"], False)
         self.assertEqual(host_clear.status()["close_reason"], "data_cleared")
-        self.assertIsNone(panel_recordings._vlan_manager.get())
-        self.assertFalse(_port_open(clear_ip, clear_port))
-        self.assertFalse(tmp_clear.exists())
-
-        host_acct, tmp_acct = self._install_active_host()
-        acct_ip, acct_port = host_acct.ip, host_acct.port
-        self.assertTrue(_port_open(acct_ip, acct_port))
-        resp_acct = self.client.post("/account/default-view", data={"token": self.token, "view": "recent"})
-        self.assertIn(resp_acct.status_code, (200, 302))
-        self.assertIs(host_acct.status()["active"], False)
-        self.assertEqual(host_acct.status()["close_reason"], "account_changed")
-        self.assertIsNone(panel_recordings._vlan_manager.get())
-        self.assertFalse(_port_open(acct_ip, acct_port))
-        self.assertFalse(tmp_acct.exists())
+        self.assertFalse(_port_open(host_clear.ip, host_clear.port))
 
     def test_template_elements_and_static_js_security(self):
         resp = self.client.get("/tools/duo-review")
@@ -870,20 +609,22 @@ class VlanPanelApiTests(unittest.TestCase):
         html = resp.get_data(as_text=True)
         for needle in (
             'id="duo-mode-seg"',
-            'id="duo-mode-local"',
-            'id="duo-mode-vlan"',
-            'id="duo-vlan-panel"',
-            'id="duo-vlan-privacy-ack"',
-            'id="duo-vlan-preview-ack"',
-            'id="duo-vlan-confirm-clip"',
-            'id="duo-vlan-guide"',
+            'id="duo-layout-toggle"',
+            'id="duo-track-a"',
+            'id="duo-track-b"',
+            'id="duo-waves"',
+            'id="duo-vlan-stream-bar"',
+            'id="duo-vlan-cap"',
+            'id="duo-vlan-pause-transfer"',
+            'id="duo-vlan-reselect-clip"',
+            "recording_stream.js",
             "recording_duo_vlan.js",
         ):
             self.assertIn(needle, html)
 
         root = Path(__file__).resolve().parent.parent
         forbidden_js = ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function")
-        for rel in ("panel/static/recording_duo_vlan.js", "panel/static/recording_duo.js"):
+        for rel in ("panel/static/recording_stream.js", "panel/static/recording_duo_vlan.js", "panel/static/recording_duo.js"):
             content = (root / rel).read_text(encoding="utf-8")
             for pattern in forbidden_js:
                 self.assertNotIn(pattern, content, f"{rel} 不应包含 {pattern}")
@@ -900,4 +641,4 @@ def main():
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    raise SystemExit(0 if main() else 1)

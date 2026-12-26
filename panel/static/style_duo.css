@@ -282,6 +282,24 @@
   background: var(--card);
 }
 
+.duo-vlan-stream-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.duo-vlan-stream-state {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .duo-vlan-clip-guide {
   margin: 0;
   font-size: 12px;
@@ -457,6 +475,29 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.rec-duo.duo-focus-a .duo-pair {
+  grid-template-columns: minmax(0, 4fr) minmax(0, 1fr);
+}
+
+.rec-duo.duo-focus-b .duo-pair {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 4fr);
+}
+
+.rec-duo.duo-focus-a .duo-stage-card[data-side="b"],
+.rec-duo.duo-focus-b .duo-stage-card[data-side="a"] {
+  cursor: pointer;
+  opacity: 0.92;
+}
+
+.rec-duo.duo-focus-a .duo-stage-card[data-side="a"],
+.rec-duo.duo-focus-b .duo-stage-card[data-side="b"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.rec-duo:is(.duo-focus-a, .duo-focus-b):not(:fullscreen) .duo-stage-frame {
+  max-height: clamp(260px, 46vh, 440px);
 }
 
 .rec-duo.duo-reversed .duo-pair > :first-child {
@@ -643,6 +684,96 @@
 .duo-play-btn {
   min-width: 68px;
   justify-content: center;
+}
+
+.duo-seek-wrap {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.duo-seek-wrap input[type="range"] {
+  width: 100%;
+  flex: none;
+}
+
+.duo-ev-track {
+  position: relative;
+  height: 10px;
+  margin-inline: 7px;
+}
+
+.duo-ev-dot {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 1px solid var(--card);
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  background: var(--accent);
+}
+
+.duo-ev-dot.ev-knocked,
+.duo-ev-dot.ev-dead {
+  background: #ef4444;
+  width: 10px;
+  height: 10px;
+}
+
+.duo-ev-dot.ev-kill {
+  background: #3b82f6;
+}
+
+.duo-ev-dot.ev-knock {
+  background: #22c55e;
+}
+
+.duo-ev-dot.ev-assist,
+.duo-ev-dot.ev-assist-knock,
+.duo-ev-dot.ev-revived,
+.duo-ev-dot.ev-respawned {
+  background: #06b6d4;
+}
+
+.duo-ev-dot.ev-champion {
+  background: #f59e0b;
+  width: 11px;
+  height: 11px;
+}
+
+.duo-waves {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.duo-waves-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.duo-wave-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.duo-wave-pill:hover {
+  border-color: var(--accent);
+  background: var(--nav-on-bg);
 }
 
 .duo-clock {

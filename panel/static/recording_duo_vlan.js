@@ -1,10 +1,10 @@
-// 双视角复盘虚拟局域网直连控制 仅使用 DOM API 构造界面 杜绝任何 HTML 字符串注入
+// 双视角复盘虚拟局域网直连控制 MSE 边传边播 仅使用 DOM API 杜绝 HTML 注入
 (function () {
   "use strict";
 
   const INVITE_PREFIX = "evo-duo-lan:1:";
   const POLL_INTERVAL_MS = 1500;
-  const ALIGN_POLL_MS = 300;
+  const PUMP_INTERVAL_MS = 180;
   const MIN_CLIP_SECONDS = 30;
   const MAX_CLIP_SECONDS = 300;
 
@@ -13,7 +13,7 @@
     waiting: "等待队友加入",
     pending_approval: "待房主确认",
     approved: "已同意 等待双方共享片段",
-    ready: "双方已就绪 直连播放中",
+    ready: "双方已就绪 边传边播中",
     closed: "房间已关闭",
     revoked: "因账号变更已撤销",
     expired: "房间已过期",
@@ -28,8 +28,10 @@
     unauthorized: "口令校验失败：邀请码无效或已过期，请房主重新创建房间并发送新邀请码。",
     locked: "房主房间已锁定或已有其他队友连接，请稍后重试或请房主重新创建房间。",
     denied: "房主已拒绝本次加入请求。",
-    expired: "房间或邀请码已超过 15 分钟有效期，请房主重新创建加密房间。",
+    expired: "房间或邀请码已到期，请房主重新创建加密房间。",
     invalid_invite: "邀请码格式不正确：请完整粘贴以 evo-duo-lan:1: 开头的邀请码。",
+    encode_failed: "当前设备无可用硬件 H.264 编码器或转码失败，请改用『发给朋友』无损复盘包。",
+    mse_unsupported: "当前浏览器不支持 MSE 硬件边传边播，请改用『发给朋友』无损复盘包。",
     closed: "房间已关闭，临时端口已释放。",
     guest_left: "对方已离开房间，临时端口已关闭。",
     account_changed: "账号状态发生变更，已自动关闭房间并断开直连。",
@@ -108,9 +110,14 @@
   const statePill = byId("duo-vlan-state-pill");
   const peerPill = byId("duo-vlan-peer-pill");
   const closeBtn = byId("duo-vlan-close");
+  const streamBar = byId("duo-vlan-stream-bar");
+  const capSelect = byId("duo-vlan-cap");
+  const pauseTransferBtn = byId("duo-vlan-pause-transfer");
+  const reselectClipBtn = byId("duo-vlan-reselect-clip");
+  const streamStateEl = byId("duo-vlan-stream-state");
+  const clipBox = byId("duo-vlan-clip-box");
   const clipStart = byId("duo-vlan-clip-start");
   const clipLength = byId("duo-vlan-clip-length");
-  const clipQuality = byId("duo-vlan-clip-quality");
   const previewAck = byId("duo-vlan-preview-ack");
   const confirmClipBtn = byId("duo-vlan-confirm-clip");
   const clipStatus = byId("duo-vlan-clip-status");
@@ -126,8 +133,9 @@
     guestJoin: panel.dataset.vlanGuestJoin || "/tools/duo-review/vlan/guest/join",
     clipConfirm: panel.dataset.vlanClipConfirm || "/tools/duo-review/vlan/clip/confirm",
     status: panel.dataset.vlanStatus || "/tools/duo-review/vlan/status",
+    part: panel.dataset.vlanPart || "/tools/duo-review/vlan/part",
+    control: panel.dataset.vlanControl || "/tools/duo-review/vlan/control",
     sync: panel.dataset.vlanSync || "/tools/duo-review/vlan/sync",
-    align: panel.dataset.vlanAlign || "/tools/duo-review/vlan/align",
     close: panel.dataset.vlanClose || "/tools/duo-review/vlan/close"
   };
 
@@ -135,18 +143,23 @@
   let role = "host";
   let interfaces = [];
   let roomActive = false;
-  let pairLoaded = false;
+  let reselecting = false;
+  let loadedClipGen = -1;
   let expiresAt = null;
   let lastSeq = 0;
   let pollTimer = null;
   let ttlTimer = null;
-  let alignTask = null;
   let lastPreviewSourceId = "";
   let busyCreate = false;
   let busyJoin = false;
   let busyConfirm = false;
+  let transferPaused = false;
+  let pauseBy = "";
+  let capMbps = 0;
+  let streamRunner = null;
 
   const bridge = () => window.__evoDuoBridge || null;
+  const streamLib = () => window.duoStream || null;
 
   function showDiag(message) {
     if (!diagEl) return;
@@ -206,15 +219,13 @@
       updateActionGates();
       return;
     }
-    let preferredIndex = interfaces.findIndex(item => item.kind === "cgnat" || item.kind === "virtual");
-    if (preferredIndex < 0) preferredIndex = 0;
     interfaces.forEach((item, idx) => {
       const opt = document.createElement("option");
       opt.value = item.ip || "";
       const parts = [item.label || item.ifname || "网卡", item.ip];
       if (item.risk_note || item.kind === "radmin") parts.push("公共风险");
       opt.textContent = parts.filter(Boolean).join(" · ");
-      if (idx === preferredIndex) opt.selected = true;
+      if (idx === 0) opt.selected = true;
       nicSelect.append(opt);
     });
     updateNicWarning();
@@ -228,7 +239,7 @@
       if (res.ok) {
         renderInterfaces(res.data.interfaces || []);
         if (!res.data.interfaces?.length) {
-          showDiag("未检测到可用的虚拟局域网或私有网段 IPv4 地址。请先开启 EasyTier / Tailscale / UU / 蒲公英后再点刷新网卡。");
+          showDiag("未检测到可用的虚拟局域网或私有网段 IPv4 地址。请先开启 Tailscale / EasyTier / ZeroTier / 蒲公英后再点刷新网卡。");
         }
       } else {
         renderInterfaces([]);
@@ -271,7 +282,7 @@
   function updateClipConfirmState() {
     syncPreviewDefaults();
     if (!confirmClipBtn) return;
-    if (pairLoaded) {
+    if (loadedClipGen >= 0 && !reselecting) {
       confirmClipBtn.disabled = true;
       return;
     }
@@ -290,6 +301,12 @@
     confirmClipBtn.disabled = !ok;
   }
 
+  function stopStreamRunner() {
+    if (!streamRunner) return;
+    streamRunner.destroy();
+    streamRunner = null;
+  }
+
   function stopTimers() {
     if (pollTimer) {
       clearInterval(pollTimer);
@@ -299,7 +316,7 @@
       clearInterval(ttlTimer);
       ttlTimer = null;
     }
-    cancelAlignTask();
+    stopStreamRunner();
   }
 
   function startTtlTimer() {
@@ -318,16 +335,172 @@
     }, POLL_INTERVAL_MS);
   }
 
+  function updateStreamControlsUi() {
+    if (pauseTransferBtn) {
+      pauseTransferBtn.textContent = transferPaused ? "恢复传输" : "暂停传输";
+    }
+    if (capSelect && String(capSelect.value) !== String(capMbps)) {
+      const opt = [...capSelect.options].find(o => Number(o.value) === Number(capMbps));
+      if (opt) capSelect.value = opt.value;
+    }
+    if (streamRunner) streamRunner.paint();
+  }
+
+  function startMseStream(data) {
+    stopStreamRunner();
+    const lib = streamLib();
+    if (!lib || !lib.supports(window, !!(data.host_audio || data.guest_audio))) {
+      if (!lib || !lib.supports(window, false)) {
+        showDiag(diagnosticForCode("mse_unsupported"));
+        return;
+      }
+    }
+    const hostDur = Number(data.host_duration) || 0;
+    const guestDur = Number(data.guest_duration) || 0;
+    if (hostDur < MIN_CLIP_SECONDS || guestDur < MIN_CLIP_SECONDS) return;
+
+    const ac = new AbortController();
+    const hostParts = lib.timeline(hostDur);
+    const guestParts = lib.timeline(guestDur);
+    const hostSink = lib.sink(hostParts, !!data.host_audio, ac.signal);
+    const guestSink = lib.sink(guestParts, !!data.guest_audio, ac.signal);
+    const abr = lib.quality();
+    const inFlight = { host: false, guest: false };
+    let serial = 0;
+    let timeA = 0;
+    let timeB = 0;
+    let playRate = 1;
+    let lastRateK = abr.rate;
+
+    const b = bridge();
+    if (!b) return;
+    b.setVlanHooks({
+      onCommand: sendSync,
+      onPosition(info) {
+        timeA = Number.isFinite(info.timeA) ? info.timeA : 0;
+        timeB = Number.isFinite(info.timeB) ? info.timeB : 0;
+        playRate = Number.isFinite(info.rate) ? info.rate : 1;
+        if (info.waiting && !transferPaused) abr.stall();
+      }
+    });
+    b.loadVlanStreamPair(hostSink.media, guestSink.media, {
+      hostTitle: "房主视角",
+      guestTitle: data.guest_name ? "队友 · " + data.guest_name : "队友视角",
+      hostDuration: hostDur,
+      guestDuration: guestDur,
+      hostGen: data.host_gen || 0,
+      guestGen: data.guest_gen || 0,
+      hostHasMeta: !!data.has_host_meta,
+      guestHasMeta: !!data.has_guest_meta,
+      hostEvents: data.host_meta?.events || [],
+      guestEvents: data.guest_meta?.events || [],
+      initialOffset: data.initial_offset
+    });
+
+    const indexAt = (parts, t) => {
+      const idx = parts.findIndex(p => p.hi > t);
+      return idx < 0 ? parts.length - 1 : idx;
+    };
+
+    function paint() {
+      if (!streamStateEl) return;
+      const leadA = lib.ahead(videoA, timeA);
+      const leadB = lib.ahead(videoB, timeB);
+      const lead = Math.min(leadA, leadB);
+      const audioNote = (data.host_audio || data.guest_audio) ? "独立游戏声" : "静音防泄麦";
+      if (transferPaused) {
+        const who = pauseBy && pauseBy !== role ? "对方已暂停传输" : "已暂停传输";
+        streamStateEl.textContent = who + " · 可播已缓冲 " + lead.toFixed(1) + "s";
+      } else {
+        const spd = abr.speed > 0 ? " · " + abr.speed.toFixed(1) + " Mbps" : "";
+        streamStateEl.textContent = "码率 " + lastRateK + " kbps · 缓冲 " + lead.toFixed(1) + "s" + spd + " · " + audioNote;
+      }
+    }
+
+    async function fetchOne(side, parts, sinkObj, gen, curTime) {
+      if (inFlight[side] || ac.signal.aborted || transferPaused) return;
+      sinkObj.reconcile();
+      const target = indexAt(parts, curTime);
+      const end = Math.min(parts.length - 1, target + 4);
+      const idx = lib.nextPart(parts, target, end, sinkObj.saved);
+      if (idx < 0) return;
+      inFlight[side] = true;
+      const rateK = abr.choose(capMbps || 0, playRate);
+      lastRateK = rateK;
+      const t0 = performance.now();
+      try {
+        const q = new URLSearchParams({
+          side,
+          gen: String(gen),
+          index: String(idx),
+          rate: String(rateK),
+          serial: String(++serial),
+          t: csrfToken
+        });
+        const resp = await fetch((data.part_url || urls.part) + "?" + q.toString(), {
+          cache: "no-store",
+          signal: ac.signal
+        });
+        if (!resp.ok) {
+          const errBody = await resp.json().catch(() => ({}));
+          if (errBody.code === "paused" || errBody.code === "stale_gen") return;
+          if (errBody.code === "encode_failed") {
+            showDiag(errBody.error || diagnosticForCode("encode_failed"));
+          }
+          return;
+        }
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        const ms = performance.now() - t0;
+        const ok = await sinkObj.append({ index: idx, rate: rateK }, buf, () => curTime);
+        if (ok) {
+          const lead = lib.ahead(side === "host" ? videoA : videoB, curTime);
+          abr.ack(buf.byteLength, ms, parts[idx].hi - parts[idx].lo, 0, lead, playRate, false, capMbps || 0);
+        }
+      } catch {
+        // 中止或网络波动交由下一次调度重试
+      } finally {
+        inFlight[side] = false;
+        paint();
+      }
+    }
+
+    const timer = setInterval(() => {
+      if (ac.signal.aborted) return;
+      paint();
+      if (transferPaused) return;
+      fetchOne("host", hostParts, hostSink, data.host_gen || 0, timeA);
+      fetchOne("guest", guestParts, guestSink, data.guest_gen || 0, timeB);
+    }, PUMP_INTERVAL_MS);
+
+    fetchOne("host", hostParts, hostSink, data.host_gen || 0, 0);
+    fetchOne("guest", guestParts, guestSink, data.guest_gen || 0, 0);
+    paint();
+
+    streamRunner = {
+      paint,
+      destroy() {
+        clearInterval(timer);
+        ac.abort();
+      }
+    };
+  }
+
   function resetRoomUi() {
     stopTimers();
     roomActive = false;
-    pairLoaded = false;
+    reselecting = false;
+    loadedClipGen = -1;
     expiresAt = null;
     lastSeq = 0;
     lastPreviewSourceId = "";
+    transferPaused = false;
+    pauseBy = "";
+    capMbps = 0;
     if (inviteBox) inviteBox.hidden = true;
     if (approvalBox) approvalBox.hidden = true;
     if (sessionBox) sessionBox.hidden = true;
+    if (streamBar) streamBar.hidden = true;
+    if (clipBox) clipBox.hidden = false;
     if (clipStatus) clipStatus.textContent = "";
     if (previewAck) previewAck.checked = false;
     bridge()?.setVlanHooks(null);
@@ -374,76 +547,8 @@
     }
   }
 
-  function cancelAlignTask() {
-    if (!alignTask) return;
-    if (alignTask.timer) clearTimeout(alignTask.timer);
-    if (alignTask.job) {
-      postForm(urls.align, { job: alignTask.job, cancel: 1 }, { keepalive: true }).catch(() => {});
-    }
-    alignTask = null;
-  }
-
-  async function pollVlanAlign(task) {
-    try {
-      const resp = await postForm(urls.align, task.params, { timeoutMs: 10000 });
-      if (!resp.ok) throw new Error("align_http");
-      const data = await resp.json();
-      if (task !== alignTask) {
-        if (data.job) postForm(urls.align, { job: data.job, cancel: 1 }, { keepalive: true }).catch(() => {});
-        return;
-      }
-      if (data.job) {
-        task.job = task.params.job = data.job;
-        if (data.total) {
-          bridge()?.setResultText("正在对齐直连双视角，已处理 " + (data.checked || 0) + " / " + data.total + "…");
-        }
-        task.timer = setTimeout(() => pollVlanAlign(task), ALIGN_POLL_MS);
-        return;
-      }
-      alignTask = null;
-      if (data.error) {
-        bridge()?.setResultText(data.error);
-        return;
-      }
-      if (Number.isFinite(data.offset)) {
-        const applied = bridge()?.setAlignOffset(data.offset, data.method);
-        if (applied) {
-          const win = bridge()?.getWindowInputs();
-          sendSync({
-            action: "seek",
-            pos: 0,
-            rate: 1,
-            start: win?.start,
-            length: win?.length,
-            offset: data.offset
-          });
-        }
-      } else {
-        bridge()?.setResultText("对齐未返回有效偏移，请手动微调。");
-      }
-    } catch {
-      if (task === alignTask) {
-        alignTask = null;
-        bridge()?.setResultText("直连对齐失败，请检查双方连接状态后重试。已保留原偏移。");
-      }
-    }
-  }
-
-  function runVlanAlign(payload) {
-    if (alignTask) {
-      cancelAlignTask();
-      bridge()?.setResultText("已取消对齐，保留原偏移。");
-      return;
-    }
-    const params = { start: payload.start, length: payload.length };
-    if (Number.isFinite(payload.anchor)) params.anchor = payload.anchor;
-    bridge()?.setResultText("正在分析虚拟局域网直连双视角片段…");
-    alignTask = { params, job: null, timer: null };
-    pollVlanAlign(alignTask);
-  }
-
   async function sendSync(cmd) {
-    if (!roomActive || !pairLoaded) return;
+    if (!roomActive || loadedClipGen < 0) return;
     const params = { action: cmd.action };
     if (Number.isFinite(cmd.pos)) params.pos = String(cmd.pos);
     if (Number.isFinite(cmd.rate)) params.rate = String(cmd.rate);
@@ -461,6 +566,19 @@
     }
   }
 
+  async function sendControl(params) {
+    if (!roomActive) return;
+    try {
+      const resp = await postForm(urls.control, params, { timeoutMs: 8000 });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok && data.status) {
+        renderStatus(data.status);
+      }
+    } catch {
+      showDiag("更新传输控制失败，请稍后重试。");
+    }
+  }
+
   function renderStatus(data) {
     const stateKey = data.state || "idle";
     if (statePill) statePill.textContent = STATE_LABELS[stateKey] || stateKey;
@@ -470,6 +588,13 @@
     }
     if (data.role === "host" || data.role === "guest") {
       if (role !== data.role) applyRoleUi(data.role);
+    }
+    if ("pause_transfer" in data) {
+      transferPaused = !!data.pause_transfer;
+      pauseBy = data.pause_by || "";
+    }
+    if (Number.isFinite(data.cap_mbps)) {
+      capMbps = data.cap_mbps;
     }
     if (peerPill) {
       if (role === "host") {
@@ -491,10 +616,10 @@
         approvalText.textContent = (data.guest_name || "队友") + " 请求加入你的加密复盘房间";
       }
     }
-    if (clipStatus && !pairLoaded) {
+    if (clipStatus && loadedClipGen < 0) {
       const meReady = role === "host" ? !!data.host_ready : !!data.guest_ready;
       const otherReady = role === "host" ? !!data.guest_ready : !!data.host_ready;
-      if (meReady && otherReady) clipStatus.textContent = "双方已就绪，正在载入直连双视角…";
+      if (meReady && otherReady) clipStatus.textContent = "双方已就绪，正在启动边传边播…";
       else if (meReady) clipStatus.textContent = "已共享你的片段，等待对方预览并确认…";
       else if (otherReady) clipStatus.textContent = "对方已共享片段，请预览并确认你的片段。";
     }
@@ -513,23 +638,17 @@
     }
     roomActive = true;
     if (sessionBox) sessionBox.hidden = false;
-    if (stateKey === "ready" && data.media_urls?.host && data.media_urls?.guest) {
-      if (!pairLoaded) {
-        pairLoaded = true;
+    if (stateKey === "ready") {
+      const gen = Number.isFinite(data.clip_gen) ? data.clip_gen : 0;
+      if (streamBar) streamBar.hidden = false;
+      if (clipBox) clipBox.hidden = !reselecting;
+      if (gen !== loadedClipGen) {
+        loadedClipGen = gen;
+        reselecting = false;
+        if (clipBox) clipBox.hidden = true;
         lastSeq = Number.isFinite(data.sync?.seq) ? data.sync.seq : 0;
-        if (clipStatus) clipStatus.textContent = "双方片段已就绪，正在通过加密直连播放。";
-        const b = bridge();
-        if (b) {
-          b.setVlanHooks({ onCommand: sendSync, onAlign: runVlanAlign });
-          b.loadVlanPair(data.media_urls.host, data.media_urls.guest, {
-            hostTitle: "房主视角",
-            guestTitle: data.guest_name ? "队友 · " + data.guest_name : "队友视角",
-            hostDuration: data.host_duration,
-            guestDuration: data.guest_duration,
-            hostHasMeta: !!data.has_host_meta,
-            guestHasMeta: !!data.has_guest_meta
-          });
-        }
+        if (clipStatus) clipStatus.textContent = "双方已就绪，正在加密边传边播。";
+        startMseStream(data);
       } else if (data.sync && Number.isFinite(data.sync.seq) && data.sync.seq > lastSeq) {
         lastSeq = data.sync.seq;
         if (data.sync.by && data.sync.by !== role) {
@@ -543,6 +662,7 @@
           });
         }
       }
+      updateStreamControlsUi();
     }
     updateActionGates();
   }
@@ -669,28 +789,28 @@
     }
     busyConfirm = true;
     showDiag("");
-    if (clipStatus) clipStatus.textContent = "正在准备并校验共享片段…";
+    if (clipStatus) clipStatus.textContent = "正在确认共享选段与音轨安全…";
     updateClipConfirmState();
     try {
       const resp = await postForm(urls.clipConfirm, {
         source: info.source.id,
         start: String(startVal),
         length: String(lenVal),
-        quality: clipQuality?.value || "lossless",
         preview_confirmed: "1"
-      }, { timeoutMs: 60000 });
+      }, { timeoutMs: 30000 });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
         if (clipStatus) clipStatus.textContent = "";
-        showDiag(diagnosticForCode(data.code, data.error || "共享片段准备失败，请重试。"));
+        showDiag(diagnosticForCode(data.code, data.error || "共享片段确认失败，请重试。"));
         return;
       }
-      if (clipStatus) clipStatus.textContent = "已确认并准备共享片段，等待对方就绪。";
+      reselecting = false;
+      if (clipStatus) clipStatus.textContent = (data.audio_note ? data.audio_note + " · " : "") + "已确认，等待双方开始边传边播。";
       if (data.status) renderStatus(data.status);
       else pollStatus();
     } catch {
       if (clipStatus) clipStatus.textContent = "";
-      showDiag("准备共享片段超时，如视频较大请尝试改用 720p30 省流量或缩短时长。");
+      showDiag("确认共享片段超时，请重试。");
     } finally {
       busyConfirm = false;
       updateClipConfirmState();
@@ -748,6 +868,19 @@
   clipLength?.addEventListener("input", updateClipConfirmState, scope);
   previewAck?.addEventListener("change", updateClipConfirmState, scope);
   confirmClipBtn?.addEventListener("click", confirmClip, scope);
+  capSelect?.addEventListener("change", () => {
+    capMbps = Number(capSelect.value) || 0;
+    sendControl({ cap_mbps: String(capMbps) });
+  }, scope);
+  pauseTransferBtn?.addEventListener("click", () => {
+    sendControl({ pause_transfer: transferPaused ? "0" : "1" });
+  }, scope);
+  reselectClipBtn?.addEventListener("click", () => {
+    reselecting = !reselecting;
+    if (clipBox) clipBox.hidden = !reselecting;
+    if (previewAck && reselecting) previewAck.checked = false;
+    updateClipConfirmState();
+  }, scope);
 
   for (const v of [videoA, videoB]) {
     if (!v) continue;

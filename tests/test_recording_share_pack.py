@@ -177,7 +177,15 @@ class SharePackUnitTests(unittest.TestCase):
         self.assertEqual(out["size"], [1920, 1080])
         self.assertEqual(out["clip_range"], [20.0, 50.0])
         self.assertEqual(out["match"], {"legend": "恶灵", "map": "世界尽头", "mode": "ranked"})
-        self.assertEqual(out["events"], [{"t": 32.75, "kind": "champion"}])
+        self.assertEqual(
+            out["events"],
+            [
+                {"t": 7.5, "kind": "kill"},
+                {"t": 12.5, "kind": "knock"},
+                {"t": 17.5, "kind": "dead"},
+                {"t": 32.75, "kind": "champion"},
+            ],
+        )
 
         # 校验带时区时间戳平移与首帧精度一致
         shifted_dt = datetime.fromisoformat(out["started"])

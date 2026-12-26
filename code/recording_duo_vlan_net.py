@@ -21,29 +21,33 @@ log = logging.getLogger("evo")
 INVITE_PREFIX = "evo-duo-lan"
 INVITE_VERSION = "1"
 TTL = 900.0
+MAX_TTL = 3600.0
 LEASE_SECONDS = 15.0
 HEARTBEAT_INTERVAL = 4.0
 MAX_AUTH_FAILURES = 5
-MAX_GUEST_UPLOAD_BYTES = 256 * 1024 * 1024
+MAX_PART_BYTES = 4 * 1024 * 1024
 MAX_JSON_BYTES = 64 * 1024
 MAX_HTTP_HEADER_BYTES = 64 * 1024
-STREAM_CHUNK_SIZE = 256 * 1024
-MAX_CONCURRENT_REQUESTS = 6
+MAX_CONCURRENT_REQUESTS = 8
+SLOT_ACQUIRE_TIMEOUT = 5.0
+KEEPALIVE_TIMEOUT = 15.0
 VALID_SYNC_ACTIONS = ("play", "pause", "seek", "rate", "leave")
 VALID_RATES = (0.5, 1.0, 1.5, 2.0)
 
 DIAGNOSTIC_MESSAGES = {
-    "no_interface": "没有找到可用的虚拟局域网或局域网 IPv4 地址，请先连接 Tailscale / UU / EasyTier / ZeroTier 或同一 Wi-Fi 后重试。",
+    "no_interface": "没有找到可用的虚拟局域网或局域网 IPv4 地址，请先连接 Tailscale / EasyTier / ZeroTier / 蒲公英或同一 Wi-Fi 后重试。",
     "timeout": "连接超时，请检查双方是否在同一虚拟局域网，或让房主放行 Evo 的防火墙入站提示。",
     "refused": "对方端口未响应或已关闭，请确认房主仍在等待连接并重新复制邀请码。",
     "fingerprint_mismatch": "对方证书指纹与邀请码不一致，可能连接到了错误设备，已立即断开。请核对邀请码后重试。",
     "unauthorized": "口令校验失败，请确认邀请码完整未截断。",
     "locked": "连续多次口令错误，房间已自动锁定并关闭。如需继续请让房主重新创建房间。",
     "denied": "房主已拒绝本次连接请求。",
-    "expired": "直连房间已超过 15 分钟最长有效期并自动关闭，如需继续请重新创建。",
+    "expired": "直连房间已到期并自动关闭，如需继续请重新创建。",
     "closed": "直连会话已关闭。",
+    "busy": "连接请求繁忙，请稍候重试。",
+    "paused": "当前已暂停传输，仅可播放已缓冲分段。",
     "invalid_invite": "邀请码格式无效或包含不允许的地址，请让房主重新复制完整邀请码。",
-    "invalid_clip": "录像片段不符合直连复盘要求（需要 30 秒至 5 分钟且不超过 256 MB 的本机 MP4）。",
+    "invalid_clip": "录像片段不符合直连复盘要求（需要 30 秒至 5 分钟的本机 MP4）。",
     "preview_required": "请先预览并确认本端准备发送的片段与隐私范围后再发送。",
     "not_ready": "双方片段尚未全部确认就绪，暂时无法同步或播放。",
 }
@@ -55,16 +59,18 @@ _RFC1918_NETS = (
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
 )
-_INVITE_ALLOWED_NETS = (_CGNAT_NET, *_RFC1918_NETS, _RADMIN_NET)
+_PRIVATE_ALLOWED_NETS = (_CGNAT_NET, *_RFC1918_NETS)
+_INVITE_ALLOWED_NETS = (*_PRIVATE_ALLOWED_NETS, _RADMIN_NET)
 
-_VIRTUAL_KEYWORDS = (
-    (re.compile(r"tailscale", re.I), "Tailscale / 虚拟局域网"),
-    (re.compile(r"(?:^|[^a-z])uu", re.I), "UU 加速器 / 虚拟网卡"),
+_PROXY_EXCLUDE_RE = re.compile(r"clash|mihomo|sing-box|v2ray|xray|nekobox", re.I)
+_P2P_KEYWORDS = (
     (re.compile(r"easytier", re.I), "EasyTier / 虚拟网卡"),
     (re.compile(r"zerotier", re.I), "ZeroTier / 虚拟网卡"),
     (re.compile(r"oray|pgy|蒲公英", re.I), "蒲公英 / 虚拟网卡"),
-    (re.compile(r"wireguard|wintun|tap|tun|vpn", re.I), "虚拟局域网"),
 )
+_TAILSCALE_RE = re.compile(r"tailscale", re.I)
+_UU_RE = re.compile(r"(?:^|[^a-z])uu", re.I)
+_GENERIC_VPN_RE = re.compile(r"wireguard|wintun|tap|tun|vpn", re.I)
 
 _FP_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
@@ -82,7 +88,7 @@ _META_REJECT_MSG = "元数据包含未授权字段，已拒绝。"
 
 
 class VlanError(Exception):
-    """虚拟局域网直连错误，附带稳定错误码与可直接展示的中文提示。"""
+    """虚拟局域网直连错误 附带稳定错误码与可直接展示的中文提示"""
 
     def __init__(self, message: str | None = None, *, code: str = "closed"):
         text = message or DIAGNOSTIC_MESSAGES.get(code) or DIAGNOSTIC_MESSAGES["closed"]
@@ -102,11 +108,14 @@ def _rfc1918_container(ip: ipaddress.IPv4Address) -> ipaddress.IPv4Network | Non
     return None
 
 
-def _match_virtual_label(ifname: str) -> str | None:
-    for pattern, label in _VIRTUAL_KEYWORDS:
-        if pattern.search(ifname or ""):
-            return label
-    return None
+def _default_route_ip() -> str:
+    """复用零发包 UDP 选路探测获取系统默认出口 IPv4 地址"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
 
 
 def _safe_name(raw, default="队友") -> str:
@@ -140,39 +149,6 @@ def validate_sync_fields(*, pos=None, rate=None, offset=None, start=None, length
         raise VlanError("同步时长需在 30 秒至 5 分钟之间。", code="invalid_clip")
 
 
-def _parse_byte_range(range_header: str | None, size: int) -> tuple[int, int, int] | None:
-    """解析单段 bytes Range 头，返回 (status, start, length)，无效时返回 None。"""
-    if not range_header or "=" not in range_header.strip():
-        return 200, 0, size
-    unit, spec = range_header.strip().split("=", 1)
-    if unit.strip().lower() != "bytes" or "," in spec:
-        return 200, 0, size
-    spec = spec.strip()
-    if size == 0 or "-" not in spec:
-        return None
-    first_str, last_str = (s.strip() for s in spec.split("-", 1))
-    if (first_str and not (first_str.isascii() and first_str.isdigit())) or (
-        last_str and not (last_str.isascii() and last_str.isdigit())
-    ):
-        return None
-    if not first_str and not last_str:
-        return None
-    if not first_str:
-        suffix = int(last_str)
-        if suffix <= 0:
-            return None
-        start, end = max(0, size - suffix), size - 1
-    else:
-        start = int(first_str)
-        if start >= size:
-            return None
-        end = size - 1 if not last_str else int(last_str)
-        if end < start:
-            return None
-        end = min(end, size - 1)
-    return 206, start, end - start + 1
-
-
 def _validate_bind_ip(raw_ip: str, *, allow_loopback: bool = False) -> ipaddress.IPv4Address:
     try:
         ip = ipaddress.IPv4Address(str(raw_ip).strip())
@@ -189,16 +165,46 @@ def _validate_bind_ip(raw_ip: str, *, allow_loopback: bool = False) -> ipaddress
     return ip
 
 
+def allowed_networks_for_ip(raw_ip: str, *, allow_loopback: bool = False) -> tuple[ipaddress.IPv4Network, ...]:
+    """根据监听地址返回允许的来源网段 非 Radmin 私网允许跨子网路由并隔离 Radmin 与公网"""
+    ip = _validate_bind_ip(raw_ip, allow_loopback=allow_loopback)
+    if ip.is_loopback:
+        return (ipaddress.IPv4Network("127.0.0.0/8"),)
+    if ip in _RADMIN_NET:
+        return (_RADMIN_NET,)
+    return _PRIVATE_ALLOWED_NETS
+
+
+def normalize_allowed_networks(allowed, ip: str, *, allow_loopback: bool = False) -> tuple[ipaddress.IPv4Network, ...]:
+    """将单网段或网段列表规范为不可变网段元组"""
+    if allowed is None:
+        return allowed_networks_for_ip(ip, allow_loopback=allow_loopback)
+    if isinstance(allowed, (str, ipaddress.IPv4Network)):
+        net_obj = allowed if isinstance(allowed, ipaddress.IPv4Network) else ipaddress.IPv4Network(str(allowed), strict=False)
+        return (net_obj,)
+    out = tuple(
+        item if isinstance(item, ipaddress.IPv4Network) else ipaddress.IPv4Network(str(item), strict=False)
+        for item in allowed
+    )
+    return out or allowed_networks_for_ip(ip, allow_loopback=allow_loopback)
+
+
 def vlan_interfaces() -> list[dict]:
-    """枚举当前可用的虚拟局域网与局域网 IPv4 接口，排除公网、回环和链路本地地址。"""
+    """按五级优先级枚举可用虚拟局域网与局域网 IPv4 网卡 过滤代理存根与公网"""
     import psutil
 
     active = psutil.net_if_stats()
+    default_ip = _default_route_ip()
     by_ip: dict[str, dict] = {}
+    private_nets_str = [str(n) for n in _PRIVATE_ALLOWED_NETS]
+
     for ifname, entries in psutil.net_if_addrs().items():
         stats = active.get(ifname)
         if stats is None or not stats.isup:
             continue
+        if _PROXY_EXCLUDE_RE.search(ifname or ""):
+            continue
+        low_name = (ifname or "").lower()
         for entry in entries:
             if entry.family != socket.AF_INET or not entry.netmask or not entry.address:
                 continue
@@ -209,33 +215,69 @@ def vlan_interfaces() -> list[dict]:
             ip = iface.ip
             if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast or ip.is_reserved:
                 continue
+            in_cgnat = ip in _CGNAT_NET
+            rfc_net = _rfc1918_container(ip)
+            is_stub = iface.network.prefixlen in (30, 31)
             item = None
-            if ip in _CGNAT_NET:
-                # 此处有意为之 Windows TUN 常带 /32 掩码 放宽为整个 CGNAT 网段避免拒绝对端
+
+            if ip in _RADMIN_NET and "radmin" in low_name:
                 item = {
-                    "ip": str(ip), "ifname": ifname, "label": "Tailscale / 虚拟局域网",
-                    "kind": "cgnat", "risk_note": False, "network": str(_CGNAT_NET), "priority": 0,
+                    "ip": str(ip), "ifname": ifname, "label": "Radmin VPN（公共房请防同网设备）",
+                    "kind": "radmin", "risk_note": True, "network": str(_RADMIN_NET),
+                    "allowed_networks": [str(_RADMIN_NET)], "priority": 4,
                 }
-            else:
-                rfc_net = _rfc1918_container(ip)
-                if rfc_net is not None:
-                    allowed = rfc_net if iface.network.prefixlen == 32 else iface.network
-                    virtual_label = _match_virtual_label(ifname)
-                    if virtual_label is not None:
-                        item = {
-                            "ip": str(ip), "ifname": ifname, "label": virtual_label,
-                            "kind": "virtual", "risk_note": False, "network": str(allowed), "priority": 1,
-                        }
-                    else:
-                        item = {
-                            "ip": str(ip), "ifname": ifname, "label": "局域网",
-                            "kind": "lan", "risk_note": False, "network": str(allowed), "priority": 3,
-                        }
-                elif ip in _RADMIN_NET and "radmin" in ifname.lower():
+            elif in_cgnat or rfc_net is not None:
+                p2p_label = None
+                if in_cgnat and _TAILSCALE_RE.search(ifname or ""):
+                    p2p_label = "Tailscale / 虚拟局域网"
+                else:
+                    for pat, lbl in _P2P_KEYWORDS:
+                        if pat.search(ifname or ""):
+                            p2p_label = lbl
+                            break
+                if p2p_label is not None:
                     item = {
-                        "ip": str(ip), "ifname": ifname, "label": "Radmin VPN（公共房请防同网设备）",
-                        "kind": "radmin", "risk_note": True, "network": str(_RADMIN_NET), "priority": 2,
+                        "ip": str(ip), "ifname": ifname, "label": p2p_label,
+                        "kind": "cgnat" if in_cgnat else "virtual", "risk_note": False,
+                        "network": str(_CGNAT_NET if in_cgnat else iface.network),
+                        "allowed_networks": list(private_nets_str), "priority": 0,
                     }
+                elif _UU_RE.search(ifname or ""):
+                    if is_stub:
+                        continue
+                    item = {
+                        "ip": str(ip), "ifname": ifname,
+                        "label": "UU 加速器（需开启 UU 通用局域网组网，普通游戏加速不互通）",
+                        "kind": "virtual", "risk_note": False,
+                        "network": str(_CGNAT_NET if in_cgnat else (rfc_net if iface.network.prefixlen == 32 else iface.network)),
+                        "allowed_networks": list(private_nets_str), "priority": 3,
+                    }
+                elif _GENERIC_VPN_RE.search(ifname or ""):
+                    if is_stub:
+                        continue
+                    item = {
+                        "ip": str(ip), "ifname": ifname, "label": "虚拟网卡 / 隧道",
+                        "kind": "virtual", "risk_note": False,
+                        "network": str(_CGNAT_NET if in_cgnat else (rfc_net if iface.network.prefixlen == 32 else iface.network)),
+                        "allowed_networks": list(private_nets_str), "priority": 3,
+                    }
+                elif in_cgnat:
+                    if is_stub:
+                        continue
+                    item = {
+                        "ip": str(ip), "ifname": ifname, "label": "虚拟局域网 (100.64/10)",
+                        "kind": "cgnat", "risk_note": False, "network": str(_CGNAT_NET),
+                        "allowed_networks": list(private_nets_str), "priority": 2,
+                    }
+                else:
+                    is_default = bool(default_ip and str(ip) == default_ip)
+                    item = {
+                        "ip": str(ip), "ifname": ifname,
+                        "label": "局域网（默认出口）" if is_default else "局域网",
+                        "kind": "lan", "risk_note": False, "network": str(iface.network),
+                        "allowed_networks": list(private_nets_str), "priority": 1 if is_default else 2,
+                    }
+
             if item is None:
                 continue
             existing = by_ip.get(item["ip"])
@@ -247,7 +289,7 @@ def vlan_interfaces() -> list[dict]:
 
 
 def format_invite(ip: str, port: int, fingerprint: str, token: str) -> str:
-    """生成带版本号、端口、证书 SHA-256 指纹与随机会话口令的邀请码。"""
+    """生成带版本号 端口 证书 SHA-256 指纹与随机会话口令的邀请码"""
     ip_obj = ipaddress.IPv4Address(str(ip).strip())
     port_i = int(port)
     fp = str(fingerprint or "").strip().lower()
@@ -258,7 +300,7 @@ def format_invite(ip: str, port: int, fingerprint: str, token: str) -> str:
 
 
 def parse_invite(code: str, *, allow_loopback: bool = False) -> dict:
-    """严格解析并校验直连邀请码。"""
+    """严格解析并校验直连邀请码"""
     parts = str(code or "").strip().split(":")
     if len(parts) != 6 or parts[0] != INVITE_PREFIX or parts[1] != INVITE_VERSION:
         raise VlanError(DIAGNOSTIC_MESSAGES["invalid_invite"], code="invalid_invite")
@@ -277,7 +319,7 @@ def _reject_meta() -> VlanError:
 
 
 def sanitize_vlan_meta(meta) -> dict:
-    """按严格白名单校验并重建直连元数据，拒绝任何未知键或敏感词。"""
+    """按严格白名单校验并重建直连元数据 拒绝任何未知键或敏感词"""
     if not isinstance(meta, dict) or not set(meta.keys()).issubset(_ALLOWED_ROOT_KEYS):
         raise _reject_meta()
     try:
@@ -307,7 +349,12 @@ def sanitize_vlan_meta(meta) -> dict:
         if not isinstance(raw_started, str) or not raw_started.strip():
             raise _reject_meta()
         try:
-            datetime.fromisoformat(raw_started).timestamp()
+            dt = datetime.fromisoformat(raw_started)
+            if dt.tzinfo is None:
+                # 补齐无时区开录时间的本机时区偏移 保障跨时区直连初始对齐准确
+                dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
+                raw_started = dt.isoformat()
+            dt.timestamp()
         except (TypeError, ValueError, OverflowError, OSError):
             raise _reject_meta() from None
         out["started"] = raw_started
@@ -365,23 +412,23 @@ def sanitize_vlan_meta(meta) -> dict:
         out["match"] = clean_match
     if "events" in meta:
         events = meta["events"]
-        if not isinstance(events, list):
+        if not isinstance(events, list) or len(events) > recording_share_pack.MAX_EVENTS:
             raise _reject_meta()
         clean_events = []
         for item in events:
             if (
                 not isinstance(item, dict) or set(item.keys()) != _ALLOWED_EVENT_KEYS
-                or item.get("kind") != "champion"
+                or item.get("kind") not in recording_share_pack.ALLOWED_EVENT_KINDS
                 or not _is_finite_number(item.get("t")) or float(item["t"]) < 0.0
             ):
                 raise _reject_meta()
-            clean_events.append({"t": round(float(item["t"]), 3), "kind": "champion"})
+            clean_events.append({"t": round(float(item["t"]), 3), "kind": str(item["kind"])})
         out["events"] = clean_events
     return out
 
 
 def _make_tls_context_and_fingerprint(ip: str) -> tuple[ssl.SSLContext, str]:
-    """复用 phone_transfer 的 EC P-256 TLSv1.2+ 自签名证书模式，有效期覆盖 15 分钟上限。"""
+    """生成 EC P-256 TLSv1.2+ 自签名证书 有效期覆盖 60 分钟硬上限"""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -395,7 +442,7 @@ def _make_tls_context_and_fingerprint(ip: str) -> tuple[ssl.SSLContext, str]:
         .subject_name(name).issuer_name(name).public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(minutes=20))
+        .not_valid_after(now + timedelta(minutes=70))
         .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address(ip))]), False)
         .sign(key, hashes.SHA256())
     )
@@ -412,7 +459,7 @@ def _make_tls_context_and_fingerprint(ip: str) -> tuple[ssl.SSLContext, str]:
 
 
 def _read_http_response_head(sock) -> tuple[int, dict[str, str], bytes]:
-    """从原始 TLS 套接字读取 HTTP 响应状态行和响应头，返回 (status, headers, leftover)。"""
+    """从原始 TLS 套接字读取 HTTP 响应状态行和响应头 返回 status headers leftover"""
     buf = bytearray()
     while b"\r\n\r\n" not in buf:
         chunk = sock.recv(4096)
@@ -455,4 +502,4 @@ def _run_cleanup_safely(cb: Callable[[], None] | None) -> None:
     try:
         cb()
     except Exception as exc:  # noqa: BLE001 清理异常记日志不阻断关闭流程
-        log.warning("清理直连临时目录失败：%s", exc)
+        log.warning("清理直连资源失败：%s", exc)

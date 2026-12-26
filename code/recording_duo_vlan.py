@@ -1,37 +1,44 @@
-"""虚拟局域网单端口 HTTPS/TLS 指纹固定双视角直连复盘门面
-
-只在用户主动点击并勾选隐私提示后启动单个临时端口 使用 EC P-256 自签名证书与
-TLSv1.2+ 加密 访客在发送任何 HTTP 请求或口令前必须完成 SHA-256 证书指纹比对
-访客端播放房主视角全程走受控流式代理 不向访客磁盘写入房主视频字节
-"""
+"""虚拟局域网单端口 Keep-Alive TLS 指纹固定双向边传边播复盘门面"""
 
 from __future__ import annotations
 
 from recording_duo_vlan_guest import GuestSession, VlanManager
-from recording_duo_vlan_host import HostSession, prepare_vlan_clip
+from recording_duo_vlan_host import HostSession
 from recording_duo_vlan_net import (
     DIAGNOSTIC_MESSAGES,
     HEARTBEAT_INTERVAL,
     INVITE_PREFIX,
     INVITE_VERSION,
+    KEEPALIVE_TIMEOUT,
     LEASE_SECONDS,
     MAX_AUTH_FAILURES,
     MAX_CONCURRENT_REQUESTS,
-    MAX_GUEST_UPLOAD_BYTES,
     MAX_HTTP_HEADER_BYTES,
     MAX_JSON_BYTES,
-    STREAM_CHUNK_SIZE,
+    MAX_PART_BYTES,
+    MAX_TTL,
+    SLOT_ACQUIRE_TIMEOUT,
     TTL,
     VALID_RATES,
     VALID_SYNC_ACTIONS,
     VlanError,
-    _parse_byte_range,
     _read_http_response_head,
+    allowed_networks_for_ip,
     format_invite,
+    normalize_allowed_networks,
     parse_invite,
     sanitize_vlan_meta,
     validate_sync_fields,
     vlan_interfaces,
+)
+from recording_duo_vlan_stream import (
+    MAX_CACHE_BYTES,
+    MAX_CACHE_PARTS,
+    SegmentCache,
+    StreamController,
+    TokenPacer,
+    block_size,
+    prepare_stream_clip,
 )
 
 __all__ = [
@@ -41,23 +48,32 @@ __all__ = [
     "HostSession",
     "INVITE_PREFIX",
     "INVITE_VERSION",
+    "KEEPALIVE_TIMEOUT",
     "LEASE_SECONDS",
     "MAX_AUTH_FAILURES",
+    "MAX_CACHE_BYTES",
+    "MAX_CACHE_PARTS",
     "MAX_CONCURRENT_REQUESTS",
-    "MAX_GUEST_UPLOAD_BYTES",
     "MAX_HTTP_HEADER_BYTES",
     "MAX_JSON_BYTES",
-    "STREAM_CHUNK_SIZE",
+    "MAX_PART_BYTES",
+    "MAX_TTL",
+    "SLOT_ACQUIRE_TIMEOUT",
+    "SegmentCache",
+    "StreamController",
     "TTL",
+    "TokenPacer",
     "VALID_RATES",
     "VALID_SYNC_ACTIONS",
     "VlanError",
     "VlanManager",
-    "_parse_byte_range",
     "_read_http_response_head",
+    "allowed_networks_for_ip",
+    "block_size",
     "format_invite",
+    "normalize_allowed_networks",
     "parse_invite",
-    "prepare_vlan_clip",
+    "prepare_stream_clip",
     "sanitize_vlan_meta",
     "validate_sync_fields",
     "vlan_interfaces",

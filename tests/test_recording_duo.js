@@ -1,7 +1,10 @@
 // node --test tests/test_recording_duo.js 无需浏览器或真实录像
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { reviewWindow, createPlayer, lockOffset, alignPayload, vlanAlignPayload } = require("../panel/static/recording_duo.js");
+const {
+  reviewWindow, createPlayer, lockOffset, alignPayload,
+  createThrottle, stepFrame, cycleFocusMode, clusterWaves
+} = require("../panel/static/recording_duo.js");
 const { diagnosticForCode, canConfirmClip, formatRemaining, isValidInvite } = require("../panel/static/recording_duo_vlan.js");
 
 test("按 A 的选段取两路交集，不放宽 30 秒下限", () => {
@@ -136,6 +139,7 @@ function makeNode(id = "") {
     id,
     children: [],
     dataset: {},
+    style: {},
     classList: makeClassList(),
     hidden: false,
     disabled: false,
@@ -147,6 +151,8 @@ function makeNode(id = "") {
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.get(k); },
     addEventListener() {},
+    closest() { return null; },
+    contains() { return true; },
     close() { this.open = false; },
     showModal() { this.open = true; },
     focus() {},
@@ -174,6 +180,7 @@ function setupPage({ cards = [], preselectA = "" } = {}) {
       subtitle: c.subtitle || "",
       clock: c.clock || "2:00.0",
       duration: String(c.duration || 120),
+      events: JSON.stringify(c.events || []),
       search: (c.title || c.id).toLowerCase()
     }
   }));
@@ -204,13 +211,15 @@ function setupPage({ cards = [], preselectA = "" } = {}) {
     return nodes[id];
   };
   const document = Object.assign(new EventTarget(), {
+    body: makeNode("body"),
     createElement: () => makeNode(),
     getElementById: id => get(id.slice(4)),
     fullscreenEnabled: true
   });
   const window = Object.assign(new EventTarget(), { __evoPageCleanup: [] });
+  const URLMock = { createObjectURL: () => "blob:mock", revokeObjectURL() {} };
   vm.runInNewContext(fs.readFileSync(require.resolve("../panel/static/recording_duo.js"), "utf8"), {
-    document, window, AbortController, AbortSignal, URLSearchParams, setTimeout, clearTimeout,
+    document, window, URL: URLMock, AbortController, AbortSignal, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame() {}, cancelAnimationFrame() {},
     fetch: (url, options) => new Promise(resolve => requests.push({ url, resolve, body: options.body }))
   });
@@ -232,7 +241,7 @@ function setupPage({ cards = [], preselectA = "" } = {}) {
     req.resolve({ ok: true, json: async () => ({ ok: true, cancelled: false, ...payload }) });
     await p;
   };
-  return { get, media, reply, requests, step, audioBtns, cardNodes, window, pickLib, pickExt, flush };
+  return { get, media, reply, requests, step, audioBtns, cardNodes, window, document, pickLib, pickExt, flush };
 }
 
 test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async () => {
@@ -480,65 +489,109 @@ test("导入高版本复盘包时提示升级链接并拒绝外链 update_url", 
   evil.window.__evoPageCleanup[0]();
 });
 
-test("vlanAlignPayload 仅在任一视角缺少元数据时携带 anchor", () => {
-  assert.deepEqual(
-    vlanAlignPayload({ hasMeta: true }, { hasMeta: true }, 0, 120, 42, 10, 5),
-    { start: 0, length: 120 }
+test("双轨战况事件时间轴、交火波次聚类、大屏聚焦、逐帧步进与 180ms 滑块节流", async () => {
+  // 纯函数校验
+  assert.equal(stepFrame(10, 1, 60, 30), +(10 + 1 / 30).toFixed(6));
+  assert.equal(stepFrame(0, -1, 60, 30), 0);
+  assert.equal(stepFrame(60, 1, 60, 30), 60);
+  assert.equal(cycleFocusMode("split"), "focus-a");
+  assert.equal(cycleFocusMode("focus-a"), "focus-b");
+  assert.equal(cycleFocusMode("focus-b"), "split");
+
+  const waves = clusterWaves(
+    [{ t: 20, kind: "knocked" }, { t: 24, kind: "kill" }, { t: 90, kind: "champion" }],
+    [{ t: 18, kind: "knock" }, { t: 150, kind: "kill" }],
+    200,
+    2,
+    5
   );
-  assert.deepEqual(
-    vlanAlignPayload({ hasMeta: true }, { hasMeta: false }, 0, 120, 42, 10, 5),
-    { start: 0, length: 120, anchor: 32 }
-  );
-  assert.deepEqual(
-    vlanAlignPayload({ hasMeta: false }, { hasMeta: true }, 10, 90, NaN, 10, 4.5),
-    { start: 10, length: 90, anchor: 4.5 }
-  );
-  assert.deepEqual(
-    vlanAlignPayload({ hasMeta: false }, { hasMeta: false }, 10, 90, NaN, NaN, NaN),
-    { start: 10, length: 90, anchor: 0 }
-  );
+  assert.ok(waves.length >= 2 && waves.length <= 5);
+  assert.equal(waves[0].summary.includes("倒地"), true);
+
+  // createThrottle 180ms 节流合并连续拖动
+  const calls = [];
+  const throttled = createThrottle(v => calls.push(v), 60);
+  throttled(1);
+  throttled(2);
+  throttled(3);
+  assert.deepEqual(calls, [1]);
+  await new Promise(r => setTimeout(r, 90));
+  assert.deepEqual(calls, [1, 3]);
+  throttled.cancel();
+
+  // 页面级双轨事件渲染、点击跳转、Tab 聚焦与 ,/. 逐帧步进
+  const { get, media, window, document, pickLib } = setupPage({
+    cards: [
+      { id: "A", url: "A", events: [{ t: 12.5, kind: "knocked" }, { t: 25, kind: "kill" }] },
+      { id: "B", url: "B", events: [{ t: 15, kind: "knock" }, { t: 40, kind: "champion" }] }
+    ]
+  });
+  pickLib(0, "A");
+  pickLib(1, "B");
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+
+  assert.equal(get("track-a").children.length, 2);
+  assert.equal(get("track-b").children.length, 2);
+  assert.equal(get("waves").hidden, false);
+
+  // 点击 A 视角倒地事件点直跳 12.5s
+  get("track-a").children[0].onclick();
+  assert.equal(media[0].currentTime, 12.5);
+
+  // Tab 键切换 80:20 主副聚焦大屏
+  const mkKey = key => {
+    const ev = new Event("keydown");
+    Object.defineProperty(ev, "target", { value: document.body });
+    ev.key = key;
+    ev.preventDefault = () => { ev._prevented = true; };
+    return ev;
+  };
+  document.dispatchEvent(mkKey("Tab"));
+  assert.equal(get("page").classList.contains("duo-focus-a"), true);
+  document.dispatchEvent(mkKey("Tab"));
+  assert.equal(get("page").classList.contains("duo-focus-b"), true);
+  document.dispatchEvent(mkKey("Tab"));
+  assert.equal(get("page").classList.contains("duo-focus-a"), false);
+  assert.equal(get("page").classList.contains("duo-focus-b"), false);
+
+  // 暂停状态下 , / . 逐帧步进与 J / L +-1s
+  const before = media[0].currentTime;
+  document.dispatchEvent(mkKey("."));
+  assert.ok(Math.abs(media[0].currentTime - (before + 1 / 30)) < 1e-4);
+  document.dispatchEvent(mkKey(","));
+  assert.ok(Math.abs(media[0].currentTime - before) < 1e-4);
+  document.dispatchEvent(mkKey("l"));
+  assert.ok(Math.abs(media[0].currentTime - (before + 1)) < 1e-4);
+  document.dispatchEvent(mkKey("j"));
+  assert.ok(Math.abs(media[0].currentTime - before) < 1e-4);
+
+  window.__evoPageCleanup[0]();
 });
 
-test("VLAN 桥接保持 120s 选段 按 hasMeta 传递 anchor 双向同步窗口且无回声", () => {
+test("VLAN 流式桥接应用初始偏移、同步窗口、180ms 拖动节流且无回声", async () => {
   const { get, media, step, window } = setupPage();
   const bridge = window.__evoDuoBridge;
   const commands = [];
-  const aligns = [];
   bridge.setVlanMode(true);
-  bridge.setVlanHooks({
-    onCommand: cmd => commands.push(cmd),
-    onAlign: payload => aligns.push(payload)
-  });
+  bridge.setVlanHooks({ onCommand: cmd => commands.push(cmd) });
 
-  bridge.loadVlanPair("/vlan/host", "/vlan/guest", {
+  bridge.loadVlanStreamPair({}, {}, {
     hostDuration: 120,
     guestDuration: 120,
+    hostGen: 1,
+    guestGen: 1,
     hostHasMeta: true,
-    guestHasMeta: true
+    guestHasMeta: true,
+    hostEvents: [{ t: 20, kind: "knocked" }],
+    guestEvents: [{ t: 18, kind: "kill" }],
+    initialOffset: 2.5
   });
   media[0].dispatchEvent(new Event("loadedmetadata"));
   assert.equal(+get("length").value, 120);
-
-  media[0].currentTime = 40;
-  media[1].currentTime = 25;
-  get("align").onclick();
-  assert.deepEqual({ ...aligns.at(-1) }, { start: 0, length: 120 });
-  assert.equal("anchor" in aligns.at(-1), false);
-
-  bridge.loadVlanPair("/vlan/host", "/vlan/guest", {
-    hostDuration: 120,
-    guestDuration: 120,
-    hostHasMeta: true,
-    guestHasMeta: false
-  });
-  media[0].dispatchEvent(new Event("loadedmetadata"));
-  assert.equal(+get("length").value, 120);
-
-  media[0].currentTime = 40;
-  media[1].currentTime = 25;
-  get("align").onclick();
-  assert.deepEqual({ ...aligns.at(-1) }, { start: 0, length: 120, anchor: 15 });
-  assert.deepEqual([media[0].currentTime, media[1].currentTime], [40, 25]);
+  assert.equal(+get("offset").value, 2.5);
+  assert.equal(get("align").hidden, true);
+  assert.equal(get("track-a").children.length, 1);
+  assert.equal(get("track-b").children.length, 1);
 
   commands.length = 0;
   bridge.applyRemoteSync({ start: 0, length: 120, offset: 35, pos: 10, rate: 1.5, playing: false });
@@ -554,20 +607,19 @@ test("VLAN 桥接保持 120s 选段 按 hasMeta 传递 anchor 双向同步窗口
   step.onclick();
   assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [0, 120, 10.1]);
 
+  // 连续快速修改滑块受 180ms 节流 不会每次 oninput 都发同步风暴
+  commands.length = 0;
   get("length").value = 100;
   get("length").oninput();
-  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [0, 100, 10.1]);
-
   get("start").value = 5;
   get("start").oninput();
-  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [5, 100, 10.1]);
-
   get("offset").value = 12;
   get("offset").oninput();
-  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [5, 100, 12]);
-
   get("start-bar").value = 8;
   get("start-bar").oninput();
+  assert.equal(commands.length, 1);
+  await new Promise(r => setTimeout(r, 220));
+  assert.equal(commands.length, 2);
   assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [8, 100, 12]);
 
   window.__evoPageCleanup[0]();
