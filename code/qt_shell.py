@@ -149,9 +149,17 @@ def run_window(url=None, conn=None, on_closed=None, focus=True):
                 _state.update(window=None, app=None, conn=None, thread=None, on_closed=None)
         window.deleteLater()
         app.processEvents()  # deleteLater 要等事件循环再转一圈
-        shiboken6.delete(window) if shiboken6.isValid(window) else None
-        if app is QApplication.instance():
-            shiboken6.delete(app)
+        #: ⚠ 第 511 轮：deleteLater 可能已经在 processEvents 这一圈里把 C++ 那半边销毁了，
+        #: Python 壳还在——isValid 回 True，delete 抛 TypeError "You need a shiboken-based
+        #: type"（CI runner 上两条 evo-window 线程各炸一次）。窗口和 app 都包起来。
+        for target in (window, app if app is QApplication.instance() else None):
+            if target is None:
+                continue
+            try:
+                if shiboken6.isValid(target):
+                    shiboken6.delete(target)
+            except (TypeError, RuntimeError):
+                pass
 
 
 def open_window(url=None, conn=None, on_closed=None):

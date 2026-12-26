@@ -548,9 +548,9 @@ jobs:
           BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || '' }}
         run: |
           if ($env:BASE_SHA -and $env:HEAD_SHA) {
-            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --base-ref $env:BASE_REF --report-json ci-report-python.json
+            python .github/scripts/ci_checks.py run-python-tests --base-sha $env:BASE_SHA --head-sha $env:HEAD_SHA --base-ref $env:BASE_REF --timeout 300 --report-json ci-report-python.json
           } else {
-            python .github/scripts/ci_checks.py run-python-tests --report-json ci-report-python.json
+            python .github/scripts/ci_checks.py run-python-tests --timeout 300 --report-json ci-report-python.json
           }
 
       - name: Ensure Python test report exists

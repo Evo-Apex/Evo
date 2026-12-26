@@ -957,9 +957,12 @@ QLabel#evoRecPieceAct { color: $muted; font-size: 11px; }
 QLabel#evoRecTool { color: $text; font-size: 11px; background: $card; border-radius: 4px; padding: 3px 8px; }
 QLabel#evoRecStatus { color: $muted; font-size: 10px; }
 QLabel#evoRecError { color: #e05c5c; font-size: 10px; }
-#: ⚠ 第 509 轮：evoRecEmpty 原来混在录像页 10/11px 小字堆里，后写把 :519 那条
-#: 13px 压成 11px——空态那句话在网页是 .empty-card 正文大小（13px muted）。
-#: 字号交还 :519，这里只留颜色。
+/* ⚠ 第 509 轮：evoRecEmpty 原来混在录像页 10/11px 小字堆里，后写把 :519 那条
+   13px 压成 11px——空态那句话在网页是 .empty-card 正文大小（13px muted）。
+   字号交还 :519，这里只留颜色。
+   ⚠ 第 511 轮：这三行当时写成了 Python 的井号注释——Qt 把 `#:` 当 ID 选择器读，
+   当场断在 849 行，后面 1156 行（五张卡 24 像素内边距、滚动条 4A5160、虚线、
+   行距线、开箱/工具页）整段静默丢。第 121 轮的病发第二遍，重新包回斜杠星号。 */
 QLabel#evoRecEmpty { color: $muted; }
 QLabel#evoAutosaveNote[kind="ok"] { color: #5cb87a; font-size: 10px; }
 QLabel#evoAutosaveNote[kind="error"] { color: #e05c5c; font-size: 10px; }

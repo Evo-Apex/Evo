@@ -625,9 +625,9 @@ def qss_checks():
     sheet = qt_theme.stylesheet("dark")
     #: ① 静态：`_BASE_QSS` 里行首 `#` 一个都不许有（`#` 打头 Qt 当 ID 选择器读）
     #: ⚠ `#evoSidebar { … }` 那种是**正经的 ID 选择器**（QSS 认），要挑的是**井号散文** ——
-    #: `#` 后面跟空格或者直接跟中文（Python 那支注释的写法）。第一版写 `startswith("#")`，
-    #: 一跑抓出 300 多条全红的假警报
-    prose = re.compile(r"^\s*#(\s|\s*$|[\u4e00-\u9fff])")
+    #: 第 509 轮那三行写的是 `#:` 打头（Python 注释习惯），旧闸按「# 后跟空格/行尾/中文」
+    #: 挑，冒号不在这三支里正好漏过。第 511 轮改成：`#` 后面不是字母/下划线就是散文
+    prose = re.compile(r"^\s*#(?![A-Za-z_])")
     bad = [i for i, line in enumerate(qt_theme._BASE_QSS.splitlines(), 1) if prose.match(line)]
     out["样式表里没有井号散文"] = not bad
     out["正经 ID 选择器还在（挑的不是这个）"] = sum(
