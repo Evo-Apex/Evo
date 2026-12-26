@@ -1067,6 +1067,9 @@ class MatchRecorder:
             self.kp_last = {}
             return
         info = {"legend": self.legend_name} if self.legend_name else {}
+        if self.keep_only is not None:
+            # 收藏或切片失败时母片可能留下，复盘不能把它当作整局模式录制的录像。
+            info[highlights.MODE_KEY] = "highlights"
         if self.match_place is not None:
             info["place"] = self.match_place
         acct = self.match_account
