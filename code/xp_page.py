@@ -87,11 +87,11 @@ def current_rank(next_text, names=None):
     "下一段位：Apex 猎杀者" → (大师, None)（大师不分段）。段位名和顺序见 config/ranks.json。读不懂返回 None。
     段位名在这一行里哪儿都行，后面跟着段：第 31 赛季起写成"43 RP ▶ 黄金 IV"（还差多少分 ▶ 下一段位）。
     names：画面上的段位名 → 简体段位名（ranks.tier_names，别的语言如 "Diamond"）；不给就是简体。"""
-    text = next_text.split(":")[-1].replace(" ", "")
-    if re.match(r"[0Oo]RP", text, re.IGNORECASE):
-        # 还差 0 分（"0 RP ▶ 黄金 I"）：升段动画播到一半，进度条满了、还没翻到新的一段（2026-11-07、11-08 用户本机两局，
-        # 后来回大厅已经是黄金 II、黄金 I）。这一帧推不出升段以后在哪，留空：等后面翻过去的一帧，或者回大厅时补
+    raw_tail = next_text.replace("：", ":").split(":")[-1]
+    if remaining_rp(raw_tail) == 0:
+        # 复用 remaining_rp 统一拦截升段动画 0 分中途帧 覆盖多语言单位与多零分隔符误读
         return None
+    text = raw_tail.replace(" ", "")
     name = text.lower()
     tiers, divisions = ranks.TIERS, ranks.DIVISIONS
     names = names or ranks.tier_names()
