@@ -2,10 +2,12 @@
 
 import atexit
 import hmac
+import logging
 import math
 import re
 import secrets
 import threading
+from pathlib import Path
 
 from flask import (abort, copy_current_request_context, current_app, jsonify, redirect,
                    render_template, request, url_for)
@@ -13,11 +15,19 @@ from werkzeug.exceptions import HTTPException
 
 import app_shell
 import highlights
+import panel_duo_pack
 import paths
 import recorder
 import recording_duo_ext
+import recording_share_pack
 
-DUO_PICK_FILTERS = (("MP4 视频 (*.mp4)", "*.mp4"),)
+log = logging.getLogger("evo")
+
+DUO_PICK_FILTERS = (
+    ("MP4 视频与复盘包 (*.mp4;*.zip)", "*.mp4;*.zip"),
+    ("MP4 视频 (*.mp4)", "*.mp4"),
+    ("Evo 复盘包 (*.zip)", "*.zip"),
+)
 
 _duo_secret = secrets.token_bytes()
 _snapshot_lock = threading.Lock()
@@ -87,23 +97,58 @@ def duo_legacy():
 
 
 def duo_pick():
-    """弹出原生文件框并登记本地 MP4 句柄 响应中不返回本地磁盘路径"""
+    """弹出原生文件框并登记本地 MP4 或复盘包句柄 响应中不返回本地磁盘路径"""
     pr = _rec()
     base = pr.folder()
     start_dir = str(base) if base.is_dir() else ""
     chosen = app_shell.pick_file(
         start=start_dir,
-        title="选择本地 MP4 录像",
+        title="选择本地 MP4 或复盘包",
         filters=DUO_PICK_FILTERS,
     )
     if not chosen:
         return _duo_json({"ok": True, "cancelled": True})
-    try:
-        info = recording_duo_ext.register(chosen, scope=_duo_scope())
-    except recording_duo_ext.ExternalVideoError as exc:
-        return _duo_json({"ok": False, "error": str(exc)}, 400)
-    except OSError:
-        return _duo_json({"ok": False, "error": "无法读取所选视频文件，请检查权限或文件状态。"}, 400)
+    if Path(chosen).suffix.lower() == ".zip":
+        try:
+            mp4_path, pack_meta, cleanup = recording_share_pack.open_share_pack(chosen)
+        except recording_share_pack.PackUpgradeError as exc:
+            return _duo_json({
+                "ok": False,
+                "upgrade": True,
+                "min_version": exc.min_evo_version,
+                "error": str(exc),
+                "update_url": url_for("settings.page") + "#h-update",
+            }, 400)
+        except recording_share_pack.PackError as exc:
+            return _duo_json({"ok": False, "error": str(exc)}, 400)
+        registered = False
+        try:
+            info = recording_duo_ext.register(
+                mp4_path,
+                scope=_duo_scope(),
+                meta=pack_meta,
+                cleanup=cleanup,
+                display_name=Path(chosen).name,
+                is_pack=True,
+            )
+            registered = True
+        except recording_duo_ext.ExternalVideoError as exc:
+            return _duo_json({"ok": False, "error": str(exc)}, 400)
+        except OSError:
+            return _duo_json({"ok": False, "error": "无法读取所选复盘包中的视频，请重试。"}, 400)
+        finally:
+            if not registered:
+                try:
+                    cleanup()
+                except Exception as exc:  # noqa: BLE001 清理异常记日志不阻断错误响应
+                    log.warning("清理复盘包临时目录失败：%s", exc)
+    else:
+        try:
+            info = recording_duo_ext.register(chosen, scope=_duo_scope())
+        except recording_duo_ext.ExternalVideoError as exc:
+            return _duo_json({"ok": False, "error": str(exc)}, 400)
+        except OSError:
+            return _duo_json({"ok": False, "error": "无法读取所选视频文件，请检查权限或文件状态。"}, 400)
     return _duo_json({
         "ok": True,
         "cancelled": False,
@@ -256,6 +301,7 @@ def stop_duo_alignment(reason="closed"):
     if job:
         job.thread.join(timeout=2)
     recording_duo_ext.clear()
+    panel_duo_pack.stop_share_pack()
 
 
 atexit.register(stop_duo_alignment)
