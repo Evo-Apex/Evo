@@ -31,6 +31,15 @@
     return payload;
   }
 
+  function vlanAlignPayload(sourceA, sourceB, start, length, timeA, timeB, currentOffset) {
+    const payload = { start, length };
+    if (!sourceA?.hasMeta || !sourceB?.hasMeta) {
+      const locked = lockOffset(timeA, timeB);
+      payload.anchor = locked !== null ? locked : (Number.isFinite(currentOffset) ? currentOffset : 0);
+    }
+    return payload;
+  }
+
   function createPlayer(a, b, render, fail) {
     const pair = [a, b];
     const listeners = new AbortController();
@@ -150,7 +159,7 @@
   }
 
   if (typeof document === "undefined") {
-    module.exports = { reviewWindow, createPlayer, lockOffset, alignPayload };
+    module.exports = { reviewWindow, createPlayer, lockOffset, alignPayload, vlanAlignPayload };
     return;
   }
 
@@ -211,6 +220,9 @@
   let player, state, pending, loadTimer, dragging;
   let selectedA;
   let analysis;
+  let vlanMode = false;
+  let vlanHooks = null;
+  let applyingRemoteSync = false;
 
   function clock(time) {
     const safe = Number.isFinite(time) && time >= 0 ? time : 0;
@@ -269,8 +281,11 @@
       }
     }
     const extA = sources[0]?.kind === "external";
-    match.disabled = !sources[0] || extA || !!analysis;
-    match.title = extA ? "自动查找同局仅支持从本机录像库选择的视角 A" : "";
+    const vlanA = vlanMode || sources[0]?.kind === "vlan";
+    match.disabled = !sources[0] || extA || vlanA || !!analysis;
+    match.title = vlanA
+      ? "虚拟局域网联机模式请先选择各自视角并确认共享"
+      : extA ? "自动查找同局仅支持从本机录像库选择的视角 A" : "";
   }
 
   function updateScrub(i) {
@@ -336,7 +351,8 @@
     matches.textContent = "";
     match.textContent = "自动查找同局";
     const extA = sources[0]?.kind === "external";
-    match.disabled = !sources[0] || extA;
+    const vlanA = vlanMode || sources[0]?.kind === "vlan";
+    match.disabled = !sources[0] || extA || vlanA;
     align.disabled = !(sources[0] && sources[1]);
     align.textContent = alignLabel();
     result.classList.remove("duo-result-upgrade");
@@ -427,7 +443,39 @@
     }
   }
 
+  function emitVlanCommand(action, extra = {}) {
+    if (applyingRemoteSync || !vlanHooks?.onCommand) return;
+    vlanHooks.onCommand({
+      action,
+      pos: state?.pos || 0,
+      rate: state?.rate || 1,
+      start: start.valueAsNumber,
+      length: length.valueAsNumber,
+      offset: offset.valueAsNumber,
+      ...extra
+    });
+  }
+
+  function emitVlanWindow() {
+    if (applyingRemoteSync || !vlanHooks?.onCommand || !player) return;
+    if (!reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, offset.valueAsNumber)) return;
+    emitVlanCommand("seek", { pos: state?.pos || 0 });
+  }
+
   function begin(button) {
+    if (button === align && vlanHooks?.onAlign) {
+      if (!sources[0] || !sources[1]) return resetAnalysis("请先等待双方片段就绪。");
+      const from = start.valueAsNumber;
+      const seconds = length.valueAsNumber;
+      if (!reviewWindow(a.duration, a.duration, from, seconds, 0)) {
+        return resetAnalysis("请在 A 的录像内选择 30 秒至 5 分钟。");
+      }
+      const timeA = a.currentTime;
+      const timeB = b.currentTime;
+      player?.pause();
+      vlanHooks.onAlign(vlanAlignPayload(sources[0], sources[1], from, seconds, timeA, timeB, offset.valueAsNumber));
+      return;
+    }
     if (analysis) return resetAnalysis("已取消，保留原偏移。");
     if (!sources[0]) return resetAnalysis("请先选择视角 A 的录像。");
     const search = button === match;
@@ -593,7 +641,9 @@
         if (first.id !== selectedA) {
           selectedA = first.id;
           start.value = 0;
-          length.value = Math.min(60, Math.floor(a.duration), pair ? Math.floor(b.duration) : Infinity);
+          length.value = first.kind === "vlan"
+            ? Math.min(MAX_SECONDS, Math.floor(a.duration))
+            : Math.min(60, Math.floor(a.duration), pair ? Math.floor(b.duration) : Infinity);
         }
         offset.value = found?.offset ?? 0;
         if (pair) player = createPlayer(a, b, render, fail);
@@ -753,6 +803,7 @@
       offset.value = locked;
       updateOffsetPill();
       updateWindow(false);
+      emitVlanWindow();
       result.textContent = "已按当前画面锁定 " + formatOffset(locked) + "，可播放确认或继续微调。";
     };
   }
@@ -766,21 +817,38 @@
     };
   }
 
-  start.oninput = () => updateWindow(true);
-  length.oninput = offset.oninput = () => updateWindow();
+  start.oninput = () => {
+    updateWindow(true);
+    emitVlanWindow();
+  };
+  length.oninput = offset.oninput = () => {
+    updateWindow();
+    emitVlanWindow();
+  };
   startBar.oninput = function () {
     start.value = this.value;
     updateWindow(true);
+    emitVlanWindow();
   };
   for (const button of page.querySelectorAll("[data-duo-step]")) {
     button.onclick = () => {
       if (!Number.isFinite(offset.valueAsNumber)) return offset.focus();
       offset.value = +(offset.valueAsNumber + Number(button.dataset.duoStep)).toFixed(6);
       updateWindow();
+      emitVlanWindow();
     };
   }
-  play.onclick = () => player.command({ playing: !state.playing, pos: state.pos >= state.duration ? 0 : state.pos });
-  speed.onchange = () => player.command({ rate: +speed.value });
+  play.onclick = () => {
+    const nextPlaying = !state.playing;
+    const nextPos = state.pos >= state.duration ? 0 : state.pos;
+    player.command({ playing: nextPlaying, pos: nextPos });
+    emitVlanCommand(nextPlaying ? "play" : "pause", { pos: nextPos });
+  };
+  speed.onchange = () => {
+    const nextRate = +speed.value;
+    player.command({ rate: nextRate });
+    emitVlanCommand("rate", { rate: nextRate });
+  };
   seek.onpointerdown = e => {
     if (e.button !== 0 || dragging) return;
     seek.setPointerCapture(e.pointerId);
@@ -792,7 +860,9 @@
     if (!dragging) return;
     const { playing } = dragging;
     dragging = null;
-    player.command({ pos: +seek.value, playing });
+    const nextPos = +seek.value;
+    player.command({ pos: nextPos, playing });
+    emitVlanCommand("seek", { pos: nextPos });
   };
   for (const btn of audioBtns) {
     btn.onclick = () => setAudio(btn.dataset.duoAudio);
@@ -811,7 +881,9 @@
       if (!e.repeat) play.click();
     } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
-      player.command({ pos: state.pos + (e.key === "ArrowLeft" ? -5 : 5) });
+      const nextPos = state.pos + (e.key === "ArrowLeft" ? -5 : 5);
+      player.command({ pos: nextPos });
+      emitVlanCommand("seek", { pos: Math.max(0, Math.min(nextPos, state.duration)) });
     }
   }, scope);
   fullscreen.onclick = async () => {
@@ -828,6 +900,112 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && state?.playing) player.command({ playing: false });
   }, scope);
+
+  window.__evoDuoBridge = {
+    getSource(side) {
+      const src = sources[side];
+      if (!src) return null;
+      const v = videos[side];
+      const dur = Number.isFinite(v?.duration) && v.duration > 0 ? v.duration : src.duration;
+      return { kind: src.kind, id: src.id, title: src.title, duration: dur, hasMeta: !!src.hasMeta };
+    },
+    getVideo(side) {
+      return videos[side] || null;
+    },
+    getWindowInputs() {
+      return { start: start.valueAsNumber, length: length.valueAsNumber, offset: offset.valueAsNumber };
+    },
+    setVlanMode(enabled) {
+      vlanMode = !!enabled;
+      if (!vlanMode) {
+        vlanHooks = null;
+        applyingRemoteSync = false;
+        releaseMedia();
+        releaseAllExternals();
+        selectedA = null;
+      } else {
+        resetAnalysis("请选择你的视角并在播放器中预览无误后再共享片段。");
+      }
+      updateMetaLabels();
+    },
+    loadVlanPair(hostUrl, guestUrl, info = {}) {
+      releaseMedia();
+      selectedA = null;
+      sources[0] = {
+        kind: "vlan",
+        id: "vlan:host",
+        url: hostUrl,
+        title: info.hostTitle || "房主视角",
+        subtitle: "虚拟局域网直连",
+        clock: info.hostDuration ? clock(info.hostDuration) : "",
+        duration: Number(info.hostDuration) || 0,
+        hasMeta: !!info.hostHasMeta,
+        isPack: false
+      };
+      sources[1] = {
+        kind: "vlan",
+        id: "vlan:guest",
+        url: guestUrl,
+        title: info.guestTitle || "队友视角",
+        subtitle: "虚拟局域网直连",
+        clock: info.guestDuration ? clock(info.guestDuration) : "",
+        duration: Number(info.guestDuration) || 0,
+        hasMeta: !!info.guestHasMeta,
+        isPack: false
+      };
+      updateMetaLabels();
+      select(null);
+    },
+    setVlanHooks(hooks) {
+      vlanHooks = hooks || null;
+    },
+    applyRemoteSync(change = {}) {
+      if (!player) return;
+      applyingRemoteSync = true;
+      try {
+        const curStart = start.valueAsNumber;
+        const curLength = length.valueAsNumber;
+        const curOffset = offset.valueAsNumber;
+        const nextStart = Number.isFinite(change.start) ? change.start : curStart;
+        const nextLength = Number.isFinite(change.length) ? change.length : curLength;
+        const nextOffset = Number.isFinite(change.offset) ? change.offset : curOffset;
+        const changed = (Number.isFinite(change.start) && (!Number.isFinite(curStart) || Math.abs(curStart - nextStart) > 1e-6)) ||
+          (Number.isFinite(change.length) && (!Number.isFinite(curLength) || Math.abs(curLength - nextLength) > 1e-6)) ||
+          (Number.isFinite(change.offset) && (!Number.isFinite(curOffset) || Math.abs(curOffset - nextOffset) > 1e-6));
+        if (changed && reviewWindow(a.duration, b.duration, nextStart, nextLength, nextOffset)) {
+          start.value = nextStart;
+          length.value = nextLength;
+          offset.value = nextOffset;
+          updateOffsetPill();
+          updateWindow(false);
+        }
+        const cmd = {};
+        if (typeof change.playing === "boolean") cmd.playing = change.playing;
+        if (Number.isFinite(change.pos)) cmd.pos = change.pos;
+        if ([0.5, 1, 1.5, 2].includes(change.rate)) cmd.rate = change.rate;
+        if (Object.keys(cmd).length) player.command(cmd);
+      } finally {
+        applyingRemoteSync = false;
+      }
+    },
+    setAlignOffset(val, methodText) {
+      if (!Number.isFinite(val)) return false;
+      if (!reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, val)) {
+        resetAnalysis("对齐后共同录像不足 30 秒，已保留原偏移。");
+        return false;
+      }
+      offset.value = val;
+      updateOffsetPill();
+      updateWindow(true);
+      result.textContent = "已按" + (methodText || "智能分析") + "对齐，B 偏移 " + val + " 秒。仍可手动微调。";
+      return true;
+    },
+    setResultText(msg) {
+      result.classList.remove("duo-result-upgrade");
+      result.textContent = msg;
+    },
+    releaseMedia
+  };
 
   function cleanup() {
     releaseMedia();
