@@ -3,7 +3,9 @@
 """
 
 import json
+import logging
 import math
+import sqlite3
 from urllib.parse import parse_qsl, urlencode
 
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
@@ -11,6 +13,7 @@ from flask import abort, flash, g, redirect, render_template, request, send_file
 import calibration
 import modes
 import panel_recordings
+import rp_estimate
 import screenshots
 import seasons
 import storage
@@ -22,6 +25,7 @@ from paths import CONFIG_DIR, data_absolute, in_captures
 from post_match import QUIT_EARLY_NOTE, SOURCE_ROTATION
 
 routes = Routes()  # panel_app 里 routes.register(app)
+log = logging.getLogger("evo")
 
 
 PER_PAGE = 20
@@ -96,7 +100,10 @@ def calibration_rows(names=None, between=None, account_id=None):
 def calibration_view(c):
     """校准行只写"校准分数"和差值（2026-11-11 用户要简约：不写前后两次大厅的段位和中间几局的合计）。"""
     return {"kind": "calibration", "id": None, "read_at": c["read_at"], "time": time_text(c["read_at"]),
-            "rp": signed(c["delta"]), "rp_class": "good" if c["delta"] >= 0 else "bad"}
+            "rp": signed(c["delta"]), "rp_class": "good" if c["delta"] >= 0 else "bad",
+            # 只给同页的 ≈ 推算核对用（模板不显示带下划线的字段）
+            "_account_id": c.get("account_id"), "_delta": c["delta"],
+            "_before": c["before"]["read_at"], "_after": c["after"]["read_at"]}
 
 
 def merge_calibration(rows, raw, cals, above, last_page):
@@ -118,6 +125,7 @@ def matches():
     mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
     favorites_only = request.args.get("favorites") == "1"
+    only_estimated = request.args.get("estimated") == "1"  # 只看当前有 ≈ 推算参考值的缺实测排位局
     legend = request.args.get("legend") or None
     map_filter = request.args.get("map") or None
     stats_only = request.args.get("stats") == "1"
@@ -126,7 +134,8 @@ def matches():
     open_id = request.args.get("open", type=int)
     acct = account_view()
     names, acct_id = acct["names"], acct["account_id"]
-    range_key = g.match_range = match_range(request.args, open_id, only_review or favorites_only)
+    every_season = only_review or favorites_only or only_estimated
+    range_key = g.match_range = match_range(request.args, open_id, every_season)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
     filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
@@ -134,6 +143,19 @@ def matches():
                    map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
                    exclude_note=QUIT_EARLY_NOTE if stats_only else None,  # 与 in_stats 同一条提前退出规则
                    favorites_only=favorites_only)
+    # 缺实测 RP 的排位局：只在本页显示 ≈ 推算参考值，不写库、不计入 RP 合计/统计。
+    # 只算当前游戏账号；其他模式/没有规则配置的赛季不显示。估算在 SQL 筛选之前算好，“只看推算”直接用这些局号过滤。
+    estimates = {}
+    accepted_estimate_count = accepted_estimate_total = 0
+    if mode in (None, "ranked"):
+        try:
+            estimates, accepted_estimate_count, accepted_estimate_total = rp_estimate.estimate_bundle_cached(db(), account_id=acct_id)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            # 规则配置缺失/写坏，或读取 readings/大厅等数据库出错：记日志，战绩页照常显示实测值。
+            log.exception("战绩页：推算缺失 RP 参考值失败，本次只显示实测数据")
+            estimates = {}
+    if only_estimated:
+        filters["match_ids"] = tuple(estimates)
     if open_id is not None and not explicit_page:
         idx = storage.match_index(db(), open_id, **filters)
         if idx is not None:
@@ -142,9 +164,23 @@ def matches():
 
     raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
     pages = max(1, math.ceil(total / PER_PAGE))
-    if favorites_only and page > pages:  # 取消了最后一页唯一的收藏
+    if (favorites_only or only_estimated) and page > pages:
+        # 取消了最后一页唯一的收藏，或“只看推算”接受完最后一页的局后总数变少、当前页超出新的末页：回到有效末页
         return redirect(url_with(page=pages, open=None))
     rows = [view(r) for r in raw]
+    page_estimate_count = 0
+    for shown, row in zip(rows, raw):
+        est = estimates.get(row["match_id"])
+        if row["rp_delta"] is None and est is not None and est.value is not None:
+            shown["rp_estimate"] = {
+                "value": ("≈ " + signed(est.value)) if est.value else "≈ 0",
+                "confidence": est.confidence,
+                "confidence_label": est.confidence_label,
+                "reason": est.reason,
+                "title": f"推算 RP（{est.confidence_label}置信），不是实测值：{est.reason}",
+            }
+            page_estimate_count += 1
+    estimate_total = sum(e.value for e in estimates.values() if e.value is not None)
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
     # 点开一局：先只展开两名队友；识别截图和修改表单要再点"详情与修改"（detail=1）。待确认的局直接全部展开
@@ -165,16 +201,29 @@ def matches():
                 row_acct = next((m["account_id"] for m in raw if m["match_id"] == r["id"]), None)
                 share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"], account_id=row_acct),
                          "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
-    if mode in (None, "ranked") and not (only_review or favorites_only or legend or map_filter or stats_only):
+    if mode in (None, "ranked") and not (only_review or favorites_only or only_estimated or legend or map_filter or stats_only):
         above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
         if page > 1:
             prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
             above = prev[0]["ended_at"] if prev else None
         rows = merge_calibration(rows, raw, calibration_rows(names, between, account_id=acct_id), above, page >= pages)
+        if estimates:
+            # 校准行算的是“实测差额”。若这一段缺实测局的 ≈ 推算合计正好等于它，标一句说明，
+            # 免得同一页上面显示 ≈ 推算、下面还留一行看不出缘由的“校准分数”。不改校准本身的数值和缓存。
+            for r in rows:
+                if r.get("kind") == "calibration":
+                    covered = sum(e.value for e in estimates.values() if e.value is not None
+                                  and e.account_id == r["_account_id"] and r["_before"] < e.ended_at <= r["_after"])
+                    r["estimate_covered"] = bool(covered and covered == r["_delta"])
 
     return render_template(
         "matches.html",
         rows=rows,
+        estimate_count=len(estimates),
+        estimate_total_text="0" if estimate_total == 0 else signed(estimate_total),
+        accepted_estimate_count=accepted_estimate_count,
+        accepted_estimate_total_text="0" if accepted_estimate_total == 0 else signed(accepted_estimate_total),
+        page_estimate_count=page_estimate_count,
         recordings=panel_recordings.match_links(raw),  # 有录像的局：{编号: 录像}，行里多一个"看录像"的小按钮
         keep_shots=screenshots.keep_all(),  # 保留全部截图时，确认、删除一局不删截图，也不用提示
         total=total,
@@ -187,7 +236,8 @@ def matches():
         mode_titles=MODE_TITLES,
         only_review=only_review,
         favorites_only=favorites_only,
-        every_season=only_review or favorites_only,
+        only_estimated=only_estimated,
+        every_season=every_season,
         legend=legend,
         legends=storage.distinct_values(db(), "legend", names, account_id=acct_id),
         map_filter=map_filter,
@@ -267,6 +317,96 @@ def match_favorite(match_id):
     if not recording and "confirm" not in result:
         storage.update_match(db(), match_id, {"favorite": int(state)})
     return {"warning": None, **result}
+
+
+def _adopted_rp_fields(row, est):
+    """玩家确认的推算要写入的三项（只动 RP），调用方负责确认 row.rp_delta 为空、est 来自当前数据。"""
+    edited = {f for f in (row["edited"] or "").split(",") if f} | {"rp_delta"}
+    return {"rp_delta": est.value, "rp_source": rp_estimate.ADOPTED_SOURCE, "edited": ",".join(sorted(edited))}
+
+
+def _adopt_rp_estimate(row, est):
+    """把一局玩家确认的推算写入 matches（只动 RP 三项）；单局用一个短事务。"""
+    storage.update_match(db(), row["match_id"], _adopted_rp_fields(row, est))
+
+
+@routes.post("/matches/<int:match_id>/accept-rp-estimate")
+def accept_rp_estimate(match_id):
+    """玩家确认采纳一局的 ≈ 推算值：只在 rp_delta 为空时写入，来源记“采纳推算”。
+
+    和战绩页手动改 RP 一样记进 edited（之后大厅校准不会再改它）、计入 RP 合计；区别是这里只改 RP
+    这一项，其他字段和待确认标记保持原样。提交的值一律不信，按当前数据重新推算。
+    """
+    row = storage.get_match(db(), match_id)
+    if row is None or not match_visible(row):
+        abort(404)
+    if row["rp_delta"] is not None:
+        if row["rp_source"] == rp_estimate.ADOPTED_SOURCE:
+            flash(f"第 {match_id} 号对局已经采纳过推算 RP {signed(row['rp_delta'])}", "ok")
+        else:
+            flash(f"没有采纳：第 {match_id} 号对局已经有实测 RP {signed(row['rp_delta'])}", "error")
+        return back_to_list()
+    if row["mode"] != "ranked":
+        flash(f"没有采纳：第 {match_id} 号对局不是排位局，没有排位 RP", "error")
+        return back_to_list()
+    est = rp_estimate.estimate_missing(db(), account_id=account_view()["account_id"]).get(match_id)
+    if est is None or est.value is None:
+        flash(f"没有采纳：第 {match_id} 号对局现在没有可用的推算（规则或总分锚点变了），请刷新后再看", "error")
+        return back_to_list()
+    _adopt_rp_estimate(row, est)
+    flash(f"已采纳第 {match_id} 号对局的推算 RP {signed(est.value)}（{est.confidence_label}置信，来源：{rp_estimate.ADOPTED_SOURCE}），已计入 RP 合计", "ok")
+    return back_to_list()
+
+
+@routes.post("/matches/accept-rp-estimates")
+def accept_rp_estimates_batch():
+    """战绩页批量确认采纳：只处理勾选的局（当前账号、仍是排位、RP 仍为空），逐局重算并写入。
+
+    先按当前数据库算一次快照，各局都用玩家刚才在页面看到的值：若每写一局就重算，同段残差归因可能变化，
+    第二局的值会和勾选时看到的不一样。ID 来自表单，仅作定位用；值由服务端算出，非法/过多的 ID 直接拒绝。
+    """
+    ids, raw = [], request.form.getlist("match_id")
+    for text in raw:
+        try:
+            mid = int(text)
+        except (TypeError, ValueError):
+            abort(400)
+        if mid > 0 and mid not in ids:
+            ids.append(mid)
+    if not ids:
+        flash("还没有勾选要采纳的 ≈ 推算", "error")
+        return back_to_list()
+    if len(ids) > 200:
+        abort(400)
+    estimates = rp_estimate.estimate_missing(db(), account_id=account_view()["account_id"])
+    accepted, skipped, updates = [], {}, []
+    for mid in ids:
+        row = storage.get_match(db(), mid)
+        if row is None or not match_visible(row):
+            skipped["已不在当前账号"] = skipped.get("已不在当前账号", 0) + 1
+        elif row["rp_delta"] is not None:
+            key = "此前已采纳" if row["rp_source"] == rp_estimate.ADOPTED_SOURCE else "已有实测 RP"
+            skipped[key] = skipped.get(key, 0) + 1
+        elif row["mode"] != "ranked":
+            skipped["非排位局"] = skipped.get("非排位局", 0) + 1
+        elif (est := estimates.get(mid)) is None or est.value is None:
+            skipped["没有可用推算"] = skipped.get("没有可用推算", 0) + 1
+        else:
+            updates.append((row["match_id"], _adopted_rp_fields(row, est)))
+            accepted.append(est)
+    if updates:
+        storage.update_matches(db(), updates)  # 所有勾选的合格局同一事务：要么全写入，要么全部回滚
+    skipped_text = "、".join(f"{name} {count} 局" for name, count in skipped.items())
+    if not accepted:
+        flash("没有采纳任何局：" + skipped_text, "error")
+        return back_to_list()
+    counts = {level: sum(e.confidence == level for e in accepted) for level in ("high", "medium", "low")}
+    message = (f"已采纳 {len(accepted)} 局推算 RP，合计 {signed(sum(e.value for e in accepted))} RP"
+               f"（高 {counts['high']} / 中 {counts['medium']} / 低 {counts['low']}），已计入 RP 合计")
+    if skipped_text:
+        message += "；另有跳过：" + skipped_text
+    flash(message, "ok")
+    return back_to_list()
 
 
 @routes.post("/matches/<int:match_id>/update")

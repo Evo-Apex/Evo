@@ -683,6 +683,53 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .rp-good { color: var(--good); }
 .rp-bad { color: var(--bad); }
 .rp-none { color: var(--muted); }
+/* 战绩页：缺实测 RP 的只读推算参考值。用蓝色 + ≈ + “推算”文字一起区分，不只靠颜色；不算实测统计。 */
+.banner-estimate { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border: 1px solid var(--info-border); background: var(--info-bg); border-radius: 6px; color: var(--info-text); }
+.banner-estimate .grow { flex: 1; }
+.banner-estimate strong { font-weight: 600; }
+.rp-est-summary { display: block; }
+.rp-est-caveat { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.banner-estimate[hidden], .rp-banner-reopen[hidden] { display: none; }
+.rp-banner-dismiss { flex: none; padding: 6px 12px; color: var(--muted); background: transparent; border-color: transparent; }
+.rp-banner-dismiss:hover { color: var(--info-text); border-color: var(--info-border); }
+.rp-banner-reopen { padding: 6px 12px; font-size: 13px; color: var(--info-text); border-color: var(--info-border); }
+.rp-est { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 1px; vertical-align: middle; line-height: 1.15; white-space: nowrap; font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; }
+.rp-est-value { color: var(--info-text); font-weight: 600; border-bottom: 1px dashed currentColor; }
+.rp-est-tag { color: var(--info-text); font: 500 10px/1.2 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; letter-spacing: 0.02em; }
+.rp-est-medium .rp-est-tag { color: var(--warn-text); }
+.rp-est-low .rp-est-tag { color: var(--bad); }
+.rp-est-detail { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--info-border); border-radius: 6px; background: var(--info-bg); font-size: 13px; }
+.rp-est-detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.rp-est-detail-title { color: var(--info-text); font-weight: 600; }
+.rp-est-detail-value { color: var(--info-text); font-family: "Chakra Petch", "Microsoft YaHei UI", sans-serif; font-size: 18px; font-weight: 600; }
+.rp-est-detail-conf { color: var(--info-text); font-size: 12px; }
+.rp-est-detail-medium .rp-est-detail-conf { color: var(--warn-text); }
+.rp-est-detail-low .rp-est-detail-conf { color: var(--bad); }
+.rp-est-detail-reason { margin-top: 5px; color: var(--text); }
+.rp-est-detail-foot { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.rp-est-accept { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }
+.rp-est-accept .btn { padding: 6px 12px; font-size: 13px; }
+.rp-est-accept .btn:hover { border-color: var(--info-text); }
+.rp-est-accept-hint { color: var(--muted); font-size: 12px; }
+/* 默认只显示干净的 ≈ 推算值；点上方“接受推算”进入选择模式后，才显示固定列宽的勾选框（各行在同一条竖线上）。 */
+.rp-pick-entry { flex: none; padding: 6px 14px; font-weight: 500; color: var(--info-text); border-color: var(--info-border); }
+.rp-pick-entry:hover, .rp-pick-entry[aria-pressed="true"] { border-color: var(--info-text); }
+.rp-pick { display: inline-flex; align-items: center; justify-content: flex-end; }
+.rp-pick input { display: none; width: 15px; height: 15px; margin: 0; accent-color: var(--info-text); cursor: pointer; }
+.rp-picking .rp-pick { display: inline-grid; grid-template-columns: 15px 78px; column-gap: 12px; align-items: center; justify-content: end; text-align: right; }
+.rp-picking .rp-pick input { display: inline-block; }
+.rp-picking .rp-pick .rp-est { justify-self: end; }
+.rp-batch-check input { width: 15px; height: 15px; accent-color: var(--info-text); cursor: pointer; }
+.rp-batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border: 1px solid var(--info-border); border-radius: 6px; background: var(--card); }
+.rp-batch-bar[hidden] { display: none; }
+.rp-batch-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.rp-batch-high { padding: 6px 12px; font-size: 13px; color: var(--info-text); border-color: var(--info-border); }
+.rp-batch-high:hover { border-color: var(--info-text); }
+.rp-batch-count { font-size: 13px; color: var(--text); }
+.rp-batch-submit { padding: 6px 14px; font-size: 13px; }
+.rp-batch-submit:disabled { opacity: 0.45; cursor: default; }
+.rp-batch-note { margin-left: auto; color: var(--muted); font-size: 12px; }
+.cal-est-note { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
 
 /* ---------- 展开的队友（点一局后出现的两行）----------
    层级靠大小、粗细、颜色深浅区分，不靠彩色：比自己那行矮、字小一号、数字细一级；

@@ -1,0 +1,48 @@
+{
+  "_说明": "战绩页推算 RP 的规则和估算参数。每个赛季包含一个或多个连续且互不重叠的阶段 phases。按 ended_at 选择阶段，start 和 end 用 UTC，包含起点、不含终点。计分方式变化时，把旧阶段 end 和新阶段 start 都设为生效时刻，旧局继续使用原阶段。连续前五和总分锚点可以跨计分阶段，赛段重置会隔开总分。缺少必填字段、阶段之间有空档或重叠时不加载。placement 和 kill 下标为最终名次 1–20（0 占位），参与算半次击杀，超过 full_value_limit 的部分减半。top5_streak 下标为连续前五次数，超过表长取末项。entry_fee_adjustments 是特殊入场费的调整百分比，用于结合成盒 HUD 估算和生成离散候选。hud_trust_gap 是成盒分高于基础公式的参考容差。residual_cap 和 champion_residual_cap 限制常规差额修正，后者缺省用 kill[1]。超过这两个经验阈值时可根据两端总分低置信分摊。",
+  "_来源": "第31赛季 Cipher 初始阶段（2026-11-03 起）。常规入场费和连续前五见 https://help.ea.com/en/articles/apex-legends/ranked/ 。名次和击杀分取自游戏内排位页截图转录 https://apexranked.com/apex-legends-season-31-patch-notes 。特殊对局费用见 https://www.ea.com/games/apex-legends/apex-legends/news/cipher-patch-notes 。当前战绩没有逐局门票和对手段位，按常规费用计算基准，HUD 容差和差额上限只用于推算。",
+  "seasons": {
+    "31": {
+      "label": "第31赛季 Cipher",
+      "_段位基分": "按 config/ranks.json 保存本赛季各小段起点，跨计分阶段共用。未配置的段位不生成经验值页锚点。",
+      "rank_starts": {
+        "菜鸟": {"IV": 0, "III": 250, "II": 500, "I": 750},
+        "青铜": {"IV": 1000, "III": 1500, "II": 2000, "I": 2500},
+        "白银": {"IV": 3000, "III": 3500, "II": 4000, "I": 4750},
+        "黄金": {"IV": 5500, "III": 6250, "II": 7000, "I": 7750},
+        "白金": {"IV": 8500, "III": 9250, "II": 10000, "I": 11000},
+        "钻石": {"IV": 12000, "III": 13000, "II": 14000, "I": 15000}
+      },
+      "phases": [
+        {
+          "id": "31-original",
+          "label": "第31赛季 Cipher · 初始计分规则",
+          "start": "2026-11-03T18:00:00Z",
+          "end": "2027-02-09T18:00:00Z",
+          "placement": [0, 125, 100, 75, 55, 45, 40, 20, 20, 10, 10, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0],
+          "kill": [0, 22, 20, 18, 16, 16, 14, 14, 14, 12, 12, 10, 10, 8, 8, 8, 6, 6, 6, 6, 6],
+          "entry_fee": {"菜鸟": 0, "青铜": 10, "白银": 20, "黄金": 38, "白金": 48, "钻石": 65, "大师": 90, "Apex 猎杀者": 90},
+          "entry_fee_adjustments": [-30, 50],
+          "_placement_prior": "仅名次分摊的通用假设，不是游戏实测概率。每种特殊费用的概率相同，越级奖励近似至多一次，按半次击杀枚举。超过 max_games 或无解时回到原分摊。",
+          "placement_prior": {
+            "max_games": 10, "max_half_units": 48,
+            "base_events": 0.5, "events_per_squad": 3, "paces": [0.6, 1, 1, 1.6],
+            "fee_probability": 0.05,
+            "discount_tiers": ["菜鸟", "青铜", "白银", "黄金", "白金"],
+            "surcharge_tiers": ["白银", "黄金", "白金", "钻石", "大师", "Apex 猎杀者"],
+            "bonus_probability": 0.06,
+            "bonus_percent": {
+              "菜鸟": [15, 25, 35, 50], "青铜": [15, 25, 35, 50], "白银": [15, 25, 35, 50],
+              "黄金": [15, 25, 35], "白金": [15, 25], "钻石": [15]
+            }
+          },
+          "top5_streak": [0, 0, 10, 20, 30, 40],
+          "full_value_limit": 8,
+          "hud_trust_gap": 20,
+          "residual_cap": 60,
+          "champion_residual_cap": 22
+        }
+      ]
+    }
+  }
+}

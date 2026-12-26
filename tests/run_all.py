@@ -151,6 +151,7 @@ TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py
 TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
+TESTS["缺失排位 RP 的≈推算参考（公式/HUD/总分交叉验证、逐局与批量接受、动态汇总、忽略提示、只看推算）"] = "test_rp_estimate"
 
 
 CORE_MODEL_MODULES = frozenset({

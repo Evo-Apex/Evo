@@ -168,22 +168,25 @@ def draw_checks():
         result["扩展样式不动"] = win.GetWindowLongPtrW(hwnd, -20) == ex_before
         sp = splash.Splash(form, "dark")
         sp.scale = 1.0  # 不管这台电脑的缩放，按 100% 画
+        sp.animate = False  # 此处检查底色，动画位置由 layout_checks 单独覆盖
         result["盖上了"] = form.Controls.Count == 1 and form.Controls[0].Equals(sp.box)  # pythonnet 每次包一层新的，不能用 is
-        bmp = Bitmap(1280, 860)
         sp.box.Size = Size(1280, 860)
-        sp.box.DrawToBitmap(bmp, Rectangle(0, 0, 1280, 860))
+        # Dock.Fill 会受 Windows 工作区高度限制，取控件实际绘制尺寸。
+        w, h = sp.box.ClientSize.Width, sp.box.ClientSize.Height
+        bmp = Bitmap(w, h)
+        sp.box.DrawToBitmap(bmp, Rectangle(0, 0, w, h))
 
         def px(x, y):
             c = bmp.GetPixel(x, y)
             return "#%02X%02X%02X" % (c.R, c.G, c.B)
 
-        at = splash.layout(1280, 860, 1.0, {"icon": sp.images["icon"].Width,
-                                            "tagline": (sp.images["tagline"].Width, sp.images["tagline"].Height)})
+        at = splash.layout(w, h, 1.0, {"icon": sp.images["icon"].Width,
+                                       "tagline": (sp.images["tagline"].Width, sp.images["tagline"].Height)})
         bx, by, bw, _ = at["bar"]
         result["px"] = {
             "titlebar": px(600, 10), "border": px(600, at["titlebar"] - 1), "bg": px(100, 400),
             "icon": px(at["icon"][0] + sp.images["icon"].Width // 2, at["icon"][1] + sp.images["icon"].Height // 2), "track": px(bx + bw - 1, by),
-            "close": [px(1280 - 23 + d, 17 + d) for d in range(-3, 4)],
+            "close": [px(w - 23 + d, 17 + d) for d in range(-3, 4)],
         }
         sp._remove_now()
         result["拿掉了"] = form.Controls.Count == 0
