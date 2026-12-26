@@ -307,7 +307,12 @@ def sanitize_vlan_meta(meta) -> dict:
         if not isinstance(raw_started, str) or not raw_started.strip():
             raise _reject_meta()
         try:
-            datetime.fromisoformat(raw_started).timestamp()
+            dt = datetime.fromisoformat(raw_started)
+            if dt.tzinfo is None:
+                # 补齐无时区开录时间的本机时区偏移 保障跨时区直连初始对齐准确
+                dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
+                raw_started = dt.isoformat()
+            dt.timestamp()
         except (TypeError, ValueError, OverflowError, OSError):
             raise _reject_meta() from None
         out["started"] = raw_started
@@ -365,17 +370,17 @@ def sanitize_vlan_meta(meta) -> dict:
         out["match"] = clean_match
     if "events" in meta:
         events = meta["events"]
-        if not isinstance(events, list):
+        if not isinstance(events, list) or len(events) > recording_share_pack.MAX_EVENTS:
             raise _reject_meta()
         clean_events = []
         for item in events:
             if (
                 not isinstance(item, dict) or set(item.keys()) != _ALLOWED_EVENT_KEYS
-                or item.get("kind") != "champion"
+                or item.get("kind") not in recording_share_pack.ALLOWED_EVENT_KINDS
                 or not _is_finite_number(item.get("t")) or float(item["t"]) < 0.0
             ):
                 raise _reject_meta()
-            clean_events.append({"t": round(float(item["t"]), 3), "kind": "champion"})
+            clean_events.append({"t": round(float(item["t"]), 3), "kind": str(item["kind"])})
         out["events"] = clean_events
     return out
 
