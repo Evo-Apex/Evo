@@ -87,7 +87,8 @@ def main():
         and "/tools/duo-review" in legacy.headers.get("Location", "")
         and "favorites=1" in legacy.headers.get("Location", "")
         and 'id="duo-page"' in duo_html
-        and 'id="side"' not in duo_html
+        and 'id="side"' in duo_html
+        and 'href="/tools" class="active" data-tip="工具" aria-current="true"' in duo_html
         and 'id="duo-fullscreen"' in duo_html
         and 'id="duo-exit" href="/tools"' in duo_html
         and "返回工具" in duo_html

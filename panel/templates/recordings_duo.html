@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}双视角复盘 · 工具 · Evo{% endblock %}
 {% block wrap_class %} duo-wrap{% endblock %}
-{% block top %}{% endblock %}
 {% block calibration_notices %}{% endblock %}
 
 {% block content %}
@@ -10,7 +9,7 @@
          data-release-url="{{ url_for('recordings.duo_release') }}"
          data-preselect-a="{{ preselect_a }}"
          data-token="{{ token }}">
-  <header class="duo-topbar">
+  <header class="card duo-topbar">
     <a class="btn-text duo-back" id="duo-exit" href="{{ back_url }}">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
       <span>{{ back_label }}</span>
@@ -32,7 +31,7 @@
 
   <div class="duo-pair" id="duo-screens">
     {% for side, label, role in [('a', 'A', '我的视角'), ('b', 'B', '队友视角')] %}
-    <article class="duo-stage-card" data-side="{{ side }}">
+    <article class="card duo-stage-card" data-side="{{ side }}">
       <div class="duo-stage-head">
         <div class="duo-stage-id">
           <span class="duo-side-badge">视角 {{ label }} · {{ role }}</span>
