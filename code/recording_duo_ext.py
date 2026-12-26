@@ -14,8 +14,14 @@ from typing import Callable
 
 import paths
 import recorder
-from recording_alignment import AlignmentError
-from recording_alignment_media import CoverageError
+
+
+class ExternalVideoError(Exception):
+    """仅携带可直接展示给玩家的外部视频校验错误 零重依赖"""
+
+
+class ExternalCoverageError(ExternalVideoError):
+    """外部视频时长不足 30 秒"""
 
 MAX_ENTRIES = 16
 DEFAULT_ALLOWED_EXTS = (".mp4",)
@@ -44,7 +50,7 @@ class ExternalEntry:
 def file_stamp(path: Path) -> tuple:
     st = path.stat(follow_symlinks=False)
     if path.is_symlink() or not stat.S_ISREG(st.st_mode):
-        raise AlignmentError("所选文件无效或已变化，请重新选择。")
+        raise ExternalVideoError("所选文件无效或已变化，请重新选择。")
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
@@ -98,28 +104,28 @@ def register(
 ) -> dict:
     raw = str(path or "").strip()
     if not paths.local_drive_absolute(raw):
-        raise AlignmentError("只支持选择本机磁盘上的视频文件。")
+        raise ExternalVideoError("只支持选择本机磁盘上的视频文件。")
     p = Path(raw)
     if p.is_symlink():
-        raise AlignmentError("不支持符号链接视频文件。")
+        raise ExternalVideoError("不支持符号链接视频文件。")
     exts = tuple(str(e).lower() for e in allowed_exts)
     if p.suffix.lower() not in exts:
-        raise AlignmentError("不支持所选文件类型。")
+        raise ExternalVideoError("不支持所选文件类型。")
     try:
         resolved = p.resolve(strict=True)
     except OSError:
-        raise AlignmentError("找不到所选视频文件。") from None
+        raise ExternalVideoError("找不到所选视频文件。") from None
     if not paths.local_drive_absolute(resolved) or resolved.is_symlink() or resolved.suffix.lower() not in exts:
-        raise AlignmentError("所选文件无效或已变化，请重新选择。")
+        raise ExternalVideoError("所选文件无效或已变化，请重新选择。")
     try:
         stamp = file_stamp(resolved)
     except OSError:
-        raise AlignmentError("找不到所选视频文件。") from None
+        raise ExternalVideoError("找不到所选视频文件。") from None
     duration = recorder.mp4_duration(resolved)
     if duration is None or not isfinite(duration):
-        raise AlignmentError("无法读取所选 MP4 的完整时长，请检查文件是否损坏。")
+        raise ExternalVideoError("无法读取所选 MP4 的完整时长，请检查文件是否损坏。")
     if duration < MIN_DURATION:
-        raise CoverageError("所选视频不足 30 秒，无法用于双视角复盘。")
+        raise ExternalCoverageError("所选视频不足 30 秒，无法用于双视角复盘。")
     if meta is None:
         meta, sidecar_stamp = _read_optional_sidecar(resolved)
     valid_meta = has_valid_started(meta)
@@ -174,7 +180,7 @@ def resolve(ext_id, *, scope=None) -> ExternalEntry | None:
             return None
         if entry.sidecar_stamp is not None and file_stamp(entry.path.with_suffix(".json")) != entry.sidecar_stamp:
             return None
-    except (OSError, AlignmentError):
+    except (OSError, ExternalVideoError):
         return None
     return entry
 

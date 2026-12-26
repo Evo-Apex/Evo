@@ -1284,8 +1284,6 @@ def duo_legacy():
 @bp.post("/tools/duo-review/pick")
 def duo_pick():
     """弹出原生文件框并登记本地 MP4 句柄 响应中不返回本地磁盘路径"""
-    from recording_alignment import AlignmentError
-
     start_dir = str(folder()) if folder().is_dir() else ""
     chosen = app_shell.pick_file(
         start=start_dir,
@@ -1296,7 +1294,7 @@ def duo_pick():
         return _duo_json({"ok": True, "cancelled": True})
     try:
         info = recording_duo_ext.register(chosen, scope=_duo_scope())
-    except AlignmentError as exc:
+    except recording_duo_ext.ExternalVideoError as exc:
         return _duo_json({"ok": False, "error": str(exc)}, 400)
     except OSError:
         return _duo_json({"ok": False, "error": "无法读取所选视频文件，请检查权限或文件状态。"}, 400)
@@ -1695,7 +1693,7 @@ _duo_lock = threading.Lock()
 _duo_job = None
 
 
-def stop_duo_alignment():
+def stop_duo_alignment(reason="closed"):
     with _duo_lock:
         job = _duo_job
         if job:

@@ -301,7 +301,7 @@ class Alignment(unittest.TestCase):
             self.assertIsNotNone(pack_entry)
             self.assertEqual(pack_entry.meta, {"pack": 1})
             for bad in (r"\\server\share\a.mp4", r"\\?\C:\a.mp4", r"relative\a.mp4", r"C:\a\..\b.mp4"):
-                with self.assertRaises(AlignmentError):
+                with self.assertRaises(duo_ext.ExternalVideoError):
                     duo_ext.register(bad)
             self.assertEqual(duo_ext.release(info["ext_id"]), 1)
             self.assertEqual(cleaned, ["done"])
@@ -323,10 +323,10 @@ class Alignment(unittest.TestCase):
             self.assertIsNone(duo_ext.resolve(ids[1]))
             self.assertIsNotNone(duo_ext.resolve(ids[-1]))
         with patch.object(recorder, "mp4_duration", return_value=20.0):
-            with self.assertRaises(media.CoverageError):
+            with self.assertRaises(duo_ext.ExternalCoverageError):
                 duo_ext.register(video)
         with patch.object(recorder, "mp4_duration", return_value=None):
-            with self.assertRaises(AlignmentError):
+            with self.assertRaises(duo_ext.ExternalVideoError):
                 duo_ext.register(video)
 
 

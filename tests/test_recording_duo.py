@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -13,8 +14,12 @@ from urllib.parse import quote
 from fake_game import report
 from test_recordings_page import NOW, make_clip, make_recording
 
+import account
+import account_store
 import app_settings
 import app_shell
+import cloud_backup
+import game_detect
 import panel_app
 import panel_recordings
 import recorder
@@ -318,6 +323,72 @@ def main():
     client.post("/accounts/delete", data={"token": token, "account": str(acc3)})
     dl_cleared = recording_duo_ext.resolve(dl_id, scope=(db, acc1)) is None
     out["账号切换、合并、删除都会清空外部句柄"] = sw_cleared and mg_cleared and dl_cleared
+
+    # 独立子进程导入 recording_duo_ext 不得加载 numpy 或 cv2
+    probe_code = (
+        "import sys; sys.path.insert(0, 'code'); "
+        "import recording_duo_ext; "
+        "assert 'numpy' not in sys.modules and 'cv2' not in sys.modules"
+    )
+    probe = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        capture_output=True, text=True, encoding="utf-8", timeout=15,
+    )
+    out["导入 recording_duo_ext 不加载 numpy 或 cv2"] = probe.returncode == 0
+
+    # Evo 账户切换 备份恢复 合并 默认视图与清空战绩均会清空外部句柄并传 reason
+    def check_clear(action, expected_reason):
+        eid = pick_file(str(ext_mp4), duration=90).get_json()["ext_id"]
+        with patch.object(panel_recordings, "stop_duo_alignment", wraps=panel_recordings.stop_duo_alignment) as spy:
+            resp = action()
+        cleared = recording_duo_ext.release(eid) == 0
+        reasons = [c.kwargs.get("reason") for c in spy.call_args_list]
+        return resp.status_code in (200, 302) and cleared and expected_reason in reasons
+
+    with (patch.object(game_detect, "game_running", return_value=False),
+          patch.object(account, "login", return_value={"id": "u1", "nickname": "Test", "email": "a@b.com"}),
+          patch.object(account_store, "claim_primary_owner"),
+          patch.object(account_store, "db_for", return_value=db),
+          patch.object(account_store, "isolated_owner", return_value=None)):
+        login_ok = check_clear(
+            lambda: client.post("/account/login", data={"token": token, "email": "a@b.com", "code": "123456"}),
+            "account_changed",
+        )
+    with patch.object(account, "logout"):
+        logout_ok = check_clear(
+            lambda: client.post("/account/logout", data={"token": token}),
+            "account_changed",
+        )
+    with (patch.object(account, "state", return_value={"id": "u1"}),
+          patch.object(account, "delete_account", return_value=1),
+          patch.object(cloud_backup, "clear_last")):
+        delete_ok = check_clear(
+            lambda: client.post("/account/delete", data={"token": token}),
+            "account_changed",
+        )
+    with patch.object(cloud_backup, "restore", return_value={"matches": 1, "saved": "bak"}):
+        restore_ok = check_clear(
+            lambda: client.post("/account/restore", data={"token": token, "device": "d1", "day": "2026-01-01"}),
+            "account_changed",
+        )
+    merge_ret = {"matches": 1, "lobby": 0, "seasons": 0, "packs": 0, "saved": "bak"}
+    with patch.object(cloud_backup, "merge", return_value=merge_ret):
+        merge_ok = check_clear(
+            lambda: client.post("/account/merge", data={"token": token, "device": "d1", "day": "2026-01-01"}),
+            "account_changed",
+        )
+    view_ok = check_clear(
+        lambda: client.post("/account/default-view", data={"token": token, "view": "all"}),
+        "account_changed",
+    )
+    clear_ok = check_clear(
+        lambda: client.post("/settings/clear", data={"token": token}),
+        "data_cleared",
+    )
+    out["Evo 账户操作与清空战绩均清空外部句柄并传 reason"] = all(
+        (login_ok, logout_ok, delete_ok, restore_ok, merge_ok, view_ok, clear_ok)
+    )
     recording_duo_ext.clear()
 
     node = shutil.which("node")
