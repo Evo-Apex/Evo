@@ -339,8 +339,8 @@ def panel_checks(conn):
 
     section, html = card()
     settings = " ".join(client.get("/settings").get_data(as_text=True).split())
-    out["微信小程序在账户页左栏最下面（云备份那块后面、游戏账号那一列前面），设置页没有了（2026-12-01 用户要的）"] = (
-        html.index('id="cloud"') < html.index('id="h-games"') and 'id="cloud"' not in settings
+    out["微信小程序在账户页右栏「游戏账号」下面，设置页没有了"] = (
+        html.index('id="h-games"') < html.index('id="cloud"') and 'id="cloud"' not in settings
         and 'id="cloud-bind-btn"' not in settings and 'href="#h-cloud"' not in settings)
     out["账户页（没登录也有）：没绑定时有说明和\"绑定微信\"（用户定的说法：随时查看并且分享自己的战绩）"] = (
         "在手机上看战绩" in section and 'id="cloud-bind-btn"' in section
