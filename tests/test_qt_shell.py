@@ -616,6 +616,38 @@ def window_checks(db_path):
     out["去校准（冷路径）开出识别校准中心"] = (
         _tools is not None and hasattr(_tools, "currentWidget")
         and type(_tools.currentWidget()).__name__ == "CalibrationPage")
+
+    #: ---------- ⚠ 第 511 轮：窗口顶那条 notices（`base.html:68-71`）----------
+    #: S6 遗留的「`evoNoticesTop` isVisible False 未复核」这次复核了：真库三个分支
+    #: 全 False（已校准、比例对、分辨率没变）→ 整条不占位，**正确**，不是 bug。
+    #: 这一门钉的是**壳侧挂接**：`refresh_notices` 按 `part()` 非空才 setVisible，
+    #: 三个分支各喂一次假状态，条子得出、内容对、`_dismiss_notices` 收得回
+    win.show_page("matches")
+    _notices = win.notices
+    out["notices 挂上了（对象名 evoNoticesTop）"] = _notices.objectName() == "evoNoticesTop"
+    _cal = win._cal_status()
+    _saved = _notices.part()
+    _cases = {
+        "unadapted": ({"needs_ranked_calibration": True, "detected_aspect_label": "21:9"},
+                      "unadapted"),
+        "onboarding": ({"should_show_onboarding": True}, "onboarding"),
+        "resolution": ({"resolution_changed": True, "current_screen_size": (1920, 1080)},
+                       "resolution"),
+    }
+    for _name, (_fake, _want) in _cases.items():
+        _notices.set_status(_fake, _fake)
+        _notices.setVisible(bool(_notices.part()))
+        _notices.apply_theme()
+        out[f"notices 分支 {_name}：出 + part={_want}"] = (
+            _notices.isVisible() and _notices.part() == _want and _notices.height() > 30)
+    _notices.setVisible(False)
+    _notices.set_status(_cal, _cal)
+    out["notices 三分支都不是：整条不占位（真库状态）"] = (
+        not _notices.part() and not _notices.isVisible())
+    _notices.set_status({"resolution_changed": True}, {"resolution_changed": True})
+    _notices.setVisible(True)
+    win._dismiss_notices()  # 写 onboarding-dismiss（本机没有配置也吞掉）再 refresh
+    out["dismiss 之后 refresh 回来"] = _notices.part() == _saved
     return out
 
 

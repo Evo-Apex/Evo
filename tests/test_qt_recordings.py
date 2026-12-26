@@ -1179,6 +1179,23 @@ def tips_checks(out):
     out["三组 aria = :147"] = [s.accessibleName() for s in page.ranges["placement"]] == ["名次从第几名", "名次到第几名"]
     out["击杀那组 aria"] = [s.accessibleName() for s in page.ranges["kills"]] == ["击杀至少", "击杀最多"]
     out["伤害那组 aria"] = [s.accessibleName() for s in page.ranges["damage"]] == ["伤害至少", "伤害最多"]
+    #: ---------- ⚠ 第 511 轮：刷新那颗的转圈（深色九页复核：三页刷新按钮逐像素扫）----------
+    #: 网页 `_page_refresh.html` 那个宏三页共用（matches / recordings / stats），
+    #: 壳里三处各自实现：`qt_filters.FilterBar.set_busy`、`qt_recordings._spin`、
+    #: `qt_stats.set_busy`。这一门钉 recordings 这一处：8 帧互不相同（rotate 真生效）、
+    #: 转起来点不动、停下回第 0 帧
+    import qt_theme as _qt
+    out["recordings 刷新：8 帧互不相同"] = (
+        len(page._frames) == _qt.SPIN_FRAMES
+        and len({bytes(f.toImage().constBits()) for f in page._frames}) == len(page._frames))
+    page._spin(True)
+    out["recordings 转起来：点不动 + timer 在走"] = (
+        not page.refresh.isEnabled() and page._spin_timer.isActive())
+    page._spin(False)
+    out["recordings 停下：能点 + 回第 0 帧"] = (
+        page.refresh.isEnabled() and page._spin_frame == 0
+        and bytes(page.refresh.icon().pixmap(32, 32).toImage().constBits())
+        == bytes(page._frames[0].toImage().constBits()))
     # ---------- ② `:47` 那条 note 的后半截 ----------
     page.reload()
     app.processEvents()

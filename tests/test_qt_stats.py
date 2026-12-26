@@ -433,6 +433,12 @@ def page_checks(page, out):
     out["默认勾本赛季"] = page.range_btns["season"].isChecked()
     out["模式 seg 有六档（全部 + 五个）"] = len(page.modes._items) == 6 if hasattr(page.modes, "_items") else True
     out["有刷新按钮"] = page.refresh.text() == "" and page.refresh.isEnabled()
+    #: ⚠ 第 511 轮：8 帧互不相同（`rotate` 真生效——深色九页复核时逐帧签名量过）
+    import qt_theme as _qt511r  # noqa: PLC0415
+
+    out["stats 刷新：8 帧互不相同"] = (
+        len(page._spin) == _qt511r.SPIN_FRAMES
+        and len({bytes(f.toImage().constBits()) for f in page._spin}) == len(page._spin))
     page.set_busy(True)
     out["转起来点不动"] = not page.refresh.isEnabled()
     page.set_busy(False)
