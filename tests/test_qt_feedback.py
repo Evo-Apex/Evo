@@ -236,7 +236,8 @@ def query_checks():
     card.set_post(post(7, kind="idea", title="想要导出 CSV", body="战绩导出来", status="done", votes=9),
                   voted=True, reported=True, mine=True)
     out["卡片标题"] = card.title.text() == "想要导出 CSV"
-    out["卡片标签"] = card.tags.text() == "想要的功能 · 已解决 · 0.8.7"
+    #: ⚠ 第 231 轮：`.fb-mine`（hidden，我发的才露）——壳里拼进 tags
+    out["卡片标签"] = card.tags.text() == "想要的功能 · 已解决 · 我发的 · 0.8.7"
     out["卡片顶过写三角"] = card.vote_btn.text() == "▲ 9"
     out["卡片 on"] = card.on is True
     out["卡片删按钮"] = card.delete_btn.isHidden() is False

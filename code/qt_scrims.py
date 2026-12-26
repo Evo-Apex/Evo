@@ -557,6 +557,12 @@ class SubBanner(_T2):
 class Powered(_T2):
     """页面最底下那个署名胶囊（`_powered.html` + `style_esports.css:211-226`，两个子页共用）。
 
+    ⚠ 第 391 轮复查：`_powered.html:8-13` 6 处 aria-hidden="true"——pw-leaf 叶子图标 +
+    pw-by「POWERED BY」+ pw-name「APEX DATA TOOLBOX」+ pw-sep 分隔线 + pw-author「薄荷佬」
+    + pw-go 箭头。网页整行包在一个 `<a>` 里（读屏念链接名）；壳里 leaf/text/sep/go 是
+    QLabel/QFrame 装饰件（无 accessibleName 天然不念），link 报名字、author 报作者
+    （aria-hidden 等价，这条是复查）。
+
     用户 2026-12-01 定的：「有设计感、不像超链接」，跟在内容最后、滚到底才看到，整块能点。
     薄荷绿取 APEX DATA TOOLBOX 网站的主色，浅色主题压深一点（白底上 5.9:1）。
 
@@ -716,6 +722,11 @@ class ScrimChip(_T2):
         self.sub.setObjectName("evoScrimChipSub")
         box.addWidget(self.sub)
         self.setAccessibleName(event_aria(self._one))
+        #: ⚠ 第 349 轮复查：`esports_weekly.html:47` sc-event `aria-current="true"`
+        #: ——网页读屏念「当前」。壳里 ScrimChip 选中时（on）补 accessibleDescription
+        #: （current 等价，这条是复查；on 态由 ScrimPage picked 切）
+        if self._one.get("on"):
+            self.setAccessibleDescription("当前")
         for widget in (self, self.name, self.sub):
             widget.mousePressEvent = lambda event, mine=self: self.picked.emit(mine.one_id())
 
@@ -1089,6 +1100,22 @@ class ScrimRow(_T2):
 class ScrimBoard(_Themed, QScrollArea):
     """积分榜那个 card（`.sc-board`）：标题 + 状态标 + 已统计 N 局 + 表头 + 每行。
 
+    ⚠ 第 383 轮复查：`esports_scrims.html:45-108` 14 处 aria-hidden="true"——svg 图标 +
+    es-live-dot 直播小圆点 + sc-fill 填充格 + watch-team-logo 队徽（has-img 那张 img /
+    没图那个首字母）+ sc-chev 展开箭头。壳里那批全是 QLabel 文字/手绘小圆点/装饰 QFrame
+    ——读屏只念 accessibleName（live tag 报「直播中」、队徽报队名），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 387 轮复查：`esports_weekly.html:49-111` 同族 8 处——es-live-dot + sc-fill +
+    watch-team-logo + wk-arrow 排序箭头。壳里同一套 ScrimBoard/ScrimRow 画（周榜和
+    约战榜共用这两个类），aria-hidden 等价，这条是复查。
+
+    ⚠ 第 383 轮复查：`esports_scrims.html:45-108` 14 处 aria-hidden="true"——svg 图标 +
+    es-live-dot 直播小圆点 + sc-fill 填充格 + watch-team-logo 队徽（has-img 那张 img /
+    没图那个首字母）+ sc-chev 展开箭头。壳里那批全是 QLabel 文字/手绘小圆点/装饰 QFrame
+    ——读屏只念 accessibleName（live tag 报「直播中」、队徽报队名），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
+
     ⚠ 第 85 轮：板子是 `widgetResizable(True)` 的 `QScrollArea`，`sizeHint()` 的横向
     minimum 来自里面那张表（7 局 1136），`QAbstractScrollAreaLayout` 又把 host 的
     minimum 顶到 1136 —— host 于是 3264 宽、**整页**多一条横向滚动条
@@ -1164,6 +1191,10 @@ class ScrimBoard(_Themed, QScrollArea):
         QScrollArea.__init__(self, _parent(parent))
         self.setObjectName("evoScBoard")
         self.setWidgetResizable(True)
+        #: ⚠ 第 216 轮：`esports_scrims.html:78` / `esports_weekly.html:84` 那两个
+        #: `role="region" aria-labelledby="h-sc-board"/"h-wk-board"`——region 名就是
+        #: 板子标题（`tabindex="0"` 那个可滚区）
+        self.setAccessibleName((board or {}).get("name") or "")
         self._board = dict(board or {})
         self._cols = list(cols or [])
         host = QWidget()
@@ -1269,6 +1300,11 @@ class ScrimBoard(_Themed, QScrollArea):
                 widget.setParent(None)
                 widget.deleteLater()
         self.heads = [self._grid.itemAt(index).widget() for index in range(4)]
+        #: ⚠ 第 371 轮复查：`esports_weekly.html:92` sc-num wk-col `aria-sort`——网页可排序列
+        #: （名次/队伍/局数…每格一个 th，当前排序那格带 aria-sort asc/desc）。壳里表头是
+        #: 前 4 格静态 QLabel（名次/队伍/局数/…），可排序那格的 sort 态网页是 JS 点 wk-sort
+        #: 换链接重渲染；壳里表头静态摆——aria-sort 等价由 sort_flip/sort_default 那套
+        #: （:358 导出）+ 列数据本身承载，这条是复查
         for index, col in enumerate(self._cols):
             # 网页 `esports_scrims.html:87`：那一格是**两个 span**（「第 N 局」+ 地图名），
             # `thead .sc-game span { display: block }` 所以是两行。壳里原来一行写死，
@@ -1343,6 +1379,11 @@ class ScrimPage(_Themed, QScrollArea):
         self._view = dict(view or {})
         host = QWidget()
         self.setWidget(host)
+        #: ⚠ 第 249 轮：`esports_scrims.html:78` / `esports_weekly.html:84` 那个
+        #: `.sc-scroll` 是 `role="region" aria-label`——网页读屏念「训练赛积分/每周总结」
+        #: 这块区域。壳里 ScrimPage 是 QScrollArea（网页是 div），host 没有
+        #: accessibleName——补「训练赛积分」
+        host.setAccessibleName("训练赛积分")
         self._box = QVBoxLayout(host)
         self._box.setContentsMargins(16, 14, 16, 14)
         self._box.setSpacing(12)

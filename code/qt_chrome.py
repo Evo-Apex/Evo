@@ -94,6 +94,12 @@ def win_icon(name, theme):
 class TitleBar(QWidget):
     """标题栏：左边 EVO、右边最小化 / 最大化 / 关闭。盖在窗口最上面（QMainWindow.setMenuWidget）。
 
+    ⚠ 第 390 轮复查：`base.html:45-121` 6 处 aria-hidden="true"——min/max/restore/close
+    窗口按钮 svg（10 像素那种小图标）+ window-frame 装饰框 + svg 18。壳里那三颗按钮是
+    QToolButton setText(glyph) 手搓字形 + accessibleName（「最小化」「最大化 / 还原」「关闭」）
+    ——字形是装饰、name 是语义（aria-hidden 等价，这条是复查）。window-frame 壳里没有
+    （原生 Qt 窗口自带外框）。:121 那颗 svg 18 是页面顶部装饰，同路。
+
     拖动、改大小都是 WM_NCHITTEST 那套（见 install()），这三颗按钮自己收点击：
     标题栏右边 138 像素在命中测试里回 HT_CLIENT，所以点得到。
     """

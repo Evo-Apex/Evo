@@ -771,8 +771,14 @@ class ClipTile(QPushButton):
 
 
 class ClipsCard(_Themed, QFrame):
-    """模板 `_recordings_watch_clips.html` 那 46 行：标题 + 「共 N · X MB」+「保存高光」+ 一句 note +
-    网格 + 「还没有保存高光」。"""
+    """模板 `_recordings_watch_clips.html` 那 46 行：标题 + 「共 N · X MB」+「保留 N 天」+ 网格 +
+    「还没有保存高光」。
+
+    ⚠ 第 397 轮复查：`_recordings_watch_clips.html:32-38` 3 处 aria-hidden="true"——
+    rec-clip-pick 选择标记（:32）+ rec-clip-range 范围字（:37 时长 · 大小）+ rec-clip-icons
+    图标组（:38 kinds 那圈图标）。壳里那批全是 QLabel 文字/手绘选择框/装饰图标——读屏只念
+    accessibleName（格子报名字），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     saved = Signal(str)       # 点了「保存高光」（v）
     watched = Signal(object)  # 点了某一格
@@ -858,6 +864,9 @@ class ClipsCard(_Themed, QFrame):
         #: `:51` 那个 `<p class="update-error" role="alert">`
         self.error = QLabel("")
         self.error.setObjectName("evoRecMergeError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("合并错误")
         self.error.setProperty("role", "alert")
         self.error.setWordWrap(True)
         box.addWidget(self.error)
@@ -990,6 +999,10 @@ class ClipsCard(_Themed, QFrame):
         """`merge.html:41-88` 那个 `renderMerge()`：角标、那句 summary、三颗按钮能不能点。"""
         self.merge.setText(MERGE_TOGGLE_OFF if self._merging else MERGE_TOGGLE)
         self.merge.setProperty("ariaExpanded", "true" if self._merging else "false")
+        #: ⚠ 第 241 轮：`_recordings_watch_merge.html:44` `setAttribute("aria-expanded")`
+        #: ——网页 aria-expanded 是读屏态，壳里 setProperty 只是 QSS/property 标记，
+        #: 读屏不念——补 accessibleDescription
+        self.merge.setAccessibleDescription("展开" if self._merging else "收起")
         self.bar_visible()
         for tile_index, tile in enumerate(self.tiles):
             key = self._clip_key(tile_index)
@@ -1155,6 +1168,10 @@ class ClipsCard(_Themed, QFrame):
         saved = bool(saved_auto)
         self.title.setText(clips_title(self._clips))
         self.count.setText(count_text(len(self._clips)) if self._clips else "")
+        #: ⚠ 第 260 轮：`_recordings_watch_edit.html:79` rec-edit-status
+        #: `aria-live="polite"`——网页读屏自动播报「N 段 · 共 X」。壳里 count 是
+        #: QLabel，变文字要 setAccessibleDescription 才播报——同步
+        self.count.setAccessibleDescription(count_text(len(self._clips)) if self._clips else "")
         self.count.setVisible(bool(self._clips))
         got = save_view(can_save, saved)
         self.button.setText(got["text"])
@@ -1220,6 +1237,11 @@ class NudgeGroup(QFrame):
         button.setObjectName("evoNudgeButton")
         button.setToolTip(title)
         button.setAccessibleName(title)
+        #: ⚠ 第 262 轮：`_recordings_watch_edit.html:68/:74` aria-keyshortcuts
+        #: ——网页读屏念「快捷键 I/O/Delete」。壳里 title 带「（快捷键 I）」尾巴
+        #: 已经念了，补 accessibleDescription 报快捷键（title 是 aria-label 等价，
+        #: description 报快捷键）
+        button.setAccessibleDescription(title)
         button.clicked.connect(lambda _c=False, k=key: self.nudged.emit(which_of(key), k))
         box.addWidget(button)
         return button
@@ -1336,6 +1358,9 @@ class EditPanel(_Themed, QFrame):
         box.addWidget(self.empty)
         self.error = QLabel("")
         self.error.setObjectName("evoEditError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("剪辑错误")
         box.addWidget(self.error)
         self.error.setVisible(False)
         foot = QHBoxLayout()

@@ -35,7 +35,13 @@ def _parent(parent):
 
 
 class IconBtn(QToolButton):
-    """控制条上那种只有图标的按钮（模板 1163 那个 control(label, name)）。"""
+    """控制条上那种只有图标的按钮（模板 1163 那个 control(label, name)）。
+
+    ⚠ 第 377 轮复查：`esports_watch.html:28-70` 30 处 aria-hidden="true"——svg 图标 16
+    + watch-sep + es-live-dot 那些装饰件。壳里 IconBtn 是 QToolButton setText(glyph)
+    手搓字形（不是 svg），glyph 字符读屏会念但 setAccessibleName(label) 已报按钮名
+    （glyph 是装饰、label 是语义，aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, name, label="", parent=None):
         super().__init__(_parent(parent))

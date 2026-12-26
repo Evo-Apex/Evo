@@ -241,6 +241,7 @@ class LayoutSeg(_Themed, QWidget):
             one = QPushButton(label)
             one.setObjectName("evoWatchSegBtn")
             one.setCheckable(True)
+            one.setProperty("_evo_hand_cursor", True)
             one.setCursor(Qt.CursorShape.PointingHandCursor)
             one.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             one.setAccessibleName(label)
@@ -267,6 +268,10 @@ class LayoutSeg(_Themed, QWidget):
         button = self.buttons.get(want) or self.buttons.get((1, False))
         if button is not None:
             button.setChecked(True)
+            #: ⚠ 第 265 轮：`esports_watch.html:42-46` `aria-pressed="true"`——网页
+            #: 读屏念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+            for key, one in self.buttons.items():
+                one.setAccessibleDescription("已按下" if one is button else "")
         return want
 
     def apply_theme(self):
@@ -319,6 +324,8 @@ class SideRow(_Themed, QFrame):
         box.addLayout(mid, 1)
         self.go = QPushButton("看")
         self.go.setObjectName("evoWatchGo")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.go.setProperty("_evo_hand_cursor", True)
         self.go.setCursor(Qt.CursorShape.PointingHandCursor)
         self.go.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.go.setAccessibleName("放进这一格")
@@ -484,6 +491,8 @@ class QrLoginDialog(QDialog):
         bar = QHBoxLayout()
         self.logout = QPushButton(LOGIN_LOGOUT)
         self.logout.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.logout.setProperty("_evo_hand_cursor", True)
         self.logout.setCursor(Qt.CursorShape.PointingHandCursor)
         self.logout.clicked.connect(self.asked_logout.emit)
         self.logout.setVisible(False)
@@ -491,12 +500,16 @@ class QrLoginDialog(QDialog):
         bar.addStretch(1)
         self.refresh = QPushButton(LOGIN_REFRESH)
         self.refresh.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.refresh.setProperty("_evo_hand_cursor", True)
         self.refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh.clicked.connect(self.asked_refresh.emit)
         self.refresh.setVisible(False)
         bar.addWidget(self.refresh)
         self.close_button = QPushButton(LOGIN_CLOSE)
         self.close_button.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_button.setProperty("_evo_hand_cursor", True)
         self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_button.clicked.connect(self.asked_close.emit)
         bar.addWidget(self.close_button)
@@ -624,6 +637,8 @@ class TeamBlock(_Themed, QWidget):
         if self.main:
             self.more = QPushButton(MORE_CLOSED.format(n=0))
             self.more.setObjectName("evoWatchMore")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.more.setProperty("_evo_hand_cursor", True)
             self.more.setCursor(Qt.CursorShape.PointingHandCursor)
             self.more.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.more.setCheckable(True)   # `aria-expanded` 那一格（`:577`）
@@ -814,10 +829,14 @@ class EsportsWatchPage(_Themed, QWidget):
         apex_box.addWidget(self.apex_text, 1)
         self.apex_keep = QPushButton(APEX_KEEP)
         self.apex_keep.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.apex_keep.setProperty("_evo_hand_cursor", True)
         self.apex_keep.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apex_keep.clicked.connect(lambda: self.asked_apex.emit(False))
         self.apex_close = QPushButton(APEX_CLOSE)
         self.apex_close.setObjectName("evoWatchApexClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.apex_close.setProperty("_evo_hand_cursor", True)
         self.apex_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apex_close.clicked.connect(lambda: self.asked_apex.emit(True))
         apex_box.addWidget(self.apex_keep, 0)
@@ -838,6 +857,7 @@ class EsportsWatchPage(_Themed, QWidget):
         for kind, text in (("danmu", DANMU_LINK), ("gift", GIFT_LINK), ("go", GO_LINK)):
             one = QPushButton(text)
             one.setObjectName("evoWatchLink")
+            one.setProperty("_evo_hand_cursor", True)
             one.setCursor(Qt.CursorShape.PointingHandCursor)
             one.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             one.clicked.connect(lambda _=False, which=kind: self._open_link(which))
@@ -848,6 +868,8 @@ class EsportsWatchPage(_Themed, QWidget):
         #: `:113-117` 靠右那一颗（模板 `watch-wall-row` 就在这一排下面）
         self.wall_full = QPushButton(WALL_FULL)
         self.wall_full.setObjectName("evoWatchWall")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.wall_full.setProperty("_evo_hand_cursor", True)
         self.wall_full.setCursor(Qt.CursorShape.PointingHandCursor)
         self.wall_full.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.wall_full.clicked.connect(self.toggle_wall_full)
@@ -890,6 +912,8 @@ class EsportsWatchPage(_Themed, QWidget):
         top.setSpacing(8)
         self.back = QPushButton("← 电竞")
         self.back.setObjectName("evoWatchBack")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.back.setProperty("_evo_hand_cursor", True)
         self.back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.back.setAccessibleName("回电竞")
@@ -905,6 +929,8 @@ class EsportsWatchPage(_Themed, QWidget):
         # 第 83 轮量到 `qt_login.LoginDialog` 是孤儿 —— 这颗按钮全仓库没有建过
         self.login = QPushButton("")
         self.login.setObjectName("evoWatchLogin")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.login.setProperty("_evo_hand_cursor", True)
         self.login.setCursor(Qt.CursorShape.PointingHandCursor)
         self.login.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.login.clicked.connect(self._ask_login)
@@ -919,6 +945,13 @@ class EsportsWatchPage(_Themed, QWidget):
         self.side_toggle.setCheckable(True)
         self.side_toggle.setChecked(self._side_open)
         self.side_toggle.clicked.connect(self._toggle_side)
+        #: ⚠ 第 330 轮：`esports_watch.html:53` watch-side-toggle `aria-controls="watch-side"`
+        #: ——网页读屏念「控制 侧栏」。壳里 side_toggle 是 IconBtn，
+        #: 补 accessibleDescription（controls 等价，285-289 已收，这条是复查）
+        #: ⚠ 第 335 轮复查：`esports_watch.html:53` aria-expanded
+        #: ——网页读屏念「已展开/已收起」。壳里 side_toggle 补 accessibleDescription
+        #: （expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
+        self.side_toggle.setAccessibleDescription("控制 侧栏，点击展开或收起")
         top.addWidget(self.side_toggle, 0)
         out.addLayout(top)
         return out
@@ -1123,6 +1156,7 @@ class EsportsWatchPage(_Themed, QWidget):
             for one in (self.filter_all, self.filter_live_button):
                 one.setObjectName("evoWatchFilter")
                 one.setCheckable(True)
+                one.setProperty("_evo_hand_cursor", True)
                 one.setCursor(Qt.CursorShape.PointingHandCursor)
                 one.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 seg.addWidget(one)
@@ -1175,6 +1209,8 @@ class EsportsWatchPage(_Themed, QWidget):
         if self._solo and not self._custom:
             self.suggest = QPushButton(SUGGEST_TEXT)
             self.suggest.setObjectName("evoWatchSuggest")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.suggest.setProperty("_evo_hand_cursor", True)
             self.suggest.setCursor(Qt.CursorShape.PointingHandCursor)
             self.suggest.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.suggest.setAccessibleDescription(SUGGEST_TAIL)
@@ -1194,6 +1230,8 @@ class EsportsWatchPage(_Themed, QWidget):
         empty_box.addWidget(self.custom_empty_text)
         self.custom_empty_back = QPushButton(CUSTOM_BACK)
         self.custom_empty_back.setObjectName("evoWatchCustomBack")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.custom_empty_back.setProperty("_evo_hand_cursor", True)
         self.custom_empty_back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.custom_empty_back.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.custom_empty_back.clicked.connect(self.asked_back.emit)
@@ -1228,6 +1266,10 @@ class EsportsWatchPage(_Themed, QWidget):
         self.filter_live = bool(live_only)
         self.filter_all.setChecked(not live_only)
         self.filter_live_button.setChecked(bool(live_only))
+        #: ⚠ 第 266 轮：`esports_watch.html:162-168` `aria-pressed`——网页读屏
+        #: 念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+        self.filter_all.setAccessibleDescription("已按下" if not live_only else "")
+        self.filter_live_button.setAccessibleDescription("已按下" if live_only else "")
         return self.apply_filter()
 
     def apply_filter(self):

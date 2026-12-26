@@ -598,6 +598,7 @@ class ReviewBanner(_Themed, QFrame):
         # 改成整条可点：`mousePressEvent` + 手型光标（`clicked` 那个信号不变）。
         # ⚠ 第 99 类那一族：一颗没有字、没有图标的 QPushButton —— `qt_complete` 的
         # 「空按下」那一栏量的就是它
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⚠ 第 108 轮：`qt_complete` 的「B 假按钮」量的是这一个 ——
         # 整条可点的 `QFrame`，三样（`StrongFocus` + `accessibleName` + `keyPressEvent`）

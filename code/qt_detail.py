@@ -211,10 +211,22 @@ class MatchDetail(_Themed, QWidget):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(GAP)
-        self.mates_box = QVBoxLayout()
-        self.mates_box.setContentsMargins(0, 0, 0, 0)
-        self.mates_box.setSpacing(4)
-        right.addLayout(self.mates_box)
+        #: ⚠ 第 223 轮：`esports_watch.html:119` 那个 `role="group"
+        #: aria-labelledby="watch-mates-label"`（「同队视角」）——网页是
+        #: `watch-mates-list` 那个 span；壳里 mates_box 是纯 layout 没有宿主控件，
+        #: 包一层 QWidget 挂名字（同队那几行 MateLine 挂进去）
+        mates_host = QWidget()
+        mates_host.setObjectName("evoDetailMatesGroup")
+        mates_host.setAccessibleName("同队视角")
+        mates_box = QVBoxLayout(mates_host)
+        mates_box.setContentsMargins(0, 0, 0, 0)
+        mates_box.setSpacing(4)
+        #: ⚠ 第 229 轮：`esports_watch.html:117` 那个 `#watch-mates` 是 `hidden`
+        #: （没同队时整个不显示）——壳里 mates_host 初始也收起来，`_fill_mates`
+        #: 有人才露
+        mates_host.setVisible(False)
+        self.mates_box = mates_box
+        right.addWidget(mates_host)
         self.grid = QGridLayout()
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(12)
@@ -231,6 +243,8 @@ class MatchDetail(_Themed, QWidget):
         #: 只在 `not needs_review` 时给一坨 payload，其余时候这颗藏着
         self.share_btn = QPushButton("分享这局")
         self.share_btn.setObjectName("evoDetailShare")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.share_btn.setProperty("_evo_hand_cursor", True)
         self.share_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.share_btn.setToolTip("把这一局做成一张图片，发给别人")
         self.share_btn.setVisible(False)
@@ -258,6 +272,7 @@ class MatchDetail(_Themed, QWidget):
         self.save_btn.setObjectName("evoPrimary")
         self.save_btn.clicked.connect(self._save)
         for widget in (self.toggle_btn, self.fav_btn, self.replay_btn, self.delete_btn):
+            widget.setProperty("_evo_hand_cursor", True)
             widget.setCursor(Qt.CursorShape.PointingHandCursor)
         foot.addWidget(self.share_btn)
         foot.addWidget(self.toggle_btn)
@@ -465,6 +480,8 @@ class MatchDetail(_Themed, QWidget):
         #: title="点击查看大图">` —— tooltip + 手型光标 + 点开出浏览器（壳里以前
         #: 光贴图，`<a>` 那条路没接）
         self.evidence.setToolTip("点击查看大图")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.evidence.setProperty("_evo_hand_cursor", True)
         self.evidence.setCursor(Qt.CursorShape.PointingHandCursor)
         match_id = self._id
 
@@ -485,6 +502,10 @@ class MatchDetail(_Themed, QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        #: ⚠ 第 229 轮：有同队才露（网页 `#watch-mates` 那组 hidden 切换）
+        for item in self.card.findChildren(QWidget):
+            if item.objectName() == "evoDetailMatesGroup":
+                item.setVisible(bool(self._mates))
         lines = [MateLine(self.card) for _ in self._mates]
         for line, mate in zip(lines, self._mates):
             line.set_mate(mate)

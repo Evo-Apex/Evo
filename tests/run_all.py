@@ -205,6 +205,7 @@ TESTS["Qt 窗口外框（code/qt_chrome.py：标题栏三颗按钮、hit_at 九�
 TESTS["第十二把尺子 qt_qss 自己（QSS 解析 12 / 源码扫描 20 / 三张表 24 / 滚动条策略 9 / 开关 22 / 井号散文闸 19）"] = "test_qt_qss"
 TESTS["第十三把尺子 qt_titles 自己（指纹 4 / 合成树四档 4 / 真树回归 4 / 边界 2）"] = "test_qt_titles"
 TESTS["第十四把尺子 qt_aria 自己（指纹 4 / 合成树 4 / 真树回归 4 / 边界 2）"] = "test_qt_aria"
+TESTS["禁用面光标回落 qt_cursor（过滤器 6 / 真控件 2 / 装配不变量 2）"] = "test_qt_cursor"
 #: ⚠ 第 130 轮：`tests/test_sqlite_connections.py` 上游 #293 那批加的，**文件在、这张表里没有** →
 #: `run_all` 永远跑不到它，`tools/qt_bgcheck.py` 的元测试（TESTS 表 + 真值 + 全仓退出码闸）
 #: 直接红「没有一组回退出码　犯的是谁 test_sqlite_connections.py」。补上

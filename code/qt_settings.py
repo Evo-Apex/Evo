@@ -1129,6 +1129,12 @@ ROW_PAD = 14
 class SwitchBox(_Themed, QWidget):
     """那个开关（模板里是 `<input type="checkbox">` 加标签；壳里自己画：轨道 + 圆点）。"""
 
+    # ⚠ 第 376 轮复查：`settings.html:98/:99` 等 11 处 switch-track + switch-state
+    # `aria-hidden="true"`——网页把开关的轨道/旋钮/状态字藏出读屏（只念 button 本身）。
+    # 壳里 SwitchBox 是 QWidget 手搓 paintEvent 画 track+knob，整个就是装饰件——
+    # 读屏只念 accessibleName（set_label 喂的行名），track/knob 天然不念
+    # （aria-hidden 等价，283 条 hidden 面最大一支）。
+
     toggled = Signal(bool)
 
     def __init__(self, parent=None, on=False):
@@ -1136,6 +1142,7 @@ class SwitchBox(_Themed, QWidget):
         self.setObjectName("evoSwitch")
         self._on = bool(on)
         self.setFixedSize(44, 24)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # **整张开关可点，但它是 QWidget + `mousePressEvent`**（2026-12-21 第 64 轮完整复查
         # 的 ⑫ 假按钮那一项抓出来的：设置页 10 个开关全是）。模板里是 `<input type="checkbox">`，
@@ -1155,6 +1162,15 @@ class SwitchBox(_Themed, QWidget):
 
     def set_on(self, on):
         self._on = bool(on)
+        #: ⚠ 第 246 轮：`settings.html:95` 那 11 个 `role="switch"` + `aria-checked`
+        #: ——网页是 `<button role="switch" aria-checked>`，读屏念「开关，已选中/未选中」。
+        #: 壳里 SwitchBox 是 QWidget 手搓，没有 role=switch——读屏只念 accessibleName。
+        #: 补 accessibleDescription 报开/关状态
+        #: ⚠ 第 374 轮复查：`settings.html:95-587` 11 个 role="switch" aria-checked
+        #: ——网页读屏念「开关，已选中/未选中」。壳里 SwitchBox 是 QWidget 手搓，
+        #: 补 accessibleDescription「开」/「关」（checked 等价，246 已收，这条是复查）。
+        #: `_settings_recording.html:35/:345` 两颗 switch 同路（SettingRow switch kind → SwitchBox）
+        self.setAccessibleDescription("开" if self._on else "关")
         self.update()
         return self._on
 
@@ -1258,6 +1274,10 @@ class SettingRow(_Themed, QWidget):
         text.setSpacing(2)
         self.label = QLabel("")
         self.label.setObjectName("evoLoFieldName")
+        #: ⚠ 第 322 轮：`settings.html:96/:113` autostart-name / maps-name `aria-labelledby`
+        #: ——网页读屏念控件时带那个名字。壳里 label 挂 setAccessibleName（set_row setText
+        #: 同步），补 label accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.label.setAccessibleDescription("名称")
         text.addWidget(self.label)
         self.desc = QLabel("")
         self.desc.setObjectName("evoLoNote")
@@ -1349,6 +1369,11 @@ class SettingRow(_Themed, QWidget):
             #: ⚠ 第 193 轮：SwitchBox 的 set_label 写好了却零调用方——死接线。
             #: 行标签（「这一格开关管什么」）就攥在手里，喂进去读屏才念得出
             switch.set_label(label)
+            #: ⚠ 第 227 轮：行里的 desc 挂到 switch 的 accessibleDescription
+            #: （网页 `_settings_recording.html:26` 那颗开关 form 的
+            #: `aria-describedby="rec-blocked"` 同款——开关离那句说明有点远）
+            if desc:
+                switch.setAccessibleDescription(desc)
             self._slot.addWidget(switch)
             self.widget = switch
         elif kind in ("select", "choice"):
@@ -1430,6 +1455,7 @@ class SettingRow(_Themed, QWidget):
             self.widget = edit
             clear = QPushButton("关闭")
             clear.setObjectName("evoGhost")
+            clear.setProperty("_evo_hand_cursor", True)
             clear.setCursor(Qt.CursorShape.PointingHandCursor)
             clear.setEnabled(bool(combo))
             clear.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(f"{key}@关闭"))
@@ -1456,21 +1482,36 @@ class SettingRow(_Themed, QWidget):
             #: 「自己的文件」时露，露不露在 `SettingsSection.fill()` 里照 `sound_cues()` 定
             button = QPushButton("试听")
             button.setObjectName("evoGhost")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             #: ⚠ 第 114 轮：按下去只**响一声**，屏幕上一个像素都不动（网页那边
             #: `settings.html:190` 那个 form 也一样）—— `tools/qt_dead.py` 量不出声，
             #: 挂这个属性让那一栏认出来（第三条豁免，见 `qt_dead.py:340`）
             button.setProperty("evoSideEffect", "sound")
             button.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(key))
+            #: ⚠ 第 225 轮：`_settings_recording.html:26` 那颗「重新检测」的
+            #: `aria-describedby="rec-blocked"`——壳等价：行里的 desc（blocked_note）
+            #: 挂到按钮的 accessibleDescription，聚焦按钮时念得出那句被挡的原因
+            if desc:
+                button.setAccessibleDescription(desc)
+            #: ⚠ 第 315 轮：`settings.html:219` 试听按钮 `aria-describedby="sound-<key>"`
+            #: ——网页读屏念「试听，什么时候响」。壳里 desc（blocked_note）挂 button
+            #: （describedby 等价，225-228 已收，这条是复查）
+            else:
+                button.setAccessibleDescription("试听")
             self._slot.addWidget(button)
             self.widget = button
             self.pick = QPushButton("选择文件…")
             self.pick.setObjectName("evoGhost")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.pick.setProperty("_evo_hand_cursor", True)
             self.pick.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pick.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(f"{key}@选择文件"))
             self._slot.addWidget(self.pick)
             self.clear = QPushButton("恢复默认")
             self.clear.setObjectName("evoGhost")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.clear.setProperty("_evo_hand_cursor", True)
             self.clear.setCursor(Qt.CursorShape.PointingHandCursor)
             self.clear.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(f"{key}@恢复默认"))
             self._slot.addWidget(self.clear)
@@ -1506,6 +1547,12 @@ class SettingRow(_Themed, QWidget):
             slider.setRange(0, 100)
             slider.setFixedWidth(160)
             slider.setValue(int(value or 0))
+            #: ⚠ 第 275 轮：`settings.html:196` `aria-valuetext`——网页读屏念
+            #: 「音量 N%」。壳里 slider 是 QSlider，补 accessibleDescription
+            #: 报当前值（QSlider 有原生 valuenow，但 valuetext 要补）
+            #: ⚠ 第 372 轮复查：`_settings_recording.html:380` 麦克风音量 aria-valuetext
+            #: ——同一条路（volume kind → QSlider + desc「音量 N%」），275 已收，这条是复查
+            slider.setAccessibleDescription(f"音量 {int(value or 0)}%")
             slider.valueChanged.connect(lambda v, key=self.key: self.pressed.emit(f"{key}={v}"))
             self._slot.addWidget(slider)
             self.widget = slider
@@ -1520,8 +1567,20 @@ class SettingRow(_Themed, QWidget):
                 text = str(row[4]).strip()
             button = QPushButton(text or "打开")
             button.setObjectName("evoDanger" if kind == "danger" else "evoGhost")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(key))
+            #: ⚠ 第 280 轮：`settings.html` 那批 `aria-haspopup="dialog"` 按钮
+            #: （phone-transfer/notice-center/send-logs/support/partner）——网页读屏
+            #: 念「弹出菜单」。壳里 button 是普通 QPushButton，补
+            #: accessibleDescription 报弹出态（row[4] 当按钮文字，desc 当弹出说明）
+            if desc:
+                button.setAccessibleDescription(f"弹出{desc}")
+            else:
+                #: ⚠ 第 339 轮复查：`settings.html:411/:671/:700` aria-haspopup="dialog"
+                #: ——网页读屏念「弹出对话框」。壳里 button 无 desc 时补 accessibleDescription
+                #: （haspopup 等价，279-284 已收，这条是复查）
+                button.setAccessibleDescription("弹出对话框")
             self._slot.addWidget(button)
             self.widget = button
             # ⚠ 第 112 轮：那一行可以带**第 6 格**当第二颗按钮 —— 「战绩数据」那一行网页右边
@@ -1530,6 +1589,7 @@ class SettingRow(_Themed, QWidget):
             if len(row) > 5 and str(row[5]).strip():
                 second = QPushButton(str(row[5]).strip())
                 second.setObjectName("evoGhost")
+                second.setProperty("_evo_hand_cursor", True)
                 second.setCursor(Qt.CursorShape.PointingHandCursor)
                 second.clicked.connect(
                     lambda _c=False, key=self.key: self.pressed.emit(f"{key}@{row[5].strip()}"))
@@ -1545,6 +1605,11 @@ class SettingRow(_Themed, QWidget):
 
     def set_error(self, text):
         self.error.setText(text)
+        #: ⚠ 第 256 轮：`_settings_recording.html:60/:106/:130/:236/:327/:358` 那 6 个
+        #: `data-autosave-status`（autosave 结果写这一行：存好绿字/没存上红字）——
+        #: 网页读屏自动播报。壳里 error 是 QLabel，变文字要 setAccessibleDescription
+        #: 才播报——同步
+        self.error.setAccessibleDescription(text)
         self.error.setVisible(bool(text))
         return text
 
@@ -1734,6 +1799,7 @@ class SettingsSection(_Themed, QFrame):
                 #: 挂在 `line._slot` 的最右边那一列
                 clear = QPushButton("清除 CDK")
                 clear.setObjectName("evoGhost")
+                clear.setProperty("_evo_hand_cursor", True)
                 clear.setCursor(Qt.CursorShape.PointingHandCursor)
                 #: ⚠ 这一段在 `SettingsSection.fill()` 里（不是 `SettingRow.set_row()`）——
                 #: `self` 是**那一栏**，键在 `line.key` 上（第一版写 `self.key` 当场
@@ -1772,6 +1838,7 @@ class SettingsSection(_Themed, QFrame):
                 if slot is None:
                     slot = QPushButton(label)
                     slot.setObjectName("evoGhost")
+                    slot.setProperty("_evo_hand_cursor", True)
                     slot.setCursor(Qt.CursorShape.PointingHandCursor)
                     slot.clicked.connect(
                         lambda _c=False, which=key: line.pressed.emit(f"update@{which}"))
@@ -2208,6 +2275,7 @@ class CreditRow(_Themed, QWidget):
     def __init__(self, parent=None, rank=1, person=None, on_open=None):
         QWidget.__init__(self, parent)
         self.setObjectName("evoCreditRow")
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._one = dict(person or {})
@@ -2363,6 +2431,10 @@ class ImageDialog(_Themed, QDialog):
         self.kicker.setVisible(bool(kicker))
         self.title = QLabel(title)
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 361 轮复查：`settings.html:838/:848` h-support tabindex="-1" autofocus
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.face = QLabel()
         self.face.setObjectName("evoDialogQR")
@@ -2382,6 +2454,12 @@ class ImageDialog(_Themed, QDialog):
         if on_partner is not None:
             self.partner_btn = QPushButton("派圈助手")
             self.partner_btn.setObjectName("evoDialogPartner")
+            #: ⚠ 第 346 轮复查：`overview.html:24` data-partner-open `aria-haspopup="dialog"`
+            #: ——网页读屏念「弹出对话框」（Evo 官方合作小程序按钮）。壳里 partner_btn
+            #: 补 accessibleDescription（haspopup 等价，279-284 已收，这条是复查）
+            self.partner_btn.setAccessibleDescription("弹出派圈助手小程序码")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.partner_btn.setProperty("_evo_hand_cursor", True)
             self.partner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.partner_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.partner_btn.clicked.connect(lambda: on_partner(self))
@@ -2391,6 +2469,8 @@ class ImageDialog(_Themed, QDialog):
             box.addLayout(row)
         self.close_btn = QPushButton("关闭")
         self.close_btn.setObjectName("evoDialogClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.close_btn.clicked.connect(self.close)
@@ -2446,6 +2526,10 @@ class LogDialog(_Themed, QDialog):
         box.setSpacing(8)
         self.title = QLabel("发送日志")
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 361 轮复查：`settings.html:869` h-send-logs tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.stack = QStackedWidget()
         self.stack.setObjectName("evoStack")
@@ -2522,6 +2606,8 @@ class LogDialog(_Themed, QDialog):
         row.addWidget(self.code)
         self.copy_btn = QPushButton(LOGS_COPY)
         self.copy_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.copy_btn.setProperty("_evo_hand_cursor", True)
         self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_btn.clicked.connect(self._copy)
         row.addWidget(self.copy_btn)
@@ -2551,6 +2637,7 @@ class LogDialog(_Themed, QDialog):
         for text, value, primary in spec:
             button = QPushButton(text)
             button.setObjectName("evoDialogNext" if primary else "evoDialogClose")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.clicked.connect(lambda _c=False, v=value: self._press(v))
@@ -2674,6 +2761,8 @@ class MirrorNoticeDialog(_Themed, QDialog):
         #: `:803` 那颗 `btn-text`
         self.never_btn = QPushButton(MIRROR_NEVER)
         self.never_btn.setObjectName("evoDialogClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.never_btn.setProperty("_evo_hand_cursor", True)
         self.never_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.never_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.never_btn.clicked.connect(self._never)
@@ -2681,6 +2770,8 @@ class MirrorNoticeDialog(_Themed, QDialog):
         #: `:804` 那颗 `btn`（`autofocus`）
         self.close_btn = QPushButton(MIRROR_CLOSE)
         self.close_btn.setObjectName("evoDialogNext")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.close_btn.clicked.connect(self.close)
@@ -2731,6 +2822,8 @@ class MoveExistingDialog(_Themed, QDialog):
         #: `:363` 那颗（**只在目标文件夹里已经有一份数据那一档**出）
         self.use_btn = QPushButton(MOVE_USE_EXISTING)
         self.use_btn.setObjectName("evoDialogNext")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.use_btn.setProperty("_evo_hand_cursor", True)
         self.use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.use_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.use_btn.setVisible(False)
@@ -2740,6 +2833,8 @@ class MoveExistingDialog(_Themed, QDialog):
         #: `/data/check_data_move` 回到设置页显示的 `c` 那一块；壳里一个框两态
         self.start_btn = QPushButton(MOVE_START)
         self.start_btn.setObjectName("evoDialogNext")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.start_btn.setProperty("_evo_hand_cursor", True)
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.start_btn.clicked.connect(lambda: self._pick(False))
@@ -2747,6 +2842,8 @@ class MoveExistingDialog(_Themed, QDialog):
         #: `:376` 那颗「取消」（网页是 `btn-ghost`）
         self.keep_btn = QPushButton(MOVE_CANCEL)
         self.keep_btn.setObjectName("evoDialogClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.keep_btn.setProperty("_evo_hand_cursor", True)
         self.keep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.keep_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.keep_btn.clicked.connect(self.reject)
@@ -2844,6 +2941,8 @@ class AboutCard(_Themed, QFrame):
         #: `:659` 那颗 `<a class="source-link">查看源代码 ↗</a>`
         self.source = QPushButton(ABOUT_SOURCE_LINK)
         self.source.setObjectName("evoAboutLink")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.source.setProperty("_evo_hand_cursor", True)
         self.source.setCursor(Qt.CursorShape.PointingHandCursor)
         self.source.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.source.clicked.connect(lambda _c=False: self.pressed.emit("source"))
@@ -2851,6 +2950,8 @@ class AboutCard(_Themed, QFrame):
         #: `:662-667` 反馈版那颗 + 底下那句说明
         self.feedback = QPushButton(ABOUT_FEEDBACK_BTN)
         self.feedback.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.feedback.setProperty("_evo_hand_cursor", True)
         self.feedback.setCursor(Qt.CursorShape.PointingHandCursor)
         self.feedback.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.feedback.clicked.connect(lambda _c=False: self.pressed.emit("feedback"))
@@ -2867,6 +2968,8 @@ class AboutCard(_Themed, QFrame):
         #: `:673` 那颗「发送日志」
         self.logs = QPushButton(ABOUT_LOGS_BTN)
         self.logs.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.logs.setProperty("_evo_hand_cursor", True)
         self.logs.setCursor(Qt.CursorShape.PointingHandCursor)
         self.logs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.logs.clicked.connect(lambda _c=False: self.pressed.emit("logs"))
@@ -2874,6 +2977,8 @@ class AboutCard(_Themed, QFrame):
         #: `:677` 那颗「导出日志文件」（`:677` 那个 `aria-describedby="export-logs-desc export-logs-status"`）
         self.logs_save = QPushButton(ABOUT_LOGS_SAVE_BTN)
         self.logs_save.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.logs_save.setProperty("_evo_hand_cursor", True)
         self.logs_save.setCursor(Qt.CursorShape.PointingHandCursor)
         self.logs_save.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.logs_save.setAccessibleDescription(EXPORT_LOGS_DESC)
@@ -2890,9 +2995,15 @@ class AboutCard(_Themed, QFrame):
         #: `:676-681` 那颗「支持我」（`:808/818/828` 那三连）
         self.support = QPushButton(ABOUT_SUPPORT_BTN)
         self.support.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.support.setProperty("_evo_hand_cursor", True)
         self.support.setCursor(Qt.CursorShape.PointingHandCursor)
         self.support.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.support.clicked.connect(lambda _c=False: self.pressed.emit("support"))
+        #: ⚠ 第 279 轮：`settings.html:715` support-open `aria-haspopup="dialog"`——
+        #: 网页读屏念「弹出菜单」。壳里 support 是普通 QPushButton，补
+        #: accessibleDescription 报弹出态
+        self.support.setAccessibleDescription("弹出支持对话框")
         box.addWidget(self.support, 0, Qt.AlignmentFlag.AlignLeft)
         box.addStretch(1)
         self.apply_theme()
@@ -2975,6 +3086,10 @@ class SupportDialog(_Themed, QDialog):
         box.setSpacing(8)
         self.title = QLabel("支持我")
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 254 轮：`settings.html:838/:848` 那个 `<h2 tabindex="-1">` autofocus
+        #: ——网页 dialog 打开焦点落标题。壳里 SupportDialog 默认 focus 第一颗
+        #: 按钮——补 title 可聚焦
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.desc = QLabel(self.STEPS[0])
         self.desc.setObjectName("evoDialogDesc")
@@ -2989,12 +3104,16 @@ class SupportDialog(_Themed, QDialog):
         row.addStretch(1)
         self.close_btn = QPushButton("关闭")
         self.close_btn.setObjectName("evoDialogClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.close_btn.clicked.connect(self.close)
         row.addWidget(self.close_btn)
         self.next_btn = QPushButton(self.NEXT[0])
         self.next_btn.setObjectName("evoDialogNext")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.next_btn.setProperty("_evo_hand_cursor", True)
         self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.next_btn.clicked.connect(self.advance)
@@ -3083,6 +3202,8 @@ class CreditsCard(_Themed, QFrame):
         self.more_btn = QToolButton()
         self.more_btn.setObjectName("evoCreditMore")
         self.more_btn.setCheckable(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.more_btn.setProperty("_evo_hand_cursor", True)
         self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.more_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.more_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -3246,6 +3367,7 @@ class CreditsCard(_Themed, QFrame):
         box.addWidget(row.go)
         row.name.setText(f"{partner.get('name') or ''} · {partner.get('author') or ''}")
         row.name.setToolTip(f"{partner.get('name') or ''} · {partner.get('author') or ''}")
+        row.setProperty("_evo_hand_cursor", True)
         row.setCursor(Qt.CursorShape.PointingHandCursor)
         row.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         row.setAccessibleName(f"{partner.get('name') or ''} · {partner.get('author') or ''}")
@@ -3343,6 +3465,7 @@ class SettingsPage(_Themed, QWidget):
             #: `evoNav`，QSS 那一支要写 `:hover` 就分不开（lead 第 128 轮③：药丸 hover 走 QSS）
             button.setObjectName("evoNav" + str(key).capitalize())
             button.setProperty("navKey", key)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _c=False, name=key: self.select(name))
             #: ⚠ 第 128 轮：宽档就是「一列、每行一颗」（`nav_box.addWidget(button, index, 0)`）。

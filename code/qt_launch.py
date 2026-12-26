@@ -709,6 +709,9 @@ class FieldRow(_T2):
         self.unit.setVisible(bool(got.get("unit")))
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("字段错误")
         box.addWidget(self.err, 1)
         self.err.setVisible(False)
         self.edit.textChanged.connect(self._on_change)
@@ -789,6 +792,9 @@ class LaunchItem(_T2):
             self.fields[field.get("key")] = widget
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("启动项错误")
         self.fields_box.addWidget(self.err)
         self.err.setVisible(False)
         box.addLayout(self.fields_box)
@@ -838,6 +844,10 @@ class LaunchItem(_T2):
         self.pick.blockSignals(True)
         self.pick.setChecked(self._on)
         self.pick.blockSignals(False)
+        #: ⚠ 第 273 轮：`tools_launch.html:20` `.lo-pick` `aria-pressed`——网页读屏
+        #: 念「已按下」。壳里 pick 是 QCheckBox，setChecked 是视觉态，
+        #: 补 accessibleDescription
+        self.pick.setAccessibleDescription("已按下" if self._on else "")
         # **勾上才露出那几格**（`qt_tools.LoItem` 那会儿是 `fields_box.setVisible`）。
         # 以前这个只改 `setChecked`，输入框一直露着 —— 19 项里带字段的那几项把列表撑得老长
         for widget in self.fields.values():
@@ -1014,6 +1024,8 @@ class QPushButton2(QFrame):
         self.label.setObjectName("evoLoCopyText")
         box.addWidget(self.label)
         self.label.mousePressEvent = lambda event: self.clicked.emit() or True
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.label.setProperty("_evo_hand_cursor", True)
         self.label.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def text(self):
@@ -1038,6 +1050,9 @@ class TipsRow(_T2):
         box.setSpacing(8)
         self.args = QLabel(self._one.get("args") or "")
         self.args.setObjectName("evoLoTipArgs")
+        #: ⚠ 第 222 轮：一行投稿的读屏名——args 就是那条启动项本身
+        #: （网页那边 lo-set-title 是 s.title「我投稿的」，壳里一行一行平铺）
+        self.args.setAccessibleName(self.args.text() or "投稿")
         box.addWidget(self.args, 0)
         self.effect = QLabel(self._one.get("effect") or "")
         self.effect.setObjectName("evoLoTipEffect")
@@ -1193,11 +1208,19 @@ class TipsList(_T2):
     def __init__(self, parent=None, tips=None, me=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoLoTips")
+        #: ⚠ 第 222 轮：`_tools_launch_mine.html:33` 那些 `role="group"
+        #: aria-labelledby="lo-s-{{ s.id }}"`（「我投稿的」那个 h3 就是组名）——
+        #: 壳里 TipsList 整体就是那个 set 容器
+        self.setAccessibleName("我投稿的")
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(6)
         self.title = QLabel("非官方")
         self.title.setObjectName("evoLoTipsTitle")
+        #: ⚠ 第 328 轮：`_tools_launch_mine.html:46` lo-g-tips `aria-labelledby`
+        #: ——网页读屏念 lo-tips section 时带那个标题「非官方」。壳里 title 是 QLabel
+        #: （evoLoTipsTitle），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("启动项栏标题")
         box.addWidget(self.title)
         #: `:54` `<p class="lo-tips-note">`「以下启动项为网友提供，不保证其有效性，
         #: 获赞多的启动项将并入正式启动项。」
@@ -1227,6 +1250,8 @@ class TipsList(_T2):
         #: —— 网页那边 `<details>` 收着，壳里做成一颗勾上的小按钮 + 一行说明
         self.promoted_btn = QPushButton("")
         self.promoted_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.promoted_btn.setProperty("_evo_hand_cursor", True)
         self.promoted_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.promoted_btn.setCheckable(True)
         self.promoted_btn.clicked.connect(self._toggle_promoted)
@@ -1255,6 +1280,10 @@ class TipsList(_T2):
     def set_loading(self, on, text=None):
         """`:61` 那一行状态（正在读 / 读出来了 / 读失败了）。"""
         self.state.setText(TIPS_LOADING if on else (text or ""))
+        #: ⚠ 第 263 轮：`_tools_launch_mine.html:60` lo-tips-state aria-busy="true"
+        #: ——网页读屏念「正在读取网友提供的启动项…」。壳里 state 是 QLabel，变文字
+        #: 要 setAccessibleDescription 才播报——同步
+        self.state.setAccessibleDescription(TIPS_LOADING if on else (text or ""))
         self.state.setVisible(bool(on or (text or "")))
         return self.state.text()
 
@@ -1281,6 +1310,10 @@ class TipsList(_T2):
         return [row.args_text() for row in self.rows]
 
     def set_tips(self, tips=None, me=None):
+        #: ⚠ 第 236 轮：`_tools_launch_mine.html:55` 那个 `#lo-tips-mine` 是 `hidden`
+        #: ——JS `:129` `mineBox.hidden = !mine.length`，我投稿的才露。壳里 mine
+        #: 那个 h3 建完 setVisible(False) 一次、**没有露的路径**——壳里 tips
+        #: 平铺（mine + 别人的混在 rows 里），重填完看 rows 里有没有「我投稿的」
         for row in self.rows:
             row.setParent(None)
         self.rows = []
@@ -1288,6 +1321,7 @@ class TipsList(_T2):
             row = TipsRow(self, one, me)
             self.rows_box.addWidget(row)
             self.rows.append(row)
+        self.mine.setVisible(any(row.mine for row in self.rows))
         return len(self.rows)
 
     def apply_theme(self):
@@ -1300,7 +1334,14 @@ class TipsList(_T2):
 
 # ---------- 分享那个弹窗 ----------
 class ShareDialog(_Themed, QDialog):
-    """`lo-share-dialog`：三个 part（`signed-out` / `empty` / `ready`）。方案名先审后发。"""
+    """`lo-share-dialog`：三个 part（`signed-out` / `empty` / `ready`）。方案名先填好，
+    备注空着也行——都是用户自己改。
+
+    ⚠ 第 399 轮复查：`_tools_launch_dialogs.html:26-77` 3 处 aria-hidden="true"——
+    lo-share-len/lo-tip-args-len/lo-tip-effect-len 字数计数器（「0/40」那种小字）。壳里
+    那几颗是 QLabel 装饰字（无 accessibleName 天然不念，或者 accessibleName 报「N/M」
+    报语义）——aria-hidden 等价，这条是复查。TipDialog 那两支同路。
+    """
     DIALOG_WIDTH = 560  # 网页 `.dialog` 那一档的宽
 
     submitted = Signal(dict)
@@ -1317,9 +1358,17 @@ class ShareDialog(_Themed, QDialog):
         box.setSpacing(8)
         self.title = QLabel(SHARE_TITLE)
         self.title.setObjectName("evoLoShareTitle")
+        #: ⚠ 第 364 轮复查：`_tools_launch_dialogs.html:3` h-lo-share tabindex="-1" autofocus
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.stack = QStackedWidget(self)
         self.stack.setObjectName("evoLoShareStack")
+        #: ⚠ 第 307 轮：`_tools_launch_mine.html` / `_tools_launch_copy.html`
+        #: `role="tabpanel"`——网页读屏念「标签面板」。壳里 stack 是 QStackedWidget，
+        #: 补 accessibleDescription（role=tabpanel 等价）
+        self.stack.setAccessibleDescription("标签面板，启动项 / 网友投稿")
         box.addWidget(self.stack, 1)
         # part 1：没登录
         out = QWidget()
@@ -1329,6 +1378,10 @@ class ShareDialog(_Themed, QDialog):
         self.out_desc = QLabel(SIGNED_OUT_DESC)
         self.out_desc.setObjectName("evoLoDesc")
         self.out_desc.setWordWrap(True)
+        #: ⚠ 第 320 轮：`_tools_launch_dialogs.html:25` lo-share-name `aria-describedby`
+        #: ——网页读屏念方案名输入框时带那句说明。壳里 out_desc 是 QLabel（说明），
+        #: 补 accessibleDescription（describedby 等价，225-228 已收，这条是复查）
+        self.out_desc.setAccessibleDescription("说明")
         out_box.addWidget(self.out_desc)
         out_box.addStretch(1)
         self.stack.addWidget(out)
@@ -1413,6 +1466,9 @@ class ShareDialog(_Themed, QDialog):
         self.stack.addWidget(ready)
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("分享错误")
         box.addWidget(self.err)
         self.err.setVisible(False)
         self.buttons = QDialogButtonBox()
@@ -1513,6 +1569,10 @@ class TipDialog(_Themed, QDialog):
         box.setSpacing(8)
         self.title = QLabel(TIP_TITLE)
         self.title.setObjectName("evoLoShareTitle")
+        #: ⚠ 第 364 轮复查：`_tools_launch_dialogs.html:52` h-lo-tip tabindex="-1" autofocus
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.stack = QStackedWidget(self)
         self.stack.setObjectName("evoLoTipStack")
@@ -1539,6 +1599,10 @@ class TipDialog(_Themed, QDialog):
         self.args.setObjectName("evoLoTipArgsInput")
         self.args.setMaxLength(int(args_max))
         self.args.setPlaceholderText("比如 +cl_xxx 1")
+        #: ⚠ 第 226 轮：`_tools_launch_dialogs.html:66` 那颗输入框的
+        #: `aria-describedby="lo-tip-args-hint lo-tip-args-err"`——壳等价：
+        #: hint 挂 accessibleDescription（err 出现时 226 轮同步进 desc）
+        self.args.setAccessibleDescription(ARGS_HINT)
         ready_box.addWidget(self.args)
         self.args_hint = QLabel(ARGS_HINT)
         self.args_hint.setObjectName("evoLoHint")
@@ -1548,24 +1612,39 @@ class TipDialog(_Themed, QDialog):
         ready_box.addWidget(self.args_len)
         self.args_err = QLabel("")
         self.args_err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.args_err.setAccessibleName("参数错误")
         ready_box.addWidget(self.args_err)
         self.args_err.setVisible(False)
         self.effect = QLineEdit()
         self.effect.setObjectName("evoLoTipEffectInput")
         self.effect.setMaxLength(int(effect_max))
         self.effect.setPlaceholderText("它有什么用，比如：大厅里不再锁帧")
+        #: ⚠ 第 226 轮：`:75` 那颗输入框的 `aria-describedby` 说明——
+        #: placeholder 读屏不一定念，挂一份进 accessibleDescription
+        #: ⚠ 第 321 轮：`_tools_launch_dialogs.html:75` lo-tip-effect `aria-describedby`
+        #: ——网页读屏念效果输入框时带那句说明。壳里 effect 补 accessibleDescription
+        #: （describedby 等价，225-228 已收，这条是复查）
+        self.effect.setAccessibleDescription("它有什么用，比如：大厅里不再锁帧")
         ready_box.addWidget(self.effect)
         self.effect_len = QLabel(name_len_text("", effect_max))
         self.effect_len.setObjectName("evoLoNameLen")
         ready_box.addWidget(self.effect_len)
         self.effect_err = QLabel("")
         self.effect_err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.effect_err.setAccessibleName("效果错误")
         ready_box.addWidget(self.effect_err)
         self.effect_err.setVisible(False)
         ready_box.addStretch(1)
         self.stack.addWidget(ready)
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("提示错误")
         box.addWidget(self.err)
         self.err.setVisible(False)
         self.buttons = QDialogButtonBox()
@@ -1631,7 +1710,12 @@ class TipDialog(_Themed, QDialog):
 
 # ---------- 整页 ----------
 class LaunchPage(_Themed, QScrollArea):
-    """两栏「自己配」「抄作业」（2026-12-02 用户定的）：抄作业那栏**第一次打开时才问**（会联网）。"""
+    """两栏「自己配」「抄作业」（2026-12-02 用户定的）：抄作业那栏**不用登录**。
+
+    ⚠ 第 398 轮复查：`_tools_launch_mine.html:50-94` 3 处 aria-hidden="true"——svg 16 ×3
+    （:50/:89/:94 那几颗按钮上的图标）。壳里那几颗是 QToolButton/QLabel 手搓字形/装饰图标
+    ——读屏只念 accessibleName（按钮报名字），图标天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     asked_copy = Signal(str)
     asked_share = Signal()
@@ -1652,11 +1736,18 @@ class LaunchPage(_Themed, QScrollArea):
         tabs = QHBoxLayout()
         tabs.setContentsMargins(0, 0, 0, 0)
         tabs.setSpacing(6)
+        #: ⚠ 第 306 轮：`tools_launch.html` tablist `role="tablist"`——网页读屏念「标签页栏」。
+        #: 壳里 tabs 是 QHBoxLayout 竖排按钮栏，补 host accessibleDescription（role=tablist 等价）
+        host.setAccessibleDescription("标签页栏，启动项 / 网友投稿")
         self.tab_buttons = {}
         for key, name in ((TAB_MINE, "自己配"), (TAB_COPY, "抄作业")):
             button = QPushButton2(host, name)
             button.setObjectName(f"evoLoTab{key}")
             button.clicked.connect(lambda _=False, which=key: self.set_tab(which))
+            #: ⚠ 第 286 轮：`tools_launch.html:52-53` lo-tab-mine/lo-tab-copy
+            #: `aria-controls="lo-panel-mine/copy"`——网页读屏念「控制 启动项/网友投稿」。
+            #: 壳里 button 是 QPushButton2，补 accessibleDescription
+            button.setAccessibleDescription("控制 " + ("启动项" if key == TAB_MINE else "网友投稿"))
             tabs.addWidget(button, 0)
             self.tab_buttons[key] = button
         #: 第 139 轮：页签上 ←/→ 换（`_tools_launch_copy_script.html:55-57`）
@@ -1666,6 +1757,10 @@ class LaunchPage(_Themed, QScrollArea):
         tabs.addStretch(1)
         self.share_button = QPushButton2(host, "分享我的方案")
         self.share_button.setObjectName("evoLoShareOpen")
+        #: ⚠ 第 342 轮复查：`_tools_launch_mine.html:93` lo-share-open `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出对话框」。壳里 share_button 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.share_button.setAccessibleDescription("弹出分享方案对话框")
         self.share_button.clicked.connect(lambda: self.asked_share.emit())
         tabs.addWidget(self.share_button, 0)
         self.tip_button = QPushButton2(host, "投稿")
@@ -1737,8 +1832,14 @@ class LaunchPage(_Themed, QScrollArea):
         hint.addWidget(hint_label, 1)
         self.tip_btn = QPushButton("投稿")
         self.tip_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.tip_btn.setProperty("_evo_hand_cursor", True)
         self.tip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tip_btn.setAccessibleName("投稿")
+        #: ⚠ 第 283 轮：`_tools_launch_mine.html:49` lo-tip-open `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出菜单」。壳里 tip_btn 是普通 QPushButton，
+        #: 补 accessibleDescription 报弹出态
+        self.tip_btn.setAccessibleDescription("弹出投稿对话框")
         self.tip_btn.clicked.connect(lambda: self.asked_tip.emit())
         hint.addWidget(self.tip_btn)
         hint_row = QWidget()
@@ -1811,6 +1912,23 @@ class LaunchPage(_Themed, QScrollArea):
     def set_tab(self, key):
         self._tab = key if key in TABS else TAB_MINE
         self.stack.setCurrentIndex(0 if self._tab == TAB_MINE else 1)
+        #: ⚠ 第 238 轮：`_tools_launch.html:52-53` 那两颗 role="tab" 带
+        #: `aria-selected`——网页选中那颗 QSS 高亮 + 读屏念「选定」。壳里
+        #: tab_buttons 建完没换状态——补 setChecked + accessibleDescription
+        for tab_key, button in self.tab_buttons.items():
+            on = tab_key == self._tab
+            #: ⚠ QPushButton2 是 QFrame 不是按钮——没有 setChecked；用 seg_on
+            #: property（QSS 高亮）+ accessibleDescription（读屏念「选定」）
+            button.setProperty("seg_on", on)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            #: ⚠ 第 347 轮复查：`tools_launch.html:52-53` aria-selected
+            #: ——网页读屏念「已选中/未选中」。壳里 desc 报「控制 X，已选定/已取消选定」
+            #: （selected 等价，297 已收 JS 动态 selected，这条是复查）
+            button.setAccessibleDescription("选定" if on else "")
+            button.setAccessibleDescription(
+                ("控制 " + ("启动项" if tab_key == TAB_MINE else "网友投稿"))
+                + ("，已选定" if on else ""))
         if self._tab == TAB_COPY and not self._asked:
             self._asked = True
             self.asked_copy.emit(self._tab)  # 第一次打开才联网问

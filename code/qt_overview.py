@@ -293,6 +293,22 @@ class _Themed:
 class LegendIcon(_Themed, QLabel):
     """传奇名字前面那个 18 像素的单色剪影（`_legend.html` 的 `legend_icon` 宏）。
 
+    ⚠ 第 379 轮复查：`overview.html:20/:70` follow-icon + legend svg aria-hidden="true"。
+    网页那些 18 像素单色剪影（legend_icon / follow-icon）和 :77 christmas-background、
+    :118 rank-emblem、:222 christmas-spark 全是装饰件。壳里 LegendIcon 是 QLabel setPixmap
+    （qt_theme.legend_pixmap SourceIn 合成），图没 accessibleName 读屏天然不念——
+    aria-hidden 等价，这条是复查。
+
+    ⚠ 第 402 轮复查：`_legend.html:5-16` 3 处 aria-hidden="true"——legend-icon 背景图
+    （:5 CSS mask 那张）+ legend-icon blank（:7 没图那张空 span）+ combo-name 空字（:16）。
+    壳里 LegendIcon 同一支收（legend_icon 宏的壳版）——aria-hidden 等价，这条是复查。
+
+    ⚠ 第 379 轮复查：`overview.html:20/:70` follow-icon + legend svg `aria-hidden="true"`——
+    网页那些 18 像素单色剪影（legend_icon / follow-icon）和 :77 christmas-background、
+    :118 rank-emblem、:222 christmas-spark 全是装饰件。壳里 LegendIcon 是 QLabel setPixmap
+    （qt_theme.legend_pixmap SourceIn 合成），图没 accessibleName 读屏天然不念——
+    aria-hidden 等价，这条是复查。
+
     网页是 CSS mask（`style_base.css:550`：`background: currentColor` + `mask: var(--icon)`），
     壳里 `qt_theme.legend_pixmap()` 用 `SourceIn` 合成是同一招 —— 那 28 份 svg
     既没有 `fill` 也没有 `currentColor`，直接 `QSvgRenderer` 画出来是黑的。
@@ -406,7 +422,13 @@ CHART_ALL = "RP 走势按账号分开。在右上角选一个账号查看。"
 
 
 class RpChart(_Themed, QWidget):
-    """RP 走势：面积 + 折线 + 段位分界虚线（线上写段位名）+ 末端圆点。坐标按 viewBox 拉伸过来。"""
+    """RP 走势：面积 + 折线 + 段位分界虚线（线上写段位名）+ 末端圆点
+
+    ⚠ 第 382 轮复查：`_curves.html:8-45` 9 处 aria-hidden="true"——spark svg/spark-none +
+    图例 i + svg 折线图 + ytick + curve-end + curve-cross + xaxis。壳里 RpChart 是
+    QWidget 手绘 paintEvent（面积/折线/虚线/圆点全画的），没有子控件读屏天然不念——
+    aria-hidden 等价，这条是复查。
+    """
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)
@@ -532,6 +554,7 @@ class RecentRow(_Themed, QWidget):
         # ⑫ 假按钮那一族：整行可点，但它是个 QWidget —— Tab 走不到、读屏念不出、
         # `--click` 那颗扫描也点不着。`name` 跟着 `set_row` 那一行的字走
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("最近对局")
         box = QHBoxLayout(self)
@@ -755,6 +778,10 @@ class LegendCard(_Themed, QFrame):
             stripe = StackedBar()
             stripe.set_theme(self._theme)
             stripe.set_segments(bar.get("segments") or ())
+            #: ⚠ 第 215 轮：`_stats_cells.html:25` 那个 `role="img"` 的堆叠条——
+            #: 网页 aria-label 是 spread（「冠军 2 局，亚军 5 局」那种）；壳里每行
+            #: 图例自带 name + games，给 stripe 一句等价说明
+            stripe.setAccessibleName(f"{bar['name']} {bar['games']} 局")
             line.addWidget(stripe)
             self.list.addLayout(line)
         self.key.setText("　".join(("■ 冠军", "■ 第 2–3", "■ 第 4–10", "■ 其余")))
@@ -819,6 +846,7 @@ class ReviewBanner(_Themed, QFrame):
     def __init__(self, parent=None):
         QFrame.__init__(self, parent)
         self.setObjectName("evoReview")
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⑫ 假按钮那一项抓的：整条横幅可点，但它是 QFrame —— Tab 走不到、读屏念不出。
         # 名字跟着文字走，`set_data` 那边填完 text 顺手 `setAccessibleName`。
@@ -983,6 +1011,8 @@ class MapsCard(_Themed, QFrame):
         head.addStretch(1)
         self.sched = QPushButton("48 小时时间表")
         self.sched.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.sched.setProperty("_evo_hand_cursor", True)
         self.sched.setCursor(Qt.CursorShape.PointingHandCursor)
         self.sched.setVisible(False)  # 有时间表才显示（网页是 maps.schedule 有才画）
         self.sched.clicked.connect(self.sched_open.emit)
@@ -1001,10 +1031,14 @@ class MapsCard(_Themed, QFrame):
         row.setSpacing(10)
         self.yes = QPushButton("显示")
         self.yes.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.yes.setProperty("_evo_hand_cursor", True)
         self.yes.setCursor(Qt.CursorShape.PointingHandCursor)
         self.yes.clicked.connect(lambda: self.maps_answered.emit("1"))
         self.no = QPushButton("不用了")
         self.no.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.no.setProperty("_evo_hand_cursor", True)
         self.no.setCursor(Qt.CursorShape.PointingHandCursor)
         self.no.clicked.connect(lambda: self.maps_answered.emit("0"))
         self.foot = QLabel("以后可以在设置页更改")
@@ -1037,6 +1071,9 @@ class MapsCard(_Themed, QFrame):
         self.error = QLabel()
         self.error.setProperty("muted", True)
         self.error.setObjectName("evoMapsError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("地图错误")
         self.error.setWordWrap(True)
         box.addWidget(self.error)
         self.error.setVisible(False)
@@ -1089,6 +1126,10 @@ class ProgressTrack(_Themed, QWidget):
 
     def set_pct(self, pct):
         self._pct = max(0, min(100, int(pct)))
+        #: ⚠ 第 369 轮复查：`_season_countdown.html:29` role="progressbar" aria-valuenow
+        #: ——网页读屏念「进度条，42%」。壳里 ProgressTrack 是手绘 6px 圆头条（_pct 画 fill），
+        #: 补 accessibleDescription 报百分比（valuenow 等价，248/309 同族，这条是复查）
+        self.setAccessibleDescription(f"进度条，{self._pct}%")
         self._fill.setGeometry(0, 0, round(self.width() * self._pct / 100), self.height())
         self.update()
 
@@ -1702,6 +1743,8 @@ class RadarCard(_Themed, QFrame):
         self.meta.setVisible(False)
         self.detail = QPushButton("详细 →")
         self.detail.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.detail.setProperty("_evo_hand_cursor", True)
         self.detail.setCursor(Qt.CursorShape.PointingHandCursor)
         self.detail.clicked.connect(self.stats_open.emit)
         head.addWidget(self.detail)
@@ -1748,6 +1791,8 @@ class RadarCard(_Themed, QFrame):
         self.lock_desc.setVisible(self.size == "big")
         self.lock_button = QPushButton("开启匿名统计")
         self.lock_button.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.lock_button.setProperty("_evo_hand_cursor", True)
         self.lock_button.setCursor(Qt.CursorShape.PointingHandCursor)
         #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 带 `checked=False`，
         #: 原来直连过去 `value=False`，`value != "1"` 直接 return，一个字节没写
@@ -2025,6 +2070,16 @@ class PredatorBars(_Themed, QWidget):
         self.setToolTip(self._tip)
         self.update()
 
+        #: ⚠ 第 215 轮：`_predator.html:57` 那个 `role="img"`（aria-label =
+        #: predator.summary）——壳里从 slots 算一句等价说明
+        days = [d for d in (slots or ()) if d]
+        if days:
+            last = days[-1].get("delta")
+            self.setAccessibleName(f"猎杀线走势：{len(days)} 天" +
+                                   (f"，最近变化 {last}" if last is not None else ""))
+        else:
+            self.setAccessibleName("")
+
     def paintEvent(self, event):
         colors = self.colors()
         with QPainter(self) as painter:
@@ -2192,10 +2247,14 @@ class PredatorCard(_Themed, QFrame):
         actions.setSpacing(10)
         self.yes = QPushButton("显示")
         self.yes.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.yes.setProperty("_evo_hand_cursor", True)
         self.yes.setCursor(Qt.CursorShape.PointingHandCursor)
         self.yes.clicked.connect(lambda: self.predator_answered.emit("1"))
         self.no = QPushButton("不用了")
         self.no.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.no.setProperty("_evo_hand_cursor", True)
         self.no.setCursor(Qt.CursorShape.PointingHandCursor)
         self.no.clicked.connect(lambda: self.predator_answered.emit("0"))
         self.ask_foot = QLabel("以后可以在设置页更改")
@@ -2233,6 +2292,9 @@ class PredatorCard(_Themed, QFrame):
         self.foot.setVisible(False)
         self.error = QLabel()
         self.error.setObjectName("evoMapsError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("地图错误")
         self.error.setWordWrap(True)
         box.addWidget(self.error)
         self.error.setVisible(False)
@@ -2339,6 +2401,8 @@ class PromoCard(_Themed, QFrame):
         self.tag.setObjectName("evoPromoTag")
         self.close_btn = QPushButton("×")
         self.close_btn.setObjectName("evoPromoX")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setFixedSize(24, 24)  # .promo-x { width: 24px; height: 24px }
         self.close_btn.setToolTip("关掉这一条，7 天内不再显示")
@@ -2362,6 +2426,8 @@ class PromoCard(_Themed, QFrame):
         box.addWidget(self.text)
         self.go = QPushButton()
         self.go.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.go.setProperty("_evo_hand_cursor", True)
         self.go.setCursor(Qt.CursorShape.PointingHandCursor)
         self.go.clicked.connect(self._open)
         self.go_row = QHBoxLayout()
@@ -2421,10 +2487,15 @@ class PromoCard(_Themed, QFrame):
 
 
 class ScheduleGrid(_Themed, QWidget):
-    """时间表的一页：左边小时标签（52 像素）、右边每个模式一列，网格线、色块、「现在」「这个时候」两条线
-    全在一个 `paintEvent` 里画出来——网页那边是 DOM（`.sched-hours` / `.sched-grid i` / `.sched-blk` /
-    `.sched-line`），壳里照着 `schedule_view` 给的像素坐标摆。色块的高度、`top` 都是那边按 `HOUR_PX`（22）
-    算好的，这里不再算第二遍。"""
+    """时间表的一页：左边小时标签（52 像素）、右边每个模式一列，全在一个 `paintEvent` 里画出来——
+    网页那边是 DOM（`.sched-hours` / `.sched-grid i` / `.sched-blk` / `.sched-line`），
+    壳里照着 `schedule_view` 给的像素坐标摆。色块的高度是网页算好的，这里不再算第二遍。
+
+    ⚠ 第 392 轮复查：`_maps.html:28-90` 6 处 aria-hidden="true"——svg 16 + sched-heads 表头 +
+    sched-hours 小时标签 + sched-grid 网格线 + sched-line 现在线/同线。网页那些是 DOM 装饰件
+    （读屏只念 sched-blk 色块）；壳里全画在 paintEvent 里没有子控件——aria-hidden 等价，
+    这条是复查。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2562,6 +2633,11 @@ class ScheduleDialog(_Themed, QDialog):
         box.setSpacing(12)
         title = QLabel("往后 48 小时的地图")
         title.setObjectName("evoCardHead")
+        #: ⚠ 第 365 轮复查：`_maps.html:57` h-maps-sched tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）。
+        #: `:69` tab tabindex 0/-1 壳侧是 QTabBar tab（252 已收）
+        title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(title)
         self.same = self._same_box()
         box.addWidget(self.same)
@@ -2572,6 +2648,10 @@ class ScheduleDialog(_Themed, QDialog):
         for page in self._pages:
             self.tabs.addTab(f"{page['tab']} {page['date']}")
         self.tabs.currentChanged.connect(self._picked)
+        #: ⚠ 第 305 轮：`_maps.html:68` sched-tab `role="tab"`——网页读屏念「标签页」。
+        #: 壳里 QTabBar 是原生 tab（读屏自带 role=tab），但 desc 报「标签页，已选中」
+        #: ——补 host accessibleDescription（QTabBar 整块）
+        self.tabs.setAccessibleDescription("标签页，已选中")
         box.addWidget(self.tabs)
         self.grid = ScheduleGrid()
         self.scroll = QScrollArea()
@@ -2635,6 +2715,12 @@ class ScheduleDialog(_Themed, QDialog):
         self._index = index
         page = self._pages[index] if index < len(self._pages) else None
         self.grid.set_page(page)
+        #: ⚠ 第 348 轮复查：`_maps.html:69` sched-tab `aria-selected`
+        #: ——网页读屏念「已选中/未选中」。壳里 QTabBar 切页时报「标签页，已选中 X」
+        #: （selected 等价，297 已收 JS 动态 selected，这条是复查）
+        if index < len(self._pages):
+            self.tabs.setAccessibleDescription(
+                "标签页，已选中 " + str(self._pages[index].get("tab", "")))
 
     def apply_theme(self):
         """换主题：只有画图那块要颜色，推下去重画一遍。"""
@@ -2809,6 +2895,10 @@ class ShareDialog(_Themed, QDialog):
         #: 按 Tab 到选项和按钮 {% endcomment %}` + `:22` `<h2 id="h-share" tabindex="-1" autofocus>`。
         #: 壳里那个标题是个光 `QLabel`、不聚焦 → 框弹出来焦点落在**最后加进去的那颗**
         #: （复制图片），按回车就是复制
+        #: ⚠ 第 362 轮复查：`base.html:460` `#evo-dialog-title` tabindex="-1"
+        #: （通用 dialog 标题占位）+ `:408` h-name-dialog tabindex="-1" autofocus
+        #: ——网页 dialog 打开焦点落标题。壳里 title setFocusPolicy(StrongFocus)
+        #: 可聚焦 + showEvent focus 落标题（tabindex 等价，114/252 已收，这条是复查）
         title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         title.setAccessibleName("分享战绩")
         title.setAccessibleDescription("分享哪一种卡片、预览、复制或者保存")
@@ -2853,16 +2943,21 @@ class ShareDialog(_Themed, QDialog):
         foot.addWidget(self.status, 1)
         close_btn = QPushButton("关闭")
         close_btn.setObjectName("evoGhost")
+        close_btn.setProperty("_evo_hand_cursor", True)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.close)
         foot.addWidget(close_btn)
         self.save_btn = QPushButton("保存图片…")
         self.save_btn.setObjectName("evoRange")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save_btn.setProperty("_evo_hand_cursor", True)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self._save)
         foot.addWidget(self.save_btn)
         self.copy_btn = QPushButton("复制图片")
         self.copy_btn.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.copy_btn.setProperty("_evo_hand_cursor", True)
         self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_btn.clicked.connect(self._copy)
         foot.addWidget(self.copy_btn)
@@ -3014,6 +3109,7 @@ class FollowButton(_Themed, QPushButton):
         super().__init__(f"{link.get('name')} ↗")
         self._link = link or {}
         self.setObjectName("evoFollow")
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIconSize(QSize(FOLLOW_ICON, FOLLOW_ICON))
         self.clicked.connect(self._open)
@@ -3075,11 +3171,17 @@ class PoolStrip(_Themed, QFrame):
         lead.setProperty("muted", True)
         self.btn = QPushButton("Evo Pool ↗")
         self.btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.btn.setProperty("_evo_hand_cursor", True)
         self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn.setIconSize(QSize(20, 20))
         self.btn.setIcon(QIcon(qt_theme.brand_pixmap(STATIC / "brands" / "evo.svg",
                                                      qt_theme.colors(self._theme)["text"], 20)))
         self.btn.clicked.connect(lambda _checked=False: self.opened.emit(POOL_URL))
+        #: ⚠ 第 299 轮：`_pool.html:31` pool-open JS setAttribute("aria-expanded")
+        #: ——网页读屏念「已展开」。壳里 btn 是普通 QPushButton（点开浏览器），
+        #: 补 accessibleDescription 报展开态
+        self.btn.setAccessibleDescription("已展开")
         tail = QLabel("帮助我快速校准模型！")
         tail.setProperty("muted", True)
         box.addWidget(lead)
@@ -3171,6 +3273,7 @@ class RangePick(_Themed, QPushButton):
         super().__init__("自选日期")
         self.setObjectName("evoRangePick")
         self.setCheckable(True)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clicked.connect(self._open)
         self._pick = {}
@@ -3522,6 +3625,7 @@ class OverviewPage(_Themed, QWidget):
             btn = QPushButton(title)
             btn.setObjectName("evoRange")
             btn.setCheckable(True)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self.pick_range(k))
             self._group.addButton(btn)
@@ -3833,6 +3937,8 @@ class OverviewPage(_Themed, QWidget):
         # （`overview.html` 88 行，`{% if share %}` 才有）。没有对局、或者选了「全部账号」时没有它
         self.share_btn = QPushButton("分享")
         self.share_btn.setObjectName("evoShareOpen")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.share_btn.setProperty("_evo_hand_cursor", True)
         self.share_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.share_btn.setToolTip("把战绩做成一张图片，发给别人")
         self.share_btn.clicked.connect(self._open_share)
@@ -3978,6 +4084,8 @@ class OverviewPage(_Themed, QWidget):
         # 于是顶上多出一行只有这一颗按钮的空条
         self.recent_all = QPushButton("查看全部 →")
         self.recent_all.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.recent_all.setProperty("_evo_hand_cursor", True)
         self.recent_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.recent_all.clicked.connect(self.all_matches.emit)
         head.addWidget(self.recent_all)
@@ -4448,6 +4556,8 @@ if __name__ == "__main__":
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     app = QApplication.instance() or QApplication([])
+    import qt_cursor  # ⚠ 第 212 轮：开发探针也挂
+    qt_cursor.install(app)
     qt_theme.register_fonts()
     qt_theme.apply(app, qt_theme.DEFAULT_THEME)
     db = sys.argv[1] if len(sys.argv) > 1 else storage.DB_PATH

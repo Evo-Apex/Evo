@@ -115,7 +115,13 @@ def tool_icon(name, color, size=22):
 
 
 class ToolCard(_Themed, QFrame):
-    """一张工具卡（`.card.tool-card`）：图标 + 名字 + 说明 + 右边一个箭头。整张卡是按钮。"""
+    """一张工具卡（`.card.tool-card`）：图标 + 名字 + 说明 + 右边一个箭头。
+
+    ⚠ 第 404 轮复查：`tools.html:22-29` 2 处 aria-hidden="true"——tool-icon 工具图标（:22
+    那张 22 像素剪影）+ tool-go 箭头（:29 右边那个 svg）。壳里那批是 icon_label QLabel
+    setPixmap（tool_icon SourceIn 合成）+ 手搓箭头字形——图没 accessibleName 读屏天然
+    不念（aria-hidden 等价，这条是复查）。
+    """
 
     clicked = Signal(str)  # endpoint
 
@@ -153,6 +159,7 @@ class ToolCard(_Themed, QFrame):
         self.arrow.setObjectName("evoToolGo")
         self.arrow.setProperty("muted", True)
         box.addWidget(self.arrow)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # **整张卡是按钮，但它是个 QFrame** —— 光有 `mousePressEvent` 的话只有鼠标能按：
         # Tab 走不到（`focusPolicy` 默认 `NoFocus`）、读屏念不出（没 accessibleName）。
@@ -323,6 +330,8 @@ class HelpSection(_Themed, QFrame):
         self.link = QPushButton(link or "")
         self.link.setObjectName("evoTextLink")
         self.link.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.link.setProperty("_evo_hand_cursor", True)
         self.link.setCursor(Qt.CursorShape.PointingHandCursor)
         # 发的是**网址**不是按钮上那行字（`HELP_LINKS`）：以前 emit 的是 `link`，
         # 于是 `_open_url("EA App 帮助 ↗")` 把中文当地址交给 QDesktopServices
@@ -376,6 +385,7 @@ class ToolsHelpPage(_Themed, QWidget):
         back = QPushButton("← 工具")
         back.setObjectName("evoGhost")
         back.setFlat(True)
+        back.setProperty("_evo_hand_cursor", True)
         back.setCursor(Qt.CursorShape.PointingHandCursor)
         back.clicked.connect(lambda: self.tool_opened.emit("tools.page"))
         root.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
@@ -546,6 +556,7 @@ class ToolsLaunchPage(_Themed, QWidget):
         back = QPushButton("← 工具")
         back.setObjectName("evoGhost")
         back.setFlat(True)
+        back.setProperty("_evo_hand_cursor", True)
         back.setCursor(Qt.CursorShape.PointingHandCursor)
         back.clicked.connect(lambda: self.tool_opened.emit("tools.page"))
         root.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)

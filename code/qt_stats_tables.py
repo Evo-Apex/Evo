@@ -349,6 +349,7 @@ class FootLink(QLabel):
 
     def __init__(self, text="", parent=None):
         QLabel.__init__(self, text, parent)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         #: ⚠ 第 114 轮：`tools/qt_complete.py` 报「B 假按钮：FootLink（无焦点、无 accessibleName）」——
         #: 网页那一颗是 `<a class="peek-foot">`（`_peek.html` 那个 `peek_foot`），`<a href>` 天生

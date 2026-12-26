@@ -585,10 +585,31 @@ class Cut(QWidget):
         self._edge = "start"  # 键盘那一档：方向键挪哪一头（Shift 换到终点）
         self.setFixedHeight(28)
         #: ⚠ 第 189 轮：光标面——能拖的把手得是手型（同 _ZoomEvents :928 那族）
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⑫ 假按钮那一族：一段两个把手都是拖的，键盘一点办法没有
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(f"第 {self._index + 1} 段 · 左右方向键挪把手")
+        #: ⚠ 第 302 轮：`_recordings_watch_edit_render.html:237-240` handle.setAttribute
+        #: aria-valuemin/valuemax/valuenow/valuetext——网页读屏念「第 N 段起点 02:13」。
+        #: 壳里 Cut 是 QWidget 自绘把手（两个 handle），补 accessibleDescription 报值
+        #: （label 是 handle 那颗——起点 handle；valuetext 等价）
+        #: ⚠ 第 302 轮：起点 handle（`handleStart`）——补起点值
+        #: ⚠ 第 303 轮：终点 handle（`handleEnd`）——网页 `_recordings_watch_edit_render.html:242-244`
+        #: handleEnd.setAttribute aria-valuemax/valuenow/valuetext「第 N 段终点 …」。
+        #: 壳里 Cut 是 QWidget 自绘把手（一段两个 handle 画在一起），
+        #: 起点终点拼一起报（valuetext 等价）
+        #: ⚠ 第 302 轮：起点 handle（`handleStart`）——补起点值
+        #: ⚠ 第 303 轮：终点 handle（`handleEnd`）——网页 `_recordings_watch_edit_render.html:242-244`
+        #: handleEnd.setAttribute aria-valuemax/valuenow/valuetext「第 N 段终点 …」。
+        #: 壳里 Cut 是 QWidget 自绘把手（一段两个 handle 画在一起），
+        #: 起点终点拼一起报（valuetext 等价）
+        #: ⚠ 第 304 轮：补 valuemin/valuemax + label（网页 handle 各有 5 个 aria）
+        #: ——壳里把 min/max 拼进 desc：起点 0.00s 起点上限 max，终点下限 min 终点 dur
+        #: ⚠ 第 311 轮：`_recordings_watch_edit.html:49/:53` rec-handle `role="slider"`
+        #: ——网页读屏念「滑块，第 N 段起点 …s，终点 …s」。补「滑块，」前缀
+        self.setAccessibleDescription(f"滑块，第 {self._index + 1} 段起点 {self._piece[0]:.2f}s，"
+                                      f"终点 {self._piece[1]:.2f}s")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def index(self):
@@ -713,7 +734,18 @@ class KeyframeMarks(QWidget):
 
 
 class EditLane(_Themed, QFrame):
-    """剪辑轨（`.rec-lane`）：整条是整局的长度，上面摆 N 段，还有一根跟着画面走的播放头。"""
+    """剪辑轨（`.rec-lane`）：整条是整局的长度，上面摆 N 段，还有一根跟着画面走的播放头。
+
+    ⚠ 第 381 轮复查：`_recordings_watch_edit.html:16-55` 12 处 aria-hidden="true"——svg +
+    rec-edit-no 缩放数字 + rec-wf-canvas 波形 + rec-handle-grip/tip 手柄握把。壳里 EditLane
+    是 QFrame 手绘 paintEvent（波形/手柄/播放头全是画的），没有子控件读屏天然不念——
+    aria-hidden 等价，这条是复查。
+
+    ⚠ 第 396 轮复查：`_recordings_watch_edit_render.html:173-283` 4 处——svg :173（按钮图标）+
+    rec-cut-edge start/end（:268/:269 切割线两端）+ rec-edit-no（:283 缩放数字）。壳里
+    Cut 是 QWidget 自绘把手（两个 handle :302/:303 已收 valuetext）+ 缩放数字是 QLabel
+    装饰字——aria-hidden 等价，这条是复查。
+    """
 
     picked = Signal(int)  # 点了哪一段
     scrubbed = Signal(float)  # 播放头被拖到哪儿了（秒）
@@ -844,6 +876,11 @@ class EditLane(_Themed, QFrame):
 class _ZoomTrack(QWidget):
     """放大条那条轨道（`_recordings_watch_edit.html:44` `rec-zoom-wf` 那张 canvas）。
 
+    ⚠ 第 384 轮复查：`recordings_watch.html:96-112` 14 处 aria-hidden="true"——svg 图标 +
+    rec-mark-count 事件数 + rec-wf-canvas 波形 + rec-played 播放进度 + rec-gap 间隙 +
+    rec-head-line 播放头。壳里那条轨道是 _ZoomTrack QWidget 手绘 paintEvent（波形/播放头/
+    间隙全是画的），没有子控件读屏天然不念——aria-hidden 等价，这条是复查。
+
     第 138 轮：轨道底下垫一层音频峰值——网页 `paintTimelineTrack` 画的是选中那段
     `[lo..hi]` 的波形（`wf.data` 跟播放页那条轨道**同一份**，不另抽）。`segments`
     的内外分色和 `candidates` 热区两层不搬：壳里整段一种色（选中的就是当前段，
@@ -927,6 +964,7 @@ class _ZoomEvents(QWidget):
         self._colors = {}
         self._hover = -1
         self.setFixedHeight(10)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self.setAccessibleName(CL.EDIT_ZOOM_EV_ARIA + "（视野里的每个事件一颗点，点一下跳过去）")
@@ -1003,6 +1041,10 @@ class _ZoomEvents(QWidget):
             self.update()
         if index >= 0:
             self.setToolTip(CL.EDIT_ZOOM_EV_ARIA + " " + self.label_of(self._events[index]))
+            #: ⚠ 第 300 轮：`_recordings_watch_edit_render.html:225` dot.setAttribute("aria-label")
+            #: ——网页读屏念「定位到 02:13 击倒」。壳里 setToolTip 已同步，
+            #: 再补 accessibleDescription（aria-label 等价）
+            self.setAccessibleDescription(CL.EDIT_ZOOM_EV_ARIA + " " + self.label_of(self._events[index]))
         else:
             self.setToolTip("")
 
@@ -1066,6 +1108,14 @@ class ZoomBar(_Themed, QFrame):
         self.len = QLabel("")
         self.len.setObjectName("evoRecZoomLen")
         head.addWidget(self.len, 0)
+        #: ⚠ 第 214 轮：`:32` 那个 `#rec-zoom-wf-status`（role=status +
+        #: aria-live="polite"）——波形还在生成时显示「波形生成中…」，平时收着。
+        #: 网页 `render.html:81` `onWaveformStatus`：`st !== "loading"` 就 hidden。
+        self.wf_status = QLabel("波形生成中…")
+        self.wf_status.setObjectName("evoRecZoomWfStatus")
+        self.wf_status.setAccessibleName("波形状态")
+        self.wf_status.setVisible(False)
+        head.addWidget(self.wf_status, 0)
         head.addStretch(1)
         self.out = QLabel("−")
         self.out.setObjectName("evoRecZoomStep")
@@ -1145,6 +1195,9 @@ class ZoomBar(_Themed, QFrame):
     def set_waveform(self, got):
         """第 138 轮：轨道那层波形——跟播放页那条轨道**同一份**（网页 `wf.data`
         两边共用，`_recordings_watch_edit_render.html:63-75` 也是喂这一份）。"""
+        #: ⚠ 第 214 轮：`:32` 那条 status——loading 就亮，其余收（网页
+        #: `onWaveformStatus` 同一个口径）。
+        self.wf_status.setVisible((got or {}).get("status") == "loading")
         return self.track.set_waveform(got)
 
     def set_events(self, events=None):
@@ -1265,6 +1318,8 @@ class PieceRow(_Themed, QFrame):
         box.addWidget(self.no, 0)
         self.range = QLabel(span_text(piece))
         self.range.setObjectName("evoRecPieceRange")
+        #: ⚠ 第 206 轮：web `:284` 那颗 select 按钮的 aria-label（选中第 N 段，…，在微调条中编辑）
+        self.range.setAccessibleName(row_aria(index, count, piece)[0]["select"])
         box.addWidget(self.range, 0)
         self.len = QLabel(len_text(piece))
         self.len.setObjectName("evoRecPieceLen")
@@ -1282,6 +1337,9 @@ class PieceRow(_Themed, QFrame):
             widget = QLabel(text)
             widget.setObjectName("evoRecPieceAct")
             widget.setToolTip(row_aria(index, count, piece)[0][act])
+            #: ⚠ 第 206 轮：web `:287` iconButton 的 aria-label——QLabel 没有
+            #: 读屏名，显式挂上（跟 tooltip 同一句）
+            widget.setAccessibleName(row_aria(index, count, piece)[0][act])
             widget.setProperty("disabled", bool(disabled))
             widget.mousePressEvent = lambda event, which=act: self.asked.emit(which)
             box.addWidget(widget, 0)
@@ -1316,7 +1374,9 @@ class PieceRow(_Themed, QFrame):
             widget = self.acts.get(act)
             if widget is not None:
                 widget.setProperty("disabled", bool(disabled))
-                widget.setToolTip(row_aria(self._index, self._count, self._piece)[0][act])
+                tip = row_aria(self._index, self._count, self._piece)[0][act]
+                widget.setToolTip(tip)
+                widget.setAccessibleName(tip)   # ⚠ 第 206 轮：同上
         return self.range_text()
 
     def apply_theme(self):
@@ -1330,7 +1390,13 @@ class PieceRow(_Themed, QFrame):
 
 
 class EditPanel(_Themed, QFrame):
-    """整个「快速剪辑」面板（`_recordings_watch_edit.html` 93 行 + 那四片脚本的行为）。"""
+    """整个「快速剪辑」面板（`_recordings_watch_edit.html` 93 行 + 那四片脚本的行为）。
+
+    ⚠ 第 395 轮复查：`_recordings_watch_merge.html:69-77` 4 处 aria-hidden="true"——
+    rec-edit-no 缩放数字（:69）+ svg 14 ×3（:73/:75/:77 合并那几颗按钮上的图标）。
+    壳里那几颗是 IconBtn QToolButton setText(glyph) 手搓字形 + accessibleName（报语义），
+    缩放数字是 QLabel 装饰字（381 收 EditLane 同款）——aria-hidden 等价，这条是复查。
+    """
 
     asked_export = Signal(str)  # pieces 那个 JSON
     asked_seek = Signal(float)  # 放大条上点了事件点（第 154 轮）：跳到那一秒
@@ -1445,6 +1511,9 @@ class EditPanel(_Themed, QFrame):
         foot.addWidget(self.status, 1)
         self.error = QLabel("")
         self.error.setObjectName("evoRecError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("剪辑错误")
         foot.addWidget(self.error, 0)
         box.addLayout(foot)
         self.rows = []

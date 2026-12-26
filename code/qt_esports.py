@@ -527,6 +527,7 @@ class EventCard(_Themed, QFrame):
         foot.addStretch(1)
         button = QPushButton("看直播")
         button.setObjectName("evoPrimary")
+        button.setProperty("_evo_hand_cursor", True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(lambda: self.opened.emit(self.event_id))
         foot.addWidget(button)
@@ -542,6 +543,9 @@ class EventCard(_Themed, QFrame):
 
     def set_count(self, text):
         self.count.setText(text)
+        #: ⚠ 第 292 轮：`esports.html:137` es-count `role="status" aria-atomic="true"`
+        #: ——网页读屏整块念。壳里 QLabel 变文字，补 accessibleDescription 同步
+        self.count.setAccessibleDescription(text)
         return self
 
     def apply_theme(self):
@@ -599,6 +603,8 @@ class EventRow(_Themed, QFrame):
         self.note = QPushButton("") if watch else QLabel("")
         if watch:
             self.note.setObjectName("evoGhost")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.note.setProperty("_evo_hand_cursor", True)
             self.note.setCursor(Qt.CursorShape.PointingHandCursor)
             self.note.clicked.connect(lambda: self.opened.emit(self.event_id))
         else:
@@ -690,6 +696,8 @@ class StreamerCard(_Themed, QFrame):
             self.pick.setObjectName("evoEsStPick")
             self.pick.setCheckable(True)
             self.pick.setFixedSize(26, 26)
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.pick.setProperty("_evo_hand_cursor", True)
             self.pick.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pick.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.pick.setToolTip(PICK_TIP)
@@ -744,6 +752,8 @@ class StreamerCard(_Themed, QFrame):
         if self.star_btn is not None:
             self.star_btn.setObjectName("evoGhost")
             self.star_btn.setFixedWidth(30)
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.star_btn.setProperty("_evo_hand_cursor", True)
             self.star_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.star_btn.clicked.connect(lambda: self.starred.emit(self.streamer_id))
             box.addWidget(self.star_btn)
@@ -838,6 +848,9 @@ class StreamerCard(_Themed, QFrame):
         self.pick.setChecked(bool(on))
         self.pick.setToolTip(PICK_TIPPED if on else PICK_TIP)
         self.pick.setAccessibleName((PICK_ASKED if on else PICK_ASK).format(name=self._name or "?"))
+        #: ⚠ 第 271 轮：`esports.html:170` `.es-st-pick` `aria-pressed`——网页读屏
+        #: 念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+        self.pick.setAccessibleDescription("已按下" if on else "")
         return self
 
     def urls(self):
@@ -875,6 +888,13 @@ class StreamerCard(_Themed, QFrame):
         self.followed = bool(followed)
         if self.star_btn is not None:
             self.star_btn.setText("★" if self.followed else "☆")
+            #: ⚠ 第 295 轮：`_esports_follow.html:55` JS setAttribute("aria-pressed")
+            #: ——网页读屏念「已按下」。壳里 star_btn 是普通 QPushButton（文字切 ★/☆），
+            #: 补 accessibleDescription 报按下态
+            #: ⚠ 第 301 轮：`_esports_follow.html:56` JS setAttribute("aria-label")
+            #: ——网页读屏念「取消关注/关注」。壳里 star_btn 补 setAccessibleName 同步
+            self.star_btn.setAccessibleDescription("已按下" if self.followed else "")
+            self.star_btn.setAccessibleName("取消关注" if self.followed else "关注")
         return self
 
     def apply_theme(self):
@@ -921,11 +941,15 @@ class FollowNotifyDialog(QDialog):
         bar.addStretch(1)
         self.no = QPushButton(DIALOG_NO)
         self.no.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.no.setProperty("_evo_hand_cursor", True)
         self.no.setCursor(Qt.CursorShape.PointingHandCursor)
         self.no.clicked.connect(lambda: self.asked_notify.emit(False))
         bar.addWidget(self.no)
         self.yes = QPushButton(DIALOG_YES)
         self.yes.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.yes.setProperty("_evo_hand_cursor", True)
         self.yes.setCursor(Qt.CursorShape.PointingHandCursor)
         self.yes.clicked.connect(lambda: self.asked_notify.emit(True))
         bar.addWidget(self.yes)
@@ -971,6 +995,8 @@ class FollowSection(_Themed, QFrame):
         self.switch = QPushButton("已关闭")
         self.switch.setObjectName("evoGhost")
         self.switch.setCheckable(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.switch.setProperty("_evo_hand_cursor", True)
         self.switch.setCursor(Qt.CursorShape.PointingHandCursor)
         self.switch.toggled.connect(self._toggled)
         head.addWidget(self.switch)
@@ -1001,6 +1027,10 @@ class FollowSection(_Themed, QFrame):
         events_layout.setContentsMargins(0, 4, 0, 0)
         events_layout.setSpacing(6)
         self.events_title = QLabel(FAV_EVENTS_HEAD)
+        #: ⚠ 第 325 轮：`esports.html:107` h-es-fav-events `aria-labelledby`
+        #: ——网页读屏念 es-fav-events ul 时带那个标题。壳里 events_title 是 QLabel
+        #: （FAV_EVENTS_HEAD），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.events_title.setAccessibleDescription("赛事标题")
         self.events_title.setObjectName("evoEsSubTitle")
         events_layout.addWidget(self.events_title)
         self.events = QVBoxLayout()
@@ -1013,6 +1043,10 @@ class FollowSection(_Themed, QFrame):
 
     def _toggled(self, on):
         self.switch.setText("已开启" if on else "已关闭")
+        #: ⚠ 第 375 轮复查：`esports.html:95` es-fav-notify `role="switch" aria-checked`
+        #: ——网页读屏念「开关，已选中/未选中」。壳里 switch 是 checkable QPushButton，
+        #: 补 accessibleDescription 报开/关（checked 等价，246 同族，这条是复查）
+        self.switch.setAccessibleDescription("开关，已开启" if on else "开关，已关闭")
         self.notify_toggled.emit(on)
 
     def set_follow(self, follow, statuses=None):
@@ -1060,6 +1094,7 @@ class FollowSection(_Themed, QFrame):
         shown = len(self.cards) + len(data.get("idle") or [])
         self.hint.setVisible(bool(ids) and not shown)
         self.count.setText(follow_count({**data, "shown": shown}))
+        self.count.setAccessibleDescription(follow_count({**data, "shown": shown}))
         self._fill_events(data.get("events") or [])
         self.apply_theme()
         return self
@@ -1113,7 +1148,14 @@ class FollowSection(_Themed, QFrame):
 
 
 class EsportsPage(_Themed, QWidget):
-    """电竞页（模板 32–183 行那一整块）。"""
+    """电竞页（模板 32–183 行那一整块）。
+
+    ⚠ 第 385 轮复查：`esports.html:44-170` 11 处 aria-hidden="true"——es-skel-card 骨架卡
+    （加载中那两格）+ switch-track/knob 轨道旋钮（:97/:98 那颗 es-fav-notify）+ svg 图标 14
+    + es-live-dot 直播小圆点。壳里那批全是手绘 paintEvent/QLabel 文字/装饰 QFrame——
+    读屏只念 accessibleName（switch 报「开播时通知我」、live tag 报「进行中」），
+    装饰件天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     back = Signal()
     watch = Signal(str)  # event_id → 看直播页
@@ -1158,6 +1200,8 @@ class EsportsPage(_Themed, QWidget):
         #: 赛程读到了、重下一遍还是那些）。改成跟着 `loaded` / `stale` 露，见 `set_data`
         self.reload_btn = QPushButton("再试一次")
         self.reload_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.reload_btn.setProperty("_evo_hand_cursor", True)
         self.reload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reload_btn.clicked.connect(self.reload)
         self.reload_btn.setVisible(False)
@@ -1173,6 +1217,22 @@ class EsportsPage(_Themed, QWidget):
         self.stale_text.setWordWrap(True)
         self.stale_text.setVisible(False)
         box.addWidget(self.stale_text)
+        #: ⚠ 第 233 轮：`esports.html:81` 那个 `#es-fav-msg`（`role="status"` hidden）
+        #: ——网页 `F.onFail`（`:329-335`）setNotify 失败写红字 8 秒收；壳里 `_say`
+        self.msg = QFrame()
+        self.msg.setObjectName("evoEsMsg")
+        msg_box = QVBoxLayout(self.msg)
+        msg_box.setContentsMargins(16, 10, 16, 10)
+        self.msg_text = QLabel("")
+        self.msg_text.setObjectName("evoBannerText")
+        self.msg_text.setWordWrap(True)
+        msg_box.addWidget(self.msg_text)
+        self.msg.setVisible(False)
+        box.addWidget(self.msg)
+        self._msg_timer = QTimer(self)
+        self._msg_timer.setSingleShot(True)
+        self._msg_timer.setInterval(8000)
+        self._msg_timer.timeout.connect(lambda: self.msg.setVisible(False))
         # 左边一栏子页 + 右边三页一栏一栏切（`_esports_nav.html`：赛事和直播 / 训练赛积分 /
         # 每周总结）。用户 2026-12-01 要的「像设置那样，在侧边栏右侧再生成子项，而不是直接
         # 占据左侧侧边栏的空间」，网页那边和设置页分类栏共用 `.settings-nav`，
@@ -1195,6 +1255,7 @@ class EsportsPage(_Themed, QWidget):
             button = QPushButton(label)
             button.setObjectName("evoNav")
             button.setCheckable(True)  # 网页那边是 `aria-current="page"`（`_esports_nav.html:7-9`）
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _c=False, name=key: self.select(name))
             nav_box.addWidget(button)
@@ -1307,6 +1368,8 @@ class EsportsPage(_Themed, QWidget):
         self.st_refresh = QPushButton(ST_REFRESH)
         self.st_refresh.setObjectName("evoEsStRefresh")
         self.st_refresh.setProperty("text_btn", True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.st_refresh.setProperty("_evo_hand_cursor", True)
         self.st_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.st_refresh.setToolTip("再问一遍谁在播")
         self.st_refresh.setVisible(False)
@@ -1319,6 +1382,8 @@ class EsportsPage(_Themed, QWidget):
         self.st_only = QPushButton(ST_ONLY_LIVE)
         self.st_only.setObjectName("evoEsStTool")
         self.st_only.setCheckable(True)                      # `:160` 那个 `aria-pressed`
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.st_only.setProperty("_evo_hand_cursor", True)
         self.st_only.setCursor(Qt.CursorShape.PointingHandCursor)
         self.st_only.setToolTip("只留在播的主播")
         self.st_only.setVisible(False)
@@ -1326,6 +1391,8 @@ class EsportsPage(_Themed, QWidget):
         self.st_tools.addWidget(self.st_only)
         self.st_pin = QPushButton(ST_PIN_LIVE)
         self.st_pin.setObjectName("evoEsStTool")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.st_pin.setProperty("_evo_hand_cursor", True)
         self.st_pin.setCursor(Qt.CursorShape.PointingHandCursor)
         self.st_pin.setToolTip("在播的排前面")
         self.st_pin.setVisible(False)
@@ -1361,6 +1428,8 @@ class EsportsPage(_Themed, QWidget):
         self.st_more.setText("没开播的")
         self.st_more.setCheckable(True)
         self.st_more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.st_more.setProperty("_evo_hand_cursor", True)
         self.st_more.setCursor(Qt.CursorShape.PointingHandCursor)
         self.st_more.setToolTip("没开播、没查到的主播（点开看）")
         self.st_more.setVisible(False)
@@ -1384,6 +1453,8 @@ class EsportsPage(_Themed, QWidget):
         # ---------- 第 132 轮：多视角选择栏（`:185-189`，网页 sticky bottom，壳里跟在网格后面）----------
         self.pick_bar = QFrame()
         self.pick_bar.setObjectName("evoEsPickBar")
+        #: ⚠ 第 216 轮：`esports.html:185` 那个 `role="region" aria-label="多视角选择栏"`
+        self.pick_bar.setAccessibleName("多视角选择栏")
         pick_row = QHBoxLayout(self.pick_bar)
         pick_row.setContentsMargins(10, 8, 10, 8)
         pick_row.setSpacing(12)
@@ -1398,12 +1469,16 @@ class EsportsPage(_Themed, QWidget):
         pick_row.addStretch(1)
         self.pick_clear = QPushButton(PICK_CLEAR)
         self.pick_clear.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.pick_clear.setProperty("_evo_hand_cursor", True)
         self.pick_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pick_clear.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.pick_clear.clicked.connect(self._clear_picks)
         pick_row.addWidget(self.pick_clear, 0)
         self.pick_go = QPushButton(PICK_GO)
         self.pick_go.setObjectName("evoEsPickGo")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.pick_go.setProperty("_evo_hand_cursor", True)
         self.pick_go.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pick_go.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.pick_go.clicked.connect(lambda: self.watch_custom.emit(list(self._picked)))
@@ -1443,6 +1518,10 @@ class EsportsPage(_Themed, QWidget):
         self.stack.setCurrentIndex(nav_index(key))
         for name, button in self.nav_items.items():
             button.setChecked(name == key)
+            #: ⚠ 第 353 轮复查：`_esports_nav.html:7-9` live/scrims/weekly
+            #: `aria-current="page"`——网页读屏念「当前页」。壳里 nav button
+            #: 补 accessibleDescription（current 等价，这条是复查；选中态由 setChecked 切）
+            button.setAccessibleDescription("当前页" if name == key else "")
         if key in self._sub_loaded and not self._sub_loaded[key]:
             self._load_sub(key)
         return key
@@ -1498,6 +1577,9 @@ class EsportsPage(_Themed, QWidget):
                            else bool(live_only))
         if self.st_only.isChecked() != self._only_live:       # `toggled` 会再喊一次，挡掉
             self.st_only.setChecked(self._only_live)
+            #: ⚠ 第 272 轮：`esports.html:161` `aria-pressed`——网页读屏念「已按下」。
+            #: 壳里 setChecked 是视觉态，补 accessibleDescription
+            self.st_only.setAccessibleDescription("已按下" if self._only_live else "")
         total = 0
         for card in self.streamer_cards.values():
             is_live = bool(getattr(card, "live", False))
@@ -1537,6 +1619,10 @@ class EsportsPage(_Themed, QWidget):
         `loaded`：没到手就念一句，到手了收回去。
         """
         self.live_status.setText(LOADING_TEXT if on else "")
+        #: ⚠ 第 264 轮：`esports.html:39` es-boot-skel `aria-busy="true" aria-label="正在加载赛程"`
+        #: ——网页读屏念「正在加载赛程」。壳里 live_status 是 QLabel，变文字要
+        #: setAccessibleDescription 才播报——同步
+        self.live_status.setAccessibleDescription(LOADING_TEXT if on else "")
         self.live_status.setVisible(bool(on))
         return self.live_status
 
@@ -1782,6 +1868,9 @@ class EsportsPage(_Themed, QWidget):
         # 还没问过谁在播就是「正在看谁在播…」；问过了才写「在播 N / M 位」或「没查到」
         total = len(self._data.get("streamers") or [])
         self.st_count.setText(ASKING if not self._statuses else live_summary(self._statuses, total))
+        #: ⚠ 第 294 轮：`esports.html:158` es-st-count `role="status" aria-atomic="true"`
+        #: ——网页读屏整块念「正在播 N 个」。壳里 QLabel 变文字，补 accessibleDescription 同步
+        self.st_count.setAccessibleDescription(ASKING if not self._statuses else live_summary(self._statuses, total))
         self.apply_theme()
         if not self._statuses and not getattr(self, "_live_pending", False):
             self._ask_live()  # 名单画完了才去问谁在播（网页那边也是先画再问）
@@ -1830,11 +1919,29 @@ class EsportsPage(_Themed, QWidget):
             self._ask_follow_notify(card.name.text() if card is not None else "")
         return streamer_id
 
+    def _say(self, text):
+        """`esports.html:81` `#es-fav-msg` 的壳等价：顶部一条 role=status 横幅，8 秒收。
+
+        ⚠ 第 233 轮：网页 `F.onFail`（`:329-335`）写红字；壳里 setNotify 失败喊这句。"""
+        if not text:
+            self.msg.setVisible(False)
+            return
+        self.msg_text.setText(text)
+        self.msg.setVisible(True)
+        self._msg_timer.start()
+
     def _toggle_notify(self, on):
         """右上角那颗开关（模板 `:66-68` + `:242` `F.setNotify`）：`follows.set_notify()` 写下去。"""
         import follows
 
-        follows.set_notify(on)
+        #: ⚠ 第 233 轮：`esports.html:81` 那个 `#es-fav-msg`（`role="status"` hidden）
+        #: ——网页 `F.onFail`（`:329-335`）setNotify 失败写红字 8 秒收；壳里原来
+        #: set_notify 炸了静默
+        try:
+            follows.set_notify(on)
+        except Exception:  # noqa: BLE001
+            self._say("没能" + ("开启" if on else "关闭") + "开播通知，请重试。")
+            return
         follow = follow_of(self._payload, self._now)
         self._data["follow"] = follow
         self.follow.set_follow(follow, self._statuses)

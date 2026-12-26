@@ -1318,9 +1318,18 @@ class ChecksBox(QWidget):
 
     toggled = Signal(str, object)
 
-    def __init__(self, parent=None, key="", rows=None):
+    def __init__(self, parent=None, key="", rows=None, name="", desc=""):
         QWidget.__init__(self, parent)
         self.key = key
+        #: ⚠ 第 219 轮：`_settings_recording.html:117/:145/:203/:336` 那四个
+        #: `role="group"`——网页 aria-labelledby 指的小标题就是组名；壳里
+        #: 三处 ChecksBox 和 keep 那组各挂一份（keep 那组外面已有 box 名字）
+        if name:
+            self.setAccessibleName(name)
+        #: ⚠ 第 227 轮：`:117/:145/:197` 那三组的 `aria-describedby`
+        #: （rec-modes-desc / rec-hl-lang / rec-keep-desc）——组描述
+        if desc:
+            self.setAccessibleDescription(desc)
         box = QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
@@ -1357,13 +1366,25 @@ class ChecksBox(QWidget):
 
 
 class RecSection(SettingsSection):
-    """录像那一栏：`row_plan()` 那些行照类型画（复用设置页的 `SettingRow`，多的类型在这里补）。"""
+    """录像那一栏：`row_plan()` 那些行照类型画（复用设置页的 `SettingRow`，多的类型在这里补）。
+
+    ⚠ 第 386 轮复查：`_settings_recording.html:39-463` 9 处 aria-hidden="true"——
+    switch-track/knob（:39/:346 两颗开关轨道旋钮，同 SwitchBox :376 已收那支）+
+    rec-hl-chevron 折叠箭头 + rec-hl-mark 事件图标 + rec-meter 电平表（:376/:463 麦克风
+    电平/搬家电平）+ rec-unit 单位字「GB」。壳里那批全是手绘 paintEvent/QLabel 文字/
+    装饰 QFrame——读屏只念 accessibleName（meter 报电平、unit 报单位），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
+    """
 
     changed = Signal(str, object)   # (键, 值)
 
     def __init__(self, parent=None):
         SettingsSection.__init__(self, "video", parent)
         self.title.setText(f"{TITLE} {BETA_TAG}")
+        #: ⚠ 第 327 轮：`_settings_recording.html:13` h-video `aria-labelledby`
+        #: ——网页读屏念 settings-card section 时带那个标题「录像」。壳里 title 是 QLabel
+        #: （setVisible(False) 但读屏仍报），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("录像标题")
         #: 模板 `:84` 那个 `role="status"` 落在哪儿由 `RecPanel` 说了算（它在栏头右边那一格），
         #: 单独 new 一个 `RecSection` 测的时候是 None，`_test_status()` 就当没这回事
         self.status_label = None
@@ -1417,8 +1438,16 @@ class RecSection(SettingsSection):
             # 一排小字 + 一条下划线，把下面几行归成一组。没有名字那一栏、没有控件
             head = QLabel(label or "")
             head.setObjectName("evoSubHead")
+            #: ⚠ 第 219 轮：`_settings_recording.html:336` 那个 `role="group"`
+            #: （`#rec-mic` 整组 aria-labelledby 指这个 h3）——subhead 就是组名
+            if key == "sub_mic":
+                head.setAccessibleName("麦克风 组")
             return head
         line = SettingRow(self)
+        #: ⚠ 第 316 轮：`_settings_recording.html:26/:62/:70/:87` 那批按钮/下拉
+        #: `aria-describedby="rec-blocked/rec-obs-desc/rec-obs-status/rec-test-desc"`
+        #: ——网页读屏念控件时带那句说明。壳里 desc 由 SettingRow.set_row 挂
+        #: accessibleDescription（describedby 等价，225-228 已收，这条是复查）
         line.set_row((key, label, desc, kind if kind in ("switch", "select", "volume", "button") else "text")
                      if not text else (key, label, desc, kind if kind in ("switch", "select", "volume", "button") else "text", text))
         if kind == "select":
@@ -1444,7 +1473,7 @@ class RecSection(SettingsSection):
         elif kind == "checks":
             rows = event_rows(view, key) if key != "game_modes" else [
                 (one.get("value"), one.get("name"), bool(one.get("on"))) for one in (view or {}).get("game_modes") or []]
-            box = ChecksBox(self, key, rows)
+            box = ChecksBox(self, key, rows, name=label, desc=desc)
             box.toggled.connect(self.changed)
             self._put(line, box)
         elif kind == "hl":
@@ -1463,6 +1492,11 @@ class RecSection(SettingsSection):
             spin.setValue(limit_clamp((view or {}).get("limit", 30)) or 30)
             spin.setSuffix(" GB")
             spin.valueChanged.connect(lambda v, key=key: self.changed.emit(key, v))
+            #: ⚠ 第 228 轮：`_settings_recording.html:403` 那个 spin 的
+            #: `aria-describedby="rec-limit-desc rec-limit-status…"`——行里的 desc
+            #: （limit_desc 那句「超过上限时，录完一局从最旧的删起…」）挂
+            #: accessibleDescription，聚焦 spin 时念得出那条规则
+            spin.setAccessibleDescription(desc or limit_desc(view) or "")
             self._put(line, spin)
             #: ⚠ 第 115 轮：模板 `:389-391` 那个黄条挂在**说明下面**（左那一列，不是 spin 旁边）：
             #: `setting-name` + `setting-desc` + `banner-warn` 三行。`SettingRow` 第三个 label
@@ -1533,6 +1567,7 @@ class RecSection(SettingsSection):
         if key == "mic_volume":
             button = QPushButton(MIC_REPLAY)
             button.setObjectName("evoGhost")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip("把刚才录的那几秒放一遍")
             button.clicked.connect(lambda _c=False: self.changed.emit("mic_replay", None))
@@ -1547,6 +1582,7 @@ class RecSection(SettingsSection):
         for name, text, keep in specs:
             button = QPushButton(text)
             button.setObjectName("evoGhost")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             if name == "test_replay":
                 #: 模板 `:95` 那个 `<video controls aria-label="试录回放">`：壳里没有视频框，
@@ -1611,6 +1647,10 @@ class RecSection(SettingsSection):
             return ""
         text = "" if state == "idle" else test_status_text(status)
         label.setText(text)
+        #: ⚠ 第 255 轮：`_settings_recording.html:84` `role="status" aria-live="polite"`
+        #: ——网页读屏自动播报「试录状态」变化。壳里 QLabel 变文字要
+        #: setAccessibleDescription 才播报（status 是 accessibleName）——同步
+        label.setAccessibleDescription(text)
         label.setVisible(bool(text))
         return text
 
@@ -1665,10 +1705,15 @@ class RecSection(SettingsSection):
         specs.setWordWrap(True)
         specs.setAccessibleName(SPECS_HINT)
         grid.addWidget(specs, 0, 0, 1, 2)
-        add("size", "分辨率", make(size_options(view), "size"))
-        add("fps", "帧数", make([(int(one), f"{one} 帧") for one in (view or {}).get("fps") or []], "fps"))
+        size_combo = add("size", "分辨率", make(size_options(view), "size"))
+        fps_combo = add("fps", "帧数", make([(int(one), f"{one} 帧") for one in (view or {}).get("fps") or []], "fps"))
         quality = make(quality_options(view), "quality")
-        add("quality", "画质", quality)
+        quality_combo = add("quality", "画质", quality)
+        #: ⚠ 第 225 轮：`_settings_recording.html:256/:262/:268` 三颗 select 的
+        #: `aria-describedby="rec-specs-hint"`——壳等价是 accessibleDescription：
+        #: 读屏聚焦下拉时念得出那句规格提示（hint 在块顶上，离得远）
+        for one in (size_combo, fps_combo, quality_combo):
+            one.setAccessibleDescription(SPECS_HINT)
         kbps = QComboBox()
         for one in (view or {}).get("kbps_choices") or []:
             kbps.addItem(str(one), one)
@@ -1722,12 +1767,13 @@ class RecSection(SettingsSection):
         column = QVBoxLayout(box)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
-        checks = ChecksBox(self, "hl_events", event_rows(view))
+        checks = ChecksBox(self, "hl_events", event_rows(view), name="高光包括", desc=HL_LANG_DESC)
         checks.toggled.connect(self.changed)
         column.addWidget(checks)
         more = QPushButton(HL_MORE_TITLE)
         more.setObjectName("evoGhost")
         more.setCheckable(True)
+        more.setProperty("_evo_hand_cursor", True)
         more.setCursor(Qt.CursorShape.PointingHandCursor)
         column.addWidget(more, 0, Qt.AlignmentFlag.AlignRight)
         #: 展开以后那个面板：每种事件一行「名字 + 前 N 秒 + 后 M 秒」，最后「恢复默认的秒数」
@@ -1753,6 +1799,10 @@ class RecSection(SettingsSection):
                 spin.setPrefix("" if moment == "before" else "后 ")
                 spin.setSuffix(" 秒")
                 spin.setAccessibleName(f"{name}：{text}")
+                #: ⚠ 第 276 轮：`_settings_recording.html:169/:173` `aria-valuetext`——
+                #: 网页读屏念「事件前录几秒：N」。壳里 spin 是 QSpinBox（有原生
+                #: valuenow），补 accessibleDescription 报带单位的文本
+                spin.setAccessibleDescription(f"{name}：{text}")
                 spin.setToolTip(f"{name}：{text}")
                 grid.addWidget(spin)
                 pair[moment] = spin
@@ -1762,6 +1812,7 @@ class RecSection(SettingsSection):
             spin.valueChanged.connect(lambda _v: self._hl_seconds())
         reset = QPushButton(HL_MORE_RESET)
         reset.setObjectName("evoGhost")
+        reset.setProperty("_evo_hand_cursor", True)
         reset.setCursor(Qt.CursorShape.PointingHandCursor)
         reset.clicked.connect(lambda _c=False: self.changed.emit("hl_reset", None))
         rows.addWidget(reset, 0, Qt.AlignmentFlag.AlignRight)
@@ -1839,7 +1890,7 @@ class RecSection(SettingsSection):
         hint.setVisible(False)
         grid.addWidget(hint)
         kill = keep_kill_row(view)
-        row = ChecksBox(self, "keep", [(one[0], one[1], one[2]) for one in event_rows(view, "keep_rules_events")])
+        row = ChecksBox(self, "keep", [(one[0], one[1], one[2]) for one in event_rows(view, "keep_rules_events")], name="整局保留条件", desc=KEEP_DESC)
         row.toggled.connect(self.changed)
         grid.addWidget(row)
         spin = QSpinBox()
@@ -1897,11 +1948,13 @@ class RecSection(SettingsSection):
         grid.setSpacing(6)
         open_btn = QPushButton("打开文件夹")
         open_btn.setObjectName("evoGhost")
+        open_btn.setProperty("_evo_hand_cursor", True)
         open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_btn.clicked.connect(lambda: self.changed.emit("folder", "open"))
         grid.addWidget(open_btn)
         pick = QPushButton("浏览…")
         pick.setObjectName("evoGhost")
+        pick.setProperty("_evo_hand_cursor", True)
         pick.setCursor(Qt.CursorShape.PointingHandCursor)
         pick.setToolTip(FOLDER_HINT)
         pick.clicked.connect(lambda: self.changed.emit("folder", "pick"))
@@ -1909,6 +1962,7 @@ class RecSection(SettingsSection):
         if folder_options_text(view):
             reset = QPushButton(folder_options_text(view))
             reset.setObjectName("evoGhost")
+            reset.setProperty("_evo_hand_cursor", True)
             reset.setCursor(Qt.CursorShape.PointingHandCursor)
             reset.clicked.connect(lambda: self.changed.emit("folder", "reset"))
             grid.addWidget(reset)

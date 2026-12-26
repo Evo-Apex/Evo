@@ -507,7 +507,13 @@ class ClearDialog(_Themed, QDialog):
 
 
 class MessagesPage(_Themed, QScrollArea):
-    """整页：`msg-head`（标题 + 清空）+ `msg-tabs`（全部 + 四个）+ 列表 / 空那句。"""
+    """整页：`msg-head`（标题 + 清空）+ `msg-tabs`（全部 + 四个）+ 列表 / 空态。
+
+    ⚠ 第 406 轮复查：`messages.html:35-59` 2 处 aria-hidden="true"——msg-icon 消息图标
+    （:35 每条消息左边那颗 msg-icon-{{ kind }}）+ svg 28（:59 空态那张卡那个铃铛/喇叭）。
+    壳里那批是 MessageIcon QWidget 手搓图标（:259）+ 空态手搓字形——图没 accessibleName
+    读屏天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     asked_clear = Signal()
     picked_kind = Signal(object)
@@ -541,6 +547,10 @@ class MessagesPage(_Themed, QScrollArea):
         head.addStretch(1)
         self.clear_button = QPushButton(CLEAR_BUTTON)
         self.clear_button.setObjectName("evoMsgClearOpen")
+        #: ⚠ 第 345 轮：`messages.html:20` msg-clear-open `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出对话框」。壳里 clear_button 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.clear_button.setAccessibleDescription("弹出清空确认对话框")
         self.clear_button.clicked.connect(lambda: self.asked_clear.emit())
         head.addWidget(self.clear_button)
         hbox.addLayout(head)
@@ -580,7 +590,12 @@ class MessagesPage(_Themed, QScrollArea):
                 self.tabs[nxt].setFocus()
             button.keyPressEvent = _tab_keys
         tabs.addStretch(1)
-        box.addLayout(tabs)
+        #: ⚠ 第 205 轮：`messages.html:24` 那个 `<nav aria-label="看哪种消息">`——
+        #: QHBoxLayout 没有名字，包一层带读屏名的 QWidget
+        tab_host = QWidget()
+        tab_host.setAccessibleName("看哪种消息")
+        tab_host.setLayout(tabs)
+        box.addWidget(tab_host)
         self.list_card = QFrame(host)
         self.list_card.setObjectName("evoMsgList")
         self.rows = []
@@ -628,6 +643,10 @@ class MessagesPage(_Themed, QScrollArea):
         for key, button in self.tabs.items():
             on = (key or None) == self._kind
             button.setProperty("on", on)
+            #: ⚠ 第 357 轮复查：`messages.html:25-27` 全部/四个 `aria-current="page"`
+            #: ——网页读屏念「当前页」。壳里 tab button 补 accessibleDescription
+            #: （current 等价，这条是复查；选中态由 set_kind 切）
+            button.setAccessibleDescription("当前页" if on else "")
         self.empty_title.setText(empty_text(self._kind))
         self.picked_kind.emit(self._kind)
         return self._kind

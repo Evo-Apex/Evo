@@ -1228,7 +1228,14 @@ class ApexConfigDialog(_Themed, QDialog):
 
 # ---------- 七、六维图那张卡片（radar_fragment 2 行）----------
 class RadarFragment(_T2):
-    """`GET /radar` 那一段：后台下载好全体玩家的数据以后，用它换掉旧的卡片。"""
+    """`GET /radar` 那一段：后台下载好全体玩家的数据以后，用它换掉旧那张卡。
+
+    ⚠ 第 400 轮复查：`_radar.html:23-57` 3 处 aria-hidden="true"——radar-ghost 幽灵卡
+    （:23 加载中那张底卡，inert）+ locked-icon 锁图标（:27 没登录/没数据那颗）+
+    radar-label 标签（:57 六维图周围那些小字）。壳里那批全是 QLabel 文字/手绘标签/
+    装饰 QFrame——读屏只念 accessibleName（六维图报「六维图」），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, parent=None, size=220, range_label=""):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -1244,6 +1251,10 @@ class RadarFragment(_T2):
         self.canvas.setObjectName("evoRadarCanvas")
         self.canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.canvas.setFixedSize(int(size or 0), int(size or 0))
+        #: ⚠ 第 251 轮：`_radar.html:49` `<svg role="img" aria-label>`——网页读屏
+        #: 念雷达图说明。壳里 canvas 是 painter 画的，读屏看不见——补
+        #: accessibleName（label 那行 range_label 是另一格）
+        self.canvas.setAccessibleName(range_label or "雷达图")
         box.addWidget(self.canvas, 1)
         self._size = int(size or 0)
 

@@ -352,8 +352,17 @@ class WizardCard(_Themed, QFrame):
         head.addWidget(self.aspect)
         self.wizard_btn = QPushButton("开始校准向导")
         self.wizard_btn.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.wizard_btn.setProperty("_evo_hand_cursor", True)
         self.wizard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.wizard_btn.clicked.connect(lambda: self.wizard_toggled.emit(not self._active))
+        #: ⚠ 第 285 轮：`tools_ui_calibration.html:34/:59` 2 颗 wizard 按钮
+        #: `aria-controls="#ui-cal-wizard"`——网页读屏念「控制 校准向导」。
+        #: 壳里 wizard_btn 是普通 QPushButton，补 accessibleDescription
+        #: ⚠ 第 337 轮复查：`tools_ui_calibration.html:34` aria-expanded
+        #: ——网页读屏念「已展开/已收起」。壳里 wizard_btn 补 accessibleDescription
+        #: （expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
+        self.wizard_btn.setAccessibleDescription("控制 校准向导，点击展开或收起")
         head.addWidget(self.wizard_btn)
         self._active = False
         box.addLayout(head)
@@ -510,6 +519,21 @@ class CalibCanvas(_Themed, QWidget):
         self.update()
         if self._selected:
             self.picked.emit(self._selected)
+
+    def delete_selected(self):
+        """删掉当前选中的框（web `:170` 删除框按钮 / Delete 键）：从 boxes
+        里拿掉、选中下一个。返回删掉的名字；没选中返回 None。
+
+        ⚠ 第 213 轮：壳里一直没有删除框那条路——delete_box 按钮是死的
+        （零 connect），画布也没有删除方法。"""
+        name = self._selected
+        if name not in self._boxes:
+            return None
+        self._boxes.pop(name)
+        self._order = [n for n in self._order if n != name]
+        self._selected = self._order[0] if self._order else None
+        self.update()
+        return name
 
     def selected(self):
         return self._selected
@@ -727,6 +751,9 @@ class Inspector(_Themed, QFrame):
         row.addWidget(self.binding, 1)
         self.delete_box = QPushButton("删除框")
         self.delete_box.setObjectName("evoGhost")
+        #: ⚠ 第 213 轮：`:170` aria-keyshortcuts="Delete"——四颗按钮的快捷键
+        #: 读屏说明（壳里 accessibleDescription ≒ aria-keyshortcuts）
+        self.delete_box.setAccessibleDescription("快捷键 Delete：删除当前选中的框")
         row.addWidget(self.delete_box)
         editor_box.addLayout(row)
         grid = QGridLayout()
@@ -778,6 +805,8 @@ class Inspector(_Themed, QFrame):
         self.recalibrate = QPushButton("重校准当前框")
         self.recalibrate.setObjectName("evoGhost")
         self.recalibrate.setEnabled(False)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.recalibrate.setProperty("_evo_hand_cursor", True)
         self.recalibrate.setCursor(Qt.CursorShape.PointingHandCursor)
         box.addWidget(self.recalibrate)
         self.uncertain = QLabel("待微调")
@@ -789,11 +818,15 @@ class Inspector(_Themed, QFrame):
         self.test_field = QPushButton("测试当前框")
         self.test_field.setObjectName("evoGhost")
         self.test_field.setEnabled(False)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.test_field.setProperty("_evo_hand_cursor", True)
         self.test_field.setCursor(Qt.CursorShape.PointingHandCursor)
         foot.addWidget(self.test_field)
         self.test_all = QPushButton("测试全部字段")
         self.test_all.setObjectName("evoGhost")
         self.test_all.setEnabled(False)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.test_all.setProperty("_evo_hand_cursor", True)
         self.test_all.setCursor(Qt.CursorShape.PointingHandCursor)
         foot.addWidget(self.test_all)
         foot.addStretch(1)
@@ -802,6 +835,9 @@ class Inspector(_Themed, QFrame):
         self.cross_check = {"key": "", "problems": []}
         self.problems = QLabel("")
         self.problems.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.problems.setAccessibleName("校准问题")
         self.problems.setWordWrap(True)
         box.addWidget(self.problems)
         self.problems.setVisible(False)
@@ -845,6 +881,10 @@ class Inspector(_Themed, QFrame):
         rows = (problems or {}).get("problems") if isinstance(problems, dict) else None
         self.problems.setVisible(bool(rows))
         self.problems.setText("\n".join(rows or []))
+        #: ⚠ 第 258 轮：`tools_ui_calibration.html:195` `role="status" aria-live="polite"`
+        #: ——网页读屏自动播报「校准问题」。壳里 problems 是 QLabel，变文字要
+        #: setAccessibleDescription 才播报——同步
+        self.problems.setAccessibleDescription("\n".join(rows or []))
         self.cross_check = dict(problems or {})
         return list(rows or [])
 
@@ -905,7 +945,13 @@ class Inspector(_Themed, QFrame):
 
 
 class CalibrationPage(_Themed, QWidget):
-    """识别校准中心（模板 13–225 行那一整块）。"""
+    """识别校准中心（模板 13–225 行那一整块）。
+
+    ⚠ 第 403 轮复查：`tools_ui_calibration.html:50-145` 2 处 aria-hidden="true"——
+    wizard-check 对勾（:50 向导那步做完了打勾那个 span）+ ui-cal-svg 画布（:145 校准画布
+    那张 svg）。壳里那批全是 QLabel 文字/手绘对勾/QSvgRenderer 画布——读屏只念
+    accessibleName（画布报「校准画布」），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     back = Signal()
 
@@ -949,11 +995,15 @@ class CalibrationPage(_Themed, QWidget):
         head.addWidget(self.aspect)
         self.upload = QPushButton("上传截图")
         self.upload.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.upload.setProperty("_evo_hand_cursor", True)
         self.upload.setCursor(Qt.CursorShape.PointingHandCursor)
         self.upload.clicked.connect(self.pick_image)
         head.addWidget(self.upload)
         self.load_defaults = QPushButton("载入官方默认框")
         self.load_defaults.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.load_defaults.setProperty("_evo_hand_cursor", True)
         self.load_defaults.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_defaults.clicked.connect(self.load_official)
         head.addWidget(self.load_defaults)
@@ -961,6 +1011,22 @@ class CalibrationPage(_Themed, QWidget):
         #: ⚠ 第 114 轮：模板 `.ui-cal-toolbar` 那张卡（`:106-125`）壳里以前整个没有 ——
         #: 「历史战绩」「自动校准」「已保存配置」「导入 JSON」「导出配置」「删除配置」
         #: 六样全缺（`ProfileStore.export_json` / `import_json` / `delete` 零消费者）
+        #: ⚠ 第 211 轮：`tools_ui_calibration.html:9` 那个 include
+        #: （in_calibration_center=true）——壳里一直只有窗口顶那条
+        #: （base.html:68-71，qt_app 的 notices），校准页自己这条没画。
+        try:
+            from ui_calibration.state import build_calibration_status
+
+            _status = build_calibration_status()
+        except Exception:  # noqa: BLE001  本机没校准配置：空 dict，CalNotices 自己会收
+            _status = {}
+        import qt_notices_small
+
+        self.notices = qt_notices_small.CalNotices(self, status=_status, onboarding=_status)
+        self.notices.asked_dismiss.connect(self._dismiss_notices)
+        box.addWidget(self.notices)
+        self._notices_sync()
+
         box.addWidget(self._toolbar_card())
         # 向导卡
         self.wizard = WizardCard()
@@ -979,6 +1045,8 @@ class CalibrationPage(_Themed, QWidget):
         self.canvas.box_drawn.connect(self._box_drawn)
         middle.addWidget(self._canvas_card(), 3)
         self.inspector = Inspector()
+        #: ⚠ 第 213 轮：删除框按钮接线（`:170` 那颗）——放 inspector 赋值后面
+        self.inspector.delete_box.clicked.connect(self._delete_box)
         self.inspector.changed.connect(self._changed)
         self.inspector.list.currentRowChanged.connect(self._row_changed)
         #: ⚠ 第 114 轮：`test_field` / `test_all` / `recalibrate` 三颗**一个 `.connect()` 都没有**
@@ -995,10 +1063,14 @@ class CalibrationPage(_Themed, QWidget):
         foot.setSpacing(6)
         self.undo_btn = QPushButton("撤销")
         self.undo_btn.setObjectName("evoGhost")
+        #: ⚠ 第 213 轮：`:204` aria-keyshortcuts="Control+Z"
+        self.undo_btn.setAccessibleDescription("快捷键 Ctrl+Z：撤销")
         self.undo_btn.clicked.connect(self._undo_click)
         foot.addWidget(self.undo_btn)
         self.redo_btn = QPushButton("重做")
         self.redo_btn.setObjectName("evoGhost")
+        #: ⚠ 第 213 轮：`:205` aria-keyshortcuts="Control+Y"
+        self.redo_btn.setAccessibleDescription("快捷键 Ctrl+Y：重做")
         self.redo_btn.clicked.connect(self._redo_click)
         foot.addWidget(self.redo_btn)
         self.reset_btn = QPushButton("恢复默认")
@@ -1023,6 +1095,10 @@ class CalibrationPage(_Themed, QWidget):
         foot.addWidget(self.save_annotated)
         self.save = QPushButton("保存校准配置")
         self.save.setObjectName("evoPrimary")
+        #: ⚠ 第 213 轮：`:212` aria-keyshortcuts="Control+S"
+        self.save.setAccessibleDescription("快捷键 Ctrl+S：保存校准配置")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save.setProperty("_evo_hand_cursor", True)
         self.save.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save.clicked.connect(self.save_profile)
         foot.addWidget(self.save)
@@ -1034,6 +1110,18 @@ class CalibrationPage(_Themed, QWidget):
         #: 但 QClipboard 全 code/ 零处！网页那边是 document paste，壳里只有拖入 /
         #: 上传两条路。QShortcut WindowShortcut ≒ document 级；guard 挡输入框
         #: 聚焦时抢 Ctrl+V（第 197 轮 I/O 同款规矩）
+        #: ⚠ 第 213 轮：web 那四条快捷键（`:170` Delete / `:204` Ctrl+Z /
+        #: `:205` Ctrl+Y / `:212` Ctrl+S）——壳里一条都没有，Delete 键按了
+        #: 等于没按。guard 同 `_paste_clip`：输入框聚焦时不开火。
+        self._sc_delete = QShortcut(QKeySequence(Qt.Key.Key_Delete), self)
+        self._sc_delete.activated.connect(self._delete_key)
+        self._sc_undo = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._sc_undo.activated.connect(self._shortcut_undo)
+        self._sc_redo = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._sc_redo.activated.connect(self._shortcut_redo)
+        self._sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        self._sc_save.activated.connect(self.save_profile)
+
         self._sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
         self._sc_paste.activated.connect(self._paste_clip)
 
@@ -1058,6 +1146,28 @@ class CalibrationPage(_Themed, QWidget):
         return path
 
     # ---------- 第 114 轮补的两张卡 ----------
+    def _notices_sync(self):
+        """三分支都不是就整条不占位（窗口那边 `refresh_notices` 的页面版）。"""
+        try:
+            from ui_calibration.state import build_calibration_status
+
+            status = build_calibration_status()
+        except Exception:  # noqa: BLE001
+            status = {}
+        self.notices.set_status(status, status)
+        self.notices.setVisible(bool(self.notices.part()))
+        return self.notices.part()
+
+    def _dismiss_notices(self):
+        """引导那一大块上的「不再显示」（`/api/ui-calibration/onboarding-dismiss`）。"""
+        try:
+            from ui_calibration.state import set_onboarding_dismissed
+
+            set_onboarding_dismissed(True)
+        except Exception:  # noqa: BLE001
+            pass
+        return self._notices_sync()
+
     def _toolbar_card(self):
         """模板 `.ui-cal-toolbar` 那张卡（`tools_ui_calibration.html:106-125`）。
 
@@ -1083,6 +1193,8 @@ class CalibrationPage(_Themed, QWidget):
         row.addStretch(1)
         self.auto_btn = QPushButton("自动校准")
         self.auto_btn.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.auto_btn.setProperty("_evo_hand_cursor", True)
         self.auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auto_btn.clicked.connect(self._auto_calibrate)
         row.addWidget(self.auto_btn, 0)
@@ -1095,18 +1207,24 @@ class CalibrationPage(_Themed, QWidget):
         row.addWidget(self.profiles_box, 0)
         self.import_btn = QPushButton("导入 JSON")
         self.import_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.import_btn.setProperty("_evo_hand_cursor", True)
         self.import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_btn.clicked.connect(self._import_profile)
         row.addWidget(self.import_btn, 0)
         self.export_btn = QPushButton("导出配置")
         self.export_btn.setObjectName("evoGhost")
         self.export_btn.setEnabled(False)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.export_btn.setProperty("_evo_hand_cursor", True)
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.clicked.connect(self._export_profile)
         row.addWidget(self.export_btn, 0)
         self.delete_btn = QPushButton("删除配置")
         self.delete_btn.setObjectName("evoGhost")
         self.delete_btn.setEnabled(False)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete_btn.setProperty("_evo_hand_cursor", True)
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(self._delete_profile)
         row.addWidget(self.delete_btn, 0)
@@ -1127,18 +1245,36 @@ class CalibrationPage(_Themed, QWidget):
         col.setSpacing(6)
         tools = QHBoxLayout()
         tools.setSpacing(6)
+        #: ⚠ 第 218 轮：`tools_ui_calibration.html:129` / `:133` 那两个
+        #: `role="group"`——「编辑模式」（绘制新框/平移）和「缩放」（−/+/适应/100%）
+        #: 在网页里是两个 div；壳里一个 QHBoxLayout 平铺没有宿主控件，
+        #: 各包一层 QWidget 挂名字（读屏进组念得出「编辑模式 组」）。
+        mode_host = QWidget()
+        mode_host.setObjectName("evoCalModeGroup")
+        mode_host.setAccessibleName("编辑模式")
+        mode_box = QHBoxLayout(mode_host)
+        mode_box.setContentsMargins(0, 0, 0, 0)
+        mode_box.setSpacing(6)
+        zoom_host = QWidget()
+        zoom_host.setObjectName("evoCalZoomGroup")
+        zoom_host.setAccessibleName("缩放")
+        zoom_box = QHBoxLayout(zoom_host)
+        zoom_box.setContentsMargins(0, 0, 0, 0)
+        zoom_box.setSpacing(6)
         #: 「绘制新框」/「平移」两颗 `aria-pressed` 互斥（`:128-131`）
         self.mode_buttons = {}
         for key, name in (("draw", "绘制新框"), ("pan", "平移")):
             button = QPushButton(name)
             button.setObjectName("evoGhost")
             button.setEnabled(False)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setCheckable(True)
             button.setChecked(key == "pan")
             button.clicked.connect(lambda _=False, which=key: self._set_mode(which))
-            tools.addWidget(button, 0)
+            mode_box.addWidget(button, 0)
             self.mode_buttons[key] = button
+        tools.addWidget(mode_host, 0)
         tools.addSpacing(10)
         #: 缩放那一组（`:133-138`）：− / 比例 / + / 适应 / 100%
         self._zoom_buttons = []
@@ -1147,28 +1283,30 @@ class CalibrationPage(_Themed, QWidget):
         out.setEnabled(False)
         out.setFixedWidth(28)
         out.clicked.connect(lambda: self.canvas.zoom_by(-1))
-        tools.addWidget(out, 0)
+        zoom_box.addWidget(out, 0)
         self._zoom_buttons.append(out)
         self.scale = QLabel("—")
         self.scale.setObjectName("evoLoNote")
         self.scale.setMinimumWidth(46)
         self.scale.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        tools.addWidget(self.scale, 0)
+        zoom_box.addWidget(self.scale, 0)
         into = QPushButton("+")
         into.setObjectName("evoGhost")
         into.setEnabled(False)
         into.setFixedWidth(28)
         into.clicked.connect(lambda: self.canvas.zoom_by(1))
-        tools.addWidget(into, 0)
+        zoom_box.addWidget(into, 0)
         self._zoom_buttons.append(into)
         for name, slot in (("适应", self._fit), ("100%", self._actual_size)):
             button = QPushButton(name)
             button.setObjectName("evoGhost")
             button.setEnabled(False)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(slot)
-            tools.addWidget(button, 0)
+            zoom_box.addWidget(button, 0)
             self._zoom_buttons.append(button)
+        tools.addWidget(zoom_host, 0)
         tools.addStretch(1)
         col.addLayout(tools)
         col.addWidget(self.canvas, 1)
@@ -1197,6 +1335,9 @@ class CalibrationPage(_Themed, QWidget):
             button.blockSignals(True)
             button.setChecked(key == mode)
             button.blockSignals(False)
+            #: ⚠ 第 270 轮：`tools_ui_calibration.html:130-131` `aria-pressed`——
+            #: 网页读屏念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+            button.setAccessibleDescription("已按下" if key == mode else "")
         return mode
 
     def _set_scale(self, value):
@@ -1555,6 +1696,10 @@ class CalibrationPage(_Themed, QWidget):
 
     def _say(self, text):
         self.status.setText(text)
+        #: ⚠ 第 258 轮：`tools_ui_calibration.html:208` `role="status" aria-live="polite"`
+        #: ——网页读屏自动播报「校准状态」。壳里 status 是 QLabel，变文字要
+        #: setAccessibleDescription 才播报——同步
+        self.status.setAccessibleDescription(text)
 
     # ---------- 脏标记 + 未保存守卫（⚠ 第 153 轮）----------
     def _mark_dirty(self):
@@ -1611,6 +1756,41 @@ class CalibrationPage(_Themed, QWidget):
     def _pick(self, name):
         self.inspector.show_box(name, self._boxes.get(name), self._data.get("fields"))
         return name
+
+    def _delete_box(self):
+        """删除框按钮 / Delete 键（web `:170`）：画布拿掉、检查器重同步、
+        说一句。返回删掉的名字；没选中返回 None。"""
+        name = self.canvas.delete_selected()
+        if name is None:
+            return None
+        self._boxes.pop(name, None)
+        selected = self.canvas.selected()
+        if selected is None:
+            self.inspector.show_box(None, None, self._data.get("fields"))
+        else:
+            self.inspector.show_box(selected, self._boxes.get(selected), self._data.get("fields"))
+        self.canvas.set_boxes(self._boxes, selected=selected)
+        self._say(f"删了框「{name}」。")
+        return name
+
+    def _delete_key(self):
+        """Delete 键那颗 QShortcut 的入口——输入框聚焦时不开火（同 _paste_clip）。"""
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return None
+        return self._delete_box()
+
+    def _shortcut_undo(self):
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return None
+        return self._undo_click()
+
+    def _shortcut_redo(self):
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return None
+        return self._redo_click()
 
     def _row_changed(self, row):
         item = self.inspector.list.item(row)
@@ -1736,7 +1916,12 @@ class CalibrationPage(_Themed, QWidget):
         try:
             cal_state.set_guided_calibration(active)
         except (OSError, ValueError):
-            pass
+            #: ⚠ 第 232 轮：`tools_ui_calibration.html:37` 那个 `[data-cal-wizard-error]`
+            #: （`role="status"` hidden）——网页 `bindStatusForm`（calibration_notices.js:191-210）
+            #: 开启/结束失败时写「没能开启校准向导，请重试。」；壳里原来 except 吞掉
+            #: 还照喊「向导已开始」——失败也念成功
+            self._say("没能" + ("开启" if active else "结束") + "校准向导，请重试。")
+            return active
         self._say("向导已" + ("开始" if active else "结束") + "。")
         return active
 

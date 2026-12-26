@@ -347,6 +347,8 @@ class ShotsBlock(_Themed, QFrame):
             #: `settings.html:434` 那颗 `btn btn-danger`「删除截图」
             self.button = QPushButton(button_text(shots, self._locked))
             self.button.setObjectName("evoDanger")
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.button.setProperty("_evo_hand_cursor", True)
             self.button.setCursor(Qt.CursorShape.PointingHandCursor)
             self.button.clicked.connect(self._press)
             self.button.setFixedWidth(96)

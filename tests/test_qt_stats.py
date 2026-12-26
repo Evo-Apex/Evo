@@ -373,6 +373,11 @@ def widget_checks(page, out):
     #: ⚠ 提示框 211 宽，`tip_x` 那个 clamp（`min(left+10, right-width)`）把它推到 155 ——
     #: 没翻转、是贴右缘。数卡子看三样：量、右缘顶到 365、左边不越准线太远
     out["plot 提示框卡画出来了（clamp 贴右缘）"] = card_n > 2000 and max(card_xs) >= 360 and min(card_xs) >= 150
+    #: ⚠ 第 214 轮：`_curves.html:43` `.curve-tip`（aria-live）——painter 那份
+    #: tip 同步进 accessibleDescription，聚焦的读屏能念出「第几局 + 各系列」
+    out["plot tip 同步进描述"] = "第 5 局" in (plot.accessibleDescription() or "")
+    plot._clear_at()
+    out["plot 收起后描述回默认"] = plot.accessibleDescription() == qt_stats.CurvePlot._TIP_DEFAULT
 
     ck = qt_stats.CurveKey(0, "老王", 3, "1234")
     ck.resize(200, 20)

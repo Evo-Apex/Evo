@@ -204,6 +204,7 @@ class SideBar(QWidget):
             btn.setIconSize(qt_theme.icon_size())
             btn.setCheckable(True)  # QButtonGroup 的 exclusive 只管互斥，可点不点还得自己说
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self.page_chosen.emit(k))
             self._group.addButton(btn, index)
@@ -1749,6 +1750,10 @@ def build(argv=None):
     app = QApplication.instance() or QApplication(rest or sys.argv[:1])
     app.setApplicationName("Evo")
     qt_theme.register_fonts()
+    #: ⚠ 第 209 轮：禁用面——:disabled 的光标回落（web 那边全是 cursor:default）
+    import qt_cursor
+
+    qt_cursor.install(app)
 
     conn = None
     try:

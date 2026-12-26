@@ -468,6 +468,10 @@ class CloudCard(_Themed, QFrame):
         gbox.addWidget(holder, 1)
         self.bind_button = QPushButton("绑定微信")
         self.bind_button.setObjectName("evoCloudBind")
+        #: ⚠ 第 344 轮复查：`_cloud.html:17` cloud-bind-btn `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出对话框」。壳里 bind_button 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.bind_button.setAccessibleDescription("弹出绑定微信对话框")
         self.bind_button.clicked.connect(lambda: self.asked_bind.emit())
         gbox.addWidget(self.bind_button)
         box.addWidget(self.guest)
@@ -502,6 +506,10 @@ class CloudCard(_Themed, QFrame):
         row.addWidget(self.sync_button)
         self.unbind_button = QPushButton("解绑…")
         self.unbind_button.setObjectName("evoCloudUnbind")
+        #: ⚠ 第 344 轮复查：`_cloud.html:32` cloud-unbind-btn `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出对话框」。壳里 unbind_button 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.unbind_button.setAccessibleDescription("弹出解绑确认对话框")
         self.unbind_button.clicked.connect(lambda: self.asked_unbind.emit())
         row.addWidget(self.unbind_button)
         hbox.addLayout(row)
@@ -674,6 +682,9 @@ class BindDialog(_Themed, QDialog):
         self.done_text_label.setVisible(False)
         self.error = QLabel("")
         self.error.setObjectName("evoCloudError")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.error.setAccessibleName("云同步错误")
         box.addWidget(self.error)
         self.error.setVisible(False)
         self.status = QLabel("")
@@ -740,7 +751,7 @@ class BindDialog(_Themed, QDialog):
         if key == "retry":
             return self.start()
         if key in ("old-no", "old-yes"):
-            return self.answer(key == "old-yes")
+            return self.answer_with_error(key == "old-yes")
         if key == "done":
             return self.close()
         return None
@@ -753,6 +764,18 @@ class BindDialog(_Themed, QDialog):
         self._view["old"] = bool(upload)
         answer_old(bool(upload), self._db)  # 模块级那个（同文件上面 279 行）
         return bool(upload)
+
+    def answer_with_error(self, upload):
+        """`answer()` 加一步：失败时错误进 old 那屏自己那条红字。
+
+        ⚠ 第 230 轮：`_cloud.html:87` 那个 `#cloud-old-error`（`role="alert"` hidden）
+        ——old 那屏答「只传以后的/也传上去」失败时，网页把错误写进 old 屏下面那条
+        （跟二维码屏 `#cloud-error` 分开）；壳里原来 `answer()` 失败**静默**，
+        这里补上。"""
+        ok = self.answer(upload)
+        if not ok:
+            self.feed_error("没传上去，稍后再试。")
+        return ok
 
     def say(self, text):
         self.status.setText(text or "")

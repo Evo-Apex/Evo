@@ -161,6 +161,13 @@ def cards_checks(page, out):
         _line.startswith("共 " + _total) and " · 收藏 " + _fav in _line
         and _line.endswith(" · 上限 " + f"{panel_recordings.limit_gb():g} GB，超过从最旧的删起，收藏的不删"))
     out["那一格删了（第 56 类）"] = getattr(page, "summary", None) is None
+
+    #: ⚠ 第 208 轮：AccessibleTextRole/DescriptionRole——委托画的卡没有控件，
+    #: QAccessibleTable 的读屏通路全走 model 的这两个 role（web :198 整卡 aria-label）
+    aria = page.model.data(page.model.index(0, 0), Qt.ItemDataRole.AccessibleTextRole) or ""
+    out["AccessibleTextRole：整卡＝标题，…（逗号拼）"] = "，" in aria
+    desc = page.model.data(page.model.index(0, 0), Qt.ItemDataRole.AccessibleDescriptionRole) or ""
+    out["AccessibleDescriptionRole：走 card_tip"] = bool(desc)
     # isVisibleTo 要祖先链全可见（page 是个没有 parent 的顶层窗口），直接用 isVisible
     out["网格显示、空态藏着"] = page.grid.isVisible() and not page.empty.isVisible()
     first = shown[0]

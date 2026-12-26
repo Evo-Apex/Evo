@@ -217,6 +217,10 @@ class MapTable(_Themed, QFrame):
             cell.setObjectName("evoTHeadText")
             cell.setAlignment((Qt.AlignmentFlag.AlignRight if col else Qt.AlignmentFlag.AlignLeft)
                               | Qt.AlignmentFlag.AlignVCenter)
+            #: ⚠ 第 370 轮复查：`_stats_maps.html:12` 统计局数 `aria-sort="descending"`
+            #: ——网页读屏念「统计局数，降序排列」。壳里那一列 header 补 desc（sort 等价）
+            if name == "统计局数":
+                cell.setAccessibleDescription("统计局数，降序排列")
             self.grid.addWidget(cell, 0, col)
             self.heads.append(cell)
             # ⚠ 第 113 轮：原来只有 `setColumnStretch(0, 1)` —— 地图名那一列吃掉全部富余，
@@ -271,6 +275,7 @@ class MapTable(_Themed, QFrame):
         if col == 0:
             cell = QLabel(row.get("name") or "地图未知")
             cell.setObjectName("evoMapLink")
+            cell.setProperty("_evo_hand_cursor", True)
             cell.setCursor(Qt.CursorShape.PointingHandCursor)
             cell.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             cell.setToolTip(f"看「{row.get('name') or '地图未知'}」本赛季排位的战绩")
@@ -378,6 +383,8 @@ class StatCard(_Themed, QFrame):
         self.open_btn = QPushButton("查看完整表格 →")
         self.open_btn.setObjectName("evoStatOpen")
         self.open_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.open_btn.setProperty("_evo_hand_cursor", True)
         self.open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_btn.clicked.connect(lambda _checked=False: self.opened.emit(self._part))
         foot.addWidget(self.open_btn)
@@ -481,6 +488,10 @@ class BarTrack(_Themed, QWidget):
 
     def set_percent(self, percent):
         self._percent = max(0.0, min(100.0, float(percent or 0)))
+        #: ⚠ 第 250 轮：`_stats_cells.html:25` `role="img" aria-label="{{ spread }}"`
+        #: ——网页读屏念「超过 X% 的玩家」这类图说明。壳里 BarTrack 是 painter 画的
+        #: 横条，读屏看不见——补 accessibleDescription 报百分比
+        self.setAccessibleDescription(f"{self._percent:.0f}%")
         self.update()
 
     def paintEvent(self, _event):
@@ -655,6 +666,8 @@ class StatsPage(_Themed, QWidget):
         #: 悬停念一长串、读屏那边一个名字都没有（`qt_recordings.py:1427` `:1433` 那一对是对的）
         self.refresh.setToolTip("刷新")
         self.refresh.setAccessibleName("刷新我的数据")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.refresh.setProperty("_evo_hand_cursor", True)
         self.refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh.clicked.connect(self._refresh_clicked)
         self._spin = qt_theme.refresh_frames(qt_theme.colors(self._theme)["text"])
@@ -669,6 +682,8 @@ class StatsPage(_Themed, QWidget):
         self.tabs = {}
         tab_box = QWidget()
         tab_box.setObjectName("evoStatsTabs")
+        #: ⚠ 第 205 轮：`_stats_tabs.html:5` 那个 nav 的 aria-label
+        tab_box.setAccessibleName("看哪些数据")
         tab_row = QHBoxLayout(tab_box)
         tab_row.setContentsMargins(0, 0, 0, 0)
         tab_row.setSpacing(6)
@@ -682,6 +697,7 @@ class StatsPage(_Themed, QWidget):
             btn = QPushButton(name)
             btn.setObjectName("evoRange")
             btn.setCheckable(True)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self.pick_tab(k))
             self._tab_group.addButton(btn)
@@ -702,6 +718,10 @@ class StatsPage(_Themed, QWidget):
         #: （第 121 轮我以为是四格卡片 556×2 顶的 —— 数字撞巧了，量到 layout 那一层才看见是这一条）
         #: 现在照模板摆：两格 `.filter`（各是「label 上面 / 控件下面」），格间 16、格内 6，窄了折第二行
         box_range = QWidget()
+        #: ⚠ 第 220 轮：`stats.html:52` 那个 `role="group" aria-label="统计范围"`
+        #: （`.filter` 那格竖排的宿主）——网页 label 就是组名
+        box_range.setObjectName("evoStatsRangeGroup")
+        box_range.setAccessibleName("统计范围")
         range_col = QVBoxLayout(box_range)
         range_col.setContentsMargins(0, 0, 0, 0)
         range_col.setSpacing(6)
@@ -719,6 +739,7 @@ class StatsPage(_Themed, QWidget):
             btn = QPushButton(name)
             btn.setObjectName("evoRange")
             btn.setCheckable(True)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             #: ⚠ 第 121 轮：QSS 那条 `QPushButton#evoRange { min-width: 80px }` 五颗 = 400 像素，
             #: 加上自选日期 + 「共 N 局」那一格 → 筛选行 min 966、整页 1030，`stats.png` 顶到窗宽外面。
@@ -749,6 +770,9 @@ class StatsPage(_Themed, QWidget):
         mode_label.setObjectName("evoFilterLabel")
         mode_label.setProperty("muted", True)
         box_mode = QWidget()
+        #: ⚠ 第 220 轮：`stats.html:60` 那个 `role="group" aria-label="模式"`
+        box_mode.setObjectName("evoStatsModeGroup")
+        box_mode.setAccessibleName("模式")
         mode_col = QVBoxLayout(box_mode)
         mode_col.setContentsMargins(0, 0, 0, 0)
         mode_col.setSpacing(6)
@@ -925,6 +949,13 @@ class StatsPage(_Themed, QWidget):
         btn = self.tabs.get(key)
         if btn is not None:
             btn.setChecked(True)
+            #: ⚠ 第 350 轮复查：`_stats_tabs.html:6-8` aria-current="page"
+            #: ——网页读屏念「当前页」。壳里 tab btn 补 accessibleDescription
+            #: （current 等价，这条是复查；选中态由 setChecked 切）
+            btn.setAccessibleDescription("当前页")
+        for other, other_btn in self.tabs.items():
+            if other != key:
+                other_btn.setAccessibleDescription("")
         self.tab_changed.emit(key)
 
     def tab(self):
@@ -1069,6 +1100,13 @@ class StatsPage(_Themed, QWidget):
         btn = self.range_btns.get(key)
         if btn is not None:
             btn.setChecked(True)
+            #: ⚠ 第 351 轮复查：`stats_all.html:54` range `aria-current="true"`
+            #: ——网页读屏念「当前」。壳里 range btn 补 accessibleDescription
+            #: （current 等价，这条是复查；选中态由 setChecked 切）
+            btn.setAccessibleDescription("当前")
+        for other, other_btn in self.range_btns.items():
+            if other != key:
+                other_btn.setAccessibleDescription("")
         self.reload()
 
     def pick_custom(self, first, last):
@@ -1398,6 +1436,8 @@ class PartPage(_Themed, QFrame):
         self.back_btn = QPushButton("← 数据")
         self.back_btn.setObjectName("evoGhost")
         self.back_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.back_btn.setProperty("_evo_hand_cursor", True)
         self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_btn.clicked.connect(self.back.emit)
         head.addWidget(self.back_btn)
@@ -1580,6 +1620,10 @@ class CurveChart(_Themed, QFrame):
 
 
 class CurvePlot(_Themed, QWidget):
+    #: ⚠ 第 214 轮：`_curves.html:43` `.curve-tip`（aria-live="polite"）——
+    #: 壳里提示框是 painter 画的，读屏看不见；hover 变了就把当前那份同步进
+    #: accessibleDescription，聚焦的读屏能念出「第几局 + 各系列」。默认描述。
+    _TIP_DEFAULT = "鼠标移到第几局看那局；←/→ 一局一局挪、Esc 收起提示框"
     """大图那一片：五边形坐标系 + 线 + 刻度文字，全画在这里。
 
     **悬停那一层**（第 140 轮补，`_curves.html:108-122`）：鼠标移到第几局就竖一条
@@ -1595,6 +1639,7 @@ class CurvePlot(_Themed, QWidget):
         self.setObjectName("evoCurvePlot")
         self._chart = None
         self._at = None
+        self._tip_text = ""
         self.setMinimumHeight(240)
         #: 网页 `pointermove` 不按着也来——壳里就是 mouse tracking
         self.setMouseTracking(True)
@@ -1602,7 +1647,7 @@ class CurvePlot(_Themed, QWidget):
         #: ⚠ 第 188 轮：StrongFocus + 鼠标 + ←/→/Esc 键盘全有，aria 一个字没有——
         #: 读屏走到这里只念得出 objectName
         self.setAccessibleName("对局走势大图")
-        self.setAccessibleDescription("鼠标移到第几局看那局；←/→ 一局一局挪、Esc 收起提示框")
+        self.setAccessibleDescription(CurvePlot._TIP_DEFAULT)
 
     def set_chart(self, chart):
         self._chart = chart
@@ -1626,6 +1671,7 @@ class CurvePlot(_Themed, QWidget):
 
     def _clear_at(self):
         self._at = None
+        self.setAccessibleDescription(self._TIP_DEFAULT)
         self.update()
 
     def mouseMoveEvent(self, event):
@@ -1682,6 +1728,9 @@ class CurvePlot(_Themed, QWidget):
         if not rows:
             return
         head = f"一起打的第 {at} 局"
+        #: ⚠ 第 214 轮：painter 那份 tip 同步给读屏（aria-live 的壳等价物）
+        self._tip_text = head + "：" + "；".join(row[1] for row in rows)
+        self.setAccessibleDescription(self._tip_text)
         fm = painter.fontMetrics()
         width = max(fm.horizontalAdvance(head), max(fm.horizontalAdvance(row[1]) for row in rows)) + 26
         height = 20 + 16 * len(rows) + 8

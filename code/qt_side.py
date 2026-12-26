@@ -397,17 +397,26 @@ class ExpandCard(_Themed, QFrame):
         row.setSpacing(6)
         self.button = QPushButton(cta)
         self.button.setObjectName("evoSideButton")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.button.setProperty("_evo_hand_cursor", True)
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setFlat(True)
         self.button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 带一个 `checked=False`，
         #: 原来直连 `toggle`，`force=False` 被当成「强制收起」，点开永远收着
         self.button.clicked.connect(lambda: self.toggle())
+        #: ⚠ 第 288 轮：`_side.html:195` side-toggle `aria-controls="#side"`——
+        #: 网页读屏念「控制 侧栏」。壳里 button 是普通 QPushButton，
+        #: 补 accessibleDescription
+        self.button.setAccessibleDescription("控制 侧栏")
         row.addWidget(self.button, 1)
         box.addLayout(row)
         # 浮层
         self.panel = QFrame(self)
         self.panel.setObjectName("evoSidePanel")
+        #: ⚠ 第 216 轮：`_usage.html:23` / `_pool.html:12` 那两个
+        #: `role="region" aria-labelledby`——展开那块就是 region，名字是标题
+        self.panel.setAccessibleName(title)
         self.panel.setVisible(False)
         self.panel_box = QVBoxLayout(self.panel)
         self.panel_box.setContentsMargins(10, 8, 10, 10)
@@ -434,6 +443,11 @@ class ExpandCard(_Themed, QFrame):
     def set_open(self, on):
         self._open = bool(on)
         self.panel.setVisible(self._open)
+        #: ⚠ 第 240 轮：`_pool.html:8` / `_usage.html:13` / `_side.html:63` 那些
+        #: `aria-expanded`——网页折叠卡按钮带 aria-expanded，读屏念「展开/收起」。
+        #: panel.setVisible 对偶**露不露**，但 aria-expanded 是**读屏状态**——补
+        #: accessibleDescription（UsageCard/PoolCard 共用这个基类，一处改两家）
+        self.button.setAccessibleDescription("展开" if self._open else "收起")
         return self._open  # 按钮上那个字由子类自己刷（第 32 条坑：基类别碰）
 
     def set_tag(self, tag):
@@ -563,6 +577,8 @@ class PoolCard(ExpandCard):
         # 叫 go_button 不叫 open：ExpandCard 有 `def open()`，实例属性一撞方法就没了（第 32 条坑）
         self.go_button = QPushButton(POOL_BUTTON)
         self.go_button.setObjectName("evoSideGo")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.go_button.setProperty("_evo_hand_cursor", True)
         self.go_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.go_button.clicked.connect(self.go)
         row.addWidget(self.go_button)
@@ -655,16 +671,10 @@ class DemoPill(_Themed, QFrame):
 class PromoCard(_Themed, QFrame):
     """`_promo.html:4-13` 的 `side_promo`：侧边栏「Evo 占用」下面那张赞助小卡。
 
-    ```html
-    <div class="promo-side" data-promo-slot="side">
-      <a class="promo-side-link" href="{{ ad.link }}" target="_blank"
-         aria-label="{{ ad.tag }}：{{ ad.sponsor }}（在浏览器里打开 {{ ad.domain }}）">
-        <img class="promo-img" src="{{ ad.image }}" width="368" height="184" alt="">
-      </a>
-      <span class="promo-tag" aria-hidden="true">{{ ad.tag }}</span>
-    </div>
-    ```
-
+    ⚠ 第 401 轮复查：`_promo.html:5-29` 3 处 aria-hidden="true"——promo_x 关闭叉 svg（:5）+
+    promo-tag 标签（:15 小卡那张「赞助」角标）+ promo-card-img 图（:29 大图那张 img，alt=""）。
+    壳里那批全是 QLabel 文字/手搓字形/装饰 QFrame——读屏只念 accessibleName（小卡报
+    「N：M（在浏览器里打开 …）」），装饰件天然不念（aria-hidden 等价，这条是复查）。
     **常驻、没有 ×**（用户 2026-12-03 定的，`card_promo` 那个才有）；清单空着 / 图片没下载好 /
     开关关着时整块不画也不占位置（`promo_data.pick` 回 None）。壳里以前只有总览页右列那个
     `card_promo`（`qt_overview.py:3448` `_show_promo`），侧边栏这个位置从来没画 ——
@@ -765,6 +775,11 @@ SIDE_PROMO_W = 200
 class SideBlocks(_Themed, QFrame):
     """三块一起（侧边栏下面那一列）：占用、素材池、头像/账户。
 
+    ⚠ 第 378 轮复查：`_side.html:18-97` 13 处 aria-hidden="true"——svg 图标 18（sun/moon/
+    caret/tick）+ side-badge（铃铛角标数字）+ side-holiday-lights + acct-chip-avatar。
+    壳里那批全是 QLabel 文字/手搓字形/装饰 QFrame——读屏只念 accessibleName（badge 报
+    数字、caret 报展开收起、tick 报选中），装饰 svg 天然不念（aria-hidden 等价，这条是复查）。
+
     ⚠ 账户那一行第 82 轮改成能点的：网页那边 `_side.html:47` 是一个 `<button>`，点了弹
     `#acct-menu`（昵称邮箱、看哪个游戏账号、「账户设置」→ `account.page`）。壳里以前只是一行
     头像 + 昵称的纯装饰 —— **整个账户页从来没有入口**，`qt_cloud.CloudCard`（账户页左栏
@@ -803,10 +818,16 @@ class SideBlocks(_Themed, QFrame):
         self.account = QPushButton(self)
         self.account.setObjectName("evoSideAcct")
         self.account.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.account.setProperty("_evo_hand_cursor", True)
         self.account.setCursor(Qt.CursorShape.PointingHandCursor)
         self.account.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.account.setAccessibleName("账户设置")
         self.account.setToolTip("账户设置")
+        #: ⚠ 第 242 轮：`_side.html:63` 那个 `aria-haspopup="menu"`——网页 acct-chip
+        #: 读屏念「会弹出菜单」。壳里 clicked→asked_account 对偶**弹出**，但
+        #: haspopup 是**读屏态**——补 accessibleDescription
+        self.account.setAccessibleDescription("会弹出菜单")
         self.account.clicked.connect(self.asked_account.emit)
         row = QHBoxLayout(self.account)
         row.setContentsMargins(4, 3, 4, 3)
@@ -914,6 +935,9 @@ class SideBlocks(_Themed, QFrame):
             self._menu.deleteLater()
         menu = QMenu(self)
         menu.setObjectName("evoAcctMenu")
+        #: ⚠ 第 373 轮复查：`_side.html:92/:97` acct-menu-item `role="menuitemradio"`
+        #: aria-checked——网页读屏念「已选中」。壳里那几行 QAction setCheckable+setChecked
+        #: （QMenu 的 checkable action 读屏原生报 checked）——aria-checked 等价，这条是复查
         #: `:70-75` 菜单顶上那一块：头像（`avatar(me, "md")` = 40 像素）+ 昵称 + 打码的邮箱。
         #: 壳里以前一上来就是账号那几行 —— 登录的是谁、什么邮箱，菜单里看不出来
         menu.addAction(self._menu_head(menu))
@@ -939,6 +963,14 @@ class SideBlocks(_Themed, QFrame):
         setting.setData("")
         for action in menu.actions():
             action.triggered.connect(lambda _c=False, which=action.data(): self._picked(which))
+        #: ⚠ 第 221 轮：`_side.html:86` 那个 `role="group" aria-labelledby="acct-menu-games"`
+        #: （「看哪个游戏账号」那几行账号）——壳里是 QMenu 的 QAction 串，没有分组宿主；
+        #: QMenu 本身挂上组名，读屏进菜单念得出「看哪个游戏账号」
+        menu.setAccessibleName("看哪个游戏账号")
+        #: ⚠ 第 312 轮：`_side.html:84/:103` acct-menu-sep `role="separator"`——
+        #: 网页读屏念「分隔线」。壳里 QMenu.addSeparator() 是原生分隔线
+        #: （读屏自带 role=separator），补 menu accessibleDescription 报分隔线
+        menu.setAccessibleDescription("看哪个游戏账号，含分隔线")
         self._menu = menu
         return menu
 

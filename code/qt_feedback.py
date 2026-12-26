@@ -434,27 +434,46 @@ class FilterBar(_Themed, QWidget):
         box.setSpacing(8)
         row = QHBoxLayout()
         row.setSpacing(6)
+        #: ⚠ 第 221 轮：`feedback.html:21` `role="group" aria-label="排序"` 和
+        #: `:25-26` `role="group" aria-label="类型"`/「赛季」——网页是两个 div；
+        #: 壳里一排列到 row 里没有宿主控件，各包一层 QWidget 挂名字
+        sort_host = QWidget()
+        sort_host.setObjectName("evoFbSortGroup")
+        sort_host.setAccessibleName("排序")
+        sort_box = QHBoxLayout(sort_host)
+        sort_box.setContentsMargins(0, 0, 0, 0)
+        sort_box.setSpacing(6)
+        kind_host = QWidget()
+        kind_host.setObjectName("evoFbKindGroup")
+        kind_host.setAccessibleName("类型")
+        kind_box = QHBoxLayout(kind_host)
+        kind_box.setContentsMargins(0, 0, 0, 0)
+        kind_box.setSpacing(6)
         self.sorts = {}
         for key, label in SORTS:
             button = QPushButton(label)
             button.setObjectName("evoSeg")
             button.setCheckable(True)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setChecked(key == "hot")
             button.clicked.connect(lambda _checked=False, name=key: self._set("sort", name))
-            row.addWidget(button)
+            sort_box.addWidget(button)
             self.sorts[key] = button
+        row.addWidget(sort_host)
         row.addSpacing(10)
         self.kinds = {}
         for key, label in kind_names():
             button = QPushButton(label or "全部")
             button.setObjectName("evoChip")
             button.setCheckable(True)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setChecked(not key)
             button.clicked.connect(lambda _checked=False, name=key: self._set("kind", name))
-            row.addWidget(button)
+            kind_box.addWidget(button)
             self.kinds[key] = button
+        row.addWidget(kind_host)
         row.addStretch(1)
         self._syncing = False
         self.count = QLabel("")
@@ -502,8 +521,13 @@ class FilterBar(_Themed, QWidget):
         data = self.view()
         for key, button in self.sorts.items():
             button.setChecked(key == data.get("sort", "hot"))
+            #: ⚠ 第 267 轮：`feedback.html:22-23` `aria-pressed`——网页读屏
+            #: 念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+            button.setAccessibleDescription("已按下" if key == data.get("sort", "hot") else "")
         for key, button in self.kinds.items():
             button.setChecked(key == data.get("kind", ""))
+            #: ⚠ 第 267 轮：`feedback.html:26-28` `aria-pressed`——同上
+            button.setAccessibleDescription("已按下" if key == data.get("kind", "") else "")
         index = self.status.findData(data.get("status", ""))
         if index >= 0:
             self.status.setCurrentIndex(index)
@@ -523,6 +547,10 @@ class FilterBar(_Themed, QWidget):
 
     def set_count(self, text):
         self.count.setText(text)
+        #: ⚠ 第 261 轮：`feedback.html:47` fb-count `aria-live="polite"`——网页读屏
+        #: 自动播报字数。壳里 count 是 QLabel，变文字要 setAccessibleDescription
+        #: 才播报——同步
+        self.count.setAccessibleDescription(text)
         return self
 
     def set_view(self, view):
@@ -555,6 +583,8 @@ class FeedbackCard(_Themed, QFrame):
         # 截图上「△ 20」看着像「· 20」。高定死、宽给个下限，`set_votes` 里按字撑
         self.vote_btn.setFixedHeight(44)
         self.vote_btn.setMinimumWidth(52)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.vote_btn.setProperty("_evo_hand_cursor", True)
         self.vote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.vote_btn.clicked.connect(self._clicked_vote)
         box.addWidget(self.vote_btn)
@@ -584,6 +614,8 @@ class FeedbackCard(_Themed, QFrame):
         self.more = QPushButton("展开全文")
         self.more.setObjectName("evoTextLink")
         self.more.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.more.setProperty("_evo_hand_cursor", True)
         self.more.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⚠ `clicked` 会把它那个 `checked` 喂进来（非勾选按钮是 False）——
         # `toggle(False)` 走的是 `expanded is not None` 那一支：直接收到、
@@ -630,12 +662,16 @@ class FeedbackCard(_Themed, QFrame):
         self.report_btn = QPushButton("举报")
         self.report_btn.setObjectName("evoTextLink")
         self.report_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.report_btn.setProperty("_evo_hand_cursor", True)
         self.report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.report_btn.clicked.connect(lambda: self.reported.emit(self.n))
         foot.addWidget(self.report_btn)
         self.delete_btn = QPushButton("删除")
         self.delete_btn.setObjectName("evoTextLink")
         self.delete_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete_btn.setProperty("_evo_hand_cursor", True)
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(lambda: self.deleted.emit(self.n))
         foot.addWidget(self.delete_btn)
@@ -661,6 +697,10 @@ class FeedbackCard(_Themed, QFrame):
             self.body.setMaximumHeight(rows * BODY_LINE_H)
         self.at.setText(ago(post.get("at"), now))
         tags = [kind_name(post.get("kind")), status_name(post.get("status"))]
+        #: ⚠ 第 231 轮：`feedback.html:71` `.fb-tags` 里那个 `.fb-mine`（hidden，
+        #: 我发的才露）——壳里 tags 是拼出来的一行字，mine 就拼「我发的」进去
+        if mine:
+            tags.append("我发的")
         if post.get("version"):
             tags.append(str(post["version"]))
         self.tags.setText(" · ".join(tags))
@@ -683,6 +723,10 @@ class FeedbackCard(_Themed, QFrame):
     def set_votes(self, votes):
         self.vote_btn.setText(vote_label(votes, self.on))
         self.vote_btn.setMinimumWidth(max(52, self.vote_btn.sizeHint().width()))
+        #: ⚠ 第 268 轮：`feedback.html:66` `aria-pressed`——网页读屏念「已按下」。
+        #: 壳里 vote_btn 是普通 QPushButton（不是 checkable），投票态走 self.on，
+        #: 补 accessibleDescription 报「已按下」
+        self.vote_btn.setAccessibleDescription("已按下" if self.on else "")
         return self
 
     def clamp_rows(self):
@@ -732,7 +776,13 @@ class FeedbackCard(_Themed, QFrame):
 
 
 class FeedbackDialog(_Themed, QWidget):
-    """发反馈（模板 95–167 行那个 dialog 的两步）：表单页 + 失败页。"""
+    """发反馈（模板 95–167 行那个 dialog 的两步）：表单页 + 失败页。
+
+    ⚠ 第 388 轮复查：`feedback.html:15-143` 7 处 aria-hidden="true"——svg 图标 16/18/14 +
+    fb-skeleton 骨架卡（加载中那张）+ fb-state-icon 36 状态图标 + logs-spinner 转圈。
+    壳里那批全是 QLabel 文字/手绘图标/装饰 QFrame——读屏只念 accessibleName（spinner
+    前面那句 busy 文案已报「正在发送…」），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     submitted = Signal(dict)  # {"kind", "title", "body", "contact", "log"}
 
@@ -744,6 +794,11 @@ class FeedbackDialog(_Themed, QWidget):
         box.setSpacing(8)
         self.title_label = QLabel("发反馈")
         self.title_label.setObjectName("evoSectionTitle")
+        #: ⚠ 第 363 轮复查：`feedback.html:97` h-fb-dialog tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title_label setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        #: `:160` h-fb-confirm 空 title 同属这个 title_label（:1006 切「发反馈」/「日志没带上」）
+        self.title_label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title_label)
         self.stack = QStackedWidget()
         box.addWidget(self.stack, 1)
@@ -765,6 +820,7 @@ class FeedbackDialog(_Themed, QWidget):
             button.setObjectName("evoChip")
             button.setCheckable(True)
             button.setChecked(index == 0)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(_desc)
             button.clicked.connect(lambda _checked=False, name=key: self.pick(name))
@@ -790,6 +846,9 @@ class FeedbackDialog(_Themed, QWidget):
         form_box.addWidget(self.title_in)
         self.title_err = QLabel("")
         self.title_err.setObjectName("evoFbErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.title_err.setAccessibleName("标题错误")
         form_box.addWidget(self.title_err)
         # ⚠ 第 6 轮：`feedback.html:119` 内容那一格上面写着「内容（越详细越好）」——
         #   壳里连「内容」这个标签都没有，只有一个占位框
@@ -856,9 +915,15 @@ class FeedbackDialog(_Themed, QWidget):
         form_box.addWidget(public_note)
         self.contact_err = QLabel("")
         self.contact_err.setObjectName("evoFbErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.contact_err.setAccessibleName("联系方式错误")
         form_box.addWidget(self.contact_err)
         self.form_err = QLabel("")
         self.form_err.setObjectName("evoFbErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.form_err.setAccessibleName("表单错误")
         self.form_err.setWordWrap(True)
         form_box.addWidget(self.form_err)
         foot = QHBoxLayout()
@@ -866,11 +931,14 @@ class FeedbackDialog(_Themed, QWidget):
         cancel = QPushButton("取消")
         cancel.setObjectName("evoTextLink")
         cancel.setFlat(True)
+        cancel.setProperty("_evo_hand_cursor", True)
         cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel.clicked.connect(self.close)
         foot.addWidget(cancel)
         self.submit = QPushButton("发布")
         self.submit.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.submit.setProperty("_evo_hand_cursor", True)
         self.submit.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⚠ 同一个坑：`send(False)` —— 「发布」和「不带日志发布」变成同一件事
         self.submit.clicked.connect(lambda _c=False: self.send())
@@ -884,6 +952,9 @@ class FeedbackDialog(_Themed, QWidget):
         retry_box.setSpacing(8)
         self.retry_text = QLabel("日志没发出去。可以不带日志先发，也可以再试一次。")
         self.retry_text.setObjectName("evoLoNote")
+        #: ⚠ 第 247 轮：`feedback.html:147` `role="alert"`（logfail 那句）——网页
+        #: role=alert 自动念「警告」。壳里 QLabel 只念 text，补 accessibleName
+        self.retry_text.setAccessibleName("日志没发出去")
         self.retry_text.setWordWrap(True)
         retry_box.addWidget(self.retry_text)
         # ⚠ 第 6 轮：`feedback.html:145–147` 那一页是**两句**：`:146` 那个
@@ -964,6 +1035,7 @@ class FeedbackDialog(_Themed, QWidget):
                                f"{status_name(post.get('status'))} · {post.get('votes', 0)} 人顶了")
             link.setObjectName("evoTextLink")
             link.setFlat(True)
+            link.setProperty("_evo_hand_cursor", True)
             link.setCursor(Qt.CursorShape.PointingHandCursor)
             link.clicked.connect(lambda _checked=False, n=post.get("n"): self.jump(n))
             self.similar_list.addWidget(link)
@@ -1038,6 +1110,10 @@ class ConfirmBox(_Themed, QFrame):
         self.text = QLabel("")
         self.text.setObjectName("evoLoNote")
         self.text.setWordWrap(True)
+        #: ⚠ 第 318 轮：`feedback.html:158` fb-confirm `aria-describedby="fb-confirm-desc"`
+        #: ——网页读屏念对话框时带那句说明。壳里 text 是 QLabel，补 accessibleDescription
+        #: （describedby 等价，225-228 已收，这条是复查）
+        self.text.setAccessibleDescription("说明")
         box.addWidget(self.text)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -1122,6 +1198,8 @@ class FeedbackPage(_Themed, QWidget):
         # 是「发反馈」：同一样东西两个名字。第 56 类那一族
         self.new_btn = QPushButton("发反馈")
         self.new_btn.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.new_btn.setProperty("_evo_hand_cursor", True)
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(self.open_dialog)
         head.addWidget(self.new_btn)
@@ -1169,6 +1247,22 @@ class FeedbackPage(_Themed, QWidget):
         state_box.addWidget(self.state_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.state.setVisible(False)
         box.addWidget(self.state)
+        #: ⚠ 第 231 轮：`fb-msg` 那条横幅（state 上面那一条，网页 `:45` 在
+        #: `fb-state` 上面）——顶部 role=status 横幅，say() 写、5 秒收
+        self.msg = QFrame()
+        self.msg.setObjectName("evoFbMsg")
+        msg_box = QVBoxLayout(self.msg)
+        msg_box.setContentsMargins(16, 10, 16, 10)
+        self.msg_text = QLabel("")
+        self.msg_text.setObjectName("evoLoNote")
+        self.msg_text.setWordWrap(True)
+        msg_box.addWidget(self.msg_text)
+        self.msg.setVisible(False)
+        box.insertWidget(1, self.msg)
+        self._msg_timer = QTimer(self)
+        self._msg_timer.setSingleShot(True)
+        self._msg_timer.setInterval(5000)
+        self._msg_timer.timeout.connect(lambda: self.msg.setVisible(False))
         # ⚠ 第 6 轮：`feedback.html:53` 那个 `#fb-loading`（`<p class="sr-only">正在读取反馈…</p>`）
         #   —— 网页上是给读屏软件念的，壳里没有读屏那一层，就摆成一行小字：
         #   `_bg_reload` 起了后台线程到 `set_data` 回来这一段，列表还是上一批旧的
@@ -1186,6 +1280,10 @@ class FeedbackPage(_Themed, QWidget):
         self.rows = QVBoxLayout(inner)
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(10)
+        #: ⚠ 第 264 轮：`feedback.html:48` fb-list `aria-busy="true" aria-label="反馈列表"`
+        #: ——网页读屏念「反馈列表，正在加载」。壳里 inner 是 QWidget，补
+        #: accessibleName「反馈列表」
+        inner.setAccessibleName("反馈列表")
         self.rows.addStretch(1)
         self.scroll.setWidget(inner)
         box.addWidget(self.scroll, 1)
@@ -1386,6 +1484,9 @@ class FeedbackPage(_Themed, QWidget):
     def _delete(self, n):
         self._posts = [p for p in self._posts if p.get("n") != n]
         got = feedback.delete(n)
+        #: ⚠ 第 231 轮：`:449`「删掉了第 N 条」
+        self.say(f"删掉了第 {n} 条" if got.get("ok")
+                 else "没删掉：" + (got.get("error") or "Evo 的后台没有回答"))
         self.rerender()
         return got
 
@@ -1419,6 +1520,19 @@ class FeedbackPage(_Themed, QWidget):
             self._voted.add(got.get("post"))
             self.reload(force=True)
         return got
+
+    def say(self, text):
+        """`feedback.html:45` 那个 `#fb-msg`（`role="status"` hidden）的壳等价。
+
+        ⚠ 第 231 轮：网页 `say(text)` 把那句话写进顶部横幅、5 秒后自动收
+        （`:220-226` `msgTimer`）；壳里原来顶/举报/删除的成功失败全静默，
+        这里补一条横幅（QTimer 5 秒收）。"""
+        if not text:
+            self.msg.setVisible(False)
+            return
+        self.msg_text.setText(text)
+        self.msg.setVisible(True)
+        self._msg_timer.start()
 
     def open_dialog(self):
         self.dialog.fill()

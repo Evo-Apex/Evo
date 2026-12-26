@@ -254,6 +254,11 @@ class Progress(_Themed, QWidget):
 
     def set_percent(self, percent):
         self._percent = max(0, min(100, int(percent or 0)))
+        #: ⚠ 第 248 轮：`_update.html:20` `role="progressbar" aria-valuenow`——网页
+        #: 读屏念「进度条，42%」。壳里 Progress 是 QWidget 手搓横条，只画宽度——
+        #: 补 accessibleDescription 报百分比
+        #: ⚠ 第 309 轮：补「进度条」角色——网页 role="progressbar" 读屏念「进度条，42%」
+        self.setAccessibleDescription(f"进度条，{self._percent}%")
         self._place()
         return self._percent
 
@@ -330,6 +335,9 @@ class UpdateBanner(_Themed, QFrame):
         text, tip, err = headline(self._job, version, offer)
         self._base = text
         self.text.setText(text)
+        #: ⚠ 第 294 轮：`_update.html:23` progress-text `role="status" aria-atomic="true"`
+        #: ——网页读屏整块念。壳里 QLabel 变文字，补 accessibleDescription 同步
+        self.text.setAccessibleDescription(text)
         phase = str((self._job or {}).get("phase") or "")
         self._show_tip(tip, err)
         self._show_progress(self._job, phase)
@@ -409,6 +417,7 @@ class UpdateBanner(_Themed, QFrame):
             button = QPushButton(label)
             button.setObjectName("evoPrimary" if primary else "evoGhost")
             button.setProperty("evoBannerBtn", True)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFixedHeight(30)
             #: `install_button`（`:47`）：`{% if job.blocked %}disabled aria-describedby=…{% endif %}`

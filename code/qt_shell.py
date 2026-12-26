@@ -78,6 +78,11 @@ def build_window(url=None, conn=None, on_closed=None, theme=None, db_path=None):
     with _lock:
         app.setApplicationName("Evo")
         app.setOrganizationName("Evo")
+    #: ⚠ 第 212 轮：禁用面光标回落——qt_app 主入口挂了，这边是托盘侧宿主入口，
+    #: 两个都得装（install 幂等，重复装返回同一个）
+    import qt_cursor
+
+    qt_cursor.install(app)
     # ⚠ `db_path` 要一路传下去：`cloud_sync` 那几个函数（绑定、问绑没绑上、解绑、
     # 「绑定前那几局要不要传」）都按库文件路径找设置，`sqlite3.Connection` 身上没有这个名字
     window = qt_app.EvoWindow(conn if conn is not None else open_db(), panel_base=url,

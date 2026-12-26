@@ -495,6 +495,8 @@ class FinanceCard(_Themed, QFrame):
         self.water = WaterCanvas(self)
         self.open = QPushButton("")
         self.open.setObjectName("evoFinanceOpen")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.open.setProperty("_evo_hand_cursor", True)
         self.open.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open.setFlat(True)
         self.open.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)

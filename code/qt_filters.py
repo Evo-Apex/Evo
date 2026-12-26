@@ -45,6 +45,10 @@ class FilterSeg(_Themed, QWidget):
         抓图上「本赛季 / 上赛季 / 全部」和「全部模式 / 排位 / 匹配 / 外卡 / 其他」
         两坨按钮挤在一起、看不出各管什么）。"""
         QWidget.__init__(self, parent)
+        #: ⚠ 第 218 轮：`matches.html:26` 那个 `role="group" aria-labelledby`——
+        #: title 给了就同时挂成读屏名（网页 label 就是 group 的名字）
+        if title:
+            self.setAccessibleName(title)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(FILTER_LABEL_GAP)
@@ -68,6 +72,7 @@ class FilterSeg(_Themed, QWidget):
             button.setCheckable(True)
             button.setChecked(key == first)  # 第一项是「全部」，默认选中（不设的话 key() 一直是 None）
             button.setProperty("seg_on", key == first)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked=False, k=key: self._pick(k))
             self._buttons.append(button)
@@ -85,6 +90,13 @@ class FilterSeg(_Themed, QWidget):
             on = self._keys[index] == key
             button.setChecked(on)
             button.setProperty("seg_on", on)
+            #: ⚠ 第 237 轮：`_range.html:12/:18` 那个 `aria-current="true"`——
+            #: 网页选中那个 chip 带 aria-current，读屏念「当前」。壳里 chec
+            #: ⚠ 第 352 轮复查：`stats_all.html:62/:71` mode/tier `aria-current="true"`
+            #: ——网页读屏念「当前」。壳里 modes/tiers 都是 FilterSeg，_paint 统一刷
+            #: desc（current 等价，237 已收，这条是复查）ked
+            #: 对偶底色，但 aria-current 是**读屏状态**不是视觉——补 accessibleDescription
+            button.setAccessibleDescription("当前" if on else "")
             button.style().unpolish(button)
             button.style().polish(button)
 
@@ -252,6 +264,8 @@ class FilterBar(_Themed, QWidget):
         self.export = QPushButton("导出 CSV")
         self.export.setObjectName("evoExport")
         self.export.setToolTip("导出全部对局（每局带玩家名，可以自己按账号筛）")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.export.setProperty("_evo_hand_cursor", True)
         self.export.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export.clicked.connect(self.export_clicked.emit)
         self.box.addWidget(self.export)
@@ -265,6 +279,8 @@ class FilterBar(_Themed, QWidget):
         #: aria 那一半补上：这一排只有战绩页在用，`matches.html:94` 传的是「刷新战绩」
         #: （录像页「刷新录像」、数据页「刷新我的数据」各自走自己那颗，见 `recordings.html:44` / `stats.html:31`）
         self.refresh.setAccessibleName("刷新战绩")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.refresh.setProperty("_evo_hand_cursor", True)
         self.refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh.setIconSize(qt_theme.spin_size())
         self.refresh.setFixedSize(34, 34)
@@ -290,6 +306,7 @@ class FilterBar(_Themed, QWidget):
         """`.check`：一个方框加一句话（网页那边勾上就提交）。`.check { gap: 8px; min-height: 38px }`"""
         button = QCheckBox(text)
         button.setObjectName("evoFilterCheck")
+        button.setProperty("_evo_hand_cursor", True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setMinimumHeight(38)
         self.box.addWidget(button)

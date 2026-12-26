@@ -86,6 +86,10 @@ class FavNote(_Themed, QFrame):
 
     def __init__(self, parent=None):
         QFrame.__init__(self, parent)
+        #: ⚠ 第 205 轮：`base.html:580` 那个 `#evo-toasts` role="region"
+        #: aria-label="操作提示"——壳里的 flash 就是这条 FavNote（`show_note`）
+        self.setAccessibleName("操作提示")
+
         self.setObjectName("evoFavNote")
         self.setProperty("card", True)
         box = QHBoxLayout(self)
@@ -102,6 +106,8 @@ class FavNote(_Themed, QFrame):
         #: 壳里原来只有 `:9` 那一档（`<a>查看录像</a>`），`:7` 那一档没有
         self.fav_btn = QPushButton(FOR_ON)
         self.fav_btn.setObjectName("evoFavAct")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.fav_btn.setProperty("_evo_hand_cursor", True)
         self.fav_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.fav_btn.setVisible(False)
         self.fav_btn.clicked.connect(self._picked_favorite)
@@ -110,12 +116,16 @@ class FavNote(_Themed, QFrame):
         self.fav_enabled = True
         self.watch_btn = QPushButton("查看录像")
         self.watch_btn.setObjectName("evoFavWatch")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.watch_btn.setProperty("_evo_hand_cursor", True)
         self.watch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.watch_btn.clicked.connect(lambda: self.watch.emit(str(self.video_id)))
         box.addWidget(self.watch_btn)
         self.watch_btn.setVisible(False)
         self.close_btn = QPushButton("×")
         self.close_btn.setObjectName("evoFavNoteClose")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setToolTip("关闭")
         self.close_btn.clicked.connect(self.hide)
@@ -134,6 +144,10 @@ class FavNote(_Themed, QFrame):
         #: `{% if shortcut %}`：有那一档就把「查看录像」换成那颗按钮
         shortcut = self.fav_match_id is not None
         self.fav_btn.setText(FOR_ON if self.fav_enabled else FOR_OFF)
+        #: ⚠ 第 274 轮：`matches.html:131` 行内收藏星 `aria-pressed`——网页读屏
+        #: 念「已按下」。壳里 fav_btn 是普通 QPushButton（文字切 FOR_ON/FOR_OFF），
+        #: 补 accessibleDescription
+        self.fav_btn.setAccessibleDescription("已按下" if self.fav_enabled else "")
         self.fav_btn.setVisible(shortcut)
         self.watch_btn.setVisible(bool(video_id) and not shortcut)
         self.setVisible(True)
@@ -186,6 +200,7 @@ class UnfavDialog(QDialog):
                                      ("同时取消录像收藏", "remove", False), ("保留录像收藏", "keep", True)):
             button = QPushButton(text)
             button.setObjectName("evoUnfavPrimary" if primary else "evoUnfavButton")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             if primary:
                 button.setDefault(True)
@@ -209,6 +224,11 @@ FOR_OFF = "同时取消战绩收藏"
 
 class MatchesPage(_Themed, QWidget):
     """战绩页。信号：`row_clicked(match_id)`（双击一行，第 10 轮展开）、`review_clicked()`（点横幅）、
+
+    ⚠ 第 389 轮复查：`matches.html:15-173` 6 处 aria-hidden="true"——svg 图标 18/16/14 +
+    legend_label 传奇剪影（:137 legend_icon）+ branch 树枝线（:147/:162 `.branch` 那一列
+    第一列的装饰竖线/折线）。壳里那批全是 QLabel 文字/LegendIcon 剪影/手绘竖线——读屏
+    只念 accessibleName（legend 报传奇名），装饰件天然不念（aria-hidden 等价，这条是复查）。
     `export_clicked()`（导出 CSV）、`watch_video(video_id)`（看这一局的录像，第 60 轮加的）。
 
     `watch_video` 为什么要发信号：以前 `_watch_video` 里直接
@@ -266,6 +286,8 @@ class MatchesPage(_Themed, QWidget):
         # 待确认横幅（`.banner-warn`：有识别不确定的局时出现，点它只看这一批）
         self.banner = QPushButton()
         self.banner.setObjectName("evoBanner")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.banner.setProperty("_evo_hand_cursor", True)
         self.banner.setCursor(Qt.CursorShape.PointingHandCursor)
         self.banner.clicked.connect(self._go_review)
         root.addWidget(self.banner)
@@ -375,6 +397,7 @@ class MatchesPage(_Themed, QWidget):
         self.next_btn.setObjectName("evoPagerNext")
         self.next_btn.clicked.connect(lambda: self.move_page(1))
         for button in (self.prev_btn, self.next_btn):
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFixedHeight(PAGER_H)
         #: ⚠ 第 124 轮：这一行原来是 652 最小宽 —— 两句话（各 216）+ 两颗按钮（各 80）
@@ -499,7 +522,11 @@ class MatchesPage(_Themed, QWidget):
         self._open_id = match_id
         #: `:129` 那个 `<a aria-expanded="true" aria-label="展开第 N 号对局的队友">`
         #: —— 壳里那一格不是控件（整行都能点、展开是表底那一块），只能记在表上
+        #: ⚠ 第 333 轮复查：`matches.html:129` aria-expanded + `:171` 详情展开——
+        #: 网页读屏念「已展开」。壳里 table 记展开态（setAccessibleName），补 accessibleDescription
+        #: （expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
         self.table.setAccessibleName(f"第 {match_id} 号对局的队友")
+        self.table.setAccessibleDescription("已展开")
         videos = {}
         try:
             import panel_recordings

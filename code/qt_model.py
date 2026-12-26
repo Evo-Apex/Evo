@@ -180,6 +180,14 @@ class MatchModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             tip = _tooltip(col, row)
             return tip if tip else None
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            #: ⚠ 第 207 轮：`QAccessibleTable` 读的就是这个 role——委托画的格子没有
+            #: 控件，三个热区（徽章 :129 / 星 :131 / 录像链接 :137）的读屏通路
+            if col.key == "placement":
+                return f"展开第 {_raw(row, 'id')} 号对局的队友"
+            if col.key == "legend" and _raw(row, "rec_link"):
+                return f"看第 {_raw(row, 'id')} 号对局的录像"
+            return _tooltip(col, row)
         if role == Qt.ItemDataRole.ForegroundRole:
             key = fg_key(col, row)
             return QColor(qt_theme.colors(self._theme)[key]) if key else None

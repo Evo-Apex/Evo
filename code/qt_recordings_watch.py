@@ -227,6 +227,7 @@ class EventLane(_Themed, QFrame):
         #: （⚠ 原来 `_x()` 是 duration×0 恒 0，←/→ 全跳到 2% 位置；且 Left 写成
         #: 加法——就算 _x 对了也往前跳。双料一起修）
         self._last = 0.0
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("时间轴：点一下跳过去")
@@ -524,7 +525,10 @@ TAG_BLACK = "黑屏"                                            # `:23` `.rec-ta
 #: ② `:35` 那颗按钮上的字 + 两个 aria（`aria-expanded` 跟着收放换）
 EDIT_TOGGLE_TEXT = "快速剪辑"
 EDIT_TOGGLE_ARIA = "快速剪辑"
-#: ⚠ 第 123 轮：`:35` `aria-controls="rec-edit"` 指的是网页那块 `#rec-edit`；壳里点它走
+#: ⚠ 第 332 轮复查：`:35` `aria-controls="rec-edit"` 指的是网页那块 `#rec-edit`；壳里点它走
+#: ——`aria-controls` 指到壳里那个真控件（`evoRecWatchRight`），`aria-description` 把「收放的是右列」说清。
+#: controls 等价 123 已收（285-289 复查），这条是复查——壳对偶已挂 `EDIT_CONTROLS` + `EDIT_TOGGLE_DESC`
+#: **两个语义**。`aria-controls` 指到壳里那个真控件上，`aria-description` 把「收放的是右列」说清
 #: `_set_right(1)`（右列那个 `QStackedWidget` 切页，objectName `evoRecWatchRight`，`:507`）——
 #: **两个语义**。`aria-controls` 指到壳里那个真控件上，`aria-description` 把「收放的是右列」说清
 EDIT_CONTROLS = "evoRecWatchRight"
@@ -551,6 +555,11 @@ def match_side(item):
 class _IoKeys(QObject):
     """`_recordings_watch_edit_keys.html:2-8` 那一根 `document.addEventListener("keydown")`
     的壳版：剪辑开着时 **I = 起点、O = 终点**。
+
+    ⚠ 第 367 轮复查：`_recordings_watch_edit.html:68/:74` rec-edit-in/out
+    aria-keyshortcuts="I"/"O"——网页读屏念快捷键。壳里 I/O 那根 app 级
+    eventFilter 接键 + 那两颗 nudge 按钮（aria-label 已报「起点/终点」）——
+    keyshortcuts 等价，这条是复查。
 
     网页挂在 document 上、焦点在谁身上都接——壳里对应的就是 **app 级**事件过滤器
     （装在页子上只接得到页面自己那一份）。挂在页面名下当子对象：页面 deleteLater
@@ -704,6 +713,8 @@ class RecWatchPage(_Themed, QWidget):
         box.setSpacing(10)
         self.folder_btn = QPushButton(SHOW_FOLDER)
         self.folder_btn.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.folder_btn.setProperty("_evo_hand_cursor", True)
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.folder_btn.clicked.connect(self._show_folder)
@@ -711,6 +722,8 @@ class RecWatchPage(_Themed, QWidget):
         box.addStretch(1)
         self.del_btn = QPushButton(delete_text(edit=bool(item.get("clip")), whole=not item.get("clip")))
         self.del_btn.setObjectName("evoRecDanger")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.del_btn.setProperty("_evo_hand_cursor", True)
         self.del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.del_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.del_btn.setToolTip(DEL_FULL_ASK)     # 问句随数据换，`_set_black` 那一路一起更新
@@ -763,6 +776,8 @@ class RecWatchPage(_Themed, QWidget):
         out.setSpacing(10)
         self.back = QPushButton("‹ 录像")
         self.back.setObjectName("evoRecBack")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.back.setProperty("_evo_hand_cursor", True)
         self.back.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.back.setAccessibleName("回录像列表")
@@ -865,6 +880,8 @@ class RecWatchPage(_Themed, QWidget):
             self.edit_toggle = QPushButton(EDIT_TOGGLE_TEXT)
             self.edit_toggle.setObjectName("evoRecEditToggle")
             self.edit_toggle.setCheckable(True)
+            # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+            self.edit_toggle.setProperty("_evo_hand_cursor", True)
             self.edit_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
             self.edit_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.edit_toggle.setAccessibleName(EDIT_TOGGLE_ARIA)
@@ -908,6 +925,10 @@ class RecWatchPage(_Themed, QWidget):
         if self.edit_toggle is not None:
             self.edit_toggle.setChecked(int(index) == 1)
             self.edit_toggle.setProperty("ariaExpanded", "true" if int(index) == 1 else "false")
+            #: ⚠ 第 297 轮：`_recordings_watch_edit_preview.html:71`
+            #: JS setAttribute("aria-expanded")——网页读屏念「已展开」。
+            #: 壳里 ariaExpanded property 是视觉态，补 accessibleDescription
+            self.edit_toggle.setAccessibleDescription("已展开" if int(index) == 1 else "")
         return int(index)
 
     # ---------- 数据 ----------

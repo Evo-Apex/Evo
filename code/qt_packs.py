@@ -344,6 +344,7 @@ class WarnBanner(_Themed, QFrame):
     def __init__(self, parent=None):
         QFrame.__init__(self, parent)
         self.setObjectName("evoBannerWarn")
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⚠ 第 108 轮：`qt_complete` 的「B 假按钮」抓的就是这两条 ——
         # 整条可点的 `QFrame`，`ReviewBanner` 那边有 `setFocusPolicy(StrongFocus)` +
@@ -438,6 +439,8 @@ class PacksBanner(_Themed, QFrame):
         self.link = QPushButton("Evo Pool ↗")
         self.link.setObjectName("evoTextLink")
         self.link.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.link.setProperty("_evo_hand_cursor", True)
         self.link.setCursor(Qt.CursorShape.PointingHandCursor)
         self.link.clicked.connect(lambda _c=False: self.link_clicked.emit("pool"))
         sign_row.addWidget(self.link)
@@ -482,9 +485,19 @@ class SparkCard(_Themed, QFrame):
         self.gear.setObjectName("evoIconBtn")
         self.gear.setFixedSize(28, 28)
         self.gear.setToolTip("用 Evo 之前，上次出传家宝以后开了多少包")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.gear.setProperty("_evo_hand_cursor", True)
         self.gear.setCursor(Qt.CursorShape.PointingHandCursor)
         #: `:87` 那颗 `aria-label="设置初始包数" title="设置初始包数"`
         self.gear.setAccessibleName("设置初始包数")
+        #: ⚠ 第 331 轮：`packs.html:88` pity-toggle `aria-controls="pity-form"`
+        #: ——网页读屏念「控制 保底表单」。壳里 gear 是 QPushButton（齿轮，展开保底表单），
+        #: 补 accessibleDescription（controls 等价，285-289 已收，这条是复查）
+        self.gear.setAccessibleDescription("控制 保底表单")
+        #: ⚠ 第 334 轮复查：`packs.html:88` pity-toggle `aria-expanded`
+        #: ——网页读屏念「已展开/已收起」。壳里 gear 补 accessibleDescription
+        #: （expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
+        self.gear.setAccessibleDescription("控制 保底表单，点击展开或收起")
         self.gear.setToolTip("设置初始包数")
         self.gear.clicked.connect(self._show_form)
         head.addWidget(self.gear)
@@ -531,6 +544,8 @@ class SparkCard(_Themed, QFrame):
         form_box.addWidget(self.spin)
         self.save = QPushButton("保存")
         self.save.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save.setProperty("_evo_hand_cursor", True)
         self.save.setCursor(Qt.CursorShape.PointingHandCursor)
         form_box.addWidget(self.save)
         form_box.addStretch(1)
@@ -557,6 +572,10 @@ class SparkCard(_Themed, QFrame):
         self.spin.setMaximum(max(1, int(summary.get("spark_target") or 500) - 1))
         self.spin.setValue(int(data.get("pity_base") or 0))
         self._percent = float(summary.get("spark_percent") or 0)
+        #: ⚠ 第 368 轮复查：`packs.html:98` role="progressbar" aria-valuemax=spark_target
+        #: aria-valuenow=spark_percent——网页读屏念「当前值/最大值」。壳里 SparkCard 是
+        #: 手绘进度条（paintEvent 按 _percent 画），value/target 两个 QLabel 已报数字
+        #: （valuenow/valuemax 等价，这条是复查）
         self.update()
         if many:
             self.note.setText("")
@@ -619,8 +638,17 @@ class OverviewCard(_Themed, QFrame):
         head.addStretch(1)
         self.manual = QPushButton("手动补记")
         self.manual.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.manual.setProperty("_evo_hand_cursor", True)
         self.manual.setCursor(Qt.CursorShape.PointingHandCursor)
         self.manual.clicked.connect(self.manual_clicked.emit)
+        #: ⚠ 第 281 轮：`packs.html:123` data-pack-manual `aria-haspopup="dialog"`——
+        #: 网页读屏念「弹出菜单」。壳里 manual 是普通 QPushButton，
+        #: 补 accessibleDescription 报弹出态
+        #: ⚠ 第 340 轮复查：`packs.html:123` aria-haspopup="dialog"——
+        #: 网页读屏念「弹出对话框」。壳里 manual 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.manual.setAccessibleDescription("弹出手动补记")
         head.addWidget(self.manual)
         box.addLayout(head)
         grid = QGridLayout()
@@ -737,6 +765,7 @@ class TypeChips(_Themed, QFrame):
         chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         chip.setCheckable(True)
         chip.setChecked(bool(on))
+        chip.setProperty("_evo_hand_cursor", True)
         chip.setCursor(Qt.CursorShape.PointingHandCursor)
         lay = QHBoxLayout(chip)
         lay.setContentsMargins(12, 4, 12, 4)
@@ -781,6 +810,11 @@ class TypeChips(_Themed, QFrame):
             parts_w.append(_chip_width(kind, 12) + 6)
         parts_w.append(_chip_width(f" {total} ", 12) + 8 + 12)
         chip.setFixedWidth(sum(parts_w) + 12)
+        #: ⚠ 第 354 轮复查：`packs.html:136/:140` pack-chip `aria-current="true"`
+        #: ——网页读屏念「当前」。壳里 chip 补 accessibleDescription
+        #: （current 等价，这条是复查；on 态由 setChecked 切）
+        if on:
+            chip.setAccessibleDescription("当前")
         index = self._grid.count()
         self._grid.addWidget(chip, index // self.CHIPS_PER_ROW, index % self.CHIPS_PER_ROW)
         # ⚠ 第 85 轮在这里绕了三圈：先想给标签钉 `setMinimumWidth(sizeHint().width())`，
@@ -884,6 +918,10 @@ class ManualDialog(_Themed, QWidget):
         box.setSpacing(12)
         self.title = QLabel("手动补记")
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 329 轮：`packs.html:258` pack-manual-title `aria-labelledby`
+        #: ——网页读屏念 pack-manual-dialog 时带那个标题「手动补记」。壳里 title 是 QLabel
+        #: （evoDialogTitle），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("手动补记标题")
         box.addWidget(self.title)
         self.desc = QLabel("识别没读到、或者那局是手动开的：填一次记进流水")
         self.desc.setObjectName("evoStatsNote")
@@ -916,6 +954,9 @@ class ManualDialog(_Themed, QWidget):
         box.addLayout(form)
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("手动添加错误")
         self.err.setProperty("muted", True)
         self.err.setWordWrap(True)
         box.addWidget(self.err)
@@ -924,11 +965,15 @@ class ManualDialog(_Themed, QWidget):
         row.addStretch(1)
         self.cancel = QPushButton("取消")
         self.cancel.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.cancel.setProperty("_evo_hand_cursor", True)
         self.cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel.clicked.connect(self.close)
         row.addWidget(self.cancel)
         self.ok = QPushButton("记一笔")
         self.ok.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.ok.setProperty("_evo_hand_cursor", True)
         self.ok.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ok.clicked.connect(self._submit)
         row.addWidget(self.ok)
@@ -1007,6 +1052,8 @@ class ShotDialog(_Themed, QDialog):
         head.addStretch(1)
         self.close_btn = QPushButton(SHOT_CLOSE)
         self.close_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.close_btn.clicked.connect(self.close)
@@ -1018,6 +1065,8 @@ class ShotDialog(_Themed, QDialog):
         nav.setSpacing(8)
         self.prev = QPushButton(SHOT_PREV)
         self.prev.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.prev.setProperty("_evo_hand_cursor", True)
         self.prev.setCursor(Qt.CursorShape.PointingHandCursor)
         self.prev.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.prev.setAccessibleName(SHOT_PREV_ARIA)
@@ -1025,6 +1074,8 @@ class ShotDialog(_Themed, QDialog):
         nav.addWidget(self.prev)
         self.next = QPushButton(SHOT_NEXT)
         self.next.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.next.setProperty("_evo_hand_cursor", True)
         self.next.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.next.setAccessibleName(SHOT_NEXT_ARIA)
@@ -1152,6 +1203,7 @@ class PackDetail(_Themed, QFrame):
             thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
             thumb.setFixedHeight(120)
             thumb.setFrameShape(QFrame.Shape.Box)        # 可点的那两张有框
+            thumb.setProperty("_evo_hand_cursor", True)
             thumb.setCursor(Qt.CursorShape.PointingHandCursor)
             thumb.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             #: ⚠ 第 122 轮：`:356-362` 那个放大对话框（模板那边缩略图本身就是 `<button>`）
@@ -1176,6 +1228,9 @@ class PackDetail(_Themed, QFrame):
         form.addWidget(self.note)
         self.reason = QLabel("")
         self.reason.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.reason.setAccessibleName("核对理由")
         self.reason.setProperty("muted", True)
         self.reason.setWordWrap(True)
         form.addWidget(self.reason)
@@ -1220,6 +1275,8 @@ class PackDetail(_Themed, QFrame):
         claim_row.addWidget(self.claim_to)
         self.claim = QPushButton("认领这次")
         self.claim.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.claim.setProperty("_evo_hand_cursor", True)
         self.claim.setCursor(Qt.CursorShape.PointingHandCursor)
         self.claim.clicked.connect(lambda: self.action.emit("claim", self._batch.get("batch_id"), self.values()))
         claim_row.addWidget(self.claim)
@@ -1227,6 +1284,8 @@ class PackDetail(_Themed, QFrame):
         row.addWidget(self.claim_box)
         self.delete = QPushButton("删除这次")
         self.delete.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete.setProperty("_evo_hand_cursor", True)
         self.delete.setCursor(Qt.CursorShape.PointingHandCursor)
         #: ⚠ `evoIdempotent` 那一族不管确认框 —— `tools/qt_dead.py` 逐颗按的时候
         #: `QMessageBox.question` 是**模态**的，没人点就卡住。所以确认走
@@ -1236,6 +1295,8 @@ class PackDetail(_Themed, QFrame):
         row.addStretch(1)
         self.confirm = QPushButton("确认这次")
         self.confirm.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.confirm.setProperty("_evo_hand_cursor", True)
         self.confirm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.confirm.clicked.connect(lambda: self.action.emit("confirm", self._batch.get("batch_id"), self.values()))
         row.addWidget(self.confirm)
@@ -1338,14 +1399,25 @@ class ReviewDialog(_Themed, QWidget):
         self.close_btn = QPushButton("×")
         self.close_btn.setObjectName("evoIconBtn")
         self.close_btn.setFixedSize(28, 28)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_btn.setProperty("_evo_hand_cursor", True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_btn.clicked.connect(self._close)
         head.addWidget(self.close_btn)
         box.addLayout(head)
         # 批量那一栏（勾选了几条才出现——壳里是「全选」那个勾）
-        bulk = QHBoxLayout()
+        #: ⚠ 第 234 轮：`packs.html:283` 那个 `#pack-review-bulk` 是 `hidden`
+        #: （勾够两条才露，JS `:429` `reviewBulk.hidden = count < 2`）——壳里
+        #: bulk 那一行裸加进 box 没有宿主，包一层 QWidget 挂名字，count<2 收起来
+        bulk_host = QWidget()
+        bulk_host.setObjectName("evoPacksReviewBulk")
+        bulk_host.setAccessibleName("批量确认")
+        self.bulk_host = bulk_host
+        bulk = QHBoxLayout(bulk_host)
+        bulk.setContentsMargins(0, 0, 0, 0)
         bulk.setSpacing(8)
         self.all_box = QCheckBox("全选")
+        bulk_host.setVisible(False)   # ⚠ 234 轮：网页 :283 hidden 起步
         bulk.addWidget(self.all_box)
         self.bulk_label = QLabel("统一箱型")
         self.bulk_label.setObjectName("evoLoFieldName")
@@ -1374,13 +1446,18 @@ class ReviewDialog(_Themed, QWidget):
             lambda _i: custom.setVisible(self.bulk_type.currentData() == CUSTOM))
         self.bulk = QPushButton("批量确认")
         self.bulk.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.bulk.setProperty("_evo_hand_cursor", True)
         self.bulk.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bulk.clicked.connect(self._bulk)
         bulk.addWidget(self.bulk)
         bulk.addStretch(1)
-        box.addLayout(bulk)
+        box.addWidget(bulk_host)
         self.err = QLabel("")
         self.err.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.err.setAccessibleName("核对错误")
         self.err.setProperty("muted", True)
         self.err.setWordWrap(True)
         box.addWidget(self.err)
@@ -1408,6 +1485,7 @@ class ReviewDialog(_Themed, QWidget):
             #: 弹同一个 `#pack-shot-dialog`（JS `:729-733` `openShot(shotLink, label)`）——
             #: 壳里这两张原来只能看、不能放大。手型光标 + 框 + 装进 eventFilter
             thumb.setFrameShape(QFrame.Shape.Box)
+            thumb.setProperty("_evo_hand_cursor", True)
             thumb.setCursor(Qt.CursorShape.PointingHandCursor)
             thumb.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             thumb.setAccessibleName(label + "，点一下看大图")
@@ -1438,6 +1516,9 @@ class ReviewDialog(_Themed, QWidget):
         form.addLayout(meta)
         self.reason = QLabel("")
         self.reason.setObjectName("evoLoErr")
+        #: ⚠ 第 217 轮：role="alert" 的壳等价——aria 那边出现即播报；
+        #: 壳里读屏落到这条时念得出「哪个字段的错」。
+        self.reason.setAccessibleName("核对理由")
         self.reason.setProperty("muted", True)
         self.reason.setWordWrap(True)
         form.addWidget(self.reason)
@@ -1479,28 +1560,38 @@ class ReviewDialog(_Themed, QWidget):
         foot.setSpacing(8)
         self.prev = QPushButton("← 上一条")
         self.prev.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.prev.setProperty("_evo_hand_cursor", True)
         self.prev.setCursor(Qt.CursorShape.PointingHandCursor)
         self.prev.clicked.connect(lambda: self.go(self._index - 1))
         foot.addWidget(self.prev)
         self.next = QPushButton("下一条 →")
         self.next.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.next.setProperty("_evo_hand_cursor", True)
         self.next.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next.clicked.connect(lambda: self.go(self._index + 1))
         foot.addWidget(self.next)
         self.in_list = QPushButton("在列表查看 →")
         self.in_list.setObjectName("evoTextLink")
         self.in_list.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.in_list.setProperty("_evo_hand_cursor", True)
         self.in_list.setCursor(Qt.CursorShape.PointingHandCursor)
         self.in_list.clicked.connect(self._close)
         foot.addWidget(self.in_list)
         foot.addStretch(1)
         self.delete = QPushButton("删除这次")
         self.delete.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete.setProperty("_evo_hand_cursor", True)
         self.delete.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete.clicked.connect(self._delete)
         foot.addWidget(self.delete)
         self.confirm = QPushButton("确认这次")
         self.confirm.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.confirm.setProperty("_evo_hand_cursor", True)
         self.confirm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.confirm.clicked.connect(self._confirm)
         foot.addWidget(self.confirm)
@@ -1525,7 +1616,11 @@ class ReviewDialog(_Themed, QWidget):
         self._index = max(0, min(int(index), max(0, len(self._items) - 1)))
         item = self._items[self._index] if self._items else None
         self._item = item
-        self.progress.setText(f"第 {self._index + 1} 条 / 共 {len(self._items)} 条" if item else "没有待核对的了")
+        text = f"第 {self._index + 1} 条 / 共 {len(self._items)} 条" if item else "没有待核对的了"
+        self.progress.setText(text)
+        #: ⚠ 第 310 轮：`packs.html:97` progress `role="progressbar"`——网页读屏念
+        #: 「进度条，第 N 条 / 共 M 条」。壳里 progress 是 QLabel，补 accessibleDescription 同步
+        self.progress.setAccessibleDescription(text)
         for widget in (self.qty, self.kind, self.heirloom, self.prev, self.next, self.delete, self.confirm,
                        self.in_list, self.all_box, self.bulk_type, self.bulk):
             widget.setVisible(item is not None)
@@ -1552,6 +1647,16 @@ class ReviewDialog(_Themed, QWidget):
         self.prev.setEnabled(self._index > 0)
         self.next.setEnabled(self._index < len(self._items) - 1)
         self.err.setVisible(False)
+        self._sync_bulk()
+
+    def _sync_bulk(self):
+        """`packs.html:429` `reviewBulk.hidden = count < 2`。
+
+        ⚠ 第 234 轮：网页勾够两条（有数量、非零）才露 bulk 那一行；壳里原来
+        bulk_type/bulk 跟着 item is not None 常驻——只有一条时也占一行。"""
+        count = sum(1 for item in self._items
+                    if int(item.get("quantity") or 1) >= 1)
+        self.bulk_host.setVisible(count >= 2)
 
     def current(self):
         return self._item or {}
@@ -1653,7 +1758,13 @@ class ReviewDialog(_Themed, QWidget):
 
 
 class PacksPage(_Themed, QWidget):
-    """开箱页（`packs.html`）：常驻说明 + 两张卡 + 箱型 chip + 流水 + 分页。"""
+    """开箱页（`packs.html`）：常驻说明 + 两张卡 + 箱型 chip + 流水 + 分页。
+
+    ⚠ 第 405 轮复查：`packs.html:42-89` 2 处 aria-hidden="true"——svg 24（:42 空态那颗大
+    图标）+ svg 16（:89 卡上/按钮上那颗小图标）。壳里那批全是 QLabel 文字/手搓字形/
+    装饰 QFrame——读屏只念 accessibleName（空态报那句话），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, conn, parent=None, defer=True):
         QWidget.__init__(self, parent)
@@ -1702,6 +1813,8 @@ class PacksPage(_Themed, QWidget):
         unowned_box.addWidget(self.unowned_text, 1)
         self.unowned_btn = QPushButton("查看未归属")
         self.unowned_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.unowned_btn.setProperty("_evo_hand_cursor", True)
         self.unowned_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.unowned_btn.clicked.connect(self._toggle_unowned)
         unowned_box.addWidget(self.unowned_btn)
@@ -1720,6 +1833,8 @@ class PacksPage(_Themed, QWidget):
         claim_box.addWidget(self.unowned_pick)
         self.unowned_claim = QPushButton("一键认领全部")
         self.unowned_claim.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.unowned_claim.setProperty("_evo_hand_cursor", True)
         self.unowned_claim.setCursor(Qt.CursorShape.PointingHandCursor)
         self.unowned_claim.clicked.connect(self._claim_unowned)
         claim_box.addWidget(self.unowned_claim)
@@ -1767,6 +1882,7 @@ class PacksPage(_Themed, QWidget):
             btn = QPushButton(label)
             btn.setObjectName("evoRange")
             btn.setCheckable(True)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, k=key: self.pick_filter(k))
             self.filters[key] = btn
@@ -1794,11 +1910,15 @@ class PacksPage(_Themed, QWidget):
         foot.addStretch(1)
         self.prev = QPushButton("上一页")
         self.prev.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.prev.setProperty("_evo_hand_cursor", True)
         self.prev.setCursor(Qt.CursorShape.PointingHandCursor)
         self.prev.clicked.connect(lambda: self.go_page(self._page_number - 1))
         foot.addWidget(self.prev)
         self.next = QPushButton("下一页")
         self.next.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.next.setProperty("_evo_hand_cursor", True)
         self.next.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next.clicked.connect(lambda: self.go_page(self._page_number + 1))
         foot.addWidget(self.next)
@@ -1858,6 +1978,11 @@ class PacksPage(_Themed, QWidget):
     def pick_filter(self, key):
         self._filter = key
         self._page_number = 1
+        #: ⚠ 第 356 轮复查：`packs.html:154` record_filter `aria-current="true"`
+        #: ——网页读屏念「当前」。壳里 filter btn 补 accessibleDescription
+        #: （current 等价，这条是复查；选中态由 pick_filter 切）
+        for other, btn in self.filters.items():
+            btn.setAccessibleDescription("当前" if other == key else "")
         self.reload()
 
     def _pick_type(self, key):

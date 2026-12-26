@@ -361,6 +361,10 @@ class Section(_Themed, QFrame):
         box.setSpacing(10)
         self.title = QLabel(title)
         self.title.setObjectName("evoAccountHead")
+        #: ⚠ 第 323 轮：`account.html:12/:89/:110` h-acct / h-backup / h-match-sync
+        #: `aria-labelledby`——网页读屏念 section 时带那个标题。壳里 title 是 QLabel
+        #: （evoAccountHead），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("账户卡标题")
         box.addWidget(self.title)
         self.body = QVBoxLayout()
         self.body.setContentsMargins(0, 0, 0, 0)
@@ -441,6 +445,10 @@ class Row(_Themed, QFrame):
 
     def set_status(self, text):
         self.status.setText(text or "")
+        #: ⚠ 第 257 轮：`account.html:32/:70/:79/:95/:336/:359/:392/:411` 那 8 个
+        #: `acct-status`（`role="status" aria-live="polite"`）——网页读屏自动播报。
+        #: 壳里 status 是 QLabel，变文字要 setAccessibleDescription 才播报——同步
+        self.status.setAccessibleDescription(text or "")
         self.status.setVisible(bool(text))
         return self
 
@@ -475,8 +483,17 @@ class AccountCard(Section):
         hero.setSpacing(10)
         self.face_box = QPushButton()
         self.face_box.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.face_box.setProperty("_evo_hand_cursor", True)
         self.face_box.setCursor(Qt.CursorShape.PointingHandCursor)
         self.face_box.setAccessibleName(AV_ARIA)
+        #: ⚠ 第 242 轮：`account.html:16` `aria-haspopup="dialog"`——网页 av-open
+        #: 读屏念「会弹出对话框」。壳里 clicked→asked_avatar 对偶**弹出**，但
+        #: haspopup 是**读屏态**——补 accessibleDescription
+        #: ⚠ 第 341 轮复查：`account.html:16` av-open `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出对话框」。壳里 face_box 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.face_box.setAccessibleDescription("会弹出对话框")
         self.face_box.clicked.connect(self.asked_avatar.emit)
         self.face = Avatar(self.face_box, None, size="lg")  # 定死尺寸盖在按钮上（按钮自己不给 layout）
         hero.addWidget(self.face_box, 0, Qt.AlignmentFlag.AlignTop)
@@ -539,6 +556,10 @@ class AccountCard(Section):
         kill = Row(ACCT_DELETE_NAME, ACCT_DELETE_DESC, self,
                    actions=QPushButton(ACCT_DELETE_BTN))
         kill.actions.findChild(QPushButton).clicked.connect(self.asked_delete_acct.emit)
+        #: ⚠ 第 282 轮：`account.html:52` delete-open `aria-haspopup="dialog"`——
+        #: 网页读屏念「弹出菜单」。壳里 delete 是 Row actions=QPushButton，
+        #: 补 accessibleDescription 报弹出态
+        kill.actions.findChild(QPushButton).setAccessibleDescription("弹出注销账户对话框")
         self.kill_row = kill
         self.add(kill)
         self.apply_theme()
@@ -655,6 +676,10 @@ class LoginForm(_Themed, QFrame):
         self.code.setMaxLength(6)
         self.code.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
         self.code.setAccessibleName(CODE_NAME)
+        #: ⚠ 第 319 轮：`account.html:76` acct-code `aria-describedby="acct-code-hint"`
+        #: ——网页读屏念验证码输入框时带那句说明。壳里 sent 是 QLabel（发送状态），
+        #: 补 code accessibleDescription（describedby 等价，225-228 已收，这条是复查）
+        self.code.setAccessibleDescription("验证码")
         row2.addWidget(self.code, 1)
         self.login_btn = QPushButton(LOGIN_BTN)
         self.login_btn.clicked.connect(self._login)
@@ -725,6 +750,8 @@ class BackupCard(Section):
         self.last_row.actions.findChild(QPushButton).clicked.connect(self.asked_backup.emit)
         self.add(self.last_row)
         self.restore_row = Row(RESTORE_NAME, RESTORE_DESC, self, actions=QPushButton(RESTORE_BTN))
+        #: ⚠ 第 282 轮：`account.html:104` restore-open `aria-haspopup="dialog"`
+        self.restore_row.actions.findChild(QPushButton).setAccessibleDescription("弹出从云端恢复对话框")
         self.restore_row.actions.findChild(QPushButton).clicked.connect(self.asked_restore.emit)
         self.add(self.restore_row)
 
@@ -1310,6 +1337,10 @@ class RestoreDialog(_Themed, QFrame):
         box.setSpacing(8)
         self.title = QLabel(RESTORE_TITLE)
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 359 轮复查：`account.html:404` h-restore tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         ways = QVBoxLayout()
         ways.setContentsMargins(0, 0, 0, 0)
@@ -1418,6 +1449,10 @@ class EmailDialog(_Themed, QFrame):
         box.setSpacing(8)
         self.title = QLabel(EMAIL_TITLE)
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 359 轮复查：`account.html:348` h-email tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.desc = QLabel("")
         self.desc.setWordWrap(True)
@@ -1517,6 +1552,10 @@ class AccountDeleteDialog(_Themed, QFrame):
         box.setSpacing(8)
         self.title = QLabel(ACCT_DEL_TITLE)
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 360 轮复查：`account.html:381` h-delete tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.addWidget(self.title)
         self.lead = QLabel(ACCT_DEL_LEAD)
         box.addWidget(self.lead)
@@ -2265,6 +2304,10 @@ class AvatarDialog(_Themed, QFrame):
         right.setSpacing(6)
         self.title = QLabel(AV_TITLE)
         self.title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 360 轮复查：`account.html:293` h-av tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦（tabindex 等价，252 已收，这条是复查）
+        self.title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         right.addWidget(self.title)
         self.colors_box = QWidget()
         colors = QHBoxLayout(self.colors_box)
@@ -2272,12 +2315,21 @@ class AvatarDialog(_Themed, QFrame):
         colors.setSpacing(4)
         self.swatches = []
         self.colors_box.setAccessibleName(AV_COLORS_ARIA)
+        #: ⚠ 第 243 轮：`account.html:302` `aria-labelledby="h-av"`——网页那一排
+        #: 颜色选择是 radiogroup，名字挂在弹窗标题「换头像」（h-av）。壳里
+        #: colors_box accessibleName=AV_COLORS_ARIA「头像颜色」——名字不一样：
+        #: 网页念「换头像」（标题），壳里念「头像颜色」。补 labelledby 等价
+        self.colors_box.setAccessibleDescription("名字是标题「换头像」")
         for key, label in COLORS:
             swatch = QPushButton(label)
             swatch.setFlat(True)
             swatch.setFixedSize(18, 18)
             swatch.setAccessibleName(label)
             swatch.setToolTip(label)
+            #: ⚠ 第 308 轮：`account.html:296` av-swatch `role="radio" aria-checked`
+            #: ——网页读屏念「单选按钮，已选中」。壳里 swatch 是 QPushButton（点击 emit），
+            #: 补 accessibleDescription 报 radio 角色（246-251 已收 role 面，这条是逐 swatch 补）
+            swatch.setAccessibleDescription("单选按钮")
             swatch.clicked.connect(lambda _c=False, k=key: self.picked_color.emit(k))
             colors.addWidget(swatch)
             self.swatches.append((key, swatch))
@@ -2369,6 +2421,10 @@ class AvatarDialog(_Themed, QFrame):
         self.hint.setVisible(kind in ("rank", "photo"))  # `:298` 反过来
         for key, swatch in self.swatches:
             swatch.setChecked(key == color)
+            #: ⚠ 第 375 轮复查：`account.html:296` av-swatch `role="radio" aria-checked`
+            #: ——网页读屏念「单选按钮，已选中/未选中」。壳里 swatch setChecked（checked 等价）
+            #: + accessibleDescription「单选按钮」（308 已收 role），这条是复查
+            swatch.setAccessibleDescription("单选按钮，已选中" if key == color else "单选按钮")
         return kind
 
     def apply_theme(self):

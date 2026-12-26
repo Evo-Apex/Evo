@@ -553,6 +553,8 @@ class SwatchRow(_Themed, QWidget):
         QWidget.__init__(self, parent)
         self.setObjectName("evoSwatches")
         self.setFixedHeight(64)
+        #: ⚠ 第 215 轮：`tools_apex_settings.html:69` 那个 `role="img"`
+        self.setAccessibleName("在深色、中间色和浅色背景上近似预览准星和激光颜色")
         self.reticle = COLOR_DEFAULT["reticle"]
         self.laser = COLOR_DEFAULT["laser"]
 
@@ -611,11 +613,15 @@ class ApexSettingsPage(_Themed, QWidget):
         head.addStretch(1)
         self.read_btn = QPushButton("读取当前设置")
         self.read_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.read_btn.setProperty("_evo_hand_cursor", True)
         self.read_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.read_btn.clicked.connect(self.read_current)
         head.addWidget(self.read_btn)
         self.apply_btn = QPushButton("应用到游戏")
         self.apply_btn.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.apply_btn.setProperty("_evo_hand_cursor", True)
         self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 会带一个 `checked=False`，
         #: 原来直接 connect 过去，`apply_to_game(False)` 里 `dict(False)` 当场 TypeError
@@ -700,6 +706,7 @@ class ApexSettingsPage(_Themed, QWidget):
                            ("保存当前方案", self.save_plan)):
             button = QPushButton(text)
             button.setObjectName("evoGhost")
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(slot)
             actions.addWidget(button)
@@ -832,6 +839,8 @@ class ApexSettingsPage(_Themed, QWidget):
         row = QHBoxLayout()
         self.copy_btn = QPushButton("复制设置清单")
         self.copy_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.copy_btn.setProperty("_evo_hand_cursor", True)
         self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.copy_btn.clicked.connect(self.copy_list)
         row.addWidget(self.copy_btn)

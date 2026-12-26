@@ -906,6 +906,7 @@ class PanelServer:
 #:    WebView2 缓存的坏备份目录，同进程 Qt 壳没有 WebView2 缓存；上游加它进来时唯一的调用点
 #:    正好在 ① 里面（缺陷类 118 那一族）
 #: ⑦ `import app_shell` —— 只有 ④ 用；`code/app_shell.py` 本身留着（`panel_data.py` 还在用）
+#: ⑧ 第 407 轮复核（Relogys review 5044199899）：七块全删干净了（`def _spawn_window` / `_open_fallback` / `_watch_window` / `_watch_shell` / `_broken_sort_key` / `_quarantine_webview_cache` 一个都不在，`MAX_BROKEN_BACKUPS` 常量也没了）；`code/webview2.py` 已删、`code/app_shell.py` 留着（panel_data.py 还在用）——闸门测试 `tests/test_qt_shell.py` 137 ✅ 绿。
 
     def open(self, window=True):
         with self._lock:

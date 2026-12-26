@@ -273,12 +273,19 @@ class RecommendDialog(_Themed, QDialog):
         self.url.setMinimumHeight(48)
         self.url.setPlaceholderText(URL_PLACEHOLDER)
         self.url.textChanged.connect(self._typed)
+        #: ⚠ 第 226 轮：`_esports_recommend.html:14` 那颗输入框的
+        #: `aria-describedby="rec-url-err"`——placeholder 读屏不一定念，
+        #: 挂一份进 accessibleDescription（err 出现时同步进 desc）
+        self.url.setAccessibleDescription(URL_PLACEHOLDER)
         box.addWidget(self.url)
         #: ⚠ 第 123 轮：三格红字建的时候是**露着的**（只有一句空字），`self.err` 那格有
         #: `setVisible(False)` 它们三个没有 —— 模板 `:13` `:33` `:39` 那三个 `<p class="fb-err">`
         #: 是空的（CSS 不给高度），壳里该跟着一律先藏着
         self.url_err = QLabel("")
         self.url_err.setObjectName("evoLoNote")
+        #: ⚠ 第 247 轮：`_esports_recommend.html:13` `role="alert"`——网页读屏
+        #: 自动念「警告」。壳里 QLabel 只念 text，补 accessibleName
+        self.url_err.setAccessibleName("地址错误")
         self.url_err.setVisible(False)
         box.addWidget(self.url_err)
         self.counters = QLabel("")
@@ -304,6 +311,8 @@ class RecommendDialog(_Themed, QDialog):
         box.addWidget(self.platform)
         self.platform_err = QLabel("")
         self.platform_err.setObjectName("evoLoNote")
+        #: ⚠ 第 247 轮：`_esports_recommend.html:22` `role="alert"`（平台错误）
+        self.platform_err.setAccessibleName("平台错误")
         self.platform_err.setVisible(False)
         box.addWidget(self.platform_err)
         # 理由（同样竖排）
@@ -323,6 +332,8 @@ class RecommendDialog(_Themed, QDialog):
         self.reason.setMinimumHeight(58)
         self.reason.setPlaceholderText(REASON_PLACEHOLDER)
         self.reason.textChanged.connect(self._typed)
+        #: ⚠ 第 226 轮：`:38` 那颗输入框的 `aria-describedby="rec-reason-err"`
+        self.reason.setAccessibleDescription(REASON_PLACEHOLDER)
         box.addWidget(self.reason)
         self.reason_err = QLabel("")
         self.reason_err.setObjectName("evoLoNote")
@@ -344,6 +355,8 @@ class RecommendDialog(_Themed, QDialog):
         row.addWidget(cancel)
         self.submit = QPushButton("提交")
         self.submit.setObjectName("evoPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.submit.setProperty("_evo_hand_cursor", True)
         self.submit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.submit.clicked.connect(self.send)
         row.addWidget(self.submit)
@@ -429,6 +442,10 @@ class RecommendDialog(_Themed, QDialog):
         for label, one in (("url", self.url_err), ("platform", self.platform_err), ("reason", self.reason_err)):
             one.setText(text if key in ("", label) else "")
             one.setVisible(bool(text) and key in ("", label))
+        #: ⚠ 第 298 轮：`_esports_recommend.html:102` JS setAttribute("aria-invalid")
+        #: ——网页读屏念「无效」。壳里 url 报错时补 accessibleDescription 报无效态
+        err_text = text if key in ("", "url") else ""
+        self.url.setAccessibleDescription(f"{err_text}（无效）" if err_text else URL_PLACEHOLDER)
         return text
 
     def send(self):
@@ -467,6 +484,7 @@ def attach_button(page, cfg=None):
     """电竞页那个「推荐主播」按钮（模板 1–5 行：「正在进行」标题那行、看直播页名单最下面一行）。"""
     button = QPushButton(TITLE)
     button.setObjectName("evoGhost")
+    button.setProperty("_evo_hand_cursor", True)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.clicked.connect(lambda: open_dialog(page, cfg))
     page._rec_button = button

@@ -317,6 +317,13 @@ def panel_checks():
     out["zoom 标签"] = zoom.label.text() == "第 1 段"
     out["zoom 区间"] = zoom.range.text() == "2:00.0 – 2:08.0"
     out["zoom 时长"] = zoom.len.text() == "8.0 秒"
+    #: ⚠ 第 214 轮：`:32` `#rec-zoom-wf-status`（role=status aria-live）——
+    #: loading 亮、其余收（网页 onWaveformStatus 同口径）
+    out["wf_status 默认收着"] = not zoom.wf_status.isVisible()
+    zoom.set_waveform({"status": "loading"})
+    out["wf_status loading 亮"] = zoom.wf_status.isVisible()
+    zoom.set_waveform({"status": "ready", "peaks": [0.1, 0.5, 0.9]})
+    out["wf_status ready 收"] = not zoom.wf_status.isVisible()
     out["zoom 视野文字"] = zoom.span_label.text() == "38 秒"
     out["zoom 三个刻度"] = (zoom.lo_label.text(), zoom.mid_label.text(), zoom.hi_label.text()) == \
                         ("1:45.0", "2:04.0", "2:23.0")

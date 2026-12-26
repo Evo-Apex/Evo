@@ -460,9 +460,14 @@ from qt_filters import FilterSeg
 class Bar(QWidget):
     """模板 36–40 行那个横条（选用率、武器占比、段位分布、`beat-track` 共用一个）：最多的那个占满。"""
 
-    def __init__(self, parent=None, width=0.0, height=5, color=None):
+    def __init__(self, parent=None, width=0.0, height=5, color=None, label=""):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoBar")
+        #: ⚠ 第 215 轮：`_stats_everyone_cards.html:112` 那个 `role="img"` 的
+        #: beat-track——壳里 Bar 是 painter 画的，读屏看不见；label 进
+        #: accessibleName，聚焦能念出「超过 X% 的玩家」这类说明
+        if label:
+            self.setAccessibleName(label)
         self._width = max(0.0, min(100.0, float(width or 0)))
         self.setFixedHeight(int(height))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -504,10 +509,15 @@ class Bar(QWidget):
 
 
 class Podium(QWidget):
-    """模板 45–69 行那个颁奖台（2026-11-08 用户要求）：左边第二、中间第一（台子最高）、右边第三。
+    """模板 45–69 行那个颁奖台（2026-11-08 用户要求）：左边第二、中间第一、右边第三——只是摆位，
+    读屏按 1、2、3 的顺序读——`items` 就是这个顺序，`slot` 是摆位（0/1/2）。「你」那一行
+    总是留着（没用过时是空行），三个人的内容一样高。
 
-    只是摆位，读屏按 1、2、3 的顺序读——`items` 就是这个顺序，`slot` 才管摆哪边。
-    「你」那一行总是留着（没用过时是空行），三个人的内容一样高。"""
+    ⚠ 第 393 轮复查：`_stats_everyone.html:10-65` 5 处 aria-hidden="true"——vs-mark 对位
+    箭头 svg（:10/:12）+ pick-bar 选择条（:38）+ podium-meta 占位（:63）+ podium-step 台阶
+    （:65）。壳里那批全是 QLabel 文字/手绘横条/装饰 QFrame——读屏只念 accessibleName
+    （领奖台报名次），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, parent=None, items=None, kind="legend"):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -918,6 +928,8 @@ class YouCard(Card):
             slot["label"].setText(tile["label"] if tile else "")
             slot["value"].setText(tile["value"] if tile else "")
             slot["bar"].set_width(tile["width"] if tile else 0)
+            #: ⚠ 第 215 轮：beat-track 的 aria-label「超过 X% 的玩家」
+            slot["bar"].setAccessibleName(tile["text"] if tile else "")
             slot["text"].setText(tile["text"] if tile else "")
             slot["widget"].setVisible(tile is not None)
         return got
@@ -960,6 +972,8 @@ class TiersCard(Card):
             row.addWidget(name)
             bar = Bar()
             bar.set_width(one["width"])
+            #: ⚠ 第 215 轮：选用率条的读屏说明（跟旁边 count 同一句）
+            bar.setAccessibleName(one.get("text") or "")
             row.addWidget(bar, 1)
             count = QLabel(one["text"])
             count.setObjectName("evoTierCount")
@@ -1027,6 +1041,8 @@ class RowsCard(Card):
         row.addWidget(name)
         bar = Bar()
         bar.set_width(one.get("pick_width") or one.get("share_width") or 0)
+        #: ⚠ 第 215 轮：选用/占比条的读屏说明
+        bar.setAccessibleName(one.get("text") or one.get("name") or "")
         row.addWidget(bar, 1)
         value = QLabel(one.get("pick") or one.get("share") or one.get("rate") or "")
         value.setObjectName("evoRowValue")
@@ -1103,6 +1119,8 @@ class EveryonePage(_Themed, QScrollArea):
         #: 壳里原来只挂了 title 那一半，而且挂的还是 JS 注释里那句「下载一次汇总」（`stats_all.html:120`）
         self.refresh.setToolTip("刷新")
         self.refresh.setAccessibleName("刷新全体玩家的数据")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.refresh.setProperty("_evo_hand_cursor", True)
         self.refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh.clicked.connect(self.asked_refresh)
         head.addWidget(self.refresh)
@@ -1112,17 +1130,17 @@ class EveryonePage(_Themed, QScrollArea):
         got_ranges = ranges()
         range_items = [(k, got_ranges[k]) for k in ("season", "all", "7d") if k in got_ranges] \
             or list(got_ranges.items())
-        self.ranges = FilterSeg(items=range_items or [("season", "本赛季")])
+        self.ranges = FilterSeg(items=range_items or [("season", "本赛季")], title="统计范围")
         self.ranges.setObjectName("evoAllRanges")
         self.ranges.picked.connect(self._range_picked)
         box.addWidget(self.ranges)
         mode_items = [("", "全部")] + [(k, v) for k, v in modes_list().items() if k]
-        self.modes = FilterSeg(items=mode_items or [("", "全部")])
+        self.modes = FilterSeg(items=mode_items or [("", "全部")], title="模式")
         self.modes.setObjectName("evoAllModes")
         self.modes.picked.connect(self._mode_picked)
         box.addWidget(self.modes)
         tier_items = [("all", "全部段位")] + [(k, v) for k, v in tiers_filter().items() if k != "all"]
-        self.tiers = FilterSeg(items=tier_items or [("all", "全部段位")])
+        self.tiers = FilterSeg(items=tier_items or [("all", "全部段位")], title="段位")
         self.tiers.setObjectName("evoAllTiers")
         self.tiers.picked.connect(self._tier_picked)
         box.addWidget(self.tiers)
@@ -1211,6 +1229,10 @@ class EveryonePage(_Themed, QScrollArea):
         # 网页那句是 head 右边那个 span，这里分两处写：左边一句 + 右边一句同样的字（读屏读两遍也不冲突，
         # 因为锁住那页两处都是空的）。没数据时整块空着
         self.meta.setText("" if line == self.head.text() else line)
+        #: ⚠ 第 259 轮：`stats_all.html:31` everyone-status `role="status" aria-live="polite"`
+        #: ——网页读屏自动播报「N 名玩家 · N 局 · 更新于 X」。壳里 meta 是 QLabel，
+        #: 变文字要 setAccessibleDescription 才播报——同步
+        self.meta.setAccessibleDescription("" if line == self.head.text() else line)
         #: `:78-83`：`season_missing` 那一档整块换成那两句（`:281` 那个 `season_note()`
         #: 是页头那一句，两个不是一处）
         note = SEASON_MISSING if self._data.get("season_missing") else season_note(self._data)

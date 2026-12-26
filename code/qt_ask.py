@@ -742,6 +742,8 @@ class MoveBanner(_Themed, QFrame):
         self.dismiss_btn = QPushButton(MOVE_DISMISS)
         self.dismiss_btn.setObjectName("evoTextLink")
         self.dismiss_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.dismiss_btn.setProperty("_evo_hand_cursor", True)
         self.dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dismiss_btn.clicked.connect(self.dismiss)
         row.addWidget(self.dismiss_btn)
@@ -819,11 +821,19 @@ class AskCard(_Themed, QFrame):
         self.title = QLabel((row or {}).get("title", ""))
         self.title.setObjectName("evoDialogTitle")
         self.title.setWordWrap(True)
+        #: ⚠ 第 324 轮：`base.html:151/:175/:199/:230` h-ask-* `aria-labelledby`
+        #: ——网页读屏念 ask-card section 时带那个标题。壳里 title 是 QLabel
+        #: （evoDialogTitle），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("询问卡标题")
         box.addWidget(self.title)
         self.desc = QLabel((row or {}).get("desc", ""))
         self.desc.setObjectName("evoDialogDesc")
         self.desc.setProperty("muted", True)
         self.desc.setWordWrap(True)
+        #: ⚠ 第 314 轮：`base.html:307` ask-source group `aria-describedby="ask-source-desc"`
+        #: ——网页读屏念组时带那句说明。壳里 desc 是 QLabel（有文字），title 挂上 desc
+        #: （accessibleDescription 同步，describedby 等价）
+        self.desc.setAccessibleDescription("说明")
         box.addWidget(self.desc)
         #: `:128` 那个 `.update-hint`（老数据那一问：现在不能改的原因，比如 Apex 开着）
         self.hint = QLabel((row or {}).get("hint", ""))
@@ -833,7 +843,17 @@ class AskCard(_Themed, QFrame):
         self.hint.setVisible(bool((row or {}).get("hint")))
         #: `.ask-actions`（`:418` `flex-wrap: wrap`、右对齐那一档靠 `addStretch`）
         self.buttons = []
-        self.actions = QHBoxLayout()
+        #: ⚠ 第 224 轮：网页 `.ask-actions` 是个 form，带 `role="group"
+        #: aria-labelledby`（source 那张 `base.html:307` 指 `h-ask-source`）——
+        #: 壳里 actions 是纯 QHBoxLayout 没有宿主控件，包一层 QWidget 挂卡片标题
+        #: （「你是从哪儿知道 Evo 的？」那几张问句都是 group 名）
+        actions_host = QWidget()
+        actions_host.setObjectName("evoAskActionsGroup")
+        actions_host.setAccessibleName((row or {}).get("title", ""))
+        actions_box = QHBoxLayout(actions_host)
+        actions_box.setContentsMargins(0, 0, 0, 0)
+        self.actions = actions_box
+        box.addWidget(actions_host)
         self.actions.setSpacing(8)
         self.actions.addStretch(1)
         box.addLayout(self.actions)
@@ -843,6 +863,7 @@ class AskCard(_Themed, QFrame):
             button.setProperty("evoAskStyle", style)
             if style == "text":
                 button.setFlat(True)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _c=False, one=value: self.answer(one))
             self.actions.insertWidget(self.actions.count() - 1, button)
@@ -935,12 +956,16 @@ class NameAskCard(_Themed, QFrame):
         self.ok_btn = QPushButton(NAME_OK)
         self.ok_btn.setObjectName("evoAskPrimary")
         self.ok_btn.setProperty("evoAskStyle", "primary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.ok_btn.setProperty("_evo_hand_cursor", True)
         self.ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ok_btn.setEnabled(False)
         self.ok_btn.clicked.connect(self.confirm)
         self.later_btn = QPushButton(NAME_LATER)
         self.later_btn.setObjectName("evoTextLink")
         self.later_btn.setFlat(True)
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.later_btn.setProperty("_evo_hand_cursor", True)
         self.later_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.later_btn.clicked.connect(lambda: self.answer(NAME_LATER_VALUE))
         row = QHBoxLayout()
@@ -958,6 +983,7 @@ class NameAskCard(_Themed, QFrame):
         row.setSpacing(12)
         pick = QRadioButton(title, frame)
         pick.setObjectName("evoAskChoiceTitle")
+        pick.setProperty("_evo_hand_cursor", True)
         pick.setCursor(Qt.CursorShape.PointingHandCursor)
         row.addWidget(pick, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
@@ -1089,6 +1115,14 @@ class AskDialog(_Themed, QDialog):
     def current_key(self):
         """现在那一件是什么（`"move"` / 提问的键 / `"name"`）。"""
         widget = self.stack.currentWidget()
+        #: ⚠ 第 244 轮：`base.html:126-205` 那六个 dialog 是 `aria-labelledby="h-ask-*"`
+        #: ——网页 dialog 名字挂标题 h2。壳里 AskDialog.setWindowTitle 固定 "Evo"
+        #: （读屏念 "Evo" 不念卡标题）——翻到哪个卡，窗口标题跟卡标题走
+        title = getattr(widget, "title", None)
+        if title is not None and hasattr(title, "text"):
+            text = title.text()
+            if text:
+                self.setWindowTitle(text)
         if widget is self._move:
             return "move"
         if widget is self._name:

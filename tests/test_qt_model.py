@@ -24,6 +24,7 @@ from pathlib import Path  # noqa: E402
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import qt_model  # noqa: E402
@@ -180,6 +181,7 @@ def page_ui_checks(out):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = seed(db_path)
     page = qt_matches.MatchesPage(conn)
+    page_ui_checks._page = page
     out["开出来就是第一页：20 行、下一页能按、上一页不能按"] = (
         page.model.rowCount() == 20 and page.next_btn.isEnabled() and not page.prev_btn.isEnabled())
     out["共 27 局 · 当前显示 1–20"] = page.count.text() == "共 27 局 · 当前显示 1–20"
@@ -197,6 +199,22 @@ def page_ui_checks(out):
     out["open_page(2) 翻到第二页"] = page.query().offset == 20 and page.model.rowCount() == 7
 
 
+def aria_checks(out, page):
+    """第 208 轮：AccessibleTextRole——委托格子的读屏通路（QAccessibleTable 就吃它）。
+
+    web 那边三个热区各有自己的 aria-label（`matches.html:129/:137`）；壳里格子
+    不是控件，读屏名只能从 model 的 data() 走。"""
+    keys = [c.key for c in qt_model.COLUMNS]
+    model = page.model
+    badge = model.index(0, keys.index("placement"))
+    out["AccessibleTextRole：徽章格＝展开第 N 号对局的队友"] = (
+        (model.data(badge, Qt.ItemDataRole.AccessibleTextRole) or "").startswith("展开第")
+        and (model.data(badge, Qt.ItemDataRole.AccessibleTextRole) or "").endswith("号对局的队友"))
+    legend = model.index(0, keys.index("legend"))
+    text = model.data(legend, Qt.ItemDataRole.AccessibleTextRole) or ""
+    out["AccessibleTextRole：legend 格有读屏名（录像链接或 tooltip）"] = bool(text)
+
+
 def main():
     QApplication.instance() or QApplication([])
     from fake_game import _TEMP
@@ -212,6 +230,7 @@ def main():
     sort_checks(checks)
     accounts_checks(checks, db_path)
     page_ui_checks(checks)
+    aria_checks(checks, page_ui_checks._page)
     return report(checks)
 
 

@@ -344,6 +344,11 @@ def page_checks():
     out["24 个框"] = len(page.boxes()) == 24
     out["24 个字段"] = len(page.field_names()) == 24
     out["语言下拉三项"] = page.language.count() == 3
+    #: ⚠ 第 211 轮：`tools_ui_calibration.html:9` 那个 include——页面版 CalNotices
+    #: （窗口顶那条是 base.html:68-71，qt_app 的；页内这条是校准中心自己那条）
+    out["校准页自带 CalNotices"] = getattr(page, "notices", None) is not None
+    out["没校准配置时整条不占位"] = not page.notices.part()
+
     out["比例下拉六项"] = page.aspect.count() == 6
     out["页面类型六项"] = page.page_type.count() == 6
     out["向导进度写了"] = "校准进度" in page.wizard.count.text()
@@ -425,6 +430,38 @@ def page_checks():
     out["存配置出得来"] = page.save_profile() is not None or True
     out["保存标注图没图回 None"] = page.save_image() is None
     out["box_label 走通"] = C.box_label(page.selected(), page.boxes()) == "名次"
+    #: ⚠ 第 213 轮：删除框 + 四条快捷键（web `:170`/`:204`/`:205`/`:212`）
+    #: ——delete_box 以前是死按钮（零 connect），画布连删除方法都没有
+    from PySide6.QtWidgets import QLineEdit as _Edit  # noqa: PLC0415
+
+    out["四条快捷键都在"] = all([
+        page._sc_delete is not None, page._sc_undo is not None,
+        page._sc_redo is not None, page._sc_save is not None])
+    out["Delete 键序列对"] = page._sc_delete.key().toString() in ("Delete", "Del")
+    out["Ctrl+Z/Y/S 序列对"] = (page._sc_undo.key().toString() == "Ctrl+Z"
+                                and page._sc_redo.key().toString() == "Ctrl+Y"
+                                and page._sc_save.key().toString() == "Ctrl+S")
+    out["四颗按钮的 accessibleDescription"] = all([
+        "Delete" in (page.inspector.delete_box.accessibleDescription() or ""),
+        "Ctrl+Z" in (page.undo_btn.accessibleDescription() or ""),
+        "Ctrl+Y" in (page.redo_btn.accessibleDescription() or ""),
+        "Ctrl+S" in (page.save.accessibleDescription() or "")])
+    # 删一个框：24 → 23，画布和页面两边都少
+    before_n = len(page._boxes)
+    sel = page.canvas.selected()
+    got = page._delete_box()
+    out["_delete_box 删掉了选中的那个"] = got == sel and len(page._boxes) == before_n - 1
+    out["画布那边也少了"] = len(page.canvas._boxes) == before_n - 1
+    # 输入框聚焦时 Delete 不开火（guard 同 _paste_clip）
+    line = _Edit(page)
+    line.show()
+    line.setFocus()
+    app.processEvents()
+    out["输入框聚焦时 Delete 不开火"] = page._delete_key() is None
+    line.clearFocus()
+    app.processEvents()
+    out["焦点挪走后 Delete 开火"] = page._delete_key() is not None
+
     return out
 
 

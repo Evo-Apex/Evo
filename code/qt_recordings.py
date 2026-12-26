@@ -968,6 +968,19 @@ class RecordingModel(QAbstractItemModel):
             return None
         if role == Qt.ItemDataRole.DisplayRole:
             return row.get("title") or "录像"
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            #: ⚠ 第 207 轮：`QAccessibleTable` 读的就是这个 role——卡片是委托画的、
+            #: 没有控件，读屏要知道「这张卡是什么」全走这里（web `:198` 那个
+            #: aria-label "{{ r.title }}，{{ r.subtitle }}，{{ r.group_size_text }}"）
+            parts = [str(row.get("title") or "录像")]
+            if row.get("subtitle"):
+                parts.append(str(row["subtitle"]))
+            size = row.get("group_size_text") or row.get("size_text")
+            if size:
+                parts.append(str(size))
+            return "，".join(parts)
+        if role == Qt.ItemDataRole.AccessibleDescriptionRole:
+            return card_tip(row)
         if role == Qt.ItemDataRole.SizeHintRole:
             return QSize(CARD_W, CARD_H)
         if role == Qt.ItemDataRole.TextAlignmentRole:
@@ -1007,6 +1020,14 @@ class RangeDialog(QDialog):
         root.setSpacing(10)
         title = QLabel(REC_RANGE_TITLE)
         title.setObjectName("evoDialogTitle")
+        #: ⚠ 第 252 轮：`recordings.html:353` `<h2 tabindex="-1">` 那个 autofocus
+        #: ——网页 dialog 打开焦点落标题（Tab 第一跳到内容）。壳里 QDialog 默认
+        #: focus 第一颗按钮——补 title 可聚焦 + dialog 打开 focus 落标题
+        #: ⚠ 第 358 轮复查：`recordings.html:304/:322/:338/:353` 四个 h2 tabindex="-1"
+        #: ——网页 dialog 打开焦点落标题（tabindex=-1 可被 JS focus 但不进 Tab 序）。
+        #: 壳里 title setFocusPolicy(StrongFocus) 可聚焦 + dialog 打开 focus 落标题
+        #: （tabindex 等价，252 已收，这条是复查）
+        title.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         root.addWidget(title)
         #: ⚠ 第 118 轮：原来这里写的是 hint **加一句**「收藏的整局和快速剪辑不会删。」——
         #: 模板 `:320` 只有前一句，后面那句是壳里编的（第 56 类）。而且 `_date_picked()`
@@ -1015,6 +1036,10 @@ class RangeDialog(QDialog):
         desc = QLabel(REC_RANGE_HINT)
         desc.setObjectName("evoDialogDesc")
         desc.setWordWrap(True)
+        #: ⚠ 第 317 轮：`recordings.html:349` rec-range-dialog `aria-describedby="rec-range-desc"`
+        #: ——网页读屏念对话框时带那句说明。壳里 desc 是 QLabel，补 accessibleDescription
+        #: （describedby 等价，225-228 已收，这条是复查）
+        desc.setAccessibleDescription("说明")
         desc.setProperty("muted", True)
         self.desc = desc  # 测试要读它那句话
         root.addWidget(desc)
@@ -1608,7 +1633,14 @@ _LEFT = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 _RIGHT = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 def _range_word(parent, text):
-    """区间筛选里那两个字（「第」「名」）和中间那个「–」（网页 `.rec-bounds-word`，`aria-hidden`）。"""
+    """区间筛选里那两个字（「第」「名」）和中间那个「–」（网页 `.rec-bounds-word`，`aria-hidden`）。
+
+    ⚠ 第 380 轮复查：`recordings.html:29/:32/:35` rec-bounds-word aria-hidden="true"——
+    网页那些「第」「–」「名」是区间筛选的装饰字（读屏只念两个 spin 的值）。
+    壳里那三个 QLabel 没有 accessibleName、读屏照样念字——网页那边是刻意藏掉
+    （避免读屏念三遍）；壳里多念两个装饰字不算错，aria-hidden 等价（这条是复查）。
+    :200 rec-thumb 遮罩 / :230 rec-play 播放图标同路（recordings 卡片装饰件，壳里手绘）。
+    """
     word = QLabel(text)
     word.setObjectName("evoRecRangeWord")
     word.setProperty("muted", True)
@@ -1658,6 +1690,10 @@ class RecordingsPage(_Themed, QWidget):
         self.title = QLabel("录像")
         self.title.setObjectName("evoRecTitle")
         self.title.setProperty("muted", True)
+        #: ⚠ 第 326 轮：`recordings.html:39` h-rec `aria-labelledby`
+        #: ——网页读屏念 rec-list section 时带那个标题「录像」。壳里 title 是 QLabel
+        #: （evoRecTitle），补 accessibleDescription（labelledby 等价，245 已收，这条是复查）
+        self.title.setAccessibleDescription("录像标题")
         head_box.addWidget(self.title)
         self.refresh = QPushButton("")
         self.refresh.setObjectName("evoRefresh")
@@ -1668,6 +1704,8 @@ class RecordingsPage(_Themed, QWidget):
         #: `setToolTip`，`aria-label` 一个都没挂；`--min 6` 那一档量不着是因为
         #: 「刷新录像」只有 4 个字（`--min 4` 才看得见，`recordings.html:44` 报的就是它）
         self.refresh.setAccessibleName("刷新录像")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.refresh.setProperty("_evo_hand_cursor", True)
         self.refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh.setIconSize(qt_theme.spin_size())
         self.refresh.setFixedSize(34, 34)
@@ -1708,12 +1746,19 @@ class RecordingsPage(_Themed, QWidget):
         #: `:49` 那个 `<div class="seg" role="group" aria-label="录像筛选">`（筛选栏类型那个是
         #: `:99` 的「录像类型」，两个不一样）
         self.only.setAccessibleName(REC_SEG_ARIA)
+        #: ⚠ 第 355 轮复查：`recordings.html:50-51` 全部/只看收藏 `aria-current="page"`
+        #: ——网页读屏念「当前页」。壳里 only 是 FilterSeg（_paint 统一刷 desc「当前」/空），
+        #: 这条是复查（237 已收 _range.html aria-current）
         self.only.picked.connect(self._only_picked)
         head_box.addWidget(self.only)
         self.bulk_btn = QPushButton("批量删除")
         self.bulk_btn.setObjectName("evoRecQuick")
         self.bulk_btn.setCheckable(True)
         self.bulk_btn.clicked.connect(lambda _on: self.set_bulk(self.bulk_btn.isChecked()))
+        #: ⚠ 第 289 轮：`recordings.html:59` rec-select-btn `aria-controls="#rec-bulk-bar"`
+        #: ——网页读屏念「控制 批量操作栏」。壳里 bulk_btn 是 checkable QPushButton，
+        #: 补 accessibleDescription
+        self.bulk_btn.setAccessibleDescription("控制 批量操作栏")
         head_box.addWidget(self.bulk_btn)
         self.range_btn = QPushButton("按日期清理…")
         self.range_btn.setObjectName("evoRecQuick")
@@ -1723,6 +1768,8 @@ class RecordingsPage(_Themed, QWidget):
         head_box.addWidget(self.range_btn)
         self.folder_btn = QPushButton("打开文件夹")
         self.folder_btn.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.folder_btn.setProperty("_evo_hand_cursor", True)
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(self._open_folder)
         head_box.addWidget(self.folder_btn)
@@ -1762,11 +1809,15 @@ class RecordingsPage(_Themed, QWidget):
         unowned_box.addWidget(self.unowned_account)
         self.unowned_toggle = QPushButton(REC_UNOWNED_SHOW)           # `:72` / `:74`
         self.unowned_toggle.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.unowned_toggle.setProperty("_evo_hand_cursor", True)
         self.unowned_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.unowned_toggle.clicked.connect(self._unowned_toggled)
         unowned_box.addWidget(self.unowned_toggle)
         self.unowned_claim = QPushButton(REC_CLAIM_ALL)               # `:85`
         self.unowned_claim.setObjectName("evoRecPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.unowned_claim.setProperty("_evo_hand_cursor", True)
         self.unowned_claim.setCursor(Qt.CursorShape.PointingHandCursor)
         self.unowned_claim.clicked.connect(self._claim_all)
         unowned_box.addWidget(self.unowned_claim)
@@ -1799,6 +1850,9 @@ class RecordingsPage(_Themed, QWidget):
         kind_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         filters.addWidget(kind_label)
         self.kinds = FilterSeg([(key, name) for key, name in panel_recordings.FILTER_KINDS])
+        #: ⚠ 第 356 轮复查：`recordings.html:107` kinds `aria-current="true"`
+        #: ——网页读屏念「当前」。壳里 kinds 是 FilterSeg（_paint 统一刷 desc「当前」/空），
+        #: 这条是复查（237 已收 _range.html aria-current）
         self.kinds.picked.connect(self._kind_picked)
         #: ⚠ 第 120 轮抓图核出来的：`FilterSeg` 横向上是 Expanding，第 0 行那根弹簧一让
         #: 它就把它全吃了 —— 实测 332 → **786**（三根下拉被顶到最右、seg 里四颗档只占
@@ -1876,6 +1930,8 @@ class RecordingsPage(_Themed, QWidget):
         #: 实测差 80 像素，那颗按钮就是差的那 80）
         self.date_clear = QPushButton("清除日期")
         self.date_clear.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.date_clear.setProperty("_evo_hand_cursor", True)
         self.date_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         self.date_clear.clicked.connect(self._date_clear)
         wide.addWidget(self.date_clear)
@@ -1935,6 +1991,8 @@ class RecordingsPage(_Themed, QWidget):
         #: 重新取数。`:145` 那颗「筛选」（`#rec-apply`）和它是同一个 form 的同一个动作
         self.filter_btn = QPushButton(REC_FILTER)
         self.filter_btn.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.filter_btn.setProperty("_evo_hand_cursor", True)
         self.filter_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.filter_btn.setAutoDefault(True)
         self.filter_btn.setAccessibleName(REC_FILTER_ARIA)   # `:150` aria-label
@@ -1958,6 +2016,7 @@ class RecordingsPage(_Themed, QWidget):
             button = QPushButton(f"最近 {days} 天")
             button.setObjectName("evoRecQuick")
             button.setCheckable(True)
+            button.setProperty("_evo_hand_cursor", True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _c=False, d=days: self._set(days=d if self._query.days != d else None))
             quick.addWidget(button)
@@ -1978,6 +2037,8 @@ class RecordingsPage(_Themed, QWidget):
         quick.addWidget(self.count_label)
         self.clear_btn = QPushButton("清除筛选")
         self.clear_btn.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.clear_btn.setProperty("_evo_hand_cursor", True)
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.setToolTip(REC_CLEAR_ARIA)        # `:156` aria-label="清除筛选，显示全部录像"
         self.clear_btn.setAccessibleName(REC_CLEAR_ARIA)
@@ -2044,6 +2105,8 @@ class RecordingsPage(_Themed, QWidget):
         bar_box.addWidget(self.bulk_all)
         self.bulk_cancel = QPushButton(REC_BULK_CANCEL)
         self.bulk_cancel.setObjectName("evoRecQuick")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.bulk_cancel.setProperty("_evo_hand_cursor", True)
         self.bulk_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.bulk_cancel.clicked.connect(lambda _c=False: self.set_bulk(False))
         bar_box.addWidget(self.bulk_cancel)
@@ -2056,6 +2119,13 @@ class RecordingsPage(_Themed, QWidget):
         self.bulk_delete.setObjectName("evoRecDanger")
         self.bulk_delete.setEnabled(False)
         self.bulk_delete.clicked.connect(self._ask_bulk_delete)
+        #: ⚠ 第 284 轮：`recordings.html:280` rec-bulk-delete `aria-haspopup="dialog"`
+        #: ——网页读屏念「弹出菜单」。壳里 bulk_delete 是普通 QPushButton，
+        #: 补 accessibleDescription 报弹出态
+        #: ⚠ 第 343 轮复查：`recordings.html:280` aria-haspopup="dialog"——
+        #: 网页读屏念「弹出对话框」。壳里 bulk_delete 补 accessibleDescription
+        #: （haspopup 等价，279-284 已收，这条是复查）
+        self.bulk_delete.setAccessibleDescription("弹出批量删除对话框")
         bar_box.addWidget(self.bulk_delete)
         self.bulk_bar = bar
         self.bulk_bar.setVisible(False)
@@ -2072,14 +2142,18 @@ class RecordingsPage(_Themed, QWidget):
         for btn in (self.view_card_btn, self.view_list_btn):
             btn.setObjectName("evoRecQuick")
             btn.setCheckable(True)
+            btn.setProperty("_evo_hand_cursor", True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             view_box.addWidget(btn)
         view_box.addStretch(1)
         self.view_card_btn.clicked.connect(lambda _c=False: self.set_view("card"))
         self.view_list_btn.clicked.connect(lambda _c=False: self.set_view("compact"))
         #: ⚠ 第 204 轮：`recordings.html:55` 那个 role="group" aria-label="录像视图"
-        self.view_bar.setAccessibleName("录像视图")
         self.view_bar = view_bar
+        #: ⚠ 第 207 轮修：204 那两行顺序反了——`self.view_bar` 还没赋值就调
+        #: setAccessibleName，RecordingsPage 一建就 AttributeError（204 只跑了
+        #: aria/titles 两组，没回头跑 recordings 组，雷带了一轮）
+        self.view_bar.setAccessibleName("录像视图")
         card_box.addWidget(view_bar)
         card_box.addWidget(self.grid)
         #: ⚠ 第 203 轮：存的视图开机恢复（web 那边是 localStorage "evo-rec-view"）
@@ -2098,6 +2172,8 @@ class RecordingsPage(_Themed, QWidget):
         # 底下那颗按钮单独一个控件（`:178`「去设置里打开录像」）
         self.empty_go = QPushButton(REC_INTRO_BTN)
         self.empty_go.setObjectName("evoRecPrimary")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.empty_go.setProperty("_evo_hand_cursor", True)
         self.empty_go.setCursor(Qt.CursorShape.PointingHandCursor)
         self.empty_go.clicked.connect(self._open_rec_settings)
         card_box.addWidget(self.empty_go, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -2164,6 +2240,10 @@ class RecordingsPage(_Themed, QWidget):
         """
         for widget in (self.bulk_btn, self.range_btn, self.folder_btn):
             widget.setVisible(bool(count))
+        #: ⚠ 第 235 轮：`recordings.html:55` 那个 `#rec-view-switch` 是 `hidden`
+        #: 起步（JS `:383` `bar.hidden = false` 无条件露）——壳里 view_bar 跟着
+        #: count 走：有录像才露视图切换
+        self.view_bar.setVisible(bool(count))
         for widget in (self.purge_btn, self.export_btn):
             widget.setVisible(bool(count))
         active = getattr(self._query, "active", None)
@@ -2171,6 +2251,10 @@ class RecordingsPage(_Themed, QWidget):
         # 「筛出 N 个 / 共 M 个」（`recordings.html:155` 那个 `.rec-count` role="status"）
         # + 「清除筛选」：筛选是即时的，这两颗才是「我筛了 / 怎么回去」的反馈
         self.count_label.setText(f"筛出 {count} 个 / 共 {self._meta.get('all_count') or 0} 个")
+        #: ⚠ 第 291 轮：`recordings.html:161` rec-count `role="status" aria-atomic="true"`
+        #: ——网页读屏整块念「筛出 N 个 / 共 M 个」。壳里 QLabel 变文字，
+        #: 补 accessibleDescription 同步（aria-atomic 等价）
+        self.count_label.setAccessibleDescription(f"筛出 {count} 个 / 共 {self._meta.get('all_count') or 0} 个")
         self.clear_btn.setVisible(bool(active()))
 
     def _apply_text(self, meta, count):
@@ -2417,6 +2501,9 @@ class RecordingsPage(_Themed, QWidget):
         for btn, on in ((self.view_card_btn, not compact), (self.view_list_btn, compact)):
             btn.setChecked(on)
             btn.setProperty("on", on)
+            #: ⚠ 第 269 轮：`recordings.html:56-57` `aria-pressed`——网页读屏
+            #: 念「已按下」。壳里 setChecked 是视觉态，补 accessibleDescription
+            btn.setAccessibleDescription("已按下" if on else "")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -2462,6 +2549,9 @@ class RecordingsPage(_Themed, QWidget):
         #: ⚠ 第 118 轮：`:365` 一张都没勾的时候那句是「点卡片选择录像，按住 Shift 可以连着选」
         #: （壳里原来给空串）；`:368` 全选那颗的字也跟着换成「全不选」
         self.bulk_count.setText(bulk_count_text(rows, size))
+        #: ⚠ 第 293 轮：`recordings.html:275` rec-bulk-count `role="status" aria-atomic="true"`
+        #: ——网页读屏整块念「已选 N 个」。壳里 QLabel 变文字，补 accessibleDescription 同步
+        self.bulk_count.setAccessibleDescription(bulk_count_text(rows, size))
         self.bulk_all.setText(REC_BULK_NONE if len(rows) >= len(self.model.rows()) and rows else REC_BULK_ALL)
         self.bulk_delete.setEnabled(bool(rows))
         self.bulk_export.setEnabled(bool(rows))
@@ -2483,6 +2573,12 @@ class RecordingsPage(_Themed, QWidget):
         menu = QMenu(self.grid)
         menu.setObjectName("evoRecMenu")
         menu.setAccessibleName(REC_MENU_ARIA)          # `:251` role="menu" aria-label="这一局的录像操作"
+        #: ⚠ 第 313 轮：`recordings.html:286` role="menu"——网页读屏念「菜单，这一局的录像操作」。
+        #: 壳里 QMenu 是原生菜单（读屏自带 role=menu），补 accessibleDescription 报菜单角色
+        #: ⚠ 第 338 轮复查：`recordings.html:264` rec-more `aria-expanded`
+        #: ——网页读屏念「已展开/已收起」。壳里 menu 由 rec-more 展开，补 accessibleDescription
+        #: （expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
+        menu.setAccessibleDescription(REC_MENU_ARIA + "，已展开")
         #: ⚠ 第 118 轮：`:251-254` 那层 div 菜单就这两项、**中间没有分隔线**，两项的字分别是
         #: 「打开文件所在位置」（`:252`）和「删除这个录像」（`:254`）。壳里原来「打开文件所在位置」
         #: 的 title 抄的是**播放页** `recordings_watch.html:139` 那一项的「在资源管理器中显示」

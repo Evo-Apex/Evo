@@ -324,6 +324,11 @@ class NumberCell(_Themed, QFrame):
         self.edit.setInputMethodHints(Qt.InputMethodHint.ImhDecimalNumbersOnly if cell.get("decimal")
                                       else Qt.InputMethodHint.ImhDigitsOnly)
         self.edit.setProperty("warn", bool(cell.get("why")))
+        #: ⚠ 第 290 轮：`seasons.html:20` aria-invalid="true"（cell.why 非空时）——
+        #: 网页读屏念「无效」。壳里 warn property 是黄框视觉态，
+        #: 补 accessibleDescription 报无效态
+        if cell.get("why"):
+            self.edit.setAccessibleDescription(f"{cell['label']}，15 个数里的一项（有原因，无效）")
         self.edit.style().unpolish(self.edit)
         self.edit.style().polish(self.edit)
         # ⚠ `textEdited` 不是 `textChanged`：后者 `setText()` 也发（重画一遍 15 格就是 15 声），
@@ -507,6 +512,8 @@ class SeasonCard(_Themed, QFrame):
         self.delete = QPushButton(DELETE_BUTTON)
         self.delete.setObjectName("evoGhost")
         self.delete.setAccessibleName(f"删除{card.get('title') or ''}")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete.setProperty("_evo_hand_cursor", True)
         self.delete.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete.clicked.connect(lambda _c=False: self.asked_delete.emit(self._stat_id))
         actions.addWidget(self.delete, 0)
@@ -514,6 +521,8 @@ class SeasonCard(_Themed, QFrame):
         self.save = QPushButton(SAVE_BUTTON)
         self.save.setObjectName("evoPrimary")
         self.save.setAccessibleName(f"{SAVE_BUTTON}{card.get('title') or ''}")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save.setProperty("_evo_hand_cursor", True)
         self.save.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save.clicked.connect(lambda _c=False: self.asked_save.emit(self._stat_id, self.form.values()))
         actions.addWidget(self.save, 0)
@@ -577,11 +586,15 @@ class DetailToggle(QLabel):
         self._stat_id = stat_id
         self._opened = bool(opened)
         self.setObjectName("evoTextLink")
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(DETAIL_SR)
         #: `:124` 那个 `aria-expanded`：网页是属性，壳里落在 `accessibleDescription` 上
-        self.setAccessibleDescription(DETAIL_OPEN if opened else DETAIL_CLOSED)
+        #: ⚠ 第 336 轮复查：`seasons.html:125` aria-expanded（「全部 15 项」/「收起」）
+        #: ——网页读屏念「已展开/已收起」。壳里 DetailToggle 落在 accessibleDescription，
+        #: 补「，点击展开或收起」（expanded 等价，297/299 已收 JS 动态 expanded，这条是复查）
+        self.setAccessibleDescription((DETAIL_OPEN if opened else DETAIL_CLOSED) + "，点击展开或收起")
 
     def stat_id(self):
         return self._stat_id
@@ -744,6 +757,8 @@ class SeasonDetail(_Themed, QFrame):
         self.delete = QPushButton(DELETE_BUTTON)
         self.delete.setObjectName("evoGhost")
         self.delete.setAccessibleName(f"删除{card.get('title') or ''}")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.delete.setProperty("_evo_hand_cursor", True)
         self.delete.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete.clicked.connect(lambda _c=False: self.asked_delete.emit(self._stat_id))
         actions.addWidget(self.delete, 0)
@@ -751,6 +766,8 @@ class SeasonDetail(_Themed, QFrame):
         self.save = QPushButton(SAVE_EDIT_BUTTON)
         self.save.setObjectName("evoPrimary")
         self.save.setAccessibleName(f"{SAVE_EDIT_BUTTON}{card.get('title') or ''}")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save.setProperty("_evo_hand_cursor", True)
         self.save.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save.clicked.connect(lambda _c=False: self.asked_save.emit(self._stat_id, self.form.values()))
         actions.addWidget(self.save, 0)
@@ -811,6 +828,9 @@ class SavedSection(_Themed, QFrame):
         self.seg = FilterSeg(items=tuple(KIND_SEG), keys=[key for key, _ in KIND_SEG])
         self.seg.setObjectName("evoSeasonSeg")
         self.seg.setAccessibleName("看哪一种")
+        #: ⚠ 第 357 轮复查：`seasons.html:88-89` all/ranked `aria-current="true"`
+        #: ——网页读屏念「当前」。壳里 seg 是 FilterSeg（_paint 统一刷 desc「当前」/空），
+        #: 这条是复查（237 已收 _range.html aria-current）
         self.seg.picked.connect(self._picked)
         head.addWidget(self.seg, 0)
         head.addStretch(1)
@@ -928,6 +948,8 @@ class PendingSection(_Themed, QWidget):
         self.save_clean = QPushButton(SAVE_CLEAN.format(clean=0))
         self.save_clean.setObjectName("evoPrimary")
         self.save_clean.setAccessibleName(SAVE_CLEAN.format(clean=0))
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.save_clean.setProperty("_evo_hand_cursor", True)
         self.save_clean.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_clean.clicked.connect(self.asked_save_clean.emit)
         head.addWidget(self.save_clean, 0)

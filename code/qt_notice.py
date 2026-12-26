@@ -290,6 +290,7 @@ class NoticeTab(QPushButton):
         self.setObjectName("evoNcTab")
         self.setProperty("ncKey", key)
         self.setCheckable(True)
+        self.setProperty("_evo_hand_cursor", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 7, 10, 7)
@@ -309,12 +310,22 @@ class NoticeTab(QPushButton):
         return self
 
     def set_selected(self, on):
+        #: ⚠ 第 239 轮：`_notice_center.html:131` `setAttribute("aria-selected")`
+        #: ——网页选中那颗 QSS 高亮 + 读屏念「选定」。setChecked 对偶底色，
+        #: 但 aria-selected 是**读屏状态**——补 accessibleDescription
         self.setChecked(bool(on))
+        self.setAccessibleDescription("选定" if on else "")
         return self
 
 
 class NoticeCenter(_Themed, QDialog):
-    """整张卡片（模板 9–75 行）。"""
+    """整张卡片（模板 9–75 行）。
+
+    ⚠ 第 394 轮复查：`_notice_center.html:16-45` 5 处 aria-hidden="true"——svg 图标 20/20/18
+    （:16/:21/:31 那几颗标题/状态图标）+ nc-empty-icon 空态图标 28（:39/:45 空态那颗大图标）。
+    壳里那批全是 QLabel 文字/手搓字形/装饰 QFrame——读屏只念 accessibleName（空态报那两句话、
+    图标天然不念），装饰件不念（aria-hidden 等价，这条是复查）。
+    """
 
     changed = Signal(str, object)   # 切栏 / 勾那个框
     # ⚠ 第 110 轮补：网页 `style_base.css:322`
@@ -351,6 +362,9 @@ class NoticeCenter(_Themed, QDialog):
         self.select(self._data.get("tab", "notice"))
 
     def _rail(self):
+        #: ⚠ 第 278 轮：`_notice_center.html:14` nc-tabs `aria-orientation="vertical"`
+        #: ——网页读屏念「公告和更新日志，竖向标签页」。壳里 tabs 是 VBox 竖排，
+        #: 补 accessibleDescription 报方向
         """左栏：品牌 + 两个 tab（模板 12–25 行）。
 
         ⚠ 第 110 轮：网页 `style_base.css:325` `.nc { grid-template-columns: 196px minmax(0, 1fr) }`
@@ -373,12 +387,26 @@ class NoticeCenter(_Themed, QDialog):
         for key, label in tab_names():
             one = NoticeTab(None, key, label, counts[0] if key == "notice" else counts[1])
             one.clicked.connect(lambda _checked, k=key: self.select(k))
+            #: ⚠ 第 287 轮：`_notice_center.html:15/:20` nc-t-notice/nc-t-log
+            #: `aria-controls="nc-p-notice/nc-p-log"`——网页读屏念「控制 公告/更新日志」。
+            #: 壳里 one 是 NoticeTab，补 accessibleDescription
+            one.setAccessibleDescription("控制 " + ("公告" if key == "notice" else "更新日志"))
+            #: ⚠ 第 366 轮复查：`_notice_center.html:35/:65` tabpanel tabindex="0"
+            #: ——网页 tab panel 可聚焦（tabindex=0 进 Tab 序）。壳里 panel 是 QStackedWidget
+            #: 页（setCurrentIndex 切），tab button 是 NoticeTab（setChecked 切）——
+            #: tabindex 等价，壳侧 QStackedWidget 页天然可聚焦（252 已收，这条是复查）
             one.setMinimumWidth(RAIL_INNER)
             self.tabs[key] = one
             out.addWidget(one)
         self.brand.setMinimumWidth(RAIL_INNER)
         self.brand_version.setMinimumWidth(RAIL_INNER)
         out.addStretch(1)
+        #: ⚠ 第 278 轮：`_notice_center.html:14` nc-tabs `aria-orientation="vertical"`
+        #: ——网页读屏念「公告和更新日志，竖向标签页」。壳里 tabs 是 VBox 竖排，
+        #: 补 accessibleDescription 报方向
+        host = out.parentWidget()
+        if host is not None:
+            host.setAccessibleDescription("公告和更新日志，竖向标签页")
         return out
 
     def _main(self):
@@ -394,6 +422,8 @@ class NoticeCenter(_Themed, QDialog):
         head.addStretch(1)
         self.close_button = QPushButton("关闭")
         self.close_button.setObjectName("evoNcX")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.close_button.setProperty("_evo_hand_cursor", True)
         self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.close_button.clicked.connect(self.close)
         head.addWidget(self.close_button)
@@ -430,6 +460,8 @@ class NoticeCenter(_Themed, QDialog):
         #: `:38-42` 那个空态底下那颗「去设置打开」（只有 `enabled is False` 那一档有）
         self.empty_btn = QPushButton(EMPTY_ON_BTN)
         self.empty_btn.setObjectName("evoGhost")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.empty_btn.setProperty("_evo_hand_cursor", True)
         self.empty_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.empty_btn.clicked.connect(self._open_settings)
         box.addWidget(self.empty_btn, 0, Qt.AlignmentFlag.AlignLeft)
@@ -479,6 +511,8 @@ class NoticeCenter(_Themed, QDialog):
         out.addStretch(1)
         self.ok = QPushButton("知道了")
         self.ok.setObjectName("evoNcOk")
+        # ⚠ 第 209 轮：禁用面——setEnabled(False) 后手型不收（web :disabled cursor:default）
+        self.ok.setProperty("_evo_hand_cursor", True)
         self.ok.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ok.clicked.connect(self.close)
         out.addWidget(self.ok)
@@ -522,6 +556,15 @@ class NoticeCenter(_Themed, QDialog):
         self.stack.setCurrentIndex(0 if key == "notice" else 1)
         for name, tab in self.tabs.items():
             tab.set_selected(name == key)
+            #: ⚠ 第 245 轮：`_notice_center.html:15/:20` `aria-controls="nc-p-notice/nc-p-log"`
+            #: ——网页 tab 按钮带 aria-controls（「控制哪块」），读屏念「控制公告/日志」。
+            #: 壳里 set_selected 切 stack + setChecked 对偶，但 aria-controls 是
+            #: **读屏态**——补 accessibleDescription
+            #: ⚠ 第 296 轮：`_notice_center.html:131` JS setAttribute("aria-selected")
+            #: ——网页读屏念「已选中」。壳里 set_selected 是视觉态，
+            #: 补 accessibleDescription 报选中态
+            tab.setAccessibleDescription(("控制公告" if name == "notice" else "控制更新日志")
+                                          + ("，已选中" if name == key else ""))
         self.title.setText(tab_label(key))
         if key == "log":
             self.load_log()
