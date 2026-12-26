@@ -55,6 +55,84 @@ def _hud_payload(started, ended, *, end="eliminated", own_dead=False, rp_delta=N
 
 
 class PostMatchContractTest(unittest.TestCase):
+    def test_custom_summary_ignores_ranked_and_wildcard_readings(self):
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        start = datetime(2026, 12, 20, 20)
+        end = start + timedelta(minutes=12)
+        stamp = end.strftime(post_match.STAMP)
+        pm = post_match.PostMatch(conn, log=lambda _: None)
+        pm.on_match_start({"mode": "custom", "map": "世界尽头", "raw_map": ""}, start)
+        mid = storage.insert_match(conn, {"ended_at": stamp})
+        values = {"placement": 12, "kills": 0, "assists": 0, "damage": 542}
+        storage.save_readings(conn, mid, post_match.SOURCE_SUMMARY, values, stamp)
+        pm.on_summary_saved(mid, values, end)
+        pm.on_summary_mode(mid, modes.WILDCARD, end)
+        self.assertFalse(pm.xp_pending())
+        xp = {**values, "rp_delta": 42, "rank_tier": "钻石", "rank_division": "II", "rank_progress": 340}
+        self.assertFalse(pm.on_xp(xp, [], None, end))
+        pm.on_hud_final(_hud_payload(start, end, end="summary", rp_delta=40, kills=0, damage=300))
+        pm.finish()
+        row = storage.get_match(conn, mid)
+        self.assertEqual((row["mode"], row["map"]), ("custom", "世界尽头"))
+        self.assertEqual({k: row[k] for k in values}, values)
+        self.assertIsNone(row["rank_tier"])
+        self.assertIsNone(row["rp_delta"])
+        self.assertFalse(any(r["field"].startswith("rp_") and r["value"] is not None
+                             for r in storage.readings_of(conn, mid)))
+
+    def test_custom_without_summary_can_keep_partially_read_hud(self):
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        pm = post_match.PostMatch(conn, log=lambda _: None)
+        start = datetime(2026, 12, 20, 20)
+        for n, damage in enumerate((300, None, None)):
+            when = start + timedelta(minutes=n * 20)
+            pm.on_match_start({"mode": "custom", "map": None, "raw_map": ""}, when)
+            h = _hud_payload(when, when + timedelta(minutes=15), end="lobby" if n == 2 else "squad_out", rp_delta=42,
+                             kills=None, assists=None, damage=damage, legend="变幻")
+            h["saw_start"] = True
+            h["values"]["participation"] = None
+            pm.on_hud_final(h)
+            pm.finish()
+            self.assertFalse(pm.info)
+        rows = conn.execute("SELECT * FROM matches ORDER BY match_id").fetchall()
+        self.assertEqual(len(rows), 3)
+        for row, place in zip(rows, (5, 5, None)):
+            self.assertEqual((row["mode"], row["legend"], row["placement"]), ("custom", "变幻", place))
+            self.assertIsNone(row["map"])
+            self.assertIsNone(row["rp_delta"])
+            self.assertNotIn("RP", row["review_note"])
+        self.assertEqual(rows[0]["damage"], 300)
+        self.assertIsNone(rows[1]["damage"])
+        self.assertTrue(rows[1]["needs_review"])
+        self.assertTrue(rows[2]["needs_review"])
+        self.assertNotIn("开局就退出", rows[2]["review_note"])
+
+    def test_custom_after_edit_cannot_refill_rp_rank_or_rotation(self):
+        import calibration
+
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        stamp = "2026-12-20 20:15:00"
+        mid = storage.insert_match(conn, {"ended_at": stamp, "mode": "ranked", "player_name": "Tester"})
+        before_edit = storage.get_match(conn, mid)
+        for source in (post_match.SOURCE_HUD, post_match.SOURCE_XP, post_match.SOURCE_LOBBY):
+            storage.save_readings(conn, mid, source, {"rp_delta": 42}, stamp)
+        storage.update_match(conn, mid, {"mode": "custom", "edited": "mode"})
+        post_match.settle(conn, mid, log=lambda _: None)
+        post_match.save_rotation_map(conn, mid, "风暴点", "排位", lambda _: None)
+        self.assertIsNone(calibration._apply(conn, before_edit, ("钻石", "IV", 484), "延迟补段位", stamp))
+        for t in ("20:00:00", "20:20:00"):
+            lobby = {"read_at": "2026-12-20 " + t, "player_name": "Tester", "score": 12484,
+                     "rank_tier": "钻石", "rank_division": "IV", "rank_progress": 484}
+            storage.save_lobby(conn, lobby)
+            calibration.calibrate(conn, lobby, log=lambda _: None)
+        row = storage.get_match(conn, mid)
+        for key in ("map", "rp_delta", "rp_source", *post_match.RANK_FIELDS):
+            self.assertIsNone(row[key], key)
+        self.assertEqual(calibration.adjustments(storage.lobby_readings(conn), [row]), [])
+
     def test_settle_ranked_inference_and_reconnect_backfill(self):
         """契约 1：rp_at_death / rp_before_win 推断排位不写 rp_delta，重连合并回填 legend/mode/map 不覆盖已有值。"""
         conn = storage.connect(":memory:")

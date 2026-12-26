@@ -41,7 +41,8 @@ FORMAT = 1  # 汇总的格式版本（服务器的 SUMMARY_NAME = v1）
 # 本赛季从开赛后第一个整天算起（汇总里的 season_from，见 server/stats/worker.js 的 SEASON）
 RANGES = {"season": "本赛季", "all": "全部", "7d": "近 7 天"}
 DEFAULT_RANGE = "season"
-MODES = modes.LABELS  # 排位、匹配、外卡、其他（和服务器的 modeGroup 一样，见 modes.py）
+# 全体玩家沿用线上统计服务的四种分组，本机自定义局在这里计入“其他”。
+MODES = {key: name for key, name in modes.LABELS.items() if key != modes.CUSTOM}
 TIERS = {"all": "全部段位", "low": "白金及以下", "diamond": "钻石", "master": "大师以上"}  # 只有排位分段位
 TIER_ORDER = ("菜鸟", "青铜", "白银", "黄金", "白金", "钻石", "大师", "Apex 猎杀者")
 TIER_GROUP = {**{t: "low" for t in TIER_ORDER[:5]}, "钻石": "diamond", "大师": "master", "Apex 猎杀者": "master"}
@@ -145,7 +146,7 @@ def choose(args):
 
 
 def _mode_of(row):
-    return modes.group(row["mode"])
+    return row["mode"] if row["mode"] in MODES else modes.OTHER
 
 
 def _mine(rows, summary, range_key, mode, tier):

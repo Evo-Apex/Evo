@@ -406,6 +406,8 @@ def fix_rps(conn, name=None, *, account_id=None):
             continue
         m, rp = got
         row = storage.get_match(conn, m["match_id"])  # 读最新的（没有玩家名的局几个账号都会看到）
+        if row is None or not _ranked(row):
+            continue  # 推算期间可能已删局或改成自定义
         edited = _edited(row)
         if row["rp_delta"] == rp or "rp_delta" in edited:
             continue  # 已经是这个数；用户改过的不动
@@ -775,7 +777,7 @@ def _apply(conn, m, rank, why, when):
         return None
     # 多账号下 player_name 为空的局会被每个账号的区间看到，写入前重查最新行防后一个账号覆写（同 fix_rps）
     latest = storage.get_match(conn, m["match_id"])
-    if latest is None:
+    if latest is None or not _ranked(latest):
         return None
     m = latest
     have = [m[k] for k in RANK_FIELDS]

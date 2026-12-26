@@ -207,11 +207,10 @@ def start_point(settings):
     return value if value in START_POINTS else START_POINTS[0]
 
 
-# 录哪些模式（设置页的三个勾，2026-12-04 网友 PR #39 加的，比如只录排位）：排位 / 匹配 / 外卡（开局横幅、外卡圆标认得出的
-# 只有这三种），没设过 = 全都录（和以前一样）。认不出模式的局照常录（2026-12-05 维护者定的），所以"其他"总算勾上、
-# 页面上不给勾。怎么认这一局是什么模式见 match_recording.MatchRecorder._match_mode
+# 没设过或全勾时自动包含新模式。只选了部分模式的玩家沿用原来的选择。
+# 认不出模式的局照常录，所以“其他”总算勾上，页面上不给勾。
 MODES_KEY = "recording_modes"
-CHOOSABLE_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)
+CHOOSABLE_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD, modes.CUSTOM)
 
 
 def wanted_modes(settings):

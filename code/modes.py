@@ -1,10 +1,11 @@
 """对局模式（`matches.mode` 存的值）：有哪几种、显示成什么名字、哪种用排位那套（RP、段位、六维图）。
 
-页面和统计里一共四种（2026-11-28 用户定的）：
+页面和统计里一共五种：
 - ranked 排位、pubs 匹配：开局横幅读出来的（config/match_start.json 的 modes）
 - wildcard 外卡：大逃杀的一种轮换玩法（2026-11-23 起）。结算页最后两行是"最后幸存""自我急救"，不是给予急救、
   给予重生（见 config/summary.json 的 wildcard），所以外卡局自己和队友的 revives / respawns 都留空
-- other 其他：除了上面三种的局都算这里：认出是别的玩法的（存的是 other），没认出模式的（存的是 None，
+- custom 自定义：由比赛开局横幅识别，使用普通总结页，不参与排位校准和地图轮换。
+- other 其他：除了上面四种的局都算这里：认出是别的玩法的（存的是 other），没认出模式的（存的是 None，
   数据库里照原样留空，只是统计、筛选时算进"其他"），还有历史数据里不认识的值
 只有排位用 RP、段位、校准和六维图（六维图只算排位局，见 radar.py）。
 
@@ -21,13 +22,14 @@
 只用标准库：面板会导入它，不能带上识别引擎（见 tests/test_light.py）。
 """
 
-RANKED, PUBS, WILDCARD, OTHER = "ranked", "pubs", "wildcard", "other"
+RANKED, PUBS, WILDCARD, CUSTOM, OTHER = "ranked", "pubs", "wildcard", "custom", "other"
 
 # 顺序就是页面上按钮的顺序
 MODES = {
     RANKED: {"label": "排位", "ranked": True, "summary": None},
     PUBS: {"label": "匹配", "ranked": False, "summary": None},
     WILDCARD: {"label": "外卡", "ranked": False, "summary": "wildcard"},
+    CUSTOM: {"label": "自定义", "ranked": False, "summary": None},
     OTHER: {"label": "其他", "ranked": False, "summary": None},
 }
 
@@ -36,8 +38,7 @@ LABELS = {mode: spec["label"] for mode, spec in MODES.items()}
 
 
 def group(mode):
-    """这一局在筛选、统计里算哪种模式：排位、匹配、外卡照原样，其余的（None、other、历史数据里不认识的值）算"其他"。
-    和服务器 server/stats/worker.js 的 modeGroup 一样。"""
+    """这一局在筛选、统计里算哪种模式：排位、匹配、外卡、自定义照原样，其余的（None、other、历史数据里不认识的值）算"其他"。"""
     return mode if mode in MODES else OTHER
 
 

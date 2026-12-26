@@ -150,7 +150,7 @@ def stat_cards(rows):
     ]
 
 
-KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 数据页 KD 分列支持的模式 含外卡动态列
+KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD, modes.CUSTOM)
 SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
 
 
@@ -254,7 +254,7 @@ def _series(rows, key, fmt=None, decimal=False):
 
 
 def mode_kd(rows):
-    """三种看法各算一份（全部 / 排位 / 匹配），给数据页的数字卡和曲线用（2026-12-07 需求 2）。"""
+    """计算全部和各模式的 KD，给数据页的数字卡和曲线用。"""
     valid = [r for r in rows if in_stats(r)]
     out = {}
     for key in ("all",) + KD_MODES:

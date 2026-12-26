@@ -51,6 +51,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "传奇识别": "test_legends", "玩家名（区分账号）": "test_player_name", "多账号（对照表和弹窗）": "test_accounts",
          "队友（读卡片、队友表、战绩页）": "test_teammates", "截图留不留": "test_screenshots", "段位": "test_ranks",
          "源码运行（战绩记进安装版）": "test_source_run", "淘汰画面（名次入库、和总结页/经验值页核对）": "test_eliminated",
+         "自定义比赛（繁体开局、局内和总结）": "test_custom_mode",
          "0.3.0 新流程（对局中、冠军、大厅校准、各来源优先级）": "test_in_match",
          "一键更新（下载、核对、安装、恢复、面板）": "test_updater",
          "录像共用的部分、剪高光、接进记录程序（设置、码率、超过上限；合成测试录像剪高光、快速剪辑；ffmpeg 跟着退；没有 ffmpeg 就只跑一部分）": "test_recorder",

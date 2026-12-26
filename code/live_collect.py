@@ -447,7 +447,11 @@ class SummaryWatcher:
         values = {name: r["value"] for name, r in results.items()}
         # 总结页标签漏读时，沿用开局横幅读到的轮换玩法，按该模式处理专属字段。
         banner_mode = self.post.info.get("mode")
-        mode = summary_mode or (banner_mode if modes.is_rotational(banner_mode) else None)
+        if banner_mode == modes.CUSTOM:
+            summary_mode = None  # 普通总结页，避免误认轮换标签后丢掉急救和重生。
+            mode = banner_mode
+        else:
+            mode = summary_mode or (banner_mode if modes.is_rotational(banner_mode) else None)
         if self._upgrade_if_same_page(results, frame, when, summary_mode):
             if champion:
                 self.post.on_champion(when, SOURCE_SUMMARY)
@@ -535,7 +539,7 @@ class SummaryWatcher:
         这次没读到的项保留上次的（第二次可能停得更短、读得更少）。截图换成这一张，位置和名字不变（名字要对得上
         screenshots.SUMMARY_NAME，总结页截图才会一直留着）；结束时间不变，模式、地图等第一次存下时已经写好了，只更新总结页那几项。
         summary_mode：这一次也认出是某个轮换玩法（第一次没认出来时补上模式，见 post_match.on_summary_mode）。"""
-        mode = summary_mode or self.last_saved_mode
+        mode = modes.CUSTOM if self.last_saved_mode == modes.CUSTOM else summary_mode or self.last_saved_mode
         mode_changed = mode != self.last_saved_mode
         if not self._same_round_recent(when) or not (self.last_saved_partial or mode_changed):
             return False
@@ -1648,8 +1652,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
 
     def sample_hud(frame, now, tick, ratio, bars):
         nonlocal in_match, live_cal, hud
-        if in_match.done:
-            return False
+        if in_match.done or post.info.get("mode") == modes.CUSTOM:
+            return False  # 自定义局右上角布局不同，不能用它校准其他模式。
         state = in_match.state if in_match.saw_game else None
         sampled = live_cal.buffer_hud_frame(frame, hud=hud, in_match=True, confirmed_alive=state == STATE_ALIVE,
                                             spectating=state == STATE_DEAD, knocked=state == STATE_KNOCKED,

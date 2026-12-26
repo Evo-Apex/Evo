@@ -9,7 +9,7 @@
 - 筛选（反馈版 #87、#209、#224、#228：高光、剪辑不好找，要能挑着看；服务端做、网址参数：刷新和分享链接都还在）：
   类型（全部 / 有高光 / 有剪辑 / 没剪过的整局）、日期（从、到，也有"最近 7 天 / 30 天"快捷）、传奇、模式、地图，
   几个条件能叠加；上面写"筛出 N 个 / 共 M 个"，有"清除筛选"。选项都从现有的录像里去重（不硬编码），
-  模式、地图取自对上的战绩（matches 表的 mode、map）；和 beta 的"只看收藏"（?favorites=1）叠加，
+  模式、地图取自对上的战绩（matches 表的 mode、map），没对上时用录像旁注里的模式；和"只看收藏"（?favorites=1）叠加，
   收藏状态从整局旁边的 .favorite 读（recorder.is_favorite）。两个筛选互相带着：列表头的"全部 / 只看收藏"
   带着现在的筛选条件（filter_href），筛选表单带着 favorites=1 的隐藏项，换来换去不丢条件（2026-12-08 审 PR #103）
 - 名次、击杀、伤害区间（PR #120，网址参数 pmin / pmax、kmin / kmax、dmin / dmax，RANGE_FIELDS）在同一个筛选表单里：
@@ -142,7 +142,7 @@ GROUP_MIN_SECONDS = 1.0  # 再短的录像，相隔这么近的也合成一个
 MARK_PRIORITY = ("ev-champion", "ev-kill", "ev-dead", "ev-respawned", "ev-knocked", "ev-revived", "ev-knock", "ev-assist-knock",
                  "ev-assist")
 MATCH_SLACK = timedelta(minutes=2)  # 战绩里那一局的结束时刻比录像的结尾晚这么多以内，也算同一局（结算画面上才记下）
-MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
+MODES = modes.LABELS  # 模式的值 → 显示的名字（见 modes.py）
 DEFAULT_LIMIT_GB = 30  # 和 match_recording.DEFAULT_LIMIT_GB 一样（那个文件加载识别用的库，这里不导入）
 
 # ---- 设置页"录像"一栏 ----
@@ -187,8 +187,7 @@ LIMIT_RANGE = (1, 10000)  # 硬盘上限能填多少（GB）
 START_NAMES = {"drop": "跳伞时", "select": "选传奇时"}  # 从哪里开始录（2026-12-01 用户要的，默认跳伞时；recorder.START_POINTS）
 START_DESCS = {"drop": "认出左下角你的传奇时开始录，不录选传奇那一段；认不出时，开局 2 分钟后照样开始录",
                "select": "看到开局画面就开始录，选传奇那一段也录进去"}
-# 录哪些模式（2026-12-04 网友 PR #39 加的）下面那一行：认不出模式的局照常录（2026-12-05 维护者定的）
-MODES_DESC = "只录勾上的模式；认不出是什么模式的局（比如 Evo 在对局中途才打开）照样录"
+MODES_DESC = "只录勾上的模式，认不出模式时照样录。自定义目前只识别繁体中文的「世界邊緣（ALGS）」开局。"
 MODE_NAMES = {"full": "整局录像", "highlights": "只录高光"}  # 录制模式（2026-11-21 用户定的，默认整局）
 STRATEGY_NAMES = {"evo": "Evo", "obs": "OBS"}  # 录制策略（2026-11-29 用户定的）：Evo 自己录 / 用玩家自己的 OBS 录
 HIGHLIGHT_NAMES = {"knocked": "自己倒地"}  # 设置页"高光包括"里和事件名不一样的（倒地 → 自己倒地，免得以为是击倒对手）
@@ -394,6 +393,7 @@ def load(video, *, video_stat=None, thumb_mtime=None):
                 outages.append({"left": a / duration * 100, "width": max(0.4, (b - a) / duration * 100), "seconds": b - a})
     match_meta = meta.get("match") if isinstance(meta.get("match"), dict) else {}
     legend = match_meta.get("legend")
+    recorded_mode = match_meta.get("mode")
     # 高光片段 开始时刻和哪一局都按整局算
     hl_raw = meta.get("highlight") if isinstance(meta.get("highlight"), dict) else None
     hl = meta["highlight"] if highlights.is_clip(meta) and hl_raw is not None else None
@@ -425,6 +425,7 @@ def load(video, *, video_stat=None, thumb_mtime=None):
         "black": bool(meta.get("black")),  # 录完抽帧看出整段全黑（obs_control.ObsRecording.finish）
         "embedded": bool(isinstance(meta.get("obs"), dict) and meta["obs"].get("embedded")),  # 内置 OBS 录的（黑屏时说的话不一样）
         "events": events, "marks": marks, "outages": outages, "match": None,
+        "recorded_mode": recorded_mode if recorded_mode in MODES.values() else None,
         "sidecar_account": recording_accounts.extract_sidecar_account(meta), "match_account": None,
         "sidecar_stat": sidecar_stat, "full_path": full,
         "protect_group": protect_group, "is_edit": is_edit,
@@ -645,7 +646,8 @@ def _decorate(r):
     m = r["match"]
     r["legend_icon"] = LEGEND_ICONS.get(r["legend"])
     r["badge"] = _badge(m["placement"]) if m else None
-    r["subtitle"] = " · ".join(x for x in ((m or {}).get("mode"), (m or {}).get("map"), r["when"]) if x)
+    r["mode"] = mode_of(r)
+    r["subtitle"] = " · ".join(x for x in (r["mode"], (m or {}).get("map"), r["when"]) if x)
     r["event_summary"] = _event_summary(r["events"])
     return r
 
@@ -727,7 +729,13 @@ def filter_href(changes):
 
 def match_of(card):
     """这张卡片对上的战绩：整局的，没有就取第一个对上战绩的片段（模式和地图写在这上面）。"""
-    return card["match"] or next((c["match"] for c in card["clips"] if c["match"]), None)
+    return card["match"] or next((c["match"] for c in card.get("clips", ()) if c["match"]), None)
+
+
+def mode_of(item):
+    """优先使用战绩页的模式（含手动修改）。没有战绩时，整局和高光都可以用录像旁注。"""
+    match = match_of(item)
+    return match.get("mode") if match else item.get("recorded_mode")
 
 
 def card_matches(card, cond):
@@ -751,7 +759,7 @@ def card_matches(card, cond):
         if (low is not None or high is not None) and (
                 value is None or (low is not None and value < low) or (high is not None and value > high)):
             return False
-    return (not cond["mode"] or match.get("mode") == cond["mode"]) and (not cond["map"] or match.get("map") == cond["map"])
+    return (not cond["mode"] or mode_of(card) == cond["mode"]) and (not cond["map"] or match.get("map") == cond["map"])
 
 
 def filter_options(cards, cond):
@@ -760,7 +768,7 @@ def filter_options(cards, cond):
     def unique(values):
         return list(dict.fromkeys(v for v in values if v))
 
-    modes_found = unique((match_of(c) or {}).get("mode") for c in cards)
+    modes_found = unique(mode_of(c) for c in cards)
     legends = unique(c["legend"] for c in cards)
     maps = unique((match_of(c) or {}).get("map") for c in cards)
     modes = [name for name in MODES.values() if name in modes_found]
@@ -2288,7 +2296,7 @@ def settings_view():
         "strategy": strategy, "strategies": [{"value": k, "name": STRATEGY_NAMES.get(k, k)} for k in obs_control.STRATEGIES],
         "start": recorder.start_point(settings), "start_desc": START_DESCS[recorder.start_point(settings)],
         "starts": [{"value": k, "name": START_NAMES.get(k, k)} for k in recorder.START_POINTS],
-        # 录哪些模式（2026-12-04）：排位、匹配、外卡三个勾（名字和战绩页的模式一样，modes.LABELS）
+        # 各模式和战绩页同名，保留玩家已有的选择。
         "game_modes": [{"value": k, "name": modes.LABELS[k], "on": k in recorder.wanted_modes(settings)}
                        for k in recorder.CHOOSABLE_MODES],
         "modes_desc": MODES_DESC,
@@ -2643,7 +2651,7 @@ def save_source():
 
 @bp.post("/settings/recording/modes")
 def save_modes():
-    """录哪些模式：排位 / 匹配 / 外卡三个勾（2026-12-04 网友 PR #39 加的，比如只录排位），默认全勾。改了就存，从下一局开始生效。
+    """录哪些模式：默认全勾。改了就存，从下一局开始生效。
     认不出模式的局照常录（2026-12-05 维护者定的），所以没有"其他"这个勾。
     全勾上时不记（和没设过一样：以后加了新模式也录）；一个都不勾存不上（要不录就关掉录像），页面重新打开、勾回存着的。"""
     picked = request.form.getlist("modes")

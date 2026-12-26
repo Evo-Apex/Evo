@@ -1,0 +1,66 @@
+"""自定义比赛。实拍图只放在本机 captures/界面适配/custom。"""
+
+from fake_game import MissingShots, load, report, run_collect, shot
+
+import layout
+import modes
+from hud import Hud
+from match_start import read_match_start
+from ocr import SMALL_CROP_PARAMS, create_engine, load_config
+from screens import GameScreens
+from summary_page import read_summary
+
+
+def main():
+    checks = {"自定义局不算排位，不跳过急救和重生":
+              modes.group("custom") == modes.CUSTOM and not modes.is_ranked("custom")
+              and not modes.is_rotational("custom")}
+    try:
+        images = {key: load(shot(f"界面适配/custom/{key}.png"))
+                  for key in ("start", "hud", "summary", "summary_partial")}
+    except MissingShots as exc:
+        print(f"  ⏭ 缺少本机自定义样本：{exc}")
+        return None if report(checks) else False
+
+    layout.set_game_aspect(16 / 10)
+    engine = create_engine(SMALL_CROP_PARAMS)
+    detector = GameScreens(engine)
+    checks["开局自动认出繁体中文"] = (
+        detector.detect(images["start"]) == "match_start" and detector.lang == "zh-TW")
+    lang = "zh-TW"
+    reading = read_match_start(engine, images["start"], load_config("match_start.json", lang))
+    checks["ALGS 开局和地图"] = (reading["mode"], reading["map"]) == ("custom", "世界尽头")
+    hud = Hud(engine, lang=lang)
+    hud.match_mode = modes.CUSTOM
+    top = hud.top_snip(images["hud"])
+    kp = hud.kp_snip(images["hud"])
+    hud.match_mode = modes.RANKED
+    values, scores, _ = hud.read_top(top)
+    checks["跨局延后读取保留自定义区域，不把伤害尾数读成 RP"] = (
+        values == dict(squads_left=16, kills=0, assists=1, damage=300, participation=None, rp_delta=None)
+        and scores.get("ranked_rp") is None and hud.read_kp(kp) == {"kills": 0, "assists": 1})
+    checks["总结页没有 ALGS 标记，不单凭总结页判模式"] = all(
+        detector.detect(images[key]) == "summary" for key in ("summary", "summary_partial"))
+    summary, _ = read_summary(engine, images["summary_partial"], load_config("summary.json", lang))
+    checks["名次未出现时，保留已读出的本人数据"] = (
+        summary["placement"]["value"] is None and summary["kda"]["value"] == (2, 3, 2)
+        and summary["damage"]["value"] == 1068 and summary["revives"]["value"] == 1)
+    layout.set_game_aspect(None)
+
+    # 不同局的实拍拼成测试序列，验证换局和落库，不用局中剩余队数推算这两张总结页的真实名次。
+    seq = ["start"] * 2 + ["hud"] * 3 + ["summary"] * 4
+    rows, _, _ = run_collect(seq, images.get, game_aspect="16:10")
+    checks["实际采集流程：自定义开局、局内、总结页只存一局，无 RP 和段位"] = (
+        len(rows) == 1 and tuple(rows[0][k] for k in
+                                ("mode", "map", "placement", "kills", "assists", "knockdowns",
+                                 "damage", "revives", "respawns", "rp_delta", "rank_tier"))
+        == ("custom", "世界尽头", 12, 0, 0, 1, 542, 0, 0, None, None))
+    rows, _, _ = run_collect(["start", "hud", "hud"], images.get, game_aspect="16:10")
+    checks["漏结算时仍保存已识别的自定义局，保留待确认标记"] = (
+        len(rows) == 1 and rows[0]["mode"] == "custom" and rows[0]["damage"] == 300
+        and rows[0]["assists"] == 1 and rows[0]["rp_delta"] is None and rows[0]["needs_review"])
+    return report(checks)
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() is not False else 1)

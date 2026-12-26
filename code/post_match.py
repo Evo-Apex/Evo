@@ -82,14 +82,18 @@ XP_ONLY_NOTE = "没有总结页：伤害、生存时间缺失；击杀/助攻是
 OLD_XP_ONLY_NOTE = "没有总结页（第 2 名、冠军时没有这一页）：伤害、生存时间缺失；击杀/助攻是计入排位点数的次数，可能比实际少"
 HUD_ONLY_NOTE = "没有总结页：击杀、助攻、伤害来自对局中右上角；击倒、生存时间、急救、重生缺失"
 ELIM_ONLY_NOTE = "只看到淘汰画面（没进总结页和经验值页）：只有名次，击杀、伤害、RP、段位缺失"
+CUSTOM_ELIM_NOTE = "没有总结页，自定义对局的击杀和伤害缺失"
+CUSTOM_LEFT_NOTE = "自定义对局提前回了大厅，没看到结算画面，名次留空"
 LEFT_EARLY_NOTE = "提前回了大厅（没看到结算画面）：名次、RP 等下次回大厅时校准"
 REQUEUE_NOTE = "成盒后直接进了下一局（队长重新匹配），没看到结算画面"
 # 开局就退出、什么数据都没有的局（2026-12-02 用户定的：记下来，但场次和平均数不算它，见 in_stats）
-QUIT_EARLY_NOTE = "开局就退出了，没打出数据：记下这一局，但场次和平均数不算它；名次空着，RP 等下次回大厅时校准"
+QUIT_EARLY_NOTE = "开局就退出了，没打出数据：记下这一局，但场次和平均数不算它；名次空着"
+QUIT_EARLY_RP_NOTE = QUIT_EARLY_NOTE + "，RP 等下次回大厅时校准"
 # 队伍不满（对局中只认出 0–1 名队友）、右上角是负分、又没有经验值页：不用右上角的 RP（2026-12-02，见 settle）
 SHORT_SQUAD_NOTE = "队伍不满（队友退出或掉线）：游戏一般会免扣这局的 RP，所以不用对局中右上角的 RP，以经验值页、大厅为准"
-NO_SUMMARY_NOTES = (XP_ONLY_NOTE, OLD_XP_ONLY_NOTE, HUD_ONLY_NOTE, ELIM_ONLY_NOTE)
-INFO_NOTES = NO_SUMMARY_NOTES + (LEFT_EARLY_NOTE, REQUEUE_NOTE, QUIT_EARLY_NOTE, SHORT_SQUAD_NOTE)
+NO_SUMMARY_NOTES = (XP_ONLY_NOTE, OLD_XP_ONLY_NOTE, HUD_ONLY_NOTE, ELIM_ONLY_NOTE, CUSTOM_ELIM_NOTE)
+INFO_NOTES = NO_SUMMARY_NOTES + (LEFT_EARLY_NOTE, CUSTOM_LEFT_NOTE, REQUEUE_NOTE, QUIT_EARLY_RP_NOTE,
+                                 QUIT_EARLY_NOTE, SHORT_SQUAD_NOTE)
 COUNTED_KILLS_NOTES = (XP_ONLY_NOTE, OLD_XP_ONLY_NOTE)  # 击杀是"计分次数"的局（总览页的场均击杀不算它们）
 NO_END_NOTE = "没看到结算画面（可能队长直接重新匹配、掉线、游戏崩溃或中途停止记录），请核对"
 # 掉线重连（2026-12-02 用户定的，见 PostMatch._merge_reconnect）：游戏关了（停止记录）时还活着的那一局，
@@ -100,7 +104,7 @@ MAX_GAP_SECONDS = 600  # 同一局的总结页和经验值页，时间不会相�
 SAME_MATCH_SECONDS = 120  # 总结页、经验值页之后这么久之内看到的淘汰画面等算同一局（新的一局从排队到被淘汰，至少要这么久）
 MIN_NEW_MATCH_XP_SECONDS = 60  # 经验值页距上一局至少隔这么久且读数不同，才按新一局先收尾上一局
 HUD_STALE_SECONDS = 300  # 淘汰与结算过渡后判定 HUD 过期与滞留交接的统一窗口 秒
-MODE_LABELS = modes.LABELS  # 模式的值 → 显示的名字（modes.py：排位、匹配、外卡、其他）
+MODE_LABELS = modes.LABELS
 MATE_SIMILAR = 0.6  # 对局中和总结页的队友名字这么像就算同一个人（名字里有游戏显示不了的字，两边可能读得不一样）
 # 自己的名字：一个是另一个的开头、短的至少这么多个字（不管空格），才当作被截短了（游戏只截短长名字；
 # 太短的可能真是两个账号，如 "Bob" 和 "Bobby"）
@@ -272,9 +276,11 @@ def rank_anchor(conn, ended_at, match_id=None, player_name=None, account_id=None
 def _split_notes(text):
     """把备注拆成 (问题列表, 说明列表)。说明本身含"；"，先整条拿出来再拆。"""
     text = text or ""
-    info = [n for n in INFO_NOTES if n in text]
-    for n in info:
-        text = text.replace(n, "")
+    info = []
+    for n in INFO_NOTES:  # 先取含 RP 的完整说明，再找同样开头的自定义局说明
+        if n in text:
+            info.append(n)
+            text = text.replace(n, "")
     return [p for p in text.split("；") if p], info
 
 
@@ -351,9 +357,13 @@ def settle(conn, match_id, log=print):
     row = storage.get_match(conn, match_id)
     if row is None:
         return
+    custom = row["mode"] == modes.CUSTOM
     got, sources = {}, set()  # 项 → {来源: 值}；这一局有哪些来源（没读到的也算，比如总结页上名次没读到）
     for r in storage.readings_of(conn, match_id):
         if r["source"] == SOURCE_ROTATION:  # 不是画面上读的，不算这一局的来源
+            continue
+        # 玩家改为自定义后，历史读数还在。重新结算时不再采用排位来源和误读的 RP。
+        if custom and (r["source"] in (SOURCE_XP, SOURCE_LOBBY) or r["field"].startswith("rp_")):
             continue
         sources.add(r["source"])
         if r["value"] is not None:
@@ -454,9 +464,13 @@ def settle(conn, match_id, log=print):
         elif any(SOURCE_HUD in got.get(k, {}) for k in HUD_FIELDS):
             info.append(HUD_ONLY_NOTE)
         elif SOURCE_XP not in sources:
-            info.append(ELIM_ONLY_NOTE)
+            info.append(CUSTOM_ELIM_NOTE if custom else ELIM_ONLY_NOTE)
     if quit_:  # 开局就退出、什么数据都没有：记下，但场次和平均数不算它（in_stats）
-        info.append(QUIT_EARLY_NOTE if _no_data(got, sources) else LEFT_EARLY_NOTE)
+        if _no_data(got, sources) and (not custom or all(
+                got.get(k, {}).get(SOURCE_HUD) == 0 for k in ("kills", "assists", "damage"))):
+            info.append(QUIT_EARLY_NOTE if custom else QUIT_EARLY_RP_NOTE)
+        else:
+            info.append(CUSTOM_LEFT_NOTE if custom else LEFT_EARLY_NOTE)
     elif end == "requeue":
         info.append(REQUEUE_NOTE)
     elif end in ("stop", "next"):  # 还活着就没了下文：掉线、崩溃、停止记录
@@ -476,10 +490,10 @@ def settle(conn, match_id, log=print):
 
 
 def save_rotation_map(conn, match_id, name, label, log):
-    """把按地图轮换查到的地图写进这一局：还空着、玩家没在战绩页改过地图才写（另一个线程晚点写时，玩家可能已经手动选了），
+    """下载完成时再次核对，只给地图仍为空、没有手动修改过地图的非自定义局补地图。
     readings 记一行来源"地图轮换"。label：模式的名字（排位、匹配），写日志用。"""
-    cur = conn.execute("UPDATE matches SET map = ? WHERE match_id = ? AND map IS NULL "
-                       "AND ',' || COALESCE(edited, '') || ',' NOT LIKE '%,map,%'", (name, match_id))
+    cur = conn.execute("UPDATE matches SET map = ? WHERE match_id = ? AND map IS NULL AND mode IS NOT ? "
+                       "AND ',' || COALESCE(edited, '') || ',' NOT LIKE '%,map,%'", (name, match_id, modes.CUSTOM))
     conn.commit()
     if cur.rowcount:
         storage.save_readings(conn, match_id, SOURCE_ROTATION, {"map": name}, f"{datetime.now():{STAMP}}")
@@ -849,7 +863,7 @@ class PostMatch:
         开局横幅漏读模式时，以总结页的识别结果兜底。
         排位那套不算它（见 modes.is_ranked）。"""
         row = storage.get_match(self.conn, match_id)
-        if row is None or row["mode"] == mode:
+        if row is None or row["mode"] in (mode, modes.CUSTOM):
             return
         before = row["mode"]
         name = modes.label(mode)
@@ -895,15 +909,24 @@ class PostMatch:
             storage.save_readings(self.conn, match_id, SOURCE_CHAMPION, {"placement": 1}, f"{when:%Y-%m-%d %H:%M:%S}")
             self._settle(match_id)
 
+    def _custom_match(self):
+        """已认出自定义开局，或战绩页已把本局改为自定义。"""
+        if self.info.get("mode") == modes.CUSTOM:
+            return True
+        row = storage.get_match(self.conn, self.match_id) if self.match_id is not None else None
+        return row is not None and row["mode"] == modes.CUSTOM
+
     def xp_pending(self):
         """这一局有别的数据（总结页、对局中、淘汰画面、冠军），经验值页还没用上：这时屏幕上的经验值页就是这一局的，
         RP 一对上就能先响提示音（见 live_collect.ScreenWatcher）。没有别的数据时可能是在大厅里重新打开的上一局，等读完整页再说。"""
-        return not self.xp_done and any(x is not None for x in (self.match_id, self.hud, self.hud_end, self.elim,
-                                                                 self.champion))
+        return not self.xp_done and not self._custom_match() and any(
+            x is not None for x in (self.match_id, self.hud, self.hud_end, self.elim, self.champion))
 
     def on_xp(self, reading, problems, path, when):
         """识别了一张经验值页之后调用：数字停下来的那一张，或者离开时的最后一帧（见 live_collect.ScreenWatcher）。
         返回 True：这一局第一次读全（"经验值页"那一声在这时响，2026-11-04 用户决定）。"""
+        if self._custom_match():
+            return False  # 自定义没有排位结算，不用误认的经验值页补 RP、段位或另记一局
         if self.xp is not None:
             prev_xp, _, _, prev_when = self.xp
             gap = (when - prev_when).total_seconds()
@@ -1024,6 +1047,8 @@ class PostMatch:
     def _hud_counts(self):
         """对局中的数据能不能单独记一局：看到了开局画面，或者看到了结算画面（靶场里的不算）。"""
         h = self.hud
+        if h is not None and h["saw_start"] and self.info.get("mode") == modes.CUSTOM:
+            return True  # 自定义开局和本人 HUD 都已确认，右上角漏读也保留这一局
         return h is not None and (h["saw_start"] or h["end"] in ("eliminated", "champion", "summary", "xp", "squad_out")) \
             and (any(h["values"].get(k) is not None for k in HUD_FIELDS) or h["mates"])
 
@@ -1278,7 +1303,8 @@ class PostMatch:
         previous, notes, path, old_when = self.xp
         row = storage.get_match(self.conn, self.xp_match_id)
         edited = set((row["edited"] or "").split(",")) if row else set()
-        if row is None or edited.intersection(RANK_FIELDS) or any(row[k] != previous.get(k) for k in RANK_FIELDS):
+        if (row is None or row["mode"] == modes.CUSTOM or edited.intersection(RANK_FIELDS)
+                or any(row[k] != previous.get(k) for k in RANK_FIELDS)):
             return False
         values = {k: reading[k] for k in RANK_FIELDS}  # 读到的（readings 表、self.xp 照这个记）
         fields, note, checked = self._rank_fields(reading, self.xp_match_id, when)  # 写进这一局的：段数读错的改过来（G1）
@@ -1343,13 +1369,14 @@ class PostMatch:
         RP 另记成 rp_at_death（只留着以后核对，不采用），剩余小队数不记。end_screen：这一局怎么结束的（settle 写说明用）。"""
         h = self.hud
         values = {k: h["values"].get(k) for k in HUD_FIELDS}
+        rp = None if self._custom_match() else h["values"].get("rp_delta")
         if h["own_dead"]:
-            values["rp_at_death"] = h["values"].get("rp_delta")
+            values["rp_at_death"] = rp
         elif h["end"] == "champion":  # 冠军的名次分比赛结束后才加：右上角最后的 RP 不是最终的，只留着核对
-            values["rp_before_win"] = h["values"].get("rp_delta")
+            values["rp_before_win"] = rp
             values["placement"] = 1
         else:
-            values["rp_delta"] = h["values"].get("rp_delta")
+            values["rp_delta"] = rp
             values["placement"] = 1 if h["end"] == "champion" else h["values"].get("squads_left")
         values["end_screen"] = h["end"]
         storage.save_readings(self.conn, match_id, SOURCE_HUD, values, f"{h['ended']:%Y-%m-%d %H:%M:%S}")
@@ -1438,7 +1465,10 @@ class PostMatch:
     def _insert_hud_only(self):
         """单独记一局：没有总结页和经验值页，数据来自对局中右上角（加上淘汰画面、冠军横幅）。"""
         h = self.hud
-        match_id = storage.insert_match(self.conn, self._base_fields(h["ended"]))
+        fields = self._base_fields(h["ended"])
+        if fields["mode"] == modes.CUSTOM and any(h["values"].get(k) is None for k in ("kills", "assists", "damage")):
+            fields.update(needs_review=1, review_note="自定义对局右上角数据没读全，请核对")
+        match_id = storage.insert_match(self.conn, fields)
         self._save_others(match_id)
         self._settle(match_id)
         self._wait_for_name(match_id)

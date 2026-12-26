@@ -950,10 +950,50 @@ def mode_filter_checks(tmp):
             w.join(5)
 
     out["没设过：全都勾上（和以前一样全录）；不认得的值不算；认不出的（其他）总算勾上"] = (
-        recorder.wanted_modes({}) == {"ranked", "pubs", "wildcard", "other"}
+        recorder.wanted_modes({}) == {"ranked", "pubs", "wildcard", "custom", "other"}
         and recorder.wanted_modes({"recording_modes": ["ranked", "外星"]}) == {"ranked", "other"}
         and recorder.wanted_modes({"recording_modes": ["ranked", "other"]}) == {"ranked", "other"}
-        and recorder.wanted_modes({"recording_modes": None}) == {"ranked", "pubs", "wildcard", "other"})
+        and recorder.wanted_modes({"recording_modes": None}) == {"ranked", "pubs", "wildcard", "custom", "other"})
+
+    m, im = make(), FakeInMatch()
+    play(m, im, "custom")
+    out["默认录自定义，结束时把中文模式名交给 OBS 用于文件名和旁注"] = (
+        len(FakeRecording.made) == 1 and FakeRecording.made[0].finished == {"mode": "自定义"})
+    m.close()
+
+    # 选传奇时开录，即使只有一帧横幅也要在下一帧用刚读到的模式判断。
+    settings.update(recording_modes=["ranked", "pubs"], recording_start="select")
+    m, im = make(), FakeInMatch()
+    banner[0] = "ranked"
+    step(m, "match_start", im)
+    banner[0] = "custom"
+    im.started, im.active, im.state = 20, True, "存活"
+    step(m, None, im)
+    step(m, None, im)
+    m.close()
+    out["只勾排位和匹配的旧设置：自定义只闪一帧横幅，下一帧看到自己也会停录"] = (
+        len(FakeRecording.made) == 1 and FakeRecording.made[0].aborted and FakeRecording.made[0].finished is None)
+
+    settings["recording_modes"] = ["custom"]
+    m, im = make(), FakeInMatch()
+    banner[0] = "ranked"
+    step(m, "match_start", im)
+    banner[0] = "custom"
+    im.started, im.active, im.state = 20, True, "存活"
+    step(m, None, im)
+    step(m, "match_start", im)  # 仍是同一局，开局横幅闪回
+    same_match = len(FakeRecording.made) == 1 and m.rec is FakeRecording.made[0]
+    im = FakeInMatch()  # 漏掉总结页、没回大厅，下一局开局时 InMatchWatcher 已重置
+    step(m, "match_start", im)
+    banner[0] = "ranked"
+    im.started, im.active, im.state = 22, True, "存活"
+    step(m, None, im)
+    m.close()
+    out["选传奇时自定义开录，横幅闪回不重录，漏掉结算后下一局切成排位不连录"] = (
+        same_match and len(FakeRecording.made) == 2 and FakeRecording.made[0].finished == {"mode": "自定义"}
+        and FakeRecording.made[1].aborted and FakeRecording.made[1].finished is None)
+    settings.pop("recording_modes")
+    settings.pop("recording_start")
 
     # 没设过：匹配也录
     m, im = make(), FakeInMatch()
@@ -1010,7 +1050,7 @@ def mode_filter_checks(tmp):
     step(m, None, im)
     kept = FakeRecording.made[0] if FakeRecording.made else None
     out["选传奇时、排位：认出是勾了的模式以后不再看，后来变了也不删"] = (
-        kept is not None and not kept.aborted and m.rec is kept and m.mode_ok)
+        kept is not None and not kept.aborted and m.rec is kept and m.recorded_mode == "ranked")
     m.close()
     settings.pop("recording_start")
 

@@ -1,5 +1,5 @@
 """总览页、数据页"我的"、战绩页共用的范围和模式（2026-12-11 从 panel_app.py 拆出来，代码没改）：
-本赛季 / 上赛季 / 近 30 局 / 今天 / 全部、自选日期（range=起~止）、"今天"从早上 5 点算起，和全部 / 排位 / 匹配 / 外卡 / 其他的模式筛选。
+本赛季 / 上赛季 / 近 30 局 / 今天 / 全部、自选日期（range=起~止）、"今天"从早上 5 点算起，和全部 / 排位 / 匹配 / 外卡 / 自定义 / 其他的模式筛选。
 """
 
 from datetime import date, datetime, timedelta
@@ -10,7 +10,7 @@ import modes
 import seasons
 
 
-MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
+MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、自定义、其他；见 modes.py）
 
 
 # ---- 总览页 ----
@@ -157,7 +157,7 @@ def range_scope(rows, lobby, range_key):
     return in_season, in_season, seasons.pick(lobby, number, key="read_at")
 
 
-# 战绩页和数据页"我的"共用模式筛选：全部（网址里不写 mode）、排位、匹配、外卡、其他（见 modes.py）
+# 战绩页和数据页"我的"共用模式筛选：全部（网址里不写 mode）、排位、匹配、外卡、自定义、其他（见 modes.py）
 def choose_mode(args):
     """网址里的模式筛选 → 模式；没写、不认识的返回 None（全部）。"""
     key = args.get("mode")
@@ -182,7 +182,7 @@ def mode_scope(rows, range_key, mode_key):
 
 
 # 模式按钮悬停时的说明
-MODE_TITLES = {"other": "没认出模式的局，和别的玩法"}
+MODE_TITLES = {"custom": "自定义比赛，不计算排位分", "other": "没认出模式的局，和别的玩法"}
 
 
 def day_start(now):

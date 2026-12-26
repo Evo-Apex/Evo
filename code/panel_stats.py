@@ -58,13 +58,12 @@ def map_table(rows):
 
 
 def kd_columns(kd, mode_key):
-    """按当前模式与外卡局数决定数据页 KD 模块展示列。"""
+    """按当前模式与各模式局数决定数据页 KD 模块展示列。"""
     if not kd:
         return ()
     if mode_key is None:
         cols = [modes.RANKED, modes.PUBS]
-        if kd[modes.WILDCARD]["numbers"]["games"] > 0:
-            cols.append(modes.WILDCARD)
+        cols.extend(key for key in (modes.WILDCARD, modes.CUSTOM) if kd[key]["numbers"]["games"])
         return tuple(cols)
     if mode_key in KD_MODES:
         return (mode_key,)

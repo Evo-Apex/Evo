@@ -381,7 +381,21 @@
   // 直接更新星标，保留正在修改的战绩。只看收藏时取消收藏才需要重新分页。
   var favoriteDialog = document.getElementById("match-unfavorite");
   var matchEdit = document.querySelector(".edit .form-grid");
-  if (matchEdit) matchEdit.addEventListener("input", function () { matchEdit.dataset.changed = "1"; });
+  if (matchEdit) {
+    matchEdit.addEventListener("input", function () { matchEdit.dataset.changed = "1"; });
+    const mode = matchEdit.elements.namedItem("mode");
+    const rp = matchEdit.elements.namedItem("rp_delta");
+    const originalHint = rp.placeholder;
+    function updateRankField() {
+      rp.disabled = mode.value === "custom";
+      rp.placeholder = rp.disabled ? "不计排位分" : originalHint;
+      rp.value = rp.disabled ? "" : rp.dataset.previousRp;
+    }
+    rp.dataset.previousRp = rp.value;
+    rp.addEventListener("input", function () { rp.dataset.previousRp = rp.value; });
+    mode.addEventListener("change", updateRankField);
+    updateRankField();
+  }
   function showKept(video) {
     favoriteNote("已取消战绩收藏，手动收藏的录像已保留", video);
   }

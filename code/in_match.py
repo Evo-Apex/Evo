@@ -219,6 +219,8 @@ class InMatchWatcher:
                 self._reset(saw_start=False)
                 self.post.on_legend(None, now)
         if self.started is None:
+            # 战绩和录像共用本局开局横幅对应的区域。没看到开局时不继承上一局。
+            self.hud.match_mode = getattr(self.post, "info", {}).get("mode") if self.saw_start else None
             self.started = now
             self.log(f"[{now:%H:%M:%S}] 对局中：看到自己的界面，开始记录右上角")
         self.active = True
@@ -414,7 +416,9 @@ class InMatchWatcher:
         if "squads_left" not in got and "rp_delta" not in got:
             return {name: None for name in TOP_FIELDS}  # 这几块不像右上角（分辨率、界面不对？），不当作 0
         # 没显示过的才算 0；显示着但没读出来的留空（宁可空着，也不写错的 0）
-        return {name: got.get(name, 0 if self._hud_replay is None and name in ZERO_IF_HIDDEN and name not in shown else None)
+        # 自定义布局目前只有一张局内实拍，未识别的图标不能推断为零。
+        infer_zero = self._hud_replay is None and not any(getattr(s, "custom", False) for s in self.tops)
+        return {name: got.get(name, 0 if infer_zero and name in ZERO_IF_HIDDEN and name not in shown else None)
                 for name in TOP_FIELDS}
 
     def _was_last(self):

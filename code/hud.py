@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 import game_lang
+import modes
 from layout import Mapping, cut
 from legends import LegendDetector
 from ocr import load_config, load_image
@@ -42,9 +43,11 @@ class Snip:
     """截图上的一小块，按原分辨率存着（不放大，省内存），以后再按基准坐标裁其中的更小块去识别。
     Stata 类比：先 preserve 一份子样本，用到时再 keep if 一部分。"""
 
-    def __init__(self, frame, box, base, anchor=None, *, pixel_roi=None):
+    def __init__(self, frame, box, base, anchor=None, *, pixel_roi=None, offset_x=0):
         """anchor：这块界面贴哪条边（见 layout.py）。换算方式在这里定下来（包括当时游戏的宽高比），以后再裁也一样。"""
         self.map = Mapping(frame.shape, base, anchor)
+        self.map.dx += offset_x
+        self.custom = False
         if pixel_roi is not None:
             x, y, w, h = pixel_roi
             bx, by, bw, bh = box
@@ -223,6 +226,7 @@ class Hud:
         self.legends = legends or LegendDetector()
         self.use_language(lang, cfg)
         self.field_rois = field_rois or {}
+        self.match_mode = None
 
     def _roi(self, name, field_rois):
         return (self.field_rois if field_rois is None else field_rois).get(f"hud_{name}")
@@ -334,6 +338,12 @@ class Hud:
 
     def top_snip(self, frame, field_rois=None):
         top = self.cfg["top_right"]
+        # 自定义局没有排位徽章。把平移量留在裁片里，延后读数时不依赖下一局的模式和校准框。
+        if self.match_mode == modes.CUSTOM and "custom" in top:
+            custom = top["custom"]
+            snip = Snip(frame, custom["box"], self.base, top.get("anchor"), offset_x=custom["offset_x"])
+            snip.custom = True
+            return snip
         snip = Snip(frame, top["box"], self.base, top.get("anchor"), pixel_roi=self._roi("top_right", field_rois))
         for name, box in (("kp_row", top["kp_row"]["area"]), ("damage", top["damage"]["cell"]),
                           *((name, spec["roi"]) for name, spec in top["fields"].items())):
@@ -348,8 +358,10 @@ class Hud:
         """右上角击杀 / 助攻 / 老板分那一行（kp_row 的 area）：录像找击杀用，这一行变了才存（比整块右上角小得多），
         一局结束后用 read_kills 读。"""
         top = self.cfg["top_right"]
+        custom = top.get("custom") if self.match_mode == modes.CUSTOM else None
         return Snip(frame, top["kp_row"]["area"], self.base, top.get("anchor"),
-                    pixel_roi=self._roi("kp_row", field_rois))
+                    pixel_roi=None if custom else self._roi("kp_row", field_rois),
+                    offset_x=custom["offset_x"] if custom else 0)
 
     def kp_cells(self, snip):
         """击杀、助攻那两格：骷髅、握手图标右边的数字（基准大小的灰度图），{"kills": 图, "assists": 图}，图标不在的是 None。
@@ -451,6 +463,9 @@ class Hud:
         top = self.cfg["top_right"]
         values, scores = {}, {}
         for name, spec in top["fields"].items():  # 剩余小队数、RP（击杀那一行见下面）
+            if name == "rp_delta" and snip.custom:
+                values[name] = scores[name] = None
+                continue
             piece = snip.region(spec["roi"]).crop(spec["roi"], top["upscale"], pad=top["pad"])
             texts = self._texts(piece)
             values[name], scores[name] = self._number_from_texts(texts, spec["pattern"], spec["range"], top)

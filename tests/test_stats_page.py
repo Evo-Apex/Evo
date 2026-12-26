@@ -524,6 +524,25 @@ def kd_checks():
         'class="stats-kd-row cols-1"' in page_ranked_only
         and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', page_ranked_only) == ["排位"]
         and 'id="h-stats-kd"' not in page_other_only)
+    storage.insert_match(db, {"ended_at": "2026-11-25 19:00:00", "mode": "custom", "placement": 4,
+                              "kills": 5, "damage": 1111, "player_name": "测试玩家", "needs_review": 0})
+    custom = client.get("/stats?range=all&mode=custom").get_data(as_text=True)
+    mixed = client.get("/stats?range=all").get_data(as_text=True)
+    out["自定义单独筛选，不混入排位，四种模式都有数据时分四列"] = (
+        re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', custom) == ["自定义"]
+        and "5.00" in custom and 'class="stats-kd-row cols-4"' in mixed
+        and re.findall(r'<h3 class="stats-kd-mode">([^<]+)</h3>', mixed) == ["排位", "匹配", "外卡", "自定义"])
+    mid = storage.insert_match(db, {"ended_at": "2026-11-25 20:00:00", "mode": "ranked", "placement": 3,
+                                    "player_name": "测试玩家", "account_id": mine, "rp_delta": 42,
+                                    "rank_tier": "钻石", "rank_division": "II"})
+    saved = client.post(f"/matches/{mid}/update", data={
+        "token": panel_app.app.config["TOKEN"], "mode": "custom", "placement": "3", "rp_delta": "42",
+        "map": "世界尽头", "next": "/matches"})
+    edited = storage.get_match(db, mid)
+    out["手动改为自定义，保留地图和名次，清除排位数据"] = (
+        saved.status_code == 302 and edited["mode"] == "custom" and edited["placement"] == 3
+        and edited["map"] == "世界尽头" and edited["rp_delta"] is None and edited["rank_tier"] is None
+        and edited["rank_division"] is None)
     db.close()
     return out
 
@@ -684,15 +703,15 @@ def main():
         "\"全部账号\"时算上小号的局（小白 5 局）": (cells(all_accounts, "小白") or [None, None])[1] == "5 局",
         "传奇组合：没有认出全队传奇的局时写明": "还没有认出全队传奇的对局" in lonely,
         "没有可列的队友时也没有 RP 走势的大图": "h-curves" not in lonely_mates,
-        "数据页的模式筛选：全部、排位、匹配、外卡、其他（没有大逃杀、未知）":
+        "数据页的模式筛选：全部、排位、匹配、外卡、自定义、其他（没有大逃杀、未知）":
             re.findall(r">([^<>]+)</a>", re.findall(r'aria-label="模式">(.*?)</div>', stats_wild, re.S)[0])
-            == ["全部", "排位", "匹配", "外卡", "其他"],
+            == ["全部", "排位", "匹配", "外卡", "自定义", "其他"],
         "六维图只算排位：全部、排位时有；选了匹配、外卡、其他时没有（不画空卡片）":
             all('id="radar-card"' in html for html in (stats_all, stats_ranked))
             and not any('id="radar-card"' in html for html in (stats_pubs, stats_wild, stats_other)),
         "总览页支持模式筛选，联动统计横栏与传奇表现，切换范围和自选日期保留 mode，且排位专属模块标示仅排位":
             re.findall(r">([^<>]+)</a>", re.findall(r'aria-label="模式">(.*?)</div>', overview_all, re.S)[0])
-            == ["全部", "排位", "匹配", "外卡", "其他"]
+            == ["全部", "排位", "匹配", "外卡", "自定义", "其他"]
             and overview_mode_ok and overview_legend_ok and overview_ranked_scope_tags
             and 'href="/?range=30&amp;mode=wildcard"' in overview_wild
             and '<input type="hidden" name="mode" value="wildcard">' in overview_wild

@@ -1068,6 +1068,27 @@ def filter_match_checks(client, token, base, conn):
         old = card_groups(client.get("/recordings", query_string={"legend": "班加罗尔"}).get_data(as_text=True))
         out["战绩页手动改过传奇：录像按改后的传奇显示和筛选；没手动改过的照旧用录像记的"] = (
             ids["新"] in fixed and ids["新"] not in old and ids["四十"] in old and ids["四十"] not in fixed)
+
+        # 只有录像，没有对上的战绩。旁注使用 OBS 文件名里的中文模式，不能伪造一局战绩。
+        when = NOW - timedelta(days=55)
+        video = make_recording(base, when, "自定义_恶灵", 300, legend="恶灵")
+        videos.append(video)
+        sidecar = video.with_suffix(".json")
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        meta["match"]["mode"] = "自定义"
+        sidecar.write_text(json.dumps(meta), encoding="utf-8")
+        rid = f"{video.parent.name}/{video.stem}"
+        raw = client.get("/recordings").get_data(as_text=True)
+        picked = client.get("/recordings", query_string={"mode": "自定义"}).get_data(as_text=True)
+        watch = client.get("/recordings/watch", query_string={"v": rid}).get_data(as_text=True)
+        out["未关联战绩的自定义录像：筛选、列表和播放页都能看出模式"] = (
+            '<option value="自定义"' in raw and card_groups(picked) == [rid]
+            and "自定义 · " in picked and "没对上战绩" in picked and "自定义 · " in watch)
+        storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{when + timedelta(seconds=290):%Y-%m-%d %H:%M:%S}",
+                                    "mode": "pubs", "edited": "mode"})
+        storage.update_match(conn, match_ids["新"], {"mode": "custom", "edited": "mode"})
+        picked = client.get("/recordings", query_string={"mode": "自定义"}).get_data(as_text=True)
+        out["战绩页修改模式后，录像按战绩筛选，优先于旁注"] = card_groups(picked) == [ids["新"]]
     finally:
         remove(*videos)
         drop_folder()
@@ -2225,7 +2246,7 @@ def start_point_checks(client, token):
 
 
 def mode_filter_page_checks(client, token):
-    """设置页"录哪些模式"（2026-12-04 网友 PR #39 加的，比如只录排位）：排位 / 匹配 / 外卡三个勾默认全勾、改了就存；只勾排位存得上；
+    """设置页"录哪些模式"：排位 / 匹配 / 外卡 / 自定义默认全勾、改了就存；只勾排位存得上；
     全勾上时不记（和没设过一样）；一个都不勾、不认得的值（含"其他"：认不出的照常录，2026-12-05 维护者定的）不存。"""
     out = {}
     app_settings.set_value("recording_modes", None)
@@ -2237,9 +2258,9 @@ def mode_filter_page_checks(client, token):
         return form, [v for v, on in boxes if on], [v for v, _ in boxes]
 
     form, on, all_ = picked()
-    out[f"录像开着时有'录哪些模式'：排位 / 匹配 / 外卡三个勾（没有其他），默认全勾（{on}），写着认不出的照样录；改了就存"] = (
-        "录哪些模式" in form and all_ == ["ranked", "pubs", "wildcard"] and on == all_
-        and all(f"<span>{n}</span>" in form for n in ("排位", "匹配", "外卡")) and "<span>其他</span>" not in form
+    out[f"录像开着时有'录哪些模式'：排位 / 匹配 / 外卡 / 自定义（没有其他），默认全勾（{on}），写着认不出的照样录；改了就存"] = (
+        "录哪些模式" in form and all_ == ["ranked", "pubs", "wildcard", "custom"] and on == all_
+        and all(f"<span>{n}</span>" in form for n in ("排位", "匹配", "外卡", "自定义")) and "<span>其他</span>" not in form
         and "认不出" in form and "照样录" in form and "data-autosave" in form)
     box, said = note(client, "/settings/recording/modes", {"modes": ["ranked"]}, token)
     _, on, _ = picked()
@@ -2253,11 +2274,13 @@ def mode_filter_page_checks(client, token):
     out[f"不认得的值不存，'其他'也不收（{said}；{other_said}）"] = (
         said.startswith("alert:没保存") and other_said.startswith("alert:没保存")
         and app_settings.get("recording_modes") == ["ranked"])
-    fetched = client.post("/settings/recording/modes", data={"modes": ["ranked", "pubs", "wildcard"], "token": token},
+    note(client, "/settings/recording/modes", {"modes": ["custom"]}, token)
+    out["只勾自定义后刷新，仍只勾自定义"] = app_settings.get("recording_modes") == ["custom"] and picked()[1] == ["custom"]
+    fetched = client.post("/settings/recording/modes", data={"modes": all_, "token": token},
                           headers={"X-Evo-Fetch": "1"}).get_json() or {}
     _, on, _ = picked()
     out[f"改了就存时回 JSON；全勾上不记（和没设过一样：以后加了新模式也录），页面上全勾着（{fetched}）"] = (
-        fetched.get("ok") is True and app_settings.get("recording_modes") is None and len(on) == 3)
+        fetched.get("ok") is True and app_settings.get("recording_modes") is None and on == all_)
     return out
 
 

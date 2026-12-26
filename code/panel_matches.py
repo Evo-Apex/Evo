@@ -115,7 +115,7 @@ def merge_calibration(rows, raw, cals, above, last_page):
 
 @routes.route("/matches")
 def matches():
-    mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
+    mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 自定义 / 其他），storage 的 SQL 也认这些键
     only_review = request.args.get("review") == "1"
     favorites_only = request.args.get("favorites") == "1"
     legend = request.args.get("legend") or None
@@ -291,7 +291,11 @@ def update(match_id):
             errors.append(f"{label}选项无效")
         else:
             fields[name] = value or None
+    custom = fields.get("mode", row["mode"]) == modes.CUSTOM
     for name, (label, low, high) in EDITABLE.items():
+        if name == "rp_delta" and custom:
+            fields.update(rp_delta=None, rp_source=None, rank_tier=None, rank_division=None, rank_progress=None)
+            continue
         raw = request.form.get(name, "").strip().replace(",", "").replace("−", "-")
         if raw == "":
             fields[name] = None

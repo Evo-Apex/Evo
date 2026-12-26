@@ -27,10 +27,9 @@
 - 停：这一局结束（结算画面、回到大厅、停止记录）以后再录 tail_seconds 秒，拼 MP4 在后台线程里做，不耽误读结算画面
 - 录制模式"只录高光"（highlights.py，2026-11-21）：照样录整局；击杀、助攻读完（没有要读的就是 MP4 拼好）以后在后台
   切出高光、删掉整局（一个勾了的事件都没有也删，2026-12-01 用户改的；切不成：整局留着）。和画质一样，每局开录时读设置
-- 录哪些模式（设置页的三个勾：排位 / 匹配 / 外卡，recorder.wanted_modes；2026-12-04 网友 PR #39 加的，比如只录排位；
-  没设过 = 全录）。这一局是什么模式看 _match_mode：开局横幅读到的（PostMatch.info，live_collect 给的 mode）、右上角的
-  外卡圆标。认不出模式的（横幅没读出来、混战等横幅上不是这三种的、Evo 中途才打开没看到横幅）照常录
-  （2026-12-05 维护者定的：读不出来的正常录）。开录时已经知道是没勾的模式就不开录；
+- 录哪些模式（recorder.wanted_modes）：排位、匹配、外卡、自定义，默认全录。先看开局横幅
+  （PostMatch.info，live_collect 给的 mode），再看右上角的外卡圆标。认不出模式的照常录。
+  开录时已经知道是没勾的模式就不开录；
   录的途中才认出来（选传奇时开录：开录那一张横幅还没读；中途打开的看到外卡圆标）就停下、删掉录了的这一段。
   认出是勾了的模式以后就不再看（免得下一局的横幅算到这一局头上）。和画质一样，每局开录时读设置
 - 设置里录不了（找不到 ffmpeg、没有硬件编码器、抓不到画面）：日志里说一次，每局开始时再试
@@ -240,7 +239,7 @@ class MatchRecorder:
         self.warm_at = None  # 内置 OBS：到这个时刻（或第一次认出大厅）在后台先探编码器（_warm_up）；None = 不用探了
         self.check_gpu = False  # 内置 OBS：在后台探编码器时顺便看它用的显卡对不对（录整个屏幕、几块显卡能选，_look_at_gpus）
         self.wanted = set(modes.MODES)  # 这一局开录时设置里勾了哪些模式（recorder.wanted_modes）
-        self.mode_ok = False  # 正在录的这一局已经认出是勾了的模式（不再看模式）
+        self.recorded_mode = None  # 锁定本局已勾选的模式，收尾时不能再读下一局的横幅
         self.mode_said = False  # 这一局"没勾这种模式、不录"已经在日志里说过了（看到新的开局画面、回到大厅时清掉）
         self._load_pending()
         settings = self.settings()
@@ -262,11 +261,14 @@ class MatchRecorder:
         self._warm_up(screen, tick)
         self._drain_start()
         if self.rec is not None:
-            if screen == "match_start" and not self.genuine:  # 靶场里直接排进了一局：靶场那段收尾（不留），这一局重新开录
+            # 漏掉结算和大厅时，InMatchWatcher 在新开局清空上一局的 started。
+            # 同一局横幅闪回时 started 还在，不能切断。靶场直接排进对局时仍丢弃靶场那段。
+            new_banner = self.covered is not BANNER and in_match.started is None
+            if screen == "match_start" and (not self.genuine or new_banner or self.stop_at is not None):
                 self._finish()
             else:
                 self.genuine = self.genuine or in_match.saw_start or screen in END_SCREENS
-        if self.rec is not None and not self.mode_ok and self.stop_at is None:
+        if self.rec is not None and self.recorded_mode is None and self.stop_at is None:
             if self._check_mode(in_match) is False:  # 录的途中才认出是没勾的模式：停下、删掉
                 return
         if self.rec is None:
@@ -382,7 +384,7 @@ class MatchRecorder:
 
     def _match_mode(self, in_match):
         """这一局是什么模式（modes 里的值），不知道返回 None：
-        1. 开局横幅读到的（self.mode：排位、匹配、外卡）
+        1. 开局横幅读到的（self.mode：排位、匹配、外卡、自定义）
         2. 右上角的模式圆标（外卡；InMatchWatcher 连着认出几次才算）
         都没有（横幅没读出来、混战等横幅上不是这几种的、Evo 中途才打开没看到横幅）：不知道，照常录
         （2026-12-05 维护者定的：读不出来的正常录，不当作"其他"删掉）。"""
@@ -398,7 +400,7 @@ class MatchRecorder:
         if found is None:
             return None
         if modes.group(found) in self.wanted:
-            self.mode_ok = True
+            self.recorded_mode = found
             return True
         if not self.mode_said:
             self.mode_said = True
@@ -475,7 +477,7 @@ class MatchRecorder:
         if not settings.get(SETTING, False):
             return
         self.wanted = recorder.wanted_modes(settings)
-        self.mode_ok = False
+        self.recorded_mode = None
         # 录哪些模式：已经认出是没勾的就不开录。在开局画面上开录（选传奇时）的那一张不看：横幅还没读（下一张才读），
         # 手上的可能还是上一局的模式；开录以后每张再看（update → _check_mode）
         if screen != "match_start" and self._check_mode(in_match) is False:
@@ -1070,6 +1072,9 @@ class MatchRecorder:
         if self.keep_only is not None:
             # 收藏或切片失败时母片可能留下，复盘不能把它当作整局模式录制的录像。
             info[highlights.MODE_KEY] = "highlights"
+        if self.recorded_mode == modes.CUSTOM:
+            # OBS 用中文模式名拼文件名，旁注随高光保留。即使缺战绩，录像页也能找到自定义局。
+            info["mode"] = modes.label(self.recorded_mode)
         if self.match_place is not None:
             info["place"] = self.match_place
         acct = self.match_account

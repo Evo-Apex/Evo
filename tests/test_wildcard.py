@@ -69,8 +69,8 @@ def config_checks():
             summary_en["wildcard"]["labels"] == {"revives": [], "respawns": []},
         "三种语言的总结页都跳过外卡的最后两行（不写进急救、重生）":
             all(set(skip_fields(cfg, modes.WILDCARD)) == {"revives", "respawns"} for cfg in (summary_cn, summary_tw, summary_en)),
-        "模式口径：排位、匹配、外卡、其他四种；没认出的、other、不认识的值都算其他；排位那套只在排位下用":
-            list(modes.LABELS.values()) == ["排位", "匹配", "外卡", "其他"]
+        "模式口径：排位、匹配、外卡、自定义、其他五种；没认出的、other、不认识的值都算其他；排位那套只在排位下用":
+            list(modes.LABELS.values()) == ["排位", "匹配", "外卡", "自定义", "其他"]
             and [modes.group(m) for m in ("ranked", "pubs", "wildcard", "other", None, "随便写的")]
             == ["ranked", "pubs", "wildcard", "other", "other", "other"]
             and not modes.is_ranked("wildcard") and modes.is_ranked("ranked")

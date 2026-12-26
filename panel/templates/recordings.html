@@ -219,8 +219,8 @@
               {% endif %}
             </div>
             <div class="rec-dc-meta">
-              {% if r.match and (r.match.mode or r.match.map) %}
-              <span class="rec-dc-place">{{ [r.match.mode, r.match.map] | select | join(' · ') }}</span>
+              {% if r.mode or (r.match and r.match.map) %}
+              <span class="rec-dc-place">{{ [r.mode, r.match.map if r.match else none] | select | join(' · ') }}</span>
               {% else %}
               <span class="rec-dc-place">{{ r.when }}</span>
               {% endif %}

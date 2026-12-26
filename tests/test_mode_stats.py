@@ -1,9 +1,9 @@
-"""统计对账：模式分排位、匹配、外卡、其他四种（2026-11-28 用户定的，见 code/modes.py），本机和「全体玩家」用同一套口径。
+"""统计对账：本机单列自定义局，全体玩家沿用线上四种分组。
 
-排位、匹配、外卡各一局，"其他"三局：没认出模式的（None）、认出是别的玩法的（other）、不认识的值（tdm）：
+排位、匹配、外卡、自定义各一局，"其他"三局：没认出模式的（None）、认出是别的玩法的（other）、不认识的值（tdm）：
 - 战绩页的 SQL 筛选（storage._where）、数据页"我的"（panel_ranges.mode_rows）、"全体玩家"里"你"的那份（global_stats）
-  每档的局数一样
-- 本机算出来的数和服务器的汇总（server/stats/worker.js，用 node 跑同一份数据）一致
+  按各自的分组核对局数
+- 全体玩家中“你”的局数和服务器的汇总（server/stats/worker.js，用 node 跑同一份数据）一致
 
 服务器的部分要有 Node.js 才跑（没有就跳过那几条，不算通过）。本机那部分不用 Node。
 
@@ -28,10 +28,10 @@ NODE = shutil.which("node")
 
 
 def local_db(path):
-    """排位、匹配、外卡各一局，其他三局（同一份数据也给服务器用）。"""
+    """排位、匹配、外卡、自定义各一局，其他三局（同一份数据也给服务器用）。"""
     path.unlink(missing_ok=True)
     conn = storage.connect(path)
-    plan = [("ranked", 3), ("pubs", 5), ("wildcard", 2), (None, 11), ("other", 1), ("tdm", 4)]
+    plan = [("ranked", 3), ("pubs", 5), ("wildcard", 2), (None, 11), ("other", 1), ("tdm", 4), ("custom", 8)]
     ids = []
     for i, (mode, place) in enumerate(plan):
         ids.append(storage.insert_match(conn, {
@@ -49,7 +49,7 @@ def local_counts(path):
     sql = {key: storage.query_matches(conn, mode=key)[1] for key in modes.MODES}
     conn.close()
     page = {key: len(panel_ranges.mode_rows(rows, key)) for key in modes.MODES}
-    mine = {key: len(global_stats._mine(rows, {}, "all", key, "all")) for key in modes.MODES}
+    mine = {key: len(global_stats._mine(rows, {}, "all", key, "all")) for key in global_stats.MODES}
     return sql, page, mine
 
 
@@ -120,17 +120,18 @@ console.log(JSON.stringify(out));
 
 
 def main():
-    print("统计对账：排位、匹配、外卡各一局，其他三局（没认出的、other、不认识的值）")
+    print("统计对账：排位、匹配、外卡、自定义各一局，其他三局（没认出的、other、不认识的值）")
     folder = Path(__import__("tempfile").mkdtemp(prefix="evo-modes-"))
     try:
         path = folder / "modes.db"
         local_db(path)
         sql, page, mine = local_counts(path)
         expected = {"ranked": 1, "pubs": 1, "wildcard": 1, "other": 3}
-        counts = page
+        local = {**expected, "custom": 1}
+        expected["other"] += 1
         checks = {
-            f"战绩页的筛选：每档局数对（{sql}）": sql == expected,
-            f"数据页\"我的\"：每档局数对（{page}）": page == expected,
+            f"战绩页的筛选：每档局数对（{sql}）": sql == local,
+            f"数据页\"我的\"：每档局数对（{page}）": page == local,
             f"\"全体玩家\"里你的那份：每档局数对（{mine}）": mine == expected,
         }
         server = server_counts(path)
@@ -140,7 +141,7 @@ def main():
             return None if report(checks) else False
         checks.update({
             f"服务器统计每档局数符合预期（{server}）": server == expected,
-            "本机和服务器各档对账一致": server == counts,
+            "本机和服务器各档对账一致": server == mine,
         })
         return report(checks)
     finally:
