@@ -104,6 +104,9 @@ WIDGET_WARN = 800      # 一页超过这么多控件就提示「虚拟化候选�
 VIRTUAL_OK = {
     "esports.page": "218 张主播卡 = 网页那个 <ul> 网格，照搬不虚拟化（第 83 轮定）",
     "feedback.page": "369 条反馈全渲染 = 网页 `render()` 一遍画完，没有分页（第 84 轮量到 3758 个控件）",
+    "settings": "八栏一次全建 = 网页九栏锚点滚动一次渲染（`settings.js:59` scrollIntoView），单栏可见 95–212（第 511 轮量）",
+    "settings.page": "同上（全跑时 key 是 `settings.page`，`--page settings` 单跑时是 `settings`）",
+    "stats": "三 tab 一次全建、表行 = 维度基数不随局数涨、曲线自绘（第 511 轮量：866 控件 0.54 秒 30.8MB）",
 }
 
 #: 按钮点了**本来就该换页**的（`按钮换了页` 那一条的白名单，键是 `(页, 按钮上的字)`）。
