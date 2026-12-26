@@ -102,3 +102,5 @@ docs/_brief*.md
 
 # 校准工作区（stage_image 落的临时截图，测试/运行时产物）
 calibration-workspace/
+docs/_shots/
+docs/_audit*.json

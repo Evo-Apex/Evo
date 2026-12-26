@@ -1149,6 +1149,19 @@ class ScrimBoard(_Themed, QScrollArea):
             hint.setWidth(cap)
         return hint
 
+    def resizeEvent(self, event):
+        """板子被 host 拉长/压窄时重钉 maximumWidth。
+
+        ⚠ 第 509 轮：`cap_width()` 只在 `set_view()` 末尾调一次——那一刻板子
+        刚进 host 布局还没走完，host 只有 96 宽、avail 64，maximumWidth 钉成
+        64 之后**没人再钉**：电竞页训练赛积分表整张缩成 64 像素窄条（逐页截图
+        亲眼 seeing）。第 85 轮注释写着「真正管用的是 resizeEvent 里把
+        maximumWidth 钉成视口宽」——可这个类里从来没有过 resizeEvent，注释
+        是旧账。这里补上：host 那一格宽了板子跟着宽，maxW 重钉成 avail。
+        """
+        QScrollArea.resizeEvent(self, event)
+        self.cap_width()
+
     #: `cap_width()` 算出来的那一格宽；`sizeHint()` 也用它封顶
     _cap = 0
 
@@ -1186,9 +1199,18 @@ class ScrimBoard(_Themed, QScrollArea):
             return
         margins = host.layout().contentsMargins()
         avail = host.width() - margins.left() - margins.right()
-        vp = self.viewport()
-        if vp is not None and vp.width() > 0:
-            avail = min(avail, vp.width())
+        #: ⚠ 第 509 轮：原来这里 `min(avail, vp.width())`——`cap_width()` 在
+        #: `set_view()` 末尾调，那一刻板子刚进 host 还没 resize，视口只有 60 像素，
+        #: min 取小把 maximumWidth 钉成 64：电竞页训练赛积分表整张缩成 64 像素窄条
+        #: （2026-12-26 逐页截图亲眼 seen 的那条）。第 85 轮踩过「set_view 末尾问
+        #: 视口 76 钉成 76」，当时只加 _cap 守卫，min 原样留着。
+        #: 修法：**宿主那一格优先**——板子自己的视口宽度是板子宽度的果不是因
+        #: （widgetResizable 板子视口跟着板子走），拿果封顶自己是循环论证。host 宽
+        #: 940 就是网页 `.sc-scroll { overflow-x: auto }` 那一格的真宽；表比它宽
+        #: 溢出到板子自己的横滚条（`minimumSizeHint` 封顶 1400 那条管的就是这个）。
+        #: 视口那一档整个不要了——widgetResizable 的板子视口跟着板子宽走，
+        #: 拿果封顶自己是循环论证（第 85 轮那六个坑的第七个）。host 那一格
+        #: 就是真宽；表溢出走板子自己的横滚条。
         if avail > 1:
             self._cap = avail
             self.setMaximumWidth(avail)
