@@ -26,7 +26,7 @@
   </header>
 
   {% if not duo_items and has_clips %}
-  <p class="duo-notice" role="status">当前没有可用的整局录像。双视角复盘仅支持整局录像，不能使用高光或剪辑，也可以直接点「选本地 MP4」导入队友录像。</p>
+  <p class="duo-notice" role="status">当前没有可用的整局录像。双视角复盘仅支持整局录像，不能使用高光或剪辑，也可以直接点「选本地 MP4 / 复盘包」导入队友录像。</p>
   {% endif %}
 
   <div class="duo-pair" id="duo-screens">
@@ -36,10 +36,11 @@
         <div class="duo-stage-id">
           <span class="duo-side-badge">视角 {{ label }} · {{ role }}</span>
           <span class="duo-stage-meta" id="duo-meta-{{ side }}">未选择录像</span>
+          <span class="duo-pack-badge" id="duo-pack-badge-{{ side }}" hidden>已载入队友复盘包 · 支持一键精准对齐</span>
         </div>
         <div class="duo-stage-actions">
           <button type="button" class="btn duo-soft-btn" id="duo-pick-lib-{{ side }}" data-pick-lib="{{ side }}">从录像库选</button>
-          <button type="button" class="btn duo-soft-btn" id="duo-pick-ext-{{ side }}" data-pick-ext="{{ side }}">选本地 MP4</button>
+          <button type="button" class="btn duo-soft-btn" id="duo-pick-ext-{{ side }}" data-pick-ext="{{ side }}">选本地 MP4 / 复盘包</button>
           {% if side == 'b' %}
           <button type="button" class="btn duo-soft-btn" id="duo-match" data-url="{{ url_for('recordings.duo_match') }}" aria-describedby="duo-result">自动查找同局</button>
           {% endif %}
@@ -54,10 +55,10 @@
           </svg>
           {% if side == 'a' %}
           <p class="duo-empty-title">选择你的整局录像</p>
-          <p class="duo-empty-desc">支持从录像库挑选整局，或选择本机任意 MP4 视频文件。</p>
+          <p class="duo-empty-desc">支持从录像库挑选整局，或选择本机 .mp4 视频或队友导出的 .zip 复盘包。</p>
           {% else %}
           <p class="duo-empty-title">选择队友或第二路录像</p>
-          <p class="duo-empty-desc">{% if not duo_items and has_clips %}仅支持整局录像，请点击「选本地 MP4」选择完整录像。{% else %}可点「自动查找同局」，或直接导入队友发来的本地 MP4。{% endif %}</p>
+          <p class="duo-empty-desc">{% if not duo_items and has_clips %}仅支持整局录像，请点击「选本地 MP4 / 复盘包」选择完整录像或复盘包。{% else %}可点「自动查找同局」，或直接导入本机 .mp4 视频或队友导出的 .zip 复盘包。{% endif %}</p>
           {% endif %}
         </div>
       </div>
@@ -173,10 +174,10 @@
           {%- elif has_clips -%}
           双视角复盘仅支持整局录像，不能使用高光或剪辑。
           {%- else -%}
-          当前账号下还没有可用的整局录像，也可以直接选择本地 MP4 文件。
+          当前账号下还没有可用的整局录像，也可以直接选择本地 .mp4 或 .zip 复盘包。
           {%- endif -%}
         </p>
-        <button type="button" class="btn duo-soft-btn" id="duo-picker-pick-ext">选本地 MP4</button>
+        <button type="button" class="btn duo-soft-btn" id="duo-picker-pick-ext">选本地 MP4 / 复盘包</button>
       </div>
     </div>
   </dialog>
