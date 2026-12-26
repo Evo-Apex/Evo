@@ -421,3 +421,60 @@ test("独立拖动两路进度条和点击智能对齐保留各自帧位置", as
 
   window.__evoPageCleanup[0]();
 });
+
+test("载入队友复盘包显示角标并保持一键自动对齐，切回非复盘包隐藏角标", async () => {
+  const { get, media, window, pickLib, pickExt } = setupPage({
+    cards: [{ id: "A", url: "A" }, { id: "B", url: "B" }]
+  });
+  pickLib(0, "A");
+  await pickExt(1, {
+    ext_id: "p1", name: "friend.zip", duration: 120, has_meta: true, is_pack: true,
+    url: "/recordings/video?duo=1&ext=p1&t=tok"
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  assert.equal(get("pack-badge-b").hidden, false);
+  assert.equal(get("pack-badge-b").textContent, "已载入队友复盘包 · 支持一键精准对齐");
+  assert.equal(get("align").textContent, "一键自动对齐");
+
+  pickLib(1, "B");
+  assert.equal(get("pack-badge-b").hidden, true);
+  window.__evoPageCleanup[0]();
+});
+
+test("导入高版本复盘包时提示升级链接并拒绝外链 update_url", async () => {
+  const { get, requests, window } = setupPage();
+  const p1 = get("pick-ext-b").onclick();
+  requests.pop().resolve({
+    ok: false,
+    json: async () => ({
+      ok: false,
+      upgrade: true,
+      min_version: "0.9.5",
+      error: "请升级到 0.9.5 以上版本。",
+      update_url: "/settings#h-update"
+    })
+  });
+  await p1;
+  assert.equal(get("result").classList.contains("duo-result-upgrade"), true);
+  const link = get("result").children.find(n => n.getAttribute("href") === "/settings#h-update");
+  assert.ok(link);
+  assert.equal(link.textContent, "前往「设置 → 更新」升级 Evo");
+  window.__evoPageCleanup[0]();
+
+  const evil = setupPage();
+  const p2 = evil.get("pick-ext-b").onclick();
+  evil.requests.pop().resolve({
+    ok: false,
+    json: async () => ({
+      ok: false,
+      upgrade: true,
+      min_version: "0.9.5",
+      error: "请升级到 0.9.5 以上版本。",
+      update_url: "https://evil.test/steal"
+    })
+  });
+  await p2;
+  assert.equal(evil.get("result").classList.contains("duo-result-upgrade"), true);
+  assert.equal(evil.get("result").children.some(n => n.getAttribute("href")), false);
+  evil.window.__evoPageCleanup[0]();
+});
