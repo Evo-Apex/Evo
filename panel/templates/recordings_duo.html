@@ -1,88 +1,185 @@
 {% extends "base.html" %}
-{% block title %}双人复盘 · 录像 · Evo{% endblock %}
+{% block title %}双视角复盘 · 工具 · Evo{% endblock %}
 {% block wrap_class %} duo-wrap{% endblock %}
-{% block top %}{% endblock %}
 {% block calibration_notices %}{% endblock %}
 
 {% block content %}
-<section class="rec-duo" id="duo-page" aria-labelledby="duo-title">
-  <div class="duo-row duo-head">
-    <a class="btn-text rec-back" id="duo-exit" href="{{ url_for('recordings.page', **list_args) }}">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
-      返回录像
+<section class="rec-duo" id="duo-page" aria-labelledby="duo-title"
+         data-pick-url="{{ url_for('recordings.duo_pick') }}"
+         data-release-url="{{ url_for('recordings.duo_release') }}"
+         data-preselect-a="{{ preselect_a }}"
+         data-token="{{ token }}">
+  <header class="card duo-topbar">
+    <a class="btn-text duo-back" id="duo-exit" href="{{ back_url }}">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>
+      <span>{{ back_label }}</span>
     </a>
-    <h2 id="duo-title">双人复盘 <span class="tag-beta">实验</span></h2>
-    <button type="button" class="btn" id="duo-fullscreen" hidden>全屏复盘</button>
-  </div>
-  <p class="note">先选 A 和复盘片段，再自动查找或手动选择 B。仅查找本机当前账号的整局录像，无法判断是否来自不同玩家。</p>
+    <div class="duo-title-group">
+      <h1 id="duo-title">双视角复盘</h1>
+      <span class="duo-pill duo-pill-local">纯本地 · 不上传</span>
+    </div>
+    <div class="duo-head-extra" id="duo-head-extra"></div>
+    <div class="duo-head-actions" id="duo-head-actions">
+      <button type="button" class="btn duo-soft-btn" id="duo-swap">交换左右</button>
+      <button type="button" class="btn duo-soft-btn" id="duo-fullscreen" hidden>全屏复盘</button>
+    </div>
+  </header>
+
   {% if not duo_items and has_clips %}
-  <p class="banner-warn">当前没有可用的整局录像。双人复盘仅支持整局录像，不能使用高光或剪辑。</p>
-  {% elif duo_items|length < 2 %}
-  <p class="banner-warn">可用整局录像不足两份。请先确认当前账号和录像文件，再刷新录像页。</p>
+  <p class="duo-notice" role="status">当前没有可用的整局录像。双视角复盘仅支持整局录像，不能使用高光或剪辑，也可以直接点「选本地 MP4」导入队友录像。</p>
   {% endif %}
-  <div class="duo-pair" id="duo-choices">
-    {% for side in ['a', 'b'] %}
-    <label>视角 {{ side|upper }}
-      <select id="duo-{{ side }}" {{ 'disabled' if not duo_items }}>
-        <option value="">选择整局录像</option>
-        {% for item in duo_items %}
-        <option data-id="{{ item.id }}" value="{{ url_for('recordings.video', v=item.id, duo=1, t=token) }}">{{ item.path.stem }} · {{ item.clock }}</option>
+
+  <div class="duo-pair" id="duo-screens">
+    {% for side, label, role in [('a', 'A', '我的视角'), ('b', 'B', '队友视角')] %}
+    <article class="card duo-stage-card" data-side="{{ side }}">
+      <div class="duo-stage-head">
+        <div class="duo-stage-id">
+          <span class="duo-side-badge">视角 {{ label }} · {{ role }}</span>
+          <span class="duo-stage-meta" id="duo-meta-{{ side }}">未选择录像</span>
+        </div>
+        <div class="duo-stage-actions">
+          <button type="button" class="btn duo-soft-btn" id="duo-pick-lib-{{ side }}" data-pick-lib="{{ side }}">从录像库选</button>
+          <button type="button" class="btn duo-soft-btn" id="duo-pick-ext-{{ side }}" data-pick-ext="{{ side }}">选本地 MP4</button>
+          {% if side == 'b' %}
+          <button type="button" class="btn duo-soft-btn" id="duo-match" data-url="{{ url_for('recordings.duo_match') }}" aria-describedby="duo-result">自动查找同局</button>
+          {% endif %}
+        </div>
+      </div>
+      <div class="duo-stage-frame">
+        <video id="duo-video-{{ side }}" aria-label="视角 {{ label }}" muted playsinline preload="auto" disablepictureinpicture hidden></video>
+        <div class="duo-empty-guide" id="duo-empty-{{ side }}">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="5" width="19" height="14" rx="2.5"></rect>
+            <path d="m10 9.5 4.5 2.5L10 14.5z"></path>
+          </svg>
+          {% if side == 'a' %}
+          <p class="duo-empty-title">选择你的整局录像</p>
+          <p class="duo-empty-desc">支持从录像库挑选整局，或选择本机任意 MP4 视频文件。</p>
+          {% else %}
+          <p class="duo-empty-title">选择队友或第二路录像</p>
+          <p class="duo-empty-desc">{% if not duo_items and has_clips %}仅支持整局录像，请点击「选本地 MP4」选择完整录像。{% else %}可点「自动查找同局」，或直接导入队友发来的本地 MP4。{% endif %}</p>
+          {% endif %}
+        </div>
+      </div>
+      <div class="duo-stage-scrub" id="duo-scrub-row-{{ side }}" hidden>
+        <span class="duo-stage-scrub-label">单独微调</span>
+        <input type="range" id="duo-scrub-{{ side }}" min="0" step="0.01" value="0" aria-label="独立拖动视角 {{ label }} 画面">
+        <span class="num duo-stage-time" id="duo-time-{{ side }}">0:00.0</span>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+
+  <div class="card duo-dock" id="duo-controls" hidden>
+    <fieldset id="duo-transport" class="duo-dock-main" disabled>
+      <button class="btn btn-primary duo-play-btn" type="button" id="duo-play" aria-keyshortcuts="Space">播放</button>
+      <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
+      <span class="num duo-clock" id="duo-clock">0:00.0 / 0:00.0</span>
+      <select id="duo-rate" aria-label="播放倍速">
+        {% for rate in [0.5, 1, 1.5, 2] %}
+        <option value="{{ rate }}"{{ ' selected' if rate == 1 }}>{{ rate }}×</option>
         {% endfor %}
       </select>
-    </label>
-    {% endfor %}
-  </div>
-  <div class="duo-pair duo-labels" aria-hidden="true">
-    <strong>视角 A</strong><strong>视角 B</strong>
-  </div>
-  <div class="duo-pair" id="duo-screens" hidden>
-    {% for side in ['A', 'B'] %}
-    <video aria-label="视角 {{ side }}" muted playsinline preload="auto" disablepictureinpicture></video>
-    {% endfor %}
-  </div>
-  <div id="duo-controls" hidden>
-    <fieldset id="duo-transport" disabled>
-      <div class="duo-row">
-        <button class="btn btn-primary" type="button" id="duo-play" aria-keyshortcuts="Space">播放</button>
-        <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
-        <span class="num" id="duo-clock"></span>
-        <label>倍速
-          <select id="duo-rate">
-            {% for rate in [0.5, 1, 1.5, 2] %}<option value="{{ rate }}">{{ rate }}×</option>{% endfor %}
-          </select>
-        </label>
-        <label>监听
-          <select id="duo-audio">
-            <option value="mute">静音</option><option value="a">只听 A</option><option value="b">只听 B</option>
-          </select>
-        </label>
-        <button type="button" class="btn" id="duo-swap">交换左右</button>
+      <div class="seg duo-seg" id="duo-audio-seg" role="group" aria-label="监听音轨">
+        <button type="button" class="on" data-duo-audio="mute" aria-pressed="true">静音</button>
+        <button type="button" data-duo-audio="a" aria-pressed="false">只听 A</button>
+        <button type="button" data-duo-audio="b" aria-pressed="false">只听 B</button>
       </div>
-      <span class="note" id="duo-waiting" role="status" hidden>正在等待两路画面就绪…</span>
+      <span class="duo-waiting" id="duo-waiting" role="status" hidden>正在等待两路画面就绪…</span>
     </fieldset>
-    <div class="duo-row duo-trim">
-      <label>A 起点（秒）<input type="number" min="0" step="0.1" id="duo-start"></label>
-      <input type="range" min="0" step="0.1" id="duo-start-bar" aria-label="在 A 中选择起点">
-      <label>时长（秒）<input type="number" min="30" max="300" step="1" id="duo-length"></label>
-      <div id="duo-adjust" class="duo-offset" role="group" aria-label="微调 B 偏移（秒）">
-        <label>B 偏移（秒）<input type="number" step="0.000001" id="duo-offset"></label>
-        {% for step in [-1, -0.1, 0.1, 1] %}
-        <button type="button" class="btn" data-duo-step="{{ step }}">{{ '%+g'|format(step) }}</button>
+
+    <div class="duo-dock-sub">
+      <div class="duo-trim-row">
+        <label class="duo-field">
+          <span>A 起点</span>
+          <input type="number" min="0" step="0.1" id="duo-start">
+        </label>
+        <input type="range" min="0" step="0.1" id="duo-start-bar" aria-label="在 A 中选择起点">
+        <label class="duo-field">
+          <span>复盘时长</span>
+          <input type="number" min="30" max="300" step="1" id="duo-length">
+          <span class="duo-unit">秒</span>
+        </label>
+      </div>
+      <div class="duo-sync-row">
+        <button type="button" class="btn btn-primary duo-align-btn" id="duo-align"
+                data-url="{{ url_for('recordings.duo_align') }}"
+                data-token="{{ token }}"
+                aria-describedby="duo-result">一键自动对齐</button>
+        <button type="button" class="btn duo-soft-btn" id="duo-lock-now">按当前画面锁定</button>
+        <div id="duo-adjust" class="duo-nudge-group" role="group" aria-label="微调 B 偏移（秒）">
+          <button type="button" class="duo-nudge-btn" data-duo-step="-1">-1s</button>
+          <button type="button" class="duo-nudge-btn" data-duo-step="-0.1">-0.1s</button>
+          <button type="button" class="duo-offset-pill num" id="duo-offset-pill"
+                  aria-expanded="false" aria-controls="duo-offset-wrap">偏移 0.00s</button>
+          <button type="button" class="duo-nudge-btn" data-duo-step="0.1">+0.1s</button>
+          <button type="button" class="duo-nudge-btn" data-duo-step="1">+1s</button>
+        </div>
+        <div class="duo-offset-wrap" id="duo-offset-wrap" hidden>
+          <label class="duo-field">
+            <span>B 偏移（秒）</span>
+            <input type="number" step="0.000001" id="duo-offset" value="0">
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <p class="duo-result" role="status" id="duo-result">仅在本机分析选段的公共画面事件和可确认的独立游戏声，不会上传录像。</p>
+    <div id="duo-matches" class="duo-matches" hidden></div>
+  </div>
+
+  <div class="duo-footer">
+    <p id="duo-status" class="duo-status num" role="status"></p>
+    <button type="button" class="btn duo-soft-btn" id="duo-retry" hidden>重新载入</button>
+    <p class="duo-footer-hint">选取 30–300 秒（最长 5 分钟） · B 晚开录偏移为正 · 空格播放或暂停 · ← / → 后退或前进 5 秒</p>
+  </div>
+
+  <dialog id="duo-picker-dialog" class="dialog duo-picker-dialog" closedby="any" aria-labelledby="duo-picker-title">
+    <div class="duo-picker-head">
+      <h2 id="duo-picker-title">选择整局录像</h2>
+      <input type="search" class="duo-picker-search" id="duo-picker-search"
+             placeholder="搜索传奇、地图、模式或日期…" aria-label="搜索整局录像">
+      <button type="button" class="btn-text duo-picker-close" id="duo-picker-close">关闭</button>
+    </div>
+    <div class="duo-picker-body">
+      <div class="duo-pick-grid" id="duo-picker-grid">
+        {% for item in duo_items %}
+        <button type="button" class="duo-pick-card"
+                data-id="{{ item.id }}"
+                data-url="{{ url_for('recordings.video', v=item.id, duo=1, t=token) }}"
+                data-title="{{ item.title }}"
+                data-subtitle="{{ item.subtitle }}"
+                data-clock="{{ item.clock }}"
+                data-duration="{{ item.duration }}"
+                data-search="{{ (item.title ~ ' ' ~ item.subtitle ~ ' ' ~ item.path.stem)|lower }}">
+          <span class="duo-pick-thumb">
+            <img src="{{ item.thumb_url or url_for('recordings.thumb', v=item.id) }}" alt="" loading="lazy">
+            <span class="duo-pick-clock num">{{ item.clock }}</span>
+            {% if item.match and item.match.placement %}
+            <span class="badge duo-pick-badge {{ item.badge }}">#{{ item.match.placement }}</span>
+            {% endif %}
+          </span>
+          <span class="duo-pick-info">
+            <span class="duo-pick-title">{{ item.title }}</span>
+            <span class="duo-pick-sub">{{ item.subtitle or item.path.stem }}</span>
+          </span>
+        </button>
         {% endfor %}
       </div>
+      <div class="duo-pick-empty" id="duo-picker-empty" {% if duo_items %}hidden{% endif %}>
+        <p id="duo-picker-empty-text">
+          {%- if duo_items -%}
+          没有匹配的整局录像，换个关键词试试。
+          {%- elif has_clips -%}
+          双视角复盘仅支持整局录像，不能使用高光或剪辑。
+          {%- else -%}
+          当前账号下还没有可用的整局录像，也可以直接选择本地 MP4 文件。
+          {%- endif -%}
+        </p>
+        <button type="button" class="btn duo-soft-btn" id="duo-picker-pick-ext">选本地 MP4</button>
+      </div>
     </div>
-    <div class="duo-row duo-align">
-      <button type="button" class="btn btn-primary" id="duo-match" data-url="{{ url_for('recordings.duo_match') }}"
-              aria-describedby="duo-result">自动查找同局录像</button>
-      <button type="button" class="btn" id="duo-align" data-url="{{ url_for('recordings.duo_align') }}"
-              data-token="{{ token }}" aria-describedby="duo-result">自动对齐</button>
-      <span class="note" role="status" id="duo-result">仅在本机分析选段的公共画面事件和可确认的独立游戏声。</span>
-    </div>
-    <div id="duo-matches" class="duo-row duo-align" hidden></div>
-  </div>
-  <p id="duo-status" class="num" role="status"></p>
-  <p class="note">选取 30–300 秒（最长 5 分钟）。B 晚开录填正数，早开录填负数。默认音轨可能含人声。空格播放或暂停，← / → 后退或前进 5 秒。</p>
-  <button type="button" class="btn" id="duo-retry" hidden>重新载入</button>
+  </dialog>
 </section>
 <script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
 {% endblock %}

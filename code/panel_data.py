@@ -158,6 +158,10 @@ def clear_data():
     backup = db_path().with_name(f"{db_path().name}.bak-clear-{datetime.now():%Y%m%d-%H%M%S}")
     storage.backup_db(db(), backup)
     storage.delete_all_matches(db())
+    # 此处有意为之 懒加载避免与 panel_common 循环导入
+    import panel_recordings
+
+    panel_recordings.stop_duo_alignment(reason="data_cleared")
     flash(f"已清空 {total} 局战绩。清空前的数据备份在 {backup}", "ok")
     return redirect(url_for("settings.page"))
 

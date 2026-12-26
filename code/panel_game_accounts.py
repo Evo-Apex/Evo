@@ -46,6 +46,7 @@ def answer_name():
     label = name or new["display_name"]
     if choice == "new":
         storage.answer_account(db(), new["id"])
+        panel_recordings.stop_duo_alignment(reason="account_changed")
         flash(f"已记为另一个账号：{label}（{new['games']} 局）", "ok")
         return back_to_page()
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)
@@ -56,6 +57,7 @@ def answer_name():
     _reassign_recordings(new["id"], target["id"])
     set_account_display_name(new["id"], None)
     panel_packs.retire_pity_base(db_path().name, new["id"], everyone, into=target["id"])
+    panel_recordings.stop_duo_alignment(reason="account_changed")
     flash(f"已合并：{label} 和 {target['display_name']} 是同一个账号，共 {new['games'] + target['games']} 局", "ok")
     return back_to_page()
 
@@ -66,6 +68,7 @@ def select_account():
     回到原来的页面，去掉页码、展开的那一局和按账号查的传奇、地图筛选。"""
     choice = request.form.get("account", "")
     session["account"] = "all" if choice == "all" else (int(choice) if choice.isdigit() else None)
+    panel_recordings.stop_duo_alignment(reason="account_changed")
     base, _, query = request.form.get("next", "").partition("?")
     if base not in [url_for(endpoint) for endpoint in BACK_PAGES] + [url_for("account.page")]:
         base = url_for("overview")
@@ -91,9 +94,11 @@ def move_name():
             flash(f"{label} 本来就是单独一个账号，没有改动", "ok")
         elif whole:
             storage.answer_account(db(), owner["id"])
+            panel_recordings.stop_duo_alignment(reason="account_changed")
             flash(f"已把 {label} 记为单独一个账号", "ok")
         else:
             storage.answer_name(db(), name, source_id=owner["id"])
+            panel_recordings.stop_duo_alignment(reason="account_changed")
             flash(f"已把 {name} 拆成单独一个账号", "ok")
         return redirect(url_for("account.page"))
     target = next((a for a in everyone if a["confirmed"] and str(a["id"]) == choice), None)  # 只能并到已确认的账号
@@ -110,6 +115,7 @@ def move_name():
             _reassign_recordings(owner["id"], target["id"])
             set_account_display_name(owner["id"], None)
             panel_packs.retire_pity_base(db_path().name, owner["id"], everyone, into=target["id"])
+        panel_recordings.stop_duo_alignment(reason="account_changed")
         flash(f"已把 {label} 并到 {target['display_name']} 的账号下", "ok")
     return redirect(url_for("account.page"))
 
@@ -153,6 +159,7 @@ def delete_account():
     shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)  # 局已经删了：别的局还在用的截图照样不删
     if session.get("account") == target["id"]:  # 正在看的就是它：换回默认（最近玩过的账号）
         session.pop("account")
+    panel_recordings.stop_duo_alignment(reason="account_changed")
     also = "".join(f"、{n} {what}" for n, what in (
         (counts["lobby"], "次大厅段位"), (counts["seasons"], "条历史赛季数据"), (counts["packs"], "次开箱记录")
     ) if n)
@@ -181,6 +188,7 @@ def merge_accounts():
     panel_packs.retire_pity_base(db_path().name, source["id"], everyone, into=target["id"])
     if session.get("account") == source["id"]:
         session["account"] = target["id"]
+    panel_recordings.stop_duo_alignment(reason="account_changed")
     flash(f"已将账号 {source['display_name']} 合并到 {target['display_name']}（合并前已自动备份）", "ok")
     return redirect(url_for("account.page"))
 

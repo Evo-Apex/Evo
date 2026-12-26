@@ -67,6 +67,9 @@ def checks():
     side = re.search(r'<a href="/tools"[^>]*>', html)
     out["工具页能打开，侧边栏的\"工具\"是当前页"] = tools.status_code == 200 and bool(side) and 'aria-current="page"' in side.group(0)
     out["工具页：「启动项」卡片链到 /tools/launch-options"] = 'href="/tools/launch-options"' in html and "启动项" in text(html)
+    duo_page = client.get("/tools/duo-review")
+    out["工具页：「双视角复盘」卡片链到 /tools/duo-review 且可正常打开"] = (
+        'href="/tools/duo-review"' in html and "双视角复盘" in text(html) and duo_page.status_code == 200)
     for path, label in (("apex-settings", "游戏设置方案"), ("apex-help", "语音包与启动排查")):
         route = f"/tools/{path}"
         detail = client.get(route)

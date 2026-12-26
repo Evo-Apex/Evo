@@ -1,7 +1,7 @@
-// node --test tests/test_recording_duo.js（无需浏览器或真实录像）。
+// node --test tests/test_recording_duo.js 无需浏览器或真实录像
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { reviewWindow, createPlayer } = require("../panel/static/recording_duo.js");
+const { reviewWindow, createPlayer, lockOffset, alignPayload } = require("../panel/static/recording_duo.js");
 
 test("按 A 的选段取两路交集，不放宽 30 秒下限", () => {
   assert.deepEqual(reviewWindow(100, 60, 10, 90, 20), { a: 20, b: 0, duration: 60 });
@@ -23,6 +23,29 @@ test("允许 90 秒以上至 5 分钟的选段，按真实共同区间截短", (
   assert.equal(reviewWindow(365, 340, 65, 300, 0).duration, 275);
   assert.equal(reviewWindow(365, 340, 0, 300, 270.01), null);
   assert.equal(reviewWindow(600, 600, 0, 301, 0), null);
+});
+
+test("lockOffset 与 alignPayload 符合契约", () => {
+  assert.equal(lockOffset(42.5, 30.25), 12.25);
+  assert.equal(lockOffset(10, 17.4123456), -7.412346);
+  assert.equal(lockOffset(NaN, 10), null);
+  assert.equal(lockOffset(10, Infinity), null);
+  assert.deepEqual(
+    alignPayload({ id: "A", hasMeta: true }, { id: "B", hasMeta: true }, 5, 60, 12, 8, 4),
+    { a: "A", b: "B", start: 5, length: 60 }
+  );
+  assert.deepEqual(
+    alignPayload({ id: "A", hasMeta: true }, { id: "ext:e1", hasMeta: false }, 5, 60, 50, 38, 0),
+    { a: "A", b: "ext:e1", start: 5, length: 60, anchor: 12 }
+  );
+  assert.deepEqual(
+    alignPayload({ id: "ext:e1", hasMeta: false }, { id: "B", hasMeta: true }, 5, 60, NaN, 10, 4.2),
+    { a: "ext:e1", b: "B", start: 5, length: 60, anchor: 4.2 }
+  );
+  assert.deepEqual(
+    alignPayload({ id: "ext:e1", hasMeta: false }, { id: "B", hasMeta: true }, 5, 60, NaN, NaN, NaN),
+    { a: "ext:e1", b: "B", start: 5, length: 60, anchor: 0 }
+  );
 });
 
 class Media extends EventTarget {
@@ -50,7 +73,6 @@ test("同步定位、漂移校正、共同等待、等待时暂停、片尾与�
   assert.deepEqual([state.pos, state.rate], [0, 1]);
   player.command({ pos: 8, rate: 1.5 });
   assert.deepEqual([a.currentTime, b.currentTime, a.paused, b.paused], [28, 11, true, true]);
-  // 清空偏移再键入负数，保留暂停时 A 的画面。改起点则直接预览新选段。
   player.setWindow(null);
   player.setWindow({ a: 20, b: 21, duration: 40 });
   assert.deepEqual([a.currentTime, b.currentTime, state.pos], [28, 29, 8]);
@@ -93,8 +115,46 @@ test("同步定位、漂移校正、共同等待、等待时暂停、片尾与�
   assert.ok(!tick && a.paused && b.paused);
 });
 
-// 在隔离的页面里驱动真实事件处理器，故意让旧请求最后返回。
-function setupPage() {
+function makeClassList() {
+  const set = new Set();
+  return {
+    add(c) { set.add(c); },
+    remove(c) { set.delete(c); },
+    contains(c) { return set.has(c); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) set.delete(c); else set.add(c);
+      } else if (force) set.add(c); else set.delete(c);
+    }
+  };
+}
+
+function makeNode(id = "") {
+  const attrs = new Map();
+  return {
+    id,
+    children: [],
+    dataset: {},
+    classList: makeClassList(),
+    hidden: false,
+    disabled: false,
+    textContent: "",
+    title: "",
+    value: "",
+    open: false,
+    append(child) { this.children.push(child); },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k); },
+    addEventListener() {},
+    close() { this.open = false; },
+    showModal() { this.open = true; },
+    focus() {},
+    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); },
+    querySelectorAll() { return []; }
+  };
+}
+
+function setupPage({ cards = [], preselectA = "" } = {}) {
   const vm = require("node:vm");
   const fs = require("node:fs");
   const nodes = {}, requests = [];
@@ -103,39 +163,90 @@ function setupPage() {
     v.duration = 120;
     v.removeAttribute = v.load = () => {};
   }
-  const get = id => nodes[id] ??= {
-    children: [], append(child) { this.children.push(child); },
-    dataset: {}, selectedOptions: [{ dataset: { id } }],
-    get valueAsNumber() { return Number(this.value); },
-    querySelectorAll: selector => selector === "video" ? media : [step]
-  };
   const step = { dataset: { duoStep: "0.1" } };
-  const document = Object.assign(new EventTarget(), { createElement: () => ({}), getElementById: id => get(id.slice(4)) });
+  const audioBtns = ["mute", "a", "b"].map(mode => Object.assign(makeNode(), { dataset: { duoAudio: mode } }));
+  const cardNodes = cards.map(c => Object.assign(makeNode(), {
+    dataset: {
+      id: c.id,
+      url: c.url || c.id,
+      title: c.title || c.id,
+      subtitle: c.subtitle || "",
+      clock: c.clock || "2:00.0",
+      duration: String(c.duration || 120),
+      search: (c.title || c.id).toLowerCase()
+    }
+  }));
+  const get = id => {
+    if (!nodes[id]) {
+      if (id === "video-a") return (nodes[id] = media[0]);
+      if (id === "video-b") return (nodes[id] = media[1]);
+      const n = makeNode("duo-" + id);
+      if (id === "page") {
+        n.dataset = {
+          token: "tok",
+          preselectA,
+          pickUrl: "/tools/duo-review/pick",
+          releaseUrl: "/tools/duo-review/release"
+        };
+        n.querySelectorAll = selector => selector === "[data-duo-step]" ? [step] : [];
+      } else if (id === "picker-grid") {
+        n.querySelectorAll = selector => selector === ".duo-pick-card" ? cardNodes : [];
+      } else if (id === "audio-seg") {
+        n.querySelectorAll = selector => selector === "[data-duo-audio]" ? audioBtns : [];
+      } else if (id === "align") {
+        n.dataset = { url: "/recordings/duo/align", token: "tok" };
+      } else if (id === "match") {
+        n.dataset = { url: "/recordings/duo/match" };
+      }
+      nodes[id] = n;
+    }
+    return nodes[id];
+  };
+  const document = Object.assign(new EventTarget(), {
+    createElement: () => makeNode(),
+    getElementById: id => get(id.slice(4)),
+    fullscreenEnabled: true
+  });
   const window = Object.assign(new EventTarget(), { __evoPageCleanup: [] });
   vm.runInNewContext(fs.readFileSync(require.resolve("../panel/static/recording_duo.js"), "utf8"), {
     document, window, AbortController, AbortSignal, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame() {}, cancelAnimationFrame() {},
-    fetch: (url, options) => new Promise(resolve => requests.push({ resolve, body: options.body }))
+    fetch: (url, options) => new Promise(resolve => requests.push({ url, resolve, body: options.body }))
   });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
   const reply = async data => {
     requests.shift().resolve({ ok: true, json: async () => data });
-    await new Promise(resolve => setImmediate(resolve));
+    await flush();
   };
-  return { get, media, reply, requests, step, window };
+  const pickLib = (side, id) => {
+    get(side ? "pick-lib-b" : "pick-lib-a").onclick();
+    const card = cardNodes.find(c => c.dataset.id === id);
+    assert.ok(card, "picker card missing: " + id);
+    card.onclick();
+  };
+  const pickExt = async (side, payload) => {
+    const p = get(side ? "pick-ext-b" : "pick-ext-a").onclick();
+    const req = requests.pop();
+    assert.equal(req.url, "/tools/duo-review/pick");
+    req.resolve({ ok: true, json: async () => ({ ok: true, cancelled: false, ...payload }) });
+    await p;
+  };
+  return { get, media, reply, requests, step, audioBtns, cardNodes, window, pickLib, pickExt, flush };
 }
 
 test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async () => {
-  const { get, media, reply, step, window } = setupPage();
-  get("a").value = "A";
-  get("b").value = "B";
-  get("b").onchange();
+  const { get, media, reply, step, window, pickLib } = setupPage({
+    cards: [{ id: "A", url: "A" }, { id: "B", url: "B" }, { id: "C", url: "C" }]
+  });
+  pickLib(0, "A");
+  pickLib(1, "B");
   media[0].dispatchEvent(new Event("loadedmetadata"));
   get("start").value = 12;
   get("start").oninput();
   get("align").onclick();
   step.onclick();
   await reply({ offset: 3 });
-  assert.equal(get("offset").value, .1);
+  assert.equal(get("offset").value, 0.1);
   get("align").onclick();
   await reply({ offset: -7.412345, method: "画面" });
   assert.equal(get("offset").value, -7.412345);
@@ -149,8 +260,7 @@ test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async
     assert.equal(get("transport").disabled, false);
   }
   get("align").onclick();
-  get("b").value = "C";
-  get("b").onchange();
+  pickLib(1, "C");
   media[0].dispatchEvent(new Event("loadedmetadata"));
   await reply({ offset: 1 });
   assert.equal(get("offset").value, 0);
@@ -162,16 +272,17 @@ test("自动对齐保留精度，失效和失败都不覆盖手动偏移", async
 });
 
 test("只选 A 即可查找，保留选段和原片偏移，失败后可手动播放", async () => {
-  const { get, media, requests, reply, window } = setupPage();
+  const { get, media, requests, reply, window, pickLib } = setupPage({
+    cards: [{ id: "A", url: "A" }, { id: "b", url: "B" }]
+  });
   const load = () => media[0].dispatchEvent(new Event("loadedmetadata"));
   const item = { id: "b", version: "vb", offset: -7.412345, method: "画面", a: 12, duration: 90 };
   const found = { state: "unique", version: "va", matches: [item] };
-  get("b").options = [{ value: "B", dataset: { id: "b" } }];
-  get("a").value = "A";
-  get("a").onchange();
+  pickLib(0, "A");
   load();
   assert.equal(get("controls").hidden, false);
   assert.equal(get("transport").hidden, true);
+  assert.equal(get("match").disabled, false);
   get("start").value = 12;
   get("start").oninput();
   get("length").value = 90;
@@ -182,12 +293,11 @@ test("只选 A 即可查找，保留选段和原片偏移，失败后可手动�
     if (action === "match") get("match").onclick();
     else get(action).oninput();
     await reply(found);
-    assert.ok(!get("b").value);
+    assert.equal(get("meta-b").textContent, "未选择录像");
   }
   get("match").onclick();
   await reply(found);
   load();
-  assert.equal(get("b").value, "B");
   assert.equal(media[1].src, "B&version=vb");
   assert.deepEqual([+get("start").value, +get("length").value, +get("offset").value], [12, 90, -7.412345]);
   assert.ok(Math.abs(media[1].currentTime - 19.412345) < 1e-6);
@@ -204,33 +314,110 @@ test("只选 A 即可查找，保留选段和原片偏移，失败后可手动�
 });
 
 test("多个或尚未查完的候选由用户选择，旧回复不能覆盖新的录像", async () => {
-  const { get, media, reply, window } = setupPage();
+  const { get, media, reply, window, pickLib } = setupPage({
+    cards: [{ id: "A", url: "A" }, { id: "B", url: "B" }, { id: "C", url: "C" },
+      { id: "new-0", url: "new-0" }, { id: "new-1", url: "new-1" }]
+  });
   const load = () => media[0].dispatchEvent(new Event("loadedmetadata"));
-  get("a").value = "A";
-  get("a").onchange();
+  pickLib(0, "A");
   load();
-  get("b").options = ["B", "C"].map(id => ({ value: id, dataset: { id } }));
   const hits = ["B", "C"].map((id, i) => ({ id, offset: i + 1, version: id, a: 3, duration: 55 }));
   get("match").onclick();
   await reply({ state: "partial", matches: hits.slice(0, 1), total: 2, checked: 1 });
-  assert.ok(!get("b").value && get("result").textContent.includes("未完成"));
+  assert.equal(get("meta-b").textContent, "未选择录像");
+  assert.ok(get("result").textContent.includes("未完成"));
   get("match").onclick();
   await reply({ state: "multiple", matches: hits, version: "va" });
-  assert.ok(!get("b").value);
+  assert.equal(get("meta-b").textContent, "未选择录像");
   get("matches").children.at(-1).onclick();
   load();
-  assert.equal(get("b").value, "C");
+  assert.equal(media[1].src, "C&version=C");
   assert.equal(get("offset").value, 2);
-  for (const side of ["a", "b"]) {
+  for (const side of [0, 1]) {
     get("match").onclick();
-    get(side).value = "new-" + side;
-    get(side).onchange();
+    pickLib(side, "new-" + side);
     load();
     await reply({ state: "unique", matches: hits.slice(0, 1) });
-    assert.notEqual(get("b").value, "B");
+    assert.notEqual(media[1].src, "B&version=B");
   }
   get("match").onclick();
   window.__evoPageCleanup[0]();
   await reply({ state: "unique", matches: hits.slice(0, 1) });
   assert.equal(get("controls").hidden, true);
+});
+
+test("外部 MP4 切换锚点文案、按当前画面锁定、携带 anchor 并释放句柄", async () => {
+  const { get, media, requests, reply, window, pickLib, pickExt } = setupPage({
+    cards: [{ id: "A", url: "A" }]
+  });
+  pickLib(0, "A");
+  await pickExt(1, {
+    ext_id: "e1", name: "teammate.mp4", duration: 120, has_meta: false, is_pack: false,
+    url: "/recordings/video?duo=1&ext=e1&t=tok"
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  assert.equal(get("align").textContent, "智能对齐当前画面");
+
+  media[0].currentTime = 50;
+  media[1].currentTime = 38;
+  get("lock-now").onclick();
+  assert.equal(get("offset").value, 12);
+
+  get("align").onclick();
+  assert.equal(requests[0].body.get("b"), "ext:e1");
+  assert.equal(requests[0].body.get("anchor"), "12");
+  await reply({ offset: 11.5, method: "画面" });
+  assert.equal(get("offset").value, 11.5);
+
+  await pickExt(1, {
+    ext_id: "e2", name: "teammate2.mp4", duration: 120, has_meta: false, is_pack: false,
+    url: "/recordings/video?duo=1&ext=e2&t=tok"
+  });
+  assert.equal(requests.at(-1).url, "/tools/duo-review/release");
+  assert.equal(requests.at(-1).body.get("ext_id"), "e1");
+  assert.equal(requests.at(-1).body.get("token"), "tok");
+
+  window.__evoPageCleanup[0]();
+  assert.equal(requests.at(-1).url, "/tools/duo-review/release");
+  assert.equal(requests.at(-1).body.get("ext_id"), "e2");
+  assert.equal(requests.at(-1).body.get("token"), "tok");
+});
+
+test("独立拖动两路进度条和点击智能对齐保留各自帧位置", async () => {
+  const { get, media, requests, reply, window, pickLib, pickExt } = setupPage({
+    cards: [{ id: "A", url: "A" }]
+  });
+  pickLib(0, "A");
+  await pickExt(1, {
+    ext_id: "e1", name: "teammate.mp4", duration: 120, has_meta: false, is_pack: false,
+    url: "/recordings/video?duo=1&ext=e1&t=tok"
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+
+  get("play").onclick();
+  assert.ok(!media[0].paused && !media[1].paused);
+
+  get("scrub-a").value = "50";
+  get("scrub-a").oninput();
+  assert.ok(media[0].paused && media[1].paused);
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(Number(get("scrub-a").value), 50);
+
+  get("scrub-b").value = "20";
+  get("scrub-b").oninput();
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(media[1].currentTime, 20);
+  assert.equal(Number(get("scrub-a").value), 50);
+  assert.equal(Number(get("scrub-b").value), 20);
+
+  get("align").onclick();
+  assert.equal(requests[0].body.get("anchor"), "30");
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(media[1].currentTime, 20);
+
+  await reply({ error: "cancelled" });
+  get("lock-now").onclick();
+  assert.equal(get("offset").value, 30);
+
+  window.__evoPageCleanup[0]();
 });
