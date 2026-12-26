@@ -245,6 +245,9 @@ class LegendAvatar(_Themed, QWidget):
         self._icon = icon or ""
         self._name = name or ""
         self.setToolTip(name or "")
+        #: ⚠ 第 190 轮：头像没字没 aria——读屏走到这里一片安静，名字只在
+        #: tooltip 里（读屏不念 tooltip）。tooltip 留着给鼠标，aria 给读屏
+        self.setAccessibleName(self._name)
 
     def icon(self):
         return self._icon
@@ -257,6 +260,7 @@ class LegendAvatar(_Themed, QWidget):
         if name is not None:
             self._name = name or ""
             self.setToolTip(name or "")
+            self.setAccessibleName(self._name)  # ⚠ 第 190 轮：同 __init__
         self.update()
         return self._icon
 

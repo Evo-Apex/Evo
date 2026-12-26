@@ -461,6 +461,20 @@ class MatchDetail(_Themed, QWidget):
             return
         #: `:187` 那个 `<img alt="第 N 号对局的总结页截图">`
         self.evidence.setAccessibleName(f"第 {self._id} 号对局的总结页截图")
+        #: ⚠ 第 201 轮：web `:186` 那个 `<a href=/evidence/<id> target="_blank"
+        #: title="点击查看大图">` —— tooltip + 手型光标 + 点开出浏览器（壳里以前
+        #: 光贴图，`<a>` 那条路没接）
+        self.evidence.setToolTip("点击查看大图")
+        self.evidence.setCursor(Qt.CursorShape.PointingHandCursor)
+        match_id = self._id
+
+        def _open_shot(_event, _id=match_id):
+            import webbrowser  # noqa: PLC0415
+
+            webbrowser.open(f"http://127.0.0.1:{panel_port()}/evidence/{_id}")
+            _event.accept()
+
+        self.evidence.mousePressEvent = _open_shot
         width = max(240, (self.width() or 720) // 2)
         self.evidence.setPixmap(shot.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation))
 

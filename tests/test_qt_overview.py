@@ -1695,6 +1695,50 @@ def press_checks(checks):
     return checks
 
 
+def overview_aria_checks(page, checks):
+    """第 195 轮：overview 页 aria 审计（190-194 那套的第五铲）。
+
+    活体审计结论：overview 页干净——被标的两个都是「没喂数据的占位」：
+    · evoGhost（promo 卡的 go 按钮）：set_card 喂数据时 setText「前往 X ↗」
+    · evoScroll：QScrollArea 滚动容器（读屏原生认）
+    写成回归锁：先喂 promo 卡再全树审计。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    promos = page.findChildren(qt_overview.PromoCard)
+    checks["promo 卡在树上"] = bool(promos)
+    for card in promos:
+        card.set_card({"tag": "赞助", "sponsor": "某某网", "domain": "evotracker.cn",
+                       "text": "测试", "link": "https://evotracker.cn"})
+    gos = [c.go for c in promos]
+    checks["喂数据后 go 有字（前往 X ↗）"] = bool(gos) and all(
+        "前往" in g.text() and g.text().endswith("↗") for g in gos)
+    gaps = []
+    for w in page.findChildren(QWidget):
+        interactive = own_press(w) or w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        if not interactive:
+            continue
+        try:
+            text = w.text() if callable(getattr(w, "text", None)) else ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        if w.objectName() == "evoScroll":
+            continue  # 滚动容器
+        if not w.accessibleName() and not text:
+            gaps.append(w.objectName() or type(w).__name__)
+    checks[f"可交互的全有名字（漏 {len(gaps)} 个）"] = not gaps
+    if gaps:
+        print("   裸的：", gaps[:6])
+
+
 def main():
     QApplication.instance() or QApplication([])
     from fake_game import _TEMP
@@ -1726,6 +1770,7 @@ def main():
     radar_chart_checks(checks)
     legend_pixmap_checks(checks)
     page_px_checks(page, checks)
+    overview_aria_checks(page, checks)
     hover_checks(checks)
     press_checks(checks)
     return report(checks)

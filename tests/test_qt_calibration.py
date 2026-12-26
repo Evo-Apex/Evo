@@ -679,11 +679,45 @@ def save147_checks():
     return out
 
 
+def paste_checks():
+    """第 198 轮：Ctrl+V 粘贴——画布占位文案写着「按 Ctrl+V 粘贴剪贴板图片」，
+    但 QClipboard 全 code/ 零处（网页 document paste 没搬）。挂 QShortcut 之后
+    这组验：登记、真贴上、guard、空剪贴板。
+    ⚠ 剪贴板 setImage 要 QImage（QPixmap 那个重载在 PySide6 是路径版）。"""
+    from PySide6.QtGui import QImage  # noqa: PLC0415
+    from PySide6.QtWidgets import QLineEdit  # noqa: PLC0415
+
+    out = {}
+    page = C.CalibrationPage(None, defer=True)
+    page.resize(1100, 700)
+    page.show()
+    app.processEvents()
+    out["快捷登记（Ctrl+V）"] = page._sc_paste.key().toString() == "Ctrl+V"
+    clip = app.clipboard()
+    clip.setImage(QImage(640, 360, QImage.Format.Format_RGB32))
+    path = page._paste_clip()
+    out["剪贴板图真贴上（有路径）"] = path is not None
+    out["画布有图了"] = page.canvas.has_image()
+    out["图尺寸对（640×360）"] = page.canvas.image_size() == (640, 360)
+    #: guard：输入框聚焦 → 不开火、画布不动
+    edit = QLineEdit(page)
+    edit.show()
+    edit.setFocus()
+    app.processEvents()
+    page.canvas.set_pixmap(None)
+    out["QLineEdit 聚焦吞掉"] = page._paste_clip() is None
+    out["吞掉后画布还是空的"] = not page.canvas.has_image()
+    #: 空剪贴板 → 不开火
+    clip.clear()
+    out["空剪贴板不开火"] = page._paste_clip() is None
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("copy_checks", copy_checks),
           ("collect_checks", collect_checks),
           ("canvas_checks", canvas_checks), ("canvas_event_checks", canvas_event_checks), ("page_checks", page_checks),
           ("toolbar_checks", toolbar_checks), ("worker_checks", worker_checks),
-          ("save147_checks", save147_checks))
+          ("save147_checks", save147_checks), ("paste_checks", paste_checks))
 def main():
     good = 0
     total = 0

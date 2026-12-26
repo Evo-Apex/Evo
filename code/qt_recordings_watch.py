@@ -218,6 +218,8 @@ class EventLane(_Themed, QFrame):
         self._duration = float(duration or 0)
         self._events = list(events or [])
         self._gaps = list(gaps or [])
+        #: ⚠ 第 201 轮：hover 出 gap 浮字要 mouseMove（默认不跟踪）
+        self.setMouseTracking(True)
         #: 第 137 轮：音频峰值（`recording_waveform` 那份解码后的 bytes，每桶 0..255）
         #: ——没有就 None，画的时候整层跳过（网页 `unavailable` 静默降级那个口径）
         self._wf = None
@@ -260,6 +262,38 @@ class EventLane(_Themed, QFrame):
         self._wf = None
         self.update()
         return None
+
+    def _gap_at(self, x):
+        """x 落在哪条 gap 里：回 `(start, end)`（秒），没落在上回 None。
+        ⚠ 第 201 轮：web 每条 gap 一个 `<span title="这 N 秒没录到（切窗口等）">`；
+        壳里 gap 是 paintEvent 画的一段（`:322` 那族），没有独立控件挂浮字——
+        拿 x 反查 gap、QToolTip.showText 手动出。"""
+        if not self._duration or not self._gaps:
+            return None
+        sec = x / max(1, self.width()) * self._duration
+        for start, end in self._gaps:
+            if start <= sec <= end:
+                return (start, end)
+        return None
+
+    def gap_text(self, gap):
+        """`%.0f` 那句（模板 :110 那个 format 过滤器）。"""
+        return f"这 {gap[1] - gap[0]:.0f} 秒没录到（切窗口等）"
+
+    def mouseMoveEvent(self, event):
+        from PySide6.QtWidgets import QToolTip  # noqa: PLC0415
+
+        gap = self._gap_at(int(event.position().x()))
+        if gap is None:
+            QToolTip.hideText()
+            return
+        QToolTip.showText(event.globalPosition().toPoint(), self.gap_text(gap), self)
+
+    def leaveEvent(self, event):
+        from PySide6.QtWidgets import QToolTip  # noqa: PLC0415
+
+        QToolTip.hideText()
+        QFrame.leaveEvent(self, event)
 
     def seek(self, x):
         """点在哪就跳到哪（像素 → 秒）。"""

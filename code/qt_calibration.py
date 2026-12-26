@@ -300,10 +300,10 @@ __all__ = ["PAGE_TYPES", "PAGE_LABEL", "STATUS_PAGES", "MAX_IMAGE_BYTES", "WORKS
 
 # ---------- Qt 那一半 ----------
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout,
-                               QWidget)
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QSpinBox, QTextEdit, QVBoxLayout, QWidget)
 
 import qt_theme
 from qt_overview import _Themed  # 主题那一套（colors() / set_theme）
@@ -328,6 +328,8 @@ class WizardCard(_Themed, QFrame):
     def __init__(self, parent=None):
         QFrame.__init__(self, parent)
         self.setObjectName("evoPacksCard")
+        #: ⚠ 第 205 轮：`tools_ui_calibration.html:46` 那个 ol 的 aria-label
+        self.setAccessibleName("校准向导步骤")
         #: ⚠ 第 114 轮：`QFrame[card="true"]` 那条才给 `$card` 底 + 边框 ——
         #: 这一张和 Inspector 都漏了，浅色下整张卡跟页面一个色（抓图才看得见）
         self.setProperty("card", True)
@@ -393,6 +395,8 @@ class WizardCard(_Themed, QFrame):
             sizes = QLabel("")
             sizes.setObjectName("evoLoNote")
             sizes.setProperty("muted", True)
+            #: ⚠ 第 205 轮：`:70` 那个 dd 的 aria-label
+            sizes.setAccessibleName("已存分辨率")
             layout.addWidget(sizes)
             grid.addWidget(cell, index // 3, index % 3)
             self.cells[key] = (badge, sizes)
@@ -733,11 +737,18 @@ class Inspector(_Themed, QFrame):
             grid.addWidget(QLabel(key.upper()), index // 2, (index % 2) * 2)
             spin = QSpinBox()
             spin.setObjectName("evoLoNum")
+            #: ⚠ 第 205 轮：`:172-176` 每颗 input 自己的 aria-label（左侧 X 那种）
+            spin.setAccessibleName(label)
             spin.setRange(0 if key in ("x", "y") else BOX_MIN, 20000)
             spin.valueChanged.connect(self._emit)
             grid.addWidget(spin, index // 2, (index % 2) * 2 + 1)
             self.spins[key] = spin
-        editor_box.addLayout(grid)
+        #: ⚠ 第 205 轮：`:172` 那个 role="group" aria-label="原图像素坐标"——
+        #: QGridLayout 没有名字，包一层带读屏名的 QWidget
+        coord_host = QWidget()
+        coord_host.setAccessibleName("原图像素坐标")
+        coord_host.setLayout(grid)
+        editor_box.addWidget(coord_host)
         self.confirmed = QPushButton("已人工确认（自动校准不覆盖）")
         self.confirmed.setObjectName("evoCalConfirm")
         self.confirmed.setCheckable(True)
@@ -1019,6 +1030,32 @@ class CalibrationPage(_Themed, QWidget):
         self._refresh_history()
         if not defer:
             self.reload()
+        #: ⚠ 第 198 轮：画布占位文案写着「按 Ctrl+V 粘贴剪贴板图片」（`:652`）——
+        #: 但 QClipboard 全 code/ 零处！网页那边是 document paste，壳里只有拖入 /
+        #: 上传两条路。QShortcut WindowShortcut ≒ document 级；guard 挡输入框
+        #: 聚焦时抢 Ctrl+V（第 197 轮 I/O 同款规矩）
+        self._sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
+        self._sc_paste.activated.connect(self._paste_clip)
+
+    def _paste_clip(self):
+        """Ctrl+V：剪贴板图落成临时 PNG、走 load_image 那条路（跟拖入同款）。
+        输入框聚焦时不开火——网页查 e.target，壳里等价物是 focusWidget。
+        """
+        import tempfile  # noqa: PLC0415
+
+        import os  # noqa: PLC0415
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return None
+        img = QApplication.clipboard().image()
+        if img.isNull():
+            return None
+        fd, path = tempfile.mkstemp(prefix="evo_paste_", suffix=".png")
+        os.close(fd)
+        img.save(path, "PNG")
+        self.load_image(path)
+        return path
 
     # ---------- 第 114 轮补的两张卡 ----------
     def _toolbar_card(self):
@@ -1031,6 +1068,8 @@ class CalibrationPage(_Themed, QWidget):
         card = QFrame()
         card.setObjectName("evoPacksCard")
         card.setProperty("card", True)
+        #: ⚠ 第 205 轮：`:86` 那张 section 的 aria-label
+        card.setAccessibleName("截图与配置")
         row = QHBoxLayout(card)
         row.setContentsMargins(14, 10, 14, 10)
         row.setSpacing(10)

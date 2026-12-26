@@ -1245,6 +1245,37 @@ def px_checks():
     return out
 
 
+def menu_key_checks():
+    """第 200 轮：watch 行菜单键盘触发——web `esports_watch.html:2150` 那个
+    keydown（ContextMenu 键 / Shift+F10 → openMenu）；壳里以前只有右键一条路。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtTest import QTest  # noqa: PLC0415
+
+    import qt_esports_watch as EW  # noqa: PLC0415
+
+    out = {}
+    row = EW.SideRow({"id": "x", "name": "T"})
+    row.removable = True
+    got = []
+    row._open_menu = lambda pos: got.append(pos)   # 别真 exec（弹出来就阻塞）
+    row.resize(320, 40)
+    row.show()
+    app.processEvents()
+    QTest.keyClick(row, Qt.Key.Key_Menu)
+    QTest.keyClick(row, Qt.Key.Key_F10, Qt.KeyboardModifier.ShiftModifier)
+    out["Menu 键 + Shift+F10 各弹一次"] = len(got) == 2
+    row2 = EW.SideRow({"id": "y"})
+    row2.removable = False
+    got2 = []
+    row2._open_menu = lambda pos: got2.append(pos)
+    row2.resize(320, 40)
+    row2.show()
+    app.processEvents()
+    QTest.keyClick(row2, Qt.Key.Key_Menu)
+    out["不可移出的行不弹"] = not got2
+    return out
+
+
 def main():
     """六组全过 → True（`run_all.run_one()` 是 `import_module(m).main()`，`None` 当跳过）。"""
     groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
@@ -1252,7 +1283,7 @@ def main():
               ("streamer_checks", streamer_checks), ("watch_checks", watch_checks),
               ("data_attr_checks", data_attr_checks), ("tool_checks", tool_checks),
               ("pick_checks", pick_checks), ("fold_checks", fold_checks),
-              ("px_checks", px_checks))
+              ("px_checks", px_checks), ("menu_key_checks", menu_key_checks))
     good = total = 0
     for name, func in groups:
         print(f"[{name}]")

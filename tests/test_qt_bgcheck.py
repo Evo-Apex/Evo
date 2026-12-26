@@ -73,7 +73,13 @@ def multi_checks():
     #: ⚠ 一个 id 一行（`parse_qss()` 表 3 也是这个行为）。⭐ 实测 `:528`（静态）`:530`（`:hover`）`:531`（`:checked`）—— **三条规则各一行**，
     #: ⚠ `:529` 那一行是依据注释（没有 `border` / `background`）
     one = [r for r in rows if r["name"] == "evoNavGeneral"]
-    out["八颗药丸三档各一行"] = [r["line"] for r in one] == [528, 530, 531]
+    #: ⚠ 第 203 轮以前写死 `[528, 530, 531]`——Relogys 第 22 审的 hover 族
+    #: （`4aa03895`）在它上面插了 6 行，行号一漂就红（runall191 [178]）。
+    #: 改成断言**形状**：三行升序、间隔 (2, 1)——静态和 `:hover` 之间夹一行依据注释
+    lines = [r["line"] for r in one]
+    out["八颗药丸三档各一行"] = (
+        len(lines) == 3 and lines == sorted(lines)
+        and (lines[1] - lines[0], lines[2] - lines[1]) == (2, 1))
     #: ⭐ `qt_qss` 表 3 走 `parse_qss()` 拆逗号 → **两把尺子同口径**（第 130 轮治的理由②）
     import qt_qss  # noqa: PLC0415
 

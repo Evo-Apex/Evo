@@ -184,6 +184,11 @@ class SideBar(QWidget):
         nav_box = QVBoxLayout()
         nav_box.setContentsMargins(0, 0, 0, 0)
         nav_box.setSpacing(4)
+        #: ⚠ 第 203 轮：web `_side.html:163` 那个 `<nav aria-label="主导航">`——
+        #: QVBoxLayout 没有名字，包一层带读屏名的 QWidget（root.addLayout 那一路换掉）
+        nav_wrap = QWidget()
+        nav_wrap.setAccessibleName("主导航")
+        nav_wrap.setLayout(nav_box)
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         for index, (key, title) in enumerate(NAV):
@@ -205,7 +210,7 @@ class SideBar(QWidget):
             self._buttons[key] = btn
             nav_box.addWidget(btn)
         nav_box.addStretch(1)
-        root.addLayout(nav_box, 1)
+        root.addWidget(nav_wrap, 1)
         self.set_icons(qt_theme.DEFAULT_THEME)
 
         # 三块（Evo 占用、素材池、头像 + 昵称）。`attach_side` 顺手挂成 `self.side`

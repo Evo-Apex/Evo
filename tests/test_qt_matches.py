@@ -1173,6 +1173,26 @@ def px_checks(page, checks):
     return None
 
 
+def evidence_tip_checks(page, checks):
+    """第 201 轮：识别截图那张——web `matches.html:186` 是
+    `<a href=/evidence/<id> target="_blank" title="点击查看大图">`；壳里以前
+    光贴图（tooltip 和 `<a>` 那条路都没接）。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtGui import QPixmap  # noqa: PLC0415
+
+    rows = page.model.rows()
+    row0 = rows[0]
+    QPixmap(640, 360).save(str(_TEMP / "ev-shot.png"))
+    storage.update_match(page._conn, row0["id"], {"evidence_path": "ev-shot.png"})
+    page.reload()
+    page.expand(str(row0["id"]))
+    detail = page.detail
+    checks["tooltip 点击查看大图"] = detail.evidence.toolTip() == "点击查看大图"
+    checks["手型光标"] = detail.evidence.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    checks["aria 名字还在"] = "总结页截图" in detail.evidence.accessibleName()
+    checks["点了有 mousePressEvent"] = "mousePressEvent" in detail.evidence.__dict__
+
+
 def main():
     app = QApplication(["test_qt_matches"])
     checks = {}
@@ -1218,6 +1238,7 @@ def main():
     export_checks(page, checks)
     window_checks(checks)
     px_checks(page, checks)
+    evidence_tip_checks(page, checks)
 
     ok = report(checks)
     app.processEvents()

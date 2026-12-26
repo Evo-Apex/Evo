@@ -738,7 +738,25 @@ def seek_checks():
     return out
 
 
-groups = (("text_checks", text_checks), ("page_checks", page_checks), ("copy_checks", copy_checks),
+def gap_tooltip_checks():
+    """第 201 轮：gap 浮字——web 每条 gap 一个 `<span title="这 N 秒没录到（切窗口等）">`；
+    壳里 gap 是画出来的一段，拿 x 反查 + QToolTip.showText 手动出。"""
+    out = {}
+    lane = W.EventLane(None, 100.0, [], [(20.0, 30.0), (70.0, 80.0)])
+    lane.resize(600, 40)   # 600px / 100s → 1s = 6px
+    lane.show()
+    app.processEvents()
+    out["mouseTracking 开了"] = lane.hasMouseTracking()
+    gap = lane._gap_at(6 * 25)     # 25s 在 (20,30) 里
+    out["x 反查命中第一条 gap"] = gap == (20.0, 30.0)
+    out["文案照抄模板那句"] = lane.gap_text(gap) == "这 10 秒没录到（切窗口等）"
+    out["gap 之间那格是 None"] = lane._gap_at(6 * 50) is None
+    out["第二条 gap 也认"] = lane._gap_at(6 * 75) == (70.0, 80.0)
+    out["没 duration 不炸"] = W.EventLane(None, 0.0, [], [(1.0, 2.0)])._gap_at(10) is None
+    return out
+
+
+groups = (("gap_tooltip_checks", gap_tooltip_checks), ("text_checks", text_checks), ("page_checks", page_checks), ("copy_checks", copy_checks),
           ("tag_checks", tag_checks), ("merge_checks", merge_checks), ("waveform_checks", waveform_checks),
           ("io_checks", io_checks), ("seek_checks", seek_checks))
 def main():

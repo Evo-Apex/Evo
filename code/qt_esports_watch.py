@@ -229,6 +229,9 @@ class LayoutSeg(_Themed, QWidget):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoWatchSeg")
         self._group = QButtonGroup(self)
+        #: ⚠ 第 203 轮：web `esports_watch.html:41`/`:141` 那两档 role="group"
+        #: aria-label="同时看几路直播"——壳里这一颗零读屏名
+        self.setAccessibleName("同时看几路直播")
         self._group.setExclusive(True)
         self.buttons = {}
         box = QHBoxLayout(self)
@@ -355,18 +358,39 @@ class SideRow(_Themed, QFrame):
         self.setProperty("live", on)
         return on
 
-    def contextMenuEvent(self, event):
-        """第 132 轮：自选多视角那一档的「右键可移出」（`:653` 那个 `setContextMenuPolicy`
-        + 模板 `:153` 那句提示）。`removable` 没置上的行走 Qt 默认（什么都不弹）。"""
-        if not self.removable:
-            return QFrame.contextMenuEvent(event)
+    def _open_menu(self, pos):
+        """第 132 轮的菜单 + 第 200 轮的键盘触发共用这一份：
+        web `esports_watch.html:2150` 那个 keydown（ContextMenu 键 / Shift+F10）
+        也走 openMenu——壳里以前只有右键（contextMenuEvent）一条路。"""
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
         menu.setWindowTitle(CUSTOM_MENU)   # `:291` aria-label「备选主播操作」那一格
         menu.addAction(CUSTOM_REMOVE, lambda: self.removed.emit(self._one.get("id")))
-        menu.exec(event.globalPos())
+        menu.exec(pos)
+
+    def contextMenuEvent(self, event):
+        """第 132 轮：自选多视角那一档的「右键可移出」（`:653` 那个 `setContextMenuPolicy`
+        + 模板 `:153` 那句提示）。`removable` 没置上的行走 Qt 默认（什么都不弹）。"""
+        if not self.removable:
+            return QFrame.contextMenuEvent(event)
+        self._open_menu(event.globalPos())
         return None
+
+    def keyPressEvent(self, event):
+        """第 200 轮：ContextMenu 键 / Shift+F10 弹同一个菜单（web :2150 那套）。
+        位置照抄网页 openMenu 的 `rect.left + 24, rect.bottom - 4`。"""
+        menu_key = (event.key() == Qt.Key.Key_Menu
+                    or (event.key() == Qt.Key.Key_F10
+                        and bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)))
+        if menu_key and self.removable:
+            from PySide6.QtCore import QPoint  # noqa: PLC0415
+
+            pos = self.mapToGlobal(QPoint(24, max(0, self.geometry().height() - 4)))
+            self._open_menu(pos)
+            event.accept()
+            return
+        QFrame.keyPressEvent(self, event)
 
     def apply_theme(self):
         from qt_theme import colors as _colors
@@ -1071,15 +1095,31 @@ class EsportsWatchPage(_Themed, QWidget):
         self.suggest = None
         self.teams = {}
         teams = data.get("teams") or []
-        #: `:160-163` `.watch-seg`（`{% if team_count %}` 那一支）：全部 N 支 / 有人在播的。
-        #: 主播那一支（`solo`）没有这一排 —— 模板那边就是 `{% else %}` 才画
+        #: ⚠ 第 204 轮：`:161` / `:166` 两颗 `.watch-seg` —— solo 那一颗「全部 N 位 /
+        #: 在播的」（aria 筛选主播），队伍那一颗「全部 N 支 / 有人在播的」（aria 筛选队伍）。
+        #: 第 203 轮给队伍包名字时标成「筛选主播」（注释还指着 solo 分支前的老行号
+        #: `:160-163`）；solo 那颗壳里**整颗没有**。这轮一起修：两颗共用一套接线，
+        #: 字和读屏名按分支给
         self.filter_live = False
-        if not self._solo and teams:
+        solo = self._solo
+        players = data.get("players") or []
+        if (solo and players) or (not solo and teams):
             seg = QHBoxLayout()
             seg.setContentsMargins(0, 0, 0, 0)
             seg.setSpacing(2)
-            self.filter_all = QPushButton(FILTER_ALL + " " + str(len(teams)) + " 支")
-            self.filter_live_button = QPushButton(FILTER_LIVE)
+            #: QHBoxLayout 没有名字，包一层带读屏名的 QWidget（web role="group"）
+            seg_host = QWidget()
+            seg_host.setLayout(seg)
+            if solo:
+                seg_host.setAccessibleName("筛选主播")
+                count, word = len(players), " 位"
+                live_text = "在播的"
+            else:
+                seg_host.setAccessibleName("筛选队伍")
+                count, word = len(teams), " 支"
+                live_text = FILTER_LIVE
+            self.filter_all = QPushButton(FILTER_ALL + " " + str(count) + word)
+            self.filter_live_button = QPushButton(live_text)
             for one in (self.filter_all, self.filter_live_button):
                 one.setObjectName("evoWatchFilter")
                 one.setCheckable(True)
@@ -1090,7 +1130,7 @@ class EsportsWatchPage(_Themed, QWidget):
             self.filter_all.setChecked(True)
             self.filter_all.clicked.connect(lambda: self.set_filter(False))
             self.filter_live_button.clicked.connect(lambda: self.set_filter(True))
-            self.side_box.addLayout(seg)
+            self.side_box.addWidget(seg_host)
         if self._solo or not teams:
             block = TeamBlock(self)
             self.side_box.addWidget(block)

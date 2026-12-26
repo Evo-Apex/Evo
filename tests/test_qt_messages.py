@@ -385,9 +385,46 @@ def px_checks():
     return out
 
 
+def tab_cycle_checks():
+    """第 200 轮：标签方向键循环——web `_notice_center.html:143` 那套
+    （四方向 + Home/End）；壳里五颗 QPushButton 以前零键盘。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtTest import QTest  # noqa: PLC0415
+
+    out = {}
+    page = M.MessagesPage()
+    page.resize(700, 500)
+    page.show()
+    app.processEvents()
+    keys = list(page.tabs)
+    out["五颗标签"] = len(keys) == 5
+    first = page.tabs[keys[0]]
+    first.show()
+    first.setFocus()
+    app.processEvents()
+    on_keys = lambda: [k for k, b in page.tabs.items() if b.property("on")]
+    QTest.keyClick(first, Qt.Key.Key_Right)
+    app.processEvents()
+    out["→ 换下一个（notice）"] = on_keys() == ["notice"]
+    QTest.keyClick(first, Qt.Key.Key_End)
+    app.processEvents()
+    out["End 跳末位"] = on_keys() == [keys[-1]]
+    last = page.tabs[keys[-1]]
+    last.show()
+    last.setFocus()
+    app.processEvents()
+    QTest.keyClick(last, Qt.Key.Key_Right)
+    app.processEvents()
+    out["末位 → 回绕到全部"] = on_keys() == [""]
+    QTest.keyClick(last, Qt.Key.Key_Left)
+    app.processEvents()
+    out["末位 ← 去倒数第二个"] = on_keys() == [keys[-2]]
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("icon_checks", icon_checks),
           ("item_checks", item_checks), ("page_checks", page_checks), ("layout_checks", layout_checks),
-          ("px_checks", px_checks))
+          ("px_checks", px_checks), ("tab_cycle_checks", tab_cycle_checks))
 def main():
     good = total = 0
     for name, func in groups:

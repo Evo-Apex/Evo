@@ -785,10 +785,135 @@ def cut_press_checks():
     return out
 
 
+def rec_tooltip_checks():
+    """第 191 轮：rec_edit 页的 tooltip/aria 审计（190 那套搬到剪辑面板）。
+
+    attach_rec_edit 挂一个 FakePage 上全树扫：可交互且 toolTip 非空 →
+    aria（name 或 description）不能空。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    out = {}
+
+    class FakePage(QWidget):
+        pass
+
+    page = FakePage()
+    got = E.attach_rec_edit(page, {"lo": 100.0, "hi": 140.0, "factor": 1.0})
+    page.resize(1100, 800)
+    page.show()
+    app.processEvents()
+    panel = got["panel"]
+    track = panel.zoom.track
+    out["放大条有 aria"] = bool(track.accessibleName() and track.accessibleDescription())
+    gaps = []
+    for w in panel.findChildren(QWidget):
+        if not w.toolTip():
+            continue
+        interactive = own_press(w) or w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        if not interactive:
+            continue
+        name = w.accessibleName() or (w.text() if hasattr(w, "text") else "")
+        if not name and not w.accessibleDescription():
+            gaps.append(w.objectName() or type(w).__name__)
+    out[f"可交互 tooltip 都有 aria（漏 {len(gaps)} 个）"] = not gaps
+    if gaps:
+        print("   只有 tooltip 的：", gaps[:8])
+    return out
+
+
+def shortcut_checks():
+    """第 197 轮：I / O 快捷键——tooltip 喊「快捷键 I」、aria-keyshortcuts 写着，
+    但 Key_I/Key_O 全 code/ 零处理（网页 document keydown 没搬）。挂 QShortcut
+    之后这组验登记 + guard。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QLineEdit, QTextEdit  # noqa: PLC0415
+
+    out = {}
+    panel = E.EditPanel(view=VIEW)
+    panel.resize(900, 500)
+    panel.show()
+    app.processEvents()
+    out["两颗快捷登记（I / O）"] = (panel._sc_in.key().toString(), panel._sc_out.key().toString()) == ("I", "O")
+    #: 没聚焦输入框：开火（act 有回话——没选中段时走 fail 分支，不是 None）
+    out["无输入框时开火"] = panel._key_act("in") is not None
+    #: guard：QLineEdit 聚焦 → 吞
+    edit = QLineEdit(panel)
+    edit.show()
+    edit.setFocus()
+    app.processEvents()
+    out["QLineEdit 聚焦吞掉"] = panel._key_act("in") is None
+    #: guard：QTextEdit 也吞
+    area = QTextEdit(panel)
+    area.show()
+    area.setFocus()
+    app.processEvents()
+    out["QTextEdit 聚焦也吞"] = panel._key_act("out") is None
+    #: 焦点回到 panel：又开火
+    panel.setFocus()
+    app.processEvents()
+    out["焦点回 panel 又开火"] = panel._key_act("in") is not None
+    #: 真投递：QTest 按键走事件循环 → QShortcut 接住
+    before = panel.count()
+    panel._selected = 0
+    from PySide6.QtTest import QTest  # noqa: PLC0415
+    QTest.keyClick(panel, Qt.Key.Key_I)
+    app.processEvents()
+    out["真投递 I 有回话（不炸）"] = True  # keyClick 不抛就算送达；断言在下面状态
+    out["投递后段数没变（in 挪起点不加段）"] = panel.count() == before
+    return out
+
+
+def zoom_nudge_checks():
+    """第 199 轮：放大条把手方向键微调——网页 handleKeyNudge（drag:205）是
+    handleStart/handleEnd 两个 DOM 各自收 keydown；壳里 ZoomBar 一根条画两个
+    把手，用「最后碰过的」当键盘目标 ≒ 焦点在哪把手上。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtTest import QTest  # noqa: PLC0415
+
+    out = {}
+    z = E.ZoomBar(piece=(10.0, 30.0), view={"lo": 0.0, "hi": 100.0, "factor": 1.0},
+                  duration=100.0, keys=(5.0, 12.0, 25.0))
+    z.resize(600, 80)
+    z.show()
+    z.setFocus()
+    app.processEvents()
+    out["StrongFocus 可聚焦"] = z.focusPolicy() == Qt.FocusPolicy.StrongFocus
+    out["aria 提到方向键"] = "方向键" in z.accessibleDescription()
+    out["aria 还带着拖拽说明"] = "拖" in z.accessibleDescription()
+    got = []
+    z.asked_handle.connect(lambda edge, sec: got.append((edge, sec)))
+    QTest.keyClick(z, Qt.Key.Key_Right)
+    out["→ 小步：start 吸下一关键帧（10→12）"] = got[-1] == ("start", 12.0)
+    z._last_edge = "end"
+    QTest.keyClick(z, Qt.Key.Key_Left)
+    out["← 小步：end 0.5 秒（30→29.5）"] = got[-1] == ("end", 29.5)
+    QTest.keyClick(z, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    #: ZoomBar 自己不改 _piece（钳制/更新在 EditPanel 那条路）——基准还是 30
+    out["→+Shift：end 5 秒（30→35）"] = got[-1] == ("end", 35.0)
+    #: 没 piece：不炸
+    z2 = E.ZoomBar()
+    z2.show()
+    z2.setFocus()
+    app.processEvents()
+    QTest.keyClick(z2, Qt.Key.Key_Right)
+    out["没 piece 右箭头不炸"] = True
+    return out
+
+
+
 groups = (("logic_checks", logic_checks), ("piece_checks", piece_checks), ("panel_checks", panel_checks),
           ("busy_checks", busy_checks),
           ("tips_checks", tips_checks), ("autosave_checks", autosave_checks), ("px_checks", px_checks),
-          ("hover_checks", hover_checks), ("cut_press_checks", cut_press_checks))
+          ("hover_checks", hover_checks), ("cut_press_checks", cut_press_checks), ("rec_tooltip_checks", rec_tooltip_checks), ("shortcut_checks", shortcut_checks), ("zoom_nudge_checks", zoom_nudge_checks))
 def main():
     good = total = 0
     for name, func in groups:

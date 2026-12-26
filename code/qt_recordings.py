@@ -51,6 +51,7 @@ placement / kills / damage（三个区间各是 (下限, 上限)，没填的那�
 
 from __future__ import annotations
 
+import app_settings
 import json
 import logging
 import pathlib
@@ -121,6 +122,11 @@ CARD_MIN_W = 264  # 一张卡的最小宽
 # 卡与卡之间还是 14（Fixed 模式试过，IconMode 只给 2 列、右边一大片空白）
 CARD_W = CARD_MIN_W + CARD_GAP
 CARD_H = 258
+#: ⚠ 第 203 轮：紧凑视图（`style_recordings.css:109-135` `.rec-list.rec-compact` 那一档）——
+#: 高密度单行：缩略图 96×54、圆角 0、行高 54 + 上下 padding 6×2
+REC_COMPACT_H = 66
+REC_COMPACT_THUMB_W = 96
+REC_COMPACT_THUMB_H = 54
 TAG_H = 20  # 左上角那颗标签（黑屏 / 未完成 / 只有高光）
 RANGE_LABELS = {"placement": "名次", "kills": "击杀", "damage": "伤害"}  # 三组区间框前面那个小标签
 # 名次那组前后各夹一个词（网页 `bounds("placement", …, before="第", after="名")`：「第 [不限] – [不限] 名」）
@@ -1202,6 +1208,9 @@ class RecordCardDelegate(QStyledItemDelegate):
         self._checks = {}  # 行号 → 勾选框那一块（同上）
         self._picked = set()  # 勾中的 group：存 group 不存行号，重扫一遍之后还是那几局
         self._bulk = False  # 批量模式：勾选框只在批量模式画（网页 .rec-check 是 hidden 的）
+        #: ⚠ 第 203 轮：紧凑视图（网页 `.rec-compact` class 的壳里等价物）——
+        #: paint / sizeHint / 三个热区都分这两档
+        self.compact = False
 
     def bulk(self, on):
         """进出批量删除模式（网页 `setMode(on)`：勾选框显出来，"批量删除"按钮变"取消"）。"""
@@ -1231,7 +1240,10 @@ class RecordCardDelegate(QStyledItemDelegate):
         return want
 
     def check_rect(self, box):
-        """左上角那个勾选框（.rec-check）：20×20，缩略图左上角往里 10 像素。"""
+        """左上角那个勾选框（.rec-check）：20×20，缩略图左上角往里 10 像素。
+        紧凑档（第 203 轮）挪到左边竖居中（`style_recordings.css:134`）。"""
+        if self.compact:
+            return QRectF(box.left() + 10, box.center().y() - 10, 20, 20)
         return QRectF(box.left() + 10, box.top() + 10, 20, 20)
 
     def set_theme(self, theme):
@@ -1318,16 +1330,24 @@ class RecordCardDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     def sizeHint(self, option, index):
+        if self.compact:
+            #: ListMode 行高按这个走（宽由 gridSize 那边给）
+            return QSize(400, REC_COMPACT_H)
         return QSize(CARD_W, CARD_H)
 
     # ---------- 三个热区（第 13 轮收点击用） ----------
     def star_rect(self, box):
-        """收藏星那一块（缩略图右上角、"…"左边）：22×22 的热区，里面画 STAR_PX 那么大。"""
+        """收藏星那一块（缩略图右上角、"…"左边）：22×22 的热区，里面画 STAR_PX 那么大。
+        紧凑档（第 203 轮）：右侧竖居中 34×34（`.rec-favorite .fav-star` 那一档）。"""
+        if self.compact:
+            return QRectF(box.right() - 74, box.center().y() - 17, 34, 34)
         top = box.top() + 8
         return QRectF(box.right() - 32 - 26, top, 22, 22)
 
     def more_rect(self, box):
-        """「…」那一块（最右上）。"""
+        """「…」那一块（最右上）。紧凑档右侧竖居中 34×34。"""
+        if self.compact:
+            return QRectF(box.right() - 34, box.center().y() - 17, 34, 34)
         top = box.top() + 8
         return QRectF(box.right() - 32, top, 26, 22)
 
@@ -1341,6 +1361,10 @@ class RecordCardDelegate(QStyledItemDelegate):
         box = option.rect.toRectF().adjusted(CARD_GAP / 2, CARD_GAP / 2, -CARD_GAP / 2, -CARD_GAP / 2)
         selected = bool(option.state & QStyle.State_Selected)
         painter.save()
+        if self.compact:
+            self._paint_compact(painter, option, index, row, palette, box, selected)
+            painter.restore()
+            return
         # ---------- 卡片底 ----------
         painter.setPen(QPen(QColor(palette["p3"] if selected else palette["border"]), 1))
         painter.setBrush(QColor(palette["card"]))
@@ -1460,6 +1484,118 @@ class RecordCardDelegate(QStyledItemDelegate):
             painter.setPen(QPen(QColor(palette["muted"]), 1))
             painter.drawText(QRectF(left, box.bottom() - 30, right - left, 18), _RIGHT, size_text)
         painter.restore()
+
+    def _paint_compact(self, painter, option, index, row, palette, box, selected):
+        """紧凑档（第 203 轮）：高密度单行——`style_recordings.css:109-135` 那套。
+
+        横排：缩略图 96×54 竖居中 → 标题列（标题 14 bold + 副题 12 muted，各带省略号）
+        → 战绩列（stats + 时钟，一行）→ 右侧星和"…"（34×34 竖居中）。
+        圆角 0（`:111` `border-radius: 0`）。"""
+        # ---------- 行底 ----------
+        painter.setPen(QPen(QColor(palette["p3"] if selected else palette["border"]), 1))
+        painter.setBrush(QColor(palette["card"]))
+        painter.drawRect(box)
+        cy = box.center().y()
+        # ---------- 缩略图（96×54 竖居中，cover 裁切跟卡片档同款） ----------
+        pad_left = 8 + (38 if self._bulk else 0)   # `:134` selecting 那一档 padding-left 38
+        thumb = QRectF(box.left() + pad_left, cy - REC_COMPACT_THUMB_H / 2,
+                       REC_COMPACT_THUMB_W, REC_COMPACT_THUMB_H)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(palette["inset"]))
+        painter.drawRect(thumb)
+        shot = self.thumb(row)
+        if not shot.isNull() and shot.width() > 0:
+            scale = max(thumb.width() / shot.width(), thumb.height() / shot.height())
+            wide, tall = shot.width() * scale, shot.height() * scale
+            painter.setClipRect(thumb)
+            painter.drawPixmap(thumb.left() + (thumb.width() - wide) / 2,
+                               thumb.top() + (thumb.height() - tall) / 2, wide, tall, shot)
+            painter.setClipping(False)
+        # ---------- 标签（`:114` right 4 bottom 4 那颗小的） ----------
+        tag = next((name for flag, name in ((row.get("black"), "黑屏"), (row.get("unfinished"), "未完成"),
+                                            (row.get("only_clips"), "只有高光")) if flag), "")
+        if tag:
+            painter.setFont(qt_theme.number_font(10))
+            width = painter.fontMetrics().horizontalAdvance(tag) + 10
+            chip = QRectF(thumb.right() - width - 4, thumb.bottom() - 18, width, 14)
+            painter.setBrush(QColor(palette["warn_pill_bg"]))
+            painter.setPen(QPen(QColor(palette["warn_pill_border"]), 1))
+            painter.drawRect(chip)
+            painter.setPen(QPen(QColor(palette["warn_text"]), 1))
+            painter.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), tag)
+        # ---------- 批量勾选框（竖居中，`:134`） ----------
+        if self._bulk:
+            cr = self.check_rect(box)
+            on = str(row.get("group")) in self._picked
+            painter.setPen(QPen(QColor(palette["accent"] if on else palette["muted"]), 1))
+            painter.setBrush(QColor(palette["accent"] if on else "rgba(13, 15, 19, 200)"))
+            painter.drawRoundedRect(cr, 4, 4)
+            if on:
+                painter.setPen(QPen(QColor(palette["bg"]), 2))
+                painter.drawLine(int(cr.center().x() - 4), int(cr.center().y()),
+                                 int(cr.center().x() - 1), int(cr.center().y() + 3))
+                painter.drawLine(int(cr.center().x() - 1), int(cr.center().y() + 3),
+                                 int(cr.center().x() + 5), int(cr.center().y() - 4))
+            self._checks[index.row()] = cr
+        # ---------- 右侧星和"…"（34×34 竖居中） ----------
+        for rect, on, star in ((self.star_rect(box), bool(row.get("favorite")), True),
+                               (self.more_rect(box), False, False)):
+            if star:
+                icon = qt_theme.star_pixmap(palette["warn_text"] if on else palette["muted"], filled=on)
+                if not icon.isNull():
+                    painter.drawPixmap(int(rect.x()), int(rect.y()),
+                                       int(rect.width()), int(rect.height()), icon)
+            else:
+                painter.setPen(QPen(QColor(palette["muted"]), 2))
+                for i in range(3):
+                    painter.drawPoint(int(rect.x() + 10 + i * 5), int(rect.center().y()))
+            self._stars[index.row()] = rect
+        # ---------- 中间两列 ----------
+        body_left = thumb.right() + 12                      # `:111` gap 12
+        actions_w = 74 + 12                                  # 星 + "…" + gap
+        body_right = box.right() - actions_w
+        #: `:120-122` 两列 grid：标题列 minmax(160px, 1.15fr)、战绩列 minmax(240px, 1.5fr)
+        body_w = max(0, body_right - body_left)
+        title_w = int(body_w * 1.15 / 2.65)
+        stats_x = body_left + title_w + 16
+        title = str(row.get("title") or "录像")
+        top = cy - 20
+        # 标题：legend 图标 + 14 bold + 省略号
+        painter.setFont(self._bold(option))
+        painter.setPen(QPen(QColor(palette["text"]), 1))
+        legend_x = body_left
+        text_left = body_left + LEGEND_ICON_PX + 6
+        legend = qt_theme.legend_pixmap(title, palette["text"], LEGEND_ICON_PX)
+        if legend is not None and not legend.isNull():
+            painter.drawPixmap(int(legend_x), int(top + (20 - LEGEND_ICON_PX) / 2),
+                               LEGEND_ICON_PX, LEGEND_ICON_PX, legend)
+        fm = painter.fontMetrics()
+        painter.drawText(QRectF(text_left, top, max(40, title_w - LEGEND_ICON_PX - 6), 20), _LEFT,
+                         fm.elidedText(title, Qt.TextElideMode.ElideRight,
+                                       max(40, title_w - LEGEND_ICON_PX - 6)))
+        # 副题：subtitle · size（12 muted 省略号）
+        sub = " · ".join(part for part in (str(row.get("subtitle") or ""),
+                                           str(row.get("group_size_text") or row.get("size_text") or ""))
+                         if part)
+        if sub:
+            painter.setFont(option.font)
+            painter.setPen(QPen(QColor(palette["muted"]), 1))
+            painter.drawText(QRectF(body_left, top + 22, max(40, title_w), 18), _LEFT,
+                             painter.fontMetrics().elidedText(sub, Qt.TextElideMode.ElideRight,
+                                                              max(40, title_w)))
+        # 战绩列：stats + 时钟（`:123` grid-column 2 竖居中一行；`:249` compact-clock 就露这颗）
+        clock = str(row.get("clock") or "")
+        stats = stats_text(row) + (f" · {clock}" if clock else "")
+        clips = row.get("clips") or []
+        painter.setFont(option.font)
+        painter.setPen(QPen(QColor(palette["info_text"] if clips else palette["muted"]), 1))
+        stats_w = max(40, body_right - stats_x)
+        painter.drawText(QRectF(stats_x, cy - 9, stats_w, 18), _LEFT,
+                         painter.fontMetrics().elidedText(stats, Qt.TextElideMode.ElideRight, stats_w))
+        # 鼠标提示（跟卡片档同一句）
+        widget = option.widget
+        if widget is not None:
+            widget.setToolTip(card_tip(row))
 
     def _bold(self, option):
         bold = QFont(option.font)  # QFont(font, px, weight) 那个重载没有：copy 一份再设
@@ -1924,7 +2060,33 @@ class RecordingsPage(_Themed, QWidget):
         self.bulk_bar = bar
         self.bulk_bar.setVisible(False)
         card_box.addWidget(self.bulk_bar)
+        #: ⚠ 第 203 轮：卡片 / 列表视图切换（`recordings.html:55` `rec-view-switch`——
+        #: web 是 `bar.hidden = false` 无条件露、localStorage "evo-rec-view" 持久；
+        #: 壳里走 app_settings "rec_view"）。两颗复用 evoRecQuick 那档（:checked 有 QSS）
+        view_bar = QWidget()
+        view_box = QHBoxLayout(view_bar)
+        view_box.setContentsMargins(0, 0, 0, 6)
+        view_box.setSpacing(2)
+        self.view_card_btn = QPushButton("卡片")
+        self.view_list_btn = QPushButton("列表")
+        for btn in (self.view_card_btn, self.view_list_btn):
+            btn.setObjectName("evoRecQuick")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            view_box.addWidget(btn)
+        view_box.addStretch(1)
+        self.view_card_btn.clicked.connect(lambda _c=False: self.set_view("card"))
+        self.view_list_btn.clicked.connect(lambda _c=False: self.set_view("compact"))
+        #: ⚠ 第 204 轮：`recordings.html:55` 那个 role="group" aria-label="录像视图"
+        self.view_bar.setAccessibleName("录像视图")
+        self.view_bar = view_bar
+        card_box.addWidget(view_bar)
         card_box.addWidget(self.grid)
+        #: ⚠ 第 203 轮：存的视图开机恢复（web 那边是 localStorage "evo-rec-view"）
+        self._view = "card"
+        self._view_sync()
+        if (app_settings.get("rec_view") or "card") == "compact":
+            self.set_view("compact")
         self.empty = QLabel("")
         self.empty.setObjectName("evoRecEmpty")
         self.empty.setProperty("muted", True)
@@ -2233,6 +2395,31 @@ class RecordingsPage(_Themed, QWidget):
         self._note("已收藏这一局" if (ok and on) else ("已取消收藏" if ok else "找不到这局录像（可能已经删掉了）"))
 
     # ---------- 批量删除 ----------
+    def set_view(self, mode):
+        """卡片 / 列表两档（第 203 轮，`recordings.html:377-395` 那段的壳里版）：
+        列表 = ListMode 单列 + 委托紧凑档（96×54 缩略图、行高 66）+ app_settings 持久。"""
+        compact = mode == "compact"
+        self._view = "compact" if compact else "card"
+        self._delegate.compact = compact
+        self.grid.setViewMode(QListView.ViewMode.ListMode if compact
+                              else QListView.ViewMode.IconMode)
+        self.grid.setWrapping(not compact)
+        #: ListMode 那档宽交给一个超大 gridSize + 关折行 + 横向滚动条 AlwaysOff——
+        #: 一行占满、往下摞（web `.rec-compact .rec-grid` 的 flex column 一个意思）
+        self.grid.setGridSize(QSize(100000, REC_COMPACT_H) if compact else QSize(CARD_W, CARD_H))
+        self._view_sync()
+        self.grid.updateGeometries()
+        app_settings.set_value("rec_view", self._view)
+        return self._view
+
+    def _view_sync(self):
+        compact = self._view == "compact"
+        for btn, on in ((self.view_card_btn, not compact), (self.view_list_btn, compact)):
+            btn.setChecked(on)
+            btn.setProperty("on", on)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
     def set_bulk(self, on):
         """进出批量删除模式（网页 `setMode(on)`，脚本 `:371-378`）。
 

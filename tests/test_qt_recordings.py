@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QLabel, QMessageBox, QStyleOptionViewItem,  # noqa: E501
+from PySide6.QtWidgets import (QApplication, QLabel, QMessageBox, QListView, QStyleOptionViewItem,  # noqa: E501
                               QWidget)
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402  PLC0415  第 96 轮装上 Addons 才有
 
@@ -1547,6 +1547,54 @@ def px_checks(conn, checks):
     return None
 
 
+def view_checks(page, checks):
+    """第 203 轮：卡片 / 列表视图切换——`recordings.html:55` `rec-view-switch` 的壳里版
+    （web 是 localStorage "evo-rec-view"，壳里走 app_settings "rec_view"）。"""
+    import app_settings  # noqa: PLC0415
+
+    app = QApplication.instance()
+
+    app_settings.remove("rec_view")   # 上一组可能存过
+    page.set_view("card")
+    checks["默认卡片档"] = (page._view == "card" and not page._delegate.compact
+                          and page.view_card_btn.isChecked() and not page.view_list_btn.isChecked())
+    checks["两颗按钮 evoRecQuick + checkable"] = (
+        page.view_card_btn.objectName() == "evoRecQuick"
+        and page.view_list_btn.objectName() == "evoRecQuick"
+        and page.view_card_btn.isCheckable() and page.view_list_btn.isCheckable())
+    page.view_list_btn.click()
+    app.processEvents()
+    checks["点列表：delegate 紧凑 + ListMode + 行高 66"] = (
+        page._delegate.compact
+        and page.grid.viewMode() == QListView.ViewMode.ListMode
+        and page.grid.gridSize().height() == qt_recordings.REC_COMPACT_H)
+    checks["关折行"] = not page.grid.isWrapping()
+    checks["持久到 app_settings"] = app_settings.get("rec_view") == "compact"
+    #: ⚠ 热区分档：紧凑档星和"…"挪到右侧竖居中 34×34
+    box = QRectF(0, 0, 900, qt_recordings.REC_COMPACT_H)
+    star = page._delegate.star_rect(box)
+    more = page._delegate.more_rect(box)
+    checks["紧凑档热区右侧竖居中 34×34"] = (
+        star.height() == 34 and more.height() == 34
+        and star.right() < more.left() and more.right() <= box.right())
+    page.set_view("card")
+    app.processEvents()
+    checks["回卡片档"] = (not page._delegate.compact
+                        and page.grid.viewMode() == QListView.ViewMode.IconMode
+                        and page.view_card_btn.isChecked())
+    checks["持久跟着回"] = app_settings.get("rec_view") == "card"
+    #: 开机恢复：存着 compact 再建一页
+    page.set_view("compact")
+    again = qt_recordings.RecordingsPage(page._conn, parent=None)
+    again.resize(1000, 700)
+    again.show()
+    app.processEvents()
+    checks["重开恢复 compact"] = again._view == "compact" and again._delegate.compact
+    again.deleteLater()
+    page.set_view("card")
+    app_settings.remove("rec_view")
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     checks = {}
@@ -1583,6 +1631,7 @@ def main():
     empty_checks(checks)
     window_checks(checks)
     bulk_esc_checks(page, checks)
+    view_checks(page, checks)
 
     ok = report(checks)
     app.processEvents()

@@ -549,8 +549,8 @@ __all__ = [
 # → 不是 traceback 而是 `0xC0000005` 段错误（第 28 类坑），整个进程 exit 3221226505，
 # 输出只剩 `Error calling Python override of QFrame::paintEvent()` 那一行。
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QLabel, QMessageBox, QWidget)
+from PySide6.QtGui import QColor, QPainter, QPen, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QLabel, QLineEdit, QMessageBox, QTextEdit, QWidget)
 
 import qt_clips as CL  # 提示 / 无障碍文案照抄模板那一份（第 65 轮，规矩写在 `qt_clips.py` 第二节）
 from qt_overview import _Themed
@@ -1042,6 +1042,12 @@ class ZoomBar(_Themed, QFrame):
         self._duration = float(duration or 0)
         self._keys = list(keys)
         self._drag = None
+        #: ⚠ 第 199 轮：方向键微调上一个碰过的把手（默认 start）。
+        #: web 的 handleKeyNudge（`_recordings_watch_edit_drag.html:205`）是
+        #: handleStart/handleEnd 两个 DOM 各自收 keydown；壳里一根条画两个把手，
+        #: 用「最后碰过的那个」当键盘目标 ≒ 焦点在哪把手上
+        self._last_edge = None
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box = QVBoxLayout(self)
         box.setContentsMargins(10, 8, 10, 8)
         box.setSpacing(6)
@@ -1094,7 +1100,7 @@ class ZoomBar(_Themed, QFrame):
         # ⚠ 第 65 轮：放大条这一整块把模板四片脚本里说它的注释挂满 ——
         # `drag.html:101` 怎么拖、`:171` 点空白跳到哪儿、`:177` 把手键盘微调、
         # `:34` `:36` 那两个 title + aria-label、`:46` 那两个把手的 title、`render.html:15` 它是什么。
-        self.setAccessibleDescription(CL.DRAG_NOTE_ZOOM + "；" + CL.RENDER_NOTE_ZOOM_ELS
+        self.setAccessibleDescription("放大条：拖动把手改起点终点；左/右方向键微调上一个碰过的把手，加 Shift 一次 5 秒；" + CL.DRAG_NOTE_ZOOM + "；" + CL.RENDER_NOTE_ZOOM_ELS
                                       + "；" + CL.RENDER_NOTE_DRAG)
         self.out.setToolTip(CL.EDIT_ZOOM_STEP[0][2])          # `:34` title="缩小视野（显示更长时间）"
         self.out.setAccessibleName(CL.EDIT_ZOOM_STEP[0][3])   # `:34` aria-label="缩小微调条视野"
@@ -1103,6 +1109,9 @@ class ZoomBar(_Themed, QFrame):
         self.play.setToolTip(CL.EDIT_ZOOM_PLAY)               # `:37` 试看这段
         self.play.setAccessibleName(CL.EDIT_ZOOM_PLAY)
         self.track.setToolTip(CL.DRAG_NOTE_JUMP)              # `:171`
+        #: ⚠ 第 191 轮：tooltip 是鼠标专属——读屏不念。同一句话进 aria
+        self.track.setAccessibleName("放大条")
+        self.track.setAccessibleDescription(CL.DRAG_NOTE_JUMP)
         # `:46` 按住拖动可平移整段 + `:47` `:51` 两个把手的 title/aria-label + `:177` 键盘微调
         self.track.setAccessibleDescription(
             CL.EDIT_BODY_TITLE + "；" + CL.EDIT_HANDLE_TITLE["start"] + "；" + CL.EDIT_HANDLE_TITLE["end"]
@@ -1194,6 +1203,29 @@ class ZoomBar(_Themed, QFrame):
         self.evs.set_theme(colors)         # 第 154 轮：事件点跟轨道同一颗 accent
         return self
 
+    def keyPressEvent(self, event):
+        """方向键微调把手：左/右挪上一个碰过的（默认 start），Shift 一次 5 秒。
+        起点吸关键帧、终点不吸——钳制在 `EditPanel._on_handle` 那条路里做，
+        语义照搬网页 `handleKeyNudge`（`drag.html:205`）。"""
+        if event.key() not in (Qt.Key.Key_Left, Qt.Key.Key_Right) or not self._piece:
+            QWidget.keyPressEvent(self, event)
+            return
+        piece = list(self._piece)
+        edge = self._last_edge if self._last_edge in ("start", "end") else "start"
+        big = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        step = -1 if event.key() == Qt.Key.Key_Left else 1
+        if edge == "start":
+            #: 网页小步 = stepKey（下一个关键帧），大步 = snapNearest(±5s)；
+            #: max_val 给松的（piece[1]），真钳制 _on_handle 用 self._min 再做一遍
+            if big:
+                target = snap_nearest(self._keys, piece[0] + step * 5.0, piece[1])
+            else:
+                target = step_key(self._keys, piece[0], step, piece[1])
+        else:
+            target = piece[1] + step * (5.0 if big else 0.5)
+        self.asked_handle.emit(edge, round3(target))
+        event.accept()
+
     def handle_at(self, x):
         """按下的 x 离哪个把手近：start / end（模板 152 行往后那两个把手那一套）。"""
         if not self._piece:
@@ -1205,6 +1237,7 @@ class ZoomBar(_Themed, QFrame):
         pos = self.seconds_at(event.position().x())
         if self._drag is None:
             self._drag = self.handle_at(event.position().x())
+            self._last_edge = self._drag
             self.asked_handle.emit(self._drag, pos)
         else:
             self.asked_handle.emit(self._drag, pos)
@@ -1379,6 +1412,14 @@ class EditPanel(_Themed, QFrame):
             widget.mousePressEvent = lambda event, which=act: self.act(which)
             tools.addWidget(widget, 0)
             self.tools[act] = widget
+        #: ⚠ 第 197 轮：tooltip 喊「快捷键 I」/「快捷键 O」、aria-keyshortcuts 也写着——
+        #: 但 `Key_I`/`Key_O` 全 code/ 零处理！网页那边 preview.html 是 document 级
+        #: keydown（全局），壳里只接了按钮那条路。QShortcut 缺省 WindowShortcut：
+        #: 窗口有焦点就活 ≒ document 级；guard 挡住输入框里打字（网页查 e.target）
+        self._sc_in = QShortcut(QKeySequence(Qt.Key.Key_I), self)
+        self._sc_in.activated.connect(lambda: self._key_act("in"))
+        self._sc_out = QShortcut(QKeySequence(Qt.Key.Key_O), self)
+        self._sc_out.activated.connect(lambda: self._key_act("out"))
         # `:63` 那个 `confirm("清空挑好的 N 段吗？")`：只在点的时候问（`act()` 是键盘和测试那条路）
         self.tools["clear"].mousePressEvent = lambda event: self.clear(ask=len(self._pieces) > 1)
         tools.addStretch(1)
@@ -1499,6 +1540,15 @@ class EditPanel(_Themed, QFrame):
         self.add_btn.setProperty("disabled", not self.can_add())
         self.suggest_btn.setProperty("disabled", not self.can_add())
         return len(self._pieces)
+
+    def _key_act(self, what):
+        """I / O 快捷键那条路（第 197 轮）：输入框聚焦时不开火——网页那边查
+        `e.target.tagName`，壳里等价物是 focusWidget 是不是 QLineEdit/QTextEdit。
+        """
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return None
+        return self.act(what)
 
     # ---- 动作 ----
     def act(self, what):

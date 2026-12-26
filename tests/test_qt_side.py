@@ -644,14 +644,70 @@ def side_focus_checks():
     out["认不出的键不炸"] = True
     return out
 
+def side_aria_checks():
+    """第 194 轮：侧边栏 aria 审计（190-193 tooltip 面第四铲）。
+
+    活体审计结论：side 页**本来就干净**——PromoCard 的 aria 在 set_card
+    里喂数据时接上（模板 _promo.html 那个 aria-label 原文照搬），裸栏
+    探针没喂数据才显示没名字。evoSideDemo 是带 tooltip 的 label（不聚焦，
+    读屏不念，白名单族）。这组把它锁住防回归。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    import qt_app  # noqa: PLC0415  （⑦ 那族也是函数里 import）
+    out = {}
+    bar = qt_app.SideBar()
+    bar.resize(220, 900)
+    bar.show()
+    app.processEvents()
+    promo = None
+    for w in bar.findChildren(QWidget):
+        if w.objectName() == "evoSidePromo":
+            promo = w
+            break
+    out["赞助卡在树上"] = promo is not None
+    if promo is not None:
+        promo.set_card({"id": "x", "tag": "赞助", "sponsor": "某某网",
+                        "link": "https://x.cn/a", "domain": "evotracker.cn"})
+        out["喂数据后 aria 带域名（模板 aria-label 照搬）"] = "evotracker.cn" in promo.accessibleName()
+        promo.set_card(None)
+    gaps = []
+    for w in bar.findChildren(QWidget):
+        interactive = own_press(w) or w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        if not interactive:
+            continue
+        try:
+            text = w.text() if callable(getattr(w, "text", None)) else ""
+        except Exception:  # noqa: BLE001  SideBar 上有非可调用 text 属性
+            text = ""
+        if not w.accessibleName() and not text:
+            gaps.append(w.objectName() or type(w).__name__)
+    out[f"可交互的全有名字（漏 {len(gaps)} 个）"] = not gaps
+    if gaps:
+        print("   裸的：", gaps[:6])
+    bar.deleteLater()
+    return out
+
 def main():
     """单独跑和 `run_all --one` 都走这里。
 
     ⚠ `run_all.run_one()` 是 `0 if ok else 1`，而这里返回的 `0` 读起来像「没有」——
     所以尾巴上 `sys.exit(0 if good == total else 1)`（第 114 轮踩过：全过 ✅、退出码 1）。"""
+
+
+
     groups = (("① Evo 占用", usage_checks), ("② 素材池", pool_checks), ("③ 头像", avatar_checks),
-              ("④ 控件", widget_checks), ("⑤ 账户块和菜单", acct_checks), ("⑥ 那一列", side_blocks),
-              ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks), ("⑨ 头像圆像素", avatar_px_checks), ("⑩ 自动收起三态", side_hover_checks), ("⑪ focus 和 select", side_focus_checks))
+                  ("④ 控件", widget_checks), ("⑤ 账户块和菜单", acct_checks), ("⑥ 那一列", side_blocks),
+                  ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks), ("⑨ 头像圆像素", avatar_px_checks), ("⑩ 自动收起三态", side_hover_checks), ("⑪ focus 和 select", side_focus_checks),
+                  ("⑫ 侧边栏 aria 审计", side_aria_checks))
     good = total = 0
     for name, func in groups:
         print(f"\n[{name}]")

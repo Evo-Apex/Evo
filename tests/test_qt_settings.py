@@ -1348,11 +1348,58 @@ def nav_pill_checks():
     return out
 
 
+def switch_aria_checks():
+    """第 193 轮：设置页 tooltip/aria 审计第三铲（190 stats、191 rec_edit 之后）。
+
+    SwitchBox 的 set_label 以前零调用方——所有开关 aria 全空，读屏走到开关
+    只念得出「回车或空格切换」那句 tooltip。修法是 set_row 里喂行标签。
+    审计规则收编 placeholderText：evoSearch 有「粘贴你的 CDK」，读屏念
+    placeholder，不算缺口。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    out = {}
+    d = S.collect(shown={"video": True})
+    page = S.SettingsPage(data=d, defer=True)
+    page.resize(1300, 900)
+    page.show()
+    app.processEvents()
+    switches = page.findChildren(S.SwitchBox)
+    labeled = [w for w in switches if w.accessibleName()]
+    out[f"开关都有名字（{len(labeled)}/{len(switches)}）"] = bool(switches) and len(labeled) == len(switches)
+    out["开关名字非「回车或空格切换」"] = all(
+        w.accessibleName() != "回车或空格切换" for w in switches)
+    gaps = []
+    for w in page.findChildren(QWidget):
+        if not w.toolTip():
+            continue
+        interactive = own_press(w) or w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        if not interactive:
+            continue
+        name = w.accessibleName() or (w.text() if hasattr(w, "text") else "")
+        ph = w.placeholderText() if hasattr(w, "placeholderText") else ""
+        if not name and not ph:
+            gaps.append(w.objectName() or type(w).__name__)
+    out[f"可交互 tooltip 都有 aria/文字/占位（漏 {len(gaps)} 个）"] = not gaps
+    if gaps:
+        print("   只有 tooltip 的：", gaps[:8])
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
           ("widget_checks", widget_checks), ("page_checks", page_checks),
           ("about_checks", about_checks), ("about_card_checks", about_card_checks), ("side_checks", side_checks),
           ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks), ("px_checks", px_checks),
-          ("page_px_checks", page_px_checks), ("switch_key_checks", switch_key_checks), ("nav_pill_checks", nav_pill_checks))
+          ("page_px_checks", page_px_checks), ("switch_key_checks", switch_key_checks), ("nav_pill_checks", nav_pill_checks),
+          ("switch_aria_checks", switch_aria_checks))
 def main():
     good = total = 0
     for name, func in groups:

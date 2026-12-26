@@ -556,6 +556,29 @@ class MessagesPage(_Themed, QScrollArea):
             button.clicked.connect(lambda _c=False, k=key: self.set_kind(k))
             tabs.addWidget(button)
             self.tabs[key] = button
+        #: ⚠ 第 200 轮：标签之间方向键循环——web `_notice_center.html:143` 那套
+        #: （四方向 + Home/End）；壳里五颗 QPushButton 零键盘。select(tabs[j], true)
+        #: 的壳里等价物：set_kind 换内容 + setFocus 挪焦点
+        order = list(self.tabs)
+        n_tabs = len(order)
+        for i, button in enumerate(self.tabs.values()):
+            def _tab_keys(evt, i=i):
+                if evt.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+                    j = (i - 1) % n_tabs
+                elif evt.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+                    j = (i + 1) % n_tabs
+                elif evt.key() == Qt.Key.Key_Home:
+                    j = 0
+                elif evt.key() == Qt.Key.Key_End:
+                    j = n_tabs - 1
+                else:
+                    QPushButton.keyPressEvent(button, evt)
+                    return
+                evt.accept()
+                nxt = order[j]
+                self.set_kind(nxt or None)
+                self.tabs[nxt].setFocus()
+            button.keyPressEvent = _tab_keys
         tabs.addStretch(1)
         box.addLayout(tabs)
         self.list_card = QFrame(host)

@@ -1029,6 +1029,45 @@ def cursor_checks(page, checks):
     return checks
 
 
+def tooltip_aria_checks(page, checks):
+    """第 190 轮：tooltip 面——可交互的控件不能只有 tooltip 没 aria。
+
+    读屏不念 tooltip（鼠标专属）。审计规则：可交互（自接 mousePress 或
+    StrongFocus）且 toolTip 非空 → accessibleName 或 text 兜底不能空。
+    白名单：evoCurvePlot（name 走 objectName 兜底那条已单独钉过）、
+    纯 label 的提示类 tooltip（evoNum 那种，读屏不聚焦它们）。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    avatars = [c for c in page.findChildren(QWidget) if c.objectName() == "evoLegendAvatar"]
+    checks["头像有 aria（名字进 aria）"] = bool(avatars) and all(
+        c.accessibleName() for c in avatars)
+    bad = []
+    for w in page.findChildren(QWidget):
+        if not w.toolTip():
+            continue
+        interactive = own_press(w) or w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        if not interactive:
+            continue
+        if w.objectName() == "evoCurvePlot":
+            continue
+        name = w.accessibleName() or (w.text() if hasattr(w, "text") else "")
+        if not name:
+            bad.append(w.objectName() or type(w).__name__)
+    checks[f"可交互的 tooltip 都有 aria 或文字（漏 {len(bad)} 个）"] = not bad
+    if bad:
+        print("   只有 tooltip 的：", bad[:8])
+    return checks
+
+
 def main():
     checks = {}
     db = _TEMP / "qt-stats-main.db"
@@ -1051,6 +1090,7 @@ def main():
     bg_checks(page, checks)
     aria_checks(page, checks)
     cursor_checks(page, checks)
+    tooltip_aria_checks(page, checks)
     px_checks(conn, checks)
     root = qt_stats.StatsRoot(conn, parent=None)
     root.resize(1180, 900)

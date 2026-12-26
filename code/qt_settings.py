@@ -1346,6 +1346,9 @@ class SettingRow(_Themed, QWidget):
             switch = SwitchBox(self)
             switch.set_on(bool(value))
             switch.toggled.connect(lambda on, key=self.key: self.toggled.emit(key, on))
+            #: ⚠ 第 193 轮：SwitchBox 的 set_label 写好了却零调用方——死接线。
+            #: 行标签（「这一格开关管什么」）就攥在手里，喂进去读屏才念得出
+            switch.set_label(label)
             self._slot.addWidget(switch)
             self.widget = switch
         elif kind in ("select", "choice"):
@@ -3351,6 +3354,8 @@ class SettingsPage(_Themed, QWidget):
         self.nav_order = list(self.nav_items)
         self.nav_box = nav_box
         self.nav_inner = inner
+        #: ⚠ 第 203 轮：web `settings.html:19` 那个 `<nav aria-label="设置分类">`
+        self.nav_inner.setAccessibleName("设置分类")
         #: 第 128 轮：每行几颗的清单（`[]` = 宽档一列）+ 行容器（`_relayout_nav` 用）
         self.nav_rows = []
         self._nav_boxes = []
