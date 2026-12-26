@@ -1169,8 +1169,8 @@ def tips_checks(out):
     app.processEvents()
     #: 日期框要放得下 `2026-11-24`（112 → 100 → 118 → 132，抓图三次才够）
     out["日期框 132 = :92"] = page.date_from.width() == 132 and page.date_to.width() == 132
-    out["六个区间框 52"] = all(spin.width() == 52
-                          for pair in page.ranges.values() for spin in pair)
+    out["六个区间框 72（网页 `.rec-bounds input` 72，52 那档「不限」只剩一个点）"] = all(
+        spin.width() == 72 for pair in page.ranges.values() for spin in pair)
     #: ⚠ 第 120 轮：`:143` 那个 `<span class="label">` 里就一个「到」字
     #: （第 118 轮写成「到今天」，模板全文 `grep 到今天` 是 0 命中 —— 壳里编的，第 56 类）
     out["「到」不是「到今天」= :143"] = any(
@@ -1204,9 +1204,26 @@ def tips_checks(out):
          {"group": "c", "match_account": None}])] == ["b", "c"]
     # 那条横幅跟着 `meta` 走（tips 这个库里三张都带着账号，所以先藏着）
     out["没有未归属时那条藏着"] = not page.unowned_bar.isVisible()
+    #: ⚠ 第 511 轮：网页那个条件是 `unowned_count and accounts|length >= 2`（`recordings.html:73`）
+    #: —— 认领下拉得有意义。壳里原来只看 count：真库 9 局未归属、账号表 0 行，横幅照出、
+    #: 下拉是空 QComboBox、认领那颗还亮着。这一段要两个**有对局挂着**的账号
+    #: （`list_accounts` 只数业务表引用到的号，光插 game_accounts 行不算）
+    for aid, name in ((1, "沐星"), (2, "沐星B")):
+        page._conn.execute("INSERT OR IGNORE INTO game_accounts (account_id, confirmed, created_at) VALUES (?, 1, ?)",
+                           (aid, "2026-11-01"))
+        page._conn.execute("INSERT OR IGNORE INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, 1)",
+                           (name, aid))
+    page._conn.execute("UPDATE matches SET account_id = 1, player_name = '沐星' "
+                       "WHERE match_id = (SELECT MIN(match_id) FROM matches)")
+    page._conn.execute("UPDATE matches SET account_id = 2, player_name = '沐星B' "
+                       "WHERE match_id = (SELECT MAX(match_id) FROM matches)")
+    page._conn.commit()
+    import game_accounts as _ga
+    _ga.invalidate_cache()
     page._apply_unowned({"unowned_count": 3})
-    out["有未归属：那条出来 + 按钮「查看未归属」= :72"] = (
+    out["有未归属 + 账号够两个：那条出来 + 按钮「查看未归属」= :72"] = (
         page.unowned_bar.isVisible() and page.unowned_toggle.text() == "查看未归属")
+    out["账号下拉填了两个（空下拉那个 bug 的门）"] = page.unowned_account.count() == 2
     import dataclasses  # `Query` 是 dataclass，没有 `_replace`（`_set` 那个是 namedtuple 的写法）
     page._query = dataclasses.replace(page._query, unowned=True)     # 只看未归属那一支
     page._apply_unowned({"unowned_count": 3})
@@ -1215,6 +1232,20 @@ def tips_checks(out):
     page._query = dataclasses.replace(page._query, unowned=False)
     page._apply_unowned({"unowned_count": 3})
     out["切回来还是「查看未归属」= :72"] = page.unowned_toggle.text() == "查看未归属"
+    #: ⚠ 第 511 轮：账号不够两个（网页 `accounts|length >= 2`）→ 整条不出 ——
+    #: 真库那个空下拉的现场
+    page.unowned_account.clear()
+    page._conn.execute("DELETE FROM game_accounts WHERE account_id = 2")
+    page._conn.execute("UPDATE matches SET account_id = 1 WHERE account_id = 2")
+    page._conn.commit()
+    _ga.invalidate_cache()
+    page._apply_unowned({"unowned_count": 3})
+    out["账号只剩一个：整条藏（网页 `>= 2` 那个条件）"] = not page.unowned_bar.isVisible()
+    page._conn.execute("INSERT OR IGNORE INTO game_accounts (account_id, confirmed, created_at) VALUES (2, 1, '2026-12-01')")
+    page._conn.execute("UPDATE matches SET account_id = 2, player_name = '沐星B' "
+                       "WHERE match_id = (SELECT MAX(match_id) FROM matches)")
+    page._conn.commit()
+    _ga.invalidate_cache()
     page._apply_unowned({"unowned_count": 0})
     out["归零：那条藏回去"] = not page.unowned_bar.isVisible()
     page._unowned_toggled()

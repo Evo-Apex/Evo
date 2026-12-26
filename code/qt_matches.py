@@ -433,17 +433,25 @@ class MatchesPage(_Themed, QWidget):
         pager.addStretch(1)
         pager.addWidget(self.page_label)
         pager.addLayout(buttons)
-        #: ⚠ 第 128 轮抓图核的：130 不够那句话 —— 「共 17 局 · 当前显示 1-17」12 px 下 160 上下，
         #: 130 那一句被裁成「当前显示 1-」。`Ignored` 那一档布局只看下限 → 下限得真够那句话
         #: ⚠ 第 128 轮第二版：120 还是不够 —— 量出来「第 1–20 局 / 第 1–2 页」`sizeHint` 123、
         #: 给 120 → `qt_squeeze` 压窄那一支（`0 < got < want - 2`）报一条。三位数页码那句更长
         #: → 给到 160（这一行不是整页最小宽的约束，约束是详情卡 556）
-        for label, room in ((self.count, 170), (self.page_label, 160)):
+        #: ⚠ 第 511 轮：0 局的真库上抓图，「第 1–1 页」只剩一个「第」字 —— 循环里 count 那格
+        #: 170 不够「共 1,234 局 · 当前显示 1,221–1,240」（12px 下要 240），抬到 240；
+        #: page_label 那句 60 像素就够，160 富余、不动
+        for label, room in ((self.count, 240), (self.page_label, 160)):
             #: ⚠ 第二版抓图核出来的：光 `Ignored` 不行 —— 那一档布局看的是 `minimumSizeHint()`，
             #: 不折行的 QLabel 那个值只有十几像素，右边又有 `addStretch(1)` 抢 →
             #: **两句话被压成零宽、整行看不见**（684 那张图核出来的）。给个下限，宽的时候照原样、
             #: 窄了裁字（`.pager` 那边 `flex-wrap` 是把按钮挤到下一行，壳里是裁字，一个性质）
-            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            #: ⚠ 第 511 轮第三刀：`Ignored` 那一档**布局分 stretch 的时候当它是 0 宽** ——
+            #: stretch 按 sizeHint 分完剩余全给它，等 minimumWidth 再把 label 撑回 160，
+            #: label 的位置不变、右边又挤着 buttons 子布局 → **label 和按钮重叠 140px**，
+            #: 抓图上「第 1–1 页」只露出「第」，后面全压在「上一页」底下（1280 和 1064
+            #: 两种窗宽都量到：prev 的 x 恒等于 label.x + 20）。换 `Preferred`：sizeHint
+            #: 参与分配、stretch 不再多吃那 160，minimumWidth 那道地板留着裁字
+            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
             label.setMinimumWidth(room)
         self.pager = pager
         root.addLayout(pager)

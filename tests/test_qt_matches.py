@@ -1080,8 +1080,9 @@ def narrow_checks(page, out):
     out["详情卡横向放开（`.detail` 两栏 `min-width: 0`）"] = (
         page.detail.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored)
     out["分页两句话横向放开（`.pager` 里被挤的是句子）"] = (
-        page.count.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
-        and page.page_label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored)
+        page.count.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Preferred
+        and page.page_label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Preferred
+        and page.count.minimumWidth() == 240 and page.page_label.minimumWidth() == 160)
 
     def settle(width):
         page.resize(width, 760)
@@ -1116,7 +1117,9 @@ def narrow_checks(page, out):
     #: ⚠ 第 128 轮：分页那两句的下限 130/150 → 170/160（130 裁掉「当前显示 1-17」的尾巴、
     #: 120 又被 `qt_squeeze` 压窄那一支量到 120 < 123-2）→ body 最小宽 556 → 606，
     #: 这一档的约束从详情卡换成分页那一行
-    out[f"528：整页跟着压（body {body.width()}，原来冻在 724）"] = body.width() <= 610
+    #: ⚠ 第 511 轮：count 下限 170 → 240（「共 1,234 局 · 当前显示 1,221–1,240」12px 要 240），
+    #: body 最小宽跟着 556 → 626 → 这一条的门从 610 抬到 680
+    out[f"528：整页跟着压（body {body.width()}，原来冻在 724）"] = body.width() <= 680
     out["分页：两颗按钮在同一个子布局里（`.pager-buttons`，窄了整组换行）"] = (
         page.prev_btn.parent() is page.next_btn.parent()
         and page.prev_btn.parent() is not page.parent())

@@ -427,12 +427,17 @@ def claim_confirm(count):
 
 
 def account_choices(conn):
-    """认领那一栏下拉里的账号（`:80-84` 那个 select）。拿不到就当空（那条横幅本来也不出）。"""
+    """认领那一栏下拉里的账号（`:80-84` 那个 select）。拿不到就当空（那条横幅本来也不出）。
+
+    ⚠ 第 511 轮：原来调 `game_accounts.accounts(conn)` —— **那个函数不存在**（账号汇总在
+    `game_accounts.list_accounts`，`accounts` 是 `storage` 那边的名字）。AttributeError 被
+    这个 except 一口吞掉 → 永远返回空列表 → 认领下拉**从来都是空的**，真库上「查看未归属」
+    左边那个空框就是它（深色九页复核）。改成 `list_accounts`，名字取法不变。"""
     out = []
     try:
         import game_accounts
 
-        rows = game_accounts.accounts(conn) or []
+        rows = game_accounts.list_accounts(conn) or []
     except Exception:  # noqa: BLE001
         rows = []
     for one in rows:
@@ -2000,7 +2005,10 @@ class RecordingsPage(_Themed, QWidget):
                 # `:147-149` `bounds()` 那第 7、8 个参数就是 aria-label
                 aria = RANGE_ARIA.get(field, ("下限", "上限"))
                 spin.setAccessibleName(aria[0] if which == "lo" else aria[1])
-                spin.setFixedWidth(52)
+                # ⚠ 第 511 轮：52 太窄——`setSpecialValueText("不限")` 那两个字在框里只剩一个点
+                # （深色九页复核：六个框全成了小圆点）。网页那边 `.rec-bounds input[type=number]`
+                # 是 72（`style_recordings.css:157`，宽档 96），跟它对齐
+                spin.setFixedWidth(72)
                 # 六个框挤一行，上下箭头那两条占掉 16 像素还老点错 → 去掉（网页那边是 input[type=number]）
                 spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
                 spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2328,17 +2336,24 @@ class RecordingsPage(_Themed, QWidget):
         return True
 
     def _apply_unowned(self, meta):
-        """`:68-92` 那条：有未归属录像就出（网页还要 `accounts|length >= 2`，账号拿不到就当够）。"""
+        """`:68-92` 那条：有未归属录像**且账号够选**才出——网页是
+        `{% if unowned_count and account_view.accounts|length >= 2 %}`（`:73` 那个 select 得有意义）。
+
+        ⚠ 第 511 轮：原来只看 count（docstring 里那句「账号拿不到就当够」）——真库 9 局未归属、
+        游戏账号表 0 行：网页整条横幅不出，壳里出，**账号下拉是个空 QComboBox**
+        （深色九页复核：「查看未归属」左边一个空框），而且 `setEnabled(count > 0)` 让
+        「一键认领全部」对着空下拉也是亮的。"""
         count = int(meta.get("unowned_count") or 0)
-        if not count:
+        choices = account_choices(self._conn) if count else []
+        if not count or len(choices) < 2:
             self.unowned_bar.setVisible(False)
             return False
         self.unowned_text.setText(unowned_text(count))
         only = bool(getattr(self._query, "unowned", False))
         self.unowned_toggle.setText(REC_UNOWNED_BACK if only else REC_UNOWNED_SHOW)
         if self.unowned_account.count() == 0:
-            self.unowned_account.addItems([name for _key, name in account_choices(self._conn)])
-        self.unowned_claim.setEnabled(self.unowned_account.count() > 0 and not only)
+            self.unowned_account.addItems([name for _key, name in choices])
+        self.unowned_claim.setEnabled(not only)
         self.unowned_bar.setVisible(True)
         return True
 
