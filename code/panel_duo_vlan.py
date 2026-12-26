@@ -1,10 +1,9 @@
-"""虚拟局域网直连双视角复盘面板路由 会话状态与房主对齐任务协调"""
+"""虚拟局域网直连双视角复盘面板路由 双向零落盘分段流与会话控制"""
 
 import logging
 import math
 import re
 import secrets
-import threading
 from datetime import datetime
 
 from flask import Response, abort, current_app, request, url_for
@@ -13,12 +12,12 @@ from werkzeug.exceptions import HTTPException
 import panel_duo_pack
 import recording_duo_ext
 import recording_duo_vlan
+import recording_room_media
 
 log = logging.getLogger("evo")
 
 _vlan_manager = recording_duo_vlan.VlanManager()
-_vlan_align_lock = threading.Lock()
-_vlan_align_job = None
+_AUTO_OFFSET_MAX_SECONDS = 180.0
 
 
 def _rec():
@@ -39,26 +38,8 @@ def _vlan_check_token(raw_token):
 
 
 def stop_duo_vlan(reason="closed"):
-    """取消直连对齐任务并关闭虚拟局域网直连会话，清理操作均在锁外执行。"""
-    global _vlan_align_job
-    with _vlan_align_lock:
-        job = _vlan_align_job
-        _vlan_align_job = None
-    if job is not None:
-        job.cancel.set()
-        job.thread.join(timeout=2)
+    """关闭虚拟局域网直连会话并回收端口与内存分段缓存"""
     _vlan_manager.close(reason=str(reason or "closed"))
-
-
-def _vlan_status_payload(sess):
-    status = sess.status()
-    media_urls = {}
-    if status.get("active") and status.get("state") == "ready":
-        tok = current_app.config["TOKEN"]
-        host_url = url_for("recordings.duo_vlan_media", side="host", t=tok)
-        guest_url = url_for("recordings.duo_vlan_media", side="guest", t=tok)
-        media_urls = {"host": host_url, "guest": guest_url, "a": host_url, "b": guest_url}
-    return {"ok": True, **status, "media_urls": media_urls}
 
 
 def _vlan_meta_offset(host_meta, guest_meta):
@@ -73,35 +54,24 @@ def _vlan_meta_offset(host_meta, guest_meta):
     except (TypeError, ValueError, OverflowError, OSError):
         return None
     offset = guest_start - host_start
-    return round(offset, 3) if math.isfinite(offset) else None
+    if not math.isfinite(offset) or abs(offset) > _AUTO_OFFSET_MAX_SECONDS:
+        return None
+    return round(offset, 3)
 
 
-class _VlanAlignJob:
-    """房主端直连双视角音画对齐单槽位后台任务。"""
-
-    def __init__(self, key, host_path, host_meta, guest_path, guest_meta, ffmpeg, start, length, anchor):
-        self.key = key
-        self.id = secrets.token_hex(16)
-        self.cancel = threading.Event()
-        self.result = None
-        self.thread = threading.Thread(
-            target=self._run,
-            args=(host_path, host_meta, guest_path, guest_meta, ffmpeg, start, length, anchor),
-            name="duo-vlan-align",
-            daemon=True,
-        )
-
-    def _run(self, host_path, host_meta, guest_path, guest_meta, ffmpeg, start, length, anchor):
-        import recording_alignment_media as media
-
-        try:
-            a = media.source_external(host_path, media.revision(host_path, has_sidecar=False), host_meta)
-            b = media.source_external(guest_path, media.revision(guest_path, has_sidecar=False), guest_meta)
-            self.result = media.Analysis(ffmpeg, self.cancel).run(a, b, start, length, anchor_offset=anchor)
-        except media.AlignmentError as exc:
-            self.result = {"error": str(exc)}
-        except Exception:  # noqa: BLE001 不向前端泄露路径或命令详情
-            self.result = {"error": "无法完成分析，请检查片段或手动调整。"}
+def _vlan_status_payload(sess):
+    status = sess.status()
+    initial_offset = None
+    part_url = ""
+    if status.get("active") and status.get("state") == "ready":
+        initial_offset = _vlan_meta_offset(status.get("host_meta"), status.get("guest_meta"))
+        part_url = url_for("recordings.duo_vlan_part")
+    return {
+        "ok": True,
+        **status,
+        "initial_offset": initial_offset,
+        "part_url": part_url,
+    }
 
 
 def duo_vlan_interfaces():
@@ -131,7 +101,10 @@ def duo_vlan_host_create():
     stop_duo_vlan(reason="replaced")
     try:
         sess = recording_duo_vlan.HostSession(
-            chosen["ip"], chosen["network"], label=chosen["label"], scope=duo._duo_scope(),
+            chosen["ip"],
+            chosen.get("allowed_networks") or chosen["network"],
+            label=chosen["label"],
+            scope=duo._duo_scope(),
         )
     except recording_duo_vlan.VlanError as exc:
         return duo._duo_json({"ok": False, "code": exc.code, "error": exc.message}, 400)
@@ -190,7 +163,6 @@ def duo_vlan_clip_confirm():
     raw_source = (request.form.get("source") or "").strip()
     if not raw_source:
         return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "请先选择本端要共享的录像。"}, 400)
-    quality = (request.form.get("quality") or "lossless").strip()
     parse_float = panel_duo_pack._parse_finite_float
     try:
         start = parse_float(request.form.get("start"), 0.0)
@@ -202,30 +174,30 @@ def duo_vlan_clip_confirm():
     except HTTPException:
         return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "找不到所选录像或已失效，请重新选择。"}, 404)
     try:
-        clip = recording_duo_vlan.prepare_vlan_clip(
-            src_path, raw_meta, ffmpeg=pr._ffmpeg(), start=start, length=length, quality=quality,
+        clip = recording_duo_vlan.prepare_stream_clip(
+            src_path, raw_meta, ffmpeg=pr._ffmpeg(), start=start, length=length, cancel=sess._closed_event,
         )
-    except recording_duo_vlan.VlanError as exc:
-        return duo._duo_json({"ok": False, "code": exc.code, "error": exc.message}, 400)
-    handed_off = False
-    try:
-        handed_off = True
         if sess.role == "host":
-            sess.set_host_clip(clip["path"], clip["meta"], clip["duration"], cleanup=clip["cleanup"])
+            sess.set_host_clip(
+                clip["path"], clip["meta"], clip["duration"],
+                has_audio=clip["has_audio"], audio_note=clip["audio_note"], encoder=clip["encoder"],
+            )
         else:
-            sess.confirm_and_upload_clip(clip["path"], clip["meta"], clip["duration"], cleanup=clip["cleanup"])
+            sess.confirm_clip(
+                clip["path"], clip["meta"], clip["duration"],
+                has_audio=clip["has_audio"], audio_note=clip["audio_note"], encoder=clip["encoder"],
+            )
     except recording_duo_vlan.VlanError as exc:
         status_code = 409 if exc.code in ("closed", "not_ready") else (
             403 if exc.code in ("denied", "unauthorized", "locked") else 400
         )
         return duo._duo_json({"ok": False, "code": exc.code, "error": exc.message}, status_code)
-    finally:
-        if not handed_off and clip.get("cleanup") is not None:
-            clip["cleanup"]()
     status = _vlan_status_payload(sess)
     return duo._duo_json({
         "ok": True, "state": status["state"], "duration": clip["duration"],
-        "has_meta": clip["has_meta"], "status": status,
+        "has_meta": clip["has_meta"], "has_audio": clip["has_audio"],
+        "audio_note": clip["audio_note"], "clip_gen": status.get("clip_gen", 0),
+        "status": status,
     })
 
 
@@ -235,8 +207,65 @@ def duo_vlan_status():
         abort(403)
     sess = _vlan_manager.get(scope=duo._duo_scope())
     if sess is None:
-        return duo._duo_json({"ok": True, "active": False, "role": None, "state": "idle", "media_urls": {}})
+        return duo._duo_json({"ok": True, "active": False, "role": None, "state": "idle", "part_url": ""})
     return duo._duo_json(_vlan_status_payload(sess))
+
+
+def duo_vlan_part():
+    """按段拉取或准备房主或队友视角的 fMP4 分段 双方均纯内存缓冲不落盘"""
+    duo = _duo()
+    if not _vlan_check_token(request.args.get("t")):
+        abort(403)
+    side = {"host": "host", "a": "host", "guest": "guest", "b": "guest"}.get((request.args.get("side") or "").strip().lower())
+    if side is None:
+        return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "无效的视角参数。"}, 400)
+    try:
+        gen = int((request.args.get("gen") or "").strip())
+        index = int((request.args.get("index") or "").strip())
+        rate = int((request.args.get("rate") or "1500").strip())
+        serial = int((request.args.get("serial") or "0").strip())
+    except ValueError:
+        return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "分段参数无效。"}, 400)
+    if rate not in recording_room_media.RATES or index < 0:
+        return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "码率或分段编号无效。"}, 400)
+    sess = _vlan_manager.get(scope=duo._duo_scope())
+    if sess is None or sess.status().get("state") != "ready":
+        return duo._duo_json({"ok": False, "code": "not_ready", "error": recording_duo_vlan.DIAGNOSTIC_MESSAGES["not_ready"]}, 409)
+    try:
+        part = sess.get_host_part(gen, index, rate=rate, serial=serial or None) if side == "host" else sess.get_guest_part(gen, index, rate=rate, serial=serial or None)
+    except recording_duo_vlan.VlanError as exc:
+        status_code = 409 if exc.code in ("paused", "stale_gen", "not_ready", "closed") else 400
+        return duo._duo_json({"ok": False, "code": exc.code, "error": exc.message}, status_code)
+    resp = Response(part["bytes"], status=200, mimetype="video/mp4")
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Part-Hash"] = str(part.get("hash") or "")
+    resp.headers["X-Part-Index"] = str(part.get("index", index))
+    resp.headers["X-Part-Rate"] = str(part.get("rate", rate))
+    resp.headers["X-Part-Gen"] = str(gen)
+    resp.headers["X-Part-Audio"] = "1" if part.get("audio") else "0"
+    return resp
+
+
+def duo_vlan_control():
+    """切换双方传输暂停状态或设置限速上限"""
+    duo = _duo()
+    sess = _vlan_manager.get(scope=duo._duo_scope())
+    if sess is None or not sess.status().get("active"):
+        return duo._duo_json({"ok": False, "code": "closed", "error": recording_duo_vlan.DIAGNOSTIC_MESSAGES["closed"]}, 409)
+    pause_raw = request.form.get("pause_transfer")
+    cap_raw = request.form.get("cap_mbps")
+    pause_val = None if pause_raw is None or pause_raw == "" else (pause_raw == "1")
+    cap_val = None
+    if cap_raw is not None and cap_raw.strip() != "":
+        try:
+            cap_val = panel_duo_pack._parse_finite_float(cap_raw, 0.0)
+        except ValueError:
+            return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "限速档位无效。"}, 400)
+    try:
+        ctrl = sess.update_control(pause_transfer=pause_val, cap_mbps=cap_val)
+    except recording_duo_vlan.VlanError as exc:
+        return duo._duo_json({"ok": False, "code": exc.code, "error": exc.message}, 409 if exc.code == "closed" else 400)
+    return duo._duo_json({"ok": True, "control": ctrl, "status": _vlan_status_payload(sess)})
 
 
 def duo_vlan_sync():
@@ -264,116 +293,6 @@ def duo_vlan_sync():
     return duo._duo_json({"ok": True, "sync": sync, "status": _vlan_status_payload(sess)})
 
 
-def duo_vlan_align():
-    global _vlan_align_job
-    pr, duo = _rec(), _duo()
-    scope = duo._duo_scope()
-    sess = _vlan_manager.get(scope=scope)
-    if sess is None or not sess.status().get("active"):
-        return duo._duo_json({"ok": False, "code": "closed", "error": recording_duo_vlan.DIAGNOSTIC_MESSAGES["closed"]}, 409)
-    form = request.form
-    job_id = (form.get("job") or "").strip()
-    if form.get("cancel") == "1":
-        with _vlan_align_lock:
-            if _vlan_align_job is not None and (not job_id or _vlan_align_job.id == job_id):
-                _vlan_align_job.cancel.set()
-        return duo._duo_json({"ok": True, "cancelled": True})
-    status = sess.status()
-    if status.get("state") != "ready":
-        return duo._duo_json({"ok": False, "code": "not_ready", "error": recording_duo_vlan.DIAGNOSTIC_MESSAGES["not_ready"]}, 409)
-    if sess.role == "guest":
-        offset = _vlan_meta_offset(status.get("host_meta"), status.get("guest_meta"))
-        if offset is None:
-            return duo._duo_json({
-                "ok": False,
-                "error": "访客端保持零落盘，无法在本地做音画特征分析；当前片段缺少开录时间，请由房主发起对齐或手动微调。",
-            }, 400)
-        return duo._duo_json({
-            "ok": True, "offset": offset, "method": "metadata", "confidence": "rough",
-            "note": "访客端保持零落盘，已按双方脱敏开录时间完成粗对齐，可按需手动微调。",
-        })
-    parse_float = panel_duo_pack._parse_finite_float
-    try:
-        start = parse_float(form.get("start"), 0.0)
-        length = parse_float(form.get("length"), 90.0)
-        anchor = parse_float(form.get("anchor"), 0.0) if form.get("anchor", "").strip() != "" else None
-    except ValueError:
-        return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "对齐时间范围参数无效。"}, 400)
-    if start < 0.0 or not (30.0 <= length <= 300.0):
-        return duo._duo_json({"ok": False, "code": "invalid_clip", "error": "对齐窗口需在 30 秒至 5 分钟之间。"}, 400)
-    host_path, guest_path = sess.get_local_paths()
-    if host_path is None or guest_path is None:
-        return duo._duo_json({"ok": False, "code": "not_ready", "error": recording_duo_vlan.DIAGNOSTIC_MESSAGES["not_ready"]}, 409)
-    ffmpeg = pr._ffmpeg()
-    if not ffmpeg:
-        return duo._duo_json({"ok": False, "error": "找不到 FFmpeg，请手动调整。"})
-    key = (scope, str(host_path), str(guest_path), start, length, anchor)
-    with _vlan_align_lock:
-        job = _vlan_align_job
-        if not job_id:
-            if job is not None and job.thread.is_alive():
-                return duo._duo_json({"ok": False, "error": "上一项对齐分析还未结束，请稍后重试。"}, 409)
-            if job is not None and job.key == key and not job.cancel.is_set() and job.result is not None:
-                return duo._duo_json({"ok": "error" not in job.result, **job.result})
-            job = _VlanAlignJob(
-                key, host_path, status.get("host_meta"), guest_path, status.get("guest_meta"),
-                ffmpeg, start, length, anchor,
-            )
-            _vlan_align_job = job
-            job.thread.start()
-            return duo._duo_json({"ok": True, "job": job.id})
-        if job is None or job.id != job_id or job.cancel.is_set() or job.key != key:
-            return duo._duo_json({"ok": False, "error": "对齐任务已失效。"}, 409)
-        result = job.result
-    if result is None:
-        return duo._duo_json({"ok": True, "job": job.id})
-    return duo._duo_json({"ok": "error" not in result, **result})
-
-
-def duo_vlan_media(side):
-    pr, duo = _rec(), _duo()
-    if not _vlan_check_token(request.args.get("t")):
-        abort(404)
-    norm = {"host": "host", "a": "host", "guest": "guest", "b": "guest"}.get(str(side or "").lower())
-    if norm is None:
-        abort(404)
-    sess = _vlan_manager.get(scope=duo._duo_scope())
-    if sess is None or sess.status().get("state") != "ready":
-        abort(404)
-    host_path, guest_path = sess.get_local_paths()
-    if sess.role == "host":
-        target = host_path if norm == "host" else guest_path
-        if target is None or not target.is_file():
-            abort(404)
-        return pr._stream_video_file(target, cache_control="private, no-store")
-    if norm == "guest":
-        if guest_path is None or not guest_path.is_file():
-            abort(404)
-        return pr._stream_video_file(guest_path, cache_control="private, no-store")
-    try:
-        status, headers, gen, close_fn = sess.stream_host_media(request.headers.get("Range"), method=request.method)
-    except recording_duo_vlan.VlanError:
-        abort(404)
-    if status not in (200, 206, 416):
-        close_fn()
-        abort(404)
-    if request.method == "HEAD":
-        close_fn()
-        resp = Response(b"", status=status, mimetype="video/mp4")
-    else:
-        resp = Response(gen, status=status, mimetype="video/mp4", direct_passthrough=True)
-        resp.call_on_close(close_fn)
-    for key, out_name in (
-        ("content-length", "Content-Length"),
-        ("content-range", "Content-Range"),
-        ("accept-ranges", "Accept-Ranges"),
-    ):
-        if key in headers:
-            resp.headers[out_name] = headers[key]
-    resp.headers["Cache-Control"] = "private, no-store"
-    return resp
-
-
 def duo_vlan_close():
     raw_reason = (request.form.get("reason") or "closed").strip()
     reason = re.sub(r"[^A-Za-z0-9_-]", "", raw_reason)[:32] or "closed"
@@ -388,7 +307,7 @@ def register(bp):
     bp.add_url_rule("/tools/duo-review/vlan/guest/join", endpoint="duo_vlan_guest_join", view_func=duo_vlan_guest_join, methods=["POST"])
     bp.add_url_rule("/tools/duo-review/vlan/clip/confirm", endpoint="duo_vlan_clip_confirm", view_func=duo_vlan_clip_confirm, methods=["POST"])
     bp.add_url_rule("/tools/duo-review/vlan/status", endpoint="duo_vlan_status", view_func=duo_vlan_status, methods=["GET"])
+    bp.add_url_rule("/tools/duo-review/vlan/part", endpoint="duo_vlan_part", view_func=duo_vlan_part, methods=["GET"])
+    bp.add_url_rule("/tools/duo-review/vlan/control", endpoint="duo_vlan_control", view_func=duo_vlan_control, methods=["POST"])
     bp.add_url_rule("/tools/duo-review/vlan/sync", endpoint="duo_vlan_sync", view_func=duo_vlan_sync, methods=["POST"])
-    bp.add_url_rule("/tools/duo-review/vlan/align", endpoint="duo_vlan_align", view_func=duo_vlan_align, methods=["POST"])
-    bp.add_url_rule("/tools/duo-review/vlan/media/<side>", endpoint="duo_vlan_media", view_func=duo_vlan_media, methods=["GET"])
     bp.add_url_rule("/tools/duo-review/vlan/close", endpoint="duo_vlan_close", view_func=duo_vlan_close, methods=["POST"])

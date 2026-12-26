@@ -25,6 +25,7 @@
       </div>
     </div>
     <div class="duo-head-actions" id="duo-head-actions">
+      <button type="button" class="btn duo-soft-btn" id="duo-layout-toggle" aria-keyshortcuts="Tab" title="按 Tab 切换并排与 80:20 主副聚焦大屏">大屏聚焦</button>
       <button type="button" class="btn duo-soft-btn" id="duo-swap">交换左右</button>
       <button type="button" class="btn duo-soft-btn" id="duo-fullscreen" hidden>全屏复盘</button>
     </div>
@@ -37,24 +38,25 @@
            data-vlan-guest-join="/tools/duo-review/vlan/guest/join"
            data-vlan-clip-confirm="/tools/duo-review/vlan/clip/confirm"
            data-vlan-status="/tools/duo-review/vlan/status"
+           data-vlan-part="/tools/duo-review/vlan/part"
+           data-vlan-control="/tools/duo-review/vlan/control"
            data-vlan-sync="/tools/duo-review/vlan/sync"
-           data-vlan-align="/tools/duo-review/vlan/align"
            data-vlan-close="/tools/duo-review/vlan/close">
     <div class="duo-vlan-top">
       <div class="seg duo-seg" id="duo-vlan-role-seg" role="group" aria-label="联机身份">
         <button type="button" class="on" id="duo-vlan-role-host" data-vlan-role="host" aria-pressed="true">我是房主</button>
         <button type="button" id="duo-vlan-role-guest" data-vlan-role="guest" aria-pressed="false">我是队友</button>
       </div>
-      <span class="duo-pill duo-pill-vlan">单端口 TLS 指纹固定 · 零服务器中转</span>
+      <span class="duo-pill duo-pill-vlan">单端口 Keep-Alive TLS · 双向边传边播不落盘</span>
     </div>
 
     <div class="duo-vlan-privacy" id="duo-vlan-privacy">
       <p class="duo-vlan-privacy-title">联机前请确认隐私与安全说明</p>
       <ul class="duo-vlan-privacy-list">
         <li>对方可见你的虚拟局域网 IP；全程点对点加密直连，不经过 Evo 服务器。</li>
-        <li>Windows 10 显示器采集可能录进桌面窗口，共享前务必先在下方播放器预览确认。</li>
-        <li>仅共享你确认的 30–300 秒片段，撤销或关闭无法收回已发送给对方的数据。</li>
-        <li>房间 15 分钟到期或双方断连 15 秒后自动关闭端口；切换账号也会立即撤销。</li>
+        <li>双方均使用纯内存分段缓冲（≤32 MB），双向不落盘；检测到独立游戏轨时仅传纯净游戏声，否则默认静音防泄语音与音乐。</li>
+        <li>Windows 10 显示器采集可能录进桌面窗口，共享前务必先在下方播放器预览确认；撤销无法收回已发送数据。</li>
+        <li>房间空闲 15 分钟（活跃自动续期，最长 60 分钟）或断连 15 秒后自动关闭端口；切换账号也会立即撤销。</li>
       </ul>
       <label class="duo-vlan-check">
         <input type="checkbox" id="duo-vlan-privacy-ack">
@@ -111,8 +113,23 @@
         </div>
         <button type="button" class="btn duo-soft-btn duo-vlan-close-btn" id="duo-vlan-close">结束复盘并关闭端口</button>
       </div>
+      <div class="duo-vlan-stream-bar" id="duo-vlan-stream-bar" hidden>
+        <label class="duo-field">
+          <span>限速档位</span>
+          <select id="duo-vlan-cap" aria-label="直连限速档位">
+            <option value="0" selected>自动</option>
+            <option value="1">1 Mbps</option>
+            <option value="2">2 Mbps</option>
+            <option value="4">4 Mbps</option>
+            <option value="8">8 Mbps</option>
+          </select>
+        </label>
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-pause-transfer">暂停传输</button>
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-reselect-clip">换一段继续看</button>
+        <span class="duo-vlan-stream-state num" id="duo-vlan-stream-state" role="status">正在准备首段画面…</span>
+      </div>
       <div class="duo-vlan-clip-box" id="duo-vlan-clip-box">
-        <p class="duo-vlan-clip-guide">请先在下方选择你的视角（房主选视角 A，队友选视角 B），在播放器里拖动预览确认画面无隐私窗口后，再勾选并共享 30–300 秒片段。</p>
+        <p class="duo-vlan-clip-guide">请先在下方选择你的视角（房主选视角 A，队友选视角 B），在播放器里拖动预览确认无隐私窗口后，确认 30–300 秒片段。将自动按带宽在 420–2400 kbps 间边传边播，不落盘。</p>
         <div class="duo-vlan-row">
           <label class="duo-field">
             <span>起点</span>
@@ -123,13 +140,6 @@
             <span>时长</span>
             <input type="number" min="30" max="300" step="1" value="60" id="duo-vlan-clip-length">
             <span class="duo-unit">秒</span>
-          </label>
-          <label class="duo-field">
-            <span>画质</span>
-            <select id="duo-vlan-clip-quality" aria-label="共享画质">
-              <option value="lossless">原画无损</option>
-              <option value="compact">720p30 省流量</option>
-            </select>
           </label>
         </div>
         <div class="duo-vlan-row duo-vlan-confirm-row">
@@ -146,7 +156,7 @@
     <p class="duo-vlan-diag" id="duo-vlan-diag" role="status" hidden></p>
 
     <details class="duo-vlan-guide" id="duo-vlan-guide">
-      <summary>虚拟局域网联机快速指引（支持 EasyTier / UU 加速器 / Tailscale / 蒲公英 / 同局域网）</summary>
+      <summary>虚拟局域网联机快速指引（支持 Tailscale / EasyTier / ZeroTier / 蒲公英 / 同局域网 / UU 通用组网）</summary>
       <div class="duo-vlan-guide-body">
         <table class="duo-vlan-guide-table">
           <thead>
@@ -159,22 +169,22 @@
           </thead>
           <tbody>
             <tr>
-              <td>EasyTier / Tailscale / UU</td>
+              <td>Tailscale / EasyTier / ZeroTier</td>
               <td class="num">100.64.x.x / 10.144.x.x</td>
               <td>推荐</td>
               <td>点对点加密穿透，延迟低且不暴露公网端口</td>
             </tr>
             <tr>
-              <td>蒲公英 / ZeroTier</td>
-              <td class="num">172.16.x.x / 192.168.19x.x</td>
-              <td>可用</td>
-              <td>确认双方显示在同一虚拟网段内即可直连</td>
+              <td>同局域网 / 蒲公英</td>
+              <td class="num">192.168.x.x / 172.16.x.x</td>
+              <td>推荐</td>
+              <td>带宽充足，支持跨子网私网直连，边传边播秒开</td>
             </tr>
             <tr>
-              <td>同局域网</td>
-              <td class="num">192.168.x.x / 10.x.x.x</td>
-              <td>推荐</td>
-              <td>带宽充足，适合原画无损双视角实时复盘</td>
+              <td>UU 加速器</td>
+              <td class="num">10.x.x.x</td>
+              <td>可用</td>
+              <td>需开启「UU 通用局域网组网」，普通游戏加速不互通</td>
             </tr>
             <tr>
               <td>Radmin VPN</td>
@@ -195,7 +205,7 @@
 
   <div class="duo-pair" id="duo-screens">
     {% for side, label, role in [('a', 'A', '我的视角'), ('b', 'B', '队友视角')] %}
-    <article class="card duo-stage-card" data-side="{{ side }}">
+    <article class="card duo-stage-card" id="duo-stage-{{ side }}" data-side="{{ side }}">
       <div class="duo-stage-head">
         <div class="duo-stage-id">
           <span class="duo-side-badge">视角 {{ label }} · {{ role }}</span>
@@ -238,7 +248,11 @@
   <div class="card duo-dock" id="duo-controls" hidden>
     <fieldset id="duo-transport" class="duo-dock-main" disabled>
       <button class="btn btn-primary duo-play-btn" type="button" id="duo-play" aria-keyshortcuts="Space">播放</button>
-      <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
+      <div class="duo-seek-wrap" id="duo-seek-wrap">
+        <div class="duo-ev-track duo-ev-track-a" id="duo-track-a" aria-label="视角 A 战况事件"></div>
+        <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
+        <div class="duo-ev-track duo-ev-track-b" id="duo-track-b" aria-label="视角 B 战况事件"></div>
+      </div>
       <span class="num duo-clock" id="duo-clock">0:00.0 / 0:00.0</span>
       <select id="duo-rate" aria-label="播放倍速">
         {% for rate in [0.5, 1, 1.5, 2] %}
@@ -254,6 +268,7 @@
     </fieldset>
 
     <div class="duo-dock-sub">
+      <div class="duo-waves" id="duo-waves" role="group" aria-label="交火波次快捷选段" hidden></div>
       <div class="duo-trim-row">
         <label class="duo-field">
           <span>A 起点</span>
@@ -296,7 +311,7 @@
   <div class="duo-footer">
     <p id="duo-status" class="duo-status num" role="status"></p>
     <button type="button" class="btn duo-soft-btn" id="duo-retry" hidden>重新载入</button>
-    <p class="duo-footer-hint">选取 30–300 秒（最长 5 分钟） · B 晚开录偏移为正 · 空格播放或暂停 · ← / → 后退或前进 5 秒</p>
+    <p class="duo-footer-hint">选取 30–300 秒 · 空格播放/暂停 · ← / → ±5秒 · J / L ±1秒 · , / . 逐帧 · Tab 切换大屏</p>
   </div>
 
   <dialog id="duo-picker-dialog" class="dialog duo-picker-dialog" closedby="any" aria-labelledby="duo-picker-title">
@@ -316,6 +331,7 @@
                 data-subtitle="{{ item.subtitle }}"
                 data-clock="{{ item.clock }}"
                 data-duration="{{ item.duration }}"
+                data-events='{{ item.duo_events|tojson }}'
                 data-search="{{ (item.title ~ ' ' ~ item.subtitle ~ ' ' ~ item.path.stem)|lower }}">
           <span class="duo-pick-thumb">
             <img src="{{ item.thumb_url or url_for('recordings.thumb', v=item.id) }}" alt="" loading="lazy">
@@ -347,5 +363,6 @@
   </dialog>
 </section>
 <script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_stream.js', v=asset_tag) }}"></script>
 <script src="{{ url_for('static', filename='recording_duo_vlan.js', v=asset_tag) }}"></script>
 {% endblock %}

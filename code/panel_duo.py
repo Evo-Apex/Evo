@@ -68,13 +68,38 @@ def _duo_json(payload, status=200):
     return resp, status
 
 
+def _clean_duo_events(raw_events):
+    """提取纯相对时间与白名单战况事件 供双视角时间轴标记复用"""
+    out = []
+    if not isinstance(raw_events, list):
+        return out
+    for item in raw_events:
+        if len(out) >= recording_share_pack.MAX_EVENTS:
+            break
+        if (
+            isinstance(item, dict)
+            and item.get("kind") in recording_share_pack.ALLOWED_EVENT_KINDS
+            and not isinstance(item.get("t"), bool)
+            and isinstance(item.get("t"), (int, float))
+            and math.isfinite(item["t"])
+            and float(item["t"]) >= 0.0
+        ):
+            out.append({"t": round(float(item["t"]), 3), "kind": str(item["kind"])})
+    return out
+
+
 def duo():
     """工具页独立双视角复盘页 按当前账号取整局候选 支持 ?a=<rid>&from=watch 预选"""
     if request.args.get("unowned") == "1":
         abort(404)
     pr = _rec()
     cards, _, _ = pr._account_scope_cards(pr.groups(pr.attach_matches(pr.entries())))
-    candidates = [pr._decorate(c) for c in cards if c["duo_full"] and not c["only_clips"]]
+    candidates = []
+    for c in cards:
+        if c["duo_full"] and not c["only_clips"]:
+            item = pr._decorate(c)
+            item["duo_events"] = _clean_duo_events(item.get("events"))
+            candidates.append(item)
     raw_a = (request.args.get("a") or "").strip()
     preselect_a = raw_a if raw_a in {c["id"] for c in candidates} else ""
     source_from = request.args.get("from") or ""
@@ -153,10 +178,13 @@ def duo_pick():
             return _duo_json({"ok": False, "error": str(exc)}, 400)
         except OSError:
             return _duo_json({"ok": False, "error": "无法读取所选视频文件，请检查权限或文件状态。"}, 400)
+    picked_entry = recording_duo_ext.resolve(info["ext_id"], scope=_duo_scope())
+    picked_events = _clean_duo_events(picked_entry.meta.get("events")) if (picked_entry and isinstance(picked_entry.meta, dict)) else []
     return _duo_json({
         "ok": True,
         "cancelled": False,
         **info,
+        "events": picked_events,
         "url": url_for("recordings.video", duo=1, ext=info["ext_id"], t=current_app.config["TOKEN"]),
     })
 
