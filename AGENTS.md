@@ -3,7 +3,7 @@
 给在这个仓库里干活的 AI 编程助手（Claude Code、Codex、Antigravity 等）读：项目规矩、代码在哪、改完怎么验证。给人看的贡献指南是 [CONTRIBUTING.md](CONTRIBUTING.md)，两份说法要一致。
 
 - **维护者本机**：上一层文件夹有 `../AGENTS.md`（维护者本人的工作方式，不进仓库）时先读它，说法不同以它为准；没有就照本文件和 CONTRIBUTING.md 做。
-- Evo 是轻量、开源的 Apex Legends PC 战绩记录器：被动截屏 + OCR 记下每局的名次、击杀、伤害和排位分（RP），在本地面板（Flask + WebView2）里看；服务器在 Cloudflare Workers。
+- Evo 是轻量、开源的 Apex Legends PC 战绩记录器：被动截屏 + OCR 记下每局的名次、击杀、伤害和排位分（RP），在本地面板（Flask + PySide6 的 Qt 壳）里看；服务器在 Cloudflare Workers。
 - 命名：项目名 Evo；应用里不出现 "Apex"、"Legends" 等 EA 商标，只在简介写 "for Apex Legends"。
 - 语言：界面、文档、提交说明用简体中文，代码里的名字用英文；识别要认简体中文、繁体中文、英文的游戏界面。
 
@@ -13,7 +13,7 @@
    - 例外一：`code/game_aspect.py` 只读 Apex 的 `videoconfig.txt`（分辨率、是不是全屏）
    - 例外二：工具页「游戏设置方案」（`code/apex_config_edit.py`）在玩家看过预览、点了确认、Apex 没开着时，改 `videoconfig.txt`、`settings.cfg`、`profile.cfg`：先备份（留最近 20 份），写完读回来核对，不对就还原；不碰游戏进程。Steam 的文件只读。别的功能要写游戏或 Steam 的文件，先问维护者
    - 录像：画面同样只用桌面复制或窗口采集，声音只用 Windows 的录音接口。玩家自己的 OBS 只经本机控制接口开始、停止；OBS 怎么抓画面（包括会注入游戏的"游戏捕获"）是玩家自己设的，Evo 不替他设。Evo 带的内置 OBS 只用窗口采集和显示器采集，不联网、不监听网络（见 `docs/录像.md`）
-2. **轻量**：识别开着时内存、CPU 占用低，不影响游戏帧数；对局中 0.3 秒一次的循环里不做 OCR、网络和阻塞 IO；托盘时只留必要的功能；界面用 Windows 自带的 WebView2。加依赖前说明对内存、安装包体积的影响，装好写进 `requirements.txt`（开发用的写进 `requirements-dev.txt`）
+2. **轻量**：识别开着时内存、CPU 占用低，不影响游戏帧数；对局中 0.3 秒一次的循环里不做 OCR、网络和阻塞 IO；托盘时只留必要的功能；界面用 Qt Widgets（PySide6，2026-12-18 起代替原来那套 pywebview + WebView2；同进程一个窗口加托盘，不再起窗口子进程）。加依赖前说明对内存、安装包体积的影响，装好写进 `requirements.txt`（开发用的写进 `requirements-dev.txt`）
 3. **开源**：AGPL-3.0。不提交 `captures/`、`data/`、数据库文件、`miniprogram/`、`site/`、密钥、别的玩家的名字和 ID。新加联网地址或收集的数据时，提醒维护者核对 `PRIVACY.md`；没有维护者批准不改 `PRIVACY.md`
 4. **数据可信优先**：识别不确定时不悄悄写入错数据，保留截图、标"待确认"让玩家改；读不出来的留空（`None`），不填 0
 5. **配置驱动**：识别规则（区域、模板、阈值、关键字）写在 `config/` 里，不写死在代码中
@@ -69,6 +69,41 @@
 
 ## 协作约定
 
+- **重启 Evo 窗口按命令行匹配杀进程，别按进程名**：`Get-Process python | Stop-Process -Force` 会把维护者本机的 `D:\AI\Basalt` 那个 9931 本地模型服务（`serve.server --engine-bin basalt.exe`）和 `md_cg.mcp_server` 一起杀。要杀 Evo 那个就过滤命令行：
+
+  ```powershell
+  Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Where-Object { $_.CommandLine -match 'qt_shell|qt_app|probe_win' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  ```
+
+  打包版（`dist/Evo/Evo.exe`）更省事，**按 `Path`、不按 `CommandLine`**：
+
+  ```powershell
+  Get-Process Evo | Where-Object { $_.Path -like 'D:\Github\Evo\dist\Evo\*' } | Stop-Process -Force
+  ```
+
+  ⚠ 第 123 轮实测：给打包版那条也写宽了（`CommandLine -match 'dist.Evo.(Evo|QtWebEngineProcess)'`）
+  会把**无关的进程一起杀**——`DeepSeek Harness.exe` 和 `niu.exe` 的工作目录里带着
+  `D:\Github\Evo\dist\Evo` 这个路径，命令行照样匹配。`Path` 是**可执行文件自己**在哪，
+  工作目录不算
+
+  窗口已经开着的话更省事：`EnumWindows` 找标题「Evo」拿 HWND，`PostMessage(hwnd, 0x0010, 0, 0)` 发 `WM_CLOSE`，让 Qt 自己走清理
+
+- **核「这一组红是不是我弄的」用单点回退，别 `git stash -u`**：团队六个人同时在改的树，
+  `git stash -u` 一摘就是六个人的未提交改动一起消失，`--quick` 的结果全变假红，
+  还会顺着「我修好了 → 反而红了」的假象查半天。第 124 轮实测：`git stash -u` 摘掉 56 个文件 →
+  126 秒那趟 `--quick` 报三组红，**全是假的**（`publish.NOTE_GROUPS` AttributeError 因为
+  `tools/publish.py` 被摘回 HEAD 版 · `test_qt_copy --loose-ceiling 0 就红` 因为工作区版
+  已经改成「上限压到 -1 才逼得出红」）
+
+  ```bash
+  git show HEAD:tools/xxx.py | sed -n '150,160p' | grep 某个名字     # 只问「那一行 HEAD 版有没有」
+  git checkout HEAD -- code/xxx.py                                  # 真要跑，就只回退这一个文件
+  ```
+
+  ⚠ 同族第二个坑：**`--quick` 按改动挑组** —— `git stash` 掉七份文件之后工作区只剩一个
+  `tools/` 下的文件 → **挑出 0 组、看着像全绿** ⇒ 核 `--quick` 基线要用 `--one <组名>`
 - 改动前先说明计划，要拍板的先问清再动手；改完如实写测了什么、跳过了什么
 - 每完成一个能运行的小功能就提交一次。提交说明第一行「模块：说明」（英文 `type(scope): 说明` 也收），下面写改了什么、为什么、怎么验证的。一个提交、一个 PR 只做一件事
 - 分支：所有改动先进 `beta`。网友从自己的 fork 向 `beta` 提 PR，有写权限的协作者可以把 PR 合进 `beta` 试；`main` 只放稳定版、有保护，`beta` 测稳以后由维护者合进 `main`。PR 标题、标签、CI 查什么见 CONTRIBUTING.md

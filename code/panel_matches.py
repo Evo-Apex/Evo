@@ -80,9 +80,15 @@ def url_with(**changes):
 
 # ---------- 战绩页的校准行（2026-11-11 用户决定，见 calibration.py 开头） ----------
 
-def calibration_rows(names=None, between=None, account_id=None):
-    """战绩页要显示的校准行 最新的在前 按账号和时间筛选"""
-    found = calibration.cached_adjustments(db())
+def calibration_rows(names=None, between=None, account_id=None, conn=None):
+    """战绩页要显示的校准行 最新的在前 按账号和时间筛选。
+
+    ⚠ `conn` 是第 110 轮加的：原来第一句是 `calibration.cached_adjustments(db())`，
+    而 `db()` 是 `if "db" not in g` → **Flask 那一档**。壳里 `qt_matches._with_calibration()`
+    手上明明就有那个 `conn`，却走这条 → `RuntimeError` → 外面 `except Exception` 一口吞掉
+    → **战绩页的 RP 校准行整块不显示**（`tools/qt_flask.py` 量的就是这个）。
+    """
+    found = calibration.cached_adjustments(conn or db())
     if account_id is not None:
         found = [c for c in found if c.get("account_id") == account_id]
     elif names is not None:

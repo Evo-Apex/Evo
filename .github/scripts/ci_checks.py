@@ -51,7 +51,6 @@ CI_SKIPPED_TESTS = frozenset({
     "test_english.py",          # 缺 captures/ 时退出非 0
     "test_installed.py",        # windows-latest 预装 Inno Setup 6 缺 ChineseSimplified.isl（发版需本机 Inno 7）
     "test_simplified_pubs.py",  # 缺 captures/ 时退出非 0
-    "test_splash.py",           # headless 虚拟屏幕 WinForms 像素采样与真机桌面有差异
     "test_tester.py",           # 缺 captures/ 且涉及截屏
     "test_wgc_capture.py",      # 需交互式桌面 WGC 句柄
 })

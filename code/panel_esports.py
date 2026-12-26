@@ -292,16 +292,23 @@ def member(player, team, main=False):
     embed 是平台官方嵌入播放器的地址，play 是用 Evo 自己的播放器时问清晰度和播放地址的接口（都没有就是不能在窗口里播）。"""
     embed = EMBED.get(player["platform"])
     off = player["platform"] == esports_data.NO_STREAM  # 不开直播的选手：照样列在队里，标"不直播"，点不开
+    can = player["platform"] in PLAYERS
+    # ⚠ 三个 `url_for` 要 Flask 的应用上下文，壳里没有（`qt_esports_watch` 第 82 轮直接调
+    # `roster()` → `member()`）。同 `qt_model._display_names` / `panel_account.me_view` 那一支：
+    # 面板里跑就拼网址，壳里只留「能不能播」那两个布尔（`play` / `danmaku` 是 None 表示不能）
+    from flask import has_app_context
+
+    ctx = has_app_context()
     return {"id": player["id"], "name": player["name"], "initial": player["name"][:1].upper(),
             "team": team, "main": main, "off": off, "platform": player["platform"],
             "platform_name": esports_data.NO_STREAM_NAME if off else live_status.NAMES[player["platform"]],
             "room": player["room"],
             "url": live_status.room_url(player["platform"], player["room"]),
             "embed": embed.format(room=player["room"]) if embed else None,
-            "play": url_for("esports.play", player_id=player["id"]) if player["platform"] in PLAYERS else None,
+            "play": url_for("esports.play", player_id=player["id"]) if can and ctx else (True if can else None),
             # 弹幕（只有用 Evo 自己的播放器时才有；平台官方的嵌入播放器里本来就有它自己的弹幕）
-            "danmaku": url_for("esports.danmaku_info", player_id=player["id"])
-            if player["platform"] in PLAYERS and danmaku.supported(player["platform"]) else None}
+            "danmaku": (url_for("esports.danmaku_info", player_id=player["id"]) if can and ctx
+                        else (True if can and danmaku.supported(player["platform"]) else None))}
 
 
 def roster(data, event):
@@ -722,10 +729,14 @@ def number_text(value, kind):
     return f"{round(value)}"
 
 
-def weekly_view(got, logos, args, now):
+def weekly_view(got, logos, args, now, link_fn=None):
     """每周总结页要显示的。got：scrims_data.get(kind="weekly") 的；args：网址里的 w（哪一周，周一的日期）、r（赛区）、
     m（地图，all 是全部）、b（榜：teams / players / legends）、s（按哪一列排）、o（asc / desc）；选的不在就用第一个、默认的。
-    队伍和选手榜只列够局数的（他定的：全部地图至少 minimum.all 局、单张图至少 minimum.map 局）。"""
+    队伍和选手榜只列够局数的（他定的：全部地图至少 minimum.all 局、单张图至少 minimum.map 局）。
+
+    link_fn：**拼胶囊那个跳转地址的**（`{w, r, m, b}` → 地址字符串）。缺省走 `url_for("esports.weekly", …)`；
+    Qt 壳里没有 flask 的 app context，传一个进来（`lambda **kw: ""`），壳里点胶囊是本地切状态、用不上网址。
+    第 81 轮 `EsportsPage` 挂 `WeeklyPage` 时炸在这里（`RuntimeError: Working outside of application context`）。"""
     out = {"off": got["off"], "error": got["error"], "fresh": got["ok"], "fetched_text": None, "stale_for": None,
            "weeks": [], "week": None, "regions": [], "maps": [], "boards": [], "board": None, "cols": [], "rows": [],
            "hidden": 0, "minimum": 0, "scope_games": None, "updated": None, "powered_url": SCRIMS_POWERED_URL}
@@ -752,6 +763,10 @@ def weekly_view(got, logos, args, now):
     here = {"w": week["start"], "r": region["name"], "m": scope["map"], "b": board_key}
 
     def link(anchor=True, **change):
+        """胶囊那一排每个选项的跳转地址（选区、选图、选榜都要带上已选的周和榜）。"""
+        if link_fn is not None:
+            base = link_fn(**{**here, **change})
+            return f"{base}#wk-board" if anchor and base else base
         return url_for("esports.weekly", **{**here, **change}, **({"_anchor": "wk-board"} if anchor else {}))
 
     for w in feed["weeks"]:
@@ -760,7 +775,8 @@ def weekly_view(got, logos, args, now):
         first = w["regions"][0]["scopes"][0]
         out["weeks"].append({"start": w["start"], "label": f"{start:%m-%d} – {end:%m-%d}", "live": w["live"],
                              "games": first["games"] if first["map"] == "all" else None, "on": w is week,
-                             "url": url_for("esports.weekly", w=w["start"], b=board_key)})
+                             "url": link_fn(w=w["start"], b=board_key) if link_fn is not None
+                             else url_for("esports.weekly", w=w["start"], b=board_key)})
     if len(week["regions"]) > 1:
         out["regions"] = [{"name": r["name"], "on": r is region, "url": link(r=r["name"], m="all")} for r in week["regions"]]
     out["maps"] = [{"name": "全部地图" if s["map"] == "all" else map_rotation.zh_map(s["map"]), "games": s["games"],
@@ -1164,37 +1180,49 @@ def play_failed(player_id):
     return jsonify(ok=True)
 
 
-@bp.get("/esports/stream/<player_id>")
-def stream(player_id):
-    """本机中转：把平台的视频转给页面里的播放器（斗鱼的 FLV：flv_relay.py；B站：HLS 接成一条 TS 流，hls_relay.py，
-    没有 HLS 才是 FLV）。要带面板的口令（别的网页不能让 Evo 去连平台）。
-    每一格（网址里的 s，多屏同看最多 4 格）一次只播一路：这一格开新的一路就停掉它上一路，别的格子不动。
-    取不到地址、连不上、不是 H.264 回 502 和原因，页面显示退路。"""
-    if not _valid_token():
-        abort(403)
-    player = _player(player_id)
-    if player is None or getattr(PLAYERS[player["platform"]], "DIRECT", False):
-        abort(404)
-    module, rate, first = PLAYERS[player["platform"]], _rate(), [True]
+class RelayFail(Exception):
+    """`open_relay()` 取不到地址或者连不上：`reason` 给页面挑退路的话
+    （`upstream` / `unreachable` / `flv_relay.RelayError.code` 那一族），`detail` 是日志里那句。"""
+
+    def __init__(self, reason, detail):
+        Exception.__init__(self, detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def open_relay(player, rate, slot, on_event=None):
+    """一路中转（`/esports/stream/<player_id>` 那个路由的核心），返回接好了的 `Relay`。
+
+    斗鱼的 FLV：`flv_relay.py`；B站：HLS 接成一条 TS 流（`hls_relay.py`，没有 HLS 才是 FLV）；
+    Twitch：HLS 经本机中转。取不到地址、连不上、不是 H.264 抛 `RelayFail`。
+
+    **壳里也调它**（第 96 轮）：看直播那一格用 Evo 自己的 `QMediaPlayer` 播
+    （`qt_watch_stream.open_stream()` → `StreamDevice`），没有 Flask 的 `request` /
+    `current_app` 可问 —— 所以 `rate` 和 `slot` 是参数、口令和 `url_for` 留在路由那一层。
+    """
+    module = PLAYERS[player["platform"]]
+    first = [True]
 
     def open_segment():
         body, found = module.open_segment(player["room"], rate, reuse=first[0])
         first[0] = False
         return body, found["ttl"]
 
-    def on_event(text):
+    def report(text):
         log.info("看直播：%s 房间 %s %s", player["platform"], player["room"], text)
+        if on_event is not None:
+            on_event(text)
 
     if hasattr(module, "open_relay"):  # 这个平台自己决定怎么接（B站：有 HLS 接 HLS；Twitch：接 HLS）
         try:
-            relay = module.open_relay(player["room"], rate, on_event=on_event)
+            relay = module.open_relay(player["room"], rate, on_event=report)
         except Exception as e:  # noqa: BLE001  取地址出的各种错
-            log.info("看直播：%s 房间 %s 没取到地址：%s", player["platform"], player["room"], e)
-            reason = "unreachable" if getattr(e, "unreachable", False) else "upstream"
-            return jsonify(ok=False, reason=reason, detail=str(e)), 502
+            report(f"没取到地址：{e}")
+            raise RelayFail("unreachable" if getattr(e, "unreachable", False) else "upstream", str(e)) from e
     else:
-        relay = flv_relay.Relay(open_segment, lead=live_status.PLATFORMS[player["platform"]].get("renew_lead", 5), on_event=on_event)
-    slot = _slot()
+        relay = flv_relay.Relay(open_segment,
+                                lead=live_status.PLATFORMS[player["platform"]].get("renew_lead", 5),
+                                on_event=report)
     with _playing_lock:
         old, _playing[slot] = _playing.get(slot), relay
     if old is not None:
@@ -1202,14 +1230,36 @@ def stream(player_id):
     try:
         relay.start()
     except flv_relay.RelayError as e:
-        log.info("看直播：%s 房间 %s 播不了：%s", player["platform"], player["room"], e)
-        reason = "unreachable" if (player["platform"] == "twitch" and watch_proxy.uses_proxy("twitch") and "代理" in str(e)) else e.code
-        return jsonify(ok=False, reason=reason, detail=str(e)), 502
-    mimetype = getattr(relay, "mimetype", "video/x-flv")
-    mimetype = getattr(relay, "mimetype", mimetype)  # B站：接上以后才知道是 FLV 还是 TS
+        report(f"播不了：{e}")
+        reason = ("unreachable" if (player["platform"] == "twitch"
+                                    and watch_proxy.uses_proxy("twitch") and "代理" in str(e)) else e.code)
+        raise RelayFail(reason, str(e)) from e
+    mimetype = getattr(relay, "mimetype", "video/x-flv")  # B站：接上以后才知道是 FLV 还是 TS
     log.info("看直播：开始中转 %s 房间 %s（清晰度 %s，%s%s）", player["platform"], player["room"], rate, mimetype,
              "" if slot == SLOTS[0] else f"，第 {int(slot) + 1} 格")
-    return Response(relay.stream(), mimetype=mimetype, headers={"Cache-Control": "no-store"})
+    return relay
+
+
+@bp.get("/esports/stream/<player_id>")
+def stream(player_id):
+    """本机中转：把平台的视频转给页面里的播放器（斗鱼的 FLV：flv_relay.py；B站：HLS 接成一条 TS 流，hls_relay.py，
+    没有 HLS 才是 FLV）。要带面板的口令（别的网页不能让 Evo 去连平台）。
+    每一格（网址里的 s，多屏同看最多 4 格）一次只播一路：这一格开新的一路就停掉它上一路，别的格子不动。
+    取不到地址、连不上、不是 H.264 回 502 和原因，页面显示退路。
+
+    干活的那一半在 `open_relay()` 里（第 96 轮拆出来的）：壳里看直播那一格直接调它，
+    字节给 `QMediaPlayer`，不经这个路由。"""
+    if not _valid_token():
+        abort(403)
+    player = _player(player_id)
+    if player is None or getattr(PLAYERS[player["platform"]], "DIRECT", False):
+        abort(404)
+    try:
+        relay = open_relay(player, _rate(), _slot())
+    except RelayFail as e:
+        return jsonify(ok=False, reason=e.reason, detail=e.detail), 502
+    return Response(relay.stream(), mimetype=getattr(relay, "mimetype", "video/x-flv"),
+                    headers={"Cache-Control": "no-store"})
 
 
 @bp.post("/esports/login/<platform>/start")

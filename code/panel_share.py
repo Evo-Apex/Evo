@@ -3,8 +3,9 @@
 """
 
 from datetime import date, datetime
+import base64
 
-from flask import Response, abort, render_template, request, url_for
+from flask import Response, abort, render_template, request
 
 import storage
 from panel_charts import legend_bars, rank_card, rp_chart, rp_sum, stat_cards
@@ -14,6 +15,23 @@ from panel_rows import badge_class, dash
 from post_match import in_stats
 
 routes = Routes()  # panel_app 里 routes.register(app)
+
+PNG_PREFIX = "data:image/png;base64,"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def png_bytes(data_url):
+    """网页传来的 data:image/png;base64,... → PNG 文件的内容。不是 PNG 就报错（这个口子只用来存分享图片）。
+
+    原来在 app_window.py（pywebview 的窗口拿去存盘）。2026-12-18 壳换成 Qt，保存图片的对话框还在
+    （阶段 4 用 QFileDialog 重做），解码这一半是面板的事，就留在这儿。
+    """
+    if not isinstance(data_url, str) or not data_url.startswith(PNG_PREFIX):
+        raise ValueError("不是 PNG 图片")
+    data = base64.b64decode(data_url[len(PNG_PREFIX):], validate=True)
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("不是 PNG 图片")
+    return data
 
 
 SHARE_RANGES = ("30", "all")  # 分享的概况卡片照旧只有近 30 局 / 全部（用户没要求按赛季）
@@ -39,9 +57,12 @@ def share_time(ended_at):
     return f"{year}{dt.month}月{dt.day}日 {dt:%H:%M}"
 
 
-def share_player(rows):
-    """今日、概况卡片上写的名字：优先用账号展示名；看全部账号时用最近一局的识别名。"""
-    view = account_view()
+def share_player(rows, view=None):
+    """今日、概况卡片上写的名字：优先用账号展示名；看全部账号时用最近一局的识别名。
+
+    ⚠ `view` 给壳里用（第 82 轮）：`account_view()` 走 flask 的 `g`，壳里没有应用上下文
+    （`qt_model.account_shape()` 那一份同形状）。"""
+    view = view if view is not None else account_view()
     current = view["current"]
     if current:
         return current["display_name"]
@@ -128,7 +149,24 @@ def share_options(kind, **args):
     w, h = SHARE_SIZE[kind]
     stamp = f"{datetime.now():%Y%m%d_%H%M}"
     name = {"match": "Evo单局战绩", "today": "Evo今日战绩", "overview": "Evo战绩概况"}[kind]
-    return {"kind": kind, "url": url_for(f"share_{kind}", **args), "w": w, "h": h, "file": f"{name}_{stamp}.png"}
+    return {"kind": kind, "url": share_url(kind, **args), "w": w, "h": h, "file": f"{name}_{stamp}.png"}
+
+
+def share_url(kind, **args):
+    """`url_for(f"share_{kind}")` 那个网址。
+
+    ⚠ 壳里没有请求上下文（第 82 轮 `qt_overview._share_view`）：照路由表那三个
+    `/share/<kind>.svg` 同一个形状拼，参数按字典序（`url_for` 也是这么排的）。"""
+    from flask import has_app_context, url_for
+
+    if has_app_context():
+        try:
+            return url_for(f"share_{kind}", **args)
+        except Exception:  # noqa: BLE001  应用上下文在、请求的没有（`/radar` 那种）
+            pass
+    query = "".join(f"{'&' if i else '?'}{key}={value}" for i, (key, value) in
+                    enumerate(sorted((args or {}).items(), key=lambda pair: str(pair[0]))))
+    return f"/share/{kind}.svg{query}"
 
 
 # ---------- 分享战绩：卡片图片（SVG）。网址里 name=0 时不写游戏名 ----------

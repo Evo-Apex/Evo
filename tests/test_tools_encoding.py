@@ -1,6 +1,6 @@
 """工具脚本编码与系统文件夹查询（tools/install.py、tools/build.py、tools/build_ffmpeg.py）：
 - install.special_folder 用 SHGetKnownFolderPath 查 Desktop / Programs，不走 PowerShell，保留中文路径，成功后释放指针，不支持的名字抛 ValueError
-- install.make_shortcut、build.get_webview2_setup 的 PowerShell 命令统一设无 BOM UTF-8 输出，子进程显式传 encoding="utf-8" 与 errors="replace"
+- install.make_shortcut 和 build_ffmpeg.self_check 的 PowerShell / 子进程命令显式传 encoding="utf-8" 与 errors="replace"（2026-12-19 第 48 轮：build.get_webview2_setup 那半边跟着 webview2.py 一起删了）
 - build_ffmpeg.self_check 显式传 encoding="utf-8" 与 errors="replace"
 - build.add_ffmpeg 在打包前强制校验 dist/ffmpeg/evo_sources.json 源码指纹与 build_ffmpeg.self_check 能力自检
 
@@ -124,25 +124,13 @@ def test_install_known_folders_and_shortcut(install):
 
 
 def test_build_and_ffmpeg_utf8(build, build_ffmpeg):
-    """契约 2：build.get_webview2_setup 与 build_ffmpeg.self_check 显式使用 UTF-8 解码子进程输出。"""
+    """契约 2：build_ffmpeg.self_check 显式使用 UTF-8 解码子进程输出。
+
+    第 48 轮以前这半边还有 build.get_webview2_setup（下载 WebView2 安装程序那 18 行）；
+    webview2.py 整个删掉以后只剩 ffmpeg 这半边。
+    """
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        fake_setup = tmp / "测试目录" / "MicrosoftEdgeWebview2Setup.exe"
-        fake_setup.parent.mkdir(parents=True)
-        fake_setup.write_bytes(b"setup")
-
-        fake_result = subprocess.CompletedProcess(
-            args=["powershell"],
-            returncode=0,
-            stdout="Valid\nCN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond\n",
-            stderr="",
-        )
-        with mock.patch.object(build, "WEBVIEW2_SETUP", fake_setup), \
-                mock.patch.object(build.subprocess, "run", return_value=fake_result) as mock_build_run:
-            build.get_webview2_setup()
-            build_cmd = mock_build_run.call_args.args[0]
-            build_kwargs = mock_build_run.call_args.kwargs
-
         fake_ffmpeg = tmp / "ffmpeg.exe"
         fake_ffmpeg.write_bytes(b"bin-" + build_ffmpeg.NV_MIN_DRIVER.encode() + b"-end")
         all_tokens = []
@@ -159,15 +147,7 @@ def test_build_and_ffmpeg_utf8(build, build_ffmpeg):
             build_ffmpeg.self_check(fake_ffmpeg)
             ff_calls = list(mock_ff_run.call_args_list)
 
-    build_ps = build_cmd[-1]
     return _report({
-        "build.get_webview2_setup 在 PowerShell 设无 BOM UTF-8 且 subprocess.run 显式 UTF-8":
-            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);" in build_ps
-            and build_kwargs.get("capture_output") is True
-            and build_kwargs.get("text") is True
-            and build_kwargs.get("encoding") == "utf-8"
-            and build_kwargs.get("errors") == "replace"
-            and build_kwargs.get("check") is True,
         "build_ffmpeg.self_check 每次 subprocess.run 均显式传 encoding='utf-8' 与 errors='replace'":
             len(ff_calls) == 8
             and all(

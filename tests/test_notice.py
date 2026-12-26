@@ -406,28 +406,39 @@ def changelog_checks(out):
 
 
 def window_checks(out):
-    """托盘新开窗口时让第一页弹公告卡片；只待在托盘、窗口已经开着（调到前面）时不弹。不真的开窗口。"""
+    """托盘新开窗口时让第一页弹公告卡片；只待在托盘、窗口已经开着（调到前面）时不弹；窗口打不开用浏览器。不真的开窗口。"""
+    import qt_shell
+
     server = evo_app.PanelServer(lambda *_: None)
     server._start_server = lambda: "http://127.0.0.1:1/"
-    saved, opened = (evo_app.webview2.available, evo_app.webbrowser.open, evo_app.app_shell.launch_app_window), []
+    opened, seen = [], []
+    saved = (qt_shell.is_open, qt_shell.focus_window, qt_shell.open_window, evo_app.webbrowser.open)
     notice_center.take_open_request()
     try:
-        server.open(window=False)
+        evo_app.webbrowser.open = opened.append  # 窗口打不开时该走到这儿
+        server.open(window=False)  # 只待在托盘：不开窗口
         tray_only = notice_center.take_open_request()
-        server._window = type("Alive", (), {"is_alive": lambda self: True, "pid": os.getpid()})()
-        server._focus = threading.Event()
-        server.open()
-        front = notice_center.take_open_request()
-        server._window, server._no_webview2 = None, True
-        evo_app.webview2.available = lambda: False
-        evo_app.app_shell.launch_app_window = lambda *a, **k: None
-        evo_app.webbrowser.open = opened.append
+
+        qt_shell.open_window = lambda **kw: seen.append(kw.get("url"))  # 记下来，不真开
         server.open()
         fresh = notice_center.take_open_request()
+
+        qt_shell.is_open = lambda: True  # 窗口已经开着：只调到前面
+        qt_shell.focus_window = lambda: seen.append("front")
+        server.open()
+        front = notice_center.take_open_request()
+
+        def boom(**kwargs):
+            raise RuntimeError("窗口炸了")
+
+        qt_shell.is_open, qt_shell.open_window = (lambda: False), boom  # Qt 建窗口炸了
+        server.open()
+        fallback = notice_center.take_open_request()
     finally:
-        evo_app.webview2.available, evo_app.webbrowser.open, evo_app.app_shell.launch_app_window = saved
-    out["新开窗口时让第一页弹卡片；只待在托盘、窗口开着调到前面时不弹"] = (
-        not tray_only and not front and server._focus.is_set() and fresh and opened == ["http://127.0.0.1:1/"])
+        qt_shell.is_open, qt_shell.focus_window, qt_shell.open_window, evo_app.webbrowser.open = saved
+    out["新开窗口时让第一页弹卡片；调到前面时不弹；窗口打不开时退回浏览器"] = (
+        not tray_only and fresh and not front and fallback
+        and seen == ["http://127.0.0.1:1/", "front"] and opened == ["http://127.0.0.1:1/"])
 
 
 def tray_checks(out, base):

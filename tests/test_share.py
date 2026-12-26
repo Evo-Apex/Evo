@@ -1,4 +1,4 @@
-"""分享战绩：卡片图片（panel_app.py 的"分享战绩"、panel/templates/share/）、对话框（_share.html）、保存图片（app_window.py）。
+"""分享战绩：卡片图片（panel_share.py、panel/templates/share/）、对话框（_share.html）、保存图片（解码在 panel_share.png_bytes，存盘阶段 4 用 QFileDialog 重做）。
 不用截图，不开浏览器（用 Flask 自带的测试客户端）。
 
 - 三种卡片（单局、今日、概况）都是写对了的 SVG（能按 XML 解析），不引用别的文件（字体、图标都嵌在里面）
@@ -22,7 +22,6 @@ from unittest.mock import patch
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
-import app_window
 import calibration
 import panel_app
 import panel_overview
@@ -213,11 +212,11 @@ def main():
         odd_ok = False
 
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
-    saved = app_window._png_bytes("data:image/png;base64," + base64.b64encode(png).decode()) == png
+    saved = panel_share.png_bytes("data:image/png;base64," + base64.b64encode(png).decode()) == png
     rejected = []
     for bad in ("data:image/svg+xml;base64,PHN2Zy8+", "data:image/png;base64," + base64.b64encode(b"GIF89a").decode(), None):
         try:
-            app_window._png_bytes(bad)
+            panel_share.png_bytes(bad)
         except ValueError:
             rejected.append(bad)
 

@@ -6,7 +6,8 @@
 - 打开 Evo 就弹出窗口（加 --background 则只待在托盘里：开机自启时这样打开，见 autostart.py）。Evo 已经在运行时再双击，
   就把窗口弹出来。关掉窗口 Evo 仍在托盘里继续记录，第一次关时会弹通知提示一下
 - 右键托盘图标：打开 Evo / 暂停记录 / 退出；单击图标也能打开窗口。面板显示在 Evo 自己的窗口里
-  （Windows 自带的 WebView2，见 app_window.py），窗口也在单独的进程里，关掉就把内存还给系统
+  （PySide6 的 Qt 壳，窗口在单独一条线程里跑 Qt 的事件循环，见 qt_shell.py / qt_app.py；2026-12-18
+  以前是 pywebview + WebView2 的子进程）
 - 打游戏时按快捷键也能把面板叫出来（默认关闭，2026-12-08 用户要的）：可通过 settings.json 的 open_hotkey（如 Ctrl+Alt+E）
   或环境变量 EVO_HOTKEY 开启，用 Windows 自己的 RegisterHotKey（不是键盘钩子，见 hotkey.py）。注册失败会弹托盘通知，菜单写当前的键
 - 图标：平时是 Evo 图标；正在记录时右下角有个小红点；暂停时变灰。鼠标停在图标上能看到状态
@@ -67,10 +68,11 @@ import evo_usage  # noqa: E402
 import game_window  # noqa: E402
 import hotkey  # noqa: E402
 import storage  # noqa: E402
-import webview2  # noqa: E402
 from game_detect import GAME_PROCESSES, game_running  # noqa: E402
 from icons import base_icon  # noqa: E402
 from paths import ASSETS_DIR, CAPTURES_DIR, DATA_DIR, DB_PATH, FROZEN, LOG_DIR  # noqa: E402
+from recorder import find_ffmpeg  # noqa: E402  （第 122 轮：启动日志报 ffmpeg 找没找到；main() 里
+# `recorder` 是 `Recorder(...)` 那个局部变量，这里只拿函数不拿模块，免得名字打架）
 
 APP_NAME = "Evo"
 # 同一个数据文件夹只能运行一个 Evo（防止同一局被记两遍）；数据文件夹不同（比如测试用的临时文件夹）互不影响
@@ -780,9 +782,15 @@ def port_free(port):
         return s.connect_ex(("127.0.0.1", port)) != 0  # 跳过已有监听者；能不能绑定要等服务器确认
 
 
-def window_process(url, focus, queue):
-    """兼容旧入口与测试：委托轻量模块 webview2.run_window，避免窗口子进程重导托盘模块。"""
-    return webview2.run_window(url, focus, queue)
+def window_process(url, focus=None, queue=None):
+    """兼容旧入口：在当前线程里开一个 Qt 窗口，窗口关掉才返回。
+
+    以前这里是 `webview2.run_window(url, focus, queue)`——起一个子进程、往里塞一个 focus 事件和
+    一个消息队列。同进程以后 focus 和队列都不需要了（qt_shell 用信号），参数留着只为叫得动旧代码。
+    """
+    import qt_shell
+
+    return qt_shell.run_window(url=url)
 
 
 MAX_BROKEN_BACKUPS = 2
@@ -836,21 +844,18 @@ def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
 
 
 class PanelServer:
-    """第一次点"打开面板"时，在本程序里启动面板（只接受本机访问），然后在单独的进程里打开 Evo 窗口。
-    窗口已经开着，就把它调到最前面；窗口打不开或没有 WebView2 时，优先改用本机 Edge/Chrome 独立应用窗口，
-    实在没有 Chromium 浏览器才退回系统默认浏览器。"""
+    """第一次点"打开面板"时，在本程序里启动面板（只接受本机访问），然后开 Evo 窗口。
+    窗口已经开着，就把它调到最前面；窗口打不开（Qt 建窗口炸了之类），改用浏览器打开。
+
+    窗口以前在单独的进程里（pywebview + WebView2，见 app_window.py），关掉窗口就把那一百多 MB
+    还给系统。2026-12-18 换成 Qt 壳以后是**同一个进程**：窗口和托盘、面板服务住在一起，
+    识别循环和窗口之间不用再过队列和 pickle。见 qt_shell.py。"""
 
     def __init__(self, log, on_window_closed=None):
         self.log, self.url, self._server = log, None, None
-        self._window, self._focus = None, None
-        self._shell = None
-        self._lock = threading.Lock()
-        self.on_window_closed = on_window_closed or (lambda: None)
+        self._lock = threading.Lock()  # 双击 exe 和点托盘可能同时要求开窗口
+        self.on_window_closed = on_window_closed or (lambda: None)  # 用户关掉窗口后调用（退出程序时不算）
         self._closing = False
-        self._no_webview2 = False
-        self._webview_retried = False
-        self._webview_broken = False
-        self._opening_fallback = False
 
     def warm(self):
         """后台预热本地面板服务（与托盘初始化并行，减少冷启动等面板首开的时间）。"""
@@ -929,21 +934,22 @@ class PanelServer:
             url = self._start_server()
             if url is None or not window:
                 return url
-            if self._window is not None and self._window.is_alive():
-                raise_existing = (self._window.pid, self._focus)
-            else:
-                sim = webview2.simulated()
-                use_fallback = (
-                    (sim == "shell")
-                    or self._webview_broken
-                    or (self._no_webview2 and not webview2.available())
-                )
-                if not use_fallback and self._shell is not None:
-                    old_shell, self._shell = self._shell, None
-        if raise_existing is not None:
-            pid, focus = raise_existing
-            _user32.AllowSetForegroundWindow(pid)
-            focus.set()
+            import qt_shell
+
+            if qt_shell.is_open():
+                qt_shell.focus_window()
+                return url
+            import notice_center  # 新开窗口（不是调到前面）：窗口画的第一页弹公告卡片（2026-12-07 用户定的）
+
+            notice_center.request_open()
+            try:
+                qt_shell.open_window(url=url, on_closed=self._window_closed)
+            except Exception:  # noqa: BLE001 窗口建不起来：至少用浏览器给玩家看战绩
+                _write_log(self.log, f"Evo 窗口打不开，改用浏览器打开面板。原因：\n{traceback.format_exc()}",
+                           logging.ERROR)
+                webbrowser.open(url)
+                return url
+            evo_usage.mark(os.getpid(), "window")
             return url
         if old_shell is not None:
             old_shell.close()
@@ -956,64 +962,10 @@ class PanelServer:
         self._spawn_window(url)
         return url
 
-    def _watch_window(self, proc, queue, url):
-        problem = None
-        while True:
-            try:
-                kind, detail = queue.get(timeout=1)
-            except Empty:
-                if proc.is_alive():
-                    continue
-                break
-            if kind == "installed":
-                self.log(detail)
-            elif kind == "log":
-                levelno, text = detail
-                _write_log(self.log, text, levelno)
-            else:
-                problem = kind, detail
-        if problem is None:
-            if not self._closing:
-                self.on_window_closed()
-            return
-        kind, detail = problem
-        if kind == "webview2-timeout":
-            # 此处有意为之 慢盘冷启动超时不挪动玩家现有缓存 避免误清登录态 直接切独立窗口兜底
-            with self._lock:
-                self._no_webview2 = True
-                self._webview_broken = True
-            _write_log(self.log, f"WebView2 初始化超时（{detail}），保留现有缓存并改用独立应用窗口或浏览器打开面板", logging.WARNING)
-            self._open_fallback(url)
-            return
-        if kind == "webview2-failed":
-            has_runtime = webview2.portable_runtime_dir() is not None or webview2.installed_version() is not None
-            with self._lock:
-                should_retry = (
-                    not self._closing
-                    and not self._webview_retried
-                    and not webview2.simulated()
-                    and has_runtime
-                )
-                if should_retry:
-                    self._webview_retried = True
-                else:
-                    self._no_webview2 = True
-                    self._webview_broken = True
-            if should_retry:
-                _write_log(self.log, f"WebView2 初始化失败（{detail}），清理窗口缓存后重试一次", logging.WARNING)
-                _quarantine_webview_cache(DATA_DIR / "webview", self.log)
-                self._spawn_window(url)
-                return
-            _write_log(self.log, f"WebView2 初始化失败（{detail}），改用独立应用窗口或浏览器打开面板", logging.ERROR)
-            self._open_fallback(url)
-            return
-        if kind == "no-webview2":
-            with self._lock:
-                self._no_webview2 = True
-            _write_log(self.log, f"电脑上没有 WebView2（{detail}），改用独立应用窗口或浏览器打开面板", logging.WARNING)
-        else:
-            _write_log(self.log, f"Evo 窗口打不开，改用独立应用窗口或浏览器打开面板。原因：\n{detail}", logging.ERROR)
-        self._open_fallback(url)
+    def _window_closed(self):
+        """窗口线程报告：用户关掉了窗口（Evo 还在托盘里）。"""
+        if not self._closing:
+            self.on_window_closed()
 
     def _start_server(self):
         if self._server is None:
@@ -1045,16 +997,13 @@ class PanelServer:
             if self._closing:
                 return
             self._closing = True
-            win, self._window = self._window, None
-            shell, self._shell = self._shell, None
-            srv = self._server
-        if win is not None and win.is_alive():
-            win.terminate()
-        if shell is not None:
-            shell.close()
-        if srv is not None:
-            srv.shutdown()
-            srv.server_close()
+            import qt_shell
+
+            qt_shell.close_window()  # 窗口那个线程退出（不是 terminate：Qt 的清理要跑完）
+            if self._server is not None:
+                self._server.shutdown()
+                self._server.server_close()
+        if self._server is not None:
             from panel_recordings import recording_test
 
             recording_test.close()
@@ -1250,6 +1199,9 @@ def main():
                                                   exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     log(f"Evo {storage.APP_VERSION} 启动{'（源码运行）' if not FROZEN else ''}。数据文件夹：{DATA_DIR}；"
         f"把这些进程当作游戏：{'、'.join(args.game)}" + ("；只进托盘、不弹窗口（--background）" if args.background else ""))
+    ffmpeg = find_ffmpeg(DATA_DIR)  # 第 122 轮：打包尾巴 add_ffmpeg() 绿没绿，启动日志里看得见
+    log("录像 ffmpeg：" + (f"有（{ffmpeg}）" if ffmpeg else
+        "没有——录像转 MP4、剪高光、截缩略图都用它（设置→录像能看；PATH 里放一份也认）"))
     try:
         log(_startup_env_summary())
     except Exception as e:  # noqa: BLE001 启动环境摘要异常不阻断启动
@@ -1274,7 +1226,6 @@ def main():
 
         # 小安装程序被杀毒软件卡住时最多等 2 分钟：放在后台，不耽误托盘图标出来
         threading.Thread(target=update_install_state, name="install-state", daemon=True).start()
-        webview2.unblock(log)  # 用 Windows 自带的解压缩解开的：去掉 DLL 上"从网上下载的"标记，不然窗口打不开
     autostart.after_start(log)  # 开机自启：程序换了位置、装了安装版就跟着改；状态写进日志
 
     icons = load_icons()

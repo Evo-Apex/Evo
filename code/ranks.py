@@ -33,6 +33,17 @@ def has_divisions(tier):
     return "starts" in _BY_NAME[tier]
 
 
+def division_of(tier, division):
+    """这个段位名里的段号认不认：不在 `DIVISIONS` 里就当没有段（返回 None）。
+
+    维护者真库 62 局的 `rank_division` 存的是 `DP27` / `DP64` 这种（`rank_tier` 倒是对的，
+    `rank_progress` 0–1000 也对）—— 段内进度那个数被当成段号存进来了。不认的话
+    `panel_charts.rank_card` 那句 `DIVISIONS.index(division)` 直接 `ValueError`
+    （最近一次是钻石时才炸，大师不分段所以这两个月一直没炸）。
+    """
+    return division if division and has_divisions(tier) and division in DIVISIONS else None
+
+
 def rank_name(tier, division):
     """面板上显示的段位名：钻石 II；不分段的只写段位名（大师）。"""
     return f"{tier} {division}" if division and has_divisions(tier) else tier
@@ -47,6 +58,10 @@ def score(tier, division, progress):
     if not has_divisions(tier):
         return progress if progress >= t["start"] else t["start"] + progress
     if division not in DIVISIONS:
+        # 段号认不出（维护者真库那种 `DP27`）：画不出一条有意义的分数 —— 估在段底的话
+        # 真库上 22 个钻石点和 20 个大师点交替，走势图上就是一片锯齿。这种行留给
+        # `panel_charts.readable_rank()`（段位卡那一档：段位和进度读到了就算），
+        # 走势图这一档要的是**连续的分数**，读不全就不画（原则 4）。
         return None
     return t["starts"][DIVISIONS.index(division)] + progress
 

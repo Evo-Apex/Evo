@@ -89,3 +89,10 @@ release/看直播封面/
 *.p12
 node_modules/
 cos.json
+
+# 探针在仓库根跑的时候 `paths.DATA_DIR` 会落到这儿（真文件在 data/ 下）
+feedback_cache.json
+
+# 探针 / 运行时杂件（第 130 轮：两个都被误提交过一次）
+nohup.out
+launch_pick.json

@@ -48,14 +48,57 @@ def config_checks():
     }
 
 
+def card_dp_checks():
+    """第 83 轮：`panel_charts.rank_card` 那句 `DIVISIONS.index(division)` 在段号是 `DP27`
+    这种历史值时直接 `ValueError`（最近一次恰好是大师时不炸，因为大师不分段走不到那句）。"""
+    import panel_charts  # noqa: PLC0415
+
+    def row(tier, division, progress, when):
+        return {"rank_tier": tier, "rank_division": division, "rank_progress": progress,
+                "ended_at": when, "rp_delta": 10}
+
+    card = panel_charts.rank_card([row("钻石", "DP64", 21, "2026-12-19 10:37:00")], ())
+    return {
+        "段号是历史值时段位卡不炸：徽章只有字母、名字不带上那串 DP":
+            card is not None and card["badge"] == "D" and card["name"] == "钻石"
+            and card["division"] is None and card["progress"] == 21,
+        "段号认得出时照旧带段数（钻石 II → 徽章 D2、名字「钻石 II」）":
+            panel_charts.rank_card([row("钻石", "II", 964, "2026-12-19 10:37:00")], ())["badge"] == "D2"
+            and panel_charts.rank_card([row("钻石", "II", 964, "2026-12-19 10:37:00")], ())["name"] == "钻石 II",
+        "大师不写段（段号是历史值也一样）":
+            panel_charts.rank_card([row("大师", "DP27", 335, "2026-12-19 17:30:00")], ())["name"] == "大师"
+            and panel_charts.rank_card([row("大师", "DP27", 335, "2026-12-19 17:30:00")], ())["badge"] == "M",
+        # 走势图要 2 个以上**读得全**的点才画（「有段位的局少于 2 局时返回 None」），
+        # 段号认不出的那种画不出连续分数、不进折线，但段位卡照样认（`readable_rank`）
+        "段号认不出的那些点不进折线，但段位卡照样认":
+            panel_charts.rp_chart([row("钻石", "DP64", 21, "2026-12-19 10:37:00"),
+                                    row("钻石", "DP65", 30, "2026-12-19 11:37:00")], ()) is None
+        and panel_charts.rp_chart([row("钻石", "DP64", 21, "2026-12-19 10:37:00"),
+                                   row("大师", None, 335, "2026-12-19 11:37:00")], ()) is None
+        and panel_charts.rp_chart([row("大师", None, 335, "2026-12-19 10:37:00"),
+                                   row("钻石", "DP64", 21, "2026-12-19 11:37:00"),
+                                   row("大师", None, 400, "2026-12-19 12:37:00")], ()) is not None
+        and panel_charts.readable_rank(row("钻石", "DP64", 21, "2026-12-19 10:37:00"))
+        and not panel_charts.readable_rank(row("钻石", "DP64", None, "2026-12-19 10:37:00")),
+    }
+
+
 def score_checks():
     return {
         "钻石 II 964 → 14964（钻石 IV 从 12000 起）": ranks.score("钻石", "II", 964) == 14964,
         "黄金 IV 0 → 5500": ranks.score("黄金", "IV", 0) == 5500,
         "大师不分段：203 当作超出 16000 的部分，16203 当作总分": ranks.score("大师", None, 203) == 16203
         and ranks.score("大师", None, 16203) == 16203,
-        "读不全（没有段、没有进度、不认识的段位）返回空": ranks.score("钻石", None, 5) is None
-        and ranks.score("钻石", "II", None) is None and ranks.score("翡翠", "II", 5) is None,
+        # 第 83 轮改的：维护者真库 62 局的 `rank_division` 存的是 `DP27` 这种（段内进度那个数
+        # 被当成段号存进来了）。原来一律返回空 → `panel_charts.latest_rank` 把那些局整条跳过
+        # → 段位卡永远退回更早以前的那一局（真库上「最近一次是钻石」的 22 局一张卡都出不来）、
+        # 走势图上那些点凭空消失。段位和进度都读到了，只有段号没读到：估在段底（IV 的起点）
+        "读不全（没有进度、不认识的段位、段号认不出的 DP27）返回空":
+            ranks.score("钻石", "II", None) is None and ranks.score("翡翠", "II", 5) is None
+            and ranks.score("钻石", None, 5) is None and ranks.score("钻石", "DP64", 21) is None,
+        "段号认不认（ranks.division_of）：大师不分段、DP27 不认、II 认":
+            ranks.division_of("大师", "DP27") is None and ranks.division_of("钻石", "DP64") is None
+            and ranks.division_of("钻石", "II") == "II" and ranks.division_of("钻石", None) is None,
         "显示名：钻石 II；大师不写段": ranks.rank_name("钻石", "II") == "钻石 II" and ranks.rank_name("大师", None) == "大师",
         "反过来换算（大厅校准补段位用）：6989 → 黄金 III 739，7040 → 黄金 II 40，8783 → 白金 IV 283":
             ranks.rank_at(6989) == ("黄金", "III", 739) and ranks.rank_at(7040) == ("黄金", "II", 40)
@@ -157,7 +200,7 @@ def chart_checks():
 def main():
     print("段位（分数线、经验值页、段位卡片、走势图）")
     checks = {}
-    for part in (config_checks, score_checks, xp_checks, card_checks, chart_checks):
+    for part in (config_checks, score_checks, xp_checks, card_checks, card_dp_checks, chart_checks):
         checks.update(part())
     return report(checks)
 

@@ -25,7 +25,6 @@ import log_export
 import pack_watcher
 import system_load
 import tester_answers
-import webview2
 
 
 class _FakeProc:
@@ -82,21 +81,42 @@ class LogFoundationTest(unittest.TestCase):
             rec._read(_FakeProc(), q, {"saved": 0})
             self.assertIn((logging.WARNING, "子进程告警"), records)
 
-            wq = Queue()
+            # 窗口以前是子进程：它的日志要过队列、由 _watch_window 转发进文件。同进程以后
+            # 窗口的日志直接进 evo logger（转发那半还是 collect 子进程在用），这里验的是
+            # 开窗时报给托盘、关窗时报回来，以及窗口打不开时退回浏览器。
+            import qt_shell
+
             closed = []
+            written = []  # _write_log 见到没有 _emit_level 的回调就原样单参调用，正好收文本
+            panel = evo_app.PanelServer(written.append, on_window_closed=lambda: closed.append(True))
+            with mock.patch.object(panel, "_start_server", return_value="http://127.0.0.1:5000/"), \
+                 mock.patch.object(qt_shell, "open_window",
+                                   side_effect=lambda url=None, on_closed=None: on_closed()), \
+                 mock.patch("evo_app.webbrowser.open") as open_browser:
+                self.assertEqual(panel.open(), "http://127.0.0.1:5000/")
+            self.assertEqual(closed, [True])  # 窗口线程报「用户关掉了」，Evo 还在托盘里
+            open_browser.assert_not_called()  # 没出错就别去开浏览器
 
-            def fake_run(_url, _focus):
-                logging.getLogger("evo").info("窗口子进程正常日志")
+            # 已经开着：只调到前面，不再开第二个
+            with mock.patch.object(panel, "_start_server", return_value="http://127.0.0.1:5000/"), \
+                 mock.patch.object(qt_shell, "is_open", return_value=True), \
+                 mock.patch.object(qt_shell, "focus_window", return_value=True) as focus, \
+                 mock.patch.object(qt_shell, "open_window") as again, \
+                 mock.patch("evo_app.webbrowser.open") as open_browser2:
+                panel.open()
+            focus.assert_called_once()
+            again.assert_not_called()
+            open_browser2.assert_not_called()
 
-            with mock.patch.object(webview2, "available", return_value=True), \
-                 mock.patch.dict(sys.modules, {"app_window": SimpleNamespace(run=fake_run)}):
-                webview2.run_window("http://127.0.0.1:5000/", None, wq)
-            panel = evo_app.PanelServer(emit, on_window_closed=lambda: closed.append(True))
-            with mock.patch("evo_app.webbrowser.open") as open_browser:
-                panel._watch_window(_FakeProc(), wq, "http://127.0.0.1:5000/")
-            self.assertIn((logging.INFO, "窗口子进程正常日志"), records)
-            self.assertEqual(closed, [True])
-            open_browser.assert_not_called()
+            # 窗口建不起来：记日志 + 用浏览器打开，别把玩家关在门外
+            with mock.patch.object(panel, "_start_server", return_value="http://127.0.0.1:5000/"), \
+                 mock.patch.object(qt_shell, "open_window", side_effect=RuntimeError("窗口炸了")), \
+                 mock.patch("evo_app.webbrowser.open") as open_browser3:
+                panel.open()
+            open_browser3.assert_called_once_with("http://127.0.0.1:5000/")
+            self.assertTrue(any("窗口炸了" in text for text in written), written)
+
+            panel.close()
         finally:
             logger.removeHandler(catcher)
 

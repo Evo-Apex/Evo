@@ -22,8 +22,6 @@ import hotkey
 import installed
 import live_status
 import map_rotation
-import mirrorchyan
-import panel_esports
 import platform_account
 import predator_line
 import recorder  # game_window 本来就带上了它（找窗口），不多占内存
@@ -83,7 +81,17 @@ CONTRIBUTORS = load_contributors()
 
 # 鸣谢卡片"官方合作"里派圈助手后面的 APEX DATA TOOLBOX · 薄荷佬（2026-12-02 用户要的；合作时他同意的做法里写了
 # "设置页鸣谢也加上他"）：点了用浏览器打开他的网站，地址和电竞页「训练赛积分」最底下的署名是同一个。叶子图标是 Evo 自己画的，没用他的 logo
-DATA_PARTNER = {"name": "APEX DATA TOOLBOX", "author": "薄荷佬", "url": panel_esports.SCRIMS_POWERED_URL}
+def data_partner():
+    """积分榜下面那条「POWERED BY」那一块（`panel_esports.SCRIMS_POWERED_URL`）。
+
+    ⚠ 第 85 轮 RSS：原来是一个模块级字典 `DATA_PARTNER`、`import panel_esports` 顶层。
+    那个蓝图顶层带 `danmaku`（量出来 10 MB）+ 五个 watch_* + 两个 chat + flv_relay，
+    而壳里 `qt_app` → `qt_settings` → `panel_settings` 是无条件 import 的 —— 不开电竞页
+    也全在内存里。改成函数：谁要谁 import，模块加载时一个都不拉
+    """
+    import panel_esports
+
+    return {"name": "APEX DATA TOOLBOX", "author": "薄荷佬", "url": panel_esports.SCRIMS_POWERED_URL}
 
 
 def sidebar_auto_seconds():
@@ -142,6 +150,14 @@ def hotkey_setting():
 @bp.route("/settings")
 def page():
     # 截图有几张、能删几张这里不数（截图多时要好几秒，整页都等着），页面打开后脚本再取 /settings/shots（_shots.html）
+    # ⚠ `mirrorchyan` 以前是顶层 import：Qt 壳 import `panel_settings` 就把它带上（连着
+    # `game_accounts`、`pack_storage`、`steam_nicknames`、`update_common` 一整串，量出来 10 MB）。
+    # 壳里只有设置页要读渠道 / CDK 那几个键 —— 挪进来，只有真打开设置页（或者壳里读这几项）才加载
+    # ⚠ `updater` 也一样：它顶层带 `update_download`（→ `mirrorchyan` → `game_accounts`、
+    # `pack_storage`、`steam_nicknames` 一整串）。只有设置页那一句 `job=` 要看进度
+    import mirrorchyan
+    import updater
+
     return render_template(
         "settings.html",
         hotkey=hotkey_view(),
@@ -174,7 +190,7 @@ def page():
         developers=[{**dev, "avatar": github_avatar(dev["login"])} for dev in DEVELOPERS],
         contributors=CONTRIBUTORS[:CONTRIB_TOP],
         more_contributors=CONTRIBUTORS[CONTRIB_TOP:],
-        data_partner=DATA_PARTNER,
+        data_partner=data_partner(),
         update_auto=app_settings.get("update_auto") is True,
         stats_on=telemetry.consent() is True,
         last_check=app_settings.get("update_last_check"),

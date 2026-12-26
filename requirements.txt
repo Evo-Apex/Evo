@@ -16,9 +16,33 @@ onnxruntime==1.31.0               # rapidocr 用它跑模型
 Flask==3.1.3                      # 本机网页面板
 Werkzeug==3.1.9                   # Flask 带的，code/evo_app.py 也直接用
 itsdangerous==2.2.0               # Flask 带的，code/panel_tools.py 也直接用（游戏设置的预览凭据）
-pywebview==6.2.1                  # Evo 窗口（Windows 自带的 WebView2）
-pythonnet==3.2.1                  # pywebview 在 Windows 上要它，启动画面（code/splash.py）也直接用
 pystray==0.19.5                   # 托盘图标
 pillow==12.3.0                    # 图标、截图、分享图
 cryptography==47.0.0              # 扫码传战绩时生成临时 HTTPS 证书
 psutil==7.2.2                     # 扫码传战绩时读取局域网网卡和子网
+
+# Evo 的 Qt 壳（2026-12-18 起，代替 pywebview + WebView2；2026-12-19 第 45 轮摘壳完成，上面那两行删了）
+# 只装 Essentials（QtCore/QtGui/QtWidgets/QtSvg，6.12.1 的解包 210 MB、装好 208 MB，打进安装包时
+# tools/evo.spec 的 PySide6 钩子只带用得着的模块，实测 _internal 多 20-30 MB）；同进程一个窗口
+# 加托盘实测 28.4 MB 工作集，对面板 130 MB 是净省。许可证是 LGPL-3.0（打包时要附全文、
+# DLL 得能替换——PyInstaller 的 onedir 就满足）
+PySide6-Essentials==6.12.1
+# 可选的两个包，2026-12-22 第 96 轮装上（**以前一直是注释掉的**，于是这两处的功能
+# 全部走「没装就退化」那一支，而那一支是测试里唯一被量过的一支）：
+#
+# - `PySide6-Addons`：`QtMultimedia` 的 `QMediaPlayer` / `QVideoWidget`。
+#   三处用：`qt_recordings_watch._build_player()`（放一个录像那块画面）、
+#   `qt_settings._play_file()`（麦克风采回来的 MP4 只试声音）、`qt_esports_watch`（B站/斗鱼原画）。
+#   没装的时候前两处只剩控制条 / 没声音，第三处退化。Multimedia 拖 avcodec-63 / avformat-63 /
+#   avutil-61 三个 FFmpeg 的 DLL（LGPL 2.1 义务）—— 第 44 轮的播放器本来就要它
+# - `PySide6-WebEngine`：`QWebEngineView` + 它那个 profile 的 cookie store，只有平台登录那一个
+#   小窗口用（`code/qt_login.py`，斗鱼原画要登录了才有）。没装时那个按钮退化成一句提示
+#
+# ⚠ **WebEngine 的包号带 Qt 版本**：PyPI 上只有 `6.12.1.140` 这种四段号，
+# `PySide6-WebEngine==6.12.1` 会 `No matching distribution found`。
+# ⚠ `PySide6-WebEngine` 这个包**自带 `PySide6_Addons` 当依赖**，装了它就两个都有了；
+# 上面那行 Addons 留着是给「只要 Multimedia、不要那 132 MB 浏览器」的人。
+# 解包约 90 MB（WebEngine 132 MB），evo.spec 的 PySide6 钩子只带用得着的模块，
+# 打进 _internal 约 20-30 MB
+PySide6-Addons==6.12.1
+PySide6-WebEngine==6.12.1.140

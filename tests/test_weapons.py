@@ -18,7 +18,6 @@
 
 import csv
 import re
-import sqlite3
 import tempfile
 import time
 from datetime import datetime, timedelta

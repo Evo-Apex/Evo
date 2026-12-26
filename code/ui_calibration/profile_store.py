@@ -21,6 +21,26 @@ _BACKUP_NAME = re.compile(r"(.+)_([0-9]{20})\.json")
 _WRITE_LOCK = RLock()  # 串行化同一进程中来自不同请求的写操作，读取只看原子替换后的文件。
 
 
+#: `os.replace` 那一步的重试（2026-12-22 第 100 轮）。Windows 上刚写完的 `.tmp`
+#: 会被 Defender / 索引服务 / OneDrive 攥一小会儿，`os.replace` 当场
+#: `PermissionError: [WinError 5] 拒绝访问` —— `tests/run_all.py --quick` 十六组并行
+#: 抢机器的时候 `test_official_regions_hide_prompts` 撞过一回（单跑 33 条全绿）。
+#: 产品侧同样撞得着（杀软实时扫描），所以重试写在库里、不写在测试里。
+#: ⚠ 只重试**替换**那一步：`.tmp` 已经 fsync 过了，重写一遍没意义
+RETRY_TRIES = 4
+RETRY_SLEEP = 0.05
+
+
+def _replace_once(temp, path, *, overwrite):
+    if overwrite:
+        os.replace(temp, path)
+        return
+    if os.name == "nt":
+        os.rename(temp, path)  # Windows 上目标已存在时失败。
+        return
+    os.link(temp, path)
+
+
 def _atomic_write(path, content, *, overwrite=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".ui-calibration-", suffix=".tmp", delete=False)
@@ -30,12 +50,14 @@ def _atomic_write(path, content, *, overwrite=True):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temp, path)
-        elif os.name == "nt":
-            os.rename(temp, path)  # Windows 上目标已存在时失败。
-        else:
-            os.link(temp, path)
+        for attempt in range(RETRY_TRIES):
+            try:
+                _replace_once(temp, path, overwrite=overwrite)
+                break
+            except PermissionError:
+                if attempt + 1 >= RETRY_TRIES:
+                    raise
+                time.sleep(RETRY_SLEEP * (attempt + 1))
     finally:
         temp.unlink(missing_ok=True)
 

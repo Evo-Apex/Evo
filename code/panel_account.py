@@ -79,7 +79,12 @@ def me_view():
     nickname = me["nickname"] or "玩家"
     avatar = avatar_choice()
     if avatar["kind"] == "photo":
-        avatar["src"] = url_for("account.photo", v=int(PHOTO_PATH.stat().st_mtime))
+        # ⚠ `url_for` 要 Flask 的应用上下文，壳里没有（`qt_app.SideBar` 第 82 轮调这个函数）。
+        # 同 `qt_model._display_names` 那一支：面板里跑就拼网址，壳里只留 kind 和 src 的 mtime
+        from flask import has_app_context
+
+        if has_app_context():
+            avatar["src"] = url_for("account.photo", v=int(PHOTO_PATH.stat().st_mtime))
     return {**me, "nickname": nickname, "masked": account.mask(me["email"]), "initial": nickname[0], "avatar": avatar}
 
 

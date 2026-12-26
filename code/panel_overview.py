@@ -4,8 +4,6 @@
 
 from datetime import datetime
 
-from flask import jsonify, render_template, request
-
 import game_window
 import map_rotation
 import paths
@@ -19,8 +17,6 @@ from panel_ranges import (MODES, MODE_TITLES, RANGES, choose_mode, choose_range,
                           picked_dates_redirect, range_ended, range_pick, range_scope, range_season, range_titles,
                           ranges_shown, today_matches)
 from panel_rows import view
-from panel_share import SHARE_RANGES, share_options, share_player
-from panel_stats import radar_card
 from post_match import in_stats
 
 routes = Routes()  # panel_app 里 routes.register(app)
@@ -28,6 +24,26 @@ routes = Routes()  # panel_app 里 routes.register(app)
 
 # 总览页"关注我"（2026-10-22 用户要求）：开发者的 B 站、小黑盒主页（不带分享追踪参数的正式地址）。
 # 和"意见反馈"一样交给系统浏览器打开，Evo 自己不联网；图标在 panel/static/brands/（单色，颜色跟随文字）
+#: 只有路由那几个函数（`:97` `picked_dates_redirect` / `:100` `request.args` / `:124` `render_template` /
+#: `:170` `:179` `:188` `:201` 那几处 `jsonify`）要 flask。
+#: ⚠ 第 118 轮改成**用到才 import**（PEP 562，和 `panel_common.py` / `panel_ranges.py` 同一档）：
+#: `qt_bench` ③ 量出来 `qt_overview.py:79` 那句 `FOLLOW_LINKS = panel_overview.FOLLOW_LINKS`
+#: 会在启动时把 `panel_overview` 拉进来 → flask 173 ms。壳那边只要 `FOLLOW_LINKS`、
+#: `summary()`、`range_pick()`、`predator_inputs()` 那几个纯函数。
+_FLASK_NAMES = ("jsonify", "render_template", "request")
+
+
+def __getattr__(name):
+    """flask 那三个名字用到才 import。别的不认 —— 抛 `AttributeError`。"""
+    if name in _FLASK_NAMES:
+        import flask
+
+        value = getattr(flask, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 FOLLOW_LINKS = (
     {"name": "哔哩哔哩", "url": "https://space.bilibili.com/26649278", "icon": "brands/bilibili.svg"},
     {"name": "小黑盒", "url": "https://www.xiaoheihe.cn/app/user/profile/765d6910c805", "icon": "brands/xiaoheihe.svg"},
@@ -50,8 +66,71 @@ def today_summary(rows, account):
 # ---------- 页面 ----------
 
 
+def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None):
+    """总览页要的一切**纯数据**（2026-12-18 从 overview() 里抽出来，PySide6 壳的总览页和网页共用一份）。
+
+    `rows` 是全部对局（"今日"三格要在这里面筛）、`lobby` 是每次回大厅读到的段位（总分以它为准）、
+    `range_key` 是范围按钮选的那个、`account` 是 `account_view()` 那一份（壳里没有 flask，
+    用 `qt_model.account_shape()` 拼同形状的一个字典）。
+
+    `chart_extra` 是走势图上多画的那条线（猎杀线）；`review_count` 要连库，由调的人给。
+    没给的部分是 live 的（猎杀线卡片、地图轮换、副屏提示、程序文件夹、分享、关注我），留在路由里。
+    """
+    #: ⚠ 第 118 轮：`from panel_stats import radar_card` 原来在文件头（`:19`）——
+    #: `panel_stats` `:5` 是 flask 那一族（`abort` / `jsonify` / `render_template` / …），
+    #: 壳那边 `qt_overview` 一 import 就把 flask 拉进启动路径（`qt_bench` ③ 量到 130 ms）。
+    #: `sys.modules` 缓存着，第二次是普通查找
+    from panel_stats import radar_card
+
+    in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
+    today = today_summary(today_matches(rows), account)
+    custom = custom_dates(range_key) is not None
+    dated = custom or range_key == "today"  # 走势图两头写时间，不写"N 局前"
+    chart = rp_chart(in_range, rank_lobby, chart_extra)
+    if chart and dated:  # 自选日期、今天：图下面两头写第一局、最后一局是什么时候打的（不写"N 局前"）
+        scored = [r for r in in_range if rank_score(r) is not None]
+        chart.update(first_at=time_text(scored[0]["ended_at"]), last_at=time_text(scored[-1]["ended_at"]))
+    return {
+        "range_key": range_key,
+        "ranges": ranges_shown(range_key),
+        "range_titles": range_titles(range_key),
+        "custom": custom,
+        "dated": dated,
+        "season_label": seasons.label(range_season(range_key)) if range_season(range_key) else None,
+        "rank": rank_card(rank_rows, rank_lobby),
+        "chart": chart,
+        "range_rp": rp_sum(in_range),
+        "today": today,
+        "stats": stat_cards(in_range),
+        "recent": [view(r) for r in reversed(in_range[-5:])],
+        "legends": legend_bars(in_range),
+        # 六维图："全部账号"时不画。面板里是 account_view() 现算的，壳里没有应用上下文，
+        # 这一份已经拿在手里了，直接传进去（panel_stats.radar_card 的 all_accounts）
+        "radar": radar_card(rank_rows, in_range, rank_lobby, all_accounts=bool(account.get("all"))),
+        "in_range_count": len(in_range),
+        "review_count": review_count,
+        "total": len(rows),
+        # 壳里要用它决定段位卡走不走"段位按账号分开"那一支（网页是模板里的 account_view.all）
+        "account_all": bool(account.get("all")),
+    }
+
+
 @routes.route("/")
 def overview():
+    #: ⚠ 第 118 轮：`from panel_share import …` 原来在文件头（`:19`）—— `panel_share`
+    #: 自己 `from flask import Response, abort, render_template, request, url_for`，
+    #: 于是壳那边 `qt_overview.py:79` 那句 `FOLLOW_LINKS = panel_overview.FOLLOW_LINKS`
+    #: 一执行就把 flask 拉进启动路径（`qt_bench` ③ 量到 143 ms）。
+    #: 壳那边用到的 `summary()` / `range_pick()` / `predator_inputs()` / `FOLLOW_LINKS`
+    #: 都不碰这三样，只有这个路由函数碰 → 挪进来（和 `panel_common` / `panel_ranges` /
+    #: `panel_overview` 自己那三档 `__getattr__` 是一个道理）
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 143 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import render_template, request
+
+    from panel_share import SHARE_RANGES, share_options, share_player
+
     moved = picked_dates_redirect("overview")
     if moved:
         return moved
@@ -61,11 +140,13 @@ def overview():
     names, acct_id = account["names"], account["account_id"]
     rows = storage.all_matches(db(), names, account_id=acct_id)
     lobby = storage.lobby_readings(db(), names, account_id=acct_id)  # 每次回大厅读到的段位 总分以它为准
-    # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
-    in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
-    mode_in_range = mode_rows(in_range, mode_key)
-    today = today_summary(today_matches(rows), account)
     predator = predator_line.card(*predator_inputs(rows, lobby))  # 猎杀线：钻石以上的账号默认出现（先问一句再联网）
+    data = summary(rows, lobby, range_key, account,
+                   review_count=storage.count_review(db(), names, account_id=acct_id),
+                   # 上赛季（自选日期整段都过去了）的走势图不画现在的猎杀线
+                   chart_extra=(None if range_key == "last" or range_ended(range_key)
+                                else predator_line.chart_line(predator)))
+    today = data["today"]
     # 分享：今日战绩、概况（近 30 局 / 全部，页面是赛季时用近 30 局）。"全部账号"时不能分享（几个账号的段位混在一起）
     # review：其中有几局待确认（对话框里提醒：确认后图上的数字更准）
     share = None
@@ -78,38 +159,11 @@ def overview():
             {**share_options("overview", range=share_range), "label": f"{RANGES[share_range]}概况",
              "review": sum(1 for r in shared if r["needs_review"])},
         ]}
-    custom = custom_dates(range_key) is not None
-    dated = custom or range_key == "today"  # 走势图两头写时间，不写"N 局前"
-    # 上赛季（自选日期整段都过去了）的走势图不画现在的猎杀线
-    chart = rp_chart(in_range, rank_lobby,
-                     None if range_key == "last" or range_ended(range_key) else predator_line.chart_line(predator))
-    if chart and dated:  # 自选日期、今天：图下面两头写第一局、最后一局是什么时候打的（不写"N 局前"）
-        scored = [r for r in in_range if rank_score(r) is not None]
-        chart.update(first_at=time_text(scored[0]["ended_at"]), last_at=time_text(scored[-1]["ended_at"]))
-
     return render_template(
         "overview.html",
-        range_key=range_key,
-        ranges=ranges_shown(range_key),
-        range_titles=range_titles(range_key),
+        # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
+        **data,
         range_pick=range_pick(range_key, rows),  # 范围按钮旁边的"自选日期"
-        mode_key=mode_key,
-        modes=MODES,
-        mode_titles=MODE_TITLES,
-        custom=custom,
-        dated=dated,
-        season_label=seasons.label(range_season(range_key)) if range_season(range_key) else None,
-        rank=rank_card(rank_rows, rank_lobby),
-        chart=chart,
-        range_rp=rp_sum(in_range),
-        today=today,
-        stats=stat_cards(mode_in_range),
-        recent=[view(r) for r in reversed(in_range[-5:])],
-        legends=legend_bars(mode_in_range),
-        radar=radar_card(rank_rows, in_range, rank_lobby),
-        in_range_count=len(in_range),
-        review_count=storage.count_review(db(), names, account_id=acct_id),
-        total=len(rows),
         share=share,
         follow=FOLLOW_LINKS,
         maps=map_rotation.card(),
@@ -151,11 +205,21 @@ def unwritable_program_dir():
 def game_screen():
     """Apex 的窗口在不在主显示器上、有没有铺满（game_window.py，只问 Windows 窗口在哪块显示器上、多大）：
     总览页看得见时每 10 秒问一次，开在副屏上、开成窗口模式时显示提示条，改好了就收起。"""
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 143 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import jsonify
+
     return jsonify(game_window.panel_view())
 
 
 @routes.get("/overview/today")
 def overview_today():
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 143 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import jsonify
+
     account = account_view()
     since = f"{day_start(datetime.now()):%Y-%m-%d %H:%M:%S}"
     rows, _ = storage.query_matches(db(), names=account["names"], account_id=account["account_id"],
@@ -167,6 +231,11 @@ def overview_today():
 def refresh_maps():
     """总览页的地图轮换（map_rotation.py）：页面打开时没有、过了点，和倒计时到点时，下载一次。
     回 {"ok", "error", "html": 重新画好的地图卡片}（下载不成时也画：用存着的，过了点的那格写"正在更新"）。"""
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 143 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import jsonify, render_template
+
     result = map_rotation.fetch()
     maps = map_rotation.view(map_rotation.cached())
     html = render_template("_maps.html", maps=maps, error=None if result["ok"] else result["error"])
@@ -177,6 +246,11 @@ def refresh_maps():
 def refresh_predator():
     """总览页的猎杀线（predator_line.py）：页面打开时没下载过、离上次超过 30 分钟时下载一次。
     回 {"ok", "error", "html": 重新画好的猎杀线卡片}（下载不成时也画：用存着的，下面写原因）。"""
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 143 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import jsonify, render_template
+
     result = predator_line.fetch()
     acct = account_view()
     names, acct_id = acct["names"], acct["account_id"]

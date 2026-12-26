@@ -35,10 +35,25 @@ MODES = {
 LABELS = {mode: spec["label"] for mode, spec in MODES.items()}
 
 
+#: **历史数据里那种两字母码** → 四种之一（2026-12-22 第 83 轮加）。维护者真库
+#: `data/evo.db` 62 局的 `mode` 列存的是 `pub` 22 / `bd` 19 / `tr` 11 / `rp` 10 ——
+#: `code/` 里没有任何一条写库的路径产出这四个值（`config/match_start.json` 的 modes 是
+#: 「排位赛/三人赛/双人赛/外卡 → ranked/pubs/wildcard」，`post_match` 只写 `modes.RANKED`，
+#: `live_collect` 只写 `summary_mode`），所以是别的东西（旧版本、云同步、导入）留下的。
+#: 认法：`rp` 是排位（那 10 局全都有段位和 RP）、`pub` 是匹配、`tr` 三排算匹配
+#: （`config/match_start.json` 里「三人赛」本来就映射成 `pubs`）、`bd` 是别的玩法算其他。
+#: **只改读的这一头，不动 `matches.mode` 那一列** —— 和 ① 传奇名字那张兜底表一个规矩。
+LEGACY = {"rp": RANKED, "pub": PUBS, "tr": PUBS, "bd": OTHER}
+
+# 筛选键 → 库里可能出现的那些值（历史码一起）：`where` 用
+_EXPAND = {mode: [mode] + [code for code, target in LEGACY.items() if target == mode] for mode in MODES}
+
+
 def group(mode):
     """这一局在筛选、统计里算哪种模式：排位、匹配、外卡照原样，其余的（None、other、历史数据里不认识的值）算"其他"。
-    和服务器 server/stats/worker.js 的 modeGroup 一样。"""
-    return mode if mode in MODES else OTHER
+    和服务器 server/stats/worker.js 的 modeGroup 一样。历史数据里那种两字母码先过 `LEGACY`。"""
+    known = LEGACY.get(mode, mode)
+    return known if known in MODES else OTHER
 
 
 def label(mode, unknown="—"):
@@ -49,8 +64,8 @@ def label(mode, unknown="—"):
 
 
 def is_ranked(mode):
-    """要不要用排位那套（RP、段位、校准、六维图）。"""
-    return bool((MODES.get(mode) or {}).get("ranked"))
+    """要不要用排位那套（RP、段位、校准、六维图）。历史码 `rp` 也算排位。"""
+    return bool((MODES.get(group(mode)) or {}).get("ranked"))
 
 
 def summary_key(mode):
@@ -69,8 +84,12 @@ def is_rotational(mode):
 
 
 def where(key):
-    """筛选键（MODES 里的一个）→ (SQL 条件, 参数)，战绩页的 SQL 筛选用（storage._where）。和 group 同一套口径。"""
+    """筛选键（MODES 里的一个）→ (SQL 条件, 参数)，战绩页的 SQL 筛选用（storage._where）。和 group 同一套口径。
+    一个键对库里多个值的时候（排位 = `ranked` 和历史码 `rp`）用 `IN`，只有一个值还是 `=`。"""
     if key == OTHER:
-        known = [mode for mode in MODES if mode != OTHER]
+        known = [mode for mode in MODES if mode != OTHER] + list(LEGACY)
         return f"(mode IS NULL OR mode NOT IN ({', '.join('?' for _ in known)}))", known
-    return "mode = ?", [key]
+    values = _EXPAND.get(key, [key])
+    if len(values) == 1:
+        return "mode = ?", values
+    return f"mode IN ({', '.join('?' for _ in values)})", values
