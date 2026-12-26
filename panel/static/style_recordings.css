@@ -9,47 +9,6 @@
 .rec-view-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
 /* 标题和刷新按钮一块：右边那组按钮换到下一行时，刷新留在标题这一行的最右边 */
 .rec-head-title { flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-/* 双人复盘。对调两列时选择框跟着画面一起换，A 始终是时间基准。 */
-.wrap.duo-wrap { max-width: none; padding: 16px clamp(12px, 2vw, 32px); }
-.rec-duo { container: duo / inline-size; }
-.rec-duo .duo-head { justify-content: flex-start; gap: 20px; }
-.duo-head h2 { margin: 0; font-size: 18px; }
-#duo-open, #duo-fullscreen { margin-left: auto; }
-.rec-duo:fullscreen { background: var(--bg); color: var(--text); padding: 12px; overflow: auto; display: flex; flex-direction: column; }
-.rec-duo:fullscreen > .note, .rec-duo:fullscreen #duo-choices, .rec-duo:fullscreen #duo-controls > :not(fieldset),
-.rec-duo:fullscreen #duo-status { display: none; }
-.rec-duo:fullscreen #duo-screens { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.rec-duo:fullscreen video { height: 100%; max-height: none; object-fit: contain; }
-.rec-duo [hidden], #duo-status:empty, #duo-controls[hidden] ~ .note { display: none; }
-.duo-row, .rec-duo label { display: flex; align-items: center; gap: 10px; }
-.duo-row { flex-wrap: wrap; justify-content: space-between; }
-.rec-duo label { font-size: 14px; white-space: nowrap; min-width: 0; }
-.rec-duo .note, #duo-status { margin: 10px 0 0; font-size: 14px; }
-.duo-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-.duo-labels { display: none; }
-.rec-duo:fullscreen .duo-labels { display: grid; text-align: center; }
-.rec-duo.duo-reversed .duo-pair > :first-child { order: 1; }
-.rec-duo select, .rec-duo input[type=number] { min-width: 0; font: inherit; color: var(--text); background: var(--select-bg);
-  border: 1px solid var(--input-border); padding: 7px 8px; border-radius: 6px; }
-.duo-pair select { flex: 1; text-overflow: ellipsis; }
-.duo-pair video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: max(210px, calc(100vh - 360px)); border-radius: 6px; background: #000; }
-#duo-transport { margin: 14px 0; padding: 0; border: 0; min-width: 0; }
-.rec-duo input[type=range] { flex: 1 1 120px; min-width: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
-.rec-duo input[type=number] { width: 7em; }
-.duo-trim { padding-top: 14px; border-top: 1px solid var(--border); }
-.duo-offset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rec-duo #duo-offset { width: 9em; }
-.rec-duo .duo-align { justify-content: flex-start; margin-top: 10px; }
-#duo-matches .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-.duo-align .note { flex: 1 1 18em; margin: 0; }
-.duo-offset .btn { min-width: 44px; padding: 8px; }
-@container duo (max-width: 800px) {
-  #duo-transport .duo-row, .duo-trim { justify-content: flex-start; }
-  #duo-seek, #duo-start-bar { flex-basis: 100%; order: -1; }
-  .duo-pair { margin-top: 8px; }
-  #duo-transport { margin: 8px 0; }
-  .duo-trim { padding-top: 8px; }
-}
 .rec-empty p { margin: 0; }
 /* 录哪个播放设备（设置页，2026-12-02）：设备名字很长，下拉框会把左边的说明挤成一窄条——这一行上下排，说明占满一行，下拉框放下面、跟着内容区宽 */
 /* 麦克风设备（2026-12-05，反馈版 #19）一样 */

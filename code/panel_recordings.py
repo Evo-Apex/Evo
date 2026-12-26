@@ -65,6 +65,7 @@ import ctypes
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -84,6 +85,7 @@ from werkzeug.http import http_date, parse_date, parse_etags
 
 import account_store
 import app_settings
+import app_shell
 import data_move
 import game_accounts
 import highlights
@@ -93,6 +95,7 @@ import obs_engine
 import paths
 import recorder
 import recording_accounts
+import recording_duo_ext
 import recording_move
 import recording_waveform
 import storage
@@ -127,7 +130,6 @@ DEFAULT_LIMIT_GB = 30  # 和 match_recording.DEFAULT_LIMIT_GB 一样（那个文
 
 # ---- 设置页"录像"一栏 ----
 ENABLED_KEY = "recording_enabled"  # 和 match_recording.SETTING 一样
-DUO_KEY = "recording_duo"
 CHECK_KEY = "recording_check"  # {"obs": 内置 OBS 的文件夹, "version": CHECK_VERSION, "encoders": OBS 列出的视频编码器,
 # "why": 都不能用时给玩家看的原因, "h264": 挑中的编码器或 None, …（config 里每种编码格式一项）,
 # "skipped": 有核显的编码器、因为 OBS 用的不是那块显卡没用时才有（obs_engine.fits）}：打开录像时检测，
@@ -905,7 +907,7 @@ def page():
     limit = limit_gb()
     default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
-                           shortcut=shortcut, duo_enabled=not only_unowned and app_settings.get(DUO_KEY) is True,
+                           shortcut=shortcut,
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
                            purge=_purge_plan(shown) if filtering(cond) else None,
@@ -1236,15 +1238,82 @@ def _duo_clips(card):
     return card["only_clips"] or card["clips"] or card["duo_highlights"]
 
 
-@bp.get("/recordings/duo")
+DUO_PICK_FILTERS = (("MP4 视频 (*.mp4)", "*.mp4"),)
+
+
+def _duo_scope():
+    return db_path(), account_view()["account_id"]
+
+
+def _duo_json(payload, status=200):
+    resp = jsonify(payload)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, status
+
+
+@bp.get("/tools/duo-review")
 def duo():
-    """独立复盘页按当前账号重新取候选，列表筛选仅用于返回。"""
-    if app_settings.get(DUO_KEY) is not True or request.args.get("unowned") == "1":
+    """工具页独立双视角复盘页 按当前账号取整局候选 支持 ?a=<rid>&from=watch 预选"""
+    if request.args.get("unowned") == "1":
         abort(404)
     cards, _, _ = _account_scope_cards(groups(attach_matches(entries())))
-    candidates = [c for c in cards if c["duo_full"] and not c["only_clips"]]
-    return render_template("recordings_duo.html", duo_items=candidates, list_args=list_args(),
-                           has_clips=any(map(_duo_clips, cards)))
+    candidates = [_decorate(c) for c in cards if c["duo_full"] and not c["only_clips"]]
+    raw_a = (request.args.get("a") or "").strip()
+    preselect_a = raw_a if raw_a in {c["id"] for c in candidates} else ""
+    source_from = request.args.get("from") or ""
+    saved_args = {k: v for k, v in list_args().items() if not (k == "from" and v in ("watch", "recordings"))}
+    if source_from == "watch" and preselect_a:
+        back_url = url_for("recordings.watch", v=preselect_a, **saved_args)
+        back_label = "返回录像"
+    elif source_from == "recordings" or saved_args:
+        back_url = url_for("recordings.page", **saved_args)
+        back_label = "返回录像"
+    else:
+        back_url = url_for("tools.page")
+        back_label = "返回工具"
+    return render_template("recordings_duo.html", duo_items=candidates, list_args=saved_args,
+                           has_clips=any(map(_duo_clips, cards)), preselect_a=preselect_a,
+                           back_url=back_url, back_label=back_label)
+
+
+@bp.get("/recordings/duo")
+def duo_legacy():
+    return redirect(url_for("recordings.duo", **request.args.to_dict(flat=True)))
+
+
+@bp.post("/tools/duo-review/pick")
+def duo_pick():
+    """弹出原生文件框并登记本地 MP4 句柄 响应中不返回本地磁盘路径"""
+    from recording_alignment import AlignmentError
+
+    start_dir = str(folder()) if folder().is_dir() else ""
+    chosen = app_shell.pick_file(
+        start=start_dir,
+        title="选择本地 MP4 录像",
+        filters=DUO_PICK_FILTERS,
+    )
+    if not chosen:
+        return _duo_json({"ok": True, "cancelled": True})
+    try:
+        info = recording_duo_ext.register(chosen, scope=_duo_scope())
+    except AlignmentError as exc:
+        return _duo_json({"ok": False, "error": str(exc)}, 400)
+    except OSError:
+        return _duo_json({"ok": False, "error": "无法读取所选视频文件，请检查权限或文件状态。"}, 400)
+    return _duo_json({
+        "ok": True,
+        "cancelled": False,
+        **info,
+        "url": url_for("recordings.video", duo=1, ext=info["ext_id"], t=current_app.config["TOKEN"]),
+    })
+
+
+@bp.post("/tools/duo-review/release")
+def duo_release():
+    """释放前端不再持有的本地 MP4 句柄"""
+    ext_id = (request.form.get("ext_id") or "").strip() or None
+    released = recording_duo_ext.release(ext_id)
+    return _duo_json({"ok": True, "released": released})
 
 
 @bp.route("/recordings/watch")
@@ -1494,8 +1563,7 @@ def _stream_video_file(path, *, mimetype="video/mp4", cache_control="private, ma
 
 def _duo_file(rid, *, analyze=False):
     """Range 与分析共用相同的整局、路径和当前账号检查。"""
-    if (app_settings.get(DUO_KEY) is not True
-            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or "")):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[^/\\:\x00]+", rid or ""):
         abort(404)
     path = resolve(rid)
     if (not path or path != folder().resolve() / f"{rid}.mp4"
@@ -1538,16 +1606,29 @@ def _search_file(rid):
     return path, meta, stamp
 
 
+def _duo_source(raw):
+    """解析双视角输入源 区分库内录像与本地 MP4 句柄"""
+    if isinstance(raw, str) and raw.startswith("ext:"):
+        ext_id = raw[4:]
+        entry = recording_duo_ext.resolve(ext_id, scope=_duo_scope())
+        if entry is None:
+            abort(404)
+        return ("ext", entry.path, entry.meta, recording_duo_ext.entry_revision(entry))
+    path, meta, stamp = _duo_file(raw, analyze=True)
+    return ("lib", path, meta, stamp)
+
+
 class _DuoJob:
     """面板只保留最近一项，不排队，不持久化音画特征。"""
 
-    def __init__(self, key, sources, ffmpeg, previous=None):
+    def __init__(self, key, sources, ffmpeg, previous=None, anchor=None):
         self.key = key
         self.id = secrets.token_hex(16)
         self.cancel = threading.Event()
         self.result = None
         self.progress = {}
         self.verified = {}
+        self.anchor = anchor
         search = len(sources) == 1
         run = copy_current_request_context(self._run) if search else self._run
         self.thread = threading.Thread(target=run, args=(sources, ffmpeg, previous), name="duo-align", daemon=True)
@@ -1596,8 +1677,13 @@ class _DuoJob:
             if len(sources) == 1:
                 self.result = self._search(sources, ffmpeg, previous)
                 return
-            a, b = (media.source(*item) for item in sources)
-            self.result = media.Analysis(ffmpeg, self.cancel).run(a, b, *self.key[-2:])
+            a, b = (
+                media.source_external(path, stamp, meta) if kind == "ext" else media.source(path, meta, stamp)
+                for kind, path, meta, stamp in sources
+            )
+            self.result = media.Analysis(ffmpeg, self.cancel).run(
+                a, b, self.key[3], self.key[4], anchor_offset=self.anchor
+            )
         except media.AlignmentError as exc:
             self.result = {"error": str(exc)}
         except Exception:
@@ -1616,6 +1702,7 @@ def stop_duo_alignment():
             job.cancel.set()
     if job:
         job.thread.join(timeout=2)
+    recording_duo_ext.clear()
 
 
 atexit.register(stop_duo_alignment)
@@ -1645,6 +1732,14 @@ def _duo_analyze(*, search):
     if (start is None or length is None or not 0 <= start < float("inf") or not 30 <= length <= 300
             or form.get("a") == form.get("b") or (search and "b" in form)):
         abort(400)
+    anchor = None
+    if "anchor" in form and form.get("anchor", "").strip() != "":
+        anchor = form.get("anchor", type=float)
+        if anchor is None or not math.isfinite(anchor):
+            abort(400)
+    raw_a = form.get("a") or ""
+    if search and raw_a.startswith("ext:"):
+        return _duo_json({"error": "自动查找同局仅支持从本机录像库选择的视角 A。"}, 400)
     import recording_alignment_media as media
 
     def cancel_stale():
@@ -1657,18 +1752,20 @@ def _duo_analyze(*, search):
             if account_view()["all"]:
                 cancel_stale()
                 return jsonify(error="请先切换到一个具体的游戏账号再查找。", stale=bool(job_id))
-            sources = [_search_file(form.get("a"))]
+            sources = [_search_file(raw_a)]
+            key = (db_path(), account_view()["account_id"], tuple((p, stamp) for p, _, stamp in sources), start, length)
         else:
-            sources = [_duo_file(form.get(side), analyze=True) for side in ("a", "b")]
-            if sources[0][0].samefile(sources[1][0]):
+            sources = [_duo_source(form.get(side)) for side in ("a", "b")]
+            if sources[0][1].samefile(sources[1][1]):
                 abort(400)
+            key = (db_path(), account_view()["account_id"], tuple((p, stamp) for _, p, _, stamp in sources),
+                   start, length, anchor)
     except HTTPException:
         cancel_stale()
         raise
     except (OSError, media.AlignmentError):
         cancel_stale()
         abort(404)
-    key = (db_path(), account_view()["account_id"], tuple((p, stamp) for p, _, stamp in sources), start, length)
     ffmpeg = _ffmpeg()
     if not ffmpeg:
         return jsonify(error="找不到 FFmpeg，请手动调整。")
@@ -1682,7 +1779,7 @@ def _duo_analyze(*, search):
                 if "offset" in job.result:
                     return jsonify(job.result)
                 previous = job.verified
-            _duo_job = _DuoJob(key, sources, ffmpeg, previous)
+            _duo_job = _DuoJob(key, sources, ffmpeg, previous, anchor=anchor)
             _duo_job.thread.start()
             return jsonify(job=_duo_job.id)
         if not job or job.id != job_id or job.cancel.is_set():
@@ -1713,6 +1810,15 @@ def video():
     if request.args.get("duo") == "1":
         if not secrets.compare_digest(request.args.get("t", "").encode(), current_app.config["TOKEN"].encode()):
             abort(404)
+        if "ext" in request.args:
+            ext_id = request.args.get("ext") or ""
+            entry = recording_duo_ext.resolve(ext_id, scope=_duo_scope())
+            if entry is None:
+                abort(404)
+            version = request.args.get("version")
+            if version is not None and version != _duo_version(entry.path, recording_duo_ext.entry_revision(entry)):
+                abort(409)
+            return _stream_video_file(entry.path, cache_control="private, no-store")
         version = request.args.get("version")
         if version is None:
             path = _duo_file(rid)
@@ -2514,7 +2620,7 @@ def settings_view():
                         "on": k in keep["events"]} for k in highlights.KEEP_EVENTS],
         },
         "shown": bool(ffmpeg) or enabled,  # 没带 ffmpeg（GitHub 上的源码没编过）：没开着就整栏不显示（开着时照样显示，能关掉）
-        "enabled": enabled, "blocked": blocked, "duo": settings.get(DUO_KEY) is True,
+        "enabled": enabled, "blocked": blocked,
         "encoder_pending": encoder_pending,
         "devices_pending": devices_pending,
         "mics_pending": mics_pending,
@@ -2823,15 +2929,6 @@ def toggle():
             return _done("toggle", "无法开启：" + (found.get("why") or "这台电脑上没有能用的显卡硬件编码器"), error=True)
     app_settings.set_value(ENABLED_KEY, on)
     return _done("toggle", "已开启" if on else "已关闭")
-
-
-@bp.post("/settings/recording/duo")
-def toggle_duo():
-    on = request.form.get("on") == "1"
-    app_settings.set_value(DUO_KEY, on)
-    if not on:
-        stop_duo_alignment()
-    return _done("duo", "已开启" if on else "已关闭")
 
 
 @bp.post("/settings/recording/recheck")

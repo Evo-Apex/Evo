@@ -1,0 +1,775 @@
+/* 双视角复盘（tools/duo-review；recordings_duo.html、recording_duo.js）。由 style.css 引入。 */
+.wrap.duo-wrap {
+  max-width: none;
+  padding: 16px clamp(12px, 2vw, 28px) 28px;
+}
+
+.rec-duo {
+  container: duo / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1680px;
+  margin-inline: auto;
+}
+
+.rec-duo [hidden],
+#duo-status:empty,
+#duo-controls[hidden] ~ .duo-footer-hint {
+  display: none !important;
+}
+
+/* 柔和圆角卡片与轻阴影 兼容深浅主题 */
+.duo-topbar,
+.duo-stage-card,
+.duo-dock {
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 14px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.14);
+}
+
+[data-theme="light"] .duo-topbar,
+[data-theme="light"] .duo-stage-card,
+[data-theme="light"] .duo-dock {
+  box-shadow: 0 4px 16px rgb(17 24 39 / 0.06);
+}
+
+.duo-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px 16px;
+}
+
+.duo-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  text-decoration: none;
+  color: var(--muted);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.duo-back:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.duo-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.duo-title-group h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.duo-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.duo-pill-local {
+  background: color-mix(in srgb, var(--good) 12%, var(--inset));
+  color: var(--good);
+  border: 1px solid color-mix(in srgb, var(--good) 28%, transparent);
+}
+
+.duo-head-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.duo-head-actions {
+  margin-inline-start: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 按钮与输入圆角 */
+.rec-duo .duo-soft-btn,
+.rec-duo select,
+.rec-duo input[type="number"] {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  min-height: 36px;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.rec-duo .duo-soft-btn {
+  padding: 6px 12px;
+}
+
+.rec-duo .duo-soft-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+}
+
+.rec-duo .duo-soft-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rec-duo .btn-primary {
+  border-radius: 999px;
+  padding: 8px 18px;
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.rec-duo select,
+.rec-duo input[type="number"] {
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.rec-duo input[type="number"] {
+  width: 6.4em;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-duo input[type="range"] {
+  flex: 1 1 120px;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.rec-duo :is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--p3-bg);
+  outline-offset: 2px;
+}
+
+/* 双路舞台卡片 */
+.duo-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warn-border) 80%, transparent);
+  color: var(--warn-text);
+}
+
+.duo-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.rec-duo.duo-reversed .duo-pair > :first-child {
+  order: 1;
+}
+
+.duo-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.duo-stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+}
+
+.duo-stage-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.duo-side-badge {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 12%, var(--inset));
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.duo-stage-card[data-side="b"] .duo-side-badge {
+  background: color-mix(in srgb, var(--p3-bg) 12%, var(--inset));
+  border-color: color-mix(in srgb, var(--p3-bg) 28%, transparent);
+}
+
+.duo-stage-meta {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.duo-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.duo-stage-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+
+.duo-stage-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.duo-empty-guide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  background: var(--inset);
+  border: 1.5px dashed color-mix(in srgb, var(--border) 95%, transparent);
+  border-radius: 12px;
+  color: var(--muted);
+}
+
+.duo-empty-guide svg {
+  opacity: 0.65;
+}
+
+.duo-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.duo-empty-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  max-width: 30ch;
+}
+
+.duo-stage-scrub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--inset);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.duo-stage-scrub-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.duo-stage-time {
+  flex: none;
+  min-width: 4.2em;
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 底部统一控制坞 */
+.duo-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.duo-dock-main {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.duo-dock-main:disabled {
+  opacity: 0.65;
+}
+
+.duo-play-btn {
+  min-width: 72px;
+  justify-content: center;
+}
+
+.duo-clock {
+  flex: none;
+  min-width: 8.6em;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.duo-seg {
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--inset);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.duo-seg button {
+  font: inherit;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.duo-seg button:hover:not(.on) {
+  color: var(--text);
+}
+
+.duo-seg button.on {
+  background: var(--nav-on-bg);
+  color: var(--nav-on-text);
+  font-weight: 500;
+}
+
+.duo-waiting {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--warn-text);
+}
+
+.duo-dock-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--inset);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.duo-trim-row,
+.duo-sync-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.duo-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.duo-unit {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.duo-nudge-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--card);
+  padding: 2px;
+  gap: 2px;
+}
+
+.duo-nudge-btn,
+.duo-offset-pill {
+  font: inherit;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.duo-nudge-btn:hover {
+  background: color-mix(in srgb, var(--accent) 10%, var(--inset));
+}
+
+.duo-offset-pill {
+  background: color-mix(in srgb, var(--accent) 10%, var(--inset));
+  color: var(--text);
+  font-weight: 500;
+  padding-inline: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.duo-offset-pill:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--inset));
+}
+
+.duo-offset-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.duo-offset-wrap input[type="number"] {
+  width: 8.6em;
+}
+
+.duo-result {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.duo-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.duo-matches .btn {
+  border-radius: 10px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 13px;
+}
+
+.duo-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-inline: 4px;
+}
+
+.duo-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.duo-footer-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 缩略图选择弹窗 */
+.dialog.duo-picker-dialog {
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(82vh, 760px);
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--card);
+  color: var(--text);
+  overflow: hidden;
+  box-shadow: 0 20px 56px rgb(0 0 0 / 0.42);
+}
+
+.dialog.duo-picker-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.duo-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 16px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.duo-picker-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.duo-picker-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.duo-picker-search::placeholder {
+  color: var(--muted);
+}
+
+.duo-picker-close {
+  border-radius: 999px;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+
+.duo-picker-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 20px;
+}
+
+.duo-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.duo-pick-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 12px;
+  background: var(--inset);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.15s, background-color 0.15s, transform 0.15s;
+}
+
+.duo-pick-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--card));
+  transform: translateY(-1px);
+}
+
+.duo-pick-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  overflow: hidden;
+}
+
+.duo-pick-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.duo-pick-clock {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+}
+
+.duo-pick-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.duo-pick-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px 12px;
+}
+
+.duo-pick-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duo-pick-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duo-pick-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px;
+  text-align: center;
+  border: 1.5px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 12px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.duo-pick-empty p {
+  margin: 0;
+  max-width: 40ch;
+}
+
+/* 全屏模式 仅保留两路舞台与主播放条 */
+.rec-duo:fullscreen {
+  max-width: none;
+  background: var(--bg);
+  color: var(--text);
+  padding: 12px 16px;
+  overflow: hidden;
+  gap: 10px;
+}
+
+.rec-duo:fullscreen .duo-topbar {
+  padding: 8px 14px;
+}
+
+.rec-duo:fullscreen .duo-back,
+.rec-duo:fullscreen .duo-pill,
+.rec-duo:fullscreen .duo-head-extra,
+.rec-duo:fullscreen .duo-notice,
+.rec-duo:fullscreen .duo-stage-actions,
+.rec-duo:fullscreen .duo-stage-scrub,
+.rec-duo:fullscreen .duo-dock-sub,
+.rec-duo:fullscreen .duo-result,
+.rec-duo:fullscreen .duo-matches,
+.rec-duo:fullscreen .duo-footer {
+  display: none !important;
+}
+
+.rec-duo:fullscreen .duo-pair {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.rec-duo:fullscreen .duo-stage-card {
+  min-height: 0;
+  padding: 10px;
+}
+
+.rec-duo:fullscreen .duo-stage-frame {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.rec-duo:fullscreen .duo-dock {
+  padding: 10px 14px;
+}
+
+@container duo (max-width: 860px) {
+  .duo-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .duo-dock-main,
+  .duo-trim-row,
+  .duo-sync-row {
+    justify-content: flex-start;
+  }
+
+  #duo-seek,
+  #duo-start-bar {
+    flex-basis: 100%;
+    order: -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .duo-back,
+  .rec-duo .duo-soft-btn,
+  .rec-duo select,
+  .rec-duo input[type="number"],
+  .duo-seg button,
+  .duo-nudge-btn,
+  .duo-offset-pill,
+  .duo-pick-card {
+    transition: none;
+  }
+
+  .duo-pick-card:hover {
+    transform: none;
+  }
+}

@@ -42,9 +42,6 @@
     <div class="rec-head-title">
       <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
       {{ page_refresh('刷新录像') }}
-      {% if duo_enabled %}
-      <a class="btn" id="duo-open" href="{{ url_for('recordings.duo', **list_args) }}">双人复盘</a>
-      {% endif %}
     </div>
     <div class="rec-head-side">
       {% if has_recordings %}<span class="note">共 <span class="num">{{ total }}</span> · 收藏 <span class="num">{{ favorite_used }}</span> · 上限 <span class="num">{{ limit }}</span>，超过从最旧的删起，收藏的不删</span>{% endif %}
