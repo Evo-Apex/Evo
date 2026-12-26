@@ -279,8 +279,36 @@ def FinanceColumns():
     return ("类型", "名称", "金额", "备注")
 
 
+def px_checks():
+    """第 170 轮：WaterCanvas 水池的像素验证——半池水 + 亏空波线。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    water = img_of(F.WaterCanvas(level=0.5, width=180, height=34))
+    #: 面积 alpha 70 回读 FF5B5B（accent 5A5A 挪一档，166 轮那族）；线 alpha 160 精确回读
+    out["水池半池 面积 5B5B"] = n(water, QColor(0xFF, 0x5B, 0x5B).rgb()) > 2000
+    out["水池 波线 accent 精确"] = n(water, QColor("#FF5A5A").rgb()) > 60
+    deficit = img_of(F.WaterCanvas(deficit=True, width=180, height=34))
+    out["亏空 红色波线 D9534F"] = n(deficit, QColor("#D9534F").rgb()) > 100
+    return out
+
+
 groups = (("money_checks", money_checks), ("state_checks", state_checks),
-          ("card_checks", card_checks), ("dialog_checks", dialog_checks))
+          ("card_checks", card_checks), ("dialog_checks", dialog_checks), ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:

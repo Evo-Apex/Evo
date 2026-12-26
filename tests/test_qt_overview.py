@@ -367,9 +367,19 @@ def layout_checks(conn, out, temp):
         page.rank_card.width() == qt_overview.RANK_W)
     #: ⚠ 第 145 轮：root 第 0 项多了圣诞贺卡（窗口期 12-23..28 才有）——
     #: 统计条那一格从 7 挪到 8。用 `is_christmas()` 算，不写死
-    _off = 1 if qt_theme.is_christmas() else 0
-    out["版式：统计条六格间距 12（.stat-row gap: 12px）"] = (
-        page.scroll.widget().layout().itemAt(7 + _off).layout().spacing() == 12)
+    #: ⚠ 第 153 轮：root 里又插了一条统计模式 bar（`overview.html:193-201`，在 pool-strip
+    #: 和 stat-row 中间）—— 统计条再挪一格。用 `isinstance(x, QGridLayout)` 找，不数序号
+    #: （数序号这种写法第 145 / 153 轮已经挪过两回了）
+    from PySide6.QtWidgets import QGridLayout as _Grid
+
+    _stat_row = next(one for one in (page.scroll.widget().layout().itemAt(i).layout()
+                                     for i in range(page.scroll.widget().layout().count()))
+                     if isinstance(one, _Grid))
+    #: ⚠ 第 153 轮：统计模式 bar 建了、标题是「统计模式」、默认选中「全部」
+    out["版式：统计模式 bar 有 label + 按钮"] = (
+        page.modes is not None and page.modes.label.text() == "统计模式" and page.modes.key() == ""
+        and len(page.modes._buttons) == len(panel_ranges.MODES) + 1)
+    out["版式：统计条六格间距 12（.stat-row gap: 12px）"] = _stat_row.spacing() == 12
     #: ---------- ⚠ 第 145 轮：圣诞装扮（`overview.html:76-93` / `:153` / `:222`）----------
     #: ⚠ 第 146 轮（PR #297 评审）：模拟 12-28（窗口外）跑这一组时 `page.christmas` 是 None，
     #: 下面标题那几行直接 AttributeError——按窗口期分岔，窗口外断言「没建」
@@ -1278,6 +1288,35 @@ def radar_big_checks(out):
     out["常量三个"] = (qt_overview.RADAR_META == "和{compare}的 {players} 名玩家比"
                   and qt_overview.RADAR_TABLE_COLUMNS == ("项目", "你", "平均", "前 5%")
                   and qt_overview.RADAR_TABLE_MINW == 160)
+    #: ⚠ 第 148 轮（PR #297 评审）：锁卡上那个按钮原来写 `telemetry_opt_in`——全仓库
+    #: 只有这一处写、没有一处读的死键；现在走 `telemetry.set_consent`（带 id/since）。
+    #: 顺手钉两件事：clicked 零参调用（`answer_telemetry` 默认值兜住），下载线程
+    #: 换掉不打网。set_consent 是真函数，写进测试数据文件夹那份 settings
+    import telemetry
+    from contextlib import contextmanager
+
+    @contextmanager
+    def patched_mod(obj, name, value):
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        try:
+            yield value
+        finally:
+            setattr(obj, name, old)
+
+    real_fetch = small._fetch_radar
+    small._fetch_radar = lambda: None
+    calls = []
+    try:
+        with patched_mod(telemetry, "set_consent", lambda on: calls.append(("consent", on)) or True):
+            small.lock_button.click()         # 走按钮那条路：clicked 零参（原来 checked=False 喂进去）
+            out["同意写进 telemetry_consent"] = calls == [("consent", True)]
+            out["同意进 loading 去下载"] = str(small._radar.get("state")) == "loading"
+            calls.clear()
+            small.answer_telemetry("0")
+            out["拒绝只写同意、不去下载"] = calls == [("consent", False)]
+    finally:
+        small._fetch_radar = real_fetch
     for one in (big, small):
         one.close()
         one.deleteLater()
@@ -1321,6 +1360,196 @@ def maps_rotate_checks(out):
     out["没挪：不再发"] = len(got) == 1
 
 
+def badge_bar_checks(checks):
+    """第 165 轮：RankBadge / StackedBar / ProgressTrack / KeyLine 四件小控件的像素级验证。"""
+    from PySide6.QtCore import QRect, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QPainter  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def cols(img, rgb):
+        return {x for x in range(img.width())
+                if any(img.pixelColor(x, y).rgb() == rgb for y in range(img.height()))}
+
+    #: ⚠ RankBadge：没铭牌图走字母徽章——68×68 盒子**靠左**摆在 96 宽里（x 0..67），
+    #: 2px 段位色环 + 14% 透明底 + 24 号粗体字母。predator = #FF5A5A。
+    badge = qt_overview.RankBadge()
+    badge.set_rank({"tier_class": "predator", "badge": "A"})
+    bimg = img_of(badge)
+    red = QColor("#FF5A5A").rgb()
+    bcols = cols(bimg, red)
+    brows = {y for y in range(bimg.height()) if any(bimg.pixelColor(x, y).rgb() == red for x in range(96))}
+    checks["badge 环 68 盒靠左"] = (min(bcols), max(bcols)) == (0, 67) and 68 not in bcols
+    checks["badge 行 14..81"] = (min(brows), max(brows)) == (14, 81)
+    checks["badge 字母 A 六颗"] = sum(1 for y in range(96) if bimg.pixelColor(34, y).rgb() == red) == 6
+    checks["badge 右半全透明"] = all(bimg.pixelColor(x, 40).alpha() == 0 for x in range(70, 96))
+
+    #: ⚠ StackedBar：圆头 path 裁切 + 逐段 fillRect；三段加起来 100% 时轨道看不见。
+    bar = qt_overview.StackedBar()
+    bar.resize(100, 10)
+    bar.set_segments([("p1", 30), ("p2", 50), ("p4", 20)])
+    simg = img_of(bar)
+
+    def col_at(x):
+        return simg.pixelColor(x, 5).rgb()
+
+    checks["stacked p1 到 29 列"] = all(col_at(x) == QColor("#FF5A5A").rgb() for x in range(1, 30))
+    checks["stacked p2 30..79"] = all(col_at(x) == QColor("#B07CFF").rgb() for x in range(30, 80))
+    checks["stacked p4 80..98"] = all(col_at(x) == QColor("#E6E9EE").rgb() for x in range(80, 99))
+    checks["stacked 满格轨道不可见"] = not any(col_at(x) == QColor("#222733").rgb() for x in range(1, 99))
+
+    #: ⚠ ProgressTrack：轨道画在 paintEvent、填充是子控件 `_fill`（QSS 背景）。
+    #: 父控件 render() **不带子件**（单独 render `_fill` 才是精确蓝）——分两层量：
+    #: 轨道整条 row_border + 填充子件单独画出来 50 宽。
+    track = qt_overview.ProgressTrack()
+    track.resize(200, 6)
+    track.apply_theme()
+    track.set_pct(25)
+    timg = img_of(track)
+    trk = cols(timg, QColor("#222733").rgb())
+    checks["track 画的是整条 row_border"] = trk == set(range(200))
+    fill = track._fill
+    checks["track 填充子件 25% 是 50 宽"] = fill.geometry() == QRect(0, 0, 50, 6)
+    fimg = img_of(fill)
+    blue = cols(fimg, QColor("#4C9AFF").rgb())
+    #: 圆角 3 把首尾各吃一列（0 列混成 4C9BFF 差一档）——精确蓝 1..48
+    checks["track 填充满渲染是 p3 蓝"] = bool(blue) and (min(blue), max(blue)) == (1, 48)
+
+    #: ⚠ KeyLine 三种：you 实线 2px、avg 虚线 [4,3] 2px、top 虚线 [2,2] 1px。
+    #: top 那个 1px 笔骑在 y=4.0 上拆成两行子像素色（4A5060/4A5260），精确色 4A5160 一颗没有。
+    you = cols(img_of(qt_overview.KeyLine("you")), QColor("#F25555").rgb())
+    checks["key you 实线 18 列"] = you == set(range(18))
+    ac = cols(img_of(qt_overview.KeyLine("avg")), QColor("#4691F5").rgb())
+    checks["key avg 虚线有缺口"] = bool(ac) and 9 not in ac and 12 not in ac and 0 in ac
+    top_img = img_of(qt_overview.KeyLine("top"))
+    n3 = sum(1 for x in range(18) if top_img.pixelColor(x, 3).rgb() == QColor("#4A5060").rgb())
+    n4 = sum(1 for x in range(18) if top_img.pixelColor(x, 4).rgb() == QColor("#4A5260").rgb())
+    checks["key top 1px 拆两子像素色"] = n3 == 9 and n4 == 9
+
+
+def radar_chart_checks(checks):
+    """第 166 轮：RpChart / PredatorBars / RadarPlot / RadarGhost 四件大图的像素级验证。
+
+    ⚠ 一个贯穿四件的发现：**半透明刷画在透明画布上，回读是「近不透明 + 一两档移位」**——
+    Qt 光栅对透明底做 premultiplied 存储、回读去预乘时取整，0.1 的 accent 回来是
+    `FFFF5858`（不是 `19FF5A5A`）、0.16 的 you 是 `FFF35757`、0.3 的 p3 是 `FF4C98FF`、
+    0.5 的今天柱是 `FF4C99FF`、1px 底线是 `FF222834`。整条管线确定性，按实测值断言。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtGui import QPainter  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def cnt(img, rgb, x0=0, y0=0, x1=None, y1=None):
+        x1 = img.width() if x1 is None else x1
+        y1 = img.height() if y1 is None else y1
+        return sum(1 for y in range(y0, y1) for x in range(x0, x1) if img.pixelColor(x, y).rgb() == rgb)
+
+    acc = QColor("#FF5A5A").rgb()
+    p3 = QColor("#4C9AFF").rgb()
+    dash = QColor("#4A5160").rgb()
+    bad = QColor("#FF8A8A").rgb()
+    muted = QColor("#9AA3B2").rgb()
+    card = QColor("#151820").rgb()
+
+    #: ⚠ RpChart：面积 0.1 回读 FFFF5858、分界虚线 p3 骑中线、折线 2.5px、末点 r5、
+    #: 空态 dashed 框 + 一句 muted。300×200、chart 100×100 → 坐标直接 ×3 / ×2。
+    chart = qt_overview.RpChart()
+    chart.resize(300, 200)
+    chart.set_chart({"w": 100.0, "h": 100.0, "count": 8, "line": "0,100 50,60 90,20",
+                     "lines": [{"y": 60, "name": "钻石"}]})
+    cimg = img_of(chart)
+    checks["rp 面积块（0.1 回读 FFFF5858）"] = cnt(cimg, QColor(0xFF, 0x58, 0x58).rgb()) > 1000
+    row120 = sum(1 for x in range(300) if cimg.pixelColor(x, 120).rgb() == p3)
+    checks["rp 分界虚线半条"] = row120 > 80
+    checks["rp 折线加末点"] = cnt(cimg, acc) > 500 and cnt(cimg, acc, 265, 35, 276, 46) > 30
+    chart0 = qt_overview.RpChart()
+    chart0.resize(300, 200)
+    eimg = img_of(chart0)
+    checks["rp 空态虚线框加字"] = cnt(eimg, dash) > 400 and cnt(eimg, muted) > 300
+
+    #: ⚠ PredatorBars：44 高、1px 底线骑 y=43 回读 FF222834 整行 200 列；
+    #: 满柱 p3、跌的 bad、今天 0.5 回读 FF4C99FF、None 那格不画。
+    pb = qt_overview.PredatorBars()
+    pb.resize(200, 44)
+    pb.set_slots([{"label": "a", "delta": 1, "height": 100},
+                  {"label": "b", "delta": 1, "height": 80},
+                  None,
+                  {"label": "d", "delta": -1, "height": 60, "negative": True},
+                  {"label": "e", "delta": 1, "height": 50, "today": True}])
+    bimg = img_of(pb)
+    line43 = sum(1 for x in range(200) if bimg.pixelColor(x, 43).rgb() == QColor(0x22, 0x28, 0x34).rgb())
+    checks["pb 底线整行 200 列"] = line43 == 200
+    checks["pb 满柱到顶"] = cnt(bimg, p3, 0, 0, 15, 44) > 500
+    checks["pb 跌的那根 bad"] = cnt(bimg, bad, 118, 0, 140, 44) > 200
+    checks["pb 今天那根淡一半（FF4C99FF）"] = cnt(bimg, QColor(0x4C, 0x99, 0xFF).rgb(), 158, 0, 182, 44) > 100
+
+    #: ⚠ RadarPlot：300×275 固定、viewBox 240×220 → scale 1.25 整。辐条+圈 row_border、
+    #: 外圈 dashed、avg 虚线、you 描边 + 0.16 tint（回读 FFF35757）、六个圆点卡边。
+    rp = qt_overview.RadarPlot()
+    rp.set_view({
+        "rings": ["120,10 206.6,60 206.6,160 120,210 33.4,160 33.4,60"],
+        "spokes": [(120, 10), (206.6, 60), (206.6, 160), (120, 210), (33.4, 160), (33.4, 60)],
+        "avg_points": "120,40 180,75 180,145 120,180 60,145 60,75",
+        "you_points": "120,60 160,85 160,135 120,160 80,135 80,85",
+        "you_dots": [(120, 60), (160, 85), (160, 135), (120, 160), (80, 135), (80, 85)],
+    })
+    rimg = img_of(rp)
+    you = QColor("#F25555").rgb()
+    avg = QColor("#4691F5").rgb()
+    checks["radar 空图不画"] = (lambda im: sum(1 for y in range(im.height()) for x in range(im.width())
+                                              if im.pixelColor(x, y).alpha() > 0))(img_of(qt_overview.RadarPlot())) == 0
+    checks["radar 你 shape 描边"] = cnt(rimg, you) > 400
+    checks["radar avg 虚线"] = cnt(rimg, avg) > 300
+    checks["radar 圆点卡边（card）"] = cnt(rimg, card) > 100
+    checks["radar 顶点那颗 dot"] = cnt(rimg, you, 144, 69, 157, 82) > 10
+    checks["radar 你 tint 0.16（FFF35757）"] = cnt(rimg, QColor(0xF3, 0x57, 0x57).rgb()) > 1000
+
+    #: ⚠ RadarGhost：GHOST 三圈——两圈 dashed + 中间 p3 30% tint（回读 FF4C98FF）。
+    gh = qt_overview.RadarGhost()
+    gh.resize(300, 275)
+    gimg = img_of(gh)
+    checks["ghost 两圈 dashed 加 p3 圈"] = cnt(gimg, dash) > 800 and cnt(gimg, p3) > 400
+    checks["ghost 中心 30% 块（FF4C98FF）"] = cnt(gimg, QColor(0x4C, 0x98, 0xFF).rgb()) > 1000
+
+
+def legend_pixmap_checks(checks):
+    """第 173 轮：`qt_theme.legend_pixmap` 函数级像素验证（LegendIcon 底下那个工厂）。
+
+    网页那边是 CSS mask + currentColor；壳里没有 mask，靠 `SourceIn` 合成把单色剪影
+    换成要的颜色。八条：dpr、着色、缓存、空名字、查不到、路径模式、读不出文件、颜色分键。"""
+    out = checks if isinstance(checks, dict) else {}
+    accent = 0xFFFF5A5A
+    shot = qt_theme.legend_pixmap("恶灵", "#FF5A5A", 18)
+    out["头像 36 物理像素 dpr 2"] = shot is not None and shot.width() == 36 and shot.devicePixelRatio() == 2.0
+    img = shot.toImage()
+    got = sum(1 for y in range(img.height()) for x in range(img.width())
+              if img.pixelColor(x, y).alpha() > 0 and img.pixelColor(x, y).rgb() == accent)
+    out["SourceIn 着色 217 颗"] = got > 100
+    out["同键缓存同一对象"] = qt_theme.legend_pixmap("恶灵", "#FF5A5A", 18) is shot
+    out["空名字 None"] = qt_theme.legend_pixmap("", "#FF5A5A", 18) is None
+    out["查不到的传奇 None"] = qt_theme.legend_pixmap("没有这个传奇", "#FF5A5A", 18) is None
+    out["路径模式直接当 rel"] = qt_theme.legend_pixmap("legends/wraith.svg", "#4C9AFF", 18) is not None
+    miss = qt_theme.legend_pixmap("legends/zzz.svg", "#FF5A5A", 18)
+    out["文件读不出：缓存一张全透明"] = (
+        miss is not None and miss.width() == 36
+        and all(miss.toImage().pixelColor(x, y).alpha() == 0
+                for y in range(miss.height()) for x in range(miss.width())))
+    out["换颜色是另一个缓存键"] = qt_theme.legend_pixmap("恶灵", "#4C9AFF", 18) is not shot
+    return out
+
+
 def main():
     QApplication.instance() or QApplication([])
     from fake_game import _TEMP
@@ -1348,6 +1577,9 @@ def main():
     empty_checks(checks, _TEMP)
     layout_checks(conn, checks, _TEMP)
     maps_rotate_checks(checks)
+    badge_bar_checks(checks)
+    radar_chart_checks(checks)
+    legend_pixmap_checks(checks)
     return report(checks)
 
 

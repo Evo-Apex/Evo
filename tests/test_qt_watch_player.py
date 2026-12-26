@@ -607,9 +607,41 @@ def stream_checks():
     return report()
 
 
+def danmaku_px_checks():
+    """第 167 轮：弹幕层的像素验证——两条弹幕各占一条带，红在上蓝在下。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    dm = P.DanmakuLayer()
+    dm.resize(320, 200)
+    dm.shoot("红色弹幕一号", "#FF5A5A", 320, 100.0, True)
+    dm.shoot("蓝色弹幕二号", "#4691F5", 320, 100.0, False)
+    ck("弹幕两条", dm.lanes(), 2)
+    pm = QPixmap(320, 200)
+    pm.fill(Qt.GlobalColor.transparent)
+    pp = QPainter(pm)
+    dm.render(pp, QPoint(0, 0), dm.rect(), QWidget.RenderFlag(0))
+    pp.end()
+    img = pm.toImage()
+    red = QColor("#FF5A5A").rgb()
+    blue = QColor("#4691F5").rgb()
+
+    def band(rgb):
+        ys = [y for y in range(200) if any(img.pixelColor(x, y).rgb() == rgb for x in range(320))]
+        return (min(ys), max(ys)) if ys else None
+
+    rb = band(red)
+    bb = band(blue)
+    #: AlignVCenter：16 号字在 20 高的 rect 里下沉 2 像素（红带实测从 2 起）
+    ck("红弹幕在上带", rb is not None and rb[0] <= 4 and rb[1] < 20, True)
+    ck("蓝弹幕在下带", bb is not None and bb[0] >= 20 and bb[1] < 44, True)
+    return report()
+
+
 def main():
     for name, func in (("logic_checks", logic_checks), ("bar_checks", bar_checks), ("stage_checks", stage_checks),
-                       ("stream_checks", stream_checks)):
+                       ("stream_checks", stream_checks), ("danmaku_px_checks", danmaku_px_checks)):
         print(f"[{name}]")
         func()
         print(f"  {report()}")

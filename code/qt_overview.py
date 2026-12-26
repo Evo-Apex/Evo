@@ -44,8 +44,8 @@ import storage
 import app_settings
 from panel_charts import latest_rank
 from panel_overview import summary
-from panel_ranges import (DEFAULT_RANGE, custom_dates, custom_key, day_start, range_ended, range_label,
-                          range_titles, ranges_now)
+from panel_ranges import (DEFAULT_RANGE, MODES, MODE_TITLES, custom_dates, custom_key, day_start, range_ended,
+                          range_label, range_titles, ranges_now)
 
 #: 提示条和横幅左边那个三角感叹号的边长（`.screen-alert svg { 22 }`、横幅 18）
 ICON_SIZE = 22
@@ -1740,7 +1740,9 @@ class RadarCard(_Themed, QFrame):
         self.lock_button = QPushButton("开启匿名统计")
         self.lock_button.setObjectName("evoPrimary")
         self.lock_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lock_button.clicked.connect(self.answer_telemetry)
+        #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 带 `checked=False`，
+        #: 原来直连过去 `value=False`，`value != "1"` 直接 return，一个字节没写
+        self.lock_button.clicked.connect(lambda: self.answer_telemetry())
         #: ⚠ 第 120 轮：`qt_stats.py:772` 那句 `setMaximumWidth(180)` 搬进来 ——
         #: 数据页那张卡是整行宽（总览页那边只占半行），small 那一档限一下别拉满。
         #: big 那张整行就是它的样子，不限
@@ -1934,9 +1936,17 @@ class RadarCard(_Themed, QFrame):
         return ""
 
     def answer_telemetry(self, value="1"):
-        """小锁卡片上那个按钮：写设置 + 后台下载一次（网页是 POST /stats/everyone/refresh）。"""
-        app_settings.set_value(TELEMETRY_SETTING, value == "1")
-        if value != "1":
+        """小锁卡片上那个按钮：写设置 + 后台下载一次（网页是 POST /stats/everyone/refresh）。
+
+        ⚠ 第 148 轮（PR #297 评审）：原来写 `telemetry_opt_in`——全仓库只有这一处写、
+        没有一处读的死键；业务读的是 `telemetry_consent`（`telemetry.py:81`）。走现有
+        同意流程 `telemetry.set_consent`（顶部提问、设置页开关同一条：带 id/since，
+        关的时候清 daily）。"""
+        import telemetry  # noqa: PLC0415
+
+        consent = str(value) == "1"
+        telemetry.set_consent(consent)
+        if not consent:
             return
         self.set_card({"state": "loading", "fetch": True})
         threading.Thread(target=self._fetch_radar, daemon=True, name="evo-radar").start()
@@ -3420,6 +3430,9 @@ class OverviewPage(_Themed, QWidget):
         # 面板的网址前缀（分享卡片要 GET 本机那个 Flask 的 /share/….svg；窗口建页时传进来）
         self._panel_base = panel_base or ""
         self._range = DEFAULT_RANGE
+        #: ⚠ 第 153 轮：统计模式筛选（`overview.html:193-201` 那个 `.ov-mode-bar`）——
+        #: `summary()` 的 `mode_key` 第 141 轮就传回来了，壳里一直没人给值（None = 全部）
+        self._mode_key = None
         self._data = {}
         self._defer = defer
         self._loaded = not defer
@@ -3550,6 +3563,22 @@ class OverviewPage(_Themed, QWidget):
         self.pool_strip.set_theme(self._theme)
         self.pool_strip.opened.connect(open_browser)
         root.addWidget(self.pool_strip)
+
+        # ---------- 统计模式那一格（`.ov-mode-bar`，`overview.html:193-201`）----------
+        # ⚠ 第 153 轮：壳里整条没有 —— 网页 pool-strip 和 stat-row 中间那一排「统计模式」
+        # （`:194` 那个 label + `:196-199` 全部 / 排位 / 匹配 / 外卡 / 其他 几颗，有说明的
+        # 挂 title）。`summary()` 的 `mode_key` 第 141 轮就补回来了，壳里一直传 None。
+        # ⚠ 懒 import：`qt_filters` 顶上有 `from qt_overview import _Themed` —— 模块级互引会炸
+        from qt_filters import FilterSeg  # noqa: PLC0415
+
+        self.modes = FilterSeg(items=(("", "全部"),) + tuple(MODES.items()), title="统计模式")
+        self.modes.setObjectName("evoOverviewModes")
+        self.modes.picked.connect(self._mode_picked)
+        #: 模板 `:198`：有说明的那颗挂 title（`MODE_TITLES` 只有 other 一个）
+        for _button, (_key, _name) in zip(self.modes._buttons, (("", "全部"),) + tuple(MODES.items())):
+            if MODE_TITLES.get(_key):
+                _button.setToolTip(MODE_TITLES[_key])
+        root.addWidget(self.modes)
 
         self.stats = []
         #: ⚠ 第 123 轮：原来是 `QHBoxLayout`（永远一行六格）。`.stat-row` 是 grid，
@@ -3974,6 +4003,11 @@ class OverviewPage(_Themed, QWidget):
     def range_label(self):
         return ranges_now().get(self._range, "") or range_label(self._range)
 
+    def _mode_picked(self, key):
+        """统计模式那一格（`.ov-mode-bar`）：换模式重新取数（网页是整页刷新带 `?mode=`）。"""
+        self._mode_key = key or None
+        return self.reload()
+
     def reload(self):
         """取一次数：`panel_overview.summary()`，网页那一页走的同一个函数。"""
         if self._conn is None:
@@ -3989,7 +4023,7 @@ class OverviewPage(_Themed, QWidget):
         extra = None if (self._range == "last" or range_ended(self._range)) else predator_line.chart_line(predator)
         self._data = summary(rows, lobby, self._range, account,
                              review_count=storage.count_review(self._conn, names, account_id=account_id),
-                             chart_extra=extra)
+                             chart_extra=extra, mode_key=self._mode_key)
         self._loaded = True
         self._data["share"] = self._share_view(rows)
         self.set_data(self._data)
@@ -4023,6 +4057,11 @@ class OverviewPage(_Themed, QWidget):
         empty = not data.get("total")
         self.empty_card.setVisible(empty)
         self.pool_strip.setVisible(not empty)  # 没有对局时网页也只画那六块，这条不在里面
+        #: ⚠ 第 153 轮：统计模式 bar 跟着藏 —— 网页那边 `summary()` 没对局时整个
+        #: `{% block content %}` 只剩空卡那一支，`.ov-mode-bar` 也在里面（模板 `:193` 在
+        #: content 流里，不在 pool-strip 那个 `{% if %}` 里，但网页整页都没画出来）。
+        #: 壳里不藏的话「空卡 → 模式 bar → 下面那一块」中间多一条，版式测试量出 78 像素
+        self.modes.setVisible(not empty)
         for card in self.top_cards:
             card.setVisible(not empty)
         for _label, _value, card in self.stats:

@@ -142,6 +142,10 @@ MERGE_DST = "目标账号"  #: :253 `<option>`（没选时）
 MERGE_BTN = "合并"  #: :258
 MERGE_CONFIRM = ("确定把选中的源账号合并到目标账号吗？战绩、段位、开箱与平台绑定将合二为一"
                  "（合并前自动备份数据库）。")  #: :238 `confirm(...)`
+#: ⚠ 第 153 轮：`:239` 那个 `data-evo-confirm-title` / `data-evo-confirm-ok` —— 网页那边确认框
+#: 的按钮字是「确认合并」（`QMessageBox.question` 的默认「确定」对不上），标题是「合并游戏账号」
+MERGE_CONFIRM_TITLE = "合并游戏账号"
+MERGE_OK = "确认合并"
 MERGE_SAME = "没有合并：请选择两个不同的游戏账号"  #: panel_game_accounts.py:172
 MERGE_STALE = "没有合并：账号状态已变化，请刷新重试"  #: panel_game_accounts.py:177
 DEL_ACCT_NAME = "删除一个游戏账号"  #: :265
@@ -1754,28 +1758,59 @@ class AccountPage(_Themed, QWidget):
         return box
 
     def _cloud_sync(self):
-        """「立即同步」（`_cloud.html:30` → `POST /cloud/sync`）。"""
+        """「立即同步」（`_cloud.html:30` → `POST /cloud/sync`）。
+
+        ⚠ 第 153 轮：`_cloud.html:28` 那个 form 带 `data-busy="正在同步…"` —— 网页那边按下之后
+        按钮换字 + 禁掉；壳里 `qt_clips.press_busy()`（`qt_rec_settings.py:1522` 那一族）。"""
+        import qt_clips
         import qt_cloud
 
-        ok = qt_cloud.sync_now(self._cloud_db())
-        self._cloud_refresh()
-        return ok
+        def _run():
+            ok = qt_cloud.sync_now(self._cloud_db())
+            self._cloud_refresh()
+            return ok
+
+        return qt_clips.press_busy(getattr(self.cloud_card, "sync_button", None), qt_cloud.SYNC_BUSY, _run)
 
     def _cloud_unbind(self):
-        """「解绑…」（`_cloud.html:32`）：确认一次 → `POST /cloud/unbind`（云端的数据一起删）。"""
+        """「解绑…」（`_cloud.html:32`）：确认一次 → `POST /cloud/unbind`（云端的数据一起删）。
+
+        ⚠ 第 153 轮：`:107` 解绑框那个 form 带 `data-busy="正在解绑…"` —— busy 包在
+        `confirmed` 那一头（`ok_button.clicked → confirm() → confirmed`，框里那颗才是
+        模板 `:107` 那个 form 的提交按钮）。"""
+        import qt_clips
         import qt_cloud
 
         box = qt_cloud.open_unbind(parent=self.window() if self.window() is not None else self)
-        box.confirmed.connect(lambda: (qt_cloud.do_unbind(self._cloud_db()), self._cloud_refresh()))
+
+        def _run():
+            qt_cloud.do_unbind(self._cloud_db())
+            self._cloud_refresh()
+
+        button = getattr(box, "ok_button", None)
+        if button is not None:
+            #: `restore=False`：解绑成功整块卡换掉、框也关了 —— 换回字没意义
+            box.confirmed.connect(lambda: qt_clips.press_busy(button, qt_cloud.UNBIND_BUSY, _run, restore=False))
+        else:
+            box.confirmed.connect(_run)
         return box
 
     def _cloud_answer(self, on):
-        """「只传以后的」/「也传上去」（`_cloud.html:46` `:51` → `POST /cloud/old`）。"""
+        """「只传以后的」/「也传上去」（`_cloud.html:46` `:51` → `POST /cloud/old`）。
+
+        ⚠ 第 153 轮：`:43` / `:48` 那两个 form 各带一句 busy（保存 / 上传）—— 按的是哪颗
+        就 busy 哪颗。"""
+        import qt_clips
         import qt_cloud
 
-        ok = qt_cloud.answer_old(bool(on), self._cloud_db())
-        self._cloud_refresh()
-        return ok
+        def _run():
+            ok = qt_cloud.answer_old(bool(on), self._cloud_db())
+            self._cloud_refresh()
+            return ok
+
+        button = getattr(self.cloud_card, "old_yes" if on else "old_no", None)
+        busy = qt_cloud.OLD_UPLOAD_BUSY if on else qt_cloud.OLD_SAVE_BUSY
+        return qt_clips.press_busy(button, busy, _run)
 
     # ---------- 取数和重画 ----------
     def showEvent(self, event):
@@ -2134,10 +2169,11 @@ class AccountPage(_Themed, QWidget):
         target = next((one for one in everyone if one.get("confirmed") and str(one["id"]) == str(target_id)), None)
         if source is None or target is None or source["id"] == target["id"]:
             return self.set_note(MERGE_SAME)
-        got = QMessageBox.question(self, MERGE_NAME, MERGE_CONFIRM,
-                                   QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-                                   QMessageBox.StandardButton.Ok)
-        if got != QMessageBox.StandardButton.Ok:
+        #: ⚠ 第 153 轮：`:239` `data-evo-confirm-ok="确认合并"` —— 原来 `question()` 的默认
+        #: 按钮是「确定」，网页那边是自定义的「确认合并」（框抽成 `merge_confirm()`，
+        #: 测试那侧 `asks()` 连着它一起换掉）
+        box = merge_confirm(self)
+        if box.exec() != QMessageBox.StandardButton.Ok:
             return ""
         storage.backup_db(self._conn, _backup_file(self._conn, "merge-account"))
         if not game_accounts.merge_accounts(self._conn, source["id"], target["id"]):
@@ -2370,6 +2406,26 @@ def _backup_file(conn, kind):
     return base.with_name(f"{base.name}.bak-{kind}-{datetime.now():%Y%m%d-%H%M%S}")
 
 
+def merge_confirm(parent):
+    """合并确认框（`account.html:237-260` 那个 form + JS :238 的 confirm）。
+
+    ⚠ 第 153 轮抽出来的：`:239` `data-evo-confirm-ok="确认合并"` —— `QMessageBox.question()`
+    的默认按钮是「确定」，对不上；自建框才能换按钮字（`qt_shots.clean_dialog` 同一写法）。
+    抽成模块级函数是给测试留的口子：`test_qt_account.asks()` 把 `question` 换成记话的，
+    这个框跟着一起换（铁律 4：模态框不真弹）。"""
+    box = QMessageBox(parent)
+    box.setObjectName("evoMergeConfirm")
+    box.setWindowTitle(MERGE_CONFIRM_TITLE)
+    box.setText(MERGE_CONFIRM)
+    box.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+    box.button(QMessageBox.StandardButton.Ok).setText(MERGE_OK)
+    #: ⚠ 第 155 轮（Relogys 第 14 轮复审备注②）：原来这儿一颗 `Ok.setDefault(True)`，
+    #: 下一行 `setDefaultButton(Cancel)` 把它盖掉——生效的从来是 Cancel（默认落 Cancel
+    #: 也正是安全那侧），那行冗余，删
+    box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+    return box
+
+
 def _nickname_hint(accounts):
     """第一次登录时建议的昵称（`panel_account._nickname_hint` :103）：打得最多的那个。"""
     best = max(accounts or [], key=lambda a: a.get("games") or 0, default=None)
@@ -2391,7 +2447,7 @@ __all__ = ["HERO_GUEST", "INTRO", "EMAIL_NAME", "EMAIL_PLACE", "SEND_CODE", "EMA
            "MANAGE_PENDING", "DISPLAY_NAME", "DISPLAY_DESC", "DISPLAY_MAX", "BELONGS", "MOVE_NEW", "MOVE_OK",
            "NAME_LINE", "PENDING_DESC", "DEFAULT_VIEW_NAME", "DEFAULT_RECENT", "DEFAULT_ALL", "MERGE_NAME",
            "MERGE_DESC", "MERGE_SRC", "MERGE_INTO", "MERGE_DST", "MERGE_BTN", "MERGE_CONFIRM", "MERGE_SAME",
-           "MERGE_STALE", "DEL_ACCT_NAME", "DEL_ACCT_DESC", "DEL_ACCT_SELECT", "DEL_ACCT_OPTION", "DEL_ACCT_BTN",
+           "MERGE_STALE", "MERGE_CONFIRM_TITLE", "MERGE_OK", "DEL_ACCT_NAME", "DEL_ACCT_DESC", "DEL_ACCT_SELECT", "DEL_ACCT_OPTION", "DEL_ACCT_BTN",
            "AV_TITLE", "AV_DONE", "AV_HINT", "AV_SEC_LETTER", "AV_SEC_LEGEND", "AV_SEC_RANK", "AV_SEC_PHOTO",
            "AV_PICK_FILE", "AV_ARIA_LETTER", "AV_COLORS_ARIA", "SENT_AVATAR", "EMAIL_TITLE", "EMAIL_NOW",
            "NEW_EMAIL_NAME", "NEW_CODE_NAME", "DLG_CANCEL", "DLG_OK", "NICK_ASK_TITLE", "NICK_ASK_UNTIL",
@@ -2400,7 +2456,8 @@ __all__ = ["HERO_GUEST", "INTRO", "EMAIL_NAME", "EMAIL_PLACE", "SEND_CODE", "EMA
            "RESTORE_STATUS", "RESTORE_REPLACE", "RESTORE_MERGE", "RESTORE_EMPTY", "RESTORE_PICKED",
            "RESTORE_DEVICE", "RESTORE_MINE", "RESTORE_ASK", "DEL_ACCT_CONFIRM", "DEL_ACCT_SHOTS", "COLORS", "RANKS",
            "when", "size_text", "me_view", "accounts_rows", "backup_line", "sync_status", "nick_rule",
-           "default_view_options", "restore_line", "del_acct_confirm", "accounts_for_merge", "Section", "Row",
+           "default_view_options", "restore_line", "del_acct_confirm", "accounts_for_merge", "merge_confirm",
+           "Section", "Row",
            "AccountCard", "LoginForm", "BackupCard", "SyncCard", "NameMoveRow", "DisplayRow", "AccountBlock",
            "DefaultViewRow", "MergeRow", "DeleteAccountRow", "GamesCard", "RestoreDialog", "EmailDialog",
            "AccountDeleteDialog", "AvatarDialog", "AccountPage", "build"]

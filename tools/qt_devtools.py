@@ -60,7 +60,7 @@ devtools scheme 的权限（CDP 的 `Page.navigate` 才有，Edge 那趟就是�
 `orca open`（「Run `orca open` only if the user asks」）+
 `orca computer press-key --app <Evo> --key F12 --restore-window`
 （「takes over the user's screen, so ask the user first」）。
-`orca` 在 `C:\\Users\\YM\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe`（`which orca` 空是不在 PATH）。
+`orca` 在安装目录的 `resources\\bin\\orca.exe`（本机一般在 `%LOCALAPPDATA%\\Programs\\orca`；`which orca` 空是不在 PATH）。
 ⚠ orca 不抢屏那部分（`list-windows` / `get-app-state`）在这儿没用：devtools 窗口要 F12 才出现，
 而 F12 要 orca 抢屏 —— 循环依赖。
 
@@ -541,7 +541,7 @@ def edge_selftest():
     if not edge.is_file():
         print("❌ 找不到 msedge.exe")
         return 1
-    profile = Path(os.environ.get("TEMP", "C:/Users/YM/AppData/Local/Temp")) / "edgecdp"
+    profile = Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp") / "edgecdp"
     proc = subprocess.Popen([str(edge), "--headless=new", f"--remote-debugging-port={PORT + 1}",
                              f"--user-data-dir={profile}", "about:blank"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

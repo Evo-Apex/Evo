@@ -222,6 +222,35 @@ def dialog_checks():
     return report()
 
 
+def open_login_checks():
+    """⚠ 第 148 轮（PR #297 评审）：`open_login` 缓存里躺着的隐形弹窗。
+
+    右上角 X 关掉的那个不走 `close_login`、`destroyed` 也不发——缓存里留着它，
+    再开命中就 `raise_()` 一下返回 ok，屏幕上什么都没有。看不见就当没开过，重新建。
+    真开着的那一个照旧命中缓存（raise 激活、不重建）。cfg 传**整份 platforms 字典**
+    （`login_config` 要 `(found or {}).get(platform)`；dialog_checks 里那份是已经
+    拆好的单项，传进去永远 None → 全走 nocfg 那一支）。"""
+    reset()
+    import login_window
+
+    cfg = login_window.PLATFORMS          # 整份字典
+    saver = lambda text: text             # noqa: E731
+    ghost = L.LoginDialog(L.login_config(cfg, "douyu"), "http://127.0.0.1:5123/s", "tok", saver=saver)
+    L._OPEN["douyu"] = ghost              # 建了、没 show——右上角 X 关掉后的样子
+    res = L.open_login(None, "douyu", "tok", cfg=cfg, saver=saver)
+    ck("隐形弹窗不当已开", (res.get("ok"), res.get("raise")), (True, False))
+    ck("缓存换成新建的", L._OPEN.get("douyu") is not ghost, True)
+    #: 真开着的那一个：命中缓存 raise 激活、不重建
+    alive_box = L._OPEN.get("douyu")
+    alive_box.show()
+    again = L.open_login(None, "douyu", "tok", cfg=cfg, saver=saver)
+    ck("真开着命中缓存", (again.get("ok"), again.get("raise"), again.get("why")), (True, True, ""))
+    ck("还是那一个", L._OPEN.get("douyu") is alive_box, True)
+    alive_box.close()
+    L.close_login("douyu")
+    return report()
+
+
 def shell_checks():
     reset()
     lw = (REPO / "code" / "login_window.py").read_text(encoding="utf-8", errors="replace")
@@ -264,7 +293,7 @@ def shell_checks():
 
 def main():
     for name, func in (("logic_checks", logic_checks), ("dialog_checks", dialog_checks),
-                       ("shell_checks", shell_checks)):
+                       ("open_login_checks", open_login_checks), ("shell_checks", shell_checks)):
         print(f"[{name}]")
         func()
         print(f"  {report()}")

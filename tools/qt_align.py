@@ -40,7 +40,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # ⚠ `code/paths.py:218` 是 `DATA_DIR, DATA_SOURCE = resolve_data_dir()` —— **模块级常量**，
 # `resolve_data_dir()` 只在 import 那一刻读一次 env。这里在 `import qt_app` 之前设好，
 # 底下 `--db` 缺省时才找得到那份验收库（`tools/qt_audit.py` 的 `--no-seed` 走的同一个目录）
-_ACCEPT = Path(os.environ.get("TEMP", os.environ.get("TMP", "C:/Users/YM/AppData/Local/Temp"))) / "evo-audit"
+_ACCEPT = Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp") / "evo-audit"
 os.environ.setdefault("EVO_DATA_DIR", str(_ACCEPT))
 
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QScrollArea,
@@ -403,7 +403,7 @@ def main():
 
     argv = []
     if args.live:
-        argv += ["--db", r"D:/Github/Evo/data/evo.db"]
+        argv += ["--db", str(Path(__file__).resolve().parents[1] / "data" / "evo.db")]
     elif args.db:
         argv += ["--db", args.db]
     elif (_ACCEPT / "evo.db").is_file():

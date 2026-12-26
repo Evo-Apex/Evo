@@ -606,12 +606,22 @@ def move_checks():
 
         # ② 预检：来源记着 → 摘要那句
         app_settings.set_value("recording_move_from", "D:/旧录像")
+        #: ⚠ 第 148 轮（PR #297 评审）：复选框那条信号原来 emit 的是行键 `move_videos`
+        #: ——`save_row` 认不出这个键，勾上等于没勾（网页那个 checkbox 发的是
+        #: `runCheck` → move_check）。现在发 `move_check`，这里先钉信号本身
+        got_keys = []
+        section.changed.connect(lambda name, *a: got_keys.append(name))
+        line.widget.setChecked(False)
+        line.widget.setChecked(True)
+        out["① 勾上发的是 move_check"] = "move_check" in got_keys and "move_videos" not in got_keys
         text = R.save_row(section, "move_check", True)
         out["② 摘要整句"] = text.startswith("将把 2 个录像（共 5 个文件") and "全部复制校验通过后再切换保存位置" in text
         out["② 目标是当前保存位置"] = calls[-1][1] == str(PR.folder())
         out["② 来源是记下的旧路径"] = calls[-1][2] == "D:/旧录像"
         out["② 带目标盘余量"] = "（目标盘剩余" in text
+        out["② 预检过了记一笔"] = R._MOVE_CHECK_OK.get("ok") is True
         out["② 取消回空串"] = R.save_row(section, "move_check", False) == ""
+        out["② 取消那笔也记"] = R._MOVE_CHECK_OK.get("ok") is False
 
         # ③ 预检：没换过位置 → 「请先选一个文件夹」那句
         app_settings.set_value("recording_move_from", None)
@@ -643,6 +653,22 @@ def move_checks():
         out["⑥ 开始迁移那颗露着"] = panel.section.move_start.isVisible() or R.move_videos_shown(
             {"move": FakeMove.state_value})
         FakeMove.state_value = {"phase": "done", "target": "D:/新录像", "moved_files": 5, "skipped": []}
+        #: ⚠ 第 148 轮（PR #297 评审）：「开始迁移」原来一直露着——网页是预检通过
+        #: （runCheck → `actions.hidden = false`）才露。钉住 `_changed("move_check")`
+        #: 那条路：phase 已回到 done，预检过 → 露；预检不过 → 收回
+        panel.section.move_start.setVisible(False)
+        line2 = panel.section.rows["move_videos"]
+        line2.widget.setChecked(False)
+        line2.widget.setChecked(True)
+        app.processEvents()
+        out["⑦ 预检过露开始迁移"] = panel.section.move_start.isVisibleTo(panel)
+        #: 再不过一遍（FakeMove 加个 problem）——原来按钮压根不看预检结果
+        FakeMove.problem = "目标里已有一份"
+        line2.widget.setChecked(False)
+        line2.widget.setChecked(True)
+        app.processEvents()
+        out["⑦ 预检不过收回"] = not panel.section.move_start.isVisibleTo(panel)
+        FakeMove.problem = None
         panel._move_poll()
         out["⑥ done 清掉来源"] = app_settings.load().get("recording_move_from") is None
         panel._move_t.stop()

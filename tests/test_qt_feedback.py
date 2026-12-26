@@ -61,7 +61,7 @@ class Fake:
                                           "reported": []} if self.ok else
                                          {"ok": False, "error": self.error, "offline": self.offline})
         self.create = lambda kind, title, body, log_code=None, contact="": (
-            self.calls.append(("create", kind, title, contact)) or self.mine.append(99) or
+            self.calls.append(("create", kind, title, contact, log_code)) or self.mine.append(99) or
             {"ok": True, "post": 99, "log": bool(log_code)})
         self.vote = lambda n, on=True: self.calls.append(("vote", n, on)) or {"ok": True, "votes": 6, "on": on}
         self.report = lambda n: self.calls.append(("report", n)) or {"ok": True}
@@ -400,6 +400,51 @@ def page_checks():
     return out
 
 
+def log_flow_checks():
+    """⚠ 第 148 轮（PR #297 评审）：submit 带日志那条链。
+
+    网页 `feedback.html sendWithLog()`：勾了日志 → 先 `/settings/send-logs`
+    （note=「[反馈] 标题\\n内容」）拿 6 位短码 → `feedback.create` 带短码；
+    日志没发出去 → retry 那一页。原来读的是 `payload["log_code"]`——表单发的是
+    布尔 `log`，键永远对不上，`send_logs.send` 一次都没被调过。"""
+    out = {}
+    import send_logs
+
+    with Fake() as fake:
+        page = F.FeedbackPage(data=fake.view())
+        page.resize(1200, 900)
+        page.show()
+        app.processEvents()
+        notes, state = [], {"ok": True, "code": "AB2CD3"}
+
+        def fake_send(note):
+            notes.append(note)
+            return dict(state)
+
+        real_send = send_logs.send
+        send_logs.send = fake_send
+        try:
+            #: 成功：note 带「[反馈]」前缀，短码进 create
+            page.submit({"kind": "bug", "title": "t", "body": "b", "contact": "", "log": True})
+            out["note 是 [反馈] 前缀那条"] = bool(notes) and notes[-1] == "[反馈] t\nb"
+            out["create 收到了短码"] = fake.calls[-1][0] == "create" and fake.calls[-1][-1] == "AB2CD3"
+            #: 不带日志：send_logs 一次不调，短码 None
+            notes.clear()
+            page.submit({"kind": "bug", "title": "t2", "body": "b", "contact": "", "log": False})
+            out["不带日志不寄日志"] = notes == [] and fake.calls[-1][-1] is None
+            #: 日志没发出去：切 retry 那一页，create 不调
+            state["ok"] = False
+            state["error"] = "没网"
+            got = page.submit({"kind": "bug", "title": "t3", "body": "b", "contact": "", "log": True})
+            out["没发出去报 log_error"] = got == {"ok": False, "log_error": "没网"}
+            out["切到 retry 那一页"] = page.dialog.stack.currentIndex() == 2
+            out["retry 写了原因"] = "没网" in page.dialog.retry_text.text()
+            out["retry 那趟没发 create"] = fake.calls[-1][0] == "create"  # 最后一条 create 还是 t2 那次
+        finally:
+            send_logs.send = real_send
+    return out
+
+
 # ---------- ⑤ 界面字（第 6 轮，`tools/qt_copy.py --keys feedback.html`）----------
 def copy_checks(out):
     """`feedback.html` 那 24 条缺字。**照模板原文比**，不照壳里自己缩过的说法。
@@ -471,7 +516,8 @@ def copy_checks(out):
 
 
 groups = (("logic_checks", logic_checks), ("filter_checks", filter_checks),
-          ("query_checks", query_checks), ("page_checks", page_checks))
+          ("query_checks", query_checks), ("page_checks", page_checks),
+          ("log_flow_checks", log_flow_checks))  # ⚠ 第 148 轮：submit 带日志短码那条链
 
 
 def copy_group():

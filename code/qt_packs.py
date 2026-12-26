@@ -82,6 +82,12 @@ EMPTY_NONE = "还没有使用Evo开过任何箱子哦"
 #: 壳里 `PackDetail` / `ReviewDialog` 那颗「删除这次」以前**直接删** ——
 #: 网页那边点一下先问一句（`qt_recordings.py:1495` 那个 `QMessageBox.question` 是同一族）
 DELETE_CONFIRM = "确定删除这次开箱记录吗？删除后无法恢复。"
+#: ⚠ 第 153 轮：`packs.html` 那四个 form 的 `data-busy` + `:69` 那个确认框按钮字 ——
+#: 网页那边按下之后 `base.html:939-962` 把按钮换字 + 禁掉；壳里走 `qt_clips.press_busy()`
+CLAIM_BUSY = "正在认领…"       # `:67` / `:215` 认领 form
+CLAIM_OK = "确认认领"           # `:69` `data-evo-confirm-ok`（`QMessageBox.question` 默认的「是」对不上）
+DELETE_BUSY = "正在删除…"       # `:227` 删除 form
+SAVE_BUSY = "正在保存…"         # `:259` 手动补记 dialog form
 EMPTY_FILTER = "没有符合条件的开箱记录"
 # 展开那一行和核对对话框里那两张截图（`.packs-receipts`）
 SHOTS = (("qty", "数量截图"), ("reward", "奖励截图"))
@@ -934,13 +940,20 @@ class ManualDialog(_Themed, QWidget):
             self.err.setText("数量至少 1")
             self.err.setVisible(True)
             return
-        # insert_pack_batch 回的是新那行的 batch_id（一个 int），不是整行
-        batch_id = pack_storage.insert_pack_batch(self._conn, quantity, pick_kind(self.kind, self.kind_custom),
-                                                 status="confirmed", source="manual",
-                                                 heirloom=self.heirloom.isChecked())
-        self.saved.emit({"batch_id": batch_id, "quantity": quantity,
-                         "pack_type": pick_kind(self.kind, self.kind_custom),
-                         "heirloom": self.heirloom.isChecked()})
+        #: ⚠ 第 153 轮：`packs.html:259` 那个 form 带 `data-busy="正在保存…"` —— busy 包在
+        #: 写库那一截（`saved.emit` 之后页面重画，`close()` 放最后）
+        import qt_clips
+
+        def _save():
+            # insert_pack_batch 回的是新那行的 batch_id（一个 int），不是整行
+            batch_id = pack_storage.insert_pack_batch(self._conn, quantity, pick_kind(self.kind, self.kind_custom),
+                                                     status="confirmed", source="manual",
+                                                     heirloom=self.heirloom.isChecked())
+            self.saved.emit({"batch_id": batch_id, "quantity": quantity,
+                             "pack_type": pick_kind(self.kind, self.kind_custom),
+                             "heirloom": self.heirloom.isChecked()})
+
+        qt_clips.press_busy(self.ok, SAVE_BUSY, _save)
         self.close()
 
     def apply_theme(self):
@@ -1869,17 +1882,32 @@ class PacksPage(_Themed, QWidget):
         from PySide6.QtWidgets import QMessageBox  # noqa: PLC0415  ⚠ 文件头那批是懒的
         count = int((self._data or {}).get("unowned_count") or 0)
         who = self.unowned_pick.currentText()
-        if QMessageBox.question(self, "一键认领全部",
-                                CLAIM_CONFIRM.format(count).replace("所选游戏账号", who or "所选游戏账号"),
-                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+        #: ⚠ 第 153 轮：`:69` `data-evo-confirm-ok="确认认领"` + `data-evo-confirm-title=
+        #: 「认领未归属开箱记录」` —— 原来 `question()` 的默认按钮是「是」，标题是「一键认领全部」
+        box = QMessageBox(self)
+        box.setObjectName("evoClaimConfirm")
+        box.setWindowTitle("认领未归属开箱记录")
+        box.setText(CLAIM_CONFIRM.format(count).replace("所选游戏账号", who or "所选游戏账号"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Ok).setText(CLAIM_OK)
+        #: ⚠ 第 155 轮（Relogys 第 14 轮复审备注②）：`Ok.setDefault(True)` 会被下一行
+        #: `setDefaultButton(Cancel)` 盖掉——生效的从来是 Cancel，冗余那行删（同账户页合并框）
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() != QMessageBox.StandardButton.Ok:
             return None
-        moved = game_accounts.claim_unowned_packs(self._conn, account_id)
-        name = self.unowned_pick.currentText()
-        self._flash(f"已将 {moved} 次未归属开箱记录认领到 {name}。" if moved
-                    else "没有待认领的未归属开箱记录。")
-        self.reload()
-        return moved
+
+        def _claim():
+            moved = game_accounts.claim_unowned_packs(self._conn, account_id)
+            name = self.unowned_pick.currentText()
+            self._flash(f"已将 {moved} 次未归属开箱记录认领到 {name}。" if moved
+                        else "没有待认领的未归属开箱记录。")
+            self.reload()
+            return moved
+
+        #: ⚠ 第 153 轮：`:67` 那个 form 带 `data-busy="正在认领…"`
+        import qt_clips
+
+        return qt_clips.press_busy(self.unowned_claim, CLAIM_BUSY, _claim)
 
     def _flash(self, text):
         """网页那两句 flash（壳里没有 flash 条，写到筛选那一行右边那个小字上）。"""
@@ -1989,7 +2017,11 @@ class PacksPage(_Themed, QWidget):
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return None
-        return self._detail_action("delete", batch_id, values)
+        #: ⚠ 第 153 轮：`:227` 那个 form 带 `data-busy="正在删除…"` —— busy 包在删 + 重画那一截
+        import qt_clips
+
+        button = getattr(self.detail, "delete", None)
+        return qt_clips.press_busy(button, DELETE_BUSY, lambda: self._detail_action("delete", batch_id, values))
 
     def _detail_action(self, which, batch_id, values):
         """展开那一行上那三个按钮。"""

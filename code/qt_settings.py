@@ -351,6 +351,10 @@ DATA_ROWS = (("folder", "战绩数据", None, "button", "打开文件夹", "导�
              # 壳里原来写的是「删掉留下的截图」，自己编的一句（第 56 类那一族：搬的时候名字没照抄）。
              # `docs/面板.md` 和 `_shots.html` 第 1 行的注释用的都是网页那个说法
              ("clear", "清空所有战绩", "清空前会自动备份一份数据库；截图不会删除。", "danger", "清空数据"))
+#: ⚠ 第 153 轮：`settings.html` 那两个 form 的 `data-busy`（`:454` 删除截图 / `:486` 清空全部）——
+#: 网页那边按下之后 `base.html:939-962` 把按钮换字 + 禁掉；壳里走 `qt_clips.press_busy()`
+CLEAN_BUSY = "正在清理…"
+CLEAR_BUSY = "正在清空…"
 # ⚠ 第 84 轮：名字和说明照 `settings.html:469-489` 那个 section 抄。网页那一栏的
 # `setting-name` 是「发送匿名的对局数据，帮助改进 Evo」、说明是「Evo 会将数据用于改进识别和统计
 # （对局数据、电脑配置、使用情况，详见隐私政策）」——壳里原来写的是「匿名统计 /
@@ -4407,12 +4411,28 @@ class SettingsPage(_Themed, QWidget):
         return dialog
 
     def _press_clean_shots(self, _value=None):
-        """删掉留下的截图（`/settings/clean-shots` → `screenshots.clean_up`）。"""
+        """删掉留下的截图（`/settings/clean-shots` → `screenshots.clean_up`）。
+
+        ⚠ 第 153 轮：`settings.html:454` 那个 form 带 `data-busy="正在清理…"` —— 网页那边按下之后
+        按钮换字 + 禁掉；壳里 busy 包在块里那颗「删除截图」上（两个入口都走这儿：窗口层
+        `_asked_clean` 确认完那一条、`asked_delete` 直接删那一条）。"""
         import screenshots
 
         if screenshots.in_project():
             return self._toast("源码运行时不删截图（怕删掉测试集）。")
         conn = self._conn()
+        block = self.shots_block()
+        button = getattr(block, "button", None) if block is not None else None
+        if button is not None:
+            import qt_clips
+
+            return qt_clips.press_busy(button, CLEAN_BUSY, lambda: self._clean_shots(conn))
+        return self._clean_shots(conn)
+
+    def _clean_shots(self, conn):
+        """真删那一截（`screenshots.clean_up` + 一句 flash）。"""
+        import screenshots
+
         done = screenshots.clean_up(conn)
         left = screenshots.cleanable(conn)
         stuck = left.deleted + left.converted
@@ -4437,7 +4457,11 @@ class SettingsPage(_Themed, QWidget):
         conn = self._conn()
         #: ⚠ 第 146 轮（PR #297 评审 #1）：写之前核归属——窗口的连接可能还是启动时开的
         #: 主库（登录隔离库那一刻没接上窗口重建）。账户解析出来的库和连接实际开着的不是
-        #: 一个，先让窗口重连再拿连接；不然备份文件名按 B 算、内容和删除都落在 A 上
+        #: 一个，先让窗口重连再拿连接；不然备份文件名按 B 算、内容和删除都落在 A 上。
+        #: ⚠ 第 149 轮（Relogys 第 12 轮复审）：核不了归属**不接着走**——这是清空全部
+        #: 那颗按钮，核不出要清哪个库就不清（原来 `except: pass` 拿着旧连接往下走，
+        #: fail-open：视图在 B、连接在 A，清掉的是 A）
+        scoped = True
         try:
             from account_store import active_db
 
@@ -4448,8 +4472,10 @@ class SettingsPage(_Themed, QWidget):
                 if callable(hook):
                     hook()
                     conn = self._conn()
-        except Exception:  # noqa: BLE001  核不了归属就按原连接走（和以前一样）
-            pass
+        except Exception:  # noqa: BLE001
+            scoped = False
+        if not scoped:
+            return self._toast("核不出要清空的是哪个库：关掉设置再开一次，再试。")
         total = storage.query_matches(conn, limit=1)[1]
         if not total:
             return self._toast("没有可清空的战绩")
@@ -4466,10 +4492,22 @@ class SettingsPage(_Themed, QWidget):
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         if box.exec() != QMessageBox.StandardButton.Ok:
             return None
-        path = Path(db_path())
+        path = Path(db_path(conn))  # ⚠ 第 150 轮：问**正在清的那条连接**，不二次解析（隔离库备份名跟着走）
         backup = path.with_name(f"{path.name}.bak-clear-{__import__('datetime').datetime.now():%Y%m%d-%H%M%S}")
-        storage.backup_db(conn, backup)
-        storage.delete_all_matches(conn)
+        #: ⚠ 第 153 轮：`settings.html:486` 那个 form 带 `data-busy="正在清空…"` —— busy 包在
+        #: 「清空所有战绩」那一行右边的按钮上（`_hide_taken` 收的是 clean_shots 那一行，
+        #: clear 这一行自己的按钮留着）
+        section = self.section("data")
+        row = section.rows.get("clear") if section is not None else None
+        button = getattr(row, "widget", None) if row is not None else None
+        if button is not None:
+            import qt_clips
+
+            qt_clips.press_busy(button, CLEAR_BUSY,
+                                lambda: (storage.backup_db(conn, backup), storage.delete_all_matches(conn)))
+        else:
+            storage.backup_db(conn, backup)
+            storage.delete_all_matches(conn)
         return self._toast(f"已清空 {total} 局战绩。清空前的数据备份在 {backup}")
 
     def _press_calibration(self, _value=None):

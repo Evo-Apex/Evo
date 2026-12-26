@@ -1122,15 +1122,25 @@ def _move_busy():
         return None
 
 
+#: ⚠ 第 148 轮：上一次预检过没过（`_move_check` 写、`RecPanel` 的 move_check 分支读——
+#: 网页那边 runCheck 通过才露「开始迁移」那颗）
+_MOVE_CHECK_OK = {"ok": False}
+
+
 def _move_check(on):
     """预检（`_settings_recording.html:955-990` `runCheck`）：回一句给人看的话。
 
-    没勾/取消时回空串（网页那边是把面板藏回去，壳里 `RecPanel._changed` 收）。"""
+    没勾/取消时回空串（网页那边是把面板藏回去，壳里 `RecPanel._changed` 收）。
+
+    ⚠ 第 148 轮（PR #297 评审）：顺手记一笔过没过（`_MOVE_CHECK_OK`）——网页那边
+    runCheck 通过才 `actions.hidden = false`，开始按钮预检通过后才露；壳里原来
+    只认 copying/verifying/failed 三个 phase，预检完还是藏着。"""
     import panel_recordings as PR
     import recording_move
 
     target, source = _move_source()
     if not on:
+        _MOVE_CHECK_OK["ok"] = False
         return ""
     blocked = _move_busy()
     try:
@@ -1138,10 +1148,13 @@ def _move_check(on):
         info = recording_move.check(target if source and not blocked else "", current=source,
                                     exe_dir=PR.EXE_DIR)
     except Exception:  # noqa: BLE001  `:986` 那个 catch：预检失败：Evo 没有回答
+        _MOVE_CHECK_OK["ok"] = False
         return MOVE_CHECK_ERROR
     why = blocked or info.get("problem")
     if why:
+        _MOVE_CHECK_OK["ok"] = False
         return MOVE_CHECK_FAIL.format(why=why)
+    _MOVE_CHECK_OK["ok"] = True
     free = info.get("free_bytes")
     return MOVE_CHECK_SUMMARY.format(
         videos=info.get("video_count") or 0, files=info.get("file_count") or 0,
@@ -1471,7 +1484,10 @@ class RecSection(SettingsSection):
             box = QCheckBox()
             box.setObjectName("evoRecCheck")
             box.setAccessibleName(MOVE_VIDEOS_LABEL)
-            box.toggled.connect(lambda on, key=key: self.changed.emit(key, bool(on)))
+            #: ⚠ 第 148 轮（PR #297 评审）：原来发的是**行键** `move_videos`，处理器
+            #: 只认 `move_check`——勾上预检 0 次、开始按钮一直藏着。网页那边勾上就
+            #: 发 `move/check` 预检（`_settings_recording.html` `#rec-move-existing`）
+            box.toggled.connect(lambda on: self.changed.emit("move_check", bool(on)))
             self._put(line, box)
             line.widget = box
             self._move_box = box
@@ -2046,6 +2062,14 @@ class RecPanel(QScrollArea):
             if line is not None and getattr(line, "desc", None) is not None:
                 line.desc.setText(str(got or ""))
                 line.desc.setVisible(bool(got))
+            #: ⚠ 第 148 轮（PR #297 评审）：预检通过才露「开始迁移」（网页 runCheck
+            #: 那句 `actions.hidden = false`）；迁移中的三个 phase 照旧一直露
+            import recording_move
+
+            phase = str(recording_move.state().get("phase") or "idle")
+            start_btn = getattr(self.section, "move_start", None)
+            if start_btn is not None:
+                start_btn.setVisible(bool(_MOVE_CHECK_OK.get("ok")) or phase in ("copying", "verifying", "failed"))
             if value and self._move_t is not None:
                 self._move_t.start()
         elif key == "move_start":

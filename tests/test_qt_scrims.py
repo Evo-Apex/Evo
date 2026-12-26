@@ -500,8 +500,30 @@ def css_esports():
     return (REPO / "panel" / "static" / "style_esports.css").read_text(encoding="utf-8")
 
 
+def live_px_checks():
+    """第 167 轮：直播圆点的像素验证——7×7 里整一颗 #e05c5c 实心圆。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    dot = S.LiveDot(size=7)
+    dot.set_theme({"live": "#e05c5c"})
+    pm = QPixmap(7, 7)
+    pm.fill(Qt.GlobalColor.transparent)
+    pp = QPainter(pm)
+    dot.render(pp, QPoint(0, 0), dot.rect(), QWidget.RenderFlag(0))
+    pp.end()
+    img = pm.toImage()
+    live = QColor("#e05c5c").rgb()
+    out = {}
+    core = sum(1 for y in range(7) for x in range(7) if img.pixelColor(x, y).rgb() == live)
+    out["livedot 整圆 35 颗"] = core > 25
+    out["livedot 四角透明圆心实"] = (img.pixelColor(0, 0).alpha() == 0 and img.pixelColor(3, 3).alpha() == 255)
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("chip_checks", chip_checks), ("board_checks", board_checks),
-          ("wk_checks", wk_checks), ("double_checks", double_checks))
+          ("wk_checks", wk_checks), ("double_checks", double_checks), ("live_px_checks", live_px_checks))
 def main():
     good = total = 0
     for name, func in groups:

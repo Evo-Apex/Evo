@@ -73,6 +73,12 @@ CUSTOM_REMOVE = "移出备选列表"              # `:292` `.watch-menu` 里那�
 CUSTOM_MENU = "备选主播操作"                # `:291` 那个菜单的 aria-label（壳里挂 QMenu 标题）
 CUSTOM_EMPTY = "备选列表已清空"             # `:269` `.watch-custom-empty` 里那句 `.watch-empty`
 CUSTOM_BACK = "返回电竞页"                  # `:270` 那颗 `.watch-custom-back`
+#: ⚠ 第 153 轮：右边那一栏块级标题（`:150` / `:156` 那两个 h2）—— 壳里 `TeamBlock` 的
+#: `title` 对 solo / 自选永远是空串（`team=None`），侧栏那一块没有标题（qt_copy 严口径
+#: 报的「自选主播」）。网页那边：自选 → 「自选主播」、solo → 「主播」、其余 → 「队伍」
+CUSTOM_TITLE = "自选主播"
+SOLO_TITLE = "主播"
+TEAM_TITLE = "队伍"
 # 第 135 轮：主舞台「没开播的 N 路」折叠（`:516` `var MAIN_FOLD = 4` + `:556-577` renderList 那一段）——
 # 主舞台多于 4 路时没开播的收成最下面一行按钮，点了才列出来（都列出来队伍就被挤到很下面）。
 # 那两句文案是 JS 拼的（`:576`），模板里没整句、`qt_copy` 抓不到 —— 对账时人肉比出来的
@@ -1089,6 +1095,11 @@ class EsportsWatchPage(_Themed, QWidget):
             block = TeamBlock(self)
             self.side_box.addWidget(block)
             self.teams["all"] = block
+            #: ⚠ 第 153 轮：`:150` / `:156` 那两个 h2 —— 块级标题原来永远是空串
+            block.title.setText(CUSTOM_TITLE if self._custom else (SOLO_TITLE if self._solo else TEAM_TITLE))
+            #: ⚠ 第 148 轮（PR #297 评审）：块级 `picked` 原来零消费者——行转发到块
+            #: 就断在半空，页面 `pick` 收到 0 次（组控件明明转发 1 次）
+            block.picked.connect(self.pick)
             for one in data.get("players") or []:
                 block.add(one, status.get(one.get("id")))
             if self._custom:
@@ -1104,6 +1115,7 @@ class EsportsWatchPage(_Themed, QWidget):
                 block = TeamBlock(self, team)   # 第 135 轮：`team` 要递进去（`main` 那一格）
                 self.side_box.addWidget(block)
                 self.teams[team.get("key") or team.get("name")] = block
+                block.picked.connect(self.pick)  # ⚠ 第 148 轮：同 solo 那一支，块级 picked 原来没人接
                 for one in team.get("players") or []:
                     block.add(one, status.get(one.get("id")))
                 # 模板 `:234`：这一队名单上一个人都没有 → 「名单里还没有这支队的选手」

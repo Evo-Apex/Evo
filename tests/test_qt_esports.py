@@ -551,6 +551,29 @@ def watch_checks():
     # ---- 主播那一支没有这一排 ----
     three = EW.EsportsWatchPage(None, W.watch_view([one], teams=[], event=event, solo=True))
     out["主播那一支没有筛选"] = not hasattr(three, "filter_all")
+    #: ⚠ 第 148 轮（PR #297 评审）：块级 `picked` 原来零消费者——`SideRow.go` 那颗
+    #: 发射、行转发到块，就断在半空，页面 `pick` 收到 0 次（提示行永远不写、
+    #: 播放器不换源）。solo 一支 + 队伍一支都钉住
+    three.show()
+    three.set_side(True)
+    app.processEvents()
+    row = list(three.teams["all"].rows.values())[0]
+    row.go.click()
+    app.processEvents()
+    out["solo：点右边那位换源"] = (three.hint.text() == "正在看 Oshinja（哔哩哔哩）"
+                                and three._picked.get("id") == "p1")
+    #: `picked` 在页面这一层是方法不是信号（块上的才是信号）——拦方法看参数
+    picked = []
+    _real_pick = two.pick
+    two.pick = lambda one: (picked.append(one), _real_pick(one))[1]
+    two.show()
+    two.set_side(True)
+    app.processEvents()
+    row2 = list(two.teams["a"].rows.values())[0]
+    row2.go.click()
+    app.processEvents()
+    out["队伍：块级 picked 到页面"] = picked and picked[-1].get("id") == "p1"
+    out["队伍：hint 也写了"] = "Oshinja" in two.hint.text()
     # ---- 多屏全屏那一下 ----
     page.set_screen(2, False)
     page.apply_theme()

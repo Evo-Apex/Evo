@@ -57,7 +57,8 @@ def text_checks():
         "用错了会自动换；之后录的还是黑的，请到反馈页发一下日志。")
     out["黑屏 玩家 OBS 那一支 = :51"] = W.black_note(False) == (
         "这段录像画面是黑的（声音没问题），录的时候没抓到画面。请在 OBS 里看看预览有没有画面；"
-        "笔记本上录整个屏幕黑屏，多半是 OBS 跑在了没接屏幕的显卡上里把 OBS 设成「节能」再试。")
+        "笔记本上录整个屏幕黑屏，多半是 OBS 跑在了没接屏幕的显卡上"
+        "：在 Windows 设置 → 系统 → 屏幕 → 显示卡 里把 OBS 设成「节能」再试。")
     out["两支都带那个括号 = :49"] = W.black_note(True).startswith("这段录像画面是黑的（声音没问题），")
     out["没事件那句 = :129"] = W.no_events_text() == "这一局没有记下事件（倒地、成盒、冠军这些发生时才有）。"
     out["删高光问句 = :144"] = W.delete_confirm("四杀", "12.3 MB") == (
@@ -133,6 +134,44 @@ def page_checks():
     out["一段都没有：hint 露着"] = not lane.hint.isHidden()
     lane.set_pieces([[30.0, 45.0]], 0)
     out["有了段：hint 藏起来"] = lane.hint.isHidden()
+    #: ---------- ⚠ 第 148 轮（PR #297 评审）：三件 ----------
+    #: ① 时长从页面数据里来：原来 `edit_view` 那份只有关键帧/候选/上限，`view["duration"]`
+    #:    永远 0 —— 120 秒的录像交给编辑器时长是 0，段也画不出来。EDIT 那份带 242.0
+    out["编辑器拿到时长"] = page.editor._duration == 242.0
+    #: ② 导出那颗的信号原来零接收方：接上 `_export_pieces`（highlights.save_edit 那条链）
+    #:    ——`receivers()` 在 PySide6 这头对不上号，直接看接收方在不在
+    out["export 信号有人接"] = page._export_pieces is not None
+    #: ③ 缓存播放页从 A 切 B：播放器还放着 A（`_build_player` 只在建的时候喂一次 source）。
+    #:    顶层 `video` 换了就重喂；同一支不重喂
+    page.set_data(dict(data, video="D:/elsewhere/b.mp4", item=dict(item)))
+    out["切 B 重喂播放器"] = str(page.player._source or "") == "D:/elsewhere/b.mp4"
+    page.set_data(dict(data, video="D:/elsewhere/b.mp4", item=dict(item)))
+    out["同一支不重喂"] = str(page.player._source or "") == "D:/elsewhere/b.mp4"
+    #: ④ 换一支（id 变了）编辑器跟着重建——网页导出完是 location.href 整页重灌
+    first_editor = page.editor
+    other = dict(item, id="2026-12/别的", group="2026-12/别的")
+    page.set_data(dict(data, item=other, edit=dict(EDIT)))
+    out["换录像编辑器重建"] = page.editor is not first_editor
+    page.set_data(dict(data, item=item, edit=dict(EDIT)))
+    out["换回原来那支也重建"] = page.editor is not first_editor
+    #: ⑤ 导出那颗真按下去：`asked_export` → `_export_pieces`（这一支 resolve 不出来
+    #:    → 回「找不到这个录像」那句，不真剪）。⚠ 终点也得落在关键帧上（snap_floor）：
+    #:    90 秒那档吸附回 60 秒、段长 0 —— 用 [60, 120]
+    got_export = []
+    page.editor.asked_export.connect(got_export.append)
+    page.editor.add_piece([60.0, 120.0])
+    app.processEvents()
+    page.editor.act("export")
+    app.processEvents()
+    out["按导出发 pieces"] = bool(got_export) and "60" in got_export[-1]
+    #: ⑥ ⚠ 第 150 轮：失败原来只回 dict——`asked_export` 是信号、回给谁都没人接，
+    #:    炸了静悄悄（网页 catch 里 `fail(err.message)` 写在编辑器错误行上）。
+    #:    现在失败就地写编辑器那一行。换一支认不出来的录像（id 变了编辑器跟着重建）
+    page.set_data(dict(data, item=dict(item, id="2026-12/nope", group="2026-12/nope"), edit=dict(EDIT)))
+    res = page._export_pieces("[[60.0, 120.0]]")
+    out["导出失败回 ok False"] = res == {"ok": False, "error": "找不到这个录像（可能已经删掉了）"}
+    out["失败写编辑器错误行"] = ("找不到这个录像" in page.editor.error.text()
+                                and not page.editor.error.isHidden())
     out["面板描述还是 render:1 那句"] = "独立剪辑轨" in (page.editor.accessibleDescription() or "")
     out["轨的描述是 drag:1 那一片"] = "剪辑轨拖拽" in lane.accessibleDescription()
     page.apply_theme()
@@ -165,8 +204,9 @@ def copy_checks():
         if missing:
             print("      缺：", missing[:6])
     out["常量都进了 __all__"] = all(one in W.__all__ for one in ("BLACK_HEAD", "BLACK_EMBEDDED", "BLACK_OBS",
-                                                          "BLACK_LAPTOP", "NO_EVENTS", "SHOW_FOLDER", "DEL_CLIP_ASK",
-                                                          "delete_confirm", "delete_text", "black_note"))
+                                                          "BLACK_LAPTOP", "BLACK_GPU", "NO_EVENTS", "SHOW_FOLDER",
+                                                          "DEL_CLIP_ASK", "delete_confirm", "delete_text",
+                                                          "black_note"))
     out["轨那两句在 qt_clips 里"] = all(one in qt_clips.__all__ for one in ("EDIT_LANE_ARIA", "EDIT_LANE_HINT"))
     return out
 
@@ -455,6 +495,43 @@ def waveform_checks():
     out["格子：没有音轨（ok 假）也清"] = lane.set_waveform({"ok": False, "reason": "no_audio"}) is False
     out["格子：清掉"] = lane.clear_waveform() is None and lane._wf is None
 
+    # ---------- ①b 像素级（第 162 轮）----------
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    #: ⚠ 第 162 轮：波形轨真画了吗——四层叠一起：inset 轨道（`0D0F13`，12..21 行）、
+    #: 波形柱（muted 0.55 混色 = `5A606A`，峰高 peak/255×10 px 骑中线）、gaps（bad
+    #: `FF8A8A`）、事件点（accent `FF5A5A`、宽 EVENT_MIN=6）。AA 开着，但每列 1px
+    #: 宽、边全落整数位，实测混色零毛边；奇数列永不画（2px 步进）。
+    px_lane = W.EventLane(duration=100.0, events=[{"t": 50.0}], gaps=[(20.0, 30.0)])
+    px_lane.resize(400, 34)
+    _peaks = bytearray(400)
+    _peaks[0:200] = b"\xff" * 200    # 满峰
+    _peaks[320] = 20                 # bar 0.78 < 1 → 该跳过
+    _peaks[340] = 100                # bar 3.92 → 3 行
+    px_lane.set_waveform({"ok": True, "peaks": _b64.b64encode(bytes(_peaks)).decode()})
+    _pm = QPixmap(400, 34)
+    _pm.fill(Qt.GlobalColor.transparent)
+    _p = QPainter(_pm)
+    px_lane.render(_p, QPoint(0, 0), px_lane.rect(), QWidget.RenderFlag(0))
+    _p.end()
+    _img = _pm.toImage()
+    bar_px = QColor("#5A606A").rgb()
+    inset_px = QColor("#0D0F13").rgb()
+    acc_px = QColor("#FF5A5A").rgb()
+    bad_px = QColor("#FF8A8A").rgb()
+
+    def px_col(x):
+        return [_img.pixelColor(x, y).rgb() for y in range(34)]
+
+    out["lane 柱满峰 10 行"] = px_col(10)[12:22] == [bar_px] * 10
+    out["lane 柱静音侧纯 inset"] = px_col(300)[12:22] == [inset_px] * 10
+    out["lane 柱 320 列不足 1px 跳"] = px_col(320)[12:22] == [inset_px] * 10
+    out["lane 柱 340 列 3.92→3 行"] = px_col(340)[12:22].count(bar_px) == 3
+    out["lane 事件点 197..202"] = {x for x in range(400) if acc_px in px_col(x)} == set(range(197, 203))
+    out["lane gap 80..119"] = {x for x in range(400) if bad_px in px_col(x)} == set(range(80, 120))
+
     # ---------- ② 页级 ----------
     conn = seed(_TEMP / "qt-rec-watch.db")
     T.seed_recordings(conn)
@@ -484,6 +561,8 @@ def waveform_checks():
         editor.zoom.set_view({"lo": 30.0, "hi": 45.0, "factor": 1.0}, [30.0, 45.0])
         editor.zoom.track.grab()          # paintEvent 走一遍（视野 30-45s 那一段）
         out["页：放大条画出来不炸"] = True
+        #: 第 154 轮：轨道底下那排事件点那层在（`rec-zoom-evs` 的壳版）
+        out["页：放大条带事件点那层"] = page.editor is not None and hasattr(page.editor.zoom, "evs")
         # 缓存没命中：后台线程补画（req 对号后落 UI）
         W.recording_waveform.read_cache = lambda video, data_dir=None: None
         got = {"ok": True, "step": 0.05, "duration": 242.0, "peaks": peaks(128)}

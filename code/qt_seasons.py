@@ -130,6 +130,10 @@ SAVE_BAD = "没保存（{title}）：{problem}"
 SAVE_BUTTON = "保存"
 SAVE_EDIT_BUTTON = "保存修改"
 DELETE_BUTTON = "删除"
+#: ⚠ 第 153 轮：`seasons.html` 那两个 form 的 `data-busy`（`:27` 删除 / `:54` save_clean）——
+#: 网页那边按下之后 `base.html:939-962` 把按钮换字 + 禁掉；壳里走 `qt_clips.press_busy()`
+DELETE_BUSY = "正在删除…"
+SAVE_BUSY = "正在保存…"
 
 
 # ---------- 三个格式化（`:35-37` 那三个宏）----------
@@ -1179,18 +1183,40 @@ class SeasonsPage(_Themed, QWidget):
         return self.set_note(GONE_ONE)
 
     def _save_clean(self):
-        """`:199-208` `seasons.save_clean`：待核对里没有问题的那些一次全存。"""
-        got = save_clean(self._conn, [r for r in self._data.get("raw") or []])
+        """`:199-208` `seasons.save_clean`：待核对里没有问题的那些一次全存。
+
+        ⚠ 第 153 轮：`:54` 那个 form 带 `data-busy="正在保存…"`。"""
+        import qt_clips
+
+        def _run():
+            return save_clean(self._conn, [r for r in self._data.get("raw") or []])
+
+        got = qt_clips.press_busy(self.pending.save_clean, SAVE_BUSY, _run)
         self.reload()
         self.import_box.set_dirty(False)
         return self.set_note(SAVED_CLEAN.format(n=got) if got else CLEAN_NONE)
 
+    def _delete_button_of(self, stat_id):
+        """这一项的「删除」按钮（busy 用）：待核对的卡在 `pending._cards`，展开那行在 `saved` 的详情里。"""
+        card = self.pending.card(stat_id)
+        if card is not None:
+            return getattr(card, "delete", None)
+        detail = getattr(self.saved, "_detail_widget", None)
+        if detail is not None and getattr(detail, "_stat_id", None) == stat_id:
+            return getattr(detail, "delete", None)
+        return None
+
     def _delete(self, stat_id):
-        """`:211-220` `seasons.delete`：先问一句（`:28`），再删。"""
+        """`:211-220` `seasons.delete`：先问一句（`:28`），再删。
+
+        ⚠ 第 153 轮：`:27` 那个 form 带 `data-busy="正在删除…"`。"""
         title = self._title_of(stat_id) or self._saved_title(stat_id)
         if not confirm_delete(self, title):
             return False
-        storage.delete_season(self._conn, stat_id)
+        import qt_clips
+
+        qt_clips.press_busy(self._delete_button_of(stat_id), DELETE_BUSY,
+                            lambda: storage.delete_season(self._conn, stat_id))
         if self._opened == stat_id:
             self._opened = None
         self.reload()

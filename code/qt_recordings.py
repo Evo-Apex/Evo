@@ -89,6 +89,7 @@ __all__ = ["CARD_GAP", "CARD_H", "CARD_MIN_W", "CARD_W", "RANGE_LABELS", "UNLIMI
            "toggle_favorite", "delete_group", "delete_many", "delete_clip_of", "delete_message",
            "group_path", "range_cards",
            "range_plan", "range_text", "delete_range", "range_message", "export_json", "export_file", "day_of"]
+__all__ += ["scope_cards", "ScopeFilterError", "cards"]
 
 CONTENT_PAD = qt_theme.CONTENT_PAD
 
@@ -843,10 +844,15 @@ def export_file(cards, cond, path, favorites_only=False, picked=False):
     return len(body.encode("utf-8"))
 
 
-def scope_cards(cards, conn):
+def scope_cards(cards, conn, strict=False):
     """按当前账户视图过滤卡片（网页 `_account_scope_cards`，`panel_recordings.py:764-771`
     的壳里版：那边 `db_path()` / `_db()` 走 Flask 的 `g`，壳里把 `conn` 显式传进去，
-    同 `_recording_visible` 那一族）。过滤炸了就原样返回——一道筛选不连累整页。"""
+    同 `_recording_visible` 那一族）。过滤炸了就原样返回——一道筛选不连累整页。
+
+    ⚠ `strict=True` 给**删除确认框弹出前**那道复核（`:2354` `_ask_delete`）：过滤没跑起来
+    就**不许**再拿未过滤的列表顶数——列表页多显示几张只是面子，删除这一路是
+    「删除筛选结果」「按日期清理」连着别的账号、别的库的卡一起端（Relogys 第 12 轮复审
+    那条 fail-open）。炸了抛 `ScopeFilterError`，调用方接住、 refuse 删。"""
     try:
         import game_accounts
         import panel_common
@@ -860,9 +866,19 @@ def scope_cards(cards, conn):
             path_stamp=game_accounts.path_change_stamp(cur_db),
             cache_epoch=recording_accounts.video_cache_epoch(), db_file=cur_db)
         return kept
-    except Exception:  # noqa: BLE001
-        log.warning("录像：账号归属过滤没跑起来，按全部显示", exc_info=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("录像：账号归属过滤没跑起来（%s）", "删除那一档，先不删" if strict else "列表页，按全部显示",
+                    exc_info=True)
+        if strict:
+            raise ScopeFilterError("账号归属过滤没跑起来") from exc
         return cards
+
+
+class ScopeFilterError(Exception):
+    """账号归属过滤没跑起来（`scope_cards(strict=True)` 那一档，`:2354` 删除复核用）。
+
+    ⚠ 定义在 `scope_cards` 后面是因为它只在那一处抛、一处接——放前面也行，
+    放这儿是为了跟函数挨着好读。"""
 
 
 def cards(conn, query=None):
@@ -2350,8 +2366,14 @@ class RecordingsPage(_Themed, QWidget):
         if not cards:
             return
         #: ⚠ 第 146 轮（PR #297 评审 #3）：预览之后账户可能切了号——确认框弹之前按当前
-        #: 视图再过一遍归属，切走了的组不进框、也不删（评审要求「预览后切号」那条测试）
-        cards = scope_cards(list(cards), self._conn)
+        #: 视图再过一遍归属，切走了的组不进框、也不删（评审要求「预览后切号」那条测试）。
+        #: ⚠ 第 149 轮（Relogys 第 12 轮复审）：这一道是 `strict=True`——归属核不出来
+        #: 就**不删**（原来 fail-open 拿未过滤的列表进框，别的账号的卡跟着一起端）
+        try:
+            cards = scope_cards(list(cards), self._conn, strict=True)
+        except ScopeFilterError:
+            self._note("这几局的账号归属核不出来：先不删，重开一次录像页再试。")
+            return
         if not cards:
             self._note("筛出来的这几局都不属于当前账号了。")
             return

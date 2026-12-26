@@ -257,6 +257,8 @@ def page_checks():
     out["来源写了"] = "来源" in page.inspector.source.text()
     page.inspector.spins["x"].setValue(1500)
     out["改 X 触发 _changed"] = page.boxes()["placement"]["pixel_roi"][0] == 1500
+    #: ⚠ 第 153 轮：改了框 → 脏标记亮（模板 `:210` 那个徽标）
+    out["脏标记亮了"] = page._dirty
     out["撤销栈有一条"] = len(page._undo) == 1
     out["撤销能用"] = page.undo_btn.isEnabled()
     out["重做锁着"] = not page.redo_btn.isEnabled()
@@ -265,9 +267,55 @@ def page_checks():
     out["重做能用"] = page.redo_btn.isEnabled()
     page._redo_click()
     out["重做回 1500"] = page.boxes()["placement"]["pixel_roi"][0] == 1500
-    page.load_official()
+    #: ⚠ 第 153 轮：画布上有没存的修改 → `load_official` 先过 `_guard_unsaved`
+    #: （网页那边 reset / 载入默认也问一句，`ui_calibration.js:227` 那一族）。
+    #: 这里把 `QMessageBox.exec` 换成记话的、答「放弃修改并继续」
+    #: （铁律 4：模态框不真弹 —— 不换的话这一组 1200 秒超时，第 153 轮量过）
+    from PySide6.QtWidgets import QMessageBox
+
+    guarded = []
+    old_exec = QMessageBox.exec
+
+    def fake_exec(box):
+        guarded.append(box.windowTitle())
+        return QMessageBox.ButtonRole.DestructiveRole.value
+
+    QMessageBox.exec = fake_exec
+    try:
+        page.load_official()
+    finally:
+        QMessageBox.exec = old_exec
+    out["guard 问了一句"] = guarded == [C.GUARD_TITLE]
     out["载入官方框回到 1415"] = page.boxes()["placement"]["pixel_roi"][0] == 1415
+    out["载入完脏标记清了"] = not page._dirty
     out["载入后选中第一个"] = page.selected() == "placement"
+    #: ⚠ 第 155 轮（Relogys 第 14 轮复审备注①）：guard 选「保存并继续」但保存**失败**
+    #: → 中止（`then` 不跑、画布编辑保留、脏标记还亮着）——网页
+    #: `test_ui_calibration_panel.py:1145` 用例 2 同一规矩。`save_profile` 换成
+    #: `store.save` 炸了那支的形状（回 None、不清脏标记）
+    page.inspector.spins["x"].setValue(1501)
+    out["guard 前又脏了"] = page._dirty
+    saved, asked = [], []
+    real_save = page.save_profile
+    real_exec2 = QMessageBox.exec
+
+    def fake_save():
+        saved.append(1)
+        return None
+
+    def accept_exec(box):
+        asked.append(box.windowTitle())
+        return QMessageBox.ButtonRole.AcceptRole.value
+
+    QMessageBox.exec = accept_exec
+    page.save_profile = fake_save
+    try:
+        page.load_official()
+    finally:
+        QMessageBox.exec = real_exec2
+        page.save_profile = real_save
+    out["guard 存了一次"] = len(saved) == 1 and asked == [C.GUARD_TITLE]
+    out["存失败就中止"] = page.boxes()["placement"]["pixel_roi"][0] == 1501 and page._dirty
     out["测试全部按钮开着"] = page.inspector.test_all.isEnabled()
     page.wizard._active = False
     out["向导按钮开始/结束"] = page._toggle_wizard(True) is True and page._toggle_wizard(False) is False

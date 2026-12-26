@@ -242,6 +242,156 @@ def widget_checks(page, out):
     page.set_theme("dark")
     app.processEvents()
     out["换回深色"] = page._theme == "dark"
+
+    # ---------- 第 163 轮：三件小控件的精确几何 ----------
+    #: ⚠ 上面 `pixels()` 是「画没画」的粗量级，这里上 161/162 轮那套：renderFlags=0
+    #: 画到透明 pixmap + 精确色值定位。BarTrack 8px 高、圆角 4；ShareBar 轨道 8px 骑
+    #: 中线 + 右边 38px 文字区；SparkCell 零虚线一行 + accent 折线 + 右侧数字。
+    import qt_theme  # noqa: PLC0415
+    from PySide6.QtCore import QPoint  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+
+    def geo(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        img = pm.toImage()
+        return [[img.pixelColor(x, y).rgb() for y in range(img.height())]
+                for x in range(img.width())]
+
+    pal = qt_theme.colors("dark")
+    acc_rgb = QColor(pal["accent"]).rgb()
+    bdr_rgb = QColor(pal["border"]).rgb()
+    mut_rgb = QColor(pal["muted"]).rgb()
+    txt_rgb = QColor(pal["text"]).rgb()
+
+    def colset(cols, rgb):
+        return {x for x in range(len(cols)) if rgb in cols[x]}
+
+    def rowset(cols, rgb):
+        return {y for row in cols for y, c in enumerate(row) if c == rgb}
+
+    bar40 = qt_stats.BarTrack(40)
+    bar40.resize(100, 8)
+    bar_acc = colset(geo(bar40), acc_rgb)
+    out["bar 40% 填到 39 列"] = max(bar_acc) == 39 and min(bar_acc) >= 1 and 40 not in bar_acc
+    bar0 = qt_stats.BarTrack(0)
+    bar0.resize(100, 8)
+    out["bar 0% 纯 border"] = not colset(geo(bar0), acc_rgb)
+    bar40.set_percent(150)
+    out["bar 150% 夹回 100"] = max(colset(geo(bar40), acc_rgb)) >= 97
+
+    sb = qt_stats.ShareBar(50, "50%")
+    sb.resize(144, 24)
+    sc = geo(sb)
+    sb_acc = colset(sc, acc_rgb)
+    out["share 50% 到 49 列"] = max(sb_acc) == 49 and 50 not in sb_acc
+    bdr_rows = rowset(sc, bdr_rgb)
+    out["share 轨道 8 行高"] = (min(bdr_rows), max(bdr_rows)) == (8, 15)
+    sb_txt = colset(sc, mut_rgb)
+    out["share 文字在轨道右边"] = min(sb_txt) >= 104 and max(sb_txt) <= 142
+
+    sp = qt_stats.SparkCell({"w": 100.0, "h": 100.0, "line": "0,0 50,50 100,0", "zero": 50.0},
+                            "1234", "none")
+    sp.resize(172, 24)
+    pc = geo(sp)
+    out["spark 零虚线只一行 12"] = rowset(pc, bdr_rgb) == {12}
+    sp_acc = colset(pc, acc_rgb)
+    out["spark 折线 9..106"] = min(sp_acc) == 9 and max(sp_acc) == 106
+    sp_txt = colset(pc, txt_rgb)
+    out["spark 数字右对齐"] = min(sp_txt) >= 124 and max(sp_txt) <= 167
+
+    # ---------- 第 164 轮：CurvePlot / CurveKey / ComboCell ----------
+    #: ⚠ CurvePlot 四样东西：y 刻度网格（0 那条实线、别的虚线，都是 border 色）、
+    #: 系列线 + 线末 r3 圆点、x 刻度文字（盒底下方）、悬停层（准线 + 圆点 + 提示框卡）。
+    #: PAD=(10,8,34,20) → 400×240 的盒子是 10..366 × 8..220。
+    #: ⚠ 悬停那个守卫坑：series 的 points 比 n 短的话 `at > len(points)` 直接跳过、
+    #: rows 空了整层 return——测悬停时 points 必须给够 n 个。
+    import qt_theme  # noqa: PLC0415  （163 轮那个块 import 过，这里再拿一次色板）
+
+    pal2 = qt_theme.colors("dark")
+    bdr2 = QColor(pal2["border"]).rgb()
+    mut2 = QColor(pal2["muted"]).rgb()
+    card2 = QColor(pal2["card"]).rgb()
+    txt2 = QColor(pal2["text"]).rgb()
+    slot0 = QColor(qt_stats.CURVE_COLORS[0]).rgb()
+
+    def geo2(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        img = pm.toImage()
+        return img
+
+    def count_rgb(img, rgb, x0=0, y0=0, x1=None, y1=None):
+        w, h = img.width(), img.height()
+        x1 = w if x1 is None else x1
+        y1 = h if y1 is None else y1
+        return sum(1 for y in range(y0, y1) for x in range(x0, x1) if img.pixelColor(x, y).rgb() == rgb)
+
+    blank_plot = qt_stats.CurvePlot()
+    blank_plot.resize(400, 240)
+    #: ⚠ 第 172 轮（Relogys 第 19 轮复审提醒）：透明像素的 `rgb()` 回读是 0xFF000000 不是 0——
+    #: `count_rgb(img, 0)` 只拦得住纯黑，彩色/半透明线全漏。按 alpha 数才是「一个像素不画」
+    blank_img = geo2(blank_plot)
+    out["plot 空图一个像素不画"] = sum(1 for y in range(blank_img.height()) for x in range(blank_img.width())
+                                       if blank_img.pixelColor(x, y).alpha() > 0) == 0
+
+    pts10 = [[i * 10, i * 10, "v%d" % i, "t"] for i in range(10)]
+    chart10 = {
+        "w": 100.0, "h": 100.0, "n": 10,
+        "series": [{"slot": 0, "name": "老王",
+                    "line": " ".join("%d,%d" % (i * 10, i * 10) for i in range(11)),
+                    "points": pts10}],
+        "y_ticks": [{"y": 0, "label": "0", "zero": True}, {"y": 50, "label": "50"},
+                    {"y": 100, "label": "100"}],
+        "x_ticks": [{"left": 0, "label": "1"}, {"left": 100, "label": "10"}],
+        "ref": {"y1": 0, "y2": 100},
+    }
+    plot = qt_stats.CurvePlot()
+    plot.resize(400, 240)
+    plot.set_chart(chart10)
+    pimg = geo2(plot)
+    row8 = sum(1 for x in range(400) if pimg.pixelColor(x, 8).rgb() == bdr2)
+    row114 = sum(1 for x in range(400) if pimg.pixelColor(x, 114).rgb() == bdr2)
+    out["plot 零线是实线"] = row8 > 300
+    out["plot 半线是虚线（有缺口）"] = 100 < row114 < 300
+    out["plot 系列线加末点"] = count_rgb(pimg, slot0) > 400
+    out["plot 末点圆点 34 颗上下"] = 20 <= count_rgb(pimg, slot0, 360, 215, 371, 225) <= 60
+    out["plot x 刻度在盒底下方"] = count_rgb(pimg, mut2, 0, 223) > 30
+
+    plot._pick_at(188)
+    himg = geo2(plot)
+    out["plot 悬停选中第 5 局"] = plot._at == 5
+    out["plot 准线是 muted 虚线"] = sum(1 for y in range(240) if himg.pixelColor(188, y).rgb() == mut2) > 80
+    card_n = count_rgb(himg, card2)
+    card_xs = [x for x in range(400) if any(himg.pixelColor(x, y).rgb() == card2 for y in range(240))]
+    #: ⚠ 提示框 211 宽，`tip_x` 那个 clamp（`min(left+10, right-width)`）把它推到 155 ——
+    #: 没翻转、是贴右缘。数卡子看三样：量、右缘顶到 365、左边不越准线太远
+    out["plot 提示框卡画出来了（clamp 贴右缘）"] = card_n > 2000 and max(card_xs) >= 360 and min(card_xs) >= 150
+
+    ck = qt_stats.CurveKey(0, "老王", 3, "1234")
+    ck.resize(200, 20)
+    kimg = geo2(ck)
+    out["key 色块 10 乘 10"] = 60 <= count_rgb(kimg, slot0, 0, 5, 10, 16) <= 110
+    ktxt = [x for x in range(200) if any(kimg.pixelColor(x, y).rgb() == txt2 for y in range(20))]
+    kmu = [x for x in range(200) if any(kimg.pixelColor(x, y).rgb() == mut2 for y in range(20))]
+    out["key 名字在左 N 局在右"] = ktxt and kmu and min(ktxt) >= 14 and min(kmu) > max(ktxt)
+
+    combo = qt_stats.ComboCell([{"name": "Wraith"}, {"name": "Lifeline"}, {"name": "Octane"}],
+                               "Wraith Lifeline Octane")
+    combo.resize(300, 32)
+    cimg = geo2(combo)
+    box_n = [sum(1 for y in range(32) for x in range(x0, x1) if cimg.pixelColor(x, y).alpha() > 0)
+             for x0, x1 in ((4, 28), (32, 56), (60, 84))]
+    out["combo 三个头像都画了"] = all(n > 50 for n in box_n)
+    #: 头像 pixmap 自己的画里就有 text/muted 色的像素 → 只数头像右边那段（第 88 列起画名字）
+    ctxt = [x for x in range(94, 300) if any(cimg.pixelColor(x, y).rgb() in (txt2, mut2) for y in range(32))]
+    out["combo 名字在头像右边"] = ctxt and max(ctxt) > 150
     return True
 
 

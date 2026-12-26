@@ -314,7 +314,10 @@ class LoginDialog(QDialog):
 
     def _hand_over(self):
         """交给后台，清掉浏览器里那份，关窗口（模板 170–173）。"""
-        from qt_login import post
+        #: ⚠ 第 148 轮（PR #297 评审）：`post` 住在 `login_window.py:71`——原来写成
+        #: `from qt_login import post` 从自己导入一个不存在的名字，走 POST 那一支
+        #: （网页档、没给 saver）当场 ImportError
+        from login_window import post
 
         cookies = [(name, value) for name, value in self.found]
         text = cookie_text(cookies)
@@ -402,12 +405,18 @@ def open_login(parent, platform, token, cfg=None, saver=None):
         return {"ok": False, "why": STATE_NOCFG}
     already = _OPEN.get(str(platform))
     if already is not None:
+        #: ⚠ 第 148 轮（PR #297 评审）：右上角 X 关掉的那个不走 `close_login`，
+        #: `destroyed` 也不会发——缓存里躺着一个**看不见的**弹窗，再开命中它
+        #: `raise_()` 一下返回 ok，屏幕上什么都没有。看不见就当没开过，重新建
         try:
+            visible = already.isVisible()
+        except RuntimeError:
+            visible = False
+        if visible:
             already.raise_()
             already.activateWindow()
-        except RuntimeError:
-            pass
-        return {"ok": True, "raise": True, "why": ""}
+            return {"ok": True, "raise": True, "why": ""}
+        _OPEN.pop(str(platform), None)
     box = LoginDialog(got, url, str(token), parent, saver=saver)
     _OPEN[str(platform)] = box
     box.destroyed.connect(lambda *_a, key=str(platform): _OPEN.pop(key, None))

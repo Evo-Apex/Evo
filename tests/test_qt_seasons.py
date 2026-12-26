@@ -124,6 +124,7 @@ def logic_checks():
     out["两句尾巴不串"] = ("每读到一个响一声" not in NS.SEASON_DESC
                           and "每读到一个响一声" in NS.SEASON_DESC_ACTIVE)
     out["待核对那句照抄"] = NS.SEASON_COUNT == "当前有 {pending} 项待核对"
+    out["desc 尾巴照抄"] = NS.SEASON_PENDING == "（现在有 {pending} 项待核对）"    # 第 154 轮 `:19` 那个尾巴
     out["三个格式化"] = (S.pct(12.34), S.dec(1.333), S.whole(4678.7)) == ("12.3%", "1.33", "4,679")
     out["算不出的三格"] = (S.pct(None), S.dec(None), S.whole(None)) == ("—", "—", "—")
     conn = fresh_db("logic")

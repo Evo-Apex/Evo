@@ -1196,9 +1196,9 @@ def main() -> int:
     # `resolve_data_dir()` 只在 import 那一刻读一次 `os.environ["EVO_DATA_DIR"]`。
     # 而 `make_db()` 第一行就是 `import storage` → `paths` 在这一步进来 → 读的是**当时的** env。
     # 原来 env 设在 `make_db` / `make_recordings` **之后**，于是：
-    #     paths.DATA_DIR           = D:\Github\Evo        ← 不是 tmp
-    #     panel_recordings.folder() = D:\Github\Evo\recordings   （空的，0 局）
-    #     feedback._disk_path()     = D:\Github\Evo\feedback_cache.json
+    #     paths.DATA_DIR           = <仓库根>        ← 不是 tmp
+    #     panel_recordings.folder() = <仓库根>\recordings   （空的，0 局）
+    #     feedback._disk_path()     = <仓库根>\feedback_cache.json
     # 造出来的 9 个整局 + 3 个片段 + 8 条反馈全摆在没人看的地方，审计的录像页和反馈页
     # 审的是**维护者的真文件夹**。库那五页没事，因为 `--db` 是显式传的。
     # 实测命令：先 `import storage` 再设 env，`paths.DATA_DIR` 就是仓库根而不是 tmp。

@@ -87,14 +87,25 @@ def patched(obj, name, value):
 
 @contextmanager
 def asks(answer=QMessageBox.StandardButton.Ok):
-    """`QMessageBox.question` 换成记话的（铁律 4：模态框不真弹）。返回收集到的标题 / 正文。"""
+    """`QMessageBox.question` 换成记话的（铁律 4：模态框不真弹）。返回收集到的标题 / 正文。
+
+    ⚠ 第 153 轮：合并那一颗换成了自建框（`account.html:239` 按钮字「确认合并」——
+    `question()` 的默认按钮是「确定」，对不上）。`question` 拦不住它，`merge_confirm`
+    也一起换成记话的（回一个 `exec()` 回 `answer` 的桩），不然那个模态真弹出来、
+    没人点，这一组 1200 秒超时（第 153 轮量过）。"""
     seen = []
 
     def fake(parent, title, text, buttons=None, default=None):
         seen.append({"title": title, "text": text})
         return answer
 
-    with patched(QMessageBox, "question", staticmethod(fake)):
+    class StubBox:
+        def exec(self):
+            seen.append({"title": A.MERGE_CONFIRM_TITLE, "text": A.MERGE_CONFIRM})
+            return answer
+
+    with patched(QMessageBox, "question", staticmethod(fake)), \
+            patched(A, "merge_confirm", lambda parent: StubBox()):
         yield seen
 
 
@@ -370,6 +381,12 @@ def widget_checks():
         page.games.merge_row.asked_merge.connect(lambda *args: merges.append(args))
         page.games.merge_row._merge()
     out["合并：发信号 (源, 目标)"] = merges and merges[0] == (1, 2)
+    #: ⚠ 第 155 轮（Relogys 第 14 轮复审备注②）：`merge_confirm` 里那颗冗余的
+    #: `Ok.setDefault(True)` 删了——生效的从来是 `setDefaultButton(Cancel)`，
+    #: 默认落 Cancel（安全那侧）。比按钮对象不比字（标准按钮字跟 Qt 翻译走）
+    box = A.merge_confirm(None)
+    out["合并框默认落在取消"] = (box.defaultButton() is box.button(QMessageBox.StandardButton.Cancel)
+                            and box.defaultButton() is not box.button(QMessageBox.StandardButton.Ok))
     # ---------- 合并（确认框 + 备份 + 合并函数）----------
     conn3, page3 = signed_page("merge")
     backed = []

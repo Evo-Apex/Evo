@@ -1463,6 +1463,37 @@ def scope_own_checks(conn, page, out):
     r2 = R.delete_clip_of(_StubPage(), gF)
     out["回退分支：异库那组没动（conn 锁内复核）"] = r2["done"] == 0 and fF.is_file()
 
+    # ---- ⚠ 第 149 轮（Relogys 第 12 轮复审那条 fail-open）：删除复核那一档 strict ----
+    # scope_cards 默认（列表页）炸了照旧拿未过滤的顶数——多显示几张只是面子；
+    # _ask_delete 弹框前那道 strict=True 炸了就抛 ScopeFilterError、不删
+    def _boom(*_a, **_k):
+        raise RuntimeError("归属过滤炸了")
+
+    saved_filter = recording_accounts.filter_cards_for_view
+    recording_accounts.filter_cards_for_view = _boom
+    try:
+        kept = R.scope_cards([{"group": gA, "sidecar_account": {"id": 1}},
+                              {"group": gB, "sidecar_account": {"id": 2}}], conn)
+        out["strict 前：列表页炸了照旧全给"] = [c["group"] for c in kept] == [gA, gB]
+        try:
+            R.scope_cards([{"group": gA, "sidecar_account": {"id": 1}}], conn, strict=True)
+            out["strict：炸了抛 ScopeFilterError"] = False
+        except R.ScopeFilterError:
+            out["strict：炸了抛 ScopeFilterError"] = True
+        #: _ask_delete 那一档：核不出来 → 不弹框、不删、说一句话。
+        #: ⚠ 这一组排最后，走到这儿 A/B/F 三个文件早被前面几组删了——按「没弹框 +
+        #: 说了一句话」钉（`_confirm_delete` 没打桩：弹框会真弹，弹了就是红）
+        said = []
+        page._note = lambda text: said.append(text)
+        try:
+            page._ask_delete([card_a, card_b], protect=False)
+        finally:
+            del page._note
+        out["strict：核不出来不弹框"] = len(said) == 1
+        out["strict：说不删那句话"] = "核不出来" in (said[-1] if said else "")
+    finally:
+        recording_accounts.filter_cards_for_view = saved_filter
+
     for path in (fA, fB, fF):
         for one in (path, path.with_suffix(".json"), path.with_suffix(".jpg")):
             try:

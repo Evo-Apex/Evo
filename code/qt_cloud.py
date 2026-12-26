@@ -203,6 +203,14 @@ UNBIND_DESC = ("解绑后 Evo 不再上传战绩，这台电脑已经传到云�
                "电脑上的战绩不受影响，重新绑定时可以再传上去。")
 UNBIND_BUTTON = "解绑"
 SYNC_TEXT = "立即同步"
+#: ⚠ 第 153 轮：`_cloud.html` 那四个 form 的 `data-busy` 字（`:28` 同步 / `:43` 只传以后的 /
+#: `:48` 也传上去 / `:107` 解绑框）。网页那边按下之后 `base.html:939-962` 那段脚本把按钮
+#: 换成这句、禁掉、挂 `aria-busy`；壳里走 `qt_clips.press_busy()`（同一份实现，
+#: `qt_rec_settings.py:1522` 那一族）。接线在 `qt_account` 那三个 handler 里
+SYNC_BUSY = "正在同步…"
+OLD_SAVE_BUSY = "正在保存…"
+OLD_UPLOAD_BUSY = "正在上传…"
+UNBIND_BUSY = "正在解绑…"
 
 
 def unbind_texts():
@@ -404,6 +412,7 @@ __all__ = ["POLL_MS", "EXPIRE_SECONDS", "REUSE_LEFT", "MINI_NAME", "CARD_TITLE",
            "step_ok", "countdown_text", "expired_text", "done_text", "old_text", "countdown_label", "HOWTO_WXCODE",
            "HOWTO_QR", "HOWTO_WARN", "HOWTO_KINDS", "TITLE_WXCODE", "TITLE_QR", "howto_kind", "howto_lines",
            "howto_warn", "howto_of", "qr_title", "UNBIND_TITLE", "UNBIND_DESC", "UNBIND_BUTTON", "SYNC_TEXT",
+           "SYNC_BUSY", "OLD_SAVE_BUSY", "OLD_UPLOAD_BUSY", "UNBIND_BUSY",
            "unbind_texts", "check_result", "bind_result", "reusable", "bind_error_text", "live_view", "status_of",
            "mini_name", "sync_now", "answer_old", "do_unbind", "check_bind", "start_bind", "feed_check",
            "svg_pixmap"]

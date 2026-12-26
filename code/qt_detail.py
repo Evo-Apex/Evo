@@ -38,6 +38,9 @@ FILTER_LABEL_GAP = 8  # 标签和输入框之间
 
 MATE_NONE_REVIEW = "这局没有总结页，对局中也没认出队友"
 MATE_NONE = "没有队友的数据"
+#: ⚠ 第 153 轮：`matches.html:263` 那个删除 form 的 `data-busy` —— 网页那边按下之后按钮
+#: 换字 + 禁掉（`base.html:939-962`），壳里走 `qt_clips.press_busy()`（`_delete` 里接）
+DELETE_BUSY = "正在删除…"
 
 
 def _pick(combo, value):
@@ -546,7 +549,11 @@ class MatchDetail(_Themed, QWidget):
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        delete_one(self._conn, self._id)
+        #: ⚠ 第 153 轮：`matches.html:263` 那个 form 带 `data-busy="正在删除…"` —— busy 包在
+        #: `delete_one` 外面（`deleted.emit()` 之后页面会重画这一行，字换回来不换回来无所谓）
+        import qt_clips
+
+        qt_clips.press_busy(self.delete_btn, DELETE_BUSY, lambda: delete_one(self._conn, self._id))
         self.deleted.emit()
 
     def _share_clicked(self):

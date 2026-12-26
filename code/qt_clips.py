@@ -191,6 +191,9 @@ EDIT_NUDGE_BUTTONS = {
 EDIT_ZOOM_STEP = (("out", "−", "缩小视野（显示更长时间" + "）", "缩小微调条视野"),      # ⚠ ② `:34`
                   ("in", "+", "放大视野（拖动更精细" + "）", "放大微调条视野"))          # ⚠ ② `:36`
 EDIT_ZOOM_PLAY = "试看这段"
+#: render `:225` 事件点那个 aria-label 的前缀：`"定位到 " + ev.label`——第 154 轮壳里放大条
+#: 才有这排点（`qt_rec_edit._ZoomEvents`），这一个词就是整句的开头
+EDIT_ZOOM_EV_ARIA = "定位到"
 EDIT_HANDLE_TIPS = {"start": "拖动或按方向键调整起点", "end": "拖动或按方向键调整终点"}  # `:47` `:51` aria-label
 # `:47` `:51` 那两个 `title=`（aria-label 是上面那一对）
 EDIT_HANDLE_TITLE = {"start": "拖动调整起点（←/→ 键盘微调）", "end": "拖动调整终点（←/→ 键盘微调）"}
@@ -595,7 +598,8 @@ __all__ = ["CLIPS_TITLE", "CLIPS_EDITED_TITLE", "CLIP_NOW_TAG", "CLIP_RANGE_TAIL
            "save_view", "note_view", "show_clips", "no_clips_text", "EDIT_TITLE", "EDIT_HELP", "EDIT_ADD_TEXT",
            "EDIT_SUGGEST_TEXT", "EDIT_EMPTY_TEXT", "EDIT_CLEAR_TEXT", "EDIT_PREVIEW_TEXT", "EDIT_EXPORT_TEXT",
            "EDIT_STATUS_LIVE", "EDIT_ZOOM_SPAN_TAIL", "EDIT_NUDGE_GROUPS", "EDIT_NUDGE_BUTTONS", "EDIT_ZOOM_STEP",
-           "EDIT_ZOOM_PLAY", "EDIT_HANDLE_TIPS", "EDIT_BODY_TITLE", "EDIT_PIECE_LABEL", "EDIT_MAX_PIECES",
+           "EDIT_ZOOM_PLAY", "EDIT_ZOOM_EV_ARIA", "EDIT_HANDLE_TIPS", "EDIT_BODY_TITLE", "EDIT_PIECE_LABEL",
+           "EDIT_MAX_PIECES",
            "EDIT_MIN_SECONDS", "EDIT_KEY", "edit_texts", "suggest_text", "show_suggest", "can_edit", "piece_label",
            "nudge_buttons", "zoom_steps", "limits", "check_pieces", "total_text", "foot_state", "piece_view",
            "seconds_text", "pieces_view", "snap_text", "error_text", "check_error", "status_text", "edit_view",

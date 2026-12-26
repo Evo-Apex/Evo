@@ -400,7 +400,9 @@ class ExpandCard(_Themed, QFrame):
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setFlat(True)
         self.button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.button.clicked.connect(self.toggle)
+        #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 带一个 `checked=False`，
+        #: 原来直连 `toggle`，`force=False` 被当成「强制收起」，点开永远收着
+        self.button.clicked.connect(lambda: self.toggle())
         row.addWidget(self.button, 1)
         box.addLayout(row)
         # 浮层

@@ -375,6 +375,14 @@ def side_blocks():
     block.usage.toggle(True)
     block.usage.toggle(False)
     out["两张卡信号"] = got == [True, False]
+    #: ⚠ 第 148 轮（PR #297 评审）：按钮点击原来把 checked=False 也喂给 toggle——
+    #: `clicked` 信号带 checked 参数，直连 `toggle` 时 force 永远是 False，卡越点越关。
+    #: 现在包了一层 lambda 零参调用。点开 → 再点关回去
+    got.clear()
+    block.usage.button.click()
+    out["按钮点开卡"] = block.usage.open() and got == [True]
+    block.usage.button.click()
+    out["再点关上"] = not block.usage.open() and got == [True, False]
     out["blocks 四个"] = sorted(block.blocks()) == ["avatar", "pool", "promo", "usage"]
     block.deleteLater()
     return out
@@ -522,6 +530,46 @@ def css_account():
     return (REPO / "panel" / "static" / "style_account.css").read_text(encoding="utf-8")
 
 
+def avatar_px_checks():
+    """第 167 轮：头像圆两种态的像素验证。
+
+    ⚠ 190 alpha 的填色画在透明画布上，**回读是精确原色还是挪一档取决于乘除法取整**：
+    red `#d9534f` 190/255 往返正好回 `FFD9534F`（217×190/255=162→162×255/190=217），
+    muted `#9AA3B2` 的 A3=163 去程 121、回程 162——挪一档成 `FF9AA2B3`。
+    """
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    av = Q.Avatar()
+    av.setFixedSize(48, 48)  # resize 会被 QFrame 里那个 QLabel 的 minimum 顶大
+    av._data = {"kind": "letter", "color": "red", "text": "R"}
+    li = img_of(av)
+    out["letter 190 alpha 精确回读 d9534f"] = n(li, QColor("#d9534f").rgb()) > 1000
+    out["letter 四角透明（圆内接方）"] = all(li.pixelColor(x, y).alpha() == 0
+                                           for x, y in ((0, 0), (47, 0), (0, 47), (47, 47)))
+    ae = Q.Avatar()
+    ae.setFixedSize(48, 48)
+    ae._data = {"kind": "empty", "text": ""}
+    ei = img_of(ae)
+    out["empty muted 回读挪一档 ffa2b3"] = n(ei, QColor("#9AA2B3").rgb()) > 800
+    out["empty 虚线圈 4a5160"] = n(ei, QColor("#4A5160").rgb()) >= 20
+    return out
+
+
 def main():
     """单独跑和 `run_all --one` 都走这里。
 
@@ -529,7 +577,7 @@ def main():
     所以尾巴上 `sys.exit(0 if good == total else 1)`（第 114 轮踩过：全过 ✅、退出码 1）。"""
     groups = (("① Evo 占用", usage_checks), ("② 素材池", pool_checks), ("③ 头像", avatar_checks),
               ("④ 控件", widget_checks), ("⑤ 账户块和菜单", acct_checks), ("⑥ 那一列", side_blocks),
-              ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks))
+              ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks), ("⑨ 头像圆像素", avatar_px_checks))
     good = total = 0
     for name, func in groups:
         print(f"\n[{name}]")

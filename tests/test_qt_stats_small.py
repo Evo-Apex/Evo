@@ -337,8 +337,75 @@ def section_checks():
     return out
 
 
+def px_checks():
+    """第 168 轮：qt_stats_small 四件自绘的像素验证。
+
+    ⚠ 透明画布回读族又添两员：ChartCanvas 0.14 的 chart-fill `#5AA0FF` 回读 `FF5C9CFF`
+    （R +2 / G −4）、0.5px 刻度线 muted `8A9099` 回读 `FF8B8F97`。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+
+    #: ⚠ LegendAvatar：legend_pixmap 没缓存走兜底——border 色实心椭圆 + 名字首字（muted 粗体）
+    la = S.LegendAvatar(name="幽灵队友")
+    la.setFixedSize(24, 24)
+    lai = img_of(la)
+    out["头像兜底 border 椭圆"] = n(lai, QColor("#262C38").rgb()) > 250
+    out["头像兜底首字 muted"] = n(lai, QColor("#9AA3B2").rgb()) > 15
+
+    #: ⚠ SpreadBar：百分比段、圆角裁剪、p1 金 / p3 灰；40+60 满格时轨道看不见
+    sb = S.SpreadBar()
+    sb.setFixedSize(200, 8)
+    sb.set_spread(segments=[("p1", 40), ("p3", 60)])
+    sbi = img_of(sb)
+    p1 = {x for x in range(200) if any(sbi.pixelColor(x, y).rgb() == QColor("#C8A05A").rgb() for y in range(8))}
+    p3 = {x for x in range(200) if any(sbi.pixelColor(x, y).rgb() == QColor("#7B8492").rgb() for y in range(8))}
+    out["分布条 p1 0..79"] = bool(p1) and (min(p1), max(p1)) == (0, 79)
+    out["分布条 p3 80..199"] = bool(p3) and (min(p3), max(p3)) == (80, 199)
+    sb2 = S.SpreadBar()
+    sb2.setFixedSize(200, 8)
+    sb2.set_spread(segments=[("p1", 30), ("p2", 40)])
+    sbi2 = img_of(sb2)
+    trk = {x for x in range(200) if any(sbi2.pixelColor(x, y).rgb() == QColor("#262C38").rgb() for y in range(8))}
+    out["分布条 70% 露轨道"] = bool(trk) and min(trk) >= 138
+
+    #: ⚠ WarningIcon：24 viewBox 三角 + 竖 + 点，2px 圆接圆头，#e0c07a
+    wi = S.WarningIcon(size=48, color="#e0c07a")
+    wimg = img_of(wi)
+    out["警告三角金 231 颗"] = n(wimg, QColor("#E0C07A").rgb()) > 150
+    out["警告三角角上透明"] = wimg.pixelColor(1, 1).alpha() == 0 and wimg.pixelColor(46, 1).alpha() == 0
+
+    #: ⚠ ChartCanvas：GUTTER 44 右侧刻度槽、面积 0.14、线 2px、0.5px 刻度线、末端 6×6 点
+    cc = S.ChartCanvas()
+    cc.setFixedSize(200, 120)
+    cc.set_curve({"w": 100.0, "h": 100.0, "area": "0,100 50,50 100,20", "line": "0,100 50,50 100,20",
+                  "y_ticks": [{"top": 0, "label": "5000"}, {"top": 50, "label": "2500"}], "end": {"top": 20}})
+    cci = img_of(cc)
+    line = QColor(74, 158, 255).rgb()
+    out["曲线线 2px 150+ 颗"] = sum(1 for y in range(120) for x in range(156) if cci.pixelColor(x, y).rgb() == line) > 150
+    out["面积 0.14 回读 5C9CFF"] = n(cci, QColor(0x5C, 0x9C, 0xFF).rgb()) > 300
+    out["刻度线 0.5px 回读 8B8F97"] = n(cci, QColor(0x8B, 0x8F, 0x97).rgb()) > 100
+    out["末端点在刻度槽边"] = sum(1 for y in range(18, 31) for x in range(157, 164)
+                                if cci.pixelColor(x, y).rgb() == line) > 15
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("cell_checks", cell_checks),
-          ("chart_checks", chart_checks), ("section_checks", section_checks))
+          ("chart_checks", chart_checks), ("section_checks", section_checks), ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:

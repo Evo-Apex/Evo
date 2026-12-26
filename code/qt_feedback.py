@@ -1390,9 +1390,27 @@ class FeedbackPage(_Themed, QWidget):
         return got
 
     def submit(self, payload):
-        """发一条（`feedback.create`）；带日志但日志没发出去时切到失败页。"""
+        """发一条（`feedback.create`）；带日志但日志没发出去时切到失败页。
+
+        ⚠ 第 148 轮（PR #297 评审）：表单那边发的是 `log=True`（布尔），这边读的
+        `log_code`——键对不上永远 None；就算键对上，布尔也过不了 `CODE.fullmatch`。
+        网页 `sendWithLog()` 那条链：勾了「附上日志」→ 先 POST `/settings/send-logs`
+        （note = 「[反馈] 标题\\n内容」）拿 6 位短码 → `feedback.create` 带上短码；
+        日志没发出去 → logfail 那一页（返回修改 / 再试一次 / 不带日志发布）。"""
+        import send_logs  # noqa: PLC0415
+
+        log_code = None
+        if payload.get("log"):
+            got_logs = send_logs.send(f"[反馈] {payload['title']}\n{payload['body']}")
+            if got_logs.get("ok"):
+                log_code = got_logs.get("code")
+            else:
+                self.dialog.step("retry")
+                self.dialog.retry_text.setText(
+                    f"日志没发出去：{got_logs.get('error') or 'Evo 的后台没有回答'}")
+                return {"ok": False, "log_error": got_logs.get("error", "")}
         got = feedback.create(payload["kind"], payload["title"], payload["body"],
-                              log_code=payload.get("log_code"), contact=payload.get("contact", ""))
+                              log_code=log_code, contact=payload.get("contact", ""))
         if not got.get("ok"):
             self.dialog.show_error(got.get("error", ""))
         else:

@@ -356,8 +356,38 @@ def page_checks():
     return out
 
 
+def px_checks():
+    """第 170 轮：MessageIcon 五种图形的像素验证（铃铛 + 四种 kind）。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def solid(kind):
+        icon = M.MessageIcon(kind=kind)
+        #: ⚠ 构造器 setFixedSize(ICON_BOX=28) 锁死——外部 resize 会被夹回去，
+        #: 探针那次 24 其实一直是 28（1.167 倍缩放 → 133 颗）。按控件自己的尺寸画
+        pm = QPixmap(icon.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        icon.render(pp, QPoint(0, 0), icon.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    out = {}
+    bell = solid(M.MessageIcon.BELL)
+    pen = sum(1 for y in range(bell.height()) for x in range(bell.width())
+              if bell.pixelColor(x, y).rgb() == QColor("#CFD4DC").rgb())
+    out["铃铛 133 颗"] = pen > 80
+    for kind in ("notice", "live", "update", "pc"):
+        img = solid(kind)
+        got = sum(1 for y in range(img.height()) for x in range(img.width()) if img.pixelColor(x, y).alpha() > 0)
+        out[f"{kind} 图形有像素"] = got > 50
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("icon_checks", icon_checks),
-          ("item_checks", item_checks), ("page_checks", page_checks), ("layout_checks", layout_checks))
+          ("item_checks", item_checks), ("page_checks", page_checks), ("layout_checks", layout_checks),
+          ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:

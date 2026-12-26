@@ -85,6 +85,10 @@ BLACK_EMBEDDED = ("录的时候没抓到画面。Evo " + "开录时会检查内�
                   "之后录的还是黑的，请到" + "反馈页" + "发一下日志。")   # `:49`（内置 OBS 那一支）
 BLACK_OBS = "录的时候没抓到画面。请在 OBS 里看看预览有没有画面；"            # `:51`（玩家自己的 OBS）
 BLACK_LAPTOP = "笔记本上录整个屏幕黑屏，多半是 OBS 跑在了没接屏幕的显卡上"      # `:51`
+#: ⚠ 第 154 轮：`:51` 中间这一截壳里原来整个没有——模板是「显卡上：在 Windows 设置 → 系统 →
+#: 屏幕 → 显示卡 里把 OBS 设成「节能」再试」，壳里只有「显卡上」直接接「里把 OBS…」。
+#: `qt_copy --min 3` 探出来缺的「显示卡」就是它。尾巴那个空格留着：模板那边是「显示卡 里把」
+BLACK_GPU = "：在 Windows 设置 → 系统 → 屏幕 → 显示卡 "                      # `:51` 中间那一截
 BLACK_TAIL = "里把 OBS 设成「节能」再试。"                               # `:51` 尾巴
 NO_EVENTS = "这一局没有记下事件（倒地、成盒、"                            # `:129`
 NO_EVENTS_TAIL = "冠军这些发生时才有）。"                              # `:129`
@@ -108,7 +112,7 @@ def black_note(embedded=True):
     head = BLACK_HEAD
     if embedded:
         return head + BLACK_EMBEDDED
-    return head + BLACK_OBS + BLACK_LAPTOP + BLACK_TAIL
+    return head + BLACK_OBS + BLACK_LAPTOP + BLACK_GPU + BLACK_TAIL
 
 
 def no_events_text():
@@ -795,8 +799,21 @@ class RecWatchPage(_Themed, QWidget):
             view = dict(self._data.get("edit") or {})
             view["pieces"] = [[one.get("start"), one.get("end")] for one in (view.get("pieces") or [])
                               if isinstance(one, dict)]
+            #: ⚠ 第 148 轮（PR #297 评审）：时长从页面数据里来（网页 `#rec-timeline`
+            #: 那个 `data-duration`），`edit_view` 那份只有关键帧/候选/上限——原来
+            #: 不递，120 秒的录像交给编辑器时长永远是 0，段也画不出来
+            if not view.get("duration"):
+                view["duration"] = (self._data.get("item") or {}).get("duration") or 0
+            #: 第 154 轮：放大条轨道底下那排事件点（网页 `_recordings_watch_edit.html:46`
+            #: `rec-zoom-evs` 那个容器喂的就是 `item.events`——`edit_view` 那份没有它）
+            view["events"] = (self._data.get("item") or {}).get("events") or []
             self.editor = qt_rec_edit.EditPanel(self.right, view)
             self.right.addWidget(self.editor)
+            #: ⚠ 第 148 轮：导出那颗的信号原来零接收方——接上 `highlights.save_edit`
+            #: 那条链（网页是 POST `/recordings/edit` 再整页跳到新剪辑）
+            self.editor.asked_export.connect(self._export_pieces)
+            #: 第 154 轮：事件点那颗 → 跳到那一秒（跟事件列表、播放页轨道同一条 `_seek`）
+            self.editor.asked_seek.connect(self._seek)
             if self._wf_cache:
                 self.editor.zoom.set_waveform(self._wf_cache)   # 波形先落地的话建完补一份
         if self.edit_toggle is None:
@@ -853,6 +870,7 @@ class RecWatchPage(_Themed, QWidget):
         return self._data
 
     def set_data(self, data):
+        prev_id = str(((self._data or {}).get("item") or {}).get("id") or "")
         self._data = data or self._data
         item = self._data.get("item") or {}
         self.title.setText(str(item.get("title") or "录像"))
@@ -865,12 +883,70 @@ class RecWatchPage(_Themed, QWidget):
         self._start_waveform()
         self.events.set_events(item.get("events") or [])
         self._set_black(item)
+        #: ⚠ 第 148 轮（PR #297 评审）：缓存播放页从 A 切 B——标题和删除对象切到 B 了，
+        #: 播放器还放着 A（`_build_player` 只在建的时候喂一次 source）。路径换了就重喂
+        video = self._data.get("video") or item.get("video")
+        if video and self.player is not None:
+            setter = getattr(self.player, "set_source", None)
+            if callable(setter) and str(getattr(self.player, "_source", "") or "") != str(video):
+                try:
+                    setter(video)
+                except Exception:  # noqa: BLE001  没装 QtMultimedia 的机器只剩控制条
+                    pass
         if self.clips is not None:
             self.clips.set_data(self._data.get("clips"), self._data.get("edit"))
-        if self._data.get("edit") and self.editor is None:
+        #: ⚠ 第 148 轮：剪辑器也跟着换——网页导出完是 `location.href` 整页重灌，
+        #: 壳里原来编辑器建一份用到老，上一支录像的段留在新一支的轨上
+        cur_id = str(item.get("id") or "")
+        if self._data.get("edit") and (self.editor is None or (cur_id and cur_id != prev_id)):
+            if self.editor is not None:
+                self.right.removeWidget(self.editor)
+                self.editor.deleteLater()
+                self.editor = None
             self._build_editor()
             self.apply_theme()
         return self
+
+    def _export_pieces(self, pieces_json):
+        """导出那颗（网页 `_recordings_watch_edit_keys.html:77`：POST `/recordings/edit`
+        → `location.href` 跳新剪辑的播放页）。壳里没有 Flask：`highlights.save_edit`
+        是纯函数直接调，剪好就地 `set_data` 到新剪辑那一支。
+
+        ⚠ 第 150 轮：失败原来只回 `{"ok": False, "error": …}`——`asked_export` 是信号，
+        回给谁都没人接，**炸了静悄悄**（网页那边 catch 里 `fail(err.message)` 写在编辑器
+        错误行上）。现在失败就地写编辑器那一行。"""
+        import json
+
+        import highlights
+        import panel_recordings as PR
+
+        item = self._data.get("item") or {}
+        rid = str(item.get("group") or item.get("id") or "")
+        path = PR.resolve(rid) if rid else None
+        if path is None:
+            return self._export_fail("找不到这个录像（可能已经删掉了）")
+        try:
+            pieces = json.loads(str(pieces_json or "null"))
+        except ValueError:
+            pieces = None
+        try:
+            out = highlights.save_edit(PR._ffmpeg(), path, pieces, log=lambda line: None)
+        except highlights.HighlightError as exc:
+            return self._export_fail(f"没剪成：{exc}")
+        PR._invalidate_entries_cache()
+        self._set_right(0)  # 回画面那一栏（网页整页重灌，天然在画面上）
+        import qt_recordings_watch as W
+
+        self.set_data(W.load_watch(f"{out.parent.name}/{out.stem}", self._conn))
+        return {"ok": True, "url": f"{out.parent.name}/{out.stem}"}
+
+    def _export_fail(self, text):
+        """网页导出 catch 里那句 `fail(err.message)`：写在编辑器错误行上
+        （`EditPanel.fail`，`:1299`——「这段太短了」那一行）。回的那份 dict 给测试和
+        以后真接信号的人留着。"""
+        if self.editor is not None:
+            self.editor.fail(text)
+        return {"ok": False, "error": text}
 
     def reload(self):
         """重新问一次（`:134` 那一支）：删掉一个剪辑 / 整局以后、`qt_app._delete_recording` 调它。
@@ -1043,6 +1119,6 @@ __all__ = ["LANE_HEIGHT", "EVENT_ROWS", "ROW_MIN_H", "load_watch", "EventLane", 
 # 第 65 轮补的提示 / 无障碍文案（照抄 `recordings_watch.html`，规矩写在文件上面那一节）
 __all__ += ["WATCH_CLIP_NAME", "TAG_UNFINISHED", "TAG_BLACK", "EDIT_TOGGLE_TEXT", "EDIT_CONTROLS",
             "EDIT_TOGGLE_DESC",
-            "BLACK_HEAD", "BLACK_EMBEDDED", "BLACK_OBS", "BLACK_LAPTOP", "BLACK_TAIL", "NO_EVENTS",
+            "BLACK_HEAD", "BLACK_EMBEDDED", "BLACK_OBS", "BLACK_LAPTOP", "BLACK_GPU", "BLACK_TAIL", "NO_EVENTS",
             "NO_EVENTS_TAIL", "SHOW_FOLDER", "DEL_CLIP", "DEL_SEG", "DEL_FULL", "DEL_CLIP_ASK", "DEL_SEG_ASK",
             "DEL_FULL_ASK", "DEL_TAIL", "DEL_KEEP", "black_note", "no_events_text", "delete_confirm", "delete_text"]

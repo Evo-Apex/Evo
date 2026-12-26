@@ -853,6 +853,7 @@ class _ZoomTrack(QWidget):
         self.setObjectName("evoRecZoomTrack")
         self.bar = None
         self._wf = None
+        self.evs = None       # 底下那层事件点（第 154 轮；`ZoomBar` 挂上来，`resizeEvent` 跟着resize）
 
     def set_waveform(self, got):
         """`recording_waveform` 那份 dict（同 `EventLane.set_waveform` 的口径）。"""
@@ -867,6 +868,13 @@ class _ZoomTrack(QWidget):
         self._wf = peaks or None
         self.update()
         return bool(self._wf)
+
+    def resizeEvent(self, event):
+        QWidget.resizeEvent(self, event)
+        #: 第 154 轮：事件点那层是挂在这条轨道上的自绘子控件——轨道一变尺寸它跟着变
+        #: （轨道高锁 34、点占底下 10 像素；网页那边 `rec-zoom-evs` 就是绝对定位在底下）
+        if self.evs is not None:
+            self.evs.setGeometry(0, max(0, self.height() - 10), self.width(), 10)
 
     def paintEvent(self, event):
         peaks = self._wf
@@ -898,12 +906,131 @@ class _ZoomTrack(QWidget):
         painter.end()
 
 
+class _ZoomEvents(QWidget):
+    """放大条轨道底下那排事件点（`_recordings_watch_edit.html:46` 那个 `rec-zoom-evs`）。
+
+    第 154 轮：网页 `render.html:213-229` 给视野内每个事件摆一颗绝对定位的小按钮
+    （`left: pos%`、`aria-label` 是「定位到 02:13 击倒」那句），点一下跳到那一秒
+    （`drag.html:189-197` 那个 `jump(t, false)`）。壳里是一层自绘 overlay：点由
+    `paintEvent` 画，点击命中最近那颗（8 像素以内），悬停时浮字跟着鼠标换「定位到 …」。
+    贴在 34 像素高的轨道底下、占 10 像素。"""
+
+    asked_seek = Signal(float)
+
+    def __init__(self, parent=None, events=(), lo=0.0, hi=0.0):
+        QWidget.__init__(self, _parent(parent))
+        self.setObjectName("evoRecZoomEvs")
+        self._events = [one for one in events if isinstance(one, dict)]
+        self._lo, self._hi = float(lo), float(hi)
+        self._colors = {}
+        self._hover = -1
+        self.setFixedHeight(10)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setAccessibleName(CL.EDIT_ZOOM_EV_ARIA + "（视野里的每个事件一颗点，点一下跳过去）")
+
+    def label_of(self, one):
+        """那颗点的说明——网页 `ev.label` 是事件行的 `textContent`；壳里用 text/detail，没有就拿种类名兜底。"""
+        return str(one.get("text") or one.get("detail") or one.get("kind") or "")
+
+    def visible(self):
+        """视野里那些事件 [(下标, 0–1 比例)]（网页 `render.html:213` 那个 in-view 过滤）。"""
+        out = []
+        lo, hi = self._lo, self._hi
+        if hi <= lo:
+            return out
+        for index, one in enumerate(self._events):
+            moment = one.get("t")
+            if not isinstance(moment, (int, float)) or moment < lo or moment > hi:
+                continue
+            out.append((index, (moment - lo) / (hi - lo)))
+        return out
+
+    def set_events(self, events=None, lo=None, hi=None):
+        if events is not None:
+            self._events = [one for one in events if isinstance(one, dict)]
+        if lo is not None:
+            self._lo = float(lo)
+        if hi is not None:
+            self._hi = float(hi)
+        self._hover = -1
+        self.setToolTip("")
+        self.update()
+        return len(self._events)
+
+    def set_view(self, lo, hi):
+        """`ZoomBar.set_view` 那一路：只换视野，点跟着挪位置。"""
+        return self.set_events(None, lo, hi)
+
+    def set_theme(self, colors):
+        self._colors = dict(colors or {})
+        self.update()
+        return self
+
+    def x_of(self, ratio):
+        return float(ratio) * max(0, self.width() - 1)
+
+    def nearest(self, x):
+        """离这个 x 最近的那颗点（8 像素以内才算）：回下标，没有回 -1。"""
+        best, best_dx = -1, 8.0
+        for index, ratio in self.visible():
+            delta = abs(self.x_of(ratio) - float(x))
+            if delta < best_dx:
+                best, best_dx = index, delta
+        return best
+
+    def seek_at(self, x):
+        """点了这个 x：命中就跳到那一秒、回那个 t；没命中回 None（轨道底下还是把手拖拉的事）。"""
+        index = self.nearest(x)
+        if index < 0:
+            return None
+        moment = self._events[index].get("t")
+        if not isinstance(moment, (int, float)):
+            return None
+        self.asked_seek.emit(float(moment))
+        return float(moment)
+
+    def mousePressEvent(self, event):
+        if self.seek_at(event.position().x()) is None:
+            event.ignore()          # 没命中：让给轨道底下那条，那是把手拖拉的事
+
+    def mouseMoveEvent(self, event):
+        index = self.nearest(event.position().x())
+        if index != self._hover:
+            self._hover = index
+            self.update()
+        if index >= 0:
+            self.setToolTip(CL.EDIT_ZOOM_EV_ARIA + " " + self.label_of(self._events[index]))
+        else:
+            self.setToolTip("")
+
+    def leaveEvent(self, event):
+        self._hover = -1
+        self.setToolTip("")
+        self.update()
+        QWidget.leaveEvent(self, event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        height = float(self.height())
+        for index, ratio in self.visible():
+            size = 8.0 if index == self._hover else 6.0
+            left = self.x_of(ratio)
+            painter.setOpacity(1.0 if index == self._hover else 0.8)
+            painter.setBrush(QColor(self._colors.get("accent") or "#e8a33d"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(QRectF(left - size / 2, (height - size) / 2, size, size), size / 2, size / 2)
+        painter.end()
+
+
 class ZoomBar(_Themed, QFrame):
     """选中那段的局部放大条：序号 + 第几段 + 区间 + 时长 + 视野 −/+ + 试看这段 + 轨道两个把手 + 三个刻度。"""
 
     asked_zoom = Signal(int)  # −1 缩小、1 放大
     asked_play = Signal()
     asked_handle = Signal(str, float)  # ("start"|"end", 现在的秒)
+    asked_seek = Signal(float)  # 点了轨道底下那个事件点（第 154 轮）：跳到那一秒
 
     def __init__(self, parent=None, piece=None, view=None, duration=0.0, keys=()):
         QFrame.__init__(self, _parent(parent))
@@ -955,6 +1082,12 @@ class ZoomBar(_Themed, QFrame):
         self.marks.setGeometry(0, 0, 1, 6)
         self.marks.setAccessibleDescription(CL.RENDER_NOTE_TICKS + "；" + CL.RENDER_NOTE_FLOOR
                                             + CL.RENDER_NOTE_FLOOR_TAIL)      # render `:147` `:49`
+        #: 第 154 轮：轨道底下那排事件点（`render.html:213-229`）——网页是一排绝对定位的
+        #: 小按钮，壳里是挂在轨道上的自绘 overlay（`_ZoomEvents`，点一下跳到那一秒）
+        self.evs = _ZoomEvents(self.track, (), self._view["lo"], self._view["hi"])
+        self.evs.setGeometry(0, 24, 1, 10)
+        self.evs.asked_seek.connect(self.asked_seek.emit)
+        self.track.evs = self.evs          # `_ZoomTrack.resizeEvent` 跟着它 resize
         box.addWidget(self.track)
         # ⚠ 第 65 轮：放大条这一整块把模板四片脚本里说它的注释挂满 ——
         # `drag.html:101` 怎么拖、`:171` 点空白跳到哪儿、`:177` 把手键盘微调、
@@ -1003,6 +1136,10 @@ class ZoomBar(_Themed, QFrame):
         两边共用，`_recordings_watch_edit_render.html:63-75` 也是喂这一份）。"""
         return self.track.set_waveform(got)
 
+    def set_events(self, events=None):
+        """第 154 轮：事件点那一批（`view["events"]` 那份 `[{t, kind, text…}]`）。"""
+        return self.evs.set_events(events)
+
     def view(self):
         return dict(self._view)
 
@@ -1034,6 +1171,7 @@ class ZoomBar(_Themed, QFrame):
         self.out.setProperty("disabled", not self.can_out())
         self.in_.setProperty("disabled", not self.can_in())
         self.marks.set_keys(None, lo, hi)
+        self.evs.set_view(lo, hi)          # 第 154 轮：事件点跟着视野挪
         return span
 
     def seconds_at(self, x):
@@ -1051,6 +1189,7 @@ class ZoomBar(_Themed, QFrame):
         for widget in (self.lo_label, self.mid_label, self.hi_label):
             widget.setStyleSheet(f"color: {colors['muted']}; font-size: 9px;")
         self.marks.set_theme(colors)
+        self.evs.set_theme(colors)         # 第 154 轮：事件点跟轨道同一颗 accent
         return self
 
     def handle_at(self, x):
@@ -1159,6 +1298,7 @@ class EditPanel(_Themed, QFrame):
     """整个「快速剪辑」面板（`_recordings_watch_edit.html` 93 行 + 那四片脚本的行为）。"""
 
     asked_export = Signal(str)  # pieces 那个 JSON
+    asked_seek = Signal(float)  # 放大条上点了事件点（第 154 轮）：跳到那一秒
 
     def __init__(self, parent=None, view=None):
         QFrame.__init__(self, _parent(parent))
@@ -1171,6 +1311,8 @@ class EditPanel(_Themed, QFrame):
         self._min = float(view.get("min_seconds") or EDIT_MIN_SECONDS)
         self._pieces = [list(one) for one in (view.get("pieces") or [])]
         self._selected = view.get("selected")
+        #: 第 154 轮：事件点（`qt_recordings_watch._build_editor` 把 `item.events` 塞进 view）
+        self._events = [one for one in (view.get("events") or []) if isinstance(one, dict)]
         self._preview = None
         self._error = ""
         self._status = ""
@@ -1204,6 +1346,7 @@ class EditPanel(_Themed, QFrame):
         # 微调条
         self.zoom = ZoomBar(self, None, {"lo": 0.0, "hi": self._duration or VIEW_SPAN, "factor": 1.0},
                             self._duration, self._keys)
+        self.zoom.set_events(self._events)      # 第 154 轮：轨道底下那排点
         self.zoom.hide()
         box.addWidget(self.zoom)
         # 剪辑轨
@@ -1264,6 +1407,7 @@ class EditPanel(_Themed, QFrame):
         self.rows = []
         self.zoom.asked_zoom.connect(self.step_view)
         self.zoom.asked_handle.connect(self._on_handle)
+        self.zoom.asked_seek.connect(self.asked_seek.emit)      # 第 154 轮：事件点 → 跳
         self.lane.picked.connect(self.select)
         self.lane.asked_drag.connect(self._on_lane_drag)
         self.suggest_btn.mousePressEvent = lambda event: self.suggest()
@@ -1302,6 +1446,13 @@ class EditPanel(_Themed, QFrame):
         self.error.setVisible(bool(self._error))
         return self._error
 
+    def set_events(self, events=None):
+        """第 154 轮：事件点——`view["events"]` 那一批（`[{t, kind, text…}]`）。"""
+        if events is not None:
+            self._events = [one for one in events if isinstance(one, dict)]
+        self.zoom.set_events(self._events)
+        return len(self._events)
+
     def set_view(self, view=None):
         got = dict(view or {})
         if got.get("keyframes") is not None:
@@ -1310,6 +1461,8 @@ class EditPanel(_Themed, QFrame):
             self._suggested = [list(one) for one in got["suggested"]]
         if got.get("pieces") is not None:
             self._pieces = [list(one) for one in got["pieces"]]
+        if got.get("events") is not None:
+            self.set_events(got["events"])
         self.suggest_btn.setText(f"把这局的高光加进来（{len(self._suggested)}）" if self._suggested else "")
         self.suggest_btn.setVisible(bool(self._suggested))
         self.lane.set_duration(self._duration, self._keys)

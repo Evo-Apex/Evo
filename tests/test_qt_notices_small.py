@@ -51,6 +51,9 @@ def logic_checks():
                                                   "minutes": 0, "demo": False}
     out["import_texts 没开"] = N.import_texts({"minutes": 10})["action"] == N.SEASON_START
     out["import_texts 没开 desc"] = "10 分钟" in N.import_texts({"minutes": 10})["desc"]
+    #: 第 154 轮：`:19` desc 那个尾巴——设置页那一支有待核对就拼「（现在有 N 项待核对）」
+    out["desc 尾巴 现在有"] = "（现在有 4 项待核对）" in N.import_texts({"pending": 4}, "/settings", True)["desc"]
+    out["desc 尾巴 关着不拼"] = "现在有" not in N.import_texts({"pending": 4}, "/settings", False)["desc"]
     got = N.import_texts({"active": 1, "remaining": 305, "pending": 4, "minutes": 10})
     out["import_texts 开着"] = (got["live"], got["action"]) == ("正在录入 · 还剩 5:05", N.SEASON_STOP)
     out["import_texts live_sr"] = got["live_sr"] == "，10 分钟内有效"
@@ -414,8 +417,28 @@ def block_checks():
     return out
 
 
+def px_checks():
+    """第 170 轮：EventIcon 的像素验证——ev-knock 那个金色图标。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    icon = N.EventIcon(css="ev-knock")
+    icon.setFixedSize(24, 24)
+    pm = QPixmap(24, 24)
+    pm.fill(Qt.GlobalColor.transparent)
+    pp = QPainter(pm)
+    icon.render(pp, QPoint(0, 0), icon.rect(), QWidget.RenderFlag(0))
+    pp.end()
+    img = pm.toImage()
+    gold = sum(1 for y in range(24) for x in range(24) if img.pixelColor(x, y).rgb() == QColor("#E0B44C").rgb())
+    out = {}
+    out["事件图标 ev-knock 金色"] = gold > 50
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("svg_checks", svg_checks), ("icon_checks", icon_checks),
-          ("block_checks", block_checks))
+          ("block_checks", block_checks), ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:

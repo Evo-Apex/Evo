@@ -51,6 +51,13 @@ MAX_EDGE = 7680
 BOX_MIN = 4  # 模板 174 行 w / h 的 min
 CANVAS_PAD = 8
 ZOOM_STEPS = (0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0)
+#: ⚠ 第 153 轮：脏标记 + 未保存守卫（模板 `tools_ui_calibration.html:210` 那个徽标、`:216-226`
+#: 那个框；网页那边是 `ui_calibration.js:687` `guardUnsaved` + `:83` `hasUnsavedChanges`）
+DIRTY_BADGE = "未保存修改"
+GUARD_TITLE = "有未保存的校准修改"
+GUARD_TEXT = "当前画布上的识别框尚未保存，继续操作将丢失这些修改。"
+GUARD_SAVE = "保存并继续"
+GUARD_DISCARD = "放弃修改并继续"
 
 
 class CalibError(ValueError):
@@ -896,6 +903,8 @@ class CalibrationPage(_Themed, QWidget):
         self._boxes = {}
         self._undo = []
         self._redo = []
+        #: ⚠ 第 153 轮：画布上的框改过没存（徽标 + 守卫用，见 `_mark_dirty` / `_guard_unsaved`）
+        self._dirty = False
         box = QVBoxLayout(self)
         box.setContentsMargins(qt_theme.CONTENT_PAD[0], qt_theme.CONTENT_PAD[1],
                                qt_theme.CONTENT_PAD[0], qt_theme.CONTENT_PAD[1])
@@ -987,6 +996,12 @@ class CalibrationPage(_Themed, QWidget):
         self.status.setProperty("muted", True)
         foot.addWidget(self.status)
         foot.addStretch(1)
+        #: ⚠ 第 153 轮：`:210` 那个徽标（`#ui-cal-dirty`，网页 `hidden` 起步、改过才露）
+        self.dirty_badge = QLabel(DIRTY_BADGE)
+        self.dirty_badge.setObjectName("evoCalDirty")
+        self.dirty_badge.setProperty("muted", True)
+        self.dirty_badge.setVisible(False)
+        foot.addWidget(self.dirty_badge)
         self.save_annotated = QPushButton("保存标注图")
         self.save_annotated.setObjectName("evoGhost")
         self.save_annotated.clicked.connect(self.save_image)
@@ -1166,6 +1181,7 @@ class CalibrationPage(_Themed, QWidget):
         self.canvas.select(name)
         self._pick(name)
         self.inspector.set_fields(self._data.get("fields") or [], self._boxes)
+        self._mark_dirty()  # ⚠ 第 153 轮
         self._say(f"加了「{name}」：{int(width)}×{int(height)}。")
         return name
 
@@ -1182,7 +1198,9 @@ class CalibrationPage(_Themed, QWidget):
         return len(rows)
 
     def _from_match(self):
-        """「历史战绩」选一条 → 那局的识别截图上图（`/image/from-match`）。"""
+        """「历史战绩」选一条 → 那局的识别截图上图（`/image/from-match`）。
+
+        ⚠ 第 153 轮：网页 `:1089` match change 先过 `guardUnsaved` —— 壳里同样包一层。"""
         match_id = self.match.currentData()
         if not match_id:
             return None
@@ -1190,7 +1208,7 @@ class CalibrationPage(_Themed, QWidget):
         if path is None:
             self._say("找不到这局可用的识别截图")
             return None
-        return self.set_image(path)
+        return self._guard_unsaved(lambda: self.set_image(path))
 
     def _match_evidence(self, match_id):
         try:
@@ -1495,6 +1513,57 @@ class CalibrationPage(_Themed, QWidget):
     def _say(self, text):
         self.status.setText(text)
 
+    # ---------- 脏标记 + 未保存守卫（⚠ 第 153 轮）----------
+    def _mark_dirty(self):
+        """徽标亮起来（模板 `:210` `#ui-cal-dirty` 那个徽标，网页 JS `:473` `updateBadge`）。"""
+        self._dirty = True
+        badge = getattr(self, "dirty_badge", None)
+        if badge is not None:
+            badge.setVisible(True)
+
+    def _clear_dirty(self):
+        """存完 / 换图 / 载入默认之后徽标灭掉。"""
+        self._dirty = False
+        badge = getattr(self, "dirty_badge", None)
+        if badge is not None:
+            badge.setVisible(False)
+
+    def _guard_unsaved(self, then):
+        """画布上有没保存的修改 → 先问一句（网页 `ui_calibration.js:687` `guardUnsaved`）。
+
+        三个按钮照模板 `:220-224`：取消 / 放弃修改并继续 / 保存并继续。
+        ⚠ 网页那边 `hasUnsavedChanges()`（`:83`）逐框比画布和已存配置；壳里用 `_dirty` 标志
+        （拖 / 画 / 改数字置上，存 / 载入 / 换图清掉）—— 粗一点，但不漏要紧的三条路：
+        上传截图、恢复默认、切历史战绩截图（JS `:227` / `:1089` 那两处 guard 的壳里版）。
+        """
+        from PySide6.QtWidgets import QMessageBox  # noqa: PLC0415  ⚠ 文件头那批是懒的
+
+        if not self._dirty:
+            return then()
+        box = QMessageBox(self.window() if self.window() is not None else self)
+        box.setObjectName("evoCalGuard")
+        box.setWindowTitle(GUARD_TITLE)
+        box.setText(GUARD_TEXT)
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel)
+        box.addButton(GUARD_DISCARD, QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(GUARD_SAVE, QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        got = box.exec()
+        #: ⚠ `exec()` 回的是被点那颗的 role **整数值**；`ButtonRole` 那支 `int()` 转不动
+        #: （PySide6 的 scoped enum），用 `.value` 比
+        if got == QMessageBox.ButtonRole.AcceptRole.value:
+            #: ⚠ 第 155 轮（Relogys 第 14 轮复审备注①）：「保存并继续」原来跑完
+            #: `save_profile()` 就无条件落进 `then()`——保存**失败**（回 None：
+            #: `make_profile` 拒了或 `store.save` 炸了，脏标记没清）动作照跑，
+            #: 没存的修改被 `then()` 冲掉。网页 `ui_calibration.js:687` `guardUnsaved`
+            #: 同一规矩（`test_ui_calibration_panel.py:1145` 用例 2：保存失败中止切换、
+            #: 保留画布编辑并回滚下拉框）——没存成就中止，跟按了取消一样
+            if self.save_profile() is None:
+                return None
+        if got in (QMessageBox.ButtonRole.AcceptRole.value, QMessageBox.ButtonRole.DestructiveRole.value):
+            return then()
+        return None
+
     # ---------- 画布 ----------
     def _pick(self, name):
         self.inspector.show_box(name, self._boxes.get(name), self._data.get("fields"))
@@ -1515,6 +1584,7 @@ class CalibrationPage(_Themed, QWidget):
         self._push(self._boxes[name])
         set_box_rect(self._boxes[name], **self.inspector.values())
         self.canvas.update()
+        self._mark_dirty()  # ⚠ 第 153 轮
         self._say(f"{box_label(name, self._boxes)} 改成 {self.inspector.values()}")
 
     def _moved(self, name, left, top, width, height):
@@ -1523,6 +1593,7 @@ class CalibrationPage(_Themed, QWidget):
         self._push(self._boxes[name])
         set_box_rect(self._boxes[name], left, top, width, height)
         self.inspector.show_box(name, self._boxes[name], self._data.get("fields"))
+        self._mark_dirty()  # ⚠ 第 153 轮
         self._say(f"{box_label(name, self._boxes)} 拖到 ({left}, {top})")
 
     def _push(self, box):
@@ -1557,9 +1628,14 @@ class CalibrationPage(_Themed, QWidget):
 
     # ---------- 那几颗按钮 ----------
     def pick_image(self):
-        """「上传截图」：文件对话框 → 搬进工作区 → 画到画布上。"""
-        path, _filter = QFileDialog.getOpenFileName(self, "选择截图", "", "图片 (*.png *.jpg *.jpeg *.webp)")
-        return self.load_image(path) if path else None
+        """「上传截图」：文件对话框 → 搬进工作区 → 画到画布上。
+
+        ⚠ 第 153 轮：网页 `:227` `uploadPicture` 先过 `guardUnsaved` —— 壳里同样包一层。"""
+        def _pick():
+            path, _filter = QFileDialog.getOpenFileName(self, "选择截图", "", "图片 (*.png *.jpg *.jpeg *.webp)")
+            return self.load_image(path) if path else None
+
+        return self._guard_unsaved(_pick)
 
     def load_image(self, path):
         target, size, _why = stage_image(path)
@@ -1580,6 +1656,7 @@ class CalibrationPage(_Themed, QWidget):
         self._image = target  # 试读 / 自动校准要拿它当 `image_path`（第 114 轮）
         self.canvas.set_pixmap(QPixmap(str(target)))
         self.canvas.fit()
+        self._clear_dirty()  # ⚠ 第 153 轮：换了一张图，上一张那些框的脏状态不算数了
         self.save_annotated.setEnabled(True)
         self.save.setEnabled(True)
         self.inspector.add_btn.setEnabled(True)
@@ -1590,15 +1667,22 @@ class CalibrationPage(_Themed, QWidget):
         return target, size
 
     def load_official(self):
-        """「载入官方默认框」（网页是 POST /defaults）。"""
-        data = boxes_for(self.page_type.currentData(), self._data.get("size") or (1920, 1080),
-                         self.language.currentData(), aspect_of(self.aspect.currentData()))
-        self._boxes = data
-        self.canvas.set_boxes(self._boxes)
-        self.inspector.set_fields(self._data.get("fields") or [], self._boxes)
-        self._pick(next(iter(self._boxes), None))
-        self._say(f"载入官方默认框 {len(self._boxes)} 个。")
-        return self._boxes
+        """「载入官方默认框」（网页是 POST /defaults）。
+
+        ⚠ 第 153 轮：网页那边 reset / 载入默认也过 `guardUnsaved` —— 画布上有没存的修改
+        先问一句；壳里包 `_guard_unsaved()`（「恢复默认」和「载入官方默认框」两颗都走这儿）。"""
+        def _load():
+            data = boxes_for(self.page_type.currentData(), self._data.get("size") or (1920, 1080),
+                             self.language.currentData(), aspect_of(self.aspect.currentData()))
+            self._boxes = data
+            self.canvas.set_boxes(self._boxes)
+            self.inspector.set_fields(self._data.get("fields") or [], self._boxes)
+            self._pick(next(iter(self._boxes), None))
+            self._clear_dirty()
+            self._say(f"载入官方默认框 {len(self._boxes)} 个。")
+            return self._boxes
+
+        return self._guard_unsaved(_load)
 
     def _toggle_wizard(self, active):
         """「开始校准向导」/「结束向导」（`start-auto-calibration` / `stop-auto-calibration`）。
@@ -1634,6 +1718,7 @@ class CalibrationPage(_Themed, QWidget):
         except Exception as error:  # CalibrationValidationError 之类
             self._say(f"保存失败：{error}")
             return None
+        self._clear_dirty()  # ⚠ 第 153 轮：存完了，徽标灭掉
         self._refresh_history()
         #: ⚠ 第 147 轮：没全部人工确认过的存出来是**草稿**（`verified=False`，解析器
         #: `:353` 那道闸门不认），提示一句，别让人以为存完就生效了

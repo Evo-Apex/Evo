@@ -66,7 +66,7 @@ import mirrorchyan
 import release
 import release_card
 import update_check
-from changelog import NOTE_GROUPS, changelog_groups
+from changelog import NOTE_GROUPS, changelog_groups  # noqa: F401  # NOTE_GROUPS 是 publish.NOTE_GROUPS 契约的 re-export
 from release import DIST, README_NAME, Stop, git, sha256
 from storage import APP_VERSION
 
@@ -372,7 +372,7 @@ def update_site(digest, size, setup_sha, dry_run):
 
 
 # ---------- 更新日志页（site/changelog.html） ----------
-# 分组规则 NOTE_GROUPS 与 changelog_groups 由 tools/changelog.py 统一提供（顶部已导入）
+# 分组规则由 tools/changelog.py 统一提供（NOTE_GROUPS 与 changelog_groups 都出自它）
 
 
 def changelog_entry(latest):

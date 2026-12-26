@@ -28,8 +28,9 @@ SEASON_NAME = "录入历史赛季数据"
 #: 「每读到一个响一声。鼠标别停在数字上，弹出的说明框会挡住。」也接在后面，还把「以前的赛季」
 #: 写成「以前打过的赛季」—— `:19` 那支真正的尾巴是「Evo 会把每个赛季的合计读下来。
 #: 读到的先放在"赛季"页面待核对，你看过、点保存才算数」（`qt_copy` 严口径缺的三条就是它）。
-#: 模板那句尾巴上 `{% if on_settings and mode.pending %}（现在有 N 项待核对）{% endif %}` 是
-#: 另一句（`:24` 那个「去核对 →」按钮那一支用的同一个判断），不在这句里
+#: ⚠ 第 154 轮改口：模板那句尾巴上 `{% if on_settings and mode.pending %}（现在有 N 项待核对）
+#: {% endif %}` **就在这句里**——设置页那一支有待核对就拼上（`SEASON_PENDING`）；同一个判断
+#: `:24` 那个「去核对 →」按钮那一支也在用（`import_texts` 的 `go_review`）
 SEASON_DESC = ('点"开始录入"以后的 {minutes} 分钟里，在游戏里打开"数据"页、一个一个点以前的赛季，'
                'Evo 会把每个赛季的合计读下来。读到的先放在"赛季"页面待核对，你看过、点保存才算数')
 #: ⚠ 第 119 轮 `:17`：最后那两个字模板写的是「挡住**数字**」—— 鼠标停在数字上弹出来的那个说明框
@@ -45,6 +46,9 @@ SEASON_LIVE_SR = "，{minutes} 分钟内有效"
 SEASON_COUNT = "当前有 {pending} 项待核对"
 #: 播报那一份：模板靠 `aria-atomic` 让读屏软件把同一句话再念一遍，壳里读屏念的也是它
 SEASON_COUNT_NEW = "当前有 {pending} 项待核对"
+#: ⚠ 第 154 轮 `_season_import.html:19` desc 那个尾巴：设置页那一支（`on_settings`）有待核对
+#: 就拼上「（现在有 N 项待核对）」—— `qt_copy --min 3` 探出来缺的「现在有」就是它
+SEASON_PENDING = "（现在有 {pending} 项待核对）"
 SEASON_DEMO = "正在看演示数据，不能录入"
 SEASON_START = "开始录入"
 SEASON_STOP = "结束录入"
@@ -68,14 +72,21 @@ def import_mode(mode):
 
 
 def import_texts(mode, next_page="", on_settings=False):
-    """`import_box` 那个宏：没开是说明 + 「开始录入」；开着是倒计时 + 读到几项 + 「结束录入」。"""
+    """`import_box` 那个宏：没开是说明 + 「开始录入」；开着是倒计时 + 读到几项 + 「结束录入」。
+
+    ⚠ 第 154 轮：`desc` 的尾巴也是模板带条件的——`:19` `{% if on_settings and mode.pending %}`
+    拼「（现在有 N 项待核对）」，跟 `go_review` 同一个判断，先算出来再拼句。"""
     got = import_mode(mode)
+    go_review = bool(on_settings and got["pending"] > 0)
+    desc = SEASON_DESC_ACTIVE if got["active"] else SEASON_DESC.format(minutes=got["minutes"])
+    if go_review:
+        desc += SEASON_PENDING.format(pending=got["pending"])
     out = {"title": SEASON_NAME, "next": next_page, "active": got["active"], "demo": got["demo"],
             "clock": mmss(got["remaining"]), "live": SEASON_LIVE.format(clock=mmss(got["remaining"])),
             "live_sr": SEASON_LIVE_SR.format(minutes=got["minutes"]),
             "count": SEASON_COUNT.format(pending=got["pending"]),
-            "desc": SEASON_DESC_ACTIVE if got["active"] else SEASON_DESC.format(minutes=got["minutes"]),
-            "go_review": on_settings and got["pending"] > 0,
+            "desc": desc,
+            "go_review": go_review,
             "action": SEASON_STOP if got["active"] else SEASON_START,
             "start_disabled": not got["active"] and got["demo"]}
     return out
@@ -489,7 +500,8 @@ def _add_arc(path, rx, ry, rot, large, sweep, x1, y1, x2, y2):
 
 
 __all__ = ["SEASON_NAME", "SEASON_DESC", "SEASON_DESC_ACTIVE", "SEASON_LIVE", "SEASON_LIVE_SR", "SEASON_COUNT",
-           "SEASON_COUNT_NEW", "SEASON_DEMO", "SEASON_START", "SEASON_STOP", "SEASON_GO_REVIEW", "SEASON_TICK_MS",
+           "SEASON_COUNT_NEW", "SEASON_PENDING", "SEASON_DEMO", "SEASON_START", "SEASON_STOP", "SEASON_GO_REVIEW",
+           "SEASON_TICK_MS",
            "SEASON_POLL_MS", "mmss", "import_mode", "import_texts", "import_should_reload",
            "CORE_STEPS", "PENDING_CORE", "PENDING_AREAS", "RES_TITLE", "RES_BODY", "ASPECT_TITLE", "ASPECT_BODY",
            "ONBOARD_TITLE",

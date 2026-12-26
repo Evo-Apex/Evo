@@ -483,6 +483,9 @@ class Bar(QWidget):
         track = QColor(colors.get("muted") or "#3a404b")
         track.setAlpha(70)
         painter.setPen(Qt.PenStyle.NoPen)
+        #: ⚠ 第 170 轮：`track` 算好了却没 `setBrush` —— QPainter 的默认画刷是空的，
+        #: 轨道整条隐形（width 0 时整根 Bar 全透明）。像素探针量出来的。
+        painter.setBrush(track)
         painter.drawRoundedRect(0, 0, self.width(), self.height(), 2, 2)
         fill = QColor(self._color or colors.get("accent") or "#4a86c8")
         painter.setBrush(fill)

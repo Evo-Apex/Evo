@@ -556,6 +556,31 @@ def shot_checks(conn, checks):
     return page
 
 
+def px_checks(checks):
+    """第 170 轮：SparkCard 卡片自带进度条的像素验证。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    card = qt_packs.SparkCard()
+    card.show()
+    app.processEvents()
+    card._percent = 50.0
+    app.processEvents()
+    pm = QPixmap(card.size())
+    pm.fill(Qt.GlobalColor.transparent)
+    pp = QPainter(pm)
+    card.render(pp, QPoint(0, 0), card.rect(), QWidget.RenderFlag(0))
+    pp.end()
+    img = pm.toImage()
+    accent = sum(1 for y in range(card.height()) for x in range(card.width())
+                 if img.pixelColor(x, y).rgb() == QColor("#FF5A5A").rgb())
+    border = sum(1 for y in range(card.height()) for x in range(card.width())
+                 if img.pixelColor(x, y).rgb() == QColor("#262C38").rgb())
+    checks["火花卡 半格 accent"] = accent > 400
+    checks["火花卡 余下轨道 border"] = border > 400
+
+
 def main():
     checks = {}
     conn = fresh(_TEMP / "qt-packs.db")
@@ -573,6 +598,7 @@ def main():
     custom_type_checks(page, checks)
     unowned_checks(page, checks)
     shot_checks(conn, checks)
+    px_checks(checks)
     report(checks)
     return True
 

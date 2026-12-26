@@ -1170,6 +1170,20 @@ QLabel#evoShotsUsage, QLabel#evoShotsPath, QLabel#evoShotsClean { font-size: 11p
 QMessageBox#evoShotsConfirm { background: $bg; }
 QMessageBox#evoShotsConfirm QLabel { background: transparent; }
 
+/* ---------- 第 156 轮：`qt_qss` 表 1 最后那 6 个（上限 0，多一个就红）---------- */
+/* 153/154 轮那三颗自建确认框——校准 guard、认领确认、账户合并——跟上面
+   `evoShotsConfirm` 同一 `clean_dialog` 血统（带类名前缀：不进 csscards 的裸名账） */
+QMessageBox#evoCalGuard, QMessageBox#evoClaimConfirm, QMessageBox#evoMergeConfirm { background: $bg; }
+QMessageBox#evoCalGuard QLabel, QMessageBox#evoClaimConfirm QLabel, QMessageBox#evoMergeConfirm QLabel { background: transparent; }
+/* 校准页脏徽标（`:210` `#ui-cal-dirty`，第 153 轮）：跟通用那条 muted 同款，名字规则补个字号 */
+QLabel#evoCalDirty { color: $muted; font-size: 11px; }
+/* 总览页统计模式药丸那一排（`overview.html:193` 那个 `.ov-mode-bar`，第 153 轮）：
+   透明容器，药丸本身归 evoGhost/evoPrimary */
+QWidget#evoOverviewModes { background: transparent; }
+/* 放大条底下事件点那层（第 154 轮，网页那边就是 `.rec-zoom-evs`，`style_recordings.css:380`）：
+   贴在轨道上的透明 overlay，只画点 */
+QWidget#evoRecZoomEvs { background: transparent; }
+
 /* ---------- 看直播名单最下面那一颗（`esports_watch.html:246`，第 118 轮 agent-4）---------- */
 /* 网页 `.watch-suggest` 是名单栏最下面一行**文字按钮**（`btn-text` 那一档）：
    不给它还底色就是一块 `--bg` 的深色方框（铁律 6 那条通用的 `QWidget { background: $bg }`）*/

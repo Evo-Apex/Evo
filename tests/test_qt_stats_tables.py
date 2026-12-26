@@ -336,9 +336,46 @@ def mate_checks():
     return out
 
 
+def spark_px_checks():
+    """第 168 轮：队友走势小图的像素验证——涨绿跌红、两点以下不画。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    up = T.SparkCell()
+    up.setFixedSize(90, 24)
+    up.set_steps([{"total": 1}, {"total": 5}, {"total": 3}])
+    ui = img_of(up)
+    out["走势涨是绿 7FB069"] = n(ui, QColor(127, 176, 105).rgb()) > 30
+    down = T.SparkCell()
+    down.setFixedSize(90, 24)
+    down.set_steps([{"total": 5}, {"total": 1}, {"total": 3}])
+    di = img_of(down)
+    out["走势跌是红 D08A80"] = n(di, QColor(208, 138, 128).rgb()) > 20
+    flat = T.SparkCell()
+    flat.setFixedSize(90, 24)
+    flat.set_steps([{"total": 3}])
+    fi = img_of(flat)
+    out["一个点不画"] = sum(1 for y in range(24) for x in range(90) if fi.pixelColor(x, y).alpha() > 0) == 0
+    return out
+
+
 groups = (("tablescroll_checks", tablescroll_checks), ("logic_checks", logic_checks),
           ("legend_checks", legend_checks),
-          ("combo_checks", combo_checks), ("mate_checks", mate_checks))
+          ("combo_checks", combo_checks), ("mate_checks", mate_checks), ("spark_px_checks", spark_px_checks))
 def main():
     good = total = 0
     for name, func in groups:

@@ -411,9 +411,47 @@ def copy_checks():
     return out
 
 
+def px_checks():
+    """第 170 轮：Bar 条形图的像素验证——顺带钉住那个 setBrush 缺失的修复。
+
+    ⚠ 修复前 `track` 算好没 setBrush，QPainter 默认画刷是空的：width 0 时整根 Bar
+    全透明（探针量到 1000 px 全 0）。修好后轨道回读 FF3A424D（muted alpha 70 那族）。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    green = QColor("#4FA361").rgb()
+    track_rgb = QColor(0x3A, 0x42, 0x4D).rgb()
+    out = {}
+    bar = E.Bar(width=60.0, height=5, color="#4fa361")
+    bar.setFixedSize(200, 5)
+    bi = img_of(bar)
+    out["条 60% 绿 500+"] = n(bi, green) > 500
+    out["条 60% 露轨道 300+"] = n(bi, track_rgb) > 300
+    bar0 = E.Bar(width=0.0, height=5, color="#4fa361")
+    bar0.setFixedSize(200, 5)
+    b0 = img_of(bar0)
+    out["条 0% 轨道整条可见"] = n(b0, track_rgb) > 900
+    out["条 0% 没有绿"] = n(b0, green) == 0
+    return out
+
+
 def main():
     groups = (("parts_checks", parts_checks), ("locked_checks", locked_checks),
-              ("card_checks", card_checks), ("page_checks", page_checks), ("copy_checks", copy_checks))
+              ("card_checks", card_checks), ("page_checks", page_checks), ("copy_checks", copy_checks),
+              ("px_checks", px_checks))
     good = total = 0
     for name, func in groups:
         print(f"[{name}]")

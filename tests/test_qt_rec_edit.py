@@ -206,6 +206,85 @@ def piece_checks():
     out["marks 换窗口"] = marks.set_keys(None, 0.0, 60.0) == 10  # 0/3.2/7.8/12/16.4/21/25.5/30/45/60 十个
     out["marks 超 180"] = marks.set_keys(list(range(300)), 0.0, 300.0) == 0
     out["marks 画了"] = marks.grab().width() == 400
+    #: ⚠ 第 158 轮：刻度**真画出来了吗**——`marks 画了` 只量了个宽度。跟事件点层（157 轮）
+    #: 同一套 render 法：1px 竖线、无 AA、muted `#5a6070`。窗口钉 0–60s，12s 那颗该落在
+    #: 0.2 位置那一列（12/60×399≈79.8，无 AA 落 79 或 80），0.6 位置该干净；
+    #: 窗口里超 `KEYS_MAX`（180）根该全不画（`visible_keys` 直接回空表）
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def _cols(widget):
+        """一层自绘 render 到透明 pixmap（`renderFlags=0`：只剩 `paintEvent` 那笔），按列回色表。"""
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        widget.render(painter, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        painter.end()
+        img = pm.toImage()
+        return [[img.pixelColor(x, y).rgb() for y in range(img.height())] for x in range(img.width())]
+
+    ink = QColor("#5a6070").rgb()
+    #: ⚠ keys 也得复位：上一条「超 180」把 keys 换成 range(300) 了，`set_keys(None, …)` 只回窗口
+    #: 不换 keys——0–300 那 300 颗在 0–60 窗口里还剩 61 颗，36s 那颗正好落进「干净」那几列
+    marks.set_keys(KEYS, 0.0, 60.0)
+    cols = _cols(marks)
+    out["marks 刻度真画在 12s 那一列"] = any(ink in cols[x] for x in (78, 79, 80, 81))
+    out["marks 0.6 位置干净"] = not any(ink in cols[x] for x in range(236, 244))
+    many = E.KeyframeMarks(keys=list(range(181)), lo=0.0, hi=180.0)
+    many.resize(400, 6)
+    out["marks 超 KEYS_MAX 一根不画"] = not any(ink in col for col in _cols(many))
+    #: ⚠ 第 159 轮：波形柱真画出来了吗——2px 一根、高 peak/255×(h−6)、opacity 0.35。
+    #: 钉 200×34、视野 0–5s、100 桶（0.05s/桶）全 255：每根满高（第 3..30 行、28 行墨）。
+    #: 三个实测坑：① 透明 pixmap 上轨道多垫一层**黑底** `0xFF000000`（真窗口里就是
+    #: sunken 轨道底色）——数墨时把它滤掉；② `QColor.rgb()` 是**整个 ARGB**，不比色值；
+    #: ③ 浮点桶边界——`1.4/0.05` 是 28.000000000000004→28 桶、`1.45/0.05` 是 28.9999→29
+    #: 半开区间正好撇掉 29 桶，所以 25–28 桶（1.25–1.4s）清零后 50/52/56 三根全空，
+    #: 救回满高的是 **58 列**（t_hi=1.5→30 桶开区间，29 桶那颗 255 在里头）
+    import base64  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    wf = E._ZoomTrack()
+    wf.bar = SimpleNamespace(_view={"lo": 0.0, "hi": 5.0}, colors=lambda: {"accent": "#e8a33d"})
+    wf.resize(200, 34)
+    peaks = bytearray([255] * 100)
+    peaks[25:29] = b"\x00\x00\x00\x00"
+    wf.set_waveform({"ok": True, "peaks": base64.b64encode(bytes(peaks)).decode()})
+    wf_cols = _cols(wf)
+
+    def col_ink(x):
+        return sum(1 for c in wf_cols[x] if c not in (0, 0xFF000000))
+
+    out["wf 波形柱真画（偶数列满高 28 行）"] = col_ink(10) == 28 and col_ink(12) == 28
+    out["wf 奇数列干净"] = col_ink(1) == 0 and col_ink(11) == 0
+    out["wf 零桶那三根空"] = col_ink(50) == 0 and col_ink(52) == 0 and col_ink(56) == 0
+    out["wf 58 靠 29 桶救回满高"] = col_ink(58) == 28
+    #: ⚠ 第 161 轮：播头真画出来了吗——`EditLane.paintEvent` 的 drawLine(x,0)→(x,h)、
+    #: 笔宽 2、AA 关。实测常规位置 2 列 × 28 行；x=0 / x=宽 两端各削成 1 列；
+    #: 7.77s → x=310.8 落 310/311。renderFlags=0 把 paintEvent 里那笔 sunken
+    #: fillRect 也跳过了（画布全透明），不用滤底色、直接比 accent。段件的 Cut
+    #: 子控件不渗进 render——带上 pieces 再拍一张，命中列必须原样。
+    hd = QColor("#e8a33d").rgb()
+    hd_lane = E.EditLane(duration=10.0)
+    hd_lane.resize(400, 34)
+
+    def hd_hits():
+        cols_ = _cols(hd_lane)
+        return {x: cols_[x].count(hd) for x in range(len(cols_)) if hd in cols_[x]}
+
+    hd_lane.set_head(5.0)
+    out["lane 播头两列 28 行"] = hd_hits() == {199: 28, 200: 28}
+    hd_lane.set_head(2.5)
+    out["lane 播头 2.5s 落 99/100"] = hd_hits() == {99: 28, 100: 28}
+    hd_lane.set_head(0.0)
+    out["lane 播头 0s 削一列"] = hd_hits() == {0: 28}
+    hd_lane.set_head(10.0)
+    out["lane 播头尾端削一列"] = hd_hits() == {399: 28}
+    hd_lane.set_head(7.77)
+    out["lane 播头 7.77s 落 310/311"] = hd_hits() == {310: 28, 311: 28}
+    hd_lane.set_pieces([[2.0, 4.0], [6.0, 8.0]], 0)
+    hd_lane.set_head(5.0)
+    out["lane 播头不混段件"] = hd_hits() == {199: 28, 200: 28}
     lane = E.EditLane(duration=320.0, keys=KEYS, pieces=VIEW["pieces"], selected=1)
     lane.resize(800, 28)
     lane.show()
@@ -253,6 +332,44 @@ def panel_checks():
     out["zoom 整局"] = zoom.span_label.text() == "整局"
     out["zoom 到头不能缩"] = zoom.can_out() is False
     out["zoom apply_theme"] = zoom.apply_theme() is zoom
+    #: 第 154 轮：轨道底下那排事件点（`rec-zoom-evs`）——两颗事件，110s 在视野 100–150 里
+    zoom.evs.set_events([{"t": 110.0, "kind": "kill", "text": "1:50 击倒"},
+                         {"t": 500.0, "kind": "champion", "text": "8:20 夺冠"}])
+    zoom.set_view({"lo": 100.0, "hi": 150.0}, [120.0, 128.0])
+    out["zoom 事件点 视野内一颗"] = len(zoom.evs.visible()) == 1
+    out["zoom 事件点 命中"] = zoom.evs.nearest(zoom.evs.x_of(0.2)) == 0    # 110s → (110-100)/50 = 0.2
+    gone = []
+    zoom.evs.asked_seek.connect(gone.append)
+    out["zoom 事件点 跳"] = zoom.evs.seek_at(zoom.evs.x_of(0.2)) == 110.0 and gone == [110.0]
+    out["zoom 事件点 说明"] = zoom.evs.label_of(zoom.evs._events[0]) == "1:50 击倒"
+    #: ⚠ 第 157 轮：点**真画出来了吗**——0.2 那个位置该有 accent 像素（110s 在视野
+    #: 100–150 里）、0.6 位置该是干净的。前面几条只测了命中 / 跳 / 说明，
+    #: `paintEvent` 一个像素都没人看过。⚠ 藏着的 widget `grab()` 不走 `paintEvent`
+    #: （拿到的是 offscreen 底色 `0xffefefef`），得 `render()` 画到透明 pixmap 上；
+    #: `renderFlags=0` 跳过 widget 自己那层背景（默认 `DrawWindowBackground` 会整片涂灰）
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    evs = zoom.evs
+    evs.resize(400, 10)
+    want = QColor(evs._colors.get("accent") or "#e8a33d").rgb()
+    pix_map = QPixmap(evs.size())
+    pix_map.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix_map)
+    evs.render(painter, QPoint(0, 0), evs.rect(), QWidget.RenderFlag(0))
+    painter.end()
+    pix = pix_map.toImage()
+    want_x = round(evs.x_of(0.2))
+    near = [pix.pixelColor(x, y).rgb()
+            for y in range(pix.height())
+            for x in range(max(0, want_x - 5), min(pix.width(), want_x + 6))]
+    out["zoom 事件点 画在 0.2 位置"] = want in near
+    far_x = round(evs.x_of(0.6))
+    far = [pix.pixelColor(x, y).rgb()
+           for y in range(pix.height())
+           for x in range(max(0, far_x - 5), min(pix.width(), far_x + 6))]
+    out["zoom 事件点 0.6 位置干净"] = want not in far
     row = E.PieceRow(index=0, piece=[12.0, 16.4], count=2, selected=True)
     row.resize(500, 34)
     row.show()
@@ -511,9 +628,83 @@ def busy_checks():
     return out
 
 
+def px_checks():
+    """第 171 轮：剪辑器四件自绘的像素验证（刻度线、轨道、波形缩略、事件点）。"""
+    import base64  # noqa: PLC0415
+
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    def alpha(img):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).alpha() > 0)
+
+    out = {}
+    #: ⚠ KeyframeMarks：1px muted 竖线，x=(key−lo)/(hi−lo)×(w−1)
+    km = E.KeyframeMarks(keys=(10.0, 30.0, 50.0), lo=0.0, hi=60.0)
+    km.setFixedSize(300, 20)
+    ki = img_of(km)
+    tick_cols = sorted({x for x in range(300) if ki.pixelColor(x, 10).rgb() == QColor("#5A6070").rgb()})
+    out["刻度线三根 49/149/249"] = tick_cols == [49, 149, 249]
+    km0 = E.KeyframeMarks(keys=(), lo=0.0, hi=60.0)
+    km0.setFixedSize(300, 20)
+    out["空刻度守卫零像素"] = alpha(img_of(km0)) == 0
+
+    #: ⚠ EditLane：sunken 底 + 播放头 2px accent（E8A33D 不透明精确）
+    lane = E.EditLane(duration=60.0, pieces=[[5.0, 20.0]])
+    lane._head = 30.0
+    lane.setFixedSize(400, 60)
+    li = img_of(lane)
+    out["轨道 sunken 底"] = n(li, QColor(0x15, 0x18, 0x1D).rgb()) > 20000
+    out["播放头 2px accent"] = n(li, QColor("#E8A33D").rgb()) > 100
+    lane0 = E.EditLane(duration=0.0, pieces=[])
+    lane0.setFixedSize(400, 60)
+    l0 = img_of(lane0)
+    out["空轨没有播放头"] = n(l0, QColor("#E8A33D").rgb()) == 0
+
+    #: ⚠ _ZoomTrack：0.35 opacity accent 逐 2px 竖条——回读 E8A33C（B−1，族第 10 位）
+    class _Bar:
+        _view = {"lo": 0.0, "hi": 60.0}
+
+        def colors(self):
+            return {}
+
+    zt = E._ZoomTrack()
+    zt.bar = _Bar()
+    zt.set_waveform({"ok": True, "peaks": base64.b64encode(bytes([255] * 200 + [10] * 1000)).decode()})
+    zt.setFixedSize(300, 40)
+    out["波形竖条 E8A33C"] = n(img_of(zt), QColor(0xE8, 0xA3, 0x3C).rgb()) > 500
+    zt0 = E._ZoomTrack()
+    zt0.bar = _Bar()
+    zt0.setFixedSize(300, 40)
+    out["无波形守卫零像素"] = alpha(img_of(zt0)) == 0
+
+    #: ⚠ _ZoomEvents：0.8 opacity accent 圆点 6px（hover 8px）
+    three = E._ZoomEvents(events=[{"t": 10.0}, {"t": 30.0}, {"t": 50.0}], lo=0.0, hi=60.0)
+    three.setFixedSize(300, 24)
+    one = E._ZoomEvents(events=[{"t": 30.0}], lo=0.0, hi=60.0)
+    one.setFixedSize(300, 24)
+    out["三个事件点 60+"] = alpha(img_of(three)) > 60
+    out["一个点比三个少"] = alpha(img_of(one)) < alpha(img_of(three))
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("piece_checks", piece_checks), ("panel_checks", panel_checks),
           ("busy_checks", busy_checks),
-          ("tips_checks", tips_checks), ("autosave_checks", autosave_checks))
+          ("tips_checks", tips_checks), ("autosave_checks", autosave_checks), ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:

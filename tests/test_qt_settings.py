@@ -361,6 +361,21 @@ def page_checks():
     out["清空那行是 danger"] = page.row("data", "clear").widget.__class__.__name__ == "QPushButton"
     out["section 不认识的栏回 None"] = page.section("nope") is None
     out["row 不认识的栏回 None"] = page.row("nope", "x") is None
+    #: ⚠ 第 149 轮（Relogys 第 12 轮复审那条 fail-open）：清空全部那颗按钮，
+    #: 核不出要清哪个库**不接着走**（原来 `except: pass` 拿着旧连接往下清）
+    import account_store
+
+    saved_active = account_store.active_db
+
+    def _boom(_configured=None, **_k):
+        raise RuntimeError("归属核不出来")
+
+    account_store.active_db = _boom
+    try:
+        got = page.press("clear")
+    finally:
+        account_store.active_db = saved_active
+    out["清空：核不出库就停"] = "核不出" in str(got)
     # defer：show 以后自己 collect 一次
     lazy = S.SettingsPage(defer=True)
     lazy.resize(1100, 800)
@@ -1146,10 +1161,65 @@ def row_key(row):
     return (row.key, row.label.text(), row.desc.text(), row.kind)
 
 
+def px_checks():
+    """第 169 轮：设置页三件自绘的像素验证（开关、鸣谢头像、排行行 hover 框）。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QColor, QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    def n(img, rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    border = QColor("#262C38").rgb()
+    muted = QColor("#9AA3B2").rgb()
+    text = QColor("#ECEEF2").rgb()
+    accent = QColor("#FF5A5A").rgb()
+
+    #: ⚠ SwitchBox：轨道 r12 圆角（on accent / off border）+ 16 圆钮（on 右 text / off 左 muted）
+    off = S.SwitchBox(on=False)
+    off.setFixedSize(44, 24)
+    oi = img_of(off)
+    out["开关 off 轨道 border"] = n(oi, border) > 500
+    out["开关 off 钮在左 muted"] = (oi.pixelColor(10, 12).rgb() == muted and oi.pixelColor(30, 12).rgb() == border)
+    on = S.SwitchBox(on=True)
+    on.setFixedSize(44, 24)
+    ni = img_of(on)
+    out["开关 on 轨道 accent 精确"] = n(ni, accent) > 500
+    out["开关 on 钮在右 text"] = (ni.pixelColor(30, 12).rgb() == text and ni.pixelColor(10, 12).rgb() == accent)
+
+    #: ⚠ CreditAvatar：avatar_pixmap 没图走兜底——border 椭圆（空名字连字都没有）
+    ca = S.CreditAvatar(avatar="", name="", size=28)
+    cai = img_of(ca)
+    out["鸣谢头像 border 椭圆"] = n(cai, border) > 400
+    out["鸣谢头像角上透明"] = cai.pixelColor(1, 1).alpha() == 0
+
+    #: ⚠ CreditRow：hover 才画一圈 r6 border 描边（0.5 偏移），不 hover 一个像素都没有
+    row = S.CreditRow(rank=1, person={"name": "沐星", "login": "ym", "avatar": "", "prs": 9})
+    row.setFixedSize(300, 40)
+    ri = img_of(row)
+    out["排行行不 hover 零像素"] = sum(1 for y in range(40) for x in range(300)
+                                      if ri.pixelColor(x, y).alpha() > 0) == 0
+    row._hover = True
+    rh = img_of(row)
+    out["排行行 hover 描边 600+"] = n(rh, border) > 500
+    out["排行行 hover 顶行 250+"] = sum(1 for x in range(300) if rh.pixelColor(x, 0).rgb() == border) > 250
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
           ("widget_checks", widget_checks), ("page_checks", page_checks),
           ("about_checks", about_checks), ("about_card_checks", about_card_checks), ("side_checks", side_checks),
-          ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks))
+          ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks), ("px_checks", px_checks))
 def main():
     good = total = 0
     for name, func in groups:
