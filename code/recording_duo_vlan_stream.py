@@ -388,7 +388,7 @@ class StreamController:
                 "gen": int(gen),
                 "index": int(index),
                 "rate": int(rate),
-                "serial": int(serial) or self._want_seq,
+                "serial": int(serial or 0) or self._want_seq,
             }
             self._want_cond.notify_all()
             while True:

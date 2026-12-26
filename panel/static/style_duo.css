@@ -496,6 +496,10 @@
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
+.rec-duo:is(.duo-focus-a, .duo-focus-b):not(:fullscreen) .duo-stage-frame {
+  max-height: clamp(260px, 46vh, 440px);
+}
+
 .rec-duo.duo-reversed .duo-pair > :first-child {
   order: 1;
 }

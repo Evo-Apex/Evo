@@ -357,6 +357,12 @@ class _HostServer(ThreadingHTTPServer):
             f"Connection: close\r\n\r\n"
         ).encode("latin-1") + body
         try:
+            # 先读走客户端请求头 避免 Windows 关套接字时因未读缓冲触发 RST
+            request.settimeout(0.3)
+            try:
+                request.recv(4096)
+            except OSError:
+                pass
             request.settimeout(2.0)
             request.sendall(resp)
         except OSError:
