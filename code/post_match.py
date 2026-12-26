@@ -98,7 +98,6 @@ RECONNECT_WINDOW = timedelta(minutes=15)
 
 MAX_GAP_SECONDS = 600  # 同一局的总结页和经验值页，时间不会相差这么久
 SAME_MATCH_SECONDS = 120  # 总结页、经验值页之后这么久之内看到的淘汰画面等算同一局（新的一局从排队到被淘汰，至少要这么久）
-MIN_NEW_MATCH_XP_SECONDS = 60  # 经验值页距上一局至少隔这么久且读数不同，才按新一局先收尾上一局
 HUD_STALE_SECONDS = 300  # 淘汰与结算过渡后判定 HUD 过期与滞留交接的统一窗口 秒
 MODE_LABELS = modes.LABELS  # 模式的值 → 显示的名字（modes.py：排位、匹配、外卡、其他）
 MATE_SIMILAR = 0.6  # 对局中和总结页的队友名字这么像就算同一个人（名字里有游戏显示不了的字，两边可能读得不一样）
@@ -128,16 +127,6 @@ def _rank_retry(previous, reading, problems):
            for k in ("kills", "assists", *RANK_FIELDS)):
         return False
     return True
-
-
-def _xp_differs(previous, reading):
-    """两次经验值读数在共同非空字段或完整段位总分上是否不同。"""
-    if any(previous.get(k) is not None and reading.get(k) is not None and previous[k] != reading[k]
-           for k in ("rp_delta", "placement", "kills", "assists", *RANK_FIELDS)):
-        return True
-    prev_score = ranks.score(*(previous.get(k) for k in RANK_FIELDS))
-    cur_score = ranks.score(*(reading.get(k) for k in RANK_FIELDS))
-    return prev_score is not None and cur_score is not None and prev_score != cur_score
 
 
 def xp_conflicts(reading, xp_time, summary, summary_time):
@@ -760,7 +749,6 @@ class PostMatch:
                 and hud.get("ended") == self._reopened_hud_end):
             # 此处有意为之 丢弃已命中重开经验值页去重的延迟交接幽灵 HUD
             self._reopened_hud_end = None
-            self.log(f"[{hud['ended']:%H:%M:%S}] 对局中的数据属于已去重的重开经验值页，跳过")
             return
         if self._late(hud["started"]):
             self.finish()  # 这些数据比上一局的结算画面还晚：是新的一局
@@ -857,7 +845,6 @@ class PostMatch:
         """同一局的总结页后来又读全了（原来没读全就离开、存成了待确认）：把读数补进那一局，不新插一局、也不再 finish。
         只重新结算总结页那几项：模式、地图、传奇在第一次存下时已经写在这一局上了。这一局已经不是当前这一局时忽略。"""
         if self.match_id != match_id:
-            self.log(f"[{when:%H:%M:%S}] 总结页补全时编号 {match_id} 已不是当前局（当前 {self.match_id}），跳过")
             return
         self.summary = (values, when)
         self._settle(match_id)
@@ -900,22 +887,8 @@ class PostMatch:
     def on_xp(self, reading, problems, path, when):
         """识别了一张经验值页之后调用：数字停下来的那一张，或者离开时的最后一帧（见 live_collect.ScreenWatcher）。
         返回 True：这一局第一次读全（"经验值页"那一声在这时响，2026-11-04 用户决定）。"""
-        if self.xp is not None:
-            prev_xp, _, _, prev_when = self.xp
-            gap = (when - prev_when).total_seconds()
-            if self.xp_done and _rank_retry(prev_xp, reading, problems):
-                self._upgrade_xp_rank(reading, problems, when)
-                return False
-            differs = _xp_differs(prev_xp, reading)
-            has_data = not problems or reading.get("rp_delta") is not None or reading.get("placement") is not None
-            if (gap > SAME_MATCH_SECONDS and has_data) or (gap >= MIN_NEW_MATCH_XP_SECONDS and not problems and differs):
-                why = "且属于新一局" if differs else "，收尾上一局后核对"
-                self.log(f"[{when:%H:%M:%S}] 经验值页距上一局已过 {gap:.0f} 秒{why}，先收尾上一局")
-                self.finish()
         if self.xp_done:
-            if not self._upgrade_xp_rank(reading, problems, when):
-                self.log(f"[{when:%H:%M:%S}] 经验值页：本局已记录经验值页，跳过重复读数"
-                         f"（RP {signed(reading.get('rp_delta'))}，第 {reading.get('placement') or '-'} 名）")
+            self._upgrade_xp_rank(reading, problems, when)
             return False
         if self._reopened_xp(reading, problems):
             if all(x is None for x in (self.match_id, self.elim, self.champion)) and not self.info:
@@ -931,13 +904,9 @@ class PostMatch:
                 and ranks.score(*(self.xp[0].get(k) for k in RANK_FIELDS)) is None):
             previous = self.xp[0]
             if any(previous.get(k) is None or previous.get(k) != reading.get(k) for k in ("rp_delta", "placement")):
-                self.log(f"[{when:%H:%M:%S}] 经验值页：与本局已核对读数不一致"
-                         f"（RP {signed(reading.get('rp_delta'))}，第 {reading.get('placement') or '-'} 名），跳过不覆盖")
                 return False  # 不能用不一致的读数覆盖已核对的 RP 和名次
             if (ranks.score(*(reading.get(k) for k in RANK_FIELDS)) is not None
                     and not _rank_retry(previous, reading, problems)):
-                self.log(f"[{when:%H:%M:%S}] 经验值页：与本局已核对读数不一致"
-                         f"（RP {signed(reading.get('rp_delta'))}，第 {reading.get('placement') or '-'} 名），跳过不覆盖")
                 return False  # 段位完整，但其他已读字段不一致
         first_full = not problems and (self.xp is None or bool(self.xp[1]))
         if self.xp is None or xp_score(reading, problems) > xp_score(*self.xp[:2]):
@@ -1270,12 +1239,12 @@ class PostMatch:
     def _upgrade_xp_rank(self, reading, problems, when):
         """已有经验值页只补段位：保留 RP、名次、用户修改及原先匹配的那一局。"""
         if self.xp is None or self.xp_match_id is None or not _rank_retry(self.xp[0], reading, problems):
-            return False
+            return
         previous, notes, path, old_when = self.xp
         row = storage.get_match(self.conn, self.xp_match_id)
         edited = set((row["edited"] or "").split(",")) if row else set()
         if row is None or edited.intersection(RANK_FIELDS) or any(row[k] != previous.get(k) for k in RANK_FIELDS):
-            return False
+            return
         values = {k: reading[k] for k in RANK_FIELDS}  # 读到的（readings 表、self.xp 照这个记）
         fields, note, checked = self._rank_fields(reading, self.xp_match_id, when)  # 写进这一局的：段数读错的改过来（G1）
         cur = self.conn.execute("UPDATE matches SET rank_tier=?, rank_division=?, rank_progress=? "
@@ -1285,7 +1254,7 @@ class PostMatch:
                                  *(previous.get(k) for k in RANK_FIELDS), row["edited"] or ""])
         if not cur.rowcount:
             self.conn.rollback()
-            return False
+            return
         try:
             # save_readings 一次提交段位和来源读数，异常时一起回滚。
             storage.save_readings(self.conn, self.xp_match_id, SOURCE_XP, values, f"{when:%Y-%m-%d %H:%M:%S}")
@@ -1300,7 +1269,6 @@ class PostMatch:
         self.log(f"           经验值页：补上段位 {rank_text(merged)}（编号 {self.xp_match_id}）")
         if note:
             self.log(note)
-        return True
 
     def _apply(self, reading):
         """把核对通过的经验值页补进这一局：段位、段内进度；RP、名次交给 settle 按优先级定。"""

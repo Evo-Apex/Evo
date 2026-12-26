@@ -22,7 +22,7 @@ MARKER = "_moved_from.json"  # 搬完写在新位置：从哪里搬来的、搬�
 # 窗口缓存 webview\ 正在用，不搬（新位置会重新生成），旧的在新的 Evo 打开后删掉
 # sounds：设置页选的自己的提示音、调过音量的副本（sounds.py）；packs：开箱截图（pack_storage.py）。
 # 往数据文件夹里放新东西时这里要加，卸载程序的名单（tools/evo.iss 的 RemoveData）也要加
-ITEMS = ("data", "captures", "logs", "settings.json", "sounds", "packs")
+ITEMS = ("data", "captures", "logs", "settings.json", "sounds", "packs", "feedback_cache.json")
 SQLITE_TEMP = (".db-journal", ".db-wal", ".db-shm")  # 数据库的临时文件：数据库用备份功能复制，这些不要
 CHUNK = 1024 * 1024
 DELETE_RETRY = 10  # 秒：旧的刚退出时文件可能还被占着几秒，删不掉就重试

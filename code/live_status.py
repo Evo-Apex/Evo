@@ -353,7 +353,6 @@ def check_bilibili(rooms, get):
 
 
 _douyin_lock = threading.Lock()  # 保护抖音游客 Cookie 检查和内存状态读写
-_douyin_ttwid_slot = None  # 单飞槽防止冷启动并发请求首页
 _douyin_inner = {}  # 抖音房间号到正在播场次的内部房间号映射
 _douyin_since = {}  # 抖音房间号到内部房间号和开播时刻映射
 _douyin_enter_skip = [0.0]  # 低于该时刻跳过 enter 接口回退网页
@@ -376,53 +375,13 @@ def _platform_sem(platform):
         return sem
 
 
-def _has_ttwid_locked():
-    cookie_lock = getattr(_cookies, "_cookies_lock", None)
-    if cookie_lock is not None:
-        with cookie_lock:
-            return any(cookie.name == "ttwid" for cookie in _cookies)
-    return any(cookie.name == "ttwid" for cookie in _cookies)
-
-
 def _has_ttwid():
+    cookie_lock = getattr(_cookies, "_cookies_lock", None)
     with _douyin_lock:
-        return _has_ttwid_locked()
-
-
-def _ensure_ttwid(get, cfg, kw):
-    global _douyin_ttwid_slot
-    if _has_ttwid():
-        return
-    with _douyin_lock:
-        if _has_ttwid_locked():
-            return
-        if _douyin_ttwid_slot is not None:
-            slot, leader = _douyin_ttwid_slot, False
-        else:
-            slot = {"event": threading.Event(), "error": None}
-            _douyin_ttwid_slot = slot
-            leader = True
-    if leader:
-        try:
-            get(cfg["home_url"], {**_headers("douyin"), "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-                limit=1, **kw)
-        except BaseException as e:
-            slot["error"] = e
-            raise
-        finally:
-            with _douyin_lock:
-                if _douyin_ttwid_slot is slot:
-                    _douyin_ttwid_slot = None
-            slot["event"].set()
-    else:
-        wait_timeout = kw.get("timeout") or _int(CONFIG.get("timeout")) or 10
-        if not slot["event"].wait(timeout=wait_timeout):
-            raise StatusError("抖音预热超时")
-        err = slot["error"]
-        if err is not None:
-            if isinstance(err, StatusError):
-                raise StatusError(str(err), err.status, err.body)
-            raise err
+        if cookie_lock is not None:
+            with cookie_lock:
+                return any(cookie.name == "ttwid" for cookie in _cookies)
+        return any(cookie.name == "ttwid" for cookie in _cookies)
 
 
 def check_douyin(rooms, get, fast=False):
@@ -540,7 +499,9 @@ def douyin_enter(room, get=None, fast=False):
     if fast:
         kw["timeout"] = min(5, _int(CONFIG.get("timeout")) or 10)
     with watch_proxy.scope("douyin"):
-        _ensure_ttwid(get, cfg, kw)
+        if not _has_ttwid():
+            get(cfg["home_url"], {**_headers("douyin"), "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+                limit=1, **kw)
         token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(107))
         query = urllib.parse.urlencode([*map(tuple, cfg["enter_params"]), ("web_rid", room), ("msToken", token)])
         body = get(f"{cfg['enter_url']}?{query}", {**_headers("douyin"), "Accept-Encoding": "gzip"}, **kw)

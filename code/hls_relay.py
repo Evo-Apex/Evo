@@ -109,11 +109,9 @@ class HlsRelay:
     mimetype = MIMETYPE
 
     def __init__(self, open_playlist, fetch, back=3, poll=0.5, parallel=3, retries=5, stale=30.0, tick=0.1, first_wait=30.0,
-                 max_jobs=None, max_queue=None, clock=time.monotonic, sleep=time.sleep, spawn=None, on_event=None):
+                 clock=time.monotonic, sleep=time.sleep, spawn=None, on_event=None):
         self.open_playlist, self.fetch = open_playlist, fetch
         self.back, self.poll, self.parallel, self.retries = max(1, back), poll, max(1, parallel), retries
-        self.max_jobs = max(1, max_jobs) if max_jobs is not None else max(self.parallel * 2, self.back)
-        self.max_queue = max(1, max_queue) if max_queue is not None else max(self.back * 2, self.parallel * 2)
         self.stale, self.tick, self.first_wait = stale, tick, first_wait
         self.clock, self.sleep = clock, sleep
         self.spawn = spawn or (lambda fn: threading.Thread(target=fn, name="hls-segment", daemon=True).start())
@@ -175,10 +173,6 @@ class HlsRelay:
         for segment in new:
             self._seen.append(segment[0])
         self._queue.extend(new)
-        if len(self._queue) > self.max_queue:
-            dropped = len(self._queue) - self.max_queue
-            del self._queue[:dropped]
-            self.on_event(f"待下分片过多，丢弃最早的 {dropped} 段以追回直播边缘")
         self._ended = found["ended"]
         return len(new)
 
@@ -192,8 +186,8 @@ class HlsRelay:
         job["done"] = True
 
     def _launch(self):
-        """队里的段开始下载：同时最多 parallel 段，在途及待发总数不超过 max_jobs。"""
-        while self._queue and len(self._jobs) < self.max_jobs and sum(not job["done"] for job in self._jobs) < self.parallel:
+        """队里的段开始下载：同时最多 parallel 段。"""
+        while self._queue and sum(not job["done"] for job in self._jobs) < self.parallel:
             job = {"url": self._queue.pop(0)[1], "done": False, "data": None, "error": None}
             self._jobs.append(job)
             self.spawn(lambda job=job: self._download(job))

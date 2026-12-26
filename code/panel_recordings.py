@@ -68,7 +68,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import tempfile
 import threading
 import time
@@ -78,7 +77,6 @@ from urllib.parse import quote
 
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file,
                    session, url_for)
-from werkzeug.http import http_date, parse_date, parse_etags
 
 import account_store
 import app_settings
@@ -439,13 +437,13 @@ def groups(items):
 
 
 def group_marks(events, duration):
-    """时间轴上的标记：events（按时间排好）里挨得很近的（和组内第一个相隔不到 GROUP_GAP 的时长、至少 GROUP_MIN_SECONDS 秒）
+    """时间轴上的标记：events（按时间排好）里挨得很近的（和前一个相隔不到 GROUP_GAP 的时长、至少 GROUP_MIN_SECONDS 秒）
     合成一个。每个标记 {"t": 第一个的时刻, "left": 位置, "events": [...], "css": 画哪个事件（MARK_PRIORITY 里最靠前的），
     "label": 悬停写的}。"""
     gap = max(GROUP_MIN_SECONDS, (duration or 0) * GROUP_GAP)
     groups = []
     for e in events:
-        if groups and e["t"] - groups[-1][0]["t"] <= gap:  # 按组首锚点判距 避免相邻事件链式滚雪球并保持单图标防重叠
+        if groups and e["t"] - groups[-1][-1]["t"] <= gap:
             groups[-1].append(e)
         else:
             groups.append([e])
@@ -1333,137 +1331,12 @@ def merge_clips():
     return jsonify({"ok": True, "url": url_for("recordings.watch", v=f"{out.parent.name}/{out.stem}", **list_args())})
 
 
-VIDEO_STREAM_CHUNK_SIZE = 256 * 1024
-
-
-def _stream_video_file(path, *, mimetype="video/mp4", cache_control="private, max-age=60",
-                       chunk_size=VIDEO_STREAM_CHUNK_SIZE):
-    """按 256 KB 分块流式返回本地视频，支持单段 Range / If-Range / 304 与 HEAD。"""
-    try:
-        st = path.stat()
-    except (FileNotFoundError, PermissionError, OSError):
-        abort(404)
-    if not stat.S_ISREG(st.st_mode):
-        abort(404)
-    size = st.st_size
-    mtime = int(st.st_mtime)
-    etag_token = f"{st.st_mtime_ns:x}-{size:x}"
-    etag_header = f'"{etag_token}"'
-    base_headers = {
-        "Accept-Ranges": "bytes",
-        "ETag": etag_header,
-        "Last-Modified": http_date(mtime),
-        "Cache-Control": cache_control,
-    }
-    inm = request.headers.get("If-None-Match")
-    if inm is not None:
-        if parse_etags(inm).contains_weak(etag_token):
-            return Response(status=304, headers=base_headers)
-    else:
-        ims = request.headers.get("If-Modified-Since")
-        if ims is not None:
-            ims_dt = parse_date(ims)
-            if ims_dt is not None and mtime <= int(ims_dt.timestamp()):
-                return Response(status=304, headers=base_headers)
-
-    def _range_416():
-        headers_416 = dict(base_headers)
-        headers_416["Content-Range"] = f"bytes */{size}"
-        return Response(status=416, headers=headers_416)
-
-    def _if_range_matches(raw):
-        raw = raw.strip()
-        if not raw or raw.startswith(("W/", "w/")):
-            return False
-        if raw.startswith('"'):
-            return raw == etag_header
-        dt = parse_date(raw)
-        return dt is not None and int(dt.timestamp()) == mtime
-
-    status = 200
-    start = 0
-    length = size
-    headers = dict(base_headers)
-    range_header = request.headers.get("Range")
-    if range_header:
-        if_range = request.headers.get("If-Range")
-        if if_range is None or _if_range_matches(if_range):
-            raw_range = range_header.strip()
-            if "=" in raw_range:
-                unit, spec = raw_range.split("=", 1)
-                if unit.strip().lower() == "bytes" and "," not in spec:
-                    spec = spec.strip()
-                    if size == 0 or "-" not in spec:
-                        return _range_416()
-                    first_str, last_str = spec.split("-", 1)
-                    first_str, last_str = first_str.strip(), last_str.strip()
-                    if (first_str and not (first_str.isascii() and first_str.isdigit())) or (
-                        last_str and not (last_str.isascii() and last_str.isdigit())
-                    ):
-                        return _range_416()
-                    if not first_str and not last_str:
-                        return _range_416()
-                    if not first_str:
-                        suffix = int(last_str)
-                        if suffix <= 0:
-                            return _range_416()
-                        start = max(0, size - suffix)
-                        end = size - 1
-                    else:
-                        start = int(first_str)
-                        if start >= size:
-                            return _range_416()
-                        if last_str:
-                            end = int(last_str)
-                            if start > end:
-                                return _range_416()
-                            end = min(end, size - 1)
-                        else:
-                            end = size - 1
-                    status = 206
-                    length = end - start + 1
-                    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    headers["Content-Length"] = str(length)
-    if request.method == "HEAD" or length == 0:
-        return Response(status=status, mimetype=mimetype, headers=headers)
-    try:
-        fp = path.open("rb")
-    except (FileNotFoundError, PermissionError, OSError):
-        abort(404)
-    if start > 0:
-        try:
-            fp.seek(start)
-        except OSError:
-            fp.close()
-            abort(404)
-
-    def _generate():
-        remaining = length
-        try:
-            while remaining > 0:
-                chunk = fp.read(min(chunk_size, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                yield chunk
-        finally:
-            fp.close()
-
-    try:
-        resp = Response(_generate(), status=status, mimetype=mimetype, headers=headers, direct_passthrough=True)
-        resp.call_on_close(fp.close)
-        return resp
-    except Exception:
-        fp.close()
-        raise
-
-
 @bp.route("/recordings/video")
 def video():
     path = resolve(request.args.get("v"))
     if path is None or not _video_visible_fast(path):
         abort(404)
-    return _stream_video_file(path)
+    return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)  # conditional：支持 Range，能拖进度条
 
 
 _THUMB_FAIL_LOCK = threading.Lock()
@@ -2886,7 +2759,7 @@ def record_test_video():
     if path is None or not path.is_file():
         abort(404)
     try:
-        return send_file(path, mimetype="video/mp4", conditional=True, max_age=0)
+        return send_file(path, mimetype="video/mp4", max_age=0)
     except (FileNotFoundError, PermissionError):
         abort(404)
 

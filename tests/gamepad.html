@@ -287,27 +287,6 @@
     sw.removeAttribute("aria-busy");
     tick(0, 0, true); tick();
     check(submits === 2, "保存结束后可再次确认");
-    // 闲置 3 秒后退避到 150ms 定时器，不再持续申请 rAF；输入瞬间唤醒并恢复 rAF
-    let idleCb = null, idleMs = 0, cleared = 0;
-    const realSetTimeout = window.setTimeout, realClearTimeout = window.clearTimeout;
-    window.setTimeout = (fn, ms) => { idleCb = fn; idleMs = ms; return 99; };
-    window.clearTimeout = id => { if (id === 99) { cleared++; idleCb = null; } };
-    tick(0, 0, false, false, 0, 20);
-    tick(0, 0, false, false, 0, 3000);
-    check(!next && idleCb !== null && idleMs === 150, "闲置满 3 秒停止 rAF 并切换到 150ms 轮询");
-    const cbStillIdle = idleCb; idleCb = null;
-    cbStillIdle();
-    check(!next && idleCb !== null && idleMs === 150, "持续闲置保持 150ms 定时检测");
-    const cbWake = idleCb; idleCb = null;
-    pad.axes = [0, -1, 0, 0];
-    cbWake();
-    check(next !== null && on("main > button:first-child"), "闲置期间推动摇杆立刻唤醒并响应输入");
-    tick(0, 0, false, false, 0, 20);
-    tick(0, 0, false, false, 0, 3000);
-    window.dispatchEvent(new Event("blur"));
-    check(!next && idleCb === null && cleared >= 1, "失焦同时清理 rAF 与闲置定时器");
-    window.setTimeout = realSetTimeout;
-    window.clearTimeout = realClearTimeout;
     result.textContent += "\n全部通过";
   }, { once: true });
   answer(true);

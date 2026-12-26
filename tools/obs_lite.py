@@ -39,7 +39,20 @@ import obs_control
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "dist" / "obs"  # dist/ 不进 git
 WORK = ROOT / "build" / "obs"  # 编好的空壳放这里
-MSYS2 = Path(os.environ.get("MSYS2_ROOT", r"E:\msys64"))
+def _find_msys2():
+    """MSYS2 装在哪：`MSYS2_ROOT` 环境变量 → 挨个看 E/C/D 盘的 `/msys64`。
+    第 122 轮跟 tools/build_ffmpeg.py 同一个坑：维护者的机器装在 D 盘，写死 E 盘就找不到 gcc"""
+    env = os.environ.get("MSYS2_ROOT")
+    if env:
+        return Path(env)
+    for drive in ("E", "C", "D"):
+        candidate = Path(f"{drive}:/msys64")
+        if (candidate / "usr" / "bin" / "bash.exe").exists():
+            return candidate
+    return Path("E:/msys64")  # 都没装时报错用这个位置提示
+
+
+MSYS2 = _find_msys2()
 STUB_SOURCE = Path(__file__).with_name("obs_stub.c")
 CONTROL_SOURCE = Path(__file__).with_name("obs_evo_control.c")
 CONTROL_SLOT = "obs-websocket"  # Evo 的控制插件放在 OBS 自带的控制接口原来的位置（名单上的核心插件，OBS 一定加载）
@@ -56,7 +69,12 @@ KEEP = ["win-capture", "win-wasapi", "obs-ffmpeg", "obs-nvenc", "obs-qsv11", "ob
         "obs-transitions", "obs-filters", "rtmp-services"]
 DROP_DATA = {"obs-scripting"}
 DROP_BIN = {"lua51.dll", "obs-scripting.dll", "datachannel.dll"}  # 脚本、WebRTC 用的
-DROP_TOP = {"scripts"}  # Steam 版自己的安装脚本
+# Steam 版自己的安装脚本。$APPDATA / $PLUGINSDIR / uninstall.exe.nsis 是拿 7-Zip 拆 OBS 的 NSIS 安装包
+# 做 --src 时的工件（第 122 轮：开发机上没装 OBS，拆包代替安装）：真装时 $APPDATA 里的游戏采集钩子落在
+# 用户漫游文件夹、$PLUGINSDIR 是安装期的临时目录、uninstall.exe.nsis 落在安装文件夹，都在 OBS 树外面，
+# 拆包版里它们平铺在拆包根上，不扔就复制进 dist/obs（钩子文件进了包，自检那条「精简版里不能还有游戏
+# 采集用的文件」直接 exit 1）。DROP_HOOK 只管 core/win-capture/data 那一层，管不到这里
+DROP_TOP = {"scripts", "$APPDATA", "$PLUGINSDIR", "uninstall.exe.nsis"}
 # "游戏采集"（往游戏里注入钩子）专用的文件，在 core/win-capture/data 里（2026-12-01 用户定的，R-01 审核：反作弊管的是
 # 游戏进程，风险本来就低；删掉是为了从文件上保证内置 OBS 不注入游戏、不往 C:\ProgramData\obs-studio-hook 放钩子文件）。
 # win-capture.dll 照样加载：窗口采集、显示器采集不用它们；游戏采集只是用不了（Evo 从来不建）。compatibility.json 留着
@@ -149,7 +167,12 @@ def make(src, out=OUT):
         folder = Path(folder)
         drop = {e for e in entries if e.endswith(".pdb")}
         if folder == src:
-            drop |= DROP_TOP & set(entries)
+            # config：精简版不带设置（2026-11-30 用户定的，见 docs/底座.md「不带 config」）。DROP_TOP 那几样
+            # 是拆 NSIS 安装包做 --src 时的工件；config 是另一码事——正常路（装好的 OBS、拆包）都没有它，
+            # 但 --src 指到一份跑过的便携版时就有（便携版把设置写在 OBS 旁边的 config\，
+            # dist\obs 跑过 obs_engine 之后正是这种）。下面那句 rmtree(out) 删的是 out、删不到 src 里带过来的，
+            # 所以在拷贝这一步就扔掉。第 122 轮 dist\obs\config 里那份 profiles\Evo 就是这么来的
+            drop |= (DROP_TOP | {"config"}) & set(entries)
         elif folder == src / "core":
             drop |= DROP_PLUGINS & set(entries)
         elif folder == src / "data":

@@ -94,8 +94,24 @@ def _looks_like_obs(exe):
         exe = Path(exe)
         if not exe.is_file() or exe.name.lower() not in EXE_NAMES:
             return False
-        # obs64.exe 在 <OBS 文件夹>\\bin\\64bit\\ 里，obs-plugins、data 在 <OBS 文件夹> 下面
-        for folder in (exe.parent, *exe.parents[1:4]):
+        # 两种布局，各查一处，**多一层都不查**：
+        #
+        #   装好的：`<OBS 文件夹>\bin\64bit\obs64.exe` —— obs-plugins 和 data 在
+        #            `<OBS 文件夹>` 下面，也就是 exe 往上数第三层。只在上一层真叫
+        #            `64bit` / `32bit` 时才往上爬这一层。
+        #   便携版：`<便携根>\obs64.exe` —— exe 自己那一层就是根。
+        #
+        # ⚠ **不顺着 parents 一路往上爬**。第 81 轮以前写的是 `*exe.parents[1:4]`，
+        # 那是 `64bit` → `bin` → `<OBS 文件夹>` → **再往外一层**：exe 放在
+        # `%TEMP%\随便一个文件夹\obs64.exe` 这种只有一层深的位置时，往上爬正好爬到
+        # `%TEMP%` 本身，那里只要有个 `data` 或者 `obs-plugins`（临时目录、下载、
+        # 别的程序留下的都算）它就点头 —— `saved_exe` 把别人的程序当 OBS 读设置、
+        # `launch()` 真把它开了，门槛越过了本来要防的东西。
+        # `tests/test_obs.py` 那个 `fake` 就住在 %TEMP% 下，所以这一条一直是红的。
+        roots = [exe.parent]
+        if len(exe.parents) > 2 and exe.parents[0].name.lower() in ("64bit", "32bit"):
+            roots.append(exe.parents[2])
+        for folder in roots:
             if (folder / "obs-plugins").is_dir() or (folder / "data").is_dir():
                 return True
         return False

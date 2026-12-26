@@ -34,9 +34,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "build" / "ffmpeg"  # 源码、编译的中间文件（build/ 不进 git）
 OUT = ROOT / "dist" / "ffmpeg"  # 编好的（dist/ 不进 git）
-MSYS2 = Path(os.environ.get("MSYS2_ROOT", r"E:\msys64"))
 FINGERPRINT_NAME = "evo_sources.json"  # 编译产物与当前脚本的 SHA-256 指纹文件 供 build.py 打包核验
 FINGERPRINT_FILES = [Path(__file__)]
+
+
+def _find_msys2():
+    """MSYS2 装在哪：`MSYS2_ROOT` 环境变量 → 挨个看 E/C/D 盘的 `\\msys64`。
+
+    ⚠ 第 121 轮踩的：原来缺省写死 `E:\\msys64`（维护者本机的位置），可那台开发机上
+    **根本没有 E 盘**（只有 C 和 D）—— `MSYS2.MSYS2` 的 winget 包装到了 `D:\\msys64`，
+    每次 build 尾巴 `add_ffmpeg()` 还以为是没装。挨个盘找，找到算数"""
+    env = os.environ.get("MSYS2_ROOT")
+    if env:
+        return Path(env)
+    for drive in ("E", "C", "D"):
+        candidate = Path(f"{drive}:/msys64")
+        if (candidate / "usr" / "bin" / "bash.exe").exists():
+            return candidate
+    return Path(r"E:\msys64")  # 都没装时报错用这个位置提示
+
+
+MSYS2 = _find_msys2()
 
 VERSION = "9.0.2"  # 和第 0 步实测用的 Gyan 版一样
 SOURCE_URL = f"https://ffmpeg.org/releases/ffmpeg-{VERSION}.tar.xz"

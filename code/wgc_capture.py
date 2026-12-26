@@ -145,7 +145,6 @@ class GameCamera:
         self.open_screen = open_screen or capture.open_camera
         self.open_mss = open_mss or capture.MssCamera
         self.screen_error_since = None  # 截整个屏幕从这一刻起每张都出错（clock()）；截到一张就清掉
-        self.screen_error_last = None  # 最近一次截屏出错的时刻（clock()）；无错静帧满窗口后才清计时
         self.dxcam_rebuilt = False  # 这次记录里因为一直出错重建过 dxcam
         self.dxcam_broken = None  # dxcam 重建以后还是一直出错的原因：这次记录截整个屏幕改用 mss
         ok, why = supported(build)
@@ -243,7 +242,7 @@ class GameCamera:
             except Exception:  # noqa: BLE001 坏掉的 dxcam 关的时候也可能出错：不要紧，照样换新的
                 pass
             self.screen = None
-        self.screen_error_since = self.screen_error_last = None
+        self.screen_error_since = None
 
     def _open_wgc(self, hwnd):
         try:
@@ -360,17 +359,12 @@ class GameCamera:
         except Exception as e:
             self._screen_error(now, e)
             raise
-        if frame is not None:
-            self.screen_error_since = self.screen_error_last = None
-        elif (self.screen_error_last is not None
-              and now - self.screen_error_last >= self.SCREEN_ERROR_SECONDS):
-            self.screen_error_since = self.screen_error_last = None
+        self.screen_error_since = None
         return frame
 
     def _screen_error(self, now, error):
         if self.screen_method != "dxcam":
             return
-        self.screen_error_last = now
         if self.screen_error_since is None:
             self.screen_error_since = now
             return

@@ -223,43 +223,18 @@
     if (position !== null) pendingFilter = document.querySelectorAll(filterLinks)[position];
   } catch {}
 
-  const IDLE_MS = 3000, IDLE_POLL_MS = 150;
-  function isIdle(pad) {
-    return pad.buttons.every(b => !b?.pressed) && pad.axes.every(v => Math.abs(v || 0) <= 0.22);
-  }
-
-  let frame = 0, idleTimer = 0, idleSince = null, index = null, ready = false, lastA = false, lastB = false;
+  let frame = 0, index = null, ready = false, lastA = false, lastB = false;
   let direction = 0, repeatAt = 0, lastTime = 0;
   function stop() {
     cancelAnimationFrame(frame);
-    clearTimeout(idleTimer);
-    frame = idleTimer = direction = lastTime = 0;
-    idleSince = index = null;
+    frame = direction = lastTime = 0;
+    index = null;
     ready = lastA = lastB = false;
     clear();
   }
 
   function active() {
     return document.visibilityState === "visible" && document.hasFocus();
-  }
-
-  function probeIdle() {
-    idleTimer = 0;
-    if (!active()) return stop();
-    let pads;
-    try { pads = navigator.getGamepads(); }
-    catch (error) {
-      if (error.name === "SecurityError") return stop();  // WebView 策略不允许访问手柄
-      throw error;
-    }
-    const pad = index === null ? Array.from(pads).find(p => p?.connected && p.mapping === "standard") : pads[index];
-    if (!pad?.connected || pad.mapping !== "standard") return stop();
-    if (isIdle(pad)) {
-      idleTimer = setTimeout(probeIdle, IDLE_POLL_MS);
-      return;
-    }
-    idleSince = null;
-    poll(performance.now());
   }
 
   function poll(now) {
@@ -274,21 +249,10 @@
     const pad = index === null ? Array.from(pads).find(p => p?.connected && p.mapping === "standard") : pads[index];
     if (!pad?.connected || pad.mapping !== "standard") return stop();
     index = pad.index;
-    if (ready && isIdle(pad)) {
-      if (idleSince === null) idleSince = now;
-      if (now - idleSince >= IDLE_MS) {
-        direction = 0;
-        lastA = lastB = false;
-        idleTimer = setTimeout(probeIdle, IDLE_POLL_MS);
-        return;
-      }
-    } else {
-      idleSince = null;
-    }
     frame = requestAnimationFrame(poll);
     const [x, y, , sy] = pad.axes;
     const a = pad.buttons[0].pressed, b = pad.buttons[1].pressed;
-    const dt = Math.min(40, Math.max(0, now - lastTime));
+    const dt = Math.min(40, now - lastTime);
     lastTime = now;
     // 失焦、跨页、换手柄后等按键松开和摇杆回中，不把上个窗口的操作带进来。
     if (!ready) {
@@ -322,9 +286,6 @@
   }
 
   function start() {
-    clearTimeout(idleTimer);
-    idleTimer = 0;
-    idleSince = null;
     if (!frame && active()) frame = requestAnimationFrame(poll);
   }
   for (const event of ["focus", "pageshow", "gamepadconnected"]) window.addEventListener(event, start);

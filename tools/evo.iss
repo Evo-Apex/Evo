@@ -325,6 +325,7 @@ begin
   DelTree(DataDir + '\packs', True, True, True);
   DelTree(DataDir + '\webview', True, True, True);
   DeleteFile(DataDir + '\settings.json');
+  DeleteFile(DataDir + '\feedback_cache.json');
   DeleteFile(DataDir + '\_moved_from.json');
   RemoveDir(DataDir);
   { C 盘的指路文件（code/data_move.py 的 remember_location）也删掉；%LOCALAPPDATA%\Evo 空了就删掉 }

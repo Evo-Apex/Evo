@@ -77,9 +77,6 @@ APP_NAME = "Evo"
 _INSTANCE_TAG = hashlib.sha1(str(DATA_DIR).lower().encode("utf-8")).hexdigest()[:12]
 MUTEX_NAME = f"Local\\EvoTracker-{_INSTANCE_TAG}"
 RETRY_AFTER_ERROR = 60  # 记录出错后，至少等这么多秒再重新开始，免得反复出错
-RESTART_STABLE_SECONDS = 300  # 重启后的记录子程序稳定运行这么久后允许再次快速重启
-HEARTBEAT_TIMEOUT = 120  # 运行中心跳超过这么久未更新则判定子程序卡住
-HEARTBEAT_STARTUP_GRACE = 180  # 子程序启动后首次心跳宽限时间
 COLLECT_EXIT_WAIT = 100  # 记录子进程存战绩 合成录像 更新和搬家最多等旧 Evo 120 秒
 PANEL_PORTS = range(5000, 5020)
 HOTKEY_SETTING = hotkey.SETTING_KEY
@@ -601,10 +598,6 @@ class _QueueStatus(dict):
         self.queue = queue
 
     def __setitem__(self, key, value):
-        if key == "heartbeat":
-            self.queue.put(("heartbeat", value))
-            super().__setitem__(key, value)
-            return
         if self.get(key) != value:
             self.queue.put(("status", key, value))
         super().__setitem__(key, value)
@@ -644,12 +637,9 @@ def collect_process(stop, queue):
 class Recorder:
     """在后台管理记录：游戏在运行、没暂停时启动记录子程序；游戏关掉、暂停或退出时让它安全停下。"""
 
-    def __init__(self, log, game_names=GAME_PROCESSES, check_seconds=5, on_change=None,
-                 heartbeat_timeout=HEARTBEAT_TIMEOUT, heartbeat_grace=HEARTBEAT_STARTUP_GRACE):
+    def __init__(self, log, game_names=GAME_PROCESSES, check_seconds=5, on_change=None):
         self.log, self.game_names, self.check_seconds = log, game_names, check_seconds
         self.on_change = on_change or (lambda: None)
-        self.heartbeat_timeout = heartbeat_timeout
-        self.heartbeat_grace = heartbeat_grace
         self.paused = False
         self.held = False  # 正在搬数据文件夹（data_move.py）：不开始记录，正在记录的也停下
         self.state = "waiting"  # waiting 等待游戏 / recording 正在记录 / paused 已暂停
@@ -658,9 +648,6 @@ class Recorder:
         self._wake, self._quit = threading.Event(), threading.Event()
         self._stop, self._proc, self._loop_thread = None, None, None
         self._last_error = 0.0
-        self._last_heartbeat = None
-        self._proc_started_at = None
-        self._killed_proc = None
         self._restarted = False  # 记录程序要求过马上重来（capture.NeedRestart）：只马上重来一次，再要就按出错等一会儿
         self.screen = game_window.ScreenWatch(log)  # Apex 的窗口挪到副屏、挪回主显示器时写日志（Evo 只截主显示器）
         self._screen_failed = False  # 看窗口在哪块显示器上出了没想到的错：这次游戏开着时不再看
@@ -703,20 +690,9 @@ class Recorder:
             if want and not self._recording():
                 self.log("检测到游戏在运行，开始记录")
                 self._start_collect()
-            elif want and self._recording():
-                self._check_heartbeat()
-                if self._restarted and self._recording():
-                    now = time.monotonic()
-                    if (self._last_heartbeat is not None
-                            and now - self._last_heartbeat <= self.heartbeat_timeout
-                            and self._proc_started_at is not None
-                            and now - self._proc_started_at >= RESTART_STABLE_SECONDS):
-                        self._restarted = False
             elif not want and self._recording():
                 self.log("停止记录：" + ("已暂停" if self.paused else "游戏已关闭"))
                 self._stop_collect()
-            if not game:
-                self._restarted = False
             self._set_state("paused" if self.paused else ("recording" if self._recording() else "waiting"))
             self._watch_screen(game)
             self._wake.wait(self.check_seconds)
@@ -744,46 +720,10 @@ class Recorder:
         self._stop, queue = ctx.Event(), ctx.Queue()
         # 名字不要改：设置页删截图时靠它认出"正在记录"，不动正在记录的文件夹（screenshots.recording_folder）
         self._proc = ctx.Process(target=collect_process, args=(self._stop, queue), name="evo-collect", daemon=True)
-        self._last_heartbeat = None
-        self._proc_started_at = time.monotonic()
         self._proc.start()
         evo_usage.mark(self._proc.pid, "record")  # 总览页的「Evo 占用」分开显示
         threading.Thread(target=self._read, args=(self._proc, queue, self.status), name="collect-reader",
                          daemon=True).start()
-
-    def _check_heartbeat(self):
-        now = time.monotonic()
-        if self._last_heartbeat is None:
-            if self._proc_started_at is None or now - self._proc_started_at <= self.heartbeat_grace:
-                return
-            reason = f"启动后 {now - self._proc_started_at:.0f} 秒未收到心跳（超过 {self.heartbeat_grace} 秒）"
-        else:
-            elapsed = now - self._last_heartbeat
-            if elapsed <= self.heartbeat_timeout:
-                return
-            reason = f"已 {elapsed:.0f} 秒未收到心跳（超过 {self.heartbeat_timeout} 秒）"
-        _write_log(self.log, f"记录子程序可能卡住（{reason}），正在结束并重启", logging.WARNING)
-        proc, stop_evt = self._proc, self._stop
-        self._killed_proc = proc
-        self._proc = None
-        self._last_heartbeat = None
-        self._proc_started_at = None
-        if stop_evt is not None:
-            stop_evt.set()
-        if proc is not None and proc.is_alive():
-            proc.join(timeout=3)
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=5)
-            if proc.is_alive() and hasattr(proc, "kill"):
-                proc.kill()
-                proc.join(timeout=2)
-        if self._restarted:
-            self._last_error = time.monotonic()
-            _write_log(self.log, f"刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
-        else:
-            self._restarted = True
-            self._start_collect()
 
     def _read(self, proc, queue, status):
         """把子程序发来的日志写进日志文件，局数更新到 status。子程序结束、消息读完就退出。"""
@@ -792,37 +732,24 @@ class Recorder:
                 kind, *rest = queue.get(timeout=0.5)
             except Empty:
                 continue
-            current = (proc is not self._killed_proc) and (self._proc is None or proc is self._proc)
             if kind == "log":
                 if len(rest) >= 2 and isinstance(rest[0], int):
                     _write_log(self.log, rest[1], rest[0])
                 else:
                     self.log(rest[0])
-            elif kind == "heartbeat":
-                if proc is self._proc:
-                    now = time.monotonic()
-                    self._last_heartbeat = now
-                    if (self._restarted and self._proc_started_at is not None
-                            and now - self._proc_started_at >= RESTART_STABLE_SECONDS):
-                        self._restarted = False
             elif kind == "status":
-                if current:
-                    status[rest[0]] = rest[1]
-                    if rest[0] == "saved" and rest[1] > 0:
-                        self._restarted = False
-                    self.on_change()
+                status[rest[0]] = rest[1]
+                self.on_change()
             elif kind == "restart":
-                if current:
-                    if self._restarted:
-                        self._last_error = time.monotonic()
-                        _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
-                    else:
-                        self._restarted = True
-                        _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
-            elif kind == "error":
-                if current:
+                if self._restarted:
                     self._last_error = time.monotonic()
-                    _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
+                    _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
+                else:
+                    self._restarted = True
+                    _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
+            elif kind == "error":
+                self._last_error = time.monotonic()
+                _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
         self._wake.set()
 
     def _stop_collect(self):
@@ -838,8 +765,6 @@ class Recorder:
             if self._proc.is_alive():
                 _write_log(self.log, f"记录子程序 {COLLECT_EXIT_WAIT} 秒内没有停下（可能还在转 MP4 或剪高光），强制结束", logging.ERROR)
                 self._proc.terminate()
-        self._last_heartbeat = None
-        self._proc_started_at = None
 
     def _set_state(self, state):
         if state != self.state:
@@ -1370,8 +1295,6 @@ def main():
             return
         state = recorder.state
         text = tips[state] + (f"（已记 {recorder.saved} 局）" if recorder.saved else "")
-        if state == "recording" and recorder.status.get("fg_paused"):
-            text += " · 切出已暂停"
         icon.icon = icons[state]
         icon.title = f"{APP_NAME} · {text}"
         icon.update_menu()

@@ -1,8 +1,8 @@
 """打包成 Windows 程序：python tools/build.py  →  dist/Evo/Evo.exe
 
 1. 生成程序图标 build/icon/evo.ico（用 assets/icon/ 里的图标，裁掉四周透明空白；没有就用 icons.py 里画的盾牌）
-2. 准备微软的 WebView2 安装程序（webview2.py 用它，电脑上没有 WebView2 时问用户要不要装）：
-   build/webview2 里没有就从微软下载，每次都核对是微软签名的
+2. （2026-12-19 第 46 轮摘掉）原来这里准备微软的 WebView2 安装程序 —— Evo 的窗口和斗鱼登录窗口
+   都换成 Qt 以后不需要了。webview2.unblock() 留着：它管去掉 DLL 上「从网上下载的」那个标记
 3. 用 PyInstaller 按 evo.spec 打包（文件夹模式：一个很小的 Evo.exe + _internal 文件夹）
 4. 放入许可证：Evo 自己的 AGPL-3.0 许可证；pystray 的 LGPL 许可证（以及它引用的 GPL 全文）
 5. 放进录像用的精简版 ffmpeg（WITH_FFMPEG；先 python tools/build_ffmpeg.py 编好，在 dist/ffmpeg）：
@@ -25,13 +25,11 @@ import re
 import shutil
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 import update_check
 from storage import APP_VERSION
-from webview2 import SETUP as WEBVIEW2_SETUP  # 用源码运行时在 build/webview2 里，evo.spec 从这里打包
 
 ROOT = Path(__file__).resolve().parent.parent  # 项目文件夹（本文件在 tools/ 里）
 ICON = ROOT / "build" / "icon" / "evo.ico"
@@ -57,8 +55,6 @@ OBS_NOTE = """
   里面有两种小插件是 Evo 写的：core\\obs-websocket\\obs-websocket.dll（控制插件：本机命名管道，开始、停止录像）、
   其余 core 里换下来的空壳插件，源码在 Evo 仓库的 tools/obs_evo_control.c、tools/obs_stub.c（GNU AGPL-3.0）
 """
-# 微软的 WebView2 常青版引导程序（Evergreen Bootstrapper），微软允许随软件分发
-WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 LICENSE_NOTE = """Evo 自己的代码和提示音使用 GNU AGPL-3.0 许可证，见上一层的 LICENSE.txt。
 Evo 的源代码：https://github.com/Evo-Apex/Evo
@@ -76,8 +72,14 @@ Evo 使用了以下第三方库，它们各自的许可证随库一起放在 _in
   见 _internal/assets/splash/OFL.txt
 - 面板里传奇名字前的小头像：来自 Apex Legends Wiki（https://apexlegends.wiki.gg/），不适用 AGPL-3.0，
   每个文件的许可不一样，见 _internal/panel/static/legends/LICENSE.txt
-- _internal/webview2/MicrosoftEdgeWebview2Setup.exe：微软的 Microsoft Edge WebView2 安装程序，按微软的许可随 Evo 分发。
-  只在电脑上没有 WebView2、你同意安装时才运行
+- PySide6（QtCore / QtGui / QtWidgets / QtSvg，装好 208 MB）：LGPL-3.0，见 _internal/licenses/PySide6-Essentials*。
+  Evo 用 PyInstaller 的 onedir 打包（.py 源文件加一堆 DLL，不压进程序内部），DLL 可以换成自己编的，
+  满足「用户能替换动态库」那一条。源码：https://code.qt.io/pyside/pyside-setup（标签 v{tag}）。
+  Qt 的许可证全文见 https://www.qt.io/licensing/（KDE Free Qt / LGPL-3.0 双许可）
+- 可选的 PySide6-Addons（QtWebEngine，只有平台登录那一个小窗口用；QtMultimedia 是播放器）：
+  WebEngine 里是 Chromium，许可见 _internal/PySide6/QtWebEngineProcess 旁边的 NOTICE 和
+  https://doc.qt.io/qtwebengine/acknowledgements.html；QtMultimedia 带 FFmpeg（LGPL 2.1，
+  见 _internal/licenses/README.txt 那节 ffmpeg）
 """
 
 
@@ -88,26 +90,6 @@ def make_icon():
     print(f"图标：{source}")
     ICON.parent.mkdir(parents=True, exist_ok=True)
     img.save(ICON, sizes=ICON_SIZES)
-
-
-def get_webview2_setup():
-    if not WEBVIEW2_SETUP.exists():
-        print(f"下载 WebView2 安装程序：{WEBVIEW2_URL}")
-        WEBVIEW2_SETUP.parent.mkdir(parents=True, exist_ok=True)
-        part = WEBVIEW2_SETUP.with_suffix(".part")
-        urllib.request.urlretrieve(WEBVIEW2_URL, part)
-        part.replace(WEBVIEW2_SETUP)
-    # 核对数字签名：必须有效、签名的是微软
-    check = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-             "$s = Get-AuthenticodeSignature -LiteralPath $env:EVO_SIGNED_FILE; "
-             "Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject")
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace",
-                         env={**os.environ, "EVO_SIGNED_FILE": str(WEBVIEW2_SETUP)}, check=True).stdout.splitlines()
-    status, subject = (out + ["", ""])[:2]
-    if status.strip() != "Valid" or "O=Microsoft Corporation" not in subject:
-        raise SystemExit(f"WebView2 安装程序的签名不对（{status.strip()}，{subject.strip()}），删掉 {WEBVIEW2_SETUP} 重新下载")
-    print(f"WebView2 安装程序：{WEBVIEW2_SETUP.stat().st_size / 1024 ** 2:.1f} MB，微软签名有效")
 
 
 def add_licenses():
@@ -164,9 +146,13 @@ def add_obs():
 
 
 def main():
+    # --devtools（第 122 轮）：打包版留 qtwebengine_devtools_resources.pak（11.1 MB）——打包版要
+    # F12 调登录页时才需要。evo.spec 是 PyInstaller 的子进程、命令行参数传不进去，靠环境变量
+    # （evo.spec `_trimmed()` 那条 devtools 规则认它）
+    env = dict(os.environ, EVO_DEVTOOLS="1") if "--devtools" in sys.argv else None
     make_icon()
-    get_webview2_setup()
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "tools/evo.spec"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "tools/evo.spec"],
+                   cwd=ROOT, check=True, env=env)
     add_licenses()
     if with_ffmpeg():
         add_ffmpeg()

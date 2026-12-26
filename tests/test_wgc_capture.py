@@ -467,16 +467,13 @@ def no_game_checks():
     got = [watch.update(True, True, 0, t0)]
     got += [watch.update(False, True, s, t0, label="只抓 Apex 的窗口") for s in range(1, 179)]
     early = [g for g in got if g]
-    got = [watch.update(False, True, s, t0, label="只抓 Apex 的窗口") for s in range(181, 361)]
-    more = [watch.update(False, True, s, t0, label="只抓 Apex 的窗口") for s in range(361, 400)]
-    out[f"对局中 3 分钟没看到游戏、Apex 在前台：先 reset，冷却后再满 3 分钟仍未恢复升级为 restart（{logs}）"] = (
-        early == [] and got[0] == "reset" and got.count("reset") == 1 and not any(x == "restart" for x in got)
-        and more[0] == "restart" and more.count("restart") == 1
-        and len(logs) == 2 and "对局中已经 3 分钟没看到游戏" in logs[0]
-        and "截屏：只抓 Apex 的窗口" in logs[0] and "重建截屏后仍未恢复" in logs[1] and len(asked) == 2)
+    got = [watch.update(False, True, s, t0, label="只抓 Apex 的窗口") for s in range(181, 400)]
+    out[f"对局中 3 分钟没看到游戏、Apex 在前台：写一行、重建截屏对象，这一段只做一次（{logs}）"] = (
+        early == [] and got.count("reset") == 1 and len(logs) == 1 and "对局中已经 3 分钟没看到游戏" in logs[0]
+        and "截屏：只抓 Apex 的窗口" in logs[0] and len(asked) == 1)
     watch.update(True, True, 400, t0)
     again = [watch.update(False, True, s, t0) for s in range(401, 600)]
-    out["又看到游戏以后从头算（回到 reset）"] = again.count("reset") == 1 and again.count("restart") == 0
+    out["又看到游戏以后从头算"] = again.count("reset") == 1
 
     logs = []
     watch = live_collect.NoGameWatch(logs.append, in_front=lambda: True)

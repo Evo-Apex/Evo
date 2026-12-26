@@ -127,32 +127,6 @@ class LiveCalibrationManager:
         """下次在非对局帧检查玩家在面板保存或移除的配置。"""
         self._refresh_summary = True
 
-    def on_profile_suspended(self, profile_ids):
-        """有校准配置被停用时，清掉不再被启用配置支撑的已学画面比例并刷新索引。"""
-        if self._learned_aspect is not None and profile_ids:
-            suspended = set(profile_ids)
-            profiles = self.resolver._current_profiles()
-
-            def _aspect_of(p):
-                val = p.game_aspect or p.metadata.get("fitted_aspect")
-                return val if type(val) in (int, float) and isfinite(val) and val > 0 else None
-
-            def _close(val):
-                return val is not None and abs(val - self._learned_aspect) < layout.SAME_ASPECT
-
-            hit = any(p.profile_id in suspended and _close(_aspect_of(p)) for p in profiles)
-            kept = any(p.profile_id not in suspended
-                       and p.profile_id not in self.resolver.suspended_profiles
-                       and p.page_type in (*_GEOMETRY_PAGES, "hud")
-                       and _close(_aspect_of(p))
-                       for p in profiles)
-            if hit and not kept:
-                self._learned_aspect = None
-                self.target_aspect = None
-                self._last_aspect = None
-        self._hud_revision = None
-        self.refresh_hud_profiles()
-
     def reset_probe_baseline(self):
         self._last_mean = None
 

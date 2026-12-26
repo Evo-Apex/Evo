@@ -6,7 +6,6 @@
 """
 
 import json
-import re
 import threading
 from datetime import date, datetime, timedelta
 
@@ -156,29 +155,10 @@ def switch_saved(text, on, error=False, redirect_to=None, **extra):
     return redirect(redirect_to) if redirect_to is not None else back_to_page()
 
 
-_WATCH_BACK_RE = re.compile(r"/esports/[A-Za-z0-9_-]{1,40}/watch")
-
-
-def _safe_back_path(base):
-    """仅允许跳回面板主页 电竞子页或合法观看页"""
-    if not base or "\\" in base or ".." in base or base.startswith("//"):
-        return False
-    allowed = [url_for(endpoint) for endpoint in BACK_PAGES] + [
-        url_for("esports.custom_watch"),
-        url_for("esports.streamers"),
-        url_for("esports.scrims"),
-        url_for("esports.weekly"),
-    ]
-    return base in allowed or _WATCH_BACK_RE.fullmatch(base) is not None
-
-
 def back_to_page():
-    """页面顶部的提问 提示条上的按钮点完后 回到原来的页面 只允许跳回本面板的几个页面"""
-    raw = request.form.get("next", "")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
-        return redirect(url_for("overview"))
-    base, _, query = raw.partition("?")
-    if not _safe_back_path(base):
+    """页面顶部的提问、提示条上的按钮点完后，回到原来的页面。只允许跳回本面板的几个页面。"""
+    base, _, query = request.form.get("next", "").partition("?")
+    if base not in [url_for(endpoint) for endpoint in BACK_PAGES]:
         return redirect(url_for("overview"))
     return redirect(base + ("?" + query if query else ""))
 

@@ -15,7 +15,6 @@ from collections import namedtuple
 from ctypes import wintypes
 
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-NORMAL_PRIORITY_CLASS = 0x00000020
 PROCESS_SET_INFORMATION = 0x0200
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_POWER_THROTTLING = 4  # SetProcessInformation 的 ProcessPowerThrottling
@@ -249,40 +248,9 @@ def kill_with_me(proc):
     return bool(_kernel32.AssignProcessToJobObject(_job, int(proc._handle)))
 
 
-def set_priority(priority_class):
-    """把本程序设为指定的 Windows 优先级类别，成功返回 True。"""
-    try:
-        return bool(_kernel32.SetPriorityClass(_kernel32.GetCurrentProcess(), priority_class))
-    except (OSError, ctypes.ArgumentError, TypeError):
-        return False
-
-
 def set_low_priority():
     """把本程序设为"低于正常"优先级，CPU 紧张时让游戏优先。"""
-    set_priority(BELOW_NORMAL_PRIORITY_CLASS)
-
-
-def set_process_priority(pid, priority_class):
-    """把 Evo 自己子进程树下指定 PID 设为指定优先级类别；失败或无效 PID 返回 False。"""
-    if isinstance(pid, bool):
-        return False
-    try:
-        pid_int = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if pid_int <= 0:
-        return False
-    opened = None
-    try:
-        opened = _kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, pid_int)
-        if not opened:
-            return False
-        return bool(_kernel32.SetPriorityClass(opened, priority_class))
-    except (OSError, ctypes.ArgumentError, TypeError):
-        return False
-    finally:
-        if opened:
-            _kernel32.CloseHandle(opened)
+    _kernel32.SetPriorityClass(_kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
 
 
 def set_full_speed(on):
