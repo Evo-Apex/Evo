@@ -345,7 +345,8 @@ def layout_checks(conn, out, temp):
 
     empty_db = Path(temp) / "qt_overview_layout" / "evo.db"
     empty_db.parent.mkdir(parents=True, exist_ok=True)
-    empty = qt_overview.OverviewPage(seed(empty_db, count=0), defer=False)
+    empty_conn = seed(empty_db, count=0)
+    empty = qt_overview.OverviewPage(empty_conn, defer=False)
     empty.resize(1052, 900)
     empty.show()
     for _ in range(4):  # 第二页要多走几轮：只走一遍的话卡片还停在 (0, 0)
@@ -408,6 +409,9 @@ def layout_checks(conn, out, temp):
         out["⑫ 圣诞：窗口期外没建贺卡"] = page.christmas is None
         out["⑫ 圣诞：窗口期外没建雪"] = page.snow is None
     empty.deleteLater()
+    #: ⚠ 第 511 轮：这个连接以前一直开到进程退出，WAL 三件套（.db / -wal / -shm）锁着
+    #: 临时文件夹，fake_game 的 atexit 删不掉（「6 个文件删不掉」就是它加主库那份）
+    empty_conn.close()
 
     # ---- ③ QSS 的内边距真的落下来（那七行井号注释炸掉后半场那张表）----
     saved = app.styleSheet()
@@ -1773,6 +1777,8 @@ def main():
     overview_aria_checks(page, checks)
     hover_checks(checks)
     press_checks(checks)
+    #: ⚠ 第 511 轮：主库连接收尾关掉（同上，WAL 锁临时文件夹）——后面没人再碰库
+    conn.close()
     return report(checks)
 
 

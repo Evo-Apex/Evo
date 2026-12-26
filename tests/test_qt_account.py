@@ -488,6 +488,9 @@ def widget_checks():
         and not empty.replace_btn.isEnabled() and empty.table.model().rowCount() == 0
     # ---------- 换邮箱弹窗 ----------
     dlg = page10.email_dialog
+    #: ⚠ 第 511 轮：三个内联弹窗建出来现在**默认藏着**了（以前 QFrame 默认可见，测试直接
+    #: 驱动 dlg 也能过——isVisible 全靠那个意外）。照用户的路子先点开再验
+    dlg.show()
     dlg.set_me(ME)
     out["换邮箱：desc 带打码邮箱"] = dlg.desc.text() == "现在是 1***@qq.com。换成新邮箱以后，用新邮箱收验证码登录。"
     out["换邮箱：没填不亮"] = not dlg.ok.isEnabled()

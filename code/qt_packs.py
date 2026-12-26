@@ -32,7 +32,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRect, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap  # QColor / QPixmap 在 QtGui，不在 QtCore
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap  # QColor / QPixmap 在 QtGui，不在 QtCore
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -488,7 +488,9 @@ class SparkCard(_Themed, QFrame):
         self.tag.setObjectName("evoPacksTag")
         self.tag.setProperty("muted", True)
         head.addWidget(self.tag)
-        self.gear = QPushButton("⚙")
+        #: ⚠ 第 511 轮：文字 `"⚙"` 撤了（Chakra Petch 没这个字形，画成空框），
+        #: 图标改由 apply_theme 用 svg_pixmap 画——全仓库就这一颗文本字形图标按钮
+        self.gear = QPushButton("")
         self.gear.setObjectName("evoIconBtn")
         self.gear.setFixedSize(28, 28)
         self.gear.setToolTip("用 Evo 之前，上次出传家宝以后开了多少包")
@@ -622,6 +624,20 @@ class SparkCard(_Themed, QFrame):
         self.note.setStyleSheet(f"color: {colors['muted']}; font-size: 12px;")
         self.tag.setStyleSheet(f"color: {colors['muted']}; font-size: 12px;")
         self.form_label.setStyleSheet(f"color: {colors['muted']}; font-size: 12px;")
+        #: ⚠ 第 511 轮：齿轮原来写的是文本字形 `QPushButton("⚙")`——QSS 字体族（Chakra Petch）
+        #: 没有 U+2699，两套主题下都画成一个空框（深浅两张截图同一位置）。改走 PacksBanner
+        #: 那条 `svg_pixmap` 惯例：`packs.html:88` pity-toggle 里那颗 16 像素、viewBox 24、
+        #: 描边 2 的 svg 原样搬进来，颜色跟 text（网页 `currentColor` 落在 .icon-btn 的色上）
+        self.gear.setIcon(QIcon(qt_theme.svg_pixmap(
+            '<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06'
+            'a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51'
+            'V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 '
+            '2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09'
+            'A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0'
+            'l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 '
+            '1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82'
+            'V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>',
+            colors["text"], 16, pad=0, viewbox="0 0 24 24", stroke=2)))
         self.update()
 
 

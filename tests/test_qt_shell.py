@@ -603,6 +603,19 @@ def window_checks(db_path):
     win.toggle_theme()  # → 深色，并写进数据文件夹
     from paths import DATA_DIR
     out["切主题会记在数据文件夹里"] = (DATA_DIR / "qt_theme.json").exists()
+
+    #: ---------- ⚠ 第 511 轮：「去校准」冷路径 ----------
+    #: 这一窗从头到尾没来过工具页：`show_page` 摆骨架（`ComingPage`）、两层 singleShot 之后
+    #: 才换真页。`open_calibration` 原来在骨架上找 `open_tool` 找不到就一声不吭——第一下
+    #: 「去校准」白点（逐帧探针量到栈一直停在 ToolsPage）。修成撞骨架逐帧重试之后，
+    #: 第 1 帧真页换进来、栈就该是 CalibrationPage
+    win.open_calibration()
+    for _ in range(10):
+        app.processEvents()
+    _tools = win._pages.get("tools.page")
+    out["去校准（冷路径）开出识别校准中心"] = (
+        _tools is not None and hasattr(_tools, "currentWidget")
+        and type(_tools.currentWidget()).__name__ == "CalibrationPage")
     return out
 
 

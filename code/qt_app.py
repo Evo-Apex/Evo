@@ -835,12 +835,31 @@ class EvoWindow(
         return self.refresh_notices()
 
     def open_calibration(self):
-        """「去校准」：工具页那一层栈里的识别校准中心（`ui_calibration.page`，懒建那个壳）。"""
+        """「去校准」：工具页那一层栈里的识别校准中心（`ui_calibration.page`，懒建那个壳）。
+
+        ⚠ 第 511 轮：工具页**没来过**的那一次会空放一枪——`show_page` 冷路径摆的是骨架
+        （`ComingPage`，:1546 那一支）就返回，`page()` 拿回来的是骨架、身上没有 `open_tool`，
+        原来这里 `opener is None` 一声不吭跳过；等两层 singleShot 把真页换进来，用户看见
+        的只是落在工具页——第一下「去校准」白点。修法：开层排在建页后面，撞上骨架就
+        下帧再试（`show_page` 自己就是两层：先摆骨架、第二层才建真页，:1558 那段注释）——
+        第 511 轮逐帧探针量到真页在第 1 帧换进来，重试 6 帧封顶。"""
         self.show_page("tools.page")
         root = self.page("tools.page")
         opener = getattr(root, "open_tool", None)
         if opener is not None:
             opener("ui_calibration.page")
+            return self
+
+        def _open_later(left=6):
+            real = self._pages.get("tools.page")
+            got = getattr(real, "open_tool", None)
+            if got is None:
+                if left > 0:
+                    QTimer.singleShot(0, lambda: _open_later(left - 1))
+                return
+            got("ui_calibration.page")
+
+        QTimer.singleShot(0, _open_later)
         return self
 
     def _refresh_usage(self):
@@ -1667,7 +1686,14 @@ class EvoWindow(
             page.set_theme(theme)
         for built in self._pages.values():
             setter = getattr(built, "set_theme", None)
-            if setter is not None and built is not page:
+            if setter is not None:
+                #: ⚠ 第 511 轮：`built is not page` 那个守卫摘了——老守卫把**当前页**让给
+                #: 下面 `apply_theme` 那一支，可 `StatsRoot`（`stats.page` 的值）是只带
+                #: `set_theme`（`_Themed` 的）、没有 `apply_theme` 的页：当前页是数据页时
+                #: 两条支都接不住，**数据页深 ↔ 浅一切整棵子树留旧色**——刷新图标的转圈帧
+                #: 停在 dark 的 text `#ECEEF2`（浅主题九页抓图量像素坐实：帧是浅的、
+                #: 按钮上挂的还是深的那张）。`_Themed.set_theme` 末尾自己会调
+                #: `self.apply_theme()`（`qt_overview.py:228`），两个都有的页多跑一次，无害。
                 setter(theme)
                 continue
             # ⚠ 第 108 轮：没有 `set_theme` 的页原来只有 `SettingsPage` 那一支被捞起来，

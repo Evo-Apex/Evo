@@ -124,6 +124,11 @@ def widget_checks(page, out):
     out["待核对横幅有字"] = "3 次开箱待核对" in page.warn.text()
     out["上一页锁着（只有一页）"] = not page.prev.isEnabled()
     out["齿轮在（没出过传家宝）"] = page.spark.gear.isEnabled()
+    #: ⚠ 第 511 轮：齿轮原来是文本 `"⚙"`——Chakra Petch 没这个字形，两套主题都画成空框。
+    #: 改走 svg_pixmap 之后这里断言图标真的挂着（空文本框那个病 icon().isNull() 抓不住，
+    #: 所以断的是「图标非空」＋「文本已撤」两条）
+    out["齿轮挂着图标（不是文本字形）"] = (not page.spark.gear.icon().isNull()
+                                          and page.spark.gear.text() == "")
     return True
 
 

@@ -684,6 +684,12 @@ class StatsPage(_Themed, QWidget):
         self._spin_frame = 0
         self._spin_timer = QTimer(self)
         self._spin_timer.timeout.connect(self._spin_tick)
+        #: ⚠ 第 511 轮：`FilterBar` 那边一直有这颗（`qt_filters.py:316`），数据页这份漏了——
+        #: `set_busy` / `_refresh_clicked` 只写不读所以没人发现，直到 `apply_theme` 重画
+        #: 转圈帧时第一次读它：`AttributeError` 把 `_Themed.set_theme` 的传色链拦腰打断
+        #: （浅主题下按钮上的图标停在 init 那套 dark 帧，`:223` 那个 except 只接
+        #: RuntimeError，第一枪在 singleShot 里被 Qt 的 excepthook 吞了）
+        self._busy = False
         self._idle_icon()
         self.range_btns = {}
         self._group = QButtonGroup(self)
@@ -1154,6 +1160,13 @@ class StatsPage(_Themed, QWidget):
         self.maps.apply_theme()
         for card in self.cards.values():
             card.apply_theme()
+        #: ⚠ 第 511 轮：刷新那颗的转圈帧在 `__init__`（:683）用 `colors(self._theme)["text"]`
+        #: 建完就再没人重画——浅色窗里画的是 dark 的 text `#ECEEF2`，白底上近乎隐形（浅主题
+        #: 九页抓图量像素坐实）。`qt_filters.FilterBar.apply_theme:416` 同款修法
+        if self._spin:
+            self._spin = qt_theme.refresh_frames(qt_theme.colors(self._theme)["text"])
+        if not self._busy:
+            self._idle_icon()
 # ---------- 四张完整表格（_stats_weapons / _mates / _legends / _combos 那四个 *_table 宏） ----------
 
 
@@ -1922,6 +1935,15 @@ class StatsRoot(_Themed, QWidget):
         # `qt_everyone.EveryonePage` 自己不收 conn，筛选和刷新都发信号出来，数据从这儿递进去
         self.all.filter_picked.connect(self._load_all)
         self.all.asked_refresh.connect(self._load_all)
+
+    def apply_theme(self):
+        """`_Themed.set_theme` 的末尾会调 `self.apply_theme()`（`qt_overview.py:228`）——
+        StatsRoot 自己不画任何东西，底下三层（mine / all / seasons）全是 `_Themed`，
+        `set_theme` 的 `findChildren` 那一圈已经把它们逐个传下去了。这个方法存在只为
+        让那句话不炸：**第 511 轮**之前它不存在，`stats.page` 建好以后在别的页上一切
+        深浅，`set_theme` 走到那句 `self.apply_theme()` 就是 `AttributeError`（平时没人
+        撞上，因为切主题时多半正站在数据页上——而当前页那一支恰好被
+        `qt_app._apply_actual` 的 `built is not page` 守卫让开了，两处正好互相掩盖）。"""
 
     def pick_tab(self, key):
         """换层。勾按钮用 setChecked（不发 clicked）——走 mine.pick_tab 会 emit tab_changed，

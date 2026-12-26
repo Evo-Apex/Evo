@@ -44,6 +44,10 @@ MATE_IDS = ("mate-1", "mate-2", "mate-3")
 # combo_table 只算全队传奇都认出、且一局里没有两个一样的那些局
 MATE_LEGENDS = ("直布罗陀", "班加罗尔", "寻血猎犬")
 _BLANK_SEQ = 0  # empty_db() 每次换个文件名（上一个空库的连接不关，Windows 上同名文件删不掉）
+#: ⚠ 第 511 轮：连接记在这里，main 收尾时统一 close——以前靠换文件名躲锁，
+#: 文件是不撞了，可 WAL 三件套（.db / -wal / -shm）一直锁到进程退出，
+#: fake_game 的 atexit 删临时文件夹时报「9 个文件删不掉」
+_BLANK_CONNS = []
 
 
 def seed_stats(conn):
@@ -242,6 +246,27 @@ def widget_checks(page, out):
     page.set_theme("dark")
     app.processEvents()
     out["换回深色"] = page._theme == "dark"
+
+    #: ⚠ 第 511 轮：刷新那颗的图标得跟着主题走——`apply_theme` 重画转圈帧时读了一个
+    #: 谁都没初始化的 `_busy`，`AttributeError` 把 `_Themed.set_theme` 的传色链在
+    #: `qt_overview.py:223` 拦腰打断，图标停在 dark 的 text `#ECEEF2`（浅底白字近乎
+    #: 隐形，第 511 轮浅色九页抓图逐像素坐实）。闸：切浅色后图标的不透明像素必须是 light 的 text
+    import qt_theme as _qt511  # noqa: PLC0415
+    page.set_theme("light")
+    app.processEvents()
+    _icon_img = page.refresh.icon().pixmap(34, 34).toImage()
+    _got = None
+    for _y in range(_icon_img.height()):
+        for _x in range(_icon_img.width()):
+            _c = _icon_img.pixelColor(_x, _y)
+            if _c.alpha() > 200:
+                _got = _c.name().upper()
+                break
+        if _got:
+            break
+    out[f"刷新图标跟着主题（light 的 text）"] = _got == _qt511.colors("light")["text"].upper()
+    page.set_theme("dark")
+    app.processEvents()
 
     # ---------- 第 163 轮：三件小控件的精确几何 ----------
     #: ⚠ 上面 `pixels()` 是「画没画」的粗量级，这里上 161/162 轮那套：renderFlags=0
@@ -783,6 +808,7 @@ def empty_db():
     import storage
 
     conn = storage.connect(target)  #: ⭐ 走 storage.connect：补齐复制时漏掉的表
+    _BLANK_CONNS.append(conn)
     tables = [r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
     for name in tables:
@@ -1104,6 +1130,13 @@ def main():
     everyone_checks(root, checks)
     root.deleteLater()
     page.deleteLater()
+    #: ⚠ 第 511 轮：主库和空库的连接都开着，WAL 三件套锁到进程退出，atexit 删不掉——
+    #: 收尾统一 close（页面已经 deleteLater，不再碰库）
+    for one in [conn, *_BLANK_CONNS]:
+        try:
+            one.close()
+        except Exception:  # noqa: BLE001
+            pass
     ok = report(checks)
     app.processEvents()
     raise SystemExit(0 if ok else 1)

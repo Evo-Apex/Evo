@@ -1755,6 +1755,13 @@ class AccountPage(_Themed, QWidget):
         self.delete_dialog.asked_delete.connect(self._delete_account)
         self.restore_dialog = RestoreDialog(self)
         self.restore_dialog.asked_restore.connect(self._restore)
+        #: ⚠ 第 511 轮：这三个是内联 QFrame（铁律 4 不 exec()，页面 show() 它），直接挂 parent、
+        #: 不进 layout——`showEvent` 那支（`_Themed` 的 DIALOG_WIDTH）只管第一次 show() 之后的
+        #: 摆位，**初始态没人 hide**，QFrame 默认可见 ⇒ 账户页顶上三条 100×30（恢复那份 520 宽）
+        #: 的黑碎片（深浅两版截图都有）。开弹窗走 _open_*_dialog 的 show()，不冲突
+        self.email_dialog.hide()
+        self.delete_dialog.hide()
+        self.restore_dialog.hide()
         if not defer:
             self.reload()
 
