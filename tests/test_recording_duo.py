@@ -79,6 +79,14 @@ def main():
         and all(read(rid(v))[0] == 404 for v in excluded)
         and all(read(key)[0] == 404 for key in ("../a", "2026-01/a:b", "2026-01/../x", "C:\\video", "2026-01/a\0"))
         and read(rid(a), "")[0] == 404)
+    with client.get("/recordings/video", query_string={"v": rid(a), "duo": 1, "t": token},
+                    headers={"Range": "bytes=0-15"}) as response:
+        actual = (response.status_code, response.headers.get("Accept-Ranges"),
+                  response.headers.get("Cache-Control"), response.headers.get("Content-Range"),
+                  response.data)
+        expected = (206, "bytes", "private, no-store", f"bytes 0-15/{a.stat().st_size}", bytes(range(16)))
+        assert actual == expected, f"duo video Range 契约不符: actual={actual} expected={expected}"
+        out["双人复盘视频 Range 响应返回 206、Accept-Ranges 与 private, no-store"] = True
     endpoint = "/recordings/duo/align"
 
     def align(**changes):

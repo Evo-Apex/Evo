@@ -229,9 +229,9 @@
         task.timer = setTimeout(() => analyze(task), 300);
         return;
       }
+      analysis = null;
       if (data.stale) return fail(data.error);
       if (data.error) return resetAnalysis(data.error);
-      analysis = null;
       if (task.button === match) return showMatches(data);
       if (!reviewWindow(a.duration, b.duration, start.valueAsNumber, length.valueAsNumber, data.offset)) {
         return resetAnalysis("对齐后共同录像不足 30 秒，已保留原偏移。");
