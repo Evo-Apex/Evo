@@ -16,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 import app_shell
 import highlights
 import panel_duo_pack
+import panel_duo_vlan
 import paths
 import recorder
 import recording_duo_ext
@@ -77,7 +78,10 @@ def duo():
     raw_a = (request.args.get("a") or "").strip()
     preselect_a = raw_a if raw_a in {c["id"] for c in candidates} else ""
     source_from = request.args.get("from") or ""
-    saved_args = {k: v for k, v in pr.list_args().items() if not (k == "from" and v in ("watch", "recordings"))}
+    saved_args = {
+        k: v for k, v in pr.list_args().items()
+        if not (k == "from" and v in ("watch", "recordings")) and not (k == "mode" and v == "vlan")
+    }
     if source_from == "watch" and preselect_a:
         back_url = url_for("recordings.watch", v=preselect_a, **saved_args)
         back_label = "返回录像"
@@ -302,6 +306,7 @@ def stop_duo_alignment(reason="closed"):
         job.thread.join(timeout=2)
     recording_duo_ext.clear()
     panel_duo_pack.stop_share_pack()
+    panel_duo_vlan.stop_duo_vlan(reason=reason)
 
 
 atexit.register(stop_duo_alignment)

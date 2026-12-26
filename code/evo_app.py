@@ -1130,9 +1130,10 @@ class PanelServer:
         if srv is not None:
             srv.shutdown()
             srv.server_close()
-            from panel_recordings import recording_test, stop_duo_alignment
+            from panel_recordings import recording_test, stop_duo_alignment, stop_duo_vlan
 
             stop_duo_alignment()
+            stop_duo_vlan()
             recording_test.close()
 
 

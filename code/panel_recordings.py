@@ -90,6 +90,7 @@ import obs_control
 import obs_engine
 import panel_duo
 import panel_duo_pack
+import panel_duo_vlan
 import paths
 import recorder
 import recording_accounts
@@ -114,6 +115,9 @@ _duo_scope = panel_duo._duo_scope
 _duo_file = panel_duo._duo_file
 _duo_version = panel_duo._duo_version
 stop_duo_alignment = panel_duo.stop_duo_alignment
+panel_duo_vlan.register(bp)
+stop_duo_vlan = panel_duo_vlan.stop_duo_vlan
+_vlan_manager = panel_duo_vlan._vlan_manager
 
 
 def __getattr__(name):
