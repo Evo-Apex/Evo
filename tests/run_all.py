@@ -165,7 +165,7 @@ CORE_MODEL_MODULES = frozenset({
 })
 RECORDING_MODULES = frozenset({
     "recording_alignment", "recording_alignment_media", "recording_matching", "recording_duo_ext",
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_recordings", "recording_accounts", "recording_waveform",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_duo", "panel_recordings", "recording_accounts", "recording_waveform",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通
 FAKE_GAME_MODEL = {"run_collect", "FakeCamera", "FakeClock", "shot", "load", "SHOTS", "screen_ready", "MissingShots",
