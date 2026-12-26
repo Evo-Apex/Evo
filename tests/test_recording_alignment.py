@@ -14,9 +14,12 @@ import numpy as np
 from fake_game import _TEMP
 from test_recordings_page import NOW, make_recording
 
+import app_shell
 import recorder
 import recording_alignment_media as media
-from recording_alignment import AlignmentError, Event, Sound, compare, energy, events, sound_offset
+import recording_duo_ext as duo_ext
+from recording_alignment import (AlignmentError, Event, EvidenceError, Sound, candidate_shifts, compare, energy,
+                                 events, sound_offset)
 
 # Windows 临时目录可能含 8.3 短名。和面板一样，传给分析器前先解析成完整路径。
 RECORDING_DIR = _TEMP.resolve()
@@ -177,6 +180,154 @@ class Alignment(unittest.TestCase):
         self.assertAlmostEqual(result["offset"], -7.4, delta=.05)
         self.assertEqual(result["method"], "画面")
         self.assertAlmostEqual(worker.run(source(b), source(a), 9, 30)["offset"], 7.4, delta=.05)
+
+    def test_external_anchor_alignment_synthetic_mp4(self):
+        exe = recorder.find_ffmpeg()
+        if not exe or b"libx264" not in subprocess.check_output([exe, "-hide_banner", "-encoders"], timeout=10):
+            self.skipTest("生成合成 MP4 需要带 libx264 的 FFmpeg")
+        a = make_recording(RECORDING_DIR, NOW, "ExtA", 45)
+        b = make_recording(RECORDING_DIR, NOW - timedelta(seconds=7), "ExtB", 50)
+        fixture(a, 0, "1920:1080", 30, 45, "navy")
+        fixture(b, -7.4, "1280:720", 24, 50, "maroon")
+        b.with_suffix(".json").unlink()
+        a_src = source(a)
+        b_src = media.source_external(b, media.revision(b, has_sidecar=False), None)
+        self.assertIsNone(b_src.start)
+        worker = media.Analysis(exe, Stop())
+        # 此处有意为之 分别从 +8 秒与 -7 秒偏差的粗略锚点收敛到真实偏移 -7.4 秒
+        res_plus = worker.run(a_src, b_src, 1.2, 30, anchor_offset=0.6)
+        self.assertAlmostEqual(res_plus["offset"], -7.4, delta=.05)
+        self.assertEqual(res_plus["method"], "画面")
+        res_minus = worker.run(a_src, b_src, 1.2, 30, anchor_offset=-14.4)
+        self.assertAlmostEqual(res_minus["offset"], -7.4, delta=.05)
+        self.assertEqual(res_minus["method"], "画面")
+        with self.assertRaises((EvidenceError, media.CoverageError)):
+            worker.run(a_src, b_src, 1.2, 30, anchor_offset=25.0)
+
+    def test_anchor_unit_and_ambiguity(self):
+        # candidate_shifts 聚合 权重 与去重
+        left = [Event("feed", 5.0, 0xAAAAAAAAAAAA), Event("feed", 15.0, 0x555555555555)]
+        right = [Event("feed", 12.4, 0xAAAAAAAAAAAA), Event("feed", 22.4, 0x555555555555),
+                 Event("feed", 12.41, 0xAAAAAAAAAAAA)]
+        peaks = candidate_shifts(left, right, -15.0, 5.0)
+        self.assertTrue(peaks)
+        self.assertAlmostEqual(peaks[0], -7.4, delta=0.05)
+        self.assertEqual(candidate_shifts([], right, -5, 5), [])
+
+        # source_external 缺失或非法 meta 时 start 必须是 None
+        video = make_recording(RECORDING_DIR, NOW, "ExtMeta", 45)
+        stamp = media.revision(video, has_sidecar=False)
+        with patch.object(recorder, "mp4_duration", return_value=45.0):
+            self.assertIsNone(media.source_external(video, stamp, None).start)
+            self.assertIsNone(media.source_external(video, stamp, {"started": "bad"}).start)
+            valid_meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
+            self.assertIsNotNone(media.source_external(video, stamp, valid_meta).start)
+            # 传独立 video_stamp 与 sidecar_stamp 时应打包为二元组
+            vid_stamp = media.revision(video, has_sidecar=False)[0]
+            side_stamp = media.revision(video, has_sidecar=True)[1]
+            packed = media.source_external(video, vid_stamp, valid_meta, sidecar_stamp=side_stamp)
+            self.assertEqual(packed.revision, (vid_stamp, side_stamp))
+        with patch.object(recorder, "mp4_duration", return_value=None):
+            with self.assertRaises(AlignmentError):
+                media.source_external(video, stamp, None)
+
+        a = media.Source(None, (), 100.0, 120.0, None)
+        b_ext = media.Source(None, (), None, 120.0, None)
+        with self.assertRaises(AlignmentError):
+            media.windows(a, b_ext, 0, 60)
+
+        # 首尾偏移冲突超过 40ms 时拒绝
+        worker = media.Analysis("ffmpeg", Stop())
+        with (patch.object(media, "revision", return_value=()),
+              patch.object(worker, "_run", return_value=((1920, 1080), None)),
+              patch.object(worker, "_picture", side_effect=lambda src, size, t, n: (
+                  feed(0) if src == a else feed(0.1 if t > 10 else 0.0)))):
+            with self.assertRaisesRegex(EvidenceError, "首尾"):
+                worker.run(a, b_ext, 0, 90, anchor_offset=0.0)
+
+        # 两组不同峰都通过校验时拒绝歧义
+        ambig_a = [Event("feed", 5.0, 0xAAAAAAAAAAAA), Event("feed", 15.0, 0x555555555555)]
+        ambig_b = [Event("feed", 10.0, 0xAAAAAAAAAAAA), Event("feed", 20.0, 0x555555555555),
+                   Event("feed", 14.0, 0xAAAAAAAAAAAA), Event("feed", 24.0, 0x555555555555)]
+        with (patch.object(media, "revision", return_value=()),
+              patch.object(worker, "_run", return_value=((1920, 1080), None)),
+              patch.object(worker, "_picture", side_effect=lambda src, size, t, n: ambig_a if src == a else ambig_b)):
+            with self.assertRaisesRegex(EvidenceError, "冲突匹配"):
+                worker.run(a, b_ext, 0, 30, anchor_offset=-5.0)
+
+        # 无匹配事件时拒绝
+        with (patch.object(media, "revision", return_value=()),
+              patch.object(worker, "_run", return_value=((1920, 1080), None)),
+              patch.object(worker, "_picture", return_value=[])):
+            with self.assertRaisesRegex(EvidenceError, "未找到足够"):
+                worker.run(a, b_ext, 0, 30, anchor_offset=0.0)
+
+    def test_pick_file_filter_and_lock(self):
+        self.assertEqual(app_shell._build_filter_str((("MP4 视频 (*.mp4)", "*.mp4"),)),
+                         "MP4 视频 (*.mp4)\0*.mp4\0\0")
+        combo = (("MP4 视频与复盘包 (*.mp4;*.zip)", "*.mp4;*.zip"), ("所有文件 (*.*)", "*.*"))
+        self.assertEqual(app_shell._build_filter_str(combo),
+                         "MP4 视频与复盘包 (*.mp4;*.zip)\0*.mp4;*.zip\0所有文件 (*.*)\0*.*\0\0")
+        self.assertEqual(app_shell._build_filter_str(()), "")
+        app_shell._PICK_LOCK.acquire()
+        try:
+            self.assertIsNone(app_shell.pick_file())
+        finally:
+            app_shell._PICK_LOCK.release()
+        with patch.object(app_shell, "_pick_file_dialog", return_value=None) as mocked:
+            self.assertIsNone(app_shell.pick_file(start=str(RECORDING_DIR)))
+            mocked.assert_called_once()
+
+    def test_external_registry(self):
+        duo_ext.clear()
+        self.addCleanup(duo_ext.clear)
+        video = make_recording(RECORDING_DIR, NOW, "RegTest", 40)
+        cleaned = []
+        with patch.object(recorder, "mp4_duration", return_value=40.0):
+            info = duo_ext.register(video, scope=("db1", 1), cleanup=lambda: cleaned.append("done"))
+            self.assertEqual(set(info.keys()), {"ext_id", "name", "duration", "has_meta", "is_pack"})
+            self.assertNotIn(str(RECORDING_DIR), info["name"])
+            self.assertTrue(info["has_meta"])
+            self.assertIs(info["is_pack"], False)
+            self.assertIsNone(duo_ext.resolve(info["ext_id"], scope=("db1", 2)))
+            entry = duo_ext.resolve(info["ext_id"], scope=("db1", 1))
+            self.assertIsNotNone(entry)
+            self.assertEqual(duo_ext.entry_revision(entry), (entry.stamp, entry.sidecar_stamp))
+            pack_info = duo_ext.register(video, display_name="分享包.zip", is_pack=True, meta={"pack": 1})
+            self.assertEqual(pack_info["name"], "分享包.zip")
+            self.assertIs(pack_info["is_pack"], True)
+            self.assertIs(pack_info["has_meta"], False)
+            pack_entry = duo_ext.resolve(pack_info["ext_id"])
+            self.assertIsNotNone(pack_entry)
+            self.assertEqual(pack_entry.meta, {"pack": 1})
+            for bad in (r"\\server\share\a.mp4", r"\\?\C:\a.mp4", r"relative\a.mp4", r"C:\a\..\b.mp4"):
+                with self.assertRaises(AlignmentError):
+                    duo_ext.register(bad)
+            self.assertEqual(duo_ext.release(info["ext_id"]), 1)
+            self.assertEqual(cleaned, ["done"])
+            self.assertIsNone(duo_ext.resolve(info["ext_id"]))
+            # 验证 LRU 淘汰时在锁外执行清理回调
+            duo_ext.clear()
+            evicted = []
+            ids = []
+            for idx in range(duo_ext.MAX_ENTRIES + 2):
+                def make_cb(i):
+                    def cb():
+                        self.assertTrue(duo_ext._LOCK.acquire(blocking=False))
+                        duo_ext._LOCK.release()
+                        evicted.append(i)
+                    return cb
+                ids.append(duo_ext.register(video, cleanup=make_cb(idx))["ext_id"])
+            self.assertEqual(evicted, [0, 1])
+            self.assertIsNone(duo_ext.resolve(ids[0]))
+            self.assertIsNone(duo_ext.resolve(ids[1]))
+            self.assertIsNotNone(duo_ext.resolve(ids[-1]))
+        with patch.object(recorder, "mp4_duration", return_value=20.0):
+            with self.assertRaises(media.CoverageError):
+                duo_ext.register(video)
+        with patch.object(recorder, "mp4_duration", return_value=None):
+            with self.assertRaises(AlignmentError):
+                duo_ext.register(video)
 
 
 def main():
