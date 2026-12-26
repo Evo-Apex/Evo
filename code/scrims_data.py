@@ -41,6 +41,12 @@ _refresh_state = {
     "scrims": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
     "weekly": {"running": False, "error": None, "failed_at": 0.0, "off": False, "off_at": 0.0, "done": None},
 }
+_refreshers = {
+    kind: single_flight.BackgroundRefresh(
+        _locks[kind], _refresh_state[kind], name=f"scrims-refresh-{kind}", fail_backoff=FAIL_BACKOFF
+    )
+    for kind in _locks
+}
 
 
 def _seconds(text):
@@ -230,8 +236,7 @@ def cached(now=None, kind="scrims"):
     now = time.time() if now is None else now
     path = _cache_path(kind)
     try:
-        st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size)
+        key = single_flight.stat_key(path)
         with _locks[kind]:
             hit = _MEM_CACHE.get(kind)
         if hit is not None and hit[0] == key:
@@ -280,56 +285,15 @@ def _download(kind="scrims"):
     return json.loads(body.decode("utf-8"))
 
 
-def _run_refresh(kind, done):
-    error = None
-    try:
-        now = time.time()
-        saved = cached(now, kind)
-        res = _flights[kind].run(lambda: _fetch(kind, now, saved), lambda err: _failed(err, saved))
-        error = None if res.get("ok") else res.get("error")
-    except Exception as e:  # noqa: BLE001
-        error = str(e)
-    finally:
-        with _locks[kind]:
-            st = _refresh_state[kind]
-            st["running"] = False
-            if st["done"] is done:
-                st["done"] = None
-            st["error"] = error
-            st["failed_at"] = time.time() if error is not None else 0.0
-        done.set()
-
-
-def _start_refresh(kind, force=False):
-    ts = time.time()
-    done = threading.Event()
-    t = threading.Thread(target=_run_refresh, args=(kind, done), name=f"scrims-refresh-{kind}", daemon=True)
-    with _locks[kind]:
-        st = _refresh_state[kind]
-        if st["running"]:
-            return True
-        if not force and st["error"] is not None and 0 <= ts - st["failed_at"] < FAIL_BACKOFF:
-            return False
-        st["running"] = True
-        st["done"] = done
-    try:
-        t.start()
-    except RuntimeError:
-        with _locks[kind]:
-            st = _refresh_state[kind]
-            st["running"] = False
-            if st["done"] is done:
-                st["done"] = None
-        done.set()
-        return False
-    return True
+def _refresh_work(kind):
+    now = time.time()
+    saved = cached(now, kind)
+    res = _flights[kind].run(lambda: _fetch(kind, now, saved), lambda err: _failed(err, saved))
+    return None if res.get("ok") else res.get("error")
 
 
 def wait_refresh(kind="scrims", timeout=25):
-    with _locks[kind]:
-        done = _refresh_state[kind]["done"]
-    if done is not None:
-        done.wait(timeout=timeout)
+    _refreshers[kind].wait(timeout=timeout)
 
 
 def get_cached_or_refresh(force=False, now=None, kind="scrims"):
@@ -340,18 +304,14 @@ def get_cached_or_refresh(force=False, now=None, kind="scrims"):
         return {**saved["parsed"], "ok": True, "error": None, "fetched": saved["fetched"], "refreshing": False}
     with _locks[kind]:
         st = _refresh_state[kind]
-        last_err = st["error"]
-        failed_at = st["failed_at"]
         is_off = st["off"]
         off_at = st["off_at"]
     if not saved and not force and is_off and 0 <= time.time() - off_at < FRESH:
         return {"off": True, "feed": None, "ok": True, "error": None, "fetched": off_at, "lag": None,
                 "notices": None, "notices_lag": None, "refreshing": False}
-    refreshing = _start_refresh(kind, force=force)
-    with _locks[kind]:
-        last_err = _refresh_state[kind]["error"]
-        failed_at = _refresh_state[kind]["failed_at"]
-    in_backoff = last_err is not None and 0 <= time.time() - failed_at < FAIL_BACKOFF
+    refresher = _refreshers[kind]
+    refreshing = refresher.start(lambda: _refresh_work(kind), force=force)
+    last_err, in_backoff = refresher.backoff_error()
     if saved:
         failed = in_backoff and not refreshing
         return {**saved["parsed"], "ok": not failed, "error": last_err if failed else None,
@@ -405,11 +365,10 @@ def _fetch(kind, now, saved):
     except OSError as e:
         return _failed(single_flight.save_error(e), saved)
     try:
-        st = path.stat()
+        key = single_flight.stat_key(path)
     except OSError:
-        st = None
-    if st is not None:
-        key = (str(path), st.st_mtime_ns, st.st_size)
+        key = None
+    if key is not None:
         with _locks[kind]:
             _MEM_CACHE[kind] = (key, now, got)
     with _locks[kind]:
