@@ -104,3 +104,6 @@ docs/_brief*.md
 calibration-workspace/
 docs/_shots/
 docs/_audit*.json
+
+# PR #297 评论收束账本 + 删除清单（本地工作文档）
+docs/_pr297_*
