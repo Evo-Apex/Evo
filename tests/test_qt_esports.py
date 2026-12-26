@@ -1204,13 +1204,55 @@ def fold_checks():
     return out
 
 
+def px_checks():
+    """第 179 轮：电竞页整页 render（组合层第六页）——底/卡面/关注红标按颜色点页面。
+
+    ⚠ 组合层三定律：函数内 apply 主题、自己搭新页（fake_data + NOW + 1180×860）、
+    groups 返回 dict（这套是 groups 制不是 checks 直写制）。"""
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
+    import qt_theme  # noqa: PLC0415
+
+    qt_theme.apply(QApplication.instance())
+    page = E.EsportsPage(data=fake_data(), defer=True, now=NOW)
+    page.resize(1180, 860)
+    page.show()
+    QApplication.instance().processEvents()
+    img = page.grab().toImage()
+    page.deleteLater()
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    out["整页不透明"] = (
+        sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+            if img.pixelColor(x, y).alpha() == 255)
+        > (img.width() // 8) * (img.height() // 8) * 0.95)
+    out["窗口底 0D0F13 50万+"] = count(0xFF0D0F13) > 500000
+    out["卡面 151820 8万+"] = count(0xFF151820) > 80000
+    out["border 262C38 在"] = count(0xFF262C38) > 1500
+    out["accent FF5A5A 在（关注红标）"] = count(0xFFFF5A5A) > 1500
+    out["正文 ECEEF2 在"] = count(0xFFECEEF2) > 150
+    out["muted 9AA3B2 在"] = count(0xFF9AA3B2) > 80
+    #: 探针量出来的：accent 全在 x 1054..1116、y 280..316——右列的关注按钮带
+    accent = [(x, y) for y in range(0, img.height(), 2) for x in range(0, img.width(), 2)
+              if img.pixelColor(x, y).rgb() == 0xFFFF5A5A]
+    out["红标在右列关注带"] = (
+        bool(accent)
+        and min(x for x, _ in accent) > 1000
+        and 250 < min(y for _, y in accent) and max(y for _, y in accent) < 350)
+    return out
+
+
 def main():
     """六组全过 → True（`run_all.run_one()` 是 `import_module(m).main()`，`None` 当跳过）。"""
     groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
               ("widget_checks", widget_checks), ("page_checks", page_checks), ("follow_checks", follow_checks),
               ("streamer_checks", streamer_checks), ("watch_checks", watch_checks),
               ("data_attr_checks", data_attr_checks), ("tool_checks", tool_checks),
-              ("pick_checks", pick_checks), ("fold_checks", fold_checks))
+              ("pick_checks", pick_checks), ("fold_checks", fold_checks),
+              ("px_checks", px_checks))
     good = total = 0
     for name, func in groups:
         print(f"[{name}]")

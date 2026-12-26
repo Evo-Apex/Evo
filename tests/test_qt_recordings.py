@@ -1502,6 +1502,51 @@ def scope_own_checks(conn, page, out):
                 pass
 
 
+def px_checks(conn, checks):
+    """第 178 轮：录像页整页 render（组合层）——卡片网格边框、缩略图带、收藏金星一条不漏。
+
+    ⚠ 174/177 的坑：函数内 apply 主题、断言写进传入的 checks、自己搭一页新的
+    （177 轮教训：main 的 page 被前面几组动过）。"""
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
+    import qt_theme  # noqa: PLC0415
+
+    qt_theme.apply(QApplication.instance())
+    fresh = qt_recordings.RecordingsPage(conn, parent=None)
+    fresh.resize(1180, 820)
+    fresh.show()
+    QApplication.instance().processEvents()
+    img = fresh.grab().toImage()
+    fresh.deleteLater()
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    checks["录像页整页不透明"] = (
+        sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+            if img.pixelColor(x, y).alpha() == 255)
+        > (img.width() // 8) * (img.height() // 8) * 0.95)
+    checks["窗口底 0D0F13 40万+"] = count(0xFF0D0F13) > 400000
+    checks["卡面 151820 30万+"] = count(0xFF151820) > 300000
+    #: 卡片网格一圈圈描边——网格页的招牌
+    checks["border 262C38 网格框 8000+"] = count(0xFF262C38) > 8000
+    checks["inset 1B1F29 在"] = count(0xFF1B1F29) > 2000
+    #: 缩略图占位近黑 #030304
+    checks["缩略图 030304 在"] = count(0xFF030304) > 1000
+    checks["muted 9AA3B2 在"] = count(0xFF9AA3B2) > 800
+    #: 收藏金星深金 #3A3013——探针量出来 y 441..459 一条带
+    checks["金星 3A3013 在"] = count(0xFF3A3013) > 500
+    checks["正文 ECEEF2 在"] = count(0xFFECEEF2) > 400
+    #: 位置：金星带在缩略图带上方（星标在卡片信息行，缩略图更靠下）
+    gold_ys = [y for y in range(0, img.height(), 3) for x in range(0, img.width(), 9)
+               if img.pixelColor(x, y).rgb() == 0xFF3A3013]
+    thumb_ys = [y for y in range(0, img.height(), 3) for x in range(0, img.width(), 9)
+                if img.pixelColor(x, y).rgb() == 0xFF030304]
+    checks["金星带在缩略图带上方"] = (
+        bool(gold_ys) and bool(thumb_ys) and max(gold_ys) < min(thumb_ys))
+    return None
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     checks = {}
@@ -1514,6 +1559,7 @@ def main():
     page.show()
     app.processEvents()
 
+    px_checks(conn, checks)  #: ⚠ 排最前——后面几组会清录像文件夹（见 watch_head 那条）
     cards_checks(page, checks)
     watch_head_checks(conn, checks)  # ⚠ 排在前面：后面几组会清录像文件夹
     player_checks(conn, checks)      # ⚠ 同样排在前面，理由一样

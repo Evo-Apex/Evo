@@ -299,7 +299,7 @@ __all__ = ["PAGE_TYPES", "PAGE_LABEL", "STATUS_PAGES", "MAX_IMAGE_BYTES", "WORKS
            "box_label"]
 
 # ---------- Qt 那一半 ----------
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout,
@@ -594,7 +594,11 @@ class CalibCanvas(_Themed, QWidget):
             self._drag = ("pan", event.pos())
         else:
             self.select(name)
-            self._drag = ("move", name, event.pos(), QRect(box_rect(self._boxes[name])))
+            #: ⚠ 第 184 轮：原来写 `QRect(box_rect(...))`——两个雷连体：①box_rect 给
+            #: (x, y, w, h) 四元组，QRect 单参不认，点框必 TypeError；②就算包上了，
+            #: mouseMoveEvent 那条 move 分支 `rect[0]` 要下标——QRect 不可下标，
+            #: 拖动必炸。rect 的消费者只有 move 分支那一个下标，直接存裸元组。
+            self._drag = ("move", name, event.pos(), box_rect(self._boxes[name]))
         event.accept()
 
     def keyPressEvent(self, event):

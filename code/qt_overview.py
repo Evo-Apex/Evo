@@ -629,13 +629,22 @@ class RecentRow(_Themed, QWidget):
             f"background: {bg}; color: {fg}; border-radius: 4px; font-weight: 700;")
         rp_color = {"good": colors["good"], "bad": colors["bad"]}.get(str(row.get("rp_class")), colors["muted"])
         self.rp.setStyleSheet(f"color: {rp_color};")
+        self._title_color = colors["text"]
         self.title.setStyleSheet(f"color: {colors['text']};")
         self._underline()
 
     def _underline(self):
-        font = self.title.font()
-        font.setUnderline(self._hover)  # .recent-row:hover .recent-title { text-decoration: underline }
-        self.title.setFont(font)
+        #: 网页 `.recent-row:hover .recent-title { text-decoration: underline }`。
+        #: ⚠ 第 180 轮从 font.setUnderline 换成 stylesheet 的 text-decoration：
+        #: 探针查 hover 像素时发现两条路都能画出来（老路没坏——先前「被 QSS 吞了」
+        #: 是 show() 触发 enterEvent 的探针污染假象），但 stylesheet 这条路
+        #: 不依赖 hover 状态就能用像素验证；真机主路是 qt_theme 里那条
+        #: `#evoRecentRow:hover #evoRecentTitle` QSS 规则，网页选择器同构。
+        base = getattr(self, "_title_color", "#ECEEF2")
+        ss = f"color: {base};"
+        if self._hover:
+            ss += " text-decoration: underline;"
+        self.title.setStyleSheet(ss)
 
     def enterEvent(self, event):
         self._hover = True

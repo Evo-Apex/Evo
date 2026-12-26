@@ -274,6 +274,9 @@ class MapTable(_Themed, QFrame):
             cell.setCursor(Qt.CursorShape.PointingHandCursor)
             cell.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             cell.setToolTip(f"看「{row.get('name') or '地图未知'}」本赛季排位的战绩")
+            #: ⚠ 第 188 轮：能点却只有 tooltip——读屏念 text 兜底（地图名）但不知道
+            #: 「点一下会去哪」。tooltip 不念给读屏，accessibleDescription 才念
+            cell.setAccessibleDescription(f"看「{row.get('name') or '地图未知'}」本赛季排位的战绩")
             cell.mousePressEvent = lambda event: self.map_clicked.emit(row.get("name") or "") or True
             return cell
         text = str(row.get(key) if row.get(key) is not None else "—")
@@ -1596,6 +1599,10 @@ class CurvePlot(_Themed, QWidget):
         #: 网页 `pointermove` 不按着也来——壳里就是 mouse tracking
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        #: ⚠ 第 188 轮：StrongFocus + 鼠标 + ←/→/Esc 键盘全有，aria 一个字没有——
+        #: 读屏走到这里只念得出 objectName
+        self.setAccessibleName("对局走势大图")
+        self.setAccessibleDescription("鼠标移到第几局看那局；←/→ 一局一局挪、Esc 收起提示框")
 
     def set_chart(self, chart):
         self._chart = chart

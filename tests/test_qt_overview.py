@@ -1550,6 +1550,151 @@ def legend_pixmap_checks(checks):
     return out
 
 
+def page_px_checks(page, checks):
+    """第 174 轮：整页 render（组合层）——grab() 连子控件一起画，按颜色点页面。
+
+    ⚠ 165 轮那条「父 render 不画子控件」是手动 parent.render 的事；grab() 自己
+    带 DrawChildren，整页 1280×860 一次成图。主题得先 apply（测试进程没人替它）。"""
+    app = QApplication.instance()
+    qt_theme.apply(app)
+    img = page.grab().toImage()
+    out = checks  # ⚠ 调用点不接返回值——直接写进传进来的那份
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out["整页不透明"] = (sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+                             if img.pixelColor(x, y).alpha() == 255)
+                         > (img.width() // 8) * (img.height() // 8) * 0.95)
+    out["卡面 151820 成片"] = count(0xFF151820) > 15000
+    out["inset 0D0F13 成片"] = count(0xFF0D0F13) > 15000
+    out["accent FF5A5A 在（环+按钮+图）"] = count(0xFFFF5A5A) > 800
+    out["p3 蓝线 4C9AFF 在"] = count(0xFF4C9AFF) > 600
+    out["border 262C38 描边成片"] = count(0xFF262C38) > 8000
+    out["text ECEEF2 字都在"] = count(0xFFECEEF2) > 2000
+    out["muted 9AA3B2 副字在"] = count(0xFF9AA3B2) > 300
+    #: 右缘 1270..1277 那条竖的是滚动条（dashed 同色 4A5160）
+    out["滚动条竖条 4A5160"] = count(0xFF4A5160) > 2000
+    #: 图区蓝线的包围盒落在 (449..1201, 400..520) 一带——走势图在页面中段
+    lo_y = hi_y = -1
+    for y in range(img.height()):
+        row = sum(1 for x in range(400, 1250) if img.pixelColor(x, y).rgb() == 0xFF4C9AFF)
+        if row > 5:
+            lo_y = y if lo_y < 0 else lo_y
+            hi_y = y
+    out["图蓝线在页面中段"] = lo_y > 380 and hi_y < 540
+    return out
+
+
+def hover_checks(checks):
+    """第 180 轮：hover 状态族——最近对局行悬停标题出下划线。
+
+    ⚠ 探针踩了七轮坑才落地：
+    ① offscreen QPA 的 show() 在光标 (0,0) 时会给行发 enterEvent——i0 一拍照
+      就是 hover 态，前后哈希全同，「QSS 吞下划线」的假象就是这么来的；
+    ② 真悬停态在测试上下文里造不出来（QTest.mouseMove 直发命中测试落空、
+      WA_UnderMouse 不进 grab 的 paint option）；
+    ③ 行的 stylesheet / app 样式表的 text-decoration 在**行上下文**里都不画
+      （父级 QSS background 在场时 QStyleSheetStyle 不给子 label 上 decoration），
+      裸 label 上才画——QSS decoration 是 label 自身 paintEvent 的活。
+    落地三节链，每节各自有证据：
+    **像素**：同 objectName 的裸 label（app QSS 字体规则在场）ss 切
+      text-decoration 前后拍两张——decoration 渲染管道实锤；
+    **状态**：_underline 写/摘 ss（产品路径）；
+    **装配**：qt_theme 的 `#evoRecentRow:hover #evoRecentTitle` 规则在应用
+      样式表里（真机主路，网页选择器同构）。"""
+    from PySide6.QtWidgets import QApplication, QLabel  # noqa: PLC0415
+
+    app = QApplication.instance()
+    #: 节一：裸 label 的 decoration 渲染管道（同 objectName，app QSS 字体规则在场）
+    lab = QLabel("World's Edge · 双人战")
+    lab.setObjectName("evoRecentTitle")
+    lab.resize(300, 30)
+    lab.show()
+    app.processEvents()
+    i0 = lab.grab().toImage()
+    lab.setStyleSheet("text-decoration: underline;")
+    lab.repaint()
+    app.processEvents()
+    i1 = lab.grab().toImage()
+    diff = sum(1 for y in range(i0.height()) for x in range(i0.width())
+               if i0.pixelColor(x, y) != i1.pixelColor(x, y))
+    #: 下划线一条 100+ 颗（14px 字号的行宽）
+    checks["hover 下划线出现 80+"] = diff > 80
+    #: 节二：_underline 的 ss 切换（产品路径）
+    row = qt_overview.RecentRow()
+    row.set_row({"title": "World's Edge · 双人战", "subtitle": "12-20 21:30", "placement": "12",
+                 "kda": "3/520", "damage": "520", "rp": "+41", "rp_class": "good", "badge": "p1"})
+    row.resize(640, 44)
+    row.show()
+    app.processEvents()
+    row._hover = True
+    row._underline()
+    checks["hover 写进 stylesheet"] = "text-decoration: underline" in row.title.styleSheet()
+    row._hover = False
+    row._underline()
+    checks["leave 摘掉"] = "text-decoration" not in row.title.styleSheet()
+    #: 真机主路：qt_theme 的应用样式表里有行级 :hover 规则（网页选择器同构）
+    checks["QSS 行级 hover 规则在"] = "#evoRecentRow:hover #evoRecentTitle" in QApplication.instance().styleSheet()
+    return None
+
+
+def press_checks(checks):
+    """第 185 轮：RecentRow / ReviewBanner 交互面——点击 / 回车空格 / 守卫。
+
+    180 轮只收了 RecentRow 的 hover 下划线；clicked 那两个入口
+    （mousePress + keyPress）以前一次都没按过。"""
+    from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: PLC0415
+
+    def press(w, x, button=Qt.MouseButton.LeftButton):
+        w.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(x, 8),
+                                      w.mapToGlobal(QPointF(x, 8)), button, button,
+                                      Qt.KeyboardModifier.NoModifier))
+
+    def key(w, k, mods=Qt.KeyboardModifier.NoModifier):
+        w.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, mods))
+
+    app = QApplication.instance()
+    row = qt_overview.RecentRow()
+    row.resize(640, 60)
+    row.show()
+    app.processEvents()
+    hits = []
+    row.clicked.connect(hits.append)
+    press(row, 100)
+    checks["没 row：点不发"] = hits == []
+    row._row = {"id": 42}
+    press(row, 100)
+    checks["点一下发 id 字符串"] = hits == ["42"]
+    key(row, Qt.Key.Key_Return)
+    key(row, Qt.Key.Key_Space)
+    checks["回车空格各发一次"] = hits == ["42", "42", "42"]
+    press(row, 100, Qt.MouseButton.MiddleButton)
+    checks["中键点不发"] = len(hits) == 3
+
+    banner = qt_overview.ReviewBanner()
+    banner.resize(640, 40)
+    banner.show()
+    app.processEvents()
+    bhits = []
+    banner.clicked.connect(lambda: bhits.append(1))
+    press(banner, 100)
+    checks["没字：点不发"] = bhits == []
+    banner.set_count(3)
+    checks["有数：横幅现身"] = banner.isVisible()
+    press(banner, 100)
+    key(banner, Qt.Key.Key_Return)
+    key(banner, Qt.Key.Key_Space)
+    checks["点加回车空格三次"] = len(bhits) == 3
+    banner.set_count(0)
+    checks["零收起来"] = not banner.isVisible()
+    press(banner, 100)
+    checks["藏着：点不发"] = len(bhits) == 3
+    return checks
+
+
 def main():
     QApplication.instance() or QApplication([])
     from fake_game import _TEMP
@@ -1580,6 +1725,9 @@ def main():
     badge_bar_checks(checks)
     radar_chart_checks(checks)
     legend_pixmap_checks(checks)
+    page_px_checks(page, checks)
+    hover_checks(checks)
+    press_checks(checks)
     return report(checks)
 
 

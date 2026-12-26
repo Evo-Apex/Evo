@@ -570,6 +570,80 @@ def avatar_px_checks():
     return out
 
 
+def side_hover_checks():
+    """第 181 轮：hover 状态族收尾巴——侧边栏自动收起的计时三态 + 收起宽度。
+
+    base.html:509-530 那段 Qt 版（第 84 轮）：鼠标进栏 clear_auto 停表、
+    出栏 arm_auto 重新计时、超时 _auto_collapse 收成图标条。以前只测了
+    set_auto_seconds(0) 一个守卫，这轮把三态和收起宽度全收了。"""
+    import qt_app
+    import qt_theme  # noqa: PLC0415
+    from PySide6.QtCore import QEvent, QPointF  # noqa: PLC0415
+    from PySide6.QtGui import QEnterEvent  # noqa: PLC0415
+
+    bar = qt_app.SideBar()
+    bar.resize(qt_theme.SIDE_W, 700)
+    bar.show()
+    app.processEvents()
+    out = {}
+    bar.set_auto_seconds(5)
+    out["arm 起表 5000ms"] = bar._auto_timer.isActive() and bar._auto_timer.interval() == 5000
+    bar.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(0, 0)))
+    out["进栏停表"] = not bar._auto_timer.isActive()
+    bar.leaveEvent(QEvent(QEvent.Type.Leave))
+    out["出栏起表"] = bar._auto_timer.isActive()
+    bar.set_auto_seconds(0)
+    out["0 = 关：出栏也不起表"] = not bar._auto_timer.isActive()
+    #: 自动收起：宽度收成图标条、brand 藏掉
+    w0 = bar.width()
+    im0 = bar.grab().toImage()
+    bar.set_auto_seconds(5)
+    bar._auto_collapse()
+    out["自动收起收成图标条"] = bar._collapsed and bar.width() == qt_theme.SIDE_W_COLLAPSED
+    out["收起藏掉 brand"] = not bar.brand.isVisible()
+    im1 = bar.grab().toImage()
+    diff = sum(1 for y in range(im0.height()) for x in range(im0.width())
+               if im0.pixelColor(x, y) != im1.pixelColor(x, y))
+    out["收起前后像素有差"] = diff > 100
+    bar.set_collapsed(False)
+    out["展开回全宽"] = bar.width() == w0
+    bar.deleteLater()
+    return out
+
+
+
+def side_focus_checks():
+    """第 186 轮：SideBar 的 focus 入口 + select 高亮。
+
+    181 收过 enter/leave 那两个自动收起入口；focusIn/Out 也接 arm_auto
+    （读屏 Tab 进栏同样停表），select() 的 checked 高亮以前没断过。"""
+    import qt_app
+    import qt_theme  # noqa: PLC0415
+    from PySide6.QtCore import QEvent  # noqa: PLC0415
+    from PySide6.QtGui import QFocusEvent  # noqa: PLC0415
+
+    bar = qt_app.SideBar()
+    bar.resize(qt_theme.SIDE_W, 700)
+    bar.show()
+    app.processEvents()
+    out = {}
+    bar.set_auto_seconds(5)
+    bar.focusInEvent(QFocusEvent(QEvent.Type.FocusIn))
+    out["focusIn 起表 5000ms"] = bar._auto_timer.isActive() and bar._auto_timer.interval() == 5000
+    bar.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+    out["focusOut 也起表"] = bar._auto_timer.isActive()
+    keys = list(bar._buttons)
+    out["有导航按钮"] = len(keys) >= 3
+    bar.select(keys[1])
+    checked = [k for k, b in bar._buttons.items() if b.isChecked()]
+    out["select 勾那一项"] = checked == [keys[1]]
+    bar.select(keys[2])
+    checked = [k for k, b in bar._buttons.items() if b.isChecked()]
+    out["换 select 勾新的"] = checked == [keys[2]]
+    bar.select("不存在的键")
+    out["认不出的键不炸"] = True
+    return out
+
 def main():
     """单独跑和 `run_all --one` 都走这里。
 
@@ -577,7 +651,7 @@ def main():
     所以尾巴上 `sys.exit(0 if good == total else 1)`（第 114 轮踩过：全过 ✅、退出码 1）。"""
     groups = (("① Evo 占用", usage_checks), ("② 素材池", pool_checks), ("③ 头像", avatar_checks),
               ("④ 控件", widget_checks), ("⑤ 账户块和菜单", acct_checks), ("⑥ 那一列", side_blocks),
-              ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks), ("⑨ 头像圆像素", avatar_px_checks))
+              ("⑦ 侧边栏", sidebar), ("⑧ 两套都挂", double_checks), ("⑨ 头像圆像素", avatar_px_checks), ("⑩ 自动收起三态", side_hover_checks), ("⑪ focus 和 select", side_focus_checks))
     good = total = 0
     for name, func in groups:
         print(f"\n[{name}]")

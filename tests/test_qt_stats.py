@@ -897,6 +897,138 @@ def width_checks(page, out):
     return out
 
 
+def px_checks(conn, checks):
+    """第 177 轮：数据页整页 render（组合层）——六维图蓝块、KD 卡、四张表按颜色点页面。
+
+    ⚠ 两个坑：① 174 轮的——函数内 apply 主题、断言写进传进来的 checks
+    ② 177 轮的——width_checks/bg_checks 会动 page 的尺寸，复用会量到别的布局。
+    自己搭一页新的，1180×900 原寸。"""
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
+    import qt_theme  # noqa: PLC0415
+
+    qt_theme.apply(QApplication.instance())
+    fresh = qt_stats.StatsPage(conn, parent=None, defer=False)
+    fresh.resize(1180, 900)
+    fresh.show()
+    QApplication.instance().processEvents()
+    img = fresh.grab().toImage()
+    fresh.deleteLater()
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    checks["数据页整页不透明"] = (
+        sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+            if img.pixelColor(x, y).alpha() == 255)
+        > (img.width() // 8) * (img.height() // 8) * 0.95)
+    checks["窗口底 0D0F13 成片"] = count(0xFF0D0F13) > 200000
+    checks["卡面 151820 成片"] = count(0xFF151820) > 100000
+    #: 六维雷达图的蓝填充 #263F63——数据页的招牌
+    checks["雷达蓝 263F63 1万+"] = count(0xFF263F63) > 10000
+    checks["accent FF5A5A 成片"] = count(0xFFFF5A5A) > 5000
+    checks["inset 1B1F29 在"] = count(0xFF1B1F29) > 3000
+    checks["虚线 4A5160 在"] = count(0xFF4A5160) > 3000
+    checks["border 262C38 在"] = count(0xFF262C38) > 2500
+    checks["行距线 222733 在"] = count(0xFF222733) > 1000
+    checks["p3 蓝 4C9AFF 在"] = count(0xFF4C9AFF) > 200
+    #: 探针量出来的：雷达蓝 y 450..630——六维图在中带（上排 KD 卡、下排表格中间），
+    #: 不是上半也不是底
+    blue_ys = [y for y in range(0, img.height(), 3) for x in range(0, img.width(), 9)
+               if img.pixelColor(x, y).rgb() == 0xFF263F63]
+    checks["雷达蓝在中带"] = bool(blue_ys) and 400 < min(blue_ys) < 500 and max(blue_ys) > 600
+    return None
+
+
+def aria_checks(page, checks):
+    """第 188 轮：全树 aria 审计——能聚焦或自己接了 mousePress 的控件，
+    accessibleName（或 text 兜底）不能空。
+
+    ⑫ 假按钮那一族的行为面 182-187 扫完了，这轮扫 aria 面。白名单只放
+    「确实不该有名字」的（容器、纯展示 holder），每一条例外写在注释里。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    allow = {
+        "evoStatTable",     #: 数据表——读屏走 QAccessibleTable 原生表格语义
+        "evoTableScroll",   #: QScrollArea 滚动容器——滚动条读屏原生认
+        "evoKdSection",     #: 同上（小卡那块滚动区）
+    }
+    bad = []
+    for w in page.findChildren(QWidget):
+        focusable = w.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        custom = (type(w).mousePressEvent is not QWidget.mousePressEvent
+                  or "mousePressEvent" in w.__dict__)
+        if not (focusable or custom):
+            continue
+        #: ⚠ Qt 内建基础设施（QScrollBar/QHeaderView/corner button/表格自身）
+        #: 读屏原生就认——只审「类定义在 PySide6 之外」的自定义控件
+        if type(w).__module__.startswith("PySide6"):
+            continue
+        name = w.accessibleName() or (w.text() if hasattr(w, "text") else "")
+        if not name and w.objectName() in allow:
+            continue
+        if not name:
+            bad.append(w.objectName() or type(w).__name__)
+    links = [c for c in page.findChildren(QWidget) if c.objectName() == "evoMapLink"]
+    checks["每颗地图格都念得出」点一下去哪」"] = bool(links) and all(
+        c.accessibleDescription() for c in links)
+    curves = page.findChildren(qt_stats.CurvePlot)
+    checks["CurvePlot 有 aria"] = bool(curves) and all(
+        c.accessibleName() and c.accessibleDescription() for c in curves)
+    checks[f"全树没有裸交互控件（漏 {len(bad)} 个）"] = not bad
+    if bad:
+        print("   裸的：", bad[:8])
+    return checks
+
+
+def cursor_checks(page, checks):
+    """第 189 轮：光标面——可点的得是手型，悬停层的不装可点。
+
+    语义词典：地图格手型（:274）· CurvePlot 箭头（悬停层不装可点）·
+    CalibCanvas draw=Cross/pan=Arrow（:550，calibration 页）·
+    Cut 手型（qt_rec_edit :928）· chrome 那颗 QToolButton 钉死 Arrow（:135）。"""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    hand = Qt.CursorShape.PointingHandCursor
+    arrow = Qt.CursorShape.ArrowCursor
+    links = [c for c in page.findChildren(QWidget) if c.objectName() == "evoMapLink"]
+    checks["地图格手型"] = bool(links) and all(c.cursor().shape() == hand for c in links)
+    curves = page.findChildren(qt_stats.CurvePlot)
+    checks["CurvePlot 箭头（悬停层不装可点）"] = bool(curves) and all(
+        c.cursor().shape() == arrow for c in curves)
+    #: ⚠ 自定义判定走 MRO： QLabel 自己就覆盖 mousePressEvent——直接跟 QWidget
+    #: 比会把每一个 QLabel 子类（TextLabel 那些）都当自定义。沿 MRO 找到第一个
+    #: PySide6 基类，跟它那份比
+    def own_press(w):
+        if "mousePressEvent" in w.__dict__:
+            return True
+        for base in type(w).__mro__:
+            if base.__module__.startswith("PySide6"):
+                return type(w).mousePressEvent is not base.mousePressEvent
+        return False
+
+    allow = {"evoStatTable", "evoTableScroll", "evoKdSection"}  # 表格/滚动容器，箭头没问题
+    bad = []
+    for w in page.findChildren(QWidget):
+        if not own_press(w):
+            continue
+        if type(w).__module__.startswith("PySide6"):
+            continue
+        if w.cursor().shape() == hand:
+            continue
+        if w.objectName() == "evoCurvePlot":
+            continue  # 悬停层，上面单独钉了
+        if w.objectName() in allow:
+            continue
+        bad.append((w.objectName() or type(w).__name__, w.cursor().shape().name))
+    checks[f"可点的全是手型（漏 {len(bad)} 个）"] = not bad
+    if bad:
+        print("   不是手型的：", bad[:8])
+    return checks
+
+
 def main():
     checks = {}
     db = _TEMP / "qt-stats-main.db"
@@ -917,6 +1049,9 @@ def main():
     table_checks(conn, page, checks)
     curve_checks(page, checks)
     bg_checks(page, checks)
+    aria_checks(page, checks)
+    cursor_checks(page, checks)
+    px_checks(conn, checks)
     root = qt_stats.StatsRoot(conn, parent=None)
     root.resize(1180, 900)
     root.show()

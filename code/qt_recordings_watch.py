@@ -221,6 +221,10 @@ class EventLane(_Themed, QFrame):
         #: 第 137 轮：音频峰值（`recording_waveform` 那份解码后的 bytes，每桶 0..255）
         #: ——没有就 None，画的时候整层跳过（网页 `unavailable` 静默降级那个口径）
         self._wf = None
+        #: 第 182 轮：最后一次 seek 的秒数——键盘步进从它换算回像素当当前位置
+        #: （⚠ 原来 `_x()` 是 duration×0 恒 0，←/→ 全跳到 2% 位置；且 Left 写成
+        #: 加法——就算 _x 对了也往前跳。双料一起修）
+        self._last = 0.0
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("时间轴：点一下跳过去")
@@ -262,6 +266,7 @@ class EventLane(_Themed, QFrame):
         if self._duration <= 0 or self.width() <= 0:
             return 0.0
         got = max(0.0, min(1.0, x / float(self.width()))) * self._duration
+        self._last = got
         self.asked_seek.emit(got)
         return got
 
@@ -271,7 +276,8 @@ class EventLane(_Themed, QFrame):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Left:
-            self.seek(max(0, int(self.width() * 0.02)) + self._x())
+            #: ⚠ 第 182 轮：原来是 `max(0, 2%) + _x()`——加法，往前跳。减法才对
+            self.seek(max(0.0, self._x() - int(self.width() * 0.02)))
         elif event.key() == Qt.Key.Key_Right:
             self.seek(self._x() + max(1, int(self.width() * 0.02)))
         else:
@@ -279,7 +285,12 @@ class EventLane(_Themed, QFrame):
         return
 
     def _x(self):
-        return self._duration / 1.0 * 0  # 键盘那两条用相对量，见 `seek`
+        #: 当前位置（像素）：最后一次 seek 的秒数换算回去。
+        #: ⚠ 第 182 轮修：原来是 `duration / 1.0 * 0`——恒 0，←/→ 两条键盘
+        #: 步进全从 0 起跳（注释说「相对量」，实际没有位置可相对）。
+        if self._duration <= 0 or self.width() <= 0:
+            return 0.0
+        return self._last / self._duration * self.width()
 
     def paintEvent(self, event):
         from PySide6.QtGui import QColor, QPainter

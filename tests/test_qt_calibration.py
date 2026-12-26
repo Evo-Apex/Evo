@@ -222,6 +222,104 @@ def canvas_checks():
     return out
 
 
+def canvas_event_checks():
+    """第 184 轮：CalibCanvas 事件面——press/move/release 三条拖拽路 + 键盘换框 +
+    滚轮缩放 + 光标坐标。以前只测到 select/mode/scale 那些静态面，
+    `_drag` 那三条路一条都没走过（box_drawn 那条还是直接塞 `_drag` 假造的）。"""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent, QPixmap
+
+    out = {}
+    canvas = C.CalibCanvas()
+    canvas.resize(900, 500)
+    canvas.show()
+    app.processEvents()
+    canvas.set_pixmap(QPixmap(1920, 1080))
+    canvas.actual_size()                     # zoom 1.0、offset (8,8)
+    boxes = {"placement": {"pixel_roi": (1415, 138, 195, 98), "label": "名次"},
+             "kda": {"pixel_roi": (748, 404, 180, 42), "label": "击杀/助攻/击倒"}}
+    canvas.set_boxes(boxes)
+    canvas.select("placement")
+
+    def press(pos, button=Qt.MouseButton.LeftButton):
+        canvas.mousePressEvent(QMouseEvent(QMouseEvent.Type.MouseButtonPress, pos,
+                                           canvas.mapToGlobal(pos), button, button,
+                                           Qt.KeyboardModifier.NoModifier))
+
+    def move(pos):
+        canvas.mouseMoveEvent(QMouseEvent(QMouseEvent.Type.MouseMove, pos,
+                                          canvas.mapToGlobal(pos), Qt.MouseButton.NoButton,
+                                          Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+    def release(pos):
+        canvas.mouseReleaseEvent(QMouseEvent(QMouseEvent.Type.MouseButtonRelease, pos,
+                                             canvas.mapToGlobal(pos), Qt.MouseButton.LeftButton,
+                                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+
+    #: ① 中键按下 → pan 拖拽态
+    press(QPoint(100, 100), Qt.MouseButton.MiddleButton)
+    out["① 中键进 pan 态"] = canvas._drag[0] == "pan"
+    #: ⚠ QPoint 是 C++ 值类型——`off0 = canvas._offset` 拿到的是别名，`+=` 原地改
+    #: 两个一起变；拷贝构造一份才锚得住
+    off0 = QPoint(canvas._offset)
+    move(QPoint(110, 105))
+    out["① pan 拖着 offset 走"] = canvas._offset == off0 + QPoint(10, 5)
+    release(QPoint(110, 105))
+    out["① 松手清拖拽态"] = canvas._drag is None
+    #: 回原 offset
+    canvas._offset = QPoint(8, 8)
+
+    #: ② 左键按在 kda 框上 → 选中 + move 拖拽；拖 +8px 松手 → moved 信号带新框
+    moved = []
+    canvas.moved.connect(lambda *args: moved.append(args))
+    center = canvas.to_view((748, 404, 180, 42)).center()
+    press(center)
+    out["② 按在框上选中它"] = canvas.selected() == "kda" and canvas._drag[0] == "move"
+    move(center + QPoint(8, 0))
+    out["② 拖的时候 pixel_roi 跟着移"] = canvas._boxes["kda"]["pixel_roi"][0] == 756
+    release(center + QPoint(8, 0))
+    out["② 松手 moved 发新框"] = moved and moved[0][:2] == ("kda", 756)
+    out["② 松手清 move 态"] = canvas._drag is None
+
+    #: ③ 绘制模式空白处拖新框 → box_drawn
+    canvas.set_mode("draw")
+    drawn = []
+    canvas.box_drawn.connect(lambda *args: drawn.append(args))
+    press(QPoint(300, 300))
+    out["③ draw 模式空白按下进拖"] = canvas._drag[0] == "draw" and canvas._new_box is not None
+    move(QPoint(340, 330))
+    release(QPoint(340, 330))
+    out["③ box_drawn 发真拖出来的"] = drawn and drawn[0] == (292, 292, 40, 30)
+
+    #: ④ 键盘上下换框
+    canvas.set_mode("pan")
+    canvas.select("placement")
+    canvas.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down,
+                                   Qt.KeyboardModifier.NoModifier))
+    out["④ ↓ 换到下一个框"] = canvas.selected() == "kda"
+    canvas.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Up,
+                                   Qt.KeyboardModifier.NoModifier))
+    out["④ ↑ 换回来"] = canvas.selected() == "placement"
+
+    #: ⑤ 光标移动发原图坐标（⚠ 要在滚轮前——滚轮改了 zoom，to_image 期望值会变）
+    cursors = []
+    canvas.cursor_moved.connect(lambda *args: cursors.append(args))
+    move(QPoint(8 + 500, 8 + 260))
+    out["⑤ cursor_moved 发原图坐标"] = cursors and cursors[0] == (500, 260)
+    #: ⑥ 滚轮 = zoom_by（wheelEvent 只转发；QWheelEvent 构造器 8 个参，用 stub）
+    class _Wheel:
+        def angleDelta(self):
+            return QPoint(0, 120)
+
+        def accept(self):
+            pass
+
+    z0 = canvas.zoom()
+    canvas.wheelEvent(_Wheel())
+    out["⑥ 滚轮上滚放大一档"] = canvas.zoom() > z0
+    return out
+
+
 def _fake(widget, kind):
     """假事件（`QMouseEvent` 那套要 screen/dims，测里只用到 pos 和 accept）。"""
     from PySide6.QtGui import QMouseEvent
@@ -583,7 +681,7 @@ def save147_checks():
 
 groups = (("logic_checks", logic_checks), ("copy_checks", copy_checks),
           ("collect_checks", collect_checks),
-          ("canvas_checks", canvas_checks), ("page_checks", page_checks),
+          ("canvas_checks", canvas_checks), ("canvas_event_checks", canvas_event_checks), ("page_checks", page_checks),
           ("toolbar_checks", toolbar_checks), ("worker_checks", worker_checks),
           ("save147_checks", save147_checks))
 def main():

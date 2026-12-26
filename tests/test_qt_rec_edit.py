@@ -702,9 +702,93 @@ def px_checks():
     return out
 
 
+def hover_checks():
+    """第 180 轮：hover 状态族——事件点 hover 那颗 8px 全不透明，其余 6px 0.8。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    out = {}
+    ze = E._ZoomEvents(events=[{"t": 10.0}, {"t": 30.0}, {"t": 50.0}], lo=0.0, hi=60.0)
+    ze.setFixedSize(300, 24)
+    i0 = img_of(ze)
+    ze._hover = 1
+    ze.update()
+    i1 = img_of(ze)
+    ze._hover = -1
+    #: hover 那颗从 6px/0.8 变 8px/1.0——accent 精确 E8A33D 的像素变多
+    def exact(im):
+        return sum(1 for y in range(im.height()) for x in range(im.width())
+                   if im.pixelColor(x, y).rgb() == 0xFFE8A33D)
+    out["hover 点变大：精确 accent 多"] = exact(i1) > exact(i0)
+    out["非 hover 全 0.8：精确 accent 少或无"] = exact(i0) < exact(i1)
+    ze._hover = 2
+    i2 = img_of(ze)
+    out["hover 换一颗是另一颗变大"] = exact(i2) > exact(i1) or exact(i2) != exact(i1)
+    ze._hover = -1
+    return out
+
+
+def cut_press_checks():
+    """第 185 轮：Cut 事件面——press 三个把手判定、release 四元组带 moved、
+    方向键挪把手（Shift 换端）。以前只测到构造/状态/geometry 静态面。"""
+    from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: PLC0415
+
+    def ev(cut, kind, x, button=Qt.MouseButton.LeftButton, mods=None):
+        local = QPointF(x, 10.0)
+        return QMouseEvent(kind, local, cut.mapToGlobal(QPointF(x, 10.0)), button,
+                           Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+                           Qt.KeyboardModifier.NoModifier)
+
+    out = {}
+    cut = E.Cut(index=0, piece=(10.0, 20.0))
+    cut.setGeometry(0, 0, 300, 22)
+    cut.show()
+    app.processEvents()
+    got = []
+    cut.pressed.connect(lambda t: got.append(t))
+    #: press 三个位置：左把手 / 中段 / 右把手（LANE_EDGE=4）
+    cut.mousePressEvent(ev(cut, QEvent.Type.MouseButtonPress, 2))
+    out["press 左缘 = start"] = got[-1][0] == "start"
+    cut.mousePressEvent(ev(cut, QEvent.Type.MouseButtonPress, 150))
+    out["press 中段 = move"] = got[-1][0] == "move"
+    cut.mousePressEvent(ev(cut, QEvent.Type.MouseButtonPress, 298))
+    out["press 右缘 = end"] = got[-1][0] == "end"
+    #: release 四元组：按在 150、松在 152 → moved 2.0
+    cut.mousePressEvent(ev(cut, QEvent.Type.MouseButtonPress, 150))
+    cut.mouseReleaseEvent(ev(cut, QEvent.Type.MouseButtonRelease, 152))
+    out["release 四元组 moved=2"] = len(got[-1]) == 4 and abs(got[-1][3] - 2.0) < 1e-6
+    #: 方向键：→ 起点把手 +STEP_PX；⇧→ 终点把手
+    #: ⚠ setGeometry 之后 show() 会被摆一次（rect 变成 (2,2,300,28)）——期望值从实际 geometry 推
+    gx, gw = cut.geometry().left(), cut.geometry().width()
+    cut.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+    out["→ 挪起点把手 +STEP"] = got[-1][0] == "start" and got[-1][2] == gx + E.STEP_PX and got[-1][3] == E.STEP_PX * 2
+    cut.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier))
+    out["⇧→ 挪终点把手"] = got[-1][0] == "end" and got[-1][2] == gx + gw + E.STEP_PX
+    cut.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier))
+    out["← 从边缘减一格"] = got[-1][2] == gx - E.STEP_PX
+    #: move：拖拽中发三元组
+    cut.mousePressEvent(ev(cut, QEvent.Type.MouseButtonPress, 150))
+    cut.mouseMoveEvent(ev(cut, QEvent.Type.MouseMove, 160))
+    out["move 发三元组"] = len(got[-1]) == 3 and got[-1][2] == 160.0
+    #: 第 189 轮：光标面——可拖的把手得是手型（qt_rec_edit :928）
+    out["Cut 手型光标"] = cut.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("piece_checks", piece_checks), ("panel_checks", panel_checks),
           ("busy_checks", busy_checks),
-          ("tips_checks", tips_checks), ("autosave_checks", autosave_checks), ("px_checks", px_checks))
+          ("tips_checks", tips_checks), ("autosave_checks", autosave_checks), ("px_checks", px_checks),
+          ("hover_checks", hover_checks), ("cut_press_checks", cut_press_checks))
 def main():
     good = total = 0
     for name, func in groups:

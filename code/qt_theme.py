@@ -322,6 +322,12 @@ QLabel#evoSubHead { font-size: 13px; font-weight: 600; color: $muted; padding-to
 #evoLegendKey { color: $muted; font-size: 12px; }
 #evoRecentRow { background: transparent; border: 0; border-bottom: 1px solid $row_border; }
 #evoRecentTitle { font-size: $font_px px; font-weight: 500; }
+/* 网页 `.recent-row:hover .recent-title { text-decoration: underline }`（overview.html）。
+   ⚠ 第 180 轮加的行级 :hover 伪状态——真机上悬停走这条（style 引擎管，不依赖
+   enterEvent）；RecentRow._underline 的 stylesheet 切换保留做像素可测的等价物。
+   ⚠ 注释必须用 QSS 的 *​/ 语法——先用 Python 的 #: 写在模板里，QSS 解析器当垃圾
+   吃掉后面的规则，两张卡的 24px 内边距量成 1（版式两条红，二分到的）。 */
+#evoRecentRow:hover #evoRecentTitle { text-decoration: underline; }
 #evoRecentSub { color: $muted; font-size: 12px; }
 #evoRecentNum { font-size: 14px; }
 #evoEmpty { color: $muted; font-size: $font_px px; }

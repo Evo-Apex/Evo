@@ -584,6 +584,8 @@ class Cut(QWidget):
         self._down = None
         self._edge = "start"  # 键盘那一档：方向键挪哪一头（Shift 换到终点）
         self.setFixedHeight(28)
+        #: ⚠ 第 189 轮：光标面——能拖的把手得是手型（同 _ZoomEvents :928 那族）
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         # ⑫ 假按钮那一族：一段两个把手都是拖的，键盘一点办法没有
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(f"第 {self._index + 1} 段 · 左右方向键挪把手")

@@ -307,8 +307,46 @@ def px_checks():
     return out
 
 
+def hover_checks():
+    """第 180 轮：hover 状态族——水池波线跟着指针鼓一个 gaussian 包。"""
+    from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QPainter, QPixmap  # noqa: PLC0415
+    from PySide6.QtWidgets import QWidget  # noqa: PLC0415
+
+    def img_of(widget):
+        pm = QPixmap(widget.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(pm)
+        widget.render(pp, QPoint(0, 0), widget.rect(), QWidget.RenderFlag(0))
+        pp.end()
+        return pm.toImage()
+
+    out = {}
+    wc = F.WaterCanvas(level=0.5, width=180, height=34)
+    wc.setFixedSize(180, 34)
+    i0 = img_of(wc)
+    wc._hover_x = 90.0
+    wc._hover_amp = 1.0
+    wc.update()
+    i1 = img_of(wc)
+    diff = sum(1 for y in range(i0.height()) for x in range(i0.width())
+               if i0.pixelColor(x, y) != i1.pixelColor(x, y))
+    #: 探针量过：amp 1.0 时波线在 hover_x 附近鼓起，321 颗像素不同
+    out["hover 波线鼓包 200+"] = diff > 200
+    wc._hover_amp = 0.0
+    wc._hover_x = 20.0
+    i2 = img_of(wc)
+    diff2 = sum(1 for y in range(i0.height()) for x in range(i0.width())
+                if i0.pixelColor(x, y) != i2.pixelColor(x, y))
+    #: amp 0 时波线回原位——和 amp 0 的基线图完全相同（探针实测 d=0），
+    #: 和鼓包那张差回来（321）
+    out["amp 归零鼓包消失"] = diff2 == 0
+    return out
+
+
 groups = (("money_checks", money_checks), ("state_checks", state_checks),
-          ("card_checks", card_checks), ("dialog_checks", dialog_checks), ("px_checks", px_checks))
+          ("card_checks", card_checks), ("dialog_checks", dialog_checks), ("px_checks", px_checks),
+          ("hover_checks", hover_checks))
 def main():
     good = total = 0
     for name, func in groups:

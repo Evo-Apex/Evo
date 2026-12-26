@@ -23,7 +23,7 @@ os.environ.setdefault("EVO_DATA_DIR", os.path.join(os.environ.get("TEMP", "."), 
 
 from fake_game import _TEMP, report  # noqa: E402  必须在项目代码之前
 
-from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtCore import QPoint, QRect  # noqa: E402
 from PySide6.QtGui import QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFrame, QLabel  # noqa: E402
 
@@ -556,6 +556,58 @@ def shot_checks(conn, checks):
     return page
 
 
+def banner_checks(conn, checks):
+    """第 183 轮：WarnBanner 交互面——点击 / 键盘 / 空字守卫 / 箭头显隐 / 页级接线。
+
+    以前 `review_checks` 只查 `warn.isVisible()`，clicked 那条路零触发。"""
+    from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: PLC0415
+
+    banner = qt_packs.WarnBanner()
+    banner.resize(600, 40)
+    banner.show()
+    app.processEvents()
+    hits = []
+    banner.clicked.connect(lambda: hits.append(1))
+
+    def key(k):
+        banner.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))
+
+    def press(button):
+        local = QPoint(20, 20)
+        app.sendEvent(banner, QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(local),
+                                          banner.mapToGlobal(local), button, button,
+                                          Qt.KeyboardModifier.NoModifier))
+
+    banner.set_text("3 次开箱待核对")
+    checks["text() 读得到"] = banner.text() == "3 次开箱待核对"
+    checks["aria 就是那句"] = banner.accessibleName() == "3 次开箱待核对"
+    key(Qt.Key.Key_Return)
+    key(Qt.Key.Key_Space)
+    checks["回车空格各发一次"] = len(hits) == 2
+    banner.set_text("")
+    key(Qt.Key.Key_Return)
+    checks["没字：回车不发（看 _text 不看 isVisible）"] = len(hits) == 2
+    checks["没字：箭头藏了"] = not banner.right.isVisibleTo(banner)
+    banner.set_text("3 次开箱待核对")
+    checks["有字：箭头回来"] = banner.right.isVisibleTo(banner)
+    press(Qt.MouseButton.LeftButton)
+    checks["左键点发"] = len(hits) == 3
+    press(Qt.MouseButton.RightButton)
+    press(Qt.MouseButton.MiddleButton)
+    checks["右中键点不发"] = len(hits) == 3
+    #: 页级接线：warn.clicked → open_review
+    page = qt_packs.PacksPage(conn)
+    page.resize(1280, 900)
+    page.show()
+    app.processEvents()
+    page.warn.clicked.emit()
+    app.processEvents()
+    checks["页级接线：clicked → open_review"] = getattr(page, "_review", None) is not None
+    page.close()
+    return checks
+
+
 def px_checks(checks):
     """第 170 轮：SparkCard 卡片自带进度条的像素验证。"""
     from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
@@ -598,6 +650,7 @@ def main():
     custom_type_checks(page, checks)
     unowned_checks(page, checks)
     shot_checks(conn, checks)
+    banner_checks(conn, checks)
     px_checks(checks)
     report(checks)
     return True

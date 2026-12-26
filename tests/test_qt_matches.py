@@ -1136,6 +1136,43 @@ def narrow_checks(page, out):
     page.deleteLater()
 
 
+def px_checks(page, checks):
+    """第 175 轮：对局页整页 render（组合层）——27 行表的行距线、段位紫、金调全在。
+
+    ⚠ 174 轮那两个坑都在：grab() 自带 DrawChildren 连子控件画；主题得自己 apply；
+    断言直接写进传进来的 checks（调用点不接返回值）。"""
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
+    import qt_theme  # noqa: PLC0415
+
+    qt_theme.apply(QApplication.instance())
+    img = page.grab().toImage()
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    checks["对局页整页不透明"] = (
+        sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+            if img.pixelColor(x, y).alpha() == 255)
+        > (img.width() // 8) * (img.height() // 8) * 0.95)
+    #: 行距线 row_border #222733——27 行表一列一列数出来
+    checks["行距线 222733 8700+"] = count(0xFF222733) > 5000
+    checks["正文 ECEEF2 在"] = count(0xFFECEEF2) > 4000
+    checks["浅字 E6E9EE 在"] = count(0xFFE6E9EE) > 2000
+    checks["border 262C38 在"] = count(0xFF262C38) > 2000
+    checks["p3 蓝 4C9AFF 在"] = count(0xFF4C9AFF) > 2000
+    #: 段位徽章紫 p2_bg #B07CFF——seed 的 27 局每 5 局升一段，紫段那几行
+    checks["段位紫 B07CFF 1000+"] = count(0xFFB07CFF) > 1000
+    #: 金调两块：深金 5A4A1E（徽章底）+ 更深的 1E1A10（大面积调子）
+    checks["深金 5A4A1E 在"] = count(0xFF5A4A1E) > 1500
+    checks["金调 1E1A10 成片"] = count(0xFF1E1A10) > 30000
+    #: 紫徽章必须落在表格左列（段位那格 x < 260），不能飘到右边数字区
+    purple_x = [x for y in range(0, img.height(), 3) for x in range(0, img.width(), 3)
+                if img.pixelColor(x, y).rgb() == 0xFFB07CFF]
+    checks["紫徽章在左列"] = bool(purple_x) and max(purple_x) < 400
+    return None
+
+
 def main():
     app = QApplication(["test_qt_matches"])
     checks = {}
@@ -1180,6 +1217,7 @@ def main():
     unfav_checks(page, checks)
     export_checks(page, checks)
     window_checks(checks)
+    px_checks(page, checks)
 
     ok = report(checks)
     app.processEvents()

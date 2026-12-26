@@ -695,9 +695,52 @@ def io_checks():
     return out
 
 
+def seek_checks():
+    """第 182 轮：时间轴 seek——点击跳、键盘 ±2% 步进、越界夹取、_x 换算。
+
+    ⚠ 修了两个真 bug（代码侧）：`_x()` 原来是 `duration/1.0*0` 恒 0——键盘
+    步进没有当前位置可相对，←/→ 全跳到 2% 位置；Left 还写成加法
+    `max(0,2%) + _x()`——就算 _x 对了也往前跳。"""
+    from PySide6.QtCore import QEvent, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QKeyEvent  # noqa: PLC0415
+
+    def key(w, k):
+        w.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))
+
+    out = {}
+    got = []
+    lane = W.EventLane(None, 100.0, [], [])
+    lane.resize(400, 20)
+    lane.show()
+    app.processEvents()
+    lane.asked_seek.connect(got.append)
+    #: 中点 200px / 400 = 50%
+    r = lane.seek(200)
+    out["seek 中点 = 50s"] = abs(r - 50.0) < 1e-6
+    out["信号带同一值"] = got and got[-1] == r
+    out["负值夹 0"] = lane.seek(-50) == 0.0
+    out["超长夹满"] = lane.seek(800) == 100.0
+    #: _x 往返：seek(100px) → 25s → _x() 应回 100px
+    lane.seek(100)
+    out["_x 往返 = 像素"] = abs(lane._x() - 100.0) < 1e-6
+    #: → 步进：100px + 8px(2%×400) = 108px → 27s
+    key(lane, Qt.Key.Key_Right)
+    out["→ 步进 +2% = 27s"] = abs(lane._last - 27.0) < 1e-6
+    #: ← 步进：108 − 8 = 100px → 25s（原来加法会到 33s、_x 恒 0 会到 2s）
+    key(lane, Qt.Key.Key_Left)
+    out["← 步进 −2% = 25s"] = abs(lane._last - 25.0) < 1e-6
+    lane.seek(0)
+    key(lane, Qt.Key.Key_Left)
+    out["← 在开头夹 0"] = lane._last == 0.0
+    lane0 = W.EventLane(None, 0.0, [], [])
+    lane0.resize(400, 20)
+    out["duration 0：seek 回 0"] = lane0.seek(200) == 0.0
+    return out
+
+
 groups = (("text_checks", text_checks), ("page_checks", page_checks), ("copy_checks", copy_checks),
           ("tag_checks", tag_checks), ("merge_checks", merge_checks), ("waveform_checks", waveform_checks),
-          ("io_checks", io_checks))
+          ("io_checks", io_checks), ("seek_checks", seek_checks))
 def main():
     good = total = 0
     for name, func in groups:

@@ -1161,6 +1161,45 @@ def row_key(row):
     return (row.key, row.label.text(), row.desc.text(), row.kind)
 
 
+def page_px_checks():
+    """第 176 轮：设置页整页 render（组合层）——三列骨架 + 收支卡水池 + 开关全在一图里。"""
+    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
+    import qt_theme  # noqa: PLC0415
+
+    qt_theme.apply(QApplication.instance())
+    d = S.collect(shown={"video": True})
+    page = S.SettingsPage(data=d, defer=True)
+    page.resize(1300, 900)
+    page.show()
+    QApplication.instance().processEvents()
+    #: ⚠ 组合层就用 grab()——174/175 两轮验过的等价物（自带 DrawChildren）
+    img = page.grab().toImage()
+    page.deleteLater()
+
+    def count(rgb):
+        return sum(1 for y in range(img.height()) for x in range(img.width())
+                   if img.pixelColor(x, y).rgb() == rgb)
+
+    out = {}
+    #: ⚠ 组合层这次用 render(DrawChildren)——174 轮 grab() 的等价物，两条路都通
+    out["整页不透明"] = (sum(1 for y in range(0, img.height(), 8) for x in range(0, img.width(), 8)
+                             if img.pixelColor(x, y).alpha() == 255)
+                         > (img.width() // 8) * (img.height() // 8) * 0.95)
+    out["窗口底 0D0F13 占半页"] = count(0xFF0D0F13) > 500000
+    out["卡面 151820 成片"] = count(0xFF151820) > 150000
+    out["border 262C38 在"] = count(0xFF262C38) > 4000
+    out["muted 9AA3B2 副字在"] = count(0xFF9AA3B2) > 1500
+    out["text ECEEF2 在"] = count(0xFFECEEF2) > 500
+    out["accent FF5A5A 在（导航药丸+开关）"] = count(0xFFFF5A5A) > 400
+    out["虚线/滚动条 4A5160 在"] = count(0xFF4A5160) > 2000
+    #: ⚠ 探针量出来的：accent 全在右列 x 897..936——那是收支卡水池的波线
+    #: （alpha 160 精确回读 FF5A5A，170 轮 finance 验过的那条），不是导航药丸
+    accent_x = [x for y in range(0, img.height(), 3) for x in range(0, img.width(), 3)
+                if img.pixelColor(x, y).rgb() == 0xFFFF5A5A]
+    out["accent 在右列水池区"] = bool(accent_x) and min(accent_x) > 800 and max(accent_x) < 1000
+    return out
+
+
 def px_checks():
     """第 169 轮：设置页三件自绘的像素验证（开关、鸣谢头像、排行行 hover 框）。"""
     from PySide6.QtCore import QPoint, Qt  # noqa: PLC0415
@@ -1216,10 +1255,104 @@ def px_checks():
     return out
 
 
+def switch_key_checks():
+    """第 186 轮：SwitchBox 的键鼠入口 + focus 空转。
+
+    widget_checks 收过状态面和 toggled 信号、px_checks 收过旋钮左右像素——
+    但 keyPress（空格/回车/三键）和 mousePress 两个入口一次没按过。"""
+    from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: PLC0415
+    from PySide6.QtGui import QFocusEvent, QKeyEvent, QMouseEvent  # noqa: PLC0415
+
+    out = {}
+    sw = S.SwitchBox()
+    sw.resize(44, 24)
+    sw.show()
+    app.processEvents()
+    got = []
+    sw.toggled.connect(got.append)
+
+    def key(k):
+        sw.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))
+
+    key(Qt.Key.Key_Space)
+    key(Qt.Key.Key_Return)
+    key(Qt.Key.Key_Enter)
+    out["三键各翻一次"] = got == [True, False, True]
+    n = len(got)
+    key(Qt.Key.Key_A)
+    out["别的键不翻"] = len(got) == n
+    local = QPointF(20, 12)
+    sw.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, local, sw.mapToGlobal(local),
+                                   Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                                   Qt.KeyboardModifier.NoModifier))
+    out["鼠标点翻"] = sw.on() is False and len(got) == n + 1
+    st = sw.on()
+    sw.focusInEvent(QFocusEvent(QEvent.Type.FocusIn))
+    sw.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+    out["focus 只 repaint 不翻"] = sw.on() == st and len(got) == n + 1
+    return out
+
+
+def nav_pill_checks():
+    """第 187 轮：导航按钮的 679 档药丸样式（`style_motion.css:84-86`）。
+
+    narrow_checks 钉的是 528 档行堆叠；≤679 那一档九颗按钮变药丸
+    （圆角 999 / 居中 / min-height 32 / active 底色）以前一次没断过。"""
+    from PySide6.QtGui import QColor  # noqa: PLC0415
+
+    out = {}
+    page = S.SettingsPage(defer=False)
+    page.resize(1052, 900)
+    page.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    card = QColor(page.colors()["card"]).name().lower()
+
+    def styles():
+        return {k: b.styleSheet() for k, b in page.nav_items.items()}
+
+    wide = styles()
+    any_ss = next(iter(wide.values()))
+    out["宽档圆角 6"] = "border-radius: 6px" in any_ss
+    out["宽档左对齐"] = "text-align: left" in any_ss
+    out["宽档没 min-height"] = "min-height" not in any_ss
+    page.resize(600, 900)
+    page.apply_theme()
+    for _ in range(4):
+        QApplication.processEvents()
+    out["窄档认出来了"] = page._nav_pill() is True
+    pill = styles()
+    any_ss = next(iter(pill.values()))
+    out["窄档药丸 999"] = "border-radius: 999px" in any_ss
+    out["窄档居中"] = "text-align: center" in any_ss
+    out["窄档 min-height 32"] = "min-height: 32px" in any_ss
+    active = page.active
+    on_ss = pill[active]
+    off_ss = pill[next(k for k in pill if k != active)]
+    out["active 底色 card"] = card in on_ss.lower()
+    out["别的透明"] = "background: transparent" in off_ss
+    out["checked 跟 active 同步"] = page.nav_items[active].isChecked()
+    page.select(next(k for k in pill if k != active))
+    for _ in range(4):
+        QApplication.processEvents()
+    pill2 = styles()
+    new_active = page.active
+    out["select 以后新 active 有底"] = card in pill2[new_active].lower()
+    out["select 以后 checked 换过来"] = page.nav_items[new_active].isChecked()
+    out["select 以后还是药丸"] = "border-radius: 999px" in next(iter(pill2.values()))
+    page.resize(1052, 900)
+    page.apply_theme()
+    for _ in range(4):
+        QApplication.processEvents()
+    out["回宽档又方了"] = "border-radius: 6px" in next(iter(styles().values()))
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
           ("widget_checks", widget_checks), ("page_checks", page_checks),
           ("about_checks", about_checks), ("about_card_checks", about_card_checks), ("side_checks", side_checks),
-          ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks), ("px_checks", px_checks))
+          ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks), ("px_checks", px_checks),
+          ("page_px_checks", page_px_checks), ("switch_key_checks", switch_key_checks), ("nav_pill_checks", nav_pill_checks))
 def main():
     good = total = 0
     for name, func in groups:
