@@ -8,6 +8,7 @@
 import ctypes
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -58,6 +59,7 @@ BIF_EDITBOX = 0x0010
 BIF_NEWDIALOGSTYLE = 0x0040
 BFFM_INITIALIZED = 1
 BFFM_SETSELECTIONW = 0x0467
+OFN_OVERWRITEPROMPT = 0x00000002
 OFN_HIDEREADONLY = 0x00000004
 OFN_NOCHANGEDIR = 0x00000008
 OFN_PATHMUSTEXIST = 0x00000800
@@ -590,5 +592,97 @@ def pick_file(start="", title="选择视频文件", filters=(("MP4 视频 (*.mp4
         thread.start()
         thread.join()
         return result[0]
+    finally:
+        _PICK_LOCK.release()
+
+
+def _default_ext(filters):
+    """从过滤器第一项提取默认扩展名 不含点号 非简单通配格式返回 None"""
+    if not filters:
+        return None
+    first = filters[0]
+    if not isinstance(first, (tuple, list)) or len(first) < 2:
+        return None
+    pattern = str(first[1] or "").strip().replace("\x00", "")
+    if not pattern.startswith("*.") or ";" in pattern or " " in pattern:
+        return None
+    ext = pattern[2:].strip().lower()
+    if not ext or any(ch in ext for ch in "*?/\\:"):
+        return None
+    return ext
+
+
+def _ensure_default_ext(path_str, filters):
+    """用户未输入扩展名时按过滤器首项补全默认后缀"""
+    if not path_str:
+        return path_str
+    ext = _default_ext(filters)
+    if ext and not path_str.lower().endswith(f".{ext}"):
+        return f"{path_str}.{ext}"
+    return path_str
+
+
+def _save_file_dialog(start, default_name, title, filters):
+    comdlg32 = ctypes.WinDLL("comdlg32")
+    comdlg32.GetSaveFileNameW.argtypes = [ctypes.POINTER(_OpenFileNameW)]
+    comdlg32.GetSaveFileNameW.restype = wintypes.BOOL
+
+    filter_text = _build_filter_str(filters)
+    # 此处有意为之 保持缓冲区引用存活并按 LPCWSTR 传入避免内嵌 NUL 被截断
+    filter_buf = ctypes.create_unicode_buffer(filter_text, len(filter_text)) if filter_text else None
+    clean_name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(default_name or "")).strip(" .")[:200]
+    out = ctypes.create_unicode_buffer(clean_name, 32768)
+    init_dir = str(start) if start and os.path.isdir(start) else None
+    ofn = _OpenFileNameW(
+        lStructSize=ctypes.sizeof(_OpenFileNameW),
+        lpstrFilter=ctypes.cast(filter_buf, wintypes.LPCWSTR) if filter_buf is not None else None,
+        nFilterIndex=1 if filter_buf is not None else 0,
+        lpstrFile=ctypes.cast(out, wintypes.LPWSTR),
+        nMaxFile=len(out),
+        lpstrInitialDir=init_dir,
+        lpstrTitle=str(title) if title else None,
+        lpstrDefExt=_default_ext(filters),
+        Flags=OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY,
+    )
+    if not comdlg32.GetSaveFileNameW(ctypes.byref(ofn)):
+        return None
+    return out.value or None
+
+
+def _save_file_sta(start, default_name, title, filters):
+    u32 = ctypes.WinDLL("user32")
+    u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+    u32.AllowSetForegroundWindow(os.getpid())
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    hr = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+    inited = hr >= 0
+    try:
+        return _save_file_dialog(start, default_name, title, filters)
+    finally:
+        if inited:
+            ole32.CoUninitialize()
+
+
+def save_file(start="", default_name="", title="保存复盘包", filters=(("Evo 复盘包 (*.zip)", "*.zip"),)):
+    """在独立 STA 线程里弹出 Windows 原生保存文件对话框 取消或已有对话框打开时返回 None"""
+    if not _PICK_LOCK.acquire(blocking=False):
+        return None
+    result = [None]
+
+    def worker():
+        try:
+            result[0] = _save_file_sta(start, default_name, title, filters)
+        except Exception as exc:  # noqa: BLE001 对话框调用异常记日志并降级为空取消不炸面板
+            logging.getLogger("evo").warning("弹出原生保存文件对话框失败：%s", exc)
+            result[0] = None
+
+    try:
+        thread = threading.Thread(target=worker, name="file-saver", daemon=True)
+        thread.start()
+        thread.join()
+        return _ensure_default_ext(result[0], filters) if result[0] else None
     finally:
         _PICK_LOCK.release()

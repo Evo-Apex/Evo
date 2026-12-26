@@ -102,57 +102,65 @@ def register(
     display_name=None,
     is_pack=False,
 ) -> dict:
-    raw = str(path or "").strip()
-    if not paths.local_drive_absolute(raw):
-        raise ExternalVideoError("只支持选择本机磁盘上的视频文件。")
-    p = Path(raw)
-    if p.is_symlink():
-        raise ExternalVideoError("不支持符号链接视频文件。")
-    exts = tuple(str(e).lower() for e in allowed_exts)
-    if p.suffix.lower() not in exts:
-        raise ExternalVideoError("不支持所选文件类型。")
+    registered = False
     try:
-        resolved = p.resolve(strict=True)
-    except OSError:
-        raise ExternalVideoError("找不到所选视频文件。") from None
-    if not paths.local_drive_absolute(resolved) or resolved.is_symlink() or resolved.suffix.lower() not in exts:
-        raise ExternalVideoError("所选文件无效或已变化，请重新选择。")
-    try:
-        stamp = file_stamp(resolved)
-    except OSError:
-        raise ExternalVideoError("找不到所选视频文件。") from None
-    duration = recorder.mp4_duration(resolved)
-    if duration is None or not isfinite(duration):
-        raise ExternalVideoError("无法读取所选 MP4 的完整时长，请检查文件是否损坏。")
-    if duration < MIN_DURATION:
-        raise ExternalCoverageError("所选视频不足 30 秒，无法用于双视角复盘。")
-    if meta is None:
-        meta, sidecar_stamp = _read_optional_sidecar(resolved)
-    valid_meta = has_valid_started(meta)
-    stored_meta = meta if (valid_meta or is_pack) else None
-    stored_sidecar = sidecar_stamp if valid_meta else None
-    name = str(display_name or resolved.name)
-    ext_id = secrets.token_urlsafe(16)
-    entry = ExternalEntry(
-        ext_id=ext_id,
-        path=resolved,
-        stamp=stamp,
-        sidecar_stamp=stored_sidecar,
-        duration=float(duration),
-        meta=stored_meta,
-        has_meta=valid_meta,
-        display_name=name,
-        is_pack=bool(is_pack),
-        scope=scope,
-        cleanup=cleanup,
-    )
-    evicted = []
-    with _LOCK:
-        _ENTRIES[ext_id] = entry
-        while len(_ENTRIES) > MAX_ENTRIES:
-            _, old = _ENTRIES.popitem(last=False)
-            if old.cleanup is not None:
-                evicted.append(old.cleanup)
+        raw = str(path or "").strip()
+        if not paths.local_drive_absolute(raw):
+            raise ExternalVideoError("只支持选择本机磁盘上的视频文件。")
+        p = Path(raw)
+        if p.is_symlink():
+            raise ExternalVideoError("不支持符号链接视频文件。")
+        exts = tuple(str(e).lower() for e in allowed_exts)
+        if p.suffix.lower() not in exts:
+            raise ExternalVideoError("不支持所选文件类型。")
+        try:
+            resolved = p.resolve(strict=True)
+        except OSError:
+            raise ExternalVideoError("找不到所选视频文件。") from None
+        if not paths.local_drive_absolute(resolved) or resolved.is_symlink() or resolved.suffix.lower() not in exts:
+            raise ExternalVideoError("所选文件无效或已变化，请重新选择。")
+        try:
+            stamp = file_stamp(resolved)
+        except OSError:
+            raise ExternalVideoError("找不到所选视频文件。") from None
+        duration = recorder.mp4_duration(resolved)
+        if duration is None or not isfinite(duration):
+            raise ExternalVideoError("无法读取所选 MP4 的完整时长，请检查文件是否损坏。")
+        if duration < MIN_DURATION:
+            raise ExternalCoverageError("所选视频不足 30 秒，无法用于双视角复盘。")
+        if meta is None:
+            meta, sidecar_stamp = _read_optional_sidecar(resolved)
+        valid_meta = has_valid_started(meta)
+        stored_meta = meta if (valid_meta or is_pack) else None
+        stored_sidecar = sidecar_stamp if valid_meta else None
+        name = str(display_name or resolved.name)
+        ext_id = secrets.token_urlsafe(16)
+        entry = ExternalEntry(
+            ext_id=ext_id,
+            path=resolved,
+            stamp=stamp,
+            sidecar_stamp=stored_sidecar,
+            duration=float(duration),
+            meta=stored_meta,
+            has_meta=valid_meta,
+            display_name=name,
+            is_pack=bool(is_pack),
+            scope=scope,
+            cleanup=cleanup,
+        )
+        evicted = []
+        with _LOCK:
+            _ENTRIES[ext_id] = entry
+            registered = True
+            while len(_ENTRIES) > MAX_ENTRIES:
+                _, old = _ENTRIES.popitem(last=False)
+                if old.cleanup is not None:
+                    evicted.append(old.cleanup)
+    except BaseException:
+        # 此处有意为之 登记失败且未入表时回收临时资源 避免解压目录泄漏
+        if not registered and cleanup is not None:
+            _run_cleanups([cleanup])
+        raise
     # 此处有意为之 锁外执行清理回调 避免持锁阻塞
     if evicted:
         _run_cleanups(evicted)
