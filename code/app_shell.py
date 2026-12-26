@@ -58,6 +58,11 @@ BIF_EDITBOX = 0x0010
 BIF_NEWDIALOGSTYLE = 0x0040
 BFFM_INITIALIZED = 1
 BFFM_SETSELECTIONW = 0x0467
+OFN_HIDEREADONLY = 0x00000004
+OFN_NOCHANGEDIR = 0x00000008
+OFN_PATHMUSTEXIST = 0x00000800
+OFN_FILEMUSTEXIST = 0x00001000
+OFN_EXPLORER = 0x00080000
 
 _PICK_LOCK = threading.Lock()
 
@@ -479,6 +484,109 @@ def pick_folder(start="", title="选择文件夹"):
 
     try:
         thread = threading.Thread(target=worker, name="folder-picker", daemon=True)
+        thread.start()
+        thread.join()
+        return result[0]
+    finally:
+        _PICK_LOCK.release()
+
+
+class _OpenFileNameW(ctypes.Structure):
+    _fields_ = [
+        ("lStructSize", wintypes.DWORD),
+        ("hwndOwner", wintypes.HWND),
+        ("hInstance", wintypes.HINSTANCE),
+        ("lpstrFilter", wintypes.LPCWSTR),
+        ("lpstrCustomFilter", wintypes.LPWSTR),
+        ("nMaxCustFilter", wintypes.DWORD),
+        ("nFilterIndex", wintypes.DWORD),
+        ("lpstrFile", wintypes.LPWSTR),
+        ("nMaxFile", wintypes.DWORD),
+        ("lpstrFileTitle", wintypes.LPWSTR),
+        ("nMaxFileTitle", wintypes.DWORD),
+        ("lpstrInitialDir", wintypes.LPCWSTR),
+        ("lpstrTitle", wintypes.LPCWSTR),
+        ("Flags", wintypes.DWORD),
+        ("nFileOffset", wintypes.WORD),
+        ("nFileExtension", wintypes.WORD),
+        ("lpstrDefExt", wintypes.LPCWSTR),
+        ("lCustData", wintypes.LPARAM),
+        ("lpfnHook", ctypes.c_void_p),
+        ("lpTemplateName", wintypes.LPCWSTR),
+        ("pvReserved", ctypes.c_void_p),
+        ("dwReserved", wintypes.DWORD),
+        ("FlagsEx", wintypes.DWORD),
+    ]
+
+
+def _build_filter_str(filters):
+    """构造 Win32 GetOpenFileNameW 所需的双 NUL 结尾过滤串"""
+    parts = []
+    for label, pattern in (filters or ()):
+        clean_label = str(label).replace("\x00", "")
+        clean_pattern = str(pattern).replace("\x00", "")
+        if clean_label and clean_pattern:
+            parts.append(f"{clean_label}\0{clean_pattern}\0")
+    return "".join(parts) + "\0" if parts else ""
+
+
+def _pick_file_dialog(start, title, filters):
+    comdlg32 = ctypes.WinDLL("comdlg32")
+    comdlg32.GetOpenFileNameW.argtypes = [ctypes.POINTER(_OpenFileNameW)]
+    comdlg32.GetOpenFileNameW.restype = wintypes.BOOL
+
+    filter_text = _build_filter_str(filters)
+    # 此处有意为之 保持缓冲区引用存活并按 LPCWSTR 传入避免内嵌 NUL 被截断
+    filter_buf = ctypes.create_unicode_buffer(filter_text, len(filter_text)) if filter_text else None
+    out = ctypes.create_unicode_buffer(32768)
+    init_dir = str(start) if start and os.path.isdir(start) else None
+    ofn = _OpenFileNameW(
+        lStructSize=ctypes.sizeof(_OpenFileNameW),
+        lpstrFilter=ctypes.cast(filter_buf, wintypes.LPCWSTR) if filter_buf is not None else None,
+        nFilterIndex=1 if filter_buf is not None else 0,
+        lpstrFile=ctypes.cast(out, wintypes.LPWSTR),
+        nMaxFile=len(out),
+        lpstrInitialDir=init_dir,
+        lpstrTitle=str(title) if title else None,
+        Flags=OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_HIDEREADONLY,
+    )
+    if not comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+        return None
+    return out.value or None
+
+
+def _pick_file_sta(start, title, filters):
+    u32 = ctypes.WinDLL("user32")
+    u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+    u32.AllowSetForegroundWindow(os.getpid())
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    hr = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+    inited = hr >= 0
+    try:
+        return _pick_file_dialog(start, title, filters)
+    finally:
+        if inited:
+            ole32.CoUninitialize()
+
+
+def pick_file(start="", title="选择视频文件", filters=(("MP4 视频 (*.mp4)", "*.mp4"),)):
+    """在独立 STA 线程里弹出 Windows 原生选文件对话框 取消或已有对话框打开时返回 None"""
+    if not _PICK_LOCK.acquire(blocking=False):
+        return None
+    result = [None]
+
+    def worker():
+        try:
+            result[0] = _pick_file_sta(start, title, filters)
+        except Exception as exc:  # noqa: BLE001 对话框调用异常记日志并降级为空取消不炸面板
+            logging.getLogger("evo").warning("弹出原生选文件对话框失败：%s", exc)
+            result[0] = None
+
+    try:
+        thread = threading.Thread(target=worker, name="file-picker", daemon=True)
         thread.start()
         thread.join()
         return result[0]
