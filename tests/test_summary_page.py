@@ -9,18 +9,38 @@
 运行：python tests/test_summary_page.py
 """
 
-from fake_game import MissingShots, load, report, run_collect, shot  # 要在项目代码之前导入（设置临时数据文件夹）
-
+import ctypes
 import itertools
 import re
+import sys
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import mock
 
-import live_collect
-import ocr
-import screenshots
-from paths import data_absolute
-from summary_page import read_summary
+if sys.platform == "win32":
+    from fake_game import MissingShots, load, report, run_collect, shot  # 要在项目代码之前导入（设置临时数据文件夹）
+
+    import live_collect
+    import screenshots
+    from paths import data_absolute
+else:
+    from _bootstrap import CODE, ensure_path
+
+    ensure_path(CODE)
+    # 非 Windows 环境仅在导入前补齐系统依赖桩 避免脱离 Windows 无法复核离线解析契约
+    if not hasattr(ctypes, "WinDLL"):
+        ctypes.WinDLL = mock.MagicMock(return_value=mock.MagicMock())
+    sys.modules.setdefault("winreg", mock.MagicMock())
+    MissingShots = None
+
+    def report(checks):
+        for name, ok in checks.items():
+            print(f"  {'✅' if ok else '❌'} {name}")
+        return all(checks.values())
+
+
+import ocr  # noqa: E402
+from summary_page import _read_piece, field_value, parse, read_summary  # noqa: E402
 
 NIGHT = "live/20261016_211452/"
 RUNS = itertools.count(1)
@@ -126,8 +146,110 @@ def memo_checks(images):
     }
 
 
+def _fake_ocr(lines):
+    txts = [t for t, _ in lines]
+    scores = [s for _, s in lines]
+    return lambda _piece: SimpleNamespace(txts=txts, scores=scores)
+
+
+def numeric_token_checks():
+    """离线契约测试：仅对独立数值词元做字母转数字替换，拒绝英文标签伪数字。"""
+    cfg = ocr.load_config("summary.json")
+    fields = cfg["fields"]
+
+    english_labels = [
+        ("squad_kills", "SQUAD KILLS"),
+        ("squad_kills", "Squad Kills"),
+        ("revives", "REVIVES"),
+        ("damage", "Damage Done"),
+    ]
+    labels_rejected = all(field_value(name, text, fields[name], cfg) is None for name, text in english_labels)
+
+    placement_extracted = (
+        field_value("placement", "POSITION #12", fields["placement"], cfg) == 12
+        and field_value("placement", "POSITION #O6", fields["placement"], cfg) == 6
+    )
+
+    # 高置信度英文标签与低置信度真实数字共存时 _read_piece 必须跳过标签并选出真实数字
+    squad_res = _read_piece(
+        _fake_ocr([("SQUAD KILLS", 0.99), ("3", 0.92)]),
+        None,
+        "squad_kills",
+        fields["squad_kills"],
+        cfg,
+    )
+    damage_res = _read_piece(
+        _fake_ocr([("Damage Done", 0.99), ("1,234", 0.93)]),
+        None,
+        "damage",
+        fields["damage"],
+        cfg,
+    )
+    revives_res = _read_piece(
+        _fake_ocr([("REVIVES", 0.99), ("2", 0.91)]),
+        None,
+        "revives",
+        fields["revives"],
+        cfg,
+    )
+    real_value_wins = (
+        (squad_res["status"], squad_res["value"]) == ("ok", 3)
+        and (damage_res["status"], damage_res["value"]) == ("ok", 1234)
+        and (revives_res["status"], revives_res["value"]) == ("ok", 2)
+    )
+
+    valid_ocr_preserved = (
+        field_value("revives", "O", fields["revives"], cfg) == 0
+        and field_value("revives", "I", fields["revives"], cfg) == 1
+        and field_value("damage", "1O24", fields["damage"], cfg) == 1024
+        and field_value("damage", "1,234", fields["damage"], cfg) == 1234
+        and field_value("damage", "1.234", fields["damage"], cfg) == 1234
+        and field_value("placement", "第6", fields["placement"], cfg) == 6
+        and field_value("placement", "第O6", fields["placement"], cfg) == 6
+        and field_value("placement", "第I2", fields["placement"], cfg) == 12
+        and field_value("kda", "O/1/2", fields["kda"], cfg) == (0, 1, 2)
+        and field_value("survival_time", "0:O5", fields["survival_time"], cfg) == "0:05"
+        and field_value("survival_time", "12：05", fields["survival_time"], cfg) == "12:05"
+    )
+
+    return {
+        "英文标签不误读为数字（SQUAD KILLS / Squad Kills / REVIVES / Damage Done）": labels_rejected,
+        "带英文前缀的名次正确提取真实数字（POSITION #12 → 12，POSITION #O6 → 6）": placement_extracted,
+        "高置信度英文标签与低置信度真实数字共存时选出真实数字": real_value_wins,
+        "合法 OCR 误读、中文前缀与千位分隔符仍正常解析": valid_ocr_preserved,
+    }
+
+
+def duration_seconds_checks():
+    """离线契约测试：生存时间秒数必须小于 60，拒绝 12:83 等非法时长。"""
+    cfg = ocr.load_config("summary.json")
+    spec = cfg["fields"]["survival_time"]
+    invalid_rejected = (
+        parse("duration", "12:83") is None
+        and parse("duration", "12:60") is None
+        and field_value("survival_time", "12:83", spec, cfg) is None
+        and field_value("survival_time", "12:83", spec, cfg, strict=True) is None
+        and _read_piece(_fake_ocr([("12:83", 0.99)]), None, "survival_time", spec, cfg)["status"] == "parse_fail"
+    )
+    valid_accepted = (
+        parse("duration", "12:05") == "12:05"
+        and parse("duration", "0:59") == "0:59"
+        and field_value("survival_time", "12:05", spec, cfg) == "12:05"
+    )
+    return {
+        "生存时间秒数 >= 60 时拒绝解析（12:83 / 12:60）": invalid_rejected,
+        "合法生存时间正常解析（12:05 / 0:59）": valid_accepted,
+    }
+
+
 def main():
     print("总结页停留")
+    offline_checks = {}
+    offline_checks.update(numeric_token_checks())
+    offline_checks.update(duration_seconds_checks())
+    if MissingShots is None:
+        print("  ⏭ 跳过截图停留测试：当前为非 Windows 环境")
+        return report(offline_checks)
     try:
         f5 = load(shot(NIGHT + "05_222749.png"))  # 第 8 名，3 杀，688 伤害
         images = {
@@ -143,8 +265,8 @@ def main():
         images["少项"] = blank_rows(images["B5"], (810, 880), (905, 975))  # 名次没滑进来，急救、重生也没读到
         images["缺伤害"] = blank_rows(images["B5"], (620, 700))  # 名次没滑进来，伤害也没读到
     except MissingShots as e:
-        print(f"  ⏭ 跳过：找不到截图 {e}（截图只在开发者电脑上，不在仓库里）")
-        return None
+        print(f"  ⏭ 跳过截图停留测试：找不到截图 {e}（截图只在开发者电脑上，不在仓库里）")
+        return report(offline_checks)
 
     frames = ["观战", "B5", "B5", "B5", "F5", "F5", "F5", "观战", "F5", "F5", "观战", "M9", "M9", "观战", "M8"]
     rows, sleeps, log = run_collect(frames, images.get)
@@ -152,6 +274,7 @@ def main():
     used = re.search(r"总结页读了 (\d+) 项（没变沿用 (\d+) 项）", stats)
     first, second, third = (rows + [None] * 3)[:3]
     checks = {
+        **offline_checks,
         "名次晚出现：等到第 8 名才存，不标待确认": first is not None and (
             first["placement"], first["squad_kills"], first["kills"], first["damage"], first["needs_review"]) == (8, 3, 3, 688, 0),
         "等名次时保持快速检查（每 0.3 秒一次）": all(s <= 0.3 for frame, s in sleeps if frame == "B5"),
