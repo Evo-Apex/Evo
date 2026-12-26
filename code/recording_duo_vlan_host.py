@@ -1,166 +1,101 @@
-"""虚拟局域网直连房主端片段准备 单端口 HTTPS 监听与会话状态管理"""
+"""虚拟局域网直连房主端 单端口 Keep-Alive TLS 监听 双向零落盘分段流与会话管理"""
 
 from __future__ import annotations
 
 import ipaddress
 import json
-import math
-import os
 import secrets
-import shutil
-import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs, urlsplit
 
-import highlights
-import recorder
 import recording_duo_ext
 import recording_duo_vlan_net as net
+import recording_duo_vlan_stream as stream_mod
+import recording_room_media as media
 import recording_share_pack
 from recording_duo_vlan_net import DIAGNOSTIC_MESSAGES, VlanError
 
 
-def _encode_vlan_clip(ffmpeg, src_mp4: Path, part: Path, window: dict, quality: str, tracks, cancel) -> None:
-    if quality == "lossless":
-        args = [
-            "-nostdin", "-y", "-loglevel", "error",
-            "-ss", f"{window['cut_start']:.6f}", "-to", f"{window['cut_end']:.6f}",
-            "-protocol_whitelist", "file", "-i", str(src_mp4),
-            "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-copypriorss", "0", "-map_metadata", "-1",
-            *recorder.track_title_args(tracks), "-movflags", "+faststart", "-f", "mp4", str(part),
-        ]
-        code, err = recording_share_pack._run_ffmpeg_cancellable(ffmpeg, args, cancel=cancel, timeout=600)
-        if code != 0 or not part.is_file() or part.stat().st_size == 0:
-            raise VlanError(f"无损截取片段失败（{recording_share_pack._last_err_line(err) or code}）", code="invalid_clip")
-        return
-    candidates = recording_share_pack.compact_encoder_candidates(ffmpeg)
-    if not candidates:
-        raise VlanError("当前设备未检测到可用的硬件 H.264 编码器，请改用「原画无损」。", code="invalid_clip")
-    last_err = ""
-    for enc in candidates:
-        args = recording_share_pack.build_compact_args(
-            enc, src_mp4, part, cut_start=window["cut_start"], cut_end=window["cut_end"], audio_tracks=tracks,
-        )
-        code, err = recording_share_pack._run_ffmpeg_cancellable(ffmpeg, args, cancel=cancel, timeout=600)
-        if code == 0 and part.is_file() and part.stat().st_size > 0:
-            return
-        last_err = recording_share_pack._last_err_line(err) or str(code)
-        part.unlink(missing_ok=True)
-    raise VlanError(f"硬件压缩片段失败（{last_err or '无可用编码器'}），请改用「原画无损」。", code="invalid_clip")
-
-
-def prepare_vlan_clip(
-    mp4_path, raw_meta, *, ffmpeg=None, start: float = 0.0, length: float = 90.0, quality: str = "lossless", cancel=None,
-) -> dict:
-    """准备待共享或上传的直连视频片段及脱敏元数据，原画整片直接只读复用不复制。"""
-    if quality not in recording_share_pack.VALID_QUALITIES:
-        raise VlanError("不支持的画质选项。", code="invalid_clip")
-    if not net._is_finite_number(start) or float(start) < 0.0:
-        raise VlanError("片段起点无效。", code="invalid_clip")
-    if not net._is_finite_number(length) or not (recording_share_pack.MIN_CLIP_SECONDS <= float(length) <= recording_share_pack.MAX_CLIP_SECONDS):
-        raise VlanError("直连片段时长需在 30 秒至 5 分钟之间。", code="invalid_clip")
-    tmp_dir: Path | None = None
-    try:
-        src_mp4 = recording_share_pack._validate_local_file(mp4_path, label="录像文件")
-        duration = recorder.mp4_duration(src_mp4)
-        if duration is None or not math.isfinite(duration) or duration < recording_share_pack.MIN_CLIP_SECONDS:
-            raise VlanError("录像不足 30 秒或无法读取时长，无法用于直连复盘。", code="invalid_clip")
-        keyframes = highlights.keyframe_times(src_mp4) if quality == "lossless" else None
-        if quality == "lossless" and not keyframes and ffmpeg:
-            keyframes = highlights.keyframes(ffmpeg, src_mp4)
-        window = recording_share_pack.compute_clip_window(
-            duration, start=float(start), length=float(length), mode="clip", pad=0.0, keyframes=keyframes,
-        )
-        need_ffmpeg = quality == "compact" or not (window["cut_start"] <= 1e-6 and window["cut_end"] >= duration - 1e-3)
-        raw_audio = raw_meta.get("audio") if isinstance(raw_meta, dict) else None
-        raw_tracks = raw_audio.get("tracks") if isinstance(raw_audio, dict) else None
-        valid_tracks = list(raw_tracks) if raw_tracks in recording_share_pack.VALID_AUDIO_TRACKS else None
-        clip_path = src_mp4
-        if need_ffmpeg:
-            if not ffmpeg:
-                raise VlanError("找不到录像要用的组件（ffmpeg），无法截取或压缩片段。", code="invalid_clip")
-            tmp_dir = Path(tempfile.mkdtemp(prefix="evo-duo-vlan-clip-"))
-            clip_path = tmp_dir / "clip.mp4"
-            _encode_vlan_clip(ffmpeg, src_mp4, clip_path, window, quality, valid_tracks, cancel)
-        clip_size = clip_path.stat().st_size
-        if clip_size <= 0 or clip_size > net.MAX_GUEST_UPLOAD_BYTES:
-            msg = "生成的片段为空文件，请重新选择范围。" if clip_size <= 0 else "片段超过 256 MB 上限，请缩短片段或改用「省流量 720p30」。"
-            raise VlanError(msg, code="invalid_clip")
-        clip_duration = recorder.mp4_duration(clip_path)
-        if clip_duration is None or not math.isfinite(clip_duration) or clip_duration < recording_share_pack.MIN_CLIP_SECONDS:
-            raise VlanError("准备后的有效片段不足 30 秒，请放宽选段范围。", code="invalid_clip")
-        video_size = recording_share_pack._probe_video_size(ffmpeg, clip_path) if (need_ffmpeg and quality == "compact" and ffmpeg) else None
-        clip_range = [window["selected_start"], window["selected_end"]]
-        has_meta = recording_duo_ext.has_valid_started(raw_meta)
-        if has_meta:
-            duo_meta = recording_share_pack.build_duo_meta(
-                raw_meta, cut_start=window["cut_start"], clip_range=clip_range,
-                clip_duration=clip_duration, video_size=video_size, keep_audio_tracks=bool(valid_tracks),
-            )
-        else:
-            duo_meta = {
-                "format": recording_share_pack.PACK_FORMAT, "schema_version": recording_share_pack.SUPPORTED_SCHEMA_VERSION,
-                "min_evo_version": recording_share_pack.MIN_EVO_VERSION, "clip_range": clip_range, "match": {}, "events": [],
-            }
-            if valid_tracks:
-                duo_meta["audio"] = {"tracks": valid_tracks}
-            resolved_size = recording_share_pack._valid_size(video_size)
-            if resolved_size is not None:
-                duo_meta["size"] = resolved_size
-        duo_meta = net.sanitize_vlan_meta(duo_meta)
-    except BaseException as exc:
-        if tmp_dir is not None:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        if isinstance(exc, recording_share_pack.PackError):
-            raise VlanError(str(exc), code="invalid_clip") from None
-        raise
-    cleanup: Callable[[], None] | None = None
-    if tmp_dir is not None:
-        cleaned_dir, cleanup_lock, cleaned = tmp_dir, threading.Lock(), {"done": False}
-        def _cleanup_dir():
-            with cleanup_lock:
-                if cleaned["done"]:
-                    return
-                cleaned["done"] = True
-            shutil.rmtree(cleaned_dir, ignore_errors=True)
-        cleanup = _cleanup_dir
-    return {"path": clip_path, "meta": duo_meta, "duration": round(float(clip_duration), 3), "size": int(clip_size), "has_meta": has_meta, "cleanup": cleanup}
+def _parse_int(params: dict[str, list[str]], key: str, default: int | None = None) -> int | None:
+    raw = (params.get(key) or [""])[0].strip()
+    if not raw:
+        return default
+    if raw.lstrip("-").isdigit():
+        return int(raw)
+    return None
 
 
 class _HostHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = net.KEEPALIVE_TIMEOUT
 
     def log_message(self, *_args):
         pass
 
-    def _send_headers(self, status: int, headers: list[tuple[str, str]]) -> None:
+    def handle_one_request(self) -> None:
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+        if session._closed_event.is_set():
+            self.close_connection = True
+            return
+        try:
+            self.connection.settimeout(net.KEEPALIVE_TIMEOUT)
+            super().handle_one_request()
+        except (TimeoutError, OSError):
+            self.close_connection = True
+
+    def _want_keepalive(self) -> bool:
+        if self.close_connection:
+            return False
+        conn = (self.headers.get("Connection") or "").lower()
+        if "close" in conn:
+            return False
+        return self.request_version == "HTTP/1.1" or "keep-alive" in conn
+
+    def _send_headers(self, status: int, headers: list[tuple[str, str]], *, close: bool = False) -> None:
+        keep = (not close) and self._want_keepalive()
+        self.close_connection = not keep
         self.send_response(status)
-        for key, value in (*headers, ("Cache-Control", "private, no-store"), ("Connection", "close")):
+        extra = [("Cache-Control", "private, no-store")]
+        if keep:
+            extra.append(("Connection", "keep-alive"))
+            extra.append(("Keep-Alive", f"timeout={int(net.KEEPALIVE_TIMEOUT)}, max=200"))
+        else:
+            extra.append(("Connection", "close"))
+        for key, value in (*headers, *extra):
             self.send_header(key, value)
         self.end_headers()
 
-    def _send_json(self, payload: dict, status: int = 200) -> None:
+    def _send_json(self, payload: dict, status: int = 200, *, close: bool = False) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_headers(status, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body)))])
+        self._send_headers(
+            status,
+            [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body)))],
+            close=close,
+        )
         if self.command != "HEAD":
             self.wfile.write(body)
             self.wfile.flush()
 
-    def _send_err(self, code: str, status: int, message: str | None = None) -> None:
-        self._send_json({"ok": False, "code": code, "error": message or DIAGNOSTIC_MESSAGES.get(code, DIAGNOSTIC_MESSAGES["closed"])}, status)
+    def _send_err(self, code: str, status: int, message: str | None = None, *, close: bool = False) -> None:
+        self._send_json(
+            {"ok": False, "code": code, "error": message or DIAGNOSTIC_MESSAGES.get(code, DIAGNOSTIC_MESSAGES["closed"])},
+            status,
+            close=close,
+        )
 
     def _auth_and_origin_ok(self) -> bool:
         session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
         if self.headers.get("Origin"):
-            self._send_err("unauthorized", 403, "拒绝来自浏览器的跨站请求。")
+            self._send_err("unauthorized", 403, "拒绝来自浏览器的跨站请求。", close=True)
             return False
         ok, locked = session._verify_authorization(self.headers.get("Authorization", ""))
         if ok:
             return True
-        self._send_err("locked" if locked else "unauthorized", 403 if locked else 401)
+        self._send_err("locked" if locked else "unauthorized", 403 if locked else 401, close=True)
         if locked:
             session.close(reason="locked")
         return False
@@ -168,12 +103,12 @@ class _HostHandler(BaseHTTPRequestHandler):
     def _parse_content_length(self, missing_msg: str, invalid_msg: str) -> int | None:
         raw_cl = self.headers.get("Content-Length")
         if raw_cl is None:
-            self._send_err("invalid_clip", 411, missing_msg)
+            self._send_err("invalid_clip", 411, missing_msg, close=True)
             return None
         try:
             return int(raw_cl.strip())
         except ValueError:
-            self._send_err("invalid_clip", 400, invalid_msg)
+            self._send_err("invalid_clip", 400, invalid_msg, close=True)
             return None
 
     def _read_json_body(self) -> dict | None:
@@ -181,37 +116,44 @@ class _HostHandler(BaseHTTPRequestHandler):
         if cl is None:
             return None
         if cl < 0 or cl > net.MAX_JSON_BYTES:
-            self._send_err("invalid_clip", 413, "请求体超出限制。")
+            self._send_err("invalid_clip", 413, "请求体超出限制。", close=True)
             return None
         try:
             parsed = json.loads((self.rfile.read(cl) if cl > 0 else b"{}").decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            self._send_err("invalid_clip", 400, "请求 JSON 格式无效。")
+            self._send_err("invalid_clip", 400, "请求 JSON 格式无效。", close=True)
             return None
         if not isinstance(parsed, dict):
-            self._send_err("invalid_clip", 400, "请求体必须为 JSON 对象。")
+            self._send_err("invalid_clip", 400, "请求体必须为 JSON 对象。", close=True)
             return None
         return parsed
 
     def _dispatch(self, routes: dict[str, Callable[[], None]]) -> None:
-        self.close_connection = True
         if not self._auth_and_origin_ok():
             return
-        handler = routes.get(self.path.split("?", 1)[0])
+        route_path = urlsplit(self.path).path
+        handler = routes.get(route_path)
         handler() if handler else self._send_err("closed", 404, "接口不存在。")
 
     def do_GET(self):
         s = self.server.vlan_session  # type: ignore[attr-defined]
-        self._dispatch({"/vlan/state": lambda: self._send_json(s._guest_state_view(), 200), "/vlan/media/host": lambda: self._handle_host_media(head_only=False)})
-
-    def do_HEAD(self):
-        self._dispatch({"/vlan/media/host": lambda: self._handle_host_media(head_only=True)})
+        self._dispatch({
+            "/vlan/state": lambda: self._send_json(s._guest_state_view(), 200),
+            "/vlan/want": self._handle_want,
+            "/vlan/part/host": self._handle_host_part,
+        })
 
     def do_POST(self):
-        self._dispatch({"/vlan/join": self._handle_join, "/vlan/guest-meta": self._handle_guest_meta, "/vlan/sync": self._handle_sync})
+        self._dispatch({
+            "/vlan/join": self._handle_join,
+            "/vlan/guest-meta": self._handle_guest_meta,
+            "/vlan/sync": self._handle_sync,
+            "/vlan/control": self._handle_control,
+            "/vlan/part/guest-error": self._handle_guest_part_error,
+        })
 
     def do_PUT(self):
-        self._dispatch({"/vlan/media/guest": self._handle_guest_upload})
+        self._dispatch({"/vlan/part/guest": self._handle_guest_part_push})
 
     def _call_json(self, fn: Callable[[dict], dict], err_status: Callable[[VlanError], int]) -> None:
         payload = self._read_json_body()
@@ -227,103 +169,138 @@ class _HostHandler(BaseHTTPRequestHandler):
 
     def _handle_guest_meta(self):
         self._call_json(
-            lambda p: self.server.vlan_session._set_guest_meta(p.get("meta"), p.get("duration")),  # type: ignore[attr-defined]
+            lambda p: self.server.vlan_session._set_guest_meta(  # type: ignore[attr-defined]
+                p.get("meta"), p.get("duration"), has_audio=bool(p.get("has_audio")), audio_note=str(p.get("audio_note") or ""),
+            ),
             lambda e: 403 if e.code == "denied" else (409 if e.code == "not_ready" else 400),
         )
 
-    def _handle_guest_upload(self):
-        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
-        cl = self._parse_content_length("上传缺少文件长度。", "上传文件长度无效。")
-        if cl is None:
-            return
-        if cl <= 0 or cl > net.MAX_GUEST_UPLOAD_BYTES:
-            self._send_err("invalid_clip", 400 if cl <= 0 else 413, "上传文件不能为空。" if cl <= 0 else "访客片段超过 256 MB 上限。")
-            return
-        tmp_dir, part_path, final_path, err = session._begin_guest_upload()
-        if err is not None:
-            self._send_err(err.code, 403 if err.code == "denied" else 409, err.message)
-            return
-        discard_dir = False
-        try:
-            self.connection.settimeout(30.0)
-            # 此处有意为之 锁外按 256 KB 分块流式落盘 避免持锁阻塞状态与心跳
-            remaining = cl
-            with open(part_path, "wb") as dst:
-                while remaining > 0:
-                    if session._closed_event.is_set():
-                        discard_dir = True
-                        raise VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
-                    chunk = self.rfile.read(min(net.STREAM_CHUNK_SIZE, remaining))
-                    if not chunk:
-                        raise VlanError("上传流提前中断。", code="invalid_clip")
-                    dst.write(chunk)
-                    remaining -= len(chunk)
-            duration = recorder.mp4_duration(part_path)
-            if duration is None or not math.isfinite(duration) or duration < recording_share_pack.MIN_CLIP_SECONDS:
-                raise VlanError("上传的视频不足 30 秒或已损坏。", code="invalid_clip")
-            os.replace(part_path, final_path)
-            res, stale = session._finish_guest_upload(final_path, cl, float(duration))
-            if stale:
-                discard_dir = True
-                self._send_err("closed", 409)
-            else:
-                self._send_json(res, 200)
-        except (VlanError, OSError) as exc:
-            part_path.unlink(missing_ok=True)
-            session._abort_guest_upload()
-            if discard_dir:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            self._send_err(
-                exc.code if isinstance(exc, VlanError) else "invalid_clip",
-                (409 if exc.code == "closed" else 400) if isinstance(exc, VlanError) else 500,
-                exc.message if isinstance(exc, VlanError) else "写入临时视频失败。",
-            )
-
-    def _handle_host_media(self, *, head_only: bool):
-        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
-        host_path = session._host_media_path()
-        if host_path is None:
-            self._send_err("not_ready", 409)
-            return
-        try:
-            size = host_path.stat().st_size
-        except OSError:
-            self._send_err("not_ready", 404, "房主视频暂不可用。")
-            return
-        parsed = net._parse_byte_range(self.headers.get("Range"), size)
-        if parsed is None:
-            return self._send_headers(416, [("Accept-Ranges", "bytes"), ("Content-Range", f"bytes */{size}")])
-        status, start, length = parsed
-        headers = [("Content-Type", "video/mp4"), ("Accept-Ranges", "bytes"), ("Content-Length", str(length))]
-        if status == 206:
-            headers.append(("Content-Range", f"bytes {start}-{start + length - 1}/{size}"))
-        self._send_headers(status, headers)
-        if head_only or length == 0:
-            return
-        # 此处有意为之 锁外按 256 KB 分块流式读取房主视频 避免持锁阻塞
-        try:
-            self.connection.settimeout(30.0)
-            with open(host_path, "rb") as src:
-                src.seek(start)
-                remaining = length
-                while remaining > 0 and not session._closed_event.is_set():
-                    chunk = src.read(min(net.STREAM_CHUNK_SIZE, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-        except OSError:
-            return
-
     def _handle_sync(self):
         session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+
         def _run(p: dict) -> dict:
             action = str(p.get("action") or "").strip()
             if action == "leave":
                 session.close(reason="guest_left")
                 return {"ok": True, "state": "closed", "close_reason": "guest_left"}
-            return {"ok": True, "sync": session.update_sync(action, pos=p.get("pos"), rate=p.get("rate"), offset=p.get("offset"), start=p.get("start"), length=p.get("length"), by="guest")}
+            return {
+                "ok": True,
+                "sync": session.update_sync(
+                    action, pos=p.get("pos"), rate=p.get("rate"), offset=p.get("offset"),
+                    start=p.get("start"), length=p.get("length"), by="guest",
+                ),
+            }
+
         self._call_json(_run, lambda e: 409 if e.code == "not_ready" else 400)
+
+    def _handle_control(self):
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+
+        def _run(p: dict) -> dict:
+            snap = session.update_control(
+                pause_transfer=p.get("pause_transfer") if "pause_transfer" in p else None,
+                cap_mbps=p.get("cap_mbps") if "cap_mbps" in p else None,
+                by="guest",
+            )
+            return {"ok": True, **snap}
+
+        self._call_json(_run, lambda e: 409 if e.code in ("closed", "not_ready") else 400)
+
+    def _handle_guest_part_error(self):
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+
+        def _run(p: dict) -> dict:
+            session._stream.fail_peer_want(str(p.get("error") or "对方分段转码失败。"))
+            return {"ok": True}
+
+        self._call_json(_run, lambda _e: 400)
+
+    def _handle_want(self):
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+        params = parse_qs(urlsplit(self.path).query)
+        after = _parse_int(params, "after", 0)
+        raw_wait = (params.get("wait") or ["4"])[0].strip()
+        try:
+            wait = max(0.0, min(8.0, float(raw_wait)))
+        except ValueError:
+            wait = 4.0
+        session._touch_activity(renew_ttl=False)
+        res = session._stream.poll_want(after_seq=after or 0, wait=wait)
+        self._send_json(res, 200)
+
+    def _handle_host_part(self):
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+        params = parse_qs(urlsplit(self.path).query)
+        gen = _parse_int(params, "gen")
+        index = _parse_int(params, "index")
+        rate = _parse_int(params, "rate", 1500)
+        serial = _parse_int(params, "serial")
+        if gen is None or index is None or rate not in media.RATES:
+            self._send_err("invalid_clip", 400, "分段请求参数无效。")
+            return
+        try:
+            part = session.get_host_part(gen, index, rate=rate, serial=serial)
+        except VlanError as exc:
+            status = 409 if exc.code in ("not_ready", "paused", "stale_gen", "closed") else 400
+            self._send_err(exc.code, status, exc.message)
+            return
+        data = part["bytes"]
+        headers = [
+            ("Content-Type", "video/mp4"),
+            ("Content-Length", str(len(data))),
+            ("X-Part-Hash", part["hash"]),
+            ("X-Part-Index", str(part["index"])),
+            ("X-Part-Rate", str(part["rate"])),
+            ("X-Part-Gen", str(gen)),
+            ("X-Part-Audio", "1" if part.get("audio") else "0"),
+        ]
+        self._send_headers(200, headers)
+        try:
+            self.connection.settimeout(30.0)
+            session._stream.pacer.write_paced(self.wfile.write, data, session._closed_event)
+            self.wfile.flush()
+        except (VlanError, OSError):
+            self.close_connection = True
+
+    def _handle_guest_part_push(self):
+        session: HostSession = self.server.vlan_session  # type: ignore[attr-defined]
+        params = parse_qs(urlsplit(self.path).query)
+        gen = _parse_int(params, "gen")
+        index = _parse_int(params, "index")
+        rate = _parse_int(params, "rate", 1500)
+        serial = _parse_int(params, "serial", 0)
+        cl = self._parse_content_length("分段推送缺少内容长度。", "分段长度无效。")
+        if cl is None:
+            return
+        if gen is None or index is None or rate not in media.RATES:
+            self._send_err("invalid_clip", 400, "分段推送参数无效。", close=True)
+            return
+        if cl <= 0 or cl >= media.PART_LIMIT:
+            self._send_err("invalid_clip", 413 if cl >= media.PART_LIMIT else 400, "分段大小超出 4 MB 限制。", close=True)
+            return
+        # 纯内存接收分段 绝不落盘到房主硬盘
+        buf = bytearray()
+        remaining = cl
+        try:
+            self.connection.settimeout(20.0)
+            while remaining > 0:
+                if session._closed_event.is_set():
+                    self._send_err("closed", 409, close=True)
+                    return
+                chunk = self.rfile.read(min(32768, remaining))
+                if not chunk:
+                    self._send_err("invalid_clip", 400, "分段推送流提前中断。", close=True)
+                    return
+                buf.extend(chunk)
+                remaining -= len(chunk)
+            expected_hash = (self.headers.get("X-Part-Hash") or "").strip()
+            res = session._store_guest_part(gen, index, bytes(buf), rate=rate, serial=serial or 0, expected_hash=expected_hash)
+            self._send_json(res, 200)
+        except VlanError as exc:
+            status = 409 if exc.code in ("closed", "stale_gen", "not_ready") else 400
+            self._send_err(exc.code, status, exc.message)
+        except OSError:
+            self.close_connection = True
 
 
 class _HostServer(ThreadingHTTPServer):
@@ -343,8 +320,8 @@ class _HostServer(ThreadingHTTPServer):
         except ipaddress.AddressValueError:
             conn.close()
             raise OSError("Invalid peer address") from None
-        # 此处有意为之 TLS 握手前校验来源网段 非允许网段立即断开
-        if peer_ip not in self.vlan_session._allowed_network or self.vlan_session._closed_event.is_set():
+        # TLS 握手前严格按允许网段过滤 非允许网段立即断开
+        if not any(peer_ip in net_obj for net_obj in self.vlan_session._allowed_nets) or self.vlan_session._closed_event.is_set():
             conn.close()
             raise OSError("Peer rejected")
         conn.settimeout(6.0)
@@ -363,13 +340,35 @@ class _HostServer(ThreadingHTTPServer):
         return tls_conn, addr
 
     def process_request(self, request, client_address):
-        if not self._slots.acquire(blocking=False):
+        threading.Thread(
+            target=self._process_request_guarded,
+            args=(request, client_address),
+            daemon=True,
+            name="evo-duo-vlan-req",
+        ).start()
+
+    def _send_busy_503(self, request) -> None:
+        body = json.dumps({"ok": False, "code": "busy", "error": DIAGNOSTIC_MESSAGES["busy"]}, ensure_ascii=False).encode("utf-8")
+        resp = (
+            f"HTTP/1.1 503 Service Unavailable\r\n"
+            f"Content-Type: application/json; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"Cache-Control: private, no-store\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("latin-1") + body
+        try:
+            request.settimeout(2.0)
+            request.sendall(resp)
+        except OSError:
+            pass
+
+    def _process_request_guarded(self, request, client_address):
+        acquired = self._slots.acquire(timeout=self.vlan_session._slot_timeout)
+        if not acquired:
+            self._send_busy_503(request)
             self.vlan_session._untrack_socket(request)
             net._safe_shutdown_close(request)
             return
-        threading.Thread(target=self._process_request_guarded, args=(request, client_address), daemon=True, name="evo-duo-vlan-req").start()
-
-    def _process_request_guarded(self, request, client_address):
         try:
             self.finish_request(request, client_address)
         except Exception:
@@ -384,25 +383,51 @@ class _HostServer(ThreadingHTTPServer):
 
 
 class HostSession:
-    """房主端单端口 HTTPS/TLS 指纹固定直连会话。"""
+    """房主端单端口 Keep-Alive TLS 指纹固定双向分段流会话"""
 
     role = "host"
 
-    def __init__(self, ip: str, allowed_network, *, ttl: float = net.TTL, lease: float = net.LEASE_SECONDS, allow_loopback: bool = False, label: str = "", scope=None):
+    def __init__(
+        self,
+        ip: str,
+        allowed_network=None,
+        *,
+        ttl: float = net.TTL,
+        max_ttl: float = net.MAX_TTL,
+        lease: float = net.LEASE_SECONDS,
+        allow_loopback: bool = False,
+        label: str = "",
+        scope=None,
+        slot_timeout: float = net.SLOT_ACQUIRE_TIMEOUT,
+    ):
         self.ip = str(net._validate_bind_ip(ip, allow_loopback=allow_loopback))
-        self._allowed_network = allowed_network if isinstance(allowed_network, ipaddress.IPv4Network) else ipaddress.IPv4Network(str(allowed_network), strict=False)
+        self._allowed_nets = net.normalize_allowed_networks(allowed_network, self.ip, allow_loopback=allow_loopback)
+        self._allowed_network = self._allowed_nets[0]
         self.label, self.scope = str(label or ""), scope
-        self._ttl, self._lease = max(1.0, float(ttl)), max(1.0, float(lease))
+        self._ttl = max(1.0, float(ttl))
+        self._max_ttl = max(self._ttl, float(max_ttl))
+        self._lease = max(1.0, float(lease))
+        self._slot_timeout = max(0.05, float(slot_timeout))
         self._ssl_ctx, self.fingerprint = net._make_tls_context_and_fingerprint(self.ip)
         self._token = secrets.token_urlsafe(24)
         self._auth_bytes = f"Bearer {self._token}".encode("ascii")
         self._lock, self._closed_event, self._active_sockets = threading.Lock(), threading.Event(), set()
+        self._stream = stream_mod.StreamController(cancel_event=self._closed_event)
         self._state, self._close_reason, self._auth_failures = "waiting", None, 0
         self._guest_id, self._guest_name, self._last_heartbeat = None, "", None
-        self._deadline, self.expires_at = time.monotonic() + self._ttl, time.time() + self._ttl
-        self._host_clip_path = self._host_clip_cleanup = self._host_meta = self._host_duration = None
-        self._host_ready = self._guest_uploading = self._guest_ready = False
-        self._guest_tmp_dir = self._guest_clip_path = self._guest_meta = self._guest_duration = None
+        now_mono = time.monotonic()
+        self._hard_deadline = now_mono + self._max_ttl
+        self._deadline = min(now_mono + self._ttl, self._hard_deadline)
+        self.expires_at = time.time() + max(0.0, self._deadline - now_mono)
+        self._host_meta = self._host_duration = None
+        self._host_audio = False
+        self._host_audio_note = ""
+        self._host_ready = self._guest_ready = False
+        self._guest_meta = self._guest_duration = None
+        self._guest_audio = False
+        self._guest_audio_note = ""
+        self._host_gen = 0
+        self._guest_gen = 0
         self._sync = net._default_sync()
         self._server = _HostServer((self.ip, 0), _HostHandler, self)
         self.port = int(self._server.server_port)
@@ -423,6 +448,17 @@ class HostSession:
     def _untrack_socket(self, sock) -> None:
         with self._lock:
             self._active_sockets.discard(sock)
+
+    def _touch_activity(self, *, renew_ttl: bool = True) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if self._state == "closed":
+                return
+            if self._state in ("pending_approval", "approved", "ready"):
+                self._last_heartbeat = now
+            if renew_ttl and self._state in ("approved", "ready"):
+                self._deadline = min(now + self._ttl, self._hard_deadline)
+                self.expires_at = time.time() + max(0.0, self._deadline - now)
 
     def _serve_loop(self) -> None:
         while not self._closed_event.is_set():
@@ -473,111 +509,152 @@ class HostSession:
             if self._state in ("pending_approval", "approved", "ready"):
                 self._last_heartbeat = time.monotonic()
             show_host = self._state in ("approved", "ready") and self._host_ready
+            stream_snap = self._stream.snapshot()
             return {
-                "ok": True, "state": self._state, "host_ready": self._host_ready, "guest_ready": self._guest_ready,
+                "ok": True,
+                "state": self._state,
+                "host_ready": self._host_ready,
+                "guest_ready": self._guest_ready,
                 "host_meta": dict(self._host_meta) if (show_host and self._host_meta is not None) else None,
                 "host_duration": self._host_duration if show_host else None,
-                "sync": dict(self._sync), "expires_at": self.expires_at, "close_reason": self._close_reason,
+                "host_audio": self._host_audio if show_host else False,
+                "host_audio_note": self._host_audio_note if show_host else "",
+                "guest_audio": self._guest_audio,
+                "guest_audio_note": self._guest_audio_note,
+                "host_gen": self._host_gen,
+                "guest_gen": self._guest_gen,
+                "clip_gen": self._host_gen + self._guest_gen,
+                "pause_transfer": stream_snap["pause_transfer"],
+                "pause_by": stream_snap["pause_by"],
+                "cap_mbps": stream_snap["cap_mbps"],
+                "sync": dict(self._sync),
+                "expires_at": self.expires_at,
+                "close_reason": self._close_reason,
             }
 
-    def _guest_state_error(self, *, allow_ready: bool = True) -> VlanError | None:
-        if self._state == "closed":
-            return VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
-        if self._state == "pending_approval":
-            return VlanError("房主尚未同意连接。", code="denied")
-        if self._state not in (("approved", "ready") if allow_ready else ("approved",)):
-            return VlanError(DIAGNOSTIC_MESSAGES["not_ready"] if allow_ready else "当前状态不允许上传片段。", code="not_ready")
-        return None
-
-    def _set_guest_meta(self, meta, duration) -> dict:
+    def _set_guest_meta(self, meta, duration, *, has_audio: bool = False, audio_note: str = "") -> dict:
         clean_meta = net.sanitize_vlan_meta(meta)
-        if not net._is_finite_number(duration) or float(duration) < recording_share_pack.MIN_CLIP_SECONDS:
-            raise VlanError("访客片段时长无效或不足 30 秒。", code="invalid_clip")
+        if not net._is_finite_number(duration) or not (
+            recording_share_pack.MIN_CLIP_SECONDS <= float(duration) <= recording_share_pack.MAX_CLIP_SECONDS
+        ):
+            raise VlanError("访客片段时长需在 30 秒至 5 分钟之间。", code="invalid_clip")
         with self._lock:
-            err = self._guest_state_error(allow_ready=True)
-            if err is not None:
-                raise err
-            self._guest_meta, self._guest_duration, self._last_heartbeat = clean_meta, round(float(duration), 3), time.monotonic()
-            return {"ok": True, "state": self._state}
-
-    def _begin_guest_upload(self) -> tuple[Path | None, Path | None, Path | None, VlanError | None]:
-        with self._lock:
-            err = self._guest_state_error(allow_ready=False)
-            if err is not None:
-                return None, None, None, err
-            if self._guest_uploading or self._guest_ready:
-                return None, None, None, VlanError("访客片段正在上传或已完成上传。", code="not_ready")
-            self._guest_uploading, self._last_heartbeat = True, time.monotonic()
-            existing_dir = self._guest_tmp_dir
-        if existing_dir is None:
-            created_dir, stale = Path(tempfile.mkdtemp(prefix="evo-duo-vlan-host-")), None
-            with self._lock:
-                self._guest_uploading, stale = (False, created_dir) if self._state == "closed" else (True, None)
-                if stale is None:
-                    self._guest_tmp_dir = existing_dir = created_dir
-            # 此处有意为之 锁外清理刚创建的临时目录 避免持锁阻塞
-            if stale is not None:
-                shutil.rmtree(stale, ignore_errors=True)
-                return None, None, None, VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
-        return existing_dir, existing_dir / "guest.mp4.part", existing_dir / "guest.mp4", None
-
-    def _abort_guest_upload(self) -> None:
-        with self._lock:
-            self._guest_uploading = False
-
-    def _finish_guest_upload(self, final_path: Path, size: int, duration: float) -> tuple[dict, bool]:
-        with self._lock:
-            self._guest_uploading = False
             if self._state == "closed":
-                return {}, True
-            self._guest_clip_path, self._guest_duration = final_path, round(float(duration), 3)
-            self._guest_ready, self._last_heartbeat = True, time.monotonic()
+                raise VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
+            if self._state == "pending_approval":
+                raise VlanError("房主尚未同意连接。", code="denied")
+            if self._state not in ("approved", "ready"):
+                raise VlanError(DIAGNOSTIC_MESSAGES["not_ready"], code="not_ready")
+            self._guest_gen += 1
+            guest_gen = self._guest_gen
+            self._guest_meta = clean_meta
+            self._guest_duration = round(float(duration), 3)
+            self._guest_audio = bool(has_audio)
+            self._guest_audio_note = str(audio_note or "")[:64]
+            self._guest_ready = True
             if self._state == "approved" and self._host_ready:
                 self._state = "ready"
-            return {"ok": True, "state": self._state, "size": int(size), "duration": self._guest_duration}, False
-
-    def _host_media_path(self) -> Path | None:
-        with self._lock:
-            if self._state != "ready" or self._host_clip_path is None:
-                return None
-            self._last_heartbeat = time.monotonic()
-            return self._host_clip_path
+            clip_gen = self._host_gen + self._guest_gen
+            state = self._state
+        self._stream.set_peer_gen(guest_gen)
+        self._touch_activity(renew_ttl=True)
+        return {"ok": True, "state": state, "guest_gen": guest_gen, "clip_gen": clip_gen}
 
     def approve(self, allow: bool) -> dict:
-        """房主同意或拒绝访客加入请求。"""
+        """房主同意或拒绝访客加入请求"""
         if not allow:
             self.close(reason="denied")
             return self.status()
         with self._lock:
             if self._state == "pending_approval":
                 self._state, self._last_heartbeat = "approved", time.monotonic()
+                if self._host_ready and self._guest_ready:
+                    self._state = "ready"
         return self.status()
 
-    def set_host_clip(self, path, meta: dict, duration: float, *, cleanup: Callable[[], None] | None = None) -> dict:
-        """设置房主已确认的本端片段与脱敏元数据。"""
-        clean_meta, clip_path = net.sanitize_vlan_meta(meta), Path(path)
-        if not clip_path.is_file() or not net._is_finite_number(duration) or float(duration) < recording_share_pack.MIN_CLIP_SECONDS:
-            net._run_cleanup_safely(cleanup)
+    def set_host_clip(
+        self,
+        path,
+        meta: dict,
+        duration: float,
+        *,
+        clip_start: float = 0.0,
+        ffmpeg: str | None = None,
+        game_track: int | None = None,
+        has_audio: bool | None = None,
+        audio_note: str = "",
+        encoder: media.SegmentEncoder | None = None,
+    ) -> dict:
+        """设置或切换房主分段流片段 支持 ready 态不关房直接换新段"""
+        clean_meta = net.sanitize_vlan_meta(meta)
+        if not net._is_finite_number(duration) or not (
+            recording_share_pack.MIN_CLIP_SECONDS <= float(duration) <= recording_share_pack.MAX_CLIP_SECONDS
+        ):
             raise VlanError(DIAGNOSTIC_MESSAGES["invalid_clip"], code="invalid_clip")
-        old_cleanup, closed = None, False
+        enc = encoder
+        if enc is None:
+            clip_path = Path(path)
+            if not clip_path.is_file():
+                raise VlanError(DIAGNOSTIC_MESSAGES["invalid_clip"], code="invalid_clip")
+            try:
+                enc = media.SegmentEncoder(
+                    ffmpeg, clip_path, clip_start=clip_start, clip_duration=float(duration),
+                    game_track=game_track, cancel=self._closed_event,
+                )
+            except media.SegmentError as exc:
+                raise VlanError(str(exc), code="invalid_clip") from None
+        audio_flag = bool(has_audio) if has_audio is not None else (getattr(enc, "game_track", None) is not None)
+        note = str(audio_note or ("仅传纯净游戏声" if audio_flag else "无独立游戏轨，已默认静音防泄语音/音乐"))[:64]
         with self._lock:
             if self._state == "closed":
-                closed = True
-            else:
-                old_cleanup, self._host_clip_path, self._host_clip_cleanup = self._host_clip_cleanup, clip_path, cleanup
-                self._host_meta, self._host_duration, self._host_ready = clean_meta, round(float(duration), 3), True
-                if self._state == "approved" and self._guest_ready:
-                    self._state = "ready"
-        # 此处有意为之 锁外清理旧片段或被拒片段临时目录 避免持锁阻塞
-        if closed:
-            net._run_cleanup_safely(cleanup)
-            raise VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
-        if old_cleanup is not None and old_cleanup is not cleanup:
-            net._run_cleanup_safely(old_cleanup)
+                raise VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
+            self._host_gen += 1
+            host_gen = self._host_gen
+            self._host_meta = clean_meta
+            self._host_duration = round(float(duration), 3)
+            self._host_audio = audio_flag
+            self._host_audio_note = note
+            self._host_ready = True
+            if self._state == "approved" and self._guest_ready:
+                self._state = "ready"
+        self._stream.set_local_encoder(host_gen, enc)
+        self._touch_activity(renew_ttl=True)
         return self.status()
 
+    def get_host_part(self, gen: int, index: int, *, rate: int = 1500, serial: int | None = None) -> dict:
+        self._touch_activity(renew_ttl=True)
+        with self._lock:
+            if self._state != "ready":
+                raise VlanError(DIAGNOSTIC_MESSAGES["not_ready"], code="not_ready")
+        return self._stream.get_local_part(gen, index, rate=rate, serial=serial)
+
+    def get_guest_part(self, gen: int, index: int, *, rate: int = 1500, serial: int = 0, timeout: float = stream_mod.PART_WAIT_TIMEOUT) -> dict:
+        self._touch_activity(renew_ttl=True)
+        with self._lock:
+            if self._state != "ready":
+                raise VlanError(DIAGNOSTIC_MESSAGES["not_ready"], code="not_ready")
+        return self._stream.request_peer_part(gen, index, rate=rate, serial=serial, timeout=timeout)
+
+    def _store_guest_part(self, gen: int, index: int, data: bytes, *, rate: int = 1500, serial: int = 0, expected_hash: str = "") -> dict:
+        self._touch_activity(renew_ttl=True)
+        with self._lock:
+            if self._state != "ready":
+                raise VlanError(DIAGNOSTIC_MESSAGES["not_ready"], code="not_ready")
+        return self._stream.store_peer_part(gen, index, data, rate=rate, serial=serial, expected_hash=expected_hash)
+
+    def update_control(self, *, pause_transfer: bool | None = None, cap_mbps: float | None = None, by: str = "host") -> dict:
+        with self._lock:
+            if self._state == "closed":
+                raise VlanError(DIAGNOSTIC_MESSAGES["closed"], code="closed")
+        self._touch_activity(renew_ttl=True)
+        if cap_mbps is not None:
+            self._stream.set_cap(cap_mbps)
+        if pause_transfer is not None:
+            self._stream.set_pause(bool(pause_transfer), by=by)
+        return self._stream.snapshot()
+
     def update_sync(self, action: str, *, pos=None, rate=None, offset=None, start=None, length=None, by: str = "host") -> dict:
-        """更新单调递增的同步播放状态。"""
+        """更新单调递增的同步播放状态并续期会话"""
         act = str(action or "").strip()
         if act not in net.VALID_SYNC_ACTIONS:
             raise VlanError("不支持的同步操作。", code="invalid_clip")
@@ -588,7 +665,6 @@ class HostSession:
         with self._lock:
             if self._state != "ready":
                 raise VlanError(DIAGNOSTIC_MESSAGES["not_ready"], code="not_ready")
-            self._last_heartbeat = time.monotonic()
             next_sync = {**self._sync, "seq": self._sync["seq"] + 1, "action": act, "updated_at": time.time(), "by": "guest" if by == "guest" else "host"}
             if act in ("play", "pause"):
                 next_sync["playing"] = act == "play"
@@ -596,24 +672,43 @@ class HostSession:
                 if val is not None:
                     next_sync[key] = float(val) if digits is None else round(float(val), digits)
             self._sync = next_sync
-            return dict(next_sync)
-
-    def get_local_paths(self) -> tuple[Path | None, Path | None]:
-        with self._lock:
-            return self._host_clip_path, self._guest_clip_path
+            result = dict(next_sync)
+        self._touch_activity(renew_ttl=True)
+        return result
 
     def status(self) -> dict:
         with self._lock:
+            stream_snap = self._stream.snapshot()
             return {
-                "active": self._state != "closed", "role": "host", "state": self._state,
-                "ip": self.ip, "port": self.port, "label": self.label, "expires_at": self.expires_at,
-                "guest_name": self._guest_name, "host_ready": self._host_ready, "guest_ready": self._guest_ready,
+                "active": self._state != "closed",
+                "role": "host",
+                "state": self._state,
+                "ip": self.ip,
+                "port": self.port,
+                "label": self.label,
+                "expires_at": self.expires_at,
+                "guest_name": self._guest_name,
+                "host_ready": self._host_ready,
+                "guest_ready": self._guest_ready,
                 "host_meta": dict(self._host_meta) if self._host_meta is not None else None,
                 "guest_meta": dict(self._guest_meta) if self._guest_meta is not None else None,
-                "host_duration": self._host_duration, "guest_duration": self._guest_duration,
+                "host_duration": self._host_duration,
+                "guest_duration": self._guest_duration,
+                "host_audio": self._host_audio,
+                "host_audio_note": self._host_audio_note,
+                "guest_audio": self._guest_audio,
+                "guest_audio_note": self._guest_audio_note,
+                "host_gen": self._host_gen,
+                "guest_gen": self._guest_gen,
+                "clip_gen": self._host_gen + self._guest_gen,
                 "has_host_meta": bool(self._host_meta and recording_duo_ext.has_valid_started(self._host_meta)),
                 "has_guest_meta": bool(self._guest_meta and recording_duo_ext.has_valid_started(self._guest_meta)),
-                "sync": dict(self._sync), "close_reason": self._close_reason,
+                "pause_transfer": stream_snap["pause_transfer"],
+                "pause_by": stream_snap["pause_by"],
+                "cap_mbps": stream_snap["cap_mbps"],
+                "cache": {"local": stream_snap["local_cache"], "peer": stream_snap["peer_cache"]},
+                "sync": dict(self._sync),
+                "close_reason": self._close_reason,
                 "error_code": self._close_reason if self._state == "closed" else None,
             }
 
@@ -623,15 +718,15 @@ class HostSession:
             if not already_closed:
                 self._state, self._close_reason = "closed", str(reason or "closed")
                 self._closed_event.set()
-            sockets, _ = list(self._active_sockets), self._active_sockets.clear()
-            guest_dir, self._guest_tmp_dir = self._guest_tmp_dir, None
-            host_cleanup, self._host_clip_cleanup = self._host_clip_cleanup, None
-            self._host_clip_path = self._guest_clip_path = self._host_meta = self._guest_meta = None
+            sockets = list(self._active_sockets)
+            self._active_sockets.clear()
+            self._host_meta = self._guest_meta = None
             self._host_ready = self._guest_ready = False
             self._token, self._auth_bytes, self.invite = "", b"", ""
-        if already_closed and not sockets and guest_dir is None and host_cleanup is None:
+        if already_closed and not sockets:
             return
-        # 此处有意为之 锁外关闭套接字与清理临时目录 避免持锁阻塞或死锁
+        # 锁外停止流转码并关闭所有套接字 避免持锁阻塞或死锁
+        self._stream.close()
         for sock in sockets:
             net._safe_shutdown_close(sock)
         try:
@@ -641,6 +736,3 @@ class HostSession:
         for t in (self._serve_thread, self._watchdog_thread):
             if threading.current_thread() is not t:
                 t.join(timeout=1.5)
-        if guest_dir is not None:
-            shutil.rmtree(guest_dir, ignore_errors=True)
-        net._run_cleanup_safely(host_cleanup)
