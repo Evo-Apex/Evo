@@ -1425,7 +1425,12 @@ def match_highlight_checks(tmp):
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"0")
         video.with_suffix(".json").write_text(json.dumps({"first_frame": 0.0, "events": []}), encoding="utf-8")
-        rec.finish = lambda info: video
+
+        def finish(info):
+            rec.finished = info
+            return video
+
+        rec.finish = finish
         for item in ([("a", 0), ("b", 1)] if snips else []):  # 右上角击杀那一格：0 → 1
             current[0] = item
             im.tops = list(im.tops) + [item]
@@ -1452,6 +1457,8 @@ def match_highlight_checks(tmp):
     highlights.keep_only = fake_keep_only
     try:
         play(snips=False)
+        out["只录高光：传给整局旁注的录制模式防止残留母片参与双人复盘"] = (
+            FakeRecording.made[-1].finished.get("recording_mode") == "highlights")
         out["只录高光、这一局没有要读的击杀：MP4 拼好就剪，勾了哪些事件按开录时的设置"] = (
             len(calls) == 1 and calls[0]["picked"] == highlights.choices({}))
         calls.clear()
