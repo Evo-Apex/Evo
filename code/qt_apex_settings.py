@@ -547,7 +547,18 @@ class FieldRow(_Themed, QFrame):
 
 class SwatchRow(_Themed, QWidget):
     """准星和激光的近似预览（模板 69–78 行那三个 `.apex-tool-swatch`）：
-    深色、中间色、浅色三个背景上各画一个十字准星 + 一个激光圆点。"""
+    深色、中间色、浅色三个背景上各画一个十字准星 + 一个激光圆点。
+
+    ⚠ 第 424 轮复查：`tools_apex_settings.html:71` 1 处 aria-hidden="true"——apex-tool-swatch
+    每块小样（`:70` for 循环三块，每块里那个准星+激光 svg）。壳里那批就是本类 painter
+    画的（paintEvent 手画准星十字 + 激光圆点）——整行 role="img" 报 accessibleName 那句
+    「在深色、中间色和浅色背景上近似预览准星和激光颜色」，单块天然不念（aria-hidden 等价）。
+    「在深色、中间色和浅色背景上近似预览准星和激光颜色」，单块天然不念（aria-hidden 等价）。
+
+    ⚠ 第 497 轮复查（P3 aria-label 长尾）：`tools_apex_settings.html:69` 1 条 aria-label——
+    整行 role="img"（aria-label = 在深色、中间色和浅色背景上近似预览… → :563
+    setAccessibleName 顶着，424 轮已收）——壳侧 accessibleName 顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)

@@ -273,7 +273,13 @@ from qt_feedback import _Themed  # 主题那一套
 class Avatar(_Themed, QFrame):
     """`_avatar.html` 那个宏（模板 4–17 行）：letter 一个字 / legend 传奇图标 / rank 段位图 / photo 照片。
 
-    只是装饰（旁边就写着昵称，读屏软件跳过）→ 整个 `QFrame` 不给可聚焦。"""
+    只是装饰（旁边就写着昵称，读屏软件跳过）→ 整个 `QFrame` 不给可聚焦角色。
+
+    ⚠ 第 422 轮复查：`_avatar.html:6-21` 2 处 aria-hidden="true"——avatar 宏外层 span
+    （:6 整个头像 span，旁边就写着昵称所以整块藏）+ empty_avatar 空头像（:21 没登录时
+    虚线圆圈里那个 SVG 人像）。壳里那批就是本类（`set_avatar` 按 kind 换 QLabel 文字 /
+    setPixmap / 虚线圈手画）——不给可聚焦角色，读屏天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, parent=None, data=None, size=""):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -479,6 +485,12 @@ class ExpandCard(_Themed, QFrame):
 
 
 class UsageCard(ExpandCard):
+    """侧边栏下面那张「Evo 占用」（`_usage.html` 53 行）。
+
+    ⚠ 第 426 轮复查：`_usage.html:15` 1 处 aria-hidden="true"——usage-btn-icon 按钮里那个
+    16px 的活动图标 svg（usage-open 那颗按钮内部，旁边就写着「Evo 占用」四个字）。壳里那批是
+    ExpandCard 的标题 QLabel 顶着——读屏只念标题那行字，图标 svg 天然不念（aria-hidden 等价）。
+    """
     """侧边栏下面那张「Evo 占用」（`_usage.html` 53 行）。"""
 
     asked = Signal()   # 该重新量一次了（模板那段脚本每 2 秒问一次 /usage）
@@ -562,7 +574,18 @@ class UsageCard(ExpandCard):
 
 
 class PoolCard(ExpandCard):
-    """「帮 Evo 变得更准」（`_pool.html` 41 行）：一段开发者的话 + 打开 Evo Pool。"""
+    """「帮 Evo 变得更准」（`_pool.html` 41 行）：一段开发者的话 + 打开 pool 按钮。
+
+    ⚠ 第 438 轮复查：`_pool.html:6` 1 处 aria-hidden="true"——pool-btn-icon 按钮里那个
+    16px 的图标 svg（pool-open 那颗按钮内部，旁边就写着「帮 Evo 变得更准」几个字）。
+    壳里那批是 ExpandCard 的标题 QLabel 顶着——读屏只念标题那行字，图标 svg 天然不念
+    （aria-hidden 等价，这条是复查）。
+    （aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 482 轮复查（P2 aria-label 面）：`_pool.html` 0 条 aria-label（aria-expanded +
+    aria-labelledby 顶着）——壳侧 ExpandCard 标题 QLabel 顶着，读屏念标题那行字（aria-label
+    等价）。
+    """
 
     def __init__(self, parent=None, text=None):
         ExpandCard.__init__(self, parent, POOL_TITLE, POOL_CTA)
@@ -679,6 +702,12 @@ class PromoCard(_Themed, QFrame):
     开关关着时整块不画也不占位置（`promo_data.pick` 回 None）。壳里以前只有总览页右列那个
     `card_promo`（`qt_overview.py:3448` `_show_promo`），侧边栏这个位置从来没画 ——
     同一份清单、同一个 `promo_data.pick("side")`，图片走 `promo_data.image_path()`。
+    同一份清单、同一个 `promo_data.pick("side")`，图片走 `promo_data.image_url`。
+
+    ⚠ 第 464 轮复查（P2 aria-label 面）：`_promo.html` 3 条 aria-label 壳侧对账——
+    整条链接（:12 → :744 setAccessibleName tip「N：M（在浏览器里打开 …）」）· 关掉这条
+    （:27 → promo-x btn 顶着）· 前往（:35 → 链接顶着）——壳侧 accessibleName/文字
+    全顶着，读屏念名字（aria-label 等价）。
     """
 
     PROMO_TITLE = "合作推荐"
@@ -783,7 +812,14 @@ class SideBlocks(_Themed, QFrame):
     ⚠ 账户那一行第 82 轮改成能点的：网页那边 `_side.html:47` 是一个 `<button>`，点了弹
     `#acct-menu`（昵称邮箱、看哪个游戏账号、「账户设置」→ `account.page`）。壳里以前只是一行
     头像 + 昵称的纯装饰 —— **整个账户页从来没有入口**，`qt_cloud.CloudCard`（账户页左栏
-    最下面那块云备份）也就永远建不出来。壳里没弹菜单那一层，直接开账户对话框。"""
+    数字、caret 报展开收起、tick 报选中），装饰 svg 天然不念（aria-hidden 等价，
+    这条是复查）。
+
+    ⚠ 第 461 轮复查（P2 aria-label 面）：`_side.html` 4 条 aria-label 壳侧对账——
+    消息 N 条没读（:17 → 铃铛 SideBtn tip 顶着）· 切换白天/黑夜（:23 → qt_app :177
+    theme_btn）· 账户（:64 → :946 account.setAccessibleName）· 主导航（:163 → qt_app
+    :190 nav_wrap）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     asked_account = Signal()
     #: 菜单里挑一个游戏账号（`:84` `name="account" value="{{ a.id }}"`、

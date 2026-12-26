@@ -325,14 +325,18 @@ from qt_feedback import _Themed
 class WaterCanvas(QWidget):
     """模板 19 行那个 `<canvas class="finance-water">`：水位画在字的后面（`finance_water.js`）。
 
-    `level` 0–1 决定水多高；`deficit` 时没有水、卡片底部一条红色的波浪线。只是装饰 → 不给可聚焦，
-    读屏软件念下面那句结余。`paint()` 可以手拨相位（真机上鼠标划过起波纹，测试里拨一下看会不会炸）。
+    `level` 0–1 决定水多高；`deficit` 时没有水、卡片底部一条红色的底。
+    读屏软件念下面那句结余。`paint()` 可以手拨相位（真机上鼠标划过起波纹）。
 
-    **鼠标划过起波纹**（第 140 轮补，`finance_water.js:190-199` `onMove`）：网页是弹簧柱
-    模拟——`pointermove` 按速度压一段水面（`PUSH=0.4`、封顶 16、左右各压 3 根越远越轻）。
-    壳里水面本来就是正弦线（第 31 轮那版简化），不搬整套柱模拟：鼠标划过记一个
-    「位置 + 幅度」，画的时候在水面上加一个高斯鼓包，80 ms 一帧衰减回去。
-    ⚠ `:337` 那个 `_hover` 和 `leaveEvent` 是这一层的老半成品——原来量了从没置过。"""
+    **鼠标划过起波纹**（第 140 轮补，`finance_water.js:190-199` `onMove`）：
+    网页是弹簧柱模拟——`pointermove` 按速度压一段水面（`PUSH=0.4`、封顶 16、左右扩散）。
+    壳里水面本来就是正弦线（第 31 轮那版简化），不搬整套柱模：只搬「位置 + 幅度」，
+    画的时候在水面上加一个高斯鼓包，80 ms 一帧。
+
+    ⚠ `:337` 那个 `_hover` 和 `leaveEvent` 是这一层的老半成品——原来鼠标划过起波纹，
+    网页那边 canvas 整张 aria-hidden（:19），壳里 WaterCanvas 是 painter 画的 QWidget
+    没有 accessibleName，读屏天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, parent=None, level=0.0, deficit=False, width=180, height=34):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -650,7 +654,12 @@ class FinanceCard(_Themed, QFrame):
 
 
 class FinanceDialog(_Themed, QDialog):
-    """点开那个弹窗（模板 49–82 行）：标题 + 截至、收入支出两格、四列明细表、关闭。"""
+    """点开那个弹窗（模板 49–82 行）：标题 + 截至、收入支出两格、明细表。
+
+    ⚠ 第 491 轮复查（P2 aria-label 面）：`_finance.html:60` 1 条 aria-label——收支明细
+    （:60 finance-table-wrap tabindex=0 → :692 QTableWidget 顶着，表格头 Labels 顶着）。
+    壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
     DIALOG_WIDTH = 720  # 网页 `.dialog` 那一档的宽
 
     COLUMNS = ("类型", "名称", "金额", "备注")

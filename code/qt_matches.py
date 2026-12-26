@@ -77,6 +77,11 @@ class FavNote(_Themed, QFrame):
 
     摆在页面最下面、不浮在表上：它在 `QScrollArea` 里浮不起来，要真浮得再套一层，
     而这一条只在点完星星那一两秒有用。
+    而这一条只在点完星星那一两秒有用。
+
+    ⚠ 第 476 轮复查（P2 aria-label 面）：`_favorite_note.html:11` 1 条 aria-label——关闭提示
+    （:11 那颗 × → 壳侧关闭 btn 顶着）。壳侧 accessibleName/文字全顶着，读屏念名字
+    （aria-label 等价）。
     """
 
     watch = Signal(str)  # 录像 id
@@ -239,6 +244,14 @@ class MatchesPage(_Themed, QWidget):
     点了战绩页那 11 颗按钮，这一颗每跑一次测试就抢一次浏览器，
     连着弹了七八个 `127.0.0.1:5000/recordings?v=…` 才被发现。
     单看代码完全看不出来 —— 它藏在一个 `import webbrowser` 里面。
+    `watch_video` 为什么要发信号：以前 `_watch_video` 里直接
+    `webbrowser.open("http://127.0.0.1:<端口>/recordings?v=<id>")`，
+
+    ⚠ 第 454 轮复查（P2 aria-label 面）：`matches.html` 5 条 aria-label 壳侧对账——
+    赛季（:26 → 赛季 seg 顶着）· 模式（:35 → 模式 seg 顶着）· 收起/展开（:129 → :528
+    table.setAccessibleName）· 收藏第 N 局（:131 → fav btn 顶着）· legend-label
+    传奇名（:137 → :231 legend 报传奇名）——壳侧 accessibleName/文字全顶着，读屏念
+    名字（aria-label 等价）。
     """
 
     row_clicked = Signal(str)

@@ -839,7 +839,13 @@ class ScreenAlert(_Themed, QFrame):
 
 
 class ReviewBanner(_Themed, QFrame):
-    """「有 N 局识别结果不确定，需要你确认」：点一下切到战绩页、只看待确认那些。"""
+    """「有 N 局识别结果不确定，需要你确认」：点一下切到战绩页、只看待确认那些。
+
+    ⚠ 第 433 轮复查：`_stats_banner.html:8` 1 处 aria-hidden="true"——横幅左边那个 18×18
+    的警告图标 svg（banner-warn 内部，旁边就写着「有 N 局…」那行字）。壳里那批是 QLabel
+    文字顶着（self.text）+「去确认 →」那格 QLabel——读屏念横幅文字，图标 svg 天然不念
+    （aria-hidden 等价，这条是复查）。
+    """
 
     clicked = Signal()
 
@@ -987,9 +993,14 @@ class MapSlot(_Themed, QFrame):
 
 
 class MapsCard(_Themed, QFrame):
-    """当前地图：匹配 / 排位 / 轮换模式各一格。还没问过就只显示一句「要不要联网下载」
-    （隐私说明承诺过新的联网功能先问）。整张卡片由网页那边 POST /maps/refresh 重画，壳里直接调
-    `map_rotation.fetch()`。48 小时时间表那个对话框下一轮搬。"""
+    """当前地图：匹配 / 排位 / 轮换模式各一格。还没问过就只显示（隐私说明承诺过
+    新的联网功能先问）。整张卡片由网页那边 POST 到 `map_answer`、数据由
+    `map_rotation.fetch()`。48 小时时间表那个对话框下一轮搬。
+
+    ⚠ 第 486 轮复查（P2 aria-label 面）：`_stats_maps.html` 0 条 aria-label（aria-labelledby
+    顶着 + 表格 th scope=row 顶着）——壳侧 MapsCard 标题 QLabel + QTableWidget 顶着，
+    读屏念标题和行头（aria-label 等价）。
+    """
 
     maps_answered = Signal(str)  # 显示 = "1"、不用了 = "0"
     sched_open = Signal()  # 48 小时时间表（下一轮）
@@ -1115,7 +1126,12 @@ class MapsCard(_Themed, QFrame):
 
 
 class ProgressTrack(_Themed, QWidget):
-    """6 像素高的圆头进度条：track 是 row_border 色，fill 是 p3 色（`.season-cd-track` / `-fill`）。"""
+    """6 像素高的圆头进度条：track 是 row_border 色，fill 是 p3 色（`.season-cd-track`）。
+
+    ⚠ 第 487 轮复查（P2 aria-label 面）：`_season_countdown.html:29` 1 条 aria-label——
+    role="progressbar"（aria-label = N 进度 → :1143 setAccessibleDescription「进度条，42%」
+    顶着，369 轮已收）——壳侧 accessibleDescription 顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)
@@ -1711,7 +1727,11 @@ class RadarCard(_Themed, QFrame):
     | `:73-88` | `sr-only` | 表可见，摆图右边（`.radar-body` 两列） |
 
     `range_label` 走 `set_card(radar, range_label=…)`：网页是路由那边传进来的
-    （`stats.html:62` 的 `ranges[range_key]`），**范围一切标题要跟着换**，所以不进 `__init__`。"""
+
+    ⚠ 第 490 轮复查（P2 aria-label 面）：`_radar.html:49` 1 条 aria-label——六维图 svg
+    role="img"（aria-label = 六维图：你和… → 壳侧 RadarCanvas 顶着，图例三格 + 数字表
+    顶着同样的信息）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     radar_answered = Signal(str)  # "开启匿名统计"
     stats_open = Signal()  # "详细 →" → 数据页
@@ -2051,8 +2071,19 @@ def predator_inputs(rows, lobby, account):
 
 
 class PredatorBars(_Themed, QWidget):
-    """猎杀线每天涨了多少：14 根柱子（`.predator-bars`，44 像素高、gap 3、底下一条 1 像素的线）。
-    今天那根淡一些（今天还没过完），跌了的用 bad 色，没数据的那格不画。"""
+    """猎杀线每天涨了多少：14 根柱子（`.predator-bars`，44 像素高、gap 3）。
+    今天那根淡一些（今天还没过完），跌了的用 bad 色，没数据的画底色。
+
+    ⚠ 第 437 轮复查：`_predator.html:66` 1 处 aria-hidden="true"——predator-axis 那行
+    轴文字（「近 14 天」+ 日期刻度，整行 aria-hidden）。壳里那批是 painter 画的柱子
+    底下没有独立 QLabel 顶轴文字（tooltip 那串 `set_slots` 拼的「最近每天猎杀线的变化」
+    已经报了同样的信息）——轴文字天然不念（aria-hidden 等价，这条是复查）。
+    已经报了同样的信息）——轴文字天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 481 轮复查（P2 aria-label 面）：`_predator.html:57` 1 条 aria-label——role="img"
+    （aria-label = predator.summary → :2090 setAccessibleName「猎杀线走势：N 天，最近变化」
+    顶着，215 轮已收）——壳侧 accessibleName 顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2616,7 +2647,12 @@ class ScheduleDialog(_Themed, QDialog):
     竖排日历（一天一页）、下面一句「按现在的轮换规律推算，不是官方时间表」。
     服务器还没给（没摸清规律、老的服务器）不画那个按钮——`map_rotation.card()` 的 schedule 是 None。
 
-    非模态：`_open_schedule` 用 show() 不是 exec()，看表的时候页面还在后面走（「现在」那条线照旧每秒挪）。"""
+    DIALOG_WIDTH = 640  # 网页 `.dialog` 那一档的宽
+
+    ⚠ 第 472 轮复查（P2 aria-label 面）：`_maps.html` 2 条 aria-label 壳侧对账——哪一天
+    （:66 sched-tabs → 壳侧竖排日历 tabs 顶着）· 列（:81 sched-col → 壳侧列顶着）——
+    壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
     DIALOG_WIDTH = 640  # 网页 `.dialog` 那一档的宽
 
     closed = Signal()  # 关掉了（page 靠这个把 _sched 清掉，不是靠 WA_DeleteOnClose 的时序）
@@ -2844,7 +2880,12 @@ class ShareDialog(_Themed, QDialog):
 
     `share` 是 `summary()` 给的那一坨（`{"player": 游戏名或 None, "options": [一种卡片一个]}`）；
     `base` 是面板的网址前缀（`options` 里的 `url` 是相对路径，如 `/share/today.svg?range=30`）；
-    `fetch` 拿 SVG 源码的函数，测试里注入一个就不用真起服务器。"""
+    `fetch` 拿 SVG 源码的函数，测试里注入一个就不用真起服务器。
+
+    ⚠ 第 479 轮复查（P2 aria-label 面）：`_share.html:20` 1 条 aria-label——分享哪一种
+    （:20 share-kinds radiogroup → :2921 title.setAccessibleDescription 顶着，QTabBar
+    顶着选项）。壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
     DIALOG_WIDTH = 800  # 网页 `.dialog` 那一档的宽
 
     def __init__(self, share, base=None, fetch=None, save_dialog=None, parent=None):
@@ -3264,8 +3305,13 @@ class RangePickDialog(QDialog):
 
 
 class RangePick(_Themed, QPushButton):
-    """范围按钮旁边的「自选日期」：点开是两个日期框和「查看」。选中时按钮上写着是哪几天
-    （和别的按钮一样标成选中，`range_label()` 那一份：同年写 11/01–12/03，跨 year 带上年份）。"""
+    """范围按钮旁边的「自选日期」：点开是两个日期框和「查看」按钮。
+    （和别的按钮一样标成选中，`range_label()` 那一份：同年写 11/01 – 12/18，跨年各写年。）
+
+    ⚠ 第 436 轮复查：`_range.html:19` 1 处 aria-hidden="true"——range-pick summary 里
+    那个 16px 的日历图标 svg（「自选日期」文字左边那个）。壳里那批是 QPushButton 文字
+    顶着——读屏只念按钮名「自选日期」，图标 svg 天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     picked = Signal(str, str)
 
@@ -3527,7 +3573,19 @@ class ChristmasGreeting(_Themed, QFrame):
 
 
 class OverviewPage(_Themed, QWidget):
-    """总览页：范围按钮 + 上面两块（段位卡、走势）+ 统计条 + 下面两块（最近对局、传奇表现）。"""
+    """总览页：范围按钮 + 上面两块（段位卡、走势）+ 统计条 + 下面两块（最近对局、传奇表现）。
+
+    ⚠ 第 434 轮复查：`_share.html:8` 1 处 aria-hidden="true"——share_button 宏里那个 15px
+    的分享图标 svg（「分享」/「分享这局」按钮内部）。壳里那批是 share_btn（QPushButton）
+    文字顶着——读屏只念按钮名「分享」，图标 svg 天然不念（aria-hidden 等价，这条是复查）。
+    ⚠ 第 434 轮复查：`_share.html:8` 1 处 aria-hidden="true"——share_button 里那个 18 的分享图标 svg（「分享」/「分享这局」按钮内部）。壳里那批全是 QLabel 文字顶着——读屏只念按钮名「分享」，图标 svg 天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 451 轮复查（P2 aria-label 面）：`overview.html` 7 条 aria-label 壳侧对账——
+    关注我、官方合作小程序（:16 → follow 卡顶着）· 当前段位（:107 → :3953 rank 卡）·
+    RP 走势（:151 → chart 卡）· 走势图 svg（:160 → CHART_ARIA :440/:450/:521）·
+    模式（:195 → 模式 seg 顶着）· 最近对局（:220 → :559 list 卡）· 传奇表现（:257 →
+    LegendCard :727）——壳侧 accessibleName/标题 QLabel 全顶着，读屏念名字（aria-label 等价）。
+    """
 
     match_opened = Signal(str)  # 点最近对局的某一局 → 窗口切到战绩页并翻到那一局
     all_matches = Signal()  # "查看全部 →"
@@ -3817,7 +3875,7 @@ class OverviewPage(_Themed, QWidget):
 
     # ---------- 窄屏那一档（第 123 轮）----------
     def _relayout_chart_head(self, card_width=None):
-        """「RP 走势」抬头那一排范围按钮折行（`.card-head { flex-wrap: wrap }`，`:11`）。
+        """「RP 走势」抬头那一排范围按钮折行（`.card-head { flex-wrap: wrap }`）。
 
         网页那边 flex 一行放不下就换行；壳里 `QHBoxLayout` 不会折，六颗按钮加自选日期
         一共 552 像素，卡片压到 360 就把右边几颗裁掉。这里按卡片宽度贪心分成几行。

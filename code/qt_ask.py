@@ -856,7 +856,10 @@ class AskCard(_Themed, QFrame):
         box.addWidget(actions_host)
         self.actions.setSpacing(8)
         self.actions.addStretch(1)
-        box.addLayout(self.actions)
+        #: ⚠ 第 412 轮（Relogys review 5057249591）：原来这儿还有一句
+        #: `box.addLayout(self.actions)`——`self.actions` 就是 `actions_box`，
+        #: 宿主 `actions_host` 已经 `addWidget` 进 `box` 了，再把 layout
+        #: 挂回 `box` 是重复挂载已有父级布局，Qt 运行时警告。删。
         for value, label, style in (row or {}).get("actions", []):
             button = QPushButton(label)
             button.setObjectName({"primary": "evoAskPrimary", "text": "evoTextLink"}.get(style, "evoAskPlain"))

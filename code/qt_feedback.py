@@ -1168,7 +1168,13 @@ class _Loader(QObject):
 
 
 class FeedbackPage(_Themed, QWidget):
-    """反馈页。"""
+    """反馈页。
+
+    ⚠ 第 455 轮复查（P2 aria-label 面）：`feedback.html` 5 条 aria-label 壳侧对账——
+    排序（:21 → FilterBar :442 sort_host）· 类型（:25 → :448 kind_host）· 状态（:31 →
+    fb-filter select 顶着）· 搜索反馈（:40 → QLineEdit placeholder 顶着）· 反馈列表
+    （:48 → :1286 inner）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     back = Signal()
 

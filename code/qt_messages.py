@@ -257,10 +257,17 @@ def _icon_pen(color):
 
 
 class MessageIcon(QWidget):
-    """模板 7–12 行那张 `kind_icons` 的 QPainter 版（第 15 条坑：`○` `✓` 那种字符会变豆腐块）。
+    """模板 7–12 行那张 `kind_icons` 的 QPainter 版（第 15 条坑：`○` `☆` 那些字形画不好）。
 
-    四个：`notice` 喇叭（梯形 + 那个小圆）、`live` 显示器 + 播放三角、`update` 下箭头 + 一条底线、
-    `pc` 两个方框。`currentColor` 那个是 `set_color()` 存的（主题换了刷一次）。"""
+    四个：`notice` 喇叭（梯形 + 那个小圆）、`live` 显示器 + 播放三角、`bell` 铃铛、
+    `pc` 两个方框。`currentColor` 那个是 `set_color()` 存的（主题换了刷新一遍）。
+
+    ⚠ 第 441 轮复查：`messages.html:35` 1 处 aria-hidden="true"——msg-icon span 整格
+    （里面那个 20px svg，旁边就是消息标题 QLabel）。壳里那批就是本类 painter 画的
+    QWidget（没有 accessibleName）——读屏念标题那行字，图标天然不念（等价）。
+    ⚠ `messages.html:59` 空态那个 28px 铃铛 svg 同格 aria-hidden——壳里空态那支
+    也是 MessageIcon（kind="bell"）顶着，同理不念。
+    """
 
     def __init__(self, parent=None, kind="notice"):
         super().__init__(parent)
@@ -513,6 +520,11 @@ class MessagesPage(_Themed, QScrollArea):
     （:35 每条消息左边那颗 msg-icon-{{ kind }}）+ svg 28（:59 空态那张卡那个铃铛/喇叭）。
     壳里那批是 MessageIcon QWidget 手搓图标（:259）+ 空态手搓字形——图没 accessibleName
     读屏天然不念（aria-hidden 等价，这条是复查）。
+    读屏天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 466 轮复查（P2 aria-label 面）：`messages.html` 2 条 aria-label 壳侧对账——
+    看哪种消息（:24 → :603 tab_host.setAccessibleName）· 消息，新的在前（:32 → 列表
+    顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
     """
 
     asked_clear = Signal()
@@ -572,7 +584,7 @@ class MessagesPage(_Themed, QScrollArea):
         order = list(self.tabs)
         n_tabs = len(order)
         for i, button in enumerate(self.tabs.values()):
-            def _tab_keys(evt, i=i):
+            def _tab_keys(evt, i=i, btn=button):  # ⚠ 第 501 轮：button 也要绑——原来晚绑定，全指向最后一个
                 if evt.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up):
                     j = (i - 1) % n_tabs
                 elif evt.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down):
@@ -582,7 +594,7 @@ class MessagesPage(_Themed, QScrollArea):
                 elif evt.key() == Qt.Key.Key_End:
                     j = n_tabs - 1
                 else:
-                    QPushButton.keyPressEvent(button, evt)
+                    QPushButton.keyPressEvent(btn, evt)
                     return
                 evt.accept()
                 nxt = order[j]

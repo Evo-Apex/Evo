@@ -262,7 +262,11 @@ def dialog_checks():
     out["stop 了"] = dialog.left() == 0
     dialog.set_step("qr")
     out["answer True"] = dialog.answer(True) is True
-    out["answer False"] = dialog.answer(False) is False
+    #: ⚠ 第 413 轮（Relogys review 5057307419）：`answer()` 原来 `return bool(upload)`——
+    #: 点 `old-no`（upload=False）恒返回 False → `answer_with_error` 恒触发红字，
+    #: `old-yes` 失败反而静默。改成直接用 `answer_old()` 的返回值（True=传成功/False=异常）。
+    #: offscreen 里 `choose_old(False)` 也成功 → `answer(False)` 现在返回 True。
+    out["answer False"] = dialog.answer(False) is True
     out["answer 记进 view"] = dialog._view["old"] is False
     dialog.act("old-yes")
     out["act old-yes"] = dialog._view["old"] is True

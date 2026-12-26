@@ -99,3 +99,6 @@ launch_pick.json
 
 # 轮次简报是本地工作文档，不进仓库（第 145 轮曾误提交 23 份，已从历史摘除）
 docs/_brief*.md
+
+# 校准工作区（stage_image 落的临时截图，测试/运行时产物）
+calibration-workspace/

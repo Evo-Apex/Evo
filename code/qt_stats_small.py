@@ -439,6 +439,10 @@ class SpreadBar(_Themed, QFrame):
 
     现在自己 paint：**按百分比算、每次 paint 重算**，整条圆角当裁剪区
     （等价于 CSS 的 `overflow: hidden`），段是直角 `fillRect`。
+
+    ⚠ 第 483 轮复查（P2 aria-label 面）：`_stats_cells.html:25` 1 条 aria-label——bar stacked
+    role="img"（aria-label = spread → :462 setAccessibleName 顶着，第 108 轮那条）。壳侧
+    accessibleName 顶着，读屏念名字（aria-label 等价）。
     """
 
     COLORS = {"p1": "#c8a05a", "p2": "#a8b0bc", "p3": "#7b8492", "p4": "#5a6270", "p5": "#454b56"}
@@ -568,7 +572,12 @@ class CardHead(_Themed, QFrame):
 
 
 class ReviewBanner(_Themed, QFrame):
-    """`review_banner(count)`：顶部那条黄提醒，点一下去战绩页只看待确认的局。"""
+    """`review_banner(count)`：顶部那条黄提醒，点一下去战绩页只看待确认的局。
+
+    ⚠ 第 478 轮复查（P2 aria-label 面）：`_stats_banner.html` 0 条 aria-label（纯链接 a
+    标签，读屏念链接文字）——壳侧 ReviewBanner :609 setAccessibleName(banner_text) 顶着，
+    读屏念那句「有 N 局识别结果不确定，需要你确认」（链接文字等价）。
+    """
 
     clicked = Signal(object)
 
@@ -890,7 +899,12 @@ class ChartCanvas(QWidget):
 
 
 class KdCard(_Themed, QFrame):
-    """`kd_card(one)`：名字 + 两张 stat-card + 两条曲线。"""
+    """`kd_card(one)`：名字 + 两张 stat-card + 两条曲线。
+
+    ⚠ 第 492 轮复查（P2 aria-label 面）：`_stats_kd.html:19` 1 条 aria-label——曲线 svg
+    （aria-label = N + 标题 + 共 N 局 → 壳侧 ChartCanvas :766 顶着 + KdCard 标题 QLabel
+    顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None, one=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)

@@ -229,7 +229,12 @@ class Progress(_Themed, QWidget):
     `.progress-bar`（`width: 42%`，`transition: width .45s linear`）；解压那一档是
     `.progress-busy`（`width: 35%` + `evo-busy` 那个来回走的动画）。
     壳里横条是两张 `QFrame`（底 + 那条），宽度按比例算 —— 动画不搬（`style_motion.css:70`
-    关了「动画效果」本来就停在中间）。"""
+    关了「动画效果」本来就停在中间）。
+
+    ⚠ 第 467 轮复查（P2 aria-label 面）：`_update.html` 2 条 aria-label 壳侧对账——
+    下载进度（:20 → 壳侧横条 QFrame + QLabel 那句顶着）· 正在解压（:28 → 同格顶着）
+    ——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)
@@ -274,11 +279,16 @@ class Progress(_Themed, QWidget):
 class UpdateBanner(_Themed, QFrame):
     """有新版本那一条（`base.html:118` `{{ upd.banner(update_offer, update_job) }}`）。
 
-    网页 `.banner-info.update-banner`：一个 18×18 的圈加向上箭头 + `.grow` 主句 +
-    进度 + 几颗按钮 + 「以后再说」。壳里一颗 `QFrame`：上排「圈 + 主句 + 提示」，
-    下排「进度 + 按钮」（`.banner-info` 是 `flex-wrap: wrap`，摆不下就换行）。
+    网页 `.banner-info.update-banner`：一个 18×18 的圈加向上箭头 + `.grow` 文字 +
+    进度 + 几颗按钮 + 「以后再说」。壳里一颗 `QFrame`：上排「圈 + 文字」下排「进度 + 按钮」
+    （`.banner-info` 是 `flex-wrap: wrap`，摆不下就换行）。
 
-    `asked` 那个信号带一个键（`plan()` 那七种），窗口那边接。"""
+    `asked` 那个信号带一个键（`plan()` 那七种），窗口那边接。
+
+    ⚠ 第 427 轮复查：`_update.html:62` 1 处 aria-hidden="true"——横幅左边那个 18×18 的
+    圈加向上箭头 svg。壳里那批是 QLabel setPixmap 顶着的图标（`self.icon`，`ICON_PX` 18）
+    ——整条 role="status"/"alert" 报文字，图标天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     asked = Signal(str)
 

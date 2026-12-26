@@ -682,7 +682,13 @@ class Powered(_T2):
 
 # ---------- 训练赛积分那个整页（esports_scrims 37–138 行）----------
 class ScrimChip(_T2):
-    """上面那一排卡片里的一张（`.sc-event`）：进行中带一个点、选中的那个 `on`。"""
+    """上面那一排卡片里的一张（`.sc-event`）：进行中带一个点、选中的那个 `on`。
+
+    ⚠ 第 460 轮复查（P2 aria-label 面）：`esports_scrims.html` 4 条 aria-label 壳侧对账——
+    选一场训练赛（:53 sc-events → ScrimChip 顶着）· 事件 label（:57 → :724 event_aria）·
+    sc-place（:108 → PlaceCell :761）· sc-pg（:122 → PlayerCell :799）——壳侧
+    accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     picked = Signal(str)
 
@@ -1885,7 +1891,14 @@ class WkBoard(_Themed, QScrollArea):
 
 
 class WeeklyPage(_Themed, QScrollArea):
-    """每周总结那个整页（模板 11–131 行）。"""
+    """每周总结那个整页（模板 11–131 行）。
+
+    ⚠ 第 456 轮复查（P2 aria-label 面）：`esports_weekly.html` 5 条 aria-label 壳侧对账——
+    选一周（:44 sc-events → EventCard/EventRow 顶着，:724 event_aria）· 周 label
+    （:48 → :724/:750 EventCard accessibleName）· 选榜（:70 wk-chips → chip 顶着 :1532）·
+    选地图（:73）· 选赛区（:77）——壳侧 accessibleName/文字全顶着，读屏念名字
+    （aria-label 等价）。
+    """
 
     asked_retry = Signal()
 

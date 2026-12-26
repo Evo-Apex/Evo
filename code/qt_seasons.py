@@ -1030,6 +1030,12 @@ class SeasonsPage(_Themed, QWidget):
     `StatsRoot.pick_tab` 那句是 `if hasattr(page, "reload") and getattr(page, "_loaded", True)`
     —— 所以 `__init__` 里就取一次数、`_loaded` 留 True，两个挂法都不会出现「进来是空的」
     （`qt_stats.StatsPage:831` 那个 `showEvent` 就是为 `defer=True` 补的）。
+    （`qt_stats.StatsPage:831` 那个 `showEvent` 就是为 `defer=True` 补的）。
+
+    ⚠ 第 462 轮复查（P2 aria-label 面）：`seasons.html` 3 条 aria-label 壳侧对账——
+    15 个数（:12 → :396 NumberForm GRID_ARIA）· 录入历史赛季数据（:46 → SeasonCard/
+    NumberForm 顶着）· 看哪一种（:87 → :830 seg.setAccessibleName）——壳侧
+    accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
     """
 
     asked_back = Signal()

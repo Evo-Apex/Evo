@@ -530,10 +530,20 @@ class _T2(_Themed, QFrame):
 
 # ---------- 一、录像页那 9 个图标（_rec_icons 18 行）----------
 class EventIcon(QWidget):
-    """24×24 的线条图标（2026-11-21 用户要的：别只用颜色分，自己画图标）。
+    """24×24 的线条图标（2026-11-21 用户要的：别只用颜色分，自己画一套）。
 
-    颜色跟着事件（`EV_ICON_CSS`）；`ev-assist-knock` 那个圈是**虚线**准星（`stroke-dasharray="3 2.4"`）。
-    认不出的画兜底那个圆（模板 `or '<circle cx="12" cy="12" r="5"/>'`）。
+    颜色跟着事件（`EV_ICON_CSS`）；`ev-assist-knock` 那个圈是**虚线**准星。认不出的
+    画兜底那个圆（模板 `or '<circle cx="12" cy="12" r="5"/>'`）。
+
+    ⚠ 第 435 轮复查：`_rec_icons.html:17` 1 处 aria-hidden="true"——ev_icon 宏那个 svg
+    本体（`focusable="false"` + aria-hidden，每个事件图标都带）。壳里那批就是本类
+    painter 画的 QWidget（paintEvent 手画线条，没有 accessibleName）——旁边就是
+    kind_name 那个中文 QLabel（「击倒」「成盒」那些），图标天然不念（aria-hidden 等价）。
+    kind_name 那个中文 QLabel（「击倒」「成盒」那些），图标天然不念（aria-hidden 等价）。
+
+    ⚠ 第 480 轮复查（P2 aria-label 面）：`_rec_icons.html` 0 条 aria-label（纯 svg 图标宏，
+    aria-hidden 已收）——壳侧 EventIcon painter 画的 QWidget + 旁边 kind_name QLabel 顶着，
+    读屏念事件名（图标天然不念，aria-label 等价）。
     """
 
     def __init__(self, parent=None, css="ev-knock", size=14):
@@ -609,10 +619,17 @@ class EventIcon(QWidget):
 
 # ---------- 二、录入历史赛季数据（_season_import 78 行）----------
 class SeasonImport(_T2):
-    """`import_box` 那个宏：没开是说明 + 「开始录入」；开着是倒计时（每秒走）+ 读到几项 + 「结束录入」。
+    """`import_box` 那个宏：没开是说明 + 「开始录入」；开着是倒计时（还剩多久、
+    已录入多少局、去待核对）。
 
-    `import_script` 那两个定时器变成 Qt 的：1 秒走一下倒计时、3 秒问一次状态。正在改某一项时
+    `import_script` 那两个定时器变成 Qt 的：1 秒走一下倒计时、3 秒问一句
     （`dirty`）不喊刷新，在待核对那一行说一句。
+
+    ⚠ 第 417 轮复查：`_season_import.html:12-13` 2 处 aria-hidden="true"——season-dot
+    圆点（:12 倒计时前面那个会跳的小圆点）+ season-clock 倒计时数字（:13 那个
+    `{{ mode.remaining }}` 的 num span）。壳里那批是手搓圆点 QLabel/装饰字形 + 倒计时
+    QLabel 文字——读屏只念 accessibleName（那格报「录入中」），装饰件天然不念
+    （aria-hidden 等价，这条是复查）。
     """
 
     asked_stop = Signal(str)
@@ -797,7 +814,12 @@ class SeasonImport(_T2):
 
 # ---------- 三、识别校准那三条提醒（_calibration_notices 63 行）----------
 class CalNotices(_T2):
-    """`base.html` 那个三分支 + 引导那 5 步 + `cal-pack-prompt` + 两个 `<template>`。"""
+    """`base.html` 那个三分支 + 引导那 5 步 + `cal-pack-prompt` + 两个 `<template>`。
+
+    ⚠ 第 473 轮复查（P2 aria-label 面）：`_calibration_notices.html` 2 条 aria-label
+    壳侧对账——待重新校准区域（:5 cal-res-pending → 本栏两个列表顶着）· 待适配页面
+    （:15 同格顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     asked_dismiss = Signal()
     asked_center = Signal()

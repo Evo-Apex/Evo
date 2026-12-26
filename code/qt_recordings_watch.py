@@ -207,7 +207,14 @@ def _clock(seconds):
 class EventLane(_Themed, QFrame):
     """自己画的那条时间轴（模板 60–75 那一档）：一整条轨道 + 事件点 + 断掉的那几段（深色）。
 
-    ⚠ 不等比缩放：轨道按 `duration` 归一化，点按 `t / duration` 摆。"""
+    ⚠ 不等比缩放：轨道按 `duration` 归一化，点按 `t / duration` 摆。"
+
+    ⚠ 第 453 轮复查（P2 aria-label 面）：`recordings_watch.html:90/:94` 2 条 aria-label
+    ——事件 lane 上每个事件按钮（`e.label` + `e.clock` + 从前 N 秒）+ 整条 lane 汇总
+    （N 个事件）。壳里那批是 EventRow 顶着（:464 一行一个，读屏念 label + clock）·
+    整条 lane 壳侧 accessibleName「时间轴：点一下跳过去」（:233）——读屏念名字
+    （aria-label 等价，这条是复查）。
+    """
 
     asked_seek = Signal(float)
 
@@ -395,6 +402,12 @@ class EventList(_Themed, QScrollArea):
                       border: 1px solid var(--border); border-radius: 999px; }  /* 185 行 */
 
     **药丸、放一行摆到放不下就换行**（和第 93 轮比赛页那条筛选栏同一个 `qt_layouts.WrapBox`）。
+                      border: 1px solid var(--border); border-radius: 999px; }  /* 185 行 */
+
+    ⚠ 第 453 轮复查（P2 aria-label 面）：`recordings_watch.html:136` 1 条 aria-label——
+    `<ol class="rec-events">` 整排「这局的事件（点了从前 N 秒开始放）」。壳里那批是
+    本类 QScrollArea 顶着（EventRow 一行一个，读屏念 label）——读屏念名字（aria-label
+    等价，这条是复查）。
     """
 
     asked_seek = Signal(float)

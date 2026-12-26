@@ -1983,7 +1983,14 @@ class RecSection(SettingsSection):
 
 
 class RecPanel(QScrollArea):
-    """整栏（外面套一个滚动区，886 行那一栏内容高）。"""
+    """整栏（外面套一个滚动区，886 行那一栏内容高）。
+
+    ⚠ 第 458 轮复查（P2 aria-label 面）：`_settings_recording.html` 5 条 aria-label
+    壳侧对账——试录回放（:95 → :1590 button TEST_REPLAY）· 事件前/后录几秒（:169/:173 →
+    :1801 spin.setAccessibleName）· 满足任一项（:203 → :1875 KEEP_GROUP_LABEL）·
+    保留整局（:217 → :1801 spin 同格）——壳侧 accessibleName 全顶着，读屏念名字
+    （aria-label 等价）。
+    """
 
     category = "video"  # 设置页 select() 按这个认栏
 

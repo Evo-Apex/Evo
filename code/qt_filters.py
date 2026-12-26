@@ -172,7 +172,18 @@ class FilterPick(_Themed, QFrame):
 
 
 class FilterBar(_Themed, QWidget):
-    """筛选栏（`.filters`）。改了任何一项就重新取一次数（网页那边是 `form.submit()`）。"""
+    """筛选栏（`.filters`）。改了任何一项就重新取一次数（网页那边 `filter-form` 里
+    所有 input 都带 `form` 属性，改一个就 submit）。
+
+    ⚠ 第 439 轮复查：`_page_refresh.html:5` 1 处 aria-hidden="true"——page_refresh 宏里
+    那个 16px 的刷新图标 svg（按钮内部，按钮本体带 aria-label「刷新战绩」）。壳里那批是
+    self.refresh 那颗 QPushButton 顶着——accessibleName「刷新战绩」+ 图标是 8 帧转的
+    （qt_theme.refresh_frames），读屏只念 accessibleName，图标 svg 天然不念（等价）。
+
+    ⚠ 第 477 轮复查（P2 aria-label 面）：`_page_refresh.html:4` 1 条 aria-label——刷新
+    （:4 那颗 icon-btn → :288 refresh.setAccessibleName 顶着，122 轮已收）。壳侧
+    accessibleName 顶着，读屏念名字（aria-label 等价）。
+    """
 
     changed = Signal()  # 条件变了（页面去重拼 Query、回第一页）
     account_changed = Signal()  # 换了账号（账号那两维不在这一排上，页面自己换）

@@ -397,7 +397,14 @@ class WarnBanner(_Themed, QFrame):
 
 
 class PacksBanner(_Themed, QFrame):
-    """最上面那条常驻的测试说明（`.packs-beta`）。"""
+    """最上面那条常驻的测试说明（`.packs-beta`）。
+
+    ⚠ 第 442 轮复查：`packs.html:42` 1 处 aria-hidden——banner 左边那个 24px 的信息图标
+    svg（section 本体带 aria-label「开箱计数器测试说明」）。壳里那批是 accessibleName
+    顶着（:411 setAccessibleName）+ 图标 svg 天然不念（等价）。
+    ⚠ `packs.html:89` pity-toggle 里那个 16px 的图标 svg 同格——壳里那批是 gear 那颗
+    QPushButton 顶着（331/334 轮已补 accessibleName/Description），图标 svg 天然不念。
+    """
 
     link_clicked = Signal(str)
 
@@ -1764,6 +1771,15 @@ class PacksPage(_Themed, QWidget):
     图标）+ svg 16（:89 卡上/按钮上那颗小图标）。壳里那批全是 QLabel 文字/手搓字形/
     装饰 QFrame——读屏只念 accessibleName（空态报那句话），装饰件天然不念
     （aria-hidden 等价，这条是复查）。
+    装饰 QFrame——读屏只念 accessibleName（空态报那句话），装饰件不念
+    （aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 449 轮复查（P2 aria-label 面）：`packs.html` 8 条 aria-label 壳侧对账——
+    开箱计数器测试说明（:41 → :419）· 认领到哪个游戏账号（:72 → 横幅 claim 顶着）·
+    pity-toggle（:88 → :499 gear，331/334 已收）· 筛选开箱记录（:152 → FilterSeg
+    accessibleName）· 将本次开箱认领到哪个游戏账号（:219 → :1276 claim_box）·
+    关闭审核（:280 → 审核对话框 close 顶着）· 统一箱型（:285 → :1440 bulk_type）·
+    自定义活动箱名称（:290 → :952 kind_custom）——壳侧 accessibleName 全顶着。
     """
 
     def __init__(self, conn, parent=None, defer=True):

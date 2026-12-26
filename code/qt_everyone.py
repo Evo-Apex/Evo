@@ -458,7 +458,18 @@ from qt_filters import FilterSeg
 
 
 class Bar(QWidget):
-    """模板 36–40 行那个横条（选用率、武器占比、段位分布、`beat-track` 共用一个）：最多的那个占满。"""
+    """模板 36–40 行那个横条（选用率、武器占比、段位分布、`beat-track` 共用一个）：最多的那个占满。
+
+    ⚠ 第 416 轮复查：`_stats_everyone_cards.html:115-128` 2 处 aria-hidden="true"——
+    beat-track 节拍条（:115 那个空 div，JS 画渐变条）+ chevron 折叠箭头（:128 更多
+    段位分布那个 summary 里的小 svg）。壳里那批是 painter 画的 Bar（读屏看不见，
+    label 进 accessibleName）+ 手搓 chevron 字形——天然不念（aria-hidden 等价）。
+    label 进 accessibleName）+ 手搓 chevron 字形——天然不念（aria-hidden 等价）。
+
+    ⚠ 第 485 轮复查（P2 aria-label 面）：`_stats_everyone_cards.html:112` 1 条 aria-label——
+    beat-track role="img"（aria-label = 超过 N% 的玩家 → :476 setAccessibleName(label) 顶着）。
+    壳侧 accessibleName 顶着，读屏念名字（aria-label 等价）。
+    """
 
     def __init__(self, parent=None, width=0.0, height=5, color=None, label=""):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -517,6 +528,11 @@ class Podium(QWidget):
     箭头 svg（:10/:12）+ pick-bar 选择条（:38）+ podium-meta 占位（:63）+ podium-step 台阶
     （:65）。壳里那批全是 QLabel 文字/手绘横条/装饰 QFrame——读屏只念 accessibleName
     （领奖台报名次），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    （领奖台报名次），装饰件天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 484 轮复查（P2 aria-label 面）：`_stats_everyone.html:47` 1 条 aria-label——前三名
+    （:47 podium ol → 壳侧 Podium 三个 slot 顶着，读屏按 1、2、3 顺序念）。壳侧文字全顶着，
+    读屏念名次（aria-label 等价）。
     """
 
     def __init__(self, parent=None, items=None, kind="legend"):
@@ -648,8 +664,21 @@ class Podium(QWidget):
 
 
 class LockedPage(_Themed, QFrame):
-    """`_stats_everyone_locked.html` 那个宏：后面一张看不清的示意卡片（七条灰块，读屏跳过、点不到），
-    前面写「开启匿名统计后可以查看全体玩家的数据」+ 开启按钮 + 去设置页关闭的链接。不下载任何数据。"""
+    """`_stats_everyone_locked.html` 那个宏：后面一张看不清的示意卡片（七根
+    假条 + 假数字），前面写「开启匿名统计后可以查看全体玩家的数据」+ 开启按钮 + 去
+    设置那根链接。
+
+    ⚠ 第 415 轮复查：`_stats_everyone_locked.html:7-14` 2 处 aria-hidden="true"——
+    locked-preview 整卡（:7 后面那张看不清的示意卡，整张 `aria-hidden + inert`）
+    + locked-icon 锁图标（:14 卡片中央那个锁 svg）。壳里那批是 ghost 假条 QWidget
+    手绘（ghost_widths 那几张）+ 手搓锁字形——读屏天然不念（inert + aria-hidden
+    等价，这条是复查）。
+    等价，这条是复查）。
+
+    ⚠ 第 488 轮复查（P2 aria-label 面）：`_stats_everyone_locked.html` 0 条 aria-label
+    （aria-labelledby + 两个 aria-hidden 顶着）——壳侧 LockedPage 标题 QLabel + ghost 手绘
+    顶着，读屏念标题（aria-label 等价）。
+    """
 
     asked = Signal(str)   # 点了「开启匿名统计」
 
@@ -736,7 +765,13 @@ class LockedPage(_Themed, QFrame):
 
 
 class Card(_Themed, QFrame):
-    """一张卡（`_stats_card.html` 那个 `card_head`）：标题 + 内容 + 可选「查看完整表格」。"""
+    """一张卡（`_stats_card.html` 那个 `card_head`）：标题 + 内容 + 可选的「查看全部」foot。
+
+    ⚠ 第 418 轮复查：`_peek.html:10-16` 2 处 aria-hidden="true"——peek-arrow 箭头
+    （:10 「查看全部 N 个」后面那个 svg）+ back-link 返回箭头（:16 完整表格页左上角
+    回到卡片那页那个 svg）。壳里那批是 `›` 字形顶着（`show_more` 那个按钮）+ 手搓返回
+    字形——读屏天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     asked = Signal(str)
 
@@ -1072,8 +1107,20 @@ class RowsCard(Card):
 
 
 class EveryonePage(_Themed, QScrollArea):
-    """「全体玩家」那一页（`stats_all.html` 那个骨架）：没开 → 锁住那页；开了 → 四张卡 + 段位分布，
-    点「查看完整表格」换成三张完整表格（还是同一页，不是新页面）。"""
+    """「全体玩家」那一页（`stats_all.html` 那个骨架）：没开 → 锁定卡；开了 → 三张卡；
+    点「查看完整表格」换成三张完整表格（还是同一页，不是新页）。
+
+    ⚠ 第 425 轮复查：`stats_all.html:33` 1 处 aria-hidden="true"——刷新按钮里那个 16px
+    的循环箭头 svg（`:32` everyone-refresh 图标按钮内部）。壳里那批是 QToolButton 文字
+    顶着（accessibleName「刷新全体玩家的数据」已报，svg 天然不念，aria-hidden 等价）。
+    顶着（accessibleName「刷新全体玩家的数据」已报，svg 天然不念，aria-hidden 等价，
+    这条是复查）。
+
+    ⚠ 第 459 轮复查（P2 aria-label 面）：`stats_all.html` 4 条 aria-label 壳侧对账——
+    刷新全体玩家的数据（:32 → refresh btn 顶着，:1100 已报）· 统计范围（:52 seg →
+    壳侧 FilterSeg 顶着）· 模式（:60 seg）· 段位（:69 seg）——壳侧 accessibleName/
+    文字全顶着，读屏念名字（aria-label 等价）。
+    """
 
     KEYS = ("legends", "combos", "weapons")
 

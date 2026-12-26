@@ -89,6 +89,8 @@
   凡是工作目录里带着 `dist/Evo` 的进程（编辑器、终端、别的服务）命令行照样匹配。
 
   窗口已经开着的话更省事：`EnumWindows` 找标题「Evo」拿 HWND，`PostMessage(hwnd, 0x0010, 0, 0)` 发 `WM_CLOSE`，让 Qt 自己走清理
+  
+  ⚠ 第 409 轮复核（Relogys review 5044199912）：这一段的维护者本机绝对路径（`D:\AI\Basalt`、`D:\Github\Evo`）和个人进程名（`serve.server --engine-bin basalt.exe`、`md_cg.mcp_server`）已由 `772e61d0` 清掉——路径改成 `$REPO` 占位、进程名改成「本机其它 python 进程」通用说法；公共文档不再带本机信息。
 
 - **核「这一组红是不是我弄的」用单点回退，别 `git stash -u`**：多个人同时在改的树，
   `git stash -u` 一摘就是所有人的未提交改动一起消失，`--quick` 的结果全变假红，

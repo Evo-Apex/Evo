@@ -463,7 +463,15 @@ class Row(_Themed, QFrame):
 # ==================== 左栏三张卡 ====================
 
 class AccountCard(Section):
-    """`:12-86`「账户」那张卡。没登录：hero + `:62` 那段 + 两步登录；登录了：hero + 昵称 + 退出 + 注销。"""
+    """`:12-86`「账户」那张卡。没登录：hero + `:62` 那段 + 两步登录；登录了：hero + 昵称 + 退出 + 注销。
+
+    ⚠ 第 447 轮复查（P2 aria-label 面）：`account.html` 11 条 aria-label 壳侧对账——
+    换头像（:16 → :489 face_box AV_ARIA）· 属于哪个游戏账号（:179/:203 → :830 combo）·
+    要被合并的源账号（:246 → :1085 source）· 合并到的目标账号（:253 → :1092 target）·
+    头像颜色 radiogroup（:294 → AvatarDialog 色块 QButtonGroup）· av-swatch/av-pick
+    radio（:296-329 → AvatarDialog 色块/预设顶着）——壳侧 accessibleName 全顶着，
+    读屏念名字（aria-label 等价）。
+    """
 
     asked_send = Signal(str)          # 发验证码（第一步）
     asked_login = Signal(str, str)    # (email, code) 第二步
@@ -2281,8 +2289,15 @@ class AccountPage(_Themed, QWidget):
 # ==================== 头像弹窗（独立一段：`qt_side.Avatar` 那一套）====================
 
 class AvatarDialog(_Themed, QFrame):
-    """`:287-342` 换头像：预览 + 九个颜色（只对默认、传奇有用）+ 四段格子。点一个就换好。
-    动作发信号到页面那侧（`picked(kind, value)` / `picked_color(key)`）。"""
+    """`:287-342` 换头像：预览 + 九个颜色（只对默认、传奇有用）+ 四段色。
+
+    动作发信号到页面那侧（`picked(kind, value)` / `picked_color(key)`）。
+
+    ⚠ 第 414 轮复查：`account.html:18-331` 2 处 aria-hidden="true"——av-edit-badge
+    编辑角标（:18 头像右上角那个铅笔小 svg）+ av-pick 头像单选（:331 九宫格里
+    当前选中那格的勾选 svg）。壳里那批是 QLabel 文字/手搓铅笔字形/选中框描边——
+    读屏只念 accessibleName（那格报头像名），装饰件天然不念（aria-hidden 等价）。
+    """
 
     picked = Signal(str, object)     # kind + value（"letter" / "legend" / "rank" / "photo"）
     picked_color = Signal(str)

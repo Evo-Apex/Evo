@@ -3411,7 +3411,15 @@ _WORD_HANDLERS = {("folder", "导出全部 CSV"): "_press_export"}
 
 
 class SettingsPage(_Themed, QWidget):
-    """设置页：左列九栏 + 右边一栏一栏切。"""
+    """设置页：左列九栏 + 右边一栏一栏切。
+
+    ⚠ 第 446 轮复查（P2 aria-label 面）：`settings.html` 12 条 aria-label 壳侧对账——
+    设置分类（:19 → :3481 nav_inner）· 主题（:34 → theme-select QComboBox 文字顶着）·
+    宽/高（:263/:267 → 数字输入 accessibleName）· 鸣谢（:734 → :2922 ABOUT_CARD_TITLE）·
+    开发者链接（:739 → :2447 face）· 排行榜（:755/:776 → :2303）· 数据伙伴（:797 → :3373）·
+    国内渠道（:825 → :2741 MIRROR_ARIA）· 微信收款码（:856 → :3140）· 短码（:890 → :2490）
+    ——壳侧 accessibleName 全顶着，读屏念名字（aria-label 等价）。
+    """
 
     back = Signal()
 

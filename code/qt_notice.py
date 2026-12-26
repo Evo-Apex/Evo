@@ -325,6 +325,12 @@ class NoticeCenter(_Themed, QDialog):
     （:16/:21/:31 那几颗标题/状态图标）+ nc-empty-icon 空态图标 28（:39/:45 空态那颗大图标）。
     壳里那批全是 QLabel 文字/手搓字形/装饰 QFrame——读屏只念 accessibleName（空态报那两句话、
     图标天然不念），装饰件不念（aria-hidden 等价，这条是复查）。
+    图标天然不念），装饰件不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 465 轮复查（P2 aria-label 面）：`_notice_center.html` 3 条 aria-label 壳侧对账——
+    公告和更新日志（:9 → dialog 本体 setWindowTitle/accessibleName 顶着）· 公告和更新
+    日志 tablist（:14 → NoticeTab :285 顶着）· 关闭（:30 → nc-x btn 顶着）——壳侧
+    accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
     """
 
     changed = Signal(str, object)   # 切栏 / 勾那个框

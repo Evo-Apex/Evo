@@ -569,6 +569,12 @@ class Cut(QWidget):
     """剪辑轨上的一段（`.rec-cut`）：一个序号 + 两个把手（左拖改起点、右拖改终点）。
 
     中间那块拖 = 整段平移；点一下 = 选中。移动超过 `LANE_CLICK` 像素才算拖（不然点一下会抖）。
+    中间那块拖 = 整段平移；点一下 = 选中。移动超过 `LANE_CLICK` 像素才算拖。
+
+    ⚠ 第 463 轮复查（P2 aria-label 面）：`_recordings_watch_merge.html` 3 条 aria-label
+    ——上移/下移/取消选择（:72/:74/:76 三个 rec-edit-icon 按钮）。壳里那批是 row_aria
+    （:360 up/down/del）顶着——读屏念「第 N 段往前挪/往后挪/删掉第 N 段」（aria-label
+    等价，这条是复查）。
     """
 
     pressed = Signal(object)  # ("start" | "end" | "move", index, x)
@@ -745,6 +751,20 @@ class EditLane(_Themed, QFrame):
     rec-cut-edge start/end（:268/:269 切割线两端）+ rec-edit-no（:283 缩放数字）。壳里
     Cut 是 QWidget 自绘把手（两个 handle :302/:303 已收 valuetext）+ 缩放数字是 QLabel
     装饰字——aria-hidden 等价，这条是复查。
+    Cut 是 QWidget 自绘把手（两个 handle :302/:303 已收 valuetext）+ 缩放
+    装饰字——aria-hidden 等价，这条是复查。
+
+    ⚠ 第 448 轮复查（P2 aria-label 面）：`_recordings_watch_edit.html` 9 条 aria-label
+    壳侧对账——缩小/放大视野（:35/:37 → ZoomBar :1156/:1158）· 起点/终点 handle
+    （:49/:53 → Cut 两个 handle 已收 valuetext/aria-valuenow）· 起点提前/推后、
+    终点提前/推后（:66-73 → QToolButton 文字顶着）· 要剪的几段（:80 → :771 EDIT_LANE_ARIA）
+    ——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    aria-hidden 等价，这条是复查。
+
+    ⚠ 第 470 轮复查（P2 aria-label 面）：`_recordings_watch_edit_render.html` 2 条 aria-label
+    壳侧对账——行按钮（:171 up/down/del → row_aria :360 顶着，463 轮已收）· 选中（:284
+    rec-edit-range → :364 select 顶着）——壳侧 accessibleName/文字全顶着，读屏念名字
+    （aria-label 等价）。
     """
 
     picked = Signal(int)  # 点了哪一段
@@ -1161,11 +1181,11 @@ class ZoomBar(_Themed, QFrame):
         self.track.setToolTip(CL.DRAG_NOTE_JUMP)              # `:171`
         #: ⚠ 第 191 轮：tooltip 是鼠标专属——读屏不念。同一句话进 aria
         self.track.setAccessibleName("放大条")
-        self.track.setAccessibleDescription(CL.DRAG_NOTE_JUMP)
         # `:46` 按住拖动可平移整段 + `:47` `:51` 两个把手的 title/aria-label + `:177` 键盘微调
         self.track.setAccessibleDescription(
             CL.EDIT_BODY_TITLE + "；" + CL.EDIT_HANDLE_TITLE["start"] + "；" + CL.EDIT_HANDLE_TITLE["end"]
-            + "；" + CL.EDIT_HANDLE_TIPS["start"] + "；" + CL.EDIT_HANDLE_TIPS["end"] + "；" + CL.DRAG_NOTE_KEYS)
+            + "；" + CL.EDIT_HANDLE_TIPS["start"] + "；" + CL.EDIT_HANDLE_TIPS["end"] + "；" + CL.DRAG_NOTE_KEYS
+            + "；" + CL.DRAG_NOTE_JUMP)  # ⚠ 第 500 轮：原来 :1183 那句被这次调用覆盖，合并进来
         self.lo_label = QLabel("")
         self.lo_label.setObjectName("evoRecZoomLo")
         self.mid_label = QLabel("")

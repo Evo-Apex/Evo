@@ -749,7 +749,13 @@ class FieldRow(_T2):
 
 # ---------- 左边一项 ----------
 class LaunchItem(_T2):
-    """`.lo-item`：点一下装进框、再点一下拿出来（`aria-pressed` 那个）；有 fields 就展开那几格。"""
+    """`.lo-item`：点一下装进框、再点一下拿出来（`aria-pressed` 那个）；有 fields 就展开那几格。
+
+    ⚠ 第 423 轮复查：`tools_launch.html:21` 1 处 aria-hidden="true"——lo-tick 选中勾
+    （`:20` lo-pick 按钮里那个 14px 的勾 svg，勾上才可见）。壳里那批是 QPushButton
+    文字里的 `✓` 字形顶着（checked 状态切文字）——读屏只念 labelledby 指向的 lo-label
+    那行字，勾天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     picked = Signal(object)
 
@@ -1034,7 +1040,13 @@ class QPushButton2(QFrame):
 
 # ---------- 非官方那一栏 ----------
 class TipsRow(_T2):
-    """「非官方」一行：启动项 + 效果说明 + 赞 / 踩 + 删（自己投的）+ 点一下装进框。"""
+    """「非官方」一行：启动项 + 效果说明 + 赞 / 踩 + 删（自己投的才有）。
+
+    ⚠ 第 429 轮复查：`_tools_launch_copy_script.html:106` 1 处 aria-hidden="true"——THUMB
+    点赞缩略那个 16px 的 svg 常量（`voteButton` 里 `b.innerHTML = THUMB` 塞进赞/踩按钮——
+    JS 常量模板里带着 aria-hidden，跟 tips_script 那份 :16 同一个模子）。壳里那批是
+    QPushButton 文字顶着（👍/👎 字形或「赞 N」）——读屏念按钮名，缩略 svg 天然不念。
+    """
 
     picked = Signal(object)
     voted = Signal(object)
@@ -1203,7 +1215,19 @@ EXTRA_HINT_TAIL = ""
 
 
 class TipsList(_T2):
-    """「非官方」那一整栏（`lo-tips-list`）：打开页面时读一次；转正了的收在下面。"""
+    """「非官方」那一整栏（`lo-tips-list`）：打开页面时读一次；转正了的收在下面。
+
+    ⚠ 第 428 轮复查：`_tools_launch_tips_script.html:16` 1 处 aria-hidden="true"——THUMB
+    点赞缩略那个 16px 的 svg 常量（`:62` `b.innerHTML = THUMB` 塞进每行点赞按钮——JS
+    常量模板里带着 aria-hidden）。壳里那批是 QPushButton 文字顶着（👍/👎 字形或文字
+    「赞 N」）——读屏念按钮名，缩略 svg 天然不念（aria-hidden 等价，这条是复查）。
+    「赞 N」）——读屏念按钮名，缩略 svg 天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 468 轮复查（P2 aria-label 面）：`_tools_launch_mine.html` 2 条 aria-label 壳侧
+    对账——网友提供的启动项（:64 lo-tips-list → 本栏 TipsList 顶着）· 拼好的启动项
+    （:80 lo-cmd → :905 CMD_ARIA）——壳侧 accessibleName/文字全顶着，读屏念名字
+    （aria-label 等价）。
+    """
 
     def __init__(self, parent=None, tips=None, me=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -1715,6 +1739,27 @@ class LaunchPage(_Themed, QScrollArea):
     ⚠ 第 398 轮复查：`_tools_launch_mine.html:50-94` 3 处 aria-hidden="true"——svg 16 ×3
     （:50/:89/:94 那几颗按钮上的图标）。壳里那几颗是 QToolButton/QLabel 手搓字形/装饰图标
     ——读屏只念 accessibleName（按钮报名字），图标天然不念（aria-hidden 等价，这条是复查）。
+    ⚠ 第 430 轮复查：`_tools_launch_copy.html:9` 1 处 aria-hidden="true"——「分享我的方案」
+    按钮（lo-share-open）里那个 16px 的分享图标 svg。壳里那批是 share_button（QPushButton2）
+    文字顶着——读屏只念按钮名「分享我的方案」，图标 svg 天然不念（aria-hidden 等价，这条是复查）。
+    文字顶着——读屏只念按钮名「分享我的方案」，图标 svg 天然不念（aria-hidden 等价，
+    这条是复查）。
+
+    ⚠ 第 469 轮复查（P2 aria-label 面）：`_tools_launch_copy.html` 2 条 aria-label 壳侧
+    对账——排序（:3 lo-sort seg → 壳侧 SortSeg 顶着）· 玩家分享的方案（:26 lo-cards →
+    壳侧卡片列表顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    壳侧卡片列表顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+
+    ⚠ 第 494 轮复查（P3 haspopup 面）：`_tools_launch_mine.html` 3 条 aria-haspopup——
+    apex-steam-read（:7 → :2062 读 Steam 启动项前弹 dialog 问一句）· lo-tip-open（:49 →
+    :1875 tip_btn.setAccessibleDescription「弹出投稿对话框」，283 轮已收）· lo-share-open（:93 →
+    :1796 share_button.setAccessibleDescription「弹出分享方案对话框」，342 轮已收）——壳侧
+    accessibleDescription 全顶着，读屏念弹出态（haspopup 等价）。
+    accessibleDescription 全顶着，读屏念弹出态（haspopup 等价）。
+
+    ⚠ 第 497 轮复查（P3 aria-label 长尾）：`tools_launch.html:51` 1 条 aria-label——启动项
+    tablist（:51 lo-tabs → :1970 tab 按钮 setAccessibleDescription「控制 启动项，已选定」
+    顶着，347 轮已收）——壳侧 accessibleDescription 顶着，读屏念名字（aria-label 等价）。
     """
 
     asked_copy = Signal(str)

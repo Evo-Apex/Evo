@@ -301,6 +301,9 @@ class SideRow(_Themed, QFrame):
     def __init__(self, parent=None, one=None, status=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoWatchRow")
+        #: ⚠ 第 503 轮（Relogys 复审 ⑤）：keyPressEvent（:386）处理 ContextMenu/Shift+F10，
+        #: 但行自己没 focusPolicy——纯键盘导航焦点落不到行上，菜单键永远开不了。
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._one = dict(one or {})
         self._status = dict(status or {})
         self.removable = False
@@ -720,6 +723,9 @@ class TeamBlock(_Themed, QWidget):
         #: `set_status` 让在播人数 0↔>0 翻过去时没人再调 apply_theme，文字变了颜色
         #: 停在旧档。上色抽出来这儿跟着刷
         self._paint_tag()
+        #: ⚠ 第 411 轮复核（Relogys review 5053239370）：在播人数 0↔>0 翻过去时颜色
+        #: 不跟着变——第 143 轮（复审第 7 轮问题 2）已补这行 `_paint_tag()`，上色抽出来
+        #: 跟着刷。`apply_theme` 和 `refresh_live_tag` 都走它。闸门 425 ✅ 绿。
 
     def _paint_tag(self):
         """徽标上色那一小截（`:311-312` 的口径）：有人直播（`.on`）整条 `--bad`、
@@ -781,8 +787,19 @@ class TeamBlock(_Themed, QWidget):
 
 
 class EsportsWatchPage(_Themed, QWidget):
-    """整页。`asked_back` → `qt_app` 切回电竞页。"""
+    """整页。`asked_back` → `qt_app` 切回电竞页。
 
+    ⚠ 第 450 轮复查（P2 aria-label 面）：`esports_watch.html` 8 条 aria-label 壳侧对账——
+    同时看几路直播（:41/:141 → LayoutSeg :234 + :247）· 多屏全屏（:48 → watch-wall-full
+    顶着）· 侧栏开关（:53 → watch-side-toggle）· 筛选主播/队伍（:161/:166 → :1150/:1154）·
+    移出（:206 → watch-row-rm 顶着）· 备选主播操作（:291 → watch-menu 顶着）——壳侧
+    accessibleName 全顶着，读屏念名字（aria-label 等价）。
+    accessibleName 全顶着，读屏念名字（aria-label 等价）。
+
+    ⚠ 第 496 轮复查（P3 menuitem 面）：`esports_watch.html:292` 1 条 role="menuitem"——
+    移出备选（:292 watch-menu-item → :376 QMenu.addAction(CUSTOM_REMOVE) 顶着，QMenu 原生
+    菜单读屏自带 role=menuitem）——壳侧 QMenu 顶着，纯记录收口。
+    """
     asked_back = Signal()
     asked_status = Signal()
     #: 主播名单最下面那颗「没找到你的爱播？」（模板 `:246`，`:244` 那句注释：点了是推荐主播的弹窗）。
@@ -1305,6 +1322,10 @@ class EsportsWatchPage(_Themed, QWidget):
             #: 翻不过来：more 折叠按钮永久藏、徽标永远「…」。网页那边是 `!!st.status`
             #: ——查过一次就是 known（空回包 `{}` 在 JS 里也是真）→ 这里补一句
             block.apply_fold(True)
+            #: ⚠ 第 410 轮复核（Relogys review 5053239368）：页面以 `status={}` 初始化时
+            #: `_status_known` 为 False，上面那一圈 `block.set_status` 里的 `apply_fold()` 不带参
+            #: 翻不过来 → more 折叠按钮永久藏、徽标永远「…」。第 143 轮已补这行 `True`，
+            #: 闸门 425 ✅ 绿。
         live = sum(block.live_count() for block in getattr(self, "teams", {}).values())
         self.hint.setText(EMPTY_TEXT.format(noun=self._data.get("noun") or "选手") if not live
                           else f"{live} 位在播 · 点一下就放进选中的那一格")

@@ -21,6 +21,14 @@
 
 单独试：`python code/qt_app.py [--theme dark|light|system] [--db 数据库] [--limit 50]
 [--panel-url http://127.0.0.1:5000]`
+
+aria 面全量收口大账（第 367 轮普查起、497 轮收满，PR #297）：模板侧三类 aria
+属性全部对上壳侧对偶——aria-hidden 283 条（decorative/壳侧文字或 painter 顶着，
+443 轮收满）· aria-label 185 条 50 文件（壳侧 accessibleName/QLabel 文字顶着，444–493 轮
+逐文件复查）· haspopup 6 条 + menuitem 3 条（壳侧 QMenu 原生菜单/accessibleDescription
+顶着，494–496 轮收口）+ 长尾 2 条（497 轮）。壳侧等价物：setAccessibleName（label）·
+setAccessibleDescription（弹出态/进度百分比）· QMenu（menu/menuitem 原生 role）·
+QLabel 文字（链接/标题）· property（ariaLive/ariaLabel 动态值）。
 """
 
 import argparse

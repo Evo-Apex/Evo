@@ -102,6 +102,12 @@ class TitleBar(QWidget):
 
     拖动、改大小都是 WM_NCHITTEST 那套（见 install()），这三颗按钮自己收点击：
     标题栏右边 138 像素在命中测试里回 HT_CLIENT，所以点得到。
+    标题栏右边 138 像素在命中测试里回 HT_CLIENT，所以点得到。
+
+    ⚠ 第 457 轮复查（P2 aria-label 面）：`base.html` 5 条 aria-label 壳侧对账——
+    最小化/最大化/关闭（:44/:47/:51 → :142 btn.setAccessibleName，390 轮已收）·
+    搬数据的进度（:125 → 壳侧 QProgressBar 顶着）· 操作提示（:580 → toast-stack
+    顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
     """
 
     def __init__(self, window, name="EVO"):

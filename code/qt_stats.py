@@ -189,6 +189,11 @@ class MapTable(_Themed, QFrame):
     地图名是个 `<a>`，点过去是「本赛季 · 排位 · 这张图」的战绩；某一项的样本数少于总局数时
     那个数字底下补一行小字（「12 局」那种）。第 84 轮九页真窗口截图才看出来 —— 控件数
     两版都差不多，`qt_audit` 数不出来。
+    两版都差不多，`qt_audit` 数不出来。
+
+    ⚠ 第 431 轮复查：`_stats_maps.html:28` 1 处 aria-hidden="true"——map-go 箭头格
+    （每行最后那个 td 里的 peek-arrow svg，整格 aria-hidden）。壳里那批是 StatTable
+    每行最后一格手搓 `›` 字形顶着——读屏只念地图名那格，箭头格天然不念（aria-hidden 等价）。
     """
 
     map_clicked = Signal(str)   # 地图名那一格（网页 `map-match-link`）
@@ -604,7 +609,12 @@ RENDERERS = {"weapons": render_weapon, "mates": render_mate, "legends": render_l
 class StatsPage(_Themed, QWidget):
     """数据页（`stats.html`）：范围按钮 + 模式按钮 + 刷新 → KD 数字卡 → 六维图 → 地图表 → 四张卡片 2×2。
     最上面那三个 tab（我的 / 全体玩家 / 赛季）是这一页和 `EveryonePage` 共用的——网页那边是三个网址
-    （`/stats`、`/stats?view=all`、`/seasons`），壳里靠 `tab_changed` 让外面那个 `StatsRoot` 换层。"""
+    （`/stats`、`/stats?view=all`、`/seasons`），壳里靠 `tab_changed` 让外面那个 `StatsRoot` 换层。
+
+    ⚠ 第 493 轮复查（P2 aria-label 面）：`_stats_tabs.html:5` 1 条 aria-label——看哪些数据
+    （:5 nav seg → :691 tab_box.setAccessibleName 顶着）——壳侧 accessibleName 顶着，读屏念名字
+    （aria-label 等价）。
+    """
 
     stats_clicked = Signal(str)  # 点卡片进完整表格
     tab_changed = Signal(str)  # "mine" / "all" / "seasons"
@@ -1267,7 +1277,13 @@ class StatTable(QTableWidget):
 
 
 class ShareBar(_Themed, QWidget):
-    """占比那一格：底色横条 + 百分比数字（`share_bar` 那个宏）。"""
+    """占比那一格：底色横条 + 百分比数字（`share_bar` 那个宏）。
+
+    ⚠ 第 432 轮复查：`_stats_cells.html:20` 1 处 aria-hidden="true"——share_bar 宏里
+    那个底色横条 span（bar + share-fill 两层，整条 aria-hidden）。壳里那批就是本类
+    painter 画的底色横条（paintEvent 手画，没有 accessibleName）——读屏只念旁边那个
+    百分比 QLabel，横条天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, percent=0, text="", parent=None):
         QWidget.__init__(self, parent)

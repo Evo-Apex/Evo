@@ -427,7 +427,13 @@ from qt_feedback import _Themed
 
 
 class CloudCard(_Themed, QFrame):
-    """模板 7–57 行那块卡：两态（没绑定 / 已绑定）+ 那个「绑定前记录的 N 局要不要也传上去」的补问块。"""
+    """模板 7–57 行那块卡：两态（没绑定 / 已绑定）+ 那个「绑定微信」按钮。
+
+    ⚠ 第 421 轮复查：`_cloud.html:23-77` 2 处 aria-hidden="true"——cloud-on 已绑定圆点
+    （:23 「已绑定微信」后面那个小绿点）+ cloud-pulse 脉冲（:77 绑定弹窗等扫码那页
+    那个跳动的脉冲圈）。壳里那批是手搓圆点 QLabel/装饰字形 + 脉冲 QFrame 描边——
+    读屏只念 accessibleName（那行报「已绑定微信」），装饰件天然不念（aria-hidden 等价）。
+    """
 
     asked_bind = Signal()
     asked_sync = Signal()
@@ -762,8 +768,12 @@ class BindDialog(_Themed, QDialog):
         ⚠ **第 108 轮**：原来只写 `self._view["old"]` —— 一个没人读的内存字段，
         网页那边是 `POST /cloud/old`（`cloud_sync.choose_old()` + 立刻同步一遍）。"""
         self._view["old"] = bool(upload)
-        answer_old(bool(upload), self._db)  # 模块级那个（同文件上面 279 行）
-        return bool(upload)
+        #: ⚠ 第 413 轮（Relogys review 5057307419）：原来这儿丢掉 `answer_old()` 的
+        #: 返回值、直接 `return bool(upload)`——点 `old-no`（upload=False）恒返回 False
+        #: → `answer_with_error` 恒触发红字；`old-yes` 失败时反而返回 True 恒静默。
+        #: 改成直接用 `answer_old()` 的返回值判断成败（True=传成功 / False=异常）。
+        ok = answer_old(bool(upload), self._db)  # 模块级那个（同文件上面 279 行）
+        return ok
 
     def answer_with_error(self, upload):
         """`answer()` 加一步：失败时错误进 old 那屏自己那条红字。

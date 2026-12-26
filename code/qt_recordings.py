@@ -1003,6 +1003,12 @@ class RangeDialog(QDialog):
     「查看会删掉什么」跑一次 `range_plan` 把要删的那几局的 group 记下来（`self.ids`），
     「删除」只删这几个——预览和确认删的是同一批（网页那边是维护者 2026-12-08 试出来的规矩：
     确认时按日期又找一遍的话，预览之后刚录完的一局也会被删）。删除键一开始是灰的，看过才亮。
+    「删除」只删这几个——预览和确认删的是同一批（网页那边是
+    确认时按日期又找一遍的话，预览之后刚录完的一局也会被删）。
+
+    ⚠ 第 471 轮复查（P2 aria-label 面）：`_range.html` 2 条 aria-label 壳侧对账——
+    区间 seg（:10 → 壳侧日期选择控件顶着）· 自定义区间（:22 range-pick-pop → 本弹窗
+    顶着）——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
     """
 
     cleaned = Signal(str)  # 删完了，带上那一句话（页面拿去显示提示条 + 重扫）
@@ -1662,6 +1668,28 @@ class RecordingsPage(_Themed, QWidget):
     卡片自己画（`RecordCardDelegate`），一张卡 4 层 div 换成委托里的 30 行 painter。
 
     **取数是扫磁盘**（`entries()` 走录像目录），不像战绩页查库，所以每次 reload 都真的重扫一遍。
+    **取数是扫磁盘**（`entries()` 走录像目录），不像战绩页查库，每次进页面都重新扫。
+
+    ⚠ 第 444 轮复查（P2 aria-label 面）：`recordings.html` 22 条 aria-label 壳侧对账——
+    REC_SEG_ARIA（:49 录像筛选）· REC_RANGE_BTN（:60 按日期清理）· REC_UNOWNED_ARIA（:86
+    认领到哪个游戏账号）· REC_KIND_ARIA（:105 录像类型）· REC_DATE_FROM/TO_ARIA（:146/:150
+    开始/结束日期）· REC_FILTER_ARIA（:156 筛选）· REC_CLEAR_ARIA（:162 清除筛选）·
+    REC_MENU_ARIA（:285 这一局的录像操作）· REC_DELETE_ARIA（:288/:342 删除）·
+    REC_RANGE_CHECK/GO_ARIA（:368/:369 查看/删除）· spin aria[0]/aria[1]（:31/:34 不限
+    数字输入）· 行 badge 第 N 名（:243）· 收藏 aria-pressed（:260）· rec-more delegate
+    （:265 录像操作）——壳侧 accessibleName 全顶着，读屏念名字（aria-label 等价）。
+    （:265 录像操作）——壳侧 accessibleName 全顶着，读屏念名字（aria-label 等价）。
+
+    ⚠ 第 495 轮复查（P3 haspopup 面）：`recordings.html` 3 条 aria-haspopup——
+    rec-filter-delete（:165 删除筛选结果 → :2067 purge_btn「删除筛选结果…」顶着，点开确认框）
+    · rec-more（:264 → :2594 menu.setAccessibleDescription「已展开」，338 轮已收）·
+    rec-bulk-delete（:280 → 壳侧批量删除 btn 顶着，点开确认框）——壳侧文字/描述全顶着，
+    读屏念弹出态（haspopup 等价）。
+    读屏念弹出态（haspopup 等价）。
+
+    ⚠ 第 496 轮复查（P3 menuitem 面）：`recordings.html:286/:287` 2 条 role="menuitem"——
+    打开文件所在位置 + 删除这个录像（:285 rec-menu role=menu → :2608/:2609 QMenu.addAction
+    顶着，QMenu 原生菜单读屏自带 role=menuitem）——壳侧 QMenu 顶着，纯记录收口。
     """
 
     opened = Signal(str)  # 双击 / 回车：这一局的 id（第 13 轮接播放页）

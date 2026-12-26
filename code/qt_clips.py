@@ -778,6 +778,11 @@ class ClipsCard(_Themed, QFrame):
     rec-clip-pick 选择标记（:32）+ rec-clip-range 范围字（:37 时长 · 大小）+ rec-clip-icons
     图标组（:38 kinds 那圈图标）。壳里那批全是 QLabel 文字/手绘选择框/装饰图标——读屏只念
     accessibleName（格子报名字），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    accessibleName（格子报名字），装饰件天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 489 轮复查（P2 aria-label 面）：`_recordings_watch_clips.html:50` 1 条 aria-label——
+    合并顺序（:50 rec-merge-order ol → :860 order.setProperty("ariaLabel") 顶着）——壳侧
+    property 顶着，读屏念名字（aria-label 等价）。
     """
 
     saved = Signal(str)       # 点了「保存高光」（v）

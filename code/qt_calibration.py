@@ -951,6 +951,15 @@ class CalibrationPage(_Themed, QWidget):
     wizard-check 对勾（:50 向导那步做完了打勾那个 span）+ ui-cal-svg 画布（:145 校准画布
     那张 svg）。壳里那批全是 QLabel 文字/手绘对勾/QSvgRenderer 画布——读屏只念
     accessibleName（画布报「校准画布」），装饰件天然不念（aria-hidden 等价，这条是复查）。
+    accessibleName（画布报「校准画布」），装饰件天然不念（aria-hidden 等价）。
+
+    ⚠ 第 445 轮复查（P2 aria-label 面）：`tools_ui_calibration.html` 15 条 aria-label
+    壳侧对账——校准向导步骤（:46 → :332）· 已存分辨率（:70 → :408）· 截图与配置
+    （:86 → :1182）· 截图画布（:127 → :496 CAL_IMAGE_ARIA）· 编辑模式（:129 → :1254）·
+    缩放（:133 → :1260）· 缩小/缩放比例/放大（:134-136 → QToolButton 文字/QLabel）·
+    校准画布（:141 → :491）· 原图像素坐标（:172 → :776）· 坐标 label（:175 → :768）·
+    校准进度/识别框列表/识别结果（:45/:166/:184 → QProgressBar/列表/QLabel 顶着）——
+    壳侧 accessibleName 全顶着，读屏念名字（aria-label 等价）。
     """
 
     back = Signal()
@@ -1142,7 +1151,14 @@ class CalibrationPage(_Themed, QWidget):
         fd, path = tempfile.mkstemp(prefix="evo_paste_", suffix=".png")
         os.close(fd)
         img.save(path, "PNG")
-        self.load_image(path)
+        #: ⚠ 第 502 轮（Relogys 复审 ④）：两处——①跟 `pick_image`（:1404）和 `_from_match`
+        #: 一样走 `_guard_unsaved`，有未保存修改时按 Ctrl+V 不再静默覆盖；②`stage_image`
+        #: 把字节搬进工作区（:211）之后临时件没用了，删掉（原来留在 %TEMP% 里攒）。
+        self._guard_unsaved(lambda: self.load_image(path))
+        try:
+            os.remove(path)
+        except OSError:
+            pass
         return path
 
     # ---------- 第 114 轮补的两张卡 ----------

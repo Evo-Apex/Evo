@@ -462,7 +462,13 @@ def live_statuses(data):
 
 
 class DotLabel(_Themed, QWidget):
-    """平台前面那个小圆点 + 平台名（模板 144 行 `.es-dot.pf-xxx`）。"""
+    """平台前面那个小圆点 + 平台名（模板 144 行 `.es-dot.pf-xxx`）。
+
+    ⚠ 第 420 轮复查：`_esports_recommend.html:29-47` 2 处 aria-hidden="true"——es-dot
+    平台点（:29 推荐卡平台名前面那个 `pf-xxx` 小圆点）+ logs-spinner 转圈（:47 忙碌
+    那页那个转圈 span）。壳里那批是 DotLabel painter 画的小圆点（paintEvent 手画，
+    没有 accessibleName）+ 手搓转圈字形——读屏天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     def __init__(self, platform, parent=None):
         QWidget.__init__(self, parent)
@@ -672,7 +678,13 @@ class ElideLabel(QLabel):
 
 
 class StreamerCard(_Themed, QFrame):
-    """主播一格（模板 139–147 行）：头像 + 名字 + 队名 + 平台点 + 在播状态 + 星星。"""
+    """主播一格（模板 139–147 行）：头像 + 名字 + 队名 + 平台点 + 关注星按钮。
+
+    ⚠ 第 440 轮复查：`_esports_follow.html:8` 1 处 aria-hidden="true"——star_icon 宏
+    那个 16px 的星 svg（fav-star 按钮内部，按钮本体带 aria-label「关注 N」）。壳里那批是
+    star_btn 顶着——「★/☆」字形文字 + accessibleName「关注/取消关注」（295/301 轮已补），
+    读屏只念 accessibleName，星 svg 天然不念（aria-hidden 等价，这条是复查）。
+    """
 
     clicked = Signal(str)  # streamer id
     starred = Signal(str)
@@ -971,7 +983,12 @@ class FollowNotifyDialog(QDialog):
 
 
 class FollowSection(_Themed, QFrame):
-    """我关注的（模板 59–79 行）：关注的主播卡片 + 不直播的小标签 + 有比赛的赛事 + 开播通知开关。"""
+    """我关注的（模板 59–79 行）：关注的主播卡片 + 不直播的小标签。
+
+    ⚠ 第 475 轮复查（P2 aria-label 面）：`_esports_follow.html:12` 1 条 aria-label——关注/取消关注
+    （:12 fav-star → 壳侧 star_btn :909 setAccessibleName 顶着）。壳侧 accessibleName/文字
+    全顶着，读屏念名字（aria-label 等价）。
+    """
 
     notify_toggled = Signal(bool)
     opened = Signal(str)
@@ -1155,6 +1172,18 @@ class EsportsPage(_Themed, QWidget):
     + es-live-dot 直播小圆点。壳里那批全是手绘 paintEvent/QLabel 文字/装饰 QFrame——
     读屏只念 accessibleName（switch 报「开播时通知我」、live tag 报「进行中」），
     装饰件天然不念（aria-hidden 等价，这条是复查）。
+    装饰件天然不念（aria-hidden 等价，这条是复查）。
+
+    ⚠ 第 452 轮复查（P2 aria-label 面）：`esports.html` 6 条 aria-label 壳侧对账——
+    看名单和直播（:26 → 赛事行链接顶着）· 正在加载赛程（:39 → :1342 live_status）·
+    关注了、不开直播的选手（:103 → es-fav-idle 顶着）· 搜索（:160 → QLineEdit placeholder
+    顶着）· es-st-pick（:170 → :852/:862 pick）· 多视角选择栏（:185 → :1469 pick_bar）
+    ——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+    ——壳侧 accessibleName/文字全顶着，读屏念名字（aria-label 等价）。
+
+    ⚠ 第 474 轮复查（P2 aria-label 面）：`_esports_nav.html:5` 1 条 aria-label——电竞 nav
+    （:5 es-nav → 壳侧导航栏 nav_items :1268 顶着）。壳侧 accessibleName/文字全顶着，
+    读屏念名字（aria-label 等价）。
     """
 
     back = Signal()
