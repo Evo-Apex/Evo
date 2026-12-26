@@ -244,7 +244,8 @@ def official_summary_boxes(resolution, lang=None, aspect=None, bars=None, cfg=No
         center = boxes["kda"]
         transform = center["base_transform"]
         rois = derive_teammate_rois({name: entry["pixel_roi"] for name, entry in boxes.items()},
-                                   resolution, cfg, bars_to_content_rect(resolution, bars))
+                                   resolution, cfg, bars_to_content_rect(resolution, bars),
+                                   base_transform=transform)
         for name, roi in rois.items():
             boxes[name] = {"pixel_roi": roi, "base_roi": unmap_box(roi, transform), "anchor": center["anchor"],
                            "base_transform": transform, "label": teammate_field_label(name, cfg)}
@@ -267,7 +268,8 @@ def with_derived_teammates(profile, cfg, center_transform):
     """给总结页配置补齐缺少的队友框，保留已有显式框。"""
     rois = {name: normalized_to_image(item.normalized_roi, profile.resolution)
             for name, item in profile.fields.items()}
-    derived = derive_teammate_rois(rois, profile.resolution, cfg, profile.content_rect)
+    derived = derive_teammate_rois(rois, profile.resolution, cfg, profile.content_rect,
+                                   base_transform=center_transform)
     center = profile.fields.get("kda")
     origin = None
     if center and center.anchor and center.anchor_offset:

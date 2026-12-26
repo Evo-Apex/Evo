@@ -16,11 +16,12 @@ import re
 from pathlib import Path
 
 from game_aspect import CHOICES
-from layout import set_game_aspect
+from layout import Mapping, set_game_aspect
 from ocr import SMALL_CROP_PARAMS, create_engine, crop, load_config, load_image
 from player_name import pick_name
 from storage import mmss, name_key
 from summary_page import CONFIG_NAME, clean, read_field, read_summary, show, skip_fields, to_seconds
+from ui_calibration.resolver import base_transform
 from ui_calibration.teammates_roi import derive_teammate_rois
 
 NAME_CONFIG = "player_name.json"  # 名字的置信度门槛、长度和读自己名字时一样
@@ -95,7 +96,10 @@ def read_teammates(engine, img, cfg, mode=None, fallback=None, *, roi_overrides=
     skip = set(skip_fields(cfg, mode))
     frames = [img] if fallback is None else [img, fallback]
     # 补读帧尺寸不同时，不能直接照搬当前截图的像素坐标。
-    boxes = derive_teammate_rois(roi_overrides, img.shape[1::-1], cfg) if roi_overrides else {}
+    boxes = (derive_teammate_rois(
+        roi_overrides, img.shape[1::-1], cfg,
+        base_transform=base_transform(Mapping(img.shape, cfg["base_resolution"], cfg.get("anchor"))))
+        if roi_overrides else {})
     mates = []
     for slot, dx in team["offsets"].items():
         prefix = f"teammate_{slot}_"
