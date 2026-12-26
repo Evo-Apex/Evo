@@ -1,7 +1,8 @@
 // node --test tests/test_recording_duo.js 无需浏览器或真实录像
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { reviewWindow, createPlayer, lockOffset, alignPayload } = require("../panel/static/recording_duo.js");
+const { reviewWindow, createPlayer, lockOffset, alignPayload, vlanAlignPayload } = require("../panel/static/recording_duo.js");
+const { diagnosticForCode, canConfirmClip, formatRemaining, isValidInvite } = require("../panel/static/recording_duo_vlan.js");
 
 test("按 A 的选段取两路交集，不放宽 30 秒下限", () => {
   assert.deepEqual(reviewWindow(100, 60, 10, 90, 20), { a: 20, b: 0, duration: 60 });
@@ -477,4 +478,122 @@ test("导入高版本复盘包时提示升级链接并拒绝外链 update_url", 
   assert.equal(evil.get("result").classList.contains("duo-result-upgrade"), true);
   assert.equal(evil.get("result").children.some(n => n.getAttribute("href")), false);
   evil.window.__evoPageCleanup[0]();
+});
+
+test("vlanAlignPayload 仅在任一视角缺少元数据时携带 anchor", () => {
+  assert.deepEqual(
+    vlanAlignPayload({ hasMeta: true }, { hasMeta: true }, 0, 120, 42, 10, 5),
+    { start: 0, length: 120 }
+  );
+  assert.deepEqual(
+    vlanAlignPayload({ hasMeta: true }, { hasMeta: false }, 0, 120, 42, 10, 5),
+    { start: 0, length: 120, anchor: 32 }
+  );
+  assert.deepEqual(
+    vlanAlignPayload({ hasMeta: false }, { hasMeta: true }, 10, 90, NaN, 10, 4.5),
+    { start: 10, length: 90, anchor: 4.5 }
+  );
+  assert.deepEqual(
+    vlanAlignPayload({ hasMeta: false }, { hasMeta: false }, 10, 90, NaN, NaN, NaN),
+    { start: 10, length: 90, anchor: 0 }
+  );
+});
+
+test("VLAN 桥接保持 120s 选段 按 hasMeta 传递 anchor 双向同步窗口且无回声", () => {
+  const { get, media, step, window } = setupPage();
+  const bridge = window.__evoDuoBridge;
+  const commands = [];
+  const aligns = [];
+  bridge.setVlanMode(true);
+  bridge.setVlanHooks({
+    onCommand: cmd => commands.push(cmd),
+    onAlign: payload => aligns.push(payload)
+  });
+
+  bridge.loadVlanPair("/vlan/host", "/vlan/guest", {
+    hostDuration: 120,
+    guestDuration: 120,
+    hostHasMeta: true,
+    guestHasMeta: true
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  assert.equal(+get("length").value, 120);
+
+  media[0].currentTime = 40;
+  media[1].currentTime = 25;
+  get("align").onclick();
+  assert.deepEqual({ ...aligns.at(-1) }, { start: 0, length: 120 });
+  assert.equal("anchor" in aligns.at(-1), false);
+
+  bridge.loadVlanPair("/vlan/host", "/vlan/guest", {
+    hostDuration: 120,
+    guestDuration: 120,
+    hostHasMeta: true,
+    guestHasMeta: false
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+  assert.equal(+get("length").value, 120);
+
+  media[0].currentTime = 40;
+  media[1].currentTime = 25;
+  get("align").onclick();
+  assert.deepEqual({ ...aligns.at(-1) }, { start: 0, length: 120, anchor: 15 });
+  assert.deepEqual([media[0].currentTime, media[1].currentTime], [40, 25]);
+
+  commands.length = 0;
+  bridge.applyRemoteSync({ start: 0, length: 120, offset: 35, pos: 10, rate: 1.5, playing: false });
+  assert.deepEqual([+get("start").value, +get("length").value, +get("offset").value], [0, 120, 35]);
+  assert.deepEqual([media[0].currentTime, media[1].currentTime, media[0].playbackRate, media[1].playbackRate], [45, 10, 1.5, 1.5]);
+  assert.equal(commands.length, 0);
+
+  media[0].currentTime = 50;
+  media[1].currentTime = 40;
+  get("lock-now").onclick();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [0, 120, 10]);
+
+  step.onclick();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [0, 120, 10.1]);
+
+  get("length").value = 100;
+  get("length").oninput();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [0, 100, 10.1]);
+
+  get("start").value = 5;
+  get("start").oninput();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [5, 100, 10.1]);
+
+  get("offset").value = 12;
+  get("offset").oninput();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [5, 100, 12]);
+
+  get("start-bar").value = 8;
+  get("start-bar").oninput();
+  assert.deepEqual([commands.at(-1).start, commands.at(-1).length, commands.at(-1).offset], [8, 100, 12]);
+
+  window.__evoPageCleanup[0]();
+});
+
+test("recording_duo_vlan 纯函数契约", () => {
+  assert.ok(diagnosticForCode("fingerprint_mismatch").includes("TLS"));
+  assert.ok(diagnosticForCode("data_cleared").includes("清空"));
+  assert.equal(diagnosticForCode("unknown_code", "fallback"), "fallback");
+  assert.equal(formatRemaining(125, 0), "剩余 02:05");
+  assert.equal(formatRemaining(NaN, 0), "剩余 --:--");
+  assert.equal(isValidInvite("evo-duo-lan:1:abcdef1234"), true);
+  assert.equal(isValidInvite("evo-duo-lan:1:short"), false);
+  assert.equal(isValidInvite("bad"), false);
+  const validClip = {
+    role: "host",
+    source: { kind: "library" },
+    videoReady: true,
+    duration: 120,
+    start: 10,
+    length: 60,
+    previewAck: true
+  };
+  assert.equal(canConfirmClip(validClip), true);
+  assert.equal(canConfirmClip({ ...validClip, source: { kind: "vlan" } }), false);
+  assert.equal(canConfirmClip({ ...validClip, previewAck: false }), false);
+  assert.equal(canConfirmClip({ ...validClip, length: 20 }), false);
+  assert.equal(canConfirmClip({ ...validClip, start: 70, length: 60 }), false);
 });
