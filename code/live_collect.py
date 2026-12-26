@@ -1791,6 +1791,10 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         if aspect.fixed or aspect.manual:
             return False
         target = live_cal.target_aspect
+        # 官方比例的页面配置没有绑定 game_aspect。页面上拟合的比例只在还没认出游戏比例时兜底，
+        # 不能盖掉全屏设置、画面投票和已检测的黑边，也不能让旧配置跳过后续的画面核对。
+        if target is None and watched_geometry is not None and any(watched_geometry):
+            return False
         current = target or layout.game_aspect() or size[0] / size[1]
         fitted = next((value for candidate in season_languages()
                        if (value := live_cal.fitted_geometry(size, language=candidate, aspect=current)) is not None), None)

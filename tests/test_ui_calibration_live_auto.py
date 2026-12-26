@@ -33,6 +33,7 @@ from ui_calibration import (CalibrationProfile, FieldCalibration, ProfileStore, 
                             build_calibration_status, image_to_normalized, official_hud_boxes, official_lobby_boxes,
                             official_summary_fingerprint, official_xp_boxes, set_onboarding_dismissed)
 from ui_calibration import CalibrationValidationError, auto_calibrate, migration, state
+from ui_calibration.health import FAILURE_THRESHOLD
 from ui_calibration.live_auto import LiveCalibrationManager
 from ui_calibration.resolver import PAGE_FINGERPRINTS
 
@@ -405,6 +406,37 @@ class LiveAutoTests(unittest.TestCase):
         self.assertEqual(switched["ignored_profile_count"], 0)
         self.assertEqual(self.resolver.resolve_summary(QHD, "en", 4 / 3).profile_ids, ("auto-summary-2560x1440-en",))
 
+    def test_collect_keeps_detected_aspect_despite_an_old_page_fit(self):
+        frame = np.full((1200, 1920, 3), 38, dtype=np.uint8)
+        stale = replace(mock_summary(frame, language="zh-TW").profile, metadata={"fitted_aspect": 16 / 9})
+        self.store.save(stale)
+        resolver = RoiResolver(self.store, official_first=True)
+        for _ in range(FAILURE_THRESHOLD):
+            resolver.note_official("summary", (1920, 1200), 16 / 10, False)
+        self.assertTrue(resolver.resolve_summary((1920, 1200), "zh-TW", 16 / 10).active)
+        video = self.state_path.with_name("videoconfig.txt")
+        ratios = []
+
+        def detect(_frame):
+            ratios.append(layout.game_aspect())
+            return "squad_out"
+
+        # 全屏设置一开始就对，以及全屏设置不准、连续三票纠正以后，都不能再被旧比例盖回去。
+        for height, initial in ((1600, 16 / 10), (1440, 16 / 9)):
+            ratios.clear()
+            video.write_text('"setting.fullscreen" "1"\n"setting.defaultres" "2560"\n'
+                             f'"setting.defaultresheight" "{height}"\n', encoding="utf-8")
+            with (self.subTest(height=height), patch.object(game_aspect, "VIDEO_CONFIG", video),
+                  patch.object(game_aspect, "choice", return_value=game_aspect.AUTO),
+                  patch.object(game_lang, "choice", return_value="zh-TW"),
+                  patch.object(layout, "game_aspect", side_effect=lambda: layout._game_aspect),
+                  patch.object(live_collect, "RoiResolver", return_value=resolver),
+                  patch.object(screens.GameScreens, "detect", side_effect=detect),
+                  patch.object(game_aspect.AspectGuess, "vote", return_value=(16 / 10, "总结页"))):
+                _, _, logs = run_collect(list(range(5)), lambda i: frame + i)
+                self.assertEqual(ratios, [initial] * 3 + [16 / 10] * 2)
+                self.assertFalse(any("已沿用已校准的画面比例" in message for message in logs))
+
     def test_collect_applies_fullscreen_aspect_before_screen_detection(self):
         frame = np.full((1440, 2560, 3), 38, dtype=np.uint8)
         stale = mock_summary(frame, language="en").profile
@@ -514,7 +546,7 @@ class LiveAutoTests(unittest.TestCase):
               patch.object(game_lang, "choice", return_value=language),
               patch.object(layout, "game_aspect", side_effect=lambda: layout._game_aspect),
               patch("game_aspect.choice", return_value="auto"),
-              patch("game_aspect.current", return_value=(16 / 9, "测试")),
+              patch("game_aspect.current", return_value=(None, "未读到全屏分辨率，暂按截图比例")),
               patch.object(screens.GameScreens, "detect", detect),
               patch.object(self.manager, "maybe_calibrate_summary", return_value=None),
               patch("ui_calibration.lobby_calibrate.auto_calibrate_lobby", side_effect=calibrate(lobby, "大厅2")),
