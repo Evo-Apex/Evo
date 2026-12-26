@@ -123,6 +123,12 @@
     }
     return {
       command,
+      pause() {
+        if (!playing && !running) return;
+        playing = false;
+        stop();
+        paint();
+      },
       setWindow(next, time = a.currentTime) {
         span = next;
         if (span) {
@@ -406,13 +412,14 @@
     if (!reviewWindow(a.duration, a.duration, from, seconds, 0)) {
       return resetAnalysis("请在 A 的录像内选择 30 秒至 5 分钟。");
     }
-    player?.command({ playing: false });
+    const timeA = a.currentTime, timeB = b.currentTime;
+    player?.pause();
     resetAnalysis(search ? "正在筛选整局录像…" : "正在分析两份录像…");
     button.textContent = search ? "取消查找" : "取消对齐";
     (search ? align : match).disabled = true;
     const params = search
       ? { a: sources[0].id, start: from, length: seconds }
-      : alignPayload(sources[0], sources[1], from, seconds, a.currentTime, b.currentTime, offset.valueAsNumber);
+      : alignPayload(sources[0], sources[1], from, seconds, timeA, timeB, offset.valueAsNumber);
     analysis = { params, button };
     analyze(analysis);
   }
@@ -682,9 +689,11 @@
     const bar = scrubs[i];
     if (bar) {
       bar.oninput = () => {
-        player?.command({ playing: false });
-        v.currentTime = +bar.value;
-        times[i].textContent = clock(v.currentTime);
+        const nextTime = +bar.value;
+        player?.pause();
+        v.currentTime = nextTime;
+        bar.value = nextTime;
+        times[i].textContent = clock(nextTime);
       };
     }
     v.addEventListener("timeupdate", () => updateScrub(i));

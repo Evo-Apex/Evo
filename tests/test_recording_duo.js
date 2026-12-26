@@ -382,3 +382,42 @@ test("外部 MP4 切换锚点文案、按当前画面锁定、携带 anchor 并�
   assert.equal(requests.at(-1).body.get("ext_id"), "e2");
   assert.equal(requests.at(-1).body.get("token"), "tok");
 });
+
+test("独立拖动两路进度条和点击智能对齐保留各自帧位置", async () => {
+  const { get, media, requests, reply, window, pickLib, pickExt } = setupPage({
+    cards: [{ id: "A", url: "A" }]
+  });
+  pickLib(0, "A");
+  await pickExt(1, {
+    ext_id: "e1", name: "teammate.mp4", duration: 120, has_meta: false, is_pack: false,
+    url: "/recordings/video?duo=1&ext=e1&t=tok"
+  });
+  media[0].dispatchEvent(new Event("loadedmetadata"));
+
+  get("play").onclick();
+  assert.ok(!media[0].paused && !media[1].paused);
+
+  get("scrub-a").value = "50";
+  get("scrub-a").oninput();
+  assert.ok(media[0].paused && media[1].paused);
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(Number(get("scrub-a").value), 50);
+
+  get("scrub-b").value = "20";
+  get("scrub-b").oninput();
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(media[1].currentTime, 20);
+  assert.equal(Number(get("scrub-a").value), 50);
+  assert.equal(Number(get("scrub-b").value), 20);
+
+  get("align").onclick();
+  assert.equal(requests[0].body.get("anchor"), "30");
+  assert.equal(media[0].currentTime, 50);
+  assert.equal(media[1].currentTime, 20);
+
+  await reply({ error: "cancelled" });
+  get("lock-now").onclick();
+  assert.equal(get("offset").value, 30);
+
+  window.__evoPageCleanup[0]();
+});
