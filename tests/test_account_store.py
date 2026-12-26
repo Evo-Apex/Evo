@@ -475,6 +475,51 @@ def main():
         and not data_move_fs._is_evo_db(Path("data/other.db"))
     )
 
+    # 文件指纹缓存命中 已有归属的主库连续探测只建一次只读 SQLite 连接
+    cache_base = db_a.parent / "owner_cache_dir" / "evo.db"
+    storage.connect(cache_base).close()
+    account_store.claim_primary_owner(acct_a["id"], base=cache_base, force_when_empty=True)
+    with mock.patch.object(account_store.sqlite3, "connect", wraps=sqlite3.connect) as probe_connect:
+        hit_dbs = [account_store.db_for(acct_a["id"], base=cache_base).resolve() for _ in range(5)]
+        hit_owners = [account_store.primary_owner(base=cache_base) for _ in range(5)]
+    checks["主库归属文件指纹缓存命中 连续探测仅建连一次 SQLite"] = (
+        all(p == cache_base.resolve() for p in hit_dbs)
+        and all(o == acct_a["id"] for o in hit_owners)
+        and probe_connect.call_count == 1
+    )
+
+    # 写路径主动失效 外部 WAL 写入失效 删库清缓存 且 _READ_ERROR 绝不缓存
+    account_store.release_primary_owner(acct_a["id"], base=cache_base)
+    after_release = account_store.primary_owner(base=cache_base)
+    account_store._write_db_owner(cache_base, acct_b["id"])
+    after_write = account_store.primary_owner(base=cache_base)
+    ext_conn = sqlite3.connect(cache_base)
+    try:
+        ext_conn.execute(
+            f"UPDATE {account_store.META_TABLE} SET value = ? WHERE key = ?",
+            (acct_a["id"], account_store.META_OWNER_KEY),
+        )
+        ext_conn.commit()
+        after_wal_update = account_store.primary_owner(base=cache_base)
+    finally:
+        ext_conn.close()
+    for suffix in ("", "-wal", "-shm"):
+        cache_base.with_name(cache_base.name + suffix).unlink(missing_ok=True)
+    after_delete = account_store.primary_owner(base=cache_base)
+    storage.connect(cache_base).close()
+    account_store.claim_primary_owner(acct_a["id"], base=cache_base, force_when_empty=True)
+    with mock.patch.object(account_store.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+        err_read = account_store._read_db_owner(cache_base)
+    after_err_recovery = account_store.primary_owner(base=cache_base)
+    checks["写路径失效 外部 WAL 修改 删库清缓存与读错不缓存语义一致"] = (
+        after_release is None
+        and after_write == acct_b["id"]
+        and after_wal_update == acct_a["id"]
+        and after_delete is None
+        and err_read is account_store._READ_ERROR
+        and after_err_recovery == acct_a["id"]
+    )
+
     return report(checks)
 
 
