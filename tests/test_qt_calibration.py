@@ -493,17 +493,63 @@ def copy_checks():
     return out
 
 
+# ---------- ⑧ 第 147 轮：存配置跟原图尺寸 + verified 看字段 ----------
+def save147_checks():
+    """⚠ 第 147 轮（PR #297 评审）：2560×1440 的合成图原来存成 1920×1080（`_data["size"]`
+    的默认值）；`verified` 原来写死 False——字段全人工确认过也白搭，解析器一道都不认。"""
+    from ui_calibration import ProfileStore
+
+    out = {}
+    page = C.CalibrationPage(None, defer=False)
+    page.resize(1440, 960)
+    page.show()
+    app.processEvents()
+    page._data["size"] = (1920, 1080)  # collect 没传 resolution 时的默认——老代码拿的就是它
+    page.canvas._pixmap = QPixmap(2560, 1440)  # 画布上那张真图
+    store = ProfileStore(root=_TMP / "profiles147")
+    page._data["store"] = store
+    page._boxes = {"placement": {"pixel_roi": (100, 100, 200, 50), "anchor": "top", "verified": True}}
+    path = page.save_profile()
+    out["存出来了"] = path is not None
+    import json
+
+    saved = json.loads(pathlib.Path(path).read_text(encoding="utf-8")) if path else {}
+    out["尺寸跟原图（2560×1440，不是 1920×1080）"] = saved.get("resolution") == [2560, 1440]
+    out["字段全确认过：verified 是真的"] = saved.get("verified") is True
+    out["状态栏不说草稿"] = "草稿" not in page.summary_text()
+    #: 差一个没确认 → 草稿（verified False，解析器 `:353` 不认），提示一句
+    page._boxes = {"placement": {"pixel_roi": (100, 100, 200, 50), "anchor": "top", "verified": True},
+                   "damage": {"pixel_roi": (300, 100, 200, 50), "anchor": "top", "verified": False}}
+    path2 = page.save_profile()
+    saved2 = json.loads(pathlib.Path(path2).read_text(encoding="utf-8")) if path2 else {}
+    out["差一个没确认：verified 是假的"] = saved2.get("verified") is False
+    out["状态栏提示草稿"] = "草稿" in page.summary_text()
+    #: 画布没图：退回 `_data["size"]`
+    page.canvas._pixmap = None
+    page._boxes = {"placement": {"pixel_roi": (100, 100, 200, 50), "anchor": "top", "verified": True}}
+    path3 = page.save_profile()
+    saved3 = json.loads(pathlib.Path(path3).read_text(encoding="utf-8")) if path3 else {}
+    out["没图时退回 _data 的尺寸"] = saved3.get("resolution") == [1920, 1080]
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("copy_checks", copy_checks),
           ("collect_checks", collect_checks),
           ("canvas_checks", canvas_checks), ("page_checks", page_checks),
-          ("toolbar_checks", toolbar_checks), ("worker_checks", worker_checks))
-good = 0
-total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+          ("toolbar_checks", toolbar_checks), ("worker_checks", worker_checks),
+          ("save147_checks", save147_checks))
+def main():
+    good = 0
+    total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

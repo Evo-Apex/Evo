@@ -7,6 +7,7 @@
 
 import json
 import pathlib
+import re
 import threading
 from datetime import date, datetime, timedelta
 
@@ -227,10 +228,39 @@ def setting_saved(text, error=False, anchor="", reload=False, page="settings.pag
 
 def switch_saved(text, on, error=False, redirect_to=None, **extra):
     """设置页开关无刷新保存时回 JSON 给顶部浮动 Toast 否则照旧 flash 并跳回原页"""
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 384 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'flash' is not defined`）
+    #: ⚠ 第 130 轮：这个函数是上游 #293 那批新加的（开关无刷新保存），合到 Qt 壳这一支的时候
+    #: 上面那七个名字已经改懒了 → `tests/test_predator_line` 和 `test_floating_toast`
+    #: 双双 `NameError: name 'flash' is not defined`（`/settings` 那一排开关全 500）
+    from flask import flash, jsonify, redirect
+
     if autosave():
         return jsonify({"ok": not error, "text": text, "on": bool(on), **extra}), (400 if error else 200)
     flash(text, "error" if error else "ok")
     return redirect(redirect_to) if redirect_to is not None else back_to_page()
+
+
+_WATCH_BACK_RE = re.compile(r"/esports/[A-Za-z0-9_-]{1,40}/watch")
+
+
+def _safe_back_path(base):
+    """仅允许跳回面板主页 电竞子页或合法观看页"""
+    #: ⚠ `url_for` 第 118 轮挪到用到才 import 那一档——模块**内部**的全局名字不走
+    #: PEP 562 那个 `__getattr__`，函数体里再 import 一次（同 `back_to_page()`，
+    #: 不然 ruff F821、跑起来 NameError）
+    from flask import url_for
+
+    if not base or "\\" in base or ".." in base or base.startswith("//"):
+        return False
+    allowed = [url_for(endpoint) for endpoint in BACK_PAGES] + [
+        url_for("esports.custom_watch"),
+        url_for("esports.streamers"),
+        url_for("esports.scrims"),
+        url_for("esports.weekly"),
+    ]
+    return base in allowed or _WATCH_BACK_RE.fullmatch(base) is not None
 
 
 def back_to_page():
@@ -240,8 +270,13 @@ def back_to_page():
     #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
     from flask import redirect, request, url_for
 
-    base, _, query = request.form.get("next", "").partition("?")
-    if base not in [url_for(endpoint) for endpoint in BACK_PAGES]:
+    #: 上游 #293 那批加的两道闸：控制字符（换行/DEL 塞进 `next` 伪造跳转）和
+    #: 白名单（`_safe_back_path()`，多认 esports 那几个 watch 页）
+    raw = request.form.get("next", "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return redirect(url_for("overview"))
+    base, _, query = raw.partition("?")
+    if not _safe_back_path(base):
         return redirect(url_for("overview"))
     return redirect(base + ("?" + query if query else ""))
 

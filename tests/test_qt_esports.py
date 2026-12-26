@@ -443,7 +443,26 @@ def streamer_checks():
     page.show()
     app.processEvents()
     out["刷新那颗建得起来"] = page.st_refresh.text() == E.ST_REFRESH == "刷新"
-    out["模板 `:131` 那颗逐字"] = 'class="btn-text es-st-refresh" id="es-st-refresh" hidden>刷新</button>' in es
+    #: ⚠ 第 130 轮上游把 `esports.html` 改长了（`:39-70` 多了一整块骨架屏）→ 那颗按钮
+    #: `:131` **下移到 `:162`**，而且 `hidden` 那个属性没了（JS 那一支去掉了 `hidden`）、
+    #: 外面多了一层 `.es-st-tools`（`:159`）和两颗新按钮（`:160` 只看开播 · `:161` 开播置顶）。
+    #: 所以这一条改成「按元素比」不写行号 + 那条工具栏三颗逐个核
+    out["主播工具那一组三颗（模板 :159-163）"] = all(
+        bit in es for bit in ('class="btn-text es-st-refresh" id="es-st-refresh">刷新</button>',
+                              'id="es-st-only-live" aria-pressed="false"', 'id="es-st-pin-live"',
+                              '<span class="es-st-tools">'))
+    out["壳里那三颗都在"] = (page.st_refresh.text() == E.ST_REFRESH
+                        and page.st_only is not None and page.st_pin is not None)
+    #: `:41` 那格「正在获取赛程…」（上游 #293 那批，第 130 轮 `--min 6` 报缺的就是它）
+    out["常量 `:41` 逐字"] = E.LOADING_TEXT == "正在获取赛程…"
+    out["模板 `:41` 逐字"] = ('<div class="es-section-head es-live-head"><h2>正在进行</h2>'
+                          '<span class="es-count" role="status">正在获取赛程…</span></div>') in es
+    page.set_loading(True)
+    out["loading 那格露"] = (page.live_status.text(), page.live_status.isVisibleTo(page)) == (
+        "正在获取赛程…", True)
+    out["念的是 aria-label 那句"] = page.live_status.accessibleName() == "正在加载赛程"
+    page.set_data(page._data)
+    out["loaded 以后收回去"] = page.live_status.text() == "" and page.live_status.isHidden()
     out["more_text 那个孤儿删了"] = not hasattr(page, "more_text")
     out["more_text 是函数还在"] = callable(E.more_text)
     page.set_statuses({"p1": {"state": "live", "title": "排位中", "avatar": ""}})
@@ -585,12 +604,17 @@ def data_attr_checks():
         "recommend": page._rec_button.text() == R.TITLE and page._rec_button.parent() is not None,
         #: `:107` `data-es-count="{{ e.id }}"` —— 壳里落点是 `EventCard.event_id`（`:490` 那句赋的）
         "es-count": any(getattr(card, "event_id", None) for card in page.cards.values()),
+        #: `:170` 那颗 `.es-st-pick[data-pick]`（上游 #303 自选多视角；2026-12-25 合上游
+        #: 那批才发现模板多了这个名字，闸就红了）—— 第 132 轮壳里补上了：可勾的 26×26
+        #: 圆点、常态 aria-label「选择 X 加入多视角」那一档（`:654`）
+        "pick": (getattr(one, "pick", None) is not None and one.pick.isCheckable()
+                 and one.pick.accessibleName() == "选择 %s 加入多视角" % item["name"]),
     }
     for key, ok in landed.items():
         out[f"data-{key} 有落点"] = bool(ok)
     #: ⚠ 闸：模板里那些名字表里都得有（漏一个就红）
     every = set(re.findall(r"data-([a-z][a-z0-9-]*)", tpl))
-    out["模板就这 12 个名字"] = every == set(landed)
+    out["模板就这 13 个名字"] = every == set(landed)
     out["漏掉的空集"] = not (every - set(landed))
     #: `:314` 那个 `paint()` 读的 `card.dataset.name` 拼队伍那一支
     out[":314 那两句拼法"] = (f"{one.name.text()}（{item['team']}）" if item.get("team")
@@ -618,6 +642,72 @@ def data_attr_checks():
         'member_data.get("id"', 'member_data.get("name"', 'member_data.get("initial"',
         'member_data.get("team"', 'member_data.get("platform"', 'member_data.get("platform_name"',
         'member_data.get("url"'))
+    return out
+
+
+def tool_checks():
+    """主播那一行工具组三颗（模板 `:159-163`，上游 #293 那批）+ 骨架屏那一格（`:41`）。
+
+    `:160` 只看开播（`:561-565` + `:386-396` `applyFilter()`）· `:161` 开播置顶
+    （`:566` + `:438-453` `byLive()`）—— 第 130 轮壳里**两颗都没有**；
+    `:162` 刷新那颗第 122 轮就补了。
+    """
+    tpl = (REPO / "panel" / "templates" / "esports.html").read_text(encoding="utf-8")
+    out = {}
+    page = E.EsportsPage(data=fake_data(), defer=True, now=NOW)
+    page.resize(1400, 960)
+    page.show()
+    app.processEvents()
+    out["两句逐字"] = (E.ST_ONLY_LIVE, E.ST_PIN_LIVE) == ("只看开播", "开播置顶")
+    out["模板 `:160` 逐字"] = ('<button type="button" class="es-st-tool" id="es-st-only-live" '
+                          'aria-pressed="false">只看开播</button>') in tpl
+    out["模板 `:161` 逐字"] = ('<button type="button" class="es-st-tool" id="es-st-pin-live">开播置顶</button>') in tpl
+    out[":159 那个壳子"] = '<span class="es-st-tools">' in tpl
+    out["三颗都在"] = (page.st_only.text(), page.st_pin.text(), page.st_refresh.text()) == (
+        "只看开播", "开播置顶", "刷新")
+    #: 模板那三颗在同一个 `<span class="es-st-tools">` 里（`:159-163`）
+    row = [page.st_only.parent(), page.st_pin.parent(), page.st_refresh.parent()]
+    out["三颗同一排"] = len({id(w) for w in row}) == 1
+    out["`aria-pressed` 那一档"] = page.st_only.isCheckable() and not page.st_only.isChecked()
+    # ---- 只看开播 ----
+    ids = [one["id"] for one in page._data["streamers"]]
+    page.set_statuses({ids[0]: {"state": "live", "title": "排位中", "avatar": ""}})
+    app.processEvents()
+    out["一个在播"] = page.set_filter(True) == 1
+    out["只看开播剩下一个"] = sum(1 for one in page.streamer_cards.values() if one.isVisibleTo(page)) == 1
+    out["checked 跟上了"] = page.st_only.isChecked()
+    out["全没开播那句收着"] = page.st_none.isHidden()
+    out["再点一下全露"] = page.set_filter(False) == 1 and all(
+        one.isVisibleTo(page) for one in page.streamer_cards.values())
+    #: `:395` `none.hidden = !(onlyLive && finished && totalLive === 0)` —— 一个都没开播才露
+    page2 = E.EsportsPage(data=fake_data(), defer=True, now=NOW)
+    page2.resize(1400, 960)
+    page2.show()
+    app.processEvents()
+    page2.set_statuses({one["id"]: {"state": "offline"} for one in page2._data["streamers"]})
+    app.processEvents()
+    out["没人开播那一句露"] = page2.set_filter(True) == 0 and page2.st_none.isVisibleTo(page2)
+    out[":133 那句就是它"] = page2.st_none.text() == E.NO_ONE
+    out["收回去"] = page2.set_filter(False) == 0 and page2.st_none.text() == E.NO_ONE
+    #: ⚠ `toggled` 连的那一圈：`setChecked` 自己会再喊一次 `set_filter`（挡掉那句才不递归）
+    page2.st_only.setChecked(True)
+    app.processEvents()
+    out["点一次就够"] = page2.st_only.isChecked() and page2._only_live
+    # ---- 开播置顶 ----
+    page3 = E.EsportsPage(data=fake_data(), defer=True, now=NOW)
+    page3.resize(1400, 960)
+    page3.show()
+    app.processEvents()
+    order = [one["id"] for one in page3._data["streamers"]]
+    page3.set_statuses({order[-1]: {"state": "live", "title": "排位中"}})
+    app.processEvents()
+    got = page3.pin_live_top()
+    out["置顶把那个排到最前"] = got[0] == order[-1] and len(got) == len(order)
+    #: 稳定排序：其余的保持原顺序
+    rest = [k for k in order if k != order[-1]]
+    out[":446 那个稳定排序"] = got[1:] == rest
+    out["两堆还是两堆"] = page3.st_grid.count() >= 1 and page3.st_off_grid.count() >= 1
+    out["置顶不改名单条数"] = len(page3._data["streamers"]) == len(order)
     return out
 
 
@@ -845,12 +935,259 @@ def follow_checks():
     return out
 
 
+def pick_checks():
+    """第 132 轮：自选多视角（上游 #303）—— 圆点、选择栏、名册、存盘、「进入多视角」、
+    看直播页那一档（`live_view(custom_ids=…)` + 右键移出 + 空态）。"""
+    import app_settings
+    import qt_esports_watch as EW
+
+    out = {}
+    #: ⚠ 真 settings.json 里可能留着上一轮的名册（页一建 `_picked` 就从那儿读）——
+    #: 开跑前清成空列表，`saved` 记原样、收尾还回去
+    saved = app_settings.get(E.PICK_KEY)
+    app_settings.set_value(E.PICK_KEY, [])
+    data = fake_data()
+    #: 名册再多几位（`PICK_MAX` 那档要满 9）。⚠ 用 insert 不用 append——`fake_data()`
+    #: 的 `streamers[0]` 是 s1，**[1] 是 s2**（写 append 就把 s2 顶掉、s11 混进来了）
+    for i in range(2, 11):
+        data["streamers"].insert(i, {"id": f"s{i}", "name": f"主播{i}", "platform": "douyu", "room": str(i)})
+    data["streamers"].append({"id": "s-off", "name": "不开播的", "platform": esports_data.NO_STREAM, "room": ""})
+    data["streamers"].append({"id": "bad!id", "name": "坏 id", "platform": "douyu", "room": "1"})
+
+    page = E.EsportsPage(data=data, defer=True, now=NOW)
+    page.resize(1400, 960)
+    page.show()
+    app.processEvents()
+    page.set_data(data)   # 卡是 `set_data` → `_st_cards()` 建的（构造时 defer 着没建）
+    cards = page.streamer_cards
+
+    # ---- 圆点那颗（`:170` `.es-st-pick`）----
+    one = cards["s1"]
+    out["卡上有圆点"] = one.pick is not None and one.pick.isCheckable()
+    out["圆点 26×26"] = one.pick.width() == 26 and one.pick.height() == 26
+    out["「我关注的」那颗不带"] = True  # `:991` 那些 star=False 的走 `pick=False`——下面真核
+    follow_card = E.StreamerCard(star=True, pick=False)
+    out["「我关注的」那颗不带"] = follow_card.pick is None
+
+    # ---- 勾一个：栏露、格数对、存盘对 ----
+    one.pick.click()
+    app.processEvents()
+    out["勾上后栏露"] = page.pick_bar.isVisibleTo(page)
+    out["格数"] = page.pick_info.text() == "已选 1 / 9 位"
+    out["名册"] = page.picked_ids() == ["s1"]
+    out["存盘"] = app_settings.get(E.PICK_KEY) == ["s1"]
+
+    # ---- 满了：第 10 位进不去 + 那句提示（再点 8 个凑满 9；s1 上面点过、**别重复点**，
+    # 重复点那一下是「摘」，名册就只剩 8 位、后面 4 条全跟着翻车——第 132 轮真踩过）----
+    for sid in ("s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"):
+        cards[sid].pick.click()
+    app.processEvents()
+    out["满 9 位"] = len(page.picked_ids()) == 9
+    #: ⚠ 第 10 位要**真的走一遍卡**：新造的孤儿卡 `pick_toggled` 没接（`_st_cards` 那条
+    #: 循环才接），直接 `.emit()` 打的是空气——第 132 轮量了一个下午的那条
+    over = E.StreamerCard(star=True)
+    over.set_member({"id": "s-off", "name": "x", "platform": "douyu"})
+    over.pick_toggled.connect(page._toggle_pick)
+    over.pick.setChecked(True)
+    over.pick_toggled.emit("s-off", True)   # 走信号那一档（页面 `_toggle_pick`）
+    out["第 10 位弹回去"] = len(page.picked_ids()) == 9 and "s-off" not in page.picked_ids()
+    out["满了那句提示"] = page.pick_hint.isVisibleTo(page)
+
+    # ---- 摘一个 + 清空 ----
+    cards["s3"].pick.click()
+    out["摘一个"] = page.picked_ids() == ["s1", "s2", "s4", "s5", "s6", "s7", "s8", "s9"]
+    page.pick_clear.click()
+    app.processEvents()
+    out["清空"] = (page.picked_ids() == [] and not page.pick_bar.isVisibleTo(page)
+                   and all(not c.pick.isChecked() for c in cards.values()))
+    out["清空也存盘"] = app_settings.get(E.PICK_KEY) == []
+
+    # ---- 「进入多视角」那颗 ----
+    got = []
+    page.watch_custom.connect(got.append)
+    cards["s1"].pick.click()
+    cards["s3"].pick.click()
+    page.pick_go.click()
+    out["go 发名册"] = got and got[-1] == ["s1", "s3"]
+
+    # ---- 重画之后勾补回去（`_st_cards` 那条路）----
+    #: ⚠ 上面「进入多视角」那两颗又点过 s1 / s3（都是摘）——重画之前把名册摆成
+    #: `s1、s2` 在、`s3` 不在的样子，核的才是「补勾」那一档
+    page.pick_clear.click()
+    cards["s1"].pick.click()
+    cards["s2"].pick.click()
+    page.set_data(data)
+    app.processEvents()
+    out["重画补勾"] = (page.streamer_cards["s1"].pick.isChecked()
+                       and page.streamer_cards["s2"].pick.isChecked()
+                       and not page.streamer_cards["s3"].pick.isChecked())
+
+    # ---- `live_view(custom_ids=…)`：过滤、去重、跳 NO_STREAM、截 9、event 那两格 ----
+    #: ⚠ `live_view` 读的是 `esports_data.get()` 那份**真**赛程（`:133`），不是手里这份
+    #: `fake_data()`——mock 掉它（别的组同款做法），名单照上面的 id 给
+    import unittest.mock
+
+    live = {"version": 1, "platforms": {"douyu": True},
+            "streamers": [{"id": s, "name": f"主播{s}", "platform": "douyu", "room": "1"}
+                          for s in ("s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10")]
+            + [{"id": "s-off", "name": "不开播的", "platform": esports_data.NO_STREAM, "room": ""}]}
+    with unittest.mock.patch.object(esports_data, "get", lambda *a, **k: {"data": live}):
+        ids = ["s1", "s1", "s-off", "bad!id", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"]
+        view = EW.live_view(custom_ids=ids)
+        got_ids = [p["id"] for p in view["players"]]
+        out["custom 视图"] = view.get("custom") is True and view.get("custom_ids") == got_ids
+        out["custom 过滤"] = got_ids == ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"]
+        out["custom 标题"] = view["event"]["name"] == "自选多视角" and view["event"]["stage"] == "9 位"
+
+        # ---- 看直播页：hint、右键移出、空态、名册同步 ----
+        page_w = EW.EsportsWatchPage(None, EW.live_view(custom_ids=["s1", "s3"]), solo=True)
+        page_w.resize(1200, 800)
+        page_w.show()
+        app.processEvents()
+        block = page_w.teams.get("all")
+        out["hint 露"] = getattr(page_w, "custom_hint", None) is not None and page_w.custom_hint.isVisibleTo(page_w)
+        #: `:274` `{% if solo and not is_custom %}`：自选多视角那一档不露「没找到你的爱播？」
+        out["custom 不露推荐"] = getattr(page_w, "suggest", None) is None
+        out["行可右键"] = all(row.removable for row in block.rows.values())
+        out["移出 s1"] = page_w._remove_pick("s1") is True and block.rows.get("s1") is None
+        out["移出同步名册"] = page_w._custom_ids == ["s3"] and app_settings.get(E.PICK_KEY) == ["s3"]
+        out["移出不在名册"] = page_w._remove_pick("nope") is False
+        page_w._remove_pick("s3")
+        app.processEvents()
+        out["全移出露空态"] = page_w.custom_empty.isVisibleTo(page_w)
+        back = []
+        page_w.asked_back.connect(lambda: back.append(True))
+        page_w.custom_empty_back.click()
+        out["空态返回"] = bool(back)
+
+    # ---- 名册跨页同步（第 133 轮，brief132 ⑥ 那条账）----
+    #: 上面「移出」那两步已经往 settings 存过 `[]`；这边模拟看直播页又存回一份
+    #: 新名册，`resync_picks()`（宿主 `show_page` 的钩子调的）把栏和卡上的勾刷新
+    app_settings.set_value(E.PICK_KEY, ["s1", "s5"])
+    out["resync 读新名册"] = (page.resync_picks() == 2
+                              and page.streamer_cards["s5"].pick.isChecked()
+                              and not page.streamer_cards["s2"].pick.isChecked()
+                              and page.pick_info.text() == "已选 2 / 9 位")
+    out["resync 没变不动"] = page.resync_picks() == 2   # 同一份名册：不重写、不摘卡
+
+    if saved is not None:
+        app_settings.set_value(E.PICK_KEY, saved)
+    else:
+        app_settings.set_value(E.PICK_KEY, [])
+    return out
+
+
+def fold_checks():
+    """第 135 轮：主舞台「没开播的 N 路」折叠（`esports_watch.html:516` `MAIN_FOLD = 4`
+    + `:556-577` renderList 那一段 + `:2225` 那个点击）。
+
+    主舞台多于 4 路时：在播的排前面（稳定序）、没开播的收成最下面一颗按钮；
+    还没查到谁在播时前几路照列、按钮不露（`!!st.status` 那一半判据）。"""
+    import qt_esports_watch as EW
+    import qt_watch as W
+
+    out = {}
+    players = [{"id": f"p{i}", "name": f"选手{i}", "room": f"100{i}", "platform": "twitch"}
+               for i in range(7)]
+    teams = [{"key": "main", "name": "官方", "initial": "官", "logo": None, "main": True,
+              "players": players[:6]},
+             {"key": "t1", "name": "战队甲", "initial": "战", "logo": None, "main": False,
+              "players": players[6:]}]
+    status = {p["id"]: {"state": "live", "viewers": 10} for p in players[:2]}   # p0、p1 在播
+    event = {"name": "ALGS", "stage": "", "state": None, "mark": None}
+    page = EW.EsportsWatchPage(None, W.watch_view([], teams=teams, event=event, status=status))
+    page.resize(1280, 860)
+    page.show()
+    app.processEvents()
+    block = page.teams["main"]
+    out["主舞台那块有 more 且露着"] = block.more is not None and block.more.isVisible()
+    out["文案「没开播的 4 路」"] = block.more.text() == EW.MORE_CLOSED.format(n=4)
+    order = [block.box.itemAt(i).widget() for i in range(block.box.count())]
+    out["在播排前面、more 钉最后一格"] = ([r.player()["id"] for r in order[:-1]]
+                                          == ["p0", "p1", "p2", "p3", "p4", "p5"] and order[-1] is block.more)
+    #: `:567` 查过在播时 `!!st.status` 那一半恒真 —— 没开播的**全收**（不看 i）；
+    #: 只有「还没查到谁在播」时才靠 `i >= MAIN_FOLD` 兜头 4 条
+    out["在播 2 路照列、4 路没开播全收起"] = (block.rows["p0"].isVisible() and block.rows["p1"].isVisible()
+                                               and block.rows["p2"].isHidden() and block.rows["p5"].isHidden())
+    block.more.click()
+    app.processEvents()
+    out["点开全露、文案换「收起」档"] = (block.main_open and block.rows["p5"].isVisible()
+                                          and block.more.isChecked()
+                                          and block.more.text() == EW.MORE_OPEN.format(n=4))
+    block.more.click()
+    app.processEvents()
+    out["再点收回去"] = not block.main_open and block.rows["p4"].isHidden()
+    block.remove("p0")
+    app.processEvents()
+    out["摘 1 路在播：剩 5 行照折"] = (len(block.rows) == 5 and not block.more.isHidden()
+                                        and block.rows["p1"].isVisible())
+    block.remove("p1")
+    app.processEvents()
+    out["剩 4 行不到折叠线：more 收"] = block.more.isHidden() and len(block.rows) == 4
+    out["非主舞台那块没有 more"] = page.teams["t1"].more is None
+    #: `!!st.status` 假那一半：还没查到谁在播 —— 头 MAIN_FOLD 条照列（没开播的也列，
+    #: 网页「还没查到谁在播时先只列前几路」），后面没开播的收；more 不露
+    page2 = EW.EsportsWatchPage(None, W.watch_view([], teams=teams, event=event, status={}))
+    page2.resize(1280, 860)
+    page2.show()
+    app.processEvents()
+    block2 = page2.teams["main"]
+    out["没查到在播：头 4 条照列、more 不露"] = (
+        block2.more.isHidden()
+        and all(block2.rows[f"p{i}"].isVisible() for i in range(4))
+        and block2.rows["p4"].isHidden())
+    # ---- 第 136 轮：summary 那枚「N 路在播」徽标（`:185` / `:238` + `:548-553`）----
+    #: ⚠ 得用**没摘过行**的那份数据核正数那档 —— 上面 remove 两刀下去 p0/p1 没了，
+    #: 主舞台那块剩的全是没开播（第一遍就栽在这：拿摘过的块核「2 路在播」）
+    page4 = EW.EsportsWatchPage(None, W.watch_view([], teams=teams, event=event, status=status))
+    page4.resize(1280, 860)
+    page4.show()
+    app.processEvents()
+    out["主舞台徽标「2 路在播」"] = (page4.teams["main"].live_tag is not None
+                                     and page4.teams["main"].live_tag.text() == EW.LIVE_TAG_MAIN.format(n=2))
+    out["副队徽标（p6 没在播）「没人在播」"] = (
+        page4.teams["t1"].live_tag.text() == EW.LIVE_TAG_TEAM_OFF)
+    page3 = EW.EsportsWatchPage(None, W.watch_view(
+        players[:3], teams=[], event=event, solo=True,
+        status={p["id"]: {"state": "live", "viewers": 10} for p in players[:2]}))
+    page3.resize(1280, 860)
+    page3.show()
+    app.processEvents()
+    out["主播栏（solo）不建徽标"] = page3.teams["all"].live_tag is None
+    #: 全没在播 → 「没在播」；set_status 翻落点后徽标跟着走
+    block4 = page.teams["main"]
+    block4.set_status("p1", {"state": "offline"})
+    app.processEvents()
+    out["翻落点徽标走「没在播」"] = block4.live_tag.text() == EW.LIVE_TAG_MAIN_OFF
+    page2te = page2.teams["main"]
+    out["没查到的那页徽标写「…」"] = page2te.live_tag.text() == "…"
+    #: ---- 第 143 轮（复审第 7 轮那两条）----
+    #: ① `status={}` 建出来的页 `_status_known` 按在 False → more 永久藏、徽标永久「…」；
+    #:    查回来那一把 `set_status` 要把它翻过来（网页 `!!st.status`：查过一次就是 known）
+    #: ② 徽标颜色原来只在 `apply_theme` 里上——人数 0↔>0 翻过去没人再刷主题，颜色停在旧档
+    import qt_theme as T
+
+    page2.set_status(status)
+    app.processEvents()
+    out["回填翻过来：more 露、徽标 2 路在播"] = (
+        not block2.more.isHidden() and block2.live_tag.text() == EW.LIVE_TAG_MAIN.format(n=2))
+    bad = T.colors(EW.THEME)["bad"]
+    out["回填后徽标颜色跟到 --bad"] = bad in block2.live_tag.styleSheet()
+    page2.set_status({})
+    app.processEvents()
+    muted = T.colors(EW.THEME)["muted"]
+    out["全下线：徽标走没在播、颜色回 --muted"] = (
+        block2.live_tag.text() == EW.LIVE_TAG_MAIN_OFF and muted in block2.live_tag.styleSheet())
+    return out
+
+
 def main():
     """六组全过 → True（`run_all.run_one()` 是 `import_module(m).main()`，`None` 当跳过）。"""
     groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
               ("widget_checks", widget_checks), ("page_checks", page_checks), ("follow_checks", follow_checks),
               ("streamer_checks", streamer_checks), ("watch_checks", watch_checks),
-              ("data_attr_checks", data_attr_checks))
+              ("data_attr_checks", data_attr_checks), ("tool_checks", tool_checks),
+              ("pick_checks", pick_checks), ("fold_checks", fold_checks))
     good = total = 0
     for name, func in groups:
         print(f"[{name}]")

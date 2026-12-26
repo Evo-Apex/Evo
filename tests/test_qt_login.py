@@ -262,10 +262,15 @@ def shell_checks():
     return report()
 
 
-for name, func in (("logic_checks", logic_checks), ("dialog_checks", dialog_checks),
-                   ("shell_checks", shell_checks)):
-    print(f"[{name}]")
-    func()
-    print(f"  {report()}")
-print(f"{_good} / {_total} 通过")
-sys.exit(0 if _good == _total else 1)
+def main():
+    for name, func in (("logic_checks", logic_checks), ("dialog_checks", dialog_checks),
+                       ("shell_checks", shell_checks)):
+        print(f"[{name}]")
+        func()
+        print(f"  {report()}")
+    print(f"{_good} / {_total} 通过")
+    return _good == _total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

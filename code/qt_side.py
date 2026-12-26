@@ -314,7 +314,6 @@ class Avatar(_Themed, QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         data = self._data
-        radius = self.width() / 2
         path = QPainterPath()
         path.addEllipse(0, 0, self.width(), self.height())
         painter.setClipPath(path)
@@ -814,6 +813,30 @@ class SideBlocks(_Themed, QFrame):
         self._me = me
         self.avatar = Avatar(self.account, me)
         row.addWidget(self.avatar)
+        #: ⚠ 第 145 轮：`_side.html:66-68` `{% if christmas_until %}` 头像上那顶帽子
+        #: （`.acct-chip-hat`：`style_account.css:198-204` 21×13、`top:-6 left:5`、
+        #: 红色帽身 18×11 `#F45161` + 白色帽檐 15×4 `#FFF1DB`）。壳里盖在头像左上角
+        self.hat = None
+        import qt_theme  # noqa: PLC0415  （第 145 轮：这文件顶部没引它）
+
+        if qt_theme.is_christmas():
+            self.hat = QLabel(self.account)
+            self.hat.setObjectName("evoChristmasHat")
+            _hat = QPixmap(21, 13)
+            _hat.fill(Qt.GlobalColor.transparent)
+            _p = QPainter(_hat)
+            _p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            _p.setPen(Qt.PenStyle.NoPen)
+            _p.setBrush(QColor("#F45161"))
+            _p.drawRoundedRect(0, 0, 18, 11, 5, 5)
+            _p.setBrush(QColor("#FFF1DB"))
+            _p.drawRoundedRect(1, 9, 15, 4, 2, 2)
+            _p.end()
+            self.hat.setPixmap(_hat)
+            self.hat.setFixedSize(21, 13)
+            self.hat.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.hat.move(5, -6)
+            self.hat.raise_()
         #: `.acct-chip-name`（`:63`）是**两行**：上面昵称、下面小字写正在看的游戏账号
         #: （`style_account.css:13-14`：14px/500 和 12px/muted）
         col = QVBoxLayout()

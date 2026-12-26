@@ -311,8 +311,12 @@ def favorite_checks(page, out):
     out["录像已经不在了：回 False"] = qt_recordings.toggle_favorite(gone, True) is False
 
 
-def range_checks(page, out):
-    """三组区间框：0 那一格是「不限」，下限比上限大时对调，改一个数就重新取数。"""
+def range_query_checks(page, out):
+    """三组区间框：0 那一格是「不限」，下限比上限大时对调，改一个数就重新取数。
+
+    ⚠ 第 139 轮 ruff F811：原来跟 `:571` 那个「按日期清理」的 `range_checks` 同名，
+    后定义的把前面这个罩着——`:1316` 调的一直是后面那个，这三条**从来没跑过**。
+    改名 + main 里补调用。"""
     out["range_query 两个都不限"] = qt_recordings.range_query("placement", 0, 0) == (None, None)
     out["range_query 只填下限"] = qt_recordings.range_query("kills", 3, 0) == (3, None)
     out["range_query 两头都填"] = qt_recordings.range_query("damage", 100, 5000) == (100, 5000)
@@ -1254,7 +1258,7 @@ def window_checks(out):
     import qt_app
 
     db = _TEMP / "qt-rec-win.db"
-    conn = seed(db)
+    seed(db)
     app, win = qt_app.build(["--db", str(db), "--limit", "20"])
     win.show()
     app.processEvents()
@@ -1266,6 +1270,205 @@ def window_checks(out):
     out["录像是九项里的第三项"] = [key for key, _ in qt_app.NAV][2] == "recordings.page"
     out["录像页的标题就是侧边栏那一项"] = qt_app.TITLES["recordings.page"] == "录像"
     clear_recordings()
+
+
+def bulk_esc_checks(page, out):
+    """第 139 轮键盘对账：`recordings.html:462-464` Escape 退多选
+    （`!dialog.open` 那半不用管——模态弹窗自己吃键）。"""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    def tap():
+        QApplication.sendEvent(page, QKeyEvent(QEvent.KeyPress, Qt.Key.Key_Escape,
+                                               Qt.KeyboardModifier.NoModifier, ""))
+        QApplication.processEvents()
+
+    page.set_bulk(True)
+    tap()
+    out["Esc 退多选"] = (not page.bulk_btn.isChecked()) and page.bulk_bar.isHidden()
+    page.set_bulk(True)
+    tap()
+    out["多选条跟着收"] = page.bulk_bar.isHidden()
+    #: 不在多选里：Esc 白打一下也不炸
+    tap()
+    out["不在多选：Esc 白打"] = not page.bulk_btn.isChecked()
+
+
+def _own_file(path, meta=None):
+    """一个自己管的假录像：mp4 占位 + 同名 .json（sidecar 内容完全自定义——账号标记、
+    高光归属这些字段 `fake_recording` 给不了）。第 146 轮评审 #2/#3 的测试夹具。"""
+    _TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+    if _TOOLS not in sys.path:
+        sys.path.insert(0, _TOOLS)
+    from qt_audit import fake_video  # noqa: PLC0415
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fake_video(path, hue=200, seconds=1.0)
+    if path.stat().st_size < 4096:
+        path.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64)
+    body = {"duration": 120, "started": f"{TODAY:%Y-%m-%d}T08:00:00", "events": []}
+    body.update(meta or {})
+    path.with_suffix(".json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def single_delete_checks(conn, out):
+    """⚠ 第 146 轮（PR #297 评审 #2）：播放页「删除」删**当前这一个文件**。
+
+    评审复现：整局 + 两高光的组，删整局原来优先拿 group 走 `delete_many` 整组端掉
+    （确认框写着「高光片段不删，还留着」）；收藏组（两自动高光 + 一手剪）删第一颗高光
+    也掉进 `delete_many` 三件全没。这里对照**实际留下来的文件**，收藏、整局缺失、手剪都覆盖。"""
+    import recorder
+    import qt_recordings as R
+
+    base = _TEMP / "recordings"
+    month = f"{TODAY:%Y-%m}"
+    hl = base / "highlights"
+    hl.mkdir(parents=True, exist_ok=True)
+
+    def clip_meta(stem, idx, *, edit=False):
+        m = {"of": f"{stem}.mp4", "of_dir": month, "from": idx, "to": idx + 30,
+             "index": idx, "name": f"高光{idx}"}
+        if edit:
+            m["kind"] = recorder.KEEP_KIND
+        return m
+
+    def clip_file(stem, idx, *, edit=False):
+        return _own_file(hl / f"{stem}_剪辑{idx + 1}.mp4",
+                         {"duration": 30, "highlight": clip_meta(stem, idx, edit=edit)})
+
+    class _StubPage:
+        """播放页那一最小份：`delete_clip_of` 只读 `_data["item"]` 和 `_conn`。"""
+
+        def __init__(self, item, conn):
+            self._data = {"item": item}
+            self._conn = conn
+
+        def reload(self):
+            pass
+
+    made = []
+    # ---- 组一：整局 + 两自动高光（未收藏）——删整局 ----
+    s1 = f"{TODAY:%Y-%m-%d}_080000"
+    full1 = _own_file(base / month / f"{s1}.mp4")
+    c1, c2 = clip_file(s1, 0), clip_file(s1, 1)
+    made += [full1, c1, c2]
+    r = R.delete_file(f"{month}/{s1}", conn=conn)
+    out["删整局：说删了 1 个文件"] = r["done"] == 1 and r["failed"] == 0
+    out["删整局：整局没了"] = not full1.is_file()
+    out["删整局：两段高光都留着（评审第一行）"] = c1.is_file() and c2.is_file()
+
+    # ---- 组二：收藏、整局 + 两自动高光 + 一手剪——删第一颗高光 ----
+    s2 = f"{TODAY:%Y-%m-%d}_090000"
+    full2 = _own_file(base / month / f"{s2}.mp4")
+    fav = full2.with_suffix(".favorite")  # `recorder.is_favorite` 认的是换掉 .mp4 的那个
+    fav.write_bytes(b"1")
+    h1, h2 = clip_file(s2, 0), clip_file(s2, 1)
+    e1 = clip_file(s2, 2, edit=True)
+    made += [full2, h1, h2, e1, fav]
+    page = _StubPage({"clip": {"edit": False, "name": "高光0"}, "id": f"highlights/{s2}_剪辑1",
+                      "group": f"{month}/{s2}", "title": s2}, conn)
+    r = R.delete_clip_of(page, f"highlights/{s2}_剪辑1")
+    out["删高光：走单文件那一支"] = r["clip"] is True and r["done"] == 1
+    out["删高光：只没那一个（评审第二行）"] = (not h1.is_file()) and h2.is_file() and e1.is_file() and full2.is_file()
+
+    # ---- 手剪：同一支单文件 ----
+    page = _StubPage({"clip": {"edit": True, "name": "剪辑"}, "id": f"highlights/{s2}_剪辑3",
+                      "group": f"{month}/{s2}", "title": s2}, conn)
+    r = R.delete_clip_of(page, f"highlights/{s2}_剪辑3")
+    out["删手剪：单文件"] = r["done"] == 1 and not e1.is_file() and h2.is_file()
+
+    # ---- 整局缺失：整局删了、只剩片段——按片段 id 删 ----
+    full2.unlink(missing_ok=True)
+    r = R.delete_file(f"highlights/{s2}_剪辑2", conn=conn)
+    out["整局缺失：片段照样删得掉"] = r["done"] == 1 and not h2.is_file()
+    out["整局缺失：删完空组把收藏标记也清了"] = not fav.exists()
+
+    for path in made:
+        for one in (path, path.with_suffix(".json"), path.with_suffix(".jpg")):
+            try:
+                one.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def scope_own_checks(conn, page, out):
+    """⚠ 第 146 轮（PR #297 评审 #3）：列表、清理跟账号归属走。
+
+    网页 `:887-891` 过一道 `_account_scope_cards`；壳里原来没有：同目录 A / B / 异库三组
+    全列出来，「删除筛选结果」「按日期清理」一起端。修在三处：列表（`cards()`）、
+    清理预览（`_ask_delete` 弹框前复核）、锁内执行（`delete_group` 复核）。"""
+    import panel_common
+    import qt_recordings as R
+
+    base = _TEMP / "recordings"
+    month = f"{TODAY:%Y-%m}"
+    day = f"{TODAY:%Y-%m-%d}"
+    sA, sB, sF = f"{day}_100000", f"{day}_110000", f"{day}_120000"
+    gA, gB, gF = f"{month}/{sA}", f"{month}/{sB}", f"{month}/{sF}"
+    fA = _own_file(base / month / f"{sA}.mp4", {"account": {"id": 1}})
+    fB = _own_file(base / month / f"{sB}.mp4", {"account": {"id": 2}})
+    fF = _own_file(base / month / f"{sF}.mp4", {"account": {"id": 1, "evo_db": "evo_other.db"}})
+
+    view1 = {"accounts": [{"id": 1, "identities": [], "raw": []}, {"id": 2, "identities": [], "raw": []}],
+             "account_id": 1}
+    view2 = {**view1, "account_id": 2}
+    saved_view = panel_common.account_view
+    shown0, _meta = R.cards(conn)  # 不 patch：异库那组在列表这一层就该被 scope 掉
+    #: 前面几组（认领 / 账号下拉）在同一库指纹下留过一个只认 1 号账号的 resolver，
+    #: 缓存不清就永远拿它解析——B 的 `{"id": 2}` 落不进 valid_ids，全成未归属
+    import recording_accounts
+
+    recording_accounts._RESOLVER_CACHE.clear()
+    groups0 = {c["group"] for c in shown0}
+    card_a = next(c for c in shown0 if c["group"] == gA)
+    card_b = next(c for c in shown0 if c["group"] == gB)
+    out["列表：异库那组不出现"] = gF not in groups0
+    try:
+        panel_common.account_view = lambda c=None: view1
+        shown1, _m = R.cards(conn)
+        groups1 = {c["group"] for c in shown1}
+        out["列表：筛到 A 号时 B / 异库都不出现"] = gA in groups1 and gB not in groups1 and gF not in groups1
+        #: 最小份的卡：`resolve_item` 读的是 `sidecar_account`（`load()` 那一层摘出来的）
+        kept = R.scope_cards([{"group": gA, "sidecar_account": {"id": 1}},
+                              {"group": gB, "sidecar_account": {"id": 2}},
+                              {"group": gF, "sidecar_account": {"id": 1, "evo_db": "evo_other.db"}}], conn)
+        out["scope：只留本账号的卡"] = [c["group"] for c in kept] == [gA]
+        panel_common.account_view = lambda c=None: view2
+        kept = R.scope_cards([{"group": gA, "sidecar_account": {"id": 1}},
+                              {"group": gB, "sidecar_account": {"id": 2}}], conn)
+        out["预览后切号：旧账号的卡不进框"] = [c["group"] for c in kept] == [gB]
+
+        # ---- 页面级：`_ask_delete` 弹框前复核（确认框打桩）----
+        panel_common.account_view = lambda c=None: view1
+        page._confirm_delete = lambda title, lines: True
+        page._ask_delete([card_a, card_b], protect=False)
+        out["页面级：预览里只有 A 进框，删的只有 A"] = (not fA.is_file()) and fB.is_file() and fF.is_file()
+    finally:
+        panel_common.account_view = saved_view
+        del page._confirm_delete
+
+    # ---- 锁内执行：delete_many 带 conn——异库那组复核不过，不动 ----
+    r = R.delete_many([gB, gF], conn=conn)
+    out["锁内：报删了 1 局（B）"] = r["done"] == 1
+    out["锁内：异库那组没动（评审「清理含他账号」）"] = (not fB.is_file()) and fF.is_file()
+
+    # ---- ⚠ 第 147 轮（第 12 轮复审 Relogys 那条）：delete_clip_of 回退分支也透传 conn ----
+    # 整局那一支（item 没 clip）走 delete_many([gid], protect=True)——conn 不给就跳过
+    # 锁内复核，异库那组照端
+    class _StubPage:
+        _conn = conn
+        _data = {"item": {}}
+
+    r2 = R.delete_clip_of(_StubPage(), gF)
+    out["回退分支：异库那组没动（conn 锁内复核）"] = r2["done"] == 0 and fF.is_file()
+
+    for path in (fA, fB, fF):
+        for one in (path, path.with_suffix(".json"), path.with_suffix(".jpg")):
+            try:
+                one.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def main():
@@ -1292,13 +1495,17 @@ def main():
     bulk_checks(page, checks)
     export_checks(page, checks)
     range_checks(page, checks)
+    range_query_checks(page, checks)
 
     tips_checks(checks)
     copy_checks_118(checks)
     date_checks(page, checks)
     range_dialog_checks(page, checks)
+    single_delete_checks(conn, checks)   # ⚠ 第 146 轮：播放页单文件删除（评审 #2）
+    scope_own_checks(conn, page, checks)  # ⚠ 第 146 轮：账号归属（评审 #3）
     empty_checks(checks)
     window_checks(checks)
+    bulk_esc_checks(page, checks)
 
     ok = report(checks)
     app.processEvents()

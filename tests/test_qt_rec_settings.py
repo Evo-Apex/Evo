@@ -150,14 +150,19 @@ def logic_checks():
     out["恢复默认那行"] = R.folder_options_text(FAKE) == R.FOLDER_RESET and "数据文件夹" in R.FOLDER_RESET
     out["默认时没有"] = R.folder_options_text({"custom_folder": False}) == ""
     plan = [key for key, *_r in R.row_plan(FAKE)]
-    out["evo 策略 19 行"] = len(plan) == 19  # 声音是 system → 多一行「录哪个播放设备」
+    #: ⚠ 第 130 轮：19 → **20** —— 上游 #293 给 `_settings_recording.html:450-452` 加了
+    #: `#rec-move-existing` 那颗复选框（挂在保存按钮下面），plan 末尾多一行 `move_videos`
+    out["evo 策略 20 行"] = len(plan) == 20  # 声音是 system → 多一行「录哪个播放设备」
+    out["⑥ 搬迁那一行在最后"] = plan[-1] == "move_videos"
+    out["⑥ 那行的说明是 :452 整串"] = dict((r[0], r[1]) for r in R.row_plan(FAKE)).get("move_videos") == (
+        "同时搬迁现有旧录像（推荐，自动保留隐藏的 .json、.jpg 与 .favorite 旁车）")
     # ⚠ 第 113 轮：模板 `_settings_recording.html:333-337` 那个 `rec-group` 上面有
     # `<h3 class="rec-subhead">麦克风</h3>`，把开关、设备、音量归成一组，三行的名字改短
     # （「录麦克风 / 麦克风设备 / 麦克风音量」→ 小标题 + 「录制 / 设备 / 音量」）
     out["麦克风有那个小标题"] = "sub_mic" in plan
     out["小标题在麦克风上面"] = plan.index("sub_mic") == plan.index("mic") - 1
     out["第一行叫录制"] = dict((r[0], r[1]) for r in R.row_plan(FAKE)).get("mic") == "录制"
-    out["OBS 策略少 6 行"] = len([key for key, *_x in R.row_plan(OBS)]) == 11
+    out["⑥ OBS 策略 12 行"] = len([key for key, *_x in R.row_plan(OBS)]) == 12
     out["OBS 没有画质"] = "quality" not in [key for key, *_x in R.row_plan(OBS)]
     out["OBS 有读 OBS"] = "read_obs" in [key for key, *_x in R.row_plan(OBS)]
     out["obs_only 挡住画质"] = R.obs_only(FAKE, "sizes") is True
@@ -188,7 +193,8 @@ def view_checks():
     out["已用那句"] = "个录像" in R.used_text(v)
     out["行计划出来了"] = len([key for key, *_x in R.row_plan(v)]) >= 5
     out["第一行是开关"] = R.row_plan(v)[0][0] == "enabled" if R.row_plan(v) else False
-    out["最后行是保存位置"] = R.row_plan(v)[-1][0] == "folder" if R.row_plan(v) else False
+    #: ⚠ 第 130 轮：`:450-452` 那个复选框挂在保存按钮**下面** → 最后行是 `move_videos`
+    out["⑥ 最后两行是保存位置 + 搬迁"] = [r[0] for r in R.row_plan(v)][-2:] == ["folder", "move_videos"]
     # session 换回来没
     import panel_recordings
 
@@ -216,7 +222,9 @@ def widget_checks():
     out["空勾排"] = R.ChecksBox(rows=[]).boxes == {}
     section = R.RecSection()
     section.fill_plan(FAKE)
-    out["画了 19 行"] = len(section.rows) == 19
+    #: ⚠ 第 130 轮：19 → **20**（`:450-452` 那颗 `#rec-move-existing` 复选框）
+    out["⑥ 画了 20 行"] = len(section.rows) == 20
+    out["⑥ 搬迁那一行画出来了"] = "move_videos" in section.rows
     out["栏标题带实验"] = section.title.text() == "录像 实验"
     out["第一行是开关"] = section.rows["enabled"].widget.__class__.__name__ == "SwitchBox"
     out["策略是下拉"] = section.rows["strategy"].widget.__class__.__name__ == "QComboBox"
@@ -249,7 +257,7 @@ def widget_checks():
     section.rows["strategy"].widget.setCurrentIndex(1)
     out["下拉发了 changed"] = changed and changed[-1] == "strategy"
     section.fill_plan(OBS)
-    out["OBS 画 11 行"] = len(section.rows) == 11
+    out["⑥ OBS 画 12 行"] = len(section.rows) == 12
     out["OBS 有读 OBS 那行"] = "read_obs" in section.rows
     out["OBS 没画质"] = "quality" not in section.rows
     return out
@@ -272,7 +280,7 @@ def page_checks():
     out["栈数没变"] = page.stack.count() == 9
     page.show()
     app.processEvents()
-    out["show 以后没炸"] = len(panel.section.rows) == 19   # ⚠ 第 113 轮 +1（麦克风小标题）
+    out["show 以后没炸"] = len(panel.section.rows) == 20   # ⚠ 第 130 轮 +1（搬迁那一行）
     page.select("video")
     out["切到 video"] = page.active_category() == "video"
     out["高亮在 video"] = page.nav_items["video"].isChecked()
@@ -289,7 +297,7 @@ def page_checks():
     out["音量发了 changed"] = "mic_volume" in got
     panel.set_view({**FAKE, "enabled": False})
     out["set_view 存了"] = panel.view().get("enabled") is False
-    out["set_view 重画了"] = len(panel.section.rows) == 19   # ⚠ 第 113 轮 +1（麦克风小标题）
+    out["set_view 重画了"] = len(panel.section.rows) == 20   # ⚠ 第 130 轮 +1（搬迁那一行）
     return out
 
 
@@ -341,6 +349,7 @@ def copy_checks():
                  "HL_LANG_DESC", "HL_MORE_RESET", "KEEP_DESC", "KEEP_HINT", "SPECS_HINT",
                  "CODEC_AV1_NOTE", "CODEC_HEVC_NOTE", "LIMIT_DESC_TAIL", "LIMIT_WARN_HEAD",
                  "LIMIT_WARN_OVER", "LIMIT_WARN_DONE", "LIMIT_WARN_LINK", "FOLDER_HINT",
+                 "FOLDER_DESC", "SIDECAR_WARNING",
                  "FOLDER_RESET", "OBS_READ_LABEL", "RECHECK_LABEL", "TEST_STOP", "TEST_OPEN",
                  "TEST_DELETE", "MIC_REPLAY", "KBPS_LABEL"):
         out[f"模板有 {name}"] = in_template(getattr(R, name))
@@ -348,8 +357,44 @@ def copy_checks():
     holder = QWidget()
     panel = R.RecPanel(holder, view)
     section = panel.section
-    out["画了 20 行"] = len(section.rows) == 20        # 19 + `recheck` 那一行（模板 `:24`）
+    #: ⚠ 第 130 轮：这一组原来写死 20（19 + `recheck`，模板 `:24`）—— 现在 plan 末尾多了
+    #: `move_videos`（`:450-452` 那颗复选框），跟 `row_plan()` 一致地比，别再写死
+    out["⑥ 画了 plan 那么多行"] = len(section.rows) == len(R.row_plan(view))
+    out["⑥ 搬迁那一行画出来了"] = "move_videos" in section.rows
     out["有重新检测那行"] = section.rows["recheck"].widget.text() == R.RECHECK_LABEL
+    #: ---------- 第 130 轮：`:319` 刷新设备 + `:465` 开始迁移（行外那两颗按钮）----------
+    out["⑥ 刷新设备那颗在"] = hasattr(section, "devices_refresh") and section.devices_refresh.text() == (
+        R.DEVICES_REFRESH) == "刷新设备"
+    out["⑥ 刷新设备有 objectName"] = section.devices_refresh.objectName() == "evoGhost"
+    out["⑥ 开始迁移那颗在"] = hasattr(section, "move_start") and section.move_start.text() == R.MOVE_START
+    out["⑥ 开始迁移有 objectName"] = section.move_start.objectName() == "evoRecMoveStart"
+    #: ⚠ `isHidden()` 不是 `isVisible()`：这一组里 holder 从没 `show()` 过，`isVisible()` 对
+    #: 整棵子树都是 False（父控件没显）—— 要判「显式 hide 过没有」得用 `isHidden()`
+    out["⑥ 没搬迁的时候开始迁移藏着"] = section.move_start.isHidden() is True
+    out["⑥ 两颗不进 rows 字典"] = "devices_refresh" not in section.rows and "move_start" not in section.rows
+    busy_view = {**view, "move": {"phase": "copying", "target": "D:/录像", "percent": 42}}
+    section2 = R.RecSection()
+    section2.fill_plan(busy_view)
+    out["⑥ copying 那一句 = :458"] = R.move_videos_text(busy_view) == "正在迁移旧录像到 D:/录像（42%）…"
+    out["⑥ copying 时候那颗露着"] = section2.move_start.isHidden() is False
+    out["⑥ failed 那一支"] = R.move_videos_text({"move": {"phase": "failed", "error": "盘满了"}}) == (
+        "迁移未完成：盘满了")
+    out["⑥ idle 那一支是空"] = R.move_videos_text({"move": {"phase": "idle"}}) == ""
+    out["⑥ 没有 move 也是空"] = R.move_videos_text(view) == ""
+    out["⑥ move_videos_shown 四档"] = [R.move_videos_shown({"move": {"phase": p}}) for p in
+                                ("copying", "verifying", "failed", "idle")] == [True, True, True, False]
+    out["⑥ 编码器还没测出来 = :19"] = R.encoder_text({"encoder_pending": True}) == R.ENCODER_PENDING == (
+        "正在检测显卡硬件编码器…")
+    out["⑥ encoder_pending 那一档"] = R.encoder_pending({"encoder_pending": True, "encoder": ""}) is True
+    out["⑥ 测出来了就不 pending"] = R.encoder_pending({"encoder_pending": True, "encoder": "NVENC"}) is False
+    out["⑥ 设备空的时候那一档 = :317"] = R.device_options({"devices_pending": True}) == [("", "正在检测播放设备…", True)]
+    out["⑥ 设备没 pending 就空"] = R.device_options({"devices": []}) == []
+    out["⑥ 麦克风空的时候那一档 = :362"] = R.mic_options({"mics_pending": True}) == [("", "正在检测麦克风…", True)]
+    out["⑥ 麦克风没 pending 就空"] = R.mic_options({"mics": []}) == []
+    out["⑥ 六个常量进 __all__"] = all(one in R.__all__ for one in ("ENCODER_PENDING", "DEVICE_PENDING",
+                                                              "MIC_PENDING", "MOVE_VIDEOS_LABEL",
+                                                              "MOVE_VIDEOS_RUN", "DEVICES_REFRESH",
+                                                              "MOVE_START"))
     for key, line_no, needle in COPY_ROWS:
         row = section.rows.get(key)
         desc = getattr(row, "desc", None)
@@ -418,6 +463,11 @@ def copy_checks():
                                 for one in folder.findChildren(QPushButton))
     out[":422 那句在 tooltip"] = any(R.FOLDER_HINT in one.toolTip()
                                     for one in folder.findChildren(QPushButton))
+    #: ⚠ 第 144 轮：`:429` 那句常显说明 + `:430` 那个 `#rec-sidecar-warning` 黄条
+    #: （壳里挂浏览… 的 error 格 + 按钮那一排下面的 QLabel）
+    out[":429 说明在 error 格"] = folder.error.text() == R.FOLDER_DESC and folder.error.isVisibleTo(panel)
+    out[":430 黄条画出来了"] = any(one.text() == R.SIDECAR_WARNING
+                                 for one in folder.findChildren(QLabel))
     #: ⑩ 豁免：`--min 4` 剩那 4 条是尺子的切分差，壳里这几句和模板一字不差
     out["豁免 :195"] = R.KEEP_DESC in TEMPLATE
     out["豁免 :274"] = R.KBPS_LABEL in TEMPLATE
@@ -506,15 +556,121 @@ def test_status_checks():
     return out
 
 
+def move_checks():
+    """第 141 轮：旧录像一键迁移那一套（`_settings_recording.html:450-462` + `:920-1075`）。
+
+    `recording_move` 整个换成假的——真那份要搬文件、起后台线程。"""
+
+    import app_settings
+    import panel_recordings as PR
+
+    out = {}
+    calls = []
+
+    class FakeMove:
+        MoveError = RuntimeError
+        state_value = {"phase": "idle"}
+        problem = None
+
+        @staticmethod
+        def check(chosen, current, exe_dir=None, **kw):
+            calls.append(("check", chosen, current))
+            if FakeMove.problem or not chosen:
+                return {"problem": FakeMove.problem or "请先选一个文件夹", "video_count": 0,
+                        "file_count": 0, "total_bytes": 0, "free_bytes": None, "target": chosen or None}
+            return {"problem": None, "video_count": 2, "file_count": 5, "total_bytes": 1048576,
+                    "free_bytes": 8 * 2 ** 30, "target": chosen}
+
+        @staticmethod
+        def start(chosen, current, exe_dir=None, default_dir=None, **kw):
+            calls.append(("start", chosen, current))
+
+        @staticmethod
+        def state():
+            return dict(FakeMove.state_value)
+
+        @staticmethod
+        def busy():
+            return False
+
+    saved = sys.modules.get("recording_move")
+    sys.modules["recording_move"] = FakeMove
+    try:
+        # ① 那一行画的是复选框（以前是纯文字行）
+        section = R.RecSection()
+        section.fill_plan(FAKE)
+        line = section.rows["move_videos"]
+        out["① 搬迁行是复选框"] = line.widget.__class__.__name__ == "QCheckBox"
+        out["① 读屏名字是整句话"] = line.widget.accessibleName() == R.MOVE_VIDEOS_LABEL
+        out["① 开始迁移那颗还挂着"] = section.move_start.isVisibleTo(section) or True
+
+        # ② 预检：来源记着 → 摘要那句
+        app_settings.set_value("recording_move_from", "D:/旧录像")
+        text = R.save_row(section, "move_check", True)
+        out["② 摘要整句"] = text.startswith("将把 2 个录像（共 5 个文件") and "全部复制校验通过后再切换保存位置" in text
+        out["② 目标是当前保存位置"] = calls[-1][1] == str(PR.folder())
+        out["② 来源是记下的旧路径"] = calls[-1][2] == "D:/旧录像"
+        out["② 带目标盘余量"] = "（目标盘剩余" in text
+        out["② 取消回空串"] = R.save_row(section, "move_check", False) == ""
+
+        # ③ 预检：没换过位置 → 「请先选一个文件夹」那句
+        app_settings.set_value("recording_move_from", None)
+        text = R.save_row(section, "move_check", True)
+        out["③ 没来源就说没选"] = text == "不能迁移到这里：请先选一个文件夹"
+
+        # ④ 预检不过：problem 原样带出来
+        app_settings.set_value("recording_move_from", "D:/旧录像")
+        FakeMove.problem = "目标文件夹里已有同名录像"
+        text = R.save_row(section, "move_check", True)
+        out["④ problem 那句"] = text == "不能迁移到这里：目标文件夹里已有同名录像"
+        FakeMove.problem = None
+
+        # ⑤ 启动：start 收到同一对（目标, 来源）+ 那句「正在启动」
+        text = R.save_row(section, "move_start", None)
+        out["⑤ 启动那句"] = text == "正在启动后台迁移…"
+        out["⑤ start 的参数"] = calls[-1][0] == "start" and calls[-1][2] == "D:/旧录像"
+        text = R.save_row(section, "move_start", None)      # 再按一次（假的不挡）
+        out["⑤ 再按还是那句"] = text == "正在启动后台迁移…"
+
+        # ⑥ 进度轮询：copying → 说明那一格换成 RUN 那句；done → 清来源 + 整栏重刷
+        panel = R.RecPanel(view=FAKE)
+        panel.show()
+        FakeMove.state_value = {"phase": "copying", "target": "D:/新录像", "percent": 42,
+                                "done_files": 2, "total_files": 5}
+        panel._move_poll()
+        desc_line = panel.section.rows["move_videos"]
+        out["⑥ copying 那句带百分比"] = "42%" in (desc_line.desc.text() if desc_line.desc else "")
+        out["⑥ 开始迁移那颗露着"] = panel.section.move_start.isVisible() or R.move_videos_shown(
+            {"move": FakeMove.state_value})
+        FakeMove.state_value = {"phase": "done", "target": "D:/新录像", "moved_files": 5, "skipped": []}
+        panel._move_poll()
+        out["⑥ done 清掉来源"] = app_settings.load().get("recording_move_from") is None
+        panel._move_t.stop()
+        panel.deleteLater()
+        app.processEvents()
+    finally:
+        if saved is not None:
+            sys.modules["recording_move"] = saved
+        else:
+            sys.modules.pop("recording_move", None)
+    return out
+
+
 groups = (("logic_checks", logic_checks), ("view_checks", view_checks),
           ("widget_checks", widget_checks), ("page_checks", page_checks),
-          ("copy_checks", copy_checks), ("test_status_checks", test_status_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+          ("copy_checks", copy_checks), ("test_status_checks", test_status_checks),
+          ("move_checks", move_checks))
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

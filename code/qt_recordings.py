@@ -77,8 +77,15 @@ from qt_overview import _Themed
 
 log = logging.getLogger("evo")
 
+#: ⚠ 第 130 轮：`recordings.html:81-83` 那颗 `#rec-claim-all`（`data-busy="正在认领…"` +
+#: `data-evo-confirm-title="认领未归属录像"` + `data-evo-confirm-ok="确认认领"`）。
+#: `:82` 那个 `title` 和 `:67-69` 开箱页那份只差「录像」/「开箱记录」四个字
+CLAIM_BUSY = "正在认领…"
+CLAIM_CONFIRM_TITLE = "认领未归属录像"
+CLAIM_CONFIRM_OK = "确认认领"
+
 __all__ = ["CARD_GAP", "CARD_H", "CARD_MIN_W", "CARD_W", "RANGE_LABELS", "UNLIMITED", "Query", "RecordingModel",
-           "RecordingPage", "RecordCardDelegate", "cond_of", "empty_cond", "attach", "range_query",
+           "RecordingsPage", "RecordCardDelegate", "cond_of", "empty_cond", "attach", "range_query",
            "toggle_favorite", "delete_group", "delete_many", "delete_clip_of", "delete_message",
            "group_path", "range_cards",
            "range_plan", "range_text", "delete_range", "range_message", "export_json", "export_file", "day_of"]
@@ -568,13 +575,17 @@ def group_path(gid):
     return panel_recordings.folder() / f"{gid}.mp4"
 
 
-def delete_group(gid, skip_protected=False):
+def delete_group(gid, skip_protected=False, conn=None):
     """删一局（卡片的 group）：整局连它的高光片段、快速剪辑，每个 MP4 连同同名的 .json、.jpg。
 
     抄 `panel_recordings._delete_group`，**去掉锁里那句 `_recording_visible(full)`**——它里面是
     `groups(attach_matches(entries()))`，第四次踩 Flask 的 `g`。壳里这一组本来就是从磁盘扫出来的，
     可见性扫的时候核过；上锁、「删完把没有文件的收藏标记去掉」照抄。
     `skip_protected=True`（删除筛选结果 / 按日期清理）时收藏的整局和快速剪辑留着不删。
+
+    ⚠ 第 146 轮（PR #297 评审 #3）：`conn` 给了就在锁里复核归属——预览之后账户切了号、
+    或这一组在间隙里被别的账号认领走：当前账户视图里看不见的组不动（网页 `:887-891`
+    `_account_scope_cards` 那一层的锁内版；`_recording_visible` 的 conn 版不踩 Flask）。
     返回（删干净了没有, 腾出多少字节, 留下的 [(文件名, 字节)]）；一个文件都没有时第一项是 None。
     """
     full = group_path(gid)
@@ -586,6 +597,8 @@ def delete_group(gid, skip_protected=False):
             videos = panel_recordings.group_files(full)
             if not videos:
                 return None, 0, []
+            if conn is not None and not panel_recordings._recording_visible(videos[0], conn):
+                return None, 0, []  # 不属于当前账号视图：不动
             for video in videos:
                 try:
                     size = video.stat().st_size
@@ -606,10 +619,11 @@ def delete_group(gid, skip_protected=False):
     return whole, freed, kept
 
 
-def delete_many(gids, protect=False):
+def delete_many(gids, protect=False, conn=None):
     """删好几局（网页 `/recordings/delete-many`）：右键的"删除这个录像"、批量删除、"删除筛选结果…"都走这里。
     `protect=True` 时收藏的、快速剪辑不删。哪一局有哪些文件由这里按 group 重新找（`group_files`），
-    不信调用方传的文件名。返回 {done, failed, freed, favorites, aside}。"""
+    不信调用方传的文件名。`conn` 给了就传给 `delete_group()` 做锁内归属复核（第 146 轮评审 #3）。
+    返回 {done, failed, freed, favorites, aside}。"""
     done = failed = freed = favorites = 0
     cuts = []
     for gid in dict.fromkeys(str(g) for g in gids if g):
@@ -619,7 +633,7 @@ def delete_many(gids, protect=False):
         if protect and panel_recordings._favorite_or_unknown(full):
             favorites += 1
             continue
-        whole, bytes_freed, kept = delete_group(gid, skip_protected=protect)
+        whole, bytes_freed, kept = delete_group(gid, skip_protected=protect, conn=conn)
         if whole is None:
             continue
         freed += bytes_freed
@@ -645,10 +659,15 @@ def delete_clip_of(page, gid):
 
     ⚠ `group` 那个 id 是 `resolve()` 认的 `年-月/文件名`（不带 `.mp4`），
     `group_path()` 只认**根目录**那一层 → 剪辑那一支要自己按 id 拼路径。
-    删完让那一页重新问一次（`page.reload()`）。"""
+    删完让那一页重新问一次（`page.reload()`）。
+
+    ⚠ 第 146 轮（PR #297 评审 #2）：剪辑那一支补上网页 `:1645-1652` 的两道——
+    上锁、锁内复核可见性（预览之后被别的账号认领走的剪辑不删），删完清空的收藏标记。"""
     item = ((getattr(page, "_data", None) or {}).get("item") or {})
+    conn = getattr(page, "_conn", None)
     if not item.get("clip"):
-        out = delete_many([gid], protect=True)
+        # 整局那一支：conn 给了就锁内复核归属（第 12 轮复审 Relogys 那条）
+        out = delete_many([gid], protect=True, conn=conn)
         return {"done": out["done"], "failed": out["failed"], "freed": out["freed"],
                 "note": delete_message(out), "clip": False}
     import panel_recordings as P
@@ -659,19 +678,57 @@ def delete_clip_of(page, gid):
     if not full.is_file():
         return {"done": 0, "failed": 1, "freed": 0, "clip": True,
                 "note": "找不到这个剪辑（可能已经删掉了）。"}
-    freed = full.stat().st_size
-    gone = 0
-    for one in (full, full.with_suffix(".json"), full.with_suffix(".jpg")):
-        try:
-            if one.is_file():
-                one.unlink()
-                gone += 1
-        except OSError:
-            pass
+    try:
+        with recorder.library_lock(full):
+            if not P._recording_visible(full, conn):  # 锁内再核：被认领走的组不删
+                return {"done": 0, "failed": 0, "freed": 0, "clip": True,
+                        "note": "这个剪辑已经不属于当前账号（可能刚被认领走）。"}
+            freed = full.stat().st_size
+            gone = 0
+            for one in (full, full.with_suffix(".json"), full.with_suffix(".jpg")):
+                try:
+                    if one.is_file():
+                        one.unlink()
+                        gone += 1
+                except OSError:
+                    pass
+            P._clear_empty_favorite(recorder.group_path(full, P.highlights.read_meta(full)))
+    except OSError:
+        return {"done": 0, "failed": 1, "freed": 0, "clip": True,
+                "note": "删不掉：录像目录可能正忙，也可能是文件正在播放。请稍后重试。"}
     if page is not None and hasattr(page, "reload"):
         page.reload()
     return {"done": 1 if gone else 0, "failed": 0 if gone else 1, "freed": freed, "clip": True,
             "note": f"删掉了 {full.name}，腾出 {P.size_text(freed)}。"}
+
+
+def delete_file(vid, conn=None):
+    """播放页「删除」删**当前这一个文件**（网页 `/recordings/delete`，`panel_recordings.py:1642-1655`
+    那个路由的壳里版）。
+
+    ⚠ 第 146 轮（PR #297 评审 #2）：原来播放页那颗优先拿 `group` 走 `delete_many()` ——
+    整局那一支删的是**整组**（确认框写着「高光片段不删，还留着」，高光跟着没）；高光那一支
+    （`edit=False`）也掉进 `delete_many` 把整局连快速剪辑一起端。现在按当前文件的 id 走
+    单文件删除：`resolve()` 认路径 → 锁内复核可见性（间隙里被别的账号认领走的组不删）→
+    删 MP4 连同同名 `.json`、`.jpg` + 清空收藏标记。数据库里那一局一行都不动
+    （同网页 `RECORDING_GONE` 那一支）。返回 `delete_message()` 认的那份。"""
+    import panel_recordings as P
+
+    path = P.resolve(str(vid))
+    gone = {"done": 0, "failed": 0, "freed": 0, "favorites": 0, "aside": ""}
+    if path is None or not P._recording_visible(path, conn):
+        return gone
+    try:
+        with recorder.library_lock(path):
+            if not P._recording_visible(path, conn):  # 锁内再核：间隙里被认领走的组不删
+                return gone
+            full = recorder.group_path(path, P.highlights.read_meta(path))
+            freed = path.stat().st_size
+            P._delete_video(path)
+            P._clear_empty_favorite(full)
+    except OSError:
+        return {"done": 0, "failed": 1, "freed": 0, "favorites": 0, "aside": ""}
+    return {"done": 1, "failed": 0, "freed": freed, "favorites": 0, "aside": ""}
 
 
 def delete_message(out):
@@ -730,10 +787,11 @@ def range_text(plan):
     return head + plan["aside"]
 
 
-def delete_range(ids, cards, start, end):
+def delete_range(ids, cards, start, end, conn=None):
     """真删：**预览和确认删的是同一批**（网页那边是维护者 2026-12-08 试出来的——预览 1 局、
     确认时按日期又找一遍，刚录完的一局也被删了）。`ids` 是预览时那一版，确认时每一个重新校验：
-    还在录像文件夹里、开始时刻还落在这次填的区间里；不在的不删、算 stale 说出来。"""
+    还在录像文件夹里、开始时刻还落在这次填的区间里；不在的不删、算 stale 说出来。
+    `conn` 给了就传给 `delete_group()` 做锁内归属复核（第 146 轮评审 #3）。"""
     chosen = {c["group"]: c for c in range_cards(cards, start, end)}
     done = failed = freed = stale = favorites_kept = 0
     cuts = []
@@ -742,7 +800,7 @@ def delete_range(ids, cards, start, end):
         if card is None or not full.is_file():
             stale += 1  # 预览以后删掉了、改了日期、或者不在录像文件夹里
             continue
-        whole, bytes_freed, kept = delete_group(gid, skip_protected=True)
+        whole, bytes_freed, kept = delete_group(gid, skip_protected=True, conn=conn)
         if whole is None:
             stale += 1
             continue
@@ -785,6 +843,28 @@ def export_file(cards, cond, path, favorites_only=False, picked=False):
     return len(body.encode("utf-8"))
 
 
+def scope_cards(cards, conn):
+    """按当前账户视图过滤卡片（网页 `_account_scope_cards`，`panel_recordings.py:764-771`
+    的壳里版：那边 `db_path()` / `_db()` 走 Flask 的 `g`，壳里把 `conn` 显式传进去，
+    同 `_recording_visible` 那一族）。过滤炸了就原样返回——一道筛选不连累整页。"""
+    try:
+        import game_accounts
+        import panel_common
+        import recording_accounts
+
+        view = panel_common.account_view(conn)
+        cur_db = panel_common.db_path(conn)
+        kept, _count, _ids = recording_accounts.filter_cards_for_view(
+            cards, view, db_name=cur_db.name, only_unowned=False,
+            isolated=panel_recordings._is_isolated_db(conn), conn=conn,
+            path_stamp=game_accounts.path_change_stamp(cur_db),
+            cache_epoch=recording_accounts.video_cache_epoch(), db_file=cur_db)
+        return kept
+    except Exception:  # noqa: BLE001
+        log.warning("录像：账号归属过滤没跑起来，按全部显示", exc_info=True)
+        return cards
+
+
 def cards(conn, query=None):
     """这一页的卡片（一局一张）+ 几个总数。
 
@@ -795,6 +875,10 @@ def cards(conn, query=None):
     cond = cond_of(query)
     items = panel_recordings.entries()
     raw_cards, unreadable = panel_recordings._cards(attach(conn, items))
+    #: ⚠ 第 146 轮（PR #297 评审 #3）：账号归属范围——网页 `:887-891` 在 `_cards` 之后过一道
+    #: `_account_scope_cards`（按当前账户视图剔掉别的账号、别的库的卡）；壳里原来没有这一道：
+    #: 同目录里 A / B / 异库三组全列出来，「删除筛选结果」「按日期清理」一起端
+    raw_cards = scope_cards(raw_cards, conn)
     # ⚠ 未归属那几条要在「只看收藏 / 只看未归属」过滤**之前**数：筛过去以后那批本来就全是
     #   未归属，再数一遍的话「有 N 局」变 0，`:74` 那颗「返回当前账号」就再也点不回来了
     unowned_n = len(unowned_cards(raw_cards))
@@ -888,8 +972,10 @@ class RangeDialog(QDialog):
 
     cleaned = Signal(str)  # 删完了，带上那一句话（页面拿去显示提示条 + 重扫）
 
-    def __init__(self, cards, start=None, end=None, parent=None):
+    def __init__(self, cards, start=None, end=None, parent=None, conn=None):
         QDialog.__init__(self, parent)
+        #: ⚠ 第 146 轮（PR #297 评审 #3）：库连接带着，真删时传给 `delete_range()` 做锁内归属复核
+        self._conn = conn
         self.setObjectName("evoRecRangeDialog")
         self.setWindowTitle(REC_RANGE_TITLE)          # `:319` 那个 `<h2>`「按日期清理录像」
         self._cards = list(cards or [])
@@ -1010,7 +1096,7 @@ class RangeDialog(QDialog):
 
     def _delete(self):
         start, end = self._span()
-        out = delete_range(self.ids, self._cards, start, end)
+        out = delete_range(self.ids, self._cards, start, end, conn=self._conn)
         self.cleaned.emit(range_message(out))
 
     def accept(self):
@@ -1134,10 +1220,6 @@ class RecordCardDelegate(QStyledItemDelegate):
 
     def set_theme(self, theme):
         self._theme = theme
-
-    def star_rect(self, row):
-        """第 row 行那颗星那一块（页面想画提示、算位置的时候问它）。"""
-        return self._stars.get(row)
 
     def thumb(self, card):
         """这一局的缩略图（网页 `/recordings/thumb` 那条路由读的就是 mp4 旁边那个 .jpg；
@@ -1408,6 +1490,9 @@ class RecordingsPage(_Themed, QWidget):
         self._theme = qt_theme.DEFAULT_THEME
         self._query = Query()
         self._cards, self._meta = [], _empty_meta()
+        #: 第 139 轮：`:462-464` Escape 退多选那一根——键盘焦点得能落在页子上
+        #: （卡片是委托画的、不吃焦点，点空白处焦点就回到页面）
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         root = QVBoxLayout(self)
         root.setContentsMargins(CONTENT_PAD[0], CONTENT_PAD[1], CONTENT_PAD[2], CONTENT_PAD[1])
         root.setSpacing(REC_GAP)
@@ -2146,6 +2231,14 @@ class RecordingsPage(_Themed, QWidget):
         self._delegate.bulk(on)
         self._bulk_update()
 
+    def keyPressEvent(self, event):
+        """`:462-464`：Escape 退多选。弹窗开着的时候键被弹窗自己吃掉（模态），
+        这里只挡「正在多选」那一支——第 139 轮键盘对账。"""
+        if event.key() == Qt.Key.Key_Escape and self.bulk_btn.isChecked():
+            self.set_bulk(False)
+            return
+        QWidget.keyPressEvent(self, event)
+
     def _check_clicked(self, row):
         card = self.model.row_at(row)
         if card:
@@ -2215,7 +2308,7 @@ class RecordingsPage(_Themed, QWidget):
         days = getattr(self._query, "days", None)
         if days:
             start = QDate.currentDate().addDays(-(int(days) - 1))
-        dialog = RangeDialog(self._cards or [], start=start, parent=self)
+        dialog = RangeDialog(self._cards or [], start=start, parent=self, conn=self._conn)
         dialog.cleaned.connect(self._range_done)
         dialog.exec()
 
@@ -2256,6 +2349,12 @@ class RecordingsPage(_Themed, QWidget):
         """
         if not cards:
             return
+        #: ⚠ 第 146 轮（PR #297 评审 #3）：预览之后账户可能切了号——确认框弹之前按当前
+        #: 视图再过一遍归属，切走了的组不进框、也不删（评审要求「预览后切号」那条测试）
+        cards = scope_cards(list(cards), self._conn)
+        if not cards:
+            self._note("筛出来的这几局都不属于当前账号了。")
+            return
         size = panel_recordings.size_text(sum(int(c.get("size") or 0) for c in cards))
         #: ⚠ 第 118 轮：说明换成模板原句。原来是「共 N 局（整局 N 局、高光片段 N 段）」+
         #: 「一共 X，会从电脑上删掉，不能**撤销**。」—— 模板 `:289`/`:410-411`/`:545-546`
@@ -2278,7 +2377,7 @@ class RecordingsPage(_Themed, QWidget):
         title = title or (REC_PURGE_TITLE.format(len(cards)) if protect else REC_DELETE_TITLE)
         if not self._confirm_delete(title, "\n\n".join(lines)):
             return
-        out = delete_many([c.get("group") for c in cards], protect=protect)
+        out = delete_many([c.get("group") for c in cards], protect=protect, conn=self._conn)
         self._delegate.clear_thumbs()
         self.reload()
         self._note(delete_message(out))

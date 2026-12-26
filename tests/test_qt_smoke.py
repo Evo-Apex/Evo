@@ -323,9 +323,39 @@ def main():
     conn = qt_shell.open_db()
     win = qt_app.EvoWindow(conn=conn)
     win.apply_theme(qt_theme.load_theme(default=qt_theme.DEFAULT_THEME))
+    #: ⚠ 第 142 轮：sweep 那 51 颗按钮里有一颗「试录」——真起一个 ffmpeg 线程的话，
+    #: `win.close()` 时它还在录：`panel_recordings` 的 atexit 只等 5 秒就放行
+    #: （`panel_recordings.py:2546` 那句 warning），线程活着走到解释器退出 → 堆炸
+    #: （0xC0000374，第 139 轮波形那一课的试录版）→ **stdout 整块缓冲丢了**：report
+    #: 一条 ✅/❌ 都没打出来、exit 1。sweep 要的是「点着不炸」，不是真录一段 →
+    #: `start` 临时换成记账的，收尾再换回来，线程从头就没起
+    import panel_recordings
+    import recording_move
+
+    rt = panel_recordings.recording_test
+    started = []
+    real_start = rt.start
+    rt.start = lambda *a, **k: started.append(a)
+    #: ⚠ 还有设置页那颗「开始迁移」（平时 phase=idle 藏着，sweep 不管藏不藏照样点）：
+    #: 真 `recording_move.start` 会起后台线程、拿 current=""（`recording_move_from` 没记）
+    #: 当来源 → `same_path` 不挡 → 线程真的开跑（目标就是录像目录自己）→ `win.close()`
+    #: 时它还活着 → 堆炸 + stdout 整块丢。这一颗也换掉，只记账
+    real_move = recording_move.start
+    recording_move.start = lambda *a, **k: started.append(("move", a))
     switch_checks(win, checks)
     sweep_checks(win, checks)
+    rt.start = real_start
+    recording_move.start = real_move
     win.close()
+    #: 兜底：万一别的路子真起了线程，先 join（再给 10 秒）再 close。第二次 close 因
+    #: already_closing 不再 join，所以 join 要自己做
+    th = getattr(rt, "check", None)
+    if th is not None and th.is_alive():
+        th.join(10)
+    try:
+        rt.close()
+    except Exception:  # noqa: BLE001  清理不成就让它去
+        pass
     ok = report(checks)
     return ok
 

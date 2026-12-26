@@ -56,6 +56,15 @@ def clips_title(clips):
     return CLIPS_TITLE
 
 
+def clock_text(seconds):
+    """`:61` 那句「共 X」（`merge.html:58` 那个 `clock(sum)` 的壳里版）——
+    `HH:MM:SS`，不到一小时就 `MM:SS`。"""
+    total = int(max(0, float(seconds or 0)))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
 def count_text(total, size=""):
     """模板 5 行「共 N · X MB」。"""
     parts = [f"{CLIP_COUNT_TAIL} {int(total or 0):,}"]
@@ -145,11 +154,20 @@ EDIT_TITLE = "快速剪辑"
 EDIT_LANE_ARIA = "剪辑轨：按住拖拉添加片段，点击片段选中微调"
 # `recordings_watch.html:112` 那句 hint（`.rec-lane-hint`，`aria-hidden`：读屏靠上面那条）
 EDIT_LANE_HINT = "在此按住拖拉选一段，或点下方“添加当前片段”"
-# `:12` 那一行说明（`.rec-edit-help`），四段
-EDIT_HELP_HEAD = "在上方剪辑轨拖拉选段"
-EDIT_HELP_HANDLES = "选中后拖动左右把手微调（画面实时跟着动"          # ⚠ ②：断在括号里
-EDIT_HELP_TAIL = "直接切、不重新压缩，起点会吸附到最近的关键帧。"
-EDIT_HELP = f"{EDIT_HELP_HEAD}，{EDIT_HELP_HANDLES}）；{EDIT_HELP_TAIL}"
+# `:12` 那一行说明（`.rec-edit-help`），三段
+#: ⚠ 第 130 轮：上游 #293 那批把这句改短了 —— 原来是
+#: 「在上方**剪辑轨拖拉**选段，**选中后**拖动左右把手微调（画面实时跟着动）；直接切、不重新压缩，
+#: 起点会吸附到**最近的**关键帧。」，现在是「在上方**时间轴拖动**选段，**拖两端**微调。
+#: 起点会吸附到关键帧，**导出时**不重新压缩。」⇒ 壳这边照抄新的，`tests/test_qt_clips.py`
+#: 的「一条不缺」那三片（在上方时间轴拖动选段 / 起点会吸附到关键帧 / 导出时不重新压缩）才对得上。
+#: ⚠ 顺带：`EDIT_HELP_HANDLES` 那一档（断在「（」里的半句）没了 —— 新文案不带括号，
+#: `qt_copy.pieces_of` 那边按「。」切，四片变三片（「拖两端微调」5 字不到 6 字的下限）
+EDIT_HELP_HEAD = "在上方时间轴拖动选段"
+EDIT_HELP_MID = "拖两端微调"
+EDIT_HELP_TAIL = "起点会吸附到关键帧，导出时不重新压缩。"
+EDIT_HELP = f"{EDIT_HELP_HEAD}。{EDIT_HELP_MID}。{EDIT_HELP_TAIL}"
+#: ⭐ 「清空」那颗按钮的浮字（`_recordings_watch_edit_keys.html:64` 那个 `evoConfirm` 的 `title`）
+EDIT_CLEAR_TITLE = "清空已选片段"
 EDIT_ADD_TEXT = "添加当前片段"
 EDIT_SUGGEST_TEXT = "把这局的高光加进来（{count} 段）"
 EDIT_LIST_LABEL = "要剪的几段（按这个顺序接起来" + "）"                # `:78` 那个 `aria-label`
@@ -179,6 +197,48 @@ EDIT_HANDLE_TITLE = {"start": "拖动调整起点（←/→ 键盘微调）", "e
 EDIT_BODY_TITLE = "按住拖动可平移整段"                            # `:46` `.rec-zoom-body` 的 title
 EDIT_PIECE_LABEL = "第 {index} 段"
 EDIT_MAX_PIECES = 30
+
+#: ⚠ 第 130 轮：`_recordings_watch_edit.html:32` 那个 `#rec-zoom-wf-status`
+#: （`role="status" aria-live="polite" hidden`）和 `recordings_watch.html:130` 那个
+#: `#rec-wf-status` —— 波形还在算的时候那一行
+WF_STATUS = "波形生成中…"
+
+#: ---------- 第 130 轮：合并片段（上游 #293，`_recordings_watch_clips.html:46-60`
+#: + `_recordings_watch_merge.html`）。后端 `panel_recordings.py:1325` `POST /recordings/merge`
+#: → `highlights.merge_clips(_ffmpeg(), paths)`，壳里这一侧从零加。
+#: ⚠ 那两句**逐字照抄模板**：`:48` 那句 + `:53` 那句（`qt_copy` 按空白和 `（` `，` `。` 切片，
+#: 拆散在句子里对不上）
+MERGE_TOGGLE = "合并片段"
+MERGE_TOGGLE_OFF = "退出合并"
+#: `:48` `#rec-merge-summary`（`aria-live="polite"`）那个初值
+MERGE_SUMMARY = "点击上方片段勾选要合并的内容，至少 2 段"
+#: `merge.html:60` 只选了一段那一支
+MERGE_ONE = "已选 1 段 · 再选 1 段即可合并"
+#: `merge.html:61`（`:61` 那把尺子要的就是「按以下顺序无损拼接」这一片）
+MERGE_SUM = "已选 {count} 段 · 共 {clock}（按以下顺序无损拼接）"
+#: `:53` 那条说明（`role` 无、纯说明）
+MERGE_NOTE = "无损拼接，不重新编码，原片段保持不变"
+#: `:50` 那个 `<ol aria-label="合并顺序">`
+MERGE_ORDER = "合并顺序"
+MERGE_CLEAR = "清空选择"
+MERGE_CANCEL = "取消"
+MERGE_SUBMIT = "合并导出"
+#: `merge.html:85` `submitBtn.textContent = busy ? "正在合并…" : "合并导出"`
+MERGE_SUBMIT_BUSY = "正在合并…"
+#: `merge.html:120` 选超了那一支（`:1340` 后端同一句）
+MERGE_MAX = "最多合并 {count} 段"
+#: `:1338` 后端那句
+MERGE_MIN = "至少选 2 段才能合并"
+#: `:1345` 找不到那一支
+MERGE_MISSING = "找不到所选的录像片段（可能已经删掉了）"
+#: `merge.html:165` fetch 没回应那一支
+MERGE_NOREPLY = "没合上：Evo 没有回应，再试一次"
+#: `:1353` 成功那句（后面还有括号里的时长和大小）
+MERGE_DONE = "合并好了：{count} 段接成一个视频"
+#: `:55` `:56` `:57` 三颗按钮的 aria（`merge.html:72-77` 那三颗调序的）
+MERGE_UP_ARIA = "第 {count} 段往前挪"
+MERGE_DOWN_ARIA = "第 {count} 段往后挪"
+MERGE_DEL_ARIA = "取消选择第 {count} 段"
 EDIT_MIN_SECONDS = 0.5
 EDIT_KEY = "recording_edit_pieces"
 
@@ -643,6 +703,22 @@ class ClipTile(QPushButton):
         self.now.setVisible(bool(on))
         return self._data["now"]
 
+    def set_pick(self, order=0, on=False):
+        """`:32` 那个 `<span class="rec-clip-pick num" aria-hidden="true">`（`merge.html:55`）——
+        按点选顺序的序号角标（1 起）。第 0 格 = 没选。"""
+        self._data["pick"] = int(order or 0)
+        self._data["merging"] = bool(on)
+        self.setAccessiblePressed(bool(on and int(order or 0) > 0))
+        return self._data["pick"]
+
+    def setAccessiblePressed(self, on=None):
+        """`merge.html:52-53` 那个 `aria-pressed`（`None` = 摘掉属性）。"""
+        if on is None:
+            self._data.pop("pressed", None)
+        else:
+            self._data["pressed"] = bool(on)
+        return self._data.get("pressed")
+
     def set_data(self, data):
         self._data = dict(data or {})
         self.duration.setText(self._data.get("clock") or "")
@@ -696,8 +772,12 @@ class ClipsCard(_Themed, QFrame):
 
     saved = Signal(str)       # 点了「保存高光」（v）
     watched = Signal(object)  # 点了某一格
+    #: ⚠ 第 130 轮：合并导出（`merge.html:146-168` 那个 fetch 的壳里版）。外面不接就走
+    #: `highlights.merge_clips()` 那条本地的路
+    merged = Signal(list)
 
-    def __init__(self, parent=None, clips=None, can_save=True, saved_auto=False, clip_note=None, current_id=None):
+    def __init__(self, parent=None, clips=None, can_save=True, saved_auto=False, clip_note=None, current_id=None,
+                 merge_max=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoClips")
         self._clips = list(clips or [])
@@ -715,6 +795,15 @@ class ClipsCard(_Themed, QFrame):
         self.count.setObjectName("evoClipsCount")
         head.addWidget(self.count)
         head.addStretch(1)
+        #: ⚠ 第 130 轮：`:10` 那颗 `#rec-merge-toggle`（`can_merge` 才露）
+        self.merge_max = int(merge_max or EDIT_MAX_PIECES)
+        self.merge = QPushButton(MERGE_TOGGLE)
+        self.merge.setObjectName("evoRecMergeToggle")
+        self.merge.setCheckable(True)
+        self.merge.setProperty("ariaControls", "rec-merge-bar")
+        self.merge.setProperty("ariaExpanded", "false")
+        self.merge.clicked.connect(lambda _c=False: self.set_merging(self.merge.isChecked()))
+        head.addWidget(self.merge)
         self.button = QPushButton(SAVE_TEXT)
         self.button.setObjectName("evoClipsSave")
         self.button.clicked.connect(self.do_save)
@@ -735,8 +824,276 @@ class ClipsCard(_Themed, QFrame):
         box.addWidget(self.empty)
         self.empty.setVisible(False)
         self.note.setVisible(False)
+        box.addWidget(self._build_bar())
         self.set_data(self._clips, can_save=can_save, saved_auto=saved_auto, clip_note=clip_note,
                       current_id=current_id)
+
+    # ---------- 第 130 轮：合并那一块（`_recordings_watch_clips.html:46-60`）----------
+    def _build_bar(self):
+        """`#rec-merge-bar` 那一条（平时 `hidden`）。"""
+        bar = QFrame(self)
+        bar.setObjectName("evoRecMergeBar")
+        self.bar = bar
+        box = QVBoxLayout(bar)
+        box.setContentsMargins(10, 8, 10, 8)
+        box.setSpacing(6)
+        #: `:48` 那句（`aria-live="polite"` —— Qt 没有 live region，`property` 记着）
+        self.summary = QLabel(MERGE_SUMMARY)
+        self.summary.setObjectName("evoRecMergeSummary")
+        self.summary.setProperty("ariaLive", "polite")
+        self.summary.setWordWrap(True)
+        box.addWidget(self.summary)
+        #: `:50` 那个 `<ol aria-label="合并顺序">`（没选的时候 `hidden`）
+        self.order = QFrame(bar)
+        self.order.setObjectName("evoRecMergeOrder")
+        self.order.setProperty("ariaLabel", MERGE_ORDER)
+        self.order_box = QHBoxLayout(self.order)
+        self.order_box.setContentsMargins(0, 0, 0, 0)
+        self.order_box.setSpacing(6)
+        box.addWidget(self.order)
+        #: `:51` 那个 `<p class="update-error" role="alert">`
+        self.error = QLabel("")
+        self.error.setObjectName("evoRecMergeError")
+        self.error.setProperty("role", "alert")
+        self.error.setWordWrap(True)
+        box.addWidget(self.error)
+        #: `:53` 那句说明 + `:55-57` 三颗按钮
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 0, 0, 0)
+        foot.setSpacing(8)
+        self.hint = QLabel(MERGE_NOTE)
+        self.hint.setObjectName("evoRecMergeNote")
+        self.hint.setWordWrap(True)
+        foot.addWidget(self.hint, 1)
+        self.clear_btn = QPushButton(MERGE_CLEAR)
+        self.clear_btn.setObjectName("evoGhost")
+        self.clear_btn.clicked.connect(self.clear_pick)
+        foot.addWidget(self.clear_btn)
+        self.cancel_btn = QPushButton(MERGE_CANCEL)
+        self.cancel_btn.setObjectName("evoGhost")
+        self.cancel_btn.clicked.connect(lambda: self.set_merging(False))
+        foot.addWidget(self.cancel_btn)
+        self.submit_btn = QPushButton(MERGE_SUBMIT)
+        self.submit_btn.setObjectName("evoRecMergeSubmit")
+        self.submit_btn.clicked.connect(self.submit)
+        foot.addWidget(self.submit_btn)
+        box.addLayout(foot)
+        self._picked = []
+        self._merging = False
+        self._busy = False
+        bar.setVisible(False)
+        return bar
+
+    def can_merge(self):
+        """`:2` `{% set can_merge = clips | length >= 2 %}`。"""
+        return len(self._clips) >= 2
+
+    def merging(self):
+        return self._merging
+
+    def picked(self):
+        """按玩家排的先后（`merge.html` 那个 `picked` 数组）。"""
+        return list(self._picked)
+
+    def toggle_merge(self, on=None):
+        """点 `#rec-merge-toggle`（`merge.html:90` `setMerging`）。"""
+        return self.set_merging(self.merge.isChecked() if on is None else bool(on))
+
+    def set_merging(self, on):
+        """`merge.html:90-96`：退出时把选择和报错一起清掉。"""
+        if self._busy:
+            return self._merging
+        self._merging = bool(on)
+        self.merge.setChecked(self._merging)
+        if not self._merging:
+            self._picked = []
+            self._err("")
+        self._render_merge()
+        return self._merging
+
+    def pick(self, index):
+        """点某一格（`merge.html:107-126`）：没选就加、选了就拿掉；超了 `merge_max` 报错。
+
+        返回 `True` 是「这一下让合并模式接了」（那一档卡片不该再走 `watched`）。"""
+        if not self._merging or self._busy:
+            return False
+        if not 0 <= int(index) < len(self.tiles):
+            return False
+        key = self._clip_key(index)
+        self._err("")
+        if key in self._picked:
+            self._picked.remove(key)
+        elif len(self._picked) >= self.merge_max:
+            self._err(MERGE_MAX.format(count=self.merge_max))
+        else:
+            self._picked.append(key)
+        self._render_merge()
+        return True
+
+    def clear_pick(self):
+        """`:55` 那颗「清空选择」（`merge.html:100-105`）。"""
+        self._picked = []
+        self._err("")
+        self._render_merge()
+        return self._picked
+
+    def move_pick(self, index, delta):
+        """`merge.html:136-139` 那颗往前挪 / 往后挪。"""
+        index = int(index)
+        to = index + int(delta)
+        if self._busy or not 0 <= index < len(self._picked) or not 0 <= to < len(self._picked):
+            return list(self._picked)
+        self._picked[index], self._picked[to] = self._picked[to], self._picked[index]
+        self._render_merge()
+        return list(self._picked)
+
+    def drop_pick(self, index):
+        """`merge.html:140-142` 那颗「取消选择第 N 段」。"""
+        index = int(index)
+        if self._busy or not 0 <= index < len(self._picked):
+            return list(self._picked)
+        self._picked.pop(index)
+        self._err("")
+        self._render_merge()
+        return list(self._picked)
+
+    def _clip_key(self, index):
+        """那一段的 id（拿不到 id 就退到名字 —— 模板 `data-clip-id` 那一档）。"""
+        one = self._clips[index] if 0 <= index < len(self._clips) else {}
+        return str((one or {}).get("id") or (one or {}).get("name") or index)
+
+    def _err(self, text):
+        """`:51` 那行 `role="alert"`（`merge.html:30-33` `showErr`）。"""
+        got = str(text or "")
+        self.error.setText(got)
+        self.error.setVisible(bool(got))
+        return got
+
+    def summary_text(self):
+        """`:48` 那句跟着走（`merge.html:58-61` 那三支）。"""
+        count = len(self._picked)
+        if not count:
+            return MERGE_SUMMARY
+        if count == 1:
+            return MERGE_ONE
+        total = 0.0
+        for index in range(len(self._clips)):
+            if self._clip_key(index) in self._picked:
+                total += float((self._clips[index] or {}).get("duration") or 0)
+        return MERGE_SUM.format(count=count, clock=clock_text(total))
+
+    def _render_merge(self):
+        """`merge.html:41-88` 那个 `renderMerge()`：角标、那句 summary、三颗按钮能不能点。"""
+        self.merge.setText(MERGE_TOGGLE_OFF if self._merging else MERGE_TOGGLE)
+        self.merge.setProperty("ariaExpanded", "true" if self._merging else "false")
+        self.bar_visible()
+        for tile_index, tile in enumerate(self.tiles):
+            key = self._clip_key(tile_index)
+            at = self._picked.index(key) if key in self._picked else -1
+            tile.set_pick(at + 1 if at >= 0 else 0, self._merging)
+            tile.setAccessiblePressed(at >= 0 if self._merging else None)
+        self.summary.setText(self.summary_text())
+        while self.order_box.count():
+            item = self.order_box.takeAt(0)
+            got = item.widget()
+            if got is not None:
+                got.deleteLater()
+        self.order.setVisible(bool(self._picked))
+        for position, key in enumerate(self._picked):
+            self.order_box.addWidget(self._chip(position, key))
+        #: `merge.html:81` `clearBtn.disabled = busy || !picked.length` —— ⚠ 第 130 轮第一版
+        #: 写成 `setEnabled(self._busy or not self._picked)`，**正好反**（选了 2 段反而不能点清空、
+        #: 清空完了反而能点）
+        self.clear_btn.setEnabled(not self._busy and bool(self._picked))
+        self.cancel_btn.setEnabled(not self._busy)
+        self.merge.setEnabled(not self._busy)
+        self.submit_btn.setEnabled(not self._busy and len(self._picked) >= 2)
+        self.submit_btn.setText(MERGE_SUBMIT_BUSY if self._busy else MERGE_SUBMIT)
+        self.bar.setProperty("aria-busy", "true" if self._busy else "false")
+        return self._picked
+
+    def _chip(self, position, key):
+        """`merge.html:68-78` 那颗 `#rec-merge-chip`：序号 + 名字 + 三颗调序的。"""
+        chip = QFrame(self.order)
+        chip.setObjectName("evoRecMergeChip")
+        box = QHBoxLayout(chip)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+        number = str(position + 1)
+        badge = QLabel(number)
+        badge.setObjectName("evoRecEditNo")
+        box.addWidget(badge)
+        name = QLabel(str(key))
+        name.setObjectName("evoRecMergeChipName")
+        box.addWidget(name)
+        for act, glyph, tip in (("up", "←", MERGE_UP_ARIA), ("down", "→", MERGE_DOWN_ARIA),
+                                ("del", "×", MERGE_DEL_ARIA)):
+            button = QPushButton(glyph)
+            button.setObjectName("evoRecEditIcon")
+            button.setAccessibleName(tip.format(count=number))
+            button.setToolTip("往前挪" if act == "up" else "往后挪" if act == "down" else "移除")
+            button.clicked.connect(lambda _c=False, i=position, which=act: self._chip_act(i, which))
+            if act == "up" and position == 0:
+                button.setEnabled(False)
+            if act == "down" and position == len(self._picked) - 1:
+                button.setEnabled(False)
+            if self._busy:
+                button.setEnabled(False)
+            box.addWidget(button)
+        return chip
+
+    def _chip_act(self, index, act):
+        if act == "up":
+            return self.move_pick(index, -1)
+        if act == "down":
+            return self.move_pick(index, 1)
+        return self.drop_pick(index)
+
+    def bar_visible(self):
+        """`:46` 那个 `bar.hidden = !merging`。"""
+        if self.bar is not None:
+            self.bar.setVisible(self._merging)
+        return self._merging
+
+    def submit(self):
+        """`merge.html:146-168` 那个 fetch → `panel_recordings.py:1325` 的壳里等价物。"""
+        if self._busy or len(self._picked) < 2:
+            return []
+        self._busy = True
+        self._err("")
+        self._render_merge()
+        try:
+            paths = self._paths(self._picked)
+            if not paths:
+                self._err(MERGE_MISSING)
+                return []
+            import highlights  # noqa: PLC0415
+            import panel_recordings as PR  # noqa: PLC0415
+
+            #: `panel_recordings.py:1348` 那个 `_ffmpeg()`（`highlights` 自己没有那个函数）
+            out = highlights.merge_clips(PR._ffmpeg(), paths, log=lambda line: None)
+            self.merged.emit([str(one) for one in paths])
+            return [str(out)] if out else []
+        except Exception as exc:                                  # noqa: BLE001
+            self._err(str(exc))
+            return []
+        finally:
+            self._busy = False
+            self._render_merge()
+
+    def _paths(self, keys):
+        """`panel_recordings.py:1341-1346` 那个 `resolve(rid)`：id → 真路径。
+
+        ⚠ 用下标比 `_clip_key()`，不用 `self._clips.index(one)` —— 两段内容一样的时候
+        `index()` 给的是**第一个**同值的下标，路径就串了"""
+        got = {}
+        for index in range(len(self._clips)):
+            got[self._clip_key(index)] = (self._clips[index] or {}).get("path")
+        return [got.get(str(one)) or "" for one in keys]
+
+    def set_merge_note(self, clip_note):
+        """`:1353` 那句合并好了（外面塞回 `note` 那一格）。"""
+        return self.set_note(clip_note)
 
     def clips(self):
         return list(self._clips)
@@ -759,10 +1116,22 @@ class ClipsCard(_Themed, QFrame):
 
     def add_tile(self, one):
         tile = ClipTile(self, one)
-        tile.picked.connect(self.watched.emit)
+        #: ⚠ 第 130 轮：合并模式下这一格是**勾选**不是「看这一格」—— `merge.html:111`
+        #: 那个 `e.preventDefault()` 的壳里版。⚠ 第一版连了**两个**槽（`_tile_picked` 一个、
+        #: `watched.emit` 一个），`preventDefault` 拦不住第二个 → 勾选的时候照样跳去放那一格。
+        #: 只连一个，里面自己判
+        tile.picked.connect(lambda _d, i=len(self.tiles): self._tile_picked(i))
         self.grid.addWidget(tile, len(self.tiles) // 4, len(self.tiles) % 4)
         self.tiles.append(tile)
         return tile
+
+    def _tile_picked(self, index):
+        """第 130 轮：那一格被点了。合并模式接了就把 `watched` 掐掉。"""
+        if self._merging and not self._busy:
+            self.pick(index)
+            return True
+        self.watched.emit(self.tiles[index].data() if 0 <= index < len(self.tiles) else {})
+        return False
 
     def clear_tiles(self):
         for tile in self.tiles:
@@ -796,6 +1165,14 @@ class ClipsCard(_Themed, QFrame):
             got["line"] = clip_line(one)
             self.add_tile(got)
         self.empty.setVisible(not self._clips)
+        #: ⚠ 第 130 轮：`:2` `can_merge = clips | length >= 2` —— 换了数据那一栏也得跟着刷
+        #: （铁律 24）。退出合并模式的时候选择和报错一起清（`merge.html:93`）
+        self.merge.setVisible(self.can_merge())
+        if not self.can_merge() and self._merging:
+            self._picked = []
+            self._merging = False
+            self.merge.setChecked(False)
+        self._render_merge()
         return self
 
     def tile_at(self, index):
@@ -1134,7 +1511,12 @@ def attach_clips(page, clips=None, edit=None, item=None, **kwargs):
     return area
 
 
-__all__ += ["DRAG_DRAFT", "EDIT_EXPORT_BUSY", "drag_draft", "press_busy", "PREVIEW_DONE_SOLO",
+__all__ += ["MERGE_TOGGLE", "MERGE_TOGGLE_OFF", "MERGE_SUMMARY", "MERGE_ONE", "MERGE_SUM",
+            "MERGE_NOTE", "MERGE_ORDER", "MERGE_CLEAR", "MERGE_CANCEL", "MERGE_SUBMIT",
+            "MERGE_SUBMIT_BUSY", "MERGE_MAX", "MERGE_MIN", "MERGE_MISSING", "MERGE_NOREPLY",
+            "MERGE_DONE", "MERGE_UP_ARIA", "MERGE_DOWN_ARIA", "MERGE_DEL_ARIA", "clock_text",
+            "WF_STATUS",
+            "DRAG_DRAFT", "EDIT_EXPORT_BUSY", "drag_draft", "press_busy", "PREVIEW_DONE_SOLO",
             "PREVIEW_DONE_ALL",
             "ClipTile", "ClipsCard", "NudgeGroup",
             "which_of", "EditPanel", "ClipsPanel", "clips_card",
@@ -1142,7 +1524,7 @@ __all__ += ["DRAG_DRAFT", "EDIT_EXPORT_BUSY", "drag_draft", "press_busy", "PREVI
 
 # 第 65 轮补的提示 / 无障碍文案（照抄模板，`qt_rec_edit.py` 拿去挂控件）
 __all__ += [
-    "EDIT_HELP_HEAD", "EDIT_HELP_HANDLES", "EDIT_HELP_TAIL", "EDIT_LIST_LABEL", "EDIT_HANDLE_TITLE",
+    "EDIT_HELP_HEAD", "EDIT_HELP_MID", "EDIT_HELP_TAIL", "EDIT_CLEAR_TITLE", "EDIT_LIST_LABEL", "EDIT_HANDLE_TITLE",
     "EDIT_NUDGE_NOTE",
     "DRAG_NOTE_LANE", "DRAG_NOTE_NEW", "DRAG_TOO_SHORT", "DRAG_NOTE_ZOOM", "DRAG_NOTE_JUMP",
     "DRAG_NOTE_KEYS", "DRAG_NOTE_NUDGE",

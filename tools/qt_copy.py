@@ -213,6 +213,25 @@ HAS_CJK = re.compile(r"[一-鿿]")
 SCRIPT = re.compile(r"<script\b.*?</script>", re.S | re.I)
 #: `<!-- … -->`（规则 2）
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+#: ⭐ **规则 2 的另一半**（第 130 轮补）：**整行** `//` 开头的 JS 行注释。
+#: `SCRIPT` 那个正则只认 `<script>…</script>` **包住**的脚本，而录像播放页那几片
+#: （`_recordings_watch_edit_drag.html` 287 行、`_recordings_watch_edit_render.html` 308 行、
+#: `_recordings_watch_edit_keys.html` 114 行）**本身就是裸 JS 片段** —— 它们被别的模板
+#: `{% include %}` 进 `<script>` 里面，文件里没有 `<script>` 标签（287 行里只有 5 行带尖括号）
+#: ⇒ 上游 #293 那批往这几片里加了 14 行带中文的 `//` 注释，`strip_comments()` 全留在干草堆里，
+#: `tests/test_qt_clips.py` 就报「一条不缺」红了 4 个模板（缺 `轻点仍定位事件`、`全片剪辑轨拖拉选段` 那些）。
+#: ⚠ 只认**整行**注释（行首到 `//` 之间只有空白）：一行的中间也有 `//` 的话
+#: 可能是 URL（`https://…`、协议相对的 `src="//cdn…"`），那种一律不动。
+#: ⚠ 换成空格、换行留着 ⇒ 行号照样对得上（`tests/test_qt_ask.py` 那张 `WANT_LINES` 表
+#: 19 行实测**没有一行**是整行 `//`，37 那个总数不动）
+JS_LINE_COMMENT = re.compile(r"^[ \t]*//[^\n]*$", re.M)
+#: ⭐ **行尾那种**（同一行代码后面跟一句注释）：`_recordings_watch_edit_drag.html:189`
+#: 那种 `foo(); // 点击微调条的事件图标：定位到该事件时刻对照音轨与画面`，整行正则抓不到
+#: （实测还差 2 片：`事件图标留给点击跳播`、`不触发拖拉选段`）。
+#: ⚠ 两道闸防误伤 —— ① `//` 前面那个 `//` 之前**不许有 `<`**（HTML 标签行整个不动，
+#: 免得 `<img src="//cdn…">` 那种协议相对地址被当注释吃掉）；② 必须**空白**在前
+#: （`src="//…"`、`"https://…"` 前面是 `=` 和 `:`，都不匹配）
+JS_TAIL_COMMENT = re.compile(r"^(?=[^<\n]*[ \t]//)[^\n]*$", re.M)
 #: `{% … %}` 里那些**带引号的字面量**（规则 3）：`{% set t = "去网站上传" %}`、
 #: `{% macro pill(text="演示数据") %}`。整个 `%…%` 换成空格再找引号对，位置不变
 TAG_LITERAL = re.compile(r"(\"[^\"]*\"|'[^']*')")
@@ -327,6 +346,8 @@ def strip_comments(text: str) -> str:
     text = SCRIPT.sub(blank, text)
     text = JINJA_COMMENT.sub(blank, text)
     text = HTML_COMMENT.sub(blank, text)
+    text = JS_LINE_COMMENT.sub(blank, text)  #: ⭐ 第 130 轮：裸 JS 片段那几片的整行 // 注释
+    text = JS_TAIL_COMMENT.sub(blank, text)  #: ⭐ 同行的行尾 // 注释（上面那两道闸之内）
     text = TAG.sub(lambda m: TAG_LITERAL.sub(blank, m.group(0)), text)
     return TOOLTIP_ATTR.sub(blank, text)
 

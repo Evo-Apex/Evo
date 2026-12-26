@@ -39,6 +39,9 @@ OWN_PROCESSES = frozenset({
     "python.exe",
     "pythonw.exe",
     "msedgewebview2.exe",
+    #: Qt 壳的登录弹窗（斗鱼/B站扫码登录）拉起来的 QtWebEngine 子进程——不加这一条，
+    #: 它对「Evo 占用」和优先级看门狗（qt_priority）都是隐身的
+    "QtWebEngineProcess.exe",
     "ffmpeg.exe",
     OBS_NAME,
     "obs-ffmpeg-mux.exe",

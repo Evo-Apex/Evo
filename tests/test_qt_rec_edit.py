@@ -514,12 +514,17 @@ def busy_checks():
 groups = (("logic_checks", logic_checks), ("piece_checks", piece_checks), ("panel_checks", panel_checks),
           ("busy_checks", busy_checks),
           ("tips_checks", tips_checks), ("autosave_checks", autosave_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

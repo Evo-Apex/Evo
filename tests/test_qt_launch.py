@@ -63,7 +63,6 @@ def import_checks():
         out["撤销露出来"] = lp.import_undo.isVisible()
         out["撤销回到空"] = lp._undo_import() == 0 and lp.picked_ids() == []
         out["数字那项"] = lp.import_line("-w 2560 -h 1440 +fps_max 0")[0] == "已"
-        res = lp.item("res")
         out["分辨率拼对"] = lp.command() == "+fps_max 0 -w 2560 -h 1440"
         out["占位符都换了"] = "{" not in lp.command()
         out["认不出的整行"] = lp.import_line("别处看到的 -preload") == L.IMPORT_EXTRA
@@ -458,6 +457,20 @@ def dialog_checks():
     out["再切不问"] = len(asked) == 1
     out["坏 tab 回 mine"] = (page.set_tab("zz"), page.tab())[1] == "mine"
     page.set_tab("mine")
+    #: 第 139 轮键盘对账：`_tools_launch_copy_script.html:55-57` 页签上 ←/→ 换
+    from PySide6.QtCore import QEvent as _QE, Qt as _Qt
+    from PySide6.QtGui import QKeyEvent as _KE
+
+    def arrow(key, btn):
+        QApplication.sendEvent(page.tab_buttons[btn], _KE(_QE.KeyPress, key, _Qt.KeyboardModifier.NoModifier, ""))
+        app.processEvents()
+
+    arrow(_Qt.Key.Key_Right, "mine")
+    out["→ 换到 copy"] = page.tab() == "copy"
+    arrow(_Qt.Key.Key_Left, "copy")
+    out["← 回 mine"] = page.tab() == "mine"
+    arrow(_Qt.Key.Key_Right, "mine")
+    page.set_tab("mine")
     out["item(id)"] = page.item("fps") is not None and page.item("zz") is None
     out["命令"] = page.command() == ""
     shared = []
@@ -678,12 +691,17 @@ groups = (("logic_checks", logic_checks), ("field_checks", field_checks),
           ("cmd_checks", cmd_checks), ("dialog_checks", dialog_checks),
           ("store_checks", store_checks), ("parse_checks", parse_checks),
           ("import_checks", import_checks), ("steam_checks", steam_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

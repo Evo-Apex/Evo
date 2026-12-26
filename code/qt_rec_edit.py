@@ -309,9 +309,11 @@ def add_piece(pieces, piece, max_pieces=EDIT_MAX_PIECES):
 
 
 def move_piece(pieces, index, delta, selected=None):
-    """往前 / 往后挪一段（keys 19–23 行）：选中跟着走（挪的那段被选中的话）。"""
+    """往前 / 往后挪一段（keys 19–23 行）：选中跟着走（挪的那段被选中的话）。
+
+    ⚠ 第 138 轮 ruff F841：原来量了个 `target = index + delta` 没人用（两个分支
+    直接用 `index - 1` / `index + 1`）——删。"""
     count = len(pieces)
-    target = index + delta
     if delta < 0 and index > 0 and index < count:
         pieces[index - 1], pieces[index] = pieces[index], pieces[index - 1]
         if selected == index:
@@ -837,6 +839,65 @@ class EditLane(_Themed, QFrame):
 
 
 # ---------- 局部放大微调条（模板 129–200 行）----------
+class _ZoomTrack(QWidget):
+    """放大条那条轨道（`_recordings_watch_edit.html:44` `rec-zoom-wf` 那张 canvas）。
+
+    第 138 轮：轨道底下垫一层音频峰值——网页 `paintTimelineTrack` 画的是选中那段
+    `[lo..hi]` 的波形（`wf.data` 跟播放页那条轨道**同一份**，不另抽）。`segments`
+    的内外分色和 `candidates` 热区两层不搬：壳里整段一种色（选中的就是当前段，
+    没有「段内段外」可言），candidates 是识别模型跑过的产物、播放页那条路也没接。
+    `bar` 是挂回来的 `ZoomBar`——视野 `[lo..hi]` 和总时长从它身上读。"""
+
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        self.setObjectName("evoRecZoomTrack")
+        self.bar = None
+        self._wf = None
+
+    def set_waveform(self, got):
+        """`recording_waveform` 那份 dict（同 `EventLane.set_waveform` 的口径）。"""
+        import base64
+
+        peaks = None
+        if isinstance(got, dict) and got.get("ok"):
+            try:
+                peaks = base64.b64decode(str(got.get("peaks") or ""))
+            except (ValueError, TypeError):
+                peaks = None
+        self._wf = peaks or None
+        self.update()
+        return bool(self._wf)
+
+    def paintEvent(self, event):
+        peaks = self._wf
+        bar = self.bar
+        if not peaks or bar is None:
+            return
+        lo = float(bar._view.get("lo", 0.0))
+        hi = float(bar._view.get("hi", 0.0))
+        if hi <= lo:
+            return
+        from PySide6.QtGui import QColor, QPainter
+
+        width, height = float(self.width()), float(self.height())
+        painter = QPainter(self)
+        painter.setOpacity(0.35)
+        painter.setBrush(QColor(bar.colors().get("accent") or "#e8a33d"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        total = len(peaks)
+        step = 0.05            # 50ms 一桶——超长的桶步长翻倍过，这里按峰值列取最大，糙一点不影响看
+        for x in range(0, int(width), 2):
+            t_lo = lo + x / width * (hi - lo)
+            t_hi = lo + (x + 2) / width * (hi - lo)
+            b_lo = max(0, min(total - 1, int(t_lo / step)))
+            b_hi = max(b_lo + 1, min(total, int(t_hi / step) + 1))
+            peak = max(peaks[b_lo:b_hi])
+            bar_h = peak / 255.0 * (height - 6)
+            if bar_h >= 1:
+                painter.drawRect(x, (height - bar_h) / 2, 1, bar_h)
+        painter.end()
+
+
 class ZoomBar(_Themed, QFrame):
     """选中那段的局部放大条：序号 + 第几段 + 区间 + 时长 + 视野 −/+ + 试看这段 + 轨道两个把手 + 三个刻度。"""
 
@@ -885,8 +946,9 @@ class ZoomBar(_Themed, QFrame):
         head.addWidget(self.play, 0)
         box.addLayout(head)
         # 轨道
-        self.track = QWidget(self)
+        self.track = _ZoomTrack(self)     # 第 138 轮：轨道自带波形层（`rec-zoom-wf` 那张 canvas）
         self.track.setObjectName("evoRecZoomTrack")
+        self.track.bar = self             # 视野从 ZoomBar 身上读（`_ZoomTrack.paintEvent`）
         self.track.setFixedHeight(34)
         self.track.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.marks = KeyframeMarks(self.track, self._keys, self._view["lo"], self._view["hi"])
@@ -935,6 +997,11 @@ class ZoomBar(_Themed, QFrame):
     def span_len(self):
         """视野宽度。不叫 span() —— 实例属性 `self.span` 是个 QLabel，方法同名会被它盖掉（第 34 条坑第五次）。"""
         return self._view["hi"] - self._view["lo"]
+
+    def set_waveform(self, got):
+        """第 138 轮：轨道那层波形——跟播放页那条轨道**同一份**（网页 `wf.data`
+        两边共用，`_recordings_watch_edit_render.html:63-75` 也是喂这一份）。"""
+        return self.track.set_waveform(got)
 
     def view(self):
         return dict(self._view)
@@ -1153,9 +1220,12 @@ class EditPanel(_Themed, QFrame):
         tools.setSpacing(8)
         self.tools = {}
         # `:66` `:72` 那两个 `title=` 在 `qt_clips.EDIT_NUDGE_BUTTONS` 里（连 `aria-keyshortcuts`）
+        #: ⚠ 第 130 轮：`clear` 那颗的浮字从「清空」换成「**清空已选片段**」——
+        #: 上游 #293 那批把 `confirm()` 换成 `window.evoConfirm({title: "清空已选片段", …})`
+        #: （`_recordings_watch_edit_keys.html:64`），浮字和确认框标题同一句 ⇒ 照抄
         tips = {"in": CL.EDIT_NUDGE_BUTTONS["start"][1][2], "out": CL.EDIT_NUDGE_BUTTONS["end"][1][2],
                 "preview": CL.PREVIEW_SOLO + " / " + CL.PREVIEW_ALL,     # `:111` single 那一句
-                "clear": CL.EDIT_CLEAR_TEXT, "export": CL.EDIT_EXPORT_TEXT}
+                "clear": CL.EDIT_CLEAR_TITLE, "export": CL.EDIT_EXPORT_TEXT}
         for act, text in (("in", "起点 I"), ("out", "终点 O"), ("preview", "预览"), ("clear", "清空"), ("export", "导出")):
             widget = QLabel(text)
             widget.setObjectName("evoRecTool")

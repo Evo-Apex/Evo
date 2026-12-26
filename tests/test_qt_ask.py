@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""启动那一族弹窗的测试（第 116 轮）：`base.html:82-405` → `code/qt_ask.py`。
+"""启动那一族弹窗的测试（第 116 轮）：`base.html:108-428` → `code/qt_ask.py`。
 
 单独跑：python tests/test_qt_ask.py
 五组：
@@ -50,7 +50,15 @@ app = QApplication.instance() or QApplication([])
 
 BASE = pathlib.Path(__file__).resolve().parents[1] / "panel" / "templates" / "base.html"
 #: brief 点名的那十九行（第 114 类最大的一坨）
-WANT_LINES = (88, 97, 104, 106, 108, 127, 150, 174, 175, 206, 229, 252, 277, 374, 376, 377, 394, 395, 399)
+#: ⚠ 第 130 轮：`base.html` 862 → 1252 行（上游 #293 那批：全站提示改顶部浮动 Toast、
+#: 设置页 11 个开关无刷新、渐进增强持久化切页壳、圣诞装扮），弹窗那一族整体往下挪 **26** 行。
+#: 六个锚点实测全是 +26（知道了 112→138 · 数据文件夹里还没有战绩 127→153 ·
+#: 占用内存和CPU极少 175→201 · 选一个就好 277→303 · 15天之后提醒我 188→214 ·
+#: 正在核对搬过去的数据 104→130）⇒ 整张表 +26
+#: ⚠ 第 141 轮：`be89bad0`（电竞与看直播页那批）给 base.html 又添了 16 行 —— 108–134 那一段
+#: 没动（知道了还在 138），弹窗那一族从 152 起整体 **+1**；姓名卡那一族从 393 起 **+15**
+#: （393→408 · 397→412 · 399→414 · 400→415 · 417→432 · 418→433 · 422→437 · 424→439 · 425→440）
+WANT_LINES = (114,  123,  130,  132,  134,  154,  177,  201,  202,  233,  256,  279,  304, 412, 414, 415, 432, 433, 437)
 
 
 def report(d):
@@ -144,7 +152,7 @@ def fresh_db(name):
 def strict_checks(out):
     """第 119 轮：`qt_copy` **严口径**那一支（`--shells-only`，逐字相等）。
 
-    `copy_checks` 用的是 `loose=True`（抹掉空白的包含式），`:86` `:175` `:188` 那几条
+    `copy_checks` 用的是 `loose=True`（抹掉空白的包含式），`:112` `:201` `:214` 那几条
     在宽口径下一直过 —— 严口径要求壳的干草堆里**有那一整片**，中英边界那三处就露了。"""
     words, blob = qt_copy.haystack(["qt_ask"], all_code=False, loose=False)
     d = {}
@@ -186,70 +194,70 @@ def wording_checks(out):
         return re.sub(r"<[^>]+>", "", lines[no - 1]).strip()
 
     d = {
-        ":88 flash 用直引号": '请在"设置"里打开数据文件夹' in A.MOVE_ERROR,
-        ":97 auto 那一小句": A.MOVE_COPYING_AUTO == "Evo 的默认数据位置改到了程序旁边，",
-        ":97 use_existing 那一支少个动词": A.MOVE_COPYING_EXISTING == "正在把数据到 {target}",
-        ":101 进度那行": A.MOVE_PROGRESS_TEXT == "{percent}% · {done_mb} / {total_mb} MB",
-        ":104 verifying": A.MOVE_VERIFYING == "正在核对搬过去的数据…",
-        ":106 两支": (A.MOVE_RESTARTING_DONE == "数据搬好了，Evo 正在重新打开…"
+        ":114 flash 用直引号": '请在"设置"里打开数据文件夹' in A.MOVE_ERROR,
+        ":123 auto 那一小句": A.MOVE_COPYING_AUTO == "Evo 的默认数据位置改到了程序旁边，",
+        ":123 use_existing 那一支少个动词": A.MOVE_COPYING_EXISTING == "正在把数据到 {target}",
+        ":127 进度那行": A.MOVE_PROGRESS_TEXT == "{percent}% · {done_mb} / {total_mb} MB",
+        ":130 verifying": A.MOVE_VERIFYING == "正在核对搬过去的数据…",
+        ":132 两支": (A.MOVE_RESTARTING_DONE == "数据搬好了，Evo 正在重新打开…"
                   and A.MOVE_RESTARTING_KEPT == "数据已经改好，Evo 正在重新打开…"),
-        ":108 failed": "数据没搬成：{error}。数据还在原来的位置，照常记录。" == A.MOVE_FAILED,
-        ":112 知道了": A.MOVE_DISMISS == plain(112) == "知道了",
-        ":126 h2": A.ASK_OLD_DATA_TITLE in plain(126),
-        ":127 desc 头尾": A.ASK_OLD_DATA_DESC.startswith("现在这个 Evo 用的数据文件夹里还没有战绩。")
+        ":134 failed": "数据没搬成：{error}。数据还在原来的位置，照常记录。" == A.MOVE_FAILED,
+        ":138 知道了": A.MOVE_DISMISS == plain(138) == "知道了",
+        ":153 h2": A.ASK_OLD_DATA_TITLE in plain(153),
+        ":154 desc 头尾": A.ASK_OLD_DATA_DESC.startswith("现在这个 Evo 用的数据文件夹里还没有战绩。")
                       and A.ASK_OLD_DATA_DESC.endswith("现在这个空的数据文件夹留着，不用可以自己删。"),
-        ":135 按钮": A.ASK_OLD_DATA_YES == plain(135),
-        ":141 按钮": A.ASK_OLD_DATA_NO == plain(141),
-        ":150 h2": A.ASK_UPDATE_TITLE == plain(150).rstrip("？") + "？",
-        ":151 desc 末尾直引号": '以后可以在"设置"里随时更改。' in A.ASK_UPDATE_DESC,
-        ":158 按钮": A.ASK_UPDATE_YES == plain(158),
-        ":164 按钮": A.ASK_UPDATE_NO == plain(164),
-        ":174 h2": A.ASK_AUTOSTART_TITLE == plain(174).rstrip("？") + "？",
-        ":175 desc 四句都在": all(one in A.ASK_AUTOSTART_DESC for one in ("在后台静默运行", "占用内存和CPU极少",
+        ":162 按钮": A.ASK_OLD_DATA_YES == plain(162),
+        ":168 按钮": A.ASK_OLD_DATA_NO == plain(168),
+        ":177 h2": A.ASK_UPDATE_TITLE == plain(177).rstrip("？") + "？",
+        ":178 desc 末尾直引号": '以后可以在"设置"里随时更改。' in A.ASK_UPDATE_DESC,
+        ":185 按钮": A.ASK_UPDATE_YES == plain(185),
+        ":191 按钮": A.ASK_UPDATE_NO == plain(191),
+        ":201 h2": A.ASK_AUTOSTART_TITLE == plain(201).rstrip("？") + "？",
+        ":202 desc 四句都在": all(one in A.ASK_AUTOSTART_DESC for one in ("在后台静默运行", "占用内存和CPU极少",
                                                                       "只会在APEX开启时才会在前台工作",
                                                                       "你仍然可以在设置里打开。")),
-        ":182 按钮": A.ASK_AUTOSTART_ON == plain(182),
-        ":188 按钮": A.ASK_AUTOSTART_LATER == plain(188),
+        ":209 按钮": A.ASK_AUTOSTART_ON == plain(209),
+        ":215 按钮": A.ASK_AUTOSTART_LATER == plain(215),
         #: ⚠ 第 119 轮：`qt_copy` 两侧**切法不一样** —— 模板侧走 `CJK.findall`
         #: （`tools/qt_copy.py:282`，那把正则要求每片以中文开头），壳侧走
         #: `split_pieces()`（只按 `SPLIT` 切、不认中英边界）。所以 `Evo在后台静默运行`
         #: 这种模板片在壳里必须**留一个切点**（`"Evo" + "在后台静默运行…"`）才对得上
-        ":175 切点：Evo 单独一段": A.ASK_AUTOSTART_DESC.startswith("Evo在")
+        ":202 切点：Evo 单独一段": A.ASK_AUTOSTART_DESC.startswith("Evo在")
                               and "在后台静默运行" in A.ASK_AUTOSTART_DESC,
-        ":175 切点：设置前一段": "你仍然可以在设置里打开。" == A.ASK_AUTOSTART_DESC.split("拒绝之后，")[1],
-        ":188 切点：15 单独一段": A.ASK_AUTOSTART_LATER == "15天之后提醒我" and plain(188) == "15天之后提醒我",
-        ":86 切点：数据文件夹已经": A.MOVE_OK_HEAD.startswith("数据文件夹已经"),
-        ":195 按钮": A.ASK_AUTOSTART_NEVER == plain(195),
-        ":205 h2": A.ASK_DESKTOP_TITLE in plain(205),
-        ":206 desc 直引号": '的"应用和功能"里卸载。程序和战绩都还在原来的位置。' in A.ASK_DESKTOP_DESC,
-        ":213 按钮": A.ASK_DESKTOP_YES == plain(213),
-        ":219 按钮": A.ASK_DESKTOP_NO == plain(219),
-        ":229 h2": A.ASK_TELEMETRY_TITLE in plain(229),
-        ":230 desc 直引号": '数据页"全体玩家"里看到' in A.ASK_TELEMETRY_DESC
+        ":202 切点：设置前一段": "你仍然可以在设置里打开。" == A.ASK_AUTOSTART_DESC.split("拒绝之后，")[1],
+        ":215 切点：15 单独一段": A.ASK_AUTOSTART_LATER == "15天之后提醒我" and plain(215) == "15天之后提醒我",
+        ":112 切点：数据文件夹已经": A.MOVE_OK_HEAD.startswith("数据文件夹已经"),
+        ":222 按钮": A.ASK_AUTOSTART_NEVER == plain(222),
+        ":232 h2": A.ASK_DESKTOP_TITLE in plain(232),
+        ":233 desc 直引号": '的"应用和功能"里卸载。程序和战绩都还在原来的位置。' in A.ASK_DESKTOP_DESC,
+        ":240 按钮": A.ASK_DESKTOP_YES == plain(240),
+        ":246 按钮": A.ASK_DESKTOP_NO == plain(246),
+        ":256 h2": A.ASK_TELEMETRY_TITLE in plain(256),
+        ":257 desc 直引号": '数据页"全体玩家"里看到' in A.ASK_TELEMETRY_DESC
                         and A.ASK_TELEMETRY_DESC.endswith("以后随时可以在设置页里关闭。"),
-        ":237 按钮": A.ASK_TELEMETRY_YES == plain(237),
-        ":243 按钮": A.ASK_TELEMETRY_NO == plain(243),
-        ":252 h2": A.ASK_PLATFORM_TITLE in plain(252),
-        ":253 desc 头尾": A.ASK_PLATFORM_DESC.startswith("开启后，Evo 只在本机查看当前登录的 Steam / EA 客户端账号，")
+        ":264 按钮": A.ASK_TELEMETRY_YES == plain(264),
+        ":270 按钮": A.ASK_TELEMETRY_NO == plain(270),
+        ":279 h2": A.ASK_PLATFORM_TITLE in plain(279),
+        ":280 desc 头尾": A.ASK_PLATFORM_DESC.startswith("开启后，Evo 只在本机查看当前登录的 Steam / EA 客户端账号，")
                       and A.ASK_PLATFORM_DESC.endswith("默认关闭，随时可在设置页开关。"),
-        ":260 按钮": A.ASK_PLATFORM_YES == plain(260),
-        ":266 按钮": A.ASK_PLATFORM_NO == plain(266),
-        ":276 h2": A.ASK_SOURCE_TITLE in plain(276),
-        ":277 desc": A.ASK_SOURCE_DESC == plain(277).replace(' id="ask-source-desc"', "")
+        ":287 按钮": A.ASK_PLATFORM_YES == plain(287),
+        ":293 按钮": A.ASK_PLATFORM_NO == plain(293),
+        ":303 h2": A.ASK_SOURCE_TITLE in plain(303),
+        ":304 desc": A.ASK_SOURCE_DESC == plain(304).replace(' id="ask-source-desc"', "")
                   or A.ASK_SOURCE_DESC == "选一个就好，答案会跟匿名统计一起发给开发者，让我们知道该在哪儿多宣传。",
-        ":286 跳过": A.ASK_SOURCE_SKIP == plain(286),
-        ":370 h2 两支": A.NAME_TITLE_GAMES in plain(370) and A.NAME_TITLE_ACCOUNT in plain(370),
-        ":373 desc": A.NAME_DESC_GAMES == "Evo 在 {games} 局里认出了 {name}（最近一局：{last}）。",
-        ":374 desc": A.NAME_DESC_GAMES_TAIL == plain(374),
-        ":376 desc": A.NAME_DESC_ACCOUNT == "Evo 检测到新账号 {name}（{packs} 次开箱）。",
-        ":377 desc": A.NAME_DESC_ACCOUNT_TAIL == plain(377),
-        ":386 候选标题": A.NAME_CHOICE_SAME == "同一个人：{name} 改了名",
-        ":387 候选说明": A.NAME_CHOICE_DESC == "{games} 局，最近一局 {last}" and A.NAME_CHOICE_HINT == " · 名字很像",
-        ":394 最后一项": A.NAME_CHOICE_NEW in plain(394),
-        ":395 最后一项说明": A.NAME_CHOICE_NEW_DESC == plain(395),
-        ":399 more": A.NAME_MORE == "回答后还有 {more} 个新名字要确认。",
-        ":401 稍后再问": A.NAME_LATER in plain(401),
-        ":402 确定": A.NAME_OK in plain(402),
+        ":313 跳过": A.ASK_SOURCE_SKIP == plain(313),
+        ":408 h2 两支": A.NAME_TITLE_GAMES in plain(408) and A.NAME_TITLE_ACCOUNT in plain(408),
+        ":411 desc": A.NAME_DESC_GAMES == "Evo 在 {games} 局里认出了 {name}（最近一局：{last}）。",
+        ":412 desc": A.NAME_DESC_GAMES_TAIL == plain(412),
+        ":414 desc": A.NAME_DESC_ACCOUNT == "Evo 检测到新账号 {name}（{packs} 次开箱）。",
+        ":415 desc": A.NAME_DESC_ACCOUNT_TAIL == plain(415),
+        ":409 候选标题": A.NAME_CHOICE_SAME == "同一个人：{name} 改了名",
+        ":410 候选说明": A.NAME_CHOICE_DESC == "{games} 局，最近一局 {last}" and A.NAME_CHOICE_HINT == " · 名字很像",
+        ":432 最后一项": A.NAME_CHOICE_NEW in plain(432),
+        ":433 最后一项说明": A.NAME_CHOICE_NEW_DESC == plain(433),
+        ":437 more": A.NAME_MORE == "回答后还有 {more} 个新名字要确认。",
+        ":439 稍后再问": A.NAME_LATER in plain(439),
+        ":440 确定": A.NAME_OK in plain(440),
         "六个来源名照 panel_app.py:86": A.SOURCE_LABELS == (("bilibili", "B站"), ("douyin", "抖音"),
                                                            ("xiaoheihe", "小黑盒"), ("qq", "QQ群"),
                                                            ("friend", "朋友"), ("other", "其他")),
@@ -477,9 +485,11 @@ def widget_checks(out):
     box = A.AskDialog(rows=[card_row("update_auto", hint="")], question=q, conn=conn2)
     dialogs.append(box)
     d["三页"] = box.stack.count() == 3
-    d["第一页是搬家"] = box.current_key() == "move"
-    d["翻到提问卡"] = box.advance() == "update_auto" and box.current_key() == "update_auto"
-    d["再翻到新账号"] = box.advance() == A.NAME_KEY
+    #: ⚠ 第 148 轮（PR #297 评审）：没 job 没 result 时空横幅不占首屏——网页
+    #: 那个 `.move-banner`（base.html:91-116）是有 job 或 result 才渲染的。首屏
+    #: 直接是提问卡（原来停在空白 move 页，要手动 advance 才看得见询问）
+    d["第一页是提问卡"] = box.current_key() == "update_auto"
+    d["翻到新账号"] = box.advance() == A.NAME_KEY and box.current_key() == A.NAME_KEY
     d["翻完了"] = box.advance() == ""
     d["从头摆"] = box.first() == "move"
     d["一共一件半"] = box.asked() == 2
@@ -536,8 +546,9 @@ def widget_checks(out):
         d["一件都没有 → None"] = A.ask_dialog(job=None, result=None) is None
         with_names = A.ask_dialog(conn=conn2)
         d["没一件但库里有新名字 → 还是弹"] = with_names is not None
-        d["那一支问的是新名字"] = with_names is not None and with_names.current_key() == "move" \
-            and with_names.name_card() is not None and with_names.advance() == A.NAME_KEY
+        #: ⚠ 第 148 轮：同上——没 job 没 result，首屏就是新账号那一问，不再是空白 move 页
+        d["那一支问的是新名字"] = with_names is not None and with_names.current_key() == A.NAME_KEY \
+            and with_names.name_card() is not None
         moving = A.ask_dialog(job={"phase": "copying", "target": "x"})
     d["没一件但在搬 → 还是弹"] = moving is not None
     d["ask_dialog 那一支摆好了"] = moving is not None and moving.current_key() == "move" \
@@ -575,6 +586,11 @@ def widget_checks(out):
         d["平台账号 暂不开启"] = A.answer("platform_account", False)["note"].startswith("好的，暂不开启")
     with patched(app_settings, "set_value", lambda key, value: calls.append((key, value))):
         with patched(A, "_check_now", lambda: calls.append("check")):
+            #: ⚠ 第 148 轮（PR #297 评审）：网页 `panel_update.py:26-28` 只在**开**的时候
+            #: 马上查一次；原来拒绝那一支也查
+            calls.clear()
+            d["自动检查 拒绝不查"] = A.answer("update_auto", False)["ok"] and "check" not in calls
+            calls.clear()
             d["自动检查 写回"] = A.answer("update_auto", True)["ok"] and ("update_auto", True) in calls
             d["自动检查 顺手查一次"] = "check" in calls
     with patched(app_settings, "set_value", lambda *a, **k: calls.append(("bad", a))):
@@ -588,7 +604,7 @@ GROUPS = (("copy_checks", copy_checks), ("strict_checks", strict_checks),
 
 
 def main():
-    print("== qt_ask：启动那一族弹窗（base.html:82-405）==")
+    print("== qt_ask：启动那一族弹窗（base.html:108-428）==")
     good = 0
     for name, fn in GROUPS:
         print(f"\n-- {name} --")

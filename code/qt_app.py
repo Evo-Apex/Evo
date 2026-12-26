@@ -117,6 +117,28 @@ class SideBar(QWidget):
         root.setContentsMargins(12, 14, 12, 12)
         root.setSpacing(12)
 
+        #: ⚠ 第 145 轮：`_side.html:30-34` 那七颗节日灯（`.side-holiday-lights`：
+        #: `inset: -14px 4px auto`、7 颗 space-evenly、红金银红绿…）。网页是 absolute 叠在
+        #: `.side-head` 上面 —— 壳里 root 顶边距 14px 正好放得下一条 15px 的灯排，
+        #: 摆在 head **上面**那一行（不是叠着，差 14px 肉眼看不出来）
+        self.lights = None
+        if qt_theme.is_christmas():
+            self.lights = QWidget(self)
+            self.lights.setObjectName("evoChristmasLights")
+            lights_box = QHBoxLayout(self.lights)
+            lights_box.setContentsMargins(4, 0, 4, 0)
+            lights_box.setSpacing(0)
+            _lc = qt_theme.CHRISTMAS_LIGHT_COLORS.get(self._theme if hasattr(self, "_theme") else "dark")
+            for _name in qt_theme.CHRISTMAS_LIGHTS:
+                _lamp = QLabel(self.lights)
+                _lamp.setPixmap(qt_theme.light_pixmap(_lc.get(_name, "#FFD264"), 6))
+                _lamp.setFixedSize(14, 16)
+                _lamp.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                lights_box.addWidget(_lamp, 0, Qt.AlignmentFlag.AlignHCenter)
+            lights_box.addStretch(1)
+            self.lights.setFixedHeight(16)
+            root.addWidget(self.lights)
+
         head = QHBoxLayout()
         head.setContentsMargins(2, 0, 0, 0)
         head.setSpacing(2)
@@ -127,7 +149,10 @@ class SideBar(QWidget):
         self.brand_face = QLabel()
         self.brand_face.setObjectName("evoBrandFace")
         self.brand_face.setFixedSize(30, 30)
-        self.brand_face.setPixmap(qt_theme.brand_icon())
+        #: ⚠ 第 145 轮：`style_base.css:204` `[data-christmas] :is(.brand, .titlebar-drag) img`
+        #: —— 圣诞期间品牌图标换成 `christmas-icon.png`（读不出来退回普通那份）
+        _face = qt_theme.christmas_icon() if qt_theme.is_christmas() else QPixmap()
+        self.brand_face.setPixmap(_face if not _face.isNull() else qt_theme.brand_icon())
         head.addWidget(self.brand_face, 0, Qt.AlignmentFlag.AlignVCenter)
         self.brand = QLabel("EVO")
         self.brand.setObjectName("evoBrand")
@@ -447,6 +472,8 @@ class EvoWindow(
         self._usage_timer.timeout.connect(self._refresh_usage)
         self._watch_event = None
         self._watch_solo = False
+        #: 第 132 轮：自选多视角的名册（上游 #303 `custom_watch()` 那一档；空 = 普通进法）
+        self._watch_custom = []
         self._unread_timer = QTimer(self)
         self._unread_timer.setInterval(UNREAD_MS)
         self._unread_timer.timeout.connect(self._refresh_unread)
@@ -613,8 +640,21 @@ class EvoWindow(
             pass
         self._side_accounts()
         #: 总览、战绩跟着变（`:57` 那句注释：「两个以上才有，总览、战绩跟着变」）
-        for key in ("overview", "matches", "stats", "packs"):
-            page = self._pages.get(key) if hasattr(self, "_pages") else None
+        #: ⚠ 第 147 轮（PR #297 评审）：两个坑——① `_pages` 的键带后缀（开箱那张是
+        #: `packs.page`，`:1201` 那条注释），原来按裸键 `"packs"` 拿永远是 None；
+        #: ② 战绩页 `reload()` 只重取数，`_query` 里的 account_id 还是旧的——同库账号
+        #: 从 1 切 2，列表还按 1 查。先 `load_accounts()` 把条件重拼一遍再取数。
+        for key in list(self._pages):
+            base = key.split(".")[0]
+            if base not in ("overview", "matches", "stats", "packs"):
+                continue
+            page = self._pages[key]
+            load_ = getattr(page, "load_accounts", None)
+            if callable(load_):
+                try:
+                    load_()
+                except Exception:  # noqa: BLE001
+                    pass
             reload_ = getattr(page, "reload", None) or getattr(page, "refresh", None)
             if callable(reload_):
                 try:
@@ -623,6 +663,34 @@ class EvoWindow(
                     pass
         self.show_page(self.page_name if hasattr(self, "page_name") else "overview")
         return which
+
+    def reconnect_db(self):
+        """⚠ 第 146 轮（PR #297 评审 #1）：换库重建。窗口的连接是启动时 `qt_shell.open_db()`
+        开的；账户页登录/退出可能把库换成隔离库（`evo_<账户>.db`），账户页自己 `reload()`
+        只刷它那一页，窗口和其它页还握着旧连接——清空按钮的备份文件名按新账户算、内容和
+        删除却落在旧库上。这里：关掉旧连接、按当前账户重开、丢掉按连接建出来的页缓存
+        （那一批是拿着旧连接建的），当前页重摆。"""
+        import qt_shell
+
+        old = self._conn
+        self._conn = qt_shell.open_db()
+        self._db_path = qt_shell.db_file()
+        qt_shell.remember_conn(self._conn)
+        if old is not None and old is not self._conn:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001  旧连接关不关得掉不影响新连接
+                pass
+        #: 页缓存全丢：骨架机制会在切回来时重摆
+        for page in list(self._pages.values()):
+            self.pages.removeWidget(page)
+            page.deleteLater()
+        self._pages = {}
+        self._stubs = {}
+        self._building = set()
+        current = getattr(self, "_current", None) or "overview"
+        self.show_page(current)
+        return self._conn
 
     def refresh_update(self):
         """重算那一条（`panel_app.py:283-284` 那两行：`updater.state(offer)` + `take_result()`）。
@@ -797,21 +865,26 @@ class EvoWindow(
         self.show_page("messages.page")
         return self
 
-    def open_watch(self, event_id=None, solo=False):
+    def open_watch(self, event_id=None, solo=False, custom_ids=None):
         """电竞页名单里点一位赛事（`qt_esports.EsportsPage.watch` 那个信号）、
         或者主播名单那个入口 → 看直播那一页。
 
         `qt_esports` 那个 `watch = Signal(str)` 第 25 轮就发了，**一直没人接**：
         `qt_esports_watch.py` 那 447 行写好了、`qt_watch_player.py` 那七个类也写好了，
-        中间那一页从第 44 轮到现在没有人建。"""
+        中间那一页从第 44 轮到现在没有人建。
+
+        第 132 轮：`custom_ids` 是电竞页选择栏「进入多视角」那颗
+        （`watch_custom` 信号）——上游 #303 `custom_watch()` 路由的壳里版。"""
         self._watch_event = event_id
         self._watch_solo = bool(solo)
+        self._watch_custom = [str(i) for i in (custom_ids or [])]
         self.show_page("esports_watch.page")
         page = getattr(self, "_watch_page", None)
         if page is not None:
             import qt_esports_watch  # noqa: PLC0415
 
-            page.set_data(qt_esports_watch.live_view(event_id, solo=solo))
+            page.set_data(qt_esports_watch.live_view(event_id, solo=solo,
+                                                     custom_ids=self._watch_custom or None))
             page.asked_back.connect(lambda: self.show_page("esports.page"))
             page.asked_status.connect(lambda: self._watch_status(page))
         return page
@@ -844,14 +917,17 @@ class EvoWindow(
             box.setDefaultButton(QMessageBox.StandardButton.Yes)
         if box.exec() != QMessageBox.StandardButton.Yes:
             return False
-        target = str(got.get("group") or got.get("id") or "")
-        #: `:149` 删一段高光剪辑 / `:157` 删整个录像（`:153` 那句「高光片段不删，还留着」
-        #: 就是 `protect=True`）
-        if got.get("edit") and not got.get("whole"):
-            out = qt_recordings.delete_clip_of(page, target)
-        else:
-            out = qt_recordings.delete_many([target], protect=bool(got.get("whole")))
+        #: ⚠ 第 146 轮（PR #297 评审 #2）：这颗删的是**当前这一个文件**，按 `id` 走单文件
+        #: 删除——原来优先拿 `group` 走 `delete_many()`：整局那一支把高光和快速剪辑一起端
+        #: （`:153` 那句确认框写着「高光片段不删，还留着」），高光那一支（`edit=False`）
+        #: 也掉进整组删除。现在整局走 `delete_file()`（只删它自己的 MP4），剪辑/高光走
+        #: `delete_clip_of()` 的剪辑那一支（单文件 + 锁内复核）
+        target = str(got.get("id") or got.get("group") or "")
+        if got.get("whole"):
+            out = qt_recordings.delete_file(target, conn=self._conn)
             out = qt_recordings.delete_message(out)
+        else:
+            out = qt_recordings.delete_clip_of(page, target)
         self._rec_watch_page = None if page is None else page
         self.show_page("recordings.page")
         return out
@@ -1196,7 +1272,8 @@ class EvoWindow(
             # 骨架换真页那条路没有）
 
             page = qt_esports_watch.watch_page(
-                None, qt_esports_watch.live_view(self._watch_event, solo=self._watch_solo),
+                None, qt_esports_watch.live_view(self._watch_event, solo=self._watch_solo,
+                                                 custom_ids=self._watch_custom or None),
                 solo=self._watch_solo, event_id=self._watch_event)
             page.setAccessibleName("看直播")
             page.asked_back.connect(lambda: self.show_page("esports.page"))
@@ -1271,6 +1348,8 @@ class EvoWindow(
 
             page = qt_esports.EsportsPage(self, defer=True)
             page.watch.connect(lambda event_id: self.open_watch(event_id))
+            #: 第 132 轮：选择栏「进入多视角」那颗（上游 #303 自选多视角）
+            page.watch_custom.connect(lambda ids: self.open_watch(custom_ids=ids))
             return page
         if key.split(".")[0] == "messages":
             # 第 14 个模板（`messages.html`，消息中心 2026-12-05）：侧边栏铃铛那一下进来的。
@@ -1340,27 +1419,43 @@ class EvoWindow(
         """骨架换成真页（`show_page` 摆在 `QTimer.singleShot(0)` 里的那个下一帧）。
 
         位置要接着骨架：`insertWidget(骨架的 index)`，删骨架，建真页，接线，换过去。
+
+        ⚠ 第 148 轮（PR #297 评审）：迟到的建页回调要防两件事——
+        ① 回调 fire 的时候真页可能已经建好了（同步 `page()` 建的、或重连以后重建的），
+        原来照建不误，总览就这么被建了两份；
+        ② 用户可能已经切去别的页了（快速点反馈再点总览），原来末尾那句
+        `setCurrentWidget(real)` 照样抢回来——又切回反馈。现在只有这一页
+        **还是当前在看的那页**才切，否则只建不抢。
         """
         self._building.discard(key)
         stub = self._stubs.pop(key, None)
-        self._pages.pop(key, None)  # 骨架那一份
-        if stub is not None:
-            index = self.pages.indexOf(stub)
-            self.pages.removeWidget(stub)
-            stub.deleteLater()
+        existing = self._pages.pop(key, None)  # 骨架那一份（或者中间到的真页）
+        #: ⚠ 要在摘骨架**之前**问「现在看的是不是它」——`removeWidget` 之后
+        #: `currentWidget()` 就再也不是那个骨架了（第 148 轮头一遍就栽在这：
+        #: stay 永远 False，工具页/播放页换进去不切过来，完善度总账 7 个孤儿）
+        was_current = self.pages.currentWidget() is stub
+        already = stub is None and existing is not None
+        if already:
+            real = existing  # 真页已经在栈里（同步建的），别再建一份
         else:
-            index = self.pages.count()
-        real = self._make_page(key)
-        self._pages[key] = real
-        self.pages.insertWidget(max(index, 0), real)
-        self._wire(real, key)
-        self.pages.setCurrentWidget(real)
-        self.sidebar.select(key)
-        self._current = key
-        if open_id is not None:  # 网页那个 ?open=<id>：切过去顺手展开那一局
-            opener = getattr(real, "open_match", None)
-            if opener is not None:
-                opener(open_id)
+            index = self.pages.indexOf(stub) if stub is not None else self.pages.count()
+            if stub is not None:
+                self.pages.removeWidget(stub)
+                stub.deleteLater()
+            real = self._make_page(key)
+            self._pages[key] = real
+            self.pages.insertWidget(max(index, 0), real)
+            self._wire(real, key)
+        #: 还是当前这页才切过去；用户已经切走就只建不抢
+        stay = was_current or (already and self._current == key)
+        if stay:
+            self.pages.setCurrentWidget(real)
+            self.sidebar.select(key)
+            self._current = key
+            if open_id is not None:  # 网页那个 ?open=<id>：切过去顺手展开那一局
+                opener = getattr(real, "open_match", None)
+                if opener is not None:
+                    opener(open_id)
         # ⚠ 有几页的 `_loaded` 是 `showEvent` 里翻的（战绩、开箱、数据、设置…），
         # 而 `insertWidget` + `setCurrentWidget` 这一路**不保证**给它一个 show 事件：
         # 第 82 轮量到 `_swap_in` 完 `MatchesPage._loaded` 还是 False，`show_page` + 240 次
@@ -1460,6 +1555,12 @@ class EvoWindow(
             opener = getattr(page, "open_match", None)
             if opener is not None:
                 opener(open_id)
+        #: 第 133 轮：重读钩子（`open_match` 同款 getattr 口径，只有电竞页挂了这个名字）——
+        #: 看直播页「右键移出」把新名册存回 settings，切回电竞页时栏和卡上的勾跟着刷新
+        #: （brief132 ⑥ 那条账；骨架那条路不用管，真页建的时候 `__init__` 就读文件了）
+        resync = getattr(page, "resync_picks", None)
+        if resync is not None:
+            resync()
         return True
 
     def _clamp_body(self, key=None):

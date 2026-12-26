@@ -871,6 +871,8 @@ class MapSlot(_Themed, QFrame):
         self.setObjectName("evoMapsSlot")
         self.setMinimumHeight(153)  # .maps-slot { min-height: 153px }
         self._end = None
+        self._next_end = None
+        self._next_title = None
         self._has_map = False
         box = QVBoxLayout(self)
         box.setContentsMargins(16, 14, 16, 14)  # .maps-slot { padding: 14px 16px }
@@ -900,6 +902,10 @@ class MapSlot(_Themed, QFrame):
 
     def set_mode(self, mode, fetch=False, error=None):
         self._end = mode.get("end")
+        #: 第 135 轮：到点挪下一张要用（网页 `slot.dataset.nextEnd` / `.next`，
+        #: `map_rotation.view()` 的 `next_end` / `next` 两格）
+        self._next_end = mode.get("next_end")
+        self._next_title = mode.get("next")
         self._has_map = bool(mode.get("title"))  # 这一格有没有地图（守卫用它，不用 isVisible：卡收起时也是 False）
         self.name.setText(str(mode.get("name") or ""))
         has_map = self._has_map
@@ -920,10 +926,23 @@ class MapSlot(_Themed, QFrame):
         self.apply_theme()
 
     def tick(self, now):
-        """还剩多久：网页上每秒走，这里也一样（`map_rotation.left_text` 那个格式）。"""
+        """还剩多久：网页上每秒走，这里也一样（`map_rotation.left_text` 那个格式）。
+        第 135 轮：到点了还接着挪一张（网页 `overview.html:463-473`——到点把下一张挪上来、
+        副行摘掉、「下一张」写省略号、结束时刻换成下一张的），挪没挪告诉调用方
+        （网页那边 `due = true` 收尾会再 POST 一次刷新，壳里是 `maps_rotated` 信号）。"""
+        moved = False
         if self._end and self._has_map:
             left = float(self._end) - now
             self.left.setText("还剩 " + (map_rotation.left_text(left) if left > 0 else "00:00"))
+            if left <= 0 and self._next_end and self._next_title:
+                self.title.setText(str(self._next_title))
+                self._has_map = True
+                self.sub.setVisible(False)
+                self.next.setText("…")
+                self._end = float(self._next_end)
+                self._next_end = None
+                moved = True
+        return moved
 
     def apply_theme(self):
         colors = self.colors()
@@ -937,6 +956,8 @@ class MapsCard(_Themed, QFrame):
 
     maps_answered = Signal(str)  # 显示 = "1"、不用了 = "0"
     sched_open = Signal()  # 48 小时时间表（下一轮）
+    #: 第 135 轮：有格到点挪了下一张（网页 `due = true` 那一档）——宿主收着再下一趟
+    maps_rotated = Signal()
 
     def __init__(self, parent=None):
         QFrame.__init__(self, parent)
@@ -1032,9 +1053,12 @@ class MapsCard(_Themed, QFrame):
         self.apply_theme()
 
     def tick(self, now):
+        moved = False
         if self._maps and not self._maps.get("ask"):
             for slot in self.slots:
-                slot.tick(now)
+                moved = slot.tick(now) or moved
+        if moved:
+            self.maps_rotated.emit()
 
     def apply_theme(self):
         self.head.setStyleSheet(f"color: {self.colors()['text']};")
@@ -3157,6 +3181,229 @@ class RangePick(_Themed, QPushButton):
 # ---------- 整页 ----------
 
 
+#: ⚠ 第 145 轮（下半）：`overview.html:78-87` 那两层雪。第一层 22 片（3×3、远）、
+#: 第二层 10 片（9×9、近、十字形 clip-path）。位置是百分比（`--x` / `--y`）
+SNOW_FAR = [(0.4, 16), (0.2, 35), (0.6, 68), (0.2, 86), (14, 15), (21, 8), (30, 25), (37, 17),
+            (42, 30), (48, 23), (52, 12), (58, 28), (63, 17), (67, 22), (72, 12), (76, 26),
+            (84, 16), (93, 23), (99.5, 16), (99.2, 43), (99.6, 60), (99.4, 86)]
+SNOW_NEAR = [(0.1, 50), (0.3, 77), (25, 21), (44, 12), (56, 26), (70, 27), (82, 11), (95, 19),
+             (99.2, 34), (99.4, 71)]
+
+
+class SnowBackground(QWidget):
+    """⚠ 第 145 轮（下半）：`overview.html:76-88` 那个 `.christmas-background`（两层雪）+
+    `:312-349` 那段 `is-snowing` 逻辑。
+
+    网页：两层各一堆 `<span>`（远 22 片 3×3、近 10 片 9×9 十字形），绝对定位 `inset: 0 -12px`、
+    `max-height: min(78vh, 560px)`、`pointer-events: none`、`z-index: -1` 垫在整页底下。
+    飘的条件（`:318` `canSnow()`）：`!stopped && visibilityState === 'visible' && motion.matches`
+    —— 还要 `:327` 那个 fetch `/esports/game` 问一句游戏没在跑（`running === false`）才 `is-snowing`。
+    动画（`style_overview.css:153-163`）：两层错开淡入淡出（远 8s、近 6s delay -3s），
+    `--snow-start`/`--snow-end` 位移，15%/85% 之间满 opacity。
+
+    壳里：两层各一堆 `QLabel`（pixmap 画点/十字），`QTimer` 逐帧挪 + 淡入淡出。
+    游戏检测走 `game_detect.game_running()`（网页那个 fetch 的壳里版），每 5 秒问一次
+    （`:335` `setInterval(check, 5000)`）。`showEvent` 才开（网页是 `visibilitychange` + `pageshow`）。
+    """
+
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        self.setObjectName("evoSnowBackground")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._flakes = []  # (label, x_pct, y_pct, layer)
+        self._phase = 0.0  # 0..1 动画相位
+        self._snowing = False
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._check_timer = QTimer(self)
+        self._check_timer.timeout.connect(self._check_game)
+        self._build()
+
+    def _build(self):
+        colors = qt_theme.colors(getattr(self, "_theme", None) or qt_theme.current())
+        snow_color = QColor(colors.get("text", "#E2F5ED"))
+        for layer, flakes, px in ((0, SNOW_FAR, 3), (1, SNOW_NEAR, 9)):
+            for x, y in flakes:
+                flake = QLabel(self)
+                flake.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                self._flakes.append((flake, x, y, layer))
+        self._paint_flakes(snow_color)
+
+    def _paint_flakes(self, color):
+        for flake, _x, _y, layer in self._flakes:
+            px = 3 if layer == 0 else 9
+            pix = QPixmap(px, px)
+            pix.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            if layer == 0:
+                p.drawEllipse(0, 0, px, px)
+            else:
+                #: 近层十字形（`style_overview.css:134-136` clip-path polygon）
+                from PySide6.QtGui import QPolygonF
+                from PySide6.QtCore import QPointF
+                s = px
+                pts = [(0.36, 0.0), (0.64, 0.0), (0.64, 0.36), (1.0, 0.36), (1.0, 0.64),
+                       (0.64, 0.64), (0.64, 1.0), (0.36, 1.0), (0.36, 0.64), (0.0, 0.64),
+                       (0.0, 0.36), (0.36, 0.36)]
+                p.drawPolygon(QPolygonF([QPointF(a * s, b * s) for a, b in pts]))
+            p.end()
+            flake.setPixmap(pix)
+            flake.setFixedSize(px, px)
+
+    def _place(self):
+        """按百分比摆每一片（`--x` / `--y`）。"""
+        w, h = self.width(), self.height()
+        for flake, x, y, _layer in self._flakes:
+            flake.move(int(x / 100 * w), int(y / 100 * h))
+
+    def _tick(self):
+        """动画一帧（`style_overview.css:158-163` christmas-fall）：相位 0→1，
+        两层各自 translate（远 ±10/±24、近 ±18/±42）+ opacity 0→1→0（15%/85% 之间满）。
+
+        壳里 12fps（96 帧 ≈ 8s），网页 rAF 60fps —— 省点 CPU（原则 2）。
+        opacity 用 `QGraphicsOpacityEffect`（QLabel 子控件没有 windowOpacity）。"""
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+        self._phase = (self._phase + 1.0 / 96) % 1.0
+        t = self._phase
+        for flake, x, y, layer in self._flakes:
+            if layer == 0:
+                dx, dy = -10 + 20 * t, -24 + 48 * t
+            else:
+                dx, dy = -18 + 36 * t, -42 + 84 * t
+            flake.move(int(x / 100 * self.width() + dx), int(y / 100 * self.height() + dy))
+        #: opacity：0→1（0..0.15）、1（0.15..0.85）、1→0（0.85..1）
+        if t < 0.15:
+            alpha = t / 0.15
+        elif t > 0.85:
+            alpha = (1 - t) / 0.15
+        else:
+            alpha = 1.0
+        for flake, _x, _y, layer in self._flakes:
+            base = 0.31 if layer == 0 else 0.49
+            eff = flake.graphicsEffect()
+            if eff is None:
+                eff = QGraphicsOpacityEffect(flake)
+                flake.setGraphicsEffect(eff)
+            eff.setOpacity(base * alpha)
+
+    def _check_game(self):
+        """每 5 秒问一次游戏在不在跑（`:327` 那个 fetch `/esports/game`）。"""
+        try:
+            import game_detect
+            running = game_detect.game_running()
+        except Exception:  # noqa: BLE001
+            running = True
+        self._set_snowing(not running)
+
+    def _set_snowing(self, on):
+        on = bool(on)
+        if on == self._snowing:
+            return
+        self._snowing = on
+        if on:
+            self._timer.start(83)  # ~12fps
+        else:
+            self._timer.stop()
+            for flake, _x, _y, _layer in self._flakes:
+                flake.hide()
+        if on:
+            for flake, _x, _y, _layer in self._flakes:
+                flake.show()
+
+    def showEvent(self, event):
+        QWidget.showEvent(self, event)
+        self._place()
+        self._check_game()
+        self._check_timer.start(5000)
+
+    def hideEvent(self, event):
+        self._check_timer.stop()
+        self._timer.stop()
+        QWidget.hideEvent(self, event)
+
+    def resizeEvent(self, event):
+        QWidget.resizeEvent(self, event)
+        self._place()
+
+
+class ChristmasGreeting(_Themed, QFrame):
+    """⚠ 第 145 轮：`overview.html:89-92` 那个 `<header class="christmas-greeting">`。
+
+    h1「圣诞快乐」（`clamp(27px, 3vw, 38px)`，`style_overview.css:127`，下面一条 34×2 的
+    渐变线 `:128-129`）+ 右边那张插画（`:130-132` `.christmas-scene`：绝对定位右边、
+    `width: min(53%, 430px)`、`max-height: 148px`、`opacity: .64`、底部 mask 渐隐）。
+    网页是 `.page:has(> .christmas-background)` 那一档相对定位 —— 壳里 greeting 自己
+    就是容器：插画 `QLabel` 叠在右边（`lower()` 垫底、`stackUnder` 不行因为只有一层），
+    字压在上面。窗口期外（`qt_theme.is_christmas()` 假）整块不建。"""
+
+    def __init__(self, parent=None):
+        QFrame.__init__(self, parent)
+        self.setObjectName("evoChristmasGreeting")
+        self.setMinimumHeight(110)  # `style_overview.css:121` min-height: 110px
+        box = QHBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        #: h1「圣诞快乐」
+        self.title = QLabel(qt_theme.CHRISTMAS_GREETING)
+        self.title.setObjectName("evoChristmasTitle")
+        self.title.setAccessibleName(qt_theme.CHRISTMAS_GREETING)
+        #: 插画（右边、垫底）
+        self.scene = QLabel(self)
+        self.scene.setObjectName("evoChristmasScene")
+        self.scene.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.scene.setScaledContents(False)
+        self._load_scene()
+        box.addWidget(self.title, 0, Qt.AlignmentFlag.AlignVCenter)
+        box.addStretch(1)
+
+    def _load_scene(self):
+        from PySide6.QtGui import QPixmap
+
+        path = qt_theme._static_file(qt_theme.CHRISTMAS_SCENE)
+        if path is None:
+            return
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            return
+        #: `:130-131` `width: min(53%, 430px); max-height: 148px; object-fit: contain`
+        scaled = pix.scaled(430, 148, Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+        self.scene.setPixmap(scaled)
+        self.scene.setFixedSize(scaled.size())
+        #: 字压在上面（网页 `.christmas-greeting` 是 relative、`.christmas-scene` 是 absolute z-index:-1）
+        self.title.raise_()
+
+    def resizeEvent(self, event):
+        #: 窗口窄的时候插画跟着缩（网页 `width: min(53%, 430px)`）
+        from PySide6.QtGui import QPixmap
+
+        QFrame.resizeEvent(self, event)
+        if self.scene.pixmap() is None:
+            return
+        path = qt_theme._static_file(qt_theme.CHRISTMAS_SCENE)
+        if path is None:
+            return
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            return
+        wide = min(int(self.width() * 0.53), 430)
+        #: ⚠ `qt_squeeze` 溢出：网页 `.christmas-scene` `max-height: 148px` 但
+        #: `.christmas-greeting` `min-height: 110px` —— 148 高的图压在 110 高的爹身上，
+        #: CSS 不 clip（absolute + 无 overflow）所以网页看不出、壳里尺子算「孩子越出爹」。
+        #: 缩到爹那么高（110），宽按比例跟着
+        tall = min(148, max(self.height(), 110))
+        scaled = pix.scaled(wide, tall, Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+        self.scene.setPixmap(scaled)
+        self.scene.setFixedSize(scaled.size())
+        self.scene.move(self.width() - scaled.width(), 0)
+        self.title.raise_()
+
+
 class OverviewPage(_Themed, QWidget):
     """总览页：范围按钮 + 上面两块（段位卡、走势）+ 统计条 + 下面两块（最近对局、传奇表现）。"""
 
@@ -3197,6 +3444,23 @@ class OverviewPage(_Themed, QWidget):
         root.setContentsMargins(qt_theme.CONTENT_PAD[0], qt_theme.CONTENT_PAD[1],
                                 qt_theme.CONTENT_PAD[1], qt_theme.CONTENT_PAD[2])
         root.setSpacing(qt_theme.GAP)
+
+        #: ⚠ 第 145 轮：`overview.html:76-93` 圣诞装饰（窗口期 12-23..28 才有）——
+        #: 雪（`.christmas-background` 两层 32 片 + `is-snowing` 动画）垫在最底下，
+        #: 贺卡（`<header class="christmas-greeting">`）压在雪上面（网页在 banner 和空卡**前面**）
+        self.christmas = None
+        self.snow = None
+        if qt_theme.is_christmas():
+            #: 雪垫在整页底下（网页 `position: absolute; z-index: -1; inset: 0 -12px`）——
+            #: 壳里挂 body（滚动区里面那个内容 widget）上、`lower()` 垫底，不占 layout 格子。
+            #: body 尺寸跟着内容变，雪跟着铺满（`_snow_resize` 接 body 的 resize）
+            self.snow = SnowBackground(body)
+            self.snow.setGeometry(0, 0, body.width(), body.height())
+            self.snow.lower()
+            body.installEventFilter(self)
+            self.christmas = ChristmasGreeting(self)
+            self.christmas.set_theme(self._theme)
+            root.addWidget(self.christmas)
 
         # 顶部提示条（三条同一个样式、没有"知道了"）和"有 N 局待确认"横幅
         self.program_alert = ScreenAlert()
@@ -3322,6 +3586,8 @@ class OverviewPage(_Themed, QWidget):
         self.maps_card.set_theme(self._theme)
         self.maps_card.maps_answered.connect(self.answer_maps)
         self.maps_card.sched_open.connect(self._open_schedule)
+        #: 第 135 轮：到点挪了下一张 → 再下一趟真的（网页 `due = true` 收尾那一发）
+        self.maps_card.maps_rotated.connect(self._rotate_refetch)
         self.season_card = SeasonCard()
         self.season_card.set_theme(self._theme)
         self.predator_card = PredatorCard()
@@ -3496,6 +3762,9 @@ class OverviewPage(_Themed, QWidget):
         #: 走势卡自己的宽度变了（布局排完之后）→ 按真宽度重排那一排范围按钮
         if obj is getattr(self, "chart_card", None) and event.type() == QEvent.Type.Resize:
             self._relayout_chart_head(self.chart_card.width())
+        #: ⚠ 第 145 轮：body（滚动区里面那个内容 widget）尺寸变了 → 雪跟着铺满
+        if getattr(self, "snow", None) is not None and obj is self.snow.parent() and event.type() == QEvent.Type.Resize:
+            self.snow.setGeometry(0, 0, obj.width(), obj.height())
         return QWidget.eventFilter(self, obj, event)
 
     def resizeEvent(self, event):
@@ -3596,6 +3865,17 @@ class OverviewPage(_Themed, QWidget):
         card_head = QHBoxLayout()
         card_head.setSpacing(8)
         card_head.addWidget(QLabel("RP 走势"), 0)
+        #: ⚠ 第 145 轮：`overview.html:153` `{% if christmas_until %}` 那颗冬青（`.christmas-holly`：
+        #: 右上 `-11px/-5px`、24×14 两片叶 + 两颗果）。壳里挂在抬头右边（网页是 absolute 定位
+        #: 挂在 h2 上，壳里 h2 没有那个定位上下文，紧跟它摆一颗）
+        if qt_theme.is_christmas():
+            holly = QLabel(self)
+            holly.setObjectName("evoChristmasHolly")
+            holly.setPixmap(qt_theme.holly_pixmap(qt_theme.colors(self._theme).get("good", "#3BA55D"), 24))
+            holly.setFixedSize(24, 14)
+            holly.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            card_head.addWidget(holly, 0, Qt.AlignmentFlag.AlignTop)
+            self.christmas_holly = holly
         head_spacer = QLabel("")
         head_spacer.setObjectName("evoCardHead")
         card_head.addWidget(head_spacer, 1)
@@ -3642,6 +3922,17 @@ class OverviewPage(_Themed, QWidget):
         title = QLabel("最近对局")
         title.setObjectName("evoCardHead")
         head.addWidget(title)
+        #: ⚠ 第 145 轮：`overview.html:222` 那颗四角星（`.christmas-spark`：10×10、
+        #: `--warn-text` 色、`margin-left: 8px`、`vertical-align: middle`）
+        if qt_theme.is_christmas():
+            spark = QLabel(self)
+            spark.setObjectName("evoChristmasSpark")
+            spark.setPixmap(qt_theme.spark_pixmap(
+                qt_theme.colors(self._theme).get("warn_text", "#E8B33D"), 10))
+            spark.setFixedSize(10, 10)
+            spark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            head.addWidget(spark, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.christmas_spark = spark
         head.addStretch(1)
         # ⚠ 第 113 轮：「查看全部 →」在**这一张卡的抬头右边**（`overview.html:191-196`
         # 那个 `<a class="muted small">`，链到战绩页并把范围折过去：近 30 局 / 自选日期 /
@@ -3866,9 +4157,21 @@ class OverviewPage(_Themed, QWidget):
 
     def _fetch_maps(self):
         """下载地图轮换，好了换掉整张卡（网页那边是 POST /maps/refresh 回一段 HTML）。"""
-        result = map_rotation.fetch()
-        self.maps_card.set_maps(map_rotation.view(map_rotation.cached()),
-                                None if result["ok"] else result["error"])
+        self._maps_busy = True
+        try:
+            result = map_rotation.fetch()
+            self.maps_card.set_maps(map_rotation.view(map_rotation.cached()),
+                                    None if result["ok"] else result["error"])
+        finally:
+            self._maps_busy = False
+
+    def _rotate_refetch(self):
+        """第 135 轮：格子里的倒计时走到头、挪了下一张上去（`MapSlot.tick` 那条路）——
+        网页 `:476` `due = true`，收尾会再 POST 一次刷新拿真的；壳里同样再下一趟。
+        `_maps_busy` 那道闸是防两格同 tick 各发一发、以及上一趟还没落地又来一发。"""
+        if getattr(self, "_maps_busy", False):
+            return
+        threading.Thread(target=self._fetch_maps, daemon=True, name="evo-maps").start()
 
     def _show_maps(self):
         """当前地图：没问过就只显示一句"要不要联网"；问过就直接用缓存画，过期了后台再下一次。"""

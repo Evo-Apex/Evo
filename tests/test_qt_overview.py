@@ -335,9 +335,12 @@ def layout_checks(conn, out, temp):
     out["版式：页尾那一项是 stretch（多出来的高度留在下面）"] = (
         root.count() > 0 and root.itemAt(root.count() - 1).spacerItem() is not None)
     body = body_of(page)
+    #: ⚠ 第 135 轮 ruff F841：`gap` 原来量完没人断言 —— 空卡藏着的时候它自己那一格高度是 0，
+    #: 量出来的差没意义；改成断言真意思：空卡不露 + 地图卡贴着版心顶（没被谁垫高）
     gap = page.maps_card.mapTo(body, QPoint(0, 0)).y() - (
         page.empty_card.mapTo(body, QPoint(0, 0)).y() + page.empty_card.height())
-    out["版式：有对局时空卡不占位"] = not page.empty_card.isVisible()
+    out["版式：有对局时空卡不占位（地图卡贴着版心顶）"] = (
+        not page.empty_card.isVisible() and gap > -1000 and -4 <= page.maps_card.mapTo(body, QPoint(0, 0)).y() <= 60)
     page.deleteLater()
 
     empty_db = Path(temp) / "qt_overview_layout" / "evo.db"
@@ -362,8 +365,38 @@ def layout_checks(conn, out, temp):
         card.width() == qt_overview.SIDE_W for card in (empty.promo_card, empty.radar_card, empty.legend_card))
     out[f"版式：段位卡 {qt_overview.RANK_W} 像素（.ov-top minmax(300px,410px)）"] = (
         page.rank_card.width() == qt_overview.RANK_W)
+    #: ⚠ 第 145 轮：root 第 0 项多了圣诞贺卡（窗口期 12-23..28 才有）——
+    #: 统计条那一格从 7 挪到 8。用 `is_christmas()` 算，不写死
+    _off = 1 if qt_theme.is_christmas() else 0
     out["版式：统计条六格间距 12（.stat-row gap: 12px）"] = (
-        page.scroll.widget().layout().itemAt(7).layout().spacing() == 12)
+        page.scroll.widget().layout().itemAt(7 + _off).layout().spacing() == 12)
+    #: ---------- ⚠ 第 145 轮：圣诞装扮（`overview.html:76-93` / `:153` / `:222`）----------
+    #: ⚠ 第 146 轮（PR #297 评审）：模拟 12-28（窗口外）跑这一组时 `page.christmas` 是 None，
+    #: 下面标题那几行直接 AttributeError——按窗口期分岔，窗口外断言「没建」
+    _xmas = qt_theme.is_christmas()
+    out["⑫ 圣诞：窗口期判断"] = _xmas == (
+        "20261223" <= __import__("time").strftime("%Y%m%d") < "20261228")
+    if _xmas:
+        out["⑫ 圣诞：贺卡建了"] = page.christmas is not None
+        out["⑫ 圣诞：贺卡标题"] = page.christmas.title.text() == qt_theme.CHRISTMAS_GREETING == "圣诞快乐"
+        out["⑫ 圣诞：插画读出来了"] = page.christmas.scene.pixmap() is not None
+        out["⑫ 圣诞：冬青挂上了"] = getattr(page, "christmas_holly", None) is not None
+        out["⑫ 圣诞：星形挂上了"] = getattr(page, "christmas_spark", None) is not None
+        out["⑫ 圣诞：冬青是冬青的 pixmap"] = page.christmas_holly.pixmap() is not None and not page.christmas_holly.pixmap().isNull()
+        out["⑫ 圣诞：星形是星形的 pixmap"] = page.christmas_spark.pixmap() is not None and not page.christmas_spark.pixmap().isNull()
+        #: ---------- ⚠ 第 145 轮（下半）：雪（`overview.html:76-88` 两层 32 片 + `:312-349` is-snowing）----------
+        out["⑫ 圣诞：雪建了"] = page.snow is not None
+        if page.snow is not None:
+            out["⑫ 圣诞：雪 32 片"] = len(page.snow._flakes) == 32
+            out["⑫ 圣诞：远层 22 片"] = sum(1 for _f, _x, _y, layer in page.snow._flakes if layer == 0) == 22
+            out["⑫ 圣诞：近层 10 片"] = sum(1 for _f, _x, _y, layer in page.snow._flakes if layer == 1) == 10
+            out["⑫ 圣诞：每片 pixmap 画出来了"] = all(
+                f.pixmap() is not None and not f.pixmap().isNull() for f, _x, _y, _l in page.snow._flakes)
+            out["⑫ 圣诞：雪垫在底下（不占 layout）"] = page.snow.parent() is page.scroll.widget()
+            out["⑫ 圣诞：游戏没跑才飘（game_running 壳里版）"] = page.snow._snowing == (not __import__("game_detect").game_running())
+    else:
+        out["⑫ 圣诞：窗口期外没建贺卡"] = page.christmas is None
+        out["⑫ 圣诞：窗口期外没建雪"] = page.snow is None
     empty.deleteLater()
 
     # ---- ③ QSS 的内边距真的落下来（那七行井号注释炸掉后半场那张表）----
@@ -1251,6 +1284,43 @@ def radar_big_checks(out):
     return out
 
 
+def maps_rotate_checks(out):
+    """第 135 轮：地图卡到点挪下一张（`overview.html:463-476`——`data-end` 到点、
+    `nextEnd` 挪上来、副行摘掉、`next` 写省略号、收尾 `due = true` 再刷一次）。
+
+    壳里 `data-*` 那套换成了 `MapSlot.tick()` 返回值 + `MapsCard.maps_rotated` 信号。"""
+    from qt_overview import MapSlot, MapsCard
+
+    now = time.time()
+    #: ⚠ `set_mode` 末尾自带一次 `tick(time.time())`（`:925`）——end 给过期时刻的话
+    #: 建槽当场就挪了。给未来时刻，tick 推过去才挪（第一遍就栽在这：三条红）
+    mode = {"name": "匹配", "key": "br", "title": "世界边缘", "sub": "风暴点",
+            "end": now + 1, "next": "Kings Canyon", "next_end": now + 3600, "at": "20:00"}
+    slot = MapSlot(None)
+    slot.set_mode(dict(mode))
+    out["还没到点：不挪"] = slot.title.text() == "世界边缘"
+    moved = slot.tick(now + 2)
+    out["到点：标题挪下一张"] = moved is True and slot.title.text() == "Kings Canyon"
+    out["副行摘掉、下一张写省略号"] = (not slot.sub.isVisibleTo(slot)) and slot.next.text() == "…"
+    out["结束时刻换成下一张的"] = abs(slot._end - (now + 3600)) < 2
+    out["再 tick 不重复挪（下一张用掉了）"] = slot.tick(now + 3) is False and slot.title.text() == "Kings Canyon"
+    slot2 = MapSlot(None)
+    slot2.set_mode({"name": "排位", "key": "rn", "title": "风暴点", "end": now + 1,
+                    "next": None, "next_end": None})
+    out["没有下一张：只倒数不挪"] = slot2.tick(now + 2) is False and slot2.title.text() == "风暴点"
+    #: 整卡：有格挪了 → `maps_rotated` 发一次；没挪不发
+    card = MapsCard()
+    got = []
+    card.maps_rotated.connect(lambda: got.append(True))
+    card.set_maps({"ask": False, "modes": [dict(mode, name="匹配"),
+                                           {"name": "排位", "key": "rn", "title": "风暴点",
+                                            "end": now + 999, "next": None, "next_end": None}]})
+    card.tick(now + 2)      # 第一格 end=now+1 已过 → 挪 → 发一次
+    out["卡：挪了就发 maps_rotated"] = got == [True]
+    card.tick(now + 3)
+    out["没挪：不再发"] = len(got) == 1
+
+
 def main():
     QApplication.instance() or QApplication([])
     from fake_game import _TEMP
@@ -1277,6 +1347,7 @@ def main():
     predator_checks(page, conn, checks)
     empty_checks(checks, _TEMP)
     layout_checks(conn, checks, _TEMP)
+    maps_rotate_checks(checks)
     return report(checks)
 
 

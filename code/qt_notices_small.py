@@ -1179,6 +1179,11 @@ class ApexConfigDialog(_Themed, QDialog):
         self.go = self.buttons.addButton(APEX_ALLOW, QDialogButtonBox.ButtonRole.AcceptRole)
         self.buttons.accepted.connect(lambda: self.allowed.emit(True))
         self.buttons.rejected.connect(lambda: self.allowed.emit(False))
+        #: ⚠ 第 148 轮（PR #297 评审）：按钮盒是手动 addWidget 的，accept/reject 谁都没连——
+        #: 框自己关不上、`exec()` 的回值也悬着。连上对话框的 accept/reject，
+        #: 调用方拿 `exec() == Accepted` 判定（`qt_apex_settings.apply_to_game` 那条链）
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
         box.addWidget(self.buttons)
         self.set_diff(diff)
 

@@ -115,6 +115,31 @@ OBS_READ_BUSY = "正在读取…"
 RECHECK_LABEL = "重新检测"
 RECHECK_BUSY = "正在检测…"
 
+#: ---------- 第 130 轮：上游 #293 那批加的六句 ----------
+#: `:19` 那个 `#rec-encoder-status` 的 `encoder_pending` 那一支
+#: （`{% elif rec.encoder_pending %}正在检测显卡硬件编码器…{% endif %}`）
+ENCODER_PENDING = "正在检测显卡硬件编码器…"
+#: `:317` 那个 `<option value="" disabled selected>`（`rec.devices_pending` 那一支）
+DEVICE_PENDING = "正在检测播放设备…"
+#: `:362` 同上（`rec.mics_pending`）
+MIC_PENDING = "正在检测麦克风…"
+#: `:450-452` 那个 `#rec-move-existing` 的 `<span>`
+#: ⚠ 整串放一个常量：`（` `，` 都是 `qt_copy` 的分隔符，拆散了对不上
+MOVE_VIDEOS_LABEL = "同时搬迁现有旧录像（推荐，自动保留隐藏的 .json、.jpg 与 .favorite 旁车）"
+#: `:458` `copying` / `verifying` 那一支（`:460` `failed` 那一支跟着）
+MOVE_VIDEOS_RUN = "正在迁移旧录像到 {target}（{percent}%）…"
+MOVE_VIDEOS_FAILED = "迁移未完成：{error}"
+#: `:319` `:364` 那颗 `#rec-devices-refresh` / `#rec-mics-refresh`（`data-refresh-devices`）
+DEVICES_REFRESH = "刷新设备"
+#: `:465` 那个 `#rec-move-start-btn`（`btn btn-primary`）
+MOVE_START = "开始迁移"
+#: 第 141 轮：预检那几句（`_settings_recording.html:955-990` runCheck / `:1006-1010`）
+MOVE_CHECK_SUMMARY = ("将把 {videos} 个录像（共 {files} 个文件，含隐藏旁车，约 {total}）"
+                      "安全迁移到 {target}{free}。全部复制校验通过后再切换保存位置并清理旧文件。")
+MOVE_CHECK_FAIL = "不能迁移到这里：{why}"
+MOVE_CHECK_ERROR = "预检失败：Evo 没有回答"
+MOVE_STARTED = "正在启动后台迁移…"
+
 #: `:83` 试录那一行
 TEST_DESC = "按已保存的设置试录，手动停止；试录视频仅临时预览，不会加入录像库，退出自动清理。"
 #: `:83` 后半那句只有 Evo 策略时有（`{% if rec.strategy == 'evo' %}`）
@@ -197,7 +222,20 @@ LIMIT_WARN_OVER = "已达到上限"
 LIMIT_WARN_DONE = "。新录的未收藏录像也可能被自动清理。可调高上限，或"
 LIMIT_WARN_LINK = "去录像页取消收藏。"
 
-#: `:422` 「更改保存位置…」那个折叠里那句
+#: `:429` 「更改保存位置…」那个折叠里那句（`<p class="setting-desc">`）。
+#: ⚠ 第 144 轮：以前壳里只有短的那半截（`:422` 时代那句「已经录好的不会搬过去，
+#: 还留在原来的地方。」挂在浏览… 的 tooltip 上）—— `qt_copy` 严口径抓出 `:429` 整句
+#: 「默认仅更改新录像的保存位置，已经录好的不会搬过去，还留在原来的地方。」缺一截。
+#: 网页那边这句是**常显**的（`<details>` 展开就在 summary 下面），壳里挂浏览… 的
+#: tooltip + 保存位置那一行的说明下面（`set_error` 那一格，跟硬盘上限那个黄条同路）
+FOLDER_DESC = "默认仅更改新录像的保存位置，已经录好的不会搬过去，还留在原来的地方。"
+#: `:430` 那个 `#rec-sidecar-warning` 黄条（`banner-warn`）。
+#: ⚠ 第 144 轮：`qt_copy` 抓出来壳里整条没有。网页那边**常显**（`<details>` 里面），
+#: `<code>` 那几个是行内代码 —— 壳里纯文本，代码片段直接写进去
+SIDECAR_WARNING = ("若手动搬运旧录像，请直接搬运整个 YYYY-MM（按月份）和 highlights 文件夹"
+                   "（内含隐藏的 .json 与 .favorite 文件），切勿仅复制 .mp4，"
+                   "否则事件时间轴、高光关联与收藏标记会丢失。")
+#: `:422` 「更改保存位置…」那个折叠里那句（浏览… 的 tooltip；`:429` 整句见 `FOLDER_DESC`）
 FOLDER_HINT = "已经录好的不会搬过去，还留在原来的地方。"
 #: `:428` 文件夹那个框的标签
 FOLDER_LABEL = "存到哪个文件夹"
@@ -268,9 +306,22 @@ def blocked_note(view):
 
 
 def encoder_text(view):
-    """「这台电脑用 NVIDIA 显卡编码」（模板 19 行）。"""
-    encoder = (view or {}).get("encoder")
-    return f"这台电脑用 {encoder}编码" if encoder else ""
+    """「这台电脑用 NVIDIA 显卡编码」（模板 `:19`）。
+
+    ⚠ 第 130 轮：`:19` 那个 `{% if %}…{% elif rec.encoder_pending %}正在检测显卡硬件编码器…{% endif %}`
+    —— 还没测出来那一支壳里回的是空串（那一行整个不显），上游加了这句"""
+    got = view or {}
+    if got.get("encoder"):
+        return f"这台电脑用 {got['encoder']}编码"
+    if got.get("encoder_pending"):
+        return ENCODER_PENDING
+    return ""
+
+
+def encoder_pending(view):
+    """`:19` 那个 `aria-busy="true"`（还没测出来的那一档）。"""
+    got = view or {}
+    return bool(got.get("encoder_pending") and not got.get("encoder"))
 
 
 def recheck(view):
@@ -415,13 +466,50 @@ def codec_why(view, value):
 
 
 def device_options(view):
-    return [(one.get("value"), one.get("name"), bool(one.get("selected")))
-            for one in (view or {}).get("devices") or []]
+    """`:317` 那个 `<select>` 的选项。
+
+    ⚠ 第 130 轮：`rec.devices` 空的时候模板画一颗 `<option value="" disabled selected>
+    正在检测播放设备…</option>` —— 壳里原来回空列表，那一行一个选项都没有。"""
+    got = (view or {}).get("devices") or []
+    if not got:
+        return [("", DEVICE_PENDING, True)] if device_pending(view) else []
+    return [(one.get("value"), one.get("name"), bool(one.get("selected"))) for one in got]
 
 
 def mic_options(view):
-    return [(one.get("value"), one.get("name"), bool(one.get("selected")))
-            for one in (view or {}).get("mics") or []]
+    """`:362` 同上（`正在检测麦克风…`）。"""
+    got = (view or {}).get("mics") or []
+    if not got:
+        return [("", MIC_PENDING, True)] if mic_pending(view) else []
+    return [(one.get("value"), one.get("name"), bool(one.get("selected"))) for one in got]
+
+
+def device_pending(view):
+    """`:316` 那个 `aria-busy="true"`。"""
+    return bool((view or {}).get("devices_pending") and not (view or {}).get("devices"))
+
+
+def mic_pending(view):
+    """`:361` 同上。"""
+    return bool((view or {}).get("mics_pending") and not (view or {}).get("mics"))
+
+
+def move_videos_text(view):
+    """`:454-462` 那个 `#rec-move-panel` 那一句（三个 phase 各一支）。
+
+    `phase` 是 `copying` / `verifying` / `failed` 的时候才显（`:455` 那个 `hidden`）。"""
+    move = (view or {}).get("move") or {}
+    phase = str(move.get("phase") or "idle")
+    if phase in ("copying", "verifying"):
+        return MOVE_VIDEOS_RUN.format(target=move.get("target") or "", percent=move.get("percent") or 0)
+    if phase == "failed":
+        return MOVE_VIDEOS_FAILED.format(error=move.get("error") or "")
+    return ""
+
+
+def move_videos_shown(view):
+    """`:455` 那个 `hidden`（`copying` / `verifying` / `failed` 三档才显）。"""
+    return str(((view or {}).get("move") or {}).get("phase") or "idle") in ("copying", "verifying", "failed")
 
 
 def selected_device(view):
@@ -650,6 +738,10 @@ def row_plan(view):
     #: 那是存完以后那行回话）。`:390` 那个黄条另走 `limit_warn()`、挂在行下面
     plan.append(("limit", "硬盘上限", limit_desc(view), "limit"))
     plan.append(("folder", "保存位置", folder_text(view), "folder"))
+    #: ⚠ 第 130 轮：`:450-452` 那个 `#rec-move-existing` 复选框（`setting-desc` 那一档、
+    #: 挂在保存按钮下面）+ `:454-462` 那个 `#rec-move-panel` 的进度那一句
+    plan.append(("move_videos", MOVE_VIDEOS_LABEL,
+                 move_videos_text(view) or None, "move"))
     return plan
 
 
@@ -890,6 +982,11 @@ def save_row(section, key, value):
         return "保存了"
     if key == "folder":
         return _folder_write(section, value)
+    #: 第 141 轮：旧录像一键迁移的两支（网页 `/settings/recording/move/check` 和 `/start`）
+    if key == "move_check":
+        return _move_check(bool(value))
+    if key == "move_start":
+        return _move_start()
     if key in ("mic_test", "test"):
         return _test_write(section, key)
     if key in ("test_stop", "test_delete", "test_open", "test_replay", "mic_replay"):
@@ -991,9 +1088,79 @@ def _folder_chosen(dlg, chosen):
     problem = __import__("panel_recordings").folder_problem(raw)
     if problem:
         return problem
-    __import__("app_settings").set_value("recording_dir", None if raw.lower() == str(
-        __import__("panel_recordings").DATA_DIR.joinpath("recordings")).lower() else raw)
+    default = str(__import__("panel_recordings").DATA_DIR.joinpath("recordings")).lower()
+    same = raw.lower() == default
+    #: ⚠ 第 141 轮：网页那边复选框拦在**表单提交前**——预检时 `recording_dir` 还是旧的、
+    #: input 里是新的，`check(target=新, current=旧)` 两个都在手上。壳里浏览…选完当场就
+    #: 把 `recording_dir` 切了，旧路径没处找 → 切之前记进 `recording_move_from`，
+    #: 「同时搬迁」那一支拿它当来源；回到默认位置就清掉
+    old = str(__import__("panel_recordings").folder())
+    __import__("app_settings").set_value("recording_dir", None if same else raw)
+    __import__("app_settings").set_value("recording_move_from", None if same or str(old).lower() == default
+                                         else old)
     return "保存了"
+
+
+def _move_source():
+    """(目标, 来源)：目标 = 当前保存位置，来源 = 换位置时记下的旧文件夹。"""
+    import app_settings
+
+    import panel_recordings as PR
+    return str(PR.folder()), str(app_settings.load().get("recording_move_from") or "")
+
+
+def _move_busy():
+    """`panel_recordings.py:2956` 那个忙碌闸（试录/对局/已有迁移），壳里照用。"""
+    import panel_recordings as PR
+
+    got = getattr(PR, "_recording_busy_reason", None)
+    if got is None:
+        return None
+    try:
+        return got()
+    except Exception:  # noqa: BLE001  没 ffmpeg 的机器上 recording_test 那条链可能没建
+        return None
+
+
+def _move_check(on):
+    """预检（`_settings_recording.html:955-990` `runCheck`）：回一句给人看的话。
+
+    没勾/取消时回空串（网页那边是把面板藏回去，壳里 `RecPanel._changed` 收）。"""
+    import panel_recordings as PR
+    import recording_move
+
+    target, source = _move_source()
+    if not on:
+        return ""
+    blocked = _move_busy()
+    try:
+        #: 没来源（没换过位置）就递空串——`check` 那句「请先选一个文件夹」正是给这种情况的
+        info = recording_move.check(target if source and not blocked else "", current=source,
+                                    exe_dir=PR.EXE_DIR)
+    except Exception:  # noqa: BLE001  `:986` 那个 catch：预检失败：Evo 没有回答
+        return MOVE_CHECK_ERROR
+    why = blocked or info.get("problem")
+    if why:
+        return MOVE_CHECK_FAIL.format(why=why)
+    free = info.get("free_bytes")
+    return MOVE_CHECK_SUMMARY.format(
+        videos=info.get("video_count") or 0, files=info.get("file_count") or 0,
+        total=PR.size_text(info.get("total_bytes") or 0), target=info.get("target") or "",
+        free=("（目标盘剩余 " + PR.size_text(free) + "）") if free is not None else "")
+
+
+def _move_start():
+    """启动后台迁移（`/settings/recording/move/start`）：`MoveError` 就是那两句拒绝。"""
+    import panel_recordings as PR
+    import recording_move
+
+    target, source = _move_source()
+    try:
+        recording_move.start(target, current=source, exe_dir=PR.EXE_DIR,
+                             default_dir=PR.DATA_DIR / "recordings")
+    except Exception as exc:  # noqa: BLE001  MoveError 也在这（`正在迁移录像，请稍等`）
+        return f"没开始：{exc}"
+    return MOVE_STARTED
 
 
 def _test_write(section, key):
@@ -1104,7 +1271,12 @@ __all__ = ["STRATEGY_NAMES", "START_NAMES", "SOURCE_NAMES", "MODE_NAMES", "SIZE_
            "size_text", "limit_text", "limit_clamp", "used_text", "protected_text", "keep_label",
            "keep_kill_row", "mic_volume_value", "folder_text", "folder_failed", "folder_options_text",
            "row_plan", "STRATEGY_EVO_DESC", "STRATEGY_OBS_DESC", "OBS_READ_LABEL", "RECHECK_LABEL",
-           "RECHECK_BUSY", "TEST_DESC", "TEST_DESC_APEX", "TEST_START", "TEST_START_AGAIN",
+           "RECHECK_BUSY", "ENCODER_PENDING", "DEVICE_PENDING", "MIC_PENDING",
+           "MOVE_VIDEOS_LABEL", "MOVE_VIDEOS_RUN", "MOVE_VIDEOS_FAILED",
+           "DEVICES_REFRESH", "MOVE_START",
+           "MOVE_CHECK_SUMMARY", "MOVE_CHECK_FAIL", "MOVE_CHECK_ERROR", "MOVE_STARTED",
+           "encoder_pending", "device_pending", "mic_pending", "move_videos_text", "move_videos_shown",
+           "TEST_DESC", "TEST_DESC_APEX", "TEST_START", "TEST_START_AGAIN",
            "TEST_STOP", "TEST_CANCEL", "TEST_CANCEL_ON", "TEST_BUSY",
            "TEST_OPEN", "TEST_DELETE", "TEST_REPLAY", "TEST_STATUS_STARTING", "TEST_STATUS_RECORDING",
            "TEST_STATUS_RECORDING_TAIL", "TEST_STATUS_SAVING", "TEST_STATUS_ERROR",
@@ -1114,7 +1286,7 @@ __all__ = ["STRATEGY_NAMES", "START_NAMES", "SOURCE_NAMES", "MODE_NAMES", "SIZE_
            "HL_AFTER_LABEL", "HL_MORE_RESET", "KEEP_DESC", "KEEP_GROUP_LABEL", "KEEP_HINT",
            "KEEP_MIN_KILLS_LABEL", "SPECS_HINT", "KBPS_LABEL", "CODEC_AV1_NOTE", "CODEC_HEVC_NOTE",
            "MIC_REPLAY", "LIMIT_DESC_TAIL", "LIMIT_WARN_HEAD", "LIMIT_WARN_OVER", "LIMIT_WARN_DONE",
-           "LIMIT_WARN_LINK", "FOLDER_HINT", "FOLDER_LABEL", "FOLDER_RESET"]
+           "LIMIT_WARN_LINK", "FOLDER_HINT", "FOLDER_DESC", "SIDECAR_WARNING", "FOLDER_LABEL", "FOLDER_RESET"]
 
 # ---------- Qt 那一半 ----------
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -1199,6 +1371,26 @@ class RecSection(SettingsSection):
             line = self._line(row, view, current, index)
             self.grid.addWidget(line, index, 0)
             self.rows[row[0]] = line
+        #: ⚠ 第 130 轮：`:319` `:364` 那两颗 `data-refresh-devices` 和 `:465` 那颗
+        #: `#rec-move-start-btn` —— 网页那边是**行内**的按钮（`select` 旁边 / 进度下面），
+        #: 壳里 `SettingRow` 那一套只画 `label` + `desc` + 一个控件，塞不进行里 → 挂在 plan
+        #: 最后一行下面（`:450-452` 那颗复选框正下面，跟网页的位置一样）。
+        #: ⚠ 不进 `row_plan()`：进了就得改四处写死行数的那几条检查，而且它们不是「一行」
+        #: ⚠ 不进 `self.rows`：那个字典是「plan 里那一行」的，这两颗是行外的按钮 ——
+        #: 塞进去 `widget_checks` 那几条查行数的检查全 +2
+        if "devices_refresh" not in self.rows:
+            self.devices_refresh = QPushButton(DEVICES_REFRESH)
+            self.devices_refresh.setObjectName("evoGhost")
+            self.grid.addWidget(self.devices_refresh, len(row_plan(view)), 0)
+        if "move_start" not in self.rows:
+            self.move_start = QPushButton(MOVE_START)
+            self.move_start.setObjectName("evoRecMoveStart")
+            #: `:455` 那个 `hidden`：`phase` 是 `copying` / `verifying` / `failed` 的时候才显
+            self.move_start.setVisible(move_videos_shown(view))
+            #: 第 141 轮：`:456` 那颗 `#rec-move-start-btn`——以前建出来**没接线**
+            #: （网页那边 startBtn 是 runCheck 通过后才露、按下去 POST /move/start）
+            self.move_start.clicked.connect(lambda: self.changed.emit("move_start", None))
+            self.grid.addWidget(self.move_start, len(row_plan(view)) + 1, 0)
         return self
 
     def _line(self, row, view, current, index):
@@ -1265,6 +1457,24 @@ class RecSection(SettingsSection):
             line.set_error(limit_warn(view))
         elif kind == "folder":
             self._put(line, self._folder_block(view, line))
+            #: ⚠ 第 144 轮：`:429` 那句常显说明 + `:430` 那个 `#rec-sidecar-warning` 黄条。
+            #: 网页那边两句都在 `<details>` 里面（`:427` summary「更改保存位置…」下面），
+            #: 壳里没有 `<details>` 那一层 —— 说明那一句挂 `set_error()`（行名下面第三格，
+            #: 跟硬盘上限 `:390` 那个黄条同路）；黄条跟着**说明下面**那一格（`_folder_block`
+            #: 里面写）。两句常显，不看 phase —— 网页那边也是常显（`:426` 那个 `folder_open`
+            #: 只决定 `<details>` 开不开，`:429`/`:430` 两个 `<p>` 永远在里面）
+            line.set_error(FOLDER_DESC)
+        elif kind == "move":
+            #: 第 141 轮：`:450-452` `#rec-move-existing` 那颗复选框——行名就是
+            #: `MOVE_VIDEOS_LABEL` 那句话，右边只放一颗勾；勾上 = 网页那边勾了再按提交
+            #: 的拦截（直接发 `move_check` 预检）。预检那句写进说明那一格
+            box = QCheckBox()
+            box.setObjectName("evoRecCheck")
+            box.setAccessibleName(MOVE_VIDEOS_LABEL)
+            box.toggled.connect(lambda on, key=key: self.changed.emit(key, bool(on)))
+            self._put(line, box)
+            line.widget = box
+            self._move_box = box
         if key in ("test", "mic_volume"):
             self._extra_buttons(view, line, key)
         line.toggled.connect(lambda one, on, name=key: self.changed.emit(name, on))
@@ -1659,8 +1869,14 @@ class RecSection(SettingsSection):
         ⚠ 第 115 轮：浏览… 点开的那个框底下模板 `:422` 还有一句「已经录好的不会搬过去，
         还留在原来的地方。」、`:428` 那个框的标签是「存到哪个文件夹」。壳里走的是
         `QFileDialog`：标签用 `setLabelText()` 给，那句话挂在浏览… 的 tooltip 上。"""
+        #: ⚠ 第 144 轮：box 改成两行（第一排按钮 + 第二排 `:430` 黄条），
+        #: 原来 `QHBoxLayout(box)` 直接挂 box 上 —— 黄条没地方放
         box = QWidget()
-        grid = QHBoxLayout(box)
+        _outer = QVBoxLayout(box)
+        _outer.setContentsMargins(0, 0, 0, 0)
+        _outer.setSpacing(4)
+        grid_holder = QWidget()
+        grid = QHBoxLayout(grid_holder)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(6)
         open_btn = QPushButton("打开文件夹")
@@ -1680,7 +1896,15 @@ class RecSection(SettingsSection):
             reset.setCursor(Qt.CursorShape.PointingHandCursor)
             reset.clicked.connect(lambda: self.changed.emit("folder", "reset"))
             grid.addWidget(reset)
-        # 路径同时给行名下面那一行（网页 `.setting-path`）：`_line()` 已经写了，这里兜一道
+        #: ⚠ 第 144 轮：`:430` 那个 `#rec-sidecar-warning` 黄条。网页常显（`<details>` 里面），
+        #: 壳里摆在按钮那一排下面（box 改 QVBoxLayout：第一排按钮、第二排黄条）
+        warn = QLabel(SIDECAR_WARNING)
+        warn.setObjectName("evoRecSidecar")  #: 黄底黄边那一档走 `qt_theme` 的 QSS
+        warn.setWordWrap(True)
+        warn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        _outer.addWidget(grid_holder)
+        _outer.addWidget(warn)
+        #: 路径同时给行名下面那一行（网页 `.setting-path`）：`_line()` 已经写了，这里兜一道
         note = getattr(line, "desc", None)
         if note is not None and folder_text(view):
             note.setText(folder_text(view))
@@ -1727,6 +1951,11 @@ class RecPanel(QScrollArea):
         self._test_t = QTimer(self)
         self._test_t.setInterval(250)
         self._test_t.timeout.connect(self._test_poll)
+        #: 第 141 轮：网页 `:1004` 那个 `pollTimer`——copying/verifying 期间 400 ms 读一次
+        #: 迁移进度，done/failed 就停。跟试录那个错开节奏
+        self._move_t = QTimer(self)
+        self._move_t.setInterval(400)
+        self._move_t.timeout.connect(self._move_poll)
         self.note = QLabel("")
         self.note.setObjectName("evoLoNote")
         self.note.setWordWrap(True)
@@ -1810,12 +2039,53 @@ class RecPanel(QScrollArea):
         #: form 提交、整页重载，壳里存完**不重建**这一栏（上面那条递归的教训），所以手动摆
         if key == "hl_reset":
             self.section._hl_reset_spins()
+        #: 第 141 轮：迁移那两支——预检那句写进「同时搬迁」那一行的说明（网页是写进
+        #: `#rec-move-summary`），勾上/开跑就把 400 ms 的进度轮询转起来
+        if key == "move_check":
+            line = self.section.rows.get("move_videos")
+            if line is not None and getattr(line, "desc", None) is not None:
+                line.desc.setText(str(got or ""))
+                line.desc.setVisible(bool(got))
+            if value and self._move_t is not None:
+                self._move_t.start()
+        elif key == "move_start":
+            import recording_move
+
+            if str(recording_move.state().get("phase") or "") in ("copying", "verifying"):
+                self._move_t.start()
         # ⚠ 试录那一支回的是 `RecordingTest` 那个对象（`qt_settings._press_test` 给调用方的），
         # 不是给人看的字 —— 直接塞 QLabel 当场 `TypeError: setText called with wrong argument types`
         text = "" if got is None else (got if isinstance(got, str) else str(got))
         self.note.setText(text)
         self.note.setVisible(bool(text))
         return value
+
+    def _move_poll(self):
+        """400 ms 一次读迁移进度（`_settings_recording.html:994-1032` `pollProgress`）。
+
+        网页那边进度写 `#rec-move-summary` + 那根 meter；壳里 meter 没有（一行字带
+        百分比，`MOVE_VIDEOS_RUN` 本来就含），进度那句写进那一行的说明。
+        `done` 了就整栏刷一遍（网页是 1.2 秒后 `location.reload()`）+ 清掉
+        `recording_move_from`——来源记的那笔账用完就销。"""
+        import app_settings
+
+        import recording_move
+
+        st = recording_move.state()
+        phase = str(st.get("phase") or "idle")
+        line = self.section.rows.get("move_videos")
+        if line is not None and getattr(line, "desc", None) is not None:
+            text = move_videos_text({"move": st})
+            line.desc.setText(text)
+            line.desc.setVisible(bool(text))
+        self.section.move_start.setVisible(move_videos_shown({"move": st}))
+        if phase in ("copying", "verifying"):
+            return phase
+        self._move_t.stop()
+        if phase == "done":
+            app_settings.set_value("recording_move_from", None)
+            self.set_view(collect())
+        return phase
 
     def set_view(self, view):
         self._view = view or {}

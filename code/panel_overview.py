@@ -13,9 +13,9 @@ import seasons
 import storage
 from panel_charts import latest_rank, legend_bars, rank_card, rank_score, rp_chart, rp_sum, stat_cards
 from panel_common import Routes, account_view, db, time_text
-from panel_ranges import (MODES, MODE_TITLES, RANGES, choose_mode, choose_range, custom_dates, day_start, mode_rows,
-                          picked_dates_redirect, range_ended, range_pick, range_scope, range_season, range_titles,
-                          ranges_shown, today_matches)
+from panel_ranges import (MODES, MODE_TITLES, RANGES, choose_mode, choose_range, custom_dates, day_start,
+                          mode_rows, picked_dates_redirect, range_ended, range_pick, range_scope, range_season,
+                          range_titles, ranges_shown, today_matches)
 from panel_rows import view
 from post_match import in_stats
 
@@ -66,7 +66,7 @@ def today_summary(rows, account):
 # ---------- 页面 ----------
 
 
-def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None):
+def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None, mode_key=None):
     """总览页要的一切**纯数据**（2026-12-18 从 overview() 里抽出来，PySide6 壳的总览页和网页共用一份）。
 
     `rows` 是全部对局（"今日"三格要在这里面筛）、`lobby` 是每次回大厅读到的段位（总分以它为准）、
@@ -74,6 +74,11 @@ def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None
     用 `qt_model.account_shape()` 拼同形状的一个字典）。
 
     `chart_extra` 是走势图上多画的那条线（猎杀线）；`review_count` 要连库，由调的人给。
+    `mode_key` 是模式筛选（`choose_mode` 那一份，None = 全部）——⚠ 第 141 轮补回来的：
+    2026-12-18 上游抽 `summary()` 的时候把老路由 `69a17832` 那句
+    `mode_in_range = mode_rows(in_range, mode_key)` 丢在了外面，`stats` / `legends`
+    两格从此永远算全部模式（`tests/test_stats_page.py` 的 `overview_mode_ok` 抓的正是它）。
+    只有这两格看模式，段位卡 / 走势 / 最近对局 / 六维图 / 今日三格和老版一样看全量。
     没给的部分是 live 的（猎杀线卡片、地图轮换、副屏提示、程序文件夹、分享、关注我），留在路由里。
     """
     #: ⚠ 第 118 轮：`from panel_stats import radar_card` 原来在文件头（`:19`）——
@@ -83,6 +88,7 @@ def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None
     from panel_stats import radar_card
 
     in_range, rank_rows, rank_lobby = range_scope(rows, lobby, range_key)
+    mode_in_range = mode_rows(in_range, mode_key)  # None = 全部，原样回去
     today = today_summary(today_matches(rows), account)
     custom = custom_dates(range_key) is not None
     dated = custom or range_key == "today"  # 走势图两头写时间，不写"N 局前"
@@ -101,9 +107,9 @@ def summary(rows, lobby, range_key, account, *, review_count=0, chart_extra=None
         "chart": chart,
         "range_rp": rp_sum(in_range),
         "today": today,
-        "stats": stat_cards(in_range),
+        "stats": stat_cards(mode_in_range),
         "recent": [view(r) for r in reversed(in_range[-5:])],
-        "legends": legend_bars(in_range),
+        "legends": legend_bars(mode_in_range),
         # 六维图："全部账号"时不画。面板里是 account_view() 现算的，壳里没有应用上下文，
         # 这一份已经拿在手里了，直接传进去（panel_stats.radar_card 的 all_accounts）
         "radar": radar_card(rank_rows, in_range, rank_lobby, all_accounts=bool(account.get("all"))),
@@ -143,6 +149,7 @@ def overview():
     predator = predator_line.card(*predator_inputs(rows, lobby))  # 猎杀线：钻石以上的账号默认出现（先问一句再联网）
     data = summary(rows, lobby, range_key, account,
                    review_count=storage.count_review(db(), names, account_id=acct_id),
+                   mode_key=mode_key,
                    # 上赛季（自选日期整段都过去了）的走势图不画现在的猎杀线
                    chart_extra=(None if range_key == "last" or range_ended(range_key)
                                 else predator_line.chart_line(predator)))
@@ -163,6 +170,13 @@ def overview():
         "overview.html",
         # 赛季：段位卡片、走势图、最近对局也只看这个赛季（上赛季的段位卡片 = 上赛季结束时的段位）
         **data,
+        #: 模式那三个是常量，`summary()` 不给（壳那边自己拿 `panel_ranges.MODES`）。
+        #: ⚠ 上游 #293 那批给模板加了模式那一排（`overview.html:196-198` 全部 / 排位 / 匹配 / 外卡 / 其他），
+        #: 而 `summary()` 是 2026-12-18 抽纯数据时定的、里面没有它们 → 合并以后这里少三个键，
+        #: `tests/test_legend_icons.py` 渲染 `/` 直接 `'modes' is undefined`（第 130 轮实测）
+        mode_key=mode_key,
+        modes=MODES,
+        mode_titles=MODE_TITLES,
         range_pick=range_pick(range_key, rows),  # 范围按钮旁边的"自选日期"
         share=share,
         follow=FOLLOW_LINKS,

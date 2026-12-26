@@ -424,6 +424,17 @@ def sidebar():
     bar.set_collapsed(False)
     out["展开回来"] = (bar.width(), bar._buttons["packs.page"].text()) == (qt_app.qt_theme.SIDE_W, "开箱　测试")
     out["side 挂上了"] = isinstance(getattr(bar, "side", None), Q.SideBlocks)
+    #: ⚠ 第 145 轮：`_side.html:66-68` 头像上那顶帽子（窗口期才有）
+    import qt_theme as _th
+
+    _blocks = getattr(bar, "side", None)
+    out["圣诞：帽子跟着窗口期"] = (_blocks.hat is not None) == _th.is_christmas()
+    if _blocks.hat is not None:
+        out["圣诞：帽子 pixmap 画出来了"] = (
+            _blocks.hat.pixmap() is not None and not _blocks.hat.pixmap().isNull())
+        from PySide6.QtCore import QPoint  # noqa: PLC0415
+
+        out["圣诞：帽子盖在头像左上角（5,-6）"] = _blocks.hat.pos() == QPoint(5, -6)
     out["自动收起 0"] = bar.set_auto_seconds(0) == 0
     out["set_usage 转发"] = bar.set_usage(USAGE) is bar
     out["set_avatar 转发"] = bar.set_avatar(ME) is bar and bar.side.nickname.text() == "沐星"

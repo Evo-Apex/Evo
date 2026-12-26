@@ -29,23 +29,38 @@ import threading
 log = logging.getLogger("evo")
 
 #: 现在的窗口那几样（都在窗口那个线程里建，读的时候加锁）
-_state = {"app": None, "window": None, "thread": None, "conn": None, "on_closed": None}
+_state = {"app": None, "window": None, "thread": None, "conn": None, "on_closed": None, "error": None}
 _lock = threading.RLock()
 
 
 def open_db():
-    """窗口自己那条数据库连接：sqlite 的连接不能跨线程用，谁跑窗口谁开一条。"""
-    import storage
+    """窗口自己那条数据库连接：sqlite 的连接不能跨线程用，谁跑窗口谁开一条。
 
-    return storage.connect()
+    ⚠ 第 146 轮（PR #297 评审 #1）：原来无参 `storage.connect()` 永远开**主库**——登录
+    账户 B 之后隔离库是 `evo_B.db`，窗口却还握着主库那条连接：清空按钮的备份文件名按 B 算
+    （`db_path()` 会解析隔离库）、内容和删除却落在 A 上（连接是 A 的）。现在按
+    `account_store.active_db()` 解析当前账户实际的库；登录/退出换库时窗口走
+    `EvoWindow.reconnect_db()` 重建连接和页缓存。"""
+    import storage
+    from account_store import active_db
+
+    return storage.connect(active_db(storage.DB_PATH))
 
 
 def db_file():
     """数据文件夹里那个库文件的绝对路径（`--db` 没给就是 `storage.DB_PATH`）。
-    `cloud_sync` 那几个函数按路径找设置，`sqlite3.Connection` 身上没有这个名字。"""
+    `cloud_sync` 那几个函数按路径找设置，`sqlite3.Connection` 身上没有这个名字。
+    ⚠ 第 146 轮：同 `open_db()` 按当前账户解析——登录隔离库之后这里也得跟着变。"""
     import storage
+    from account_store import active_db
 
-    return str(getattr(storage, "DB_PATH", "")) or None
+    return str(active_db(storage.DB_PATH)) or None
+
+
+def remember_conn(conn):
+    """`EvoWindow.reconnect_db()` 换完连接，把托盘那侧拿着的那份（`_state["conn"]`）也换掉。"""
+    with _lock:
+        _state["conn"] = conn
 
 
 def build_window(url=None, conn=None, on_closed=None, theme=None, db_path=None):
@@ -84,11 +99,44 @@ def run_window(url=None, conn=None, on_closed=None, focus=True):
     """
     from PySide6.QtWidgets import QApplication
 
-    app, window = build_window(url, conn, on_closed)
+    import qt_priority
+
+    #: 上游 b3080aa8 那个 `_PriorityWatcher`（以前住在 app_window.py）的同进程移植：
+    #: exec() 前先同步一轮（窗口和识别循环从一开始就在对的优先级上），show() 之后
+    #: 起看门狗，事件循环退出后停掉。窗口开关一轮，看门狗跟着开关一轮。
+    watcher = qt_priority.PriorityWatcher()
+    watcher.sync_once()
+    try:
+        app, window = build_window(url, conn, on_closed)
+    except Exception:  # noqa: BLE001
+        #: ⚠ 第 148 轮（PR #297 评审）：建窗抛了（比如 qt_app 那份 ImportError）线程
+        #: 不能默默死掉——有地址就退回浏览器开面板；异常记进 `_state["error"]`，
+        #: 宿主用 `window_error()` 取。
+        import traceback
+        import webbrowser
+
+        with _lock:
+            _state["error"] = traceback.format_exc()
+        if url:
+            try:
+                webbrowser.open(url)
+            except Exception:  # noqa: BLE001
+                pass
+            with _lock:
+                _state.update(window=None, app=None, conn=None, thread=None, on_closed=None)
+            return None
+        raise
+    #: 启动中进来的请求合并过（`open_window` 记的最新 on_closed 优先）
+    with _lock:
+        latest = _state.get("on_closed")
+    if latest is not None:
+        window.on_closed = latest
     window.show()
+    watcher.start()
     try:
         return app.exec()
     finally:
+        watcher.stop()
         import shiboken6
 
         with _lock:
@@ -111,12 +159,26 @@ def open_window(url=None, conn=None, on_closed=None):
         if window is not None and window.isVisible():
             window.focus_requested.emit()
             return window
+        thread = _state.get("thread")
+        if thread is not None and thread.is_alive():
+            #: ⚠ 第 148 轮（PR #297 评审）：启动中的请求合并——窗口线程还没把窗建出来
+            #: （第一次 show 之前），再调一次不该起第二条线程（原来会起两条）。
+            #: 最新的 on_closed 记下来，run_window 建好窗时取用。
+            _state["on_closed"] = on_closed
+            return None
+        _state["error"] = None
         thread = threading.Thread(target=run_window, kwargs={"url": url, "conn": conn, "on_closed": on_closed},
                                   name="evo-window", daemon=True)
         _state["thread"] = thread
         _state["on_closed"] = on_closed
         thread.start()
     return None
+
+
+def window_error():
+    """上一次开窗线程的异常文字（建窗失败那一笔；`open_window` 成功起线程时清掉）。"""
+    with _lock:
+        return _state.get("error")
 
 
 def is_open():

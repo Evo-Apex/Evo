@@ -640,12 +640,41 @@ __all__ = ["STORAGE_KEY", "ARGS_MAX_DEFAULT", "EFFECT_MAX_DEFAULT", "EFFECT_MIN_
            "live_delete_tip", "live_share", "live_presets_of"]
 
 # ---------- Qt 那一半 ----------
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (QPushButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame,
                                QHBoxLayout, QLabel, QLineEdit,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from qt_feedback import _Themed
+
+
+class _TabKeys(QObject):
+    """`_tools_launch_copy_script.html:55-57`：页签上按 ←/→ 换到另一个页签
+    （网页那两个 tab 是 ARIA 那套，键盘归键盘；壳里是两颗普通按钮，得自己接）。
+    第 139 轮键盘对账。"""
+
+    def __init__(self, page):
+        QObject.__init__(self, page)
+        self._page = page
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        if event.key() not in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            return False
+        page = self._page
+        mine, copy = page.tab_buttons.get(TAB_MINE), page.tab_buttons.get(TAB_COPY)
+        if obj is mine:
+            other = copy
+        elif obj is copy:
+            other = mine
+        else:
+            return False
+        if other is None:
+            return False
+        page.set_tab(TAB_MINE if other is mine else TAB_COPY)
+        other.setFocus()
+        return True
 
 
 class _T2(_Themed, QFrame):
@@ -1630,6 +1659,10 @@ class LaunchPage(_Themed, QScrollArea):
             button.clicked.connect(lambda _=False, which=key: self.set_tab(which))
             tabs.addWidget(button, 0)
             self.tab_buttons[key] = button
+        #: 第 139 轮：页签上 ←/→ 换（`_tools_launch_copy_script.html:55-57`）
+        self._tab_keys = _TabKeys(self)
+        for button in self.tab_buttons.values():
+            button.installEventFilter(self._tab_keys)
         tabs.addStretch(1)
         self.share_button = QPushButton2(host, "分享我的方案")
         self.share_button.setObjectName("evoLoShareOpen")

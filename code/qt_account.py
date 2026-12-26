@@ -966,7 +966,6 @@ class AccountBlock(_Themed, QFrame):
                                   accounts, selected=account_row["id"], parent=self.manage)
                 self.manage_box.addWidget(row)
         else:
-            label = "、".join(account_row.get("names") or []) or account_row.get("display_name") or ""
             self.summary.setText(MANAGE_PENDING)
             row = NameMoveRow(account_row["id"], account_row.get("name") or "", PENDING_DESC,
                               accounts, selected="new", parent=self.manage, pending=True)
@@ -1839,6 +1838,7 @@ class AccountPage(_Themed, QWidget):
         except account.AccountError as e:
             self.account.login.code_status.setText(str(e))
             return str(e)
+        self._reconnect_db()
         self.reload()
         return self.set_note(SENT_LOGIN.format(nick=(me or {}).get("nickname") or ""))
 
@@ -1846,8 +1846,21 @@ class AccountPage(_Themed, QWidget):
         """:45 退出登录（`account.logout`；云端的备份还在）。"""
         account.logout()
         cloud_backup.clear_last()
+        self._reconnect_db()
         self.reload()
         return self.set_note(SENT_LOGOUT_FULL)
+
+    def _reconnect_db(self):
+        """⚠ 第 146 轮（PR #297 评审 #1）：登录/退出可能换库（隔离库 `evo_<账户>.db`）——
+        窗口按当前账户重开连接、丢掉页缓存再重摆当前页。原来这里只 `reload()` 账户页自己，
+        窗口和其它页还握着旧连接。这一页自己也会被丢掉重摆，所以下面的 `reload()`/
+        `set_note()` 落在旧对象上无妨，新页从新连接重建。"""
+        hook = getattr(self.window(), "reconnect_db", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001  换库失败不挡登录/退出本身
+                pass
 
     def _open_delete_dialog(self):
         """:52 注销账户…：弹 `:378-397` 那个（`show()`，不 `exec()`）。"""

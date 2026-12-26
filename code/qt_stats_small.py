@@ -21,8 +21,23 @@
 
 # ---------- 一、那几个名字 ----------
 MODES = ("all", "ranked", "pubs")
-MODE_NAMES = {"all": "全部", "ranked": "排位", "pubs": "匹配"}
+#: ⚠ 第 130 轮：`panel_charts.KD_MODES` 上游加了外卡（`code/panel_charts.py:166`
+#: `(modes.RANKED, modes.PUBS, modes.WILDCARD)`）→ KD 那一节现在**动态 1–3 列**。
+#: 名字照 `code/modes.py:30` 那个 `"label": "外卡"`，不自己编
+MODE_NAMES = {"all": "全部", "ranked": "排位", "pubs": "匹配", "wildcard": "外卡"}
 KD_TITLE = "排位 / 匹配分开看"
+#: ⚠ 第 130 轮：那一节最多摆几张卡（`ranked` / `pubs` / `wildcard`；`all` 不是一列）
+KD_KEYS = ("ranked", "pubs", "wildcard")
+
+
+def kd_title(names):
+    """`_stats_kd.html:34-36` 那两条：多列「排位 / 匹配 / 外卡分开看」、单列「外卡 KD 与伤害」。"""
+    got = [name for name in names if name]
+    if len(got) > 1:
+        #: ⚠ 第 140 轮：Jinja 那个 `~ '分开看'` 是**直接拼**（`:35` `join(' / ') ~ '分开看'`），
+        #: 中间没有空格——壳里原来写了个带空格的「 分开看」，跟 `KD_TITLE` 常量和网页都差一格
+        return " / ".join(got) + "分开看"
+    return f"{got[0]} KD 与伤害" if got else KD_TITLE
 KD_NOTE = "KD = 击杀总数 ÷ 阵亡数（吃鸡那局不算阵亡）；曲线按对局先后"
 KD_LABELS = ("KD", "场均伤害")
 BANNER_TEXT = "有 {count} 局识别结果不确定，需要你确认"
@@ -132,11 +147,22 @@ def kd_row(one):
     return [chart["curve"] is not None for chart in kd_card(one).get("charts", [])]
 
 
-def kd_section(kd):
-    """整节：两列（排位、匹配）+ 那个 card-note。"""
+def kd_section(kd, kd_cols=None):
+    """整节：1–3 列 + 那个 card-note。
+
+    ⚠ 第 130 轮：上游 `_stats_kd.html:34-44` 把两列改成**动态**了 ——
+    `code/panel_stats.py:66 kd_columns(kd, mode_key)`：没点模式按钮 → `[排位, 匹配]`、
+    **外卡局数 > 0 才追加外卡**；点了某个模式 → 单那一列。列数走
+    `<div class="stats-kd-row cols-N" style="--kd-cols: N">`（`:41`）。
+
+    `kd_cols` **优先由调用方递进来**（`qt_stats.collect()` 跟模板同源，都是 `kd_columns()` 那一份）；
+    没递的时候退回「排位 + 匹配」那一档（老调用方和测试）。"""
     got = kd or {}
-    return {"title": KD_TITLE, "note": KD_NOTE,
-            "columns": [kd_card(got.get(key)) for key in ("ranked", "pubs") if got.get(key) is not None]}
+    cols = tuple(kd_cols) if kd_cols else KD_KEYS[:2]
+    cols = tuple(key for key in cols if got.get(key) is not None)
+    columns = [kd_card(got.get(key)) for key in cols]
+    return {"title": kd_title([column["name"] for column in columns]), "note": KD_NOTE,
+            "cols": cols, "columns": columns}
 
 
 def kd_has_data(section):
@@ -935,7 +961,7 @@ class KdCard(_Themed, QFrame):
 
 
 class KdSection(_Themed, QScrollArea):
-    """整节：`card_head` + 那个 card-note + 两列（排位、匹配）。"""
+    """整节：`card_head` + 那个 card-note + 1–3 列（排位 / 匹配 / 外卡，第 130 轮动态）。"""
 
     def __init__(self, parent=None, kd=None):
         QScrollArea.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -955,11 +981,23 @@ class KdSection(_Themed, QScrollArea):
         self.columns = {}
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        for key in ("ranked", "pubs"):
+        row.setSpacing(8)          # `.stats-kd-row { gap }` 那一档（壳里三张卡也走这一条）
+        #: ⚠ 第 130 轮：三张卡**一次建齐**（`KD_KEYS`），显哪几张由 `kd_cols` 说 ——
+        #: 上游 `kd_columns()` 那一档最多三列、没数据的时候一列都没有（第 41 条坑那一类：
+        #: 按 `cols[0]` 取会越界，所以按 key 建、按 key 显）
+        for key in KD_KEYS:
             card = KdCard(host)
             row.addWidget(card, 1)
+            card.setVisible(False)
             self.columns[key] = card
+        #: 网页那边 `<div class="stats-kd-row cols-N" style="--kd-cols: N">`（`_stats_kd.html:41`）——
+        #: 壳里对应的是 `host` 上那个 `kd_cols` 动态属性，QSS 写
+        #: `QWidget#evoKdRow[kd_cols="3"] { … }`（缺哪条报 lead 转 agent-6；属性这边先挂上）。
+        #: ⚠ 名字挂 **`host`** 不挂 `row` —— `row` 是 `QHBoxLayout`，**QSS 选择器只认控件**
+        #: （`QLayout.setObjectName` 挂上去没人匹配，第 21 条铁律那一族）
+        host.setObjectName("evoKdRow")
+        host.setProperty("kd_cols", 0)
+        self._row_host = host
         box.addLayout(row)
         box.addStretch(1)
         self.set_kd(kd)
@@ -1000,17 +1038,21 @@ class KdSection(_Themed, QScrollArea):
     def keys(self):
         return [key for key, card in self.columns.items() if not card.isHidden()]
 
-    def set_kd(self, kd=None):
-        got = kd_section(kd)
+    def set_kd(self, kd=None, kd_cols=None):
+        got = kd_section(kd, kd_cols)
         self.head.set_head(got["title"])
         self.note.setText(got["note"])
-        for key, card in self.columns.items():  # 那一行 wanted 建了没用（第 41 条坑：columns 空时 [0] 越界）
-            card.setVisible(key in ("ranked", "pubs"))
+        cols = set(got["cols"])
         for key, card in self.columns.items():
             one = (kd or {}).get(key)
             if one is not None:
                 card.set_card(one)
-            card.setVisible(one is not None)
+            #: ⚠ 两件事一起：**这一列有数据** 且 **`kd_columns()` 挑了它** ——
+            #: 单模式那一档（点了外卡）只有外卡那一列有数据，但 `kd` 里四份都在，
+            #: 光看「有没有数据」会把另外两列也摆出来
+            card.setVisible(one is not None and key in cols)
+        self._row_host.setProperty("kd_cols", len(cols))
+        self._row_host.style().polish(self._row_host)
         # ⚠ `sizeHint()` 现在问 host 要高度，而 host 的高度是 `set_card` 摆完才定下来的 ——
         # 不喊一声，父布局还拿着**上一次**那个 86（第一次 layout 时里面还空着）
         self.updateGeometry()

@@ -345,11 +345,9 @@ class UpdateBanner(_Themed, QFrame):
         version = str(got.get("version") or "")
         if got.get("ok"):
             self.text.setText(f"已更新到 Evo {version}，祝你上分永不红buff。")
-            err = False
         else:
             self.text.setText(f"Evo {version} 没装上：{got.get('error') or ''}。"
                               f"可以在「设置」页重试，或者去官网下载新版本。")
-            err = True
         self._base = self.text.text()
         self._show_buttons([])
         self.setVisible(True)

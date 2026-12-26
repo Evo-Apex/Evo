@@ -1999,7 +1999,6 @@ def keep_filter_checks(tmp):
 
     # 读一块出错（read_kp 抛异常）不能当作 0 杀：属于"读不出来"，整局留着（原则 4）
     def run_unreadable():
-        orig_read = im_hud_read = None
         FakeRecording.made, FakeRecording.fail = [], None
         m = match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=tmp / "keep-mr",
                                           factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1, engine=QUIET_ENGINE)

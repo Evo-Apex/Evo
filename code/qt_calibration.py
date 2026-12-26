@@ -1614,10 +1614,18 @@ class CalibrationPage(_Themed, QWidget):
         return active
 
     def save_profile(self):
-        """「保存校准配置」（`ProfileStore.save`）：把画布上那些框存成一份配置。"""
+        """「保存校准配置」（`ProfileStore.save`）：把画布上那些框存成一份配置。
+
+        ⚠ 第 147 轮（PR #297 评审）：尺寸原来拿 `_data["size"]`（collect 没传 resolution
+        时默认 1920×1080）——2560×1440 的合成图存出来就是 1920×1080，归一化框全偏。
+        画布上有图就按**原图尺寸**存。"""
         store = (self._data.get("store")) or ProfileStore()
         page = self.page_type.currentData()
-        size = tuple(self._data.get("size") or (1920, 1080))
+        pix = getattr(self.canvas, "_pixmap", None)
+        if pix is not None and pix.width() and pix.height():
+            size = (pix.width(), pix.height())
+        else:
+            size = tuple(self._data.get("size") or (1920, 1080))
         profile = self.make_profile(page, size)
         if profile is None:
             return None
@@ -1627,7 +1635,12 @@ class CalibrationPage(_Themed, QWidget):
             self._say(f"保存失败：{error}")
             return None
         self._refresh_history()
-        self._say(f"已保存 {len(self._boxes)} 个框。")
+        #: ⚠ 第 147 轮：没全部人工确认过的存出来是**草稿**（`verified=False`，解析器
+        #: `:353` 那道闸门不认），提示一句，别让人以为存完就生效了
+        if profile.verified:
+            self._say(f"已保存 {len(self._boxes)} 个框。")
+        else:
+            self._say(f"已保存 {len(self._boxes)} 个框（草稿：还有框没人工确认，识别时不会用它）。")
         return path
 
     def save_image(self):
@@ -1679,7 +1692,11 @@ class CalibrationPage(_Themed, QWidget):
         kwargs = {"profile_id": f"{page}_{size[0]}x{size[1]}_{lang}", "resolution": tuple(size),
                   "content_rect": (0, 0, size[0], size[1]), "fields": payload, "created_at": stamps,
                   "updated_at": stamps, "page_type": page, "language": lang, "official_fingerprint": "",
-                  "source": "manual", "verified": False}
+                  "source": "manual",
+                  # ⚠ 第 147 轮（PR #297 评审）：原来写死 False——字段全人工确认过也白搭，
+                  # 解析器 `resolver.py:353` 那道 `p.verified is True` 的闸门一份都不认。
+                  # 全部字段都确认过才算验证通过；差一个就是草稿（save_profile 里提示）
+                  "verified": bool(payload) and all(f["verified"] for f in payload.values())}
         try:
             return CalibrationProfile.from_dict(kwargs)
         except Exception as error:  # CalibrationValidationError

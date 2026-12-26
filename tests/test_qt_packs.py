@@ -223,7 +223,9 @@ def pending_checks(conn, out):
     ok, why = qt_packs.confirm_one(work, ids["a"], 5, "史诗", heirloom=True)
     out["确认一条"] = ok and not why
     out["确认完队列 5 条"] = qt_packs.collect_pending(work)["pending_count"] == 5
-    out["重复确认报已核对过"] = qt_packs.confirm_one(work, ids["a"], 5, "史诗") == (False, "刚才那条已经核对过了。")
+    #: ⚠ 第 147 轮（PR #297 评审）：详情卡那条路不看状态了（网页 `panel_packs.edit`
+    #: 普通 POST 也不看）——重复确认就是再存一遍，已确认的也能改
+    out["重复确认（详情卡那条路）照样存"] = qt_packs.confirm_one(work, ids["a"], 5, "史诗") == (True, "")
     out["数量 0 拦住"] = "1 到 9999" in qt_packs.confirm_one(work, ids["b"], 0, THEME)[1]
     out["没箱型拦住"] = "请选择箱型" in qt_packs.confirm_one(work, ids["b"], 2, "")[1]
     out["__unset__ 也拦住"] = "请选择箱型" in qt_packs.confirm_one(work, ids["b"], 2, "__unset__")[1]
@@ -231,8 +233,11 @@ def pending_checks(conn, out):
     deleted, why, _warn = qt_packs.delete_one(work, ids["c"])
     out["删一条"] = deleted and why == "已删除开箱记录。" and _warn is False
     out["删不存在的"] = "找不到这次开箱" in qt_packs.delete_one(work, 99999)[1]
-    # 那句原话是「刚才那条已经核对过了。」——中间有个「经」字，别写「已核对过了」去搜
-    out["删已确认的那条报已核对过"] = "已经核对过了" in qt_packs.delete_one(work, ids["done"])[1]
+    #: ⚠ 第 147 轮：已确认的也删得掉（网页 `:316` 普通 POST 不看状态）——原来这道
+    #: 「只许 pending」把已确认记录整个锁死，删不掉、原样留着
+    gone, gone_why, _warn2 = qt_packs.delete_one(work, ids["done"])
+    out["删已确认的那条"] = gone and gone_why == "已删除开箱记录。"
+    out["删完再删就找不到了"] = "找不到这次开箱" in qt_packs.delete_one(work, ids["done"])[1]
     result = qt_packs.bulk_confirm(work, [ids["a"], ids["b"]], THEME)
     out["批量确认剩下那些"] = result["ok"] and result["confirmed"] >= 1 and result["error"] == ""
     out["批量没箱型"] = "请选择箱型" in qt_packs.bulk_confirm(work, [ids["a"]], THEME and "")["error"]
@@ -245,6 +250,71 @@ def pending_checks(conn, out):
     out["shot_pixmap(None) 是 None"] = qt_packs.shot_pixmap(None) is None
     out["shot_path 空是 None"] = qt_packs.shot_path("") is None
     out["shot_path 绝对路径不存在也是 None"] = qt_packs.shot_path("/nope/x.webp") is None
+    # ⚠ 第 147 轮：核对框那条路的 expected_heirloom 乐观锁（网页 `:283-289`）——
+    # 框开着的时候识别器给这条补记了传家宝，旧表单再确认不能把 1 写回 0
+    h0 = pack_storage.insert_pack_batch(work, 4, THEME, status="pending", source="auto")
+    pack_storage.mark_pack_heirloom(work, h0)  # 框开着时补记成 1
+    out["乐观锁：补记过再确认拦下"] = qt_packs.confirm_one(
+        work, h0, 4, THEME, heirloom=True, expected_heirloom="0") == (
+        False, "Evo 刚给这条补记了传家宝碎片，请再核对一次。")
+    out["乐观锁：按新状态再核对就过"] = qt_packs.confirm_one(
+        work, h0, 4, THEME, heirloom=True, expected_heirloom="1") == (True, "")
+    h1 = pack_storage.insert_pack_batch(work, 4, THEME, status="pending", source="auto")
+    out["乐观锁：没有原始状态就拦"] = "缺少有效的原始传家宝状态" in qt_packs.confirm_one(
+        work, h1, 4, THEME, expected_heirloom="2")[1]
+    out["乐观锁：核对框碰上已确认的"] = qt_packs.confirm_one(
+        work, ids["a"], 5, "史诗", expected_heirloom="0") == (False, "刚才那条已经核对过了。")
+    #: ⚠ 第 147 轮：详情卡「保存修改」——已确认那条数量 2→7 要真存进去（原来整条被
+    #: 「只许 pending」弹回来，数量原地不动）
+    h2 = pack_storage.insert_pack_batch(work, 2, THEME, status="confirmed", source="auto")
+    out["已确认那条保存修改"] = qt_packs.confirm_one(work, h2, 7, THEME, heirloom=False) == (True, "")
+    out["数量真改成 7 了"] = pack_storage.get_pack_batch(work, h2)["quantity"] == 7
+    return True
+
+
+def claim_action_checks(out):
+    """⚠ 第 147 轮（PR #297 评审）：单条认领要带目标账号 + `batch_ids=[batch_id]`
+    （网页 `panel_packs.py:243-247`）——原来 `values()` 不带账号、也不给 batch_ids，
+    一颗按下去要么什么都不发生，要么把全部未归属的一起端。"""
+    import game_accounts
+
+    work = fresh(_TEMP / "qt-packs-claim.db")
+    #: list_accounts 只从 matches / pack_batches / identity 收账号——光插 game_accounts
+    #: 行不露脸，各给一条带 account_id 的对局
+    work.execute("INSERT INTO matches (ended_at, player_name, account_id) VALUES ('2026-11-20 20:00:00', '沐星', 71)")
+    work.execute("INSERT INTO matches (ended_at, player_name, account_id) VALUES ('2026-11-21 20:00:00', '路人乙', 72)")
+    work.execute("INSERT INTO game_accounts (account_id, confirmed, created_at) VALUES (71, 1, '2026-12-01')")
+    work.execute("INSERT INTO game_accounts (account_id, confirmed, created_at) VALUES (72, 1, '2026-12-01')")
+    work.execute("INSERT INTO player_names (name_key, account_id, confirmed) VALUES ('沐星', 71, 1)")
+    work.execute("INSERT INTO player_names (name_key, account_id, confirmed) VALUES ('路人乙', 72, 1)")
+    accounts = game_accounts.list_accounts(work)
+    out["两个账号都在"] = {a["id"] for a in accounts} == {71, 72}
+    b1 = pack_storage.insert_pack_batch(work, 3, THEME, account_id=None)
+    b2 = pack_storage.insert_pack_batch(work, 4, THEME, account_id=None)
+    #: 函数级：batch_ids 只认领那一条
+    moved = game_accounts.claim_unowned_packs(work, 71, batch_ids=[b1])
+    out["batch_ids 只认领那一条"] = moved == 1
+    out["b1 归了 71，b2 还没归"] = (
+        pack_storage.get_pack_batch(work, b1)["account_id"] == 71
+        and pack_storage.get_pack_batch(work, b2)["account_id"] is None)
+    #: 壳级：详情卡 values() 带上目标账号；_detail_action 走的就是这条路
+    page = qt_packs.PacksPage(work)
+    page.resize(1280, 900)
+    page.show()
+    app.processEvents()
+    page.table.row_opened.emit(0)  # 详情卡是懒建的：先开一行
+    app.processEvents()
+    batch = dict(pack_storage.get_pack_batch(work, b2))
+    batch["account_id"] = None  # 刚被上面那条测试认领的是 b1；b2 还原成未归属再填卡
+    work.execute("UPDATE pack_batches SET account_id = NULL WHERE batch_id = ?", (b2,))
+    page.detail.set_batch(batch, accounts=accounts, default_claim=72)
+    app.processEvents()
+    out["未归属那条：认领下拉露出来"] = page.detail.claim_box.isVisible()
+    out["values() 带上目标账号"] = page.detail.values().get("account_id") == 72
+    page._detail_action("claim", b2, page.detail.values())
+    app.processEvents()
+    out["_detail_action 认领到 72"] = pack_storage.get_pack_batch(work, b2)["account_id"] == 72
+    page.close()
     return True
 
 
@@ -395,7 +465,6 @@ def shot_checks(conn, checks):
     page.resize(1280, 900)
     page.show()
     app.processEvents()
-    rows = page._data["batches"]
     page.table.row_opened.emit(0)
     app.processEvents()
     detail = page.detail
@@ -499,6 +568,7 @@ def main():
     filter_checks(page, checks)
     manual_checks(page, checks)
     pending_checks(conn, checks)
+    claim_action_checks(checks)
     review_checks(page, checks)
     custom_type_checks(page, checks)
     unowned_checks(page, checks)

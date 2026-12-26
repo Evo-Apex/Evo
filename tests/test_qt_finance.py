@@ -193,6 +193,33 @@ def card_checks():
     out["busy state"] = F.state_of(card.data()) == "busy"
     card.set_data(VIEW)
     out["换回来"] = card.rows["in"].text() == "+¥1,500.50"
+    # ⚠ 第 140 轮：鼠标划过起波纹（`finance_water.js:190-199` onMove 的壳版）——
+    # 水面本来就是正弦线，壳里加高斯鼓包 + 每帧衰减；`_hover` 那对老半成品终于有人用了
+    water = card.water
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    water._hover_amp = 0.0
+    water._last_pos = None
+    base_y = water.water_y() + 6.0
+
+    def move(x):
+        water.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(x, base_y), QPointF(x, base_y),
+                                         Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+
+    out["water 收鼠标事件"] = water.hasMouseTracking()
+    move(40.0)
+    move(120.0)                                  # 有位移才有速度
+    out["划过有鼓包"] = water._hover_amp > 0 and water._hover_x == 120.0
+    out["鼓包封顶 6"] = water._hover_amp <= 6.0
+    dip = water._dip(120.0)
+    out["鼠标底下有位移"] = dip > 0.5
+    out["离得远就没了"] = water._dip(380.0) < 0.05
+    water.paint()
+    out["每帧衰减"] = water._hover_amp < dip * 1.0
+    for _ in range(60):
+        water.paint()
+    out["衰减到零"] = water._hover_amp == 0.0
+    out["不画不炸"] = water.grab().toImage().height() > 10
     asked = []
     card.asked.connect(lambda force: asked.append(force))
     out["点了要读"] = card.reload() is VIEW
@@ -254,12 +281,17 @@ def FinanceColumns():
 
 groups = (("money_checks", money_checks), ("state_checks", state_checks),
           ("card_checks", card_checks), ("dialog_checks", dialog_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

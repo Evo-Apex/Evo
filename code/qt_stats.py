@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFrame, QGridLay
 
 import modes
 import panel_charts
+import panel_stats
 import radar
 import storage
 from panel_ranges import MODES, UNKNOWN_MAP_FILTER, mode_scope, range_label, range_scope, ranges_now
@@ -92,6 +93,10 @@ def collect(conn, range_key=DEFAULT_RANGE, mode_key=None, part=None):
         "in_range_count": len(in_range),
         "everyone": panel_charts.group_numbers(in_range),  # 参照：这个范围里的所有对局
         "kd": None if not in_range else panel_charts.mode_kd(in_range),
+        #: ⚠ 第 130 轮：上游 `panel_stats.py:66 kd_columns(kd, mode_key)` 那一档 ——
+        #: 没点模式按钮给 [排位, 匹配]、外卡局数 > 0 才追加外卡；点了某个模式给单那一列。
+        #: `panel_stats.stats()` 是路由那边算好递进模板（`:131`），壳里跟着 `collect()` 一起算
+        "kd_cols": panel_stats.kd_columns(None if not in_range else panel_charts.mode_kd(in_range), mode_key),
         "radar": card,
         "map_rows": panel_stats_map_table(in_range) if show_maps and not all_accounts else [],
         "unknown_map": UNKNOWN_MAP_FILTER,
@@ -1023,7 +1028,7 @@ class StatsPage(_Themed, QWidget):
         # ⚠ 第 100 轮：原来这里两次 `set_kd`（上面一行 `kd_card.set_data`、下面一行给 section），
         # 删掉多那块 KdCard 以后只剩一次
         self._banner.set_count(data.get("review_count") or 0)
-        self._kd_section.set_kd(data.get("kd"))
+        self._kd_section.set_kd(data.get("kd"), kd_cols=data.get("kd_cols"))
         # 三张表（`LegendCard` / `ComboCard` / `MateCard` 的 `set_data`，第 36 轮那套）：
         # `everyone` / `buckets` / `min_*_games` 都是 `collect()` 那一份带出来的，不用另取
         cards = self._tables._cards
@@ -1047,7 +1052,6 @@ class StatsPage(_Themed, QWidget):
                                                  if weapon_all else ""))
         # ⚠ 第 113 轮：mates / legends / combos 这三格现在摆的是模板那一套（`qt_stats_tables`
         # 那三张卡，上面 `cards[...].set_data(...)` 已经灌过），网格那一套 `set_rows` 只剩武器
-        combo_all = data.get("combo_all") or {}
         # 表格那一层也重新填一遍：在表格里换了范围的话，回去还是那张表、但数据是新的
         open_part = self.part_open()
         for part, view in self.parts.items():
@@ -1573,23 +1577,131 @@ class CurveChart(_Themed, QFrame):
 
 
 class CurvePlot(_Themed, QWidget):
-    """大图那一片：五边形坐标系 + 线 + 刻度文字，全画在这里。"""
+    """大图那一片：五边形坐标系 + 线 + 刻度文字，全画在这里。
+
+    **悬停那一层**（第 140 轮补，`_curves.html:108-122`）：鼠标移到第几局就竖一条
+    准线、每条线那颗点上圆点、旁边一个提示框（「一起打的第 N 局」+ 每人一行：
+    累计、名字、「这局 X · 时间」）；靠左 55% 之后提示框翻到竖线左边（`:97` 那个
+    `flip`）。数据是 chart dict 里现成的 `points`（`panel_charts.py:489` 那行注释
+    写着就是给这一层留的）。←/→ 一局一局挪、Esc 收起（`:115-122`）。"""
+
+    PAD = (10.0, 8.0, 34.0, 20.0)  # 左、上、右、下
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)
         self.setObjectName("evoCurvePlot")
         self._chart = None
+        self._at = None
         self.setMinimumHeight(240)
+        #: 网页 `pointermove` 不按着也来——壳里就是 mouse tracking
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def set_chart(self, chart):
         self._chart = chart
+        self._at = None
         self.update()
+
+    def _plot_box(self):
+        return QRectF(self.rect()).adjusted(self.PAD[0], self.PAD[1], -self.PAD[2], -self.PAD[3])
+
+    def _pick_at(self, x):
+        """鼠标横坐标 → 第几局（`:108-111` 那个 `round((e.clientX - box.left) / box.width * data.n)`，
+        夹到 1..n）。"""
+        chart = self._chart
+        n = int((chart or {}).get("n") or 0)
+        if n < 1:
+            return
+        box = self._plot_box()
+        frac = (float(x) - box.left()) / max(1.0, box.width())
+        self._at = max(1, min(n, int(round(frac * n))))
+        self.update()
+
+    def _clear_at(self):
+        self._at = None
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        self._pick_at(event.position().x())
+
+    def mousePressEvent(self, event):
+        self._pick_at(event.position().x())
+
+    def leaveEvent(self, event):
+        #: `:112` 那个 `if (document.activeElement !== plot)`——壳里键盘也管得到，
+        #: 焦点还在图上就不收（和网页一个意思）
+        if self.focusWidget() is not self:
+            self._clear_at()
+        QWidget.leaveEvent(self, event)
+
+    def keyPressEvent(self, event):
+        """`:115-122`：←/→ 一局一局挪、Esc 收起。"""
+        chart = self._chart or {}
+        n = int(chart.get("n") or 0)
+        if event.key() == Qt.Key.Key_Escape:
+            self._clear_at()
+            return
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and n >= 1:
+            step = 1 if event.key() == Qt.Key.Key_Right else -1
+            box = self._plot_box()
+            self._pick_at(box.left() + box.width() * ((self._at or n) + step) / n)
+            return
+        QWidget.keyPressEvent(self, event)
+
+    def _paint_hover(self, painter, colors, chart, box):
+        """准线 + 圆点 + 提示框。"""
+        at = self._at
+        n = int(chart.get("n") or 0)
+        if not at or n < 1:
+            return
+        left = box.left() + box.width() * at / n
+        painter.setPen(QPen(QColor(colors["muted"]), 1, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(left, box.top()), QPointF(left, box.bottom()))
+        font = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        rows = []
+        for series in chart.get("series") or []:
+            points = series.get("points") or []
+            if at > len(points):
+                continue                                   # `:93` 那条线到头了，不列
+            p = points[at - 1]
+            dot_y = box.top() + float(p[0]) / 100.0 * box.height()
+            color = CURVE_COLORS[(series.get("slot") or 0) % len(CURVE_COLORS)]
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(QPointF(left, dot_y), 3, 3)
+            rows.append((color, f"{p[1]}  {series.get('name') or ''}  这局 {p[2]} · {p[3]}"))
+        if not rows:
+            return
+        head = f"一起打的第 {at} 局"
+        fm = painter.fontMetrics()
+        width = max(fm.horizontalAdvance(head), max(fm.horizontalAdvance(row[1]) for row in rows)) + 26
+        height = 20 + 16 * len(rows) + 8
+        flip = (left - box.left()) / max(1.0, box.width()) > 0.55      # `:97` 那个 flip
+        tip_x = left - width - 10 if flip else left + 10
+        tip_x = max(box.left(), min(tip_x, box.right() - width))
+        tip_y = box.top() + 4
+        painter.setPen(QPen(QColor(colors["border"]), 1))
+        painter.setBrush(QColor(colors["card"]))
+        painter.drawRoundedRect(QRectF(tip_x, tip_y, width, height), 6, 6)
+        painter.setPen(QPen(QColor(colors["muted"])))
+        painter.drawText(QRectF(tip_x + 8, tip_y + 4, width - 16, 14),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, head)
+        for index, (color, text) in enumerate(rows):
+            row_y = tip_y + 22 + 16 * index
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(QRectF(tip_x + 8, row_y + 4, 7, 7), 2, 2)
+            painter.setPen(QPen(QColor(colors["text"])))
+            painter.drawText(QRectF(tip_x + 20, row_y, width - 28, 14),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         colors = self.colors()
         chart = self._chart
-        pad = (10.0, 8.0, 34.0, 20.0)  # 左、上、右、下
+        pad = self.PAD
         box = QRectF(self.rect()).adjusted(pad[0], pad[1], -pad[2], -pad[3])
         if not chart or box.width() < 40 or box.height() < 40:
             return
@@ -1647,6 +1759,8 @@ class CurvePlot(_Themed, QWidget):
             left = box.left() + box.width() * float(tick.get("left") or 0) / 100.0
             painter.drawText(QRectF(left - 12, box.bottom() + 3, 24, 14),
                              Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, str(tick.get("label", "")))
+        #: 悬停那一层（第 140 轮）：准线 + 圆点 + 提示框，画在最上面
+        self._paint_hover(painter, colors, chart, box)
 
 
 # ---------- 「我的 / 全体玩家」（_stats_tabs.html + stats_all.html，数字在 global_stats.py） ----------
@@ -1725,6 +1839,13 @@ class StatsRoot(_Themed, QWidget):
         self.stack.addWidget(self.mine)
         self.stack.addWidget(self.all)
         self.stack.addWidget(self.seasons)
+        #: ⚠ 第 148 轮（PR #297 评审）：那排 tab 原来长在个人页（mine）的顶行里——
+        #: 切到「全体玩家」或「赛季」，mine 一藏三个页签跟着藏，回也回不来。网页
+        #: `_stats_tabs.html` 是三个模板各 include 一份、摆在 view 上面的共用条，
+        #: 这里把 tab_box 从 mine 的布局挪到 root、摆在 stack 上面。
+        tab_box = self.mine.tabs["mine"].parentWidget()
+        if tab_box is not None:
+            box.insertWidget(0, tab_box)
         self.mine.tab_changed.connect(self.pick_tab)
         # `qt_everyone.EveryonePage` 自己不收 conn，筛选和刷新都发信号出来，数据从这儿递进去
         self.all.filter_picked.connect(self._load_all)
@@ -1775,9 +1896,13 @@ class StatsRoot(_Themed, QWidget):
         return self.mine.tab()
 
 
-__all__ = ["PEEK_ROWS", "STATS_PARTS", "PART_TITLES", "collect", "panel_stats_map_table", "peek", "KdCard",
-           "MapTable", "StatCard", "StatLine", "TextLabel", "BarTrack", "AvatarIcon",  # 第 114 轮删了类，这个名字留着不炸 `from qt_stats import *`
+__all__ = ["PEEK_ROWS", "STATS_PARTS", "PART_TITLES", "collect", "panel_stats_map_table", "peek",
+           # ⚠ 第 140 轮 ruff F822：`KdCard` 从这儿删了——类第 114 轮搬去
+           # `qt_stats_small`（:885），名字留在 qt_stats 的 `__all__` 里是个空号
+           "MapTable", "StatCard", "StatLine", "TextLabel", "BarTrack",  # `AvatarIcon` 同 `KdCard`：第 114 轮搬去 qt_stats_small，空号删掉
            "RENDERERS", "render_weapon", "render_mate", "render_legend", "render_combo", "StatsPage", "StatTable",
            "SparkCell", "ShareBar", "ComboCell", "PartPage", "TABLE_SPECS", "table_weapons", "table_mates",
            "table_legends", "table_combos", "CURVE_COLORS", "CurveKey", "CurveChart", "CurvePlot", "TABS",
            "collect_everyone", "StatsRoot"]
+#: ⚠ 第 140 轮 ruff F822：`__all__` 里的 `KdCard` 删了——类第 114 轮搬去
+#: `qt_stats_small`（:885），这个名字留在 qt_stats 的 `__all__` 里就是个空号

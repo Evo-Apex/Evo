@@ -96,3 +96,6 @@ feedback_cache.json
 # 探针 / 运行时杂件（第 130 轮：两个都被误提交过一次）
 nohup.out
 launch_pick.json
+
+# 轮次简报是本地工作文档，不进仓库（第 145 轮曾误提交 23 份，已从历史摘除）
+docs/_brief*.md

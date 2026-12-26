@@ -10,6 +10,7 @@
 import os
 import pathlib
 import sys
+import time
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "code"))
@@ -407,16 +408,25 @@ def stage_checks():
 _TEMP_MP4 = pathlib.Path(os.environ.get("TEMP", "/tmp")) / "evo-test-stream.mp4"
 
 
-def _pump_for(player, pred, limit=600):
+def _pump_for(player, pred, limit=3000, budget=6.0):
     """转事件循环，直到 `pred(player)` 成立（FFmpeg 那个线程解出来要一会儿）。
 
     `LoadedMedia` 和 `duration()` 是两个信号：状态先到、时长后到，所以要各等各的。
+
+    ⚠ 第 130 轮：原来只转 `limit=600` 次 `processEvents()`、**中间不睡** —— 那一秒的假 mp4 的
+    时长是 FFmpeg 解码线程算出来的、要**真实时间**。空闲机器上 600 次空转几毫秒就转完（那会儿
+    `duration()` 还是 0）、`--quick` 六个人抢 CPU 的时候更转不完 ⇒ 第 130 轮 `--one` 单跑绿、
+    `run_all` 并发那趟报「地址那一支真解出来了: False 期望 1000」（铁律 27 第 ① 档那个抖动）。
+    改成**真实时间上限**（`budget` 秒）+ 每轮睡 2 毫秒；`limit` 退化成硬保险（3000 × 2ms = 6 秒）
     """
-    for _ in range(limit):
+    end = time.monotonic() + budget
+    while limit > 0 and time.monotonic() < end:
         if pred(player):
             return True
         app.processEvents()
-    return False
+        time.sleep(0.002)
+        limit -= 1
+    return bool(pred(player))
 
 
 def _fake_mp4():
@@ -597,10 +607,15 @@ def stream_checks():
     return report()
 
 
-for name, func in (("logic_checks", logic_checks), ("bar_checks", bar_checks), ("stage_checks", stage_checks),
-                   ("stream_checks", stream_checks)):
-    print(f"[{name}]")
-    func()
-    print(f"  {report()}")
-print(f"{_good} / {_total} 通过")
-sys.exit(0 if _good == _total else 1)
+def main():
+    for name, func in (("logic_checks", logic_checks), ("bar_checks", bar_checks), ("stage_checks", stage_checks),
+                       ("stream_checks", stream_checks)):
+        print(f"[{name}]")
+        func()
+        print(f"  {report()}")
+    print(f"{_good} / {_total} 通过")
+    return _good == _total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

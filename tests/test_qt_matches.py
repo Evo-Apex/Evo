@@ -925,6 +925,55 @@ def save_checks(page, out):
     page.detail._save()
     out["伤害 999999：说「应在 0 到 99999 之间」"] = "0 到 99999" in page.detail.status.text()
 
+    # ---------- ⚠ 第 147 轮（PR #297 评审）：_save 比网页路由少的那四件事 ----------
+    #: ① edited 记了改过哪项（匿名统计「识别情况」那一笔）
+    out["edited 记了 damage 这一项"] = "damage" in (storage.get_match(page._conn, match_id)["edited"] or "")
+    #: ② 队友不白丢：改个名存进去（原来 `__mate_*` 被 update_match 白名单扔掉）
+    storage.save_teammates(page._conn, match_id, [
+        {"slot": "left", "name": "队友甲", "player_id": "111", "legend": "Wraith", "kills": 3, "assists": 1,
+         "knockdowns": 2, "damage": 900, "survival_time": 720, "revives": 1, "respawns": 0},
+        {"slot": "right", "name": None, "player_id": None, "legend": None, "kills": None, "assists": None,
+         "knockdowns": None, "damage": None, "survival_time": None, "revives": 0, "respawns": 0}])
+    page.reload()
+    page.expand(str(match_id))
+    page.detail.mate_names[0].setText("改名甲")  # 可编辑的是 form 那两个输入（MateLine.name 是展示）
+    page.detail._save()
+    out["队友改名存进去了（write_mates 走起来）"] = (
+        storage.teammates_of(page._conn, match_id)[0]["name"] == "改名甲")
+    #: ③ needs_review 清掉 + ④ 截图丢掉（确认过了不再留）
+    review = next((r for r in page.model.rows() if r.get("needs_review")), None)
+    if review is None:
+        out["seed 里有待确认的局"] = False
+    else:
+        storage.update_match(page._conn, review["id"], {"evidence_path": "captures/live/r147-shot.png"})
+        page.reload()
+        page.expand(str(review["id"]))
+        page.detail._save()
+        row = storage.get_match(page._conn, review["id"])
+        out["确认无误：needs_review 清 0"] = row["needs_review"] == 0
+        out["确认无误：截图位置清了"] = row["evidence_path"] is None
+    #: ⑤ 占位那项 data 是空串：模式选「未识别」+ 改伤害，不再报「选项无效」
+    page.reload()
+    page.expand(str(match_id))
+    page.detail.mode_box.setCurrentIndex(0)
+    page.detail.fields["damage"].setText("420")
+    page.detail._save()
+    row = storage.get_match(page._conn, match_id)
+    out["模式「未识别」+ 改伤害：存得下（不报选项无效）"] = (
+        page.detail.status.text() == "" and row["damage"] == 420 and row["mode"] in (None, ""))
+    #: ⑥ 名字清空 / None：account_id 清掉，`name_key(None)` 不炸
+    page._conn.execute("INSERT INTO game_accounts (account_id, confirmed, created_at) VALUES (71, 1, '2026-12-01')")
+    page._conn.execute("INSERT OR REPLACE INTO player_names (name_key, account_id, confirmed) VALUES ('沐星', 71, 1)")
+    page._conn.execute("UPDATE matches SET account_id = 71 WHERE match_id = ?", (match_id,))
+    page._conn.commit()
+    page.detail.player.setText("")
+    page.detail._save()
+    out["名字清空：account_id 跟着清"] = storage.get_match(page._conn, match_id)["account_id"] is None
+    import qt_detail
+
+    qt_detail._touch_account(page._conn, match_id, None)  # 老代码在这儿 AttributeError
+    out["_touch_account(None) 不炸"] = storage.get_match(page._conn, match_id)["account_id"] is None
+
 
 def delete_checks(out):
     """删除这局：删掉登记过的截图 + delete_match（网页那边是 POST /matches/<id>/delete）。"""

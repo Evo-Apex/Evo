@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import panel_recordings  # noqa: E402
 import qt_clips  # noqa: E402
+C = qt_clips
 import qt_recordings_watch as W  # noqa: E402
 from fake_game import _TEMP  # noqa: E402
 from test_qt_model import seed  # noqa: E402
@@ -175,7 +176,6 @@ def tag_checks():
     import qt_clips
     from test_qt_model import seed
 
-    folder = pathlib.Path(os.environ["EVO_DATA_DIR"]) / "recordings"
     conn = seed(_TEMP / "qt-rec-tag.db")
     out = {}
     #: ---------- ⑤ nudge_buttons 的 last 那一支有 aria 了 ----------
@@ -240,14 +240,397 @@ def tag_checks():
     return out
 
 
+
+
+# ---------- 第 130 轮：合并片段（上游 #293）----------
+def merge_checks():
+    """`_recordings_watch_clips.html:46-60` 那条 bar + `_recordings_watch_merge.html` 那 170 行 JS。
+
+    壳这一侧**从零加**：`qt_clips.ClipsCard` 上那颗 `#rec-merge-toggle` + 下面那条 `#rec-merge-bar`。
+    后端 `panel_recordings.py:1325` `POST /recordings/merge` → `highlights.merge_clips()` 早就在了。"""
+    out = {}
+    clips = [{"id": f"hl/a{i}", "name": f"a{i}.mp4", "duration": 12.0 + i, "clock": "00:12",
+              "path": f"/tmp/a{i}.mp4",
+              "clip": {"name": f"a{i}.mp4", "range": "0:00-0:12", "edit": False, "kinds": []}}
+             for i in range(4)]
+    card = C.ClipsCard(clips=clips, can_save=False)
+    card.resize(960, 760)
+    card.show()
+    app.processEvents()
+
+    #: ---------- 常量：那两句逐字照抄 ----------
+    out["⑦ 常量 :48 逐字"] = C.MERGE_SUMMARY == "点击上方片段勾选要合并的内容，至少 2 段"
+    out["⑦ 常量 :53 逐字"] = C.MERGE_NOTE == "无损拼接，不重新编码，原片段保持不变"
+    out["⑦ 常量 :61 那一片在"] = "按以下顺序无损拼接" in C.MERGE_SUM
+    out["⑦ 常量 :60 只选一支"] = C.MERGE_ONE == "已选 1 段 · 再选 1 段即可合并"
+    out["⑦ 常量 :45 退出那支"] = C.MERGE_TOGGLE_OFF == "退出合并"
+    out["⑦ 常量 :85 busy 那支"] = C.MERGE_SUBMIT_BUSY == "正在合并…"
+    out["⑦ 常量 :1338 后端那句"] = C.MERGE_MIN == "至少选 2 段才能合并"
+    out["⑦ 常量 :1345 找不到那句"] = C.MERGE_MISSING == "找不到所选的录像片段（可能已经删掉了）"
+    out["⑦ 常量 :165 没回应那句"] = C.MERGE_NOREPLY == "没合上：Evo 没有回应，再试一次"
+    out["⑦ 那 19 个常量进 __all__"] = all(one in C.__all__ for one in (
+        "MERGE_TOGGLE", "MERGE_TOGGLE_OFF", "MERGE_SUMMARY", "MERGE_ONE", "MERGE_SUM", "MERGE_NOTE",
+        "MERGE_ORDER", "MERGE_CLEAR", "MERGE_CANCEL", "MERGE_SUBMIT", "MERGE_SUBMIT_BUSY",
+        "MERGE_MAX", "MERGE_MIN", "MERGE_MISSING", "MERGE_NOREPLY", "MERGE_DONE",
+        "MERGE_UP_ARIA", "MERGE_DOWN_ARIA", "MERGE_DEL_ARIA", "clock_text"))
+
+    #: ---------- `:2` can_merge：>= 2 才露 ----------
+    out["⑦ 4 段能合"] = card.can_merge() is True
+    out["⑦ toggle 露着"] = card.merge.isVisible()
+    out["⑦ toggle 有 objectName"] = card.merge.objectName() == "evoRecMergeToggle"
+    out["⑦ toggle 字 = :10"] = card.merge.text() == C.MERGE_TOGGLE
+    out["⑦ :10 那两个 aria"] = (card.merge.property("ariaControls"), card.merge.property("ariaExpanded")) == (
+        "rec-merge-bar", "false")
+    out["⑦ bar 默认收起"] = card.bar.isVisible() is False
+
+    #: ---------- 点 toggle 展开 ----------
+    card.toggle_merge(True)
+    app.processEvents()
+    out["⑦ 进合并模式"] = card.merging() is True
+    out["⑦ 字换成 :45 那句"] = card.merge.text() == C.MERGE_TOGGLE_OFF
+    out["⑦ aria-expanded 翻成 true"] = card.merge.property("ariaExpanded") == "true"
+    out["⑦ bar 露着"] = card.bar.isVisible()
+    out["⑦ bar 有 objectName"] = card.bar.objectName() == "evoRecMergeBar"
+    out["⑦ bar 那个 aria-busy"] = card.bar.property("aria-busy") == "false"
+
+    #: ---------- `:48` 那句跟着走（`merge.html:58-61` 三支）----------
+    out["⑦ :48 初值"] = card.summary_text() == C.MERGE_SUMMARY
+    out["⑦ summary 有 objectName"] = card.summary.objectName() == "evoRecMergeSummary"
+    out["⑦ summary aria-live"] = card.summary.property("ariaLive") == "polite"
+    card.pick(0)
+    out["⑦ 选一支那一句 = :60"] = card.summary_text() == C.MERGE_ONE
+    out["⑦ 角标是序号"] = [tile.data().get("pick") for tile in card.tiles] == [1, 0, 0, 0]
+    out["⑦ 角标那个 aria-pressed"] = [tile.data().get("pressed") for tile in card.tiles] == [True, False, False, False]
+    card.pick(2)
+    #: ⚠ duration 是 `12.0 + i` → 第 0 段 12 秒、第 2 段 14 秒，和 26 秒
+    out["⑦ 选两支那一句 = :61"] = card.summary_text() == C.MERGE_SUM.format(count=2, clock=C.clock_text(26))
+    out["⑦ order 露着"] = card.order.isVisible()
+    out["⑦ order 那个 aria-label = :50"] = card.order.property("ariaLabel") == C.MERGE_ORDER
+    out["⑦ order 里两颗 chip"] = card.order_box.count() == 2
+
+    #: ---------- 点第二下拿掉（`merge.html:116-117`）----------
+    card.pick(2)
+    out["⑦ 点第二下拿掉"] = card.picked() == ["hl/a0"]
+    out["⑦ 拿掉了角标清了"] = [tile.data().get("pick") for tile in card.tiles][2] == 0
+
+    #: ---------- `:50` 那个 ol 的调序（`merge.html:136-142`）----------
+    card.pick(1)
+    card.pick(3)
+    out["⑦ 选了四支"] = card.picked() == ["hl/a0", "hl/a1", "hl/a3"]
+    card.move_pick(2, -1)
+    out["⑦ 往前挪"] = card.picked() == ["hl/a0", "hl/a3", "hl/a1"]
+    card.move_pick(0, 1)
+    out["⑦ 往后挪"] = card.picked() == ["hl/a3", "hl/a0", "hl/a1"]
+    card.move_pick(0, -1)
+    out["⑦ 第一支往前挪不动"] = card.picked() == ["hl/a3", "hl/a0", "hl/a1"]
+    card.drop_pick(1)
+    out["⑦ 移除一支"] = card.picked() == ["hl/a3", "hl/a1"]
+
+    #: ---------- `:55-57` 三颗按钮的 enabled（`merge.html:81-85`）----------
+    out["⑦ :57 说明是 :53 那句"] = card.hint.text() == C.MERGE_NOTE
+    out["⑦ :55 清空能点"] = card.clear_btn.isEnabled() is True
+    out["⑦ :56 取消能点"] = card.cancel_btn.isEnabled() is True
+    out["⑦ :57 满 2 段能点"] = card.submit_btn.isEnabled() is True
+    out["⑦ :57 字 = :57"] = card.submit_btn.text() == C.MERGE_SUBMIT
+    card.clear_pick()
+    out["⑦ 清空以后 picked 空"] = card.picked() == []
+    out["⑦ 清空以后 :55 disabled"] = card.clear_btn.isEnabled() is False
+    out["⑦ 清空以后 summary 回 :48"] = card.summary_text() == C.MERGE_SUMMARY
+    out["⑦ 清空以后 order 收起"] = card.order.isVisible() is False
+    out["⑦ 不足 2 段 :57 disabled"] = card.submit_btn.isEnabled() is False
+
+    #: ---------- `:51` 那个 role="alert"（`merge.html:30-33` showErr）----------
+    card.error.setText(C.MERGE_MAX.format(count=card.merge_max))
+    out["⑦ :51 有 objectName"] = card.error.objectName() == "evoRecMergeError"
+    out["⑦ :51 role=alert"] = card.error.property("role") == "alert"
+
+    #: ---------- 退出（`merge.html:90-96`）----------
+    card.pick(0)
+    card.pick(1)
+    card.toggle_merge(False)
+    out["⑦ 退出清了选择"] = card.picked() == []
+    out["⑦ 退出 bar 收起"] = card.bar.isVisible() is False
+    out["⑦ 退出字换回来"] = card.merge.text() == C.MERGE_TOGGLE
+
+    #: ---------- 合并模式接了那一下就不 emit `watched`（`merge.html:111` preventDefault）----------
+    seen = []
+    card.watched.connect(lambda data: seen.append(data))
+    card.set_merging(False)
+    card.tiles[0].picked.emit(card.tiles[0].data())
+    out["⑦ 不在合并模式 emit 一次"] = len(seen) == 1
+    card.toggle_merge(True)
+    card.tiles[1].picked.emit(card.tiles[1].data())
+    out["⑦ 合并模式里不 emit"] = len(seen) == 1
+    out["⑦ 那一下真接了"] = card.picked() == ["hl/a1"]
+
+    #: ---------- `merge.html:119-121` 超了 maxMerge ----------
+    tight = C.ClipsCard(clips=clips[:3], can_save=False, merge_max=2)
+    tight.show()
+    app.processEvents()
+    tight.toggle_merge(True)
+    tight.pick(0)
+    tight.pick(1)
+    tight.pick(2)
+    out["⑦ 超了报错"] = tight.error.text() == C.MERGE_MAX.format(count=2)
+    out["⑦ 超了报错露着"] = tight.error.isVisible()
+    out["⑦ 超了没挤进去"] = tight.picked() == ["hl/a0", "hl/a1"]
+
+    #: ---------- 一段 / 两段（`:2` 那条边界）----------
+    one = C.ClipsCard(clips=clips[:1], can_save=False)
+    one.show()
+    app.processEvents()
+    out["⑦ 一段不能合"] = one.can_merge() is False
+    out["⑦ 一段 toggle 收着"] = one.merge.isVisible() is False
+    two = C.ClipsCard(clips=clips[:2], can_save=False)
+    two.show()
+    app.processEvents()
+    two.toggle_merge(True)
+    two.pick(0)
+    two.pick(1)
+    out["⑦ 两段就能合"] = two.can_merge() is True and two.submit_btn.isEnabled() is True
+
+    #: ---------- 铁律 24：`set_data()` 之后再刷一遍 ----------
+    two.set_data(clips[:1])
+    app.processEvents()
+    out["⑦ 换成一段以后 toggle 收着"] = two.merge.isVisible() is False
+    out["⑦ 换成一段退出合并"] = two.merging() is False and two.picked() == []
+    two.set_data(clips[:2])
+    app.processEvents()
+    out["⑦ 换回两段 toggle 又露"] = two.merge.isVisible() is True
+
+    #: ---------- 调序那三颗的 aria（`merge.html:72-77`）----------
+    #: ⚠ 这一段开头 `picked` 已经是 `["hl/a1"]`（上一段那一下勾进去的）—— `pick(0)` 加进去是
+    #: `["hl/a1", "hl/a0"]`，再 `pick(1)` 会**拿掉** `hl/a0`（`pick` 吃的是**格子下标**、不是
+    #: 顺序数组的下标）→ 只剩一支、「往后挪」那颗就 disabled 了。第 0、2 两格没碰过
+    card.set_merging(True)
+    card.pick(0)
+    card.pick(2)
+    #: ⚠ chip 是个 QFrame、不是 QLayoutItem 直接挂的 —— 走 `widget().layout()`
+    chip0 = card.order_box.itemAt(0).widget()
+    out["⑦ chip0 那个布局有"] = chip0.layout() is not None
+    out["⑦ 第 1 支往前那颗 disabled"] = not chip0.layout().itemAt(2).widget().isEnabled()
+    out["⑦ 第 1 支往后那颗能点"] = chip0.layout().itemAt(3).widget().isEnabled()
+    out["⑦ 移除那颗能点"] = chip0.layout().itemAt(4).widget().isEnabled()
+    out["⑦ 第 1 支往前那颗的 aria"] = chip0.layout().itemAt(2).widget().accessibleName() == C.MERGE_UP_ARIA.format(
+        count=1)
+    out["⑦ 移除那颗的 aria"] = chip0.layout().itemAt(4).widget().accessibleName() == C.MERGE_DEL_ARIA.format(
+        count=1)
+    out["⑦ chip0 序号是 1"] = chip0.layout().itemAt(0).widget().text() == "1"
+
+    #: ---------- `clock_text`（`merge.html:58` 那个 clock()）----------
+    out["⑦ clock_text 不到一小时"] = C.clock_text(75) == "01:15"
+    out["⑦ clock_text 过一小时"] = C.clock_text(3661) == "1:01:01"
+    out["⑦ clock_text 0 / None"] = (C.clock_text(0), C.clock_text(None)) == ("00:00", "00:00")
+    out["⑦ clock_text 夹负数"] = C.clock_text(-5) == "00:00"
+
+    #: ---------- 纯函数：`_paths()` 按点选顺序出（`panel_recordings.py:1341-1346`）----------
+    card.set_merging(False)
+    card.set_data(clips)
+    card.set_merging(True)
+    card.pick(3)
+    card.pick(1)
+    out["⑦ _paths 照顺序"] = card._paths(card.picked()) == ["/tmp/a3.mp4", "/tmp/a1.mp4"]
+    card.clear_pick()
+    return out
+
+
+
+def waveform_checks():
+    """第 137 轮：轨道那层音频波形（`:103-104` 那一族）。
+
+    ① 格子级：`set_waveform` 三种输入；② 页级：缓存命中直接画、没命中后台线程
+    补画（假 `get_waveform`）。真 ffmpeg 不跑——源码机上有 ffmpeg 的机器两条路
+    都该画出来，测试只保证接线和降级。"""
+    import base64 as _b64
+    import time
+    out = {}
+    peaks = lambda n: _b64.b64encode(bytes((i * 7) % 256 for i in range(n))).decode()  # noqa: E731
+
+    # ---------- ① 格子级 ----------
+    lane = W.EventLane(None, 242.0, [], [])
+    out["格子：缓存那份 dict 进得去"] = lane.set_waveform(
+        {"ok": True, "step": 0.05, "duration": 242.0, "peaks": peaks(300)}) is True
+    out["格子：peaks 解码存着"] = len(lane._wf) == 300
+    out["格子：垃圾 peaks 不炸、算没有"] = lane.set_waveform({"ok": True, "peaks": "!!!!"}) is False
+    out["格子：没有音轨（ok 假）也清"] = lane.set_waveform({"ok": False, "reason": "no_audio"}) is False
+    out["格子：清掉"] = lane.clear_waveform() is None and lane._wf is None
+
+    # ---------- ② 页级 ----------
+    conn = seed(_TEMP / "qt-rec-watch.db")
+    T.seed_recordings(conn)
+    folder = panel_recordings.folder()
+    stem = sorted(str(one.relative_to(folder).with_suffix("")).replace("\\", "/")
+                  for one in folder.glob("*/*.mp4"))
+    if not stem:
+        out["有录像可放"] = False
+        return out
+    data = W.load_watch(stem[0], conn)
+    item = dict(data.get("item") or {})
+    item.setdefault("black", False)
+    hit = {"ok": True, "step": 0.05, "duration": 242.0, "peaks": peaks(256)}
+    real_read = W.recording_waveform.read_cache
+    real_get = W.recording_waveform.get_waveform
+    try:
+        # 缓存命中：建页时同步画，不起线程
+        W.recording_waveform.read_cache = lambda video, data_dir=None: dict(hit)
+        page = W.RecWatchPage(None, dict(data, item=item, edit=dict(EDIT)), conn)
+        app.processEvents()
+        out["页：缓存命中直接画（不去抽）"] = len(page.lane._wf or []) == 256
+        # 第 138 轮：同一份也落到剪辑轨的放大条（`:44` `rec-zoom-wf`）
+        editor = page.editor
+        out["页：剪辑轨也拿到（同一份）"] = (editor is not None
+                                              and len(editor.zoom.track._wf or []) == 256)
+        editor.zoom.track.resize(600, 34)
+        editor.zoom.set_view({"lo": 30.0, "hi": 45.0, "factor": 1.0}, [30.0, 45.0])
+        editor.zoom.track.grab()          # paintEvent 走一遍（视野 30-45s 那一段）
+        out["页：放大条画出来不炸"] = True
+        # 缓存没命中：后台线程补画（req 对号后落 UI）
+        W.recording_waveform.read_cache = lambda video, data_dir=None: None
+        got = {"ok": True, "step": 0.05, "duration": 242.0, "peaks": peaks(128)}
+        W.recording_waveform.get_waveform = lambda video, ffmpeg, duration=None, data_dir=None, \
+            request_id=None: dict(got)
+        page._start_waveform()
+        for _ in range(200):
+            app.processEvents()
+            if page.lane._wf:
+                break
+            time.sleep(0.01)
+        out["页：没命中——后台抽回来画上"] = len(page.lane._wf or []) == 128
+        # 晚到那趟不作数：换 req 之后旧结果回来丢掉
+        late = {"ok": True, "step": 0.05, "duration": 242.0, "peaks": peaks(64)}
+        W.recording_waveform.get_waveform = lambda video, ffmpeg, duration=None, data_dir=None, \
+            request_id=None: (time.sleep(0.05), dict(late))[1]
+        page.lane.clear_waveform()
+        page._start_waveform()
+        page._wf_req += 1          # 结果回来之前又问了一趟 → 这趟不作数
+        for _ in range(120):
+            app.processEvents()
+            time.sleep(0.01)
+        out["页：晚到的旧结果丢掉"] = page.lane._wf is None
+    finally:
+        W.recording_waveform.read_cache = real_read
+        W.recording_waveform.get_waveform = real_get
+        #: ⚠ 第 139 轮：这一页建的时候装了个 app 级 `_IoKeys`——不摘的话页面被谁
+        #: 挂着（环也好、线程引用也好）它就一直在过滤器链头抢键：旧页先 act、
+        #: 返回 True 把 io_checks 那页的键全吞了。removeEventFilter 是确定性摘法
+        app.removeEventFilter(page._io_keys)
+        page.deleteLater()
+        app.processEvents()
+    return out
+
+
+def io_checks():
+    """第 139 轮键盘对账：`_recordings_watch_edit_keys.html:2-8`——剪辑开着时
+    I = 起点、O = 终点；输入框里 / 按着 Ctrl / 面板收着都不算。
+
+    app 级过滤器（`_IoKeys`），`app.sendEvent`（实例那个）打哪都经过它。
+    ⚠ 起点吸附关键帧（`snap_floor`）：EDIT 的关键帧有 30/60/…——I 那发给 61、
+    落 60；终点不吸。⚠ 建页会顺手起个波形线程（真 ffmpeg）——这里假掉它并等
+    线程回来，不然进程退出时线程还在 spawn、堆损坏 0xC0000374。"""
+    import threading
+    import time as _time
+
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QLineEdit
+    out = {}
+
+    def tap(key, text, mods=Qt.KeyboardModifier.NoModifier):
+        #: ⚠ `QApplication.sendEvent`（静态）只走接收者自己的过滤器、**不过 notify**
+        #: ——app 级的装不上就看不见。实例 `app.sendEvent` 才走 notify 那条全路
+        app.sendEvent(page, QKeyEvent(QEvent.KeyPress, key, mods, text))
+        app.processEvents()
+
+    conn = seed(_TEMP / "qt-rec-watch.db")
+    T.seed_recordings(conn)
+    folder = panel_recordings.folder()
+    stem = sorted(str(one.relative_to(folder).with_suffix("")).replace("\\", "/")
+                  for one in folder.glob("*/*.mp4"))
+    data = W.load_watch(stem[0], conn)
+    item = dict(data.get("item") or {})
+    item.setdefault("black", False)
+    real_read = W.recording_waveform.read_cache
+    real_get = W.recording_waveform.get_waveform
+    W.recording_waveform.read_cache = lambda video, data_dir=None: None
+    W.recording_waveform.get_waveform = lambda *a, **k: {"ok": True, "step": 0.05,
+                                                         "duration": 242.0, "peaks": ""}
+    try:
+        page = W.RecWatchPage(None, dict(data, item=item, edit=dict(EDIT)), conn)
+        page.resize(1200, 800)
+        page.show()
+        page._set_right(1)
+        app.processEvents()
+        deadline = _time.monotonic() + 5.0
+        while _time.monotonic() < deadline and any(t.name == "evo-waveform" for t in threading.enumerate()):
+            app.processEvents()
+            _time.sleep(0.01)
+        editor = page.editor
+        out["剪辑轨在"] = editor is not None
+        #: ⚠ `act("add")` 的默认段 [head, head+5] 会被 `snap_floor` 把 5 掐回 0
+        #: （关键帧 0/30/…）掐成零长度 → 显式给一段 [30, 60]
+        #: ⚠ set_in / set_out **都**吸附关键帧（`:105` 那句 `snap_floor`，微调条那个
+        #: 「终点不吸」说的是把手拖拽、不是这两个键）→ 播放头给 91、落 90
+        editor.add_piece([30.0, 60.0])
+        editor.lane.set_head(121.0)
+        tap(Qt.Key.Key_O, "o")
+        out["O：终点吸附挪到 120"] = float(editor._pieces[0][1]) == 120.0
+        editor.lane.set_head(181.0)
+        tap(Qt.Key.Key_O, "O")
+        out["大写 O 一样（181 → 180）"] = float(editor._pieces[0][1]) == 180.0
+        editor.lane.set_head(61.0)
+        tap(Qt.Key.Key_I, "i")
+        out["I：起点吸附关键帧（61 → 60）"] = float(editor._pieces[0][0]) == 60.0
+        #: 焦点在输入框里：不算。⚠ offscreen 下 `line.setFocus()` 常常接不住
+        #: （`focusWidget()` 是 None——没有活动窗口那套），而 shiboken 的类上
+        #: **静默吞掉** `QApplication.focusWidget = ...` 这种赋值——换模块全局那个
+        #: 名字（过滤器按 `W.QApplication.focusWidget()` 查的）才作数
+        line = QLineEdit(page)
+
+        class _FakeApp:
+            focusWidget = staticmethod(lambda: line)
+
+        real_app = W.QApplication
+        W.QApplication = _FakeApp
+        try:
+            editor.lane.set_head(8.0)
+            tap(Qt.Key.Key_I, "i")
+            out["输入框里：I 不动"] = float(editor._pieces[0][0]) == 60.0
+        finally:
+            W.QApplication = real_app
+        #: 面板收着（`panel.hidden`）：不算
+        page._set_right(0)
+        editor.lane.set_head(15.0)
+        tap(Qt.Key.Key_I, "i")
+        out["面板收着：I 不动"] = float(editor._pieces[0][0]) == 60.0
+        #: 按着 Ctrl：不算
+        page._set_right(1)
+        tap(Qt.Key.Key_I, "i", Qt.KeyboardModifier.ControlModifier)
+        out["按着 Ctrl：I 不动"] = float(editor._pieces[0][0]) == 60.0
+        #: 摘掉 app 级过滤器 + 把页面删了（别留给 GC 的环）
+        app.removeEventFilter(page._io_keys)
+        page.deleteLater()
+        app.processEvents()
+    finally:
+        W.recording_waveform.read_cache = real_read
+        W.recording_waveform.get_waveform = real_get
+    return out
+
+
 groups = (("text_checks", text_checks), ("page_checks", page_checks), ("copy_checks", copy_checks),
-          ("tag_checks", tag_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+          ("tag_checks", tag_checks), ("merge_checks", merge_checks), ("waveform_checks", waveform_checks),
+          ("io_checks", io_checks))
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)
+

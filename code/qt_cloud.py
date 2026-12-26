@@ -558,7 +558,6 @@ class CloudCard(_Themed, QFrame):
         self.host_desc.setText(bound_name_text(got))
         self.last.setText(got.get("last_text") or "")
         self.last.setVisible(bool(got.get("last_text")))
-        text = got.get("last_text") or ""
         self.last.setProperty("failed", bool(got.get("last_failed")))
         self.sync_button.setEnabled(True)
         self.old_box.setVisible(ask_old(got))
@@ -792,9 +791,8 @@ class BindDialog(_Themed, QDialog):
             self.actions["retry"].setVisible(True)
         return result
 
-    def feed_check(self, got):
-        """`/cloud/check` 那个回包 → 模板 170–193 行那个 `poll`。"""
-        return feed_check(self, got)
+    #: ⚠ 第 141 轮 ruff F811：原来这儿还有一份光转发的 `feed_check`，被下面 :840
+    #: 那份带 STEP_OLD 判断的同名方法罩着——转发那份删掉（模块级的 `feed_check()` 还在）
 
     def start(self):
         self._left = EXPIRE_SECONDS

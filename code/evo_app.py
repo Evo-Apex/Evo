@@ -34,7 +34,6 @@ import multiprocessing
 import os
 import platform
 import re
-import shutil
 import socket
 import sys
 import threading
@@ -61,7 +60,6 @@ import pystray  # noqa: E402
 from PIL import Image, ImageDraw, ImageOps  # noqa: E402
 
 import app_settings  # noqa: E402
-import app_shell  # noqa: E402
 import autostart  # noqa: E402
 import data_move  # noqa: E402
 import evo_usage  # noqa: E402
@@ -79,6 +77,9 @@ APP_NAME = "Evo"
 _INSTANCE_TAG = hashlib.sha1(str(DATA_DIR).lower().encode("utf-8")).hexdigest()[:12]
 MUTEX_NAME = f"Local\\EvoTracker-{_INSTANCE_TAG}"
 RETRY_AFTER_ERROR = 60  # 记录出错后，至少等这么多秒再重新开始，免得反复出错
+RESTART_STABLE_SECONDS = 300  # 重启后的记录子程序稳定运行这么久后允许再次快速重启
+HEARTBEAT_TIMEOUT = 120  # 运行中心跳超过这么久未更新则判定子程序卡住
+HEARTBEAT_STARTUP_GRACE = 180  # 子程序启动后首次心跳宽限时间
 COLLECT_EXIT_WAIT = 100  # 记录子进程存战绩 合成录像 更新和搬家最多等旧 Evo 120 秒
 PANEL_PORTS = range(5000, 5020)
 HOTKEY_SETTING = hotkey.SETTING_KEY
@@ -600,6 +601,10 @@ class _QueueStatus(dict):
         self.queue = queue
 
     def __setitem__(self, key, value):
+        if key == "heartbeat":
+            self.queue.put(("heartbeat", value))
+            super().__setitem__(key, value)
+            return
         if self.get(key) != value:
             self.queue.put(("status", key, value))
         super().__setitem__(key, value)
@@ -639,9 +644,12 @@ def collect_process(stop, queue):
 class Recorder:
     """在后台管理记录：游戏在运行、没暂停时启动记录子程序；游戏关掉、暂停或退出时让它安全停下。"""
 
-    def __init__(self, log, game_names=GAME_PROCESSES, check_seconds=5, on_change=None):
+    def __init__(self, log, game_names=GAME_PROCESSES, check_seconds=5, on_change=None,
+                 heartbeat_timeout=HEARTBEAT_TIMEOUT, heartbeat_grace=HEARTBEAT_STARTUP_GRACE):
         self.log, self.game_names, self.check_seconds = log, game_names, check_seconds
         self.on_change = on_change or (lambda: None)
+        self.heartbeat_timeout = heartbeat_timeout
+        self.heartbeat_grace = heartbeat_grace
         self.paused = False
         self.held = False  # 正在搬数据文件夹（data_move.py）：不开始记录，正在记录的也停下
         self.state = "waiting"  # waiting 等待游戏 / recording 正在记录 / paused 已暂停
@@ -650,6 +658,9 @@ class Recorder:
         self._wake, self._quit = threading.Event(), threading.Event()
         self._stop, self._proc, self._loop_thread = None, None, None
         self._last_error = 0.0
+        self._last_heartbeat = None
+        self._proc_started_at = None
+        self._killed_proc = None
         self._restarted = False  # 记录程序要求过马上重来（capture.NeedRestart）：只马上重来一次，再要就按出错等一会儿
         self.screen = game_window.ScreenWatch(log)  # Apex 的窗口挪到副屏、挪回主显示器时写日志（Evo 只截主显示器）
         self._screen_failed = False  # 看窗口在哪块显示器上出了没想到的错：这次游戏开着时不再看
@@ -692,9 +703,20 @@ class Recorder:
             if want and not self._recording():
                 self.log("检测到游戏在运行，开始记录")
                 self._start_collect()
+            elif want and self._recording():
+                self._check_heartbeat()
+                if self._restarted and self._recording():
+                    now = time.monotonic()
+                    if (self._last_heartbeat is not None
+                            and now - self._last_heartbeat <= self.heartbeat_timeout
+                            and self._proc_started_at is not None
+                            and now - self._proc_started_at >= RESTART_STABLE_SECONDS):
+                        self._restarted = False
             elif not want and self._recording():
                 self.log("停止记录：" + ("已暂停" if self.paused else "游戏已关闭"))
                 self._stop_collect()
+            if not game:
+                self._restarted = False
             self._set_state("paused" if self.paused else ("recording" if self._recording() else "waiting"))
             self._watch_screen(game)
             self._wake.wait(self.check_seconds)
@@ -722,10 +744,46 @@ class Recorder:
         self._stop, queue = ctx.Event(), ctx.Queue()
         # 名字不要改：设置页删截图时靠它认出"正在记录"，不动正在记录的文件夹（screenshots.recording_folder）
         self._proc = ctx.Process(target=collect_process, args=(self._stop, queue), name="evo-collect", daemon=True)
+        self._last_heartbeat = None
+        self._proc_started_at = time.monotonic()
         self._proc.start()
         evo_usage.mark(self._proc.pid, "record")  # 总览页的「Evo 占用」分开显示
         threading.Thread(target=self._read, args=(self._proc, queue, self.status), name="collect-reader",
                          daemon=True).start()
+
+    def _check_heartbeat(self):
+        now = time.monotonic()
+        if self._last_heartbeat is None:
+            if self._proc_started_at is None or now - self._proc_started_at <= self.heartbeat_grace:
+                return
+            reason = f"启动后 {now - self._proc_started_at:.0f} 秒未收到心跳（超过 {self.heartbeat_grace} 秒）"
+        else:
+            elapsed = now - self._last_heartbeat
+            if elapsed <= self.heartbeat_timeout:
+                return
+            reason = f"已 {elapsed:.0f} 秒未收到心跳（超过 {self.heartbeat_timeout} 秒）"
+        _write_log(self.log, f"记录子程序可能卡住（{reason}），正在结束并重启", logging.WARNING)
+        proc, stop_evt = self._proc, self._stop
+        self._killed_proc = proc
+        self._proc = None
+        self._last_heartbeat = None
+        self._proc_started_at = None
+        if stop_evt is not None:
+            stop_evt.set()
+        if proc is not None and proc.is_alive():
+            proc.join(timeout=3)
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5)
+            if proc.is_alive() and hasattr(proc, "kill"):
+                proc.kill()
+                proc.join(timeout=2)
+        if self._restarted:
+            self._last_error = time.monotonic()
+            _write_log(self.log, f"刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
+        else:
+            self._restarted = True
+            self._start_collect()
 
     def _read(self, proc, queue, status):
         """把子程序发来的日志写进日志文件，局数更新到 status。子程序结束、消息读完就退出。"""
@@ -734,24 +792,37 @@ class Recorder:
                 kind, *rest = queue.get(timeout=0.5)
             except Empty:
                 continue
+            current = (proc is not self._killed_proc) and (self._proc is None or proc is self._proc)
             if kind == "log":
                 if len(rest) >= 2 and isinstance(rest[0], int):
                     _write_log(self.log, rest[1], rest[0])
                 else:
                     self.log(rest[0])
+            elif kind == "heartbeat":
+                if proc is self._proc:
+                    now = time.monotonic()
+                    self._last_heartbeat = now
+                    if (self._restarted and self._proc_started_at is not None
+                            and now - self._proc_started_at >= RESTART_STABLE_SECONDS):
+                        self._restarted = False
             elif kind == "status":
-                status[rest[0]] = rest[1]
-                self.on_change()
+                if current:
+                    status[rest[0]] = rest[1]
+                    if rest[0] == "saved" and rest[1] > 0:
+                        self._restarted = False
+                    self.on_change()
             elif kind == "restart":
-                if self._restarted:
-                    self._last_error = time.monotonic()
-                    _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
-                else:
-                    self._restarted = True
-                    _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
+                if current:
+                    if self._restarted:
+                        self._last_error = time.monotonic()
+                        _write_log(self.log, f"{rest[0]}；刚才已经马上重来过一次，{RETRY_AFTER_ERROR} 秒后重试", logging.WARNING)
+                    else:
+                        self._restarted = True
+                        _write_log(self.log, f"{rest[0]}，马上重新开始记录", logging.WARNING)
             elif kind == "error":
-                self._last_error = time.monotonic()
-                _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
+                if current:
+                    self._last_error = time.monotonic()
+                    _write_log(self.log, f"记录出错，{RETRY_AFTER_ERROR} 秒后重试：\n{rest[0]}", logging.ERROR)
         self._wake.set()
 
     def _stop_collect(self):
@@ -767,6 +838,8 @@ class Recorder:
             if self._proc.is_alive():
                 _write_log(self.log, f"记录子程序 {COLLECT_EXIT_WAIT} 秒内没有停下（可能还在转 MP4 或剪高光），强制结束", logging.ERROR)
                 self._proc.terminate()
+        self._last_heartbeat = None
+        self._proc_started_at = None
 
     def _set_state(self, state):
         if state != self.state:
@@ -793,55 +866,6 @@ def window_process(url, focus=None, queue=None):
     return qt_shell.run_window(url=url)
 
 
-MAX_BROKEN_BACKUPS = 2
-
-
-def _broken_sort_key(path):
-    """把 broken-YYYYMMDD-HHMMSS[-N] 拆成按时间与数字序号递增的排序键。"""
-    parts = path.name.split("-")
-    stamp = "-".join(parts[1:3]) if len(parts) >= 3 else path.name
-    seq = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
-    return stamp, seq, path.name
-
-
-def _quarantine_webview_cache(cache_dir, log, *, keep=MAX_BROKEN_BACKUPS):
-    """WebView2 首次初始化失败时把窗口缓存子项移入 broken 子目录，保留 webview 单一根目录并限制历史份数。"""
-    cache = Path(cache_dir)
-    if not cache.is_dir():
-        return False
-    items = [p for p in cache.iterdir() if p.name not in ("app-shell", "runtime") and not p.name.startswith("broken-")]
-    if not items:
-        return False
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    same_sec = [p for p in cache.iterdir() if p.is_dir() and (p.name == f"broken-{stamp}" or p.name.startswith(f"broken-{stamp}-"))]
-    if same_sec:
-        next_seq = max(_broken_sort_key(p)[1] for p in same_sec) + 1
-        backup = cache / f"broken-{stamp}-{next_seq}"
-    else:
-        backup = cache / f"broken-{stamp}"
-    moved = 0
-    try:
-        backup.mkdir(parents=True, exist_ok=True)
-        for item in items:
-            item.replace(backup / item.name)
-            moved += 1
-    except OSError as exc:
-        if moved == 0:
-            shutil.rmtree(backup, ignore_errors=True)
-        _write_log(log, f"隔离旧 WebView2 缓存失败（{exc}），继续重试", logging.WARNING)
-        return False
-    if moved:
-        log(f"已隔离可能损坏的 WebView2 缓存到 webview/{backup.name}")
-    others = sorted(
-        (p for p in cache.iterdir() if p.is_dir() and p.name.startswith("broken-") and p != backup),
-        key=_broken_sort_key,
-    )
-    keep_old = max(0, keep - 1)
-    stale = others[:-keep_old] if keep_old > 0 else others
-    for old in stale:
-        shutil.rmtree(old, ignore_errors=True)
-    return moved > 0
-
 
 class PanelServer:
     """第一次点"打开面板"时，在本程序里启动面板（只接受本机访问），然后开 Evo 窗口。
@@ -866,68 +890,24 @@ class PanelServer:
 
         threading.Thread(target=run, name="panel-warm", daemon=True).start()
 
-    def _spawn_window(self, url):
-        with self._lock:
-            if self._closing:
-                return
-            if self._window is not None and self._window.is_alive():
-                return
-            ctx = multiprocessing.get_context("spawn")
-            focus, queue = ctx.Event(), ctx.Queue()
-            proc = ctx.Process(target=webview2.run_window, args=(url, focus, queue), name="evo-window", daemon=True)
-            proc.start()
-            self._window, self._focus = proc, focus
-        evo_usage.mark(proc.pid, "window")
-        threading.Thread(target=self._watch_window, args=(proc, queue, url), name="window-watch", daemon=True).start()
-
-    def _watch_shell(self, shell):
-        def wait():
-            shell.wait_closed()
-            with self._lock:
-                still_current = self._shell is shell
-                if still_current:
-                    self._shell = None
-                notify = still_current and not self._closing
-            if notify:
-                self.on_window_closed()
-
-        threading.Thread(target=wait, name="shell-watch", daemon=True).start()
-
-    def _open_fallback(self, url, *, request_notice=False):
-        with self._lock:
-            if self._closing or self._opening_fallback:
-                return
-            existing = self._shell
-            self._opening_fallback = True
-        try:
-            if existing is not None and existing.is_alive():
-                if existing.focus():
-                    return
-            if request_notice:
-                import notice_center
-
-                notice_center.request_open()
-            shell = app_shell.launch_app_window(url, DATA_DIR / "webview" / "app-shell")
-            if shell is not None:
-                with self._lock:
-                    closing_now = self._closing
-                    if not closing_now:
-                        self._shell = shell
-                if closing_now:
-                    shell.close()
-                    return
-                self.log(f"已改用独立应用窗口打开面板（{shell.name}）")
-                self._watch_shell(shell)
-                return
-            webbrowser.open(url)
-        finally:
-            with self._lock:
-                self._opening_fallback = False
+#: ⚠ 第 130 轮删掉的四块死代码（合上游 #293 那批以后留下的；`tests/test_qt_shell.py` 那条
+#: 「PanelServer 用 qt_shell 开窗（不再有 spawn 出来的 evo-window 子进程）」的闸抓到的）：
+#: ① `_spawn_window()` —— 老 pywebview 那一支：`ctx.Process(target=webview2.run_window, …)`，
+#:    进程名就叫 evo-window（`tests/test_qt_shell.py` 那条闸拿这个字面量当"还有子进程"的标记），
+#:    而 `code/webview2.py` 这一支已经删了 ⇒ **真跑到就是 ImportError**；
+#:    它还读 `self._window`，`__init__` 里根本没设过这个属性
+#: ② `_watch_window()`（上游有、我们这一支没有）、③ `_watch_shell()`、④ `_open_fallback()`
+#:    （`app_shell.launch_app_window` 那条「独立应用窗口」的退路）—— 只被 `open()` 尾巴上
+#:    那几行叫，而那几行永远到不了
+#: ⑤ `open()` 的尾巴：`raise_existing` / `use_fallback` / `old_shell` 三个局部量 + `with` 块
+#:    之后那 9 行 —— 我们这一支 `with` 里每条路都 `return`，后面全是死的（缺陷类 114
+#:    「搬过来零消费者」）
+#: ⑥ `MAX_BROKEN_BACKUPS` / `_broken_sort_key()` / `_quarantine_webview_cache()` —— 隔离
+#:    WebView2 缓存的坏备份目录，同进程 Qt 壳没有 WebView2 缓存；上游加它进来时唯一的调用点
+#:    正好在 ① 里面（缺陷类 118 那一族）
+#: ⑦ `import app_shell` —— 只有 ④ 用；`code/app_shell.py` 本身留着（`panel_data.py` 还在用）
 
     def open(self, window=True):
-        raise_existing = None
-        use_fallback = False
-        old_shell = None
         with self._lock:
             if self._closing:
                 return None
@@ -951,16 +931,6 @@ class PanelServer:
                 return url
             evo_usage.mark(os.getpid(), "window")
             return url
-        if old_shell is not None:
-            old_shell.close()
-        if use_fallback:
-            self._open_fallback(url, request_notice=True)
-            return url
-        import notice_center
-
-        notice_center.request_open()
-        self._spawn_window(url)
-        return url
 
     def _window_closed(self):
         """窗口线程报告：用户关掉了窗口（Evo 还在托盘里）。"""
@@ -1246,6 +1216,8 @@ def main():
             return
         state = recorder.state
         text = tips[state] + (f"（已记 {recorder.saved} 局）" if recorder.saved else "")
+        if state == "recording" and recorder.status.get("fg_paused"):
+            text += " · 切出已暂停"
         icon.icon = icons[state]
         icon.title = f"{APP_NAME} · {text}"
         icon.update_menu()

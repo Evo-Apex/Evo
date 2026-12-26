@@ -302,6 +302,76 @@ def widget_checks(page, out):
                               Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
     app.processEvents()
     out["拖一个 JSON 进来"] = page.plan_name.text() == "拖进来的"
+    # ---- ⚠ 第 148 轮（PR #297 评审）：「应用到游戏」那颗 + 确认框 accept/reject ----
+    #: ① `apply_btn.clicked.connect(self.apply_to_game)` 零参包了一层：`clicked` 把
+    #:    `checked=False` 喂进去当 `requested`——空表单点按钮直接 TypeError
+    #: ② 确认框：按钮盒手动 addWidget 的，accept/reject 谁都没连——框关不上、
+    #:    `exec()` 回值悬着。连上之后 Accepted 才写、取消就回空
+    import qt_notices_small
+
+    page.clear_form()
+    page.apply_btn.click()
+    out["空表单点按钮不炸"] = page.status.text() == "先填写可应用的游戏设置"
+    page.set_data({"vsync": "三重缓冲"})
+    page.rows["vsync"]._empty = False
+    page.rows["vsync"].input.setCurrentIndex(page.rows["vsync"].input.count() - 1)
+    #: ② 确认框：按钮盒手动 addWidget 的，accept/reject 谁都没连——框关不上、
+    #:    `exec()` 回值悬着。连上之后 Accepted 才写、取消就回空。
+    #:    ⚠ 拦 exec 那一支（真框会弹、offscreen 上点不动）：点 go/cancel 直接
+    #:    调 dialog 自己的 accept/reject（按钮盒连过去的那两个槽）
+    seen = {}
+    real_dialog = qt_notices_small.ApexConfigDialog
+    real_apply = A.apply_changes
+
+    class SpyDialog(real_dialog):
+        def exec(self):
+            seen["dialog"] = self
+            seen["exec"] = True
+            seen["lines"] = self.count()
+            return 1        # 1 = Accepted
+
+    qt_notices_small.ApexConfigDialog = SpyDialog
+    A.apply_changes = lambda requested: (None, " spy：写下")
+    try:
+        page.apply_btn.click()
+        app.processEvents()
+        out["确认框弹出来了"] = seen.get("exec") is True
+        dlg = seen.get("dialog")
+        out["确认框列了改动"] = seen.get("lines", 0) >= 1
+        if dlg is not None:
+            dlg.accept()            # 点「确认应用」那颗走的那条槽
+            app.processEvents()
+            out["Accepted 才写"] = "spy" in page.status.text()
+        #: 取消那一支：reject → exec 回 Rejected → 不写。⚠ 状态字得先清——`_say`
+        #: 是裸 setText，上一支「 spy：写下」还留着，「取消不写盘」永远真；
+        #: 表单也得真填回去（上一支 accept 之后 diff 空了，不清就落回「先填写」那支）
+        page.set_data({"vsync": "三重缓冲"})
+        page.rows["vsync"]._empty = False
+        page.rows["vsync"].input.setCurrentIndex(page.rows["vsync"].input.count() - 1)
+        page._say("")
+        seen.clear()
+        A.apply_changes = lambda requested: (_ for _ in ()).throw(AssertionError("取消不该写"))
+        seen.clear()
+
+        class SpyDialog2(SpyDialog):
+            def exec(self):
+                seen["dialog"] = self
+                seen["exec"] = True
+                seen["lines"] = self.count()
+                return 0            # 0 = Rejected
+
+        qt_notices_small.ApexConfigDialog = SpyDialog2
+        page.apply_btn.click()
+        app.processEvents()
+        dlg2 = seen.get("dialog")
+        out["取消那一下也弹框"] = dlg2 is not None
+        if dlg2 is not None:
+            dlg2.reject()
+            app.processEvents()
+            out["取消不写盘"] = "spy" not in page.status.text()
+    finally:
+        qt_notices_small.ApexConfigDialog = real_dialog
+        A.apply_changes = real_apply
     return True
 
 

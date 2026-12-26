@@ -48,10 +48,13 @@ def loc_checks():
     #: 41 → 42（第 114 轮末）：一键更新那一条 `code/qt_update.py`
     #: 42 → 45（第 118 轮）：`qt_seasons.py`（赛季那一页拆出来）、`qt_ask.py`（启动那七道门）、
     #: `qt_account.py`（账户整页）、`qt_recordings_watch.py` 那一批补页。
+    #: 45 → **46**（第 141 轮合上游）：`qt_stats_tables.py`（542e1ff8，队友/传奇/组合三张表拆出去）
     #: **这一条写死是有意的**（上面第 57 行那段注释）：加文件是结构性的，变了要有人看一眼
-    out["45 个文件"] = got["qt_files"] == 45
+    out["46 个文件"] = got["qt_files"] == 46
     out["行数过万"] = got["qt_lines"] > 10000
-    out["82 个模板"] = got["templates"] == 82
+    #: ⚠ 第 130 轮：82 → **83**。上游 #293 那批把录像播放页的合并条又拆出一片
+    #: （合上游之后实测 83 个 `*.html`）
+    out["83 个模板"] = got["templates"] == 83
     out["模板过万"] = got["template_lines"] > 10000
     out["25 个蓝图"] = got["blueprints"] == 25
     # **比值别写死**（2026-12-21 第 64 轮复查抓的）。那两个数是给报告用的，不是门槛 ——
@@ -151,12 +154,17 @@ def cli_checks():
 
 
 groups = (("loc_checks", loc_checks), ("runtime_checks", runtime_checks), ("cli_checks", cli_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

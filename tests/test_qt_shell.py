@@ -312,7 +312,9 @@ def icon_checks():
 
     dark = qt_theme.nav_icon("overview", "dark")
     light = qt_theme.nav_icon("overview", "light")
-    out["主题按钮和导航项都拿到 QIcon"] = isinstance(dark, QIcon) and bool(dark.availableSizes())
+    #: ⚠ 第 133 轮 ruff F841：`light` 原来拿到就扔 —— 补进断言（浅色的那颗也得是 QIcon）
+    out["主题按钮和导航项都拿到 QIcon"] = (isinstance(dark, QIcon) and bool(dark.availableSizes())
+                                          and isinstance(light, QIcon) and bool(light.availableSizes()))
     out["同一个图标第二次是同一个对象（有缓存，不重画 SVG）"] = (
         qt_theme.nav_icon("stats", "dark") is qt_theme.nav_icon("stats", "dark"))
     muted_dark = first_lit(qt_theme.icon_pixmap("overview", qt_theme.DARK["muted"]))
@@ -530,6 +532,19 @@ def window_checks(db_path):
     win.show_page("matches")
     app.processEvents()
 
+    #: 第 133 轮：`resync_picks` 那个 getattr 钩子（电竞页挂的名字，`open_match` 同款
+    #: 口径）—— 塞一个带计数器的假页进栈，`show_page` 切过去得调它一次
+    from PySide6.QtWidgets import QWidget
+
+    hits = []
+    fake = QWidget()
+    fake.resync_picks = lambda: hits.append(True)
+    win.pages.addWidget(fake)
+    win._pages["esports.page"] = fake
+    win.show_page("esports.page")
+    app.processEvents()
+    out["show_page 调 resync_picks（第 133 轮名册跨页同步）"] = hits == [True]
+
     win.sidebar.set_collapsed(True)
     collapsed = win.sidebar.width()
     texts = [b.text() for b in win.sidebar._group.buttons()]
@@ -559,6 +574,30 @@ def window_checks(db_path):
     out["空库不炸（0 行、写着共 0 局）"] = (
         empty_win.current_page().model.rowCount() == 0
         and empty_win.current_page().count.text() == "共 0 局")
+
+    #: ---------- ⚠ 第 145 轮：圣诞装扮（`_side.html:30-34` 灯 + `:66-68` 帽子 + `style_base.css:204` 图标）----------
+    _xmas = qt_theme.is_christmas()
+    out["圣诞：窗口期判断"] = _xmas == (
+        "20261223" <= __import__("time").strftime("%Y%m%d") < "20261228")
+    out["圣诞：侧边栏灯排"] = (win.sidebar.lights is not None) == _xmas
+    if win.sidebar.lights is not None:
+        from PySide6.QtWidgets import QLabel as _QL  # noqa: PLC0415
+
+        _lamps = win.sidebar.lights.findChildren(_QL)
+        out["圣诞：七颗灯"] = len(_lamps) == 7
+        out["圣诞：灯 pixmap 画出来了"] = all(
+            lamp.pixmap() is not None and not lamp.pixmap().isNull() for lamp in _lamps)
+    out["圣诞：品牌图标换了"] = win.sidebar.brand_face.pixmap() is not None
+    import qt_side as _qs
+    _blocks = None
+    for _w in win.findChildren(_qs.SideBlocks):
+        _blocks = _w
+        break
+    out["圣诞：帽子挂上了"] = (_blocks is not None and _blocks.hat is not None) == _xmas
+    out["圣诞：帽子 pixmap 画出来了"] = (
+        _blocks.hat.pixmap() is not None and not _blocks.hat.pixmap().isNull()) if _blocks and _blocks.hat else True
+    out["圣诞：christmas_until 有值"] = (qt_theme.christmas_until() > 0) == _xmas
+    out["圣诞：图标不是空图"] = qt_theme.christmas_icon() is not None
 
     win.apply_theme("light")
     win.toggle_theme()  # → 深色，并写进数据文件夹
@@ -622,10 +661,255 @@ def qss_checks():
     return out
 
 
+def db_own_checks():
+    """⚠ 第 146 轮（PR #297 评审 #1）：账户隔离库归属。
+
+    评审复现：A、B 各一局，B 登录（隔离库 `evo_acctB.db`）→ 窗口那头的连接还是启动时
+    `storage.connect()` 开的主库 → 按「清空全部数据」：A 被清空、B 还在，备份文件名按 B 算、
+    内容是 A 的。修在三处：`open_db()`/`db_file()` 按当前账户解析、窗口 `reconnect_db()`
+    换库重建（账户页登录/退出接上）、`_press_clear()` 写之前核归属。"""
+    out = {}
+    import account
+    import qt_account
+    import qt_app
+    import qt_settings
+    import qt_shell
+    import storage
+    from PySide6.QtWidgets import QMessageBox
+
+    app = QApplication.instance() or QApplication([])
+    main_db = Path(storage.DB_PATH)
+    iso_db = main_db.with_name("evo_acctB.db")
+    saved_state = account.state
+    saved_tray = qt_shell._state.get("conn")
+    main_db.parent.mkdir(parents=True, exist_ok=True)  # 还没人连过库时 data/ 目录不存在
+    iso_db.write_bytes(b"")
+    opens = []  # 开过的连接都记着，收尾一条条关（Windows 上开着句柄就删不掉文件）
+    try:
+        # ---- open_db / db_file 按登录账户解析 ----
+        account.state = lambda: {"id": "acctB"}
+        conn = qt_shell.open_db()
+        out["open_db：登录隔离库账户时开 evo_acctB.db"] = (
+            Path(conn.execute("PRAGMA database_list").fetchone()["file"]).name == iso_db.name)
+        out["db_file：跟着解析"] = Path(qt_shell.db_file()).name == iso_db.name
+        conn.close()
+        account.state = lambda: None
+        conn = qt_shell.open_db()
+        out["open_db：没登录开主库"] = (
+            Path(conn.execute("PRAGMA database_list").fetchone()["file"]).name == main_db.name)
+        conn.close()
+
+        # ---- 两库各一局 ----
+        _ins = ("INSERT INTO matches (ended_at, player_name, legend, map, mode, placement, kills, damage, "
+                "survival_time, assists, knockdowns, rp_delta, needs_review) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        conn_a = storage.connect(main_db)
+        opens.append(conn_a)
+        n_a0 = storage.query_matches(conn_a, limit=1)[1]
+        conn_a.execute(_ins, ("2026-12-20 12:00:00", "玩家A146", "Bloodhound", "World's Edge", "ranked",
+                              1, 5, 1500, 100, 1, 2, 3, 0))
+        conn_a.commit()
+        conn_b = storage.connect(iso_db)
+        opens.append(conn_b)
+        conn_b.execute(_ins, ("2026-12-21 12:00:00", "玩家B146", "Bloodhound", "World's Edge", "ranked",
+                              1, 6, 1600, 110, 2, 3, 4, 0))
+        conn_b.commit()
+
+        # ---- 窗口（握着旧的主库连接）+ 设置页 + 清空 ----
+        window = qt_app.EvoWindow(conn=conn_a)
+        page = qt_settings.SettingsPage(parent=window, defer=False)
+        saved_exec = QMessageBox.exec
+        account.state = lambda: {"id": "acctB"}
+        QMessageBox.exec = lambda self, *a, **k: QMessageBox.StandardButton.Ok
+        try:
+            page._press_clear()
+        finally:
+            QMessageBox.exec = saved_exec
+
+        n_b = storage.query_matches(storage.connect(iso_db), limit=1)[1]
+        n_a = storage.query_matches(storage.connect(main_db), limit=1)[1]
+        out["清空：清的是 B 的库（账户的库）"] = n_b == 0
+        out["清空：A 的库（主库）没动"] = n_a == n_a0 + 1
+        baks = sorted(main_db.parent.glob("evo_acctB.db.bak-clear-*"))
+        out["备份：按 B 命名，只有一份"] = len(baks) == 1
+        if baks:
+            bak_conn = storage.connect(baks[0])
+            opens.append(bak_conn)
+            rows, total = storage.query_matches(bak_conn, limit=5)
+            out["备份：内容是 B 库的数据"] = total == 1 and any(r["player_name"] == "玩家B146" for r in rows)
+        out["重连：窗口的连接换成隔离库"] = (
+            Path(window._conn.execute("PRAGMA database_list").fetchone()["file"]).name == iso_db.name)
+        out["重连：页缓存丢掉、只剩当前页骨架"] = len(window._pages) == 1
+        out["重连：托盘那份也换了"] = qt_shell._state.get("conn") is window._conn
+
+        # ---- 账户页那颗钩子：登录/退出 → 窗口换库 ----
+        calls = []
+
+        class _W:
+            def reconnect_db(self):
+                calls.append(1)
+
+        class _FakeSelf:
+            def window(self):
+                return _W()
+
+        qt_account.AccountPage._reconnect_db(_FakeSelf())
+        out["账户页：登录/退出接上窗口换库"] = calls == [1]
+
+        # ---- 收尾 ----
+        account.state = saved_state
+        qt_shell._state["conn"] = saved_tray
+        clean = storage.connect(main_db)  # conn_a 被 reconnect_db 关了（就是修复本身），另开一条删
+        opens.append(clean)
+        clean.execute("DELETE FROM matches WHERE player_name = '玩家A146'")
+        clean.commit()
+        window.deleteLater()
+        page.deleteLater()
+        app.processEvents()
+        try:
+            window._conn.close()  # reconnect_db 换上去的那条隔离库连接（不在 opens 里）
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        account.state = saved_state
+        for one in opens:
+            try:
+                one.close()
+            except Exception:  # noqa: BLE001  reconnect_db 关过的再关一次不碍事
+                pass
+        for extra in (iso_db, Path(str(iso_db) + "-wal"), Path(str(iso_db) + "-shm")):
+            try:
+                extra.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for bak in main_db.parent.glob("evo_acctB.db.bak-clear-*"):
+            try:
+                bak.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return out
+
+
+def pick_account_checks(db_path):
+    """⚠ 第 147 轮（PR #297 评审）：侧边栏同库切游戏账号（`_pick_account`）——
+    ① 开箱页的键是 `packs.page`，按裸键 `"packs"` 拿永远是 None；
+    ② 战绩页 `reload()` 只重取数，`_query` 里的账号还是旧的——先 `load_accounts()`
+    重拼条件再取数，不然列表还按账号 1 查。"""
+    out = {}
+    app, win = qt_app.build(["--db", str(db_path), "--limit", "50"])
+    win.show()
+    app.processEvents()
+
+    calls = []
+
+    class _StubMatches:
+        def load_accounts(self):
+            calls.append("matches.load_accounts")
+
+        def reload(self):
+            calls.append("matches.reload")
+
+    class _StubPacks:
+        def reload(self):
+            calls.append("packs.reload")
+
+    saved = dict(win._pages)
+    win._pages["matches"] = _StubMatches()
+    win._pages["packs.page"] = _StubPacks()
+    try:
+        win._pick_account("1")
+    finally:
+        win._pages.clear()
+        win._pages.update(saved)
+    out["战绩页：先 load_accounts 重拼条件、再 reload"] = (
+        calls[:2] == ["matches.load_accounts", "matches.reload"])
+    out["开箱页（packs.page 那个键）也重载了"] = "packs.reload" in calls
+    return out
+
+
+def startup_checks(db_path):
+    """⚠ 第 148 轮（PR #297 评审）：`open_window` 那两条路——
+
+    ① 启动中的请求合并：窗口线程还没把窗建出来（第一次 show 之前）再调一次，
+      原来会起第二条线程、两个窗口；现在记最新的 on_closed 合并进第一条。
+    ② 建窗线程炸了不能默默死掉：有地址退回浏览器开面板，异常记进 `_state["error"]`
+      （`window_error()` 取）。
+
+    不真建窗——`build_window` 换成闸门 stub，`open_window` 起的那条线程跑到 stub 上。
+    """
+    import threading
+    import webbrowser
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    import qt_shell
+
+    @contextmanager
+    def patched(obj, name, value):
+        """临时换掉一个模块上的函数（用完换回去）。"""
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        try:
+            yield value
+        finally:
+            setattr(obj, name, old)
+
+    out = {}
+    built = []
+    gate = threading.Event()
+
+    def slow_build(url=None, conn=None, on_closed=None, **kw):
+        win_stub = SimpleNamespace(on_closed=None, shown=False, deleteLater=lambda: None)
+        win_stub.show = lambda: setattr(win_stub, "shown", True)
+        built.append(win_stub)
+        gate.wait(5)
+        return SimpleNamespace(exec=lambda: 0, processEvents=lambda: None), win_stub
+
+    closed1 = lambda: None  # noqa: E731
+    closed2 = lambda: None  # noqa: E731
+    with patched(qt_shell, "build_window", slow_build):
+        qt_shell.open_window(url=None, conn=None, on_closed=closed1)
+        qt_shell.open_window(url=None, conn=None, on_closed=closed2)
+        gate.set()
+        thread = qt_shell._state.get("thread")
+        if thread is not None:
+            thread.join(5)
+        #: 计数要等线程跑完再数——`open_window` 返回时那条线程可能还没摸到 append
+        out["启动中只起一条线程"] = len(built) == 1
+        #: 合并的那一份 on_closed 记下来，建好窗时取最新的
+        out["最新 on_closed 合并进去了"] = bool(built) and built[-1].on_closed is closed2
+        out["建出来 show 了一次"] = bool(built) and built[-1].shown
+
+    #: ② 建窗炸了：有地址退回浏览器，异常记账
+    opened = []
+
+    def boom_build(url=None, conn=None, on_closed=None, **kw):
+        raise ImportError("测试装的：qt_app 导不动")
+
+    with patched(qt_shell, "build_window", boom_build), \
+            patched(webbrowser, "open", lambda url: opened.append(url)):
+        qt_shell.open_window(url="http://127.0.0.1:9/")
+        thread = qt_shell._state.get("thread")
+        if thread is not None:
+            thread.join(5)
+        out["建窗炸了走浏览器兜底"] = opened == ["http://127.0.0.1:9/"]
+        out["异常记在 window_error"] = "ImportError" in (qt_shell.window_error() or "")
+        #: 下一次开窗（成功那条路）把账清掉
+        with patched(qt_shell, "build_window", slow_build):
+            gate.clear()
+            qt_shell.open_window(url=None, conn=None, on_closed=None)
+            out["新一次开窗清掉旧账"] = qt_shell.window_error() is None
+            gate.set()
+            thread = qt_shell._state.get("thread")
+            if thread is not None:
+                thread.join(5)
+    return out
+
+
 def main():
     print("Qt 壳的地基（色值对 CSS、模型、窗口）")
     # QApplication 要在画像素之前就在（QPixmap / QPainter 没有 app 会直接 fastfail）
-    app = QApplication.instance() or QApplication([])
+    # ⚠ 第 133 轮 ruff F841：原来赋给 `app` 从来没人用 —— 各 checks 自己建自己的，这里只要它存在
+    QApplication.instance() or QApplication([])
     checks = {}
     checks.update(palette_checks())
 
@@ -637,7 +921,10 @@ def main():
     checks.update(icon_checks())
     checks.update(chrome_checks(conn))
     checks.update(window_checks(db_path))
+    checks.update(pick_account_checks(db_path))  # ⚠ 第 147 轮：切账号后各页重载（评审 #3）
+    checks.update(startup_checks(db_path))  # ⚠ 第 148 轮：启动合并 + 建窗线程异常（评审 #6）
     checks.update(shell_checks(db_path))
+    checks.update(db_own_checks())  # ⚠ 第 146 轮：账户隔离库归属（评审 #1）
     checks.update(qss_checks())
     return report(checks)
 

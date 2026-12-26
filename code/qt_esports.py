@@ -92,6 +92,18 @@ FAV_EVENTS_HEAD = "关注的选手有比赛"  # `:76` 那个 h3（关注的人�
 FAV_WHO = "关注的："            # `:214` JS `eventRow` 里那句「关注的：A、B」
 LIVE_TAG = "进行中"             # `:203` 那枚 es-live-tag
 WATCH_GO = "看名单和直播"        # `:216` 那颗（没开始的也能点进去，2026-11-17 用户要的）
+#: ---- 第 132 轮：自选多视角（上游 #303；`esports.html:170` 那颗圆点 + `:185-189` 选择栏）----
+PICK_INFO = "已选"                       # `:186` 「已选 N / 9 位」那一格
+PICK_MAX = 9                             # `panel_esports.CUSTOM_MAX`；JS `:380` `MAX_PICK`
+PICK_HINT_MAX = "最多选择 9 位主播"       # `:187` `#es-pick-hint`（3 秒后收回去）
+PICK_CLEAR = "清空"                      # `:188`
+PICK_GO = "进入多视角"                    # `:189`
+PICK_KEY = "esports-custom-ids"          # 网页 `:380` localStorage "evo-esports-custom-ids"
+PICK_ASK = "选择 {name} 加入多视角"       # `:654` aria-label 那两档
+PICK_ASKED = "取消选择 {name}，移出多视角"
+PICK_TIP = "加入多视角"                   # `:655` title 那两档
+PICK_TIPPED = "移出多视角"
+CUSTOM_NAME = "自选多视角"                # `panel_esports.custom_watch()` 那个 event.name
 DIALOG_TITLE = "开播时通知你？"  # `_esports_follow.html:20` 那个 h2
 #: `:23` 末尾那个「电竞页“我关注的”」—— 网页那边是正文里的两个弯引号，`tools/qt_copy.py` 的
 #: `CJK` 那个字符类里没有 `“` `”` → 模板那一片在引号那儿断成两截（`以后可以在电竞页` +
@@ -104,8 +116,21 @@ DIALOG_NO = "不用通知"          # `:26`
 DIALOG_YES = "开播时通知我"     # `:27`
 NO_QUERY = "没查到谁在播，可能是网络连不上"
 ASKING = "正在看谁在播…"
+#: `esports.html:39-41` 那个骨架屏（上游 #293 加的）：`#es-boot-skel[aria-busy][aria-label="正在加载赛程"]`
+#: 里面「正在进行」那一栏的 `<span class="es-count" role="status">正在获取赛程…</span>`
+#: —— 拉赛程这一瞬、赛程还没到手时念的一句。壳里以前那一格是**空的**（`live_title` 右边直接是
+#: `addStretch`），只有主播那一栏的 `ASKING`。
+#: ⚠ 一整串一个常量（`tools/qt_copy.py` 那把尺子的干草堆是整个 `code/*.py` 的字符串字面量，
+#: `…` 后面那个省略号不是分隔符，拆开就对不上 —— 第 130 轮 `:41 正在获取赛程` 报缺就是缺这一整串）
+LOADING_TEXT = "正在获取赛程…"
 #: `esports.html:131` 那颗刷新（第 122 轮补）
 ST_REFRESH = "刷新"
+#: `:160-161` 上游 #293 那批新加的两颗（`.es-st-tools` 里、`.es-st-refresh` 前面）：
+#: `:160` `<button class="es-st-tool" id="es-st-only-live" aria-pressed="false">只看开播</button>`
+#: （`:561-565` 那颗 + `:386-396` `applyFilter()`）· `:161` `id="es-st-pin-live">开播置顶</button>`
+#: （`:566` + `:438-453` `byLive()`）。壳里第 130 轮以前**两颗都没有**
+ST_ONLY_LIVE = "只看开播"
+ST_PIN_LIVE = "开播置顶"
 #: `esports.html:90` 那颗药丸（第 121 轮补的：第 118 轮的注释写着它、壳里没画）
 ES_ADMIN = "赛事管理员：毛毛"
 #: `style_esports.css:79` `.es-admin` 那一颗的配色（`qt_theme.py` 归 lead → 这里先自己贴一份，
@@ -379,6 +404,7 @@ def nav_index(key):
 
 __all__ = ['LIVE_ASK', 'live_statuses', 'avatar_pixmap',  # 第 83 轮加的三样
            "STATUS_SECONDS", "OFFLINE_LABEL", "UNKNOWN_LABEL", "LIVE_TEXT", "NO_ONE", "NO_QUERY", "ASKING",
+           "LOADING_TEXT",
            "FOOTER", "PLATFORM_DOT", "NAV_TABS", "EsportsError", "event_view", "follow_of", "member_of",
            "collect", "count_text", "state_text", "live_summary", "streamer_states", "more_text", "avatar_of",
            "follow_count", "nav_index", "FAV_EVENTS_HEAD", "STALE_HEAD", "STALE_TAIL", "STALE_TEXT",
@@ -393,6 +419,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolButton,
                                QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
+import app_settings  # 第 132 轮：多视角名册存哪（PICK_KEY，网页那边是 localStorage）
 import qt_recommend  # `:87` 那颗「推荐主播」+ 那个弹窗（第 118 轮才有消费者）
 import qt_theme
 from qt_overview import _Themed  # 主题那一套（colors() / set_theme）
@@ -643,14 +670,31 @@ class StreamerCard(_Themed, QFrame):
 
     clicked = Signal(str)  # streamer id
     starred = Signal(str)
+    #: 第 132 轮：那颗圆点开关（`:170` `.es-st-pick`）—— (id, 勾上没有)
+    pick_toggled = Signal(str, bool)
 
-    def __init__(self, parent=None, star=True):
+    def __init__(self, parent=None, star=True, pick=True):
         QFrame.__init__(self, parent)
         self.setObjectName("evoEsStreamer")
         self.streamer_id = ""
         box = QHBoxLayout(self)
         box.setContentsMargins(10, 8, 10, 8)
         box.setSpacing(8)
+        #: `:170` 那颗 `.es-st-pick`：26×26 圆点（CSS :105），网页是绝对定位压在卡左上角、
+        #: 卡本身 `padding-left: 38px`（:103）—— 壳里卡是横向一条摆的，圆点当第一列更省
+        #: 版面。「我关注的」那一排（`:991` 那些 `star=False` 的）网页没有这颗（不在
+        #: `.es-st-grid` 里），`pick=False` 连建都不建
+        self.pick = None
+        if pick:
+            self.pick = QPushButton("✓")
+            self.pick.setObjectName("evoEsStPick")
+            self.pick.setCheckable(True)
+            self.pick.setFixedSize(26, 26)
+            self.pick.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.pick.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.pick.setToolTip(PICK_TIP)
+            self.pick.clicked.connect(self._pick_clicked)
+            box.addWidget(self.pick, 0)
         self.avatar = QLabel("·")
         self.avatar.setObjectName("evoEsAvatar")
         self.avatar.setFixedSize(36, 36)
@@ -774,6 +818,26 @@ class StreamerCard(_Themed, QFrame):
         self._room = member_data.get("url") or ""
         self._watch = member_data.get("watch") or ""
         self._elide()
+        return self
+
+    # ---------- 第 132 轮：自选多视角那颗圆点 ----------
+    def _pick_clicked(self):
+        """用户那一下（`:840-862` 那个委托）：aria-label / title 跟着两档换，
+        `pick_toggled` 发给页面去记名册。上限和选择栏是页面的事。"""
+        on = bool(self.pick is not None and self.pick.isChecked())
+        if self.pick is not None:
+            self.pick.setToolTip(PICK_TIPPED if on else PICK_TIP)
+            self.pick.setAccessibleName((PICK_ASKED if on else PICK_ASK).format(name=self._name or "?"))
+        self.pick_toggled.emit(self.streamer_id, on)
+
+    def set_picked(self, on=None):
+        """页面重摆卡片之后把勾补回去（`:651` `syncPickCard` 那一档）。
+        `setChecked` 不发 `clicked`，所以不会绕回 `_pick_clicked`。"""
+        if self.pick is None:
+            return None
+        self.pick.setChecked(bool(on))
+        self.pick.setToolTip(PICK_TIPPED if on else PICK_TIP)
+        self.pick.setAccessibleName((PICK_ASKED if on else PICK_ASK).format(name=self._name or "?"))
         return self
 
     def urls(self):
@@ -1053,6 +1117,9 @@ class EsportsPage(_Themed, QWidget):
 
     back = Signal()
     watch = Signal(str)  # event_id → 看直播页
+    #: 第 132 轮：选择栏「进入多视角」那颗（`:189`，网页那边是带 `?ids=` 的 `<a>`）——
+    #: 发选中的 id 名册（有序、去重、≤ 9），宿主接去 `open_watch(custom_ids=…)`
+    watch_custom = Signal(object)
 
     def __init__(self, parent=None, defer=True, data=None, now=None):
         QWidget.__init__(self, parent)
@@ -1062,6 +1129,13 @@ class EsportsPage(_Themed, QWidget):
         self._payload = data  # 传进来的赛程留着，「再试一次」不用重新联网
         self._now = now  # 分组用的时刻（测试钉住它；缺省用真 now）
         self._statuses = {}
+        #: 第 132 轮：自选多视角的名册（`:380` `pickedIds`，有序）。存 `app_settings`
+        #: （网页那边是 localStorage "evo-esports-custom-ids"，键名照搬去掉前缀）
+        self._picked = [str(i) for i in (app_settings.get(PICK_KEY) or []) if str(i)]
+        self._pick_hint_t = QTimer(self)
+        self._pick_hint_t.setSingleShot(True)
+        self._pick_hint_t.setInterval(3000)   # `:644` 那个 3000 ms
+        self._pick_hint_t.timeout.connect(lambda: self.pick_hint.setVisible(False))
         self._asking = False  # 正在问谁在播（`:378` `ask()` 开头 `button.disabled = true` 那一档）
         box = QVBoxLayout(self)
         # `CONTENT_PAD` 是三元「上、左右、下」= (24, 40, 48)，照 `style_base.css:120`
@@ -1187,6 +1261,14 @@ class EsportsPage(_Themed, QWidget):
         self.live_title = QLabel("正在进行")
         self.live_title.setObjectName("evoSectionTitle")
         head.addWidget(self.live_title)
+        #: `:41` `.es-count[role=status]`「正在获取赛程…」那一格（只有赛程还没到手时露，
+        #: 见 `set_loading()` / `set_data()`）
+        self.live_status = QLabel("")
+        self.live_status.setObjectName("evoEsLoading")
+        self.live_status.setProperty("muted", True)
+        self.live_status.setAccessibleName("正在加载赛程")   # `:39` 那个 aria-label
+        self.live_status.setVisible(False)
+        head.addWidget(self.live_status)
         head.addStretch(1)
         head.addWidget(qt_recommend.attach_button(self))
         #: `:90` `<span class="es-admin">赛事管理员：毛毛</span>`（`style_esports.css:79` 那颗药丸：
@@ -1229,7 +1311,28 @@ class EsportsPage(_Themed, QWidget):
         self.st_refresh.setToolTip("再问一遍谁在播")
         self.st_refresh.setVisible(False)
         self.st_refresh.clicked.connect(self._press_refresh)
-        self.column.addWidget(self.st_refresh)
+        #: `:159` 那个 `<span class="es-st-tools">` 那一组三颗（壳里以前只有刷新那颗）
+        self.st_tools = QHBoxLayout()
+        self.st_tools.setContentsMargins(0, 0, 0, 0)
+        self.st_tools.setSpacing(8)
+        self.st_tools.addWidget(self.st_refresh)
+        self.st_only = QPushButton(ST_ONLY_LIVE)
+        self.st_only.setObjectName("evoEsStTool")
+        self.st_only.setCheckable(True)                      # `:160` 那个 `aria-pressed`
+        self.st_only.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.st_only.setToolTip("只留在播的主播")
+        self.st_only.setVisible(False)
+        self.st_only.toggled.connect(self.set_filter)
+        self.st_tools.addWidget(self.st_only)
+        self.st_pin = QPushButton(ST_PIN_LIVE)
+        self.st_pin.setObjectName("evoEsStTool")
+        self.st_pin.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.st_pin.setToolTip("在播的排前面")
+        self.st_pin.setVisible(False)
+        self.st_pin.clicked.connect(self.pin_live_top)
+        self.st_tools.addWidget(self.st_pin)
+        self.st_tools.addStretch(1)
+        self.column.addLayout(self.st_tools)
         self.st_none = QLabel(NO_ONE)
         self.st_none.setObjectName("evoEsNone")
         self.column.addWidget(self.st_none)
@@ -1278,6 +1381,36 @@ class EsportsPage(_Themed, QWidget):
         #: 抓图上一辈子看不见。模板那边那个位置是 `<summary>` 里的 `span#es-st-more-text`
         #: （`:154`），壳里对应的是 `st_more` 自己的字（`:1330` `setText(more_text(...))`）
         self.st_more.toggled.connect(self._toggle_more)
+        # ---------- 第 132 轮：多视角选择栏（`:185-189`，网页 sticky bottom，壳里跟在网格后面）----------
+        self.pick_bar = QFrame()
+        self.pick_bar.setObjectName("evoEsPickBar")
+        pick_row = QHBoxLayout(self.pick_bar)
+        pick_row.setContentsMargins(10, 8, 10, 8)
+        pick_row.setSpacing(12)
+        self.pick_info = QLabel("")
+        self.pick_info.setObjectName("evoEsPickInfo")
+        pick_row.addWidget(self.pick_info, 0)
+        self.pick_hint = QLabel(PICK_HINT_MAX)
+        self.pick_hint.setObjectName("evoEsPickHint")
+        self.pick_hint.setProperty("ariaLive", "polite")   # `:187` role="status" aria-live
+        self.pick_hint.setVisible(False)
+        pick_row.addWidget(self.pick_hint, 0)
+        pick_row.addStretch(1)
+        self.pick_clear = QPushButton(PICK_CLEAR)
+        self.pick_clear.setObjectName("evoGhost")
+        self.pick_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pick_clear.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.pick_clear.clicked.connect(self._clear_picks)
+        pick_row.addWidget(self.pick_clear, 0)
+        self.pick_go = QPushButton(PICK_GO)
+        self.pick_go.setObjectName("evoEsPickGo")
+        self.pick_go.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pick_go.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.pick_go.clicked.connect(lambda: self.watch_custom.emit(list(self._picked)))
+        pick_row.addWidget(self.pick_go, 0)
+        self.pick_bar.setVisible(False)
+        self.column.addWidget(self.pick_bar)
+        self._sync_pick_bar()
         # 即将开始 / 最近结束
         self.up_title = QLabel("即将开始")
         self.up_title.setObjectName("evoSectionTitle")
@@ -1352,6 +1485,60 @@ class EsportsPage(_Themed, QWidget):
         if not self._loaded:
             self._loaded = True
             self.reload()
+
+    def set_filter(self, live_only=None):
+        """`:160` 那颗「只看开播」（`:561-565` 那颗 + `:386-396` `applyFilter()`）。
+
+        网页是 `card.parentNode.hidden = onlyLive && !isLive`（`:393`）—— 主播卡藏的是
+        外面那个 `<li>`，壳里就是卡片自己。`:395` 那句
+        `none.hidden = !(onlyLive && finished && totalLive === 0)`：
+        **只看开播 + 问完一轮 + 一个都没开播** 才露「现在没有人在播。」
+        """
+        self._only_live = (bool(getattr(self, "_only_live", False)) if live_only is None
+                           else bool(live_only))
+        if self.st_only.isChecked() != self._only_live:       # `toggled` 会再喊一次，挡掉
+            self.st_only.setChecked(self._only_live)
+        total = 0
+        for card in self.streamer_cards.values():
+            is_live = bool(getattr(card, "live", False))
+            total += 1 if is_live else 0
+            card.setVisible(not (self._only_live and not is_live))
+        self.st_none.setVisible(self._only_live and bool(self._statuses) and total == 0)
+        return total
+
+    def pin_live_top(self):
+        """`:161` 那颗「开播置顶」（`:438-453` `byLive()`）。
+
+        网页 `:452-453` 是 `byLive(favGrid)` + `byLive(grid)` 两次、**稳定排序**、没有开关。
+        ⚠ 壳里 `:1442-1451` 本来就把在播的塞主网格、其余进折叠栏 —— **默认就是置顶的**；
+        这颗是那颗按钮的落点：点一下把名单本身按「在播的在前」稳定排一遍再重排网格，
+        所以两堆内部那个顺序也是「在播优先」（网页 `byLive` 那一档）。
+
+        ⭐ **第 130 轮 lead 拍板：这颗在壳里是幂等的稳定排序，不是开关** ——
+        没有 `pressed` 态、没有「取消置顶」那一支（网页也没有），点第二次结果一样、看着像没反应，
+        **那是幂等不是坏掉**，别当 bug 修。
+        要让「点了才有可见变化」得改的是**默认行为**（默认按名单顺序摆、点过才置顶 =
+        第 113 轮 `split_streamers()` 那笔账，网页那边是不是也该一起改要先想清楚）——
+        单独一条提交、单独想，第 130 轮**不进 PR #297**，记成遗留。
+        """
+        order = sorted(self._data.get("streamers") or [],
+                       key=lambda one: 0 if (self._statuses or {}).get(one["id"], {}).get("state") == "live" else 1)
+        data = dict(self._data or {})
+        data["streamers"] = order
+        self._data = data
+        self._place_streamers()
+        return [one["id"] for one in order]
+
+    def set_loading(self, on=True):
+        """`:39` 那个骨架屏的状态位：赛程还没到手 → `:41` 那格写「正在获取赛程…」。
+
+        网页那边是 `{% if not loaded %}{% if refreshing %}` 那一支（整页换成骨架屏 +
+        `aria-busy="true"`）；壳里赛程是线程下好再 `set_data()` 的，所以露不露只看
+        `loaded`：没到手就念一句，到手了收回去。
+        """
+        self.live_status.setText(LOADING_TEXT if on else "")
+        self.live_status.setVisible(bool(on))
+        return self.live_status
 
     def reload(self):
         """「再试一次」（模板 40 行那个链接）：有传进来的赛程就用它，没有就联网重下。"""
@@ -1468,12 +1655,68 @@ class EsportsPage(_Themed, QWidget):
             card.set_member(item)
             card.clicked.connect(self._open)
             card.starred.connect(self._star)
+            card.pick_toggled.connect(self._toggle_pick)
             card.set_followed(item["id"] in wanted)
+            card.set_picked(item["id"] in self._picked)   # 重画之后把勾补回去
             self.st_cards[item["id"]] = card
         self.streamer_cards = dict(self.st_cards)
         self.follow.set_follow(self._data.get("follow") or {}, self._statuses)
         self._place_streamers()
         return self
+
+    # ---------- 第 132 轮：选择栏那三件事（`:640-680` 那几个 JS 函数）----------
+    def _toggle_pick(self, streamer_id, on):
+        """圆点那一下（`:840-862` 委托）：进名册 / 出名册；满了弹那句话 3 秒。"""
+        if on:
+            if streamer_id in self._picked:
+                return self._sync_pick_bar()
+            if len(self._picked) >= PICK_MAX:
+                self.pick_hint.setVisible(True)
+                self._pick_hint_t.start()
+                card = self.streamer_cards.get(streamer_id)
+                if card is not None:
+                    card.set_picked(False)   # 没进去，弹回去（`:656-658` 那档）
+                return self._sync_pick_bar()
+            self._picked.append(streamer_id)
+        else:
+            if streamer_id not in self._picked:
+                return self._sync_pick_bar()
+            self._picked.remove(streamer_id)
+            self.pick_hint.setVisible(False)
+        return self._sync_pick_bar()
+
+    def _clear_picks(self):
+        """`:864` 那颗「清空」：名册清零、卡上的勾全摘、栏收回去。"""
+        self._picked = []
+        self.pick_hint.setVisible(False)
+        for card in self.streamer_cards.values():
+            card.set_picked(False)
+        return self._sync_pick_bar()
+
+    def _sync_pick_bar(self):
+        """`:659-667` `syncPickBar()`：格数、栏的露藏、存一份名册。"""
+        n = len(self._picked)
+        self.pick_info.setText(f"{PICK_INFO} {n} / {PICK_MAX} 位")
+        self.pick_bar.setVisible(n > 0)
+        app_settings.set_value(PICK_KEY, self._picked)
+        return n
+
+    def picked_ids(self):
+        """名册的只读一份（看直播页那边「右键移出」之后同步回来也用这个口径）。"""
+        return list(self._picked)
+
+    def resync_picks(self):
+        """第 133 轮（brief132 ⑥ 那条账）：看直播页右键移出把新名册存回 settings 之后，
+        **这边当前这份**的栏不会自己知道——宿主 `show_page` 切回电竞页时调这个重读
+        （和 `open_match` 那个 getattr 钩子同款口径）。没变就不动卡、不重写文件。"""
+        fresh = [str(i) for i in (app_settings.get(PICK_KEY) or []) if str(i)]
+        if fresh == self._picked:
+            return len(self._picked)
+        self._picked = fresh
+        for sid, card in self.st_cards.items():
+            card.set_picked(sid in fresh)
+        self._sync_pick_bar()
+        return len(self._picked)
 
     def _press_refresh(self):
         """`:385` 那颗：先把 `es-st-count` 写回「正在看谁在播…」，再问一遍（`ask(true)`）。
@@ -1499,8 +1742,11 @@ class EsportsPage(_Themed, QWidget):
         #: 第 114 轮：「再试一次」跟着 `loaded` / `stale` 露（`esports.html:40` / `:46`）
         self.reload_btn.setVisible(not self._data.get("loaded") or bool(self._data.get("stale")))
         if not self._data.get("loaded"):
+            #: `:37-41` 那一支：赛程没到手 → 「正在获取赛程…」（骨架屏那一格）
+            self.set_loading(True)
             self.live_none.setText("赛事信息没有读到，可能是网络连不上。")
             return self._data
+        self.set_loading(False)
         self.read_at.setText(f"赛程读于 {self._data['read_at']}" if self._data.get("read_at") else "")
         #: `:43` `{% if stale %}`：那句「下面是 … 读到的赛程，可能不是最新的」（`:44` `.grow` 那一格）
         stale = bool(self._data.get("stale"))

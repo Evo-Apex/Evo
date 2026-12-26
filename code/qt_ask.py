@@ -635,7 +635,10 @@ def answer(key, value, conn=None, question=None):
             import app_settings  # noqa: PLC0415
 
             app_settings.set_value("update_auto", bool(value))
-            _check_now()
+            #: ⚠ 第 148 轮（PR #297 评审）：网页 `panel_update.py:26-28` 只在**开**的时候
+            #: 马上查一次；原来拒绝那一支也查——拒完自动检查转头又跑一趟
+            if value:
+                _check_now()
         elif key == "autostart":
             import autostart  # noqa: PLC0415
 
@@ -1075,6 +1078,11 @@ class AskDialog(_Themed, QDialog):
         self.asked_done.connect(self.close)
         self.stack.setCurrentIndex(0)
         self.set_move(job, result)
+        #: ⚠ 第 148 轮（PR #297 评审）：没搬家任务、也没「刚搬完」那条 flash 时，
+        #: 空横幅不占首屏——网页 `:91-116` 那个 banner 是有 job 或 result 才渲染的。
+        #: 原来首屏停在空白 move 页，首次询问要手动翻一页才看得见（可见按钮 0 个）
+        if job is None and result is None and self.stack.count() > 1:
+            self.stack.setCurrentIndex(1)
         self.apply_theme()
 
     # ---------- 摆哪一件 ----------
@@ -1107,8 +1115,14 @@ class AskDialog(_Themed, QDialog):
         return self._name
 
     def set_move(self, job=None, result=None):
-        """搬家那一块：在搬的 phase（`job`），或者刚搬完那一条 flash（`result`）。"""
-        return self._move.set_result(result) if job is None else self._move.set_job(job)
+        """搬家那一块：在搬的 phase（`job`），或者刚搬完那一条 flash（`result`）。
+
+        ⚠ 第 148 轮（PR #297 评审）：在搬就把横幅翻回前台（`poll_job` 半秒一次，
+        首屏可能已经停在提问那一页了）。"""
+        if job is not None:
+            self.stack.setCurrentWidget(self._move)
+            return self._move.set_job(job)
+        return self._move.set_result(result)
 
     def set_blocked(self, key, text):
         """`:128` 那一行（老数据那一问：现在不能改的原因）。"""

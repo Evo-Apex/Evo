@@ -80,7 +80,10 @@ def collect_checks(conn, out):
     out["range_label 是本赛季那句"] = data["range_label"] in ("本赛季",) or data["range_label"]
     out["account 四个键都在"] = set(data["account"]) >= {"all", "current", "names", "account_id"}
     kd = data["kd"] or {}
-    out["KD 三格：全部 / 排位 / 匹配"] = set(kd) == {"all", "ranked", "pubs"}
+    #: ⚠ 第 130 轮：三格 → **四格**。上游 #293 那批给 `panel_charts.KD_MODES` 加了外卡
+    #: （`(ranked, pubs, wildcard)`）⇒ `mode_kd()` 出四份。哪几列**摆到页面上**看
+    #: `panel_stats.kd_columns(kd, mode_key)`（外卡局数 > 0 才追加），这一条只核 mode_kd 的键
+    out["KD 四格：全部 / 排位 / 匹配 / 外卡"] = set(kd) == {"all", "ranked", "pubs", "wildcard"}
     out["每格有数字、曲线、均伤"] = all(
         {"kd", "kills", "deaths", "games"} <= set(kd[key]["numbers"]) and "damage" in kd[key]
         for key in kd)
@@ -131,6 +134,40 @@ def widget_checks(page, out):
     curve = box.canvas
     out["KD 曲线画出来了"] = pixels(curve) > 20
     out["数据页只有一块 KD"] = not hasattr(page, "kd_card")
+    #: ⚠ 第 130 轮：KD 那一节从「写死两列」改成**动态 1–3 列**（上游 `_stats_kd.html:34-44` +
+    #: `panel_stats.py:66 kd_columns()`）。壳这边三张卡一次建齐、显哪几张由 `kd_cols` 说
+    sec = page._kd_section
+    kd_all = page._data["kd"]
+    cols0 = page._data["kd_cols"]
+    out[":130 三张卡一次建齐"] = set(sec.columns) == {"ranked", "pubs", "wildcard"}
+    out[":130 kd_columns 递到壳里了"] = isinstance(cols0, tuple) and cols0[:2] == ("ranked", "pubs")
+    out[":130 外卡局数 > 0 才追加外卡"] = (
+        ("wildcard" in cols0) == (kd_all["wildcard"]["numbers"]["games"] > 0))
+    out[":130 显的正好是 kd_columns 挑的那几列"] = sec.keys() == [k for k in cols0 if k in sec.columns]
+    from qt_stats_small import kd_title  # noqa: PLC0415
+
+    out[":130 标题照那两条规则"] = sec.head.title.text() == kd_title(
+        [kd_all[key]["name"] for key in cols0])
+    out[":130 外卡局数是 0 那一档（标题还是分开看那句）"] = (
+        len(cols0) < 2 or "分开看" in sec.head.title.text())
+    out[":130 属性挂上了（QSS 那条 [kd_cols=N] 用）"] = (
+        sec.widget().property("kd_cols") == len(cols0))
+    out[":130 外卡那一列藏得住"] = (
+        "wildcard" in cols0 or sec.columns["wildcard"].isHidden())
+    #: 单模式那一档：点了外卡 → 只有一列、标题「外卡 KD 与伤害」
+    only = sec.set_kd(kd_all, kd_cols=("wildcard",))
+    out[":130 单列标题（外卡 KD 与伤害）"] = only["title"] == f"{kd_all['wildcard']['name']} KD 与伤害"
+    out[":130 单列只显一列"] = sec.keys() == ["wildcard"]
+    out[":130 单列那个属性也换了"] = sec.widget().property("kd_cols") == 1
+    #: 三列那一档（外卡局数 > 0 的时候）—— 播种那一库外卡是 0 局，这一条把那条路走一遍
+    three = sec.set_kd(kd_all, kd_cols=("ranked", "pubs", "wildcard"))
+    #: ⚠ 第 140 轮：Jinja `join(' / ') ~ '分开看'` 是直接拼、**没空格**（`_stats_kd.html:35`）——
+    #: 壳里 `kd_title` 原来多写了个空格，这条是跟着壳的错写的
+    out[":130 三列标题（排位 / 匹配 / 外卡分开看）"] = three["title"] == "排位 / 匹配 / 外卡分开看"
+    out[":130 三列都显"] = sec.keys() == ["ranked", "pubs", "wildcard"]
+    out[":130 三列那个属性"] = sec.widget().property("kd_cols") == 3
+    page.set_data(page._data)
+    out[":130 换回来还是那几列"] = sec.keys() == [k for k in cols0 if k in sec.columns]
     out["KdCurve/KdCard 两个类删了"] = not (hasattr(qt_stats, "KdCurve") or hasattr(qt_stats, "KdCard"))
     box.set_curve(None)
     app.processEvents()
@@ -406,6 +443,28 @@ def curve_checks(page, out):
     chart = page._data.get("curve")
     out["curve_chart 算出三条线"] = bool(chart) and len(chart["series"]) == len(page._data["mates"])
     out["大图挂上了 chart"] = view.curve.plot._chart is chart
+    # ⚠ 第 140 轮：悬停那一层（`_curves.html:108-122`）——准线 + 圆点 + 提示框、←/→ 挪、Esc 收
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+    plot = view.curve.plot
+    out["悬停不收鼠标也收"] = plot.hasMouseTracking()
+    n_games = int(chart["n"])
+    box = plot._plot_box()
+    x2 = box.left() + box.width() * 2 / n_games
+    plot.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(x2, box.center().y()),
+                                    QPointF(x2, box.center().y()),
+                                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    out["悬停挑中第 2 局"] = plot._at == 2
+    out["提示框画出来不炸"] = plot.grab().toImage().height() > 100
+    plot._pick_at(box.left() - 500)
+    out["越界夹回 1"] = plot._at == 1
+    plot.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier, ""))
+    out["→ 挪到第 2 局"] = plot._at == 2
+    plot.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier, ""))
+    plot.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier, ""))
+    out["← 夹回 1"] = plot._at == 1
+    plot.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, ""))
+    out["Esc 收起"] = plot._at is None
     out["图例有三行"] = view.curve.keys_box.isVisible() and view.curve.keys_box.layout().count() >= 3
     out["有 x 刻度和 y 刻度"] = bool(chart["x_ticks"]) and bool(chart["y_ticks"])
     out["空态收起来"] = not view.curve.empty.isVisible()
@@ -449,8 +508,16 @@ def everyone_checks(root, out):
     root.pick_tab("seasons")
     app.processEvents()
     out["赛季那一层也摆着"] = root.stack.currentIndex() == 2
+    #: ⚠ 第 148 轮（PR #297 评审）：tab 条原来在「我的」那一层里面——切到全体玩家 /
+    #: 赛季那一层页签整个看不见（网页是三层共用同一条顶栏）。现在搬到 StatsRoot，
+    #: 摆在 stack 上面：换层之后 tab 按钮还可见
+    _tabs_visible = all(btn.isVisibleTo(root) for btn in root.mine.tabs.values())
     root.pick_tab("mine")
     app.processEvents()
+    out["tab 条挂在根上（三层共用）"] = (
+        root.mine.tabs["mine"].parentWidget() is not root.mine
+        and root.mine.tabs["mine"].parentWidget() is not root.all)
+    out["换层后 tab 还看得见"] = _tabs_visible
     # 全体玩家那一份
     data = qt_stats.collect_everyone(root._conn, "all", None, "all")
     out["collect_everyone 有 allowed / view / ranges"] = {"allowed", "view", "ranges", "tiers"} <= set(data)
@@ -537,19 +604,30 @@ def everyone_checks(root, out):
 
 
 def empty_db():
-    """一个一局都没有的库（测空态用）：拿真库的结构、把行删干净——比手搓 CREATE TABLE 靠谱。"""
+    """一个一局都没有的库（测空态用）：拿真库的结构、把行删干净——比手搓 CREATE TABLE 靠谱。
+
+    ⚠ 第 130 轮：`shutil.copy2` **只搬 `.db` 那一个文件**，而 `storage.connect()` 给库开的是
+    **WAL** ⇒ 源连接还没 checkpoint 的时候，后写的页（含 `CREATE TABLE`）还在 `qt-stats-main.db-wal`
+    里，复制出来的这份就**少表**。上游 #293 那批给 `game_accounts.list_accounts()` 里加了一句
+    `storage.sync_names(conn)`（`code/game_accounts.py:627`），于是 `qt_stats.collect()` →
+    `qt_model.accounts_view()` → `storage.accounts()` → `list_accounts()` → `sync_names()` →
+    `_plan_name_sync()` 一上来就 `SELECT … FROM player_names` ⇒ 这个空库
+    **`sqlite3.OperationalError: no such table: player_names`**（第 130 轮实测）
+    ⇒ 复制完先让 `storage.connect()` 走一遍（缺的表它自己补，版本号落后就走 MIGRATIONS），
+    顺手把隔壁那两个 `-wal` / `-shm` 也清掉（copy2 没带过来，留着是上一轮的残页）"""
     import shutil
-    import sqlite3
 
     # 每次换个文件名：上一个空库的连接还开着（测试里不关），Windows 上同名文件删不掉
     global _BLANK_SEQ
     _BLANK_SEQ += 1
     target = _TEMP / f"qt-stats-blank-{_BLANK_SEQ}.db"
-    if target.exists():
-        target.unlink()
+    for suffix in ("", "-wal", "-shm"):
+        stale = target.with_name(target.name + suffix)
+        stale.unlink(missing_ok=True)
     shutil.copy2(_TEMP / "qt-stats-main.db", target)
-    conn = sqlite3.connect(str(target))
-    conn.row_factory = sqlite3.Row
+    import storage
+
+    conn = storage.connect(target)  #: ⭐ 走 storage.connect：补齐复制时漏掉的表
     tables = [r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
     for name in tables:

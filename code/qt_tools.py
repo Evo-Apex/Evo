@@ -93,7 +93,7 @@ SHARE_FAILED = "没交上去 · 检查一下登录，再试一次"
 # 「设置没生效」那一段里，WHERE 每一项的写法（tools_apex_help.html 第 46 行）
 WHERE_INTRO = "配置文件在这里："
 
-__all__ = ["TOOL_ICONS", "TOOL_TITLE", "TOOL_SUB", "PICK_FILE", "CARD_GAP", "TOOL_TITLES", "tool_icon", "LoTick",
+__all__ = ["TOOL_ICONS", "TOOL_TITLE", "TOOL_SUB", "PICK_FILE", "CARD_GAP", "TOOL_TITLES", "tool_icon",
            "pick_path", "load_pick", "save_pick", "build_line", "ToolCard", "ToolsPage", "HelpSection",
            "ToolsHelpPage", "ToolsLaunchPage", "ToolsRoot"]
 

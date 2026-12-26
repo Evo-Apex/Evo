@@ -17,11 +17,17 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+import base64
+import threading
+import weakref
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 import qt_layouts
 import qt_theme
+import recording_waveform
 from qt_overview import LegendIcon
 from qt_feedback import _Themed
 
@@ -208,6 +214,9 @@ class EventLane(_Themed, QFrame):
         self._duration = float(duration or 0)
         self._events = list(events or [])
         self._gaps = list(gaps or [])
+        #: 第 137 轮：音频峰值（`recording_waveform` 那份解码后的 bytes，每桶 0..255）
+        #: ——没有就 None，画的时候整层跳过（网页 `unavailable` 静默降级那个口径）
+        self._wf = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("时间轴：点一下跳过去")
@@ -221,6 +230,28 @@ class EventLane(_Themed, QFrame):
             self._gaps = list(gaps)
         self.update()
         return self
+
+    def set_waveform(self, got):
+        """第 137 轮：`recording_waveform` 那一份 dict 塞进来（`read_cache` 和
+        `get_waveform` 同形：`{"ok": True, "peaks": base64, "step": …, "duration": …}`，
+        模板 `:103-104` `data-waveform-url` 那个波形）。`peaks` 每桶 1 字节 0..255；
+        没音轨 / 没 ffmpeg / 解码炸了 → `ok` 假或者垃圾 → 清掉返回假（网页那边
+        `wf.status = "unavailable"` 后就不画了，这里同一口径）。"""
+        peaks = None
+        if isinstance(got, dict) and got.get("ok"):
+            try:
+                peaks = base64.b64decode(str(got.get("peaks") or ""))
+            except (ValueError, TypeError):
+                peaks = None
+        self._wf = peaks or None
+        self.update()
+        return bool(self._wf)
+
+    def clear_waveform(self):
+        """第 137 轮：换录像 / 重新问的时候先清（新录像的波形还没落地，别拿旧录像的糊在上面）。"""
+        self._wf = None
+        self.update()
+        return None
 
     def seek(self, x):
         """点在哪就跳到哪（像素 → 秒）。"""
@@ -257,6 +288,22 @@ class EventLane(_Themed, QFrame):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(colors["inset"]))
         painter.drawRoundedRect(0, height / 2 - 5, width, 10, 5, 5)
+        #: 第 137 轮：波形那一层（网页 `rec-track-wf` 那张 canvas 在轨道里面）。
+        #: 每 2 px 一列、取那一列所有桶的最大值（一列可能压着几十个桶——1 小时 @50ms
+        #: 有 72000 桶），峰高 0..10 px 骑在轨道中线上；`--muted` 半透明——事件点
+        #: 那一层（accent）压在上面照样看得清。
+        if self._wf and width > 0:
+            total = len(self._wf)
+            painter.setOpacity(0.55)
+            painter.setBrush(QColor(colors["muted"]))
+            for x in range(0, int(width), 2):
+                lo = int(x / width * total)
+                hi = max(lo + 1, int((x + 2) / width * total))
+                peak = max(self._wf[lo:hi])
+                bar = peak / 255.0 * 10
+                if bar >= 1:
+                    painter.drawRect(x, height / 2 - bar / 2, 1, bar)
+            painter.setOpacity(1.0)
         for start, end in self._gaps:
             left = start / self._duration * width if self._duration else 0
             right = end / self._duration * width if self._duration else 0
@@ -452,6 +499,57 @@ def match_side(item):
             "kills": pick("kills"), "damage": pick("damage")}
 
 
+class _IoKeys(QObject):
+    """`_recordings_watch_edit_keys.html:2-8` 那一根 `document.addEventListener("keydown")`
+    的壳版：剪辑开着时 **I = 起点、O = 终点**。
+
+    网页挂在 document 上、焦点在谁身上都接——壳里对应的就是 **app 级**事件过滤器
+    （装在页子上只接得到页面自己那一份）。挂在页面名下当子对象：页面 deleteLater
+    时 Qt 自动摘掉注册。守卫全走 `qt_rec_edit` 那两个原函数（`key_ignore` /
+    `key_piece`，模板 3-5 行：输入框里、按着 Ctrl/Alt/Meta、长按重复、面板收着
+    都不算），壳里多一条「焦点是下拉/数字框也算输入框」。"""
+
+    def __init__(self, page):
+        QObject.__init__(self, page)
+        #: ⚠ 弱引用：页面 ↔ 过滤器是父子双向的，强引用一挂就是个环——页面 GC 不掉、
+        #: 过滤器一直挂在 app 上，下一张页面建起来之前旧页面还在抢键（第 139 轮
+        #: io_checks 撞的就是这个：旧页面的过滤器先跑、act 完返回 True 把新页面吞了）
+        self._ref = weakref.ref(page)
+
+    def eventFilter(self, obj, event):
+        import qt_rec_edit as E
+
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        page = self._ref()
+        if page is None:
+            return False
+        editor = getattr(page, "editor", None)
+        right = getattr(page, "right", None)
+        if editor is None or right is None or int(right.currentIndex()) != 1:
+            return False                      # `panel.hidden`
+        mods = event.modifiers()
+        focused = QApplication.focusWidget()
+        #: 输入框那族：网页是 tag 判（input/textarea/select/contentEditable）。
+        #: ⚠ Qt 这边没有 `isEditable`——可编辑控件说的是 `not isReadOnly()`
+        #: （QLineEdit / QTextEdit / QSpinBox 都有）；`<select>` 对的是 QComboBox
+        #: （它没有 isReadOnly，单判类型）
+        editable = focused is not None and (
+            isinstance(focused, QComboBox)
+            or (hasattr(focused, "isReadOnly") and not focused.isReadOnly()))
+        if E.key_ignore("", editable=editable,
+                        ctrl=bool(mods & Qt.KeyboardModifier.ControlModifier),
+                        meta=bool(mods & Qt.KeyboardModifier.MetaModifier),
+                        alt=bool(mods & Qt.KeyboardModifier.AltModifier),
+                        repeat=bool(event.isAutoRepeat())):
+            return False
+        act = E.key_piece(event.text())
+        if not act:
+            return False
+        editor.act(act)
+        return True
+
+
 class RecWatchPage(_Themed, QWidget):
     """整页。`asked_back` → 录像页。
 
@@ -467,6 +565,10 @@ class RecWatchPage(_Themed, QWidget):
     #: 删除那一颗：`{"name": 文件名, "size": "12.3 MB", "edit": bool, "whole": bool,
     #: "confirm": 那一句, "group": 那一局}` —— 页面那侧接过去问一句再删
     asked_delete = Signal(dict)
+    #: 第 137 轮：波形抽回来了（后台线程 emit、排队到 UI 线程画）。⚠ 原来那版用的
+    #: `QTimer.singleShot(0, …)`——**从后台线程调它，定时器建在调用线程的事件循环上**，
+    #: 而那个线程没有循环，永远不触发（测试红了才看见）。Signal 排队才是正路
+    _wf_got = Signal(object)
 
     def __init__(self, parent=None, data=None, conn=None):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -492,6 +594,18 @@ class RecWatchPage(_Themed, QWidget):
         self.lane = EventLane(left, item.get("duration") or 0, item.get("events") or [], item.get("gaps") or [])
         self.lane.asked_seek.connect(self._seek)
         left_box.addWidget(self.lane, 0)
+        #: 第 137 轮：波形那一层——`_wf_req` 是「第几趟」，后台结果回来对不上号就丢
+        #: （换录像、重新问的时候旧那趟不作数）
+        self._wf_req = 0
+        self._wf_cache = None        # 第 138 轮：抽回来的那份，剪辑轨的放大条也要（同一份）
+        self._wf_got.connect(self._wf_deliver)
+        self._start_waveform()
+        #: 第 139 轮：I / O 那两个键（`_recordings_watch_edit_keys.html:2-8`）——app 级
+        #: 过滤器，焦点在哪个控件上都接得到（守卫在 `_IoKeys` 里）
+        self._io_keys = _IoKeys(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._io_keys)
         self.events = EventList(left, item.get("events") or [], self._data.get("lead") or {})
         self.events.asked_seek.connect(self._seek)
         # ⚠ 第 100 轮：原来是 `addWidget(self.events, 2)` —— 画面 1、事件 2，
@@ -683,6 +797,8 @@ class RecWatchPage(_Themed, QWidget):
                               if isinstance(one, dict)]
             self.editor = qt_rec_edit.EditPanel(self.right, view)
             self.right.addWidget(self.editor)
+            if self._wf_cache:
+                self.editor.zoom.set_waveform(self._wf_cache)   # 波形先落地的话建完补一份
         if self.edit_toggle is None:
             self.edit_toggle = QPushButton(EDIT_TOGGLE_TEXT)
             self.edit_toggle.setObjectName("evoRecEditToggle")
@@ -746,6 +862,7 @@ class RecWatchPage(_Themed, QWidget):
         self._fill_side(self.meta, item)          # 第 121 轮：`:25-38` 那一格跟着 item 刷
         self._fill_head(item)                     # 第 122 轮：`:21-23` 那三个 tag + `:149` 那颗字
         self.lane.set_data(item.get("duration") or 0, item.get("events") or [], item.get("gaps") or [])
+        self._start_waveform()
         self.events.set_events(item.get("events") or [])
         self._set_black(item)
         if self.clips is not None:
@@ -786,6 +903,60 @@ class RecWatchPage(_Themed, QWidget):
         if self.player is not None:
             self.player.setAccessibleDescription(text)
         return True
+
+    def _start_waveform(self):
+        """第 137 轮：轨道下面那层音频波形（模板 `:103-104` `data-waveform-url` /
+        `data-waveform-cancel-url` 那一族——网页是 canvas 异步 fetch，壳里直接调
+        `recording_waveform` 模块）。
+
+        先查磁盘缓存（同步、便宜——`read_cache` 就是读那个 `.wf.json` 对指纹）；
+        没命中后台线程抽（ffmpeg 管道，单槽位抢占、切录像自动终止旧进程都是模块
+        自带的，壳里不用 `cancel`）。晚到的结果拿 `_wf_req` 对号——换录像、重新问
+        之后旧那趟不作数。没 ffmpeg（源码跑、玩家没装）走 `no_ffmpeg` 那条路
+        静默降级，轨道空着，跟网页 `unavailable` 一个意思。"""
+        video = self._data.get("video")
+        self._wf_req += 1
+        req = self._wf_req
+        self.lane.clear_waveform()
+        if video is None:
+            return req
+        try:
+            got = recording_waveform.read_cache(video)
+        except Exception:  # noqa: BLE001
+            got = None
+        if isinstance(got, dict) and got.get("ok"):
+            self._wf_deliver(got)
+            return req
+        duration = (self._data.get("item") or {}).get("duration") or 0
+        threading.Thread(target=self._wf_fetch, args=(video, duration, req),
+                         daemon=True, name="evo-waveform").start()
+        return req
+
+    def _wf_deliver(self, got):
+        """第 138 轮：波形落地——播放页那条轨道 + 剪辑轨的放大条**同一份**
+        （网页 `wf.data` 两边共用；剪辑轨可能还没建，存 `_wf_cache`，
+        `_build_editor` 那边建完补一份）。"""
+        self._wf_cache = got
+        self.lane.set_waveform(got)
+        #: ⚠ `self.editor` 是 `:578` 才挂的（这一趟建页时还没走到）——getattr 兜
+        editor = getattr(self, "editor", None)
+        if editor is not None:
+            editor.zoom.set_waveform(got)
+
+    def _wf_fetch(self, video, duration, req):
+        """后台那一趟：ffmpeg 路径照 `qt_recordings.ensure_thumbs` 那条路
+        （`recorder.find_ffmpeg(panel_recordings.DATA_DIR)`，找不到回 None、
+        模块自己回 `no_ffmpeg`）。回来对不上号就丢。"""
+        try:
+            import panel_recordings as P
+            import recorder
+            ffmpeg = recorder.find_ffmpeg(P.DATA_DIR)
+            got = recording_waveform.get_waveform(video, ffmpeg, duration=duration or None,
+                                                  data_dir=P.DATA_DIR, request_id=str(req))
+        except Exception:  # noqa: BLE001
+            got = None
+        if isinstance(got, dict) and got.get("ok") and req == self._wf_req:
+            self._wf_got.emit(got)
 
     def _seek(self, seconds):
         player = self.player

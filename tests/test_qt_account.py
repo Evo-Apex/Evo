@@ -482,7 +482,7 @@ def widget_checks():
     out["换邮箱：发了验证码 → 露出验证码行"] = dlg.code_row.isVisible()
     dlg.code.setText("654321")
     out["换邮箱：验证码填好亮"] = dlg.ok.isEnabled()
-    changed = []
+    pass
     with patched(account, "change_email", lambda email, code, **kw: dict(ME)):
         dlg._confirm()
     out["换邮箱：确定 → note"] = page10.note_text() == "邮箱已换成 1***@qq.com"

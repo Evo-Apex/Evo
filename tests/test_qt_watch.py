@@ -257,13 +257,18 @@ def dm_checks():
     return report()
 
 
-good = 0
-total = 0
-for name, func in (("pinyin_checks", pinyin_checks), ("state_checks", state_checks), ("dm_checks", dm_checks)):
-    print(f"[{name}]")
-    func()  # ck 那两个是模块级累计数，跑完一组直接读，不从字符串里抠
-    print(f"  {_good} 条里过了 {_good} 条" if _good == _total else f"  ❌ {_good} / {_total}")
-    good += _good
-    total += _total
-print(good, "/", total, "通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = 0
+    total = 0
+    for name, func in (("pinyin_checks", pinyin_checks), ("state_checks", state_checks), ("dm_checks", dm_checks)):
+        print(f"[{name}]")
+        func()  # ck 那两个是模块级累计数，跑完一组直接读，不从字符串里抠
+        print(f"  {_good} 条里过了 {_good} 条" if _good == _total else f"  ❌ {_good} / {_total}")
+        good += _good
+        total += _total
+    print(good, "/", total, "通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

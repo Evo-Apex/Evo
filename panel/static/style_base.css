@@ -51,6 +51,8 @@
   --titlebar-bg: #08090C;
   /* 一张图里几个人（和队友一起的 RP 走势）：一人一种颜色，按这个顺序（色盲也分得开，检查过卡片底色上的对比度） */
   --series-0: #3987E5; --series-1: #D95926; --series-2: #199E70; --series-3: #C98500; --series-4: #D55181;
+  --table-scroll-thumb: #737C8E;
+  --table-scroll-track: #0D0F13;
   color-scheme: dark;
 }
 
@@ -97,7 +99,20 @@
   --seg-other: #A3A8B0;
   --titlebar-bg: #EAEAE5;
   --series-0: #2A78D6; --series-1: #EB6834; --series-2: #1BAF7A; --series-3: #EDA100; --series-4: #E87BA4;
+  --table-scroll-thumb: #6E7580;
+  --table-scroll-track: #EFEFEB;
   color-scheme: light;
+}
+
+@media (prefers-contrast: more) {
+  :root, [data-theme="dark"] {
+    --table-scroll-thumb: #ECEEF2;
+    --table-scroll-track: #08090C;
+  }
+  [data-theme="light"] {
+    --table-scroll-thumb: #17191E;
+    --table-scroll-track: #FFFFFF;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -581,6 +596,40 @@ select, input[type="text"], input[type="password"], #sidebar-auto-seconds {
 /* ---------- 表格 ---------- */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
 .table-wrap { overflow-x: auto; }
+.table-wrap:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.table-wrap.has-top-scroll { scrollbar-width: none; }
+.table-wrap.has-top-scroll::-webkit-scrollbar { display: none; }
+.table-scroll-top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-height: 14px;
+  padding-inline: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--row-border);
+  scrollbar-width: thin;
+  scrollbar-color: var(--table-scroll-thumb) var(--table-scroll-track);
+}
+.table-scroll-top[hidden] { display: none; }
+.table-scroll-top:not(.table-scroll-top-card) { margin-bottom: 8px; }
+.table-scroll-top-inner { height: 1px; pointer-events: none; }
+.table-scroll-top-card {
+  border: 1px solid var(--border);
+  border-bottom: 1px solid var(--row-border);
+  border-radius: 8px 8px 0 0;
+  min-height: 16px;
+}
+.page > .table-scroll-top-card:not([hidden]) + .card.table-wrap.has-top-scroll { margin-top: -20px; }
+.card.table-wrap.has-top-scroll { border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.podium + .table-scroll-top:not([hidden]), .podium + .table-scroll-top[hidden] + .table-wrap { margin-top: 16px; }
+@supports not (scrollbar-color: auto) {
+  .table-scroll-top { scrollbar-width: auto; }
+  .table-scroll-top::-webkit-scrollbar { height: 10px; }
+  .table-scroll-top::-webkit-scrollbar-thumb { background: var(--table-scroll-thumb); border-radius: 999px; }
+  .table-scroll-top::-webkit-scrollbar-track { background: var(--table-scroll-track); }
+}
 table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 .matches th { padding: 14px 12px; font-weight: 500; font-size: 12px; color: var(--muted); text-align: left; }
 .matches th.right { text-align: right; }

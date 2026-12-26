@@ -429,7 +429,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout,
-                               QLabel, QLineEdit, QPlainTextEdit, QMessageBox, QPushButton, QScrollArea,
+                               QDialog, QLabel, QLineEdit, QPlainTextEdit, QMessageBox, QPushButton, QScrollArea,
                                QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -617,7 +617,9 @@ class ApexSettingsPage(_Themed, QWidget):
         self.apply_btn = QPushButton("应用到游戏")
         self.apply_btn.setObjectName("evoPrimary")
         self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.apply_btn.clicked.connect(self.apply_to_game)
+        #: ⚠ 第 148 轮（PR #297 评审）：零参包装——`clicked` 会带一个 `checked=False`，
+        #: 原来直接 connect 过去，`apply_to_game(False)` 里 `dict(False)` 当场 TypeError
+        self.apply_btn.clicked.connect(lambda: self.apply_to_game())
         head.addWidget(self.apply_btn)
         box.addLayout(head)
         self.status = QLabel("")
@@ -1096,14 +1098,10 @@ class ApexSettingsPage(_Themed, QWidget):
             self._say("配置已一致，没有需要应用的改动")
             return ""
         dialog = qt_notices_small.ApexConfigDialog(parent=self.window(), diff=diff)
-        state = {"go": False}
-
-        def decide(allowed):
-            state["go"] = bool(allowed)
-
-        dialog.allowed.connect(decide)
-        dialog.exec()
-        if not state["go"]:
+        #: ⚠ 第 148 轮（PR #297 评审）：确认框走 accept/reject，`exec()` 回值说了算、
+        #: Accepted 才写——原来靠 `allowed` 信号翻 state，按钮盒是手动 addWidget 的，
+        #: accept/reject 谁都没连，框自己关不上、判定也悬空
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return ""
         backup, why = apply_changes(requested)
         self._say(why or f"已应用。原文件备份在 {Path(backup).parent.name}。")

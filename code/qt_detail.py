@@ -353,7 +353,10 @@ class MatchDetail(_Themed, QWidget):
 
     def _fill_mode(self, form):
         self.mode_box.clear()
-        self.mode_box.addItem("", "未识别")
+        #: ⚠ 第 147 轮（PR #297 评审）：占位那项 data 得是**空串**——原来 data 是「未识别」
+        #: 四个字，`form_values()` 收出来 mode="未识别"，`save_edit` 拿它跟名单一比：不在名单、
+        #: 也不等于原值 → 「模式选项无效」，改个伤害都存不下去。网页那边占位就是 value=""
+        self.mode_box.addItem("未识别", "")
         for key, label in panel_matches.MODES.items():
             self.mode_box.addItem(label, key)
         current = form.get("mode") or ""
@@ -363,7 +366,7 @@ class MatchDetail(_Themed, QWidget):
 
     def _fill_maps(self, form):
         self.map_box.clear()
-        self.map_box.addItem("", "未识别")
+        self.map_box.addItem("未识别", "")  # 同 `_fill_mode`：data 空串
         current = form.get("map") or ""
         for name in panel_matches.MATCH_MAPS:
             self.map_box.addItem(name, name)
@@ -373,9 +376,9 @@ class MatchDetail(_Themed, QWidget):
 
     def _fill_legends(self, form):
         """传奇下拉（网页那边是五个 optgroup：突击 / 游击 / …）。组名那一项 data 是 None，
-        `currentData()` 拿到 None 就当成「未识别」。"""
+        `currentData()` 拿到 None 就当成「未识别」。占位那项 data 也是空串（同 `_fill_mode`）。"""
         self.legend_box.clear()
-        self.legend_box.addItem("", "未识别")
+        self.legend_box.addItem("未识别", "")
         legend = form.get("legend") or ""
         known = set()
         for group, names in panel_matches.LEGEND_GROUPS:
@@ -503,12 +506,29 @@ class MatchDetail(_Themed, QWidget):
     # ---- 三个动作 ----
 
     def _save(self):
-        """保存修改 / 确认无误（网页那边 POST /matches/<id>/update）。"""
+        """保存修改 / 确认无误（网页那边 POST /matches/<id>/update）。
+
+        ⚠ 第 147 轮（PR #297 评审）：原来只 `update_match(fields)` + `_touch_account`，
+        比网页路由少四件事——队友白丢（`__mate_*` 那几个键被列白名单扔掉，改名存不进去）、
+        `needs_review` 不清（「确认无误」按完还挂着待确认）、`edited` 不记（匿名统计的
+        「识别情况」少一笔）、截图不丢（确认过了还留着）。照 `panel_matches.update()` 补齐。"""
         values = self.form_values()
         fields, errors = save_edit(self._conn, self._id, values, mates=self._mates)
         if errors:
             self.status.setText("；".join(errors))
             return
+        row = storage.get_match(self._conn, self._id)
+        if row is not None:  # 记下改过哪几项（只记改了哪项，不记原来的值；见 telemetry.py）
+            edited = {f for f in (row["edited"] or "").split(",") if f} | {
+                k for k in panel_rows.EDITABLE if fields.get(k) != row[k]
+            } | {k for k in ("mode", "map", "legend", "player_name") if k in fields and fields.get(k) != row[k]}
+            if edited:
+                fields["edited"] = ",".join(sorted(edited))
+        fields["needs_review"] = 0  # 人工确认过了，不再标记待确认（review_note 保留）
+        fields = write_mates(self._conn, self._id, fields)  # `__mate_*` 摘出来写进队友表
+        deleted = screenshots.discard(self._conn, row)  # 确认过了，截图不再需要（原则 2）
+        if deleted:
+            fields["evidence_path"] = None
         storage.update_match(self._conn, self._id, fields)
         _touch_account(self._conn, self._id, values.get("player_name") or "")
         self.status.setText("")  # 上一次报错的那句清了（存成功）
@@ -669,9 +689,15 @@ def finish_favorite(conn, match_id, on, choice, expected_id):
 
 
 def _touch_account(conn, match_id, player_name):
-    """改了游戏名就把 account_id 对上（照 update 路由那一段：能唯一对上一个账号就挂它，对不上就清空）。"""
+    """改了游戏名就把 account_id 对上（照 update 路由那一段：能唯一对上一个账号就挂它，对不上就清空）。
+
+    ⚠ 第 147 轮：名字清空那一路网页是显式 `account_id = None`；壳里原来直接拿 None 去
+    `same_name()` → `name_key(None).split()` 当场 AttributeError。"""
     row = storage.get_match(conn, match_id)
     if row is None or player_name == row["player_name"]:
+        return
+    if not player_name:
+        storage.update_match(conn, match_id, {"account_id": None})
         return
     matched = {a["id"] for a in storage.accounts(conn) if any(storage.same_name(n, player_name) for n in a["names"])}
     if row["account_id"] in matched:

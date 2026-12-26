@@ -69,7 +69,8 @@
 
 ## 协作约定
 
-- **重启 Evo 窗口按命令行匹配杀进程，别按进程名**：`Get-Process python | Stop-Process -Force` 会把维护者本机的 `D:\AI\Basalt` 那个 9931 本地模型服务（`serve.server --engine-bin basalt.exe`）和 `md_cg.mcp_server` 一起杀。要杀 Evo 那个就过滤命令行：
+- **重启 Evo 窗口按命令行匹配杀进程，别按进程名**：`Get-Process python | Stop-Process -Force`
+  会把本机其它 python 进程一起杀。要杀 Evo 那个就过滤命令行：
 
   ```powershell
   Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
@@ -80,30 +81,28 @@
   打包版（`dist/Evo/Evo.exe`）更省事，**按 `Path`、不按 `CommandLine`**：
 
   ```powershell
-  Get-Process Evo | Where-Object { $_.Path -like 'D:\Github\Evo\dist\Evo\*' } | Stop-Process -Force
+  Get-Process Evo | Where-Object { $_.Path -like "$REPO\dist\Evo\*" } | Stop-Process -Force
   ```
 
-  ⚠ 第 123 轮实测：给打包版那条也写宽了（`CommandLine -match 'dist.Evo.(Evo|QtWebEngineProcess)'`）
-  会把**无关的进程一起杀**——`DeepSeek Harness.exe` 和 `niu.exe` 的工作目录里带着
-  `D:\Github\Evo\dist\Evo` 这个路径，命令行照样匹配。`Path` 是**可执行文件自己**在哪，
-  工作目录不算
+  ⚠ `Path` 是**可执行文件自己**在哪，工作目录不算。给打包版那条写宽成
+  `CommandLine -match 'dist.Evo.(Evo|QtWebEngineProcess)'` 会把无关进程一起杀——
+  凡是工作目录里带着 `dist/Evo` 的进程（编辑器、终端、别的服务）命令行照样匹配。
 
   窗口已经开着的话更省事：`EnumWindows` 找标题「Evo」拿 HWND，`PostMessage(hwnd, 0x0010, 0, 0)` 发 `WM_CLOSE`，让 Qt 自己走清理
 
-- **核「这一组红是不是我弄的」用单点回退，别 `git stash -u`**：团队六个人同时在改的树，
-  `git stash -u` 一摘就是六个人的未提交改动一起消失，`--quick` 的结果全变假红，
-  还会顺着「我修好了 → 反而红了」的假象查半天。第 124 轮实测：`git stash -u` 摘掉 56 个文件 →
-  126 秒那趟 `--quick` 报三组红，**全是假的**（`publish.NOTE_GROUPS` AttributeError 因为
-  `tools/publish.py` 被摘回 HEAD 版 · `test_qt_copy --loose-ceiling 0 就红` 因为工作区版
-  已经改成「上限压到 -1 才逼得出红」）
+- **核「这一组红是不是我弄的」用单点回退，别 `git stash -u`**：多个人同时在改的树，
+  `git stash -u` 一摘就是所有人的未提交改动一起消失，`--quick` 的结果全变假红，
+  还会顺着「我修好了 → 反而红了」的假象查半天
 
   ```bash
   git show HEAD:tools/xxx.py | sed -n '150,160p' | grep 某个名字     # 只问「那一行 HEAD 版有没有」
   git checkout HEAD -- code/xxx.py                                  # 真要跑，就只回退这一个文件
   ```
 
-  ⚠ 同族第二个坑：**`--quick` 按改动挑组** —— `git stash` 掉七份文件之后工作区只剩一个
-  `tools/` 下的文件 → **挑出 0 组、看着像全绿** ⇒ 核 `--quick` 基线要用 `--one <组名>`
+  ⚠ 同族两个坑：**`--quick` 按改动挑组** —— `git stash` 掉几份文件之后工作区可能只剩一个
+  `tools/` 下的文件 → **挑出 0 组、看着像全绿** ⇒ 核 `--quick` 基线要用 `--one <组名>`。
+  **并发还会出假红** —— 很多人同时写 + 全量 201 组同跑，冷启动门槛、跑得慢的那几组、
+  静态检查、天花板那几组都会被抢红；单跑 `--one` 全绿 ⇒ **红了先单跑复现，别急着修**
 - 改动前先说明计划，要拍板的先问清再动手；改完如实写测了什么、跳过了什么
 - 每完成一个能运行的小功能就提交一次。提交说明第一行「模块：说明」（英文 `type(scope): 说明` 也收），下面写改了什么、为什么、怎么验证的。一个提交、一个 PR 只做一件事
 - 分支：所有改动先进 `beta`。网友从自己的 fork 向 `beta` 提 PR，有写权限的协作者可以把 PR 合进 `beta` 试；`main` 只放稳定版、有保护，`beta` 测稳以后由维护者合进 `main`。PR 标题、标签、CI 查什么见 CONTRIBUTING.md

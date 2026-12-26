@@ -326,7 +326,13 @@ class WaterCanvas(QWidget):
     """模板 19 行那个 `<canvas class="finance-water">`：水位画在字的后面（`finance_water.js`）。
 
     `level` 0–1 决定水多高；`deficit` 时没有水、卡片底部一条红色的波浪线。只是装饰 → 不给可聚焦，
-    读屏软件念下面那句结余。`paint()` 可以手拨相位（真机上鼠标划过起波纹，测试里拨一下看会不会炸）。"""
+    读屏软件念下面那句结余。`paint()` 可以手拨相位（真机上鼠标划过起波纹，测试里拨一下看会不会炸）。
+
+    **鼠标划过起波纹**（第 140 轮补，`finance_water.js:190-199` `onMove`）：网页是弹簧柱
+    模拟——`pointermove` 按速度压一段水面（`PUSH=0.4`、封顶 16、左右各压 3 根越远越轻）。
+    壳里水面本来就是正弦线（第 31 轮那版简化），不搬整套柱模拟：鼠标划过记一个
+    「位置 + 幅度」，画的时候在水面上加一个高斯鼓包，80 ms 一帧衰减回去。
+    ⚠ `:337` 那个 `_hover` 和 `leaveEvent` 是这一层的老半成品——原来量了从没置过。"""
 
     def __init__(self, parent=None, level=0.0, deficit=False, width=180, height=34):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -335,11 +341,16 @@ class WaterCanvas(QWidget):
         self._deficit = bool(deficit)
         self._phase = 0.0
         self._hover = 0.0
+        #: 第 140 轮：波纹那两样（鼓包位置 + 幅度）；幅度每帧衰减
+        self._hover_x = 0.0
+        self._hover_amp = 0.0
+        self._last_pos = None
         # ⚠ 第 108 轮：原来是 `setFixedWidth/setFixedHeight`（180×34）——
         # 定死的尺寸会把 `_place_water()` 那句 `setGeometry` 卡回去，
         # 水池永远 180×34 贴在卡顶部。尺寸交给外面摆，这里只给个初值
         self.resize(width, height)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setMouseTracking(True)
         self._timer = QTimer(self)
         self._timer.setInterval(80)
         self._timer.timeout.connect(self.paint)
@@ -367,15 +378,46 @@ class WaterCanvas(QWidget):
             self._phase = float(phase) + 0.35
         else:
             self._phase += 0.35
+        #: 第 140 轮：鼓包每帧衰减一截（网页那套柱模拟是弹簧回位，这里一个系数了事）
+        self._hover_amp *= 0.82
+        if self._hover_amp < 0.05:
+            self._hover_amp = 0.0
         self.update()
         return self._phase
+
+    def _dip(self, x):
+        """鼠标附近水面的鼓包（`finance_water.js:196-199` 那个 push 的壳版）：
+        高斯形、越离鼠标越平。"""
+        amp = self._hover_amp
+        if amp <= 0.0:
+            return 0.0
+        dx = (float(x) - self._hover_x) / 26.0
+        return amp * math.exp(-dx * dx)
+
+    def mouseMoveEvent(self, event):
+        """划过 → 按速度压水面（`:196` 那个 `speed * PUSH`，壳里卡高 34 px，
+        封顶从 16 收到 6——再大就顶穿卡片了）。"""
+        pos = event.position()
+        if self._last_pos is not None:
+            dx = pos.x() - self._last_pos.x()
+            dy = pos.y() - self._last_pos.y()
+            speed = (dx * dx + dy * dy) ** 0.5
+            self._hover_x = pos.x()
+            self._hover_amp = max(self._hover_amp, min(speed * 0.4, 6.0))
+            self.update()
+        self._last_pos = pos
+
+    def leaveEvent(self, event):
+        self._hover = 0.0
+        self._last_pos = None
+        QWidget.leaveEvent(self, event)
 
     def wave_top(self):
         """水面那条正弦线的一串点（给测试和 `paintEvent` 共用）。"""
         step = 4
         pts = []
         for x in range(0, self.width() + 1, step):
-            y = self.water_y() + 2.2 * (self._level and 1 or 1) * self.sin_wave(x)
+            y = self.water_y() + 2.2 * (self._level and 1 or 1) * self.sin_wave(x) - self._dip(x)
             pts.append(QPointF(float(x), y))
         return pts
 
@@ -386,10 +428,6 @@ class WaterCanvas(QWidget):
         import math
 
         return math.sin((x / 22.0) + self._phase)
-
-    def leaveEvent(self, event):
-        self._hover = 0.0
-        QWidget.leaveEvent(self, event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -411,7 +449,7 @@ class WaterCanvas(QWidget):
             path.moveTo(0, box.height())
             path.lineTo(0, top)
             for x in range(0, self.width() + 1, 3):
-                path.lineTo(float(x), top + 1.8 * math_sin(x / 22.0 + self._phase))
+                path.lineTo(float(x), top + 1.8 * math_sin(x / 22.0 + self._phase) - self._dip(x))
             path.lineTo(self.width(), box.height())
             path.closeSubpath()
             fill = QColor(qt_theme.colors(qt_theme.DEFAULT_THEME)["accent"])
@@ -420,7 +458,7 @@ class WaterCanvas(QWidget):
             line = QColor(qt_theme.colors(qt_theme.DEFAULT_THEME)["accent"])
             line.setAlpha(160)
             painter.setPen(QPen(line, 1.2))
-            pts = [QPointF(float(x), top + 1.8 * math_sin(x / 22.0 + self._phase))
+            pts = [QPointF(float(x), top + 1.8 * math_sin(x / 22.0 + self._phase) - self._dip(x))
                    for x in range(0, self.width() + 1, 3)]
             painter.drawPolyline(QPolygonF(pts))
         painter.end()
@@ -578,7 +616,6 @@ class FinanceCard(_Themed, QFrame):
         """三块显隐：busy 只有那句话、ready 那一坨、off/error 那句话 + 大按钮。"""
         for key, widget in (("busy", self.hint), ("ready", self.ready_box), ("load", self.load)):
             widget.setVisible(True)
-        got = self._data or {}
         state = state_of(self._data)
         self.hint.setText(state_text(self._data))  # 四态各一句（第 31 轮踩：原来那串三元把 off 那态写成了 ready 那句）
         self.ready_box.setVisible(state == "ready")

@@ -44,6 +44,15 @@ PLATFORM_ACCOUNT_DESC = ("默认关闭。开启后只在本机只读查看当前
 #: 自动识别那一行的行名（`:440`，斜杠两边有空格）
 PLATFORM_ACCOUNT_NAME = "自动识别本机 Steam / EA 账号"
 
+#: ⚠ 第 144 轮（`qt_copy` 抓 `settings.html:468` 那条）：`data-switch-confirm-off` /
+#: `data-evo-confirm` 那个确认框（`{% if platform_account_on %}` —— **只在关的时候**弹）。
+#: 壳里以前拨了就拨了：关掉直接写占位、平台绑定记录不清、也不问。
+#: 正文是模板里那个 `&#10;` 换行；标题 / 确认按钮 / danger 照 `:469` 那三个属性。
+PLATFORM_ACCOUNT_CONFIRM = ("确定关闭自动识别本机 Steam / EA 账号吗？\n"
+                            "关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）。")
+PLATFORM_ACCOUNT_CONFIRM_TITLE = "关闭平台账号自动识别"
+PLATFORM_ACCOUNT_CONFIRM_OK = "确认关闭"
+
 #: `:797-804` 那个 `<dialog id="mirror-notice" aria-label="国内渠道（Mirror酱）">`
 #: （2026-11-04 用户写的原文，`settings.js:66-78`：点「国内渠道」那个单选时弹，
 #: 「不再提示」POST 给 `updates.mirror_notice_off`、记 `mirrorchyan.NOTICE_KEY`）
@@ -138,6 +147,16 @@ CATEGORIES = (("general", "常规"), ("sounds", "提示音"), ("recog", "识别"
 GENERAL_ROWS = (("theme", "主题", None, "select"),
                 ("sidebar_seconds", "侧边栏自动收起",
                  "鼠标离开侧边栏后开始计时，键盘操作时暂停。0 表示关闭。", "seconds"),
+                #: ⚠ 第 130 轮补 **「打开面板快捷键」** 那一整行（`settings.html:55-72`）——
+                #: 网页那边 `<label class="setting-name" for="open-hotkey">` + 说明 + 环境变量覆盖
+                #: 那一句 + 一个 `name="combo"` 的文本框 + 一颗 `name="clear"` 的「关闭」。
+                #: 壳里**整行没有**：`panel_settings.hotkey_view()`（`:118`，不碰 flask 的纯函数）
+                #: 和 `hotkey_setting()`（`:134`）都在，只有壳这一头缺 → `qt_copy --keys settings.html
+                #: --min 6` 缺 4 条（全是 `:59-61` 那两句环境变量说明的碎话）
+                #: ⚠ 说明照 `:57` 抄，`{{ hotkey.default }}` 用 `hotkey.DEFAULT_COMBO` 顶
+                ("hotkey", "打开面板快捷键",
+                 "留空即关闭，保存后重启 Evo 生效。至少包含 Ctrl、Alt 或 Win，例如 Ctrl+Alt+E。",
+                 "hotkey"),
                 ("autostart", "开机自动启动", "登录后自动打开 Evo，缩到托盘。", "switch"),
                 #: ⚠ 第 114 轮：`:83` / `:100` 那两个 `setting-name` 是**「总览页显示当前地图」**和
                 #: **「总览页显示猎杀线」**（壳里自己缩成「总览页的地图轮换」/「总览页的猎杀线」——
@@ -344,6 +363,24 @@ STATS_ROWS = (("telemetry", "发送匿名的对局数据，帮助改进 Evo",
 # 壳里只有两个开关加一颗按钮，**代理地址那个文本框整个没有** ——
 # 想填 `http://127.0.0.1:7890` 只能去改 app_settings.json。补一行 `text`
 #: `text` 那一支的 placeholder / tooltip（照模板抄，没写的就不写）。
+def hotkey_env_note(view):
+    """快捷键那一行下面 `#open-hotkey-env` 那一句（`settings.html:58-62`，`update-hint`）。
+
+    网页是 Jinja 两分支：环境变量**有值** → 「覆盖，重启后仍优先使用环境变量」；
+    **置空** → 「置空覆盖，重启后仍保持关闭」。两种都以「这里的配置仅作持久化保存。」收尾。
+    键名 / 变量名 / 值全从 `panel_settings.hotkey_view()` 那一份里取，不硬编码。"""
+    import hotkey
+
+    view = view if isinstance(view, dict) else {}
+    name = str(view.get("env_name") or hotkey.ENV_NAME)
+    value = str(view.get("env_value") or "")
+    if value:
+        return (f"当前由环境变量 {name}={value} 覆盖，"
+                f"重启后仍优先使用环境变量，这里的配置仅作持久化保存。")
+    return (f"当前由环境变量 {name} 置空覆盖，"
+            f"重启后仍保持关闭，这里的配置仅作持久化保存。")
+
+
 TEXT_HINTS = {"proxy_url": ("http://127.0.0.1:7890", "填了就直播走这一条，留空用系统里的"),
               "cdk": ("", "只说填没填；填过以后这里只显示填没填")}
 #: ⚠ 第 114 轮：CDK 那一格网页是 `<input type="password" … maxlength="128"
@@ -659,6 +696,8 @@ def collect(shown=None, rec_view=None):
         "general": {"theme": "",
                     "sidebar": app_settings.get("sidebar_auto", True) is True,
                     "sidebar_seconds": call(panel_settings.sidebar_auto_seconds, 0),
+                    # ⚠ 第 130 轮：`panel_settings.page()` 那个 render 里的 `hotkey=hotkey_view()`
+                    "hotkey": call(panel_settings.hotkey_view, {}),
                     "autostart": {**auto, "blocked": call(autostart.unavailable, None)},
                     "maps": call(map_rotation.enabled, False), "predator": call(predator_line.enabled, False),
                     "season_cd": app_settings.get(SEASON_CD_KEY, True) is not False},
@@ -715,9 +754,13 @@ def read_switch(key, data):
     if not isinstance(bucket, dict):
         return None
     # `write_switch` 写的那个占位键优先：模块接上以后这一支删掉（第 26 轮 write 先落盘）
-    written = app_settings.get(f"qt_{key}")
-    if written is not None:
-        return written is True
+    #: ⚠ 第 144 轮：`write_switch` 十个键都接上真模块了 —— 认识的键不再读占位
+    #: （占位是第 26 轮 write 先落盘时代写的，`read_switch` 原来拿它**压过**模块真值，
+    #: 老版本翻过一次开关的机器会一直读那个旧占位）。只给不认识的键留着兜底。
+    if key not in switch_keys():
+        written = app_settings.get(f"qt_{key}")
+        if written is not None:
+            return written is True
     if cat == "general":
         if key == "autostart":
             return bool((bucket.get("autostart") or {}).get("enabled"))
@@ -734,14 +777,143 @@ def read_switch(key, data):
 def write_switch(key, on):
     """写 `app_settings`（各栏那个 form 的壳里版）。
 
-    只有 `sidebar` 和 `season_cd` 是纯 `app_settings` 的键；别的键走各自模块，第 27 轮接。"""
+    ⚠ 第 144 轮（`qt_copy` 严口径抓出来的）：原来只有 `sidebar` 和 `season_cd`
+    两个真分支，其余 10 个键全走 `else` 写 `qt_<key>` 占位——`read_switch` 里
+    占位键优先于模块值，所以 UI 上翻了、**模块那边永远不知道**（`platform_account`
+    翻了 `cloud_backup` 还是查 `consent()` 是 None；`telemetry` 翻了不发第一份；
+    `autostart` 翻了注册表没动）。网页那边每个键都有路由（`panel_settings.py`
+    `:342`/`:407`/`:473`/`:505`/`:515`、`panel_sounds.py:44`、`panel_esports.py:416`/`:485`、
+    `panel_update.py:22`、`panel_recordings.py:2582`、`screenshots.KEEP_ALL_KEY`），
+    壳里 `write_switch` 就是那些路由的壳里版——逐个对上。
+
+    返回新值（照网页 `switch_saved` 之后 `read` 回来的那一档）。"""
+
+    got = _dispatch_switch(key, on)
+    _drop_placeholder(key)  # ⚠ 第 144 轮：老占位 `qt_<key>` 扫走（真分支写完以后）
+    return got
+
+
+def _dispatch_switch(key, on):
+    """`write_switch` 的分派表（12 个真分支 + 不认识的键兜底占位）。"""
+    import app_settings as _s
+
     if key == "sidebar":
-        app_settings.set_value("sidebar_auto", bool(on))
-    elif key == "season_cd":
-        app_settings.set_value(SEASON_CD_KEY, bool(on))
-    else:
-        app_settings.set_value(f"qt_{key}", bool(on))  # 占位：模块接上以后换成真的
-    return app_settings.get(f"sidebar_auto" if key == "sidebar" else f"qt_{key}", bool(on)) is not False
+        _s.set_value("sidebar_auto", bool(on))
+        return _s.get("sidebar_auto", bool(on)) is True
+    if key == "season_cd":
+        _s.set_value(SEASON_CD_KEY, bool(on))
+        return _s.get(SEASON_CD_KEY, bool(on)) is True
+    if key == "autostart":
+        import autostart
+
+        if on:
+            autostart.enable()
+        else:
+            autostart.disable()
+            autostart.snooze()   # `panel_settings.py:352`：关掉也算推迟一次
+        return autostart.status()["on"]
+    if key == "maps":
+        import map_rotation
+
+        _s.set_value(map_rotation.SETTING_KEY, bool(on))
+        return map_rotation.enabled()
+    if key == "predator":
+        import predator_line
+
+        _s.set_value(predator_line.SETTING_KEY, bool(on))
+        return predator_line.enabled()
+    if key == "sounds":
+        import sounds as _sounds
+
+        _s.set_value(_sounds.SETTING_KEY, bool(on))
+        return _sounds.enabled()
+    if key == "video":
+        import panel_recordings as _pr
+
+        _s.set_value(_pr.ENABLED_KEY, bool(on))
+        return bool(_s.get(_pr.ENABLED_KEY))
+    if key == "keep_shots":
+        import screenshots as _shots
+
+        _s.set_value(_shots.KEEP_ALL_KEY, bool(on))
+        return bool(_s.get(_shots.KEEP_ALL_KEY, False))
+    if key == "platform_account":
+        import platform_account
+
+        platform_account.set_enabled(bool(on))
+        if not on:
+            # `panel_settings.py:524-527`：关掉时把库里的平台绑定清掉
+            try:
+                import game_accounts
+                import qt_shots
+
+                game_accounts.clear_identities(qt_shots._shell_db())
+            except Exception:  # noqa: BLE001  库读不出来也不挡
+                pass
+        return platform_account.enabled()
+    if key == "telemetry":
+        import telemetry
+
+        telemetry.set_consent(bool(on))
+        if on:
+            import threading
+
+            threading.Thread(target=telemetry.send, name="settings-telemetry",
+                             daemon=True).start()
+        return telemetry.consent() is True
+    if key == "follow_notify":
+        import follows
+
+        follows.set_notify(bool(on))
+        try:
+            import follow_alerts
+
+            follow_alerts.wake.set()
+        except Exception:  # noqa: BLE001
+            pass
+        return bool(_s.get("follow_notify", False))
+    if key == "proxy":
+        import watch_proxy
+
+        watch_proxy.save(enabled_flag=bool(on))
+        return watch_proxy.enabled()
+    if key == "update_auto":
+        _s.set_value("update_auto", bool(on))
+        if on:
+            _check_update_now()
+        return _s.get("update_auto", bool(on)) is True
+    # 不认识的键：占位（第 26 轮那一支留着兜底）
+    _s.set_value(f"qt_{key}", bool(on))
+    return _s.get(f"qt_{key}", bool(on)) is True
+
+
+def _drop_placeholder(key):
+    """⚠ 第 144 轮：真分支写完以后把老占位 `qt_<key>` 清掉。
+
+    第 26 轮 write 先落盘时代翻过开关的机器上存着 `qt_platform_account` 这类占位；
+    `read_switch` 改成认识的键不读占位以后它们永远读不到了 —— 顺手从文件里扫走。"""
+    try:
+        import app_settings
+
+        if app_settings.get(f"qt_{key}") is not None:
+            app_settings.remove(f"qt_{key}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _check_update_now():
+    """`panel_update.py:35` 那个 `check_now()`：开了自动检查马上后台查一次（页面不等）。"""
+    import threading
+
+    def run():
+        try:
+            import panel_update
+
+            panel_update.check_now()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=run, name="settings-update-check", daemon=True).start()
 
 
 def toggle(key, data):
@@ -1100,6 +1272,13 @@ class SettingRow(_Themed, QWidget):
         self.error.setWordWrap(False)  # 同上，第 59 轮
         text.addWidget(self.error)
         self.error.setVisible(False)
+        #: ⚠ 第 130 轮：`#open-hotkey-env` 那一句（`settings.html:58-62`）。只有快捷键那一行用，
+        #: 每一行都建一个（默认藏着）—— `row_height()` 那一支按可见与否加高
+        self.env_note = QLabel("")
+        self.env_note.setObjectName("evoLoNote")
+        self.env_note.setWordWrap(True)
+        self.env_note.setVisible(False)
+        text.addWidget(self.env_note)
         box.addLayout(text, 1)
         self.widget = None
         self.key = ""
@@ -1131,8 +1310,6 @@ class SettingRow(_Themed, QWidget):
         direction = (QBoxLayout.Direction.TopToBottom if self._stacked
                      else QBoxLayout.Direction.LeftToRight)
         self._box.setDirection(direction)
-        #: ⚠ 第 128 轮：`.setting { gap: 10px }`（`style_motion.css:103` 那一档）—— 折下去说明和
-        #: 控件之间给 10；回宽档复原（横着那一档 12 是靠 stretch 分，够宽）
         #: ⚠ 第 128 轮：`.setting { gap: 10px }`（`style_motion.css:103` 那一档）—— 折下去说明和
         #: 控件之间给 10；回宽档复原（横着那一档 12 是靠 stretch 分，够宽）
         self._box.setSpacing(10 if self._stacked else self._box_spacing)
@@ -1225,6 +1402,36 @@ class SettingRow(_Themed, QWidget):
                 lambda key=self.key, edit=edit: self.pressed.emit(f"{key}={edit.text()}"))
             self._slot.addWidget(edit)
             self.widget = edit
+        elif kind == "hotkey":
+            #: ⚠ 第 130 轮：`settings.html:55-72` 那一行。右边两样：文本框（`:67`
+            #: `<input type="text" name="combo">`，placeholder 是 `{{ hotkey.default }}`）
+            #: +「关闭」（`:68` `name="clear" value="1"`，`:68` 尾部 `{{ ' disabled' if not hotkey.combo }}`）
+            #: —— 也就是空的时候那颗是灰的。数据是 `panel_settings.hotkey_view()` 那一份字典
+            import hotkey as _hotkey
+
+            view = value if isinstance(value, dict) else {}
+            combo = str(view.get("combo") or "")
+            edit = QLineEdit(combo)
+            edit.setObjectName("evoSearch")
+            edit.setFixedWidth(260)   # 网页那个框 260 左右（`:67` 那一族同一个宽度）
+            edit.setPlaceholderText(str(view.get("default") or _hotkey.DEFAULT_COMBO))
+            edit.setClearButtonEnabled(True)
+            edit.setToolTip("至少包含 Ctrl、Alt 或 Win，例如 Ctrl+Alt+E。留空即关闭")
+            edit.editingFinished.connect(
+                lambda key=self.key, edit=edit: self.pressed.emit(f"{key}={edit.text()}"))
+            self._slot.addWidget(edit)
+            self.widget = edit
+            clear = QPushButton("关闭")
+            clear.setObjectName("evoGhost")
+            clear.setCursor(Qt.CursorShape.PointingHandCursor)
+            clear.setEnabled(bool(combo))
+            clear.clicked.connect(lambda _c=False, key=self.key: self.pressed.emit(f"{key}@关闭"))
+            self._slot.addWidget(clear)
+            self.clear = clear
+            #: `:58` 那句只在 `{% if hotkey.env_override %}` 的时候露
+            note = hotkey_env_note(view) if view.get("env_override") else ""
+            self.env_note.setText(note)
+            self.env_note.setVisible(bool(note))
         elif kind == "label":
             # ⚠ 第 112 轮：关于那一栏「版本」那一行右边原来是个**空输入框**（`kind="text"`、
             # 没有值）。网页那边「关于 Evo」是右边那张卡（`settings.html:649` aside.about-card），
@@ -1813,7 +2020,17 @@ class SettingsSection(_Themed, QFrame):
             return height
         label = getattr(row, "label", None)
         top = label.sizeHint().height() if label is not None else 0
-        return max(height, extra + top)
+        #: ⚠ 第 130 轮：快捷键那一行下面 `#open-hotkey-env` 那句（`settings.html:58-62`）露出来的
+        #: 时候要**加在 max 外面** —— 加在里面的时候被 `minimumSizeHint()` 那一档（75）压住，
+        #: 露不露都是 75（第 130 轮那条钉抓的）
+        note_extra = 0
+        note = getattr(row, "env_note", None)
+        if note is not None and note.isVisible() and note.wordWrap():
+            try:
+                note_extra = max(1, note.heightForWidth(width)) + 2
+            except Exception:  # noqa: BLE001  没字体度量：算它一行
+                note_extra = max(1, note.sizeHint().height()) + 2
+        return max(height, extra + top) + note_extra
 
     def restack(self):
         """行 + 行外面那些块按顺序摆一遍（挂在哪一行下面就跟在哪一行后面）。
@@ -3058,6 +3275,12 @@ class CreditsCard(_Themed, QFrame):
         return self
 
 
+#: ⚠ 第 148 轮（PR #297 评审）：行里**第二颗**按钮（`key@按钮字`）按字分派——
+#: 「战绩数据」那行的「导出全部 CSV」网页是 `<a href="{{ url_for('data.export') }}">`，
+#: 跟「打开文件夹」那个 form 是两条入口；原来两颗都落 `_press_folder`
+_WORD_HANDLERS = {("folder", "导出全部 CSV"): "_press_export"}
+
+
 class SettingsPage(_Themed, QWidget):
     """设置页：左列九栏 + 右边一栏一栏切。"""
 
@@ -3350,7 +3573,8 @@ class SettingsPage(_Themed, QWidget):
             for row in rows:
                 if row[3] == "switch":
                     values[row[0]] = read_switch(row[0], self._data)
-                elif row[3] in ("select", "choice", "seconds"):
+                #: ⚠ 第 130 轮：`hotkey` 那一支的值是 `hotkey_view()` 那一份**字典**
+                elif row[3] in ("select", "choice", "seconds", "hotkey"):
                     values[row[0]] = read_current(row[0], self._data)
             options = {row[0]: self.options_for(row[0]) for row in rows if row[3] in ("select", "choice")}
             section.fill(rows, values, options, data)
@@ -3366,9 +3590,38 @@ class SettingsPage(_Themed, QWidget):
         return self._data
 
     def set_switch(self, key, on):
-        """切一个开关（`write_switch`）。"""
+        """切一个开关（`write_switch`）。
+
+        ⚠ 第 144 轮：`platform_account` 那颗**关掉之前**弹确认框
+        （`settings.html:468` `data-switch-confirm-off` + `:469` `data-evo-confirm`，
+        模板里 `{% if platform_account_on %}` —— 只有开着→关这一趟问）。
+        取消的话把开关**翻回开那一档**（`set_on` 不发信号，不会再走一趟）。"""
+        if key == "platform_account" and not on and not self._confirm_platform_off():
+            return on
         write_switch(key, on)
         return on
+
+    def _confirm_platform_off(self):
+        """平台账号自动识别那个确认框（网页是 JS 弹的 `QMessageBox` 等价物）。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        box = QMessageBox(self.window() if self.window() is not None else self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(PLATFORM_ACCOUNT_CONFIRM_TITLE)
+        box.setText(PLATFORM_ACCOUNT_CONFIRM)
+        ok = box.addButton(PLATFORM_ACCOUNT_CONFIRM_OK, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)  #: danger 那颗不是默认
+        box.exec()
+        if box.clickedButton() is ok:
+            return True
+        #: 取消：开关翻回开那一档（`set_on` 不 emit —— 不然 `toggled` 又走一趟 set_switch）
+        section = self.pages.get("data")
+        line = section.rows.get("platform_account") if section is not None else None
+        switch = getattr(line, "widget", None) if line is not None else None
+        if switch is not None and hasattr(switch, "set_on"):
+            switch.set_on(True)
+        return False
 
     def press(self, text):
         """按钮 / 下拉那一支（`键=值` 或者光一个键）。
@@ -3393,7 +3646,11 @@ class SettingsPage(_Themed, QWidget):
         word = str(key).split("@", 1)[1] if "@" in str(key) else ""
         if word and not value:
             value = f"@{word}"
-        handler = getattr(self, "_press_" + head, None)
+        #: ⚠ 第 148 轮（PR #297 评审）：第二颗按钮的字原来只塞进 value，`_press_folder`
+        #: 不看 value——实点「导出全部 CSV」打开的还是文件夹。网页那边是两条入口：
+        #: form POST `open_folder`、`<a>` 走 `data.export`。认字分派
+        routed = _WORD_HANDLERS.get((head, word))
+        handler = getattr(self, routed, None) if routed else getattr(self, "_press_" + head, None)
         got = handler(value or None) if handler is not None else text
         self._saved_note(key, got)
         return got
@@ -3743,6 +4000,30 @@ class SettingsPage(_Themed, QWidget):
         self._toast("已保存" if seconds else "已保存：不自动收起")
         return seconds
 
+    def _press_hotkey(self, value=None):
+        """「打开面板快捷键」那一行（`settings.html:55-72` → `settings.js` 那个 `data-autosave`
+        → `/settings/hotkey` → `panel_settings.hotkey_setting()`）。
+
+        `@关闭` 那颗就是网页 `:68` 的 `name="clear" value="1"`。存的时候照 `hotkey_setting()`：
+        非空复用 `hotkey.parse` + `hotkey.label` 规整一遍（`Ctrl+alt+e` 存成 `Ctrl+Alt+E`），
+        存不成把那句人话弹出来（`HotkeyError`，注册失败那一档也是这句）。
+        ⚠ **不重新注册** —— 网页那边写的就是「保存后重启 Evo 生效」，壳里照旧。"""
+        import hotkey
+
+        raw = "" if value is None or str(value).startswith("@") else str(value).strip()
+        if not raw:
+            app_settings.set_value(hotkey.SETTING_KEY, "")
+            note = "已关闭，重启 Evo 后生效"
+        else:
+            try:
+                mods, vk = hotkey.parse(raw)
+            except hotkey.HotkeyError as e:
+                return self._toast(str(e))
+            note = "已保存，重启 Evo 后生效"
+            app_settings.set_value(hotkey.SETTING_KEY, hotkey.label(mods, vk))
+        self.fill(collect())   # 那颗「关闭」的灰/亮跟着存没存变（网页那边 reload 回来一个意思）
+        return self._toast(note)
+
     def _press_proxy_url(self, value=None):
         """代理地址那一行（`settings.html:530` 那个 `<input name="url">` + `data-autosave`）：
         存进 `esports_proxy_url`（`watch_proxy.save`，格式不对它抛 `ProxyConfigError`）。
@@ -4024,14 +4305,104 @@ class SettingsPage(_Themed, QWidget):
         return self._start_move(picked["folder"] or folder, {}) if result else None
 
     def _press_phone(self, _value=None):
-        """传到手机（`phone_transfer.html` → `PhoneTransferDialog`：一次性二维码 + 网卡下拉）。"""
-        import phone_transfer
-        import qt_notices_small
+        """传到手机（`phone_transfer.html` → `PhoneTransferDialog`：一次性二维码 + 网卡下拉）。
 
-        adapters = [{"ip": ip, "name": name} for ip, (name, _) in phone_transfer.interfaces().items()]
+        ⚠ 第 148 轮（PR #297 评审）：原来只建框 `exec()`——**没人起会话**，`set_ready(False)`
+        把二维码和重新生成按到框外，扫个寂寞。网页 `phone_transfer.js` 那套：
+        打开 → start（选网卡 + 生成二维码）→ 每秒 poll state → sent/失效翻状态字；
+        重新生成、换网卡各 start 一次；关框 cancel。"""
+        import io
+        import time
+
+        import phone_transfer
+        import qt_cloud
+        import qt_notices_small
+        import storage
+        from PySide6.QtCore import QTimer
+
+        adapters = phone_transfer.interfaces()  # ip → (name, _)
+        adapter_list = [{"ip": ip, "name": name} for ip, (name, _) in adapters.items()]
         dialog = qt_notices_small.PhoneTransferDialog(self.window() if self.window() is not None else self,
-                                                     adapters=adapters)
+                                                     adapters=adapter_list)
         dialog.apply_theme()
+        state = {"transfer": None, "session": 0, "timer": None}
+
+        def finish(message, again):
+            """JS 那个 `finish()`：收二维码、写状态、看要不要露「重新生成」。"""
+            if state["timer"] is not None:
+                state["timer"].stop()
+            dialog.qr.setVisible(False)
+            dialog.retry.setVisible(bool(again))
+            dialog.status.setText(str(message))
+            dialog.status.setVisible(True)
+
+        def stop():
+            state["session"] += 1
+            if state["timer"] is not None:
+                state["timer"].stop()
+                state["timer"] = None
+            if state["transfer"] is not None:
+                state["transfer"].stop()
+                state["transfer"] = None
+
+        def poll(session_id, deadline):
+            timer = QTimer(dialog)
+
+            def tick():
+                transfer = state["transfer"]
+                if session_id != state["session"] or transfer is None:
+                    timer.stop()
+                    return
+                got = transfer.state()
+                remaining = deadline - time.monotonic()
+                if got == "sent":
+                    finish("已发送，请在手机上查看导入结果。", True)
+                elif got != "waiting" or remaining <= 0:
+                    finish("二维码已失效，请重新生成。手机扫了却连不上的话，看看手机和电脑是不是"
+                           "连着同一个 Wi-Fi，或者 Windows 防火墙有没有拦住 Evo。", True)
+
+            timer.timeout.connect(tick)
+            timer.start(1000)
+            state["timer"] = timer
+
+        def start():
+            stop()
+            session_id = state["session"]
+            dialog.qr.setVisible(False)
+            dialog.retry.setVisible(False)
+            dialog.status.setText("正在生成二维码…")
+            dialog.status.setVisible(True)
+            name = dialog.current_adapter()
+            ip = next((a["ip"] for a in adapter_list if a["name"] == name),
+                      next(iter(adapters), ""))
+            if ip not in adapters:
+                finish("电脑没有可用的局域网地址，请检查网络连接。", True)
+                return
+            buf = io.StringIO()
+            if not storage.write_csv(self._conn(), buf):
+                finish("这台电脑还没有可传输的战绩。", True)
+                return
+            payload = buf.getvalue().encode("utf-8-sig")
+            if len(payload) > phone_transfer.MAX_BYTES:
+                finish("战绩超过 16 MB，无法导入当前版本的 App。", True)
+                return
+            try:
+                transfer = phone_transfer.Transfer(ip, adapters[ip][1], payload)
+            except (OSError, ImportError):  # 路由 :213-215 那一支
+                finish("暂时无法开启传输，请检查网络，然后重试。", True)
+                return
+            state["transfer"] = transfer
+            if session_id != state["session"]:  # start 期间被 cancel/新 start 顶掉
+                transfer.stop()
+                return
+            dialog.set_qr(qt_cloud.svg_pixmap(transfer.svg(), size=220),
+                          f"等待手机扫码 · 二维码 {phone_transfer.TTL // 60} 分钟内有效")
+            poll(session_id, time.monotonic() + phone_transfer.TTL)
+
+        dialog.asked_generate.connect(start)
+        dialog.asked_retry.connect(start)
+        dialog.finished.connect(lambda _result=None: stop())
+        start()  # 网页 `open.onclick` 就是开框即 start(true)
         dialog.exec()
         return dialog
 
@@ -4064,6 +4435,21 @@ class SettingsPage(_Themed, QWidget):
         from PySide6.QtWidgets import QMessageBox
 
         conn = self._conn()
+        #: ⚠ 第 146 轮（PR #297 评审 #1）：写之前核归属——窗口的连接可能还是启动时开的
+        #: 主库（登录隔离库那一刻没接上窗口重建）。账户解析出来的库和连接实际开着的不是
+        #: 一个，先让窗口重连再拿连接；不然备份文件名按 B 算、内容和删除都落在 A 上
+        try:
+            from account_store import active_db
+
+            want = Path(active_db(storage.DB_PATH)).resolve()
+            got = Path(db_path(conn)).resolve()
+            if want != got:
+                hook = getattr(self.window(), "reconnect_db", None)
+                if callable(hook):
+                    hook()
+                    conn = self._conn()
+        except Exception:  # noqa: BLE001  核不了归属就按原连接走（和以前一样）
+            pass
         total = storage.query_matches(conn, limit=1)[1]
         if not total:
             return self._toast("没有可清空的战绩")
@@ -4364,7 +4750,6 @@ class SettingsPage(_Themed, QWidget):
         return storage.connect()
 
     def apply_theme(self):
-        colors = self.colors()
         block = self.shots_block()
         if block is not None:
             block.apply_theme()

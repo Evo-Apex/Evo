@@ -171,6 +171,7 @@ TESTS["Qt 推荐主播弹窗（三页、那几个占位符、九句第 56 类）
 TESTS["Qt 反馈页（两种排法、四个筛选、网址往返、顶和举报、发反馈两步、相似提示）"] = "test_qt_feedback"
 TESTS["Qt 设置页（九栏四十三行、开关写字典、六个下拉、切栏高亮）"] = "test_qt_settings"
 TESTS["Qt 录像设置栏（18 行、OBS 策略藏 8 行、五张下拉、勾排、上限和保存位置）"] = "test_qt_rec_settings"
+TESTS["Qt 优先级看门狗（按 Apex 运行状态切优先级、游戏进程拦网、run_window 接线）"] = "test_qt_priority"
 TESTS["Qt 截图三块 + 推荐主播弹窗（正在统计那三句、确认框、地址平台理由三格校验）"] = "test_qt_extras"
 TESTS["Qt 公告卡片（弹不弹那套、两栏切换、日志第一次才读、三个分类上色、保持关闭）"] = "test_qt_notice"
 TESTS["Qt 侧边栏三块（Evo 占用的两个数、素材池那段话、头像四种 kind）"] = "test_qt_side"
@@ -202,6 +203,10 @@ TESTS["Qt 截图三行（共 N 张那行、路径、删除截图确认框、真�
 TESTS["第十一把尺子 qt_copy 自己（表 24 / 定死句 14 / SHELLS 20 / 反收窄 7 / 开关 10）"] = "test_qt_copy"
 TESTS["Qt 窗口外框（code/qt_chrome.py：标题栏三颗按钮、hit_at 九块命中区、NCHITTEST 那个 filter、圆角）"] = "test_qt_chrome"
 TESTS["第十二把尺子 qt_qss 自己（QSS 解析 12 / 源码扫描 20 / 三张表 24 / 滚动条策略 9 / 开关 22 / 井号散文闸 19）"] = "test_qt_qss"
+#: ⚠ 第 130 轮：`tests/test_sqlite_connections.py` 上游 #293 那批加的，**文件在、这张表里没有** →
+#: `run_all` 永远跑不到它，`tools/qt_bgcheck.py` 的元测试（TESTS 表 + 真值 + 全仓退出码闸）
+#: 直接红「没有一组回退出码　犯的是谁 test_sqlite_connections.py」。补上
+TESTS["SQLite 连接关闭与 10 秒超时契约（初始化失败和只读查询不泄漏句柄、所有入口显式传 >= 10s）"] = "test_sqlite_connections"
 
 
 CORE_MODEL_MODULES = frozenset({

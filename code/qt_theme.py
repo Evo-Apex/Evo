@@ -81,6 +81,10 @@ DARK = {
     "seg_other": "#E6E9EE",  # 图表里"其它"那一段
     "series0": "#3987E5", "series1": "#D95926", "series2": "#199E70", "series3": "#C98500", "series4": "#D55181",
     "close_hover": "#E81123",  # .win-close:hover（面板里是写死的，两套主题一样）
+    # 第 133 轮：上游 #298 那条吸顶滚动条的两个变量（`style_base.css:54-55`），
+    # `test_qt_shell` 的 palette 闸抓出来漏搬的——网页那边 `.table-scroll-top`
+    # 用 `scrollbar-color` 上色，壳里对应 `evoTableScroll` 那条横滚动条
+    "table_scroll_thumb": "#737C8E", "table_scroll_track": "#0D0F13",
 }
 
 # 浅色（style_base.css 的 [data-theme="light"]）
@@ -98,6 +102,8 @@ LIGHT = {
     "seg_other": "#A3A8B0",
     "series0": "#2A78D6", "series1": "#EB6834", "series2": "#1BAF7A", "series3": "#EDA100", "series4": "#E87BA4",
     "close_hover": "#E81123",
+    # 第 133 轮：同 DARK 那两个（`style_base.css:102-103` 浅色那档）
+    "table_scroll_thumb": "#6E7580", "table_scroll_track": "#EFEFEB",
 }
 
 PALETTES = {"dark": DARK, "light": LIGHT}
@@ -1106,7 +1112,7 @@ QFrame#evoRecEventRow { border-bottom: 1px solid $row_border; }
   border-radius: 6px;
   padding: 6px 10px;
 }
-#evoRecBack, #evoRecEditToggle { min-height: 26px; padding: 2px 10px; }
+#evoRecBack, #evoRecEditToggle, #evoRecMergeToggle { min-height: 26px; padding: 2px 10px; }
 
 /* 启动项那一页：非官方那一栏 + 读 Steam 那个框 + 提示条那颗 */
 #evoLoTipsNote, #evoLoTipsState, #evoLoSteam, #evoLoGroupTitle, #evoLoBasketTitle, #evoLoCmdTitle {
@@ -1190,8 +1196,13 @@ QLabel#evoMatchShotHint { color: $muted; font-size: 11px; }
 QScrollArea#evoTableScroll { background: transparent; border: 0; }
 /* `.table-wrap`（style_base.css:503）里面那个视口，铁律 7 透明 */
 QWidget#evoTableScrollViewport { background: transparent; }
-QScrollArea#evoTableScroll QScrollBar:horizontal { height: 8px; margin: 2px; }
-QScrollArea#evoTableScroll QScrollBar::handle:horizontal { min-width: 40px; }
+/* 第 133 轮：上游 #298 那条吸顶滚动条（`.table-scroll-top`，style_base.css:602-613）——
+   网页 `scrollbar-color: var(--table-scroll-thumb) var(--table-scroll-track)` 上两个色；
+   壳里落点就是这条横滚动条：轨用 --table-scroll-track、把手用 --table-scroll-thumb
+   + 999px 圆角（`:630` webkit 那两行的意思） */
+QScrollArea#evoTableScroll QScrollBar:horizontal { height: 8px; margin: 2px; background: $table_scroll_track; border-radius: 4px; }
+QScrollArea#evoTableScroll QScrollBar::handle:horizontal { min-width: 40px; background: $table_scroll_thumb; border-radius: 4px; }
+QScrollArea#evoTableScroll QScrollBar::handle:horizontal:hover { background: $muted; }
 
 /* ---------- 六维图 big 那张数字表（第 121 轮 agent-3）---------- */
 /* `RadarTable`（`qt_overview.py:1509`）：表头 + 数据行一个 grid（第 81 轮那条「几列要对得齐」）。
@@ -1763,6 +1774,71 @@ QPushButton#evoEsStRefresh {
 }
 QPushButton#evoEsStRefresh:hover { text-decoration: underline; }
 
+/* ⭐ 第 131 轮：主播那一行 `:159` 那组的另外两颗（`qt_esports.py:1259` 「只看开播」
+   开关 + `:1267` 「开播置顶」），都挂名 `evoEsStTool`。依据 `style_esports.css:91-96`
+   的 `.es-st-tool`：高 28、内边距 0 10、1px $border 边、圆角 6、$card 底、$muted 字、
+   12px；hover $text 字 + $dashed 边（:93）；`[aria-pressed="true"]` 那一档（:94）=
+   QSS 的 `:checked`（`st_only` 是 `setCheckable` 那颗开关）→ $text 字和边 + $nav_on_bg
+   底 + 加粗 600。网页 `:disabled { opacity: .5 }`（:96）QSS 没有 opacity 那一说，
+   按 `:206` `QPushButton:disabled` 那个惯例用 $muted 字顶 */
+QPushButton#evoEsStTool {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid $border;
+  border-radius: 6px;
+  background: $card;
+  color: $muted;
+  font-size: 12px;
+}
+QPushButton#evoEsStTool:hover { color: $text; border-color: $dashed; }
+QPushButton#evoEsStTool:checked { color: $text; border-color: $text; background: $nav_on_bg; font-weight: 600; }
+QPushButton#evoEsStTool:disabled { color: $muted; }
+
+/* ---------- 第 132 轮：自选多视角（上游 #303；主播卡圆点 + 选择栏 + 看直播页那几片）---------- */
+
+/* `.es-st-pick` + `.es-st-pick-dot`（`style_esports.css:105-111`）：网页是 26×26 透明按钮
+   里面套一颗 18×18 的圆点（1.5px $dashed 边、$card 底）；壳里按钮自己就是那颗点——
+   26 的按钮、18 的点、边和底画在按钮上。「✓」常态 $card 色藏在自己底上，
+   勾上那一档（`:111` aria-pressed = `:checked`）$accent 底 + 白勾（那个 11px 的 SVG
+   对勾，壳里用字形顶）。hover 边换 $text（`:110`） */
+QPushButton#evoEsStPick { min-width: 26px; min-height: 26px; max-width: 26px; max-height: 26px; padding: 0; border-radius: 13px; border: 1px solid $dashed; background: $card; color: $card; font-size: 12px; font-weight: 700; }
+QPushButton#evoEsStPick:hover { border-color: $text; }
+QPushButton#evoEsStPick:checked { border-color: $accent; background: $accent; color: #FFFFFF; }
+
+/* `.es-pick-bar`（:112-113）：网页 sticky bottom + 1px $border 边 + 那圈投影 + $card 底
+   （继承 `.card`）。sticky 是网页滚动的说法，壳里跟网格后面。投影 CSS 那边是 box-shadow，
+   QSS 不认这个属性（写了每次上色打一行 Unknown property box-shadow）→ 第 143 轮删，
+   1px 边和 $card 底留着，肉眼丢的就是那圈影 */
+QFrame#evoEsPickBar { padding: 10px 14px; border: 1px solid $border; border-radius: 8px; background: $card; }
+
+/* `.es-pick-info`（:115-117）：14px $muted；`.num` 那一截 $text —— 壳里一格 label
+   写全句（「已选 N / 9 位」），分色那一档 QSS 分不了，取 14px $text 那一半（数在句尾） */
+QLabel#evoEsPickInfo { font-size: 14px; color: $text; }
+
+/* `.es-pick-hint`（:118）：12px、`--warn-text` 那一档（满了那句「最多选择 9 位主播」，3 秒收回）。
+   ⚠ 注释里指认变量要写 CSS 那种 `--` 连字符、别写「美元符 + 名字」那种占位：`stylesheet()`
+   只展开真占位，注释里的没人认；而且 `test_qt_shell` 三道闸（「展开干净」「切浅色换了
+   样式表」「占位全展开了」）都是裸查一个美元符字符，注释里连「没有 X 占位」这句里的
+   那个字都不行 —— 第 133 轮量的 */
+QLabel#evoEsPickHint { font-size: 12px; color: $warn_text; }
+
+/* `.watch-btn` + `.es-pick-go`（:23-24 + :120）：38 高那档压到 32、内边距 0 14、13px；
+   底是 `.watch-btn` 的 `--p1-bg` / `--p1-fg` 加粗 600（`:120` 只改高、边距、字号）。
+   ⚠ 注释里别写占位那种写法（同上一条：注释里的美元符没人展开，闸会红） */
+QPushButton#evoEsPickGo { min-height: 32px; padding: 0 14px; border: 0; border-radius: 6px; background: $p1_bg; color: $p1_fg; font-size: 13px; font-weight: 600; }
+QPushButton#evoEsPickGo:hover { background: $p1_bg; color: $p1_fg; }
+QPushButton#evoEsPickGo:disabled { background: $p1_bg; color: $p1_fg; }
+
+/* `.watch-custom-hint`（`style_watch.css:352`）：名单顶上那句「右键可移出」 */
+QLabel#evoWatchCustomHint { font-size: 12px; color: $muted; }
+
+/* `.watch-custom-empty`（:359-361）：竖排居中一片 + `.watch-custom-back` 那颗
+   （`.btn` 那一族，:361 只把下划线去掉）。网页的 gap 10 / padding 24 12 在布局里 */
+QWidget#evoWatchCustomEmpty { background: transparent; border: none; }
+QLabel#evoWatchCustomEmptyText { font-size: 13px; color: $muted; }
+QPushButton#evoWatchCustomBack { min-height: 28px; padding: 2px 12px; border: 1px solid $border; border-radius: 6px; background: $card; color: $text; font-size: 12px; }
+QPushButton#evoWatchCustomBack:hover { color: $text; border-color: $dashed; }
+
 /* ⚠ 第 123 轮 `QSS_CEILING` 降 0 当天量出来的两个（正是那一档该拦的）：
    agent-4 把主播那一行的「平台」挪到 `evoEsPlat`（`qt_esports.py:657`，
    `.es-st-plat { flex: none }` 那一格），agent-3 给地图表套了 `TableScroll`
@@ -1782,6 +1858,32 @@ QPushButton#evoEsStRefresh:hover { text-decoration: underline; }
   color: $warn_text;
 }
 #evoWatchApexText { font-size: 13px; color: $warn_text; }
+
+/* ⚠ 第 144 轮：`_settings_recording.html:430` 那个 `#rec-sidecar-warning`
+   （`banner-warn rec-limit-note` 那一档：黄底黄边提示条）。壳里挂保存位置那一行
+   按钮下面（`qt_rec_settings.py` `_folder_block`），跟 `.banner-warn` 同一个色 */
+#evoRecSidecar {
+  background: $warn_bg;
+  border: 1px solid $warn_border;
+  border-radius: 8px;
+  font-size: 12px;
+  color: $warn_text;
+  padding: 6px 10px;
+}
+
+/* ⚠ 第 145 轮：圣诞装扮（`style_overview.css:118-133` / `style_base.css:203-227`）。
+   窗口期 12-23..28 才建这些控件，QSS 常驻不碍事（没控件时规则空转） */
+#evoChristmasGreeting { background: transparent; border: 0; }
+#evoChristmasTitle {
+  font-size: 30px;
+  font-weight: 600;
+  color: $christmas_text;
+}
+#evoChristmasScene { background: transparent; border: 0; }
+#evoChristmasLights { background: transparent; border: 0; }
+#evoChristmasHolly, #evoChristmasSpark { background: transparent; border: 0; }
+#evoChristmasHat { background: transparent; border: 0; }
+#evoSnowBackground { background: transparent; border: 0; }
 /* `.watch-apex .btn { padding: 6px 14px; font-size: 13px }` 那一档的关闭件 */
 #evoWatchApexClose { font-size: 13px; }
 /* agent-3（`qt_stats_tables.py:1071`）：常一起打那一格从 QLabel 换成竖排 QWidget
@@ -1853,6 +1955,25 @@ QFrame#evoAskChoice { background: $card; border: 1px solid $input_border; border
 /* 选中那一颗：壳里是 `setCheckable(True)` + `aria-pressed` → `:checked` 那一档
    （网页那边是 `class="on"`，跟 `#evoRecEditToggle:checked` 一个道理）*/
 #evoWatchFilter:checked { background: $nav_on_bg; color: $text; }
+/* `.watch-more`（`style_watch.css:316-319`）：主舞台「没开播的 N 路」那一颗（第 135 轮）——
+   透明底、12px `--muted`、36 高、左对齐；hover 那档 CSS 是 `color-mix(text 6%)` 加一层
+   底 + 文字提亮，壳里 hover 用 `--nav-on-bg` 那一层 + `$text` */
+QPushButton#evoWatchMore {
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: $muted;
+  font-size: 12px;
+  text-align: left;
+}
+QPushButton#evoWatchMore:hover { background: $nav_on_bg; color: $text; }
+QPushButton#evoWatchMore:checked { color: $text; }
+/* `.watch-team-live`（`style_watch.css:311-312`）：summary 队名那枚「N 路在播 / 没在播」
+   徽标（第 136 轮）。底色 `--muted`、有人那档 `--bad` 两档由 `apply_theme` 直接上
+   （一格 label QSS 分不了两色，同 `evoEsPickInfo` 那个口径）——这条是按名字的地基 */
+QLabel#evoWatchTeamLive { font-size: 12px; color: $muted; }
 /* ⚠ 弹幕墙那一排的「全屏」件（`qt_esports_watch.py:627`）：模板那边只有
    `.watch-wall-row { justify-content: flex-end }`（`.btn` 那一档），照 `.btn` 写 */
 #evoWatchWall { font-size: 13px; }
@@ -1885,8 +2006,72 @@ QFrame#evoAskChoice { background: $card; border: 1px solid $input_border; border
    所以「active」在 QSS 里写 `:checked`（`setChecked(True)` 那一档），不是属性选择器 */
 QPushButton#evoRecEditToggle:checked {
   border-color: $p3_bg;
-  box-shadow: 0 0 0 1px $p3_bg;
 }
+
+/* ---------- 第 131 轮收账：qt_qss 表 1 那批欠账（挂名没写规则）----------
+   第 129/130 轮挂上的名字一个都没配规则：合并那一块（`qt_clips.py:801-877`，
+   模板 `_recordings_watch_clips.html:10,:46-60`）、chip（`_recordings_watch_merge.html:68-78`）、
+   KD 行（`qt_stats_small.py:996`）、开始迁移（`qt_rec_settings.py:1292`）。
+   依据：`style_recordings.css:283-302,:431-440` · `style_settings.css:235` ·
+   `style_base.css:717` · `style_stats.css:187` */
+
+/* `.rec-merge-toggle`（:283）：底色是 `.btn` 那一档（壳里吃通用 QPushButton），
+   `.active` = `:checked`（`setCheckable` 那颗），跟上面 `#evoRecEditToggle` 同一个写法 */
+QPushButton#evoRecMergeToggle:checked {
+  border-color: $p3_bg;
+}
+
+/* `.rec-merge-bar`（:292-293）：1px $border 边、圆角 8、$inset 底。
+   padding 12px 14px 壳里写成布局的 setContentsMargins(10,8,10,8)，不叠第二份 */
+QFrame#evoRecMergeBar { border: 1px solid $border; border-radius: 8px; background: $inset; }
+
+/* `.note rec-merge-summary`（模板 :48 + style_base.css:717 `.note`） */
+QLabel#evoRecMergeSummary { color: $muted; font-size: 12px; }
+
+/* `.rec-merge-order`（:297）：全是排版（flex wrap gap 8），没有视觉——
+   这条为「按名字有规则」那个口径在，gap 是布局的 setSpacing(6) */
+QFrame#evoRecMergeOrder { background: transparent; border: none; }
+
+/* `.update-error`（style_settings.css:235 `$bad`）+ `.rec-merge-error`（:302 13px） */
+QLabel#evoRecMergeError { color: $bad; font-size: 13px; }
+
+/* `.note`（模板 :53 + style_base.css:717） */
+QLabel#evoRecMergeNote { color: $muted; font-size: 12px; }
+
+/* `.btn .btn-primary`（模板 :57，跟 `#evoPrimary`（:207）同一族） */
+QPushButton#evoRecMergeSubmit { background: $accent; border: 0; color: #FFFFFF; font-weight: 500; padding: 9px 20px; }
+QPushButton#evoRecMergeSubmit:hover { background: $accent; border: 0; }
+
+/* `#rec-move-start-btn`（`_settings_recording.html:465`，`.btn .btn-primary`，同上那一族） */
+QPushButton#evoRecMoveStart { background: $accent; border: 0; color: #FFFFFF; font-weight: 500; padding: 9px 20px; }
+QPushButton#evoRecMoveStart:hover { background: $accent; border: 0; }
+
+/* `.rec-merge-chip`（:298-299） */
+QFrame#evoRecMergeChip { padding: 4px 6px 4px 8px; border: 1px solid $border; border-radius: 6px; background: $card; font-size: 13px; }
+
+/* `.rec-merge-chip-name`（:300） */
+QLabel#evoRecMergeChipName { font-weight: 500; }
+
+/* `.rec-edit-no`（:431）：22×22 圆牌、p3 底 p3 字。line-height/text-align 那半由 Qt 的对角管 */
+QLabel#evoRecEditNo { min-width: 22px; min-height: 22px; max-width: 22px; max-height: 22px; border-radius: 11px; background: $p3_bg; color: $p3_fg; font-size: 12px; }
+
+/* `.rec-edit-icon`（:436-440）：36×36 透明底图标按钮。hover 那个 color-mix 8% QSS 写不了，
+   取字色 $text 那一半；del 那颗的红色 hover（:440）壳里分不出来（没挂 act 属性）；
+   disabled 按 :206 `QPushButton:disabled` 那个惯例（网页是 opacity .35） */
+QPushButton#evoRecEditIcon { min-width: 36px; min-height: 36px; max-width: 36px; max-height: 36px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: $muted; }
+QPushButton#evoRecEditIcon:hover { color: $text; }
+QPushButton#evoRecEditIcon:disabled { color: $muted; background: transparent; }
+
+/* `.stats-kd-row`（style_stats.css:187）：`grid-template-columns: repeat(var(--kd-cols), …)`
+   —— QSS 没有 grid，那一排是 host 上 QHBoxLayout 的 stretch 摆的；`kd_cols` 属性（cols-2/cols-3）
+   和 :189-190 两个容器查询是网页那边跟着宽度折列用的。这条为口径在，记下依据 */
+QWidget#evoKdRow { background: transparent; border: none; }
+
+/* `#evoEsLoading`（`qt_esports.py:1207`）：模板 `:41` 那个 `.es-count[role=status]`
+   的格子（「正在获取赛程…」/「正在看谁在播…」，第 130 轮补的那颗）——
+   `style_esports.css:21` `.es-count { font-size: 13px; color: var(--muted) }`；
+   `muted` 属性只是把字色的依据记在控件身上 */
+QLabel#evoEsLoading { font-size: 13px; color: $muted; }
 """
 
 TEMPLATE = Template(_BASE_QSS)
@@ -1909,6 +2094,9 @@ def colors(theme=DEFAULT_THEME):
     out = dict(base)
     out["pw_badge_bg"] = color_mix(mint, base["card"], 6)
     out["pw_badge_border"] = color_mix(mint, base["border"], 30)
+    #: ⚠ 第 145 轮：圣诞贺卡那个标题色（`style_overview.css:126` 深色 `#F9F1E3`、
+    #: 浅色 `:126` `#143D33`）—— QSS 没有 CSS 变量，在这儿算好发下去
+    out["christmas_text"] = "#143D33" if theme == "light" else "#F9F1E3"
     return out
 
 
@@ -1969,6 +2157,19 @@ def number_font(px=None, weight=None):
 def register_fonts():
     """把找到的 Chakra Petch 注册进 Qt（QApplication 建好以后调一次）。返回注册了几个。"""
     from PySide6.QtGui import QFontDatabase
+
+    #: ⚠ 第 143 轮（复审 + 启动报错）：QApplication 底下第一次枚举字体时，Windows 那套
+    #: 字体库会去找 `<PySide6 包目录>/lib/fonts`——不存在就打两句
+    #: `QFontDatabase: Cannot find font directory ...` + `Note that Qt no longer ships
+    #: fonts`（每次启动控制台两行，玩家和开发都当报错看）。Qt 只认「目录在不在」，
+    #: 空目录就闭嘴 → 建一个。打包版 `_internal` 只读时 mkdir 失败也不碍事，
+    #: 最坏退回原样（那两句本来就是无害的提示）
+    try:
+        import PySide6
+
+        (Path(PySide6.__path__[0]) / "lib" / "fonts").mkdir(parents=True, exist_ok=True)
+    except Exception:  # noqa: BLE001  建不出来就算了，本来就无害
+        pass
 
     loaded = 0
     for name in ("ChakraPetch-500.ttf", "ChakraPetch-600.ttf", "ChakraPetch-700.ttf",
@@ -2364,6 +2565,151 @@ def refresh_frames(color, frames=SPIN_FRAMES, size=16):
 def refresh_icon(color, size=16):
     """不转的时候那一个图标（第 0 帧）。"""
     return refresh_frames(color, frames=1, size=size)[0]
+
+
+# ---------- ⚠ 第 145 轮：圣诞装扮（`_side.html:30` / `overview.html:76-93` / `base.html:67`）----------
+#: `panel_app.christmas_until()` 的壳里版：只在本机 2026 年圣诞期间返回截止时间（毫秒）。
+#: 网页是 Jinja 全局（`base.html:3` `data-christmas` + `_side.html:30` 灯 + `overview.html:76` 雪和贺卡），
+#: 壳里各处自己问这一句。窗口期 12-23 .. 12-28（`:247` 那个 `20261223 <= … < 20261228`）
+def christmas_until():
+    """圣诞装扮截止时间（毫秒）；不在窗口期回 0。"""
+    import time
+
+    if "20261223" <= time.strftime("%Y%m%d") < "20261228":
+        return int(time.mktime((2026, 12, 28, 0, 0, 0, 0, 0, -1))) * 1000
+    return 0
+
+
+def is_christmas():
+    """在不在圣诞窗口期（各页建装扮时问这一句）。"""
+    return christmas_until() > 0
+
+
+#: `overview.html:89-92` 那个 `<header class="christmas-greeting">`：h1「圣诞快乐」
+#: （`clamp(27px, 3vw, 38px)`，壳里按窗口宽算一档）+ 右边那张插画
+CHRISTMAS_GREETING = "圣诞快乐"
+#: `:92` 那张插画的相对路径（`panel/static/christmas-scene.webp`，720×328 RGBA）
+CHRISTMAS_SCENE = "christmas-scene.webp"
+#: `_side.html:33` 那七颗灯的颜色（`red gold blue green gold red green`）
+CHRISTMAS_LIGHTS = ("red", "gold", "blue", "green", "gold", "red", "green")
+#: `style_base.css:209-212` 灯的颜色（深浅两套）
+CHRISTMAS_LIGHT_COLORS = {
+    "dark": {"red": "#FF5466", "gold": "#FFD264", "blue": "#5ABFFF", "green": "#6BEA88"},
+    "light": {"red": "#CF304B", "gold": "#B87713", "blue": "#1879C5", "green": "#20884D"},
+}
+
+
+def christmas_icon(size=30):
+    """`style_base.css:204` `[data-christmas] :is(.brand, .titlebar-drag) img { content: url("christmas-icon.png") }`
+    —— 圣诞期间品牌图标换成那张。读不出来回空图（调用方退回普通 `brand_icon()`）。"""
+    from PySide6.QtGui import QPixmap
+
+    path = _static_file("christmas-icon.png")
+    if path is None:
+        return QPixmap()
+    shot = QPixmap(str(path))
+    if shot.isNull():
+        return QPixmap()
+    shot.setDevicePixelRatio(1)
+    return shot
+
+
+def holly_pixmap(color, size=24):
+    """`style_overview.css:143-149` 那两棵冬青叶 + 两颗果（`.christmas-holly`，RP 走势抬头右上角）。
+
+    网页是 CSS 画的：两片 12×6 的 `--good` 色椭圆叶（±30° 转）+ 两颗 2px `--accent` 果点。
+    壳里拿 QPainter 画同一份。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QPainter, QPixmap, QTransform
+
+    size = int(size)
+    pix = QPixmap(size * 2, size * 2)
+    pix.setDevicePixelRatio(2)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    scale = size * 2 / 24.0
+    leaf = QColor(color)
+    for angle, x0 in ((30.0, 0.0), (-30.0, 12.0)):
+        p.setTransform(QTransform().translate(x0 * scale, 4 * scale).rotate(angle), True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(leaf)
+        p.drawRoundedRect(0, 0, 12 * scale, 6 * scale, 6 * scale, 0.72 * scale)
+        p.resetTransform()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(8 * scale, 6 * scale, 4 * scale, 4 * scale)
+    p.drawEllipse(13 * scale, 7 * scale, 4 * scale, 4 * scale)
+    p.end()
+    return pix
+
+
+def spark_pixmap(color, size=10):
+    """`style_overview.css:150-152` 那颗四角星（`.christmas-spark`，最近对局抬头右边）。
+
+    网页是 `clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%)`
+    的 10×10 星形、`--warn-text` 色。壳里拿 QPolygonF 画同一份。"""
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QPainter, QPixmap, QPolygonF
+
+    size = int(size)
+    pix = QPixmap(size * 2, size * 2)
+    pix.setDevicePixelRatio(2)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = size * 2
+    pts = [(0.50, 0.00), (0.63, 0.37), (1.00, 0.50), (0.63, 0.63),
+           (0.50, 1.00), (0.37, 0.63), (0.00, 0.50), (0.37, 0.37)]
+    poly = QPolygonF([QPointF(x * s, y * s) for x, y in pts])
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(poly)
+    p.end()
+    return pix
+
+
+def light_pixmap(color, size=6):
+    """`style_base.css:215-217` 那颗灯泡（`.side-holiday-lights span`：6×8、圆角 2/50%、
+    高光 + 外发光）。壳里拿 QPainter 画：圆角矩形 + 顶部高光点 + 一圈光晕。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+
+    size = int(size)
+    w, h = size, int(size * 8 / 6)
+    pad = 4  # 光晕一圈
+    pix = QPixmap((w + pad * 2) * 2, (h + pad * 2) * 2)
+    pix.setDevicePixelRatio(2)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(color)
+    # 光晕（两层：5px + 9px，网页 box-shadow 0 0 5px / 0 0 9px currentColor）
+    for radius, alpha in ((9, 60), (5, 110)):
+        glow = QColor(col)
+        glow.setAlpha(alpha)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawRoundedRect((pad - radius) * 2, (pad - radius) * 2,
+                          (w + radius * 2) * 2, (h + radius * 2) * 2,
+                          w * 2, (w / 2) * 2)
+    # 灯泡本体
+    p.setBrush(col)
+    p.drawRoundedRect(pad * 2, pad * 2, w * 2, h * 2, 2 * 2, (w / 2) * 2)
+    # 高光（radial-gradient at 42% 30%）
+    hi = QColor(255, 255, 255, 200)
+    p.setBrush(hi)
+    p.drawEllipse(int((pad + w * 0.42) * 2 - 1 * 2), int((pad + h * 0.30) * 2 - 1 * 2), 2 * 2, 2 * 2)
+    p.end()
+    return pix
+
+
+def _static_file(name):
+    """`panel/static/<name>` 的绝对路径（`paths.APP_DIR`：源码是项目文件夹、打包版是 `_MEIPASS`）。"""
+    from paths import APP_DIR
+
+    cand = APP_DIR / "panel" / "static" / name
+    return cand if cand.exists() else None
 
 
 def follow_system(app, on_change=None):

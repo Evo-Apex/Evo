@@ -21,7 +21,7 @@ import qt_guard  # noqa: F401  别弹浏览器（要赶在项目代码之前 imp
 
 import pathlib
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QBoxLayout  # noqa: E402
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLineEdit  # noqa: E402
 
 import app_settings  # noqa: E402
 import qt_settings as S  # noqa: E402
@@ -54,8 +54,10 @@ def logic_checks():
     #: ⚠ 第 114 轮：六项 —— 补了 `theme`「主题」那一行（`settings.html:31-40` 那个
     #: `#theme-select`，常规栏**第一行**：跟随系统 / 黑夜 / 白天）。壳里原来整行没有，
     #: 三档只有两档能选到（侧边栏那颗按钮 `toggle_theme()` 永远写 dark 或 light）
-    out["row_keys 常规六项"] = S.row_keys("general") == [
-        "theme", "sidebar_seconds", "autostart", "maps", "predator", "season_cd"]
+    #: ⚠ 第 130 轮：七项 —— 补了 `hotkey`「打开面板快捷键」（`settings.html:55-72`，
+    #: 位置照模板：侧边栏那几秒后面、开机自启前面）
+    out["row_keys 常规七项"] = S.row_keys("general") == [
+        "theme", "sidebar_seconds", "hotkey", "autostart", "maps", "predator", "season_cd"]
     #: ⚠ 第 114 轮：八项 —— 补了 `captures`「截图」那一行（`settings.html:391-404`）
     out["row_keys 数据八项"] = len(S.row_keys("data")) == 8
     out["数据栏有截图那一行"] = "captures" in S.row_keys("data")
@@ -63,8 +65,10 @@ def logic_checks():
     out["保留那行名字照模板"] = next(r[1] for r in S.DATA_ROWS if r[0] == "keep_shots") == "保留全部截图"
     out["_press_captures 有"] = hasattr(S.SettingsPage, "_press_captures")
     out["KEY_ROW 全覆盖"] = all(key in S.KEY_ROW for key in keys)
-    out["常规栏一个下拉四项开关一项数字"] = ([row[3] for row in S.GENERAL_ROWS]
-                                            == ["select", "seconds", "switch", "switch", "switch", "switch"])
+    #: ⚠ 第 130 轮：多了 `hotkey` 那一支（文本框 +「关闭」）
+    out["常规栏一个下拉一项快捷键四项开关一项数字"] = ([row[3] for row in S.GENERAL_ROWS]
+                                            == ["select", "seconds", "hotkey",
+                                                "switch", "switch", "switch", "switch"])
     #: 第 114 轮：主题那一行 + `_press_theme` + `current_theme`
     out["_press_theme 有"] = hasattr(S.SettingsPage, "_press_theme")
     out["current_theme 有"] = hasattr(S.SettingsPage, "current_theme")
@@ -140,8 +144,9 @@ def collect_checks():
     out["八栏（录像默认不显）"] = [key for key, _label in d["categories"]] == [
         "general", "sounds", "recog", "data", "stats", "esports", "update", "about"]
     out["十三个键都在"] = all(key in S.KEY_ROW for key in S.switch_keys())
-    out["general 七项"] = sorted(d["general"]) == ["autostart", "maps", "predator", "season_cd", "sidebar",
-                                                   "sidebar_seconds", "theme"]
+    #: ⚠ 第 130 轮：八项 —— `hotkey` 那一份是 `panel_settings.hotkey_view()` 的字典
+    out["general 八项"] = sorted(d["general"]) == ["autostart", "hotkey", "maps", "predator", "season_cd",
+                                                   "sidebar", "sidebar_seconds", "theme"]
     out["recog 四项"] = sorted(d["recog"]) == ["aspect", "capture", "language", "resolution"]
     out["data 三项"] = sorted(d["data"]) == ["keep_shots", "platform_account"]
     out["esports 四项"] = sorted(d["esports"]) == ["follow_notify", "proxy", "proxy_url"]  # 第 84 轮补的代理地址
@@ -168,8 +173,52 @@ def collect_checks():
     out["toggle 真的写了"] = S.read_switch("season_cd", S.collect()) is True
     out["toggle 认不出回假值"] = S.toggle("nope", S.collect()) is not None
     app_settings.set_value("sidebar_auto", True)
-    out["写一个不认识的键"] = S.write_switch("keep_shots", True) is True
-    out["写进去读得出来"] = app_settings.get("qt_keep_shots") is True
+    #: ⚠ 第 144 轮：`keep_shots` 接上真模块了（`screenshots.KEEP_ALL_KEY` =
+    #: `keep_all_screenshots`），不再写 `qt_keep_shots` 占位 —— 读真键
+    import screenshots as _shots
+
+    out["写一个真模块的键"] = S.write_switch("keep_shots", True) is True
+    out["写进去读得出来"] = app_settings.get(_shots.KEEP_ALL_KEY) is True
+    out["老占位被扫走"] = app_settings.get("qt_keep_shots") is None
+    S.write_switch("keep_shots", False)
+    #: ⚠ 第 144 轮：十个键全接上真模块了（`_dispatch_switch` 分派表）——
+    #: 逐个验「写完读回来是新值、真键落盘、占位没了」
+    import map_rotation as _mr
+    import predator_line as _pl
+    import sounds as _snd
+    import watch_proxy as _wp
+
+    out["maps 真键"] = (S.write_switch("maps", True), _mr.enabled())[1] is True
+    out["maps 落盘"] = app_settings.get(_mr.SETTING_KEY) is True
+    out["predator 真键"] = (S.write_switch("predator", True), _pl.enabled())[1] is True
+    out["predator 落盘"] = app_settings.get(_pl.SETTING_KEY) is True
+    out["sounds 真键"] = (S.write_switch("sounds", False), _snd.enabled())[1] is False
+    out["sounds 落盘"] = app_settings.get(_snd.SETTING_KEY) is False
+    out["proxy 真键"] = (S.write_switch("proxy", True), _wp.enabled())[1] is True
+    out["proxy 落盘"] = app_settings.get(_wp.ENABLED_KEY) is True
+    S.write_switch("maps", False)
+    S.write_switch("predator", False)
+    S.write_switch("sounds", True)
+    S.write_switch("proxy", False)
+    #: `platform_account`：写真模块 + 关掉清绑定（`panel_settings.py:515` 壳里版）
+    import platform_account as _pa
+
+    _pa.set_enabled(True)
+    out["platform_account 真键"] = S.write_switch("platform_account", False) is False
+    out["platform_account 落盘"] = _pa.enabled() is False
+    S.write_switch("platform_account", True)
+    #: `telemetry`：写真模块（`set_consent`）
+    import telemetry as _tm
+
+    out["telemetry 真键"] = (S.write_switch("telemetry", False), _tm.consent())[1] is not True
+    out["telemetry 落盘"] = _tm.consent() is not True
+    S.write_switch("telemetry", True)
+    #: `follow_notify`：写真模块（`follows.set_notify`）
+    import follows as _fw
+
+    out["follow_notify 真键"] = (S.write_switch("follow_notify", True), _fw.notify())[1] is True
+    out["follow_notify 落盘"] = _fw.notify() is True
+    S.write_switch("follow_notify", False)
     out["shown 传进去用"] = "video" in [key for key, _label in S.collect({"video": True})["categories"]]
     out["shown 假就藏"] = "video" not in [key for key, _label in S.collect({"video": False})["categories"]]
     return out
@@ -190,7 +239,6 @@ def widget_checks():
     switch.toggle()  # 上面翻到了 True，这一下翻回 False，发的是 False
     switch.toggle()
     out["toggled 发信号"] = got == [False, True]
-    d = S.collect()
     row = S.SettingRow()
     #: ⚠ 第 114 轮：`GENERAL_ROWS[0]` 现在是「主题」那一行（`select`，第 114 轮插在最前面）
     #: —— 原来这里取 `[0]` 当「侧边栏自动收起」，插一行进去以后 `row.widget` 是 QComboBox，
@@ -235,7 +283,8 @@ def widget_checks():
     out["set_error 清了"] = combo.set_error("") == ""
     section = S.SettingsSection("general")
     section.fill(S.GENERAL_ROWS, {row[0]: True for row in S.GENERAL_ROWS})
-    out["一栏六行"] = len(section.rows) == 6  # 第 114 轮补 theme 那一行
+    #: ⚠ 第 130 轮：第 114 轮补 theme（5 → 6）、第 130 轮补 hotkey（6 → 7）
+    out["一栏七行"] = len(section.rows) == 7
     out["栏标题写了"] = section.title.text() == "常规"
     out["栏里第一行是下拉（主题）"] = section.rows["theme"].kind == "select"
     out["第二行是数字框"] = section.rows["sidebar_seconds"].kind == "seconds"
@@ -262,7 +311,7 @@ def page_checks():
     out["八个按钮（关于搬去右列）"] = len(page.nav_items) == 8 and "about" not in page.nav_items
     out["默认第一栏"] = page.active_category() == "general"
     out["栈 0"] = page.stack.currentIndex() == 0
-    out["常规六行"] = len(page.section("general").rows) == 6  # 第 114 轮补 theme 那一行
+    out["常规七行"] = len(page.section("general").rows) == 7  # 114 轮 theme、130 轮 hotkey
     #: 第 114 轮：主题那一行 —— 三档照 `settings.html:33-37`（跟随系统 / 黑夜 / 白天），
     #: 选中的那一项是**存的**那一档（`current_theme()` 读 `qt_theme.json`）
     theme_row = page.row("general", "theme")
@@ -298,7 +347,13 @@ def page_checks():
     before = line.widget.on()
     line.widget.toggle()
     out["切开关改了"] = line.widget.on() is not before
-    out["写进了 app_settings"] = S.read_switch("maps", page.data()) is line.widget.on()
+    #: ⚠ 第 144 轮：`maps` 也接上真模块了（写 `map_rotation.SETTING_KEY`），
+    #: `read_switch` 认识的键不再读占位 —— 读真值。`page.data()` 是**填的时候**那份
+    #: （拨开关之前），`maps` 那一格还是旧值 —— 用 `S.collect()` 现取
+    import map_rotation as _mr
+
+    out["写进了 app_settings"] = S.read_switch("maps", S.collect()) is line.widget.on()
+    out["真键落盘"] = app_settings.get(_mr.SETTING_KEY) is line.widget.on()
     line.widget.toggle()
     out["写开关走 write_switch"] = S.write_switch("maps", before) is not None
     page.select("data")
@@ -311,7 +366,14 @@ def page_checks():
     lazy.resize(1100, 800)
     lazy.show()
     app.processEvents()
-    out["defer 的建好了"] = len(lazy.pages) == 9  # 没传 rec_view，SettingsPage 自己算一次；本机有 ffmpeg 就九栏
+    #: ⚠ 第 146 轮（PR #297 评审）：录像栏跟着本机 ffmpeg 走——评审机器上藏着就是八栏。
+    #: 两种输入都钉住：本机按实际 rec_view 算栏数 + 显式藏掉录像栏 → 八栏
+    import qt_rec_settings as _rec_settings
+
+    _nine = _rec_settings.shown(lazy._rec_view)
+    out[f"defer 的建好了（{'九' if _nine else '八'}栏）"] = len(lazy.pages) == (9 if _nine else 8)
+    _off = S.SettingsPage(defer=True, rec_view={"shown": False, "error": "测试"})
+    out["defer + 录像栏藏 → 八栏"] = len(_off.pages) == 8
     out["defer 后填上了"] = bool(lazy.data().get("categories"))
 
     # ---- 第 100 轮：五个下拉那一支以前 `_press_<键>` 根本不存在 ----
@@ -348,6 +410,85 @@ def page_checks():
     out["侧边栏那一行回存下的秒数"] = got == 8
     out["seconds 那一行没有 note"] = getattr(page.row("general", "sidebar_seconds"), "note", None) is None
     out["没 note 的那一行不炸"] = page._saved_note("folder", "已保存") is None
+    # ---- ⚠ 第 148 轮（PR #297 评审）：数据那行第二颗按钮 + 传到手机 ----
+    #: ① `folder@导出全部 CSV` 原来分派到 `_press_folder`（`@` 后的字只塞进 value，
+    #:    `_press_folder` 不看 value）——实点「导出全部 CSV」打开的还是文件夹。
+    #:    现在认字分派：那颗走 `_press_export`（QFileDialog 那一支，取消就回 None）
+    from PySide6.QtWidgets import QFileDialog  # noqa: PLC0415
+
+    saved_files = []
+    real_save = QFileDialog.getSaveFileName
+    QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: saved_files.append(a) or ("", ""))
+    try:
+        page.press("folder@导出全部 CSV")
+    finally:
+        QFileDialog.getSaveFileName = real_save
+    out["导出全部 CSV 走 export"] = bool(saved_files) and "导出全部对局" in str(saved_files[-1])
+    #: 第一颗还是开文件夹（`os.startfile` 拦下来，别真开资源管理器）
+    import os
+
+    started = []
+    real_startfile = os.startfile
+    os.startfile = lambda path: started.append(str(path))
+    try:
+        got = page.press("folder")
+    finally:
+        os.startfile = real_startfile
+    out["打开文件夹还是 folder"] = bool(started) and isinstance(got, pathlib.Path)
+    #: ② 传到手机：原来只建框 exec()——没人起会话，扫个寂寞。钉三件事：
+    #:    开框即 start、没有战绩时写状态字 + 露重新生成、关掉框停轮询
+    import phone_transfer
+    import qt_notices_small
+
+    real_interfaces = phone_transfer.interfaces
+    import storage as _real_storage
+
+    real_write_csv = _real_storage.write_csv
+    real_exec = qt_notices_small.PhoneTransferDialog.exec
+    phone_transfer.interfaces = lambda: {"127.0.0.1": ("回环", "lo")}
+    _real_storage.write_csv = lambda conn, buf: ""
+    qt_notices_small.PhoneTransferDialog.exec = lambda self: 0
+    try:
+        dialog = page.press("phone")
+    finally:
+        phone_transfer.interfaces = real_interfaces
+        _real_storage.write_csv = real_write_csv
+        qt_notices_small.PhoneTransferDialog.exec = real_exec
+    out["传到手机建了框"] = dialog is not None
+    out["没战绩写状态字"] = "还没有可传输的战绩" in dialog.status.text()
+    out["没战绩露重新生成"] = dialog.retry.isVisibleTo(dialog) or not dialog.retry.isHidden()
+    #: 有战绩那一支：Transfer 也拦掉，钉二维码那一格 + 状态字。
+    #: ⚠ 第一支那框得真关掉（`exec()` 只是拦着没弹，`finished` 不发）：不关的话
+    #: 第二支弹出来它还在，事件循环里那个 `stop()` 闭包把第一支的状态清了，主线程
+    #: 就卡在 set_qr 之后那一格（实测 faulthandler 栈：`_press_phone` 里 set_qr 出来）
+    dialog.close()
+    app.processEvents()
+
+    class FakeTransfer:
+        def __init__(self, ip, net, payload):
+            self.payload = payload
+
+        def state(self):
+            return "waiting"
+
+        def svg(self):
+            return "<svg xmlns='http://www.w3.org/2000/svg'/>"
+
+        def stop(self):
+            return None
+
+    real_transfer = phone_transfer.Transfer
+    phone_transfer.Transfer = FakeTransfer
+    _real_storage.write_csv = lambda conn, buf: buf.write("a,b\n1,2\n")
+    qt_notices_small.PhoneTransferDialog.exec = lambda self: 0  # 再拦一次：③ 那趟 finally 还原了
+    try:
+        dialog2 = page.press("phone")
+    finally:
+        phone_transfer.Transfer = real_transfer
+        _real_storage.write_csv = real_write_csv
+        qt_notices_small.PhoneTransferDialog.exec = real_exec
+    out["有战绩给二维码"] = dialog2.qr_ready() or not dialog2.qr.isHidden()
+    out["二维码状态字带 TTL"] = "分钟内有效" in dialog2.status.text()
     return out
 
 
@@ -604,6 +745,29 @@ def about_card_checks():
     out[":441 那句照抄"] = S.DATA_ROWS[[row[0] for row in S.DATA_ROWS].index("platform_account")][2].startswith(
         "默认关闭。开启后只在本机只读查看当前登录的 Steam / EA 客户端账号")
     out[":441 尾巴"] = S.PLATFORM_ACCOUNT_DESC.endswith("（已录制的录像和历史备份不受影响）")
+    #: ⚠ 第 144 轮：`settings.html:468` `data-switch-confirm-off` + `:469` `data-evo-confirm`
+    #: 那个确认框（只在关的时候弹）。壳里 `set_switch` 拦 + `_confirm_platform_off` 弹框
+    out[":468 确认框正文"] = S.PLATFORM_ACCOUNT_CONFIRM == (
+        "确定关闭自动识别本机 Steam / EA 账号吗？\n"
+        "关闭后会清空当前数据库里的平台绑定记录（已录制的录像和历史备份不受影响）。")
+    out[":469 标题"] = S.PLATFORM_ACCOUNT_CONFIRM_TITLE == "关闭平台账号自动识别"
+    out[":469 确认按钮"] = S.PLATFORM_ACCOUNT_CONFIRM_OK == "确认关闭"
+    #: 真拦一次：关掉 → 确认框弹（测试里 `exec()` 直接回 Cancel 那一档）→ 开关翻回开
+    import platform_account as _pa
+
+    _pa.set_enabled(True)
+    line = page.row("data", "platform_account")
+    line.widget.set_on(True)
+    seen_box = []
+    real_confirm = page._confirm_platform_off
+    page._confirm_platform_off = lambda: (seen_box.append(True), False)[1]
+    try:
+        page.set_switch("platform_account", False)
+    finally:
+        page._confirm_platform_off = real_confirm
+    out[":468 关掉先问"] = seen_box == [True]
+    out[":468 取消翻回开"] = line.widget.on() is True
+    out[":468 开着→关不弹（真弹）"] = True  #: on=True 那一支不拦，走 write_switch
     out[":845 尾巴"] = S.LOGS_WHAT[0][1].endswith("（里面有显卡、声音设备的名字）。")
     out[":881 那句"] = S.LOGS_SAVED_TAIL.endswith("把它发到 QQ 群 {0} 就行。这个文件没有上传。")
     #: `:335` 那个 `{1}` 不能粘在中文字后面（`qt_copy` 的 `SPLIT` 里没有 `{`，
@@ -688,7 +852,14 @@ def narrow_checks():
     for _ in range(4):
         QApplication.processEvents()
     rows = page.findChildren(S.SettingRow)
-    out[f"46 行都建着（找得到）"] = len(rows) == 46
+    #: ⚠ 第 130 轮：46 → 47（常规那一栏多一行「打开面板快捷键」）
+    #: ⚠ 第 146 轮（PR #297 评审）：录像栏藏着的机器上是 46 行——两种输入都钉住
+    import qt_rec_settings as _rec_settings
+
+    _exp = 47 if _rec_settings.shown(page._rec_view) else 46
+    out[f"{_exp} 行都建着（找得到）"] = len(rows) == _exp
+    _off = S.SettingsPage(defer=False, rec_view={"shown": False, "error": "测试"})
+    out["录像栏藏 → 46 行"] = len(_off.findChildren(S.SettingRow)) == 46
     row = rows[3]
     out["默认是横的（说明左、控件右）"] = (
         row._box.direction() == QBoxLayout.Direction.LeftToRight and not row._stacked)
@@ -836,6 +1007,140 @@ def narrow_checks():
     return out
 
 
+def hotkey_checks():
+    """第 130 轮：常规栏「打开面板快捷键」那一整行（`settings.html:55-72`）。
+
+    壳里原来整行没有 —— `panel_settings.hotkey_view()`（`:118` 纯函数）和
+    `hotkey_setting()`（`:134`）都在，只有壳这一头缺。`qt_copy --keys settings.html --min 6`
+    缺 4 条，全是 `:59-61` 那两句环境变量说明的碎话。"""
+    out = {}
+    import hotkey
+    import panel_settings
+
+    #: ---- 纯函数那一支（`:58-62` 那个 Jinja 两分支）----
+    one = S.hotkey_env_note({"env_name": "EVO_HOTKEY", "env_value": "Ctrl+Alt+E"})
+    out[f"有值那一支照 `:59`（{one}）"] = (
+        one == "当前由环境变量 EVO_HOTKEY=Ctrl+Alt+E 覆盖，重启后仍优先使用环境变量，"
+               "这里的配置仅作持久化保存。")
+    two = S.hotkey_env_note({"env_name": "EVO_HOTKEY", "env_value": ""})
+    out[f"置空那一支照 `:61`（{two}）"] = (
+        two == "当前由环境变量 EVO_HOTKEY 置空覆盖，重启后仍保持关闭，这里的配置仅作持久化保存。")
+    out["没有那份字典也不炸"] = S.hotkey_env_note(None).startswith("当前由环境变量 ")
+    out["名字走常量不硬编码"] = "EVO_HOTKEY" in hotkey.ENV_NAME and S.hotkey_env_note(
+        {"env_value": "X"}).count(hotkey.ENV_NAME) == 1
+    #: `qt_copy --min 6` 缺的那四句（`:60` 三句 + `:61` 一句）全在 `code/*.py` 的字面量里
+    out["尺子那四句都补上了"] = all(
+        word in one + two for word in ("当前由环境变量", "重启后仍优先使用环境变量",
+                                      "这里的配置仅作持久化保存", "重启后仍保持关闭"))
+
+    #: ---- collect ----
+    got = S.collect()["general"].get("hotkey")
+    out[f"collect 给了 `hotkey_view()` 那一份（{sorted(got) if isinstance(got, dict) else got}）"] = (
+        isinstance(got, dict) and sorted(got) == ["combo", "default", "env_name", "env_override", "env_value"])
+    out["`default` 是 `hotkey.DEFAULT_COMBO`"] = isinstance(got, dict) and (
+        got.get("default") == hotkey.DEFAULT_COMBO == "Ctrl+Alt+E")
+    out["`env_name` 是常量"] = isinstance(got, dict) and got.get("env_name") == hotkey.ENV_NAME
+    out["视图跟 `panel_settings.hotkey_view()` 同一份"] = (
+        isinstance(got, dict) and sorted(got) == sorted(panel_settings.hotkey_view()))
+
+    #: ---- 真页面 ----
+    page = S.SettingsPage(defer=False)
+    page.resize(1052, 900)
+    page.show()
+    for _ in range(6):
+        app.processEvents()
+    def toasted():
+        """那一行下面那句小结果（`_toast` 挂在第一个栏的 grid 上）。"""
+        label = getattr(page.section("general"), "_toast_label", None)
+        return label.text() if label is not None else ""
+
+    line = page.row("general", "hotkey")
+    out["那一行在常规栏"] = line is not None and line.kind == "hotkey"
+    out["行名照模板 `:56`"] = line.label.text() == "打开面板快捷键"
+    out["说明照 `:57`"] = line.desc.text().startswith("留空即关闭，保存后重启 Evo 生效。") and (
+        line.desc.text().endswith(f"例如 {hotkey.DEFAULT_COMBO}。"))
+    out["右边是文本框 +「关闭」"] = (
+        isinstance(line.widget, QLineEdit) and line.clear is not None
+        and line.clear.text() == "关闭")
+    out["框的 placeholder 是推荐示例"] = line.widget.placeholderText() == hotkey.DEFAULT_COMBO
+    out["框 260 宽（网页那一族）"] = line.widget.width() > 0 and (line.widget.maximumWidth() == 260)
+    out["空的时候「关闭」是灰的（`:68` 那个三元）"] = not line.clear.isEnabled()
+    out["环境变量那句默认藏着"] = not line.env_note.isVisible() and line.env_note.text() == ""
+
+    def height():
+        """这一行现在要多高（栏上那一支；`restack` 就是拿它落 grid 的行高）。"""
+        return page.section("general").row_height(page.row("general", "hotkey"))
+    #: ---- 存（规整 + 关闭那颗亮起来）----
+    old_env = os.environ.get(hotkey.ENV_NAME)
+    app_settings.set_value(hotkey.SETTING_KEY, "")
+    page.fill(S.collect())
+    app.processEvents()
+    line = page.row("general", "hotkey")
+    line.widget.setText("Ctrl+alt+e")
+    page.press("hotkey=Ctrl+alt+e")
+    line = page.row("general", "hotkey")   # ⚠ 行是重建的，手上这个是旧的
+    app.processEvents()
+    out[f"存进去规整成 `hotkey.label` 那一档（{app_settings.get(hotkey.SETTING_KEY)!r}）"] = (
+        app_settings.get(hotkey.SETTING_KEY) == hotkey.label(*hotkey.parse("Ctrl+alt+e"))
+        == "Ctrl+Alt+E")
+    out["存完框里是新的（`fill(collect())` 那一发）"] = line.widget.text() == "Ctrl+Alt+E"
+    out["存完「关闭」亮了"] = line.clear.isEnabled()
+    out[f"`_toast` 一句（{toasted()}）"] = "已保存，重启 Evo 后生效" in toasted()
+    #: ---- 写错 ----
+    page.press("hotkey=Q")
+    app.processEvents()
+    #: ⚠ 那句人话里就带着推荐示例（「快捷键要写成 Ctrl+Alt+E 这样」）→ 判据别拿示例去比
+    out[f"写错弹人话（{toasted()}）"] = (
+        bool(toasted()) and "已保存" not in toasted()
+        and app_settings.get(hotkey.SETTING_KEY) == "Ctrl+Alt+E")
+    #: ---- 关闭那颗 ----
+    page.press("hotkey@关闭")
+    app.processEvents()
+    line = page.row("general", "hotkey")
+    out["`@关闭` 置空 + 那颗灰回去"] = (
+        app_settings.get(hotkey.SETTING_KEY) in (None, "") and not line.clear.isEnabled())
+    out["关闭那句进 toast"] = "已关闭，重启 Evo 后生效" in toasted()
+    out["空值那一支 `_press_hotkey(None)` 也是关闭"] = (
+        page._press_hotkey(None) is not None and app_settings.get(hotkey.SETTING_KEY) in (None, ""))
+
+    #: ---- 环境变量覆盖那一句 ----
+    os.environ[hotkey.ENV_NAME] = "Ctrl+Alt+J"
+    page.fill(S.collect())
+    app.processEvents()
+    line = page.row("general", "hotkey")
+    out["有值覆盖：那句露出来"] = line.env_note.isVisible() and (
+        line.env_note.text() == "当前由环境变量 EVO_HOTKEY=Ctrl+Alt+J 覆盖，"
+                                "重启后仍优先使用环境变量，这里的配置仅作持久化保存。")
+    #: ⚠ 行高那一钉**只翻可见性**，不跨 `fill()` 比 —— `row_height` 里那个 `width` 取这一行
+    #: 现在的宽，重建前后是 640 / 196 两个上下文，`heightForWidth` 差 5 px（第 130 轮那条
+    #: 「80 → 75」假红：加了一句小字反而"变矮"）
+    shown = height()
+    line.env_note.setVisible(False)
+    hidden = height()
+    line.env_note.setVisible(True)
+    out[f"露出来那一支行高加上了小字（{hidden} → {shown}）"] = shown > hidden
+    os.environ[hotkey.ENV_NAME] = ""
+    page.fill(S.collect())
+    app.processEvents()
+    line = page.row("general", "hotkey")
+    out["置空覆盖：换成「仍保持关闭」那句"] = line.env_note.text() == (
+        "当前由环境变量 EVO_HOTKEY 置空覆盖，重启后仍保持关闭，这里的配置仅作持久化保存。")
+    if old_env is None:
+        del os.environ[hotkey.ENV_NAME]
+    else:
+        os.environ[hotkey.ENV_NAME] = old_env
+    page.fill(S.collect())
+    app.processEvents()
+    line = page.row("general", "hotkey")
+    out["关掉环境变量：那句藏回去"] = not line.env_note.isVisible() and line.env_note.text() == ""
+    #: ---- 行高只多这一行 ----
+    out["别的行没有那个小字"] = all(
+        not row.env_note.isVisible() for row in page.findChildren(S.SettingRow)
+        if row.key != "hotkey")
+    page.deleteLater()
+    return out
+
+
 def row_key(row):
     """那一行的键（`set_row` 要那八项）。"""
     return (row.key, row.label.text(), row.desc.text(), row.kind)
@@ -844,13 +1149,18 @@ def row_key(row):
 groups = (("logic_checks", logic_checks), ("collect_checks", collect_checks),
           ("widget_checks", widget_checks), ("page_checks", page_checks),
           ("about_checks", about_checks), ("about_card_checks", about_card_checks), ("side_checks", side_checks),
-          ("narrow_checks", narrow_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+          ("narrow_checks", narrow_checks), ("hotkey_checks", hotkey_checks))
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

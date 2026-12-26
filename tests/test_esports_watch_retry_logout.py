@@ -74,15 +74,18 @@ def main():
     raw = client.get("/esports/live/watch").get_data(as_text=True)
 
     # 1. 首屏开播状态失败态内联重试按钮
+    failed_box = _extract_block(raw, "function failedBox() {", "if (!st.status) {")
     failed_branch = _extract_block(raw, "if (!st.status) {", "} else if (st.closed) {")
     out["首屏开播状态失败分支（!st.status && st.failed）渲染 .watch-primary 重试按钮，点击后禁用改文案并调用 refresh(true)"] = (
-        bool(failed_branch)
-        and 'message("没查到谁在播", "可能是网络连不上，一分钟后会再试。")' in failed_branch
-        and 'el("button", "watch-primary", "重试")' in failed_branch
-        and 'type = "button"' in failed_branch
-        and "disabled = true" in failed_branch
-        and 'textContent = "正在重试…"' in failed_branch
-        and "refresh(true)" in failed_branch
+        bool(failed_box)
+        and bool(failed_branch)
+        and "st.failed ? failedBox()" in failed_branch
+        and 'message("没查到谁在播", "可能是网络连不上，一分钟后会再试。")' in failed_box
+        and 'el("button", "watch-primary", "重试")' in failed_box
+        and 'type = "button"' in failed_box
+        and "disabled = true" in failed_box
+        and 'textContent = "正在重试…"' in failed_box
+        and "refresh(true)" in failed_box
     )
 
     # 2. refresh(retry) 防重入、!r.ok 与 r.players 校验以及 redrawDown() 重置 failed 格

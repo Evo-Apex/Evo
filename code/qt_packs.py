@@ -190,11 +190,17 @@ def shot_pixmap(path, size=(180, 120)):
                       Qt.TransformationMode.SmoothTransformation)
 
 
-def confirm_one(conn, batch_id, quantity, pack_type, heirloom=None, account_id=None):
-    """「确认这次」（`packs/<id>/edit` 那一档）：改数量、箱型、传家宝，状态从 pending 变 confirmed。
+def confirm_one(conn, batch_id, quantity, pack_type, heirloom=None, account_id=None, expected_heirloom=None):
+    """「确认这次」/「保存修改」（`packs/<id>/edit` 那一档）：改数量、箱型、传家宝，
+    状态从 pending 变 confirmed。
 
-    网页那边有 `expected_heirloom` 那个乐观锁（两个浏览器抢同一条）；壳里只有一个窗口，
-    改成看 `update_pack_batch` 的回值——False 就是「刚才那条已经核对过了」。"""
+    网页那边两条路（`panel_packs.edit`）：核对框自动保存（autosave）走
+    `_review_error(row, editing=True)`——待核对 + `expected_heirloom` 乐观锁两道；
+    详情卡那颗按钮是普通 POST，**不看状态**——已确认的局「保存修改」也走这里。
+    ⚠ 第 147 轮（PR #297 评审）：壳里原来两条路共用一套「只许 pending」——已确认的
+    记录把数量从 2 改 7 再删除，数量仍为 2 且记录还在。现在 `expected_heirloom`
+    给了「0」/「1」才走核对框那两道（网页 `:283-289` 那个乐观锁：打开框时碎片是 0、
+    识别器随后补成 1、旧表单再确认不能把 1 写回 0）。"""
     if not quantity or not 1 <= int(quantity) <= 9999:
         return False, "开箱数量要填 1 到 9999 之间的整数。"
     text = str(pack_type or "").strip()
@@ -204,8 +210,13 @@ def confirm_one(conn, batch_id, quantity, pack_type, heirloom=None, account_id=N
         row = pack_storage.get_pack_batch(conn, batch_id, account_id=account_id)
         if row is None:
             return False, "当前账号下找不到这次开箱记录。"
-        if row["status"] != "pending":
-            return False, "刚才那条已经核对过了。"
+        if expected_heirloom is not None:
+            if row["status"] != "pending":
+                return False, "刚才那条已经核对过了。"
+            if expected_heirloom not in ("0", "1"):
+                return False, "缺少有效的原始传家宝状态，请重新核对。"
+            if bool(row["heirloom"]) != (expected_heirloom == "1"):
+                return False, "Evo 刚给这条补记了传家宝碎片，请再核对一次。"
         saved = pack_storage.update_pack_batch(conn, batch_id, int(quantity), text, heirloom=heirloom,
                                                account_id=account_id)
     if not saved:
@@ -216,13 +227,14 @@ def confirm_one(conn, batch_id, quantity, pack_type, heirloom=None, account_id=N
 def delete_one(conn, batch_id, account_id=None):
     """「删除这次」（`packs/<id>/delete`）：删记录 + 把没人用的截图丢掉。
 
-    回 `(ok, 说明, 截图没删掉有没有)`——网页那边删不掉截图时 flash 一句 RECEIPT_WARNING。"""
+    回 `(ok, 说明, 截图没删掉有没有)`——网页那边删不掉截图时 flash 一句 RECEIPT_WARNING。
+
+    ⚠ 第 147 轮：原来还有一道「只许 pending」——网页那条路由普通 POST 是不看状态的
+    （autosave 才核），已确认的记录删不掉、原样留着。"""
     with pack_storage.pack_transaction(conn):
         row = pack_storage.get_pack_batch(conn, batch_id, account_id=account_id)
         if row is None:
             return False, "当前账号下找不到这次开箱记录。", False
-        if row["status"] != "pending":
-            return False, "刚才那条已经核对过了。", False
         orphaned = pack_storage.delete_pack_batch(conn, batch_id, account_id=account_id)
     failed = panel_packs.discard_receipts(conn, orphaned, flash_errors=False)
     return True, "已删除开箱记录。", bool(failed)
@@ -1261,8 +1273,14 @@ class PackDetail(_Themed, QFrame):
                     self.claim_to.setCurrentIndex(index)
 
     def values(self):
-        return {"quantity": int(self.qty.value()), "pack_type": pick_kind(self.kind, self.kind_custom),
-                "heirloom": self.heirloom.isChecked()}
+        got = {"quantity": int(self.qty.value()), "pack_type": pick_kind(self.kind, self.kind_custom),
+               "heirloom": self.heirloom.isChecked()}
+        #: ⚠ 第 147 轮（PR #297 评审）：单条认领的目标账号——原来 values() 不带它，
+        #: `_detail_action("claim")` 拿到的永远是 None，`claim_unowned_packs` 找不到
+        #: 目标账号直接回 0，一颗按下去什么都没发生
+        if self.claim_box.isVisible():
+            got["account_id"] = self.claim_to.currentData()
+        return got
 
     def apply_theme(self):
         colors = self.colors()
@@ -1503,6 +1521,10 @@ class ReviewDialog(_Themed, QWidget):
             return
         self.qty.setValue(min(9999, max(1, int(item["quantity"] or 1))))
         self.heirloom.setChecked(bool(item["heirloom"]))
+        #: ⚠ 第 147 轮（PR #297 评审）：框打开那一刻的传家宝状态记下来，确认时当
+        #: `expected_heirloom` 交给乐观锁——原来不记，识别器在框开着的时候补记成 1，
+        #: 旧表单再确认又把 1 写回 0（网页 `_review_error(row, editing=True)` 那道）
+        self._expected = "1" if item["heirloom"] else "0"
         index = self.kind.findText(item["pack_type"] or pack_storage.UNKNOWN_PACK_TYPE)
         self.kind.setCurrentIndex(max(0, index))
         self.time_label.setText(f"开箱时间 {item['recorded_at']}")
@@ -1555,7 +1577,8 @@ class ReviewDialog(_Themed, QWidget):
 
     def _confirm(self):
         ok, why = confirm_one(self._conn, self.current().get("batch_id"), self.qty.value(),
-                              self._pack_type(), self.heirloom.isChecked())
+                              self._pack_type(), self.heirloom.isChecked(),
+                              expected_heirloom=getattr(self, "_expected", None))
         if not ok:
             self._say(why)
             return
@@ -1974,7 +1997,10 @@ class PacksPage(_Themed, QWidget):
             _ok, _why, _warn = delete_one(self._conn, batch_id)
             self._detail_id = None
         elif which == "claim":
-            game_accounts.claim_unowned_packs(self._conn, values.get("account_id"))
+            #: ⚠ 第 147 轮（PR #297 评审）：网页 `:243-247` 单条认领带 `batch_ids=[batch_id]`
+            #: ——只认领这一条；原来不带给 `claim_unowned_packs`，全部未归属的一起端
+            game_accounts.claim_unowned_packs(self._conn, values.get("account_id"),
+                                              batch_ids=[int(batch_id)])
         else:
             confirm_one(self._conn, batch_id, values.get("quantity"), values.get("pack_type"),
                         values.get("heirloom"))

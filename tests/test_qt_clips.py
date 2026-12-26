@@ -347,7 +347,11 @@ def copy_checks():
         if missing:
             print("      缺：", missing[:6])
     # 断点那几条：模板里带「（」的片，壳里必须是整串字面量（拆开就对不上）
-    out["帮助那句断在括号里"] = C.EDIT_HELP_HANDLES == "选中后拖动左右把手微调（画面实时跟着动"
+    #: ⚠ 第 130 轮：原来是「帮助那句断在括号里」（老文案带「（画面实时跟着动）」，
+    #: `qt_copy` 那边「（」也是分隔符 ⇒ 中间那半片只有整串字面量能对上）。
+    #: 上游 #293 把这句改短、不带括号了 ⇒ 改成核「三段拼起来 = 模板 `:12` 那句」
+    out["帮助那句 = edit:12"] = C.EDIT_HELP == (
+        "在上方时间轴拖动选段。拖两端微调。起点会吸附到关键帧，导出时不重新压缩。")
     out["列表 aria 带右括号"] = C.EDIT_LIST_LABEL == "要剪的几段（按这个顺序接起来）"
     out["放大缩小带右括号"] = (C.EDIT_ZOOM_STEP[0][2], C.EDIT_ZOOM_STEP[1][2]) == ("缩小视野（显示更长时间）",
                                                                            "放大视野（拖动更精细）")
@@ -365,12 +369,17 @@ def copy_checks():
 
 groups = (("clips_checks", clips_checks), ("edit_checks", edit_checks),
           ("card_checks", card_checks), ("panel_checks", panel_checks), ("copy_checks", copy_checks))
-good = total = 0
-for name, func in groups:
-    print(f"[{name}]")
-    out = func()
-    good += sum(1 for value in out.values() if value)
-    total += len(out)
-    report(out)
-print(f"{good} / {total} 通过")
-sys.exit(0 if good == total else 1)
+def main():
+    good = total = 0
+    for name, func in groups:
+        print(f"[{name}]")
+        out = func()
+        good += sum(1 for value in out.values() if value)
+        total += len(out)
+        report(out)
+    print(f"{good} / {total} 通过")
+    return good == total
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)

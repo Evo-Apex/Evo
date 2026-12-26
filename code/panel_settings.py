@@ -32,7 +32,6 @@ import sounds
 import storage
 import telemetry
 import update_check
-import updater
 from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text, switch_saved
 from panel_data import move_view
 from panel_sounds import sound_view

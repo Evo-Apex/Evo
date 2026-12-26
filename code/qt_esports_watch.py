@@ -65,6 +65,25 @@ WALL_FULL = "多屏全屏"
 APEX_TEXT = "Apex 正在运行。看直播会占用显卡，可能让游戏掉帧。"
 APEX_KEEP = "继续看"
 APEX_CLOSE = "关闭直播"
+#: ---- 第 132 轮：自选多视角（上游 #303；模板 `esports_watch.html:148-153,:267-271`）----
+CUSTOM_NAME = "自选多视角"                  # `panel_esports.custom_watch()` event.name
+CUSTOM_STAGE = "{n} 位"                    # 同上的 stage（`:1199` f"{len(members)} 位"）
+CUSTOM_HINT = "右键可移出"                  # `:153` `.watch-custom-hint`（`style_watch.css:352`）
+CUSTOM_REMOVE = "移出备选列表"              # `:292` `.watch-menu` 里那一项（data-act="remove"）
+CUSTOM_MENU = "备选主播操作"                # `:291` 那个菜单的 aria-label（壳里挂 QMenu 标题）
+CUSTOM_EMPTY = "备选列表已清空"             # `:269` `.watch-custom-empty` 里那句 `.watch-empty`
+CUSTOM_BACK = "返回电竞页"                  # `:270` 那颗 `.watch-custom-back`
+# 第 135 轮：主舞台「没开播的 N 路」折叠（`:516` `var MAIN_FOLD = 4` + `:556-577` renderList 那一段）——
+# 主舞台多于 4 路时没开播的收成最下面一行按钮，点了才列出来（都列出来队伍就被挤到很下面）。
+# 那两句文案是 JS 拼的（`:576`），模板里没整句、`qt_copy` 抓不到 —— 对账时人肉比出来的
+MAIN_FOLD = 4
+MORE_CLOSED = "没开播的 {n} 路"             # `:576` `st.mainOpen` 假那一档
+MORE_OPEN = "收起没开播的 {n} 路"           # `:576` 真那一档
+# 第 136 轮：summary 那枚 `.watch-team-live` 徽标（`:548-553` JS 拼的）
+LIVE_TAG_MAIN = "{n} 路在播"                # 主舞台说「路」
+LIVE_TAG_TEAM = "{n} 人在播"                # 别的队说「人」
+LIVE_TAG_MAIN_OFF = "没在播"
+LIVE_TAG_TEAM_OFF = "没人在播"
 #: `:160-163` 右边那一栏顶上的筛选（`:161` 那颗是 `全部 <span class="num">N</span> 支`）
 FILTER_ALL = "全部"
 FILTER_LIVE = "有人在播的"
@@ -119,19 +138,45 @@ def accounts_view():
     return out
 
 
-def live_view(event_id=None, solo=False, selected=None, status=None):
+def live_view(event_id=None, solo=False, selected=None, status=None, custom_ids=None):
     """`panel_esports.watch()` / `.streamers()` 那两个路由的壳里版：给页面要的那一份。
 
     `roster()` 和 `member()` 都是纯数据（`member` 那三个 `url_for` 第 82 轮加了
     `has_app_context()` 那道缝），拿得到名单就画名单，拿不到就一份空的 ——
-    壳里不抛，页面上写「没有名单」。"""
+    壳里不抛，页面上写「没有名单」。
+
+    第 132 轮：`custom_ids` 那一档是上游 #303 `custom_watch()` 路由（`panel_esports.py:1193`）
+    的壳里版——名册按选中的 id 过滤（去重、认 `ID_RE`、跳「不直播」、≤ `CUSTOM_MAX`，
+    `_custom_streamers()` 那个函数原样复用），event 是「自选多视角 · N 位」。"""
     import esports_data
 
     got = esports_data.get()["data"]
     if not got:
-        return W.watch_view([], teams=[], event={"name": "主播" if solo else "赛事", "stage": "", "state": None,
+        view = W.watch_view([], teams=[], event={"name": "主播" if solo else CUSTOM_NAME if custom_ids is not None
+                                                 else "赛事", "stage": "", "state": None,
                                                 "mark": None}, solo=solo, selected=selected, status=status,
                             login=login_map(), accounts=accounts_view())
+        if custom_ids is not None:
+            view["custom"] = True
+            view["custom_ids"] = [str(i) for i in custom_ids]
+        return view
+    if custom_ids is not None:
+        # 上游 `custom_watch()` 那一档：`_custom_streamers()` 过滤（去重、`ID_RE`、
+        # 跳 NO_STREAM、截 `CUSTOM_MAX`），event 照 `:1199` 那个「自选多视角 · N 位」
+        import panel_esports
+
+        picked = panel_esports._custom_streamers(got, ",".join(str(i) for i in custom_ids))
+        members = [panel_esports.member(s, s.get("team", "")) for s in picked]
+        ids = [m["id"] for m in members]
+        view = W.watch_view(members, teams=[],
+                            event={"name": CUSTOM_NAME, "stage": CUSTOM_STAGE.format(n=len(members)),
+                                   "state": None, "mark": None},
+                            solo=True, noun="主播",
+                            selected=(selected if selected in ids else (ids[0] if ids else None)),
+                            status=status, login=login_map(), accounts=accounts_view())
+        view["custom"] = True
+        view["custom_ids"] = ids
+        return view
     if solo:
         import panel_esports
 
@@ -234,12 +279,17 @@ class SideRow(_Themed, QFrame):
     `off`（不开直播的）和没在播的都不能点 —— 网页那边 `disabled` 就是这个意思。"""
 
     picked = Signal(object)
+    #: 第 132 轮：自选多视角那一档（`:153` 「右键可移出」）——`removed` 是**类级**声明
+    #: （⚠ 挂 `__init__` 里 `Signal` 那个名字拿不到 `.connect`，铁律那一族），
+    #: 页面建完名单才把 `removable` 置 True，右键弹一颗「移出多视角」
+    removed = Signal(object)
 
     def __init__(self, parent=None, one=None, status=None):
         QFrame.__init__(self, parent if isinstance(parent, QWidget) else None)
         self.setObjectName("evoWatchRow")
         self._one = dict(one or {})
         self._status = dict(status or {})
+        self.removable = False
         box = QHBoxLayout(self)
         box.setContentsMargins(8, 5, 8, 5)
         box.setSpacing(8)
@@ -298,6 +348,19 @@ class SideRow(_Themed, QFrame):
         self.go.setVisible(on)
         self.setProperty("live", on)
         return on
+
+    def contextMenuEvent(self, event):
+        """第 132 轮：自选多视角那一档的「右键可移出」（`:653` 那个 `setContextMenuPolicy`
+        + 模板 `:153` 那句提示）。`removable` 没置上的行走 Qt 默认（什么都不弹）。"""
+        if not self.removable:
+            return QFrame.contextMenuEvent(event)
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        menu.setWindowTitle(CUSTOM_MENU)   # `:291` aria-label「备选主播操作」那一格
+        menu.addAction(CUSTOM_REMOVE, lambda: self.removed.emit(self._one.get("id")))
+        menu.exec(event.globalPos())
+        return None
 
     def apply_theme(self):
         from qt_theme import colors as _colors
@@ -493,6 +556,8 @@ class TeamBlock(_Themed, QWidget):
     """右边那一栏里的一队（主播那一版 `solo` 不分队，就一块）。"""
 
     picked = Signal(object)
+    #: 第 132 轮：行里那颗「移出多视角」（只转发，摘行的活是页面的）
+    row_removed = Signal(object)
 
     def __init__(self, parent=None, team=None):
         QWidget.__init__(self, parent if isinstance(parent, QWidget) else None)
@@ -502,12 +567,39 @@ class TeamBlock(_Themed, QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(2)
-        outer.addWidget(self.title)
+        #: 第 136 轮：`:185` / `:238` summary 里那枚 `.watch-team-live`（「N 路在播」/
+        #: 「没在播」那个）——队名一行、徽标靠右。主播那一支（solo，`team` 不是 dict）
+        #: 模板那边没有这一格（`:185` 在 `{% if team_count %}` 里面），不建
+        self.live_tag = None
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        head.addWidget(self.title)
+        head.addStretch(1)
+        if isinstance(team, dict):
+            self.live_tag = QLabel("…")
+            self.live_tag.setObjectName("evoWatchTeamLive")
+            head.addWidget(self.live_tag)
+        outer.addLayout(head)
         self.box = QVBoxLayout()
         self.box.setContentsMargins(0, 0, 0, 0)
         self.box.setSpacing(1)
         outer.addLayout(self.box)
         self.rows = {}
+        # 第 135 轮：`:262` 主舞台那一支（`team.main`）才有「没开播的 N 路」折叠按钮
+        # ——挂在 box 最底下，行都插在它前面（`add` 那边 `insertWidget`）
+        self.main = bool(isinstance(team, dict) and team.get("main"))
+        self.main_open = False
+        self.more = None
+        if self.main:
+            self.more = QPushButton(MORE_CLOSED.format(n=0))
+            self.more.setObjectName("evoWatchMore")
+            self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.more.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.more.setCheckable(True)   # `aria-expanded` 那一格（`:577`）
+            self.more.setVisible(False)
+            self.more.clicked.connect(self._more_clicked)
+            self.box.addWidget(self.more)
         # 模板 `:234`：`{% else %}<p class="watch-empty">名单里还没有这支队的选手</p>{% endfor %}`
         # —— 这一队的 `players` 是空的（赛程文件里只写了队名）就露这句
         self.empty = QLabel(TEAM_EMPTY)
@@ -515,17 +607,114 @@ class TeamBlock(_Themed, QWidget):
         self.empty.setWordWrap(True)
         self.empty.setVisible(False)
         outer.addWidget(self.empty)
+        #: `apply_fold` 收着的「查过谁在播没有」（网页 `!!st.status` 那一半判据）
+        self._status_known = False
 
     def add(self, one, status=None):
         row = SideRow(self, one, status)
         row.picked.connect(self.picked.emit)
-        self.box.addWidget(row)
+        row.removed.connect(self.row_removed.emit)
+        if self.more is not None:
+            self.box.insertWidget(self.box.count() - 1, row)   # more 按钮钉在最后一行
+        else:
+            self.box.addWidget(row)
         self.rows[one.get("id")] = row
         return row
 
+    def _more_clicked(self):
+        self.main_open = not self.main_open
+        self.apply_fold()
+        return self.main_open
+
+    def apply_fold(self, status_known=None):
+        """`:556-577` 主舞台那一段的壳版：在播的排前面（稳定序、原顺序垫底）、多于
+        `MAIN_FOLD` 路时没开播的收起来；more 按钮跟着露/藏、换文案。
+        `status_known` = 网页 `!!st.status`（还没查到谁在播时前几路照列、按钮不露）。
+        非主舞台那一支没有 more（主播/自选那块），但 summary 徽标要刷——所以早转
+        放在 `refresh_live_tag` **后面**（第 136 轮）。"""
+        if status_known is not None:
+            self._status_known = bool(status_known)
+        self.refresh_live_tag()
+        if self.more is None:
+            return False
+        rows = sorted(self.rows.values(), key=lambda row: 0 if row.live() else 1)
+        while self.box.count() > 1:      # 最后一格是 more，行全摘下来按新序重插
+            self.box.takeAt(0)
+        fold = len(rows) > MAIN_FOLD
+        for i, row in enumerate(rows):
+            self.box.insertWidget(i, row)
+            #: `:567` `row.hidden = fold && !on && !st.mainOpen && (!!st.status || i >= MAIN_FOLD)`
+            #: ——排前面头 MAIN_FOLD 条照列，后面的没开播的收起来
+            row.setVisible(not (fold and not row.live() and not self.main_open
+                                and (self._status_known or i >= MAIN_FOLD)))
+        quiet = sum(1 for row in rows if not row.live())
+        self.more.setChecked(self.main_open)
+        self.more.setText((MORE_OPEN if self.main_open else MORE_CLOSED).format(n=quiet))
+        #: `:575` `more.hidden = !fold || !st.status || quiet === 0`
+        self.more.setVisible(fold and self._status_known and quiet > 0)
+        self.refresh_live_tag()
+        return self.more.isVisible()
+
+    def refresh_live_tag(self):
+        """`:548-553` summary 那枚徽标：没查到谁在播写「…」、有人写「N 路在播」/
+        「N 人在播」、一个没有写「没在播」/「没人在播」。红点那一格（`.on` 时
+        `--bad` 色）壳里一格 label QSS 分不了两色——整条用 `--bad`（`:312` 那条
+        注释的口径：浅色下 `--accent` 不到 4.5:1，`.on` 用的就是 `--bad`），
+        没在播那档 `apply_theme` 里换回 `--muted`。`partialSeed` 那个细节
+        （部分种子时 0 也写「…」）不搬：壳里 status 一把全到，没有部分种子那一态。"""
+        if self.live_tag is None:
+            return
+        n = self.live_count()
+        if not self._status_known:
+            self.live_tag.setText("…")
+        elif n > 0:
+            self.live_tag.setText((LIVE_TAG_MAIN if self.main else LIVE_TAG_TEAM).format(n=n))
+        else:
+            self.live_tag.setText(LIVE_TAG_MAIN_OFF if self.main else LIVE_TAG_TEAM_OFF)
+        #: ⚠ 第 143 轮（复审第 7 轮问题 2）：颜色原来只在 `apply_theme` 里上——
+        #: `set_status` 让在播人数 0↔>0 翻过去时没人再调 apply_theme，文字变了颜色
+        #: 停在旧档。上色抽出来这儿跟着刷
+        self._paint_tag()
+
+    def _paint_tag(self):
+        """徽标上色那一小截（`:311-312` 的口径）：有人直播（`.on`）整条 `--bad`、
+        其余 `--muted`。`refresh_live_tag` 和 `apply_theme` 都走它。"""
+        from qt_theme import colors as _colors
+
+        if self.live_tag is None:
+            return
+        got = _colors(THEME)
+        color = got["bad"] if (self._status_known and self.live_count() > 0) else got["muted"]
+        self.live_tag.setStyleSheet(f"color: {color}; font-size: 12px; padding: 6px 8px 2px 0;")
+
+    def remove(self, pid):
+        """第 132 轮：「移出多视角」摘掉一行（网页那边 `customIds`  splice 之后重画
+        roster 那一支）。摘完 `set_empty` 跟着刷——空了露那句「名单里还没有」。"""
+        row = self.rows.pop(pid, None)
+        if row is None:
+            return False
+        for i in range(self.box.count()):
+            item = self.box.itemAt(i)
+            if item is not None and item.widget() is row:
+                self.box.takeAt(i)
+                break
+        row.setParent(None)
+        row.deleteLater()
+        self.set_empty(True)
+        self.apply_fold()      # 摘掉一行「没开播的」之后 N 和露/藏跟着重算
+        return True
+
     def set_status(self, pid, status):
         row = self.rows.get(pid)
-        return row.set_status(status) if row is not None else False
+        #: ⚠ 第 143 轮：回包里没这个 pid = 「没在播」（网页 `st.status[pid]` undefined
+        #: 即假）——`row.set_status(None)` 那 None 的口径是「不动」，可页面那个循环
+        #: 是拿 `got.get(pid)` 给**每一行**都递一遍的，查回来的那一把没在名单里的
+        #: 行会被「不动」按在旧档（全下线翻不成没在播）→ 这里 None 换成 `{}`。
+        #: 排序/折叠不用这儿管：页面 set_status 收完尾对每块 `apply_fold(True)`
+        ok = row.set_status({} if status is None else status) if row is not None else False
+        if ok:
+            self.apply_fold()   # 在播翻落点：排序和折叠都要重算
+        return ok
 
     def live_count(self):
         return sum(1 for row in self.rows.values() if row.live())
@@ -540,6 +729,7 @@ class TeamBlock(_Themed, QWidget):
 
         got = _colors(THEME)
         self.title.setStyleSheet(f"color: {got['muted']}; font-size: 11px; padding: 6px 8px 2px 8px;")
+        self._paint_tag()      # `:311-312` 那个口径抽出去了（第 143 轮）
         for row in self.rows.values():
             row.apply_theme()
         return self
@@ -565,6 +755,9 @@ class EsportsWatchPage(_Themed, QWidget):
         self._data = data or W.watch_view([], solo=solo)
         self._solo = bool(solo)
         self._event_id = event_id
+        #: 第 132 轮：自选多视角那一档（`live_view(custom_ids=…)` 给的 `custom` / `custom_ids`）
+        self._custom = bool(self._data.get("custom"))
+        self._custom_ids = [str(i) for i in (self._data.get("custom_ids") or [])]
         self._side_open = W.side_open(None, True)
         noun = self._data.get("noun") or "选手"
 
@@ -707,6 +900,9 @@ class EsportsWatchPage(_Themed, QWidget):
     def set_data(self, data):
         self._data = data or self._data
         got = self._data
+        #: 第 132 轮：宿主重发一份视图（换名册那条路）时 custom 那两个键跟着刷
+        self._custom = bool(got.get("custom"))
+        self._custom_ids = [str(i) for i in (got.get("custom_ids") or [])]
         event = got.get("event") or {}
         self.title.setText(event.get("name") or "")
         state = event.get("state")
@@ -895,9 +1091,17 @@ class EsportsWatchPage(_Themed, QWidget):
             self.teams["all"] = block
             for one in data.get("players") or []:
                 block.add(one, status.get(one.get("id")))
+            if self._custom:
+                # 第 132 轮：「右键可移出」（`:148-153` 那一格）+ 行级右键菜单
+                self.custom_hint = QLabel(CUSTOM_HINT)
+                self.custom_hint.setObjectName("evoWatchCustomHint")
+                self.side_box.insertWidget(0, self.custom_hint)
+                block.row_removed.connect(self._remove_pick)
+                for row in block.rows.values():
+                    row.removable = True
         else:
             for team in teams:
-                block = TeamBlock(self)
+                block = TeamBlock(self, team)   # 第 135 轮：`team` 要递进去（`main` 那一格）
                 self.side_box.addWidget(block)
                 self.teams[team.get("key") or team.get("name")] = block
                 for one in team.get("players") or []:
@@ -905,11 +1109,18 @@ class EsportsWatchPage(_Themed, QWidget):
                 # 模板 `:234`：这一队名单上一个人都没有 → 「名单里还没有这支队的选手」
                 # （第 116 轮补的；主播那一支（上面那个 `all` 块）没有队名那一层，不露这句）
                 block.set_empty(True)
+        #: 第 135 轮：主舞台「没开播的 N 路」。⚠ 必须排在 `apply_filter` **后面** ——
+        #: filter 那一刷会按筛选把行逐个 `setVisible`，排前面它会把折好的又全露出来
+        #: （第 135 轮头一遍就栽在这：fold_checks 两条红，probe 出来 p2 全 visible）
         self.apply_filter()
+        for block in self.teams.values():
+            block.apply_fold(bool(status))
         # `:245-247`：主播名单最下面那一行（只有主播那一支 `solo` 有 —— 网页 `{% if solo %}`）。
         # 第 118 轮补的：壳里以前一颗都没有，`qt_recommend.attach_button` 那个函数建完没人接
-        # （第 114 类：搬过来一个符号、消费者为零）
-        if self._solo:
+        # （第 114 类：搬过来一个符号、消费者为零）。
+        # ⚠ 第 134 轮：`:274` 那个条件是 `{% if solo and not is_custom %}` —— 自选多视角
+        # 那一档**不露**这颗（第 132 轮我漏了 `not is_custom`，`qt_copy` 没抓出来，量的时候补的）
+        if self._solo and not self._custom:
             self.suggest = QPushButton(SUGGEST_TEXT)
             self.suggest.setObjectName("evoWatchSuggest")
             self.suggest.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -917,8 +1128,48 @@ class EsportsWatchPage(_Themed, QWidget):
             self.suggest.setAccessibleDescription(SUGGEST_TAIL)
             self.suggest.clicked.connect(self.ask_recommend)
             self.side_box.addWidget(self.suggest)
+        #: `:267-271` `.watch-custom-empty`：自选多视角一个都没选（或全移出了）那一片——
+        #: 一句字 + 一颗「返回电竞页」（网页是 `<a>` 回 `/esports`，壳里走 `asked_back`）
+        self.custom_empty = QWidget()
+        self.custom_empty.setObjectName("evoWatchCustomEmpty")
+        empty_box = QVBoxLayout(self.custom_empty)
+        empty_box.setContentsMargins(24, 24, 24, 24)
+        empty_box.setSpacing(10)
+        self.custom_empty_text = QLabel(CUSTOM_EMPTY)
+        self.custom_empty_text.setObjectName("evoWatchCustomEmptyText")
+        self.custom_empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.custom_empty_text.setWordWrap(True)
+        empty_box.addWidget(self.custom_empty_text)
+        self.custom_empty_back = QPushButton(CUSTOM_BACK)
+        self.custom_empty_back.setObjectName("evoWatchCustomBack")
+        self.custom_empty_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.custom_empty_back.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.custom_empty_back.clicked.connect(self.asked_back.emit)
+        empty_box.addWidget(self.custom_empty_back, 0, Qt.AlignmentFlag.AlignHCenter)
+        if self._custom:
+            self.side_box.addWidget(self.custom_empty)
+            self.custom_empty.setVisible(not self._custom_ids)
         self.side_box.addStretch(1)
         return len(self.teams)
+
+    def _remove_pick(self, pid):
+        """第 132 轮：行里右键「移出多视角」。摘行、`custom_ids` 同步、名册存回
+        `app_settings`（电竞页那条栏跟着少一位）；全移出了露那一片空态。
+        正在播的那一格**不动**——网页那边移出也不停视频（`customIds` 只管名单和状态轮询）。"""
+        pid = str(pid)
+        if pid not in self._custom_ids:
+            return False
+        self._custom_ids.remove(pid)
+        block = self.teams.get("all")
+        if block is not None:
+            block.remove(pid)
+        self.custom_empty.setVisible(not self._custom_ids)
+        import app_settings
+
+        from qt_esports import PICK_KEY
+
+        app_settings.set_value(PICK_KEY, list(self._custom_ids))
+        return True
 
     def set_filter(self, live_only):
         """`:160-163` 那两颗：只看有人在播的。"""
@@ -954,6 +1205,12 @@ class EsportsWatchPage(_Themed, QWidget):
         for block in getattr(self, "teams", {}).values():
             for pid in list(block.rows):
                 block.set_status(pid, got.get(pid))
+            #: ⚠ 第 143 轮（复审第 7 轮问题 1）：页面以 `status={}` 建出来时
+            #: `_fill_side` 那句 `apply_fold(False)` 把 `_status_known` 按在 False，
+            #: 上面那一圈 `block.set_status` 里的 `apply_fold()` 不带参 → known 永远
+            #: 翻不过来：more 折叠按钮永久藏、徽标永远「…」。网页那边是 `!!st.status`
+            #: ——查过一次就是 known（空回包 `{}` 在 JS 里也是真）→ 这里补一句
+            block.apply_fold(True)
         live = sum(block.live_count() for block in getattr(self, "teams", {}).values())
         self.hint.setText(EMPTY_TEXT.format(noun=self._data.get("noun") or "选手") if not live
                           else f"{live} 位在播 · 点一下就放进选中的那一格")
