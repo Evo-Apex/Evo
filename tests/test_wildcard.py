@@ -10,11 +10,8 @@
 运行：python tests/test_wildcard.py
 """
 
-import json
 import os
-from contextlib import redirect_stdout
 from datetime import datetime, timedelta
-from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -30,8 +27,7 @@ from match_start import closest_map, read_match_start
 from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
 from post_match import PostMatch, SOURCE_SUMMARY
 from screens import ScreenDetector
-from summary_page import detect_mode, read_summary, skip_fields, summary_readings, summary_to_match
-from teammates import read_teammates
+from summary_page import detect_mode, read_summary, skip_fields, summary_to_match
 
 FOLDER = SHOTS / "frames" / "wildcard_20261123_124314"
 COUNT = 787
@@ -75,6 +71,17 @@ def config_checks():
             == ["ranked", "pubs", "wildcard", "other", "other", "other"]
             and not modes.is_ranked("wildcard") and modes.is_ranked("ranked")
             and modes.label("wildcard") == "外卡" and modes.label("随便写的") == "其他" and modes.label(None) == "—",
+        "历史数据里那种两字母码（真库的 rp / pub / tr / bd）认成四种之一，不动库里那一列":
+            [modes.group(m) for m in ("rp", "pub", "tr", "bd")]
+            == ["ranked", "pubs", "pubs", "other"]
+            and modes.is_ranked("rp") and not modes.is_ranked("bd")
+            and modes.label("rp") == "排位" and modes.label("bd") == "其他",
+        "筛选把历史码一起算进去（排位 = ranked + rp；其他那一条把它们也排掉）":
+            modes.where("ranked") == ("mode IN (?, ?)", ["ranked", "rp"])
+            and modes.where("pubs") == ("mode IN (?, ?, ?)", ["pubs", "pub", "tr"])
+            and modes.where("wildcard") == ("mode = ?", ["wildcard"])
+            and set(modes.where("ranked")[1]) | set(modes.where("pubs")[1]) | set(modes.where("wildcard")[1])
+            | set(modes.where("other")[1]) == {"ranked", "pubs", "wildcard", "rp", "pub", "tr", "bd"},
     }
 
 

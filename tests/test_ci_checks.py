@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import ast
 import json
 import re
@@ -200,6 +200,46 @@ def test_ruff(tmp: Path) -> dict[str, tuple[bool, object]]:
     }
 
 
+def _translate_glob(pat):
+    """GitHub paths-ignore 的语义：/ 分隔、* 不跨 /、** 跨、? 一个字符、[abc] 一类。
+
+    第 54 轮加的。原来用 PurePosixPath.full_match，但那个方法在 3.13 的 PurePosixPath 上不存在，
+    hasattr 永远假、退回 match（前缀锚定）→ "code/**/*.py" 匹配不上 "code/panel_app.py"，
+    ci_beta_push_ok 那 14 个子条件第 5 个就挂，整条假红。
+    """
+    out = []
+    i = 0
+    while i < len(pat):
+        c = pat[i]
+        if c == "*":
+            if pat.startswith("**/", i):
+                out.append("(?:.+/)?")
+                i += 3
+                continue
+            if pat.startswith("/**", i):
+                out.append("/.+")
+                i += 2
+                continue
+            if i + 1 < len(pat) and pat[i + 1] == "*":
+                out.append(".+")
+                i += 2
+                continue
+            out.append("[^/]*")
+            i += 1
+            continue
+        if c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = pat.find("]", i + 1)
+            out.append(pat[i:j + 1] if j > 0 else re.escape(c))
+            i = (j + 1) if j > 0 else i + 1
+            continue
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return "".join(out)
+
+
 def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
     labels_data = yaml.safe_load((ROOT / ".github" / "labels.yml").read_text(encoding="utf-8"))
     has_ai_review_label = isinstance(labels_data, list) and any(
@@ -251,6 +291,8 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
         and "python-tests" in (ci_data.get("jobs") or {})
     )
 
+# 第 54 轮：yaml.safe_load 按 YAML 1.1 把 on: 解析成布尔 True，上面那些 .get("on") or .get(True)
+# 就是为这个 —— 少一处就有一条断言读不到 on 而假红（ci.yml 那个 beta push 兜底那条）。
     ci_push = ci_on.get("push") if isinstance(ci_on, dict) else None
     ci_push_branches = (ci_push or {}).get("branches") if isinstance(ci_push, dict) else None
     ci_push_ignore = (ci_push or {}).get("paths-ignore") if isinstance(ci_push, dict) else None
@@ -260,13 +302,17 @@ def test_claude_gate_and_yaml() -> dict[str, tuple[bool, object]]:
     cc_data = yaml.safe_load((ROOT / ".github" / "workflows" / "ci_comment.yml").read_text(encoding="utf-8"))
     cc_comment_if = str(((cc_data or {}).get("jobs") or {}).get("comment", {}).get("if") or "")
     def _matches_ignore(sample: str, pat: object) -> bool:
+        # 第 54 轮：PurePosixPath 没有 full_match（那是 pathlib.PurePath 在 Python 3.13 才有的），
+        # 原来那句 hasattr(pp, "full_match") 永远假、退回 pp.match(p) —— match 是从头锚定的前缀匹配，
+        # "code/**/*.py" 对 "code/panel_app.py" 匹配不上，14 个子条件里第 5 个就挂，整条假红。
+        # 用 fnmatch 的 translate 语义：* 不跨 /，** 跨。
         p = str(pat or "").strip()
         if not p or p.startswith("!"):
             return False
         if p.endswith("/"):
             return sample.startswith(p)
-        pp = PurePosixPath(sample)
-        return pp.full_match(p) if hasattr(pp, "full_match") else pp.match(p)
+        regex = _translate_glob(p)
+        return re.fullmatch(regex, sample) is not None
 
     protected_push_samples = (
         "CHANGELOG.md",

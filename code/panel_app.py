@@ -41,6 +41,7 @@ import evo_usage
 import game_accounts
 import installed
 import messages
+import nav
 import notice_center
 import old_data
 import panel_account
@@ -265,7 +266,7 @@ def template_globals():
     ask_platform = (not ask_old and not ask_update and not ask_start and not ask_desk
                     and not ask_stats and not ask_src and platform_account.needs_prompt())
     return {
-        # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
+        # 在 Evo 自己的窗口里打开（Qt 壳；网页版会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
         "asset_tag": ASSET_TAG,
         "christmas_until": christmas_until(),
@@ -515,6 +516,11 @@ def page_switch():
 
 
 # ---------- 数据页的统计 ----------
+
+
+# 侧边栏的九个导航图标：一份来源在 nav.py（Qt 壳的侧边栏读的是同一份），这里塞进模板的全局，
+# _side.html 里那 10 行写死的字典 2026-12-18 挪走了
+app.jinja_env.globals["nav_icons"] = nav.ICONS
 
 
 @app.template_global()

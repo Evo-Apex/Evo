@@ -15,7 +15,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +64,12 @@ def clean(path):
     def strip(el):
         for child in list(el):
             if namespace(child.tag) in EDITOR_NS or child.tag == f"{{{SVG}}}metadata":
+                el.remove(child)
+            elif child.tag == f"{{{SVG}}}path" and not (child.attrib.get("d") or "").strip():
+                # ⚠ 第 81 轮：Inkscape 导出留下的空 path（`Horizon_Icon.svg` 3 个、
+                # `Valkyrie_Icon.svg` 2 个，`assets/legends/` 那两份源文件里就有）。浏览器宽容，
+                # 当没这元素；Qt 的 qtsvg 解析器**每个报一句「qt.svg: Invalid path data;
+                # path truncated」**，头像照画不误、谁也不报错 —— 面板上一天 10 条噪音。
                 el.remove(child)
             else:
                 strip(child)
@@ -155,9 +160,15 @@ def main():
     for key, root in roots.items():
         root.set("viewBox", square_view_box(boxes[key]))
         out = OUT_DIR / f"{key}.svg"
-        out.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+        # ⚠ `newline="\n"`：不给的话 Windows 上 `write_text` 把 `\n` 换成 `os.linesep`，
+        # 跟仓库里存的那份行尾一不一样，每次跑都白翻 11 个文件的行尾（`git diff --stat`
+        # 报 114 增 114 删，`--ignore-cr-at-eol` 一开只剩真变的那 2 个）
+        out.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8", newline="\n")
         total += out.stat().st_size
-    shutil.copyfile(SRC_DIR / LICENSE, OUT_DIR / LICENSE)
+    # 许可文件也一样走 `newline="\n"`（`shutil.copyfile` 是二进制原样拷，源文件在
+    # 这台机器上是 CRLF、仓库里那份是 LF，每跑一次就白翻 104 行）
+    (OUT_DIR / LICENSE).write_text((SRC_DIR / LICENSE).read_text(encoding="utf-8"),
+                                   encoding="utf-8", newline="\n")
 
     print(f"生成 {len(roots)} 个图标到 {OUT_DIR}（共 {total / 1024:.0f} KB），许可文件已复制")
     missing = [info["zh"] for key, info in legends.items() if key not in roots]

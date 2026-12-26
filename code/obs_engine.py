@@ -2083,7 +2083,7 @@ class MicCheck(threading.Thread):
                 except PipeError:
                     pass
                 time.sleep(self.poll)
-            path = self._stop(started)
+            path = self._stop_recording(started)
             if path is None or not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError("没录到")
             self.path, self.state = path, "done"
@@ -2111,7 +2111,15 @@ class MicCheck(threading.Thread):
             time.sleep(0.1)
         raise RuntimeError(f"内置 OBS {START_SECONDS} 秒内没开始录")
 
-    def _stop(self, started):
+    def _stop_recording(self, started):
+        #: ⚠ 第 122 轮改名（原来叫 `_stop`）：这个类是 `threading.Thread` 的子类，
+        #: 而 `Thread._stop(self)` **是标准库的私有钩子** —— 3.12/3.13 的 `Thread` 在
+        #: 线程收尾的时候**不带参数**调它（源码那句注释：`._stop()` 之后 `.is_alive()`
+        #: 返回 False、`.join()` 立刻返回）。同名带一个 `started` 位置参数把标准库那个盖掉，
+        #: 线程一结束就是 `TypeError: _stop() missing 1 required positional argument`。
+        #: 第 119 轮就在文件里了 —— 但那一段挂在「有精简版 OBS 时真录一段」下面，
+        #: `dist/obs` 不存在时整段跳过、**从来没跑过**。第 122 轮 agent-5 第一次做出
+        #: `dist/obs` → 真录路径第一次执行 → 潜伏三轮的 `TypeError` 第一次爆
         pipe_request(self.pipe, "stop")
         deadline = time.monotonic() + STOP_SECONDS
         while time.monotonic() < deadline:

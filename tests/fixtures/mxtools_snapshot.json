@@ -1,0 +1,59 @@
+{
+  "version": 2,
+  "kind": "apex-config-snapshot",
+  "exportedAt": "2026-12-20T14:32:11Z",
+  "launchOptions": {
+    "raw": "-devtools -screenwidth 2560 -screenheight 1440"
+  },
+  "videoConfig": {
+    "setting.configversion": "12",
+    "setting.defaultres": "2560",
+    "setting.defaultresheight": "1440",
+    "setting.fullscreen": "0",
+    "setting.nowindowborder": "1",
+    "setting.mat_vsync_mode": "2",
+    "setting.mat_antialias_mode": "12",
+    "setting.csm_cascade_res": "1024",
+    "setting.volumetric_lighting": "0",
+    "setting.sound_volume": "0.7"
+  },
+  "gameSettings": {
+    "bindingsMode": "patch",
+    "settings": {
+      "mouse_sensitivity": "1.8",
+      "mouse_use_per_scope_sensitivity_scalars": "0",
+      "mouse_zoomed_sensitivity_scalar_0": "1.0",
+      "sound_volume_voice": "1.0"
+    },
+    "profile": {
+      "sprint_view_shake_style": "1",
+      "colorblind_mode": "0",
+      "reticle_color": "128 255 64",
+      "laserSightColor": "66051",
+      "laserSightColorCustomized": "1",
+      "gamepad_aim_speed": "5",
+      "gamepad_aim_speed_ads_0": "-1",
+      "gamepad_use_per_scope_ads_settings": "0",
+      "gamepad_look_curve": "0",
+      "gamepad_deadzone_index_look": "0",
+      "sound_volume_sfx": "0.65",
+      "sound_volume_music_game": "0.4",
+      "sound_volume_music_lobby": "0.3",
+      "sound_volume_dialogue": "0.8"
+    },
+    "bindings": [
+      {
+        "input": "MOUSE2",
+        "command": "+zoom",
+        "context": 0,
+        "occurrence": 0
+      },
+      {
+        "input": "MOUSE3",
+        "command": "+toggle_zoom",
+        "context": 0,
+        "occurrence": 0
+      }
+    ]
+  }
+}

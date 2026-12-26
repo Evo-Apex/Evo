@@ -55,7 +55,17 @@ def norm_path(path):
         text = "\\\\" + text[len("\\\\?\\UNC\\"):]
     elif text.startswith(("\\\\?\\", "\\\\.\\")):
         text = text[4:]
-    return os.path.normcase(os.path.realpath(text))
+    #: ⚠ 第 130 轮：UNC 那一支要 **realpath 真去连那台机器**。NAS 没连上、或者共享要密码而
+    #: 当前会话没凭证的时候 `realpath` 不是返回原样，是**抛** —— 这台机器实测
+    #: `OSError: [WinError 1326] 用户名或密码不正确。: '\\\\nas\\share\\evo.db'`
+    #: （`storage._is_network_path` → `norm_path` 那条链，`tests/test_sqlite_connections.py:263`
+    #: 故意拿一个 NAS 地址进来验网络盘识别，整组就这么炸了）。
+    #: `_is_network_path` 只要**分类**、不要解析 ⇒ 退化成 `abspath`（UNC 开头本来就还是 UNC，
+    #: 判断照样对）；能连上的时候行为一点没变
+    try:
+        return os.path.normcase(os.path.realpath(text))
+    except OSError:  # noqa: BLE001  WinError 53 / 67 / 1200 / 1326：共享不可达、要密码、名字太长
+        return os.path.normcase(os.path.abspath(text))
 
 
 def same_path(a, b):

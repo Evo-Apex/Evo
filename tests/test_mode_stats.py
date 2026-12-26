@@ -13,7 +13,6 @@
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 from fake_game import ROOT, report  # 要在项目代码之前导入

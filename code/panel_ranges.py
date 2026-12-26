@@ -4,10 +4,29 @@
 
 from datetime import date, datetime, timedelta
 
-from flask import redirect, request, url_for
-
 import modes
 import seasons
+
+
+#: 只有 `picked_dates_redirect()`（`:198`，那个「自选日期」日期框提交的回法）要 flask 的三个名字。
+#: ⚠ 第 118 轮改成**用到才 import**：`qt_bench` ③ 冷启动量出来 `import qt_app` 里
+#: `panel_ranges` 那一支占 156 ms（flask 155.8 + flask.app 93.8 都在它名下），
+#: 而壳那边从 `panel_ranges` 只要常量和小函数（`qt_model.py:30` 的 `MODES` / `UNKNOWN_MAP_FILTER`、
+#: `qt_overview.py:48` 的 `range_label` 那一族、`qt_stats.py:37`、`qt_filters.py:24`）——
+#: 一个都没用到 flask。`panel_app` 和那些 `panel_*.py` 自己 import flask。
+#: 和 `panel_common.py` 那一档同一个写法（PEP 562）。
+_FLASK_NAMES = ("redirect", "request", "url_for")
+
+
+def __getattr__(name):
+    """flask 那三个名字用到才 import（上面那一块）。别的不认 —— 抛 `AttributeError`。"""
+    if name in _FLASK_NAMES:
+        import flask
+
+        value = getattr(flask, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 MODES = modes.LABELS  # 模式的值 → 显示的名字（排位、匹配、外卡、其他；见 modes.py）
@@ -198,6 +217,11 @@ def today_matches(rows):
 def picked_dates_redirect(endpoint, **path_args):
     """"自选日期"的日期框提交上来的是 ?from=…&to=…：换成 ?range=起~止 再打开一次（见 custom_dates），
     网址和别的范围一样，六维图、换模式、打开完整表格的链接都只认 range。不是日期框提交的返回 None。"""
+    #: ⚠ flask 那几个名字第 118 轮挪到用到才 import（启动路径少 156 ms）。
+    #: 模块**内部**的全局名字不走 PEP 562 那个 `__getattr__`，
+    #: 所以函数体里再 import 一次（`NameError: name 'request' is not defined`）
+    from flask import redirect, request, url_for
+
     if "from" not in request.args and "to" not in request.args:
         return None
     args = {k: v for k, v in request.args.items() if k not in ("from", "to", "range")}

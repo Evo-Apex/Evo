@@ -217,4 +217,33 @@ def report(checks):
     """打印每一项检查的结果（✅ / ❌），全部通过返回 True。checks：{说明: 是否通过}。"""
     for text, ok in checks.items():
         print(f"  {'✅' if ok else '❌'} {text}")
+    if BROWSER_OPENED:
+        print(f"  ⚠ 这一组弹了 {len(BROWSER_OPENED)} 次浏览器（测试里没接信号的兜底路）："
+              f"{[u[-46:] for u in BROWSER_OPENED[:4]]}")
     return all(checks.values())
+
+
+# ---------- 别让测试弹浏览器（2026-12-19 第 63 轮） ----------
+#
+# 维护者的任务栏上堆了一排 `http://127.0.0.1:5000/recordings?v=777`，
+# 是跑 `run_all.py --quick` 那 93 组弹出来的。产品侧没问题：
+#
+# - `qt_matches.MatchesPage.watch_video` 信号，窗口里 `qt_app._wire` 接着 → 走窗内切页
+# - 兜底那句 `webbrowser.open` 只在**没有接收者**时走到 —— 也就是测试里单独 new 出来的
+#   `MatchesPage`（没接 `watch_video`），以及 `qt_app.ComingPage` 那颗「在浏览器里打开」
+#
+# 以前只有 `test_qt_smoke.py` 自己堵了 `webbrowser.open`，别的组都没堵，
+# 于是每跑一遍全套就弹十几个标签页。堵在这儿：所有测试文件都要最先 import 这个模块。
+# 想数自己那一组弹了几次、弹的什么网址，看 `BROWSER_OPENED`（`report()` 会提醒）。
+#
+# 谁要临时用真的（比如测「窗口打不开还是退回浏览器」那条），
+# `mock.patch("evo_app.webbrowser.open")` 照样盖得住 —— 换的是同一个模块属性。
+import webbrowser as _webbrowser
+
+BROWSER_OPENED = []
+_webbrowser.open = lambda url, *a, **k: _OPEN(url) or True
+
+
+def _OPEN(url):
+    BROWSER_OPENED.append(str(url))
+    return True

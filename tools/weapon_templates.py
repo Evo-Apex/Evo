@@ -27,7 +27,7 @@ import numpy as np
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
 from layout import cut
 from ocr import SMALL_CROP_PARAMS, create_engine, load_image
-from weapons import TEMPLATE_DIR, WeaponDetector, icon_mask, template_key
+from weapons import TEMPLATE_DIR, WeaponDetector, icon_mask
 
 MIN_FRAMES = 2  # 同一个样子至少几张截图才做参照图
 # 图标那块里不属于武器、但又不碰边的东西（1920×1080 基准，看 2026-10-24 靶场截图定的）：

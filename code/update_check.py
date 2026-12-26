@@ -46,10 +46,22 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 import app_settings
-import mirrorchyan
 import net_route
 from storage import APP_VERSION
 from update_common import version_tuple
+
+# ⚠ 第 85 轮 RSS：`mirrorchyan` 以前是顶层 import。壳里 `qt_app` → `qt_overview` →
+# `promo_data` → `notice_check` → `update_check` → `mirrorchyan` 一路无条件拉上来，
+# 而 `mirrorchyan` 顶层又带 `game_accounts`、`pack_storage`、`steam_nicknames`、
+# `update_common` 一整串 —— 单独量 9.9 MB。检查更新和设置页读渠道那两个函数才用它
+_LATE = ("latest", "MirrorError")
+
+
+def __getattr__(name):
+    if name in _LATE:
+        import mirrorchyan
+        return getattr(mirrorchyan, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 UPDATE_URL = os.environ.get("EVO_UPDATE_URL", "https://dl.evotracker.cn/latest.json")
 DEFAULT_PAGE = "https://evotracker.cn/#download"
@@ -260,7 +272,12 @@ def check(timeout=TIMEOUT, attempts=1):
 
 
 def _ask_mirror(out, timeout):
-    """问一下 Mirror酱 上的最新版本（不带 CDK），结果放进 out["answer"]；没问到就算了（不影响检查）。"""
+    """问一下 Mirror酱 上的最新版本（不带 CDK），结果放进 out["answer"]；没问到就算了（不影响检查）。
+
+    `mirrorchyan` 在这里现拿（顶层那份改成模块级 `__getattr__` 了，见文件头）—— 只有
+    真去问 Mirror酱 的时候才需要它。"""
+    import mirrorchyan
+
     try:
         out["answer"] = mirrorchyan.latest(timeout=timeout)
     except mirrorchyan.MirrorError:

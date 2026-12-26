@@ -89,3 +89,21 @@ release/看直播封面/
 *.p12
 node_modules/
 cos.json
+
+# 探针在仓库根跑的时候 `paths.DATA_DIR` 会落到这儿（真文件在 data/ 下）
+feedback_cache.json
+
+# 探针 / 运行时杂件（第 130 轮：两个都被误提交过一次）
+nohup.out
+launch_pick.json
+
+# 轮次简报是本地工作文档，不进仓库（第 145 轮曾误提交 23 份，已从历史摘除）
+docs/_brief*.md
+
+# 校准工作区（stage_image 落的临时截图，测试/运行时产物）
+calibration-workspace/
+docs/_shots/
+docs/_audit*.json
+
+# PR #297 评论收束账本 + 删除清单（本地工作文档）
+docs/_pr297_*

@@ -56,9 +56,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "录像共用的部分、剪高光、接进记录程序（设置、码率、超过上限；合成测试录像剪高光、快速剪辑；ffmpeg 跟着退；没有 ffmpeg 就只跑一部分）": "test_recorder",
          "录像页（导航什么时候有、列表、播放页的时间轴和事件、拖动、删除、战绩页的看录像按钮）": "test_recordings_page",
          "国内渠道 Mirror酱（问版本、检查更新、一键更新、增量包、设置页、发版的文件清单）": "test_mirrorchyan",
-         "WebView2 检查（没有时问要不要装、不装用浏览器、不用 IE 内核、去掉 DLL 的下载标记）": "test_webview2",
-         "窗口的启动画面（网页出来之前不是一块黑、颜色跟着主题、那行字的字体）": "test_splash",
-         "游戏画面比例（16:10、4:3：换算、自动检测、设置页、整局重放）": "test_aspect",
+                  "游戏画面比例（16:10、4:3：换算、自动检测、设置页、整局重放）": "test_aspect",
          "游戏画面比例的核对（视频设置文件写错时看画面换、截图文件夹记下的比例和画面对得上）": "test_aspect_check",
          "第 31 赛季的新界面（简体、16:10：大厅、经验值页改写成'RP'，一局排位整段重放）": "test_season31",
          "游戏语言（规则按语言分开、认出游戏语言、设置页选游戏语言、匹配局不补段位）": "test_game_lang",
@@ -151,6 +149,67 @@ TESTS["设置页的收支公示（什么时候下载、卡片、tools/finance.py
 TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更新日志；无 Node.js 时跳过脚本运行）"] = "test_async_card_retry"
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
+# 2026-12-18 起：Evo 窗口从 pywebview + WebView2 换成 PySide6 同进程壳，阶段 1 是壳的地基
+TESTS["Qt 壳的地基（色值对 CSS、对局表模型、侧边栏和窗口、主题切换、空库）"] = "test_qt_shell"
+TESTS["Qt 数据层（Query 的筛选条件、分页、翻到某一局、下拉取值、账号、战绩页筛选栏）"] = "test_qt_model"
+TESTS["Qt 总览页（段位卡、RP 走势、统计条、最近对局、传奇表现、换范围换主题、延后取数）"] = "test_qt_overview"
+TESTS["Qt 战绩页（筛选栏、九列表、表头排序、分页、待确认横幅、空态、延后取数）"] = "test_qt_matches"
+TESTS["Qt 录像页（壳里自己查库、卡片网格、类型和收藏筛选、空态、侧边栏第三项）"] = "test_qt_recordings"
+TESTS["Qt 数据页（壳里自己算四张表、KD 数字卡和曲线、六维图、地图表、四张卡片、换范围换模式）"] = "test_qt_stats"
+TESTS["Qt 工具页（拼行规则、四张工具卡、启动项四组 19 项、排查页四段）"] = "test_qt_tools"
+TESTS["Qt 每一页扫「压着」的控件（tools/qt_squeeze.py：height() 对 sizeHint、换行标签对 heightForWidth、跳过夹着高的）"] = "test_tools_squeeze"
+TESTS["qt_squeeze 那把尺子自己（判据三条 + 三个豁免 + --json 机器账）+ ⭐ TESTS 表元测试（每一行都指着一个真文件）"] = "test_qt_squeeze"
+#: ⭐ 第 130 轮：`qt_bgcheck` 那把尺子**原来只有手工跑**（`TESTS` 表里根本没有它）——
+#: `css_cards()` 治多选择器 291 → 400 条那一趟没有测试钉住，改回去没人知道
+TESTS["qt_bgcheck 那把尺子自己（⭐ 多选择器那一档 291 → 400 条 + 四档的账 + 铁律 19 五支的机器账）"] = "test_qt_bgcheck"
+TESTS["素材对账（tools/qt_assets.py：静态字面量、传奇 28、别名 14、导航 9、图标字表、段位 7）"] = "test_tools_assets"
+TESTS["Qt 开箱页（汇总 12 键、六块控件、四档筛选、分页、手动补记写进去）"] = "test_qt_packs"
+TESTS["Qt 游戏设置方案（26 个字段三组、方案存盘 30 条、清单、导入导出、读 videoconfig）"] = "test_qt_apex_settings"
+TESTS["Qt 识别校准中心（24 个官方框、画布缩放点选、检查器四坐标、撤销重做、存配置）"] = "test_qt_calibration"
+TESTS["Qt 电竞页（三块赛事分组、主播两堆、关注一块、平台圆点、谁在播那几句话）"] = "test_qt_esports"
+TESTS["Qt 推荐主播弹窗（三页、那几个占位符、九句第 56 类）"] = "test_qt_recommend"
+TESTS["Qt 反馈页（两种排法、四个筛选、网址往返、顶和举报、发反馈两步、相似提示）"] = "test_qt_feedback"
+TESTS["Qt 设置页（九栏四十三行、开关写字典、六个下拉、切栏高亮）"] = "test_qt_settings"
+TESTS["Qt 录像设置栏（18 行、OBS 策略藏 8 行、五张下拉、勾排、上限和保存位置）"] = "test_qt_rec_settings"
+TESTS["Qt 优先级看门狗（按 Apex 运行状态切优先级、游戏进程拦网、run_window 接线）"] = "test_qt_priority"
+TESTS["Qt 截图三块 + 推荐主播弹窗（正在统计那三句、确认框、地址平台理由三格校验）"] = "test_qt_extras"
+TESTS["Qt 公告卡片（弹不弹那套、两栏切换、日志第一次才读、三个分类上色、保持关闭）"] = "test_qt_notice"
+TESTS["Qt 侧边栏三块（Evo 占用的两个数、素材池那段话、头像四种 kind）"] = "test_qt_side"
+TESTS["Qt 收支公示（分转钱、四个 state、水池水位和红线、四列明细表）"] = "test_qt_finance"
+TESTS["Qt 全体玩家（小件那批宏、颁奖台三个、锁住那页、四张卡三张表）"] = "test_qt_everyone"
+TESTS["Qt 历史赛季（15 格三行五列、约数标、原因行、保存全部没问题的、八列表 + 展开）"] = "test_qt_seasons"
+TESTS["Qt 高光和剪辑（那一栏、快速剪辑面板、六个微调按钮、放大条）"] = "test_qt_clips"
+TESTS["Qt 微信小程序那块（四个 step、两套扫码说明、倒计时、解绑确认）"] = "test_qt_cloud"
+TESTS["Qt 列对齐（工具自己报得出来、九页一列都不歪）"] = "test_qt_align"
+TESTS["Qt 消息页（四个 kind 的自绘图标、五个 tab、新标、清空确认）"] = "test_qt_messages"
+TESTS["Qt 一键更新那一条（八个 phase、进度两种、九种按钮、以后再说、刚更新完那条 flash）"] = "test_qt_update"
+TESTS["Qt 数据页小件（传奇格、组合三个、占比条、名次分布、提醒条、KD 两列和曲线）"] = "test_qt_stats_small"
+TESTS["Qt 数据页三张表（传奇、传奇组合、常一起玩的队友；卡片和完整表格两副面孔）"] = "test_qt_stats_tables"
+TESTS["Qt 启动项那页（左边那些项、右边那个框、非官方那一栏、分享和投稿两个弹窗）"] = "test_qt_launch"
+TESTS["Qt 七个片（录入赛季、校准三条提醒、传到手机、更新日志、录像 9 个图标、Apex 确认、六维图）"] = "test_qt_notices_small"
+TESTS["Qt 电竞那两个子页（训练赛积分的积分榜和展开的选手、每周总结的三张榜和点列头换排序）"] = "test_qt_scrims"
+TESTS["Qt 完善度总账（十一页全走一遍数活着的类、素材有没有客、空按下、假按钮）"] = "test_qt_complete"
+TESTS["Qt 快速剪辑那四片（剪辑轨、放大微调条两个把手、关键帧吸附、I/O 键、几段挪删、改了就存）"] = "test_qt_rec_edit"
+TESTS["四个门槛那个量法脚本（tools/qt_bench.py：代码行数、RSS、冷启动、_internal 增量）"] = "test_tools_bench"
+TESTS["Qt 每一页扫「挂上去、没摆进去」的控件 + 空字的按下件（tools/qt_place.py：640×480 / 100×30 那个兜底尺寸、定过高度的放行）"] = "test_tools_place"
+TESTS["看直播那一页（code/qt_watch.py：名单排序、多屏格子、弹幕设置、三个平台解包）"] = "test_qt_watch"
+TESTS["播放器多屏格子（code/qt_watch_player.py：格子布局、控制条藏露、音量、弹幕飘字）"] = "test_qt_watch_player"
+TESTS["整窗冒烟 + 虚函数遮蔽（九页切一遍、51 颗按钮全点一次、四个模态全堵、扫 self.X 撞 Qt 虚函数）"] = "test_qt_smoke"
+TESTS["平台登录窗口（code/qt_login.py：配置、存凭证地址、Cookie 判定、独立 profile）"] = "test_qt_login"
+TESTS["Qt 启动那一族弹窗（code/qt_ask.py：七道门一次一件、搬家四个 phase、新账号那一问、answered 信号）"] = "test_qt_ask"
+TESTS["Qt 账户那一页（code/qt_account.py：两栏、登录两步、云备份/恢复、手机同步、游戏账号合并删除）"] = "test_qt_account"
+TESTS["Qt 放一个录像那一页（code/qt_recordings_watch.py：黑屏横幅、事件空态、剪辑轨、删除那一排）"] = "test_qt_recordings_watch"
+TESTS["Qt 截图三行（共 N 张那行、路径、删除截图确认框、真删真转四张图）"] = "test_qt_shots"
+TESTS["第十一把尺子 qt_copy 自己（表 24 / 定死句 14 / SHELLS 20 / 反收窄 7 / 开关 10）"] = "test_qt_copy"
+TESTS["Qt 窗口外框（code/qt_chrome.py：标题栏三颗按钮、hit_at 九块命中区、NCHITTEST 那个 filter、圆角）"] = "test_qt_chrome"
+TESTS["第十二把尺子 qt_qss 自己（QSS 解析 12 / 源码扫描 20 / 三张表 24 / 滚动条策略 9 / 开关 22 / 井号散文闸 19）"] = "test_qt_qss"
+TESTS["第十三把尺子 qt_titles 自己（指纹 4 / 合成树四档 4 / 真树回归 4 / 边界 2）"] = "test_qt_titles"
+TESTS["第十四把尺子 qt_aria 自己（指纹 4 / 合成树 4 / 真树回归 4 / 边界 2）"] = "test_qt_aria"
+TESTS["禁用面光标回落 qt_cursor（过滤器 6 / 真控件 2 / 装配不变量 2）"] = "test_qt_cursor"
+#: ⚠ 第 130 轮：`tests/test_sqlite_connections.py` 上游 #293 那批加的，**文件在、这张表里没有** →
+#: `run_all` 永远跑不到它，`tools/qt_bgcheck.py` 的元测试（TESTS 表 + 真值 + 全仓退出码闸）
+#: 直接红「没有一组回退出码　犯的是谁 test_sqlite_connections.py」。补上
+TESTS["SQLite 连接关闭与 10 秒超时契约（初始化失败和只读查询不泄漏句柄、所有入口显式传 >= 10s）"] = "test_sqlite_connections"
 
 
 CORE_MODEL_MODULES = frozenset({
@@ -411,6 +470,46 @@ def run_one(module):
     return result_to_exit_code(importlib.import_module(module).main())
 
 
+# ---------- ⭐⭐ 语法闸（第 126 轮）----------
+#: 过一遍 `code/*.py` + `tools/qt_*.py`。第 126 轮 agent-3 撞的：
+#: `code/qt_settings.py:4323` `SettingsPage.resizeEvent` 那个 docstring 少一个收尾 `"""`
+#: → `SyntaxError: invalid character '→'`（agent-1 在途两写之间被撞上下）→
+#: **整棵树的活尺子全挂**：`qt_squeeze` / `qt_bgcheck` / `qt_place` / `qt_app` 四个尺子
+#: 加真窗口，全要 import `code/` 里的模块，**一个语法错误就是全部瞎**。
+#: ⚠ 挂在 `main()` 开头、`--quick` 挑组之前 —— **别做成单独一组**（单独一组可以被 `--one` 跳过），
+#: 也**别塞进 `--one` 那条路**（`run_group()` 是每组另开一个进程跑 `--one`，60 组各过一遍白搭）
+def syntax_gate(paths=None):
+    """`ast.parse` 过一遍项目代码。返回 `[(文件, 行, 列, 那一行原文)]`，空的就是全过。"""
+    import ast
+
+    #: ⚠ ⭐ `tests/test_*.py` 也要扫：`quick_tests()` 里的 `test_uses()`（`:277`）
+    #: 会 `ast.parse` 每一个测试文件、**它自己没包 try** → 一个测试文件语法错就是
+    #: `--quick` 整个跑不起来（第 126 轮实测：我自己的 `test_qt_squeeze.py` 就是这么炸的）
+    files = list(paths) if paths is not None else sorted(
+        (ROOT / "code").glob("*.py")) + sorted((ROOT / "tools").glob("qt_*.py")) + \
+        sorted(HERE.glob("test_*.py"))
+    bad = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        try:
+            ast.parse(text)
+        except SyntaxError as exc:
+            lineno = exc.lineno or 0
+            lines = text.splitlines()
+            raw = lines[lineno - 1].strip() if 0 < lineno <= len(lines) else ""
+            #: ⚠ `relative_to` 在临时目录那种不在 ROOT 底下的路径上抛 `ValueError`
+            #: （第 126 轮 `gate_checks` 喂 tempfile 那一档撞的）→ 退成文件名
+            try:
+                shown = str(path.relative_to(ROOT))
+            except ValueError:
+                shown = path.name
+            bad.append((shown, lineno, exc.offset or 0, raw[:60]))
+    return bad
+
+
 def run_group(module):
     """另开一个进程跑一组 → (退出码, 输出, 用了几秒)。"""
     began = time.perf_counter()
@@ -458,6 +557,15 @@ def main(argv=None):
     one = option(argv, ("--one",))
     if one:
         return run_one(one)
+    #: ⭐ 语法闸：挂在挑组之前 —— 一个 docstring 少个收尾就能让所有组一起红，
+    #: 那种时候「哪组红」没有意义，得先说「哪个文件炸了」
+    bad = syntax_gate()
+    if bad:
+        print(f"⛔ 语法闸：{len(bad)} 个文件 `ast.parse` 过不了 —— 四个尺子加真窗口全要 import "
+              f"`code/`，**一个语法错误就是全部瞎**", flush=True)
+        for name, lineno, col, raw in bad:
+            print(f"  {name}:{lineno}:{col}  {raw}", flush=True)
+        return 1
     jobs = max(1, int(option(argv, ("-j", "--jobs"), max(1, (os.cpu_count() or 2) // 2))))
     tests = all_tests()
     if "--quick" in argv:

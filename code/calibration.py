@@ -362,7 +362,7 @@ def drop_misreads(conn, name=None, *, account_id=None):
     """前后两次大厅总分一样且中间没打排位 删掉夹在中间的误读"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     matches = [m for m in conn.execute("SELECT ended_at, mode, player_name, account_id FROM matches "
-                                       "WHERE ended_at IS NOT NULL ORDER BY ended_at") if m["mode"] in (None, modes.RANKED)]
+                                       "WHERE ended_at IS NOT NULL ORDER BY ended_at") if modes.is_ranked(m["mode"]) or m["mode"] is None]
     unique_owners, sole_account = _owner_index((*lobby, *matches), conn)
     owners = _owner_keys(lobby, name=name, account_id=account_id,
                          unique_owners=unique_owners, sole_account=sole_account)
@@ -428,7 +428,7 @@ def fix_misread_ranks(conn, name=None, *, account_id=None):
     """沿时间线核对并修正经验值页读错的段数"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
-             if m["mode"] in (None, modes.RANKED)]
+             if modes.is_ranked(m["mode"]) or m["mode"] is None]
     inferred, checked = _inferred(conn), checked_ranks(conn)
     unique_owners, sole_account = _owner_index((*lobby, *games), conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id,
@@ -634,7 +634,7 @@ def _all_segments(conn, name=None, *, account_id=None):
     """返回指定账号或全部账号的前后参照点区间列表"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
-             if m["mode"] in (None, modes.RANKED)]
+             if modes.is_ranked(m["mode"]) or m["mode"] is None]
     inferred = _inferred(conn)
     unique_owners, sole_account = _owner_index((*lobby, *games), conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id,
@@ -666,9 +666,9 @@ def _edited(row):
 
 def _ranked(row):
     """模式为排位，或模式未知且读到了 RP。有明确模式的非排位局不参与校准。"""
-    if row["mode"] not in (None, modes.RANKED):
+    if not (modes.is_ranked(row["mode"]) or row["mode"] is None):
         return False
-    return row["mode"] == modes.RANKED or row["rp_delta"] is not None
+    return modes.is_ranked(row["mode"]) or row["rp_delta"] is not None
 
 
 def _rp(row):

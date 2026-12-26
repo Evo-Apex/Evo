@@ -24,7 +24,6 @@ from pathlib import Path
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
-import app_window
 import douyu_login
 import esports_data
 import login_window
@@ -242,7 +241,14 @@ def window_checks(out):
         login_window.signed_in(cookies, cfg["signals"]) is False
         and login_window.signed_in([*cookies, ("dy_auth", "T", None)], cfg["signals"]) is True
         and login_window.cookie_text(cookies) == "dy_did=second; x=1")
-    out["Evo 窗口给页面多了一个\"开登录窗口\"的接口"] = callable(getattr(app_window.WindowApi, "platform_login", None))
+    # 「开登录窗口」的接口原来挂在 pywebview 的 WindowApi 上（app_window.platform_login）；壳换成 Qt 以后
+    # login_window.open_login 那一个跟着删了（第 45 轮，login_window 从 208 行剩 79 行纯逻辑）。
+    # Qt 那边接回来的是 qt_login.open_login（410 行那个，14 个纯函数 + LoginDialog），
+    # test_qt_login.shell_checks 还钉着「login_window 里没有 def open_login」—— 两边要一起看。
+    import qt_login
+    out["开登录窗口的入口在 qt_login 那边（login_window 只剩纯逻辑）"] = (
+        callable(qt_login.open_login) and callable(qt_login.close_login)
+        and callable(login_window.config) and not hasattr(login_window, "open_login"))
 
 
 def route_checks(out, folder, client):

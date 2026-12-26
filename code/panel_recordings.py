@@ -94,7 +94,7 @@ import recording_accounts
 import recording_move
 import recording_waveform
 import storage
-from panel_common import LEGEND_ICONS, account_view, db_path, match_visible, screen_size, selected_account_id
+from panel_common import LEGEND_ICONS, account_view, db_name, db_path, match_visible, screen_size, selected_account_id
 from paths import DATA_DIR, EXE_DIR, local_absolute
 
 # 写进数据文件夹的 logs/evo.log（evo_app 设好的）。不用 Flask 的 current_app.logger：它只输出到控制台，安装版没有控制台，
@@ -506,19 +506,26 @@ def entries():
     return items
 
 
-def _db():
+def _db(conn=None):
+    """⚠ `conn` 给壳里用（第 82 轮 `qt_recordings_watch.load_watch`）：`g` 要 Flask 的应用上下文，
+    壳里没有。同 `qt_model._display_names` / `panel_account.me_view` / `panel_esports.member` 那一支。"""
+    if conn is not None:
+        return conn
     if "db" not in g:
         g.db = storage.connect(account_store.active_db(current_app.config["DB"]))  # panel_app 在请求结束时关掉
     return g.db
 
 
-def attach_matches(items):
-    """给每个录像找战绩里的那一局（结束时刻落在录像里，往后留 MATCH_SLACK），找到的放进 item["match"]。"""
+def attach_matches(items, conn=None):
+    """给每个录像找战绩里的那一局（结束时刻落在录像里，往后留 MATCH_SLACK），找到的放进 item["match"]。
+
+    `conn` 给壳里用（同 `_db`）。
+    """
     if not items:
         return items
     lo = min(r["started"] for r in items)
     hi = max(r["end"] for r in items) + MATCH_SLACK
-    rows = _db().execute(
+    rows = _db(conn).execute(
         "SELECT match_id, placement, kills, damage, mode, map, legend, edited, ended_at, account_id, player_name FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
@@ -542,21 +549,28 @@ def attach_matches(items):
     return items
 
 
-def _is_isolated_db():
-    return recording_accounts.is_isolated_db(db_path())
+def _is_isolated_db(conn=None):
+    """⚠ `conn` 给壳里用（第 112 轮，同 `_match_recordings`）：`db_path()` 要应用上下文。"""
+    return recording_accounts.is_isolated_db(db_path(conn))
 
 
-def _match_recordings():
-    """战绩页的播放和收藏选同一份录像：优先整局，只有高光时选第一段。只找现在看的游戏账号的录像。"""
+def _match_recordings(conn=None, view=None):
+    """战绩页的播放和收藏选同一份录像：优先整局，只有高光时选第一段。只找现在看的游戏账号的录像。
+
+    ⚠ 第 112 轮：`conn` 和 `view` 给壳里用（第 110 类那一族）。原来第一句是 `account_view()`、
+    底下三处是 `_db()` / `attach_matches(entries())`，**全都要 Flask 的应用上下文** ——
+    壳里从 `qt_detail.toggle_favorite()` 进来当场 RuntimeError（`"account_view" in g` 那一句自己就抛），
+    外面 bare except 吞掉 → 战绩页那颗收藏星星按下去什么都没发生。"""
     if not visible():
         return {}
-    view = account_view()
+    if view is None:
+        view = account_view(conn)
     resolver = recording_accounts.cached_resolver(
-        _db(), view["accounts"], db_name=db_path().name, isolated=_is_isolated_db()
+        _db(conn), view["accounts"], db_name=db_name(conn), isolated=_is_isolated_db(conn)
     )
     target_id = view.get("account_id")
     links = {}
-    for r in attach_matches(entries()):
+    for r in attach_matches(entries(), conn):
         if not r["match"]:
             continue
         acct_id, foreign = resolver.resolve_item(r)
@@ -568,9 +582,12 @@ def _match_recordings():
     return {mid: item for mid, (_, item) in links.items()}
 
 
-def match_links(rows):
-    """战绩页：{战绩编号: 录像的 id}（有录像的局）。"""
-    videos = _match_recordings()
+def match_links(rows, conn=None):
+    """战绩页：{战绩编号: 录像的 id}（有录像的局）。
+
+    ⚠ `conn` 给壳里用（第 112 轮，同 `_match_recordings`）：`qt_matches` 那一支原来走
+    `match_links(self._rows)` → `account_view()` → Flask，壳里拿不到账号视图。"""
+    videos = _match_recordings(conn)
     return {row["match_id"]: videos[row["match_id"]]["id"] for row in rows if row["match_id"] in videos}
 
 
@@ -816,8 +833,12 @@ def _video_visible_fast(path):
     return target_id is None or acct_id == target_id
 
 
-def _recording_visible(path):
-    """按当前账号视图复核整组录像是否可见 未归属非外部录像允许在 unowned 视图下观看和删除"""
+def _recording_visible(path, conn=None):
+    """按当前账号视图复核整组录像是否可见 未归属非外部录像允许在 unowned 视图下观看和删除。
+
+    ⚠ `conn` 给壳里用（第 112 轮，第 110 类那一族）：底下 `attach_matches` / `account_view` /
+    `_db` / `db_path` / `_is_isolated_db` 五处原来都要 Flask 的应用上下文 ——
+    `qt_detail.toggle_favorite()` 那颗收藏星星从这儿进去炸过一次（外面 bare except 吞掉）。"""
     if path is None:
         return False
     target = Path(path)
@@ -832,12 +853,12 @@ def _recording_visible(path):
         items = [load(f) for f in files]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    cards = groups(attach_matches(items))
+    cards = groups(attach_matches(items, conn))
     if not cards:
         return False
-    view = account_view()
+    view = account_view(conn)
     resolver = recording_accounts.cached_resolver(
-        _db(), view["accounts"], db_name=db_path().name, isolated=_is_isolated_db()
+        _db(conn), view["accounts"], db_name=db_name(conn), isolated=_is_isolated_db(conn)
     )
     acct_id, foreign = resolver.resolve_card(cards[0])
     if foreign:
@@ -1117,12 +1138,12 @@ def list_back():
     return _list_url(request.form.get("next")) or url_for("recordings.page", favorites=_favorites_filter())
 
 
-def _set_group_favorite(group, enabled, *, match_id=None, remove_owner=None):
+def _set_group_favorite(group, enabled, *, match_id=None, remove_owner=None, conn=None):
     full = _inside(group)
-    if full is None or not full.parent.parent.is_dir() or not _recording_visible(full):
+    if full is None or not full.parent.parent.is_dir() or not _recording_visible(full, conn):
         return False
     with recorder.library_lock(full):
-        if not _recording_visible(full):  # 锁内再核 间隙里被认领走的组不打星
+        if not _recording_visible(full, conn):  # 锁内再核 间隙里被认领走的组不打星
             return False
         if recorder.group_path(full, highlights.read_meta(full)) != full or not group_files(full):
             return False
@@ -1135,17 +1156,20 @@ def _set_group_favorite(group, enabled, *, match_id=None, remove_owner=None):
         return True
 
 
-def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
-    """只询问这局自动收藏的录像。移除前在锁内再次核对来源。"""
+def favorite_for_match(match_id, enabled, choice=None, expected_id=None, conn=None):
+    """只询问这局自动收藏的录像。移除前在锁内再次核对来源。
+
+    ⚠ `conn` 给壳里用（第 112 轮，同 `_match_recordings`）：`qt_detail.toggle_favorite()` 手上
+    就有连接，一路递进来；不给的话里面那句 `account_view()` 要 Flask。"""
     try:
-        video = _match_recordings().get(match_id)
+        video = _match_recordings(conn).get(match_id)
         if expected_id and (video is None or video["id"] != expected_id):
             return {"warning": "战绩收藏已更新。对应录像已变化，未修改录像收藏。"}
         if video is None:
             return {}
         group = video["group"]
         if enabled:
-            updated = _set_group_favorite(group, True, match_id=match_id)
+            updated = _set_group_favorite(group, True, match_id=match_id, conn=conn)
         else:
             full = _inside(group)
             if not full or not recorder.is_favorite(full):
@@ -1154,8 +1178,8 @@ def favorite_for_match(match_id, enabled, choice=None, expected_id=None):
                 return {"kept": video["id"]}
             if not choice:
                 return {"confirm": video["id"]}
-            updated = (_set_group_favorite(group, True) if choice == "keep" else
-                       _set_group_favorite(group, False, remove_owner=match_id))
+            updated = (_set_group_favorite(group, True, conn=conn) if choice == "keep" else
+                       _set_group_favorite(group, False, remove_owner=match_id, conn=conn))
         if not updated:
             return {"warning": "战绩收藏已更新。录像或收藏状态已变化，请到录像页确认。"}
     except OSError as e:

@@ -21,9 +21,15 @@ routes = Routes()  # panel_app 里 routes.register(app)
 
 # ---------- 六维图（radar.py，2026-10-28 用户决定；总览页、数据页"我的"）----------
 
-def radar_card(rows, in_range, lobby):
-    """六维图卡片：和同分段的玩家比，分段按最近一次读到的段位。"全部账号"时不画（几个账号的段位混在一起）。"""
-    if account_view()["all"]:
+def radar_card(rows, in_range, lobby, all_accounts=None):
+    """六维图卡片：和同分段的玩家比，分段按最近一次读到的段位。"全部账号"时不画（几个账号的段位混在一起）。
+
+    全部账号那一眼在面板里走 flask 的 `account_view()`；PySide6 壳里没有应用上下文（2026-12-18 阶段 4），
+    就认不到那一层，由调用方把结果传进来（`all_accounts`）。
+    """
+    if all_accounts is None:
+        all_accounts = account_view()["all"]
+    if all_accounts:
         return {"state": "accounts"}
     rank = latest_rank(rows, lobby)
     return radar.card(in_range, rank[0] if rank else None)

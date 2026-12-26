@@ -325,7 +325,15 @@ def classify_commit(subject, body="", files=None):
 
 def _validate_git_ref(ref, label):
     val = str(ref).strip()
-    if not val or val.startswith("-") or any(ch.isspace() for ch in val):
+    #: ⚠ 以 `-` 开头单独报一句（第 124 轮）：那种情况几乎总是**漏了一个值** ——
+    #: `--since --output=x.txt` 里 argparse 把 `--output=x.txt` 当成 `--since` 的值，
+    #: 原来只报「非法的 git 引用」，看着像调用方写错了参数名（`tests/test_changelog.py`
+    #: 那两条注入测试就长这样，红的时候分不清是防注入生效了还是参数拼错了）
+    if val.startswith("-"):
+        raise ChangelogError(f"{label} 的值以「-」开头（{val!r}）—— 像是漏了一个值、"
+                             f"把下一个参数当成引用了。要写 {label} v0.7.0 就分开两个参数，"
+                             f"或者用 {label}=v0.7.0")
+    if not val or any(ch.isspace() for ch in val):
         raise ChangelogError(f"非法的 git 引用（{label}）：{ref!r}")
     return val
 

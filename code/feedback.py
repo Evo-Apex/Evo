@@ -158,25 +158,106 @@ def _clean_post(p):
             "reply": text(p.get("reply")), "reply_by": text(p.get("reply_by"), 40), "replied_at": text(p.get("replied_at"), 40)}
 
 
+def _disk_path():
+    """磁盘那份缓存放哪儿（`data/feedback_cache.json`，跟 data/evo.db 一个文件夹）。
+
+    用 `paths.DATA_DIR` 不是 `paths.data_absolute()` —— 后者是
+    `data_absolute(path)`，要传一个从数据库读出来的相对路径，不是取目录。
+    """
+    import paths
+
+    return paths.DATA_DIR / "feedback_cache.json"
+
+
+def _disk_read(max_age=None):
+    """读磁盘那份。返回 [每条] 或 None。`max_age` 给了就还要在 DISK_SECONDS 内。
+
+    第 61 轮加的：切到反馈页要问一次 `evotracker.cn/feedback/list`，探针 4480 实测
+    **1289 ms**（TIMEOUT = 15 秒，网络差的时候更久）。内存那份只留 30 秒
+    （CACHE_SECONDS），所以每次冷启动、每次隔了半分钟再点进来都要重新等一趟。
+    落一份到磁盘，冷启动先拿它填，网络回来再换新的 —— 第二次以后秒开。
+    """
+    path = _disk_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001  没有、读不动、格式坏：都当没缓存
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if max_age is not None:
+        at = raw.get("at") or 0.0
+        if time.time() - at > max_age:
+            return None
+    items = raw.get("posts")
+    if not isinstance(items, list):
+        return None
+    cleaned = [p for p in map(_clean_post, items) if p is not None]
+    return cleaned or None
+
+
+def _disk_write(posts):
+    """写磁盘那份。写不动就算了（磁盘满、只读盘），不影响内存那份。"""
+    try:
+        path = _disk_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"at": time.time(), "posts": posts}, ensure_ascii=False),
+                        encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        log.info("反馈版：磁盘缓存没写成（%s）", e)
+
+
 def posts(force=False):
-    """反馈列表（[每条]，从新到旧）；CACHE_SECONDS 秒内不重下（force 照样重下）。没成功抛 FeedbackError。"""
+    """反馈列表（[每条]，从新到旧）；CACHE_SECONDS 秒内不重下（force 照样重下）。没成功抛 FeedbackError。
+
+    三层（第 61 轮）：内存 30 秒 → 网络 → 磁盘（不限龄，连不上也用它）。
+    """
     if not force and _cache["posts"] is not None and time.monotonic() - _cache["at"] < CACHE_SECONDS:
         return _cache["posts"]
-    reply = _call("GET", PATH)
-    items = reply.get("posts")
-    if not isinstance(items, list):
-        raise FeedbackError("服务器的回答格式不对")
+    try:
+        reply = _call("GET", PATH)
+        items = reply.get("posts")
+        if not isinstance(items, list):
+            raise FeedbackError("服务器的回答格式不对")
+    except FeedbackError:
+        stale = _disk_read()  # 连不上：磁盘那份比「一条都没有」好
+        if stale is None:
+            raise
+        log.info("反馈版：列表没取到，先用磁盘上那 %d 条", len(stale))
+        _cache.update(at=time.monotonic(), posts=stale)
+        return stale
     cleaned = [p for p in map(_clean_post, items) if p is not None]
     _cache.update(at=time.monotonic(), posts=cleaned)
+    _disk_write(cleaned)
     return cleaned
 
 
 def forget_cache():
+    """发帖 / 顶 / 举报 / 删之后作废：内存和磁盘一起清，不然下次进来还是旧的。"""
     _cache.update(at=0.0, posts=None)
+    try:
+        _disk_path().unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
-def view(force=False):
-    """页面要的：{"ok": True, "posts", "voted", "mine", "reported"}；没成功 {"ok": False, "error", "offline"}。"""
+def view(force=False, warm=False):
+    """页面要的：{"ok": True, "posts", "voted", "mine", "reported"}；没成功 {"ok": False, "error", "offline"}。
+
+    `warm=True`（第 61 轮）：页面刚建好那一帧只拿磁盘那份，**怎么都不下网络**，
+    网络留给 `QTimer.singleShot(0)` 那一帧去问。探针 4480 量到网络那趟 1289 ms，
+    压在 `showEvent` 里就是压在切页那一下。
+
+    返回三种：`{"stale": True}` 磁盘那份摆上了 / `{"miss": True}` 磁盘也没有，
+    调用方自己决定（写「正在拿反馈」还是保留已有的错误态）/ 照常联网的那一种。
+    **`warm` 不许掉到下面去联网** —— 掉下去那 1.3 秒就白挪了，而且会盖掉
+    `FeedbackPage(data=…)` 构造时填好的错误态（第 61 轮踩的）。
+    """
+    if warm:
+        stale = _disk_read()
+        if stale is not None:
+            _cache.update(at=time.monotonic(), posts=stale)
+            return {"ok": True, "posts": stale, "stale": True, **local_state()}
+        return {"ok": False, "miss": True}
     try:
         items = posts(force)
     except FeedbackError as e:

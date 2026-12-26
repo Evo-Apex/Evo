@@ -33,10 +33,21 @@ def rank_score(row):
     return ranks.score(row["rank_tier"], row["rank_division"], row["rank_progress"])
 
 
+def readable_rank(row):
+    """段位卡这一档：段位和段内进度读到了就算数（第 83 轮加的）。
+
+    和 `rank_score()` 分开是因为两件事不一样：走势图要的是**连续的分数**，段号认不出
+    （真库那种 `DP27`）就画不了；段位卡只要「最近一次读到什么段位」，段号认不出时
+    徽章画字母、名字不写段就行（`rank_card` 里过 `ranks.division_of`）。
+    以前这里用 `rank_score(r) is not None` 当条件，于是「最近一次是钻石 DP64」的 22 局
+    整条被跳过，卡片退回更早以前那一局。"""
+    return bool(row["rank_tier"]) and row["rank_progress"] is not None
+
+
 def latest_rank(rows, lobby):
     """最近一次读到的段位：经验值页（每局结束后）和大厅读数里更新的那个。时间一样时以大厅为准
     （2026-10-18 用户决定：总分以大厅为准）。返回 (段位, 段, 段内进度, 时间, 来源)，都没有返回 None。"""
-    row = next((r for r in reversed(rows) if rank_score(r) is not None), None)
+    row = next((r for r in reversed(rows) if readable_rank(r)), None)
     last = lobby[-1] if lobby else None
     if last is not None and (row is None or (last["read_at"] or "") >= (row["ended_at"] or "")):
         return last["rank_tier"], last["rank_division"], last["rank_progress"], last["read_at"], "大厅"
@@ -53,14 +64,16 @@ def rank_card(rows, lobby=()):
         return None
     tier, division, progress, when, source = found
     letter, css = TIER_BADGE.get(tier, ("?", "unknown"))
-    whole = not ranks.has_divisions(tier)  # 大师、猎杀者：只写段位名
+    # `ranks.division_of` 而不是 `has_divisions`：段号还得在 `DIVISIONS` 里。历史数据里
+    # 存过 `DP27` 这种（真库 62 局全是），`DIVISIONS.index("DP27")` 会 `ValueError`
+    whole = ranks.division_of(tier, division) is None  # 大师、猎杀者、段号认不出的：只写段位名
     return {
-        "badge": letter if whole else f"{letter}{len(ranks.DIVISIONS) - ranks.DIVISIONS.index(division)}",
+        "badge": letter if whole else f"{letter}{len(ranks.DIVISIONS) - ranks.DIVISIONS.index(ranks.division_of(tier, division))}",
         "icon": f"ranks/{css}.webp" if css in RANK_PLATES else None,
         "plate": RANK_PLATES.get(css),  # 段数写在徽章底部的铭牌上，和游戏里一样
-        "division": None if whole else division,
+        "division": ranks.division_of(tier, division),
         "tier_class": css,
-        "name": ranks.rank_name(tier, division),
+        "name": ranks.rank_name(tier, ranks.division_of(tier, division)),
         "progress": progress,
         "as_of": time_text(when) + (f" · {source}" if source else ""),
     }

@@ -287,8 +287,12 @@ def main():
             failed.append(name)
 
     print(f"\n共 {len(checks)} 项，通过 {len(checks) - len(failed)} 项，失败 {len(failed)} 项。")
-    return 1 if failed else 0
+    #: ⚠ 第 130 轮：铁律 19 那一档 —— 这一组原来尾巴写 `return 1 if failed else 0`（回**退出码**），
+    #: `tools/qt_bgcheck.py` 的元测试扫全仓 `tests/test_*.py` 就要 0 个 ⇒ 红「没有一组回退出码」。
+    #: 上游 #293 那批加的这一组没跟上（CI 不跑 run_all，所以那边一直没露）
+    return not failed
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    #: ⚠ 铁律 19 第二支：`SystemExit(0 if main() else 1)`，别写 `SystemExit(main())`
+    raise SystemExit(0 if main() else 1)

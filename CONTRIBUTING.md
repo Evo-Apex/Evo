@@ -53,7 +53,7 @@
 
 ```text
 Evo/
-├── code/          # 客户端主程序（托盘、截屏、OCR 模型、Flask 面板、pywebview 窗口、云同步等）
+├── code/          # 客户端主程序（托盘、截屏、OCR 模型、Flask 面板、PySide6 的 Qt 窗口、云同步等）
 ├── config/        # 识别规则、多语言关键字与参照模板（config/templates/）
 ├── panel/         # 本地 Web 面板模板（panel/templates/）与静态资源（panel/static/）
 ├── server/        # Cloudflare Workers 服务端（account / community / pool / squad / stats / team；relay/ 是香港备用线路的 Caddy 转发配置）
