@@ -163,6 +163,7 @@
   const [a, b] = videos;
   const empties = [byId("empty-a"), byId("empty-b")];
   const metas = [byId("meta-a"), byId("meta-b")];
+  const packBadges = [byId("pack-badge-a"), byId("pack-badge-b")];
   const scrubRows = [byId("scrub-row-a"), byId("scrub-row-b")];
   const scrubs = [byId("scrub-a"), byId("scrub-b")];
   const times = [byId("time-a"), byId("time-b")];
@@ -258,6 +259,14 @@
         metas[i].textContent = text;
         metas[i].title = text;
       }
+      if (packBadges[i]) {
+        if (src && src.isPack) {
+          packBadges[i].textContent = src.hasMeta ? "已载入队友复盘包 · 支持一键精准对齐" : "已载入队友复盘包";
+          packBadges[i].hidden = false;
+        } else {
+          packBadges[i].hidden = true;
+        }
+      }
     }
     const extA = sources[0]?.kind === "external";
     match.disabled = !sources[0] || extA || !!analysis;
@@ -330,7 +339,26 @@
     match.disabled = !sources[0] || extA;
     align.disabled = !(sources[0] && sources[1]);
     align.textContent = alignLabel();
+    result.classList.remove("duo-result-upgrade");
     result.textContent = message;
+  }
+
+  function renderUpgradeNotice(msg, updateUrl) {
+    status.textContent = msg;
+    result.textContent = "";
+    result.classList.add("duo-result-upgrade");
+    const span = document.createElement("span");
+    span.className = "duo-upgrade-text";
+    span.textContent = msg + " ";
+    result.append(span);
+    if (typeof updateUrl === "string" && updateUrl.startsWith("/") && !updateUrl.startsWith("//")) {
+      const link = document.createElement("a");
+      link.className = "duo-upgrade-link";
+      link.href = updateUrl;
+      link.setAttribute("href", updateUrl);
+      link.textContent = "前往「设置 → 更新」升级 Evo";
+      result.append(link);
+    }
   }
 
   function showMatches(data) {
@@ -651,12 +679,18 @@
       });
       const data = await response.json();
       if (!response.ok || !data.ok) {
-        const msg = data.error || "无法载入所选 MP4 文件。";
-        status.textContent = msg;
-        result.textContent = msg;
+        const msg = data.error || "无法载入所选 MP4 或复盘包文件。";
+        if (data.upgrade === true) {
+          renderUpgradeNotice(msg, data.update_url);
+        } else {
+          status.textContent = msg;
+          result.classList.remove("duo-result-upgrade");
+          result.textContent = msg;
+        }
         return;
       }
       if (data.cancelled) {
+        result.classList.remove("duo-result-upgrade");
         result.textContent = hint;
         if (!sources[side]) status.textContent = "已取消选择文件。";
         return;
@@ -667,7 +701,9 @@
         extId: data.ext_id,
         url: data.url,
         title: data.name,
-        subtitle: data.has_meta ? "本地 MP4 · 含开录时间" : "本地 MP4 · 局部智能对齐",
+        subtitle: data.is_pack
+          ? (data.has_meta ? "队友复盘包 · 含开录时间" : "队友复盘包 · 局部智能对齐")
+          : (data.has_meta ? "本地 MP4 · 含开录时间" : "本地 MP4 · 局部智能对齐"),
         clock: clock(Number(data.duration) || 0),
         duration: Number(data.duration) || 0,
         hasMeta: !!data.has_meta,
@@ -677,6 +713,7 @@
     } catch {
       const msg = "打开文件选择器失败，请重试。";
       status.textContent = msg;
+      result.classList.remove("duo-result-upgrade");
       result.textContent = msg;
     } finally {
       btn.disabled = false;

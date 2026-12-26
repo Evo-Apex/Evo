@@ -204,6 +204,7 @@
 
 .duo-stage-id {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -234,6 +235,25 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.duo-pack-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: fit-content;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.duo-pack-badge[hidden] {
+  display: none;
 }
 
 .duo-stage-actions {
@@ -498,6 +518,31 @@
   color: var(--muted);
 }
 
+.duo-result.duo-result-upgrade {
+  color: var(--text);
+  background: var(--warn-pill-bg, color-mix(in srgb, var(--warn-text) 10%, var(--card)));
+  border: 1px solid var(--warn-pill-border, color-mix(in srgb, var(--warn-text) 30%, transparent));
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.duo-upgrade-link {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.duo-upgrade-link:hover {
+  text-decoration: underline;
+}
+
+.duo-upgrade-link:focus-visible {
+  outline: 2px solid var(--p3-bg);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .duo-matches {
   display: flex;
   flex-wrap: wrap;
@@ -721,6 +766,7 @@
 .rec-duo:fullscreen .duo-head-extra,
 .rec-duo:fullscreen .duo-notice,
 .rec-duo:fullscreen .duo-stage-actions,
+.rec-duo:fullscreen .duo-pack-badge,
 .rec-duo:fullscreen .duo-stage-scrub,
 .rec-duo:fullscreen .duo-dock-sub,
 .rec-duo:fullscreen .duo-result,

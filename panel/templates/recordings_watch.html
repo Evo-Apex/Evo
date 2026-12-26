@@ -21,7 +21,7 @@
       <h2 id="h-watch"><span class="legend-label">{{ legend_icon(item.legend_icon) }}{{ item.title }}</span>{% if item.clip %}<span class="rec-watch-clip"> · {{ item.clip.name }}</span>{% endif %}{% if item.unfinished %} <span class="rec-tag inline">未完成</span>{% endif %}{% if item.black %} <span class="rec-tag inline">黑屏</span>{% endif %}</h2>
       <p class="note">{{ item.subtitle }}{% if item.clip %} · 整局的 <span class="num">{{ item.clip.range }}</span>{% endif %} · <span class="num">{{ item.clock }}</span> · <span class="num">{{ item.size_text }}</span></p>
     </div>
-    {% if item.match or edit %}
+    {% if item.match or edit or duo_eligible %}
     <div class="rec-watch-side">
       {% if item.match %}
       <a class="rec-match" href="{{ url_for('matches', open=item.match.id) }}">
@@ -30,6 +30,10 @@
         <span>伤害 <span class="num">{{ '{:,}'.format(item.match.damage) if item.match.damage is not none else '—' }}</span></span>
         <span class="rec-match-go">在战绩里看</span>
       </a>
+      {% endif %}
+      {% if duo_eligible %}
+      <a class="btn rec-watch-soft-btn" id="rec-duo-jump" href="{{ url_for('recordings.duo', a=item.id, from='watch', **list_args) }}">双视角复盘</a>
+      <button type="button" class="btn rec-watch-soft-btn" id="rec-share-friend-btn">发给朋友</button>
       {% endif %}
       {% if edit %}
       <button type="button" class="btn rec-edit-toggle" id="rec-edit-toggle" aria-expanded="false" aria-controls="rec-edit" hidden>
@@ -171,6 +175,93 @@
     </form>
     {% endif %}
   </div>
+
+  {% if duo_eligible %}
+  <dialog id="rec-share-friend-dialog" class="dialog rec-share-dialog" closedby="any" aria-labelledby="rec-share-title"
+          data-v="{{ item.id }}"
+          data-token="{{ token }}"
+          data-duration="{{ item.duration }}"
+          data-size="{{ item.size }}"
+          data-default-name="{{ share_pack_default_name }}"
+          data-save-path-url="{{ url_for('recordings.share_pack_save_path') }}"
+          data-start-url="{{ url_for('recordings.share_pack_start') }}"
+          data-status-url="{{ url_for('recordings.share_pack_status') }}"
+          data-cancel-url="{{ url_for('recordings.share_pack_cancel') }}"
+          data-reveal-url="{{ url_for('recordings.share_pack_reveal') }}">
+    <div class="rec-share-body">
+      <div class="rec-share-head">
+        <h2 id="rec-share-title" tabindex="-1" autofocus>发给朋友复盘</h2>
+        <button type="button" class="btn-text rec-share-close" id="rec-share-close" aria-label="关闭弹窗">关闭</button>
+      </div>
+
+      <div class="rec-share-field">
+        <span class="rec-share-label">打包范围</span>
+        <div class="rec-share-seg" role="group" aria-label="打包范围">
+          <button type="button" class="on" data-share-mode="clip" aria-pressed="true">自由选段（推荐，真无损秒切）</button>
+          <button type="button" data-share-mode="full" aria-pressed="false">整局录像</button>
+        </div>
+      </div>
+
+      <div class="rec-share-clip-panel" id="rec-share-clip-panel">
+        <div class="rec-share-slider-row">
+          <label for="rec-share-start-range">起点（秒）</label>
+          <input type="range" id="rec-share-start-range" min="0" max="{{ item.duration }}" step="1" value="0">
+          <input type="number" class="num" id="rec-share-start-num" min="0" max="{{ item.duration }}" step="1" value="0" aria-label="片段起点秒数">
+        </div>
+        <div class="rec-share-slider-row">
+          <label for="rec-share-length-range">时长（秒）</label>
+          <input type="range" id="rec-share-length-range" min="30" max="300" step="1" value="90">
+          <input type="number" class="num" id="rec-share-length-num" min="30" max="300" step="1" value="90" aria-label="片段时长秒数">
+        </div>
+        <p class="note rec-share-window" id="rec-share-window-text"></p>
+
+        {% if share_pack_events %}
+        <div class="rec-share-field">
+          <span class="rec-share-label">事件快捷定位</span>
+          <div class="rec-share-pills" id="rec-share-events">
+            {% for e in share_pack_events %}
+            <button type="button" class="rec-share-pill {{ e.css }}" data-share-ev-t="{{ e.t }}">{{ e.clock }} {{ e.label }}</button>
+            {% endfor %}
+          </div>
+          <p class="note rec-share-hint">事件仅作快捷参考，不准可随时拖动调整</p>
+        </div>
+        {% endif %}
+
+        <div class="rec-share-field">
+          <span class="rec-share-label">前后缓冲</span>
+          <div class="rec-share-pills" role="group" aria-label="前后缓冲">
+            <button type="button" class="rec-share-pill" data-share-pad="0" aria-pressed="false">0 秒</button>
+            <button type="button" class="rec-share-pill on" data-share-pad="15" aria-pressed="true">15 秒（推荐）</button>
+            <button type="button" class="rec-share-pill" data-share-pad="30" aria-pressed="false">30 秒</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="rec-share-field">
+        <span class="rec-share-label">画质与体积</span>
+        <div class="rec-share-seg" role="group" aria-label="画质与体积">
+          <button type="button" class="on" data-share-quality="lossless" aria-pressed="true">原画无损（推荐，秒级）</button>
+          <button type="button" data-share-quality="compact" aria-pressed="false">省流量 720p30（体积更小）</button>
+        </div>
+        <p class="note rec-share-estimate" id="rec-share-estimate"></p>
+      </div>
+
+      <p class="rec-share-privacy">打包文件已自动移除你的游戏名、本机路径、数据库名与平台账号摘要；但录像画面与声音仍可能包含游戏内聊天、浮窗或语音，请仅发给信任的队友。</p>
+
+      <div class="rec-share-progress-wrap" id="rec-share-progress-wrap" hidden>
+        <progress id="rec-share-progress" max="100" value="0"></progress>
+        <p class="note rec-share-status" id="rec-share-status" role="status" aria-live="polite"></p>
+        <p class="rec-share-error" id="rec-share-error" role="alert" hidden></p>
+      </div>
+
+      <div class="dialog-actions rec-share-actions">
+        <button type="button" class="btn rec-share-soft-btn" id="rec-share-reveal" hidden>在文件夹中显示</button>
+        <button type="button" class="btn rec-share-soft-btn" id="rec-share-cancel">取消</button>
+        <button type="button" class="btn btn-primary rec-share-soft-btn" id="rec-share-submit">选择保存位置并打包</button>
+      </div>
+    </div>
+  </dialog>
+  {% endif %}
 </section>
 {% endblock %}
 
@@ -180,6 +271,9 @@
   try { sessionStorage.setItem("evo-rec-watched", {{ item.group | tojson }}); } catch (e) {}
 </script>
 <script src="{{ url_for('static', filename='recording_waveform.js', v=asset_tag) }}"></script>
+{% if duo_eligible %}
+<script src="{{ url_for('static', filename='recording_share_pack.js', v=asset_tag) }}"></script>
+{% endif %}
 <script>
   (function () {
     var video = document.getElementById("rec-video");

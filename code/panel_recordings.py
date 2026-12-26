@@ -89,6 +89,7 @@ import modes
 import obs_control
 import obs_engine
 import panel_duo
+import panel_duo_pack
 import paths
 import recorder
 import recording_accounts
@@ -104,6 +105,8 @@ log = logging.getLogger("evo")
 
 bp = Blueprint("recordings", __name__)
 panel_duo.register(bp)
+panel_duo_pack.register(bp)
+stop_share_pack = panel_duo_pack.stop_share_pack
 DUO_PICK_FILTERS = panel_duo.DUO_PICK_FILTERS
 _duo_full = panel_duo._duo_full
 _duo_clips = panel_duo._duo_clips
@@ -1252,6 +1255,7 @@ def watch():
                            saved_auto=any(not c["clip"]["edit"] for c in clips),
                            edit=edit_view(video, item),
                            merge_max=highlights.EDIT_MAX_PIECES,
+                           **panel_duo_pack.watch_duo_context(video, item),
                            clip_note=note if isinstance(note, dict) else None)
 
 
