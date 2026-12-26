@@ -176,6 +176,10 @@ def signed(n):
     return "-" if n is None else f"{n:+d}"
 
 
+def _num(n):
+    return "-" if n is None else str(n)
+
+
 # ---------- 核对经验值页读到的段位（2026-12-02 用户同意） ----------
 
 def checked_ranks(conn):
@@ -1441,8 +1445,8 @@ class PostMatch:
         self.inserted += 1
         row = storage.get_match(self.conn, match_id)
         self.log(f"[{h['ended']:%H:%M:%S}] 记下一局（编号 {match_id}，没有总结页和经验值页，用对局中的数据）："
-                 f"第 {row['placement'] or '-'} 名，击杀/助攻 {row['kills']}/{row['assists']}，老板分 {row['participation']}，"
-                 f"伤害 {row['damage']}，RP {signed(row['rp_delta'])}")
+                 f"第 {_num(row['placement'])} 名，击杀/助攻 {_num(row['kills'])}/{_num(row['assists'])}，"
+                 f"老板分 {_num(row['participation'])}，伤害 {_num(row['damage'])}，RP {signed(row['rp_delta'])}")
         if row["needs_review"]:
             self.log(f"           ⚠ {row['review_note']}")
         return match_id

@@ -35,6 +35,7 @@ KP_ROW = ("kills", "assists", "participation")  # 右上角同一行（从左往
 COUNTED = ("kills", "assists")  # 录像上标出来的两项（击杀、助攻）：只会变多，变了就是一次
 TOP_LABELS = {"squads_left": "剩余小队", "kills": "击杀", "assists": "助攻", "participation": "老板分",
               "damage": "伤害", "rp_delta": "RP"}
+MIN_DIGIT_WIDTH = 6
 
 
 class Snip:
@@ -52,7 +53,12 @@ class Snip:
             self.map.x0, self.map.y0 = x - bx * self.map.sx, y - by * self.map.sy
         self.sx = self.map.sx
         self.box, self.base = box, base
-        self.x0, self.y0, x1, y1 = self.map.box(box)
+        frame_h, frame_w = frame.shape[:2]
+        x0, y0, x1, y1 = self.map.box(box)
+        self.x0 = max(0, min(frame_w, x0))
+        self.y0 = max(0, min(frame_h, y0))
+        x1 = max(self.x0, min(frame_w, x1))
+        y1 = max(self.y0, min(frame_h, y1))
         self.img = frame[self.y0:y1, self.x0:x1].copy()
         self.regions = {}
         self._thumb = None  # 缩略图算一次就留着（img 建好以后不会再改）
@@ -60,9 +66,19 @@ class Snip:
     def crop(self, roi, upscale=1, gray=True, pad=0):
         """按基准坐标裁出 roi（要在 box 里面），放大到"基准尺寸 × upscale"，转灰度（识别引擎要三通道），四周加 pad 像素的边。"""
         _, _, w, h = roi
+        tw, th = round(w * upscale), round(h * upscale)
+        if tw <= 0 or th <= 0 or not self.img.size:
+            return np.empty((0, 0, 3), dtype=np.uint8)
         x0, y0, x1, y1 = self.map.box(roi)
-        piece = self.img[y0 - self.y0:y1 - self.y0, x0 - self.x0:x1 - self.x0]
-        piece = cv2.resize(piece, (round(w * upscale), round(h * upscale)),
+        img_h, img_w = self.img.shape[:2]
+        rx0 = max(0, min(img_w, x0 - self.x0))
+        ry0 = max(0, min(img_h, y0 - self.y0))
+        rx1 = max(rx0, min(img_w, x1 - self.x0))
+        ry1 = max(ry0, min(img_h, y1 - self.y0))
+        if rx1 <= rx0 or ry1 <= ry0:
+            return np.empty((0, 0, 3), dtype=np.uint8)
+        piece = self.img[ry0:ry1, rx0:rx1]
+        piece = cv2.resize(piece, (tw, th),
                            interpolation=cv2.INTER_CUBIC if upscale * self.sx > 1 else cv2.INTER_AREA)
         if gray:
             piece = cv2.cvtColor(cv2.cvtColor(piece, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
@@ -76,15 +92,21 @@ class Snip:
 
     def gray(self, roi):
         """roi 这一块缩放成基准尺寸的灰度图（比外观用）。"""
-        return cv2.cvtColor(self.crop(roi, 1, gray=False), cv2.COLOR_BGR2GRAY)
+        piece = self.crop(roi, 1, gray=False)
+        if not piece.size:
+            return np.empty((0, 0), dtype=np.uint8)
+        return cv2.cvtColor(piece, cv2.COLOR_BGR2GRAY)
 
     def thumb(self):
         """缩小的灰度图，用来判断"和上一次存的比，内容变了没有"。
         算一次就留着：对局中每一帧都要拿上一次存的那一块来比（Hud.changed），img 建好以后不会再改。"""
         if self._thumb is None:
-            g = cv2.cvtColor(self.img, cv2.COLOR_BGR2GRAY)
-            self._thumb = cv2.resize(g, (max(1, g.shape[1] // 4), max(1, g.shape[0] // 4)),
-                                     interpolation=cv2.INTER_AREA)
+            if not self.img.size:
+                self._thumb = np.empty((0, 0), dtype=np.uint8)
+            else:
+                g = cv2.cvtColor(self.img, cv2.COLOR_BGR2GRAY)
+                self._thumb = cv2.resize(g, (max(1, g.shape[1] // 4), max(1, g.shape[0] // 4)),
+                                         interpolation=cv2.INTER_AREA)
         return self._thumb
 
 
@@ -338,8 +360,20 @@ class Hud:
         snip = snip.region(row["area"])
         icons = self._kp_icons(snip, row)
         y, h = row["digits"]
-        return {name: snip.gray([icons[name][1] + 1, y, row["digit_width"], h]) if name in icons else None
-                for name in COUNTED}
+        area_right = row["area"][0] + row["area"][2]
+        cells = {}
+        for name in COUNTED:
+            cell = None
+            if name in icons:
+                left = icons[name][1] + 1
+                # 此处有意为之 仅按区域右界钳制 避免相邻图标抖动触发形状变化
+                right = min(left + row["digit_width"], area_right)
+                if right - left >= MIN_DIGIT_WIDTH:
+                    piece = snip.gray([left, y, right - left, h])
+                    if piece.size:
+                        cell = piece
+            cells[name] = cell
+        return cells
 
     def kill_cell(self, snip):
         """击杀数那一格（kp_cells 的 kills）。"""
@@ -377,13 +411,17 @@ class Hud:
         pairs = [(a, b), *((piece, b.regions[key]) for key, piece in a.regions.items())]
         for before, after in pairs:
             ta, tb = before.thumb(), after.thumb()
-            if ta.shape != tb.shape or float(np.mean(cv2.absdiff(ta, tb))) >= limit:
+            if ta.shape != tb.shape:
+                return True
+            if ta.size and float(np.mean(cv2.absdiff(ta, tb))) >= limit:
                 return True
         return False
 
     # ---------- 用识别引擎读（一局结束时才调用） ----------
 
     def _texts(self, piece):
+        if piece is None or not piece.size:
+            return []
         result = self.engine(piece)
         return list(zip(result.txts or (), result.scores or ()))
 
@@ -434,12 +472,14 @@ class Hud:
         """击杀 / 助攻 / 老板分那一行每个图标的左右边（基准坐标），{项: (左, 右)}，没找到的不在里面。
         三个图标从左到右排：后一个找到的位置不在前一个右边，算认错了。"""
         gray = snip.region(row["area"]).gray(row["area"])
-        if not gray.size or not any(
-            tpl is not None and tpl.shape[0] <= gray.shape[0] and tpl.shape[1] <= gray.shape[1]
+        search_w = gray.shape[1] - MIN_DIGIT_WIDTH - 1
+        if not gray.size or search_w <= 0 or not any(
+            tpl is not None and tpl.shape[0] <= gray.shape[0] and tpl.shape[1] <= search_w
             for tpl in self._kp_outlines.values()
         ):
             return {}
-        region_outline = outline(gray)
+        # 此处有意为之 仅在可容纳最小数字宽度的前缀区域匹配 避免贴右界假命中
+        region_outline = outline(gray)[:, :search_w]
         found, last_right = {}, None
         for name in KP_ROW:
             tpl_outline = self._kp_outlines[name]
@@ -458,12 +498,12 @@ class Hud:
         if name not in icons:
             return None, None
         left = icons[name][1] + 1
-        right = left + row["digit_width"]
+        right = min(left + row["digit_width"], row["area"][0] + row["area"][2])
         later = [icons[k][0] for k in KP_ROW[KP_ROW.index(name) + 1:] if k in icons]
         if later:
             right = min(right, later[0] - row["gap_before_next"])
         y, h = row["digits"]
-        if right - left < 6:
+        if right - left < MIN_DIGIT_WIDTH:
             return None, None
         piece = snip.region(row["area"]).crop([left, y, right - left, h], top["upscale"], pad=top["pad"])
         return self._number(piece, r"^(\d{1,3})$", row["range"], top)
@@ -481,7 +521,7 @@ class Hud:
             return None, None, False
         left = cell[0] + x + d["template_box"][2] + 1
         right = cell[0] + cell[2]
-        if right - left < 6:
+        if right - left < MIN_DIGIT_WIDTH:
             return None, None, True
         piece = snip.crop([left, cell[1], right - left, cell[3]], top["upscale"], pad=top["pad"])
         return (*self._number(piece, r"^(\d{1,5})$", d["range"], top), True)
@@ -493,7 +533,10 @@ class Hud:
 def read_name(engine, snip, left_range=None, min_score=0.9, length=(2, 32)):
     """读一块里的玩家名（左对齐：从最左边那段文字读起，见 player_name.pick_name）。
     left_range：最左边那段文字的左边（基准坐标）要落在这个范围里，否则不算（比如被裁掉一半的别的文字）。读不到返回 None。"""
-    result = engine(snip.crop(snip.box, 2))
+    piece = snip.crop(snip.box, 2)
+    if not piece.size:
+        return None
+    result = engine(piece)
     if not result.txts:
         return None
     found = pick_name(result.boxes, result.txts, result.scores, min_score)

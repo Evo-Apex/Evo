@@ -2026,6 +2026,96 @@ def mode_badge_backoff_and_converge_checks():
     return out
 
 
+def hud_kp_right_edge_and_crop_bounds_checks():
+    """右上角击杀行右边缘图标拒绝与裁剪边界保护契约"""
+    from types import SimpleNamespace
+
+    class _RecordingEngine:
+        def __init__(self):
+            self.shapes = []
+
+        def __call__(self, piece):
+            self.shapes.append(piece.shape)
+            return SimpleNamespace(txts=(), scores=())
+
+    engine = _RecordingEngine()
+    hud = Hud(engine)
+    top = hud.cfg["top_right"]
+    row = top["kp_row"]
+    ax, _, aw, _ = row["area"]
+    area_right = ax + aw
+    dy, dh = row["digits"]
+    tpl = hud.kp_templates["kills"]
+    tpl_h, tpl_w = tpl.shape
+    tpl_bgr = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+    tpl_y = row["icons"]["kills"]["template_box"][1]
+    base_w, base_h = hud.base
+    out = {}
+
+    frame_edge = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    x_edge = area_right - tpl_w
+    frame_edge[tpl_y:tpl_y + tpl_h, x_edge:x_edge + tpl_w] = tpl_bgr
+    edge_err = None
+    cells_edge = kp_edge = top_edge = None
+    engine.shapes.clear()
+    try:
+        cells_edge = hud.kp_cells(hud.kp_snip(frame_edge))
+        kp_edge = hud.read_kp(hud.kp_snip(frame_edge))
+        top_edge = hud.read_top(hud.top_snip(frame_edge))
+    except Exception as exc:
+        edge_err = repr(exc)
+    top_shown = top_edge[2] if top_edge is not None else None
+    edge_state = (edge_err, cells_edge, kp_edge, "kills" in top_shown if top_shown is not None else None)
+    out[f"击杀图标贴齐 kp_row 右界 {area_right}：不抛异常且拒绝贴边命中（{edge_state}）"] = (
+        edge_err is None
+        and cells_edge == {"kills": None, "assists": None}
+        and kp_edge == {"kills": 0, "assists": 0}
+        and top_shown is not None and "kills" not in top_shown
+    )
+
+    frame_near = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    x_near = area_right - tpl_w - 8
+    frame_near[tpl_y:tpl_y + tpl_h, x_near:x_near + tpl_w] = tpl_bgr
+    frame_near[dy:dy + dh, area_right + 2:area_right + 20] = 255
+    want_w = 7
+    want_ocr_w = want_w * top["upscale"] + 2 * top["pad"]
+    unclamped_ocr_w = row["digit_width"] * top["upscale"] + 2 * top["pad"]
+    cells_near = hud.kp_cells(hud.kp_snip(frame_near))
+    kills_shape = None if cells_near["kills"] is None else cells_near["kills"].shape
+    engine.shapes.clear()
+    hud.read_kp(hud.kp_snip(frame_near))
+    kp_ocr_widths = [s[1] for s in engine.shapes]
+    engine.shapes.clear()
+    top_values, _, top_near_shown = hud.read_top(hud.top_snip(frame_near))
+    top_ocr_widths = [s[1] for s in engine.shapes]
+    near_state = (kills_shape, kp_ocr_widths, top_ocr_widths, "kills" in top_near_shown, want_ocr_w)
+    out[f"击杀图标距 kp_row 右界 7px：裁片与 OCR 宽度严格钳制不越界（{near_state}）"] = (
+        kills_shape == (dh, want_w)
+        and kp_ocr_widths == [want_ocr_w]
+        and want_ocr_w in top_ocr_widths
+        and all(w != unclamped_ocr_w for w in top_ocr_widths)
+        and "kills" in top_near_shown
+        and top_values["kills"] is None
+    )
+
+    snip = hud.kp_snip(frame_near)
+    oob_rois = ([area_right, dy, 26, dh], [ax - 70, dy, 26, dh], [ax + 30, dy, 0, dh])
+    oob_res = []
+    oob_err = None
+    try:
+        for roi in oob_rois:
+            c = snip.crop(roi)
+            g = snip.gray(roi)
+            oob_res.append((c.size, g.size))
+    except Exception as exc:
+        oob_err = repr(exc)
+    oob_state = (oob_err, oob_res)
+    out[f"kp_snip 越界与零宽裁剪：返回空数组且不抛异常（{oob_state}）"] = (
+        oob_err is None and oob_res == [(0, 0), (0, 0), (0, 0)]
+    )
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -2040,6 +2130,7 @@ def main():
         **own_legend_checks(),
         **hud_outline_cache_checks(),
         **hud_language_outline_compat_checks(),
+        **hud_kp_right_edge_and_crop_bounds_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **deleted_match_guard_checks(),
