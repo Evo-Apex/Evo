@@ -548,6 +548,7 @@ def squad_out_debounce_and_recover_checks():
     import screens
 
     recording_frames = []
+    evidence = []
 
     def run_seq(name, sequence):
         stop = threading.Event()
@@ -570,8 +571,11 @@ def squad_out_debounce_and_recover_checks():
                 self.i += 1
                 if self.i == len(sequence):
                     stop.set()
+                state["fresh"] = item != "旧帧"
                 if item == "旧帧":
                     return None
+                if item == "截屏错误":
+                    raise OSError("模拟截屏失败")
                 self.dark = item == "黑帧"
                 state["showing"] = item
                 return blank
@@ -602,6 +606,8 @@ def squad_out_debounce_and_recover_checks():
                 pass
 
         def fake_detect(self, frame):
+            if state["showing"] == "存活" and not state["fresh"]:
+                raise AssertionError("缓存的本人图不应重新分类")
             return {"开局": "match_start", "伪小队": "squad_out", "观战和返回大厅": "squad_out", "伪淘汰": "eliminated",
                     "冠军": "champion", "大厅": "lobby"}.get(state["showing"])
 
@@ -614,6 +620,8 @@ def squad_out_debounce_and_recover_checks():
 
         def spy_recording(self, screen, watcher, frame):
             recording_frames.append((state["showing"], not watcher.skip_highlight_frame, watcher.spectator_view))
+            evidence.append((watcher.votes.get("wraith", 0), watcher.saw_game,
+                             watcher.dead_at is not None, watcher._recover_frames))
 
         db = DATA_DIR / "live-collect-test" / f"{name}.db"
         db.parent.mkdir(parents=True, exist_ok=True)
@@ -638,8 +646,8 @@ def squad_out_debounce_and_recover_checks():
                 mock.patch.object(live_collect, "read_eliminated",
                                   return_value={"placement": 12, "score": 0.9, "raw": "12"}),
                 mock.patch.object(live_collect.Hud, "player_view",
-                                  lambda hud, frame: ("wraith" if state["showing"] == "存活" else None,
-                                                      state["showing"] == "观战和返回大厅")),
+                                  lambda hud, frame: ("wraith" if state["showing"] in ("存活", "黑帧") else None,
+                                                      state["showing"] in ("观战", "观战和返回大厅"))),
                 mock.patch.object(live_collect.Hud, "mate_legend", return_value=None),
                 mock.patch.object(live_collect.Hud, "knocked", return_value=False),
                 mock.patch.object(live_collect.Hud, "spectated_legend", return_value=None),
@@ -675,7 +683,30 @@ def squad_out_debounce_and_recover_checks():
     alive_packs3 = [im for lbl, im in packs3 if lbl == "存活"]
     recovered_logs = [line for line in logs3 if "撤销误判的对局结束" in line]
 
+    # 黑帧即使误报本人也不能复活。误判结束后的缓存帧不能把一次本人命中补成三次。
+    evidence.clear()
+    seq_stale = ["旧帧", "开局", "存活", "旧帧", "旧帧", "观战", "旧帧", "黑帧", "存活",
+                 "伪淘汰", "截屏错误", "存活", "旧帧", "旧帧", "存活", "存活", "冠军", "大厅"]
+    with mock.patch.object(live_collect.match_recording.MatchRecorder, "tick_tail") as tail:
+        p5, _, logs5, _, _ = run_seq("stale-hud", seq_stale)
+
+    watch = live_collect.NoGameWatch(lambda _: None, in_front=lambda: True)
+    with mock.patch.object(live_collect, "NoGameWatch", return_value=watch), \
+            mock.patch.object(watch, "update", wraps=watch.update) as checks:
+        run_seq("stale-watch", ["开局", "存活", "旧帧", "旧帧", "黑帧"])
+
     return {
+        "缓存期间暂停无识别计时，不刷新最后命中，新黑帧恢复计时但不算命中":
+            [call.args[0] for call in checks.call_args_list] == [True, True, False]
+            and watch.seen < watch.last and watch.watched == 0,
+        f"本人新图只投一票，缓存不刷新命中（{evidence[1:4]}）":
+            evidence[1:4] == [(1, True, False, 0), (1, False, False, 0), (1, False, False, 0)],
+        f"观战后缓存和黑帧不复活，下一张本人图才复活（{evidence[4:8]}）":
+            evidence[4:8] == [(1, True, True, 0), (1, False, True, 0), (1, False, True, 0), (2, True, False, 0)],
+        "误判结束后要等三张本人新图才能恢复，随后正常入库":
+            [row[3] for row in evidence[9:14]] == [1, 1, 1, 2, 0] and p5 == [1]
+            and sum("撤销误判的对局结束" in line for line in logs5) == 1,
+        "首次无图和截屏异常时也推进已有尾录": tail.call_count == 2,
         f"单帧 squad_out 防抖不响提示音且不进探测黑洞（played={played1}, alive_packs={alive_packs1}, probes={probes1}）":
             "match_end" not in played1 and alive_packs1 and all(alive_packs1) and probes1 == [],
         f"连续 2 帧 squad_out 正常触发 match_end（played={played2}）":
