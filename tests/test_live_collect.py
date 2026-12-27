@@ -348,8 +348,8 @@ def collect_hotpath_checks():
     return out
 
 
-def foreground_pause_checks():
-    """真实 collect 契约：dxcam 切出主屏前台跳过抓屏并保留缓冲，尾录倒计时按时收尾，切回后正常落库。"""
+def _play_foreground(*, back_to_lobby=True):
+    """切回后看到冠军。可以直接停记录，验证没有大厅帧时的最后一次交局。"""
     import threading
 
     import screens
@@ -363,11 +363,12 @@ def foreground_pause_checks():
         ("冠军", True),
         ("大厅", True),
     ]
+    if not back_to_lobby:
+        ticks.pop()
     stop = threading.Event()
     state = {"showing": None, "idx": 0}
     grab_labels = []
     detect_calls = []
-    tail_ticks = [0]
     logs = []
 
     class FakeCam:
@@ -426,8 +427,6 @@ def foreground_pause_checks():
             mock.patch.object(live_collect, "time", FakeClock()), \
             mock.patch.object(live_collect, "LazyEngine", FakeEngine), \
             mock.patch.object(live_collect.game_window.ScreenForegroundGate, "check", fake_fg_check), \
-            mock.patch.object(live_collect.match_recording.MatchRecorder, "tick_tail",
-                              side_effect=lambda *a, **kw: tail_ticks.__setitem__(0, tail_ticks[0] + 1)), \
             mock.patch.object(screens.GameScreens, "detect", fake_detect), \
             mock.patch.object(live_collect.LobbyWatcher, "update"), \
             mock.patch.object(live_collect, "read_match_start",
@@ -447,14 +446,99 @@ def foreground_pause_checks():
     conn = storage.connect(db)
     placements = [r["placement"] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")]
     conn.close()
+    return placements, logs, grab_labels, detect_calls
+
+
+def foreground_pause_checks():
+    """真实 collect 契约：dxcam 切出主屏前台跳过抓屏并保留缓冲，尾录倒计时按时收尾，切回后正常落库。"""
+    with mock.patch.object(live_collect.match_recording.MatchRecorder, "tick_tail") as tail:
+        placements, logs, grab_labels, detect_calls = _play_foreground()
     pause_logs = [line for line in logs if "整屏截屏暂停识别" in line]
     resume_logs = [line for line in logs if "游戏回到前台，恢复识别" in line]
     return {
-        f"dxcam 切出跳过抓屏推进尾录并保留缓冲切回正常落库（placements={placements}, grab={grab_labels}, detect={detect_calls}, tail={tail_ticks[0]}, pause={len(pause_logs)}, resume={len(resume_logs)}）":
+        f"dxcam 切出跳过抓屏推进尾录并保留缓冲切回正常落库（placements={placements}, grab={grab_labels}, detect={detect_calls}, tail={tail.call_count}, pause={len(pause_logs)}, resume={len(resume_logs)}）":
             placements == [1] and "切出大厅" not in grab_labels and "切出开局" not in grab_labels
             and "切出大厅" not in detect_calls and "切出开局" not in detect_calls
-            and tail_ticks[0] == 2 and "冠军" in detect_calls and len(pause_logs) == 1 and len(resume_logs) == 1,
+            and tail.call_count == 2 and "冠军" in detect_calls and len(pause_logs) == 1 and len(resume_logs) == 1,
     }
+
+
+def recording_failure_checks():
+    """模拟录像故障，仍由真实 collect 识别冠军并交局。"""
+    checks = {}
+    for fault in ("init", "update", "tick_tail", "note_place", "close"):
+        with mock.patch.object(live_collect.match_recording, "MatchRecorder") as make:
+            recording = make.return_value
+            failing = make if fault == "init" else getattr(recording, fault)
+            failing.side_effect = RuntimeError(fault)
+            placements, logs, _, _ = _play_foreground(back_to_lobby=False)
+            errors = [line for line in logs if "本次采集停用录像" in line]
+            checks[f"录像 {fault} 失败只报一次，仍记下冠军并关闭录像"] = (
+                placements == [1] and len(errors) == 1 and "Traceback" in errors[0]
+                and failing.call_count == 1 and recording.close.call_count == int(fault != "init")
+                and recording.stop_after_error.call_count == int(fault != "init")
+            )
+    with mock.patch.object(live_collect.ScreenWatcher, "update", side_effect=RuntimeError("model")):
+        try:
+            _play_foreground()
+        except RuntimeError as exc:
+            checks["识别异常仍向上传递"] = str(exc) == "model"
+        else:
+            checks["识别异常仍向上传递"] = False
+    return checks
+
+
+def recording_handoff_checks():
+    """用真实 MatchRecorder 和假的录制后端验证故障时只有一方负责停录。"""
+    import threading
+
+    checks = {}
+    for fault in ("update", "note_place", "_snapshot_account", "_background", "_save_pending"):
+        owner = live_collect.match_recording.MatchRecorder(lambda _: None, settings=dict, data_dir=DATA_DIR)
+        backend = owner.rec = mock.Mock(out_dir=DATA_DIR)
+        owner.genuine, owner.limit = True, 0
+        owner.update = mock.Mock()
+        owner.tick_tail = mock.Mock()
+        threads = []
+        backend.finish.side_effect = lambda _: threads.append(threading.current_thread())
+        # 第三次更新正好是冠军帧，录像在 ScreenWatcher 保存冠军之前抛错。
+        failure = [None, None, RuntimeError(fault)] if fault == "update" else RuntimeError(fault)
+        with mock.patch.object(live_collect.match_recording, "MatchRecorder", return_value=owner), \
+                mock.patch.object(owner, fault, side_effect=failure) as fail:
+            placements, _, _, _ = _play_foreground(back_to_lobby=False)
+        checks[f"录像 {fault} 故障，交接前后只停一次，交战绩前不阻塞"] = (
+            placements == [1] and fail.call_count == (3 if fault == "update" else 1) and owner.rec is None
+            and not backend.abort.called and len(threads) == 1
+            and (threads[0] is threading.current_thread()) == (fault in ("_snapshot_account", "_background"))
+        )
+
+    owner = live_collect.match_recording.MatchRecorder(lambda _: None, settings=dict, data_dir=DATA_DIR)
+    backend = owner.rec = mock.Mock()
+    cancel = threading.Event()
+    owner._starting = {"rec": backend, "done": threading.Event(), "cancel": cancel}
+    owner.stop_after_error()
+    owner.close()
+    checks["在途开录交给原开录线程取消，采集线程不重复停录"] = (
+        cancel.is_set() and owner._starting is None and owner.rec is None
+        and not backend.finish.called and not backend.abort.called
+    )
+    module = live_collect.match_recording
+    owner = module.MatchRecorder(lambda _: None, settings=dict, data_dir=DATA_DIR)
+    backend = owner.rec = mock.Mock(out_dir=DATA_DIR)
+    owner.keep_only, owner.limit = {"kill": {"on": True}}, 12345
+    owner.update, owner.tick_tail = mock.Mock(side_effect=RuntimeError("update")), mock.Mock()
+    with mock.patch.object(module, "MatchRecorder", return_value=owner), \
+            mock.patch.object(owner, "_background", side_effect=RuntimeError("thread unavailable")), \
+            mock.patch.object(module.highlights, "keep_only") as cut, \
+            mock.patch.object(module.recorder, "enforce_limit") as enforce:
+        placements, _, _, _ = _play_foreground(back_to_lobby=False)
+    checks["故障停录的线程也启动失败时，交完战绩再保留原片，仍按容量上限清理"] = (
+        placements == [1] and owner.rec is None and not backend.abort.called and not cut.called
+        and backend.finish.call_count == 1
+        and backend.finish.call_args.args[0].get(module.highlights.MODE_KEY) == "highlights"
+        and enforce.call_count == 1 and enforce.call_args.args == (DATA_DIR, owner.limit)
+    )
+    return checks
 
 
 def squad_out_debounce_and_recover_checks():
@@ -613,7 +697,8 @@ def main():
     print("记录程序存截图存不下（总结页先入库）；补全过的局读队友用哪一帧")
     return report({**disk_full_checks(), **catch_up_checks(), **newer_frame_checks(),
                    **classify_checks(), **collect_hotpath_checks(),
-                   **foreground_pause_checks(), **squad_out_debounce_and_recover_checks()})
+                   **foreground_pause_checks(), **recording_failure_checks(), **recording_handoff_checks(),
+                   **squad_out_debounce_and_recover_checks()})
 
 
 if __name__ == "__main__":

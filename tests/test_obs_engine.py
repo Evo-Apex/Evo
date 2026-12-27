@@ -32,7 +32,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -2032,6 +2032,60 @@ def real_checks(tmp):
     return out
 
 
+def start_handoff_checks(tmp):
+    """用同步回调触发交接，不启动 OBS 或编码。"""
+    checks = {}
+    for fault in ("启动前取消", "启动后异常", "回填中取消", "回填异常", "正常取消"):
+        jobs, logs = [], []
+        rec = SimpleNamespace(finish=mock.Mock(return_value=None), abort=mock.Mock(), out_dir=tmp)
+        owner = match_recording.MatchRecorder(logs.append, settings=dict, data_dir=tmp, find_pid=lambda: None,
+                                               factory=lambda *a, **kw: rec)
+        owner.settings = lambda: {"recording_enabled": True}
+        owner._background = lambda action, name: jobs.append(action)
+
+        def start(pid, cancel):
+            rec.started = datetime.now()
+            if fault == "启动后异常":
+                raise RuntimeError("start")
+
+        rec.start = start
+        with mock.patch.object(recorder, "find_ffmpeg", return_value=None):
+            owner._start(SimpleNamespace(started=None, state=None, saw_start=True), "match_start")
+        job = owner._starting
+        job["hud_changes"].append(1)
+        if fault == "启动前取消":
+            owner.stop_after_error()
+        elif fault == "正常取消":
+            owner._finish()
+        else:
+            failure = RuntimeError("flush") if fault == "回填异常" else lambda *args: owner.stop_after_error()
+            owner._flush_early = mock.Mock(side_effect=failure)
+        jobs.pop()()
+        owner.close()
+        keep = fault in ("回填中取消", "回填异常", "启动后异常")
+        checks[f"开录交接 {fault}：只有开录线程负责收尾"] = (
+            job["done"].is_set() and owner.rec is None and owner._starting is None and not jobs
+            and rec.finish.call_count == int(keep) and rec.abort.call_count == int(fault == "正常取消")
+            and ("异常" not in fault or any("出错" in line for line in logs))
+        )
+
+    rec = obs_engine.EmbeddedRecording(None, match_recording.options_from({}), tmp / "unconfirmed", obs_dir=tmp)
+    rec.rec_dir.mkdir(parents=True)
+    previous = rec.rec_dir / "previous.mkv"
+    previous.write_bytes(b"old")
+    rec.proc = SimpleNamespace(poll=lambda: 0)
+    rec.abort()
+    checks["启动中取消时不删除目录里上局原片"] = previous.exists()
+    rec.started = datetime.now() + timedelta(seconds=2)
+    rec._recording_requested_ts = rec.started.timestamp() - 1
+    checks["开录时间窗外的旧文件不参与回退"] = rec._newest_file() is None
+    rec._recording_requested_ts -= 10
+    checks["开录窗口中有唯一候选才回退"] = rec._newest_file() == previous
+    (rec.rec_dir / "another.mkv").touch()
+    checks["多份候选不按修改时间猜归属"] = rec._newest_file() is None
+    return checks
+
+
 def cancellable_start_checks(tmp):
     """单测：EmbeddedRecording.start(..., cancel=event) 在 _begin() / _check_window() 等待阶段收到取消后提前退出并终止子进程。"""
     out = {}
@@ -2149,6 +2203,13 @@ def cancellable_start_checks(tmp):
         out[f"EmbeddedRecording._check_window 收到 cancel 后提前退出并终止子进程（{dt_win * 1000:.1f}ms）"] = (
             got_ask and not th2.is_alive() and dt_win < 1.0
             and proc2 in quitted and proc2.poll() is not None and swapped == []
+        )
+        # 已收到开录确认后，统计线程启动失败也不能把录制器交成「开录失败」。
+        with mock.patch.object(rec, "_open", return_value=({"started_at": time.time()}, set())), \
+                mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+            rec.start(None)
+        out["占用统计线程启动失败时不打断已确认开录的会话"] = (
+            hasattr(rec, "t0") and any("未能启动占用统计" in line for line in logs)
         )
     finally:
         obs_engine.probe = real_probe
@@ -2801,6 +2862,7 @@ def main():
         checks.update(async_match_recorder_checks(tmp))
         checks.update(fail_closed_lock_and_probe_checks(tmp))
         checks.update(cancellable_start_checks(tmp))
+        checks.update(start_handoff_checks(tmp))
         checks.update(unlink_tombstone_checks(tmp))
         checks.update(runasadmin_and_trial_diag_checks(tmp))
         checks.update(calm_checks())

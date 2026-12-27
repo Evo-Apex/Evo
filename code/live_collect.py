@@ -1743,12 +1743,31 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         )
 
     # 录像开关默认关闭 mode 取开局横幅模式 place 取本局名次供删前核对防误删
-    recording = match_recording.MatchRecorder(
+    recording = None
+    recording_failed = False
+
+    def recording_step(what, action, *args, closing=False):
+        """只隔离录像调用。出错后本次采集不再开录，已有后台任务仍在交完战绩后等。"""
+        nonlocal recording_failed
+        try:
+            return action(*args)
+        except Exception:
+            recording_failed = True
+            log(f"录像：{what}出错，本次采集停用录像，继续记录战绩\n{traceback.format_exc().rstrip()}")
+            if recording is not None:
+                try:
+                    recording.stop_after_error(closing=closing)
+                except Exception:
+                    log(f"录像：故障停录出错\n{traceback.format_exc().rstrip()}")
+            return None
+
+    recording = recording_step("初始化", partial(
+        match_recording.MatchRecorder,
         log,
         mode=lambda: post.info.get("mode"),
         account=_recording_account_meta,
         place=post.place,
-    )
+    ))
 
     def season_languages():
         nonlocal detector
@@ -1916,7 +1935,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 live_cal.reset_probe_baseline()
                 if speed.on:
                     speed.update(None, True)
-                recording.tick_tail()
+                if not recording_failed:
+                    recording_step("推进尾录", recording.tick_tail)
                 engine.release_if_idle()
                 usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
                 meter.tick(in_match.active, total(), match_id=latest_match_id)
@@ -2145,7 +2165,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 # 这些帧不记新事件。观战残字的跟踪和录像的开录、收尾照常推进。
                 in_match.skip_highlight_frame = not feed.fresh or feed.dark or squad_out_pending
                 slow.lap("对局中的数据")
-                recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
+                if not recording_failed:
+                    recording_step("更新", recording.update, screen, in_match, frame)
                 slow.lap("录像")
                 # 仅非对局态提前结算本局占用 避免下一局 match_start 在 post.finish 前清掉上一局 pending
                 if not in_match.active:
@@ -2267,13 +2288,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         step("补读总结页", summary.catch_up)
         step("收对局中那一局", partial(in_match.stop, now))
         step("收大厅、经验值页", other.leave)
-        step("记下这一局名次", recording.note_place)
+        if not recording_failed:
+            recording_step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
         step("收状态打点", partial(checkpoints.finish, now))
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("放掉留着的对局截图", live_cal.discard_hud_frames)
-        step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
+        if recording is not None:
+            recording_step("停录像、拼 MP4", recording.close, closing=True)  # 强杀时先保战绩
         step("收占用统计", lambda: meter.finish(total(), match_id=latest_match_id))
         step("收游戏画面比例", aspect.reset)
         step("收赛季", partial(seasons.stop, now))
