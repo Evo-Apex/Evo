@@ -60,9 +60,13 @@ def read_match_start(engine, img, cfg):
     raw_mode = read_text(engine, img, cfg["fields"]["mode"], cfg)
     raw_map = read_text(engine, img, cfg["fields"]["map"], cfg)
     mode_name = re.split(r"\s*[-－—–]\s*", raw_mode.replace(" ", ""))[0]
-    modes = {name.replace(" ", "").lower(): mode for name, mode in cfg["modes"].items()}  # 不管空格和大小写
+    # 同一行的左右括号有时会分别读成全角和半角。仍要求整个模式名匹配，保留原文供核对。
+    def mode_key(name):
+        return name.replace(" ", "").replace("（", "(").replace("）", ")").lower()
+
+    modes = {mode_key(name): mode for name, mode in cfg["modes"].items()}
     return {
-        "mode": modes.get(mode_name.lower()),
+        "mode": modes.get(mode_key(mode_name)),
         "map": closest_map(raw_map, cfg),
         "raw_mode": mode_name,
         "raw_map": raw_map,

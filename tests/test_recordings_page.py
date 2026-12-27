@@ -2258,6 +2258,7 @@ def mode_filter_page_checks(client, token):
         return form, [v for v, on in boxes if on], [v for v, _ in boxes]
 
     form, on, all_ = picked()
+    out["录像设置说明繁体 ALGS 已支持的三张地图"] = all(s in form for s in ("繁体中文", "世界尽头", "电力区域", "风暴点", "ALGS"))
     out[f"录像开着时有'录哪些模式'：排位 / 匹配 / 外卡 / 自定义（没有其他），默认全勾（{on}），写着认不出的照样录；改了就存"] = (
         "录哪些模式" in form and all_ == ["ranked", "pubs", "wildcard", "custom"] and on == all_
         and all(f"<span>{n}</span>" in form for n in ("排位", "匹配", "外卡", "自定义")) and "<span>其他</span>" not in form

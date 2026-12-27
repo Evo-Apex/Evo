@@ -26,9 +26,9 @@
                           "template_box": [160, 16, 91, 29], "min_similarity": 0.65, "aspect_vote": false,
                           "_说明": "选传奇时左上角的小标题。只在漏掉大横幅时补读模式与地图。"},
         "match_start_custom": {"as": "match_start", "label": "开局画面（自定义）", "anchor": ["top", "left"],
-                               "roi": [120, 80, 600, 95], "keywords": ["世界邊緣", "ALGS"], "upscale": 2,
+                               "roi": [120, 80, 600, 95], "keywords": ["世界邊緣|電流區|暴風點", "ALGS"], "upscale": 2,
                                "template_box": [470, 87, 250, 76], "min_similarity": 0.6,
-                               "_说明": "繁体世界边缘自定义比赛。核对括号内 ALGS 的轮廓及完整标题，单独的地图名不判自定义。"},
+                               "_说明": "繁体世界尽头、电力区域和风暴点共用大横幅。核对括号内 ALGS 的轮廓及完整标题，单独的地图名不判自定义。"},
         "match_start_trios": {"as": "match_start", "label": "开局画面（匹配三排）", "anchor": ["top", "left"],
                               "roi": [100, 70, 360, 110], "keywords": ["三排"], "upscale": 1,
                               "template_box": [140, 82, 152, 86],
@@ -46,7 +46,7 @@
     },
     "match_start.json": {
       "custom_select": {"mode": {"roi": [32, 10, 230, 39]}, "map": {"roi": [33, 47, 90, 27]}},
-      "modes": {"積分賽": "ranked", "三排": "pubs", "雙排": "pubs", "世界邊緣(ALGS)": "custom", "世界邊緣（ALGS）": "custom"},
+      "modes": {"積分賽": "ranked", "三排": "pubs", "雙排": "pubs", "世界邊緣(ALGS)": "custom", "電流區(ALGS)": "custom", "暴風點(ALGS)": "custom"},
       "maps": {"奧林匹斯": "奥林匹斯", "殘月": "残月", "世界邊緣": "世界尽头", "暴風點": "风暴点", "王者峽谷": "诸王峡谷", "電流區": "电力区域"},
       "_说明_maps": "画面上的写法 → 简体名字。2026-11-05 按游戏官方繁体文本核对：世界邊緣（World's Edge）、暴風點（Storm Point）、王者峽谷（Kings Canyon）、奧林匹斯、殘月、電流區（E-District）都是官方繁体译名（之前三个是照简体换繁体字猜的，猜错了）。双排'雙排'也已在游戏文本里见到"
     },

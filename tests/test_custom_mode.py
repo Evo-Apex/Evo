@@ -1,5 +1,7 @@
 """自定义比赛。实拍图只放在本机 captures/界面适配/custom。"""
 
+from unittest.mock import patch
+
 from fake_game import MissingShots, load, report, run_collect, shot
 
 import layout
@@ -15,6 +17,16 @@ def main():
     checks = {"自定义局不算排位，不跳过急救和重生":
               modes.group("custom") == modes.CUSTOM and not modes.is_ranked("custom")
               and not modes.is_rotational("custom")}
+    lang = "zh-TW"
+    cfg = load_config("match_start.json", lang)
+
+    def mode_of(title):
+        with patch("match_start.read_text", side_effect=[title, "電流區"]):
+            return read_match_start(None, None, cfg)["mode"]
+
+    checks["全半角括号可以混用，完整标题才算自定义"] = (
+        all(mode_of(s) == modes.CUSTOM for s in ("電流區（ALGS)", "電流區 (ALGS）", "世界邊緣（ALGS）"))
+        and all(mode_of(s) is None for s in ("電流區", "ALGS", "電流區(ALGS", "未知(ALGS)")))
     try:
         images = {key: load(shot(f"界面适配/custom/{key}.png"))
                   for key in ("start", "hud", "summary", "summary_partial")}
@@ -27,8 +39,7 @@ def main():
     detector = GameScreens(engine)
     checks["开局自动认出繁体中文"] = (
         detector.detect(images["start"]) == "match_start" and detector.lang == "zh-TW")
-    lang = "zh-TW"
-    reading = read_match_start(engine, images["start"], load_config("match_start.json", lang))
+    reading = read_match_start(engine, images["start"], cfg)
     checks["ALGS 开局和地图"] = (reading["mode"], reading["map"]) == ("custom", "世界尽头")
     hud = Hud(engine, lang=lang)
     hud.match_mode = modes.CUSTOM
@@ -73,7 +84,6 @@ def main():
             detector = GameScreens(engine)
             checks[f"{key} 单独启动即可识别画面与繁体中文"] = (
                 detector.detect(images[key]) == screen and detector.locked and detector.lang == lang)
-        cfg = load_config("match_start.json", lang)
         for key in ("waiting", "landing", "select"):
             fields = cfg["custom_select"] if key == "select" else cfg["fields"]
             reading = read_match_start(engine, images[key], {**cfg, "fields": fields})
@@ -93,6 +103,33 @@ def main():
         and not any("多半是靶场" in line for line in logs)
         and any(r["damage"] == 300 and r["placement"] is None and r["needs_review"] for r in rows)
         and any(r["damage"] == 542 and r["placement"] == 12 for r in rows))
+
+    banners = {"district": "电力区域", "storm": "风暴点"}
+    seq = ["waiting", "hud", "room"]
+    layout.set_game_aspect(16 / 10)
+    try:
+        for prefix, expected in banners.items():
+            for stage in ("countdown", "landing"):
+                key = f"{prefix}_{stage}"
+                images[key] = load(shot(f"界面适配/custom/{key}.png"))
+                detector = GameScreens(engine)
+                reading = read_match_start(engine, images[key], cfg)
+                checks[f"{key} 单独识别繁体开局，不把落点当地图"] = (
+                    detector.detect(images[key]) == "match_start" and detector.locked and detector.lang == lang
+                    and (reading["mode"], reading["map"]) == ("custom", expected))
+                seq.append(key)
+            seq.extend(["hud", "room"])
+    except MissingShots as exc:
+        print(f"  ⏭ 缺少自定义换图样本：{exc}")
+        return None if report(checks) else False
+    finally:
+        layout.set_game_aspect(None)
+
+    # 局内样本复用已有实拍，只验证换图、分局和模式传递。
+    rows, _, _ = run_collect([key for key in seq for _ in range(2)], images.get, game_aspect="16:10")
+    checks["三张地图各记一局，倒计时和分配落点不重复记"] = (
+        [r["map"] for r in sorted(rows, key=lambda r: r["match_id"])] == ["世界尽头", *banners.values()]
+        and all(r["mode"] == modes.CUSTOM and r["rp_delta"] is None for r in rows))
     return report(checks)
 
 
