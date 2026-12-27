@@ -59,6 +59,40 @@ def main():
     checks["漏结算时仍保存已识别的自定义局，保留待确认标记"] = (
         len(rows) == 1 and rows[0]["mode"] == "custom" and rows[0]["damage"] == 300
         and rows[0]["assists"] == 1 and rows[0]["rp_delta"] is None and rows[0]["needs_review"])
+    try:
+        images.update({key: load(shot(f"界面适配/custom/{key}.png"))
+                       for key in ("room", "waiting", "landing", "select")})
+    except MissingShots as exc:
+        print(f"  ⏭ 缺少自定义组队大厅和选传奇样本：{exc}")
+        return None if report(checks) else False
+
+    layout.set_game_aspect(16 / 10)
+    try:
+        for key, screen in (("room", "custom_lobby"), ("waiting", "match_start"),
+                            ("landing", "match_start"), ("select", "custom_select")):
+            detector = GameScreens(engine)
+            checks[f"{key} 单独启动即可识别画面与繁体中文"] = (
+                detector.detect(images[key]) == screen and detector.locked and detector.lang == lang)
+        cfg = load_config("match_start.json", lang)
+        for key in ("waiting", "landing", "select"):
+            fields = cfg["custom_select"] if key == "select" else cfg["fields"]
+            reading = read_match_start(engine, images[key], {**cfg, "fields": fields})
+            checks[f"{key} 读取模式和地图，排除落点"] = (
+                reading["mode"] == "custom" and reading["map"] == "世界尽头")
+    finally:
+        layout.set_game_aspect(None)
+
+    rows, _, _ = run_collect(["room"] * 3, images.get, game_aspect="16:10")
+    checks["只在组队大厅不记对局"] = not rows
+    # 两段分别覆盖正常开局、漏掉大横幅，从选传奇才开始记录。第一局没有结算就回房。
+    seq = ["room", "waiting", "landing", "select", "hud", "room", "select", "hud", "summary", "room"]
+    rows, _, logs = run_collect([key for key in seq for _ in range(2)], images.get, game_aspect="16:10")
+    checks["回房分局，重复横幅不重开，选传奇可独立补认"] = (
+        len(rows) == 2 and all(r["mode"] == "custom" and r["map"] == "世界尽头"
+                               and r["rp_delta"] is None and r["rank_tier"] is None for r in rows)
+        and not any("多半是靶场" in line for line in logs)
+        and any(r["damage"] == 300 and r["placement"] is None and r["needs_review"] for r in rows)
+        and any(r["damage"] == 542 and r["placement"] == 12 for r in rows))
     return report(checks)
 
 

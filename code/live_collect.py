@@ -1027,6 +1027,15 @@ class SlowFrames:
         return took
 
 
+def round_screen(screen):
+    """只给分局和录像用。自定义组队大厅没有排位数据，选传奇页用自己的小标题。"""
+    if screen == "custom_lobby":
+        return "lobby"
+    if screen == "custom_select":
+        return "match_start"
+    return screen
+
+
 class ScreenWatcher:
     """经验值页、开局画面、大厅、淘汰画面、冠军横幅（见 config/screens.json）。
     经验值页的数字有动画：数字停下来（xp.json 的 still：那几格的像素和上一张差不多，不用识别引擎）就先读 RP 那四格，
@@ -1077,14 +1086,19 @@ class ScreenWatcher:
     def update(self, screen, frame, now, *, calibrated_xp_rois=None):
         """每截一帧调用一次。screen：这一帧是哪个画面（如 "xp"），都不是则为 None。"""
         self._read_held()
+        # 大横幅换成选传奇小标题，仍在同一段开局。保留原画面类型来选择文字区域。
+        selecting = screen == "custom_select"
+        if selecting:
+            screen = "match_start"
         if screen != self.current:
             self.leave()
-            if screen in ("match_start", "lobby"):
-                self.post.finish(returned_to_lobby=screen == "lobby")
+            if round_screen(screen) in ("match_start", "lobby"):
+                self.post.finish(returned_to_lobby=screen != "match_start")
             if screen == "champion":
                 self.post.on_champion(now, SOURCE_CHAMPION)
             self.enter_path = None
-            if screen is not None and self.keep_all:
+            # 组队大厅只需标记分局，不额外留存整页名单和聊天。
+            if screen not in (None, "custom_lobby") and self.keep_all:
                 name = f"{screen}_{now:%H%M%S}_enter.png"
                 self.enter_path = screenshots.path_for(self.run_dir, name)
                 if _shot(self.enter_path, frame, self.log, self.shot_errors):
@@ -1096,20 +1110,23 @@ class ScreenWatcher:
                 self.log(f"[{now:%H:%M:%S}] 进入{self._label(screen)}")
             self.current, self.frames, self.placement = screen, 0, None
             self._reset_xp()
-        if screen is not None:
+        if screen not in (None, "custom_lobby"):
             self.last = (frame.copy(), now)
             self.frames += 1
         if screen == "xp":
             self._watch_xp(frame, now, calibrated_rois=calibrated_xp_rois)
         if screen == "match_start" and not self.post.info_complete():
-            self.post.on_match_start(read_match_start(self.engine, frame, self.start_cfg), now)
+            cfg = self.start_cfg
+            if selecting:
+                cfg = {**cfg, "fields": cfg["custom_select"]}
+            self.post.on_match_start(read_match_start(self.engine, frame, cfg), now)
         if screen == "eliminated" and self.placement is None:
             self._read_placement(frame, now)
 
     def leave(self):
         """离开当前画面：存下最后一帧（保留全部时，只看到一帧的话进入时已经存过了；否则只存要读的经验值页）；
         如果是经验值页、这次停留还没读全，识别最后一帧（总结页正在读时先留着）。"""
-        if self.current is not None:
+        if self.current not in (None, "custom_lobby"):
             last_frame, last_time = self.last
             path = self.enter_path
             read_last = self.current == "xp" and not self.xp_full
@@ -2116,7 +2133,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     game_ratio, bars = layout.game_aspect(), layout.bars()
                 on_summary, on_xp = screen == "summary", screen == "xp"
                 speed.update(screen, hud_busy)  # 读结算画面、大厅时不让 Windows 降频
-                cues.update(screen, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
+                phase = round_screen(screen)
+                cues.update(phase, now)  # 提示音：小队打完了（总结页读完了由 summary、经验值页读全了由 other 告诉它）
                 if not in_match.active:
                     def _refresh_account():
                         acct_id, _, _ = platform_session.refresh(in_match=False, player_name=post.player_name)
@@ -2135,7 +2153,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                         note_official("hud", frame, hud_seen)
                     hud_seen, hud_counted = False, summary.saved
                 slow.lap("总结页")
-                if screen in ("match_start", "lobby"):
+                if phase in ("match_start", "lobby"):
                     _guard_db(summary.catch_up)  # 存总结页时先留着的队友、名字：回到大厅、下一局开局时读，在交对局中的数据之前
                     slow.lap("队友和名字")
                 hud_after_results |= on_summary or on_xp
@@ -2145,13 +2163,13 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     hud_after_results = False
                 if not match_updated and not squad_out_pending:
                     if checked_own:
-                        _guard_db(in_match.update, screen, frame, now, own_legend=own_legend)
+                        _guard_db(in_match.update, phase, frame, now, own_legend=own_legend)
                     else:
-                        _guard_db(in_match.update, screen, frame, now)
+                        _guard_db(in_match.update, phase, frame, now)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
                 slow.lap("对局中的数据")
-                recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
+                recording.update(phase, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
                 slow.lap("录像")
                 # 仅非对局态提前结算本局占用 避免下一局 match_start 在 post.finish 前清掉上一局 pending
                 if not in_match.active:
@@ -2175,7 +2193,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                               calibrated_xp_rois=calibrated_xp_rois)
                 finally:
                     finishing_xp = False
-                if left_results or screen in ("lobby", "match_start"):
+                if left_results or phase in ("lobby", "match_start"):
                     live_cal.finish_match_calibration()
                 slow.lap("经验值页、开局和上一局收尾")
                 if screen == "lobby" and not in_match.active and lobby_rois is None and not lobby.done:
@@ -2230,7 +2248,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")
             saved = total()
-            checkpoints.observe(last_screen if frame is not None else None, in_match, packs, seasons, post,
+            checkpoints.observe(round_screen(last_screen) if frame is not None else None, in_match, packs, seasons, post,
                                 now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark)
             engine.release_if_idle()
             usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())

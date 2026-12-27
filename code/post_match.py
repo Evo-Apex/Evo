@@ -83,7 +83,7 @@ OLD_XP_ONLY_NOTE = "没有总结页（第 2 名、冠军时没有这一页）：
 HUD_ONLY_NOTE = "没有总结页：击杀、助攻、伤害来自对局中右上角；击倒、生存时间、急救、重生缺失"
 ELIM_ONLY_NOTE = "只看到淘汰画面（没进总结页和经验值页）：只有名次，击杀、伤害、RP、段位缺失"
 CUSTOM_ELIM_NOTE = "没有总结页，自定义对局的击杀和伤害缺失"
-CUSTOM_LEFT_NOTE = "自定义对局提前回了大厅，没看到结算画面，名次留空"
+CUSTOM_LEFT_NOTE = "自定义对局已回到房间，没看到结算名次，请核对"
 LEFT_EARLY_NOTE = "提前回了大厅（没看到结算画面）：名次、RP 等下次回大厅时校准"
 REQUEUE_NOTE = "成盒后直接进了下一局（队长重新匹配），没看到结算画面"
 # 开局就退出、什么数据都没有的局（2026-12-02 用户定的：记下来，但场次和平均数不算它，见 in_stats）
@@ -469,8 +469,11 @@ def settle(conn, match_id, log=print):
         if _no_data(got, sources) and (not custom or all(
                 got.get(k, {}).get(SOURCE_HUD) == 0 for k in ("kills", "assists", "damage"))):
             info.append(QUIT_EARLY_NOTE if custom else QUIT_EARLY_RP_NOTE)
+        elif custom:
+            if fields.get("placement", row["placement"]) is None:
+                notes.append(CUSTOM_LEFT_NOTE)
         else:
-            info.append(CUSTOM_LEFT_NOTE if custom else LEFT_EARLY_NOTE)
+            info.append(LEFT_EARLY_NOTE)
     elif end == "requeue":
         info.append(REQUEUE_NOTE)
     elif end in ("stop", "next"):  # 还活着就没了下文：掉线、崩溃、停止记录

@@ -17,6 +17,14 @@
         "champion": {"keywords": ["冠軍"],
                      "_说明": "冠军横幅'你成為了冠軍'（另一处写'你是冠軍'，2026-11-05 按游戏官方繁体文本核对）。照用简体的参照图，关键字'冠軍'"},
         "squad_out": {"keywords": ["返回大廳"], "template_box": [1594, 1034, 102, 28]},
+        "custom_lobby": {"label": "自定义组队大厅", "anchor": ["top", "left"],
+                         "roi": [1050, 110, 200, 42], "keywords": ["選擇一支隊伍加入"], "upscale": 2,
+                         "template_box": [1058, 116, 184, 26], "min_similarity": 0.7, "aspect_vote": false,
+                         "_说明": "只看队伍上方的提示。返回这里结束上局，不读段位，也不当成开局。"},
+        "custom_select": {"label": "自定义选传奇", "anchor": ["top", "left"],
+                          "roi": [32, 10, 230, 39], "keywords": ["世界邊緣", "ALGS"], "upscale": 2,
+                          "template_box": [160, 16, 91, 29], "min_similarity": 0.65, "aspect_vote": false,
+                          "_说明": "选传奇时左上角的小标题。只在漏掉大横幅时补读模式与地图。"},
         "match_start_custom": {"as": "match_start", "label": "开局画面（自定义）", "anchor": ["top", "left"],
                                "roi": [120, 80, 600, 95], "keywords": ["世界邊緣", "ALGS"], "upscale": 2,
                                "template_box": [470, 87, 250, 76], "min_similarity": 0.6,
@@ -37,6 +45,7 @@
       }
     },
     "match_start.json": {
+      "custom_select": {"mode": {"roi": [32, 10, 230, 39]}, "map": {"roi": [33, 47, 90, 27]}},
       "modes": {"積分賽": "ranked", "三排": "pubs", "雙排": "pubs", "世界邊緣(ALGS)": "custom", "世界邊緣（ALGS）": "custom"},
       "maps": {"奧林匹斯": "奥林匹斯", "殘月": "残月", "世界邊緣": "世界尽头", "暴風點": "风暴点", "王者峽谷": "诸王峡谷", "電流區": "电力区域"},
       "_说明_maps": "画面上的写法 → 简体名字。2026-11-05 按游戏官方繁体文本核对：世界邊緣（World's Edge）、暴風點（Storm Point）、王者峽谷（Kings Canyon）、奧林匹斯、殘月、電流區（E-District）都是官方繁体译名（之前三个是照简体换繁体字猜的，猜错了）。双排'雙排'也已在游戏文本里见到"
