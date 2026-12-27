@@ -172,7 +172,7 @@
   var URLS = { list: "{{ url_for('feedback.posts') }}", post: "{{ url_for('feedback.create') }}",
                act: "{{ url_for('feedback.page') }}/", logs: "{{ url_for('settings.send_logs_setting') }}" };
   var KINDS = {{ kinds|tojson }}, STATUSES = {{ statuses|tojson }};
-  var QQ = "{{ feedback_group }}", TITLE_MIN = {{ title_min }};
+  var FEEDBACK_GROUP = "{{ feedback_group }}", TITLE_MIN = {{ title_min }};
   var OPEN = { open: 1, doing: 1 };
   var PLACEHOLDER = { bug: "什么时候出现的、怎么操作的、看到了什么。比如：昨晚 10 点那局排位打完，录像页里那局没有声音",
                       idea: "想要什么功能、用来做什么", other: "想说的话" };
@@ -210,11 +210,26 @@
   }
 
   // ---------- 小工具 ----------
+  function readJson(r) {
+    return r.text().then(function (text) {
+      var body = null;
+      if (text) {
+        try { body = JSON.parse(text); } catch (_e) { body = null; }
+      }
+      if (!r.ok) {
+        if (body && body.error) throw body;
+        var err = r.status === 403 ? "页面口令已过期，请刷新页面后重试" : "请求失败（HTTP " + r.status + "）";
+        throw { ok: false, error: err, status: r.status };
+      }
+      if (!body || typeof body !== "object") throw { ok: false, error: "后台返回格式异常" };
+      return body;
+    });
+  }
   function post(url, fields) {
     var body = new FormData();
     body.append("token", TOKEN);
     Object.keys(fields).forEach(function (k) { body.append(k, fields[k]); });
-    return fetch(url, { method: "POST", body: body }).then(function (r) { return r.json(); });
+    return fetch(url, { method: "POST", body: body }).then(readJson);
   }
   var msgTimer = null;
   function say(text) {
@@ -356,21 +371,29 @@
     }
     document.getElementById("fb-loading").textContent = "正在读取反馈…";
   }
+  var loadSeq = 0;
   function load(force, then) {
-    return fetch(URLS.list + (force ? "?force=1&t=" + encodeURIComponent(TOKEN) : "")).then(function (r) { return r.json(); }).then(function (res) {
+    var seq = ++loadSeq;
+    return fetch(URLS.list + (force ? "?force=1&t=" + encodeURIComponent(TOKEN) : "")).then(readJson).then(function (res) {
+      if (seq !== loadSeq) return;
       if (!res.ok) throw res;
       data = res;
       voted = setOf(res.voted); mine = setOf(res.mine); reported = setOf(res.reported);
       render();
       if (then) then();
     }).catch(function (err) {
+      if (seq !== loadSeq) return;
       list.setAttribute("aria-busy", "false");
-      list.textContent = "";
-      countEl.textContent = "";
       document.getElementById("fb-loading").textContent = "";
       var reason = err && err.error ? err.error : "Evo 的后台没有回答";
+      if (data) {
+        say("列表刷新失败：" + reason);
+        return;
+      }
+      list.textContent = "";
+      countEl.textContent = "";
       showState(err && err.offline ? "连不上反馈版的服务器" : "反馈没有读到",
-                reason + "。" + (err && err.offline ? "有的网络连不上它，" : "") + "可以过一会儿再试，或者加 QQ 群 " + QQ + " 反馈。", "再试一次", function () {
+                reason + "。" + (err && err.offline ? "有的网络连不上它，" : "") + "可以过一会儿再试，或者加 QQ 群 " + FEEDBACK_GROUP + " 反馈。", "再试一次", function () {
         state.hidden = true;
         showLoading();
         load(true);
@@ -513,7 +536,7 @@
   // ---------- 发反馈 ----------
   var dialog = document.getElementById("fb-dialog"), form = document.getElementById("fb-form");
   var titleIn = document.getElementById("fb-title"), bodyIn = document.getElementById("fb-body");
-  var contactIn = document.getElementById("fb-contact"), QQ = /^[1-9][0-9]{4,11}$/;
+  var contactIn = document.getElementById("fb-contact"), QQ_RE = /^[1-9][0-9]{4,11}$/;
   var logBox = document.getElementById("fb-log"), attach = document.getElementById("fb-attach");
   var busy = false, logCode = null;
   function kind() { return form.querySelector("input[name=kind]:checked").value; }
@@ -580,7 +603,7 @@
   bodyIn.addEventListener("input", counters);
   function contactError() {
     var v = contactIn.value.replace(/\s+/g, "");
-    return v && !QQ.test(v) ? "QQ 号要写 5–12 位数字" : "";
+    return v && !QQ_RE.test(v) ? "QQ 号要写 5–12 位数字" : "";
   }
   contactIn.addEventListener("blur", function () { fieldError("fb-contact-err", contactError()); });
   contactIn.addEventListener("input", function () { if (!contactError()) fieldError("fb-contact-err"); });
@@ -598,19 +621,20 @@
     }
     titleIn.value = ""; bodyIn.value = ""; contactIn.value = ""; logBox.checked = false; logCode = null;
     dialog.close();
-    load(true, function () {
-      jump(res.post);
-      say("发出去了（第 " + res.post + " 条）" + (res.log ? "，日志也带上了" : ""));
-    });
+    say("发出去了（第 " + res.post + " 条）" + (res.log ? "，日志也带上了" : ""));
+    load(true, function () { jump(res.post); });
   }
   function send(withLog) {
     var fields = { kind: kind(), title: titleIn.value, body: bodyIn.value, contact: contactIn.value.replace(/\s+/g, "") };
     if (withLog && logCode) fields.log = logCode;
     document.getElementById("fb-busy-text").textContent = "正在发送…";
     step("busy");
-    return post(URLS.post, fields).then(finish, function () { finish({ ok: false, error: "Evo 的后台没有回答" }); });
+    return post(URLS.post, fields).then(finish, function (err) {
+      finish({ ok: false, error: err && err.error ? err.error : "Evo 的后台没有回答" });
+    });
   }
   function sendWithLog() {
+    if (busy) return;
     busy = true;
     if (logCode) return send(true);
     document.getElementById("fb-busy-text").textContent = "正在打包日志、发送…";
@@ -627,6 +651,7 @@
   }
   form.addEventListener("submit", function (e) {
     e.preventDefault();
+    if (busy) return;
     fieldError("fb-form-err");
     var t = titleIn.value.trim();
     if (t.length < TITLE_MIN) { fieldError("fb-title-err", "标题至少 " + TITLE_MIN + " 个字"); titleIn.focus(); return; }
@@ -636,8 +661,8 @@
     busy = true;
     send(false);
   });
-  dialog.querySelector("[data-fb-retry]").addEventListener("click", sendWithLog);
-  dialog.querySelector("[data-fb-nolog]").addEventListener("click", function () { busy = true; send(false); });
+  dialog.querySelector("[data-fb-retry]").addEventListener("click", function () { if (busy) return; sendWithLog(); });
+  dialog.querySelector("[data-fb-nolog]").addEventListener("click", function () { if (busy) return; busy = true; send(false); });
   dialog.querySelector("[data-fb-back]").addEventListener("click", function () { step("form", "#fb-submit"); });
   dialog.querySelectorAll("[data-fb-close]").forEach(function (b) { b.addEventListener("click", function () { dialog.close(); }); });
   dialog.addEventListener("cancel", function (e) { if (busy) e.preventDefault(); });  // 正在发送时按 Esc 不关

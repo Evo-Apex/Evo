@@ -1130,8 +1130,9 @@ class PanelServer:
         if srv is not None:
             srv.shutdown()
             srv.server_close()
-            from panel_recordings import recording_test
+            from panel_recordings import recording_test, stop_duo_alignment
 
+            stop_duo_alignment()
             recording_test.close()
 
 

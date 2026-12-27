@@ -17,6 +17,7 @@
 import re
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -56,6 +57,62 @@ def check_store(folder):
         out["认不得的种类：不记"] = True
     messages.clear(path=path)
     out["清空"] = messages.recent(path=path) == []
+    return out
+
+
+def check_lifecycle(folder):
+    out = {}
+    recreate_path = folder / "messages-recreate.db"
+    first_ok = messages.add("notice", "首次消息", "删库前写入", key="recreate:1", path=recreate_path)
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{recreate_path}{suffix}").unlink(missing_ok=True)
+    unread_after_delete = messages.unread(recreate_path)
+    exists_after_unread = recreate_path.exists()
+    second_ok = messages.add("notice", "重建消息", "删库后写入", key="recreate:2", path=recreate_path)
+    rows = messages.recent(path=recreate_path)
+    out["同进程删库后自动重建表结构并恢复读写"] = (
+        first_ok
+        and unread_after_delete == 0
+        and not exists_after_unread
+        and second_ok
+        and [r["title"] for r in rows] == ["重建消息"]
+        and messages.unread(recreate_path) == 1
+    )
+
+    wal_path = folder / "messages-wal.db"
+    with closing(messages._connect(wal_path)) as conn:
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    bad_path = folder / "messages-corrupt.db"
+    bad_path.write_bytes(b"not a sqlite database")
+    opened = []
+    real_connect = sqlite3.connect
+
+    def _track_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    init_error_raised = False
+    conn_closed = False
+    messages.sqlite3.connect = _track_connect
+    try:
+        try:
+            messages._connect(bad_path)
+        except sqlite3.Error:
+            init_error_raised = True
+    finally:
+        messages.sqlite3.connect = real_connect
+    if len(opened) == 1:
+        try:
+            opened[0].execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            conn_closed = True
+        else:
+            opened[0].close()
+    bad_path.unlink(missing_ok=True)
+    out["连接启用 WAL 且初始化 SQL 失败时显式关闭连接"] = (
+        journal_mode == "wal" and init_error_raised and conn_closed
+    )
     return out
 
 
@@ -192,7 +249,13 @@ def main():
     storage.connect(db).close()
     panel_app.app.config["DB"] = str(db)
     out = {}
-    for part in (lambda: check_store(storage.DB_PATH.parent), check_page, check_hooks, check_squad_gone):
+    for part in (
+        lambda: check_store(storage.DB_PATH.parent),
+        lambda: check_lifecycle(storage.DB_PATH.parent),
+        check_page,
+        check_hooks,
+        check_squad_gone,
+    ):
         out.update(part())
     return report(out)
 

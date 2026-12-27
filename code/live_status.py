@@ -39,6 +39,7 @@ from datetime import datetime, timedelta, timezone
 
 import abogus
 import watch_proxy
+from net_route import gunzip_capped
 from paths import CONFIG_DIR
 
 CONFIG = json.loads((CONFIG_DIR / "watch.json").read_text(encoding="utf-8"))
@@ -506,30 +507,6 @@ def _douyin_by_page(room, get):
         with _douyin_lock:
             _douyin_inner[room] = inner
     return found
-
-
-def gunzip_capped(data, limit):
-    """有界流式解压 gzip（兼容拼接多段成员）；超限或流不完整抛 ValueError。"""
-    chunks, total, remaining = [], 0, data
-    while remaining:
-        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        room = limit - total + 1
-        chunk = decompressor.decompress(remaining, room)
-        if len(chunk) > limit - total or decompressor.unconsumed_tail:
-            raise ValueError("gzip 解压后太大")
-        if chunk:
-            total += len(chunk)
-            chunks.append(chunk)
-        tail = decompressor.flush()
-        if len(tail) > limit - total:
-            raise ValueError("gzip 解压后太大")
-        if tail:
-            total += len(tail)
-            chunks.append(tail)
-        if not decompressor.eof:
-            raise ValueError("gzip 不完整")
-        remaining = decompressor.unused_data
-    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 def douyin_enter(room, get=None, fast=False):

@@ -172,6 +172,49 @@ class XpPageRankAndProgressTests(unittest.TestCase):
         )
         self.assertEqual(reading_neg["rank_progress"], 200)
 
+    def test_zero_remaining_rp_transition_guard_unified(self):
+        """升段动画 0 分中途帧统一复用 remaining_rp 拦截 且不误拦非零或旧写法。"""
+        zero_cases = [
+            ("0 排位点数 ▶ 黄金 I", None, self.cfg_cn, "zh-CN", "750 排位点数"),
+            ("0 排位點數 ▶ 黃金 I", self.names_tw, self.cfg_tw, "zh-TW", "750 RP"),
+            ("00 RP ▶ 黄金 I", None, self.cfg_cn, "zh-CN", "750 排位点数"),
+            ("0,0 RP ▶ 黄金 I", None, self.cfg_cn, "zh-CN", "750 排位点数"),
+            ("O 排位点数 ▶ 钻石 III", None, self.cfg_cn, "zh-CN", "1000 排位点数"),
+            ("00 RP ▶ Gold I", self.names_en, self.cfg_en, "en", "750 RP"),
+            ("下一段位：0 RP ▶ 黄金 I", None, self.cfg_cn, "zh-CN", "750 排位点数"),
+        ]
+        for next_text, names, cfg, lang, full_progress in zero_cases:
+            with self.subTest(entry="zero_rp_transition_guard", next_text=next_text):
+                self.assertIsNone(xp_page.current_rank(next_text, names))
+                reading, problems = xp_page.read_xp(
+                    None, None, cfg, known=_base_known(next_text, full_progress, lang=lang)
+                )
+                self.assertEqual(problems, [])
+                self.assertEqual(
+                    (reading["rank_tier"], reading["rank_division"], reading["rank_progress"]),
+                    (None, None, None),
+                )
+                self.assertEqual(reading["rp_delta"], 30)
+
+        # 非零含零剩余点数与旧写法前缀不被误拦
+        preserved_cases = [
+            ("10 排位点数 ▶ 黄金 I", None, self.cfg_cn, "zh-CN", "", ("黄金", "II", 740)),
+            ("100 RP ▶ 白金 II", None, self.cfg_cn, "zh-CN", "", ("白金", "III", 650)),
+            ("32 RP ▶ 黄金 III", None, self.cfg_cn, "zh-CN", "718 排位点数", ("黄金", "IV", 718)),
+            ("下一段位：黄金 I", None, self.cfg_cn, "zh-CN", "500 排位点数", ("黄金", "II", 500)),
+        ]
+        for next_text, names, cfg, lang, prog_text, expected in preserved_cases:
+            with self.subTest(entry="nonzero_and_legacy_preserved", next_text=next_text):
+                self.assertEqual(xp_page.current_rank(next_text, names), expected[:2])
+                reading, problems = xp_page.read_xp(
+                    None, None, cfg, known=_base_known(next_text, prog_text, lang=lang)
+                )
+                self.assertEqual(problems, [])
+                self.assertEqual(
+                    (reading["rank_tier"], reading["rank_division"], reading["rank_progress"]),
+                    expected,
+                )
+
 
 def main():
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

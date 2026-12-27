@@ -2,13 +2,16 @@
 
 import math
 import re
+import statistics
 from dataclasses import replace
 
 import game_lang
+import layout
 
 TEAMMATE_SLOTS = ("left", "right")
 CARD_FIELDS = {"name": "player_name", "kda": "kda", "damage": "damage", "survival_time": "survival_time",
                "revives": "revives", "respawns": "respawns"}
+_CARD_STAT_FIELDS = ("kda", "damage", "survival_time", "revives", "respawns")
 _SLOT_FIELDS = (*CARD_FIELDS, "id")
 TEAMMATE_FIELD_NAMES = tuple(f"teammate_{slot}_{field}" for slot in TEAMMATE_SLOTS for field in _SLOT_FIELDS)
 
@@ -34,8 +37,25 @@ def _clip(roi, bounds):
         return x0, y0, x1 - x0, y1 - y0
 
 
+def _horizontal_scale(fields, official, base_size, content_size, base_transform=None):
+    if (isinstance(base_transform, (tuple, list)) and len(base_transform) == 4
+            and type(base_transform[2]) in (int, float)
+            and math.isfinite(base_transform[2]) and base_transform[2] > 0):
+        return base_transform[2]
+    ratios = [fields[name][2] / official[name]["roi"][2]
+              for name in _CARD_STAT_FIELDS
+              if name in fields and name in official and official[name]["roi"][2] > 0]
+    if len(ratios) >= 2:
+        return statistics.median(ratios)
+    base_w, base_h = base_size
+    cw, ch = content_size
+    if ch > 0 and cw / ch > base_w / base_h + layout.SAME_ASPECT:
+        return ch / base_h
+    return cw / base_w
+
+
 def derive_teammate_rois(field_rois: dict, image_size, cfg: dict | None = None,
-                         content_rect=None) -> dict[str, tuple[int, int, int, int]]:
+                         content_rect=None, base_transform=None) -> dict[str, tuple[int, int, int, int]]:
     """平移已校准的本人框，按卡片尺度定位 ID，优先使用队友的显式框。"""
     cfg = game_lang.load("summary.json") if cfg is None else cfg
     width, height = image_size
@@ -46,7 +66,7 @@ def derive_teammate_rois(field_rois: dict, image_size, cfg: dict | None = None,
     base_w, base_h = cfg["base_resolution"]
     pid_x, pid_y, pid_w, pid_h = cfg["teammates"]["player_id"]["roi"]
     kda, respawns = fields.get("kda"), fields.get("respawns")
-    sx = kda[2] / official["kda"]["roi"][2] if kda else cw / base_w
+    sx = _horizontal_scale(fields, official, (base_w, base_h), (cw, ch), base_transform)
     resp_y = official["respawns"]["roi"][1]
     sy = ch / base_h
     if kda and respawns and respawns[1] > kda[1]:

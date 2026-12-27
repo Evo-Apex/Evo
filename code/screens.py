@@ -172,9 +172,9 @@ class ScreenDetector:
         spec = self.cfg["screens"][name]
         return score is None or score >= spec.get("min_similarity", self.cfg["min_similarity"])
 
-    def similarity(self, frame, name):
+    def similarity(self, frame, name, *, official=False):
         """检查区域和参照图的外观相似度（-1 到 1，越大越像；几种大小取最像的）。没有参照图返回 None。"""
-        return self._similarity(self._region(frame, name), name)
+        return self._similarity(self._region(frame, name, official=official), name)
 
     def looks_like(self, frame, name):
         """第 1 步：外观像不像。没有参照图的画面一律算像（直接交给识别）。"""

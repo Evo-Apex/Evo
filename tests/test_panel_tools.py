@@ -97,6 +97,7 @@ def checks():
 
     page = client.get("/tools/launch-options")
     html = page.get_data(as_text=True)
+    out.update(launch_community_frontend_checks(html))
     out["Steam 启动项：启动项页有读取账号、选账号、读取启动项，没有\"应用到 Steam\"和写入确认弹窗（只读取 + 复制）"] = (
         all(f'id="{name}"' in html for name in ("apex-steam-read", "apex-steam-dialog", "apex-steam-account", "apex-steam-load"))
         and not any(name in html for name in ("apex-steam-apply", "apex-config-dialog", "应用到 Steam")))
@@ -701,6 +702,536 @@ assert.equal(String(h.status.dataset.error), "true");
 """
     ok_lock, _ = _run_apex_settings_node_contract(case_lock_and_status)
     out["游戏设置方案前端：读取、预览与确认应用全程输出等待提示并互斥锁定双按钮"] = bool(ok_lock)
+    return out
+
+
+def _extract_launch_script(html, marker):
+    for block in re.findall(r"<script>(.*?)</script>", html, re.S):
+        if marker in block:
+            return block
+    return ""
+
+
+def _run_launch_community_node_contract(script_js, case_code):
+    node = shutil.which("node")
+    if not node:
+        return None, "未找到 node"
+    harness = r"""
+import assert from "node:assert/strict";
+
+const SCRIPT_JS = __SCRIPT_JS__;
+
+function createDom() {
+  const byId = new Map();
+  const allEls = [];
+  const makeEl = (tag, id) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: id || "",
+      get className() { return Array.from(classes).join(" "); },
+      set className(v) {
+        classes.clear();
+        String(v || "").split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c); else classes.add(c);
+          } else if (force) classes.add(c); else classes.delete(c);
+        },
+      },
+      dataset: {},
+      children: [],
+      _text: "",
+      get textContent() { return this._text; },
+      set textContent(v) {
+        this._text = String(v ?? "");
+        if (this._text === "") this.children = [];
+      },
+      innerHTML: "",
+      hidden: false,
+      disabled: false,
+      title: "",
+      type: "",
+      value: "",
+      maxLength: 100,
+      checked: false,
+      tabIndex: 0,
+      parentElement: null,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      replaceWith(other) {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) {
+          other.parentElement = this.parentElement;
+          this.parentElement.children[idx] = other;
+        }
+        if (other.id) byId.set(other.id, other);
+      },
+      remove() {
+        if (!this.parentElement) return;
+        this.parentElement.children = this.parentElement.children.filter((x) => x !== this);
+        this.parentElement = null;
+      },
+      focus() {},
+      select() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        const fns = listeners.get(type) || [];
+        return Promise.all(fns.map((fn) => fn(event)));
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const c of node.children) {
+            if (matches(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    if (el.id) byId.set(el.id, el);
+    allEls.push(el);
+    return el;
+  };
+
+  function matchSingle(node, sel) {
+    if (sel.startsWith(".")) return node.classList.contains(sel.slice(1));
+    if (sel.startsWith("#")) return node.id === sel.slice(1);
+    const attrM = sel.match(/^([a-z0-9]*)?\[([^\]=]+)(?:="([^"]*)")?\]$/i);
+    if (attrM) {
+      const [, tag, attr, val] = attrM;
+      if (tag && node.tagName !== tag.toUpperCase()) return false;
+      if (attr.startsWith("data-")) {
+        const key = attr.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        if (!(key in node.dataset)) return false;
+        return val === undefined ? true : String(node.dataset[key]) === val;
+      }
+      const got = node.getAttribute(attr);
+      if (got === null) return false;
+      return val === undefined ? true : got === val;
+    }
+    return node.tagName === sel.toUpperCase();
+  }
+
+  function matches(node, sel) {
+    const parts = sel.trim().split(/\s+/);
+    if (parts.length === 1) return matchSingle(node, parts[0]);
+    if (!matchSingle(node, parts[parts.length - 1])) return false;
+    let cur = node.parentElement;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      while (cur && !matchSingle(cur, parts[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  const root = makeEl("div", "__root");
+  const add = (tag, id, parent = root, cls = "") => {
+    const e = makeEl(tag, id);
+    if (cls) e.className = cls;
+    parent.appendChild(e);
+    return e;
+  };
+
+  // 非官方 DOM
+  add("div", "lo-tips-list");
+  add("div", "lo-tips-state");
+  add("p", "lo-tips-state-text");
+  add("button", "lo-tips-retry");
+  add("p", "lo-tips-msg");
+  add("details", "lo-tips-promoted");
+  add("div", "lo-tips-promoted-list");
+  add("span", "lo-tips-promoted-count");
+  add("div", "lo-tips-mine");
+  add("ul", "lo-tips-mine-list");
+  add("span", "lo-tips-mine-count");
+  const tipDialog = add("dialog", "lo-tip-dialog");
+  const tipForm = add("form", "lo-tip-form", tipDialog);
+  add("input", "lo-tip-args", tipForm);
+  add("input", "lo-tip-effect", tipForm);
+  add("p", "lo-tip-args-err", tipForm);
+  add("p", "lo-tip-effect-err", tipForm);
+  add("span", "lo-tip-args-len", tipForm);
+  add("span", "lo-tip-effect-len", tipForm);
+  add("p", "lo-tip-err", tipForm);
+  add("button", "lo-tip-go", tipForm);
+
+  // 抄作业 DOM
+  add("button", "lo-tab-mine");
+  add("button", "lo-tab-copy");
+  add("div", "lo-panel-mine");
+  add("section", "lo-panel-copy");
+  const sortWrap = add("div", "", root, "lo-sort");
+  const sortHot = add("button", "sort-hot", sortWrap);
+  sortHot.dataset.sort = "hot";
+  const sortNew = add("button", "sort-new", sortWrap);
+  sortNew.dataset.sort = "new";
+  add("ul", "lo-cards");
+  add("div", "lo-state");
+  add("p", "lo-state-text");
+  add("button", "lo-retry");
+  add("div", "lo-msg");
+  add("span", "lo-msg-text");
+  add("button", "lo-msg-undo");
+  add("a", "lo-msg-login");
+  add("section", "lo-mine");
+  add("ul", "lo-mine-list");
+  add("span", "lo-mine-count");
+  const shareDialog = add("dialog", "lo-share-dialog");
+  const shareForm = add("form", "lo-share-form", shareDialog);
+  add("input", "lo-share-name", shareForm);
+  add("span", "lo-share-len", shareForm);
+  add("p", "lo-share-err", shareForm);
+  add("button", "lo-share-go", shareForm);
+  const signNo = add("input", "", shareForm);
+  signNo.setAttribute("name", "lo-signed");
+  signNo.setAttribute("value", "0");
+  signNo.checked = true;
+  add("input", "lo-sign-yes", shareForm);
+  add("span", "lo-sign-desc", shareForm);
+
+  class FakeFormData {
+    constructor() { this._data = {}; }
+    append(k, v) { this._data[k] = String(v); }
+  }
+
+  let confirmResult = true;
+  let confirmCalls = 0;
+  const pendingFetches = [];
+  globalThis.FormData = FakeFormData;
+  globalThis.setTimeout = () => 1;
+  globalThis.clearTimeout = () => {};
+  globalThis.location = { hash: "", pathname: "/tools/launch-options", search: "" };
+  globalThis.history = { replaceState() {} };
+  globalThis.window = {
+    EvoLaunch: {
+      syncTips() { return []; },
+      onTips() {},
+      tipOn() { return false; },
+      toggleTip() {},
+      picked() { return []; },
+      tipCount() { return 0; },
+      extra() { return ""; },
+      state() { return { on: [], vals: {}, extra: "", tips: [] }; },
+      has() { return true; },
+      apply() {},
+    },
+    evoConfirm: async () => { confirmCalls += 1; return confirmResult; },
+  };
+  globalThis.document = {
+    body: root,
+    getElementById(id) { return byId.get(id) || null; },
+    createElement(tag) { return makeEl(tag); },
+    querySelector(sel) { return root.querySelector(sel); },
+    querySelectorAll(sel) { return root.querySelectorAll(sel); },
+  };
+  globalThis.fetch = (url, opts) => new Promise((resolve, reject) => {
+    pendingFetches.push({
+      url,
+      method: (opts && opts.method) || "GET",
+      fields: opts && opts.body && opts.body._data ? opts.body._data : {},
+      ok(payload) {
+        resolve({ ok: true, status: 200, async json() { return payload; } });
+      },
+      httpHtml(statusCode, htmlBody = "<html>Forbidden</html>") {
+        resolve({
+          ok: statusCode >= 200 && statusCode < 300,
+          status: statusCode,
+          async json() { throw new SyntaxError("Unexpected token < in JSON: " + htmlBody); },
+        });
+      },
+      reject(err = new Error("network")) { reject(err); },
+    });
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  };
+  return {
+    byId, root, sortHot, sortNew, pendingFetches, flush,
+    setConfirm(v) { confirmResult = v; },
+    getConfirmCalls() { return confirmCalls; },
+  };
+}
+
+const h = createDom();
+new Function(SCRIPT_JS)();
+""" + case_code
+    harness = harness.replace("__SCRIPT_JS__", json.dumps(script_js))
+    # 经 stdin 传入脚本 避免超长命令行触发 Windows WinError 206
+    res = subprocess.run(
+        [node, "--input-type=module", "-"],
+        input=harness,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    return res.returncode == 0, (res.stderr or res.stdout).strip()
+
+
+def launch_community_frontend_checks(html):
+    out = {}
+    if not shutil.which("node"):
+        print("  ⏭ 跳过：本机未找到 node，跳过启动项社区前端契约测试")
+        return out
+
+    tips_js = _extract_launch_script(html, "/tools/launch-options/tips")
+    copy_js = _extract_launch_script(html, "/tools/launch-options/presets")
+
+    case_tips = r"""
+assert.equal(h.pendingFetches.length, 1);
+const tipOther = { id: 11, args: "-novid", effect: "跳过开场动画", up: 3, down: 1, review: "approved" };
+const tipMine = { id: 12, args: "+fps_max 144", effect: "限制帧率", up: 2, down: 0, review: "approved" };
+h.pendingFetches.shift().ok({
+  ok: true,
+  signed_in: true,
+  tips: [tipOther, tipMine],
+  me: { tips: [tipMine], tip_votes: {}, limits: { tips_per_account: 5 } },
+});
+await h.flush();
+
+// 1. load(true) 遇到 403 非 JSON HTML 时返回刷新提示而非断连文案
+await h.byId.get("lo-tips-retry").dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+h.pendingFetches.shift().httpHtml(403);
+await h.flush();
+assert.ok(h.byId.get("lo-tips-state-text").textContent.includes("刷新"), "403 列表刷新应提示刷新页面");
+assert.ok(!h.byId.get("lo-tips-state-text").textContent.includes("断开"));
+
+// 2. 投票在途并发锁、403 与断连中文提示、以及本人投稿按钮保持禁用
+const tipBoxes = h.byId.get("lo-tips-list").querySelectorAll(".lo-tip");
+const otherBox = tipBoxes.find((b) => String(b.dataset.tip) === "11");
+const mineBox = tipBoxes.find((b) => String(b.dataset.tip) === "12");
+const otherVotes = otherBox.querySelectorAll(".lo-vote");
+const mineVotes = mineBox.querySelectorAll(".lo-vote");
+assert.equal(mineVotes[0].disabled, true);
+
+await otherVotes[0].dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(otherVotes[0].disabled, true);
+assert.equal(otherVotes[1].disabled, true);
+assert.equal(otherVotes[0].getAttribute("aria-busy"), "true");
+// 在途连点不应发出重复请求
+await otherVotes[0].dispatch("click");
+assert.equal(h.pendingFetches.length, 1, "投票在途连点不应发出重复请求");
+
+h.pendingFetches.shift().httpHtml(403);
+await h.flush();
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("没投上"), "投票 403 应提示失败");
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("刷新"), "投票 403 应提示刷新页面");
+assert.equal(otherVotes[0].disabled, false);
+assert.equal(otherVotes[0].getAttribute("aria-busy"), null);
+assert.equal(mineVotes[0].disabled, true, "本人投稿按钮不可被误解锁");
+
+await otherVotes[0].dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+h.pendingFetches.shift().reject();
+await h.flush();
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("没投上"));
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("断开"));
+assert.equal(otherVotes[0].disabled, false);
+assert.equal(mineVotes[0].disabled, true);
+
+// 3. 删除：取消确认不锁不改文案；确认后锁定与忙碌态；403/断连恢复；成功后清理锁并重拉
+const delBtn = h.byId.get("lo-tips-mine-list").querySelector(".lo-mine-del");
+h.setConfirm(false);
+await delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 0);
+assert.equal(delBtn.disabled, false);
+assert.equal(delBtn.textContent, "删除");
+assert.equal(delBtn.getAttribute("aria-busy"), null);
+
+h.setConfirm(true);
+const delClick = delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(delBtn.disabled, true);
+assert.equal(delBtn.getAttribute("aria-busy"), "true");
+assert.equal(delBtn.textContent, "删除中…");
+await delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 1, "删除在途连点不应重复请求");
+h.pendingFetches.shift().httpHtml(403);
+await delClick;
+await h.flush();
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("没删掉"));
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("刷新"));
+assert.equal(delBtn.disabled, false);
+assert.equal(delBtn.textContent, "删除");
+assert.equal(delBtn.getAttribute("aria-busy"), null);
+
+const delNet = delBtn.dispatch("click");
+await h.flush();
+h.pendingFetches.shift().reject();
+await delNet;
+await h.flush();
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("没删掉"));
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("断开"));
+assert.equal(delBtn.disabled, false);
+assert.equal(delBtn.textContent, "删除");
+
+const delOk = delBtn.dispatch("click");
+await h.flush();
+h.pendingFetches.shift().ok({ ok: true });
+await delOk;
+await h.flush();
+assert.ok(h.byId.get("lo-tips-msg").textContent.includes("删掉了"));
+assert.equal(h.pendingFetches.length, 1, "删除成功后应触发 load(true)");
+assert.ok(h.pendingFetches[0].url.includes("force=1"));
+"""
+    ok_tips, err_tips = _run_launch_community_node_contract(tips_js, case_tips)
+    if not ok_tips:
+        print("  [tips 契约失败详情]", err_tips.splitlines()[-1] if err_tips else "")
+    out["启动项「非官方」前端：403 与断连失败提示、投票/删除在途并发锁与本人禁用态保留"] = bool(ok_tips)
+
+    case_copy = r"""
+// 1. 排序切换防竞态：旧 hot 响应晚于新 new 响应返回时不得覆盖列表
+await h.byId.get("lo-tab-copy").dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+assert.ok(h.pendingFetches[0].url.includes("sort=hot"));
+const hotReq = h.pendingFetches.shift();
+
+await h.sortNew.dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+assert.ok(h.pendingFetches[0].url.includes("sort=new"));
+const newReq = h.pendingFetches.shift();
+
+const presetNew = { id: 201, title: "最新方案", command: "-novid", items: [], up: 1, down: 0 };
+const presetMine = { id: 202, title: "我的方案", name: "我的方案", command: "+fps_max 144", items: [], up: 2, down: 0, signed: true };
+newReq.ok({
+  ok: true,
+  signed_in: true,
+  presets: [presetNew, presetMine],
+  me: { presets: [presetMine], votes: {} },
+});
+await h.flush();
+assert.equal(h.byId.get("lo-cards").querySelectorAll(".lo-card")[0].querySelector(".lo-card-title").textContent, "最新方案");
+
+// 过期的 hot 响应晚到，必须被 loadSeq 守卫丢弃
+hotReq.ok({
+  ok: true,
+  signed_in: true,
+  presets: [{ id: 101, title: "旧热门方案", command: "-high", items: [], up: 99, down: 0 }],
+  me: { presets: [], votes: {} },
+});
+await h.flush();
+assert.equal(h.byId.get("lo-cards").querySelectorAll(".lo-card")[0].querySelector(".lo-card-title").textContent, "最新方案");
+
+// 过期请求的错误回调也不能打断更新后的加载态
+await h.sortHot.dispatch("click");
+const staleErrReq = h.pendingFetches.shift();
+await h.sortNew.dispatch("click");
+const freshReq = h.pendingFetches.shift();
+staleErrReq.reject();
+await h.flush();
+assert.equal(h.byId.get("lo-state").getAttribute("aria-busy"), "true");
+freshReq.ok({
+  ok: true,
+  signed_in: true,
+  presets: [presetNew, presetMine],
+  me: { presets: [presetMine], votes: {} },
+});
+await h.flush();
+
+// 2. 投票在途并发锁、403 与断连中文提示、本人方案禁用态保留
+const cards = h.byId.get("lo-cards").querySelectorAll(".lo-card");
+const newVotes = cards[0].querySelectorAll(".lo-vote");
+const mineVotes = cards[1].querySelectorAll(".lo-vote");
+assert.equal(mineVotes[0].disabled, true);
+
+await newVotes[0].dispatch("click");
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(newVotes[0].disabled, true);
+assert.equal(newVotes[1].disabled, true);
+assert.equal(newVotes[0].getAttribute("aria-busy"), "true");
+await newVotes[0].dispatch("click");
+assert.equal(h.pendingFetches.length, 1, "抄作业投票在途连点不应重复请求");
+h.pendingFetches.shift().httpHtml(403);
+await h.flush();
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("没投上"));
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("刷新"));
+assert.equal(newVotes[0].disabled, false);
+assert.equal(mineVotes[0].disabled, true);
+
+await newVotes[0].dispatch("click");
+h.pendingFetches.shift().reject();
+await h.flush();
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("没投上"));
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("断开"));
+assert.equal(newVotes[0].disabled, false);
+assert.equal(mineVotes[0].disabled, true);
+
+// 3. 删除取消不锁、确认后在途锁与失败恢复
+const delBtn = h.byId.get("lo-mine-list").querySelector(".lo-mine-del");
+h.setConfirm(false);
+await delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 0);
+assert.equal(delBtn.disabled, false);
+assert.equal(delBtn.textContent, "删除");
+
+h.setConfirm(true);
+const delReq = delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 1);
+assert.equal(delBtn.disabled, true);
+assert.equal(delBtn.getAttribute("aria-busy"), "true");
+assert.equal(delBtn.textContent, "删除中…");
+await delBtn.dispatch("click");
+await h.flush();
+assert.equal(h.pendingFetches.length, 1, "抄作业删除在途连点不应重复请求");
+h.pendingFetches.shift().httpHtml(403);
+await delReq;
+await h.flush();
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("没删掉"));
+assert.ok(h.byId.get("lo-msg-text").textContent.includes("刷新"));
+assert.equal(delBtn.disabled, false);
+assert.equal(delBtn.textContent, "删除");
+
+// 4. 未登录点击投票保留快捷登录入口且不发请求
+await h.byId.get("lo-retry").dispatch("click");
+h.pendingFetches.shift().ok({
+  ok: true,
+  signed_in: false,
+  presets: [presetNew],
+  me: null,
+});
+await h.flush();
+const guestVote = h.byId.get("lo-cards").querySelector(".lo-vote");
+await guestVote.dispatch("click");
+assert.equal(h.pendingFetches.length, 0);
+assert.equal(h.byId.get("lo-msg-login").hidden, false);
+"""
+    ok_copy, err_copy = _run_launch_community_node_contract(copy_js, case_copy)
+    if not ok_copy:
+        print("  [copy 契约失败详情]", err_copy.splitlines()[-1] if err_copy else "")
+    out["启动项「抄作业」前端：排序切换防过期覆盖、403/断连提示与投票删除并发锁"] = bool(ok_copy)
     return out
 
 

@@ -1833,6 +1833,100 @@ def mate_slot_skip_and_backoff_checks():
     return out
 
 
+def mate_name_sampling_and_fallback_checks():
+    """队友延迟名字分散采样抗短暂遮挡与局末主切片读空回退早期切片契约"""
+    out = {}
+    legends = mock.Mock()
+    legends.scaled.return_value = {}
+    legends.identify.return_value = "wraith"
+    legends.name.side_effect = lambda key: {"wraith": "恶灵", "horizon": "地平线", "pathfinder": "探路者"}.get(key, key)
+    hud = Hud(None, legends=legends)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    names_cfg = {"places": {"hud": {"roi": [0, 0, 1, 1]}}, "max_hud_reads": 0}
+    t0 = datetime(2026, 12, 25, 10, 0, 0)
+
+    def make_watcher():
+        handed = []
+        post = mock.Mock(player_name="Me")
+        post.on_hud_final.side_effect = lambda payload: handed.append(payload)
+        w = InMatchWatcher(hud, post, lambda *_: None, names_cfg, weapons=mock.Mock(cfg={"gap_seconds": 1}))
+        w.weapons = mock.Mock()
+        w.weapons.result.return_value = []
+        return w, handed
+
+    # 场景 1 15 秒对局在 MATE_NAME_DELAY 后 t=2.0..2.9s 短暂遮挡 0.9 秒 后续恢复清晰仍可采到有效队友名
+    w1, handed1 = make_watcher()
+    cur_sec = [0.0]
+
+    def snip_occluded_window(_f, slot):
+        if 2.0 <= cur_sec[0] <= 2.9:
+            return f"occluded_{slot}"
+        return f"clear_{slot}"
+
+    def read_marker(snip, _left=None):
+        if isinstance(snip, str) and snip.startswith("clear_"):
+            return "MateAlpha" if snip.endswith("_0") else "MateBeta"
+        return None
+
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_legend", side_effect=lambda _f, s: "horizon" if s == 0 else "pathfinder"), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=snip_occluded_window), \
+            mock.patch.object(hud, "read_name", side_effect=read_marker), \
+            mock.patch.object(hud, "read_top", return_value=({"squads_left": 10, "kills": 0, "assists": 0, "participation": 0, "damage": 0, "rp_delta": None}, {}, {"squads_left"})), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        w1.update("match_start", frame, t0)
+        for step in range(51):
+            cur_sec[0] = round(step * 0.3, 1)
+            w1.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+        clear_delayed = [sum(1 for s in w1.mate_names[slot] if s.startswith("clear_")) for slot in range(2)]
+        w1.update("eliminated", frame, t0 + timedelta(seconds=15.3))
+        w1.update("lobby", frame, t0 + timedelta(seconds=16.0))
+    got_names_1 = [m["name"] for m in handed1[0]["mates"]] if handed1 else []
+    out[f"MATE_NAME_DELAY 后 0.9 秒短时遮挡恢复清晰仍采到有效队友名（clear_delayed={clear_delayed}, names={got_names_1}）"] = (
+        clear_delayed == [2, 2] and got_names_1 == ["MateAlpha", "MateBeta"]
+    )
+
+    # 场景 2 延迟切片全部 OCR 返回 None 时回退 mate_early 读出队友名 并在 _hand_over 末尾清空两份缓存
+    w2, handed2 = make_watcher()
+    cur_sec[0] = 0.0
+
+    def snip_early_only(_f, slot):
+        return f"early_{slot}" if cur_sec[0] < 2.0 else f"occluded_{slot}"
+
+    def read_early_only(snip, _left=None):
+        if isinstance(snip, str) and snip.startswith("early_"):
+            return "EarlyA" if snip.endswith("_0") else "EarlyB"
+        return None
+
+    with mock.patch.object(hud, "spectating", return_value=False), \
+            mock.patch.object(hud, "knocked", return_value=False), \
+            mock.patch.object(hud, "mode_badge", return_value=None), \
+            mock.patch.object(hud, "mate_legend", side_effect=lambda _f, s: "horizon" if s == 0 else "pathfinder"), \
+            mock.patch.object(hud, "mate_name_snip", side_effect=snip_early_only), \
+            mock.patch.object(hud, "read_name", side_effect=read_early_only), \
+            mock.patch.object(hud, "read_top", return_value=({"squads_left": 10, "kills": 0, "assists": 0, "participation": 0, "damage": 0, "rp_delta": None}, {}, {"squads_left"})), \
+            mock.patch.object(hud, "top_snip", return_value="top"), \
+            mock.patch.object(hud, "changed", return_value=False):
+        w2.update("match_start", frame, t0)
+        for step in range(9):  # 0.0..2.4s 采到早期切片与 1 块被遮挡的延迟切片后立即结束
+            cur_sec[0] = round(step * 0.3, 1)
+            w2.update(None, frame, t0 + timedelta(seconds=cur_sec[0]))
+        had_delayed = [len(w2.mate_names[slot]) for slot in range(2)]
+        had_early = [len(w2.mate_early[slot]) for slot in range(2)]
+        w2.update("eliminated", frame, t0 + timedelta(seconds=2.7))
+        w2.update("lobby", frame, t0 + timedelta(seconds=3.0))
+    got_names_2 = [m["name"] for m in handed2[0]["mates"]] if handed2 else []
+    cleared_ok = w2.mate_names == [[], []] and w2.mate_early == [[], []]
+    out[f"mate_names 全空时回退 mate_early 并释放缓存（delayed={had_delayed}, early={had_early}, names={got_names_2}, cleared={cleared_ok}）"] = (
+        all(c >= 1 for c in had_delayed) and all(c >= 1 for c in had_early)
+        and got_names_2 == ["EarlyA", "EarlyB"] and cleared_ok
+    )
+    return out
+
+
 def mode_badge_backoff_and_converge_checks():
     """排位无圆标退避收敛 正常外卡/遮挡恢复双票确认及新局重置契约"""
     out = {}
@@ -1932,6 +2026,96 @@ def mode_badge_backoff_and_converge_checks():
     return out
 
 
+def hud_kp_right_edge_and_crop_bounds_checks():
+    """右上角击杀行右边缘图标拒绝与裁剪边界保护契约"""
+    from types import SimpleNamespace
+
+    class _RecordingEngine:
+        def __init__(self):
+            self.shapes = []
+
+        def __call__(self, piece):
+            self.shapes.append(piece.shape)
+            return SimpleNamespace(txts=(), scores=())
+
+    engine = _RecordingEngine()
+    hud = Hud(engine)
+    top = hud.cfg["top_right"]
+    row = top["kp_row"]
+    ax, _, aw, _ = row["area"]
+    area_right = ax + aw
+    dy, dh = row["digits"]
+    tpl = hud.kp_templates["kills"]
+    tpl_h, tpl_w = tpl.shape
+    tpl_bgr = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+    tpl_y = row["icons"]["kills"]["template_box"][1]
+    base_w, base_h = hud.base
+    out = {}
+
+    frame_edge = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    x_edge = area_right - tpl_w
+    frame_edge[tpl_y:tpl_y + tpl_h, x_edge:x_edge + tpl_w] = tpl_bgr
+    edge_err = None
+    cells_edge = kp_edge = top_edge = None
+    engine.shapes.clear()
+    try:
+        cells_edge = hud.kp_cells(hud.kp_snip(frame_edge))
+        kp_edge = hud.read_kp(hud.kp_snip(frame_edge))
+        top_edge = hud.read_top(hud.top_snip(frame_edge))
+    except Exception as exc:
+        edge_err = repr(exc)
+    top_shown = top_edge[2] if top_edge is not None else None
+    edge_state = (edge_err, cells_edge, kp_edge, "kills" in top_shown if top_shown is not None else None)
+    out[f"击杀图标贴齐 kp_row 右界 {area_right}：不抛异常且拒绝贴边命中（{edge_state}）"] = (
+        edge_err is None
+        and cells_edge == {"kills": None, "assists": None}
+        and kp_edge == {"kills": 0, "assists": 0}
+        and top_shown is not None and "kills" not in top_shown
+    )
+
+    frame_near = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    x_near = area_right - tpl_w - 8
+    frame_near[tpl_y:tpl_y + tpl_h, x_near:x_near + tpl_w] = tpl_bgr
+    frame_near[dy:dy + dh, area_right + 2:area_right + 20] = 255
+    want_w = 7
+    want_ocr_w = want_w * top["upscale"] + 2 * top["pad"]
+    unclamped_ocr_w = row["digit_width"] * top["upscale"] + 2 * top["pad"]
+    cells_near = hud.kp_cells(hud.kp_snip(frame_near))
+    kills_shape = None if cells_near["kills"] is None else cells_near["kills"].shape
+    engine.shapes.clear()
+    hud.read_kp(hud.kp_snip(frame_near))
+    kp_ocr_widths = [s[1] for s in engine.shapes]
+    engine.shapes.clear()
+    top_values, _, top_near_shown = hud.read_top(hud.top_snip(frame_near))
+    top_ocr_widths = [s[1] for s in engine.shapes]
+    near_state = (kills_shape, kp_ocr_widths, top_ocr_widths, "kills" in top_near_shown, want_ocr_w)
+    out[f"击杀图标距 kp_row 右界 7px：裁片与 OCR 宽度严格钳制不越界（{near_state}）"] = (
+        kills_shape == (dh, want_w)
+        and kp_ocr_widths == [want_ocr_w]
+        and want_ocr_w in top_ocr_widths
+        and all(w != unclamped_ocr_w for w in top_ocr_widths)
+        and "kills" in top_near_shown
+        and top_values["kills"] is None
+    )
+
+    snip = hud.kp_snip(frame_near)
+    oob_rois = ([area_right, dy, 26, dh], [ax - 70, dy, 26, dh], [ax + 30, dy, 0, dh])
+    oob_res = []
+    oob_err = None
+    try:
+        for roi in oob_rois:
+            c = snip.crop(roi)
+            g = snip.gray(roi)
+            oob_res.append((c.size, g.size))
+    except Exception as exc:
+        oob_err = repr(exc)
+    oob_state = (oob_err, oob_res)
+    out[f"kp_snip 越界与零宽裁剪：返回空数组且不抛异常（{oob_state}）"] = (
+        oob_err is None and oob_res == [(0, 0), (0, 0), (0, 0)]
+    )
+    return out
+
+
 def main():
     print("0.3.0 新流程：对局中、一局结束、冠军、大厅校准、各来源的优先级")
     try:
@@ -1946,11 +2130,13 @@ def main():
         **own_legend_checks(),
         **hud_outline_cache_checks(),
         **hud_language_outline_compat_checks(),
+        **hud_kp_right_edge_and_crop_bounds_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
         **deleted_match_guard_checks(),
         **stale_hud_handover_checks(),
         **mate_slot_skip_and_backoff_checks(),
+        **mate_name_sampling_and_fallback_checks(),
         **mode_badge_backoff_and_converge_checks(),
         **panel_checks(),
         **hud_mode_checks(),

@@ -392,6 +392,68 @@ class PostMatchContractTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_insert_hud_only_formats_none_and_zero_fields(self):
+        """契约 6：无总结页仅 HUD 入库日志中 None 显示为 - 且 0 保留为 0。"""
+        conn = storage.connect(":memory:")
+        try:
+            t0 = datetime(2026, 12, 22, 20, 0, 0)
+
+            logs_a = []
+            pm_a = post_match.PostMatch(conn, log=logs_a.append)
+            pm_a.on_hud_final({
+                "started": t0,
+                "ended": t0 + timedelta(minutes=8),
+                "end": "eliminated",
+                "saw_start": True,
+                "own_dead": False,
+                "values": {
+                    "squads_left": None,
+                    "kills": 7,
+                    "assists": None,
+                    "participation": None,
+                    "damage": 0,
+                    "rp_delta": None,
+                },
+                "mates": [],
+                "weapons": [],
+                "legend": None,
+            })
+            pm_a.finish()
+            joined_a = "\n".join(logs_a)
+            self.assertIn("第 - 名，击杀/助攻 7/-，老板分 -，伤害 0，RP -", joined_a)
+            self.assertNotIn("None", joined_a)
+
+            t1 = t0 + timedelta(minutes=20)
+            logs_b = []
+            pm_b = post_match.PostMatch(conn, log=logs_b.append)
+            pm_b.on_hud_final({
+                "started": t1,
+                "ended": t1 + timedelta(minutes=5),
+                "end": "eliminated",
+                "saw_start": True,
+                "own_dead": False,
+                "values": {
+                    "squads_left": 12,
+                    "kills": 0,
+                    "assists": 0,
+                    "participation": 0,
+                    "damage": None,
+                    "rp_delta": -65,
+                },
+                "mates": [
+                    {"slot": "hud1", "name": "MateA", "legend": "恶灵"},
+                    {"slot": "hud2", "name": "MateB", "legend": "寻血猎犬"},
+                ],
+                "weapons": [],
+                "legend": None,
+            })
+            pm_b.finish()
+            joined_b = "\n".join(logs_b)
+            self.assertIn("第 12 名，击杀/助攻 0/0，老板分 0，伤害 -，RP -65", joined_b)
+            self.assertNotIn("None", joined_b)
+        finally:
+            conn.close()
+
 
 def main() -> bool:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PostMatchContractTest)

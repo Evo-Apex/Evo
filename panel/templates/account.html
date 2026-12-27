@@ -3,8 +3,8 @@
 {% block title %}账户 · Evo{% endblock %}
 
 {# 账户页（/account，panel_account.py，2026-12-01 账户系统第一版，照用户点过头的样子图；规则见 docs/面板.md"账户页"）。
-   从侧边栏账户菜单的"账户设置"进来。左边：账户（没登录是邮箱验证码登录；登录了是头像、昵称、换邮箱、退出、注销）、云备份；
-   右边：游戏账号（原来设置页的"账号"一栏，加"打开 Evo 时先看"）。登录、备份这些用脚本提交，回 JSON；做完要整页变的就重新打开这一页 #}
+   从侧边栏账户菜单的"账户设置"进来。左边：账户（没登录是邮箱验证码登录；登录了是头像、昵称、换邮箱、退出、注销）、云备份、手机战绩同步；
+   右边：游戏账号（原来设置页的"账号"一栏，加"打开 Evo 时先看"）、微信小程序。登录、备份这些用脚本提交，回 JSON；做完要整页变的就重新打开这一页 #}
 
 {% block content %}
 <div class="acct-layout">
@@ -119,10 +119,6 @@
       </div>
     </section>
     {% endif %}
-
-    {# 微信小程序（_cloud.html、panel_cloud.py；2026-12-01 用户要的，从设置页"常规"下面挪过来）：放在左栏最下面，跟云备份挨着。
-       绑定微信不用登录，没登录也显示；打包时去掉了 panel_cloud 就没有这一块 #}
-    {% if cloud_view is defined %}{% include "_cloud.html" %}{% endif %}
   </div>
 
   <div class="acct-col">
@@ -279,6 +275,10 @@
       {% endif %}
       {% endif %}
     </section>
+
+    {# 微信小程序（_cloud.html、panel_cloud.py）：放在右栏「游戏账号」下面。
+       绑定微信不用登录，没登录也显示；打包时去掉了 panel_cloud 就没有这一块 #}
+    {% if cloud_view is defined %}{% include "_cloud.html" %}{% endif %}
   </div>
 </div>
 

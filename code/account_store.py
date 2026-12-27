@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
+import threading
 
 import account
 import app_settings
@@ -21,6 +23,45 @@ SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ISOLATED_DB = re.compile(r"^evo_([A-Za-z0-9_-]{1,64})\.db$")
 _READ_ERROR = object()
 _WRITE_ERROR = object()
+_OWNER_CACHE_LOCK = threading.Lock()
+_OWNER_CACHE = {}
+_OWNER_CACHE_GEN = 0
+
+
+def _cache_key(base):
+    return os.path.normcase(os.path.abspath(os.fspath(base)))
+
+
+def _db_owner_stamp(path_str):
+    """采集主库与 WAL 文件指纹 缺失或非常规文件返回 None 读取异常返回 _READ_ERROR"""
+    try:
+        st = os.stat(path_str)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _READ_ERROR
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        wal_st = os.stat(path_str + "-wal")
+        wal_stamp = (wal_st.st_mtime_ns, wal_st.st_size)
+    except FileNotFoundError:
+        wal_stamp = None
+    except OSError:
+        return _READ_ERROR
+    return (st.st_mtime_ns, st.st_size, st.st_ino, wal_stamp)
+
+
+def _invalidate_owner_cache(base=None):
+    """主动失效指定主库或全部路径的归属缓存"""
+    global _OWNER_CACHE_GEN
+    key = None if base is None else _cache_key(base)
+    with _OWNER_CACHE_LOCK:
+        _OWNER_CACHE_GEN += 1
+        if key is None:
+            _OWNER_CACHE.clear()
+        else:
+            _OWNER_CACHE.pop(key, None)
 
 
 def same_file(a, b):
@@ -49,34 +90,61 @@ def has_isolated_db(account_id, *, base=DB_PATH):
 
 def _read_db_owner(base):
     """从主库 evo_meta 读取归属账户 不写入文件 读错返回 _READ_ERROR 防锁库抢占"""
-    path = Path(base)
-    if not path.is_file():
+    path_str = os.fspath(base)
+    key = os.path.normcase(os.path.abspath(path_str))
+    stamp = _db_owner_stamp(path_str)
+    if stamp is None:
+        with _OWNER_CACHE_LOCK:
+            _OWNER_CACHE.pop(key, None)
         return None
+    if stamp is _READ_ERROR:
+        return _READ_ERROR
+    with _OWNER_CACHE_LOCK:
+        gen = _OWNER_CACHE_GEN
+        cached = _OWNER_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    result = _READ_ERROR
     try:
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(Path(path_str).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         try:
             row = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (META_TABLE,),
             ).fetchone()
             if row is None:
-                return None
-            found = conn.execute(
-                f"SELECT value FROM {META_TABLE} WHERE key = ?",
-                (META_OWNER_KEY,),
-            ).fetchone()
-            value = found[0] if found else None
-            return value if _valid_id(value) else None
+                result = None
+            else:
+                found = conn.execute(
+                    f"SELECT value FROM {META_TABLE} WHERE key = ?",
+                    (META_OWNER_KEY,),
+                ).fetchone()
+                value = found[0] if found else None
+                result = value if _valid_id(value) else None
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
         return _READ_ERROR
+    # 只读打开 WAL 库可能新建 0 字节 wal 文件 复采指纹避免次次首读 miss
+    after_stamp = _db_owner_stamp(path_str)
+    if after_stamp == stamp or (
+        isinstance(after_stamp, tuple)
+        and after_stamp[:3] == stamp[:3]
+        and stamp[3] is None
+        and after_stamp[3] is not None
+        and after_stamp[3][1] == 0
+    ):
+        with _OWNER_CACHE_LOCK:
+            if _OWNER_CACHE_GEN == gen:
+                _OWNER_CACHE[key] = (after_stamp, result)
+    return result
 
 
 def _write_db_owner(base, account_id):
     """将主库归属原子写入或清除出主库 evo_meta 建表先走 storage 且已有归属绝不覆盖"""
     path = Path(base)
     if account_id is None and not path.is_file():
+        _invalidate_owner_cache(path)
         return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +180,8 @@ def _write_db_owner(base, account_id):
             conn.close()
     except (sqlite3.Error, OSError):
         return _WRITE_ERROR
+    finally:
+        _invalidate_owner_cache(path)
 
 
 def primary_owner(*, base=DB_PATH):

@@ -5,6 +5,8 @@ global_stats、map_rotation、predator_line（#172）和 finance_data、scrims_d
 - 发请求的那个线程（leader）出了没料到的异常，也和等着的线程拿同一份失败结果，异常写进日志；调用方不会一边抛异常一边拿字典
 - 等着的线程最多等 WAIT 秒；超时返回失败结果，不动槽位，leader 跑完照常放开
 - save_bytes / save_json：写临时文件再原子替换（Windows 上目标正被读时 PermissionError，照 app_settings 重试几次）；临时文件名带进程号、线程号和随机串，失败时删掉临时文件并把 OSError 抛给调用方
+- BackgroundRefresh：非阻塞 SWR 后台刷新状态机（esports_data、scrims_data 共用），原位复用调用方 lock 与 state 字典，管理单飞防重入、失败退避、完成事件等待与线程启动异常回滚
+- stat_key：按文件路径、修改时间与大小生成内存缓存键
 """
 
 import json
@@ -93,3 +95,79 @@ def save_json(path, data):
 def save_error(e):
     """save_json 抛的 OSError → 给玩家看的原因。"""
     return f"存不下数据文件（{e.strerror or e}）"
+
+
+def stat_key(path):
+    """按文件路径、修改时间与大小生成内存缓存键；文件不存在或不可读时抛 OSError。"""
+    st = Path(path).stat()
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
+class BackgroundRefresh:
+    """非阻塞 SWR 后台刷新状态机：原位复用调用方的 lock 与 state 字典，管理单飞防重入、失败退避与完成等待。"""
+
+    def __init__(self, lock, state, name, fail_backoff=30.0):
+        self.lock = lock
+        self.state = state
+        self.name = name
+        self.fail_backoff = fail_backoff
+        # 此处有意为之 原位复用调用方 state 字典保留扩展键
+        self.state.setdefault("running", False)
+        self.state.setdefault("error", None)
+        self.state.setdefault("failed_at", 0.0)
+        self.state.setdefault("done", None)
+
+    def _run(self, work, done):
+        error = None
+        try:
+            error = work()
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+        finally:
+            with self.lock:
+                self.state["running"] = False
+                if self.state["done"] is done:
+                    self.state["done"] = None
+                self.state["error"] = error
+                self.state["failed_at"] = time.time() if error is not None else 0.0
+            done.set()
+
+    def start(self, work, force=False):
+        now = time.time()
+        done = threading.Event()
+        with self.lock:
+            if self.state["running"]:
+                return True
+            if not force and self.state["error"] is not None and 0 <= now - self.state["failed_at"] < self.fail_backoff:
+                return False
+            self.state["running"] = True
+            self.state["done"] = done
+        try:
+            t = threading.Thread(target=self._run, args=(work, done), name=self.name, daemon=True)
+            t.start()
+        except RuntimeError:
+            with self.lock:
+                self.state["running"] = False
+                if self.state["done"] is done:
+                    self.state["done"] = None
+            done.set()
+            return False
+        return True
+
+    def wait(self, timeout=25):
+        with self.lock:
+            done = self.state["done"]
+        if done is not None:
+            done.wait(timeout=timeout)
+
+    def backoff_error(self):
+        with self.lock:
+            last_err = self.state["error"]
+            failed_at = self.state["failed_at"]
+        in_backoff = last_err is not None and 0 <= time.time() - failed_at < self.fail_backoff
+        return last_err, in_backoff
+
+    def clear_error(self):
+        with self.lock:
+            self.state["error"] = None
+            self.state["failed_at"] = 0.0

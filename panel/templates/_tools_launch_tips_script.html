@@ -13,6 +13,7 @@
     var promoted = document.getElementById("lo-tips-promoted"), promotedList = document.getElementById("lo-tips-promoted-list");
     var mineBox = document.getElementById("lo-tips-mine"), mineList = document.getElementById("lo-tips-mine-list");
     var data = { tips: [], me: null, signed_in: {{ 'true' if signed_in else 'false' }} };
+    var voting = {}, deleting = {};
     var THUMB = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v11"></path><path d="M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 7A2 2 0 0 1 17.5 21H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9Z"></path></svg>';
     var TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"></path></svg>';
 
@@ -22,11 +23,26 @@
       if (text !== undefined) e.textContent = text;
       return e;
     }
+    function readResponse(r) {
+      if (r.status === 403) return { ok: false, status: 403, error: "页面口令已过期，请刷新页面后再试" };
+      return r.json().then(function (d) { return d && typeof d === "object" ? d : null; }, function () { return null; }).then(function (d) {
+        if (!r.ok) {
+          return {
+            ok: false,
+            status: r.status,
+            code: d && d.code,
+            offline: d && d.offline,
+            error: (d && d.error) || ("请求失败（HTTP " + r.status + "），请稍后再试")
+          };
+        }
+        return d || { ok: false, status: r.status, error: "后台返回了无法识别的响应，请稍后再试" };
+      });
+    }
     function post(url, fields) {
       var body = new FormData();
       body.append("token", TOKEN);
       Object.keys(fields || {}).forEach(function (k) { body.append(k, fields[k]); });
-      return fetch(url, { method: "POST", body: body }).then(function (r) { return r.json(); });
+      return fetch(url, { method: "POST", body: body }).then(readResponse);
     }
     function say(text) { msg.textContent = text; }
     // 每人最多投几条：以服务器回的为准（服务器改了上限不用等 Evo 发版），读不到时用这一版 Evo 带的
@@ -37,7 +53,7 @@
       stateBox.setAttribute("aria-busy", "true");
       stateText.textContent = "正在读取网友提供的启动项…";
       retry.hidden = true;
-      fetch(URLS.list + (force ? "?force=1&t=" + encodeURIComponent(TOKEN) : "")).then(function (r) { return r.json(); }).then(function (res) {
+      fetch(URLS.list + (force ? "?force=1&t=" + encodeURIComponent(TOKEN) : "")).then(readResponse).then(function (res) {
         stateBox.setAttribute("aria-busy", "false");
         if (!res.ok) {
           stateText.textContent = (res.offline ? "连不上服务器：" : "没读到：") + res.error + "（已经选上的照样在框里）";
@@ -65,9 +81,25 @@
       var my = data.me && data.me.tip_votes ? data.me.tip_votes[t.id] : 0;
       b.setAttribute("aria-pressed", my === value ? "true" : "false");
       b.setAttribute("aria-label", (value > 0 ? "有效，点赞" : "没用，点踩") + "：" + t.args + "（现在 " + n.textContent + " 人）");
-      if (own) { b.disabled = true; b.title = "自己投的不能投"; }
+      if (own) { b.dataset.own = "1"; b.disabled = true; b.title = "自己投的不能投"; }
+      else if (voting[t.id]) { b.disabled = true; b.setAttribute("aria-busy", "true"); }
       b.addEventListener("click", function () { vote(t, value); });
       return b;
+    }
+
+    function setVoteBusy(id, busy) {
+      document.querySelectorAll(".lo-tip").forEach(function (box) {
+        if (String(box.dataset.tip) !== String(id)) return;
+        box.querySelectorAll(".lo-vote").forEach(function (b) {
+          if (busy) {
+            b.disabled = true;
+            b.setAttribute("aria-busy", "true");
+          } else {
+            b.removeAttribute("aria-busy");
+            b.disabled = b.dataset.own === "1";
+          }
+        });
+      });
     }
 
     // 一条：上面整块能点（装进框 / 拿出来），下面赞踩（转正了的没有）
@@ -141,20 +173,35 @@
         if (t.review === "approved" || t.review === "promoted") notes.push("赞 " + t.up + " · 踩 " + t.down);
         text.appendChild(el("span", "lo-mine-note" + (t.state || t.review === "rejected" ? " is-warn" : ""), notes.join("；")));
         li.appendChild(text);
-        var del = el("button", "btn btn-danger lo-mine-del", "删除");
+        var del = el("button", "btn btn-danger lo-mine-del", deleting[t.id] ? "删除中…" : "删除");
         del.type = "button";
         del.setAttribute("aria-label", "删除我投稿的：" + t.args);
+        if (deleting[t.id]) { del.disabled = true; del.setAttribute("aria-busy", "true"); }
         del.addEventListener("click", async function () {
+          if (deleting[t.id]) return;
           if (!await window.evoConfirm({
             title: "删除启动项参数",
             message: "确定删除「" + t.args + "」吗？赞和踩也会一起没了。",
             confirmText: "删除",
             danger: true
           })) return;
+          if (deleting[t.id]) return;
+          deleting[t.id] = true;
+          del.disabled = true;
+          del.setAttribute("aria-busy", "true");
+          del.textContent = "删除中…";
           post(URLS.base + t.id + "/delete").then(function (res) {
-            if (!res.ok) return say("没删掉：" + res.error);
+            if (!res.ok) return say("没删掉：" + (res.error || "请稍后再试"));
+            delete deleting[t.id];
             say("删掉了「" + t.args + "」");
             load(true);
+          }).catch(function () {
+            say("没删掉（Evo 窗口和后台断开了），过一会儿再试");
+          }).finally(function () {
+            delete deleting[t.id];
+            del.disabled = false;
+            del.removeAttribute("aria-busy");
+            del.textContent = "删除";
           });
         });
         li.appendChild(del);
@@ -164,10 +211,13 @@
 
     function vote(t, value) {
       if (!data.signed_in) return say("登录 Evo 账户以后才能点赞、点踩（在账户页登录）");
+      if (voting[t.id]) return;
       var my = (data.me && data.me.tip_votes && data.me.tip_votes[t.id]) || 0;
       var next = my === value ? 0 : value;  // 再点一下取消
+      voting[t.id] = true;
+      setVoteBusy(t.id, true);
       post(URLS.base + t.id + "/vote", { value: next }).then(function (res) {
-        if (!res.ok) return say("没投上：" + res.error);
+        if (!res.ok) return say("没投上：" + (res.error || "请稍后再试"));
         say("");
         t.up = res.up;
         t.down = res.down;
@@ -175,7 +225,13 @@
           data.me.tip_votes = data.me.tip_votes || {};
           if (next) data.me.tip_votes[t.id] = next; else delete data.me.tip_votes[t.id];
         }
+        delete voting[t.id];
         draw();
+      }).catch(function () {
+        say("没投上（Evo 窗口和后台断开了），过一会儿再试");
+      }).finally(function () {
+        delete voting[t.id];
+        setVoteBusy(t.id, false);
       });
     }
 

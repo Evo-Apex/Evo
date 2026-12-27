@@ -41,6 +41,28 @@ def clean(text, replace):
     return text.replace(" ", "").replace(",", "")
 
 
+def _clean_field_text(text, replace):
+    """仅对独立数值词元做字母转数字替换，避免英文标签中的 O/o/l/I 误变数字。"""
+    letter_map = {k: v for k, v in replace.items() if len(k) == 1 and k.isascii() and k.isalpha() and v.isdigit()}
+    for wrong, right in replace.items():
+        if wrong not in letter_map:
+            text = text.replace(wrong, right)
+    if letter_map:
+        letters = "|".join(re.escape(k) for k in letter_map)
+        # 仅在独立数值词元内替换字母 避免英文标签中的 O o l I 被误转为数字
+        token_re = re.compile(rf"(?<![A-Za-z])(?:[0-9]|{letters})+(?![A-Za-z])")
+
+        def _replace_token(match):
+            token = match.group(0)
+            if len(token) == 1 or any("0" <= ch <= "9" for ch in token):
+                for wrong, right in letter_map.items():
+                    token = token.replace(wrong, right)
+            return token
+
+        text = token_re.sub(_replace_token, text)
+    return text.replace(" ", "").replace(",", "")
+
+
 def parse(expect, text):
     """把文字转成数据。格式不对时返回 None。"""
     if expect == "kda":
@@ -49,7 +71,7 @@ def parse(expect, text):
         return tuple(int(g) for g in m.groups()) if m else None
     if expect == "duration":
         m = re.search(r"(\d{1,2}):(\d{2})", text)
-        return f"{m[1]}:{m[2]}" if m else None
+        return f"{m[1]}:{m[2]}" if m and int(m[2]) < 60 else None
     m = re.search(r"\d+", text)  # integer：取出其中的数字，比如"第6"取出 6
     return int(m[0]) if m else None
 
@@ -63,7 +85,7 @@ def in_range(value, bounds):
 
 def field_value(name, text, spec, cfg, *, strict=False):
     """按字段格式解析，伤害允许 OCR 把千位逗号读成点。"""
-    text = clean(text, cfg["replace"])
+    text = _clean_field_text(text, cfg["replace"])
     if name == "damage" and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
         text = text.replace(".", "")
     if strict:

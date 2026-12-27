@@ -30,6 +30,7 @@ from unittest import mock
 import fake_game
 from fake_game import SHOTS, _TEMP, load, report, run_collect  # 要在项目代码之前导入
 
+import cv2
 import numpy as np
 
 import app_settings
@@ -45,7 +46,7 @@ from legends import LegendDetector
 from lobby import LobbyReader
 from match_start import read_match_start
 from ocr import SMALL_CROP_PARAMS, create_engine, load_config
-from screens import GameScreens, ScreenDetector
+from screens import GameScreens, ScreenDetector, load_template
 from season_stats import SeasonPage
 from summary_page import read_summary
 from xp_page import read_xp
@@ -498,6 +499,104 @@ def custom_aspect_verify_checks():
     return out
 
 
+def roi_override_aspect_vote_checks():
+    """启用校准 ROI 覆写时，默认 similarity 沿用校准框，official=True 与比例投票仍按官方布局区分候选比例，且兼容双参替身。"""
+    out = {}
+    det = ScreenDetector(None)
+    cfg = det.cfg
+    spec = cfg["screens"]["summary"]
+    tmpl = load_template("summary")
+    frame = np.full((1440, 2560, 3), 25, dtype=np.uint8)
+    tx0, ty0, tx1, ty1 = layout.Mapping(frame.shape, cfg["base_resolution"], spec.get("anchor"), aspect=16 / 10).box(
+        spec["template_box"]
+    )
+    piece = cv2.cvtColor(
+        cv2.resize(tmpl, (max(1, tx1 - tx0), max(1, ty1 - ty0)), interpolation=cv2.INTER_AREA),
+        cv2.COLOR_GRAY2BGR,
+    )
+    frame[ty0:ty0 + piece.shape[0], tx0:tx0 + piece.shape[1]] = piece
+
+    rx0, ry0, rx1, ry1 = layout.Mapping(frame.shape, cfg["base_resolution"], spec.get("anchor"), aspect=16 / 10).box(
+        spec["roi"]
+    )
+    det.set_roi_overrides({"summary_screen": (rx0, ry0, rx1 - rx0, ry1 - ry0)})
+
+    class _EmptyLegends:
+        cfg = {"aspect_margin": 0.15}
+
+        def scores(self, _frame):
+            return []
+
+        def decide(self, _ranked):
+            return None
+
+    class _TwoArgScreen:
+        cfg = {"aspect_margin": 0.08, "min_similarity": 0.5, "screens": {"summary": {"label": "总结页"}}}
+        templates = {"summary": object()}
+
+        def similarity(self, _frame, _name):
+            aspect = layout.game_aspect()
+            return 0.92 if aspect is not None and abs(aspect - 16 / 10) < layout.SAME_ASPECT else 0.30
+
+    class _BrokenScreen:
+        cfg = {"aspect_margin": 0.08, "min_similarity": 0.5, "screens": {"summary": {"label": "总结页"}}}
+        templates = {"summary": object()}
+
+        def similarity(self, _frame, _name, *, official=False):
+            raise TypeError("broken internal similarity")
+
+    try:
+        default_scores = {}
+        official_scores = {}
+        for label, ratio in (("16:9", 16 / 9), ("16:10", 16 / 10), ("4:3", 4 / 3)):
+            layout.set_game_aspect(ratio)
+            default_scores[label] = det.similarity(frame, "summary")
+            try:
+                official_scores[label] = det.similarity(frame, "summary", official=True)
+            except TypeError:
+                official_scores[label] = None
+        layout.set_game_aspect(None)
+        margin = cfg["aspect_margin"]
+        min_sim = spec.get("min_similarity", cfg["min_similarity"])
+        default_locked = (
+            default_scores["16:10"] is not None
+            and default_scores["16:10"] >= min_sim
+            and abs(default_scores["16:9"] - default_scores["16:10"]) < 1e-6
+            and abs(default_scores["4:3"] - default_scores["16:10"]) < 1e-6
+        )
+        official_distinguishes = (
+            all(score is not None for score in official_scores.values())
+            and official_scores["16:10"] >= min_sim
+            and official_scores["16:10"] - max(official_scores["16:9"], official_scores["4:3"]) >= margin
+        )
+        voted_ratio, voted_where = game_aspect.AspectGuess(_EmptyLegends(), lambda: [det]).vote(frame)
+        voted_ok = (
+            voted_ratio is not None
+            and abs(voted_ratio - 16 / 10) < layout.SAME_ASPECT
+            and voted_where == spec["label"]
+        )
+        out[f"启用 summary_screen 校准覆写：默认 similarity 沿用校准框，official=True 与投票区分 16:10（"
+            f"default={default_scores}, official={official_scores}, vote={(voted_ratio, voted_where)}）"] = (
+            default_locked and official_distinguishes and voted_ok
+        )
+
+        two_arg_ratio, two_arg_where = game_aspect.AspectGuess(_EmptyLegends(), lambda: [_TwoArgScreen()]).vote(frame)
+        propagated = False
+        try:
+            game_aspect.AspectGuess(_EmptyLegends(), lambda: [_BrokenScreen()]).vote(frame)
+        except TypeError as exc:
+            propagated = "broken internal similarity" in str(exc)
+        out[f"比例投票兼容双参替身且不吞内部 TypeError（vote={(two_arg_ratio, two_arg_where)}, propagated={propagated}）"] = (
+            two_arg_ratio is not None
+            and abs(two_arg_ratio - 16 / 10) < layout.SAME_ASPECT
+            and two_arg_where == "总结页"
+            and propagated
+        )
+    finally:
+        layout.set_game_aspect(None)
+    return out
+
+
 def panel_checks():
     out = {}
     panel_app.app.config["DB"] = str(_TEMP / "panel.db")
@@ -787,7 +886,7 @@ def replay_checks(folder, w, h, want_rows, ratio, guess=False):
 def main():
     print("游戏画面比例（16:9 / 16:10 / 4:3 / 5:4 / 21:9）和黑边")
     checks = {**layout_checks(), **bars_checks(), **detect_checks(), **guess_watcher_checks(), **panel_checks(),
-              **resolution_panel_checks(), **custom_aspect_verify_checks()}
+              **resolution_panel_checks(), **custom_aspect_verify_checks(), **roi_override_aspect_vote_checks()}
     checks.update({f"第 31 赛季：{k}": v for k, v in s31_checks().items()})
     if not (ASPECT_16_10.is_dir() and ASPECT_4_3.is_dir()):
         print(f"  ⏭ 跳过截图部分：找不到 {ASPECT_16_10} 或 {ASPECT_4_3}（截图不在仓库里）")

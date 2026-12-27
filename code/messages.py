@@ -14,6 +14,7 @@
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 
 from paths import DB_DIR
 
@@ -34,17 +35,20 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_at ON messages (at);
 """
-_ready = set()
 
 
 def _connect(path=None):
-    path = path or PATH
+    path = Path(path) if path else PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=5)
-    conn.row_factory = sqlite3.Row
-    if str(path) not in _ready:
-        conn.executescript(SCHEMA)
-        _ready.add(str(path))
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)  # 每次打开幂等建表 避免删库重建后缓存失效
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -79,7 +83,7 @@ def recent(limit=200, kind=None, path=None):
 
 def unread(path=None):
     """没读的有几条（侧边栏的铃铛上显示）。还没有消息文件时不建，直接 0。"""
-    path = path or PATH
+    path = Path(path) if path else PATH
     if not path.is_file():
         return 0
     try:

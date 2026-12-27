@@ -426,6 +426,9 @@ def calibration_checks():
     import layout
     import numpy as np
     import teammates
+    from ui_calibration.geometry import image_to_normalized, normalized_to_image
+    from ui_calibration.models import CalibrationProfile, FieldCalibration
+    from ui_calibration.resolver import official_summary_boxes, unmap_box, with_derived_teammates
     from ui_calibration.teammates_roi import TEAMMATE_FIELD_NAMES, derive_teammate_rois
 
     size = (2560, 1440)
@@ -454,6 +457,65 @@ def calibration_checks():
                                                                          "roi": [736, 940, 300, 38]}}}
     custom_boxes = derive_teammate_rois(own, size, custom_cfg)
 
+    def make_profile(pid, res, rois, transform):
+        items = {name: FieldCalibration(name, image_to_normalized(roi, res), unmap_box(roi, transform),
+                                        source="manual", verified=True)
+                 for name, roi in rois.items()}
+        return CalibrationProfile(pid, res, (0, 0, *res), items, "2026-12-25T00:00:00Z", "2026-12-25T00:00:00Z",
+                                  verified=True)
+
+    size_1080 = (1920, 1080)
+    img_1080 = np.zeros((*size_1080[::-1], 3), dtype=np.uint8)
+    transform_1080 = official_summary_boxes(size_1080, "zh-CN", cfg=cfg)["kda"]["base_transform"]
+    full_1080 = {name: tuple(cfg["fields"][name]["roi"])
+                 for name in ("kda", "damage", "survival_time", "revives", "respawns")}
+    kda_width_stable = True
+    for kda_w in (120, 240):
+        edited_full = {**full_1080, "kda": (748, 404, kda_w, 42)}
+        direct_1080 = derive_teammate_rois(edited_full, size_1080, cfg)
+        partial_1080 = {"kda": (748, 404, kda_w, 42), "damage": full_1080["damage"]}
+        derived_profile = with_derived_teammates(
+            make_profile(f"kda-{kda_w}", size_1080, partial_1080, transform_1080), cfg, transform_1080)
+        prof_left = tuple(round(v) for v in normalized_to_image(
+            derived_profile.fields["teammate_left_damage"].normalized_roi, size_1080))
+        prof_right = tuple(round(v) for v in normalized_to_image(
+            derived_profile.fields["teammate_right_damage"].normalized_roi, size_1080))
+        read_damage_boxes = []
+
+        def capture_damage(_engine, _img, name, _spec, _cfg, _save, *, pixel_roi=None, strict=False):
+            if name == "damage":
+                read_damage_boxes.append(pixel_roi)
+            return {"status": "ok", "value": (1, 0, 1) if name == "kda" else 500 if name == "damage" else None}
+
+        with (patch.object(teammates, "read_field", side_effect=capture_damage),
+              patch.object(teammates, "read_name", return_value="TestMate"),
+              patch.object(teammates, "read_player_id", return_value=None)):
+            teammates.read_teammates(None, img_1080, cfg, roi_overrides=partial_1080)
+        expected_pair = ((218, 472, 180, 46), (1278, 472, 180, 46))
+        kda_width_stable &= (
+            (direct_1080["teammate_left_damage"], direct_1080["teammate_right_damage"]) == expected_pair
+            and (prof_left, prof_right) == expected_pair
+            and tuple(read_damage_boxes) == expected_pair
+        )
+
+    uw_size = (3440, 1440)
+    uw_official = official_summary_boxes(uw_size, "zh-CN", cfg=cfg)
+    uw_transform = uw_official["kda"]["base_transform"]
+    uw_damage = uw_official["damage"]["pixel_roi"]
+    uw_partial = {"damage": uw_damage}
+    uw_direct = derive_teammate_rois(uw_partial, uw_size, cfg)
+    uw_derived = with_derived_teammates(make_profile("uw-partial", uw_size, uw_partial, uw_transform), cfg, uw_transform)
+    uw_prof_left = tuple(round(v) for v in normalized_to_image(
+        uw_derived.fields["teammate_left_damage"].normalized_roi, uw_size))
+    uw_prof_right = tuple(round(v) for v in normalized_to_image(
+        uw_derived.fields["teammate_right_damage"].normalized_roi, uw_size))
+    uw_dx_ok = (
+        uw_direct["teammate_left_damage"][0] - uw_damage[0] == -707
+        and uw_direct["teammate_right_damage"][0] - uw_damage[0] == 707
+        and uw_prof_left[0] - uw_damage[0] == -707
+        and uw_prof_right[0] - uw_damage[0] == 707
+    )
+
     return {
         "左右卡片按中卡宽度平移，ID 按配置偏移与行距缩放，显式框优先":
             set(boxes) == set(TEAMMATE_FIELD_NAMES) and boxes["teammate_left_kda"] == (290, 593, 240, 47)
@@ -473,6 +535,8 @@ def calibration_checks():
             and [c.kwargs["pixel_roi"] for c in names.call_args_list] ==
             [boxes["teammate_left_name"], boxes["teammate_right_name"]]
             and len(mates) == 2 and all(m["revives"] is m["respawns"] is None for m in mates),
+        "1920x1080 单字段调整 kda 框宽不导致队友框水平漂移": kda_width_stable,
+        "3440x1440 超宽屏缺省 kda 部分校准按居中高度缩放推导 ±707px 偏移": uw_dx_ok,
     }
 
 
