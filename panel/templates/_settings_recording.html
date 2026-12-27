@@ -43,22 +43,6 @@
     </form>
   </div>
 
-  <div class="setting">
-    <div class="setting-text">
-      <div class="setting-name" id="rec-duo-name">双人复盘 <span class="tag-beta">实验</span></div>
-      <div class="setting-desc">在录像页并排播放两份本地整局录像，可自动对齐或手动微调。不会上传录像。</div>
-      {{ note(rec, "duo") }}
-    </div>
-    <form method="post" action="{{ url_for('recordings.toggle_duo') }}">
-      <input type="hidden" name="token" value="{{ token }}">
-      <input type="hidden" name="on" value="{{ '0' if rec.duo else '1' }}">
-      <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if rec.duo else 'false' }}" aria-labelledby="rec-duo-name">
-        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-        <span class="switch-state" aria-hidden="true">{{ '已开启' if rec.duo else '已关闭' }}</span>
-      </button>
-    </form>
-  </div>
-
   {# 录制策略（2026-11-29 用户定的）：Evo（自己录，默认）/ OBS（用玩家自己的 OBS 录）。开关关着时也显示（没有显卡编码器的电脑先选 OBS 再打开）。
      改了就存、页面重新打开；选 OBS 时下面写 OBS 连没连上，有"从 OBS 读取"（读 OBS 的控制接口设置：端口、密码） #}
   <form method="post" action="{{ url_for('recordings.save_strategy') }}" class="setting rec-group" id="rec-strategy-form" data-autosave>

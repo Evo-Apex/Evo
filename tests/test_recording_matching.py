@@ -41,7 +41,6 @@ class Matching(unittest.TestCase):
     def setUp(self):
         self.base = _TEMP.resolve() / self._testMethodName
         app_settings.set_value("recording_dir", str(self.base))
-        app_settings.set_value("recording_duo", True)
         db = self.base.parent / "matching.db"
         storage.connect(db).close()
         panel_app.app.config["DB"] = str(db)
@@ -73,16 +72,15 @@ class Matching(unittest.TestCase):
         return data
 
     def test_page(self):
-        # recordings_duo.html 只有一份整局也能选择 A，只剩高光时解释限制。
-        page = self.client.get("/recordings/duo").text
+        # 工具页双视角复盘只有一份整局也能选择 A 只剩高光时解释限制并保留外部 MP4 入口
+        page = self.client.get("/tools/duo-review").text
         self.assertIn('id="duo-match" data-url="/recordings/duo/match"', page)
-        self.assertNotIn('id="duo-a" disabled', page)
         self.assertIn(rid(self.a), page)
         make_clip(self.a, "击杀1", 1, 1, 1, 80, folder=self.base / "highlights")
         self.a.unlink()
-        page = self.client.get("/recordings/duo").text
-        self.assertIn('id="duo-a" disabled', page)
+        page = self.client.get("/tools/duo-review").text
         self.assertIn("仅支持整局录像", page)
+        self.assertIn("选本地 MP4", page)
 
     def test_scope(self):
         self.assertEqual(self.post(token="").status_code, 403)

@@ -191,6 +191,52 @@ def sound_offset(a, b):
     return Sound(lag / BINS, bool(strong and support == 3)) if support >= 2 else None
 
 
+def candidate_shifts(left, right, min_shift, max_shift, *, max_peaks=4):
+    """在给定偏移范围内聚合画面事件投票 返回最多 max_peaks 个粗偏移候选"""
+    if not left or not right or max_peaks <= 0 or min_shift > max_shift + 1e-6:
+        return []
+    votes = []
+    for idx, ea in enumerate(left):
+        weight = 1 if ea.kind in CLOCK else 2
+        for eb in right:
+            if ea.kind != eb.kind:
+                continue
+            d = ea.time - eb.time
+            if not (min_shift - 1e-6 <= d <= max_shift + 1e-6):
+                continue
+            if (ea.bits ^ eb.bits).bit_count() <= MATCH["bits"]:
+                votes.append((d, idx, weight))
+    if not votes:
+        return []
+    votes.sort(key=lambda item: item[0])
+    # 此处有意为之 滑动窗内同一 left 事件只保留最近的一票避免重复计权
+    clusters = []
+    lo = 0
+    for i, (center_d, _, _) in enumerate(votes):
+        while lo < i and center_d - votes[lo][0] > 0.12 + 1e-9:
+            lo += 1
+        best = {}
+        j = lo
+        while j < len(votes) and votes[j][0] - center_d <= 0.12 + 1e-9:
+            d, idx, weight = votes[j]
+            prev = best.get(idx)
+            if prev is None or abs(d - center_d) < abs(prev[0] - center_d):
+                best[idx] = (d, weight)
+            j += 1
+        score = sum(w for _, w in best.values())
+        center = float(median(d for d, _ in best.values()))
+        clusters.append((-score, -len(best), center))
+    clusters.sort()
+    min_sep = MATCH["radius"] * 0.75
+    selected = []
+    for _, _, center in clusters:
+        if all(abs(center - prev) >= min_sep for prev in selected):
+            selected.append(center)
+            if len(selected) >= max_peaks:
+                break
+    return selected
+
+
 def _pairs(left, right, early):
     # 两个方向都唯一才算一票。短复核遇到重复候选，交回完整窗口判断。
     hits = [(a, b) for a in left for b in right

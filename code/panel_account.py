@@ -95,6 +95,13 @@ def _wants_json():
     return request.headers.get("X-Evo-Fetch") == "1"
 
 
+def _stop_duo_sessions(reason="account_changed"):
+    # 此处有意为之 懒加载避免与 panel_common 循环导入
+    import panel_recordings
+
+    panel_recordings.stop_duo_alignment(reason=reason)
+
+
 def _nickname_hint():
     """第一次登录时建议的昵称：打得最多的那个游戏账号的名字（展示名）。"""
     accounts = game_accounts()
@@ -171,6 +178,7 @@ def login():
         old.close()
     g.pop("db_path", None)
     g.pop("account_view", None)
+    _stop_duo_sessions()
     isolated = account_store.isolated_owner(account_store.db_for(me["id"])) is not None
     note = "。战绩按 Evo 账户分开记，换回原来的账户就能看到之前的" if isolated else ""
     flash(f"已登录：{me['nickname']}。Evo 开着、没在打游戏的时候会自动把战绩备份到云端{note}", "ok")
@@ -194,6 +202,7 @@ def logout():
         old.close()
     g.pop("db_path", None)
     g.pop("account_view", None)
+    _stop_duo_sessions()
     flash("已退出登录。云端的备份还在，再登录就回来", "ok")
     if _wants_json():
         return _ok("已退出登录")
@@ -214,6 +223,7 @@ def delete():
         old.close()
     g.pop("db_path", None)
     g.pop("account_view", None)
+    _stop_duo_sessions()
     text = f"账户已注销，云端的 {n} 份备份也删了。这台电脑上的战绩不受影响" if n else "账户已注销。这台电脑上的战绩不受影响"
     flash(text, "ok")
     return _ok(text)
@@ -359,6 +369,7 @@ def restore():
         return _fail(AccountError(f"没恢复成（{e}）"))
     finally:
         _restoring.release()
+    _stop_duo_sessions()
     text = f"已从云端恢复 {done['matches']} 局。这台电脑原来的数据库另存在 {done['saved']}"
     flash(text, "ok")
     return _ok(text)
@@ -377,6 +388,7 @@ def merge():
         return _fail(AccountError(f"没合并成（{e}）"))
     finally:
         _restoring.release()
+    _stop_duo_sessions()
     also = "".join(f"、{n} {what}" for n, what in (
         (done["lobby"], "次大厅段位"), (done["seasons"], "条赛季数据"), (done["packs"], "次开箱记录")) if n)
     text = (f"已合并：加进来 {done['matches']} 局{also}；这台电脑原来有的没动。合并前的数据库另存在 {done['saved']}"
@@ -401,6 +413,7 @@ def default_view():
     else:
         everything[db_name()] = choice if choice == "all" else int(choice)
     app_settings.set_value(cloud_backup.DEFAULT_VIEW_KEY, everything)
+    _stop_duo_sessions()
     return _ok("已保存")
 
 

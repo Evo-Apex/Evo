@@ -9,47 +9,6 @@
 .rec-view-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
 /* 标题和刷新按钮一块：右边那组按钮换到下一行时，刷新留在标题这一行的最右边 */
 .rec-head-title { flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-/* 双人复盘。对调两列时选择框跟着画面一起换，A 始终是时间基准。 */
-.wrap.duo-wrap { max-width: none; padding: 16px clamp(12px, 2vw, 32px); }
-.rec-duo { container: duo / inline-size; }
-.rec-duo .duo-head { justify-content: flex-start; gap: 20px; }
-.duo-head h2 { margin: 0; font-size: 18px; }
-#duo-open, #duo-fullscreen { margin-left: auto; }
-.rec-duo:fullscreen { background: var(--bg); color: var(--text); padding: 12px; overflow: auto; display: flex; flex-direction: column; }
-.rec-duo:fullscreen > .note, .rec-duo:fullscreen #duo-choices, .rec-duo:fullscreen #duo-controls > :not(fieldset),
-.rec-duo:fullscreen #duo-status { display: none; }
-.rec-duo:fullscreen #duo-screens { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.rec-duo:fullscreen video { height: 100%; max-height: none; object-fit: contain; }
-.rec-duo [hidden], #duo-status:empty, #duo-controls[hidden] ~ .note { display: none; }
-.duo-row, .rec-duo label { display: flex; align-items: center; gap: 10px; }
-.duo-row { flex-wrap: wrap; justify-content: space-between; }
-.rec-duo label { font-size: 14px; white-space: nowrap; min-width: 0; }
-.rec-duo .note, #duo-status { margin: 10px 0 0; font-size: 14px; }
-.duo-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-.duo-labels { display: none; }
-.rec-duo:fullscreen .duo-labels { display: grid; text-align: center; }
-.rec-duo.duo-reversed .duo-pair > :first-child { order: 1; }
-.rec-duo select, .rec-duo input[type=number] { min-width: 0; font: inherit; color: var(--text); background: var(--select-bg);
-  border: 1px solid var(--input-border); padding: 7px 8px; border-radius: 6px; }
-.duo-pair select { flex: 1; text-overflow: ellipsis; }
-.duo-pair video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: max(210px, calc(100vh - 360px)); border-radius: 6px; background: #000; }
-#duo-transport { margin: 14px 0; padding: 0; border: 0; min-width: 0; }
-.rec-duo input[type=range] { flex: 1 1 120px; min-width: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
-.rec-duo input[type=number] { width: 7em; }
-.duo-trim { padding-top: 14px; border-top: 1px solid var(--border); }
-.duo-offset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rec-duo #duo-offset { width: 9em; }
-.rec-duo .duo-align { justify-content: flex-start; margin-top: 10px; }
-#duo-matches .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-.duo-align .note { flex: 1 1 18em; margin: 0; }
-.duo-offset .btn { min-width: 44px; padding: 8px; }
-@container duo (max-width: 800px) {
-  #duo-transport .duo-row, .duo-trim { justify-content: flex-start; }
-  #duo-seek, #duo-start-bar { flex-basis: 100%; order: -1; }
-  .duo-pair { margin-top: 8px; }
-  #duo-transport { margin: 8px 0; }
-  .duo-trim { padding-top: 8px; }
-}
 .rec-empty p { margin: 0; }
 /* 录哪个播放设备（设置页，2026-12-02）：设备名字很长，下拉框会把左边的说明挤成一窄条——这一行上下排，说明占满一行，下拉框放下面、跟着内容区宽 */
 /* 麦克风设备（2026-12-05，反馈版 #19）一样 */
@@ -605,4 +564,68 @@ html:has(.rec-watch) .side-holiday-lights span { animation: none; }
   .rec-hl-name { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) { .rec-hl-chip, .rec-hl-row, .rec-hl-chevron, .rec-hl-row input[type="range"]::-webkit-slider-thumb { transition: none; } }
+
+/* 播放页双视角跳转与分享复盘包弹窗 */
+.rec-watch-soft-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 4px;
+  border: 1px solid var(--border); text-decoration: none;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+.rec-watch-soft-btn:hover { border-color: var(--muted); }
+.rec-watch-soft-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+
+/* 弹窗自己当容器 窄的时候按弹窗自身宽度排 不使用全局窗口媒体查询 */
+.dialog.rec-share-dialog { width: min(560px, calc(100vw - 32px)); container: share-dialog / inline-size; border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 0.35); }
+[data-theme="light"] .dialog.rec-share-dialog { box-shadow: 0 12px 32px rgb(0 0 0 / 0.14); }
+.rec-share-dialog [hidden] { display: none !important; }
+.rec-share-body { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px 22px; }
+.rec-share-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rec-share-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.rec-share-close { border-radius: 4px; padding: 4px 10px; font-size: 13px; }
+.rec-share-field { display: flex; flex-direction: column; gap: 8px; }
+.rec-share-label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.rec-share-clip-panel { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--inset); }
+.rec-share-slider-row { display: grid; grid-template-columns: 78px minmax(100px, 1fr) 74px; align-items: center; gap: 10px; font-size: 13px; }
+.rec-share-slider-row label { color: var(--text); }
+.rec-share-slider-row input[type="range"] { width: 100%; margin: 0; accent-color: var(--p3-bg); cursor: pointer; }
+.rec-share-slider-row input[type="number"] { width: 100%; min-height: 34px; padding: 4px 8px; border-radius: 4px;
+  border: 1px solid var(--input-border); background: var(--select-bg); color: var(--text); font: inherit; font-size: 13px; text-align: right; }
+.rec-share-slider-row input:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.rec-share-window, .rec-share-hint, .rec-share-estimate { margin: 0; font-size: 12px; line-height: 1.5; }
+.rec-share-seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--inset); }
+.rec-share-seg button { flex: 1 1 160px; min-height: 34px; padding: 6px 12px; border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s; }
+.rec-share-seg button:hover:not(:disabled) { color: var(--text); }
+.rec-share-seg button.on { background: var(--card); color: var(--text); font-weight: 600;
+  box-shadow: none; border-color: var(--border); }
+.rec-share-seg button:disabled { opacity: 0.5; cursor: default; }
+.rec-share-seg button:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.rec-share-pills { display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; }
+.rec-share-pill { min-height: 30px; padding: 4px 11px; border-radius: 4px; font: inherit; font-size: 12px;
+  border: 1px solid var(--border); background: var(--card); color: var(--text);
+  cursor: pointer; transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+.rec-share-pill:hover:not(:disabled) { border-color: var(--muted); }
+.rec-share-pill.on { border-color: var(--p3-bg); background: color-mix(in srgb, var(--p3-bg) 12%, var(--card));
+  color: var(--info-text); font-weight: 600; }
+.rec-share-pill:disabled { opacity: 0.5; cursor: default; }
+.rec-share-pill:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 1px; }
+.rec-share-privacy { margin: 0; padding: 10px 12px; border-radius: 6px; font-size: 12px; line-height: 1.6;
+  background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+.rec-share-progress-wrap { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--inset); }
+.rec-share-progress-wrap progress { width: 100%; height: 8px; accent-color: var(--p3-bg); }
+.rec-share-status { margin: 0; font-size: 13px; color: var(--text); }
+.rec-share-error { margin: 0; font-size: 13px; color: var(--bad); }
+.rec-share-actions { flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.rec-share-soft-btn { border-radius: 4px; }
+@container share-dialog (max-width: 520px) {
+  .rec-share-slider-row { grid-template-columns: 72px minmax(80px, 1fr) 68px; }
+  .rec-share-body { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-watch-soft-btn, .rec-share-seg button, .rec-share-pill { transition: none; }
+}
 

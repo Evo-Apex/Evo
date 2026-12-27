@@ -33,7 +33,7 @@
   },
   "search": {"limit": 8, "seconds": 60},
   "match": {
-    "radius": 2, "bits": 16, "span": 3, "ticks": 4, "spread": 0.065,
+    "radius": 2, "anchor_radius": 15, "bits": 16, "span": 3, "ticks": 4, "spread": 0.065,
     "core": 0.026, "outlier": 0.042, "limit": 0.084, "drift": 0.04,
     "audio_gap": 0.25, "early_gap": 0.018
   }
