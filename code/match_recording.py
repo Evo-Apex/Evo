@@ -25,8 +25,8 @@
   （2026-12-01 反馈版 #35、#43：一局打完不回大厅、直接排下一局的玩家，以前每张大厅截图只读 2 块，读不完的越攒越多；
   关游戏时要一口气读完，托盘等 100 秒就强制结束记录程序，最后几局的高光没剪、整局留着）
 - 停：这一局结束（结算画面、回到大厅、停止记录）以后再录 tail_seconds 秒，拼 MP4 在后台线程里做，不耽误读结算画面
-- 录制模式"只录高光"（highlights.py，2026-11-21）：照样录整局；击杀、助攻读完（没有要读的就是 MP4 拼好）以后在后台
-  切出高光、删掉整局（一个勾了的事件都没有也删，2026-12-01 用户改的；切不成：整局留着）。和画质一样，每局开录时读设置
+- 录制模式"只录高光"（highlights.py）：照样录整局；拼好 MP4、读完待处理的击杀和助攻、核对本局总结后在后台
+  切出高光、删掉整局。确认没有勾选的事件也删，识别不全或切不成留着。和画质一样，每局开录时读设置
 - 录哪些模式（设置页的三个勾：排位 / 匹配 / 外卡，recorder.wanted_modes；2026-12-04 网友 PR #39 加的，比如只录排位；
   没设过 = 全录）。这一局是什么模式看 _match_mode：开局横幅读到的（PostMatch.info，live_collect 给的 mode）、右上角的
   外卡圆标。认不出模式的（横幅没读出来、混战等横幅上不是这三种的、Evo 中途才打开没看到横幅）照常录
@@ -101,6 +101,22 @@ def should_watch_knock(state):
 
 
 COUNTERS = {"kills": ("kill", "击杀"), "assists": ("assist", "助攻")}  # 右上角的哪一项 → (事件, 显示名)
+
+
+def _selected(keep_only, keep_rules):
+    """两种自动删片模式只需核对玩家选中的事件。"""
+    if keep_only is not None:
+        return highlights.selected(keep_only)
+    return set((keep_rules or {}).get("events") or ())
+
+
+def _uncertain(job, wanted):
+    check = job.get("highlight_check", {})
+    if check.get("kp_trimmed") and wanted & {"kill", "assist"}:
+        return "击杀、助攻采样超过缓存上限"
+    if check.get("gap") and wanted - {"champion"}:  # 冠军横幅独立于本人界面
+        return check["gap"]
+    return check.get("ambiguous") or job.get("uncertain")
 
 
 def count_events(values, max_jump=5):
@@ -219,6 +235,7 @@ class MatchRecorder:
         self.next_poll = 0.0
         self.said = set()  # 日志里已经说过的"录不了"的原因（每种说一次）
         self.workers = []  # 后台拼 MP4 的线程
+        self._clip_lock = threading.Lock()  # 直排多局回大厅时，后台任务别互相抢不等待的录像目录锁
         self._lock = threading.Lock()
         self._starting = None  # 后台开录状态字典 仅在 _lock 下读写
         self.knock_event = None
@@ -229,6 +246,8 @@ class MatchRecorder:
         self.legend_name = None
         self.recovered = False  # 上次没拼完的已经拼过了（每次记录只做一次）
         self.kp_snips, self.kp_last = [], {}  # 这一局击杀 / 助攻那一行变了的时候存下的 (时刻, 小块)；{项: 上一块存下时那一格的白字}
+        self._summary_post = None  # 仅采集线程查看，回到大厅或换局后不再补上一局
+        self.highlight_check = {}  # 每局独立的删片核对信息，随待读任务一起保存
         self.pending = []  # 录完了、还没读击杀数的几局（回到大厅后读，见 _read_kills；上次没读完的先读，见 _load_pending）
         self._pending_trimmed_logged = False
         self.hud = None  # 读击杀数用（InMatchWatcher 的 hud，停止记录时还要用）
@@ -261,6 +280,19 @@ class MatchRecorder:
         self.hud = in_match.hud
         self._warm_up(screen, tick)
         self._drain_start()
+        if self._summary_post is not None:
+            if self.covered not in (None, BANNER) and in_match.pending and in_match.started != self.covered:
+                self.highlight_check["ambiguous"] = "没看到新局开局画面，无法核对总结归属"
+                self._summary_post = None
+            elif self.rec is None or screen in END_SCREENS or screen in ("lobby", "match_start"):
+                self._note_summary()
+            if screen == "lobby" or (screen == "match_start" and (self.rec is None or self.stop_at is not None)):
+                self._summary_post = None
+        # 直排不回大厅，上一局无需读图的任务也可收尾。开局时不做 OCR。
+        if self.pending and screen == "match_start":
+            last = self.pending[-1]
+            if not last["snips"] and not last["values"] and last["finished"].is_set():
+                self._read_kills(0, index=-1)
         if self.rec is not None:
             if screen == "match_start" and not self.genuine:  # 靶场里直接排进了一局：靶场那段收尾（不留），这一局重新开录
                 self._finish()
@@ -314,6 +346,7 @@ class MatchRecorder:
         kills = (self.rules or {}).get("kills", {})
         deadline = time.monotonic() + kills.get("close_seconds", CLOSE_SECONDS)
         self._drain_start()
+        self._summary_post = None
         if self.rec is not None:
             self._finish()
         else:
@@ -369,7 +402,9 @@ class MatchRecorder:
         return float(self.rules.get("drop_fallback_seconds", 120))
 
     def note_place(self):
-        """在结算或收尾清空 PostMatch 前锁存本局有效名次 防止退回大厅后丢失。"""
+        """收尾可能才补读总结。在 post.finish 清空前，已停录的任务也再核对一次。"""
+        if self._summary_post is not None:
+            self._note_summary()
         if self.rec is None or not callable(self.place) or self.match_place == 1:
             return
         try:
@@ -501,6 +536,7 @@ class MatchRecorder:
             self.knocked_event, self.knocked_at = None, None
             self.kp_snips = []
         self.state, self.top, self.stop_at = in_match.state, None, None
+        self.highlight_check = {"gap": "跳伞时没认出本人，超时后才开始录"} if fallback else {}
         self.match_account = self._snapshot_account()
         self.match_place = None
         self.genuine = bool(in_match.saw_start)  # 从开局画面开录的（看到自己的界面才开录的，要等开局画面、结算画面）
@@ -515,6 +551,9 @@ class MatchRecorder:
             self.keep_only = None
             kr = highlights.keep_rules(settings)
             self.keep_rules = kr if kr["enabled"] else None
+        check_summary = _selected(self.keep_only, self.keep_rules) & {"kill", "assist", "knock", "champion"}
+        self._summary_post = getattr(in_match, "post", None) if check_summary else None
+        self._previous_id, self._summary_id = getattr(self._summary_post, "match_id", None), None
         self.next_poll = self.clock() + POLL_SECONDS
         if fallback:
             self.log(f"录像：开局画面以后 {self._fallback_seconds():.0f} 秒还没认出左下角你的传奇，先开始录了（设置里选的是跳伞时开始录）")
@@ -818,6 +857,32 @@ class MatchRecorder:
         if in_match.legend is not None:
             self.legend_name = in_match.hud.legends.name(in_match.legend)
 
+    def _note_summary(self):
+        """只取开录后第一份新总结及其补全。总结可能晚于停录，也可能在离开页面那一帧才保存。"""
+        post = self._summary_post
+        mid = getattr(post, "match_id", None)
+        summary = getattr(post, "summary", None)
+        if mid is None or mid == self._previous_id:
+            return
+        if self._summary_id not in (None, mid):
+            self.highlight_check["ambiguous"] = "同一段录像出现多份总结，无法确认归属"
+            self._summary_post = None
+            return
+        if not isinstance(summary, (list, tuple)) or not summary or not isinstance(summary[0], dict):
+            return
+        self._summary_id = mid
+        counts = self.highlight_check.setdefault("counts", {})
+        place = summary[0].get("placement")
+        if getattr(post, "champion", None) is not None or (type(place) is int and place == 1):
+            counts["champion"] = 1
+        elif type(place) is int and place > 1:
+            counts.setdefault("champion", 0)  # 只在总结明确非冠军时补缺，不覆盖已有冠军证据
+        kda = summary[0].get("kda")
+        if isinstance(kda, (list, tuple)):
+            for kind, count in zip(("kill", "assist", "knock"), kda):
+                if type(count) is int and count > 0:
+                    counts[kind] = count
+
     def _watch_knock(self, x, assist, cfg, tick):
         """中间那一行的"击倒"：刚出现、或者隔了 rearm_seconds 又出现、或者还在显示但左右挪了（换了名字）→ 记一次。
         "击倒"左边有"助攻，"（assist）记助攻击倒 assist_knock，没有记击倒 knock。同一行还在显示时后面哪一帧看出是助攻击倒，
@@ -860,7 +925,10 @@ class MatchRecorder:
             if last is None or mask.shape != last.shape or np.count_nonzero(mask != last) / mask.size >= cfg["change"]:
                 self.kp_last[name] = mask
                 changed = True
-        if changed and len(self.kp_snips) < cfg["max_snips"]:
+        if changed and len(self.kp_snips) >= cfg["max_snips"]:
+            self.highlight_check["kp_trimmed"] = True
+            return
+        if changed:
             rec = self.rec
             ts = _rec_now(rec)
             with self._lock:
@@ -885,10 +953,10 @@ class MatchRecorder:
             if (self.pending and self.pending[0] is job) or time.monotonic() >= until:
                 return  # 这一局没读完（没时间了），或者 MP4 还没拼好
 
-    def _read_kills(self, until):
-        """读最早那一局存下的击杀 / 助攻那一行，读到 until（time.monotonic 的时刻）为止、至少读一块；
+    def _read_kills(self, until, *, index=0):
+        """默认读队首；直排时可先处理队尾无需读图的上一局。读到 until（time.monotonic 的时刻）为止、至少读一块；
         读完了、MP4 也拼好了，算出每次击杀、助攻写进 .json。"""
-        job = self.pending[0]
+        job = self.pending[index]
         first = True
         while job["next"] < len(job["snips"]) and (first or time.monotonic() < until):
             first = False
@@ -897,19 +965,29 @@ class MatchRecorder:
                 value = self.hud.read_kp(snip)
             except Exception:  # noqa: BLE001 读一块出错不影响别的（也不影响记录）
                 value = {}
-            job["values"].append((t, value))
+            job["values"].append((t, value if isinstance(value, dict) else {}))
             job["next"] += 1
         if job["next"] < len(job["snips"]) or not job["finished"].is_set():
             return
-        self.pending.pop(0)
+        self.pending.pop(index)
         if not self.pending:
             self._pending_trimmed_logged = False
         self._drop_saved(job)
         if job["path"] is None or not Path(job["path"]).exists():  # MP4 没拼成，或者玩家已经在录像页删了
             return
         events, said = [], []
+        wanted = _selected(job["keep_only"], job.get("keep_rules"))
         for key, (kind, label) in COUNTERS.items():
-            found = count_events([(t, value.get(key)) for t, value in job["values"]], self.rules["kills"]["max_jump"])
+            values = [(t, value.get(key)) for t, value in job["values"]]
+            found = count_events(values, self.rules["kills"]["max_jump"])
+            if kind in wanted:
+                # 读数回落后即使总数重新对上，标记时刻也可能已经错过。
+                last = 0
+                for _, n in values:
+                    if n is None or n < last or n - last > self.rules["kills"]["max_jump"]:
+                        job["uncertain"] = f"右上角的{label}数没读全或前后对不上"
+                        break
+                    last = n
             events += [{"t": t, "kind": kind, key: k, "count": n} for t, k, n in found]
             if found:
                 said.append(f"{len(found)} 次{label}")
@@ -924,25 +1002,8 @@ class MatchRecorder:
             # 里面没有击杀/助攻，这一局会被当成"没满足条件"整局删掉（复核 2026-12-06）。整局留着，
             # 下次清理还有机会（.json 在，事件就没有）。
             log("录像：事件没写进 .json，这一局先不剪高光、也不按条件删（整局留着）")
-        elif job["keep_only"] is not None:  # 只录高光：击杀、助攻都标上了，现在剪（几秒，放后台）
-            self._background(lambda: self._apply_retention(job, log), "录像剪高光")
-        elif job.get("keep_rules") is not None:  # 整局按条件保留：击杀、助攻读完以后看留不留
-            # value 是 read_kp 一块的结果 {kills, assists}：读不出时该项是 None，整块出错时是 {}。
-            # 已经读到满足条件的（吃鸡、击杀达标、击倒、助攻）就直接按 .json 里的事件判，不用管个别读不出的块；
-            # 一件都没满足、又有块读不出来时才判断不了，整局留着（原则 4：读不出来不当作 0）
-            rules = job["keep_rules"]
-            unsure = False
-            if not highlights.matches_keep(events, rules):
-                wanted = set(rules.get("events") or ()) & {"kill", "assist"}
-                keys = [key for key, name in (("kills", "kill"), ("assists", "assist")) if name in wanted]
-                unsure = bool(keys) and any(
-                    not value or any(value.get(key) is None for key in keys)
-                    for _, value in job["values"]
-                )
-            if unsure:
-                log("录像：这一局有几次击杀 / 助攻没读出来，保留条件判断不了，整局留着")
-            else:
-                self._background(lambda: self._apply_retention(job, log), "录像按条件清理")
+        elif job["keep_only"] is not None or job.get("keep_rules") is not None:
+            self._background(lambda: self._apply_retention(job, log), "录像剪辑或清理")
 
     # ---------- 停止记录时没读完的：存到硬盘上，下次接着读 ----------
 
@@ -962,6 +1023,7 @@ class MatchRecorder:
             if any(s is None for s in states):
                 continue
             meta = {"version": 1, "path": str(job["path"]), "keep_only": job["keep_only"],
+                    "highlight_check": job.get("highlight_check", {}),
                     "keep_rules": job.get("keep_rules"),
                     "ffmpeg": None if job["ffmpeg"] is None else str(job["ffmpeg"]), "out_dir": str(job["out_dir"]),
                     "limit": job["limit"], "values": [[t, v] for t, v in job["values"]],
@@ -1002,6 +1064,7 @@ class MatchRecorder:
             finished.set()
             self.pending.append({"snips": snips, "next": 0, "values": [(t, v) for t, v in meta["values"]], "path": path,
                                  "finished": finished, "keep_only": meta["keep_only"],
+                                 "highlight_check": meta.get("highlight_check", {}),
                                  "keep_rules": meta.get("keep_rules"), "ffmpeg": meta["ffmpeg"],
                                  "out_dir": Path(meta["out_dir"]), "limit": meta["limit"], "saved": f})
         if self.pending:
@@ -1019,16 +1082,17 @@ class MatchRecorder:
 
     def _trim_pending(self):
         limit = self._max_pending_snips()
-        total = sum(len(job["snips"]) for job in self.pending)
+        total = sum(max(1, len(job["snips"])) for job in self.pending)
         dropped_jobs = 0
         while total > limit and len(self.pending) > 1:
             dropped = self.pending.pop(0)
-            total -= len(dropped["snips"])
+            total -= max(1, len(dropped["snips"]))
             dropped_jobs += 1
             self._drop_saved(dropped)
         trimmed_single = False
         if len(self.pending) == 1 and len(self.pending[0]["snips"]) > limit and self.pending[0]["next"] == 0:
             self.pending[0]["snips"] = self.pending[0]["snips"][-limit:]
+            self.pending[0].setdefault("highlight_check", {})["kp_trimmed"] = True
             trimmed_single = True
         if (dropped_jobs or trimmed_single) and not self._pending_trimmed_logged:
             self._pending_trimmed_logged = True
@@ -1046,11 +1110,18 @@ class MatchRecorder:
     def _apply_retention(self, job, log):
         """拼好即处理与回大厅补读共用同一入口。先判断留片，再检查目录容量。"""
         picked, rules = job["keep_only"], job.get("keep_rules")
-        if picked is not None:
-            highlights.keep_only(job["ffmpeg"], job["path"], picked, log=log)
-        elif rules is not None:
-            highlights.prune_unmatched(job["path"], rules, log=log)
-        recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
+        counts = job.get("highlight_check", {}).get("counts")
+        reason = _uncertain(job, _selected(picked, rules))
+        with self._clip_lock:  # 只有后台任务拿锁，不阻塞采集和开录
+            if picked is not None:
+                highlights.keep_only(job["ffmpeg"], job["path"], picked, log=log,
+                                     summary_counts=counts, uncertain=reason)
+            elif rules is not None:
+                if reason:
+                    log(f"录像：{reason}，整局留着（{Path(job['path']).name}）")
+                else:
+                    highlights.prune_unmatched(job["path"], rules, log=log, summary_counts=counts)
+            recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
 
     def _finish(self):
         self.note_place()
@@ -1101,11 +1172,16 @@ class MatchRecorder:
             self.log("录像：这一段没看到开局画面、也没看到结算画面（多半是靶场），不留")
             self._background(lambda: self._abort_after_poll(rec), "录像删掉靶场")
             return
+        if self.top is None and not snips:  # 见过本人的右上角但没显示击杀行是正常的零杀零助
+            self.highlight_check.setdefault("gap", "这一局没采到自己的右上角")
         job = {"snips": snips, "next": 0, "values": [], "path": None, "finished": threading.Event(),
+               "highlight_check": self.highlight_check,
                "keep_only": self.keep_only, "keep_rules": self.keep_rules, "ffmpeg": getattr(rec, "ffmpeg", None),
                "out_dir": rec.out_dir, "limit": self.limit}
         self.kp_last = {}
-        pending = bool(snips)
+        # 即使没有小图，晚到的总结仍可核对冠军等事件。沿用待读队列，后台拼片不等待。
+        # 开下一局会换新字典，回大厅或停止记录也先结束总结采集，之后才交给后台剪辑。
+        pending = bool(snips) or self._summary_post is not None
         if pending:
             self.pending.append(job)
             self._trim_pending()
@@ -1115,6 +1191,8 @@ class MatchRecorder:
                 self._wait_poll()
                 job["path"] = path = rec.finish(info)
                 if path is not None:
+                    if pending and not snips:
+                        return  # 先等本局核对、剪辑或清理，再执行容量上限，避免临时母片挤掉旧录像
                     if pending:
                         recorder.enforce_limit(job["out_dir"], job["limit"], log=self.log)
                     else:
