@@ -186,6 +186,13 @@ def _other_db_refs(conn, names):
                 for (text,) in ro.execute("SELECT evidence_path FROM matches WHERE evidence_path IS NOT NULL"):
                     if text.replace("/", "\\").rpartition("\\")[2].lower() in names:
                         refs.add(data_absolute(text).resolve())
+                has_deleted = ro.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deleted_matches'"
+                ).fetchone()
+                if has_deleted is not None:
+                    for (text,) in ro.execute("SELECT evidence_path FROM deleted_matches WHERE evidence_path IS NOT NULL"):
+                        if text.replace("/", "\\").rpartition("\\")[2].lower() in names:
+                            refs.add(data_absolute(text).resolve())
             finally:
                 ro.close()
         except (sqlite3.Error, OSError):
@@ -198,15 +205,26 @@ def _png_names(folders):
     return {path.name for folder in folders for path in folder.rglob("*.png")}
 
 
+def _deleted_evidence_paths(conn):
+    """回收站（deleted_matches）里仍需保留的截图绝对路径集合，防止 3 天恢复期内被误清。"""
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deleted_matches'"
+    ).fetchone()
+    if has_table is None:
+        return set()
+    return {data_absolute(row[0]).resolve() for row in conn.execute(
+        "SELECT evidence_path FROM deleted_matches WHERE evidence_path IS NOT NULL")}
+
+
 def removable(conn, folders, protect=frozenset(), other_refs=None):
-    """这些文件夹里可以删的截图：除了总结页截图、"待确认"的局要用的、protect 里的（绝对路径），全部。
+    """这些文件夹里可以删的截图：除了总结页截图、"待确认"的局要用的、回收站里保留的、protect 里的（绝对路径），全部。
     other_refs：别的 Evo 账户的库还在用的截图（_other_db_refs），调用的地方查过了就传进来，不再查一遍。"""
     if other_refs is None:
         other_refs = _other_db_refs(conn, _png_names(folders))
     if other_refs is None:
         return []
     needed = {data_absolute(row[0]).resolve() for row in conn.execute(
-        "SELECT evidence_path FROM matches WHERE needs_review AND evidence_path IS NOT NULL")} | set(protect) | other_refs
+        "SELECT evidence_path FROM matches WHERE needs_review AND evidence_path IS NOT NULL")} | _deleted_evidence_paths(conn) | set(protect) | other_refs
     return [path for folder in folders for path in sorted(folder.rglob("*.png"))
             if path.resolve() not in needed and not is_summary(path)]
 
@@ -363,7 +381,8 @@ def usage(conn):
         return count, size, Cleaned(0, 0, 0)
     other_refs = {os.path.normcase(p) for p in raw_other_refs}
     needed = {os.path.normcase(data_absolute(row[0]).resolve()) for row in conn.execute(
-        "SELECT evidence_path FROM matches WHERE needs_review AND evidence_path IS NOT NULL")} | other_refs
+        "SELECT evidence_path FROM matches WHERE needs_review AND evidence_path IS NOT NULL")} | {
+        os.path.normcase(p) for p in _deleted_evidence_paths(conn)} | other_refs
     deleted = converted = deleting = converting = 0
     start = len(os.fspath(live)) + 1  # 路径里 live\ 后面那一段的开头
     for path, n in files:
@@ -424,6 +443,16 @@ def discard(conn, row, removing=False):
                           (row["evidence_path"], row["match_id"])).fetchone()[0]
     if shared:
         return False
+    has_deleted = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deleted_matches'"
+    ).fetchone()
+    if has_deleted is not None:
+        shared_deleted = conn.execute(
+            "SELECT COUNT(*) FROM deleted_matches WHERE evidence_path = ? AND match_id != ?",
+            (row["evidence_path"], row["match_id"]),
+        ).fetchone()[0]
+        if shared_deleted:
+            return False
     path = data_absolute(row["evidence_path"]).resolve()
     other_refs = _other_db_refs(conn, {path.name})
     if other_refs is None or path in other_refs:
@@ -433,3 +462,11 @@ def discard(conn, row, removing=False):
     except OSError:  # 比如正被别的程序打开：这次不删，截图位置也留着
         return False
     return True
+
+
+def purge_expired_deleted_matches(conn, *, now=None, days=storage.DELETED_MATCH_RETENTION_DAYS):
+    """自动清理超过保留期（默认 3 天）的已删除战绩，并同步清理它们独占的记录截图。返回清理条数。"""
+    expired = storage.purge_expired_deleted_matches(conn, now=now, days=days)
+    for row in expired:
+        discard(conn, row, removing=True)
+    return len(expired)

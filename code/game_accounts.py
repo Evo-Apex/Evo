@@ -872,6 +872,9 @@ def delete_account(conn, account_id, *, pack_receipts=None):
         match_ids = [(r["match_id"],) for r in matches]
         for table in ("matches", "teammates", "readings", "weapon_holds"):
             conn.executemany(f"DELETE FROM {table} WHERE match_id = ?", match_ids)
+        for table in ("deleted_matches", "calibration_offsets"):
+            if _has_table(conn, table):
+                conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
         conn.executemany("DELETE FROM lobby_readings WHERE reading_id = ?", [(r["reading_id"],) for r in lobby])
         conn.executemany("DELETE FROM season_stats WHERE stat_id = ?", [(r["stat_id"],) for r in seasons])
         packs, receipts = pack_storage.delete_account_packs(conn, account_id=account_id)

@@ -309,9 +309,12 @@ def cached_adjustments(conn):
     if not lobby:
         found = []
     else:
-        games = conn.execute(
-            "SELECT ended_at, mode, rp_delta, player_name, account_id FROM matches ORDER BY ended_at, match_id"
-        ).fetchall()
+        # 仅战绩页对账时计入已删局的 RP。老库可能还没有抵扣表。
+        columns = "ended_at, mode, rp_delta, player_name, account_id, match_id"
+        sql = f"SELECT {columns} FROM matches"
+        if game_accounts._has_table(conn, "calibration_offsets"):
+            sql += f" UNION ALL SELECT {columns} FROM calibration_offsets"
+        games = conn.execute(sql + " ORDER BY ended_at, match_id").fetchall()
         found = adjustments(lobby, games)
     post_stamp = game_accounts.db_change_stamp(conn)
     if stamp is not None and post_stamp == stamp:
