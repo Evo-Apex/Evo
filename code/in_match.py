@@ -50,9 +50,6 @@ BADGE_INITIAL_PROBES = 5  # 模式圆标开局维持 1 秒间隔的连续探测�
 BADGE_BACKOFF_STEPS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 模式圆标持续未命中后的退避间隔秒数 收敛后每 60 秒低频巡检
 
 
-_NOT_GIVEN = object()  # 未传采集循环同帧结论 与已查无 HUD 的 None 区分
-
-
 class InMatchWatcher:
     VOTES = 2  # 同一个传奇认出这么多次才算数
 
@@ -76,6 +73,7 @@ class InMatchWatcher:
         self.checks = 0  # 看了几次左下角（统计用）
         self.name_reads = 0  # 一局结束时读了几次自己的名字（统计用）
         self.top_reads = 0  # 一局结束时读了几块右上角（统计用）
+        self.skip_highlight_frame = False  # 采集循环逐帧设置，跳过缓存帧、黑帧和未确认的结束画面
         self.saw_game = False  # 这一张上认出了自己的界面或观战（记录程序看"很久没看到游戏"用，见 live_collect.NoGameWatch）
         self.active = False  # 正在对局中：截图加快
         self._reset(saw_start=False)
@@ -94,6 +92,7 @@ class InMatchWatcher:
         self._knock_muted = False  # 倒地抖动告警后本局折叠后续存活与倒地刷屏
         self._knock_suppressed = 0  # 告警后被折叠的存活与倒地日志条数
         self.dead_at = None  # 成盒的时间（被复活后清掉）
+        self.spectator_view = False  # 录像只用它排除观战，不据此补记成盒或开始对局
         self.spectated = {}  # 成盒以后观战的人用的传奇（编号 → 次数）：是队友 = 队友还活着；不是 = 自己是最后一个
         self.votes, self.legend = {}, None
         self.mate_votes = [{}, {}]
@@ -125,8 +124,8 @@ class InMatchWatcher:
     def pending(self):
         return self.started is not None and not self.done
 
-    def update(self, screen, frame, now, *, own_legend=_NOT_GIVEN):
-        """own_legend：采集循环在同一帧上已经认出来的自己的传奇（live_collect 传；不给就自己认）。"""
+    def update(self, screen, frame, now, *, player_view=None):
+        """复用同帧的（本人传奇，观战标签）。None 表示还没查，(None, False) 表示都没认出。"""
         self.saw_game = False
         if screen == "match_start":
             self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
@@ -141,6 +140,9 @@ class InMatchWatcher:
                     self.before_next_match()
                 self._reset(saw_start=True)
                 self.post.on_legend(None, now)
+            # 整局没认出头像时没有 pending，直排下一局也要放开上一局的观战限制。
+            if not self.pending:
+                self.spectator_view = False
             self.saw_start = self.active = True
             return
         if screen in END_SCREENS or screen == "lobby":
@@ -156,17 +158,19 @@ class InMatchWatcher:
             if stale_end and screen != "lobby":
                 # 此处有意为之 仅在旧局超窗交接后推进 done_at 避免新局结算页期间偶发误认 HUD 立即触发 finish
                 self.done_at = now
-            self.active = False
+            self.active = self.spectator_view = False
             return
         if screen is not None:
             self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
             return
         self.checks += 1
         # 此处有意为之 复用采集循环同帧结果避免双查 始终保持全量 min_margin 比对
-        own = self.hud.own_legend(frame) if own_legend is _NOT_GIVEN else own_legend
+        own, spectating = self.hud.player_view(frame) if player_view is None else player_view
         if own is None:
             self._pending_state, self._pending_frames, self._recover_frames = None, 0, 0
-            if self.pending and self.hud.spectating(frame):
+            if self.active and spectating:
+                self.spectator_view = True
+            if self.pending and spectating:
                 self.saw_game = True
                 if self.dead_at is None:
                     self.dead_at = now
@@ -177,6 +181,7 @@ class InMatchWatcher:
                 if watched is not None:
                     self.spectated[watched] = self.spectated.get(watched, 0) + 1
             return
+        self.spectator_view = False
         self.saw_game = True
         if self.done:  # 结算之后又看到了自己的界面：过了一会儿才算新的一局（没认出开局画面）
             elapsed = (now - self.done_at).total_seconds()

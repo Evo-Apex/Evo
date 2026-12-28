@@ -2,6 +2,7 @@
   "enabled": true,
   "level": "INFO",
   "match_interval_seconds": 5,
+  "match_report_seconds": 30,
   "outside_intervals_seconds": [5, 15, 30, 60],
   "pack_intervals_seconds": [5, 15, 30, 60],
   "backoff_mode": "clamp",

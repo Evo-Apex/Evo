@@ -1,7 +1,7 @@
 """设置页「发送日志」/「导出日志文件」：把 Evo 的日志打成压缩包，玩家点了才发给开发者（2026-11-29 用户决定）。
 
 - 什么时候发：只在玩家点「发送日志」、在弹窗里确认以后（面板的 /settings/send-logs），不在后台自动发。
-  打包、上传在托盘进程里（面板就跑在托盘进程里），记录子进程不联网；30 分钟内日志内容和问题描述未变化时自动复用上一次返回的短码，不重复上传
+  打包、上传在托盘进程里（面板就跑在托盘进程里），记录子进程不联网；30 分钟内日志、排障设置和问题描述未变化时复用短码
 - 只存到本地（「导出日志文件」，/settings/save-logs，2026-12-10 用户要的）：同一个 build_zip 打包，存到桌面、
   在资源管理器里选中，不上传；文件名 EVOLogs-日期.zip（本地日期，纯 ASCII），同一天再导出是 -2、-3…，不覆盖。
 - 发什么（压缩包，build_zip）：
@@ -53,6 +53,7 @@ log = logging.getLogger("evo")
 
 LOGS_PATH = "/v1/logs"
 MAX_ZIP = 5 * 1024 * 1024  # 和服务器一样（logs.js 的 MAX_LOG_BYTES）
+MAX_LOG_BYTES = 2 * 1024 * 1024  # Evo 与开箱日志正常每份约 1 MB，防止异常大文件占满内存
 MAX_NOTE = 2000  # 问题描述最多几个字
 TIMEOUT = 60  # 秒：压缩包有几百 KB，国内有的网络到 Cloudflare 绕得远
 MAX_REPLY = 4096
@@ -247,31 +248,61 @@ def render_info(info, files, obs_files=()):
     return "\n".join(lines) + "\n"
 
 
-def content_fingerprint(logs, obs_logs, note=""):
-    """只基于待打包日志（文件名 + 脱敏后 UTF-8 内容，跳过不可读文件）和裁剪后的问题描述计算 SHA-256。
-    刻意避开 info.json 瞬态内存指标和 zip 头时间戳，确保日志内容未变时指纹稳定。"""
-    h = hashlib.sha256()
+def _snapshot(logs, obs_logs):
+    """同次发送只读取、脱敏一次。每组最多保留 8 MiB 原始内容，OBS 的 3 份日志和 1 份崩溃报告都有份。"""
+    entries = {}
     for folder, paths in (("evo_logs", logs), (None, obs_logs)):
+        remaining = 4 * MAX_LOG_BYTES
         for path in paths:
+            if not remaining:
+                break
+            name = f"{folder}/{path.name}" if folder else f"obs_{path.parent.name}/{path.name}"
+            limit = min(MAX_LOG_BYTES, remaining)
             try:
-                raw = path.read_bytes()
+                with path.open("rb") as stream:
+                    size = stream.seek(0, os.SEEK_END)
+                    head = name.startswith("obs_crashes/")
+                    # 取尾时多看前一个字节，边界正好在行首时保留完整的第一条。
+                    start = 0 if head else max(0, size - limit - 1)
+                    stream.seek(start)
+                    raw = stream.read(min(size, limit if head else limit + 1))
             except OSError:
                 continue
-            name = f"{folder}/{path.name}" if folder else f"obs_{path.parent.name}/{path.name}"
+            remaining -= min(len(raw), limit)
+            if size > limit:  # 崩溃原因在开头，其余取最新记录。去掉截断的行，避免半截路径无法脱敏。
+                raw = raw[:raw.rfind(b"\n") + 1] if head else raw.partition(b"\n")[2]
+                if not raw:
+                    continue
             text = mask_user(raw.decode("utf-8", errors="replace"))
-            if folder == "evo_logs" and path.name.startswith("evo.log"):
-                # 跳过本模块自身写入 evo.log 的审计行，避免连续点击发送时因落盘日志变化而穿透去重
-                text = "\n".join(line for line in text.splitlines()
-                                 if "发送日志：" not in line and "导出日志：" not in line)
-            masked = text.encode("utf-8")
-            h.update(name.encode("utf-8"))
-            h.update(b"\x00")
-            h.update(len(masked).to_bytes(8, "big"))
-            h.update(masked)
+            if folder:
+                text = log_export.newest_first(text)
+            entries[name] = text.encode("utf-8")
+    return entries
+
+
+def content_fingerprint(logs, obs_logs, note="", settings=None):
+    """按路径直接核对内容。发送时对已读的快照调用 _fingerprint，避免再读一次。"""
+    return _fingerprint(_snapshot(logs, obs_logs), note, settings or {})
+
+
+def _fingerprint(entries, note, settings):
+    """只取 info.json 里已有的脱敏设置，不让瞬态占用或打包时间影响去重。"""
+    h = hashlib.sha256()
+    for name, masked in entries.items():
+        if name.startswith("evo_logs/evo.log"):
+            # 只跳过成功与复用记录。打包失败等仍要随下次发送进入诊断。
+            ignored = ("发送日志：发出去了，短码 ", "发送日志：日志内容未变化，复用短码 ", "导出日志：存到了桌面（")
+            masked = "\n".join(line for line in masked.decode("utf-8").splitlines()
+                               if not any(s in line for s in ignored)).lstrip("\n").encode("utf-8")
+        h.update(name.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(len(masked).to_bytes(8, "big"))
+        h.update(masked)
     trimmed = (note or "").strip()[:MAX_NOTE].encode("utf-8")
     h.update(b"\x01")
     h.update(len(trimmed).to_bytes(8, "big"))
     h.update(trimmed)
+    h.update(json.dumps(settings, sort_keys=True).encode("utf-8"))
     return h.hexdigest()
 
 
@@ -280,18 +311,9 @@ def _write_zip(logs, info, note, obs_logs=()):
     buf = io.BytesIO()
     files, obs_files = [], []
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for folder, paths, into in (("evo_logs", logs, files), (None, obs_logs, obs_files)):
-            for path in paths:
-                try:
-                    raw = path.read_bytes()
-                except OSError:
-                    continue
-                name = path.name if folder else f"obs_{path.parent.name}/{path.name}"  # obs_logs/、obs_crashes/
-                text = mask_user(raw.decode("utf-8", errors="replace"))
-                if folder == "evo_logs":
-                    text = log_export.newest_first(text)
-                payload = text.encode("utf-8")
-                zf.writestr(f"{folder}/{name}" if folder else name, payload)
+        for prefix, items, into in (("evo_logs/", logs, files), ("", obs_logs, obs_files)):
+            for name, payload in items:
+                zf.writestr(prefix + name, payload)
                 into.append((name, len(payload)))
         zf.writestr("info.json", json.dumps(info, ensure_ascii=False, indent=2))
         zf.writestr("info.txt", "\ufeff" + render_info(info, files, obs_files))
@@ -303,21 +325,36 @@ def _write_zip(logs, info, note, obs_logs=()):
 def build_zip(note="", log_dir=None, info=None, obs_folder=None):
     """打包：返回 (压缩包 bytes, 带上的日志 [(名字, 大小)]，内置 OBS 的在后面)。obs_folder：内置 OBS 的设置文件夹
     （测试用，见 obs_log_files）。超过 MAX_ZIP 时先从最大编号起丢 Evo 日志的轮换备份，
-    再丢 OBS 的日志，活动的 evo.log 和 packs.log 最后丢。"""
-    note = (note or "").strip()[:MAX_NOTE]
+    再丢普通 OBS 日志、崩溃报告，活动的 evo.log 和 packs.log 最后丢。"""
     info = collect_info() if info is None else info
-    logs = log_files(log_dir)
-    obs_logs = obs_log_files(obs_folder)
-    while True:
-        data, files = _write_zip(logs, info, note, obs_logs)
-        if len(data) <= MAX_ZIP or not (logs or obs_logs):
-            return data, files
-        if logs and logs[-1].suffix != ".log":
-            logs = logs[:-1]
-        elif obs_logs:
-            obs_logs = obs_logs[:-1]
+    return _pack(_snapshot(log_files(log_dir), obs_log_files(obs_folder)), info, note)
+
+
+def _pack(entries, info, note):
+    note = (note or "").strip()[:MAX_NOTE]
+    logs, obs_logs, crashes = [], [], []
+    for name, payload in entries.items():
+        if name.startswith("evo_logs/"):
+            logs.append((name.removeprefix("evo_logs/"), payload))
+        elif name.startswith("obs_crashes/"):
+            crashes.append((name, payload))
         else:
-            logs = logs[:-1]
+            obs_logs.append((name, payload))
+    while True:
+        data, files = _write_zip(logs, info, note, obs_logs + crashes)
+        if len(data) <= MAX_ZIP:
+            return data, files
+        del data  # 重打包前释放上一次的压缩结果
+        if logs and not logs[-1][0].endswith(".log"):
+            logs.pop()
+        elif obs_logs:
+            obs_logs.pop()
+        elif crashes:
+            crashes.pop()
+        elif logs:
+            logs.pop()
+        else:
+            raise OSError("日志压缩包超过大小限制")
 
 
 # ---------- 发出去 / 存到桌面 ----------
@@ -381,7 +418,9 @@ def send(note=""):
     没发出去返回 {"ok": False, "error": 原因}。都写一行日志。"""
     target_url = telemetry.STATS_URL
     try:
-        fp = content_fingerprint(log_files(), obs_log_files(), note)
+        info = collect_info()
+        entries = _snapshot(log_files(), obs_log_files())
+        fp = _fingerprint(entries, note, info["Evo"]["设置"])
     except Exception as e:
         log.warning("发送日志：打包出错（%s: %s）", type(e).__name__, e)
         return {"ok": False, "error": f"打包出错（{type(e).__name__}）"}
@@ -395,7 +434,8 @@ def send(note=""):
                  cached["code"], cached["files"], cached["kb"])
         return {"ok": True, "code": cached["code"], "files": cached["files"], "kb": cached["kb"], "reused": True}
     try:
-        data, files = build_zip(note)
+        data, files = _pack(entries, info, note)
+        del entries  # 上传等待期间不再占用整份日志的内存
     except Exception as e:  # 打包都不行（极少见）：说清楚，不让页面卡住
         log.warning("发送日志：打包出错（%s: %s）", type(e).__name__, e)
         return {"ok": False, "error": f"打包出错（{type(e).__name__}）"}

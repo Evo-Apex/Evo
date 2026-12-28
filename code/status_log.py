@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import logging
 import math
+import secrets
 import sqlite3
 import time
 
@@ -78,6 +79,14 @@ class StatusTracker:
         self._candidate, self._frames = None, 0
         self._window, self._total = Counter(), Counter()
         self._round = 0
+        self._trace = self._started = None
+        self._stored = False
+        self._pages = []
+        self._frames_seen = Counter()
+        self._seen_at = {}
+        self._missing = False
+        self._quiet = 0
+        self._report_at = None
         self._next = False
         self._saved = []
         self._last_saved = None
@@ -97,8 +106,10 @@ class StatusTracker:
             if enabled is not True:
                 raise ValueError(enabled)
             self.enabled = True
+            self._prefix = secrets.token_hex(3)
             self.level = _LEVELS[self.cfg["level"]]
             self.match_interval = _seconds(self.cfg["match_interval_seconds"])
+            self.report_interval = _seconds(self.cfg.get("match_report_seconds", 30))
             self.outside_intervals = _intervals(self.cfg["outside_intervals_seconds"])
             self.pack_intervals = _intervals(self.cfg["pack_intervals_seconds"])
             self.backoff = self.cfg["backoff_mode"]
@@ -127,8 +138,17 @@ class StatusTracker:
         return self.cfg["formats"]["line"].format(
             time=now.strftime(self.cfg["time_format"]), level=self.cfg["level"], message=text)
 
+    def match_tag(self, in_match):
+        """开录早于本帧 observe。只预览本局编号，不提前挪走上一局的入库回调。"""
+        if not self.enabled:
+            return None
+        # 误判结束后恢复原局时，观察器保留同一个 started。
+        recovered = self._started is not None and self._started == getattr(in_match, "started", None)
+        if self._trace and not self._next and (self._last[0] or recovered):
+            return self._trace
+        return f"{self._prefix}-{self._round + 1}"
+
     def _enter(self):
-        self._round += 1
         if self.conn is not None:
             if self._cached_next_id is not None:
                 return "estimated", self._cached_next_id
@@ -150,6 +170,17 @@ class StatusTracker:
             self._last_saved = match_id
             self._cached_next_id = None
 
+    def _link_saved(self, now, *, late=False):
+        """一局只认一次入库。下一局已开始才补存、或总结和经验值分成多条，都不猜归属。"""
+        if not self._saved or not self._trace:
+            return
+        if not late and not self._stored and len(self._saved) == 1:
+            self._stored = True
+            return
+        labels = self.cfg["formats"]["separator"].join(self._tag(("confirmed", mid)) for mid in self._saved)
+        self._emit(self.cfg["formats"]["body"].format(message=f"战绩入库 {labels}｜归属待核对"), now)
+        self._saved.clear()
+
     def _advance_backoff(self, intervals, tick):
         seconds = intervals[self._step]
         if self.backoff == "cycle":
@@ -159,23 +190,49 @@ class StatusTracker:
         self._deadline = tick + intervals[self._step]
         return seconds
 
-    def observe(self, screen, in_match, packs, seasons, post, *, now=None, tick=None, fresh=True, active_frame=True):
+    def observe(self, screen, in_match, packs, seasons, post, *, now=None, tick=None, fresh=True, active_frame=True,
+                hud_checked=True):
         if not self.enabled:
             return
         self._packs = packs
         try:
             self._observe(screen, in_match, packs, seasons, post, now=now, tick=tick, fresh=fresh,
-                          active_frame=active_frame)
+                          active_frame=active_frame, hud_checked=hud_checked)
         except Exception as exc:  # noqa: BLE001
             self._disable(exc)
 
-    def _observe(self, screen, in_match, packs, seasons, post, *, now, tick, fresh, active_frame):
+    def _observe(self, screen, in_match, packs, seasons, post, *, now, tick, fresh, active_frame, hud_checked):
         if tick is None or isinstance(tick, bool) or not isinstance(tick, (int, float)) or not math.isfinite(tick):
             tick = time.monotonic()
         active = bool(fresh and active_frame)
         previous = self._last[0]
         entering = in_match.active and (previous is None or self._next)
         transitioning = entering or (bool(in_match.active) != bool(previous))
+        self._sample_tick = tick
+        if self._saved:
+            self._link_saved(now, late=screen == "match_start" and not entering)
+        if entering:
+            trace = self.match_tag(in_match)
+            if trace != self._trace:
+                # 横幅首帧可能刚补存上局。先收旧号，再进入本局。
+                if self._saved or previous:
+                    self._publish(self._last, "change", now)
+                self._close_match(now)
+                self._trace = trace
+                self._round += 1
+        hit = False
+        if in_match.active:
+            self._started = getattr(in_match, "started", None)
+            source = ("新帧" if active_frame else "黑帧") if fresh else ("缓存" if active_frame else "无有效图")
+            self._frames_seen[source] += 1
+            hit = active and (screen == "match_start" or (
+                screen is None and hud_checked and getattr(in_match, "saw_game", False)))
+            if hit:
+                source = "横幅" if screen else "观战" if in_match.dead_at is not None else "本人"
+                self._seen_at[source] = tick
+        elif self._trace and active and screen in ("xp", "champion", "summary", "eliminated", "squad_out"):
+            if screen not in self._pages:
+                self._pages.append(screen)
 
         resuming = False
         if active:
@@ -221,6 +278,8 @@ class StatusTracker:
             if mode is None and in_match.badge_votes >= in_match.VOTES:
                 mode = in_match.badge_mode
             key = (tag, scene, status, _legend_name(in_match, post), mode)
+            if not active and not entering:
+                key = (tag, *self._last[1:])
             confirmed_match = getattr(in_match, "saw_start", True)
             if entering:
                 self._candidate, self._frames = None, 0
@@ -250,6 +309,25 @@ class StatusTracker:
                     event = "snapshot"
                 else:
                     event = None
+            changed = key != self._last or (hit and self._missing)
+            if active and not event and changed:
+                event = "change"
+            if hit:
+                self._missing = False
+            if confirmed_match and event == "snapshot":
+                last_hit = max(self._seen_at.values(), default=-math.inf)
+                missing = tick - last_hit >= self.match_interval
+                changed = changed or missing != self._missing
+                self._missing = missing
+                if (self.report_interval > self.match_interval and active and not changed and not self._saved
+                        and self._report_at is not None and 0 < self._report_at - tick <= self.report_interval):
+                    if not self._quiet:
+                        self._quiet_start = now or datetime.now()
+                    self._quiet += 1
+                    self._quiet_end = now or datetime.now()
+                    event = None
+            if event or self._saved:
+                self._report_at = tick + self.report_interval
         else:
             scene = self._confirm(_outside_scene(screen, packs, seasons), active)
             key = (None, scene, None, None, None)
@@ -258,6 +336,21 @@ class StatusTracker:
         if event or self._saved:
             self._publish(key, event or "change", now, seconds)
         self._last = key
+        if self._trace and screen == "lobby" and not in_match.active and active:
+            self._close_match(now)
+
+    def _close_match(self, now):
+        if self._trace and not self._stored:
+            pages = "、".join(self.cfg["scenes"].get(s, s) for s in self._pages) or "未见结算画面"
+            text = f"战绩收尾｜局 {self._trace}｜未确认本局入库编号｜{pages}"
+            self._emit(self.cfg["formats"]["body"].format(message=text), now)
+        self._trace = self._started = None
+        self._seen_at.clear()
+        self._frames_seen.clear()
+        self._quiet = 0
+        self._missing = False
+        self._stored = False
+        self._pages.clear()
 
     def _confirm(self, scene, active):
         previous, current = self._last[:2]
@@ -375,6 +468,19 @@ class StatusTracker:
             sink = getattr(self._packs, "_pack_log", None)
             text, pack = self._message(key, event, seconds, leaving_pack, split=callable(sink))
             if text is not None:
+                if self._trace and (key[0] or self._last[0] or self._saved or key[1] in self._pages):
+                    text += f"｜局 {self._trace}"
+                if self._quiet:
+                    text += f"｜合并{self._quiet}次 {self._quiet_start:%H:%M:%S}–{self._quiet_end:%H:%M:%S}"
+                    self._quiet = 0
+                if self._frames_seen:
+                    text += "｜" + " ".join(f"{k}{v}" for k, v in self._frames_seen.items())
+                    for source in ("本人", "观战"):
+                        seen = self._seen_at.get(source)
+                        text += f" {source}未见" if seen is None else f" {source}{max(0, self._sample_tick - seen):.1f}秒前"
+                    if self._missing:
+                        text += f"｜近{self.match_interval:g}秒无新横幅或本人/观战命中"
+                    self._frames_seen.clear()
                 self._emit(self.cfg["formats"]["body"].format(message=text), now)
             if pack is not None:
                 sink(now or datetime.now(), self.cfg["formats"]["body"].format(message=pack), level=self.cfg["level"])
@@ -386,16 +492,21 @@ class StatusTracker:
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError, OverflowError) as exc:
             self._disable(exc)
 
-    def finish(self, now=None):
+    def finish(self, now=None, *, tick=None):
         """停采时合并局内状态、开箱总计和收尾补存。普通局外页面不重复打点。"""
         if not self.enabled:
             return
         try:
+            if tick is not None:
+                self._sample_tick = tick
             key = self._last
+            # 停在新横幅时，收尾补存的可能仍是上一局。
+            self._link_saved(now, late=key[1] == "match_start")
             if self._saved or key[0] or self._total:
                 if self._saved and key[0]:
                     key = (("confirmed", self._saved[-1]), *key[1:])
                 self._publish(key, "finish", now)
+            self._close_match(now)
         except Exception as exc:  # noqa: BLE001
             self._disable(exc)
         finally:

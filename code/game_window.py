@@ -36,8 +36,8 @@ OVERLAY_MAX_RATIO = 0.25  # 游戏未最小化时，主屏前台小窗宽高均�
 # 设置页"截屏方式"（2026-12-02 用户定的，记录程序怎么用见 wgc_capture.GameCamera）。放在这里而不是 wgc_capture.py：
 # 设置页（面板进程）要读写它，wgc_capture 一 import 就带上 OpenCV、dxcam，面板用不着
 CAPTURE_KEY = "capture_method"
-CAPTURE_SCREEN, CAPTURE_WINDOW = "screen", "window"  # 截整个屏幕（默认，dxcam，再不行 mss）、只抓 Apex 的窗口
-CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW)
+CAPTURE_SCREEN, CAPTURE_WINDOW, CAPTURE_OBS = "screen", "window", "obs"  # 截整个屏幕（默认）、只抓 Apex 的窗口、从 OBS 截屏
+CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW, CAPTURE_OBS)
 RESOLUTION_KEY = "screen_resolution"
 RESOLUTION_AUTO = "auto"
 RESOLUTION_MIN, RESOLUTION_MAX = 640, 15360
@@ -46,7 +46,7 @@ _RESOLUTION_RE = re.compile(r"\s*([0-9]+)\s*[xX×]\s*([0-9]+)\s*")
 
 
 def capture_choice():
-    """设置页选的截屏方式：CAPTURE_SCREEN（默认）或 CAPTURE_WINDOW；没选过、读不到、不认识的都当截整个屏幕。"""
+    """设置页选的截屏方式：CAPTURE_SCREEN（默认）、CAPTURE_WINDOW 或 CAPTURE_OBS；没选过、读不到、不认识的都当截整个屏幕。"""
     import app_settings  # 用到才 import（它要数据文件夹的位置）
 
     value = app_settings.get(CAPTURE_KEY, CAPTURE_SCREEN)

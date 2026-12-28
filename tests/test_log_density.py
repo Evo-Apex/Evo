@@ -130,14 +130,11 @@ class LogDensityTest(unittest.TestCase):
             cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
             legends = SimpleNamespace(name=lambda key: key)
 
-            def own_legend(self, _frame):
-                return state["own"]
+            def player_view(self, _frame):
+                return state["own"], state["spectating"]
 
             def knocked(self, _frame):
                 return state["knocked"]
-
-            def spectating(self, _frame):
-                return state["spectating"]
 
             def spectated_legend(self, _frame):
                 return None

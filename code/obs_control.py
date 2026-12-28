@@ -19,8 +19,10 @@ import os
 import socket
 import struct
 import subprocess
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -41,12 +43,81 @@ FORMAT_NAMES = {"mkv": "MKV", "mp4": "MP4", "hybrid_mp4": "混合 MP4", "fragmen
                 "hybrid_mov": "混合 MOV", "fragmented_mov": "MOV（碎片）", "flv": "FLV", "ts": "TS", "m3u8": "M3U8"}
 
 
-def unlink_with_retry(path, attempts=5, delays=(0.2, 0.4, 0.8, 1.0)):
+_REMUX_QUEUE = threading.Condition()
+_BUSY_VOLUMES = set()
+
+
+@contextmanager
+def _remux_slot(volumes):
+    """只排队后台整局转封装。跨卷一次占齐源和目标，不让两个任务各拿一卷互等。"""
+    with _REMUX_QUEUE:
+        _REMUX_QUEUE.wait_for(lambda: _BUSY_VOLUMES.isdisjoint(volumes))
+        _BUSY_VOLUMES.update(volumes)
+    try:
+        yield
+    finally:
+        with _REMUX_QUEUE:
+            _BUSY_VOLUMES.difference_update(volumes)
+            _REMUX_QUEUE.notify_all()
+
+
+def source_id(stat):
+    """本地 .done 与本次转封装都用文件身份、长度及最后写入时间，路径相同不代表还是原片。"""
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+
+
+def same_source(path, original):
+    try:
+        return source_id(path.stat()) == source_id(original)
+    except OSError:
+        return False
+
+
+def remux(ffmpeg, source, out, log, extra=(), *, original=None):
+    """正常停录与崩溃补拼共用。只换封装，成片能读出时长后才在同目录改名。"""
+    part = out.with_name(f".evo-{uuid.uuid4().hex}.part")
+    queued = time.monotonic()
+    try:
+        original = original or source.stat()
+        with _remux_slot({original.st_dev, out.parent.stat().st_dev}):
+            start = time.monotonic()
+            if not same_source(source, original):
+                raise ValueError("排队期间原文件已变化")
+            code, err = recorder.run_ffmpeg(ffmpeg, [
+                "-n", "-loglevel", "error", "-i", str(source), "-map", "0:v", "-map", "0:a?",
+                "-c", "copy", *extra, "-movflags", "+faststart", "-f", "mp4", str(part)], timeout=1800)
+            log(f"录像：转 MP4 排队 {start - queued:.2f} 秒，处理 {time.monotonic() - start:.2f} 秒（{source.name}）")
+            if code != 0:
+                raise ValueError(((err or "").strip().splitlines() or [code])[-1])
+            duration = recorder.mp4_duration(part)
+            if not duration or duration <= 0:
+                raise ValueError("成片读不出时长")
+            # 同秒开录或目标已有录像时保留两份，不能盖掉已有视频或它的事件。
+            name, number = out.stem, 1
+            while out.exists() or out.with_suffix(".json").exists() or out.with_suffix(".jpg").exists():
+                out = out.with_name(f"{name}_evo{number}.mp4")
+                number += 1
+            if not same_source(source, original):
+                raise ValueError("转封装期间原文件已变化")
+            part.rename(out)
+            return out, round(duration, 2)
+    except (OSError, ValueError) as e:
+        log(f"录像：OBS 录的文件转不成 MP4（{e}），原文件留在 {source}")
+        try:
+            part.unlink(missing_ok=True)
+        except OSError as cleanup:
+            log(f"录像：转封装临时文件清理失败（{cleanup}）")
+        return None, 0
+
+
+def unlink_with_retry(path, attempts=5, delays=(0.2, 0.4, 0.8, 1.0), *, original=None):
     """有界退避重试删除原文件，仅捕获 OSError，不在锁内执行磁盘 IO。返回 (removed, last_error)。"""
     target = path if isinstance(path, Path) else Path(path)
     total = max(1, int(attempts))
     last_error = None
     for i in range(total):
+        if original is not None and not same_source(target, original):
+            return False, OSError("无法确认仍是原文件，跳过删除")
         try:
             target.unlink(missing_ok=True)
             return True, None
@@ -123,7 +194,11 @@ def saved_exe(settings, log=None):
 
 
 class ObsError(Exception):
-    """连不上、密码不对、OBS 说请求失败……给玩家看的原因在 str(e) 里。"""
+    """连不上、密码不对、OBS 说请求失败……给玩家看的原因在 str(e) 里。code 为 obs-websocket 报错码（网络/协议错时为 None）。"""
+
+    def __init__(self, message="", code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class ObsTimeout(ObsError):
@@ -261,8 +336,10 @@ class ObsClient:
     CLOSE_REASONS = {4009: "OBS 的密码不对，点设置页的\"从 OBS 读取\"重新读一次",
                      4010: "OBS 的控制接口版本太旧，要 OBS 28 以上"}
 
-    def __init__(self, port=DEFAULT_PORT, password="", host="127.0.0.1", timeout=3.0):
+    def __init__(self, port=DEFAULT_PORT, password="", host="127.0.0.1", timeout=3.0,
+                 event_subscriptions=EVENTS_OUTPUTS):
         self.host, self.port, self.password, self.timeout = host, int(port), password or "", timeout
+        self.event_subscriptions = int(event_subscriptions)
         self.sock = None
         self.buf = b""
         self.events = []
@@ -295,7 +372,7 @@ class ObsClient:
         if hello.get("op") != 0:
             raise ObsError("OBS 的回答不对")
         self.hello = hello.get("d") or {}
-        identify = {"rpcVersion": 1, "eventSubscriptions": EVENTS_OUTPUTS}
+        identify = {"rpcVersion": 1, "eventSubscriptions": self.event_subscriptions}
         auth = self.hello.get("authentication")
         if auth:
             if not self.password:
@@ -427,7 +504,8 @@ class ObsClient:
                 continue
             if status.get("code") == self.NOT_READY:
                 raise ObsError("OBS 还没准备好（刚打开，还在加载），过一会儿再试")
-            raise ObsError(f"OBS 说不行（{kind}：{status.get('comment') or status.get('code')}）")
+            raise ObsError(f"OBS 说不行（{kind}：{status.get('comment') or status.get('code')}）",
+                           code=status.get("code"))
 
     def wait_event(self, kind, check=lambda data: True, timeout=10):
         """等一个事件（如 "RecordStateChanged"），check(eventData) 为真才算；已经收到的先找。返回 eventData。"""
@@ -793,16 +871,17 @@ class ObsRecording:
         """让 OBS 停下，把它录的文件原样转成 MP4 存进 Evo 的保存位置、写 .json，删掉 OBS 那边的原文件。
         返回 MP4 的路径；没录到、转不成返回 None（转不成时原文件留在 OBS 那边）。"""
         raw = self._stop()
+        ended = datetime.now()
         source = self._resolve_output(raw)
         if source is None or not source.is_file():
             self.log("录像：OBS 没有交出录好的文件" + (f"（{raw}）" if raw else ""))
             return None
         if source != raw:
             self.log(f"录像：原位置找不到文件，已从相邻位置找回 {source}")
-        if source.stat().st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
-            try:
-                source.unlink(missing_ok=True)
-            except OSError as e:
+        original = source.stat()
+        if original.st_size == 0:  # 刚开始录 OBS 就没了（它每隔几秒才往文件里写一次）：什么都没录到，空文件删掉
+            removed, e = unlink_with_retry(source, attempts=1, original=original)
+            if not removed:
                 self.log(f"录像：OBS 那边的空文件删不掉（{e.strerror or e}），还在 {source}")
             self.log("录像：OBS 什么都没录到（刚开始录就停了）")
             return None
@@ -811,22 +890,13 @@ class ObsRecording:
         folder = self.out_dir / self.started.strftime("%Y-%m")
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"{self.started:%Y-%m-%d_%H%M%S}{'_' + label if label else ''}.mp4"
-        if out.resolve() == source.resolve():  # OBS 本来就存在这里、名字也一样（几乎不会）：换个名字
-            out = out.with_name(out.stem + "_evo.mp4")
-        # 只换封装（-c copy）：画面、声音原样搬过去，不重新压缩；所有画面、声音轨都留（-map），字幕、数据轨 MP4 装不下，不要
-        code, err = recorder.run_ffmpeg(self.ffmpeg, ["-y", "-loglevel", "error", "-i", str(source), "-map", "0:v",
-                                                      "-map", "0:a?", "-c", "copy", *self.remux_extra(),
-                                                      "-movflags", "+faststart", str(out)],
-                                        timeout=1800)
-        if code != 0 or not out.exists():
-            out.unlink(missing_ok=True)
-            last = (err or "").strip().splitlines()[-1:] or [code]
-            self.log(f"录像：OBS 录的文件转不成 MP4（{last[0]}），原文件留在 {source}")
+        out, duration = remux(self.ffmpeg, source, out, self.log, self.remux_extra(), original=original)
+        if out is None:
             return None
         size_mb = out.stat().st_size / 2 ** 20
         meta = {
             "version": 1, "video": out.name, "started": self.started.isoformat(timespec="seconds"),
-            "ended": datetime.now().isoformat(timespec="seconds"), "match": info,
+            "ended": ended.isoformat(timespec="seconds"), "match": info,
             "first_frame": 0.0,  # 事件的时刻从 OBS 开始录算起，就是 MP4 里的位置
             "events": list(self.events), "outages": [], "hud_changes": list(self.hud_changes),
             "options": {"source": "obs"}, "encoder": None, "b_frames": None,
@@ -836,7 +906,7 @@ class ObsRecording:
         extra = dict(self.meta_extra())
         meta["obs"].update(extra.pop("obs", {}))
         meta.update(extra)
-        meta["duration"] = round(recorder.mp4_duration(out) or 0, 2)
+        meta["duration"] = duration
         if self.lost and meta["duration"]:  # OBS 中途停了：文件只到那一刻，后面的事件、界面变化不要
             meta["events"] = [e for e in meta["events"] if e["t"] <= meta["duration"]]
             meta["hud_changes"] = [t for t in meta["hud_changes"] if t <= meta["duration"]]
@@ -850,17 +920,20 @@ class ObsRecording:
             meta["black"] = True
         recorder.make_thumbnail(self.ffmpeg, out, recorder.thumbnail_time(meta["events"], meta["duration"]))
         recorder.write_sidecar(out, meta)
-        removed, err = unlink_with_retry(source)
-        if not removed:
-            self.log(f"录像：OBS 那边的原文件删不掉（{err.strerror or err}），还在 {source}")
-            self._on_source_unlink_failed(source, err)
+        self._remove_source(source, original)
         early = f"，OBS 中途被停了，只有前 {meta['duration']:.0f} 秒" if self.lost else ""
         self.log(f"录像：存好了 {out}（{self.LABEL} 录的，原样转成 MP4，{size_mb:.0f} MB，{len(meta['events'])} 个事件{early}）")
         if meta.get("black"):
             self.log(f"录像：这一局录出来整段是黑的（抽了 {black['frames']} 帧都是黑的，声音不受影响）。{self.black_hint()}")
         return out
 
-    def _on_source_unlink_failed(self, source, err):
+    def _remove_source(self, source, original):
+        removed, err = unlink_with_retry(source, original=original)
+        if not removed:
+            self.log(f"录像：OBS 那边的原文件删不掉（{err.strerror or err}），还在 {source}")
+            self._on_source_unlink_failed(source, original, err)
+
+    def _on_source_unlink_failed(self, source, original, err):
         """原文件重试删除仍失败时的钩子；基类默认空实现，避免向外置 OBS 的用户目录写入额外文件。"""
         return None
 
@@ -873,7 +946,9 @@ class ObsRecording:
         """不要这一段了（靶场，见 match_recording）：让 OBS 停下，删掉它录的文件（含插件移走重命名的唯一候选）。"""
         source = self._resolve_output(self._stop())
         if source is not None:
-            removed, err = unlink_with_retry(source)
-            if not removed:
-                self.log(f"录像：OBS 那边的文件删不掉（{err.strerror or err}），还在 {source}")
-                self._on_source_unlink_failed(source, err)
+            try:
+                original = source.stat()
+            except OSError as e:
+                self.log(f"录像：无法核对要丢弃的原文件（{e}），跳过删除")
+                return
+            self._remove_source(source, original)

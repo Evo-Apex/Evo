@@ -7,6 +7,7 @@ import ctypes
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
@@ -55,6 +56,78 @@ def _hud_payload(started, ended, *, end="eliminated", own_dead=False, rp_delta=N
 
 
 class PostMatchContractTest(unittest.TestCase):
+    def test_late_hud_keeps_edited_results(self):
+        """总结页存下后人工修正五项，再收到同局 HUD，仍能补上未改的老板分。"""
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        when = datetime(2026, 12, 18, 20)
+        stamp = f"{when:{post_match.STAMP}}"
+        summary = {"placement": 4, "kills": 2, "assists": 3, "damage": 900}
+        mid = storage.insert_match(conn, {"ended_at": stamp, **summary})
+        storage.save_readings(conn, mid, post_match.SOURCE_SUMMARY, summary, stamp)
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        pm.on_summary_saved(mid, {"placement": 4}, when)
+        edited = {"kills": 7, "assists": 0, "damage": 2301, "placement": 6, "rp_delta": 22}
+        storage.update_match(conn, mid, {**edited, "edited": ",".join(edited), "needs_review": 0})
+        hud = _hud_payload(when - timedelta(minutes=3), when, rp_delta=45, kills=4)
+        hud["values"]["participation"] = 2
+        pm.on_hud_final(hud)
+        row = storage.get_match(conn, mid)
+        self.assertEqual({k: row[k] for k in edited}, edited)
+        self.assertIsNone(row["rp_source"])
+        self.assertEqual(row["participation"], 2)
+        self.assertEqual(row["needs_review"], 0)
+        self.assertEqual({r["source"]: r["value"] for r in storage.readings_of(conn, mid, "kills")},
+                         {post_match.SOURCE_SUMMARY: 2, post_match.SOURCE_HUD: 4})
+
+    def test_manual_clears_and_unedited_backfill(self):
+        """清空字段不再补回，仍按总结页优先、HUD 补缺。姓名清空后不自动绑回账号。"""
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        when = datetime(2026, 12, 18, 20)
+        stamp = f"{when:{post_match.STAMP}}"
+        mid = storage.insert_match(conn, {"ended_at": stamp})
+        storage.save_readings(conn, mid, post_match.SOURCE_SUMMARY, {"kills": 4, "damage": 900}, stamp)
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        pm.on_summary_saved(mid, {"placement": None}, when)
+        cleared = dict.fromkeys(("placement", "damage", "legend", "mode", "player_name", "participation"))
+        storage.update_match(conn, mid, {**cleared, "edited": ",".join(cleared)})
+        pm.on_hud_final(_hud_payload(when - timedelta(minutes=3), when, rp_delta=35, legend="恶灵", assists=2))
+        pm.on_summary_mode(mid, modes.RANKED, when)
+        pm.on_summary_later(mid, when, [], "Test", False)
+        pm.set_account_id(19)
+        row = storage.get_match(conn, mid)
+        self.assertEqual({k: row[k] for k in cleared}, cleared)
+        self.assertIsNone(row["account_id"])
+        self.assertEqual((row["kills"], row["assists"], row["rp_delta"], row["rp_source"]),
+                         (4, 2, 35, post_match.SOURCE_HUD))
+
+    def test_manual_edit_during_settle(self):
+        """另一连接在结算读行后、写入前提交手改，写入必须以最新 edited 为准。"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "matches.db"
+            conn, panel = storage.connect(path), storage.connect(path)
+            try:
+                stamp = "2026-12-18 20:00:00"
+                mid = storage.insert_match(conn, {"ended_at": stamp, "kills": 1, "rp_delta": 30})
+                other = storage.insert_match(conn, {"ended_at": stamp, "kills": 8})
+                storage.save_readings(conn, mid, post_match.SOURCE_XP, {"kills": 4, "rp_delta": 45, "assists": 2}, stamp)
+                read = storage.readings_of
+
+                def edit_after_read(db, match_id):
+                    values = read(db, match_id)
+                    storage.update_match(panel, mid, {"kills": 0, "rp_delta": None, "edited": "kills,rp_delta"})
+                    return values
+
+                with mock.patch.object(storage, "readings_of", side_effect=edit_after_read):
+                    post_match.settle(conn, mid, log=lambda *_: None)
+                row = storage.get_match(panel, mid)
+                self.assertEqual((row["kills"], row["assists"], row["rp_delta"], row["rp_source"]), (0, 2, None, None))
+                self.assertEqual(storage.get_match(panel, other)["kills"], 8)
+            finally:
+                panel.close()
+                conn.close()
+
     def test_settle_ranked_inference_and_reconnect_backfill(self):
         """契约 1：rp_at_death / rp_before_win 推断排位不写 rp_delta，重连合并回填 legend/mode/map 不覆盖已有值。"""
         conn = storage.connect(":memory:")
@@ -229,6 +302,24 @@ class PostMatchContractTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_xp_only_without_screenshot(self):
+        """只看见一帧经验值页且截图写入失败，回大厅或停止记录都照常保存读数。"""
+        xp = {"placement": 8, "kills": 2, "assists": 0, "rp_delta": -17,
+              "rank_tier": "钻石", "rank_division": "II", "rank_progress": 895}
+        for lobby in (False, True):
+            with self.subTest(returned_to_lobby=lobby):
+                conn = storage.connect(":memory:")
+                self.addCleanup(conn.close)
+                post = post_match.PostMatch(conn, log=lambda _: None)
+                post.on_xp(xp, [], None, datetime(2026, 10, 16, 22, 27, 58))
+                post.finish(returned_to_lobby=lobby)
+                post.finish()  # 回大厅后再停止也不重复存
+                rows = conn.execute("SELECT * FROM matches").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertIsNone(rows[0]["evidence_path"])
+                self.assertIsNone(rows[0]["damage"])
+                self.assertEqual({k: rows[0][k] for k in xp}, xp)
+
     def test_late_spectate_eliminated_ignored_after_locked_placement(self):
         """契约 3：赛后总结页或无错经验值页锁定有效名次后，观战期迟到的他队淘汰横幅被忽略且不触发待确认。"""
         conn = storage.connect(":memory:")
@@ -391,6 +482,102 @@ class PostMatchContractTest(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 3)
         finally:
             conn.close()
+
+    def test_elimination_time_alone_is_not_a_new_round(self):
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        logs = []
+        pm = post_match.PostMatch(conn, log=logs.append)
+        start = datetime(2026, 12, 20, 21)
+        pm.on_eliminated(15, 0.99, start)
+        pm.on_eliminated(8, 0.99, start + timedelta(minutes=10))
+        pm.finish(returned_to_lobby=True)
+        self.assertTrue(any("600 秒" in line and "忽略第 8 名" in line for line in logs))
+        pm.on_eliminated(8, 0.99, start + timedelta(minutes=20))
+        pm.finish()
+        self.assertEqual([r[0] for r in conn.execute("SELECT placement FROM matches ORDER BY match_id")], [15, 8])
+
+    def test_identical_xp_needs_new_round_evidence(self):
+        """同战绩只能凭新开局或已核对的连续排位总分拆局，回看和不可靠的分差不拆。"""
+        t0 = datetime(2026, 12, 20, 21)
+        xp = {"rp_delta": -35, "placement": 16, "kills": 0, "assists": 0,
+              "rank_tier": "钻石", "rank_division": "II", "rank_progress": 340, "raw": {}}
+        path = storage.DB_PATH.parent / "test-xp.png"
+        split = datetime.fromtimestamp(post_match.seasons.SEASON_META[31]["split2_start"])
+        for name, expected, opts in (
+            ("分差等于本局 RP", 2, {}),
+            ("直排没见大厅", 2, {"straight": True}),
+            ("跨小段总分连续", 2, {"before": 20, "division": "III",
+                                  "progress": post_match.ranks.division_size("钻石", "III") - 15}),
+            ("相同进度重开", 1, {"progress": 340}),
+            ("上一局重开缺进度", 1, {"progress": None}),
+            ("RP 漏读，仅进度变化", 1, {"rp": None, "problems": ["没读到 RP"]}),
+            ("分差和 RP 冲突", 1, {"progress": 300}),
+            ("同页动画变化", 1, {"delay": 4}),
+            ("晚补经验页后 4 秒重读", 1, {"delay": 4, "late": True}),
+            ("本次未核对", 1, {"problems": ["明细冲突"]}),
+            ("上局手改 RP", 1, {"manual": True}),
+            ("赛段重置", 1, {"start": split - timedelta(minutes=2)}),
+            ("已有新局开局", 2, {"banner": True, "progress": 340}),
+            ("开局没读出模式地图", 2, {"banner": True, "mode": None, "progress": 340}),
+        ):
+            with self.subTest(name=name):
+                conn = storage.connect(":memory:")
+                self.addCleanup(conn.close)
+                logs = []
+                pm = post_match.PostMatch(conn, log=logs.append)
+                start = opts.get("start", t0)
+                if opts.get("late"):
+                    earlier = start - timedelta(minutes=3)
+                    mid = storage.insert_match(conn, {"ended_at": earlier.strftime(post_match.STAMP), "placement": 16})
+                    pm.on_summary_saved(mid, {"placement": 16, "kda": (0, 0, 0)}, earlier)
+                before = opts.get("before", 340)
+                pm.on_xp({**xp, "rank_progress": before}, [], path, start)
+                if not opts.get("straight"):
+                    pm.finish(returned_to_lobby=True)
+                if opts.get("manual"):
+                    storage.update_match(conn, 1, {"rp_delta": 0, "edited": "rp_delta"})
+                if opts.get("banner"):
+                    pm.on_match_start({"mode": opts.get("mode", modes.RANKED), "map": None, "raw_map": ""},
+                                      start + timedelta(seconds=40))
+                second = {**xp, "rank_progress": opts.get("progress", 305),
+                          "rank_division": opts.get("division", "II"), "rp_delta": opts.get("rp", -35)}
+                now = start + timedelta(seconds=opts.get("delay", 300))
+                pm.on_xp(second, opts.get("problems", []), path, now)
+                pm.finish(returned_to_lobby=True)
+                rows = conn.execute("SELECT rank_progress, rp_delta FROM matches ORDER BY match_id").fetchall()
+                self.assertEqual(len(rows), expected, logs)
+                self.assertEqual(tuple(rows[0]), (before, 0 if opts.get("manual") else -35))
+                if expected == 2:
+                    self.assertEqual(tuple(rows[1]), (second["rank_progress"], -35))
+                    pm.on_xp(second, [], path, now + timedelta(minutes=5))
+                    pm.finish(returned_to_lobby=True)
+                    self.assertEqual(len(storage.all_matches(conn)), 2)
+
+    def test_zero_summary_after_new_banner(self):
+        """四项同为零时，回看不重记，确有新开局才另记。"""
+        from live_collect import SummaryWatcher
+
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        watcher = SummaryWatcher(None, {}, conn, pm, storage.DB_PATH.parent, pm.log, 10)
+        values = dict(placement=None, squad_kills=0, kda=None, damage=0, survival_time=None, revives=0, respawns=0)
+        results = {k: {"value": v, "score": 1, "status": "ok"} for k, v in values.items()}
+        when = datetime(2026, 12, 20, 21)
+        with mock.patch("live_collect._shot", return_value=True):
+            watcher._record(results, [], [], when)
+            pm.finish(returned_to_lobby=True)
+            pm.info = {"mode": modes.RANKED, "map": "残月"}  # 残留的字段不等于开局信号
+            watcher._record(results, [], [], when + timedelta(minutes=5))
+            self.assertEqual(watcher.saved, 1)
+            pm.on_match_start({"mode": modes.RANKED, "map": "残月", "raw_map": ""}, when + timedelta(minutes=6))
+            watcher._record(results, [], [], when + timedelta(minutes=10))
+            watcher._record(results, [], [], when + timedelta(minutes=10, seconds=1))
+            self.assertEqual(watcher.saved, 2)
+            pm.finish(returned_to_lobby=True)
+            watcher._record(results, [], [], when + timedelta(minutes=15))
+        self.assertEqual(len(storage.all_matches(conn)), 2)
 
     def test_insert_hud_only_formats_none_and_zero_fields(self):
         """契约 6：无总结页仅 HUD 入库日志中 None 显示为 - 且 0 保留为 0。"""

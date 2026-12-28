@@ -263,6 +263,79 @@ def layout_checks(info):
     return out
 
 
+def snapshot_checks(info):
+    """只用临时日志和上传替身，验证同一次发送的去重依据和实际内容。"""
+    out = {}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        evo, normal, crash = root / "evo.log", root / "logs" / "obs.txt", root / "crashes" / "error.txt"
+        paths = (evo, normal, crash)
+        for path in paths:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(os.urandom(1024).hex() + "\n", encoding="utf-8")
+        evo.write_text("2026-12-01 23:59:57 测试业务日志\n", encoding="utf-8")
+        reads, original = [], Path.open
+
+        def track(path, mode="r", *args, **kwargs):
+            if path in paths and "r" in mode:
+                reads.append(path)
+            return original(path, mode, *args, **kwargs)
+
+        settings = {"recording_enabled": True, "recording_obs": {"password": "private-one"}}
+        settings_path = root / "settings.json"
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+        def collect():
+            return {**info, "Evo": {**info["Evo"], "设置": send_logs.settings_subset(settings_path)},
+                    "对局中 Evo 的占用": len(reads)}
+
+        with (mock.patch.object(Path, "open", track), mock.patch.object(send_logs, "LOG_DIR", root),
+              mock.patch.object(send_logs, "obs_log_files", return_value=[normal, crash]),
+              mock.patch.object(send_logs, "collect_info", collect), mock.patch.object(send_logs, "log"),
+              mock.patch.object(send_logs, "_LAST_SEND", {}),
+              mock.patch.object(send_logs, "upload", side_effect=["TEST01", "TEST02"]) as upload):
+            first = send_logs.send()
+            out["首次发送只读取一次每份日志"] = first["ok"] and reads == list(paths)
+            with evo.open("a", encoding="utf-8") as stream:
+                stream.write("2026-12-02 00:00:01 发送日志：发出去了，短码 TEST01（3 个日志文件）\n"
+                             "2026-12-02 00:00:02 导出日志：存到了桌面（EVOLogs-20261202.zip）\n")
+            settings["recording_obs"]["password"] = "private-two"
+            settings_path.write_text(json.dumps(settings), encoding="utf-8")
+            out["占用、发送审计行和密码值变化不影响去重"] = (
+                send_logs.send().get("reused") is True and upload.call_count == 1)
+            settings["recording_enabled"] = False
+            settings_path.write_text(json.dumps(settings), encoding="utf-8")
+            changed = send_logs.send()
+            data = upload.call_args.args[0]
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                actual = json.loads(zf.read("info.json"))["Evo"]["设置"]
+            out["只改录像开关也会发新包，包内仍只说明密码是否已设"] = (
+                changed.get("code") == "TEST02" and actual == {"recording_enabled": False,
+                                                              "recording_obs": {"password_set": True}})
+            reads.clear()
+            with mock.patch.object(send_logs, "MAX_ZIP", len(data) - 64):
+                tight, files = send_logs.build_zip()
+            out["超限重打不重读，先丢普通 OBS 日志，保留崩溃报告"] = (
+                reads == list(paths) and len(tight) <= len(data) - 64
+                and list(dict(files)) == ["evo.log", "obs_crashes/error.txt"])
+
+        previous = send_logs.content_fingerprint([evo], [])
+        with evo.open("a", encoding="utf-8") as stream:
+            stream.write("2026-12-02 00:00:03 [WARN] 发送日志：打包出错（权限不足）\n")
+        out["发送失败是新诊断信息，不复用之前的短码"] = previous != send_logs.content_fingerprint([evo], [])
+        evo.write_bytes(b"x\n" + b"y" * 31 + b"\n")
+        with mock.patch.object(send_logs, "MAX_LOG_BYTES", 32):
+            out["截取边界正好对齐行首时保留整行"] = (
+                send_logs._snapshot([evo], []) == {"evo_logs/evo.log": b"y" * 31 + b"\n"})
+        evo.write_bytes(b"x" * 100 + b"C:/Users/private" + b"x" * 12 + b"/tail\nlatest\n")
+        crash.write_bytes(b"failure\nC:/Users/private" + b"x" * 100)
+        with mock.patch.object(send_logs, "MAX_LOG_BYTES", 32):
+            snapshot = send_logs._snapshot([evo], [crash, root / "missing.txt"])
+        out["超长文件只留完整行，普通日志取尾、崩溃报告取头，跳过读不到的文件"] = (
+            snapshot == {"evo_logs/evo.log": b"latest\n", "obs_crashes/error.txt": b"failure\n"})
+    return out
+
+
 def info_checks():
     settings = json.loads(send_logs.SETTINGS_PATH.read_text(encoding="utf-8")) if send_logs.SETTINGS_PATH.is_file() else {}
     for key, value in {**SECRET_SETTINGS, **KEPT_SETTINGS, **PASSWORD_SETTINGS}.items():
@@ -538,6 +611,7 @@ def main():
         checks, info = info_checks()
         checks.update(pack_checks(info))
         checks.update(layout_checks(info))
+        checks.update(snapshot_checks(info))
         checks.update(upload_checks(base))
         checks.update(desktop_checks())
         checks.update(panel_checks(base))

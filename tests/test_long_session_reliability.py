@@ -148,6 +148,7 @@ class LongSessionReliabilityTests(unittest.TestCase):
             active=True, saw_game=False, ending=None, state=None, votes=0,
             checks=0, top_reads=0, name_reads=0, done=False, hud=None,
             started=None, legend=None, tops=[], pending=False, _knock_muted=False,
+            spectator_view=False, skip_highlight_frame=False,
             update=lambda *a, **kw: None, stop=lambda *a, **kw: None,
             replay_hud_frame=lambda *a, **kw: None, note_calibration_alive=lambda *a, **kw: None,
         )
@@ -218,6 +219,7 @@ class LongSessionReliabilityTests(unittest.TestCase):
             active=True, saw_game=False, ending=None, state=None, votes=0,
             checks=0, top_reads=0, name_reads=0, done=False, hud=None,
             started=None, legend=None, tops=[], pending=False, _knock_muted=False,
+            spectator_view=False, skip_highlight_frame=False,
             update=lambda *a, **kw: None, stop=lambda *a, **kw: None,
             replay_hud_frame=lambda *a, **kw: None, note_calibration_alive=lambda *a, **kw: None,
         )
@@ -570,6 +572,7 @@ class LongSessionReliabilityTests(unittest.TestCase):
                 active=False, saw_game=False, ending=None, state=None, votes=0,
                 checks=0, top_reads=0, name_reads=0, done=False, hud=None,
                 started=None, legend=None, tops=[], pending=False, _knock_muted=False,
+                spectator_view=False, skip_highlight_frame=False,
                 update=lambda *a, **kw: None, stop=lambda *a, **kw: None,
                 replay_hud_frame=lambda *a, **kw: None, note_calibration_alive=lambda *a, **kw: None,
             )

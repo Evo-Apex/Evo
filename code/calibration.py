@@ -56,7 +56,7 @@ import ranks
 import seasons
 import storage
 from post_match import (RANK_CHECK_GAP, SOURCE_LOBBY, SOURCE_RANK_CHECK, _split_notes, checked_ranks, recheck_hud_rps,
-                        settle)
+                        settle, update_unedited)
 
 RP_RANGE = (-200, 600)  # 补出来的 RP 不在这个范围里，说明中间还有别的变化（掉线惩罚、赛季重置……），不补
 OLD_NOTE = "大厅校准："  # 以前对不上时写进各局备注的开头（见 clear_old_flags）
@@ -412,8 +412,8 @@ def fix_rps(conn, name=None, *, account_id=None):
         if row["rp_delta"] is not None and row["rp_source"] != SOURCE_LOBBY:
             continue  # 经验值页、对局中读到的不改
         storage.save_readings(conn, row["match_id"], SOURCE_LOBBY, {"rp_delta": rp}, b.time)
-        if edited:  # 用户改过别的项：只改 RP，不按各来源重新定（settle 会把用户改的数换回读到的）
-            storage.update_match(conn, row["match_id"], {"rp_delta": rp, "rp_source": SOURCE_LOBBY})
+        if edited:  # 用户已确认过的局只补 RP
+            update_unedited(conn, row["match_id"], {"rp_delta": rp, "rp_source": SOURCE_LOBBY})
         else:
             settle(conn, row["match_id"], log=lambda _: None)
         if row["rp_delta"] is None:
@@ -602,7 +602,7 @@ def _clear_window_fills(conn, ids):
                 continue
             conn.execute("DELETE FROM readings WHERE match_id = ? AND field = 'rp_delta' AND source = ?",
                          (m["match_id"], SOURCE_LOBBY))
-            storage.update_match(conn, m["match_id"], {"rp_delta": None, "rp_source": None})  # 一起提交
+            update_unedited(conn, m["match_id"], {"rp_delta": None, "rp_source": None})  # 一起提交
             done.add(m["match_id"])
             out.append(f"编号 {m['match_id']} 的 RP {m['rp_delta']:+d} 是大厅校准拿编号 {match_id} 以前的数凑出来的，清掉重补")
     return out

@@ -87,12 +87,12 @@ from ocr import SMALL_CROP_PARAMS, LazyEngine, load_config
 from pack_watcher import PackWatcher
 from paths import CAPTURES_DIR
 from player_name import PlayerNameReader
-from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch
+from post_match import SAME_MATCH_SECONDS, SOURCE_CHAMPION, SOURCE_SUMMARY, PostMatch, update_unedited
 from process_info import memory_mb, set_full_speed, set_low_priority
 from screens import GameScreens
 from status_log import StatusTracker
-from summary_page import (KEY_FIELDS, detect_mode, is_champion, read_summary, show, skip_fields, summary_problems,
-                          summary_readings, summary_to_match)
+from summary_page import (KEY_FIELDS, detect_mode, is_champion, read_summary, same_piece, show, skip_fields,
+                          summary_problems, summary_readings, summary_to_match)
 from teammates import describe, read_teammates
 from ui_calibration.live_auto import CORE_READY_MESSAGE, LiveCalibrationManager
 from ui_calibration.resolver import FAILURE_THRESHOLD, RoiResolver, is_official_aspect
@@ -373,7 +373,8 @@ class SummaryWatcher:
         regions = {name: visit.get(name) for name in ("roi_overrides", "roi_ids", "roi_revision")}
         if visit["best"] is None or filled > visit["best"][0] or (
                 filled == visit["best"][0] and regions == visit["best_regions"]):
-            visit["best"], visit["best_regions"] = (filled, results, problems, frame.copy(), now), regions
+            frame = frame.copy()  # 脱离采集缓冲，下面存入补读队列时可以沿用
+            visit["best"], visit["best_regions"] = (filled, results, problems, frame, now), regions
         complete = all(values[k] is not None for k in KEY_FIELDS)
         # 除名次、小队总击杀以外的数字都读到了，且和上一次相同
         core = {k: v for k, v in values.items() if k not in LATE_FIELDS}
@@ -452,11 +453,13 @@ class SummaryWatcher:
             if champion:
                 self.post.on_champion(when, SOURCE_SUMMARY)
             return
-        # 数字都一样就是同一局，不管隔了多久、回没回过大厅（可以在大厅里重新打开上一局）；宽一些的条件只在刚存下不久时用
+        # 回大厅可以重新打开上一局。只有上一局已收尾、又看见开局横幅，才允许相同数字另记一局。
         if same_match(values, self.last_saved) or (
                 self._same_round_recent(when) and same_match(values, self.last_saved, split_kda=True)):
-            self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，不重复保存")
-            return
+            if self.post.match_id is not None or not self.post.saw_start:
+                self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，已读项相同且没有新开局，不重复保存")
+                return
+            self.log(f"[{when:%H:%M:%S}] 总结页数字相同，但上局已收尾且看到了新开局，另记一局")
         if note:
             problems = problems + [note]
         name = f"{self.saved + 1:02d}_{when:%H%M%S}.png"
@@ -493,7 +496,7 @@ class SummaryWatcher:
             self.post.on_summary_mode(match_id, summary_mode, when)
         if champion:
             self.post.on_champion(when, SOURCE_SUMMARY)
-        self.later.append({"match_id": match_id, "frame": frame.copy(), "when": when,
+        self.later.append({"match_id": match_id, "frame": self._deferred_frame(frame), "when": when,
                            "memo": self.visit["memo"] if self.visit else {},
                            "roi_overrides": self.visit.get("roi_overrides") if self.visit else None,
                            "banner": "banner" in self.cfg and not champion})
@@ -572,7 +575,7 @@ class SummaryWatcher:
             fields = dict.fromkeys(skip)
         if mode_changed:
             fields["mode"] = mode
-        storage.update_match(self.conn, self.last_saved_id, fields)
+        update_unedited(self.conn, self.last_saved_id, fields)
         readings, scores = summary_readings(merged, skip)
         storage.save_readings(self.conn, self.last_saved_id, SOURCE_SUMMARY, readings,
                               f"{when:%Y-%m-%d %H:%M:%S}", scores)
@@ -592,6 +595,11 @@ class SummaryWatcher:
             self._record_roi_result(results, frame, False, count_failure=False)
         return True
 
+    def _deferred_frame(self, frame):
+        """只复用这次停留已复制的那一帧。读全时选用的帧不一定是此前读到项数最多的一帧。"""
+        best = self.visit and self.visit.get("best")
+        return frame if best and frame is best[3] else frame.copy()
+
     def _use_newer_frame(self, frame):
         """补全了同一局（_upgrade_if_same_page）：还没读的队友、名字改用补全时这一帧，先前那一帧留着补没读准的项。
         起因（2026-12-06，一位玩家 12-05 的日志）：没读全就切走时存下的那一帧上，左边队友的击杀/助攻/击倒没读准
@@ -600,7 +608,7 @@ class SummaryWatcher:
         只留两帧（这一帧和上一帧，2560×1440 的一帧约 11 MB），读完队友就丢；已经读过队友的局（回过大厅等）不再重读。"""
         for job in self.later:
             if job["match_id"] == self.last_saved_id:
-                job["fallback"], job["frame"] = job["frame"], frame.copy()
+                job["fallback"], job["frame"] = job["frame"], self._deferred_frame(frame)
                 if self.visit is not None:  # "捍卫者"那一块也按这一帧看：沿用这一次停留里读过的小块
                     job["memo"] = self.visit["memo"]
 
@@ -1052,7 +1060,7 @@ class ScreenWatcher:
         self.on_xp_official = None  # 每次停留最多反馈一次官方区域的 RP 校验结果
         self.xp_environment = None
         self.current = None  # 现在停在哪个画面（None = 都不是）
-        self.last = None  # 这个画面最近的一帧和时间，离开时存下来
+        self.last = None  # 离开时还要存或补读的末帧和时间
         self.frames = 0  # 在这个画面已经看到了几帧
         self.enter_path = None  # 进入这个画面时存的截图（没存为 None）
         self.placement = None  # 这一次停在淘汰画面读到的名次
@@ -1093,19 +1101,22 @@ class ScreenWatcher:
             self.current, self.frames, self.placement = screen, 0, None
             self._reset_xp()
         if screen is not None:
-            self.last = (frame.copy(), now)
             self.frames += 1
+            # 经验页可能要补读或报告校准结果。其他页仅在保留全部时存末帧，首帧进入时已存。
+            if screen == "xp" or (self.keep_all and self.frames > 1):
+                self.last = (frame.copy(), now)
         if screen == "xp":
             self._watch_xp(frame, now, calibrated_rois=calibrated_xp_rois)
-        if screen == "match_start" and not self.post.info_complete():
-            self.post.on_match_start(read_match_start(self.engine, frame, self.start_cfg), now)
+        if screen == "match_start":
+            reading = None if self.post.info_complete() else read_match_start(self.engine, frame, self.start_cfg)
+            self.post.on_match_start(reading, now)
         if screen == "eliminated" and self.placement is None:
             self._read_placement(frame, now)
 
     def leave(self):
         """离开当前画面：存下最后一帧（保留全部时，只看到一帧的话进入时已经存过了；否则只存要读的经验值页）；
         如果是经验值页、这次停留还没读全，识别最后一帧（总结页正在读时先留着）。"""
-        if self.current is not None:
+        if self.current is not None and self.last is not None:
             last_frame, last_time = self.last
             path = self.enter_path
             read_last = self.current == "xp" and not self.xp_full
@@ -1126,6 +1137,7 @@ class ScreenWatcher:
                     self.on_xp_official(last_frame, self.xp_official_ok)
                 if self.xp_cal_ok is not None and self.xp_tried_ids and self.on_xp_profile is not None:
                     self.on_xp_profile(self.xp_tried_ids, self.xp_cal_ok, self.xp_tried_rev)
+            self.last = None
         self._read_held()
 
     def _watch_xp(self, frame, now, *, calibrated_rois=None):
@@ -1248,7 +1260,8 @@ class SeasonWatcher:
     - 只读自己的：页面上的名字要是 Evo 认识的自己的名字（对局里出现过的）；Evo 还没记过一局时都算自己的
     对局中不读。认这一页、读数都只在录入模式里做，平时一点不多花。"""
 
-    OWNER_SECONDS = 30  # 读过一次页面上的名字，这么久之内回到数据页（比如下拉菜单收起来）不再读
+    OWNER_SECONDS = 30  # 从实际读名算起，缓存命中不续期
+    RETRY_SECONDS = 2  # 首帧模糊不必等半分钟
 
     def __init__(self, engine, conn, post, log, play=None):
         self.engine, self.conn, self.post, self.log = engine, conn, post, log
@@ -1263,7 +1276,7 @@ class SeasonWatcher:
         self.last = {}  # 每一栏上一张读到的语言、哪一项和读数，连续两张一样才存
         self.stored = {}  # 这一次录入存过的：哪一项 → 读数（数字没变就不再存）
         self.said = set()  # 已经在日志里说过的（被挡住、0 局、不是自己的），每项只说一次
-        self.owner = None  # 页面上的名字和它是不是自己：(名字, 是不是自己, 读的时刻)
+        self.owner = None  # (名字, 是不是自己, 实际读名时间, 页面和账号, 姓名区域灰度图)
         self.showing = False  # 上一张是数据页（截图加快）
 
     @property
@@ -1293,6 +1306,7 @@ class SeasonWatcher:
         self._reset()
 
     def skip_frame(self):
+        self.owner = None
         self.showing = False
         self.last.clear()
 
@@ -1334,20 +1348,34 @@ class SeasonWatcher:
         self._panel("career", (None, "career"), "大逃杀", frame, now, lang)
 
     def _own(self, page, frame, now):
-        """页面上的名字是不是自己（结果留 OWNER_SECONDS 秒）。"""
-        if self.owner is None or (now - self.owner[2]).total_seconds() > self.OWNER_SECONDS:
-            name = page.name(frame)
-            mine = {storage.untagged_key(k) for k in storage.known_names(self.conn)} | (
-                {storage.untagged_key(self.post.player_name)} if self.post.player_name else set())
-            own = name is not None and (not mine or any(
-                storage.same_name(storage.untagged_key(name), known) for known in mine))  # 数据页上的名字不带战队标签
-            self.owner = (name, own, now)
-            if not own:
-                self._say(("owner", name), now, f"数据页上是 {name or '（名字没读出来）'}，不是 Evo 认识的你的名字，不读"
-                          "（只录自己的；好友资料页也是这一页）")
-        else:
-            self.owner = (*self.owner[:2], now)
-        return self.owner[1]
+        """只在同一账号、同一数据页、名字区域不变时复用核验结果。"""
+        context = (page, self.post.account_id, self.post.player_name)
+        cfg = page.cfg
+        area = layout.cut(frame, cfg["name"]["roi"], cfg["base_resolution"], cfg.get("anchor"))
+        if not area.size:
+            self.owner = None
+            return False
+        image = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
+        if self.owner is not None:
+            _, own, checked, source, before = self.owner
+            ttl = self.OWNER_SECONDS if own else self.RETRY_SECONDS
+            if (source == context and 0 <= (now - checked).total_seconds() < ttl
+                    and same_piece(before, image, cfg["unchanged"])):
+                return own
+        name = page.name(frame)
+        own = False
+        if name:
+            mine = storage.known_names(self.conn)
+            if self.post.player_name:
+                mine.add(self.post.player_name)
+            own = not mine or any(storage.same_name(name, known) for known in mine)
+            if own and self.post.account_id is not None:
+                own = storage._unique_season_acct(self.conn, name) in (None, self.post.account_id)
+        self.owner = (name, own, now, context, image)
+        if not own:
+            self._say(("owner", name), now, f"数据页上是 {name or '（名字没读出来）'}，不是 Evo 认识的你的名字，不读"
+                      "（只录自己的；好友资料页也是这一页）")
+        return own
 
     def _panel(self, panel, key, season_name, frame, now, lang):
         from season_stats import check, empty, show
@@ -1362,14 +1390,15 @@ class SeasonWatcher:
             self.last.pop(panel, None)
             self._say(("blank", key), now, f"数据页（{what}）没读到数字，继续等待读取")
             return
-        current = (lang, key, values)
+        entry = (self.post.account_id, storage.name_match_key(self.owner[0]), key)
+        current = (lang, entry, values)
         stable = self.last.get(panel) == current
         self.last[panel] = current
-        if not stable or self.stored.get(key) == values:
+        if not stable or self.stored.get(entry) == values:
             return
         values, approx, problems = check(values, reading["approx"])
         if empty(values):
-            self.stored[key] = reading["values"]
+            self.stored[entry] = reading["values"]
             self._say(("empty", key), now, f"数据页：{what} 0 局，不记")
             return
         stat_id = storage.save_season_pending(self.conn, {
@@ -1377,7 +1406,7 @@ class SeasonWatcher:
             "season": key[0], "kind": key[1], "season_name": season_name,
             **values, "approx": sorted(approx), "read_at": f"{now:%Y-%m-%d %H:%M:%S}",
             "review_note": "\n".join(problems) or None})
-        self.stored[key] = reading["values"]  # 拒绝降级也记住当前读数 避免稳定残缺帧重复校验与查库
+        self.stored[entry] = reading["values"]  # 拒绝降级也记住当前读数 避免稳定残缺帧重复校验与查库
         if stat_id is None:
             return
         self.saved += 1
@@ -1647,7 +1676,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             finish_hud_calibration()
 
     def sample_hud(frame, now, tick, ratio, bars):
-        nonlocal in_match, live_cal, hud
+        nonlocal in_match, live_cal, hud, calibration_only
         if in_match.done:
             return False
         state = in_match.state if in_match.saw_game else None
@@ -1655,6 +1684,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                                             spectating=state == STATE_DEAD, knocked=state == STATE_KNOCKED,
                                             language=lang, bars=bars, aspect=ratio, now_ts=tick)
         if sampled and state != STATE_ALIVE:
+            calibration_only = not in_match.saw_game
             in_match.note_calibration_alive(now)
         return sampled
 
@@ -1743,12 +1773,32 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         )
 
     # 录像开关默认关闭 mode 取开局横幅模式 place 取本局名次供删前核对防误删
-    recording = match_recording.MatchRecorder(
+    recording = None
+    recording_failed = False
+
+    def recording_step(what, action, *args, closing=False):
+        """只隔离录像调用。出错后本次采集不再开录，已有后台任务仍在交完战绩后等。"""
+        nonlocal recording_failed
+        try:
+            return action(*args)
+        except Exception:
+            recording_failed = True
+            log(f"录像：{what}出错，本次采集停用录像，继续记录战绩\n{traceback.format_exc().rstrip()}")
+            if recording is not None:
+                try:
+                    recording.stop_after_error(closing=closing)
+                except Exception:
+                    log(f"录像：故障停录出错\n{traceback.format_exc().rstrip()}")
+            return None
+
+    recording = recording_step("初始化", partial(
+        match_recording.MatchRecorder,
         log,
         mode=lambda: post.info.get("mode"),
+        match_tag=checkpoints.match_tag,
         account=_recording_account_meta,
         place=post.place,
-    )
+    ))
 
     def season_languages():
         nonlocal detector
@@ -1822,7 +1872,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         in_match.name_place = names["places"]["hud"]
         lobby.reader.cfg = load_config("lobby.json", lang)
 
-    log(f"开始记录｜{'游戏窗口' if camera.method == 'wgc' else '屏幕'} {camera.width}x{camera.height}（截屏：{camera.label}）"
+    target_kind = "OBS 游戏源" if camera.method == "obs" else ("游戏窗口" if camera.method == "wgc" else "屏幕")
+    log(f"开始记录｜{target_kind} {camera.width}x{camera.height}（截屏：{camera.label}）"
         f"｜频率 {match_interval:g}s/{interval:g}s｜库 {Path(db_path).resolve()}")
     if len(detector.detectors) > 1:
         log(f"认得出的游戏语言：{'、'.join(game_lang.label(x) for x in detector.detectors)}（认出第一个画面时定下来）")
@@ -1896,8 +1947,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         while keep_going():
             tick = time.monotonic()
             slow.start()
+            calibration_only = False
             on_summary = on_xp = False
-            fg_ok = fg_gate.check() if camera.method != "wgc" else True
+            fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
             if fg_ok is False:
                 now = datetime.now()
                 stale.on_pause()
@@ -1916,7 +1968,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 live_cal.reset_probe_baseline()
                 if speed.on:
                     speed.update(None, True)
-                recording.tick_tail()
+                if not recording_failed:
+                    recording_step("推进尾录", recording.tick_tail)
                 engine.release_if_idle()
                 usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
                 meter.tick(in_match.active, total(), match_id=latest_match_id)
@@ -1999,8 +2052,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     screen_rois.clear()
                     roi_rev += 1
                     refresh_rois = True
-                checked_own = in_match.active
-                own_legend = hud.own_legend(frame) if checked_own else None
+                view = hud.player_view(frame) if in_match.active else None
+                own_legend = view[0] if view else None
                 hud_seen = hud_seen or own_legend is not None
                 context = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
                 confirm_squad_out = False
@@ -2135,15 +2188,18 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if left_results:
                     finish_hud_calibration()
                     hud_after_results = False
+                if squad_out_pending and view and view[1]:
+                    # 战绩还在等全队淘汰确认，录像从首帧就要排除观战，下一帧标签可能闪断。
+                    in_match.spectator_view = True
                 if not match_updated and not squad_out_pending:
-                    if checked_own:
-                        _guard_db(in_match.update, screen, frame, now, own_legend=own_legend)
-                    else:
-                        _guard_db(in_match.update, screen, frame, now)
+                    _guard_db(in_match.update, screen, frame, now, player_view=view)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
+                # 这些帧不记新事件。观战残字的跟踪和录像的开录、收尾照常推进。
+                in_match.skip_highlight_frame = not feed.fresh or feed.dark or squad_out_pending
                 slow.lap("对局中的数据")
-                recording.update(screen, in_match, frame)  # 录像：一局开始开录、记事件（含中间那一行的'击倒'）、结束后在后台拼 MP4
+                if not recording_failed:
+                    recording_step("更新", recording.update, screen, in_match, frame)
                 slow.lap("录像")
                 # 仅非对局态提前结算本局占用 避免下一局 match_start 在 post.finish 前清掉上一局 pending
                 if not in_match.active:
@@ -2217,13 +2273,19 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 action = no_game.update(screen is not None or in_match.saw_game, in_match.active, tick, now,
                                         dx_warnings.losses, camera.label)
                 if action == "restart":
-                    raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
+                    if camera.method == "obs":
+                        log("⚠ OBS 截屏重建后仍未看到游戏画面，请检查 OBS 中 Apex 游戏捕获源是否可见或已捕获到画面")
+                        camera.reset("对局中很久没看到游戏")
+                        slow.lap("重建截屏")
+                    else:
+                        raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
                 if action == "reset":
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")
             saved = total()
             checkpoints.observe(last_screen if frame is not None else None, in_match, packs, seasons, post,
-                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark)
+                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark,
+                                hud_checked=not (squad_out_pending or calibration_only))
             engine.release_if_idle()
             usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
             meter.tick(in_match.active, saved, match_id=latest_match_id)
@@ -2265,13 +2327,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         step("补读总结页", summary.catch_up)
         step("收对局中那一局", partial(in_match.stop, now))
         step("收大厅、经验值页", other.leave)
-        step("记下这一局名次", recording.note_place)
+        if not recording_failed:
+            recording_step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
-        step("收状态打点", partial(checkpoints.finish, now))
+        step("收状态打点", partial(checkpoints.finish, now, tick=time.monotonic()))
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("放掉留着的对局截图", live_cal.discard_hud_frames)
-        step("停录像、拼 MP4", recording.close)  # 最慢的一步放在战绩之后：强杀时先保战绩
+        if recording is not None:
+            recording_step("停录像、拼 MP4", recording.close, closing=True)  # 强杀时先保战绩
         step("收占用统计", lambda: meter.finish(total(), match_id=latest_match_id))
         step("收游戏画面比例", aspect.reset)
         step("收赛季", partial(seasons.stop, now))
