@@ -150,6 +150,8 @@ def _resolve_progress(progress, rank, next_text):
     if rank is None:
         return None
     span = ranks.division_size(rank[0], rank[1])
+    if span is not None and progress is not None and not 0 <= progress <= span:
+        return None  # 旧版没有剩余 RP 可互校，仍不能把越界进度算进总分
     remaining = remaining_rp(next_text)
     if span is None or remaining is None or not (0 < remaining <= span):
         return progress

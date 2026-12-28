@@ -172,6 +172,25 @@ class XpPageRankAndProgressTests(unittest.TestCase):
         )
         self.assertEqual(reading_neg["rank_progress"], 200)
 
+    def test_progress_bounds_without_reliable_remaining_rp(self):
+        """旧版没有剩余 RP、新版剩余 RP 不可信时，仍按当前小段的满分检查进度。"""
+        for next_text, progress, expected in (
+            ("下一段位：黄金 III", 0, ("黄金", "IV", 0)),
+            ("下一段位：黄金 III", 750, ("黄金", "IV", 750)),
+            ("下一段位：黄金 III", 751, ("黄金", "IV", None)),
+            ("下一段位：黄金 III", -1, ("黄金", "IV", None)),
+            ("下一段位：钻石 I", 1895, ("钻石", "II", None)),
+            ("9999 RP ▶ 黄金 III", 751, ("黄金", "IV", None)),
+            ("下一段位：Apex 猎杀者", 17000, ("大师", None, 17000)),
+            ("下一段位：黄金", 200, (None, None, None)),
+        ):
+            with self.subTest(next_text=next_text, progress=progress):
+                known = _base_known(next_text, f"{progress} 排位点数")
+                reading, problems = xp_page.read_xp(None, None, self.cfg_cn, known=known)
+                self.assertEqual(problems, [])
+                self.assertEqual((reading["rp_delta"], reading["placement"]), (30, 5))
+                self.assertEqual((reading["rank_tier"], reading["rank_division"], reading["rank_progress"]), expected)
+
     def test_zero_remaining_rp_transition_guard_unified(self):
         """升段动画 0 分中途帧统一复用 remaining_rp 拦截 且不误拦非零或旧写法。"""
         zero_cases = [

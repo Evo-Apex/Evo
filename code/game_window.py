@@ -36,8 +36,8 @@ OVERLAY_MAX_RATIO = 0.25  # 游戏未最小化时，主屏前台小窗宽高均�
 # 设置页"截屏方式"（2026-12-02 用户定的，记录程序怎么用见 wgc_capture.GameCamera）。放在这里而不是 wgc_capture.py：
 # 设置页（面板进程）要读写它，wgc_capture 一 import 就带上 OpenCV、dxcam，面板用不着
 CAPTURE_KEY = "capture_method"
-CAPTURE_SCREEN, CAPTURE_WINDOW = "screen", "window"  # 截整个屏幕（默认，dxcam，再不行 mss）、只抓 Apex 的窗口
-CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW)
+CAPTURE_SCREEN, CAPTURE_WINDOW, CAPTURE_OBS = "screen", "window", "obs"  # 截整个屏幕（默认）、只抓 Apex 的窗口、从 OBS 截屏
+CAPTURE_CHOICES = (CAPTURE_SCREEN, CAPTURE_WINDOW, CAPTURE_OBS)
 RESOLUTION_KEY = "screen_resolution"
 RESOLUTION_AUTO = "auto"
 RESOLUTION_MIN, RESOLUTION_MAX = 640, 15360
@@ -46,7 +46,7 @@ _RESOLUTION_RE = re.compile(r"\s*([0-9]+)\s*[xX×]\s*([0-9]+)\s*")
 
 
 def capture_choice():
-    """设置页选的截屏方式：CAPTURE_SCREEN（默认）或 CAPTURE_WINDOW；没选过、读不到、不认识的都当截整个屏幕。"""
+    """设置页选的截屏方式：CAPTURE_SCREEN（默认）、CAPTURE_WINDOW 或 CAPTURE_OBS；没选过、读不到、不认识的都当截整个屏幕。"""
     import app_settings  # 用到才 import（它要数据文件夹的位置）
 
     value = app_settings.get(CAPTURE_KEY, CAPTURE_SCREEN)
@@ -241,7 +241,8 @@ def game_pid(names=game_detect.GAME_PROCESSES):
 
 def game_screen(names=game_detect.GAME_PROCESSES):
     """Apex 的窗口在哪块显示器上：{"primary": 在不在主显示器上, "size": 那块的分辨率, "primary_size": 主显示器的,
-    "monitors": 一共几块, "fills": 游戏画面铺没铺满那块显示器（最小化了、读不到为 None）, "game_size": 游戏画面多大}。
+    "monitors": 一共几块, "fills": 游戏画面铺没铺满那块显示器（最小化了、读不到为 None）, "game_size": 游戏画面多大,
+    "game_offset": 客户区左上角相对显示器左上角的像素偏移 (x, y)}。
     游戏没开、窗口还没出来返回 None。"""
     with physical_pixels():
         hwnd = find_window(game_pid(names))
@@ -252,7 +253,8 @@ def game_screen(names=game_detect.GAME_PROCESSES):
         inner = client_rect(hwnd)
     return {"primary": mon["primary"], "size": mon["size"], "primary_size": primary["size"], "monitors": monitor_count(),
             "fills": None if inner is None else covers(inner, mon["rect"]),
-            "game_size": None if inner is None else (inner[2] - inner[0], inner[3] - inner[1])}
+            "game_size": None if inner is None else (inner[2] - inner[0], inner[3] - inner[1]),
+            "game_offset": None if inner is None else (inner[0] - mon["rect"][0], inner[1] - mon["rect"][1])}
 
 
 def video_mode(cfg=None):
@@ -293,11 +295,25 @@ def sizes_hint(screen):
     return f"游戏现在在 {size_text(screen['size'])} 的那块屏幕上，主显示器是 {size_text(screen['primary_size'])}。"
 
 
+def _offset_text(screen):
+    """客户区相对显示器的像素偏移说明；偏移在容差内或缺失时返回空串。"""
+    offset = screen.get("game_offset") if screen else None
+    if not offset or len(offset) != 2:
+        return ""
+    ox, oy = int(offset[0]), int(offset[1])
+    if abs(ox) > FILL_SLACK or abs(oy) > FILL_SLACK:
+        return f"（左上角偏移 {ox:+d}, {oy:+d} px）"
+    return ""
+
+
 def windowed_hint(screen):
     """窗口模式的提示条上写游戏画面多大的一句话；读不到时为空。"""
     if not screen.get("game_size") or not screen["primary_size"]:
         return ""
-    return f"游戏画面现在是 {size_text(screen['game_size'])}，主显示器是 {size_text(screen['primary_size'])}。"
+    offset = _offset_text(screen)
+    if screen["game_size"] == screen["primary_size"] and offset:
+        return f"游戏画面尺寸与主显示器同为 {size_text(screen['game_size'])}，但窗口位置有偏移{offset}，未与屏幕对齐。"
+    return f"游戏画面现在是 {size_text(screen['game_size'])}，主显示器是 {size_text(screen['primary_size'])}{offset}。"
 
 
 def panel_view(look=None, read_mode=None):
@@ -463,14 +479,17 @@ class ScreenWatch:
     第一次看到窗口（有几块显示器时才写）、挪到副屏、挪回主显示器；在主显示器上没铺满（连续 WINDOWED_CHECKS 次才写）、
     又铺满了。最小化了（切出去）不算。look：game_screen，read_mode：见 windowed_mode（测试换成假的）。"""
 
-    def __init__(self, log, look=game_screen, read_mode=None):
-        self.log, self.look, self.read_mode = log, look, read_mode
+    def __init__(self, log, look=game_screen, read_mode=None, in_front=None):
+        self.log, self.look, self.read_mode, self.in_front = log, look, read_mode, in_front
         self.last = None  # 上次看到的：None 还没看到窗口 / True 在主显示器上 / False 在副屏上
         self.small = 0  # 连续几次在主显示器上没铺满
         self.small_logged = False  # 写过"没铺满"、还没写"铺满了"
+        self.shifted_fullscreen = 0  # 全屏/无边框配置下连续未对齐次数
+        self.shifted_fullscreen_logged = False  # 已记录全屏持续偏移诊断提示
 
     def reset(self):
         self.last, self.small, self.small_logged = None, 0, False
+        self.shifted_fullscreen, self.shifted_fullscreen_logged = 0, False
 
     def check(self, names=game_detect.GAME_PROCESSES):
         try:
@@ -489,22 +508,44 @@ class ScreenWatch:
             elif screen["monitors"] > 1:
                 self.log(f"Apex 的窗口在主显示器上（一共 {screen['monitors']} 块显示器，Evo 只截主显示器）")
             self.last = screen["primary"]
-        self._check_fill(screen, mode)
+        self._check_fill(screen, mode, names=names)
 
-    def _check_fill(self, screen, mode):
+    def _fill_detail(self, screen):
+        offset = _offset_text(screen)
+        if screen.get("game_size") and screen["game_size"] == screen.get("primary_size") and offset:
+            return f"游戏画面尺寸与主显示器同为 {size_text(screen['game_size'])}，但窗口位置有偏移{offset}"
+        return f"游戏画面 {size_text(screen['game_size'])}，主显示器 {size_text(screen['primary_size'])}{offset}"
+
+    def _is_game_in_front(self, names):
+        try:
+            return self.in_front() if self.in_front is not None else game_in_front(names)
+        except (AttributeError, OSError):
+            return None
+
+    def _check_fill(self, screen, mode, names=game_detect.GAME_PROCESSES):
         if mode is not None:
+            self.shifted_fullscreen = 0
             self.small += 1
             if self.small == WINDOWED_CHECKS:
                 why = "Apex 视频设置里是窗口模式" if mode == "窗口" else "多半是窗口模式，Apex 的视频设置没读到"
-                self.log(f"⚠ Apex 的游戏画面没铺满主显示器（{why}；游戏画面 {size_text(screen['game_size'])}，"
-                         f"主显示器 {size_text(screen['primary_size'])}）：Evo 按整个屏幕找游戏界面，这时认不出画面、"
-                         "记不到战绩。总览页上有提示")
+                self.log(f"⚠ Apex 的游戏画面没铺满主显示器（{why}；{self._fill_detail(screen)}）："
+                         "Evo 按整个屏幕找游戏界面，这时认不出画面、记不到战绩。总览页上有提示")
                 self.small_logged = True
             return
         self.small = 0
         if self.small_logged and screen["primary"] and screen.get("fills"):
             self.log("Apex 的游戏画面铺满了主显示器")
             self.small_logged = False
+        if screen["primary"] and screen.get("fills") is False and self._is_game_in_front(names) is True:
+            self.shifted_fullscreen += 1
+            if self.shifted_fullscreen == WINDOWED_CHECKS * 2 and not self.shifted_fullscreen_logged:
+                self.log(f"⚠ Apex 视频设置显示为全屏/无边框，但画面持续未与主显示器对齐（{self._fill_detail(screen)}）："
+                         "可能是按了 Alt+Enter 临时切窗或窗口标题栏偏移导致画面未对齐")
+                self.shifted_fullscreen_logged = True
+            return
+        self.shifted_fullscreen = 0
+        if screen["primary"] and screen.get("fills"):
+            self.shifted_fullscreen_logged = False
 
 
 if __name__ == "__main__":

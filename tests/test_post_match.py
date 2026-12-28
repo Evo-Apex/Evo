@@ -229,6 +229,24 @@ class PostMatchContractTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_xp_only_without_screenshot(self):
+        """只看见一帧经验值页且截图写入失败，回大厅或停止记录都照常保存读数。"""
+        xp = {"placement": 8, "kills": 2, "assists": 0, "rp_delta": -17,
+              "rank_tier": "钻石", "rank_division": "II", "rank_progress": 895}
+        for lobby in (False, True):
+            with self.subTest(returned_to_lobby=lobby):
+                conn = storage.connect(":memory:")
+                self.addCleanup(conn.close)
+                post = post_match.PostMatch(conn, log=lambda _: None)
+                post.on_xp(xp, [], None, datetime(2026, 10, 16, 22, 27, 58))
+                post.finish(returned_to_lobby=lobby)
+                post.finish()  # 回大厅后再停止也不重复存
+                rows = conn.execute("SELECT * FROM matches").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertIsNone(rows[0]["evidence_path"])
+                self.assertIsNone(rows[0]["damage"])
+                self.assertEqual({k: rows[0][k] for k in xp}, xp)
+
     def test_late_spectate_eliminated_ignored_after_locked_placement(self):
         """契约 3：赛后总结页或无错经验值页锁定有效名次后，观战期迟到的他队淘汰横幅被忽略且不触发待确认。"""
         conn = storage.connect(":memory:")

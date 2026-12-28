@@ -108,6 +108,9 @@ ROI_CHECK_SECONDS = 2  # 隔多久看一次校准配置有没有变
 MODEL_IDLE_SECONDS = 120  # 识别模型闲置这么久就释放
 NO_SCREEN_WARNING_MINUTES = 45  # 这么久一个画面都没认出来，在日志里提醒（可能是游戏更新了界面，参照图过时了）
 STALE_WARNING_MINUTES = 2  # 这么久一张新画面都没截到，在日志里写一行（截屏卡住了，或者切出去了、屏幕没动；见 StaleWatch）
+STALE_RECOVER_MINUTES = 2  # 前台静帧达到该分钟数时触发首次重建截屏对象
+STALE_ESCALATE_MINUTES = 2  # 重建截屏后冷却窗口内仍无新画面且在前台时升级新开记录程序
+STALE_ASK_SECONDS = 30  # 静帧触发恢复判断后最多每隔这么久重查一次 Apex 在不在前台 避免每帧列进程
 BLACK_WARNING_SECONDS = 60  # 截到的新画面这么久都是全黑，在日志里写一行（截到的多半不是游戏；见 BlackWatch）
 GRAB_ERROR_REPEAT_SECONDS = 60  # 同一种截屏错误这么久只写一次（见 GrabErrors）
 NO_GAME_MINUTES = 3  # 对局中这么久没看到游戏、Apex 却在前台：截到的多半不是游戏画面（见 NoGameWatch）
@@ -703,7 +706,8 @@ class StaleWatch:
     """连续 STALE_WARNING_MINUTES 分钟没截到新画面时在日志里写一行，又截到了再写一行（2026-11-29）。
     记录程序只在游戏开着时运行，Apex 一直在动，在前台时每秒都该有新画面：一直没有 = 截屏卡住了（dxcam 不报错，
     一直给缓存的旧图，以前日志里和"画面认不出"一模一样）。写的时候问一句 Apex 在不在前台：玩家切到别的窗口、
-    屏幕一点没动时也会没有新画面，那不是卡住。in_front：game_window.game_in_front（测试换成假的）。"""
+    屏幕一点没动时也会没有新画面，那不是卡住。确认 Apex 在前台且允许恢复时，首次满阈值返回 "reset" 触发重建截屏，
+    冷却窗口内仍无新画面且确认仍在前台时升级返回 "restart"。in_front：game_window.game_in_front（测试换成假的）。"""
 
     def __init__(self, log, in_front=None):
         self.log = log
@@ -711,28 +715,141 @@ class StaleWatch:
         self.since = None  # 从这一刻起一直没有新画面（time.monotonic()）
         self.last_fresh = None  # 上一张新画面是几点截的（datetime）
         self.warned = False
+        self.resets = 0
+        self.next_recover = None
+        self.next_ask = None
+        self.fg_stale_since = None  # 连续前台静帧起算时刻 切后台或未知时清零
 
-    def update(self, fresh, tick, now):
-        """每截一张调用一次。fresh：这张是不是新画面（capture.FreshFrames.fresh）；tick：time.monotonic()；now：datetime。"""
+    def on_pause(self):
+        """游戏切到后台、最小化或主屏被遮挡时清零静帧恢复计时 避免后台静止画面触发误重置。"""
+        self.since = None
+        self.fg_stale_since = None
+        self.next_recover = None
+        self.next_ask = None
+        self.resets = 0
+        self.warned = False
+
+    def _query_front(self):
+        try:
+            return self.in_front()
+        except OSError:
+            return None
+
+    def _recover_window(self):
+        return (STALE_RECOVER_MINUTES if self.resets == 0 else STALE_ESCALATE_MINUTES) * 60
+
+    def _clear_fg_stale(self):
+        self.fg_stale_since = None
+        self.next_recover = None
+
+    def update(self, fresh, tick, now, *, can_recover=True):
+        """每截一张调用一次。fresh：这张是不是新画面（capture.FreshFrames.fresh）；tick：time.monotonic()；now：datetime；
+        can_recover：当前截屏方式是否允许触发重建/重启（例如 mss 无需重建）。返回 "reset" / "restart" / None。"""
         if fresh:
-            if self.warned:
+            if self.warned and self.since is not None:
                 self.log(f"[{now:%H:%M:%S}] 截屏恢复了：{(tick - self.since) / 60:.0f} 分钟没截到新画面以后，又截到了")
-            self.since, self.last_fresh, self.warned = None, now, False
-            return
+            self.since = None
+            self._clear_fg_stale()
+            self.next_ask = None
+            self.last_fresh = now
+            self.warned = False
+            self.resets = 0
+            return None
         if self.since is None:
             self.since = tick
-        if self.warned or tick - self.since < STALE_WARNING_MINUTES * 60:
-            return
-        self.warned = True
-        old = f"一直在看 {self.last_fresh:%H:%M:%S} 那张旧图" if self.last_fresh else "这次记录还一张新画面都没截到"
-        try:
-            front = self.in_front()
-        except OSError:
-            front = None
-        why = {True: "Apex 在前台，多半是截屏卡住了（dxcam 不报错，一直给上一张）",
-               False: "Apex 现在不在前台（切到了别的窗口、屏幕一点没动时也会这样，不一定是卡住）",
-               None: "没看出 Apex 在不在前台"}[front]
-        self.log(f"[{now:%H:%M:%S}] ⚠ 已经 {STALE_WARNING_MINUTES} 分钟没截到新画面，{old}：{why}")
+        if not self.warned:
+            if tick - self.since < STALE_WARNING_MINUTES * 60:
+                return None
+            self.warned = True
+            old = f"一直在看 {self.last_fresh:%H:%M:%S} 那张旧图" if self.last_fresh else "这次记录还一张新画面都没截到"
+            front = self._query_front()
+            self.next_ask = tick + STALE_ASK_SECONDS
+            why = {True: "Apex 在前台，多半是截屏卡住了（dxcam 不报错，一直给上一张）",
+                   False: "Apex 现在不在前台（切到了别的窗口、屏幕一点没动时也会这样，不一定是卡住）",
+                   None: "没看出 Apex 在不在前台"}[front]
+            self.log(f"[{now:%H:%M:%S}] ⚠ 已经 {STALE_WARNING_MINUTES} 分钟没截到新画面，{old}：{why}")
+            if can_recover and front is True:
+                self.fg_stale_since = self.since
+                if tick - self.fg_stale_since >= STALE_RECOVER_MINUTES * 60:
+                    self.resets = 1
+                    self.fg_stale_since = tick
+                    self.next_recover = tick + STALE_ESCALATE_MINUTES * 60
+                    return "reset"
+                self.next_recover = self.fg_stale_since + STALE_RECOVER_MINUTES * 60
+                return None
+            self._clear_fg_stale()
+            return None
+        if not can_recover:
+            return None
+        window = self._recover_window()
+        due = self.fg_stale_since is not None and tick - self.fg_stale_since >= window
+        if not due and self.next_ask is not None and tick < self.next_ask:
+            return None
+        self.next_ask = tick + STALE_ASK_SECONDS
+        front = self._query_front()
+        if front is not True:
+            # 此处有意为之 非前台或未知时只清零前台起算计时 保留低频节流探测防止状态机永久自锁
+            self._clear_fg_stale()
+            return None
+        if self.fg_stale_since is None:
+            self.fg_stale_since = tick
+            self.next_recover = tick + window
+            return None
+        if not due:
+            return None
+        self.fg_stale_since = tick
+        self.next_recover = tick + STALE_ESCALATE_MINUTES * 60
+        if self.resets == 0:
+            self.resets = 1
+            return "reset"
+        return "restart"
+
+
+def _format_no_screen_snapshot(camera_label, frames, stale_count, black_count, look_screen=None, read_mode=None):
+    """45 分钟未认出任何画面时的脱敏现场快照（仅触发告警时调用一次 不进入采集热路径）。"""
+    screen_fn = look_screen or game_window.game_screen
+    mode_fn = read_mode or game_window.video_mode
+    try:
+        screen = screen_fn()
+    except OSError:
+        screen = None
+    try:
+        mode = mode_fn()
+    except OSError:
+        mode = None
+
+    total_frames = int(frames)
+    stale_frames = int(stale_count)
+    black_frames = int(black_count)
+    fresh_frames = max(0, total_frames - stale_frames)
+    parts = [
+        f"截屏:{camera_label or '未知'}",
+        f"累计截屏 {total_frames} 帧（新帧 {fresh_frames}，静帧 {stale_frames}，全黑 {black_frames}）",
+    ]
+    if isinstance(screen, dict):
+        primary = screen.get("primary")
+        where = "主屏" if primary is True else ("副屏" if primary is False else "未知屏幕")
+        game_size = screen.get("game_size")
+        size_str = f"{game_size[0]}×{game_size[1]}" if game_size else "未知尺寸"
+        fills = screen.get("fills")
+        fill_str = "已铺满" if fills is True else ("未铺满" if fills is False else "未知铺满")
+        offset = screen.get("game_offset")
+        if offset is None:
+            offset = screen.get("offset")
+        if offset is None:
+            rect = screen.get("client_rect")
+            if isinstance(rect, (tuple, list)) and len(rect) >= 2:
+                offset = (rect[0], rect[1])
+        offset_str = (
+            f"，偏移({offset[0]},{offset[1]})"
+            if isinstance(offset, (tuple, list)) and len(offset) >= 2 and tuple(offset[:2]) != (0, 0)
+            else ""
+        )
+        parts.append(f"窗口:{where} {size_str}（{fill_str}{offset_str}）")
+    else:
+        parts.append("窗口:未读到")
+    parts.append(f"显示模式:{mode or '读不到'}")
+    return "｜".join(parts)
 
 
 class BlackWatch:
@@ -1716,7 +1833,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         in_match.name_place = names["places"]["hud"]
         lobby.reader.cfg = load_config("lobby.json", lang)
 
-    log(f"开始记录｜{'游戏窗口' if camera.method == 'wgc' else '屏幕'} {camera.width}x{camera.height}（截屏：{camera.label}）"
+    target_kind = "OBS 游戏源" if camera.method == "obs" else ("游戏窗口" if camera.method == "wgc" else "屏幕")
+    log(f"开始记录｜{target_kind} {camera.width}x{camera.height}（截屏：{camera.label}）"
         f"｜频率 {match_interval:g}s/{interval:g}s｜库 {Path(db_path).resolve()}")
     if len(detector.detectors) > 1:
         log(f"认得出的游戏语言：{'、'.join(game_lang.label(x) for x in detector.detectors)}（认出第一个画面时定下来）")
@@ -1791,9 +1909,10 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             tick = time.monotonic()
             slow.start()
             on_summary = on_xp = False
-            fg_ok = fg_gate.check() if camera.method != "wgc" else True
+            fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
             if fg_ok is False:
                 now = datetime.now()
+                stale.on_pause()
                 if not fg_paused:
                     fg_paused = True
                     fg_pause_at = tick
@@ -1820,6 +1939,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 emit_heartbeat(tick)
                 time.sleep(max(0, interval - (time.monotonic() - tick)))
                 continue
+            stale_action = None
             try:
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
             except Exception as e:  # 切换分辨率、切出游戏等情况，跳过这一次
@@ -1828,9 +1948,14 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 frame = None
             else:
                 grab_errors.ok(datetime.now())
-                stale.update(feed.fresh, tick, datetime.now())  # 很久没截到新画面：写进日志（截屏卡住了？）
+                stale_action = stale.update(feed.fresh, tick, datetime.now(), can_recover=(camera.method != "mss"))
                 black.update(feed.fresh, feed.dark, tick, datetime.now(), camera.label)  # 截到的一直是全黑：写进日志
             slow.lap("截屏")
+            if stale_action == "restart":
+                raise capture.NeedRestart("截屏：重建截屏后仍持续未收到新画面，新开记录程序重新初始化截屏")
+            if stale_action == "reset":
+                camera.reset("连续 2 分钟没截到新画面且 Apex 在前台")
+                slow.lap("重建截屏")
 
             now = datetime.now()
             refresh = not in_match.active and tick >= next_lang_check
@@ -2117,14 +2242,20 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if screen is not None or in_match.saw_game:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60:
+                    snapshot = _format_no_screen_snapshot(camera.label, frames, feed.stale, feed.black)
                     log(f"⚠ 已经 {NO_SCREEN_WARNING_MINUTES} 分钟没认出任何画面（大厅、开局、淘汰画面、冠军横幅、总结页、"
-                        "经验值页）。如果这段时间打完过对局，可能是游戏更新了界面：用 python code/screens.py 截图.png 检查，"
-                        "必要时重新生成参照图")
+                        f"经验值页）[{snapshot}]。请先核对游戏显示模式是否切为「无边框窗口」、确认游戏在主显示器且画面铺满，"
+                        "如已确认设置正常仍持续无法识别，可在 Evo 反馈页提交日志以便排查")
                     warned = True
                 action = no_game.update(screen is not None or in_match.saw_game, in_match.active, tick, now,
                                         dx_warnings.losses, camera.label)
                 if action == "restart":
-                    raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
+                    if camera.method == "obs":
+                        log("⚠ OBS 截屏重建后仍未看到游戏画面，请检查 OBS 中 Apex 游戏捕获源是否可见或已捕获到画面")
+                        camera.reset("对局中很久没看到游戏")
+                        slow.lap("重建截屏")
+                    else:
+                        raise capture.NeedRestart("截屏：对局中很久没看到游戏，新开记录程序重新找显卡或截屏会话")
                 if action == "reset":
                     camera.reset("对局中很久没看到游戏")
                     slow.lap("重建截屏")

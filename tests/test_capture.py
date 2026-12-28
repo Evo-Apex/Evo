@@ -595,6 +595,109 @@ def backend_checks():
     return out
 
 
+def stale_recovery_checks():
+    """契约测试：StaleWatch 前台静帧冷却升级（reset -> restart）与切后台/暂停防误重置。"""
+    out = {}
+    t0 = datetime(2026, 12, 26, 20, 0, 0)
+
+    logs = []
+    watch = live_collect.StaleWatch(logs.append, in_front=lambda: True)
+    watch.update(True, 0, t0)
+    before_reset = [watch.update(False, tick, t0) for tick in range(1, 121)]
+    at_reset = watch.update(False, 121, t0)
+    in_cooldown = [watch.update(False, tick, t0) for tick in range(122, 241)]
+    at_restart = watch.update(False, 241, t0)
+    after_fresh = watch.update(True, 250, t0)
+    out["StaleWatch 前台静帧：满 2 分钟返回 reset、冷却满后返回 restart、新帧后清零状态"] = (
+        all(a is None for a in before_reset)
+        and at_reset == "reset"
+        and all(a is None for a in in_cooldown)
+        and at_restart == "restart"
+        and after_fresh is None
+        and watch.resets == 0
+        and watch.next_recover is None
+        and watch.fg_stale_since is None
+        and len(logs) == 2 and "截屏恢复了" in logs[1])
+
+    bg_actions = []
+    bg_watch = live_collect.StaleWatch([].append, in_front=lambda: False)
+    for tick in range(0, 400):
+        bg_actions.append(bg_watch.update(False, tick, t0))
+
+    mss_actions = []
+    mss_watch = live_collect.StaleWatch([].append, in_front=lambda: True)
+    for tick in range(0, 400):
+        mss_actions.append(mss_watch.update(False, tick, t0, can_recover=False))
+
+    pause_watch = live_collect.StaleWatch([].append, in_front=lambda: True)
+    pause_watch.update(True, 0, t0)
+    for tick in range(1, 100):
+        pause_watch.update(False, tick, t0)
+    pause_watch.on_pause()
+    after_pause_1 = [pause_watch.update(False, tick, t0) for tick in range(101, 220)]
+    first_reset = pause_watch.update(False, 221, t0)
+    pause_watch.on_pause()
+    after_pause_2 = [pause_watch.update(False, tick, t0) for tick in range(222, 340)]
+    out["StaleWatch 后台、mss 模式或 on_pause() 暂停期间绝不误触发 reset/restart"] = (
+        all(a is None for a in bg_actions)
+        and all(a is None for a in mss_actions)
+        and all(a is None for a in after_pause_1)
+        and first_reset == "reset"
+        and all(a is None for a in after_pause_2))
+
+    front_state = [False]
+    front_calls = [0]
+
+    def transient_front():
+        front_calls[0] += 1
+        return front_state[0]
+
+    tr_watch = live_collect.StaleWatch([].append, in_front=transient_front)
+    tr_watch.update(True, 0, t0)
+    tr_before = [tr_watch.update(False, tick, t0) for tick in range(1, 122)]
+    front_state[0] = True
+    tr_after = [(tick, tr_watch.update(False, tick, t0)) for tick in range(122, 420)]
+    tr_hits = [(tick, action) for tick, action in tr_after if action is not None]
+    out["StaleWatch 满 2 分钟瞬态非前台后恢复前台（未调用 on_pause）仍能完成 reset -> restart 且低频节流查询"] = (
+        all(a is None for a in tr_before)
+        and len(tr_hits) == 2
+        and tr_hits[0][1] == "reset"
+        and tr_hits[1][1] == "restart"
+        and tr_hits[0][0] >= 121 + live_collect.STALE_RECOVER_MINUTES * 60
+        and tr_hits[1][0] - tr_hits[0][0] >= live_collect.STALE_ESCALATE_MINUTES * 60
+        and front_calls[0] <= 20)
+    return out
+
+
+def no_screen_snapshot_checks():
+    """契约测试：45 分钟失认告警输出脱敏现场快照，移除面向安装版用户的开发者命令。"""
+    out = {}
+    snap = live_collect._format_no_screen_snapshot(
+        "dxcam", 2700, 2580, 3,
+        look_screen=lambda: {"primary": True, "game_size": (1920, 1080), "fills": False, "game_offset": (160, 90)},
+        read_mode=lambda: "窗口",
+    )
+    fallback = live_collect._format_no_screen_snapshot(
+        "dxcam", 10, 10, 0,
+        look_screen=lambda: (_ for _ in ()).throw(OSError("模拟读窗失败")),
+        read_mode=lambda: (_ for _ in ()).throw(OSError("模拟读配置失败")),
+    )
+    src = (ROOT / "code" / "live_collect.py").read_text(encoding="utf-8")
+    out[f"45 分钟失认现场快照包含截屏方式/帧活跃度/窗口尺寸铺满偏移/显示模式且异常兜底（{snap}）"] = (
+        "截屏:dxcam" in snap
+        and "累计截屏 2700 帧（新帧 120，静帧 2580，全黑 3）" in snap
+        and "窗口:主屏 1920×1080（未铺满，偏移(160,90)）" in snap
+        and "显示模式:窗口" in snap
+        and "窗口:未读到" in fallback
+        and "显示模式:读不到" in fallback)
+    out["45 分钟失认告警不含 python code/screens.py 开发者命令与敏感路径"] = (
+        "python code/screens.py" not in src
+        and "python code/screens.py" not in snap
+        and ":\\" not in snap
+        and "_format_no_screen_snapshot(" in src)
+    return out
+
+
 def main():
     print("截屏（dxcam 建不起来时：双显卡的笔记本设成节能、改用 mss；记录程序、托盘程序、测试工具；截屏卡住时写日志）")
     tmp = Path(fake_game._TEMP) / "capture"
@@ -604,7 +707,7 @@ def main():
         checks = {**rules_checks(), **open_checks(), **backend_checks(), **mss_checks(), **recorder_checks(tmp), **tester_checks(),
                   **fresh_checks(), **black_checks(), **stuck_checks(tmp),
                   **grab_error_checks(), **grab_error_recorder_checks(tmp),
-                  **headless_dxcam_checks()}
+                  **headless_dxcam_checks(), **stale_recovery_checks(), **no_screen_snapshot_checks()}
     finally:
         remove_test_key()
     return report(checks)

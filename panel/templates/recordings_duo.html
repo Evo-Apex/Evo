@@ -15,14 +15,188 @@
     </a>
     <div class="duo-title-group">
       <h1 id="duo-title">双视角复盘</h1>
-      <span class="duo-pill duo-pill-local">纯本地 · 不上传</span>
+      <span class="duo-pill duo-pill-local" id="duo-mode-pill">纯本地 · 不上传</span>
     </div>
-    <div class="duo-head-extra" id="duo-head-extra"></div>
+    <div class="duo-head-extra" id="duo-head-extra">
+      <div class="seg duo-seg duo-mode-seg" id="duo-mode-seg" role="group" aria-label="复盘模式">
+        <button type="button" class="on" id="duo-mode-local" data-duo-mode="local" aria-pressed="true">本地复盘</button>
+        <button type="button" id="duo-mode-vlan" data-duo-mode="vlan" aria-pressed="false">虚拟局域网联机（实验）</button>
+      </div>
+    </div>
     <div class="duo-head-actions" id="duo-head-actions">
+      <button type="button" class="btn duo-soft-btn" id="duo-layout-toggle" aria-keyshortcuts="Tab" title="按 Tab 切换并排与 80:20 主副聚焦大屏">大屏聚焦</button>
       <button type="button" class="btn duo-soft-btn" id="duo-swap">交换左右</button>
       <button type="button" class="btn duo-soft-btn" id="duo-fullscreen" hidden>全屏复盘</button>
     </div>
   </header>
+
+  <section class="card duo-vlan-panel" id="duo-vlan-panel" hidden aria-label="虚拟局域网直连复盘"
+           data-vlan-interfaces="/tools/duo-review/vlan/interfaces"
+           data-vlan-host-create="/tools/duo-review/vlan/host/create"
+           data-vlan-host-approve="/tools/duo-review/vlan/host/approve"
+           data-vlan-guest-join="/tools/duo-review/vlan/guest/join"
+           data-vlan-clip-confirm="/tools/duo-review/vlan/clip/confirm"
+           data-vlan-status="/tools/duo-review/vlan/status"
+           data-vlan-part="/tools/duo-review/vlan/part"
+           data-vlan-control="/tools/duo-review/vlan/control"
+           data-vlan-sync="/tools/duo-review/vlan/sync"
+           data-vlan-close="/tools/duo-review/vlan/close">
+    <div class="duo-vlan-top">
+      <div class="seg duo-seg" id="duo-vlan-role-seg" role="group" aria-label="联机身份">
+        <button type="button" class="on" id="duo-vlan-role-host" data-vlan-role="host" aria-pressed="true">我是房主</button>
+        <button type="button" id="duo-vlan-role-guest" data-vlan-role="guest" aria-pressed="false">我是队友</button>
+      </div>
+      <span class="duo-pill duo-pill-vlan">单端口 Keep-Alive TLS · 双向边传边播不落盘</span>
+    </div>
+
+    <div class="duo-vlan-privacy" id="duo-vlan-privacy">
+      <p class="duo-vlan-privacy-title">联机前请确认隐私与安全说明</p>
+      <ul class="duo-vlan-privacy-list">
+        <li>对方可见你的虚拟局域网 IP；全程点对点加密直连，不经过 Evo 服务器。</li>
+        <li>双方均使用纯内存分段缓冲（≤32 MB），双向不落盘；检测到独立游戏轨时仅传纯净游戏声，否则默认静音防泄语音与音乐。</li>
+        <li>Windows 10 显示器采集可能录进桌面窗口，共享前务必先在下方播放器预览确认；撤销无法收回已发送数据。</li>
+        <li>房间空闲 15 分钟（活跃自动续期，最长 60 分钟）或断连 15 秒后自动关闭端口；切换账号也会立即撤销。</li>
+      </ul>
+      <label class="duo-vlan-check">
+        <input type="checkbox" id="duo-vlan-privacy-ack">
+        <span>我已了解并同意以上说明</span>
+      </label>
+    </div>
+
+    <div class="duo-vlan-pane" id="duo-vlan-host-pane">
+      <div class="duo-vlan-row">
+        <label class="duo-field duo-vlan-grow">
+          <span>虚拟网卡</span>
+          <select id="duo-vlan-nic" aria-label="选择虚拟局域网网卡">
+            <option value="">正在检测网卡…</option>
+          </select>
+        </label>
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-refresh-nic">刷新网卡</button>
+        <button type="button" class="btn btn-primary" id="duo-vlan-create" disabled>创建加密房间</button>
+      </div>
+      <p class="duo-vlan-warn" id="duo-vlan-nic-warn" role="status" hidden>Radmin VPN 属于公共虚拟局域网，可能向陌生人暴露主机名和端口，建议仅与信任的队友临时使用并在复盘结束后立即关闭房间。</p>
+      <div class="duo-vlan-invite-box" id="duo-vlan-invite-box" hidden>
+        <span class="duo-vlan-invite-label">邀请码</span>
+        <input type="text" class="duo-vlan-code-input" id="duo-vlan-invite-code" readonly aria-label="加密邀请码">
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-copy-invite">复制邀请码</button>
+        <span class="duo-pill num" id="duo-vlan-ttl">剩余 15:00</span>
+      </div>
+      <div class="duo-vlan-approval" id="duo-vlan-approval" role="status" hidden>
+        <span class="duo-vlan-approval-text" id="duo-vlan-approval-text">队友请求加入房间</span>
+        <div class="duo-vlan-approval-actions">
+          <button type="button" class="btn btn-primary" id="duo-vlan-approve-yes">同意加入</button>
+          <button type="button" class="btn duo-soft-btn" id="duo-vlan-approve-no">拒绝</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="duo-vlan-pane" id="duo-vlan-guest-pane" hidden>
+      <div class="duo-vlan-row">
+        <label class="duo-field duo-vlan-grow">
+          <span>邀请码</span>
+          <input type="text" class="duo-vlan-code-input" id="duo-vlan-join-code" placeholder="粘贴房主发来的 evo-duo-lan:1:... 邀请码" autocomplete="off" spellcheck="false" aria-label="房主邀请码">
+        </label>
+        <label class="duo-field">
+          <span>昵称</span>
+          <input type="text" class="duo-vlan-name-input" id="duo-vlan-guest-name" value="队友" maxlength="24" aria-label="你的昵称">
+        </label>
+        <button type="button" class="btn btn-primary" id="duo-vlan-join" disabled>加密加入房间</button>
+      </div>
+    </div>
+
+    <div class="duo-vlan-session-box" id="duo-vlan-session-box" hidden>
+      <div class="duo-vlan-session-bar">
+        <div class="duo-vlan-session-pills">
+          <span class="duo-pill" id="duo-vlan-state-pill">等待中</span>
+          <span class="duo-pill" id="duo-vlan-peer-pill">等待队友加入</span>
+        </div>
+        <button type="button" class="btn duo-soft-btn duo-vlan-close-btn" id="duo-vlan-close">结束复盘并关闭端口</button>
+      </div>
+      <div class="duo-vlan-stream-bar" id="duo-vlan-stream-bar" hidden>
+        <label class="duo-field">
+          <span>限速档位</span>
+          <select id="duo-vlan-cap" aria-label="直连限速档位">
+            <option value="0" selected>自动</option>
+            <option value="1">1 Mbps</option>
+            <option value="2">2 Mbps</option>
+            <option value="4">4 Mbps</option>
+            <option value="8">8 Mbps</option>
+          </select>
+        </label>
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-pause-transfer">暂停传输</button>
+        <button type="button" class="btn duo-soft-btn" id="duo-vlan-reselect-clip">换一段继续看</button>
+        <span class="duo-vlan-stream-state num" id="duo-vlan-stream-state" role="status">正在准备首段画面…</span>
+      </div>
+      <div class="duo-vlan-clip-box" id="duo-vlan-clip-box">
+        <p class="duo-vlan-clip-guide">请先在下方选择你的视角（房主选视角 A，队友选视角 B），在播放器里拖动预览确认无隐私窗口后，确认 30–300 秒片段。将自动按带宽在 420–2400 kbps 间边传边播，不落盘。</p>
+        <div class="duo-vlan-row">
+          <label class="duo-field">
+            <span>起点</span>
+            <input type="number" min="0" step="0.1" value="0" id="duo-vlan-clip-start">
+            <span class="duo-unit">秒</span>
+          </label>
+          <label class="duo-field">
+            <span>时长</span>
+            <input type="number" min="30" max="300" step="1" value="60" id="duo-vlan-clip-length">
+            <span class="duo-unit">秒</span>
+          </label>
+        </div>
+        <div class="duo-vlan-row duo-vlan-confirm-row">
+          <label class="duo-vlan-check">
+            <input type="checkbox" id="duo-vlan-preview-ack">
+            <span>我已预览画面，确认共享此片段</span>
+          </label>
+          <button type="button" class="btn btn-primary" id="duo-vlan-confirm-clip" disabled>确认共享此片段</button>
+          <span class="duo-vlan-clip-status" id="duo-vlan-clip-status" role="status"></span>
+        </div>
+      </div>
+    </div>
+
+    <p class="duo-vlan-diag" id="duo-vlan-diag" role="status" hidden></p>
+
+    <details class="duo-vlan-guide" id="duo-vlan-guide">
+      <summary>虚拟局域网联机快速指引（支持 Tailscale / EasyTier / ZeroTier / 蒲公英 / 同局域网 / UU 通用组网）</summary>
+      <div class="duo-vlan-guide-body">
+        <table class="duo-vlan-guide-table">
+          <thead>
+            <tr>
+              <th>组网方式</th>
+              <th>常见网段</th>
+              <th>是否推荐</th>
+              <th>要点说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Tailscale / EasyTier / ZeroTier</td>
+              <td class="num">100.64.x.x / 10.144.x.x</td>
+              <td>推荐</td>
+              <td>点对点加密穿透，延迟低且不暴露公网端口</td>
+            </tr>
+            <tr>
+              <td>同局域网 / 蒲公英</td>
+              <td class="num">192.168.x.x / 172.16.x.x</td>
+              <td>推荐</td>
+              <td>带宽充足，支持跨子网私网直连，边传边播秒开</td>
+            </tr>
+            <tr>
+              <td>UU 加速器</td>
+              <td class="num">10.x.x.x</td>
+              <td>可用</td>
+              <td>需开启「UU 通用局域网组网」，普通游戏加速不互通</td>
+            </tr>
+            <tr>
+              <td>Radmin VPN</td>
+              <td class="num">26.x.x.x</td>
+              <td>谨慎</td>
+              <td>公共网络风险较高，仅建议临时使用后立即关闭</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="duo-vlan-guide-tip">防火墙提示：仅房主需要放行 1 个临时 TCP 入站端口（Windows 防火墙弹窗点允许或针对 Evo 放行专用网络），队友零端口要求。</p>
+      </div>
+    </details>
+  </section>
 
   {% if not duo_items and has_clips %}
   <p class="duo-notice" role="status">当前没有可用的整局录像。双视角复盘仅支持整局录像，不能使用高光或剪辑，也可以直接点「选本地 MP4 / 复盘包」导入队友录像。</p>
@@ -30,7 +204,7 @@
 
   <div class="duo-pair" id="duo-screens">
     {% for side, label, role in [('a', 'A', '我的视角'), ('b', 'B', '队友视角')] %}
-    <article class="card duo-stage-card" data-side="{{ side }}">
+    <article class="card duo-stage-card" id="duo-stage-{{ side }}" data-side="{{ side }}">
       <div class="duo-stage-head">
         <div class="duo-stage-id">
           <span class="duo-side-badge">视角 {{ label }} · {{ role }}</span>
@@ -73,7 +247,11 @@
   <div class="card duo-dock" id="duo-controls" hidden>
     <fieldset id="duo-transport" class="duo-dock-main" disabled>
       <button class="btn btn-primary duo-play-btn" type="button" id="duo-play" aria-keyshortcuts="Space">播放</button>
-      <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
+      <div class="duo-seek-wrap" id="duo-seek-wrap">
+        <div class="duo-ev-track duo-ev-track-a" id="duo-track-a" aria-label="视角 A 战况事件"></div>
+        <input id="duo-seek" aria-label="共同进度（秒）" aria-keyshortcuts="ArrowLeft ArrowRight" type="range" min="0" step="0.01" value="0">
+        <div class="duo-ev-track duo-ev-track-b" id="duo-track-b" aria-label="视角 B 战况事件"></div>
+      </div>
       <span class="num duo-clock" id="duo-clock">0:00.0 / 0:00.0</span>
       <select id="duo-rate" aria-label="播放倍速">
         {% for rate in [0.5, 1, 1.5, 2] %}
@@ -89,6 +267,7 @@
     </fieldset>
 
     <div class="duo-dock-sub">
+      <div class="duo-waves" id="duo-waves" role="group" aria-label="交火波次快捷选段" hidden></div>
       <div class="duo-trim-row">
         <label class="duo-field">
           <span>A 起点</span>
@@ -131,7 +310,7 @@
   <div class="duo-footer">
     <p id="duo-status" class="duo-status num" role="status"></p>
     <button type="button" class="btn duo-soft-btn" id="duo-retry" hidden>重新载入</button>
-    <p class="duo-footer-hint">选取 30–300 秒（最长 5 分钟） · B 晚开录偏移为正 · 空格播放或暂停 · ← / → 后退或前进 5 秒</p>
+    <p class="duo-footer-hint">选取 30–300 秒 · 空格播放/暂停 · ← / → ±5秒 · J / L ±1秒 · , / . 逐帧 · Tab 切换大屏</p>
   </div>
 
   <dialog id="duo-picker-dialog" class="dialog duo-picker-dialog" closedby="any" aria-labelledby="duo-picker-title">
@@ -151,6 +330,7 @@
                 data-subtitle="{{ item.subtitle }}"
                 data-clock="{{ item.clock }}"
                 data-duration="{{ item.duration }}"
+                data-events='{{ item.duo_events|tojson }}'
                 data-search="{{ (item.title ~ ' ' ~ item.subtitle ~ ' ' ~ item.path.stem)|lower }}">
           <span class="duo-pick-thumb">
             <img src="{{ item.thumb_url or url_for('recordings.thumb', v=item.id) }}" alt="" loading="lazy">
@@ -182,4 +362,6 @@
   </dialog>
 </section>
 <script src="{{ url_for('static', filename='recording_duo.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_stream.js', v=asset_tag) }}"></script>
+<script src="{{ url_for('static', filename='recording_duo_vlan.js', v=asset_tag) }}"></script>
 {% endblock %}

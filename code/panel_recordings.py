@@ -72,6 +72,7 @@ import stat
 import tempfile
 import threading
 import time
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -90,6 +91,7 @@ import obs_control
 import obs_engine
 import panel_duo
 import panel_duo_pack
+import panel_duo_vlan
 import paths
 import recorder
 import recording_accounts
@@ -114,6 +116,9 @@ _duo_scope = panel_duo._duo_scope
 _duo_file = panel_duo._duo_file
 _duo_version = panel_duo._duo_version
 stop_duo_alignment = panel_duo.stop_duo_alignment
+panel_duo_vlan.register(bp)
+stop_duo_vlan = panel_duo_vlan.stop_duo_vlan
+_vlan_manager = panel_duo_vlan._vlan_manager
 
 
 def __getattr__(name):
@@ -591,16 +596,14 @@ def attach_matches(items):
         "SELECT match_id, placement, kills, damage, mode, map, legend, edited, ended_at, account_id, player_name FROM matches "
         "WHERE ended_at BETWEEN ? AND ? ORDER BY ended_at",
         (f"{lo:%Y-%m-%d %H:%M:%S}", f"{hi:%Y-%m-%d %H:%M:%S}")).fetchall()
-    ended_at = [(datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S"), m) for m in rows]  # 点一次星标也要找一遍，别每个录像都重新换算
+    # 非补零日期的文本顺序可能和实际时间不同。按解析后的时间查窗口，等距时仍取原查询中靠前的一局。
+    timeline = sorted((datetime.strptime(m["ended_at"], "%Y-%m-%d %H:%M:%S"), i) for i, m in enumerate(rows))
     for r in personal:
-        best = None
-        for ended, m in ended_at:
-            if r["started"] <= ended <= r["end"] + MATCH_SLACK:
-                gap = abs((ended - r["end"]).total_seconds())
-                if best is None or gap < best[0]:
-                    best = (gap, m)
-        if best:
-            m = best[1]
+        left = bisect_left(timeline, (r["started"], 0))
+        right = bisect_right(timeline, (r["end"] + MATCH_SLACK, len(rows)))
+        if left < right:
+            _, best = min((abs((ended - r["end"]).total_seconds()), i) for ended, i in timeline[left:right])
+            m = rows[best]
             r["match"] = {"id": m["match_id"], "placement": m["placement"], "kills": m["kills"],
                           "damage": m["damage"], "mode": MODES.get(m["mode"]), "map": m["map"]}
             r["match_account"] = {"account_id": m["account_id"], "player_name": m["player_name"]}

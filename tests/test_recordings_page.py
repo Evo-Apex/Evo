@@ -997,6 +997,29 @@ def filter_checks(client, token, base):
     return out
 
 
+def match_window_checks():
+    """跨日、同一秒多局和时间未补零时，仍按原查询顺序取最接近录像结尾的一局。"""
+    midnight = datetime(2026, 1, 4)
+    conn = storage.connect(":memory:")
+    try:
+        for i, stamp in enumerate(("2026-01-03 23:59:50", "2026-01-04 00:0:10", "2026-01-04 00:00:20",
+                                   "2026-01-04 00:00:20", "2026-01-04 00:12:00", None), 1):
+            storage.insert_match(conn, {"ended_at": stamp, "account_id": i})
+        windows = [(-10, 0), (-9, 0), (20, 20), (0, 15), (21, 600), (21, 599)]
+        items = [{"started": midnight + timedelta(seconds=start), "end": midnight + timedelta(seconds=end),
+                  "match": None, "match_account": None, "legend": None} for start, end in windows]
+        with mock.patch.object(panel_recordings, "_db", return_value=conn):
+            panel_recordings.attach_matches(items)
+        owners = [r["match_account"] and r["match_account"]["account_id"] for r in items]
+        return {
+            "录像匹配含起点，前一天结束的战绩也参与比较": owners[:2] == [1, 2],
+            "同秒或等距取查询中的首条，未补零的时间也按实际时间比较": owners[2:4] == [3, 3],
+            "录像匹配含延长窗口的终点，超出一秒不关联": owners[4:] == [5, None],
+        }
+    finally:
+        conn.close()
+
+
 def filter_match_checks(client, token, base, conn):
     """筛选里的模式、地图、日期（2026-12-08）：模式、地图取自对上的战绩（matches.mode / map，显示的名字），
     选项从现有的录像里去重（不硬编码）；日期可以只填一头，也有"最近 7 天 / 30 天"；几个条件能叠加。"""
@@ -3049,6 +3072,7 @@ def settings_probe_async_checks(client, token, base):
 
 def checks(extra=None):
     out = dict(extra or {})
+    out.update(match_window_checks())
     folder = Path(tempfile.mkdtemp(prefix="evo-recordings-"))
     db = folder / "evo.db"
     conn = storage.connect(db)

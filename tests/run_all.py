@@ -99,6 +99,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "测试工具（截屏、找 Evo、诊断信息、打包、看压缩包）": "test_tester",
          "截屏（dxcam 建不起来时：双显卡的笔记本设成节能、改用 mss）": "test_capture",
          "截屏方式（默认截整个屏幕、可选只抓 Apex 的窗口、中途改了换过去；只抓窗口用不了时退回；很久没看到游戏时重建）": "test_wgc_capture",
+         "OBS WebSocket 抓帧（自动匹配 Apex 游戏捕获源、断链退回 dxcam、前台守卫豁免与设置页切换）": "test_obs_capture",
          "Apex 开在副屏上（Evo 只截主显示器）：总览页的提示条、日志": "test_game_window",
          "按赛季看（本赛季 / 上赛季：总览页、数据页、战绩页）": "test_season_ranges",
          "游戏里的数据页（认出、读两栏、核对，录入历史赛季数据用）": "test_season_stats",
@@ -152,10 +153,12 @@ TESTS["异步卡片原位重试（截图统计、收支公示、六维图、更�
 TESTS["找以前的战绩（新的数据文件夹没有战绩时找这台电脑上以前的、顶部问一次要不要接着用）"] = "test_old_data"
 TESTS["全站顶部浮动 Toast 与设置页开关无刷新切换（新提示下挤、3s/5s 填色倒计时、悬停暂停与解除跳顶）"] = "test_floating_toast"
 TESTS["双视角复盘分享包（脱敏打包、安全解包、版本升级引导、播放页弹窗与接口）"] = "test_recording_share_pack"
+TESTS["虚拟局域网直连双视角复盘（网卡分类、邀请码、TLS指纹固定、双向边传边播、面板接口与账号撤销）"] = "test_recording_duo_vlan"
+TESTS["双视角分段 fMP4 硬件转码（1.6s+6.4s 网格、4 档码率、独立游戏轨校验与槽位等待）"] = "test_recording_room_media"
 
 
 CORE_MODEL_MODULES = frozenset({
-    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "capture", "layout", "game_aspect",
+    "live_collect", "game_detect", "game_window", "wgc_capture", "wgc_winrt", "obs_capture", "capture", "layout", "game_aspect",
     "game_lang", "screens", "summary_page", "teammates", "xp_page", "eliminated", "match_start",
     "lobby", "player_name", "in_match", "hud", "legends", "weapons", "post_match",
     "calibration", "ranks", "seasons", "screenshots", "modes", "season_stats", "season_rules",
@@ -166,7 +169,9 @@ CORE_MODEL_MODULES = frozenset({
 })
 RECORDING_MODULES = frozenset({
     "recording_alignment", "recording_alignment_media", "recording_matching", "recording_duo_ext", "recording_share_pack",
-    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_duo", "panel_duo_pack",
+    "recording_room_media", "recording_duo_vlan", "recording_duo_vlan_net", "recording_duo_vlan_stream",
+    "recording_duo_vlan_host", "recording_duo_vlan_guest",
+    "recorder", "match_recording", "highlights", "obs_control", "obs_engine", "panel_duo", "panel_duo_pack", "panel_duo_vlan",
     "panel_recordings", "recording_accounts", "recording_waveform",
 })
 SMOKE_REPLAY = "test_simplified_pubs"  # 最短的一组整局重放（约 17 秒）：看记录程序带着改过的录像代码照样跑得通

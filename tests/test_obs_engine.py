@@ -35,6 +35,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
 
@@ -2601,6 +2602,189 @@ def unlink_tombstone_checks(tmp):
     return out
 
 
+def runasadmin_and_trial_diag_checks(tmp):
+    """契约测试：_check_window 检测到 RUNASADMIN 给出取消指引，RecordingCheck 试录标注回退与失焦。"""
+    out = {}
+    rules = recorder.load_rules()
+    obs_dir = tmp / "runas_obs"
+    obs_dir.mkdir(exist_ok=True)
+    real_check_sec = obs_engine.CAPTURE_CHECK_SECONDS
+    try:
+        obs_engine.CAPTURE_CHECK_SECONDS = 0.01
+
+        # 1a. 窗口采集回退整屏且游戏勾选 RUNASADMIN：记录 fallback_reason 与取消指引
+        logs_admin = []
+        rec_admin = obs_engine.EmbeddedRecording(
+            "ffmpeg.exe", recorder.options_from({}, rules), tmp / "runas_admin",
+            log=logs_admin.append, rules=rules, obs_dir=obs_dir,
+        )
+        rec_admin.capture_mode = "window"
+        rec_admin._ask = lambda cmd, timeout=2.0: {"width": 0} if cmd.startswith("size ") else {"ok": True}
+        fake_tester = SimpleNamespace(
+            compat_flags=lambda: [("当前用户", "r5apex_dx12.exe", "~ RUNASADMIN")]
+        )
+        with mock.patch.dict(sys.modules, {"tester_info": fake_tester}):
+            rec_admin._check_window()
+        admin_log = "\n".join(logs_admin)
+        admin_ok = (
+            rec_admin.capture_mode == "monitor"
+            and getattr(rec_admin, "fallback_reason", None) == "runasadmin"
+            and getattr(rec_admin, "runasadmin_exes", ()) == ("r5apex_dx12.exe",)
+            and "以管理员身份运行" in admin_log
+            and "取消勾选" in admin_log
+            and "r5apex_dx12.exe" in admin_log
+        )
+
+        # 1b. 无 RUNASADMIN 标记时：记录 window_empty 并保持原有回退文案
+        logs_plain = []
+        rec_plain = obs_engine.EmbeddedRecording(
+            "ffmpeg.exe", recorder.options_from({}, rules), tmp / "runas_plain",
+            log=logs_plain.append, rules=rules, obs_dir=obs_dir,
+        )
+        rec_plain.capture_mode = "window"
+        rec_plain._ask = lambda cmd, timeout=2.0: {"width": 0} if cmd.startswith("size ") else {"ok": True}
+        fake_tester_empty = SimpleNamespace(compat_flags=lambda: [])
+        with mock.patch.dict(sys.modules, {"tester_info": fake_tester_empty}):
+            rec_plain._check_window()
+        plain_log = "\n".join(logs_plain)
+        plain_ok = (
+            rec_plain.capture_mode == "monitor"
+            and getattr(rec_plain, "fallback_reason", None) == "window_empty"
+            and "只抓游戏窗口抓不到画面，改录整个屏幕" in plain_log
+            and "以管理员身份运行" not in plain_log
+        )
+        out[f"_check_window 回退整屏检测 RUNASADMIN 提权指引（admin={admin_ok}, plain={plain_ok}）"] = (
+            admin_ok and plain_ok
+        )
+
+        # 2. RecordingCheck.run：仅整屏录制且全程未检测到游戏在前台才标失焦提示，首尾切出/窗口录制/外部 OBS 不误报
+        def run_trial(tag, fallback_reason, in_front_seq, capture_mode="monitor"):
+            trial_dir = tmp / f"trial_{tag}"
+            trial_dir.mkdir(exist_ok=True)
+            video = trial_dir / "trial.mp4"
+            video.write_bytes(b"fake-mp4")
+            trial_logs = []
+            seq = list(in_front_seq)
+
+            class FakeRec:
+                def __init__(self, *args, **kwargs):
+                    self.lost = False
+                    self.fallback_reason = fallback_reason
+                    if capture_mode is not None:
+                        self.capture_mode = capture_mode
+                    self._polls = 0
+
+                def start(self, apex_pid):
+                    return None
+
+                def poll(self):
+                    self._polls += 1
+                    if self._polls >= len(seq):
+                        check._stop_requested.set()
+                    return None
+
+                def finish(self):
+                    return video
+
+                def abort(self):
+                    return None
+
+            class FakeWatch:
+                def __init__(self, **kwargs):
+                    pass
+
+                def start(self):
+                    pass
+
+                def text(self):
+                    return ""
+
+                def close(self):
+                    pass
+
+            check = obs_engine.RecordingCheck({}, trial_dir, tmp, obs_dir=obs_dir, log=trial_logs.append)
+            wait_calls = [0]
+
+            def fast_wait(_timeout=None):
+                wait_calls[0] += 1
+                return wait_calls[0] > len(seq) or check._stop_requested.is_set()
+
+            check._stop_requested.wait = fast_wait
+            fake_detect = SimpleNamespace(
+                GAME_PROCESSES={"r5apex_dx12.exe"},
+                processes=lambda: [(4321, "r5apex_dx12.exe")],
+            )
+            front_idx = [0]
+
+            def next_in_front():
+                i = front_idx[0]
+                front_idx[0] += 1
+                return seq[i] if i < len(seq) else seq[-1]
+
+            fake_gw = SimpleNamespace(game_in_front=next_in_front)
+            with (
+                mock.patch.object(obs_engine, "EmbeddedRecording", FakeRec),
+                mock.patch.object(obs_engine.recorder, "find_ffmpeg", return_value="ffmpeg.exe"),
+                mock.patch.object(obs_engine.recorder, "trial_description", return_value="1920×1080 60帧"),
+                mock.patch.object(obs_engine.system_load, "Watch", FakeWatch),
+                mock.patch.dict(sys.modules, {"game_detect": fake_detect, "game_window": fake_gw}),
+            ):
+                check.run()
+            return check, trial_logs
+
+        chk_both, logs_both = run_trial("runas_oof", "runasadmin", (False, False), capture_mode="monitor")
+        chk_mon_oof, logs_mon_oof = run_trial("mon_oof", None, (False, False), capture_mode="monitor")
+        chk_mon_mid, logs_mon_mid = run_trial("mon_mid", None, (False, True, False), capture_mode="monitor")
+        chk_win_oof, logs_win_oof = run_trial("win_oof", None, (False, False), capture_mode="window")
+        chk_ext_oof, logs_ext_oof = run_trial("ext_oof", None, (False, False), capture_mode=None)
+        chk_fb, logs_fb = run_trial("fb_mid", "window_empty", (False, True, False), capture_mode="monitor")
+        both_ok = (
+            chk_both.state == "done"
+            and "以管理员身份运行" in (chk_both.summary or "")
+            and "试录期间游戏未处于前台" in (chk_both.summary or "")
+            and any(line.startswith("试录结果：已完成（含提示） · ") for line in logs_both)
+            and not any(line.startswith("试录结果：成功") for line in logs_both)
+        )
+        mon_oof_ok = (
+            chk_mon_oof.state == "done"
+            and "试录期间游戏未处于前台" in (chk_mon_oof.summary or "")
+            and "画面可能录到了桌面" in (chk_mon_oof.summary or "")
+            and any(line.startswith("试录结果：已完成（含提示） · ") for line in logs_mon_oof)
+            and not any(line.startswith("试录结果：成功") for line in logs_mon_oof)
+        )
+        mon_mid_ok = (
+            chk_mon_mid.state == "done"
+            and "未处于前台" not in (chk_mon_mid.summary or "")
+            and "录到了桌面" not in (chk_mon_mid.summary or "")
+            and any(line.startswith("试录结果：成功 · ") for line in logs_mon_mid)
+        )
+        win_oof_ok = (
+            chk_win_oof.state == "done"
+            and "未处于前台" not in (chk_win_oof.summary or "")
+            and "录到了桌面" not in (chk_win_oof.summary or "")
+            and any(line.startswith("试录结果：成功 · ") for line in logs_win_oof)
+        )
+        ext_oof_ok = (
+            chk_ext_oof.state == "done"
+            and "未处于前台" not in (chk_ext_oof.summary or "")
+            and "录到了桌面" not in (chk_ext_oof.summary or "")
+            and any(line.startswith("试录结果：成功 · ") for line in logs_ext_oof)
+        )
+        fb_ok = (
+            chk_fb.state == "done"
+            and "已自动回退整屏录制" in (chk_fb.summary or "")
+            and "未处于前台" not in (chk_fb.summary or "")
+            and any(line.startswith("试录结果：已完成（含提示） · ") for line in logs_fb)
+        )
+        out[
+            f"RecordingCheck.run 试录回退与失焦标注（both={both_ok}, mon_oof={mon_oof_ok}, "
+            f"mon_mid={mon_mid_ok}, win_oof={win_oof_ok}, ext_oof={ext_oof_ok}, fb={fb_ok}）"
+        ] = both_ok and mon_oof_ok and mon_mid_ok and win_oof_ok and ext_oof_ok and fb_ok
+    finally:
+        obs_engine.CAPTURE_CHECK_SECONDS = real_check_sec
+    return out
+
+
 def main():
     print("内置 OBS 录像（录制策略 Evo 的新录法）")
     with tempfile.TemporaryDirectory() as folder:
@@ -2617,6 +2801,7 @@ def main():
         checks.update(fail_closed_lock_and_probe_checks(tmp))
         checks.update(cancellable_start_checks(tmp))
         checks.update(unlink_tombstone_checks(tmp))
+        checks.update(runasadmin_and_trial_diag_checks(tmp))
         checks.update(calm_checks())
         checks.update(hook_free_checks())
         checks.update(packaging_checks(tmp))

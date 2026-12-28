@@ -34,6 +34,18 @@ VALID_PADS = (0.0, 15.0, 30.0)
 VALID_QUALITIES = ("lossless", "compact")
 VALID_AUDIO_TRACKS = (["game"], ["mix", "game", "mic"])
 WHITELIST_MATCH_KEYS = ("legend", "map", "mode")
+ALLOWED_EVENT_KINDS = frozenset({
+    "kill",
+    "knock",
+    "assist",
+    "assist_knock",
+    "knocked",
+    "revived",
+    "respawned",
+    "dead",
+    "champion",
+})
+MAX_EVENTS = 256
 META_NAME = "duo_meta.json"
 VIDEO_NAME = "match.mp4"
 README_NAME = "使用说明.txt"
@@ -125,14 +137,15 @@ def _assert_meta_clean(meta: dict) -> None:
             raise PackError("复盘包对局信息校验失败，包含未授权字段。")
     if "events" in meta:
         events = meta["events"]
-        if not isinstance(events, list):
+        if not isinstance(events, list) or len(events) > MAX_EVENTS:
             raise PackError("复盘包事件列表校验失败。")
         for item in events:
             if (
                 not isinstance(item, dict)
                 or set(item.keys()) != _ALLOWED_EVENT_KEYS
-                or item.get("kind") != "champion"
+                or item.get("kind") not in ALLOWED_EVENT_KINDS
                 or not _is_finite_number(item.get("t"))
+                or float(item["t"]) < 0
             ):
                 raise PackError("复盘包事件校验失败，包含未授权字段。")
     serialized = json.dumps(meta, ensure_ascii=False).lower()
@@ -158,6 +171,9 @@ def build_duo_meta(
         raise PackError("录像缺少有效的开录时间，无法生成复盘包。")
     try:
         dt = datetime.fromisoformat(raw_started)
+        if dt.tzinfo is None:
+            # 无时区时间戳附带本机时区偏移 避免跨时区开录时间错位
+            dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
         dt.timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         raise PackError("录像缺少有效的开录时间，无法生成复盘包。") from None
@@ -216,7 +232,9 @@ def build_duo_meta(
     raw_events = raw_meta.get("events")
     if isinstance(raw_events, list):
         for item in raw_events:
-            if not isinstance(item, dict) or item.get("kind") != "champion":
+            if len(events_out) >= MAX_EVENTS:
+                break
+            if not isinstance(item, dict) or item.get("kind") not in ALLOWED_EVENT_KINDS:
                 continue
             t = item.get("t")
             if not _is_finite_number(t):
@@ -226,7 +244,7 @@ def build_duo_meta(
                 continue
             if clip_dur is not None and rel_t > clip_dur + 1e-6:
                 continue
-            events_out.append({"t": round(rel_t, 3), "kind": "champion"})
+            events_out.append({"t": round(rel_t, 3), "kind": str(item["kind"])})
     out["events"] = events_out
     _assert_meta_clean(out)
     return out
@@ -714,10 +732,12 @@ def _sanitize_loaded_meta(meta: dict) -> dict:
     events_out = []
     if isinstance(meta.get("events"), list):
         for item in meta["events"]:
-            if isinstance(item, dict) and item.get("kind") == "champion" and _is_finite_number(item.get("t")):
+            if len(events_out) >= MAX_EVENTS:
+                break
+            if isinstance(item, dict) and item.get("kind") in ALLOWED_EVENT_KINDS and _is_finite_number(item.get("t")):
                 t = float(item["t"])
                 if t >= 0:
-                    events_out.append({"t": round(t, 3), "kind": "champion"})
+                    events_out.append({"t": round(t, 3), "kind": str(item["kind"])})
     out["events"] = events_out
     return out
 

@@ -398,6 +398,58 @@ def foreground_gate_checks(out):
     out[f"主屏前台守卫：系统调用异常 fail-open 返回 None（got={err_open}）"] = err_open is None
 
 
+def offset_and_shifted_fullscreen_checks(out):
+    """契约测试：同分辨率窗口偏移输出坐标消除矛盾文案，全屏配置持续偏移低噪诊断，无偏移与瞬态回归不变。"""
+    shifted = {
+        "primary": True,
+        "size": (1920, 1080),
+        "primary_size": (1920, 1080),
+        "monitors": 1,
+        "fills": False,
+        "game_size": (1920, 1080),
+        "game_offset": (0, 31),
+    }
+    hint = game_window.windowed_hint(shifted)
+    hint_ok = (
+        "+0, +31 px" in hint
+        and "同为 1920×1080" in hint
+        and "窗口位置有偏移" in hint
+        and hint != "游戏画面现在是 1920×1080，主显示器是 1920×1080。"
+    )
+    logs_win = []
+    watch_win = game_window.ScreenWatch(logs_win.append, look=lambda names: shifted, read_mode=lambda: "窗口")
+    for _ in range(game_window.WINDOWED_CHECKS):
+        watch_win.check()
+    log_win_ok = (
+        len(logs_win) == 1
+        and "+0, +31 px" in logs_win[0]
+        and "同为 1920×1080" in logs_win[0]
+    )
+    logs_fs = []
+    watch_fs = game_window.ScreenWatch(
+        logs_fs.append,
+        look=lambda names: shifted,
+        read_mode=lambda: "全屏",
+        in_front=lambda: True,
+    )
+    for _ in range(game_window.WINDOWED_CHECKS * 2 - 1):
+        watch_fs.check()
+    before_threshold = len(logs_fs) == 0
+    watch_fs.check()
+    at_threshold = len(logs_fs) == 1 and "+0, +31 px" in logs_fs[0] and "Alt+Enter" in logs_fs[0]
+    watch_fs.check()
+    once_only = len(logs_fs) == 1
+    out[f"窗口偏移坐标提示与全屏持续偏移低噪诊断（hint={hint_ok}, win={log_win_ok}, fs={before_threshold}/{at_threshold}/{once_only}）"] = (
+        hint_ok and log_win_ok and before_threshold and at_threshold and once_only
+    )
+
+    win_zero = {**WIN, "game_offset": (0, 0)}
+    out["无偏移 1600×900 提示文案与全屏切出瞬态契约保持不变"] = (
+        game_window.windowed_hint(win_zero) == "游戏画面现在是 1600×900，主显示器是 2560×1440。"
+        and game_window.windowed_mode(shifted, lambda: "全屏") is None
+    )
+
+
 def main():
     print("Apex 的窗口开在哪块显示器上、有没有铺满（真的问 Windows、提示条那句话、窗口模式、日志、托盘程序、总览页）")
     db = panel_app.app.config["DB"]
@@ -415,6 +467,7 @@ def main():
         panel_checks(out)
         resolution_checks(out)
         foreground_gate_checks(out)
+        offset_and_shifted_fullscreen_checks(out)
     finally:
         panel_app.app.config["DB"] = db
     return report(out)

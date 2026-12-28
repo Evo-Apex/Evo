@@ -1541,6 +1541,29 @@ def extract_obs_errors(log_text, max_lines=3, max_chars=240):
     return trimmed
 
 
+def _game_runasadmin_exes(flags_reader=None):
+    """只读检查注册表兼容性标记中勾选了 RUNASADMIN 的游戏进程名列表（脱敏，不含安装路径，不持锁，不打开游戏进程）。"""
+    try:
+        if flags_reader is None:
+            import tester_info  # 懒导入避免顶层耦合
+            flags = tester_info.compat_flags()
+        else:
+            flags = flags_reader()
+    except Exception:  # noqa: BLE001  只读诊断兜底 不阻断录像流程
+        return []
+    found = []
+    for item in flags or ():
+        if not isinstance(item, (tuple, list)) or len(item) < 3:
+            continue
+        _, exe, value = item[0], item[1], item[2]
+        tokens = str(value or "").split()
+        if any(tok.upper() == "RUNASADMIN" for tok in tokens):
+            name = Path(str(exe).replace("\\", "/")).name.lower()
+            if name and name not in found:
+                found.append(name)
+    return found
+
+
 # ---------- 录一局 ----------
 
 class EmbeddedRecording(obs_control.ObsRecording):
@@ -1558,6 +1581,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
         self.pipe = None
         self.plan = None
         self.capture_mode = None
+        self.fallback_reason = None
+        self.runasadmin_exes = ()
         self.rec_dir = self.out_dir / TEMP_DIR_NAME
         self.find_pid_name = find_pid_name or _process_name
         self.calm, self.calmed = None, {}  # 看着内置 OBS 别闪任务栏、别抢前台的线程和它的结果（calm_obs_windows）
@@ -1899,7 +1924,20 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 return
             if self._ask(f"swap {COLLECTION} {VIDEO} {FALLBACK}").get("ok"):
                 self.capture_mode = "monitor"
-                self.log("录像：只抓游戏窗口抓不到画面，改录整个屏幕")
+                exes = _game_runasadmin_exes()
+                if exes:
+                    self.fallback_reason = "runasadmin"
+                    self.runasadmin_exes = tuple(exes)
+                    names = "、".join(exes)
+                    self.log(
+                        f"录像：只抓游戏窗口抓不到画面，改录整个屏幕（检测到 {names} 勾选了「以管理员身份运行」，"
+                        "Windows 权限隔离会阻止普通权限的 Evo/内置 OBS 抓取游戏窗口；"
+                        "请在游戏程序右键 → 属性 → 兼容性 中取消勾选后重启游戏）"
+                    )
+                else:
+                    self.fallback_reason = "window_empty"
+                    self.runasadmin_exes = ()
+                    self.log("录像：只抓游戏窗口抓不到画面，改录整个屏幕")
         except PipeError as e:
             if ev is not None and ev.is_set():
                 quit_obs(self.proc)
@@ -2180,8 +2218,10 @@ class RecordingCheck(threading.Thread):
 
     def run(self):
         import game_detect
+        import game_window
 
         watch, load, recording = None, "", False
+        saw_in_front, saw_out_of_front, notes = False, False, []
         try:
             ffmpeg = recorder.find_ffmpeg(self.data_dir)
             if not ffmpeg:
@@ -2215,6 +2255,15 @@ class RecordingCheck(threading.Thread):
             watch.start()
             while not rec.lost and not self._stop_requested.wait(1):
                 rec.poll()
+                if apex_pid and not saw_in_front:
+                    try:
+                        in_front = game_window.game_in_front()
+                    except Exception:  # noqa: BLE001  只读前台检测异常按未知处理
+                        in_front = None
+                    if in_front is True:
+                        saw_in_front = True
+                    elif in_front is False:
+                        saw_out_of_front = True
             with self._control:
                 self.state = "saving"
                 keep = self._keep
@@ -2228,6 +2277,15 @@ class RecordingCheck(threading.Thread):
             if video is None or not video.is_file():
                 raise recorder.RecordingUnavailable("没有生成试录视频")
             self.summary = f"{self.label} · {recorder.trial_description(video)}"
+            fallback_reason = getattr(rec, "fallback_reason", None)
+            if fallback_reason == "runasadmin":
+                notes.append("⚠ 窗口采集因游戏勾选「以管理员身份运行」已回退整屏，请取消游戏管理员兼容选项")
+            elif fallback_reason == "window_empty":
+                notes.append("⚠ 只抓游戏窗口未出画面，本次已自动回退整屏录制")
+            if getattr(rec, "capture_mode", None) == "monitor" and saw_out_of_front and not saw_in_front:
+                notes.append("⚠ 试录期间游戏未处于前台，画面可能录到了桌面，建议切回游戏前台重新试录")
+            if notes:
+                self.summary = f"{self.summary} · {'；'.join(notes)}"
             self.path = video
         except Exception as e:  # 后台出错时让页面给出原因，也记进 evo.log
             self.error = " ".join(str(e).split()) or type(e).__name__
@@ -2246,6 +2304,8 @@ class RecordingCheck(threading.Thread):
                 state, result = "error", f"{self.label} · 失败：{self.error}"
             elif not self._keep:
                 state, result = "discarded", f"{self.label} · 已丢弃"
+            elif notes:
+                state, result = "done", f"已完成（含提示） · {self.summary}"
             else:
                 state, result = "done", f"成功 · {self.summary}"
             self.log(f"试录结果：{result}" + (f" · {load}" if load else ""))
