@@ -7,6 +7,7 @@ import ctypes
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
@@ -55,6 +56,78 @@ def _hud_payload(started, ended, *, end="eliminated", own_dead=False, rp_delta=N
 
 
 class PostMatchContractTest(unittest.TestCase):
+    def test_late_hud_keeps_edited_results(self):
+        """总结页存下后人工修正五项，再收到同局 HUD，仍能补上未改的老板分。"""
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        when = datetime(2026, 12, 18, 20)
+        stamp = f"{when:{post_match.STAMP}}"
+        summary = {"placement": 4, "kills": 2, "assists": 3, "damage": 900}
+        mid = storage.insert_match(conn, {"ended_at": stamp, **summary})
+        storage.save_readings(conn, mid, post_match.SOURCE_SUMMARY, summary, stamp)
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        pm.on_summary_saved(mid, {"placement": 4}, when)
+        edited = {"kills": 7, "assists": 0, "damage": 2301, "placement": 6, "rp_delta": 22}
+        storage.update_match(conn, mid, {**edited, "edited": ",".join(edited), "needs_review": 0})
+        hud = _hud_payload(when - timedelta(minutes=3), when, rp_delta=45, kills=4)
+        hud["values"]["participation"] = 2
+        pm.on_hud_final(hud)
+        row = storage.get_match(conn, mid)
+        self.assertEqual({k: row[k] for k in edited}, edited)
+        self.assertIsNone(row["rp_source"])
+        self.assertEqual(row["participation"], 2)
+        self.assertEqual(row["needs_review"], 0)
+        self.assertEqual({r["source"]: r["value"] for r in storage.readings_of(conn, mid, "kills")},
+                         {post_match.SOURCE_SUMMARY: 2, post_match.SOURCE_HUD: 4})
+
+    def test_manual_clears_and_unedited_backfill(self):
+        """清空字段不再补回，仍按总结页优先、HUD 补缺。姓名清空后不自动绑回账号。"""
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        when = datetime(2026, 12, 18, 20)
+        stamp = f"{when:{post_match.STAMP}}"
+        mid = storage.insert_match(conn, {"ended_at": stamp})
+        storage.save_readings(conn, mid, post_match.SOURCE_SUMMARY, {"kills": 4, "damage": 900}, stamp)
+        pm = post_match.PostMatch(conn, log=lambda *_: None)
+        pm.on_summary_saved(mid, {"placement": None}, when)
+        cleared = dict.fromkeys(("placement", "damage", "legend", "mode", "player_name", "participation"))
+        storage.update_match(conn, mid, {**cleared, "edited": ",".join(cleared)})
+        pm.on_hud_final(_hud_payload(when - timedelta(minutes=3), when, rp_delta=35, legend="恶灵", assists=2))
+        pm.on_summary_mode(mid, modes.RANKED, when)
+        pm.on_summary_later(mid, when, [], "Test", False)
+        pm.set_account_id(19)
+        row = storage.get_match(conn, mid)
+        self.assertEqual({k: row[k] for k in cleared}, cleared)
+        self.assertIsNone(row["account_id"])
+        self.assertEqual((row["kills"], row["assists"], row["rp_delta"], row["rp_source"]),
+                         (4, 2, 35, post_match.SOURCE_HUD))
+
+    def test_manual_edit_during_settle(self):
+        """另一连接在结算读行后、写入前提交手改，写入必须以最新 edited 为准。"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "matches.db"
+            conn, panel = storage.connect(path), storage.connect(path)
+            try:
+                stamp = "2026-12-18 20:00:00"
+                mid = storage.insert_match(conn, {"ended_at": stamp, "kills": 1, "rp_delta": 30})
+                other = storage.insert_match(conn, {"ended_at": stamp, "kills": 8})
+                storage.save_readings(conn, mid, post_match.SOURCE_XP, {"kills": 4, "rp_delta": 45, "assists": 2}, stamp)
+                read = storage.readings_of
+
+                def edit_after_read(db, match_id):
+                    values = read(db, match_id)
+                    storage.update_match(panel, mid, {"kills": 0, "rp_delta": None, "edited": "kills,rp_delta"})
+                    return values
+
+                with mock.patch.object(storage, "readings_of", side_effect=edit_after_read):
+                    post_match.settle(conn, mid, log=lambda *_: None)
+                row = storage.get_match(panel, mid)
+                self.assertEqual((row["kills"], row["assists"], row["rp_delta"], row["rp_source"]), (0, 2, None, None))
+                self.assertEqual(storage.get_match(panel, other)["kills"], 8)
+            finally:
+                panel.close()
+                conn.close()
+
     def test_settle_ranked_inference_and_reconnect_backfill(self):
         """契约 1：rp_at_death / rp_before_win 推断排位不写 rp_delta，重连合并回填 legend/mode/map 不覆盖已有值。"""
         conn = storage.connect(":memory:")

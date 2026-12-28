@@ -1678,8 +1678,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 quit_obs(self.proc)
                 return
             self.t0 = status["started_at"]  # 控制插件记的开始录的时刻（Unix 时间，和 time.time 同一个钟）
-            self.version = self._version(logs, before)
             self.started = datetime.now()
+            self.version = self._version(logs, before)
             self.size = tuple(self.plan["output"])
             self._next_status = time.monotonic() + STATUS_SECONDS
             if self.capture_mode == "window":
@@ -1689,7 +1689,10 @@ class EmbeddedRecording(obs_control.ObsRecording):
                 quit_obs(self.proc)
                 return
             self.log(self.start_text(self.plan["fps"]))
-            threading.Thread(target=self._log_load, name="开录时的内存、显存", daemon=True).start()  # 第一次读约 0.5 秒，不拖开录
+            try:
+                threading.Thread(target=self._log_load, name="开录时的内存、显存", daemon=True).start()
+            except RuntimeError:  # 诊断线程启动不了时，已经录起来的 OBS 照常工作
+                self.log("录像：开录时未能启动占用统计，继续录制")
             self._note_focus(status)
         finally:
             self._cancel = prev_cancel
@@ -1736,13 +1739,13 @@ class EmbeddedRecording(obs_control.ObsRecording):
         except OSError as e:
             raise recorder.RecordingUnavailable(f"内置 OBS 打不开（{e.strerror or e}）") from None
         proc = self.proc
-        self.calm = threading.Thread(target=lambda: self.calmed.update(calm_obs_windows(
-            proc.pid, front, alive=lambda: proc.poll() is None)), name="内置 OBS 别闪任务栏", daemon=True)
-        self.calm.start()
         try:
+            self.calm = threading.Thread(target=lambda: self.calmed.update(calm_obs_windows(
+                proc.pid, front, alive=lambda: proc.poll() is None)), name="内置 OBS 别闪任务栏", daemon=True)
+            self.calm.start()
             cb = check and (lambda: check(self._log_text(logs, before)))
             status = self._begin(cb, cancel=cancel) if cancel is not None else self._begin(cb)
-        except recorder.RecordingUnavailable:
+        except Exception:
             quit_obs(self.proc)
             raise
         if status.get("cancelled"):
@@ -1814,6 +1817,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
         """等 OBS 加载完，让它开始录，等到真的开始了（控制插件记下了开始的时刻）。返回那时的状态。
         check：加载完、开始录之前做一次的检查（_adapter_check）；它返回东西时不开始录，直接返回它。"""
         ev = self._cancel if cancel is None else cancel
+        self._recording_requested_ts = None
         deadline = time.monotonic() + START_SECONDS
         status, asked = {}, None
         while time.monotonic() < deadline:
@@ -1847,6 +1851,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     return verdict
             if status.get("ready") and (asked is None or time.monotonic() - asked > 3):  # 3 秒还没开始就再说一次
                 try:
+                    if self._recording_requested_ts is None:
+                        self._recording_requested_ts = time.time()
                     self._ask("start")
                 except PipeError:
                     if ev is not None:
@@ -2025,13 +2031,23 @@ class EmbeddedRecording(obs_control.ObsRecording):
             _mark_source_handled(target, reason=reason, log=self.log)
 
     def _newest_file(self):
-        if not self.rec_dir.exists():
+        """没有停录路径时，只接收本次发起至确认开录之间唯一新建的文件，其他留给残片恢复。"""
+        if self._recording_requested_ts is None or not hasattr(self, "started"):
             return None
-        files = [
-            p for p in self.rec_dir.glob("*")
-            if p.is_file() and not _is_handled_marker(p) and not _handled_marker(p).exists()
-        ]
-        return max(files, key=lambda p: p.stat().st_mtime) if files else None
+        found = None
+        try:
+            for path in self.rec_dir.glob("*"):
+                if not path.is_file() or _is_handled_marker(path) or _handled_marker(path).exists():
+                    continue
+                stat = path.stat()
+                created = getattr(stat, "st_birthtime", stat.st_ctime)
+                if self._recording_requested_ts <= created <= self.started.timestamp():
+                    if found is not None:
+                        return None
+                    found = path
+        except OSError:
+            return None
+        return found
 
     def _stop(self):
         """让 OBS 停下、等它写完文件（控制插件说停了、文件大小不再变），关掉 OBS，返回录好的文件。"""
@@ -2222,6 +2238,7 @@ class RecordingCheck(threading.Thread):
 
         watch, load, recording = None, "", False
         saw_in_front, saw_out_of_front, notes = False, False, []
+        video_warning = False
         try:
             ffmpeg = recorder.find_ffmpeg(self.data_dir)
             if not ffmpeg:
@@ -2276,7 +2293,16 @@ class RecordingCheck(threading.Thread):
             recording = False
             if video is None or not video.is_file():
                 raise recorder.RecordingUnavailable("没有生成试录视频")
-            self.summary = f"{self.label} · {recorder.trial_description(video)}"
+            description, video_warning = recorder.trial_description(video, stopped_early=rec.lost)
+            self.summary = f"{self.label} · {description}"
+            plan = getattr(rec, "plan", None)
+            if self.strategy == "evo" and plan and plan.get("audio_tracks"):
+                import highlights
+
+                expected = len(plan["audio_tracks"])
+                actual = highlights.trial_audio_track_count(video)
+                if actual is not None and actual < expected:
+                    notes.append(f"音轨不足（计划 {expected} 条，实际 {actual} 条）")
             fallback_reason = getattr(rec, "fallback_reason", None)
             if fallback_reason == "runasadmin":
                 notes.append("⚠ 窗口采集因游戏勾选「以管理员身份运行」已回退整屏，请取消游戏管理员兼容选项")
@@ -2304,7 +2330,7 @@ class RecordingCheck(threading.Thread):
                 state, result = "error", f"{self.label} · 失败：{self.error}"
             elif not self._keep:
                 state, result = "discarded", f"{self.label} · 已丢弃"
-            elif notes:
+            elif notes or video_warning:
                 state, result = "done", f"已完成（含提示） · {self.summary}"
             else:
                 state, result = "done", f"成功 · {self.summary}"

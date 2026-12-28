@@ -152,6 +152,56 @@ def mode_checks():
     return out
 
 
+def owner_checks():
+    """同一页持续刷新不能给旧结论续期，也不能把两个人的读数拼成连续两帧。"""
+    out = {}
+    now = datetime(2026, 11, 1, 16, 0)
+    post = mock.Mock(player_name="MyName", account_id=None)
+    page = season_stats.SeasonPage(None)
+    frame = fake_game.BLACK.copy()
+    watcher = live_collect.SeasonWatcher(None, None, post, lambda _: None)
+    with (mock.patch.object(storage, "known_names", return_value={"MyName"}),
+          mock.patch.object(page, "name", side_effect=[None, "MyName", "Visitor", "MyName", "Visitor"]) as read):
+        def own(seconds):
+            return watcher._own(page, frame, now + timedelta(seconds=seconds))
+
+        out["初次读名模糊，缓存命中不推迟下一次核验"] = (
+            not own(0) and not own(1) and own(2) and read.call_count == 2)
+        out["连续停留时从上次实际读名计时，到期拒绝其他人的名字"] = (
+            all(own(i) for i in range(3, 32)) and not own(32) and read.call_count == 3)
+        watcher.skip_frame()
+        back = own(32.1)
+        cfg = page.cfg
+        layout.cut(frame, cfg["name"]["roi"], cfg["base_resolution"], cfg.get("anchor"))[:] = 255
+        out["离开后重查，连续画面的名字区域变化也立即重查"] = (
+            back and not own(32.4) and read.call_count == 5)
+
+    with (mock.patch.object(storage, "known_names", return_value={"MyName", "Other"}),
+          mock.patch.object(storage, "_unique_season_acct", side_effect=lambda conn, name: {"MyName": 1, "Other": 2}[name]),
+          mock.patch.object(page, "name", side_effect=["MyName", "MyName", "Other", "MyName"]) as read,
+          mock.patch.object(page, "read", return_value={"values": {"games": 10}, "approx": {}, "obscured": False}),
+          mock.patch.object(storage, "save_season_pending", return_value=1) as save):
+        watcher._find_page = lambda *_: ("test", (None, None, None, None))
+        watcher.pages["test"], watcher.memo["test"] = page, {}
+
+        def tick(account):
+            post.account_id = account
+            watcher.update(None, frame, now, False, ["test"])
+
+        tick(1)
+        tick(2)  # 账号已换，屏幕仍为旧号
+        refused = not save.called and not watcher.owner[1]
+        watcher.skip_frame()
+        tick(2)
+        tick(1)  # 两个账号的数值完全相同，也不能互相确认
+        separated = not save.called
+        tick(1)
+        out["换号重新核验，多账号数值相同不串帧"] = (
+            refused and separated and read.call_count == 4 and save.call_count == 1
+            and save.call_args.args[1]["account_id"] == 1)
+    return out
+
+
 def capture_checks():
     """不需要私有截图：假摄像头模拟丢帧，数据页识别边界返回繁体或空读数。"""
     started = datetime(2026, 11, 1, 16, 0)
@@ -371,7 +421,7 @@ def traditional_checks():
 
 def main():
     print("录入历史赛季数据（新表、录入模式、记录程序读数据页）")
-    checks = {**table_checks(), **mode_checks(), **capture_checks()}
+    checks = {**table_checks(), **mode_checks(), **owner_checks(), **capture_checks()}
     shots = collect_checks()
     if shots is None:
         print(f"  ⏭ 截图部分跳过：找不到 {FOLDER}（截图只在开发者电脑上，不在仓库里）")

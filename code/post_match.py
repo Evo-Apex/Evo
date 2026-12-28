@@ -56,6 +56,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta
 
+import game_accounts
 import modes
 import ranks
 import seasons
@@ -313,11 +314,26 @@ def in_stats(row):
     return QUIT_EARLY_NOTE not in (row["review_note"] or "")
 
 
+def update_unedited(conn, match_id, fields):
+    """只补写本局未手改的项。面板可能在读完这一行后才提交，必须在 UPDATE 内检查最新的 edited。"""
+    data = {k: v for k, v in fields.items() if k in storage.COLUMNS and k not in ("match_id", "edited")}
+    if not data:
+        return
+    # RP 的来源和姓名对应的账号随主字段一起保护，包括用户明确清空的情况。
+    linked = {"rp_source": "rp_delta", "account_id": "player_name"}
+    sets = ", ".join(
+        f"{k} = CASE WHEN instr(',' || COALESCE(edited, '') || ',', ',{linked.get(k, k)},') THEN {k} ELSE ? END"
+        for k in data)
+    conn.execute(f"UPDATE matches SET {sets} WHERE match_id = ?", [*data.values(), match_id])
+    conn.commit()
+    game_accounts.invalidate_cache()
+
+
 def recheck_hud_rps(conn):
     """以前的版本按对局中右上角记的 RP，照现在的规矩重新定一遍（2026-12-02 用户定的：以前记错的局自动改过来）：
     自己中途回了大厅、队伍不满又是负分的局，右上角的 RP 不用了（清掉，交给大厅校准补，见 calibration.fix_rps），
     退出那一刻的剩余小队数不当名次。开始记录、打开面板时调用（calibration.fix_rps 补以前的局之前）。
-    玩家在战绩页改过 RP 的局不动；改过别的项的只清掉 RP 和名次（settle 会把玩家改的数换回读到的）。
+    玩家在战绩页改过 RP 的局不动；改过别的项的只清掉未改的 RP 和退出时的名次。
     返回改了的局 [(编号, 日志)]。"""
     out = []
     for row in conn.execute("SELECT * FROM matches WHERE rp_source = ? ORDER BY match_id", (SOURCE_HUD,)).fetchall():
@@ -336,7 +352,7 @@ def recheck_hud_rps(conn):
             fields = {"rp_delta": None, "rp_source": None}
             if quit_ and "placement" not in edited and row["placement"] == got.get("placement", {}).get(SOURCE_HUD):
                 fields["placement"] = None
-            storage.update_match(conn, row["match_id"], fields)
+            update_unedited(conn, row["match_id"], fields)
         else:
             settle(conn, row["match_id"], log=lambda _: None)
         why = "自己中途回了大厅" if quit_ else "队伍不满"
@@ -359,12 +375,13 @@ def settle(conn, match_id, log=print):
         if r["value"] is not None:
             got.setdefault(r["field"], {})[r["source"]] = r["value"]
     problems, old_info = _split_notes(row["review_note"])
+    edited = set((row["edited"] or "").split(","))
     fields, notes, filled = {}, [], []
     end = got.get("end_screen", {}).get(SOURCE_HUD)
     quit_ = end == "lobby"  # 自己中途回了大厅（还活着：成盒的局右上角的 RP 本来就另记成 rp_at_death）
 
     # 名次：几个来源互相核对
-    placement = got.get("placement", {})
+    placement = {} if "placement" in edited else got.get("placement", {})
     order = [s for s in PLACEMENT_SOURCES if s in placement]
     if order:
         value = placement[order[0]]
@@ -389,6 +406,8 @@ def settle(conn, match_id, log=print):
     labels = {"kills": "击杀", "assists": "助攻", "damage": "伤害"}
     counted = False  # 击杀来自经验值页（计分次数）
     for field, label in labels.items():
+        if field in edited:
+            continue
         order = (SOURCE_SUMMARY, SOURCE_HUD, SOURCE_XP) if field != "damage" else (SOURCE_SUMMARY, SOURCE_HUD)
         source, value = _first(got.get(field, {}), order)
         if source is None:
@@ -400,9 +419,9 @@ def settle(conn, match_id, log=print):
         if source != SOURCE_SUMMARY and row[field] is None:
             filled.append(f"{label} {value}（{source}）")
         counted |= field == "kills" and source == SOURCE_XP
-    if fields.get("kills") is not None and fields.get("assists") is not None:
+    if all(fields.get(k) is not None or k in edited for k in ("kills", "assists")):
         problems = [p for p in problems if not p.startswith("击杀/助攻/击倒")]
-    if fields.get("damage") is not None:
+    if fields.get("damage") is not None or "damage" in edited:
         problems = [p for p in problems if not p.startswith("伤害")]
 
     # 老板分：只有对局中有
@@ -420,14 +439,14 @@ def settle(conn, match_id, log=print):
     distrust = champion or quit_ or short
     order = (SOURCE_XP, SOURCE_LOBBY) if distrust else (SOURCE_XP, SOURCE_HUD, SOURCE_LOBBY)
     source, value = _first(got.get("rp_delta", {}), order)
-    if source is None and (quit_ or short) and hud_rp is not None:
+    if "rp_delta" not in edited and source is None and (quit_ or short) and hud_rp is not None:
         if row["rp_source"] == SOURCE_HUD:  # 以前的版本按右上角记的：清掉，等大厅校准
             fields["rp_delta"], fields["rp_source"] = None, None
         why = "自己中途回了大厅" if quit_ else f"队伍不满（对局中只认出 {_hud_mate_count(conn, match_id)} 名队友）"
         log(f"           {why}：右上角的 RP {hud_rp:+d} 不是最终的（游戏一般会免扣），等经验值页、大厅校准（编号 {match_id}）")
-    if row["mode"] is None and source is None and hud_has_rp:
-        fields["mode"] = modes.RANKED  # 右上角有排位点数：是排位赛（大厅校准只补排位局）
-    if source is not None:
+    if row["mode"] is None and (source is not None or hud_has_rp):
+        fields["mode"] = modes.RANKED  # 有排位点数说明是排位赛，RP 本身未必采用
+    if source is not None and "rp_delta" not in edited:
         fields["rp_delta"], fields["rp_source"] = value, source
         hud = got["rp_delta"].get(SOURCE_HUD)
         if source == SOURCE_XP and hud is not None and hud != value:
@@ -438,11 +457,13 @@ def settle(conn, match_id, log=print):
             problems = [p for p in problems if not p.startswith("RP：")]
             if row["rp_delta"] is None:
                 filled.append(f"RP {value:+d}（{source}）")
-        if row["mode"] is None:
-            fields["mode"] = modes.RANKED  # 有排位点数，说明是排位赛（轮换玩法不是排位，靠总结页的标签认，见 on_summary_mode）
 
     # 总结页停留太短：缺的项都补上了，就不用确认
-    if all(fields.get(k, row[k]) is not None for k in ("placement", "kills", "assists", "damage")):
+    if "placement" in edited:
+        problems = [p for p in problems if not p.startswith("名次")]
+    if "rp_delta" in edited:
+        problems = [p for p in problems if not p.startswith("RP：")]
+    if all(fields.get(k, row[k]) is not None or k in edited for k in ("placement", "kills", "assists", "damage")):
         problems = [p for p in problems if not p.startswith(("总结页停留太短", "在总结页等了"))]
     problems = [p for p in problems if not p.startswith("对局中读到的") and p != NO_END_NOTE]
 
@@ -467,7 +488,7 @@ def settle(conn, match_id, log=print):
     all_notes = notes + problems
     fields["review_note"] = "；".join(all_notes + info) or None
     fields["needs_review"] = int(bool(all_notes))
-    storage.update_match(conn, match_id, fields)
+    update_unedited(conn, match_id, fields)
     if filled:
         log(f"           用别的来源补上（编号 {match_id}）：{'、'.join(filled)}")
     for note in notes:
@@ -562,7 +583,7 @@ class PostMatch:
                         name = row["player_name"] if row else None
                         if name is None or storage.name_key(name) in known or (
                                 self.player_name and storage.same_name(name, self.player_name)):
-                            storage.update_match(self.conn, match_id, {"account_id": account_id})
+                            update_unedited(self.conn, match_id, {"account_id": account_id})
                         else:
                             keep.append(match_id)
                     self.unattributed = keep
@@ -682,7 +703,7 @@ class PostMatch:
             fixed = [m for m in self.saved
                      if (row := storage.get_match(self.conn, m)) is not None and row["player_name"] == old]
             for match_id in fixed:
-                storage.update_match(self.conn, match_id, {"player_name": full})
+                update_unedited(self.conn, match_id, {"player_name": full})
             self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {full}，之前的 {old} 是被截短的，改记 {full}"
                      + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）" if fixed else ""))
             return
@@ -702,13 +723,13 @@ class PostMatch:
                          and (row["account_id"] if "account_id" in row.keys() else None) == self.account_id
                          and row["player_name"] is not None and storage.same_name(row["player_name"], old)]
                 for match_id in moved:
-                    storage.update_match(self.conn, match_id, {"player_name": name})
+                    update_unedited(self.conn, match_id, {"player_name": name})
             self.log(f"[{when:%H:%M:%S}] {where}：玩家名从 {old} 变成 {name}（换了账号？），之后的局记在 {name} 下"
                      + (f"；这次记录里记在 {old} 下的 {len(moved)} 局也改过来（编号 {'、'.join(map(str, moved))}）"
                         if moved else ""))
         if self.unnamed:
             for match_id in self.unnamed:
-                storage.update_match(self.conn, match_id, {"player_name": name})
+                update_unedited(self.conn, match_id, {"player_name": name})
             self.log(f"           之前存下的 {len(self.unnamed)} 局（编号 {'、'.join(map(str, self.unnamed))}）补上玩家名")
             self.unnamed = []
 
@@ -780,7 +801,7 @@ class PostMatch:
                 return
             self.hud = hud
             if hud.get("legend") and row["legend"] is None:
-                storage.update_match(self.conn, self.match_id, {"legend": hud["legend"]})
+                update_unedited(self.conn, self.match_id, {"legend": hud["legend"]})
             self._save_hud(self.match_id)
             self._merge_mates(self.match_id)
             self._settle(self.match_id)
@@ -832,7 +853,7 @@ class PostMatch:
         if self.account_id is not None:
             fields["account_id"] = self.account_id
         if fields:
-            storage.update_match(self.conn, match_id, fields)
+            update_unedited(self.conn, match_id, fields)
         self._wait_for_name(match_id)
         if self.elim is not None:
             self._save_elim(match_id)
@@ -849,11 +870,11 @@ class PostMatch:
         开局横幅漏读模式时，以总结页的识别结果兜底。
         排位那套不算它（见 modes.is_ranked）。"""
         row = storage.get_match(self.conn, match_id)
-        if row is None or row["mode"] == mode:
+        if row is None or row["mode"] == mode or "mode" in (row["edited"] or "").split(","):
             return
         before = row["mode"]
         name = modes.label(mode)
-        storage.update_match(self.conn, match_id, {"mode": mode})
+        update_unedited(self.conn, match_id, {"mode": mode})
         self.log(f"[{when:%H:%M:%S}] 总结页：最后两行是{name}的标签，这一局记为{name}"
                  + (f"（开局画面读到的模式是 {MODE_LABELS.get(before, before)}，改成{name}）" if before else ""))
 
@@ -879,7 +900,7 @@ class PostMatch:
                     self.reset()
                 return
             if self.player_name != before:  # 第一次认出、或者换了账号：这一局记在新名字下
-                storage.update_match(self.conn, match_id, {"player_name": self.player_name})
+                update_unedited(self.conn, match_id, {"player_name": self.player_name})
         elif not self._match_exists(match_id):
             if match_id == self.match_id:
                 self.reset()
@@ -1099,7 +1120,7 @@ class PostMatch:
                                       + [(w["weapon"], w["start_s"] + shift, w["end_s"] + shift) for w in now])
         backfill = {key: prev[key] for key in ("legend", "mode", "map") if row[key] is None and prev[key]}
         if backfill:
-            storage.update_match(self.conn, match_id, backfill)
+            update_unedited(self.conn, match_id, backfill)
         storage.delete_match(self.conn, prev["match_id"])
         for ids in (self.saved, self.unnamed, self.unattributed):
             if prev["match_id"] in ids:
@@ -1208,8 +1229,8 @@ class PostMatch:
         elif "rp_delta" in edited:
             if last["rp_delta"] != reading["rp_delta"]:
                 self.log(f"           RP 玩家在战绩页改成了 {signed(last['rp_delta'])}，不动（编号 {match_id}）")
-        else:  # 玩家改过别的项：只改 RP（settle 会把玩家改的数换回读到的）
-            storage.update_match(self.conn, match_id, {"rp_delta": reading["rp_delta"], "rp_source": SOURCE_XP})
+        else:  # 玩家已确认过的局只补 RP
+            update_unedited(self.conn, match_id, {"rp_delta": reading["rp_delta"], "rp_source": SOURCE_XP})
 
     def _rank_fields(self, reading, match_id, when):
         """要写进这一局的段位（G1，2026-12-02 用户同意）：经验值页读到的；和前一个可信的总分（rank_anchor）加这局 RP

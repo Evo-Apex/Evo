@@ -32,7 +32,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -2031,6 +2031,60 @@ def real_checks(tmp):
     return out
 
 
+def start_handoff_checks(tmp):
+    """用同步回调触发交接，不启动 OBS 或编码。"""
+    checks = {}
+    for fault in ("启动前取消", "启动后异常", "回填中取消", "回填异常", "正常取消"):
+        jobs, logs = [], []
+        rec = SimpleNamespace(finish=mock.Mock(return_value=None), abort=mock.Mock(), out_dir=tmp)
+        owner = match_recording.MatchRecorder(logs.append, settings=dict, data_dir=tmp, find_pid=lambda: None,
+                                               factory=lambda *a, **kw: rec)
+        owner.settings = lambda: {"recording_enabled": True}
+        owner._background = lambda action, name: jobs.append(action)
+
+        def start(pid, cancel):
+            rec.started = datetime.now()
+            if fault == "启动后异常":
+                raise RuntimeError("start")
+
+        rec.start = start
+        with mock.patch.object(recorder, "find_ffmpeg", return_value=None):
+            owner._start(SimpleNamespace(started=None, state=None, saw_start=True), "match_start")
+        job = owner._starting
+        job["hud_changes"].append(1)
+        if fault == "启动前取消":
+            owner.stop_after_error()
+        elif fault == "正常取消":
+            owner._finish()
+        else:
+            failure = RuntimeError("flush") if fault == "回填异常" else lambda *args: owner.stop_after_error()
+            owner._flush_early = mock.Mock(side_effect=failure)
+        jobs.pop()()
+        owner.close()
+        keep = fault in ("回填中取消", "回填异常", "启动后异常")
+        checks[f"开录交接 {fault}：只有开录线程负责收尾"] = (
+            job["done"].is_set() and owner.rec is None and owner._starting is None and not jobs
+            and rec.finish.call_count == int(keep) and rec.abort.call_count == int(fault == "正常取消")
+            and ("异常" not in fault or any("出错" in line for line in logs))
+        )
+
+    rec = obs_engine.EmbeddedRecording(None, match_recording.options_from({}), tmp / "unconfirmed", obs_dir=tmp)
+    rec.rec_dir.mkdir(parents=True)
+    previous = rec.rec_dir / "previous.mkv"
+    previous.write_bytes(b"old")
+    rec.proc = SimpleNamespace(poll=lambda: 0)
+    rec.abort()
+    checks["启动中取消时不删除目录里上局原片"] = previous.exists()
+    rec.started = datetime.now() + timedelta(seconds=2)
+    rec._recording_requested_ts = rec.started.timestamp() - 1
+    checks["开录时间窗外的旧文件不参与回退"] = rec._newest_file() is None
+    rec._recording_requested_ts -= 10
+    checks["开录窗口中有唯一候选才回退"] = rec._newest_file() == previous
+    (rec.rec_dir / "another.mkv").touch()
+    checks["多份候选不按修改时间猜归属"] = rec._newest_file() is None
+    return checks
+
+
 def cancellable_start_checks(tmp):
     """单测：EmbeddedRecording.start(..., cancel=event) 在 _begin() / _check_window() 等待阶段收到取消后提前退出并终止子进程。"""
     out = {}
@@ -2148,6 +2202,13 @@ def cancellable_start_checks(tmp):
         out[f"EmbeddedRecording._check_window 收到 cancel 后提前退出并终止子进程（{dt_win * 1000:.1f}ms）"] = (
             got_ask and not th2.is_alive() and dt_win < 1.0
             and proc2 in quitted and proc2.poll() is not None and swapped == []
+        )
+        # 已收到开录确认后，统计线程启动失败也不能把录制器交成「开录失败」。
+        with mock.patch.object(rec, "_open", return_value=({"started_at": time.time()}, set())), \
+                mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+            rec.start(None)
+        out["占用统计线程启动失败时不打断已确认开录的会话"] = (
+            hasattr(rec, "t0") and any("未能启动占用统计" in line for line in logs)
         )
     finally:
         obs_engine.probe = real_probe
@@ -2658,17 +2719,21 @@ def runasadmin_and_trial_diag_checks(tmp):
         )
 
         # 2. RecordingCheck.run：仅整屏录制且全程未检测到游戏在前台才标失焦提示，首尾切出/窗口录制/外部 OBS 不误报
-        def run_trial(tag, fallback_reason, in_front_seq, capture_mode="monitor"):
+        def run_trial(tag, fallback_reason, in_front_seq, capture_mode="monitor", *, meta=None, lost=False,
+                      tracks=(), data=b"fake-mp4"):
             trial_dir = tmp / f"trial_{tag}"
             trial_dir.mkdir(exist_ok=True)
             video = trial_dir / "trial.mp4"
-            video.write_bytes(b"fake-mp4")
+            video.write_bytes(data)
+            if meta is not None:
+                video.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
             trial_logs = []
             seq = list(in_front_seq)
 
             class FakeRec:
                 def __init__(self, *args, **kwargs):
-                    self.lost = False
+                    self.lost = lost
+                    self.plan = {"audio_tracks": tracks}
                     self.fallback_reason = fallback_reason
                     if capture_mode is not None:
                         self.capture_mode = capture_mode
@@ -2702,7 +2767,8 @@ def runasadmin_and_trial_diag_checks(tmp):
                 def close(self):
                     pass
 
-            check = obs_engine.RecordingCheck({}, trial_dir, tmp, obs_dir=obs_dir, log=trial_logs.append)
+            settings = {"recording_strategy": "obs"} if capture_mode is None else {}
+            check = obs_engine.RecordingCheck(settings, trial_dir, tmp, obs_dir=obs_dir, log=trial_logs.append)
             wait_calls = [0]
 
             def fast_wait(_timeout=None):
@@ -2724,8 +2790,8 @@ def runasadmin_and_trial_diag_checks(tmp):
             fake_gw = SimpleNamespace(game_in_front=next_in_front)
             with (
                 mock.patch.object(obs_engine, "EmbeddedRecording", FakeRec),
+                mock.patch.object(obs_engine.obs_control, "ObsRecording", FakeRec),
                 mock.patch.object(obs_engine.recorder, "find_ffmpeg", return_value="ffmpeg.exe"),
-                mock.patch.object(obs_engine.recorder, "trial_description", return_value="1920×1080 60帧"),
                 mock.patch.object(obs_engine.system_load, "Watch", FakeWatch),
                 mock.patch.dict(sys.modules, {"game_detect": fake_detect, "game_window": fake_gw}),
             ):
@@ -2780,6 +2846,50 @@ def runasadmin_and_trial_diag_checks(tmp):
             f"RecordingCheck.run 试录回退与失焦标注（both={both_ok}, mon_oof={mon_oof_ok}, "
             f"mon_mid={mon_mid_ok}, win_oof={win_oof_ok}, ext_oof={ext_oof_ok}, fb={fb_ok}）"
         ] = both_ok and mon_oof_ok and mon_mid_ok and win_oof_ok and ext_oof_ok and fb_ok
+
+        # 已知全黑或中断时仍可回放，但不能把问题归为成功。时长未知时旁注可能缺少中断标记。
+        for tag, meta, lost, warning in (
+            ("black", {"black": True}, False, "画面全黑"),
+            ("early", {"obs": {"stopped_early": True}}, False, "中途停止"),
+            ("lost", {"duration": 0}, True, "中途停止"),
+            ("both", {"black": True, "obs": {"stopped_early": True}}, True, "中途停止 · 画面全黑"),
+        ):
+            check, logs = run_trial(tag, None, (True,), meta=meta, lost=lost)
+            out[f"试录保留回放且日志含提示（{tag}）"] = (
+                check.state == "done" and check.path.is_file()
+                and check.summary.endswith(warning)
+                and logs[-1] == f"试录结果：已完成（含提示） · {check.summary}"
+            )
+
+        # 仅内置 OBS 实际音轨少于计划时提醒。索引在完整视频轨后截断也不能当作 0 条。
+        def box(kind, body):
+            return (8 + len(body)).to_bytes(4, "big") + kind + body
+
+        def track(handler):
+            return box(b"trak", box(b"mdia", box(b"hdlr", bytes(8) + handler + bytes(12))))
+
+        video, audio = track(b"vide"), track(b"soun")
+        silent = box(b"moov", video)
+        one = box(b"moov", video + audio)
+        for tag, data, tracks, note in (
+            ("none", silent, ["game"], "音轨不足（计划 1 条，实际 0 条）"),
+            ("partial", one, ["mix", "game", "mic"], "音轨不足（计划 3 条，实际 1 条）"),
+            ("ok", one, ["game"], None),
+            ("off", silent, [], None),
+            ("external", silent, ["game"], None),
+            ("truncated", one[:-len(audio)], ["game"], None),
+            ("unknown", box(b"moov", video + track(b"????")), ["game"], None),
+            ("missing_handler", box(b"moov", video + box(b"trak", b"")), ["game"], None),
+            ("no_video", box(b"moov", audio), ["mix", "game", "mic"], None),
+            ("broken", box(b"moov", video + audio[:-1]), ["game"], None),
+        ):
+            mode = None if tag == "external" else "window"
+            check, logs = run_trial(tag, None, (True,), mode, tracks=tracks, data=data)
+            if note:
+                result_ok = logs[-1].startswith("试录结果：已完成（含提示）") and note in logs[-1]
+            else:
+                result_ok = logs[-1].startswith("试录结果：成功") and "音轨" not in logs[-1]
+            out[f"试录仅对明确缺少的音轨提示（{tag}）"] = check.state == "done" and check.path.is_file() and result_ok
     finally:
         obs_engine.CAPTURE_CHECK_SECONDS = real_check_sec
     return out
@@ -2800,6 +2910,7 @@ def main():
         checks.update(async_match_recorder_checks(tmp))
         checks.update(fail_closed_lock_and_probe_checks(tmp))
         checks.update(cancellable_start_checks(tmp))
+        checks.update(start_handoff_checks(tmp))
         checks.update(unlink_tombstone_checks(tmp))
         checks.update(runasadmin_and_trial_diag_checks(tmp))
         checks.update(calm_checks())
