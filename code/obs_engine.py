@@ -2222,6 +2222,7 @@ class RecordingCheck(threading.Thread):
 
         watch, load, recording = None, "", False
         saw_in_front, saw_out_of_front, notes = False, False, []
+        video_warning = False
         try:
             ffmpeg = recorder.find_ffmpeg(self.data_dir)
             if not ffmpeg:
@@ -2276,7 +2277,16 @@ class RecordingCheck(threading.Thread):
             recording = False
             if video is None or not video.is_file():
                 raise recorder.RecordingUnavailable("没有生成试录视频")
-            self.summary = f"{self.label} · {recorder.trial_description(video)}"
+            description, video_warning = recorder.trial_description(video, stopped_early=rec.lost)
+            self.summary = f"{self.label} · {description}"
+            plan = getattr(rec, "plan", None)
+            if self.strategy == "evo" and plan and plan.get("audio_tracks"):
+                import highlights
+
+                expected = len(plan["audio_tracks"])
+                actual = highlights.trial_audio_track_count(video)
+                if actual is not None and actual < expected:
+                    notes.append(f"音轨不足（计划 {expected} 条，实际 {actual} 条）")
             fallback_reason = getattr(rec, "fallback_reason", None)
             if fallback_reason == "runasadmin":
                 notes.append("⚠ 窗口采集因游戏勾选「以管理员身份运行」已回退整屏，请取消游戏管理员兼容选项")
@@ -2304,7 +2314,7 @@ class RecordingCheck(threading.Thread):
                 state, result = "error", f"{self.label} · 失败：{self.error}"
             elif not self._keep:
                 state, result = "discarded", f"{self.label} · 已丢弃"
-            elif notes:
+            elif notes or video_warning:
                 state, result = "done", f"已完成（含提示） · {self.summary}"
             else:
                 state, result = "done", f"成功 · {self.summary}"

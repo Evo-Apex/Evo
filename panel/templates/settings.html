@@ -324,6 +324,7 @@
           <select id="capture-select" name="method">
             <option value="{{ capture.screen }}"{{ ' selected' if capture.choice == capture.screen }}>截整个屏幕（推荐）</option>
             <option value="{{ capture.window }}"{{ ' selected' if capture.choice == capture.window }}{{ ' disabled' if not capture.window_ok }}>只抓 Apex 的窗口{{ '（Windows 10 上用不了）' if not capture.window_ok }}</option>
+            <option value="{{ capture.obs }}"{{ ' selected' if capture.choice == capture.obs }}>从 OBS 截屏（全屏防失灵）</option>
           </select>
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>

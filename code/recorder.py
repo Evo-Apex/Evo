@@ -379,8 +379,8 @@ def is_hidden(path):
     return attrs != INVALID_FILE_ATTRIBUTES and bool(attrs & FILE_ATTRIBUTE_HIDDEN)
 
 
-def trial_description(video):
-    """试录摘要用成片的旁注，反映实际录到的规格以及黑屏、中途停止。"""
+def trial_description(video, *, stopped_early=False):
+    """返回试录摘要和是否有异常提示。时长未知时旁注不标中断，仍以录制器的停录信号为准。"""
     try:
         meta = json.loads(video.with_suffix(".json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -395,11 +395,13 @@ def trial_description(video):
     if meta.get("encoder"):
         detail.append(meta["encoder"])
     detail.append(f"{video.stat().st_size / 2**20:.1f} MB")
-    if (meta.get("obs") or {}).get("stopped_early"):
+    stopped_early = stopped_early or (meta.get("obs") or {}).get("stopped_early")
+    black = meta.get("black")
+    if stopped_early:
         detail.append("中途停止")
-    if meta.get("black"):
+    if black:
         detail.append("画面全黑")
-    return " · ".join(detail)
+    return " · ".join(detail), bool(stopped_early or black)
 
 
 def write_sidecar(video, meta):

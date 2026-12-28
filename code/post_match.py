@@ -1488,7 +1488,7 @@ class PostMatch:
         """单独记一局（这一局没有总结页）。verified = 经验值页读数核对通过（段位才可信）；
         with_others = 这一局淘汰画面、对局中的读数也算这一局的（经验值页和总结页对不上、另记一局时不算）。"""
         match = {**self._base_fields(when), "review_note": "；".join(notes) or None,
-                 "needs_review": int(bool(notes)), "evidence_path": data_relative(path)}
+                 "needs_review": int(bool(notes)), "evidence_path": data_relative(path) if path else None}
         if verified:
             match.update({k: reading[k] for k in ("rank_tier", "rank_division", "rank_progress")})
         match_id = storage.insert_match(self.conn, match)

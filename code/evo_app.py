@@ -245,7 +245,10 @@ def _startup_env_summary():
             parts.append(f"主屏 {right - left}×{bottom - top}{dpi}{hdr}")
     except Exception:  # noqa: BLE001 此处有意为之 启动环境指纹读屏失败时降级省略主屏项 避免阻断主程序启动
         pass
-    capture_label = "只抓窗口" if game_window.capture_choice() == game_window.CAPTURE_WINDOW else "全屏"
+    capture_label = {
+        game_window.CAPTURE_WINDOW: "只抓窗口",
+        game_window.CAPTURE_OBS: "OBS",
+    }.get(game_window.capture_choice(), "全屏")
     parts.append(f"截屏 {capture_label}")
     cfg = app_settings.load()
     if cfg.get("recording_enabled"):

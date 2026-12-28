@@ -307,6 +307,35 @@ def _child(data, start, end, *path):
     return start, end
 
 
+def trial_audio_track_count(path):
+    """试录只读 faststart 成片开头 1 MiB。索引不完整或轨道不明返回 None，轨数不代表有声音。"""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(1 << 20)
+    except OSError:
+        return None
+    moov = _child(data, 0, len(data), b"moov")
+    if not moov:
+        return None
+    boxes = _boxes(data, *moov)
+    if not boxes or boxes[-1][2] != moov[1]:  # _boxes 遇到坏块会提前结束
+        return None
+    handlers = []
+    for kind, a, b in boxes:
+        if kind in (b"mvhd", b"udta", b"meta", b"free"):
+            continue
+        if kind != b"trak":
+            return None
+        hdlr = _child(data, a, b, b"mdia", b"hdlr")
+        if not hdlr or hdlr[1] - hdlr[0] < 12:
+            return None
+        handler = data[hdlr[0] + 8:hdlr[0] + 12]
+        if handler not in (b"vide", b"soun"):
+            return None
+        handlers.append(handler)
+    return handlers.count(b"soun") if handlers.count(b"vide") == 1 else None
+
+
 def _moov(path):
     with open(path, "rb") as f:
         while True:

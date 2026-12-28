@@ -123,7 +123,11 @@ def saved_exe(settings, log=None):
 
 
 class ObsError(Exception):
-    """连不上、密码不对、OBS 说请求失败……给玩家看的原因在 str(e) 里。"""
+    """连不上、密码不对、OBS 说请求失败……给玩家看的原因在 str(e) 里。code 为 obs-websocket 报错码（网络/协议错时为 None）。"""
+
+    def __init__(self, message="", code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class ObsTimeout(ObsError):
@@ -261,8 +265,10 @@ class ObsClient:
     CLOSE_REASONS = {4009: "OBS 的密码不对，点设置页的\"从 OBS 读取\"重新读一次",
                      4010: "OBS 的控制接口版本太旧，要 OBS 28 以上"}
 
-    def __init__(self, port=DEFAULT_PORT, password="", host="127.0.0.1", timeout=3.0):
+    def __init__(self, port=DEFAULT_PORT, password="", host="127.0.0.1", timeout=3.0,
+                 event_subscriptions=EVENTS_OUTPUTS):
         self.host, self.port, self.password, self.timeout = host, int(port), password or "", timeout
+        self.event_subscriptions = int(event_subscriptions)
         self.sock = None
         self.buf = b""
         self.events = []
@@ -295,7 +301,7 @@ class ObsClient:
         if hello.get("op") != 0:
             raise ObsError("OBS 的回答不对")
         self.hello = hello.get("d") or {}
-        identify = {"rpcVersion": 1, "eventSubscriptions": EVENTS_OUTPUTS}
+        identify = {"rpcVersion": 1, "eventSubscriptions": self.event_subscriptions}
         auth = self.hello.get("authentication")
         if auth:
             if not self.password:
@@ -427,7 +433,8 @@ class ObsClient:
                 continue
             if status.get("code") == self.NOT_READY:
                 raise ObsError("OBS 还没准备好（刚打开，还在加载），过一会儿再试")
-            raise ObsError(f"OBS 说不行（{kind}：{status.get('comment') or status.get('code')}）")
+            raise ObsError(f"OBS 说不行（{kind}：{status.get('comment') or status.get('code')}）",
+                           code=status.get("code"))
 
     def wait_event(self, kind, check=lambda data: True, timeout=10):
         """等一个事件（如 "RecordStateChanged"），check(eventData) 为真才算；已经收到的先找。返回 eventData。"""
