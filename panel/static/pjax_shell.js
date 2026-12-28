@@ -45,14 +45,17 @@
     });
   }
   function syncNav(path, fullPath) {
+    var m = path.match(/^\/stats\/([^/]+)/), q = new URL(fullPath, location.href).searchParams.get("view");
+    var sec = path === "/seasons" ? "seasons" : m ? (m[1] === "mates" || m[1] === "combos" ? "team" : "personal") : path === "/stats" ? (q === "all" ? "all" : q === "team" ? "team" : "personal") : "";
     d.querySelectorAll(".nav a").forEach(function (a) {
-      var lp = new URL(a.href, location.href).pathname, exact = lp === path;
-      var here = exact || (lp === "/esports" && path.indexOf("/esports/") === 0) || (lp === "/tools" && path.indexOf("/tools/") === 0) || (lp === "/stats" && path === "/seasons");
-      a.classList.toggle("active", here);
-      if (exact || here) a.setAttribute("aria-current", exact ? "page" : "true"); else a.removeAttribute("aria-current");
+      var key = a.getAttribute("data-nav-sub"), parent = a.matches(".nav-group-link"), lp = new URL(a.href, location.href).pathname, exact = lp === path && !key && !parent;
+      var here = key ? key === sec : parent ? !!sec : exact || (lp === "/esports" && path.indexOf("/esports/") === 0) || (lp === "/tools" && path.indexOf("/tools/") === 0);
+      a.classList.toggle("active", here && !parent);
+      if (here) a.setAttribute("aria-current", key || exact ? "page" : "true"); else a.removeAttribute("aria-current");
       var pill = a.querySelector(".nav-pill");
-      if (here && !pill) { pill = d.createElement("span"); pill.className = "nav-pill"; a.prepend(pill); } else if (!here && pill) pill.remove();
+      if (here && !parent && !pill) { pill = d.createElement("span"); pill.className = "nav-pill"; a.prepend(pill); } else if ((!here || parent) && pill) pill.remove();
     });
+    d.querySelectorAll("[data-nav-group]").forEach(function (g) { var on = !!sec, sub = g.querySelector(".nav-sub"), btn = g.querySelector(".nav-group-toggle"); g.classList.toggle("current", on); if (sub) sub.hidden = !on; if (btn) { btn.setAttribute("aria-expanded", String(on)); btn.setAttribute("aria-label", (on ? "收起" : "展开") + "数据菜单"); } });
     d.querySelectorAll("[data-bell]").forEach(function (el) { if (path === "/messages") el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current"); });
     d.querySelectorAll(".nav-pending").forEach(function (el) { el.classList.remove("nav-pending"); });
     d.querySelectorAll('#side input[name="next"]').forEach(function (el) { el.value = fullPath; });

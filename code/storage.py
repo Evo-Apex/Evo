@@ -3,6 +3,7 @@
 数据库文件在数据文件夹的 data/evo.db（位置见 paths.py；在项目里时已被 .gitignore 排除，不会上传）。
 用 Stata 类比：数据库 ≈ 硬盘上的一个 .dta 文件，matches 表的每一行 = 一局。
 另有一张账号对照表 player_names（玩家名 → 账号），见下面"账号"一节；一张队友表 teammates（每局最多两行）；
+一张队友 ID 合并决定表 teammate_merges（人工确认同名 ID 是否同一个人）；
 一张各来源读数表 readings（同一项在几个画面上读到的数，每个来源一行）；一张大厅读数表 lobby_readings（每次回大厅读到的段位，总分以它为准）；一张武器表 weapon_holds（每一段拿在手上的武器）；
 一张历史赛季表 season_stats（游戏里数据页上每个赛季的合计，录入历史赛季数据时读的，见下面"历史赛季"一节）。
 
@@ -33,7 +34,7 @@ from paths import DB_PATH
 log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.7"
-SCHEMA_VERSION = 12  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
+SCHEMA_VERSION = 13  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
 SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 降低多线程与子进程并发读写冲突
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
@@ -96,6 +97,16 @@ MATE_TABLE = """CREATE TABLE IF NOT EXISTS teammates (
   revives INTEGER,
   respawns INTEGER,
   PRIMARY KEY (match_id, slot)
+)"""
+
+# 队友 ID 的合并决定：同昵称的 ID 被用户确认是/不是同一个人后记在这里，
+# 下次统计沿用；合并时最终 ID 仍按游玩局数最多者决定（见 panel_charts.teammate_table）。
+TEAMMATE_MERGE_TABLE = """CREATE TABLE IF NOT EXISTS teammate_merges (
+  id1 TEXT NOT NULL,  -- 两个 ID 按字符串排序后存，避免同一对重复
+  id2 TEXT NOT NULL,
+  merged INTEGER NOT NULL,  -- 1 = 确认是同一个人，0 = 确认不是同一个人
+  decided_at TEXT NOT NULL,
+  PRIMARY KEY (id1, id2)
 )"""
 
 # 各来源的读数：同一项（如名次）在几个画面上都能读到，每个来源各记一行，不只记最后采用的那个（2026-10-18 用户决定）。
@@ -188,6 +199,7 @@ MIGRATIONS = {
     10: [pack_storage.init_pack_tables],  # 开箱流水和各箱型汇总
     11: [("加列", "matches", "favorite", COLUMNS["favorite"])],  # 战绩收藏
     12: [game_accounts.migrate_v12],  # 游戏账号固定档案 平台绑定与四表 account_id 回填
+    13: [TEAMMATE_MERGE_TABLE],  # 队友 ID 人工合并/拆开决定（2026-12-28）
 }
 
 
@@ -299,6 +311,7 @@ def _upgrade(conn, db_path=None):
             conn.execute(f"CREATE TABLE IF NOT EXISTS matches (\n  {cols}\n)")
             conn.execute(NAME_TABLE)
             conn.execute(MATE_TABLE)
+            conn.execute(TEAMMATE_MERGE_TABLE)
             conn.execute(READING_TABLE)
             conn.execute(LOBBY_TABLE)
             conn.execute(WEAPON_TABLE)
@@ -549,6 +562,35 @@ def save_teammates(conn, match_id, mates):
     conn.commit()
 
 
+def teammate_merge_decisions(conn):
+    """读全部队友 ID 合并/拆开决定：{(小 ID, 大 ID): 是否合并}。"""
+    rows = conn.execute("SELECT id1, id2, merged FROM teammate_merges").fetchall()
+    return {(r["id1"], r["id2"]): bool(r["merged"]) for r in rows}
+
+
+def save_teammate_merge_decisions(conn, ids1, ids2, merged):
+    """保存两组队友 ID 的人工决定；两组之间每一对都记下，后面某个 ID 变成主 ID 时不再重复问。"""
+    left = {str(a).strip() for a in ids1 if a is not None and str(a).strip()}
+    right = {str(b).strip() for b in ids2 if b is not None and str(b).strip()}
+    pairs = sorted({tuple(sorted((a, b))) for a in left for b in right if a != b})
+    if not pairs:
+        return
+    if merged and len(pairs) > 1:
+        # 此处有意为之 多 ID 组展开合并时不覆写已明确拆开的对 防陈旧页面或间接分组静默吞掉拆开决定
+        conn.executemany(
+            "INSERT OR IGNORE INTO teammate_merges (id1, id2, merged, decided_at) "
+            "VALUES (?, ?, 1, CURRENT_TIMESTAMP)",
+            pairs,
+        )
+    else:
+        conn.executemany(
+            "INSERT OR REPLACE INTO teammate_merges (id1, id2, merged, decided_at) "
+            "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+            [(a, b, int(bool(merged))) for a, b in pairs],
+        )
+    conn.commit()
+
+
 def _match_range_where(min_match_id, max_match_id):
     if min_match_id is not None and max_match_id is not None:
         return " WHERE match_id BETWEEN ? AND ?", (min_match_id, max_match_id)
@@ -638,6 +680,16 @@ def weapon_totals(holds, after, match_ids):
     return seconds, played
 
 
+def weapon_pickups(holds, after, match_ids):
+    """这几局里每把武器被拿起的次数：只算拿在手上的时间至少有一部分在 after 秒以后的段；
+    和 counted_weapon_seconds 同一套门槛，同一局换回同一把武器算两次。"""
+    out = {}
+    for h in holds:
+        if h["match_id"] in match_ids and h["end_s"] - max(h["start_s"], after) > 0:
+            out[h["weapon"]] = out.get(h["weapon"], 0) + 1
+    return out
+
+
 # ---------- 大厅读数（见 lobby.py、calibration.py） ----------
 
 def save_lobby(conn, reading):
@@ -701,6 +753,7 @@ def delete_all_matches(conn):
     """删除所有对局，返回删了几局。"""
     n = conn.execute("DELETE FROM matches").rowcount
     conn.execute("DELETE FROM teammates")
+    conn.execute("DELETE FROM teammate_merges")
     conn.execute("DELETE FROM readings")
     conn.execute("DELETE FROM weapon_holds")
     conn.execute("DELETE FROM lobby_readings")  # 段位卡片、走势图也要跟着清空

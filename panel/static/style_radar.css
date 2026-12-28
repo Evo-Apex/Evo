@@ -35,6 +35,17 @@
 .radar-foot { margin: 8px 0 0; text-align: center; color: var(--muted); font-size: 12px; }
 .radar-foot .num { color: var(--text); font-weight: 500; }
 .radar-big .radar-table tbody th { white-space: normal; }
+.radar-big { padding: 18px 24px; }
+.radar-big .card-head { margin-bottom: 8px; }
+.radar-big .radar-body { grid-template-columns: minmax(300px, 350px) minmax(min-content, 1fr); gap: 8px 24px; align-items: center; }
+.radar-big .radar-plot { max-width: 300px; }
+.radar-big .radar-label { flex-direction: row; align-items: baseline; gap: 4px; }
+.radar-big .radar-name { font-size: 11px; }
+.radar-big .radar-value { font-size: 13px; }
+.radar-big .radar-key { margin-top: 8px; gap: 4px 14px; font-size: 11px; }
+.radar-big .radar-foot { margin-top: 4px; font-size: 11px; }
+.radar-big .radar-table :is(th, td) { padding-top: 7px; padding-bottom: 7px; }
+.radar-big .radar-table thead th { padding-top: 0; }
 .radar-you-cell { color: var(--text); }
 .radar-small .chart-empty { min-height: 160px; }
 /* 没开匿名统计：后面几圈看不清的灰色六边形，上面一张小卡片 */
@@ -55,7 +66,7 @@
 .radar-lock-panel .btn-primary:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .radar-small .radar-lock-panel { margin: 8px; padding: 18px 16px; }
 @container page (max-width: 680px) {
-  .radar-body { grid-template-columns: 1fr; }
+  .radar-body, .radar-big .radar-body { grid-template-columns: 1fr; }
 }
 @container page (max-width: 360px) {
   .radar-big { padding-inline: 12px; }

@@ -1,8 +1,9 @@
 """Evo 窗口左边的侧边栏（_side.html、base.html，2026-11-19 用户要求，代替原来顶部那一行）。不用截图，不开浏览器（Flask 自带的测试客户端）。
 
 - 每一页都有侧边栏：EVO 标志、导航（总览、战绩、录像、数据、开箱、电竞、工具、反馈、设置）、「Evo 占用」、展开 / 收起按钮
-- 「赛季」页 2026-12-03 并进数据页（数据页最上面的「赛季」标签）：侧边栏里没有「赛季」，在赛季页时「数据」算选中（"当前一组"）；
-  赛季倒计时同一天从侧边栏挪到总览页（给侧边栏的赞助位腾地方）
+- 左侧「数据」下面有四个二级入口：个人统计、组队统计、全体玩家、历史赛季；进入对应页面时自动展开并高亮当前入口，
+  收起侧边栏时保留「数据」图标的当前分组状态；页面顶部不再重复摆分类标签
+- 赛季倒计时 2026-12-03 从侧边栏挪到总览页（给侧边栏的赞助位腾地方）
 - 导航每一项有图标和文字；这一页的那一项写着 aria-current，垫着底色（nav-pill）
 - 从别的页面点过来：底色带着"从第几项过来"，脚本按实际位置量出滑多远；同一页里的操作不滑
 - 主题按钮两个（展开时在标志右边、收起时在最下面），都能切换；展开 / 收起按钮控制侧边栏
@@ -17,6 +18,7 @@
 
 import re
 import tempfile
+from html import unescape
 import threading
 import time
 from pathlib import Path
@@ -48,6 +50,19 @@ def text(html):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
 
 
+def top_nav(nav):
+    return re.sub(r'<ul class="nav-sub".*?</ul>', '', nav, flags=re.S)
+
+
+def data_group(side):
+    found = re.search(r'<div class="nav-group[^>]*data-nav-group="stats">.*?</div>', side, re.S)
+    return found.group(0) if found else ""
+
+
+def active_sub(side):
+    return [text(a) for a in re.findall(r'<li><a [^>]*class="active"[^>]*>.*?</a></li>', data_group(side), re.S)]
+
+
 def main():
     print("侧边栏（导航、展开 / 收起、主题、账户块）")
     out = {}
@@ -68,9 +83,10 @@ def main():
         'class="brand"' in s and '<nav class="nav"' in s and 'id="usage-top"' in s and 'id="side-toggle"' in s
         for s in sides.values())
     nav = re.findall(r'<nav class="nav".*?</nav>', sides["/"], re.S)[0]
-    links = re.findall(r"<a .*?</a>", nav, re.S)
+    top = top_nav(nav)
+    links = re.findall(r"<a .*?</a>", top, re.S)
     out["导航按总览、战绩、录像、数据、开箱、电竞、工具、反馈、设置排序，每一项一个图标"] = (
-        text(nav).replace("开箱 测试", "开箱").split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
+        text(top).replace("开箱 测试", "开箱").split() == list(PAGES.values()) and all('class="nav-icon"' in a for a in links))
     css = panel_css(lambda name: client.get(f"/static/{name}").get_data(as_text=True))
     out["开箱入口有图标和页面样式，组队大厅路由和评分卡样式已移除"] = (
         '<path d="M12 3 21 7.5v9' in next(link for link in links if 'href="/packs"' in link)
@@ -83,22 +99,46 @@ def main():
         [text(a) for a in links if "nav-end" in a] == ["反馈"])
     current_ok = True
     for url, label in PAGES.items():
+        if url == "/stats":
+            current_ok &= (active_sub(sides[url]) == ["个人统计"]
+                           and re.search(r'<a class="nav-group-link"[^>]*aria-current="true"', data_group(sides[url])) is not None
+                           and "nav-pill" in data_group(sides[url]))
+            continue
         here = re.findall(r'<a [^>]*aria-current="page"[^>]*>.*?</a>', sides[url], re.S)
         current_ok &= len(here) == 1 and text(here[0]).split()[0] == label and 'class="active' in here[0] and "nav-pill" in here[0]
     out["这一页的那一项：aria-current、active、垫着底色（每一页只有一项）"] = current_ok
 
     seasons_page = client.get("/seasons").get_data(as_text=True)
-    group = re.findall(r'<a [^>]*class="active[^"]*"[^>]*>.*?</a>', side_of(seasons_page), re.S)
-    tabs = re.findall(r'<nav class="seg stats-tabs".*?</nav>', seasons_page, re.S)
-    out["赛季页（并进数据页）：侧边栏「数据」选中、念\"当前一组\"；最上面三个标签，「赛季」是这一页"] = (
-        len(group) == 1 and text(group[0]) == "数据" and 'aria-current="true"' in group[0] and "nav-pill" in group[0]
-        and 'aria-current="page"' not in side_of(seasons_page)
-        and len(tabs) == 1 and text(tabs[0]).split() == ["我的", "全体玩家", "赛季"]
-        and re.search(r'<a href="/seasons" class="on" aria-current="page">赛季</a>', tabs[0]) is not None)
-    stats_tabs = re.findall(r'<nav class="seg stats-tabs".*?</nav>', pages["/stats"], re.S)
-    out["数据页\"我的\"也有「赛季」标签，「我的」是这一页"] = (
-        len(stats_tabs) == 1 and '<a href="/seasons" class="">赛季</a>' in stats_tabs[0]
-        and re.search(r'class="on" aria-current="page">我的</a>', stats_tabs[0]) is not None)
+    team_page = client.get("/stats?view=team").get_data(as_text=True)
+    all_page = client.get("/stats?view=all").get_data(as_text=True)
+    seasons_side = side_of(seasons_page)
+    group = data_group(seasons_side)
+    sublinks = re.findall(r'<li><a [^>]*>.*?</a></li>', group, re.S)
+    subhrefs = [unescape(re.search(r'href="([^"]+)"', a).group(1)) for a in sublinks]
+    out["左侧「数据」下有个人统计、组队统计、全体玩家、历史赛季四个二级入口"] = (
+        text(group).split() == ["数据", "个人统计", "组队统计", "全体玩家", "历史赛季"]
+        and [text(a) for a in sublinks] == ["个人统计", "组队统计", "全体玩家", "历史赛季"]
+        and subhrefs == ["/stats", "/stats?view=team", "/stats?view=all", "/seasons"]
+        and [re.search(r'data-nav-sub="([^"]+)"', a).group(1) for a in sublinks]
+        == ["personal", "team", "all", "seasons"])
+    out["数据分类页进入后自动展开、当前二级入口高亮，离开数据区时收起"] = (
+        active_sub(side_of(pages["/stats"])) == ["个人统计"]
+        and active_sub(side_of(team_page)) == ["组队统计"]
+        and active_sub(side_of(all_page)) == ["全体玩家"]
+        and active_sub(seasons_side) == ["历史赛季"]
+        and active_sub(side_of(client.get("/stats/mates").get_data(as_text=True))) == ["组队统计"]
+        and active_sub(side_of(client.get("/stats/weapons").get_data(as_text=True))) == ["个人统计"]
+        and all('class="nav-group current" data-nav-group="stats"' in side and 'aria-current="true"' in data_group(side)
+                and 'aria-expanded="true"' in data_group(side) and ' hidden' not in data_group(side)
+                for side in (side_of(pages["/stats"]), side_of(team_page), side_of(all_page), seasons_side))
+        and 'class="nav-group" data-nav-group="stats"' in sides["/"]
+        and ' hidden' in data_group(sides["/"]))
+    out["页面顶部不再重复摆数据分类标签，侧边栏有可访问的展开 / 收起按钮"] = (
+        all("stats-tabs" not in page for page in (pages["/stats"], team_page, all_page, seasons_page))
+        and all('class="nav-group-toggle" aria-expanded="true" aria-controls="nav-data-sub"' in side for side in (seasons_side,))
+        and 'aria-label="收起数据菜单"' in seasons_side
+        and 'aria-label="展开数据菜单"' in sides["/"]
+        and 'sub.hidden = !open' in sides["/"] and "nav-group.current" in css)
     out["侧边栏里没有赛季倒计时了，总览页左列有赛季倒计时卡片（每页都有的只剩 Evo 占用、素材池）"] = (
         all("season-cd" not in s for s in sides.values())
         and ('id="season-cd"' in pages["/"]) == (seasons.countdown_card() is not None))

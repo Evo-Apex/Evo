@@ -1,0 +1,237 @@
+{#- 个人统计的「总览」：5 个 stat-card、游玩局数日历热力图和 3 条纵向排列的 chart-box 曲线；
+   数字、日历和曲线由 panel_charts.combat_summary / play_calendar 按当前模式算好。
+   曲线有数据点悬浮提示（combat_script），Y 轴在左侧、带横向虚线网格。 -#}
+{% from "_stats_card.html" import card_head %}
+
+{% macro _line_chart(curve, title, aria_label, series) -%}
+<div class="stats-kd-chart combat-chart combat-series-{{ series }}">
+  <div class="chart-title">{{ title }}</div>
+  {% if curve %}
+  <div class="chart-box" style="--w: {{ curve.w }}; --h: {{ curve.h }}" tabindex="0"
+       data-combat-chart="line" data-metric="{{ title }}"
+       aria-label="{{ aria_label }}，共 {{ curve.n }} 局；用左右方向键查看每局数值">
+    <svg viewBox="0 0 {{ curve.w }} {{ curve.h }}" preserveAspectRatio="none" aria-hidden="true">
+      {% for tick in curve.y_ticks %}
+      <line class="chart-grid-line" x1="0" x2="{{ curve.w }}" y1="{{ tick.top * curve.h / 100 }}" y2="{{ tick.top * curve.h / 100 }}"></line>
+      {% endfor %}
+      <polygon class="chart-area" points="{{ curve.area }}"></polygon>
+      <polyline class="chart-line" points="{{ curve.line }}"></polyline>
+    </svg>
+    {% for tick in curve.y_ticks %}<span class="chart-tick" style="top: {{ tick.top }}%" aria-hidden="true">{{ tick.label }}</span>{% endfor %}
+    <div class="combat-dots" aria-hidden="true">
+      {% for i in curve.dot_indexes %}{% set p = curve.points[i] %}<span class="combat-dot" style="left: {{ p[0] }}%; top: {{ p[1] }}%"></span>{% endfor %}
+      <span class="combat-dot is-active combat-dot-active" hidden></span>
+    </div>
+    <div class="chart-tip" hidden aria-live="polite"></div>
+    <script type="application/json" class="combat-points">{{ curve.points|tojson }}</script>
+  </div>
+  {% if curve.x_ticks %}
+  <div class="chart-axis" aria-hidden="true">
+    {% for tick in curve.x_ticks %}<span style="left: {{ tick.left }}%">{{ tick.label }}</span>{% endfor %}
+  </div>
+  {% endif %}
+  {% else %}
+  <div class="chart-empty">还没有能画的数据</div>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro _play_calendar(calendar) -%}
+<div class="play-calendar">
+  {% if calendar %}
+  <div class="cal-head">
+    <div class="chart-title">游玩局数 <span class="cal-span">{{ calendar.span }}</span></div>
+    <div class="cal-legend" aria-hidden="true">
+      <span class="cal-key">少 <i class="cal-swatch lv1"></i><i class="cal-swatch lv2"></i><i class="cal-swatch lv3"></i><i class="cal-swatch lv4"></i> 多</span>
+    </div>
+  </div>
+  <div class="cal-scroll">
+    <div class="cal" style="--weeks: {{ calendar.weeks|length }}" role="img" aria-label="{{ calendar.aria }}">
+      <div class="cal-months" aria-hidden="true">
+        {% for m in calendar.months %}<span style="grid-column: {{ m.col + 1 }}">{{ m.label }}</span>{% endfor %}
+      </div>
+      <div class="cal-body">
+        <div class="cal-weekdays" aria-hidden="true">
+          {# 七行仍然按 Sun–Sat 排，只在左侧标 Mon / Wed / Fri，避免七个简称太密 #}
+          {% for d in calendar.weekdays %}<span>{% if loop.index in (2, 4, 6) %}{{ d }}{% endif %}</span>{% endfor %}
+        </div>
+        <div class="cal-weeks">
+          {% for week in calendar.weeks %}
+          {% for c in week %}
+          {% if c.state == 'void' %}
+          <span class="cal-cell is-void" aria-hidden="true"></span>
+          {% else %}
+          <span class="cal-cell{% if c.state == 'played' %} lv{{ c.level }}{% else %} is-{{ c.state }}{% endif %}" title="{{ c.title }}" aria-hidden="true"></span>
+          {% endif %}
+          {% endfor %}
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="chart-empty">当前范围还没有可统计的游玩日期</div>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro combat_card(combat, calendar, range_label) -%}
+<section class="card stats-card combat-card" aria-labelledby="h-combat">
+  {{ card_head('h-combat', '总览' ~ range_label) }}
+  {% if combat %}
+  <div class="combat-stat-grid">
+    <div class="stat-card" data-combat-stat="games">
+      <div class="stat-label">总局数</div>
+      <div class="stat-value num">{{ combat.games }}</div>
+    </div>
+    <div class="stat-card" data-combat-stat="kd">
+      <div class="stat-label">KD</div>
+      <div class="stat-value num">{{ combat.kd.kd }}</div>
+    </div>
+    <div class="stat-card" data-combat-stat="damage">
+      <div class="stat-label">场均伤害</div>
+      <div class="stat-value num">{{ combat.numbers.avg_damage }}</div>
+    </div>
+    <div class="stat-card" data-combat-stat="knockdown-damage">
+      <div class="stat-label">平均击倒伤害</div>
+      <div class="stat-value num">{{ combat.knockdown_damage.text }}</div>
+    </div>
+    <div class="stat-card" data-combat-stat="wins">
+      <div class="stat-label">捍卫者次数</div>
+      <div class="stat-value num">{{ combat.numbers.wins if combat.numbers.samples.placement else '—' }}</div>
+    </div>
+  </div>
+
+  {{ _play_calendar(calendar) }}
+
+  <div class="combat-chart-grid">
+    {{ _line_chart(combat.charts.kd, 'K/D', '累计 K/D 曲线', 0) }}
+    {{ _line_chart(combat.charts.damage, '伤害', '每局伤害', 1) }}
+    {{ _line_chart(combat.charts.knockdown_damage, '平均击倒伤害', '每局平均击倒伤害', 2) }}
+  </div>
+  {% else %}
+  <div class="stats-empty">当前范围没有可统计的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro combat_script() %}
+<script>
+(function () {
+  function node(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = text;
+    return el;
+  }
+  function fmtWhen(raw) {
+    return raw && raw.length >= 16 ? raw.slice(5, 10) + " " + raw.slice(11, 16) : "";
+  }
+  document.querySelectorAll("[data-combat-chart]").forEach(function (box) {
+    var tip = box.querySelector(".chart-tip");
+    if (!tip) return;
+    var kind = box.dataset.combatChart;
+    var metric = box.dataset.metric || "";
+    var points = [];
+    var activeDot = null;
+    if (kind === "line") {
+      var data = box.querySelector(".combat-points");
+      if (data) {
+        try { points = JSON.parse(data.textContent); } catch (_) { points = []; }
+      }
+      activeDot = box.querySelector(".combat-dot-active");
+    }
+    var bars = Array.prototype.slice.call(box.querySelectorAll(".chart-bar"));
+    var at = -1;
+
+    function place(ratio) {
+      var x = Math.max(0, Math.min(1, ratio));
+      tip.classList.toggle("flip", x > 0.55);
+      tip.style.left = (x * 100) + "%";
+      tip.hidden = false;
+    }
+    function tipLine(name, value) {
+      var row = node("div", "chart-tip-row");
+      row.appendChild(node("i"));
+      row.appendChild(node("span", "chart-tip-name", name));
+      row.appendChild(node("span", "chart-tip-value num", value));
+      return row;
+    }
+    function showDot(i) {
+      if (!points.length) return;
+      at = Math.max(0, Math.min(points.length - 1, i));
+      var p = points[at];
+      var when = fmtWhen(p[3] || "");
+      tip.replaceChildren(
+        node("div", "chart-tip-head", "第 " + (at + 1) + " 局" + (when ? " · " + when : "")),
+        tipLine(metric, p[2] == null ? "" : String(p[2]))
+      );
+      if (activeDot) {
+        activeDot.hidden = false;
+        activeDot.style.left = p[0] + "%";
+        activeDot.style.top = p[1] + "%";
+      }
+      place(parseFloat(p[0]) / 100);
+    }
+    function showBar(bar) {
+      if (!bar) return;
+      bars.forEach(function (b) { b.classList.toggle("is-active", b === bar); });
+      tip.replaceChildren(
+        node("div", "chart-tip-head", bar.dataset.label || ""),
+        tipLine("局数", (bar.dataset.value || "") + " 局")
+      );
+      var rect = bar.getBoundingClientRect();
+      var outer = box.getBoundingClientRect();
+      place(outer.width ? (rect.left + rect.width / 2 - outer.left) / outer.width : 0);
+    }
+    function hide() {
+      tip.hidden = true;
+      if (activeDot) activeDot.hidden = true;
+      bars.forEach(function (bar) { bar.classList.remove("is-active"); });
+    }
+    if (kind === "line") {
+      box.addEventListener("pointermove", function (e) {
+        var rect = box.getBoundingClientRect();
+        if (!rect.width || !points.length) return;
+        var ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        showDot(Math.round(ratio * (points.length - 1)));
+      });
+      box.addEventListener("pointerleave", function () { if (document.activeElement !== box) hide(); });
+      box.addEventListener("focus", function () { if (points.length) showDot(at < 0 ? points.length - 1 : at); });
+      box.addEventListener("blur", hide);
+      box.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          if (!points.length) return;
+          showDot(at < 0 ? points.length - 1 : at + (e.key === "ArrowRight" ? 1 : -1));
+        } else if (e.key === "Escape") {
+          hide();
+        }
+      });
+    } else {
+      box.addEventListener("pointermove", function (e) {
+        var target = e.target;
+        var bar = target && target.closest ? target.closest(".chart-bar") : null;
+        if (bar && box.contains(bar)) showBar(bar);
+        else if (document.activeElement !== box) hide();
+      });
+      box.addEventListener("pointerleave", function () { if (document.activeElement !== box) hide(); });
+      box.addEventListener("focus", function () {
+        if (bars.length) { at = bars.length - 1; showBar(bars[at]); }
+      });
+      box.addEventListener("blur", hide);
+      box.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          if (!bars.length) return;
+          at = at < 0 ? 0 : Math.max(0, Math.min(bars.length - 1, at + (e.key === "ArrowRight" ? 1 : -1)));
+          showBar(bars[at]);
+        } else if (e.key === "Escape") {
+          hide();
+        }
+      });
+    }
+  });
+})();
+</script>
+{% endmacro %}

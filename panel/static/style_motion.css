@@ -26,7 +26,7 @@
 .theme-fade * { transition: none !important; }
 
 /* 2. 鼠标悬停、按下 */
-.nav a, .side-btn, .seg a, .seg label, .btn, .icon-btn, .win-btn, .banner-warn, .source-link {
+.nav a, .nav-group-toggle, .side-btn, .seg a, .seg label, .btn, .icon-btn, .win-btn, .banner-warn, .source-link {
   transition: color 0.15s, background-color 0.15s, border-color 0.15s;
 }
 .matches tr.row { transition: background-color 0.12s; }
@@ -55,7 +55,6 @@
 .legend-item:nth-child(2) .bar { animation-delay: 220ms; }
 .legend-item:nth-child(3) .bar { animation-delay: 290ms; }
 .legend-item:nth-child(4) .bar { animation-delay: 360ms; }
-.legends-table tbody tr:nth-child(n+3) .bar { animation-delay: 220ms; }  /* 数据页：第一个传奇先长出来，其余跟上 */
 .share .bar { animation: evo-wipe 700ms cubic-bezier(0.4, 0, 0.2, 1) 150ms backwards; }  /* 最常用武器的横条也从左往右长出来 */
 .pick-bar > span, .beat-track > span { animation: evo-wipe 700ms cubic-bezier(0.4, 0, 0.2, 1) 150ms backwards; }  /* 全体玩家：横条长出来 */
 .more-card[open] .tier-list { animation: evo-drop 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }

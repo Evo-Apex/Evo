@@ -108,8 +108,9 @@ def main():
         and set(boot_state) == {"loaded", "refreshing", "error"})
     raw = client.get("/esports").get_data(as_text=True)
     nav = re.findall(r'<nav class="nav".*?</nav>', raw, re.S)[0]
+    top_nav = re.sub(r'<ul class="nav-sub".*?</ul>', '', nav, flags=re.S)
     out["导航里「电竞」在「开箱」后面，打开电竞页时这项是选中的"] = (
-        text(nav).split() == ["总览", "战绩", "录像", "数据", "开箱", "测试", "电竞", "工具", "反馈", "设置"]
+        text(top_nav).split() == ["总览", "战绩", "录像", "数据", "开箱", "测试", "电竞", "工具", "反馈", "设置"]
         and 'class="active"' in re.findall(r'<a href="/esports"[^>]*>', nav)[0])
     live, upcoming, recent = (section(raw, h) for h in ("正在进行", "即将开始", "最近结束"))
     cards = re.findall(r"<article.*?</article>", live, re.S)

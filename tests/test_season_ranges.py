@@ -144,8 +144,10 @@ def panel_checks():
 
     stats, stats_last = get("/stats"), get("/stats?range=last")
     out["数据页\"我的\"：同样四个按钮，默认本赛季（2 局），上赛季 3 局"] = (
-        on(stats)[-1:] == ["本赛季"] and "range-empty" not in stats and 'class="stats-grid"' in stats
-        and on(stats_last)[-1:] == ["上赛季"] and "亡灵" in stats_last)
+        on(stats)[:1] == ["本赛季"] and "range-empty" not in stats and 'id="h-combat"' in stats
+        and "总览 · 本赛季" in stats and "传奇统计 · 本赛季" in stats
+        and on(stats_last)[:1] == ["上赛季"] and "亡灵" in stats_last
+        and "总览 · 上赛季" in stats_last and "传奇统计 · 上赛季" in stats_last)
 
     matches, matches_last, matches_all = get("/matches"), get("/matches?range=last"), get("/matches?range=all")
     total = lambda page: re.search(r"共 (\d+) 局", page)[1] if re.search(r"共 (\d+) 局", page) else None  # noqa: E731
@@ -243,10 +245,10 @@ def custom_range_checks():
         and moved_stats.headers["Location"].endswith("/stats/legends?mode=ranked&range=2026-11-03~2026-11-04"))
     stats = get("/stats?range=2026-11-03~2026-11-04")
     s31 = panel_ranges.range_label("2026-11-03~2026-11-04")
-    out["数据页\"我的\"：也有自选日期，卡片标题写着哪几天，打开完整表格、换模式的链接带着这段日期"] = (
-        f"传奇表现 · {s31}" in stats and "<span>自选日期</span>" not in stats and f"<span>{s31}</span>" in stats
-        and 'href="/stats/legends?range=2026-11-03~2026-11-04"' in stats
-        and 'href="/stats?range=2026-11-03~2026-11-04&amp;mode=ranked"' in stats)
+    out["数据页\"我的\"：也有自选日期，卡片标题写着哪几天，范围和换模式的链接带着这段日期"] = (
+        f"传奇统计 · {s31}" in stats and "<span>自选日期</span>" not in stats and f"<span>{s31}</span>" in stats
+        and 'href="/stats?range=2026-11-03~2026-11-04"' in stats
+        and 'href="/stats?range=2026-11-03~2026-11-04&amp;mode=pubs"' in stats)
     radar = client.get("/radar?size=big&range=2026-11-03~2026-11-04")
     out["六维图（后台换卡片）：认得自选日期，标题写着哪几天"] = radar.status_code == 200 and s31 in radar.get_data(as_text=True)
     out["战绩页没有\"自选日期\"（它有自己的赛季筛选）"] = "range-pick" not in get("/matches")
@@ -285,7 +287,7 @@ def today_range_checks():
             and "局前" not in today and 'href="/matches">查看全部' in today)
         stats = get("/stats?range=today")
         out["数据页\"我的\"：也有\"今天\"，卡片标题写\"今天\"，链接带着 range=today"] = (
-            on(stats)[-1:] == ["今天"] and "传奇表现 · 今天" in stats and "range=today" in stats)
+            on(stats)[:1] == ["今天"] and "传奇统计 · 今天" in stats and "range=today" in stats)
         out["战绩页没有\"今天\"（列表本来就是从新到旧分页的）"] = ">今天</a>" not in get("/matches")
         FakeNow.NOW = datetime(2026, 11, 6, 12, 0)
         empty = get("/?range=today")

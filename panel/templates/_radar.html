@@ -1,4 +1,4 @@
-{# 六维图（radar.py，2026-10-28 用户决定）：总览页（small，小图 + "详细"）、数据页"我的"（big，图 + 旁边的数字表）。
+{# 六维图（radar.py，2026-10-28 用户决定）：总览页（small，小图 + "详细"）、数据页个人统计（big，图 + 旁边的数字表）。
    和同分段的 Evo 玩家比：外圈 = 前 5% 的玩家的水平，虚线 = 平均。只有开了匿名统计能看，没开时锁住（同"全体玩家"）。
    还没下载过全体玩家的数据、或者存着的旧了：页面打开后在后台下载，好了只换掉这张卡片（GET /radar），不重新打开页面 #}
 
@@ -6,7 +6,7 @@
 <section class="card radar-card radar-{{ size }}" id="radar-card" aria-labelledby="h-radar"
          data-fetch="{{ 1 if radar.fetch else 0 }}" data-src="{{ url_for('radar_fragment', size=size, range=request.args.get('range')) }}">
   <div class="card-head">
-    <h2 id="h-radar">六维图{% if size == 'big' %} · {{ range_label }}{% endif %}{% if size == 'small' %} <span class="scope-tag">仅排位</span>{% endif %}</h2>
+    <h2 id="h-radar">六维图{% if size == 'big' %}{{ range_label }}{% endif %}{% if size == 'small' %} <span class="scope-tag">仅排位</span>{% endif %}</h2>
     {% if radar.state == 'ready' and size == 'big' %}
     <span class="radar-meta">和{{ radar.compare }}的 <span class="num">{{ radar.players }}</span> 名玩家比</span>
     {% elif size == 'small' and radar.state != 'locked' %}

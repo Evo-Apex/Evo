@@ -1,0 +1,96 @@
+{#- 数据页个人统计：个人纪录、其他统计数据里的时段表现。
+    只用现有 matches / teammates 数据，不改采集；卡片之间的数据都在 panel_charts.py 里算好。 -#}
+{% from "_stats_card.html" import card_head %}
+
+{% macro records_card(records, range_label) -%}
+<section class="card stats-card" aria-labelledby="h-records">
+  {{ card_head('h-records', '个人纪录' ~ range_label) }}
+  {% if records %}
+  <dl class="record-grid">
+    {% for r in records %}
+    <div class="record-item">
+      <dt>{{ r.label }}</dt>
+      <dd><span class="num record-value">{{ r.value }}</span><span class="stats-sub">{{ r.sub }}</span></dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <div class="stats-empty">当前范围还没有可统计的对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}
+
+{% macro _hour_axis(ticks) -%}
+<div class="hour-axis" aria-hidden="true">
+  {% for t in ticks %}<span style="left: {{ t.left }}%">{{ t.label }}</span>{% endfor %}
+</div>
+{%- endmacro %}
+
+{% macro _time_line_panel(chart, title, aria_label, ticks) -%}
+{% if chart %}
+<div class="stats-kd-chart time-chart">
+  <div class="chart-title">{{ title }}</div>
+  <div class="chart-box" style="--w: {{ chart.w }}; --h: {{ chart.h }}">
+    <svg viewBox="0 0 {{ chart.w }} {{ chart.h }}" preserveAspectRatio="none" role="img"
+         aria-label="{{ aria_label }}，共 {{ chart.n }} 个小时有数据，最新 {{ chart.last }}">
+      {% for area in chart.areas %}<polygon class="chart-area" points="{{ area }}"></polygon>{% endfor %}
+      {% for line in chart.lines %}<polyline class="chart-line" points="{{ line }}"></polyline>{% endfor %}
+    </svg>
+    {% for tick in chart.y_ticks %}<span class="chart-tick" style="top: {{ tick.top }}%">{{ tick.label }}</span>{% endfor %}
+    <div class="chart-dots" aria-hidden="true">
+      {% for dot in chart.dots %}<span class="chart-dot" style="left: {{ dot.left }}%; top: {{ dot.top }}%" title="{{ '%02d'|format(dot.hour) }} 时：{{ dot.value }}"></span>{% endfor %}
+    </div>
+  </div>
+  {{ _hour_axis(ticks) }}
+</div>
+{% else %}
+<div class="chart-empty">这个范围里还没有{{ aria_label }}数据</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro _time_bar_panel(chart, title, ticks) -%}
+{% if chart %}
+<div class="stats-kd-chart time-chart">
+  <div class="chart-title">{{ title }}</div>
+  <div class="chart-box" style="--w: {{ chart.w }}; --h: {{ chart.h }}">
+    <svg viewBox="0 0 {{ chart.w }} {{ chart.h }}" preserveAspectRatio="none" role="img"
+         aria-label="每小时对局数柱状图，共 {{ chart.n }} 局，最多一小时 {{ chart.max }} 局">
+      {% for tick in chart.y_ticks %}<line class="time-grid-line" x1="0" x2="{{ chart.w }}" y1="{{ tick.top * chart.h / 100 }}" y2="{{ tick.top * chart.h / 100 }}"></line>{% endfor %}
+      {% for b in chart.bars %}<rect class="chart-bar" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}"><title>{{ '%02d'|format(b.hour) }} 时：{{ b.value }} 局</title></rect>{% endfor %}
+    </svg>
+    {% for tick in chart.y_ticks %}<span class="chart-tick" style="top: {{ tick.top }}%">{{ tick.label }}</span>{% endfor %}
+  </div>
+  {{ _hour_axis(ticks) }}
+</div>
+{% else %}
+<div class="chart-empty">这个范围里还没有每小时对局数数据</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro time_card(time_data, range_label) -%}
+<section class="card stats-card" aria-labelledby="h-time">
+  <input class="time-radio" type="radio" name="time-metric" id="time-metric-kd" checked>
+  <input class="time-radio" type="radio" name="time-metric" id="time-metric-damage">
+  <input class="time-radio" type="radio" name="time-metric" id="time-metric-games">
+  <input class="time-radio" type="radio" name="time-metric" id="time-metric-rp">
+  <div class="card-head time-card-head">
+    <h3 id="h-time">时段表现{{ range_label }}</h3>
+    <div class="seg time-metric-tabs" aria-label="时段图纵轴">
+      <label for="time-metric-kd">KD</label>
+      <label for="time-metric-damage">场均伤害</label>
+      <label for="time-metric-games">局数</label>
+      <label for="time-metric-rp">RP 变化</label>
+    </div>
+  </div>
+  {% if time_data and time_data.total_games %}
+  <div class="time-panels">
+    <div class="time-panel" data-time-metric="kd">{{ _time_line_panel(time_data.charts.kd, 'KD（按小时）', '每小时 KD', time_data.x_ticks) }}</div>
+    <div class="time-panel" data-time-metric="damage">{{ _time_line_panel(time_data.charts.damage, '场均伤害（按小时）', '每小时场均伤害', time_data.x_ticks) }}</div>
+    <div class="time-panel" data-time-metric="games">{{ _time_bar_panel(time_data.charts.games, '局数（按小时）', time_data.x_ticks) }}</div>
+    <div class="time-panel" data-time-metric="rp">{{ _time_line_panel(time_data.charts.rp, 'RP 变化（按小时）', '每小时 RP 变化', time_data.x_ticks) }}</div>
+  </div>
+  {% else %}
+  <div class="stats-empty">当前范围没有可统计时段的已完成对局</div>
+  {% endif %}
+</section>
+{%- endmacro %}

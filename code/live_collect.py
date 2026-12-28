@@ -41,6 +41,8 @@ dxcam 自己的警告也写进日志；截屏出错时同一种错 1 分钟只�
 - 设置页的"保留全部截图"开关：每局结束时看一眼，改了从下一局开始生效（见 collect 里的 round_end）
 每 5 分钟和记录结束时，日志里写一行 CPU、内存占用（方便实测对局中每 0.3 秒一张对 CPU 的影响）；每 5 分钟那一行下面
 再写一行"电脑："：可用内存、显存、各块显卡忙不忙、Apex 和内置 OBS 的 CPU、内存（system_load.py，查"开录像卡"用）。
+本段采集按轮统计耗时，同轮多次执行同一类工作先相加。迟到按上轮计划的间隔计算，含处理超时和调度等待，
+跨暂停不计。取帧从调用采集接口算起，识别包含页面处理和收尾，录像只计同步更新。这些数值不能换算成游戏 FPS。
 每局对局中 Evo 全部进程的 CPU、内存记进最近 10 局（总览页的「Evo 占用」、匿名统计用，见 evo_usage.py）。
 
 运行：python code/live_collect.py
@@ -457,11 +459,13 @@ class SummaryWatcher:
             if champion:
                 self.post.on_champion(when, SOURCE_SUMMARY)
             return
-        # 数字都一样就是同一局，不管隔了多久、回没回过大厅（可以在大厅里重新打开上一局）；宽一些的条件只在刚存下不久时用
+        # 回大厅可以重新打开上一局。只有上一局已收尾、又看见开局横幅，才允许相同数字另记一局。
         if same_match(values, self.last_saved) or (
                 self._same_round_recent(when) and same_match(values, self.last_saved, split_kda=True)):
-            self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，不重复保存")
-            return
+            if self.post.match_id is not None or not self.post.saw_start:
+                self.log(f"[{when:%H:%M:%S}] 回到了同一局的总结页，已读项相同且没有新开局，不重复保存")
+                return
+            self.log(f"[{when:%H:%M:%S}] 总结页数字相同，但上局已收尾且看到了新开局，另记一局")
         if note:
             problems = problems + [note]
         name = f"{self.saved + 1:02d}_{when:%H%M%S}.png"
@@ -996,11 +1000,14 @@ class NoGameWatch:
 
 
 class SlowFrames:
-    """处理一张画面（从截屏到处理完，不算两张之间等的时间）超过 SLOW_FRAME_SECONDS 秒时写一行日志：慢在哪几步、
+    """一轮采集（前台检查到占用采样，不含写本条日志和睡眠）超过 SLOW_FRAME_SECONDS 秒时写一行日志：慢在哪几步、
     这段时间 Evo 用了多少 CPU（2026-12-02 日志 EU8PH6：Evo 有 5 分钟整个慢下来，平时 1–2 秒做完的上一局收尾拖了 5 分多钟、
     CPU 只有 5%，日志里看不出在等什么）。每一张用了几秒交给 Usage，"占用"那一行写这一段最长的一张。
     用法：每一张开头 start()，每做完一步 lap(这一步叫什么)，最后 finish() 返回这一张用了几秒。
     clock：默认本文件的 time.monotonic（测试换成假时钟时也跟着换）；cpu：process_time。"""
+
+    RECOGNITION = {"认画面", "总结页", "队友和名字", "对局中的数据", "交接战绩",
+                   "经验值页、开局和上一局收尾", "大厅", "数据页、画面比例和开箱"}
 
     def __init__(self, log, clock=None, cpu=process_time):
         self.log = log
@@ -1009,20 +1016,42 @@ class SlowFrames:
         self.began = self.last = self.cpu_began = None
         self.started = None  # 这一张是几点截的（datetime，写日志用）
         self.steps = []  # [(这一步叫什么, 几秒)]
+        self.due = None  # 上一轮按当时的轮询间隔预计的本轮开始时刻，切出暂停时断开
+        self.kinds = {}
+        self.stats = {}
 
-    def start(self):
-        self.began = self.last = self.clock()
+    def start(self, tick=None):
+        self.began = self.last = self.clock() if tick is None else tick
         self.cpu_began = self.cpu()
         self.started = datetime.now()
         self.steps = []
 
     def lap(self, name):
+        if self.last is None:  # 停止记录时也可能交接上一局，已不在采集循环内
+            return
         now = self.clock()
         self.steps.append((name, now - self.last))
         self.last = now
 
-    def finish(self):
+    def finish(self, kind="新图"):
         took = self.clock() - self.began
+        self.last = None
+        self.kinds[kind] = self.kinds.get(kind, 0) + 1
+        # 同一轮的识别和占用各可能分几次执行，合起来再计一次。只存固定数量的计数，不保留逐帧样本。
+        totals = {"整轮": took}
+        for name, seconds in self.steps:
+            if name in self.RECOGNITION:
+                name = "识别"
+            elif name not in ("前台检查", "取帧", "录像", "占用统计"):
+                continue
+            totals[name] = totals.get(name, 0) + seconds
+        if self.due is not None and kind != "暂停":
+            totals["迟到"] = max(0, self.began - self.due)
+        self.due = None
+        for name, seconds in totals.items():
+            count, over50, over300, peak = self.stats.get(name, (0, 0, 0, 0))
+            ms = round(seconds * 1000, 3)
+            self.stats[name] = count + 1, over50 + (ms >= 50), over300 + (ms >= 300), max(peak, ms)
         if took >= SLOW_FRAME_SECONDS:
             cpu = self.cpu() - self.cpu_began
             slow = sorted((s for s in self.steps if s[1] >= 0.5), key=lambda s: -s[1])[:4]
@@ -1031,6 +1060,16 @@ class SlowFrames:
             self.log(f"[{self.started:%H:%M:%S}] ⚠ 这一张处理了 {took:.0f} 秒（平时不到 1 秒），慢在：{where}；"
                      f"这段时间 Evo 的 CPU 用了 {cpu:.1f} 秒{waiting}")
         return took
+
+    def summary(self):
+        """随五分钟占用和停止记录时的汇总输出。迟到含上轮超时和调度等待，不能用来推算游戏 FPS。"""
+        if not self.kinds:
+            return ""
+        kinds = "、".join(f"{key} {n}" for key, n in self.kinds.items())
+        stats = "、".join(f"{name} {n}/{a}/{b}/{peak:.0f}" for name, (n, a, b, peak) in self.stats.items())
+        self.kinds.clear()
+        self.stats.clear()
+        return f"\n           本段采集（轮）{kinds}｜耗时（次数/≥50ms/≥300ms/最大ms）{stats}"
 
 
 class ScreenWatcher:
@@ -1109,8 +1148,9 @@ class ScreenWatcher:
                 self.last = (frame.copy(), now)
         if screen == "xp":
             self._watch_xp(frame, now, calibrated_rois=calibrated_xp_rois)
-        if screen == "match_start" and not self.post.info_complete():
-            self.post.on_match_start(read_match_start(self.engine, frame, self.start_cfg), now)
+        if screen == "match_start":
+            reading = None if self.post.info_complete() else read_match_start(self.engine, frame, self.start_cfg)
+            self.post.on_match_start(reading, now)
         if screen == "eliminated" and self.placement is None:
             self._read_placement(frame, now)
 
@@ -1438,22 +1478,34 @@ class Usage:
         self.ocr_mark = (engine.loads, engine.releases, engine.calls) if engine is not None else (0, 0, 0)
         self.longest = 0.0  # 这一段处理得最慢的一张用了几秒（SlowFrames）
 
-    def tick(self, frames, in_match, stale=0, label="", black=0, took=0.0):
+    def tick(self, frames, in_match, stale=0, label="", black=0, took=0.0, *, slow=None, kind="新图"):
         """stale：到现在一共几次没有新画面；label：现在的截法；black：到现在新画面里一共几张全黑；
         took：刚处理完的这一张用了几秒（SlowFrames.finish）。写的是最近这一段的：
         几张新画面（其中几张全黑）、截法（2026-11-30：日志 2FEPU3 里看不出截到的是不是新画面、是不是游戏），
         最慢的一张超过 1 秒时也写（2026-12-02：日志 EU8PH6 里 Evo 卡了 5 分钟，只能从"最近 7 分钟"看出来）。"""
-        self.longest = max(self.longest, took)
         wall, cpu = perf_counter(), process_time()
-        if wall - self.mark[0] >= USAGE_EVERY_SECONDS:
+        report = wall - self.mark[0] >= USAGE_EVERY_SECONDS
+        if report:
+            memory = memory_mb()[0]
+            pc = self.watch.text() if self.watch is not None else ""
+            sent = self.alert.check(self.watch.full, in_match, self.watch.recording) if pc and self.alert is not None else []
+        if slow is not None:
+            slow.lap("占用统计")
+            took = slow.finish(kind)
+        self.longest = max(self.longest, took)
+        if report:
             share = (cpu - self.mark[1]) / (wall - self.mark[0]) * 100
             shots, fresh = frames - self.frames, (frames - stale) - (self.frames - self.stale)
             dark = black - self.black
+            if slow is not None:  # 首帧前的无图也会计入 stale，但不计入 frames
+                fresh = shots - slow.kinds.get("旧帧", 0)
             rate = "对局中 0.3s/帧" if in_match else "平时 1s/帧"
+            if kind == "暂停":
+                rate = "暂停识别"
             dark_part = f"（全黑 {dark} 张）" if dark else ""
             parts = [
                 f"占用：{(wall - self.mark[0]) / 60:.0f} 分钟 CPU 平均 {share:.0f}% 个核",
-                f"内存 {memory_mb()[0]:.0f} MB",
+                f"内存 {memory:.0f} MB",
                 rate,
                 f"共截 {frames}｜本段截 {shots} 新 {fresh}{dark_part}",
             ]
@@ -1472,15 +1524,13 @@ class Usage:
             self.mark = (wall, cpu)
             self.frames, self.stale, self.black = frames, stale, black
             self.longest = 0.0
-            pc = self.watch.text() if self.watch is not None else ""
             if pc:
                 lines.append(f"           {pc}")
-                sent = self.alert.check(self.watch.full, in_match, self.watch.recording) if self.alert is not None else []
                 if sent:
                     names = {"memory": "内存", "vram": "显存"}
                     lines.append(f"           已在消息中心提醒玩家：对局中{'、'.join(names[k] for k in sent)}快用完了")
             # 此处有意为之 占用与电脑明细并成单条多行块 防止倒序导出时子行翻到父行上方
-            self.log("\n".join(lines))
+            self.log("\n".join(lines) + (slow.summary() if slow is not None else ""))
 
     def total(self):
         wall, cpu = perf_counter() - self.start[0], process_time() - self.start[1]
@@ -1579,7 +1629,9 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         nonlocal keep, other, summary
         if summary is not None:
             # 此处有意为之 刚落库即在切屏日志前提交本局占用 避免连续无总结页局丢失 pending 或误归下一局
+            slow.lap("交接战绩")
             meter.commit_round(summary.saved + post.inserted, match_id=latest_match_id)
+            slow.lap("占用统计")
         if keep_now() != keep:
             keep = other.keep_all = not keep
             if keep:
@@ -1677,7 +1729,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             finish_hud_calibration()
 
     def sample_hud(frame, now, tick, ratio, bars):
-        nonlocal in_match, live_cal, hud
+        nonlocal in_match, live_cal, hud, calibration_only
         if in_match.done:
             return False
         state = in_match.state if in_match.saw_game else None
@@ -1685,6 +1737,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                                             spectating=state == STATE_DEAD, knocked=state == STATE_KNOCKED,
                                             language=lang, bars=bars, aspect=ratio, now_ts=tick)
         if sampled and state != STATE_ALIVE:
+            calibration_only = not in_match.saw_game
             in_match.note_calibration_alive(now)
         return sampled
 
@@ -1795,6 +1848,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         match_recording.MatchRecorder,
         log,
         mode=lambda: post.info.get("mode"),
+        match_tag=checkpoints.match_tag,
         account=_recording_account_meta,
         place=post.place,
     ))
@@ -1952,10 +2006,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
 
         while keep_going():
             tick = time.monotonic()
-            slow.start()
+            slow.start(tick)
+            calibration_only = False
             on_summary = on_xp = False
             fg_ok = fg_gate.check() if camera.method not in ("wgc", "obs") else True
             if fg_ok is False:
+                slow.lap("前台检查")
                 now = datetime.now()
                 stale.on_pause()
                 if not fg_paused:
@@ -1978,25 +2034,35 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if not recording_failed:
                     recording_step("推进尾录", recording.tick_tail)
                 engine.release_if_idle()
-                usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
+                slow.lap("暂停收尾")
                 meter.tick(in_match.active, total(), match_id=latest_match_id)
+                usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, slow=slow, kind="暂停")
                 if status is not None:
                     status["saved"] = total()
                 emit_heartbeat(tick)
                 time.sleep(max(0, interval - (time.monotonic() - tick)))
                 continue
+            if camera.method != "wgc":
+                slow.lap("前台检查")
             stale_action = None
             try:
                 frame = feed.grab()  # 没有新画面时是上一张（和以前 dxcam 的 new_frame_only=False 一样）
             except Exception as e:  # 切换分辨率、切出游戏等情况，跳过这一次
+                slow.lap("取帧")
+                kind = "抛错"
                 grab_errors.error(e, tick, datetime.now())  # 同一种错 1 分钟只写一次
                 feed.fresh = False
                 frame = None
             else:
+                slow.lap("取帧")
+                if not feed.fresh:
+                    kind = "无图" if frame is None else "旧帧"
+                else:
+                    kind = "黑帧" if feed.dark else "新图"
                 grab_errors.ok(datetime.now())
                 stale_action = stale.update(feed.fresh, tick, datetime.now(), can_recover=(camera.method != "mss"))
                 black.update(feed.fresh, feed.dark, tick, datetime.now(), camera.label)  # 截到的一直是全黑：写进日志
-            slow.lap("截屏")
+            slow.lap("截屏状态检查")
             if stale_action == "restart":
                 raise capture.NeedRestart("截屏：重建截屏后仍持续未收到新画面，新开记录程序重新初始化截屏")
             if stale_action == "reset":
@@ -2078,8 +2144,8 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     screen_rois.clear()
                     roi_rev += 1
                     refresh_rois = True
-                checked_own = in_match.active
-                own_legend = hud.own_legend(frame) if checked_own else None
+                view = hud.player_view(frame) if in_match.active else None
+                own_legend = view[0] if view else None
                 hud_seen = hud_seen or own_legend is not None
                 context = (detector.lang, detector.locked, detector.choice, environment, roi_rev)
                 confirm_squad_out = False
@@ -2214,13 +2280,15 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 if left_results:
                     finish_hud_calibration()
                     hud_after_results = False
+                if squad_out_pending and view and view[1]:
+                    # 战绩还在等全队淘汰确认，录像从首帧就要排除观战，下一帧标签可能闪断。
+                    in_match.spectator_view = True
                 if not match_updated and not squad_out_pending:
-                    if checked_own:
-                        _guard_db(in_match.update, screen, frame, now, own_legend=own_legend)
-                    else:
-                        _guard_db(in_match.update, screen, frame, now)
+                    _guard_db(in_match.update, screen, frame, now, player_view=view)
                     if can_sample_hud and in_match.active:
                         sample_hud(frame, now, tick, game_ratio, bars)
+                # 这些帧不记新事件。观战残字的跟踪和录像的开录、收尾照常推进。
+                in_match.skip_highlight_frame = not feed.fresh or feed.dark or squad_out_pending
                 slow.lap("对局中的数据")
                 if not recording_failed:
                     recording_step("更新", recording.update, screen, in_match, frame)
@@ -2228,6 +2296,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 # 仅非对局态提前结算本局占用 避免下一局 match_start 在 post.finish 前清掉上一局 pending
                 if not in_match.active:
                     meter.tick(False, total(), match_id=latest_match_id)
+                    slow.lap("占用统计")
                 if screen == "lobby" and other.current != "lobby":
                     lobby_ranked = bool(
                         post.info.get("mode") == modes.RANKED
@@ -2308,10 +2377,12 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                     slow.lap("重建截屏")
             saved = total()
             checkpoints.observe(last_screen if frame is not None else None, in_match, packs, seasons, post,
-                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark)
+                                now=now, tick=tick, fresh=feed.fresh, active_frame=frame is not None and not feed.dark,
+                                hud_checked=not (squad_out_pending or calibration_only))
             engine.release_if_idle()
-            usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, took=slow.finish())
+            slow.lap("状态与收尾")
             meter.tick(in_match.active, saved, match_id=latest_match_id)
+            usage.tick(frames, in_match.active, feed.stale, camera.label, feed.black, slow=slow, kind=kind)
 
             if status is not None:
                 status["saved"] = saved
@@ -2324,6 +2395,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 wait = packs.wait
             else:
                 wait = interval
+            slow.due = tick + wait
             time.sleep(max(0, wait - (time.monotonic() - tick)))
     except KeyboardInterrupt:
         log("已手动停止。")
@@ -2353,7 +2425,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
         if not recording_failed:
             recording_step("记下这一局名次", recording.note_place)
         step("交这一局的数据", post.finish)
-        step("收状态打点", partial(checkpoints.finish, now))
+        step("收状态打点", partial(checkpoints.finish, now, tick=time.monotonic()))
         step("提示剩余校准步骤", live_cal.finish_match_calibration)
         step("收开箱", partial(packs.finish, now))  # 不用 lambda：后面 del 了 packs，ruff 会误报 F821
         step("放掉留着的对局截图", live_cal.discard_hud_frames)
@@ -2384,7 +2456,7 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
             f"｜认传奇 {in_match.checks} 次、右上角 {in_match.top_reads} 块"
             f"｜玩家名 {post.player_name or '未认出'}（读 {summary.name_reads + in_match.name_reads} 次，对局中 {in_match.name_reads} 次）"
             f"｜总结页读了 {summary.fields_read} 项（没变沿用 {summary.fields_reused} 项）"
-            f"｜大厅 {lobby.saved}/{lobby.reads} 次｜{usage.total()}｜内存峰值 {memory_mb()[1]:.0f} MB")
+            f"｜大厅 {lobby.saved}/{lobby.reads} 次｜{usage.total()}｜内存峰值 {memory_mb()[1]:.0f} MB" + slow.summary())
         kinds = "保留全部" if keep else "总结页截图、待确认的局要用的" + ("、关掉开关之前存下的" if protect else "")
         log(f"截图：留下 {left} 张（{kinds}）"
             + (f"，识别完删掉 {tidied['deleted']} 张、总结页截图 {tidied['converted']} 张转成 JPG"

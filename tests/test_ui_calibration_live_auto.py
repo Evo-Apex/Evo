@@ -199,7 +199,8 @@ class LiveAutoTests(unittest.TestCase):
                 patch.object(screens.GameScreens, "detect", lambda *args: {
                     "开局": "match_start", "出局": "squad_out", "大厅": "lobby"}.get(FakeCamera.showing)),
                 patch.object(live_collect, "read_match_start", return_value={"mode": "ranked", "map": None, "raw_map": ""}),
-                patch.object(live_collect.Hud, "own_legend", lambda hud, frame: key if hud.field_rois else None),
+                patch.object(live_collect.Hud, "player_view",
+                             lambda hud, frame, field_rois=None: (key if hud.field_rois else None, False)),
                 patch.object(live_collect.Hud, "mate_legend", lambda hud, frame, slot, field_rois=None: key if slot == 0 else None),
                 patch.object(live_collect.Hud, "own_name_snip", return_value="Player"),
                 patch.object(live_collect.Hud, "mate_name_snip", return_value="Teammate"),

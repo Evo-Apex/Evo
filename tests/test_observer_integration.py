@@ -205,7 +205,7 @@ class ObserverIntegrationTest(unittest.TestCase):
             tmp_dir = Path(tmp)
             db_path = tmp_dir / "evo_ob_test.db"
             with closing(storage.connect(db_path)) as conn:
-                self.assertEqual(storage.SCHEMA_VERSION, 12)
+                self.assertEqual(storage.SCHEMA_VERSION, 13)
                 before_count = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
 
             clock = [100.0]
@@ -414,7 +414,7 @@ class ObserverIntegrationTest(unittest.TestCase):
 
             with patch.object(recorder, "run_ffmpeg", side_effect=_fake_ffmpeg), patch.object(
                 recorder, "make_thumbnail", return_value=None
-            ):
+            ), patch.object(recorder, "mp4_duration", return_value=50.0):
                 saved = obs_rec.finish({
                     "observer": True,
                     "camera_views": [{"from": 0.0, "to": 50.0, "name": "PlayerZ", "source": "camera_view"}],

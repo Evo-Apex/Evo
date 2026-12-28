@@ -31,6 +31,45 @@ import storage
 
 
 class LogDensityTest(unittest.TestCase):
+    def test_capture_timing_includes_sampling_and_excludes_paused_deadlines(self):
+        lines = []
+        clock = [0.0]
+
+        def sample():
+            clock[0] += 0.4
+            return "电脑：测试"
+
+        slow = live_collect.SlowFrames(lines.append, clock=lambda: clock[0])
+        usage = live_collect.Usage(lines.append, watch=SimpleNamespace(start=lambda: None, text=sample))
+        slow.start()
+        for name, duration in [("前台检查", .06), ("取帧", .31), ("认画面", .02), ("录像", .01),
+                               ("占用统计", .2), ("大厅", .08)]:
+            clock[0] += duration
+            slow.lap(name)
+        clock[0] += .2
+        usage.mark = (live_collect.perf_counter() - 301, live_collect.process_time())
+        usage.tick(1, True, slow=slow, kind="新图")
+        self.assertEqual(len(lines), 1)
+        for part in ("前台检查 1/1/0/60", "取帧 1/1/1/310", "识别 1/1/0/100", "录像 1/0/0/10",
+                     "占用统计 1/1/1/800", "整轮 1/1/1/1280", "最慢的一张 1 秒", "电脑：测试"):
+            self.assertIn(part, lines[0])
+
+        # 首次启动不算迟到，跨统计窗口的下一轮仍按先前计划算，切出和恢复都不补算。
+        slow.due = slow.began + .3
+        for kind, wait in [("旧帧", .4), ("暂停", 15), ("黑帧", 20), ("无图", .8), ("抛错", .3)]:
+            clock[0] += wait
+            slow.start()
+            usage.tick(2, True, slow=slow, kind=kind)
+            if kind != "暂停":
+                slow.due = slow.began + .3
+        self.assertEqual(len(lines), 1)
+        text = slow.summary()
+        self.assertIn("迟到 3/2/2/1380", text)
+        for kind in ("旧帧", "暂停", "黑帧", "无图", "抛错"):
+            self.assertIn(kind + " 1", text)
+        self.assertNotIn("新图 1", text)
+        self.assertEqual(slow.summary(), "")
+
     def test_ocr_lazy_engine_warns_mid_match_degraded_and_reports_usage_delta(self):
         now = [0.0]
         perf = iter([
@@ -130,14 +169,11 @@ class LogDensityTest(unittest.TestCase):
             cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
             legends = SimpleNamespace(name=lambda key: key)
 
-            def own_legend(self, _frame):
-                return state["own"]
+            def player_view(self, _frame):
+                return state["own"], state["spectating"]
 
             def knocked(self, _frame):
                 return state["knocked"]
-
-            def spectating(self, _frame):
-                return state["spectating"]
 
             def spectated_legend(self, _frame):
                 return None

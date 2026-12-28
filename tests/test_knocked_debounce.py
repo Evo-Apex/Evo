@@ -26,14 +26,11 @@ def _make_watcher(state, logs, weapon_ticks):
         cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
         legends = SimpleNamespace(name=lambda key: key)
 
-        def own_legend(self, _frame):
-            return state["own"]
+        def player_view(self, _frame):
+            return state["own"], state["spectating"]
 
         def knocked(self, _frame):
             return state["knocked"]
-
-        def spectating(self, _frame):
-            return state["spectating"]
 
         def spectated_legend(self, _frame):
             return None
@@ -147,6 +144,65 @@ def _wait_bg(rec_mgr):
 
 
 class KnockedDebounceTest(unittest.TestCase):
+    def test_spectator_before_first_portrait_blocks_knocks_until_own_view(self):
+        state = {"own": None, "knocked": False, "spectating": False}
+        watcher = _make_watcher(state, [], [0])
+        watcher.hud.knock = lambda frame: frame[0]
+        watcher.hud.knock_assist = lambda frame, x: frame[1]
+        watcher.hud.kp_snip = lambda frame: frame
+        sampled = []
+        watcher.hud.kp_cells = lambda snip: sampled.append(snip[0]) or {}
+        now = datetime(2026, 12, 17)
+        tick = 0
+        with TemporaryDirectory() as tmp:
+            recorder, made = _make_recorder(Path(tmp), lambda: tick)
+            watcher.update("match_start", None, now)
+            recorder.update("match_start", watcher)
+            _wait_bg(recorder)
+
+            def step(x, assist=False, *, spectating=False, own=None):
+                nonlocal tick
+                tick += 0.3
+                frame = x, assist
+                watcher.update(None, frame, now + timedelta(seconds=tick), player_view=(own, spectating))
+                recorder.update(None, watcher, frame)
+
+            step(100)
+            step(140, spectating=True)
+            step(170, True)  # 观战标签闪断，位置也变了
+            self.assertTrue(watcher.spectator_view)
+            self.assertFalse(watcher.pending or watcher.saw_game or watcher.tops)
+            self.assertIsNone(watcher.state)
+            self.assertIsNone(watcher.dead_at)
+            watcher.skip_highlight_frame = True  # 缓存画面超过判重间隔，复活时仍不能重复标记
+            for _ in range(3):
+                step(170, True)
+            watcher.skip_highlight_frame = False
+            step(170, True, own="pathfinder")  # 刚恢复时观战残字不能新记，也不能改旧事件
+            self.assertFalse(watcher.spectator_view)
+            step(210, True, own="pathfinder")
+            step(260, spectating=True)  # 已有正式状态，成盒和复活仍照常记录
+            step(300, own="pathfinder")  # 复活当帧新位置可记
+            self.assertEqual(sampled, [100, 170, 210, 300])
+            self.assertEqual([event["kind"] for event in made[0].events],
+                             ["knock", "assist_knock", "dead", "respawned", "knock"])
+            recorder.close()
+
+    def test_spectator_lock_does_not_start_a_match_or_survive_next_banner(self):
+        state = {"own": None, "knocked": False, "spectating": True}
+        watcher = _make_watcher(state, [], [0])
+        now = datetime(2026, 12, 17)
+        watcher.update(None, None, now)
+        self.assertFalse(watcher.active or watcher.spectator_view or watcher.saw_game)
+        watcher.update("match_start", None, now)
+        for boundary in ("match_start", "summary"):
+            watcher.update(None, None, now)
+            self.assertTrue(watcher.spectator_view)
+            self.assertFalse(watcher.pending or watcher.saw_game)
+            watcher.update(boundary, None, now)
+            self.assertFalse(watcher.spectator_view)
+        self.assertFalse(watcher.active)
+
     def test_in_match_filters_single_frame_flash_and_menu_gap_without_pausing_weapons(self):
         logs = []
         weapon_ticks = [0]
@@ -211,6 +267,7 @@ class KnockedDebounceTest(unittest.TestCase):
             rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0])
             im = SimpleNamespace(
                 started=None, active=True, done=False, saw_start=True, state=None,
+                spectator_view=False, skip_highlight_frame=False,
                 tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
                 badge_votes=0, badge_mode=None, ranked_rp_seen=False,
             )
@@ -280,6 +337,7 @@ class KnockedDebounceTest(unittest.TestCase):
                     rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0], gate=gate, use_t0=use_t0)
                     im = SimpleNamespace(
                         started=1, active=True, done=False, saw_start=True, state=in_match.STATE_ALIVE,
+                        spectator_view=False, skip_highlight_frame=False,
                         tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
                         badge_votes=0, badge_mode=None, ranked_rp_seen=False,
                     )
@@ -333,6 +391,7 @@ class KnockedDebounceTest(unittest.TestCase):
                     rec_mgr, made = _make_recorder(Path(tmp), lambda: clock[0], gate=gate, use_t0=False)
                     im = SimpleNamespace(
                         started=1, active=True, done=False, saw_start=True, state=in_match.STATE_ALIVE,
+                        spectator_view=False, skip_highlight_frame=False,
                         tops=[], legend=None, hud=SimpleNamespace(legends=SimpleNamespace(name=lambda k: k), cfg={}),
                         badge_votes=0, badge_mode=None, ranked_rp_seen=False,
                     )
@@ -480,14 +539,11 @@ class KnockedDebounceTest(unittest.TestCase):
             cfg = {"top_right": {"keep": 5}, "teammates": {"name_left": True}}
             legends = SimpleNamespace(name=lambda key: key)
 
-            def own_legend(self, _frame):
-                return state["own"]
+            def player_view(self, _frame):
+                return state["own"], state["spectating"]
 
             def knocked(self, _frame):
                 return state["knocked"]
-
-            def spectating(self, _frame):
-                return state["spectating"]
 
             def spectated_legend(self, _frame):
                 return None

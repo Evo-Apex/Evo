@@ -2019,7 +2019,7 @@ class EmbeddedRecording(obs_control.ObsRecording):
             return self.lost_reason
         return None
 
-    def _on_source_unlink_failed(self, source, err):
+    def _on_source_unlink_failed(self, source, original, err):
         """内置 OBS 原文件重试删除仍失败时写入 .done 墓碑，仅限 _recording_obs 内部文件。"""
         target = Path(source)
         try:
@@ -2028,23 +2028,30 @@ class EmbeddedRecording(obs_control.ObsRecording):
             in_rec_dir = target.parent == self.rec_dir
         if in_rec_dir:
             reason = str(err.strerror or err) if err is not None else ""
-            _mark_source_handled(target, reason=reason, log=self.log)
+            _mark_source_handled(target, original, reason=reason, log=self.log)
+
+    def _resolve_output(self, source):
+        # 内置 OBS 不跑玩家的自动归档插件。原件丢失时不在相邻目录认领其他文件。
+        return source if source is not None and source.is_file() else None
 
     def _newest_file(self):
-        """没有停录路径时，只接收本次发起至确认开录之间唯一新建的文件，其他留给残片恢复。"""
-        if self._recording_requested_ts is None or not hasattr(self, "started"):
+        """异常停录没拿到路径时，只认发起到确认开录之间的唯一原片。猜错会在 abort 时删掉上局。"""
+        requested = self._recording_requested_ts
+        if requested is None or not hasattr(self, "started"):
             return None
         found = None
         try:
-            for path in self.rec_dir.glob("*"):
-                if not path.is_file() or _is_handled_marker(path) or _handled_marker(path).exists():
+            for path in self.rec_dir.glob("*.mp4"):
+                if not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d-\d\d-\d\d", path.stem):
+                    continue  # 内置 OBS 的 FilenameFormatting，临时文件不碰
+                info = path.stat(follow_symlinks=False)
+                if (self._is_reparse_stat(info) or not path.is_file() or _handled_marker(path).exists()
+                        or info.st_mtime < requested
+                        or not requested <= getattr(info, "st_birthtime", 0) <= self.started.timestamp()):
                     continue
-                stat = path.stat()
-                created = getattr(stat, "st_birthtime", stat.st_ctime)
-                if self._recording_requested_ts <= created <= self.started.timestamp():
-                    if found is not None:
-                        return None
-                    found = path
+                if found is not None:
+                    return None
+                found = path
         except OSError:
             return None
         return found
@@ -2068,7 +2075,8 @@ class EmbeddedRecording(obs_control.ObsRecording):
                     self.log(f"录像：内置 OBS {STOP_SECONDS} 秒还没停下")
             except PipeError as e:
                 self.log(f"录像：让内置 OBS 停下时出错（{e}）")
-        path = path or self._newest_file()
+        if not self.lost and path is None:  # poll 已经判不出归属时，不能因其他局刚拼完就重新认领
+            path = self._newest_file()
         if path is not None:
             last, steady = -1, 0
             for _ in range(30):
@@ -2351,25 +2359,43 @@ def _is_handled_marker(path):
     return Path(path).name.endswith(HANDLED_MARKER_SUFFIX)
 
 
-def _mark_source_handled(source, reason="", log=None):
+def _mark_source_handled(source, original, reason="", log=None):
     """为删除失败的内置 OBS 原文件写入 .done 墓碑，不持 config_lock，写入失败仅记日志。"""
     target = Path(source)
+    if not obs_control.same_source(target, original):
+        return None
     marker = _handled_marker(target)
     payload = json.dumps(
         {
             "handled_at": datetime.now().isoformat(timespec="seconds"),
             "source": target.name,
+            "identity": obs_control.source_id(original),
             "reason": str(reason or ""),
         },
         ensure_ascii=False,
     )
     try:
-        marker.write_text(payload, encoding="utf-8")
+        with marker.open("x", encoding="utf-8") as stream:
+            stream.write(payload)
         return marker
     except OSError as e:
         if log is not None:
             log(f"录像：写入原文件已处理标记失败（{e.strerror or e}），还在 {marker}")
         return None
+
+
+def _marker_matches(marker, source, stat):
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or data.get("source") != source.name
+                or not data.get("handled_at") or "reason" not in data):
+            return False
+        if "identity" in data:
+            return data["identity"] == obs_control.source_id(stat)
+        # 旧标记只有文件名，原件的创建和修改均不得晚于标记。
+        return max(stat.st_birthtime_ns, stat.st_mtime_ns) <= marker.stat().st_mtime_ns
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
@@ -2399,7 +2425,10 @@ def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
             continue
         marker = _handled_marker(source)
         if marker.exists():
-            removed, err = obs_control.unlink_with_retry(source)
+            if not _marker_matches(marker, source, stat):
+                log(f"录像：已处理标记无法核对，保留原文件 {source}")
+                continue
+            removed, err = obs_control.unlink_with_retry(source, original=stat)
             if removed:
                 try:
                     marker.unlink(missing_ok=True)
@@ -2410,9 +2439,8 @@ def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
                 log(f"录像：已处理的原文件仍删不掉（{err.strerror or err}），保留标记继续跳过 {source}")
             continue
         if stat.st_size == 0:
-            try:
-                source.unlink(missing_ok=True)
-            except OSError as e:
+            removed, e = obs_control.unlink_with_retry(source, attempts=1, original=stat)
+            if not removed:
                 log(f"录像：空的残留文件删不掉（{e.strerror or e}），还在 {source}")
             continue
         try:
@@ -2422,22 +2450,18 @@ def recover_leftovers(ffmpeg, out_dir, log=print, before=None):
         month = Path(out_dir) / started.strftime("%Y-%m")
         month.mkdir(parents=True, exist_ok=True)
         out = month / f"{started:%Y-%m-%d_%H%M%S}{LEFTOVER_SUFFIX}.mp4"
-        code, err = recorder.run_ffmpeg(ffmpeg, ["-y", "-loglevel", "error", "-i", str(source), "-map", "0:v", "-map", "0:a?",
-                                                 "-c", "copy", "-movflags", "+faststart", str(out)], timeout=1800)
-        if code != 0 or not out.exists():
-            out.unlink(missing_ok=True)
-            log(f"录像：上次没录完的 {source.name} 转不成 MP4，留着（{(err or '').strip().splitlines()[-1:] or code}）")
+        out, duration = obs_control.remux(ffmpeg, source, out, log, original=stat)
+        if out is None:
             continue
-        duration = round(recorder.mp4_duration(out) or 0, 2)
         meta = {"version": 1, "video": out.name, "started": started.isoformat(timespec="seconds"), "match": {},
                 "first_frame": 0.0, "events": [], "outages": [], "hud_changes": [], "duration": duration,
                 "options": {"engine": "obs"}, "obs": {"embedded": True, "file": source.name, "unfinished": True}}
         recorder.write_sidecar(out, meta)
         recorder.make_thumbnail(ffmpeg, out, min(5.0, duration / 2))
-        removed, unlink_err = obs_control.unlink_with_retry(source)
+        removed, unlink_err = obs_control.unlink_with_retry(source, original=stat)
         if not removed:
             log(f"录像：恢复后的原文件删不掉（{unlink_err.strerror or unlink_err}），还在 {source}")
-            _mark_source_handled(source, reason=str(unlink_err.strerror or unlink_err), log=log)
+            _mark_source_handled(source, stat, reason=str(unlink_err.strerror or unlink_err), log=log)
         log(f"录像：上次没录完的拼好了 {out}（{duration:.0f} 秒）")
         done.append(out)
     return done

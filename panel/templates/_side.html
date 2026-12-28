@@ -7,6 +7,8 @@
    - 账户块（2026-12-01）：一直都在，点了弹出账户菜单（切换看哪个游戏账号、账户设置）；收起时只剩头像
    - 消息的铃铛（2026-12-05，消息中心，panel_messages.py）：展开时在主题按钮左边，收起时在最下面主题按钮上面；右上角是没读的条数
      （unread_messages，页面开着时每 30 秒问一次 /messages/unread，只读本机文件）
+   - 「数据」下面有四个二级入口：个人统计、组队统计、全体玩家、历史赛季。进入数据/历史赛季页时自动展开并高亮当前入口；
+     点右侧箭头可收起/展开，收起侧边栏时只显示「数据」图标和父级选中态。
    看直播页（esports_watch.html）把 base.html 的 top 块换成空的，整个侧边栏都没有 #}
 {% from "_promo.html" import side_promo with context %}
 {% set nav_icons = {
@@ -173,27 +175,71 @@
         .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     })();
   </script>
+  {% set stats_part = request.view_args.get('part') if request.view_args else none %}
+  {% if request.blueprint == 'seasons' %}
+    {% set stats_section = 'seasons' %}
+  {% elif request.endpoint == 'stats' %}
+    {% if stats_part in ('mates', 'combos') %}
+      {% set stats_section = 'team' %}
+    {% elif stats_part in ('weapons', 'legends') %}
+      {% set stats_section = 'personal' %}
+    {% elif request.args.get('view') == 'all' %}
+      {% set stats_section = 'all' %}
+    {% elif request.args.get('view') == 'team' %}
+      {% set stats_section = 'team' %}
+    {% else %}
+      {% set stats_section = 'personal' %}
+    {% endif %}
+  {% else %}
+    {% set stats_section = '' %}
+  {% endif %}
   <nav class="nav" aria-label="主导航">
     {% set nav_fixed = ('feedback.page', 'settings.page') %}
     {% for part in ('nav-main', 'nav-fixed') %}
     <div class="{{ part }}">
     {% for endpoint, label in nav if (endpoint in nav_fixed) == (part == 'nav-fixed') %}
     {# 选中那一项的底色是单独的一块（nav-pill，左边的红色竖条也在它上面）：从别的页面切过来时，它从上一页的那一项滑过来（下面的脚本量出距离，见 style.css 的"动效"）。
-       电竞页的子页（训练赛积分 2026-12-01、每周总结 2026-12-05）、工具页里的各个工具（启动项，2026-12-02）、数据页的「赛季」标签（2026-12-03 从侧边栏并进去的）
-       也算在"电竞""工具""数据"上：选中、但读屏念的是"当前一组"，不是"当前页" #}
+       电竞页的子页（训练赛积分 2026-12-01、每周总结 2026-12-05）、工具页里的各个工具（启动项，2026-12-02）
+       也算在"电竞""工具"上：选中、但读屏念的是"当前一组"，不是"当前页"；数据区由下面的二级导航单独标记 #}
     {% set exact = request.endpoint == endpoint %}
     {% set here = exact or (endpoint == 'esports.page' and request.endpoint in ('esports.scrims', 'esports.weekly'))
                         or (endpoint == 'tools.page' and request.blueprint == 'tools')
                         or (endpoint == 'tools.page' and request.blueprint == 'ui_calibration')
-                        or (endpoint == 'tools.page' and request.endpoint == 'recordings.duo')
-                        or (endpoint == 'stats' and request.blueprint == 'seasons') %}
+                        or (endpoint == 'tools.page' and request.endpoint == 'recordings.duo') %}
     {% set testing = endpoint == 'packs.page' %}{# 还在测试的功能，名字后面带「测试」标签 #}
+    {% if endpoint == 'stats' %}
+    <div class="nav-group{{ ' current' if stats_section }}" data-nav-group="stats">
+      <span class="nav-group-row">
+        <a class="nav-group-link" href="{{ url_for('stats') }}" data-tip="数据"{{ ' aria-current="true"'|safe if stats_section }}>
+          <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ nav_icons[endpoint]|safe }}</svg>
+          <span class="nav-label">数据</span>
+        </a>
+        <button type="button" class="nav-group-toggle" aria-expanded="{{ 'true' if stats_section else 'false' }}" aria-controls="nav-data-sub" aria-label="{{ '收起' if stats_section else '展开' }}数据菜单">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+      </span>
+      <ul class="nav-sub" id="nav-data-sub" aria-label="数据分类"{% if not stats_section %} hidden{% endif %}>
+        {% for key, sublabel, href in (
+          ('personal', '个人统计', url_for('stats')),
+          ('team', '组队统计', url_for('stats', view='team')),
+          ('all', '全体玩家', url_for('stats', view='all')),
+          ('seasons', '历史赛季', url_for('seasons.page')),
+        ) %}
+        <li><a href="{{ href }}" data-nav-sub="{{ key }}" class="{{ 'active' if stats_section == key }}"{{ (' aria-current="page"'|safe) if stats_section == key }}>
+          {%- if stats_section == key %}<span class="nav-pill"></span>{% endif -%}
+          {{ sublabel }}
+        </a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
     <a href="{{ url_for(endpoint) }}" class="{{ 'active' if here }}{{ ' nav-end' if endpoint == 'feedback.page' }}" data-tip="{{ label }}{{ '（测试）' if testing }}"{{ (' aria-current="page"' if exact else ' aria-current="true"' if here else '')|safe }}>
       {%- if here %}<span class="nav-pill{{ ' slide' if switch.shift }}" data-shift="{{ switch.shift }}"></span>{% endif -%}
       <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ nav_icons[endpoint]|safe }}</svg>
       <span class="nav-label">{{ label }}</span>
       {% if testing %}<span class="nav-tag">测试</span>{% endif %}
     </a>
+    {% endif %}
     {% endfor %}
     </div>
     {% endfor %}
@@ -217,7 +263,7 @@
     (function () {
       var main = document.querySelector(".nav-main");
       if (!main) return;
-      var cur = main.querySelector("a.active");
+      var cur = main.querySelector(".nav-sub:not([hidden]) a.active") || main.querySelector(".nav-group-link[aria-current='true']") || main.querySelector("a.active");
       if (cur && main.scrollHeight > main.clientHeight) {
         var top = cur.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
         var pad = 28;  // 和 .nav-main 的 scroll-padding 一样：别停在渐隐里
@@ -233,11 +279,23 @@
       window.addEventListener("resize", edges);
       edges();
     })();
+    // 数据菜单：点箭头展开 / 收起；当前页所在分类由服务端渲染的 current 类和二级入口 active 标出。
+    (function () {
+      var group = document.querySelector('[data-nav-group="stats"]');
+      if (!group) return;
+      var btn = group.querySelector(".nav-group-toggle"), sub = group.querySelector(".nav-sub");
+      btn.addEventListener("click", function () {
+        var open = sub.hidden;
+        sub.hidden = !open;
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        btn.setAttribute("aria-label", (open ? "收起" : "展开") + "数据菜单");
+      });
+    })();
     // 选中那一项的底色从上一页的那一项滑过来：量出两项在屏幕上隔多远（"反馈""设置"和上面几项隔着一段空白，上面几项还可能滚过，不能按格数算）
     (function () {
       var pill = document.querySelector(".nav-pill.slide");
       if (!pill) return;
-      var items = Array.prototype.slice.call(document.querySelectorAll(".nav a"));
+      var items = Array.prototype.slice.call(document.querySelectorAll(".nav-main > a, .nav-main > .nav-group > .nav-group-row > a, .nav-fixed > a"));
       var here = pill.parentNode, from = items[items.indexOf(here) + Number(pill.dataset.shift)];
       if (from) pill.style.setProperty("--from", (from.getBoundingClientRect().top - here.getBoundingClientRect().top) + "px");
       else pill.classList.remove("slide");

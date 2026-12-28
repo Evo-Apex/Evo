@@ -268,6 +268,33 @@ def same_name_season_stats_checks(folder):
     return out
 
 
+def teammate_merges_merge_checks(folder):
+    """云备份合并同步合入 teammate_merges 人工决定，冲突配对保留本机决定。"""
+    out = {}
+    main_db = folder / "merges_main.db"
+    src_db = folder / "merges_src.db"
+
+    with closing(storage.connect(main_db)) as conn:
+        storage.save_teammate_merge_decisions(conn, ["111111111"], ["222222222"], False)
+
+    with closing(storage.connect(src_db)) as conn:
+        storage.save_teammate_merge_decisions(conn, ["111111111"], ["222222222"], True)
+        storage.save_teammate_merge_decisions(conn, ["333333333"], ["444444444"], True)
+        storage.save_teammate_merge_decisions(conn, ["555555555"], ["666666666"], False)
+
+    _trace_merge(main_db, src_db, mapping={})
+    with closing(storage.connect(main_db)) as conn:
+        decisions = storage.teammate_merge_decisions(conn)
+    out["云备份合并同步带回队友 ID 决定且保留本机冲突配对"] = (
+        decisions == {
+            ("111111111", "222222222"): False,
+            ("333333333", "444444444"): True,
+            ("555555555", "666666666"): False,
+        }
+    )
+    return out
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="evo-merge-test-") as tmp:
         folder = Path(tmp)
@@ -276,6 +303,7 @@ def main():
             **legacy_schema_compat_checks(folder),
             **skip_existing_and_orphan_child_checks(folder),
             **same_name_season_stats_checks(folder),
+            **teammate_merges_merge_checks(folder),
         }
     print("云备份合并（子表批量预读、列元数据缓存、Counter 赛季去重与数据等价契约）")
     return report(checks)

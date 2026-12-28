@@ -1303,17 +1303,18 @@ def own_legend_checks():
         watcher.dead_at = None
         watcher.update(None, frame_b, t0 + timedelta(seconds=7))
         switch_instant = watcher.saw_game
-        # 显式传 own_legend=None 复用采集结果不重复查 HUD 省略则自行识别
-        with mock.patch.object(real_hud, "own_legend", wraps=real_hud.own_legend) as spy_own:
-            watcher.update(None, frame_a, t0 + timedelta(seconds=8), own_legend=None)
+        # (None, False) 代表同帧已查，省略才自行识别
+        with mock.patch.object(real_hud, "player_view", wraps=real_hud.player_view) as spy_own, \
+                mock.patch.object(real_hud, "spectating", wraps=real_hud.spectating) as spy_spec:
+            watcher.update(None, frame_a, t0 + timedelta(seconds=8), player_view=(None, False))
             dedup_calls = spy_own.call_count
             watcher.update(None, frame_a, t0 + timedelta(seconds=9))
             direct_calls = spy_own.call_count
     conn.close()
     out[f"锁传奇后全量 min_margin 防假复活且局内换传奇即时生效（{ambiguous_state}, switch={switch_instant}）"] = (
         blended_gray is not None and locked_ok and ambiguous_state == (True, False) and switch_instant)
-    out[f"同帧 own_legend=None 不重复查 HUD 省略时照常自查（calls={(dedup_calls, direct_calls)}）"] = (
-        (dedup_calls, direct_calls) == (0, 1))
+    out[f"同帧没认出头像不重复查 HUD 和观战，省略时各查一次（calls={(dedup_calls, direct_calls)}）"] = (
+        (dedup_calls, direct_calls, spy_spec.call_count) == (0, 1, 1))
     return out
 
 

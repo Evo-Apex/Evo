@@ -5,31 +5,33 @@
 {% from "_curves.html" import curve_card %}
 {% from "_range.html" import range_seg, range_empty_text with context %}
 {% from "_stats_banner.html" import review_banner %}
+{% from "_stats_combat.html" import combat_card, combat_script with context %}
 {% from "_stats_weapons.html" import weapons_card, weapons_table with context %}
-{% from "_stats_mates.html" import mates_card, mates_table with context %}
-{% from "_stats_legends.html" import legends_card, legends_table with context %}
+{% from "_stats_mates.html" import mates_card, mates_table, mate_merge_dialog with context %}
+{% from "_stats_legends.html" import legends_table with context %}
 {% from "_stats_combos.html" import combos_card, combos_table with context %}
+{% from "_stats_insights.html" import records_card, time_card with context %}
+{% from "_stats_mate_picks.html" import mate_picks_card %}
 {% block title %}数据 · Evo{% endblock %}
 
-{# 数据页"我的"：两列卡片（2026-10-28 用户决定），每张先列 peek 行、只放最要紧的几列；点卡片打开完整的表格
-   （part = weapons / mates / legends / combos，还是这个模板，左上角"← 数据"回来）。范围跟着带过去
-   2026-12-06 拆成小片段：这个文件只留页面的骨架（范围、模式、六维图、四张卡片的顺序和标题），
-   每张卡片的卡片和完整表格在 _stats_weapons / _stats_mates / _stats_legends / _stats_combos.html，
-   卡片和表格共用的标题行在 _stats_card.html，表格里重复的小格在 _stats_cells.html，顶部提醒条在 _stats_banner.html #}
+{# 数据页的「个人统计」「组队统计」入口在左侧「数据」下面，不在页面上方重复摆标签。
+   个人统计按固定顺序：总览 → 六维图 → 地图统计 → 传奇统计 → 最常用武器 → 个人纪录 → 其他统计数据（时段表现）；
+   组队统计按固定顺序：队友摘要 → 常一起玩的队友 → 传奇组合，三张整宽卡片。
+   每张卡片点开完整的表格（part = weapons / mates / legends / combos），返回对应入口并保留范围、模式。 #}
 {% set range_arg = none if range_key == default_range else range_key %}
 
 {% block content %}
 
 {{ review_banner(review_count) }}
 
+{% if part or not total %}
 <div class="stats-top">
   {% if part %}
-  {{ back_link(url_for('stats', range=range_arg), '数据') }}
-  {% else %}
-  {% with everyone=False %}{% include "_stats_tabs.html" %}{% endwith %}
+  {{ back_link(url_for('stats', view=view_arg, range=range_arg, mode=mode_arg), '组队统计' if team_view else '个人统计') }}
   {% endif %}
-  {{ page_refresh('刷新我的数据') }}
+  {% if not total %}{{ page_refresh('刷新我的数据') }}{% endif %}
 </div>
+{% endif %}
 
 {% if not total %}
 <div class="card empty-card">
@@ -40,61 +42,62 @@
 <div class="filters">
   <div class="filter">
     <span class="label">统计范围</span>
-    {{ range_seg('stats', part=part) }}
+    {{ range_seg('stats', part=part, view=view_arg, mode=mode_arg) }}
   </div>
   <div class="filter">
     <span class="label">模式</span>
     <div class="seg" role="group" aria-label="模式">
-      <a href="{{ url_for('stats', part=part, range=range_arg) }}" class="{{ 'on' if not mode_key }}">全部</a>
+      {% if team_view %}
+      <a href="{{ url_for('stats', part=part, view=view_arg, range=range_arg) }}" class="{{ 'on' if not mode_key }}"{% if not mode_key %} aria-current="true"{% endif %}>全部</a>
+      {% endif %}
       {% for key, name in modes.items() %}
-      <a href="{{ url_for('stats', part=part, range=range_arg, mode=key) }}" class="{{ 'on' if mode_key == key }}"{% if mode_titles[key] %} title="{{ mode_titles[key] }}"{% endif %}>{{ name }}</a>
+      {% set link_mode = key if team_view else (none if key == 'ranked' else key) %}
+      <a href="{{ url_for('stats', part=part, view=view_arg, range=range_arg, mode=link_mode) }}" class="{{ 'on' if mode_key == key }}"{% if mode_key == key %} aria-current="true"{% endif %}{% if mode_titles[key] %} title="{{ mode_titles[key] }}"{% endif %}>{{ name }}</a>
       {% endfor %}
     </div>
   </div>
+  {{ page_refresh('刷新我的数据') }}
 </div>
 
 {% if not in_range_count %}
 {# 这个范围里还没有对局（新赛季刚开始）：不摆一排空卡片，只说清楚 #}
-<div class="card empty-card range-empty">{{ range_empty_text('stats', part=part) }}</div>
+<div class="card empty-card range-empty">{{ range_empty_text('stats', part=part, view=view_arg, mode=mode_arg) }}</div>
+{% elif not part and team_view %}
+{{ mate_picks_card(mate_picks, range_label) }}
+{# 第二张整宽卡片：常一起玩的队友（默认 4 人；完整列直接展示，右下角「查看更多」进全部好友页） #}
+{{ mates_card(mates, 4, min_mate_games, min_curve_games, range_label, range_arg, mode_arg) }}
+{# 第三张整宽卡片：传奇组合（只放三个头像，名字在悬停和读屏里） #}
+{{ combos_card(combos, peek, combo_all, min_combo_games, range_label, range_arg, mode_arg) }}
+{% if mate_merges %}{{ mate_merge_dialog(mate_merges) }}{% endif %}
 {% elif not part %}
-{% if kd %}{% include "_stats_kd.html" %}{% endif %}
-{# 六维图（大图：图 + 旁边的数字表），在卡片上面占满一行；只算排位，选了匹配、外卡、其他时没有（radar 是 None） #}
-{% if radar %}{{ radar_card(radar, 'big', ranges[range_key]) }}{% endif %}
+{{ combat_card(combat, calendar, range_label) }}
+{% if radar %}{{ radar_card(radar, 'big', range_label) }}{% endif %}
 {% if show_maps %}{% include "_stats_maps.html" %}{% endif %}
-
-<div class="stats-grid">
-
-{# 最常用武器：只列占比（横条和拿得最久的那把比）；时间、局数在完整的表格里 #}
-{{ weapons_card(weapons, peek, ranges[range_key], range_arg) }}
-
-{# 常一起玩的队友：一起打几局、场均名次（自己的）、RP 走势（小曲线 + 累计）；"所有对局"参照缩成表下一行 #}
-{{ mates_card(mates, peek, everyone, min_mate_games, min_curve_games, ranges[range_key], range_arg) }}
-
-{# 传奇表现：局数、名次分布、场均名次 #}
-{{ legends_card(legends, peek, buckets, ranges[range_key], range_arg) }}
-
-{# 传奇组合：只放三个头像（名字在悬停和读屏里）、局数、场均名次 #}
-{{ combos_card(combos, peek, combo_all, min_combo_games, ranges[range_key], range_arg) }}
-
-</div>
+{{ legends_table(legends, range_label) }}
+{{ weapons_card(weapons, peek, range_label, range_arg, mode_arg) }}
+{{ records_card(records, range_label) }}
+<h2 class="stats-section-title">其他统计数据</h2>
+{{ time_card(time_rows, range_label) }}
 {{ radar_script() }}
+{{ combat_script() }}
 
 {% elif part == 'weapons' %}
 {# 最常用武器：每把武器拿在手上多久（只算每局第一次拿到武器 1 分钟以后的；页面上不写这条规则，用户决定）。
-   横条长短和拿得最久的那把比 #}
-{{ weapons_table(weapons, weapon_all, ranges[range_key]) }}
+   横条长短和拿得最久的那把比；拾取次数和拿在手上的时间用同一套门槛 #}
+{{ weapons_table(weapons, weapon_all, range_label) }}
 
 {% elif part == 'mates' %}
-{# 上面是和队友一起的 RP 走势（大图）；每张表第一行是"所有对局"（参照）：和某个队友、某个传奇的数字对着看，才知道是好是坏 #}
-{% if mates %}{{ curve_card(curves, ranges[range_key], min_curve_games) }}{% endif %}
-{{ mates_table(mates, everyone, min_mate_games, min_curve_games, curves, ranges[range_key]) }}
+{# 查看更多进入的全部好友页：RP 走势大图 + 全部队友统计（不再重复队友摘要卡片） #}
+{% if mates %}{{ curve_card(curves, range_label, min_curve_games) }}{% endif %}
+{{ mates_table(mates, min_mate_games, min_curve_games, curves, range_label) }}
+{% if mate_merges %}{{ mate_merge_dialog(mate_merges) }}{% endif %}
 
 {% elif part == 'legends' %}
-{{ legends_table(legends, everyone, buckets, no_legend, ranges[range_key]) }}
+{{ legends_table(legends, range_label) }}
 
 {% elif part == 'combos' %}
 {# 传奇组合：全队用的传奇（不管谁用的哪个），只算全队传奇都认出的局 #}
-{{ combos_table(combos, combo_all, min_combo_games, ranges[range_key]) }}
+{{ combos_table(combos, combo_all, min_combo_games, range_label) }}
 {% endif %}
 
 {% endif %}

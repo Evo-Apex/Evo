@@ -3,8 +3,7 @@
    表格比战绩页的松一些；第一行"所有对局"是参照，字色淡一级 */
 .stats-card { padding: 24px; }
 table.stats-table { width: 100%; border-collapse: collapse; }
-.mates-table { min-width: 560px; }
-.mates-table thead th + th { width: 130px; }  /* 只有 5 列：数字列定宽靠在一起，名字那列占剩下的 */
+.mates-table, .mates-card-table { min-width: 0; }
 .combos-table { min-width: 560px; }
 .combos-table thead th + th { width: 130px; }
 .combo { display: inline-flex; flex-wrap: wrap; gap: 4px 18px; }  /* 一个组合的三个传奇排成一行，窄了就换行 */
@@ -15,19 +14,23 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .share .bar { flex: 1; min-width: 100px; }
 .share .num { flex: none; min-width: 36px; text-align: right; }
 .share-fill { height: 100%; border-radius: 999px; background: var(--accent); }
-.legends-table { min-width: 860px; }
+.legend-data-table { min-width: 0; }
 .stats-table th, .stats-table td { padding: 11px 12px; text-align: left; white-space: nowrap; }
+.stats-table .pair-sep { color: var(--muted); font-weight: 400; }
+.stats-table .pair-val { font-variant-numeric: tabular-nums; }
+.stats-table .pair-val.pair-best { color: var(--good); font-weight: 600; }
 .stats-table th:first-child, .stats-table td:first-child { padding-left: 0; }
 .stats-table th:last-child, .stats-table td:last-child { padding-right: 0; }
 .stats-table thead th { padding-top: 0; font-weight: 500; font-size: 12px; color: var(--muted); }
 .stats-table tbody tr { border-top: 1px solid var(--row-border); }
+.stats-table.mates-card-table tbody tr, .stats-table.mates-table tbody tr { border-top: 0; }
 .stats-table tbody th { font-weight: 500; }
 .stats-table .right { text-align: right; }
 .maps-table tbody tr { cursor: pointer; }
 .maps-table tbody tr:is(:hover, :focus-within) { background: var(--nav-on-bg); }
-/* 这张表上下、左右都居中（用户 2026-12-15 定的），别的表照旧文字靠左、数字靠右 */
-.stats-table.maps-table :is(th, td) { vertical-align: middle; text-align: center; }
-.stats-table.maps-table :is(th, td):first-child { padding-left: 12px; }
+/* 地图和传奇两张数据表上下、左右都居中（用户 2026-12-15 定的），别的表照旧文字靠左、数字靠右 */
+.stats-table.maps-table :is(th, td), .stats-table.legend-data-table :is(th, td) { vertical-align: middle; text-align: center; }
+.stats-table.maps-table :is(th, td):first-child, .stats-table.legend-data-table :is(th, td):first-child { padding-left: 12px; }
 /* 整行都能点：和卡片右下角的「查看全部 →」一样用箭头表示，地图名不做成蓝色链接。右边留 4 像素给箭头移动，不然会冒出横向滚动条 */
 .maps-table td.map-go { width: 14px; padding-right: 4px; padding-left: 16px; color: var(--muted); }
 .maps-table .map-go .peek-arrow { display: block; }
@@ -40,19 +43,19 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .stats-sub.indent { margin-left: 24px; }  /* 和传奇名字对齐：图标 18 + 间距 6 */
 .stats-rate { display: inline-block; min-width: 40px; margin-left: 8px; color: var(--muted); font-weight: 500; }
-.stats-table .dist-col { width: 30%; min-width: 140px; }
-.stats-table .dist-col .bar { min-width: 140px; }
 .stats-note { margin: 16px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .stats-empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--dashed); border-radius: 6px; }
 .legend-key .label { font-size: 12px; }
 
-/* 数据页最上面："我的 / 全体玩家"切换；看全体玩家时右边是人数、更新时间和刷新按钮 */
+/* 数据页顶栏：返回链接、全体玩家人数和更新时间；刷新按钮和筛选栏同一行（靠右）。分类入口在左侧「数据」下面 */
 .stats-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
-.stats-tabs a { padding: 9px 22px; font-weight: 500; }
-.everyone-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; color: var(--muted); font-size: 12px; }
+.stats-top > .refresh-btn { margin-left: auto; }
+.filters > .refresh-btn, .filters-refresh { margin-left: auto; }
+.filters-refresh { display: flex; align-items: center; gap: 10px; }
+.filters-refresh .refresh-btn { margin-left: 0; }
+.everyone-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; margin-left: auto; color: var(--muted); font-size: 12px; }
 .everyone-meta .num { color: var(--text); font-weight: 500; }
-.everyone-status:empty { display: none; }
-.stats-tabs a:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }  /* 刷新按钮的样式在 style_base.css 的 .refresh-btn */
+.everyone-status:empty { display: none; }  /* 刷新按钮的样式在 style_base.css 的 .refresh-btn */
 
 /* 全体玩家的表格：选用率是一条横条（最多的那个占满）；最后一列"你"和全体比，好的绿色、差的红色（旁边有箭头，不只靠颜色） */
 .everyone-table { min-width: 940px; }
@@ -82,8 +85,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .peek-card:has(.peek-more:focus-visible) { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .peek-more:focus-visible { outline: none; }  /* 焦点框画在整张卡片上 */
 .peek-table .share-col { width: 62%; }
-.peek-table .dist-col { width: 42%; min-width: 96px; }
-.peek-table .dist-col .bar { min-width: 96px; }
 .peek-table .pick-col { width: 40%; min-width: 120px; }
 .peek-table .pick-bar { min-width: 48px; }
 .peek-table .stats-name { max-width: 180px; }
@@ -121,7 +122,6 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .podium-rest .rest-rank { width: 28px; padding-right: 0; color: var(--muted); font-size: 15px; font-weight: 700; }
 .combo-icons { display: inline-flex; align-items: center; gap: 10px; vertical-align: middle; }
 .combo-name { font-size: 12px; font-weight: 400; }
-.peek-ref { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 .legend-key.peek-key { margin-top: 12px; padding-top: 12px; }
 .peek-foot { margin-top: auto; padding-top: 14px; display: flex; justify-content: flex-end; }
 .peek-more { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; color: var(--muted); transition: color 0.15s; }
@@ -129,7 +129,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .peek-card:hover .peek-more { color: var(--text); }
 .peek-card:hover .peek-arrow { transform: translateX(2px); }
 .stats-grid .beat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }  /* 你在 Evo 玩家中：卡片里四格排成 2×2 */
-/* 完整表格页左上角"← 数据"（Evo 窗口没有浏览器的后退按钮） */
+/* 完整表格页左上角"← 个人统计 / ← 组队统计"（Evo 窗口没有浏览器的后退按钮） */
 .back-link { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 6px 14px 6px 10px; border-radius: 4px;
   color: var(--muted); font-weight: 500; transition: color 0.15s, background-color 0.15s; }
 .back-link:hover { color: var(--text); background: var(--nav-on-bg); }
@@ -182,20 +182,60 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .locked-panel .btn-primary:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
 .locked-foot { margin: 0; color: var(--muted); font-size: 12px; }
 
-/* ---------- 排位 / 匹配分开看：KD、场均伤害、伤害曲线、KD 曲线（2026-12-07 需求 2） ---------- */
-.stats-kd { margin-bottom: 16px; }
-.stats-kd-row { display: grid; grid-template-columns: repeat(var(--kd-cols, 2), minmax(0, 1fr)); gap: 16px; }
-/* 窄了就逐步折行（和别的卡片一致：按内容区宽度算，不按窗口） */
-@container page (max-width: 1020px) { .stats-kd-row.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container page (max-width: 820px) { .stats-kd-row, .stats-kd-row.cols-3 { grid-template-columns: 1fr; } }
-.stats-kd-col { min-width: 0; }
-.stats-kd-mode { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
-.stats-kd-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.stats-kd .stat-card { padding: 10px 12px; border-radius: 8px; background: var(--card-2, rgba(127,127,127,.08)); }
-.stats-kd .stat-label { color: var(--muted); font-size: 12px; }
-.stats-kd .stat-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums;
-  white-space: nowrap; }
-.stats-kd .stat-sub { margin-top: 2px; color: var(--muted); font-size: 11px; }
+/* ---------- 个人统计：总览、图表和统计区标题 ---------- */
+.stats-section-title { margin: 4px 0 -4px; font-size: 20px; font-weight: 600; line-height: 1.35; }
+.combat-stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.combat-card .stat-card { min-width: 0; padding: 12px 16px; border: 1px solid var(--row-border); border-radius: 8px; background: var(--inset); }
+.combat-card .stat-label { color: var(--muted); font-size: 12px; }
+.combat-card .stat-value { margin-top: 4px; font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.combat-chart-grid { display: flex; flex-direction: column; gap: 18px; margin-top: 20px; }
+.combat-chart { --combat-line: var(--p3-bg); }
+.combat-card .combat-chart { margin-top: 0; }
+.combat-series-0 { --combat-line: var(--series-0); }
+.combat-series-1 { --combat-line: var(--series-1); }
+.combat-series-2 { --combat-line: var(--series-2); }
+.combat-card .combat-chart .chart-line { stroke: var(--combat-line); }
+.combat-card .combat-chart .chart-area { fill: color-mix(in srgb, var(--combat-line) 24%, transparent); }
+.combat-card .combat-chart .chart-box { margin-left: 48px; margin-top: 4px; }
+.combat-card .combat-chart .chart-box:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 4px; border-radius: 2px; }
+.combat-card .combat-chart .chart-box svg { width: 100%; }
+.combat-card .combat-chart .chart-tick { right: calc(100% + 10px); width: auto; padding-left: 0; text-align: right; white-space: nowrap; }
+.combat-card .combat-chart .chart-axis { margin: 6px 0 0 48px; }
+.combat-card .combat-chart .chart-grid-line { stroke: var(--dashed); stroke-width: 1; stroke-dasharray: 4 4; stroke-opacity: 0.55; vector-effect: non-scaling-stroke; }
+.combat-card .combat-chart .combat-dots { position: absolute; inset: 0; pointer-events: none; }
+.combat-card .combat-chart .combat-dot { position: absolute; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%;
+  background: var(--combat-line); box-shadow: 0 0 0 1.5px var(--card); transition: transform 0.12s ease; }
+.combat-card .combat-chart .combat-dot.is-active { transform: scale(1.7); z-index: 2; }
+/* 游玩局数日历热力图：固定一年（53 周、行按 Sun–Sat 排，左侧只标 Mon / Wed / Fri），筛选外 = 淡底 + 单条淡斜线，0 局 = 空，深色 = 局数多 */
+.play-calendar { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--row-border); }
+.cal-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; margin-bottom: 10px; }
+.cal-head .chart-title { margin: 0; }
+.cal-span { margin-left: 6px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cal-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: 11px; }
+.cal-key { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.cal-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.cal-cell.is-out {
+  background:
+    linear-gradient(-45deg, transparent 46%, color-mix(in srgb, var(--muted) 30%, transparent) 46% 54%, transparent 54%),
+    color-mix(in srgb, var(--muted) 8%, var(--card));
+}
+.cal-cell.is-empty { background: var(--inset); box-shadow: inset 0 0 0 1px var(--row-border); }
+.cal-swatch.lv1, .cal-cell.lv1 { background: color-mix(in srgb, var(--p3-bg) 24%, var(--card)); }
+.cal-swatch.lv2, .cal-cell.lv2 { background: color-mix(in srgb, var(--p3-bg) 46%, var(--card)); }
+.cal-swatch.lv3, .cal-cell.lv3 { background: color-mix(in srgb, var(--p3-bg) 70%, var(--card)); }
+.cal-swatch.lv4, .cal-cell.lv4 { background: var(--p3-bg); }
+.cal-scroll { overflow-x: auto; padding-bottom: 2px; }
+.cal { --cal-day-col: 26px; --cal-gap: 2px; --cal-week-gap: 2px; min-width: 0; padding-right: 8px; }
+.cal-months { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); column-gap: var(--cal-week-gap);
+  margin-left: calc(var(--cal-day-col) + 6px); height: 14px; font-size: 10px; color: var(--muted); }
+.cal-months span { white-space: nowrap; overflow: visible; transform: translateX(-1px); }
+.cal-body { display: grid; grid-template-columns: var(--cal-day-col) minmax(0, 1fr); column-gap: 6px; align-items: stretch; }
+.cal-weekdays { display: grid; grid-template-rows: repeat(7, 1fr); row-gap: var(--cal-gap); align-items: center;
+  color: var(--muted); font-size: 10px; text-align: right; white-space: nowrap; }
+.cal-weeks { display: grid; grid-template-columns: repeat(var(--weeks), minmax(0, 1fr)); grid-template-rows: repeat(7, auto);
+  grid-auto-flow: column; gap: var(--cal-gap) var(--cal-week-gap); }
+.cal-cell { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--inset); }
+.cal-cell.is-void { background: transparent; }
 .stats-kd-chart { margin-top: 14px; }
 .stats-kd-chart + .stats-kd-chart { margin-top: 20px; }
 .stats-kd-chart svg + .chart-tick { pointer-events: none; }
@@ -207,8 +247,141 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .stats-kd-chart .chart-line { fill: none; stroke: var(--p3-bg, #4a9eff); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .stats-kd-chart .chart-tick { position: absolute; right: 0; width: 40px; text-align: right; transform: translateY(-50%); color: var(--muted);
   font-size: 11px; font-variant-numeric: tabular-nums; padding-left: 2px; pointer-events: none; }
-.stats-kd-chart .chart-end { position: absolute; right: 41px; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--p3-bg, #4a9eff); transform: translateY(-50%); }
 .stats-kd-chart .chart-empty { color: var(--muted); font-size: 12px; padding: 24px 0; text-align: center; }
-.stats-kd .card-note { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.record-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.record-item { min-width: 0; padding: 12px 14px; border: 1px solid var(--row-border); border-radius: 8px; background: var(--inset); }
+.record-item dt { color: var(--muted); font-size: 12px; }
+.record-item dd { min-width: 0; margin: 4px 0 0; }
+.record-value { display: block; font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.record-item .stats-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mate-pick-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.mate-pick { min-width: 0; padding: 13px 14px; border: 1px solid var(--row-border); border-radius: 8px; background: var(--inset); }
+.mate-pick .stat-label { color: var(--muted); font-size: 12px; }
+.mate-pick .stat-value { margin-top: 5px; font-size: 16px; font-weight: 600; }
+.mate-pick .stats-name { display: block; max-width: 100%; }
+.mate-pick .stat-sub { margin-top: 5px; line-height: 1.5; }
 
+@container page (max-width: 900px) {
+  .combat-stat-grid, .mate-pick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container page (max-width: 820px) {
+  .record-grid, .mate-pick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container page (max-width: 720px) {
+  /* 窄窗口下地图、传奇、队友表收紧列距、允许表头换成两行，让多列在内容区约 650 时也能完整看见 */
+  .stats-table.maps-table, .stats-table.legend-data-table, .stats-table.mates-table, .stats-table.mates-card-table { min-width: 0; font-size: 12px; }
+  .stats-table.maps-table :is(th, td), .stats-table.legend-data-table :is(th, td),
+  .stats-table.mates-table :is(th, td), .stats-table.mates-card-table :is(th, td) { padding: 8px 6px; }
+  .stats-table.mates-table :is(th, td), .stats-table.mates-card-table :is(th, td) { padding: 8px 2px; }
+  .stats-table.maps-table thead th, .stats-table.legend-data-table thead th { white-space: normal; line-height: 1.35; vertical-align: bottom; }
+  .stats-table.maps-table :is(th, td):first-child, .stats-table.legend-data-table :is(th, td):first-child,
+  .stats-table.mates-table :is(th, td):first-child, .stats-table.mates-card-table :is(th, td):first-child { padding-left: 6px; }
+  .stats-table.mates-table :is(th, td):first-child, .stats-table.mates-card-table :is(th, td):first-child { padding-left: 4px; }
+  .stats-table.maps-table :is(th, td):last-child, .stats-table.legend-data-table :is(th, td):last-child,
+  .stats-table.mates-table :is(th, td):last-child, .stats-table.mates-card-table :is(th, td):last-child { padding-right: 0; }
+  .stats-table.mates-table thead th, .stats-table.mates-card-table thead th { font-size: 11px; }
+  .stats-table.mates-table .stats-sub { font-size: 10.5px; }
+}
+@container page (max-width: 600px) {
+  .stats-card { padding: 16px; }
+  .stats-table.maps-table :is(th, td), .stats-table.legend-data-table :is(th, td),
+  .stats-table.mates-table :is(th, td), .stats-table.mates-card-table :is(th, td) { padding: 6px 4px; }
+  .stats-table.maps-table :is(th, td):first-child, .stats-table.legend-data-table :is(th, td):first-child,
+  .stats-table.mates-table :is(th, td):first-child, .stats-table.mates-card-table :is(th, td):first-child { padding-left: 4px; }
+  .stats-table.mates-table :is(th, td), .stats-table.mates-card-table :is(th, td) { padding-left: 2px; padding-right: 2px; }
+  /* 日历按内容区缩放，不再强制 620 像素横向滚动；格子缩小后把间距一起收掉 */
+  .cal { --cal-day-col: 24px; --cal-gap: 1px; --cal-week-gap: 1px; padding-right: 0; }
+  .cal-weekdays, .cal-months { font-size: 9px; }
+}
+@container page (max-width: 560px) {
+  .combat-stat-grid, .record-grid, .mate-pick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container page (max-width: 360px) {
+  .stats-card .stats-table :is(th, td) { padding-left: 4px; padding-right: 4px; }
+  .peek-table .share { gap: 8px; }
+  .peek-table .share .bar { min-width: 48px; }
+  .stats-table.maps-table .map-go { display: none; }
+}
+@container page (max-width: 300px) {
+  .combat-stat-grid, .record-grid, .mate-pick-grid { grid-template-columns: 1fr; }
+}
+
+/* ---------- 数据页曲线补充：每局击倒伤害、24 小时时段图 ---------- */
+.chart-dots { position: absolute; inset: 0 44px 0 0; pointer-events: none; }
+.chart-dot { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
+  background: var(--p3-bg, #4a9eff); box-shadow: 0 0 0 2px var(--card); }
+.time-radio { position: absolute; width: 1px; height: 1px; margin: -1px; opacity: 0; pointer-events: none; }
+.time-card-head { align-items: center; }
+.time-card-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.time-metric-tabs { flex: none; }
+.time-metric-tabs label { padding: 8px 14px; cursor: pointer; color: var(--muted); user-select: none; }
+.time-metric-tabs label + label { border-left: 1px solid var(--border); }
+#time-metric-kd:checked ~ .time-card-head label[for="time-metric-kd"],
+#time-metric-damage:checked ~ .time-card-head label[for="time-metric-damage"],
+#time-metric-games:checked ~ .time-card-head label[for="time-metric-games"],
+#time-metric-rp:checked ~ .time-card-head label[for="time-metric-rp"] {
+  background: var(--nav-on-bg); color: var(--nav-on-text);
+}
+#time-metric-kd:focus-visible ~ .time-card-head label[for="time-metric-kd"],
+#time-metric-damage:focus-visible ~ .time-card-head label[for="time-metric-damage"],
+#time-metric-games:focus-visible ~ .time-card-head label[for="time-metric-games"],
+#time-metric-rp:focus-visible ~ .time-card-head label[for="time-metric-rp"] {
+  outline: 2px solid var(--p3-bg); outline-offset: 2px;
+}
+.time-panel { display: none; }
+#time-metric-kd:checked ~ .time-panels .time-panel[data-time-metric="kd"],
+#time-metric-damage:checked ~ .time-panels .time-panel[data-time-metric="damage"],
+#time-metric-games:checked ~ .time-panels .time-panel[data-time-metric="games"],
+#time-metric-rp:checked ~ .time-panels .time-panel[data-time-metric="rp"] { display: block; }
+.time-chart .chart-box { height: 170px; }
+.time-grid-line { stroke: var(--row-border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart-bar { fill: var(--p3-bg, #4a9eff); opacity: 0.78; }
+.chart-bar:hover, .combat-card .combat-chart .chart-bar.is-active { opacity: 1; }
+.hour-axis { position: relative; height: 18px; margin: 2px 44px 0 0; color: var(--muted); font-size: 11px; }
+.hour-axis span { position: absolute; top: 0; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.hour-axis span:first-child { transform: none; }
+.hour-axis span:last-child { transform: translateX(-100%); }
+.chart-axis { position: relative; height: 18px; margin: 2px 44px 0 0; color: var(--muted); font-size: 11px; }
+.chart-axis span { position: absolute; top: 0; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.chart-tip { position: absolute; top: 6px; z-index: 3; min-width: 136px; padding: 8px 10px; transform: translateX(12px); pointer-events: none;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); font-size: 12px; }
+.chart-tip.flip { transform: translateX(calc(-100% - 12px)); }
+[data-theme="light"] .chart-tip { box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); }
+.chart-tip-head { margin-bottom: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.chart-tip-row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.chart-tip-row i { flex: none; width: 14px; border-top: 2px solid var(--combat-line, var(--p3-bg)); }
+.chart-tip-name { color: var(--muted); }
+.chart-tip-value { margin-left: auto; color: var(--text); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@container page (max-width: 560px) {
+  .time-card-head { align-items: flex-start; }
+  .time-metric-tabs label { padding: 8px 10px; }
+}
+
+/* 队友表：标题和数值统一对齐（只有队友名列左对齐），所有标题固定单行 */
+.stats-table.mates-table thead th, .stats-table.mates-card-table thead th { white-space: nowrap; }
+.stats-table.mates-table thead th, .stats-table.mates-card-table thead th,
+.stats-table.mates-table tbody td, .stats-table.mates-card-table tbody td { text-align: right; }
+.stats-table.mates-table thead th:first-child, .stats-table.mates-card-table thead th:first-child,
+.stats-table.mates-table tbody th, .stats-table.mates-card-table tbody th { text-align: left; }
+
+/* 队友 ID 合并确认：同名但 ID 不同的行只留一个小问号，点开再看两边的 ID、局数和场均伤害 */
+.mate-merge-q { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  margin-left: 5px; padding: 0; border: 1px solid var(--warn-border); border-radius: 50%;
+  background: var(--warn-bg); color: var(--warn-text); font: 700 12px/1 "Chakra Petch", sans-serif;
+  vertical-align: 1px; cursor: pointer; }
+.mate-merge-q:hover { background: var(--warn-pill-bg); }
+.mate-merge-q:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.mate-merge-dialog { width: min(640px, calc(100vw - 32px)); }
+.mate-merge-list { display: flex; flex-direction: column; gap: 10px; max-height: min(52vh, 420px); overflow: auto; padding-right: 4px; }
+.mate-merge-item { padding: 12px 14px; border: 1px solid var(--row-border); border-radius: 8px; background: var(--inset); }
+.mate-merge-item[hidden] { display: none; }
+.mate-merge-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; }
+.mate-merge-person { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.mate-merge-id { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.mate-merge-meta { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.mate-merge-vs { color: var(--muted); font-size: 12px; }
+.mate-merge-dialog .mate-merge-actions { display: flex; flex-direction: row; justify-content: flex-end; align-items: center; gap: 8px; margin: 12px 0 0; padding: 0; }
+@container page (max-width: 520px) {
+  .mate-merge-pair { grid-template-columns: 1fr; }
+  .mate-merge-vs { display: none; }
+}

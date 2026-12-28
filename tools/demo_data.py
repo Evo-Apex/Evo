@@ -1,16 +1,18 @@
 """生成伪数据，用来演示面板。写到 data/demo.db，不碰正式数据库 data/evo.db。
 
 数字是随机生成的，但尽量像真的：伤害和击杀相关、名次越好生存时间越长、
-排位局按"名次分 + 击杀分 − 入场费"算 RP。每次运行结果都一样（固定了随机种子）。
+排位局按"名次分 + 击杀分 − 入场费"算 RP。除了最近 4 天，还会在过去一年里补一批
+不同日期、不同游玩局数的历史记录，方便查看游玩局数日历热力图。每次运行结果都一样（固定了随机种子）。
 
 运行：python tools/demo_data.py
 然后：python code/panel_app.py --db data/demo.db
 """
 
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 import code_path  # noqa: F401  先把 code/ 加进搜索路径，下面才能 import 程序代码（见 code_path.py）
+import seasons
 import storage
 from paths import DB_DIR, data_absolute
 
@@ -59,6 +61,7 @@ def main():
 
     # 最近 4 天，每天打一段 8–14 局，每局间隔 20–30 分钟；最后一段刚结束不久（总览页的"今日"有数据）
     now = datetime.now().replace(second=0, microsecond=0)
+    today = now.date()
     matches = []
     for days_ago in range(3, -1, -1):
         games = rng.randint(8, 14)
@@ -66,6 +69,31 @@ def main():
         for _ in range(games):
             t += timedelta(minutes=rng.randint(20, 30))
             matches.append(fake_match(rng, t))
+    recent = list(matches)
+
+    # 过去一年里不同日期的历史记录：本赛季内更活跃，更早（含上赛季）稀疏一些，
+    # 每天局数从 1 到 12 不等，让日历热力图有不同深浅，也留出没玩的日子。
+    season_number = seasons.current(now)
+    season_start = None
+    if season_number is not None:
+        season_start = date.fromisoformat(seasons.bounds(season_number)[0][:10])
+    earliest = today - timedelta(days=364)
+    cursor = today - timedelta(days=4)
+    while cursor >= earliest:
+        in_season = season_start is not None and cursor >= season_start
+        chance = (0.55 if cursor.weekday() in (4, 5, 6) else 0.25) if in_season else 0.18
+        if rng.random() < chance:
+            roll = rng.random()
+            if in_season:
+                games = rng.randint(8, 12) if roll < 0.12 else rng.randint(4, 7) if roll < 0.38 else rng.randint(1, 3)
+            else:
+                games = rng.randint(7, 10) if roll < 0.05 else rng.randint(4, 6) if roll < 0.25 else rng.randint(1, 3)
+            t = datetime.combine(cursor, time(rng.choice([10, 12, 14, 16, 18, 19, 20, 21, 22]), rng.randint(0, 50)))
+            for _ in range(games):
+                t += timedelta(minutes=rng.randint(20, 30))
+                matches.append(fake_match(rng, t))
+        cursor -= timedelta(days=1)
+    matches.sort(key=lambda m: m["ended_at"])
 
     # 段位：从 钻石 IV 149 分开始，按每局 RP 累加（每段 1000 分）
     total = 149
@@ -77,7 +105,7 @@ def main():
     # 挑 3 局做成"待确认"，演示面板里的修正流程
     has_sample = data_absolute(SAMPLE_SUMMARY).is_file()
     for m, note in zip(
-        rng.sample(matches, 3),
+        rng.sample(recent, 3),
         ["击杀/助攻/击倒：格式不对（OCR 原文：5/717）", "伤害：置信度低（OCR 原文：1,2S0）", "名次：没读到（OCR 原文：无）"],
     ):
         m.update(needs_review=1, review_note=note, evidence_path=SAMPLE_SUMMARY if has_sample else None)

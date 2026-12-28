@@ -3,10 +3,10 @@
 
 {# 卡片右下角"查看全部 N 个 →"：整张卡片都能点（base.html 的脚本），这个链接给键盘和读屏软件用。
    行都列出来了也有（完整的表格列更多），写"查看完整表格" #}
-{% macro peek_foot(href, name, count, unit) -%}
+{% macro peek_foot(href, name, count, unit, more_label=none) -%}
 <div class="peek-foot">
   <a class="peek-more" href="{{ href }}"><span class="sr-only">{{ name }}：</span>
-    {%- if count > peek %}查看全部 <span class="num">{{ count }}</span> {{ unit }}{% else %}查看完整表格{% endif -%}
+    {%- if more_label %}{{ more_label }}{% elif count > peek %}查看全部 <span class="num">{{ count }}</span> {{ unit }}{% else %}查看完整表格{% endif -%}
     <svg class="peek-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></a>
 </div>
 {%- endmacro %}

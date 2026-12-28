@@ -335,8 +335,11 @@ def main():
         "location.assign",
         "X-Evo-Pjax",
         "50",
+        "data-nav-sub",
+        "data-nav-group",
+        "nav-group-link",
     )
-    out["pjax_shell.js 含黑名单回退边界与模块检测及 50ms 骨架延迟"] = all(t in js_text for t in required_tokens)
+    out["pjax_shell.js 含黑名单回退边界、模块检测、数据二级导航同步及 50ms 骨架延迟"] = all(t in js_text for t in required_tokens)
 
     db_dir = Path(tempfile.mkdtemp(prefix="evo-pjax-", dir=storage.DB_PATH.parent.parent))
     db = db_dir / "evo.db"

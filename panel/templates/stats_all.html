@@ -8,11 +8,12 @@
 
 {# 数据页"全体玩家"（global_stats.py，2026-10-24 用户决定）：开了匿名统计的所有 Evo 玩家的汇总，和自己的比。
    没开匿名统计：锁住的样子（后面是看不清的示意，不是真数据），不下载。
-   和"我的"一样是两列卡片（2026-10-28 用户决定）：传奇热度、热门组合、大家常用的武器先列 peek 行，点卡片打开完整的表格
+   和「个人统计」「组队统计」一样是两列卡片（2026-10-28 用户决定）：传奇热度、热门组合、大家常用的武器先列 peek 行，点卡片打开完整的表格
    （part = legends / combos / weapons，还是这个模板，左上角"← 全体玩家"回来）；你在 Evo 玩家中是第四张；段位分布收起来
    2026-12-06 拆成小片段：这个文件只留页面的骨架（范围 / 模式 / 段位、四张卡片的顺序、刷新按钮的脚本），
    卡片在 _stats_everyone_cards.html，完整表格在 _stats_everyone_tables.html，锁住的样子在 _stats_everyone_locked.html，
-   卡片和表格共用的小件（颁奖台、"你"那一格、横条、表头）在 _stats_everyone.html，顶部提醒条和"我的"共用 _stats_banner.html #}
+   卡片和表格共用的小件（颁奖台、"你"那一格、横条、表头）在 _stats_everyone.html，顶部提醒条共用 _stats_banner.html。
+   分类入口在左侧「数据」下面，本页顶部不再摆标签。 #}
 
 {% block content %}
 {% set filters = dict(range=range_key, mode=mode, tier=tier) %}
@@ -22,16 +23,10 @@
 <div class="stats-top">
   {% if part %}
   {{ back_link(url_for('stats', view='all', **filters), '全体玩家') }}
-  {% else %}
-  {% with everyone=True %}{% include "_stats_tabs.html" %}{% endwith %}
   {% endif %}
   {% if allowed %}
   <div class="everyone-meta">
     {% if view %}<span><span class="num">{{ view.players }}</span> 名玩家 · <span class="num">{{ '{:,}'.format(view.matches) }}</span> 局 · 更新于 {{ view.updated }}</span>{% endif %}
-    <span class="everyone-status" id="everyone-status" role="status" aria-live="polite"></span>
-    <button type="button" class="icon-btn refresh-btn" id="everyone-refresh" aria-label="刷新全体玩家的数据" title="刷新">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
-    </button>
   </div>
   {% endif %}
 </div>
@@ -73,6 +68,12 @@
     </div>
   </div>
   {% endif %}
+  <div class="filters-refresh">
+    <span class="everyone-status" id="everyone-status" role="status" aria-live="polite"></span>
+    <button type="button" class="icon-btn refresh-btn" id="everyone-refresh" aria-label="刷新全体玩家的数据" title="刷新">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+    </button>
+  </div>
 </div>
 
 {% if view.season_missing %}
@@ -124,7 +125,7 @@
   if (!btn) return;
   const status = document.getElementById("everyone-status");
   const loading = document.getElementById("everyone-loading");
-  const say = (text) => { status.textContent = text; if (loading) loading.textContent = text; };
+  const say = (text) => { if (status) status.textContent = text; if (loading) loading.textContent = text; };
   async function refresh() {
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");

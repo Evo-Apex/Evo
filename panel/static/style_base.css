@@ -252,7 +252,7 @@ html:not([data-christmas]) :is(.side-holiday-lights, .acct-chip-hat, .christmas-
    还能滚的那一边渐隐，_side.html 的脚本加 more-above / more-below），「反馈」「设置」和底部的展开 / 收起按钮一直看得见。
    .nav-main 左右各伸出 --side-pad：选中那一项左边贴着窗口边的红色竖条在它里面，不会被滚动区裁掉 */
 .nav { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
-.nav-main { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 4px;
+.nav-main { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px;
   overflow-x: hidden; overflow-y: auto; scrollbar-width: none; scroll-padding-block: 28px;
   margin: 0 calc(-1 * var(--side-pad)); padding: 0 var(--side-pad); }
 .nav-main::-webkit-scrollbar { display: none; }
@@ -270,6 +270,25 @@ html:not([data-christmas]) :is(.side-holiday-lights, .acct-chip-hat, .christmas-
 .nav a.nav-pending { background: var(--side-hover-bg); color: var(--text); opacity: 0.78; cursor: progress; }
 .es-nav a.nav-pending { opacity: 0.72; cursor: progress; }
 .nav a.active { color: var(--nav-on-text); font-weight: 500; }
+/* 数据下面的二级导航：父级只标当前分组，真正选中的二级入口垫 nav-pill；收起侧边栏时只保留父级图标和选中态 */
+.nav-group { position: relative; flex: none; display: flex; flex-direction: column; }
+.nav-group-row { position: relative; display: flex; align-items: stretch; border-radius: 6px; }
+.nav-group-row > .nav-group-link { flex: 1; min-width: 0; }
+.nav-group-toggle { flex: none; width: 30px; min-height: 40px; display: flex; align-items: center; justify-content: center; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.nav-group-toggle svg { transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.nav-group-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.nav-group-toggle:hover { color: var(--text); background: var(--side-hover-bg); }
+.nav-group-toggle:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: -2px; }
+.nav-group.current > .nav-group-row { background: var(--side-hover-bg); }
+.nav-group.current > .nav-group-row::before { content: ""; position: absolute; top: 9px; bottom: 9px; left: calc(-1 * var(--side-pad)); width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--accent); }
+.nav-group.current > .nav-group-row > .nav-group-link { color: var(--text); font-weight: 500; }
+.nav-sub { list-style: none; display: flex; flex-direction: column; margin: 0 0 0 24px; padding: 0 0 0 10px; border-left: 1px solid var(--border); }
+.nav-sub[hidden] { display: none; }
+.nav-sub li { min-width: 0; }
+.nav-sub a { min-height: 32px; padding: 0 10px; gap: 0; font-size: 13px; }
+.nav-sub .nav-pill::before { display: none; }
 .nav-icon { flex: none; }
 .nav-label { white-space: nowrap; }
 .nav-tag { margin-left: auto; flex: none; padding: 1px 6px; border: 1px solid var(--warn-border); border-radius: 4px; background: var(--warn-bg);
@@ -306,6 +325,9 @@ html:not([data-christmas]) :is(.side-holiday-lights, .acct-chip-hat, .christmas-
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side-collapsed .nav-tag { display: none; }  /* 收起时悬停提示里写着「（测试）」 */
 .side-collapsed .nav a { justify-content: center; padding: 0; }
+.side-collapsed .nav-group-toggle, .side-collapsed .nav-sub { display: none; }
+.side-collapsed .nav-group.current > .nav-group-row { background: var(--side-on-bg); }
+.side-collapsed .nav-group.current > .nav-group-row > .nav-group-link { color: var(--nav-on-text); }
 .side-collapsed .side-foot { gap: 4px; padding-top: 8px; }  /* 默认窗口（1280×860）收起时一屏放下全部导航与展开按钮；更矮窗口仅导航内部滚动，展开按钮常驻底边 */
 .side-collapsed .side-toggle { justify-content: center; padding: 0; }
 .side-collapsed .side-toggle svg { transform: scaleX(-1); }  /* « 变成 » */
@@ -584,6 +606,14 @@ select, input[type="text"], input[type="password"], #sidebar-auto-seconds {
 }
 .check { display: flex; align-items: center; gap: 8px; min-height: 38px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--warn-btn); }
+@container page (max-width: 560px) {
+  /* 筛选标签整体换行：每个标签里的字不换行，空间不够时标签之间各自留 4 像素 */
+  .filters > .filter { min-width: 0; max-width: 100%; }
+  .filters .seg { flex-wrap: wrap; gap: 4px; max-width: 100%; border: 0; border-radius: 0; overflow: visible; background: transparent; }
+  .filters .seg a { flex: 0 0 auto; white-space: nowrap; padding: 6px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--card); }
+  .filters .seg a + a { border-left: 1px solid var(--border); }
+  .filters .seg a.on { background: var(--nav-on-bg); color: var(--nav-on-text); }
+}
 
 /* ---------- 按钮 ---------- */
 .btn { font: inherit; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; padding: 8px 16px; border-radius: 4px; border: 1px solid var(--input-border); background: var(--card); color: var(--text); cursor: pointer; }
@@ -630,7 +660,8 @@ select, input[type="text"], input[type="password"], #sidebar-auto-seconds {
   .table-scroll-top::-webkit-scrollbar-thumb { background: var(--table-scroll-thumb); border-radius: 999px; }
   .table-scroll-top::-webkit-scrollbar-track { background: var(--table-scroll-track); }
 }
-table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
+table.matches { width: 100%; min-width: 0; border-collapse: collapse; }
+.matches th, .matches tr.row > td, .matches tr.cal-row > td, .matches tr.mate-row > td { white-space: nowrap; }
 .matches th { padding: 14px 12px; font-weight: 500; font-size: 12px; color: var(--muted); text-align: left; }
 .matches th.right { text-align: right; }
 .matches td { padding: 12px; }
@@ -645,6 +676,17 @@ table.matches { width: 100%; min-width: 900px; border-collapse: collapse; }
 #favorite-note .btn { color: var(--nav-on-text); background: var(--nav-on-bg); }
 #favorite-note .btn-text { font-size: 20px; }
 .matches .last { padding-right: 20px; }
+@container page (max-width: 960px) {
+  /* 窗口最窄（960）侧栏展开时内容区约 650：收紧列距，九列仍能完整显示；再窄才在卡片里横滚 */
+  .matches th, .matches tr.row > td, .matches tr.cal-row > td, .matches tr.mate-row > td { padding: 10px 6px; }
+  .matches .first { padding-left: 12px; }
+  .matches .last { padding-right: 12px; }
+}
+@container page (max-width: 700px) {
+  .matches th, .matches tr.row > td, .matches tr.cal-row > td, .matches tr.mate-row > td { padding: 8px 6px; font-size: 12px; }
+  .matches .first { padding-left: 8px; }
+  .matches .last { padding-right: 8px; }
+}
 .matches tr.row { border-top: 1px solid var(--row-border); cursor: pointer; }
 .matches tr.row:hover { background: var(--nav-on-bg); }
 .matches tr.review { background: var(--warn-bg); border-top-color: var(--warn-border); }

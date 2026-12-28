@@ -258,9 +258,13 @@ class Hud:
 
     def own_legend(self, frame, field_rois=None):
         """先排除观战，再认左下角自己的传奇（编号）；观战或认不出时返回 None。"""
+        return self.player_view(frame, field_rois)[0]
+
+    def player_view(self, frame, field_rois=None):
+        """同一帧返回（自己的传奇编号，是否看到观战标签），分清观战和没认出头像。"""
         if self.spectating(frame, field_rois):
-            return None
-        return self.legends.identify(frame, pixel_roi=self._roi("own_legend", field_rois))
+            return None, True
+        return self.legends.identify(frame, pixel_roi=self._roi("own_legend", field_rois)), False
 
     def knocked(self, frame, field_rois=None):
         """自己倒地了没有（左下角自己那一行的边框和名字变红，且白血条纯白占比低于门槛）。只在认得出自己传奇的截图上问。"""

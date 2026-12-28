@@ -56,7 +56,8 @@
     const items = Array.from(root.querySelectorAll(targets)).filter(eligible);
     const current = items.includes(document.activeElement) && visible(document.activeElement)
       ? document.activeElement : (selected && items.find(el => el.closest("main") && visible(el))) ||
-        items.find(el => el.matches(".nav a.active")) || items.find(visible) || items[0];
+        items.find(el => el.matches(".nav a.active")) || items.find(el => el.matches(".nav-group-link[aria-current='true']")) ||
+        items.find(visible) || items[0];
     if (!current) return;
     if (!dx && !dy) return focus(current);
     const area = region(current);
@@ -88,7 +89,8 @@
       if (score < cost) { best = el; cost = score; }
     }
     if (dx < 0 && ((acrossCards && best === current) || (area.closest("main") && best.closest("#side")))) {
-      best = items.find(el => el.matches(".nav a.active")) || items.find(el => el.id === "acct-chip") || current;
+      best = items.find(el => el.matches(".nav a.active")) || items.find(el => el.matches(".nav-group-link[aria-current='true']")) ||
+        items.find(el => el.id === "acct-chip") || current;
     }
     focus(best);
   }
@@ -196,7 +198,7 @@
       }
       history.back();
     } else {
-      focus(document.querySelector(".nav a.active"));
+      focus(document.querySelector(".side-collapsed .nav-group.current .nav-group-link") || document.querySelector(".nav a.active"));
     }
   }
 

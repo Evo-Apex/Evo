@@ -1,4 +1,4 @@
-"""六维图（radar.py、panel/templates/_radar.html；总览页、数据页"我的"）。不用截图，不联网：统计服务器由本机的小服务器冒充。
+"""六维图（radar.py、panel/templates/_radar.html；总览页、数据页"个人统计"）。不用截图，不联网：统计服务器由本机的小服务器冒充。
 
 - 自己的六项：场均伤害、场均击杀（击杀来自经验值页的局不算）、场均助攻、击杀参与率（(击杀 + 助攻) ÷ (击杀 + 助攻 + 老板分)）、
   英雄池（局数占 5% 以上的传奇有几个，待确认的局也算）、生存（前五率）；不算待确认的局；只算和比的玩家同一种模式的局
@@ -7,7 +7,7 @@
 - 没开匿名统计：锁住，一个请求都不发；还没下载过：页面上写正在下载，下载由页面的脚本发起（POST 刷新），好了 /radar 给出新卡片
 - 存着的是服务器加这几项以前的汇总：那几项写"—"、不画平均，下载了 1 小时以上就再下载一次
 - "全部账号"时不画
-- 数据页"我的"卡片那页上面是大图（图 + 数字表），点开的完整表格页没有
+- 数据页"个人统计"卡片那页上面是大图（图 + 数字表），点开的完整表格页没有
 
 运行：python tests/test_radar.py
 """
@@ -184,7 +184,7 @@ def checks():
         and "radar-table sr-only" not in big and "radar-avg" in big)
 
     stats_page, full_table = page("/stats?range=all"), page("/stats/weapons")
-    out["数据页\"我的\"：卡片上面是六维图大图（数字表看得见）；点开的完整表格页没有"] = (
+    out["数据页\"个人统计\"：卡片上面是六维图大图（数字表看得见）；点开的完整表格页没有"] = (
         'class="card radar-card radar-big"' in stats_page and "六维图 · 全部" in stats_page
         and card_numbers(stats_page) == expected and "radar-card" not in full_table)
     global_stats.CACHE_PATH.unlink(missing_ok=True)
@@ -221,6 +221,36 @@ def checks():
     stale_new = radar.card(rows, "钻石")["fetch"]
     out["什么时候在后台重新下载：老的汇总 1 小时以后，新的 24 小时以后"] = (
         recent_old is False and stale_old is True and fresh_new is False and stale_new is True)
+
+    # ---- 近 30 局口径一致：连续打 30 局匹配后，/stats?range=30 与 /radar?size=big&range=30 均保留最近排位局 ----
+    write_cache(SUMMARY, timedelta(hours=1))
+    db_30 = storage.DB_PATH.parent / "radar-30-test.db"
+    db_30.unlink(missing_ok=True)
+    src_30 = storage.connect(panel_app.app.config["DB"])
+    try:
+        storage.backup_db(src_30, db_30)
+    finally:
+        src_30.close()
+    conn_30 = storage.connect(db_30)
+    base_dt = datetime.now()
+    for i in range(30):
+        storage.insert_match(conn_30, {
+            "ended_at": f"{base_dt + timedelta(minutes=i + 1):%Y-%m-%d %H:%M:%S}",
+            "player_name": "ImperialHzd", "mode": "pubs", "legend": "恶灵",
+            "placement": 10, "kills": 0, "damage": 100, "needs_review": 0,
+        })
+    conn_30.close()
+    saved_db = panel_app.app.config["DB"]
+    panel_app.app.config["DB"] = db_30
+    try:
+        stats_30 = page("/stats?range=30")
+        radar_30 = page("/radar?size=big&range=30")
+    finally:
+        panel_app.app.config["DB"] = saved_db
+    out["近 30 局含 30 局后续匹配时 /radar?size=big&range=30 与数据页一致保留排位六维图"] = (
+        card_numbers(stats_30) == expected and card_numbers(radar_30) == expected
+        and "还没有排位局" not in radar_30
+    )
 
     # ---- 全部账号 ----
     conn = storage.connect(panel_app.app.config["DB"])

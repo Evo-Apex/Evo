@@ -214,7 +214,7 @@ class ObserverTestLabContractTest(unittest.TestCase):
             tmp_dir = Path(tmp)
             db_path = tmp_dir / "evo_testlab.db"
             with closing(storage.connect(db_path)) as conn:
-                self.assertEqual(storage.SCHEMA_VERSION, 12)
+                self.assertEqual(storage.SCHEMA_VERSION, 13)
                 before_matches = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
 
             # 1) 严格路径校验：空值、NUL 字节、非法后缀、缺失文件、目录、路径穿越

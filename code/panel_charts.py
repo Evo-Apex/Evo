@@ -4,13 +4,15 @@
 
 import json
 import math
+from datetime import date, datetime, timedelta
 
 import game_lang
 import modes
 import ranks
+import seasons
 import storage
 from panel_common import LEGEND_ICONS, signed, time_text
-from panel_ranges import mode_rows
+from panel_ranges import custom_dates, day_start, game_day, mode_rows, range_season
 from paths import PANEL_DIR
 from post_match import COUNTED_KILLS_NOTES, in_stats
 
@@ -123,6 +125,7 @@ def group_numbers(rows):
         return f"{sum(1 for p in placements if hit(p)) / len(placements):.0%}" if placements else "—"
 
     avg_rp = round(sum(rps) / len(rps)) if rps else None
+    total_rp = sum(rps) if rps else None
     return {
         "games": len(rows),
         "wins": sum(1 for p in placements if p == 1),
@@ -134,6 +137,8 @@ def group_numbers(rows):
         "win_rate": rate(lambda p: p == 1),
         "avg_rp": "—" if avg_rp is None else signed(avg_rp),
         "rp_class": "none" if avg_rp is None else ("good" if avg_rp >= 0 else "bad"),
+        "rp_total": "—" if total_rp is None else signed(total_rp),
+        "rp_total_class": "none" if total_rp is None else ("good" if total_rp >= 0 else "bad"),
         "samples": {"placement": len(placements), "kills": len(kills), "damage": len(damages), "rp": len(rps)},
     }
 
@@ -150,7 +155,7 @@ def stat_cards(rows):
     ]
 
 
-KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 数据页 KD 分列支持的模式 含外卡动态列
+KD_MODES = (modes.RANKED, modes.PUBS, modes.WILDCARD)  # 保留的按模式 KD 汇总口径（个人页现在只算当前模式）
 SERIES_W, SERIES_H = CHART_W, CHART_H  # 这两条曲线（伤害、KD）的坐标范围，和 RP 走势同一套，网页上按卡片宽度拉伸
 
 
@@ -213,17 +218,15 @@ def _series_ticks(low, high, most=3, decimal=False):
         exp += 1
 
 
-def _series(rows, key, fmt=None, decimal=False):
-    """一条曲线：按 ended_at 升序取 key 这一列（读不到的局跳过），照 curve_chart 那套算坐标。"""
-    points = []
-    for r in rows:
-        value = r[key]
-        if value is None:
-            continue
-        points.append((r["ended_at"] or "", value))
+MAX_LINE_DOTS = 32  # 折线数据点超过这个数时，只画等距抽样后的 Dot，避免密集得看不清
+
+
+def _line_chart(points, fmt=None, decimal=False):
+    """把 [(时间, 值)] 画成一条无缺失点的折线（现有 KD/伤害曲线用）。"""
+    points = [(when, value) for when, value in points if value is not None]
     if not points:
         return None
-    points.sort(key=lambda p: p[0])  # 稳定排序：防止调用方未按时间升序传入时曲线乱序
+    points.sort(key=lambda p: p[0])
     values = [v for _, v in points]
     low, high = min(values), max(values)
     if high == low:  # 一条平的线：上下各留一点，否则算出来除以 0
@@ -232,49 +235,69 @@ def _series(rows, key, fmt=None, decimal=False):
     low, high = low - pad, high + pad
 
     def x(i):
-        return i / max(1, len(values) - 1) * SERIES_W
+        return SERIES_W / 2 if len(values) == 1 else i / (len(values) - 1) * SERIES_W
 
     def y(v):
         return SERIES_H - (v - low) / (high - low) * SERIES_H
 
+    label = fmt or (lambda n: f"{n:g}")
     ticks = _series_ticks(low, high, 3, decimal=decimal)
+    coords = [(x(i), y(v)) for i, v in enumerate(values)]
+    line = " ".join(f"{px:.1f},{py:.1f}" for px, py in coords)
+    area = f"0,{SERIES_H} {line} {SERIES_W},{SERIES_H}"
+    dots = [{"left": round(px / SERIES_W * 100, 2), "top": round(py / SERIES_H * 100, 2), "value": label(v)}
+            for (px, py), v in zip(coords, values)]
+    # 横轴最多标 5 个局号；点少时全部标出
+    tick_idx = list(range(len(values))) if len(values) <= 5 else sorted({i * (len(values) - 1) // 4 for i in range(5)})
+    n = len(values)
+    dot_indexes = list(range(n)) if n <= MAX_LINE_DOTS else sorted(
+        {i * (n - 1) // (MAX_LINE_DOTS - 1) for i in range(MAX_LINE_DOTS)})
     return {
         "w": SERIES_W,
         "h": SERIES_H,
         "n": len(values),
-        "line": " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values)),
-        "area": f"0,{SERIES_H} " + " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(values))
-                + f" {SERIES_W},{SERIES_H}",
-        "end": {"left": 100.0, "top": round(y(values[-1]) / SERIES_H * 100, 2)},
+        "line": line,
+        "lines": [line],
+        "area": area,
+        "areas": [area],
+        "end": {"left": round(coords[-1][0] / SERIES_W * 100, 2), "top": round(coords[-1][1] / SERIES_H * 100, 2)},
+        "last": label(values[-1]),
         "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
-        "points": [[round(x(i) / SERIES_W * 100, 2), round(y(v) / SERIES_H * 100, 2),
-                    (fmt or (lambda n: f"{n:g}"))(v), when]
-                   for i, ((when, _), v) in enumerate(zip(points, values))],
+        "x_ticks": [{"left": round(coords[i][0] / SERIES_W * 100, 2), "label": str(i + 1)} for i in tick_idx],
+        "points": [[round(px / SERIES_W * 100, 2), round(py / SERIES_H * 100, 2), label(v), when]
+                   for (px, py), v, (when, _) in zip(coords, values, points)],
+        "dots": dots,
+        "dot_indexes": dot_indexes,
     }
 
 
+def _series(rows, key, fmt=None, decimal=False):
+    """一条曲线：按 ended_at 升序取 key 这一列（读不到的局跳过），照 curve_chart 那套算坐标。"""
+    return _line_chart([(r["ended_at"] or "", r[key]) for r in rows if r[key] is not None], fmt, decimal)
+
+
+def _kd_curve(rows):
+    """累计 KD 曲线：每局把击杀加到分子、冠军以外的局加到分母；和 _kd_numbers 用同一批 kd_rows。"""
+    ordered = kd_rows(rows)
+    running_kills = running_deaths = 0
+    points = []
+    for r in ordered:
+        running_kills += r["kills"]
+        if r["placement"] != 1:
+            running_deaths += 1
+        raw = running_kills / running_deaths if running_deaths else running_kills
+        points.append({"ended_at": r["ended_at"], "kd": round(min(99.0, raw), 2)})
+    return _series(points, "kd", fmt=lambda n: f"{n:.2f}", decimal=True)
+
+
 def mode_kd(rows):
-    """三种看法各算一份（全部 / 排位 / 匹配），给数据页的数字卡和曲线用（2026-12-07 需求 2）。"""
+    """按全部 / 排位 / 匹配 / 外卡各算一份 KD、伤害和曲线（保留用于口径校验；个人页用 combat_summary 只算当前模式）。"""
     valid = [r for r in rows if in_stats(r)]
     out = {}
     for key in ("all",) + KD_MODES:
         picked = valid if key == "all" else mode_rows(valid, key)
         numbers = _kd_numbers(picked)
-        # KD 曲线：累计击杀 / 累计阵亡（和 _kd_numbers 同一个口径，逐局累加）
-        running_kills = running_deaths = 0
-        kd_values = []
-        ordered = kd_rows(picked)  # 和数字卡共用同一份清单、同一套排序
-        for r in ordered:
-            running_kills += r["kills"]
-            if r["placement"] != 1:
-                running_deaths += 1
-            raw = running_kills / running_deaths if running_deaths else running_kills
-            # 和数字卡一样保留两位：图上的标签不会一会儿 2.5、一会儿 2.33333
-            kd_values.append(round(min(99.0, raw), 2))
-        kd_curve = None
-        if kd_values:
-            kd_curve = _series([{"ended_at": r["ended_at"], "kd": v} for r, v in zip(ordered, kd_values)],
-                               "kd", fmt=lambda n: f"{n:.2f}", decimal=True)  # 允许小数刻度，避免窄幅波动丢刻度
+        kd_curve = _kd_curve(picked)  # 累计击杀 / 累计阵亡（和 _kd_numbers 同一个口径）
         damages = [r["damage"] for r in picked if r["damage"] is not None]
         out[key] = {
             "name": "全部" if key == "all" else modes.LABELS[key],
@@ -341,25 +364,258 @@ MIN_MATE_GAMES = 2  # 常一起玩的队友：一起打过这么多局才列出�
 MATE_NAME_GAMES = 5  # 队友显示的名字：看最近这么多局里用得最多的
 
 
-def teammate_table(rows, mates):
+def _merge_mate_row(old, new):
+    """同一个人在同一局读成两张卡片时只留一份，缺的字段用另一份补齐。"""
+    out = dict(old)
+    for key in ("name", "player_id", "legend", "kills", "assists", "knockdowns", "damage",
+                "survival_time", "revives", "respawns"):
+        if out.get(key) in (None, "") and new.get(key) not in (None, ""):
+            out[key] = new[key]
+    return out
+
+
+def _kd_value(kills, games, wins):
+    """和总览页同一个 KD 口径，返回数值；没有样本返回 None。"""
+    if not games:
+        return None
+    deaths = games - wins
+    return min(99.0, kills / deaths if deaths else float(kills))
+
+
+def _kd_ratio(kills, games, wins):
+    """和总览页同一个 KD 口径：阵亡 = 局数 − 冠军局数；全是冠军时按击杀数算，封顶 99，两位小数。"""
+    value = _kd_value(kills, games, wins)
+    return "—" if value is None else f"{value:.2f}"
+
+
+def _higher_side(you, mate, digits):
+    """比较同一行里你和队友的数值：返回 you / mate，显示精度下打平返回 None。"""
+    if you is None or mate is None:
+        return None
+    you, mate = round(you, digits), round(mate, digits)
+    if you == mate:
+        return None
+    return "you" if you > mate else "mate"
+
+
+def teammate_id_distance(a, b):
+    """两个玩家 ID 的差异位数：同长度按每一位是否不同，长度不同按编辑距离（插入、删除、替换都算一位）。"""
+    a, b = str(a or ""), str(b or "")
+    if a == b:
+        return 0
+    if len(a) == len(b):
+        return sum(ca != cb for ca, cb in zip(a, b))
+    if len(a) < len(b):
+        a, b = b, a
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+MIN_AUTO_MERGE_ID_LEN = 6  # 短于 6 位的 ID 不参与自动合并 避免 OCR 截断或手填短号误并无关队友
+
+
+def _id_contains(a, b):
+    """一个 ID 是否是另一个的子串；一样的 ID 或较短一方不足 6 位不算（避免短截断误并）。"""
+    a, b = str(a or "").strip(), str(b or "").strip()
+    if not a or not b or a == b:
+        return False
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    return len(short) >= MIN_AUTO_MERGE_ID_LEN and short in long
+
+
+def _auto_merge_ids(a, b):
+    """同昵称下的两个 ID 能否自动合并：双方至少 6 位且满足包含或差异位数 ≤3。"""
+    a, b = str(a or "").strip(), str(b or "").strip()
+    if not a or not b or a == b or min(len(a), len(b)) < MIN_AUTO_MERGE_ID_LEN:
+        return False
+    return _id_contains(a, b) or teammate_id_distance(a, b) <= 3
+
+
+def _share_text(you, other, games):
+    total = you + other
+    return {
+        "games": games,
+        "you": you,
+        "mates": other,
+        "value": round(you / total * 100, 1) if total else None,
+        "text": f"{you / total:.0%}" if total else "—",
+        "mate_value": round(other / total * 100, 1) if total else None,
+        "mate_text": f"{other / total:.0%}" if total else "—",
+    }
+
+
+def _teammate_id_plan(mates, decisions):
+    """算出队友 ID 的分组、最终 ID 和同名近似候选。
+
+    规则：同一个昵称下，ID 有包含关系或差异位数 ≤3 自动合并；用户点过“不是同一人”的不再合并；
+    最终 ID 取历史游玩局数（不同 match_id）最多的那个。返回：
+    canonical_of：旧 ID → 最终 ID；records：最终 ID → 概况；name_choice：昵称 → 无 ID 行归属的最终 ID。
+    """
+    rows = [dict(m) for m in mates]
+    for row in rows:
+        row["_pid"] = str(row.get("player_id") or "").strip()
+        row["_name_key"] = storage.name_key(row.get("name") or "")
+    ids = sorted({row["_pid"] for row in rows if row["_pid"]})
+    parent = {pid: pid for pid in ids}
+    group_members = {pid: {pid} for pid in ids}
+
+    def find(pid):
+        while parent[pid] != pid:
+            parent[pid] = parent[parent[pid]]
+            pid = parent[pid]
+        return pid
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return
+        if any(
+            ((x, y) if x <= y else (y, x)) in separate
+            for x in group_members[ra] for y in group_members[rb]
+        ):
+            return
+        if len(group_members[ra]) < len(group_members[rb]):
+            ra, rb = rb, ra
+        parent[rb] = ra
+        group_members[ra] |= group_members[rb]
+        group_members.pop(rb, None)
+
+    decisions = decisions or {}
+    separate = set()
+    merged_pairs = []
+    for (a, b), same in decisions.items():
+        a, b = str(a), str(b)
+        if not a or not b or a == b:
+            continue
+        pair = (a, b) if a <= b else (b, a)
+        if same:
+            merged_pairs.append(pair)
+        else:
+            separate.add(pair)
+    # 人工合并同样遵守拆开记录 防经第三者传递桥接吞掉已确认不是同一人的决定
+    for a, b in sorted(merged_pairs):
+        if a in parent and b in parent:
+            union(a, b)
+
+    id_games = {pid: set() for pid in ids}
+    id_damage = {pid: [] for pid in ids}
+    names_by_id = {pid: set() for pid in ids}
+    for row in rows:
+        pid = row["_pid"]
+        if not pid:
+            continue
+        if row.get("match_id") is not None:
+            id_games[pid].add(row["match_id"])
+        if row.get("damage") is not None:
+            id_damage[pid].append(row["damage"])
+        if row["_name_key"]:
+            names_by_id[pid].add(row["_name_key"])
+
+    ids_by_name = {}
+    for pid, names in names_by_id.items():
+        for name in names:
+            ids_by_name.setdefault(name, set()).add(pid)
+
+    for name in sorted(ids_by_name):
+        ordered = sorted(ids_by_name[name])
+        for i, a in enumerate(ordered):
+            for b in ordered[i + 1:]:
+                pair = (a, b) if a <= b else (b, a)
+                if pair in separate:
+                    continue
+                if _auto_merge_ids(a, b):
+                    union(a, b)
+
+    canonical_of = {}
+    records = {}
+    for members in group_members.values():
+        canonical = max(members, key=lambda pid: (len(id_games[pid]), len(pid), pid))
+        for pid in members:
+            canonical_of[pid] = canonical
+        all_games = set()
+        for pid in members:
+            all_games |= id_games[pid]
+        damages = [value for pid in members for value in id_damage[pid]]
+        records[canonical] = {
+            "player_id": canonical,
+            "ids": sorted(members, key=lambda pid: (-len(id_games[pid]), -len(pid), pid)),
+            "games": len(all_games),
+            "avg_damage": f"{sum(damages) / len(damages):,.0f}" if damages else "—",
+        }
+
+    name_choice = {}
+    for name, group_ids in ids_by_name.items():
+        candidates = {canonical_of[pid] for pid in group_ids}
+        name_choice[name] = max(candidates, key=lambda pid: (records[pid]["games"], len(pid), pid))
+
+    seen_pairs = set()
+    for name in sorted(ids_by_name):
+        group_ids = sorted({canonical_of[pid] for pid in ids_by_name[name]})
+        if len(group_ids) < 2:
+            continue
+        for i, a in enumerate(group_ids):
+            for b in group_ids[i + 1:]:
+                pair = (a, b) if a <= b else (b, a)
+                if pair in seen_pairs:
+                    continue
+                if any(((x, y) if x <= y else (y, x)) in separate
+                       for x in records[a]["ids"] for y in records[b]["ids"]):
+                    continue
+                seen_pairs.add(pair)
+                records[a].setdefault("similar", []).append({
+                    "player_id": b,
+                    "ids": list(records[b]["ids"]),
+                    "games": records[b]["games"],
+                    "avg_damage": records[b]["avg_damage"],
+                })
+                records[b].setdefault("similar", []).append({
+                    "player_id": a,
+                    "ids": list(records[a]["ids"]),
+                    "games": records[a]["games"],
+                    "avg_damage": records[a]["avg_damage"],
+                })
+    return canonical_of, records, name_choice
+
+
+def teammate_table(rows, mates, decisions=None):
     """常一起玩的队友：每人一行，按一起打的局数从多到少。名次、RP 是自己这几局的。
     rows：要统计的局；mates：队友表的行，按对局时间从早到晚（多了不要紧，不在 rows 里的局不算）。
-    认人：有 ID 按 ID（改了名也认得出）；没有 ID 的行（没有总结页的局）按名字找用过这个名字的 ID，找不到就按名字算一个人。
-    显示的名字：最近 MATE_NAME_GAMES 局里用得最多的（一样多时用最近的）——改名几局后就换成新名字，识别偶尔读错一个字也不影响。"""
+    认人：同昵称下 ID 有包含关系或差异位数 ≤3 自动合并；用户确认过的合并/拆开决定通过
+    decisions 传入；最终 ID 取历史游玩局数最多的那个。没有 ID 的行按名字找用过这个名字的 ID，
+    找不到就按名字算一个人。显示的名字：最近 MATE_NAME_GAMES 局里用得最多的。
+
+    还保留队友自己的伤害/击杀，算“和你一起时你的占比”；每行带 damage_best / kd_best 标记较高的一方。"""
+    all_mates = [dict(m) for m in mates]
+    canonical_of, id_records, name_choice = _teammate_id_plan(all_mates, decisions)
     games = {r["match_id"]: r for r in rows}
-    id_of_name = {storage.name_key(m["name"]): m["player_id"] for m in mates if m["player_id"] and m["name"]}
     people = {}
-    for m in mates:
+    in_range_ids = set()
+    for m in all_mates:
         if m["match_id"] not in games:
             continue
-        key = m["player_id"] or (m["name"] and (id_of_name.get(storage.name_key(m["name"])) or "名字 " + storage.name_key(m["name"])))
-        if not key:
+        pid = m["_pid"] if "_pid" in m else str(m.get("player_id") or "").strip()
+        name_key = m["_name_key"] if "_name_key" in m else storage.name_key(m.get("name") or "")
+        if pid:
+            key = canonical_of.get(pid, pid)
+            in_range_ids.add(key)
+        elif name_key:
+            key = name_choice.get(name_key) or "名字 " + name_key
+        else:
             continue
-        person = people.setdefault(key, {"games": {}, "names": [], "player_id": None})
-        person["games"][m["match_id"]] = games[m["match_id"]]  # 同一局读出两次（两张卡片读成同一个人）只算一次
-        if m["name"]:
+        person = people.setdefault(key, {"games": {}, "mate_rows": {}, "names": [], "player_id": None})
+        mid = m["match_id"]
+        person["games"][mid] = games[mid]  # 同一局读出两次（两张卡片读成同一个人）只算一次
+        previous = person["mate_rows"].get(mid)
+        person["mate_rows"][mid] = dict(m) if previous is None else _merge_mate_row(previous, dict(m))
+        if m.get("name"):
             person["names"].append(m["name"])
-        person["player_id"] = m["player_id"] or person["player_id"]
+        if pid:
+            person["player_id"] = key
 
     listed = []
     for key, person in people.items():
@@ -374,20 +630,91 @@ def teammate_table(rows, mates):
             if r["rp_delta"] is not None:
                 total += r["rp_delta"]
                 steps.append({"total": total, "delta": r["rp_delta"], "when": time_text(r["ended_at"])})
+        own_damage = mate_damage = 0
+        damage_games = 0
+        own_kills = mate_kills = 0
+        kill_games = 0
+        own_kd_kills = mate_kd_kills = 0
+        kd_games = kd_wins = 0
+        for r in together:
+            m = person["mate_rows"].get(r["match_id"], {})
+            if r["damage"] is not None and m.get("damage") is not None:
+                own_damage += r["damage"]
+                mate_damage += m["damage"]
+                damage_games += 1
+            counted = any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)
+            if not counted and r["kills"] is not None and m.get("kills") is not None:
+                own_kills += r["kills"]
+                mate_kills += m["kills"]
+                kill_games += 1
+                if r["placement"] is not None:
+                    own_kd_kills += r["kills"]
+                    mate_kd_kills += m["kills"]
+                    kd_games += 1
+                    if r["placement"] == 1:
+                        kd_wins += 1
+        you_damage_value = own_damage / damage_games if damage_games else None
+        mate_damage_value = mate_damage / damage_games if damage_games else None
+        you_kd_value = _kd_value(own_kd_kills, kd_games, kd_wins)
+        mate_kd_value = _kd_value(mate_kd_kills, kd_games, kd_wins)
+        info = id_records.get(key)
+        id_info = {field: info[field] for field in ("player_id", "ids", "games", "avg_damage")} if info else None
         listed.append({
             "key": key,
             "name": max(names, key=names.get) if names else "（没读到名字）",
             "player_id": person["player_id"],
+            "id_info": id_info,
+            # 只提示当前筛选范围内也出现过的候选 ID 避免跨赛季或跨模式幽灵问号
+            "merge_candidates": [
+                c for c in info.get("similar", []) if c["player_id"] in in_range_ids
+            ] if info and person["player_id"] else [],
             "last": time_text(together[-1]["ended_at"]),
             "order": together[-1]["ended_at"] or "",
+            "match_ids": [r["match_id"] for r in together],
             "rp_steps": steps,
+            "rp_sum": total if steps else None,
             "rp_total": signed(total) if steps else "—",
             "rp_total_class": "none" if not steps else ("good" if total >= 0 else "bad"),
+            "avg_damage_you": f"{you_damage_value:,.0f}" if you_damage_value is not None else "—",
+            "avg_damage_mate": f"{mate_damage_value:,.0f}" if mate_damage_value is not None else "—",
+            "kd_you": _kd_ratio(own_kd_kills, kd_games, kd_wins),
+            "kd_mate": _kd_ratio(mate_kd_kills, kd_games, kd_wins),
+            "damage_best": _higher_side(you_damage_value, mate_damage_value, 0),
+            "kd_best": _higher_side(you_kd_value, mate_kd_value, 2),
+            "you_damage_share": _share_text(own_damage, mate_damage, damage_games),
+            "you_kill_share": _share_text(own_kills, mate_kills, kill_games),
             **group_numbers(together),
         })
     listed.sort(key=lambda p: (p["games"], p["order"]), reverse=True)
     add_sparks(listed)
     return listed
+
+
+def teammate_merge_questions(listed):
+    """把队友行上的同名近似候选整理成弹窗里的成对问题；同一对只出现一次。"""
+    by_id = {m["player_id"]: m for m in listed if m.get("player_id")}
+    out, seen = [], set()
+    for m in listed:
+        a = m.get("player_id")
+        info_a = m.get("id_info")
+        if not a or not info_a:
+            continue
+        for candidate in m.get("merge_candidates") or []:
+            b = candidate["player_id"]
+            pair = (a, b) if a <= b else (b, a)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            other = by_id.get(b)
+            info_b = other.get("id_info") if other else None
+            if not info_b:
+                info_b = {"player_id": b, "ids": list(candidate.get("ids") or [b]),
+                          "games": candidate["games"], "avg_damage": candidate["avg_damage"]}
+            info1, info2 = (info_a, info_b) if a == pair[0] else (info_b, info_a)
+            out.append({"key": f"{pair[0]}|{pair[1]}", "id1": pair[0], "id2": pair[1],
+                        "info1": info1, "info2": info2})
+    out.sort(key=lambda q: (-max(q["info1"]["games"], q["info2"]["games"]), q["id1"], q["id2"]))
+    return out
 
 
 MIN_CURVE_GAMES = 5  # 和队友的 RP 走势：一起打满这么多局排位（读到了 RP 的）才画线（2026-11-01 用户定的）
@@ -434,54 +761,178 @@ def curve_slots(keys, stable):
     return [slots[k] if k in slots else free.pop(0) for k in keys]
 
 
+CURVE_MISSED_GAMES = 3  # 自己连续这么多局没和这个队友一起，折线断开
+CURVE_OVERLAP_GAP = 2.4  # 多条折线完全重合时，相邻两条线在 SVG 里错开的距离
+
+
+def _curve_score_at(run, pos):
+    """一条连续折线在横轴 pos 处的 RP 分数（点之间线性插值）。"""
+    for (i0, score0, _), (i1, score1, _) in zip(run, run[1:]):
+        if i0 <= pos <= i1:
+            if pos == i0:
+                return float(score0)
+            if pos == i1:
+                return float(score1)
+            return score0 + (score1 - score0) * (pos - i0) / (i1 - i0)
+    return None
+
+
 def curve_chart(listed, rows, stable):
-    """完整表格页上的大图：前 CURVE_LINES 个有走势的队友，横轴是一起打的第几局，纵轴是累计 RP（都从 0 开始）。
-    灰色虚线是参照：这个范围里所有排位局的场均 RP 一直打下去的样子（线在它上面 = 和这个人一起比平时上分快）。
+    """全部好友页上面的大图：横轴是自己游玩的排位局（只算读到段位分数的局），纵轴是 RP 分数；
+    每条彩色折线只在和他一起玩的那些局上有节点，中间隔了 CURVE_MISSED_GAMES 局没一起玩就断开。
+    图中的横虚线是段位分界线；不再画「你的平均」，只显示每个人的累计 RP 图例。
+    多条线在相邻区间里完全重合时，自动向两侧错开成相邻的双线/多线，不改变点位和悬浮数据。
     rows：这个范围里的所有对局；stable：见 curve_slots。没有可画的队友返回 None。
     表里这几个人那一行的小曲线也换成同一种颜色（m["slot"]）。"""
-    shown = [m for m in listed if m["spark"]][:CURVE_LINES]
+    scored = sorted((r for r in rows if rank_score(r) is not None),
+                    key=lambda r: (r["ended_at"] or "", r["match_id"] or 0))
+    if len(scored) < 2:
+        return None
+    own_index = {r["match_id"]: i for i, r in enumerate(scored)}
+    own_scores = [rank_score(r) for r in scored]
+    candidates = []
+    for m in listed:
+        if not m.get("spark"):
+            continue
+        ids = set(m.get("match_ids") or ())
+        points = [(own_index[r["match_id"]], rank_score(r), r) for r in scored if r["match_id"] in ids]
+        if len(points) >= 2:
+            candidates.append((m, points))
+    shown = candidates[:CURVE_LINES]
     if not shown:
         return None
-    n = max(len(m["rp_steps"]) for m in shown)
-    values = [0] + [s["total"] for m in shown for s in m["rp_steps"]]
-    low, high = min(values), max(values)
+
+    low, high = min(own_scores), max(own_scores)
+    bounds = ranks.boundaries()
+    if not any(low <= b <= high for b, _ in bounds):
+        below = max((b for b, _ in bounds if b <= low), default=None)
+        above = min((b for b, _ in bounds if b >= high), default=None)
+        if below is not None:
+            low = min(low, below)
+        if above is not None:
+            high = max(high, above)
     pad = max(20, (high - low) * 0.08)
     low, high = low - pad, high + pad
 
+    n = len(scored)
+
     def x(i):
-        return i / n * CURVE_W
+        return i / (n - 1) * CURVE_W
 
     def y(v):
         return CURVE_H - (v - low) / (high - low) * CURVE_H
 
-    def top(v):  # 网页上的位置（百分比）：刻度、圆点是 HTML，不跟着图拉伸变形
+    def top(v):
         return round(y(v) / CURVE_H * 100, 2)
 
     step = nice_step(high - low, 4)
-    ticks = range(math.ceil(low / step) * step, math.floor(high / step) * step + 1, step)
+    y_ticks = [{"top": top(v), "label": f"{v:,.0f}"}
+               for v in range(math.ceil(low / step) * step, math.floor(high / step) * step + 1, step)]
     x_step = nice_step(n, 6)
-    rps = [r["rp_delta"] for r in rows if r["rp_delta"] is not None]
-    avg = sum(rps) / len(rps) if rps else None
-    series = []
-    for m, slot in zip(shown, curve_slots([m["key"] for m in shown], stable)):
+    x_ticks = [{"left": round((i - 1) / (n - 1) * 100, 2), "label": i}
+               for i in range(x_step, n + 1, x_step)]
+    rank_lines = [{"y": round(y(b), 1), "top": top(b), "name": name}
+                  for b, name in bounds if low <= b <= high]
+
+    raw = []
+    for (m, points), slot in zip(shown, curve_slots([m["key"] for m, _ in shown], stable)):
         m["slot"] = slot
-        totals = [0] + [s["total"] for s in m["rp_steps"]]
+        points = sorted(points, key=lambda p: p[0])
+        runs, run = [], []
+        for point in points:
+            if run and point[0] - run[-1][0] - 1 >= CURVE_MISSED_GAMES:
+                runs.append(run)
+                run = []
+            run.append(point)
+        if run:
+            runs.append(run)
+        raw.append({"m": m, "points": points, "runs": runs, "slot": slot})
+
+    # 先按所有点把横轴切成最小线段；同一段里两条线的起终点分数都相同，就判定为完全重合。
+    breakpoints = sorted({point[0] for item in raw for point in item["points"]})
+    interval_offsets = [{} for _ in raw]
+    for x0, x1 in zip(breakpoints, breakpoints[1:]):
+        groups = {}
+        for series_index, item in enumerate(raw):
+            for run in item["runs"]:
+                if len(run) < 2 or run[0][0] > x0 or run[-1][0] < x1:
+                    continue
+                score0, score1 = _curve_score_at(run, x0), _curve_score_at(run, x1)
+                if score0 is None or score1 is None:
+                    continue
+                groups.setdefault((round(score0, 6), round(score1, 6)), []).append(series_index)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            members.sort(key=lambda index: raw[index]["slot"])
+            spread = (len(members) - 1) / 2
+            for order, series_index in enumerate(members):
+                interval_offsets[series_index][(x0, x1)] = (order - spread) * CURVE_OVERLAP_GAP
+
+    def display_segments(item, series_index):
+        """把同一条线按重合区间切成若干段：重合部分上下错开，其他部分保持原坐标。"""
+        out = []
+        offsets = interval_offsets[series_index]
+        for run in item["runs"]:
+            if len(run) < 2:
+                continue
+            lo, hi = run[0][0], run[-1][0]
+            bps = [point for point in breakpoints if lo <= point <= hi]
+            pieces = []
+            for a, b in zip(bps, bps[1:]):
+                offset = offsets.get((a, b), 0.0)
+                if pieces and pieces[-1]["b"] == a and abs(pieces[-1]["offset"] - offset) < 1e-9:
+                    pieces[-1]["b"] = b
+                else:
+                    pieces.append({"a": a, "b": b, "offset": offset})
+            pts = []
+            for piece in pieces:
+                # 保留这一段里原折线自己的拐点 并串联同段错位折线与钳制视口纵坐标
+                positions = [piece["a"], *(i for i, _, _ in run if piece["a"] < i < piece["b"]), piece["b"]]
+                for pos in positions:
+                    score = _curve_score_at(run, pos)
+                    py = max(1.0, min(CURVE_H - 1.0, y(score) + piece["offset"]))
+                    point = f"{x(pos):.1f},{py:.1f}"
+                    if not pts or pts[-1] != point:
+                        pts.append(point)
+            if pts:
+                out.append(" ".join(pts))
+        return out
+
+    series = []
+    for series_index, item in enumerate(raw):
+        m = item["m"]
+        points = item["points"]
+        runs = item["runs"]
+        lines, dots = [], []
+        for run in runs:
+            if len(run) >= 2:
+                lines.append(" ".join(f"{x(i):.1f},{y(score):.1f}" for i, score, _ in run))
+            else:
+                i, score, _ = run[0]
+                dots.append({"left": round(x(i) / CURVE_W * 100, 2), "top": top(score)})
+        last_i, last_score, _ = points[-1]
+        last_dot = {"left": round(x(last_i) / CURVE_W * 100, 2), "top": top(last_score)}
+        if not dots or dots[-1] != last_dot:
+            dots.append(last_dot)
         series.append({
-            "name": m["name"], "slot": slot, "games": len(m["rp_steps"]), "total": m["rp_total"],
-            "total_class": m["rp_total_class"],
-            "line": " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(totals)),
-            "end": {"left": round(x(len(totals) - 1) / CURVE_W * 100, 2), "top": top(totals[-1])},
-            # 页面上的脚本用：鼠标停在第 i 局时每个人的 [位置, 累计, 这局, 时间]
-            "points": [[top(s["total"]), signed(s["total"]), signed(s["delta"]), s["when"]] for s in m["rp_steps"]],
+            "name": m["name"], "slot": item["slot"], "games": len(points),
+            "total": m["rp_total"], "total_class": m["rp_total_class"],
+            "segments": lines,
+            "draw_segments": display_segments(item, series_index),
+            "dots": dots,
+            # 页面脚本用：自己第 i0 局（从 0 开始）、位置、RP 分数、时间
+            "points": [[i, top(score), f"{score:,}", time_text(row["ended_at"])] for i, score, row in points],
         })
+
     return {
         "w": CURVE_W,
         "h": CURVE_H,
         "n": n,
         "series": series,
-        "y_ticks": [{"y": round(y(v), 1), "top": top(v), "label": "0" if v == 0 else signed(v), "zero": v == 0} for v in ticks],
-        "x_ticks": [{"left": round(i / n * 100, 2), "label": i} for i in range(x_step, n + 1, x_step)],
-        "ref": None if avg is None else {"y1": round(y(0), 1), "y2": round(y(avg * n), 1), "avg": signed(round(avg))},
+        "y_ticks": y_ticks,
+        "rank_lines": rank_lines,
+        "x_ticks": x_ticks,
     }
 
 
@@ -535,7 +986,10 @@ def weapon_table(rows, holds):
     """最常用武器（2026-10-24 用户决定）：每把武器拿在手上多久，按时间从多到少；局数 = 拿过它的局。
     只算每一局第一次拿到武器 count_after_seconds 秒以后的（不算落地后随手捡的；页面上不写这条规则，用户决定）。
     rows：要统计的局；holds：weapon_holds 表的行（多了不要紧）。返回 (列表, 合计)；这个范围里没记下武器返回 ([], None)。"""
-    seconds, played = storage.weapon_totals(holds, WEAPONS["count_after_seconds"], {r["match_id"] for r in rows})
+    match_ids = {r["match_id"] for r in rows}
+    after = WEAPONS["count_after_seconds"]
+    seconds, played = storage.weapon_totals(holds, after, match_ids)
+    pickups = storage.weapon_pickups(holds, after, match_ids)
     total = sum(seconds.values())
     if not total:
         return [], None
@@ -546,8 +1000,10 @@ def weapon_table(rows, holds):
         "share": "<1%" if s / total < 0.005 else f"{s / total:.0%}",
         "bar": round(s / top * 100, 1),  # 横条长短：和拿得最久的那把比
         "games": len(played[key]),
+        "pickups": pickups.get(key, 0),
     } for key, s in sorted(seconds.items(), key=lambda kv: -kv[1])]
-    return table, {"time": duration_text(total), "games": len(set().union(*played.values()))}
+    return table, {"time": duration_text(total), "games": len(set().union(*played.values())),
+                   "pickups": sum(pickups.values())}
 
 
 def legend_table(rows):
@@ -559,12 +1015,421 @@ def legend_table(rows):
             groups.setdefault(r["legend"], []).append(r)
     table = []
     for name, rs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        buckets = placement_buckets(rs)
-        table.append({
-            "name": name,
-            "icon": LEGEND_ICONS.get(name),
-            "segments": [(css, n / len(rs) * 100) for css, n, _ in buckets if n],
-            "spread": "，".join(f"{label} {n} 局" for _, n, label in buckets if n),  # 横条的文字说明（读屏软件、悬停）
-            **group_numbers(rs),
-        })
+        numbers = group_numbers(rs)
+        per_knock = damage_per_knockdown(rs)
+        numbers["samples"] = dict(numbers["samples"], knockdowns=per_knock["games"])
+        numbers["damage_per_knockdown"] = per_knock["text"]
+        table.append({"name": name, "icon": LEGEND_ICONS.get(name), **numbers})
     return table, sum(1 for r in rows if not r["legend"])
+
+
+# ---------- 数据页第二批：效率、生存、纪录、时段、队友占比 ----------
+
+TIME_HOURS = tuple(range(24))
+HOUR_AXIS_HOURS = (0, 3, 6, 9, 12, 15, 18, 21, 23)
+
+
+def _mmss_or_dash(seconds):
+    return "—" if seconds is None else storage.mmss(int(round(seconds))).replace("-", "—")
+
+
+def damage_per_knockdown(rows):
+    """每次击倒平均伤害：只在伤害和击倒都读到、击倒大于 0 的局里，用合计伤害 ÷ 合计击倒。
+    这样不会被某一局一个高伤害除以 1 次击倒拉得很高；返回数字、显示文字和样本数。"""
+    picked = [r for r in rows if in_stats(r) and r["damage"] is not None and r["knockdowns"] not in (None, 0)]
+    if not picked:
+        return {"value": None, "text": "—", "games": 0, "damage": 0, "knockdowns": 0}
+    damage = sum(r["damage"] for r in picked)
+    knockdowns = sum(r["knockdowns"] for r in picked)
+    value = damage / knockdowns
+    return {"value": value, "text": f"{value:,.1f}", "games": len(picked), "damage": damage, "knockdowns": knockdowns}
+
+
+def damage_per_knockdown_series(rows):
+    """每局每次击倒平均伤害的变化曲线：只画读到伤害和击倒、击倒 > 0 的局，按 ended_at 排序。"""
+    points = []
+    for r in rows:
+        if not in_stats(r) or r["damage"] is None or r["knockdowns"] in (None, 0):
+            continue
+        points.append((r["ended_at"] or "", r["damage"] / r["knockdowns"]))
+    return _line_chart(points, fmt=lambda n: f"{n:,.1f}", decimal=True)
+
+
+def combat_summary(rows):
+    """个人统计页「总览」一张卡要的全部数字和三条曲线（已按当前模式筛过）。"""
+    valid = [r for r in rows if in_stats(r)]
+    knock = damage_per_knockdown(valid)
+    return {
+        "games": len(valid),
+        "numbers": group_numbers(valid),
+        "kd": _kd_numbers(valid),
+        "knockdown_damage": knock,
+        "charts": {
+            "kd": _kd_curve(valid),
+            "damage": _series(valid, "damage"),
+            "knockdown_damage": damage_per_knockdown_series(valid),
+        },
+    }
+
+
+CAL_DAYS = 365  # 游玩局数日历热力图固定展示一年（365 天，按周排列正好 53 列）
+CAL_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+CAL_WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+
+def _sunday_index(day):
+    """date.weekday() 是周一到周日 0–6；转成周日到周六的 0–6。"""
+    return (day.weekday() + 1) % 7
+
+
+def play_calendar(rows, range_key, today=None):
+    """游玩局数日历热力图：固定显示一年（53 周，周日到周六），按当前筛选范围填色。
+    range_key 是 panel_ranges 的范围键；today 只给测试用。
+    返回每周 7 个格子：state = void（一年窗口外，不画）/ out（筛选时间外，灰色斜线）/
+    empty（筛选范围内没玩，0 局）/ played（有局，level 1–4 按当天局数深浅）。"""
+    today = today or day_start(datetime.now()).date()
+    days = []
+    for r in rows:
+        if not in_stats(r):
+            continue
+        try:
+            day = game_day(r["ended_at"])
+        except (TypeError, ValueError):
+            day = None
+        if day:
+            days.append(day)
+    counts = {}
+    for day in days:
+        counts[day] = counts.get(day, 0) + 1
+
+    start = end = anchor = None
+    picked = custom_dates(range_key)
+    if picked:
+        start, raw_end = picked
+        end = min(raw_end, today)  # 自选日期可能写到今天之后，只画到今天
+        anchor = end
+    elif range_key == "today":
+        start = end = anchor = today
+    elif range_key in ("season", "last"):
+        number = range_season(range_key)
+        if number is not None:
+            begin, finish = seasons.bounds(number)
+            start = date.fromisoformat(begin[:10])
+            end = min(date.fromisoformat(finish[:10]), today) if finish else today
+            anchor = end
+    elif range_key == "30":
+        if days:
+            start, end = min(days), max(days)
+            anchor = end
+    else:  # 全部（或不认识的键）：整段都算在筛选范围内
+        end = anchor = today
+    if anchor is None:
+        if not days:
+            return None
+        anchor = max(days)
+
+    display_end = anchor
+    display_start = display_end - timedelta(days=CAL_DAYS - 1)  # 365 天；首尾同星期
+    grid_start = display_start - timedelta(days=_sunday_index(display_start))
+    top = 0
+    weeks = []
+    month_labels = []
+    last_month = None
+    for w in range(53):
+        week = []
+        for wd in range(7):
+            day = grid_start + timedelta(days=w * 7 + wd)
+            if day < display_start or day > display_end:
+                games, state = None, "void"
+            elif start is not None and not (start <= day <= end):
+                games, state = None, "out"
+            else:
+                games = counts.get(day, 0)
+                state = "played" if games else "empty"
+                top = max(top, games)
+            week.append({"date": day.isoformat(), "games": games, "level": 0, "state": state, "title": ""})
+        weeks.append(week)
+        first = next((c for c in week if c["state"] != "void"), None)
+        if first and int(first["date"][5:7]) != last_month:
+            last_month = int(first["date"][5:7])
+            label = {"col": w, "label": CAL_MONTHS[last_month - 1]}
+            # 一年窗口从 12 月底开始时，首个月和次年 1 月只隔一周；两个标签会叠在一起。
+            # 前一个月的可见周数不足 3 周时，用后一个标签顶替它，保证月份之间留得开。
+            if month_labels and w - month_labels[-1]["col"] < 3:
+                month_labels[-1] = label
+            else:
+                month_labels.append(label)
+
+    total = 0
+    for week in weeks:
+        for cell in week:
+            if cell["state"] == "played":
+                cell["level"] = min(4, max(1, math.ceil(cell["games"] / top * 4)))
+                total += cell["games"]
+                cell["title"] = f"{cell['date']}：{cell['games']} 局"
+            elif cell["state"] == "empty":
+                cell["title"] = f"{cell['date']}：0 局"
+            elif cell["state"] == "out":
+                cell["title"] = f"{cell['date']}：不在筛选范围"
+    return {
+        "weeks": weeks,
+        "months": month_labels,
+        "weekdays": list(CAL_WEEKDAYS),
+        "start": display_start.isoformat(),
+        "end": display_end.isoformat(),
+        "span": f"{display_start:%Y/%m/%d} – {display_end:%Y/%m/%d}",
+        "total": total,
+        "max": top,
+        "aria": f"游玩局数日历热力图，{display_start:%Y-%m-%d} 到 {display_end:%Y-%m-%d}，共 {total} 局，最多一天 {top} 局",
+    }
+
+
+def _record_sub(row):
+    place = "-".join(value for value in (row["legend"], row["map"]) if value)
+    when = row["ended_at"][:10] if row["ended_at"] else ""
+    return " ".join(value for value in (place, when) if value)
+
+
+def personal_records(rows):
+    """个人纪录（当前统计范围、当前模式）：每个纪录给值和那一局的信息；同值取最近的一局。
+    击杀纪录排除“计分次数”那种局（同 group_numbers）。"""
+    valid = [r for r in rows if in_stats(r)]
+    specs = (
+        ("damage", "最高伤害", lambda r: r["damage"], lambda v: f"{v:,}", valid),
+        ("kills", "最多击杀", lambda r: r["kills"], lambda v: str(v),
+         [r for r in valid if not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)]),
+        ("assists", "最多助攻", lambda r: r["assists"], lambda v: str(v), valid),
+        ("knockdowns", "最多击倒", lambda r: r["knockdowns"], lambda v: str(v), valid),
+        ("survival_time", "最长生存", lambda r: r["survival_time"], lambda v: _mmss_or_dash(v), valid),
+        ("rp_delta", "最高单局 RP", lambda r: r["rp_delta"], signed, valid),
+    )
+    out = []
+    for key, label, value_of, fmt, pool in specs:
+        best = None
+        for row in sorted(pool, key=lambda r: (r["ended_at"] or "", r["match_id"] or 0)):
+            value = value_of(row)
+            if value is not None and (best is None or value >= value_of(best)):
+                best = row
+        value = value_of(best) if best is not None else None
+        out.append({
+            "key": key,
+            "label": label,
+            "value": fmt(value) if value is not None else "—",
+            "sub": _record_sub(best) if best is not None else "当前范围没有这项数据",
+        })
+    return out
+
+
+def _hour_x(hour):
+    return hour / 23 * SERIES_W
+
+
+def _hour_axis_ticks():
+    return [{"left": round(_hour_x(h) / SERIES_W * 100, 2), "label": f"{h:02d}"} for h in HOUR_AXIS_HOURS]
+
+
+def _hourly_decimal_ticks(low, high, most=3):
+    """小时 KD 图用的小数刻度：优先找能给出 2–3 个刻度的 1/2/5 步长，避免只剩一个刻度。"""
+    span = high - low
+    if span <= 0:
+        return []
+    exp = math.floor(math.log10(span))
+    for power in range(exp, exp - 3, -1):
+        for factor in (1, 2, 5):
+            step = factor * 10 ** power
+            start = math.ceil(low / step - 1e-9)
+            stop = math.floor(high / step + 1e-9)
+            digits = max(0, -power)
+            ticks = [round(k * step, digits) + 0.0 for k in range(start, stop + 1)]
+            if 2 <= len(ticks) <= most:
+                return ticks
+    return _series_ticks(low, high, most, decimal=True)
+
+
+def _hourly_line_chart(points, key, fmt, decimal=False):
+    """固定 0–23 点横轴的折线图；某小时没有数据时断线，不把缺口连成 0。"""
+    values = [(p["hour"], p[key]) for p in points if p[key] is not None]
+    if not values:
+        return None
+    nums = [v for _, v in values]
+    low, high = min(nums), max(nums)
+    if high == low:
+        low, high = low - 1, high + 1
+    pad = (high - low) * 0.08
+    low, high = low - pad, high + pad
+
+    def y(v):
+        return SERIES_H - (v - low) / (high - low) * SERIES_H
+
+    ticks = _hourly_decimal_ticks(low, high, 3) if decimal else _series_ticks(low, high, 3, decimal=False)
+    segments, current, dots = [], [], []
+    for point in points:
+        value = point[key]
+        if value is None:
+            if current:
+                segments.append(current)
+                current = []
+            continue
+        px, py = _hour_x(point["hour"]), y(value)
+        current.append((px, py))
+        dots.append({"left": round(px / SERIES_W * 100, 2), "top": round(py / SERIES_H * 100, 2),
+                     "hour": point["hour"], "value": fmt(value)})
+    if current:
+        segments.append(current)
+    lines, areas = [], []
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        lines.append(" ".join(f"{x:.1f},{y0:.1f}" for x, y0 in seg))
+        areas.append(f"{seg[0][0]:.1f},{SERIES_H} "
+                     + " ".join(f"{x:.1f},{y0:.1f}" for x, y0 in seg)
+                     + f" {seg[-1][0]:.1f},{SERIES_H}")
+    return {
+        "w": SERIES_W, "h": SERIES_H, "n": len(values), "lines": lines, "areas": areas, "dots": dots,
+        "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
+        "last": fmt(values[-1][1]),
+    }
+
+
+def _hourly_bar_chart(points):
+    """固定 0–23 点横轴的柱状图；空小时留在轴上但没有柱子，局数用真实 0。"""
+    games = [p["games"] for p in points]
+    top = max(games, default=0)
+    if not top:
+        return None
+    ticks = list(range(top + 1)) if top <= 3 else [0, round(top / 2), top]
+    slot = SERIES_W / 24
+    width = slot * 0.62
+
+    def y(value):
+        return SERIES_H - value / top * SERIES_H
+
+    bars = []
+    for point in points:
+        if not point["games"]:
+            continue
+        left = slot * (point["hour"] + 0.19)
+        y0 = y(point["games"])
+        bars.append({"x": round(left, 1), "y": round(y0, 1), "w": round(width, 1),
+                     "h": round(SERIES_H - y0, 1), "hour": point["hour"], "value": point["games"]})
+    return {
+        "w": SERIES_W, "h": SERIES_H, "bars": bars, "n": sum(games), "max": top,
+        "y_ticks": [{"top": round(y(v) / SERIES_H * 100, 2), "label": f"{v:g}"} for v in ticks],
+    }
+
+
+def time_of_day_stats(rows):
+    """按对局结束时间的小时分 24 个节点，输出 KD/场均伤害折线和局数柱状图。
+    横轴固定 00–23（本机时区）；没有对局的小时 KD/伤害为空、局数为 0，避免把缺口误画成 0。"""
+    buckets = {hour: [] for hour in TIME_HOURS}
+    for r in rows:
+        if not in_stats(r) or not r["ended_at"]:
+            continue
+        try:
+            hour = datetime.strptime(r["ended_at"], "%Y-%m-%d %H:%M:%S").hour
+        except (TypeError, ValueError):
+            continue
+        buckets[hour].append(r)
+    points = []
+    for hour in TIME_HOURS:
+        rs = buckets[hour]
+        if not rs:
+            points.append({"hour": hour, "games": 0, "kd": None, "damage": None, "rp": None,
+                           "kd_text": "—", "damage_text": "—", "rp_text": "—"})
+            continue
+        kd_text = _kd_numbers(rs)["kd"]
+        try:
+            kd = float(kd_text)
+        except (TypeError, ValueError):
+            kd = None
+        damages = [r["damage"] for r in rs if r["damage"] is not None]
+        damage = sum(damages) / len(damages) if damages else None
+        rps = [r["rp_delta"] for r in rs if r["rp_delta"] is not None]
+        rp = sum(rps) if rps else None
+        rp_text = "—" if rp is None else (signed(rp) if rp else "0")
+        points.append({
+            "hour": hour, "games": len(rs), "kd": kd, "damage": damage, "rp": rp,
+            "kd_text": f"{kd:.2f}" if kd is not None else "—",
+            "damage_text": f"{damage:,.0f}" if damage is not None else "—",
+            "rp_text": rp_text,
+        })
+    return {
+        "hours": points,
+        "charts": {
+            "kd": _hourly_line_chart(points, "kd", lambda v: f"{v:.2f}", decimal=True),
+            "damage": _hourly_line_chart(points, "damage", lambda v: f"{v:,.0f}"),
+            "games": _hourly_bar_chart(points),
+            "rp": _hourly_line_chart(points, "rp", lambda v: "0" if not v else signed(int(round(v)))),
+        },
+        "x_ticks": _hour_axis_ticks(),
+        "total_games": sum(p["games"] for p in points),
+    }
+
+
+def _distinct_match_mates(mates, wanted):
+    """每局按 ID（没有 ID 时按名字）去重，防止同一张队友卡片读两次把占比算重。"""
+    out = {}
+    for m in mates:
+        if m["match_id"] not in wanted:
+            continue
+        key = m["player_id"] or (storage.name_key(m["name"]) if m["name"] else None)
+        if not key:
+            continue
+        per = out.setdefault(m["match_id"], {})
+        old = per.get(key)
+        per[key] = dict(m) if old is None else _merge_mate_row(old, dict(m))
+    return out
+
+
+def teammate_shares(rows, mates):
+    """你与队友的伤害/击杀占比。只算自己和至少一名队友同时读到这一项的局；按去重后的队友卡片合计。
+    返回 damage / kills 各一份，没样本时 games=0、text 为 —。"""
+    games = {r["match_id"]: r for r in rows if in_stats(r)}
+    grouped = _distinct_match_mates(mates, games)
+    damage_you = damage_mates = damage_games = 0
+    kill_you = kill_mates = kill_games = 0
+    for mid, people in grouped.items():
+        row = games[mid]
+        mate_damage = [m["damage"] for m in people.values() if m["damage"] is not None]
+        if row["damage"] is not None and mate_damage:
+            damage_you += row["damage"]
+            damage_mates += sum(mate_damage)
+            damage_games += 1
+        counted = any(n in (row["review_note"] or "") for n in COUNTED_KILLS_NOTES)
+        mate_kills = [m["kills"] for m in people.values() if m["kills"] is not None]
+        if not counted and row["kills"] is not None and mate_kills:
+            kill_you += row["kills"]
+            kill_mates += sum(mate_kills)
+            kill_games += 1
+    damage = _share_text(damage_you, damage_mates, damage_games)
+    kills = _share_text(kill_you, kill_mates, kill_games)
+    return {"damage": damage, "kills": kills}
+
+
+def _mate_share_score(mate):
+    """组队摘要里判断最 Carry / 躺赢的比例：你的伤害占比和击杀占比的平均（有哪项算哪项）。"""
+    values = []
+    for key in ("you_damage_share", "you_kill_share"):
+        share = mate.get(key) or {}
+        if share.get("value") is not None:
+            values.append(share["value"])
+    return sum(values) / len(values) if values else None
+
+
+def teammate_highlights(mates):
+    """数据页组队统计的五项队友摘要：
+    最常一起打（局数最多）、上分最多 / 掉分最多（和该队友一起的排位 RP 合计最大 / 最小的正负项）、
+    最 Carry / 躺赢（和你一起时你的伤害占比、击杀占比取平均，最低 / 最高）。
+    mates 是 teammate_table 的结果，都已满足 MIN_MATE_GAMES；某一项没有样本时返回 None。"""
+    eligible = [m for m in mates if m["games"] >= MIN_MATE_GAMES]
+    most = max(eligible, key=lambda m: (m["games"], m["order"] or "")) if eligible else None
+    rp = [(m, m["rp_sum"]) for m in eligible if m["rp_sum"] is not None]
+    gain_pool = [(m, value) for m, value in rp if value > 0]
+    loss_pool = [(m, value) for m, value in rp if value < 0]
+    gain = max(gain_pool, key=lambda item: item[1])[0] if gain_pool else None
+    loss = min(loss_pool, key=lambda item: item[1])[0] if loss_pool else None
+    shares = [(m, _mate_share_score(m)) for m in eligible]
+    shares = [(m, value) for m, value in shares if value is not None]
+    carry = min(shares, key=lambda item: item[1])[0] if shares else None
+    carried = max(shares, key=lambda item: item[1])[0] if shares else None
+    return {"most": most, "gain": gain, "loss": loss, "carry": carry, "carried": carried}

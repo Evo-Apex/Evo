@@ -1,73 +1,86 @@
-{#- 数据页"我的"的常一起玩的队友：卡片（一起打几局、场均名次、RP 走势的小曲线，下面一行是所有对局的场均名次）
-   和完整表格（冠军、场均 RP、小曲线；第一行是"所有对局"参照）两种写法，拆成一个文件。
-   小曲线在 _curves.html（大图也在那里，完整表格页上面那张，调用留在 stats.html 上），这里只有卡片和表格。
-   用 {% from "_stats_mates.html" import mates_card, mates_table %} 导入；everyone 是这个范围里的所有对局（panel_app.group_numbers）。 -#}
+{#- 数据页组队统计的常一起玩的队友：stats?view=team 上默认列 4 人，右下角「查看更多」进 /stats/mates 看全部好友。
+   两张表用同一组列：队友、局数、捍卫者（次数）、场均名次、场均伤害(你/TA)、场均K/D(你/TA)、RP 走势。
+   小曲线在 _curves.html（大图也在那里，全部好友页上面那张，调用留在 stats.html 上），这里只有卡片和表格。
+   用 {% from "_stats_mates.html" import mates_card, mates_table, mate_merge_dialog %} 导入。 -#}
 {% from "_stats_card.html" import card_head %}
 {% from "_curves.html" import spark_cell, spark_head, curve_script %}
 {% from "_peek.html" import peek_foot with context %}
 
-{% macro mates_card(mates, peek, everyone, min_mate_games, min_curve_games, range_label, range_arg) -%}
+{% macro mate_name(m) -%}
+<span class="stats-name"{% if m.player_id %} title="ID {{ m.player_id }}"{% endif %}>{{ m.name }}</span>
+{%- if m.merge_candidates %}<button type="button" class="mate-merge-q" data-mate-merge-open="{{ m.player_id }}" aria-label="检查 {{ m.name }} 的同名玩家 ID" aria-haspopup="dialog" aria-controls="mate-merge-dialog" title="有同名但 ID 不同的玩家，点击确认是否合并">?</button>{% endif %}
+{%- endmacro %}
+
+{% macro mate_pair(you, mate, best) -%}
+<span class="pair-val{% if best == 'you' %} pair-best{% endif %}">{{ you }}</span><span class="pair-sep"> / </span><span class="pair-val{% if best == 'mate' %} pair-best{% endif %}">{{ mate }}</span>
+{%- endmacro %}
+
+{% macro mates_card(mates, peek, min_mate_games, min_curve_games, range_label, range_arg, mode_arg=none) -%}
 <section class="card stats-card peek-card" aria-labelledby="h-mates">
-  {{ card_head('h-mates', '常一起玩的队友 · ' ~ range_label) }}
+  {{ card_head('h-mates', '常一起玩的队友' ~ range_label) }}
   {% if mates %}
   <div class="table-wrap">
-    <table class="stats-table peek-table">
-      <thead><tr><th scope="col">队友</th><th scope="col" class="right">一起打</th><th scope="col" class="right">场均名次</th>{{ spark_head(min_curve_games) }}</tr></thead>
+    <table class="stats-table peek-table mates-card-table">
+      <thead><tr>
+        <th scope="col">队友</th>
+        <th scope="col" class="right">局数</th>
+        <th scope="col" class="right">捍卫者</th>
+        <th scope="col" class="right">场均名次</th>
+        <th scope="col" class="right" title="前面是你的数据，后面是 TA 的；只算双方同时读到伤害的对局">场均伤害(你/TA)</th>
+        <th scope="col" class="right" title="前面是你的数据，后面是 TA 的；只算双方同时读到击杀且名次读到的对局；阵亡 = 局数 − 冠军局数">场均K/D(你/TA)</th>
+        {{ spark_head(min_curve_games) }}
+      </tr></thead>
       <tbody>
         {% for m in mates[:peek] %}
         <tr>
-          <th scope="row"><span class="stats-name">{{ m.name }}</span></th>
-          <td class="right"><span class="num">{{ m.games }}</span> 局</td>
+          <th scope="row">{{ mate_name(m) }}</th>
+          <td class="right num">{{ m.games }}</td>
+          <td class="right"><span class="num">{{ m.wins }}</span> 次</td>
           <td class="right num">{{ m.avg_place }}</td>
+          <td class="right num">{{ mate_pair(m.avg_damage_you, m.avg_damage_mate, m.damage_best) }}</td>
+          <td class="right num">{{ mate_pair(m.kd_you, m.kd_mate, m.kd_best) }}</td>
           {{ spark_cell(m) }}
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="peek-ref">所有对局：场均名次 <span class="num">{{ everyone.avg_place }}</span></p>
-  {{ peek_foot(url_for('stats', part='mates', range=range_arg), '常一起玩的队友', mates|length, '人') }}
+  {{ peek_foot(url_for('stats', part='mates', range=range_arg, mode=mode_arg), '常一起玩的队友', mates|length, '人', more_label='查看更多') }}
   {% else %}
   <div class="stats-empty">这个范围里还没有一起打过 {{ min_mate_games }} 局以上的队友</div>
   {% endif %}
 </section>
 {%- endmacro %}
 
-{% macro mates_table(mates, everyone, min_mate_games, min_curve_games, curves, range_label) -%}
+{% macro mates_table(mates, min_mate_games, min_curve_games, curves, range_label) -%}
 <section class="card stats-card" aria-labelledby="h-mates">
-  {{ card_head('h-mates', '常一起玩的队友 · ' ~ range_label) }}
+  {{ card_head('h-mates', '常一起玩的队友' ~ range_label) }}
   {% if mates %}
   <div class="table-wrap">
     <table class="stats-table mates-table">
       <thead>
         <tr>
           <th scope="col">队友</th>
-          <th scope="col" class="right">一起打</th>
-          <th scope="col" class="right">冠军</th>
+          <th scope="col" class="right">局数</th>
+          <th scope="col" class="right">捍卫者</th>
           <th scope="col" class="right">场均名次</th>
-          <th scope="col" class="right">场均 RP</th>
+          <th scope="col" class="right" title="前面是你的数据，后面是 TA 的；只算双方同时读到伤害的对局">场均伤害(你/TA)</th>
+          <th scope="col" class="right" title="前面是你的数据，后面是 TA 的；只算双方同时读到击杀且名次读到的对局；阵亡 = 局数 − 冠军局数">场均K/D(你/TA)</th>
           {{ spark_head(min_curve_games) }}
         </tr>
       </thead>
       <tbody>
-        <tr class="ref-row">
-          <th scope="row">所有对局<span class="stats-sub">参照</span></th>
-          <td class="right"><span class="num">{{ everyone.games }}</span> 局</td>
-          <td class="right"><span class="num">{{ everyone.wins }}</span> 次<span class="stats-rate num">{{ everyone.win_rate }}</span></td>
-          <td class="right num">{{ everyone.avg_place }}</td>
-          <td class="right num rp-{{ everyone.rp_class }}">{{ everyone.avg_rp }}</td>
-          <td></td>
-        </tr>
         {% for m in mates %}
         <tr{% if m.slot is not none %} data-hl="{{ m.slot }}"{% endif %}>
           <th scope="row">
-            <span class="stats-name"{% if m.player_id %} title="ID {{ m.player_id }}"{% endif %}>{{ m.name }}</span>
+            {{ mate_name(m) }}
             <span class="stats-sub">上次一起：{{ m.last }}</span>
           </th>
-          <td class="right"><span class="num">{{ m.games }}</span> 局</td>
-          <td class="right"><span class="num">{{ m.wins }}</span> 次<span class="stats-rate num">{{ m.win_rate }}</span></td>
+          <td class="right num">{{ m.games }}</td>
+          <td class="right"><span class="num">{{ m.wins }}</span> 次</td>
           <td class="right num">{{ m.avg_place }}</td>
-          <td class="right num rp-{{ m.rp_class }}">{{ m.avg_rp }}</td>
+          <td class="right num">{{ mate_pair(m.avg_damage_you, m.avg_damage_mate, m.damage_best) }}</td>
+          <td class="right num">{{ mate_pair(m.kd_you, m.kd_mate, m.kd_best) }}</td>
           {{ spark_cell(m) }}
         </tr>
         {% endfor %}
@@ -80,4 +93,71 @@
   <div class="stats-empty">这个范围里还没有一起打过 {{ min_mate_games }} 局以上的队友</div>
   {% endif %}
 </section>
+{%- endmacro %}
+
+{% macro mate_merge_dialog(questions) -%}
+{% if questions %}
+<dialog class="dialog mate-merge-dialog" id="mate-merge-dialog" aria-labelledby="h-mate-merge" aria-describedby="mate-merge-desc">
+  <div class="evo-dialog-body">
+    <h2 id="h-mate-merge" tabindex="-1">确认队友 ID</h2>
+    <p class="dialog-desc" id="mate-merge-desc">同样的昵称出现了不同的 ID。请确认它们是不是同一个队友；合并后以游玩局数最多的 ID 为准。</p>
+    <div class="mate-merge-list">
+      {% for q in questions %}
+      <section class="mate-merge-item" data-mate-merge-item data-mate-merge-a="{{ q.id1 }}" data-mate-merge-b="{{ q.id2 }}" hidden>
+        <div class="mate-merge-pair">
+          <div class="mate-merge-person">
+            <span class="mate-merge-id num">{{ q.info1.player_id }}</span>
+            {% if q.info1.ids|length > 1 %}<span class="mate-merge-meta">包含识别 ID：{{ q.info1.ids|join('、') }}</span>{% endif %}
+            <span class="mate-merge-meta">历史共 {{ q.info1.games }} 局 · TA 场均伤害 {{ q.info1.avg_damage }}</span>
+          </div>
+          <span class="mate-merge-vs" aria-hidden="true">对比</span>
+          <div class="mate-merge-person">
+            <span class="mate-merge-id num">{{ q.info2.player_id }}</span>
+            {% if q.info2.ids|length > 1 %}<span class="mate-merge-meta">包含识别 ID：{{ q.info2.ids|join('、') }}</span>{% endif %}
+            <span class="mate-merge-meta">历史共 {{ q.info2.games }} 局 · TA 场均伤害 {{ q.info2.avg_damage }}</span>
+          </div>
+        </div>
+        <form method="post" action="{{ url_for('stats_mate_merge') }}" class="mate-merge-actions">
+          <input type="hidden" name="token" value="{{ token }}">
+          <input type="hidden" name="next" value="{{ request.full_path }}">
+          <input type="hidden" name="ids1" value="{{ q.info1.ids|join(',') }}">
+          <input type="hidden" name="ids2" value="{{ q.info2.ids|join(',') }}">
+          <button type="submit" class="btn btn-primary" name="decision" value="merge" aria-label="合并 {{ q.info1.player_id }} 和 {{ q.info2.player_id }}">合并</button>
+          <button type="submit" class="btn" name="decision" value="separate" aria-label="确认 {{ q.info1.player_id }} 和 {{ q.info2.player_id }} 不是同一人">不是同一人</button>
+        </form>
+      </section>
+      {% endfor %}
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-mate-merge-close>关闭</button>
+    </div>
+  </div>
+</dialog>
+<script>
+(function () {
+  var dialog = document.getElementById("mate-merge-dialog");
+  if (!dialog) return;
+  var opener = null;
+  function closeDialog() { if (dialog.open) dialog.close(); }
+  dialog.querySelectorAll("[data-mate-merge-close]").forEach(function (btn) {
+    btn.addEventListener("click", closeDialog);
+  });
+  dialog.addEventListener("click", function (e) { if (e.target === dialog) closeDialog(); });
+  dialog.addEventListener("close", function () {
+    if (opener && opener.isConnected) opener.focus();
+  });
+  document.querySelectorAll("[data-mate-merge-open]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      opener = btn;
+      var id = btn.dataset.mateMergeOpen;
+      dialog.querySelectorAll("[data-mate-merge-item]").forEach(function (item) {
+        item.hidden = item.dataset.mateMergeA !== id && item.dataset.mateMergeB !== id;
+      });
+      dialog.showModal();
+      dialog.querySelector("h2").focus();
+    });
+  });
+})();
+</script>
+{% endif %}
 {%- endmacro %}

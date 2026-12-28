@@ -141,6 +141,28 @@ def _xp_differs(previous, reading):
     return prev_score is not None and cur_score is not None and prev_score != cur_score
 
 
+def _xp_score_advanced(last, old, read_at, reading, when):
+    """战绩相同、没看到新开局时，两张完整经验页能否按本局 RP 串成相邻两局。"""
+    rp = reading["rp_delta"]
+    if (not rp or last["needs_review"] or last["rp_source"] != SOURCE_XP
+            or set((last["edited"] or "").split(",")).intersection(XP_FIELDS)
+            or any(reading[k] is None for k in ("placement", "kills", "assists"))):
+        return False
+    # 经验页可能比总结页晚读很久。同页动画不能按较早的总结时间计算间隔。
+    cutoff = when - timedelta(seconds=MIN_NEW_MATCH_XP_SECONDS)
+    if not read_at or max(last["ended_at"], read_at) > cutoff.strftime(STAMP):
+        return False
+    previous = datetime.strptime(last["ended_at"], STAMP).timestamp()
+    if any(boundary and previous < boundary <= when.timestamp() for meta in seasons.SEASON_META.values()
+           for boundary in (meta["start"], meta["split2_start"])):
+        return False
+    before, after = (tuple(r.get(k) for k in RANK_FIELDS) for r in (old, reading))
+    score = ranks.score(*before)
+    # 反算段位排除越界进度，允许正好跨段。上次读数后来被纠正过也不作证据。
+    return (score is not None and before == tuple(last[k] for k in RANK_FIELDS)
+            and ranks.rank_at(score) == before and ranks.rank_at(score + rp) == after)
+
+
 def xp_conflicts(reading, xp_time, summary, summary_time):
     """经验值页和总结页对不上的地方。空列表 = 对得上，是同一局。"""
     out = []
@@ -559,6 +581,8 @@ class PostMatch:
 
     def set_account_id(self, account_id):
         """锁定或切换当前会话的平台账号 切号或清空时清旧名防串号"""
+        if self.account_id is not None and self.account_id != account_id:
+            self.saw_start, self.last_xp = False, None
         if account_id is None:
             if self.account_id is None:
                 return
@@ -600,6 +624,7 @@ class PostMatch:
             self.unknown_maps = set()
 
     def reset(self):
+        self.saw_start = False  # 只认本轮实际出现过的开局横幅，模式和地图可能来自上一次读取
         self.match_id = None  # 这一局总结页存进数据库后的编号
         self.summary = None  # 这一局总结页的读数和时间
         self.xp = None  # 这一局读得最好的一次经验值页：(读数, 问题, 截图路径, 时间)
@@ -666,6 +691,9 @@ class PostMatch:
 
     def on_match_start(self, reading, when):
         """开局画面上读了一帧之后调用（reading 来自 match_start.read_match_start）。读到的项记下来，留给这一局用。"""
+        self.saw_start = True
+        if reading is None:  # 反复进入开局横幅，模式和地图已读全
+            return
         new = {k: reading[k] for k in ("mode", "map") if reading[k] is not None and k not in self.info}
         if reading["map"] is None and len(reading["raw_map"]) >= 2:
             self.unknown_maps.add(reading["raw_map"])
@@ -740,6 +768,11 @@ class PostMatch:
         elif self.elim is not None and placement == self.elim[0]:
             return  # 同一个画面又出现了一次
         elif self.elim is not None:
+            gap = (when - self.elim[2]).total_seconds()
+            if gap > SAME_MATCH_SECONDS:
+                self.log(f"[{when:%H:%M:%S}] 两次淘汰画面相隔 {gap:.0f} 秒，中间没看到大厅或新开局，"
+                         f"可能是观战，保留第 {self.elim[0]} 名，忽略第 {placement} 名")
+                return
             self.log(f"[{when:%H:%M:%S}] 这一局又看到\"排名第 {placement}\"（之前是第 {self.elim[0]}），只认第一次")
             return
         locked = self._locked_placement()
@@ -934,8 +967,8 @@ class PostMatch:
             differs = _xp_differs(prev_xp, reading)
             has_data = not problems or reading.get("rp_delta") is not None or reading.get("placement") is not None
             if (gap > SAME_MATCH_SECONDS and has_data) or (gap >= MIN_NEW_MATCH_XP_SECONDS and not problems and differs):
-                why = "且属于新一局" if differs else "，收尾上一局后核对"
-                self.log(f"[{when:%H:%M:%S}] 经验值页距上一局已过 {gap:.0f} 秒{why}，先收尾上一局")
+                why = "，读数有变化" if differs else ""
+                self.log(f"[{when:%H:%M:%S}] 经验值页距上一局已过 {gap:.0f} 秒{why}，先收尾上一局再核对")
                 self.finish()
         if self.xp_done:
             if not self._upgrade_xp_rank(reading, problems, when):
@@ -1051,7 +1084,7 @@ class PostMatch:
     def _reopened_xp(self, reading, problems):
         """是不是在大厅里重新打开了上一局的经验值页：纯净空轮按已读项与上次一致拦截；
         若仅伴随无开局证据的幽灵 HUD 或孤立 hud_end，则在无读数问题且 RP、名次、完整段位总分与所有非空项全一致时同样拦截。"""
-        if self.last_xp is None:
+        if self.last_xp is None or self.saw_start:
             return False
         if all(x is None for x in (self.match_id, self.hud, self.hud_end, self.elim, self.champion)):
             if not self.info and all(self.last_xp.get(k) is not None and self.last_xp[k] == reading.get(k)
@@ -1129,10 +1162,9 @@ class PostMatch:
                  f"重连回来队友还是 {'、'.join(before)}。合进编号 {match_id}（武器时长并进来），删掉编号 {prev['match_id']}")
 
     def _xp_alone(self):
-        """这一轮只有经验值页：没有总结页、对局中、淘汰画面、冠军横幅，也没看到开局画面、没认出传奇（self.info 是空的：
-        回到大厅、新开记录程序时是空的；看到过开局画面的是新的一局，见 tests/test_traditional.py）。"""
-        return not self.info and all(x is None for x in (self.match_id, self.hud, self.hud_end, self.elim,
-                                                         self.champion))
+        """本轮没看到开局横幅或本人传奇，也没有其他结算证据。残留的模式、地图不算开局。"""
+        return not self.saw_start and "legend" not in self.info and all(
+            x is None for x in (self.match_id, self.hud, self.hud_end, self.elim, self.champion))
 
     def _last_match(self, when, *, unknown_name_ok=False):
         """数据库里最近的一局 同账号优先 超出重开时间窗不算
@@ -1165,7 +1197,7 @@ class PostMatch:
     def _xp_of_last_match(self, reading, problems, when):
         """这一轮只有经验值页，多半是在大厅里打开了上一局的（2026-12-02 反馈版 #37：关了游戏再开，新的记录程序不记得上一次
         用过的经验值页，同一局记成了两条）。对上数据库里最近的一局（排位或模式没读出）：
-        - 它已经有经验值页的读数，RP、名次、计分击杀和助攻（读到的）都一样 → 是重新打开的，不再记
+        - 已有经验值页且已读战绩相同 → 仅完整总分与本局 RP 能串起来时另记，否则按回看处理
         - 它没有经验值页，这张读全了、名次一样、计分击杀和助攻不比它多 → 补进它（RP、段位），不另记一局
         返回 True = 处理了；False = 照旧单独记一局。"""
         relaxed = False
@@ -1178,10 +1210,11 @@ class PostMatch:
             last = self._last_match(when)
         if last is None or last["mode"] not in (None, modes.RANKED):
             return False
-        old = {r["field"]: r["value"] for r in storage.readings_of(self.conn, last["match_id"])
-               if r["source"] == SOURCE_XP}
+        xp_rows = [r for r in storage.readings_of(self.conn, last["match_id"]) if r["source"] == SOURCE_XP]
+        old = {r["field"]: r["value"] for r in xp_rows}
         if old:
-            if reading["rp_delta"] is None:
+            if reading["rp_delta"] is None and (relaxed or any(
+                    reading[k] is None for k in ("placement", "kills", "assists"))):
                 return False
             if relaxed:
                 if reading["placement"] is None or not all(
@@ -1192,8 +1225,14 @@ class PostMatch:
                         if reading[k] is not None}
                 if not all(old.get(k) == v for k, v in read.items()):
                     return False
+            read_at = max(r["read_at"] or "" for r in xp_rows)
+            if not relaxed and not problems and _xp_score_advanced(last, old, read_at, reading, when):
+                self.log(f"[{when:%H:%M:%S}] 经验值页与编号 {last['match_id']} 的战绩相同，"
+                         f"段位总分变化与本局 RP {signed(reading['rp_delta'])} 一致，另记一局")
+                return False
             self.last_xp = reading
-            self.log(f"[{when:%H:%M:%S}] 回到了上一局（编号 {last['match_id']}）的经验值页（在大厅里打开的），不重复记")
+            self.log(f"[{when:%H:%M:%S}] 回到了上一局（编号 {last['match_id']}）的经验值页"
+                     "（已读战绩相同，段位总分不足以确认新局），不重复记")
             return True
         if problems or reading["placement"] is None or last["placement"] != reading["placement"]:
             return False

@@ -373,10 +373,14 @@ def collect_hotpath_checks():
     db = DATA_DIR / "live-collect-test" / "hotpath.db"
     db.parent.mkdir(parents=True, exist_ok=True)
     checkpoints = []
+    match_tags = []
 
     def record_checkpoint(line):
         if "[INFO] 在" in line:
-            checkpoints.append((state["frame"], line.split("[INFO] ", 1)[1]))
+            message, _, detail = line.split("[INFO] ", 1)[1].partition("｜局 ")
+            checkpoints.append((state["frame"], message))
+            if detail:
+                match_tags.append(detail.split("｜", 1)[0])
 
     with mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam), \
             mock.patch.object(live_collect, "time", FakeClock()), \
@@ -388,8 +392,8 @@ def collect_hotpath_checks():
             mock.patch.object(live_collect.LobbyWatcher, "update"), \
             mock.patch.object(live_collect, "read_match_start",
                               return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
-            mock.patch.object(live_collect.Hud, "own_legend",
-                              lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
+            mock.patch.object(live_collect.Hud, "player_view",
+                              lambda hud, frame: ("wraith" if state["showing"] == "存活" else None, False)), \
             mock.patch.object(live_collect.Hud, "mate_legend", return_value=None), \
             mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
             mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
@@ -409,7 +413,9 @@ def collect_hotpath_checks():
     out[f"局内存活转吃鸡奇数首帧即认出冠军横幅（placements={placements}, detect={detect_calls}）"] = (
         placements == [1] and "冠军" in detect_calls and "存活" not in detect_calls)
     out[f"跳过总结页时立即报入库，第三张大厅新帧才切页（{checkpoints}）"] = (
-        checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+        len(match_tags) == 4 and len(set(match_tags)) == 1
+        and checkpoints == [(1, "在 #1(预计) 编号局内（开局画面｜排位）｜进局"),
+                        (2, "在 #1(预计) 编号局内（存活｜排位）"),
                         (3, "在局外（识别到：冠军横幅）｜离开 #1(预计)"),
                         (4, "在局外（识别到：冠军横幅）｜入库 #1"),
                         (8, "在局外（识别到：大厅）")])
@@ -503,8 +509,8 @@ def _play_foreground(*, back_to_lobby=True):
             mock.patch.object(live_collect.LobbyWatcher, "update"), \
             mock.patch.object(live_collect, "read_match_start",
                               return_value={"mode": "ranked", "map": None, "raw_map": ""}), \
-            mock.patch.object(live_collect.Hud, "own_legend",
-                              lambda hud, frame: "wraith" if state["showing"] == "存活" else None), \
+            mock.patch.object(live_collect.Hud, "player_view",
+                              lambda hud, frame: ("wraith" if state["showing"] == "存活" else None, False)), \
             mock.patch.object(live_collect.Hud, "mate_legend", return_value=None), \
             mock.patch.object(live_collect.Hud, "knocked", return_value=False), \
             mock.patch.object(live_collect.Hud, "spectating", return_value=False), \
@@ -619,6 +625,8 @@ def squad_out_debounce_and_recover_checks():
 
     import screens
 
+    recording_frames = []
+
     def run_seq(name, sequence):
         stop = threading.Event()
         state = {"showing": None}
@@ -642,6 +650,7 @@ def squad_out_debounce_and_recover_checks():
                     stop.set()
                 if item == "旧帧":
                     return None
+                self.dark = item == "黑帧"
                 state["showing"] = item
                 return blank
 
@@ -681,6 +690,9 @@ def squad_out_debounce_and_recover_checks():
             probe_calls.append(state["showing"])
             return None
 
+        def spy_recording(self, screen, watcher, frame):
+            recording_frames.append((state["showing"], not watcher.skip_highlight_frame, watcher.spectator_view))
+
         db = DATA_DIR / "live-collect-test" / f"{name}.db"
         db.parent.mkdir(parents=True, exist_ok=True)
         db.unlink(missing_ok=True)
@@ -688,6 +700,7 @@ def squad_out_debounce_and_recover_checks():
         with contextlib.ExitStack() as stack:
             for ctx in (
                 mock.patch.object(live_collect.wgc_capture, "GameCamera", FakeCam),
+                mock.patch.object(live_collect.match_recording.MatchRecorder, "update", spy_recording),
                 mock.patch.object(live_collect, "time", FakeClock()),
                 mock.patch.object(live_collect, "LazyEngine", FakeEngine),
                 mock.patch.object(live_collect.game_window, "game_pid", return_value=None),
@@ -702,12 +715,11 @@ def squad_out_debounce_and_recover_checks():
                                   return_value={"mode": "ranked", "map": None, "raw_map": ""}),
                 mock.patch.object(live_collect, "read_eliminated",
                                   return_value={"placement": 12, "score": 0.9, "raw": "12"}),
-                mock.patch.object(live_collect.Hud, "own_legend",
-                                  lambda hud, frame: "wraith" if state["showing"] == "存活" else None),
+                mock.patch.object(live_collect.Hud, "player_view",
+                                  lambda hud, frame: ("wraith" if state["showing"] == "存活" else None,
+                                                      state["showing"] == "观战和返回大厅")),
                 mock.patch.object(live_collect.Hud, "mate_legend", return_value=None),
                 mock.patch.object(live_collect.Hud, "knocked", return_value=False),
-                mock.patch.object(live_collect.Hud, "spectating",
-                                  lambda hud, frame: state["showing"] == "观战和返回大厅"),
                 mock.patch.object(live_collect.Hud, "spectated_legend", return_value=None),
                 mock.patch.object(live_collect.Hud, "mode_badge", return_value=None),
                 mock.patch.object(live_collect.Hud, "top_snip", return_value="top"),
@@ -723,7 +735,7 @@ def squad_out_debounce_and_recover_checks():
         return [r["placement"] for r in rows], played, logs, pack_in_match, probe_calls
 
     # 单帧 squad_out 后紧跟静止旧帧不得击穿 2 帧防抖 也不得落黑洞
-    seq_single = ["开局", "存活", "伪小队", "旧帧", "存活", "存活"]
+    seq_single = ["开局", "存活", "伪小队", "旧帧", "存活", "黑帧", "存活"]
     p1, played1, logs1, packs1, probes1 = run_seq("sq-single", seq_single)
     alive_packs1 = [im for lbl, im in packs1 if lbl == "存活"]
 
@@ -749,6 +761,11 @@ def squad_out_debounce_and_recover_checks():
         "待确认的返回大厅按钮和观战标签同帧出现，不把自己记成先成盒":
             played4.count("match_end") == 1 and not any("→ 成盒" in line for line in logs4)
             and any("自己最后是存活" in line for line in logs4),
+        "全队淘汰待确认时，首帧和缓存帧都只跟踪观战残字":
+            [r[1:] for r in recording_frames if r[0] == "观战和返回大厅"] == [(False, True), (False, True)],
+        "黑帧和没有观战证据的全队淘汰待确认帧不采高光，恢复本人当帧可采":
+            [r[1:] for r in recording_frames[:7]] == [(True, False), (True, False), (False, False), (False, False),
+                                                      (True, False), (False, False), (True, False)],
         f"伪 eliminated 后连看 3 帧存活自愈并压制后台探测（placements={p3}, recovered={len(recovered_logs)}, alive_packs={alive_packs3}, probes={probes3}）":
             p3 == [1] and len(recovered_logs) == 1 and alive_packs3 and all(alive_packs3) and "存活" not in probes3,
     }

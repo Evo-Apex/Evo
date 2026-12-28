@@ -522,6 +522,18 @@ def _merge_tables(conn, mapping=None):
             conn.executemany(_insert_sql("main.season_stats", season_cols), season_batch)
             counts["seasons"] = len(season_batch)
     counts["packs"] = pack_storage.merge_pack_batches(conn, account_of=_mapped_account)
+    # 合并队友 ID 人工决定 表不存在时跳过 本机已有配对保持不动
+    has_src_merges, has_main_merges = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM src.sqlite_master WHERE type='table' AND name='teammate_merges'), "
+        "EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='teammate_merges')"
+    ).fetchone()
+    if has_src_merges and has_main_merges:
+        conn.execute(
+            "INSERT OR IGNORE INTO main.teammate_merges (id1, id2, merged, decided_at) "
+            "SELECT CASE WHEN id1 <= id2 THEN id1 ELSE id2 END, "
+            "CASE WHEN id1 <= id2 THEN id2 ELSE id1 END, merged, decided_at "
+            "FROM src.teammate_merges WHERE id1 <> id2"
+        )
     return counts
 
 

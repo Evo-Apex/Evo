@@ -1,28 +1,29 @@
-{#- 数据页"我的"的最常用武器（2026-10-24）：卡片（卡片那页先列 5 把，只有武器和占比，横条和拿得最久的那把比）
-   和完整表格（每把拿在手上多久、占比、局数，第一行合计）两种写法，拆成一个文件，加一列、改规则只动这里。
+{#- 数据页个人统计的最常用武器（2026-10-24）：卡片（先列 5 把，武器、占比、拾取次数）
+   和完整表格（每把拿在手上多久、占比、局数、拾取次数，第一行合计）两种写法，拆成一个文件，加一列、改规则只动这里。
    占比横条在 _stats_cells.html。用 {% from "_stats_weapons.html" import weapons_card, weapons_table %} 导入；变量由 stats.html 传进来。 -#}
 {% from "_stats_card.html" import card_head %}
 {% from "_stats_cells.html" import share_bar %}
 {% from "_peek.html" import peek_foot with context %}
 
-{% macro weapons_card(weapons, peek, range_label, range_arg) -%}
+{% macro weapons_card(weapons, peek, range_label, range_arg, mode_arg=none) -%}
 <section class="card stats-card peek-card" aria-labelledby="h-weapons">
-  {{ card_head('h-weapons', '最常用武器 · ' ~ range_label) }}
+  {{ card_head('h-weapons', '最常用武器' ~ range_label) }}
   {% if weapons %}
   <div class="table-wrap">
     <table class="stats-table peek-table">
-      <thead><tr><th scope="col">武器</th><th scope="col" class="share-col">占比</th></tr></thead>
+      <thead><tr><th scope="col">武器</th><th scope="col" class="share-col">占比</th><th scope="col" class="right">拾取次数</th></tr></thead>
       <tbody>
         {% for w in weapons[:peek] %}
         <tr>
           <th scope="row">{{ w.name }}</th>
           {{ share_bar(w.bar, w.share) }}
+          <td class="right num">{{ w.pickups }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  {{ peek_foot(url_for('stats', part='weapons', range=range_arg), '最常用武器', weapons|length, '把') }}
+  {{ peek_foot(url_for('stats', part='weapons', range=range_arg, mode=mode_arg), '最常用武器', weapons|length, '把') }}
   {% else %}
   <div class="stats-empty">这个范围里还没有记下武器</div>
   {% endif %}
@@ -31,7 +32,7 @@
 
 {% macro weapons_table(weapons, weapon_all, range_label) -%}
 <section class="card stats-card" aria-labelledby="h-weapons">
-  {{ card_head('h-weapons', '最常用武器 · ' ~ range_label) }}
+  {{ card_head('h-weapons', '最常用武器' ~ range_label) }}
   {% if weapons %}
   <div class="table-wrap">
     <table class="stats-table weapons-table">
@@ -41,6 +42,7 @@
           <th scope="col" class="right">拿在手上</th>
           <th scope="col" class="share-col">占比</th>
           <th scope="col" class="right">局数</th>
+          <th scope="col" class="right">拾取次数</th>
         </tr>
       </thead>
       <tbody>
@@ -49,6 +51,7 @@
           <td class="right num">{{ weapon_all.time }}</td>
           <td class="share-col"><span class="num">100%</span></td>
           <td class="right num">{{ weapon_all.games }}</td>
+          <td class="right num">{{ weapon_all.pickups }}</td>
         </tr>
         {% for w in weapons %}
         <tr>
@@ -56,6 +59,7 @@
           <td class="right num">{{ w.time }}</td>
           {{ share_bar(w.bar, w.share) }}
           <td class="right num">{{ w.games }}</td>
+          <td class="right num">{{ w.pickups }}</td>
         </tr>
         {% endfor %}
       </tbody>

@@ -7,10 +7,10 @@
   （/stats/<part>?view=all，筛选跟着带过去，"← 全体玩家"回来；锁着、还没下载过时回到卡片那页）；
   "你"和全体比（不算待确认的局）；武器的"你"是自己的占比（只是对照，不分好坏）；
   你在 Evo 玩家中（超过多少玩家，一样的算一半）；段位分布标出你的段位；范围、模式、段位筛选（匹配包括没认出模式的局）
-- 数据页"我的"上面有切换
+- 左侧「数据」下面有个人统计 / 组队统计 / 全体玩家 / 历史赛季二级入口
 
 运行：python tests/test_global_stats.py
-- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_legends.html`、`_stats_mates.html`、`_stats_tabs.html`、`_stats_weapons.html`
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_legends.html`、`_stats_mates.html`、`_stats_weapons.html`
 """
 
 import gzip
@@ -262,8 +262,11 @@ def checks():
         and "/settings#stats" in locked)
 
     mine = page("/stats")
-    out["数据页\"我的\"：上面有切换（我的 / 全体玩家），选中的是我的"] = (
-        'aria-current="page">我的</a>' in mine and 'href="/stats?view=all"' in mine)
+    out["左侧「数据」下有四个二级入口，个人统计默认高亮，页面顶部不再重复摆标签"] = (
+        'data-nav-group="stats"' in mine
+        and '<a href="/stats" data-nav-sub="personal" class="active" aria-current="page">' in mine
+        and all(f'href="{href}"' in mine for href in ("/stats?view=team", "/stats?view=all", "/seasons"))
+        and "stats-tabs" not in mine)
 
     reply = client.post("/settings/telemetry", data={"token": token, "on": "1", "next": "/stats?view=all"})
     out["点\"开启匿名统计\"：开启了，回到全体玩家"] = (
@@ -285,9 +288,10 @@ def checks():
         and gets[0][2].get("User-Agent") == f"Evo/{storage.APP_VERSION}")
 
     full = page()
-    out["下载好：人数、局数、更新时间（本机时间），有刷新按钮，不再自动下载"] = (
+    out["下载好：人数、局数、更新时间（本机时间），刷新按钮和筛选栏同一行，不再自动下载"] = (
         "12</span> 名玩家" in full and "340</span> 局" in full and "更新于 今天" in full
-        and 'id="everyone-refresh"' in full and "refresh();" not in full)
+        and 'id="everyone-refresh"' in full and "refresh();" not in full
+        and full.index('class="filters"') < full.index('id="everyone-refresh"'))
     hot, combos = page("/stats/legends?view=all&range=all"), page("/stats/combos?view=all&range=all")
     out["两列卡片：传奇热度、热门组合、大家常用的武器、你在 Evo 玩家中；段位分布在下面"] = (
         re.search(r'<div class="stats-grid">.*id="h-hot".*id="h-combos".*id="h-weapons".*id="h-you".*</div>\s*<details', full, re.S)
@@ -315,7 +319,7 @@ def checks():
         and f'title="{"、".join(COMBOS[0])}"' in full and "查看全部 <span class=\"num\">7</span> 个组合" in full
         and len(rows_of(combos)) == 7)
     out["完整的表格没有颁奖台（全都是表格行）"] = 'class="podium' not in hot and 'class="podium' not in combos
-    out["完整的表格：\"← 全体玩家\"回到卡片那页，没有\"我的 / 全体玩家\"切换"] = (
+    out["完整的表格：\"← 全体玩家\"回到卡片那页，没有数据分类标签"] = (
         '<a class="back-link" href="/stats?view=all&amp;range=all&amp;mode=ranked&amp;tier=all">' in hot
         and "stats-tabs" not in hot and 'class="peek-more"' not in hot)
     out["\"你\"：恶灵 5 局（待确认那局算局数、不算名次）场均 8.0，比全体 9.5 好，有箭头和读屏文字"] = (

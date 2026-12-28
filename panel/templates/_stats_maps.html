@@ -1,29 +1,31 @@
 <section class="card stats-card" aria-labelledby="h-maps">
-  <div class="card-head"><h2 id="h-maps">地图表现 · 本赛季排位</h2></div>
-  {% if account_view.all %}
-  <div class="stats-empty">切换到一个游戏账号后查看地图表现</div>
-  {% elif map_rows %}
-  {% set metrics = (('avg_rp', '场均 RP', 'rp'), ('top10', '前十率', 'placement'), ('top5', '前五率', 'placement'),
-                    ('avg_damage', '场均伤害', 'damage'), ('avg_kills', '场均击杀', 'kills')) %}
+  <div class="card-head"><h2 id="h-maps">地图统计{{ range_label }}</h2></div>
+  {% if map_rows %}
+  {% set metrics = (('avg_damage', '场均伤害', 'damage'), ('avg_kills', '场均击杀', 'kills'),
+                    ('damage_per_knockdown', '平均击倒伤害', 'knockdowns'), ('rp_total', '累计 RP', 'rp')) %}
   <div class="table-wrap">
     <table class="stats-table maps-table">
       <thead><tr>
         <th scope="col">地图</th>
         <th scope="col" aria-sort="descending">统计局数</th>
+        <th scope="col">场均名次</th>
+        <th scope="col" title="胜率是第一名比例；前五率是第 1–5 名比例">胜率 / 前五率</th>
         {% for key, label, sample in metrics %}<th scope="col">{{ label }}</th>{% endfor %}
         <td class="map-go"></td>
       </tr></thead>
       <tbody>
         {% for m in map_rows %}
         {% set name = m.name or '地图未知' %}
+        {% set match_range = range_key if range_key in ('season', 'last', 'all') else 'all' %}
+        {% set query = {'range': match_range, 'map': m.name or unknown_map, 'stats': '1'} %}
+        {% if mode_key %}{% set _ = query.update({'mode': mode_key}) %}{% endif %}
         <tr>
-          <th scope="row"><a class="map-match-link" href="{{ url_for('matches', range='season', mode='ranked', map=m.name or unknown_map, stats='1') }}">{{ name }}</a></th>
+          <th scope="row"><a class="map-match-link" href="{{ url_for('matches', **query) }}">{{ name }}</a></th>
           <td class="num">{{ m.games }}</td>
+          <td class="num">{{ m.avg_place }}</td>
+          <td class="num">{{ m.win_rate }} / {{ m.top5 }}</td>
           {% for key, label, sample in metrics %}
-          <td>
-            <span class="num{% if key == 'avg_rp' %} rp-{{ m.rp_class }}{% endif %}">{{ m[key] }}</span>
-            {% if m.samples[sample] < m.games %}<span class="stats-sub">{{ m.samples[sample] }} 局</span>{% endif %}
-          </td>
+          <td><span class="num{% if key == 'rp_total' %} rp-{{ m.rp_total_class }}{% endif %}">{{ m[key] }}</span></td>
           {% endfor %}
           <td class="map-go" aria-hidden="true"><svg class="peek-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></td>
         </tr>
@@ -32,6 +34,6 @@
     </table>
   </div>
   {% else %}
-  <div class="stats-empty">本赛季还没有可统计的排位对局</div>
+  <div class="stats-empty">当前范围和模式下没有可统计的地图对局</div>
   {% endif %}
 </section>

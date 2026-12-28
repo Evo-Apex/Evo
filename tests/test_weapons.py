@@ -182,7 +182,7 @@ def panel_checks():
     conn = storage.connect(path)
     start = datetime(2026, 10, 1, 20, 0, 0)
     ids = [storage.insert_match(conn, {"ended_at": f"{start + timedelta(minutes=30 * i):%Y-%m-%d %H:%M:%S}",
-                                       "player_name": "Me", "placement": 5}) for i in range(32)]
+                                       "player_name": "Me", "placement": 5, "mode": "ranked"}) for i in range(32)]
     # 最早的一局（不在"近 30 局"里）：克雷贝尔拿了很久
     storage.save_weapon_holds(conn, ids[0], [("kraber", 0.0, 1000.0)])
     # 最近的两局：第一次拿到武器 60 秒以后才算
@@ -197,7 +197,7 @@ def panel_checks():
     empty_path = FOLDER / "no_weapons.db"
     empty_path.unlink(missing_ok=True)
     conn = storage.connect(empty_path)
-    storage.insert_match(conn, {"ended_at": "2026-10-01 20:00:00", "placement": 3})
+    storage.insert_match(conn, {"ended_at": "2026-10-01 20:00:00", "placement": 3, "mode": "ranked"})
     conn.close()
     panel_app.app.config["DB"] = empty_path
     empty = panel_app.app.test_client().get("/stats").get_data(as_text=True)
@@ -218,15 +218,15 @@ def panel_checks():
             for row in re.findall(r"<tr[^>]*>(.*?)</tr>", section(recent).split("<tbody>")[-1], re.S)]
     both = section(recent) + section(recent_full)
     return {
-        f"最常用武器：只算第一次拿到武器 1 分钟以后的，按时间排（{rows}）": rows == [
-            ["合计", "6 分 35 秒", "100%", "2"],
-            ["R-301", "4 分 30 秒", "68%", "1"],
-            ["平行步枪", "1 分 5 秒", "16%", "1"],
-            ["辅助手枪", "1 分 0 秒", "15%", "1"]],
-        f"卡片上只列占比（{card}）": card == [["R-301", "68%"], ["平行步枪", "16%"], ["辅助手枪", "15%"]],
+        f"最常用武器：只算第一次拿到武器 1 分钟以后的，按时间排，并统计拾取次数（{rows}）": rows == [
+            ["合计", "6 分 35 秒", "100%", "2", "4"],
+            ["R-301", "4 分 30 秒", "68%", "1", "2"],
+            ["平行步枪", "1 分 5 秒", "16%", "1", "1"],
+            ["辅助手枪", "1 分 0 秒", "15%", "1", "1"]],
+        f"卡片上列占比和拾取次数（{card}）": card == [["R-301", "68%", "2"], ["平行步枪", "16%", "1"], ["辅助手枪", "15%", "1"]],
         "1 分钟以内的不算（EVA-8 只在前 50 秒拿过，不出现）": "EVA-8" not in both,
         "近 30 局：更早的局不算；全部：算上": "克雷贝尔" not in both and "克雷贝尔" in section(everything),
-        "数据页最上面是最常用武器": recent.find('id="h-weapons"') < recent.find('id="h-mates"'),
+        "个人统计页有最常用武器，组队相关卡片不在个人统计页": 'id="h-weapons"' in recent and 'id="h-mates"' not in recent,
         "页面上不写怎么统计的（用户决定）": not re.search(r"1 分钟|60 秒|第一次拿到", both),
         "没有武器数据时写明，不出空表": "这个范围里还没有记下武器" in empty and "weapons-table" not in empty,
     }

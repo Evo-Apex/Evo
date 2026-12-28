@@ -138,7 +138,9 @@ def check_page():
     out["没有没读的：铃铛上不显示数，读屏只念'消息'"] = all(badge(b) is None and 'aria-label="消息"' in b for b in found)
     empty = client.get("/messages").get_data(as_text=True)
     out["没有消息：只写'还没有消息'（不再解释），没有清空按钮"] = (
-        "还没有消息" in empty and "组队" not in empty and "保留" not in empty and 'id="msg-clear-open"' not in empty)
+        "还没有消息" in empty and "组队页" not in empty and "组队大厅" not in empty
+        and "messages?kind=squad" not in empty and "msg-kind-squad" not in empty
+        and "保留" not in empty and 'id="msg-clear-open"' not in empty)
 
     now = time.time()
     messages.add("pc", "内存快用完了", "录像开着时内存快用完了", link="/settings#h-video", key="pc:ram:1", at=now - 60)
@@ -153,7 +155,8 @@ def check_page():
     items = re.findall(r'<li class="card msg-item[^"]*">.*?</li>', pc_only, re.S)
     out["按种类看：只列电脑的，标签上写着每种几条，这一种是选中的；没有'组队'这一类"] = (
         len(items) == 1 and "内存快用完了" in items[0] and 'class="on" aria-current="page">电脑 <span class="num msg-tab-n">1</span>' in pc_only
-        and '>全部 <span class="num msg-tab-n">4</span>' in pc_only and "组队" not in pc_only)
+        and '>全部 <span class="num msg-tab-n">4</span>' in pc_only
+        and "组队大厅" not in pc_only and "messages?kind=squad" not in pc_only and "msg-kind-squad" not in pc_only)
     out["没读的标'新'；打开就算读过（只算看到的这一条）"] = 'is-new' in items[0] and '<span class="msg-new">新</span>' in items[0] and messages.unread() == 3
     found = bells(pc_only)
     out["打开以后铃铛上的数跟着少（3），在消息页时铃铛是选中的"] = all(badge(b) == "3" and 'aria-current="page"' in b for b in found)
@@ -202,7 +205,8 @@ def check_squad_gone():
     client = panel_app.app.test_client()
     home = client.get("/").get_data(as_text=True)
     out["组队页没了（/squad 回 404），侧边栏、总览页没有组队"] = (
-        client.get("/squad").status_code == 404 and "组队" not in home and "sq-rate" not in home)
+        client.get("/squad").status_code == 404 and 'href="/squad"' not in home
+        and "组队大厅" not in home and "给刚才的队友评个分" not in home and "sq-rate" not in home)
     app_code = (ROOT / "code" / "evo_app.py").read_text(encoding="utf-8")
     out["托盘启动时删组队留下的东西（和素材池的一起，在搬数据文件夹之前）"] = (
         "squad_leftovers.clean(log)" in app_code and "squad_watch" not in app_code
