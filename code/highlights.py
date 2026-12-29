@@ -2,7 +2,7 @@
 
 三处用它：
 - 录制模式"只录高光"（match_recording.py）：照样录整局，一局结束、击杀助攻读完以后 keep_only：切出片段，再删掉整局
-  （一个勾了的事件都没有时整局也删掉，2026-12-01 用户改的，以前留着；切不成留着）
+  （确认没有勾选的事件也删，识别不全或切不成留着）
 - 录像页上整局录像的"保存高光"按钮（panel_recordings.py）：save，整局留着。已经存过高光的不能再点（用户定的；自己剪的不算）
 - 录像页上的"快速剪辑"（2026-11-26 用户要的，docs/录像.md 定下来的第 11 条）：save_edit，玩家在一局里挑几段、排好先后，
   直接切、接成一个视频（"整局_剪辑1"），整局留着。用户定的：直接切不重新压缩、先只剪一局、剪辑的不自动删（硬盘超过上限
@@ -139,6 +139,15 @@ def describe_keep(rules):
     return " / ".join(parts)
 
 
+def counts_match(counts, rules):
+    """局内标记和同局总结独立核对同一门槛，不将两份计数相加。"""
+    for kind in rules.get("events") or ():
+        minimum = max(1, int(rules.get("min_kills") or 1)) if kind == "kill" else 1
+        if counts.get(kind, 0) >= minimum:
+            return True
+    return False
+
+
 def matches_keep(events, rules):
     """这一局的事件是否满足保留条件（勾选多项时满足任一项即保留）。没开启时始终返回 True。"""
     if not rules or not rules.get("enabled"):
@@ -146,18 +155,12 @@ def matches_keep(events, rules):
     wanted = set(rules.get("events") or ())
     if not wanted:
         return True
-    events = events or []
-    if "champion" in wanted and any(e.get("kind") == "champion" for e in events):
-        return True
-    if "kill" in wanted:
-        kills = sum(int(e.get("count") or 1) for e in events if e.get("kind") == "kill")
-        if kills >= max(1, int(rules.get("min_kills") or 1)):
-            return True
-    if "knock" in wanted and any(e.get("kind") == "knock" for e in events):
-        return True
-    if "assist" in wanted and any(e.get("kind") == "assist" for e in events):
-        return True
-    return False
+    counts = {}
+    for event in events or ():
+        kind = event.get("kind")
+        if kind in wanted:
+            counts[kind] = counts.get(kind, 0) + int(event.get("count") or 1) if kind == "kill" else 1
+    return counts_match(counts, rules)
 
 
 def sidecar_place(meta):
@@ -174,46 +177,53 @@ def sidecar_place(meta):
     return place if isinstance(place, int) and place >= 1 else None
 
 
-def keep_verdict(video, meta, rules):
+def _valid_events(events):
+    """区分合法的空列表和写坏的事件记录，后者不能拿来判定零杀。"""
+    return isinstance(events, list) and all(
+        isinstance(e, dict) and isinstance(e.get("kind"), str) and e["kind"]
+        and type(e.get("count", 1)) is int and e.get("count", 1) > 0 for e in events)
+
+
+def keep_verdict(video, meta, rules, *, summary_counts=None):
     """这一局留不留：(留不留, 写日志的原因)。原因是 None 时不用写日志。
 
-    删整局之前的两道核对（2026-12-08，误删吃鸡局是玩家不能接受的）：
-    1. 事件（matches_keep）：吃鸡横幅、击杀数、击倒、助攻现在这套
-    2. 名次（.json 的 match.place）：仅当保留条件包含 champion 时才核对——吃鸡横幅可能没认出来
-       （降频以后最大 0.6 秒，或录像在横幅出现前结束），所以名次是 1 也算吃鸡；名次读不出来
-       （.json 里没这项、不是数字）当作"判断不了"，留着（原则 4）。未勾选 champion 时不按名次兜底。
-    收藏的录像不按保留条件删（整局旁边的 .favorite 标记，用 recorder.is_favorite 判；读不到也当收藏）。
-    只有"没有满足任何保留事件、且（未勾选 champion 或读到名次 > 1）"才删。"""
+    录像事件和同局总结各自核对门槛。只在玩家勾了冠军时核对名次，任一来源确认第一都保留。
+    收藏、事件列表不完整或需要但读不出名次时也保留。"""
     try:
         if recorder.is_favorite(video):
             return True, KEEP_FAVORITE_LOG
     except OSError:
         return True, KEEP_FAVORITE_LOG
-    if matches_keep(meta.get("events") or [], rules):
+    if not _valid_events(meta.get("events")):
+        return True, "录像的事件列表不完整，整局留着"
+    if matches_keep(meta["events"], rules):
         return True, None
+    if summary_counts and counts_match(summary_counts, rules):
+        return True, "本局总结满足保留条件，整局留着"
     wanted = set((rules or {}).get("events") or ())
     if "champion" not in wanted:
         return False, None
     place = sidecar_place(meta)  # 此处有意为之 宁可多留也不误删吃鸡局和未知缺名次局
     if place == 1:
         return True, None
-    if place is None:
+    if place is None and (summary_counts or {}).get("champion") != 0:
         return True, "这一局的 .json 里读不出名次，判断不了吃没吃鸡，整局留着"
     return False, None
 
 
-def prune_unmatched(video, rules, log=print):
+def prune_unmatched(video, rules, log=print, *, summary_counts=None):
     """整局模式开启了保留条件时：读 .json 里的事件，满足任一条件保留（返回 True），否则删掉整局 MP4 及旁边的 .json、.jpg
     （返回 False）。读不到 .json（如未完成录像）时不删。
 
-    删之前还要过 keep_verdict 的两道核对：收藏的一律留着；勾了 champion 时名次是 1 或读不出来也留着。"""
+    删之前还要过 keep_verdict 核对：收藏、事件不完整、同局总结达标的一律留着；
+    勾了 champion 时任一来源确认第一，或封装名次与同局总结均未读出名次时也留着。"""
     if not rules or not rules.get("enabled"):
         return True
     video = Path(video)
     meta = read_meta(video)
     if not isinstance(meta, dict) or is_clip(meta):
         return True
-    keep, said = keep_verdict(video, meta, rules)
+    keep, said = keep_verdict(video, meta, rules, summary_counts=summary_counts)
     if keep:
         if said:
             log(f"录像：{said}（{video.name}）")
@@ -231,16 +241,34 @@ def prune_unmatched(video, rules, log=print):
 
 # ---------- 算片段 ----------
 
+def selected(picked):
+    """前后都设成零秒的事件不剪，也不参与删片前的核对。"""
+    return {k for k, c in (picked or {}).items() if c.get("on") and (c.get("before") != 0 or c.get("after") != 0)}
+
+
+def _valid_time(event, duration):
+    t = event.get("t")
+    return type(t) in (int, float) and 0 <= t <= duration  # 同时排除布尔值、NaN 和无穷大
+
+
+def _window(event, duration, choice):
+    """先看事件在录像里有没有可剪的范围，不能靠挪动关键帧把空区间变成片段。"""
+    if not choice or not choice.get("on") or not _valid_time(event, duration):
+        return None
+    t = event["t"]
+    start, end = max(0.0, t - choice["before"]), min(float(duration), t + choice["after"])
+    return (start, end) if end > start else None
+
+
 def plan(events, duration, picked, keyframes=None):
     """要切的几段 [{"start", "end", "hits": [勾了的事件]}]，按时间排好。每个勾了的事件从 t − 前几秒 到 t + 后几秒（不超出录像），
     开头挪到它前面最近的关键帧（给了 keyframes 的话），前后重叠或刚好接上的合成一段（连着几个击杀是一段）。"""
     windows = []
     for e in events:
-        c, t = picked.get(e.get("kind")), e.get("t")
-        # NaN（JSON 里可以写 NaN 字面量）不挡的话 max/min 会把它落成整段，整局都算成一次"击杀"
-        if not c or not c.get("on") or isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
+        window = _window(e, duration, picked.get(e.get("kind")))
+        if window is None:
             continue
-        start, end = max(0.0, t - c["before"]), min(float(duration), t + c["after"])
+        start, end = window
         if keyframes:
             start = snap(keyframes, start)
         if end > start:
@@ -518,22 +546,27 @@ def _remove(path):
         return True
 
 
-def save(ffmpeg, video, picked, log=print):
+def save(ffmpeg, video, picked, log=print, *, meta=None):
     """按 picked（choices 的结果）从整局录像 video 切出高光，存在录像根目录的「highlights」文件夹里（2026-12-06 用户定的，
     以前存在整局旁边）。返回片段的路径（按时间排）；一个勾了的事件都没有返回 []。
     切不成抛 HighlightError（切了一半的删掉，整局不动）。"""
     video = Path(video)
     if not ffmpeg:
         raise HighlightError("找不到录像要用的组件（ffmpeg）")
-    meta = read_meta(video)
+    if meta is None:
+        meta = read_meta(video)
     if meta is None:
         raise HighlightError("这个录像没有记下事件（旁边没有 .json），切不了")
     if is_clip(meta):
         raise HighlightError("这已经是一段高光了")
     duration = meta.get("duration") or recorder.mp4_duration(video)
-    if not duration:
+    if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
         raise HighlightError("读不出录像有多长")
-    events = sorted((e for e in meta.get("events") or [] if isinstance(e.get("t"), (int, float))), key=lambda e: e["t"])
+    meta["duration"] = duration
+    raw = meta.get("events")
+    if not _valid_events(raw):
+        raise HighlightError("录像的事件列表不完整")
+    events = sorted((e for e in raw if _valid_time(e, duration)), key=lambda e: e["t"])
     if not plan(events, duration, picked):
         return []
     keys = keyframes(ffmpeg, video)
@@ -592,16 +625,45 @@ def save(ffmpeg, video, picked, log=print):
     return clips
 
 
-def keep_only(ffmpeg, video, picked, log=print):
-    """录制模式"只录高光"：切出高光以后删掉整局（MP4 和旁边的 .json、.jpg）。一个勾了的事件都没有：整局也删掉
-    （2026-12-01 用户改的，反馈版 #43"选了只录高光，还是有几百 MB 的整局录像"；2026-11-21 定的是整局留着）；
-    切不成或整局已收藏时留着。返回片段的路径。"""
+def _missing_highlights(meta, picked, summary_counts):
+    """只核对开录时勾选的事件。总结页能提示漏标，不能提供剪辑时刻。"""
+    wanted = selected(picked)
+    marked = {}
+    for event in meta["events"]:
+        kind = event["kind"]
+        if kind not in wanted:
+            continue
+        if _window(event, meta["duration"], picked[kind]) is None:
+            return "勾选的事件有无效时间"
+        marked[kind] = marked.get(kind, 0) + event.get("count", 1)
+    for kind, count in (summary_counts or {}).items():
+        if kind in wanted and count > marked.get(kind, 0):
+            return f"总结页的{NAMES[kind]}数多于录像标记"
+    if "champion" in wanted and "champion" not in marked:
+        place = sidecar_place(meta)
+        if place == 1:
+            return "名次是第一，录像里没标出冠军"
+        if place is None and not marked and (summary_counts or {}).get("champion") != 0:
+            # 此处有意为之 已剪出其他高光时不单凭名次未知多留整局
+            return "没有勾选的事件标记，也没读到名次，无法判断是否夺冠"
+    return None
+
+
+def keep_only(ffmpeg, video, picked, log=print, *, summary_counts=None, uncertain=None):
+    """只录高光：先剪能定位的片段，再核对能否删除母片。切不成、识别不全或已收藏时保留整局。"""
     video = Path(video)
     try:
-        clips = save(ffmpeg, video, picked, log)
+        meta = read_meta(video)
+        if meta is None:
+            raise HighlightError("这个录像没有记下事件（旁边没有 .json），切不了")
+        clips = save(ffmpeg, video, picked, log, meta=meta)
     except HighlightError as e:
         log(f"录像：剪高光没成（{e}），整局留着")
         return []
+    reason = uncertain or _missing_highlights(meta, picked, summary_counts)
+    if reason:
+        log(f"录像：{reason}，整局留着（{video.name}，可在录像页快速剪辑）")
+        return clips
     try:
         if not _remove(video):
             return clips

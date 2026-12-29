@@ -152,11 +152,16 @@ def delete_account():
     backup = db_path().with_name(f"{db_path().name}.bak-account-{datetime.now():%Y%m%d-%H%M%S}")
     storage.backup_db(db(), backup)
     receipts = []
-    rows, counts = storage.delete_account(db(), target["id"], pack_receipts=receipts)
+    trashed = []
+    rows, counts = storage.delete_account(db(), target["id"], pack_receipts=receipts, deleted_rows=trashed)
     set_account_display_name(target["id"], None)
     panel_packs.retire_pity_base(db_path().name, target["id"], everyone)
     panel_packs.discard_receipts(db(), receipts)
-    shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)  # 局已经删了：别的局还在用的截图照样不删
+    shots = sum(screenshots.discard(db(), row, removing=True) for row in rows)
+    shots += sum(
+        screenshots.discard(db(), {"match_id": -1, "evidence_path": row["evidence_path"]}, removing=True)
+        for row in trashed
+    )  # 局已经删了：别的局还在用的截图照样不删
     if session.get("account") == target["id"]:  # 正在看的就是它：换回默认（最近玩过的账号）
         session.pop("account")
     panel_recordings.stop_duo_alignment(reason="account_changed")

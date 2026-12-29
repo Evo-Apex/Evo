@@ -539,7 +539,8 @@ body:has(.side) .toast-stack { left: var(--side-w); }
    打开时焦点在第一个选项上，Tab 不会跑到弹窗外面，Esc = 稍后再问 */
 .dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 64px); padding: 0; border: 1px solid var(--border);
   border-radius: 8px; background: var(--card); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / 0.35); }
-.dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.dialog:modal { overscroll-behavior: contain; }
+.dialog::backdrop { background: rgb(0 0 0 / 0.55); overflow: hidden; overscroll-behavior: contain; }
 .dialog form { display: flex; flex-direction: column; gap: 16px; margin: 0; padding: 24px; }
 .dialog h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .dialog h2:focus { outline: none; }  /* 标题只是打开时放焦点的地方，不能点，不需要焦点框 */
@@ -593,13 +594,32 @@ body:has(.side) .toast-stack { left: var(--side-w); }
 
 /* ---------- 筛选栏 ---------- */
 .filters, .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
-.filters-end { display: flex; align-items: center; gap: 16px; }
+.filters-end { display: flex; align-items: center; gap: 12px; }
 .filter { display: flex; flex-direction: column; gap: 6px; }
+.filter-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .label { color: var(--muted); font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--card); }
 .seg a { padding: 8px 16px; color: var(--muted); }
 .seg a + a { border-left: 1px solid var(--border); }
 .seg a.on { background: var(--nav-on-bg); color: var(--nav-on-text); }
+.deleted-toggle { min-height: 38px; padding: 7px 14px; text-decoration: none; color: var(--muted); border-color: var(--border); }
+.deleted-toggle:hover { color: var(--text); border-color: var(--muted); }
+.deleted-toggle.on { background: color-mix(in srgb, var(--accent) 14%, var(--card)); border-color: var(--danger-border); color: var(--bad); font-weight: 500; }
+.deleted-toggle:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.deleted-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 9px; background: var(--nav-on-bg); color: var(--text); font-size: 11px; line-height: 1; }
+.deleted-toggle.on .deleted-count { background: var(--accent); color: #FFFFFF; }
+.trash-btn { margin-left: 0; position: relative; transition: border-color 0.15s, color 0.15s, background-color 0.15s; }
+.trash-btn[aria-disabled="true"] { opacity: 0.65; }
+.trash-btn:hover { border-color: var(--muted); color: var(--text); }
+.trash-btn.has-selection { border-color: var(--danger-border); color: var(--bad); background: color-mix(in srgb, var(--accent) 12%, var(--card)); opacity: 1; }
+.trash-btn.has-selection:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--card)); }
+.trash-btn:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 2px; }
+.trash-count { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--accent); color: #FFFFFF; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; pointer-events: none; }
+.trash-count[hidden] { display: none; }
+.deleted-banner { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--muted); font-size: 13px; }
 select, input[type="text"], input[type="password"], #sidebar-auto-seconds {
   font: inherit; color: var(--text); background: var(--select-bg);
   padding: 8px 12px; min-height: 38px; border-radius: 4px; border: 1px solid var(--input-border);
@@ -692,6 +712,10 @@ table.matches { width: 100%; min-width: 0; border-collapse: collapse; }
 .matches tr.review { background: var(--warn-bg); border-top-color: var(--warn-border); }
 .matches tr.review:hover { background: var(--warn-bg); }
 .matches tr.open:not(.review) { background: var(--nav-on-bg); }
+.evo-drag-selecting { user-select: none; }
+.matches tr.row.selected { background: color-mix(in srgb, var(--accent) 15%, var(--card)); box-shadow: inset 3px 0 0 var(--accent); }
+.matches tr.row.selected:hover { background: color-mix(in srgb, var(--accent) 21%, var(--card)); }
+.matches tr.row.selected .p4 { box-shadow: inset 0 0 0 1px var(--dashed); }
 .matches .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 .badge { display: inline-block; width: 44px; text-align: center; font-weight: 700; padding: 4px 0; border-radius: 4px; }
@@ -744,6 +768,20 @@ table.matches { width: 100%; min-width: 0; border-collapse: collapse; }
 .matches .mate-foot > td { padding-top: 2px; padding-bottom: 10px; text-align: right; }
 .detail-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; text-decoration: none; }
 .detail-toggle:focus-visible { outline: 2px solid var(--info-text); outline-offset: 2px; }
+.deleted-hint { margin-right: 12px; color: var(--muted); font-size: 12px; vertical-align: middle; }
+.inline-restore-form { display: inline-block; margin: 0; vertical-align: middle; }
+.restore-btn { padding: 6px 16px; font-size: 13px; }
+.dialog.batch-del-dialog { width: min(580px, calc(100vw - 32px)); }
+.batch-del-body { display: flex; flex-direction: column; gap: 14px; padding: 24px; }
+.batch-del-list { list-style: none; margin: 0; padding: 2px; display: flex; flex-direction: column; gap: 8px;
+  max-height: min(44vh, 320px); overflow-y: auto; }
+.batch-del-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--inset); font-size: 13px; }
+.batch-del-item .badge { width: 40px; padding: 2px 0; font-size: 12px; flex: none; }
+.batch-del-meta { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; }
+.batch-del-main { color: var(--text); font-weight: 500; }
+.batch-del-sub { color: var(--muted); font-size: 12px; }
+.batch-del-rp { flex: none; font-weight: 600; }
 
 /* ---------- 展开的详情和修正表单 ---------- */
 .detail-row > td { padding: 0 20px 20px; }

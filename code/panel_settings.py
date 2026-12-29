@@ -162,6 +162,7 @@ def page():
         db_file=db_path().name,
         db_size=size_text(db_path().stat().st_size) if db_path().exists() else "0 KB",
         total=storage.query_matches(db(), limit=1)[1],
+        has_clearable=storage.has_match_data(db()),
         review_count=storage.count_review(db()),
         captures_dir=CAPTURES_DIR / "live",
         keep_shots=app_settings.get(screenshots.KEEP_ALL_KEY, False) is True,

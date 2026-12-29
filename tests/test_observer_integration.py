@@ -205,7 +205,7 @@ class ObserverIntegrationTest(unittest.TestCase):
             tmp_dir = Path(tmp)
             db_path = tmp_dir / "evo_ob_test.db"
             with closing(storage.connect(db_path)) as conn:
-                self.assertEqual(storage.SCHEMA_VERSION, 13)
+                self.assertEqual(storage.SCHEMA_VERSION, 14)
                 before_count = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
 
             clock = [100.0]

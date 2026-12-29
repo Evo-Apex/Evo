@@ -40,6 +40,7 @@ import account_store
 import app_settings
 import game_accounts
 import game_detect
+import modes
 import pack_storage
 import platform_account
 import storage
@@ -454,7 +455,47 @@ def _merge_tables(conn, mapping=None):
     match_cols = _common_columns(conn, "matches", exclude=("match_id",))
     has_match_account = "account_id" in match_cols
     match_sql = _insert_sql("main.matches", match_cols) if match_cols else None
-    have = {_match_key(r) for r in conn.execute("SELECT started_at, ended_at, player_name FROM main.matches")}
+    present = {
+        r[0] for r in conn.execute(
+            "SELECT 'm:' || name FROM main.sqlite_master WHERE type='table' "
+            "AND name IN ('deleted_matches', 'calibration_offsets', 'teammate_merges') "
+            "UNION ALL SELECT 's:' || name FROM src.sqlite_master WHERE type='table' AND name = 'teammate_merges'"
+        )
+    }
+    have_parts = [
+        "SELECT 'm' AS kind, started_at, ended_at, player_name, NULL AS extra, NULL AS mid, NULL AS rp, NULL AS aid "
+        "FROM main.matches"
+    ]
+    if "m:deleted_matches" in present:
+        have_parts.append(
+            "SELECT 'd', NULL, NULL, NULL, match_json, NULL, NULL, NULL FROM main.deleted_matches"
+        )
+    if "m:calibration_offsets" in present and "ended_at" in match_cols:
+        have_parts.append(
+            "SELECT 'o', NULL, ended_at, player_name, NULL, match_id, rp_delta, account_id FROM main.calibration_offsets"
+        )
+    have = set()
+    offsets_by_end = {}
+    for row in conn.execute(" UNION ALL ".join(have_parts)):
+        kind = row["kind"]
+        if kind == "m":
+            have.add((row["started_at"] or "", row["ended_at"] or "", row["player_name"] or ""))
+        elif kind == "d":
+            try:
+                data = json.loads(row["extra"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                have.add((data.get("started_at") or "", data.get("ended_at") or "", data.get("player_name") or ""))
+        else:
+            offsets_by_end.setdefault(row["ended_at"], []).append({
+                "match_id": row["mid"], "rp_delta": row["rp"],
+                "account_id": row["aid"], "player_name": row["player_name"],
+            })
+    has_mode = "mode" in match_cols
+    has_player_name = "player_name" in match_cols
+    has_rp = "rp_delta" in match_cols
+    offsets_to_drop = []
     id_map = {}
     if match_sql:
         for row in conn.execute("SELECT * FROM src.matches ORDER BY COALESCE(ended_at, started_at), match_id").fetchall():
@@ -466,6 +507,34 @@ def _merge_tables(conn, mapping=None):
             vals = [acct if c == "account_id" else row[c] for c in match_cols]
             id_map[row["match_id"]] = conn.execute(match_sql, vals).lastrowid
             counts["matches"] += 1
+            # 若本机曾彻底删除该排位局并留有校准抵扣 复活合入时同步撤掉对应抵扣 防双重计分
+            if offsets_by_end:
+                row_mode = row["mode"] if has_mode else None
+                row_name = row["player_name"] if has_player_name else None
+                row_rp = row["rp_delta"] if has_rp else None
+                if row["ended_at"] and (row_mode is None or modes.is_ranked(row_mode)):
+                    cands = offsets_by_end.get(row["ended_at"])
+                    if cands:
+                        def _pick(pred):
+                            exact = next((i for i, c in enumerate(cands) if pred(c) and c["rp_delta"] == row_rp), None)
+                            if exact is not None:
+                                return exact
+                            return next((i for i, c in enumerate(cands) if pred(c)), None)
+
+                        hit_idx = None
+                        if acct is not None:
+                            hit_idx = _pick(lambda c: c["account_id"] == acct)
+                        if hit_idx is None and row_name:
+                            hit_idx = _pick(
+                                lambda c: (acct is None or c["account_id"] is None or c["account_id"] == acct)
+                                and c["player_name"] and storage.same_name(c["player_name"], row_name)
+                            )
+                        if hit_idx is None and acct is None and not row_name:
+                            hit_idx = _pick(lambda c: c["account_id"] is None and not c["player_name"])
+                        if hit_idx is not None:
+                            offsets_to_drop.append((cands.pop(hit_idx)["match_id"],))
+    if offsets_to_drop:
+        conn.executemany("DELETE FROM main.calibration_offsets WHERE match_id = ?", offsets_to_drop)
     if id_map:
         for table in CHILD_TABLES:
             common = _common_columns(conn, table)
@@ -523,11 +592,7 @@ def _merge_tables(conn, mapping=None):
             counts["seasons"] = len(season_batch)
     counts["packs"] = pack_storage.merge_pack_batches(conn, account_of=_mapped_account)
     # 合并队友 ID 人工决定 表不存在时跳过 本机已有配对保持不动
-    has_src_merges, has_main_merges = conn.execute(
-        "SELECT EXISTS(SELECT 1 FROM src.sqlite_master WHERE type='table' AND name='teammate_merges'), "
-        "EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='teammate_merges')"
-    ).fetchone()
-    if has_src_merges and has_main_merges:
+    if "s:teammate_merges" in present and "m:teammate_merges" in present:
         conn.execute(
             "INSERT OR IGNORE INTO main.teammate_merges (id1, id2, merged, decided_at) "
             "SELECT CASE WHEN id1 <= id2 THEN id1 ELSE id2 END, "

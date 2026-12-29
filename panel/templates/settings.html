@@ -487,10 +487,10 @@
           <div class="setting-desc">清空前会自动备份一份数据库；截图不会删除</div>
         </div>
         <form method="post" action="{{ url_for('data.clear_data') }}" data-busy="正在清空…"
-              data-evo-confirm="确定清空全部 {{ total }} 局战绩吗？&#10;清空前会自动备份一份数据库。"
+              data-evo-confirm="{{ ('确定清空全部 ' ~ total ~ ' 局战绩吗？') if total else '确定清空回收站与关联战绩数据吗？' }}&#10;清空前会自动备份一份数据库。"
               data-evo-confirm-title="清空所有战绩" data-evo-confirm-ok="清空数据" data-evo-confirm-danger="1">
           <input type="hidden" name="token" value="{{ token }}">
-          <button type="submit" class="btn btn-danger" {{ 'disabled' if not total }}>清空数据</button>
+          <button type="submit" class="btn btn-danger" {{ 'disabled' if not has_clearable }}>清空数据</button>
         </form>
       </div>
     </section>

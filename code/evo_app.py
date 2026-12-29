@@ -1465,6 +1465,26 @@ def main():
             import squad_leftovers  # 0.8.3–0.8.5 组队大厅留下的几个小文件、设置、消息：删掉（组队大厅下线了，2026-12-10）
 
             def clean_then_move():  # 先删完再看要不要自动搬数据文件夹，免得搬到一半文件没了
+                try:
+                    import account_store
+                    import screenshots
+
+                    purged = 0
+                    for db_path in account_store.all_evo_dbs():
+                        if not db_path.exists():
+                            continue
+                        try:
+                            conn = storage.connect(db_path)
+                            try:
+                                purged += screenshots.purge_expired_deleted_matches(conn)
+                            finally:
+                                conn.close()
+                        except Exception:  # noqa: BLE001  单库异常不阻断其余库与启动
+                            logger.exception("清理 %s 过期已删除战绩失败", db_path.name)
+                    if purged:
+                        log(f"自动清理了 {purged} 条超过 {storage.DELETED_MATCH_RETENTION_DAYS} 天的已删除战绩")
+                except Exception:  # noqa: BLE001  自动清理失败不影响启动
+                    logger.exception("清理过期已删除战绩失败")
                 pool_leftovers.clean(log)
                 squad_leftovers.clean(log)
                 data_move.watch_auto_move(log, stop_update_checker)  # 数据还在 C 盘旧的默认位置：Apex 没开时自动搬到程序旁边

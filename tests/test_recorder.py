@@ -12,7 +12,7 @@
 - 剪高光（highlights.py）：默认勾哪些、前后几秒，算片段（重叠的合成一段、开头挪到关键帧），按事件起名；
   片段存在录像根目录的「highlights」文件夹里（2026-12-06，老的还在整局旁边，两处都找得到、video_files 也列得到）；
   用 ffmpeg 合成一段像内置 OBS 录的测试录像（显卡编码、B 帧、每 2 秒一个关键帧、第 5 秒嘀一声）再剪：关键帧读得对、
-  片段开头是关键帧、画面和原片逐帧一样、时长对、声音对得上；快速剪辑；只录高光切完删整局，没有勾了的事件、切不成时整局留着；
+  片段开头是关键帧、画面和原片逐帧一样、时长对、声音对得上；快速剪辑；只录高光确认没勾选事件也删，识别不全或切不成留着；
   记录程序里只录高光等击杀读完才剪，整局录像不剪
 - 找窗口：按进程号找到一个测试窗口（不打开那个进程）
 - 作业对象：开 ffmpeg 的程序被强行结束，ffmpeg 也跟着退
@@ -411,7 +411,7 @@ def favorite_checks(tmp):
     with recorder.library_lock(full):
         recorder.set_favorite(full, False)
 
-    def finish_highlights(*args):
+    def finish_highlights(*args, **kwargs):
         with recorder.library_lock(full):
             recorder.set_favorite(full, True)
         return [clip]
@@ -1313,6 +1313,28 @@ def save_folder_checks(tmp):
         out["只录高光：片段在「highlights」里，整局（MP4、.json）删掉，同一个月份文件夹里的别的整局不动"] = (
             len(kept) == 1 and kept[0].parent == base / highlights.HIGHLIGHT_DIR and not only.exists()
             and not only.with_suffix(".json").exists() and video.exists())
+        for tag, t in (("空", None), ("非数", float("nan")), ("超出片尾", 101), ("负数", -1), ("布尔", True)):
+            bad = full_video(f"时间{tag}.mp4")
+            meta = highlights.read_meta(bad)
+            meta["events"].append({"kind": "kill", "t": t})
+            recorder.write_sidecar(bad, meta)
+            clips = highlights.keep_only("ffmpeg.exe", bad, picked, log=said.append)
+            out[f"只录高光：部分击杀时间{tag}，有效片段照剪，母片保留"] = (
+                len(clips) == 1 and bad.exists() and "无效时间" in said[-1])
+        partial = full_video("漏标.mp4")
+        clips = highlights.keep_only("ffmpeg.exe", partial, picked, log=said.append, summary_counts={"kill": 2})
+        out["只录高光：已剪出一杀但总结有两杀，片段和母片都保留"] = (
+            len(clips) == 1 and clips[0].exists() and partial.exists() and "总结页" in said[-1])
+        both = full_video("同时两杀.mp4")
+        meta = highlights.read_meta(both)
+        meta["events"][0]["count"] = 2
+        recorder.write_sidecar(both, meta)
+        clips = highlights.keep_only("ffmpeg.exe", both, picked, log=said.append, summary_counts={"kill": 2, "assist": 3})
+        out["只录高光：同一标记两杀算两次，没勾的助攻不干预删片"] = len(clips) == 1 and not both.exists()
+        zero = full_video("零秒.mp4")
+        nothing = {"kill": {"on": True, "before": 0, "after": 0}}
+        clips = highlights.keep_only("ffmpeg.exe", zero, nothing, log=said.append, summary_counts={"kill": 2})
+        out["只录高光：前后都设成零秒的事件不剪，也不因缺标留片"] = not clips and not zero.exists()
         fail[0] = True
         broken = full_video("2026-12-05_230000_排位_恶灵.mp4")
         try:
@@ -1493,7 +1515,7 @@ def match_highlight_checks(tmp):
     settings = {"recording_enabled": True, "recording_mode": "highlights", "recording_start": "select"}
     calls = []
 
-    def fake_keep_only(ffmpeg, video, picked, log=print):
+    def fake_keep_only(ffmpeg, video, picked, log=print, **kwargs):
         kinds = [e["kind"] for e in json.loads(Path(video).with_suffix(".json").read_text(encoding="utf-8"))["events"]]
         calls.append({"video": video, "picked": picked, "kinds": kinds})
         return []
@@ -1570,6 +1592,235 @@ def match_highlight_checks(tmp):
         out["整局录像（默认）：不剪"] = calls == []
     finally:
         highlights.keep_only = real
+    return out
+
+
+def highlight_guard_checks(tmp):
+    """只录高光的两条收尾路径。只写临时占位文件，事件为空不会调用 ffmpeg。"""
+    from types import SimpleNamespace
+    import highlights
+    import match_recording
+    out, logs, clock = {}, [], [0.0]
+    data = tmp / "highlight-guard"
+    settings = {"recording_enabled": True, "recording_mode": "highlights", "recording_start": "select"}
+    FakeRecording.made, FakeRecording.fail = [], None
+
+    def make(ffmpeg="fake"):
+        with mock.patch.object(recorder, "find_ffmpeg", return_value=ffmpeg):
+            return match_recording.MatchRecorder(logs.append, settings=lambda: settings, data_dir=data,
+                                                 factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
+                                                 engine=QUIET_ENGINE)
+
+    def play(name, kind="kill", *, own=True, values=(), place=5, old_id=None, fallback=False):
+        settings["recording_start"] = "drop" if fallback else "select"
+        settings["recording_highlights"] = {k: {"on": k == kind} for k in highlights.choices({})}
+        im = FakeInMatch()
+        im.post = SimpleNamespace(match_id=old_id, summary=None)
+        im.saw_start = True
+        m.update("match_start", im)
+        if fallback:
+            clock[0] += m._fallback_seconds()
+            m.update(None, im)
+        wait_bg(m)
+        rec = FakeRecording.made[-1]
+        rec.ffmpeg = "fake"
+        video = data / "recordings" / "2026-12" / f"{name}.mp4"
+
+        def finish(info):
+            video.parent.mkdir(parents=True, exist_ok=True)
+            video.write_bytes(b"mp4")
+            recorder.write_sidecar(video, {"duration": 30, "events": [], "match": {**info, "place": place}})
+            return video
+
+        def read(snip):
+            if isinstance(snip, Exception):
+                raise snip
+            return {"kills": snip, "assists": None}
+
+        rec.finish = finish
+        im.hud.read_kp = read
+        if own:
+            im.started, im.active, im.state, im.tops = name, True, "存活", [object()]
+            im.hud.kp_snip = lambda frame: frame
+            im.hud.kp_cells = lambda snip: {"kills": None, "assists": None}
+            im.hud.knock, im.hud.cfg = lambda frame: None, {}
+            m.update(None, im, frame="截图")
+        if values:
+            m.kp_snips = list(enumerate(values))
+        im.done, im.active = True, False
+        for dt in (0.3, 3.5):
+            clock[0] += dt
+            m.update("eliminated", im)
+        wait_bg(m)
+        return im, video
+
+    def summary(im, mid, kda):
+        im.post.match_id, im.post.summary = mid, ({"kda": kda}, clock[0])
+
+    def lobby(im):
+        m.update("lobby", im)
+        wait_bg(m)
+
+    m = make()
+    old = data / "recordings" / "2026-11" / "上一局.mp4"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"123456789")
+    settings["recording_limit_gb"] = 10 / 2 ** 30
+    im, blank = play("未达条件", "champion", place=None)
+    waiting = old.exists() and blank.exists()
+    im.post.match_id, im.post.summary = 20, ({"placement": 8}, clock[0])
+    lobby(im)
+    out["只录高光：晚到总结确认第八名，先删无高光的零杀局，再按上限清理，旧录像不受影响"] = (
+        waiting and old.exists() and not blank.exists())
+    settings.pop("recording_limit_gb")
+    im, no_hud = play("本人界面始终缺失", own=False)
+    lobby(im)
+    out["只录高光：有开局但整局未见本人，保留并说明原因"] = (
+        no_hud.exists() and not m.pending and any("没采到自己的右上角" in s for s in logs))
+    im, no_hud_with_kp = play("未见本人但采到击杀栏", own=False, values=[0])
+    lobby(im)
+    out["只录高光：整局未见本人但独立采到击杀栏小图，仍保留原片防漏状态事件"] = (
+        no_hud_with_kp.exists() and not m.pending)
+    im, fallback = play("延时开录", fallback=True)
+    lobby(im)
+    out["只录高光：超时兜底开录后只见过一帧本人，不能据此认定整局无击杀"] = (
+        fallback.exists() and any("超时后才开始录" in s for s in logs))
+    im, first = play("零杀")
+    waiting = first.exists() and len(m.pending) == 1
+    summary(im, 1, [0, 0, 0])
+    m.update("summary", im)
+    im, second = play("漏一杀")
+    out["只录高光：直排时上一局无小图，无需等回大厅也能处理"] = not first.exists() and len(m.pending) == 1
+    m.update("summary", im)
+    summary(im, 2, [1, 0, 0])  # 离开总结页时才入库，直接排下一局
+    m.update("xp", im)
+    im, third = play("只勾助攻", "assist")
+    summary(im, 3, [1, 0, 0])
+    m.update("summary", im)
+    lobby(im)
+    out["只录高光：本人界面正常但无计数小图，先停录后看总结，直排三局只保留漏了所选击杀的那局"] = (
+        waiting and not first.exists() and second.exists() and not third.exists() and not m.pending)
+    im, stale = play("旧总结", old_id=3)
+    summary(im, 3, [2, 0, 0])
+    m.update("summary", im)
+    lobby(im)
+    out["只录高光：不能拿开录前的总结套到新局"] = not stale.exists()
+    im, conflict = play("两份新总结")
+    for mid in (8, 9):
+        summary(im, mid, [0, 0, 0])
+        m.update("summary", im)
+    lobby(im)
+    out["只录高光：两份新总结归属冲突，保留原片"] = conflict.exists() and any("多份总结" in s for s in logs)
+    im, clash = play("冠军总结冲突", "champion", place=None)
+    for mid, place in ((31, 8), (32, 1)):
+        im.post.match_id, im.post.summary = mid, ({"placement": place}, clock[0])
+        m.update("summary", im)
+    lobby(im)
+    out["只勾冠军：两份不同总结的名次冲突，不按第一份总结删除"] = clash.exists()
+    im, blind = play("未见本人时补读冠军", "champion", own=False, place=8)
+    im.post.match_id, im.post.summary = 33, ({"placement": 1}, clock[0])
+    lobby(im)
+    out["只勾冠军：无本人画面也等同局总结，任一来源确认第一都保留"] = blind.exists()
+    im, missing_start = play("没看到下一局开局")
+    im.done, im.active, im.started = False, True, "下一局"
+    settings["recording_enabled"] = False
+    m.update(None, im)
+    settings["recording_enabled"] = True
+    summary(im, 7, (0, 0, 0))
+    m.update("summary", im)
+    lobby(im)
+    out["只录高光：没看到横幅就进了另一局，保护旧任务，不套用下一局"] = (
+        missing_start.exists() and any("无法核对总结归属" in s for s in logs))
+    im, late = play("回大厅才保存", "knock")
+    m.update("summary", im)
+    summary(im, 4, (0, 0, 1))
+    lobby(im)
+    out["只录高光：停录后在回大厅一帧才写入的击倒也能保护"] = late.exists()
+    im, upgrade = play("摘要补全")
+    summary(im, 10, None)
+    m.update("summary", im)
+    summary(im, 10, (1, 0, 0))
+    m.update("summary", im)
+    lobby(im)
+    out["只录高光：同一份总结后来补出击杀，不能沿用最初的空读"] = upgrade.exists()
+    im, win = play("补读冠军", "champion")
+    summary(im, 11, (0, 0, 0))
+    m.update("summary", im)
+    im.post.champion = clock[0]
+    lobby(im)
+    out["只录高光：离开总结页才读到冠军，保留未标冠军的原片"] = win.exists()
+    im, quit_game = play("直接退出")
+    m.update("summary", im)
+    summary(im, 12, (1, 0, 0))
+    m.note_place()  # collect 收尾的顺序：summary.finish 补存，录像锁存，清空 PostMatch，最后 close
+    im.post.match_id, im.post.summary = None, None
+    m.close()
+    out["只录高光：退出时最后补存的总结也能保护已停录的原片"] = quit_game.exists() and not m.pending
+    m = make()
+    im, rebound = play("先有击杀再回落", values=[1, 0, 1])
+    with mock.patch.object(highlights, "save", return_value=[data / "高光.mp4"]) as cut:
+        lobby(im)
+    out["只录高光：击杀数回落后恢复，已剪出片段但时刻不可靠，保留原片"] = (
+        cut.called and rebound.exists() and any("前后对不上" in s for s in logs))
+    for i, (values, keep) in enumerate([([0], False), ([None], True), ([0, None], True),
+                                         ([RuntimeError()], True), ([6], True), ([2, 0], True)]):
+        im, video = play(f"读数{i}", values=values)
+        lobby(im)
+        out[f"只录高光：击杀读数 {values}，保留母片应为 {keep}"] = video.exists() == keep
+    for place in (1, None, 2):
+        im, video = play(f"冠军{place}", "champion", place=place, own=False)
+        lobby(im)
+        out[f"只录高光：只勾冠军且无标记，名次 {place}，仅明确非冠军可删"] = video.exists() == (place != 2)
+    m.rules = {**m.rules, "kills": {**m.rules["kills"], "max_pending_snips": 1}}
+    im, trimmed = play("缓存截断", values=[1, 0])
+    lobby(im)
+    out["只录高光：单局超过缓存上限，不能只按剩下的零值删片"] = (
+        trimmed.exists() and any("采样超过缓存上限" in s for s in logs))
+    im, restore = play("重启前的总结", "assist")
+    summary(im, 5, (0, 1, 0))
+    m.update("summary", im)
+    m.rules = {**m.rules, "kills": {**m.rules["kills"], "close_seconds": 0}}
+    m.close()
+    m = make()
+    restored = len(m.pending) == 1
+    lobby(FakeInMatch())
+    out["只录高光：无小图的任务也能重启续处理，沿用开录勾选和原局总结保护母片"] = (
+        restored and restore.exists() and not m.pending and any("总结页的助攻" in s for s in logs))
+    m.close()
+
+    # 跳伞起录下无结算直接遇到新局横幅 须当场结束上局总结追踪 避免下局总结串写到上局
+    m = make()
+    settings["recording_start"] = "drop"
+    settings["recording_highlights"] = {k: {"on": k == "kill"} for k in highlights.choices({})}
+    im_a = FakeInMatch()
+    im_a.post = SimpleNamespace(match_id=None, summary=None)
+    im_a.saw_start = True
+    m.update("match_start", im_a)
+    im_a.started, im_a.active, im_a.state, im_a.tops = "直排甲", True, "存活", [object()]
+    im_a.hud.kp_snip = lambda frame: frame
+    im_a.hud.kp_cells = lambda snip: {"kills": None, "assists": None}
+    im_a.hud.knock, im_a.hud.cfg = lambda frame: None, {}
+    m.update(None, im_a, frame="截图")
+    wait_bg(m)
+    m.update(None, im_a, frame="截图")
+    rec_a = FakeRecording.made[-1]
+    rec_a.ffmpeg = "fake"
+    vid_a = data / "recordings" / "2026-12" / "直排新横幅.mp4"
+
+    def finish_a(info):
+        vid_a.parent.mkdir(parents=True, exist_ok=True)
+        vid_a.write_bytes(b"mp4")
+        recorder.write_sidecar(vid_a, {"duration": 30, "events": [], "match": {**info, "place": 8}})
+        return vid_a
+
+    rec_a.finish = finish_a
+    im_a.started, im_a.active, im_a.state = None, False, None
+    m.update("match_start", im_a)
+    wait_bg(m)
+    summary_cleared = m._summary_post is None and not m.pending and not vid_a.exists()
+    out["只录高光：无结算直排触发新横幅时立即截断总结追踪并完成上局清理，不串写下局"] = summary_cleared
+    m.close()
+    settings["recording_start"] = "select"
     return out
 
 
@@ -1683,6 +1934,7 @@ def pending_recovery_checks(tmp):
     write("badmap", change=lambda m: m["snips"][0].update(map={}))
     write("badpolicy", change=lambda m: m.update(keep_only={}))
     write("badcheck", change=lambda m: m.update(highlight_check={"counts": []}))
+    write("badcheckkey", change=lambda m: m.update(highlight_check={"counts": {"bad_kind": 1}}))
     write("badsidecar", change=lambda m: m.update(keep_only=None))
     (root / "badsidecar.json").write_text("[]", encoding="utf-8")
     write("emptyjob", change=lambda m: m.update(snips=[], values=[]))
@@ -1789,7 +2041,7 @@ def backlog_checks(tmp):
         frame[60, 1400] = kills
         return frame
 
-    def fake_keep_only(ffmpeg, video, picked, log=print):
+    def fake_keep_only(ffmpeg, video, picked, log=print, **kwargs):
         kinds = [e["kind"] for e in json.loads(Path(video).with_suffix(".json").read_text(encoding="utf-8"))["events"]]
         calls.append({"video": Path(video).name, "kinds": kinds})
         return []
@@ -2145,6 +2397,15 @@ def keep_filter_checks(tmp):
     with mock.patch.object(recorder, "is_favorite", side_effect=PermissionError):
         fav_err = highlights.keep_verdict(plain, {"events": dead, "match": {"place": 5}}, wins)
     kill_only = {"enabled": True, "events": ["kill"], "min_kills": 3}
+    for i, events in enumerate((None, [{}], [{"kind": "kill", "count": -1}], [])):
+        video = sidecar(f"events_{i}.mp4", {"events": events})
+        kept = highlights.prune_unmatched(video, kill_only, log=logs.append)
+        out[f"整局按条件保留：事件记录 {events}，只有合法空列表可以作零杀处理"] = (
+            kept == video.exists() == (events != []))
+    late = sidecar("late.mp4", {"events": []})
+    out["整局按条件保留：封装时没读到名次，但同局总结明确不是冠军"] = (
+        not highlights.prune_unmatched(late, wins, log=logs.append, summary_counts={"champion": 0})
+        and not late.exists())
     v_ko_noplace = sidecar("ko_noplace.mp4", {"events": dead, "match": {"legend": "恶灵"}})
     v_ko_place1 = sidecar("ko_place1.mp4", {"events": dead, "match": {"place": 1}})
     v_ko_fav = sidecar("ko_fav.mp4", {"events": dead, "match": {"place": 1}})
@@ -2174,18 +2435,21 @@ def keep_filter_checks(tmp):
         and ko_keep_fav is True and v_ko_fav.exists()
         and not any("读不出名次" in x for x in ko_logs))
 
-    # 接进 MatchRecorder：整局模式 + 只留吃鸡或击杀≥2；一局 0 杀没 snips 拼好就删，一局 2 杀读完 snips 后保留
+    # 整局模式只留吃鸡或击杀 ≥ 2。区分正常看到了自己的界面但没数字、从未见过本人两种情况。
     clock = [0.0]
     settings = {"recording_enabled": True, "recording_mode": "full", "recording_start": "select",
                 "recording_keep_rules": {"enabled": True, "events": ["champion", "kill"], "min_kills": 2}}
 
-    def run_one(kills_seq, place=8, place_of=None):
+    def run_one(kills_seq, place=8, place_of=None, *, own=True, summary_kills=None):
+        from types import SimpleNamespace
+
         place_of = (lambda: place) if place_of is None else place_of
         FakeRecording.made, FakeRecording.fail = [], None
         m = match_recording.MatchRecorder(logs.append, settings=lambda: dict(settings), data_dir=tmp / "keep-mr",
                                           factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 1,
                                           engine=QUIET_ENGINE, place=place_of)
         im = FakeInMatch()
+        im.post = SimpleNamespace(match_id=None, summary=None)
         cells = {0: np.zeros((28, 26), np.uint8), 1: np.full((28, 26), 255, np.uint8)}
         current = [None]
         im.hud.kp_snip = lambda frame: current[0]
@@ -2204,6 +2468,9 @@ def keep_filter_checks(tmp):
         recorder.write_sidecar(video, {"first_frame": 0.0, "events": [], "match": {"place": place}})
         told = []
         rec.finish = lambda info: (told.append(dict(info)), video)[1]
+        if own and not kills_seq:
+            im.tops = [object()]
+            m.update(None, im)
         for i, k in enumerate(kills_seq):
             current[0] = (i, k)
             im.tops = list(im.tops) + [current[0]]
@@ -2215,6 +2482,9 @@ def keep_filter_checks(tmp):
             m.update("summary", im)
         for w in m.workers:
             w.join(5)
+        if summary_kills is not None:
+            im.post.match_id, im.post.summary = 7, ({"kda": (summary_kills, 0, 0)}, clock[0])
+            m.update("summary", im)
         for _ in range(4):
             clock[0] += 0.3
             m.update("lobby", im)
@@ -2222,10 +2492,16 @@ def keep_filter_checks(tmp):
         return video, told
 
     hot_drop, _ = run_one([], place=12)
+    lost, _ = run_one([], place=12, own=False)
     one_kill, _ = run_one([0, 1], place=10)
     two_kills, told = run_one([0, 2], place=7)
-    out["接进记录程序：整局按条件保留时，落地成盒拼好即删、1 杀不够门槛读完击杀后删、达到 2 杀保留整局"] = (
-        not hot_drop.exists() and not one_kill.exists() and two_kills.exists())
+    out["整局按条件保留：落地成盒和 1 杀没达门槛照常删，2 杀达标或本人界面始终缺失则保留"] = (
+        not hot_drop.exists() and not one_kill.exists() and two_kills.exists() and lost.exists())
+    below, _ = run_one([0, 1], summary_kills=1)
+    enough, _ = run_one([], summary_kills=2)
+    jumped, _ = run_one([0, 7])
+    out["整局按条件保留：晚到总结达 2 杀或计数突跳时保留，两边各 1 杀不能叠加成 2 杀"] = (
+        not below.exists() and enough.exists() and jumped.exists())
     none_place, told_none = run_one([0, 2], place=None, place_of=lambda: None)
     one_place, told_one = run_one([0, 2], place=None, place_of=lambda: 1)
     out["拼 MP4 时把这一局的名次交给录像（place=1 时 info 带 place=1，读不到时不带这个键）"] = (
@@ -2818,6 +3094,7 @@ def main():
         checks.update(match_checks(tmp))
         checks.update(mode_filter_checks(tmp))
         checks.update(match_highlight_checks(tmp))
+        checks.update(highlight_guard_checks(tmp))
         checks.update(keep_filter_checks(tmp))
         checks.update(async_start_backfill_checks(tmp))
         checks.update(backlog_checks(tmp))

@@ -4,6 +4,7 @@
 
 import json
 import math
+from datetime import datetime, timedelta
 from urllib.parse import parse_qsl, urlencode
 
 from flask import abort, flash, g, redirect, render_template, request, send_file, url_for
@@ -113,69 +114,116 @@ def merge_calibration(rows, raw, cals, above, last_page):
     return out + (cals[i:] if last_page else [])
 
 
+def _deleted_hint(deleted_at):
+    """已删除战绩的剩余保留时间提示（保留 3 天，到期自动彻底删除）。"""
+    label = time_text(deleted_at)
+    try:
+        dt = datetime.strptime(deleted_at, "%Y-%m-%d %H:%M:%S")
+        left = (dt + timedelta(days=storage.DELETED_MATCH_RETENTION_DAYS)) - datetime.now()
+        secs = int(left.total_seconds())
+        if secs <= 0:
+            rem = "即将自动删除"
+        elif secs < 3600:
+            rem = f"约 {max(1, secs // 60)} 分钟后自动彻底删除"
+        else:
+            hours = secs // 3600
+            days, rem_hours = divmod(hours, 24)
+            rem = f"约 {days} 天 {rem_hours} 小时后自动彻底删除" if days else f"约 {rem_hours} 小时后自动彻底删除"
+    except (TypeError, ValueError):
+        rem = f"保留 {storage.DELETED_MATCH_RETENTION_DAYS} 天后自动彻底删除"
+    return f"删除于 {label} · {rem}"
+
+
 @routes.route("/matches")
 def matches():
-    mode = choose_mode(request.args)  # 和数据页同一套（排位 / 匹配 / 外卡 / 其他），storage 的 SQL 也认这些键
-    only_review = request.args.get("review") == "1"
-    favorites_only = request.args.get("favorites") == "1"
+    screenshots.purge_expired_deleted_matches(db())
+    show_deleted = request.args.get("deleted") == "1"
+    mode = None if show_deleted else choose_mode(request.args)  # 已删除视图不按模式互斥
+    only_review = False if show_deleted else request.args.get("review") == "1"
+    favorites_only = False if show_deleted else request.args.get("favorites") == "1"
     legend = request.args.get("legend") or None
     map_filter = request.args.get("map") or None
-    stats_only = request.args.get("stats") == "1"
+    stats_only = False if show_deleted else request.args.get("stats") == "1"
     explicit_page = "page" in request.args
     page = max(1, request.args.get("page", 1, type=int))
     open_id = request.args.get("open", type=int)
     acct = account_view()
     names, acct_id = acct["names"], acct["account_id"]
-    range_key = g.match_range = match_range(request.args, open_id, only_review or favorites_only)
+    deleted_count = storage.count_deleted_matches(db(), names, account_id=acct_id)
+    range_key = g.match_range = match_range(request.args, open_id, only_review or favorites_only or show_deleted,
+                                            show_deleted=show_deleted)
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
-    filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
-                   account_id=acct_id,
-                   map_name="" if map_filter == UNKNOWN_MAP_FILTER else map_filter,
-                   exclude_note=QUIT_EARLY_NOTE if stats_only else None,  # 与 in_stats 同一条提前退出规则
-                   favorites_only=favorites_only)
-    if open_id is not None and not explicit_page:
-        idx = storage.match_index(db(), open_id, **filters)
-        if idx is not None:
-            page = idx // PER_PAGE + 1
-    g.match_page = page
+    map_arg = "" if map_filter == UNKNOWN_MAP_FILTER else map_filter
 
-    raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
-    pages = max(1, math.ceil(total / PER_PAGE))
-    if favorites_only and page > pages:  # 取消了最后一页唯一的收藏
-        return redirect(url_with(page=pages, open=None))
-    rows = [view(r) for r in raw]
-    if only_review and open_id is None and rows:
-        open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
-    # 点开一局：先只展开两名队友；识别截图和修改表单要再点"详情与修改"（detail=1）。待确认的局直接全部展开
-    # 分享这一局：待确认的局不能分享（数据还没确认）
     share = None
-    for r in rows:
-        if r["id"] == open_id:
-            r["mates"] = [mate_view(m) for m in storage.teammates_of(db(), open_id)]
-            r["show_detail"] = r["needs_review"] or request.args.get("detail") == "1"
-            if r["show_detail"] and r["has_evidence"]:  # 截图的宽高：事先留好位置，下载完不把修改表单推下去
-                r["shot_size"] = screenshots.image_size(storage.get_match(db(), open_id)["evidence_path"])
-            if r["show_detail"]:  # 地图是按当时的轮换补上的（开局画面没认出来，2026-12-05）、玩家后来没改过
-                edited = (storage.get_match(db(), open_id)["edited"] or "").split(",")
-                r["map_from_rotation"] = "map" not in edited and any(
-                    x["value"] == r["form"]["map"] for x in storage.readings_of(db(), open_id, "map")
-                    if x["source"] == SOURCE_ROTATION)
-            if not r["needs_review"]:
-                row_acct = next((m["account_id"] for m in raw if m["match_id"] == r["id"]), None)
-                share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"], account_id=row_acct),
-                         "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
-    if mode in (None, "ranked") and not (only_review or favorites_only or legend or map_filter or stats_only):
-        above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
-        if page > 1:
-            prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
-            above = prev[0]["ended_at"] if prev else None
-        rows = merge_calibration(rows, raw, calibration_rows(names, between, account_id=acct_id), above, page >= pages)
+    if show_deleted:
+        del_filters = dict(legend=legend, names=names, between=between, account_id=acct_id, map_name=map_arg)
+        if open_id is not None and not explicit_page:
+            idx = storage.deleted_match_index(db(), open_id, **del_filters)
+            if idx is not None:
+                page = idx // PER_PAGE + 1
+        g.match_page = page
+        raw, total = storage.query_deleted_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **del_filters)
+        pages = max(1, math.ceil(total / PER_PAGE))
+        if page > pages:
+            return redirect(url_with(page=pages, open=None))
+        rows = []
+        for raw_row in raw:
+            item = view(raw_row)
+            item["deleted_at"] = raw_row["deleted_at"]
+            item["deleted_hint"] = _deleted_hint(raw_row["deleted_at"])
+            if item["id"] == open_id:
+                item["mates"] = [mate_view(m) for m in raw_row.get("_teammates", ())]
+                item["show_detail"] = False
+            rows.append(item)
+    else:
+        filters = dict(mode=mode, only_review=only_review, legend=legend, names=names, between=between,
+                       account_id=acct_id,
+                       map_name=map_arg,
+                       exclude_note=QUIT_EARLY_NOTE if stats_only else None,  # 与 in_stats 同一条提前退出规则
+                       favorites_only=favorites_only)
+        if open_id is not None and not explicit_page:
+            idx = storage.match_index(db(), open_id, **filters)
+            if idx is not None:
+                page = idx // PER_PAGE + 1
+        g.match_page = page
+
+        raw, total = storage.query_matches(db(), limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **filters)
+        pages = max(1, math.ceil(total / PER_PAGE))
+        if page > pages and (total or favorites_only):  # 删空或取消收藏后回退到新的最后一页
+            return redirect(url_with(page=pages, open=None))
+        rows = [view(r) for r in raw]
+        if only_review and open_id is None and rows:
+            open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
+        # 点开一局：先只展开两名队友；识别截图和修改表单要再点"详情与修改"（detail=1）。待确认的局直接全部展开
+        # 分享这一局：待确认的局不能分享（数据还没确认）
+        for r in rows:
+            if r["id"] == open_id:
+                r["mates"] = [mate_view(m) for m in storage.teammates_of(db(), open_id)]
+                r["show_detail"] = r["needs_review"] or request.args.get("detail") == "1"
+                if r["show_detail"] and r["has_evidence"]:  # 截图的宽高：事先留好位置，下载完不把修改表单推下去
+                    r["shot_size"] = screenshots.image_size(storage.get_match(db(), open_id)["evidence_path"])
+                if r["show_detail"]:  # 地图是按当时的轮换补上的（开局画面没认出来，2026-12-05）、玩家后来没改过
+                    edited = (storage.get_match(db(), open_id)["edited"] or "").split(",")
+                    r["map_from_rotation"] = "map" not in edited and any(
+                        x["value"] == r["form"]["map"] for x in storage.readings_of(db(), open_id, "map")
+                        if x["source"] == SOURCE_ROTATION)
+                if not r["needs_review"]:
+                    row_acct = next((m["account_id"] for m in raw if m["match_id"] == r["id"]), None)
+                    share = {"player": None if r["player_name"] == "—" else display_player_name(r["player_name"], account_id=row_acct),
+                             "options": [{**share_options("match", match_id=r["id"]), "label": "单局战绩"}]}
+        if mode in (None, "ranked") and not (only_review or favorites_only or legend or map_filter or stats_only):
+            above = None  # 上一页最后一局的结束时间：比它晚的校准行在上一页
+            if page > 1:
+                prev, _ = storage.query_matches(db(), limit=1, offset=(page - 1) * PER_PAGE - 1, **filters)
+                above = prev[0]["ended_at"] if prev else None
+            rows = merge_calibration(rows, raw, calibration_rows(names, between, account_id=acct_id), above, page >= pages)
 
     return render_template(
         "matches.html",
         rows=rows,
-        recordings=panel_recordings.match_links(raw),  # 有录像的局：{编号: 录像}，行里多一个"看录像"的小按钮
+        recordings={} if show_deleted else panel_recordings.match_links(raw),  # 有录像的局：{编号: 录像}，行里多一个"看录像"的小按钮
         keep_shots=screenshots.keep_all(),  # 保留全部截图时，确认、删除一局不删截图，也不用提示
         total=total,
         page=page,
@@ -185,13 +233,20 @@ def matches():
         mode=mode,
         modes=MODES,
         mode_titles=MODE_TITLES,
+        show_deleted=show_deleted,
+        deleted_count=deleted_count,
+        retention_days=storage.DELETED_MATCH_RETENTION_DAYS,
         only_review=only_review,
         favorites_only=favorites_only,
-        every_season=only_review or favorites_only,
+        every_season=only_review or favorites_only or show_deleted,
         legend=legend,
-        legends=storage.distinct_values(db(), "legend", names, account_id=acct_id),
+        legends=storage.distinct_values(
+            db(), "legend", names, account_id=acct_id, table="deleted_matches" if show_deleted else "matches"
+        ),
         map_filter=map_filter,
-        map_options=[name for name in storage.distinct_values(db(), "map", names, account_id=acct_id) if name],
+        map_options=[name for name in storage.distinct_values(
+            db(), "map", names, account_id=acct_id, table="deleted_matches" if show_deleted else "matches"
+        ) if name],
         unknown_map=UNKNOWN_MAP_FILTER,
         stats_only=stats_only,
         open_id=open_id,
@@ -212,10 +267,9 @@ def match_ranges():
     return {k: v for k, v in ranges_now().items() if k not in ("30", "today")}
 
 
-def match_range(args, open_id=None, every_season=False):
+def match_range(args, open_id=None, every_season=False, *, show_deleted=False):
     """战绩页的赛季筛选（2026-11-03 用户决定，默认本赛季）。网址里没写时：
-    "只看待确认""只看收藏"（every_season）看全部赛季（待确认的局可能是上赛季的，顶部的提醒按全部算；收藏的换了赛季也要
-    看得到，用户 2026-12-15 定的）；点开某一局（open）看那一局所在的赛季，
+    "只看待确认""只看收藏""已删除"（every_season）看全部赛季；点开某一局（open）看那一局所在的赛季，
     不在任何一个赛季里（配置里没有那么早的赛季）时看全部。"""
     key = args.get("range")
     if key in match_ranges():
@@ -223,7 +277,7 @@ def match_range(args, open_id=None, every_season=False):
     if every_season:
         return "all"
     if open_id is not None:
-        row = storage.get_match(db(), open_id)
+        row = storage.get_deleted_match(db(), open_id) if show_deleted else storage.get_match(db(), open_id)
         stamp = row["ended_at"] if row is not None and match_visible(row) else None
         for key in ("season", "last"):
             number = range_season(key)
@@ -236,10 +290,12 @@ def match_range(args, open_id=None, every_season=False):
 def back_to_list(**changes):
     """修改或删除后回到原来的列表页（保留筛选条件）。只允许跳回本面板的战绩页。changes 里值为 None 的去掉这一项。"""
     target = request.form.get("next", "")
-    if not target.startswith("/matches"):
-        target = url_for("matches")
+    matches_url = url_for("matches")
+    base, _, query = target.partition("?")
+    if not target or any(ord(c) < 32 or ord(c) == 127 for c in target) or base != matches_url:
+        target = matches_url
+        base, query = matches_url, ""
     if changes:
-        base, _, query = target.partition("?")
         args = dict(parse_qsl(query))
         for key, value in changes.items():
             if value is None:
@@ -386,9 +442,57 @@ def delete(match_id):
     if not match_visible(row):
         abort(404)
     deleted = screenshots.discard(db(), row, removing=True)
-    storage.delete_match(db(), match_id)
+    storage.delete_match(db(), match_id, keep_calibration=True)
     flash(f"已删除第 {match_id} 号对局" + ("和它的截图" if deleted else ""), "ok")
     return back_to_list()
+
+
+@routes.post("/matches/delete-batch")
+def delete_batch():
+    """批量软删除选中的战绩：移入回收站保留 3 天，可在「已删除」中随时恢复。"""
+    screenshots.purge_expired_deleted_matches(db())
+    raw_ids = []
+    for chunk in request.form.getlist("match_ids"):
+        for part in str(chunk).split(","):
+            part = part.strip()
+            if part.isdigit():
+                raw_ids.append(int(part))
+    visible_ids = []
+    seen = set()
+    for mid in raw_ids:
+        if mid <= 0 or mid in seen:
+            continue
+        row = storage.get_match(db(), mid)
+        if match_visible(row):
+            seen.add(mid)
+            visible_ids.append(mid)
+    if not visible_ids:
+        flash("没有可删除的战绩", "error")
+        return back_to_list(open=None)
+    moved = storage.soft_delete_matches(db(), visible_ids)
+    flash(
+        f"已删除 {len(moved)} 局战绩（保留 {storage.DELETED_MATCH_RETENTION_DAYS} 天，可在「已删除」中恢复）",
+        "ok",
+    )
+    return back_to_list(open=None)
+
+
+@routes.post("/matches/<int:match_id>/restore")
+def restore_match(match_id):
+    """从回收站恢复一条已删除战绩（3 天内有效）。"""
+    screenshots.purge_expired_deleted_matches(db())
+    row = storage.get_deleted_match(db(), match_id)
+    if row is None:
+        flash(f"第 {match_id} 号对局已过期或不存在，无法恢复", "error")
+        return back_to_list(open=None)
+    if not match_visible(row):
+        abort(404)
+    restored_id = storage.restore_deleted_match(db(), match_id)
+    if restored_id is None:
+        flash(f"第 {match_id} 号对局恢复失败，请刷新后重试", "error")
+        return back_to_list(open=None)
+    flash(f"已恢复第 {restored_id} 号对局", "ok")
+    return back_to_list(open=None)
 
 
 @routes.route("/evidence/<int:match_id>")

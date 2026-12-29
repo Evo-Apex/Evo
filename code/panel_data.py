@@ -152,7 +152,7 @@ def clean_shots():
 def clear_data():
     """清空所有战绩。清空前先把数据库备份一份；截图不删。"""
     total = storage.query_matches(db(), limit=1)[1]
-    if not total:
+    if not total and not storage.has_match_data(db()):
         flash("没有可清空的战绩", "ok")
         return redirect(url_for("settings.page"))
     backup = db_path().with_name(f"{db_path().name}.bak-clear-{datetime.now():%Y%m%d-%H%M%S}")
@@ -162,7 +162,10 @@ def clear_data():
     import panel_recordings
 
     panel_recordings.stop_duo_alignment(reason="data_cleared")
-    flash(f"已清空 {total} 局战绩。清空前的数据备份在 {backup}", "ok")
+    if total:
+        flash(f"已清空 {total} 局战绩。清空前的数据备份在 {backup}", "ok")
+    else:
+        flash(f"已清空回收站与关联战绩数据。清空前的数据备份在 {backup}", "ok")
     return redirect(url_for("settings.page"))
 
 

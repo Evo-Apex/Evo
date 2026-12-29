@@ -16,12 +16,14 @@ import csv
 import ctypes
 import functools
 import itertools
+import json
 import logging
 import os
 import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -34,8 +36,9 @@ from paths import DB_PATH
 log = logging.getLogger("evo")
 
 APP_VERSION = "0.8.7"
-SCHEMA_VERSION = 13  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
+SCHEMA_VERSION = 14  # 数据库表结构版本。以后加列或改表时加 1，并在下面 MIGRATIONS 里写升级步骤
 SQLITE_TIMEOUT = 10.0  # 统一锁等待上限 10 秒 降低多线程与子进程并发读写冲突
+DELETED_MATCH_RETENTION_DAYS = 3  # 已删除战绩保留 3 天 到期自动彻底删除
 
 # 列名和类型，顺序也是导出 CSV 时的列顺序
 COLUMNS = {
@@ -183,6 +186,45 @@ SEASON_TABLE = """CREATE TABLE IF NOT EXISTS season_stats (
   account_id INTEGER
 )"""
 
+# 已删除战绩回收站 与 matches 表隔离 保留 3 天内可恢复完整对局与子表记录 到期自动彻底删除
+DELETED_MATCH_TABLE = """CREATE TABLE IF NOT EXISTS deleted_matches (
+  match_id INTEGER PRIMARY KEY,
+  deleted_at TEXT NOT NULL,
+  ended_at TEXT,
+  player_name TEXT,
+  account_id INTEGER,
+  mode TEXT,
+  map TEXT,
+  legend TEXT,
+  evidence_path TEXT,
+  match_json TEXT NOT NULL,
+  teammates_json TEXT NOT NULL,
+  readings_json TEXT NOT NULL,
+  weapons_json TEXT NOT NULL
+)"""
+DELETED_MATCH_INDEX = "CREATE INDEX IF NOT EXISTS idx_deleted_matches_deleted_at ON deleted_matches (deleted_at)"
+
+# 校准抵扣表 回收站过期后仍保留已删排位局 RP 避免算成大厅校准差值
+CALIBRATION_OFFSET_TABLE = """CREATE TABLE IF NOT EXISTS calibration_offsets (
+  match_id INTEGER PRIMARY KEY,
+  ended_at TEXT NOT NULL,
+  player_name TEXT,
+  account_id INTEGER,
+  mode TEXT,
+  rp_delta INTEGER NOT NULL
+)"""
+RECYCLE_SCHEMA = [DELETED_MATCH_TABLE, DELETED_MATCH_INDEX, CALIBRATION_OFFSET_TABLE]
+
+def migrate_v14(conn):
+    """升级至 v14 建回收站与校准抵扣表 若已有回收站但缺抵扣表则补记未过期排位分"""
+    had_offsets = game_accounts._has_table(conn, "calibration_offsets")
+    for ddl in RECYCLE_SCHEMA:
+        conn.execute(ddl)
+    if not had_offsets:
+        for row in conn.execute("SELECT * FROM deleted_matches"):
+            record_calibration_offset(conn, _decode_deleted_row(row))
+
+
 # 旧数据库怎么升级：版本号 → 升到这个版本要做的事（SQL，或者 ("加列", 表, 列, 类型)）。只加列、加表，已有的数据不动
 # （Stata 类比：给已有的 .dta 文件 generate 一个空的新变量）。加列时已经有这一列就跳过
 MIGRATIONS = {
@@ -200,6 +242,7 @@ MIGRATIONS = {
     11: [("加列", "matches", "favorite", COLUMNS["favorite"])],  # 战绩收藏
     12: [game_accounts.migrate_v12],  # 游戏账号固定档案 平台绑定与四表 account_id 回填
     13: [TEAMMATE_MERGE_TABLE],  # 队友 ID 人工合并/拆开决定（2026-12-28）
+    14: [migrate_v14],  # 已删除战绩回收站与校准分数抵扣
 }
 
 
@@ -316,6 +359,8 @@ def _upgrade(conn, db_path=None):
             conn.execute(LOBBY_TABLE)
             conn.execute(WEAPON_TABLE)
             conn.execute(SEASON_TABLE)
+            for ddl in RECYCLE_SCHEMA:
+                conn.execute(ddl)
             pack_storage.init_pack_tables(conn)
             game_accounts.init_tables(conn)
         else:
@@ -400,10 +445,21 @@ def connect(db_path=DB_PATH):
             game_accounts._has_index(conn, "idx_matches_ended_at")
             and game_accounts._has_index(conn, "idx_matches_account_ended")
         )
+        missing_teammate_merges = not game_accounts._has_table(conn, "teammate_merges")
+        missing_recycle_schema = not (
+            game_accounts._has_table(conn, "deleted_matches")
+            and game_accounts._has_table(conn, "calibration_offsets")
+        )
         if missing_pack_tables:
             pack_storage.init_pack_tables(conn)
         if missing_pack_tables or missing_account_schema or missing_indexes:
             game_accounts.init_tables(conn)
+        if missing_teammate_merges:
+            with _savepoint_tx(conn):
+                conn.execute(TEAMMATE_MERGE_TABLE)
+        if missing_recycle_schema:
+            with _savepoint_tx(conn):
+                migrate_v14(conn)
         if missing_account_schema:
             sync_names(conn)
             game_accounts.backfill_legacy_accounts(conn)
@@ -518,12 +574,19 @@ def count_review(conn, names=None, account_id=None):
     return conn.execute(f"SELECT COUNT(*) FROM matches{where}", params).fetchone()[0]
 
 
-def distinct_values(conn, column, names=None, account_id=None):
+def distinct_values(conn, column, names=None, account_id=None, *, table="matches"):
     """某一列出现过的所有不同取值 用于筛选下拉框"""
-    if column not in COLUMNS:
-        raise ValueError(column)
-    where, params = _where(names=names, account_id=account_id)
-    rows = conn.execute(f"SELECT DISTINCT {column} FROM matches{where}{' AND' if where else ' WHERE'} "
+    if table == "deleted_matches":
+        if column not in ("mode", "map", "legend"):
+            raise ValueError(column)
+        where, params = _deleted_where(names=names, account_id=account_id)
+    elif table == "matches":
+        if column not in COLUMNS:
+            raise ValueError(column)
+        where, params = _where(names=names, account_id=account_id)
+    else:
+        raise ValueError(table)
+    rows = conn.execute(f"SELECT DISTINCT {column} FROM {table}{where}{' AND' if where else ' WHERE'} "
                         f"{column} IS NOT NULL ORDER BY {column}", params)
     return [r[0] for r in rows]
 
@@ -543,13 +606,273 @@ def update_match(conn, match_id, fields):
     game_accounts.invalidate_cache()
 
 
-def delete_match(conn, match_id):
-    conn.execute("DELETE FROM matches WHERE match_id = ?", (match_id,))
-    conn.execute("DELETE FROM teammates WHERE match_id = ?", (match_id,))
-    conn.execute("DELETE FROM readings WHERE match_id = ?", (match_id,))
-    conn.execute("DELETE FROM weapon_holds WHERE match_id = ?", (match_id,))
-    conn.commit()
+def delete_match(conn, match_id, *, keep_calibration=False):
+    with _savepoint_tx(conn):
+        if keep_calibration:
+            row = conn.execute("SELECT * FROM matches WHERE match_id = ?", (match_id,)).fetchone()
+            if row is not None:
+                record_calibration_offset(conn, row)
+        conn.execute("DELETE FROM matches WHERE match_id = ?", (match_id,))
+        conn.execute("DELETE FROM teammates WHERE match_id = ?", (match_id,))
+        conn.execute("DELETE FROM readings WHERE match_id = ?", (match_id,))
+        conn.execute("DELETE FROM weapon_holds WHERE match_id = ?", (match_id,))
     game_accounts.invalidate_cache()
+
+
+def _format_ts(dt=None):
+    return (datetime.now() if dt is None else dt).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _deleted_where(mode=None, legend=None, names=None, between=None, account_id=None, *, map_name=None):
+    """拼 deleted_matches 的 WHERE 条件，与 _where 同一套账号/时间/模式/地图/传奇筛选口径。"""
+    clauses, params = [], []
+    if between is not None:
+        clauses.append("ended_at >= ?")
+        params.append(between[0])
+        if between[1] is not None:
+            clauses.append("ended_at < ?")
+            params.append(between[1])
+    if account_id is not None:
+        clauses.append("account_id = ?")
+        params.append(account_id)
+    elif names is not None:
+        clauses.append(f"player_name IN ({', '.join('?' for _ in names)})" if names else "0")
+        params.extend(names)
+    if mode:
+        clause, values = modes.where(mode)
+        clauses.append(clause)
+        params.extend(values)
+    if legend:
+        clauses.append("legend = ?")
+        params.append(legend)
+    if map_name is not None:
+        clauses.append("COALESCE(map, '') = ?")
+        params.append(map_name)
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def _decode_deleted_row(row):
+    """把 deleted_matches 的一行还原成与 matches 行兼容的字典（含 deleted_at 与 mates 列表）。"""
+    if row is None:
+        return None
+    try:
+        data = json.loads(row["match_json"])
+    except (TypeError, ValueError):
+        data = {}
+    out = {col: data.get(col) for col in COLUMNS}
+    out["match_id"] = row["match_id"]
+    if out.get("ended_at") is None:
+        out["ended_at"] = row["ended_at"]
+    if out.get("player_name") is None:
+        out["player_name"] = row["player_name"]
+    if row["account_id"] is not None:
+        out["account_id"] = row["account_id"]
+    if out.get("evidence_path") is None:
+        out["evidence_path"] = row["evidence_path"]
+    out["needs_review"] = int(out.get("needs_review") or 0)
+    out["favorite"] = int(out.get("favorite") or 0)
+    out["deleted_at"] = row["deleted_at"]
+    try:
+        out["_teammates"] = json.loads(row["teammates_json"])
+    except (TypeError, ValueError):
+        out["_teammates"] = []
+    return out
+
+
+def record_calibration_offset(conn, row):
+    """与删除共用事务，只保留战绩页校准原先计入的非零 RP。"""
+    if not row["ended_at"] or row["rp_delta"] in (None, 0):
+        return
+    if row["mode"] is not None and not modes.is_ranked(row["mode"]):
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO calibration_offsets (match_id, ended_at, player_name, account_id, mode, rp_delta) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (row["match_id"], row["ended_at"], row["player_name"], row["account_id"], row["mode"], row["rp_delta"]),
+    )
+
+
+def soft_delete_matches(conn, match_ids, *, deleted_at=None):
+    """批量软删除对局：移入 deleted_matches 保留 3 天，从 matches 及关联子表移除。返回实际移入的 match_id 列表。"""
+    ordered = []
+    seen = set()
+    for mid in match_ids:
+        try:
+            num = int(mid)
+        except (TypeError, ValueError):
+            continue
+        if num > 0 and num not in seen:
+            seen.add(num)
+            ordered.append(num)
+    if not ordered:
+        return []
+    stamp = deleted_at if isinstance(deleted_at, str) and deleted_at else _format_ts(deleted_at)
+    moved = []
+    with _savepoint_tx(conn):
+        for mid in ordered:
+            row = conn.execute("SELECT * FROM matches WHERE match_id = ?", (mid,)).fetchone()
+            if row is None:
+                continue
+            record_calibration_offset(conn, row)
+            match_dict = {col: row[col] for col in row.keys()}
+            mates = [dict(r) for r in conn.execute("SELECT * FROM teammates WHERE match_id = ? ORDER BY slot", (mid,))]
+            readings = [dict(r) for r in conn.execute(
+                "SELECT * FROM readings WHERE match_id = ? ORDER BY field, source", (mid,))]
+            weapons = [dict(r) for r in conn.execute(
+                "SELECT * FROM weapon_holds WHERE match_id = ? ORDER BY start_s", (mid,))]
+            conn.execute(
+                "INSERT OR REPLACE INTO deleted_matches "
+                "(match_id, deleted_at, ended_at, player_name, account_id, mode, map, legend, evidence_path, "
+                " match_json, teammates_json, readings_json, weapons_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    mid,
+                    stamp,
+                    match_dict.get("ended_at"),
+                    match_dict.get("player_name"),
+                    match_dict.get("account_id"),
+                    match_dict.get("mode"),
+                    match_dict.get("map"),
+                    match_dict.get("legend"),
+                    match_dict.get("evidence_path"),
+                    json.dumps(match_dict, ensure_ascii=False),
+                    json.dumps(mates, ensure_ascii=False),
+                    json.dumps(readings, ensure_ascii=False),
+                    json.dumps(weapons, ensure_ascii=False),
+                ),
+            )
+            conn.execute("DELETE FROM matches WHERE match_id = ?", (mid,))
+            conn.execute("DELETE FROM teammates WHERE match_id = ?", (mid,))
+            conn.execute("DELETE FROM readings WHERE match_id = ?", (mid,))
+            conn.execute("DELETE FROM weapon_holds WHERE match_id = ?", (mid,))
+            moved.append(mid)
+    if moved:
+        game_accounts.invalidate_cache()
+    return moved
+
+
+def soft_delete_match(conn, match_id, *, deleted_at=None):
+    """软删除单局，返回是否成功移入回收站。"""
+    return bool(soft_delete_matches(conn, [match_id], deleted_at=deleted_at))
+
+
+def restore_deleted_match(conn, match_id):
+    """从回收站恢复一局及其队友、读数和武器记录。成功返回恢复后的 match_id，不存在返回 None。"""
+    with _savepoint_tx(conn):
+        row = conn.execute("SELECT * FROM deleted_matches WHERE match_id = ?", (match_id,)).fetchone()
+        if row is None:
+            return None
+        match_data = json.loads(row["match_json"])
+        mates = json.loads(row["teammates_json"])
+        readings = json.loads(row["readings_json"])
+        weapons = json.loads(row["weapons_json"])
+
+        existing = conn.execute("SELECT 1 FROM matches WHERE match_id = ?", (match_id,)).fetchone()
+        data = {k: v for k, v in match_data.items() if k in COLUMNS}
+        if row["account_id"] is not None:
+            data["account_id"] = row["account_id"]
+        if existing is None:
+            data["match_id"] = match_id
+        else:
+            data.pop("match_id", None)
+        data.setdefault("app_version", APP_VERSION)
+        cols = ", ".join(data)
+        marks = ", ".join("?" for _ in data)
+        cur = conn.execute(f"INSERT INTO matches ({cols}) VALUES ({marks})", list(data.values()))
+        restored_id = match_id if existing is None else cur.lastrowid
+
+        for mate in mates:
+            if not isinstance(mate, dict) or not mate.get("slot"):
+                continue
+            conn.execute(
+                f"INSERT OR REPLACE INTO teammates (match_id, slot, {', '.join(MATE_COLUMNS)}) "
+                f"VALUES (?, ?, {', '.join('?' for _ in MATE_COLUMNS)})",
+                [restored_id, mate["slot"], *(mate.get(k) for k in MATE_COLUMNS)],
+            )
+        if readings:
+            conn.executemany(
+                "INSERT OR REPLACE INTO readings (match_id, field, source, value, score, read_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (restored_id, r.get("field"), r.get("source"), r.get("value"), r.get("score"), r.get("read_at"))
+                    for r in readings
+                    if isinstance(r, dict) and r.get("field") is not None and r.get("source") is not None
+                ],
+            )
+        if weapons:
+            conn.executemany(
+                "INSERT OR REPLACE INTO weapon_holds (match_id, weapon, start_s, end_s) VALUES (?, ?, ?, ?)",
+                [
+                    (restored_id, w.get("weapon"), w.get("start_s"), w.get("end_s"))
+                    for w in weapons
+                    if isinstance(w, dict) and w.get("weapon") is not None and w.get("start_s") is not None
+                ],
+            )
+        conn.execute("DELETE FROM deleted_matches WHERE match_id = ?", (match_id,))
+        conn.execute("DELETE FROM calibration_offsets WHERE match_id = ?", (match_id,))
+    game_accounts.invalidate_cache()
+    return restored_id
+
+
+def purge_expired_deleted_matches(conn, *, now=None, days=DELETED_MATCH_RETENTION_DAYS):
+    """清理超过保留期（默认 3 天）的已删除战绩；无过期行时不持写锁。返回已清理的摘要列表（含 match_id、evidence_path）。"""
+    now_dt = datetime.now() if now is None else now
+    cutoff = _format_ts(now_dt - timedelta(days=days))
+    candidates = conn.execute(
+        "SELECT match_id, evidence_path FROM deleted_matches WHERE deleted_at <= ?", (cutoff,)
+    ).fetchall()
+    if not candidates:
+        return []
+    expired = []
+    with _savepoint_tx(conn):
+        rows = conn.execute(
+            "SELECT match_id, evidence_path FROM deleted_matches WHERE deleted_at <= ?", (cutoff,)
+        ).fetchall()
+        if not rows:
+            return []
+        ids = [r["match_id"] for r in rows]
+        marks = ", ".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM deleted_matches WHERE match_id IN ({marks})", ids)
+        expired = [{"match_id": r["match_id"], "evidence_path": r["evidence_path"]} for r in rows]
+    if expired:
+        game_accounts.invalidate_cache()
+    return expired
+
+
+def query_deleted_matches(conn, mode=None, legend=None, limit=20, offset=0, names=None, between=None,
+                          account_id=None, *, map_name=None):
+    """查询回收站里的已删除战绩（按删除时间从新到旧），返回 (还原行列表, 总数)。"""
+    where, params = _deleted_where(mode, legend, names, between, account_id=account_id, map_name=map_name)
+    rows = conn.execute(
+        f"SELECT * FROM deleted_matches{where} ORDER BY deleted_at DESC, ended_at DESC, match_id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    total = conn.execute(f"SELECT COUNT(*) FROM deleted_matches{where}", params).fetchone()[0]
+    return [_decode_deleted_row(r) for r in rows], total
+
+
+def deleted_match_index(conn, match_id, mode=None, legend=None, names=None, between=None, account_id=None,
+                        *, map_name=None):
+    """查询指定已删除战绩在当前筛选条件下的排序下标，不存在返回 None。"""
+    where, params = _deleted_where(mode, legend, names, between, account_id=account_id, map_name=map_name)
+    row = conn.execute(
+        f"SELECT pos FROM ("
+        f"  SELECT match_id, ROW_NUMBER() OVER (ORDER BY deleted_at DESC, ended_at DESC, match_id DESC) - 1 AS pos"
+        f"  FROM deleted_matches{where}"
+        f") WHERE match_id = ?",
+        [*params, match_id],
+    ).fetchone()
+    return row[0] if row else None
+
+
+def get_deleted_match(conn, match_id):
+    row = conn.execute("SELECT * FROM deleted_matches WHERE match_id = ?", (match_id,)).fetchone()
+    return _decode_deleted_row(row)
+
+
+def count_deleted_matches(conn, names=None, account_id=None):
+    where, params = _deleted_where(names=names, account_id=account_id)
+    return conn.execute(f"SELECT COUNT(*) FROM deleted_matches{where}", params).fetchone()[0]
 
 
 def save_teammates(conn, match_id, mates):
@@ -749,6 +1072,15 @@ def backup_db(conn, path):
         target.close()
 
 
+def has_match_data(conn):
+    """是否仍有任一可被清空的战绩相关记录 覆盖正式战绩 回收站 抵扣 大厅与队友合并决定"""
+    for table in ("matches", "deleted_matches", "calibration_offsets", "lobby_readings", "teammate_merges"):
+        if game_accounts._has_table(conn, table):
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                return True
+    return False
+
+
 def delete_all_matches(conn):
     """删除所有对局，返回删了几局。"""
     n = conn.execute("DELETE FROM matches").rowcount
@@ -757,6 +1089,8 @@ def delete_all_matches(conn):
     conn.execute("DELETE FROM readings")
     conn.execute("DELETE FROM weapon_holds")
     conn.execute("DELETE FROM lobby_readings")  # 段位卡片、走势图也要跟着清空
+    conn.execute("DELETE FROM deleted_matches")
+    conn.execute("DELETE FROM calibration_offsets")
     conn.commit()
     game_accounts.invalidate_cache()
     return n
@@ -950,11 +1284,16 @@ def _plan_name_sync(conn):
                 updates.append((*home, r["name_key"]))
     # 已有 account_id 的对局里出现过的名字 同名多号跳过不造幽灵号 单号直接沿用已有编号
     match_owners = {}
-    for r in conn.execute("SELECT DISTINCT account_id, player_name FROM matches "
-                          "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
-        k = name_key(r["player_name"])
-        if k:
-            match_owners.setdefault(k, set()).add(r["account_id"])
+    owner_tables = ["matches"]
+    for extra in ("deleted_matches", "calibration_offsets"):
+        if game_accounts._has_table(conn, extra):
+            owner_tables.append(extra)
+    for table in owner_tables:
+        for r in conn.execute(f"SELECT DISTINCT account_id, player_name FROM {table} "
+                              "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
+            k = name_key(r["player_name"])
+            if k:
+                match_owners.setdefault(k, set()).add(r["account_id"])
     new = []
     for r in conn.execute("SELECT player_name, MIN(ended_at) AS first FROM matches "
                           "WHERE player_name IS NOT NULL AND account_id IS NULL "
@@ -1042,12 +1381,18 @@ def answer_name(conn, name, account_id=None, *, source_id=None):
             pn_names = {
                 r[0] for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (old_id,))
             }
-            m_names = {
-                name_key(r[0]) for r in conn.execute(
-                    "SELECT DISTINCT player_name FROM matches WHERE account_id = ? AND player_name IS NOT NULL",
-                    (old_id,),
+            m_names = set()
+            owner_tables = ["matches"]
+            for extra in ("deleted_matches", "calibration_offsets"):
+                if game_accounts._has_table(conn, extra):
+                    owner_tables.append(extra)
+            for table in owner_tables:
+                m_names.update(
+                    name_key(r[0]) for r in conn.execute(
+                        f"SELECT DISTINCT player_name FROM {table} WHERE account_id = ? AND player_name IS NOT NULL",
+                        (old_id,),
+                    )
                 )
-            }
             account_id = old_id
             if len(pn_names | m_names) > 1:
                 account_id = game_accounts.allocate_account_id(conn, confirmed=1)
@@ -1070,9 +1415,9 @@ def answer_account(conn, account_id, into=None):
     game_accounts.invalidate_cache()
 
 
-def delete_account(conn, account_id, *, pack_receipts=None):
+def delete_account(conn, account_id, *, pack_receipts=None, deleted_rows=None):
     """按 account_id 精准删除一个游戏账号的全部记录 委托给 game_accounts.delete_account"""
-    return game_accounts.delete_account(conn, account_id, pack_receipts=pack_receipts)
+    return game_accounts.delete_account(conn, account_id, pack_receipts=pack_receipts, deleted_rows=deleted_rows)
 
 
 def write_csv(conn, f):

@@ -10,7 +10,7 @@
 
 {% block content %}
 
-{% if review_count and not only_review %}
+{% if review_count and not only_review and not show_deleted %}
 <a class="banner-warn" href="{{ url_for('matches', review='1') }}">
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 L22 20 L2 20 Z"></path><path d="M12 10 L12 14"></path><path d="M12 17 L12 17.5"></path></svg>
   <span class="grow">有 {{ review_count }} 局识别结果不确定，需要你确认</span>
@@ -19,7 +19,7 @@
 {% endif %}
 
 <div class="filters">
-  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、只看收藏时看全部，点开别的赛季的一局时看那个赛季，见 match_range）。
+  {# 赛季（2026-11-03 用户决定，默认本赛季；只看待确认、只看收藏、已删除时看全部，点开别的赛季的一局时看那个赛季，见 match_range）。
      默认看全部时（every_season），"本赛季"也要写进网址，不然点了还是全部 #}
   <div class="filter">
     <span class="label">赛季</span>
@@ -32,15 +32,23 @@
 
   <div class="filter">
     <span class="label">模式</span>
-    <div class="seg" role="group" aria-label="模式">
-      <a href="{{ url_with(mode=None, page=None, open=None) }}" class="{{ 'on' if not mode }}">全部</a>
-      {% for key, name in modes.items() %}
-      <a href="{{ url_with(mode=key, page=None, open=None) }}" class="{{ 'on' if mode == key }}"{% if mode_titles[key] %} title="{{ mode_titles[key] }}"{% endif %}>{{ name }}</a>
-      {% endfor %}
+    <div class="filter-inline">
+      <div class="seg" role="group" aria-label="模式">
+        <a href="{{ url_with(mode=None, deleted=None, page=None, open=None) }}" class="{{ 'on' if not mode and not show_deleted }}">全部</a>
+        {% for key, name in modes.items() %}
+        <a href="{{ url_with(mode=key, deleted=None, page=None, open=None) }}" class="{{ 'on' if mode == key and not show_deleted }}"{% if mode_titles[key] %} title="{{ mode_titles[key] }}"{% endif %}>{{ name }}</a>
+        {% endfor %}
+      </div>
+      <a href="{{ url_with(deleted=None if show_deleted else '1', mode=None, review=None, favorites=None, stats=None, page=None, open=None) }}"
+         class="btn deleted-toggle {{ 'on' if show_deleted }}"
+         id="deleted-toggle-btn"
+         {% if show_deleted %}aria-current="true"{% endif %}
+         title="查看最近 {{ retention_days }} 天内已删除的战绩">已删除{% if deleted_count %} <span class="deleted-count num">{{ deleted_count }}</span>{% endif %}</a>
     </div>
   </div>
 
   <form method="get" action="{{ url_for('matches') }}" class="filter-form" id="filter-form">
+    {% if show_deleted %}<input type="hidden" name="deleted" value="1">{% endif %}
     {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
     {% if range_key != default_range or stats_only or every_season %}<input type="hidden" name="range" value="{{ range_key }}">{% endif %}
     {% if legends or legend %}
@@ -69,6 +77,7 @@
         {% endif %}
       </select>
     </label>
+    {% if not show_deleted %}
     <label class="check">
       <input type="checkbox" name="review" value="1" {{ 'checked' if only_review }} onchange="this.form.submit()">
       <span>只看待确认</span>
@@ -83,10 +92,19 @@
       <span>只看计入统计的对局</span>
     </label>
     {% endif %}
+    {% endif %}
   </form>
 
   {# 导出的总是全部对局（每局有 player_name 列，可以自己按账号筛选）；分账号显示时写明，免得以为只导出这个账号 #}
   <div class="filters-end push-right">
+  {% if not show_deleted %}
+  <button type="button" class="icon-btn trash-btn" id="batch-delete-btn"
+          aria-label="删除选中的战绩" aria-disabled="true"
+          title="右键点选或按住右键拖选战绩，再点此删除">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"></path><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+    <span class="trash-count num" id="trash-count" hidden>0</span>
+  </button>
+  {% endif %}
   <a class="btn btn-icon" href="{{ url_for('data.export') }}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4 L12 15"></path><path d="M7 10 L12 15 L17 10"></path><path d="M4 19 L20 19"></path></svg>
     导出 CSV{% if account_view.accounts|length >= 2 %}（全部账号）{% endif %}
@@ -94,6 +112,12 @@
   {{ page_refresh('刷新战绩') }}
   </div>
 </div>
+
+{% if show_deleted %}
+<div class="deleted-banner" role="status">
+  <span>已删除的战绩仅保留 {{ retention_days }} 天，到期后将自动彻底删除。点击战绩展开后可点「恢复」。</span>
+</div>
+{% endif %}
 
 <div class="card table-wrap">
 <table class="matches">
@@ -123,13 +147,29 @@
     </tr>
     {% else %}
     {% set is_open = (r.id == open_id) %}
-    <tr id="m{{ r.id }}" class="row {{ 'review' if r.needs_review }} {{ 'open' if is_open }}"
-        data-href="{{ url_with(open=None if is_open else r.id) }}">
+    <tr id="m{{ r.id }}" class="row {{ 'review' if r.needs_review and not show_deleted }} {{ 'open' if is_open }}"
+        data-href="{{ url_with(open=None if is_open else r.id) }}"
+        {%- if not show_deleted %}
+        data-match-id="{{ r.id }}"
+        data-placement="{{ r.placement }}"
+        data-badge="{{ r.badge }}"
+        data-time="{{ r.time }}"
+        data-mode="{{ r.mode }}"
+        data-map="{{ r.map }}"
+        data-legend="{{ r.legend }}"
+        data-kda="{{ r.kda }}"
+        data-damage="{{ r.damage }}"
+        data-rp="{{ r.rp }}"
+        data-rp-class="{{ r.rp_class }}"
+        aria-selected="false"
+        {%- endif %}>
       <td class="first"><a class="badge {{ r.badge }}" href="{{ url_with(open=None if is_open else r.id) }}"
           aria-expanded="{{ 'true' if is_open else 'false' }}" aria-label="{{ '收起' if is_open else '展开' }}第 {{ r.id }} 号对局的队友">{{ r.placement }}</a>
+        {% if not show_deleted %}
         <button type="button" class="fav-star" data-favorite="{{ url_for('match_favorite', match_id=r.id) }}"
                 aria-pressed="{{ 'true' if r.favorite else 'false' }}" aria-label="收藏第 {{ r.id }} 号对局"
                 title="{{ '取消战绩收藏' if r.favorite else '收藏战绩（有录像时一并收藏）' }}">{{ star_icon() }}</button>
+        {% endif %}
       </td>
       <td class="muted">{{ r.time }}</td>
       <td>{{ r.mode }}</td>
@@ -163,7 +203,18 @@
       <td colspan="8" class="mate-none">{{ '这局没有总结页，对局中也没认出队友' if r.no_summary else '没有队友的数据' }}</td>
     </tr>
     {% endfor %}
-    {% if not r.needs_review %}
+    {% if show_deleted %}
+    <tr class="mate-foot">
+      <td colspan="9" class="first last">
+        <span class="deleted-hint">{{ r.deleted_hint }}</span>
+        <form method="post" action="{{ url_for('restore_match', match_id=r.id) }}" class="inline-restore-form" data-busy="正在恢复…">
+          <input type="hidden" name="token" value="{{ token }}">
+          <input type="hidden" name="next" value="{{ request.full_path }}">
+          <button type="submit" class="btn btn-primary restore-btn">恢复</button>
+        </form>
+      </td>
+    </tr>
+    {% elif not r.needs_review %}
     <tr class="mate-foot">
       <td colspan="9" class="first last">
         {% if share %}{{ share_button('分享这局') }}{% endif %}
@@ -176,7 +227,7 @@
     </tr>
     {% endif %}
     {% endif %}
-    {% if is_open and r.show_detail %}
+    {% if is_open and r.show_detail and not show_deleted %}
     <tr class="detail-row {{ 'review' if r.needs_review }}">
       <td colspan="9">
         <div class="detail {{ 'detail-review' if r.needs_review }}">
@@ -282,7 +333,8 @@
     {% endif %}
   {% else %}
     <tr><td colspan="9" class="empty">
-      {%- if favorites_only %}没有符合条件的收藏对局
+      {%- if show_deleted %}最近 {{ retention_days }} 天内没有已删除的对局
+      {%- elif favorites_only %}没有符合条件的收藏对局
       {%- elif mode or legend or only_review or map_filter or stats_only %}没有符合条件的对局
       {%- elif range_key != 'all' %}<div class="range-empty">{{ range_empty_text('matches') }}</div>
       {%- else %}Evo 当前还没有任何对局记录。{% endif -%}
@@ -301,6 +353,36 @@
 </div>
 
 {% if share %}{{ share_dialog(share) }}{% endif %}
+
+{% if not show_deleted %}
+{# 批量删除第一步：展示选中战绩清单，点「确认」进入第二步最终确认 #}
+<dialog class="dialog batch-del-dialog" id="batch-delete-step1" aria-labelledby="batch-del-title1">
+  <div class="batch-del-body">
+    <h2 id="batch-del-title1" tabindex="-1">是否删除选中的战绩？</h2>
+    <p class="dialog-desc">以下 <span class="num" id="batch-del-count1">0</span> 局战绩将被移至「已删除」（保留 {{ retention_days }} 天，到期自动彻底删除）：</p>
+    <ul class="batch-del-list" id="batch-del-list"></ul>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="batch-del-cancel1" autofocus>取消</button>
+      <button type="button" class="btn btn-danger" id="batch-del-next">确认</button>
+    </div>
+  </div>
+</dialog>
+
+{# 批量删除第二步：不再展示战绩列表，二次确认后执行删除 #}
+<dialog class="dialog" id="batch-delete-step2" aria-labelledby="batch-del-title2" aria-describedby="batch-del-desc2">
+  <form method="post" action="{{ url_for('delete_batch') }}" id="batch-del-form" data-busy="正在删除…">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <div id="batch-del-inputs"></div>
+    <h2 id="batch-del-title2" tabindex="-1">是否确认删除？</h2>
+    <p class="dialog-desc" id="batch-del-desc2">确认删除已选的 <span class="num" id="batch-del-count2">0</span> 局战绩吗？删除后可在「已删除」中保留 {{ retention_days }} 天并随时恢复，超过 {{ retention_days }} 天将自动彻底删除。</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="batch-del-cancel2" autofocus>取消</button>
+      <button type="submit" class="btn btn-danger" id="batch-del-submit">删除</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 
 <dialog class="dialog" id="match-unfavorite" aria-labelledby="unfavorite-title" aria-describedby="unfavorite-desc">
   <form method="dialog">
@@ -469,5 +551,203 @@
       expanded[expanded.length - 1].scrollIntoView({ block: "nearest", behavior: reduceMotion.matches ? "auto" : "smooth" });
     });
   }
+
+  // 右键多选战绩 + 垃圾桶图标两步确认删除（第一步展示战绩列表，第二步纯确认不展示列表）
+  (function () {
+    var trashBtn = document.getElementById("batch-delete-btn");
+    var countEl = document.getElementById("trash-count");
+    var step1 = document.getElementById("batch-delete-step1");
+    var step2 = document.getElementById("batch-delete-step2");
+    if (!trashBtn || !step1 || !step2) return;
+
+    // 表格内右键不弹系统菜单（展开的修改表单输入框除外，方便复制粘贴）。
+    document.querySelector("table.matches").addEventListener("contextmenu", function (e) {
+      if (e.target.closest("input, textarea, select")) return;
+      e.preventDefault();
+    });
+    var dragSuppressMenu = false;
+    var dragActive = false;
+    document.addEventListener("contextmenu", function (e) {
+      if (dragActive || dragSuppressMenu) {
+        dragSuppressMenu = false;
+        e.preventDefault();
+      }
+    });
+
+    var listEl = document.getElementById("batch-del-list");
+    var count1El = document.getElementById("batch-del-count1");
+    var count2El = document.getElementById("batch-del-count2");
+    var inputsEl = document.getElementById("batch-del-inputs");
+    var nextBtn = document.getElementById("batch-del-next");
+    var cancel1 = document.getElementById("batch-del-cancel1");
+    var cancel2 = document.getElementById("batch-del-cancel2");
+    var rows = Array.prototype.slice.call(document.querySelectorAll("tr.row[data-match-id]"));
+    var selected = new Map();
+    var dragAnchorIdx, dragLastIdx, dragTargetState, dragBase;
+
+    function syncButton() {
+      var n = selected.size;
+      trashBtn.classList.toggle("has-selection", n > 0);
+      trashBtn.setAttribute("aria-disabled", n > 0 ? "false" : "true");
+      trashBtn.setAttribute("aria-label", n > 0 ? ("删除选中的 " + n + " 局战绩") : "删除选中的战绩");
+      trashBtn.title = n > 0 ? ("删除选中的 " + n + " 局战绩（右键点选或拖选可继续增减）") : "右键点选或按住右键拖选战绩，再点此删除";
+      if (countEl) {
+        countEl.textContent = String(n);
+        countEl.hidden = n === 0;
+      }
+    }
+
+    function setSelected(tr, state) {
+      var id = tr.dataset.matchId;
+      if (selected.has(id) === state) return;
+      if (state) selected.set(id, tr);
+      else selected.delete(id);
+      tr.classList.toggle("selected", state);
+      tr.setAttribute("aria-selected", String(state));
+    }
+
+    function endDrag() {
+      if (!dragActive) return;
+      dragActive = false;
+      dragBase = null;
+      dragSuppressMenu = true;
+      setTimeout(function () { dragSuppressMenu = false; }, 0);
+      document.body.classList.remove("evo-drag-selecting");
+    }
+
+    rows.forEach(function (tr, idx) {
+      tr.addEventListener("mousedown", function (e) {
+        if (e.button !== 2) return;
+        e.preventDefault();
+        dragAnchorIdx = dragLastIdx = idx;
+        dragTargetState = !selected.has(tr.dataset.matchId);
+        dragBase = new Set(selected.keys());
+        dragActive = true;
+        document.body.classList.add("evo-drag-selecting");
+        setSelected(tr, dragTargetState);
+        syncButton();
+      });
+      tr.addEventListener("contextmenu", function (e) {
+        // 鼠标右键在按下时已处理，系统菜单事件可能在松开后才到。键盘菜单键仍可点选。
+        if (e.button === 2 || dragActive) return;
+        setSelected(tr, !selected.has(tr.dataset.matchId));
+        syncButton();
+      });
+    });
+
+    document.addEventListener("mousemove", function (e) {
+      if (!dragActive) return;
+      if ((e.buttons & 2) === 0) return endDrag();
+      var hit = document.elementFromPoint(e.clientX, e.clientY);
+      var currIdx = rows.indexOf(hit && hit.closest("tr.row[data-match-id]"));
+      if (currIdx < 0 || currIdx === dragLastIdx) return;
+      dragLastIdx = currIdx;
+      var lo = Math.min(dragAnchorIdx, currIdx);
+      var hi = Math.max(dragAnchorIdx, currIdx);
+      // 回拖或跨过起点时，区间外恢复到按下前的状态，保留此前单独点选的行。
+      rows.forEach(function (tr, idx) {
+        setSelected(tr, idx >= lo && idx <= hi ? dragTargetState : dragBase.has(tr.dataset.matchId));
+      });
+      syncButton();
+    });
+    window.addEventListener("mouseup", endDrag);
+    window.addEventListener("blur", endDrag);
+    if (Array.isArray(window.__evoPageCleanup)) window.__evoPageCleanup.push(endDrag);
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && (dragActive || selected.size) && !step1.open && !step2.open) {
+        endDrag();
+        rows.forEach(function (tr) { setSelected(tr, false); });
+        syncButton();
+      }
+    });
+
+    function orderedSelectedRows() {
+      return rows.filter(function (tr) { return selected.has(tr.dataset.matchId); });
+    }
+
+    function renderStep1List(items) {
+      listEl.textContent = "";
+      items.forEach(function (tr) {
+        var li = document.createElement("li");
+        li.className = "batch-del-item";
+        var badge = document.createElement("span");
+        badge.className = "badge " + (tr.dataset.badge || "p-none");
+        badge.textContent = tr.dataset.placement || "—";
+        var meta = document.createElement("div");
+        meta.className = "batch-del-meta";
+        var main = document.createElement("span");
+        main.className = "batch-del-main";
+        main.textContent = [tr.dataset.legend, tr.dataset.map, tr.dataset.mode].filter(function (x) { return x && x !== "—"; }).join(" · ") || ("第 " + tr.dataset.matchId + " 号对局");
+        var sub = document.createElement("span");
+        sub.className = "batch-del-sub num";
+        sub.textContent = (tr.dataset.time || "") + " · 击杀/助攻/击倒 " + (tr.dataset.kda || "—") + " · 伤害 " + (tr.dataset.damage || "—");
+        meta.appendChild(main);
+        meta.appendChild(sub);
+        var rp = document.createElement("span");
+        rp.className = "batch-del-rp num rp-" + (tr.dataset.rpClass || "none");
+        rp.textContent = tr.dataset.rp && tr.dataset.rp !== "—" ? ("RP " + tr.dataset.rp) : "";
+        li.appendChild(badge);
+        li.appendChild(meta);
+        if (rp.textContent) li.appendChild(rp);
+        listEl.appendChild(li);
+      });
+    }
+
+    function bindBackdropClose(dlg) {
+      var pressedOutside = false;
+      function isOutside(e) {
+        var r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      }
+      dlg.addEventListener("pointerdown", function (e) { pressedOutside = isOutside(e); });
+      dlg.addEventListener("pointerup", function (e) { if (pressedOutside && isOutside(e)) dlg.close(""); });
+    }
+    bindBackdropClose(step1);
+    bindBackdropClose(step2);
+
+    cancel1.addEventListener("click", function () { step1.close(""); });
+    cancel2.addEventListener("click", function () { step2.close(""); });
+    nextBtn.addEventListener("click", function () { step1.close("confirm"); });
+
+    step1.addEventListener("close", function () {
+      var val = step1.returnValue;
+      step1.returnValue = "";
+      if (val !== "confirm") return;
+      var items = orderedSelectedRows();
+      if (!items.length) return;
+      inputsEl.textContent = "";
+      items.forEach(function (tr) {
+        var input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "match_ids";
+        input.value = tr.dataset.matchId;
+        inputsEl.appendChild(input);
+      });
+      count2El.textContent = String(items.length);
+      step2.returnValue = "";
+      step2.showModal();
+      cancel2.focus();
+    });
+
+    step2.addEventListener("close", function () { step2.returnValue = ""; });
+
+    trashBtn.addEventListener("click", function () {
+      var items = orderedSelectedRows();
+      if (!items.length) {
+        if (window.evoAlert) {
+          window.evoAlert({ title: "未选择战绩", message: "请先右键点选或按住右键拖选要删除的战绩，再点击垃圾桶图标删除。" });
+        }
+        return;
+      }
+      count1El.textContent = String(items.length);
+      renderStep1List(items);
+      step1.returnValue = "";
+      step1.showModal();
+      cancel1.focus();
+    });
+
+    syncButton();
+  })();
 </script>
 {% endblock %}

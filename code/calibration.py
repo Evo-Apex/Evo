@@ -97,7 +97,11 @@ def _owner_index(rows, conn=None):
                 seen_pairs.add(pair)
                 by_name.setdefault(storage.name_match_key(pn), set()).add(acct)
     if conn is not None:
-        for table in ("lobby_readings", "matches"):
+        tables = ["lobby_readings", "matches"]
+        for extra in ("deleted_matches", "calibration_offsets"):
+            if game_accounts._has_table(conn, extra):
+                tables.append(extra)
+        for table in tables:
             for r in conn.execute(
                 f"SELECT DISTINCT account_id, player_name FROM {table} WHERE account_id IS NOT NULL"
             ):
@@ -194,7 +198,17 @@ def _check_rp(conn, reading, log):
                 if _same_owner(m, name, acct, legacy_only=legacy_only,
                                unique_owners=unique_owners, sole_account=sole_account)]
 
-    _fill_last_rank(conn, reading, games_before(), previous, log)
+    offsets = [m for m in _offset_rows(conn, before=reading["read_at"])
+               if _same_owner(m, name, acct, legacy_only=legacy_only,
+                              unique_owners=unique_owners, sole_account=sole_account)]
+    deleted_markers = [m for m in _deleted_ranked_markers(conn, before=reading["read_at"])
+                       if _same_owner(m, name, acct, legacy_only=legacy_only,
+                                      unique_owners=unique_owners, sole_account=sole_account)]
+    before_with_deleted = sorted(
+        (*games_before(), *offsets, *deleted_markers),
+        key=lambda m: (m["ended_at"], m["match_id"]),
+    )
+    _fill_last_rank(conn, reading, before_with_deleted, previous, log)
     for line in fix_rps(conn, name, account_id=acct):
         log(f"           {line}")
     games = games_before()  # 上面可能补了、改了 RP
@@ -202,7 +216,11 @@ def _check_rp(conn, reading, log):
         log(f"           大厅校准：这是第一次读到大厅的段位（总分 {reading['score']}），以后从这里开始对账")
         return
     prev = previous[-1]
-    ranked, known, missing = _window([m for m in games if m["ended_at"] > prev["read_at"]])
+    window_games = sorted(
+        [m for m in (*games, *offsets) if m["ended_at"] > prev["read_at"]],
+        key=lambda m: (m["ended_at"], m["match_id"]),
+    )
+    ranked, known, missing = _window(window_games)
     diff = reading["score"] - prev["score"]
     head = f"           大厅校准：上次大厅总分 {prev['score']}，这次 {reading['score']}（{diff:+d}）"
     if seasons.of(prev["read_at"]) != seasons.of(reading["read_at"]):
@@ -215,7 +233,7 @@ def _check_rp(conn, reading, log):
     ids = "、".join(str(m["match_id"]) for m in ranked)
     rest = diff - known
     cross = prev["rank_tier"] != reading["rank_tier"]
-    if not cross and len(missing) == 1 and RP_RANGE[0] <= rest <= RP_RANGE[1]:
+    if not cross and len(missing) == 1 and not _is_offset(missing[0]) and RP_RANGE[0] <= rest <= RP_RANGE[1]:
         m = missing[0]
         storage.save_readings(conn, m["match_id"], SOURCE_LOBBY, {"rp_delta": rest}, reading["read_at"])
         settle(conn, m["match_id"], log)
@@ -309,9 +327,12 @@ def cached_adjustments(conn):
     if not lobby:
         found = []
     else:
-        games = conn.execute(
-            "SELECT ended_at, mode, rp_delta, player_name, account_id FROM matches ORDER BY ended_at, match_id"
-        ).fetchall()
+        # 战绩页对账合并已删局 RP 老库可能还没有抵扣表
+        columns = "ended_at, mode, rp_delta, player_name, account_id, match_id"
+        sql = f"SELECT {columns} FROM matches"
+        if game_accounts._has_table(conn, "calibration_offsets"):
+            sql += f" UNION ALL SELECT {columns} FROM calibration_offsets"
+        games = conn.execute(sql + " ORDER BY ended_at, match_id").fetchall()
         found = adjustments(lobby, games)
     post_stamp = game_accounts.db_change_stamp(conn)
     if stamp is not None and post_stamp == stamp:
@@ -341,8 +362,8 @@ def _fill_last_rank(conn, reading, games, previous, log):
     if not games:
         return
     last = games[-1]
-    if last["rank_tier"] is not None or not _ranked(last):
-        return  # 已有段位 非排位局 或模式未知且无 RP 均不补段位
+    if _is_offset(last) or last["rank_tier"] is not None or not _ranked(last):
+        return  # 已删局 已有段位 非排位局 或模式未知且无 RP 均不补段位
     if previous and previous[-1]["read_at"] >= last["ended_at"]:
         return  # 这一局之后已经回过大厅了，那次才是它结束后的段位
     if seasons.of(last["ended_at"]) != seasons.of(reading["read_at"]):
@@ -358,11 +379,90 @@ def _fill_last_rank(conn, reading, games, previous, log):
         f"{ranks.rank_name(reading['rank_tier'], reading['rank_division'])} {reading['rank_progress']}")
 
 
+def _offset_rows(conn, *, before=None):
+    """读取已删排位局的只读 RP 抵扣记录 供校准对账与防误删使用 绝不回写 matches"""
+    if not game_accounts._has_table(conn, "calibration_offsets"):
+        return []
+    where = " WHERE ended_at <= ?" if before is not None else ""
+    params = (before,) if before is not None else ()
+    return [
+        {
+            "match_id": r["match_id"],
+            "ended_at": r["ended_at"],
+            "mode": r["mode"],
+            "rp_delta": r["rp_delta"],
+            "rp_source": None,
+            "player_name": r["player_name"],
+            "account_id": r["account_id"],
+            "rank_tier": None,
+            "rank_division": None,
+            "rank_progress": None,
+            "edited": None,
+            "_offset": True,
+        }
+        for r in conn.execute(
+            f"SELECT match_id, ended_at, mode, rp_delta, player_name, account_id "
+            f"FROM calibration_offsets{where} ORDER BY ended_at, match_id",
+            params,
+        )
+    ]
+
+
+def _deleted_ranked_markers(conn, *, before):
+    """读取回收站内排位或未知模式局的时间占位 防 _fill_last_rank 越过已删局错写更早现存局"""
+    if not game_accounts._has_table(conn, "deleted_matches"):
+        return []
+    return [
+        {
+            "match_id": r["match_id"],
+            "ended_at": r["ended_at"],
+            "mode": r["mode"],
+            "rp_delta": None,
+            "rp_source": None,
+            "player_name": r["player_name"],
+            "account_id": r["account_id"],
+            "rank_tier": None,
+            "rank_division": None,
+            "rank_progress": None,
+            "edited": None,
+            "_offset": True,
+        }
+        for r in conn.execute(
+            "SELECT match_id, ended_at, mode, player_name, account_id FROM deleted_matches "
+            "WHERE ended_at IS NOT NULL AND ended_at <= ? ORDER BY ended_at, match_id",
+            (before,),
+        )
+        if r["mode"] in (None, modes.RANKED)
+    ]
+
+
+def _is_offset(row):
+    return isinstance(row, dict) and bool(row.get("_offset"))
+
+
+def _ranked_games_with_offsets(conn):
+    """合并现存排位局与只读抵扣记录 按时间排序供校准算法使用"""
+    live = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
+            if m["mode"] in (None, modes.RANKED)]
+    offsets = _offset_rows(conn)
+    if not offsets:
+        return live
+    return sorted([*live, *offsets], key=lambda m: (m["ended_at"], m["match_id"]))
+
+
 def drop_misreads(conn, name=None, *, account_id=None):
     """前后两次大厅总分一样且中间没打排位 删掉夹在中间的误读"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
     matches = [m for m in conn.execute("SELECT ended_at, mode, player_name, account_id FROM matches "
                                        "WHERE ended_at IS NOT NULL ORDER BY ended_at") if m["mode"] in (None, modes.RANKED)]
+    for extra in ("calibration_offsets", "deleted_matches"):
+        if game_accounts._has_table(conn, extra):
+            matches.extend(
+                m for m in conn.execute(f"SELECT ended_at, mode, player_name, account_id FROM {extra} "
+                                        "WHERE ended_at IS NOT NULL")
+                if m["mode"] in (None, modes.RANKED)
+            )
+    matches.sort(key=lambda m: m["ended_at"])
     unique_owners, sole_account = _owner_index((*lobby, *matches), conn)
     owners = _owner_keys(lobby, name=name, account_id=account_id,
                          unique_owners=unique_owners, sole_account=sole_account)
@@ -405,7 +505,11 @@ def fix_rps(conn, name=None, *, account_id=None):
         if got is None:
             continue
         m, rp = got
+        if _is_offset(m):
+            continue
         row = storage.get_match(conn, m["match_id"])  # 读最新的（没有玩家名的局几个账号都会看到）
+        if row is None:
+            continue
         edited = _edited(row)
         if row["rp_delta"] == rp or "rp_delta" in edited:
             continue  # 已经是这个数；用户改过的不动
@@ -427,8 +531,7 @@ def fix_rps(conn, name=None, *, account_id=None):
 def fix_misread_ranks(conn, name=None, *, account_id=None):
     """沿时间线核对并修正经验值页读错的段数"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
-    games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
-             if m["mode"] in (None, modes.RANKED)]
+    games = _ranked_games_with_offsets(conn)
     inferred, checked = _inferred(conn), checked_ranks(conn)
     unique_owners, sole_account = _owner_index((*lobby, *games), conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id,
@@ -555,7 +658,7 @@ def _inferred_fixes(chain, start, end, inferred, fixed):
     out = []
     rps = [_rp(m) for m in chain]
     for i, m in enumerate(chain):
-        if m["match_id"] not in inferred:
+        if _is_offset(m) or m["match_id"] not in inferred:
             continue
         rank = _rank_now(m, fixed)
         if ranks.score(*rank) is None:
@@ -633,8 +736,7 @@ def fill_ranks(conn, name=None, *, account_id=None):
 def _all_segments(conn, name=None, *, account_id=None):
     """返回指定账号或全部账号的前后参照点区间列表"""
     lobby = [r for r in storage.lobby_readings(conn) if r["score"] is not None]
-    games = [m for m in conn.execute("SELECT * FROM matches WHERE ended_at IS NOT NULL ORDER BY ended_at, match_id")
-             if m["mode"] in (None, modes.RANKED)]
+    games = _ranked_games_with_offsets(conn)
     inferred = _inferred(conn)
     unique_owners, sole_account = _owner_index((*lobby, *games), conn)
     owners = _owner_keys((*lobby, *games), name=name, account_id=account_id,
@@ -701,7 +803,7 @@ def _segments(events, inferred):
 
 def _fill_segment(conn, a, gap, b):
     """补参照点 a、b 之间没有段位的排位局。"""
-    todo = [m for m in gap if _ranked(m) and _score(m) is None]
+    todo = [m for m in gap if not _is_offset(m) and _ranked(m) and _score(m) is None]
     if not todo or seasons.of(a.time) != seasons.of(b.time):
         return []
     guesses = _guess(a, gap, b)
@@ -718,7 +820,8 @@ def _guess(a, gap, b):
     """中间每一局结束后的段位：{编号: ((段位, 段, 段内进度) / (段位, None, None) 只知道大段 / None 不补, 为什么)}。"""
     same = a.tier == b.tier
     if not (ranks.has_divisions(a.tier) and ranks.has_divisions(b.tier)):
-        return {m["match_id"]: ((a.tier, None, None) if same else None, "大师、猎杀者不分段") for m in gap}
+        return {m["match_id"]: ((a.tier, None, None) if same else None, "大师、猎杀者不分段")
+                for m in gap if not _is_offset(m)}
     chain = gap + ([b.match] if b.match is not None else [])  # b 是一局时，它的 RP 也在 a、b 之间
     rps = [_rp(m) for m in chain]
     last = len(chain) - 1
@@ -738,6 +841,8 @@ def _guess(a, gap, b):
     missing = [i for i, rp in enumerate(rps) if rp is None]
     out = {}
     for i, m in enumerate(gap):
+        if _is_offset(m):
+            continue
         total, why = None, None
         if not missing:
             diff = b.score - a.score - sum(rps)

@@ -317,9 +317,9 @@ def _ensure_tables(conn):
 
 
 def _live_account_ids(conn, schema="main"):
-    """返回在业务表 名字表或平台绑定表中仍被引用的 account_id 集合"""
+    """返回在业务表 名字表 回收站 校准抵扣或平台绑定表中仍被引用的 account_id 集合"""
     live = set()
-    for table in ("player_names", "account_identities", *ACCOUNT_TABLES):
+    for table in ("player_names", "account_identities", *ACCOUNT_TABLES, "deleted_matches", "calibration_offsets"):
         if _has_table(conn, table, schema=schema) and _has_column(conn, table, "account_id", schema=schema):
             live.update(
                 r[0] for r in conn.execute(f"SELECT DISTINCT account_id FROM {schema}.{table} WHERE account_id IS NOT NULL")
@@ -395,15 +395,20 @@ def backfill_legacy_accounts(conn, storage_mod=None):
     ga_inserts = [(acct_id, confirmed, now) for acct_id, confirmed in by_account.items() if acct_id not in ga_existing]
     ga_updates = [(acct_id,) for acct_id, confirmed in by_account.items() if confirmed and ga_existing.get(acct_id) == 0]
 
-    # 综合 player_names 与 matches 判定多账号同名歧义 避免单边记录漏判串号
+    # 综合 player_names matches 与回收站抵扣表判定多账号同名歧义 避免单边记录漏判串号
     platform_name_counts = {}
     for key, acct in name_to_account.items():
         platform_name_counts.setdefault(key, set()).add(acct)
-    for r in conn.execute("SELECT DISTINCT account_id, player_name FROM matches "
-                          "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
-        k = storage_mod.name_key(r["player_name"])
-        platform_name_counts.setdefault(k, set()).add(r["account_id"])
-        untagged_to_accounts.setdefault(storage_mod.untagged_key(r["player_name"]), set()).add(r["account_id"])
+    owner_tables = ["matches"]
+    for extra in ("deleted_matches", "calibration_offsets"):
+        if _has_table(conn, extra):
+            owner_tables.append(extra)
+    for table in owner_tables:
+        for r in conn.execute(f"SELECT DISTINCT account_id, player_name FROM {table} "
+                              "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
+            k = storage_mod.name_key(r["player_name"])
+            platform_name_counts.setdefault(k, set()).add(r["account_id"])
+            untagged_to_accounts.setdefault(storage_mod.untagged_key(r["player_name"]), set()).add(r["account_id"])
 
     def _unique_account_for_name(raw_name, *, untagged=False):
         if not raw_name:
@@ -643,6 +648,13 @@ def list_accounts(conn):
         "SELECT DISTINCT account_id, player_name FROM matches WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
     ):
         name_owners.setdefault(storage.name_key(r["player_name"]), set()).add(r["account_id"])
+    has_deleted = _has_table(conn, "deleted_matches")
+    if has_deleted:
+        for r in conn.execute(
+            "SELECT DISTINCT account_id, player_name FROM deleted_matches "
+            "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
+        ):
+            name_owners.setdefault(storage.name_key(r["player_name"]), set()).add(r["account_id"])
     ambiguous_keys = {k for k, aids in name_owners.items() if len(aids) > 1}
 
     found = {}
@@ -706,6 +718,36 @@ def list_accounts(conn):
         if (r["last"] or "") > a["last"]:
             a["last"] = r["last"] or ""
 
+    if has_deleted:
+        for r in conn.execute(
+            "SELECT account_id, player_name, MIN(ended_at) AS first, MAX(ended_at) AS last "
+            "FROM deleted_matches WHERE account_id IS NOT NULL OR player_name IS NOT NULL "
+            "GROUP BY account_id, player_name"
+        ):
+            acct_id = r["account_id"]
+            confirmed = True
+            if acct_id is None and r["player_name"]:
+                key = storage.name_key(r["player_name"])
+                if key in ambiguous_keys or key not in name_table:
+                    continue
+                acct_id, confirmed = name_table[key]
+            if acct_id is None:
+                continue
+            last = r["last"] or ""
+            first = r["first"] or ""
+            a = _slot(acct_id, confirmed_hint=confirmed, first_hint=first)
+            if first and (not a["first"] or first < a["first"]):
+                a["first"] = first
+            if last > a["last"]:
+                a["last"] = last
+            if r["player_name"]:
+                if r["player_name"] not in a["raw"]:
+                    a["raw"].append(r["player_name"])
+                key = storage.name_key(r["player_name"])
+                one = a["per_name"].setdefault(key, {"name": r["player_name"], "games": 0, "last": ""})
+                if last >= one["last"]:
+                    one["name"], one["last"] = r["player_name"], last
+
     for acct_id, idents in id_map.items():
         if acct_id not in found and idents:
             _slot(acct_id, first_hint=idents[0]["linked_at"])
@@ -763,11 +805,22 @@ def sync_name_move(conn, name_key_val, old_account_id, new_account_id):
                 f"AND player_name IS NOT NULL AND name_key(player_name) = ?",
                 (new_account_id, old_account_id, name_key_val),
             )
+        for table in ("deleted_matches", "calibration_offsets"):
+            if _has_table(conn, table):
+                conn.execute(
+                    f"UPDATE {table} SET account_id = ? WHERE account_id = ? "
+                    f"AND player_name IS NOT NULL AND name_key(player_name) = ?",
+                    (new_account_id, old_account_id, name_key_val),
+                )
         has_left = (
             conn.execute("SELECT 1 FROM player_names WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone()
             or conn.execute("SELECT 1 FROM account_identities WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone()
             or conn.execute("SELECT 1 FROM matches WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone()
             or conn.execute("SELECT 1 FROM pack_batches WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone()
+            or (_has_table(conn, "deleted_matches")
+                and conn.execute("SELECT 1 FROM deleted_matches WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone())
+            or (_has_table(conn, "calibration_offsets")
+                and conn.execute("SELECT 1 FROM calibration_offsets WHERE account_id = ? LIMIT 1", (old_account_id,)).fetchone())
         )
         if not has_left:
             conn.execute("DELETE FROM game_accounts WHERE account_id = ?", (old_account_id,))
@@ -802,6 +855,9 @@ def merge_accounts(conn, source_id, target_id):
         conn.execute("UPDATE player_names SET account_id = ?, confirmed = 1 WHERE account_id = ?", (target_id, source_id))
         for table in ACCOUNT_TABLES:
             conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?", (target_id, source_id))
+        for table in ("deleted_matches", "calibration_offsets"):
+            if _has_table(conn, table):
+                conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?", (target_id, source_id))
         conn.execute("DELETE FROM game_accounts WHERE account_id = ?", (source_id,))
     invalidate_cache()
     return True
@@ -809,36 +865,44 @@ def merge_accounts(conn, source_id, target_id):
 
 def _quarantine_ambiguous_unowned(conn, account_id, storage_mod):
     """同名两号删掉其一时，把同名未归属旧记录隔离到独立待确认档案，防止幸存同名号吞并。"""
+    owner_tables = ["matches"]
+    for extra in ("deleted_matches", "calibration_offsets"):
+        if _has_table(conn, extra):
+            owner_tables.append(extra)
     deleted_mkeys = {
         storage_mod.name_match_key(r[0])
         for r in conn.execute("SELECT name_key FROM player_names WHERE account_id = ?", (account_id,))
     }
-    deleted_mkeys.update(
-        storage_mod.name_match_key(r[0])
-        for r in conn.execute(
-            "SELECT DISTINCT player_name FROM matches WHERE account_id = ? AND player_name IS NOT NULL", (account_id,)
+    for table in owner_tables:
+        deleted_mkeys.update(
+            storage_mod.name_match_key(r[0])
+            for r in conn.execute(
+                f"SELECT DISTINCT player_name FROM {table} WHERE account_id = ? AND player_name IS NOT NULL",
+                (account_id,),
+            )
         )
-    )
     if not deleted_mkeys:
         return
     other_mkeys = {
         storage_mod.name_match_key(r[0])
         for r in conn.execute("SELECT name_key FROM player_names WHERE account_id != ?", (account_id,))
     }
-    other_mkeys.update(
-        storage_mod.name_match_key(r[0])
-        for r in conn.execute(
-            "SELECT DISTINCT player_name FROM matches WHERE account_id IS NOT NULL "
-            "AND account_id != ? AND player_name IS NOT NULL",
-            (account_id,),
+    for table in owner_tables:
+        other_mkeys.update(
+            storage_mod.name_match_key(r[0])
+            for r in conn.execute(
+                f"SELECT DISTINCT player_name FROM {table} WHERE account_id IS NOT NULL "
+                "AND account_id != ? AND player_name IS NOT NULL",
+                (account_id,),
+            )
         )
-    )
     shared = deleted_mkeys & other_mkeys
     if not shared:
         return
     pending_rows = []
     for table, id_col in (("matches", "match_id"), ("lobby_readings", "reading_id"),
-                          ("season_stats", "stat_id"), ("pack_batches", "batch_id")):
+                          ("season_stats", "stat_id"), ("pack_batches", "batch_id"),
+                          ("deleted_matches", "match_id"), ("calibration_offsets", "match_id")):
         if not (_has_table(conn, table) and _has_column(conn, table, "account_id")):
             continue
         for r in conn.execute(f"SELECT {id_col}, player_name FROM {table} WHERE account_id IS NULL AND player_name IS NOT NULL"):
@@ -851,13 +915,14 @@ def _quarantine_ambiguous_unowned(conn, account_id, storage_mod):
         conn.execute(f"UPDATE {table} SET account_id = ? WHERE {id_col} = ?", (quarantine_id, row_id))
 
 
-def delete_account(conn, account_id, *, pack_receipts=None):
+def delete_account(conn, account_id, *, pack_receipts=None, deleted_rows=None):
     """按 account_id 精准删除一个游戏账号的全部数据 不影响同名但不同 account_id 的账号"""
     import storage
 
     _ensure_tables(conn)
     storage.sync_names(conn)
     backfill_legacy_accounts(conn, storage)
+    trashed = []
     with _tx(conn):
         _quarantine_ambiguous_unowned(conn, account_id, storage)
         matches = conn.execute(
@@ -872,6 +937,14 @@ def delete_account(conn, account_id, *, pack_receipts=None):
         match_ids = [(r["match_id"],) for r in matches]
         for table in ("matches", "teammates", "readings", "weapon_holds"):
             conn.executemany(f"DELETE FROM {table} WHERE match_id = ?", match_ids)
+        if _has_table(conn, "deleted_matches"):
+            trashed = conn.execute(
+                "SELECT match_id, evidence_path FROM deleted_matches WHERE account_id = ? AND evidence_path IS NOT NULL",
+                (account_id,),
+            ).fetchall()
+            conn.execute("DELETE FROM deleted_matches WHERE account_id = ?", (account_id,))
+        if _has_table(conn, "calibration_offsets"):
+            conn.execute("DELETE FROM calibration_offsets WHERE account_id = ?", (account_id,))
         conn.executemany("DELETE FROM lobby_readings WHERE reading_id = ?", [(r["reading_id"],) for r in lobby])
         conn.executemany("DELETE FROM season_stats WHERE stat_id = ?", [(r["stat_id"],) for r in seasons])
         packs, receipts = pack_storage.delete_account_packs(conn, account_id=account_id)
@@ -881,6 +954,8 @@ def delete_account(conn, account_id, *, pack_receipts=None):
     invalidate_cache()
     if pack_receipts is not None:
         pack_receipts.extend(receipts)
+    if deleted_rows is not None:
+        deleted_rows.extend(trashed)
     return matches, {"matches": len(matches), "lobby": len(lobby), "seasons": len(seasons), "packs": packs}
 
 
@@ -922,13 +997,27 @@ def claim_unowned_packs(conn, target_account_id, *, batch_ids=None):
 
 
 def _name_owners(conn, schema):
-    """{名字: {账号编号}}，综合 player_names 和对局：开着平台识别时打的局，名字不登记进 player_names"""
+    """{名字: {账号编号}}，综合 player_names、对局、回收站与校准抵扣：开着平台识别时打的局，名字不登记进 player_names"""
     import storage
 
     owners = {}
-    for r in conn.execute(f"SELECT name_key AS name, account_id FROM {schema}.player_names UNION "
-                          f"SELECT player_name, account_id FROM {schema}.matches "
-                          "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"):
+    base_sql = (
+        f"SELECT name_key AS name, account_id FROM {schema}.player_names UNION "
+        f"SELECT player_name AS name, account_id FROM {schema}.matches "
+        "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
+    )
+    full_sql = (
+        f"{base_sql} UNION "
+        f"SELECT player_name AS name, account_id FROM {schema}.deleted_matches "
+        "WHERE account_id IS NOT NULL AND player_name IS NOT NULL UNION "
+        f"SELECT player_name AS name, account_id FROM {schema}.calibration_offsets "
+        "WHERE account_id IS NOT NULL AND player_name IS NOT NULL"
+    )
+    try:
+        rows = conn.execute(full_sql)
+    except sqlite3.OperationalError:
+        rows = conn.execute(base_sql)
+    for r in rows:
         owners.setdefault(storage.name_key(r["name"]), set()).add(r["account_id"])
     return owners
 
