@@ -110,6 +110,7 @@ MATE_SIMILAR = 0.6  # 对局中和总结页的队友名字这么像就算同一�
 # 自己的名字：一个是另一个的开头、短的至少这么多个字（不管空格），才当作被截短了（游戏只截短长名字；
 # 太短的可能真是两个账号，如 "Bob" 和 "Bobby"）
 TRUNCATED_NAME_MIN = 8
+NAME_SOURCE_RANK = {"对局中": 1, "总结页": 2, "大厅": 3}  # 玩家名来源权威度 从低到高
 
 
 def xp_score(reading, problems):
@@ -581,6 +582,9 @@ def _valid_place(value):
 
 
 class PostMatch:
+    player_name_source = None
+    _known_names = None
+
     def __init__(self, conn, log=print, name_slip=0.8, on_round_end=None, on_match_saved=None):
         self.conn, self.log, self.on_round_end = conn, log, on_round_end
         self.on_match_saved = on_match_saved
@@ -588,12 +592,14 @@ class PostMatch:
         self.info = {}  # 开局画面读到的这一局的模式、地图，对局中认出的传奇
         self.unknown_maps = set()  # 开局画面上读到、但不在已知地图名单里的文字
         self.player_name = None  # 这次记录认出的玩家名
+        self.player_name_source = None  # 当前玩家名的来源权威度标识
         self.account_id = None  # 平台探测锁定的游戏账号编号 未开启或未认出为 None
         self.name_slip = name_slip  # 和之前的名字这么像，就当作识别误差（见 config/player_name.json）
         self.unnamed = []  # 这次记录里存下时还不知道玩家名的局，认出名字后补上
         self.unattributed = []  # 这次记录里存下时还未锁定 account_id 的局 首次锁定后补上
         self.saved = []  # 这次记录里存下的所有局（之前记的名字原来是截短的，改成完整的时用）
         self.last_xp = None  # 上一次用过的经验值页读数（补进了一局或单独记了一局），不随每局清掉
+        self._known_names = self._load_known_names()
         self.reset()
 
     def set_account_id(self, account_id):
@@ -605,6 +611,7 @@ class PostMatch:
                 return
             self.account_id = None
             self.player_name = None
+            self.player_name_source = None
             self.unnamed = []
             self.saved = []
             return
@@ -633,6 +640,7 @@ class PostMatch:
                     raise
         else:
             self.player_name = None
+            self.player_name_source = None
             self.unnamed = []
             self.unattributed = []
             self.saved = []
@@ -728,16 +736,74 @@ class PostMatch:
         self.info["legend"] = legend
         self.log(f"[{when:%H:%M:%S}] 对局中：认出传奇 {legend}")
 
+    @staticmethod
+    def _source_rank(where):
+        return NAME_SOURCE_RANK.get(where, 0)
+
+    def _load_known_names(self):
+        """初始化缓存库内历史规范玩家名集合 避免 0.3s 采集热循环重复查库"""
+        if self.conn is None:
+            return set()
+        known = set()
+        saved = set(getattr(self, "saved", ()))
+        try:
+            if saved:
+                for row in self.conn.execute(
+                        "SELECT match_id, player_name FROM matches WHERE player_name IS NOT NULL AND TRIM(player_name) != ''"):
+                    if row["match_id"] not in saved:
+                        known.add(storage.name_key(row["player_name"]))
+            else:
+                for row in self.conn.execute(
+                        "SELECT DISTINCT player_name FROM matches WHERE player_name IS NOT NULL AND TRIM(player_name) != ''"):
+                    known.add(storage.name_key(row["player_name"]))
+            for row in self.conn.execute(
+                    "SELECT DISTINCT player_name FROM lobby_readings WHERE player_name IS NOT NULL AND TRIM(player_name) != ''"):
+                known.add(storage.name_key(row["player_name"]))
+            for row in self.conn.execute(
+                    "SELECT DISTINCT name_key FROM player_names WHERE name_key IS NOT NULL AND TRIM(name_key) != ''"):
+                known.add(storage.name_key(row["name_key"]))
+        except sqlite3.Error:
+            return set()
+        return known
+
+    def _known_name_set(self):
+        if self._known_names is None:
+            self._known_names = self._load_known_names()
+        return self._known_names
+
+    def _backfill_session_name(self, old, new):
+        """回修本会话未手改且仍挂在旧名下的对局记录"""
+        if self.conn is None:
+            return []
+        current_id = getattr(self, "match_id", None)
+        candidates = list(dict.fromkeys([*self.saved, *([current_id] if current_id is not None else [])]))
+        fixed = []
+        for match_id in candidates:
+            row = storage.get_match(self.conn, match_id)
+            if row is None or row["player_name"] is None or not storage.same_name(row["player_name"], old):
+                continue
+            row_acct = row["account_id"] if "account_id" in row.keys() else None
+            if self.account_id is not None and row_acct is not None and row_acct != self.account_id:
+                continue
+            update_unedited(self.conn, match_id, {"player_name": new})
+            fixed.append(match_id)
+        return fixed
+
     def on_player_name(self, name, when, where):
         """读到自己的玩家名之后调用（where：在哪读到的，写日志用）。
         - 第一次读到：记下，并补上这次记录里之前存下、还不知道名字的局
-        - 和之前的一样（不管空格）：不用管
+        - 和之前的一样（不管空格）：不用管，更高权威度来源时升级权威度
         - 一个是另一个的开头（2026-11-04：总结页卡片上名字太长时游戏会截短，"Asuna[dkaldad"）：记完整的那个；
           之前记的是截短的，这次记录里已经存下的局改成完整的（以前存下的局不动：账号对照表会照常问是不是同一个人）
-        - 和之前的很像：当作识别误差，仍用之前的名字
+        - 和之前的很像：新来源权威度更高或命中本地库历史规范名时纠偏并回修本会话错写记录，否则当作识别误差
         - 完全不一样：换了账号（用终端运行时，一次记录可能跨过重启游戏），之后的局记在新名字下"""
         old = self.player_name
+        old_source = self.player_name_source
+        new_rank = self._source_rank(where)
+        old_rank = self._source_rank(old_source)
         if old is not None and storage.same_name(name, old):
+            if new_rank > old_rank:
+                self.player_name_source = where
             return
         full = storage.truncated_of(name, old) if old is not None else None
         if full is not None and len(storage.name_key(old if full == name else name)) >= TRUNCATED_NAME_MIN:
@@ -745,17 +811,33 @@ class PostMatch:
                 self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，是 {old} 被截短了，仍记在 {old} 下")
                 return
             self.player_name = full
-            fixed = [m for m in self.saved
-                     if (row := storage.get_match(self.conn, m)) is not None and row["player_name"] == old]
-            for match_id in fixed:
-                update_unedited(self.conn, match_id, {"player_name": full})
+            if new_rank >= old_rank:
+                self.player_name_source = where
+            fixed = self._backfill_session_name(old, full)
             self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {full}，之前的 {old} 是被截短的，改记 {full}"
                      + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）" if fixed else ""))
             return
         if old is not None and storage.name_similarity(name, old) >= self.name_slip:
+            if new_rank > old_rank:
+                self.player_name = name
+                self.player_name_source = where
+                fixed = self._backfill_session_name(old, name)
+                src_label = f"{old_source}的 " if old_source else ""
+                self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，来源权威度高于{src_label}{old}，改记 {name}"
+                         + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）" if fixed else ""))
+                return
+            known = self._known_name_set()
+            if storage.name_key(name) in known and storage.name_key(old) not in known:
+                self.player_name = name
+                self.player_name_source = where
+                fixed = self._backfill_session_name(old, name)
+                self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，命中历史已知玩家名，纠正 {old} 为 {name}"
+                         + (f"（这次记录里的 {len(fixed)} 局也改过来：编号 {'、'.join(map(str, fixed))}）" if fixed else ""))
+                return
             self.log(f"[{when:%H:%M:%S}] {where}读到玩家名 {name}，和 {old} 很像，当作识别误差，仍记在 {old} 下")
             return
         self.player_name = name
+        self.player_name_source = where
         if old is None:
             self.log(f"[{when:%H:%M:%S}] {where}：认出玩家名 {name}")
         else:
