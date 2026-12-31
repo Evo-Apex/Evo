@@ -60,6 +60,8 @@ import win_folders
 SETTING_KEY = "game_aspect"
 AUTO = "auto"
 ASPECTS = {"16:9": 16 / 9, "16:10": 16 / 10, "4:3": 4 / 3, "5:4": 5 / 4}  # 看游戏画面认时比的几种（也都能在设置页选）
+# 投票时额外比对的比例 不放进 ASPECTS 避免改变官方适配比例判定
+GUESS_EXTRA = {"16:11": 16 / 11}
 # 设置页能选的：上面几种加 21:9（2026-11-30 用户要的）。21:9 的分辨率比例不一样（3440×1440 是 2.39、2560×1080 是 2.37），
 # 手动选了按 64:27（2.37）换算：和截图差不到 2%，贴左右边的界面也只差一两个像素。看游戏画面认时不比它
 # （21:9 的显示器上截图本身就是 21:9，截图的比例总在比的几种里）
@@ -279,10 +281,10 @@ class AspectGuess:
 
     @staticmethod
     def candidates(frame, current=None, extra=()):
-        """要比的几种比例：截图本身的，加上 ASPECTS、当前比例和额外候选里和它不一样的。"""
+        """要比的几种比例 包括截图本身 ASPECTS 额外投票比例 当前比例和额外候选"""
         h, w = frame.shape[:2]
         found = [w / h]
-        for aspect in (*ASPECTS.values(), current, *_extra_aspects(extra)):
+        for aspect in (*ASPECTS.values(), *GUESS_EXTRA.values(), current, *_extra_aspects(extra)):
             if _valid_aspect(aspect) and all(abs(aspect - x) >= layout.SAME_ASPECT for x in found):
                 found.append(aspect)
         return found
