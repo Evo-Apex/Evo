@@ -134,51 +134,50 @@ def test_panel_routes_csrf_and_dismiss():
             conn = None
 
             panel_app.app.config.update(DB=db_file, TESTING=True)
-            client = panel_app.app.test_client()
             token = panel_app.app.config["TOKEN"]
+            with panel_app.app.test_client() as client:
+                # 初始无待展示战报
+                res0 = client.get("/session-report/pending")
+                assert res0.status_code == 200
+                assert res0.get_json() == {"report": None}
 
-            # 初始无待展示战报
-            res0 = client.get("/session-report/pending")
-            assert res0.status_code == 200
-            assert res0.get_json() == {"report": None}
+                # 触发后：pending 接口返回战报且首页带 data-auto-open
+                assert session_report.trigger_after_session(db_file, "2026-12-30 20:00:00", "2026-12-30 21:00:00") is True
+                res1 = client.get("/session-report/pending")
+                assert res1.status_code == 200
+                payload = res1.get_json()["report"]
+                assert payload is not None
+                assert payload["games"] == 2
+                assert payload["wins"] == 1
+                assert payload["avg_placement"] == 2.0
+                assert payload["auto_enabled"] is True
+                rid = payload["report_id"]
 
-            # 触发后：pending 接口返回战报且首页带 data-auto-open
-            assert session_report.trigger_after_session(db_file, "2026-12-30 20:00:00", "2026-12-30 21:00:00") is True
-            res1 = client.get("/session-report/pending")
-            assert res1.status_code == 200
-            payload = res1.get_json()["report"]
-            assert payload is not None
-            assert payload["games"] == 2
-            assert payload["wins"] == 1
-            assert payload["avg_placement"] == 2.0
-            assert payload["auto_enabled"] is True
-            rid = payload["report_id"]
+                page = client.get("/").get_data(as_text=True)
+                m = re.search(r'<dialog class="dialog sr-dialog"[^>]*>', page)
+                assert m is not None and "data-auto-open" in m.group(0)
 
-            page = client.get("/").get_data(as_text=True)
-            m = re.search(r'<dialog class="dialog sr-dialog"[^>]*>', page)
-            assert m is not None and "data-auto-open" in m.group(0)
+                # 缺 CSRF token 被拒绝（403），且战报仍保留
+                bad = client.post("/session-report/dismiss", data={"report_id": rid})
+                assert bad.status_code == 403
+                assert session_report.peek_pending() is not None
 
-            # 缺 CSRF token 被拒绝（403），且战报仍保留
-            bad = client.post("/session-report/dismiss", data={"report_id": rid})
-            assert bad.status_code == 403
-            assert session_report.peek_pending() is not None
+                # 带有效 token 关闭并取消自动弹出
+                ok = client.post(
+                    "/session-report/dismiss",
+                    data={"token": token, "report_id": rid, "auto_enabled": "0"},
+                )
+                assert ok.status_code == 204
+                assert session_report.peek_pending() is None
+                assert session_report.is_auto_enabled() is False
 
-            # 带有效 token 关闭并取消自动弹出
-            ok = client.post(
-                "/session-report/dismiss",
-                data={"token": token, "report_id": rid, "auto_enabled": "0"},
-            )
-            assert ok.status_code == 204
-            assert session_report.peek_pending() is None
-            assert session_report.is_auto_enabled() is False
-
-            # 关闭后不再重复弹出
-            res2 = client.get("/session-report/pending")
-            assert res2.status_code == 200
-            assert res2.get_json() == {"report": None}
-            page2 = client.get("/").get_data(as_text=True)
-            m2 = re.search(r'<dialog class="dialog sr-dialog"[^>]*>', page2)
-            assert m2 is not None and "data-auto-open" not in m2.group(0)
+                # 关闭后不再重复弹出
+                res2 = client.get("/session-report/pending")
+                assert res2.status_code == 200
+                assert res2.get_json() == {"report": None}
+                page2 = client.get("/").get_data(as_text=True)
+                m2 = re.search(r'<dialog class="dialog sr-dialog"[^>]*>', page2)
+                assert m2 is not None and "data-auto-open" not in m2.group(0)
         finally:
             if conn is not None:
                 conn.close()

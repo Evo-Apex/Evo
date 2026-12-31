@@ -564,7 +564,7 @@ body:has(.side) .toast-stack { left: var(--side-w); }
 
 /* 退出游戏后的本次战报弹窗（_session_report.html，session_report.py） */
 .dialog.sr-dialog { width: min(620px, calc(100vw - 32px)); overflow: hidden; }
-.sr-card { display: flex; flex-direction: column; }
+.sr-card { display: flex; flex-direction: column; container: sr-dialog / inline-size; }
 .sr-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 16px 14px 24px;
   border-bottom: 1px solid var(--border); }
 .sr-head-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -584,7 +584,7 @@ body:has(.side) .toast-stack { left: var(--side-w); }
 .sr-auto:hover { color: var(--text); }
 .sr-auto input { accent-color: var(--p3-bg); }
 .sr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
-@media (max-width: 560px) {
+@container sr-dialog (max-width: 528px) {
   .sr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 16px; }
 }
 
