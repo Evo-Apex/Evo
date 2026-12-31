@@ -462,7 +462,7 @@ class Hud:
     def read_top(self, snip):
         """读一块右上角。返回 {项: 值}（没显示或读不出为 None）、{项: 置信度}，和"显示着"的项（集合）。
         置信度里的 ranked_rp 表示读到了带 RP 或排位点数标签的分数，可用来核对模式。
-        显示着但读不出 ≠ 没显示：击杀、助攻、老板分那一行看骷髅或握手图标在不在；伤害看图标在不在。
+        显示着但读不出不等于没显示 击杀助攻老板分那一行看任一图标在不在 伤害看图标在不在
         （2026-10-18 实战：那一行显示着，数字有时只读出一部分、有时一个都没读出来——都不能当成 0）
         老板分的图标不在、但这一行显示着：老板分留空（用户说过老板分不是每次都有，不知道没显示是不是 0）"""
         top = self.cfg["top_right"]
@@ -478,7 +478,7 @@ class Hud:
                 _, scores["ranked_rp"] = self._number_from_texts(texts, spec["mode_pattern"], spec["range"], top)
         values["damage"], scores["damage"], icon = self._damage(snip, top)
         icons = self._kp_icons(snip, top["kp_row"])
-        row_shown = "kills" in icons or "assists" in icons
+        row_shown = any(name in icons for name in KP_ROW)
         for name in KP_ROW:
             values[name], scores[name] = self._kp_number(snip, top, icons, name) if row_shown else (None, None)
         shown = {k for k in values if values[k] is not None}

@@ -1008,7 +1008,7 @@ def calibration_panel_checks():
 
 
 def hud_mode_checks():
-    """检验圆标和显式 RP 证据，原有 RP 读数仍允许裸数字。"""
+    """检验圆标和显式 RP 证据 裸数字不再当成 RP"""
     reader = Hud(None)
     frame = fake_game.BLACK[:1080, :1920].copy()
     snip = reader.top_snip(frame)
@@ -1020,7 +1020,8 @@ def hud_mode_checks():
         checks[f"HUD 圆标只认成 {mode}"] = reader.mode_badge(frame) == mode
         frame.fill(0)
     rp_cases = [("-38 RP", .99, -38, True), ("+21排位点数", .99, 21, True), ("+21排位點數", .99, 21, True),
-                ("38", .99, 38, False), ("-38 RP", .5, None, False)]
+                ("38", .99, None, False), ("0", .99, None, False), ("01", .99, None, False),
+                ("-38 RP", .5, None, False)]
     for text, confidence, want, ranked in rp_cases:
         with mock.patch.object(reader, "_texts", side_effect=[[], [(text, confidence)]]):
             values, scores, _ = reader.read_top(snip)
@@ -2028,6 +2029,43 @@ def mode_badge_backoff_and_converge_checks():
     return out
 
 
+def hud_participation_only_row_shown_checks():
+    """仅命中老板分图标时整行仍算显示 高分读值 低分留空不误当零"""
+    from types import SimpleNamespace
+
+    class _StubEngine:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def __call__(self, piece):
+            return SimpleNamespace(txts=self.reply[0], scores=self.reply[1])
+
+    hud_hi = Hud(_StubEngine((("1",), (0.92,))))
+    hud_lo = Hud(_StubEngine((("1",), (0.71,))))
+    top = hud_hi.cfg["top_right"]
+    row = top["kp_row"]
+    tpl = hud_hi.kp_templates["participation"]
+    tpl_h, tpl_w = tpl.shape
+    tpl_x, tpl_y = row["icons"]["participation"]["template_box"][:2]
+    base_w, base_h = hud_hi.base
+
+    frame = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    frame[tpl_y:tpl_y + tpl_h, tpl_x:tpl_x + tpl_w] = cv2.cvtColor(tpl, cv2.COLOR_GRAY2BGR)
+    vals_hi, _, shown_hi = hud_hi.read_top(hud_hi.top_snip(frame))
+    vals_lo, _, shown_lo = hud_lo.read_top(hud_lo.top_snip(frame))
+
+    blank = np.zeros((base_h, base_w, 3), dtype=np.uint8)
+    vals_none, _, shown_none = hud_hi.read_top(hud_hi.top_snip(blank))
+    return {
+        f"仅老板分图标命中且高分：正常读出老板分并标记整行显示（{vals_hi['participation']}, {sorted(shown_hi)}）":
+            vals_hi["participation"] == 1 and "participation" in shown_hi and "kills" in shown_hi and "assists" in shown_hi,
+        f"仅老板分图标命中但低分：老板分留空且标记整行显示不误当零（{vals_lo['participation']}, {sorted(shown_lo)}）":
+            vals_lo["participation"] is None and "participation" in shown_lo,
+        f"无击杀行图标：整行不算显示（{vals_none['participation']}, {sorted(shown_none)}）":
+            vals_none["participation"] is None and "participation" not in shown_none,
+    }
+
+
 def hud_kp_right_edge_and_crop_bounds_checks():
     """右上角击杀行右边缘图标拒绝与裁剪边界保护契约"""
     from types import SimpleNamespace
@@ -2250,6 +2288,7 @@ def main():
         **hud_outline_cache_checks(),
         **hud_language_outline_compat_checks(),
         **hud_kp_right_edge_and_crop_bounds_checks(),
+        **hud_participation_only_row_shown_checks(),
         **aborted_match_start_saw_start_reset_checks(),
         **spectator_ownership_checks(),
         **next_match_checks(),
