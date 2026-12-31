@@ -66,6 +66,7 @@ import data_move  # noqa: E402
 import evo_usage  # noqa: E402
 import game_window  # noqa: E402
 import hotkey  # noqa: E402
+import session_report  # noqa: E402
 import storage  # noqa: E402
 import webview2  # noqa: E402
 from game_detect import GAME_PROCESSES, game_running  # noqa: E402
@@ -648,9 +649,11 @@ class Recorder:
     """在后台管理记录：游戏在运行、没暂停时启动记录子程序；游戏关掉、暂停或退出时让它安全停下。"""
 
     def __init__(self, log, game_names=GAME_PROCESSES, check_seconds=5, on_change=None,
-                 heartbeat_timeout=HEARTBEAT_TIMEOUT, heartbeat_grace=HEARTBEAT_STARTUP_GRACE):
+                 heartbeat_timeout=HEARTBEAT_TIMEOUT, heartbeat_grace=HEARTBEAT_STARTUP_GRACE, on_session_end=None):
         self.log, self.game_names, self.check_seconds = log, game_names, check_seconds
         self.on_change = on_change or (lambda: None)
+        self.on_session_end = on_session_end
+        self._session_started_at = None
         self.heartbeat_timeout = heartbeat_timeout
         self.heartbeat_grace = heartbeat_grace
         self.paused = False
@@ -705,6 +708,8 @@ class Recorder:
                     and time.monotonic() - self._last_error > RETRY_AFTER_ERROR)
             if want and not self._recording():
                 self.log("检测到游戏在运行，开始记录")
+                if self._session_started_at is None:
+                    self._session_started_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._start_collect()
             elif want and self._recording():
                 self._check_heartbeat()
@@ -718,8 +723,13 @@ class Recorder:
             elif not want and self._recording():
                 self.log("停止记录：" + ("已暂停" if self.paused else "游戏已关闭"))
                 self._stop_collect()
+                if not game and not self.paused and not self.held and self._session_started_at:
+                    started_at, self._session_started_at = self._session_started_at, None
+                    if self.on_session_end is not None:
+                        self.on_session_end(started_at, time.strftime("%Y-%m-%d %H:%M:%S"))
             if not game:
                 self._restarted = False
+                self._session_started_at = None
             self._set_state("paused" if self.paused else ("recording" if self._recording() else "waiting"))
             self._watch_screen(game)
             self._wake.wait(self.check_seconds)
@@ -1381,7 +1391,12 @@ def main():
         icon.title = f"{APP_NAME} · {text}"
         icon.update_menu()
 
-    recorder = Recorder(log, game_names=set(args.game), check_seconds=args.check_seconds, on_change=refresh)
+    def _on_session_end(started_at, ended_at):
+        if not shutdown.stopping.is_set() and session_report.trigger_after_session(DB_PATH, started_at, ended_at):
+            panel.open(window=True)
+
+    recorder = Recorder(log, game_names=set(args.game), check_seconds=args.check_seconds, on_change=refresh,
+                        on_session_end=_on_session_end)
 
     def toggle_pause(_icon, _item):
         if not shutdown.stopping.is_set():

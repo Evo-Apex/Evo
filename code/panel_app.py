@@ -64,6 +64,7 @@ import panel_tools
 import panel_ui_calibration
 import panel_update
 import platform_account
+import session_report
 import storage
 import telemetry
 import update_check
@@ -299,6 +300,8 @@ def template_globals():
         "update_result": updater.take_result(),  # 刚一键更新过：顶部说一次"已更新到 x.y.z"或"没装上"
         # 公告卡片（notice_center.py，2026-12-07 取代顶部的公告提示条）：base.html 里调一次；托盘新开窗口以后的第一页才可能弹
         "notice_center": notice_center_view,
+        # 退出游戏后的本次战报弹窗（session_report.py）：新开窗口直接带出 data-auto-open
+        "session_report_pending": session_report.peek_pending(),
         # 搬数据文件夹（data_move.py）：正在搬时顶部显示进度；刚搬好时顶部说一次搬到了哪里
         "move_job": data_move.state(),
         "move_result": data_move.take_result(),
@@ -544,6 +547,22 @@ def usage_card():
 def usage_now():
     """右上角「Evo 占用」（evo_usage.py）：页面开着时每 2 秒问一次，回格式化好的文字 {"cpu", "memory", "parts"}。"""
     return jsonify(evo_usage.now_view(evo_usage.cached(max_age=1.5)))
+
+
+@app.get("/session-report/pending")
+def session_report_pending():
+    """已打开的面板窗口在 focus / visibilitychange 时拉取待展示的本次战报。"""
+    return jsonify({"report": session_report.peek_pending()})
+
+
+@app.post("/session-report/dismiss")
+def session_report_dismiss():
+    """标记本次战报已关闭，并按需保存退出游戏后自动弹出开关（由全局 before_request 校验口令）。"""
+    report_id = (request.form.get("report_id") or "").strip() or None
+    auto_raw = request.form.get("auto_enabled")
+    auto_enabled = None if auto_raw is None else (auto_raw == "1")
+    session_report.dismiss(report_id=report_id, auto_enabled=auto_enabled)
+    return "", 204
 
 
 # ---------- 设置页 ----------

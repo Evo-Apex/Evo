@@ -562,6 +562,32 @@ body:has(.side) .toast-stack { left: var(--side-w); }
 .evo-dialog-desc { white-space: pre-line; overflow-wrap: anywhere; }
 .evo-dialog-body [hidden] { display: none; }
 
+/* 退出游戏后的本次战报弹窗（_session_report.html，session_report.py） */
+.dialog.sr-dialog { width: min(620px, calc(100vw - 32px)); overflow: hidden; }
+.sr-card { display: flex; flex-direction: column; }
+.sr-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 16px 14px 24px;
+  border-bottom: 1px solid var(--border); }
+.sr-head-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sr-dialog .sr-title { margin: 0; font-size: 18px; font-weight: 600; }
+.sr-range { margin: 0; color: var(--muted); font-size: 13px; }
+.sr-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 20px 24px; }
+.sr-stat { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--inset); min-width: 0; }
+.sr-stat.is-win { border-color: var(--cal-border); background: var(--cal-bg); }
+.sr-stat.is-win .sr-val { color: var(--good); }
+.sr-label { color: var(--muted); font-size: 13px; }
+.sr-val { font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--text); }
+.sr-sub { color: var(--muted); font-size: 12px; }
+.sr-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px;
+  padding: 12px 20px 14px 24px; border-top: 1px solid var(--border); }
+.sr-auto { color: var(--muted); font-size: 14px; }
+.sr-auto:hover { color: var(--text); }
+.sr-auto input { accent-color: var(--p3-bg); }
+.sr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+@media (max-width: 560px) {
+  .sr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 16px; }
+}
+
 /* 分享战绩（_share.html）：对话框比别的宽，放得下卡片预览；窗口矮时预览缩小，按钮总在里面 */
 .share-open { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; vertical-align: middle; }
 .mate-foot .detail-toggle { vertical-align: middle; }
