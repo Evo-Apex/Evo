@@ -243,6 +243,79 @@
     });
   })();
 
+  // 侧栏在局部换页时常驻，移动原节点以保留数据菜单的展开状态和事件。
+  (function () {
+    var form = document.getElementById("sidebar-layout");
+    var main = document.querySelector(".nav-main");
+    if (!form || !main) return;
+    var list = form.querySelector("ol"), drag = null;
+    var entries = new Map(Array.from(main.children, el => [el.querySelector("a")?.pathname || el.pathname, el]));
+
+    function sync() {
+      Array.from(list.children).forEach(function (row) {
+        var box = row.querySelector("[name=visible]");
+        var item = entries.get(box.dataset.path);
+        if (item) {
+          item.hidden = !box.checked;
+          main.appendChild(item);
+        }
+        row.querySelector('[data-move="-1"]').disabled = !row.previousElementSibling;
+        row.querySelector('[data-move="1"]').disabled = !row.nextElementSibling;
+      });
+      main.dispatchEvent(new Event("scroll"));
+    }
+    function move(row, target, after, button) {
+      list.insertBefore(row, after ? target.nextElementSibling : target);
+      sync();
+      if (button) (button.disabled ? row.querySelector("button:enabled") : button).focus();
+      form.requestSubmit();
+    }
+    form.addEventListener("change", function () {
+      sync();
+      form.requestSubmit();  // 点击后马上切页也要保留勾选
+    });
+    form.addEventListener("click", function (e) {
+      var btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.hasAttribute("data-restore")) {
+        Array.from(list.children).sort((a, b) => a.dataset.default - b.dataset.default).forEach(function (row) {
+          row.querySelector("[name=visible]").checked = true;
+          list.appendChild(row);
+        });
+        sync();
+        form.requestSubmit();
+      } else if (btn.dataset.move) {
+        var row = btn.closest("li"), down = btn.dataset.move === "1";
+        move(row, down ? row.nextElementSibling : row.previousElementSibling, down, btn);
+      }
+    });
+    function clearMark() {
+      list.querySelectorAll(".drop-before, .drop-after").forEach(row => row.classList.remove("drop-before", "drop-after"));
+    }
+    list.addEventListener("dragstart", function (e) {
+      if (!e.target.matches("[draggable]")) return;
+      drag = e.target.closest("li");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", drag.querySelector("label").textContent.trim());
+    });
+    list.addEventListener("dragover", function (e) {
+      var target = e.target.closest("li");
+      if (!drag || !target) return;
+      e.preventDefault();
+      clearMark();
+      if (target !== drag) target.classList.add(drag.offsetTop < target.offsetTop ? "drop-after" : "drop-before");
+    });
+    list.addEventListener("drop", function (e) {
+      if (!drag) return;
+      e.preventDefault();
+      var target = e.target.closest("li");
+      clearMark();
+      if (target && target !== drag) move(drag, target, drag.offsetTop < target.offsetTop);
+      drag = null;
+    });
+    list.addEventListener("dragend", function () { clearMark(); drag = null; });
+  })();
+
   // 试听
   document.querySelectorAll("form[data-sound-preview]").forEach(function (form) {
     form.addEventListener("submit", function (e) {

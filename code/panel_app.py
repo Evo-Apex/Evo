@@ -72,7 +72,7 @@ try:  # 账户页"微信小程序"一块（2026-12-01 以前在设置页）。�
     import panel_cloud  # ：没有就不显示这一块
 except ImportError:
     panel_cloud = None
-from panel_common import NAV, account_view, autosave, back_to_page, db, db_path, is_demo_db, time_text
+from panel_common import NAV, NAV_FIXED, sidebar_layout, account_view, autosave, back_to_page, db, db_path, is_demo_db, time_text
 from panel_ranges import DEFAULT_RANGE
 from panel_settings import FEEDBACK_GROUP, season_countdown, sidebar_auto_seconds
 from panel_update import notice_center_view
@@ -238,9 +238,10 @@ def security_checks():
 
 
 def nav_items():
-    """侧边栏的导航。录像页常驻（2026-12-01 用户要的；以前只在设置里打开了录像、或者已经有录像时才显示）：
-    没开过录像的玩家点进去看到试验阶段的提示（recordings.html）。"""
-    return NAV
+    """始终保留隐藏项的节点，设置页切换显示时不用重建数据菜单。"""
+    order, hidden = sidebar_layout()
+    labels = dict(NAV)
+    return [(key, labels[key]) for key in (*order, *NAV_FIXED)], hidden
 
 
 def christmas_until():
@@ -264,6 +265,7 @@ def template_globals():
                and not ask_desk and not ask_stats and telemetry.ask_source())
     ask_platform = (not ask_old and not ask_update and not ask_start and not ask_desk
                     and not ask_stats and not ask_src and platform_account.needs_prompt())
+    nav, hidden = nav_items()
     return {
         # 在 Evo 自己的窗口里打开（app_window.py 会在 User-Agent 里带上 EvoApp）：显示自定义标题栏
         "in_app": "EvoApp/" in request.headers.get("User-Agent", ""),
@@ -274,8 +276,10 @@ def template_globals():
         "sidebar_auto_seconds": sidebar_auto_seconds(),
         "is_demo": is_demo_db(),
         "db_name": db_path().name,
-        "nav": nav_items(),
-        "switch": page_switch(),
+        "nav": nav,
+        "nav_fixed": NAV_FIXED,
+        "nav_hidden": hidden,
+        "switch": page_switch(nav, hidden),
         "default_range": DEFAULT_RANGE,  # 范围按钮：默认的那个不写进网址（_range.html）
         # 新的 Evo 用的是还没有战绩的数据文件夹、这台电脑上找到了以前的战绩：顶部问要不要接着用（2026-12-02 反馈版 #63）
         "ask_old_data": ask_old,
@@ -501,7 +505,7 @@ def name_question():
     }
 
 
-def page_switch():
+def page_switch(items, hidden):
     """这次是不是从另一个页面切过来的（看浏览器带来的"上一页"地址）。是的话播放切换动效：
     内容从下往上淡入（enter），侧边栏里选中那一项的底色从上一页的那一项滑过来（shift = 从下面第几项过来，负数是上面；
     滑多远由 _side.html 里的脚本按实际位置量）。
@@ -509,7 +513,7 @@ def page_switch():
     came_from = urlparse(request.referrer or "").path
     if came_from == request.path:
         return {"enter": False, "shift": 0}
-    paths = [url_for(endpoint) for endpoint, _ in nav_items()]  # 按显示出来的算（"录像"可能藏着）
+    paths = [url_for(endpoint) for endpoint, _ in items if endpoint not in hidden]
     shift = paths.index(came_from) - paths.index(request.path) if came_from in paths and request.path in paths else 0
     return {"enter": True, "shift": shift}
 

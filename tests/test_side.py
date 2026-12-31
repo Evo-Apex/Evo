@@ -223,6 +223,38 @@ def main():
     media = re.findall(r"@media \(max-width: (\d+)px\)", css)
     out["内容区按自己的宽度变成一列（@container page）；按窗口宽度的只剩外框留白和看直播页"] = (
         "container: page / inline-size" in css and css.count("@container page") >= 10 and sorted(media) == ["560", "900"])
+    layout_url = "/settings/sidebar/layout"
+    keys = list(panel_common.NAV_MAIN)
+    order = ["stats", *[key for key in keys if key != "stats"]]
+    payload = {"order": order, "visible": [key for key in keys if key != "recordings.page"]}
+    out["自定义侧栏也需要口令"] = client.post(layout_url, data=payload).status_code == 403
+    payload["token"] = panel_app.app.config["TOKEN"]
+    saved = client.post(layout_url, data=payload, headers={"X-Evo-Fetch": "1"})
+    custom = side_of(client.get("/stats?view=team").get_data(as_text=True))
+    out["数据整组移到顶部仍高亮组队统计，隐藏录像不影响访问"] = (
+        saved.get_json()["ok"] and custom.index('data-nav-group="stats"') < custom.index('data-tip="总览"')
+        and active_sub(custom) == ["组队统计"] and 'data-tip="录像" hidden' in custom
+        and client.get("/recordings").status_code == 200)
+    out["拒绝缺项、重复项和固定项，原配置不变"] = all(
+        client.post(layout_url, data={**payload, "order": bad}, headers={"X-Evo-Fetch": "1"}).status_code == 400
+        and panel_common.sidebar_layout() == (order, {"recordings.page"})
+        for bad in (keys[:-1], keys[:-1] + [keys[0]], keys + ["settings.page"]))
+    client.post(layout_url, data={**payload, "visible": []})
+    fixed = side_of(client.get("/settings").get_data(as_text=True))
+    out["全部取消后仍保留反馈、设置和恢复默认入口"] = (
+        'hidden data-nav-group="stats"' in fixed
+        and len(re.findall(r'<a href="[^"]+"[^>]* hidden>', top_nav(fixed))) == len(keys) - 1
+        and 'data-tip="设置" aria-current="page" hidden' not in fixed
+        and 'data-tip="反馈"' in fixed and 'data-tip="设置"' in fixed
+        and "data-restore>重置侧边栏</button>" in client.get("/settings").get_data(as_text=True))
+    app_settings.set_value("sidebar_layout", {"order": ["stats", "old", "stats", []], "hidden": ["settings.page"]})
+    out["旧配置补齐新增项，忽略未知、重复和固定项"] = panel_common.sidebar_layout() == (order, set())
+    app_settings.set_value("sidebar_auto_seconds", 12)
+    client.post(layout_url, data={**payload, "order": keys, "visible": keys})
+    out["恢复默认清除布局，保留自动收起等其他设置"] = (
+        app_settings.get("sidebar_layout") is None and panel_common.sidebar_layout() == (keys, set())
+        and panel_app.sidebar_auto_seconds() == 12)
+    app_settings.remove("sidebar_auto_seconds")
     endpoint = "/settings/sidebar"
     token = panel_app.app.config["TOKEN"]
     out["自动收起默认关闭，提交必须带正确 token"] = (

@@ -51,6 +51,31 @@
           <noscript><button type="submit" class="btn">保存</button></noscript>
         </div>
       </form>
+      <div class="setting">
+        <details class="sidebar-layout">
+          <summary>自定义侧边栏</summary>
+          <form method="post" action="{{ url_for('settings.sidebar_layout_setting') }}" id="sidebar-layout" data-autosave>
+            <input type="hidden" name="token" value="{{ token }}">
+            <p class="setting-desc">勾选要显示的入口，拖动手柄或用按钮排序。隐藏入口不影响功能和数据。反馈和设置始终固定在底部。</p>
+            <ol aria-label="侧边栏入口">
+              {% for key, label in nav if key not in nav_fixed %}
+              <li data-default="{{ sidebar_default.index(key) }}">
+                <input type="hidden" name="order" value="{{ key }}">
+                <span draggable="true" title="拖动排序" aria-hidden="true">⠿</span>
+                <label><input type="checkbox" name="visible" data-path="{{ url_for(key) }}" value="{{ key }}"{% if key not in nav_hidden %} checked{% endif %}> {{ label }}</label>
+                <button type="button" class="btn" data-move="-1" aria-label="上移{{ label }}"{% if loop.first %} disabled{% endif %}>上移</button>
+                <button type="button" class="btn" data-move="1" aria-label="下移{{ label }}"{% if loop.last %} disabled{% endif %}>下移</button>
+              </li>
+              {% endfor %}
+            </ol>
+            <div class="sidebar-layout-footer">
+              <button type="button" class="btn" data-restore>重置侧边栏</button>
+              <span class="setting-desc autosave-status" role="status" data-autosave-status></span>
+              <noscript><button type="submit" class="btn">保存</button></noscript>
+            </div>
+          </form>
+        </details>
+      </div>
       <div class="setting setting-block">
         <div class="setting-text">
           <label class="setting-name" for="open-hotkey">打开面板快捷键</label>

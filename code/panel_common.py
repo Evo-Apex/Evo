@@ -25,6 +25,25 @@ from paths import CONFIG_DIR, PANEL_DIR
 # 「历史赛季」页 2026-12-03 并进数据区（左侧「数据」的二级入口，地址还是 /seasons；用户定的，给侧边栏的赞助位腾地方）
 NAV = (("overview", "总览"), ("matches", "战绩"), ("recordings.page", "录像"), ("stats", "数据"),
        ("packs.page", "开箱"), ("esports.page", "电竞"), ("tools.page", "工具"), ("feedback.page", "反馈"), ("settings.page", "设置"))
+NAV_FIXED = ("feedback.page", "settings.page")
+NAV_MAIN = {key: label for key, label in NAV if key not in NAV_FIXED}
+
+
+def sidebar_layout():
+    """忽略旧入口和重复项，升级新增的入口按默认顺序补在末尾。"""
+    saved = app_settings.get("sidebar_layout")
+    if not isinstance(saved, dict):
+        saved = {}
+
+    def known(field):
+        values = saved.get(field)
+        if not isinstance(values, list):
+            return []
+        return [key for key in values if isinstance(key, str) and key in NAV_MAIN]
+
+    return list(dict.fromkeys([*known("order"), *NAV_MAIN])), set(known("hidden"))
+
+
 # 页面上的按钮点完以后可以跳回去的页面：导航里的，加上不在导航里的赛季页
 BACK_PAGES = tuple(endpoint for endpoint, _ in NAV) + ("seasons.page",)
 # 多账号：账号的展示名存在设置里，按数据库文件名分开（演示数据不会串到正式数据）

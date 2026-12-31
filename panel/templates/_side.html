@@ -190,7 +190,6 @@
     {% set stats_section = '' %}
   {% endif %}
   <nav class="nav" aria-label="主导航">
-    {% set nav_fixed = ('feedback.page', 'settings.page') %}
     {% for part in ('nav-main', 'nav-fixed') %}
     <div class="{{ part }}">
     {% for endpoint, label in nav if (endpoint in nav_fixed) == (part == 'nav-fixed') %}
@@ -204,7 +203,7 @@
                         or (endpoint == 'tools.page' and request.endpoint == 'recordings.duo') %}
     {% set testing = endpoint == 'packs.page' %}{# 还在测试的功能，名字后面带「测试」标签 #}
     {% if endpoint == 'stats' %}
-    <div class="nav-group{{ ' current' if stats_section }}" data-nav-group="stats">
+    <div class="nav-group{{ ' current' if stats_section }}" {% if endpoint in nav_hidden %}hidden {% endif %}data-nav-group="stats">
       <span class="nav-group-row">
         <a class="nav-group-link" href="{{ url_for('stats') }}" data-tip="数据"{{ ' aria-current="true"'|safe if stats_section }}>
           <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ nav_icons[endpoint]|safe }}</svg>
@@ -229,7 +228,7 @@
       </ul>
     </div>
     {% else %}
-    <a href="{{ url_for(endpoint) }}" class="{{ 'active' if here }}{{ ' nav-end' if endpoint == 'feedback.page' }}" data-tip="{{ label }}{{ '（测试）' if testing }}"{{ (' aria-current="page"' if exact else ' aria-current="true"' if here else '')|safe }}>
+    <a href="{{ url_for(endpoint) }}" class="{{ 'active' if here }}{{ ' nav-end' if endpoint == 'feedback.page' }}" data-tip="{{ label }}{{ '（测试）' if testing }}"{{ (' aria-current="page"' if exact else ' aria-current="true"' if here else '')|safe }}{% if endpoint in nav_hidden %} hidden{% endif %}>
       {%- if here %}<span class="nav-pill{{ ' slide' if switch.shift }}" data-shift="{{ switch.shift }}"></span>{% endif -%}
       <svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ nav_icons[endpoint]|safe }}</svg>
       <span class="nav-label">{{ label }}</span>
@@ -292,6 +291,7 @@
       var pill = document.querySelector(".nav-pill.slide");
       if (!pill) return;
       var items = Array.prototype.slice.call(document.querySelectorAll(".nav-main > a, .nav-main > .nav-group > .nav-group-row > a, .nav-fixed > a"));
+      items = items.filter(function (a) { return !a.closest("[hidden]"); });
       var here = pill.parentNode, from = items[items.indexOf(here) + Number(pill.dataset.shift)];
       if (from) pill.style.setProperty("--from", (from.getBoundingClientRect().top - here.getBoundingClientRect().top) + "px");
       else pill.classList.remove("slide");

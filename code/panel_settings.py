@@ -35,7 +35,7 @@ import storage
 import telemetry
 import update_check
 import updater
-from panel_common import autosave, back_to_page, db, db_path, setting_saved, size_text, switch_saved
+from panel_common import NAV_MAIN, autosave, back_to_page, db, db_path, setting_saved, size_text, switch_saved
 from panel_data import move_view
 from panel_sounds import sound_view
 from paths import CAPTURES_DIR, PANEL_DIR
@@ -84,6 +84,20 @@ CONTRIBUTORS = load_contributors()
 # 鸣谢卡片"官方合作"里派圈助手后面的 APEX DATA TOOLBOX · 薄荷佬（2026-12-02 用户要的；合作时他同意的做法里写了
 # "设置页鸣谢也加上他"）：点了用浏览器打开他的网站，地址和电竞页「训练赛积分」最底下的署名是同一个。叶子图标是 Evo 自己画的，没用他的 logo
 DATA_PARTNER = {"name": "APEX DATA TOOLBOX", "author": "薄荷佬", "url": panel_esports.SCRIMS_POWERED_URL}
+
+
+@bp.post("/settings/sidebar/layout")
+def sidebar_layout_setting():
+    order = request.form.getlist("order")
+    visible = set(request.form.getlist("visible"))
+    if len(order) != len(NAV_MAIN) or set(order) != NAV_MAIN.keys() or not visible.issubset(NAV_MAIN):
+        return setting_saved("没保存：导航项已变化，请刷新后重试", error=True)
+    hidden = [key for key in order if key not in visible]
+    if not hidden and order == list(NAV_MAIN):
+        app_settings.remove("sidebar_layout")
+    else:
+        app_settings.set_value("sidebar_layout", {"order": order, "hidden": hidden})
+    return setting_saved("已保存", anchor="#h-general")
 
 
 def sidebar_auto_seconds():
@@ -144,6 +158,7 @@ def page():
     # 截图有几张、能删几张这里不数（截图多时要好几秒，整页都等着），页面打开后脚本再取 /settings/shots（_shots.html）
     return render_template(
         "settings.html",
+        sidebar_default=list(NAV_MAIN),
         hotkey=hotkey_view(),
         resolution=resolution_view(),
         aspect=aspect_view(),

@@ -113,6 +113,17 @@
 .setting-actions.inline { flex-wrap: nowrap; flex-shrink: 0; }  /* 下拉框和"保存"按钮并排，不换行（说明文字长时让文字那一栏变窄） */
 .setting-actions form, .danger-zone form { margin: 0; }
 .sidebar-auto-actions { align-items: center; }
+.sidebar-layout { width: 100%; }
+.sidebar-layout summary { cursor: pointer; font-weight: 500; }
+.sidebar-layout ol { list-style: none; margin: 8px 0; padding: 0; }
+.sidebar-layout li, .sidebar-layout-footer { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.sidebar-layout li { border-bottom: 1px solid var(--row-border); }
+.sidebar-layout label { flex: 1; cursor: pointer; }
+.sidebar-layout [draggable] { padding: 6px; color: var(--muted); cursor: grab; user-select: none; }
+.sidebar-layout .btn { padding: 6px 10px; }
+.sidebar-layout .btn:disabled { opacity: .45; cursor: default; }
+.sidebar-layout .drop-before { box-shadow: inset 0 2px currentColor; }
+.sidebar-layout .drop-after { box-shadow: inset 0 -2px currentColor; }
 /* 设置页"账号"一栏（2026-11-19 改成每个账号一块）：标题（展示名）、局数、用过的名字；改展示名、每个名字属于哪个账号
    收在下面可展开的一栏里（链接样式的 summary 同"更改数据位置…"），展开的内容左边一条竖线，看得出属于上面那个账号 */
 .accounts-intro { margin: -8px 0 4px; line-height: 1.7; }
