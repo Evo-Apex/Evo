@@ -1008,7 +1008,7 @@ def calibration_panel_checks():
 
 
 def hud_mode_checks():
-    """检验圆标和显式 RP 证据，原有 RP 读数仍允许裸数字。"""
+    """检验圆标和显式 RP 证据 裸数字不再当成 RP"""
     reader = Hud(None)
     frame = fake_game.BLACK[:1080, :1920].copy()
     snip = reader.top_snip(frame)
@@ -1020,7 +1020,8 @@ def hud_mode_checks():
         checks[f"HUD 圆标只认成 {mode}"] = reader.mode_badge(frame) == mode
         frame.fill(0)
     rp_cases = [("-38 RP", .99, -38, True), ("+21排位点数", .99, 21, True), ("+21排位點數", .99, 21, True),
-                ("38", .99, 38, False), ("-38 RP", .5, None, False)]
+                ("38", .99, None, False), ("0", .99, None, False), ("01", .99, None, False),
+                ("-38 RP", .5, None, False)]
     for text, confidence, want, ranked in rp_cases:
         with mock.patch.object(reader, "_texts", side_effect=[[], [(text, confidence)]]):
             values, scores, _ = reader.read_top(snip)
