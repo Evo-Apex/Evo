@@ -103,6 +103,7 @@ TESTS = {"总结页停留": "test_summary_page", "轻量（按需加载模型）
          "OBS WebSocket 抓帧（自动匹配 Apex 游戏捕获源、断链退回 dxcam、前台守卫豁免与设置页切换）": "test_obs_capture",
          "Apex 开在副屏上（Evo 只截主显示器）：总览页的提示条、日志": "test_game_window",
          "按赛季看（本赛季 / 上赛季：总览页、数据页、战绩页）": "test_season_ranges",
+         "日评（总览页选\"今天\"时按今天 RP 挑的一句话：档位、边界、读不到的不算、依据）": "test_daily_review",
          "游戏里的数据页（认出、读两栏、核对，录入历史赛季数据用）": "test_season_stats",
          "录入历史赛季数据（新表、录入模式、记录程序读数据页）": "test_season_import",
          "\"赛季\"页面（录入按钮、待核对、保存、历史赛季表、设置页那一行）": "test_seasons_page",
