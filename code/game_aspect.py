@@ -280,38 +280,57 @@ class AspectGuess:
         self.legends, self.sources = legends, sources
 
     @staticmethod
-    def candidates(frame, current=None, extra=()):
-        """要比的几种比例 包括截图本身 ASPECTS 额外投票比例 当前比例和额外候选"""
+    def _regular_candidates(frame, current=None, extra=()):
+        """常规比例候选 含截图本身 ASPECTS 当前比例和显式额外候选"""
         h, w = frame.shape[:2]
         found = [w / h]
-        for aspect in (*ASPECTS.values(), *GUESS_EXTRA.values(), current, *_extra_aspects(extra)):
+        for aspect in (*ASPECTS.values(), current, *_extra_aspects(extra)):
+            if _valid_aspect(aspect) and all(abs(aspect - x) >= layout.SAME_ASPECT for x in found):
+                found.append(aspect)
+        return found
+
+    @classmethod
+    def candidates(cls, frame, current=None, extra=()):
+        """要比的几种比例 包括截图本身 ASPECTS 额外投票比例 当前比例和额外候选"""
+        found = cls._regular_candidates(frame, current=current, extra=extra)
+        for aspect in GUESS_EXTRA.values():
             if _valid_aspect(aspect) and all(abs(aspect - x) >= layout.SAME_ASPECT for x in found):
                 found.append(aspect)
         return found
 
     @staticmethod
-    def _best(scores, margin):
-        """最像的那种比例；比第二像的高出不到 margin 时返回 None。"""
+    def _best(scores, margin, extra_only=()):
+        """最像的那种比例 比第二像的高出不到 margin 时返回 None
+        最高分是常规比例时仅与其余常规比例比差值 防止额外候选压扁官方比例优势"""
         order = sorted(scores, key=scores.get, reverse=True)
-        if len(order) < 2 or scores[order[0]] - scores[order[1]] < margin:
+        if len(order) < 2:
             return None
-        return order[0]
+        top = order[0]
+        if extra_only and top not in extra_only:
+            others = [a for a in order[1:] if a not in extra_only]
+            if not others:
+                return None
+            return top if scores[top] - scores[others[0]] >= margin else None
+        return top if scores[top] - scores[order[1]] >= margin else None
 
     def vote(self, frame, extra=()):
         """这一张投哪种比例：(宽高比, 从哪认出的，如"左下角的传奇")；投不出返回 (None, "")。"""
         before = layout.game_aspect()
         try:
-            return self._vote(frame, self.candidates(frame, current=before, extra=extra))
+            regular = set(self._regular_candidates(frame, current=before, extra=extra))
+            aspects = self.candidates(frame, current=before, extra=extra)
+            extra_only = frozenset(a for a in aspects if a not in regular)
+            return self._vote(frame, aspects, extra_only=extra_only)
         finally:
             layout.set_game_aspect(before)
 
-    def _vote(self, frame, aspects):
+    def _vote(self, frame, aspects, extra_only=()):
         legend = {}
         for aspect in aspects:
             layout.set_game_aspect(aspect)
             ranked = self.legends.scores(frame)
             legend[aspect] = (ranked[0][1] if ranked else -1.0, self.legends.decide(ranked) is not None)
-        best = self._best({a: score for a, (score, _) in legend.items()}, self.legends.cfg["aspect_margin"])
+        best = self._best({a: score for a, (score, _) in legend.items()}, self.legends.cfg["aspect_margin"], extra_only)
         if best is not None and legend[best][1]:
             return best, self.LEGEND
         checks = [(d, name, spec) for d in self.sources() if "aspect_margin" in d.cfg
@@ -324,7 +343,7 @@ class AspectGuess:
                 one[aspect] = _screen_similarity(d, frame, name)
         votes = {}
         for one, (d, name, spec) in zip(sims, checks):
-            best = self._best(one, d.cfg["aspect_margin"])
+            best = self._best(one, d.cfg["aspect_margin"], extra_only)
             if best is not None and one[best] >= spec.get("min_similarity", d.cfg["min_similarity"]):
                 votes.setdefault(best, spec.get("label", name))
         if len(votes) == 1:
