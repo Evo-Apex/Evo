@@ -144,7 +144,22 @@ html:has(.rec-watch) .side-holiday-lights span { animation: none; }
 /* 筛选（2026-12-08，recordings.html）：一行筛选项（类型是链接组，别的下拉、日期），下面一行写筛出几个、共几个和
    "最近 7/30 天""清除筛选""按日期清理…"。配色都用现有的变量，深浅主题一样 */
 .rec-list { position: relative; }
-.rec-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 0 0 14px; }
+.rec-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 0 0 7px; }
+.rec-day, .rec-day h3 { grid-column: 1 / -1; font-size: 16px; font-weight: 600; margin: 6px 0; }
+.rec-filters > .filter { display: flex; align-items: center; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.rec-filters .rec-days .btn, .rec-filters #rec-more { align-self: center; padding: 6px 9px; }
+#rec-extra:not([hidden]) { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; flex-basis: 100%; padding-top: 10px; border-top: 1px solid var(--border); }
+#rec-calendar { margin: auto; background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 16px; border-radius: 12px; box-shadow: 0 8px 40px #0003; }
+#rec-calendar::backdrop { background: #0003; }
+#rec-calendar [hidden] { display: none; }
+.rec-month { display: flex; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.rec-month select { color: var(--text); background: var(--select-bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px; font: inherit; }
+.rec-dates { display: grid; grid-template-columns: repeat(7,minmax(32px,48px)); gap: 4px; text-align: center; }
+.rec-dates button { min-height: 48px; border: 0; border-radius: 7px; background: #2677df20; color: inherit; font: inherit; cursor: pointer; }
+.rec-dates button:disabled { background: transparent; opacity: .45; cursor: default; }
+.rec-dates small { display: block; font-size: 11px; }
+.rec-dates button:enabled:hover, .rec-filters [data-day][aria-pressed="true"] { background: #205eb9; color: white; }
+
 .rec-filters .filter select, .rec-filters .filter input[type="date"], .rec-filters .filter input[type="number"] {
   min-height: 38px; padding: 6px 10px; border: 1px solid var(--input-border); border-radius: 4px;
   background: var(--select-bg); color: var(--text); font: inherit; font-size: 13px; }

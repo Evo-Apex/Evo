@@ -1075,6 +1075,18 @@ def filter_match_checks(client, token, base, conn):
         out["筛选：日期认不出当没填，照样全部列出来"] = len(card_groups(raw)) == 4
         raw = client.get("/recordings", query_string={"days": "3"}).get_data(as_text=True)
         out["筛选：认不出的快捷天数当没填"] = len(card_groups(raw)) == 4
+        def calendar_counts(html):
+            return json.loads(re.search(r"data-counts='([^']+)'", html)[1])
+
+        date_only = times["十"].date().isoformat()
+        view = client.get("/recordings", query_string={"legend": "恶灵", "from": date_only, "to": date_only}).get_data(as_text=True)
+        out["日历保留传奇筛选但不限于选中日，列表只显示选中日"] = (
+            calendar_counts(view) == {date_only: 1, times["二十"].date().isoformat(): 1}
+            and view.count('class="rec-day"') == 1 and 'id="rec-extra" hidden' in view
+            and view.index('id="rec-calendar"') < view.index('id="rec-extra"') < view.index('name="legend"'))
+        no_hits = client.get("/recordings?legend=missing").get_data(as_text=True)
+        out["无匹配录像时日历不泄露其他筛选下的数量，保留清除筛选入口"] = (
+            not calendar_counts(no_hits) and 'id="rec-clear"' in no_hits)
         # 条件是网址参数：刷新、分享链接都还在；换类型时别的条件都留着（链接里带着）
         raw = client.get("/recordings", query_string={"type": "clips", "legend": "恶灵", "from": day, "to": day}).get_data(as_text=True)
         out["筛选状态在网址上：日期框、传奇下拉都还选着；换类型的链接带着别的条件；最近 7 天只多一个 days"] = (

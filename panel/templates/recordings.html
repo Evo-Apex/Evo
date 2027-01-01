@@ -40,7 +40,7 @@
   <div class="card-head">
     {# 刷新跟标题在一起：默认窗口（1280）里右边那组按钮放不下它，放进那组会单独掉到下一行最左边 #}
     <div class="rec-head-title">
-      <h2 id="h-rec">录像{% if items %} <span class="num muted">{{ items | length }}</span>{% endif %}</h2>
+      <h2 id="h-rec">录像{% if any_cards %} <span class="num muted">· {{ items | length }} 条</span>{% endif %}</h2>
       {{ page_refresh('刷新录像') }}
     </div>
     <div class="rec-head-side">
@@ -108,6 +108,28 @@
         {% endfor %}
       </div>
     </div>
+    <div class="filter rec-days">
+      <span class="label">日期</span>
+      <button class="btn" type="button" data-day="{{ today }}">今天</button>
+      <button class="btn" type="button" data-day="{{ yesterday }}">昨天</button>
+      <button class="btn" type="button" popovertarget="rec-calendar" aria-label="日历">
+        {% if filters.from and filters.from == filters.to %}{{ filters.from }}{% elif filters.from or filters.to %}{{ filters.from or '不限' }} 至 {{ filters.to or '不限' }}{% else %}日历{% endif %} ▾
+      </button>
+      <button class="btn-text" type="button" data-day="">不限日期</button>
+    </div>
+    <div popover id="rec-calendar" data-counts='{{ day_counts|tojson }}'>
+      <div class="rec-month">
+        <button type="button" class="btn" aria-label="上一个有录像的月份">上月</button>
+        <select aria-label="年份"></select>
+        <select aria-label="月份"></select>
+        <button type="button" class="btn" aria-label="下一个有录像的月份">下月</button>
+      </div>
+      <div class="rec-dates">{% for weekday in "一二三四五六日" %}<span>{{ weekday }}</span>{% endfor %}</div>
+      <div class="rec-dates" id="rec-days"></div>
+      <p class="note" hidden>没有符合条件的录像</p>
+    </div>
+    <button class="btn" type="button" id="rec-more" aria-expanded="false" aria-controls="rec-extra">详细筛选 ▾</button>
+    <div id="rec-extra" hidden>
     {% if choices.legends %}
     <label class="filter">
       <span class="label">传奇</span>
@@ -154,10 +176,12 @@
     {{ bounds("kills", "击杀", "kmin", "kmax", 0, 999, "击杀至少", "击杀最多") }}
     {{ bounds("damage", "伤害", "dmin", "dmax", 0, 999999, "伤害至少", "伤害最多", wide=true) }}
     <button type="submit" class="btn" aria-label="按选的条件筛选录像">筛选</button>
-  </form>
-  <div class="rec-filters-bar">
     <span class="rec-quick">最近</span>
     {% for name, href in quick %}<a class="btn-text rec-quick-link" href="{{ href }}">{{ name }}</a>{% endfor %}
+    </div>
+  </form>
+  <script src="{{ url_for('static', filename='recording_filters.js', v=asset_tag) }}"></script>
+  <div class="rec-filters-bar">
     <p class="rec-count" role="status" aria-atomic="true">筛出 <span class="num">{{ items | length }}</span> 个 / 共 <span class="num">{{ all_count }}</span> 个</p>
     <a class="btn-text rec-clear" href="{{ clear_href }}" id="rec-clear" aria-label="清除筛选，显示全部录像">清除筛选</a>
     {% if items %}{# 导出 JSON、删除筛选结果（PR #120）：对着筛出来的这些；多选时藏起来（多选条里有自己的"导出 JSON"） #}
@@ -186,8 +210,12 @@
     {% endif %}
   </div>
   {% else %}
+  <h3 class="rec-day">{{ items[0].started.strftime("%Y 年 %m 月 %d 日") }}</h3>
   <ul class="rec-grid" role="list">
     {% for r in items %}
+    {% if loop.changed(r.started.date()) and not loop.first %}
+    <li class="rec-day" role="presentation"><h3>{{ r.started.strftime("%Y 年 %m 月 %d 日") }}</h3></li>
+    {% endif %}
     <li data-group="{{ r.group }}">
       <article class="rec-card" aria-labelledby="rt-{{ loop.index }}" data-group="{{ r.group }}" data-video="{{ r.id }}"
                data-file="{{ r.path.name }}" data-size="{{ r.group_size_text }}" data-bytes="{{ r.group_size }}"

@@ -72,6 +72,7 @@ import tempfile
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -913,12 +914,22 @@ def page():
         cards = [c for c in cards if c["favorite"]]
     if unreadable:
         flash("部分录像的收藏状态读不到，请重试。", "error")
-    shown = [_decorate(c) for c in cards if card_matches(c, cond)]
+    # 日历要能跳到别的日期，统计时只忽略日期，保留账号、收藏、类型和其他条件。
+    non_date = {**cond, "from": None, "to": None}
+    days, shown = Counter(), []
+    for card in cards:
+        if not card_matches(card, non_date):
+            continue
+        day = card["started"].date()
+        days[day.isoformat()] += 1
+        if (not cond["from"] or day >= cond["from"]) and (not cond["to"] or day <= cond["to"]):
+            shown.append(_decorate(card))
     total = sum(r["size"] for r in items)
     limit = limit_gb()
     default_claim = view["current"] or (view["accounts"][0] if view["accounts"] else None)
     return render_template("recordings.html", items=shown, all_count=len(cards), any_cards=bool(cards), filters=cond,
-                           shortcut=shortcut,
+                           shortcut=shortcut, day_counts=dict(days), today=date.today(),
+                           yesterday=date.today() - timedelta(days=1),
                            # 导出 JSON（PR #120）：导出的就是这一页筛出来的，网址参数原样带过去
                            export_href=url_for("recordings.export_json", **request.args.to_dict()),
                            purge=_purge_plan(shown) if filtering(cond) else None,
