@@ -14,7 +14,7 @@ import account
 import beta_gate_config
 import secret_store
 from evo_log import EVO_LOGW
-from paths import APP_DIR, DATA_DIR
+from paths import APP_DIR, DB_PATH
 
 DENIED_MESSAGE = "当前为 0.9.0b3 授信内测版，你的 Evo 账户暂未在测试白名单内，请退回正式版 0.8.9"
 EXPIRED_MESSAGE = "当前 0.9.0b3 授信内测通行证已过期，请更新内测清单或退回正式版 0.8.9"
@@ -23,8 +23,8 @@ REMOTE_TIMEOUT = 4
 MAX_MANIFEST_BYTES = 256 * 1024
 CLOCK_SKEW_SECONDS = 300
 BUNDLED_MANIFEST_PATH = APP_DIR / "config" / "beta_pass.json"
-REMOTE_CACHE_PATH = DATA_DIR / "beta_pass_remote.json"
-GRACE_STORE_PATH = DATA_DIR / "beta_pass_grace.bin"
+REMOTE_CACHE_PATH = DB_PATH.parent / "beta_pass_remote.json"
+GRACE_STORE_PATH = DB_PATH.parent / "beta_pass_grace.bin"
 
 _ERROR_PRIORITY = {
     "expired": 4,
