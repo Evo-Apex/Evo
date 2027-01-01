@@ -41,6 +41,28 @@ a = Analysis(
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
 if not WITH_CLOUD:
     a.datas = [d for d in a.datas if os.path.basename(d[0]) != "_cloud.html"]
+
+
+def _blocked_beta_data(entry):
+    """排除私钥文件与散落的内测通行证清单"""
+    dest = entry[0].replace("\\", "/").lower()
+    src = entry[1]
+    name = os.path.basename(src).lower()
+    if "beta_private" in name:
+        return True
+    try:
+        rel = os.path.relpath(src, ROOT).replace("\\", "/").lower()
+    except ValueError:
+        rel = ""
+    in_evo_dir = dest.startswith(("config/", "code/")) or rel.startswith(("config/", "code/"))
+    if in_evo_dir and name.endswith((".pem", ".key")):
+        return True
+    if name == "beta_pass.json" and (dest.startswith("config/") or rel.startswith("config/")):
+        return True
+    return False
+
+
+a.datas = [d for d in a.datas if not _blocked_beta_data(d)]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

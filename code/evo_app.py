@@ -1251,6 +1251,15 @@ def main():
         EVO_LOGI("evo_app", _startup_env_summary())
     except Exception as e:  # noqa: BLE001 启动环境摘要异常不阻断启动
         EVO_LOGW("evo_app", "启动环境摘要采集失败：%s: %s", type(e).__name__, e)
+    import beta_pass
+
+    if beta_pass.is_gate_enabled():
+        if FROZEN:
+            webview2.unblock()
+        gate = beta_pass.enforce_startup_gate()
+        if not gate.allowed:
+            EVO_LOGW("evo_app", "内测通行证门控未通过 %s 已安全退出", gate.status)
+            return
     if INSTALLED_DATA is not None:
         backup_before_source_run()
     data_move.after_start()  # 刚搬过数据文件夹：删掉旧位置里搬走的东西，窗口顶部说一次

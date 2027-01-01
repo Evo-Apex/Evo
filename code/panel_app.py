@@ -36,6 +36,7 @@ from flask import (Flask, Response, abort, flash, g, jsonify, request, session,
 
 import app_settings
 import autostart
+import beta_pass
 import data_move
 import evo_usage
 import game_accounts
@@ -303,6 +304,7 @@ def template_globals():
         "move_job": data_move.state(),
         "move_result": data_move.take_result(),
         "version": storage.APP_VERSION,
+        "beta_info": beta_pass.ui_badge_info(),
         # 多账号：认出了新的玩家名 → 弹窗问"是不是同一个人"；有 2 个以上账号时，右上角切换账号
         "name_question": name_question(),
         "account_view": account_view(),
@@ -623,6 +625,12 @@ def main():
                         help=f"端口（默认 {PANEL_PORTS.start}；被占用时从 {PANEL_PORTS.start} 往后挑一个空闲的）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
+
+    if beta_pass.is_gate_enabled():
+        gate = beta_pass.enforce_startup_gate()
+        if not gate.allowed:
+            print(gate.message or f"内测通行证门控未通过 {gate.status}")
+            return 1
 
     port = PANEL_PORTS.start if args.port is None else args.port
     if args.port is None:
