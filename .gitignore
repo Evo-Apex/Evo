@@ -87,5 +87,8 @@ release/看直播封面/
 *.key
 *.pfx
 *.p12
+.beta_keys/
+*beta_private*
+config/beta_pass.json
 node_modules/
 cos.json

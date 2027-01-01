@@ -251,19 +251,47 @@ def send_code(email):
     return int(reply.get("wait") or 60)
 
 
-def login(email, code, nickname=None):
-    """核对验证码，登录（第一次就是注册：nickname 是建议的昵称）。返回账户 {"id", "email", "nickname"}。
-    登录用的设备编号一起存进 account_login.bin：以后云备份用它，settings.json 丢了也对得上（2026-12-06）。"""
-    device = device_id()
+def verify_login_only(email, code, nickname=None):
+    """核对验证码并向服务器登录 不写入本机登录态和设备设置"""
+    saved = (_load() or {}).get("device")
+    if _is_device(saved):
+        device = saved
+    else:
+        value = app_settings.get(DEVICE_KEY)
+        device = value if _is_device(value) else secrets.token_hex(16)
     reply = call("POST", "/v1/login", {"email": (email or "").strip(), "code": (code or "").strip(),
                                        "device": device, "label": device_label(), "nickname": nickname or ""},
                  signed=False)
-    _remember(reply["account"], reply["token"], device=device)
+    return reply["account"], reply["token"], device
+
+
+def commit_login(account_data, key, device):
+    """提交登录态到本机 并认领主库"""
+    if not _is_device(app_settings.get(DEVICE_KEY)) and _is_device(device):
+        app_settings.set_value(DEVICE_KEY, device)
+    _remember(account_data, key, device=device)
     import account_store
 
     # 登录即认领主库含空库 防后登者收养已写入的数据
-    account_store.claim_primary_owner(reply["account"]["id"], force_when_empty=True)
+    account_store.claim_primary_owner(account_data["id"], force_when_empty=True)
     return state()
+
+
+def revoke_token(key):
+    """尽力吊销指定登录钥匙 不触碰本机已存登录信息"""
+    if not key:
+        return
+    try:
+        call("POST", "/v1/logout", headers={"Authorization": f"Bearer {key}"}, signed=False)
+    except AccountError:
+        pass
+
+
+def login(email, code, nickname=None):
+    """核对验证码，登录（第一次就是注册：nickname 是建议的昵称）。返回账户 {"id", "email", "nickname"}。
+    登录用的设备编号一起存进 account_login.bin：以后云备份用它，settings.json 丢了也对得上（2026-12-06）。"""
+    acct, key, device = verify_login_only(email, code, nickname=nickname)
+    return commit_login(acct, key, device)
 
 
 def refresh():

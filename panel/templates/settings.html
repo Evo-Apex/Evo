@@ -680,6 +680,9 @@
   <aside class="card about-card" aria-labelledby="h-about">
     <h2 id="h-about">关于 Evo</h2>
     <div class="setting-desc">版本 <span class="num">{{ version }}</span> · AGPL-3.0 开源许可</div>
+    {% if beta_info %}
+    <div class="setting-desc">授信内测版 <span class="num">{{ beta_info.version }}</span>{% if beta_info.issuer %} · 签发人：{{ beta_info.issuer }}{% endif %}{% if beta_info.expires_date %} · 有效期至 <span class="num">{{ beta_info.expires_date }}</span>{% endif %}</div>
+    {% endif %}
     <ul class="principles">
       <li class="pr-1"><div class="setting-name">只看不动</div><div class="setting-desc">只读取屏幕画面（另外只读 Apex 视频设置里的分辨率），不接触游戏进程，不模拟任何操作</div></li>
       <li class="pr-3"><div class="setting-name">轻量</div><div class="setting-desc">后台运行占用低，不影响游戏帧数</div></li>

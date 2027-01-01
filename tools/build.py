@@ -19,7 +19,9 @@
 需要先安装 PyInstaller（只在开发时用，不会装进程序里）：python -m pip install pyinstaller
 """
 
+import argparse
 import importlib.metadata
+import json
 import os
 import re
 import shutil
@@ -163,10 +165,79 @@ def add_obs():
     print(f"录像用的内置 OBS {version}：{size / 1024 ** 2:.0f} MB（不带 config）")
 
 
+def _is_private_key_name(name):
+    lower = name.lower()
+    return lower.endswith((".pem", ".key")) or "beta_private" in lower
+
+
+def check_no_private_keys():
+    """打包前扫描源码与配置目录 拦截误放的私钥文件"""
+    found = []
+    for folder in (ROOT / "code", ROOT / "config"):
+        if not folder.exists():
+            continue
+        for path in folder.rglob("*"):
+            if path.is_file() and _is_private_key_name(path.name):
+                found.append(path)
+    if found:
+        names = " ".join(str(p.relative_to(ROOT)) for p in found)
+        raise SystemExit(f"发现疑似私钥文件 已中止打包 {names}")
+
+
+def configure_beta_pass(beta_pass_path):
+    """按门控配置校验并注入内测通行证 同时复核产物目录"""
+    import beta_gate_config
+    import beta_pass
+
+    dest = DIST / "_internal" / "config" / "beta_pass.json"
+    if beta_pass_path is None:
+        if beta_gate_config.BETA_GATE_ENABLED:
+            raise SystemExit("当前处于内测门控开启态 必须通过 --beta-pass 指定已签名的 beta_pass.json")
+        if dest.exists():
+            dest.unlink()
+    else:
+        if not beta_gate_config.BETA_GATE_ENABLED:
+            raise SystemExit("当前内测门控未开启 请先启用 BETA_GATE_ENABLED 再使用 --beta-pass")
+        pubkey = str(beta_gate_config.BETA_PUBLIC_KEY_B64 or "").strip()
+        if not pubkey:
+            raise SystemExit("缺少 BETA_PUBLIC_KEY_B64 无法校验内测通行证")
+        if not beta_pass_path.is_file():
+            raise SystemExit(f"找不到指定的内测通行证文件 {beta_pass_path}")
+        try:
+            raw = json.loads(beta_pass_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"读取内测通行证失败 {exc}") from exc
+        manifest, status = beta_pass.verify_manifest(raw, pubkey, beta_gate_config.BETA_TARGET_VERSION)
+        if manifest is None:
+            raise SystemExit(f"内测通行证校验未通过 {status}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(beta_pass_path, dest)
+        print(f"已注入内测通行证 {manifest.version} 有效期至 {manifest.expires_date}")
+
+    bad = []
+    for p in DIST.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(DIST).as_posix().lower()
+        name = p.name.lower()
+        if name == "sign_beta_pass.py" or "beta_private" in name:
+            bad.append(p)
+        elif rel.startswith(("_internal/config/", "_internal/code/")) and name.endswith((".pem", ".key")):
+            bad.append(p)
+    if bad:
+        names = " ".join(str(p.relative_to(DIST)) for p in bad)
+        raise SystemExit(f"打包产物中发现敏感文件 {names}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="打包 Evo Windows 程序")
+    parser.add_argument("--beta-pass", type=Path, default=None, help="已签名的内测通行证清单文件路径")
+    args = parser.parse_args()
+    check_no_private_keys()
     make_icon()
     get_webview2_setup()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "tools/evo.spec"], cwd=ROOT, check=True)
+    configure_beta_pass(args.beta_pass)
     add_licenses()
     if with_ffmpeg():
         add_ffmpeg()
