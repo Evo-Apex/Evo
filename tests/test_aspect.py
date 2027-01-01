@@ -399,6 +399,8 @@ def custom_aspect_verify_checks():
         mem_b.unlink(missing_ok=True)
         mem_bad.unlink(missing_ok=True)
 
+        from ui_calibration.resolver import is_official_aspect
+
         table_a = {16 / 11: 0.92, 16 / 10: 0.78, 4 / 3: 0.68, 16 / 9: 0.45, 5 / 4: 0.40}
         guess_a = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_a)])
         cands_default = guess_a.candidates(frame)
@@ -415,15 +417,37 @@ def custom_aspect_verify_checks():
         state_a = (
             any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_default),
             any(abs(x - 16 / 11) < layout.SAME_ASPECT for x in cands_current),
+            is_official_aspect(16 / 11),
+            game_aspect.name(16 / 11),
             seen_a,
             loaded_a,
         )
-        out[f"16:11 拉伸核对保持当前比例且不写缓存：{state_a}"] = (
-            not state_a[0] and state_a[1]
+        out[f"16:11 默认进投票候选且保持非官方比例 核对不误切且不写缓存：{state_a}"] = (
+            state_a[0] and state_a[1] and not state_a[2] and state_a[3] == "16:11"
             and all(x is not None and abs(x - 16 / 11) < layout.SAME_ASPECT for x in seen_a)
             and loaded_a == {}
         )
         watcher.reset()
+
+        # 无视频设置文件时仅凭画面投票即可认出 16:11 并写入缓存 仍保持非官方比例语义
+        VIDEO_CONFIG.unlink(missing_ok=True)
+        mem_guess = _TEMP / "verify_mem_16x11_guess.json"
+        mem_guess.unlink(missing_ok=True)
+        clock = [0.0]
+        watcher = game_aspect.AspectWatcher(clock=lambda: clock[0], guess=guess_a, bars=None, memory=mem_guess)
+        for _ in range(game_aspect.GUESS_VOTES):
+            watcher.check(frame)
+            clock[0] += game_aspect.GUESS_SECONDS
+        guessed_1611 = layout.game_aspect()
+        loaded_guess = game_aspect.load_memory(mem_guess)
+        guess_aspects = [v["aspect"] for v in loaded_guess.values()]
+        out[f"无视频设置文件时投票认出 16:11 并写入缓存：{(guessed_1611, guess_aspects)}"] = (
+            guessed_1611 is not None and abs(guessed_1611 - 16 / 11) < layout.SAME_ASPECT
+            and len(guess_aspects) == 1 and abs(guess_aspects[0] - 16 / 11) < layout.SAME_ASPECT
+        )
+        watcher.reset()
+        mem_guess.unlink(missing_ok=True)
+        write_video_config(1, 2304, 1584)
 
         table_b = {16 / 9: 0.95, 16 / 10: 0.70, 16 / 11: 0.55, 4 / 3: 0.45, 5 / 4: 0.40}
         guess_b = game_aspect.AspectGuess(_FakeLegends(), lambda: [_FakeScreen(table_b)])
@@ -462,12 +486,15 @@ def custom_aspect_verify_checks():
         )
 
         bad_vals = (float("inf"), float("nan"), True, "16:10", -1.0, 0.0, 10 ** 400)
+        extra_custom = 17 / 12
+        cands_custom = guess_a.candidates(frame, current=extra_custom)
         bad_cands_ok = (
             all(guess_a.candidates(frame, current=v) == cands_default for v in bad_vals)
             and all(guess_a.candidates(frame, extra=v) == cands_default
                     for v in (*bad_vals, b"16:10", bytearray(b"16:10"), np.array(1.5)))
-            and guess_a.candidates(frame, extra=16 / 11) == cands_current
-            and guess_a.candidates(frame, extra=np.array([16 / 11, 4 / 3])) == cands_current
+            and guess_a.candidates(frame, extra=16 / 11) == cands_default
+            and guess_a.candidates(frame, extra=extra_custom) == cands_custom
+            and guess_a.candidates(frame, extra=np.array([extra_custom, 4 / 3])) == cands_custom
         )
         corrupt_shapes = []
         for raw in ('{"remembered": null}', '{"remembered": []}', '{"remembered": "bad"}'):
