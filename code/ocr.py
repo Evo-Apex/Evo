@@ -150,8 +150,9 @@ def load_image(path):
     return img
 
 
-_HDR_BLACK_MIN = 30
+_HDR_BLACK_MIN = 40  # 未映射 HDR 抬升暗底在 45 到 60 间 避开常规 32 暗底 SDR 帧误拉伸
 _HDR_WHITE_MAX = 200
+_HDR_HIGH_MIN = 110  # 仅对含中灰或高亮文字的未映射 HDR 帧触发 过滤低对比度暗灰帧
 _HDR_HIGH_MAX = 210
 _HDR_MIN_SPAN = 20
 _HDR_MAX_SPAN = 165
@@ -193,7 +194,8 @@ def normalize_hdr_frame(frame):
     p5 = int(np.searchsorted(cdf, total * 0.05))
     p99_5 = int(np.searchsorted(cdf, total * 0.995))
     p99_9 = int(np.searchsorted(cdf, total * 0.999))
-    if (p5 < _HDR_BLACK_MIN or p99_5 > _HDR_WHITE_MAX or p99_9 > _HDR_HIGH_MAX
+    if (p5 < _HDR_BLACK_MIN or p99_5 > _HDR_WHITE_MAX
+            or p99_9 < _HDR_HIGH_MIN or p99_9 > _HDR_HIGH_MAX
             or p99_9 - p5 < _HDR_MIN_SPAN or p99_5 - p5 > _HDR_MAX_SPAN):
         return frame
     # 此处有意为之 稀疏界面帧 p99_5 偏低时按高位分位与实测白点下限兜底 避免过度拉伸中灰

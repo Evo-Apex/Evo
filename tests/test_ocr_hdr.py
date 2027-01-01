@@ -67,7 +67,12 @@ class OcrHdrNormalizationTests(unittest.TestCase):
         bright_sdr = np.full((720, 1280, 3), 48, dtype=np.uint8)
         bright_sdr[:160, :] = 245
         flat_gray = np.full((720, 1280, 3), 60, dtype=np.uint8)
-        for sample in (sdr, dark, bright_sdr, flat_gray, None):
+        dark_ui_32 = np.full((1440, 2560, 3), 32, dtype=np.uint8)
+        dark_ui_32[200:260, 300:420] = 89
+        dark_ui_32[400:460, 300:420] = 173
+        dim_gray = np.full((1080, 1920, 3), 42, dtype=np.uint8)
+        dim_gray[200:260, 300:420] = 89
+        for sample in (sdr, dark, bright_sdr, flat_gray, dark_ui_32, dim_gray, None):
             with self.subTest(kind=type(sample).__name__):
                 self.assertIs(ocr.normalize_hdr_frame(sample), sample)
 
