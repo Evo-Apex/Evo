@@ -28,6 +28,28 @@
 .rec-intro-text { max-width: 36em; color: var(--text); line-height: 1.7; word-break: keep-all; overflow-wrap: anywhere; }  /* 只在标点处换行，别把"之后"拆开；太窄时照样能断 */
 .rec-intro .btn { margin-top: 4px; }
 /* 列表：一格一个录像，按内容区的宽度排（窄了两列、一列） */
+.rec-control { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.rec-preview { display: grid; place-items: center; color: var(--muted); flex: none; }
+.rec-preview img { position: absolute; inset: 0; }
+.rec-preview img[hidden], .rec-control-note:empty { display: none; }
+.rec-control:not([data-state="recording"]) .rec-preview img { filter: blur(6px) grayscale(.85) brightness(.68); transform: scale(1.09); }
+.rec-control-head { display: flex; flex: 1; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 8px 14px 13px; }
+.rec-control .rec-control-gear { display: flex; gap: 5px; padding: 0 9px; min-height: 34px; font-size: 13px; }
+.rec-control-live { display: flex; flex-wrap: wrap; align-items: center; padding: 12px 14px 0; gap: 10px; }
+.rec-control-live strong { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.rec-control-live strong::before { content: ""; width: 9px; height: 9px; background: var(--muted); border-radius: 50%; }
+.rec-control[data-state="recording"] strong::before, .rec-control[data-state="error"] strong::before { background: var(--accent); }
+.rec-control [role="timer"] { font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 500; color: var(--muted); }
+.rec-control-note, .rec-control [role="alert"] { font-size: 13px; overflow-wrap: anywhere; padding: 0 12px 8px; }
+.rec-control-note, .rec-control[data-state="off"] strong { color: var(--muted); }
+.rec-compact .rec-control, .rec-list > .rec-control { height: auto; flex-direction: row; align-items: center; flex-wrap: wrap; }
+.rec-list > .rec-control { margin-bottom: 12px; }
+.rec-list > .rec-control .rec-preview, .rec-compact .rec-preview { width: 96px; }
+.rec-compact .rec-control-live, .rec-list > .rec-control .rec-control-live { padding: 8px 12px; }
+.rec-compact .rec-control-head, .rec-list > .rec-control .rec-control-head { justify-content: flex-end; padding: 8px 12px; gap: 18px; }
+.rec-return { float: right; font-size: 14px; font-weight: 400; }
+
 .rec-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
 .rec-card { height: 100%; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
 .rec-card:hover { border-color: var(--muted); }

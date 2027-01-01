@@ -1958,8 +1958,18 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
     squad_out_pending = False
     last_heartbeat = time.monotonic()
 
+    last_video = None
+    video_sent_at = 0.0
+    preview_at = -10.0
+
     def emit_heartbeat(now_tick, force=False):
-        nonlocal last_heartbeat
+        nonlocal last_heartbeat, last_video, video_sent_at
+        if status is not None:
+            video = ("error", "录像异常，本次采集已停用录像") if recording_failed else recording.video_status()
+            # 沿用托盘队列，只发状态变化和低频保活，不在采集循环读文件或查询 OBS。
+            if video != last_video or now_tick - video_sent_at >= 3:
+                status["video"] = (now_tick, *video)
+                last_video, video_sent_at = video, now_tick
         if status is not None and (force or now_tick - last_heartbeat >= HEARTBEAT_SECONDS):
             last_heartbeat = now_tick
             status["heartbeat"] = now_tick
@@ -2272,6 +2282,17 @@ def collect(db_path=None, interval=1.0, fast=0.3, summary_timeout=10.0, match_in
                 slow.lap("对局中的数据")
                 if not recording_failed:
                     recording_step("更新", recording.update, phase, in_match, frame)
+                # 只取新识别到的对局帧，不抓桌面或额外读 OBS。预览故障不影响战绩和录像。
+                if (status is not None and new_picture and in_match.saw_game and fg_ok is True
+                        and tick - preview_at >= 2):
+                    preview_at = tick
+                    try:
+                        thumb = cv2.resize(frame, (352, max(1, round(frame.shape[0] * 352 / frame.shape[1]))))
+                        ok, jpg = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                        if ok:
+                            status["video_preview"] = (tick, jpg.tobytes())
+                    except (cv2.error, ValueError, ZeroDivisionError):
+                        pass
                 slow.lap("录像")
                 # 仅非对局态提前结算本局占用 避免下一局 match_start 在 post.finish 前清掉上一局 pending
                 if not in_match.active:

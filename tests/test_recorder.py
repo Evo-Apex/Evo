@@ -564,6 +564,23 @@ def match_checks(tmp):
                                              factory=FakeRecording, clock=lambda: clock[0], find_pid=lambda: 4321,
                                              engine=QUIET_ENGINE)
 
+    from types import SimpleNamespace
+    probe = make()
+    states = [probe.video_status()]
+    probe.rec = SimpleNamespace(t0=123, lost=False)
+    probe._starting = {"done": threading.Event(), "ok": False}
+    states.append(probe.video_status())
+    probe._starting["ok"] = True
+    states.append(probe.video_status())
+    probe.rec.lost = True
+    out["录像状态区分等待、准备、真正开始和意外停录"] = (
+        states == [("waiting", ""), ("starting", ""), ("recording", 123)] and probe.video_status()[0] == "error")
+    probe.rec = probe._starting = None
+    probe._saving = threading.Event()
+    saving = probe.video_status()
+    probe._saving.set()
+    out["封装完成后不再显示保存中"] = saving[0] == "saving" and probe.video_status()[0] == "waiting"
+
     def step(m, screen, im, seconds=0.3):
         clock[0] += seconds
         if screen == "match_start":  # 和 InMatchWatcher 一样（它先看这一张）：这一局看到了开局画面

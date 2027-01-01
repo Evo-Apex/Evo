@@ -3111,7 +3111,27 @@ def checks(extra=None):
     out["没打开录像、也没有录像：导航里照样有\"录像\"（常驻，在\"战绩\"后面），战绩页不扫录像文件夹"] = (
         nav_labels(raw)[:3] == ["总览", "战绩", "录像"] and panel_recordings.match_links([]) == {})
     out["战绩页为空时也能手动刷新"] = 'aria-label="刷新战绩"' in raw
-    raw = client.get("/recordings").get_data(as_text=True)
+    with mock.patch.object(panel_recordings, "_ffmpeg", return_value=None):
+        raw = client.get("/recordings").get_data(as_text=True)
+        out["缺少录像组件时说明原因，不跳到不存在的设置栏"] = "缺少录像组件" in raw and "/settings#h-video" not in raw
+    with mock.patch.object(panel_recordings, "_ffmpeg", return_value="ffmpeg"):
+        raw = client.get("/recordings").get_data(as_text=True)
+    out["空列表也有唯一的自动录像开关和设置入口"] = (
+        raw.count('id="rec-control"') == 1 and 'aria-label="自动录像"' in raw and '/settings#h-video' in raw)
+    status = client.get("/recordings/status")
+    out["独立面板无采集快照时不猜测录像状态"] = status.json["state"] == "unknown" and status.cache_control.no_store
+    with mock.patch.dict(panel_app.app.config, VIDEO_PREVIEW=lambda: b"abc"):
+        out["录像预览只随面板请求返回，禁止缓存"] = (
+            client.get("/recordings/status").json["preview"] is None
+            and client.get("/recordings/status", headers={"X-Evo-Fetch": "1"}).json["preview"] == "YWJj"
+            and status.cache_control.no_store)
+    with mock.patch.dict(panel_app.app.config, VIDEO_STATUS=lambda: ("recording", time.time() - 65)):
+        data = client.get("/recordings/status").json
+        out["关闭自动录像后本局仍按实际状态计时"] = (
+            not data["enabled"] and data["state"] == "recording" and 65 <= data["elapsed"] < 70)
+    with mock.patch.dict(panel_app.app.config, VIDEO_STATUS=lambda: ("waiting", "")):
+        data = client.get("/recordings/status").json
+        out["实际空闲且开关关闭时不显示计时"] = data["state"] == "off" and data["elapsed"] is None
     out["录像关着、列表为空时也能手动刷新"] = 'aria-label="刷新录像"' in raw
     out["录像页的刷新跟标题在一行（不放进右边那组按钮里，默认窗口里不会单独掉到下一行）"] = re.search(
         r'<div class="rec-head-title">\s*<h2 id="h-rec">.*?</h2>\s*<button[^>]*aria-label="刷新录像"', raw, re.S) is not None

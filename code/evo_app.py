@@ -605,6 +605,22 @@ class Recorder:
             if self._loop_thread.is_alive():
                 EVO_LOGI("evo_app", "退出时等待记录线程超时，继续关闭面板")
 
+    def video_preview(self):
+        packet = self.status.get("video_preview")
+        if packet and time.monotonic() - packet[0] < 12 and self._recording():
+            return packet[1]
+
+    def video_status(self):
+        """战绩采集进程活着不等于在录像，过期的快照不能继续计时。"""
+        if not self._recording():
+            if self.paused or self.held:
+                return "paused", ""
+            return ("waiting_game", "") if self.state == "waiting" else ("unknown", "")
+        packet = self.status.get("video")
+        if not packet or time.monotonic() - packet[0] > 10:
+            return "unknown", ""
+        return packet[1:]
+
     def _recording(self):
         return self._proc is not None and self._proc.is_alive()
 
@@ -724,6 +740,8 @@ class Recorder:
             elif kind == "status":
                 if current:
                     status[rest[0]] = rest[1]
+                    if rest[0] in ("video", "video_preview"):
+                        continue  # 面板按需读取，不刷新托盘图标
                     if rest[0] == "saved" and rest[1] > 0:
                         self._restarted = False
                     self.on_change()
@@ -832,6 +850,7 @@ class PanelServer:
     实在没有 Chromium 浏览器才退回系统默认浏览器。"""
 
     def __init__(self, on_window_closed=None):
+        self.video_status = self.video_preview = None
         self.url, self._server = None, None
         self._window, self._focus = None, None
         self._shell = None
@@ -1015,6 +1034,7 @@ class PanelServer:
             import panel_app  # 用到时才加载
             from werkzeug.serving import make_server
 
+            panel_app.app.config.update(VIDEO_STATUS=self.video_status, VIDEO_PREVIEW=self.video_preview)
             for port in PANEL_PORTS:
                 if not port_free(port):
                     continue
@@ -1299,6 +1319,9 @@ def main():
         icon.update_menu()
 
     recorder = Recorder(game_names=set(args.game), check_seconds=args.check_seconds, on_change=refresh)
+
+    panel.video_status = recorder.video_status
+    panel.video_preview = recorder.video_preview
 
     def toggle_pause(_icon, _item):
         if not shutdown.stopping.is_set():

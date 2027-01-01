@@ -321,6 +321,8 @@ class MatchRecorder:
         self.match_place = None
         self.rec = None
         self._faulted = False
+        self._video_error = ""
+        self._saving = None  # 只保留最近一次封装的完成信号，不持有截图和录像对象
         self.rules = None
         self.covered = None  # 已经录过（或正在录）的那一局：InMatchWatcher.started，或开局画面的 "start"
         self.was_spectating = False  # 新横幅当帧，InMatchWatcher 已重置了上一局的观战状态
@@ -459,10 +461,40 @@ class MatchRecorder:
         for item in ready:
             self._background(item["work"], "录像拼 MP4")
 
+    def video_status(self):
+        """仅在采集线程读内存。后台 start 成功前即使已有 rec 也不能显示为正在录制。"""
+        rec = self.rec
+        if self._faulted:
+            return "error", "录像异常，本次采集已停用录像"
+        if rec is not None:
+            job = self._starting
+            if job and not job["ok"]:
+                if job["done"].is_set():
+                    return "error", "录像启动失败，请检查录像设置"
+                return "starting", ""
+            if getattr(rec, "lost", False):
+                return "error", "OBS 已停录或连接中断"
+            if self._poll_warned or not hasattr(rec, "t0"):
+                return "unknown", ""
+            return "recording", rec.t0
+        if self._video_error:
+            return "error", self._video_error
+        if self._saving is not None and not self._saving.is_set():
+            return "saving", ""
+        if self.mode_said:
+            return "excluded", ""
+        if self.banner_at is not None:
+            return "drop", ""
+        return "waiting", ""
+
     def tick_tail(self):
         """整屏暂停识别期间仅推进已进入尾录倒计时的停录 不截桌面帧也不开新录"""
         tick = self.clock()
         self._flush_deferred(tick=tick)
+        # 切回面板时整屏识别会暂停，仍沿用后台轮询确认 OBS 没有中断。
+        if self.rec is not None and (self._starting is None or self._starting["ok"]) and tick >= self.next_poll:
+            self.next_poll = tick + POLL_SECONDS
+            self._poll(self.rec)
         if self.rec is not None and self.stop_at is not None:
             self.note_place()
             if tick >= self.stop_at:
@@ -669,6 +701,7 @@ class MatchRecorder:
         return dict(data) if isinstance(data, dict) and data else None
 
     def _start(self, in_match, screen=None):
+        self._video_error = ""
         settings = self.settings()
         self.warm_at = None  # 开录时内置 OBS 自己会探编码器，后台不用再先探
         fallback, self.fallback, self.banner_at = self.fallback, False, None
@@ -692,6 +725,7 @@ class MatchRecorder:
         if obs_control.strategy(settings) == "obs":
             ready = self._ensure_obs(settings)
             if ready != "running":  # 开局时 OBS 才打开（中途换成了 OBS、或者玩家把它关了）：这一局来不及
+                self._video_error = "OBS 刚启动，本局未录制" if ready == "launched" else "找不到或无法启动 OBS"
                 if ready == "launched":
                     EVO_LOGI("match_recording", "录像：OBS 刚打开，这一局来不及录，下一局开始用 OBS 录")
                 return
@@ -795,6 +829,7 @@ class MatchRecorder:
                 cleared = True
         if error is not None:
             kind, msg = error
+            self._video_error = msg if kind == "unavailable" else "启动录像时出错，请检查录像设置"
             if kind == "unavailable":
                 self._say_once(msg)
             else:
@@ -1413,6 +1448,7 @@ class MatchRecorder:
             self.pending.append(job)
             self._trim_pending()
 
+        self._saving = job["finished"]
         stop_done = None
         if defer_remux and callable(getattr(rec, "stop_recording", None)):
             stop_done = threading.Event()

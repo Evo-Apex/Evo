@@ -167,14 +167,57 @@
   </div>
   {% endif %}
 
+  {% macro control() %}
+  <section class="rec-control" id="rec-control" aria-label="对局录像控制"
+           data-status="{{ url_for('recordings.video_status') }}">
+    <div class="rec-thumb rec-preview" aria-hidden="true">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-4v12l-6-4z"/>
+      </svg>
+      <img alt="" hidden>
+    </div>
+    <div class="rec-control-live">
+      <strong role="status">正在确认录像状态…</strong>
+      <span class="num" role="timer" aria-label="已录时长" hidden></span>
+    </div>
+    <div class="rec-control-head">
+      <form method="post" action="{{ url_for('recordings.toggle') }}">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="on" value="{{ '0' if enabled else '1' }}">
+        <button class="switch" type="submit" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}"
+                aria-label="自动录像" aria-describedby="rec-control-note">
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          自动录像
+        </button>
+      </form>
+      {% if enabled or has_ffmpeg %}
+      <a class="btn rec-control-gear" href="{{ url_for('settings.page') }}#h-video" aria-label="录像设置" title="录像设置">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 2h4l.6 2.5 2.5 1.4 2.4-.7 2 3.5-1.8 1.8v3l1.8 1.8-2 3.5-2.4-.7-2.5 1.4L14 22h-4l-.6-2.5-2.5-1.4-2.4.7-2-3.5 1.8-1.8v-3L2.5 8.7l2-3.5 2.4.7 2.5-1.4Z"/>
+          <circle cx="12" cy="12" r="3.5"/>
+        </svg>
+        详细设置
+      </a>
+      {% else %}
+      <span class="muted">缺少录像组件 ffmpeg</span>
+      {% endif %}
+    </div>
+    <div class="rec-control-note" id="rec-control-note"></div>
+    <div role="alert" class="update-error" hidden></div>
+  </section>
+  {% endmacro %}
+
   {% if not items %}
+  {{ control() }}
   <div class="empty-card rec-empty">
     {% if favorites_only and not any_cards %}
     <p>还没有收藏的录像。到「全部」点录像上的星标即可收藏。</p>
     {% elif any_cards %}
     <p>没有符合筛选条件的录像。<a class="text-link" href="{{ clear_href }}">清除筛选</a>看看全部。</p>
     {% elif enabled %}
-    <p>还没有录像。打完一局，这里就会出现这一局从开局到结束的录像。</p>
+    <p class="rec-empty-wait">还没有录像。打完一局，这里就会出现这一局从开局到结束的录像。</p>
+    {% elif not has_ffmpeg %}
+    <p>还没有录像。请使用带有 ffmpeg 的版本开启自动录像。</p>
     {% else %}
     <div class="rec-intro">
       <p class="rec-intro-title">录像还没有打开</p>
@@ -187,6 +230,7 @@
   </div>
   {% else %}
   <ul class="rec-grid" role="list">
+    <li class="rec-control-slot">{{ control() }}</li>
     {% for r in items %}
     <li data-group="{{ r.group }}">
       <article class="rec-card" aria-labelledby="rt-{{ loop.index }}" data-group="{{ r.group }}" data-video="{{ r.id }}"
@@ -295,6 +339,7 @@
   </form>
   {% endif %}
 </section>
+<script src="{{ url_for('static', filename='recording_status.js', v=asset_tag) }}"></script>
 
 {% if items %}
 <dialog class="dialog" id="rec-bulk-dialog" aria-labelledby="h-rec-bulk" aria-describedby="rec-bulk-desc">

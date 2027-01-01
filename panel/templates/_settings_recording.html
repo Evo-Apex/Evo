@@ -11,7 +11,9 @@
 {%- endmacro %}
 {% if rec.shown %}
 <section class="card settings-card" aria-labelledby="h-video">
-  <h2 id="h-video" class="rec-settings-title" data-probe-pending="{{ '1' if rec.probe_pending else '0' }}">录像 <span class="tag-beta">实验</span></h2>
+  <h2 id="h-video" class="rec-settings-title" data-probe-pending="{{ '1' if rec.probe_pending else '0' }}">录像 <span class="tag-beta">实验</span>
+    <a class="text-link rec-return" href="{{ url_for('recordings.page') }}">返回录像页</a>
+  </h2>
   <div class="setting">
     <div class="setting-text">
       <div class="setting-name" id="rec-name">录下每一局</div>

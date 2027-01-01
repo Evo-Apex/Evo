@@ -61,6 +61,7 @@
 """
 
 import atexit
+import base64
 import ctypes
 import json
 import os
@@ -937,7 +938,7 @@ def page():
                            # 会回到列表的表单都带这一页的网址（list_back 只认 /recordings 开头）
                            list_url=request.full_path.rstrip("?"),
                            choices=filter_options(cards, cond), total=size_text(total), limit=f"{limit:g} GB",
-                           enabled=bool(app_settings.get("recording_enabled")),
+                           enabled=bool(app_settings.get(ENABLED_KEY)), has_ffmpeg=bool(_ffmpeg()),
                            favorites_only=favorites_only, has_recordings=bool(items), list_args=list_args(),
                            **_protected_space_from_items(items, fav_paths, limit, one_match_bytes()))
 
@@ -2578,6 +2579,25 @@ def _done(where, text, error=False, reload=False, **extra):
         return jsonify({"ok": not error, "text": text, "reload": reload}), (400 if error else 200)
     session[NOTE_KEY] = {"where": where, "text": text, "error": error, **extra}
     return redirect(url_for("settings.page") + "#h-video")
+
+
+@bp.get("/recordings/status")
+def video_status():
+    """页面独立运行时没有采集进程，不能从自动录像开关推断是否在录。"""
+    enabled = bool(app_settings.get(ENABLED_KEY))
+    source = current_app.config.get("VIDEO_STATUS")
+    state, detail = source() if source else ("unknown", "")
+    elapsed = None
+    if state == "recording":
+        elapsed = max(0, int(time.time() - detail))
+    elif not enabled and state in ("waiting", "waiting_game", "drop", "excluded", "paused"):
+        state = "off"
+    preview = current_app.config.get("VIDEO_PREVIEW")
+    jpg = preview() if preview and request.headers.get("X-Evo-Fetch") == "1" else None
+    response = jsonify(enabled=enabled, state=state, elapsed=elapsed, error=detail if state == "error" else "",
+                       preview=base64.b64encode(jpg).decode("ascii") if jpg else None)
+    response.cache_control.no_store = True
+    return response
 
 
 @bp.post("/settings/recording")
