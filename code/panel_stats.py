@@ -11,7 +11,7 @@ import seasons
 import storage
 from panel_charts import (MIN_COMBO_GAMES, MIN_CURVE_GAMES, MIN_MATE_GAMES, combat_summary, combo_table, curve_chart,
                           damage_per_knockdown, group_numbers, latest_rank, legend_table, personal_records, play_calendar,
-                          teammate_highlights, teammate_merge_questions, teammate_table, time_of_day_stats,
+                          performance_data, teammate_highlights, teammate_merge_questions, teammate_table, time_of_day_stats,
                           weapon_table)
 from panel_common import LEGEND_ICONS, Routes, account_view, db
 from panel_ranges import (MODES, MODE_TITLES, UNKNOWN_MAP_FILTER, choose_mode, choose_range, mode_scope, picked_dates_redirect,
@@ -151,6 +151,7 @@ def stats(part=None):
         total=len(rows),
         in_range_count=len(in_range),
         combat=combat,
+        performance=performance_data(in_range) if personal_main and in_range else None,
         calendar=calendar,
         records=records,
         time_rows=time_rows,

@@ -15,7 +15,7 @@
 {% block title %}数据 · Evo{% endblock %}
 
 {# 数据页的「个人统计」「组队统计」入口在左侧「数据」下面，不在页面上方重复摆标签。
-   个人统计按固定顺序：总览 → 六维图 → 地图统计 → 传奇统计 → 最常用武器 → 个人纪录 → 其他统计数据（时段表现）；
+   个人统计按固定顺序：总览 → 六维图 → 地图统计 → 传奇统计 → 表现分析 → 最常用武器 → 个人纪录 → 其他统计数据（时段表现）；
    组队统计按固定顺序：队友摘要 → 常一起玩的队友 → 传奇组合，三张整宽卡片。
    每张卡片点开完整的表格（part = weapons / mates / legends / combos），返回对应入口并保留范围、模式。 #}
 {% set range_arg = none if range_key == default_range else range_key %}
@@ -56,6 +56,7 @@
       {% endfor %}
     </div>
   </div>
+  {% if performance %}<a class="btn" href="#performance">表现分析 ↓</a>{% endif %}
   {{ page_refresh('刷新我的数据') }}
 </div>
 
@@ -74,6 +75,7 @@
 {% if radar %}{{ radar_card(radar, 'big', range_label) }}{% endif %}
 {% if show_maps %}{% include "_stats_maps.html" %}{% endif %}
 {{ legends_table(legends, range_label) }}
+{% include "_stats_performance.html" %}
 {{ weapons_card(weapons, peek, range_label, range_arg, mode_arg) }}
 {{ records_card(records, range_label) }}
 <h2 class="stats-section-title">其他统计数据</h2>

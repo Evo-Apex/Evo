@@ -15,7 +15,7 @@
   一起打满 5 局排位才画线）；全部好友页上面是大图（横轴是自己游玩的排位局数，纵轴 RP 分数，虚线是段位分界，
   隔 3 局没一起玩就断线，前 5 个人一人一种颜色，颜色跟着人走，不显示你的平均）
 
-- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combat.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_insights.html`、`_stats_legends.html`、`_stats_mate_picks.html`、`_stats_mates.html`、`_stats_weapons.html`
+- 模板拆成了这些片段（只改其中某个片段时，run_all --quick 靠这一行认出来要跑这组）：`_stats_banner.html`、`_stats_card.html`、`_stats_cells.html`、`_stats_combat.html`、`_stats_combos.html`、`_stats_everyone.html`、`_stats_everyone_cards.html`、`_stats_everyone_locked.html`、`_stats_everyone_tables.html`、`_stats_insights.html`、`_stats_legends.html`、`_stats_mate_picks.html`、`_stats_mates.html`、`_stats_performance.html`、`_stats_weapons.html`
 
 运行：python tests/test_stats_page.py
 """
@@ -396,6 +396,11 @@ def map_checks():
     with client.session_transaction() as session:
         session["account"] = account_ids["DemoMain"]
     stats_page = get("/stats")
+    recent_page = get("/stats?range=30")
+    map_section = stats_page.split('id="h-maps"')[1].split("</section>")[0]
+    heat_cells = [json.loads(unescape(raw)) for raw in re.findall(r"data-cell='([^']+)'", stats_page)]
+    boxes = [json.loads(unescape(raw)) for raw in re.findall(r"data-boxes='([^']+)'", stats_page)]
+    damage_box = next((b["damage"] for b in boxes if b.get("damage", {}).get("n") == 3), {})
     summary = table_rows(stats_page, "maps-table")
     target = href(stats_page, map_name)
     unknown_target = href(stats_page, "地图未知")
@@ -411,6 +416,18 @@ def map_checks():
     history = href(first, "上赛季")
 
     checks = {
+        "表现分析沿用账号、赛季和模式，只统计同时有传奇与地图的组合，各指标独立计数":
+            [c["damage"] for c in heat_cells if "damage" in c] == [{"value": 600, "n": 2}, {"value": 0, "n": 1}]
+            and heat_cells[0]["kills"] == {"value": 4, "n": 1} and heat_cells[0]["kd"] == {"value": 4, "n": 1}
+            and heat_cells[0]["rp"] == {"value": 15, "n": 2} and heat_cells[0]["top5"]["value"] == 0,
+        "箱线图独立分组，保留零值并按样本线性插值，单局分位点重合":
+            damage_box == {"n": 3, "low": 0, "q1": 300, "median": 600, "q3": 600, "high": 600, "mean": 400}
+            and any(b.get("damage", {}).get("n") == 1 and b["damage"]["q3"] == 0 for b in boxes)
+            and sum(b.get("damage", {}).get("n", 0) for b in boxes) == 7,
+        "热力图可按组合查看本赛季战绩，近 30 局不跳到全部赛季，组队页不展示表现分析":
+            link_has(stats_page, "/matches", legend="罗芭", map=map_name, stats="1", range="season", mode="ranked")
+            and 'data-cell=' in recent_page and 'href="/matches' not in recent_page.split('id="performance"')[1].split("</section>")[0]
+            and 'id="performance"' not in get("/stats?view=team"),
         "地图统计按局数排序、胜率和前五率合并一列，保留真实 0 且不显示样本副文本":
             [[unescape(cell) for cell in row] for row in summary] == [
                 [map_name, "23", "8.0", "0% / 25%", "400", "2.0", "300.0", "+30", ""],
@@ -442,10 +459,8 @@ def map_checks():
             and len(table_rows(get("/stats?mode=pubs"), "maps-table")) == 1,
         "地图统计标题不带副文本和说明，缺样本直接显示 —；RP 列改为累计 RP":
             '<h2 id="h-maps">地图统计' in stats_page
-            and "stats-sub" not in stats_page.split('id="h-maps"')[1].split("</section>")[0]
-            and "stats-note" not in stats_page.split('id="h-maps"')[1].split("</section>")[0]
-            and '<th scope="col">累计 RP</th>' in stats_page
-            and "场均 RP" not in stats_page,
+            and "stats-sub" not in map_section and "stats-note" not in map_section
+            and '<th scope="col">累计 RP</th>' in map_section and "场均 RP" not in map_section,
     }
     switched = client.post("/account", data={
         "token": panel_app.app.config["TOKEN"], "account": str(account_ids["DemoAlt"]), "next": second_url,
