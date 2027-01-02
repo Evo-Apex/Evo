@@ -1051,7 +1051,7 @@ def build_export_payload(cards, cond, favorites_only, picked=False, now=None):
             "duration": round(float(c["duration"]), 3) if whole else None, "duration_clock": c["clock"] if whole else None,
             "size": c["size"] if whole else None, "group_size": c["group_size"], "legend": c["legend"],
             "favorite": c.get("favorite"), "only_clips": not whole, "unfinished": bool(c["unfinished"]),
-            "black": bool(c["black"]), "match": c["match"],
+            "black": bool(c["black"]), "match": match_of(c),
             "nodes": _event_nodes(c["events"]) if whole else [], "clips": clips})
 
     def bounds(field):

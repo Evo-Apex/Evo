@@ -786,7 +786,7 @@ def filter_and_export_checks(client, token, base, conn):
     # 导出里没有本机路径（path，带着 Windows 用户名）；只剩高光的局（整局删了）整局那几项是 null，不指到第一段高光上
     t4 = NOW - timedelta(days=197)
     gone = base / t4.strftime("%Y-%m") / f"{t4:%Y-%m-%d_%H%M%S}_筛4_只剩高光.mp4"
-    c4 = make_clip(gone, "击杀1", 1, 1, 20.0, 40.0, events=[{"t": 5.0, "kind": "kill"}], of_duration=300, started=t4,
+    c4 = make_clip(gone, "击杀1", 1, 1, 20.0, 40.0, events=[{"t": 5.0, "kind": "kill"}], of_duration=None, started=t4,
                    folder=base / "highlights")
     g4 = f"{gone.parent.name}/{gone.stem}"
     r_all = client.get("/recordings/export", query_string={"g": [g1, g4]})
@@ -807,9 +807,21 @@ def filter_and_export_checks(client, token, base, conn):
         and by_group.get(g1, {}).get("file") == f"{g1}.mp4"
         and [cl.get("file") for cl in by_group.get(g1, {}).get("clips", [])] == [f"highlights/{c1.stem}.mp4"]
         and only.get("only_clips") is True and only.get("file") is None and only.get("id") is None
-        and only.get("duration") is None and only.get("nodes") == []
+        and only.get("duration") is None and only.get("nodes") == [] and only["match"] is None
         and [cl.get("file") for cl in only.get("clips", [])] == [f"highlights/{c4.stem}.mp4"]
         and [n["kind"] for n in only["clips"][0]["nodes"]] == ["kill"])
+    # 第一段缺整局时长，对不上结算时间；第二段有整局时长，能按击杀数筛出这一局。
+    c4b = make_clip(gone, "击杀2", 2, 2, 250.0, 270.0, of_duration=300, started=t4, folder=base / "highlights")
+    m4 = storage.insert_match(conn, {"player_name": "Me", "ended_at": f"{t4 + timedelta(seconds=310):%Y-%m-%d %H:%M:%S}",
+                                     "placement": 3, "kills": 5, "damage": 1200, "mode": "ranked"})
+    for query, label in (({"kmin": "5"}, "按击杀筛选"), ({"g": g4}, "按勾选")):
+        result = client.get("/recordings/export", query_string=query).get_json() or {}
+        rec = next((r for r in result.get("recordings", []) if r["group"] == g4), {})
+        match = rec.get("match") or {}
+        out[f"录像导出 JSON：{label}导出只剩高光的局，保留第二段对上的战绩"] = (
+            match.get("id") == m4 and match.get("kills") == 5 and rec["file"] is None and rec["id"] is None)
+    storage.delete_match(conn, m4)
+    remove(c4b)
     remove(c4)
 
     # 从播放页回来还是同样的筛选：卡片链到播放页时带着全部筛选条件，播放页的"‹ 录像"、换片段、删除的表单都带着
