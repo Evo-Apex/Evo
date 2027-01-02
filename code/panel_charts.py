@@ -5,6 +5,7 @@
 import json
 import math
 from datetime import date, datetime, timedelta
+from statistics import quantiles
 
 import game_lang
 import modes
@@ -1004,6 +1005,71 @@ def weapon_table(rows, holds):
     } for key, s in sorted(seconds.items(), key=lambda kv: -kv[1])]
     return table, {"time": duration_text(total), "games": len(set().union(*played.values())),
                    "pickups": sum(pickups.values())}
+
+
+def _performance_samples(rows):
+    """每个指标独立排除缺失值，击杀沿用传奇统计的口径。"""
+    return {
+        "damage": [r["damage"] for r in rows if r["damage"] is not None],
+        "kills": [r["kills"] for r in rows if r["kills"] is not None
+                  and not any(n in (r["review_note"] or "") for n in COUNTED_KILLS_NOTES)],
+        "time": [r["survival_time"] for r in rows if r["survival_time"] is not None],
+    }
+
+
+def _performance_cell(rows):
+    samples = _performance_samples(rows)
+    samples["rp"] = [r["rp_delta"] for r in rows if r["rp_delta"] is not None]
+    places = [r["placement"] for r in rows if r["placement"] is not None]
+    samples["win"] = [100 * (p == 1) for p in places]
+    samples["top5"] = [100 * (p <= 5) for p in places]
+    cell = {key: {"value": sum(v) / len(v), "n": len(v)} for key, v in samples.items() if v}
+    picked = kd_rows(rows)
+    if picked:
+        kd = _kd_value(sum(r["kills"] for r in picked), len(picked), sum(r["placement"] == 1 for r in picked))
+        cell["kd"] = {"value": kd, "n": len(picked)}
+    return cell
+
+
+def _performance_boxes(rows):
+    boxes = {}
+    for key, values in _performance_samples(rows).items():
+        if not values:
+            continue
+        # 在第 0 到 n-1 个样本之间线性插值。单局时各分位点重合。
+        q1, median, q3 = quantiles(values, n=4, method="inclusive") if len(values) > 1 else values * 3
+        boxes[key] = {"n": len(values), "low": min(values), "q1": q1, "median": median, "q3": q3,
+                      "high": max(values), "mean": sum(values) / len(values)}
+    return boxes
+
+
+def performance_data(rows):
+    """个人统计的表现分析。矩阵要求传奇和地图都已知，箱线图只要求所选维度已知。"""
+    legends, maps, pairs = {}, {}, {}
+    for row in rows:
+        if not in_stats(row):
+            continue
+        legend, location = row["legend"], row["map"]
+        if legend:
+            legends.setdefault(legend, []).append(row)
+        if location:
+            maps.setdefault(location, []).append(row)
+        if legend and location:
+            pairs.setdefault((legend, location), []).append(row)
+
+    def groups(data):
+        return [{"name": name, "boxes": _performance_boxes(group)}
+                for name, group in sorted(data.items(), key=lambda item: (-len(item[1]), item[0]))]
+
+    columns = groups(maps)
+    lines = groups(legends)
+    for line in lines:
+        line["icon"] = LEGEND_ICONS.get(line["name"])
+        line["cells"] = []
+        for col in columns:
+            group = pairs.get((line["name"], col["name"]))
+            line["cells"].append(_performance_cell(group) if group else {})
+    return {"legends": lines, "maps": columns}
 
 
 def legend_table(rows):

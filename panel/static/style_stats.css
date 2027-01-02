@@ -385,3 +385,50 @@ table.stats-table { width: 100%; border-collapse: collapse; }
   .mate-merge-pair { grid-template-columns: 1fr; }
   .mate-merge-vs { display: none; }
 }
+
+/* 个人统计：传奇 × 地图和表现分布 */
+#performance { min-width: 0; scroll-margin-top: 16px; font-variant-numeric: tabular-nums; }
+#performance [hidden] { display: none; }
+#performance .seg button { font: inherit; background: var(--card); color: var(--muted); padding: 9px 16px; border: 0; cursor: pointer; }
+#performance .seg button + button { border-left: 1px solid var(--border); }
+#performance .seg button[aria-pressed="true"] { background: var(--nav-on-bg); color: var(--nav-on-text); font-weight: 600; }
+#performance :focus-visible { outline: 2px solid var(--series-0); outline-offset: -2px; }
+.perf-controls, .perf-scale { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.perf-scale { margin-left: auto; font-size: 13px; color: var(--muted); }
+.perf-scale i { width: 104px; height: 10px; border-radius: 3px; background: linear-gradient(to right,
+  color-mix(in srgb, var(--series-0) 7%, var(--card)), color-mix(in srgb, var(--series-0) 49%, var(--card))); }
+.perf-note { margin: 12px 0 16px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.perf-matrix { overflow-x: auto; }
+.perf-matrix table { width: 100%; border-collapse: separate; border-spacing: 4px; }
+.perf-matrix th { font-size: 13px; font-weight: 500; padding: 6px 2px; white-space: nowrap; }
+.perf-matrix thead th { color: var(--muted); }
+.perf-matrix th:first-child { position: sticky; left: 0; text-align: left; background: var(--card); width: 112px; padding-right: 10px; }
+.perf-matrix td { min-width: 76px; padding: 0; text-align: center; border-radius: 5px; }
+.perf-matrix td > * { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 54px;
+  color: var(--text); font-size: 16px; font-weight: 600; text-decoration: none; border-radius: inherit;
+  background: color-mix(in srgb, var(--series-0) var(--intensity), var(--card)); }
+.perf-matrix small { font-size: 12px; font-weight: 400; }
+.perf-matrix a:hover { box-shadow: inset 0 0 0 2px var(--series-0); }
+.perf-matrix td.is-empty { background: var(--inset); }
+.perf-matrix td.is-empty::before { content: '—'; color: var(--muted); }
+.perf-line { display: grid; grid-template-columns: 112px 44px minmax(0, 1fr) 66px 66px; gap: 16px; align-items: center;
+  text-align: right; font-size: 14px; min-height: 46px; border-bottom: 1px solid var(--row-border); }
+.perf-line > :first-child { text-align: left; overflow-wrap: anywhere; }
+.perf-line > :nth-child(2), .perf-line > :last-child, .perf-axis { color: var(--muted); }
+.perf-axis { min-height: 32px; font-size: 12px; }
+.perf-axis div { position: relative; margin: 0 16px; height: 1.5em; }
+.perf-axis div span { position: absolute; transform: translateX(-50%); }
+.perf-line:not(.perf-axis):is(:hover, :focus-visible) { background: var(--inset); }
+.perf-track { height: 24px; position: relative; margin: 0 16px; }
+.perf-track > * { position: absolute; }
+.perf-track i { top: 7px; height: 10px; left: var(--low); right: calc(100% - var(--high)); border-inline: 1px solid var(--muted); }
+.perf-track i::after { content: ''; display: block; margin-top: 4px; border-top: 1px solid var(--muted); }
+.perf-track b { top: 2px; bottom: 2px; left: var(--q1); right: calc(100% - var(--q3)); border-radius: 3px; border: 1px solid var(--series-0);
+  background: color-mix(in srgb, var(--series-0) 30%, var(--card)); }
+.perf-track em { left: var(--median); width: 3px; margin-left: -1px; height: 100%; border-radius: 2px; background: var(--text); }
+@container page (max-width: 720px) {
+  .perf-line { grid-template-columns: 90px 32px minmax(0, 1fr) 50px 50px; gap: 8px; font-size: 12px; }
+  .perf-matrix th:first-child { width: 88px; }
+  .perf-matrix td { min-width: 64px; }
+  .perf-axis div span:nth-child(even) { display: none; }
+}

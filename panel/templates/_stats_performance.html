@@ -1,0 +1,175 @@
+{% from "_legend.html" import legend_icon %}
+{% set can_link = range_key in ('season', 'last', 'all') %}
+<section id="performance" class="card stats-card" aria-labelledby="h-performance">
+  <div class="card-head">
+    <h2 id="h-performance">表现分析{{ range_label }}</h2>
+    <div class="seg" role="group" aria-label="图表类型">
+      <button type="button" aria-pressed="true" data-view="heat">传奇 × 地图</button>
+      <button type="button" aria-pressed="false" data-view="box">箱线图</button>
+    </div>
+  </div>
+  <div class="perf-controls">
+    <select aria-label="热力图指标" id="perf-heat">
+      <option value="damage">场均伤害</option><option value="kills">场均击杀</option>
+      <option value="kd">K/D</option><option value="win">胜率</option><option value="top5">前五率</option>
+      {% if mode_key == 'ranked' %}<option value="rp">场均 RP</option>{% endif %}
+      <option value="time">平均生存时间</option>
+    </select>
+    <select aria-label="箱线图分组" id="perf-group" hidden>
+      <option value="legends">按传奇</option><option value="maps">按地图</option>
+    </select>
+    <select aria-label="箱线图指标" id="perf-box" hidden>
+      <option value="damage">伤害</option><option value="kills">击杀</option><option value="time">生存时间</option>
+    </select>
+    <select aria-label="最少有效局数" id="perf-min">
+      <option value="1">不限局数</option>
+      {% for n in (5, 10, 20) %}<option value="{{ n }}">至少 {{ n }} 局</option>{% endfor %}
+    </select>
+    <div class="perf-scale" aria-hidden="true"><span></span><i></i><span></span></div>
+  </div>
+  <p class="perf-note" role="status"></p>
+  <div class="perf-matrix">
+    <table aria-label="传奇与地图热力图">
+      <thead><tr><th scope="col">传奇</th>{% for m in performance.maps %}<th scope="col">{{ m.name }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for line in performance.legends %}
+        <tr>
+          <th scope="row"><span class="legend-label">{{ legend_icon(line.icon) }}{{ line.name }}</span></th>
+          {% for cell in line.cells %}
+          <td data-cell='{{ cell|tojson }}'>
+            {% if can_link and cell %}
+            <a href="{{ url_for('matches', range=range_key, mode=mode_key, legend=line.name, map=performance.maps[loop.index0].name, stats='1') }}"></a>
+            {% else %}<span></span>{% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="perf-boxes" hidden>
+    <div class="perf-line perf-axis">
+      <span></span><span>局数</span><div></div><span>中位数</span><span>平均值</span>
+    </div>
+    {% for key, groups in [('legends', performance.legends), ('maps', performance.maps)] %}
+    {% for row in groups %}
+    <div class="perf-line" data-group="{{ key }}" data-boxes='{{ row.boxes|tojson }}' tabindex="0">
+      <span class="legend-label">{% if key == 'legends' %}{{ legend_icon(row.icon) }}{% endif %}{{ row.name }}</span>
+      <span></span>
+      <div class="perf-track"><i></i><b></b><em></em></div>
+      <strong></strong><span></span>
+    </div>
+    {% endfor %}
+    {% endfor %}
+  </div>
+</section>
+<script>
+(function () {
+  const card = document.getElementById('performance');
+  const find = s => card.querySelector(s);
+  const heat = find('#perf-heat'), box = find('#perf-box'), group = find('#perf-group'), min = find('#perf-min');
+  const note = find('.perf-note'), scale = find('.perf-scale'), matrix = find('.perf-matrix'), boxes = find('.perf-boxes');
+  const cells = Array.from(card.querySelectorAll('[data-cell]'), td => ({td, data: JSON.parse(td.dataset.cell)}));
+  const lines = Array.from(card.querySelectorAll('[data-boxes]'), row => ({row, data: JSON.parse(row.dataset.boxes)}));
+  const tabs = card.querySelectorAll('[data-view]');
+  let view = 'heat';
+
+  function format(key, v) {
+    if (key === 'time') {
+      const s = Math.round(v);
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+    if (key === 'win' || key === 'top5') return Math.round(v) + '%';
+    if (key === 'kd') return v.toFixed(2);
+    if (key === 'kills') return v.toFixed(1);
+    if (key === 'rp') return (Math.round(v) >= 0 ? '+' : '') + Math.round(v);
+    return Math.round(v).toLocaleString('zh-CN');
+  }
+
+  function drawHeat() {
+    const key = heat.value;
+    const valid = cells.filter(c => c.data[key]?.n >= Number(min.value));
+    const values = valid.map(c => c.data[key].value);
+    const low = Math.min(...values), high = Math.max(...values);
+    const columns = new Set(valid.map(c => c.td.cellIndex));
+    const rows = new Set(valid.map(c => c.td.parentElement));
+    scale.hidden = !valid.length || high === low;
+    if (!scale.hidden) {
+      scale.firstElementChild.textContent = format(key, low);
+      scale.lastElementChild.textContent = format(key, high);
+    }
+    for (const tr of matrix.querySelectorAll('tbody tr')) tr.hidden = !rows.has(tr);
+    for (const th of matrix.querySelectorAll('thead th')) th.hidden = th.cellIndex > 0 && !columns.has(th.cellIndex);
+    for (const {td, data} of cells) {
+      td.hidden = !columns.has(td.cellIndex);
+      const stat = data[key], el = td.firstElementChild;
+      const show = stat && stat.n >= Number(min.value);
+      el.hidden = !show;
+      td.classList.toggle('is-empty', !show);
+      if (!show) continue;
+      const ratio = high === low ? 0.5 : (stat.value - low) / (high - low);
+      el.style.setProperty('--intensity', (7 + ratio * 42) + '%');
+      el.textContent = format(key, stat.value);
+      const count = document.createElement('small');
+      count.textContent = stat.n + ' 局';
+      el.appendChild(count);
+    }
+    matrix.hidden = !valid.length;
+    note.textContent = valid.length
+      ? '蓝色越浓，' + heat.selectedOptions[0].text + '越高。格内标注有效局数，— 表示样本不足。{% if can_link %}点击查看该组合的战绩。{% endif %}'
+      : '没有符合条件的传奇与地图组合，试试降低局数要求或扩大统计范围。';
+  }
+
+  function drawBoxes() {
+    const key = box.value;
+    let max = 0, count = 0;
+    for (const {row, data} of lines) {
+      const d = data[key];
+      row.hidden = row.dataset.group !== group.value || !d || d.n < Number(min.value);
+      if (!row.hidden) { max = Math.max(max, d.high); count++; }
+    }
+    boxes.hidden = !count;
+    note.textContent = count
+      ? '箱体覆盖中间 50% 的对局，竖线是中位数，两端是最低值和最高值。箱体越短，表现越集中。'
+      : '没有符合条件的分组，试试降低局数要求或扩大统计范围。';
+    if (!count) return;
+    const axis = find('.perf-axis div');
+    axis.replaceChildren();
+    const fmt = v => format(key, v);
+    for (let i = 0; i <= (max ? 4 : 0); i++) {
+      const tick = document.createElement('span');
+      tick.textContent = fmt(max * i / 4);
+      tick.style.left = (i * 25) + '%';
+      axis.appendChild(tick);
+    }
+    find('.perf-axis span').textContent = group.value === 'maps' ? '地图' : '传奇';
+    for (const {row, data} of lines) {
+      if (row.hidden) continue;
+      const d = data[key];
+      for (const p of ['low', 'q1', 'median', 'q3', 'high']) {
+        row.style.setProperty('--' + p, (max ? 100 * d[p] / max : 0) + '%');
+      }
+      row.children[1].textContent = d.n;
+      row.children[3].textContent = fmt(d.median);
+      row.children[4].textContent = fmt(d.mean);
+      row.title = row.firstElementChild.textContent + ' · ' + d.n + ' 局 · 最低 ' + fmt(d.low)
+        + ' · 中间 50% 为 ' + fmt(d.q1) + ' – ' + fmt(d.q3) + ' · 中位数 ' + fmt(d.median)
+        + ' · 最高 ' + fmt(d.high) + ' · 平均 ' + fmt(d.mean);
+      row.setAttribute('aria-label', row.title);
+    }
+  }
+
+  function update() {
+    const isHeat = view === 'heat';
+    heat.hidden = matrix.hidden = !isHeat;
+    box.hidden = group.hidden = boxes.hidden = isHeat;
+    scale.hidden = !isHeat;
+    for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
+    if (isHeat) drawHeat(); else drawBoxes();
+  }
+  for (const tab of tabs) tab.addEventListener('click', () => { view = tab.dataset.view; update(); });
+  card.addEventListener('change', update);
+  if (cells.some(c => c.data.damage?.n >= 5)) min.value = '5';
+  update();
+})();
+</script>
